@@ -11,9 +11,11 @@ on the same card). S1+S2 are on for the XTX under the AMD Windows driver too
 (the `amd-proprietary-rdna3-flash-row-own` row, 2026-12-04). S4 is built
 (`attn_flash_sg.comp`, `attn_flash.sg_rows`, 2026-12-04): bit-identical to
 `attn_flash_warp` and `attn_flash_own` via `attn_flash_softmax.glsl`
-(`precise float fs_s`), enabled on RDNA4 RADV (`radv-rdna4-flash-sg-rows`) and
-discrete RDNA3 AMD Windows (`amd-proprietary-rdna3-flash-sg-rows`, +18.1% on
-1.7B pp512@d32768 and +26.7% on 8B pp8@d32768 over `row_own`). S5
+(`precise float fs_s`), enabled on RDNA4 RADV (`radv-rdna4-flash-sg-rows`),
+discrete RDNA3 RADV (`radv-rdna3-flash-sg-rows`, +19.2% to +44.5% on pp512 at
+depth and +12.9% to +33.1% on pp32000 over `row_own`) and discrete RDNA3 AMD
+Windows (`amd-proprietary-rdna3-flash-sg-rows`, +18.1% on 1.7B pp512@d32768 and
++26.7% on 8B pp8@d32768 over `row_own`). S5
 (`attn_flash.gqa_fold`) is built and landed on `main` (`931c1bb6`, `317f208c`,
 enabled on discrete AMD RDNA3 Windows via
 `amd-proprietary-rdna3-flash-gqa-fold`; Linux RADV A/B owed in `../backlog.md`,
@@ -162,11 +164,14 @@ verified by `attn_flash_sg_matches_warp_bitwise`). Enabled by default on RDNA4
 RADV (`radv-rdna4-flash-sg-rows`: +44.5–46.0% `pp512` at d32768 on RX 9060 XT,
 Mesa 25.3.5; re-measured 2026-12-07 on Mesa 26.3.1, release build of `7fca4085`,
 `pp512` at d32768: 1860.8 to 3297.8 t/s (+77.2%) on Qwen3-1.7B and 616.7 to
-997.1 t/s (+61.7%) on Qwen3-8B) and discrete RDNA3 AMD Windows
-(`amd-proprietary-rdna3-flash-sg-rows`: +16.5% / +18.1% on 1.7B pp512 at
-d16384/d32768, +10.0% / +8.3% on 8B pp512, +26.7% / +25.3% on 8B pp8/pp16@d32768
-over `row_own`; `../perf/vulkan-long-context.md`). Only the RADV RDNA3 A/B
-against `row_own` remains owed (`../backlog.md`, B-FLASH-SG-ROWS).
+997.1 t/s (+61.7%) on Qwen3-8B), discrete RDNA3 RADV
+(`radv-rdna3-flash-sg-rows`, 2026-12-17 on RX 7900 XTX Mesa 26.3.1: +44.5% /
++33.9% on 0.6B pp512 at d16384/d32768, +33.1% on 0.6B pp32000, +21.6% / +19.2%
+on 8B pp512 at d16384/d32768, +15.1% / +17.3% on 8B pp16 at d16384/d32768, and
++12.9% on 8B pp32000 over `row_own`; `../perf/devices/rx7900xtx-radv.md`), and
+discrete RDNA3 AMD Windows (`amd-proprietary-rdna3-flash-sg-rows`: +16.5% /
++18.1% on 1.7B pp512 at d16384/d32768, +10.0% / +8.3% on 8B pp512, +26.7% /
++25.3% on 8B pp8/pp16@d32768 over `row_own`; `../perf/vulkan-long-context.md`).
 
 ### S5 — the GQA fold (landed 2026-12-04)
 
@@ -270,9 +275,10 @@ INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr --config <empty file> bench --dev Vul
   pp512 at d32768 and +25.3–26.7% on 8B pp8/pp16 at d32768, and
   `amd-proprietary-rdna3-flash-gqa-fold` at +38% to +262% on flash-admitted
   short-turn cells at 16k/32k, in `../perf/vulkan-long-context.md`), and S4 is
-  on for RDNA4 under RADV (`radv-rdna4-flash-sg-rows`). Only S3 remains owed on
-  the XTX under the proprietary driver; S5 (and S4) are owed on Linux RADV, and
-  S1–S5 on the 9060 XT under AMD Windows.
+  on for RDNA4 and discrete RDNA3 under RADV (`radv-rdna4-flash-sg-rows`,
+  `radv-rdna3-flash-sg-rows`). Only S3 remains owed on the XTX under the
+  proprietary driver; S5 is owed on Linux RADV, and S1–S5 on the 9060 XT under
+  AMD Windows.
 - **Intel Xe1 / Arc (ANV)** runs the same flash kernels where f16 coopmat is
   present; the office session owes the ignored flash tests and its pp cells.
 - **NVIDIA MX550** has no f16 coopmat, takes `attn_nc_fa`, and is unaffected by

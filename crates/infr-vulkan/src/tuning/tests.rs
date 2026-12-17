@@ -516,18 +516,19 @@ fn defaults_are_the_pre_table_rules() {
         // recorder.rs's flash tile pick; the row `radv-rdna4-flash-bm32` forces 32 rows there.
         let rdna4_radv = f.arch == "AmdRdna4" && f.driver.as_deref() == Some("MESA_RADV");
         assert_eq!(t.flash_force_bm32, rdna4_radv, "{id}");
-        // `radv-rdna4-flash-sg-rows` (RDNA4 RADV) and `amd-proprietary-rdna3-flash-sg-rows`
-        // (discrete RDNA3 AMD Windows) take attn_flash_sg.
+        // `radv-rdna4-flash-sg-rows` (RDNA4 RADV), `radv-rdna3-flash-sg-rows` (discrete RDNA3
+        // RADV) and `amd-proprietary-rdna3-flash-sg-rows` (discrete RDNA3 AMD Windows) take
+        // attn_flash_sg.
         let rdna3_amdwin_discrete =
             f.arch == "AmdRdna3" && f.driver.as_deref() == Some("AMD_PROPRIETARY") && !f.integrated;
-        assert_eq!(t.flash_sg_rows, rdna4_radv || rdna3_amdwin_discrete, "{id}");
+        let rdna3_discrete = f.arch == "AmdRdna3"
+            && matches!(f.driver.as_deref(), Some("MESA_RADV" | "AMD_PROPRIETARY"))
+            && !f.integrated;
+        assert_eq!(t.flash_sg_rows, rdna4_radv || rdna3_discrete, "{id}");
         assert_eq!(t.flash_gqa_fold, rdna3_amdwin_discrete, "{id}");
         // The family default; `radv-rdna3-flash-row-own` (RADV) and
         // `amd-proprietary-rdna3-flash-row-own` (the AMD Windows driver) take the accumulator-O
         // prefill on the discrete RDNA3 parts they were measured on (bit-identical output).
-        let rdna3_discrete = f.arch == "AmdRdna3"
-            && matches!(f.driver.as_deref(), Some("MESA_RADV" | "AMD_PROPRIETARY"))
-            && !f.integrated;
         assert_eq!(t.flash_row_own, rdna3_discrete, "{id}");
         assert_eq!(t.moe_small_m, 8, "{id}");
         // The per-route int8 switches turn a route off alone; their defaults are the routes every

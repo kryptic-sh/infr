@@ -1613,8 +1613,9 @@ head dim (`attn_flash`, `attn_flash_partial`), the BDA builds
 (`attn_flash.kv_bda`), the staged and dequant-in-flash builds, and
 `attn_flash.warp = false`. A device without subgroup shuffle and vote in compute
 shaders keeps it off, and the tuning report says so. Default: off, and on for
-AMD RDNA4 under RADV (`radv-rdna4-flash-sg-rows`) and discrete AMD RDNA3 under
-the AMD Windows driver (`amd-proprietary-rdna3-flash-sg-rows`)
+AMD RDNA4 under RADV (`radv-rdna4-flash-sg-rows`), discrete AMD RDNA3 under
+RADV (`radv-rdna3-flash-sg-rows`) and discrete AMD RDNA3 under the AMD Windows
+driver (`amd-proprietary-rdna3-flash-sg-rows`)
 ([`perf/vulkan-long-context.md`](perf/vulkan-long-context.md)).
 
 `attn_flash.gqa_fold` makes a flash-prefill tile row a `(token, query head)`

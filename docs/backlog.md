@@ -3245,11 +3245,12 @@ predicate.
 `docs/plan/27-attention-at-depth.md` S5, `docs/perf/vulkan-long-context.md`).
 Open:
 
-1. A/B `attn_flash.gqa_fold` (and `attn_flash.sg_rows`, see `B-FLASH-SG-ROWS`)
-   on Linux Mesa RADV. The RX 9060 XT run was queued and never ran: under
-   `gatr perf`, Qwen3 0.6B/1.7B/8B, pp512 at d0/16k and pp8/pp16 at 16k/32k, off
-   against on. B-RADV-RDNA4-FLASH-FEW-ROWS's row sets `gqa_fold=true` with only
-   the few-rows perf behind that half.
+1. A/B `attn_flash.gqa_fold` on Linux Mesa RADV (`attn_flash.sg_rows` is now on
+   for discrete RDNA3 RADV via `radv-rdna3-flash-sg-rows`). The RX 9060 XT run
+   was queued and never ran: under `gatr perf`, Qwen3 0.6B/1.7B/8B, pp512 at
+   d0/16k and pp8/pp16 at 16k/32k, off against on.
+   B-RADV-RDNA4-FLASH-FEW-ROWS's row sets `gqa_fold=true` with only the few-rows
+   perf behind that half.
 2. Consider a GQA-grouped non-coopmat split-K kernel for `rows * nkv < 64` (e.g.
    `8B pp2@32k`), where the fold costs -23% on `8B pp2@32k` and -15% on
    `30B pp8@16k` and so stays on `attn_partial`; also tracked in
@@ -3432,19 +3433,6 @@ that slice.
 reference (the coopmat prep contractions and the chunked scan's triangular solve
 are the candidates; the monolithic `chunked` kernel passes), and close it. The
 bound is not widened.
-
-### B-FLASH-SG-ROWS — A/B `attn_flash.sg_rows` against `row_own` on RADV RDNA3 (2026-12-04)
-
-**Kind:** tuning follow-up on Linux RADV RDNA3. The kernel and the two built-in
-rows (`radv-rdna4-flash-sg-rows`, `amd-proprietary-rdna3-flash-sg-rows`) are on
-`main` (`docs/plan/27-attention-at-depth.md` S4,
-`docs/perf/vulkan-long-context.md`).
-
-**Owed:** A/B `INFR_TUNE=attn_flash.sg_rows=false|true` against
-`attn_flash.row_own=true` (`attn_flash_own` 64-row tile) on the RX 7900 XTX
-under Mesa RADV (Linux) at d0, d16384 and d32768 (including `pp8`/`pp16` at
-depth and `pp32000`), and add `radv-rdna3-flash-sg-rows` if it wins (or record
-the loss in `docs/perf/vulkan-long-context.md` and close).
 
 ### B-SHADER-NAMING-CLEANUP — normalize legacy Vulkan shader filenames (2026-12-04)
 
@@ -15604,7 +15592,8 @@ measurement to run
 `crates/infr-vulkan/src/tuning/table.toml` has MESA_RADV rows for both RDNA4
 cards and each card's `device.llc_bytes` (the RDNA2 iGPU's rows are
 AMD_PROPRIETARY); on RDNA3 under RADV only `attn_flash.row_own`
-(`radv-rdna3-flash-row-own`) and `logits.decode_row`
+(`radv-rdna3-flash-row-own`), `attn_flash.sg_rows` (`radv-rdna3-flash-sg-rows`),
+`exl3_mmv.fuse_had` (`radv-rdna3-exl3-fuse-had`) and `logits.decode_row`
 (`radv-rx7900xtx-logits-direct`) have rows, so the RX 7900 XTX runs the generic
 defaults for the rest (`split_k.scale_by_cu` off, `gemm_i8cm_kq.enabled` off)
 and the integrated GPU the generic `queue.family`. **[read]** the table;

@@ -162,6 +162,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Discrete AMD RDNA3 under Mesa RADV now enables `attn_flash.sg_rows = true`
+  (`radv-rdna3-flash-sg-rows`).** Routing the bound f16 `hd == 128` coopmat
+  flash prefill to `attn_flash_sg` (bit-identical to `attn_flash_warp`,
+  `attn_flash_warp_bm32` and `attn_flash_own`, verified by
+  `attn_flash_sg_matches_warp_bitwise` on `Vulkan0`) speeds deep prefill on the
+  RX 7900 XTX (Mesa 26.3.1 RADV, ABBA means against `attn_flash.row_own = true`)
+  by `+12.9%` to `+44.5%`: `Qwen3-0.6B` `pp512@d16384` `6193.43` → `8948.90` t/s
+  (`+44.5%`), `pp512@d32768` `3419.39` → `4579.50` (`+33.9%`), `pp32000@d0`
+  `6586.09` → `8763.72` (`+33.1%`), `pp8@d16384` `714.50` → `689.95` (`-3.4%`);
+  `Qwen3-8B` `pp512@d16384` `1662.67` → `2022.26` (`+21.6%`), `pp512@d32768`
+  `1077.68` → `1284.15` (`+19.2%`), `pp16@d32768` `279.31` → `327.50`
+  (`+17.3%`), `pp32000@d0` `1730.59` → `1953.52` (`+12.9%`)
+  (`docs/kernel-tuning.md`, `docs/perf/devices/rx7900xtx-radv.md`,
+  `docs/perf/vulkan-long-context.md`).
+
 - **Integrated Intel Xe1 under Mesa ANV now enables `attn_mrows.subgroup = 16`
   (`intel-xe-lp-anv-integrated-mrows-sg16`).** Switching the rows-batched
   split-K attention pass 1 from two 32-lane subgroups to four 16-lane subgroups

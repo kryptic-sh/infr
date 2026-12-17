@@ -182,6 +182,39 @@ time (2026-12-12)". The analysis behind the depth rows:
 
 ## Dated A/Bs
 
+### 2026-12-17: attn_flash.sg_rows A/B
+
+- Tree: release build of `bf49abc7`.
+- Device and driver: `Vulkan0`, Mesa 26.3.1 RADV.
+- Models: `unsloth/Qwen3-0.6B-GGUF:Q4_K_M` and `unsloth/Qwen3-8B-GGUF:Q4_K_M`.
+- Command:
+  `INFR_TUNE=attn_flash.sg_rows=false|true infr bench <model> --dev Vulkan0 --ctx 34000 -p P -n 0 -d D -r R --json`
+  (against `attn_flash.row_own=true`).
+- Arm order: ABBA (`false true true false`, 2 rounds per arm per cell).
+- Reps: `-r 3` (`-r 2` for `pp32000`).
+- Load: under `gatr perf`, 1-minute load 2.19 at start, 0.36 at end.
+
+| Cell                      | `sg_rows=false` runs (mean) t/s | `sg_rows=true` runs (mean) t/s | `true/false` |
+| ------------------------- | ------------------------------- | ------------------------------ | -----------: |
+| Qwen3-0.6B pp2048@d0      | 31984.26 / 31965.01 (31974.63)  | 36369.61 / 36460.66 (36415.14) |        1.139 |
+| Qwen3-0.6B pp512@d16384   | 6206.75 / 6180.10 (6193.43)     | 8954.82 / 8942.97 (8948.90)    |        1.445 |
+| Qwen3-0.6B pp512@d32768   | 3427.88 / 3410.90 (3419.39)     | 4582.90 / 4576.11 (4579.50)    |        1.339 |
+| Qwen3-0.6B pp8@d16384     | 715.10 / 713.90 (714.50)        | 686.13 / 693.78 (689.95)       |        0.966 |
+| Qwen3-0.6B pp16@d16384    | 1248.67 / 1230.79 (1239.73)     | 1239.30 / 1229.42 (1234.36)    |        0.996 |
+| Qwen3-0.6B pp16@d32768    | 732.08 / 728.58 (730.33)        | 732.06 / 739.48 (735.77)       |        1.007 |
+| Qwen3-0.6B pp32000@d0     | 6585.52 / 6586.65 (6586.09)     | 8758.58 / 8768.85 (8763.72)    |        1.331 |
+| Qwen3-8B pp2048@d0        | 3701.82 / 3692.62 (3697.22)     | 3790.12 / 3796.02 (3793.07)    |        1.026 |
+| Qwen3-8B pp512@d16384     | 1663.12 / 1662.23 (1662.67)     | 2021.19 / 2023.33 (2022.26)    |        1.216 |
+| Qwen3-8B pp512@d32768     | 1076.94 / 1078.43 (1077.68)     | 1284.35 / 1283.95 (1284.15)    |        1.192 |
+| Qwen3-8B pp16@d16384      | 433.08 / 440.63 (436.86)        | 500.68 / 504.95 (502.81)       |        1.151 |
+| Qwen3-8B pp16@d32768      | 278.95 / 279.66 (279.31)        | 328.40 / 326.59 (327.50)       |        1.173 |
+| Qwen3-8B pp32000@d0       | 1731.31 / 1729.86 (1730.59)     | 1954.41 / 1952.63 (1953.52)    |        1.129 |
+
+Verdict: `true` is bit-identical (`attn_flash_sg_matches_warp_bitwise`, 9
+shapes pass) and wins prompt-heavy and deep prefill by +12.9% to +44.5% (-3.4%
+on 0.6B pp8@d16384); backs the row `radv-rdna3-flash-sg-rows`
+([`../vulkan-long-context.md`](../vulkan-long-context.md)).
+
 ### 2026-12-17: nonfa f32 scores A/B (Qwen3.5-0.8B)
 
 - Trees: `main` (`e3157fa9`, f16 scores), `fix` (`e3157fa9` + rebased

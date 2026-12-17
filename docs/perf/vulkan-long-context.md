@@ -1066,8 +1066,36 @@ A per-op profile (`INFR_PROF_OPS=1`, Qwen3-1.7B pp512 at d32768) shows
 `attn_flash_own_bm32` at 12.9 ms/dispatch (361.4 ms over 28, 91.3% of device
 time, 1277.8 t/s) dropping to `attn_flash_sg` at 10.7 ms/dispatch (299.3 ms over
 28, 89.7%, -17.2%, 1513.8 t/s). The row `amd-proprietary-rdna3-flash-sg-rows`
-turns it on for discrete RDNA3 under AMD Windows; RADV RDNA3 is not yet A/B'd
-against `row_own`.
+turns it on for discrete RDNA3 under AMD Windows.
+
+On the RX 7900 XTX under Mesa RADV 26.3.1 (`Vulkan0`, release build of
+`bf49abc7`, 2026-12-17), A/B of `INFR_TUNE=attn_flash.sg_rows=false|true`
+against `attn_flash.row_own=true` (`attn_flash_own` 64-row tile →
+`attn_flash_sg`, ABBA order `false true true false`, `-r 3` / `-r 2` for
+`pp32000`, `--ctx 34000`, under `gatr perf`, 1-min load 2.19 start and 0.36 end)
+wins across every prompt-heavy and deep cell (+12.9% to +44.5%) with a small
+-3.4% loss on 0.6B `pp8@d16384`:
+
+| Model             | Cell         | `sg_rows = false`           | `sg_rows = true`            | Ratio | Change |
+| ----------------- | ------------ | --------------------------- | --------------------------- | ----: | -----: |
+| Qwen3-0.6B Q4_K_M | pp2048@d0    | 31984.26/31965.01: 31974.63 | 36369.61/36460.66: 36415.14 | 1.139 | +13.9% |
+| Qwen3-0.6B Q4_K_M | pp512@d16384 | 6206.75/6180.10: 6193.43    | 8954.82/8942.97: 8948.90    | 1.445 | +44.5% |
+| Qwen3-0.6B Q4_K_M | pp512@d32768 | 3427.88/3410.90: 3419.39    | 4582.90/4576.11: 4579.50    | 1.339 | +33.9% |
+| Qwen3-0.6B Q4_K_M | pp8@d16384   | 715.10/713.90: 714.50       | 686.13/693.78: 689.95       | 0.966 |  -3.4% |
+| Qwen3-0.6B Q4_K_M | pp16@d16384  | 1248.67/1230.79: 1239.73    | 1239.30/1229.42: 1234.36    | 0.996 |  -0.4% |
+| Qwen3-0.6B Q4_K_M | pp16@d32768  | 732.08/728.58: 730.33       | 732.06/739.48: 735.77       | 1.007 |  +0.7% |
+| Qwen3-0.6B Q4_K_M | pp32000@d0   | 6585.52/6586.65: 6586.09    | 8758.58/8768.85: 8763.72    | 1.331 | +33.1% |
+| Qwen3-8B Q4_K_M   | pp2048@d0    | 3701.82/3692.62: 3697.22    | 3790.12/3796.02: 3793.07    | 1.026 |  +2.6% |
+| Qwen3-8B Q4_K_M   | pp512@d16384 | 1663.12/1662.23: 1662.67    | 2021.19/2023.33: 2022.26    | 1.216 | +21.6% |
+| Qwen3-8B Q4_K_M   | pp512@d32768 | 1076.94/1078.43: 1077.68    | 1284.35/1283.95: 1284.15    | 1.192 | +19.2% |
+| Qwen3-8B Q4_K_M   | pp16@d16384  | 433.08/440.63: 436.86       | 500.68/504.95: 502.81       | 1.151 | +15.1% |
+| Qwen3-8B Q4_K_M   | pp16@d32768  | 278.95/279.66: 279.31       | 328.40/326.59: 327.50       | 1.173 | +17.3% |
+| Qwen3-8B Q4_K_M   | pp32000@d0   | 1731.31/1729.86: 1730.59    | 1954.41/1952.63: 1953.52    | 1.129 | +12.9% |
+
+`attn_flash_sg_matches_warp_bitwise` passes all 9 shapes on `Vulkan0`
+(bit-identical to `attn_flash_warp`, `attn_flash_warp_bm32` and
+`attn_flash_own`). The row `radv-rdna3-flash-sg-rows` turns it on for discrete
+RDNA3 under RADV ([`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md)).
 
 ### GQA-folded flash prefill on AMD Windows (`attn_flash.gqa_fold`, 2026-12-04)
 

@@ -1508,7 +1508,9 @@ split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
   `gqa_heads` narrows further on a device with less. A device that cannot pin 16
   (its subgroup size range excludes it, as on the NVIDIA MX550's fixed 32) or
   that runs the wave64 path resolves 16 to 32 and says why; `infr tune show`
-  reports the width in use. Default: `32`, and no device row sets it yet.
+  reports the width in use. Default: `32`; built-in row
+  `intel-xe-lp-anv-integrated-mrows-sg16` sets `16` on integrated Intel Xe1
+  under Mesa ANV.
 
   On Intel Xe1 under Mesa ANV 26.3.1, `INTEL_DEBUG=cs` reports 66 spills and 268
   fills for the 32-lane one-head BDA build (and 492 spills / 814 fills for the
@@ -1518,7 +1520,8 @@ split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
   Measured 2026-12-15 on Intel Xe1 (`Vulkan0`, Mesa ANV 26.3.1), same release
   binary, `INFR_TUNE=attn_mrows.subgroup=32` against `=16`, ABBA, two rounds of
   `infr bench <model> -p P -n 0 -d D -r 3`, under `gatr perf`, 1-minute load
-  0.02 to 0.72, Qwen3 Q4_K_M (unsloth), f16 KV:
+  0.02 to 0.72, Qwen3 Q4_K_M (unsloth), f16 KV (means and ratios in
+  [`docs/perf/devices/xe1-anv.md`](perf/devices/xe1-anv.md)):
 
   | Model      | Cell       | 32 lanes (t/s) | 16 lanes (t/s) |
   | ---------- | ---------- | -------------- | -------------- |
@@ -1547,8 +1550,40 @@ split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
 
   Against the Qwen3-0.6B Int8 `DEEP_TABLE` row (measured at 16384 on other
   devices), 16 lanes passes every check except decode logit deviation (2.98e-2
-  against 2.9e-2), while the kernel's host-reference error is about 3e-6. No Xe1
-  device row is enabled yet pending the deep `TableWithShadow` gate at d4096.
+  against 2.9e-2), while the kernel's host-reference error is about 3e-6.
+
+  Deep shadow gate verdict (`gpu_deep_tolerance_qwen3`, 2026-12-16/17 on Intel
+  Xe1 `Vulkan0`, Mesa `26.3.1-arch1.3` ANV, `main` `bbf05063`,
+  `INFR_TOL_DEPTH=4096 INFR_TOL_DEEP_EMULATE=1 INFR_TOL_REFCACHE=on`,
+  `INFR_TUNE=attn_mrows.mode=force,attn_nc_fa.min_head_rows=1000000,attn_mrows.subgroup={32,16}`,
+  `TableWithShadow` + S9 order floor): run at `d4096` because `16384` is out of
+  reach on this 15 GiB host (`DEEP_TABLE` rows were measured at `16384`); the
+  verdict is the shadow's S9 order floor, where the emulation currently models
+  `attn_partial_mrows*` as generic F32 FMA. Both `32` and `16` pass the gate
+  (`exit 0`):
+
+  - `gpu-float-ub32` (Float, `ubatch = 32`, exercises `attn_partial_mrows*`):
+    - prefill `[F32]`: `32` `kl_max = 2.3190e-5` (pos `4130`,
+      `offset = 2.0045e-5`, `bound = 5.0112e-5`, order floor width `6.2956e-5`,
+      `Forward/LaneTree64`, `kl_mean = 1.6822e-6`, `top1 = 117/117`,
+      `mixed = false`) → `16` `kl_max = 5.3609e-5` (shadow PASS;
+      `floor_rows: lifted=1/128 saved=1 max_floor/bound=1.26` at pos `4130`;
+      `16`'s excess over `32` is `+3.0419e-5` against the `6.2956e-5` order
+      floor width, leaving `9.347e-6` headroom; `kl_mean = 2.1751e-6`,
+      `top1 = 117/117`, `mixed = false`).
+    - decode `[F32]`: `32` `kl_max = 4.4570e-6` (pos `4180`,
+      `bound = 5.0000e-5`, order floor width `1.7660e-5`, `kl_mean = 9.1193e-7`,
+      `top1 = 27/27`, `mixed = false`) → `16` `kl_max = 7.7330e-6` (shadow PASS;
+      `16`'s excess over `32` is `+3.276e-6` against the `1.7660e-5` order floor
+      width and `5.0000e-5` shadow bound; `kl_mean = 9.8213e-7`, `top1 = 27/27`,
+      `mixed = false`).
+  - Default-`ubatch` configurations (`gpu` Int8, `gpu-float` Float,
+    `gpu-kv-q8-float` KvQ8) run at Xe1's default `ubatch = 256`, which takes
+    `attn_flash`, so `32` and `16` are identical there (`gpu` shadow PASS
+    `kl_max = 1.4486e-5`, `gpu-kv-q8-float` shadow PASS `kl_max = 1.3495e-2`,
+    `gpu-float` pre-existing shadow FAIL `7.6298e-5 > 6.2956e-5` on both arms).
+
+  This backs `intel-xe-lp-anv-integrated-mrows-sg16`.
 
 `attn_flash.row_own` puts the cooperative-matrix flash prefill's O tile in
 loop-carried accumulators (`attn_flash_own`) instead of the shared `Os` slab.

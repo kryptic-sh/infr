@@ -111,9 +111,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   to 144.30 t/s (-24.9%). It is kept for devices it may help, such as wave64
   parts with large register files. `docs/kernel-tuning.md` has the cells, both
   arms' t/s and what was not measured.
-- **`attn_mrows.subgroup`** (`INFR_TUNE=attn_mrows.subgroup=16`, default `32`,
-  no built-in row sets it): the rows-batched split-K attention pass 1 can run as
-  four 16-lane subgroups instead of two 32-lane ones
+- **`attn_mrows.subgroup`** (`INFR_TUNE=attn_mrows.subgroup=16`, default `32`;
+  built-in row `intel-xe-lp-anv-integrated-mrows-sg16` sets `16` on integrated
+  Intel Xe1 under Mesa ANV, see Changed below): the rows-batched split-K
+  attention pass 1 can run as four 16-lane subgroups instead of two 32-lane ones
   (`attn_partial_mrows_c256_sg16` and its `_g2` / `_g4` and `_bda` variants,
   pinned to `requiredSubgroupSize` 16), each lane owning two vec4 of the head
   dim. It sums in a different order from the 32-lane builds, so it is not
@@ -150,6 +151,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the pool lock to sum its block counters; with the switch off nothing is read.
 
 ### Changed
+
+- **Integrated Intel Xe1 under Mesa ANV now enables `attn_mrows.subgroup = 16`
+  (`intel-xe-lp-anv-integrated-mrows-sg16`).** Switching the rows-batched
+  split-K attention pass 1 from two 32-lane subgroups to four 16-lane subgroups
+  cuts ANV SIMD32 spills on the one-head BDA build (`66/268` → `13/89`
+  spills/fills) and speeds deep `pp4` by `+59%` to `+82%` (`Qwen3-0.6B`
+  `pp4@d8192` `26.17` → `46.90` t/s, `pp4@d16384` `15.32` → `27.87` t/s,
+  `Qwen3-1.7B` `pp4@d8192` `21.76` → `34.58` t/s; `pp8` flat). Both `32` and
+  `16` pass `gpu_deep_tolerance_qwen3` at `d4096` (`TableWithShadow` + S9 order
+  floor, `gpu-float-ub32` prefill `kl_max` `2.3190e-5` → `5.3609e-5` inside the
+  `6.2956e-5` floor, decode `4.4570e-6` → `7.7330e-6` inside the `1.7660e-5`
+  floor). Default remains `32` elsewhere (`docs/kernel-tuning.md`,
+  `docs/perf/devices/xe1-anv.md`).
 
 - **`gpu_deep_tolerance_*` (`forced::gate_deep`) now honours `INFR_TOL_DEPTH`
   and `INFR_TOL_DEEP_EMULATE=1`.** `INFR_TOL_DEPTH` (a positive token count)

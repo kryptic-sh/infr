@@ -2810,12 +2810,13 @@ ruled-out `attn_nc_fa.pv_unroll8` and `attn_nc_fa.gqa_heads` are in
      under RADV among them (the orchestrator's follow-up); d32768, which was not
      run; and `gqa_heads` 4 beyond the two cards measured.
    - 16b: the SIMD16 path (`attn_mrows.subgroup`, default 32, `_sg16` builds;
-     not bit-identical to the 32-lane builds) is on `main` with no device row
-     yet, and the Xe1 depth A/B and d4096 accuracy measurements are in
-     `docs/kernel-tuning.md`. Remaining gate and Xe1 row work is tracked in
-     `B-XE1-MROWS-SG16`. In the diagnosis probe the two-head 16-lane build still
-     spilled (`INTEL_DEBUG=cs`, ANV), so `gqa_heads` is not expected to win
-     there.
+     not bit-identical to the 32-lane builds) is enabled on integrated Intel Xe1
+     under Mesa ANV by `intel-xe-lp-anv-integrated-mrows-sg16`, with the Xe1
+     depth A/B and d4096 accuracy measurements in `docs/kernel-tuning.md` and
+     `docs/perf/devices/xe1-anv.md`. Remaining per-kernel precision-case work is
+     tracked in `B-XE1-MROWS-SG16`. In the diagnosis probe the two-head 16-lane
+     build still spilled (`INTEL_DEBUG=cs`, ANV), so `gqa_heads` is not expected
+     to win there.
    - Open: why pp8@d8192 is flat on the Xe1 under `gqa_heads` when pp4 loses
      most of its rate. Whether pp8 takes this tier at all at that depth was not
      checked.
@@ -10531,36 +10532,20 @@ declines it there while the streamed one does not. Fix: either build the Q5_K
 `_sg16` twins (as Q2_K, Q3_K, Q4_K and Q6_K have) or decline Q5_K on a 16-lane
 device at the routing gate, and replace the `.expect` with an error.
 
-### B-XE1-MROWS-SG16 — Xe1 device row and deep shadow gate for `attn_mrows.subgroup=16` (2026-12-15)
+### B-XE1-MROWS-SG16 — per-kernel precision case for `attn_partial_mrows` (`sg16`/`sg32`) (2026-12-15)
 
-**Kind:** perf / tolerance follow-up. `attn_mrows.subgroup` (`16|32`, default
-`32`, no device row yet) and the `_sg16` builds (g1, g2, g4; bound and BDA) of
-`attn_partial_mrows` landed on `main`, with the Xe1 ANV spill counts, speed A/B
-(`pp4@d8192`/`d16384` +59% to +82%, `pp8` flat), and d4096 accuracy summary
-recorded in `docs/kernel-tuning.md`, and the `attn_partial_mrows` reachability
-note in `docs/testing/gpu-tolerance.md`. `forced::gate_deep` now honours
-`INFR_TOL_DEPTH` (default unchanged at `DEEP_DEPTH`, no row changes) and
-`INFR_TOL_DEEP_EMULATE=1` (default off, preserving default deep-case skipping;
-sets `Case::deep_emulate` so `emulated_outcome_with` runs the emulated CPU
-reference and S7/S9 shadow + order-floor verdict on deep cases while keeping
-short-prompt `KNOWN_DEFECTS` matching off).
-
-**Decision (owner, 2026-12-15, on office-infr's recommendation):** the Xe1 row
-is judged by plan 23's emulated shadow and its S9 order floor, not by "no worse
-than 32".
+**Kind:** tolerance follow-up. `intel-xe-lp-anv-integrated-mrows-sg16`
+(`attn_mrows.subgroup = 16` on integrated Intel Xe1 under Mesa ANV) has shipped
+on `main` after passing `gpu_deep_tolerance_qwen3` at `d4096`
+(`TableWithShadow` + S9 order floor, emulation modeling `attn_partial_mrows*` as
+generic F32 FMA); the spill counts, speed A/B (`+59%` to `+82%` on deep `pp4`,
+`pp8` flat), and `d4096` accuracy verdict are recorded in
+`docs/kernel-tuning.md` and `docs/perf/devices/xe1-anv.md`.
 
 **Left:**
 
-1. Run the deep gate with `INFR_TOL_DEPTH=4096 INFR_TOL_DEEP_EMULATE=1` on
-   Qwen3-0.6B, Xe1, mrows forced and nc_fa declined, 32 against 16
-   (`TableWithShadow` and S9 order floor). If 16 sits inside the order floor, an
-   Xe1 row lands as its own slice, stating d4096 (16384 is out of reach on a 15
-   GiB host), that the `DEEP_TABLE` row was measured at 16384, that the verdict
-   is the shadow's order floor, and that the emulation models
-   `attn_partial_mrows*` as generic F32 FMA; with the floor's width beside 16's
-   excess over 32.
-2. A per-kernel precision case for `attn_partial_mrows` (sg16 and sg32), so the
-   order floor models its real reduction order.
+- A per-kernel precision case for `attn_partial_mrows` (`sg16` and `sg32`), so
+  the order floor models its real reduction order instead of generic F32 FMA.
 
 **Open:** `gpu-float` gave byte-identical per-row results at `INFR_TOL_UBATCH`
 4, 8 and 32 at both widths with nearly unchanged run time, while Int8 differed

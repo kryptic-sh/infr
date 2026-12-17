@@ -344,6 +344,23 @@ date = "2026-12-10"
 command = "infr bench --dev Vulkan0 <model> -p 0 -n N -d D --ctx C -r R --json --set kernels.vulkan.tune.attn_split.decode_gqa_heads=1|2|4|auto (3 alternated rounds per cell under gatr perf, release build of 3054550f, f16 KV, default llama-bench workload; tg32@d32768 1 full round + r2 arms 1/2); attn_decode_gqa_heads_are_bit_identical on Vulkan0"
 evidence = "means [min-max] raw t/s: Qwen3-0.6B-Q4_K_M (2:1, hd=128) tg128@d0 (r=3) 1=47.40 [47.29-47.49], 2=45.87 [45.39-46.13], auto=47.55 [47.53-47.59] (+3.7% over 2); tg64@d16384 (r=1) 1=8.22 [8.15-8.34], 2=9.53 [9.49-9.55], auto=9.55 [9.54-9.55] (+16.2% over 1); Ternary-Bonsai-4B-Q2_0_g64 (4:1, hd=128) tg128@d0 (r=3) 1=17.37 [17.24-17.60], 2=16.97 [16.95-16.99], 4=15.09 [15.04-15.14], auto=17.26 [17.24-17.27] (+1.7% over 2); tg64@d16384 (r=1) 1=5.36 [5.35-5.38], 2=5.51 [5.51-5.51], 4=1.97 [1.97-1.97] (-64%), auto=5.52 [5.51-5.52]; tg32@d32768 (r=1) 1=3.27/3.27, 2=3.41/3.38, 4=1.12 (-67%), auto=3.41. 1@0;2@1 takes the d0 win of 1 and the deep win of 2 while dropping auto's 4@4 step, which would regress 4:1 decode -67% once layer KV >= 4x swept ~29.3 MiB LLC (128 MiB at d32768). Output is bit-identical across 1, 2 and 4 (attn_decode_gqa_heads_are_bit_identical PASS on Vulkan0 across 11 shapes x 2 call paths); docs/perf/devices/xe1-anv.md"
 
+# Xe1 ANV spills on the 32-lane attn_partial_mrows build (66 spills / 268 fills -> 13 / 89 at 16
+# lanes via INTEL_DEBUG=cs); 16 lanes lifts deep pp4 +59% to +82% with pp8 flat and passes the
+# d4096 TableWithShadow + S9 order-floor gate.
+[[row]]
+id = "intel-xe-lp-anv-integrated-mrows-sg16"
+match = { vendor = "intel", arch = "IntelXe1", driver = "INTEL_OPEN_SOURCE_MESA", integrated = true }
+verified = "maintainer"
+params = { "attn_mrows.subgroup" = 16 }
+
+[row.source]
+by = "infr maintainers"
+device = "Intel(R) Graphics (RPL-U, PCI 0xa721, Xe-LP integrated, no cooperative matrices)"
+driver = "Mesa 26.3.1-arch1.3 ANV (INTEL_OPEN_SOURCE_MESA), driverVersion 0x6803001, i915"
+date = "2026-12-17"
+command = "Speed (2026-12-15, same release binary): infr bench <model> -p P -n 0 -d D -r 3 with INFR_TUNE=attn_mrows.subgroup=32|16 (ABBA, two rounds, under gatr perf, 1-min load 0.02 to 0.72, unsloth Q4_K_M, f16 KV). Accuracy (2026-12-16/17, main bbf05063): INFR_DEV=Vulkan0 INFR_TOL_DEPTH=4096 INFR_TOL_DEEP_EMULATE=1 INFR_TOL_REFCACHE=on INFR_TUNE=attn_mrows.mode=force,attn_nc_fa.min_head_rows=1000000,attn_mrows.subgroup=32|16 cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(=gpu_deep_tolerance_qwen3)'"
+evidence = "32 -> 16 t/s (two ABBA rounds, means and ratio): Qwen3-0.6B pp4@d8192 26.16/26.18 (26.17) -> 46.81/46.99 (46.90, 1.792x, +79.2%), pp4@d16384 15.33/15.31 (15.32) -> 27.83/27.91 (27.87, 1.819x, +81.9%), pp8@d8192 44.51/44.13 (44.32) -> 44.11/43.96 (44.04, 0.994x, -0.6%), pp8@d16384 24.84/24.70 (24.77) -> 24.82/24.63 (24.73, 0.998x, -0.2%); Qwen3-1.7B pp4@d8192 21.78/21.74 (21.76) -> 34.55/34.60 (34.58, 1.589x, +58.9%), pp8@d8192 34.14/34.02 (34.08) -> 34.33/34.40 (34.37, 1.008x, +0.8%). INTEL_DEBUG=cs spills/fills on the one-head BDA build: 66/268 -> 13/89. Accuracy (gpu_deep_tolerance_qwen3 at d4096 because 16384 exceeds 15 GiB host RAM; DEEP_TABLE row measured at 16384; verdict is TableWithShadow + S9 order floor; emulation models attn_partial_mrows* as generic F32 FMA): both 32 and 16 PASS (exit 0); on gpu-float-ub32 (Float, ubatch 32, exercises attn_partial_mrows*) prefill [F32] kl_max 2.3190e-5 -> 5.3609e-5 (excess +3.0419e-5 inside floor 6.2956e-5 with 9.347e-6 headroom; floor_rows lifted=1/128 saved=1 max_floor/bound=1.26 at pos 4130, kl_mean 1.6822e-6 -> 2.1751e-6, top1 117/117), decode [F32] kl_max 4.4570e-6 -> 7.7330e-6 (excess +3.276e-6 inside bound 5.0000e-5 and floor 1.7660e-5, kl_mean 9.1193e-7 -> 9.8213e-7, top1 27/27); default-ubatch (256, attn_flash) configs identical on both arms (gpu PASS 1.4486e-5, gpu-kv-q8-float PASS 1.3495e-2, gpu-float pre-existing shadow FAIL 7.6298e-5 > 6.2956e-5). docs/kernel-tuning.md and docs/perf/devices/xe1-anv.md"
+
 [[row]]
 id = "amd-proprietary-rdna2-integrated-mrow-int8-small"
 match = { vendor = "amd", arch = "AmdRdna2", driver = "AMD_PROPRIETARY", integrated = true }

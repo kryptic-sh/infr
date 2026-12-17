@@ -1,6 +1,6 @@
 device = "Intel(R) Graphics (RPL-U) (IntelXe1, INTEL_OPEN_SOURCE_MESA, integrated)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=true device_id=0xa721 cu=0 subgroup=8-32 driver_version=0x6803001"
-hash = "e71c051e"
+hash = "2e98246b"
 rows = [
   "intel-xe-lp-anv-integrated-mmq-lo [class row, maintainer] sets gemm.mmq_lo",
   "intel-xe-lp-anv-integrated-no-dp4a-kq [class row, maintainer] sets gemm.dp4a_kq",
@@ -14,6 +14,7 @@ rows = [
   "intel-xe-lp-anv-integrated-submit-ubatch-rows [class row, maintainer] sets submit.ubatch_rows",
   "intel-xe-lp-anv-integrated-mmv-q2-warp [class row, maintainer] sets mmv_mw.q2_warp",
   "intel-xe-lp-anv-integrated-decode-gqa-ladder [class row, maintainer] sets attn_split.decode_gqa_heads",
+  "intel-xe-lp-anv-integrated-mrows-sg16 [class row, maintainer] sets attn_mrows.subgroup",
 ]
 
 [params]
@@ -131,7 +132,7 @@ rows = [
 "attn_mrows.min_rows" = { value = "4", source = "row intel-xe-lp-anv-integrated-attn-depth-short" }
 "attn_mrows.min_kv" = { value = "2048", source = "row intel-xe-lp-anv-integrated-attn-depth-short" }
 "attn_mrows.gqa_heads" = { value = "1", source = "default" }
-"attn_mrows.subgroup" = { value = "32", source = "default" }
+"attn_mrows.subgroup" = { value = "16", source = "row intel-xe-lp-anv-integrated-mrows-sg16" }
 "mla.sg_width" = { value = "32", source = "fixed" }
 "mla.sg_enabled" = { value = "true", source = "default" }
 "moe.small_m" = { value = "8", source = "default" }

@@ -175,6 +175,29 @@ under "Dated sweeps and A/Bs", not the summary table.
 
 ## Dated sweeps and A/Bs
 
+### 2026-12-15: `attn_mrows.subgroup` 32 against 16
+
+- **Setup:** 2026-12-15 (row landed 2026-12-17 after `d4096` deep shadow gate on
+  `bbf05063`), same release binary (builds landed in `f703113e`), Intel Xe1
+  (`Vulkan0`), Mesa ANV `26.3.1-arch1.3`;
+  `infr bench <model> -p P -n 0 -d D -r 3` with
+  `INFR_TUNE=attn_mrows.subgroup=32` against `=16`, `unsloth` `Q4_K_M`, f16 KV;
+  ABBA, 2 rounds per arm, under `gatr perf`, 1-minute load `0.02` to `0.72`.
+
+| Model        | Cell         | 32 lanes t/s (2 rounds) |  Mean | 16 lanes t/s (2 rounds) |  Mean | 16 / 32 |
+| ------------ | ------------ | ----------------------- | ----: | ----------------------- | ----: | ------: |
+| `Qwen3-0.6B` | `pp4@d8192`  | 26.16, 26.18            | 26.17 | 46.81, 46.99            | 46.90 |  1.792x |
+| `Qwen3-0.6B` | `pp8@d8192`  | 44.51, 44.13            | 44.32 | 44.11, 43.96            | 44.04 |  0.994x |
+| `Qwen3-0.6B` | `pp4@d16384` | 15.33, 15.31            | 15.32 | 27.83, 27.91            | 27.87 |  1.819x |
+| `Qwen3-0.6B` | `pp8@d16384` | 24.84, 24.70            | 24.77 | 24.82, 24.63            | 24.73 |  0.998x |
+| `Qwen3-1.7B` | `pp4@d8192`  | 21.78, 21.74            | 21.76 | 34.55, 34.60            | 34.58 |  1.589x |
+| `Qwen3-1.7B` | `pp8@d8192`  | 34.14, 34.02            | 34.08 | 34.33, 34.40            | 34.37 |  1.008x |
+
+**Verdict:** Backs `intel-xe-lp-anv-integrated-mrows-sg16`
+(`attn_mrows.subgroup = 16`, `+59%` to `+82%` on deep `pp4`, `pp8` flat); ANV
+spill counts and the `d4096` `TableWithShadow` + S9 order-floor accuracy verdict
+are in [`docs/kernel-tuning.md`](../../kernel-tuning.md).
+
 ### 2026-12-14: deep prefill against llama.cpp (`pp512@d16384`, `pp512@d32768`)
 
 Measured 2026-12-14 on Mesa ANV 26.3.1 (`INFR_DEV=Vulkan0`, `-dev Vulkan0`),

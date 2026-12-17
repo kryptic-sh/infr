@@ -497,7 +497,11 @@ fn defaults_are_the_pre_table_rules() {
         assert_eq!(t.attn_nc_fa_rows, 32, "{id}");
         assert_eq!(t.attn_mrows_mode, super::AttnMrowsMode::Auto, "{id}");
         assert_eq!(t.attn_mrows_gqa_heads, 1, "{id}");
-        assert_eq!(t.attn_mrows_subgroup, 32, "{id}");
+        assert_eq!(
+            t.attn_mrows_subgroup,
+            if xe1_anv_igpu { 16 } else { 32 },
+            "{id}"
+        );
         assert_eq!(
             (t.attn_mrows_min_rows, t.attn_mrows_min_kv),
             if xe1_anv_igpu || rdna2_amdwin_igpu {
@@ -1425,7 +1429,9 @@ fn an_unpinnable_sg_pref_reports_the_width_in_use() {
 /// do, the NVIDIA MX550 (fixed 32), the wave64-only RX 580 (range [64, 64]) and a device with no
 /// known range do not, and take 32 whatever the setting, with the reason in the source. A device
 /// that claims a pinnable range but runs the wave64 path takes 32 too, since that path pins 64 for
-/// every pipeline. With no setting every device resolves 32.
+/// every pipeline. With no rows every device resolves 32; with the built-in table integrated Intel
+/// Xe1 under Mesa ANV takes 16 from `intel-xe-lp-anv-integrated-mrows-sg16` (overridable to 32)
+/// and every other fixture stays at 32.
 #[test]
 fn attn_mrows_subgroup_16_falls_back_where_it_cannot_be_pinned() {
     let ask = |facts: &DeviceFacts| {
@@ -1451,10 +1457,31 @@ fn attn_mrows_subgroup_16_falls_back_where_it_cannot_be_pinned() {
         assert_eq!(src.contains("cannot pin 16"), want == 32, "{id}: {src}");
         let plain = resolve_with(&fixture(id), &Config::default(), &[], None).unwrap();
         assert_eq!(plain.tuning.attn_mrows_subgroup, 32, "{id}");
+        let builtin = resolve_fixture(id, &Config::default());
+        let builtin_want = if id == "intel-rplu-igpu-anv" { 16 } else { 32 };
+        assert_eq!(builtin.tuning.attn_mrows_subgroup, builtin_want, "{id}");
+        let (bv, bsrc) = value_of(&builtin, "attn_mrows.subgroup");
+        assert_eq!(bv, builtin_want.to_string(), "{id}");
+        if id == "intel-rplu-igpu-anv" {
+            assert_eq!(bsrc, "row intel-xe-lp-anv-integrated-mrows-sg16", "{id}");
+        }
     }
+    let back_to_32 = resolve_fixture(
+        "intel-rplu-igpu-anv",
+        &env_cfg(&[("INFR_TUNE", "attn_mrows.subgroup=32")]),
+    );
+    assert_eq!(back_to_32.tuning.attn_mrows_subgroup, 32);
     let mut no_range = fixture("intel-rplu-igpu-anv");
     no_range.subgroup_min = 0;
     no_range.subgroup_max = 0;
+    let r = resolve_with(&no_range, &Config::default(), table::builtin(), None).unwrap();
+    assert_eq!(r.tuning.attn_mrows_subgroup, 32, "no subgroup range (row)");
+    let (v, src) = value_of(&r, "attn_mrows.subgroup");
+    assert_eq!(v, "32", "no subgroup range (row)");
+    assert!(
+        src.contains("[0, 0] cannot pin 16"),
+        "no subgroup range (row): {src}"
+    );
     let r = ask(&no_range);
     assert_eq!(r.tuning.attn_mrows_subgroup, 32, "no subgroup range");
     let (v, src) = value_of(&r, "attn_mrows.subgroup");

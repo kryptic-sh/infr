@@ -198,6 +198,53 @@ under "Dated sweeps and A/Bs", not the summary table.
 spill counts and the `d4096` `TableWithShadow` + S9 order-floor accuracy verdict
 are in [`docs/kernel-tuning.md`](../../kernel-tuning.md).
 
+### 2026-12-14: `attn_nc_fa` f16 K/V staging
+
+Measured 2026-12-14 on Mesa ANV 26.3.1 (`INFR_DEV=Vulkan0`), release builds,
+under `gatr perf` (1-minute load 0.81 at the start, 0.57 at the end). Base is
+`17dd0ca0` (`main`, the P·V reorder tip); new is that plus the change (tested as
+`a2615032`, landed on `main` as `e3157fa9`): `attn_nc_fa.comp` stages K, V and Q
+in shared memory as raw 16-bit pairs (`uvec2`) and widens them to f32 where they
+are read, and the hd=128 and hd=512 builds stage the tile's whole Q once instead
+of a chunk per key block. The builds were alternated base/new for 2 rounds, one
+process per figure: `infr bench <model> -p P -n 0 [-d D] -r 3 --json`, the
+`llama-bench` random-id workload, `unsloth` `Qwen3-0.6B` `Q4_K_M`.
+
+Each figure is the mean of 3 timed reps after `infr bench`'s own untimed warmup
+(`Llama::warmup`, `docs/perf/benchmarking.md`); no rep was dropped. The table
+lists each round's figure.
+
+Output is bit-identical to base: the per-tile dump over every `attn_nc_fa` build
+(`G` 1, 2, 4, `_pvfull` on and off, rows 32 and 64) compared 55,976,960 words in
+each of two input sets, on both devices: the standard inputs, and inputs with a
+third of the elements of Q, K and V scaled by 2^-18 into the f16 subnormal
+range. 0 words differed in each set, on this device and on the MX550. The seven
+`attn_nc_fa` GPU tests pass on both devices (7 of 7). Bit-identity over all 20
+shapes and subnormal/signed-zero f16 inputs was also confirmed on AMD RADV (RX
+7900 XTX and Raphael iGPU) before landing as `e3157fa9`.
+
+| Cell           | base t/s (2 rounds) |   Mean | new t/s (2 rounds) |   Mean | new / base |
+| -------------- | ------------------- | -----: | ------------------ | -----: | ---------: |
+| `pp512`        | 869.88, 876.99      | 873.44 | 884.25, 903.36     | 893.81 |      +2.3% |
+| `pp4096`       | 490.26, 492.14      | 491.20 | 566.52, 571.13     | 568.83 |     +15.8% |
+| `pp512@d16384` | 88.14, 87.87        |  88.01 | 111.04, 111.07     | 111.06 |     +26.2% |
+| `pp512@d32768` | 38.99, 39.01        |  39.00 | 52.05, 52.05       |  52.05 |     +33.5% |
+
+No `llama.cpp` column in this run: its `d16384` figure came from an earlier run,
+and its `d32768` run was killed for host memory.
+
+Not measured for throughput: AMD devices on the non-coopmat flash prefill path
+(RADV GCN, RDNA, and AMD Windows), though the change reaches every device that
+takes it; no `hd256` build, no `hd512` build (`Q_ONCE` at 16 query rows) and no
+`_r64` build. The `_r64` build is not measured because `attn_nc_fa.rows`
+defaults to 32. Only `Qwen3-0.6B` was measured on this device; it is head dim
+128, so the run exercised the `hd128` build with `Q_ONCE` (whole Q staged once)
+alone.
+
+**Verdict:** Landed as the default `attn_nc_fa` staging path (`e3157fa9`; +2.3%
+`pp512`, +15.8% `pp4096`, +26.2% at `d16384`, +33.5% at `d32768`,
+bit-identical).
+
 ### 2026-12-14: deep prefill against llama.cpp (`pp512@d16384`, `pp512@d32768`)
 
 Measured 2026-12-14 on Mesa ANV 26.3.1 (`INFR_DEV=Vulkan0`, `-dev Vulkan0`),
@@ -217,8 +264,8 @@ timed reps after the bench's own untimed warmup, with the reps listed.
 `llama.cpp` is `d8c5a344f` (`ref/llama.cpp`, Vulkan), run as
 `llama-bench -m <gguf> -ngl 99 -dev Vulkan0 -fa auto -r 3 -o json -p 512 -n 0 -d D`;
 its figure is the mean of the 3 samples listed. This is the base arm, before the
-f16 K/V staging (`B-NC-FA-F16-STAGE-BIT-IDENTITY`, parked on
-`office/nc-fa-f16-stage` pending RDNA bit-identity).
+f16 K/V staging (tested as `a2615032` and landed on `main` as `e3157fa9`; see
+"2026-12-14: `attn_nc_fa` f16 K/V staging" above).
 
 | Model        | Cell           | Run | `infr` t/s (3 reps)         | `llama.cpp` t/s (3 samples)       | `infr` / `llama.cpp` |
 | ------------ | -------------- | --- | --------------------------- | --------------------------------- | -------------------: |
@@ -237,9 +284,10 @@ work), as that cell started, and nothing was measured. It was not retried. The
 `Qwen3-1.7B` `d32768` cell and `Qwen3-8B` were not run for lack of memory.
 
 Run B also measured `Qwen3-0.6B` at `17dd0ca0` on this device as the base arm of
-the parked f16 K/V staging A/B: 88.01 t/s at `d16384` and 39.00 t/s at `d32768`
-(means of 2 rounds), against 111.06 and 52.05 with the staging (see
-`B-NC-FA-F16-STAGE-BIT-IDENTITY`, `office/nc-fa-f16-stage`).
+the f16 K/V staging A/B (tested as `a2615032`, landed on `main` as `e3157fa9`):
+88.01 t/s at `d16384` and 39.00 t/s at `d32768` (means of 2 rounds), against
+111.06 and 52.05 with the staging ("2026-12-14: `attn_nc_fa` f16 K/V staging"
+above).
 
 ### 2026-12-14: `attn_nc_fa` P·V reorder
 

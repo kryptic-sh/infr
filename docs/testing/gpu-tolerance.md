@@ -692,16 +692,17 @@ re-judged:
 
 - Intel Xe1, Mesa ANV (`arch IntelXe1`), re-judged on office-infr (Mesa ANV
   26.3.1, `Vulkan0`) with `gpu_seam_tolerance_gemma3` on tree `a2615032` (main
-  plus a bit-identical `attn_nc_fa` change), `INFR_TOL_REFCACHE=on`:
+  plus the bit-identical `attn_nc_fa` f16 K/V staging change, later landed on
+  `main` as `e3157fa9`), `INFR_TOL_REFCACHE=on`:
   `1 test run: 1 passed (1 slow), 59 skipped`.
   `gemma3-1b-gpu-int8-decode-kl-max-xe1` and
   `gemma3-1b-gpu-ub32-int8-decode-kl-max-xe1` stay. Both still fire: prompt 1,
   decode, kl_max `3.6062e-2` at pos 53, over its row limit `3.2494e-2`.
 - NVIDIA MX550, proprietary (`arch NvidiaPreTuring`), re-judged on office-infr
   (driver 620.85.02, `Vulkan1`) with `gpu_seam_tolerance_gemma3` on tree
-  `a2615032`, `INFR_TOL_REFCACHE=on`, a separate run from the Xe1's. It failed
-  only through `forced::settle` naming two stale entries:
-  `gemma3-1b-gpu-int8-first-kl-max-mx550` and
+  `a2615032` (landed on `main` as `e3157fa9`), `INFR_TOL_REFCACHE=on`, a
+  separate run from the Xe1's. It failed only through `forced::settle` naming
+  two stale entries: `gemma3-1b-gpu-int8-first-kl-max-mx550` and
   `gemma3-1b-gpu-ub32-int8-first-kl-max-mx550` (the floor passes those cells),
   which are pruned. `gemma3-1b-gpu-int8-decode-kl-max-mx550` and
   `gemma3-1b-gpu-ub32-int8-decode-kl-max-mx550` stay (prompt 0, decode, kl_max

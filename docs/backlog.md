@@ -50,9 +50,6 @@ edited only by their own machine.
      opens/live-blocks check (ruled out; recorded in `docs/plan/36-heapr.md`).
   2. Next: its remaining parked branches (`office/s9-row-floor`,
      `office/xe1-localize`, `office/xe1-ub32-tap-probe`).
-     `office/nc-fa-f16-stage` has landed on `main` (without its
-     `docs/perf/devices/mx550.md` and `xe1-anv.md` hunks, which `office-infr`
-     owns and can land on its device pages before deleting the branch).
 - **`linux-9060xt-infr` (RX 9060 XT + Ryzen 5 7600 iGPU, RADV):**
   1. `B-S4D-RECYCLER-OTHER-MACHINES` (the `linux-9060xt-infr` subsection).
   2. `B-FA-CAPTURE-GPU-REPLAY` (unblocks `fresh_acc` everywhere),
@@ -111,13 +108,12 @@ edited only by their own machine.
 branch name. linux-9060xt: `rdna4-linux/flash-few-rows`,
 `rdna4-linux/fa-capture`, `rdna4-linux/mrows-min-rows-3-wip`,
 `rdna4-linux/b108-gqa-share`. office-infr: `office/s9-row-floor`,
-`office/xe1-localize`, `office/xe1-ub32-tap-probe` (`office/nc-fa-f16-stage`
-has landed on `main`, minus its `mx550.md`/`xe1-anv.md` hunks).
-windows-9060xt: `windows-9060xt/ub-spread-parked`,
-`windows-9060xt/gqa-fold-parked`, `windows-9060xt/refcache-floor-entries`; its
-`heapr-pool` and `heapr-guard` are fully on main (patch-equivalent) and can be
-deleted. This machine: `xtx-win/coopmat-neg-zero-parked`,
-`xtx-win/s6-pq2_0m-kv-parked`. Open outside pull requests are under `pr/*`.
+`office/xe1-localize`, `office/xe1-ub32-tap-probe`. windows-9060xt:
+`windows-9060xt/ub-spread-parked`, `windows-9060xt/gqa-fold-parked`,
+`windows-9060xt/refcache-floor-entries`; its `heapr-pool` and `heapr-guard` are
+fully on main (patch-equivalent) and can be deleted. This machine:
+`xtx-win/coopmat-neg-zero-parked`, `xtx-win/s6-pq2_0m-kv-parked`. Open outside
+pull requests are under `pr/*`.
 
 **After heapr, the orchestrating machine's queue.**
 
@@ -2925,10 +2921,6 @@ removed from `crates/infr-vulkan/src/tuning/table.toml`:
   (`INFR_DEV=VulkanN cargo test -p infr-vulkan --release --lib llc::tests::llc_sweep -- --ignored --nocapture`),
   which bypasses every row giving the figure and turns the store off, so it
   always measures. Its rows are the published figure only.
-- **Waiting for `docs/perf/devices/xe1-anv.md` (office-infr):** the Xe1 sweep
-  time range (57 sizes, 0.06–1024.00 MiB, `full = true`): ask office-infr to
-  confirm the range against its page (`bc26efcd` shows 1.62–1.65 s); delete this
-  bullet once it does.
 - **Few runs per device.** The run-to-run spread is from five XTX runs (98.67 to
   100.50 MiB) and six Raphael runs, no more, both under the AMD Windows driver
   (the figures are in `plan/26-cache-aware-gpu-sizing.md`, "S1, as built").
@@ -4939,7 +4931,8 @@ submits work to it when the model is resident.
   B):**
   `infr bench unsloth/Qwen3-0.6B-GGUF:Q4_K_M --dev Vulkan1 -p 4096 -n 0 -r 3`
   (`ubatch 1024`) lost its third timed rep in 3 of 4 runs, on both builds of the
-  f16 K/V staging A/B (base `17dd0ca0`, new `a2615032`). Reps in t/s:
+  f16 K/V staging A/B (base `17dd0ca0`, new `a2615032`, landed on `main` as
+  `e3157fa9`). Reps in t/s:
 
   | Build | Round 1                  | Round 2                   |
   | ----- | ------------------------ | ------------------------- |

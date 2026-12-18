@@ -2705,14 +2705,6 @@ ruled-out `attn_nc_fa.pv_unroll8` and `attn_nc_fa.gqa_heads` are in
      55,102 idle; an even split in `Recorder::wide_grid` is bit-identical and
      took `lin_vocab_out` from 2.37 to 2.2 ms (one profile, measured while the
      host write still dominated). Re-measure after this fix.
-   - **Host-sampling copy.** When the host samples (non-greedy, grammar,
-     logprobs: `!(gpu_argmax || gpu_sample)`), `HostLogits::read()` copies the
-     device row through `copy_buffer` → `one_shot`, a second submit plus fence
-     wait per step on top of the forward. Recording the copy in the forward's
-     own command buffer, as an `Op::Copy` from the device row to a host-bound
-     output (`Recorder::copy`; `graph_decode_refusal` does not refuse it), would
-     remove that round trip. The MX550's host-sampling cell gained only +5%,
-     against +13% for greedy. Owner: office-infr, after the reserves work.
 3. **Slice 16 — Optimize `attn_partial_mrows.comp` (`Xe1` & `MX550`
    `pp2`/`pp4`/`pp8@depth`, -11% to -49%):**
    - `INFR_PROF_OPS=1` on `Xe1 Q17 pp4@8k` proved `attn_partial_mrows_c256_bda`

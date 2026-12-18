@@ -478,6 +478,12 @@ pub(super) struct DecodeHandles {
     // `None` for headless builds (`logits_rows == 0` — the batched-prefill chunks, whose logits
     // nothing consumes); `Some` everywhere else.
     logits: Option<TensorId>,
+    // Host-visible copy target for a staged decode logits row (`copy_logits_to_host` on `build`):
+    // `Some` when the graph appends an in-graph `Op::Copy` from `logits` (post-softcap) into this
+    // Output so the transfer runs inside the forward command buffer instead of a separate
+    // `be.copy_buffer` (`one_shot` submit + fence wait). `None` when the LM head writes directly
+    // or the host does not read the logits on this graph.
+    logits_host: Option<TensorId>,
     // MTP h-tap (issue #33, docs/models/mtp.md): the LM-head INPUT — the same rows `logits` was
     // computed from, one op earlier (post-`output_norm`, pre-`w_lm`). `Some` only when `build`
     // was called with `h_tap: true`; `None` for every ordinary caller (no extra op, no extra
@@ -2387,6 +2393,10 @@ pub(crate) fn generate_dense_backend_bound(
                  h_tap: bool,
                  gpu_argmax: bool,
                  gpu_sample: bool,
+                 // Append an in-graph `Op::Copy` from `logits` (post-softcap) into a host-visible
+                 // Output (`DecodeHandles::logits_host`) when the LM head writes a device-local
+                 // buffer and the host will read this step's logits.
+                 copy_logits_to_host: bool,
                  // build the graph input as TOKEN IDS + an in-graph EmbedGather (gpu_embed
                  // callers) instead of the host-embedded f32 `hidden` rows.
                  use_ids: bool,
@@ -2413,6 +2423,10 @@ pub(crate) fn generate_dense_backend_bound(
         assert!(
             l_end == c.n_layer || logits_rows == 0,
             "a partial layer span cannot carry the LM head (logits_rows={logits_rows})"
+        );
+        assert!(
+            !copy_logits_to_host || logits_rows > 0,
+            "cannot copy logits to host on a headless build (logits_rows={logits_rows})"
         );
         // gemma4-E2B's layer loop reads `per_layer_inp`, which the PROLOGUE computes — a span that
         // skips the prologue has no way to hand it over (it is a whole `[batch, n_layer*npl]`
@@ -5507,7 +5521,7 @@ pub(crate) fn generate_dense_backend_bound(
         }
         // LM-head tail — skipped entirely for headless builds (`logits_rows == 0`, the batched
         // prefill chunks: see `logits`' declaration above).
-        let (h_out, tok_id, u_in) = if let Some(logits) = logits {
+        let (h_out, logits_host, tok_id, u_in) = if let Some(logits) = logits {
             g.push(Op::RmsNorm {
                 x: hidden,
                 weight: w_out_norm,
@@ -5571,6 +5585,25 @@ pub(crate) fn generate_dense_backend_bound(
                     n: (c.vocab * logits_rows) as u32,
                 });
             }
+            // Staged host-read logits copy: when the LM head wrote a device-local buffer and the
+            // host will read this step's logits, copy `logits` into the host-visible Output inside
+            // the same command buffer instead of issuing a second `be.copy_buffer` (`one_shot`
+            // submit + fence wait) after `execute`. Emitted after `Softcap` so the copied row is
+            // final, and before any `Argmax`/`Sample` so the single COMPUTE -> COMPUTE|TRANSFER
+            // barrier covers both consumers.
+            let logits_host = if copy_logits_to_host {
+                let lh = g.output(f32d(c.vocab * logits_rows));
+                g.push(Op::Copy {
+                    src: logits,
+                    src_off: 0,
+                    dst: lh,
+                    dst_off: 0,
+                    n: (c.vocab * logits_rows) as u32,
+                });
+                Some(lh)
+            } else {
+                None
+            };
             // GPU-resident sampling: pick the token ON the device so only the 4-byte id crosses
             // back to the host (the [vocab] logits stay in VRAM). Appended last so it reads the
             // final (softcapped) logits. Greedy = Op::Argmax; stochastic = Op::Sample with the
@@ -5602,9 +5635,9 @@ pub(crate) fn generate_dense_backend_bound(
             } else {
                 (None, None)
             };
-            (h_out, tok_id, u_in)
+            (h_out, logits_host, tok_id, u_in)
         } else {
-            (None, None, None)
+            (None, None, None, None)
         };
         (
             g,
@@ -5618,6 +5651,7 @@ pub(crate) fn generate_dense_backend_bound(
                 sc_embt: sc_embt_id,
                 temp_inv: temp_inv_id,
                 logits,
+                logits_host,
                 h_out,
                 tok_ids,
                 u_in,
@@ -5840,6 +5874,7 @@ pub(crate) fn generate_dense_backend_bound(
                 false, // MTP h-tap: diffusion-gemma denoise never taps
                 false, // gpu_argmax: denoise samples via the EB reducer, not Op::Argmax
                 false, // gpu_sample: same
+                false, // copy_logits_to_host: denoise binds sc_ping or direct Readback directly
                 false, // use_ids: the canvas rows are soft-embeds, not token ids
                 false, // mtp_verify: DG denoise is never an MTP-verify batch
                 None,  // span: the whole model in one graph
@@ -6149,6 +6184,7 @@ pub(crate) fn generate_dense_backend_bound(
             want_h,
             gpu_verify_ids,
             false,
+            false, // copy_logits_to_host: verify uses HostLogits::direct
             false,
             true, // mtp_verify: this IS the speculative-VERIFY batched forward
             None, // span: the whole model in one graph
@@ -6651,6 +6687,7 @@ pub(crate) fn generate_dense_backend_bound(
                         false,
                         false,
                         false,
+                        false, // copy_logits_to_host: prefill tap uses HostLogits::direct
                         // The token-id input + in-graph gather belong to the span that STARTS the
                         // stack; a later span reads the residual stream that one left behind.
                         gpu_embed && span.start == 0,
@@ -6859,6 +6896,8 @@ pub(crate) fn generate_dense_backend_bound(
     // acquires the `StepGate` baton — on normal exit, on `?`, and on panic unwind — without ever
     // re-entering the non-reentrant ticket lock (any inner `_gp` in the decode loop or mutations
     // block drops before `ro` does).
+    let ro_copy_logits_to_host =
+        host_logits.host_copy_target().is_some() && !(gpu_argmax || gpu_sample);
     let ro = GatedPlan::new(
         req,
         if dyn_replay {
@@ -6867,7 +6906,17 @@ pub(crate) fn generate_dense_backend_bound(
             // holds and records on execute too.
             let _gp = req.and_then(|r| r.gate_pass());
             let (mut g, h) = build(
-                1, 0, 1, false, None, false, false, gpu_argmax, gpu_sample, gpu_embed,
+                1,
+                0,
+                1,
+                false,
+                None,
+                false,
+                false,
+                gpu_argmax,
+                gpu_sample,
+                ro_copy_logits_to_host,
+                gpu_embed,
                 false, // mtp_verify: ordinary per-token decode, not MTP verify
                 None,  // span: the whole model in one graph
             );
@@ -6906,6 +6955,14 @@ pub(crate) fn generate_dense_backend_bound(
                 h.logits.expect("decode build has logits"),
                 host_logits.target(),
             );
+            if let Some(lh) = h.logits_host {
+                b.bind(
+                    lh,
+                    host_logits
+                        .host_copy_target()
+                        .expect("logits_host implies staged HostLogits"),
+                );
+            }
             if let Some(tid) = h.tok_id {
                 b.bind(tid, id_out);
             }
@@ -7206,15 +7263,30 @@ pub(crate) fn generate_dense_backend_bound(
         let t_setup = std::time::Instant::now();
         let (setup_el, exec_el);
         *written_end = (*written_end).max(pos + 1);
-        if let Some((plan, b)) = ro.as_ref() {
+        let step_copied_logits = if let Some((plan, b)) = ro.as_ref() {
             // Record-once path: reuse the single compiled plan + bindings (no per-token rebuild).
             setup_el = t_setup.elapsed();
             let t_exec = std::time::Instant::now();
             be.execute(plan.as_ref(), b).map_err(|e| anyhow!("{e}"))?;
             exec_el = t_exec.elapsed();
+            ro_copy_logits_to_host
         } else {
+            let copy_logits_to_host = host_logits.host_copy_target().is_some()
+                && is_decode
+                && at_frontier
+                && !(gpu_argmax || gpu_sample);
             let (g, h) = build(
-                1, pos, 1, false, None, false, want_h, gpu_argmax, gpu_sample, gpu_embed,
+                1,
+                pos,
+                1,
+                false,
+                None,
+                false,
+                want_h,
+                gpu_argmax,
+                gpu_sample,
+                copy_logits_to_host,
+                gpu_embed,
                 false, // mtp_verify: ordinary per-token decode, not MTP verify
                 None,  // span: the whole model in one graph
             );
@@ -7251,6 +7323,14 @@ pub(crate) fn generate_dense_backend_bound(
                 h.logits.expect("decode build has logits"),
                 host_logits.target(),
             );
+            if let Some(lh) = h.logits_host {
+                b.bind(
+                    lh,
+                    host_logits
+                        .host_copy_target()
+                        .expect("logits_host implies staged HostLogits"),
+                );
+            }
             if let Some(tid) = h.tok_id {
                 b.bind(tid, id_out);
             }
@@ -7264,7 +7344,8 @@ pub(crate) fn generate_dense_backend_bound(
             let t_exec = std::time::Instant::now();
             be.execute(plan.as_ref(), &b).map_err(|e| anyhow!("{e}"))?;
             exec_el = t_exec.elapsed();
-        }
+            copy_logits_to_host
+        };
         // This step wrote `cur[pos]`'s KV row (a prompt token, a fed generated token, or a fed
         // grammar-forced token — all kept). The final sampled token and any forced tokens queued
         // past the frontier are pushed AFTER this and never re-enter the loop, so they stay
@@ -7284,7 +7365,11 @@ pub(crate) fn generate_dense_backend_bound(
             // entirely — the sampled id is read below (4 bytes). The one-time `logits_out` hook
             // still wants the full row.
             if !(gpu_argmax || gpu_sample) || logits_out.is_some() {
-                host_logits.read(be, &mut logits)?;
+                if step_copied_logits {
+                    host_logits.read_copied(be, &mut logits)?;
+                } else {
+                    host_logits.read(be, &mut logits)?;
+                }
             }
             // Phase-1 DiffusionGemma validation hook (see the param doc): this is the FIRST
             // is_decode row — the causal prefill's last-token logits — captured before sampling

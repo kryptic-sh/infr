@@ -187,6 +187,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Host-sampled decode steps with a staged device-local logits row now record
+  the device-to-host copy inside the forward command buffer as an in-graph
+  `Op::Copy`** (`HostLogits::host_copy_target` / `HostLogits::read_copied`),
+  eliminating the per-step `be.copy_buffer` (`one_shot` submit + fence wait) on
+  both the record-once decode replay and static per-token paths while leaving
+  GPU-sampled steps and standalone `HostLogits::read` callers unchanged.
+  Bit-identical to direct placement (`seam::logits` 9/9 PASS on `Vulkan1` and
+  `Vulkan0`); measured on NVIDIA MX550 (driver `620.85.02`, `gatr perf`,
+  `A, B, B, A, A, B` 3 rounds/arm): `Qwen3-0.6B` `Q4_K_M` `tg128` host-sample
+  `142.05` → `145.45` t/s (`+2.40%`), `tg64@d4096` host-sample `82.04` → `82.92`
+  (`+1.08%`), `gemma-3-1b-it` `Q4_K_M` `tg128` host-sample `77.09` → `78.63`
+  (`+2.00%`), with `Qwen3-0.6B` GPU-greedy control flat (`150.43` → `150.83`,
+  `+0.27%`) (`docs/perf/devices/mx550.md`, `docs/kernel-tuning.md`).
 - **`gemm.mmq_lo` now supports per-dtype `@<format>` overrides (`MMQ_DTYPES`),
   and integrated Intel Xe1 under Mesa ANV disables two-code activations for
   `Q2_0` and `PQ2_0` (`intel-xe-lp-anv-integrated-mmq-lo-q2-off`).** Single-code

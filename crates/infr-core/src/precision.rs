@@ -427,15 +427,33 @@ pub enum Part {
 
 /// The identity the precision report gives `graph`: whether it is an MTP verify forward
 /// ([`Graph::mtp_verify`](crate::graph::Graph::mtp_verify), which lowers the trunk's ops through
-/// other kernels), its op count and each op's kind, in order. The graphs of one forward shape (the
-/// chunks of a prefill, the decode graph each token) share it; a verify forward, or a graph of
-/// other ops, does not. Stable within one build.
+/// other kernels), its op count and each op's kind, in order. Trailing host-readback
+/// [`Op::Copy`] ops whose destination is a [`TensorKind::Output`](crate::graph::TensorKind::Output)
+/// are trimmed before hashing: a discrete GPU with staged device-local logits appends such a copy
+/// on host-sampled steps while direct-placement backends (including
+/// `CpuBackend::reference_emulating`) omit it, and a trailing readback copy never alters any
+/// compute op or any classified op's index. The graphs of one forward shape (the chunks of a
+/// prefill, the decode graph each token) share it; a verify forward, or a graph of other ops, does
+/// not. Stable within one build.
 pub fn graph_id(graph: &crate::graph::Graph) -> u64 {
+    use crate::graph::TensorKind;
     use std::hash::{Hash, Hasher};
+    let mut end = graph.ops.len();
+    while let Some(Op::Copy { dst, .. }) = end.checked_sub(1).and_then(|i| graph.ops.get(i)) {
+        if !graph
+            .tensors
+            .get(dst.0 as usize)
+            .is_some_and(|t| t.kind == TensorKind::Output)
+        {
+            break;
+        }
+        end -= 1;
+    }
+    let ops = &graph.ops[..end];
     let mut h = std::hash::DefaultHasher::new();
     graph.mtp_verify.hash(&mut h);
-    graph.ops.len().hash(&mut h);
-    for op in &graph.ops {
+    ops.len().hash(&mut h);
+    for op in ops {
         std::mem::discriminant(op).hash(&mut h);
     }
     h.finish()
@@ -1412,6 +1430,91 @@ mod tests {
         let r = PrecisionReport::from_tags(&[a, c], &[], &[]);
         assert_eq!(r.decode.ops.len(), 2);
         assert!(r.decode.conflicts.is_empty(), "{r}");
+    }
+
+    /// Trailing `Op::Copy` ops into a `TensorKind::Output` tensor do not change `graph_id` (so a
+    /// staged discrete GPU appending an in-graph logits readback copy matches the direct-placement
+    /// `CpuBackend::reference_emulating` graph), while an `Op::Copy` into a non-`Output` tensor or
+    /// a non-trailing `Op::Copy` still changes `graph_id`.
+    #[test]
+    fn graph_id_ignores_only_trailing_output_copies() {
+        use crate::graph::{Graph, Op};
+        use crate::TensorDesc;
+        let f32_64 = || TensorDesc::new(vec![64], DType::F32);
+        let mut base = Graph::new();
+        let x = base.internal(f32_64());
+        let y = base.output(f32_64());
+        let w = base.weight(TensorDesc::new(vec![64], DType::Q4K));
+        let lin = |src, dst| Op::Linear {
+            x: src,
+            weight: w,
+            dst,
+            m: 1,
+            in_f: 64,
+            out_f: 1,
+            w_off: 0,
+        };
+        base.push(lin(x, y));
+
+        // 1. Trailing Op::Copy into an Output tensor keeps the exact same graph_id.
+        let mut with_trailing_out = base.clone();
+        let host_out = with_trailing_out.output(f32_64());
+        with_trailing_out.push(Op::Copy {
+            src: y,
+            src_off: 0,
+            dst: host_out,
+            dst_off: 0,
+            n: 64,
+        });
+        assert_eq!(
+            graph_id(&base),
+            graph_id(&with_trailing_out),
+            "trailing Output Op::Copy must not change graph_id"
+        );
+
+        // 2. Trailing Op::Copy into an Internal (scratch) tensor changes graph_id.
+        let mut with_scratch_copy = base.clone();
+        let scratch = with_scratch_copy.internal(f32_64());
+        with_scratch_copy.push(Op::Copy {
+            src: y,
+            src_off: 0,
+            dst: scratch,
+            dst_off: 0,
+            n: 64,
+        });
+        assert_ne!(
+            graph_id(&base),
+            graph_id(&with_scratch_copy),
+            "Op::Copy into Internal scratch must still change graph_id"
+        );
+
+        // 3. Non-trailing Op::Copy (even into Output, e.g. h_tap before LM head) changes graph_id.
+        let mut with_mid_out_copy = Graph::new();
+        let x2 = with_mid_out_copy.internal(f32_64());
+        let y2 = with_mid_out_copy.output(f32_64());
+        let w2 = with_mid_out_copy.weight(TensorDesc::new(vec![64], DType::Q4K));
+        let tap_out = with_mid_out_copy.output(f32_64());
+        with_mid_out_copy.push(Op::Copy {
+            src: x2,
+            src_off: 0,
+            dst: tap_out,
+            dst_off: 0,
+            n: 64,
+        });
+        with_mid_out_copy.push(Op::Linear {
+            x: x2,
+            weight: w2,
+            dst: y2,
+            m: 1,
+            in_f: 64,
+            out_f: 1,
+            w_off: 0,
+        });
+        assert_ne!(
+            graph_id(&base),
+            graph_id(&with_mid_out_copy),
+            "non-trailing Output Op::Copy shifts op indices and must change graph_id"
+        );
     }
 
     /// An op's lists do not depend on the order its tags arrived in.

@@ -9,8 +9,11 @@
 //! the head itself, so a session's decode row ([`HostLogits::session_row`]) gives the head a
 //! device-local buffer instead and the row crosses in one bulk copy, only on a step whose logits
 //! the host reads.
-//! [`HostLogits::read`] is the only way to the host copy, so a reader cannot skip the copy and
-//! read an earlier step's logits.
+//! On host-sampled decode steps, the runner appends an in-graph `Op::Copy` from
+//! [`HostLogits::target`] into [`HostLogits::host_copy_target`] so the transfer runs inside the
+//! forward command buffer (no second submit or fence wait), and reads the result with
+//! [`HostLogits::read_copied`]. Every other reader goes through [`HostLogits::read`], which
+//! performs the copy itself so a reader cannot skip the copy and read an earlier step's logits.
 
 use anyhow::{anyhow, Result};
 use infr_core::backend::{Backend, Buffer, BufferUsage};
@@ -88,6 +91,34 @@ impl HostLogits {
         self.dev.as_deref().unwrap_or(self.host.as_ref())
     }
 
+    /// The host-visible copy destination when the LM head writes a device-local buffer, or `None`
+    /// when it writes the host buffer directly.
+    ///
+    /// A forward that appends an in-graph `Op::Copy` from [`Self::target`] into this buffer
+    /// completes the device-to-host transfer inside the same command buffer, allowing the caller to
+    /// download the row with [`Self::read_copied`] without a second submit and fence wait.
+    pub(crate) fn host_copy_target(&self) -> Option<&dyn Buffer> {
+        self.dev.is_some().then_some(self.host.as_ref())
+    }
+
+    /// Download the logits already copied into [`Self::host_copy_target`] by an in-graph `Op::Copy`
+    /// in the just-completed forward, into `dst` (its first `dst.len()` values).
+    ///
+    /// Only call this when the preceding forward actually executed that in-graph copy; callers
+    /// whose forward did not record the copy must use [`Self::read`].
+    pub(crate) fn read_copied(&self, be: &dyn Backend, dst: &mut [f32]) -> Result<()> {
+        debug_assert!(
+            self.dev.is_some(),
+            "read_copied requires a staged HostLogits whose forward executed the in-graph Op::Copy"
+        );
+        #[cfg(test)]
+        if self.dev.is_some() {
+            test_hooks::IN_GRAPH_COPIES.with(|c| c.set(c.get() + 1));
+        }
+        be.download(self.host.as_ref(), bytemuck::cast_slice_mut(dst))
+            .map_err(|e| anyhow!("{e}"))
+    }
+
     /// The logits the last execute wrote into [`Self::target`], into `dst` (its first
     /// `dst.len()` values).
     pub(crate) fn read(&self, be: &dyn Backend, dst: &mut [f32]) -> Result<()> {
@@ -114,9 +145,9 @@ fn write_direct(host: &dyn Buffer) -> bool {
         || infr_vulkan::mapped_device_local(host).unwrap_or(true)
 }
 
-/// The tests' handles on the choice: a forced placement, and a count of the copies
-/// [`HostLogits::read`] made, so a test can show which path ran. Per thread: a generation runs on
-/// its caller's.
+/// The tests' handles on the choice: a forced placement, and counts of the standalone
+/// (`be.copy_buffer`) and in-graph (`Op::Copy`) copies made on this thread, so a test can show
+/// which path ran. Per thread: a generation runs on its caller's.
 #[cfg(test)]
 pub(crate) mod test_hooks {
     use std::cell::Cell;
@@ -125,8 +156,12 @@ pub(crate) mod test_hooks {
         /// `Some(direct)` overrides [`super::write_direct`] for session rows allocated on this
         /// thread.
         pub(crate) static FORCE_DIRECT: Cell<Option<bool>> = const { Cell::new(None) };
-        /// Device-to-host copies [`super::HostLogits::read`] made on this thread.
+        /// Standalone device-to-host copies (`be.copy_buffer`) [`super::HostLogits::read`] made on
+        /// this thread.
         pub(crate) static COPIES: Cell<u64> = const { Cell::new(0) };
+        /// In-graph device-to-host copies (`Op::Copy`) downloaded via
+        /// [`super::HostLogits::read_copied`] on this thread.
+        pub(crate) static IN_GRAPH_COPIES: Cell<u64> = const { Cell::new(0) };
     }
 }
 

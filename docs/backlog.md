@@ -349,27 +349,6 @@ entry or doc it concerns and the line here is deleted.
   but breaks clients that always send `high`. Recommended: (a) now, and (c) over
   (b) when the field lands. From phase 28's S7.
 
-### B-RELEASE-SHARED-ACTIONS — move the release publish jobs onto kryptic-sh/actions (2026-12-15)
-
-**Kind:** CI work, unassigned. It was queued for office-infr and taken off its
-queue on 2026-12-15, when the owner gave that machine to Intel and NVIDIA
-kernels only.
-
-The publish jobs in `.github/workflows/ci.yml` (`aur-bin`, `brew-tap`,
-`scoop-bucket`, the crates.io publish and the GitHub release) are written out in
-this repo. kryptic-sh/actions has shared actions for each (`aur-bin`,
-`brew-tap`, `scoop-bucket`, `crates-publish`, `github-release`), which tmxr's
-and heapr's `ci.yml` already call. What the move needs:
-
-- Use v0.6.3 or later, which includes the v0.6.1 (`aur-bin` refusing empty
-  completions or man output) and v0.6.2 (`rust-setup` on Windows with a
-  toolchain file) fixes plus `mirror.gcr.io` default images for Alpine and Arch.
-- Keep the inputs, secret names and gating identical; read each `action.yml` for
-  its inputs.
-- Dry-run from a branch through each action's no-push or rehearse mode, where it
-  has one; nothing may publish from the branch. The first real check is the next
-  release, which must be watched to a confirmed publish on every channel.
-
 ### B-RDNA4-RADV-MROWS-MIN-ROWS — an RDNA4 RADV row for `attn_mrows.min_rows = 3`, written and held on a branch (2026-12-14)
 
 **What it is.** On the RX 9060 XT (RADV), 2- to 4-token turns deep in the cache
@@ -10750,9 +10729,9 @@ refusal that says so.
 Windows and both macOS arches in the `dist` matrix on every `main` push. On a
 `v*` tag, `publish-github-release` attaches the archives, `SHA256SUMS` and a
 completions plus man page tarball, and then `publish-crates`, `aur-bin`,
-`brew-tap` and `scoop-bucket` publish from `pkg/*.in` (decided 2026-10-29:
-crates.io, AUR, Homebrew and Scoop). Their secrets are kryptic-sh organisation
-secrets visible to every repo. The shipped binaries are built with
+`brew-tap` and `scoop-bucket` publish through `kryptic-sh/actions` (decided
+2026-10-29: crates.io, AUR, Homebrew and Scoop). Their secrets are kryptic-sh
+organisation secrets visible to every repo. The shipped binaries are built with
 `CARGO_PROFILE_RELEASE_STRIP=debuginfo`, so profiling a release build with line
 attribution means building it locally. What is NOT done:
 

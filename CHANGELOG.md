@@ -187,6 +187,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Release publish jobs in `.github/workflows/ci.yml`
+  (`publish-github-release`, `publish-crates`, `aur-bin`, `brew-tap`,
+  `scoop-bucket`) now use the shared `kryptic-sh/actions` actions pinned at
+  `v0.6.4`** (`70a74f0c11e1d292a9f60511fd4e47a1ee1da217`). `aur-bin`,
+  `brew-tap`, and `scoop-bucket` now skip prerelease tags
+  (`!contains(github.ref_name, '-')`) and generate their package files directly
+  from action inputs (including `aur-bin`'s non-empty check on generated
+  completions/man output and `brew-tap`'s `brew style` validation), removing the
+  obsolete `pkg/aur/PKGBUILD-bin.in`, `pkg/homebrew/infr.rb.in`, and
+  `pkg/scoop/infr.json.in` templates while keeping `pkg/aur/LICENSE` and
+  `pkg/aur/.gitignore`.
 - **Host-sampled decode steps with a staged device-local logits row now record
   the device-to-host copy inside the forward command buffer as an in-graph
   `Op::Copy`** (`HostLogits::host_copy_target` / `HostLogits::read_copied`),

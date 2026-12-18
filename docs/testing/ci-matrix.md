@@ -158,16 +158,17 @@ because the toolchain action's `RUSTFLAGS` replaces `.cargo/config.toml`'s
   `Check per-target settings`, fails on an unknown target family, a runner of
   the wrong OS, or a macOS target with no deployment floor.
 - **Every action is pinned to a commit**, with its exact version tag in a
-  trailing comment (`@<sha> # vX.Y.Z`), and `aur-bin`'s `archlinux` image to a
-  digest: the release jobs hold a `contents: write` token and the AUR and
-  crates.io credentials, so a re-pointed upstream tag must not reach them.
-  Dependabot (`.github/dependabot.yml`, GitHub Actions only) proposes a new
-  major each Monday, for the workflows and for the composite actions under
+  trailing comment (`@<sha> # vX.Y.Z`): the release jobs hold a
+  `contents: write` token and the AUR, Homebrew, Scoop and crates.io
+  credentials, so a re-pointed upstream tag must not reach them. Dependabot
+  (`.github/dependabot.yml`, GitHub Actions only) proposes a new major each
+  Monday, for the workflows and for the composite actions under
   `.github/actions/`, which it scans only because `directories` lists them;
   minors and patches are bumped by hand, re-resolving the tag's commit with
-  `gh api`. The image digest is refreshed by hand from Docker Hub, which is why
-  `aur-bin` refreshes `archlinux-keyring` and then runs a full `pacman -Su`
-  before installing.
+  `gh api`. The `aur-bin` shared action (`kryptic-sh/actions/aur-bin`) pins its
+  own `mirror.gcr.io` Arch image by digest and runs
+  `pacman -Sy archlinux-keyring` followed by `pacman -Su` inside `docker run`
+  before generating `.SRCINFO`.
 - **`rust-toolchain.toml` names `stable`,** but every job still passes
   `toolchain:` to `setup-rust-toolchain`, which installs that toolchain and sets
   it as a `rustup override` for the checkout; the override outranks the file.

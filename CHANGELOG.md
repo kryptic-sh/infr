@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-18
+
 ### Breaking
 
 - **`gemm.mmq_lo` gains a per-dtype `@<format>` qualifier axis (`MMQ_DTYPES`),
@@ -44,8 +46,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **`attn_split.rows_x` Vulkan tuning parameter** (default `false`; enabled on
   integrated AMD RDNA2 under Mesa RADV via
-  `radv-rdna2-integrated-attn-split-rows-x` and on NVIDIA MX550 via
-  `nvidia-mx550-attn-split-rows-x`, see Changed below): switches static small-m
+  `radv-rdna2-integrated-attn-split-rows-x`, and on NVIDIA MX550 via
+  `nvidia-mx550-attn-split-rows-x` — see Changed below): switches static small-m
   (`rows > 1`) split-K attention pass 1 (`attn_partial.comp`) to the row-major
   `-DROWS_X` grid `(rows * group, n_chunks, nkv)` so every reader of one
   `(kvh, chunk)` K/V slice runs consecutively along `x` for L2 reuse, while
@@ -178,12 +180,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   line to stderr, so two builds' per-forward counts can be diffed. K counts the
   blocks the pool made during the call, which the net change hides when a
   forward opens a block and destroys it again, and X is the bytes of the
-  device-local empty blocks the pool holds after it. The count is the pool's
-  blocks plus the backend's own allocations (P2P and UMA-probe imports are
-  counted), read at the start and end of the backend's `execute` call alone:
-  allocations between forwards show as a gap from one AFTER to the next BEFORE,
-  and a forward that opens and frees a block shows 0. Reading the count takes
-  the pool lock to sum its block counters; with the switch off nothing is read.
+  device-local empty blocks the pool holds after it. The count is the `heapr`
+  pool's live blocks plus the backend's raw allocations (P2P and UMA-probe
+  imports), read at the start and end of the backend's `execute` call alone:
+  allocations between forwards show as a gap from one `AFTER` to the next
+  `BEFORE`, while a forward that opens and frees a block nets to 0 in
+  `BEFORE -> AFTER` and still reports the open in `opened K`. Reading the count
+  takes the pool lock to sum its block counters; with the switch off nothing is
+  read.
 
 ### Changed
 
@@ -317,12 +321,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   RX 7900 XTX (Mesa 26.3.1 RADV, ABBA means against `attn_flash.row_own = true`)
   by `+12.9%` to `+44.5%`: `Qwen3-0.6B` `pp512@d16384` `6193.43` → `8948.90` t/s
   (`+44.5%`), `pp512@d32768` `3419.39` → `4579.50` (`+33.9%`), `pp32000@d0`
-  `6586.09` → `8763.72` (`+33.1%`), `pp8@d16384` `714.50` → `689.95` (`-3.4%`);
-  `Qwen3-8B` `pp512@d16384` `1662.67` → `2022.26` (`+21.6%`), `pp512@d32768`
-  `1077.68` → `1284.15` (`+19.2%`), `pp16@d32768` `279.31` → `327.50`
-  (`+17.3%`), `pp32000@d0` `1730.59` → `1953.52` (`+12.9%`)
-  (`docs/kernel-tuning.md`, `docs/perf/devices/rx7900xtx-radv.md`,
-  `docs/perf/vulkan-long-context.md`).
+  `6586.09` → `8763.72` (`+33.1%`), `pp8@d16384` `714.50` → `689.95` (`-3.4%`,
+  subsequently lifted to `1273.33` t/s on GQA models by
+  `radv-rdna3-flash-gqa-fold` above); `Qwen3-8B` `pp512@d16384` `1662.67` →
+  `2022.26` (`+21.6%`), `pp512@d32768` `1077.68` → `1284.15` (`+19.2%`),
+  `pp16@d32768` `279.31` → `327.50` (`+17.3%`), `pp32000@d0` `1730.59` →
+  `1953.52` (`+12.9%`) (`docs/kernel-tuning.md`,
+  `docs/perf/devices/rx7900xtx-radv.md`, `docs/perf/vulkan-long-context.md`).
 
 - **Integrated Intel Xe1 under Mesa ANV now enables `attn_mrows.subgroup = 16`
   (`intel-xe-lp-anv-integrated-mrows-sg16`).** Switching the rows-batched
@@ -376,11 +381,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   show them gone, so the retry is judged on the release. On such a device
   `VramInfo::held`, and so the `available` figure of `infr serve`'s `/status`
   and `infr tune show`, also counts the empty device-local blocks;
-  `VramInfo::alloc_room`, which every context fit and placement budgets against,
-  is unchanged. The `kv.overflow` placement (`INFR_KV_OVERFLOW`) and the
-  unified-memory spill now give back the held buffers and the empty blocks
-  before they send a buffer off the device for want of room, so memory the
-  backend held but did not use no longer pushes a KV buffer to system RAM.
+  `VramInfo::alloc_room` itself is unchanged (context fitting still budgets
+  against it directly, while `kv.overflow` spill pricing and cold-init refusal
+  add `Backend::device_reclaimable` on top; see Added above). The `kv.overflow`
+  placement (`INFR_KV_OVERFLOW`) and the unified-memory spill now give back the
+  held buffers and the empty blocks before they send a buffer off the device for
+  want of room, so memory the backend held but did not use no longer pushes a KV
+  buffer to system RAM.
 
 - **The non-coopmat flash prefill (`attn_nc_fa`, the path where cooperative
   matrix is unavailable) runs its P·V sum faster.** Each V row is now read once
@@ -405,13 +412,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   capability, so the tier no longer needs 16-bit storage
   (`StorageBuffer16BitAccess`) or `shaderFloat16`. Prefill throughput, 2
   alternated rounds each, mean of 3 timed reps, raw t/s base → new: Intel Xe1
-  `Qwen3-0.6B` `pp512` 873.44 → 893.81, `pp4096` 491.20 → 568.83,
-  `pp512@d16384` 88.01 → 111.06, `pp512@d32768` 39.00 → 52.05; NVIDIA MX550
-  `Qwen3-0.6B` `pp512` 2795.84 → 2890.23, `gemma-3-1b-it` `pp512@d16384` 1226.86
-  → 1335.34 (`llama.cpp` 1229.37) and `pp512@d32768` 921.55 → 1021.24
-  (`llama.cpp` 951.43). MX550 `pp4096` is not reported: its reps were unstable
-  on both builds (`docs/perf/devices/mx550.md`). Throughput not yet measured on
-  AMD.
+  `Qwen3-0.6B` `pp512` 873.44 → 893.81, `pp4096` 491.20 → 568.83, `pp512@d16384`
+  88.01 → 111.06, `pp512@d32768` 39.00 → 52.05; NVIDIA MX550 `Qwen3-0.6B`
+  `pp512` 2795.84 → 2890.23, `gemma-3-1b-it` `pp512@d16384` 1226.86 → 1335.34
+  (`llama.cpp` 1229.37) and `pp512@d32768` 921.55 → 1021.24 (`llama.cpp`
+  951.43). MX550 `pp4096` is not reported: its reps were unstable on both builds
+  (`docs/perf/devices/mx550.md`). Throughput not yet measured on AMD.
 - **The tolerance gate's order floor now also applies to `Int8` on a float KV
   cache.** In 0.8.0 the floor covered the float classes only (`F32`,
   `F16-operand`, `BF16-operand`); the quantized-KV and `FP8` classes keep plain
@@ -469,10 +475,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   made with `VkMemoryDedicatedAllocateInfo` and the device-address flag like
   every other dedicated block, and its budget treatment is unchanged: the spill
   is checked by the VRAM guard before it is made, the host KV is not, and a
-  system ring is charged only on unified memory. The `INFR_PROF_VRAM` count
-  `live memory objects` is the same number, now all heap blocks but the P2P and
-  UMA-probe imports; the breakdown's last line now counts these allocations in
-  both the tally and the heap's own count of its blocks.
+  system ring is charged only on unified memory. In `INFR_PROF_VRAM=1` (see
+  Added above), these allocations count as `heapr` heap blocks alongside every
+  other pooled or dedicated block, leaving only P2P and UMA-probe imports
+  outside the heap.
 
 ### Fixed
 
@@ -506,10 +512,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   budgeting.** `staging_heap_budget_below_size_from` previously returned `true`
   whenever the staging heap's `heapBudget` was below its size, so on ReBAR
   discrete GPUs where the staging type lives in the card's main VRAM heap,
-  desktop VRAM usage falsely set `staging_ring_doubled` to `true` and charged
-  2x for the upload staging ring. It now returns `false` when the staging heap
-  is the largest `DEVICE_LOCAL` heap (`size >= largest_local`), doubling only
-  for a separate small BAR window.
+  desktop VRAM usage falsely set `staging_ring_doubled` to `true` and charged 2x
+  for the upload staging ring. It now returns `false` when the staging heap is
+  the largest `DEVICE_LOCAL` heap (`size >= largest_local`), doubling only for a
+  separate small BAR window.
 - **`wait_for_reclaim` no longer returns with the last staging-ring slot still
   unreclaimed.** Its threshold was raised from 3/4 (96 MiB = 3 of the 4 x 32 MiB
   ring slots) to 15/16 (120 MiB), strictly above `(RING_SLOTS - 1) / RING_SLOTS`
@@ -615,11 +621,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Removed
 
-- **`gpu-allocator` dev-dependency and `pool::differential_tests`.** With the
-  `heapr` migration complete, `gpu-allocator` is removed from the workspace and
-  `infr-vulkan` dev-dependencies and `pool/differential_tests.rs` is retired;
-  `pool::type_tests`, `pool::tests`, and `pool::gpu_tests` cover memory-type
-  placement, block schedules, retention, right-sizing, and `act_pool_max_mib`.
+- **`gpu-allocator` dependency** (replaced by `heapr`; see Changed above).
 
 ## [0.8.0] - 2026-12-14
 
@@ -8272,7 +8274,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   pointer dereference in the `fmt::Pointer` impl for `Atomic`/`Shared`). Reached
   through `rayon`, so it applies to every CPU-backend build.
 
-[Unreleased]: https://github.com/kryptic-sh/infr/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/infr/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/kryptic-sh/infr/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/kryptic-sh/infr/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/kryptic-sh/infr/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/kryptic-sh/infr/compare/v0.5.0...v0.6.0

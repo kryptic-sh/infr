@@ -349,6 +349,20 @@ entry or doc it concerns and the line here is deleted.
   but breaks clients that always send `high`. Recommended: (a) now, and (c) over
   (b) when the field lands. From phase 28's S7.
 
+### B-CRATES-PUBLISH-VERSIONED-DEV-DEP — drop explicit `crates:` in `publish-crates` once versioned dev-deps are ordered (2026-12-18)
+
+**Kind:** CI work, unassigned.
+
+`kryptic-sh/actions/crates-publish@v0.6.4` omits `kind == "dev"` edges during
+auto-tsort (`publish.sh`), so in `v0.9.0` it ordered `infr-metal` ahead of
+`infr-cpu`, even though `crates/infr-metal/Cargo.toml` declares
+`infr-cpu.workspace = true` (a versioned dev-dependency that Cargo retains in
+published manifests rather than stripping like path-only dev-deps).
+`.github/workflows/ci.yml` passes an explicit `crates:` list as a workaround;
+remove it once `crates-publish` includes versioned workspace dev-dependency
+edges in its topological sort (or `infr`'s internal dev-dependencies become
+path-only).
+
 ### B-RDNA4-RADV-MROWS-MIN-ROWS — an RDNA4 RADV row for `attn_mrows.min_rows = 3`, written and held on a branch (2026-12-14)
 
 **What it is.** On the RX 9060 XT (RADV), 2- to 4-token turns deep in the cache

@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`publish-crates` in `.github/workflows/ci.yml` now passes an explicit
+  `crates:` publish order to `kryptic-sh/actions/crates-publish` so `infr-cpu`
+  publishes before `infr-metal`.** `infr-metal` declares a versioned `infr-cpu`
+  dev-dependency that Cargo retains in published manifests, while
+  `crates-publish`'s automatic topological sort omits dev-dependency edges,
+  which caused the `v0.9.0` `infr-metal` publish to fail resolving
+  `infr-cpu = "^0.9.0"`.
+
 ## [0.9.0] - 2026-12-18
 
 ### Breaking

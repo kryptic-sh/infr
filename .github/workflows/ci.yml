@@ -924,6 +924,13 @@ jobs:
       - uses: kryptic-sh/actions/crates-publish@70a74f0c11e1d292a9f60511fd4e47a1ee1da217 # v0.6.4
         with:
           token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          # Explicit order: `infr-metal` carries a versioned `infr-cpu`
+          # dev-dependency (retained in published manifests by Cargo), while
+          # `crates-publish`'s auto-tsort omits dev-dep edges.
+          crates: >-
+            infr-plat infr-prof infr-prof-rt infr-core infr-gguf infr-hub
+            infr-chat infr-cpu infr-vulkan infr-metal infr-engine infr-server
+            infr-llama infr-cli
 
   # Prerelease tags (e.g. v0.9.0-rc1) skip the three package channels below:
   # makepkg refuses a hyphenated pkgver, and the stable tap and bucket should

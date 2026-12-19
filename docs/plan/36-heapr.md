@@ -957,6 +957,15 @@ In build order. Every test below is **proposed, not written**.
         (forwards 5–11: `0→28`), highest usage `761.7→641.7 MiB` (`−120.0 MiB`;
         `device_used` `695.6→631.7 MiB`, `act_peak` `72.3 MiB` both arms, held
         `63.5→0.0 MiB`).
+    - **Untimed rerun, MX550 and Xe1 (`land/heapr-s4` `982e81fb`, 2026-12-19,
+      same cells, one `INFR_PROF_VRAM=1` run per arm, no guard refusal in either
+      arm):** opens per forward from forward 4 are `5,2,1,2,2,2,2,2` with the
+      recycler and `5,5,5,5,5,5,5,5` without on the MX550, and `4,0,0,0,0,0,0,0`
+      vs `4,4,4,4,4,4,4,4` on the Xe1. Totals match the `5800d299` run (`19→41`,
+      `4→32`), as do the activation peaks (`256.9 MiB` MX550, `72.3 MiB` Xe1) in
+      both arms. Highest usage fell less here: `672.2→612.2 MiB` on the MX550
+      (`device_used` `581.9→566.8 MiB`), `641.7→641.7 MiB` on the Xe1, so the
+      recycler's resident cost moves between runs.
     - **Decision:** keep `memory.act_pool_max_mib` at default 32; defer removing
       `kernels.vulkan.act_recycle_mb` (`INFR_ACT_RECYCLE_MB`) until the same
       recycler on/off measurement runs on the remaining offline machines

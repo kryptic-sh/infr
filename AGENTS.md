@@ -33,6 +33,30 @@ are organized" section states the rules; read it before moving or adding a doc.
 - A page under `docs/perf/devices/` is edited only by the machine it describes.
 - A move changes no wording and lands apart from content edits.
 
+### The backlog is open work only
+
+- **An entry holds only what is still open:** the work, what it would take, the
+  evidence in a line or two (a test name, a log path, a sha), and the decision
+  it waits on, with the options. A decision waiting on the owner is open work;
+  one already made is not.
+- **No lab notebook.** Measurement tables, run logs, diagnosis narratives,
+  history and decisions already made go to the doc that owns the topic
+  (`docs/kernel-tuning.md`, `docs/testing/gpu-tolerance.md`, a device page,
+  `docs/models/…`), linked from the entry in one line.
+- **Delete, never annotate.** A slice that ships or closes an item deletes its
+  entry in the same commit. A partly done item is cut down to what is left. No
+  "done", "fixed", "closed" or "landed" text stays behind: `git log` is the
+  history.
+- **Declined ideas** go to the owning doc's record of what was tried, not to the
+  backlog.
+- **Re-verify before carrying an entry forward.** Whoever touches an entry
+  checks its claims against the tree and deletes what no longer holds.
+- **Prune as you go, without being asked.** When the backlog has grown well past
+  what one read can take in, the orchestrator runs a pruning pass: a reader
+  proposes delete, move or trim for each entry, a writer applies it, and a
+  reviewer checks that nothing open was lost. Moves and wording edits land in
+  separate commits.
+
 ### Device pages are perf data only
 
 - **Read `docs/perf/README.md` before editing anything under `docs/perf/`:** it

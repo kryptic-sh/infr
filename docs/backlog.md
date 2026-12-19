@@ -10915,6 +10915,56 @@ relative to each row's own limit instead of an absolute value. Either way, the
 stale check must still fire per prompt. Found by the review of the ERNIE-Q4
 RDNA3 entries; not changed there because it touches every entry.
 
+### B-INT8-FLOOR-GPU-SPREAD — the order floor cannot cover the int8 GEMV's own valid lane layouts (2026-12-19)
+
+**Tag:** tolerance · gate · plan 23 S9 · **Blocked on:** the owner's choice of
+fix (below); blocks `B-PLAN23-S9-SWITCH-OVER` on RDNA2/RDNA3 RADV
+
+Since `8bef1c62` (`mmv_mw.min_elems` 2M to 0, `mmv_mrow.min_elems` 8M to 0,
+`mmv_mrow.min_m` 3 to 2), two shadow cells fail on the RX 7900 XTX and the
+Raphael iGPU under RADV 26.3.1 (main `55106490`, `INFR_TOL_REFCACHE=on`):
+
+- `ernie-0.3b-q4` `gpu` and `gpu-ub32` prompt 0 decode [Int8]: kl_max 1.8416e-2
+  at pos 36 over its row limit 1.7472e-2 (XTX), 1.9320e-2 (Raphael). Gone with
+  `INFR_TUNE=mmv_mw.min_elems=2097152` alone.
+- `gemma3-1b` `gpu` and `gpu-ub32` prompt 0 first [Int8]: kl_max 1.3625e-2 at
+  pos 1 over 1.1065e-2, kl_mean 7.0127e-3 over 6.3370e-3 (XTX; Raphael 1.4158e-2
+  and 7.3347e-3). Still there with only `mmv_mw` restored, gone with all three
+  restored.
+
+The binding `TABLE` rows pass both, so the defaults stay on (a kernel that
+passes its binding row stays on). The two `-rdna3` ERNIE decode-mixed entries in
+`KNOWN_DEFECTS` are stale on the XTX since `8bef1c62` and still to be removed.
+
+**Diagnosis (XTX, main `c6d83d49`): legitimate noise, not a kernel or emulation
+defect.** On RDNA3 decode and the m <= 16 rows take `native_mmv_mrow` (rows=1
+for decode, the `_m16` builds for 12-row prompts); `native_mmv_mw` is not
+dispatched. GPU `quant_q8` is bit-equal to `emulate::quantize`;
+`int8_mmv_matches_its_emulation` and `mmv_mrow_legacy_formats` pass, as did
+temporary m=12 cases. At ERNIE pos 36 the floor (8.8077e-3) is under the bound,
+so the bound alone decides. The GPU sits 7.8e-3 to 2.5e-2 from the six emulated
+orders, whose own spread is 8.8e-3. Three lane layouts the per-kernel harness
+proves equivalent move the row alone: default 1.8416e-2,
+`mmv_mrow.o4_all_widths=true` 1.9320e-2 (the Raphael figure exactly),
+`mmv_mrow.o4_max_in_f=0` 1.053e-2 at pos 36 (worst then 1.7921e-2 at pos 41).
+Transcribing the GPU's Linear arithmetic into the emulation did not close the
+gap (ERNIE decode worst 1.46e-2, gemma3 first 1.48e-2): it comes from the ops
+outside the int8 Linears (attention, norms), whose last bits flip int8 codes
+downstream.
+
+**Options:**
+
+- Add a GPU-side spread to the floor: rerun the Int8 cell in its other valid
+  lane layouts and take the widest spread. One or two more GPU runs per Int8
+  cell; a construction change, not a bound change.
+- Keep Int8 single-row `kl_max` and the 2-row first-phase `kl_mean` advisory
+  after S9 (a policy call).
+- Full GPU-order emulation of every op (`B-EMU-GPU-REDUCTION-ORDERS`), large.
+
+**Also from `8bef1c62`, unconfirmed against the old tuning:** prefill on 12-row
+prompts mixes the F16-operand LM-head GEMM with the int8 `_m16` builds
+(`ernie-0.3b-q4`, `qwen3-0.6b`, `lfm3-q4`, `qwen35-0.8b` prompt 0 on the XTX).
+
 ### B-PLAN23-S9-SWITCH-OVER — make UNEXPECTED shadow verdicts binding in `forced::settle` (2026-12-13)
 
 **Tag:** tolerance · gate · plan 23 S9 · **Assigned:** office-infr · **Blocked

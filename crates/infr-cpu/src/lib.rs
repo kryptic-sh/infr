@@ -354,6 +354,10 @@ pub struct CpuBackend {
     /// [`Self::reference_emulating`] to the emulated GPU's, so the runner fuses gate and up the
     /// way that GPU's graphs did.
     combined_gu: bool,
+    /// What [`Backend::capabilities`] reports as `gated_rmsnorm`: pinned by
+    /// [`Self::reference_emulating`] to whether the emulated GPU run fused the silu-gated
+    /// RMSNorm, so the runner emits `Op::GatedRmsNorm` where that run did.
+    gated_rmsnorm: bool,
     /// The last refusal an emulated run made ([`Self::emulation_refusal`]).
     emulation_refusal: Mutex<Option<String>>,
     /// The phase [`Backend::op_phase`] last set, which the emulation's table is keyed by:
@@ -435,6 +439,7 @@ impl CpuBackend {
             op_hash: op_hash::TapCounter::default(),
             emulation: None,
             combined_gu: false,
+            gated_rmsnorm: false,
             emulation_refusal: Mutex::default(),
             decode_phase: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
@@ -495,16 +500,19 @@ impl CpuBackend {
     /// [`Self::reference_with`] computing what a GPU run declared it computed: each op's
     /// activations, weights and KV store sources rounded as `emulation` says
     /// ([`emulation::Emulation`]). `combined_gu` is the emulated GPU's
-    /// [`Capabilities::combined_gu`], which this backend reports so the runner builds the graphs
-    /// that GPU ran. A graph op the table has no entry for makes `execute` fail.
+    /// [`Capabilities::combined_gu`] and `gated_rmsnorm` whether that run fused the silu-gated
+    /// RMSNorm ([`Capabilities::gated_rmsnorm`]), which this backend reports so the runner builds
+    /// the graphs that GPU ran. A graph op the table has no entry for makes `execute` fail.
     pub fn reference_emulating(
         cfg: Arc<Config>,
         emulation: Arc<emulation::Emulation>,
         combined_gu: bool,
+        gated_rmsnorm: bool,
     ) -> Self {
         Self {
             emulation: Some(emulation),
             combined_gu,
+            gated_rmsnorm,
             ..Self::reference_with(cfg)
         }
     }
@@ -1529,11 +1537,12 @@ impl Backend for CpuBackend {
             gpu_sample: true,
             argmax_rows: true,
             argmax_prob: true,
-            // The interpreter implements `Op::GatedRmsNorm` (below) for direct-op parity tests,
-            // but leaves the capability false so the runner keeps emitting the split
-            // `QkNorm`→`GatedAct` pair here — no GPU barrier to save on a scalar interpreter, and
-            // it keeps the CPU oracle's op sequence matching the pre-fusion baseline.
-            gated_rmsnorm: false,
+            // The interpreter implements `Op::GatedRmsNorm` (below), but leaves the capability
+            // false so the runner keeps emitting the split `QkNorm`→`GatedAct` pair here — no GPU
+            // barrier to save on a scalar interpreter, and it keeps the CPU oracle's op sequence
+            // matching the pre-fusion baseline. An emulated reference reports the GPU run's
+            // choice instead, so it builds the graphs whose ops that run's report files.
+            gated_rmsnorm: self.gated_rmsnorm,
             // The interpreter's WriteKv/Attention honor ring KV caches (row = pos % cap_rows), so
             // the runner may window-size SWA layers' caches here.
             kv_swa_ring: true,

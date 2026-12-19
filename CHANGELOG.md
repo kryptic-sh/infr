@@ -6,6 +6,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Breaking
+
+- **`infr_cpu::CpuBackend::reference_emulating` takes a fourth argument,
+  `gated_rmsnorm: bool`, and `infr_llama::seam::GraphShape` gains a public
+  `gated_rmsnorm` field.** The emulated CPU reference reports it as
+  `Capabilities::gated_rmsnorm`, so it builds the fused `Op::GatedRmsNorm` graph
+  where the GPU run it emulates did.
+
+### Fixed
+
+- **The plan 23 tolerance gate (`gpu_seam_tolerance_*`, `infr tune check`) no
+  longer refuses the emulated reference of every qwen35-family GPU run**
+  (Qwen3.5, Bonsai-2 2B and its `PQ2_0` / `PTQ1_0` variants) with "the emulated
+  GPU run filed no Linear at Prefill op N ... the CPU built another graph than
+  the GPU ran". Vulkan fuses the DeltaNet silu-gated RMSNorm into
+  `Op::GatedRmsNorm` while the CPU reference emitted `Op::QkNorm` +
+  `Op::GatedAct`, so the two graphs had different ids; the GPU run's choice is
+  now part of its graph shape and the emulated run follows it. The
+  `KNOWN_DEFECTS` entries that excused the refusal
+  (`qwen35-0.8b-*-graph-mismatch-*`, `bonsai2-2b-*-graph-mismatch-rdna4`) are
+  removed.
+
 ## [0.9.1] - 2026-12-18
 
 ### Fixed

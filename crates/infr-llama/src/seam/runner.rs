@@ -8643,6 +8643,102 @@ mod tests {
         assert_eq!(strided, packed);
     }
 
+    /// A forced run of the synthetic qwen35 model on `prompt` on the CPU reference, emulated at
+    /// `shape` when given, with the per-op hash tap on: the run, and how many ops of each of
+    /// `labels` wrote a tensor.
+    fn qwen35_forced_tapped(
+        g: &Gguf,
+        cfg: &Config,
+        shape: Option<crate::seam::GraphShape>,
+        prompt: &[u32],
+        labels: &[&str],
+    ) -> (crate::seam::ForcedLogits, Vec<usize>) {
+        use infr_cpu::emulation::{AttnEmu, Emulation, LinearEmu};
+        let tap = std::env::temp_dir().join(format!(
+            "infr-q35-gated-rmsnorm-{:?}-{}.txt",
+            shape.map(|s| s.gated_rmsnorm),
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tap);
+        let mut ec = EngineConfig::default();
+        ec.debug.cpu_op_hash = Some(tap.clone());
+        let embd = std::sync::OnceLock::new();
+        let emulated = shape.map(|s| {
+            let table = Emulation::uniform(LinearEmu::F32, infr_core::precision::Round::None)
+                .with_attention(AttnEmu::F32);
+            (std::sync::Arc::new(table), s)
+        });
+        let out = crate::seam::forced_run_cpu(
+            true,
+            emulated,
+            g,
+            cfg,
+            &std::sync::Arc::new(ec),
+            TokenEmbd::new(&embd, g, cfg),
+            None,
+            prompt,
+            2,
+            crate::seam::PrefillHead::All,
+            None,
+            |_, row| {
+                (0..row.len())
+                    .max_by(|&a, &b| row[a].total_cmp(&row[b]))
+                    .expect("a logit row") as u32
+            },
+        )
+        .expect("qwen35 synthetic forced run");
+        let text = std::fs::read_to_string(&tap).expect("op-hash tap file");
+        std::fs::remove_file(&tap).expect("remove the tap file");
+        // `b<backend> g<graph> op<op> W t<tensor> n=<elements> <hash> <label>`: each of these
+        // ops writes one tensor.
+        let counts = labels
+            .iter()
+            .map(|want| {
+                text.lines()
+                    .filter(|l| l.split(' ').nth(3) == Some("W"))
+                    .filter(|l| l.split(' ').nth(7) == Some(*want))
+                    .count()
+            })
+            .collect();
+        (out, counts)
+    }
+
+    /// A qwen35 GPU run fuses the DeltaNet silu-gated RMSNorm into one `Op::GatedRmsNorm`
+    /// (`Capabilities::gated_rmsnorm`), and its emulated CPU reference must build that graph: the
+    /// report files its ops under the graph's id, which hashes each op's kind, so a reference that
+    /// emits the split `QkNorm` + `GatedAct` is refused. The CPU's own reference splits, the
+    /// GPU's shape fuses, and the two compute the same bits.
+    #[test]
+    fn an_emulated_qwen35_run_fuses_the_gated_rmsnorm_where_the_gpu_did() {
+        let (g, cfg) = open_synthetic("qwen35-emu-gated-rmsnorm", &qwen35_gguf(false));
+        let prompt = [3u32, 1, 4, 1, 5, 9, 2, 6];
+        let labels = ["GatedRmsNorm", "QkNorm", "GatedAct"];
+        let (r, plain) = qwen35_forced_tapped(&g, &cfg, None, &prompt, &labels);
+        assert!(!r.shape.gated_rmsnorm, "the CPU reference fuses nothing");
+        assert!(
+            plain[0] == 0 && plain[1] > 0 && plain[2] > 0,
+            "the CPU reference ran {plain:?} of {labels:?}"
+        );
+        let bits = |f: &crate::seam::ForcedLogits| -> Vec<u32> {
+            f.logits.iter().map(|x| x.to_bits()).collect()
+        };
+        let (split, split_ops) = qwen35_forced_tapped(&g, &cfg, Some(r.shape), &prompt, &labels);
+        assert_eq!(split_ops, plain, "the split shape ran other ops");
+        assert_eq!(bits(&split), bits(&r), "the split shape moved the output");
+        let fused_shape = crate::seam::GraphShape {
+            gated_rmsnorm: true,
+            ..r.shape
+        };
+        let (fused, ops) = qwen35_forced_tapped(&g, &cfg, Some(fused_shape), &prompt, &labels);
+        assert!(
+            ops[0] > 0 && ops[0] + ops[1] == plain[1] && ops[0] + ops[2] == plain[2],
+            "the fused shape ran {ops:?} of {labels:?}, the split one {plain:?}"
+        );
+        assert_eq!(fused.shape, fused_shape);
+        assert_eq!(fused.positions, r.positions);
+        assert_eq!(bits(&fused), bits(&r), "fusing moved the output");
+    }
+
     /// The Vulkan half of `qwen35_strided_deltanet_matches_packed_on_cpu`: the strided decode
     /// kernel, now keyed on the op's own `src_stride`, scores like the CPU reference.
     #[test]

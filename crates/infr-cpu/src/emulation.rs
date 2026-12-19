@@ -1361,6 +1361,7 @@ mod tests {
             std::sync::Arc::new(infr_core::config::Config::default()),
             std::sync::Arc::new(emulation),
             false,
+            false,
         );
         // `v` stored as `dt`.
         let upload = |dt: DType, v: Vec<f32>, usage| {

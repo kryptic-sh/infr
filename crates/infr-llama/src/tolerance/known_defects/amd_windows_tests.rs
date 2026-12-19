@@ -5,7 +5,7 @@
 
 use super::tests::{
     accounted_verdicts, mixed_failure, numeric, run_env_for, F16_INT8, F32_F16, F32_F16_INT8,
-    F32_INT8, NO_LINEAR,
+    F32_INT8,
 };
 use super::*;
 use crate::tolerance::shadow::ShadowVerdict;
@@ -17,10 +17,8 @@ enum Atom {
     Numeric(&'static str, &'static str, f64),
     /// A `NotEmulated` refusal for this many conflicted ops.
     Conflicted(u32),
-    /// The `NotEmulated` refusal of a model whose emulated graph differs from the GPU's.
-    GraphMismatch,
-    /// The same refusal for `exl3-qwen3-0.6b-3.0bpw`, whose text differs from `NO_LINEAR` in the
-    /// graph hash only.
+    /// The `NotEmulated` refusal of `exl3-qwen3-0.6b-3.0bpw`, whose emulated graph differs from
+    /// the GPU's.
     Exl3GraphMismatch,
 }
 
@@ -44,7 +42,6 @@ fn verdict(atoms: &[Atom]) -> ShadowVerdict {
             "the report is refused: {n} conflicted ops in one run (multiple precisions or a \
              router precision violation)"
         )),
-        [Atom::GraphMismatch] => ShadowVerdict::NotEmulated(NO_LINEAR.into()),
         [Atom::Exl3GraphMismatch] => ShadowVerdict::NotEmulated(EXL3_NO_LINEAR.into()),
         _ => ShadowVerdict::Fail {
             phases: Vec::new(),
@@ -55,7 +52,7 @@ fn verdict(atoms: &[Atom]) -> ShadowVerdict {
                 .map(|atom| match *atom {
                     Atom::Mixed(phase, linear_math) => mixed_failure(phase, linear_math),
                     Atom::Numeric(phase, metric, measured) => numeric(phase, metric, measured),
-                    Atom::Conflicted(_) | Atom::GraphMismatch | Atom::Exl3GraphMismatch => {
+                    Atom::Conflicted(_) | Atom::Exl3GraphMismatch => {
                         panic!("a refusal is the whole prompt")
                     }
                 })
@@ -325,48 +322,13 @@ const RDNA4_CELLS: &[Cell] = &[
     },
     Cell {
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu",
-        prompts: &[
-            (0, &[Atom::GraphMismatch]),
-            (1, &[Atom::GraphMismatch]),
-            (2, &[Atom::GraphMismatch]),
-        ],
-    },
-    Cell {
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu-ub32",
-        prompts: &[
-            (0, &[Atom::GraphMismatch]),
-            (1, &[Atom::Conflicted(127)]),
-            (2, &[Atom::GraphMismatch]),
-        ],
-    },
-    Cell {
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-float",
-        prompts: &[
-            (0, &[Atom::GraphMismatch]),
-            (1, &[Atom::GraphMismatch]),
-            (2, &[Atom::GraphMismatch]),
-        ],
+        prompts: &[(1, &[Atom::Conflicted(127)])],
     },
     Cell {
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
-        prompts: &[
-            (0, &[Atom::GraphMismatch]),
-            (1, &[Atom::Conflicted(127)]),
-            (2, &[Atom::GraphMismatch]),
-        ],
-    },
-    Cell {
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-float-static",
-        prompts: &[
-            (0, &[Atom::GraphMismatch]),
-            (1, &[Atom::GraphMismatch]),
-            (2, &[Atom::GraphMismatch]),
-        ],
+        prompts: &[(1, &[Atom::Conflicted(127)])],
     },
     Cell {
         model: "Qwen3-1.7B-Q4_K_M.gguf",
@@ -501,48 +463,8 @@ const RDNA2_CELLS: &[Cell] = &[
     },
     Cell {
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu",
-        prompts: &[
-            (0, &[Atom::GraphMismatch]),
-            (1, &[Atom::GraphMismatch]),
-            (2, &[Atom::GraphMismatch]),
-        ],
-    },
-    Cell {
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu-ub32",
-        prompts: &[
-            (0, &[Atom::GraphMismatch]),
-            (1, &[Atom::Conflicted(12)]),
-            (2, &[Atom::GraphMismatch]),
-        ],
-    },
-    Cell {
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-float",
-        prompts: &[
-            (0, &[Atom::GraphMismatch]),
-            (1, &[Atom::GraphMismatch]),
-            (2, &[Atom::GraphMismatch]),
-        ],
-    },
-    Cell {
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-float-ub32",
-        prompts: &[
-            (0, &[Atom::GraphMismatch]),
-            (1, &[Atom::GraphMismatch]),
-            (2, &[Atom::GraphMismatch]),
-        ],
-    },
-    Cell {
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-float-static",
-        prompts: &[
-            (0, &[Atom::GraphMismatch]),
-            (1, &[Atom::GraphMismatch]),
-            (2, &[Atom::GraphMismatch]),
-        ],
+        prompts: &[(1, &[Atom::Conflicted(12)])],
     },
     Cell {
         model: "Qwen3-1.7B-Q4_K_M.gguf",
@@ -556,8 +478,10 @@ const RDNA2_CELLS: &[Cell] = &[
 /// here, where the table-with-shadow gate mode would only log an `UNEXPECTED:` line. Left out
 /// are the cells the older entries already matched on these devices (Bonsai's prefill mixing,
 /// the float `ub32` tail conflicts of `qwen3-0.6b` and `qwen3-1.7b`, and `synthetic-f16`'s
-/// `gpu-ub32` tail conflict). The matched entries must be exactly the AMD Windows ones plus the
-/// all-device `exl3-qwen3-gpu-ub32-graph-mismatch`, which the exl3 cell's other prompts reach.
+/// `gpu-ub32` tail conflict), and the `qwen35-0.8b` prompts refused on the graph-shape mismatch
+/// the emulated reference no longer makes (`GraphShape::gated_rmsnorm`). The matched entries
+/// must be exactly the AMD Windows ones plus the all-device `exl3-qwen3-gpu-ub32-graph-mismatch`,
+/// which the exl3 cell's other prompts reach.
 #[test]
 fn the_amd_windows_cells_are_all_accounted_for() {
     let mut matched_ids = BTreeSet::new();
@@ -699,5 +623,5 @@ fn the_amd_windows_entries_stay_scoped_to_their_devices() {
             );
         }
     }
-    assert_eq!(checked, 66, "every AMD Windows entry must be checked");
+    assert_eq!(checked, 56, "every AMD Windows entry must be checked");
 }

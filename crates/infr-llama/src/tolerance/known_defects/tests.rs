@@ -1186,21 +1186,6 @@ pub(super) fn run_env_for(config: &str, device: &RunEnv) -> RunEnv {
     }
 }
 
-/// The refusal every `qwen35-0.8b` run printed on the RX 9060 XT (RADV and AMD Windows) and the
-/// Ryzen 5 7600 iGPU.
-pub(super) const NO_LINEAR: &str =
-    "the table refuses the run: cpu backend: the emulated GPU run filed no \
-     Linear at Prefill op 2 of graph fe8b76e00a54f0fa: the CPU built another graph than the \
-     GPU ran";
-
-/// The refusal each Bonsai-2 2B prompt printed on the RX 9060 XT (RADV), except `gpu-ub32` and
-/// `gpu-float-ub32` prompt 1, which printed the tail conflict instead: Vulkan emits
-/// `Op::GatedRmsNorm` where the CPU emits `Op::QkNorm` + `Op::GatedAct`.
-const BONSAI2_NO_LINEAR: &str =
-    "the table refuses the run: cpu backend: the emulated GPU run filed no \
-     Linear at Prefill op 4 of graph 1be9cadefa67d675: the CPU built another graph than the \
-     GPU ran";
-
 /// What one prompt of a replayed RX 9060 XT run reported: the failures of its shadow verdict,
 /// or a refusal that is the verdict's whole content.
 enum Cell {
@@ -1343,70 +1328,27 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
             vec![(0, pre(F32_F16)), (1, pre(F32_F16)), (2, pre(F32_F16))],
         ));
     }
-    for config in [
-        "gpu",
-        "gpu-ub32",
-        "gpu-float",
-        "gpu-float-ub32",
-        "gpu-float-static",
-    ] {
-        let p1 = if config.ends_with("ub32") {
-            Cell::NotEmulated("127 conflicted ops")
-        } else {
-            Cell::NotEmulated(NO_LINEAR)
-        };
+    // `qwen35-0.8b` and Bonsai-2 2B: the `gpu-ub32` and `gpu-float-ub32` prompt 1 tail
+    // conflict. Every other prompt was refused on the graph-shape mismatch the emulated reference
+    // no longer makes (`GraphShape::gated_rmsnorm`), so it is not replayed.
+    for config in ["gpu-ub32", "gpu-float-ub32"] {
         runs.push((
             qwen35,
             config,
-            vec![
-                (0, Cell::NotEmulated(NO_LINEAR)),
-                (1, p1),
-                (2, Cell::NotEmulated(NO_LINEAR)),
-            ],
+            vec![(1, Cell::NotEmulated("127 conflicted ops"))],
         ));
     }
-    // Bonsai-2 2B: every prompt is refused on the graph mismatch, except `gpu-ub32` and
-    // `gpu-float-ub32` prompt 1, which reports the tail conflict instead.
-    let bonsai2_runs: [(&str, &[&str]); 3] = [
-        (
-            bonsai2_q2_0,
-            &[
-                "gpu",
-                "gpu-ub32",
-                "gpu-float",
-                "gpu-float-ub32",
-                "gpu-float-static",
-                "gpu-kv-q8-float",
-            ],
-        ),
-        (
-            bonsai2_pq2_0,
-            &[
-                "gpu",
-                "gpu-ub32",
-                "gpu-float",
-                "gpu-float-ub32",
-                "gpu-float-static",
-                "gpu-kv-q8-float",
-            ],
-        ),
-        (bonsai2_ptq1_0, &["gpu", "gpu-ub32", "gpu-float-static"]),
+    let bonsai2_ub32_runs: [(&str, &[&str]); 3] = [
+        (bonsai2_q2_0, &["gpu-ub32", "gpu-float-ub32"]),
+        (bonsai2_pq2_0, &["gpu-ub32", "gpu-float-ub32"]),
+        (bonsai2_ptq1_0, &["gpu-ub32"]),
     ];
-    for (model, configs) in bonsai2_runs {
+    for (model, configs) in bonsai2_ub32_runs {
         for &config in configs {
-            let p1 = if config.ends_with("ub32") {
-                Cell::NotEmulated("127 conflicted ops")
-            } else {
-                Cell::NotEmulated(BONSAI2_NO_LINEAR)
-            };
             runs.push((
                 model,
                 config,
-                vec![
-                    (0, Cell::NotEmulated(BONSAI2_NO_LINEAR)),
-                    (1, p1),
-                    (2, Cell::NotEmulated(BONSAI2_NO_LINEAR)),
-                ],
+                vec![(1, Cell::NotEmulated("127 conflicted ops"))],
             ));
         }
     }
@@ -1716,7 +1658,7 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
             );
         }
     }
-    assert_eq!(checked, 49, "every RX 9060 XT entry must be checked");
+    assert_eq!(checked, 29, "every RX 9060 XT entry must be checked");
 }
 
 /// The ERNIE-Q4 RDNA3 entries (mixed decode, tail conflict) were measured on the RX 7900 XTX.

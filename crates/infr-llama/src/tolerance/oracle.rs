@@ -103,7 +103,7 @@ const ROOT_NAME: &str = "tolerance-reference";
 
 /// The first six bytes of every magic here; the seventh names the kind, the eighth its version.
 const FAMILY: &[u8; 6] = b"INFRTR";
-const ENTRY_MAGIC: [u8; 8] = *b"INFRTRE2";
+const ENTRY_MAGIC: [u8; 8] = *b"INFRTRE3";
 const MARKER_MAGIC: [u8; 8] = *b"INFRTRG1";
 const STAMP_MAGIC: [u8; 8] = *b"INFRTRS1";
 
@@ -369,11 +369,10 @@ fn unix_secs(t: SystemTime) -> u64 {
 
 /// A [`ForcedLogits`] of the CPU reference in a defined encoding, field by field, little-endian:
 /// `vocab`, `prefill_rows`, the chunk starts, the positions, the sequence, the logits' bits, the
-/// routing (a tag,
-/// then its layers, `n_used`, `n_expert`, ids and scores' bits), the graph shape (`combined_gu`
-/// as a byte, then the chunk height behind a tag). An error for a run that built
-/// kernels, used the packed int8 dot or reported what its dispatches computed in: the CPU does
-/// none of these, and none is read back.
+/// routing (a tag, then its layers, `n_used`, `n_expert`, ids and scores' bits), the graph shape
+/// (`combined_gu` and `gated_rmsnorm` as a byte each, then the chunk height behind a tag). An error
+/// for a run that built kernels, used the packed int8 dot or reported what its dispatches computed
+/// in: the CPU does none of these, and none is read back.
 fn encode(f: &ForcedLogits) -> Result<Vec<u8>> {
     ensure!(
         f.kernels.is_empty()
@@ -409,6 +408,7 @@ fn encode(f: &ForcedLogits) -> Result<Vec<u8>> {
         }
     }
     out.push(f.shape.combined_gu.into());
+    out.push(f.shape.gated_rmsnorm.into());
     match f.shape.ubatch {
         None => out.push(0),
         Some(rows) => {
@@ -465,6 +465,11 @@ fn decode(b: &[u8]) -> Result<ForcedLogits> {
         1 => true,
         t => bail!("combined_gu byte {t}"),
     };
+    let gated_rmsnorm = match r.take(1)?[0] {
+        0 => false,
+        1 => true,
+        t => bail!("gated_rmsnorm byte {t}"),
+    };
     let ubatch = match r.take(1)?[0] {
         0 => None,
         1 => Some(r.usize()?),
@@ -490,6 +495,7 @@ fn decode(b: &[u8]) -> Result<ForcedLogits> {
         precision: None,
         shape: GraphShape {
             combined_gu,
+            gated_rmsnorm,
             ubatch,
         },
     })

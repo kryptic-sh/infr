@@ -119,9 +119,8 @@ pull requests are under `pr/*`.
 
 - The RDNA4 few-rows set on RDNA3 (`B-RADV-RDNA4-FLASH-FEW-ROWS`, plus the
   `fresh_acc` + fold + few-rows tolerance spread once `B-FA-CAPTURE-GPU-REPLAY`
-  is answered; `radv-rdna3-flash-gqa-fold` itself has landed) and this
-  machine's Windows-boot device pages (`rx7900xtx-amdwin`,
-  `raphael-amdwin-6000`).
+  is answered; `radv-rdna3-flash-gqa-fold` itself has landed) and this machine's
+  Windows-boot device pages (`rx7900xtx-amdwin`, `raphael-amdwin-6000`).
 - **Release v0.9.0** (minor: `CHANGELOG.md` has Breaking entries) once heapr has
   landed; the orchestrator cuts it and the other sessions hold their pushes
   until it is published.
@@ -1419,13 +1418,20 @@ Recorded in `docs/testing/gpu-tolerance.md`, "The table".
 **Resolution:** Same as `B-TOL-QWEN3-UB32-XTX` — do not widen the row and do not
 revert `nvidia-mx550-mmv-q2-warp` (`k16_nr1`) to pick a luckier summation-order
 draw. Resolved by plan 23 S7/S9 once `qwen35`/DeltaNet runs against the emulated
-reference (today `gpu_seam_tolerance_bonsai2` prints
-`"the emulated GPU run filed no Linear at Prefill op 4"`, from a `GraphShape` /
-`gated_rmsnorm` mismatch on `qwen35` — Vulkan sets
-`Capabilities::gated_rmsnorm = true` and emits `Op::GatedRmsNorm`, while CPU
-sets `gated_rmsnorm = false` and emits `Op::QkNorm` + `Op::GatedAct`, and
-`GraphShape` does not pin `gated_rmsnorm` — so no emulated reference runs for
-`bonsai2-2b`).
+reference. The graph-shape mismatch that kept every `qwen35` / Bonsai-2 run from
+it is fixed on the code side: `gpu_seam_tolerance_bonsai2` printed
+`"the emulated GPU run filed no Linear at Prefill op 4"` because Vulkan sets
+`Capabilities::gated_rmsnorm` and emits `Op::GatedRmsNorm` while the CPU emits
+`Op::QkNorm` + `Op::GatedAct`, and `graph_id` hashes each op's kind, so the
+emulated run's graphs had other ids than the report's.
+`GraphShape::gated_rmsnorm` now records whether the GPU run fused it, and
+`CpuBackend::reference_emulating` reports that, so the emulated run builds the
+fused graph (`an_emulated_qwen35_run_fuses_the_gated_rmsnorm_where_the_gpu_did`
+in `seam::runner::tests`, `crates/infr-llama/src/seam/runner.rs`, on a synthetic
+qwen35 model, so CI runs it). The qwen35 and Bonsai-2 `-graph-mismatch-` entries
+are removed from `KNOWN_DEFECTS`. Not yet verified on a GPU: rerun this gate and
+the `qwen35-0.8b` / Bonsai-2 tolerance gates to get the emulated shadow verdict,
+and record whatever other refusal shows up in place of the mismatch.
 
 ### B-METAL-SHADER-REVIEW — first read of the Metal KV writers, indexer, norms and DeltaNet (2026-12-09)
 
@@ -1589,8 +1595,8 @@ RX 7900 XTX (`Vulkan0`, Mesa RADV 26.3.1, `3afff3b0`, `lfm3-f16`, prompt 0,
   kl_max `1.2284e-4` (kl_mean `6.5222e-5`), prefill kl_max `1.1512e-5`, decode
   kl_max `2.9418e-6`.
 - `gemm.coopmat_fresh_acc=true`: first kl_max `1.5718e-4` (worsens +28%),
-  prefill kl_max `2.5408e-5` (worsens 2.2x) — confirms RDNA3's `lfm3-f16`
-  excess is not the RDNA4 accumulate-bias bug (consistent with
+  prefill kl_max `2.5408e-5` (worsens 2.2x) — confirms RDNA3's `lfm3-f16` excess
+  is not the RDNA4 accumulate-bias bug (consistent with
   `B-XTX-COOPMAT-ACCUM-NOISE`).
 - `gemm.float_coopmat=false`: first kl_max `3.8309e-7` (321x better,
   `cos_min=1.000000`), prefill kl_max `3.4986e-7` (33x better), decode kl_max
@@ -1600,9 +1606,9 @@ The full seam tolerance gate (`gpu_seam_tolerance_lfm3` with
 `gemm.float_coopmat=false`, `INFR_TOL_REFCACHE=on`) passes (`917.548s`): all 9
 `lfm3-f16` shadow cells (`p0/p1/p2` x `gpu/gpu-ub32/gpu-float-static`) PASS,
 `lfm3-f16` greedy `116/116`, and `lfm3-q4` passes with zero stale defects. The
-tuning row `radv-rdna3-float-coopmat-off` (`crates/infr-vulkan/src/tuning/table.toml`)
-sets `gemm.float_coopmat = false` for
-`vendor = amd, arch = AmdRdna3, driver = MESA_RADV`. Prefill cost on
+tuning row `radv-rdna3-float-coopmat-off`
+(`crates/infr-vulkan/src/tuning/table.toml`) sets `gemm.float_coopmat = false`
+for `vendor = amd, arch = AmdRdna3, driver = MESA_RADV`. Prefill cost on
 `LFM3-1.7B-F16` (ABBA, `-r 3`, `gatr perf`, recorded in
 `docs/perf/devices/rx7900xtx-radv.md`): `pp512@d0` `5322.12` to `4205.86` t/s
 (`0.790x`, `-21.0%`), `pp512@d16384` `4775.13` to `3807.41` t/s (`0.797x`,
@@ -2878,10 +2884,11 @@ removed from `crates/infr-vulkan/src/tuning/table.toml`:
     Intel Xe1 (`intel-xe-lp-anv-integrated-attn-depth-short`) sets
     `min_rows = 2`, `min_kv = 2048`, `min_kv_deep = 1024` (`+35%` to `+243%` on
     `pp4..pp16`, and with `subgroup = 16`, `+24.8%` to `+56.5%` on `pp2`);
-    Raphael iGPU AMD Windows (`amd-proprietary-rdna2-integrated-attn-depth-short`)
-    sets `min_rows = 4`, `min_kv = 2048`, `min_kv_deep = 1024` (`+48.4%`,
-    `pp4@d4096` 31.80 → 47.20 t/s); MX550 keeps `nvidia-mx550-attn-depth-short`
-    (`min_rows = 2`, `min_kv = 1024`, keeping `min_kv_deep = 8192`).
+    Raphael iGPU AMD Windows
+    (`amd-proprietary-rdna2-integrated-attn-depth-short`) sets `min_rows = 4`,
+    `min_kv = 2048`, `min_kv_deep = 1024` (`+48.4%`, `pp4@d4096` 31.80 → 47.20
+    t/s); MX550 keeps `nvidia-mx550-attn-depth-short` (`min_rows = 2`,
+    `min_kv = 1024`, keeping `min_kv_deep = 8192`).
 - **Coopmat-only (`f16cm`, N/A on Intel Xe1 & MX550):** `attn_flash.row_own`,
   `attn_flash.sg_rows`, `attn_flash.gqa_fold` (proven bit-identical wins across
   RDNA3 RADV/AMD Windows and RDNA4 RADV).
@@ -3101,9 +3108,9 @@ their raw t/s in `docs/perf/vulkan-long-context.md`,
   via 8-row `attn_partial_mrows` admission for `rows * nkv < 64`, while the rest
   of the MoE gap (0.60–0.85×, `B184`'s gap under RADV where the experts' int8
   prefill tier stays off) remains open. The 2026-12-17 rerun at `d05d32ad`
-  (`docs/perf/devices/rx7900xtx-radv.md`, Run 4) confirmed
-  `experts_paged: 0/48` and `kv_k: f16, kv_v: f16` at both 16k and 32k
-  (`pp8@d32k` 135 vs 244 t/s, 0.55×).
+  (`docs/perf/devices/rx7900xtx-radv.md`, Run 4) confirmed `experts_paged: 0/48`
+  and `kv_k: f16, kv_v: f16` at both 16k and 32k (`pp8@d32k` 135 vs 244 t/s,
+  0.55×).
 
 **The RX 9060 XT under AMD Windows 2.0.416 (2026-12-08)** is worse than the
 XTX's 0.47–0.62× at 32k on pp4 (0.33–0.43×) and similar on pp2 (0.60–0.67×).

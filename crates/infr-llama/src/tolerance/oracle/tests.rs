@@ -47,6 +47,7 @@ fn run(seed: u32) -> ForcedLogits {
         precision: None,
         shape: crate::seam::GraphShape {
             combined_gu: seed.is_multiple_of(2),
+            gated_rmsnorm: !seed.is_multiple_of(2),
             ubatch: (!seed.is_multiple_of(3)).then_some(512 + seed as usize),
         },
     }

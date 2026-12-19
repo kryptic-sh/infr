@@ -201,11 +201,12 @@ key gains the profile).
 - **Graph shape.** The CPU and the GPU do not run the same graph: Vulkan fuses
   QKV and gate/up (`fuse_qkv_decision`, `fuse_gu_decision` on `combined_gu`),
   the CPU does not, so a GPU op index names another op on the CPU. A GPU forced
-  run returns the graph shape it ran (`combined_gu` and the prefill chunk
-  height) beside its precision report, and the emulated CPU run builds that
-  shape through the same `forced_run`. Every classified CPU op must find its
-  `(phase, graph, op, part)` in the report under the same op name, or the run is
-  refused loudly.
+  run returns the graph shape it ran (`combined_gu`, whether it fused qwen35's
+  silu-gated RMSNorm into `Op::GatedRmsNorm` (`gated_rmsnorm`), and the prefill
+  chunk height) beside its precision report, and the emulated CPU run builds
+  that shape through the same `forced_run`. Every classified CPU op must find
+  its `(phase, graph, op, part)` in the report under the same op name, or the
+  run is refused loudly.
 - **Where it runs.** The pure transforms live in `infr_core::emulate`, where the
   CPU backend and the GPU parity tests both reach them. The CPU backend gains a
   reference mode that emulates (`CpuBackend::reference_emulating`), at the spot

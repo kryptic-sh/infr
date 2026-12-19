@@ -7229,6 +7229,10 @@ pub struct GraphShape {
     /// The backend's `Capabilities::combined_gu`: whether the runner fused gate and up (and,
     /// for a format with a native dense kernel, Q, K and V) into one weight.
     pub combined_gu: bool,
+    /// Whether the runner fused qwen35's silu-gated RMSNorm into one `Op::GatedRmsNorm`
+    /// (`Capabilities::gated_rmsnorm` and `kernels.gated_rmsnorm` both on) rather than emitting
+    /// `Op::QkNorm` then `Op::GatedAct`.
+    pub gated_rmsnorm: bool,
     /// The prefill chunk height; `None` leaves the backend's own.
     pub ubatch: Option<usize>,
 }
@@ -7430,6 +7434,7 @@ pub(crate) fn forced_run(
         precision: None,
         shape: GraphShape {
             combined_gu: be.capabilities().combined_gu,
+            gated_rmsnorm: be.capabilities().gated_rmsnorm && ec.kernels.gated_rmsnorm,
             ubatch: Some(ubatch_rows(ec)),
         },
     })
@@ -7437,9 +7442,9 @@ pub(crate) fn forced_run(
 
 /// [`forced_run`] on a fresh CPU backend (`reference` picks `kernels.cpu.reference`). With
 /// `emulated`, the backend is an emulated reference ([`CpuBackend::reference_emulating`]) that
-/// reports the GPU run's `combined_gu` and runs at its prefill chunk height ([`GraphShape`]), so
-/// the runner builds that run's graphs. What holds it to them is the emulation itself: a graph
-/// whose id or ops the GPU run's report does not hold is refused when it executes.
+/// reports the GPU run's `combined_gu` and `gated_rmsnorm` and runs at its prefill chunk height
+/// ([`GraphShape`]), so the runner builds that run's graphs. What holds it to them is the emulation
+/// itself: a graph whose id or ops the GPU run's report does not hold is refused when it executes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn forced_run_cpu(
     reference: bool,
@@ -7475,7 +7480,12 @@ pub(crate) fn forced_run_cpu(
         }
         None => ec.clone(),
     };
-    let be = CpuBackend::reference_emulating(ec.clone(), emulation, shape.combined_gu);
+    let be = CpuBackend::reference_emulating(
+        ec.clone(),
+        emulation,
+        shape.combined_gu,
+        shape.gated_rmsnorm,
+    );
     let bind = cpu_upload_bind(&be);
     forced_run(
         &be, &bind, g, cfg, &ec, token_embd, ple, prompt, n_steps, head, route, true, next,

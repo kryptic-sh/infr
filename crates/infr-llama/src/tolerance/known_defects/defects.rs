@@ -68,7 +68,6 @@ const RDNA4_FLOAT: DeviceScope = amd_windows("AmdRdna4", true, false);
 const RDNA4_NOCOOPMAT: DeviceScope = amd_windows("AmdRdna4", false, false);
 /// The same driver on the Ryzen 5 7600 iGPU (RDNA2), which it gives no cooperative matrices.
 const RDNA2_QUANT: DeviceScope = amd_windows("AmdRdna2", false, true);
-const RDNA2_FLOAT: DeviceScope = amd_windows("AmdRdna2", false, false);
 
 const fn amd_windows(arch: &'static str, coopmat: bool, i8_dot: bool) -> DeviceScope {
     DeviceScope::Targeted {
@@ -1313,86 +1312,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                devices unverified: this model has never been run on another device.",
     },
     KnownDefect {
-        id: "qwen35-0.8b-gpu-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op",
-        },
-        note: "Qwen3.5-0.8B gpu is refused on RDNA4 RADV: the emulated GPU run filed no \
-               Linear at Prefill op 2, the CPU built another graph than the GPU ran \
-               (graph-shape parity gap like EXL3's). windows-9060xt's AMD Windows sweeps (the \
-               RX 9060 XT and the Ryzen 7600 iGPU) hit the same refusal, so it is likely \
-               device-independent, pending the orchestrator's cross-check on Linux RADV (XTX, \
-               Raphael iGPU).",
-    },
-    KnownDefect {
-        id: "qwen35-0.8b-gpu-ub32-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op",
-        },
-        note: "Qwen3.5-0.8B gpu-ub32 is refused on RDNA4 RADV: the emulated GPU run filed no \
-               Linear at Prefill op 2, the CPU built another graph than the GPU ran \
-               (graph-shape parity gap like EXL3's). windows-9060xt's AMD Windows sweeps (the \
-               RX 9060 XT and the Ryzen 7600 iGPU) hit the same refusal, so it is likely \
-               device-independent, pending the orchestrator's cross-check on Linux RADV (XTX, \
-               Raphael iGPU).",
-    },
-    KnownDefect {
-        id: "qwen35-0.8b-gpu-float-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-float",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op",
-        },
-        note: "Qwen3.5-0.8B gpu-float is refused on RDNA4 RADV: the emulated GPU run filed no \
-               Linear at Prefill op 2, the CPU built another graph than the GPU ran \
-               (graph-shape parity gap like EXL3's). windows-9060xt's AMD Windows sweeps (the \
-               RX 9060 XT and the Ryzen 7600 iGPU) hit the same refusal, so it is likely \
-               device-independent, pending the orchestrator's cross-check on Linux RADV (XTX, \
-               Raphael iGPU).",
-    },
-    KnownDefect {
-        id: "qwen35-0.8b-gpu-float-ub32-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-float-ub32",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op",
-        },
-        note: "Qwen3.5-0.8B gpu-float-ub32 is refused on RDNA4 RADV: the emulated GPU run \
-               filed no Linear at Prefill op 2, the CPU built another graph than the GPU ran \
-               (graph-shape parity gap like EXL3's). windows-9060xt's AMD Windows sweeps (the \
-               RX 9060 XT and the Ryzen 7600 iGPU) hit the same refusal, so it is likely \
-               device-independent, pending the orchestrator's cross-check on Linux RADV (XTX, \
-               Raphael iGPU).",
-    },
-    KnownDefect {
-        id: "qwen35-0.8b-gpu-float-static-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-float-static",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op",
-        },
-        note: "Qwen3.5-0.8B gpu-float-static is refused on RDNA4 RADV: the emulated GPU run \
-               filed no Linear at Prefill op 2, the CPU built another graph than the GPU ran \
-               (graph-shape parity gap like EXL3's). windows-9060xt's AMD Windows sweeps (the \
-               RX 9060 XT and the Ryzen 7600 iGPU) hit the same refusal, so it is likely \
-               device-independent, pending the orchestrator's cross-check on Linux RADV (XTX, \
-               Raphael iGPU).",
-    },
-    KnownDefect {
         id: "qwen35-0.8b-gpu-ub32-tail-conflict-rdna4",
         backlog: "B-EMULATION-S3B-GAPS",
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
@@ -1418,40 +1337,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                the short tail chunk takes a different Linear kernel than the 32-row chunk. Other \
                devices unverified: this model has never been run on another device.",
     },
-    // ── Bonsai-2 2B: the graph-shape parity gap (B-MX550-BONSAI2-UB32-DECODE) and the ub32 ────
-    // tail conflict, per model and configuration on RDNA4 RADV (B-PLAN23-S7-FINDINGS).
-    KnownDefect {
-        id: "bonsai2-2b-q2_0-gpu-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Ternary-Bonsai-2-2B-Q2_0.gguf",
-        config: "gpu",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op 4 ",
-        },
-        note: "Ternary-Bonsai-2 2B Q2_0 gpu is refused on RDNA4 RADV (all 3 prompts): the \
-               emulated GPU run filed no Linear at Prefill op 4, the CPU built another graph \
-               than the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP \
-               wrapper) and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
-               Op::GatedAct, so the mismatch is device-independent. B-MX550-BONSAI2-UB32-DECODE \
-               records the same op-4 refusal for the Q2_0 gate on the MX550.",
-    },
-    KnownDefect {
-        id: "bonsai2-2b-q2_0-gpu-ub32-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Ternary-Bonsai-2-2B-Q2_0.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op 4 ",
-        },
-        note: "Ternary-Bonsai-2 2B Q2_0 gpu-ub32 is refused on RDNA4 RADV (prompts 0 and 2): the \
-               emulated GPU run filed no Linear at Prefill op 4, the CPU built another graph than \
-               the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP wrapper) \
-               and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
-               Op::GatedAct, so the mismatch is device-independent. B-MX550-BONSAI2-UB32-DECODE \
-               records the same op-4 refusal for the Q2_0 gate on the MX550.",
-    },
+    // ── Bonsai-2 2B: the ub32 tail conflict, per model and configuration on RDNA4 RADV ──────
+    // (B-PLAN23-S7-FINDINGS).
     KnownDefect {
         id: "bonsai2-2b-q2_0-gpu-ub32-tail-conflict-rdna4",
         backlog: "B-EMULATION-S3B-GAPS",
@@ -1465,39 +1352,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                in the tail-conflict class (B-EMULATION-S3B-GAPS); the cause was not investigated \
                for this model. Other devices unverified: the office-infr sweep's ub32 conflicted \
                tails are not broken down by model.",
-    },
-    KnownDefect {
-        id: "bonsai2-2b-q2_0-gpu-float-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Ternary-Bonsai-2-2B-Q2_0.gguf",
-        config: "gpu-float",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op 4 ",
-        },
-        note: "Ternary-Bonsai-2 2B Q2_0 gpu-float is refused on RDNA4 RADV (all 3 prompts): the \
-               emulated GPU run filed no Linear at Prefill op 4, the CPU built another graph than \
-               the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP wrapper) \
-               and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
-               Op::GatedAct, so the mismatch is device-independent. B-MX550-BONSAI2-UB32-DECODE \
-               records the same op-4 refusal for the Q2_0 gate on the MX550.",
-    },
-    KnownDefect {
-        id: "bonsai2-2b-q2_0-gpu-float-ub32-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Ternary-Bonsai-2-2B-Q2_0.gguf",
-        config: "gpu-float-ub32",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op 4 ",
-        },
-        note: "Ternary-Bonsai-2 2B Q2_0 gpu-float-ub32 is refused on RDNA4 RADV (prompts 0 and \
-               2): the emulated GPU run filed no Linear at Prefill op 4, the CPU built another \
-               graph than the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the \
-               TP wrapper) and emits Op::GatedRmsNorm; the CPU sets it false and emits \
-               Op::QkNorm + Op::GatedAct, so the mismatch is device-independent. \
-               B-MX550-BONSAI2-UB32-DECODE records the same op-4 refusal for the Q2_0 gate on \
-               the MX550.",
     },
     KnownDefect {
         id: "bonsai2-2b-q2_0-gpu-float-ub32-tail-conflict-rdna4",
@@ -1514,73 +1368,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                conflicted tails are not broken down by model.",
     },
     KnownDefect {
-        id: "bonsai2-2b-q2_0-gpu-float-static-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Ternary-Bonsai-2-2B-Q2_0.gguf",
-        config: "gpu-float-static",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op 4 ",
-        },
-        note: "Ternary-Bonsai-2 2B Q2_0 gpu-float-static is refused on RDNA4 RADV (all 3 \
-               prompts): the emulated GPU run filed no Linear at Prefill op 4, the CPU built \
-               another graph than the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true \
-               (except the TP wrapper) and emits Op::GatedRmsNorm; the CPU sets it false and \
-               emits Op::QkNorm + Op::GatedAct, so the mismatch is device-independent. \
-               B-MX550-BONSAI2-UB32-DECODE records the same op-4 refusal for the Q2_0 gate on \
-               the MX550.",
-    },
-    KnownDefect {
-        id: "bonsai2-2b-q2_0-gpu-kv-q8-float-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Ternary-Bonsai-2-2B-Q2_0.gguf",
-        config: "gpu-kv-q8-float",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op 4 ",
-        },
-        note: "Ternary-Bonsai-2 2B Q2_0 gpu-kv-q8-float is refused on RDNA4 RADV (all 3 prompts): \
-               the emulated GPU run filed no Linear at Prefill op 4, the CPU built another graph \
-               than the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP \
-               wrapper) and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
-               Op::GatedAct, so the mismatch is device-independent. B-MX550-BONSAI2-UB32-DECODE \
-               records the same op-4 refusal for the Q2_0 gate on the MX550.",
-    },
-    KnownDefect {
-        id: "bonsai2-2b-pq2_0-gpu-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Ternary-Bonsai-2-2B-PQ2_0.gguf",
-        config: "gpu",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op 4 ",
-        },
-        note: "Ternary-Bonsai-2 2B PQ2_0 gpu is refused on RDNA4 RADV (all 3 prompts): the \
-               emulated GPU run filed no Linear at Prefill op 4, the CPU built another graph than \
-               the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP wrapper) \
-               and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
-               Op::GatedAct, so the mismatch is device-independent. The office-infr sweep \
-               (B-PLAN23-S7-FINDINGS) counts the same GraphShape/gated_rmsnorm mismatch on Xe1 and \
-               the MX550, not broken down by model.",
-    },
-    KnownDefect {
-        id: "bonsai2-2b-pq2_0-gpu-ub32-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Ternary-Bonsai-2-2B-PQ2_0.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op 4 ",
-        },
-        note: "Ternary-Bonsai-2 2B PQ2_0 gpu-ub32 is refused on RDNA4 RADV (prompts 0 and 2): the \
-               emulated GPU run filed no Linear at Prefill op 4, the CPU built another graph than \
-               the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP wrapper) \
-               and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
-               Op::GatedAct, so the mismatch is device-independent. The office-infr sweep \
-               (B-PLAN23-S7-FINDINGS) counts the same GraphShape/gated_rmsnorm mismatch on Xe1 and \
-               the MX550, not broken down by model.",
-    },
-    KnownDefect {
         id: "bonsai2-2b-pq2_0-gpu-ub32-tail-conflict-rdna4",
         backlog: "B-EMULATION-S3B-GAPS",
         model: "Ternary-Bonsai-2-2B-PQ2_0.gguf",
@@ -1593,40 +1380,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                in the tail-conflict class (B-EMULATION-S3B-GAPS); the cause was not investigated \
                for this model. Other devices unverified: the office-infr sweep's ub32 conflicted \
                tails are not broken down by model.",
-    },
-    KnownDefect {
-        id: "bonsai2-2b-pq2_0-gpu-float-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Ternary-Bonsai-2-2B-PQ2_0.gguf",
-        config: "gpu-float",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op 4 ",
-        },
-        note: "Ternary-Bonsai-2 2B PQ2_0 gpu-float is refused on RDNA4 RADV (all 3 prompts): the \
-               emulated GPU run filed no Linear at Prefill op 4, the CPU built another graph than \
-               the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP wrapper) \
-               and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
-               Op::GatedAct, so the mismatch is device-independent. The office-infr sweep \
-               (B-PLAN23-S7-FINDINGS) counts the same GraphShape/gated_rmsnorm mismatch on Xe1 and \
-               the MX550, not broken down by model.",
-    },
-    KnownDefect {
-        id: "bonsai2-2b-pq2_0-gpu-float-ub32-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Ternary-Bonsai-2-2B-PQ2_0.gguf",
-        config: "gpu-float-ub32",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op 4 ",
-        },
-        note: "Ternary-Bonsai-2 2B PQ2_0 gpu-float-ub32 is refused on RDNA4 RADV (prompts 0 and \
-               2): the emulated GPU run filed no Linear at Prefill op 4, the CPU built another \
-               graph than the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP \
-               wrapper) and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
-               Op::GatedAct, so the mismatch is device-independent. The office-infr sweep \
-               (B-PLAN23-S7-FINDINGS) counts the same GraphShape/gated_rmsnorm mismatch on Xe1 and \
-               the MX550, not broken down by model.",
     },
     KnownDefect {
         id: "bonsai2-2b-pq2_0-gpu-float-ub32-tail-conflict-rdna4",
@@ -1643,74 +1396,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                conflicted tails are not broken down by model.",
     },
     KnownDefect {
-        id: "bonsai2-2b-pq2_0-gpu-float-static-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Ternary-Bonsai-2-2B-PQ2_0.gguf",
-        config: "gpu-float-static",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op 4 ",
-        },
-        note: "Ternary-Bonsai-2 2B PQ2_0 gpu-float-static is refused on RDNA4 RADV (all 3 \
-               prompts): the emulated GPU run filed no Linear at Prefill op 4, the CPU built \
-               another graph than the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true \
-               (except the TP wrapper) and emits Op::GatedRmsNorm; the CPU sets it false and emits \
-               Op::QkNorm + Op::GatedAct, so the mismatch is device-independent. The office-infr \
-               sweep (B-PLAN23-S7-FINDINGS) counts the same GraphShape/gated_rmsnorm mismatch on \
-               Xe1 and the MX550, not broken down by model.",
-    },
-    KnownDefect {
-        id: "bonsai2-2b-pq2_0-gpu-kv-q8-float-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Ternary-Bonsai-2-2B-PQ2_0.gguf",
-        config: "gpu-kv-q8-float",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op 4 ",
-        },
-        note: "Ternary-Bonsai-2 2B PQ2_0 gpu-kv-q8-float is refused on RDNA4 RADV (all 3 \
-               prompts): the emulated GPU run filed no Linear at Prefill op 4, the CPU built \
-               another graph than the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true \
-               (except the TP wrapper) and emits Op::GatedRmsNorm; the CPU sets it false and \
-               emits Op::QkNorm + Op::GatedAct, so the mismatch is device-independent. The \
-               office-infr sweep (B-PLAN23-S7-FINDINGS) counts the same GraphShape/gated_rmsnorm \
-               mismatch on Xe1 and the MX550, not broken down by model.",
-    },
-    KnownDefect {
-        id: "bonsai2-2b-ptq1_0-gpu-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Ternary-Bonsai-2-2B-PTQ1_0.gguf",
-        config: "gpu",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op 4 ",
-        },
-        note: "Ternary-Bonsai-2 2B PTQ1_0 gpu is refused on RDNA4 RADV (all 3 prompts): the \
-               emulated GPU run filed no Linear at Prefill op 4, the CPU built another graph than \
-               the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP wrapper) \
-               and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
-               Op::GatedAct, so the mismatch is device-independent. The office-infr sweep \
-               (B-PLAN23-S7-FINDINGS) counts the same GraphShape/gated_rmsnorm mismatch on Xe1 and \
-               the MX550, not broken down by model.",
-    },
-    KnownDefect {
-        id: "bonsai2-2b-ptq1_0-gpu-ub32-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Ternary-Bonsai-2-2B-PTQ1_0.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op 4 ",
-        },
-        note: "Ternary-Bonsai-2 2B PTQ1_0 gpu-ub32 is refused on RDNA4 RADV (prompts 0 and 2): \
-               the emulated GPU run filed no Linear at Prefill op 4, the CPU built another graph \
-               than the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP \
-               wrapper) and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
-               Op::GatedAct, so the mismatch is device-independent. The office-infr sweep \
-               (B-PLAN23-S7-FINDINGS) counts the same GraphShape/gated_rmsnorm mismatch on Xe1 \
-               and the MX550, not broken down by model.",
-    },
-    KnownDefect {
         id: "bonsai2-2b-ptq1_0-gpu-ub32-tail-conflict-rdna4",
         backlog: "B-EMULATION-S3B-GAPS",
         model: "Ternary-Bonsai-2-2B-PTQ1_0.gguf",
@@ -1723,23 +1408,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                RADV, in the tail-conflict class (B-EMULATION-S3B-GAPS); the cause was not \
                investigated for this model. Other devices unverified: the office-infr sweep's \
                ub32 conflicted tails are not broken down by model.",
-    },
-    KnownDefect {
-        id: "bonsai2-2b-ptq1_0-gpu-float-static-graph-mismatch-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Ternary-Bonsai-2-2B-PTQ1_0.gguf",
-        config: "gpu-float-static",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op 4 ",
-        },
-        note: "Ternary-Bonsai-2 2B PTQ1_0 gpu-float-static is refused on RDNA4 RADV (all 3 \
-               prompts): the emulated GPU run filed no Linear at Prefill op 4, the CPU built \
-               another graph than the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true \
-               (except the TP wrapper) and emits Op::GatedRmsNorm; the CPU sets it false and emits \
-               Op::QkNorm + Op::GatedAct, so the mismatch is device-independent. The office-infr \
-               sweep (B-PLAN23-S7-FINDINGS) counts the same GraphShape/gated_rmsnorm mismatch on \
-               Xe1 and the MX550, not broken down by model.",
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-decode-mixed-rdna4",
@@ -1771,13 +1439,12 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     // ── B-PLAN23-S7-FINDINGS: the AMD Windows proprietary driver (`AMD_PROPRIETARY`) on the
     //    RX 9060 XT (RDNA4), from the shadow sweep of windows-9060xt-infr, 2026-12-12
-    //    (docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). The scope
-    //    follows the run's capabilities per configuration: the float configs turn
-    //    `kernels.vulkan.i8_dot` off, and the nocoopmat ones the coopmat tier as well. The
-    //    `qwen35-0.8b` graph-mismatch refusals and `ub32` conflicts are matched too, following
-    //    the RX 9060 XT RADV entries above. The scope is the driver's `AmdRdna4` bucket, so every
-    //    RDNA4 part under this driver is held to these ceilings, not just the 9060 XT; the
-    //    numbers are the 9060 XT's.
+    //    (docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). The scope follows the run's
+    //    capabilities per configuration: the float configs turn `kernels.vulkan.i8_dot` off, and
+    //    the nocoopmat ones the coopmat tier as well. The `qwen35-0.8b` `ub32` conflicts are
+    //    matched too, following the RX 9060 XT RADV entries above. The scope is the driver's
+    //    `AmdRdna4` bucket, so every RDNA4 part under this driver is held to these ceilings, not
+    //    just the 9060 XT; the numbers are the 9060 XT's.
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-decode-mixed-f32-i8-rdna4-win",
         backlog: "B-PRECISION-MIXED",
@@ -2241,71 +1908,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                Windows RDNA4 (RX 9060 XT)",
     },
     KnownDefect {
-        id: "qwen35-0.8b-gpu-graph-mismatch-rdna4-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu",
-        scope: RDNA4_QUANT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op",
-        },
-        note: "Qwen3.5-0.8B gpu is refused on AMD Windows RDNA4 (RX 9060 XT): the emulated GPU \
-               run filed no Linear at Prefill op 2, the CPU built another graph than the GPU \
-               ran (graph-shape parity gap like EXL3's and the RADV entries')",
-    },
-    KnownDefect {
-        id: "qwen35-0.8b-gpu-ub32-graph-mismatch-rdna4-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_QUANT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op",
-        },
-        note: "Qwen3.5-0.8B gpu-ub32 is refused on AMD Windows RDNA4 (RX 9060 XT): the emulated \
-               GPU run filed no Linear at Prefill op 2, the CPU built another graph than the \
-               GPU ran (graph-shape parity gap like EXL3's and the RADV entries')",
-    },
-    KnownDefect {
-        id: "qwen35-0.8b-gpu-float-graph-mismatch-rdna4-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-float",
-        scope: RDNA4_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op",
-        },
-        note: "Qwen3.5-0.8B gpu-float is refused on AMD Windows RDNA4 (RX 9060 XT): the \
-               emulated GPU run filed no Linear at Prefill op 2, the CPU built another graph \
-               than the GPU ran (graph-shape parity gap like EXL3's and the RADV entries')",
-    },
-    KnownDefect {
-        id: "qwen35-0.8b-gpu-float-ub32-graph-mismatch-rdna4-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-float-ub32",
-        scope: RDNA4_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op",
-        },
-        note: "Qwen3.5-0.8B gpu-float-ub32 is refused on AMD Windows RDNA4 (RX 9060 XT): the \
-               emulated GPU run filed no Linear at Prefill op 2, the CPU built another graph \
-               than the GPU ran (graph-shape parity gap like EXL3's and the RADV entries')",
-    },
-    KnownDefect {
-        id: "qwen35-0.8b-gpu-float-static-graph-mismatch-rdna4-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-float-static",
-        scope: RDNA4_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op",
-        },
-        note: "Qwen3.5-0.8B gpu-float-static is refused on AMD Windows RDNA4 (RX 9060 XT): the \
-               emulated GPU run filed no Linear at Prefill op 2, the CPU built another graph \
-               than the GPU ran (graph-shape parity gap like EXL3's and the RADV entries')",
-    },
-    KnownDefect {
         id: "qwen35-0.8b-gpu-ub32-tail-conflict-rdna4-win",
         backlog: "B-EMULATION-S3B-GAPS",
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
@@ -2582,73 +2184,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "Qwen3-1.7B gpu-ub32 prompt 2 decode kl_max 1.6712e-2 at pos 203 over the \
                1.6536e-2 shadow bound, on AMD Windows RDNA2 (Ryzen 5 7600 iGPU)",
-    },
-    KnownDefect {
-        id: "qwen35-0.8b-gpu-graph-mismatch-rdna2-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu",
-        scope: RDNA2_QUANT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op",
-        },
-        note: "Qwen3.5-0.8B gpu is refused on AMD Windows RDNA2 (Ryzen 5 7600 iGPU): the \
-               emulated GPU run filed no Linear at Prefill op 2, the CPU built another graph \
-               than the GPU ran (graph-shape parity gap like EXL3's and the RADV entries')",
-    },
-    KnownDefect {
-        id: "qwen35-0.8b-gpu-ub32-graph-mismatch-rdna2-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA2_QUANT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op",
-        },
-        note: "Qwen3.5-0.8B gpu-ub32 is refused on AMD Windows RDNA2 (Ryzen 5 7600 iGPU): the \
-               emulated GPU run filed no Linear at Prefill op 2, the CPU built another graph \
-               than the GPU ran (graph-shape parity gap like EXL3's and the RADV entries')",
-    },
-    KnownDefect {
-        id: "qwen35-0.8b-gpu-float-graph-mismatch-rdna2-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-float",
-        scope: RDNA2_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op",
-        },
-        note: "Qwen3.5-0.8B gpu-float is refused on AMD Windows RDNA2 (Ryzen 5 7600 iGPU): the \
-               emulated GPU run filed no Linear at Prefill op 2, the CPU built another graph \
-               than the GPU ran (graph-shape parity gap like EXL3's and the RADV entries')",
-    },
-    KnownDefect {
-        id: "qwen35-0.8b-gpu-float-ub32-graph-mismatch-rdna2-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-float-ub32",
-        scope: RDNA2_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op",
-        },
-        note: "Qwen3.5-0.8B gpu-float-ub32 is refused on AMD Windows RDNA2 (Ryzen 5 7600 iGPU): \
-               the emulated GPU run filed no Linear at Prefill op 2, the CPU built another \
-               graph than the GPU ran (graph-shape parity gap like EXL3's and the RADV \
-               entries')",
-    },
-    KnownDefect {
-        id: "qwen35-0.8b-gpu-float-static-graph-mismatch-rdna2-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-float-static",
-        scope: RDNA2_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "filed no Linear at Prefill op",
-        },
-        note: "Qwen3.5-0.8B gpu-float-static is refused on AMD Windows RDNA2 (Ryzen 5 7600 \
-               iGPU): the emulated GPU run filed no Linear at Prefill op 2, the CPU built \
-               another graph than the GPU ran (graph-shape parity gap like EXL3's and the RADV \
-               entries')",
     },
     KnownDefect {
         id: "qwen35-0.8b-gpu-ub32-tail-conflict-rdna2-win",

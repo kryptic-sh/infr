@@ -598,26 +598,25 @@ devices, or on RADV for the same card, was not checked.
 per-op diff of the prefill K/V at ub4 against the CPU reference's (or against
 ub32 on the same device) to find the first layer that moves.
 
-### B-REFCACHE-FINGERPRINT-CHURN — the tolerance gate's reference cache is cold after a gate-table edit (partly fixed), and the S9 floor's working set overflows its cap (2026-12-13)
+### B-REFCACHE-FINGERPRINT-CHURN — a gate-table bound edit still opens a cold reference-cache generation, and the S9 floor's working set overflows its cap (2026-12-13)
 
-- **The fingerprint churned (shipped in part).** The generation name hashed
-  every source of the `REFERENCE_CRATES`, so an edit to the `KNOWN_DEFECTS`
-  table opened a new, empty generation: a `gpu_seam_tolerance_gemma3`-only rerun
-  after one table edit logged 36 `refcache hit` against 106 `refcache stored`
-  and took `Summary [1805.586s]`, against 1816.81 s inside the cold full run.
-  `fingerprint::EXCLUDED` now leaves `tolerance/known_defects/` and
-  `tolerance/order_floor.rs` out of the hash. Still in, under "when in doubt,
-  stay in": `table.rs`, `metrics.rs` and `shadow.rs`. In `table.rs`,
+- **Bound edits still churn the fingerprint.** `table.rs` stays in the hash:
   `FIRST_ROWS` splits scored rows into phases (the gate, `offsets.rs`) and
   `MIN_TOP1_SCORED` is a verdict check; neither builds a query, but both are
   imported by the files that do (`gate.rs`, `offsets.rs`), and the bound rows
-  share the file. `shadow.rs` picks which summation orders the gate computes
-  (`ShadowClass::report_takes_order_floor`); that cannot make an entry stale,
-  because each order is keyed through `Emulation::fingerprint`'s `sum_order`
-  line, so it is a candidate to leave once someone has read it end to end.
-  Editing a bound in `TABLE` or `DEEP_TABLE` therefore still opens a cold
-  generation; splitting the two constants out of the rows would let the rows
-  leave.
+  share the file. Editing a bound in `TABLE` or `DEEP_TABLE` therefore still
+  opens a cold generation; splitting the two constants out of the rows would let
+  the rows join `fingerprint::EXCLUDED`.
+- **`shadow.rs` may be able to leave the hash.** It picks which summation orders
+  the gate computes (`ShadowClass::report_takes_order_floor`); that cannot make
+  an entry stale, because each order is keyed through `Emulation::fingerprint`'s
+  `sum_order` line, so it is a candidate to leave once someone has read it end
+  to end. `metrics.rs`, also verdict-side, stays in under "when in doubt, stay
+  in" and has not been read for exclusion.
+- **The cap overflows.** The S9 floor's working set is at least 952 entries,
+  54.43 GB across `Vulkan0` and `Vulkan1`, against `Limits::DEFAULT.size_cap` of
+  16 GB, so a warm run gets no cross-run hits; the table and the analysis are in
+  `docs/testing/gpu-tolerance.md`, "The reference cache".
 
 **Direction (owner, 2026-12-13):** store only what the checks read, kept exact;
 never evict the current generation mid-run; then size the cap from the measured

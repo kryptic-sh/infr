@@ -552,6 +552,20 @@ runs.
 
 ## The KV allocation-cost probe
 
+**Recorded 2026-11-24 (`bea1cf0c`), on the Raphael iGPU (RADV,
+RAPHAEL_MENDOCINO): what `probe_kv_alloc_cost` measured there (the test is
+`kv_buffers_commit_no_more_than_their_price`), what it costs, and why it runs at
+construction.** 4096 in both classes, no overhead; every dedicated allocation
+from 4 bytes to 100 MiB + 4 committed its size rounded up to 4096 (a throwaway
+measurement, four allocations per size, and the test above at eight per size).
+Its cost: about 0.1 ms in-process on the integrated GPU (a throwaway timing of
+an earlier, larger probe set, ten runs, median 115 us), and backend open
+(`infr tune show`, ten runs alternated with HEAD's build) 24.7 ms median against
+23.8, inside a 20 to 26 ms spread, load average 1.2. Run at construction rather
+than on first use: run lazily, between two budget reads of one sizing decision,
+its freed pages moved Qwen3-0.6B at `INFR_VRAM_LIMIT=2640m` from an f16 cache of
+13 060 tokens to a q8_0 cache of 16 510.
+
 Recorded 2026-11-30, when the probe fix (`57665731`, `01061f9a`, `1483347a`)
 landed, on the RX 7900 XTX, the Intel Xe and the MX550 (`23ede5f8` and
 `9f7e52c4` below are the pre-merge branch commits of `01061f9a` and `1483347a`):

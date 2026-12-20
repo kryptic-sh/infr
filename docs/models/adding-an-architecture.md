@@ -58,6 +58,13 @@ example of this shape.
   namespaced by the arch string itself (`{arch}.block_count`), which the local
   `mk` closure already handles.
 
+**Recorded 2026-11-26 (`ea6d43f4`), what llama.cpp does with a KV head count
+that does not divide the head count.** **Behaviour, not a bug:** llama.cpp does
+not refuse a KV head count that does not divide the head count at load either
+(`llama_hparams::n_gqa` truncates `n_head / n_head_kv`); its graph build aborts
+instead, on the `ggml_can_mul_mat` broadcast assert that both `ggml_mul_mat` and
+`ggml_flash_attn_ext` make (`ggml/src/ggml.c`).
+
 Never invent an arch string, and never rename metadata keys to be tidier: both
 must match what the converter wrote into the file.
 

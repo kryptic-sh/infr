@@ -6193,11 +6193,6 @@ not fixed:
 - **`qwen35::Cfg::from_gguf`** (the raw metadata parse only tests use) reads
   `head_count_kv` as a scalar with no check; it feeds no attention, so it was
   left.
-- **Behaviour, not a bug:** llama.cpp does not refuse a KV head count that does
-  not divide the head count at load either (`llama_hparams::n_gqa` truncates
-  `n_head / n_head_kv`); its graph build aborts instead, on the
-  `ggml_can_mul_mat` broadcast assert that both `ggml_mul_mat` and
-  `ggml_flash_attn_ext` make (`ggml/src/ggml.c`).
 
 To fix, none done yet:
 
@@ -6792,28 +6787,18 @@ measured it. Left:
   4), read off the process heap usage, giving a step for buffers below
   `KV_LARGE_FROM` (2 MiB), one for buffers from it up, and the overhead the
   exact 64 KiB probe commits past its size (`kv_alloc_cost_from`). Read on the
-  integrated GPU only: 4096 in both classes, no overhead; every dedicated
-  allocation from 4 bytes to 100 MiB + 4 committed its size rounded up to 4096
-  (a throwaway measurement, four allocations per size, and the test above at
-  eight per size). Probed since on the RX 7900 XTX under the AMD Windows driver,
-  where it over-prices each buffer (a first-use chunk, and a transient in a
-  process that just dropped a backend; the fix is branch `nvidia/kv-probe`, its
-  backlog item B-KV-PROBE-CHUNK); not probed on other drivers. A device without
-  `VK_EXT_memory_budget`, or whose heap usage does not move, gets a guess: a 64
-  KiB small step and a 2 MiB large one, no overhead. Blind spots: a driver that
-  rounds only allocations larger than 2 MiB + 4 further (a probe a word past
-  `DEDICATED_MIN` would see more, but on the integrated GPU the pages a probe
-  frees stayed counted as in use by the live budget, about 80 MiB of reported
-  room for that one, so it was dropped); a class whose step changes between
-  probes; and the host-visible memory type the UMA spill and
-  `INFR_KV_OVERFLOW`'s host KV allocate in. Its cost: about 0.1 ms in-process on
-  the integrated GPU (a throwaway timing of an earlier, larger probe set, ten
-  runs, median 115 us), and backend open (`infr tune show`, ten runs alternated
-  with HEAD's build) 24.7 ms median against 23.8, inside a 20 to 26 ms spread,
-  load average 1.2. Run at construction rather than on first use: run lazily,
-  between two budget reads of one sizing decision, its freed pages moved
-  Qwen3-0.6B at `INFR_VRAM_LIMIT=2640m` from an f16 cache of 13 060 tokens to a
-  q8_0 cache of 16 510.
+  integrated GPU only: Probed since on the RX 7900 XTX under the AMD Windows
+  driver, where it over-prices each buffer (a first-use chunk, and a transient
+  in a process that just dropped a backend; the fix is branch `nvidia/kv-probe`,
+  its backlog item B-KV-PROBE-CHUNK); not probed on other drivers. A device
+  without `VK_EXT_memory_budget`, or whose heap usage does not move, gets a
+  guess: a 64 KiB small step and a 2 MiB large one, no overhead. Blind spots: a
+  driver that rounds only allocations larger than 2 MiB + 4 further (a probe a
+  word past `DEDICATED_MIN` would see more, but on the integrated GPU the pages
+  a probe frees stayed counted as in use by the live budget, about 80 MiB of
+  reported room for that one, so it was dropped); a class whose step changes
+  between probes; and the host-visible memory type the UMA spill and
+  `INFR_KV_OVERFLOW`'s host KV allocate in.
 - **The allocation count.** Each KV buffer counts against
   `maxMemoryAllocationCount` (RADV reports 4 294 967 295 on both GPUs here;
   Vulkan guarantees only 4096, and a driver may report just that; none here

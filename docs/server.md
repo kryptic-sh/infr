@@ -34,6 +34,29 @@ follows Python. The oracle is `crates/infr-chat/tests/fixtures/jinja2_text.py`
 kind of value into text is checked row by row by `tests/jinja2_text.rs`, whose
 `KNOWN_GAPS` holds every row infr does not match, each pinned to today's output.
 
+**llama.cpp departs from Python here, and infr follows Python** (from the same
+table, llama.cpp at `5676dfbe0`): bare `{{ none }}` and a list or dict printed
+bare come out empty or as concatenated items; `join` refuses non-strings;
+printf-style `| format` substitutes nothing (`'%s %s' | format(true, none)`
+prints `%s %s`); `none | default('d')` gives `d`; a float literal in exponent
+form (`1e16`) is refused; a small float prints as `0.0` in bare `{{ }}`, `join`
+and `str.format`; `1e16` prints `10000000000000000.0` bare; a string holding
+both quote kinds is repr'd in double quotes (Python: single quotes and `\'`),
+which shows in SmolLM3's `tool | string` for such a description.
+
+**`tojson` divergences kept on purpose.** Integers outside the signed 64-bit
+range: llama.cpp wraps them (`[18446744073709551615, 9223372036854775808]`
+prints `[-1, -9223372036854775808]`), infr prints the true values. The indent
+bound: `tojson(indent=2000)` renders in llama.cpp and is refused by infr
+(`TEMPLATE_WIDTH_MAX`, the guard against a template-sized allocation).
+
+**Variables.** infr always passes `tools` (null without tools) and
+`add_generation_prompt`; llama.cpp leaves `tools` out when there are none and
+`add_generation_prompt` out when false. Only Llama 3.2's template asks
+`tools is defined`, and it then sets `tools = none`, so it renders the same;
+rechecked by rendering a tool-less conversation with `tools` left out on the
+reference side through every cached template: all match.
+
 **Real templates, checked 2026-11-13.** Each cached GGUF's template
 (Qwen2.5-0.5B, Qwen3-0.6B / 1.7B / 30B-A3B, Qwen3.5-0.8B, gemma-3-1b,
 Llama-3.2-1B, SmolLM3-3B, ERNIE-4.5-0.3B), nine conversations each (plain,
@@ -66,6 +89,29 @@ none by infr only. Every non-match:
   loops zero times, B170); llama.cpp's own `llama-cpp-deepseek-r1` passes a
   `map` generator to `tojson` (Python cannot serialize a generator; infr's
   `tojson` walks it).
+
+**Lexer edge cases, none copied.** Each was read in both lexers
+(`common/jinja/lexer.cpp`; minijinja 2.21.0 `src/compiler/lexer.rs`) and
+rendered through both engines. None is expected in a real chat template; every
+cached template starts with a tag and has no `\r`. Copying the first two would
+mean copying llama.cpp bugs.
+
+- **First text before the first tag.** llama.cpp's `lstrip_blocks` walk drops
+  the template's first text when it reaches offset 0 over spaces or tabs, or
+  when that text is a single character: `A{% if true %}B{% endif %}` and
+  `A  {% if true %}B{% endif %}` render `B` there, `AB` and `A  B` in minijinja;
+  `\n{% if true %}A{% endif %}` renders `A` there, `\nA` in minijinja.
+- **Unicode whitespace before a line-start tag.** minijinja strips it
+  (`char::is_whitespace`); llama.cpp does not (byte-wise `isspace`):
+  `A\n　{% if true %}B{% endif %}` renders `A\nB` in minijinja and keeps the
+  U+3000 in llama.cpp.
+- **A lone `\r` line break.** llama.cpp turns `\r\n` and `\r` in the source into
+  `\n` before lexing; minijinja keeps them and does not treat a lone `\r` as a
+  line start for `lstrip_blocks`: `A\r  {% if true %}B{% endif %}` renders
+  `A\nB` in llama.cpp and `A\r  B` in minijinja.
+- **`{%+` / `+%}`.** minijinja reads them (keep the whitespace at that tag);
+  llama.cpp's lexer has no such case, and `test-chat-template` exited with no
+  output on `{% if true +%}\nA{% endif %}` (minijinja: `\nA`).
 
 ## Metrics and status
 
@@ -115,6 +161,24 @@ does, so a user can write a turn boundary into their own message. A client that
 passes untrusted text on to the model should escape or strip control-token text
 before sending it.
 
+## Tokenization
+
+Recorded 2026-11-12, when the tokenizer's end-of-generation set followed
+`llama-vocab.cpp` (the case-class decision 2026-12-07):
+
+- **End of generation is narrower than llama.cpp's on purpose.** llama.cpp
+  matches its list by text and then forces the token to CONTROL, so it stops on
+  Qwen's `</s>` (a NORMAL token in the qwen2 / qwen35 vocabs). `eog_ids` counts
+  a text match only when `tokenizer.ggml.token_type` says CONTROL or
+  USER_DEFINED, so a literal `</s>` in a reply still prints; ids the GGUF
+  declares as eos / eot / eom always count. With no token-type array the set is
+  the old three names. llama.cpp's FIM pad / rep / sep ids are not in infr's
+  set.
+- **The GPT-4o regex family keeps HF's exact case classes** (decided 2026-12-07:
+  HF's tokenizer is what these models were trained with): llama.cpp's ASCII
+  approximation does not split a lowercase letter followed by a non-ASCII
+  uppercase one (`"getÄnderung"`), HF and infr do.
+
 ## Tool calls and constrained replies
 
 A forced `tool_choice` (`"required"` or a named function) that runs out of
@@ -137,6 +201,27 @@ accepting, is not a normal stop: a forced tool call and a `response_format`
 reply both answer `500`. A schema that accepts nothing is refused when it
 compiles (`400`), and a reply cut by its budget is `finish_reason: "length"`.
 These status codes are provisional.
+
+Recorded 2026-11-21, when `response_format` JSON mode shipped:
+
+- **JSON mode narrows numbers.** A number the schema leaves unbounded is limited
+  (`NUMBER_LIMIT`, `NUMBER_STEP` in `infr-llama/src/grammar/caps.rs`) and
+  exponent form is never produced, so `6.02e23` cannot be written. The fraction
+  limit is coarser than llama.cpp's because llguidance's `multipleOf` matcher
+  does its arithmetic in 32 bits. Strings, array lengths and nesting are not
+  bounded, as in llama.cpp, so a reply can still run to `max_tokens` inside a
+  string.
+- **The schema guard over-refuses by design** (`grammar/shape.rs`,
+  `grammar/caps.rs`). It exists because llguidance compiles recursively and a
+  stack overflow aborts the process: a flat `$ref` chain killed the server
+  before it. Refused although some could compile: any `$ref` that is not a plain
+  local pointer; `$id`, `$anchor` and the dynamic/recursive keywords even where
+  inert; a draft-04 `$schema`; a 2019-09+ keyword under a draft-06/07 `$schema`
+  even as an annotation; two `multipleOf` steps that would combine badly but
+  never meet; a `multipleOf` coefficient above `MAX_STEP_COEFFICIENT`, which
+  llguidance compiles slowly or fails on at the first mask. Fractional steps
+  that llguidance's own float conversion mangles (`0.0007`) are its 400, not
+  infr's.
 
 ## Streamed tool calls
 

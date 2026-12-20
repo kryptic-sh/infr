@@ -3605,28 +3605,12 @@ through the plain quantizer. The rows in `precision_table.rs` that still carry a
   the four-output build's 8-wide path (`part4`, when `gl_SubgroupSize < 16`) and
   the two-output build's sum of per-subgroup partials on subgroups narrower than
   32 add in other orders, which no class models.
-- The floor's term forms are RADV's (the minimum taken after the scaled dot,
-  `Term::ScaledThenMinusMin`); the other enumerated forms of each term are held
-  to `RMS_MULTIPLE` times it (`int8::candidates`, `bfab1ad7`). Measured by
-  `measure_reduction_orders`:
-  - **Intel Xe1 (`Vulkan0`, Intel(R) Graphics (RPL-U), Mesa ANV):** Q4_K
-    `lanes 16, min` (`native_mmv_mrow_q4k_o4_m4_packed_meta`, k=1024, 1536),
-    `lanes 64, min` (`native_mmv_mrow_q4k_m4`, k=4096, 6144) and
-    `sequential, min` (`native_gemm_mmq_q4k_streamed`, k=512, 4096) match RADV's
-    `min after` (`(acc + P) − M`) bit for bit (differing from `as written` on
-    48/129, 71/129, 58/129, 54/129, 4570/8192 and 4593/8192 outputs); Q4_K
-    `sequential, fma min` (`native_gemm_dp4a_q4k`, k=512, 4096) matches
-    `as written` bit for bit.
-  - **NVIDIA MX550 (`Vulkan1`, NVIDIA GeForce MX550, proprietary 620.85.02):**
-    Q4_K `lanes 16, min`, `lanes 64, min` and `sequential, min` match
-    `as written` (`acc + (P − M)`) bit for bit (differing from RADV/Xe1's
-    `min after` on 48/129, 71/129, 58/129, 54/129, 4570/8192 and 4593/8192
-    outputs); Q4_K `sequential, fma min` (`native_gemm_dp4a_q4k`, k=512, 4096)
-    matches `as written` bit for bit.
-
-  Not enumerated in `int8::candidates`: the lanes' tree (each floor keeps RADV's
+- Not enumerated in `int8::candidates`: the lanes' tree (each floor keeps RADV's
   `Lanes`), a product reassociated inside an explicit `fma` (`fma(I·s, dA, ·)`
   for `fma(I·dA, s, ·)`), and product reassociation combined with a contraction.
+  The forms that are enumerated, and what each device measured, are in
+  `docs/testing/gpu-tolerance.md`, "The int8 minimum term's form on each
+  driver".
 
 - The two-pass arm of `gemm.mmq_lo` (`native_gemm_mmq_q4_0` and the other
   formats without a `_lo` build, declaring `Q8_TWO_CODE`) has a tag test

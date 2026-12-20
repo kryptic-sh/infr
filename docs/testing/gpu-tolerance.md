@@ -6480,7 +6480,8 @@ separated out.
 
 ## Elementwise per-kernel cases (plan 23 S5g)
 
-Moved here on 2026-12-20 from the backlog entry for what plan 23 S5g leaves.
+Moved here on 2026-12-20 from the backlog entry `B-S5G-LEFT` for what plan 23
+S5g leaves.
 
 - The plan's planted fault does not show on RADV. `inversesqrt` replaced by
   `1.0 / sqrt` in a copy of `rmsnorm.comp`
@@ -6525,6 +6526,17 @@ Moved here on 2026-12-20 from the backlog entry for what plan 23 S5g leaves.
   5738 times its limit (it passed the worst-case bound's 1.26 times only
   narrowly). `rmsnorm_gate`'s reduction is the same code as `rmsnorm`'s, whose
   RMS is still judged.
+- The activations, which only the worst-case bound judges, measure at most 0.50
+  of their bound on the XTX.
+- Each RMS-judged norm also holds the other enumerated forms (`norm_forms`: in
+  order, reversed, pairwise or cross pairs `dot`, or a chain from `ss`; squares
+  and output multiply-adds fused or not) to `RMS_MULTIPLE` times the floor
+  (`bfab1ad7`), and the measurement names the forms a device matches; on exact
+  squares fusing is invisible, so it tells the `dot` orders apart, not
+  contraction. The `dot` chains started from `ss` move nothing on the 4096-wide
+  case, where each of the 1024 threads takes one `vec4` and `ss` is zero.
+- The floors assume 32-lane subgroups, which every reducing kernel here pins
+  (`kernel_sg(.., 32)`).
 
 ## Data-type offset report (plan 23 S6)
 

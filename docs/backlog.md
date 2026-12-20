@@ -3896,16 +3896,8 @@ cap or compressed segment. The rows in `precision_table.rs` that name
 
 ### B-S5G-LEFT — what plan 23 S5g leaves (2026-12-09)
 
-S5g's cases (`kernel_precision/elementwise.rs`) cover the norms (`rmsnorm`,
-`rmsnorm_wide`, `rmsnorm_add`, `rmsnorm_nw`, `rmsnorm_gate`, `rmsnorm_f16`,
-`layernorm`), the gated activations (`silu_mul` with and without the clamp,
-`gelu_mul`, `mul_sigmoid`, `silu_mul_fused`, `gelu_mul_fused`), the static rope
-builds (`rope`, `rope_neox`, `rope_back`, the three `rope_ff` builds,
-`rope_f16`, `rope_f16_ff`), `softcap`, the row softmax (`softmax`,
-`softmax_dyn`), `argmax` with `argmax_part`, and the plumbing ops `add`,
-`add_bias`, `mul_vec`, `scale`, `embed_gather_f16`, `embed_gather_bf16` and
-`copy_strided`. The rows in `precision_table.rs` that name `B-S5G-LEFT` have no
-case:
+The rows in `precision_table.rs` that name `B-S5G-LEFT` have no case, and the
+cases have these gaps:
 
 - The fused per-head norm and rope (`qk_norm_rope*`,
   `qk_norm_rope_interleaved*`), the record-once and device-address f16 rope
@@ -3926,9 +3918,10 @@ case:
   arithmetic by reading, not by a run.
 - Pure elementwise ops are held by the worst-case bound alone, at the spec's
   allowance per step, so a fault inside it passes: `exp` is allowed `3 + 2·|x|`
-  ulp, so a SiLU off by a few ulp at a large gate is not seen. The activations
-  measure at most 0.50 of their bound on the XTX.
-- Follow-up for S5f: the attention kernels normalise the same way (the output is
+  ulp, so a SiLU off by a few ulp at a large gate is not seen.
+- Follow-up for S5f: the softmax's row-sum check (`row_sum_score`, in
+  `docs/testing/gpu-tolerance.md`, "Elementwise per-kernel cases (plan 23 S5g)")
+  cancels the `exp`; the attention kernels normalise the same way (the output is
   `Σ P'·V / l'` with `l'` the GPU's own sum of its `P'`), so with a V column of
   ones that column's outputs are `Σ P' / l'` and the `exp` cancels there too. It
   cancels only where the kernel sums `l` from the same `P` it multiplies V by:
@@ -3936,34 +3929,18 @@ case:
   values (or the other way round), the rounding of P stays in the column, so the
   check would measure that rounding, not the reduction. Read each kernel's `l`
   before adding it.
-- S5f's attention cases carry the same exposure: their floors take the host's
-  near-exact `exp` too, and their outputs pass every score through it. Intel Xe1
-  (ANV) and NVIDIA MX550 have since passed all non-coopmat attention cases
-  within 1.14x floor (`B-S5F-LEFT`), though drivers closer to the spec limit
-  remain worth checking with the same measurement (the floor with a spec-biased
-  `exp` against `RMS_MULTIPLE` times the floor), making a case bound-only where
-  it moves past it (`B-S5F-LEFT` notes the floor's `exp`).
-- The floors' reduction order (each thread's strided terms in order, the
-  subgroup's adjacent tree, the 8 or 32 subgroups in order) is measured by
-  `measure_reduction_orders`, through `measure_elementwise_orders`' edited
-  copies that write each row's sum out: on the XTX, the Raphael iGPU and Intel
-  Xe1 (`Vulkan0`, Mesa ANV) every class matches bit for bit (`rmsnorm` at 300
-  and 4096 wide, `rmsnorm_wide`, the softmax at 1000 and 32768), with
-  `rmsnorm_wide`'s `dot(v, v)` matching `reversed` (the last component's square
-  first). On NVIDIA MX550 (`Vulkan1`, proprietary 620.85.02) `rmsnorm` and
-  `softmax` match bit for bit, and `rmsnorm_wide` (`rmsnorm_wide_order`
-  dim=4096) matches `in order` bit for bit (differing from RADV/Xe1's `reversed`
-  on 11 of 64 row sums). Each RMS-judged norm also holds the other enumerated
-  forms (`norm_forms`: in order, reversed, pairwise or cross pairs `dot`, or a
-  chain from `ss`; squares and output multiply-adds fused or not) to
-  `RMS_MULTIPLE` times the floor (`bfab1ad7`), and the measurement names the
-  forms a device matches; on exact squares fusing is invisible, so it tells the
-  `dot` orders apart, not contraction. The `dot` chains started from `ss` move
-  nothing on the 4096-wide case, where each of the 1024 threads takes one `vec4`
-  and `ss` is zero; a wider row would exercise them. The lane and subgroup order
-  is not varied. The layernorm's two sums share `rmsnorm`'s shape and are not
-  measured on their own. The floors assume 32-lane subgroups, which every
-  reducing kernel here pins (`kernel_sg(.., 32)`).
+- S5f's attention cases are exposed to the driver's `exp`: their floors are
+  computed with the host's near-exact `exp`, and their outputs pass every score
+  through the GPU's. Intel Xe1 (ANV) and NVIDIA MX550 have since passed all
+  non-coopmat attention cases within 1.14x floor (`B-S5F-LEFT`), though drivers
+  closer to the spec limit remain worth checking with the same measurement (the
+  floor with a spec-biased `exp` against `RMS_MULTIPLE` times the floor), making
+  a case bound-only where it moves past it (`B-S5F-LEFT` notes the floor's
+  `exp`).
+- The floors' reduction order: the `dot` chains started from `ss` are not
+  exercised by the 4096-wide norm case, and a wider row would. The lane and
+  subgroup order is not varied. The layernorm's two sums share `rmsnorm`'s shape
+  and are not measured on their own.
 - Inputs keep every result normal: a device that flushes subnormals (Vulkan
   allows it) is not exercised, and no ulp allowance covers a flush.
 - `ops.rs`'s older host checks (`rmsnorm_matches_host`, `rope_matches_host`,

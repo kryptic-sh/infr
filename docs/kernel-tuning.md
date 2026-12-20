@@ -750,24 +750,6 @@ Decision (orchestrator, 2026-12-13):
 
 Moved here on 2026-12-21 from the backlog's `B-MX550-VRAM-RESERVES` entry.
 
-**The post-KV reserve after plan 36's S4c (office-infr, 2026-12-16, on
-`land/heapr-s4` at `3caa274e`).** S4c sizes a refused shared block to its
-request. With it, the smallest `memory.post_kv_reserve_mib` with which
-`a_fitted_ctx_fills_to_its_length_without_a_guard_refusal` passes on the MX550
-is in (124, 128] MiB; before S4c it was in (214, 228] MiB. The bisection went
-256, 128 pass, then 64, 96, 112, 120, 124 fail, one run per step. The failing
-steps were refused at a 32.0 MiB request (Qwen3-0.6B) or a 23.5 to 26.8 MiB new
-shared block (Bonsai-1.7B). Plan 36 lands a row only in 140 to 170 MiB, so no
-row landed and the default stays 256. At 128 Qwen3-0.6B served 17152 tokens
-against 15360 at 256, and Bonsai-1.7B 18944 against 13312. Re-confirmed on
-`main` (`5800d299`, 2026-12-16: `128` pass on `Qwen3-0.6B` `17152` and
-`Ternary-Bonsai-1.7B` `18944`, `124` fail on `Ternary-Bonsai-1.7B` at a
-`32.0 MiB` request), where `INFR_PROF_VRAM=1` `infr run`/`infr bench` at `128`
-on `Ternary-Bonsai-1.7B` ctx `18944` hit a `12.8–13.8 MiB` right-sized refusal
-on forward 54–56, confirming `128` sits right on the edge.
-
-Moved here on 2026-12-21 from the backlog's `B-MX550-VRAM-RESERVES` entry.
-
 - **The default context's spill rung is now refused before the load when the
   weights leave it no room.** `auto_ctx_before_the_load_is_the_ctx_after_it`
   went red once the spill defaulted on (its Qwen3.5-0.8B case at 1100 MiB, run
@@ -789,6 +771,24 @@ Moved here on 2026-12-21 from the backlog's `B-MX550-VRAM-RESERVES` entry.
   fits half that depth (Qwen3-0.6B 8192 and Bonsai-1.7B 7168 against 15360 and
   13312 at 256 MiB), so the test now sets `kv.type_k` / `kv.type_v` to q8_0
   itself and the plan 36 S2 acceptance depth is unchanged.
+
+Moved here on 2026-12-21 from the backlog's `B-MX550-VRAM-RESERVES` entry.
+
+**The post-KV reserve after plan 36's S4c (office-infr, 2026-12-16, on
+`land/heapr-s4` at `3caa274e`).** S4c sizes a refused shared block to its
+request. With it, the smallest `memory.post_kv_reserve_mib` with which
+`a_fitted_ctx_fills_to_its_length_without_a_guard_refusal` passes on the MX550
+is in (124, 128] MiB; before S4c it was in (214, 228] MiB. The bisection went
+256, 128 pass, then 64, 96, 112, 120, 124 fail, one run per step. The failing
+steps were refused at a 32.0 MiB request (Qwen3-0.6B) or a 23.5 to 26.8 MiB new
+shared block (Bonsai-1.7B). Plan 36 lands a row only in 140 to 170 MiB, so no
+row landed and the default stays 256. At 128 Qwen3-0.6B served 17152 tokens
+against 15360 at 256, and Bonsai-1.7B 18944 against 13312. Re-confirmed on
+`main` (`5800d299`, 2026-12-16: `128` pass on `Qwen3-0.6B` `17152` and
+`Ternary-Bonsai-1.7B` `18944`, `124` fail on `Ternary-Bonsai-1.7B` at a
+`32.0 MiB` request), where `INFR_PROF_VRAM=1` `infr run`/`infr bench` at `128`
+on `Ternary-Bonsai-1.7B` ctx `18944` hit a `12.8–13.8 MiB` right-sized refusal
+on forward 54–56, confirming `128` sits right on the edge.
 
 **Premise cases, as found before the ring lever:** with the ring held back, the
 room a minimum-context session needs to load is above the room at which its

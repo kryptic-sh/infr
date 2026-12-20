@@ -3552,43 +3552,6 @@ the GEMVs' `precise` was added.
 
 ### B-XTX-COOPMAT-ACCUM-NOISE — the RX 7900 XTX's coopmat GEMMs accumulate 4 to 12 times noisier than f32 (2026-12-09)
 
-Plan 23 S5d's per-kernel harness (`kernel_precision.rs`, `float_gemm_coopmat`),
-on `Vulkan0` (RX 7900 XTX, RADV, Mesa 26.3.1), measured the f16-operand
-cooperative-matrix GEMMs against a host f32 sum of the same rounded products.
-The RMS error, in units of `u·Σ|t|`, over that floor:
-
-| Case                                      | Floor  | RMS     | RMS/floor | Signed mean |
-| ----------------------------------------- | ------ | ------- | --------- | ----------- |
-| `gemm_proj` F16 m=4 k=512                 | 2.6812 | 10.8188 | 4.04      | +0.210      |
-| `gemm_proj` F16 m=64 k=512                | 1.4184 | 5.7315  | 4.04      | −0.022      |
-| `gemm_proj` F16 m=130 k=512               | 1.4259 | 5.7151  | 4.01      | −0.039      |
-| `native_gemm_warp_f16_sk` F16 m=64 k=4096 | 1.4351 | 2.1415  | 1.49      | −0.010      |
-| `native_gemm_warp_bf16_n128` m=64 k=512   | 1.3857 | 5.9143  | 4.27      | −0.026      |
-| `native_gemm_warp_bf16_n128` m=130 k=512  | 1.3726 | 5.6773  | 4.14      | +0.003      |
-| `native_gemm_warp_bf16_n128` m=64 k=4096  | 1.4116 | 16.3961 | 11.61     | −0.186      |
-
-This is the unit behind the XTX's other tolerance misses today: native EXL3's
-prefill (fixed by routing it to the fma GEMM, `18d0cdb9`) and
-`B-TOL-QWEN3-UB32-XTX`. Owner's decision (2026-12-09): model the accumulate
-rounding in the emulation, not a wider bound.
-
-**Fitted and emulated (plan 23 S5d2, 2026-12-09).** The rule is
-`coopmat_rdna3_step` in `kernel_precision.rs` (its doc states it), summed by
-`coopmat_rdna3_dot` with the split-K form: K pairs as (2i, 2i+1); each step
-aligns the two products and the accumulator at an exponent from the products'
-operand-exponent sums (not their values) and the accumulator's, truncates to 26
-bits below it, puts a fixed offset on each negative addend, and rounds once to
-nearest even; bf16 weights are rounded to f16 first. Measured matches on
-`Vulkan0` with the scratch probe (kept outside the repository at
-`~/.cache/infr-coopmat-diag/zz_coopmat_diag.rs.txt` on the XTX machine):
-2048/2048 for `gemm_proj` (f16, k = 32, 64, 512), `native_gemm_bf16` (k = 32)
-and `native_gemm_warp_bf16_n128` (k = 64, 512, 4096), and 1024/1024 for
-`native_gemm_warp_f16_sk` at k = 4096, whose 512-long ranges each run the rule
-from zero before the f32 reduce. The harness's own transcription matches bit for
-bit too (`measure_reduction_orders`, 8192 of 8192 outputs on each coopmat stem),
-and with it as the floor every coopmat case above sits at 1.00 times its floor
-with the RMS unchanged. A CPU test pins the hand-worked cases.
-
 **Still untested**, which is why the entry stays:
 
 - Other devices. The model applies on every `AmdRdna3` device
@@ -4195,28 +4158,19 @@ are `tolerance::DEEP_TABLE`.
 - **Runs on the RADV box and the Intel laptop (2026-12-01 and 2026-12-02), and
   where the deep case's host-memory figure comes from:** recorded in
   `docs/testing/gpu-tolerance.md`, "At depth".
-- **The Raphael iGPU under RADV, partly (2026-12-02).** `INFR_DEV=Vulkan1`, the
-  same test, Qwen3-0.6B at 16,449 prompt tokens. The Float configuration passes:
-  worst KL 4.52e-5 prefill and 2.16e-5 decode, cosine 0.9999787/0.9999806, logit
-  deviation 8.66e-4/1.12e-3, top-1 122 of 122 and 32 of 32. The run was stopped
-  at 50 minutes during the KvQ8 configuration (the second of three per model),
-  so that leg and gemma-3 are still owed there; the CPU reference alone takes
-  about 6 minutes per configuration on this box's 32 threads, and the iGPU's 2
-  CUs dominate the rest.
+- **The Raphael iGPU under RADV, partly (2026-12-02).** The run was stopped at
+  50 minutes during the KvQ8 configuration (the second of three per model), so
+  that leg and gemma-3 are still owed there; the CPU reference alone takes about
+  6 minutes per configuration on this box's 32 threads, and the iGPU's 2 CUs
+  dominate the rest.
 - **The Intel laptop's host RAM now blocks most of the deep case (2026-12-14).**
-  The `attn_nc_fa.rows` slice ran `gpu_deep_tolerance_*` on both of its devices
-  with 7.3 to 7.5 GB of host memory available (15 GiB total, desktop and other
-  sessions up): the MX550 ran and passed gemma-3-1b and Qwen3.5-0.8B, but
-  Qwen3-0.6B skipped there ("needs 8.9 GB … 7.5 GB available"), and all three
-  skipped on the Xe1 (9.4, 13.4 and 9.8 GB needed for gemma-3, Qwen3 and
-  Qwen3.5). This laptop is the only box with these two GPUs, so nothing else can
-  run those cells. **Two ways to close it:** more RAM in the laptop, or a lower
-  host peak for the deep gate's CPU reference: an f16 or streamed reference KV
-  (the reference's numerics would change, so it needs its own accuracy
-  argument), or computing the reference first and freeing it before the device
-  run on the integrated GPU, so the two are not counted together. Not measured:
-  the real peak against the estimate (`docs/testing/gpu-tolerance.md`, "At
-  depth").
+  This laptop is the only box with these two GPUs, so nothing else can run those
+  cells. **Two ways to close it:** more RAM in the laptop, or a lower host peak
+  for the deep gate's CPU reference: an f16 or streamed reference KV (the
+  reference's numerics would change, so it needs its own accuracy argument), or
+  computing the reference first and freeing it before the device run on the
+  integrated GPU, so the two are not counted together. Not measured: the real
+  peak against the estimate (`docs/testing/gpu-tolerance.md`, "At depth").
 - **Not covered by the deep case**: Qwen3-1.7B, Llama-3.2-1B, LFM3, ERNIE and
   every MoE model (no deep rows); the int8 kernels at `SMALL_UBATCH` and the
   static per-token decode (`deep_runs_for` leaves them out as running the same
@@ -5101,37 +5055,7 @@ To do, in order:
 ### B-IQ4XS-DECODE-GEMV — IQ4_XS decode on RADV RDNA4 has no measurement since it joined the int8 decode set (2026-11-30)
 
 **Kind:** measured gap, since partly addressed; the RADV re-measurement is owed.
-In the RADV `decode_gemv_bw` run in B-AMDWIN-Q4K-GEMV (RX 9060 XT, Mesa 25.3.5,
-`main` at `5ac0d13f`, 3 runs), IQ4_XS had only its tree build (`native_iq4xs`)
-and ran a float kernel in model decode. Its tree means against Q4_K's tree on
-the same shapes, GB/s of weight bytes, are the baseline:
 
-| Shape   | IQ4_XS tree   | Q4_K tree | IQ4_XS against Q4_K |
-| ------- | ------------- | --------- | ------------------- |
-| q       | 205           | 252       | −19%                |
-| k/v     | 163           | 180       | −9%                 |
-| qkv-fus | 213 (198–220) | 268       | −21%                |
-| o       | 174 (144–192) | 253       | −31%                |
-| gate+up | 147 (141–153) | 300       | −51%                |
-| down    | 137           | 251       | −45%                |
-
-On gate+up and down Q4_K's tree was at 81-97% of the 308.6 GB/s `bw_scan` peak
-and IQ4_XS's under half of it.
-
-**AMD Windows driver (2026-12-08):** RX 9060 XT, AMD Windows 26.11.2 / 2.0.416,
-`main` at f9e1a0d3, `decode_gemv_bw` 3 runs under `gatr perf`. It has only a
-tree build for IQ4_XS. Mean GB/s of weight bytes:
-
-| Shape   | IQ4_XS tree | Q4_K tree | Q4_K int8 (Q4_K decode's build) |
-| ------- | ----------- | --------- | ------------------------------- |
-| q       | 168         | 234       | 262                             |
-| k/v     | 120         | 169       | 194                             |
-| qkv-fus | 178         | 246       | 274                             |
-| o       | 168         | 233       | 263                             |
-| gate+up | 193         | 271       | 299                             |
-| down    | 147         | 105       | 284                             |
-
-So the IQ4_XS tree build is 35–48% below Q4_K's int8 build on this driver.
 `decode_gemv_bw` has no column for IQ4_XS's own int8 decode builds, so what
 model decode gets for IQ4_XS on this driver is still unmeasured. Q4_K's RM2
 build is below its tree on every shape here, so an RM2 build for IQ4_XS is

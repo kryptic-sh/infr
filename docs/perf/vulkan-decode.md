@@ -514,6 +514,40 @@ scalar loads into a `float v[32]` array, the loops are not unrolled, and the
 pipeline does not pin its subgroup width. Our guess, not tested: the Windows
 compiler handles that array and those loops worse.
 
+## IQ4_XS decode GEMV baselines (2026-11-30, 2026-12-08)
+
+In the RADV `decode_gemv_bw` run in B-AMDWIN-Q4K-GEMV (RX 9060 XT, Mesa 25.3.5,
+`main` at `5ac0d13f`, 3 runs), IQ4_XS had only its tree build (`native_iq4xs`)
+and ran a float kernel in model decode. Its tree means against Q4_K's tree on
+the same shapes, GB/s of weight bytes, are the baseline:
+
+| Shape   | IQ4_XS tree   | Q4_K tree | IQ4_XS against Q4_K |
+| ------- | ------------- | --------- | ------------------- |
+| q       | 205           | 252       | −19%                |
+| k/v     | 163           | 180       | −9%                 |
+| qkv-fus | 213 (198–220) | 268       | −21%                |
+| o       | 174 (144–192) | 253       | −31%                |
+| gate+up | 147 (141–153) | 300       | −51%                |
+| down    | 137           | 251       | −45%                |
+
+On gate+up and down Q4_K's tree was at 81-97% of the 308.6 GB/s `bw_scan` peak
+and IQ4_XS's under half of it.
+
+**AMD Windows driver (2026-12-08):** RX 9060 XT, AMD Windows 26.11.2 / 2.0.416,
+`main` at f9e1a0d3, `decode_gemv_bw` 3 runs under `gatr perf`. It has only a
+tree build for IQ4_XS. Mean GB/s of weight bytes:
+
+| Shape   | IQ4_XS tree | Q4_K tree | Q4_K int8 (Q4_K decode's build) |
+| ------- | ----------- | --------- | ------------------------------- |
+| q       | 168         | 234       | 262                             |
+| k/v     | 120         | 169       | 194                             |
+| qkv-fus | 178         | 246       | 274                             |
+| o       | 168         | 233       | 263                             |
+| gate+up | 193         | 271       | 299                             |
+| down    | 147         | 105       | 284                             |
+
+So the IQ4_XS tree build is 35–48% below Q4_K's int8 build on this driver.
+
 ## Microbenchmarks at the AMD Windows bring-up (2026-11-28/29)
 
 Moved here on 2026-12-15 from `perf/devices/rx9060xt-amdwin.md` and

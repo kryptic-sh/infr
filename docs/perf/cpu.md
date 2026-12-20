@@ -835,8 +835,9 @@ is not measured.
 
 The worklist's quant-coverage, madvise and DeltaNet head-parallel slices all
 landed (results snapshot above). What it left open — native AVX-512 f16/bf16
-dots, broader op fusion, a VNNI tier for IQ4_XS, and the declined DeltaNet
-input-clone elimination — is in `backlog.md` § B101.
+dots, broader op fusion and a VNNI tier for IQ4_XS — is in `backlog.md` § B101;
+the declined DeltaNet input-clone elimination is in "DeltaNet input-clone
+elimination — declined", below.
 
 **Re-bless discipline** for any CPU slice that changes precision: a golden only
 gets re-blessed after the new output is _verified correct/coherent_ — never

@@ -1267,8 +1267,9 @@ fn gpu_seam_matches_cpu_qwen3_q8_0_i8coopmat() {
 /// quant dtype — measured against the host decode: CPU 3.4e-3..4.7e-3 vs Vulkan ~1e-7 — which
 /// flips a greedy token at Q2_K. Scoring the GPU against the int8 CPU leg therefore failed the
 /// more accurate implementation; the reference mode is the honest oracle. At Q4_K the error can
-/// still flip a near tie (ERNIE 4.5 0.3B Q4_K_M on the ocean prompt, B167), so a prompt run here
-/// must have clear top-1 margins along its output.
+/// still flip a near tie (ERNIE 4.5 0.3B Q4_K_M on the ocean prompt, recorded in
+/// `docs/testing/gpu-tolerance.md`), so a prompt run here must have clear top-1 margins along its
+/// output.
 fn seam_vulkan_matches_cpu(path: &std::path::Path, prompt: &str, n: usize) {
     seam_vulkan_matches_cpu_cfg(path, prompt, n, |_| {});
 }
@@ -2164,12 +2165,13 @@ fn smollm3_render(model: &infr_llama::SeamModel, prompt: &str) -> String {
 // (`docs/internals/cpu-activations.md`): the France case used to end the turn after "Paris."; the ocean case
 // kept its hash. Identical natively on Windows and under WSL.
 //
-// Against llama.cpp on the same prompt ids: the ocean case matches for all 32 tokens. The France
-// case matches for 7 and then sits on a near tie between end-of-turn and " Paris": both engines'
-// prefill of that prefix rank end-of-turn first, while llama.cpp's token-by-token decode ranks
-// " Paris" first, which is what `llama-completion` prints ("Paris. Paris is a city …"). The
-// measured margins are in docs/backlog.md (B167). Since the activation split infr's text starts
-// the same way.
+// Against llama.cpp on the same prompt ids, measured before that re-bless: the ocean case matched
+// for all 32 tokens. The France case matched for 7 and then sat on a near tie between end-of-turn
+// and " Paris": llama.cpp's prefill of that prefix ranks end-of-turn first, while its
+// token-by-token decode ranks " Paris" first, which is what `llama-completion` prints ("Paris.
+// Paris is a city …"). The measured margins are in docs/testing/gpu-tolerance.md ("SmolLM3's
+// France case at a near tie in llama.cpp"). Since the re-bless infr's France text starts the same
+// way as llama.cpp's decode.
 const SMOLLM3_GOLDEN: &[(&str, usize, u64)] = &[
     ("The capital of France is", 32, 0x96c3bb546e0336bf),
     (
@@ -3972,8 +3974,8 @@ fn gpu_seam_paged_moe_host_tier_matches_resident() {
 /// the device cannot hold its model resident. `generate_cpu_ids` is the production CPU path, and it
 /// is a token oracle for the model it was verified on here (Qwen3-1.7B Q4_K_M, whose CPU and GPU
 /// ids agree unconditionally in `gpu_seam_dense_stream_matches_resident_and_cpu`); it is not one
-/// for an arbitrary quant — B167 records a near-tie flip at ERNIE 4.5 0.3B Q4_K_M, where
-/// `generate_cpu_reference` is the oracle.
+/// for an arbitrary quant — `docs/testing/gpu-tolerance.md` records a near-tie flip at
+/// ERNIE 4.5 0.3B Q4_K_M, where `generate_cpu_reference` is the oracle.
 fn cpu_ids_of(model: &infr_llama::SeamModel, prompt_ids: &[u32], n: usize) -> Vec<u32> {
     let mut ids = Vec::new();
     model

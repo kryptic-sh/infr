@@ -571,6 +571,25 @@ projections at width 1152) alone to 0.32, and on both to 1e-5: it is the int8
 activations' ordinary noise on a model that amplifies it, on both paths (backlog
 B209).
 
+## What the quantizers do at the edges
+
+Recorded 2026-11-17, when the row-count identity tests were written; the
+tiny-block case as of `15393d1f` (2026-12-10). `quantize_q8` and
+`quantize_q8_32` behave the same on every route, so none of this is a row-count
+difference:
+
+- A block whose largest magnitude is so small that `127 / max` overflows (around
+  3.7e-37 and below) is zeroed: scale 0 and every code 0, so it contributes
+  nothing and no NaN, and its values are lost, an error of up to that maximum
+  where the bound elsewhere is half a step
+  (`subnormal_inputs_quantize_with_finite_scales_and_no_nan`, in
+  `crates/infr-cpu/src/quant.rs`).
+- A NaN is dropped to code 0 (the f32 dtypes propagate it).
+- An infinity sets the block scale to infinity and its codes to 0, so the block
+  contributes NaN.
+- Neither NaN nor infinity has a defined result there, so the identity tests do
+  not feed them.
+
 ## Q5_0 at one row: int8 activations over f32
 
 Decided 2026-11-17, when Q5_0 was the one weight dtype whose prefill and decode

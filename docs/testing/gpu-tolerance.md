@@ -2962,29 +2962,54 @@ Recorded 2026-11-13, with the prefill logits below.
 **ERNIE's ocean prompt is a near tie at Q4_K_M.**
 `gpu_seam_matches_cpu_ernie4_5` (retired 2026-11-23 to
 `gpu_seam_tolerance_ernie`, which holds the GPU's greedy tokens to the reference
-only outside near ties; `docs/testing/gpu-tolerance.md`) ran the ocean prompt on
-the F16 file (723955168 bytes) because on Q4_K_M it failed on both GPUs: after
-"The ocean is a vast," the f32-activation CPU oracle (`generate_cpu_reference`)
-picks " vast", while the Vulkan decode, infr's production CPU path and
-llama.cpp's CPU pick " dynamic". Prefill logits at that token, measured
-2026-11-13 (they reproduce the review's figures):
+only outside near ties) ran the ocean prompt on the F16 file (723955168 bytes)
+because on Q4_K_M it failed on both GPUs: after "The ocean is a vast," the
+f32-activation CPU oracle (`generate_cpu_reference`) picks " vast", while the
+Vulkan decode and llama.cpp's CPU pick " dynamic". Prefill logits at that token
+on the two GPUs, measured 2026-11-13 and not re-measured since:
 
 | path                         | " dynamic" (11290) | " vast" (12791) | top-1 by |
 | ---------------------------- | -----------------: | --------------: | -------- |
-| infr production CPU (int8)   |          16.520996 |       16.190592 | 0.330    |
 | Vulkan0 prefill (7900 XTX)   |           16.47949 |       16.536148 | 0.057    |
 | Vulkan1 prefill (integrated) |          16.530031 |       16.559702 | 0.030    |
 
-The reference backend's own value is not exposed (no reference-mode prefill).
-The docs on `SeamModel::generate_cpu_reference`, `seam_vulkan_matches_cpu`,
-`CpuBackend::reference` and `generate_dense_cpu_mode` said the int8 activation
-error is invisible at Q4_K and above; they now say it can flip a near tie.
+The reference backend's own value is not exposed (no reference-mode prefill). On
+2026-11-13 infr's production CPU (int8) path also picked " dynamic", by 0.330
+(16.520996 against 16.190592); the 2026-11-18 int8 activation split re-bless
+changed its greedy decode text from "a vast, dynamic body of water" to "a vast,
+vast body of saltwater" (the comment above `ERNIE4_5_GOLDEN` in
+`crates/infr-llama/tests/cpu_backend.rs`); its prefill logits were not
+re-measured. The docs on `SeamModel::generate_cpu_reference`,
+`seam_vulkan_matches_cpu`, `CpuBackend::reference` and `generate_dense_cpu_mode`
+say the int8 activation error can flip a near tie at Q4_K.
 `gpu_seam_matches_cpu_ernie4_5_q4_k_m` (retired the same day to the same case)
 covered the Q4_K_M kernels on a prompt chosen for its margins instead. Its
 9-token answer was clear by at least 1.46 on every path, which also made it
 blind to a Vulkan rope base off by 1000x (the 32-token F16 case caught that
 one); it did catch a halved attention scale. Neither red path has been shown
 again on `gpu_seam_tolerance_ernie`.
+
+### SmolLM3's France case at a near tie in llama.cpp
+
+Recorded 2026-11-13, measured on a Windows box, CPU, on identical prompt ids
+(llama.cpp's own 39-token render, which infr's now matches byte for byte): the
+ocean case matched llama.cpp for all 32 tokens, and the France case for 7
+(`The capital of France is Paris.`), where `llama-completion` continues
+`Paris is a city known for …`. The 8th token is a near tie between end-of-turn
+(128012) and ` Paris` (12366), and llama.cpp itself picks differently depending
+on how it gets there (46 ids):
+
+| llama.cpp path                       | 128012 |  12366 | margin               |
+| ------------------------------------ | -----: | -----: | -------------------- |
+| `llama-server` prefill (logprobs)    | −0.847 | −0.911 | end-of-turn by 0.064 |
+| `llama-server` token-by-token decode | −0.970 | −0.818 | ` Paris` by 0.152    |
+
+A logprob difference is a logit difference, so the margins compare directly.
+Third place is ` It` (1102) in both rows, about 1 logit further down. Before the
+2026-11-18 re-bless the golden was kept: the flip sits inside llama.cpp's own
+prefill-versus-decode spread. infr's France text has started the same way as
+llama.cpp's decode since the 2026-11-18 int8 activation split re-bless (the
+comment above `SMOLLM3_GOLDEN` in `crates/infr-llama/tests/cpu_backend.rs`).
 
 ## Placement and the prefill chunk
 

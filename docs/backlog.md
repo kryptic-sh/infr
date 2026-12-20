@@ -12153,7 +12153,7 @@ group (Llama 3, Falcon3, LFM2, ...), `tekken`, `chameleon` and `bert`; and
 llama.cpp forces it on for the `gemma4` pre-tokenizer even when the key says
 `false`. Verified by reading `with_bos` (2026-12-07, tokenization review).
 
-### B167 — CPU goldens the CI job does not run, and two near ties: SmolLM3 and ERNIE 4.5 0.3B Q4_K_M (2026-11-13)
+### B167 — CPU goldens the CI job does not run (2026-11-13)
 
 **Tag:** tests · ci
 
@@ -12164,17 +12164,15 @@ drop the `#[ignore]`; one hash serves every platform (`internals/math.md`). The
 cost is cache space (B204).
 
 - `cpu_golden_smollm3` (`#[ignore]`d): `unsloth/SmolLM3-3B-GGUF`
-  `SmolLM3-3B-Q4_K_M.gguf`, about 1.9 GB. Its two 32-token hashes were captured
-  on Windows only; 32 is the length the other goldens keep OS-stable, but no
-  Linux run has confirmed it for this model. Plain `Op::Rope` (SmolLM3's path)
-  is reached by no CI golden.
+  `SmolLM3-3B-Q4_K_M.gguf`, about 1.9 GB. Plain `Op::Rope` (SmolLM3's path) is
+  reached by no CI golden.
 - `cpu_golden_ernie4_5` and `ernie4_5_tokenizes_as_llama_cpp` (`#[ignore]`d):
   `unsloth/ERNIE-4.5-0.3B-PT-GGUF` `ERNIE-4.5-0.3B-PT-Q4_K_M.gguf`, 240645600
-  bytes. Hashes captured on Windows only.
+  bytes.
 - `cpu_golden_lfm3` and every LFM3 GPU test (model-gated):
-  `LiquidAI/LFM3-1.7B-GGUF` `LFM3-1.7B-Q4_K_M.gguf`, 1099627808 bytes. Hashes
-  captured on Windows only. The synthetic LFM3 tests (`synthetic_lfm3.rs`,
-  `seam::runner`'s `lfm3_divergent_turn_matches_a_fresh_slot` /
+  `LiquidAI/LFM3-1.7B-GGUF` `LFM3-1.7B-Q4_K_M.gguf`, 1099627808 bytes. The
+  synthetic LFM3 tests (`synthetic_lfm3.rs`, `seam::runner`'s
+  `lfm3_divergent_turn_matches_a_fresh_slot` /
   `lfm3_extending_turn_matches_a_fresh_prefill`) do run in CI.
 - The MoE goldens, `cpu_golden_qwen3moe` and `cpu_golden_ernie4_5_moe` (the
   21B-A3B): each gives the same hash on Windows and under WSL (ERNIE 2026-11-14,
@@ -12189,30 +12187,6 @@ cost is cache space (B204).
   run only where their files are. A skipped row's test prints that it skipped.
   Closing it means caching the seven files in CI or accepting a local-only
   check.
-
-**SmolLM3's France case is a near tie.** Against llama.cpp, measured 2026-11-13
-on this Windows box, CPU, on identical prompt ids (llama.cpp's own 39-token
-render, which infr's now matches byte for byte): the ocean case matches for all
-32 tokens. The France case matches for 7 tokens
-(`The capital of France is Paris.`); infr then ends the turn, and
-`llama-completion` continues `Paris is a city known for …`. The 8th token is a
-near tie between end-of-turn (128012) and ` Paris` (12366), and llama.cpp itself
-picks differently depending on how it gets there:
-
-| engine and path, over the same 46 ids                    | 128012 |  12366 | margin               |
-| -------------------------------------------------------- | -----: | -----: | -------------------- |
-| infr CPU prefill (raw logits)                            | 29.185 | 29.139 | end-of-turn by 0.047 |
-| llama.cpp `llama-server` prefill (logprobs)              | −0.847 | −0.911 | end-of-turn by 0.064 |
-| llama.cpp `llama-server` token-by-token decode (logprob) | −0.970 | −0.818 | ` Paris` by 0.152    |
-
-A logprob difference is a logit difference, so the margins compare directly.
-Third place is ` It` (1102) in every row, about 1 logit further down. infr's
-decode path, the one the golden runs, was not dumped; it ends the turn. The infr
-row came from `cpu_prefill_matches_llama_debug_dump` fed a hand-made token file
-(`llama-debug` does not parse special tokens in `-p`) and an unrelated logits
-file, so only its printed infr top-5 means anything, and that run fails the
-test's comparison by construction. The golden is kept: the flip sits inside
-llama.cpp's own prefill-versus-decode spread.
 
 ### B169 — the llama.cpp logit oracle passes an ERNIE 4.5 with permuted Q/K (2026-11-13)
 
@@ -13186,15 +13160,13 @@ directory per test binary.
 
 ### B200 — what the CPU `Op::Linear` row-count identity slice left (2026-11-17)
 
-**Tag:** tests · cpu · **Kind:** coverage gaps and recorded behaviour
+**Tag:** tests · cpu · **Kind:** coverage gaps
 
-`tests/linear_batch_identity.rs` holds every weight dtype's prefill `Op::Linear`
-(F32, F16, BF16 and every `WEIGHT_QUANTS` format) to its one-row bits and to an
-f64 reference under a bound derived from the int8 activation quantizer;
-`kernels::batch_tier_tests` does the same for each x86_64 tier pairing. Q5_0 was
-the one dtype that differed until its one row moved onto the int8 kernel
-(`docs/internals/cpu-activations.md`, "Q5_0 at one row: int8 activations over
-f32"). What it left:
+What the row-count identity slice left (the slice itself is in
+`docs/models/deepseek-v4-prefill.md`, "`Op::Linear` at several rows equals it at
+one, on every dtype (2026-11-17)", and Q5_0's one row in
+`docs/internals/cpu-activations.md`, "Q5_0 at one row: int8 activations over
+f32"):
 
 - **Paths no switch reaches.** The kernel tier is chosen by runtime feature
   detection; `Op::Linear` has no config knob for it, so the op-level test runs
@@ -13204,14 +13176,6 @@ f32"). What it left:
   packed GEMM packs each call into scratch; the repack cache serves `Op::MoeFfn`
   only), so it is not a route to force here. `Op::Linear` has no bias; a bias is
   a separate op and was not part of this check.
-- **What the int8 activation quantizer does at the edges** (`quantize_q8`,
-  `quantize_q8_32`), the same on every route, so not a row-count difference: a
-  block whose largest magnitude is so small that `127 / max` overflows (around
-  3.7e-37 and below) gives every nonzero value the full code, an error of up to
-  that maximum where the bound elsewhere is half a step; a NaN is dropped to
-  code 0 (the f32 dtypes propagate it); an infinity sets the block scale to
-  infinity and its codes to 0, so the block contributes NaN. Neither NaN nor
-  infinity has a defined result there, so the identity tests do not feed them.
 - **Not reviewed:** `Op::MoeFfn`'s row-count behaviour beyond what the V4
   fixtures pin (its int8 switch is documented in
   `docs/models/deepseek-v4-prefill.md`), and the paged-weights route into

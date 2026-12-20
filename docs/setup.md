@@ -280,6 +280,25 @@ a CPU leg still holds the whole file there, because the CPU backend reads its
 weights through the mapping. The process's `Private Bytes` (commit) stays near
 the model's size either way without being resident; see backlog B194.
 
+**The discrete-GPU cause was measured and fixed (2026-11-16).** A resident load
+on `Vulkan0` kept every mapped page the upload read in the process working set
+for as long as the model was loaded; on Windows those count as in use, not as
+standby. Measured with `typeperf` on an `infr serve` process (load, an 800-token
+prompt with 600 generated tokens, 8 s idle): working set minus its private part
+was 1.01 to 1.04 times the file (LFM3-1.7B F16 3.47 GB: 3351 MiB; SmolLM3-3B
+Q4_K_M 1.92 GB: 1886 MiB; Qwen3-1.7B Q4_K_M 1.11 GB: 1100 MiB), the private
+working set only 0.22 to 0.26 GB, and it held through prefill, decode and idle.
+`paging.release_uploaded` (default on) now releases each resident weight's
+mapped pages after its upload (`TensorBytes::release_resident`,
+`infr_plat::mem::release_mapped`), and the same runs keep about 50 MiB mapped:
+available memory falls 0.33 GB instead of 3.6 GB for the F16 file. Re-run on
+`Vulkan0` at `9bc928cb` (2026-11-16): the filter
+`(test(gpu_seam) | test(paged)) & (test(moe) | test(ernie))` with
+`--run-ignored all --test-threads 1` passed 15 of 15, the Qwen3-30B-A3B and
+ERNIE-4.5-21B-A3B tests among them, and available memory sampled every 2 s over
+the whole run never fell below 24821 MiB. Only the minimum over the run was
+recorded, not a figure per test.
+
 ### Bounded iGPU benchmarks (2026-10-09)
 
 The following synthetic benchmarks were run headlessly and serially on native

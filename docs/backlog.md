@@ -12634,23 +12634,11 @@ and GPU".
   on the RX 7900 XTX (three runs): the AMD Windows driver evidently serializes
   submits on the queue. The barrier stays (it is what the Vulkan spec requires),
   but the tests do not prove it on this hardware; RADV or another vendor might.
-- **Considered and declined:** busy-polling the fence instead of
-  `vkQueueWaitIdle` at the per-layer router drain (`sync_stream`) — 75.1-76.0
-  against 80.9-81.7 t/s on Qwen3-30B-A3B at `paging.cache=4g paging.dram=12g`;
-  and splitting an expert's staging memcpy across the rayon pool
-  (`par_copy_to_mapped` at 256 KiB chunks instead of 4 MiB) — 62.2-62.5 against
-  81.4-81.8 t/s. The single-thread copy into the ReBAR ring already runs near
-  the PCIe link rate. Also declined: carrying the early cadence on across a
-  staging-ring rotation (`rotate_stream` leaves the GPU busy, unlike a drain),
-  which was 1-2% slower on the evicting Qwen3-30B-A3B decode and level on dense
-  streaming; figures in plan 06 next to the fixed-count variant. Why starting
-  over wins there was not measured.
-- **ERNIE's paged decode after a prefill starts with a burst of misses.** At
-  `paging.cache=4g paging.dram=12g -d 365`, a 64-forward window right after the
-  prefill averaged 21.6 ms per forward (11.6 ms of it staging), later windows
-  7.1-7.2 ms: the prefill sweep evicts the decode hot set and decode pays to
-  refill it. `tg128` (88-90 t/s) averages over both. A policy question for step
-  3 of the eviction plan.
+- Also declined: carrying the early cadence on across a staging-ring rotation
+  (`rotate_stream` leaves the GPU busy, unlike a drain), which was 1-2% slower
+  on the evicting Qwen3-30B-A3B decode and level on dense streaming; figures in
+  plan 06 next to the fixed-count variant. Why starting over wins there was not
+  measured.
 - **Paged decode with no prefill at `paging.cache=4g` is far below the same
   budget after a prefill** (Qwen3-30B-A3B 50-52 t/s at `-d 0` against 82 at
   `-d 365`). Not investigated. A guess, unchecked: the host tier starts empty,
@@ -12672,12 +12660,9 @@ the drain arm of `adapter::execute_paged_moe`); the measurements are in
   everything else unchanged (staging, copies, partial residency) the forwards
   ran at the no-fill rate, and with `paging.stats` the decode made no demand
   miss in either timed rep, so the reads are not delaying routed misses on the
-  shared handle either. (The sleep run filled garbage, so its tokens differed; a
-  decode step's time depends on its tokens only through routing, and that run
-  missed 25 experts in its second 128 forwards and none in its third, by a
-  temporary print.) What in the reads slows the forward was not found: CPU or
-  cache interference of the kernel's buffered-read copy, interrupts, or the file
-  cache are all unchecked guesses. Two things to try, both outside the fill
+  shared handle either. What in the reads slows the forward was not found: CPU
+  or cache interference of the kernel's buffered-read copy, interrupts, or the
+  file cache are all unchecked guesses. Two things to try, both outside the fill
   code: a file handle of the reader's own opened for overlapped or unbuffered
   I/O (`FileBlockIo` reads through one synchronous handle, B35), and reading a
   run of a bank's adjacent experts in one call (`HostPager::read` reads one
@@ -13002,25 +12987,6 @@ The integrated-GPU half is done: `cpu_backend`'s `resident_room` /
 unified-memory device unless `UNIFIED_RESIDENT_FACTOR` times the GGUF size plus
 the margin `unified_host_margin` gives (`tests/support/hostroom.rs`) is
 available (`docs/setup.md` has the rule).
-
-**The discrete-GPU cause was measured and fixed (2026-11-16).** A resident load
-on `Vulkan0` kept every mapped page the upload read in the process working set
-for as long as the model was loaded; on Windows those count as in use, not as
-standby. Measured with `typeperf` on an `infr serve` process (load, an 800-token
-prompt with 600 generated tokens, 8 s idle): working set minus its private part
-was 1.01 to 1.04 times the file (LFM3-1.7B F16 3.47 GB: 3351 MiB; SmolLM3-3B
-Q4_K_M 1.92 GB: 1886 MiB; Qwen3-1.7B Q4_K_M 1.11 GB: 1100 MiB), the private
-working set only 0.22 to 0.26 GB, and it held through prefill, decode and idle.
-`paging.release_uploaded` (default on) now releases each resident weight's
-mapped pages after its upload (`TensorBytes::release_resident`,
-`infr_plat::mem::release_mapped`), and the same runs keep about 50 MiB mapped:
-available memory falls 0.33 GB instead of 3.6 GB for the F16 file. Re-run on
-`Vulkan0` at `9bc928cb` (2026-11-16): the filter
-`(test(gpu_seam) | test(paged)) & (test(moe) | test(ernie))` with
-`--run-ignored all --test-threads 1` passed 15 of 15, the Qwen3-30B-A3B and
-ERNIE-4.5-21B-A3B tests among them, and available memory sampled every 2 s over
-the whole run never fell below 24821 MiB. Only the minimum over the run was
-recorded, not a figure per test.
 
 What remains:
 

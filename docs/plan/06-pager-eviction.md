@@ -497,6 +497,12 @@ rows say:
   about 21 GB/s into the ReBAR staging ring, near the PCIe link rate on this
   card. Splitting that copy across threads made it slower (B185). Fewer misses
   (step 3) is the lever there; the 48 drains are the second one.
+- **ERNIE's paged decode after a prefill starts with a burst of misses.** At
+  `paging.cache=4g paging.dram=12g -d 365`, a 64-forward window right after the
+  prefill averaged 21.6 ms per forward (11.6 ms of it staging), later windows
+  7.1-7.2 ms: the prefill sweep evicts the decode hot set and decode pays to
+  refill it. `tg128` (88-90 t/s) averages over both. A policy question for step
+  3 of the eviction plan.
 
 Before and after, interleaved (`infr bench -r 2`, two runs of each build,
 alternated; each cell is the two runs' averages; total CPU load 0.4-5.8% across
@@ -547,6 +553,13 @@ the cadence on across a staging-ring rotation, which leaves the GPU busy rather
 than idle, was about 1-2% slower on the evicting Qwen3 decode in all four pairs
 and level on the dense streamed SmolLM3-3B, so the cadence starts over after a
 rotation as after a drain. Why the restart wins there was not measured.
+
+**Considered and declined:** busy-polling the fence instead of `vkQueueWaitIdle`
+at the per-layer router drain (`sync_stream`) — 75.1-76.0 against 80.9-81.7 t/s
+on Qwen3-30B-A3B at `paging.cache=4g paging.dram=12g`; and splitting an expert's
+staging memcpy across the rayon pool (`par_copy_to_mapped` at 256 KiB chunks
+instead of 4 MiB) — 62.2-62.5 against 81.4-81.8 t/s. The single-thread copy into
+the ReBAR ring already runs near the PCIe link rate.
 
 ### Filling a cache that holds the model (2026-11-14)
 
@@ -610,12 +623,15 @@ With the reads replaced by a sleep of about their length, and everything else
 unchanged, the decode runs at the `HEAD` rate (first row): staging, the copies
 and the partly resident layers cost nothing measurable, so the remaining 3% is
 the reads themselves. They do not delay routed misses: with `paging.stats` the
-decode makes no demand miss in either timed rep. Which part of a read costs the
-forward (the kernel's buffered copy, interrupts, the file cache) was not found
-(B186). A submission of the fill copies of their own costs host time on the
-critical path (about 170 us per forward with three or four of them, a temporary
-timer), which is why it lost; staging into ReBAR VRAM was no faster than host
-memory and takes VRAM outside the cache budget, so the buffer is host memory.
+decode makes no demand miss in either timed rep. (The sleep run filled garbage,
+so its tokens differed; a decode step's time depends on its tokens only through
+routing, and that run missed 25 experts in its second 128 forwards and none in
+its third, by a temporary print.) Which part of a read costs the forward (the
+kernel's buffered copy, interrupts, the file cache) was not found (B186). A
+submission of the fill copies of their own costs host time on the critical path
+(about 170 us per forward with three or four of them, a temporary timer), which
+is why it lost; staging into ReBAR VRAM was no faster than host memory and takes
+VRAM outside the cache budget, so the buffer is host memory.
 
 `gpu_seam_paged_moe_fills_until_wholly_resident` shows the mechanism end to end
 on ERNIE at `cache=20g`: 32-token generations of one prompt on one session go

@@ -88,6 +88,26 @@ never done silently at load.
 - **Pulling:** `infr pull` fetches a whole directory (shards, config and
   tokenizer files) into the same Hugging Face cache.
 
+Recorded on the S2b tree (2026-12-06):
+
+- **Deliberately stricter than the converter:** a `chat_template` that is
+  neither a string nor a list is refused at load; the converter warns and drops
+  it.
+- **Not carried:** `general.name` (the converter takes it from the directory or
+  README; infr reads it only for the phi-3 and modern-bert special-token strip
+  rules); the `general.sampling.*` keys (the CLI reads `generation_config.json`
+  itself, and `infr pull` fetches it beside a directory).
+- **Behaviour that surprised us:** unsloth's Qwen3 GGUFs differ from the
+  publisher's files in `tokenizer.ggml.padding_token_id` (151654
+  `<|vision_pad|>`, not 151643) and in `tokenizer.chat_template` (rewritten
+  without `messages[::-1]` and `str.startswith`; it renders the same prompts in
+  the cases tested), and lack the keys a current converter adds (`bos_token_id`,
+  `add_eos_token`, `clean_spaces`, `normalizer.nfc`). `hf_safetensors.rs` lists
+  each by name. The checkouts' `lm_head.weight` (tied) is not compared with
+  `model.embed_tokens.weight`: transformers ignores it.
+- **`infr compare <dir>`** hands the directory to llama-bench, which cannot read
+  it; the CLI's oracle path is GGUF only.
+
 ## Verification
 
 Model files come only from official or reputable sources: the model's own

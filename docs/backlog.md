@@ -6252,9 +6252,6 @@ Read from the code, not run.
   samplers, as the contributor wrote it. llama.cpp's server reports from the raw
   logits. Documented in the README; changing it is a small edit in the seam
   runner (`token_logprob`'s caller) plus the docs.
-- **Decision: `max_tokens: -1`** means the server's default budget on both
-  routes (`sampling.max_new`), not llama.cpp's "until the context is full". The
-  chat route's doc comment says this is deliberate; completions follows it.
 - **`/v1/completions` returns logprobs in the chat shape**, not the legacy
   `tokens` / `token_logprobs` arrays, and `echo` gives the prompt no entries, so
   an evaluation harness that sends the legacy integer still cannot read the
@@ -6344,23 +6341,6 @@ guessed):
   `additional_chat_templates/`; SentencePiece vocabularies. Each arch row also
   pins one pre-tokenizer by its exact `tokenizer.json` shape, since the
   converter's hash detection needs transformers.
-- **Deliberately stricter than the converter:** a `chat_template` that is
-  neither a string nor a list is refused at load; the converter warns and drops
-  it.
-- **Not carried:** `general.name` (the converter takes it from the directory or
-  README; infr reads it only for the phi-3 and modern-bert special-token strip
-  rules); the `general.sampling.*` keys (the CLI reads `generation_config.json`
-  itself, and `infr pull` fetches it beside a directory).
-- **Behaviour that surprised us:** unsloth's Qwen3 GGUFs differ from the
-  publisher's files in `tokenizer.ggml.padding_token_id` (151654
-  `<|vision_pad|>`, not 151643) and in `tokenizer.chat_template` (rewritten
-  without `messages[::-1]` and `str.startswith`; it renders the same prompts in
-  the cases tested), and lack the keys a current converter adds (`bos_token_id`,
-  `add_eos_token`, `clean_spaces`, `normalizer.nfc`). `hf_safetensors.rs` lists
-  each by name. The checkouts' `lm_head.weight` (tied) is not compared with
-  `model.embed_tokens.weight`: transformers ignores it.
-- **`infr compare <dir>`** hands the directory to llama-bench, which cannot read
-  it; the CLI's oracle path is GGUF only.
 - **Rope scaling on `qwen3`:** a YaRN or linear `rope_scaling` is mapped onto
   the `rope.scaling.*` keys as the converter writes them. YaRN is applied, as
   for a GGUF declaring it; `linear` is refused, as it is for a GGUF
@@ -7602,22 +7582,14 @@ operation infr itself performs.
 did exactly that and it works, but it is not affordable. Measured on a 16 GiB
 Qwen3.6-27B, warm page cache, two reps each: warm load 1.87 s → 10.5 s (5.6x,
 re-opening almost exactly the gap `model-load-time` closed), and 14 GiB of
-evictable page cache became 20.2 GiB of anonymous RSS. Anonymous pages are
-swap-only, so a model larger than RAM goes from slow to unrunnable — the Llama-4
-Scout blob on this host is 47.5 GiB against 60 GiB of RAM. Reverted in
-`5ba6b3f`; the same PR's tensor byte-count overflow check was kept.
+evictable page cache became 20.2 GiB of anonymous RSS.
 
-**Considered and rejected: an advisory `flock`.** `infr` cannot corrupt its own
-mapping in the first place — `pull.rs` downloads to a temp and renames, nothing
-anywhere opens a blob for writing — so a lock has no in-house writer to conflict
-with. And it does not bind the writer that actually matters:
-`cp new.gguf live.gguf` opens the destination `O_TRUNC` and takes no lock, nor
-does any editor, nor llama.cpp. Reusable machinery exists (`FileLock` in
-`pull.rs`) if this is ever revisited, and it should be taken SHARED — exclusive
-would stop two `infr` processes sharing one model. `FileLock` is portable as of
-PR #91: the `libc::flock` call is now a `cfg(unix)` arm with a `LockFileEx`
-counterpart, so a revisit no longer has to solve Windows first, and CI tests it
-on windows-2025 as well as ubuntu-26.04 and macos-15.
+**Considered and rejected: an advisory `flock`.** Reusable machinery exists
+(`FileLock` in `pull.rs`) if this is ever revisited, and it should be taken
+SHARED — exclusive would stop two `infr` processes sharing one model. `FileLock`
+is portable as of PR #91: the `libc::flock` call is now a `cfg(unix)` arm with a
+`LockFileEx` counterpart, so a revisit no longer has to solve Windows first, and
+CI tests it on windows-2025 as well as ubuntu-26.04 and macos-15.
 
 ### B34 — no fuzz targets, and there is an obvious first one
 

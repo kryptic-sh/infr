@@ -110,6 +110,11 @@ anonymous mapping. Measured on a 16 GiB Qwen3.6-27B, warm cache: load 1.87 s →
 10.5 s (5.6x), and 14 GiB of evictable page cache became 20.2 GiB of anonymous
 RSS.
 
+Anonymous pages are swap-only, so a model larger than RAM goes from slow to
+unrunnable — the Llama-4 Scout blob on this host is 47.5 GiB against 60 GiB of
+RAM. Reverted in `5ba6b3f`; the same PR's tensor byte-count overflow check was
+kept.
+
 - **Anonymous, non-evictable host memory is the expensive kind.** Our DRAM arena
   is exactly that, so its budget is explicit, bounded, and off unless the
   placement plan says the model does not fit.
@@ -407,6 +412,13 @@ bytes mid-generation. Minimum handling: `FileBlockIo` records
 `(len, mtime, ino)` from its own fd at open and re-stats **once per forward
 pass** (not per read), failing the generation loudly on a change. That is one
 syscall per pass and it turns a silent-wrong-output class into an error.
+
+**Considered and rejected: an advisory `flock`.** `infr` cannot corrupt its own
+mapping in the first place — `pull.rs` downloads to a temp and renames, nothing
+anywhere opens a blob for writing — so a lock has no in-house writer to conflict
+with. And it does not bind the writer that actually matters:
+`cp new.gguf live.gguf` opens the destination `O_TRUNC` and takes no lock, nor
+does any editor, nor llama.cpp.
 
 ### 3.6 Tier policy — two shapes, chosen by model class
 

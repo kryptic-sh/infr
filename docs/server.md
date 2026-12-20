@@ -101,6 +101,10 @@ part too) or `null`; an `image_url`, `input_audio` or `file` part, any other
 part type, and a `content` that is a number, a boolean or an object answer `400`
 naming `messages` and saying the input is not supported yet.
 
+**Decision: `max_tokens: -1`** means the server's default budget on both routes
+(`sampling.max_new`), not llama.cpp's "until the context is full". The chat
+route's doc comment says this is deliberate; completions follows it.
+
 ## Control-token text in messages
 
 A message that contains the text of a control token (`<|im_start|>`,

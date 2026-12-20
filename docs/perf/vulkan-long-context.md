@@ -829,6 +829,45 @@ the RX 7900 XTX against `llama-bench c629da5`, `tg128` infr / llama.cpp:
 That is 0.60× at depth while `pp512` holds parity. These are the PRE-slice-3a
 baselines; `INFR_NO_ATTN_DECODE=1` reproduces them.
 
+### Why the `attn_decode` gains are model-shaped (`backlog.md` B7)
+
+Measured 2026-08-02 with `infr bench -p 0 -n 128 -r 3` on the RX 7900 XTX;
+driver not stated in the source.
+
+**Why the gains are model-shaped:** 4–7% on Qwen3-30B-A3B but ~0.5–1% on gemma
+and a wash on Qwen3.5-9B, because attention SHARE differs (2.9% of decode GPU
+time on qwen35 at d4096, 8.7% on gemma-3-12b), not because the kernel is worse —
+at d32768 `attn_decode_hd256` beats `attn_partial_bda` 152.9 vs 167.0 µs on
+qwen35. Gemma's 40 SWA layers are window-capped (18.4 µs flat from d4096 to
+d32768), so most of its layers cannot grow with depth.
+
+### The Q8_0 KV dequant prepass at depth (`backlog.md` B-LONG-CONTEXT-AUDIT item 1)
+
+Measured 2026-11-30 in the runs of "Coopmat flash prefill at depth" in
+[`devices/rx7900xtx-amdwin.md`](devices/rx7900xtx-amdwin.md) (RX 7900 XTX, AMD
+Windows driver, Qwen3-1.7B Q4_K_M, `INFR_PROF_OPS=1`, f16 and Q8_0 KV alternated
+twice).
+
+With a Q8_0 cache, `dequant_q8_f16` is 1.2 to 1.5% of the device time of one
+512-row chunk at d8192 and d32768 on the RX 7900 XTX (about 115 µs a dispatch at
+d32768, two per layer), and pp512 was no slower than with f16 KV.
+
+### The 64-row coopmat flash tile under the AMD Windows driver (`backlog.md` B-LONG-CONTEXT-AUDIT item 3)
+
+Read by a read-only audit and declined on 2026-11-30.
+
+`attention_prefill_flash` picks `bm` 64 only when its shared memory fits, and
+that driver reports `max_shared_memory` 32768 on the RX 9060 XT too, so
+`attn_flash_warp_bm32` runs even at 1024-row chunks (81.8% of pp512 at d32768
+there), reusing each K/V tile over half as many rows. A 64-row tile that fits 32
+KiB, or a different staging split, was the candidate; compare with RADV's limit
+on the same card first. **Declined 2026-11-30:** on the RX 9060 XT under RADV
+(Mesa 25.3.5), which allows both tiles, the 64-row tile was about 10% slower
+than the 32-row one in the flash kernel at d8192 and d32768 (Qwen3-1.7B pp512,
+`attn_flash.force_bm32` against the default, 3 alternated pairs,
+linux-9060xt-infr). So a 64-row tile in 32 KiB (output kept in the coopmat
+accumulators, about 25 KB, bit-identical by design) was not built.
+
 ### Split-K window and tile defaults (`backlog.md` B-LLC-S3-S5-LEFT)
 
 2026-12-02; driver not stated in the source. Qwen3-0.6B Q4_K_M pp512 with

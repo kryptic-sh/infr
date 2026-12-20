@@ -5227,43 +5227,30 @@ not attention).
    `flash_dequant` does for coopmat), or a persistent f16 shadow of the prefix
    updated only for new rows where memory allows; either is held to the
    tolerance gate at depth. **Measured 2026-11-30, smaller than this item's rank
-   implied** (same runs as item 3): with a Q8_0 cache, `dequant_q8_f16` is 1.2
-   to 1.5% of the device time of one 512-row chunk at d8192 and d32768 on the RX
-   7900 XTX (about 115 µs a dispatch at d32768, two per layer), and pp512 was no
-   slower than with f16 KV. It grows with depth and with the number of chunks,
-   so it matters more for long prompts cut into small chunks (an iGPU's 128-row
-   ubatch, serve's parallel cap) than here; attention (item 3) dominates first.
+   implied** (same runs as item 3): It grows with depth and with the number of
+   chunks, so it matters more for long prompts cut into small chunks (an iGPU's
+   128-row ubatch, serve's parallel cap) than here; attention (item 3) dominates
+   first.
 2. **`attn_nc_fa` has no split over the KV length:** recorded in
    `docs/perf/vulkan-long-context.md`, "The non-coopmat flash prefill has no KV
    split".
 3. **On the AMD Windows driver the coopmat flash prefill is held to its 32-row
-   tile (read, certain; cost not measured).** `attention_prefill_flash` picks
-   `bm` 64 only when its shared memory fits, and that driver reports
-   `max_shared_memory` 32768 on the RX 9060 XT too, so `attn_flash_warp_bm32`
-   runs even at 1024-row chunks (81.8% of pp512 at d32768 there), reusing each
-   K/V tile over half as many rows. A 64-row tile that fits 32 KiB, or a
-   different staging split, was the candidate; compare with RADV's limit on the
-   same card first. **Declined 2026-11-30:** on the RX 9060 XT under RADV (Mesa
-   25.3.5), which allows both tiles, the 64-row tile was about 10% slower than
-   the 32-row one in the flash kernel at d8192 and d32768 (Qwen3-1.7B pp512,
-   `attn_flash.force_bm32` against the default, 3 alternated pairs,
-   linux-9060xt-infr). So a 64-row tile in 32 KiB (output kept in the coopmat
-   accumulators, about 25 KB, bit-identical by design) was not built. The row
-   `radv-rdna4-flash-bm32` now makes the 32-row tile RADV's default on RDNA4
-   (CHANGELOG); re-measured on Mesa 26.3.1 on 2026-12-07, the 64-row tile was
-   5.1% and 7.0% slower in pp512 at d8192 and d32768 (4373.74 and 1730.69 t/s
-   against 4609.31 and 1860.76; `perf/devices/rx9060xt-radv.md`). Not measured:
-   the test-only `attn_flash_reg` BR64 build against bm32. **Measured
-   2026-11-30** on the RX 7900 XTX under the AMD Windows driver (Qwen3-1.7B
-   Q4_K_M, `infr bench -p 512 -n 0 -d D -r 2`, `INFR_PROF_OPS=1`, f16 and Q8_0
-   KV alternated twice under `agent-lock perf`); its share of device time and
-   pp512 at both depths are in `perf/devices/rx7900xtx-amdwin.md`. So on this
-   card the 32-row flash tile is the long-context prefill cost, and the lever
-   this list ranks first in effect. **Taken 2026-12-04 on the RX 7900 XTX:**
-   plan 27's accumulator-O build (`attn_flash_own_bm32`, 18,816 B of shared
-   against the 32-row `attn_flash_warp_bm32`'s 31,104) is on there through the
-   row `amd-proprietary-rdna3-flash-row-own`: 18.4 → 12.9 ms a flash dispatch
-   and Qwen3-1.7B pp512 at d32768 926.5 → 1288.8 t/s
+   tile (read, certain; cost not measured).** The row `radv-rdna4-flash-bm32`
+   now makes the 32-row tile RADV's default on RDNA4 (CHANGELOG); re-measured on
+   Mesa 26.3.1 on 2026-12-07, the 64-row tile was 5.1% and 7.0% slower in pp512
+   at d8192 and d32768 (4373.74 and 1730.69 t/s against 4609.31 and 1860.76;
+   `perf/devices/rx9060xt-radv.md`). Not measured: the test-only
+   `attn_flash_reg` BR64 build against bm32. **Measured 2026-11-30** on the RX
+   7900 XTX under the AMD Windows driver (Qwen3-1.7B Q4_K_M,
+   `infr bench -p 512 -n 0 -d D -r 2`, `INFR_PROF_OPS=1`, f16 and Q8_0 KV
+   alternated twice under `agent-lock perf`); its share of device time and pp512
+   at both depths are in `perf/devices/rx7900xtx-amdwin.md`. So on this card the
+   32-row flash tile is the long-context prefill cost, and the lever this list
+   ranks first in effect. **Taken 2026-12-04 on the RX 7900 XTX:** plan 27's
+   accumulator-O build (`attn_flash_own_bm32`, 18,816 B of shared against the
+   32-row `attn_flash_warp_bm32`'s 31,104) is on there through the row
+   `amd-proprietary-rdna3-flash-row-own`: 18.4 → 12.9 ms a flash dispatch and
+   Qwen3-1.7B pp512 at d32768 926.5 → 1288.8 t/s
    (`perf/vulkan-long-context.md`). The RX 9060 XT under this driver is
    unmeasured.
 4. **The coopmat `nonfa` tier materializes the whole score matrix per chunk
@@ -6980,22 +6967,6 @@ of decode GPU time** at d32768 and scales exactly linearly with KV.
 The two declined designs, and what the oracle does instead: recorded in
 `docs/perf/playbook.md`, "Attention at decode depth (`backlog.md` B7)".
 
-**The `d_split` sweep** (`shaders/attn_partial_dsplit.comp`,
-`tests/attn_dsplit_probe.rs`) produced two SEPARABLE findings, and the `w=32`
-control is what separates them:
-
-1. **Specialization is free 6–9% at every depth with no algorithmic change** —
-   `w=32` reproduces the shipped mapping exactly yet beats it, because a
-   decode-only copy allocates **96 VGPRs against 120** with zero spills either
-   way, so more waves fit per SIMD. This is what slices 3a/3b shipped.
-2. **Narrow width wins only where workgroup parallelism is short**, monotone in
-   workgroup COUNT rather than depth: 512 wg → best 2.01×, 1024 wg → 1.46×, 2048
-   wg → every width loses. At depth the kernel is already at ~3.0 TB/s
-   (Infinity-Cache rate) and splitting a wave's contiguous 512-byte K read into
-   `32/w` segments costs more than the shallower reduction saves. So llama.cpp's
-   `d_split = 8` is right for ITS configuration, not universally, and **the
-   original B7 target (d32768) remains a negative**.
-
 **Still open — (b) width by workgroup count.** Choose `w` from `nh * n_chunks`
 against the device CU count rather than from depth. Needs shapes the probe never
 covered — it only tested `nh=32 nkv=4 hd=128` — and its per-width numbers were
@@ -7027,20 +6998,10 @@ assuming).
   chain, and the chunk score moves 1 ULP — which `attn_combine`'s `exp(m_c - M)`
   weight turns into 136/2048 non-identical outputs. The shader says so; do not
   "clean it up".
-- `INFR_NO_ATTN_HD=1` is a **DIAGNOSTIC, not a bitwise A/B**. It deletes the
-  specialized arm for the general runtime-`hd4` loop — a different summation
-  order — and on Qwen3.5-9B the output stays coherent and correct while
-  splitting from the shipped text at generated byte 302 of 396, where shipped
-  and `INFR_NO_ATTN_DECODE` are byte-equal. Verified BY KERNEL NAME that both
-  the static and replay gates honour it. Its cost is in `perf/playbook.md`.
+- `INFR_NO_ATTN_HD=1` is a **DIAGNOSTIC, not a bitwise A/B**. Its cost is in
+  `perf/playbook.md`.
 
-**Why the gains are model-shaped:** 4–7% on Qwen3-30B-A3B but ~0.5–1% on gemma
-and a wash on Qwen3.5-9B, because attention SHARE differs (2.9% of decode GPU
-time on qwen35 at d4096, 8.7% on gemma-3-12b), not because the kernel is worse —
-at d32768 `attn_decode_hd256` beats `attn_partial_bda` 152.9 vs 167.0 µs on
-qwen35. Gemma's 40 SWA layers are window-capped (18.4 µs flat from d4096 to
-d32768), so most of its layers cannot grow with depth. The one place the
-specialization LOSES is gemma above d16384 — see B15.
+The one place the specialization LOSES is gemma above d16384 — see B15.
 
 ### B8 — what is still ESTIMATED after the measured-fit slice
 

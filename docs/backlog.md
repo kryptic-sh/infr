@@ -396,12 +396,20 @@ default (12, 4, 3 and 2, at pp2 and pp4 at d0, d16384 and d32768) is done and
 the XTX loses on the batched path (pp2 with `2`, pp4 at d32768 and on the small
 models at d16384), so no lower default (`docs/perf/devices/rx7900xtx-radv.md`,
 "2026-12-20: `attn_mrows.min_rows` A/B (Qwen3)"). What stays open is the Raphael
-iGPU (RADV) A/B, which would now only inform a per-device row for it, not a
-default. The existing rows choose differently: Xe1 (ANV) sets 2 with `min_kv`
-2048, RDNA2 under the AMD Windows driver sets 4 with `min_kv` 2048, and the
-MX550 sets 2 with `min_kv` 1024. Two-token turns at depth trail llama.cpp on the
-RX 9060 XT (1.7B pp2@16k 105 against 161 t/s) and are the next diagnosis on that
-card.
+iGPU (RADV) A/B, which would only inform a per-device row for it, not a default.
+A partial run on Qwen3-0.6B points at `min_rows = 3` there (`3` runs `12`'s
+route at pp2 and `2`'s at pp3 and up; not run as an arm): `2` loses at pp2 and
+wins at pp3 and pp4@d16384. That is the same conclusion as the RX 9060 XT's, not
+the same reason: there `2` wins pp2 on 0.6B and 1.7B, and `3` was picked because
+8B loses at pp2. See `docs/perf/devices/raphael-radv-ddr5-6000-64gb.md`,
+"2026-12-20: `attn_mrows.min_rows` A/B (Qwen3-0.6B, partial)". Owed before a
+row: the `pp4@d32768` cell (where the XTX lost most), a `pp6` or `pp8` cell (`3`
+would move `pp5` to `pp11` onto the batched tier, none measured), Qwen3-1.7B
+(and 8B if it runs), and the deep tolerance gate under the owner's rule (c). The
+existing rows choose differently: Xe1 (ANV) sets 2 with `min_kv` 2048, RDNA2
+under the AMD Windows driver sets 4 with `min_kv` 2048, and the MX550 sets 2
+with `min_kv` 1024. Two-token turns at depth trail llama.cpp on the RX 9060 XT
+(1.7B pp2@16k 105 against 161 t/s) and are the next diagnosis on that card.
 
 The deep-decode accuracy finding on AMD Windows, which bears on how any row for
 this knob is gated, is `B-MROWS-UB4-DEEP-DECODE-SENSITIVITY` (below).

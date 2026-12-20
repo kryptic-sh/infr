@@ -1,14 +1,14 @@
 # Ryzen 9 9950X3D iGPU (Raphael, RDNA2, 2 CU) — Mesa RADV
 
-| Row                  | Value                                                                                                                                        |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| GPU and architecture | Raphael iGPU, RDNA2, 2 CUs                                                                                                                   |
-| Device memory        | carve-out 2048 MiB (`amdgpu` reports `VRAM RAM=2048M`); device-local heap size not recorded                                                  |
-| Host                 | Ryzen 9 9950X3D; DDR5, 2 x 32 GB at a configured 6000 MT/s (rated 4800), dual channel, 64 GB                                                 |
-| Driver               | Mesa RADV, 26.3.1 installed on 2026-12-07; the version of each entry below is in the entry or not recorded                                   |
-| OS                   | Linux (Arch), kernel `7.3.8-arch1-1` (2026-12-17; `7.3.7-arch1-1` on 2026-12-07)                                                             |
-| Owner                | the 9950X3D PC, Linux                                                                                                                        |
-| Last full sweep      | partial (`Qwen3-0.6B` shallow + `@d16k`, `Qwen3-1.7B` shallow), 2026-12-17 at `d05d32ad` (release); llama.cpp `1579b02545` (`-ngl 99 -fa 1`) |
+| Row                  | Value                                                                                                                                                     |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GPU and architecture | Raphael iGPU, RDNA2, 2 CUs                                                                                                                                |
+| Device memory        | carve-out 2048 MiB (`amdgpu` reports `VRAM RAM=2048M`); device-local heap size not recorded                                                               |
+| Host                 | Ryzen 9 9950X3D; DDR5, 2 x 32 GB at a configured 6000 MT/s (rated 4800), dual channel, 64 GB                                                              |
+| Driver               | Mesa RADV, 26.3.2 on 2026-12-20 (`vulkaninfo --summary`); 26.3.1 installed on 2026-12-07; the version of each entry below is in the entry or not recorded |
+| OS                   | Linux (Arch), kernel `7.3.9-arch1-1` (2026-12-20; `7.3.8-arch1-1` on 2026-12-17; `7.3.7-arch1-1` on 2026-12-07)                                           |
+| Owner                | the 9950X3D PC, Linux                                                                                                                                     |
+| Last full sweep      | partial (`Qwen3-0.6B` shallow + `@d16k`, `Qwen3-1.7B` shallow), 2026-12-17 at `d05d32ad` (release); llama.cpp `1579b02545` (`-ngl 99 -fa 1`)              |
 
 ## Summary table
 
@@ -74,6 +74,38 @@ The cells still owed: `docs/backlog.md`, `B-TUNABLE-KERNEL-SHAPES`.
 
 ## Dated A/Bs
 
+### 2026-12-20: `attn_mrows.min_rows` A/B (Qwen3-0.6B, partial)
+
+- Tree: release build of `c9230ca6`.
+- Device and driver: `Vulkan1` (2 CUs), Mesa 26.3.2 RADV
+  (`vulkaninfo --summary`), kernel `7.3.9-arch1-1`.
+- Model: `unsloth/Qwen3-0.6B-GGUF:Q4_K_M`.
+- Command:
+  `infr bench unsloth/Qwen3-0.6B-GGUF:Q4_K_M --dev Vulkan1 -p P -d D -r 3 --ctx 33280 --json --set kernels.vulkan.tune.attn_mrows.min_rows=N`,
+  `N` in {12, 2}, `attn_mrows.min_kv` at its default 8192.
+- Arms: at pp2 to pp4, `12` never admits the batched tier and `2` always does,
+  so this is the per-row route against the batched tier.
+- Arm order: `12, 2, 2, 12` per cell.
+- Reps: `-r 3`; each reading is the 3-rep mean. Ubatch 128.
+- Load: under `gatr perf`, 1-minute load 0.93 at start and 0.23 at end.
+- Partial: stopped after 20 of 48 planned runs. Not run: `pp4@d32768` on
+  Qwen3-0.6B, and all of Qwen3-1.7B.
+- Raw file: none in the repository.
+
+| Model (Q4_K_M) | Shape      | 12 (default) runs (mean) t/s | 2 runs (mean) t/s     | 2/12  |
+| -------------- | ---------- | ---------------------------- | --------------------- | ----- |
+| Qwen3-0.6B     | pp2@d16384 | 17.07 / 17.18 (17.12)        | 12.76 / 12.74 (12.75) | 0.745 |
+| Qwen3-0.6B     | pp3@d16384 | 17.38 / 17.50 (17.44)        | 18.87 / 18.78 (18.83) | 1.079 |
+| Qwen3-0.6B     | pp4@d16384 | 17.31 / 17.28 (17.30)        | 24.55 / 24.57 (24.56) | 1.420 |
+| Qwen3-0.6B     | pp2@d32768 | 6.74 / 6.75 (6.75)           | 5.44 / 5.44 (5.44)    | 0.807 |
+| Qwen3-0.6B     | pp3@d32768 | 7.35 / 7.37 (7.36)           | 8.07 / 8.08 (8.07)    | 1.097 |
+
+Verdict: the batched tier loses at pp2 (0.745, 0.807) and wins at pp3 (1.079,
+1.097) and pp4@d16384 (1.420), which points at `min_rows = 3` (`3` runs `12`'s
+route at pp2 and `2`'s at pp3 and up; not run as an arm); the default `12`
+stands, no row yet (partial)
+([`../../kernel-tuning.md`](../../kernel-tuning.md)).
+
 ### 2026-12-17: `attn_split.rows_x` A/B
 
 - Tree: `main` (`0c578d35`) + Plan 27 S6 (`attn_split.rows_x`), release build.
@@ -102,8 +134,7 @@ Verdict: `true` wins 4/4 cells by `+4.9%` to `+30.0%`; backs
 - Tree: release build of `4318159e`.
 - Device and driver: `Vulkan1` (2 CUs), Mesa 26.3.1 RADV.
 - Models: `Qwen3-0.6B` and `Qwen3-1.7B` (`Q4_K_M`).
-- Command:
-  `INFR_TUNE=mmv_mrow.min_elems=8388608,mmv_mrow.min_m=3` against
+- Command: `INFR_TUNE=mmv_mrow.min_elems=8388608,mmv_mrow.min_m=3` against
   `INFR_TUNE=mmv_mrow.min_elems=0,mmv_mrow.min_m=2` with
   `infr bench <model> --dev Vulkan1 -p P -n 0 [-d D] -r 3 --json`.
 - Arm order: ABBA (2 rounds per arm per cell).

@@ -1551,7 +1551,14 @@ split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
   path (arms `4`, `3` and `2` pooled) costs 14% at d32768 on 0.6B and 1.7B and
   4% on 8B, costs 8% and 12% at d16384 on 0.6B and 1.7B and gains 2% on 8B; d0
   is unchanged. A lower default does not hold on the RX 7900 XTX, so `12` stays
-  ([`perf/devices/rx7900xtx-radv.md`](perf/devices/rx7900xtx-radv.md)).
+  ([`perf/devices/rx7900xtx-radv.md`](perf/devices/rx7900xtx-radv.md)). A
+  partial 2026-12-20 A/B of `12` against `2` on the Raphael iGPU (RADV, Mesa
+  26.3.2) on Qwen3-0.6B at d16384 and d32768 points at `3` (`3` runs `12`'s
+  route at pp2 and `2`'s at pp3 and up; not run as an arm): `2` loses at pp2
+  (0.745, 0.807), as on the XTX, and wins at pp3 (1.079, 1.097; the XTX has no
+  pp3 cell) and pp4@d16384 (1.420, where the XTX's is 0.914 on 0.6B). No Raphael
+  RADV row exists
+  ([`perf/devices/raphael-radv-ddr5-6000-64gb.md`](perf/devices/raphael-radv-ddr5-6000-64gb.md)).
 - `attn_mrows.min_kv` is the fewest cached keys that take the rows-batched
   split-K tier. Default: `8192`; lowered to `2048` for integrated Intel Xe1
   under Mesa ANV (`intel-xe-lp-anv-integrated-attn-depth-short`) and integrated

@@ -741,6 +741,34 @@ the 8-warp `BN=256` f16 projection GEMM (`gemm_proj_warp`) over the 64x64
 prefill GEMM (`native_gemm_i8cm_q8_0`) where `caps.i8_coopmat` holds and the
 accumulator-layout probe recognised the driver's layout.
 
+`gemm_i8cm_kq.enabled` (default `false`) turns on the int8 cooperative-matrix
+prefill GEMM (`native_gemm_i8cm_kq`) for the K-quants (Q2_K to Q6_K), Q2_0,
+PQ2_0, IQ4_NL, IQ4_XS, Q8_0, Q4_0 and Q4_1 weights. It still needs int8
+cooperative matrices and an accumulator layout the init-time probe recognised
+(`i8cm_kq_ready`); a shape off every tile, or one whose grid passes the
+workgroup-count limit, falls back to the GEMM it would otherwise take (the f16
+cooperative-matrix GEMM, or for Q4_K the dp4a mmq GEMM where no warp tile fits);
+for Q8_0, `gemm_f8cm.enabled` and `gemm.i8_coopmat_q8` sit earlier in the
+dispatch chain and take a resident weight first when on. Two rows set it, and
+`INFR_TUNE=gemm_i8cm_kq.enabled=…` or
+`--set kernels.vulkan.tune.gemm_i8cm_kq.enabled=…` overrides them:
+`amd-proprietary-i8cm-kq` sets it `true` under the AMD proprietary driver
+(`AMD_PROPRIETARY`), measured on 2026-11-15 on an RX 7900 XTX under the Windows
+driver (Qwen3-1.7B Q4_K_M pp512 7580.6 and 7504.5 to 11901.5 and 11869.9 t/s,
+two interleaved runs); the row matches Linux AMDGPU-PRO too, where nothing was
+measured. `amd-proprietary-rdna4-i8cm-kq-off` sets it back to `false` on RDNA4
+under that driver, because the speedup was measured on RDNA3 and RDNA4 runs the
+gfx12 build of the kernel, which nobody has timed or held to the tolerance gate.
+Under RADV no row sets it: it arms there but loses prefill (below).
+
+`gemm_i8cm_kq.l_fill_per_cu` (`0..=max`, default `2`) is the workgroups per
+compute unit the large tile's grid (`I8cmTile::L`, 128 tokens x 128 weight rows)
+must reach before `native_gemm_i8cm_kq` takes it over the medium tile
+(`I8cmTile::M`, 64 x 64; `i8cm_kq_choice`). Below that fill the medium tile's
+fourfold grid keeps more compute units busy; a shape only the large tile fits
+takes it whatever the fill, and `0` takes the large tile wherever it fits. No
+row sets it; the tile figures are below.
+
 Recorded 2026-11-15, when the int8 K-quant prefill GEMM (`gemm_i8cm_kq`) landed,
 on the AMD Windows driver. Tiles: two (`I8cmTile::L` 128x128, `M` 64x64) chosen
 by grid fill (`i8cm_kq_choice`). Forcing one tile everywhere on Qwen3-1.7B

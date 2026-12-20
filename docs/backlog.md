@@ -1566,14 +1566,6 @@ changing; not done, because it flips a recorded decision.
   row is unexplained (the iGPU never takes flash, so the score-scale change
   cannot move it); the row stands (`docs/testing/gpu-tolerance.md`).
 
-### B-NONFA-UNSERVED-STALE-DOC — `nonfa_unserved`'s doc comment compares against a branch (2026-12-20)
-
-The doc comment on `nonfa_unserved` in `crates/infr-vulkan/src/adapter.rs` says
-the forward fails "as main's did when the tile allocation was refused", wording
-from the branch that added the f16 score tile. Reword it against what shipped
-(the tiers below fail as they did before the 4-byte tile), as
-`docs/kernel-tuning.md` now does beside `attn_nonfa`. A code-comment slice.
-
 ### B-SPLITK-PARTIALS-BINDING-RANGE — split-K prefill partials pass `maxStorageBufferRange` at about 131k keys on the 512 chunk (2026-12-14)
 
 **Tag:** limits · vulkan · not a regression
@@ -13772,24 +13764,6 @@ and gemma-3-1b, 2026-11-23).
   ladder (on RDNA3) each forced both ways with `INFR_TUNE`, interleaved; the GPU
   gate with the candidate values forced; then rows keyed on the RADV driver name
   with those figures as their source.
-
-### B-I8CM-KQ-PARAM-DOCS — `gemm_i8cm_kq` has no parameter paragraph (2026-12-20)
-
-**Tag:** docs · tuning
-
-`docs/kernel-tuning.md` has no paragraph for `gemm_i8cm_kq.enabled` or
-`gemm_i8cm_kq.l_fill_per_cu`, both in
-`crates/infr-vulkan/src/tuning/families.rs` (`enabled`: the int8
-cooperative-matrix K-quant, Q2_0, PQ2_0, IQ4_NL, IQ4_XS, Q8_0, Q4_0 and Q4_1
-prefill GEMM, default off, on by the `amd-proprietary-i8cm-kq` row and off again
-by `amd-proprietary-rdna4-i8cm-kq-off` on RDNA4; `l_fill_per_cu`: the large tile
-once its grid has this many workgroups per compute unit, default 2). The
-`amd-proprietary-i8cm-kq` row also applies to Linux AMDGPU-PRO, where nothing
-was measured (the `i8cm_kq_ready` doc comment). Give each its paragraph in the
-parameter reference, with `INFR_TUNE` and `--set` spellings and the rows that
-set it. The dated tile and RADV paragraphs recorded under `gemm.i8_coopmat_q8`
-would then move under them, the tile figures under `l_fill_per_cu`, as a move
-landing apart from the new text.
 
 ### B208 — what the FMA tier (`internals/math.md`, S6) left (2026-11-18)
 

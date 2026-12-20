@@ -1383,9 +1383,9 @@ fn nonfa_refused_split_chunk(span: usize, rows: usize, nh: usize, hd: usize, ran
 
 /// Whether a chunk the non-FA tier could not serve at all (`NonfaRoute::AttnKv`) is also past
 /// split-K's reach because the chunk count cap pushed its chunk past the kernel's stage bound
-/// (`chunk > chunk_max`): the forward then fails with an error, as main's did when the tile
-/// allocation was refused, and not in the scalar `attn_kv`, which at prefill row counts is a
-/// device loss.
+/// (`chunk > chunk_max`): the forward then fails with an error (as the tiers below fail where
+/// the f16 tile does not bind either, as they did before the 4-byte tile), not in the scalar
+/// `attn_kv`, which at prefill row counts is a device loss.
 fn nonfa_unserved(route: Option<NonfaRoute>, chunk: usize, chunk_max: usize) -> bool {
     route == Some(NonfaRoute::AttnKv) && chunk > chunk_max
 }
@@ -1657,7 +1657,8 @@ impl VulkanBackend {
 
 /// The int8 cooperative-matrix K-quant (`Q2_K`–`Q6_K`) / `Q2_0` / `PQ2_0` / `IQ4_NL` / `IQ4_XS` /
 /// legacy (`Q8_0`, `Q4_0`, `Q4_1`) prefill GEMM tile for a Linear (`native_gemm_i8cm_kq.comp`), or
-/// `None` when the shape is off every tile and the f16 coopmat GEMM takes it. The caller has already
+/// `None` when the shape is off every tile and the GEMM it would otherwise take runs (the f16
+/// coopmat GEMM, or for `Q4_K` the dp4a mmq GEMM where no warp tile fits). The caller has already
 /// checked the device (`VulkanBackend::i8cm_kq_ready`). The large tile reuses each staged block
 /// across four times the outputs of the medium one, so it wins once its grid alone fills the
 /// device; below that the medium tile's fourfold grid is what keeps the CUs busy.

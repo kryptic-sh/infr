@@ -959,6 +959,11 @@ coherent.
 | `cpu_golden_lfm3`, lighthouse keeper                                                       | `0x6e5098d3a5bec173`                      | unchanged            |
 | `cpu_golden_qwen3moe` (Qwen3-30B-A3B), France                                              | `0xe1a4ed6cecc5eb14 / 0xbc4f22b22d3e3c1d` | `0xe1a4ed6cecc5eb14` |
 
+Recorded 2026-11-17, when the S2 review ran: the reviewer compared the branch op
+hash for op hash against a control (`origin/main` with every platform call
+rewritten one for one to scalar `infr_core::math`) across seven model families
+and the synthetic oracles.
+
 Plan 11's S4 then changed one case once more: the AVX-512 Q8_0 kernels
 associated their block sums differently from the scalar and AVX2 ones (see S4 in
 "The bit-identity phase's record", below), and making them compute the scalar

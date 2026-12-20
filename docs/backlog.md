@@ -6899,26 +6899,6 @@ The one place the specialization LOSES is gemma above d16384 — see B15.
 **Tag:** re-measured 2026-08-04 · **Blocked on:** nothing; each item below is a
 bounded piece of work, and none of them is currently causing a failure
 
-The original entry claimed the reserve's runaway term was the non-flash score
-tile, priced as "2 live pools at the final ctx" while the real pools "ACCUMULATE
-across the ~150+ chunks of a deep prefill". **Both halves were wrong**, and the
-measurement that settled it is now permanent machinery:
-`Backend::activation_peak` (a high-water mark of live `Activations` bytes) and
-the runner's `activation reserve too low` warning. Each chunk's `execute` drops
-its pool before the next builds, and every layer of a chunk shares one `kv_len`,
-so ONE tile is live — the model was over-reserving, by 3.5x at a 128-row chunk.
-
-What actually broke the fit, on the reported gemma-4-31B UD-Q5_K_XL case
-(reproduced at margin 1.0, `bench -p 0 -n 4 -d 19000`, which died on a 4 MiB
-alloc **2 MiB** past the guard budget):
-
-| term            | planner        | actual                         | delta   |
-| --------------- | -------------- | ------------------------------ | ------- |
-| weights         | 21 871 930 488 | 22 353 012 736 (217 arena blk) | +481 MB |
-| KV              | 2 559 590 400  | ~2 504 MB                      | −56 MB  |
-| activation peak | 911 343 616    | 262 MB                         | −649 MB |
-| driver-side     | 0              | 187 MB after load → 368 at pk  | +368 MB |
-
 So the fix was not a better activation model: it was to stop estimating the
 things the device can be ASKED about. `reclamp_ctx_to_live_room` re-decides the
 window between the weight upload and the KV allocation, against
@@ -13106,11 +13086,8 @@ f32"):
   thread count and chunk height tested; the section's advice (logits with
   tolerance, wide-margin weights) still holds for synthetic models, but its
   premise should be rewritten once CI's three systems have run the goldens.
-- **What the S2 review checked only by reading.** The reviewer compared the
-  branch op hash for op hash against a control (`origin/main` with every
-  platform call rewritten one for one to scalar `infr_core::math`) across seven
-  model families and the synthetic oracles. These paths were read but no run
-  exercised them: `Op::Softcap`, the `Op::Softmax` op, `ArgmaxProb` and MTP,
+- **What the S2 review checked only by reading.** These paths were read but no
+  run exercised them: `Op::Softcap`, the `Op::Softmax` op, `ArgmaxProb` and MTP,
   `MoeSharedExpertAdd`, diffusion and self-conditioning. The Metal backend's
   host math was compiled for aarch64, never run.
 - **A decode `Linear` kernel's per-call time moves between builds that do not

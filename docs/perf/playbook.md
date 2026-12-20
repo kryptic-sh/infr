@@ -752,8 +752,9 @@ the RX 7900 XTX under RADV; holding the fetched K across the barrier at
 
 The shipped form regresses nothing; the trade was not taken.
 
-### The activation-route ladder (`backlog.md` B-DSV2-ACTIVATION-PRECISION)
+### The activation-route ladder
 
+See `models/deepseek.md`, "Activation precision: int8 is not a DeepSeek defect".
 Entry dated 2026-08-11, closed 2026-08-12. DeepSeek-V2-Lite-Chat Q4_K_M on
 Vulkan under RADV (driver version not stated in the source), whole-vocab
 CPU-vs-Vulkan logits cosine on llama.cpp's 56-token sky-scattering ids:

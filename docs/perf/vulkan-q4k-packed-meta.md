@@ -261,4 +261,4 @@ kernel is still in the list.
 bit-identical on the Xe1 and the MX550, but on ANV `OUTS4` `m4` (`MR=4`, SIMD16
 `subgroupClusteredAdd(acc, 16)`) against `m8` (`MR=8`, spills to SIMD8
 `subgroupAdd` plus a shared-memory add) differs by 1 ULP in reduction-tree
-order, which likely contributes to the Xe1's `pp8` dip.
+order.

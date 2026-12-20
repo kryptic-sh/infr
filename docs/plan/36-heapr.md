@@ -37,7 +37,8 @@ The owner has made the call to replace the allocator, which settles the question
 dedicated allocations in place of gpu-allocator's sub-allocation); the entry's
 remaining items are listed under "pain points" below.
 
-The pain points today, each in the backlog under the id given:
+The pain points today, each in the backlog under the id given (the recycler's is
+in S4d below):
 
 - **B-POOL-GROWING-BLOCKS (2026-12-07).** gpu-allocator 0.28 grows its blocks,
   and a request larger than the current block gets its own `VkDeviceMemory`,
@@ -45,7 +46,7 @@ The pain points today, each in the backlog under the id given:
   Windows). It frees an emptied block unless it is the last of its type, and has
   no trim or keep call, so a forward re-opens and destroys blocks every time:
   2-5% of prefill measured on the Xe1. That is why `recycle.rs` exists.
-- **B-ACT-RECYCLE-MX550-CHURN (2026-12-08).** At the 64 MiB default the
+- **The recycler's churn on the MX550 (2026-12-08).** At the 64 MiB default the
   `Recycler` still churns: 19 opens over 11 forwards, activation peak 256.9 MiB.
   A larger cache costs memory (peak 1040.2 MiB against 976.2 MiB on main) on a 2
   GiB card.
@@ -857,12 +858,12 @@ In build order. Every test below is **proposed, not written**.
     personal block, which is destroyed on free like a dedicated one), a change
     to `charged()`, which charges any request of `DEDICATED_MIN` or more its own
     size, and the change limited to activations (KV, weights and the arenas stay
-    dedicated). Keeping the pooled high-water costs the memory the backlog
-    already declined on a 2 GiB card (peak 1040.2 MiB against 976.2 MiB), so S4d
-    states the trade-off it chose. The `Recycler` shrinks or goes only on that
-    evidence; removing `kernels.vulkan.act_recycle_mb` (`INFR_ACT_RECYCLE_MB`)
-    is then a Breaking entry in `CHANGELOG.md`. heapr itself reads no
-    environment variable or config.
+    dedicated). Keeping the pooled high-water costs the memory declined below on
+    a 2 GiB card (peak 1040.2 MiB against 976.2 MiB), so S4d states the
+    trade-off it chose. The `Recycler` shrinks or goes only on that evidence;
+    removing `kernels.vulkan.act_recycle_mb` (`INFR_ACT_RECYCLE_MB`) is then a
+    Breaking entry in `CHANGELOG.md`. heapr itself reads no environment variable
+    or config.
 
     At the default `kernels.vulkan.act_recycle_mb` of 64 MiB, Qwen3.5-0.8B
     Q4_K_M (qwen35) pp2048 at ubatch 512 on the MX550 still opens shared blocks

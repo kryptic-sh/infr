@@ -2160,9 +2160,9 @@ the driver's figure lags the release, a few milliseconds or less when it does
 not. The 2.6 to 3.7 ms for a whole KV allocation was measured on the RX 7900
 XTX, a discrete card that never takes this spill path, with the earlier
 device-local reading, so the cost on unified memory is unmeasured. It comes on
-top of the block churn, which predates S4b (B-ACT-RECYCLE-MX550-CHURN). The wait
-is bounded, so this is a cost, not a hang. Not observed in a run; inferred from
-the code. To act on it: measure a run pinned at the edge on Raphael
+top of the block churn, which predates S4b (`docs/plan/36-heapr.md`, S4d). The
+wait is bounded, so this is a cost, not a hang. Not observed in a run; inferred
+from the code. To act on it: measure a run pinned at the edge on Raphael
 (`INFR_PROF_VRAM=1`'s `opened` count per forward and the forward time), and if
 it shows, stop releasing for a spill decision more than once per forward, or
 decide the spill without the wait.
@@ -2186,8 +2186,6 @@ reading was taken the same way). Not observed in a run; inferred from the code.
 To act on it: have the pool report the bytes of the blocks its frees and trim
 destroyed, counted inside each locked call, instead of differencing two
 readings.
-
-### B-ACT-RECYCLE-MX550-CHURN — the activation cache at its 64 MiB default still churns blocks on the MX550 (2026-12-08)
 
 ### B-FLASH-SCORE-SCALE — what the score-scale input to the flash kernels left (2026-12-07)
 
@@ -2837,35 +2835,26 @@ owed:**
     likely have K = 32 or 64 (wider than one NVFP4 scale block), so the
     capability needs to carry the shape before a kernel can be gated on it.
 
-### B-CROSS-TIER-DEFAULTS — cross-tier Vulkan tuning wins to test on Intel Xe1 and MX550 (2026-12-05)
+### B-CROSS-TIER-DEFAULTS — the XTX `attn_mrows` A/B and the `row_own`/`sg_rows` promotion (2026-12-05)
 
-**Kind:** cross-machine tuning handoff (`office-infr`: Intel Xe1 ANV + NVIDIA
-MX550) under the new `AGENTS.md` rule ("Promote cross-tier tuning wins to
-defaults") and `infr tune audit`.
+**Kind:** cross-machine tuning handoff under the `AGENTS.md` rule ("Promote
+cross-tier tuning wins to defaults"). Open, on the RX 7900 XTX:
 
-Tuning parameters proven on the RX 7900 XTX (`Vulkan0`) and/or Ryzen 9 9950X3D
-Raphael iGPU (`Vulkan1`) that need A/B verification on **Intel Xe1 (ANV)** and
-**NVIDIA MX550** so cross-tier wins can have their defaults flipped in
-`crates/infr-vulkan/src/tuning/families.rs` and redundant per-device rows
-removed from `crates/infr-vulkan/src/tuning/table.toml`:
-
-- The wins that held on every class are already defaults
-  (`crates/infr-vulkan/src/tuning/families.rs`; figures in `docs/perf/devices/`
-  and `docs/perf/vulkan-q4k-packed-meta.md`), and `mmv_mw.decode_int8@q2_0` and
-  `split_k.scale_by_cu` were checked on the Xe1 and the MX550.
-- **Remaining per-device / pending A/Bs on RX 7900 XTX:**
-  - `attn_mrows.min_rows` / `attn_mrows.min_kv` / `attn_flash.min_kv_deep`:
-    Intel Xe1 (`intel-xe-lp-anv-integrated-attn-depth-short`) sets
-    `min_rows = 2`, `min_kv = 2048`, `min_kv_deep = 1024` (`+35%` to `+243%` on
-    `pp4..pp16`, and with `subgroup = 16`, `+24.8%` to `+56.5%` on `pp2`);
-    Raphael iGPU AMD Windows
-    (`amd-proprietary-rdna2-integrated-attn-depth-short`) sets `min_rows = 4`,
-    `min_kv = 2048`, `min_kv_deep = 1024` (`+48.4%`, `pp4@d4096` 31.80 → 47.20
-    t/s); MX550 keeps `nvidia-mx550-attn-depth-short` (`min_rows = 2`,
-    `min_kv = 1024`, keeping `min_kv_deep = 8192`).
-- **Coopmat-only (`f16cm`, N/A on Intel Xe1 & MX550):** `attn_flash.row_own`,
-  `attn_flash.sg_rows`, `attn_flash.gqa_fold` (proven bit-identical wins across
-  RDNA3 RADV/AMD Windows and RDNA4 RADV).
+- `attn_mrows.min_rows` / `attn_mrows.min_kv` / `attn_flash.min_kv_deep`: the
+  A/B that would let a default replace the per-device rows (Intel Xe1, Raphael
+  iGPU AMD Windows and the MX550 each set their own in
+  `crates/infr-vulkan/src/tuning/table.toml`). Tracked with the rest of the
+  `min_rows` question in `B-RDNA4-RADV-MROWS-MIN-ROWS`, "Related, not this row".
+- Coopmat-only (`f16cm`, N/A on Intel Xe1 & MX550): `attn_flash.row_own` and
+  `attn_flash.sg_rows` are proven bit-identical wins on the devices with rows in
+  `table.toml`: `row_own` on RDNA3 RADV and RDNA3 AMD Windows
+  (`radv-rdna3-flash-row-own`, `amd-proprietary-rdna3-flash-row-own`), `sg_rows`
+  on those two (`radv-rdna3-flash-sg-rows`,
+  `amd-proprietary-rdna3-flash-sg-rows`) and on RDNA4 RADV
+  (`radv-rdna4-flash-sg-rows`). Promote them to defaults once the coopmat
+  devices without a row are measured: RDNA4 RADV for `row_own`, RDNA4 AMD
+  Windows for both, and non-AMD coopmat. `attn_flash.gqa_fold` is tracked in
+  `B-GQA-FOLD-AMDWIN-AB-PARKED` and item 1 of `B-PLAN27-S5-GQA-FOLD`.
 
 ### B-LLC-SWEEP-LEFT — what `device.llc_bytes` (plan 26 S1) leaves (2026-12-02)
 
@@ -3000,7 +2989,8 @@ tg64 at d32768, +2.7% over `2` (`perf/devices/rx9060xt-radv.md`).
   profile where the decode chunk is the lever, so there is nothing to size
   against and no way to measure a win on the XTX or Raphael. Revisit if a depth
   profile (an ignored probe or `INFR_PROF_OPS`) shows the chunk moving the rate
-  at depth on a device we have, or if the Xe1 finding is fixed and re-probed.
+  at depth on a device we have, or if the Xe1 slow replay build at depth
+  (`B-DECODE-ATTN-REPLAY-DEPTH`) is fixed and re-probed.
 - **S5, GEMM split-K and tile defaults from `llc_bytes`: not supported by the
   measurement** (figures in `docs/perf/vulkan-long-context.md`, "Split-K window
   and tile defaults"). The same values win at both cache sizes, so no
@@ -6131,10 +6121,9 @@ the pull request's changed files.
 
 `mmv_mrow.q4k_packed_meta` selects the packed-metadata twin of the Q4_K
 four-output int8 decode GEMV (`native_mmv_mrow_q4k_o4`, `_o4_m4`, `_o4_m4_res`).
-It has been default `true` on every Vulkan device since 2026-12-05 (see
-`B-CROSS-TIER-DEFAULTS`). The device figures, the maintainer reproduction on the
-Raphael iGPU under RADV and the discrete-GPU results are in
-`docs/perf/vulkan-q4k-packed-meta.md`.
+It has been default `true` on every Vulkan device since 2026-12-05. The device
+figures, the maintainer reproduction on the Raphael iGPU under RADV and the
+discrete-GPU results are in `docs/perf/vulkan-q4k-packed-meta.md`.
 
 - **Not yet measured.** AMD integrated architectures other than RDNA2 (e.g.
   Ryzen AI parts) inherit the packed default unmeasured; an opt-out row only
@@ -7599,7 +7588,8 @@ Queue order (the owner's): MoE routing first, then the rest in the order below.
    asked for after it is not recorded, so it is still owed (`sample_topk`, tg128
    before and after on one device; a measurable slowdown goes back to the
    owner).
-7. (done: shipped in `2fcb3d2b`; see B201)
+7. (done: shipped in `2fcb3d2b`; see `docs/internals/cpu-activations.md`, "Q5_0
+   at one row: int8 activations over f32")
 8. (done)
 9. **Sampler order: match llama.cpp.** Top-p on the raw probabilities,
    temperature last, in `sampling.rs`, `infr-cpu`'s `sample_token`,
@@ -10113,16 +10103,6 @@ allows it.
   tape's whole ceiling is under a tenth of the step. Do the kernel tiers first;
   this is not the DeepSeek decode problem.
 
-### B-DSV2-ACTIVATION-PRECISION — int8 activations are not a DeepSeek defect, and landing f16 for `cfg.deepseek2` was declined (2026-08-11, closed 2026-08-12)
-
-**Tag:** deepseek · reference · **Blocked on:** nothing; this is a decision
-record and a ruled-out list, not a defect
-
-Recorded in `docs/models/deepseek.md`, "Activation precision: int8 is not a
-DeepSeek defect".
-
-#### Coverage gaps, stated plainly
-
 ### B-DSHW-PULL — the llama.cpp reference has moved past the pin the docs name (2026-08-11, updated 2026-11-12)
 
 **Tag:** deepseek · reference · **Blocked on:** nothing
@@ -12520,6 +12500,11 @@ script). Refused or left:
   workgroup (estimated at microseconds per token, not measured).
 - `build.rs`'s list was checked by script (no duplicate output, no missing
   source, every referenced variant built), not read entry by entry.
+- **Multi-GPU tests, 2026-11-13.** The RX 7900 XTX run on the Windows box
+  included `expert_parallel_*`, `tensor_parallel_*`,
+  `pipeline_matches_single_device` and `two_models_two_devices_concurrent` and
+  reported them ok; whether each executed or returned early (they return early
+  without enough devices) was not checked.
 
 ### B149 — CLI, hub, chat templates and platform crate, 2026-11-12: fixed and left (2026-11-12)
 
@@ -12722,47 +12707,6 @@ These manifest warnings are left, since they do not fail `-D warnings`:
   `--workspace` run, so its use presumably hangs on a feature another crate
   turns on (not rechecked; `bytemuck` is no longer a dependency of `infr-core`).
 
-### B154 — the 2026-11-13 Windows run: what executed, what did not (2026-11-13)
-
-The 2026-11-12 fixes were written on Linux. They were run the next day on the
-Windows 11 dev box (Ryzen 9 9950X3D, AMD proprietary driver) with
-`INFR_DEV=Vulkan1`, the integrated RDNA2 GPU, single-threaded. All of it passed:
-
-- `cargo nextest run --workspace` and `cargo clippy --workspace --all-targets`.
-- `infr-vulkan`: the library tests and every test binary under `tests/` except
-  the benches and probes (`attn_dsplit_probe`, `attn_ktile_probe`,
-  `bandwidth_probe`, `decode_gemv_bw`, `gemm_bench`, `interconnect_probe`,
-  `small_m_bench`, `moe_id_gemv_real_dims`), with `--include-ignored`.
-- `infr-llama`: `seam_op_parity` and `synthetic_deepseek2` with
-  `--include-ignored`, the library tests, and from `cpu_backend` the tests whose
-  model is cached: `cpu_golden_qwen3`, `cpu_golden_gemma3`, `cpu_golden_qwen35`,
-  `cpu_golden_qwen3_quants` (now `cpu_golden_qwen3_quant_*`; the rows whose file
-  is cached), the `cpu_kv_*_coherent` tests, the CPU paging tests,
-  `gpu_seam_golden_qwen3`, `gpu_seam_flash_matches_cpu`,
-  `gpu_seam_kv_mainline_quants_coherent` and `gpu_seam_kv_q8_coherent` (since
-  replaced by `gpu_seam_kv_formats_track_cpu` and `gpu_seam_kv_q8_tracks_cpu`),
-  `gpu_seam_kv_reuse_matches_fresh`, `gpu_seam_matches_cpu_gemma3`,
-  `gpu_seam_matches_cpu_qwen2`, `gpu_seam_multi_slot_prefix_sharing`,
-  `h_tap_matches_lm_head`, `qwen35_trunk_unaffected`,
-  `unified_qwen35_gpu_seam_matches_cpu` and `unified_qwen35_session_no_rewind`.
-
-Notes and gaps:
-
-- **The 7900 XTX was run afterwards, the same day** (`INFR_DEV=Vulkan0`): the
-  same `infr-vulkan` selection passed (293 tests by the runners' own totals),
-  and so did the `infr-llama` selection apart from
-  `gpu_seam_kv_mainline_quants_coherent`, which was B75's known failure. The
-  multi-GPU tests (`expert_parallel_*`, `tensor_parallel_*`,
-  `pipeline_matches_single_device`, `two_models_two_devices_concurrent`) were
-  included there and reported ok; whether each executed or returned early was
-  not checked. The benches and probes were not run on it, and the parked `mtp_*`
-  tests were not run on either GPU.
-- **Every model-gated test whose model is not cached.** They print `skip:` and
-  count as passed under `--include-ignored`. That includes
-  `gpu_seam_matches_cpu_llama`: it wants the Q8_0 file and the box has
-  Llama-3.2-1B in Q4_K_M only.
-- No performance figure was taken; other work was running on the machine.
-
 ### B155 — Vulkan streamed prefill and the default decode GEMV, 2026-11-13 read (2026-11-13)
 
 A read-only pass over the Vulkan code the coverage list had as unread
@@ -12935,8 +12879,9 @@ Still not read by any pass, stated as a gap:
   the 331 llama.cpp commits between the pin the docs name and the checkout
   (B-DSHW-PULL).
 - **Nothing was run on:** an Intel or NVIDIA GPU, a multi-GPU world beyond
-  opening one, or a Metal device outside CI. Windows was run on 2026-11-13; see
-  B154 for what that covered.
+  opening one, or a Metal device outside CI. Windows was run on 2026-11-13 (the
+  `infr-vulkan` and `infr-llama` selections with `--include-ignored`; the
+  multi-GPU tests' gap is in B148).
 
 ### B157 — SmolLM3 decodes without the record-once replay (2026-11-13)
 
@@ -13603,10 +13548,6 @@ verified:
   there.
 - **Pool placement** is computed on the thread that builds the pool, now the
   thread of each generation as before, so nothing changed there.
-
-### B180 — ERNIE prefill was 1.5× faster with `kernels.cpu.repack_mb=0`; reproduced, gone, cause unproven (2026-11-14)
-
-**Tag:** perf · cpu · moe
 
 ### B181 — the Diffusion-Gemma Q6_K lm_head now packs per call instead of from a session cache (2026-11-14)
 
@@ -14474,8 +14415,9 @@ directory per test binary.
 (F32, F16, BF16 and every `WEIGHT_QUANTS` format) to its one-row bits and to an
 f64 reference under a bound derived from the int8 activation quantizer;
 `kernels::batch_tier_tests` does the same for each x86_64 tier pairing. Q5_0 was
-the one dtype that differed until its one row moved onto the int8 kernel (B201).
-What it left:
+the one dtype that differed until its one row moved onto the int8 kernel
+(`docs/internals/cpu-activations.md`, "Q5_0 at one row: int8 activations over
+f32"). What it left:
 
 - **Paths no switch reaches.** The kernel tier is chosen by runtime feature
   detection; `Op::Linear` has no config knob for it, so the op-level test runs
@@ -14497,13 +14439,6 @@ What it left:
   fixtures pin (its int8 switch is documented in
   `docs/models/deepseek-v4-prefill.md`), and the paged-weights route into
   `Op::Linear`, which reads the same bytes through another path.
-
-### B201 — Q5_0 `Op::Linear` at one row: int8 activations chosen over f32 (decided 2026-11-17)
-
-**Tag:** cpu · precision · **Kind:** decision made, alternative declined
-
-Recorded in `docs/internals/cpu-activations.md`, "Q5_0 at one row: int8
-activations over f32".
 
 ### B202 — what the `infr_core::math` migration (`internals/math.md`, S2) left (2026-11-17)
 

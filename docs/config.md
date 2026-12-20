@@ -538,8 +538,7 @@ as in use, so a plan that counted them as room would plan memory the guard
 refuses. Reading changes nothing. KV, weights, staging, readback and the buffers
 large enough to be dedicated allocations are never held. The default covers the
 per-forward transient set of most of the models it was measured on, not every
-one (the exception that is known is recorded as B-ACT-RECYCLE-MX550-CHURN in
-`docs/backlog.md`).
+one (the exception that is known is recorded in `docs/plan/36-heapr.md`, S4d).
 
 ### Vulkan kernel tuning
 

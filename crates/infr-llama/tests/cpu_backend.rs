@@ -2103,13 +2103,13 @@ fn llama32_1b() -> Option<PathBuf> {
 // see vec_dot_q8_0 routing). The corrected output is token-identical to the Vulkan backend
 // (independent int8 impl), so this bless fixes a wrong golden, not a precision drift.
 //
-// Re-blessed 2026-11-17 when one-row Q5_0 Linear (gemma3-1b's attn_q/attn_k/ffn_gate/ffn_up)
-// moved from an f32 dot onto the int8 kernel prefill already ran (docs/backlog.md B201): every
-// decode step and the prompt's last token changed rounding, and the knight story's text with
-// them; the France case kept its hash. Both halves were computed on the same Ryzen 9 9950X3D,
-// natively on Windows and under WSL (Ubuntu 26.04) for the other half, and came out equal. The
-// Ubuntu CI runner is the final word on that half: an exact-token golden may not reproduce
-// across CPU microarchitectures.
+// Re-blessed 2026-11-17 when one-row Q5_0 Linear (gemma3-1b's attn_q/attn_k/ffn_gate/ffn_up) moved
+// from an f32 dot onto the int8 kernel prefill already ran (docs/internals/cpu-activations.md,
+// "Q5_0 at one row: int8 activations over f32"): every decode step and the prompt's last token
+// changed rounding, and the knight story's text with them; the France case kept its hash. Both
+// halves were computed on the same Ryzen 9 9950X3D, natively on Windows and under WSL (Ubuntu
+// 26.04) for the other half, and came out equal. The Ubuntu CI runner is the final word on that
+// half: an exact-token golden may not reproduce across CPU microarchitectures.
 //
 // Re-blessed the same day for `infr_core::math` (correctly rounded transcendentals in place of
 // the C runtime's): the knight story's text changed, the France case kept its hash; identical

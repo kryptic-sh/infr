@@ -137,9 +137,10 @@ AVX-512BW, VNNI) directly, so one machine covers what the others dispatch. Q5_0
 was not identical: it took an f32-activation dot at one row and the int8 kernel
 at several (2.6e-3 of the output's scale on ordinary rows); its one row now runs
 the same int8 kernel, 2.2 to 8.8 times faster on the measured decode shapes and
-slightly further from llama.cpp's logits (`docs/backlog.md` B201). On the
-synthetic file stored in the shipped dtypes (every matmul above Q8_0, the head
-Q6_K, the routers BF16, the banks Q2_K, widened so each row is whole blocks),
+slightly further from llama.cpp's logits (`docs/internals/cpu-activations.md`,
+"Q5_0 at one row: int8 activations over f32"). On the synthetic file stored in
+the shipped dtypes (every matmul above Q8_0, the head Q6_K, the routers BF16,
+the banks Q2_K, widened so each row is whole blocks),
 `shipped_dtypes_chunked_prefill_equals_one_position_per_graph` finds chunked
 prefill at heights 3, 37 and the whole prompt bit-identical to one position per
 graph over 200 tokens: logits, kept blocks, caches and rings, and the decode

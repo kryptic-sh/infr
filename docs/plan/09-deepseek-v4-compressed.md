@@ -98,9 +98,10 @@ rules first (bit-identical output, or within the tolerance rows). In order:
    B-DSV4-HASH).
 
 `deepseek2` / V3: an `Op::Mla` split-K decode arm and a prefill tier
-(B-DSHW-MLA-SCALAR-TIER has the gaps); B108 on CPU at depth. Do not reopen
-B-DSV2-ACTIVATION-PRECISION. No `deepseek2` file is cached on the Windows box;
-V2-Lite has to be pulled first.
+(B-DSHW-MLA-SCALAR-TIER has the gaps); B108 on CPU at depth. Do not reopen the
+activation-precision decision (`docs/models/deepseek.md`, "Activation precision:
+int8 is not a DeepSeek defect"). No `deepseek2` file is cached on the Windows
+box; V2-Lite has to be pulled first.
 
 ## 3. Not in this phase
 

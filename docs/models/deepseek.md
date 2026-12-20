@@ -590,13 +590,13 @@ near-zero-probability experts.
 Recorded 2026-08-11 and closed 2026-08-12, when DeepSeek-V2-Lite's decay into
 repetition on Vulkan was traced:
 
-The backlog entry B-DSV2-ACTIVATION-PRECISION used to be B-DSV2-DEGENERATE —
-"DeepSeek-V2-Lite output decays into repetition on Vulkan". **That symptom is
-fixed** and its cause was not activation precision: `MixerW::Mla` in
-`seam/runner.rs` pushed its own `Op::Add{a: hidden, b: sub, dst: hidden}` AND
-fell through to the shared post-mixer residual add, so the attention output
-entered the residual stream TWICE on every DeepSeek2 layer, on both backends.
-Removed 2026-08-12; the generation that named that entry now reads
+This section was a backlog entry, first B-DSV2-DEGENERATE — "DeepSeek-V2-Lite
+output decays into repetition on Vulkan". **That symptom is fixed** and its
+cause was not activation precision: `MixerW::Mla` in `seam/runner.rs` pushed its
+own `Op::Add{a: hidden, b: sub, dst: hidden}` AND fell through to the shared
+post-mixer residual add, so the attention output entered the residual stream
+TWICE on every DeepSeek2 layer, on both backends. Removed 2026-08-12; the
+generation that named that entry now reads
 
 ```
 The sky appears blue because of a phenomenon called Rayleigh scattering. When

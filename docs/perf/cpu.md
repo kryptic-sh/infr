@@ -1102,22 +1102,21 @@ hand-written Q4_K/Q5_K/Q6_K/Q8_0 expert decoders through `factor_block` +
 - A single-thread microbenchmark (since deleted): the shared Q4_K decode 78–79
   ns/block against 52–55 hand-written; Q6_K 79–82 against 105–108.
 
-### ERNIE repack budget (`backlog.md` B180)
+### ERNIE repack budget
 
 Entry dated 2026-11-14; Windows CPU. Old build (HEAD `62f85532`): warm pp512
 78–89 t/s at the default budget against 115–125 at `repack_mb=0`, with
 `Op::MoeFfn` at 155 ms/layer against 82 ms. The new build measures the same
 either way: 449–463 t/s both, two pairs interleaved.
 
-Reproduced on the old build (HEAD 62f85532): the figures are in `perf/cpu.md`,
-along with the new build's. The only thing the budget changed on ERNIE was
-whether the dense Q6_K packs were kept (the MoE split gate/up never used a
-pack); the MoE GEMMs it slowed then allocated a few dozen buffers per 8-row
-group per call (`vec_dot_q4k_batch8_ilv_vnni`, blocks of 20 KB and more, above
-the heap's low-fragmentation sizes) and faulted fresh pages for each stage
-buffer. Those allocations are gone and the Q6_K pack cache was removed, so the
-plausible mechanism (heap behaviour under the retained packs) can no longer be
-tested on the current code.
+The only thing the budget changed on ERNIE was whether the dense Q6_K packs were
+kept (the MoE split gate/up never used a pack); the MoE GEMMs it slowed then
+allocated a few dozen buffers per 8-row group per call
+(`vec_dot_q4k_batch8_ilv_vnni`, blocks of 20 KB and more, above the heap's
+low-fragmentation sizes) and faulted fresh pages for each stage buffer. Those
+allocations are gone and the Q6_K pack cache was removed, so the plausible
+mechanism (heap behaviour under the retained packs) can no longer be tested on
+the current code.
 
 Sampled with `typeperf` over each whole run (model load included), the old build
 averaged 353% user CPU at the default budget and 493% at 0, of the 1600% its 16

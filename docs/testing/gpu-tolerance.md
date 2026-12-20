@@ -5473,11 +5473,11 @@ doc comment says; it was not touched.
 
 ## MoE routing, int8 against float
 
-Measured 2026-11-25 (B207, B-DECISIONS-2026-11-25 item 2): on ERNIE-4.5-21B-A3B
-the shipped int8 runs select other experts than the CPU reference at margins up
-to twice a uniform share, the int8-free ones at margins a thousand times
-smaller. The question was whether routing on float activations, with everything
-else as shipped, closes that gap.
+Measured 2026-11-25 (B207, `docs/backlog.md` B-DECISIONS-2026-11-25 item 2 at
+`3c15a6ad`): on ERNIE-4.5-21B-A3B the shipped int8 runs select other experts
+than the CPU reference at margins up to twice a uniform share, the int8-free
+ones at margins a thousand times smaller. The question was whether routing on
+float activations, with everything else as shipped, closes that gap.
 
 **The router already runs on float activations; nothing int8 touches it.** Read
 in the code:
@@ -5780,12 +5780,13 @@ B207 records the recommendation and what stays open.
 
 ## The routed experts' outlier quantizer
 
-Measured 2026-11-25 (B207, B-DECISIONS-2026-11-25 item 2, the owner's decision
-to keep int8 and fix the GPU's activation quantizer). The question: which change
-to `quant_q8.comp` (one scale per 32 activations, `amax/127`, the scale and
-block sum stored as f16, no outlier handling) removes the routed experts' share
-of the error, and in particular Qwen3-30B-A3B's first rows (3.8e-2 shipped,
-1.8e-5 with the routed experts on float).
+Measured 2026-11-25 (B207, `docs/backlog.md` B-DECISIONS-2026-11-25 item 2 at
+`3c15a6ad`, the owner's decision to keep int8 and fix the GPU's activation
+quantizer). The question: which change to `quant_q8.comp` (one scale per 32
+activations, `amax/127`, the scale and block sum stored as f16, no outlier
+handling) removes the routed experts' share of the error, and in particular
+Qwen3-30B-A3B's first rows (3.8e-2 shipped, 1.8e-5 with the routed experts on
+float).
 
 ### Diagnosis
 

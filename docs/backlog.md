@@ -5898,11 +5898,9 @@ alone does not make the frequency bit-identical to `rope_freqs`), with the same
 kind of test the Vulkan side has (`ops::tests::rope_angle_matches_f64`), and run
 it on macOS CI or a Mac.
 
-### B-HANDOFF-2026-11-26 — where the session of 2026-11-25/26 stopped
+### B-HANDOFF-2026-11-26 — what the 2026-11-25/26 slices left unverified
 
-**Kind:** work raised and not finished, in the order it should be picked up.
-
-1. B-DECISIONS-2026-11-25, from item 3 on.
+**Kind:** work raised and not finished.
 
 Plan 15 R0 (the live KV spill priced before the weights' automatic host tier)
 covers only the spill placement decides before the load, a streamed dense
@@ -5922,7 +5920,8 @@ session whose whole cache goes to system RAM. Left and not verified:
   `INFR_VRAM_LIMIT=3g INFR_CACHE=1g INFR_KV_OVERFLOW=1 --ctx 32768` fails on the
   VRAM guard ("205.5 MiB requested + 2.79 GiB already in use > 2.75 GiB budget")
   instead of spilling the cache. The R0 change does not touch that path; whether
-  it failed the same before was not run.
+  it failed the same before was not run. Not re-checked after `2a9e1f2e` and
+  `778ebeb1`.
 - **The dense call site's wiring is covered only by the ignored test.**
   `seam::price_host_tier` is what both placement and the non-ignored order test
   call, so the order inside it fails a CI test when broken; the call site in
@@ -5931,9 +5930,6 @@ session whose whole cache goes to system RAM. Left and not verified:
 - Not run: Metal, Windows, a MoE model with a spill. The R0 real-model test
   (`a_streamed_spill_is_priced_before_an_automatic_host_tier`) needs
   `systemd-run --user` to limit host memory and skips without it.
-
-PR #110 (Gemma 4 image input) had no answer to the rework request, so the work
-is ours (owner, 2026-12-06): `docs/plan/29-image-input.md`.
 
 Not verified in the follow-ups to PRs 113–116 (one KV format resolver,
 `seam::kv_ladder_fmts`; per-block `head_count_kv`; the eager rope grid): no
@@ -5964,10 +5960,11 @@ Recorded in `docs/testing/gpu-tolerance.md`, "Placement and the prefill chunk".
 
 **Not verified:** other models and devices; prompts longer than a few hundred
 tokens (more chunks); the `INFR_VRAM_LIMIT=3g INFR_CACHE=1g` refusal from the
-handoff entry, which is a separate question. Streamed weights with a resident KV
-at chunk 128 was not run on its own: every `INFR_VRAM_LIMIT` small enough to
-stream refused a resident cache on this desktop (B-VRAM-LIMIT-REFUSES-STREAM),
-so it was forced with `INFR_CACHE=1g` at the default chunk instead.
+B-HANDOFF-2026-11-26 entry, which is a separate question. Streamed weights with
+a resident KV at chunk 128 was not run on its own: every `INFR_VRAM_LIMIT` small
+enough to stream refused a resident cache on this desktop
+(B-VRAM-LIMIT-REFUSES-STREAM), so it was forced with `INFR_CACHE=1g` at the
+default chunk instead.
 
 ### B-DECISIONS-2026-11-26 — owner's decisions on the MoE switches and accuracy (2026-11-26)
 
@@ -6695,83 +6692,32 @@ they keep the speed. What is left:
 `attn_nc_fa.pv_unroll8` (shipped in 30effffb, default on) has not been measured
 on the iGPU or the XTX with `INFR_NO_COOPMAT=1`; no table row sets it.
 
-### B-DECISIONS-2026-11-25 — owner's decisions, and the slices they queue (2026-11-25)
+### B-DECISIONS-2026-11-25 — owner's decisions still open (2026-11-25)
 
-**Kind:** decisions taken by the owner on 2026-11-25, one question at a time.
-Each is a slice to run through the usual coder, reviewer and gate flow; delete a
-line when its slice ships.
+**Kind:** decisions taken by the owner on 2026-11-25 whose work is open. Delete
+a line when its work ships.
 
-Queue order (the owner's): MoE routing first, then the rest in the order below.
-(Item 1, the download fan-out, shipped; see B-FANOUT for what it left.)
+- **Item 5, the spilled session's chunk.** A spilled cache runs at the shortest
+  prefill chunk unless `INFR_UBATCH` pins one (`docs/config.md`, `[kv]`).
+  Measure decode and prefill for a short against a tall prefill chunk on a
+  spilled session (RX 7900 XTX under `INFR_VRAM_LIMIT`, quiet window). Change
+  the default where the result is clear; bring a real trade-off back to the
+  owner. The decode side of spill-before-stream against stream-first is "Spill
+  before stream is unmeasured" in B62; its prefill side is not covered there and
+  stays owed here.
 
-2. **MoE routing: keep int8, fix the GPU activation quantizer (B207).** The
-   slice ran 2026-11-25 (`docs/testing/gpu-tolerance.md`, "The routed experts'
-   outlier quantizer"): f32 block scales and sums change nothing; carrying each
-   32-block's outlier exactly fixes the first rows, and is built as the Vulkan
-   tuning parameter `quant_q8.experts_hi` (built off; on by default since
-   2026-11-26). It takes Qwen3-30B-A3B's first rows from 3.8e-2 to 2.5e-4 (RX
-   7900 XTX) and 1.3e-3 (integrated GPU) and lowers the forced KL on the RX 7900
-   XTX, but leaves the routing gap: forced, the selections differing fall by 1%
-   to 21% (Qwen3-30B-A3B on the RX 7900 XTX: 339 to 318), where the Float runs
-   differ at only 13 to 20 selections. The dense decode GEMVs on float
-   (`kernels.vulkan.mmv_mw = false`, now `mmv_mw.decode_int8 = false`; measured,
-   not built as a MoE-only switch) take 7% to 19% off the selections differing
-   and 5% to 44% off the mean KL. Timed on the RX 7900 XTX (the doc's Speed
-   tables): the parameter costs 8.7% of pp512 on Qwen3-30B-A3B and 8.0% on
-   ERNIE-21B-A3B; float dense decode GEMVs cost nothing on Qwen3-30B-A3B (+0.4%)
-   and 3.4% of tg128 on ERNIE. **Decided 2026-11-25 (superseded 2026-11-26, both
-   on):** (i) `quant_q8.experts_hi` stays off; make the remainder load cheaper
-   and re-time; (ii) build a MoE-only float dense decode switch, default off.
-   **Both built 2026-11-25** (the doc's Speed section and "(d)"): (i) a split
-   block is now marked by the sign bit of its f16 scale, so the expert GEMMs
-   read a remainder only for marked blocks; output is bit-identical to the first
-   build's, and pp512 now costs 1.1% on Qwen3-30B-A3B and 1.4% on ERNIE (was
-   8.7% and 8.0%; RX 7900 XTX; measured before the PR #111 staging rewrite,
-   re-measurement owed), what is left mostly the quantizer's two extra
-   reductions. (ii) is the tuning parameter `mmv_mw.moe_float` (harness
-   configuration `gpu-moe-decode-float`): on a MoE model it runs exactly what
-   `mmv_mw = false` runs, so its accuracy rows are `gpu-dense-decode-float`'s;
-   tg128 +0.2% on Qwen3-30B-A3B and -3.3% on ERNIE on the RX 7900 XTX, -18.4% on
-   ERNIE on the integrated GPU (Qwen3-30B-A3B not timed there). **The owner
-   decided both defaults on (2026-11-26, built):** `quant_q8.experts_hi` (first
-   rows 3.8e-2 to 2.5e-4 on Qwen3-30B-A3B for about 1% of prefill) and
-   `mmv_mw.moe_float` (7% to 19% fewer forced selections differing, free on
-   Qwen3-30B-A3B's decode, 3% of ERNIE's on the RX 7900 XTX and 18% on the
-   integrated GPU; a device-specific default is possible, it is a tuning
-   parameter). Still open: (iii) whether the routing gap is worth more (the
-   simulation's only lever was finer blocks, 8 elements: about 40% fewer
-   selections differing, a change to every int8 kernel family). The real MoE
-   models still have no tolerance table row; with the defaults decided, rows can
-   be set from the shipped configuration's figures
-   (`docs/testing/gpu-tolerance.md`, "On by default"), not done.
-3. (done)
-4. (done: shipped in 0.5.0)
-5. **Spill ordering and the spilled session's chunk.** Measure decode and
-   prefill for spill-before-stream against stream-before-spill, and a short
-   against a tall prefill chunk on a spilled session (RX 7900 XTX under
-   `INFR_VRAM_LIMIT`, quiet window). Change the defaults where the result is
-   clear; bring a real trade-off back to the owner.
-6. **`sample_topk` exact ties.** Built in `83e5dac3` (test
-   `sample_topk_breaks_exact_ties_by_lowest_index`); the decode A/B the owner
-   asked for after it is not recorded, so it is still owed (`sample_topk`, tg128
-   before and after on one device; a measurable slowdown goes back to the
-   owner).
-7. (done: shipped in `2fcb3d2b`; see `docs/internals/cpu-activations.md`, "Q5_0
-   at one row: int8 activations over f32")
-8. (done)
-9. **Sampler order: match llama.cpp.** Top-p on the raw probabilities,
-   temperature last, in `sampling.rs`, `infr-cpu`'s `sample_token`,
-   `sample_topk.comp` and the Metal sampler together; a test at logits
-   `[2, 0, 0]`, temperature 0.6, top_p 0.9; decode speed check. Not built:
-   `truncated_softmax` (`sampling.rs`) still cuts the nucleus on tempered
-   probabilities, and the other three copy that order, so below temperature 1
-   infr's nucleus is systematically smaller. At the test's logits llama.cpp
-   keeps all three tokens (raw 0.787 / 0.107 / 0.107) and draws token 0 at
-   0.933; infr's tempered 0.933 already passes the cut, so it always draws
-   token 0. infr's order is HF transformers', whose `generation_config` the
-   `arch_sampling` defaults come from. The switch re-pins the GPU parity and
-   `reference_full_sort` tests.
-10. (done)
+- **Item 9, sampler order: match llama.cpp.** Top-p on the raw probabilities,
+  temperature last, in `sampling.rs`, `infr-cpu`'s `sample_token`,
+  `sample_topk.comp` and the Metal sampler together; a test at logits
+  `[2, 0, 0]`, temperature 0.6, top_p 0.9; decode speed check. Not built:
+  `truncated_softmax` (`sampling.rs`) still cuts the nucleus on tempered
+  probabilities, and the other three copy that order, so below temperature 1
+  infr's nucleus is systematically smaller. At the test's logits llama.cpp keeps
+  all three tokens (raw 0.787 / 0.107 / 0.107) and draws token 0 at 0.933;
+  infr's tempered 0.933 already passes the cut, so it always draws token 0.
+  infr's order is HF transformers', whose `generation_config` the
+  `arch_sampling` defaults come from. The switch re-pins the GPU parity and
+  `reference_full_sort` tests.
 
 ### B3 — the VNNI kernels' bounds assertions run on the dev box, not in CI
 
@@ -7817,8 +7763,8 @@ equal to HF's `lfs.oid`. Not covered:
 
 ### B-FANOUT — what the download fan-out slice left (2026-11-25)
 
-**Tag:** B-DECISIONS-2026-11-25 item 1 · **Blocked on:** nothing; findings and
-gaps
+**Tag:** the download fan-out slice (owner's decision, 2026-11-25) · **Blocked
+on:** nothing; findings and gaps
 
 **Stale single-connection figure.** `HubCfg::pull_jobs`'s doc
 (`crates/infr-core/src/config/mod.rs`) and `docs/config.md`, `[hub]`, quote one

@@ -5821,12 +5821,21 @@ fn refuse_replay_only(be_: &VulkanBackend, plan: &VkDecodePlan) -> Result<()> {
     )))
 }
 
+/// One forward of `plan`, recorded or replayed: [`execute_plan`], counted in the precision log
+/// whichever it was, so the log numbers each forward of a graph as the runner ran it.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn execute(be_: &VulkanBackend, plan: &dyn Plan, bindings: &Bindings) -> Result<()> {
     let plan = plan
         .as_any()
         .downcast_ref::<VkDecodePlan>()
         .ok_or_else(|| be("vulkan adapter: plan is not a VkDecodePlan"))?;
+    be_.precision_log().begin_forward(&plan.graph);
+    execute_plan(be_, plan, bindings)?;
+    be_.precision_log().forwards_ran(1);
+    Ok(())
+}
+
+fn execute_plan(be_: &VulkanBackend, plan: &VkDecodePlan, bindings: &Bindings) -> Result<()> {
     // Before any recording, and before a replay whose ladder decision may be stale, settle the
     // cache figure the grouped decode reads (plan 26's quiet point).
     settle_llc_for_decode(be_, &plan.graph);
@@ -5924,6 +5933,8 @@ pub(crate) fn execute_chain(
     let Some(plan) = plan.as_any().downcast_ref::<VkDecodePlan>() else {
         return Ok(None);
     };
+    // A recording made here files under the chain's first forward; a declined chain counts none.
+    be_.precision_log().begin_forward(&plan.graph);
     if !replays(be_, plan) {
         // Declining would hand the caller back to `execute`, which refuses the same plan; say why
         // here, where the caller asked for the replay.
@@ -5996,6 +6007,8 @@ pub(crate) fn execute_chain(
     // The chunk decodes positions p0+1 ..= p0+n (params[0] = the last decoded position).
     let p0 = read_pos0(be_, replay.params.as_ref())?;
     replay.recorded.replay_n(n)?;
+    be_.precision_log()
+        .forwards_ran(u32::try_from(n).expect("a chain's length fits a u32"));
     infr_core::prof::note_untimed_replay(&be_.cfg().prof, n as u64);
     let mut rbytes = vec![0u8; 64 * 4];
     be_.download(ring.as_ref(), &mut rbytes)?;

@@ -17,8 +17,8 @@ use crate::linear_tap::{uses_q8_32, ActSim};
 use infr_core::emulate::{self, Unsupported, LO_DIV};
 use infr_core::graph::Graph;
 use infr_core::precision::{
-    classify, graph_id, Act, Int8Block, Int8Quant, Int8Variant, MinSum, OpRole, Part, Phase,
-    Precision, PrecisionReport, QRound, Round, Rounds, ScaleType, Weight,
+    classify, graph_id, Act, GraphForwards, Int8Block, Int8Quant, Int8Variant, MinSum, OpEntry,
+    OpRole, Part, Phase, Precision, PrecisionReport, QRound, Round, Rounds, ScaleType, Weight,
 };
 use infr_core::DType;
 use std::collections::{HashMap, HashSet};
@@ -277,12 +277,31 @@ const _: () = match Part::Whole {
 /// One op of one phase: `(phase, graph id, op index)`.
 type OpKey = (Phase, u64, u32);
 
+/// One op of one phase as the table files it: `(phase, graph id, op index, forward)`, the forward
+/// `None` for an op every forward of which the report filed alike and `Some` for one it filed
+/// forward by forward ([`PhaseMath::forwards`](infr_core::precision::PhaseMath::forwards)).
+type EntryKey = (Phase, u64, u32, Option<u32>);
+
+/// `key`'s op and forward as the fingerprint writes them: an op filed for every forward as its
+/// key alone.
+fn key_text(key: EntryKey, part: Option<Part>) -> String {
+    let (phase, graph, index, forward) = key;
+    let op = match part {
+        Some(part) => format!("{:?}", (phase, graph, index, part)),
+        None => format!("{:?}", (phase, graph, index)),
+    };
+    match forward {
+        Some(f) => format!("{op} forward {f}"),
+        None => op,
+    }
+}
+
 /// Why [`Emulation::from_report`] refuses a GPU run.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Refusal {
     /// Ops with a precision conflict in the run (kernels declaring more than one precision for one
-    /// part, or a router precision contract violation), which one table cannot reproduce:
-    /// `(phase, graph, index, part)`.
+    /// part in one forward, or a router precision contract violation), which one table cannot
+    /// reproduce: `(phase, graph, index, part)`.
     Conflicted(Vec<(Phase, u64, u32, Part)>),
     /// The run's report holds this many dispatches whose declared precision disagrees with what
     /// wrote their inputs: its declarations cannot be trusted.
@@ -303,7 +322,7 @@ impl std::fmt::Display for Refusal {
         match self {
             Refusal::Conflicted(ops) => write!(
                 f,
-                "{} conflicted ops in one run (multiple precisions or a router precision \
+                "{} conflicted ops in one forward (multiple precisions or a router precision \
                  violation), first {:?}",
                 ops.len(),
                 ops.first()
@@ -480,16 +499,21 @@ pub struct Emulation {
     /// The order of every emulated Linear's sum over K: [`Self::with_sum_order`].
     sum_order: SumOrder,
     /// Each Linear's, and each part of a routed-expert FFN's, emulation.
-    linears: HashMap<(Phase, u64, u32, Part), LinearEmu>,
+    linears: HashMap<(EntryKey, Part), LinearEmu>,
     /// Each KV store's source rounding.
-    kv_source: HashMap<OpKey, Round>,
+    kv_source: HashMap<EntryKey, Round>,
     /// Every op the report filed.
     known: HashSet<OpKey>,
+    /// The forwards, ascending, that filed each op the report filed forward by forward.
+    by_forward: HashMap<OpKey, Vec<u32>>,
+    /// The forwards the GPU run executed of each graph whose ops the report filed, by phase and
+    /// graph: what the emulated run's own forwards are held to.
+    graph_forwards: HashMap<(Phase, u64), GraphForwards>,
     /// One emulation for every Linear (by part) and KV store, ahead of the maps:
     /// [`Self::uniform_by_part`].
     uniform: Option<(HashMap<Part, LinearEmu>, Round)>,
     /// Each attention op's emulation.
-    attention: HashMap<OpKey, AttnEmu>,
+    attention: HashMap<EntryKey, AttnEmu>,
     /// The emulation of every attention op, ahead of the map: [`Self::with_attention`].
     uniform_attention: Option<AttnEmu>,
 }
@@ -514,93 +538,132 @@ impl Emulation {
         }
         let mut e = Emulation::default();
         for phase in [Phase::Prefill, Phase::Decode] {
-            for (&(graph, index), op) in &report.phase(phase).ops {
-                let unsupported = |why: String| Refusal::Unsupported {
-                    phase,
-                    graph,
-                    index,
-                    why,
-                };
+            let p = report.phase(phase);
+            for &(graph, index) in p.ops.keys() {
                 e.known.insert((phase, graph, index));
-                match op.role {
-                    OpRole::Linear | OpRole::Router => {
-                        for &(part, precision, _) in &op.math {
-                            let l = LinearEmu::from_precision(precision).map_err(unsupported)?;
-                            if op.name != "Linear" && l.weight != Round::None {
-                                return Err(unsupported(format!(
-                                    "{} rounds its {part:?} weights to {:?}, which the expert \
-                                     and router decode does not emulate",
-                                    op.name, l.weight
-                                )));
-                            }
-                            e.linears.insert((phase, graph, index, part), l);
-                        }
-                    }
-                    OpRole::KvWrite => {
-                        let srcs: HashSet<Round> = op
-                            .rounds
-                            .iter()
-                            .filter_map(|(r, _)| match r {
-                                Rounds::Kv { src, .. } => Some(*src),
-                                _ => None,
-                            })
-                            .collect();
-                        let mut srcs = srcs.into_iter();
-                        match (srcs.next(), srcs.next()) {
-                            (None, _) => {}
-                            (Some(src), None) => {
-                                e.kv_source.insert((phase, graph, index), src);
-                            }
-                            (Some(_), Some(_)) => {
-                                return Err(unsupported(
-                                    "the KV store rounds its source two ways".into(),
-                                ))
-                            }
-                        }
-                    }
-                    OpRole::Attention => {
-                        let mut declared = op.math.iter().map(|&(_, p, _)| p);
-                        let first = declared
-                            .next()
-                            .ok_or_else(|| unsupported("declared no precision".into()))?;
-                        if declared.any(|p| p != first) {
-                            return Err(unsupported(
-                                "the attention declared two precisions".into(),
-                            ));
-                        }
-                        let a = AttnEmu::from_precision(op.name, first, &op.rounds, &op.kv)
-                            .map_err(unsupported)?;
-                        e.attention.insert((phase, graph, index), a);
-                    }
+            }
+            for &(graph, index, forward) in p.forwards.keys() {
+                e.by_forward
+                    .entry((phase, graph, index))
+                    .or_default()
+                    .push(forward);
+            }
+            for (&graph, f) in &p.graph_forwards {
+                if p.ops.keys().any(|&(g, _)| g == graph) {
+                    e.graph_forwards.insert((phase, graph), f.clone());
                 }
+            }
+            let whole: Vec<(EntryKey, &OpEntry)> = p
+                .ops
+                .iter()
+                .filter(|(&(g, i), _)| !e.by_forward.contains_key(&(phase, g, i)))
+                .map(|(&(g, i), op)| ((phase, g, i, None), op))
+                .collect();
+            let forwards = p
+                .forwards
+                .iter()
+                .map(|(&(g, i, f), op)| ((phase, g, i, Some(f)), op));
+            for (key, op) in whole.into_iter().chain(forwards) {
+                e.file(key, op)?;
             }
         }
         Ok(e)
     }
 
+    /// File `op`, the report's entry for `key`, in the table.
+    fn file(&mut self, key: EntryKey, op: &OpEntry) -> Result<(), Refusal> {
+        let (phase, graph, index, _) = key;
+        let unsupported = |why: String| Refusal::Unsupported {
+            phase,
+            graph,
+            index,
+            why,
+        };
+        match op.role {
+            OpRole::Linear | OpRole::Router => {
+                for &(part, precision, _) in &op.math {
+                    let l = LinearEmu::from_precision(precision).map_err(unsupported)?;
+                    if op.name != "Linear" && l.weight != Round::None {
+                        return Err(unsupported(format!(
+                            "{} rounds its {part:?} weights to {:?}, which the expert \
+                             and router decode does not emulate",
+                            op.name, l.weight
+                        )));
+                    }
+                    self.linears.insert((key, part), l);
+                }
+            }
+            OpRole::KvWrite => {
+                let srcs: HashSet<Round> = op
+                    .rounds
+                    .iter()
+                    .filter_map(|(r, _)| match r {
+                        Rounds::Kv { src, .. } => Some(*src),
+                        _ => None,
+                    })
+                    .collect();
+                let mut srcs = srcs.into_iter();
+                match (srcs.next(), srcs.next()) {
+                    (None, _) => {}
+                    (Some(src), None) => {
+                        self.kv_source.insert(key, src);
+                    }
+                    (Some(_), Some(_)) => {
+                        return Err(unsupported(
+                            "the KV store rounds its source two ways".into(),
+                        ))
+                    }
+                }
+            }
+            OpRole::Attention => {
+                let mut declared = op.math.iter().map(|&(_, p, _)| p);
+                let first = declared
+                    .next()
+                    .ok_or_else(|| unsupported("declared no precision".into()))?;
+                if declared.any(|p| p != first) {
+                    return Err(unsupported("the attention declared two precisions".into()));
+                }
+                let a = AttnEmu::from_precision(op.name, first, &op.rounds, &op.kv)
+                    .map_err(unsupported)?;
+                self.attention.insert(key, a);
+            }
+        }
+        Ok(())
+    }
+
     /// The table as text, field by field and sorted, so that two tables that round alike read
     /// alike and two that differ anywhere read differently: what a cache of runs on this
-    /// emulation keys by. It is built from the logical entries, never from the maps' iteration
-    /// order or their memory. The graph ids it holds hash through `DefaultHasher`, which std
-    /// does not keep stable across Rust releases: a toolchain change can only make a cache keyed
-    /// by this miss, never serve the wrong run.
+    /// emulation keys by. An op filed forward by forward writes each forward's entry with its
+    /// number, an op filed for every forward writes no forward, and each graph the GPU run
+    /// counted writes its forward count and replayed forwards. It is built from the logical
+    /// entries, never from the maps' iteration order or their memory. The graph ids it holds
+    /// hash through `DefaultHasher`, which std does not keep stable across Rust releases: a
+    /// toolchain change can only make a cache keyed by this miss, never serve the wrong run.
     pub fn fingerprint(&self) -> String {
         let mut lines: Vec<String> = Vec::new();
         lines.extend(
             self.linears
                 .iter()
-                .map(|(k, v)| format!("linear {k:?} {v:?}")),
+                .map(|(&(k, part), v)| format!("linear {} {v:?}", key_text(k, Some(part)))),
         );
         lines.extend(
             self.kv_source
                 .iter()
-                .map(|(k, v)| format!("kv {k:?} {v:?}")),
+                .map(|(&k, v)| format!("kv {} {v:?}", key_text(k, None))),
         );
         lines.extend(self.known.iter().map(|k| format!("known {k:?}")));
+        lines.extend(self.graph_forwards.iter().map(|((phase, graph), f)| {
+            format!(
+                "forwards {:?} run {} replayed {:?}",
+                (phase, graph),
+                f.run,
+                f.replayed
+            )
+        }));
         lines.extend(
             self.attention
                 .iter()
-                .map(|(k, v)| format!("attention {k:?} {v:?}")),
+                .map(|(&k, v)| format!("attention {} {v:?}", key_text(k, None))),
         );
         if let Some((parts, kv)) = &self.uniform {
             lines.extend(parts.iter().map(|(p, v)| format!("uniform {p:?} {v:?}")));
@@ -660,43 +723,127 @@ impl Emulation {
         }
     }
 
-    /// How the op at `index` of a graph with id `graph`, run in `phase`, emulates `part`; `None`
-    /// when the report filed no precision for that part, which a backend about to compute it must
-    /// refuse: [`Self::check_graph`] checks ops, not their parts.
+    /// The key the table files `op` under in the forward numbered `forward` of its graph and
+    /// phase: the op's own for an op filed for every forward; for one filed forward by forward,
+    /// that forward's, or for a forward the GPU replayed from a recording (it filed nothing, and
+    /// ran what that recording's forward ran) the last forward before it that filed the op.
+    /// `None` when neither holds: no forward the run filed answers for this one.
+    fn entry_key(&self, op: OpKey, forward: u32) -> Option<EntryKey> {
+        let (phase, graph, index) = op;
+        let Some(filed) = self.by_forward.get(&op) else {
+            return Some((phase, graph, index, None));
+        };
+        let at = |f| Some((phase, graph, index, Some(f)));
+        if filed.binary_search(&forward).is_ok() {
+            return at(forward);
+        }
+        let replayed = self
+            .graph_forwards
+            .get(&(phase, graph))
+            .is_some_and(|f| f.replayed.binary_search(&forward).is_ok());
+        if !replayed {
+            return None;
+        }
+        let before = filed.partition_point(|&f| f < forward);
+        before.checked_sub(1).and_then(|i| at(filed[i]))
+    }
+
+    /// An error when the forward numbered `forward` of `graph` in `phase` is one the GPU run
+    /// never executed: the emulated run has run more forwards of the graph than the run it
+    /// emulates, so its numbering no longer matches the run's.
+    pub(crate) fn check_forward(
+        &self,
+        phase: Phase,
+        graph: u64,
+        forward: u32,
+    ) -> Result<(), String> {
+        match self.graph_forwards.get(&(phase, graph)) {
+            Some(f) if forward >= f.run => Err(format!(
+                "the emulated run reached {phase:?} forward {forward} of graph {graph:016x}, \
+                 which the GPU run ran {} times",
+                f.run
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// An error unless the emulated run executed, of every graph the GPU run counted, as many
+    /// forwards as the GPU run did (`ran`, by phase and graph): one short means the two runs'
+    /// forwards were not the same forwards. A table made without counts
+    /// ([`PrecisionReport::from_tags`]) holds nothing to check.
+    pub(crate) fn check_forwards_run(
+        &self,
+        ran: &HashMap<(Phase, u64), u32>,
+    ) -> Result<(), String> {
+        let mut short: Vec<String> = self
+            .graph_forwards
+            .iter()
+            .filter_map(|(&(phase, graph), f)| {
+                let n = ran.get(&(phase, graph)).copied().unwrap_or(0);
+                (n != f.run)
+                    .then(|| format!("{phase:?} graph {graph:016x}: GPU {}, emulated {n}", f.run))
+            })
+            .collect();
+        short.sort();
+        if short.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "the emulated run did not execute the GPU run's forwards: {}",
+                short.join("; ")
+            ))
+        }
+    }
+
+    /// How the op at `index` of a graph with id `graph`, in the forward numbered `forward` of
+    /// that graph in `phase`, emulates `part`; `None` when the report filed no precision for that
+    /// part, which a backend about to compute it must refuse: [`Self::check_graph`] checks ops,
+    /// not their parts.
     pub(crate) fn linear(
         &self,
         phase: Phase,
         graph: u64,
+        forward: u32,
         index: u32,
         part: Part,
     ) -> Option<LinearEmu> {
         match &self.uniform {
             Some((parts, _)) => Some(parts[&part]),
-            None => self.linears.get(&(phase, graph, index, part)).copied(),
+            None => {
+                let key = self.entry_key((phase, graph, index), forward)?;
+                self.linears.get(&(key, part)).copied()
+            }
         }
     }
 
-    /// How a lone router (`Op::MoeRoute`) at `index` of `graph` in `phase` is emulated: on a
-    /// uniform table it takes [`Part::Router`] (matching `Op::MoeFfn`'s router and plan 23 S5i's
-    /// router contract); on a precision-report table it reads the op's filed [`Part::Whole`] row.
-    pub(crate) fn router(&self, phase: Phase, graph: u64, index: u32) -> Option<LinearEmu> {
+    /// How a lone router (`Op::MoeRoute`) at `index` of `graph`, in its forward numbered
+    /// `forward` in `phase`, is emulated: on a uniform table it takes [`Part::Router`] (matching
+    /// `Op::MoeFfn`'s router and plan 23 S5i's router contract); on a precision-report table it
+    /// reads the op's filed [`Part::Whole`] row.
+    pub(crate) fn router(
+        &self,
+        phase: Phase,
+        graph: u64,
+        forward: u32,
+        index: u32,
+    ) -> Option<LinearEmu> {
         match &self.uniform {
             Some((parts, _)) => Some(parts[&Part::Router]),
-            None => self
-                .linears
-                .get(&(phase, graph, index, Part::Whole))
-                .copied(),
+            None => {
+                let key = self.entry_key((phase, graph, index), forward)?;
+                self.linears.get(&(key, Part::Whole)).copied()
+            }
         }
     }
 
-    /// The rounding the KV store at `index` applies to its source.
-    pub(crate) fn kv_source(&self, phase: Phase, graph: u64, index: u32) -> Round {
+    /// The rounding the KV store at `index` applies to its source in the forward numbered
+    /// `forward` of its graph in `phase`.
+    pub(crate) fn kv_source(&self, phase: Phase, graph: u64, forward: u32, index: u32) -> Round {
         match &self.uniform {
             Some((_, r)) => *r,
             None => self
-                .kv_source
-                .get(&(phase, graph, index))
-                .copied()
+                .entry_key((phase, graph, index), forward)
+                .and_then(|key| self.kv_source.get(&key).copied())
                 .unwrap_or(Round::None),
         }
     }
@@ -722,15 +869,24 @@ impl Emulation {
         }
     }
 
-    /// How the attention op at `index` of a graph with id `graph`, run in `phase`, is emulated;
-    /// `None` when the report filed no attention there, which a backend about to compute it must
-    /// refuse. A table of [`Self::uniform`] and the like answers [`AttnEmu::F32`] for an op
-    /// [`Self::with_attention`] did not set.
-    pub(crate) fn attention(&self, phase: Phase, graph: u64, index: u32) -> Option<AttnEmu> {
+    /// How the attention op at `index` of a graph with id `graph`, in the forward numbered
+    /// `forward` of that graph in `phase`, is emulated; `None` when the report filed no attention
+    /// there, which a backend about to compute it must refuse. A table of [`Self::uniform`] and
+    /// the like answers [`AttnEmu::F32`] for an op [`Self::with_attention`] did not set.
+    pub(crate) fn attention(
+        &self,
+        phase: Phase,
+        graph: u64,
+        forward: u32,
+        index: u32,
+    ) -> Option<AttnEmu> {
         match (&self.uniform, self.uniform_attention) {
             (_, Some(a)) => Some(a),
             (Some(_), None) => Some(AttnEmu::F32),
-            (None, None) => self.attention.get(&(phase, graph, index)).copied(),
+            (None, None) => {
+                let key = self.entry_key((phase, graph, index), forward)?;
+                self.attention.get(&key).copied()
+            }
         }
     }
 
@@ -1054,7 +1210,7 @@ mod tests {
         ]);
         let e = Emulation::from_report(&r).unwrap();
         assert_eq!(
-            e.linear(Phase::Prefill, 7, 3, Part::Whole),
+            e.linear(Phase::Prefill, 7, 0, 3, Part::Whole),
             Some(LinearEmu {
                 act: ActEmu::Round(Round::F16),
                 weight: Round::F16,
@@ -1062,27 +1218,27 @@ mod tests {
             })
         );
         assert_eq!(
-            e.linear(Phase::Decode, 7, 3, Part::Whole).unwrap().act,
+            e.linear(Phase::Decode, 7, 0, 3, Part::Whole).unwrap().act,
             ActEmu::Int8(PLAIN)
         );
         assert_eq!(
-            e.linear(Phase::Decode, 7, 5, Part::ExpertsDown)
+            e.linear(Phase::Decode, 7, 0, 5, Part::ExpertsDown)
                 .unwrap()
                 .act,
             ActEmu::Int8(PLAIN)
         );
-        assert_eq!(e.linear(Phase::Decode, 7, 5, Part::Router), None);
-        assert_eq!(e.linear(Phase::Decode, 8, 3, Part::Whole), None);
-        assert_eq!(e.kv_source(Phase::Decode, 7, 4), Round::F16);
-        assert_eq!(e.kv_source(Phase::Prefill, 7, 4), Round::None);
+        assert_eq!(e.linear(Phase::Decode, 7, 0, 5, Part::Router), None);
+        assert_eq!(e.linear(Phase::Decode, 8, 0, 3, Part::Whole), None);
+        assert_eq!(e.kv_source(Phase::Decode, 7, 0, 4), Round::F16);
+        assert_eq!(e.kv_source(Phase::Prefill, 7, 0, 4), Round::None);
         assert_eq!(
-            e.attention(Phase::Decode, 7, 6),
+            e.attention(Phase::Decode, 7, 0, 6),
             Some(AttnEmu {
                 q: Round::F16,
                 ..AttnEmu::F32
             })
         );
-        assert_eq!(e.attention(Phase::Prefill, 7, 6), None);
+        assert_eq!(e.attention(Phase::Prefill, 7, 0, 6), None);
     }
 
     #[test]
@@ -1248,13 +1404,13 @@ mod tests {
                     LinearEmu::F32
                 };
                 assert_eq!(
-                    e.linear(phase, 3, 9, part),
+                    e.linear(phase, 3, 0, 9, part),
                     Some(want),
                     "{phase:?} {part:?}"
                 );
             }
-            assert_eq!(e.kv_source(phase, 3, 9), Round::Bf16);
-            assert_eq!(e.attention(phase, 3, 9), Some(AttnEmu::F32));
+            assert_eq!(e.kv_source(phase, 3, 0, 9), Round::Bf16);
+            assert_eq!(e.attention(phase, 3, 0, 9), Some(AttnEmu::F32));
         }
     }
 
@@ -1419,6 +1575,333 @@ mod tests {
             .iter()
             .map(|&b| f32::from_le_bytes(b))
             .collect())
+    }
+
+    /// A report of two forwards of one graph in which op 3 ran an int8 kernel and then an f32
+    /// one, and op 4 ran alike in both.
+    fn two_forwards(first: Precision, second: Precision) -> PrecisionReport {
+        two_forwards_of(first, second, None)
+    }
+
+    /// [`two_forwards`] with the GPU run's count of the graph's forwards, `counted`.
+    fn two_forwards_of(
+        first: Precision,
+        second: Precision,
+        counted: Option<GraphForwards>,
+    ) -> PrecisionReport {
+        let op3 = |p| {
+            tag(
+                Phase::Prefill,
+                OpRole::Linear,
+                "Linear",
+                3,
+                Part::Whole,
+                Some(p),
+                None,
+            )
+        };
+        let f32l = linear(Act::F32, Weight::Widened);
+        let op4 = tag(
+            Phase::Prefill,
+            OpRole::Linear,
+            "Linear",
+            4,
+            Part::Whole,
+            Some(f32l),
+            None,
+        );
+        let (a, b) = (op3(first), op3(second));
+        PrecisionReport::from_forward_tags(
+            [(0, &a), (0, &op4), (1, &b), (1, &op4)],
+            counted.map(|f| (Phase::Prefill, 7, f)),
+            &[],
+            &[],
+        )
+    }
+
+    fn int8_linear() -> Precision {
+        linear(
+            Act::Int8 {
+                quant: PLAIN,
+                fused: false,
+            },
+            Weight::Int8Codes { min: MinSum::None },
+        )
+    }
+
+    /// The short last chunk of a prefill runs other kernels than the chunks before it, in the
+    /// same graph: each forward's op is emulated with its own precision, and an op every forward
+    /// ran alike answers every forward. A forward that filed nothing has no entry, unless the GPU
+    /// run says it replayed a recording: then it takes the last forward before it that filed.
+    #[test]
+    fn an_op_whose_forwards_ran_two_precisions_is_emulated_forward_by_forward() {
+        let f32l = linear(Act::F32, Weight::Widened);
+        let e = Emulation::from_report(&two_forwards(int8_linear(), f32l))
+            .unwrap_or_else(|r| panic!("{r}"));
+        let act = |e: &Emulation, forward, index| {
+            e.linear(Phase::Prefill, 7, forward, index, Part::Whole)
+                .map(|l| l.act)
+        };
+        assert_eq!(act(&e, 0, 3), Some(ActEmu::Int8(PLAIN)));
+        assert_eq!(act(&e, 1, 3), Some(ActEmu::None));
+        assert_eq!(act(&e, 2, 3), None, "a forward that filed nothing");
+        for forward in 0..3 {
+            assert_eq!(act(&e, forward, 4), Some(ActEmu::None));
+        }
+        let replayed = Emulation::from_report(&two_forwards_of(
+            int8_linear(),
+            f32l,
+            Some(GraphForwards {
+                run: 4,
+                replayed: vec![2],
+            }),
+        ))
+        .unwrap_or_else(|r| panic!("{r}"));
+        assert_eq!(
+            act(&replayed, 2, 3),
+            Some(ActEmu::None),
+            "replays forward 1"
+        );
+        assert_eq!(act(&replayed, 3, 3), None, "neither filed nor replayed");
+        // An op first filed in forward 1 has no entry for forward 0.
+        let later = tag(
+            Phase::Prefill,
+            OpRole::Linear,
+            "Linear",
+            5,
+            Part::Whole,
+            Some(f32l),
+            None,
+        );
+        let i8_later = DispatchTag {
+            prec: Some(int8_linear()),
+            ..later
+        };
+        let r = PrecisionReport::from_forward_tags([(1, &later), (2, &i8_later)], [], &[], &[]);
+        let e = Emulation::from_report(&r).unwrap_or_else(|r| panic!("{r}"));
+        assert_eq!(e.linear(Phase::Prefill, 7, 0, 5, Part::Whole), None);
+        assert_eq!(
+            e.linear(Phase::Prefill, 7, 2, 5, Part::Whole)
+                .map(|l| l.act),
+            Some(ActEmu::Int8(PLAIN))
+        );
+    }
+
+    /// A table holds the emulated run's forwards to the GPU run's count of each graph: a forward
+    /// past it is an error as it runs, and a run that ends short of it is an error at the end. A
+    /// table made without counts checks nothing.
+    #[test]
+    fn the_emulated_run_must_execute_the_forwards_the_gpu_run_counted() {
+        let f32l = linear(Act::F32, Weight::Widened);
+        let counted = Emulation::from_report(&two_forwards_of(
+            int8_linear(),
+            f32l,
+            Some(GraphForwards {
+                run: 2,
+                replayed: vec![],
+            }),
+        ))
+        .unwrap_or_else(|r| panic!("{r}"));
+        assert_eq!(counted.check_forward(Phase::Prefill, 7, 1), Ok(()));
+        assert!(counted.check_forward(Phase::Prefill, 7, 2).is_err());
+        assert_eq!(counted.check_forward(Phase::Decode, 7, 9), Ok(()));
+        assert_eq!(counted.check_forward(Phase::Prefill, 8, 9), Ok(()));
+        let ran = |n| HashMap::from([((Phase::Prefill, 7), n)]);
+        assert_eq!(counted.check_forwards_run(&ran(2)), Ok(()));
+        let short = counted.check_forwards_run(&ran(1)).unwrap_err();
+        assert!(short.contains("GPU 2, emulated 1"), "{short}");
+        assert!(counted.check_forwards_run(&HashMap::new()).is_err());
+        let uncounted = Emulation::from_report(&two_forwards(int8_linear(), f32l)).unwrap();
+        assert_eq!(uncounted.check_forward(Phase::Prefill, 7, 9), Ok(()));
+        assert_eq!(uncounted.check_forwards_run(&HashMap::new()), Ok(()));
+    }
+
+    /// Two precisions for one op within one forward stay a conflict however the run's forwards
+    /// are numbered.
+    #[test]
+    fn two_precisions_in_one_forward_are_still_refused() {
+        let f32l = linear(Act::F32, Weight::Widened);
+        let op3 = |p| {
+            tag(
+                Phase::Prefill,
+                OpRole::Linear,
+                "Linear",
+                3,
+                Part::Whole,
+                Some(p),
+                None,
+            )
+        };
+        let (a, b) = (op3(int8_linear()), op3(f32l));
+        let r = PrecisionReport::from_forward_tags([(0, &a), (1, &a), (1, &b)], [], &[], &[]);
+        assert!(
+            matches!(
+                Emulation::from_report(&r),
+                Err(Refusal::Conflicted(c)) if c == [(Phase::Prefill, 7, 3, Part::Whole)]
+            ),
+            "{r}"
+        );
+    }
+
+    /// A table that rounds an op one way in one forward and another way in the next keys the
+    /// cache apart from a table that rounds it either way in every forward, and from the same
+    /// two forwards swapped.
+    #[test]
+    fn a_table_filed_by_forward_has_its_own_fingerprint() {
+        let f32l = linear(Act::F32, Weight::Widened);
+        let fp = |r: &PrecisionReport| {
+            Emulation::from_report(r)
+                .unwrap_or_else(|r| panic!("{r}"))
+                .fingerprint()
+        };
+        let by_forward = fp(&two_forwards(int8_linear(), f32l));
+        let swapped = fp(&two_forwards(f32l, int8_linear()));
+        let all_f32 = fp(&two_forwards(f32l, f32l));
+        let all_int8 = fp(&two_forwards(int8_linear(), int8_linear()));
+        assert!(by_forward.contains("forward 1"), "{by_forward}");
+        assert!(!all_f32.contains("forward"), "{all_f32}");
+        let counted = |run| {
+            fp(&two_forwards_of(
+                int8_linear(),
+                f32l,
+                Some(GraphForwards {
+                    run,
+                    replayed: vec![2],
+                }),
+            ))
+        };
+        assert_ne!(counted(3), by_forward, "the counts are part of the key");
+        assert_ne!(counted(3), counted(4));
+        let all = [&by_forward, &swapped, &all_f32, &all_int8];
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        assert_eq!(by_forward, fp(&two_forwards(int8_linear(), f32l)));
+    }
+
+    /// What [`run_linear`] returns: each forward's output or the first execute's error, and the
+    /// backend's check of the forwards it ran.
+    type LinearRun = (Result<Vec<Vec<f32>>, String>, Result<(), String>);
+
+    /// One `Op::Linear` (op 0) executed `times` times on an emulated reference of `emulation`:
+    /// each forward's output, or the first execute's error, and the backend's check of the
+    /// forwards it ran ([`crate::CpuBackend::emulated_forwards_check`]).
+    fn run_linear(emulation: impl FnOnce(u64) -> Emulation, times: usize) -> LinearRun {
+        use infr_core::backend::{Backend, Bindings, BufferUsage};
+        use infr_core::graph::Op;
+        use infr_core::tensor::TensorDesc;
+        let (in_f, out_f) = (64usize, 8usize);
+        let mut g = Graph::new();
+        let xi = g.input(TensorDesc::new(vec![1, in_f], DType::F32));
+        let wi = g.weight(TensorDesc::new(vec![out_f, in_f], DType::F32));
+        let yi = g.output(TensorDesc::new(vec![1, out_f], DType::F32));
+        g.push(Op::Linear {
+            x: xi,
+            weight: wi,
+            dst: yi,
+            m: 1,
+            in_f: in_f as u32,
+            out_f: out_f as u32,
+            w_off: 0,
+        });
+        let be = crate::CpuBackend::reference_emulating(
+            std::sync::Arc::new(infr_core::config::Config::default()),
+            std::sync::Arc::new(emulation(graph_id(&g))),
+            false,
+            false,
+        );
+        let upload = |v: Vec<f32>, usage| {
+            let b = be.alloc(v.len() * 4, usage).unwrap();
+            be.upload(b.as_ref(), bytemuck::cast_slice(&v)).unwrap();
+            b
+        };
+        // Values no f16 holds, so rounding the activations to f16 moves the output.
+        let xb = upload(
+            (0..in_f).map(|i| (i as f32 * 0.37).sin() / 3.0).collect(),
+            BufferUsage::Activations,
+        );
+        let wb = upload(
+            (0..out_f * in_f).map(|i| (i as f32 * 0.11).cos()).collect(),
+            BufferUsage::Weights,
+        );
+        let yb = be.alloc(out_f * 4, BufferUsage::Activations).unwrap();
+        let mut bind = Bindings::new();
+        bind.bind(xi, xb.as_ref());
+        bind.bind(wi, wb.as_ref());
+        bind.bind(yi, yb.as_ref());
+        let plan = be.compile(&g).unwrap();
+        be.op_phase(Phase::Prefill);
+        let run = || -> Result<Vec<f32>, String> {
+            be.execute(plan.as_ref(), &bind)
+                .map_err(|e| e.to_string())?;
+            let mut out = vec![0u8; out_f * 4];
+            be.download(yb.as_ref(), &mut out).unwrap();
+            Ok(bytemuck::cast_slice::<u8, f32>(&out).to_vec())
+        };
+        let outs = (0..times).map(|_| run()).collect();
+        (outs, be.emulated_forwards_check())
+    }
+
+    /// [`run_linear`] twice, each execute and the check expected to pass.
+    fn run_linear_twice(emulation: impl FnOnce(u64) -> Emulation) -> Vec<Vec<f32>> {
+        let (outs, check) = run_linear(emulation, 2);
+        check.unwrap_or_else(|e| panic!("{e}"));
+        outs.unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// The emulated reference counts the forwards of each graph it executes, as the GPU's
+    /// precision log does, and rounds each as the table filed that forward.
+    #[test]
+    fn each_forward_of_a_graph_runs_with_the_precision_its_gpu_forward_declared() {
+        let f16 = linear(Act::F16, Weight::Widened);
+        let f32l = linear(Act::F32, Weight::Widened);
+        let table = |first, second| {
+            move |graph: u64| {
+                let t = |p| DispatchTag {
+                    graph,
+                    index: 0,
+                    ..tag(
+                        Phase::Prefill,
+                        OpRole::Linear,
+                        "Linear",
+                        0,
+                        Part::Whole,
+                        Some(p),
+                        None,
+                    )
+                };
+                let (a, b) = (t(first), t(second));
+                let counted = GraphForwards {
+                    run: 2,
+                    replayed: vec![],
+                };
+                Emulation::from_report(&PrecisionReport::from_forward_tags(
+                    [(0, &a), (1, &b)],
+                    [(Phase::Prefill, graph, counted)],
+                    &[],
+                    &[],
+                ))
+                .unwrap_or_else(|r| panic!("{r}"))
+            }
+        };
+        let f16_out = run_linear_twice(table(f16, f16)).remove(0);
+        let f32_out = run_linear_twice(table(f32l, f32l)).remove(0);
+        assert_ne!(f16_out, f32_out, "rounding to f16 moved nothing");
+        assert_eq!(
+            run_linear_twice(table(f16, f32l)),
+            [f16_out.clone(), f32_out.clone()]
+        );
+        assert_eq!(run_linear_twice(table(f32l, f16)), [f32_out, f16_out]);
+        // A third forward the GPU run never ran fails as it runs; a run that stops after one
+        // forward fails the check at its end.
+        let (outs, _) = run_linear(table(f16, f32l), 3);
+        let past = outs.unwrap_err();
+        assert!(past.contains("which the GPU run ran 2 times"), "{past}");
+        let (outs, check) = run_linear(table(f16, f32l), 1);
+        assert!(outs.is_ok());
+        assert!(check.unwrap_err().contains("GPU 2, emulated 1"));
     }
 
     /// A split gate/up's up GEMM takes the activation its own weight format is fed: a candidate
@@ -2142,7 +2625,7 @@ mod tests {
         let r = report(&[attn_tag(Some(flash), None, DType::Q8_0, "attn_flash")]);
         let e = Emulation::from_report(&r).unwrap();
         assert_eq!(
-            e.attention(Phase::Prefill, 7, 6),
+            e.attention(Phase::Prefill, 7, 0, 6),
             Some(AttnEmu {
                 q: Round::F16,
                 k: Round::F16,
@@ -2163,7 +2646,7 @@ mod tests {
         ]);
         let a = Emulation::from_report(&r)
             .unwrap()
-            .attention(Phase::Prefill, 7, 6)
+            .attention(Phase::Prefill, 7, 0, 6)
             .unwrap();
         assert_eq!((a.k, a.v), (Round::F16, Round::F16));
         // Two precisions in one op across a merged report.
@@ -2181,7 +2664,7 @@ mod tests {
         // A graph the report filed no attention in has no entry.
         let e = Emulation::from_report(&report(&[attn_tag(Some(flash), None, DType::F16, "a")]))
             .unwrap();
-        assert_eq!(e.attention(Phase::Decode, 7, 6), None);
+        assert_eq!(e.attention(Phase::Decode, 7, 0, 6), None);
     }
 
     /// A multi-head latent attention op declaring a rounding is refused when the table is built.
@@ -2202,7 +2685,7 @@ mod tests {
             kv_tile: None,
         };
         let e = Emulation::from_report(&report(&[mla(f32s)])).unwrap();
-        assert_eq!(e.attention(Phase::Prefill, 7, 6), Some(AttnEmu::F32));
+        assert_eq!(e.attention(Phase::Prefill, 7, 0, 6), Some(AttnEmu::F32));
         let err = Emulation::from_report(&report(&[mla(attn(KvRead::Stored, Round::F16, None))]))
             .unwrap_err();
         assert!(
@@ -2264,15 +2747,15 @@ mod tests {
         assert!(!r.prefill.mixed(), "{r}");
         let e = Emulation::from_report(&r).unwrap();
         assert_eq!(
-            e.linear(Phase::Prefill, 7, 2, Part::Whole),
+            e.linear(Phase::Prefill, 7, 0, 2, Part::Whole),
             Some(LinearEmu::F32)
         );
         assert_eq!(
-            e.linear(Phase::Prefill, 7, 3, Part::Router),
+            e.linear(Phase::Prefill, 7, 0, 3, Part::Router),
             Some(LinearEmu::F32)
         );
         assert_eq!(
-            e.linear(Phase::Prefill, 7, 3, Part::ExpertsGateUp)
+            e.linear(Phase::Prefill, 7, 0, 3, Part::ExpertsGateUp)
                 .unwrap()
                 .act,
             ActEmu::Int8(PLAIN)
@@ -2314,19 +2797,19 @@ mod tests {
             );
             let e = Emulation::for_profile(profile);
             assert_eq!(
-                e.linear(Phase::Prefill, 0, 0, Part::Router),
+                e.linear(Phase::Prefill, 0, 0, 0, Part::Router),
                 Some(LinearEmu::F32),
                 "{}: router must stay f32",
                 profile.name()
             );
             assert_eq!(
-                e.router(Phase::Prefill, 0, 0),
+                e.router(Phase::Prefill, 0, 0, 0),
                 Some(LinearEmu::F32),
                 "{}: lone MoeRoute must stay f32",
                 profile.name()
             );
             for part in [Part::ExpertsGateUp, Part::ExpertsDown] {
-                let l = e.linear(Phase::Prefill, 0, 0, part).unwrap();
+                let l = e.linear(Phase::Prefill, 0, 0, 0, part).unwrap();
                 assert_eq!(
                     l.weight,
                     Round::None,
@@ -2339,20 +2822,20 @@ mod tests {
         // F32 profile rounds nothing at all.
         let f32_e = DataTypeProfile::F32.emulation();
         assert_eq!(
-            f32_e.linear(Phase::Prefill, 0, 0, Part::Whole),
+            f32_e.linear(Phase::Prefill, 0, 0, 0, Part::Whole),
             Some(LinearEmu::F32)
         );
-        assert_eq!(f32_e.attention(Phase::Prefill, 0, 0), Some(AttnEmu::F32));
-        assert_eq!(f32_e.kv_source(Phase::Prefill, 0, 0), Round::None);
+        assert_eq!(f32_e.attention(Phase::Prefill, 0, 0, 0), Some(AttnEmu::F32));
+        assert_eq!(f32_e.kv_source(Phase::Prefill, 0, 0, 0), Round::None);
         assert_eq!(DataTypeProfile::F32.kv_dtype(), None);
         // KV8 profile rounds KV source to f16 and overrides KV storage to q8_0.
         let kv8 = DataTypeProfile::Kv8.emulation();
-        assert_eq!(kv8.kv_source(Phase::Prefill, 0, 0), Round::F16);
+        assert_eq!(kv8.kv_source(Phase::Prefill, 0, 0, 0), Round::F16);
         assert_eq!(
             DataTypeProfile::Kv8.kv_dtype(),
             Some((DType::Q8_0, DType::Q8_0))
         );
-        let a = kv8.attention(Phase::Prefill, 0, 0).unwrap();
+        let a = kv8.attention(Phase::Prefill, 0, 0, 0).unwrap();
         assert_eq!((a.q, a.k, a.v), (Round::F16, Round::F16, Round::F16));
     }
 }

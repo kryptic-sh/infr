@@ -14,6 +14,11 @@
 //! kept as [`Untagged`], as is such an op none of whose dispatches carried a precision, so a
 //! kernel added without its mark shows, also beside tagged ones.
 //!
+//! Each tag is filed with the forward it ran in: the backend opens a forward per execute
+//! ([`PrecisionLog::begin_forward`]), recorded or replayed, and numbers it by the forwards of the
+//! same graph and phase before it ([`PrecisionLog::forwards_ran`]), so a report can tell a short
+//! last prefill chunk's kernels from the chunks' before it.
+//!
 //! The chokepoint also sees the buffers each dispatch binds. The log remembers, per buffer, the
 //! rounding the last dispatch to write it declared, and holds every dispatch of arithmetic to
 //! what wrote its inputs ([`Precision::accepts`], [`Precision::needs`]): an int8 GEMM declared
@@ -27,9 +32,9 @@
 use crate::recorder::FLASH_KV_TILE;
 use infr_core::graph::{Graph, Op};
 use infr_core::precision::{
-    graph_id, Acc, Act, DispatchTag, Inconsistent, Int8Block, Int8Quant, Int8Variant, KvRead,
-    MinSum, OpRole, Part, Phase, Precision, PrecisionReport, QRound, Round, Rounds, ScaleType,
-    Untagged, Weight,
+    graph_id, Acc, Act, DispatchTag, GraphForwards, Inconsistent, Int8Block, Int8Quant,
+    Int8Variant, KvRead, MinSum, OpRole, Part, Phase, Precision, PrecisionReport, QRound, Round,
+    Rounds, ScaleType, Untagged, Weight,
 };
 use infr_core::DType;
 use std::collections::{HashMap, HashSet};
@@ -65,13 +70,28 @@ struct OpenOp {
     tagged: bool,
 }
 
+/// The forward being executed.
+#[derive(Clone, Copy)]
+struct OpenForward {
+    /// Its phase and graph ([`graph_id`]).
+    key: (Phase, u64),
+    /// Its number among that graph's forwards in that phase.
+    n: u32,
+    /// Whether an op of it was opened: a forward that replays a recording opens none.
+    recorded: bool,
+}
+
 #[derive(Default)]
 struct State {
     phase: Option<Phase>,
     op: Option<OpenOp>,
     /// The mark the next dispatch takes.
     next: Option<Mark>,
-    tags: HashSet<DispatchTag>,
+    forward: Option<OpenForward>,
+    /// The forwards each graph has run in each phase.
+    forwards_run: HashMap<(Phase, u64), GraphForwards>,
+    /// Each distinct tag, with the forward it was filed in.
+    tags: HashSet<(u32, DispatchTag)>,
     untagged: HashSet<Untagged>,
     inconsistent: HashSet<Inconsistent>,
     /// The rounding the last dispatch to write each buffer declared; a buffer whose last writer
@@ -102,6 +122,46 @@ impl PrecisionLog {
         }
     }
 
+    /// Open a forward of `graph` in the phase last set: the tags filed until
+    /// [`Self::forwards_ran`] carry its number. Reopening the forward still open, as the
+    /// execute after a declined chain does, keeps what that forward already recorded. A no-op
+    /// while the log is off.
+    pub(crate) fn begin_forward(&self, graph: &Graph) {
+        if !self.on() {
+            return;
+        }
+        let id = graph_id(graph);
+        let mut s = self.state.lock().unwrap();
+        let open = s.forward;
+        s.forward = s.phase.map(|phase| {
+            let key = (phase, id);
+            let n = s.forwards_run.get(&key).map_or(0, |f| f.run);
+            OpenForward {
+                key,
+                n,
+                recorded: open.is_some_and(|o| o.key == key && o.n == n && o.recorded),
+            }
+        });
+    }
+
+    /// Close the open forward, which ran `n` forwards of its graph (a chained decode runs
+    /// several from one recording). Every one replayed a recording but the first, when that one
+    /// opened an op: it made the recording the rest replay. A forward opened but never run (a
+    /// declined chain) is not counted, so the execute that runs it in its place takes its
+    /// number.
+    pub(crate) fn forwards_ran(&self, n: u32) {
+        if !self.on() {
+            return;
+        }
+        let mut s = self.state.lock().unwrap();
+        if let Some(open) = s.forward.take() {
+            let f = s.forwards_run.entry(open.key).or_default();
+            let first_replayed = open.n + u32::from(open.recorded);
+            f.replayed.extend(first_replayed..open.n + n);
+            f.run += n;
+        }
+    }
+
     /// Close the open op and open `op`, the op at `index` of `graph`. A no-op while the log is
     /// off.
     pub(crate) fn begin_op(&self, graph: &Graph, index: usize, op: &Op) {
@@ -110,11 +170,16 @@ impl PrecisionLog {
         }
         let mut s = self.state.lock().unwrap();
         close(&mut s);
+        let id = graph_id(graph);
+        let phase = s.phase;
+        if let Some(open) = s.forward.as_mut() {
+            open.recorded |= Some(open.key) == phase.map(|p| (p, id));
+        }
         let index = u32::try_from(index).expect("a graph holds fewer than 2^32 ops");
         s.op = infr_core::precision::classify(graph, op).map(|(role, name, kv)| OpenOp {
             role,
             name,
-            graph: graph_id(graph),
+            graph: id,
             index,
             part: Part::Whole,
             kv,
@@ -185,15 +250,45 @@ impl PrecisionLog {
     /// holds each one to the precision table.
     #[cfg(test)]
     pub(crate) fn tags(&self) -> Vec<DispatchTag> {
-        let mut tags: Vec<DispatchTag> = self.state.lock().unwrap().tags.iter().copied().collect();
+        let mut tags: Vec<DispatchTag> = self
+            .state
+            .lock()
+            .unwrap()
+            .tags
+            .iter()
+            .map(|&(_, t)| t)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
         tags.sort_by_key(|t| (t.phase, t.graph, t.index, t.part, t.kernel));
         tags
+    }
+
+    /// Every distinct dispatch filed so far as `(forward, phase, op index, kernel)`, sorted.
+    #[cfg(test)]
+    fn forward_tags(&self) -> Vec<(u32, Phase, u32, &'static str)> {
+        let s = self.state.lock().unwrap();
+        let mut v: Vec<_> = s
+            .tags
+            .iter()
+            .map(|(f, t)| (*f, t.phase, t.index, t.kernel))
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
     }
 
     /// The report of everything filed so far.
     pub(crate) fn report(&self) -> PrecisionReport {
         let s = self.state.lock().unwrap();
-        PrecisionReport::from_tags(&s.tags, &s.untagged, &s.inconsistent)
+        PrecisionReport::from_forward_tags(
+            s.tags.iter().map(|(f, t)| (*f, t)),
+            s.forwards_run
+                .iter()
+                .map(|(&(phase, graph), f)| (phase, graph, f.clone())),
+            &s.untagged,
+            &s.inconsistent,
+        )
     }
 }
 
@@ -261,20 +356,29 @@ fn file(
         _ => None,
     };
     let router_row = crate::precision_table::is_f32_router_kernel(kernel);
+    // A forward of another graph or phase than the open op's (an op opened outside an execute)
+    // files as forward 0.
+    let forward = match s.forward {
+        Some(f) if f.key == (phase, op.graph) => f.n,
+        _ => 0,
+    };
     let mut add = |kv| {
-        s.tags.insert(DispatchTag {
-            phase,
-            role,
-            op: op.name,
-            graph: op.graph,
-            index: op.index,
-            part: op.part,
-            prec,
-            rounds,
-            kv,
-            kernel,
-            router_row,
-        });
+        s.tags.insert((
+            forward,
+            DispatchTag {
+                phase,
+                role,
+                op: op.name,
+                graph: op.graph,
+                index: op.index,
+                part: op.part,
+                prec,
+                rounds,
+                kv,
+                kernel,
+                router_row,
+            },
+        ));
     };
     match op.kv {
         [None, None] => add(None),
@@ -600,6 +704,163 @@ mod tests {
         assert_eq!(r.decode.ops[&(graph_id(&g), 9)].name, "Attention");
         assert_eq!(r.decode.kv, vec![DType::F16, DType::Q8_0]);
         assert!(r.decode.linear.is_empty());
+    }
+
+    /// One forward of `g` that opens op 0 and files one dispatch of `kernel` under it, counted
+    /// as run.
+    fn recorded_forward(log: &PrecisionLog, g: &Graph, lin: &Op, kernel: &'static str) {
+        log.begin_forward(g);
+        log.begin_op(g, 0, lin);
+        run(log, Mark::Math(F32_LINEAR), kernel, &[X], &[Y]);
+        log.end_op();
+        log.forwards_ran(1);
+    }
+
+    /// Each execute of a graph in a phase takes the next number, recorded or replayed, and the
+    /// report counts them and names the replayed ones.
+    #[test]
+    fn forwards_are_numbered_per_graph_and_phase() {
+        let (g, lin, _) = graph();
+        let log = PrecisionLog::default();
+        log.enable();
+        log.set_phase(Phase::Prefill);
+        recorded_forward(&log, &g, &lin, "a");
+        recorded_forward(&log, &g, &lin, "b");
+        // A replay opens no op.
+        log.begin_forward(&g);
+        log.forwards_ran(1);
+        recorded_forward(&log, &g, &lin, "c");
+        assert_eq!(
+            log.forward_tags(),
+            vec![
+                (0, Phase::Prefill, 0, "a"),
+                (1, Phase::Prefill, 0, "b"),
+                (3, Phase::Prefill, 0, "c"),
+            ]
+        );
+        let r = log.report();
+        assert_eq!(
+            r.prefill.graph_forwards[&graph_id(&g)],
+            GraphForwards {
+                run: 4,
+                replayed: vec![2],
+            }
+        );
+        assert!(r.decode.graph_forwards.is_empty(), "{r}");
+    }
+
+    /// A chain of `n` steps counts `n` forwards: when it made its recording the first filed it
+    /// and the rest replayed it; otherwise all of them replayed.
+    #[test]
+    fn a_chain_counts_every_step_it_ran() {
+        let (g, lin, _) = graph();
+        let log = PrecisionLog::default();
+        log.enable();
+        log.set_phase(Phase::Decode);
+        log.begin_forward(&g);
+        log.begin_op(&g, 0, &lin);
+        run(&log, Mark::Math(F32_LINEAR), "a", &[X], &[Y]);
+        log.end_op();
+        log.forwards_ran(3);
+        log.begin_forward(&g);
+        log.forwards_ran(2);
+        recorded_forward(&log, &g, &lin, "b");
+        assert_eq!(
+            log.forward_tags(),
+            vec![(0, Phase::Decode, 0, "a"), (5, Phase::Decode, 0, "b")]
+        );
+        assert_eq!(
+            log.report().decode.graph_forwards[&graph_id(&g)],
+            GraphForwards {
+                run: 6,
+                replayed: vec![1, 2, 3, 4],
+            }
+        );
+    }
+
+    /// A chain that declined runs nothing and counts nothing: the execute that runs its forward
+    /// instead takes its number.
+    #[test]
+    fn a_declined_chain_counts_no_forward() {
+        let (g, lin, _) = graph();
+        let log = PrecisionLog::default();
+        log.enable();
+        log.set_phase(Phase::Decode);
+        log.begin_forward(&g);
+        recorded_forward(&log, &g, &lin, "a");
+        assert_eq!(log.forward_tags(), vec![(0, Phase::Decode, 0, "a")]);
+        assert_eq!(
+            log.report().decode.graph_forwards[&graph_id(&g)],
+            GraphForwards {
+                run: 1,
+                replayed: vec![],
+            }
+        );
+    }
+
+    /// A chain that made its recording and then declined leaves its forward open; the execute
+    /// that runs that forward in its place replays the recording, and the forward still counts
+    /// as the one that filed it, not as a replay.
+    #[test]
+    fn a_forward_recorded_by_a_declined_chain_is_not_a_replay() {
+        let (g, lin, _) = graph();
+        let log = PrecisionLog::default();
+        log.enable();
+        log.set_phase(Phase::Decode);
+        log.begin_forward(&g);
+        log.begin_op(&g, 0, &lin);
+        run(&log, Mark::Math(F32_LINEAR), "a", &[X], &[Y]);
+        log.end_op();
+        // Declined: nothing counted. The execute replays what the chain recorded.
+        log.begin_forward(&g);
+        log.forwards_ran(1);
+        log.begin_forward(&g);
+        log.forwards_ran(1);
+        assert_eq!(log.forward_tags(), vec![(0, Phase::Decode, 0, "a")]);
+        assert_eq!(
+            log.report().decode.graph_forwards[&graph_id(&g)],
+            GraphForwards {
+                run: 2,
+                replayed: vec![1],
+            }
+        );
+    }
+
+    /// An op of another graph than the open forward's, or filed after the phase changed, files
+    /// as forward 0 and marks the open forward as no recording.
+    #[test]
+    fn an_op_of_another_graph_or_phase_files_as_forward_0() {
+        let (g, lin, _) = graph();
+        let mut other = g.clone();
+        other.push(lin.clone());
+        assert_ne!(graph_id(&g), graph_id(&other));
+        let log = PrecisionLog::default();
+        log.enable();
+        log.set_phase(Phase::Prefill);
+        recorded_forward(&log, &g, &lin, "a");
+        log.begin_forward(&g);
+        log.begin_op(&other, 0, &lin);
+        run(&log, Mark::Math(F32_LINEAR), "other_graph", &[X], &[Y]);
+        log.set_phase(Phase::Decode);
+        log.begin_op(&g, 0, &lin);
+        run(&log, Mark::Math(F32_LINEAR), "other_phase", &[X], &[Y]);
+        log.end_op();
+        log.forwards_ran(1);
+        assert_eq!(
+            log.forward_tags(),
+            vec![
+                (0, Phase::Prefill, 0, "a"),
+                (0, Phase::Prefill, 0, "other_graph"),
+                (0, Phase::Decode, 0, "other_phase"),
+            ]
+        );
+        assert_eq!(
+            log.report().prefill.graph_forwards[&graph_id(&g)],
+            GraphForwards {
+                run: 2,
+                replayed: vec![1],
+            }
+        );
     }
 
     /// An unmarked dispatch is untagged even beside a tagged one in the same op, and an op with

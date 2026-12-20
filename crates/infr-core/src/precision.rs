@@ -10,8 +10,12 @@
 //! inputs. [`PrecisionReport::from_tags`](crate::precision::PrecisionReport::from_tags) folds those into
 //! each phase's set of data types, the phase's effective class (the coarsest arithmetic it ran),
 //! whether its Linears mixed data types, each op's precisions
-//! ([`PhaseMath::ops`](crate::precision::PhaseMath::ops)) and the ops whose kernels declared two
-//! precisions in one run ([`PrecisionReport::conflicts`](crate::precision::PrecisionReport::conflicts)).
+//! ([`PhaseMath::ops`](crate::precision::PhaseMath::ops)), what each forward ran of an op whose
+//! forwards filed it differently ([`PhaseMath::forwards`](crate::precision::PhaseMath::forwards)),
+//! how many forwards of each graph ran
+//! ([`PhaseMath::graph_forwards`](crate::precision::PhaseMath::graph_forwards)) and the ops whose
+//! kernels declared two precisions in one forward
+//! ([`PrecisionReport::conflicts`](crate::precision::PrecisionReport::conflicts)).
 //! The report changes no verdict: it says what a run computed in, so that bounds can follow the
 //! data type (plan 23).
 
@@ -590,6 +594,51 @@ pub struct OpEntry {
 }
 
 impl OpEntry {
+    /// An entry for the op `t` was filed under, holding nothing yet.
+    fn new(t: &DispatchTag) -> OpEntry {
+        OpEntry {
+            role: t.role,
+            name: t.op,
+            math: Vec::new(),
+            rounds: Vec::new(),
+            kv: Vec::new(),
+        }
+    }
+
+    /// Add what the dispatch `t` declared.
+    fn file(&mut self, t: &DispatchTag) {
+        // An op that carries both Router and Linear parts (`Op::MoeFfn`) keeps `OpRole::Linear`
+        // regardless of which part's tag arrived first.
+        if self.role == OpRole::Router && t.role == OpRole::Linear {
+            self.role = OpRole::Linear;
+        }
+        if let Some(p) = t.prec {
+            push_unique(&mut self.math, (t.part, p, t.kernel));
+        }
+        if let Some(r) = t.rounds {
+            push_unique(&mut self.rounds, (r, t.kernel));
+        }
+        if let Some(kv) = t.kv {
+            push_unique(&mut self.kv, kv);
+        }
+    }
+
+    /// Add everything `other`, an entry of the same op, holds.
+    fn absorb(&mut self, other: &OpEntry) {
+        if self.role == OpRole::Router && other.role == OpRole::Linear {
+            self.role = OpRole::Linear;
+        }
+        for &m in &other.math {
+            push_unique(&mut self.math, m);
+        }
+        for &r in &other.rounds {
+            push_unique(&mut self.rounds, r);
+        }
+        for &kv in &other.kv {
+            push_unique(&mut self.kv, kv);
+        }
+    }
+
     /// Put the entry's lists in a fixed order: they fill from sets, in whatever order those
     /// iterate.
     fn sort(&mut self) {
@@ -616,6 +665,17 @@ impl OpEntry {
     }
 }
 
+/// The forwards a run executed of one graph in one phase: how many, and which of them replayed a
+/// recording made in an earlier forward, filing no tag of their own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GraphForwards {
+    /// Forwards executed, recorded or replayed; they are numbered from 0.
+    pub run: u32,
+    /// The numbers of the forwards that replayed a recording, ascending. Each ran what the last
+    /// forward before it that filed tags ran.
+    pub replayed: Vec<u32>,
+}
+
 /// What one phase of a run computed in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PhaseMath {
@@ -636,11 +696,21 @@ pub struct PhaseMath {
     /// What the backend could not place, as `(role, op kind, kernel)` (see [`Untagged`]).
     pub untagged: Vec<(OpRole, &'static str, Option<&'static str>)>,
     /// Each tagged op by its graph ([`graph_id`]) and its index in it: the precision of every
-    /// kernel it ran. In a report [`merged`](PrecisionReport::merge) over several runs, the union of
-    /// the runs' ops.
+    /// kernel it ran, over every forward of the run. In a report
+    /// [`merged`](PrecisionReport::merge) over several runs, the union of the runs' ops.
     pub ops: BTreeMap<(u64, u32), OpEntry>,
+    /// The ops whose forwards filed different entries (a precision, a rounding, a KV format), by
+    /// graph, index and forward ([`PrecisionReport::from_forward_tags`]): what each forward that
+    /// filed the op ran. The chunks of a prefill share a graph id, and a short last chunk can run
+    /// other kernels than the chunks before it; an emulation reproduces such an op forward by
+    /// forward. An op every forward of which filed alike, or a conflicted op, is in
+    /// [`Self::ops`] only.
+    pub forwards: BTreeMap<(u64, u32, u32), OpEntry>,
+    /// The forwards the run executed of each graph ([`graph_id`]) in the phase; empty for a
+    /// report built without them ([`PrecisionReport::from_tags`]).
+    pub graph_forwards: BTreeMap<u64, GraphForwards>,
     /// The ops, by graph, index and part, whose kernels declared more than one precision in one
-    /// run or violated the router precision contract: ones an emulation of the run cannot
+    /// forward or violated the router precision contract: ones an emulation of the run cannot
     /// reproduce op by op, and must refuse.
     pub conflicts: Vec<(u64, u32, Part)>,
     /// The dispatches whose declared precision disagreed with what wrote their inputs.
@@ -711,30 +781,10 @@ impl PhaseMath {
         if let Some(kv) = t.kv {
             push_unique(&mut self.kv, kv);
         }
-        let e = self
-            .ops
+        self.ops
             .entry((t.graph, t.index))
-            .or_insert_with(|| OpEntry {
-                role: t.role,
-                name: t.op,
-                math: Vec::new(),
-                rounds: Vec::new(),
-                kv: Vec::new(),
-            });
-        // An op that carries both Router and Linear parts (`Op::MoeFfn`) keeps `OpRole::Linear`
-        // regardless of which part's tag arrived first.
-        if e.role == OpRole::Router && t.role == OpRole::Linear {
-            e.role = OpRole::Linear;
-        }
-        if let Some(p) = t.prec {
-            push_unique(&mut e.math, (t.part, p, t.kernel));
-        }
-        if let Some(r) = t.rounds {
-            push_unique(&mut e.rounds, (r, t.kernel));
-        }
-        if let Some(kv) = t.kv {
-            push_unique(&mut e.kv, kv);
-        }
+            .or_insert_with(|| OpEntry::new(t))
+            .file(t);
     }
 
     fn sort(&mut self) {
@@ -753,7 +803,7 @@ impl PhaseMath {
                 format!("{:?}", (i.declared, i.read)),
             )
         });
-        for e in self.ops.values_mut() {
+        for e in self.ops.values_mut().chain(self.forwards.values_mut()) {
             e.sort();
         }
     }
@@ -782,21 +832,24 @@ impl PhaseMath {
                 None => {
                     self.ops.insert(i, e.clone());
                 }
-                Some(mine) => {
-                    if mine.role == OpRole::Router && e.role == OpRole::Linear {
-                        mine.role = OpRole::Linear;
-                    }
-                    for &m in &e.math {
-                        push_unique(&mut mine.math, m);
-                    }
-                    for &r in &e.rounds {
-                        push_unique(&mut mine.rounds, r);
-                    }
-                    for &kv in &e.kv {
-                        push_unique(&mut mine.kv, kv);
-                    }
-                }
+                Some(mine) => mine.absorb(e),
             }
+        }
+        for (&i, e) in &other.forwards {
+            match self.forwards.get_mut(&i) {
+                None => {
+                    self.forwards.insert(i, e.clone());
+                }
+                Some(mine) => mine.absorb(e),
+            }
+        }
+        for (&g, f) in &other.graph_forwards {
+            let mine = self.graph_forwards.entry(g).or_default();
+            mine.run += f.run;
+            for &n in &f.replayed {
+                push_unique(&mut mine.replayed, n);
+            }
+            mine.replayed.sort_unstable();
         }
         for &c in &other.conflicts {
             push_unique(&mut self.conflicts, c);
@@ -824,9 +877,10 @@ fn list<T: std::fmt::Display>(v: &[T]) -> String {
 
 impl std::fmt::Display for PhaseMath {
     /// One line: the effective class, `MIXED` when the Linears mixed classes, then the Linear,
-    /// exempt-router (when any), and attention data types and the KV formats, every untagged op,
-    /// every conflicted op (multiple precisions in one part or a router precision contract
-    /// violation), and every dispatch inconsistent with its inputs.
+    /// exempt-router (when any), and attention data types and the KV formats, every untagged
+    /// op, how many ops differ by forward ([`Self::forwards`]), every conflicted op (multiple
+    /// precisions in one part in one forward or a router precision contract violation), and
+    /// every dispatch inconsistent with its inputs.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.is_empty() {
             return f.write_str("no tagged op");
@@ -863,6 +917,14 @@ impl std::fmt::Display for PhaseMath {
                 })
                 .collect::<Vec<_>>();
             write!(f, "; UNTAGGED {}", u.join(" "))?;
+        }
+        let by_forward = {
+            let mut ops: Vec<(u64, u32)> = self.forwards.keys().map(|&(g, i, _)| (g, i)).collect();
+            ops.dedup();
+            ops.len()
+        };
+        if by_forward > 0 {
+            write!(f, "; {by_forward} ops by forward")?;
         }
         if !self.conflicts.is_empty() {
             let c = self
@@ -901,16 +963,43 @@ pub struct PrecisionReport {
 }
 
 impl PrecisionReport {
-    /// Fold a backend's recorded tags, the ops it could not tag, and the dispatches inconsistent
-    /// with their inputs into the per-phase report.
+    /// [`Self::from_forward_tags`] for tags that all belong to one forward of their graph, with
+    /// no count of the forwards run.
     pub fn from_tags<'a>(
         tags: impl IntoIterator<Item = &'a DispatchTag>,
         untagged: impl IntoIterator<Item = &'a Untagged>,
         inconsistent: impl IntoIterator<Item = &'a Inconsistent>,
     ) -> Self {
+        Self::from_forward_tags(tags.into_iter().map(|t| (0, t)), [], untagged, inconsistent)
+    }
+
+    /// Fold a backend's recorded tags, each with the forward it was filed in (the count of
+    /// earlier forwards of its graph in its phase), the forwards it ran of each graph in each
+    /// phase, the ops it could not tag, and the dispatches inconsistent with their inputs into
+    /// the per-phase report. An op whose kernels declared two precisions for one part in one
+    /// forward is a conflict; an op whose forwards filed anything differently (a precision, a
+    /// rounding, a KV format) is kept forward by forward ([`PhaseMath::forwards`]).
+    pub fn from_forward_tags<'a>(
+        tags: impl IntoIterator<Item = (u32, &'a DispatchTag)>,
+        forwards: impl IntoIterator<Item = (Phase, u64, GraphForwards)>,
+        untagged: impl IntoIterator<Item = &'a Untagged>,
+        inconsistent: impl IntoIterator<Item = &'a Inconsistent>,
+    ) -> Self {
         let mut r = PrecisionReport::default();
-        for t in tags {
+        let (mut prefill, mut decode) = (BTreeMap::new(), BTreeMap::new());
+        for (forward, t) in tags {
             r.phase_mut(t.phase).add(t);
+            let by_forward: &mut BTreeMap<(u64, u32, u32), OpEntry> = match t.phase {
+                Phase::Prefill => &mut prefill,
+                Phase::Decode => &mut decode,
+            };
+            by_forward
+                .entry((t.graph, t.index, forward))
+                .or_insert_with(|| OpEntry::new(t))
+                .file(t);
+        }
+        for (phase, graph, f) in forwards {
+            r.phase_mut(phase).graph_forwards.insert(graph, f);
         }
         for u in untagged {
             push_unique(&mut r.phase_mut(u.phase).untagged, (u.role, u.op, u.kernel));
@@ -918,15 +1007,31 @@ impl PrecisionReport {
         for &i in inconsistent {
             push_unique(&mut r.phase_mut(i.phase).inconsistent, i);
         }
-        for p in [&mut r.prefill, &mut r.decode] {
-            let part_conflicts: Vec<(u64, u32, Part)> = p
-                .ops
-                .iter()
-                .flat_map(|(&(g, i), e)| e.conflicts().into_iter().map(move |part| (g, i, part)))
-                .collect();
-            for c in part_conflicts {
-                push_unique(&mut p.conflicts, c);
+        for (p, mut by_forward) in [(&mut r.prefill, prefill), (&mut r.decode, decode)] {
+            for e in by_forward.values_mut() {
+                e.sort();
             }
+            for (&(g, i, _), e) in &by_forward {
+                for part in e.conflicts() {
+                    push_unique(&mut p.conflicts, (g, i, part));
+                }
+            }
+            // The ops some forward filed differently from the op's first forward; a conflicted op
+            // is refused whole, so it is not split.
+            let mut differs = std::collections::BTreeSet::new();
+            let mut first: BTreeMap<(u64, u32), &OpEntry> = BTreeMap::new();
+            for (&(g, i, _), e) in &by_forward {
+                if *first.entry((g, i)).or_insert(e) != e {
+                    differs.insert((g, i));
+                }
+            }
+            for &(g, i, _) in &p.conflicts {
+                differs.remove(&(g, i));
+            }
+            p.forwards = by_forward
+                .into_iter()
+                .filter(|((g, i, _), _)| differs.contains(&(*g, *i)))
+                .collect();
             p.sort();
         }
         r
@@ -947,8 +1052,10 @@ impl PrecisionReport {
     }
 
     /// Fold `other` in: the union of each phase's sets, as for one configuration's runs over
-    /// several prompts. Conflicts stay those found within a run: two runs of one op on different
-    /// kernels (a short and a long prompt) are not one.
+    /// several prompts. Conflicts stay those found within a forward of a run: two runs of one op
+    /// on different kernels (a short and a long prompt) are not one. The forwards of an op are
+    /// merged by number and the forward counts summed, so a merged report's
+    /// [`PhaseMath::forwards`] and [`PhaseMath::graph_forwards`] describe no one run.
     pub fn merge(&mut self, other: &PrecisionReport) {
         self.prefill.merge(&other.prefill);
         self.decode.merge(&other.decode);
@@ -979,7 +1086,7 @@ impl PrecisionReport {
             .chain(&self.decode.inconsistent)
     }
 
-    /// Every op of either phase whose kernels declared conflicting precisions in one run or
+    /// Every op of either phase whose kernels declared conflicting precisions in one forward or
     /// violated the router precision contract, as `(phase, graph, index, part)`.
     pub fn conflicts(&self) -> impl Iterator<Item = (Phase, u64, u32, Part)> + '_ {
         [Phase::Prefill, Phase::Decode].into_iter().flat_map(|p| {
@@ -1365,6 +1472,101 @@ mod tests {
         assert_eq!(m.prefill.ops[&(0, 7)].math.len(), 4);
         m.merge(&c);
         assert_eq!(m.prefill.conflicts, vec![(0, 7, Part::ExpertsDown)]);
+    }
+
+    /// An op whose forwards each declared one precision, but not the same one, is kept forward by
+    /// forward and is no conflict; one forward declaring two still is, and is not kept by
+    /// forward; an op every forward of which declared alike is not kept by forward.
+    #[test]
+    fn an_op_that_differs_only_between_forwards_is_kept_by_forward_not_refused() {
+        let t = |index, prec, kernel| DispatchTag {
+            phase: Phase::Prefill,
+            role: OpRole::Linear,
+            op: "Linear",
+            graph: 5,
+            index,
+            part: Part::Whole,
+            prec: Some(prec),
+            rounds: None,
+            kv: None,
+            kernel,
+            router_row: false,
+        };
+        let f32 = prec(Math::F32, OpRole::Linear);
+        let (a, b, same) = (
+            t(3, int8(PLAIN), "mmq"),
+            t(3, f32, "gemv"),
+            t(4, f32, "gemv"),
+        );
+        let r = PrecisionReport::from_forward_tags(
+            [(0, &a), (0, &same), (1, &b), (1, &same)],
+            [],
+            &[],
+            &[],
+        );
+        assert!(r.prefill.conflicts.is_empty(), "{r}");
+        assert_eq!(
+            r.prefill.forwards.keys().copied().collect::<Vec<_>>(),
+            vec![(5, 3, 0), (5, 3, 1)]
+        );
+        assert_eq!(
+            r.prefill.forwards[&(5, 3, 0)].math,
+            vec![(Part::Whole, int8(PLAIN), "mmq")]
+        );
+        assert_eq!(
+            r.prefill.forwards[&(5, 3, 1)].math,
+            vec![(Part::Whole, f32, "gemv")]
+        );
+        assert_eq!(r.prefill.ops[&(5, 3)].math.len(), 2, "the union keeps both");
+        assert!(r.to_string().contains("1 ops by forward"), "{r}");
+        // Both in one forward: a conflict, refused whole rather than kept by forward.
+        let one = PrecisionReport::from_forward_tags([(0, &a), (1, &a), (1, &b)], [], &[], &[]);
+        assert_eq!(one.prefill.conflicts, vec![(5, 3, Part::Whole)]);
+        assert!(one.prefill.forwards.is_empty(), "{one}");
+        assert!(!one.to_string().contains("by forward"), "{one}");
+    }
+
+    /// An op whose forwards declared one precision but rounded differently (a dequantizing
+    /// prepass in one, none in the other) is kept forward by forward; so is one whose forwards
+    /// read different KV formats.
+    #[test]
+    fn an_op_whose_forwards_round_differently_is_kept_by_forward() {
+        let attn = Precision::Attention {
+            q: Round::F16,
+            k: KvRead::Stored,
+            v: KvRead::Stored,
+            s: Round::None,
+            p: Round::None,
+            acc: Acc::F32,
+            q_scaled: false,
+            kv_tile: None,
+        };
+        let t = |prec, rounds, kv, kernel| DispatchTag {
+            phase: Phase::Prefill,
+            role: OpRole::Attention,
+            op: "Attention",
+            graph: 5,
+            index: 6,
+            part: Part::Whole,
+            prec,
+            rounds,
+            kv: Some(kv),
+            kernel,
+            router_row: false,
+        };
+        let flash = t(Some(attn), None, DType::Q8_0, "flash");
+        let deq = t(None, Some(Rounds::KvDequantF16), DType::Q8_0, "dequant");
+        let r =
+            PrecisionReport::from_forward_tags([(0, &flash), (0, &deq), (1, &flash)], [], &[], &[]);
+        assert!(r.prefill.conflicts.is_empty(), "{r}");
+        assert_eq!(
+            r.prefill.forwards.keys().copied().collect::<Vec<_>>(),
+            vec![(5, 6, 0), (5, 6, 1)]
+        );
+        assert!(r.prefill.forwards[&(5, 6, 1)].rounds.is_empty());
+        let f16_kv = t(Some(attn), None, DType::F16, "flash");
+        let r = PrecisionReport::from_forward_tags([(0, &flash), (1, &f16_kv)], [], &[], &[]);
+        assert_eq!(r.prefill.forwards.len(), 2, "{r}");
     }
 
     /// An inconsistent dispatch shows in its phase, in the report's line and its iterator.

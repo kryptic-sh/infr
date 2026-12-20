@@ -13,23 +13,6 @@ const RDNA4_RADV: DeviceScope = DeviceScope::Targeted {
     driver: Some("MESA_RADV"),
 };
 
-/// RDNA3 RADV with the shipped configuration: f16 coopmat and the packed int8 dot. The scope is
-/// every RDNA3 part under Mesa RADV (the RX 7900 XTX, the 780M-class iGPUs, the W7900), each held
-/// to these entries' ceilings and stale checks; the numbers are the RX 7900 XTX's. It is not the
-/// Raphael iGPU (`AmdRdna2`, no coopmat) or the AMD Windows driver. Nor is it RDNA4 RADV, but only
-/// on a current Mesa: `caps.rs`'s `device_architecture` tells RDNA4 from RDNA3 by the
-/// `VK_EXT_shader_float8` extension string, so on a Mesa too old to advertise it an RDNA4 card is
-/// bucketed `AmdRdna3` and these entries apply to it.
-const RDNA3_RADV: DeviceScope = DeviceScope::Targeted {
-    coopmat: Some(true),
-    i8_dot: Some(true),
-    float_coopmat: None,
-    quant_coopmat: None,
-    coopmat_fresh_acc: None,
-    arch: Some("AmdRdna3"),
-    driver: Some("MESA_RADV"),
-};
-
 /// RDNA4 RADV under the `gpu-float*` configurations, which turn `kernels.vulkan.i8_dot` off, so the
 /// run's environment reports it false.
 const RDNA4_RADV_FLOAT: DeviceScope = DeviceScope::Targeted {
@@ -56,6 +39,40 @@ const RDNA4_RADV_FLOAT_NO_FRESH_ACC: DeviceScope = DeviceScope::Targeted {
     arch: Some("AmdRdna4"),
     driver: Some("MESA_RADV"),
 };
+
+/// Every device with live f16 coopmat under `driver`, whatever its arch: one coopmat device class
+/// of an entry kept per class, so each class's machine prunes its own.
+const fn coopmat_driver(driver: &'static str) -> DeviceScope {
+    DeviceScope::Targeted {
+        coopmat: Some(true),
+        i8_dot: None,
+        float_coopmat: None,
+        quant_coopmat: None,
+        coopmat_fresh_acc: None,
+        arch: None,
+        driver: Some(driver),
+    }
+}
+
+/// The note of a Qwen3 `gpu-float-ub32` tail-conflict entry: the defect, then "Covers " and the
+/// caller's free text, which names the device class and says whether a run there confirmed it.
+/// Nothing checks that text.
+macro_rules! qwen3_float_tail_note {
+    ("0.6B", $class:literal) => {
+        concat!(
+            "Qwen3-0.6B gpu-float-ub32 prompt 1 (32+2 chunks) hits 169 conflicted ops on coopmat \
+             devices (32-row coopmat GEMM vs 2-row F32 GEMV). Covers ",
+            $class,
+        )
+    };
+    ("1.7B", $class:literal) => {
+        concat!(
+            "Qwen3-1.7B gpu-float-ub32 prompt 1 (32+2 chunks) hits 169 conflicted ops on coopmat \
+             devices. Covers ",
+            $class,
+        )
+    };
+}
 
 /// The AMD Windows proprietary driver's `RunEnv` on the RX 9060 XT (RDNA4), by configuration
 /// class: the shipped quantized configs (live f16 coopmat, `i8_dot` on), the float configs (the
@@ -564,69 +581,186 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                native_gemm_warp_* with Int8/b32 native_mmv_mrow_*_m16",
     },
     // ── P4: ub32 prompt-1 tail-chunk conflicted ops (B-EMULATION-S3B-GAPS) ────────────────────
+    // One entry per device class; each machine prunes its own class when its gate run reports
+    // the entry stale, and updates `the_qwen3_tail_conflict_entries_cover_their_classes`: the id
+    // leaves `INT8` or its class leaves `CLASSES`, and then an RDNA4 RADV entry's family gets
+    // `on_rdna4` 0, while another class's row moves from `covered` to `uncovered`.
     KnownDefect {
-        id: "qwen3-0.6b-gpu-ub32-tail-conflict-radv",
+        id: "qwen3-0.6b-gpu-ub32-tail-conflict-rdna4",
         backlog: "B-EMULATION-S3B-GAPS",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(true),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: None,
-            driver: Some("MESA_RADV"),
-        },
+        scope: RDNA4_RADV,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "Qwen3-0.6B gpu-ub32 prompt 1 (32+2 chunks) hits conflicted ops on coopmat RADV \
+        note: "Qwen3-0.6B gpu-ub32 prompt 1 (32+2 chunks) hits conflicted ops on RDNA4 RADV \
                (32-row F16-operand coopmat GEMM vs 2-row Int8/b32 mmv_mrow on Q6_K)",
     },
     KnownDefect {
-        id: "qwen3-0.6b-gpu-float-ub32-tail-conflict",
+        id: "qwen3-0.6b-gpu-float-ub32-tail-conflict-rdna4",
         backlog: "B-EMULATION-S3B-GAPS",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
-        scope: DeviceScope::CoopmatOnly,
+        scope: RDNA4_RADV_FLOAT,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "Qwen3-0.6B gpu-float-ub32 prompt 1 (32+2 chunks) hits 169 conflicted ops on \
-               coopmat devices (32-row coopmat GEMM vs 2-row F32 GEMV)",
+        note: qwen3_float_tail_note!("0.6B", "RDNA4 under Mesa RADV; confirmed there."),
     },
     KnownDefect {
-        id: "qwen3-1.7b-gpu-ub32-tail-conflict",
+        id: "qwen3-0.6b-gpu-float-ub32-tail-conflict-amd-windows",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Qwen3-0.6B-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: coopmat_driver("AMD_PROPRIETARY"),
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: qwen3_float_tail_note!("0.6B", "the AMD Windows driver; confirmed on RDNA4 only."),
+    },
+    KnownDefect {
+        id: "qwen3-0.6b-gpu-float-ub32-tail-conflict-amdvlk",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Qwen3-0.6B-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: coopmat_driver("AMD_OPEN_SOURCE"),
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: qwen3_float_tail_note!("0.6B", "AMD under AMDVLK; unconfirmed there."),
+    },
+    KnownDefect {
+        id: "qwen3-0.6b-gpu-float-ub32-tail-conflict-nvidia",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Qwen3-0.6B-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: coopmat_driver("NVIDIA_PROPRIETARY"),
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: qwen3_float_tail_note!("0.6B", "the NVIDIA proprietary driver; unconfirmed there."),
+    },
+    KnownDefect {
+        id: "qwen3-0.6b-gpu-float-ub32-tail-conflict-nvk",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Qwen3-0.6B-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: coopmat_driver("MESA_NVK"),
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: qwen3_float_tail_note!("0.6B", "NVIDIA under Mesa NVK; unconfirmed there."),
+    },
+    KnownDefect {
+        id: "qwen3-0.6b-gpu-float-ub32-tail-conflict-anv",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Qwen3-0.6B-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: coopmat_driver("INTEL_OPEN_SOURCE_MESA"),
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: qwen3_float_tail_note!("0.6B", "Intel under Mesa ANV; unconfirmed there."),
+    },
+    KnownDefect {
+        id: "qwen3-0.6b-gpu-float-ub32-tail-conflict-intel-windows",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Qwen3-0.6B-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: coopmat_driver("INTEL_PROPRIETARY_WINDOWS"),
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: qwen3_float_tail_note!("0.6B", "the Intel Windows driver; unconfirmed there."),
+    },
+    KnownDefect {
+        id: "qwen3-1.7b-gpu-ub32-tail-conflict-rdna4",
         backlog: "B-EMULATION-S3B-GAPS",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(true),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: None,
-            driver: Some("MESA_RADV"),
-        },
+        scope: RDNA4_RADV,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "Qwen3-1.7B gpu-ub32 prompt 1 (32+2 chunks) hits 169 conflicted ops on RADV coopmat \
-               devices",
+        note: "Qwen3-1.7B gpu-ub32 prompt 1 (32+2 chunks) hits 169 conflicted ops on RDNA4 RADV",
     },
     KnownDefect {
-        id: "qwen3-1.7b-gpu-float-ub32-tail-conflict",
+        id: "qwen3-1.7b-gpu-float-ub32-tail-conflict-rdna4",
         backlog: "B-EMULATION-S3B-GAPS",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
-        scope: DeviceScope::CoopmatOnly,
+        scope: RDNA4_RADV_FLOAT,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "Qwen3-1.7B gpu-float-ub32 prompt 1 (32+2 chunks) hits 169 conflicted ops on \
-               coopmat devices",
+        note: qwen3_float_tail_note!("1.7B", "RDNA4 under Mesa RADV; confirmed there."),
+    },
+    KnownDefect {
+        id: "qwen3-1.7b-gpu-float-ub32-tail-conflict-amd-windows",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Qwen3-1.7B-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: coopmat_driver("AMD_PROPRIETARY"),
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: qwen3_float_tail_note!("1.7B", "the AMD Windows driver; confirmed on RDNA4 only."),
+    },
+    KnownDefect {
+        id: "qwen3-1.7b-gpu-float-ub32-tail-conflict-amdvlk",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Qwen3-1.7B-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: coopmat_driver("AMD_OPEN_SOURCE"),
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: qwen3_float_tail_note!("1.7B", "AMD under AMDVLK; unconfirmed there."),
+    },
+    KnownDefect {
+        id: "qwen3-1.7b-gpu-float-ub32-tail-conflict-nvidia",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Qwen3-1.7B-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: coopmat_driver("NVIDIA_PROPRIETARY"),
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: qwen3_float_tail_note!("1.7B", "the NVIDIA proprietary driver; unconfirmed there."),
+    },
+    KnownDefect {
+        id: "qwen3-1.7b-gpu-float-ub32-tail-conflict-nvk",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Qwen3-1.7B-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: coopmat_driver("MESA_NVK"),
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: qwen3_float_tail_note!("1.7B", "NVIDIA under Mesa NVK; unconfirmed there."),
+    },
+    KnownDefect {
+        id: "qwen3-1.7b-gpu-float-ub32-tail-conflict-anv",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Qwen3-1.7B-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: coopmat_driver("INTEL_OPEN_SOURCE_MESA"),
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: qwen3_float_tail_note!("1.7B", "Intel under Mesa ANV; unconfirmed there."),
+    },
+    KnownDefect {
+        id: "qwen3-1.7b-gpu-float-ub32-tail-conflict-intel-windows",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Qwen3-1.7B-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: coopmat_driver("INTEL_PROPRIETARY_WINDOWS"),
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: qwen3_float_tail_note!("1.7B", "the Intel Windows driver; unconfirmed there."),
     },
     KnownDefect {
         id: "synthetic-f16-gpu-ub32-tail-conflict",
@@ -1063,49 +1197,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                RDNA4 RADV when the short tail chunk takes a different Linear kernel than the \
                32-row chunk. Other devices unverified: this model has never been run on another \
                device.",
-    },
-    KnownDefect {
-        id: "ernie-0.3b-q4-gpu-decode-mixed-rdna3",
-        backlog: "B-PRECISION-MIXED",
-        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
-        config: "gpu",
-        scope: RDNA3_RADV,
-        matcher: DefectMatch::MixedPhase {
-            phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
-        },
-        note: "ERNIE-4.5-0.3B Q4_K_M gpu decode on RDNA3 RADV (RX 7900 XTX) mixes F32 \
-               native_q4k_rm2_reg/native_q6k GEMVs with Int8/b32 native_mmv_mrow_* (prompts \
-               0, 1, 2). Prune once B-PRECISION-MIXED settles the mixed-phase policy and an XTX \
-               run reports it stale",
-    },
-    KnownDefect {
-        id: "ernie-0.3b-q4-gpu-ub32-decode-mixed-rdna3",
-        backlog: "B-PRECISION-MIXED",
-        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA3_RADV,
-        matcher: DefectMatch::MixedPhase {
-            phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
-        },
-        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 decode on RDNA3 RADV (RX 7900 XTX) mixes F32 \
-               native_q4k_rm2_reg/native_q6k GEMVs with Int8/b32 native_mmv_mrow_* (prompts \
-               0, 2). Prune once B-PRECISION-MIXED settles the mixed-phase policy and an XTX \
-               run reports it stale",
-    },
-    KnownDefect {
-        id: "ernie-0.3b-q4-gpu-ub32-tail-conflict-rdna3",
-        backlog: "B-EMULATION-S3B-GAPS",
-        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA3_RADV,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 1 (32+4 chunks) hits 109 conflicted ops on \
-               RDNA3 RADV (RX 7900 XTX), the same count as RDNA4 RADV, when the short tail chunk \
-               takes a different Linear kernel than the 32-row chunk",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-prefill-mixed-3way-rdna4",

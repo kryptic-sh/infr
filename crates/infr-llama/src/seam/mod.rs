@@ -7487,10 +7487,14 @@ pub(crate) fn forced_run_cpu(
         shape.gated_rmsnorm,
     );
     let bind = cpu_upload_bind(&be);
-    forced_run(
+    let run = forced_run(
         &be, &bind, g, cfg, &ec, token_embd, ple, prompt, n_steps, head, route, true, next,
     )
-    .map_err(|e| relabel_refusal(e, be.emulation_refusal()))
+    .map_err(|e| relabel_refusal(e, be.emulation_refusal()))?;
+    // Not a refusal: the emulated run executed other forwards than the GPU run it emulates, so
+    // its per-forward roundings may belong to other forwards.
+    be.emulated_forwards_check().map_err(|m| anyhow!(m))?;
+    Ok(run)
 }
 
 /// `e`, a failed emulated run, as an [`EmulationRefused`] when it is the refusal the backend

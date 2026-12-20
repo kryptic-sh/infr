@@ -1658,14 +1658,94 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
             );
         }
     }
-    assert_eq!(checked, 29, "every RX 9060 XT entry must be checked");
+    assert_eq!(checked, 33, "every RX 9060 XT entry must be checked");
 }
 
-/// The ERNIE-Q4 RDNA3 entries (mixed decode, tail conflict) were measured on the RX 7900 XTX.
-/// They apply on RDNA3 RADV and not on RDNA4 RADV, the Raphael iGPU (RDNA2 RADV, no coopmat) or
-/// the AMD Windows driver, whose runs this table does not replay for them.
+/// The Qwen3 `ub32` tail-conflict entries are kept one per device class, and each class's machine
+/// prunes its own. A family is every entry for one model and configuration that excuses a
+/// "conflicted op" refusal, whatever its id, so a widened or added entry shows here; the AMD
+/// Windows machine's own arch-scoped entries are left to `amd_windows_tests`. The `gpu-ub32`
+/// families cover RDNA4 RADV only; each `gpu-float-ub32` family has one entry per listed coopmat
+/// class. Classes with no entry are pinned at zero, the known coverage gap among them
+/// (`B-PRECISION-S2-GAPS`): a coopmat run with no driver id, a driver outside the listed ones,
+/// RADV on an arch other than RDNA4, and so an RDNA4 card on a Mesa too old to advertise
+/// `VK_EXT_shader_float8`, which is bucketed `AmdRdna3`.
+///
+/// Pruning an entry: take its id out of `INT8`, or its class out of `CLASSES` (per model, so
+/// split the list if only one model's entry goes). For an RDNA4 RADV entry, also set its family's
+/// `on_rdna4` to 0; for another class, move that class's row from `covered` to `uncovered`.
 #[test]
-fn the_ernie_q4_rdna3_entries_stay_scoped_to_rdna3_radv() {
+fn the_qwen3_tail_conflict_entries_cover_their_classes() {
+    const INT8: [&str; 2] = [
+        "qwen3-0.6b-gpu-ub32-tail-conflict-rdna4",
+        "qwen3-1.7b-gpu-ub32-tail-conflict-rdna4",
+    ];
+    const CLASSES: [&str; 7] = [
+        "rdna4",
+        "amd-windows",
+        "amdvlk",
+        "nvidia",
+        "nvk",
+        "anv",
+        "intel-windows",
+    ];
+    let float_ids = ["0.6b", "1.7b"].into_iter().flat_map(|model| {
+        CLASSES
+            .iter()
+            .map(move |class| format!("qwen3-{model}-gpu-float-ub32-tail-conflict-{class}"))
+    });
+    for id in INT8.iter().map(|id| id.to_string()).chain(float_ids) {
+        assert!(
+            KNOWN_DEFECTS.iter().any(|d| d.id == id),
+            "{id} is missing from KNOWN_DEFECTS"
+        );
+    }
+    /// One model and configuration's tail-conflict entries, and how many apply where.
+    struct Family {
+        model: &'static str,
+        config: &'static str,
+        /// Entries expected on RDNA4 RADV.
+        on_rdna4: usize,
+        /// Entries expected on each row of `covered`.
+        on_class: usize,
+    }
+    let family = |model, config, on_rdna4, on_class| Family {
+        model,
+        config,
+        on_rdna4,
+        on_class,
+    };
+    let families = [
+        family("Qwen3-0.6B-Q4_K_M.gguf", "gpu-ub32", 1, 0),
+        family("Qwen3-1.7B-Q4_K_M.gguf", "gpu-ub32", 1, 0),
+        family("Qwen3-0.6B-Q4_K_M.gguf", "gpu-float-ub32", 1, 1),
+        family("Qwen3-1.7B-Q4_K_M.gguf", "gpu-float-ub32", 1, 1),
+    ];
+    let amd_windows_own = |d: &KnownDefect| {
+        matches!(
+            d.scope,
+            DeviceScope::Targeted {
+                arch: Some(_),
+                driver: Some("AMD_PROPRIETARY"),
+                ..
+            }
+        )
+    };
+    let applies = |f: &Family, device: &RunEnv| {
+        KNOWN_DEFECTS
+            .iter()
+            .filter(|d| d.model == f.model && d.config == f.config && !amd_windows_own(d))
+            .filter(|d| {
+                matches!(
+                    d.matcher,
+                    DefectMatch::NotEmulated {
+                        reason_contains: "conflicted op"
+                    }
+                )
+            })
+            .filter(|d| d.scope.matches(&run_env_for(d.config, device)))
+            .count()
+    };
     let env = |coopmat, arch, driver: &str| RunEnv {
         has_f16_coopmat: coopmat,
         float_coopmat: true,
@@ -1675,10 +1755,17 @@ fn the_ernie_q4_rdna3_entries_stay_scoped_to_rdna3_radv() {
         arch: Some(arch),
         driver: Some(driver.into()),
     };
-    let own = env(true, "AmdRdna3", "MESA_RADV");
-    let foreign = [
-        ("RDNA4 RADV", env(true, "AmdRdna4", "MESA_RADV")),
-        ("RDNA2 Raphael RADV", env(false, "AmdRdna2", "MESA_RADV")),
+    let rdna4_radv = env(true, "AmdRdna4", "MESA_RADV");
+    for f in &families {
+        assert_eq!(
+            applies(f, &rdna4_radv),
+            f.on_rdna4,
+            "{} {} on RDNA4 RADV",
+            f.model,
+            f.config
+        );
+    }
+    let covered = [
         (
             "RDNA3 AMD Windows",
             env(true, "AmdRdna3", "AMD_PROPRIETARY"),
@@ -1687,33 +1774,51 @@ fn the_ernie_q4_rdna3_entries_stay_scoped_to_rdna3_radv() {
             "RDNA4 AMD Windows",
             env(true, "AmdRdna4", "AMD_PROPRIETARY"),
         ),
+        ("RDNA3 AMDVLK", env(true, "AmdRdna3", "AMD_OPEN_SOURCE")),
+        (
+            "Turing proprietary",
+            env(true, "NvidiaTuring", "NVIDIA_PROPRIETARY"),
+        ),
+        (
+            "Ada proprietary",
+            env(true, "NvidiaAda", "NVIDIA_PROPRIETARY"),
+        ),
+        ("NVK", env(true, "NvidiaTuring", "MESA_NVK")),
+        ("Xe2 ANV", env(true, "IntelXe2", "INTEL_OPEN_SOURCE_MESA")),
+        (
+            "Xe1 Intel Windows",
+            env(true, "IntelXe1", "INTEL_PROPRIETARY_WINDOWS"),
+        ),
     ];
-    let entries: Vec<_> = KNOWN_DEFECTS
-        .iter()
-        .filter(|d| d.id.starts_with("ernie-0.3b-q4-") && d.id.ends_with("-rdna3"))
-        .collect();
-    let mut ids: Vec<_> = entries.iter().map(|d| d.id).collect();
-    ids.sort_unstable();
-    assert_eq!(
-        ids,
-        [
-            "ernie-0.3b-q4-gpu-decode-mixed-rdna3",
-            "ernie-0.3b-q4-gpu-ub32-decode-mixed-rdna3",
-            "ernie-0.3b-q4-gpu-ub32-tail-conflict-rdna3",
-        ]
-    );
-    for defect in entries {
-        assert!(
-            defect.scope.matches(&run_env_for(defect.config, &own)),
-            "{} must apply on the XTX",
-            defect.id
-        );
-        for (label, device) in &foreign {
-            assert!(
-                !defect.scope.matches(&run_env_for(defect.config, device)),
-                "{} must not apply on {label}",
-                defect.id
+    for (label, device) in &covered {
+        for f in &families {
+            assert_eq!(
+                applies(f, device),
+                f.on_class,
+                "{} {} on {label}",
+                f.model,
+                f.config
             );
+        }
+    }
+    // No entry of any family: RDNA3 RADV (stale there), the coverage gap, and devices without
+    // coopmat.
+    let uncovered = [
+        (
+            "RDNA3 RADV, or RDNA4 on an old Mesa",
+            env(true, "AmdRdna3", "MESA_RADV"),
+        ),
+        ("coopmat, no driver id", RunEnv::coopmat()),
+        ("MoltenVK", env(true, "Other", "MOLTENVK")),
+        ("Turnip", env(true, "Other", "MESA_TURNIP")),
+        ("RADV, unclassified arch", env(true, "Other", "MESA_RADV")),
+        ("RDNA2 Raphael RADV", env(false, "AmdRdna2", "MESA_RADV")),
+        ("MX550", env(false, "NvidiaPreTuring", "NVIDIA_PROPRIETARY")),
+        ("Xe1 ANV", env(false, "IntelXe1", "INTEL_OPEN_SOURCE_MESA")),
+    ];
+    for (label, device) in &uncovered {
+        for f in &families {
+            assert_eq!(applies(f, device), 0, "{} {} on {label}", f.model, f.config);
         }
     }
 }

@@ -1,7 +1,8 @@
 //! The emulated CPU reference of a real GPU run (plan 23 S3b), on Qwen3-0.6B: built from the
 //! run's precision report and graph shape, it runs the run's tokens through the GPU's graphs; a
-//! flipped descriptor moves its output; a report missing an op the graphs hold, and a run whose
-//! ops declared two precisions (the 32-row prefill's short last chunk), are refused.
+//! flipped descriptor moves its output; a report missing an op the graphs hold is refused; and a
+//! run whose short last 32-row prefill chunk ran other kernels than the chunks before it is
+//! emulated chunk by chunk.
 //!
 //! Attention (plan 23 S3c2) is held to the same checks on Qwen3-0.6B's flash prefill and
 //! gemma-3-1b's three-pass one: the report declares the kernel's roundings, and a flipped one
@@ -13,8 +14,10 @@
 #[path = "support/forced.rs"]
 mod forced;
 
-use infr_core::precision::{Act, KvRead, OpRole, Phase, Precision, PrecisionReport, Round};
-use infr_cpu::emulation::{Emulation, Refusal};
+use infr_core::precision::{
+    Act, KvRead, OpEntry, OpRole, Phase, Precision, PrecisionReport, Round,
+};
+use infr_cpu::emulation::Emulation;
 use infr_llama::seam::{ForcedLogits, ForcedOn, PrefillHead};
 use infr_llama::{EngineConfig, SeamModel};
 use std::sync::Arc;
@@ -77,6 +80,15 @@ fn max_dev(a: &ForcedLogits, b: &ForcedLogits) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// `op`'s Linear activations flipped between f32 and f16, wherever it declares them.
+fn flip_act(op: &mut OpEntry) {
+    for (_, precision, _) in &mut op.math {
+        if let Precision::Linear { act, .. } = precision {
+            *act = if *act == Act::F16 { Act::F32 } else { Act::F16 };
+        }
+    }
+}
+
 /// The first decode-phase dense Linear in `report`: `(graph, index)`.
 fn a_decode_linear(report: &PrecisionReport) -> (u64, u32) {
     *report
@@ -126,13 +138,14 @@ fn the_emulated_reference_of_a_gpu_run() {
 
     // One Linear's activations flipped between f32 and f16 moves the output.
     let (graph, index) = a_decode_linear(&report);
+    // An op kept forward by forward is emulated from its per-forward entries, so those flip too.
     let mut flipped = report.clone();
-    let op = flipped.decode.ops.get_mut(&(graph, index)).unwrap();
-    for (_, precision, _) in &mut op.math {
-        if let Precision::Linear { act, .. } = precision {
-            *act = if *act == Act::F16 { Act::F32 } else { Act::F16 };
-        }
-    }
+    flip_act(flipped.decode.ops.get_mut(&(graph, index)).unwrap());
+    flipped
+        .decode
+        .forwards
+        .range_mut((graph, index, 0)..=(graph, index, u32::MAX))
+        .for_each(|(_, op)| flip_act(op));
     let f = emulated(model, &flipped, &g).unwrap_or_else(|e| panic!("{e:#}"));
     assert!(
         max_dev(&f, &e) > 0.0,
@@ -142,15 +155,46 @@ fn the_emulated_reference_of_a_gpu_run() {
     // A report missing that op is refused when the graph holding it runs.
     let mut missing = report.clone();
     missing.decode.ops.remove(&(graph, index));
+    missing
+        .decode
+        .forwards
+        .retain(|&(g, i, _), _| (g, i) != (graph, index));
     let err = emulated(model, &missing, &g).expect_err("a report missing an op");
     assert!(format!("{err:#}").contains("filed no"), "{err:#}");
 
-    // The 32-row prefill's short last chunk runs other kernels for the same ops.
+    // The 32-row prefill's short last chunk runs other kernels for the same ops: the report
+    // keeps those ops forward by forward, and the emulation runs each chunk with its own.
     let ub32 = gpu_run(model, forced::gpu_config_edit("gpu-ub32"), prompt);
-    let refused = Emulation::from_report(ub32.precision.as_ref().unwrap()).unwrap_err();
+    let ub32_report = ub32.precision.as_ref().unwrap();
     assert!(
-        matches!(&refused, Refusal::Conflicted(ops) if ops.iter().any(|o| o.0 == Phase::Prefill)),
-        "{refused}"
+        ub32_report.conflicts().next().is_none(),
+        "{:?}",
+        ub32_report.conflicts().collect::<Vec<_>>()
+    );
+    assert!(!ub32_report.prefill.forwards.is_empty(), "{ub32_report}");
+    let e = emulated(model, ub32_report, &ub32).unwrap_or_else(|e| panic!("{e:#}"));
+    eprintln!(
+        "ub32 emulated vs GPU: max {:e}, rms {:e}",
+        max_dev(&e, &ub32),
+        rms_dev(&e, &ub32)
+    );
+    // The emulation reads each chunk's own entry: flipping a Linear's activations in the last
+    // chunk's entry alone moves the output.
+    let (&tail, _) = ub32_report
+        .prefill
+        .forwards
+        .iter()
+        .filter(|(_, op)| op.role == OpRole::Linear && op.name == "Linear")
+        .max_by_key(|(&(_, _, forward), _)| forward)
+        .expect("a Linear kept forward by forward");
+    let mut flipped = ub32_report.clone();
+    flip_act(flipped.prefill.forwards.get_mut(&tail).unwrap());
+    let f = emulated(model, &flipped, &ub32).unwrap_or_else(|e| panic!("{e:#}"));
+    assert!(
+        max_dev(&f, &e) > 0.0,
+        "prefill op {} forward {}'s flip moved nothing",
+        tail.1,
+        tail.2
     );
 }
 

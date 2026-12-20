@@ -340,14 +340,33 @@ and whether it is an MTP verify forward, so the chunks of one prefill share it
 and a verify forward does not) and the op index in it, and for a routed-expert
 FFN the part of the op it lowered (`Part`: the router, the experts' gate and up,
 their down; `Recorder::op_part`), so a run reports the precision of every op
-(`PhaseMath::ops`, by graph and index). An op whose kernels declared more than
-one precision for one part in one run, or that violated the router precision
-contract (a router op declaring non-f32 arithmetic, or a dispatch claiming a
-router-marked row with anything other than f32 activations and f32 weights), is
-a **conflict** (`PhaseMath::conflicts`): plan 23's emulation cannot reproduce it
-op by op and refuses it. A report merged over runs keeps each run's conflicts
-and adds none across runs, since a short and a long prompt legitimately take
-different kernels.
+(`PhaseMath::ops`, by graph and index). Each tag is also filed with the forward
+it ran in: the Vulkan backend numbers each execute of a graph in a phase,
+recorded or replayed (`PrecisionLog::begin_forward`,
+`PrecisionLog::forwards_ran`), and the report carries the numbered tags and, per
+graph, how many forwards ran and which of them replayed a recording, filing
+nothing (`PrecisionReport::from_forward_tags`, `PhaseMath::graph_forwards`). An
+op whose forwards filed anything differently (a precision, a rounding such as a
+dequantizing prepass, a KV format) is kept forward by forward
+(`PhaseMath::forwards`, by graph, index and forward): the chunks of one prefill
+share a graph id, and a short last chunk can take another kernel for the same
+op. An op whose kernels declared more than one precision for one part in one
+forward, or that violated the router precision contract (a router op declaring
+non-f32 arithmetic, or a dispatch claiming a router-marked row with anything
+other than f32 activations and f32 weights), is a **conflict**
+(`PhaseMath::conflicts`), refused whole and not kept by forward: plan 23's
+emulation cannot reproduce it op by op and refuses it. The emulation reproduces
+an op kept forward by forward with each forward's own entry: the emulating CPU
+backend numbers the forwards of each graph and phase as the log did, and a
+forward the report names as replayed takes the last forward before it that filed
+the op; any other forward without an entry is refused. The two counts are held
+equal: a CPU forward past the GPU run's count for its graph is an error as it
+runs, and an emulated run that ends with another count than the GPU run's for
+any graph whose ops the report filed is an error
+(`CpuBackend::emulated_forwards_check`, called by `forced_run_cpu`). A report
+merged over runs keeps each run's conflicts and adds none across runs, since a
+short and a long prompt legitimately take different kernels; its forwards are
+merged by number, its counts summed, and both describe no one run.
 
 **Checked against the buffers.** The recorder's dispatch chokepoint passes the
 buffers each dispatch binds (handle and offset) to the log, which keeps, per
@@ -852,22 +871,22 @@ scored. A run the emulation cannot reproduce keeps today's rows (in
 `TableWithShadow`) and logs
 `no emulated reference, the f32 reference's rows above stand alone: <why>`, held
 in `RunOutcome::emulated` as `EmulatedOutcome::NotEmulated`: no report (Metal),
-a report `Emulation::from_report` refuses (a conflicted op such as `gpu-ub32`'s
-short last chunk, FP8), a deep case, or an op the table refuses when the CPU
-reaches it (`EmulationRefused`, which the CPU backend records and the run
-returns as that type — for example EXL3 where Vulkan `Native` builds a
-Hadamard-rotated graph and the CPU reference builds `DenseF32`). The emulated
-run goes through the reference cache like any other (`Oracle::run_emulated`),
-its key holding a digest of the table (`Emulation::fingerprint`, sorted entries
-as text, whose graph ids hash through `DefaultHasher`, which std does not keep
-stable across Rust releases: a toolchain change only misses the cache cold) and
-the graph shape, and nothing the plain reference's keys hold changing, so
-another table or shape misses and the plain entries are not touched; it has its
-own first-served canary. With the cache on, the first run pays one extra CPU
-reference run per configuration and prompt, and the cache gains one entry per
-prompt, configuration and table (tables differ by device and driver, so they are
-not shared across them). An entry holds every scored position's logits,
-positions times vocabulary times four bytes, against the cache's size cap
+a report `Emulation::from_report` refuses (an op declaring two precisions in one
+forward, FP8), a deep case, or an op the table refuses when the CPU reaches it
+(`EmulationRefused`, which the CPU backend records and the run returns as that
+type — for example EXL3 where Vulkan `Native` builds a Hadamard-rotated graph
+and the CPU reference builds `DenseF32`). The emulated run goes through the
+reference cache like any other (`Oracle::run_emulated`), its key holding a
+digest of the table (`Emulation::fingerprint`, sorted entries as text, whose
+graph ids hash through `DefaultHasher`, which std does not keep stable across
+Rust releases: a toolchain change only misses the cache cold) and the graph
+shape, and nothing the plain reference's keys hold changing, so another table or
+shape misses and the plain entries are not touched; it has its own first-served
+canary. With the cache on, the first run pays one extra CPU reference run per
+configuration and prompt, and the cache gains one entry per prompt,
+configuration and table (tables differ by device and driver, so they are not
+shared across them). An entry holds every scored position's logits, positions
+times vocabulary times four bytes, against the cache's size cap
 (`Limits::DEFAULT`, evicting the least recently used past it, and entries unused
 for three days): whether a full gate's entries fit was not measured. Without a
 cache (`infr tune check`, which does not use one) every configuration and prompt
@@ -1382,38 +1401,32 @@ Qwen3.5). Nothing was widened or added to `KNOWN_DEFECTS`.
 New on these devices, ranked (accuracy first):
 
 - **Diagnosed (2026-12-13): ERNIE-Q4 decode `Int8` `kl_max` over its limit
-  (`Vulkan0` only), now known-defect entries.** `ernie-0.3b-q4` `gpu` and
-  `gpu-ub32`, prompt 0 (12 tokens), decode `[Int8]`: kl_max 2.6301e-2 at pos 36
-  over its row limit 1.6860e-2 (emulated offset 6.7440e-3), identical on both
-  configs. GPU against f32 is 1.0125e-2 and emulated against f32 6.7440e-3, so
-  the emulation sits farther from the GPU than f32 does. The top-1 check passes
-  (20/20, widest miss 0.662 nats against a near-tie margin of 1.50). Cause: int8
-  decode is chaotic under summation order. The emulated reference's spread
-  across the six `SumOrder`s reaches 4.8e-2 (Blocked32 against Forward), against
-  at most 6.6e-6 for Float. No kernel bug: the `int8_mmv` case passes at 0.0892
-  of its bound. The phase is also mixed (F32 `native_q4k_rm2_reg`, `native_q6k`;
-  Int8/b32 `native_mmv_mrow_q4k_m4_res`,
-  `native_mmv_mrow_q4k_o4_m4_packed_meta`, `native_mmv_mrow_q6k_m4_res`,
-  `native_mmv_mrow_q6k_o4_m4`). The Raphael iGPU passes (prompt 0 decode kl_max
-  1.0047e-2 against a bound of 1.1888e-2); the AMD Windows 3.15e-2 was the same
-  effect: the Int8 floor clears it (`B-INT8-ORDER-FLOOR`). `ernie-0.3b-f16` is
-  clean on both devices (all 9 cells PASS). Evidence: XTX logs of the diagnosis
-  run, kept under `~/.cache/infr-ernie-xtx-2026-12-13/`.
-  - Entries (`RDNA3_RADV` scope: RDNA3 under Mesa RADV only; the RDNA4 RADV,
-    Raphael and AMD Windows runs do not use them):
-    `ernie-0.3b-q4-gpu-decode-mixed-rdna3` (`B-PRECISION-MIXED`, prompts 0,
-    1, 2) and `ernie-0.3b-q4-gpu-ub32-decode-mixed-rdna3` (prompts 0, 2), both
-    F32 with Int8/b32; and `ernie-0.3b-q4-gpu-ub32-tail-conflict-rdna3`
-    (`B-EMULATION-S3B-GAPS`, prompt 1, 109 conflicted ops, the same count as
-    RDNA4 RADV).
-  - The two `kl_max` entries (`ernie-0.3b-q4-gpu-decode-kl-max-rdna3` and its
-    `gpu-ub32` twin, `max_measured` 2.80e-2) are pruned: with the Int8 order
-    floor (`B-INT8-ORDER-FLOOR`; `ShadowClass::takes_order_floor` gains Int8)
-    the XTX run reports position 36 no longer failing, so they were stale. The
-    mixed entries go with `B-PRECISION-MIXED`, the tail-conflict one with
-    `B-EMULATION-S3B-GAPS`. The last prune deletes the
-    `the_ernie_q4_rdna3_entries_stay_scoped_to_rdna3_radv` test; an earlier one
-    removes the entry's id from its list.
+  (`Vulkan0` only), since cleared.** `ernie-0.3b-q4` `gpu` and `gpu-ub32`,
+  prompt 0 (12 tokens), decode `[Int8]`: kl_max 2.6301e-2 at pos 36 over its row
+  limit 1.6860e-2 (emulated offset 6.7440e-3), identical on both configs. GPU
+  against f32 is 1.0125e-2 and emulated against f32 6.7440e-3, so the emulation
+  sits farther from the GPU than f32 does. The top-1 check passes (20/20, widest
+  miss 0.662 nats against a near-tie margin of 1.50). Cause: int8 decode is
+  chaotic under summation order. The emulated reference's spread across the six
+  `SumOrder`s reaches 4.8e-2 (Blocked32 against Forward), against at most 6.6e-6
+  for Float. No kernel bug: the `int8_mmv` case passes at 0.0892 of its bound.
+  The phase is also mixed (F32 `native_q4k_rm2_reg`, `native_q6k`; Int8/b32
+  `native_mmv_mrow_q4k_m4_res`, `native_mmv_mrow_q4k_o4_m4_packed_meta`,
+  `native_mmv_mrow_q6k_m4_res`, `native_mmv_mrow_q6k_o4_m4`). The Raphael iGPU
+  passes (prompt 0 decode kl_max 1.0047e-2 against a bound of 1.1888e-2); the
+  AMD Windows 3.15e-2 was the same effect: the Int8 floor clears it
+  (`B-INT8-ORDER-FLOOR`). `ernie-0.3b-f16` is clean on both devices (all 9 cells
+  PASS). Evidence: XTX logs of the diagnosis run, kept under
+  `~/.cache/infr-ernie-xtx-2026-12-13/`.
+  - Entries: none remain. The two `kl_max` entries
+    (`ernie-0.3b-q4-gpu-decode-kl-max-rdna3` and its `gpu-ub32` twin) went stale
+    once the Int8 order floor (`B-INT8-ORDER-FLOOR`;
+    `ShadowClass::takes_order_floor` gains Int8) cleared position 36. The two
+    mixed-decode entries (`gpu`, `gpu-ub32`) and the `gpu-ub32` tail-conflict
+    entry (prompt 1, 109 conflicted ops) were reported stale by the XTX gate run
+    of 2026-12-19, and were pruned with the
+    `the_ernie_q4_rdna3_entries_stay_scoped_to_rdna3_radv` test and the
+    `RDNA3_RADV` scope they used.
 - **Mixed phases, the RX 9060 XT's families, plus one on the iGPU.**
   `ernie-0.3b-q4` `Int8` decode (`gpu`, `gpu-ub32`) and `lfm3-q4` `Int8` decode
   mix F32 and Int8/b32 on both devices, as on the RX 9060 XT (above). `lfm3-q4`

@@ -145,12 +145,16 @@ found where today's rows are weak:
    the precision of every op. S2 built this (`docs/testing/gpu-tolerance.md`,
    "The precision report"): `infr_core::precision::Precision` per kernel of
    arithmetic, `Rounds` per dispatch that only rounds what it writes, the graph,
-   the op index and the part of a routed-expert FFN on every tag, a conflict
-   record for an op whose kernels declared two precisions in one run (S3 refuses
-   to emulate it), and each dispatch held to the roundings that wrote the
-   buffers it reads. **Metal records no precision**: a Metal run reports
-   `precision: None`, and S3 and S7 treat that as no emulation, keeping today's
-   rows for it (`docs/backlog.md` B-METAL-PRECISION).
+   the op index and the part of a routed-expert FFN on every tag, the forward of
+   its graph each tag was filed in, a conflict record for an op whose kernels
+   declared two precisions in one forward (S3 refuses to emulate it), an op
+   whose forwards filed differently kept forward by forward, with each graph's
+   forward count (`PhaseMath::forwards`, `PhaseMath::graph_forwards`: the short
+   last chunk of a chunked prefill shares the chunks' graph id and can run other
+   kernels), and each dispatch held to the roundings that wrote the buffers it
+   reads. **Metal records no precision**: a Metal run reports `precision: None`,
+   and S3 and S7 treat that as no emulation, keeping today's rows for it
+   (`docs/backlog.md` B-METAL-PRECISION).
 2. **The CPU reference emulates it per op**, keyed by graph and op index from
    the GPU run's report. The int8 emulation is the GPU quantizer with a
    correctly rounded division and ties to even (f16 `dact`/`sact`,
@@ -216,9 +220,15 @@ key gains the profile).
   graph can share a graph id.
 - **Selection.** `Emulation::from_report` builds the table from a GPU run's
   report. It refuses a run whose report is `None` (Metal: no emulation, today's
-  rows), a run with any conflicted op (the short last chunk of a ub32 prefill:
-  the whole run is refused, since everything after the op depends on it), and a
-  graph-shape mismatch. The reference cache key gains the table's hash.
+  rows), a run with any conflicted op (two precisions for one op in one forward,
+  or a router precision violation: the whole run is refused, since everything
+  after the op depends on it), and a graph-shape mismatch. An op whose forwards
+  filed differently (the short last chunk of a ub32 prefill) is emulated forward
+  by forward: the emulating backend numbers the forwards of each graph and phase
+  as the GPU's precision log did, a forward the report names as replayed takes
+  the entry of the last forward before it that filed the op, and the emulated
+  run must execute as many forwards of each graph as the GPU run did. The
+  reference cache key gains the table's hash.
 - **Transforms.** Activations rounded to f16 or bf16; the GPU int8 quantizers
   bit for bit (block or row, plain, outlier, two-code, the fused GEMV's f32
   scale), with the dot taken per block against the stored scale, and a

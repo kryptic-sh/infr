@@ -13,8 +13,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `gated_rmsnorm` field.** The emulated CPU reference reports it as
   `Capabilities::gated_rmsnorm`, so it builds the fused `Op::GatedRmsNorm` graph
   where the GPU run it emulates did.
+- **`infr_core::precision::PhaseMath` gains public `forwards` and
+  `graph_forwards` fields, and `PhaseMath::conflicts` /
+  `PrecisionReport::conflicts` now hold only an op that declared two precisions
+  within one forward** (or violated the router precision contract). An op whose
+  forwards filed anything differently, and that has no such conflict, is kept in
+  `forwards` by graph, index and forward; `graph_forwards` counts the forwards
+  each graph ran and names the ones that replayed a recording.
+  `PrecisionReport::from_forward_tags` builds a report from tags numbered by
+  forward and those counts; `from_tags` files every tag under one forward, with
+  no counts. `Refusal::Conflicted` reads "conflicted ops in one forward".
 
 ### Fixed
+
+- **The plan 23 tolerance gate scores a chunked prefill whose last chunk is
+  short instead of refusing it as "N conflicted ops in one run".** Under
+  `gpu-ub32` and `gpu-float-ub32` the prompt's last 32-row chunk takes other
+  kernels for the same ops (a GEMV for a GEMM, F32 for Int8), and every chunk
+  shares one graph id. The Vulkan precision log now numbers each forward of a
+  graph, recorded or replayed, and the emulated CPU reference numbers its
+  forwards the same way and rounds each chunk as that chunk's kernels declared.
+  An emulated run that executes another number of forwards of a graph than the
+  GPU run did is an error.
 
 - **The plan 23 tolerance gate (`gpu_seam_tolerance_*`, `infr tune check`) no
   longer refuses the emulated reference of every qwen35-family GPU run**

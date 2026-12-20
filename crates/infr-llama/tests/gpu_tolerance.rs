@@ -952,11 +952,36 @@ fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
     clean.tail = Some(32);
     clean.deep_emulate = true;
     let reference = forced::reference(&clean);
-    // Use a `(table, config, RunEnv)` pair (`Qwen3-0.6B-Q4_K_M.gguf`, `gpu-float-ub32`,
-    // `f16_coopmat = true`) that has an applicable short-prompt `KNOWN_DEFECTS` entry
-    // (`qwen3-0.6b-gpu-float-ub32-tail-conflict`), so asserting `stale_defects.is_empty()` is
+    // Use a `(table, config, RunEnv)` pair (`Qwen3-0.6B-Q4_K_M.gguf`, `gpu-ub32`, an RDNA4 RADV
+    // coopmat + `i8_dot` device) that has an applicable short-prompt `KNOWN_DEFECTS` entry
+    // (`qwen3-0.6b-gpu-ub32-decode-mixed-radv`), so asserting `stale_defects.is_empty()` is
     // non-vacuous: turning `check_known` on for deep cases would flag it as stale.
-    let runs = [("gpu-float-ub32", Float)];
+    const TABLE: &str = "Qwen3-0.6B-Q4_K_M.gguf";
+    let runs = [("gpu-ub32", Float)];
+    let device_env = infr_llama::tolerance::known_defects::RunEnv {
+        has_f16_coopmat: true,
+        has_i8_dot: true,
+        arch: Some("AmdRdna4"),
+        driver: Some("MESA_RADV".into()),
+        ..Default::default()
+    };
+    // Every field `RunEnv::from_forced` reads, so the runs report the device the guard checks.
+    let device = |g: &mut infr_llama::seam::ForcedLogits| {
+        g.f16_coopmat = device_env.has_f16_coopmat;
+        g.float_coopmat = device_env.float_coopmat;
+        g.quant_coopmat = device_env.quant_coopmat;
+        g.coopmat_fresh_acc = device_env.coopmat_fresh_acc;
+        g.i8_dot = device_env.has_i8_dot;
+        g.device_arch = device_env.arch;
+        g.device_driver = device_env.driver.clone();
+    };
+    assert!(
+        infr_llama::tolerance::known_defects::KNOWN_DEFECTS
+            .iter()
+            .any(|d| d.model == TABLE && d.config == runs[0].0 && d.scope.matches(&device_env)),
+        "no short-prompt KNOWN_DEFECTS entry applies to {TABLE} {}: the stale check is vacuous",
+        runs[0].0
+    );
 
     let tag = |phase: Phase, index: u32, act: Act, kernel: &'static str| DispatchTag {
         phase,
@@ -1005,10 +1030,10 @@ fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
 
     // 1. TableWithShadow on a deep case with deep_emulate=true: runs emulation and logs shadow
     //    verdict (Pass on clean f32), with known-defect matching kept off (so the applicable
-    //    short-prompt `qwen3-0.6b-gpu-float-ub32-tail-conflict` entry is NOT flagged stale).
+    //    short-prompt `qwen3-0.6b-gpu-ub32-decode-mixed-radv` entry is NOT flagged stale).
     let cmp_shadow = Comparison {
         key: "synthetic-deep",
-        table: "Qwen3-0.6B-Q4_K_M.gguf",
+        table: TABLE,
         reference: &reference,
         test: &clean,
         on: infr_llama::seam::ForcedOn::CpuReference,
@@ -1021,7 +1046,7 @@ fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
         &runs,
         |_, _, _, _| {},
         |_, _, g| {
-            g.f16_coopmat = true;
+            device(g);
             g.precision = Some(clean_f32_report.clone());
         },
         |_| f32_emu(),
@@ -1051,7 +1076,7 @@ fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
         &runs,
         |_, _, _, _| {},
         |_, _, g| {
-            g.f16_coopmat = true;
+            device(g);
             g.precision = Some(mixed_report.clone());
         },
         |_| f32_emu(),
@@ -1078,7 +1103,7 @@ fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
         &runs,
         |_, _, _, _| {},
         |_, _, g| {
-            g.f16_coopmat = true;
+            device(g);
             g.precision = Some(clean_f32_report.clone());
         },
         Emulation::from_report,
@@ -1111,7 +1136,7 @@ fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
         &runs,
         |_, _, _, _| {},
         |_, _, g| {
-            g.f16_coopmat = true;
+            device(g);
             g.precision = Some(clean_f32_report.clone());
         },
         |_| panic!("table_builder must not run when deep_emulate is false"),

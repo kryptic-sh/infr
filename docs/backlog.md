@@ -1527,17 +1527,13 @@ whether the float lineup (plan 16) has a faster kernel for them.
 
 Recorded in `docs/testing/gpu-tolerance.md`, "Shadow sweeps by device".
 
-**Entered for the XTX and still open for the iGPU:** ERNIE-Q4 now has its own
-RDNA3 RADV entries (the `-rdna3` entries the "linux-xtx" subsection lists, in
-`KNOWN_DEFECTS` in `crates/infr-llama/src/tolerance/known_defects/defects.rs`);
-the `-rdna4` entries are unchanged. Still unentered are Raphael's ERNIE-Q4 mixed
-cells (the `Vulkan1` runs) and its `gpu-ub32` prompt 1 tail conflict (109 ops on
-both devices, the `NotEmulated` bullet of that subsection), and the XTX's and
-Raphael's LFM3-Q4 and Qwen3.5 cells (the mixed-phase and `NotEmulated` families
-of that subsection). When those are entered, rewrite the RDNA4 entries' `note`
-strings: they say the model has never been run on another device and wait on a
-cross-check on Linux RADV (XTX, Raphael iGPU), which the 2026-12-13 runs
-answered.
+**Still open for the XTX and the iGPU:** the XTX has no ERNIE-Q4 entries left
+and the `-rdna4` entries are unchanged. Still unentered are Raphael's ERNIE-Q4
+cells (the `Vulkan1` runs) and the XTX's and Raphael's LFM3-Q4 and Qwen3.5 cells
+(the mixed-phase and `NotEmulated` families of that subsection). When those are
+entered, rewrite the RDNA4 entries' `note` strings: they say the model has never
+been run on another device and wait on a cross-check on Linux RADV (XTX, Raphael
+iGPU), which the 2026-12-13 runs answered.
 
 **Still owed for S7:**
 
@@ -3717,19 +3713,28 @@ int8-activation kernel was found.
   it; a method that calls `kv_inline` with `None` for a dequant build, for one,
   passes it. Cross-checking each dispatch's declared KV read against the kernel
   actually bound, at run time, is plan 23 S5's job.
-- **A chunked prefill conflicts.** Under `gpu-ub32` and `gpu-float-ub32`
-  (Qwen3-0.6B, RX 7900 XTX, `measure_precision`, 2026-12-06), the prompt's last
-  32-row chunk is shorter than the others and takes another kernel for the same
-  op, so dozens of Linear and attention ops report two precisions in one run: S3
-  cannot emulate those runs op by op. Ops are keyed by graph
-  (`precision::graph_id`, which hashes `Graph::mtp_verify` with the op kinds)
-  and index, so an MTP verify forward's ops stay apart from the decode graph's,
-  but the chunks of one prefill share a graph id on purpose (same ops, other
-  shapes), so this conflict stays. S3 refuses those runs whole (decided
-  2026-12-06). **S2 follow-up, not scheduled:** key the report per forward as
-  well (a forward counter on each tag, kept only for the ops that conflict), so
-  a ub32 run's chunks can be emulated each with its own kernels; worth doing
-  when the ub32 configurations need an emulated reference.
+- **The per-forward emulation has run on the RX 7900 XTX and the Raphael iGPU
+  (Mesa RADV) only.** How it works: `docs/testing/gpu-tolerance.md`, "The
+  precision report". Owed on every other device class's machine: a gate run that
+  scores the cells its `*-gpu-ub32-tail-conflict*` and
+  `*-gpu-float-ub32-tail-conflict*` entries excuse (all `NotEmulated`
+  "conflicted op") and prunes the entries it reports stale, unless a count
+  mismatch or a conflict within one forward shows up instead.
+  `gpu_emulated_reference` (Qwen3-0.6B) checks that the ub32 report has no
+  conflict and keeps prefill ops by forward, that its emulated run completes,
+  and that flipping a Linear's activations in the last chunk's entry alone moves
+  the emulated output. A decode op whose recordings differ (a replay re-recorded
+  at another ladder band) is emulated in each replayed forward from the last
+  recorded forward before it; no GPU run has exercised that.
+  - **Coverage gap:** the Qwen3 tail-conflict entries are kept per device class,
+    so these coopmat runs get none: a run with no driver id, a driver other than
+    RADV, AMD Windows, AMDVLK, NVIDIA, NVK, ANV and Intel Windows (MoltenVK,
+    Turnip, Qualcomm, ARM, Samsung, Venus, Dozen), and RADV on any arch but
+    RDNA4, which includes an RDNA4 card on a Mesa without `VK_EXT_shader_float8`
+    (bucketed `AmdRdna3`). Where those cells still conflict, the default
+    `GateMode::TableWithShadow` logs an advisory `UNEXPECTED` line;
+    `GateMode::Emulated` (taken under opt-in YaRN) fails the verdict.
+    `the_qwen3_tail_conflict_entries_cover_their_classes` pins the gap.
 - **What ran with the checks**, all on the RX 7900 XTX (AMD Windows driver): the
   three precision gate tests (Qwen3-0.6B shipped and Float, gemma-3-1b Float,
   FloatNoCoopmat and `gemv.kq_fma`), `measure_precision` over every

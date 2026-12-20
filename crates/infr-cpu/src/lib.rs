@@ -363,6 +363,12 @@ pub struct CpuBackend {
     /// The phase [`Backend::op_phase`] last set, which the emulation's table is keyed by:
     /// `false` prefill, `true` decode.
     decode_phase: std::sync::atomic::AtomicBool,
+    /// The forwards an emulated reference has executed of each graph ([`precision::graph_id`])
+    /// in each phase, which number its forwards as the GPU's precision log numbered the run's:
+    /// the table can hold an op forward by forward.
+    ///
+    /// [`precision::graph_id`]: infr_core::precision::graph_id
+    emulated_forwards: Mutex<HashMap<(infr_core::precision::Phase, u64), u32>>,
     /// A test's deliberate fault: `Op::MoeFfn` reads a bank held whole at twice its expert
     /// stride, so its upper experts slice past the bank's end inside the pool's tasks.
     #[cfg(test)]
@@ -442,6 +448,7 @@ impl CpuBackend {
             gated_rmsnorm: false,
             emulation_refusal: Mutex::default(),
             decode_phase: std::sync::atomic::AtomicBool::new(false),
+            emulated_forwards: Mutex::default(),
             #[cfg(test)]
             double_whole_bank_stride: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
@@ -514,6 +521,22 @@ impl CpuBackend {
             combined_gu,
             gated_rmsnorm,
             ..Self::reference_with(cfg)
+        }
+    }
+
+    /// An error unless this emulated reference executed, of every graph the emulated GPU run
+    /// counted, as many forwards as that run did: what a caller checks once the emulated run is
+    /// over, since each forward's own check sees only that it did not run too many. `Ok` for any
+    /// other backend.
+    pub fn emulated_forwards_check(&self) -> std::result::Result<(), String> {
+        match &self.emulation {
+            Some(e) => e.check_forwards_run(
+                &self
+                    .emulated_forwards
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            ),
+            None => Ok(()),
         }
     }
 
@@ -1724,22 +1747,36 @@ impl CpuBackend {
                 let id = e
                     .check_graph(phase, g)
                     .map_err(|m| self.refuse(format!("cpu backend: {m}")))?;
-                Some((e.as_ref(), phase, id))
+                let forward = {
+                    let mut run = self
+                        .emulated_forwards
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let n = run.entry((phase, id)).or_insert(0);
+                    *n += 1;
+                    *n - 1
+                };
+                // Not a refusal: a forward the GPU run never ran says the two runs' forwards
+                // diverged, which no table can answer for.
+                e.check_forward(phase, id, forward)
+                    .map_err(|m| infr_core::error::Error::Backend(format!("cpu backend: {m}")))?;
+                Some((e.as_ref(), phase, id, forward))
             }
             None => None,
         };
         // A part of an op the table holds no precision for is refused where it would be computed:
         // the GPU run never computed it, or computed it without saying how.
         let linear_emu = |op_idx: usize, part: Part| -> Result<LinearEmu> {
-            let Some((e, phase, id)) = emu else {
+            let Some((e, phase, id, forward)) = emu else {
                 return Ok(LinearEmu::F32);
             };
-            e.linear(phase, id, op_idx as u32, part).ok_or_else(|| {
-                self.refuse(format!(
-                    "cpu backend: the emulated GPU run filed no {part:?} for {phase:?} op \
-                     {op_idx} of graph {id:016x}"
-                ))
-            })
+            e.linear(phase, id, forward, op_idx as u32, part)
+                .ok_or_else(|| {
+                    self.refuse(format!(
+                        "cpu backend: the emulated GPU run filed no {part:?} for {phase:?} op \
+                         {op_idx} of graph {id:016x} (forward {forward})"
+                    ))
+                })
         };
         // The routed-expert and router arms decode their weights to f32 with no hook for a
         // rounding, so an emulation that asks for one there is refused rather than skipped.
@@ -1755,13 +1792,13 @@ impl CpuBackend {
             Ok(l)
         };
         let moe_router_emu = |op_idx: usize| -> Result<LinearEmu> {
-            let Some((e, phase, id)) = emu else {
+            let Some((e, phase, id, forward)) = emu else {
                 return Ok(LinearEmu::F32);
             };
-            let l = e.router(phase, id, op_idx as u32).ok_or_else(|| {
+            let l = e.router(phase, id, forward, op_idx as u32).ok_or_else(|| {
                 self.refuse(format!(
                     "cpu backend: the emulated GPU run filed no Router for {phase:?} op \
-                     {op_idx} of graph {id:016x}"
+                         {op_idx} of graph {id:016x} (forward {forward})"
                 ))
             })?;
             if l.weight != infr_core::precision::Round::None {
@@ -1775,15 +1812,16 @@ impl CpuBackend {
         };
         // An attention op the table holds no emulation for is refused for the same reason.
         let attn_emu = |op_idx: usize| -> Result<attn_emu::AttnEmu> {
-            let Some((e, phase, id)) = emu else {
+            let Some((e, phase, id, forward)) = emu else {
                 return Ok(attn_emu::AttnEmu::F32);
             };
-            e.attention(phase, id, op_idx as u32).ok_or_else(|| {
-                self.refuse(format!(
-                    "cpu backend: the emulated GPU run filed no attention for {phase:?} op \
-                     {op_idx} of graph {id:016x}"
-                ))
-            })
+            e.attention(phase, id, forward, op_idx as u32)
+                .ok_or_else(|| {
+                    self.refuse(format!(
+                        "cpu backend: the emulated GPU run filed no attention for {phase:?} op \
+                         {op_idx} of graph {id:016x} (forward {forward})"
+                    ))
+                })
         };
         let emu_err = |e: infr_core::emulate::Unsupported| {
             self.refuse(format!("cpu backend: emulation: {e}"))
@@ -2684,10 +2722,10 @@ impl CpuBackend {
                     let (rows, rs, pos) = (rows as usize, row_stride as usize, pos as usize);
                     // The emulated reference stores the source as the GPU's store read it: the
                     // f16 a fused RoPE wrote, say, rather than the f32 this graph holds.
-                    let kv_round = emu
-                        .map_or(infr_core::precision::Round::None, |(e, phase, id)| {
-                            e.kv_source(phase, id, op_idx as u32)
-                        });
+                    let kv_round = emu.map_or(
+                        infr_core::precision::Round::None,
+                        |(e, phase, id, forward)| e.kv_source(phase, id, forward, op_idx as u32),
+                    );
                     let rounded: Vec<f32>;
                     let s: &[f32] = match kv_round {
                         infr_core::precision::Round::None => &vals[src.0 as usize],

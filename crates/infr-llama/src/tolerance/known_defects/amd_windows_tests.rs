@@ -39,7 +39,7 @@ struct Cell {
 fn verdict(atoms: &[Atom]) -> ShadowVerdict {
     match atoms {
         [Atom::Conflicted(n)] => ShadowVerdict::NotEmulated(format!(
-            "the report is refused: {n} conflicted ops in one run (multiple precisions or a \
+            "the report is refused: {n} conflicted ops in one forward (multiple precisions or a \
              router precision violation)"
         )),
         [Atom::Exl3GraphMismatch] => ShadowVerdict::NotEmulated(EXL3_NO_LINEAR.into()),

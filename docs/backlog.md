@@ -3830,38 +3830,11 @@ transforms (`hadamard`, `hadamard_s128`), the convolutions (`conv1d_silu`,
   held. `conv1d_silu` and `deltanet` are not RMS-judged: a conforming `exp`
   moves their RMS past `RMS_MULTIPLE` times the floor
   (`the_recurrent_rms_is_judged_only_where_a_conforming_exp_stays_under_it`).
-- **The floors are the kernels' order, fused.** `measure_reduction_orders` on
-  the RX 7900 XTX, the Raphael iGPU (RADV) and Intel Xe1 (`Vulkan0`, Mesa ANV)
-  alike: the accumulates, the Q4_0, Q8_0 and Q6_K expert GEMMs and `shortconv`
-  equal the model with each `acc += a·b` fused into an fma, bit for bit; Q4_K's
-  (plain and `_hi`) equals it only with the term reassociated as S5e found,
-  `fma(−mm, sval, fma(x, q, acc))` (`fma-contracted, min after`). On NVIDIA
-  MX550 (`Vulkan1`, proprietary 620.85.02), Q4_K `moe_mmq`
-  (`native_gemm_mmq_q4k_xp`, `xp32`, `xp128`, `xp32w` and their `_hi` builds)
-  matches `fma-contracted` (as-written minimum term) bit for bit instead of
-  RADV/Xe1's `fma-contracted, min after`. The floors take the RADV models
-  (`ACC_FLOOR`, `MMQ_FLOOR`, `RECURRENT_FUSED`); the as-written models differ in
-  a third to two thirds of the outputs. The EXL3 trellis GEMV equals its
-  shader's order with the explicit `fma` kept fused (`MMV_FLOOR`), the
-  as-written model differing in 70 to 77 percent of the outputs; the Hadamard
-  transforms and `exl3_reduce_had` equal their one written order (the reduce's
-  reassociated plane sums, checked past two planes, are candidates only).
-  `conv1d_silu` and `deltanet` match neither, the host's `exp` not being the
-  driver's.
-- **Mirrors kept, not deleted.** `seam_op_parity.rs`'s `moe_ref`,
-  `select_experts` and `softmax_ref`, and the MoE parity tests' Vulkan halves,
-  stay: they are the CPU routing semantics and the only check of the small-m
-  arm's `native_id_f32`. In `moe_batched_ffn_widths.rs` the batched arm's
-  `MAX_REL` stays as the guard against columns left unwritten (the bug the file
-  was written for), now documented as that rather than a precision bound; the
-  small-m arm's `SMALL_M_MAX_REL` and the dispatch check stay.
 - **S10 owed:** `exact_div.glsl` in the quantizers now has a non-fixed-point
   case (`moe_quant`, codes and scales bit for bit) but was not judged: an edited
   copy with a native `/` would say whether the codes still match. The three MoE
   and EXL3 workarounds change a declared data type, so S5 cannot decide them
   (`B-ACCURACY-HACKS-AFTER-PLAN-23` says what evidence is owed).
-- `moe_weight_scale` (no multiply-add, one rounded multiply per output) reaches
-  1.000 of its half-ulp bound, which a tie meets exactly; not a fault.
 - Devices: verified on the RX 7900 XTX and the Raphael iGPU (RADV), Intel Xe1
   (`Vulkan0`, Mesa ANV) and NVIDIA MX550 (`Vulkan1`, proprietary 620.85.02). The
   coopmat leg of `measure_exl3_prefill_coopmat` ran on the XTX only (no

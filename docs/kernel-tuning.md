@@ -722,6 +722,38 @@ passed in 1209 s: the fit accepts the whole trained window (Qwen3-0.6B 40952 of
 40960 tokens, Bonsai-1.7B 32760 of 32768, f16 KV), so there is no boundary
 search and no reserve to undercut. The test now skips there, printing why.
 
+Recorded 2026-12-13 and 2026-12-14, on the Xe1 (`Vulkan0`, Mesa ANV 26.3.1),
+where the `vram_limit_tests` read a system-wide `VK_EXT_memory_budget` figure
+that moved under them. `auto_ctx_before_the_load_is_the_ctx_after_it`, whose
+2026-12-13 flake is open in backlog B-UMA-BUDGET-DRIFT-TESTS:
+
+Six more back-to-back runs of the vram_limit suite on a quiet machine, with
+`--no-capture`, all passed (26/26 each), so the failure text is still not
+captured. A passing run shows the mechanism: at 1400 MiB Qwen3.5-0.8B the budget
+moved −14,680,064 bytes across the load (+13 to +28 MiB at every other room),
+the session opened 14848 and ran 14592, an excess of 3,932,160 bytes, within
+`AGREEMENT_SLACK` that time. On 2026-12-14, with a 96 MiB host-memory churn
+running beside it, it passed 6 of 6 reps, and `retry_if_moved` re-ran a room in
+4 of them (Qwen3-0.6B at 1200 and 1300 MiB, at 1200 MiB, at 1300 MiB, and at
+1800 MiB), after the reading moved 44 to 113 MiB (the "re-run:" lines). The
+retry is what absorbed the drift there.
+
+The clamped tests (`clamped_default_ctx_allocates_its_estimate`,
+`clamped_kv_commits_no_more_than_its_buffers_price`) and their probe
+(`usable_room`), recorded 2026-12-14 with `2527e50d`, which made the probe
+return its own run as the sweep's tightest result and start the seeded rooms
+`ROOM_MARGIN` above it ("the change" below), with a 96 MiB host-memory churn
+running beside them:
+
+Under the same churn, 4 of the 6 clamped test runs (3 reps) retried the 1182 MiB
+run (moves of 28 to 49 MiB), and the probe retried at 1150 MiB in 2 reps (39 and
+45 MiB). The retry saved the four 1182 MiB runs; the two at 1150 MiB were
+refused again, and `usable_room` then stepped up to 1182 MiB, which ran. All 3
+reps passed. Before the change, one clamped test failed in 3 of 3 reps under
+that churn. On a quiet Xe1 the reading moved up to 28 MiB across a weight load,
+which is what the margin is sized to; the margin is slack for that, not a bound
+on larger moves.
+
 `gemv_id_sg.rows`, `gemv_id_sg.min_out` and `gemv_id_sg.max_out` set the
 subgroup expert (id-indexed) decode GEMV's own rows per workgroup (only 2, 4 and
 8 have builds; any other value keeps the tree id kernel) and output band.
@@ -1250,6 +1282,27 @@ changes nothing, and both its line in `infr tune show` and the startup log say
 why. Every other cooperative-matrix kernel is built only at 16x16x16 and stays
 on its non-coopmat fallback on an 8x8x16 device. Cooperative matrix on Intel
 pre-Xe2 is a documented regression in llama.cpp, so it stays off everywhere.
+
+Recorded 2026-08-11, when the cooperative-matrix driver rules landed
+(`95fa3cea`):
+
+The capability-first design now has exactly one vendor-keyed exception, landed
+as `caps::coopmat_trust` + `caps::device_architecture`
+(`crates/infr-vulkan/src/caps.rs`), applied in `VulkanBackend::new` as a FILTER
+over the enumerated coopmat shape list. Both rules are transcriptions of
+llama.cpp's `ggml_vk_khr_cooperative_matrix_support` / `get_device_architecture`
+(read at pin 030ebb5): AMD proprietary + AMDVLK are believed only on RDNA3+, and
+Intel pre-Xe2 loses the 16x16x16 tier while keeping the 8x8x16 tile that already
+sits behind `gemm.cm8=true`.
+
+**Considered and declined:** generalizing the known-answer validation (option 3
+of the retired B-HWDET-DRIVERID entry) to the f16/bf16/f8 coopmat tiers. The
+int8 one was built because that kernel reads accumulator elements at an
+implementation-defined mapping; every other coopmat kernel here moves data in
+and out of fragments only through `coopMatLoad`/`coopMatStore` with an explicit
+layout enum, so there is no per-element assumption to falsify — a known-answer
+GEMM there would test the driver's arithmetic, not infr's assumption, and would
+cost init latency on every run.
 
 `deltanet.prefill_mode` picks the DeltaNet kernels a batched (two or more rows)
 forward takes: `seq` (the default) the token-serial scan with the state in

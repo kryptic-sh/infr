@@ -3934,25 +3934,6 @@ nothing here changed a bound or a verdict.
 Measured on the Windows box, 2026-12-01: Vulkan0 RX 7900 XTX and Vulkan1 Raphael
 iGPU, both on the AMD Windows driver.
 
-| Model, configuration (class)                       | RX 7900 XTX prefill   | RX 7900 XTX decode | Raphael prefill | Raphael decode |
-| -------------------------------------------------- | --------------------- | ------------------ | --------------- | -------------- |
-| Qwen3-0.6B `gpu` (Int8)                            | Int8                  | Int8 **mixed**     | Int8            | Int8 **mixed** |
-| Qwen3-0.6B `gpu-ub32` (Int8)                       | Int8 **mixed**        | Int8 **mixed**     | Int8 **mixed**  | Int8 **mixed** |
-| Qwen3-0.6B `gpu-float` (Float)                     | F16-operand           | F32                | F32             | F32            |
-| Qwen3-0.6B `gpu-float-ub32` (Float)                | F16-operand **mixed** | F32                | F32             | F32            |
-| Qwen3-0.6B `gpu-float-static` (Float)              | F16-operand           | F32                | F32             | F32            |
-| Qwen3-0.6B `gpu-kv-q8-float` (KvQ8)                | F16-operand, KV q8_0  | F32, KV q8_0       | F32, KV q8_0    | F32, KV q8_0   |
-| gemma-3-1b `gpu` (Int8)                            | Int8 **mixed**        | Int8 **mixed**     | Int8            | Int8 **mixed** |
-| gemma-3-1b `gpu-ub32` (Int8)                       | Int8 **mixed**        | Int8 **mixed**     | Int8            | Int8 **mixed** |
-| gemma-3-1b `gpu-float`, `-ub32`, `-static`         | F16-operand           | F32                | F32             | F32            |
-| gemma-3-1b `gpu-float-nocoopmat*` (FloatNoCoopmat) | F32                   | F32                | F32             | F32            |
-
-Attention computed in F32 in every phase of every run here (short prompts: no
-cooperative-matrix attention tile ran), and the KV format was f16 except in
-`gpu-kv-q8-float`. No dispatch went untagged under the per-dispatch check (a
-dispatch carrying neither a data type nor a neutral mark): the table is from the
-runs re-taken under it, which reproduced the first runs' report line for line.
-
 The mixed phases, with the Linear kernels of each data type the report named:
 
 - **Shipped int8 decode, both models, both devices**: f32 dequant GEMVs
@@ -8701,15 +8682,6 @@ work and tracks no question of this kind, so this is not a duplicate of it.
 **Tag:** vulkan · detection · **Blocked on:** NVIDIA / Intel / AMD-proprietary
 hardware; nothing else
 
-The capability-first design now has exactly one vendor-keyed exception, landed
-as `caps::coopmat_trust` + `caps::device_architecture`
-(`crates/infr-vulkan/src/caps.rs`), applied in `VulkanBackend::new` as a FILTER
-over the enumerated coopmat shape list. Both rules are transcriptions of
-llama.cpp's `ggml_vk_khr_cooperative_matrix_support` / `get_device_architecture`
-(read at pin 030ebb5): AMD proprietary + AMDVLK are believed only on RDNA3+, and
-Intel pre-Xe2 loses the 16x16x16 tier while keeping the 8x8x16 tile that already
-sits behind `gemm.cm8=true`.
-
 **What is actually verified:** only the RADV/RDNA3 arm, on this box — the banner
 now prints `AmdRdna3/MESA_RADV` and every coopmat tier stayed live
 (`f16cm:y i8cm:y`), i.e. the filter is a no-op here. Everything else is
@@ -8739,15 +8711,6 @@ Re-check the items below against the measured ones before acting on them.
   non-coopmat ladder, which is a large prefill regression, not a failure. There
   is no force-on knob to override the deny-list; adding one is the obvious
   escape hatch if a real device is misjudged.
-
-**Considered and declined:** generalizing the known-answer validation (option 3
-of the retired B-HWDET-DRIVERID entry) to the f16/bf16/f8 coopmat tiers. The
-int8 one was built because that kernel reads accumulator elements at an
-implementation-defined mapping; every other coopmat kernel here moves data in
-and out of fragments only through `coopMatLoad`/`coopMatStore` with an explicit
-layout enum, so there is no per-element assumption to falsify — a known-answer
-GEMM there would test the driver's arithmetic, not infr's assumption, and would
-cost init latency on every run.
 
 ### B-HWDET-LIMITS — compute limits: what the workgroup-size guard does not cover (2026-08-11)
 
@@ -10041,29 +10004,12 @@ for that reason:
 - **`auto_ctx_before_the_load_is_the_ctx_after_it`.** Failed in 2 of 5 runs of
   the vram_limit and vram_fill suites on the Xe1 on 2026-12-13, both straight
   after other heavy jobs; it passed alone twice and in the next 3 suite runs.
-  Six more back-to-back runs of the vram_limit suite on a quiet machine, with
-  `--no-capture`, all passed (26/26 each), so the failure text is still not
-  captured. A passing run shows the mechanism: at 1400 MiB Qwen3.5-0.8B the
-  budget moved −14,680,064 bytes across the load (+13 to +28 MiB at every other
-  room), the session opened 14848 and ran 14592, an excess of 3,932,160 bytes,
-  within `AGREEMENT_SLACK` that time. On 2026-12-14, with a 96 MiB host-memory
-  churn running beside it, it passed 6 of 6 reps, and `retry_if_moved` re-ran a
-  room in 4 of them (Qwen3-0.6B at 1200 and 1300 MiB, at 1200 MiB, at 1300 MiB,
-  and at 1800 MiB), after the reading moved 44 to 113 MiB (the "re-run:" lines).
-  The retry is what absorbed the drift there. The failure text is still not
-  captured.
+  The failure text is still not captured.
 - **The clamped tests (`clamped_default_ctx_allocates_its_estimate`,
   `clamped_kv_commits_no_more_than_its_buffers_price`) under churn larger than
   `ROOM_MARGIN`.** The probe no longer re-runs its own room, and the sweep's
   other rooms start `ROOM_MARGIN` above it, but a run is still refused when the
-  system-wide reading rises within it. Under the same churn, 4 of the 6 clamped
-  test runs (3 reps) retried the 1182 MiB run (moves of 28 to 49 MiB), and the
-  probe retried at 1150 MiB in 2 reps (39 and 45 MiB). The retry saved the four
-  1182 MiB runs; the two at 1150 MiB were refused again, and `usable_room` then
-  stepped up to 1182 MiB, which ran. All 3 reps passed. Before the change, one
-  clamped test failed in 3 of 3 reps under that churn. On a quiet Xe1 the
-  reading moved up to 28 MiB across a weight load, which is what the margin is
-  sized to; the margin is slack for that, not a bound on larger moves.
+  system-wide reading rises within it.
 
 Needs: the failure text of the `auto_ctx` case (run the suite with
 `--no-capture` right after a heavy job), then either a process-own measure (heap

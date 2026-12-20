@@ -1127,6 +1127,29 @@ on a device with the cooperative-matrix tier. What the gate's configurations
 computed in on the devices here, and every mixed phase found, is
 `docs/backlog.md` B-PRECISION-MIXED.
 
+Recorded 2026-12-01, on the Windows box (Vulkan0 RX 7900 XTX and Vulkan1 Raphael
+iGPU, both on the AMD Windows driver), the first precision report over the
+gate's configurations, short prompts only:
+
+| Model, configuration (class)                       | RX 7900 XTX prefill   | RX 7900 XTX decode | Raphael prefill | Raphael decode |
+| -------------------------------------------------- | --------------------- | ------------------ | --------------- | -------------- |
+| Qwen3-0.6B `gpu` (Int8)                            | Int8                  | Int8 **mixed**     | Int8            | Int8 **mixed** |
+| Qwen3-0.6B `gpu-ub32` (Int8)                       | Int8 **mixed**        | Int8 **mixed**     | Int8 **mixed**  | Int8 **mixed** |
+| Qwen3-0.6B `gpu-float` (Float)                     | F16-operand           | F32                | F32             | F32            |
+| Qwen3-0.6B `gpu-float-ub32` (Float)                | F16-operand **mixed** | F32                | F32             | F32            |
+| Qwen3-0.6B `gpu-float-static` (Float)              | F16-operand           | F32                | F32             | F32            |
+| Qwen3-0.6B `gpu-kv-q8-float` (KvQ8)                | F16-operand, KV q8_0  | F32, KV q8_0       | F32, KV q8_0    | F32, KV q8_0   |
+| gemma-3-1b `gpu` (Int8)                            | Int8 **mixed**        | Int8 **mixed**     | Int8            | Int8 **mixed** |
+| gemma-3-1b `gpu-ub32` (Int8)                       | Int8 **mixed**        | Int8 **mixed**     | Int8            | Int8 **mixed** |
+| gemma-3-1b `gpu-float`, `-ub32`, `-static`         | F16-operand           | F32                | F32             | F32            |
+| gemma-3-1b `gpu-float-nocoopmat*` (FloatNoCoopmat) | F32                   | F32                | F32             | F32            |
+
+Attention computed in F32 in every phase of every run here (short prompts: no
+cooperative-matrix attention tile ran), and the KV format was f16 except in
+`gpu-kv-q8-float`. No dispatch went untagged under the per-dispatch check (a
+dispatch carrying neither a data type nor a neutral mark): the table is from the
+runs re-taken under it, which reproduced the first runs' report line for line.
+
 **The stored shader tokens.** `crates/infr-vulkan/src/precision_tokens.txt`
 holds each built kernel's precision-bearing tokens (narrow types, casts to them,
 `precise`, `exact_div`, top-level integer constants), and the test

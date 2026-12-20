@@ -14891,17 +14891,12 @@ are in `perf/devices/raphael-amdwin-ddr5-6000-64gb.md`.
 reports 64 valid timestamp bits, read from the startup log. The `queue.family`
 rows in the device files compare `graphics` with `compute`; they were taken
 while the parameter was still a switch, whose two positions are those two
-families. On the compute-only family, on each device, `first_forward_split`,
-`work_split_parity`, `gpu_seam_golden_qwen3` (the hash unchanged, so the queue
-does not change generated output) and `gpu_seam_tolerance_qwen3` / `_qwen35`
-passed. Timestamps work on it: a profiled `pp512` on `Vulkan0`
+families. Timestamps work on it: a profiled `pp512` on `Vulkan0`
 (`INFR_PROF_OPS=1`) reported a device total of 42.1 ms for a forward of 47.0 ms
 wall on the compute-only family, against 41.3 ms of 46.7 ms on the universal
-one. The integrated GPU's row in `table.toml`
-(`amd-proprietary-integrated-compute-queue`) rests on the two `Vulkan1` rows in
-`perf/devices/raphael-amdwin-ddr5-6000-64gb.md`. Not measured: how long a submit
-may run on that family before Windows resets the device (the `Vulkan1` figures
-of `internals/dispatch.md` section 0d are from the universal family).
+one. Not measured: how long a submit may run on that family before Windows
+resets the device (the `Vulkan1` figures of `internals/dispatch.md` section 0d
+are from the universal family).
 
 **Forced configurations, `Vulkan0`:** recorded in `docs/kernel-tuning.md`, after
 the parameter list ("`attn_split.decode_min_chunk` and `gemv.kq_fma`, forced").

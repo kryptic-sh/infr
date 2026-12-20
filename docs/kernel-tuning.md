@@ -2413,6 +2413,13 @@ statistic was taken while a forward ran), so on Windows the benefit the default
 is for is unmeasured, and with a desktop running on Linux it is too, beyond the
 contributor's glxgears figure.
 
+On the compute-only family, on each device, `first_forward_split`,
+`work_split_parity`, `gpu_seam_golden_qwen3` (the hash unchanged, so the queue
+does not change generated output) and `gpu_seam_tolerance_qwen3` / `_qwen35`
+passed. The integrated GPU's row in `table.toml`
+(`amd-proprietary-integrated-compute-queue`) rests on the two `Vulkan1` rows in
+`perf/devices/raphael-amdwin-ddr5-6000-64gb.md`.
+
 **Measured on Linux (2026-12-02).** RX 7900 XTX under Mesa RADV 26.3.1, kernel
 7.3.6-arch1-2, Qwen3-1.7B Q4_K_M, three interleaved rounds of `-r 3` per arm,
 with a desktop session running (Hyprland; whether it drives the measured GPU was

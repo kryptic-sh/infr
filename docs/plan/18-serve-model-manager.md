@@ -650,8 +650,8 @@ Under the accuracy rule, every slice shows its output unchanged:
 - **Not testable without real load:** policy quality, latency and fairness under
   real traffic; contention between two resident models on one device (separate
   `StepGate`s, so nothing measured shares the GPU fairly); page cache warmth on
-  reload; Metal, which reports no device room (B8 item 5) and has no hardware
-  here.
+  reload; Metal, which reports no device room (B14's first bullet) and has no
+  hardware here.
 
 ## Slices
 

@@ -6899,17 +6899,18 @@ The one place the specialization LOSES is gemma above d16384 — see B15.
 **Tag:** re-measured 2026-08-04 · **Blocked on:** nothing; each item below is a
 bounded piece of work, and none of them is currently causing a failure
 
-So the fix was not a better activation model: it was to stop estimating the
-things the device can be ASKED about. `reclamp_ctx_to_live_room` re-decides the
-window between the weight upload and the KV allocation, against
-`Backend::device_alloc_room`. What is still predicted at that point:
+The measured fit (`docs/internals/disk-streaming.md` §3.8, the 2026-08-04
+record) stopped estimating the things the device can be ASKED about:
+`reclamp_ctx_to_live_room` re-decides the window between the weight upload and
+the KV allocation, against `Backend::device_alloc_room`. What is still predicted
+at that point:
 
 - **The activation reserve**, now re-fit to measured peaks with named MoE and
   DeltaNet terms and a 1.5x pad (`ACT_RESERVE_PAD`, sized by the worst arch
   measured — Qwen3.5-4B-MTP at 1.42x).
-- **`POST_KV_DEVICE_RESERVE`** (256 MiB) — the pipelines/descriptors the driver
-  builds while recording the first forwards, measured at 181 MiB on the largest
-  model here.
+- **`memory.post_kv_reserve_mib`** (`docs/kernel-tuning.md`; the generic default
+  is `POST_KV_DEVICE_RESERVE`) — the pipelines/descriptors the driver builds
+  while recording the first forwards.
 
 **What is left, in the order it matters.**
 
@@ -6928,39 +6929,34 @@ window between the weight upload and the KV allocation, against
      Mesa 26.3.1), main `40a9d669`, `infr bench -p 2048 -n 0` (ctx 2064,
      prefill_chunk 1024) warned `activation reserve too low`: `activation_peak`
      652871808 against `reserved` 551692288 (623 against 526 MiB, 18% short
-     despite `ACT_RESERVE_PAD`). The gpu-allocator 0.28 branch with the
-     activation recycler (`152d34ba`) shows the same peak and reserve, so the
-     allocator is not the cause. As with the earlier misses, the warning was the
-     only thing that caught it.
+     despite `ACT_RESERVE_PAD`). A gpu-allocator 0.28 branch with the activation
+     recycler (`152d34ba`, on no branch now) showed the same peak and reserve,
+     weak evidence that the allocator is not the cause. As with the earlier
+     misses, the warning was the only thing that caught it. Whether the
+     shortfall holds under heapr (`heapr_vulkan`, the pool now) is unmeasured.
 2. **The chunk rung is still chosen pre-load, against the light weight
    estimate.** The re-clamp can LOWER it (`repin_ubatch_lower`) when that buys
    context, but placement's resident-vs-stream decision itself is unchanged and
    ~2% optimistic on weights. It self-corrects into a smaller window rather than
    a failure, so this is a context cost, not a correctness one. Whenever the
-   reserve moves, re-check `docs/perf/results.md`'s placement box, which names
-   the rung a model settles on: gemma-3-12b went 256 → 1024 rows at ctx 131072
-   in this slice (780 t/s, was 760), while gemma-4-31B's documented 256 rows at
-   d4096 and 1024 rows at `pp512` were re-measured and still hold.
+   reserve moves, re-check the rung a model settles on: gemma-3-12b went 256 →
+   1024 rows at ctx 131072 in this slice (780 t/s, was 760), while gemma-4-31B's
+   256 rows at d4096 and 1024 at `pp512` were re-measured in that slice and
+   held.
 3. **The context is ~1.5k tokens more conservative than the device strictly
    requires.** gemma-4-31B advertises 14 592 (the interim-margin build said 15
    872, and 19 021 was measured to miss by 2 MiB). The gap is
-   `POST_KV_DEVICE_RESERVE` + the allocator's own 256 MiB `GUARD_HEADROOM` + the
-   reserve's pad. Reclaiming it means measuring the driver-side growth on more
-   than one GPU first — 181 MiB is one sample, on one RADV version. The 14 592
-   was measured while every estimate still added 64 rows per layer; those rows
-   are gone (B13), so the figure is a little higher now and was not re-measured.
+   `memory.post_kv_reserve_mib` + the allocator's own
+   `memory.guard_headroom_mib` (both default 256 MiB, `docs/kernel-tuning.md`) +
+   the reserve's pad. Reclaiming it means measuring the driver-side growth on
+   more than one GPU first — 181 MiB is one sample, on one RADV version. The 14
+   592 was measured while every estimate still added 64 rows per layer; those
+   rows are gone (B13), so the figure is a little higher now and was not
+   re-measured.
 4. **Every measurement here is from one 7900 XTX on RADV.** The arena-tail
    percentage, the driver-side growth and the activation peaks are all
    Mesa/RADV/discrete numbers. An Intel or NVIDIA driver could report its budget
    with different granularity, and an iGPU shares the heap with the host.
-5. **Metal and CPU are untouched by design**: `device_alloc_room` and
-   `activation_peak` default to `None`, so both keep exactly their previous
-   behaviour and neither gets the measured clamp. Metal has a working-set query
-   that could implement the first.
-6. **`infr serve --parallel N` was exercised at N=2** (two 40960-token slots on
-   Qwen3-1.7B, a request served) but not at a size where the re-clamp fires, so
-   the interaction between a shrunk window and `vulkan_slot_ctx`'s divide-by-N
-   is reasoned, not measured.
 
 ### B12 — what the explicit `--ctx N` fit ladder still does not cover
 
@@ -7324,8 +7320,10 @@ time or hardware, not difficulty.
   are green. That settles compilation, not behaviour; nobody has run the fit
   math on an Apple device or on the CPU backend. The 2026-08-04 measured
   re-clamp does not change that either way: both backends return `None` from
-  `Backend::device_alloc_room`, so they keep the estimate-only path unchanged
-  (B8).
+  `Backend::device_alloc_room` (and `Backend::activation_peak` defaults to
+  `None`), so they keep the estimate-only path unchanged, by design. Metal has a
+  working-set query (`recommended_max_working_set_size`) that could implement
+  `device_alloc_room`.
 - **`infr serve --parallel N` is exercised at N=2 only, and not at a size where
   the window moves.** Two 40960-token slots on Qwen3-1.7B served a request
   (2026-08-04), which covers the fork path but not `vulkan_slot_ctx`'s
@@ -10917,43 +10915,12 @@ unless marked. The decisions and what JSON mode does are in `docs/server.md`,
 
 **Tag:** plat · chat · soundness · **Kind:** open, needs a decision
 
-`infr_plat::localtime::strftime_local` (the chat templates' `strftime_now`)
-calls the C library's `localtime_r` on Unix. The C library takes the zone from
-the `TZ` environment variable, reading the process environment directly and not
-under `std`'s environment lock, so a `std::env::set_var` or `remove_var` on
-another thread during that read is a data race. Edition 2021 lets safe code call
-`set_var`, and `std`'s lock is private, so the function cannot enforce the
-condition; its doc comment states it as a limitation. This is the class of
-RUSTSEC-2020-0159, which `chrono` avoided by reading the zone files itself.
-
-When the read happens differs by C library, which decides both the width of the
-window and whether a later change to `TZ` is seen:
-
-- **glibc 2.44, run here** (a C program and a Rust one: `setenv` one zone,
-  `localtime_r` and `strftime`, `setenv` another, convert again): the second
-  zone is not seen, by `localtime_r` or by `strftime`, however many times they
-  are called. A `localtime` or `tzset` call takes the new value. So the zone is
-  read at the process's first local-time conversion and then fixed, and the
-  window is that first read, unless other code in the process calls `tzset` or
-  `localtime`. Nothing in `infr-plat` does; C libraries loaded into the process
-  were not checked.
-- **musl, run here** (the same Rust program built for
-  `x86_64-unknown-linux-musl`, statically linked): the second zone is seen by
-  the next `localtime_r`. Every call reads `TZ`, so every call is a window. Not
-  a target the project ships.
-- **Apple's libc: not checked.** The doc comment says to assume the musl-like
-  window.
-- **UCRT, from its source only** (`ucrt/time/tzset.cpp` in the Windows SDK):
-  `__tzset` initialises the zone once under the runtime's time lock and returns
-  early afterwards, reading `TZ` through `_wgetenv_s`. Not run, and how that
-  read interacts with a concurrent `std::env::set_var` was not checked.
-
-It is safe today only because the one `set_var` outside tests,
-`publish_thread_count` in `infr-cli`'s `main.rs`, runs in `main` before any
-other thread exists (found by a grep of the workspace's `.rs` files for
-`set_var` and `remove_var` on 2026-11-23; the others are in
-`infr-vulkan/tests/gpuav_support` and `infr-metal/tests/pcache.rs`, test
-binaries that do not render templates).
+`infr_plat::localtime::strftime_local` reads `TZ` through the C library,
+unsynchronised with `std::env::set_var`; the race, what each C library does and
+why it cannot happen today are in the function's doc comment, "Limitation: the
+environment must not be written while the zone is read"
+(`crates/infr-plat/src/localtime.rs`). Nothing in `infr-plat` calls `tzset` or
+`localtime`; C libraries loaded into the process were not checked.
 
 What would close it, cheapest first:
 
@@ -13086,10 +13053,12 @@ f32"):
   thread count and chunk height tested; the section's advice (logits with
   tolerance, wide-margin weights) still holds for synthetic models, but its
   premise should be rewritten once CI's three systems have run the goldens.
-- **What the S2 review checked only by reading.** These paths were read but no
-  run exercised them: `Op::Softcap`, the `Op::Softmax` op, `ArgmaxProb` and MTP,
-  `MoeSharedExpertAdd`, diffusion and self-conditioning. The Metal backend's
-  host math was compiled for aarch64, never run.
+- **What the S2 review checked only by reading.** (What it did run is in
+  `docs/internals/math.md`, "What the migration changed in the CPU goldens".)
+  These paths were read but no run exercised them: `Op::Softcap`, the
+  `Op::Softmax` op, `ArgmaxProb` and MTP, `MoeSharedExpertAdd`, diffusion and
+  self-conditioning. The Metal backend's host math was compiled for aarch64,
+  never run.
 - **A decode `Linear` kernel's per-call time moves between builds that do not
   touch it.** gemma-3-1b's `Linear m=1 1152x6912 Q5_0` took 249-259 µs per call
   in two builds and 280-282 µs in a third (`INFR_PROF_OPS=1`, tg64, two

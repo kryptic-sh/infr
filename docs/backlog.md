@@ -15356,35 +15356,27 @@ infr submits on a COMPUTE-only queue family by default where a device has one
 (tuning parameter `queue.family`, default `auto`;
 `VulkanBackend::pick_queue_family`). The reason is a responsive desktop: the
 compositor renders on the universal family's ring, and a long forward on that
-ring stalls its frames. Its cost on Linux under RADV has since been measured on
-the RX 7900 XTX and the Raphael iGPU, headless and in a desktop session
-(recorded below).
+ring stalls its frames. The measurements, the recipe for repeating them and the
+owner's decision against display detection are recorded in
+`docs/kernel-tuning.md`, "Which queue inference runs on".
 
-**What is still unmeasured on Linux.** Desktop responsiveness under either
-family (no frame-time statistic was taken while a forward ran), and any GPU but
-those two. The owner's hypothesis, that headless it costs nothing, was refuted
-on the RX 7900 XTX.
-
-The measurements on Windows and Linux, and the owner's decision against display
-detection: recorded in `docs/kernel-tuning.md`, "Which queue inference runs on".
+**Still not measured on Linux:** desktop responsiveness under either family (no
+frame-time statistic was taken while a forward ran), and any GPU but the RX 7900
+XTX and the Raphael iGPU. The transfer-queue candidate is B230.
 
 **A confound in the Windows table, not controlled.** Which GPU drove the desktop
 during those runs was not recorded. The owner's reading is that the integrated
 GPU showed no cost because it was not driving any display, while the RX 7900
-XTX, which was, showed 4.2%. If that is right, the cost follows the display, not
-the device: it is one more reason the default is the compute-only queue
-(`docs/kernel-tuning.md`, "Which queue inference runs on"), and it means the
-tuning row that sets `queue.family = auto` for AMD integrated GPUs on the
-proprietary driver rests on a measurement of an integrated GPU with no display
-attached. To settle it on Windows: repeat the A/B with the monitor on the
-integrated GPU's output, and again with the RX 7900 XTX driving nothing.
+XTX, which was, showed 4.2%. If that is right, the tuning row that sets
+`queue.family = auto` for AMD integrated GPUs on the proprietary driver rests on
+a measurement of an integrated GPU with no display attached. To settle it on
+Windows: repeat the A/B with the monitor on the integrated GPU's output, and
+again with the RX 7900 XTX driving nothing.
 
-**Still not measured on Linux:** any measure of desktop responsiveness. The
-transfer-queue candidate (B230) and the Windows side (the display confound
-above) stay open. llama.cpp makes the same default choice (`ggml-vulkan.cpp`,
-`ggml_vk_find_queue_family_index` avoiding the graphics bit) and has the same
-escape hatch, `GGML_VK_ALLOW_GRAPHICS_QUEUE`, commented "it can increase
-performance on RADV"; it does nothing else about the cost.
+**`lockup_timeout` per ring on other drivers and kernels:** read only on the
+amdgpu of the Linux box with the RX 7900 XTX and the Raphael iGPU (kernels
+7.3.5, 7.3.6; one 2000 ms default covers every ring). Record the compute ring's
+value elsewhere (`docs/kernel-tuning.md`, the watchdog bullet).
 
 **Left to do, code, not started:** the integrated-GPU rule. By rule an
 integrated GPU still defaults to `graphics` (the contributor's reason: under

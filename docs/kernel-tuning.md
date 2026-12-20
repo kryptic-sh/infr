@@ -2488,19 +2488,17 @@ glxgears held 130 fps where it had dropped to 7. Whether a desktop was running
 during the qwen2.5 re-measurement is not stated (glxgears implies one for the
 zeta run).
 
-**Commands.** Build `infr` in release. The model is `Qwen3-1.7B-Q4_K_M.gguf`
-from the `unsloth/Qwen3-1.7B-GGUF` repository (`$M` below). Pick the device with
+**Commands.** The recipe for repeating the queue A/B on a GPU not yet measured.
+Build `infr` in release. The model is `Qwen3-1.7B-Q4_K_M.gguf` from the
+`unsloth/Qwen3-1.7B-GGUF` repository (`$M` below). Pick the device with
 `infr devices` and put its name in `$DEV` (`Vulkan0`, ...).
 
 ```sh
 infr devices
 infr tune show --dev $DEV    # the queue.family line: value, source, family picked
 
-# The same setting from each of its three places (use any one):
-#   config file:   [kernels.vulkan.tune]
-#                  "queue.family" = "graphics"     # auto | compute | graphics
-#   environment:   INFR_TUNE=queue.family=graphics
-#   command line:  --set kernels.vulkan.tune.queue.family=graphics
+# The setting itself is set from the three places shown earlier in this
+# section; the loop below uses the environment one.
 infr tune show --dev $DEV --set kernels.vulkan.tune.queue.family=compute  | grep queue.family
 infr tune show --dev $DEV --set kernels.vulkan.tune.queue.family=graphics | grep queue.family
 
@@ -2523,7 +2521,9 @@ measured GPU is the one driving the display, and the machine's load
 (`top -b -n 2 -d 3`) before and after. A figure taken beside another build or
 benchmark is labelled with that load or retaken.
 
-**What else to check there.**
+**What else to check on a GPU not yet measured.** All four checks below were
+made on the RX 7900 XTX under RADV (above); no reset was provoked on the compute
+ring.
 
 - **The family in use.** The startup log line
   `[infr] vulkan: queue.family = auto, picked queue family N (compute-only, timestampValidBits B): ...`
@@ -2549,13 +2549,12 @@ benchmark is labelled with that load or retaken.
 - **The watchdog that applies.** amdgpu's `lockup_timeout` module parameter
   takes per-ring values (graphics, compute, and others; `modinfo amdgpu`
   describes the order, and `/sys/module/amdgpu/parameters/lockup_timeout` holds
-  what is set; neither was read in the session that wrote this). The work bound
-  assumes a submit is reset after about 2 s (`submit.budget_ms`,
-  `internals/dispatch.md` section 0d), which was measured on a graphics ring.
-  Record the value that applies to the compute ring on that kernel. If it is
-  longer, the bound is merely conservative there; if a reset is ever seen on the
-  compute ring, the time the submit had run is the missing number (a failure
-  lists the last forward segments with their GPU times).
+  what is set). The work bound assumes a submit is reset after about 2 s
+  (`submit.budget_ms`, `internals/dispatch.md` section 0d), which was measured
+  on a graphics ring. Record the value that applies to the compute ring on that
+  kernel. If it is longer, the bound is merely conservative there; if a reset is
+  ever seen on the compute ring, the time the submit had run is the missing
+  number (a failure lists the last forward segments with their GPU times).
 
 **Decided (owner, 2026-11-22): no display detection.** The compute-only queue is
 the default, and a user who wants the last of the throughput at the desktop's
@@ -2568,6 +2567,11 @@ want, and detection would be per-platform code (Vulkan has no direct query;
 none researched) for a queue family that is chosen once, at device creation. The
 measurements above were taken as figures for the docs, not to decide a
 mechanism.
+
+llama.cpp makes the same default choice (`ggml-vulkan.cpp`,
+`ggml_vk_find_queue_family_index` avoiding the graphics bit) and has the same
+escape hatch, `GGML_VK_ALLOW_GRAPHICS_QUEUE`, commented "it can increase
+performance on RADV"; it does nothing else about the cost.
 
 Each value is resolved once, when the backend is created, from these levels —
 the last one that sets a parameter wins, per parameter:

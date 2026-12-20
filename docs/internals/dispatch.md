@@ -382,7 +382,8 @@ the kernel's `lockup_timeout` parameter], so the 2 s above may no longer be the
 limit that applies to that card by default. **The work bound's 2 s assumption is
 unverified on the compute ring**: no reset was ever provoked there, on any
 driver. The bound keeps assuming 2 s, the tighter figure, which also covers the
-universal family and Windows (B227, and B228 for what to measure on Linux).
+universal family and Windows (B227, and `docs/kernel-tuning.md`, "Which queue
+inference runs on", for what to measure on Linux).
 
 ### S1 and S2, as built and measured (2026-11-19 to 2026-11-22)
 

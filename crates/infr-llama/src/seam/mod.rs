@@ -3039,8 +3039,8 @@ pub(crate) fn promote_moe_expert_layer(
 /// refuse, and the interval between those reads. The reading is `heapBudget - heapUsage`, which
 /// counts a process that has just exited until its driver releases the memory; a run started within
 /// ~150 ms of one can see a stale figure and page every expert layer for its whole life, or be
-/// refused outright on a smaller card (B-PP-SLOW-RUNS). The wait is entered only when the first
-/// reading would page or refuse, so a healthy load never pays it.
+/// refused outright on a smaller card (`docs/internals/disk-streaming.md` §3.8). The wait is
+/// entered only when the first reading would page or refuse, so a healthy load never pays it.
 const VRAM_SETTLE_BOUND: std::time::Duration = std::time::Duration::from_millis(1000);
 const VRAM_SETTLE_STEP: std::time::Duration = std::time::Duration::from_millis(25);
 
@@ -5135,12 +5135,13 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 let (resident, staging) = moe_resident_load_held(vk, g, cfg, ec);
                 // A first load that lands within ~150 ms of another process exiting can read that
                 // process's VRAM as still in use — `available` is `heapBudget - heapUsage`, so a
-                // buffer the driver has not released yet counts (B-PP-SLOW-RUNS) — and then page
-                // every expert layer for the whole run, or refuse it on a smaller card. Before
-                // deciding, re-read for a bounded time. ONLY a reading that would page (no height
-                // on the placement ladder keeps the experts resident) or refuse arms the wait; a
-                // reading that already keeps them resident costs no extra read. When the wait
-                // finds nothing better the decision below is exactly the one it would have made.
+                // buffer the driver has not released yet counts (`docs/internals/disk-streaming.md`
+                // §3.8) — and then page every expert layer for the whole run, or refuse it on a
+                // smaller card. Before deciding, re-read for a bounded time. ONLY a reading that
+                // would page (no height on the placement ladder keeps the experts resident) or
+                // refuse arms the wait; a reading that already keeps them resident costs no extra
+                // read. When the wait finds nothing better the decision below is exactly the one
+                // it would have made.
                 let refused = moe_expert_budget(&vram, resident, staging, kv_bytes, act).is_none();
                 // The decision a reading implies: the refusal lifted (it was refusing), or SOME
                 // height on the placement ladder keeps the experts resident (it would have paged).

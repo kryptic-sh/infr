@@ -685,15 +685,14 @@ resident or all paged), so the share is matched on llama.cpp's side.
 
 Recorded 2026-12-02, when the start-up VRAM re-read and the promotion of paged
 MoE layers landed (for backlog B-PP-SLOW-RUNS), from bench runs on the RX 7900
-XTX and from the amdgpu watchdog default:
+XTX:
 
 `vram_info` reports `heapBudget - heapUsage`, which keeps counting a process
 that has just exited until the driver releases its buffers, so a first-load read
 within ~150 ms of another infr exiting could page every expert layer for the
 run's whole life or refuse it outright; on a 24 GiB card, paging every layer of
 Qwen3-30B-A3B costs 59% of decode (88.4 against 217.9 t/s), which is why the
-promotion path exists. `amdgpu.lockup_timeout` is 2000 ms by default on the
-compute ring here, which is what `submit.budget_ms`'s 500 ms assumes.
+promotion path exists.
 
 Decided with plan 14, 2026-11-25:
 

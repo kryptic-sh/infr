@@ -3771,7 +3771,7 @@ fn spread_note(samples: &[f64], avg: f64) -> String {
 /// `infr bench` appends so a throughput number can be attributed later — see
 /// [`infr_llama::BenchPlacement`] for why these and not others — plus, for an MoE model,
 /// `experts paged N/M`: a run that pages its experts is several times slower and used to be
-/// indistinguishable from a resident one (backlog B-PP-SLOW-RUNS).
+/// indistinguishable from a resident one (`docs/internals/disk-streaming.md` §3.8).
 /// Empty for the CPU/Metal arms, which have no Vulkan placement to report.
 fn placement_note(p: Option<&infr_llama::BenchPlacement>) -> String {
     let Some(p) = p else {

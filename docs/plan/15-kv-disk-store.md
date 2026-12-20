@@ -384,8 +384,8 @@ default, and remote stores.
 
 ## Measurements
 
-Quiet window, alternated runs, at least a second between processes (backlog
-B-PP-SLOW-RUNS):
+Quiet window, alternated runs, at least a second between processes
+(`docs/internals/disk-streaming.md` §3.8):
 
 - restore against prefill at 2k, 8k and 32k tokens, small and 8B-class models,
   f16 and q8_0 KV, one window model, both GPUs, cold and warm page cache;

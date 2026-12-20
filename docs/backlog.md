@@ -11080,19 +11080,15 @@ undersized scratch. Left:
 
 ### B-ATTN-TEMP — what `Op::AttnTemp` and the MLA magnitude left (2026-11-25)
 
-Plan 13 S5 added `Op::AttnTemp` (CPU, Vulkan `attn_temp.comp`, Metal
-`attn_temp_f32`), emitted on the MLA query for Mistral-Large-3's attention
-temperature (`Config::attn_temp_scale`) once a batch reaches its
-`temperature_length`; applies a DeepSeek MLA model's YaRN magnitude
-(`Config::mla_rope_magnitude`) as an `Op::MulVec` on the MLA query and, on
-deepseek32, the indexer query; and gives deepseek32 the reference's own YaRN
-attention-factor rule (`config::yarn_mscale_ratio`).
+What shipped is in `docs/models/deepseek.md`: `yarn_mscale_ratio` under "What is
+verified, and what cannot be" and `mla_rope_magnitude` under "Questions that
+were open" (item 6).
 
 - **The Metal kernel has only been compiled for `aarch64-apple-darwin`, never
   run.** `attn_temp_matches_the_reference_factor` in
-  `infr-metal/tests/parity.rs` runs it in CI's macOS Metal job; the MSL source
-  itself is compiled only at run time on a Mac. Nothing runs a Mistral-Large-3
-  graph on Metal anywhere.
+  `infr-metal/tests/parity.rs` runs `attn_temp_f32` in CI's macOS Metal job; the
+  MSL source itself is compiled only at run time on a Mac. Nothing runs a
+  Mistral-Large-3 graph on Metal anywhere.
 - **A graph holding `Op::AttnTemp` loses the decode replay** on Vulkan
   (`decode_refusal`, `NoDynKernel`) and on Metal (`replay_shape`,
   `static_walk_live_positions`), because the op's position is baked in. Those
@@ -11128,18 +11124,19 @@ attention-factor rule (`config::yarn_mscale_ratio`).
   there is a one-row graph. A chunk straddling the length is checked against
   that one-row path instead
   (`synthetic_mistral_large3_straddling_chunk_matches_one_row_at_a_time`, CPU
-  bit-exact; Vulkan at the default chunk too).
+  bit-exact; Vulkan at the default chunk too). The Q8_0 oracle trial is in
+  `docs/models/deepseek.md`, "The attention temperature and the MLA magnitude:
+  oracle findings".
 - **No real Mistral-Large-3 file has been run.** The temperature is checked
   against llama.cpp only on the synthetic file
   (`synthetic_mistral_large3_cpu_matches_llama_cpp`); the real one is about
   675B.
-- **The synthetic deepseek32 file does not load in llama.cpp** (`030ebb5`), so
-  the deepseek32 YaRN rule is checked against the reference's formula in f64
-  (`synthetic_deepseek32_yarn_rule_matches_the_reference`), not against the
-  engine. With the MLA cache keys added (`attention.head_count_kv` 1,
-  `key_length`, `value_length`) it fails `GGML_ASSERT(ggml_can_mul_mat(a, b))`;
-  with the indexer widened to 64 it fails a view-size assert instead. Not
-  investigated further.
+- **Why llama.cpp does not load the synthetic deepseek32 file is not known**
+  (`030ebb5`; that it does not, and the f64 check that stands in, are in
+  `docs/models/deepseek.md`, stage 3). With the MLA cache keys added
+  (`attention.head_count_kv` 1, `key_length`, `value_length`) it fails
+  `GGML_ASSERT(ggml_can_mul_mat(a, b))`; with the indexer widened to 64 it fails
+  a view-size assert instead. Not investigated further.
 - **The `deepseek2` rule without a multiplier rounds differently from the
   reference.** With YaRN and no `yarn_log_multiplier`, `llama-context.cpp` sets
   `yarn_attn_factor = get_mscale(f, 1) · (1 / (1 + 0.1·ln f))`, which infr's MLA
@@ -11167,10 +11164,12 @@ attention-factor rule (`config::yarn_mscale_ratio`).
 
 ### B-PP-SLOW-RUNS — a run started right after another paged its experts (2026-11-25)
 
-**Kind:** fixed 2026-12-02 — the former plan 14 (closed 2026-12-08) shipped the
-bounded start-up re-read (`settle_vram_reading`), the placement label, promotion
-at safe points, and the pager drop that restores decode replay. Kept as the
-record of the mechanism the code comments cite:
+**Kind:** shipped 2026-12-02, with the items below still open — the former plan
+14 (closed 2026-12-08) shipped the bounded start-up re-read
+(`settle_vram_reading`), the placement label, promotion at safe points, and the
+pager drop that restores decode replay. The mechanism the code comments cite
+(the stale `heapBudget - heapUsage` read, the cost of paging, the declined
+options) is in `docs/internals/disk-streaming.md`, §3.8 "Placement".
 
 Left, none measured or built:
 
@@ -11178,8 +11177,9 @@ Left, none measured or built:
   a driver that holds back a constant share would arm the wait on every paged
   start there.
 - Whether the context clamp before the load (`kv_fit_ctx`, `vulkan_slot_ctx`) is
-  also hit by the stale read, and whether the dense-streaming automatic tier,
-  which has the same single read, should reuse `settle_vram_reading`.
+  also hit by the stale read (`docs/internals/disk-streaming.md`, §3.8), and
+  whether the dense-streaming automatic tier, which has the same single read,
+  should reuse `settle_vram_reading`.
 - Whether every static execute waits before returning, and how the MTP trunk's
   backend is scoped (matters only if promotion ever runs inside a long call).
 - **Owner's call:** whether the host tier should be dropped with the pager under
@@ -11189,33 +11189,28 @@ Left, none measured or built:
 ### B-MOE-EXPERT-TILE — batched expert GEMMs take only whole 64-column tiles (2026-11-25)
 
 **Kind:** what the fix for the synthetic deepseek2 Q8_0 NaN left, and what it
-measured on the way.
+measured on the way. The fix is recorded in `docs/kernel-tuning.md`, after
+`moe.int8_experts`.
 
 Left:
 
-- **Kernel tail support was not written.** The other fix is a column guard in
-  every `native_gemm_mmq_*` shader: `tilesN` rounded up, the weight-column index
-  clamped to `n - 1` in the staging loops (the last expert's overread would
-  otherwise leave the bank), and the store skipped past `n`; the host grid would
-  use `n.div_ceil(bn)`. Declined for now because it changes the SPIR-V of every
-  shape that is already right (a `min` per staged column and a compare per
-  store, unmeasured) to serve shapes no known shipped file has; the gate costs
-  aligned shapes nothing (one host-side branch). With it, such a model would
-  also get its full prefill chunk back.
+- **Kernel tail support was not written.** The alternative to the width gate
+  (`moe_expert_gemm_widths_ok`) is a column guard in every `native_gemm_mmq_*`
+  shader: `tilesN` rounded up, the weight-column index clamped to `n - 1` in the
+  staging loops (the last expert's overread would otherwise leave the bank), and
+  the store skipped past `n`; the host grid would use `n.div_ceil(bn)`. Declined
+  for now because it changes the SPIR-V of every shape that is already right (a
+  `min` per staged column and a compare per store, unmeasured) to serve shapes
+  no known shipped file has; the gate costs aligned shapes nothing (one
+  host-side branch). With it, such a model would also get its full prefill chunk
+  back.
 - **The small-m recorders are not under the work-bounded submit splitter.**
   `linear_native_id_multi`, `linear_native_id_multi_at` and
   `linear_native_id_multi_paged` dispatch through `dispatch_wide` and never call
   `work_next`/`tag_gemm` (read in `recorder.rs`, not run), so a small-m chunk's
-  cost is bounded only by the chunk height, which is why the capped model above
-  relies on the chunk cap rather than on the splitter.
-- **A device without `caps.i8_dot` runs every MoE model's prefill on the small-m
-  arm at full chunk height.** The resident and paged batched arms both require
-  `i8_dot`, and nothing caps the chunk for that case, so the watchdog exposure
-  `moe_small_m_threshold`'s doc records (a 1024-row chunk through that arm hung
-  the GPU) applies there to every MoE model, not just narrow ones. Read from
-  `adapter.rs` and the seam's chunk funnel; not run (no such device here).
-  `moe_small_m_chunk_cap` could take the device's `i8_dot` as a second reason to
-  cap.
+  cost is bounded only by the chunk height, which is why a model held to the
+  chunk cap (`MOE_SMALL_M_CHUNK_CAP`) relies on the chunk cap rather than on the
+  splitter.
 - **The capped path was run at toy sizes only.** `moe_batched_ffn_widths.rs` and
   the synthetic deepseek2 tests (prompts to 198 tokens, three capped chunks and
   a partial one, and the paged arm) cover it; no real-sized model with such a
@@ -11227,8 +11222,9 @@ Left:
   reference with f32 activations, and it measured about 1e-6 there, so the gap
   is presumably the CPU's int8 activation rounding compounding over two MoE
   layers; not checked against the CPU's `reference()` mode.
-- **Validation layers do not see this class.** GPU-assisted validation was not
-  tried.
+- **Validation layers do not see this class** (the pre-fix run is recorded in
+  `docs/kernel-tuning.md`, after `moe.int8_experts`). GPU-assisted validation
+  was not tried.
 - **Routing near-ties look like kernel errors on unbiased synthetic files.** A
   sweep of the deepseek2 file with flat routing and no `exp_probs_b` showed
   isolated prompt lengths 1.1 to 2.4 RMS away from the CPU on Vulkan (both arms,

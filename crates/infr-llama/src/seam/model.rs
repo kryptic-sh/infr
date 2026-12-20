@@ -21,7 +21,8 @@ pub use bench::{BenchWorkload, BENCH_TEXT_BUILTIN};
 /// ladder (`crate::seam::ubatch_rows`, which the VRAM residency sweep may pin below the default),
 /// the submit cap is latched from a wall-clock sample of the first slow forward
 /// (`VulkanBackend::observe_forward`), and the expert placement is decided once from the first
-/// load's VRAM reading (a run that pages its experts is several times slower — B-PP-SLOW-RUNS).
+/// load's VRAM reading (a run that pages its experts is several times slower —
+/// `docs/internals/disk-streaming.md` §3.8).
 /// The first two change how the same graph is executed while leaving the dispatched KERNELS
 /// byte-identical, so neither is visible in `INFR_PROF_OPS`; the expert placement changes the
 /// kernels too. A run that differs in any of them looks like unexplained variance. Printing them

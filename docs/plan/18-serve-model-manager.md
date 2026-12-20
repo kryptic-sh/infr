@@ -15,8 +15,8 @@ Nothing here is built. Statements marked **guess** are guesses; a cost marked
 
 Plan 14 (expert placement that recovers) is closed and its file deleted: the
 shipped code is `settle_vram_reading`, `pager::WeightAliases` and
-`VulkanBackend::promote_moe_layer`, and its decisions and declined options are
-in `backlog.md` B-PP-SLOW-RUNS.
+`VulkanBackend::promote_moe_layer`, and its declined options are in
+`docs/internals/disk-streaming.md` §3.8.
 
 ## Decided by the owner (2026-11-26)
 
@@ -263,11 +263,11 @@ a resident kept for one would sit in another's device room. The test function
 owns its `Residency` and drops it at its end. Tests that read the device's free
 memory (`seam::model::vram_limit_tests`, the MoE automatic tier, which reads
 `vram_info` once at load, the start-up wait (`settle_vram_reading`)) run with
-residency off or clear it before their load. Backlog B-PP-SLOW-RUNS record a run
-reading another process's memory as in use for about 150 ms after that process
-exits; whether a backend dropped in the same process is out of the live budget
-at once is **to check**, and T1's test asserts it (the room after a drop equals
-the room before the load).
+residency off or clear it before their load. `docs/internals/disk-streaming.md`
+§3.8 records a run reading another process's memory as in use for about 150 ms
+after that process exits; whether a backend dropped in the same process is out
+of the live budget at once is **to check**, and T1's test asserts it (the room
+after a drop equals the room before the load).
 
 ## What tests need, and what serve needs
 
@@ -443,12 +443,12 @@ therefore waits on R1 (pricing) and R3 (giving back).
 | The weights' host tier                           | plans 05, 06, 15 R1/R3                                             | the ledger, elastic class, split by the manager's recency                                                                                                   |
 | KV blocks on disk                                | plan 15 (`kv.disk_size`, LRU model first)                          | plan 15's store, unchanged: the manager does not own disk                                                                                                   |
 
-Inherited and not re-argued: the declined whole re-placement (B-PP-SLOW-RUNS)
-inside a running model (the manager parks a model whole or changes its share; it
-never re-places it in place), the "never demote" rule for experts, which holds
-until the D slices give demotion a share to answer to, plan 15's same-setup-only
-key, and plan 05 item A4 (`--parallel N` under a tight host budget, B35)
-applying per model.
+Inherited and not re-argued: the declined whole re-placement
+(`docs/internals/disk-streaming.md` §3.8) inside a running model (the manager
+parks a model whole or changes its share; it never re-places it in place), the
+"never demote" rule for experts, which holds until the D slices give demotion a
+share to answer to, plan 15's same-setup-only key, and plan 05 item A4
+(`--parallel N` under a tight host budget, B35) applying per model.
 
 ## Eviction
 

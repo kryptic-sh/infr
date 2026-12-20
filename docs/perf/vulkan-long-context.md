@@ -131,14 +131,17 @@ in every round. The d32768 rounds were run again after a first attempt failed,
 for the reason below.
 
 - **The decode win at d32768 comes from staying resident.** Before the fix, at
-  `a105c29b`, it paged there and read 36.4 t/s; B-PP-SLOW-RUNS has the bisect
-  over both builds.
+  `a105c29b`, it paged there and read 36.4 t/s; the paging mechanism is in
+  `docs/internals/disk-streaming.md` §3.8, and the bisect (`c95d6166` to
+  `440c828e`) is in `docs/backlog.md` at `62d39ce7`, B-PP-SLOW-RUNS, "Readings".
 - **Why the first d32768 attempt failed.** Its tg runs refused at startup in all
   three rounds: the dense weights and KV "exceed the allocatable VRAM" (1.53 to
   2.56 GB). They had started right after the same depth's pp run exited, and the
-  card still showed that process's VRAM as used (B-PP-SLOW-RUNS, which has the
-  readings). With every run waiting until the card shows under 1 GiB in use,
-  which took at most a second, all rounds ran.
+  card still showed that process's VRAM as used
+  (`docs/internals/disk-streaming.md` §3.8 has the mechanism; the readings are
+  in `docs/backlog.md` at `62d39ce7`, B-PP-SLOW-RUNS, "Readings"). With every
+  run waiting until the card shows under 1 GiB in use, which took at most a
+  second, all rounds ran.
 - **The random-id decode moved d0 and d8192 little** against the own-token
   figures: −9.8% against −9.2%, and −15.5% against −14.1%.
 

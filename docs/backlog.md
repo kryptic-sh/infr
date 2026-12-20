@@ -1581,35 +1581,7 @@ Mesa RADV 26.3.1, `main` at `8b9589ae`, `INFR_TOL_REFCACHE=on`; see the
 "linux-xtx" subsection of `docs/testing/gpu-tolerance.md`, "Shadow sweeps by
 device") shows the same first-position excess on `lfm3-f16` (`lfm3-q4` does not
 repeat it, below), so the symptom is not RDNA4-only; whether the cause is shared
-is not diagnosed (below). Prompt 0 first kl_max is 1.7203e-4 at pos 0 over the
-1.0000e-4 limit (about 10.2x the emulated offset, against about 11x on the RX
-9060 XT), and first kl_mean is 9.1058e-5 over 2.3032e-5; prompt 2 first kl_mean
-is 4.3115e-5 over 3.1631e-5 (`gpu`, `gpu-float-static`) and 3.3222e-5 over
-3.1757e-5 (`gpu-ub32`). The prefill excess on prompt 0 is smaller (kl_max
-2.3303e-5 against an offset of 6.7531e-6, inside its bound). Prompt 1 decode is
-also over its limit: kl_max 2.5843e-4 at pos 43 over 2.0920e-4, where the GPU
-sits closer to f32 (5.1191e-5) than to the emulation (2.5843e-4; offset
-8.3681e-5). The Raphael iGPU (`Vulkan1`, no coopmat) has no overrun: every
-`lfm3-f16` cell is inside its bounds, with GPU-vs-emulated kl_max at most
-2.4585e-6 (`gpu-ub32` prompt 2 decode). `gpu`, `lfm3-f16`, KL max, in order
-first, prefill, decode:
-
-| Prompt | Phase   | GPU vs f32 | Emulated offset | GPU vs emulated | GPU vs f32 / offset | GPU vs emulated / offset |
-| ------ | ------- | ---------- | --------------- | --------------- | ------------------- | ------------------------ |
-| p0     | first   | 1.2284e-4  | 1.6801e-5       | 1.7203e-4       | 7.3x                | 10.2x                    |
-| p0     | prefill | 1.1512e-5  | 6.7531e-6       | 2.3303e-5       | 1.7x                | 3.5x                     |
-| p0     | decode  | 2.9418e-6  | 1.2037e-6       | 5.6330e-6       | 2.4x                | 4.7x                     |
-| p1     | first   | 1.4898e-4  | 1.8629e-4       | 2.4267e-5       | 0.8x                | 0.1x                     |
-| p1     | prefill | 2.9820e-5  | 9.7053e-6       | 2.1849e-5       | 3.1x                | 2.3x                     |
-| p1     | decode  | 5.1191e-5  | 8.3681e-5       | 2.5843e-4       | 0.6x                | 3.1x                     |
-| p2     | first   | 2.1848e-5  | 2.3180e-5       | 7.9801e-5       | 0.9x                | 3.4x                     |
-| p2     | prefill | 1.5441e-5  | 5.9164e-6       | 2.0092e-5       | 2.6x                | 3.4x                     |
-| p2     | decode  | 1.3679e-5  | 8.7485e-6       | 1.2520e-5       | 1.6x                | 1.4x                     |
-
-On `lfm3-q4`, the RX 9060 XT's first-position miss does not reproduce on the
-XTX: `gpu-float`, `gpu-float-ub32` and `gpu-float-static` prompt 0 first kl_mean
-is 3.9621e-6 (offset 4.5143e-6, bound 2.0000e-5) and kl_max 6.1438e-6, both
-inside their bounds. Those runs fail only on the mixed prefill.
+is not diagnosed (below).
 
 **Diagnosed and mitigated on RDNA3 RADV (2026-12-17): row
 `radv-rdna3-float-coopmat-off`.** A 3-arm `measure_gpu_tolerance` check on the
@@ -1639,30 +1611,9 @@ for `vendor = amd, arch = AmdRdna3, driver = MESA_RADV`. Prefill cost on
 (`0.790x`, `-21.0%`), `pp512@d16384` `4775.13` to `3807.41` t/s (`0.797x`,
 `-20.3%`); K-quant models are unaffected.
 
-**Coopmat masked.** `INFR_NO_COOPMAT=1`,
-`INFR_DEV=Vulkan0 INFR_TOL_REFCACHE=on cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored only --test-threads 1 --no-capture --no-fail-fast -E 'test(=gpu_seam_tolerance_lfm3)'`
-at 45341d0b:
-
-- Summary: `Summary [ 317.038s] 1 test run: 1 passed (1 slow), 56 skipped`.
-- Every LFM3 float cell's shadow verdict is PASS. lfm3-f16 prompt 0 first kl_max
-  is 3.8309e-7 with coopmat masked, against 1.9181e-4 with coopmat on (the
-  shadow line, scored against the emulated reference; the like-for-like f32
-  distance is 1.379423e-4 → 3.830911e-7 below). The Int8 configs still fail on
-  their mixed phases, and `lfm3-q4 gpu-ub32` (Int8) prompt 1 is NOT_EMULATED
-  ("119 conflicted ops").
-
 **Per-kernel S5 cases, and the reading of them:** recorded in
 `docs/kernel-tuning.md`, "The coopmat accumulate bias and the fresh
 accumulators, measured".
-
-**GPU distance to the plain f32 reference.** First phase, lfm3-f16 `gpu`,
-coopmat on → masked (confounded, because the global mask also changes
-attention):
-
-- p0: kl_max 1.379423e-4 → 3.830911e-7; kl_mean 7.308972e-5 → 2.315413e-7.
-- p1: kl_max 1.909852e-4 → 6.613001e-7.
-- p2: kl_max 5.319119e-5 → 1.627132e-7.
-- lfm3-q4 gpu-float-static p1 first: kl_max 3.273888e-4 → 2.389575e-6.
 
 **Decision (owner, 2026-12-12): accuracy.** On RDNA4 under RADV, F16 and BF16
 float GEMMs take the fma GEMM by default: the tuning row

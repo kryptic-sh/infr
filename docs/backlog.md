@@ -2066,150 +2066,116 @@ larger model, and any RDNA3 part besides the XTX.
 
 **Kind:** Vulkan kernel + tuning optimization campaign for Intel Xe1 iGPU
 (`Vulkan0`, Mesa ANV 26.3.1) and NVIDIA GeForce MX550 (`Vulkan1`, driver
-620.73.04 until 2026-12-07, 620.85.02 since), closing every remaining loss cell
-vs `llama.cpp` (`d8c5a344f`) documented in
-`docs/perf/devices/{xe1-anv,mx550}.md`.
+620.85.02), closing every remaining loss cell vs `llama.cpp` (`d8c5a344f`)
+documented in `docs/perf/devices/{xe1-anv,mx550}.md`. The Raphael RADV
+`min_head_rows` figures and the S2a post-load fit measurements are in
+`docs/kernel-tuning.md` ("The MX550's reserves, measured" and the
+`attn_nc_fa.min_head_rows` paragraph).
 
-#### Slice 14A landed: what `attn_nc_fa.min_head_rows` still owes
+#### Open
 
-- **Raphael iGPU under the AMD Windows driver is not measured.** Under RADV it
-  is (below); the generic default `24` is what it takes on Windows too. Owed:
-  the cells and command the rows `intel-xe-lp-anv-integrated-nc-fa-head-rows`
-  and `nvidia-mx550-nc-fa-head-rows` record, with `min_head_rows={1,16,24,32}`,
-  3 interleaved rounds under `agent-lock perf`. Add a row for that class if `24`
-  loses.
-  - Intel Xe1 (`Vulkan0`, Mesa ANV 26.3.1), `1` / `16` / `32`: `pp24@8k` 139.9 /
-    139.8 / 124.1, `pp28@8k` 162.9 / 162.8 / 135.4, `pp24@16k` 112.0 / 112.1 /
-    88.1, `pp28@16k` 130.4 / 130.4 / 93.0 t/s.
-  - NVIDIA MX550 (`Vulkan1`, 620.85.02), `1` / `32`: `pp24@8k` 352.1 / 371.5,
-    `pp28@8k` 408.3 / 407.2, `pp24@16k` 285.0 / 295.8, `pp28@16k` 333.4 / 316.6
-    t/s. Only 24 and 28 rows were measured on the MX550 at this default; the
-    floor `28` is between the two cells, not bisected.
+- **`attn_nc_fa.min_head_rows`, Raphael iGPU under the AMD Windows driver is not
+  measured.** Under RADV it is; the generic default `24` is what Windows takes.
+  Owed: the cells and command the rows
+  `intel-xe-lp-anv-integrated-nc-fa-head-rows` and
+  `nvidia-mx550-nc-fa-head-rows` record, with `min_head_rows={1,16,24,32}`, 3
+  interleaved rounds under `gatr perf`. Add a row for that class if `24` loses.
 - **Only one-KV-head shapes were measured** (`gemma-3-1b-it`). Models with 2 KV
   heads cross the default floor `24` at 12 rows and 3-head ones at 8 rows; none
   was benchmarked.
-
-#### MX550 `load@4k`: the attention gap (re-measured 2026-12-13)
-
-At the default chunk, `load@4k` is -16% against `llama.cpp` (1,237 vs 1,479 t/s,
-load 1.68 at the start), with no run in the slow mode. It is attention:
-`attn_nc_fa_hd128_g2` takes 2.13 s of a pass against about 1.40 s for
-`llama.cpp`'s `FLASH_ATTN_EXT`. The measurement, chunk A/B, op profiles and the
-ruled-out `attn_nc_fa.pv_unroll8` and `attn_nc_fa.gqa_heads` are in
-`docs/perf/devices/mx550.md`, "2026-12-13: `load@4k` at the default chunk".
-
-- **Landed after that profile:** the P·V reorder of 2026-12-14 (`pp4096` prefill
-  throughput +15.1% on the MX550; `docs/perf/devices/mx550.md`, "2026-12-14:
-  `attn_nc_fa` P·V reorder"). The gap against `llama.cpp` and the
-  `attn_nc_fa_hd128_g2` op profile above are owed a re-measure.
-- **Larger row tile (BM 64): exists and was measured.** It is
-  `attn_nc_fa.rows = 64` (`-DROWS64`, `docs/kernel-tuning.md`), off by default
-  because it loses at depth on both devices; its table is in that paragraph.
-- **Further options:** a subgroup variant of `attn_nc_fa`, and f16 math. Both
-  need tolerance rows before they land.
-- Slice 14B below is the older plan for the same kernel; its `-59%` and its
-  62.1% / 4.8 ms profile were taken in the slow mode.
-
-#### Post-load fit and the reserve (S2a, 2026-12-09)
-
-What S2b has to weigh from it:
-
-- **The ring no longer pads the post-KV margin.** Before S2a the re-clamp read
-  the room with the ring held, so on every device that counts the ring the run
-  had `POST_KV_DEVICE_RESERVE` plus the ring's 128 MiB once the ring was freed.
-  Now it has the reserve alone. The 181 MiB of growth the reserve was sized on
-  fits under 256 MiB, but the gemma-4-31B `INFR_VRAM_LIMIT`-tight re-check on
-  the RX 7900 XTX is owed before the reserve is resized.
-- **Test mirrors outside the seam still add the whole ring:**
+- **MX550 `load@4k` attention gap.** At the default chunk it is -16% against
+  `llama.cpp` (1,237 vs 1,479 t/s) and it is attention
+  (`docs/perf/devices/mx550.md`, "2026-12-13: `load@4k` at the default chunk").
+  The P·V reorder and the f16 K/V staging (`e3157fa9`) landed after that
+  profile: re-measure the gap and the `attn_nc_fa_hd128_g2` op profile, and
+  `gemma-3-1b-it` `load@8k` (-53% was taken on a 128-row chunk). Further
+  options, each needing tolerance rows first: a subgroup variant of
+  `attn_nc_fa`, and f16 math.
+- **`attn_nc_fa.comp` levers `e3157fa9` did not ship** (the diagnosis is in
+  `docs/kernel-tuning.md`, the `attn_nc_fa` paragraphs): `BN = 32` (about 22.4
+  KB shared, 2 WGs/SM on the MX550, a figure from before `e3157fa9`, which cut
+  the hd=128 BM=32 tile to 27,520 bytes; `BN` is still `64u` in
+  `attn_nc_fa.comp`), 4–5 barriers per block instead of 15 (also a
+  pre-`e3157fa9` figure), and higher `4×4`/`4×8` register blocking. Also the Xe1
+  cell `gemma-3-1b-it` `load@16k`, which still loses (-7%,
+  `docs/perf/devices/xe1-anv.md`).
+- **The post-KV margin lost the ring's padding in S2a.** The re-clamp now has
+  `POST_KV_DEVICE_RESERVE` alone; the gemma-4-31B `INFR_VRAM_LIMIT`-tight
+  re-check on the RX 7900 XTX is owed before the reserve is resized
+  (`B-MX550-VRAM-RESERVES`).
+- **Test mirrors outside the seam still add the whole upload ring:**
   `MOE_UPLOAD_STAGING` in `crates/infr-llama/tests/cpu_backend.rs`
   (`resident_run_need`), `OpenedRoom::staging` in
   `crates/infr-llama/tests/support/hostroom.rs` and the resident floor in
-  `tests/support/placement_room.rs`, described in
-  `docs/testing/gpu-tolerance.md`. They now overstate a run's need by the ring,
-  so they skip or pick rooms conservatively; not changed in S2a (outside its
-  file set).
+  `tests/support/placement_room.rs`. They overstate a run's need by the ring, so
+  they skip or pick rooms conservatively.
 
-2026-12-13: no resize is pending; see the decision in `B-MX550-VRAM-RESERVES`.
+#### Slice 15 follow-ups (the decode row, `docs/perf/devices/mx550.md`, "LM head logits in device memory")
 
-#### Profiled Next Optimization Slices (Ready to Pick Up Cold)
+- **One-shot scopes price the decode row even where it is placed direct.**
+  `PlacementPins::logits_direct` is set only on a session's own pins
+  (`with_decode_logits_of`); `enter_backend_scope`, `PlacementPins::default()`
+  scopes and the multi-device wrappers have no `VulkanBackend` to ask, so
+  `logits_row_bytes` charges the row there. It errs safe, but two entry points
+  can fit the same model differently on the RX 7900 XTX. Fix: carry the choice
+  on the `Backend` (a trait method, or the capabilities) so every scope can read
+  it.
+- **The MTP head and MTP verify paths have no test** that their logits are the
+  step's own: no MTP model was in the HF cache on the machine that wrote the
+  change. Both read through `HostLogits::read`.
+- **Per-call logits outputs still write host memory:** the MTP verify batch, the
+  prefill logits tap and the MTP head (`HostLogits::direct`). A device buffer of
+  that size is priced by no reserve; bounded device-side staging (a fixed number
+  of rows per copy) would give them the decode row's speedup.
+- **Multi-device backends keep the direct write:** a tensor, expert or pipeline
+  parallel backend's buffers are not plain Vulkan buffers, so
+  `infr_vulkan::mapped_device_local` returns `None` and the decode row writes
+  host memory on ranks that are discrete Vulkan devices. The pipeline backend's
+  `copy_buffer` does not copy across its devices, so the fix there needs the
+  copy on the rank that holds the LM head.
+- **The DiffusionGemma denoise LM head** still writes its CPU/Metal `Readback`
+  `logits_buf` directly (on Vulkan it writes the `sc_ping` pair).
+- **`lm_head` grid:** its 75,968 workgroups go out as a 65535×2 grid, leaving
+  55,102 idle; an even split in `Recorder::wide_grid` is bit-identical and took
+  `lin_vocab_out` from 2.37 to 2.2 ms (one profile, while the host write still
+  dominated). Re-measure after the decode-row fix.
 
-2. **Slice 15 follow-ups (the decode row's fix and its root cause:
-   `docs/perf/devices/mx550.md`, "LM head logits in device memory"):**
-   - **One-shot scopes price the decode row even where it is placed direct.**
-     `PlacementPins::logits_direct` is set only on a session's own pins
-     (`with_decode_logits_of`); `enter_backend_scope`,
-     `PlacementPins::default()` scopes and the multi-device wrappers have no
-     `VulkanBackend` to ask, so `logits_row_bytes` charges the row there. It
-     errs safe (a shorter fit, never an unpriced device row), but two entry
-     points can fit the same model differently on the RX 7900 XTX. Fix: carry
-     the choice on the `Backend` (a method on the trait, or the capabilities) so
-     every scope can read it.
-   - **The MTP head and MTP verify paths have no test** that their logits are
-     the step's own: no MTP model was in the HF cache on the machine that wrote
-     the change. Both read through `HostLogits::read`.
-   - **Per-call logits outputs still write host memory:** the MTP verify batch
-     (`m` rows, the whole history on a full reprefill), the prefill logits tap
-     and the MTP head (`HostLogits::direct`). A device buffer of that size is
-     priced by no reserve; bounded device-side staging (a fixed number of rows
-     per copy) would give them the decode row's speedup.
-   - **Multi-device backends keep the direct write:** a tensor, expert or
-     pipeline parallel backend's buffers are not plain Vulkan buffers, so
-     `infr_vulkan::mapped_device_local` returns `None` and the decode row writes
-     host memory on ranks that are discrete Vulkan devices. The pipeline
-     backend's `copy_buffer` does not copy across its devices, so the fix there
-     needs the copy on the rank that holds the LM head.
-   - **The DiffusionGemma denoise LM head** still writes its CPU/Metal
-     `Readback` `logits_buf` directly (on Vulkan it writes the `sc_ping` pair).
-   - **`lm_head` grid:** its 75,968 workgroups go out as a 65535×2 grid, leaving
-     55,102 idle; an even split in `Recorder::wide_grid` is bit-identical and
-     took `lin_vocab_out` from 2.37 to 2.2 ms (one profile, measured while the
-     host write still dominated). Re-measure after this fix.
-3. **Slice 16 — Optimize `attn_partial_mrows.comp` (`Xe1` & `MX550`
-   `pp2`/`pp4`/`pp8@depth`, -11% to -49%):**
-   - `INFR_PROF_OPS=1` on `Xe1 Q17 pp4@8k` proved `attn_partial_mrows_c256_bda`
-     takes **67.6% of total GPU time (4.4 ms/layer)**.
-   - Head sharing now exists behind `attn_mrows.gqa_heads` and lost on the Xe1
-     and MX550 (figures in `docs/kernel-tuning.md`); native SIMD16 reduction
-     (16b) remains.
-   - Open, `attn_mrows.gqa_heads` (default 1, figures in
-     `docs/kernel-tuning.md`): the same A/B on other devices, the RX 7900 XTX
-     under RADV among them (the orchestrator's follow-up); d32768, which was not
-     run; and `gqa_heads` 4 beyond the two cards measured.
-   - 16b: the SIMD16 path (`attn_mrows.subgroup`, default 32, `_sg16` builds;
-     not bit-identical to the 32-lane builds) is enabled on integrated Intel Xe1
-     under Mesa ANV by `intel-xe-lp-anv-integrated-mrows-sg16`, with the Xe1
-     depth A/B, d4096 accuracy measurements, and per-kernel `attn_mrows`
-     precision coverage (`sg32` and `sg16`, `measure_reduction_orders`
-     bit-for-bit) in `docs/kernel-tuning.md` and `docs/perf/devices/xe1-anv.md`.
-   - Open: why pp8@d8192 is flat on the Xe1 under `gqa_heads` when pp4 loses
-     most of its rate. Whether pp8 takes this tier at all at that depth was not
-     checked.
-   - Not done, 2026-12-15: `attn_partial` could share heads the same way,
-     bit-identically. At the defaults (`attn_mrows.min_rows` 12,
-     `attn_mrows.min_kv` 8192), rows 2-11 at depth, and every row count below 64
-     at shallow kv, take `attn_partial`; a device row that lowers `min_rows` to
-     4 leaves only rows 2-3 there. Decode is covered only where `attn_decode`'s
-     `-DGQA_G` builds reach: hd 128 without a window
-     (`attn_split.decode_gqa_heads`). Sharing in `attn_partial` would need its
-     own parameter, `attn_split.gqa_heads`, over the f16 static hd=128 builds
-     (bound and `_bda`). The cheaper route (lower `attn_mrows.min_rows` so 2-3
-     rows take the shared mrows builds) is no longer worth trying while sharing
-     loses on the measured devices.
-4. **Slice 17 — Bonsai short turns & MX550 `B17` decode
-   (`Xe1 B17 pp2/pp4/pp8@d0` -11% to -33%, `MX550 B17 tg128` -2.0%):**
-   - `INFR_PROF_OPS=1` on `Xe1 B17 pp4@d0` and `pp8@d0` proved **93.7%–94.0%**
-     of GPU time is in `native_mmv_mrow_q2_0_o4`. Allow
-     `native_mmv_q2_warp_mrow.comp` (already built and verified bit-exact) to
-     serve ordinary `m = 2..8` `Q2_0` prefills under a tuning gate, and squeeze
-     +3% out of `native_mmv_q2_warp_k16_nr1` on MX550 to flip `B17 tg128`
-     (`124.4` vs `127`), `tg64@2k` (`93.9` vs `94.36`), and `tg256@2k` (`92.8`
-     vs `95`) into wins.
-5. **Slice 18 — Intel Xe1 `pp512` (`-10.5%` to `-33%`) & full fresh re-sweep:**
-   - Profile `native_gemm_mmq_wide.comp` `-DACT_LO` (`B-DP4A-GEMMA3-INT8`) on
-     Intel Xe1 vs `llama.cpp` to close remaining `pp512` gaps without
-     compromising `gemma-3` accuracy; re-sweep all cells (including stale `‡`
-     Bonsai rows) and update `docs/perf/devices/{xe1-anv,mx550}.md` and
-     `docs/perf/results.md`.
+#### Slice 16 — `attn_partial_mrows.comp` (`Xe1` & `MX550` `pp2`/`pp4`/`pp8@depth`, -11% to -49%)
+
+Evidence: `INFR_PROF_OPS=1` on `Xe1 Q17 pp4@8k`: `attn_partial_mrows_c256_bda`
+is 67.6% of GPU time (4.4 ms/layer). `attn_mrows.gqa_heads` and
+`attn_mrows.subgroup` are in `docs/kernel-tuning.md`.
+
+- `attn_mrows.gqa_heads` (default 1): the same A/B on other devices, the RX 7900
+  XTX under RADV among them; d32768, which was not run; and `gqa_heads` 4 beyond
+  the two cards measured.
+- Why pp8@d8192 is flat on the Xe1 under `gqa_heads` when pp4 loses most of its
+  rate. Whether pp8 takes this tier at all at that depth was not checked.
+- `attn_partial` could share heads the same way, bit-identically. At the
+  defaults (`attn_mrows.min_rows` 12, `attn_mrows.min_kv` 8192), rows 2-11 at
+  depth, and every row count below 64 at shallow kv, take `attn_partial`; a
+  device row that lowers `min_rows` to 4 leaves only rows 2-3 there. Decode is
+  covered only where `attn_decode`'s `-DGQA_G` builds reach: hd 128 without a
+  window (`attn_split.decode_gqa_heads`). Sharing in `attn_partial` would need
+  its own parameter, `attn_split.gqa_heads`, over the f16 static hd=128 builds
+  (bound and `_bda`). Lowering `attn_mrows.min_rows` so 2-3 rows take the shared
+  mrows builds is not worth trying while sharing loses on the measured devices.
+
+#### Slice 17 — Bonsai short turns & MX550 `B17` decode (`Xe1 B17 pp2/pp4/pp8@d0` -11% to -33%, `MX550 B17 tg128` -2.0%)
+
+`INFR_PROF_OPS=1` on `Xe1 B17 pp4@d0` and `pp8@d0`: 93.7%–94.0% of GPU time is
+in `native_mmv_mrow_q2_0_o4`. Allow `native_mmv_q2_warp_mrow.comp` (built and
+verified bit-exact) to serve ordinary `m = 2..8` `Q2_0` prefills under a tuning
+gate, and squeeze +3% out of `native_mmv_q2_warp_k16_nr1` on the MX550 to flip
+`B17 tg128` (`124.4` vs `127`), `tg64@2k` (`93.9` vs `94.36`) and `tg256@2k`
+(`92.8` vs `95`) into wins.
+
+#### Slice 18 — Intel Xe1 `pp512` (`-10.5%` to `-33%`) and a full fresh re-sweep
+
+Profile `native_gemm_mmq_wide.comp` `-DACT_LO` (`B-DP4A-GEMMA3-INT8`) on Intel
+Xe1 against `llama.cpp` to close the remaining `pp512` gaps without compromising
+`gemma-3` accuracy; re-sweep all cells (including stale `‡` Bonsai rows) and
+update `docs/perf/devices/{xe1-anv,mx550}.md` and `docs/perf/results.md`.
 
 ### B-NEXTGEN-VULKAN-CAPS — audit existing capability usage and add next-gen NVIDIA/AMD probes & opt-in kernels (2026-12-05)
 
@@ -3930,18 +3896,23 @@ shrink the slab for the 32-row tile.
 
 ### B-MX550-SLOW-MODE — the MX550 drops into a slow mode under sustained prefill, default config included (2026-12-01)
 
+**Kind:** device or driver behaviour on the NVIDIA MX550 (TU117, proprietary
+driver with GSP firmware), cause outside infr not pinned down; the submit
+splitter bounds it. The diagnosis, the rep counts and the 2026-12-12 and
+2026-12-14 recurrences at the default chunk are in `docs/internals/dispatch.md`,
+"The MX550's slow mode under sustained prefill". The deep fill
+(`infr bench -p 0 -n 512 -d 4096 -r 3`) stalls within one process and is the
+quickest repro.
+
 - **Next:** each of these is a system change on the laptop, and the owner
-  deferred all three (2026-12-01, no rush):
-  - **GSP off, deferred:** the laptop runs the `nvidia-open` kernel modules,
-    which always use the GSP firmware, so `NVreg_EnableGpuFirmware=0` needs the
-    closed modules instead.
-  - **NVK (B-MX550-NVK), deferred:** `vulkan-nouveau` is installed, but it runs
-    only with the GPU bound to the `nouveau` kernel driver.
-  - **A lower power limit, deferred:** `nvidia-smi -pl`, root.
-
-  The same alternation then shows which of them, if any, removes the stall. The
-  deep fill above is the quickest repro: it stalls within one process.
-
+  deferred all three (2026-12-01, no rush); the same alternation then shows
+  which of them, if any, removes the stall:
+  - **GSP off:** the laptop runs the `nvidia-open` kernel modules, which always
+    use the GSP firmware, so `NVreg_EnableGpuFirmware=0` needs the closed
+    modules instead.
+  - **NVK (`B-MX550-NVK`):** `vulkan-nouveau` is installed, but it runs only
+    with the GPU bound to the `nouveau` kernel driver.
+  - **A lower power limit:** `nvidia-smi -pl`, root.
 - **Risk elsewhere:** `gemm.kq_fma` was written for GCN (an RX 580 under RADV,
   PRs 105 to 107 and 112). Whether any other device shows a slow mode like this
   is not known; the RX 580 contributor's issue (#124) is the place to ask for an
@@ -5047,47 +5018,6 @@ discrete-GPU results are in `docs/perf/vulkan-q4k-packed-meta.md`.
   and has no twin either. Each would need its own bit-identity check and a
   measurement on a device it reaches.
 
-### B-INTEL-IGPU — the first run on an Intel iGPU: what failed and why (2026-11-27)
-
-**Kind:** findings from a run, the fixes in progress and queued.
-
-The laptop's NVIDIA MX550 (TU117) was not run: its module did not load
-(driver/library mismatch after a kernel package update, pending a reboot). No
-NVIDIA result exists yet.
-
-Not checked: whether the AMD iGPU (B-DP4A-GEMMA3-INT8, the same symptom) is owed
-a row of its own; that needs `infr tune check` on it.
-
-- **`gemv.kq_fma` on this class: measured 2026-11-27, not taken.** With the
-  `device.i8_dot` row on, the tg128 figures are in `perf/devices/xe1-anv.md`
-  (`-r 3`, alternated, load under 1.6), and `infr tune check` passes with it on
-  gemma-3-1b, Qwen3-0.6B and LFM3-1.7B. The distance does not move one way:
-  gemma-3's decode KL improves in every run (`gpu` mean 1.975e-5 to 1.874e-5),
-  Qwen3-0.6B's `gpu` run improves (mean 1.730e-6 to 1.061e-6) while its
-  `gpu-ub32` decode gets further (mean 1.039e-6 to 1.517e-6, max 1.072e-5 to
-  2.343e-5), and LFM3's `gpu` decode mean goes from 1.392e-7 to 1.409e-7.
-  AGENTS.md takes a speed change only with no accuracy drawback. **The owner
-  declined it on 2026-11-27**: the rule holds even where every run stays inside
-  its bounds. Revisit now: the `device.i8_dot` row is gone (replaced by
-  `intel-xe-lp-anv-integrated-mmq-lo`), which was this entry's condition; the
-  figures above were taken with the dot off and are not the ones to decide on.
-- **The VRAM-limit tests disagree with ANV's budget.**
-  `vram_limit_tests::auto_ctx_before_the_load_is_the_ctx_after_it`: Qwen3-0.6B
-  under a 1400 MiB limit opened with 1576 tokens and ran with 1125 ("27525120
-  bytes promised and not held"), and under 1600 MiB opened with 3652 and ran
-  with 2710. `explicit_ctx_short_of_the_room_after_the_weights_is_refused` was
-  served in Q8_0/Q8_0, not f16. This is probably the same as group 4 above: what
-  ANV's memory budget reports on this unified-memory device. Not investigated.
-
-**The model tolerance gates skipped on this laptop until the margin scaled.** On
-a unified-memory device the harness required free host memory of twice the model
-plus a fixed `UNIFIED_HOST_MARGIN`, which a 15 GiB host never has. The margin is
-now `unified_host_margin` (`tests/support/hostroom.rs`), the smaller of that cap
-and a share of total host memory (`infr_plat::mem::total`), and the rule has one
-copy. The small catalogue models (Qwen3 0.6B and 1.7B, Qwen2.5 0.5B, Gemma 3 1B,
-Qwen3.5 0.8B, ERNIE 4.5 0.3B Q4 and F16, Llama 3.2 1B, LFM3 1.7B) are cached on
-the laptop; their gate run on the iGPU is the next result to record here.
-
 ### B-INTEL-IGPU-PERF — optimizing for Intel integrated GPUs (2026-11-27)
 
 **Kind:** performance work, in progress. The Intel iGPU correctness slices and
@@ -5396,8 +5326,9 @@ draft head's cache before the check (still refused before any rotation).
 The Vulkan RoPE shaders compute their angles and their sine and cosine from a
 shared include (`crates/infr-vulkan/shaders/rope_angle.glsl`) instead of the
 GLSL built-ins, because Mesa ANV's built-ins missed the CPU reference
-(B-INTEL-IGPU). Metal still calls the built-ins: `rope_ffn.metal` (its three
-rope kernels, which compute the frequency in the shader with `pow`) and
+(`docs/testing/gpu-tolerance.md`, "The Intel Xe1 bring-up gate runs and the RoPE
+fix on the AMD GPUs"). Metal still calls the built-ins: `rope_ffn.metal` (its
+three rope kernels, which compute the frequency in the shader with `pow`) and
 `attention.metal` (the MLA rope). The library is not built with fast math
 (`Pipelines::build` calls `set_fast_math_enabled(false)`), so the claim that the
 built-ins take the fast path no longer holds; but the `pow` defect stands, since
@@ -9109,39 +9040,24 @@ does not change this, and it does not hide the bias where the offset is small
 block growth the reserve pays for
 
 `memory.guard_headroom_mib` and `memory.post_kv_reserve_mib` exist (default 256
-MiB) and the guard, the fit and the VRAM-first KV placement read one snapshot
-value. A 32 MiB post-KV reserve on the MX550 was tried again on 2026-12-12 after
-the two placement defects it exposed were fixed; the row shipped on 2026-12-13
-and was removed the same day after a deep fill, so the MX550 uses the
-generic 256.
+MiB); the MX550 uses the generic 256. The runs, the sizing and its decision, the
+removed 32 MiB row and its deep fill, the post-S4c bisection (smallest passing
+reserve in (124, 128] MiB), the spill-rung refusal and the user-set q8_0 deep
+fill are in `docs/kernel-tuning.md`, "The MX550's reserves, measured".
 
-Recorded in `docs/kernel-tuning.md`, "The MX550's reserves, measured": the
-2026-12-12 runs and the two gaps they closed, the ring lever, the weight
-overhead, the 32 MiB row and the deep fill that removed it, the up-front
-refusals, the pre-load and load pricing, the reserve sizing and its decision,
-the premise cases and the red test.
+**Open: a post-KV reserve row.** One would need a margin above 128 MiB and a
+deep fill, as the 32 MiB row did before it was removed.
 
-Still open from those: a MoE measurement (Qwen3-30B-A3B) is still owed before
-the `nvidia-mx550-weight-overhead` row is trusted for paged loads. The up-front
-refusals were not re-measured at 16k and 32k with the spill on (the `infr bench`
-cells at those depths were not run after the change).
-
-**Open: the guard headroom (`memory.guard_headroom_mib`, formerly the
-`GUARD_HEADROOM` constant in `infr-vulkan`).** The 2026-12-13 reserve decision
-(`docs/kernel-tuning.md`, "The MX550's reserves, measured") covers only the
-post-KV reserve. No decision was made about the guard headroom: it is still the
-fixed generic 256 MiB default, owed either sizing from what it guards or an
+**Open: the guard headroom (`memory.guard_headroom_mib`).** The 2026-12-13
+reserve decision covers only the post-KV reserve. The guard headroom is still
+the fixed generic 256 MiB default, owed either sizing from what it guards or an
 explicit decision to keep it. The 2026-12-07 owner decision asked for both
-reserves to be sized from what each guards; constraints that still apply to this
-one:
+reserves to be sized from what each guards; constraints that still apply:
 
 - Never undercut today's margin on a large heap where it was measured necessary:
   no return of the gemma-4-31B mid-prefill failure the code's docs describe,
   re-checked with `INFR_VRAM_LIMIT`-tight runs.
 - The budget guard and `kv_stays_in_vram` agree to the byte.
-
-A row is open: it would need a margin above 128 and a deep fill, as the 32 MiB
-row did before it was removed.
 
 Starting point from the orchestrator's read, unconfirmed: the pool's plan
 (`heapr`'s `plan`, read by `check_vram_commit`) may already charge the block
@@ -9149,51 +9065,47 @@ rounding exactly, which would leave the guard headroom covering only
 driver-internal memory and alignment (the pool's first block is 4 MiB,
 B-POOL-GROWING-BLOCKS).
 
-One design to evaluate, open and possibly overtaken by plan 36 (heapr): where
+One design to evaluate, possibly overtaken by plan 36 (heapr): where
 `VK_EXT_memory_budget` is present, measure the driver's overhead live (its
 reported use minus the backend's tally) after the weight load and after the
 warmup, and reserve that plus a stated growth margin; keep a conservative
 fallback without a live budget.
 
-Still owed: the Qwen3-30B-A3B paged-model measurement above, and a check that
-`auto` leaves the ring alone on a Windows discrete device (it keys on the raw
-`heapBudget` of a separate small BAR heap, measured on the MX550 only).
+**Still owed (measurements):**
 
-**KV fit slice, findings 2026-12-13 (the automatic q8 removal and the spill
-default).**
+- A MoE measurement (Qwen3-30B-A3B, a paged load) before the
+  `nvidia-mx550-weight-overhead` row is trusted for paged loads.
+- The up-front refusals at 16k and 32k with the spill on (the `infr bench` cells
+  at those depths were not run after the change).
+- A check that `memory.staging_ring = auto` leaves the ring alone on a Windows
+  discrete device (it keys on the raw `heapBudget` of a separate small BAR heap,
+  measured on the MX550 only).
+
+**KV fit slice, still open (2026-12-13):**
 
 - **The retake order is tested as pure logic only.** `retake_needed` and
-  `adopt_retake` (`a_resident_spill_that_passes_beats_a_streamed_serve`) pin
-  that a resident spill that passes its room and host checks is kept, and that a
-  refusal or a failing resident spill retakes the fit with the weights paged or
-  streamed. The retake itself (`paged_preload_fit`, `streamed_preload_fit`) is
-  not exercised on a model that needs it: Qwen3-30B-A3B and gemma-4-12B are not
+  `adopt_retake` (`a_resident_spill_that_passes_beats_a_streamed_serve`) are
+  pinned; the retake itself (`paged_preload_fit`, `streamed_preload_fit`) is not
+  exercised on a model that needs it: Qwen3-30B-A3B and gemma-4-12B are not
   cached here, and Qwen3-0.6B at the room where its f16 cache holds half the
   minimum spills at the minimum (the resident spill passes), so it never reaches
-  the retake. `a_streamed_spill_is_priced_before_an_automatic_host_tier` is an
-  explicit-context test; the default context's adoption of a streamed spill (a
-  resident spill that fails its checks, retaken into one that passes) is
-  unexercised. An earlier tree retook before the spill and served Qwen3-0.6B at
-  2048 streamed there (MX550, Vulkan1); the decided order (clamp, then spill
-  with the weights resident, streaming last) replaced it.
+  the retake. The default context's adoption of a streamed spill is unexercised.
 - **`type_k_specified` is set by the environment layer only.**
-  `kv.overflow_specified` now follows any layer (`PartialConfig::is_path_set`);
+  `kv.overflow_specified` follows any layer (`PartialConfig::is_path_set`);
   `kv.type_k` / `kv.type_v` set in the TOML file or by `--set` leave their
   `*_specified` flags false, which the SWA ring gate and the no-format-set paths
-  read. Not changed in this slice; whether a TOML-set format should count as
-  specified needs checking against those readers.
+  read. Whether a TOML-set format should count as specified needs checking
+  against those readers.
 - **`reclamp_ctx_to_live_room` returns the formats it was given.** With no q8
   rung it never changes them, so `LiveCtx::k_fmt` / `v_fmt` and the runner's
-  handling of a re-pinned format are now pass-through; left in place to keep the
-  slice to the rung. Simplify them in a later cleanup.
-- **Not exercised here:** the tests that skip without a model
+  handling of a re-pinned format are pass-through. Simplify them in a cleanup.
+- **Not exercised:** the tests that skip without a model
   (`a_paged_default_context_just_above_the_minimum_generates`,
   `default_ctx_pages_a_model_past_the_limit_instead_of_refusing`,
   `default_ctx_streams_a_dense_model_past_the_limit_instead_of_refusing`,
-  `auto_ctx_prefills_full_chunks_on_a_large_model`) passed in about 5 ms: their
-  models (Qwen3-30B-A3B, gemma-4-12B) are not cached here. The spill default on
-  an MoE model's expert placement and on the Windows and RX 7900 XTX devices is
-  unmeasured, and so are the 16k and 32k `infr bench` cells with the spill on.
+  `auto_ctx_prefills_full_chunks_on_a_large_model`). The spill default on an MoE
+  model's expert placement and on the Windows and RX 7900 XTX devices is
+  unmeasured.
 
 ### B-UMA-BUDGET-DRIFT-TESTS — VRAM tests on the Xe1 still read a system-wide budget as the process's own (2026-12-13)
 
@@ -13386,8 +13298,8 @@ iGPUs, take the same rows. The MX550 rows, by contrast, are pinned by
 - **What it would take:** pin the rows by `device_id` until other parts are
   measured, or give `intel_shader_core_count` iGPU ids and scale by EU count.
   The latter moves that function away from llama.cpp, which it copies word for
-  word today. B-INTEL-IGPU records the same Xe-LP-only evidence for one row, not
-  for the others.
+  word today. The first Intel Xe1 gate runs (`docs/testing/gpu-tolerance.md`)
+  record the same Xe-LP-only evidence for one row, not for the others.
 
 ### B-MX550-ROWS-ON-WINDOWS — the MX550 rows also apply under the Windows NVIDIA driver (2026-12-07)
 

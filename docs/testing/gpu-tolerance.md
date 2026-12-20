@@ -1817,10 +1817,9 @@ matrix, 4x8-bit packed integer dot products accelerated, 15 GiB of host memory
 in all.
 
 **The model-free GPU gate on `INFR_DEV=Vulkan0`.** This was the gate filter in
-`docs/testing/gpu-tolerance.md` "Running it", restricted to the kernel parity
-binaries, `seam_op_parity` and `test(gpu_synthetic)`, release build at
-`2813f6e4`, run serially: 484 run, 475 passed, 9 failed. The failures fall into
-four groups.
+"Running it" (below), restricted to the kernel parity binaries, `seam_op_parity`
+and `test(gpu_synthetic)`, release build at `2813f6e4`, run serially: 484 run,
+475 passed, 9 failed. The failures fall into four groups.
 
 1. **RoPE missed the reference on Intel:** fixed in `8e0a650a` (every rotary
    shader takes its angle from `rope_angle.glsl`; `rope_angle_matches_f64`,
@@ -6686,9 +6685,10 @@ and it is needed on the inputs of every format.
 The int8 figures move a lot between computations that are no less accurate than
 each other: the same kernel set gives 1.09e-2 on one device and 1.35e-2 on the
 other, and `dp4a_kq=false` lowers the 180-token prompt's prefill mean on one
-device and raises it on the other (above). The Intel figures (B-INTEL-IGPU:
-prefill mean 6.20e-2, decode 5.94e-2 on the same prompt) are larger than both
-AMD devices' by a factor of four to six. On the Intel iGPU that is the same
+device and raises it on the other (above). The Intel figures ("The Intel Xe1
+bring-up gate runs and the RoPE fix on the AMD GPUs (2026-11-27 to 2026-12-17)",
+above: prefill mean 6.20e-2, decode 5.94e-2 on the same prompt) are larger than
+both AMD devices' by a factor of four to six. On the Intel iGPU that is the same
 rounding landing differently: the `dp4a_kq` tile is as accurate there as the
 `mmq` tile, the two differ in the model by at most 3.7e-5 of the row RMS, and
 that alone moves the 180-token prompt's prefill mean from 6.17e-3 to 5.69e-2

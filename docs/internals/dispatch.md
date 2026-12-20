@@ -789,11 +789,11 @@ The experiment code is not in the tree.
 
 Moved here on 2026-12-21 from the backlog's `B-MX550-SLOW-MODE` entry.
 
-**Kind:** device or driver behaviour, cause outside infr not pinned down; worked
-around by the submit splitter, which bounds it. On the NVIDIA MX550 (TU117,
-proprietary driver 620.73.04 with its GSP firmware on, 30 W power limit, runtime
-D3 off, kernel 7.3.6), Qwen3-0.6B Q4_K_M, `INFR_DEV=Vulkan1`,
-`infr bench -p 2048 -n 0` with
+Device or driver behaviour, cause outside infr not pinned down; worked around by
+the submit splitter, which bounds it. On the NVIDIA MX550 (TU117, proprietary
+driver 620.73.04 with its GSP firmware on, 30 W power limit, runtime D3 off,
+kernel 7.3.6), Qwen3-0.6B Q4_K_M, `INFR_DEV=Vulkan1`, `infr bench -p 2048 -n 0`
+with
 `--set kernels.vulkan.tune.gemm.kq_fma=true --set kernels.vulkan.tune.gemv.kq_fma=true`,
 one forward of a process can run for 17.2 to 24.0 s of GPU busy time against 0.4
 to 0.8 s, and the splitter arms. All runs were alternated under
@@ -804,7 +804,7 @@ to 0.8 s, and the splitter arms. All runs were alternated under
   (probe): 3 of 3. So the per-forward `kq_splitk_part` allocation is not the
   trigger.
 - **The same with `INFR_SUBMIT_DISPATCHES=16` from the start:** a slow rep in 3
-  of 3 (the t/s are in `perf/devices/mx550.md`). So a long submit is not the
+  of 3 (the t/s are in `../perf/devices/mx550.md`). So a long submit is not the
   trigger either.
 - **One k slice** (`gemm.kq_fma_split_k = false`): 0 of 4 at `-r 3` but 3 of 3
   at `-r 6`. Split-K brings it on sooner; it does not cause it.
@@ -817,7 +817,7 @@ to 0.8 s, and the splitter arms. All runs were alternated under
   - Settings: the default config, or the same with `gemv.kq_fma` off as well.
     That leaves nothing fp32 in the run.
   - One chunk's forward was far slower than its neighbours (the figures are in
-    `perf/devices/mx550.md`).
+    `../perf/devices/mx550.md`).
   - In the logged run the chunks after it took 1107, 491 and 326 ms before
     returning to normal.
 
@@ -826,16 +826,16 @@ to 0.8 s, and the splitter arms. All runs were alternated under
 
 - **Decode at depth:** `-n 512 -d 4096 -r 3`, three processes each way, the row
   `nvidia-mx550-gemv-kq-fma` against `gemv.kq_fma` off. No slow rep, every
-  spread 0.1 to 0.2%; the tg512 figures are in `perf/devices/mx550.md`, so the
-  decode row is not what brings it on.
+  spread 0.1 to 0.2%; the tg512 figures are in `../perf/devices/mx550.md`, so
+  the decode row is not what brings it on.
 
 What the slow mode looks like:
 
 - **Per dispatch** (a probe printing each dispatch's timestamps): a heavy
   dispatch takes a whole number of quanta. The attention figures are in
-  `perf/devices/mx550.md`. kq_fma slices took 68.0, 135.5, 202.6 and 405.0 ms.
-  On the int8 path the GEMMs took 16.4, 32.9, 49.7 and 100.5 ms, steps of about
-  16.6 ms.
+  `../perf/devices/mx550.md`. kq_fma slices took 68.0, 135.5, 202.6 and 405.0
+  ms. On the int8 path the GEMMs took 16.4, 32.9, 49.7 and 100.5 ms, steps of
+  about 16.6 ms.
 - **Light kernels keep their speed:** `splitk_reduce_kahan` (since removed in
   plan 23 S10) at about 120 µs, `add`, `rmsnorm` and `silu_mul_fused`.
 - **Timing:** in the one traced stall it started abruptly in the middle of a
@@ -862,7 +862,7 @@ submits work to it when the model is resident.
   was slow in 14 of 16 processes, and from about 3,300 to 3,600 prompt tokens on
   at a pinned 128 rows; at 512 rows it never was. `llama-bench` at `-ub 128` hit
   it in 1 of 3. So it is the card or driver, and the re-clamp lowering the chunk
-  is what reaches it (`B-XE1-MX550-BEAT-LLAMA`).
+  is what reaches it (`../perf/devices/mx550.md`, "Remaining gaps", `load@4k`).
 - **Not a VRAM overcommit (2026-12-07):** peak `nvidia-smi` `memory.used` was
   1,298 MiB for infr and 1,142 MiB for `llama-bench`, of 2,048.
 - **At the default chunk, one rep in three still meets it (2026-12-12, driver
@@ -872,7 +872,7 @@ submits work to it when the model is resident.
   388.78 t/s; the third is the slow mode, and the submit splitter armed in that
   process (533 dispatches, 1186 ms). Not seen again in the 2026-12-13
   re-measure: 8 of 8 default-chunk runs stayed out of it (`load@4k` is 1,237 vs
-  `llama.cpp`'s 1,479 t/s, -16%, `docs/perf/devices/mx550.md`).
+  `llama.cpp`'s 1,479 t/s, -16%, `../perf/devices/mx550.md`).
 - **The collapse again at the default chunk (2026-12-14, driver 620.85.02, run
   B):**
   `infr bench unsloth/Qwen3-0.6B-GGUF:Q4_K_M --dev Vulkan1 -p 4096 -n 0 -r 3`

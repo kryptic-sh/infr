@@ -492,9 +492,10 @@ present at `90540239`): S1 `a35dac2f`; S3 `e600b702`, `23cda86d`, `d90b1c97`,
 hunks of `244cd37c` and `6c0293a1` (not `ca67e1ee`); S5 `6b63767b` and
 `a8e0977d`; S6 `ea3008ca` and `7a6147b3`; S7 `a9c50bce`.
 
-**The MX550's reserves, measured.** Recorded 2026-12-12 and 2026-12-13, as the
-NVIDIA MX550 (driver 620.85.02) was tried with a 32 MiB post-KV reserve and the
-reserves were sized:
+**The MX550's reserves, measured.** Recorded 2026-12-09 and 2026-12-12 to
+2026-12-16, as the post-load fit was ported and measured on the Intel Xe1 and
+the NVIDIA MX550 (driver 620.85.02), and the MX550 was tried with a 32 MiB
+post-KV reserve and the reserves were sized:
 
 Run:
 `INFR_DEV=Vulkan1 INFR_TUNE=memory.post_kv_reserve_mib=32 INFR_TEST_REQUIRE_MODELS=1 cargo nextest run -p infr-llama --release --run-ignored only --no-fail-fast --test-threads 1 -E 'test(vram_limit_tests)'`
@@ -1597,7 +1598,7 @@ diagnosis of `attn_nc_fa.comp` as it stood before the f16 K/V/Q staging of
 
 - Status 2026-12-13: the `-59%` and this profile were the slow mode at a 128-row
   chunk. At the default chunk `load@4k` is -16% and attention is still the gap
-  (`docs/perf/devices/mx550.md`).
+  (`perf/devices/mx550.md`).
 - `INFR_PROF_OPS=1` on `MX550 Q06 load@4k` proved `attn_nc_fa_hd128_g2` takes
   **62.1% of total GPU time (4.29 s, 4.8 ms/dispatch)** — not submit-cap
   throttling.
@@ -1772,7 +1773,7 @@ split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
   Xe1 (not checked; whether that cell takes this tier at all is one open
   question). The Xe1 loss is consistent with register pressure (a shared
   workgroup holds the query registers, accumulators and scores of every head it
-  takes, and the slice 16 profile in `docs/backlog.md` already blamed SIMD32
+  takes, and the Slice 16 root cause (the paragraph below) already blamed SIMD32
   register spills on that device); `attn_mrows.subgroup` below is the lever for
   testing it.
 

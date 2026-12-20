@@ -43,9 +43,8 @@ coordinating the other machines go on.
 under `docs/perf/devices/` is edited only by its own machine. Rules for sessions
 are in `AGENTS.md`.
 
-- **mxaddict-pc** (orchestrator): paused for hrdr. Owed once free: land
-  `park/server-audit-11-12` (`B-PR-AUDIT-2026-11-26`); the rest of the Raphael
-  `attn_mrows.min_rows` A/B (`B-RDNA4-RADV-MROWS-MIN-ROWS`); verify
+- **mxaddict-pc** (orchestrator): paused for hrdr. Owed once free: the rest of
+  the Raphael `attn_mrows.min_rows` A/B (`B-RDNA4-RADV-MROWS-MIN-ROWS`); verify
   office-infr's two branches below on the XTX and Raphael;
   `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call, 2026-12-20: diagnose the Int8
   amplification at ub5 and 32k first, re-propose the row only if a fix holds
@@ -71,12 +70,11 @@ are in `AGENTS.md`.
   `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`, `B-S4D-RECYCLER-OTHER-MACHINES`.
 
 **Parked branches on `origin`.** Each is named in its own entry; grep the
-backlog for the name. `park/server-audit-11-12`; `rdna4-linux/flash-few-rows`,
-`rdna4-linux/fa-capture`, `rdna4-linux/mrows-min-rows-3-wip`,
-`rdna4-linux/b108-gqa-share`; `windows-9060xt/ub-spread-parked`,
-`windows-9060xt/gqa-fold-parked`, `windows-9060xt/refcache-floor-entries`;
-`xtx-win/coopmat-neg-zero-parked`, `xtx-win/s6-pq2_0m-kv-parked`. Open outside
-pull requests are under `pr/*`.
+backlog for the name. `rdna4-linux/flash-few-rows`, `rdna4-linux/fa-capture`,
+`rdna4-linux/mrows-min-rows-3-wip`, `rdna4-linux/b108-gqa-share`;
+`windows-9060xt/ub-spread-parked`, `windows-9060xt/gqa-fold-parked`,
+`windows-9060xt/refcache-floor-entries`; `xtx-win/coopmat-neg-zero-parked`,
+`xtx-win/s6-pq2_0m-kv-parked`. Open outside pull requests are under `pr/*`.
 
 **Fully on `main`, deletable** (`git cherry origin/main origin/<branch>` lists
 every commit as already there): `windows-9060xt/heapr-pool`,
@@ -5869,21 +5867,6 @@ GPU):**
     temperature, top-p, top-k, seed and min-p, miss the stop-sequence abort, and
     never see the server's deadline or a disconnect; a slot would be held until
     `max_new`.
-
-11. **`SpecMetalChat::generate` drops the penalties silently** (macOS, read from
-    code, not run): `refuse_seam_only_fields` refuses `logit_bias`, `min_p` and
-    `logprobs` but not `presence_penalty`, `frequency_penalty` or
-    `repeat_penalty`, and `generate_metal_spec` gets no request. Refuse them
-    there or apply them.
-12. **`/v1/completions` parsing:** `prompt: []` answers "batched prompts are not
-    supported" (an empty array matches the batched arm) where "prompt is
-    required" is meant; `n`, `best_of` and the legacy `logprobs` count are plain
-    integers, so `"n": 1.0` is a generic body-parse 400 where the chat route
-    accepts it.
-
-A fix for items 11 and 12 is written and parked, unverified, on branch
-`park/server-audit-11-12`: its light gate and fail-first checks did not run (the
-machine was handed to another session). Run them, review, and land it.
 
 Not looked at in the third part: the tolerance-doc and harness edits of
 `022f34c9`; whether resident buffers and streamed arena slots leave the few
@@ -11824,29 +11807,29 @@ compared with llama.cpp `5676dfbe0` (`common/common.h`, `src/llama-sampler.cpp`,
 cleared only seed handling, penalty indexing, `StopMatcher` and the GPU sampler
 shader bodies.
 
-- **`SpecMetalChat` ignores a request's `temperature`, `seed` and penalties
-  without a word.** `SeamModel::generate_metal_spec` decodes on the process
-  sampler; since `44aef85b` it takes `req`, but reads only its cancel latch and
-  tail flush. Fix: reject or log a request with `temperature > 0`. Needs macOS
-  to run. The parked MTP paths share the gap (`B-MTP-UNPARK`).
+- **`SpecMetalChat` ignores a request's `temperature` and `seed` without a
+  word.** `SeamModel::generate_metal_spec` decodes on the process sampler; since
+  `44aef85b` it takes `req`, but reads only its cancel latch and tail flush.
+  Fix: reject or log a request with `temperature > 0`. Needs macOS to run. The
+  parked MTP paths share the gap (`B-MTP-UNPARK`).
 - **What is left of `logit_bias`, `min_p`, `logprobs` and `n`.** `infr serve`
   now applies `logit_bias` (in `Penalties::apply`, ahead of the penalties) and
   `min_p` (in `truncated_softmax`) on the dense seam decode loop, answers
   `n > 1` with a 400, and returns `logprobs` (B-SERVE-COMPLETIONS-LOGPROBS).
   Still open: DiffusionGemma's denoise sampler and `SpecMetalChat` apply
-  neither, and now refuse a request carrying either (`refuse_seam_only_fields`,
-  a 400) — applying them there is separate work, and both still ignore the
-  penalties without a word; the parked MTP paths read only the process sampler;
-  `infr run` has no `--min-p`, which needs a `sampling.min_p` config key, its
-  env and manifest entries and the flag, and the GGUF's `general.sampling.min_p`
-  is still ignored (see `unapplied_sampling_keys`). Returning several choices is
-  feature work nobody has asked for. `sample_from_dist` (MTP's draw over
-  `truncated_dist`, id order when `top_p` is 1) keeps the zero-draw shape
-  `sample_logits` was fixed for: a uniform of exactly 0 takes the lowest id with
-  any mass. `top_k` is still typed `Option<i64>`, so `"top_k": 40.0` or a string
-  is a body-parse 400 that names no parameter, where `n` and `top_logprobs` now
-  name theirs. The `SpecMetalChat` refusal compiles only on macOS and has not
-  been built or run. B137 records what JSON mode (`response_format`) left.
+  neither, and now refuse a request carrying either, or a penalty
+  (`refuse_seam_only_fields`, a 400) — applying them there is separate work; the
+  parked MTP paths read only the process sampler; `infr run` has no `--min-p`,
+  which needs a `sampling.min_p` config key, its env and manifest entries and
+  the flag, and the GGUF's `general.sampling.min_p` is still ignored (see
+  `unapplied_sampling_keys`). Returning several choices is feature work nobody
+  has asked for. `sample_from_dist` (MTP's draw over `truncated_dist`, id order
+  when `top_p` is 1) keeps the zero-draw shape `sample_logits` was fixed for: a
+  uniform of exactly 0 takes the lowest id with any mass. `top_k` is still typed
+  `Option<i64>`, so `"top_k": 40.0` or a string is a body-parse 400 that names
+  no parameter, where `n` and `top_logprobs` now name theirs. The
+  `SpecMetalChat` refusal compiles only on macOS and has not been built or run.
+  B137 records what JSON mode (`response_format`) left.
 - **MTP's `residual_dist` is quadratic in the support.** `dist_prob` is a linear
   search and `residual_dist` (`seam/model.rs`) calls it per entry, so two
   distributions spanning the vocabulary cost about the square of its size per
@@ -13651,7 +13634,7 @@ owner)
 A review of `crates/infr-server` (2026-12-21, read only, nothing run). Auth
 (constant-time over every key, every route but `/health`), the per-key prefix
 cache isolation, slot accounting and SSE framing held up. Not repeated here:
-`B-PR-AUDIT-2026-11-26`, `park/server-audit-11-12`, `B-SERVE-HANGUP-ACCOUNTING`,
+`B-PR-AUDIT-2026-11-26`, `B-SERVE-HANGUP-ACCOUNTING`,
 `B-SERVE-PREFIX-CACHE-PARTITION-GAPS` and the rate-limiting decision in
 `docs/server.md`.
 
@@ -13673,8 +13656,8 @@ cache isolation, slot accounting and SSE framing held up. Not repeated here:
    context.
 3. **Whole-number floats refused for `max_tokens`, `max_completion_tokens`,
    `seed` and `top_k`** with a body-parse `400` naming no parameter; `n`,
-   `top_logprobs` and `repeat_last_n` already accept them through `whole_number`
-   (the parked branch does not cover these four).
+   `top_logprobs` and `repeat_last_n` already accept them through
+   `whole_number`.
 4. **Fields ignored though `ChatRequest`'s doc says unsupported ones are
    refused:** `functions` / `function_call`, `parallel_tool_calls: false`,
    `stream_options` without `stream` (OpenAI answers 400), and `stop` under a

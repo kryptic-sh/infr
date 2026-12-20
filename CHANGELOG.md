@@ -71,6 +71,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`/v1/completions` answers `prompt: []` with "prompt is required", and reads
+  `n`, `best_of` and the legacy `logprobs` count as whole numbers.** The empty
+  array used to answer "batched prompts are not supported". `"n": 1.0` is `1`,
+  as on the chat route (`n` now goes through the same check, so `n: 0` answers
+  "n must be >= 1"), and a fractional or non-numeric value is a `400` naming the
+  field, not a body-parse failure.
+- **Metal speculative decoding refuses a request with a `presence_penalty` or
+  `frequency_penalty` other than 0, or a `repeat_penalty` other than 1.0 with a
+  non-zero `repeat_last_n`, with a `400`,** as it already did for `logit_bias`,
+  `min_p` and `logprobs`, instead of generating with the penalties dropped.
+  DiffusionGemma, which also applies none, refuses them the same way.
+
 - **The plan 23 tolerance gate scores a chunked prefill whose last chunk is
   short instead of refusing it as "N conflicted ops in one run".** Under
   `gpu-ub32` and `gpu-float-ub32` the prompt's last 32-row chunk takes other

@@ -25,8 +25,9 @@ pub(crate) struct CompletionRequest {
     stream: bool,
     #[serde(default)]
     echo: bool,
+    /// Read through the chat route's `whole_number`, so `1.0` is `1` and a bad value names `n`.
     #[serde(default)]
-    n: Option<u32>,
+    n: Option<serde_json::Value>,
     /// `-1` means "not set", as on the chat route: the server's default reply budget.
     #[serde(default, deserialize_with = "minus_one_is_unset")]
     max_tokens: Option<u32>,
@@ -62,7 +63,7 @@ pub(crate) struct CompletionRequest {
     /// OpenAI `best_of`: sample several server-side and return the best. Only the one choice `n`
     /// names is served, so this is refused unless it asks for the same.
     #[serde(default)]
-    best_of: Option<u32>,
+    best_of: Option<serde_json::Value>,
     /// OpenAI `logprobs` on the legacy route is a COUNT, where the chat route's is a flag. Both
     /// spellings are accepted: `true` with no `top_logprobs` means 20, and a number `n` means
     /// `top_logprobs: n` (evaluation harnesses send the number). `0` still asks for the chosen
@@ -74,11 +75,12 @@ pub(crate) struct CompletionRequest {
     top_logprobs: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+/// The count is kept as sent and read through `whole_number`, as `n` and `top_logprobs` are.
+#[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 enum LogprobsArg {
     Flag(bool),
-    Count(u32),
+    Count(serde_json::Value),
 }
 
 impl CompletionRequest {
@@ -87,13 +89,11 @@ impl CompletionRequest {
         // The legacy count spelling folds into the chat shape's flag plus a `top_logprobs` number.
         // An explicit `top_logprobs` wins. Any count turns the flag on: `0` is "the chosen token
         // only", not "off" (that is an absent or null `logprobs`).
-        let (logprobs, top_logprobs) = match self.logprobs {
-            Some(LogprobsArg::Flag(b)) => (Some(b), self.top_logprobs.clone()),
+        let (logprobs, top_logprobs) = match &self.logprobs {
+            Some(LogprobsArg::Flag(b)) => (Some(*b), self.top_logprobs.clone()),
             Some(LogprobsArg::Count(n)) => (
                 Some(true),
-                self.top_logprobs
-                    .clone()
-                    .or_else(|| Some(serde_json::Value::from(n))),
+                self.top_logprobs.clone().or_else(|| Some(n.clone())),
             ),
             None => (None, self.top_logprobs.clone()),
         };
@@ -116,7 +116,7 @@ impl CompletionRequest {
             repeat_last_n: self.repeat_last_n.clone(),
             min_p: self.min_p,
             logit_bias: self.logit_bias.clone(),
-            n: None,
+            n: self.n.clone(),
             logprobs,
             top_logprobs,
             stream_options: None,
@@ -132,6 +132,7 @@ impl CompletionRequest {
         };
         match &self.prompt {
             serde_json::Value::String(s) => Ok(s.clone()),
+            serde_json::Value::Array(a) if a.is_empty() => Err(bad("prompt is required")),
             serde_json::Value::Array(a) if a.len() == 1 && a[0].is_string() => a[0]
                 .as_str()
                 .map(str::to_owned)
@@ -147,31 +148,26 @@ impl CompletionRequest {
     }
 
     fn validate(&self) -> Result<(), ParamError> {
-        if self.n.is_some_and(|n| n != 1) {
-            return Err(ParamError {
-                param: "n",
-                message: "only n = 1 is supported".into(),
-            });
-        }
         if self.suffix.as_ref().is_some_and(|s| !s.is_null()) {
             return Err(ParamError {
                 param: "suffix",
                 message: "suffix is not supported; put the model's FIM tokens in the prompt".into(),
             });
         }
-        if self.best_of.is_some_and(|b| b != 1) {
+        if whole_number("best_of", self.best_of.as_ref())?.is_some_and(|b| b != 1) {
             return Err(ParamError {
                 param: "best_of",
                 message: "only best_of = 1 is supported".into(),
             });
         }
-        // The count becomes `top_logprobs` only when that is absent; checked here so the error
-        // names the field the client sent.
-        if let (Some(LogprobsArg::Count(n)), None) = (self.logprobs, &self.top_logprobs) {
-            if n as usize > MAX_TOP_LOGPROBS {
+        // Only the substitution into `top_logprobs` depends on that being absent; the count is
+        // checked either way, so the error names the field the client sent.
+        if let Some(LogprobsArg::Count(n)) = &self.logprobs {
+            let n = whole_number("logprobs", Some(n))?;
+            if let Some(n) = n.filter(|&n| !(0..=MAX_TOP_LOGPROBS as i64).contains(&n)) {
                 return Err(ParamError {
                     param: "logprobs",
-                    message: format!("logprobs must be at most {MAX_TOP_LOGPROBS}, got {n}"),
+                    message: format!("logprobs must be 0 to {MAX_TOP_LOGPROBS}, got {n}"),
                 });
             }
         }
@@ -658,6 +654,75 @@ mod tests {
         let (_, body) = post(r#"{"prompt":["hi"],"echo":true}"#).await;
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["choices"][0]["text"], "higot:hi");
+    }
+
+    /// An empty `prompt` array is a missing prompt, not a batch of several.
+    #[tokio::test]
+    async fn an_empty_prompt_array_answers_prompt_is_required() {
+        for body in [r#"{"prompt":[]}"#, r#"{"model":"m"}"#] {
+            let (st, out) = post(body).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+            let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(v["error"]["param"], "prompt", "{body}");
+            assert_eq!(v["error"]["message"], "prompt is required", "{body}");
+        }
+    }
+
+    /// `n`, `best_of` and the legacy `logprobs` count read a whole float as the integer, as the
+    /// chat route does, and a fractional one is a `400` naming the field.
+    #[tokio::test]
+    async fn whole_number_floats_are_accepted_for_the_count_fields() {
+        for body in [
+            r#"{"prompt":"a","n":1.0}"#,
+            r#"{"prompt":"a","best_of":1.0}"#,
+        ] {
+            let (st, out) = post(body).await;
+            assert_eq!(st, StatusCode::OK, "{body}: {out}");
+        }
+        // The count needs a generator that serves log probabilities.
+        let g: Arc<dyn ChatGenerator> = Arc::new(LogprobCompleteGen);
+        let router = build_router(AppState::new(g, "m", 1, Arc::new(Config::default())));
+        let (st, out) = post_to(router, r#"{"prompt":"a","logprobs":2.0}"#).await;
+        assert_eq!(st, StatusCode::OK, "logprobs 2.0: {out}");
+        for (body, param) in [
+            (r#"{"prompt":"a","n":1.5}"#, "n"),
+            (r#"{"prompt":"a","best_of":"1"}"#, "best_of"),
+            (r#"{"prompt":"a","logprobs":1.5}"#, "logprobs"),
+            (r#"{"prompt":"a","logprobs":-1}"#, "logprobs"),
+            (r#"{"prompt":"a","n":2.0}"#, "n"),
+            (r#"{"prompt":"a","n":0}"#, "n"),
+            (r#"{"prompt":"a","logprobs":21}"#, "logprobs"),
+            (r#"{"prompt":"a","best_of":-1}"#, "best_of"),
+            // A bad count is refused even when `top_logprobs` is sent beside it.
+            (
+                r#"{"prompt":"a","logprobs":"x","top_logprobs":2}"#,
+                "logprobs",
+            ),
+            (
+                r#"{"prompt":"a","logprobs":1.5,"top_logprobs":2}"#,
+                "logprobs",
+            ),
+            (
+                r#"{"prompt":"a","logprobs":-1,"top_logprobs":2}"#,
+                "logprobs",
+            ),
+            (
+                r#"{"prompt":"a","logprobs":{},"top_logprobs":0}"#,
+                "logprobs",
+            ),
+        ] {
+            // Through the generator that serves log probabilities, so a `logprobs` the validation
+            // lets by is not refused later for want of one.
+            let g: Arc<dyn ChatGenerator> = Arc::new(LogprobCompleteGen);
+            let router = build_router(AppState::new(g, "m", 1, Arc::new(Config::default())));
+            let (st, out) = post_to(router, body).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{body}: {out}");
+            let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(v["error"]["param"], param, "{body}");
+            if body.contains(r#""n":0"#) {
+                assert_eq!(v["error"]["message"], "n must be >= 1, got 0", "{body}");
+            }
+        }
     }
 
     #[tokio::test]

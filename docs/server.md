@@ -146,14 +146,16 @@ Per-request sampling fields: `temperature`, `top_p`, `top_k`, `min_p`, `seed`,
 by the API that defines each: `repeat_penalty` follows llama.cpp (seeded from
 the prompt and windowed to the last `repeat_last_n` tokens, default `64`, `0` to
 disable), while `presence_penalty` and `frequency_penalty` follow OpenAI
-(counting generated tokens only, unwindowed). `n` above 1 is not supported and
-answers `400`. So does a conversation the model's chat template refuses with
-`raise_exception` (roles that do not alternate, a system message it forbids): it
-answers `400` naming `messages`, with the template's message. A message
-`content` is a string, an array of `text` parts (an assistant turn's `refusal`
-part too) or `null`; an `image_url`, `input_audio` or `file` part, any other
-part type, and a `content` that is a number, a boolean or an object answer `400`
-naming `messages` and saying the input is not supported yet.
+(counting generated tokens only, unwindowed). Metal speculative decoding and
+DiffusionGemma apply none of `logit_bias`, `min_p`, `logprobs` and the
+penalties, so a request with one active answers `400` naming it. `n` above 1 is
+not supported and answers `400`. So does a conversation the model's chat
+template refuses with `raise_exception` (roles that do not alternate, a system
+message it forbids): it answers `400` naming `messages`, with the template's
+message. A message `content` is a string, an array of `text` parts (an assistant
+turn's `refusal` part too) or `null`; an `image_url`, `input_audio` or `file`
+part, any other part type, and a `content` that is a number, a boolean or an
+object answer `400` naming `messages` and saying the input is not supported yet.
 
 `max_tokens: -1` means the server's default budget on both routes
 (`sampling.max_new`), not llama.cpp's "until the context is full": an unbounded
@@ -377,10 +379,12 @@ string or a one-element array, plus `stream`, `stop`, `echo`,
 included; `-1` for `max_tokens` or `seed` means unset, as on the chat route, and
 `user` is accepted and ignored. A prompt that comes to no tokens at all (empty
 text on a model that adds no BOS), or one longer than the model's context,
-answers `400` naming `prompt`. `suffix`, token-array prompts, `n` above 1 and
-`best_of` above 1 answer `400`; `logprobs` is served as described above. The
-route is always registered: no configuration key turns it off, and it sits
-behind the same API key, `Host` check and body limit as the chat route.
+answers `400` naming `prompt`, as does an empty array. `suffix`, token-array
+prompts, `n` above 1 and `best_of` above 1 answer `400`; `n`, `best_of` and a
+numeric `logprobs` take a whole number, so `1.0` reads as `1`; `logprobs` is
+served as described above. The route is always registered: no configuration key
+turns it off, and it sits behind the same API key, `Host` check and body limit
+as the chat route.
 
 ## Authentication, `/health` and the prefix cache
 

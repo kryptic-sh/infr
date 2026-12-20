@@ -221,8 +221,8 @@ impl ChatModel for SpecMetalChat {
         on_piece: &mut dyn FnMut(&str),
     ) -> Result<GenStats> {
         // `generate_metal_spec` decodes greedily on the process sampler (reading only the cancel
-        // latch and tail-flush flag from `req`), so a request's logit bias, min-p or logprobs
-        // would be ignored.
+        // latch and tail-flush flag from `req`), so a request's logit bias, min-p, logprobs or
+        // penalties would be ignored.
         if let Some(r) = req {
             r.sampling().refuse_seam_only_fields("Metal speculative")?;
             // Its slots are picked without a tenant, so a partitioned prefix cache would not be

@@ -143,7 +143,12 @@ impl RequestSampling {
     pub fn penalties_active(&self) -> bool {
         self.presence_penalty != 0.0
             || self.frequency_penalty != 0.0
-            || (self.repeat_penalty != 1.0 && self.repeat_last_n > 0)
+            || self.repeat_penalty_active()
+    }
+
+    /// Does `repeat_penalty` change anything? Not at `1.0`, nor with an empty window.
+    fn repeat_penalty_active(&self) -> bool {
+        self.repeat_penalty != 1.0 && self.repeat_last_n > 0
     }
 
     /// Does this request rewrite the logits row before sampling — a penalty or a `logit_bias`?
@@ -161,8 +166,8 @@ impl RequestSampling {
     }
 
     /// Refuse the fields only the dense seam decode loop applies — a `logit_bias`, a non-zero
-    /// `min_p` — on a backend whose decode never reads them, rather than generate as if they had
-    /// been applied. `backend` names it in the error.
+    /// `min_p`, `logprobs`, an active penalty — on a backend whose decode never reads them, rather
+    /// than generate as if they had been applied. `backend` names it in the error.
     pub fn refuse_seam_only_fields(
         &self,
         backend: &'static str,
@@ -173,6 +178,12 @@ impl RequestSampling {
             "min_p"
         } else if self.wants_logprobs() {
             "logprobs"
+        } else if self.presence_penalty != 0.0 {
+            "presence_penalty"
+        } else if self.frequency_penalty != 0.0 {
+            "frequency_penalty"
+        } else if self.repeat_penalty_active() {
+            "repeat_penalty"
         } else {
             return Ok(());
         };
@@ -1750,7 +1761,9 @@ mod tests {
     }
 
     /// The backends that never read the request's sampler refuse the fields only the seam decode
-    /// applies, naming the field, and accept a request without them (`min_p: 0` included).
+    /// applies, naming the field, and accept a request without them (`min_p: 0` included, and the
+    /// neutral penalties: zero presence and frequency, `repeat_penalty` of `1.0` or with a zero
+    /// `repeat_last_n` window).
     #[test]
     fn seam_only_fields_are_refused_by_name() {
         let r = |s: RequestSampling| s.refuse_seam_only_fields("test");
@@ -1765,6 +1778,39 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(r(min_p).unwrap_err().param, "min_p");
+        // Penalties the backend would drop silently. `repeat_penalty` with a zero window is
+        // inactive (`penalties_active`), so it is accepted.
+        for (s, param) in [
+            (
+                RequestSampling {
+                    presence_penalty: 0.5,
+                    ..Default::default()
+                },
+                "presence_penalty",
+            ),
+            (
+                RequestSampling {
+                    frequency_penalty: -0.5,
+                    ..Default::default()
+                },
+                "frequency_penalty",
+            ),
+            (
+                RequestSampling {
+                    repeat_penalty: 1.1,
+                    ..Default::default()
+                },
+                "repeat_penalty",
+            ),
+        ] {
+            assert_eq!(r(s).unwrap_err().param, param);
+        }
+        let inactive = RequestSampling {
+            repeat_penalty: 1.1,
+            repeat_last_n: 0,
+            ..Default::default()
+        };
+        assert_eq!(r(inactive), Ok(()));
         let bias = RequestSampling {
             logit_bias: vec![(1, -100.0)],
             ..Default::default()

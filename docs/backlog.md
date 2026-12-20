@@ -2451,17 +2451,13 @@ cross-tier tuning wins to defaults"). Open, on the RX 7900 XTX:
   (`INFR_DEV=VulkanN cargo test -p infr-vulkan --release --lib llc::tests::llc_sweep -- --ignored --nocapture`),
   which bypasses every row giving the figure and turns the store off, so it
   always measures. Its rows are the published figure only.
-- **Few runs per device.** The run-to-run spread is from five XTX runs (98.67 to
-  100.50 MiB) and six Raphael runs, no more, both under the AMD Windows driver
-  (the figures are in `plan/26-cache-aware-gpu-sizing.md`, "S1, as built").
+- **Few runs per device.** The run-to-run spread rests on five XTX runs and six
+  Raphael runs, no more, both under the AMD Windows driver. The AMD Windows run
+  list, sweep times and rates are in `plan/26-cache-aware-gpu-sizing.md`, "S1,
+  as built", until the plan closes.
 - **No forcing switch.** Measuring again means deleting the kept file
   (`vk-llc-<vendor>-<device>-<name-hash>.bin` in the infr cache directory);
-  there is no `INFR_TUNE`-style switch to force a sweep. A new driver version
-  measures again on its own.
-- **With the store off, every reading process sweeps** (about 1 s on the Raphael
-  iGPU, 0.1 s on the XTX with its row bypassed), and since S2 the first decode
-  forward reads the figure, so a run with
-  `kernels.vulkan.pipeline_cache_disk = false` pays this at its first decode.
+  there is no `INFR_TUNE`-style switch to force a sweep.
 - **Sweeps that keep nothing** (refused for memory that is not device-local, cut
   short of the fixed limits by free memory, or no knee; `Sweep::to_keep`) repeat
   in every later process. Not seen on the devices measured so far (XTX, Raphael,
@@ -2571,13 +2567,10 @@ tg64 at d32768, +2.7% over `2` (`perf/devices/rx9060xt-radv.md`).
   at depth on a device we have, or if the Xe1 slow replay build at depth
   (`B-DECODE-ATTN-REPLAY-DEPTH`) is fixed and re-probed.
 - **S5, GEMM split-K and tile defaults from `llc_bytes`: not supported by the
-  measurement** (figures in `docs/perf/vulkan-long-context.md`, "Split-K window
-  and tile defaults"). The same values win at both cache sizes, so no
-  llc-derived rule is worth building. What is left is the owner's revisit
-  (2026-12-02): once the current kernel work is in, re-measure
-  `split_k.fixed_grid` 128 / 256 / 512 (256 or 512 beat the generic 128 on the
-  XTX and are best-or-tied on the Raphael, 558.5 against 559.3 / 559.4, at
-  pp512), on more than one model, and decide; any move needs the tolerance gate.
+  measurement.** The figures and the owner's decision (2026-12-02) are in
+  `docs/perf/vulkan-long-context.md`, "Split-K window and tile defaults". Open:
+  once the current kernel work is in, re-measure `split_k.fixed_grid` 128 / 256
+  / 512 on more than one model and decide; any move needs the tolerance gate.
 
 ### B-SWEEP-9060XT-IGPU-AMDWIN-OWED — the 2026-12-08 AMD Windows sweep: the 7600 iGPU's depth rows and two RX 9060 XT profiles still owed (2026-12-09)
 
@@ -2708,64 +2701,20 @@ Open:
    `30B pp8@16k` and so stays on `attn_partial`; also tracked in
    `B-XE1-MX550-BEAT-LLAMA` Slice 16.
 
-### B-TUNABLE-KERNEL-SHAPES — expose remaining hardcoded GPU kernel shapes and dispatch thresholds to the tuning table (2026-12-05)
+### B-TUNABLE-KERNEL-SHAPES — the XTX and Raphael cells still behind llama.cpp, the owed reruns, and `attn_flash_reg.force_br64` (2026-12-05)
 
-**Owed (from the 2026-12-06 Windows → Linux handoff, updated after the
-2026-12-12 sweep):**
+**Owed (from the 2026-12-06 Windows → Linux handoff):**
 
-1. The biggest-gap-first targets on the XTX and the Raphael iGPU, with a full
-   sweep and `docs/perf/` update after every 3 perf changes. The list below is
-   every cell of the 2026-12-12 sweep (`docs/perf/devices/rx7900xtx-radv.md` and
-   `docs/perf/devices/raphael-radv-ddr5-6000-64gb.md` at `d05d32ad`) at or below
-   -10% against llama.cpp by the diff `infr compare` prints, computed by script
-   over the raw `*.sweep.txt` and `*.deep.txt` files and ordered by the exact
-   ratio of the two t/s, worst first. Each line is infr t/s vs llama.cpp t/s
-   (`-r 3`, Mesa RADV 26.3.1); XTX unless marked Raphael:
-
-   - Raphael Qwen3-0.6B `pp4@d4096`: 24 vs 91 (-74%)
-   - Qwen3-8B `pp8@32k`: 136 vs 241 (-44%)
-   - MoE (Qwen3-30B-A3B) `pp8@32k`: 138 vs 231 (-40%)
-   - Qwen3-8B `pp4@32k`: 107 vs 176 (-39%)
-   - MoE (Qwen3-30B-A3B) `pp4@32k`: 103 vs 169 (-39%)
-   - Qwen3-0.6B `pp8@32k`: 402 vs 657 (-39%) (under load, to be re-measured)
-   - MoE (Qwen3-30B-A3B) `pp4@d0`: 277 vs 440 (-37%)
-   - MoE (Qwen3-30B-A3B) `pp2@32k`: 84 vs 131 (-35%)
-   - Qwen3-1.7B `pp8@32k`: 376 vs 575 (-35%)
-   - MoE (Qwen3-30B-A3B) `tg256@32k`: 79 vs 119 (-33%)
-   - MoE (Qwen3-30B-A3B) `turn pg8192,512@32k`: 469 vs 653 (-28%)
-   - MoE (Qwen3-30B-A3B) `pp16@32k`: 177 vs 246 (-28%)
-   - MoE (Qwen3-30B-A3B) `pp8@16k`: 213 vs 283 (-25%)
-   - MoE (Qwen3-30B-A3B) `pp4@16k`: 159 vs 208 (-24%)
-   - MoE (Qwen3-30B-A3B) `turn pg2048,256@32k`: 411 vs 536 (-23%)
-   - Qwen3-8B `turn pg8192,512@32k`: 429 vs 551 (-22%)
-   - Qwen3-8B `turn pg2048,256@32k`: 325 vs 417 (-22%)
-   - MoE (Qwen3-30B-A3B) `tg256@16k`: 120 vs 153 (-22%)
-   - MoE (Qwen3-30B-A3B) `pp2@d0`: 224 vs 284 (-21%)
-   - MoE (Qwen3-30B-A3B) `pp8@d0`: 435 vs 548 (-21%)
-   - Qwen3-8B `pp2@32k`: 81 vs 102 (-21%)
-   - Qwen3-1.7B `pp8@16k`: 619 vs 774 (-20%)
-   - Qwen3-0.6B `pp8@16k`: 716 vs 892 (-20%) (under load, to be re-measured)
-   - Qwen3-1.7B `pp2@d0`: 479 vs 583 (-18%)
-   - MoE (Qwen3-30B-A3B) `turn pg2048,256@16k`: 637 vs 774 (-18%)
-   - Qwen3-8B `tg256@32k`: 60 vs 72 (-16%; listed before the next line because
-     the order is by exact ratio, 0.833 against 0.838)
-   - Qwen3-8B `pp2@d0`: 165 vs 197 (-17%)
-   - MoE (Qwen3-30B-A3B) `pp2@16k`: 131 vs 156 (-16%)
-   - MoE (Qwen3-30B-A3B) `turn pg8192,512@16k`: 783 vs 928 (-16%)
-   - Qwen3-0.6B `pp4@d0`: 1,247 vs 1,466 (-15%) (under load, to be re-measured)
-   - Raphael Qwen3-0.6B `pp512`: 555 vs 640 (-13%)
-   - Qwen3-0.6B `pp8@d0`: 1,880 vs 2,161 (-13%) (under load, to be re-measured)
-   - MoE (Qwen3-30B-A3B) `load@32k`: 1,517 vs 1,728 (-12%)
-   - Qwen3-0.6B `pp4@32k`: 323 vs 366 (-12%) (under load, to be re-measured)
-   - MoE (Qwen3-30B-A3B) `tg128`: 214 vs 242 (-12%)
-   - Qwen3-0.6B `pp16@32k`: 732 vs 826 (-11%) (under load, to be re-measured)
-   - MoE (Qwen3-30B-A3B) `pp16@16k`: 258 vs 287 (-10%)
-   - Qwen3-1.7B `pp4@32k`: 300 vs 332 (-10%)
-   - Qwen3-0.6B `pp2@d0`: 742 vs 820 (-10%) (under load, to be re-measured)
+1. The biggest-gap-first targets on the XTX and the Raphael iGPU. The cells at
+   or below -10% against llama.cpp are in the summary tables of
+   `docs/perf/devices/rx7900xtx-radv.md` and
+   `docs/perf/devices/raphael-radv-ddr5-6000-64gb.md`, each with both tools' t/s
+   and the ratio, so the order, worst first, is derivable from the ratios. The
+   2026-12-12 list this entry carried is in `docs/backlog.md` at `c9230ca6`.
 
    The 2026-12-06 list's other targets (Raphael `Qwen3-30B-A3B` `-41%` to
    `-23%`; Raphael `Bonsai-1.7B Q2_0` `pp2@8k`/`pp8@8k`/`tg`, testing `706a435c`
-   there) are not in this sweep and were not re-measured.
+   there) are not in the 2026-12-12 sweep and were not re-measured.
 
 **Still owed from the 2026-12-12 sweep** (the 2026-12-12 raw files and commands
 are in `docs/perf/devices/rx7900xtx-radv.md`'s `Runs` list, and in
@@ -2784,18 +2733,11 @@ are in `docs/perf/devices/rx7900xtx-radv.md`'s `Runs` list, and in
   are marked as taken under load (`pp512@d16k`/`d32k` and `tg128@d16k`/`d32k`
   were cleanly measured on 2026-12-17 at `d05d32ad`, Run 4).
 
-**Kind:** tuning-table coverage audit across `crates/infr-vulkan/` (`build.rs`,
-`src/adapter.rs`, `src/recorder.rs`, `src/lib.rs`, `src/caps.rs`, `shaders/`),
-cross-checked against `src/tuning/families.rs` (99 `Param` entries / 111
-qualified keys as of `7e755dd1`). Per `AGENTS.md`, kernel shapes, tile
-geometries, split-K/chunking policies, and dispatch thresholds should be tunable
-per hardware rather than hardcoded to one device class.
-
 **Moved out (2026-12-06):** `attn_decode.{dsw, wg}`, `deltanet_seq.ncol` and
 `rmsnorm_add.wide` each need a new kernel build, not a shape exposure, and are
 in `B-KERNEL-SHAPE-BUILDS`.
 
-**Low priority & doc drift:**
+**Not exposed:**
 
 - **`attn_flash_reg.force_br64`** — not exposed (2026-12-06): the register-O
   flash prefill (`Recorder::attention_prefill_flash_reg`, tile picked by

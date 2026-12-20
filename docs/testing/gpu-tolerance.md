@@ -5321,6 +5321,33 @@ cannot separate a match from a mismatch; each also asserts something else):
 | `gpu_seam_matches_cpu_deepseek2`               | DeepSeek-V2-Lite         | MLA attention and MoE prefill, last row                                    | skipped |                                                                                                                                                                                    |
 | `gpu_prefill_matches_llama_debug_dump`         | a llama.cpp dump's model | prefill against llama.cpp's logits                                         | skipped | Skips without `INFR_LLAMA_DUMP`. Not a comparison with the CPU: llama.cpp comparisons stay tolerance-based (`internals/math.md`, "What stays tolerance-based")                     |
 
+Recorded 2026-11-13, on Qwen3-0.6B, when the Vulkan KV-format tests
+(`gpu_seam_kv_q8_tracks_cpu`, `gpu_seam_kv_formats_track_cpu`) were read and
+probed: each format's last-row logits must differ from the Vulkan f16 cache's
+and reach a per-bit-width cosine floor against the CPU reference running the
+same format.
+
+- **An f32 cache is exempt from the "differs from f16" half, by design.**
+  Vulkan's attention is f16. The f32 cache is written by `store_kv_f32_from_f16`
+  for K (the f16 rope output) and `store_kv_f32` for V
+  (`store_kv_dense_kernel`), and read back through the `store_f16` cast into the
+  f16 scratch (bf16 goes through `dequant_kv_f16` instead). So the f32 cache
+  holds K at f16 precision and V's cast to f16 moves from the write to the read;
+  its logits equal the f16 cache's bit for bit on every prefix, observed on both
+  GPUs. `store_kv_dense.comp` calls this a storage choice bounded by the f16
+  query precision. An f32 KV cache on Vulkan therefore costs twice the f16
+  memory and changes no logit — not a bug, but worth knowing before recommending
+  it.
+
+- **A uniform scale error of a few percent passes** (all on the integrated GPU).
+  Inflating the GPU-stored block scale by 5% left the worst cosine at 0.9690 for
+  a q4_0 V cache (floor 0.95) and 0.9952 for coupled q8_0 (floor 0.98). By 25%
+  both fail: q4_0 at 0.9421 on the 31-token prefix, q8_0 at 0.9656 on the
+  31-token prefix (the first prefix under each floor; the run stops there). The
+  floors sit under what correct caches reach — turbo3 0.9722 on the 7900 XTX,
+  iq4_nl 0.9749 and turbo2 0.9581 on the integrated GPU — so a smaller error is
+  inside one row's noise.
+
 **Not in scope, unchanged:** the GPU-against-GPU comparisons (session reuse and
 prefix sharing against a fresh prefill, paged and streamed against resident,
 replay against static for DiffusionGemma, the multi-GPU splits against one

@@ -11139,25 +11139,6 @@ covered. The Metal sites compile for the Apple target but were not run.
   the Vulkan f16 cache's, and must reach a per-bit-width cosine floor against
   the CPU reference backend running the same format. Measured 2026-11-13 on
   Qwen3-0.6B; each item names its device. What it leaves uncovered:
-  - **An f32 cache is exempt from the "differs from f16" half, by design.**
-    Vulkan's attention is f16. The f32 cache is written by
-    `store_kv_f32_from_f16` for K (the f16 rope output) and `store_kv_f32` for V
-    (`store_kv_dense_kernel`), and read back through the `store_f16` cast into
-    the f16 scratch (bf16 goes through `dequant_kv_f16` instead). So the f32
-    cache holds K at f16 precision and V's cast to f16 moves from the write to
-    the read; its logits equal the f16 cache's bit for bit on every prefix,
-    observed on both GPUs. `store_kv_dense.comp` calls this a storage choice
-    bounded by the f16 query precision. An f32 KV cache on Vulkan therefore
-    costs twice the f16 memory and changes no logit — not a bug, but worth
-    knowing before recommending it.
-  - **A uniform scale error of a few percent passes** (all on the integrated
-    GPU). Inflating the GPU-stored block scale by 5% left the worst cosine at
-    0.9690 for a q4_0 V cache (floor 0.95) and 0.9952 for coupled q8_0 (floor
-    0.98). By 25% both fail: q4_0 at 0.9421 on the 31-token prefix, q8_0 at
-    0.9656 on the 31-token prefix (the first prefix under each floor; the run
-    stops there). The floors sit under what correct caches reach — turbo3 0.9722
-    on the 7900 XTX, iq4_nl 0.9749 and turbo2 0.9581 on the integrated GPU — so
-    a smaller error is inside one row's noise.
   - **The coopmat prefill attention tiers are never reached.**
     `verify_dense_vulkan` sizes the KV cache at the prompt plus two rows, and
     the flash and nonfa tiers each need the KV length rounded up to their tile
@@ -12707,12 +12688,7 @@ ms against llama.cpp's 129.4 ms; what is left, largest first:
     use it; the streamed dense path does since 2026-11-15
     (`internals/disk-streaming.md` §9, step 4). llama.cpp's
     `matmul_id_subgroup_q4_k_q8_1` is the expert analogue.
-  - Tiles: two (`I8cmTile::L` 128x128, `M` 64x64) chosen by grid fill
-    (`i8cm_kq_choice`). Forcing one tile everywhere on Qwen3-1.7B pp512: the
-    fused gate/up 417.1 us (L) against 491.6 us (M); the 2048-wide projections
-    103.6 against 101.5 us; `ffn_down` 347.6 / 304.7 against 354.7 / 298.8 us
-    (Q6_K / Q4_K); the 1024-wide K/V 101.4 against 64.2 us. No split-K variant;
-    no tile between the two was tried.
+  - No split-K variant; no tile between the two was tried.
   - Precision: B192 has the measured cost on real text.
   - The gate is `DriverId::AMD_PROPRIETARY`, which Linux AMDGPU-PRO reports too;
     only the Windows driver was measured. On those devices the int8
@@ -13789,18 +13765,8 @@ gemma-3-1b, 2026-11-23).
   tests in `infr-vulkan` still run.
 - **Performance.** The rows were measured on the Windows driver; their evidence
   fields give `attn_output` 458 to 302 us for the split-K row and pp512 of
-  Qwen3-1.7B from 7580.6 to 11901.5 t/s for the int8 K-quant row. **The int8
-  K-quant row was measured under RADV on 2026-12-02** (RX 7900 XTX, Mesa RADV
-  26.3.1): the tier arms there — the layout probe recognises this driver's
-  fragment layout, and `i8cm_kq_matches_its_decomposition` passes for
-  Q4K/Q5K/Q6K (worst error / term sum 3.79e-8 to 4.46e-8) when forced with
-  `INFR_TUNE=gemm_i8cm_kq.enabled=true` — and it LOSES prefill: pp512 falls from
-  14,721–14,829 to 13,012–13,141 t/s on Qwen3-1.7B Q4_K_M (−11.5%) and from
-  3,258–3,279 to 3,007–3,017 on Qwen3-8B Q6_K (−7.5%), three interleaved runs
-  each; tg128 is unchanged (120.2–121.0 against 120.4–121.4). So RADV gets no
-  performance row for it and the gate stays as it is: the int8 tolerance
-  configurations keep preflighting on the f16 cooperative-matrix GEMMs there.
-  Still unmeasured under RADV: `split_k.scale_by_cu` and the decode GQA ladder.
+  Qwen3-1.7B from 7580.6 to 11901.5 t/s for the int8 K-quant row. Still
+  unmeasured under RADV: `split_k.scale_by_cu` and the decode GQA ladder.
 - **What a tuning pass on RADV needs:** a quiet window; `infr bench` pp512 and
   tg128 on the models the rows cite, each parameter forced both ways with
   `INFR_TUNE`, interleaved; `i8cm_kq_matches_its_decomposition` and the int8

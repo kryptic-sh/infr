@@ -741,6 +741,24 @@ the 8-warp `BN=256` f16 projection GEMM (`gemm_proj_warp`) over the 64x64
 prefill GEMM (`native_gemm_i8cm_q8_0`) where `caps.i8_coopmat` holds and the
 accumulator-layout probe recognised the driver's layout.
 
+Recorded 2026-11-15, when the int8 K-quant prefill GEMM (`gemm_i8cm_kq`) landed,
+on the AMD Windows driver. Tiles: two (`I8cmTile::L` 128x128, `M` 64x64) chosen
+by grid fill (`i8cm_kq_choice`). Forcing one tile everywhere on Qwen3-1.7B
+pp512: the fused gate/up 417.1 us (L) against 491.6 us (M); the 2048-wide
+projections 103.6 against 101.5 us; `ffn_down` 347.6 / 304.7 against 354.7 /
+298.8 us (Q6_K / Q4_K); the 1024-wide K/V 101.4 against 64.2 us.
+
+Recorded 2026-12-02, when `gemm_i8cm_kq` was run under RADV (RX 7900 XTX, Mesa
+RADV 26.3.1): the tier arms there — the layout probe recognises this driver's
+fragment layout, and `i8cm_kq_matches_its_decomposition` passes for Q4K/Q5K/Q6K
+(worst error / term sum 3.79e-8 to 4.46e-8) when forced with
+`INFR_TUNE=gemm_i8cm_kq.enabled=true` — and it LOSES prefill: pp512 falls from
+14,721–14,829 to 13,012–13,141 t/s on Qwen3-1.7B Q4_K_M (−11.5%) and from
+3,258–3,279 to 3,007–3,017 on Qwen3-8B Q6_K (−7.5%), three interleaved runs
+each; tg128 is unchanged (120.2–121.0 against 120.4–121.4). So RADV gets no
+performance row for it and the gate stays as it is: the int8 tolerance
+configurations keep preflighting on the f16 cooperative-matrix GEMMs there.
+
 `gemm.float_coopmat` (default `true`) lets float-weight prefill Linears (F16,
 and BF16 through the quantised-weight route) take the cooperative-matrix GEMMs
 (`gemm_proj`, `gemm_proj_warp`, `native_gemm_warp_f16_sk`,

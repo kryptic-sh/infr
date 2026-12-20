@@ -1831,6 +1831,36 @@ bit too (`measure_reduction_orders`, 8192 of 8192 outputs on each coopmat stem),
 and with it as the floor every coopmat case above sits at 1.00 times its floor
 with the RMS unchanged. A CPU test pins the hand-worked cases.
 
+## The RX 7900 XTX's negative-times-zero product on the AMD Windows driver
+
+Recorded 2026-12-06, when the XTX's f16-operand prefill GEMMs were probed for
+how they round their operands.
+
+Measured on 2026-12-06 on the RX 7900 XTX under the AMD proprietary driver
+2.0.353 (Windows), at the device's defaults, in
+`crates/infr-vulkan/tests/f16_operand_rounding.rs` on the remote branch
+`xtx-win/coopmat-neg-zero-parked`, not on `main`. The branch's own entry of this
+name is in `docs/backlog.md` on `origin/xtx-win/s6-pq2_0m-kv-parked`. The setup
+and the first and third findings are from `fe3e6284`: a prefill `Op::Linear` on
+an identity weight, int8 tiers off, through `gemm_proj` (F16),
+`native_gemm_warp_*_n128_ag` after `store_f16` (Q8_0, Q4_0) and
+`native_gemm_q2_0` (Q2_0), with the tests
+`prefill_gemm_f16_operands_round_to_nearest_even` and
+`prefill_gemm_without_coopmat_keeps_f32_operands`.
+
+- **Operands round to nearest even over the normal range**, ties to even
+  included, not truncated (`fe3e6284`). The exceptions that commit listed, a
+  result one f32 ulp below a power of two and f16 subnormal results slightly
+  off, were traced to the bias below.
+- **A negative activation times a zero weight pulls the f32 result one step
+  toward −∞** (`9ca40627`, `probe_wmma` and `probe_subnormals`). All four
+  formats fail the same 2106 of 8192 elements, and f16-exact inputs fail exactly
+  as rounded ones do, so the f32 to f16 conversion is not the cause. Rows of
+  positives and zeros are exact. 32 comes out as 31.999998 and −1 as −1.0000001
+  (one f32 ulp for a normal result), and a 2^-24 result comes out 2^-38 low.
+- **Control** (`fe3e6284`): with the coopmat tier off, or on the iGPU (no f16
+  cooperative matrices), every output is the input, bit for bit.
+
 ## The RDNA4 cooperative-matrix accumulate
 
 Recorded 2026-12-12, when RDNA4's WMMA accumulate was fitted bit for bit on the
@@ -2337,6 +2367,33 @@ form (`docs/backlog.md`, B-ACCURACY-HACKS-AFTER-PLAN-23) put the plain tile 0.4%
 to 0.9% ahead in gemma-3-1b prefill on the RX 7900 XTX, and cut the Q6_K and
 Q4_K tiles' device time 25% and 11% on the Raphael iGPU (whose end-to-end
 figures were taken under load and are indicative only).
+
+**The A/B for the first two rows (plan 23 S10, 2026-12-11).** gemma-3-1b-it
+Q4_K_M with the tile forced
+(`INFR_NO_I8DOT=1 INFR_NO_COOPMAT=1 INFR_TUNE=gemm.kq_fma=true`), `4f26f431`
+(Kahan tile and `splitk_reduce_kahan`) against the S10 tree (plain tile and
+`splitk_reduce`), RADV with Mesa 26.3.1, under `gatr perf`, the two builds
+alternated:
+
+| Device, runs                              | Cell           | Kahan (t/s) | Plain (t/s) | Change |
+| ----------------------------------------- | -------------- | ----------- | ----------- | ------ |
+| `Vulkan0` RX 7900 XTX, 3 rounds × `-r 3`  | pp512          | 1468.2      | 1479.8      | +0.8%  |
+| `Vulkan0` RX 7900 XTX, 3 rounds × `-r 3`  | pp2048         | 1496.1      | 1501.5      | +0.4%  |
+| `Vulkan0` RX 7900 XTX, 3 rounds × `-r 3`  | pp512 @ d4096  | 1425.0      | 1434.4      | +0.7%  |
+| `Vulkan0` RX 7900 XTX, 3 rounds × `-r 3`  | pp512 @ d16384 | 1338.7      | 1350.3      | +0.9%  |
+| `Vulkan1` Raphael iGPU, 3 rounds × `-r 1` | pp512          | 23.53       | 23.73       | +0.9%  |
+| `Vulkan1` Raphael iGPU, 2 rounds × `-r 1` | pp512 @ d4096  | 23.2        | 23.4        | +0.9%  |
+
+The 1-minute load sat near 1.9 from desktop applications during the iGPU leg,
+above the "below 1" rule, so the iGPU's end-to-end cells are indicative only
+(within the spread of 2-3 rounds of `-r 1`); the speed claim rests on the RX
+7900 XTX cells and on the iGPU's per-kernel device times below. Per-kernel
+device time on the iGPU (`INFR_PROF_OPS=1`, one pp512 run of each build, not a
+speed figure): `native_gemm_kq_fma_q6k_t128` 453.0 to 339.8 ms (−25%),
+`native_gemm_kq_fma_q4k_t128` 440.1 to 392.4 ms (−11%), the split-K reduce 3.5
+ms in both. The tiles are a small share of that iGPU run
+(`B-IGPU-FLOAT-PREFILL-SLOW`), so the per-kernel gain shows as under 1% of
+pp512.
 
 One behaviour had changed outside the finite range while Kahan was present: once
 a 32-element partial or the running sum reached ±inf, the compensation was inf −

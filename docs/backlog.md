@@ -3262,31 +3262,6 @@ int8-activation kernel was found.
 
 **Tag:** accuracy · vulkan
 
-Measured on 2026-12-06 on the RX 7900 XTX under the AMD proprietary driver
-2.0.353 (Windows), at the device's defaults, in
-`crates/infr-vulkan/tests/f16_operand_rounding.rs` on the remote branch
-`xtx-win/coopmat-neg-zero-parked`, not on `main`. The branch's own entry of this
-name is in `docs/backlog.md` on `origin/xtx-win/s6-pq2_0m-kv-parked`. The setup
-and the first and third findings are from `fe3e6284`: a prefill `Op::Linear` on
-an identity weight, int8 tiers off, through `gemm_proj` (F16),
-`native_gemm_warp_*_n128_ag` after `store_f16` (Q8_0, Q4_0) and
-`native_gemm_q2_0` (Q2_0), with the tests
-`prefill_gemm_f16_operands_round_to_nearest_even` and
-`prefill_gemm_without_coopmat_keeps_f32_operands`.
-
-- **Operands round to nearest even over the normal range**, ties to even
-  included, not truncated (`fe3e6284`). The exceptions that commit listed, a
-  result one f32 ulp below a power of two and f16 subnormal results slightly
-  off, were traced to the bias below.
-- **A negative activation times a zero weight pulls the f32 result one step
-  toward −∞** (`9ca40627`, `probe_wmma` and `probe_subnormals`). All four
-  formats fail the same 2106 of 8192 elements, and f16-exact inputs fail exactly
-  as rounded ones do, so the f32 to f16 conversion is not the cause. Rows of
-  positives and zeros are exact. 32 comes out as 31.999998 and −1 as −1.0000001
-  (one f32 ulp for a normal result), and a 2^-24 result comes out 2^-38 low.
-- **Control** (`fe3e6284`): with the coopmat tier off, or on the iGPU (no f16
-  cooperative matrices), every output is the input, bit for bit.
-
 The probe commit's next steps (weights of −0, emulating it in the CPU reference,
 the Bonsai first-row gap) were not done.
 
@@ -3497,33 +3472,6 @@ read-only sweep of the shaders, `families.rs`, `table.toml` and the history,
 | `exact_div.glsl`, `f16_ceil`/`f16_read_ceil` in the quantizers                                                             | Correctly rounded scale and reciprocal so int8 and KV codes equal the host's                                        | `f9e1a0d3`: native `/` failed gemma-3 int8 decode on the 7600 iGPU (AMD Windows)       | small, not recorded                                                   | S5g: the rope's use a candidate pending S7 and an A/B (below); the quantizers' use needs S5e's non-fixed-point case                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `precise` and explicit `fma()` in `native_gemv_kq_warp`, `native_gemv_kq_fma` and their mrow builds                        | Stop reassociation and contraction                                                                                  | reason not confirmed                                                                   | not recorded                                                          | S5d                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | Xe1 `gemv.kq_fma` row; leftover int8-off and per-format `mmv_mw.decode_int8@<format>` rows                                 | Route decode off int8                                                                                               | Xe1 from `fe3555b5`'s int8 failure; others mostly speed (the MX550 row is a speed win) | per row                                                               | S5e: audit each row's `evidence`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-
-**The A/B for the first two rows (plan 23 S10, 2026-12-11).** gemma-3-1b-it
-Q4_K_M with the tile forced
-(`INFR_NO_I8DOT=1 INFR_NO_COOPMAT=1 INFR_TUNE=gemm.kq_fma=true`), `4f26f431`
-(Kahan tile and `splitk_reduce_kahan`) against the S10 tree (plain tile and
-`splitk_reduce`), RADV with Mesa 26.3.1, under `gatr perf`, the two builds
-alternated:
-
-| Device, runs                              | Cell           | Kahan (t/s) | Plain (t/s) | Change |
-| ----------------------------------------- | -------------- | ----------- | ----------- | ------ |
-| `Vulkan0` RX 7900 XTX, 3 rounds × `-r 3`  | pp512          | 1468.2      | 1479.8      | +0.8%  |
-| `Vulkan0` RX 7900 XTX, 3 rounds × `-r 3`  | pp2048         | 1496.1      | 1501.5      | +0.4%  |
-| `Vulkan0` RX 7900 XTX, 3 rounds × `-r 3`  | pp512 @ d4096  | 1425.0      | 1434.4      | +0.7%  |
-| `Vulkan0` RX 7900 XTX, 3 rounds × `-r 3`  | pp512 @ d16384 | 1338.7      | 1350.3      | +0.9%  |
-| `Vulkan1` Raphael iGPU, 3 rounds × `-r 1` | pp512          | 23.53       | 23.73       | +0.9%  |
-| `Vulkan1` Raphael iGPU, 2 rounds × `-r 1` | pp512 @ d4096  | 23.2        | 23.4        | +0.9%  |
-
-The 1-minute load sat near 1.9 from desktop applications during the iGPU leg,
-above the "below 1" rule, so the iGPU's end-to-end cells are indicative only
-(within the spread of 2-3 rounds of `-r 1`); the speed claim rests on the RX
-7900 XTX cells and on the iGPU's per-kernel device times below. Per-kernel
-device time on the iGPU (`INFR_PROF_OPS=1`, one pp512 run of each build, not a
-speed figure): `native_gemm_kq_fma_q6k_t128` 453.0 to 339.8 ms (−25%),
-`native_gemm_kq_fma_q4k_t128` 440.1 to 392.4 ms (−11%), the split-K reduce 3.5
-ms in both. The tiles are a small share of that iGPU run
-(`B-IGPU-FLOAT-PREFILL-SLOW`), so the per-kernel gain shows as under 1% of
-pp512.
 
 **The rope verdict (plan 23 S5g, 2026-12-09): keep `rope_sincos`; the rope's
 `exact_div` is a candidate for removal, pending S7 and an A/B.**
@@ -8178,20 +8126,9 @@ off while a file is still starting). A ranged worker alone on its file asks for
 every missing cell up to the next landed one in one request (`ranged::span_end`)
 and abandons that request at the boundary where a new worker took the next cell.
 
-Real pull, `Qwen/Qwen2.5-7B-Instruct-GGUF:Q4_K_M` (two shards, 3.993 + 0.690
-GB), anonymous, cold cache, A = `f3cfa973`, B = this slice, alternated, load
-average under 4.2 throughout:
-
-- `hub.pull_jobs = 8`: A 58.3 / 59.3 s, B 59.0 / 64.4 s. Starting fan-outs: A
-  seven connections for the small shard and one for the big, B four each. A tie:
-  the link is the cap (about 80 MB/s, as B58/B59 found).
-- `hub.pull_jobs = 2`: A 62.3 / 91.2 s, B 64.5 / 62.7 / 64.2 s (the third B run
-  only verified the bound). A's big shard finishes on its one stream; B's takes
-  the small shard's connection when it finishes (socket sampling: one receiving
-  socket for most of A's run, two for B's tail; never more than two sockets
-  receiving at body rate, 114 of 125 samples at two). The gain depends on how
-  fast one connection happens to be: one connection ran at 44 to 64 MB/s in A's
-  tails, where `HubCfg::pull_jobs`'s doc still quotes 8.8 MB/s from 2026-08.
+The gain depends on how fast one connection happens to be: one connection ran at
+44 to 64 MB/s in A's tails, where `HubCfg::pull_jobs`'s doc still quotes 8.8
+MB/s from 2026-08.
 
 Left open:
 

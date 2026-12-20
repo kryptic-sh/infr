@@ -2916,12 +2916,6 @@ the upload, not the readback. Never seen on the RX 7900 XTX.
   preferred type, device-local + host-visible + coherent, which on this iGPU is
   memory type 2 on a 256 MiB heap. Taking the staging from host RAM (`GpuToCpu`,
   type 3) instead took it to 0 of 40, alone and with two backends.
-- **Ruled out:** non-coherent memory (every host-visible type here is coherent),
-  a missing host barrier (adding one at the end of `one_shot` changed nothing;
-  plan 25 S1 now ends every waited command buffer with one, which does not touch
-  the upload side this corrupts), timing between allocation and upload, the
-  pipeline cache, and any kernel. Some allocation and free orders pass 30 of 30;
-  the sequence that triggers it was not pinned down.
 - **Exposure:** the decode-attention parity binary holds two GPU tests since the
   grouped decode landed, and fails on Raphael when they run in parallel. Weight
   loads use the staging ring, also `CpuToGpu`; no corruption was shown there,

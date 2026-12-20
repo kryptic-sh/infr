@@ -79,10 +79,10 @@ in S4d below):
   picks for `CpuToGpu` staging (the device-local host-visible type on a 256 MiB
   heap). An experiment that took the staging from host RAM (`GpuToCpu`) gave 0
   of 40 failures; it is not a chosen fix. The backlog entry has not chosen a
-  fix, and says some allocation and free orders pass 30 of 30 while the
-  triggering sequence was never pinned down: the corruption depends on
-  allocation and free order, which a swap changes. S2 has an explicit Raphael
-  step for it.
+  fix. `docs/perf/vulkan-uma-memory.md`, "Raphael iGPU, AMD Windows driver",
+  says some allocation and free orders pass 30 of 30 while the triggering
+  sequence was never pinned down: the corruption depends on allocation and free
+  order, which a swap changes. S2 has an explicit Raphael step for it.
 - **B-ANV-UMA-BUDGET-GUARD (2026-11-27).** Under gpu-allocator 0.27 the first
   pooled activation opened a 256 MiB block that the room measurement missed.
   Since 0.28 the block is 4 MiB, but whether the failing test still sees the

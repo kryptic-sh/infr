@@ -135,6 +135,18 @@ What this says for the iGPU under this driver:
   20 of 20 in this run, in line with that entry's note that some allocation
   orders pass; the probe did not reproduce it.
 
+**Recorded 2026-12-01 (`ea994aad`; the plan 25 S1 clause 2026-12-02,
+`138ae757`), under gpu-allocator, before the heapr pool, for
+B-IGPU-STAGED-UPLOAD-CORRUPT:** the causes ruled out for the wrong 40 MiB
+`Backend::upload` round trips on this iGPU.
+
+- **Ruled out:** non-coherent memory (every host-visible type here is coherent),
+  a missing host barrier (adding one at the end of `one_shot` changed nothing;
+  plan 25 S1 now ends every waited command buffer with one, which does not touch
+  the upload side this corrupts), timing between allocation and upload, the
+  pipeline cache, and any kernel. Some allocation and free orders pass 30 of 30;
+  the sequence that triggers it was not pinned down.
+
 ## RX 7900 XTX, AMD Windows driver
 
 Vulkan0, driver 25.10.36, 1 GiB per arm, same conditions. This card drives the

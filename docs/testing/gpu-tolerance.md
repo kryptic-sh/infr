@@ -1124,8 +1124,10 @@ above also assert that no dispatch was inconsistent.
 `gpu_seam_tolerance_precision_nocoopmat_reports_no_f16_operand` (gemma-3-1b):
 the FloatNoCoopmat run reports no F16-operand dispatch, and the Float run does
 on a device with the cooperative-matrix tier. What the gate's configurations
-computed in on the devices here, and every mixed phase found, is
-`docs/backlog.md` B-PRECISION-MIXED.
+computed in on the RX 7900 XTX and the Raphael iGPU under the AMD Windows driver
+on 2026-12-01 is the table below; the mixed phases of later sweeps are under
+"Shadow sweeps by device", and those still open are in `docs/backlog.md`
+B-PRECISION-MIXED.
 
 Recorded 2026-12-01, on the Windows box (Vulkan0 RX 7900 XTX and Vulkan1 Raphael
 iGPU, both on the AMD Windows driver), the first precision report over the

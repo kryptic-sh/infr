@@ -1286,23 +1286,24 @@ pre-Xe2 is a documented regression in llama.cpp, so it stays off everywhere.
 Recorded 2026-08-11, when the cooperative-matrix driver rules landed
 (`95fa3cea`):
 
-The capability-first design now has exactly one vendor-keyed exception, landed
-as `caps::coopmat_trust` + `caps::device_architecture`
-(`crates/infr-vulkan/src/caps.rs`), applied in `VulkanBackend::new` as a FILTER
-over the enumerated coopmat shape list. Both rules are transcriptions of
-llama.cpp's `ggml_vk_khr_cooperative_matrix_support` / `get_device_architecture`
-(read at pin 030ebb5): AMD proprietary + AMDVLK are believed only on RDNA3+, and
-Intel pre-Xe2 loses the 16x16x16 tier while keeping the 8x8x16 tile that already
-sits behind `gemm.cm8=true`.
+The capability-first design has exactly one vendor-keyed exception, landed as
+`caps::coopmat_trust` + `caps::device_architecture`
+(`crates/infr-vulkan/src/caps.rs`), applied in `VulkanBackend::new_selected` as
+a FILTER over the enumerated coopmat shape list. Both rules are transcriptions
+of llama.cpp's `ggml_vk_khr_cooperative_matrix_support` /
+`get_device_architecture` (read at pin 030ebb5): AMD proprietary + AMDVLK are
+believed only on RDNA3+, and Intel pre-Xe2 loses the 16x16x16 tier while keeping
+the 8x8x16 tile that already sits behind `gemm.cm8=true`.
 
 **Considered and declined:** generalizing the known-answer validation (option 3
-of the retired B-HWDET-DRIVERID entry) to the f16/bf16/f8 coopmat tiers. The
-int8 one was built because that kernel reads accumulator elements at an
-implementation-defined mapping; every other coopmat kernel here moves data in
-and out of fragments only through `coopMatLoad`/`coopMatStore` with an explicit
-layout enum, so there is no per-element assumption to falsify — a known-answer
-GEMM there would test the driver's arithmetic, not infr's assumption, and would
-cost init latency on every run.
+of the former B-HWDET-DRIVERID backlog entry, `docs/backlog.md` at `27c911a0`)
+to the f16/bf16/f8 coopmat tiers. The int8 one was built because that kernel
+reads accumulator elements at an implementation-defined mapping; every other
+coopmat kernel here moves data in and out of fragments only through
+`coopMatLoad`/`coopMatStore` with an explicit layout enum, so there is no
+per-element assumption to falsify — a known-answer GEMM there would test the
+driver's arithmetic, not infr's assumption, and would cost init latency on every
+run.
 
 `deltanet.prefill_mode` picks the DeltaNet kernels a batched (two or more rows)
 forward takes: `seq` (the default) the token-serial scan with the state in

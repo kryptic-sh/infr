@@ -12,7 +12,9 @@ Re-locate code by symbol, not by line.
 The 2026-08-11 hardware-capability audit found one thing the review did not
 consider: the capability-first design trusts what the device enumerates, and
 llama.cpp documents drivers that misreport cooperative-matrix support. That is
-`caps::coopmat_trust`, see `backlog.md` § B-HWDET-VENDOR-RULES.
+`caps::coopmat_trust`, recorded in `docs/kernel-tuning.md` (after `gemm.cm8`);
+what stays unchecked on non-RADV hardware is in `backlog.md` §
+B-HWDET-VENDOR-RULES.
 
 ## Open: Intel Arc `gemm.cm8` has never been measured
 

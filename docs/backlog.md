@@ -3932,25 +3932,36 @@ mix data types is a known defect: S5 lists these, S6 fails them. Report only:
 nothing here changed a bound or a verdict.
 
 Measured on the Windows box, 2026-12-01: Vulkan0 RX 7900 XTX and Vulkan1 Raphael
-iGPU, both on the AMD Windows driver.
+iGPU, both on the AMD Windows driver. The per-configuration table is in
+`docs/testing/gpu-tolerance.md`, "The precision report".
 
 The mixed phases, with the Linear kernels of each data type the report named:
 
 - **Shipped int8 decode, both models, both devices**: f32 dequant GEMVs
   (`native_q4k_rm2_reg`, `native_q6k`; on gemma-3 also `native_q5_0`,
-  `native_q8_0`) beside the int8 GEMVs (`native_mmv_mrow_*`). For the same
-  weight formats both classes run, so some decode Linears of a format miss the
-  int8 tier. Not established which: by code reading, the int8 decode tier's
-  gates in `mmv_mw_choice` (`infr-vulkan/src/adapter.rs`) are the candidates:
-  its size floor (a weight under 2 Mi elements, such as Qwen3-0.6B's 1024 by
-  1024 K and V projections, keeps the f32 GEMV) and the per-format
-  `mmv_mw.decode_int8` (off for Q8_0 by default). Next: record the shapes per
-  tag, or read them off `INFR_PROF_OP_SHAPES`.
+  `native_q8_0`) beside the int8 GEMVs (`native_mmv_mrow_*`). On 2026-12-01 the
+  f32 ones were, per `8bef1c62`'s result, the `mmv_mw.min_elems` floor, 2 Mi
+  elements then (such as Qwen3-0.6B's 1024 by 1024 K and V projections), and for
+  gemma-3's Q8_0 also `mmv_mw.decode_int8` off (on since `dcf4d07a`,
+  2026-12-05). `8bef1c62` (2026-12-17) set the floor to 0 and records the mix
+  cleared on RDNA2 and RDNA3 RADV, with seam tolerance verified on Vulkan0 and
+  Vulkan1; its four RADV decode entries (`gemma3-1b-gpu-decode-mixed`,
+  `gemma3-1b-gpu-ub32-decode-mixed`, `qwen3-0.6b-gpu-decode-mixed-radv`,
+  `qwen3-0.6b-gpu-ub32-decode-mixed-radv`) now match only `AmdRdna4` with
+  coopmat, where the mix is the deliberate `radv-rdna4-q4k-decode-float` row.
+  Open: the AMD Windows `*-decode-mixed-*-win` entries were recorded on
+  2026-12-13 (`066da464`), before `8bef1c62`, and are not re-run.
 - **Qwen3-0.6B `gpu-ub32` prefill, both devices, and `gpu-float-ub32` prefill on
   the RX 7900 XTX**: the same f32 GEMVs (`native_q4k_rm2_reg`, `native_q6k`, and
   their `_res`/`_rm2` builds in the float run) beside the int8 or
-  cooperative-matrix GEMMs. Likely a prefill chunk of one or a few rows at the
-  32-row chunk height taking the GEMV route; not confirmed.
+  cooperative-matrix GEMMs, from the 2-row tail of a 32-row chunk. On RADV that
+  tail is now the Int8 `mmv_mrow` in `gpu-ub32` (`8bef1c62`: `mmv_mrow.min_m` 2,
+  `min_elems` 0) and an F32 GEMV in `gpu-float-ub32` (the note on the
+  `*-gpu-float-ub32-tail-conflict*` entries), and `1f858fd2` (2026-12-20) re-ran
+  both on the RX 7900 XTX and Raphael and retired their refusals there; the
+  `-rdna4` entries are RDNA4 RADV's. Open: the AMD Windows driver was not re-run
+  for either; the other driver classes are tracked under B-PRECISION-S2-GAPS
+  (the per-forward emulation bullet).
 - **gemma-3-1b `gpu` and `gpu-ub32` prefill on the RX 7900 XTX**: the
   cooperative-matrix GEMMs for the Q5_0 and Q8_0 Linears
   (`native_gemm_warp_q5_0*`, `native_gemm_warp_q8_0*`, F16 operands) beside the
@@ -3966,10 +3977,11 @@ The mixed phases, with the Linear kernels of each data type the report named:
 By code reading only, to confirm on that device (plan 23's expected list):
 `gemv.kq_fma` decode on devices whose int8 dot is not accelerated (it is on by
 default there: K-quant decode Linears on f32, the rest int8; the RX 580 class
-and any device the tuning table marks so), the RX 9060 XT RADV Q4_K float-decode
-row, and possibly the RDNA4 Windows int8 cooperative-matrix row. Not
-inventoried: the deep (16K) cases, whose attention may take other kernels; the
-Xe1 and the MX550; routed-expert models (whose f32 router was exempted by
+and any device the tuning table marks so), and possibly the RDNA4 Windows int8
+cooperative-matrix row. The RX 9060 XT RADV Q4_K float-decode row is measured:
+`docs/testing/gpu-tolerance.md`, "linux-9060xt: RX 9060 XT RADV (2026-12-12)",
+"Mixed phases, by model". Not inventoried: the deep (16K) cases, whose attention
+may take other kernels; routed-expert models (whose f32 router was exempted by
 declaration in plan 23 S5i on 2026-12-10; on RX 7900 XTX, Qwen3-30B-A3B Q4_K_M
 shipped prefill still mixes `F16-operand` dense projections with
 `Int8/b32-outlier` experts, while with `coopmat=false` prefill reports `Int8`
@@ -8684,7 +8696,8 @@ hardware; nothing else
 
 **What is actually verified:** only the RADV/RDNA3 arm, on this box — the banner
 now prints `AmdRdna3/MESA_RADV` and every coopmat tier stayed live
-(`f16cm:y i8cm:y`), i.e. the filter is a no-op here. Everything else is
+(`f16cm:y i8cm:y`), i.e. the filter (`caps::coopmat_trust`, recorded in
+`docs/kernel-tuning.md` after `gemm.cm8`) is a no-op here. Everything else is
 unit-tested over synthetic `DeviceProbe` values only (`caps::tests`), which
 proves the RULE, not the PROBE that feeds it. Since then (re-checked 2026-12-07)
 five devices off this rule's RADV arm have filled one, each a `measured = true`
@@ -8697,11 +8710,17 @@ Re-check the items below against the measured ones before acting on them.
 
 **The specific things a machine with one of those parts should check first:**
 
-- That `probe_device_facts` actually fills `wavefronts_per_simd` /
-  `warps_per_sm` / the packed-dot bits on that driver. A silently-zero field
-  misfiles the device as `DeviceArch::Other`, which on an AMD proprietary driver
-  means coopmat REFUSED (fail-safe) but on Intel means the 16x16x16 tier refused
-  too.
+- That `probe_device_facts` fills `wavefronts_per_simd` / `warps_per_sm` / the
+  packed-dot bits on the parts the measured fixtures do not cover: a discrete
+  Intel Arc, an NVIDIA Turing or newer (`warps_per_sm`), and an AMD proprietary
+  RDNA4 (`rx9060xt-amdwin`'s `AmdRdna4` was recomputed from its dumped facts,
+  not dumped). A silently-zero field misfiles the device as `DeviceArch::Other`,
+  which on an AMD proprietary driver means coopmat REFUSED (fail-safe) but on
+  Intel means the 16x16x16 tier refused too. The dumped `arch` values
+  (`infr tune show --json` prints them from the live probe) already resolve for
+  `rx7900xtx-amdwin` (`AmdRdna3`), `raphael-igpu-amdwin` (`AmdRdna2`) and
+  `intel-rplu-igpu-anv` (`IntelXe1`); `mx550-nvidia`'s `NvidiaPreTuring` needs
+  no `warps_per_sm`.
 - Whether the Intel `Tile8Only` verdict is the right shape for `infr` at all. It
   was chosen so the `_cm8` `native_gemm_warp` builds stay reachable on Alchemist
   (they are the only kernels at that shape, and the only reason the opt-in
@@ -8709,8 +8728,9 @@ Re-check the items below against the measured ones before acting on them.
   upstream does — would make those builds dead code on every Intel part.
 - That an `AMD_PROPRIETARY` refusal is survivable: it drops the device to the
   non-coopmat ladder, which is a large prefill regression, not a failure. There
-  is no force-on knob to override the deny-list; adding one is the obvious
-  escape hatch if a real device is misjudged.
+  is no force-on knob to override the deny-list; adding one
+  (`INFR_COOPMAT_FORCE` next to `INFR_NO_COOPMAT`, in plan 13, not started) is
+  the obvious escape hatch if a real device is misjudged.
 
 ### B-HWDET-LIMITS — compute limits: what the workgroup-size guard does not cover (2026-08-11)
 
@@ -10010,6 +10030,10 @@ for that reason:
   `ROOM_MARGIN`.** The probe no longer re-runs its own room, and the sweep's
   other rooms start `ROOM_MARGIN` above it, but a run is still refused when the
   system-wide reading rises within it.
+
+The runs behind these cases (the quiet-machine and churn reps, the budget moves
+and the retries) are recorded in `docs/kernel-tuning.md`, after the MX550's
+`a_fitted_ctx_fills_to_its_length_without_a_guard_refusal` record.
 
 Needs: the failure text of the `auto_ctx` case (run the suite with
 `--no-capture` right after a heavy job), then either a process-own measure (heap

@@ -7913,15 +7913,6 @@ and the SwiGLU clamp". What is left:
   asserts the range against the device's real `maxStorageBufferRange` — but a
   future table that tripped that assert would need a `-DSTREAMED` twin, which
   does not exist.
-- **The host-gather alternative was reconsidered and declined again.** The token
-  ids ARE host-known on every V4 path today (V4 takes neither the record-once
-  tape nor the chained decode, so every step goes through the per-token loop
-  where the host has just fed `cur[pos]`), so a host gather would have worked
-  with no new kernel. Declined because it needs one extra graph Input and one
-  extra per-step upload PER HASH LAYER, a host dequant of every table, and
-  because it would have to be undone the moment V4 gets a GPU-resident decode —
-  where the sampled id never reaches the host. The device gather costs one small
-  shader and reuses the ids Input that already exists.
 - **`batch > 1` runs on the CPU only.** The CPU's batched V4 prefill gathers
   each row's experts by its own token id, from the chunk's ids (`PfChunk::ids`
   when the embedding is gathered on the host, the chunk's input when it is

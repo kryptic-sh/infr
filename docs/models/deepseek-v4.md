@@ -250,6 +250,16 @@ paged MoE path, perf).
   per-token loop, where the host has just fed `cur[pos]`; the gather's input is
   the same 4-byte id upload that path already does (or, under `gpu_embed`, the
   identical buffer the embed gather reads).
+- **Declined 2026-08-13 (`613c2d1e`).** The host-gather alternative was
+  reconsidered and declined again. The token ids ARE host-known on every V4 path
+  today (V4 takes neither the record-once tape nor the chained decode, so every
+  step goes through the per-token loop where the host has just fed `cur[pos]`),
+  so a host gather would have worked with no new kernel. Declined because it
+  needs one extra graph Input and one extra per-step upload PER HASH LAYER, a
+  host dequant of every table, and because it would have to be undone the moment
+  V4 gets a GPU-resident decode — where the sampled id never reaches the host.
+  The device gather costs one small shader and reuses the ids Input that already
+  exists.
 - **The table's shape is validated, not clamped.** `generate_dense_backend`
   refuses a `ffn_gate_tid2eid` that is not `expert_used_count * vocab` entries,
   because the gather indexes it by token id with no bounds clamp — the same

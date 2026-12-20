@@ -4143,6 +4143,12 @@ variables unset the load is the shipped defaults, as before (the key's text now
 names the `rope.*` paths at their defaults, so the entries stored before this
 change miss once).
 
+Measured on `Vulkan0` at `f71a9130` (2026-12-13): a full-gate run after a
+comment line was added to `known_defects/defects.rs` opened no new generation
+(the cache root listed the same `g-*` directories before and after, and every
+snapshot named `g-ef4c84706f415e92ab4594bcfcf2f4e1`, the one the cold runs
+filled).
+
 **When it cannot open.** A cache directory that is read-only or full, or a
 cleanup lock that cannot be made, does not fail the gate: one line,
 `refcache: OFF, the cache at ... could not be opened, so every reference is computed: <error>`,
@@ -4174,6 +4180,47 @@ entry of the current one unused that long, the least recently used entries past
 16 GB in all, and files of an older layout. It never deletes a file modified in
 the last hour, a symlink, anything outside its directory, or a file it cannot
 prove its own by name and header, and removes a directory only once it is empty.
+
+On windows-9060xt-infr (RX 9060 XT, AMD Windows), the full `gpu_seam_tolerance`
+gate on `Vulkan0` with `INFR_TOL_REFCACHE=on` took `Summary [2171.521s]` on the
+S8 port before the S9 order floor and `Summary [8133.857s]` on the same port
+rebased onto it (`66199bc8`), 3.7× as long. The canary was bit-identical both
+times, so the cache worked as designed; it was cold, and the floor gives it far
+more to compute:
+
+- **The floor multiplies the stores.** The pre-floor `Vulkan0` run stored 89
+  emulated references (`refcache stored … (emulated, …)`); the post-floor run
+  stored 504, plus 36 with forced routing. `Vulkan1` (Ryzen 5 7600 iGPU)
+  stored 387.
+- **The cap evicts the working set.** Afterwards the current generation held 371
+  files, 15 GB, against `Limits::DEFAULT.size_cap` of 16 GB, and single cleanup
+  passes in the two post-floor runs removed 198 and 191 files.
+- **Measured: the working set is over twice the cap, and LRU at that size gives
+  a warm run nothing.** At `f71a9130`, full gate, `INFR_TOL_REFCACHE=on`, cold
+  `Vulkan0` then cold `Vulkan1` then warm `Vulkan0` (logs
+  `%LOCALAPPDATA%/infr-logs/refcache-{cold-v0,cold-v1,warm-v0}.log`; the entry
+  sizes come from listing the generation's `e-*.ref` files every 30 s, so an
+  entry stored and evicted between two listings is missed and the sizes are
+  lower bounds):
+
+  | Run            | Summary                                        | `refcache hit` | `refcache stored` | cleanup passes |
+  | -------------- | ---------------------------------------------- | -------------- | ----------------- | -------------- |
+  | `Vulkan0` cold | `[8255.553s] 26 tests run: 26 passed (7 slow)` | 198            | 646               | 8              |
+  | `Vulkan1` cold | `[8050.843s] 26 tests run: 26 passed (7 slow)` | 234            | 527               | 7              |
+  | `Vulkan0` warm | `[8135.267s] 26 tests run: 26 passed (7 slow)` | 198            | 646               | 7              |
+
+  `Vulkan0`'s run touched at least 528 distinct entries, 35.80 GB (mean 67.8 MB,
+  largest 221.3 MB; the 143 entries of 100 MB or more hold 21.1 GB); `Vulkan1`
+  added 424 entries `Vulkan0` had not stored, 18.63 GB; both devices together at
+  least 952 entries, 54.43 GB. The warm run stored exactly the cold run's 646
+  entries again and hit only what it had itself stored earlier in the run: none
+  of its 198 hits was on one of the 369 entries on disk when it started, and 113
+  of those were evicted and then recomputed. The cleanup (`oracle::cleanup`,
+  rule 3) removes the least recently modified entry first, and the gate reads
+  its references in the same order every run, so with a working set larger than
+  `size_cap` each entry is evicted shortly before it is next needed: the classic
+  LRU-under-cyclic-scan miss. The cache still pays for itself inside a run (198
+  hits), not across runs.
 
 **Never read from the cache:** every test whose subject is the CPU reference or
 CPU production — `forced_run_reproduces_the_cpu_reference_on_every_path`, the

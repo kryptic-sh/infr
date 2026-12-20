@@ -13587,6 +13587,67 @@ refused.
 `hf/config.rs`, `hf/tests.rs`, most of `hf/tokenizer.rs`, `hf/lfm3.rs` and
 `watch.rs`; `build.rs`, the example and the fixtures.
 
+### B-SERVER-REVIEW-2026-12-21 — what a read of `infr-server` left open (2026-12-21)
+
+**Tag:** serve · hardening · **Blocked on:** nothing (items 5 and 7 wait on the
+owner)
+
+A review of `crates/infr-server` (2026-12-21, read only, nothing run). Auth
+(constant-time over every key, every route but `/health`), the per-key prefix
+cache isolation, slot accounting and SSE framing held up. Not repeated here:
+`B-PR-AUDIT-2026-11-26`, `park/server-audit-11-12`, `B-SERVE-HANGUP-ACCOUNTING`,
+`B-SERVE-PREFIX-CACHE-PARTITION-GAPS` and the rate-limiting decision in
+`docs/server.md`.
+
+1. **A `developer` message is dropped silently.** `dto_to_engine` passes the
+   role through and nothing maps `"developer"`; Qwen3's template renders only
+   user, system, assistant and tool, so the instruction vanishes and the request
+   answers 200. llama.cpp maps it to `system`
+   (`workaround::map_developer_role_to_system`), except for templates with
+   `<|channel|>`. Fix: the same mapping, or refuse a role the template does not
+   render. Other templates not checked.
+2. **Stop strings have no length cap, and matching runs inside the shared GPU
+   turn.** `StopMatcher::push` holds up to the longest stop, `find`s over all of
+   it each token, and `longest_partial_suffix` can cost O(held²); `on_token`
+   runs in the decode loop under the per-iteration GPU turn of `seam/runner.rs`,
+   so a ~2 MiB stop (within the body limit) slows every `--parallel` slot.
+   Smaller instance: `repeat_last_n` up to `i32::MAX` builds
+   `Penalties::apply`'s set over the whole prompt and reply each token. Fix: cap
+   each stop's byte length (`400` naming `stop`); clamp `repeat_last_n` to the
+   context.
+3. **Whole-number floats refused for `max_tokens`, `max_completion_tokens`,
+   `seed` and `top_k`** with a body-parse `400` naming no parameter; `n`,
+   `top_logprobs` and `repeat_last_n` already accept them through `whole_number`
+   (the parked branch does not cover these four).
+4. **Fields ignored though `ChatRequest`'s doc says unsupported ones are
+   refused:** `functions` / `function_call`, `parallel_tool_calls: false`,
+   `stream_options` without `stream` (OpenAI answers 400), and `stop` under a
+   forced `tool_choice` (`Plan::ForcedTool` in `run_prepared`, undocumented in
+   `docs/server.md`).
+5. **Decision: an unknown `model` falls back to the default entry**
+   (`AppState::route`), whose doc says OpenAI servers "never 404 on the model
+   name"; OpenAI answers 404 `model_not_found`. Under `infr multi` a misspelt id
+   is answered by another model. Options: 404 with the error envelope, or keep
+   the fallback and document it. `GET /v1/models/{id}` has no route either, so
+   `models.retrieve` gets a bare axum 404.
+6. **A forced tool named `auto`, `none` or `required` reads as the policy**
+   (`tool_choice_str`, then `validate_tool_choice`). Fix: keep a named choice
+   distinct from the policies.
+7. **Decision: 500s echo internal error text** (`error_response`, `json_error`,
+   `DoneGuard::fail` send `e.to_string()`, which can carry a model file's
+   absolute path from `WeightWatch::check` or a `JoinError`'s panic text) to any
+   client, keyless servers included. Option: log the detail, answer a generic
+   message with the request id.
+8. **A reply finished at the deadline can be labelled `length`:** `run_unary`'s
+   `timeout_at` can fire after the job ends, and `StreamJob::finish` reads
+   `deadline_hit` after `generate` returned.
+9. **`host_gate` logs every refused request at warn**, at a rate an
+   unauthenticated client controls.
+
+Not read: the crate's tests past the auth, tenant, hang-up and body-limit ones,
+`ChatStream` and `ConstrainedReply` internals, `ParallelSeam::checkout`, the
+Metal and diffusion generators.
+
 ### B-GGUF-REVIEW-2026-12-21 — what a read of `infr-gguf` left open (2026-12-21)
 
 **Tag:** loader · hardening · **Blocked on:** nothing

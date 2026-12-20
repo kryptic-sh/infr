@@ -364,6 +364,16 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   (the prefill tap, the MTP verify batch and head) always write the host buffer.
   The output is bit-identical either way.
 
+  Evidence from the diagnosis (measured on the XTX, decode replay):
+
+  - The LM head dispatch itself is what slows: it costs about 80 us on the
+    critical path per token writing host memory and about 160 us writing VRAM,
+    so the head loses its overlap with the work around it under replay.
+  - Excluded: clocks, host submit and wait, the argmax, and the allocation kind
+    (pool, dedicated, `KvCache`, host-visible BAR VRAM).
+  - Memory type does not predict the winner: a BAR-mapped VRAM row is as slow as
+    a device-local one, so neither a memory-type nor a ReBAR rule can choose.
+
 **`attn_split.decode_min_chunk` and `gemv.kq_fma`, forced.** Recorded 2026-11-22
 and 2026-11-23, when PRs 105 to 107 became tuning parameters:
 
@@ -1770,6 +1780,16 @@ an NVIDIA Ada or Blackwell run. Default: off.
 `attn_qk_warp` (BN=256) for Q·Kᵀ and, at a head dim that is a multiple of 128,
 `attn_pv_warp` (BN=128) for P·V. Off, each stage takes its 4-warp build
 (`attn_qk`, `attn_pv`).
+
+The non-flash coopmat tier (`nonfa_route`) now picks, for a chunk that passes
+its other gates: the 4-byte f32 score tile where it and the split-K partial
+scratch bind; else split-K (f32 scores) where its partials bind, with the
+smallest chunk of 512 or 1024 keys that fits (`nonfa_refused_split_chunk`); else
+the f16-score build of the tier (`attn_qk{,_warp}_s16`, `attn_softmax_s16`, 2
+bytes a score), which is the kernel and the accuracy main had; else the tiers
+below it, which fail where main failed (the f16 tile does not bind either): an
+error from `lower_op` where split-K cannot stage the chunk either (64 rows of 16
+heads past 2,096,896 keys), as main's tile allocation was.
 
 `mla.sg_enabled` (default `true`) lets DeepSeek MLA attention take the subgroup
 single-pass tier (`mla.comp`'s `-DMLA_SG` builds) on a device that can pin

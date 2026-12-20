@@ -988,27 +988,6 @@ with `mmv_mw.moe_float` in B-DECISIONS-2026-11-26, the same decode/verify
 bit-identity class on the Linear side. When MTP is revisited, a verify batch
 (`Graph::mtp_verify`) has to score its rows as the decode step does:
 
-- **Done:** a verify batch below `SPLIT_K_ROW_LIMIT` rows is kept off flash,
-  nc_fa and the rows-batched tier, in `flash_prefill_admits`, `nc_fa_admits` and
-  `batched_attn_ok`. Tests:
-  `an_mtp_verify_batch_is_not_admitted_to_flash_prefill`,
-  `an_mtp_verify_batch_is_not_admitted_to_nc_fa`,
-  `an_mtp_verify_batch_is_not_admitted_to_the_batched_attention_tier`, and the
-  GPU test `an_mtp_verify_graph_dispatches_the_per_row_split_k_kernel`.
-- **What reached those tiers before:** flash needed hd 128, f16 coopmat,
-  `rows * nkv >= attn_flash.min_head_rows`, `rows >= attn_flash.min_rows` and
-  `attn_flash.min_kv_deep` keys. nc_fa needed no f16 coopmat,
-  `rows * nkv >= attn_nc_fa.min_head_rows`, the same `min_rows` and
-  `min_kv_deep`. On Intel Xe1 ANV, `intel-xe-lp-anv-integrated-attn-depth-short`
-  lowers `min_kv_deep` and `intel-xe-lp-anv-integrated-nc-fa-head-rows` lowers
-  `attn_nc_fa.min_head_rows`; on the integrated RDNA2 `AMD_PROPRIETARY` part,
-  `amd-proprietary-rdna2-integrated-attn-depth-short` lowers `min_kv_deep`; on
-  the MX550, `nvidia-mx550-nc-fa-head-rows` raises `attn_nc_fa.min_head_rows`.
-  The rows-batched tier needed `attn_mrows.min_rows` and `attn_mrows.min_kv`, or
-  its 8-row arm at hd 128 below `attn_flash.min_head_rows`.
-- **The only MTP model under test, Qwen3.5-4B-MTP, is hd 256.** It never
-  qualified for flash (hd 128 only) or the rows-batched tier (hd up to 128), so
-  for it only the nc_fa guard matters.
 - **Left as it was, by design:** a verify batch of `SPLIT_K_ROW_LIMIT` rows or
   more (the MTP prime, one un-chunked verify over the whole prompt) still takes
   flash or non-FA, and differs from decode there. The decode floor serves only
@@ -1599,16 +1578,7 @@ the chunk's rows across several split-K dispatches so each partials buffer fits,
 or bound the prefill microbatch by depth where the placement reserve is
 computed. Not decided.
 
-The non-flash coopmat tier (`nonfa_route`) now picks, for a chunk that passes
-its other gates: the 4-byte f32 score tile where it and the split-K partial
-scratch bind; else split-K (f32 scores) where its partials bind, with the
-smallest chunk of 512 or 1024 keys that fits (`nonfa_refused_split_chunk`); else
-the f16-score build of the tier (`attn_qk{,_warp}_s16`, `attn_softmax_s16`, 2
-bytes a score), which is the kernel and the accuracy main had; else the tiers
-below it, which fail where main failed (the f16 tile does not bind either): an
-error from `lower_op` where split-K cannot stage the chunk either (64 rows of 16
-heads past 2,096,896 keys), as main's tile allocation was. What is left, and no
-new error is:
+What is left, and no new error is:
 
 - **Slower, unmeasured:** a chunk whose tile fit main's 2-byte layout but not
   the 4-byte one and whose split-K partials bind ran the non-flash tier on main
@@ -2092,15 +2062,6 @@ the `Readback` buffer is not mapped device-local memory. On the RX 7900 XTX
 `radv-rx7900xtx-logits-direct`) puts it back at 653.96 t/s. The mechanism is not
 found, which is why the row exists as a tuning parameter and not as a rule.
 
-Evidence from the diagnosis (measured on the XTX, decode replay):
-
-- The LM head dispatch itself is what slows: it costs about 80 us on the
-  critical path per token writing host memory and about 160 us writing VRAM, so
-  the head loses its overlap with the work around it under replay.
-- Excluded: clocks, host submit and wait, the argmax, and the allocation kind
-  (pool, dedicated, `KvCache`, host-visible BAR VRAM).
-- Memory type does not predict the winner: a BAR-mapped VRAM row is as slow as a
-  device-local one, so neither a memory-type nor a ReBAR rule can choose.
 - Other cards: RX 9060 XT under RADV flat (-0.6 to +0.6%; the per-run figures
   are in `docs/perf/vulkan-decode.md`, "Decode logits on device, `8915c110`
   against `abdda370` (2026-12-07)"); AMD Windows driver on the RX 9060 XT below

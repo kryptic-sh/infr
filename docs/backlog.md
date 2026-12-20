@@ -6255,6 +6255,7 @@ GPU):**
     temperature, top-p, top-k, seed and min-p, miss the stop-sequence abort, and
     never see the server's deadline or a disconnect; a slot would be held until
     `max_new`.
+
 11. **`SpecMetalChat::generate` drops the penalties silently** (macOS, read from
     code, not run): `refuse_seam_only_fields` refuses `logit_bias`, `min_p` and
     `logprobs` but not `presence_penalty`, `frequency_penalty` or
@@ -6265,6 +6266,10 @@ GPU):**
     required" is meant; `n`, `best_of` and the legacy `logprobs` count are plain
     integers, so `"n": 1.0` is a generic body-parse 400 where the chat route
     accepts it.
+
+A fix for items 11 and 12 is written and parked, unverified, on branch
+`park/server-audit-11-12`: its light gate and fail-first checks did not run (the
+machine was handed to another session). Run them, review, and land it.
 
 Not looked at in the third part: the tolerance-doc and harness edits of
 `022f34c9`; whether resident buffers and streamed arena slots leave the few

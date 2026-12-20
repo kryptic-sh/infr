@@ -6158,33 +6158,12 @@ when a pull request forced them:
   since the PR #112 follow-up), `INFR_TUNE=<param>=<value>`, and the
   `kernels.vulkan.*` switches. A tier with no forcing knob is a gap to list.
 
-### B-PR-AUDIT-2026-11-26 — second pass over the pull requests merged this session (owner's request)
+### B-PR-AUDIT-2026-11-26 — findings the second pass over the 2026-11 pull requests left open
 
-**Kind:** review owed, not started; the owner asked for it on 2026-11-26, to run
-once the queued merges are in.
+Findings of the second review pass over PRs #111 to #118 and our follow-up
+commits from `1b292bb5` on, none fixed yet.
 
-PRs #111, #112, #113, #114, #115, #116, and #117 and #118 once merged, each had
-one fresh review plus a check of that review. Several findings since then came
-from a second look, not the first: an explicit KV format priced without the
-runner's alignment fallback, a rope dispatch site the fix missed, a test that
-passed without the change it was added for, and a later pull request (#119) that
-reverted a follow-up fix. So the merged changes get one more pass, by reviewers
-that did not see the first reviews, looking for the same kinds of thing:
-
-- a site with the same defect that the fix did not reach;
-- a test that cannot fail, or does not exercise the line that changed;
-- an estimate or gate that disagrees with what the code it guards really does;
-- a claim in a comment, doc or changelog entry that the code does not bear out;
-- an input the new code neither handles nor refuses;
-- interactions between the merged changes themselves, and with our follow-ups.
-
-Scope is the merge commits and our follow-up commits from `1b292bb5` on.
-Findings go through the normal coder then reviewer flow.
-
-**First part done 2026-11-26: #113, #114, #116 and our follow-up (`f492c19a`,
-`fc8511e4`).** No case was found where an estimate prices a KV format pair other
-than the one the runner allocates. Found while fixing that part's findings and
-not fixed:
+**Left from #113, #114, #116 and our follow-up (`f492c19a`, `fc8511e4`):**
 
 - **LFM3's `head_count_kv` refuses a negative entry as `holds I64(-1)`**
   (`lfm3_layer_kinds`), where the other readers say "must be positive"; it is
@@ -6194,7 +6173,7 @@ not fixed:
   `head_count_kv` as a scalar with no check; it feeds no attention, so it was
   left.
 
-To fix, none done yet:
+To fix:
 
 5. **Older, lower:** the Vulkan prefill's `kvdeq_k`/`kvdeq_v` scratch for a
    non-f16 KV side (two buffers of two bytes an element, up to the full context)
@@ -6203,14 +6182,8 @@ To fix, none done yet:
    fail `kv_ladder_fmts`'s backend check, so a named KV format silently
    allocates f16 there.
 
-**Second part done 2026-11-26: #111, #115, our rope follow-up and our MoE
-outlier-quantizer commits.** No wrong-result defect found. The pair nobody had
-reviewed together is clean: PR #111's prefetch writes only per-thread registers,
-and the outlier term reads the current block's staged data and its own `hres`
-entry.
-
-Items 6 and 7 (the attention and expert-parallel remap grids, the recorder rope
-oracle) are fixed. Left from them:
+**Left from #111, #115, our rope follow-up and our MoE outlier-quantizer
+commits:**
 
 - **Plain `Recorder::dispatch` sites whose 1-D count can pass the guaranteed
   65,535 at a real shape, not changed** (each runs only where the tier is taken;
@@ -6249,7 +6222,7 @@ oracle) are fixed. Left from them:
   `seg_query_pool` is destroyed only on the finish and discard paths. Whether a
   production error path drops a recorder the same way was not checked.
 
-To fix, none done yet:
+To fix:
 
 8. **Builds no op-level test dispatches:** `native_gemm_mmq_q4k_xpg` (the paged
    64-row tile); the dense resident and `_streamed` builds are held to the host
@@ -6263,26 +6236,25 @@ To fix, none done yet:
    says "instead of byte by byte", which is true of the scales only; activations
    and nibbles were word loads already.
 
-The standing fact behind several of these: CI runs no Vulkan GPU test (it passes
-`--include-ignored` for the Metal crate only), so every claim about a kernel
-rests on local runs.
-
-**Third part done 2026-11-26: #112, #117, #118 and their follow-ups**, by
-reading (nothing run on a GPU). The kernel findings (the split-K sum pass past
-the workgroup limit, `gemm.kq_fma` turning a breaching weight into an error, no
-test of the adapter's split-K route) were fixed the same day. The shader's index
-arithmetic was worked by hand for several shapes and found consistent; the
-shared-memory figure matches the shader's arrays. To fix, none done yet:
+**Left from #112, #117, #118 and their follow-ups (read, nothing run on a
+GPU):**
 
 10. **The MTP gating for penalties and `logit_bias` is unobservable, and the
-    changelog describes it as live.** `mtp_enabled()` returns `false` (MTP is
-    parked), yet a `Fixed` entry says an MTP-enabled model now applies a
-    request's penalties and `logit_bias`, and the logprobs entries describe
-    skipping the MTP draft-verify loop. Correct the wording. If MTP is
-    un-parked: no MTP entry point (`generate_mtp_spec_*`) takes a `RequestCtx`,
-    so that path would also ignore the request's temperature, top-p, top-k, seed
-    and min-p, miss the stop-sequence abort, and never see the server's deadline
-    or a disconnect; a slot would be held until `max_new`.
+    released changelog describes it as live. Decision for the owner.**
+    `mtp_enabled()` returns `false` (MTP is parked), yet the `0.4.0` section of
+    `CHANGELOG.md` says an MTP-enabled model now applies a request's penalties
+    ("An MTP-enabled model applies a request's penalties.") and that a request
+    carrying a `logit_bias` skips the MTP draft-verify loop, and the logprobs
+    entries describe skipping that loop too. The section is released, so the
+    options are: (a) edit the `0.4.0` section to say MTP is parked, which makes
+    the released text true but rewrites released history; or (b) leave it and
+    state in the first release that un-parks MTP what the gating does, which
+    keeps released history as it was and leaves the wrong claim in the file
+    until then. If MTP is un-parked: no MTP entry point (`generate_mtp_spec_*`)
+    takes a `RequestCtx`, so that path would also ignore the request's
+    temperature, top-p, top-k, seed and min-p, miss the stop-sequence abort, and
+    never see the server's deadline or a disconnect; a slot would be held until
+    `max_new`.
 11. **`SpecMetalChat::generate` drops the penalties silently** (macOS, read from
     code, not run): `refuse_seam_only_fields` refuses `logit_bias`, `min_p` and
     `logprobs` but not `presence_penalty`, `frequency_penalty` or
@@ -6731,12 +6703,6 @@ measured it. Left:
   (B131), and a slot that never snapshots never allocates it. So an explicit
   `--ctx` that fills the device is not refused over it, and the MTP path can
   still fail a request on it.
-- **Callers can still pass the estimate something the runner will not
-  allocate.** The function is exact for the ring flag, chunk height and formats
-  it is given; two callers derive those apart from the runner.
-  `SeamModel::kv_fit_fmts` prices a requested format the runner may gate back to
-  f16. `cpu_committed_bytes` prices f16 with no ring whatever the run picks.
-  Each is an estimate of the inputs, not of the bytes; none was changed.
 - **Extra slots are divided, not priced.** `SeamModel::vulkan_slot_ctx` gives
   each of `n_slots` a context of one slot's fit divided by `n_slots`, so every
   term that does not scale with the context is counted once for all of them:
@@ -6781,24 +6747,17 @@ measured it. Left:
   budget (the probe's per-allocation overhead reads the process heap usage,
   which does not show it); decide once it is measured on the RX 7900 XTX, where
   the budget is plain VRAM.
-- **`kv_alloc_cost`'s measurement, where it was not made.** The backend measures
-  it once at construction (`probe_kv_alloc_cost`): the median of three dedicated
-  allocations of each of `KV_COST_PROBES` (4 bytes, 64 KiB, 64 KiB + 4, 2 MiB +
-  4), read off the process heap usage, giving a step for buffers below
-  `KV_LARGE_FROM` (2 MiB), one for buffers from it up, and the overhead the
-  exact 64 KiB probe commits past its size (`kv_alloc_cost_from`). Read on the
-  integrated GPU only: Probed since on the RX 7900 XTX under the AMD Windows
-  driver, where it over-prices each buffer (a first-use chunk, and a transient
-  in a process that just dropped a backend; the fix is branch `nvidia/kv-probe`,
-  its backlog item B-KV-PROBE-CHUNK); not probed on other drivers. A device
-  without `VK_EXT_memory_budget`, or whose heap usage does not move, gets a
-  guess: a 64 KiB small step and a 2 MiB large one, no overhead. Blind spots: a
-  driver that rounds only allocations larger than 2 MiB + 4 further (a probe a
+- **`kv_alloc_cost`'s probe: the blind spots that still hold.** A driver that
+  rounds only allocations larger than 2 MiB + 4 further is not seen (a probe a
   word past `DEDICATED_MIN` would see more, but on the integrated GPU the pages
   a probe frees stayed counted as in use by the live budget, about 80 MiB of
   reported room for that one, so it was dropped); a class whose step changes
   between probes; and the host-visible memory type the UMA spill and
-  `INFR_KV_OVERFLOW`'s host KV allocate in.
+  `INFR_KV_OVERFLOW`'s host KV allocate in, which the probe does not measure
+  (`dedicated_commit` allocates in a device-local type). The probe's
+  measurements and the fix on the RX 7900 XTX are in
+  `docs/perf/vulkan-uma-memory.md`, "The KV allocation-cost probe"; what that
+  fix leaves open is `B-KV-PROBE-CHUNK`.
 - **The allocation count.** Each KV buffer counts against
   `maxMemoryAllocationCount` (RADV reports 4 294 967 295 on both GPUs here;
   Vulkan guarantees only 4096, and a driver may report just that; none here

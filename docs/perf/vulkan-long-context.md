@@ -827,7 +827,8 @@ the RX 7900 XTX against `llama-bench c629da5`, `tg128` infr / llama.cpp:
 | 32768 | 66.9  | 112.1     |
 
 That is 0.60× at depth while `pp512` holds parity. These are the PRE-slice-3a
-baselines; `INFR_NO_ATTN_DECODE=1` reproduces them.
+baselines; `INFR_NO_ATTN_DECODE=1` reproduced them then
+(`attn_decode.enabled=false` now).
 
 ### Why the `attn_decode` gains are model-shaped (`backlog.md` B7)
 

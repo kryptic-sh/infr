@@ -66,12 +66,16 @@ through the build jobs skips a release. macOS is retried but not cached
   the part unit tests cannot reach: the cache location, a real ranged download,
   the blob link, and a GGUF open, on an actual Windows filesystem. It is the
   only place `link_blob`'s hard-link fallback runs — a GitHub runner's account
-  has no `SeCreateSymbolicLinkPrivilege`, so `symlink_file` is refused there.
-  Windows-only, though the other legs cover less of this path than that
-  suggests: `cpu-goldens` fetches its models with `hf download` and then opens
-  them from the cache, so on Linux only the cache layout and the GGUF open are
-  exercised, not infr's own downloader; and `test-macos` downloads no model at
-  all (backlog B140).
+  has no `SeCreateSymbolicLinkPrivilege`, so `symlink_file` is refused there —
+  and only on a cache miss, because it restores `~/.cache/huggingface` from the
+  Actions cache and on a hit `link_blob` never runs. On the Windows dev box with
+  Developer Mode the `symlink_file` arm runs (the snapshot entry `infr pull`
+  made on 2026-09-23 was a symlink); `infr-hub` warns once per process when the
+  link is not a symlink. Windows-only, though the other legs cover less of this
+  path than that suggests: `cpu-goldens` fetches its models with `hf download`
+  and then opens them from the cache, so on Linux only the cache layout and the
+  GGUF open are exercised, not infr's own downloader; and `test-macos` downloads
+  no model at all (backlog B140).
 - **`metal-check`** cross-lints for `aarch64-apple-darwin` from the Linux
   runner. It covers the nine crates that cross-build; `ring` (via rustls →
   reqwest → infr-hub) and `onig_sys` (via tokenizers → infr-chat/infr-llama) are

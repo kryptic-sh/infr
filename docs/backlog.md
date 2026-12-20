@@ -5999,28 +5999,24 @@ so it was forced with `INFR_CACHE=1g` at the default chunk instead.
 are built (both parameters on by default, `docs/testing/gpu-tolerance.md`, "On
 by default"); what is below is not.
 
-- **Rule: accuracy first.** A performance change is accepted only with no
-  accuracy drawback; fast and wrong is not an option (now in `AGENTS.md`, "What
-  to work on"). The decisions below follow from it.
 - **Not run where the two defaults also switch on: Windows, NVIDIA, Intel.** Ask
   the Windows session for the parity tests (`moe_ffn_batched_experts_hi_switch`,
   `moe_decode_float_switch`,
   `gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only`) and the MoE
   models' `measure_gpu_tolerance` on both its GPUs; NVIDIA and Intel have no box
   here. The decode and prefill cost was not re-timed with the flip: the figures
-  are the earlier A/B's (ERNIE-21B tg128 -18.4% on the integrated GPU, -3.3% on
-  the RX 7900 XTX; pp512 -1.1% and -1.4%, measured before the PR #111 staging
-  rewrite, item 9 of B-PR-AUDIT-2026-11-26); a quiet-window A/B of the shipped
-  build against both parameters off is owed.
+  are the earlier A/B's (`docs/testing/gpu-tolerance.md`, "Speed"), and the
+  pp512 figures predate the PR #111 staging rewrite (item 9 of
+  B-PR-AUDIT-2026-11-26); a quiet-window A/B of the shipped build against both
+  parameters off is owed.
 - **Win back the integrated GPU's decode speed with `mmv_mw.moe_float` on** (a
   faster float GEMV for its decode), without going back to int8.
 - **MoE families that now get both defaults and were never measured with them:**
   DiffusionGemma (its denoise canvas runs the batched MoE arm on every step, and
   its denoise loop amplifies numeric noise into different tokens), gemma4moe
   (gemma-4-26B-A4B), Qwen3.6-MoE (`qwen35moe`) and llama4. None has a GGUF in
-  the local HF cache (checked 2026-11-26: the cached gemma-4 files are the dense
-  12B and E2B, the Qwen3.5 files the dense 0.8B and 4B-MTP). Needed: a Q4_K_M
-  (Q4_K/Q6_K experts, so the outlier build is reached) of each, then
+  the local HF cache. Needed: a Q4_K_M (Q4_K/Q6_K experts, so the outlier build
+  is reached) of each, from a source `AGENTS.md` lists, then
   `measure_gpu_tolerance` with `INFR_TOL_ONLY=gpu,gpu-ub32,gpu-moe-switches-off`
   on both GPUs, forced and unforced; for DiffusionGemma also its own
   bit-identity and denoise checks with both parameters off against on.
@@ -6060,27 +6056,10 @@ by default"); what is below is not.
   GPU; 32-element blocks cut the CPU's dense-Linear part 3 to 7 times), and
   float activations with a faster kernel. `docs/testing/gpu-tolerance.md`, "MoE
   routing, int8 against float", holds the study's detail.
-
-- **How to read the unforced (own-routing) figures, measured 2026-11-26.** A run
-  that picks its own experts is deterministic (two processes gave byte-identical
-  scored lines), but its figures move between configurations of equal accuracy
-  by where a router near a tie falls. Between the shipped prefill chunk height
-  and 32-row chunks, under the same parameter settings, Qwen3-30B-A3B on the RX
-  7900 XTX moved by up to 182 differing selections, 6 top-1 matches and half a
-  decade of decode worst KL; the all-float runs, which differ at 49 to 377
-  selections, still show a prefill worst KL of 5.0e-2 on the integrated GPU,
-  above both int8 defaults. So a one-run unforced comparison of two settings is
-  weak evidence. Old defaults against new, the unforced losses were inside that
-  spread on Qwen3-30B-A3B (RX 7900 XTX) and ERNIE-21B (integrated), and reversed
-  at the other chunk height. Outside it, all small: Qwen3-30B-A3B on the
-  integrated GPU, prefill worst 2.25e-2 to 3.83e-2 and mean 2.38e-3 to 2.62e-3
-  (`quant_q8.experts_hi`); ERNIE-21B on the RX 7900 XTX, prefill mean 9.69e-4 to
-  1.04e-3 (`quant_q8.experts_hi`) and widest differing margin 6.5e-3 to 9.1e-3
-  (`mmv_mw.moe_float`); some of those spreads are zero only because a prompt
-  shorter than 32 tokens is one chunk at either height. First rows went from
-  8.3e-2 to about 5e-3 on Qwen3-30B-A3B on both GPUs. To do: a scoring of
-  unforced runs that is not hostage to one tie (several prompts and chunk
-  heights, reported as a distribution) before the next default is judged on it.
+- **A scoring of unforced runs that is not hostage to one tie.** Several prompts
+  and chunk heights, reported as a distribution, before the next default is
+  judged on it; why a one-run unforced comparison is weak evidence is in
+  `docs/testing/gpu-tolerance.md`, "On by default".
 
 ### B-PIPELINE-CACHE-PER-SHADER — plan a pipeline cache that survives a shader edit (2026-11-27)
 
@@ -7380,13 +7359,16 @@ qwen35, which is still gaining at d32768. (c) Chase the occupancy hypothesis and
 fix the kernel rather than gate it. Nothing here is urgent; it is recorded so
 the next profile does not rediscover it as a mystery.
 
-**Related, not the same thing:** `docs/perf/results.md` used to say "the
-decode-at-depth cells are now stale by 4–8%". The 2026-08-03 re-sweep settled
-that: the `tg64@d4096` column moved **+0.021× averaged over all 35 rows**, with
-the gain concentrated on Qwen and MoE rows (Qwen3-30B-A3B 0.91× → 0.96×,
-Qwen3-14B Q4_K_M 0.94× → 1.00×) and nothing measurable on gemma (Gemma-3-12B
-1.13× → 1.14×). The doc now says that instead of extrapolating. The d32768
-regression this entry is about is beyond the table's depth and unaffected.
+**Re-measure first.** The figures above predate `attn_decode` changes: 6f9b959c
+(K/V shared across a GQA group in decode, `attn_split.decode_gqa_heads`, 2 by
+default on every device, so the RX 7900 XTX runs it), and three chunk-policy
+changes that touch both legs (`attn_decode.comp` and `attn_partial.comp`):
+77772b05 (chunk floor 16, not 64), 5b2206d3 (the split-K chunk may grow to the
+kernel's stage bound) and afafc120 (chunk capped at `SC_MAX`). Re-measure
+gemma-3-12b at d16384 and d32768, ON against `attn_decode.enabled=false`, before
+acting on the options; the crossover may be gone. The profile behind the figures
+is in `docs/perf/vulkan-long-context.md`, "Why the `attn_decode` gains are
+model-shaped (`backlog.md` B7)".
 
 ### B17 — the submit splitter arms for real on Qwen3.6-27B at d4096
 
@@ -9507,20 +9489,13 @@ a hot path
   and the splitter only ever ratchets down. A per-model starting cap would need
   the same watchdog evidence the current one was set from (see
   [backends/igpu.md](backends/igpu.md)).
-- **Which `link_blob` arm runs on Windows.** Observed on this dev box: the
-  snapshot entry `infr pull` made on 2026-09-23 is a symlink, so the
-  `symlink_file` arm ran (Developer Mode grants the privilege). The hard-link
-  fallback is what a machine without that privilege takes; neither is logged.
-  `windows-smoke` cannot answer it for CI: it restores `~/.cache/huggingface`
-  from the Actions cache, so on a hit `link_blob` never runs there. Left
-  unlogged on purpose — `infr-plat` has no logging dependency, and both arms
-  yield a working entry that `link.rs`'s tests read through.
+- **Whether CI ever shows the `link_blob` hard-link arm.** `windows-smoke`
+  restores `~/.cache/huggingface` from the Actions cache, so the arm runs there
+  only on a cache miss; no CI log has been read for the `warn!` that `infr-hub`
+  logs for it. Not checked.
 - **No read-ahead hint at model load.** `infr-gguf`'s `WillNeed` advice is
   `cfg(unix)`; the Windows equivalent is `PrefetchVirtualMemory`. Not measured
   whether load time on Windows suffers for it.
-- (The 7900 XTX failure of the old text-asserting Vulkan KV test, which this
-  bullet used to describe, went with B141's numeric check:
-  `gpu_seam_kv_formats_track_cpu` passes on both GPUs.)
 - **Remaining iGPU benchmark exclusions.** `bandwidth_probe` needs a separate
   small-workload/upload-cache design; `interconnect_probe` remains blocked by
   B69. Do not run these unchanged on a small Windows iGPU. The selected bounded

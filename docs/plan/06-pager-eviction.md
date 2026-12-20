@@ -490,19 +490,25 @@ rows say:
   readback path: 48 (27) blocking drains per token. GPU time is unchanged; a
   Qwen3 token's wall exceeds it by 2.8 ms, 0.96 ms of host work the GPU waits
   for and 1.83 ms of waiting beyond the GPU's own time, about 37 us per drain.
-  Early submit helps Qwen3 a little there and costs ERNIE a little (B185).
+  Early submit helps Qwen3 a little there and costs ERNIE a little (B185). There
+  every MoE layer drains the queue for its router ids, the segment between
+  drains is about 28 dispatches, and a cut costs 12-18 µs of host time (a
+  submit, a fence, a timestamp query pool, a new command buffer) against little
+  recording left to hide.
 - **Evicting, the bytes are the floor.** At `cache=4g dram=12g` Qwen3 misses
   about 72 experts per token in steady state (9218 VRAM misses over the 128
   timed tokens, all served from DRAM), and staging them is 3.39 ms per token:
   about 21 GB/s into the ReBAR staging ring, near the PCIe link rate on this
-  card. Splitting that copy across threads made it slower (B185). Fewer misses
-  (step 3) is the lever there; the 48 drains are the second one.
-- **ERNIE's paged decode after a prefill starts with a burst of misses.** At
-  `paging.cache=4g paging.dram=12g -d 365`, a 64-forward window right after the
-  prefill averaged 21.6 ms per forward (11.6 ms of it staging), later windows
-  7.1-7.2 ms: the prefill sweep evicts the decode hot set and decode pays to
-  refill it. `tg128` (88-90 t/s) averages over both. A policy question for step
-  3 of the eviction plan.
+  card. Splitting that copy finer across threads (256 KiB chunks) made it slower
+  (the "Considered and declined" paragraph below). Fewer misses (step 3) is the
+  lever there; the 48 drains are the second one.
+
+**ERNIE's paged decode after a prefill starts with a burst of misses.** At
+`paging.cache=4g paging.dram=12g -d 365`, a 64-forward window right after the
+prefill averaged 21.6 ms per forward (11.6 ms of it staging), later windows
+7.1-7.2 ms: the prefill sweep evicts the decode hot set and decode pays to
+refill it. `tg128` (88-90 t/s) averages over both. A policy question for step 3
+of the eviction plan.
 
 Before and after, interleaved (`infr bench -r 2`, two runs of each build,
 alternated; each cell is the two runs' averages; total CPU load 0.4-5.8% across
@@ -569,10 +575,12 @@ no layer became wholly resident because nothing had read those experts.
 into a host-memory staging buffer, and a layer that drains for its router ids
 copies what is ready into free slots in the segment it is about to wait for
 (`stage_ready_fills`), only in pools with a slot for every registered expert
-(step 5). On the RX 7900 XTX (`INFR_DEV=Vulkan0`), `infr bench`, three builds
-alternated (`HEAD` without fills; the first fill build, whose forward copied
-each read expert from a host buffer into the staging ring; this one), two runs
-of each; each cell is a run's average; total CPU load 0.6-8.1% across the matrix
+(step 5). A budget that holds most of the model (ERNIE at `paging.cache=10g`
+holds its routed set, not every expert) never fills and keeps the readbacks. On
+the RX 7900 XTX (`INFR_DEV=Vulkan0`), `infr bench`, three builds alternated
+(`HEAD` without fills; the first fill build, whose forward copied each read
+expert from a host buffer into the staging ring; this one), two runs of each;
+each cell is a run's average; total CPU load 0.6-8.1% across the matrix
 (`typeperf`, sampled before each run):
 
 | model, configuration            | `HEAD` t/s   | first fill build t/s | this build t/s |
@@ -591,11 +599,12 @@ of each; each cell is a run's average; total CPU load 0.6-8.1% across the matrix
 `infr bench` runs an untimed warm rep of the measured shape first; at tg2048
 that is where the fills land, and the timed rep runs on wholly resident layers
 (no resident tg2048 was measured to compare against). At tg128 the warm rep is
-too short: the reads come off the drive at one expert per 1.3-6.1 ms (a
-temporary print in the first fill build's reader; stalls up to 200 ms), so the
-timed reps still fill — about 550 experts per 128-token rep of Qwen3, of about
-9300 still absent after the warm rep (`paging.stats`) — and pay for it: 3%
-(Qwen3) and 2% (ERNIE) below `HEAD`, about half what the first fill build paid.
+too short: the reads come off the drive at one 0.9 MB Qwen3 expert per 1.3-6.1
+ms (a temporary print in the first fill build's reader; stalls of 48-200 ms), so
+the timed reps still fill — about 550 experts per 128-token rep of Qwen3, of
+about 9300 still absent after the warm rep (`paging.stats`) — and pay for it: 3%
+(Qwen3) and 2% (ERNIE) below `HEAD`, about half what the first fill build paid
+(6% and 5% below).
 
 What that remaining cost is, from runs of Qwen3 tg128 `cache=20g` with variants
 switched in by temporary environment variables (each group alternated with its
@@ -622,16 +631,18 @@ across the groups):
 With the reads replaced by a sleep of about their length, and everything else
 unchanged, the decode runs at the `HEAD` rate (first row): staging, the copies
 and the partly resident layers cost nothing measurable, so the remaining 3% is
-the reads themselves. They do not delay routed misses: with `paging.stats` the
-decode makes no demand miss in either timed rep. (The sleep run filled garbage,
-so its tokens differed; a decode step's time depends on its tokens only through
-routing, and that run missed 25 experts in its second 128 forwards and none in
-its third, by a temporary print.) Which part of a read costs the forward (the
-kernel's buffered copy, interrupts, the file cache) was not found (B186). A
-submission of the fill copies of their own costs host time on the critical path
-(about 170 us per forward with three or four of them, a temporary timer), which
-is why it lost; staging into ReBAR VRAM was no faster than host memory and takes
-VRAM outside the cache budget, so the buffer is host memory.
+the reads themselves. (The sleep run filled garbage, so its tokens differed; a
+decode step's time depends on its tokens only through routing, and that run
+missed 25 experts in its second 128 forwards and none in its third, by a
+temporary print.) They do not delay routed misses: with `paging.stats` the
+decode makes no demand miss in either timed rep. Which part of a read costs the
+forward (the kernel's buffered copy, interrupts, the file cache) was not found
+(B186). A submission of the fill copies of their own costs host time on the
+critical path (about 170 us per forward with three or four of them, about 50 us
+per submission, a temporary timer), which is why it lost; staging into ReBAR
+VRAM (the forward's copy is gone, but the reader's writes cross the bus) was no
+faster than host memory and takes VRAM outside the cache budget, so the buffer
+is host memory.
 
 `gpu_seam_paged_moe_fills_until_wholly_resident` shows the mechanism end to end
 on ERNIE at `cache=20g`: 32-token generations of one prompt on one session go
@@ -641,12 +652,12 @@ resident text, and a second prompt that routes to filled experts decodes the
 resident text too. `tests/moe_fill_parity.rs` checks the filled bytes against
 the bank, from each tier a miss reads from.
 
-Variants tried before the first fill build (Qwen3, `cache=20g`, single runs):
-reading the fills synchronously in the forward, bounded at 128 MiB per forward
-(bench tg128 171.0 t/s, but `infr run` decode 5.6 to 2.5 tok/s) or at 2 ms
-(bench tg128 85.3-85.9 t/s); the background reader without the demand gate
-(`infr run` decode 6.8 to 4.7 tok/s); gated per call instead of per layer's
-forward (5.6). Details in B186.
+Variants tried before the first fill build (Qwen3, `cache=20g`, single runs, CPU
+load not recorded): reading the fills synchronously in the forward, bounded at
+128 MiB per forward (bench tg128 171.0 t/s, but `infr run` decode 5.6 to 2.5
+tok/s) or at 2 ms (bench tg128 85.3-85.9 t/s); the background reader without the
+demand gate (`infr run` decode 6.8 to 4.7 tok/s); gated per call instead of per
+layer's forward (5.6).
 
 ## Steps
 

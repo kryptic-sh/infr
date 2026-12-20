@@ -1018,9 +1018,10 @@ Checked and found the same on both paths: fused QKV and gate/up decisions, KV
 handling, per-op pager bookkeeping on a hit (tens of nanoseconds, plan 06), and
 statistics, which are opt-in.
 
-Already declined with evidence in B185 and plan 06, not to be re-proposed here:
-busy-polling the fence at drains, splitting the staging copy across threads,
-carrying the cadence across a ring rotation, a fixed-count cadence.
+Already declined with evidence in plan 06, not to be re-proposed here:
+busy-polling the fence at drains, splitting the staging copy finer than the
+shipped 4 MiB chunks, carrying the cadence across a ring rotation, a fixed-count
+cadence.
 
 ### Steps
 

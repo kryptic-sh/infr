@@ -12621,24 +12621,16 @@ and GPU".
   on `PagedStream` and add it.
 - **The early cadence costs ERNIE-4.5-21B-A3B about 1.5% on the router-readback
   path with nothing evicting** (`paging.cache=20g`, `-p 0 -d 0`: 141.6, 141.5 →
-  139.8, 139.1 t/s, interleaved). There every MoE layer drains the queue for its
-  router ids, the segment between drains is about 28 dispatches, and a cut costs
-  12-18 µs of host time (a submit, a fence, a timestamp query pool, a new
-  command buffer) against little recording left to hide. Qwen3-30B-A3B gains on
-  the same path (116.1, 117.5 → 120.5, 120.3). That configuration needs a decode
-  with no prefill (a prefill of 48 or more tokens makes every layer resident at
-  that budget and takes the inline path), so it was left; a cadence that does
-  not restart after a drain is the obvious variant to measure.
+  139.8, 139.1 t/s, interleaved). Qwen3-30B-A3B gains on the same path (116.1,
+  117.5 → 120.5, 120.3). That configuration needs a decode with no prefill (a
+  prefill of 48 or more tokens makes every layer resident at that budget and
+  takes the inline path), so it was left; a cadence that does not restart after
+  a drain is the obvious variant to measure.
 - **`seed_barrier` at an early cut could not be shown to matter here.**
   Commenting it out left `paged_early_submit` and its bit-identity checks green
   on the RX 7900 XTX (three runs): the AMD Windows driver evidently serializes
   submits on the queue. The barrier stays (it is what the Vulkan spec requires),
   but the tests do not prove it on this hardware; RADV or another vendor might.
-- Also declined: carrying the early cadence on across a staging-ring rotation
-  (`rotate_stream` leaves the GPU busy, unlike a drain), which was 1-2% slower
-  on the evicting Qwen3-30B-A3B decode and level on dense streaming; figures in
-  plan 06 next to the fixed-count variant. Why starting over wins there was not
-  measured.
 - **Paged decode with no prefill at `paging.cache=4g` is far below the same
   budget after a prefill** (Qwen3-30B-A3B 50-52 t/s at `-d 0` against 82 at
   `-d 365`). Not investigated. A guess, unchecked: the host tier starts empty,
@@ -12654,31 +12646,26 @@ the drain arm of `adapter::execute_paged_moe`); the measurements are in
 
 - **A short decode from no prefill still pays for the fill reads.** At
   `paging.cache=20g`, tg128 with no prefill is about 3% below the build without
-  fills on Qwen3-30B-A3B and 2% on ERNIE (plan 06 has the interleaved figures;
-  the first fill build was 6% and 5% below), and the A/B there pins it on the
-  reader's file reads themselves: with the read replaced by a 2 ms sleep and
-  everything else unchanged (staging, copies, partial residency) the forwards
-  ran at the no-fill rate, and with `paging.stats` the decode made no demand
-  miss in either timed rep, so the reads are not delaying routed misses on the
-  shared handle either. What in the reads slows the forward was not found: CPU
-  or cache interference of the kernel's buffered-read copy, interrupts, or the
-  file cache are all unchecked guesses. Two things to try, both outside the fill
-  code: a file handle of the reader's own opened for overlapped or unbuffered
-  I/O (`FileBlockIo` reads through one synchronous handle, B35), and reading a
-  run of a bank's adjacent experts in one call (`HostPager::read` reads one
-  block).
+  fills on Qwen3-30B-A3B and 2% on ERNIE, and the first fill build was 6% and 5%
+  below. Plan 06 pins it on the reader's file reads themselves (the sleep A/B
+  and the interleaved figures), and the decode made no demand miss in either
+  timed rep, so the reads are not delaying routed misses on the shared handle
+  either. What in the reads slows the forward was not found: CPU or cache
+  interference of the kernel's buffered-read copy, interrupts, or the file cache
+  are all unchecked guesses. Two things to try, both outside the fill code: a
+  file handle of the reader's own opened for overlapped or unbuffered I/O
+  (`FileBlockIo` reads through one synchronous handle, B35), and reading a run
+  of a bank's adjacent experts in one call (`HostPager::read` reads one block).
 - **Fill throughput is the reader's, and it is slow.** One background thread
   reads one expert at a time; an expert no token routed to was never read, so it
-  comes off the drive cold. Timed with a temporary print in the reader on
-  Qwen3-30B-A3B (`paging.cache=20g`, default DRAM tier): 1.3-6.1 ms per 0.9 MB
-  expert, with stalls of 48-200 ms. More reads in flight would shorten that,
-  under the same handle caveat as above.
-- **Only a cache that holds every expert fills.** A budget that holds most of
-  the model (ERNIE at `paging.cache=10g` holds its routed set, not every expert)
-  never fills and keeps the readbacks. Filling there would need a policy for
-  which free slots a fill may take without starving a later routed miss; not
-  designed. The GPU-side LUT with a miss flag and redo (plan 06, step 5) is the
-  general answer for those budgets.
+  comes off the drive cold. More reads in flight would shorten that (timings in
+  plan 06, "Filling a cache that holds the model"), under the same handle caveat
+  as above.
+- **Only a cache that holds every expert fills.** Filling a budget that holds
+  only the routed set (plan 06, "Filling a cache that holds the model") would
+  need a policy for which free slots a fill may take without starving a later
+  routed miss; not designed. The GPU-side LUT with a miss flag and redo (plan
+  06, step 5) is the general answer for those budgets.
 - **The demand gate is per layer and per forward.** A layer requests fills only
   when no expert was missed since its previous call; one miss anywhere cancels
   the queued reads. A decode that keeps missing now and then (a long, varied
@@ -12689,21 +12676,6 @@ the drain arm of `adapter::execute_paged_moe`); the measurements are in
   generation may not start filling until its routed set is nearly warm; the
   end-to-end test (`gpu_seam_paged_moe_fills_until_wholly_resident`) repeats one
   prompt, so it does not show this, and it is unmeasured.
-- **Tried and declined**, each against interleaved runs of the build without
-  fills (figures in plan 06): the forward copying each read expert from a host
-  buffer into the staging ring (the first version of this slice); the reader
-  reading straight into a ReBAR staging buffer (the forward's copy is gone, but
-  the reader's writes cross the bus; no faster than host memory, and it takes
-  VRAM outside the cache budget); submitting the fill copies on their own right
-  after the drain (about 50 us of host time per submission on the critical path,
-  measured with a temporary timer); copies without the arena barriers around
-  them; one fill per drain; throttling the reader's writes to 64 KiB per 20 us.
-  None closed the gap the reads leave. From the first version: fills read
-  synchronously in the forward (bounded at 128 MiB per forward, `infr run`
-  decode fell from 5.6 to 2.5 tok/s; at 2 ms, bench tg128 85.3-85.9 t/s); a
-  reader with no demand gate (`infr run` decode 6.8 to 4.7 tok/s); gating per
-  call rather than per layer's forward (5.6 tok/s). Single runs, CPU load not
-  recorded for those three.
 - **`infr run` at `paging.cache=20g` prefills a 9-token prompt in about 6.7 s**
   (Qwen3-30B-A3B, before and after this change alike). Not investigated; likely
   the same cold reads as B185's last item.
@@ -12978,25 +12950,18 @@ is `docs/internals/disk-streaming.md` §9.
   pricing fix is unit-tested only); an f16 `w_off` (refused, as resident); the
   Metal backend (no pager).
 
-### B194 — the Qwen3-30B-A3B tests take host RAM low on the discrete GPU too (2026-11-15)
+### B194 — releasing mapped weights on the discrete GPU: commit charge and what is not released (2026-11-15)
 
-**Tag:** test suite · host memory · **Blocked on:** nothing
+**Tag:** vulkan · memory · **Blocked on:** nothing
 
-The integrated-GPU half is done: `cpu_backend`'s `resident_room` /
-`need_resident_room!` skip a test that would hold a multi-GB model on a
-unified-memory device unless `UNIFIED_RESIDENT_FACTOR` times the GGUF size plus
-the margin `unified_host_margin` gives (`tests/support/hostroom.rs`) is
-available (`docs/setup.md` has the rule).
-
-What remains:
-
-- **Commit charge is still about the model's size.** `Private Bytes` of the same
-  serve processes was 1.9 GB (Qwen3-1.7B), 2.7 GB (SmolLM3) and 4.1 GB (LFM3
-  F16) with a private working set of about 0.24 GB in each, with or without the
-  release, so it is committed but not resident: most likely the driver's commit
-  for the device-local weight allocations. It does not lower available memory,
-  but it counts against the commit limit, which is what B75's `os error 1455`
-  (paging file too small) runs out of. Not investigated further.
+- **Commit charge is still about the model's size.** `Private Bytes` of the
+  serve processes in `docs/setup.md`, "Windows memory accounting", was 1.9 GB
+  (Qwen3-1.7B), 2.7 GB (SmolLM3) and 4.1 GB (LFM3 F16) with a private working
+  set of about 0.24 GB in each, with or without the release (same section), so
+  it is committed but not resident: most likely the driver's commit for the
+  device-local weight allocations. It does not lower available memory, but it
+  counts against the commit limit, which is what B75's `os error 1455` (paging
+  file too small) runs out of. Not investigated further.
 - **Not released:** weights the loader rewrites (`WBytes::Owned`: the qwen2 q/k
   permute, the conv and MLA dequants, BitNet) leave their source pages resident;
   the multi-GPU binders (pipeline, tensor and expert parallel) and MTP's weight

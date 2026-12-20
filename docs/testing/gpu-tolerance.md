@@ -377,7 +377,12 @@ inputs (`Precision::accepts`, `Precision::needs`): int8 codes must be read by an
 int8 kernel declaring the quantizer that wrote them, a non-fused int8 or FP8
 kernel must read some quantizer's output, f16-cast activations must be read by a
 kernel declaring f16 activations, f16 probabilities by attention declaring them,
-and a dequantized KV scratch by attention that reads it as stored. A
+and a dequantized KV scratch by attention that reads it as stored. A Linear
+dispatch declaring its weight read as stored in F32 (`Weight::F32`) is also held
+to the weight the graph declares for the part of the op it runs in (the Linear's
+weight, the router's, the experts' gate and up banks, or their down bank): over
+a weight of another type it is inconsistent, naming that type
+(`Inconsistent::weight`; "read an F32 weight stored Q4K" in the line). A
 disagreement is kept as **inconsistent** (`PhaseMath::inconsistent`,
 `; INCONSISTENT …` in the line): a mis-tag, or a kernel that does not read what
 its declaration says. Matching by buffer rather than by the last quantizer that
@@ -458,8 +463,8 @@ name or model name:
   `report.decode` (and whether either touched a quantized KV cache), because
   decode reads the KV cache written during prefill.
 - `PhaseMath::mixed()` is checked strictly per phase (honoring S5i's declared
-  f32-router exemption): mixing Linear data types inside one phase is a shadow
-  failure (`mixed=true`).
+  f32-router exemption and the F32-stored-weight exemption): mixing Linear data
+  types inside one phase is a shadow failure (`mixed=true`).
 
 For each phase (`first`, `prefill`, `decode`), the KL bounds are the emulated
 noise floor times a single fixed multiple (`SHADOW_KL_MULTIPLE = 2.5`), clamped
@@ -1043,8 +1048,9 @@ undeclared (5.512e-3, -0.7%) and, the most, gemma-3's f16 probabilities left
 unrounded (5.081e-3, -8.5%). Each flip moves the output (the test holds that).
 Per op is what resolves attention's rounding, which is plan 23 S5's tool.
 
-**Per phase** (`PhaseMath`): the data types of the Linears, of the exempt
-routers (`router`), and of the attention, the KV formats read and written, the
+**Per phase** (`PhaseMath`): the data types of the Linears, the kernels of the
+Linears over F32-stored weights (`f32_weight`), the data types of the exempt
+routers (`router`) and of the attention, the KV formats read and written, the
 **effective class** (the coarsest the phase ran, Linears, routers and attention
 together: FP8 over Int8 over BF16-operand over F16-operand over F32; the places
 of bf16 and FP8 are provisional until a simulation of each says where they
@@ -1055,10 +1061,27 @@ batched prefill feeds it through per-token forwards, which report as decode. A
 routed-expert model's f32 router is exempt from `mixed` (and filed under
 `router`, not `linear`) only when all three plan 23 S5i conditions hold: its
 precision-table row marks it the router, its kernel allows only f32 activations
-with f32 weights (`Weight::F32`), and its `OpRole` is `OpRole::Router`. An f32
-dense Linear on the exact same kernel (`OpRole::Linear`) still counts toward
-`mixed`, a router on a non-router or widened-weight kernel is not exempt, and a
-router declared non-f32 (such as int8) is recorded as a conflict.
+with f32 weights (`Weight::F32`), and its `OpRole` is `OpRole::Router`. A router
+declared non-f32 (such as int8) is recorded as a conflict.
+
+**A Linear over an F32-stored weight is exempt from `mixed` too** (the owner's
+decision of 2026-12-20, on every device). A dispatch of a Linear or router op
+that declares f32 activations over the weight read as stored in F32
+(`Weight::F32`, f32 accumulation; `DispatchTag::is_f32_weight_exempt`) and is
+not the S5i router is filed under `f32_weight`, not `linear`: the weight's data
+type comes from the file, not from a choice of route. Bonsai-2's `ssm_alpha` /
+`ssm_beta`, which the publisher stores F32 and which have no int8 form, are the
+case. A kernel declares `Weight::F32` only over a weight the graph declares F32
+(the precision log files any other as inconsistent; "Checked against the
+buffers", above), which is the dtype the file stores it in: the loader widens no
+Linear weight to F32 on a GPU backend (it widens norms, biases, convolution
+weights and MLA's `attn_k_b` / `attn_v_b`, which no Linear reads, and EXL3's f32
+dense mode is the CPU reference's only). The exempt Linear is still emulated and
+scored as F32, its op keeps its precision in `ops`, and it counts toward the
+effective class, so a phase whose only Linears are F32-stored ones classifies as
+F32 (or coarser, from its attention). Not exempt: a quantized weight a kernel
+decodes to f32 (`Weight::Widened`, such as Qwen3.5's Q8_0 `ssm_alpha` on a shape
+gate or a route), and an F32 weight computed in a narrower type (f16 operands).
 
 **Where it shows.** `ForcedLogits::precision` and `GreedyTail::precision` carry
 each run's report, and `RunOutcome::precision` and `GreedyRun::precision` the
@@ -4706,15 +4729,16 @@ verdict:  PASS
 `matched_by`), `file` (`path`, `architecture`, `name`, `quantized`, `tensors`,
 `tensor_bytes`), `device`, `tune_hash`, `pass`, `runs` and `greedy` (each an
 array of `config`, `class`, `overridden` (`path`, `set`, `ran`), `precision`
-(`prefill` and `decode`, each `effective`, `mixed`, `linear`, `router`,
-`attention`, `kv`, `linear_kernels` (`kernel`, `math`), `untagged` (`op`,
-`kernel`, the latter `null` for a whole op), `conflicts` (`graph`, `index`,
-`part`) and `inconsistent` (`op`, `graph`, `index`, `kernel`, `declared`,
-`read`); `null` where a run had none) and `checks`, and each check `phase`,
-`metric`, `measured`, `limit` (`at_most` or `at_least`), `bound` and `pass`),
-`failures` and `not_exercised`. The metric names are `kl_max`, `kl_mean`,
-`topk_cos_min`, `logit_dev_max`, `top1_misses`, `rank_max`, `top1_scored`,
-`route_misses`, `route_scored`, `token_misses` and `token_scored`.
+(`prefill` and `decode`, each `effective`, `mixed`, `linear`, `f32_weight` (the
+kernels of the Linears over F32-stored weights), `router`, `attention`, `kv`,
+`linear_kernels` (`kernel`, `math`), `untagged` (`op`, `kernel`, the latter
+`null` for a whole op), `conflicts` (`graph`, `index`, `part`) and
+`inconsistent` (`op`, `graph`, `index`, `kernel`, `declared`, `read`, `weight`);
+`null` where a run had none) and `checks`, and each check `phase`, `metric`,
+`measured`, `limit` (`at_most` or `at_least`), `bound` and `pass`), `failures`
+and `not_exercised`. The metric names are `kl_max`, `kl_mean`, `topk_cos_min`,
+`logit_dev_max`, `top1_misses`, `rank_max`, `top1_scored`, `route_misses`,
+`route_scored`, `token_misses` and `token_scored`.
 
 **Exit status:** 0 within tolerance, 3 outside it, 1 when the check could not
 run (no row, a file of the wrong kind for its rows, no Vulkan device, a failed

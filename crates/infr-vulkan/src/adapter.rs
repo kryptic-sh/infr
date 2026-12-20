@@ -19784,7 +19784,8 @@ mod tests {
     ///    reports `mixed == false`, `router == [Math::F32]`, `linear` strictly Int8, zero
     ///    conflicts, and every dispatch tag passes `precision_table::check_tag`.
     /// 2. Adding a dense F32 `Op::Linear` (running the exact same `linear_f32r*` kernel!) to the
-    ///    same int8 phase reports `mixed == true` while still passing `check_tag`.
+    ///    same int8 phase files it as an F32-stored Linear (`f32_weight`), not as the router, and
+    ///    reports `mixed == false` while still passing `check_tag`.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn router_exemption_in_int8_moe_phase() {
@@ -19953,15 +19954,15 @@ mod tests {
             crate::precision_table::check_tag(t).unwrap_or_else(|e| panic!("{t:?}: {e}"));
         }
 
-        // 2. Adding a dense F32 Linear on the same kernel -> STILL mixed.
+        // 2. Adding a dense F32 Linear on the same kernel -> exempt as F32-stored, not mixed.
         let (with_dense, dense_tags) = run_case(true);
         eprintln!("int8 MoE + f32 router + f32 dense Linear:\n{with_dense}");
         assert!(with_dense.prefill.untagged.is_empty(), "{with_dense}");
         assert!(with_dense.prefill.inconsistent.is_empty(), "{with_dense}");
         assert!(with_dense.prefill.conflicts.is_empty(), "{with_dense}");
         assert!(
-            with_dense.prefill.mixed(),
-            "dense f32 Linear in int8 phase must still be mixed: {with_dense}"
+            !with_dense.prefill.mixed(),
+            "a dense Linear over an F32-stored weight must not mix the int8 phase: {with_dense}"
         );
         let router_tag = dense_tags
             .iter()
@@ -19974,6 +19975,12 @@ mod tests {
         assert!(router_tag.router_row && router_tag.is_router_exempt());
         assert_eq!(dense_f32_tag.role, infr_core::precision::OpRole::Linear);
         assert!(dense_f32_tag.router_row && !dense_f32_tag.is_router_exempt());
+        assert!(dense_f32_tag.is_f32_weight_exempt());
+        assert_eq!(
+            with_dense.prefill.f32_weight,
+            vec![dense_f32_tag.kernel],
+            "{with_dense}"
+        );
         assert_eq!(
             dense_f32_tag.kernel, router_tag.kernel,
             "dense f32 Linear must dispatch the exact same router-marked kernel"

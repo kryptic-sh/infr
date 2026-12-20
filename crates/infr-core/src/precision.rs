@@ -226,7 +226,12 @@ pub enum Act {
 /// What a Linear's weights were turned into for its arithmetic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Weight {
-    /// Stored and read strictly as f32 (no dequantization or widening).
+    /// Stored and read strictly as f32 (no dequantization or widening): the weight the graph
+    /// declares is F32, as the model file stores it. A kernel declares this only over such a
+    /// weight; one over a quantized or narrower weight it decodes to f32 declares
+    /// [`Weight::Widened`]. Vulkan's precision log holds every dispatch declaring it to the
+    /// weight its op's part reads in the graph, and files one over a non-F32 weight as
+    /// [`Inconsistent`] (with [`Inconsistent::weight`]); no other backend records a precision.
     F32,
     /// Decoded to f32 exactly (a quantized block, an f16 or bf16 weight).
     Widened,
@@ -322,8 +327,9 @@ pub enum Precision {
 
 impl Precision {
     /// Whether this precision is a Linear over f32 activations and native f32 weights,
-    /// accumulated in f32: the only precision a router row may allow or exempt from
-    /// [`PhaseMath::mixed`].
+    /// accumulated in f32: the only precision a router row may allow, and the only one
+    /// [`PhaseMath::mixed`] exempts ([`DispatchTag::is_router_exempt`],
+    /// [`DispatchTag::is_f32_weight_exempt`]).
     pub fn is_f32_linear(self) -> bool {
         matches!(
             self,
@@ -538,6 +544,20 @@ impl DispatchTag {
             && self.prec.is_some_and(Precision::is_f32_linear)
     }
 
+    /// Whether this dispatch is exempt from [`PhaseMath::mixed`] as a Linear over a weight stored
+    /// F32: its [`OpRole`] is a projection's ([`OpRole::Linear`] or [`OpRole::Router`]), its
+    /// declared precision is f32 activations with the weight read as stored in F32
+    /// ([`Precision::is_f32_linear`]), and it is not already a router exempt by
+    /// [`Self::is_router_exempt`]. The weight's data type comes from the file, not from a choice
+    /// of route, so it does not mix the phase. A weight stored in another format that a kernel
+    /// decodes to f32 ([`Weight::Widened`]), or an f32 weight computed in a narrower type, is not
+    /// exempt.
+    pub fn is_f32_weight_exempt(&self) -> bool {
+        matches!(self.role, OpRole::Linear | OpRole::Router)
+            && self.prec.is_some_and(Precision::is_f32_linear)
+            && !self.is_router_exempt()
+    }
+
     /// Whether this dispatch violates the router precision contract: a router op declaring
     /// non-f32 arithmetic (e.g. int8 or f16 operands), or a dispatch claiming a router-marked
     /// table row while declaring something other than f32 activations with f32 weights.
@@ -563,8 +583,8 @@ pub struct Untagged {
     pub kernel: Option<&'static str>,
 }
 
-/// A dispatch whose declared precision disagrees with what wrote the buffers it read: a mis-tag,
-/// or a kernel that does not read what its declaration says.
+/// A dispatch whose declared precision disagrees with what wrote the buffers it read, or with
+/// the weight it ran over: a mis-tag, or a kernel that does not read what its declaration says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Inconsistent {
     pub phase: Phase,
@@ -577,8 +597,12 @@ pub struct Inconsistent {
     pub kernel: &'static str,
     pub declared: Precision,
     /// The rounding an input carried that `declared` does not accept; `None` when `declared`
-    /// needs a rounding none of the inputs carried ([`Precision::needs`]).
+    /// needs a rounding none of the inputs carried ([`Precision::needs`]), or when the weight
+    /// disagrees instead (`weight`).
     pub read: Option<Rounds>,
+    /// The data type the graph declares the op's weight in, when `declared` reads it as stored
+    /// in F32 ([`Weight::F32`]) and it is not F32; `None` when the weight agrees.
+    pub weight: Option<DType>,
 }
 
 /// What one op of a phase ran: the precision of each of its kernels of matrix or attention
@@ -681,6 +705,11 @@ pub struct GraphForwards {
 pub struct PhaseMath {
     /// The data types the phase's non-exempt Linear dispatches computed in, finest first.
     pub linear: Vec<Math>,
+    /// The kernels of the phase's Linear dispatches over weights stored F32
+    /// ([`DispatchTag::is_f32_weight_exempt`]), sorted. They compute in [`Math::F32`], count
+    /// toward [`PhaseMath::effective`] and are left out of [`PhaseMath::linear`],
+    /// [`PhaseMath::kernels`] and [`PhaseMath::mixed`].
+    pub f32_weight: Vec<&'static str>,
     /// The data types the phase's router-exempt dispatches computed in (strictly `Math::F32`,
     /// where all three plan 23 S5i conditions held), finest first.
     pub router: Vec<Math>,
@@ -688,10 +717,11 @@ pub struct PhaseMath {
     pub attention: Vec<Math>,
     /// The KV cache formats its attention read and its KV stores wrote.
     pub kv: Vec<DType>,
-    /// Every kernel that computed in a data type, with its reporting bucket (`OpRole::Router`
-    /// only for router-exempt dispatches; non-exempt routers file under `OpRole::Linear` beside
-    /// dense Linears and experts so [`PhaseMath::linear_kernels`] lists every kernel behind
-    /// [`PhaseMath::linear`] and [`PhaseMath::mixed`]) and that type, sorted.
+    /// Every kernel that computed in a data type, except those of [`PhaseMath::f32_weight`], with
+    /// its reporting bucket (`OpRole::Router` only for router-exempt dispatches; non-exempt
+    /// routers file under `OpRole::Linear` beside dense Linears and experts so
+    /// [`PhaseMath::linear_kernels`] lists every kernel behind [`PhaseMath::linear`] and
+    /// [`PhaseMath::mixed`]) and that type, sorted.
     pub kernels: Vec<(OpRole, Math, &'static str)>,
     /// What the backend could not place, as `(role, op kind, kernel)` (see [`Untagged`]).
     pub untagged: Vec<(OpRole, &'static str, Option<&'static str>)>,
@@ -718,13 +748,16 @@ pub struct PhaseMath {
 }
 
 impl PhaseMath {
-    /// The coarsest class among the phase's Linear, router and attention dispatches; `None` when
-    /// the phase ran none.
+    /// The coarsest class among the phase's Linear (those over F32-stored weights included),
+    /// router and attention dispatches; `None` when the phase ran none. A phase whose only
+    /// Linears are over F32-stored weights is [`MathClass::F32`] unless its attention is coarser.
     pub fn effective(&self) -> Option<MathClass> {
+        let f32_weight = (!self.f32_weight.is_empty()).then_some(Math::F32);
         self.linear
             .iter()
             .chain(&self.router)
             .chain(&self.attention)
+            .chain(&f32_weight)
             .map(|m| m.class())
             .max()
     }
@@ -732,7 +765,8 @@ impl PhaseMath {
     /// The phase's non-exempt Linears computed in more than one class: int8 beside float, f16
     /// operands beside f32. Int8 dispatches with different activation quantizers are one class.
     /// An f32 router is exempt only when all three plan 23 S5i conditions hold
-    /// ([`DispatchTag::is_router_exempt`]).
+    /// ([`DispatchTag::is_router_exempt`]), and a Linear over a weight stored F32 computed in f32
+    /// is exempt ([`DispatchTag::is_f32_weight_exempt`]).
     pub fn mixed(&self) -> bool {
         let mut classes = self.linear.iter().map(|m| m.class());
         classes
@@ -743,6 +777,7 @@ impl PhaseMath {
     /// The phase ran no tagged op.
     pub fn is_empty(&self) -> bool {
         self.linear.is_empty()
+            && self.f32_weight.is_empty()
             && self.router.is_empty()
             && self.attention.is_empty()
             && self.kv.is_empty()
@@ -769,6 +804,8 @@ impl PhaseMath {
             if t.is_router_exempt() {
                 push_unique(&mut self.router, m);
                 push_unique(&mut self.kernels, (OpRole::Router, m, t.kernel));
+            } else if t.is_f32_weight_exempt() {
+                push_unique(&mut self.f32_weight, t.kernel);
             } else {
                 let (set, kernel_role) = match t.role {
                     OpRole::Linear | OpRole::Router => (&mut self.linear, OpRole::Linear),
@@ -789,6 +826,7 @@ impl PhaseMath {
 
     fn sort(&mut self) {
         self.linear.sort_unstable();
+        self.f32_weight.sort_unstable();
         self.router.sort_unstable();
         self.attention.sort_unstable();
         self.kv.sort_by_key(|d| format!("{d:?}"));
@@ -800,7 +838,7 @@ impl PhaseMath {
                 i.graph,
                 i.index,
                 i.kernel,
-                format!("{:?}", (i.declared, i.read)),
+                format!("{:?}", (i.declared, i.read, i.weight)),
             )
         });
         for e in self.ops.values_mut().chain(self.forwards.values_mut()) {
@@ -811,6 +849,9 @@ impl PhaseMath {
     fn merge(&mut self, other: &PhaseMath) {
         for &m in &other.linear {
             push_unique(&mut self.linear, m);
+        }
+        for &k in &other.f32_weight {
+            push_unique(&mut self.f32_weight, k);
         }
         for &m in &other.router {
             push_unique(&mut self.router, m);
@@ -876,11 +917,12 @@ fn list<T: std::fmt::Display>(v: &[T]) -> String {
 }
 
 impl std::fmt::Display for PhaseMath {
-    /// One line: the effective class, `MIXED` when the Linears mixed classes, then the Linear,
-    /// exempt-router (when any), and attention data types and the KV formats, every untagged
-    /// op, how many ops differ by forward ([`Self::forwards`]), every conflicted op (multiple
-    /// precisions in one part in one forward or a router precision contract violation), and
-    /// every dispatch inconsistent with its inputs.
+    /// One line: the effective class, `MIXED` when the Linears mixed classes, then the Linear
+    /// data types, the kernels over F32-stored weights (when any), the exempt-router data types
+    /// (when any), the attention data types and the KV formats, every untagged op, how many ops
+    /// differ by forward ([`Self::forwards`]), every conflicted op (multiple precisions in one
+    /// part in one forward or a router precision contract violation), and every dispatch
+    /// inconsistent with its inputs.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.is_empty() {
             return f.write_str("no tagged op");
@@ -894,6 +936,9 @@ impl std::fmt::Display for PhaseMath {
         }
         let kv = self.kv.iter().map(|d| format!("{d:?}")).collect::<Vec<_>>();
         write!(f, "; linear {}", list(&self.linear))?;
+        if !self.f32_weight.is_empty() {
+            write!(f, "; f32-weight {}", self.f32_weight.join(" "))?;
+        }
         if !self.router.is_empty() {
             write!(f, "; router {}", list(&self.router))?;
         }
@@ -939,9 +984,10 @@ impl std::fmt::Display for PhaseMath {
                 .inconsistent
                 .iter()
                 .map(|i| {
-                    let read = match i.read {
-                        Some(r) => format!("{r:?}"),
-                        None => "no producer".to_string(),
+                    let read = match (i.weight, i.read) {
+                        (Some(w), _) => format!("an F32 weight stored {w:?}"),
+                        (None, Some(r)) => format!("{r:?}"),
+                        (None, None) => "no producer".to_string(),
                     };
                     format!(
                         "{} op {}@{:016x} {}: declared {:?}, read {read}",
@@ -1580,6 +1626,7 @@ mod tests {
             kernel: "mmq",
             declared: int8(PLAIN),
             read: None,
+            weight: None,
         };
         let r = PrecisionReport::from_tags(&[], &[], &[i]);
         assert_eq!(r.decode.inconsistent, vec![i]);
@@ -1591,6 +1638,14 @@ mod tests {
                 && text.contains("no producer"),
             "{text}"
         );
+        let stored = Inconsistent {
+            kernel: "linear_f32r_v4",
+            declared: F32_WEIGHT,
+            weight: Some(DType::Q8_0),
+            ..i
+        };
+        let text = PrecisionReport::from_tags(&[], &[], &[stored]).to_string();
+        assert!(text.contains("read an F32 weight stored Q8_0"), "{text}");
     }
 
     /// One index in two graphs is two ops, never a conflict; the id follows the op kinds, not the
@@ -1772,10 +1827,12 @@ mod tests {
         acc: Acc::F32,
     };
 
-    /// Plan 23 S5i: a part is exempt from `mixed` only when all three hold — its precision-table
-    /// row marks it the router, its kernel allows only f32 activations with f32 weights, and its
-    /// `OpRole` is `OpRole::Router`. An int8-expert phase with such an f32 router is not mixed;
-    /// an f32 dense Linear (even on the exact same router-marked kernel) still is; a router
+    /// Plan 23 S5i: a part is filed as the exempt router only when all three hold — its
+    /// precision-table row marks it the router, its kernel allows only f32 activations with f32
+    /// weights, and its `OpRole` is `OpRole::Router`. An int8-expert phase with such an f32
+    /// router is not mixed; an f32 dense Linear over an F32-stored weight (even on the exact
+    /// same router-marked kernel), and a router over one on a non-router kernel, are not routers
+    /// but are exempt as F32-stored Linears; a router over a widened weight still mixes; a router
     /// declared int8 (or non-f32) conflicts; and `MoeFfn`'s `OpEntry::role` stays `Linear`
     /// regardless of tag arrival order.
     #[test]
@@ -1837,6 +1894,7 @@ mod tests {
             &[],
         );
         assert!(router_ok.is_router_exempt());
+        assert!(!router_ok.is_f32_weight_exempt());
         assert!(!router_ok.is_router_conflict());
         assert!(!clean.prefill.mixed(), "{clean}");
         assert!(!clean.mixed(), "{clean}");
@@ -1859,7 +1917,8 @@ mod tests {
         );
         assert_eq!(clean, rev);
 
-        // 2. Dense f32 Linear using the EXACT SAME router-marked f32 kernel -> STILL mixed.
+        // 2. Dense f32 Linear over an F32-stored weight on the EXACT SAME router-marked f32
+        //    kernel -> not a router, but exempt as an F32-stored Linear: not mixed.
         let dense_f32 = mk(
             2,
             OpRole::Linear,
@@ -1870,20 +1929,20 @@ mod tests {
             true,
         );
         assert!(!dense_f32.is_router_exempt());
+        assert!(dense_f32.is_f32_weight_exempt());
         assert!(!dense_f32.is_router_conflict());
         let with_dense =
             PrecisionReport::from_tags(&[router_ok, experts_gu, experts_down, dense_f32], &[], &[]);
-        assert!(with_dense.prefill.mixed(), "{with_dense}");
+        assert!(!with_dense.prefill.mixed(), "{with_dense}");
         assert!(with_dense.prefill.conflicts.is_empty(), "{with_dense}");
         assert_eq!(
             with_dense.prefill.linear_kernels(),
-            vec![
-                (Math::F32, "linear_f32r_mrow8_v4"),
-                (B32, "native_gemm_mmq_q4k_xp")
-            ]
+            vec![(B32, "native_gemm_mmq_q4k_xp")]
         );
+        assert_eq!(with_dense.prefill.f32_weight, vec!["linear_f32r_mrow8_v4"]);
 
-        // 3a. Router on a non-router kernel (condition 1 missing) -> NOT exempt, mixed.
+        // 3a. Router on a non-router kernel (condition 1 missing) -> not the exempt router, but
+        //     its weight is stored F32, so it is exempt as an F32-stored Linear: not mixed.
         let unrouted_row = mk(
             0,
             OpRole::Router,
@@ -1894,18 +1953,17 @@ mod tests {
             false,
         );
         assert!(!unrouted_row.is_router_exempt());
+        assert!(unrouted_row.is_f32_weight_exempt());
         assert!(!unrouted_row.is_router_conflict());
         let r_unrouted =
             PrecisionReport::from_tags(&[unrouted_row, experts_gu, experts_down], &[], &[]);
-        assert!(r_unrouted.prefill.mixed(), "{r_unrouted}");
+        assert!(!r_unrouted.prefill.mixed(), "{r_unrouted}");
         assert!(r_unrouted.prefill.router.is_empty());
         assert_eq!(
             r_unrouted.prefill.linear_kernels(),
-            vec![
-                (Math::F32, "native_gemm_fma_f32"),
-                (B32, "native_gemm_mmq_q4k_xp")
-            ]
+            vec![(B32, "native_gemm_mmq_q4k_xp")]
         );
+        assert_eq!(r_unrouted.prefill.f32_weight, vec!["native_gemm_fma_f32"]);
 
         // 3b. Router with non-f32 weights (Widened, e.g. Q8_0/BF16, condition 2 missing) -> NOT exempt, mixed.
         let widened_router = mk(
@@ -1918,6 +1976,7 @@ mod tests {
             false,
         );
         assert!(!widened_router.is_router_exempt());
+        assert!(!widened_router.is_f32_weight_exempt());
         assert!(!widened_router.is_router_conflict());
         let r_widened =
             PrecisionReport::from_tags(&[widened_router, experts_gu, experts_down], &[], &[]);
@@ -1970,6 +2029,80 @@ mod tests {
         assert!(widened_claimed_router.is_router_conflict());
         let r = PrecisionReport::from_tags(&[f16_router], &[], &[]);
         assert_eq!(r.prefill.conflicts, vec![(1, 0, Part::Router)]);
+    }
+
+    /// A dense Linear op of its own declaring `prec` on `kernel`.
+    fn linear_tag(phase: Phase, prec: Precision, kernel: &'static str) -> DispatchTag {
+        DispatchTag {
+            prec: Some(prec),
+            ..tag(phase, OpRole::Linear, None, kernel)
+        }
+    }
+
+    /// The owner's decision of 2026-12-20: a Linear whose weight the file stores F32 (Bonsai-2's
+    /// `ssm_alpha` / `ssm_beta`, which have no int8 form) computed in f32 beside int8 Linears does
+    /// not mix the phase. It is kept out of `linear` and the mixed kernel list, counts toward the
+    /// effective class, and its op keeps its F32 precision for the emulation.
+    #[test]
+    fn an_f32_stored_linear_beside_int8_linears_does_not_mix_the_phase() {
+        let int8 = tag(Phase::Prefill, OpRole::Linear, Some(B32), "mmq");
+        let f32_stored = linear_tag(Phase::Prefill, F32_WEIGHT, "linear_f32r_v4");
+        assert!(f32_stored.is_f32_weight_exempt());
+        let r = PrecisionReport::from_tags(&[int8, f32_stored], &[], &[]);
+        assert!(!r.prefill.mixed(), "{r}");
+        assert!(!r.mixed(), "{r}");
+        assert_eq!(r.prefill.linear, vec![B32]);
+        assert_eq!(r.prefill.linear_kernels(), vec![(B32, "mmq")]);
+        assert_eq!(r.prefill.f32_weight, vec!["linear_f32r_v4"]);
+        assert_eq!(r.prefill.effective(), Some(MathClass::Int8));
+        assert_eq!(
+            r.prefill.ops[&(0, f32_stored.index)].math,
+            vec![(Part::Whole, F32_WEIGHT, "linear_f32r_v4")]
+        );
+        let text = r.to_string();
+        assert!(text.contains("prefill: Int8; linear Int8/b32; f32-weight linear_f32r_v4;"));
+        // A merged report keeps it out of `mixed` too.
+        let mut merged = r.clone();
+        merged.merge(&PrecisionReport::from_tags(&[f32_stored], &[], &[]));
+        assert!(!merged.prefill.mixed(), "{merged}");
+        assert_eq!(merged.prefill.f32_weight, vec!["linear_f32r_v4"]);
+
+        // A phase whose only Linears are over F32-stored weights classifies as F32, not empty.
+        let alone = PrecisionReport::from_tags(&[f32_stored], &[], &[]);
+        assert!(!alone.prefill.is_empty());
+        assert!(!alone.prefill.mixed());
+        assert!(alone.prefill.linear.is_empty());
+        assert_eq!(alone.prefill.effective(), Some(MathClass::F32));
+    }
+
+    /// Not covered by the exemption: a quantized weight (Qwen3.5's Q8_0 `ssm_alpha`) a kernel
+    /// decodes to f32 because of a shape gate or a route mixes the phase, and so does an
+    /// F32-stored weight computed in a narrower type than f32.
+    #[test]
+    fn an_f32_computed_linear_over_a_quantized_weight_still_mixes_the_phase() {
+        let int8 = tag(Phase::Prefill, OpRole::Linear, Some(B32), "mmq");
+        let widened = linear_tag(
+            Phase::Prefill,
+            prec(Math::F32, OpRole::Linear),
+            "native_q8_0",
+        );
+        assert!(!widened.is_f32_weight_exempt());
+        let r = PrecisionReport::from_tags(&[int8, widened], &[], &[]);
+        assert!(r.prefill.mixed(), "{r}");
+        assert!(r.prefill.f32_weight.is_empty());
+        assert_eq!(
+            r.prefill.linear_kernels(),
+            vec![(Math::F32, "native_q8_0"), (B32, "mmq")]
+        );
+        let f16_on_f32 = Precision::Linear {
+            act: Act::F16,
+            weight: Weight::F16 { exact: false },
+            acc: Acc::F32,
+        };
+        let narrowed = linear_tag(Phase::Prefill, f16_on_f32, "gemm_proj");
+        assert!(!narrowed.is_f32_weight_exempt());
+        let r = PrecisionReport::from_tags(&[int8, narrowed], &[], &[]);
+        assert!(r.prefill.mixed(), "{r}");
     }
 
     #[test]

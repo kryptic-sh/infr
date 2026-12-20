@@ -224,8 +224,9 @@ impl CheckReport {
 }
 
 /// One phase of a precision report in `infr tune check --json`: the effective class, whether its
-/// Linears mixed classes, the data types and KV formats, any op that went untagged, the ops whose
-/// kernels declared conflicting precisions and the dispatches inconsistent with their inputs.
+/// Linears mixed classes, the data types and KV formats, the kernels over F32-stored weights, any
+/// op that went untagged, the ops whose kernels declared conflicting precisions and the
+/// dispatches inconsistent with their inputs.
 fn phase_json(p: &PhaseMath) -> serde_json::Value {
     let names =
         |v: &[infr_core::precision::Math]| v.iter().map(|m| m.to_string()).collect::<Vec<_>>();
@@ -233,6 +234,7 @@ fn phase_json(p: &PhaseMath) -> serde_json::Value {
         "effective": p.effective().map(|c| c.to_string()),
         "mixed": p.mixed(),
         "linear": names(&p.linear),
+        "f32_weight": p.f32_weight,
         "router": names(&p.router),
         "attention": names(&p.attention),
         "kv": p.kv.iter().map(|d| format!("{d:?}")).collect::<Vec<_>>(),
@@ -256,6 +258,7 @@ fn phase_json(p: &PhaseMath) -> serde_json::Value {
             "kernel": i.kernel,
             "declared": format!("{:?}", i.declared),
             "read": i.read.map(|r| format!("{r:?}")),
+            "weight": i.weight.map(|w| format!("{w:?}")),
         })).collect::<Vec<_>>(),
     })
 }
@@ -745,7 +748,8 @@ mod tests {
         assert_eq!(om["prefill"]["router"], serde_json::json!([]));
         assert_eq!(j["greedy"][0]["precision"], serde_json::Value::Null);
 
-        // Exempt f32 router populates `router` in `phase_json` without flipping `mixed`.
+        // An exempt f32 router populates `router`, and a dense Linear over an F32-stored weight
+        // `f32_weight`, in `phase_json` without flipping `mixed`.
         {
             use infr_core::precision::{
                 Acc, Act, DispatchTag, Int8Block, Int8Quant, Int8Variant, OpRole, Part, Phase,
@@ -766,7 +770,7 @@ mod tests {
                 },
                 acc: Acc::I32,
             };
-            let f32_router = Precision::Linear {
+            let f32_weight = Precision::Linear {
                 act: Act::F32,
                 weight: Weight::F32,
                 acc: Acc::F32,
@@ -780,7 +784,7 @@ mod tests {
                         graph: 0,
                         index: 0,
                         part: Part::Router,
-                        prec: Some(f32_router),
+                        prec: Some(f32_weight),
                         rounds: None,
                         kv: None,
                         kernel: "linear_f32r_mrow8_v4",
@@ -799,6 +803,20 @@ mod tests {
                         kernel: "native_gemm_mmq_q4k_xp",
                         router_row: false,
                     },
+                    // A dense Linear over an F32-stored weight: exempt from `mixed` as well.
+                    DispatchTag {
+                        phase: Phase::Prefill,
+                        role: OpRole::Linear,
+                        op: "Linear",
+                        graph: 0,
+                        index: 1,
+                        part: Part::Whole,
+                        prec: Some(f32_weight),
+                        rounds: None,
+                        kv: None,
+                        kernel: "linear_f32r_v4",
+                        router_row: true,
+                    },
                 ],
                 &[],
                 &[],
@@ -807,6 +825,7 @@ mod tests {
             assert_eq!(pj["mixed"], false);
             assert_eq!(pj["router"], serde_json::json!(["F32"]));
             assert_eq!(pj["linear"], serde_json::json!(["Int8/b32"]));
+            assert_eq!(pj["f32_weight"], serde_json::json!(["linear_f32r_v4"]));
         }
 
         let red = report(
@@ -917,6 +936,7 @@ mod tests {
             kernel: "gemv",
             declared: prec(Act::F32),
             read: None,
+            weight: None,
         };
         let r = PrecisionReport::from_tags(
             &[tag(Act::F32, "gemv"), tag(Act::F16, "coopvec")],
@@ -939,6 +959,7 @@ mod tests {
         );
         assert_eq!(i["graph"], "0000000000000007");
         assert_eq!(i["read"], serde_json::Value::Null);
+        assert_eq!(i.get("weight"), Some(&serde_json::Value::Null), "{i}");
         assert!(i["declared"].as_str().unwrap().contains("F32"), "{i}");
         assert_eq!(j["inconsistent"].as_array().unwrap().len(), 1);
     }

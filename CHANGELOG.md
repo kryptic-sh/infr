@@ -23,6 +23,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `PrecisionReport::from_forward_tags` builds a report from tags numbered by
   forward and those counts; `from_tags` files every tag under one forward, with
   no counts. `Refusal::Conflicted` reads "conflicted ops in one forward".
+- **`infr_core::precision::PhaseMath` gains a public `f32_weight` field, and
+  `DispatchTag` gains `is_f32_weight_exempt`.** `f32_weight` lists the kernels
+  of the phase's Linears over F32-stored weights, which now file there instead
+  of under `linear` and `kernels` (see Changed). `infr tune check --json` prints
+  it as each phase's `f32_weight` list, and the one-line report as
+  `; f32-weight <kernels>`.
+- **`infr_core::precision::Inconsistent` gains a public `weight` field.**
+  Vulkan's precision log now holds a dispatch declaring `Weight::F32` to the
+  weight the graph declares for the part of the op it runs in, and files one
+  over a non-F32 weight as inconsistent with that weight's type, so the
+  F32-stored exemption cannot be claimed over a quantized weight.
+  `infr tune check --json` prints it as each inconsistent dispatch's `weight`.
+
+### Changed
+
+- **A Linear whose weight the model file stores as F32 no longer makes a plan 23
+  phase mixed, on every device.** A dispatch declaring f32 activations over the
+  weight read as stored in F32 (`Weight::F32`, f32 accumulation) is left out of
+  `PhaseMath::mixed`, as the S5i f32 router already was: its data type comes
+  from the file, not from a choice of route. Bonsai-2's `ssm_alpha` /
+  `ssm_beta`, stored F32 with no int8 form, no longer fail an Int8 run's shadow
+  gate as "mixed Linear data types". The Linear is still emulated and scored as
+  F32, and counts toward the phase's effective class. A quantized weight a
+  kernel decodes to f32 (`Weight::Widened`, such as Qwen3.5's Q8_0 `ssm_alpha`
+  on a shape gate), or an F32 weight computed in a narrower type, still mixes
+  the phase.
 
 ### Fixed
 

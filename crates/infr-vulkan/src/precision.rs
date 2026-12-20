@@ -66,6 +66,8 @@ struct OpenOp {
     part: Part,
     /// The KV formats the op reads or writes (K then V; one where they are the same).
     kv: [Option<DType>; 2],
+    /// The data type of the weight each part of the op reads ([`part_weights`]).
+    weights: PartWeights,
     dispatched: bool,
     tagged: bool,
 }
@@ -183,6 +185,7 @@ impl PrecisionLog {
             index,
             part: Part::Whole,
             kv,
+            weights: part_weights(graph, op),
             dispatched: false,
             tagged: false,
         });
@@ -329,7 +332,7 @@ fn file(
             .filter_map(|b| s.written.get(b))
             .copied()
             .collect();
-        let mut flag = |read| {
+        let mut flag = |read, weight| {
             s.inconsistent.insert(Inconsistent {
                 phase,
                 op: op.name,
@@ -338,16 +341,28 @@ fn file(
                 kernel,
                 declared: p,
                 read,
+                weight,
             });
         };
         for &r in &inputs {
             if !p.accepts(r) {
-                flag(Some(r));
+                flag(Some(r), None);
             }
         }
         if let Some(needs) = p.needs() {
             if !inputs.iter().any(|&r| needs(r)) {
-                flag(None);
+                flag(None, None);
+            }
+        }
+        // `Weight::F32` says the weight is stored F32, which exempts the dispatch from
+        // `PhaseMath::mixed`: hold it to the weight the graph declares for this part.
+        if let Precision::Linear {
+            weight: Weight::F32,
+            ..
+        } = p
+        {
+            if let Some(dt) = op.weights.of(op.part).filter(|&dt| dt != DType::F32) {
+                flag(None, Some(dt));
             }
         }
     }
@@ -383,6 +398,64 @@ fn file(
     match op.kv {
         [None, None] => add(None),
         kv => kv.into_iter().flatten().for_each(|f| add(Some(f))),
+    }
+}
+
+/// The data type of the weight each part of a projection op reads, as the graph declares it:
+/// `None` for a part that reads no weight the log knows of (attention, a KV store, a routed-expert
+/// FFN's dispatches before it names a part). Where a part reads two weights (the experts' gate
+/// and up banks), a non-F32 one is the one kept, so that `Weight::F32` over either is caught.
+/// The two are folded because the log cannot tell them apart: the adapter files the gate and up
+/// GEMMs alike under [`Part::ExpertsGateUp`], and no dispatch says which bank it read. The cost is
+/// that a correct `Weight::F32` over an F32 gate bank beside a quantized up bank is flagged too;
+/// telling them apart needs a part per bank.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PartWeights {
+    whole: Option<DType>,
+    router: Option<DType>,
+    gate_up: Option<DType>,
+    down: Option<DType>,
+}
+
+impl PartWeights {
+    fn of(self, part: Part) -> Option<DType> {
+        match part {
+            Part::Whole => self.whole,
+            Part::Router => self.router,
+            Part::ExpertsGateUp => self.gate_up,
+            Part::ExpertsDown => self.down,
+        }
+    }
+}
+
+/// [`PartWeights`] of `op` in `graph`.
+fn part_weights(graph: &Graph, op: &Op) -> PartWeights {
+    let dt = |t| graph.desc(t).dtype;
+    match op {
+        Op::Linear { weight, .. } => PartWeights {
+            whole: Some(dt(*weight)),
+            ..PartWeights::default()
+        },
+        Op::MoeRoute { router, .. } => PartWeights {
+            whole: Some(dt(*router)),
+            ..PartWeights::default()
+        },
+        Op::MoeFfn {
+            router,
+            gate_exps,
+            up_exps,
+            down_exps,
+            ..
+        } => {
+            let (gate, up) = (dt(*gate_exps), dt(*up_exps));
+            PartWeights {
+                whole: None,
+                router: Some(dt(*router)),
+                gate_up: Some(if gate == DType::F32 { up } else { gate }),
+                down: Some(dt(*down_exps)),
+            }
+        }
+        _ => PartWeights::default(),
     }
 }
 
@@ -968,6 +1041,7 @@ mod tests {
             kernel,
             declared,
             read,
+            weight: None,
         };
         assert_eq!(
             r.prefill.inconsistent,
@@ -1024,13 +1098,73 @@ mod tests {
         assert_eq!(r.decode.ops[&(graph_id(&g), 5)].math.len(), 2);
     }
 
+    /// `Weight::F32` exempts a dispatch from `PhaseMath::mixed`, so the log holds it to the weight
+    /// the graph declares for the part it runs in: over a non-F32 weight it is inconsistent, naming
+    /// that weight's type; over an F32 one, or as `Weight::Widened` over a quantized one, it is
+    /// not.
+    #[test]
+    fn an_f32_weight_declared_over_a_non_f32_weight_is_inconsistent() {
+        let (g, lin_q4k, _) = graph();
+        let Op::Linear { x, dst, .. } = lin_q4k else {
+            unreachable!()
+        };
+        let mut g = g;
+        let w_f32 = g.internal(TensorDesc::new(vec![64], DType::F32));
+        let lin_f32 = Op::Linear {
+            x,
+            weight: w_f32,
+            dst,
+            m: 1,
+            in_f: 64,
+            out_f: 1,
+            w_off: 0,
+        };
+        let log = PrecisionLog::default();
+        log.enable();
+        log.set_phase(Phase::Prefill);
+        log.begin_op(&g, 0, &lin_q4k);
+        run(
+            &log,
+            Mark::Math(F32_WEIGHT_LINEAR),
+            "f32_on_q4k",
+            &[X],
+            &[Y],
+        );
+        run(&log, Mark::Math(F32_LINEAR), "native_q4k", &[X], &[Y]);
+        log.begin_op(&g, 1, &lin_f32);
+        run(
+            &log,
+            Mark::Math(F32_WEIGHT_LINEAR),
+            "linear_f32r_v4",
+            &[X],
+            &[Y],
+        );
+        log.end_op();
+        let r = log.report();
+        assert_eq!(
+            r.prefill.inconsistent,
+            vec![Inconsistent {
+                phase: Phase::Prefill,
+                op: "Linear",
+                graph: graph_id(&g),
+                index: 0,
+                kernel: "f32_on_q4k",
+                declared: F32_WEIGHT_LINEAR,
+                read: None,
+                weight: Some(DType::Q4K),
+            }],
+            "{r}"
+        );
+    }
+
     /// Plan 23 S5i through `PrecisionLog` + real `precision_table::TABLE` stems:
     /// - An int8-expert phase (`Op::MoeFfn` experts + `Op::MoeRoute` / `Part::Router`) with an
     ///   f32 router (`linear_f32r_v4`, `linear_f32_mo`) is NOT mixed.
     /// - A dense f32 `Op::Linear` running the exact same `linear_f32r_v4` kernel in an int8 phase
-    ///   STILL IS mixed (`OpRole::Linear != OpRole::Router`).
-    /// - A router running on a non-router f32 kernel (`native_gemm_fma_f32`) or a widened-weight
-    ///   kernel (`native_q8_0`) is NOT exempt (remains mixed).
+    ///   is not the router (`OpRole::Linear != OpRole::Router`), but its weight is stored F32, so
+    ///   it is exempt as an F32-stored Linear and the phase is not mixed.
+    /// - A router running on a non-router f32 kernel (`native_gemm_fma_f32`) is not the router but
+    ///   is exempt as an F32-stored Linear; one on a widened-weight kernel (`native_q8_0`) mixes.
     /// - A router declared int8 conflicts.
     #[test]
     fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict() {
@@ -1146,7 +1280,8 @@ mod tests {
             crate::precision_table::check_tag(&t).unwrap_or_else(|e| panic!("{t:?}: {e}"));
         }
 
-        // 2. Adding a dense f32 `Op::Linear` on the EXACT SAME `linear_f32r_mrow8_v4` kernel -> MIXED.
+        // 2. Adding a dense f32 `Op::Linear` over its F32-stored weight on the EXACT SAME
+        //    `linear_f32r_mrow8_v4` kernel -> not a router, but exempt as an F32-stored Linear.
         log.begin_op(&g, 2, &lin);
         run(
             &log,
@@ -1157,16 +1292,19 @@ mod tests {
         );
         log.end_op();
         let r_dense = log.report();
-        assert!(r_dense.prefill.mixed(), "{r_dense}");
+        assert!(!r_dense.prefill.mixed(), "{r_dense}");
+        assert_eq!(r_dense.prefill.f32_weight, vec!["linear_f32r_mrow8_v4"]);
         assert!(r_dense.prefill.conflicts.is_empty(), "{r_dense}");
         for t in log.tags() {
             crate::precision_table::check_tag(&t).unwrap_or_else(|e| panic!("{t:?}: {e}"));
         }
 
-        // 3. Router on a non-router kernel (`native_gemm_fma_f32` or `native_q8_0`) -> NOT exempt (mixed).
-        for (kernel, prec) in [
-            ("native_gemm_fma_f32", F32_WEIGHT_LINEAR),
-            ("native_q8_0", F32_LINEAR),
+        // 3. Router on a non-router kernel -> not the exempt router: over an F32-stored weight
+        //    (`native_gemm_fma_f32`) it is exempt as an F32-stored Linear, over a widened one
+        //    (`native_q8_0`) it mixes.
+        for (kernel, prec, mixed) in [
+            ("native_gemm_fma_f32", F32_WEIGHT_LINEAR, false),
+            ("native_q8_0", F32_LINEAR, true),
         ] {
             let log = PrecisionLog::default();
             log.enable();
@@ -1191,8 +1329,9 @@ mod tests {
             );
             log.end_op();
             let r = log.report();
-            assert!(r.prefill.mixed(), "{kernel}: {r}");
+            assert_eq!(r.prefill.mixed(), mixed, "{kernel}: {r}");
             assert!(r.prefill.router.is_empty(), "{kernel}: {r}");
+            assert!(r.prefill.inconsistent.is_empty(), "{kernel}: {r}");
         }
 
         // 4. Router declared int8 -> CONFLICTS (and fails `check_tag`).
@@ -1226,6 +1365,104 @@ mod tests {
             .tags()
             .iter()
             .any(|t| t.role == OpRole::Router && crate::precision_table::check_tag(t).is_err()));
+
+        // 5. `Weight::F32` is held to each part's own weight: over the F32 router it agrees, over
+        //    the Q4_K expert banks it is inconsistent.
+        let log = PrecisionLog::default();
+        log.enable();
+        log.set_phase(Phase::Prefill);
+        log.begin_op(&g, 0, &moe);
+        log.set_part(Part::Router);
+        run(
+            &log,
+            Mark::Math(F32_WEIGHT_LINEAR),
+            "linear_f32r_v4",
+            &[X],
+            &[Y],
+        );
+        log.set_part(Part::ExpertsGateUp);
+        run(
+            &log,
+            Mark::Math(F32_WEIGHT_LINEAR),
+            "f32_on_q4k",
+            &[X],
+            &[Y],
+        );
+        log.end_op();
+        let r = log.report();
+        let flagged: Vec<_> = r
+            .prefill
+            .inconsistent
+            .iter()
+            .map(|i| (i.kernel, i.weight))
+            .collect();
+        assert_eq!(flagged, vec![("f32_on_q4k", Some(DType::Q4K))], "{r}");
+
+        // 6. The down bank is checked on its own: F32 gate and up banks beside a Q4_K down bank
+        //    pass `Weight::F32` in `ExpertsGateUp` and flag it in `ExpertsDown`.
+        let mut moe_q4k_down = moe.clone();
+        if let Op::MoeFfn {
+            gate_exps, up_exps, ..
+        } = &mut moe_q4k_down
+        {
+            (*gate_exps, *up_exps) = (w_f32, w_f32);
+        }
+        let log = PrecisionLog::default();
+        log.enable();
+        log.set_phase(Phase::Prefill);
+        log.begin_op(&g, 0, &moe_q4k_down);
+        log.set_part(Part::ExpertsGateUp);
+        run(
+            &log,
+            Mark::Math(F32_WEIGHT_LINEAR),
+            "gate_up_f32",
+            &[X],
+            &[Y],
+        );
+        log.set_part(Part::ExpertsDown);
+        run(
+            &log,
+            Mark::Math(F32_WEIGHT_LINEAR),
+            "down_on_q4k",
+            &[X],
+            &[Y],
+        );
+        log.end_op();
+        let r = log.report();
+        let flagged: Vec<_> = r
+            .prefill
+            .inconsistent
+            .iter()
+            .map(|i| (i.kernel, i.weight))
+            .collect();
+        assert_eq!(flagged, vec![("down_on_q4k", Some(DType::Q4K))], "{r}");
+
+        // 7. A standalone `Op::MoeRoute` files under `Part::Whole`: `Weight::F32` over a Q4_K
+        //    router weight is flagged there.
+        let mut route_q4k = route.clone();
+        if let Op::MoeRoute { router, .. } = &mut route_q4k {
+            *router = w_q4k;
+        }
+        let log = PrecisionLog::default();
+        log.enable();
+        log.set_phase(Phase::Prefill);
+        log.begin_op(&g, 0, &route_q4k);
+        run(
+            &log,
+            Mark::Math(F32_WEIGHT_LINEAR),
+            "route_on_q4k",
+            &[X],
+            &[Y],
+        );
+        log.end_op();
+        let r = log.report();
+        let flagged: Vec<_> = r
+            .prefill
+            .inconsistent
+            .iter()
+            .map(|i| (i.kernel, i.weight))
+            .collect();
+        assert_eq!(flagged, vec![("route_on_q4k", Some(DType::Q4K))], "{r}");
     }
 
     /// The recorder's code: `recorder.rs` up to its tests module, then every file of the

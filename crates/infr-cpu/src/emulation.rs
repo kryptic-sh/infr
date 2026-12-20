@@ -1279,6 +1279,7 @@ mod tests {
             kernel: "k",
             declared: f32l,
             read: None,
+            weight: None,
         };
         let r = PrecisionReport::from_tags(&[], &[], &[bad]);
         assert_eq!(
@@ -2775,6 +2776,49 @@ mod tests {
             Emulation::from_report(&r_bad),
             Err(Refusal::Conflicted(c)) if c == [(Phase::Prefill, 7, 3, Part::Router)]
         ));
+    }
+
+    /// A dense Linear over an F32-stored weight beside int8 Linears does not mix the phase, and
+    /// is still emulated as what it computed in, `LinearEmu::F32`.
+    #[test]
+    fn an_f32_stored_linear_beside_int8_is_unmixed_and_emulates_f32() {
+        let f32_stored = tag(
+            Phase::Prefill,
+            OpRole::Linear,
+            "Linear",
+            2,
+            Part::Whole,
+            Some(linear(Act::F32, Weight::F32)),
+            None,
+        );
+        let int8 = tag(
+            Phase::Prefill,
+            OpRole::Linear,
+            "Linear",
+            3,
+            Part::Whole,
+            Some(linear(
+                Act::Int8 {
+                    quant: PLAIN,
+                    fused: false,
+                },
+                Weight::Int8Codes {
+                    min: MinSum::Stored,
+                },
+            )),
+            None,
+        );
+        let r = report(&[f32_stored, int8]);
+        assert!(!r.prefill.mixed(), "{r}");
+        let e = Emulation::from_report(&r).unwrap();
+        assert_eq!(
+            e.linear(Phase::Prefill, 7, 0, 2, Part::Whole),
+            Some(LinearEmu::F32)
+        );
+        assert_eq!(
+            e.linear(Phase::Prefill, 7, 0, 3, Part::Whole).unwrap().act,
+            ActEmu::Int8(PLAIN)
+        );
     }
 
     #[test]

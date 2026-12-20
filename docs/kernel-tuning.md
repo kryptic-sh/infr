@@ -1544,7 +1544,14 @@ split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
   rows, 881 µs at 4), where 8 rows take `attn_flash_sg` at 240 µs per layer;
   `attn_flash.min_rows = 2` changed nothing there; the rows-batched tier takes
   those shapes once `min_rows` admits them (an RDNA4 RADV row at `3` is held on
-  a branch, not in `table.toml`).
+  a branch, not in `table.toml`). On the RX 7900 XTX (RADV, Mesa 26.3.2) a
+  2026-12-20 A/B of `12`, `4`, `3` and `2` at pp2 and pp4 at d0, d16384 and
+  d32768 on Qwen3-0.6B, 1.7B and 8B, per kernel path: at pp2 only `2` takes the
+  batched path and it costs 21% to 49% at d16384 and d32768; at pp4 the batched
+  path (arms `4`, `3` and `2` pooled) costs 14% at d32768 on 0.6B and 1.7B and
+  4% on 8B, costs 8% and 12% at d16384 on 0.6B and 1.7B and gains 2% on 8B; d0
+  is unchanged. A lower default does not hold on the RX 7900 XTX, so `12` stays
+  ([`perf/devices/rx7900xtx-radv.md`](perf/devices/rx7900xtx-radv.md)).
 - `attn_mrows.min_kv` is the fewest cached keys that take the rows-batched
   split-K tier. Default: `8192`; lowered to `2048` for integrated Intel Xe1
   under Mesa ANV (`intel-xe-lp-anv-integrated-attn-depth-short`) and integrated

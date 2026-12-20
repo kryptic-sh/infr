@@ -5,8 +5,8 @@
 | GPU and architecture | AMD Radeon RX 7900 XTX, RDNA3, 96 CUs                                                                                               |
 | Device memory        | 24 GB VRAM; device-local heap size under RADV not recorded                                                                          |
 | Host                 | Ryzen 9 9950X3D; DDR5, 2 x 32 GB at a configured 6000 MT/s (rated 4800), dual channel, 64 GB                                        |
-| Driver               | Mesa RADV 26.3.1 (`INFR_DEV=Vulkan0`)                                                                                               |
-| OS                   | Linux (Arch); kernel `7.3.8-arch1-1` (2026-12-17; kernel at runs 1–3 not recorded)                                                  |
+| Driver               | Mesa RADV 26.3.2 (`vulkaninfo --summary`)                                                                                           |
+| OS                   | Linux (Arch); kernel `7.3.9-arch1-1` (2026-12-20; kernel at runs 1–3 not recorded)                                                  |
 | Owner                | the 9950X3D PC, Linux                                                                                                               |
 | Last full sweep      | 2026-12-12 at `c3367895` (llama.cpp `89a6a470`); deep-cell rerun 2026-12-17 at `d05d32ad` (llama.cpp `1579b02545`, `-ngl 99 -fa 1`) |
 
@@ -218,6 +218,54 @@ time (2026-12-12)". The analysis behind the depth rows:
 [`../vulkan-long-context.md`](../vulkan-long-context.md).
 
 ## Dated A/Bs
+
+### 2026-12-20: `attn_mrows.min_rows` A/B (Qwen3)
+
+- Tree: release build of `c9230ca6`.
+- Device and driver: `Vulkan0`, Mesa RADV 26.3.2 (`vulkaninfo --summary`),
+  kernel `7.3.9-arch1-1`.
+- Models: `unsloth/Qwen3-0.6B-GGUF:Q4_K_M`, `unsloth/Qwen3-1.7B-GGUF:Q4_K_M` and
+  `unsloth/Qwen3-8B-GGUF:Q4_K_M`.
+- Command:
+  `infr bench <model> --dev Vulkan0 -p P -d D -r 5 --ctx 33280 --json --set kernels.vulkan.tune.attn_mrows.min_rows=N`;
+  `min_kv` stays at its default `8192`.
+- Arm order: `12 4 3 2 2 3 4 12` per cell (each arm twice, mirrored); the cells
+  below list each arm's two readings, first order then mirrored order.
+- Paths: the tier is admitted at `kv_len >= min_kv` and `rows >= min_rows`
+  (`batched_attn_ok` in `crates/infr-vulkan/src/adapter.rs`, read from the
+  code), so at d0 no arm reaches the tier, at pp2 only `2` changes path (`4` and
+  `3` run what `12` runs), and at pp4 arms `4`, `3` and `2` all take the same
+  batched path.
+- Reps: `-r 5` each; a reading is the mean of its 5 reps. Ubatch 1024.
+- Load: under `gatr perf`, 1-minute load 0.93 at start to 0.60 at end.
+
+| Model (Q4_K_M) | Shape      | `12` (default) runs (mean) t/s | `4` runs (mean) t/s      | `3` runs (mean) t/s      | `2` runs (mean) t/s      | `4/12` | `3/12` | `2/12` |
+| -------------- | ---------- | ------------------------------ | ------------------------ | ------------------------ | ------------------------ | ------ | ------ | ------ |
+| Qwen3-0.6B     | pp2@d0     | 679.0 / 720.8 (699.9)          | 714.6 / 722.4 (718.5)    | 716.4 / 702.6 (709.5)    | 719.0 / 718.0 (718.5)    | 1.027  | 1.014  | 1.027  |
+| Qwen3-0.6B     | pp4@d0     | 1252.1 / 1349.8 (1300.9)       | 1357.1 / 1251.2 (1304.1) | 1322.5 / 1344.9 (1333.7) | 1315.7 / 1335.5 (1325.6) | 1.002  | 1.025  | 1.019  |
+| Qwen3-0.6B     | pp2@d16384 | 359.4 / 375.9 (367.6)          | 341.3 / 373.5 (357.4)    | 361.4 / 313.0 (337.2)    | 228.2 / 251.2 (239.7)    | 0.972  | 0.917  | 0.652  |
+| Qwen3-0.6B     | pp4@d16384 | 568.1 / 531.9 (550.0)          | 537.6 / 494.9 (516.3)    | 495.2 / 499.0 (497.1)    | 535.4 / 470.0 (502.7)    | 0.939  | 0.904  | 0.914  |
+| Qwen3-0.6B     | pp2@d32768 | 261.2 / 257.5 (259.4)          | 247.7 / 279.9 (263.8)    | 228.3 / 263.7 (246.0)    | 133.7 / 133.2 (133.4)    | 1.017  | 0.949  | 0.514  |
+| Qwen3-0.6B     | pp4@d32768 | 311.0 / 296.5 (303.7)          | 264.1 / 264.0 (264.0)    | 262.1 / 260.1 (261.1)    | 258.6 / 262.1 (260.3)    | 0.869  | 0.860  | 0.857  |
+| Qwen3-1.7B     | pp2@d0     | 530.6 / 550.1 (540.4)          | 578.5 / 579.4 (578.9)    | 583.6 / 581.6 (582.6)    | 571.6 / 562.5 (567.1)    | 1.071  | 1.078  | 1.049  |
+| Qwen3-1.7B     | pp4@d0     | 1047.1 / 1044.5 (1045.8)       | 1039.0 / 988.3 (1013.7)  | 1031.0 / 1069.9 (1050.5) | 1052.0 / 1057.2 (1054.6) | 0.969  | 1.004  | 1.008  |
+| Qwen3-1.7B     | pp2@d16384 | 312.0 / 339.6 (325.8)          | 335.1 / 335.4 (335.2)    | 342.3 / 313.7 (328.0)    | 232.6 / 236.1 (234.4)    | 1.029  | 1.007  | 0.719  |
+| Qwen3-1.7B     | pp4@d16384 | 469.9 / 526.9 (498.4)          | 486.9 / 453.9 (470.4)    | 404.2 / 401.7 (402.9)    | 456.8 / 424.6 (440.7)    | 0.944  | 0.808  | 0.884  |
+| Qwen3-1.7B     | pp2@d32768 | 225.8 / 247.5 (236.7)          | 209.8 / 221.5 (215.7)    | 246.1 / 244.2 (245.2)    | 129.6 / 127.6 (128.6)    | 0.911  | 1.036  | 0.543  |
+| Qwen3-1.7B     | pp4@d32768 | 294.4 / 288.0 (291.2)          | 243.4 / 249.8 (246.6)    | 251.1 / 251.4 (251.3)    | 252.3 / 249.6 (251.0)    | 0.847  | 0.863  | 0.862  |
+| Qwen3-8B       | pp2@d0     | 243.9 / 244.0 (243.9)          | 247.9 / 244.9 (246.4)    | 246.3 / 245.2 (245.8)    | 245.4 / 244.8 (245.1)    | 1.010  | 1.007  | 1.005  |
+| Qwen3-8B       | pp4@d0     | 458.6 / 445.4 (452.0)          | 459.4 / 458.5 (459.0)    | 457.1 / 441.8 (449.5)    | 458.1 / 448.2 (453.1)    | 1.015  | 0.994  | 1.002  |
+| Qwen3-8B       | pp2@d16384 | 142.5 / 142.8 (142.6)          | 142.4 / 144.6 (143.5)    | 134.2 / 144.9 (139.6)    | 113.4 / 110.8 (112.1)    | 1.006  | 0.979  | 0.786  |
+| Qwen3-8B       | pp4@d16384 | 204.1 / 208.8 (206.5)          | 208.5 / 209.4 (208.9)    | 208.3 / 207.9 (208.1)    | 212.8 / 211.5 (212.2)    | 1.012  | 1.008  | 1.028  |
+| Qwen3-8B       | pp2@d32768 | 94.6 / 94.6 (94.6)             | 94.3 / 94.5 (94.4)       | 95.2 / 94.5 (94.8)       | 57.8 / 58.0 (57.9)       | 0.998  | 1.002  | 0.612  |
+| Qwen3-8B       | pp4@d32768 | 114.0 / 114.2 (114.1)          | 109.4 / 108.6 (109.0)    | 109.8 / 109.9 (109.9)    | 109.7 / 109.4 (109.6)    | 0.956  | 0.963  | 0.961  |
+
+Verdict: at pp2 only `2` takes the batched path and costs 21% to 49% at d16384
+and d32768; at pp4 the batched path (arms `4`, `3` and `2` pooled) costs 14% at
+d32768 on 0.6B and 1.7B (0.862 and 0.857) and 4% on 8B (0.960), costs 8% and 12%
+at d16384 on 0.6B and 1.7B (0.919 and 0.879) and gains 2% on 8B (1.016), so the
+default stays `12` on this card
+([`../../kernel-tuning.md`](../../kernel-tuning.md)).
 
 ### 2026-12-20: `attn_decode.enabled` A/B (gemma-3-12b)
 

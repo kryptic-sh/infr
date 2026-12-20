@@ -391,14 +391,17 @@ mrows row, ub3 to ub7"). The speedups on the device page stand.
 Windows row (`B-MROWS-UB4-DEEP-DECODE-SENSITIVITY`); the rule, check by check,
 is in `docs/testing/gpu-tolerance.md` ("Gating a route change at depth").
 
-**Related, not this row.** Whether a lower `attn_mrows.min_rows` becomes the
-default waits on the orchestrator's RX 7900 XTX and Raphael A/B (12, 4, 3 and 2,
-at pp2 and pp4 at 16k and 32k, plus the shallow check). The existing rows choose
-differently: Xe1 (ANV) sets 2 with `min_kv` 2048, RDNA2 under the AMD Windows
-driver sets 4 with `min_kv` 2048, and the MX550 sets 2 with `min_kv` 1024. A
-default flip would make whichever of those rows it matches redundant. Two-token
-turns at depth trail llama.cpp (1.7B pp2@16k 106 against 161 t/s) and are the
-next diagnosis on this card.
+**Related, not this row.** The RX 7900 XTX A/B of a lower `attn_mrows.min_rows`
+default (12, 4, 3 and 2, at pp2 and pp4 at d0, d16384 and d32768) is done and
+the XTX loses on the batched path (pp2 with `2`, pp4 at d32768 and on the small
+models at d16384), so no lower default (`docs/perf/devices/rx7900xtx-radv.md`,
+"2026-12-20: `attn_mrows.min_rows` A/B (Qwen3)"). What stays open is the Raphael
+iGPU (RADV) A/B, which would now only inform a per-device row for it, not a
+default. The existing rows choose differently: Xe1 (ANV) sets 2 with `min_kv`
+2048, RDNA2 under the AMD Windows driver sets 4 with `min_kv` 2048, and the
+MX550 sets 2 with `min_kv` 1024. Two-token turns at depth trail llama.cpp on the
+RX 9060 XT (1.7B pp2@16k 105 against 161 t/s) and are the next diagnosis on that
+card.
 
 The deep-decode accuracy finding on AMD Windows, which bears on how any row for
 this knob is gated, is `B-MROWS-UB4-DEEP-DECODE-SENSITIVITY` (below).
@@ -2421,11 +2424,12 @@ owed:**
 **Kind:** cross-machine tuning handoff under the `AGENTS.md` rule ("Promote
 cross-tier tuning wins to defaults"). Open, on the RX 7900 XTX:
 
-- `attn_mrows.min_rows` / `attn_mrows.min_kv` / `attn_flash.min_kv_deep`: the
-  A/B that would let a default replace the per-device rows (Intel Xe1, Raphael
-  iGPU AMD Windows and the MX550 each set their own in
-  `crates/infr-vulkan/src/tuning/table.toml`). Tracked with the rest of the
-  `min_rows` question in `B-RDNA4-RADV-MROWS-MIN-ROWS`, "Related, not this row".
+- `attn_mrows.min_kv` / `attn_flash.min_kv_deep`: the A/B that would let a
+  default replace the per-device rows (Intel Xe1, Raphael iGPU AMD Windows and
+  the MX550 each set their own in `crates/infr-vulkan/src/tuning/table.toml`).
+  Not measured. The XTX `attn_mrows.min_rows` A/B is done and keeps 12, so no
+  default replaces the per-device rows for `min_rows`
+  (`docs/perf/devices/rx7900xtx-radv.md`).
 - Coopmat-only (`f16cm`, N/A on Intel Xe1 & MX550): `attn_flash.row_own` and
   `attn_flash.sg_rows` are proven bit-identical wins on the devices with rows in
   `table.toml`: `row_own` on RDNA3 RADV and RDNA3 AMD Windows

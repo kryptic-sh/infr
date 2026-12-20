@@ -4289,7 +4289,8 @@ figures, then switch back.
 ### B-KV-PROBE-CHUNK — what the KV allocation-cost probe fix leaves open (2026-11-30)
 
 **Kind:** follow-ups of the probe fix (`57665731`, `01061f9a`, `1483347a`,
-merged on `main`); all four follow-ups remain open.
+merged on `main`); three follow-ups remain open. The probe's measurements are in
+`docs/perf/vulkan-uma-memory.md`, "The KV allocation-cost probe".
 
 - **The 305.94 GB refusal, confirmed:** at `323833ea` the refusal of
   `gpu_seam_lfm3_session_extends_past_the_window` on the XTX printed
@@ -4365,10 +4366,13 @@ context and chunk, walking the `ubatch_candidates` ladder, `moe_resident_rung`)
 instead of a fixed 2 GiB.
 
 - **The arenas' block tails are a proportion, not a measurement:** the paged fit
-  and `moe_expert_budget` charge `POST_KV_DEVICE_RESERVE`, the upload staging
-  past the reserve and, since `14c49034`, the pre-load allowance for arena tails
-  and driver overhead (`PRELOAD_WEIGHT_OVERHEAD_DIV`, 2%, netted out by
-  `net_of_preload_weight_overhead`). Tails first-fit strands beyond that
+  and `moe_expert_budget` charge the post-KV reserve
+  (`memory.post_kv_reserve_mib` on Vulkan, `POST_KV_DEVICE_RESERVE` where a
+  backend reports none), the upload staging past the reserve and, since
+  `14c49034`, the pre-load allowance for arena tails and driver overhead
+  (`memory.weight_overhead_bp`, parts per `PRELOAD_WEIGHT_OVERHEAD_DENOM`,
+  default `GENERIC_WEIGHT_OVERHEAD_BP` = 200 and 31 on the MX550 row, netted out
+  by `net_of_preload_weight_overhead`). Tails first-fit strands beyond that
   allowance are still found only by the runner's post-load re-clamp, so a paged
   MoE session's context can still shrink a little after the load, and an
   explicit `--ctx` has only the alloc-time VRAM guard behind it.
@@ -4377,7 +4381,7 @@ instead of a fixed 2 GiB.
   ids, weights) and the expert GEMM's row padding. A few percent of the term,
   inside `ACT_RESERVE_PAD`.
 - **`moe_expert_budget`'s `None` arm** tests the resident weights, the upload
-  staging past the reserve, `POST_KV_DEVICE_RESERVE` and the cache without the
+  staging past the reserve, the post-KV reserve and the cache without the
   activation reserve, so a session those fit and the reserve does not gets a
   budget of 0 and pages at the floor slot count instead of the clear error.
 - **The binder's pin path has no unit test.** `moe_resident_rung` is tested on
@@ -4397,7 +4401,8 @@ instead of a fixed 2 GiB.
 - **Not re-run on hardware:** Llama 4 Scout's pager placement on a 24 GB card,
   and ERNIE-4.5-21B-A3B Q4_K_M at a 32K context on the RX 9060 XT (16 GB), which
   paged every expert layer before the change; the Linux session was asked to
-  re-check it.
+  re-check it. The re-run also covers the later MoE placement and pager fixes
+  `4533cc24`, `87b0ef0a`, `8bed3d6a`, `03a638c4` and `3054550f`.
 
 ### B-DECODE-ATTN-REPLAY-DEPTH — the one-head replay build of `attn_decode` is slow at depth on ANV (2026-12-02)
 
@@ -5301,13 +5306,6 @@ run:
   keeps for Q3_K, Q5_K and IQ4_XS decode under the AMD proprietary driver, and
   the strided raw-KV flash path it turns off on RDNA4. Each would be a tuning
   row with gate evidence, measured on the card (B-UNTESTED-HW-KERNELS).
-
-### B-HUB-PULL-TESTS-FLAKE — four `infr-hub` `pull::tests` tests failed once under load (2026-11-28)
-
-On the Windows box, four `infr-hub` `pull::tests` tests (one is "three bodies
-never parked together") failed once with the Intel patch applied while the
-machine was loaded, and passed on the branch tip without it. Not reproduced, and
-unconfirmed as load flakes.
 
 ### B-CI-PR-SCOPE — scope pull request CI runs to the jobs a change needs (asked by the owner, 2026-11-28)
 

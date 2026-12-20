@@ -6038,15 +6038,10 @@ reference cache warm the first forced run may open within its lag. Not measured.
 **Kind:** remaining work and gaps; slice 1 shipped (phase 17 of the plans, last
 present at `90540239`; `docs/testing/gpu-tolerance.md` "The reference cache").
 
-- **The cache saves less than hoped, because the reference is about a quarter of
-  the gate.** `gpu_seam_tolerance`, 14 of 14 in every run, not in a quiet
-  window: on the RX 7900 XTX 401 s with the cache off, 284 to 289 s warm; on the
-  integrated GPU 989 s warm against 1087 to 1166 s in earlier uncached runs of
-  other commits (not a same-commit comparison). The rest is the GPU side: every
-  forced run and greedy generation opens a fresh Vulkan backend and uploads the
-  weights again. One backend per configuration (plan 17's slice 3, now
-  `docs/plan/18-serve-model-manager.md` T1) is the larger saving and is not
-  built.
+- The rest is the GPU side: every forced run and greedy generation opens a fresh
+  Vulkan backend and uploads the weights again. One backend per configuration
+  (plan 17's slice 3, now `docs/plan/18-serve-model-manager.md` T1) is the
+  larger saving and is not built.
 - **Slice 2 is not done:** the remaining callers (`infr tune check` calls
   `gate::check`, which passes no cache, so its CPU reference is computed every
   time) and the quiet-window measurement, cache off against cold against warm,
@@ -14170,14 +14165,11 @@ non-streaming drop paths should log and account for them.
 
 A read-only pass over the GPU tolerance harness's CPU-reference cache
 (`INFR_TOL_REFCACHE`): its key, what `verify` recomputes, and whether a stale
-entry can pass a gate. Same method as the sections above. No gap found lets a
-stale reference pass the gate on today's models; the reads of `infr-vulkan`,
-which the fingerprint does not hash, that remain are in
-B-TOL-REFCACHE-VULKAN-RESIDUE. The directory-model gap is out of reach (every
-gate model, synthetic ones included, is a GGUF file), and the emulated reference
-is report-only. Already recorded and not repeated: B-REFERENCE-CACHE (the canary
-recomputes one greedy run; external feature unification and a local `[patch]`
-escape the fingerprint).
+entry can pass a gate. Same method as the sections above. the reads of
+`infr-vulkan`, which the fingerprint does not hash, that remain are in
+B-TOL-REFCACHE-VULKAN-RESIDUE. Already recorded and not repeated:
+B-REFERENCE-CACHE (the canary recomputes one greedy run; external feature
+unification and a local `[patch]` escape the fingerprint).
 
 ### Coverage of the reference-cache review
 

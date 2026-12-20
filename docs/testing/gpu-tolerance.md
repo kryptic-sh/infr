@@ -4456,6 +4456,15 @@ after, which is why keeping one backend across runs
   of the cache's names is not provably the cache's and is left alone. Temp files
   a dead writer left count as entries for rules 2 and 3.
 
+**Recorded 2026-11-26 (ff3568e9).** The gate's timings with the cache, from what
+slice 1 of the reference cache (phase 17) left:
+
+**The cache saves less than hoped, because the reference is about a quarter of
+the gate.** `gpu_seam_tolerance`, 14 of 14 in every run, not in a quiet window:
+on the RX 7900 XTX 401 s with the cache off, 284 to 289 s warm; on the
+integrated GPU 989 s warm against 1087 to 1166 s in earlier uncached runs of
+other commits (not a same-commit comparison).
+
 **Recorded 2026-11-26 (ff3568e9), amended 2026-12-01 (cdc113bc).** The limits of
 the cache as built, from what slice 1 of the reference cache (phase 17) left:
 
@@ -4491,6 +4500,10 @@ reference does not reach them:
 Read from the code, not run.
 
 **Recorded 2026-12-07 (af80e9ab).** A read-only review of the cache:
+
+No gap found lets a stale reference pass the gate on today's models. The
+directory-model gap is out of reach (every gate model, synthetic ones included,
+is a GGUF file), and the emulated reference is report-only.
 
 **Checked and sound (by reading):** key lines compared verbatim on read, token
 lists as length plus SHA-256, weights hashed as a chunked tree with the length;

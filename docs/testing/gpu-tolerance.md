@@ -2228,18 +2228,18 @@ against an f64 reference and its own reduction order
 replaced by `kernel_precision::kq_fma_gemm_matches_its_emulation` (across Q4_0,
 Q4_K, Q6_K, both tile widths `t64`/`t128`, direct including `k = 6912` and
 split-K `2`/`4`/`8` slices, with exact dispatched grid width and `splitk_reduce`
-asserted, plus a planted dropped-K-slice fault test; RMS `1.000×` its
-`SequentialFma` floor on both `Vulkan0` RX 7900 XTX and `Vulkan1` Raphael iGPU
-under RADV), and `splitk_reduce_builds_match_their_host_sums` was updated to
-`splitk_reduce_matches_its_host_sum`. Under the S7 whole-model shadow gate with
-`INFR_TUNE=gemm.kq_fma=true`, the float configurations that ran pass on both
-GPUs (`gemma3-1b` `gpu-float-nocoopmat` prompt 1 prefill `kl_max` `4.67e-4` vs
-bound `4.34e-3` on `Vulkan1`, `8.62e-5` vs `4.34e-3` on `Vulkan0`; `qwen3-0.6b`
-passes both S7 shadow and today's `TABLE` on `Vulkan1`), while `gemma3-1b`'s
-pre-plan-23 `FloatNoCoopmat` `TABLE` row (against the unemulated CPU reference)
-reopens on prompt 1 (`4.01e-3` on `Vulkan1`, `2.56e-3` on `Vulkan0` vs `1.8e-3`)
-until S9 retires `TABLE`. The history below documents why the removed workaround
-existed before plan 23.
+asserted, plus a planted dropped-K-slice fault test; worst ratio `0.0263`, RMS
+`1.000×` its `SequentialFma` floor on both `Vulkan0` RX 7900 XTX and `Vulkan1`
+Raphael iGPU under RADV), and `splitk_reduce_builds_match_their_host_sums` was
+updated to `splitk_reduce_matches_its_host_sum`. Under the S7 whole-model shadow
+gate with `INFR_TUNE=gemm.kq_fma=true`, the float configurations that ran pass
+on both GPUs (`gemma3-1b` `gpu-float-nocoopmat` prompt 1 prefill `kl_max`
+`4.67e-4` vs bound `4.34e-3` on `Vulkan1`, `8.62e-5` vs `4.34e-3` on `Vulkan0`;
+`qwen3-0.6b` passes both S7 shadow and today's `TABLE` on `Vulkan1`), while
+`gemma3-1b`'s pre-plan-23 `FloatNoCoopmat` `TABLE` row (against the unemulated
+CPU reference) reopens on prompt 1 (`4.01e-3` on `Vulkan1`, `2.56e-3` on
+`Vulkan0` vs `1.8e-3`) until S9 retires `TABLE`. The history below documents why
+the removed workaround existed before plan 23.
 
 **The historical fix (removed in S10)** (`native_gemm_kq_fma.comp`): each
 32-element K tile's products went into a partial with explicit FMAs, and the

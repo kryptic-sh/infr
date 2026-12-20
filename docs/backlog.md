@@ -6985,120 +6985,48 @@ parameter `gemm.kq_fma`, off by default on every device (the owner's accuracy
 rule, B-DECISIONS-2026-11-26: a default-on kernel that fails a row its
 alternative passes goes off).
 
-**Plan 23 S10 update (2026-12-11):** `kahanStep` in `native_gemm_kq_fma.comp`
-and `splitk_reduce_kahan` (`splitk_reduce.comp -DKAHAN`) were removed
-(`B-ACCURACY-HACKS-AFTER-PLAN-23`): plain f32 FMA accumulation + plain
-`splitk_reduce` pass the new S5d per-kernel case
-(`kernel_precision::kq_fma_gemm_matches_its_emulation`, worst ratio `0.0263`,
-RMS `1.000×` its `SequentialFma` floor on both `Vulkan0` RX 7900 XTX and
-`Vulkan1` Raphael iGPU) and pass S7 whole-model shadow on `gemma3-1b` and
-`qwen3-0.6b` (`gemma3-1b` `gpu-float-nocoopmat` prompt 1 prefill `kl_max`
-`4.67e-4` vs `4.34e-3` on `Vulkan1`, `8.62e-5` vs `4.34e-3` on `Vulkan0`),
-removing both the Kahan inf-to-NaN edge and the separate `splitk_reduce_kahan`
-wide-split gap noted below. Today's pre-plan-23 `FloatNoCoopmat` `TABLE` row
-still misses on `gemma3-1b` prompt 1 (`4.01e-3` on `Vulkan1`, `2.56e-3` on
-`Vulkan0` vs `1.8e-3`) until S9 retires `TABLE`, and `gemm.kq_fma` stays off by
-default until the target device classes have measured rows and a prefill A/B.
-
-**What closing plan 12 left here (2026-12-15).** A measured default for the GCN
-class (plan 16's class (b)) waits on plan 16, the full float lineup
-(`docs/plan/16-float-lineup.md`), whose tiles this kernel is one of. Also owed
-from that plan's S4: a forced `pp512` against the int8 kernel on the RX 7900 XTX
-(not taken), and on the RX 580 a `pp512` against llama.cpp with a profile (the
-reporter's card).
-
-**Nothing is on by default yet.** No device class has a measured row: RX 580
-(real GCN), Intel Arc without f16 cooperative matrices and the MX550 each need
-one, plus the prefill speed A/B this entry lists. The XTX under
-`INFR_NO_COOPMAT=1` is a stand-in, not a class. The entries below stay as the
-record of the mix and of the Windows `moe_float` bit-identity failure.
-
 Recorded in `docs/testing/gpu-tolerance.md`, "Mixing f32 and int8 prefill
 Linears".
 
-**Under the AMD Windows driver, on both GPUs (2026-11-27):** the
-`nc_gemm_parity` tests and the split-K, reduce and `kq_fma` tests of the
-`infr-vulkan` lib pass on each, and each new test was seen to fail on the
-integrated GPU against a changed kernel. The whole `gpu_seam_tolerance` set ran
-on each at the defaults and with the parameter on, with and without
-`INFR_NO_COOPMAT=1` (the routed-expert test not under `INFR_NO_COOPMAT=1`, and
-the integrated GPU not under `INFR_NO_COOPMAT=1` alone); with the parameter on,
-nothing fails that does not fail without it except gemma-3's Int8 rows and, on
-the integrated GPU, the greedy check of gemma-3's Int8 run. **The gemma-3 float
-figures are not RADV's.** Integrated GPU: GEMV 1.6e-3, contributed tile 2.6e-3,
-fixed tile 7.8e-4: RADV's order, with the GEMV and the fixed tile at about twice
-RADV's values and the contributed tile at RADV's (2.65e-3). RX 7900 XTX: GEMV
-3.0e-4, contributed tile 1.7e-3, fixed tile 4.8e-4, so there the fixed tile is
-further from the reference than the GEMV, inside the row's 1.8e-3, while per op
-it is closer on every case of the accuracy tests on that card. Not looked into;
-it is a reason not to read "closer than the GEMV" as a property of the tile on
-every driver, and something S1 of plan 16 should look at before the tile goes on
-under Float. The figures and the list of what was not run are in
-`docs/testing/gpu-tolerance.md`, same section. Two gate tests failed under this
-driver at the defaults, with or without this change: gemma-3's float greedy
-check on the integrated GPU and B-ERNIE-MOE-FLOAT-BITS. The first has since been
-fixed.
+Open:
 
-**Why it is off.** It moves only the Q4_0/Q4_K/Q6_K prefill Linears with
-`in_f % 256 == 0` to f32; everything else on that tier stays on the int8 `mmq`
-tile. On gemma-3-1b Q4_K_M that mix measured further from the CPU reference than
-all-int8: worst prefill KL 0.31 to 0.74 at position 13 of prompt 1, past the
-Int8 row's 0.52 (the table and the method are in
-`docs/testing/gpu-tolerance.md`, "Mixing f32 and int8 prefill Linears"; forced
-on the RX 7900 XTX with `INFR_NO_COOPMAT=1`, not on a GCN card). The f32 dequant
-GEMV given the same Linears lands further out (1.12), and the Float rows with
-the new kernel pass on both GPUs, so the mix, not either kernel, explains this
-figure. The summation fix (the Kahan form, since removed in plan 23 S10) moved
-the mix further out again, as the GEMV did: gemma-3's Int8 row under
-`INFR_NO_COOPMAT=1` with `gemm.kq_fma` on, worst prefill KL of prompt 1, 0.74 to
-1.19 on the RX 7900 XTX and 0.67 to 1.22 on the integrated GPU. The more exact
-the f32 Linears, the further the mix sits from the reference, which fits the
-cancellation guess under "Also open" and does not prove it. Ruled out by runs
-that did not move the figures: the activation memo, split-K, the kernel at
-gemma-3's shapes.
-
-**The owner's direction is a full float lineup on every GPU without a natively
-accelerated int8 dot** (plan 16: what each class runs today and what is
-missing). **To turn it on by default, the tier's prefill has to be f32
-throughout:** an f32 tile for what `nc_gemm_choice` still sends to `mmq` there.
-On gemma-3 (the choice log of the forced run) that is Q5_0 (q/k/v, gate/up) and
-Q8_0 (v, the head), plus any Q4_0/Q4_K/Q6_K Linear whose `in_f` is not a
-multiple of 256 (gemma-3's are all `in_f = 1152`). In general it is every format
-of `infr_core::tensor::MOE_MMQ_DTYPES` the f32 tile does not cover. Then the run
-is in the Float class, and once the tile meets the float rows under the gate in
-force the default can be on there (the plain tile passes the S7 shadow; the
-pre-plan-23 `TABLE` row it reopens is retired in S9).
-
-Also open:
-
-- **The default is outside the Int8 row's mean and cosine bounds** on gemma-3's
-  `gpu` configuration under `INFR_NO_COOPMAT=1` (RX 7900 XTX, RADV, prompt 1,
-  2026-12-03): mean KL 6.3767e-2 against 2.7e-2 and cosine 0.684093 against
-  0.7106, with `gemm.kq_fma` on or off; the row's worst-KL bound alone (0.5175 <
-  0.52) does not show it. A separate finding from the mix, not looked into. The
-  measurement: `docs/testing/gpu-tolerance.md`, "Mixing f32 and int8 prefill
-  Linears".
-- **The plain tile's prefill A/B is recorded** (plan 23 S10, 2026-12-11, in
-  `B-ACCURACY-HACKS-AFTER-PLAN-23`): against the Kahan tile, gemma-3-1b pp512
-  +0.8% and pp512 @ d16384 +0.9% on the RX 7900 XTX; on the Raphael iGPU the
-  Q6_K tile's device time fell 25% and the Q4_K tile's 11% (its pp512 +0.9% was
-  taken at a 1-minute load of about 1.9, indicative only). The Kahan tile's two
-  extra items (the `inf − inf` overflow-to-NaN edge and the missing wide-split
-  bit-identity case for `splitk_reduce_kahan`) closed with the removal. The
-  speed A/B owed for turning the tile on by default (against the tier's other
-  prefill kernels) is a separate one and stays owed.
-- **The plain tile's XTX figure is unreconciled.** The 2026-11-26 table records
-  `1.7e-3` for the tile on the RX 7900 XTX (worst over gemma-3's prompts and
-  phases), while the 2026-12-11 pre-plan-23 `TABLE` run records `2.56e-3` at
-  prompt 1 prefill; the difference is not explained
-  (`docs/testing/gpu-tolerance.md`, "The fp32 K-quant prefill GEMM in the float
-  runs").
+- **No device class has a measured row:** RX 580 (real GCN), Intel Arc without
+  f16 cooperative matrices and the MX550 each need one, plus the speed A/B
+  against the tier's other prefill kernels (the plain tile's A/B against the
+  Kahan tile is in `B-ACCURACY-HACKS-AFTER-PLAN-23`). The XTX under
+  `INFR_NO_COOPMAT=1` is a stand-in, not a class.
+- **Plan 16 owns the default** (`docs/plan/16-float-lineup.md`, class (b), GCN).
+  Also owed from plan 12's S4: a forced `pp512` against the int8 kernel on the
+  RX 7900 XTX, and on the RX 580 (the reporter's card) a `pp512` against
+  llama.cpp with a profile; the contributor's figures are in `CHANGELOG.md`.
+- **To turn it on, the tier's prefill has to be f32 throughout:** an f32 tile
+  for what `nc_gemm_choice` still sends to `mmq` there. On gemma-3 that is Q5_0
+  (q/k/v, gate/up) and Q8_0 (v, the head), plus any Q4_0/Q4_K/Q6_K Linear whose
+  `in_f` is not a multiple of 256 (all of gemma-3's, `in_f = 1152`); in general
+  every format of `infr_core::tensor::MOE_MMQ_DTYPES` the tile does not cover.
+  Then the run is in the Float class and the default can go on once the tile
+  meets the float rows under the gate in force.
 - **Not established why the mix is worse than all-int8.** The guess, untested:
   error cancellation between the int8 Linears that a partial switch to f32
-  breaks.
-- **All-int8 gemma-3 is already at worst KL 0.31 at position 13** on this tier,
-  an accuracy gap of its own; it belongs to the int8 investigation in
-  B-DECISIONS-2026-11-26 ("the remaining routing gap"), not repeated here.
+  breaks. Ruled out by runs that did not move the figures: the activation memo,
+  split-K, the kernel at gemma-3's shapes. All-int8 gemma-3 is itself at worst
+  KL 0.31 at position 13 on this tier, an accuracy gap that belongs to
+  B-DECISIONS-2026-11-26 ("the remaining routing gap").
+- **The default is outside the Int8 row's mean and cosine bounds** on gemma-3's
+  `gpu` configuration under `INFR_NO_COOPMAT=1` (RX 7900 XTX, RADV, prompt 1,
+  2026-12-03): mean KL 6.3767e-2 against 2.7e-2, cosine 0.684093 against 0.7106,
+  with `gemm.kq_fma` on or off. Not looked into; the measurement is in
+  `docs/testing/gpu-tolerance.md`, "Mixing f32 and int8 prefill Linears",
+  "Recorded 2026-12-03".
+- **The plain tile's XTX figure is unreconciled** (`1.7e-3` on 2026-11-26
+  against `2.56e-3` pre-plan-23 at prompt 1 prefill;
+  `docs/testing/gpu-tolerance.md`, "The fp32 K-quant prefill GEMM in the float
+  runs"). Under the AMD Windows driver the Kahan ("fixed") tile, which S10
+  removed, was further from the reference than the GEMV on the XTX at gemma-3
+  prompt 1 prefill (4.8e-4 against 3.0e-4, inside the row's 1.8e-3), although
+  per op it was closer than the GEMV on every `nc_gemm_parity` case on that
+  card. Not looked into; the open question, for S1 of plan 16 before the tile
+  goes on under Float, is whether the plain tile shows the same.
 - **`gemv.kq_fma` (decode, PR 107, on by default on that tier) has the same
   shape**: f32 decode GEMVs for Q4_K/Q6_K among int8 ones. The whole
   `gpu_seam_tolerance` gate on the RX 7900 XTX under `INFR_NO_COOPMAT=1`, with
@@ -7115,10 +7043,8 @@ Also open:
   whole on the integrated GPU under `INFR_TUNE=gemv.kq_fma=true` ("ernie-21b-moe
   cannot run on this device") where the default run went through; not looked
   into.
-- Not verified: pp512 against llama.cpp and a profile on the GCN tier itself
-  (needs the card; the contributor's speed figures are in `CHANGELOG.md`); the
-  shared-memory check and the wide-grid fallback ran only on fixtures,
-  `kq_fma_plan` tests and a synthetic `maxComputeWorkGroupCount[0]`
+- Not verified: the shared-memory check and the wide-grid fallback ran only on
+  fixtures, `kq_fma_plan` tests and a synthetic `maxComputeWorkGroupCount[0]`
   (`TEST_KERNEL_LIMITS`).
 
 ### B-ANV-F16-ROUNDTRIP-FOLD — Mesa folds an f16 round trip back to f32 (2026-11-29)

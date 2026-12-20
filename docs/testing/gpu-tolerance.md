@@ -999,33 +999,41 @@ established; the likeliest is the order of each sum, whose last bits can flip a
 quantizer's codes, and a flipped code moves everything after it.
 
 **Attention over a whole model** (plan 23 S3c2; RX 7900 XTX as `Vulkan0`, RADV
-NAVI31, Mesa 26.3.1, Linux, 2026-12-07; `gpu_emulated_reference`'s
+NAVI31, Mesa 26.3.2, Linux, 2026-12-20, a release build of 1f858fd2 with the
+`pad_kv_rows` pin; `gpu_emulated_reference`'s
 `the_emulated_flash_attention_of_a_gpu_run` and
 `the_emulated_three_pass_attention_of_a_gpu_run`; the gate's third prompt (180
-tokens, so Qwen3-0.6B's prefill ran the flash kernels and gemma-3-1b's the
-three-pass ones), four decode steps, one run each, not under the perf lock, the
-machine's other load not recorded). The logit deviation of three CPU runs of the
-GPU's own tokens from the GPU's, largest and rms: the emulated reference, the
-same report with every attention declared f32 and read as stored, and the plain
-f32 reference:
+tokens), four decode steps, one run each under `gatr job`, not under the perf
+lock, the machine's other load not recorded; every CPU run computed fresh, no
+reference cache). Method: each GPU run pins `attn_flash.min_kv_deep` to 0, so
+its KV cache is padded to the attention tile and the prefill takes the
+cooperative-matrix kernel under test (Qwen3-0.6B the flash kernels, gemma-3-1b
+the three-pass ones, f32 scores at this tile size); a device without f16
+cooperative matrices skips both tests. The logit deviation of three CPU runs of
+the GPU's own tokens from the GPU's, largest and rms: the emulated reference,
+the same report with every attention declared f32 and read as stored, and the
+plain f32 reference:
 
 | Model, configuration | Emulated            | Attention declared f32 | f32 reference       |
 | -------------------- | ------------------- | ---------------------- | ------------------- |
-| Qwen3-0.6B `gpu`     | 4.148e-1 / 1.136e-2 | 5.482e-1 / 1.424e-2    | 3.089e-1 / 1.007e-2 |
+| Qwen3-0.6B `gpu`     | 3.560e-1 / 1.183e-2 | 3.149e-1 / 1.000e-2    | 2.816e-1 / 9.391e-3 |
 | Qwen3-0.6B float     | 3.734e-2 / 3.355e-3 | 3.459e-2 / 3.223e-3    | 3.738e-2 / 3.853e-3 |
-| gemma-3-1b `gpu`     | 2.973e-1 / 1.106e-2 | 2.723e-1 / 1.067e-2    | 2.537e-1 / 1.010e-2 |
-| gemma-3-1b float     | 2.057e-1 / 7.233e-3 | 1.367e-1 / 7.125e-3    | 2.279e-1 / 7.169e-3 |
+| gemma-3-1b `gpu`     | 3.725e-1 / 1.107e-2 | 3.218e-1 / 1.107e-2    | 2.976e-1 / 1.008e-2 |
+| gemma-3-1b float     | 1.367e-1 / 5.551e-3 | 1.367e-1 / 5.560e-3    | 2.279e-1 / 6.017e-3 |
 
 The shipped runs' int8 Linears dominate the whole-model distance, so the float
 configuration, whose Linears are f16 operands, is the one to read, and even
 there the attention's roundings barely show against the order of every sum: the
-emulated and declared-f32 rms sit within 5% of one another on Qwen3 (3.355e-3
-against 3.223e-3) and 2% on gemma-3 (7.233e-3 against 7.125e-3). What does show
-is the wrong declaration: with the flash kernels declared to round their scores
-to f16 as well (they do not) Qwen3's rms goes to 5.115e-3, and with gemma-3's
-f16 probabilities left unrounded to 1.025e-2; each flip moves the output (the
-test holds that), and the rest move the rms by no more than 10% either way. Per
-op is what resolves attention's rounding, which is plan 23 S5's tool.
+emulated rms is 4.1% above the declared-f32 one on Qwen3 (3.355e-3 against
+3.223e-3) and 0.2% below it on gemma-3 (5.551e-3 against 5.560e-3). What does
+show is a wrong score declaration: with the scores declared rounded to f16 as
+well (neither kernel rounds them here) Qwen3's rms goes to 5.115e-3 (+52%) and
+gemma-3's to 6.212e-3 (+12%). The rest move the float rms by under 10% either
+way, four of them closer: Qwen3's Q left unrounded (3.195e-3, -4.8%), gemma-3's
+Q left unrounded (5.516e-3, -0.6%), gemma-3's re-rounding of the scaled Q
+undeclared (5.512e-3, -0.7%) and, the most, gemma-3's f16 probabilities left
+unrounded (5.081e-3, -8.5%). Each flip moves the output (the test holds that).
+Per op is what resolves attention's rounding, which is plan 23 S5's tool.
 
 **Per phase** (`PhaseMath`): the data types of the Linears, of the exempt
 routers (`router`), and of the attention, the KV formats read and written, the

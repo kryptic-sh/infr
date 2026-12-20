@@ -6,7 +6,8 @@
 //!
 //! Attention (plan 23 S3c2) is held to the same checks on Qwen3-0.6B's flash prefill and
 //! gemma-3-1b's three-pass one: the report declares the kernel's roundings, and a flipped one
-//! moves the emulated output.
+//! moves the emulated output. Both kernels are cooperative-matrix ones, and their runs pad the
+//! KV caches so the prefill can take them.
 //!
 //! Run: `INFR_DEV=Vulkan0 cargo test -p infr-llama --test gpu_emulated_reference -- --ignored`
 
@@ -25,7 +26,11 @@ use std::sync::Arc;
 const N_DECODE: usize = 4;
 
 /// A greedy GPU run of `prompt`, `edit` applied to the configuration.
-fn gpu_run(model: &SeamModel, edit: fn(&mut EngineConfig), prompt: &[u32]) -> ForcedLogits {
+fn gpu_run(
+    model: &SeamModel,
+    edit: impl FnOnce(&mut EngineConfig),
+    prompt: &[u32],
+) -> ForcedLogits {
     model
         .forced_logits(
             ForcedOn::Vulkan,
@@ -229,12 +234,26 @@ fn attention_of(report: &PrecisionReport, phase: Phase) -> Vec<Precision> {
 
 /// The GPU's attention, emulated from its report on the case `key` over its longest prompt, on
 /// the shipped configuration and on the float one (whose f16-operand Linears leave the least
-/// else between the emulation and the GPU): its kernel's declared roundings (`want` says which),
-/// what each costs, and a flip of each moving the output.
+/// else between the emulation and the GPU), each with [`pad_kv_rows`]: its kernel's declared
+/// roundings (`want` says which), what each costs, and a flip of each moving the output.
 fn emulated_attention(key: &str, want: impl Fn(&Precision) -> bool) {
     for config in ["gpu", "gpu-float"] {
         emulated_attention_on(key, config, &want);
     }
+}
+
+/// Every KV cache padded to the attention tile, whatever its context: `attn_flash.min_kv_deep`
+/// (the context from which Vulkan pads its cache rows) pinned to 0. A forced run's session holds
+/// its prompt and decode steps and no more, and the coopmat prefill kernels read whole key tiles
+/// past the last row, so an unpadded cache sends the prefill to the f32 kernels instead. The pin
+/// is also the depth floor of the flash tier's small-chunk rule, so a prefill chunk under 64
+/// rows (a short tail of a prompt split into an integrated GPU's smaller chunks) may take the
+/// coopmat flash kernels at any depth: only at head dim 128, which excludes gemma-3, and only
+/// where it clears `attn_flash.min_rows` and `attn_flash.min_head_rows`. One-row decode steps
+/// stay below `attn_flash.min_rows` and run as unpinned. The non-coopmat flash tier shares the
+/// rule but runs only where [`emulated_attention_on`] skips.
+fn pad_kv_rows(c: &mut EngineConfig) {
+    c.kernels.vulkan.tune.pin("attn_flash.min_kv_deep", "0");
 }
 
 fn emulated_attention_on(key: &str, config: &str, want: &impl Fn(&Precision) -> bool) {
@@ -243,7 +262,24 @@ fn emulated_attention_on(key: &str, config: &str, want: &impl Fn(&Precision) -> 
     };
     let model = &case.model;
     let prompt = case.prompts.last().unwrap();
-    let g = gpu_run(model, forced::gpu_config_edit(config), prompt);
+    let config_edit = forced::gpu_config_edit(config);
+    let g = gpu_run(
+        model,
+        |c| {
+            config_edit(c);
+            pad_kv_rows(c);
+        },
+        prompt,
+    );
+    // Both kernels under test are cooperative-matrix SPIR-V, which a device without the f16 tile
+    // never dispatches.
+    if !g.f16_coopmat {
+        eprintln!(
+            "skip: {key} on {config}: the device has no f16 cooperative matrix (or the \
+             configuration turns it off), so no prefill takes the coopmat attention kernels"
+        );
+        return;
+    }
     let report = g
         .precision
         .clone()
@@ -254,7 +290,10 @@ fn emulated_attention_on(key: &str, config: &str, want: &impl Fn(&Precision) -> 
         prompt.len(),
         attention_of(&report, Phase::Decode)
     );
-    assert!(prefill.iter().all(&want), "{prefill:?}");
+    assert!(
+        !prefill.is_empty() && prefill.iter().all(&want),
+        "{prefill:?}"
+    );
 
     let plain = model
         .forced_logits(
@@ -392,12 +431,14 @@ fn the_emulated_flash_attention_of_a_gpu_run() {
 #[test]
 #[ignore = "requires a Vulkan GPU and the cached gemma-3-1b"]
 fn the_emulated_three_pass_attention_of_a_gpu_run() {
+    // A short prompt's score tile binds at 4 bytes a score, so the kernel keeps its scores in f32
+    // (the f16-score build serves only a tile too big to bind).
     emulated_attention("gemma3-1b", |p| {
         matches!(
             p,
             Precision::Attention {
                 q_scaled: true,
-                s: Round::F16,
+                s: Round::None,
                 p: Round::F16,
                 ..
             }

@@ -3774,10 +3774,6 @@ cases have these gaps:
   only, and some of them hold a ragged or wider-than-a-workgroup grid that the
   S5g cases do not. Replacing each means checking that a case covers its grid
   first.
-- `softmax_ref` in `infr-llama`'s `seam_op_parity.rs` stays: it is `moe_ref`'s
-  router softmax and the expert-selection tests', not a check of a GPU softmax
-  kernel (the router's softmax runs inside the MoE kernels). S5h kept it with
-  `moe_ref` (`B-S5H-LEFT`).
 - `exact_div.glsl` in the quantizers was not judged (S5e's cases feed the
   quantizer its own fixed points, `B-S5E-LEFT`); `mla.comp`'s scalar tier and
   Metal's fast-math off were not looked at.
@@ -3787,19 +3783,8 @@ cases have these gaps:
 
 ### B-S5H-LEFT — what plan 23 S5h leaves (2026-12-09)
 
-S5h's cases cover the MoE router (`moe_topk`: softmax, softmax with a bias,
-sigmoid with a bias and groups, sigmoid, sqrt-softplus), the accumulate
-(`moe_accumulate`, `moe_accumulate_scaled`, `moe_scatter_reduce`,
-`moe_weight_scale`), the activation quantizers (`quant_q8`, `quant_q8_hi`,
-`quant_q8_gather`, `quant_q8_gather_hi`), the expert GEMMs
-(`native_gemm_mmq_{q4_0,q8_0}_xp{,32}`,
-`native_gemm_mmq_{q4k,q6k}_xp{,32,128,32w}` and their `_hi` builds), the EXL3
-dequant (`exl3_dequant_t{2,4,8}`), the EXL3 trellis GEMV (`exl3_mmv_w{1,2,4}`,
-`exl3_mmv_had_w{1,2,4}`) and its reduce (`exl3_reduce_had`), the Hadamard
-transforms (`hadamard`, `hadamard_s128`), the convolutions (`conv1d_silu`,
-`conv1d_silu_par`, `conv1d_shift`, `shortconv`, `shortconv_par`,
-`shortconv_shift`) and `deltanet`
-(`kernel_precision/{moe,moe_mmq,exl3,recurrent}.rs`). Left:
+S5h's cases are in `kernel_precision/{moe,moe_mmq,exl3,recurrent}.rs`; the
+kernels they cover are listed in plan 23's S5h row. Left:
 
 - **Group-limited routing's near-ties are not exercised.** The router's inputs
   are redrawn until no kept group's top-two sum overlaps a dropped group's and
@@ -4016,11 +4001,12 @@ runs returned NaN or garbage logits from the first scored row.
 are `tolerance::DEEP_TABLE`.
 
 - **Accuracy gaps at depth: every limit of a deep row looser than the same
-  model's short row** (its steady bound). "Measured past" means the worst value
-  at 16K is itself outside the short bound; "margin only" means it is inside,
-  and only the rule's margin puts the deep bound past the short one. Each that
-  is measured past grows with the depth of the cache, where agents run, so it is
-  a defect to investigate, not a cost to keep (B-LONG-CONTEXT-PRIORITY,
+  model's short row** (its steady bound), measured at `f67c4ced` plus the deep
+  case (`83f34846`, 2026-12-01). "Measured past" means the worst value at 16K is
+  itself outside the short bound; "margin only" means it is inside, and only the
+  rule's margin puts the deep bound past the short one. Each that is measured
+  past grows with the depth of the cache, where agents run, so it is a defect to
+  investigate, not a cost to keep (B-LONG-CONTEXT-PRIORITY,
   B-LONG-CONTEXT-AUDIT, whose item 1 is the q8 cache's dequant prepass):
   - **Qwen3-0.6B KvQ8 (`gpu-kv-q8-float`)**, the largest: KL, cosine, logit
     deviation and mean (3.19e-3, short 2.5e-3) all measured past (the figures
@@ -4046,15 +4032,13 @@ are `tolerance::DEEP_TABLE`.
   Windows driver, and Float at ub3 to ub7 (plus Int8 at ub4) under RADV, both in
   "At depth"; no gemma-3 or Qwen3.5 run). The rows were set on the Windows box's
   two AMD GPUs; the later RADV, Intel Xe1 and MX550 runs are in "At depth".
-- **Runs on the RADV box and the Intel laptop (2026-12-01 and 2026-12-02), and
-  where the deep case's host-memory figure comes from:** recorded in
-  `docs/testing/gpu-tolerance.md`, "At depth".
-- **The Raphael iGPU under RADV, partly (2026-12-02).** Qwen3-0.6B on `Vulkan1`
-  ran Float (recorded in "At depth", "Recorded 2026-12-01 and 2026-12-02"). The
-  run was stopped at 50 minutes during the KvQ8 configuration (the second of
-  three per model), so that leg and gemma-3 are still owed there; the CPU
-  reference alone takes about 6 minutes per configuration on this box's 32
-  threads, and the iGPU's 2 CUs dominate the rest.
+- **The Raphael iGPU under RADV (2026-12-02): KvQ8 and gemma-3 owed.**
+  Qwen3-0.6B on `Vulkan1` ran Float (recorded in "At depth", "Recorded
+  2026-12-01 and 2026-12-02"). The run was stopped at 50 minutes during the KvQ8
+  configuration (the second of three per model), so that leg and gemma-3 are
+  still owed there; the CPU reference alone takes about 6 minutes per
+  configuration on this box's 32 threads, and the iGPU's 2 CUs dominate the
+  rest.
 - **The Intel laptop's host RAM now blocks most of the deep case (2026-12-14).**
   The runs are in "At depth", "Recorded 2026-12-14". This laptop is the only box
   with these two GPUs, so nothing else can run those cells. **Two ways to close
@@ -4064,6 +4048,16 @@ are `tolerance::DEEP_TABLE`.
   first and freeing it before the device run on the integrated GPU, so the two
   are not counted together. Not measured: the real peak against the estimate
   (`docs/testing/gpu-tolerance.md`, "At depth").
+- **Owed: the deep case at 16384 with `INFR_TOL_DEEP_EMULATE=1`.** The S9 floor,
+  the Kahan removal (`6db877cb`), keeping the non-flash attention scores in f32
+  (`bf49abc7`, 2026-12-17) and the chunked-prefill emulation (`1f858fd2`,
+  2026-12-20) have landed since the distances above were measured. Run since:
+  `gpu_deep_tolerance_qwen3` with it at `INFR_TOL_DEPTH=4096` on Intel Xe1
+  (`docs/kernel-tuning.md`); and, without it, on the RX 7900 XTX
+  (`docs/perf/devices/rx7900xtx-radv.md`) `gpu_deep_tolerance_qwen35` passing at
+  `5.123e-4` against `1.3e-3`, down from `1.3912e-3` on `main`, in "2026-12-17:
+  nonfa f32 scores A/B (Qwen3.5-0.8B)", and `gpu_deep_tolerance_*` passing in
+  "2026-12-17: `attn_flash.gqa_fold` A/B" (tree `d05d32ad`).
 - **Not covered by the deep case**: Qwen3-1.7B, Llama-3.2-1B, LFM3, ERNIE and
   every MoE model (no deep rows); the int8 kernels at `SMALL_UBATCH` and the
   static per-token decode (`deep_runs_for` leaves them out as running the same
@@ -4578,19 +4572,6 @@ Recorded in `docs/perf/cpu.md`, "The bench prompt's routing, before and after
 Not measured: the routing of any other MoE model, of `llama-bench`'s own ids,
 and on the GPU backends (the routing is the model's, so the same skew is
 expected there but was not read).
-
-### B-UNNAMED-FLAKE — an unidentified flaky test (2026-11-29)
-
-**Kind:** flaky test, not identified and not investigated. On 2026-11-29, on the
-Linux laptop (Intel RPL-U iGPU, NVIDIA MX550), one test failed once and passed
-on every rerun in
-`cargo nextest run -p infr-llama -E 'not test(cpu_kv_mainline_quants_coherent)'`
-(that test is now split into one `cpu_kv_<format>_coherent` test per format),
-under heavy concurrent CPU load from an `infr tune check` computing its CPU
-reference. The test name was not captured. The likely class is a timing- or
-watchdog-sensitive test that a loaded CPU pushes past a bound. Next time, write
-the full output to a file and keep it, so the failing test's name and message
-survive.
 
 ### B-MX550-FLOAT-FORWARD — the non-coopmat tier has no tiled K-quant GEMM without int8 dot or `gemm.kq_fma` (2026-11-30)
 

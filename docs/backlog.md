@@ -4289,19 +4289,7 @@ figures, then switch back.
 ### B-KV-PROBE-CHUNK — what the KV allocation-cost probe fix leaves open (2026-11-30)
 
 **Kind:** follow-ups of the probe fix (`57665731`, `01061f9a`, `1483347a`,
-merged on `main`); all four follow-ups remain open. On the RX 7900 XTX (AMD
-Windows driver) `probe_kv_alloc_cost` previously measured
-`KvAllocCost { small_step: 4, large_step: 65536, large_from: 2097152, overhead: 19136512 }`,
-the same in three runs, while `kv_buffers_commit_no_more_than_their_price`
-showed eight live KV buffers committing 0 to 256 KiB each past their size (the
-orchestrator's runs, 2026-11-30): the 18.25 MiB is, on that evidence, memory the
-driver sets up for a heap's first allocation, which each probe round paid
-because it freed its allocation before the next. `dedicated_commit` now holds a
-warm-up allocation for the whole measurement, counts an attempt only when its
-rounds agree within `KV_COST_PROBE_SPREAD`, and takes the largest; the test now
-also fails a price more than a slack past the commitment (planted: an 18 MiB
-overhead added to the probe failed it on the MX550). On the Intel Xe and the
-MX550 the fixed probe prices every tested size exactly.
+merged on `main`); all four follow-ups remain open.
 
 - **The 305.94 GB refusal, confirmed:** at `323833ea` the refusal of
   `gpu_seam_lfm3_session_extends_past_the_window` on the XTX printed
@@ -4313,23 +4301,6 @@ MX550 the fixed probe prices every tested size exactly.
   refuses an attempt with a round past `KV_COST_PROBE_MAX_OVER` over the
   allocation's size (`probe_attempt_commit`, unit-tested). What landed, and why
   in every round, is not known.
-- **On the XTX at `23ede5f8`:** `gpu_seam_lfm3_session_extends_past_the_window`
-  and every `vram_limit` test passed (17 of 17, against 7 failing before the
-  probe fix landed), every backend priced by
-  `KvAllocCost { small_step: 4, large_step: 65536, large_from: 2097152, overhead: 196608 }`;
-  `kv_buffers_commit_no_more_than_their_price` failed its upper bound, eight
-  16-byte buffers committing 32 KiB and priced 1572992 B. The 192 KiB was that
-  driver rounding the 64 KiB probe up to a 256 KiB page, read as a cost per
-  allocation; `kv_alloc_cost_from` now takes the overhead as the least any probe
-  committed past its size, and can split the classes just past a new probe a
-  word past 32 KiB (`KV_PROBE_MID`), where it was measured and committed less
-  than 64 KiB and that split prices the probes lower than the one at 2 MiB. At
-  `9f7e52c4` on the XTX (2026-11-30) all three checks passed, with
-  `KvAllocCost { small_step: 4, large_step: 262144, large_from: 32773, overhead: 4092 }`.
-  A known small over-price there: the 4092-byte overhead is the 4-byte probe's
-  rounding, so a buffer that commits exactly its size is priced that much past
-  it (eight 4096-byte buffers at 65504 B against 32768 committed); it errs high
-  and stays inside the test's slack.
 - **A probe size that fails every attempt:** `kv_alloc_cost_from` drops just
   that probe, and a class with no measured probe takes its unmeasured guess. The
   overhead is the least over the probes that remain, so a missing probe can only

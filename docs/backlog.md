@@ -2189,32 +2189,6 @@ readings.
 
 ### B-ACT-RECYCLE-MX550-CHURN — the activation cache at its 64 MiB default still churns blocks on the MX550 (2026-12-08)
 
-At the default `kernels.vulkan.act_recycle_mb` of 64 MiB, Qwen3.5-0.8B Q4_K_M
-(qwen35) pp2048 at ubatch 512 on the MX550 still opens shared blocks every
-forward: 19 opens over 11 forwards, with an activation peak of 256.9 MiB and 63
-MiB held. The activation peak is well above the budget (it includes buffers the
-cache never holds, the dedicated ones), so the cache cannot keep the forward's
-pooled set whole and the forward goes back to gpu-allocator for the rest.
-
-Considered and declined:
-
-- A budget of 128 or 256 MiB. Both stop the churn, but this run's peak driver
-  usage rises to 1040.2 MiB, above main's 976.2 MiB (0.28 without the cache:
-  787.8 MiB; the cache at 64 MiB: 787.8 MiB; at 128 and at 256: 1040.2 MiB), so
-  the cache would cost memory against main on a 2 GiB card.
-- An adaptive cap of `min(act_recycle_mb, pooled activation high-water)`. The
-  high-water there is about 257 MiB, so against a 128 MiB ceiling (the
-  alternative weighed) the cap would still hold 128 MiB and not lower the peak;
-  against the shipped 64 MiB it is just 64 MiB. It only helps where a model's
-  pooled set is below the ceiling.
-
-The figures are single runs read with `INFR_PROF_VRAM=1`, not repeated
-measurements. Timing, `gatr perf`, `-r 3`, arms alternated
-main/0.28/cache/cache/0.28/main (each figure the mean of two runs), qwen35
-pp2048 on the MX550: main 1531.8 t/s, 0.28 without the cache 1521.7 t/s, cache
-at 64 MiB 1551.2 t/s. Even churning, the cell is faster than both; what the
-churn costs against a churn-free budget was not measured within one run.
-
 ### B-FLASH-SCORE-SCALE — what the score-scale input to the flash kernels left (2026-12-07)
 
 The flash prefill kernels (`attn_flash`, `attn_flash_partial`,
@@ -2879,11 +2853,6 @@ removed from `crates/infr-vulkan/src/tuning/table.toml`:
   (`crates/infr-vulkan/src/tuning/families.rs`; figures in `docs/perf/devices/`
   and `docs/perf/vulkan-q4k-packed-meta.md`), and `mmv_mw.decode_int8@q2_0` and
   `split_k.scale_by_cu` were checked on the Xe1 and the MX550.
-- **Intel Xe1 finding:** `q4k_packed_meta` `true` against `false` is 100%
-  bit-identical on the Xe1 and the MX550, but on ANV `OUTS4` `m4` (`MR=4`,
-  SIMD16 `subgroupClusteredAdd(acc, 16)`) against `m8` (`MR=8`, spills to SIMD8
-  `subgroupAdd` plus a shared-memory add) differs by 1 ULP in reduction-tree
-  order, which likely contributes to the Xe1's `pp8` dip.
 - **Remaining per-device / pending A/Bs on RX 7900 XTX:**
   - `attn_mrows.min_rows` / `attn_mrows.min_kv` / `attn_flash.min_kv_deep`:
     Intel Xe1 (`intel-xe-lp-anv-integrated-attn-depth-short`) sets
@@ -10154,20 +10123,6 @@ DeepSeek defect".
 
 #### Coverage gaps, stated plainly
 
-- The f32-activation row (`docs/perf/playbook.md`, "The activation-route
-  ladder") also drops coopmat from the ATTENTION kernels (`INFR_NO_COOPMAT`
-  disables the device feature wholesale), so it is not a pure
-  activation-precision A/B. Its pp512 matching the earlier `exact_linear_acts`
-  measurement to within a point is what makes it trustworthy as one anyway.
-- The Metal MLA path was not looked at at all, and the residual fix was verified
-  on CPU and Vulkan only. Metal shares the same `seam/runner.rs` emit, so it
-  gets the fix by construction, but nothing was RUN there.
-- Whether V3/V3.2/V4 were affected is **untested**. They share the `MixerW::Mla`
-  arm, so they were, but the 671B V3.2 has no llama.cpp oracle on this box (it
-  cannot load there). `cpu_deepseek_v32_golden` was re-blessed afterwards (its
-  comment records the 2026-08-12 re-bless and the text it now generates), but it
-  locks what infr does, not what is correct — see B102.
-
 ### B-DSHW-PULL — the llama.cpp reference has moved past the pin the docs name (2026-08-11, updated 2026-11-12)
 
 **Tag:** deepseek · reference · **Blocked on:** nothing
@@ -12802,9 +12757,6 @@ Notes and gaps:
   included there and reported ok; whether each executed or returned early was
   not checked. The benches and probes were not run on it, and the parked `mtp_*`
   tests were not run on either GPU.
-- Three `infr-vulkan` library tests open every enumerated device (`multi.rs`,
-  `pipeline.rs` and `adapter.rs` call `VulkanBackend::new_on` per index), so a
-  library-test run touches the discrete GPU whatever `INFR_DEV` says.
 - **Every model-gated test whose model is not cached.** They print `skip:` and
   count as passed under `--include-ignored`. That includes
   `gpu_seam_matches_cpu_llama`: it wants the Q8_0 file and the box has
@@ -13655,19 +13607,6 @@ verified:
 ### B180 — ERNIE prefill was 1.5× faster with `kernels.cpu.repack_mb=0`; reproduced, gone, cause unproven (2026-11-14)
 
 **Tag:** perf · cpu · moe
-
-Reproduced on the old build (HEAD 62f85532): the figures are in `perf/cpu.md`,
-along with the new build's. The only thing the budget changed on ERNIE was
-whether the dense Q6_K packs were kept (the MoE split gate/up never used a
-pack); the MoE GEMMs it slowed then allocated a few dozen buffers per 8-row
-group per call (`vec_dot_q4k_batch8_ilv_vnni`, blocks of 20 KB and more, above
-the heap's low-fragmentation sizes) and faulted fresh pages for each stage
-buffer. Those allocations are gone and the Q6_K pack cache was removed, so the
-plausible mechanism (heap behaviour under the retained packs) can no longer be
-tested on the current code. Sampled with `typeperf` over each whole run (model
-load included), the old build averaged 353% user CPU at the default budget and
-493% at 0, of the 1600% its 16 threads could use: it was mostly waiting, not
-computing. Kept as a surprise, not a bug.
 
 ### B181 — the Diffusion-Gemma Q6_K lm_head now packs per call instead of from a session cache (2026-11-14)
 

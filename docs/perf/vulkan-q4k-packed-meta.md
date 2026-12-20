@@ -256,3 +256,9 @@ may add nothing (the variant is already built) or exactly the kernel the naming
 scheme predicts, and the first case that needs a variant has to build it. A row
 that silently fell back to the scalar build fails there even though the earlier
 kernel is still in the list.
+
+**Intel Xe1 finding:** `q4k_packed_meta` `true` against `false` is 100%
+bit-identical on the Xe1 and the MX550, but on ANV `OUTS4` `m4` (`MR=4`, SIMD16
+`subgroupClusteredAdd(acc, 16)`) against `m8` (`MR=8`, spills to SIMD8
+`subgroupAdd` plus a shared-memory add) differs by 1 ULP in reduction-tree
+order, which likely contributes to the Xe1's `pp8` dip.

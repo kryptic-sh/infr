@@ -864,6 +864,34 @@ In build order. Every test below is **proposed, not written**.
     is then a Breaking entry in `CHANGELOG.md`. heapr itself reads no
     environment variable or config.
 
+    At the default `kernels.vulkan.act_recycle_mb` of 64 MiB, Qwen3.5-0.8B
+    Q4_K_M (qwen35) pp2048 at ubatch 512 on the MX550 still opens shared blocks
+    every forward: 19 opens over 11 forwards, with an activation peak of 256.9
+    MiB and 63 MiB held. The activation peak is well above the budget (it
+    includes buffers the cache never holds, the dedicated ones), so the cache
+    cannot keep the forward's pooled set whole and the forward goes back to
+    gpu-allocator for the rest.
+
+    Considered and declined:
+
+    - A budget of 128 or 256 MiB. Both stop the churn, but this run's peak
+      driver usage rises to 1040.2 MiB, above main's 976.2 MiB (0.28 without the
+      cache: 787.8 MiB; the cache at 64 MiB: 787.8 MiB; at 128 and at 256:
+      1040.2 MiB), so the cache would cost memory against main on a 2 GiB card.
+    - An adaptive cap of `min(act_recycle_mb, pooled activation high-water)`.
+      The high-water there is about 257 MiB, so against a 128 MiB ceiling (the
+      alternative weighed) the cap would still hold 128 MiB and not lower the
+      peak; against the shipped 64 MiB it is just 64 MiB. It only helps where a
+      model's pooled set is below the ceiling.
+
+    The figures are single runs read with `INFR_PROF_VRAM=1`, not repeated
+    measurements. Timing, `gatr perf`, `-r 3`, arms alternated
+    main/0.28/cache/cache/0.28/main (each figure the mean of two runs), qwen35
+    pp2048 on the MX550: main 1531.8 t/s, 0.28 without the cache 1521.7 t/s,
+    cache at 64 MiB 1551.2 t/s. Even churning, the cell is faster than both;
+    what the churn costs against a churn-free budget was not measured within one
+    run.
+
     **Part 1 (`memory.act_pool_max_mib`) shipped; XTX, Raphael, and
     `office-infr` (MX550 and Xe1) measured; recycler removal waits on the
     remaining two offline machines (`linux-9060xt-infr` and

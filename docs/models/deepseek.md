@@ -694,6 +694,22 @@ All three dequant/norm results are guarded by
 `crates/infr-vulkan/tests/weight_dequant_parity.rs`, and each assertion was
 shown to go red before being trusted.
 
+#### Coverage gaps, stated plainly
+
+- The f32-activation row (`docs/perf/playbook.md`, "The activation-route
+  ladder") also drops coopmat from the ATTENTION kernels (`INFR_NO_COOPMAT`
+  disables the device feature wholesale), so it is not a pure
+  activation-precision A/B. Its pp512 matching the earlier `exact_linear_acts`
+  measurement to within a point is what makes it trustworthy as one anyway.
+- The Metal MLA path was not looked at at all, and the residual fix was verified
+  on CPU and Vulkan only. Metal shares the same `seam/runner.rs` emit, so it
+  gets the fix by construction, but nothing was RUN there.
+- Whether V3/V3.2/V4 were affected is **untested**. They share the `MixerW::Mla`
+  arm, so they were, but the 671B V3.2 has no llama.cpp oracle on this box (it
+  cannot load there). `cpu_deepseek_v32_golden` was re-blessed afterwards (its
+  comment records the 2026-08-12 re-bless and the text it now generates), but it
+  locks what infr does, not what is correct — see B102.
+
 #### Considered and declined
 
 **Landing the f16 activation route for `cfg.deepseek2`.** It is nearly free (the

@@ -1109,6 +1109,21 @@ Entry dated 2026-11-14; Windows CPU. Old build (HEAD `62f85532`): warm pp512
 `Op::MoeFfn` at 155 ms/layer against 82 ms. The new build measures the same
 either way: 449–463 t/s both, two pairs interleaved.
 
+Reproduced on the old build (HEAD 62f85532): the figures are in `perf/cpu.md`,
+along with the new build's. The only thing the budget changed on ERNIE was
+whether the dense Q6_K packs were kept (the MoE split gate/up never used a
+pack); the MoE GEMMs it slowed then allocated a few dozen buffers per 8-row
+group per call (`vec_dot_q4k_batch8_ilv_vnni`, blocks of 20 KB and more, above
+the heap's low-fragmentation sizes) and faulted fresh pages for each stage
+buffer. Those allocations are gone and the Q6_K pack cache was removed, so the
+plausible mechanism (heap behaviour under the retained packs) can no longer be
+tested on the current code.
+
+Sampled with `typeperf` over each whole run (model load included), the old build
+averaged 353% user CPU at the default budget and 493% at 0, of the 1600% its 16
+threads could use: it was mostly waiting, not computing. Kept as a surprise, not
+a bug.
+
 ### Qwen3 decode through `bytes_to_f32` (`backlog.md` B178)
 
 Entry dated 2026-11-14. ERNIE and Qwen3 decode ran 3.4–3.5× slower while every

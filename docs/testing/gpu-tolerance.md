@@ -4456,6 +4456,29 @@ after, which is why keeping one backend across runs
   of the cache's names is not provably the cache's and is left alone. Temp files
   a dead writer left count as entries for rules 2 and 3.
 
+**Recorded 2026-12-07 (0215b2c5).** Besides the two reads left in the backlog, a
+grep of the non-test `infr_vulkan::` uses in `crates/infr-llama/src` found
+these:
+
+The other non-test `infr_vulkan::` reads in `seam/mod.rs` were traced by reading
+their callers, and the CPU reference does not reach them:
+
+- **`linear::dense_stream_supported`** (in `dense_stream_groups`): its two
+  callers are `dense_stream_load_held`, which takes a `&VulkanBackend`, and
+  `vulkan_moe_binder`; both read `vk.capabilities()`.
+- **`kv_vram_bytes` and `kv_overflow_vram_cap`** (in `kv_spill_split` and
+  `kv_spill_cap`): the callers are `spill_split_held` (its caller in
+  `seam/model.rs` has a `VulkanBackend`), `refuse_unhostable_forks` (called on
+  `self.vk`), `vulkan_moe_binder`, and `reclamp_ctx_with_host`, which returns
+  before the split when `Backend::device_alloc_room` is `None`, as it is for
+  `CpuBackend` (it has no override of the default).
+- **`VRAM_GUARD_MIN_ALLOC`** (in `kv_guarded_bytes`): `refuse_unallocatable_kv`
+  is called from the runner's cold init with the CPU backend too, but
+  `kv_guarded_bytes` returns `None` before the constant is read when `room` is
+  `None`, which it is for `CpuBackend`.
+
+Read from the code, not run.
+
 ## Under YaRN
 
 **Gated against the emulated reference since plan 23 S7** (retiring the pre-S7

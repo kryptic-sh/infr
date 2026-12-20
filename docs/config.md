@@ -789,18 +789,19 @@ connections from one client. A ranged partial already on disk (left by an
 interrupted run at a higher setting) is finished as ranges on that one
 connection: one request per run of missing ranges, plus the probe `HEAD`.
 
-Real pull, `Qwen/Qwen2.5-7B-Instruct-GGUF:Q4_K_M` (two shards, 3.993 + 0.690
-GB), anonymous, cold cache, A = `f3cfa973`, B = this slice, alternated, load
-average under 4.2 throughout:
+Real pull (2026-11-25), `Qwen/Qwen2.5-7B-Instruct-GGUF:Q4_K_M` (two shards,
+3.993 + 0.690 GB), anonymous, cold cache, A = `f3cfa973`, B = `42178c70`,
+alternated, load average under 4.2 throughout:
 
 - `hub.pull_jobs = 8`: A 58.3 / 59.3 s, B 59.0 / 64.4 s. Starting fan-outs: A
   seven connections for the small shard and one for the big, B four each. A tie:
-  the link is the cap (about 80 MB/s, as B58/B59 found).
+  the link is the cap (about 80 MB/s, as the 78.7, 80.5 and 80.0 MB/s figures
+  above found).
 - `hub.pull_jobs = 2`: A 62.3 / 91.2 s, B 64.5 / 62.7 / 64.2 s (the third B run
-  only verified the bound). A's big shard finishes on its one stream; B's takes
-  the small shard's connection when it finishes (socket sampling: one receiving
-  socket for most of A's run, two for B's tail; never more than two sockets
-  receiving at body rate, 114 of 125 samples at two).
+  only verified the two-connection bound). A's big shard finishes on its one
+  stream; B's takes the small shard's connection when it finishes (socket
+  sampling: one receiving socket for most of A's run, two for B's tail; never
+  more than two sockets receiving at body rate, 114 of 125 samples at two).
 
 **`[rope]`** — run-time rope scaling for a model whose file declares none:
 llama.cpp's `--rope-scaling yarn --rope-scale N --yarn-orig-ctx M`, for the

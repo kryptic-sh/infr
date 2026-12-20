@@ -1840,11 +1840,11 @@ Measured on 2026-12-06 on the RX 7900 XTX under the AMD proprietary driver
 2.0.353 (Windows), at the device's defaults, in
 `crates/infr-vulkan/tests/f16_operand_rounding.rs` on the remote branch
 `xtx-win/coopmat-neg-zero-parked`, not on `main`. The branch's own entry of this
-name is in `docs/backlog.md` on `origin/xtx-win/s6-pq2_0m-kv-parked`. The setup
-and the first and third findings are from `fe3e6284`: a prefill `Op::Linear` on
-an identity weight, int8 tiers off, through `gemm_proj` (F16),
-`native_gemm_warp_*_n128_ag` after `store_f16` (Q8_0, Q4_0) and
-`native_gemm_q2_0` (Q2_0), with the tests
+name (`B-COOPMAT-NEG-ZERO-PRODUCT`) is in `docs/backlog.md` on
+`origin/xtx-win/s6-pq2_0m-kv-parked`. The setup and the first and third findings
+are from `fe3e6284`: a prefill `Op::Linear` on an identity weight, int8 tiers
+off, through `gemm_proj` (F16), `native_gemm_warp_*_n128_ag` after `store_f16`
+(Q8_0, Q4_0) and `native_gemm_q2_0` (Q2_0), with the tests
 `prefill_gemm_f16_operands_round_to_nearest_even` and
 `prefill_gemm_without_coopmat_keeps_f32_operands`.
 
@@ -1860,6 +1860,10 @@ an identity weight, int8 tiers off, through `gemm_proj` (F16),
   (one f32 ulp for a normal result), and a 2^-24 result comes out 2^-38 low.
 - **Control** (`fe3e6284`): with the coopmat tier off, or on the iGPU (no f16
   cooperative matrices), every output is the input, bit for bit.
+
+The RDNA3 fit on RADV above puts a fixed offset on each negative addend, so the
+zero-weight case is one instance of it there. Whether this driver follows the
+same rule is untested.
 
 ## The RDNA4 cooperative-matrix accumulate
 
@@ -2292,10 +2296,10 @@ against an f64 reference and its own reduction order
 (`kernel_precision::kq_fma_gemm_matches_its_emulation`), the Kahan compensation
 (`kahanStep` + second accumulator set `part[8][TNV]` in
 `native_gemm_kq_fma.comp`) and `splitk_reduce_kahan`
-(`splitk_reduce.comp -DKAHAN`) were removed (`B-ACCURACY-HACKS-AFTER-PLAN-23`).
-`native_gemm_kq_fma.comp` now accumulates directly into `acc[8][TNV]` with
-`fma(...)` and its split-K path uses plain `splitk_reduce` (measuring RMS
-`1.000×` its `Order::SequentialFma { splits }` floor on RADV).
+(`splitk_reduce.comp -DKAHAN`) were removed. `native_gemm_kq_fma.comp` now
+accumulates directly into `acc[8][TNV]` with `fma(...)` and its split-K path
+uses plain `splitk_reduce` (measuring RMS `1.000×` its
+`Order::SequentialFma { splits }` floor on RADV).
 `nc_kq_fma_gemm_is_as_accurate_as_the_gemv` and
 `nc_kq_fma_splitk_is_as_accurate_as_the_gemv` in `tests/nc_gemm_parity.rs` were
 replaced by `kernel_precision::kq_fma_gemm_matches_its_emulation` (across Q4_0,
@@ -2363,13 +2367,13 @@ the Kahan form cost a second set of accumulator registers per thread and three
 adds per 32 FMAs, plus three adds per plane in the reduce; the first form also
 gave up any contraction of the dequantization. Its speed was not measured, in
 either form, on any device before S10 removed it; S10's A/B against the second
-form (`docs/backlog.md`, B-ACCURACY-HACKS-AFTER-PLAN-23) put the plain tile 0.4%
-to 0.9% ahead in gemma-3-1b prefill on the RX 7900 XTX, and cut the Q6_K and
-Q4_K tiles' device time 25% and 11% on the Raphael iGPU (whose end-to-end
-figures were taken under load and are indicative only).
+form (below) put the plain tile 0.4% to 0.9% ahead in gemma-3-1b prefill on the
+RX 7900 XTX, and cut the Q6_K and Q4_K tiles' device time 25% and 11% on the
+Raphael iGPU (whose end-to-end figures were taken under load and are indicative
+only).
 
-**The A/B for the first two rows (plan 23 S10, 2026-12-11).** gemma-3-1b-it
-Q4_K_M with the tile forced
+**The A/B for removing `kahanStep` and `splitk_reduce_kahan` (plan 23 S10,
+2026-12-11).** gemma-3-1b-it Q4_K_M with the tile forced
 (`INFR_NO_I8DOT=1 INFR_NO_COOPMAT=1 INFR_TUNE=gemm.kq_fma=true`), `4f26f431`
 (Kahan tile and `splitk_reduce_kahan`) against the S10 tree (plain tile and
 `splitk_reduce`), RADV with Mesa 26.3.1, under `gatr perf`, the two builds

@@ -238,8 +238,8 @@ while a gap is unexplained. Never a widened bound.
 **`B-COOPMAT-NEG-ZERO-PRODUCT`:** S2 decides with plan 23 whether the emulation
 models the negative-times-zero bias. If it does, the WMMA probe on the parked
 branch `xtx-win/coopmat-neg-zero-parked` (`9ca40627`) is ported as the test that
-confirms the bias (weights of -0 included, as the entry's "still to do" says),
-and the entry is closed or rewritten with the result. If it does not, the entry
+confirms the bias (weights of -0 included, as the entry's next steps say), and
+the entry is closed or rewritten with the result. If it does not, the entry
 stays open and the branch stays.
 
 - **Machine:** every device, each its own run, as plan 23 S7 did: the RX 7900

@@ -422,8 +422,8 @@ shape (`ForcedLogits::shape`: `combined_gu`, whether the run fused qwen35's
 silu-gated RMSNorm into `Op::GatedRmsNorm` (`gated_rmsnorm`), and the prefill
 chunk height), since the report's ops are indexed in the GPU's graphs, and a
 graph, op or part of an op the report did not file is refused when it executes.
-A run whose ops declared two precisions (a 32-row prefill's short last chunk), a
-dispatch that is inconsistent or untagged, and FP8 are refused whole.
+A run whose ops declared two precisions in one forward, a dispatch that is
+inconsistent or untagged, and FP8 are refused whole.
 
 **Forced routing: refused, and the refusal stands (2026-12-07).** The CPU
 computes a routed-expert FFN's router logits even when the selection is supplied
@@ -921,10 +921,11 @@ configuration and table (tables differ by device and driver, so they are not
 shared across them). An entry holds every scored position's logits, positions
 times vocabulary times four bytes, against the cache's size cap
 (`Limits::DEFAULT`, evicting the least recently used past it, and entries unused
-for three days): whether a full gate's entries fit was not measured. Without a
-cache (`infr tune check`, which does not use one) every configuration and prompt
-costs one more CPU run, whose distances `infr tune check` logs at debug level
-only, with the other per-prompt values, and does not put in its `--json`.
+for three days): a full gate's entries do not fit (more than twice the cap;
+"Measured: the S9 order floor overflows the size cap", below). Without a cache
+(`infr tune check`, which does not use one) every configuration and prompt costs
+one more CPU run, whose distances `infr tune check` logs at debug level only,
+with the other per-prompt values, and does not put in its `--json`.
 
 The GPU's distance from the f32 reference and its distance from the emulated
 reference normally differ by a factor of one to three, in either direction (one

@@ -3173,85 +3173,60 @@ does not model it, and plan 38 S2 decides with plan 23 whether it should.
   weight rounding declared on a routed-expert FFN's parts or a lone router
   (`MoeFfn`, `MoeRoute` with `Weight::F16` / `Bf16` not exact): the expert and
   router decode (`moe::expert_gemm_range`, `moe::router_logits`) has no hook for
-  it. Neither occurred on the Qwen3-0.6B runs below (no routed-expert model ran
-  on the GPU); both refuse loudly if one does.
-- **Attention gaps (S3c2).** `infr_cpu::attn_emu` emulates attention and
-  `docs/testing/gpu-tolerance.md`, "The emulated reference", says how. Left
-  open:
-  - **Refused at run time, not emulated:** scores or probabilities rounded (or
-    an online softmax) over a compressed segment, sinks or a key bias; K or V
-    rounded over a compressed segment; one cache serving as K and V that the
-    table rounds two ways; a block width declared over a window or a
-    bidirectional mask; an op whose K and V are in different formats and that
-    wrote an f16 scratch (the report does not say which side it holds). No
-    kernel declares any of these today; each refuses loudly if one does.
-  - **The scratch is read from `Rounds::F16` under the attention op.** Plan 23
-    said `Kv { dst: F16 }` for an f32 cache; on the tree an f32 cache is cast
-    into its f16 scratch by `store_f16`, which files `Rounds::F16` (the
-    `kvdeq_k` / `kvdeq_v` scratch in `adapter.rs`). The emulation treats any
-    `Rounds::F16` or `Rounds::KvDequantF16` filed under an attention op as that
-    scratch, so a future cast of Q inside an attention op would be misread as a
-    K/V rounding; nothing does it today (by reading `adapter.rs`'s `store_f16`
-    callers, not by a test).
-  - **Not reproduced** (the module docs list them): the order of every sum, the
-    flash kernels' split-K boundaries (`attn_flash_partial` restarts the running
-    max per split; the descriptor does not say whether a run split), `exp`, the
-    reciprocal, fma contraction.
-  - **Whole-model figures do not resolve attention's rounding.** On the RX 7900
-    XTX under RADV (Mesa 26.3.1), Qwen3-0.6B (flash) and gemma-3-1b
-    (three-pass), 180-token prompt, the emulated and attention-declared-f32 rms
-    deviations from the GPU are within 5% of each other on the float
-    configuration; only a wrong declaration (f16 scores on flash, unrounded
-    probabilities on gemma-3) shows, at +52% and +42% rms. Figures in
-    `docs/testing/gpu-tolerance.md`. Per-op measurement (plan 23 S5) is what
-    would say whether the attention emulation is near-ulp per op; until then no
-    op was held to the GPU's own output.
-  - **Not run:** the Raphael iGPU (`Vulkan1`) and any other device, the
-    `attn_nc_fa` path (declared f32, no block width: its tiles are not
-    emulated), split-K decode attention, a quantized KV cache, and a model with
-    sliding-window layers under flash (gemma-3 ran the three-pass path; windowed
-    layers took its window arm). The CPU model-level tests use the synthetic
-    llama, whose head size of 64 makes the score scale a power of two, so
-    `q_scaled` is flipped only by `infr_cpu::attn_emu`'s unit tests.
-- **Every int8 kernel declares the stored-sum min term (S3c1).**
-  `infr_vulkan::precision::int8` declares `MinSum::Stored` for every 32-block
-  quantizer and `INT8_FUSED` does too, whatever format the kernel runs on, so a
-  routed-expert FFN's split gate and up GEMMs of two formats (Q4_K and Q6_K,
-  say) declare alike and do not conflict; the emulation applies it only on a
-  format with a minimum per 32-element block (Q4_K, Q5_K, Q4_1, Q5_1). By shader
-  reading on 2026-12-07 every int8 kernel takes those formats' min term from
-  `sact`, and Q2_K's kernels sum the codes, which is the decoded sum. A kernel
-  that sums the activations itself for one of those formats would have to
-  declare `MinSum::None`; nothing would catch it declaring wrongly until plan 23
-  S5's per-kernel tests. Held to the GPU (`int8_min_sum_parity`, RX 7900 XTX
-  only) for `native_mmv_mrow_*` and `native_gemm_i8cm_*` with the plain
-  quantizer, and by plan 23 S5e's Q4_K cases for those,
-  `native_gemm_mmq_q4k_streamed` and `native_gemm_dp4a_q4k` (XTX and Raphael
-  iGPU); not run: the outlier and two-code quantizers' `hres` / `slo` terms in
-  `Quantized::min_sum` (CPU known answers only), the fused-quant GEMV,
+  it. Each is refused loudly if one occurs.
+- **The `ub32` tail-chunk entries.** The `*-tail-conflict-*` entries in
+  `crates/infr-llama/src/tolerance/known_defects/defects.rs` cite this id for
+  the device classes whose gate has not re-run since the per-forward emulation
+  (`1f858fd2`, 2026-12-20). Each such run scores those cells and prunes the
+  entries it reports stale. The owed runs are in `B-PRECISION-S2-GAPS` (its
+  per-forward emulation bullet), and the exl3 prune steps are in `B-HANDOFF` and
+  the others' in the P4 comment in `defects.rs`.
+- **Attention gaps (S3c2).** `infr_cpu::attn_emu` emulates attention;
+  `docs/testing/gpu-tolerance.md`, "The emulated reference", its "**Attention**
+  (plan 23 S3c2, `infr_cpu::attn_emu`)" paragraph and "Attention over a whole
+  model", say how and what the whole-model runs show. Left open:
+  - **Refused at run time, not emulated, and not in that doc:** one cache
+    serving as K and V that the table rounds two ways (`infr-cpu/src/lib.rs`,
+    "one cache serves as K and V"). No kernel declares it today; it refuses
+    loudly if one does.
+  - **The scratch is read from `Rounds::F16` under the attention op.** The
+    emulation treats any `Rounds::F16` or `Rounds::KvDequantF16` filed under an
+    attention op as the K/V scratch, so a future cast of Q inside an attention
+    op would be misread as a K/V rounding; nothing does it today (by reading
+    `adapter.rs`'s `store_f16` callers, not by a test).
+  - **Per op, on a real run's inputs, not measured.** S5f holds the kernels it
+    covers (`B-S5F-LEFT` lists the rest) to an f64 reference of the same
+    descriptor on synthetic inputs
+    (`crates/infr-vulkan/src/kernel_precision/attention.rs`); the emulation
+    itself is held to no GPU op's output.
+  - **Not run:** the Raphael iGPU (`Vulkan1`) and any other device for the
+    whole-model attention figures, the `attn_nc_fa` path (declared f32, no block
+    width: its tiles are not emulated), split-K decode attention, a quantized KV
+    cache, and a model with sliding-window layers under flash (gemma-3 ran the
+    three-pass path; windowed layers took its window arm). The CPU model-level
+    tests use the synthetic llama, whose head size of 64 makes the score scale a
+    power of two, so `q_scaled` is flipped only by `infr_cpu::attn_emu`'s unit
+    tests.
+- **Stored-sum min term (S3c1): what is not run.** Held to the GPU
+  (`int8_min_sum_parity`, RX 7900 XTX only) for `native_mmv_mrow_*` and
+  `native_gemm_i8cm_*` with the plain quantizer, and by plan 23 S5e's Q4_K cases
+  for those, `native_gemm_mmq_q4k_streamed` and `native_gemm_dp4a_q4k` (XTX and
+  Raphael iGPU); not run: the outlier and two-code quantizers' `hres` / `slo`
+  terms in `Quantized::min_sum` (CPU known answers only), the fused-quant GEMV,
   `native_mmv`, `native_mmv_mw`, `native_gemm_mmq_wide`, the expert MMQ and id
   GEMVs, and a real routed-expert model (the MoE arm's correction is covered by
   the CPU unit test on a Q4_1 synthetic FFN, paged expert banks not at all).
-- **The min term does not show over a whole model.** On Qwen3-0.6B Q4_K_M
-  (`gpu_emulated_reference`, three prompts) it moved the emulated reference's
-  logit rms from the GPU by -0.8% to +6%, either way
-  (`docs/testing/gpu-tolerance.md`, "The emulated reference", has the figures),
-  although per op it cuts the distance eightfold. What dominates the whole-model
-  distance is not established; measuring it per op along a real run (each op's
-  GPU output against the emulation on the GPU's own inputs) is plan 23 S5's tool
-  and would say.
+  Nothing catches a wrong `MinSum` declaration on the kernels that are not held
+  per kernel.
+- **What dominates the whole-model distance is not established.** The min term
+  does not show over a whole model (`docs/testing/gpu-tolerance.md`, "The
+  emulated reference", has the figures), although per op it cuts the distance
+  eightfold. Measuring it per op along a real run (each op's GPU output against
+  the emulation on the GPU's own inputs) would say.
 - **What plan 23 S4 leaves (2026-12-08).** The CPU proving ground
   (`cpu_emulation.rs`, `docs/internals/cpu-activations.md`) asserts the
-  whole-model distance on Q4_K and Q6_K only. Q8_0, Q5_K, Q3_K and Q2_K weights
-  are within the per-op figure on every Linear tapped (the per-op test covers
-  Q8_0, Q5_K and Q3_K), yet on some prompts the whole-model distance is 0.02 to
-  0.75. The ignored
-  `counts_of_activation_codes_that_differ_between_production_and_the_emulation`
-  was run once (24 format and prompt cases): every case with a code flipped
-  somewhere in the run has such a distance and every case with none has 2.4e-3
-  or less, so a flipped quantizer code amplified by the synthetic model fits all
-  of them. It is a correlation: no run forces or suppresses a flip, and the
-  counts include rows downstream of the first flip. Open: a tamer synthetic
+  whole-model distance on Q4_K and Q6_K only; the other formats flip a quantizer
+  code that the synthetic model amplifies (same doc). Open: a tamer synthetic
   model (smaller logits) so every format can be asserted. The planted bugs are
   quantizers the reference mode ran, proxies, not edits to production: no fault
   hook in `infr-cpu` reaches an integration test, so a rounding-mode or
@@ -3263,26 +3238,13 @@ does not model it, and plan 38 S2 decides with plan 23 whether it should.
   Everything else is the CPU's reference path, so attention, KV and MoE are held
   to the f32 reference in this test, not to an emulation of production (the MoE
   banks take the quantizer through the same table; no MoE case runs).
-- **S3d's measurement (2026-12-07):** recorded in
-  `docs/testing/gpu-tolerance.md`, "The precision report".
-
-- **What the gate's emulated report does not cover.** A deep case (`Case::tail`)
-  is not emulated (`NotEmulated`, with the reason logged): its CPU run costs as
-  much as the deep reference itself, per configuration. A `--json` of
-  `infr tune check` carries no emulated field (the distance goes to the log
-  only), and `infr tune check`, which runs uncached, now computes one emulated
-  CPU run per configuration and prompt it checks. With the cache on, the first
-  run pays one extra CPU reference run per configuration and prompt and the
-  cache gains one entry per prompt, configuration and table (a table differs by
-  device and driver, so entries are not shared across them); an entry is every
-  scored position's logits (positions times vocabulary times four bytes), so a
-  long prompt on a large-vocabulary model is a large entry, and the cache's size
-  cap (`Limits::DEFAULT`) evicts the least recently used past it. Whether a full
-  gate's entries fit under that cap was not measured.
-- If a backend ever skips the router on a forced selection, decide then whether
-  that router is f32 or the op has no router part. No routed-expert model has
-  been emulated on a GPU run (the CI tests use the synthetic MoE through uniform
-  tables and a one-op graph).
+- **Forced routing: if a backend ever skips the router.** The refusal stands
+  (`docs/testing/gpu-tolerance.md`, "The precision report", "Forced routing:
+  refused"); if a backend ever skips the router on a forced selection, decide
+  then whether that router is f32 or the op has no router part. No real
+  routed-expert model has been emulated on a GPU run that the doc records (the
+  shadow sweeps ran `synthetic-moe`; the CI tests use the synthetic MoE through
+  uniform tables and a one-op graph).
 - **A candidate quantizer now reaches the experts.** `cpu_act_quant`'s simulated
   schemes (`ActEmu::Candidate`) round a routed-expert FFN's router and expert
   inputs too, which `linear_tap::simulate` never did, so its Qwen3-30B-A3B

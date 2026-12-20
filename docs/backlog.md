@@ -12339,6 +12339,11 @@ back: the gate in front of it, and the first bugs a re-enable hits.
   token-identical to plain greedy and drop the identity test. mtp.md's stance is
   against it: the assertion is correct and stays, and the guarantee is what made
   MTP a pure speedup rather than a quality trade.
+- **No MTP run with the PR 105 to 107 parameters forced.** None was made with
+  `attn_split.decode_min_chunk=16` or `gemv.kq_fma=true` forced, nor on Windows.
+  The unforced result on RADV, where `mtp_spec_matches_target_only_greedy`
+  passes on the RX 7900 XTX and fails on the Raphael iGPU, is in
+  `docs/testing/gpu-tolerance.md`, "The GPU gate on RADV, 2026-11-23".
 - **Also before unparking:** the MoE verify tier mismatch under
   `mmv_mw.moe_float` (the "MTP verify on a MoE model" bullet of
   B-DECISIONS-2026-11-26 says "resolve before MTP is un-parked for MoE models"),
@@ -14858,91 +14863,39 @@ measured", has the measurements. What it does not do:
     whose true time is 10x the estimate, asserting after `calibrate` that the
     rate rises or the kernel gets timed (it fails against today's design).
 
-### B227 — PRs 105 to 107 as tuning parameters: what was measured here, and what was not (2026-11-22)
+### B227 — PRs 105 to 107 as tuning parameters: what is still open (2026-11-22)
 
-**Tag:** vulkan · tuning · attention · gemv · submit · **Kind:** decisions,
+**Tag:** vulkan · tuning · attention · gemv · submit · **Kind:** decision,
 coverage gaps
 
-Three pull requests from the KessokuNet/infr fork (`kernel-tuning.md`, "The RX
-580 fork's contributions"), written and measured on an RX 580 under RADV, were
-merged as they stood and each changed a default on every device. On top of them
-(branch `fix/pr-followups`) each choice is a tuning parameter. `gemv.kq_fma` (PR
-107: the fp32 decode GEMVs) and `attn_split.decode_min_chunk` (PR 105: 16
-against 64) default to the contributed behaviour on that class of device only,
-so on the RX 7900 XTX and the integrated GPU they resolve to what ran before the
-merges, and `gpu_seam_golden_qwen3`, which PR 105's floor had moved, passes
-unchanged. `queue.family` (PR 106) is `auto` by default on every discrete device
-and, by a table row, on an integrated GPU under the AMD Windows driver, and
-`auto` takes a compute-only queue family: the project owner's decision, for a
-responsive desktop.
+The three PRs are the tuning parameters `gemv.kq_fma`,
+`attn_split.decode_min_chunk` and `queue.family` (`docs/kernel-tuning.md`, "The
+RX 580 fork's contributions"). The compute-only queue as the default is the
+owner's decision; its cost on the RX 7900 XTX and what to measure are B228.
 
-**Measured here.** `infr bench` of Qwen3-1.7B Q4_K_M, the parameter forced each
-way with `INFR_TUNE`, 6 interleaved rounds, one process per sample, two copies
-of one binary rotated between the arms, context 8192. Each cell is the mean with
-the lowest and highest sample; the load column is the machine's total CPU over 3
-s before and after the row. `Vulkan0` is the RX 7900 XTX and `Vulkan1` the Ryzen
-integrated GPU, both under the AMD Windows driver, with the Windows desktop
-running on the machine.
+**Not measured:** how long a submit may run on the compute-only family before
+Windows resets the device (the `Vulkan1` figures of `internals/dispatch.md`
+section 0d are from the universal family). The dispatch-budget probe
+(`tests/dispatch_budget_probe.rs`) with `INFR_TUNE=queue.family=compute` would
+measure the compute ring; on Linux it needs the RX 580.
 
-The `Vulkan0` rows are in `perf/devices/rx7900xtx-amdwin.md`; the `Vulkan1` rows
-are in `perf/devices/raphael-amdwin-ddr5-6000-64gb.md`.
+**Decision that needs a call: the decode floor on the RX 7900 XTX.** 16 measured
+faster there at depths 16, 64 and 256 and the same at 1024 and 4096 (table in
+`perf/devices/rx7900xtx-amdwin.md`), so by speed alone it should be 16. It stays
+64 because 16 changes decode's attention sums for every context under 2048 keys.
+The RADV `infr tune check` with the floor at 16 passed (`docs/kernel-tuning.md`,
+"`attn_split.decode_min_chunk` and `gemv.kq_fma`, forced"). Still to do before
+the default changes: the whole GPU gate with the floor at 16 alone, on the
+Windows driver the speed was measured on; it was not run. To try it:
+`INFR_TUNE=attn_split.decode_min_chunk=16`, which reaches the tests too, and
+`infr tune check <model>` under it for one model at a time. If it is taken, a
+class row in `table.toml` for
+`vendor = "amd", driver = "AMD_PROPRIETARY", integrated = false` is the place,
+with the table in `perf/devices/rx7900xtx-amdwin.md` as its source.
 
-**The compute-only family here.** Both devices have one (queue family 1) and it
-reports 64 valid timestamp bits, read from the startup log. The `queue.family`
-rows in the device files compare `graphics` with `compute`; they were taken
-while the parameter was still a switch, whose two positions are those two
-families. Timestamps work on it: a profiled `pp512` on `Vulkan0`
-(`INFR_PROF_OPS=1`) reported a device total of 42.1 ms for a forward of 47.0 ms
-wall on the compute-only family, against 41.3 ms of 46.7 ms on the universal
-one. Not measured: how long a submit may run on that family before Windows
-resets the device (the `Vulkan1` figures of `internals/dispatch.md` section 0d
-are from the universal family).
-
-**Forced configurations, `Vulkan0`:** recorded in `docs/kernel-tuning.md`, after
-the parameter list ("`attn_split.decode_min_chunk` and `gemv.kq_fma`, forced").
-
-**Decisions that need a call:**
-
-- **The decode floor on the RX 7900 XTX.** 16 measured faster there at depths
-  16, 64 and 256 and the same at 1024 and 4096 (table in
-  `perf/devices/rx7900xtx-amdwin.md`), so by speed alone it should be 16. It
-  stays 64 because 16 changes decode's attention sums for every context under
-  2048 keys, and `gpu_seam_golden_qwen3` then generates a different continuation
-  (hash `0x94f246b09d34db5d` where the blessed one is `0xcf56ba8c4bb5c455`, from
-  the test's failure message; the text it printed reads as a normal answer).
-  That golden is retired since 2026-11-23 (G4, `testing/gpu-tolerance.md`: the
-  chained and the replayed decode are held to the per-token path bit for bit
-  instead, B207), so no hash holds the floor any more. The measurement of that
-  day, each forced alone and both together: recorded in `docs/kernel-tuning.md`,
-  "`attn_split.decode_min_chunk` and `gemv.kq_fma`, forced". Still to do before
-  the default changes: the whole GPU gate with the floor at 16 alone, on the
-  Windows driver the speed was measured on; neither was run. To try it:
-  `INFR_TUNE=attn_split.decode_min_chunk=16`, which reaches the tests too, and
-  `infr tune check <model>` under it for one model at a time. If it is taken, a
-  class row in `table.toml` for
-  `vendor = "amd", driver = "AMD_PROPRIETARY", integrated = false` is the place,
-  with the table in `perf/devices/rx7900xtx-amdwin.md` as its source.
-
-- **The decode floor on the integrated GPU** stays 64: 16 measured slower there
-  at depths 256 and 1024 and within the samples' spread elsewhere.
-- **The compute-only family on the RX 7900 XTX** is the default
-  (`queue.family = auto`) by the owner's decision and costs 4.2% of decode
-  there; whether that buys a more responsive desktop on Windows was not measured
-  (no frame-time or compositor statistic was taken while a forward ran). B228
-  has the conditional follow-up.
-- **`gemv.kq_fma` on devices with an accelerated dot** stays off: the
-  `gemv.kq_fma` rows in the device files have what on costs.
-
-**Left inline, measured on Polaris only (PR 107):** the rows-per-workgroup
-picker `Recorder::kq_fma_gemv_rows` (8 rows only when that fills the last pass
-at least 1.1 times better and still leaves 4 workgroups per compute unit) and
-`Recorder::linear_f32_at`'s threads-per-output choice for `linear_f32_mo` (64,
-or 32 when a row has under 128 vec4s). Both are hardware-shaped numbers of the
-kind plan 10 makes tuning parameters; neither was swept here, because on both
-devices here the kernels they shape are off by default.
-`Recorder::linear_native_routed_at`'s bf16 arm also still requires
-`out_f <= MAX_GROUP_COUNT_X`, which `linear_bf16_at` no longer needs (it splits
-its grid); a wider one-row bf16 weight takes the generic GEMV.
+**Open on the code:** `Recorder::linear_native_routed_at`'s bf16 arm still
+requires `out_f <= MAX_GROUP_COUNT_X`, which `linear_bf16_at` no longer needs
+(it splits its grid); a wider one-row bf16 weight takes the generic GEMV.
 
 **Changed on top of the PRs without the RX 580 to check them:**
 
@@ -14967,30 +14920,11 @@ its grid); a wider one-row bf16 weight takes the generic GEMV.
 
 **Not verified:**
 
-- **No whole-model MTP run with a parameter forced.** At the defaults, on RADV
-  (2026-11-23, Linux, Mesa 26.3.1, headless, Qwen3.5-4B-MTP),
-  `mtp_head_cpu_vulkan_parity` passes on the RX 7900 XTX and the integrated GPU.
-  `mtp_spec_matches_target_only_greedy`, ignored as "MTP parked", passes on the
-  RX 7900 XTX and fails on the integrated GPU, where the speculative stream
-  differs from plain greedy from its first words; its doc comment expects a
-  failure while MTP is parked, and it was not looked into. No term of the GPU
-  gate's filter (`docs/testing/gpu-tolerance.md`) selects that test, so a gate
-  run never shows its state on either device. Neither was run with
-  `attn_split.decode_min_chunk=16` or `gemv.kq_fma=true` forced, the two
-  settings the PRs brought, nor on Windows.
-- **The work bound's 2 s on the compute ring.** `crate::work` assumes a submit
-  is reset after about 2 s (`internals/dispatch.md` section 0d), measured on the
-  universal family of the integrated GPU under Windows. No reset was provoked on
-  a compute-only family on any device or driver, so whether the limit there is
-  the same, longer (amdgpu's documented compute-ring timeout) or tighter (what
-  `docs/backends/igpu.md` records for an integrated part under RADV) is unknown.
-  The dispatch-budget probe (`tests/dispatch_budget_probe.rs`) with
-  `INFR_TUNE=queue.family=compute` would measure it here; on Linux it needs the
-  RX 580.
 - **The compute-only family on other drivers.** NVIDIA, Intel, and RDNA under
   RADV were not run. `VulkanBackend::pick_queue_family` refuses a family with no
-  valid timestamp bits; both devices here report 64 for theirs, so the refusal
-  is covered by its unit test only.
+  valid timestamp bits; `Vulkan0` (RX 7900 XTX) and `Vulkan1` (Raphael iGPU)
+  under the AMD Windows driver report 64 for theirs, so the refusal is covered
+  by its unit test only.
 - **A verify batch and decode agree bit for bit only where the chunk is the
   floor.** Past 32 times the floor the chunk is `span / 32`, and a batch's rows
   share the batch's span while each decode step has its own, so the two cut
@@ -15021,9 +14955,11 @@ ring stalls its frames. The measurements, the recipe for repeating them and the
 owner's decision against display detection are recorded in
 `docs/kernel-tuning.md`, "Which queue inference runs on".
 
-**Still not measured on Linux:** desktop responsiveness under either family (no
-frame-time statistic was taken while a forward ran), and any GPU but the RX 7900
-XTX and the Raphael iGPU. The transfer-queue candidate is B230.
+**Still not measured:** desktop responsiveness under either family, on Linux and
+on Windows (no frame-time statistic was taken while a forward ran; the 4.2%
+decode cost on Windows was never shown to buy a more responsive desktop), and on
+Linux any GPU but the RX 7900 XTX and the Raphael iGPU. The transfer-queue
+candidate is B230.
 
 **A confound in the Windows table, not controlled.** Which GPU drove the desktop
 during those runs was not recorded. The owner's reading is that the integrated

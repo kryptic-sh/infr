@@ -442,8 +442,9 @@ changes no output bit:
   AMD Windows driver. On the RX 7900 XTX that costs 4.2% of decode and 1.1% of
   prefill. A compute-only family that writes no timestamps is refused.
 
-The measurements on the two GPUs here, the decisions they leave open and what
-was not verified (the RX 580 above all) are in the backlog (B227).
+The measurements on the two GPUs here are in the device pages and in the
+sections above and below. The decision they leave open and what was not verified
+(the RX 580 above all) are in the backlog (B227).
 
 **S6 done (PR 121, branch `fix/pr121-q4k-meta`, 2026-11-28).** The fork's packed
 Q4_K header load landed as PR 121 and is the tuning parameter
@@ -2403,7 +2404,11 @@ parameter; AMD proprietary driver, desktop running, Qwen3-1.7B Q4_K_M, 6
 interleaved rounds, the universal family against the compute-only one):
 
 The `Vulkan0` rows are in `perf/devices/rx7900xtx-amdwin.md`; the `Vulkan1` rows
-are in `perf/devices/raphael-amdwin-ddr5-6000-64gb.md`.
+are in `perf/devices/raphael-amdwin-ddr5-6000-64gb.md`. Both devices expose
+queue family 1, compute-only, with 64 valid timestamp bits, read from the
+startup log. The `queue.family` rows in the device files compare `graphics` with
+`compute`; they were taken while the parameter was still a switch, whose two
+positions are those two families.
 
 So on Windows it costs 4.2% of decode and 1.1% of prefill on the discrete card
 and nothing measurable on the integrated one (the device files have the samples'
@@ -2414,11 +2419,11 @@ is for is unmeasured, and with a desktop running on Linux it is too, beyond the
 contributor's glxgears figure.
 
 On the compute-only family, on each device, `first_forward_split`,
-`work_split_parity`, `gpu_seam_golden_qwen3` (the hash unchanged, so the queue
-does not change generated output) and `gpu_seam_tolerance_qwen3` / `_qwen35`
-passed. The integrated GPU's row in `table.toml`
-(`amd-proprietary-integrated-compute-queue`) rests on the two `Vulkan1` rows in
-`perf/devices/raphael-amdwin-ddr5-6000-64gb.md`.
+`work_split_parity`, `gpu_seam_golden_qwen3` (a golden since retired; the hash
+unchanged, so the queue does not change generated output) and
+`gpu_seam_tolerance_qwen3` / `_qwen35` passed. The integrated GPU's row in
+`table.toml` (`amd-proprietary-integrated-compute-queue`) rests on the two
+`Vulkan1` rows in `perf/devices/raphael-amdwin-ddr5-6000-64gb.md`.
 
 **Measured on Linux (2026-12-02).** RX 7900 XTX under Mesa RADV 26.3.1, kernel
 7.3.6-arch1-2, Qwen3-1.7B Q4_K_M, three interleaved rounds of `-r 3` per arm,

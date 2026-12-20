@@ -2614,11 +2614,12 @@ two paths, the production greedy decode, were held by exact hashes of generated
 text and exact-token comparisons with the CPU, which a legitimate change of a
 decode kernel's arithmetic breaks: `gpu_seam_golden_qwen3` failed for
 `attn_split.decode_min_chunk` at 16 and for `gemv.kq_fma`, both inside the
-tolerance (B227), and under RADV it failed on the integrated GPU as blessed.
-Every `gate()` case now runs this instead (`infr_llama::tolerance::greedy`,
-`crates/infr-llama/src/tolerance/greedy.rs`), in each of its configurations that
-holds a set of decode kernels of its own (`GREEDY_CONFIGS`: the shipped kernels,
-the int8-free ones, the q8 KV cache's).
+tolerance (`docs/kernel-tuning.md`, "`attn_split.decode_min_chunk` and
+`gemv.kq_fma`, forced"), and under RADV it failed on the integrated GPU as
+blessed. Every `gate()` case now runs this instead
+(`infr_llama::tolerance::greedy`, `crates/infr-llama/src/tolerance/greedy.rs`),
+in each of its configurations that holds a set of decode kernels of its own
+(`GREEDY_CONFIGS`: the shipped kernels, the int8-free ones, the q8 KV cache's).
 
 **The prompts** are the case's three plain-text ones and, for a real model, one
 more rendered through the model's own chat template (`greedy::chat_prompt`), so
@@ -4984,10 +4985,11 @@ KL, cosine or logit-deviation line reached (the cosine by its distance from 1).
 | `Vulkan0` | `--set device.ubatch=64`                                   | PASS, 0       | 126 / 0             | 0.49: `gpu-float` prefill mean KL             |
 | `Vulkan0` | `--set kv.type_v=q4_0`                                     | FAIL, 3       | 60 / 66             | over: an int8-free run's worst KL is 0.134    |
 
-The two tuning rows are the case this command was wanted for (B227): each
-parameter alone moves the values and stays inside the rows; they were taken
-before the report gained its row, file, override and not-exercised lines, the
-other four after.
+The two tuning rows are the case this command was wanted for
+(`docs/kernel-tuning.md`, "`attn_split.decode_min_chunk` and `gemv.kq_fma`,
+forced"): each parameter alone moves the values and stays inside the rows; they
+were taken before the report gained its row, file, override and not-exercised
+lines, the other four after.
 
 The `Vulkan1` pass ends with what it does not cover, above the verdict. This is
 the line's current form, an excerpt (a run prints one such line for each greedy

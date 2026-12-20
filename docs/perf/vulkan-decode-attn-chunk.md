@@ -6,7 +6,11 @@
 > device. Two statements below were wrong and are corrected where they stand:
 > the floor decides the chunk of every span under 32 times its value, so 16
 > changes decode up to 2047 keys of context, not 511. What 16 does on an RX 7900
-> XTX and on a Ryzen integrated GPU is in `docs/backlog.md` (B227).
+> XTX and on a Ryzen integrated GPU is in `docs/kernel-tuning.md`
+> ("`attn_split.decode_min_chunk` and `gemv.kq_fma`, forced") and
+> `docs/perf/devices/rx7900xtx-amdwin.md` and
+> `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`; the open decision on the
+> XTX's floor is `docs/backlog.md` (B227).
 
 ## The lever
 

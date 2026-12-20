@@ -10,7 +10,8 @@
 //! and no lock (on Windows each file is open several times over — see [`HANDLES_PER_FILE`]). This
 //! is the deliberate alternative to reaching through the GGUF mmap — the page cache evicts by
 //! recency, which is the pathological policy for the cyclic sweep a forward pass
-//! performs (measured: `docs/perf/results.md`, "Weights that do not fit memory").
+//! performs (measured: `docs/perf/vulkan-uma-memory.md`, "Weights that do not fit
+//! memory").
 //!
 //! A `gguf-split` model is several files rather than one, and they are addressed end to end in
 //! shard order ([`FileBlockIo::from_handles`]) so a [`BlockExtent`] stays one number. A single-file
@@ -362,13 +363,13 @@ impl BlockIo for FileBlockIo {
 /// loses to the mapping it replaces, whose faults the kernel issues in parallel for free.
 ///
 /// Those figures are from Linux on NVMe, which is also where the end-to-end gain was measured
-/// (`docs/perf/results.md`). On Windows the same holds only with a handle per concurrent read:
-/// `seek_read` issues `ReadFile` on a handle opened for synchronous I/O, and Windows runs such a
-/// handle's requests one at a time. Measured on the Windows box's NVMe with random 2.75 MB reads
-/// of a 98 GB file: sixteen threads sharing one handle read at the speed of one (0.65 GB/s), while
-/// four threads with a handle each reached 1.05 GB/s and eight or sixteen no more. So on Windows
-/// every shard is opened this many times ([`HANDLES_PER_FILE`]). Unverified on macOS; see backlog
-/// B35.
+/// (`docs/perf/vulkan-uma-memory.md`). On Windows the same holds only with a handle per concurrent
+/// read: `seek_read` issues `ReadFile` on a handle opened for synchronous I/O, and Windows runs
+/// such a handle's requests one at a time. Measured on the Windows box's NVMe with random 2.75 MB
+/// reads of a 98 GB file: sixteen threads sharing one handle read at the speed of one (0.65 GB/s),
+/// while four threads with a handle each reached 1.05 GB/s and eight or sixteen no more. So on
+/// Windows every shard is opened this many times ([`HANDLES_PER_FILE`]). Unverified on macOS; see
+/// backlog B35.
 ///
 /// Public because a caller that issues several block reads at once — the CPU backend pinning an
 /// op's routed experts — sizes its concurrency to it: past this many reads in flight there is no

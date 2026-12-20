@@ -60,7 +60,7 @@ This document is only what is DeepSeek-specific on top of it.
 
 Disk paging is what stages 3–4 run on at all; it landed (`69b6de0`, `588653b`).
 [backlog.md](../backlog.md) B36 holds the paging optimizations that were
-measured but **not** built, including the one §0.3 below depends on.
+measured but **not** built.
 
 ## Why this order
 

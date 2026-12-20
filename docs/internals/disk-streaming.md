@@ -5,16 +5,16 @@ existing block pager into a **tiered** one whose bottom tier is the model file
 itself, read by explicit positioned I/O rather than left to the OS page cache.
 
 Status: **phases 0–3 landed and the tier now beats mmap on both backends** (CPU
-2.06x at a 1.5 GB cap, Vulkan 2.17x on decode at an 8 GB cap with a 7 GB arena —
-`docs/perf/results.md`), **and turns itself on when a model does not fit**
-(§4.1) rather than waiting for a budget nobody could guess. Phase 4 is not
-built; phase 5 is three levers in — the concurrent reader, the admission
-doorkeeper, and auto-sizing. §5 lists what shipped; what did not is in
-`backlog.md` § B35/B36, and §7 holds the questions still open, including whether
-phase 4 should be attempted at all on a machine that cannot run it. Claims about
-the tree name the file and symbol they came from. Numbers come from a command
-that was run, not an estimate; the one worked example in §2 is labelled as
-illustrative arithmetic, not a prediction.
+2.06x at a 1.5 GB cap, Vulkan 2.11x on decode and 2.17x on prefill at an 8 GB
+cap with the arena it sizes itself — `docs/perf/vulkan-uma-memory.md`), **and
+turns itself on when a model does not fit** (§4.1) rather than waiting for a
+budget nobody could guess. Phase 4 is not built; phase 5 is three levers in —
+the concurrent reader, the admission doorkeeper, and auto-sizing. §5 lists what
+shipped; what did not is in `backlog.md` § B35/B36, and §7 holds the questions
+still open, including whether phase 4 should be attempted at all on a machine
+that cannot run it. Claims about the tree name the file and symbol they came
+from. Numbers come from a command that was run, not an estimate; the one worked
+example in §2 is labelled as illustrative arithmetic, not a prediction.
 
 ## 1. What exists today
 

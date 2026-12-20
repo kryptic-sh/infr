@@ -1004,7 +1004,7 @@ a faster reader and a smarter admission rule, and why the remaining items are
 about volume: auto-sizing the budget (above), and a chunked prefill that
 re-reads the whole model once per chunk — `ceil(prompt / ubatch)` full sweeps,
 which at the 1024-row default makes a 32k prompt 32 of them. Layer-major prefill
-would read it once. Both are backlog **B36**.
+would read it once. What is left of both is in backlog **B36**.
 
 _Corrected, because this document asserted otherwise._ The tier was said to be
 held back by double-caching — a buffered `pread` leaving a page-cache copy of

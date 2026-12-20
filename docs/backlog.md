@@ -81,7 +81,8 @@ pull requests are under `pr/*`.
 **Fully on `main`, deletable** (`git cherry origin/main origin/<branch>` lists
 every commit as already there): `windows-9060xt/heapr-pool`,
 `windows-9060xt/heapr-guard`, `land/heapr-s2s3`, `land/heapr-s4`,
-`intel/qwen35-kq-warp-entries` (landed as `40dafb84`).
+`intel/qwen35-kq-warp-entries` (landed as `40dafb84`), `intel/backlog-prune`
+(landed as `b69fbd38`..`879506a1`).
 
 **Superseded, deletable once linux-9060xt confirms:** `rdna4-linux/heapr-s4c`
 (its one commit not on `main`, `231a1e7a`, landed reworked as `fe3667cf`).

@@ -11128,14 +11128,7 @@ attention-factor rule (`config::yarn_mscale_ratio`).
   there is a one-row graph. A chunk straddling the length is checked against
   that one-row path instead
   (`synthetic_mistral_large3_straddling_chunk_matches_one_row_at_a_time`, CPU
-  bit-exact; Vulkan at the default chunk too). Quantizing the oracle file's
-  experts to Q8_0 so llama.cpp sees the batched chunk was tried and left: infr's
-  CPU then missed llama.cpp by 2.08e-2 / 1.31e-2 / 7.5e-4 at 16 / 17 / 40 tokens
-  (f32 KV, flash attention off), with the temperature off as far apart at 16
-  tokens, so the gap is the expert activations' int8 rounding (infr's float
-  reference backend was 4.3e-2 to 5.2e-2 away), not the temperature, and too
-  wide to judge a row mapping (the per-head red moved the f32 oracle by 5.9e-3).
-  Measured 2026-11-25.
+  bit-exact; Vulkan at the default chunk too).
 - **No real Mistral-Large-3 file has been run.** The temperature is checked
   against llama.cpp only on the synthetic file
   (`synthetic_mistral_large3_cpu_matches_llama_cpp`); the real one is about
@@ -11154,19 +11147,10 @@ attention-factor rule (`config::yarn_mscale_ratio`).
   equal for `f ≥ 1` up to the rounding of that product, but for a YaRN factor
   below 1 the reference's factor is `1 / (1 + 0.1·ln f)` and infr's is 1. Read,
   not run; no file declares YaRN without a multiplier or with a factor below 1.
-- **llama.cpp's CPU flash-attention path rounds the query to f16**, which put it
-  4e-3 (max logit difference) from infr on the synthetic Mistral-Large-3 file at
-  an f32 KV cache; with `--flash-attn off` the two are 4e-6 apart (measured
-  2026-11-25, `030ebb5`). An oracle fixture that should judge differences below
-  that needs the flag, as `synthetic_mistral_large3_*` does.
 - **The MLA magnitude gain rows are synthetic weights**
   (`mla_q_rope_gain_rows`), uploaded after the ones-vectors the same way. Not
   run with a magnitude other than 1: the pipeline and expert-parallel wrappers,
   and any real file (none has one).
-- **`synthetic_deepseek2_mla_magnitude_without_a_multiplier_matches_the_reference`
-  holds to `NO_MULTIPLIER_TOL` (2e-4) of the logit rms**, because moving the
-  twin's gain by one f32 ulp moved that file's logits by up to 1.12e-4 of their
-  rms (measured). The power-of-two cases agree to the bit.
 - **Validation finding, pre-existing and not introduced here:** under
   `VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation`,
   `cargo test -p infr-vulkan --lib -- --include-ignored` reports
@@ -11186,14 +11170,7 @@ attention-factor rule (`config::yarn_mscale_ratio`).
 **Kind:** fixed 2026-12-02 — the former plan 14 (closed 2026-12-08) shipped the
 bounded start-up re-read (`settle_vram_reading`), the placement label, promotion
 at safe points, and the pager drop that restores decode replay. Kept as the
-record of the mechanism the code comments cite: `vram_info` reports
-`heapBudget - heapUsage`, which keeps counting a process that has just exited
-until the driver releases its buffers, so a first-load read within ~150 ms of
-another infr exiting could page every expert layer for the run's whole life or
-refuse it outright; on a 24 GiB card, paging every layer of Qwen3-30B-A3B costs
-59% of decode (88.4 against 217.9 t/s), which is why the promotion path exists.
-`amdgpu.lockup_timeout` is 2000 ms by default on the compute ring here, which is
-what `submit.budget_ms`'s 500 ms assumes.
+record of the mechanism the code comments cite:
 
 Left, none measured or built:
 
@@ -11208,28 +11185,13 @@ Left, none measured or built:
 - **Owner's call:** whether the host tier should be dropped with the pager under
   an explicit `INFR_DRAM_CACHE`. Releasing the tier's pages to the OS needs plan
   15 R3 (a shrinkable arena) first, or drop the tier with a log line until then.
-- Declined: whole re-placement (drop KV and weights, load again: seconds of
-  upload, serve loses its KV and prefix cache, a failure midway leaves no
-  model); only a bigger arena (a fully held paged model still runs the paged
-  kernels without decode replay, 88.4 against 217.9 t/s above); budgeting
-  against the heap size instead of the live `VK_EXT_memory_budget` figure.
 
 ### B-MOE-EXPERT-TILE — batched expert GEMMs take only whole 64-column tiles (2026-11-25)
 
 **Kind:** what the fix for the synthetic deepseek2 Q8_0 NaN left, and what it
 measured on the way.
 
-The batched `MoeFfn` arms' expert GEMMs (`Recorder::matmul_mmq_experts` and
-`matmul_mmq_experts_paged`, every `native_gemm_mmq_*` EXPERT_GRID build) cover
-`n` in whole `MOE_EXPERT_GEMM_TILE_N` tiles (`tilesN = n / BN` in the shaders,
-`expert_grid_x` on the host). An `n_ff_exp` of 32 got no workgroups and 96 lost
-its last 32 columns, so the synthetic deepseek2 file with Q8_0 banks
-(`n_ff_exp` 32) prefilled to NaN from the first chunk past `moe.small_m`. The
-fix sends such a width to the small-m id-GEMV arm
-(`infr_core::tensor::moe_expert_gemm_widths_ok`, read by both adapter arms),
-makes `expert_grid_x_or_refuse` refuse it by name, and caps the model's Vulkan
-prefill chunk at `MOE_SMALL_M_CHUNK_CAP` through the placement pins
-(`moe_small_m_chunk_cap`, read by `ubatch_rows`). Left:
+Left:
 
 - **Kernel tail support was not written.** The other fix is a column guard in
   every `native_gemm_mmq_*` shader: `tilesN` rounded up, the weight-column index
@@ -11265,11 +11227,8 @@ prefill chunk at `MOE_SMALL_M_CHUNK_CAP` through the placement pins
   reference with f32 activations, and it measured about 1e-6 there, so the gap
   is presumably the CPU's int8 activation rounding compounding over two MoE
   layers; not checked against the CPU's `reference()` mode.
-- **Validation layers do not see this class.** The pre-fix repro ran clean under
-  `VK_LAYER_KHRONOS_validation` on the discrete GPU: a zero-workgroup dispatch
-  is legal and an uninitialised read is not flagged. GPU-assisted validation was
-  not tried. The debug build's `alloc_uninit` poison (0xFF, NaN as f32) is what
-  made the symptom a deterministic NaN.
+- **Validation layers do not see this class.** GPU-assisted validation was not
+  tried.
 - **Routing near-ties look like kernel errors on unbiased synthetic files.** A
   sweep of the deepseek2 file with flat routing and no `exp_probs_b` showed
   isolated prompt lengths 1.1 to 2.4 RMS away from the CPU on Vulkan (both arms,

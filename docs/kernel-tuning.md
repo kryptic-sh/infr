@@ -2300,6 +2300,26 @@ keeps the small-batch expert path at any row count. The seam reads it through
 for a device without the int8 dot (a full chunk through the path can hang the
 GPU). `moe_mmq.*` only picks a tile inside the arms.
 
+Recorded 2026-11-25, when the fix for the synthetic deepseek2 Q8_0 NaN landed
+(for backlog B-MOE-EXPERT-TILE):
+
+The batched `MoeFfn` arms' expert GEMMs (`Recorder::matmul_mmq_experts` and
+`matmul_mmq_experts_paged`, every `native_gemm_mmq_*` EXPERT_GRID build) cover
+`n` in whole `MOE_EXPERT_GEMM_TILE_N` tiles (`tilesN = n / BN` in the shaders,
+`expert_grid_x` on the host). An `n_ff_exp` of 32 got no workgroups and 96 lost
+its last 32 columns, so the synthetic deepseek2 file with Q8_0 banks
+(`n_ff_exp` 32) prefilled to NaN from the first chunk past `moe.small_m`. The
+fix sends such a width to the small-m id-GEMV arm
+(`infr_core::tensor::moe_expert_gemm_widths_ok`, read by both adapter arms),
+makes `expert_grid_x_or_refuse` refuse it by name, and caps the model's Vulkan
+prefill chunk at `MOE_SMALL_M_CHUNK_CAP` through the placement pins
+(`moe_small_m_chunk_cap`, read by `ubatch_rows`).
+
+The pre-fix repro ran clean under `VK_LAYER_KHRONOS_validation` on the discrete
+GPU: a zero-workgroup dispatch is legal and an uninitialised read is not
+flagged. The debug build's `alloc_uninit` poison (0xFF, NaN as f32) is what made
+the symptom a deterministic NaN.
+
 `moe_mmq.bm32_max_avg_rows`, `moe_mmq.wide_bn_max_k`, and
 `moe_mmq.wide_bn_small_tile` control tile selection for batched MoE expert MMQ
 GEMMs (`native_gemm_mmq_*_xp*`):

@@ -683,6 +683,26 @@ matched resident share infr is about even on tg128 and ahead at depth and on
 pp512. infr has no knob that pages only some expert layers (placement is all
 resident or all paged), so the share is matched on llama.cpp's side.
 
+Recorded 2026-12-02, when the start-up VRAM re-read and the promotion of paged
+MoE layers landed (for backlog B-PP-SLOW-RUNS), from bench runs on the RX 7900
+XTX and from the amdgpu watchdog default:
+
+`vram_info` reports `heapBudget - heapUsage`, which keeps counting a process
+that has just exited until the driver releases its buffers, so a first-load read
+within ~150 ms of another infr exiting could page every expert layer for the
+run's whole life or refuse it outright; on a 24 GiB card, paging every layer of
+Qwen3-30B-A3B costs 59% of decode (88.4 against 217.9 t/s), which is why the
+promotion path exists. `amdgpu.lockup_timeout` is 2000 ms by default on the
+compute ring here, which is what `submit.budget_ms`'s 500 ms assumes.
+
+Decided with plan 14, 2026-11-25:
+
+Declined: whole re-placement (drop KV and weights, load again: seconds of
+upload, serve loses its KV and prefix cache, a failure midway leaves no model);
+only a bigger arena (a fully held paged model still runs the paged kernels
+without decode replay, 88.4 against 217.9 t/s above); budgeting against the heap
+size instead of the live `VK_EXT_memory_budget` figure.
+
 ### 3.9 Locks and panics in the CPU expert pager
 
 Recorded 2026-11-16 and 2026-11-17, after a broken bank stride hung a test for

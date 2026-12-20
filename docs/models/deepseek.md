@@ -1061,6 +1061,30 @@ only three commits in that range (a submission-batching fix,
 `GATED_LINEAR_ATTN`, and a `topk_moe` fusion extension), so none of them touched
 its capability probing; no other subsystem was diffed.
 
+## The attention temperature and the MLA magnitude: oracle findings
+
+Recorded 2026-11-25, when `Op::AttnTemp` and the MLA rope magnitude landed (for
+backlog B-ATTN-TEMP), from runs of the synthetic Mistral-Large-3 and deepseek2
+files against llama.cpp and the CPU reference:
+
+- **llama.cpp's CPU flash-attention path rounds the query to f16**, which put it
+  4e-3 (max logit difference) from infr on the synthetic Mistral-Large-3 file at
+  an f32 KV cache; with `--flash-attn off` the two are 4e-6 apart (measured
+  2026-11-25, `030ebb5`). An oracle fixture that should judge differences below
+  that needs the flag, as `synthetic_mistral_large3_*` does.
+- **`synthetic_deepseek2_mla_magnitude_without_a_multiplier_matches_the_reference`
+  holds to `NO_MULTIPLIER_TOL` (2e-4) of the logit rms**, because moving the
+  twin's gain by one f32 ulp moved that file's logits by up to 1.12e-4 of their
+  rms (measured). The power-of-two cases agree to the bit.
+
+Quantizing the oracle file's experts to Q8_0 so llama.cpp sees the batched chunk
+was tried and left: infr's CPU then missed llama.cpp by 2.08e-2 / 1.31e-2 /
+7.5e-4 at 16 / 17 / 40 tokens (f32 KV, flash attention off), with the
+temperature off as far apart at 16 tokens, so the gap is the expert activations'
+int8 rounding (infr's float reference backend was 4.3e-2 to 5.2e-2 away), not
+the temperature, and too wide to judge a row mapping (the per-head red moved the
+f32 oracle by 5.9e-3). Measured 2026-11-25.
+
 ## What was not covered
 
 - `deepseek2-ocr` — out of scope.

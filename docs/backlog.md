@@ -3294,10 +3294,10 @@ Plan 23 S5d2 later fitted the same unit's accumulate bit for bit on RADV (Mesa
 26.3.1) (`coopmat_rdna3_step` in `crates/infr-vulkan/src/kernel_precision.rs`):
 a negative addend enters one quantum toward −∞ of the pair's alignment exponent,
 so the zero-weight case is one instance of it, emulated per kernel
-(`Order::CoopmatRdna3`). See `B-XTX-COOPMAT-ACCUM-NOISE`. Whether the two
-drivers share the rule is untested. Open: the whole-model emulation
-(`CpuBackend::reference_emulating`) does not model it, and plan 38 S2 decides
-with plan 23 whether it should.
+(`Order::CoopmatRdna3`). See `docs/testing/gpu-tolerance.md`, "The RDNA3
+cooperative-matrix accumulate". Whether the two drivers share the rule is
+untested. Open: the whole-model emulation (`CpuBackend::reference_emulating`)
+does not model it, and plan 38 S2 decides with plan 23 whether it should.
 
 ### B-EMULATION-S3B-GAPS — what plan 23 S3b's emulated reference leaves (2026-12-06)
 
@@ -3551,6 +3551,9 @@ by row, `attn_nc_fa`'s and the flash kernels' f32-versus-f16 choices, and why
 the GEMVs' `precise` was added.
 
 ### B-XTX-COOPMAT-ACCUM-NOISE — the RX 7900 XTX's coopmat GEMMs accumulate 4 to 12 times noisier than f32 (2026-12-09)
+
+The RMS table behind the heading's "4 to 12 times" and the fit are in
+`docs/testing/gpu-tolerance.md`, "The RDNA3 cooperative-matrix accumulate".
 
 **Still untested**, which is why the entry stays:
 
@@ -4128,49 +4131,48 @@ are `tolerance::DEEP_TABLE`.
   is measured past grows with the depth of the cache, where agents run, so it is
   a defect to investigate, not a cost to keep (B-LONG-CONTEXT-PRIORITY,
   B-LONG-CONTEXT-AUDIT, whose item 1 is the q8 cache's dequant prepass):
-  - **Qwen3-0.6B KvQ8 (`gpu-kv-q8-float`)**, the largest. KL 7.26e-2 (short
-    3.9e-2, deep 1.5e-1), cosine 0.927 (short 0.9479, deep 0.8539) and logit
-    deviation 5.42e-2 (short 3.1e-2, deep 8.2e-2) on the RX 7900 XTX with
-    `INFR_NO_COOPMAT=1` (the KL and cosine in the decode, the deviation in the
-    prefill), and mean 3.19e-3 (short 2.5e-3, deep 6.4e-3) on the card at its
-    defaults, decode, where the KL is 3.25e-2: all measured past. The reference
-    runs the same q8 cache, so this is the GPU's q8 path (the f16 dequant
-    prepass and f16 attention) drifting from the CPU's with depth. The q8 cache
-    is what a user sets (`INFR_KV_TYPE_K/V=q8_0`) to fit a long context; the
-    engine no longer turns it on by itself.
-  - **Qwen3-0.6B Float.** KL 9.66e-5, measured past (short 8.5e-5, deep 2.0e-4;
-    RX 7900 XTX at its defaults, `gpu-float-ub32`, decode; without its
-    cooperative matrices at most 6.4e-5). Margin only: mean 6.56e-6 (short
-    7.3e-6, deep 1.4e-5), cosine 0.999917 (short 0.9999, deep 0.9998), logit
-    deviation 1.61e-3 (short 1.9e-3, deep 2.5e-3).
-  - **Qwen3-0.6B Int8.** Margin only, the cosine: 0.9757 (short 0.9687, deep
-    0.9514; `INFR_NO_COOPMAT=1`, decode).
-  - **Qwen3.5-0.8B Float.** KL 2.12e-5, measured past (short 1.8e-5, deep
-    4.3e-5; RX 7900 XTX at its defaults, `gpu-float`, prefill). Margin only:
-    mean 1.78e-6 (short 2.5e-6, deep 3.6e-6), logit deviation 8.08e-4 (short
-    1.1e-3, deep 1.3e-3), and the rank, 1 at an exact tie (short 1, deep 3).
-    Without the cooperative matrices, and on the iGPU, the same runs measure
-    below 1e-6, so the distance is the cooperative-matrix f16 prefill path's at
-    depth.
+  - **Qwen3-0.6B KvQ8 (`gpu-kv-q8-float`)**, the largest: KL, cosine, logit
+    deviation and mean (3.19e-3, short 2.5e-3) all measured past (the figures
+    are in "At depth" and the `DEEP_TABLE` comment). On the RX 7900 XTX at its
+    defaults, decode, the KL is 3.25e-2. The reference runs the same q8 cache,
+    so this is the GPU's q8 path (the f16 dequant prepass and f16 attention)
+    drifting from the CPU's with depth. The q8 cache is what a user sets
+    (`INFR_KV_TYPE_K/V=q8_0`) to fit a long context; the engine no longer turns
+    it on by itself.
+  - **Qwen3-0.6B Float.** KL measured past (RX 7900 XTX at its defaults,
+    `gpu-float-ub32`, decode; without its cooperative matrices at most 6.4e-5).
+    Margin only: mean, cosine and logit deviation.
+  - **Qwen3-0.6B Int8.** Margin only, the cosine.
+  - **Qwen3.5-0.8B Float.** KL measured past (RX 7900 XTX at its defaults,
+    `gpu-float`, prefill). Margin only: mean, logit deviation and the rank (1 at
+    an exact tie). Without the cooperative matrices, and on the iGPU, the same
+    runs measure below 1e-6, so the distance is the cooperative-matrix f16
+    prefill path's at depth.
   - Every other limit of every deep row is at or inside the short row's.
 - **Not measured for the deep rows**: forced wave64, the tuning rows off, and
-  any device but the Windows box's two AMD GPUs (no Intel or RDNA4 run).
+  RDNA4 at the default chunk height (the RX 9060 XT's depth-16384 runs are
+  Qwen3-0.6B at forced chunk heights: Int8, Float and KvQ8 at ub4 under the AMD
+  Windows driver, and Float at ub3 to ub7 (plus Int8 at ub4) under RADV, both in
+  "At depth"; no gemma-3 or Qwen3.5 run). The rows were set on the Windows box's
+  two AMD GPUs; the later RADV, Intel Xe1 and MX550 runs are in "At depth".
 - **Runs on the RADV box and the Intel laptop (2026-12-01 and 2026-12-02), and
   where the deep case's host-memory figure comes from:** recorded in
   `docs/testing/gpu-tolerance.md`, "At depth".
-- **The Raphael iGPU under RADV, partly (2026-12-02).** The run was stopped at
-  50 minutes during the KvQ8 configuration (the second of three per model), so
-  that leg and gemma-3 are still owed there; the CPU reference alone takes about
-  6 minutes per configuration on this box's 32 threads, and the iGPU's 2 CUs
-  dominate the rest.
+- **The Raphael iGPU under RADV, partly (2026-12-02).** Qwen3-0.6B on `Vulkan1`
+  ran Float (recorded in "At depth", "Recorded 2026-12-01 and 2026-12-02"). The
+  run was stopped at 50 minutes during the KvQ8 configuration (the second of
+  three per model), so that leg and gemma-3 are still owed there; the CPU
+  reference alone takes about 6 minutes per configuration on this box's 32
+  threads, and the iGPU's 2 CUs dominate the rest.
 - **The Intel laptop's host RAM now blocks most of the deep case (2026-12-14).**
-  This laptop is the only box with these two GPUs, so nothing else can run those
-  cells. **Two ways to close it:** more RAM in the laptop, or a lower host peak
-  for the deep gate's CPU reference: an f16 or streamed reference KV (the
-  reference's numerics would change, so it needs its own accuracy argument), or
-  computing the reference first and freeing it before the device run on the
-  integrated GPU, so the two are not counted together. Not measured: the real
-  peak against the estimate (`docs/testing/gpu-tolerance.md`, "At depth").
+  The runs are in "At depth", "Recorded 2026-12-14". This laptop is the only box
+  with these two GPUs, so nothing else can run those cells. **Two ways to close
+  it:** more RAM in the laptop, or a lower host peak for the deep gate's CPU
+  reference: an f16 or streamed reference KV (the reference's numerics would
+  change, so it needs its own accuracy argument), or computing the reference
+  first and freeing it before the device run on the integrated GPU, so the two
+  are not counted together. Not measured: the real peak against the estimate
+  (`docs/testing/gpu-tolerance.md`, "At depth").
 - **Not covered by the deep case**: Qwen3-1.7B, Llama-3.2-1B, LFM3, ERNIE and
   every MoE model (no deep rows); the int8 kernels at `SMALL_UBATCH` and the
   static per-token decode (`deep_runs_for` leaves them out as running the same
@@ -5055,26 +5057,25 @@ To do, in order:
 ### B-IQ4XS-DECODE-GEMV — IQ4_XS decode on RADV RDNA4 has no measurement since it joined the int8 decode set (2026-11-30)
 
 **Kind:** measured gap, since partly addressed; the RADV re-measurement is owed.
-
-`decode_gemv_bw` has no column for IQ4_XS's own int8 decode builds, so what
-model decode gets for IQ4_XS on this driver is still unmeasured. Q4_K's RM2
-build is below its tree on every shape here, so an RM2 build for IQ4_XS is
-unlikely to pay under this driver.
-
-Since then IQ4_XS joined the int8 decode set: `mmv_mw.decode_int8@iq4_xs` is
-default `true` (`ef20a542`, with `native_mmv_mrow_iq4xs_{m4,o4_m4}_res` builds)
-and `8bf7adb8` staged its codebook in LDS and fused the header reads, on the RX
-7900 XTX under the AMD Windows driver (`docs/perf/devices/rx7900xtx-amdwin.md`).
+The baselines (RADV on the RX 9060 XT, Mesa 25.3.5, and the AMD Windows driver
+on the same card) are in `docs/perf/vulkan-decode.md`, "IQ4_XS decode GEMV
+baselines". Since those runs IQ4_XS joined the int8 decode set: `ef20a542` added
+the `native_mmv_mrow_iq4xs_{m4,o4_m4}_res` builds behind
+`mmv_mw.decode_int8@iq4_xs` (on by default, `docs/kernel-tuning.md`), and
+`8bf7adb8` staged its codebook in LDS and fused the header reads, on the RX 7900
+XTX under the AMD Windows driver (`docs/perf/devices/rx7900xtx-amdwin.md`).
 `decode_gemv_bw` carries IQ4_XS shapes (`q -iq4x`, `k/v-iq4`, `qkv-iq4`,
 `o  -iq4`, `g+u-iq4`, `dn -iq4`). Still open:
 
 - Re-run the IQ4_XS columns under RADV on the RX 9060 XT, and read a model's
-  IQ4_XS decode profile there, to see whether the int8 path closed the gap above
-  (the earlier RADV Q4_K result was that int8 lost to float RM2 on most shapes,
-  so it is not a given).
+  IQ4_XS decode profile there, to see whether the int8 path closed the RADV gap
+  to Q4_K in the baseline (the earlier RADV Q4_K result was that int8 lost to
+  float RM2 on most shapes, so it is not a given).
 - If it did not, an RM2 build for IQ4_XS (bit identical to tree, as RM is for
   Q4_K and Q6_K) is the remaining candidate; the int8 path changes the result
-  and was held to the tolerance gate when it landed.
+  and was held to the tolerance gate when it landed. On the RX 9060 XT under the
+  AMD Windows driver (the 2026-12-08 run) Q4_K's RM2 build is below its tree on
+  every shape, so an RM2 build for IQ4_XS is unlikely to pay there.
 - IQ4_XS's int8 decode builds in `decode_gemv_bw` (unmeasured), for the figure
   model decode gets under the AMD Windows driver on the RX 9060 XT.
 

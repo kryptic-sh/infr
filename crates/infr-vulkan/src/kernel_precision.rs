@@ -793,8 +793,9 @@ fn coopmat_alignment_exponent(pair: [(f16, f16); 2]) -> Option<i32> {
 }
 
 /// One step of RDNA3's WMMA accumulate: the accumulator `acc` and the products of the operand
-/// pairs `(x, w)` at K = 2i and 2i + 1. The rule as fitted (`B-XTX-COOPMAT-ACCUM-NOISE` has what
-/// it was fitted on and what it was not):
+/// pairs `(x, w)` at K = 2i and 2i + 1. The rule as fitted (docs/testing/gpu-tolerance.md, "The
+/// RDNA3 cooperative-matrix accumulate", has what it was fitted on, `B-XTX-COOPMAT-ACCUM-NOISE` in
+/// docs/backlog.md what it was not):
 ///
 /// - `E` is the largest of each nonzero product's operand-exponent sum plus
 ///   [`COOPMAT_PRODUCT_HEADROOM`] and, when `acc` is not zero, `acc`'s own exponent; the quantum is
@@ -2118,7 +2119,7 @@ fn a_wrongly_modelled_order_disagrees_with_the_gpu() {
 /// [`exact_inputs`] at m = 64 and k = 512. Each is set under what that unit's rule measures against
 /// a plain sum on the host (`plain_f32_and_the_coopmat_accumulates_disagree_on_most_exact_inputs`);
 /// the measured shares of both are in docs/testing/gpu-tolerance.md, "The RDNA4 cooperative-matrix
-/// accumulate" (RDNA3's unit is in `B-XTX-COOPMAT-ACCUM-NOISE`).
+/// accumulate" (RDNA3's unit is in "The RDNA3 cooperative-matrix accumulate" there).
 fn min_coopmat_rne_disagreement_percent(unit: CoopmatUnit) -> Option<usize> {
     match unit {
         CoopmatUnit::Rdna3 => Some(90),

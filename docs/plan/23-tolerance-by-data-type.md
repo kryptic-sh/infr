@@ -193,7 +193,7 @@ a negative activation times a zero weight one f32 step toward −∞
 operands exactly still differs from that path by this bias. S5d2 fitted and
 models the accumulate per kernel (`Order::CoopmatRdna3`); the whole-model
 emulation does not, and plan 38 S2 decides with this plan whether it should
-(`B-XTX-COOPMAT-ACCUM-NOISE`).
+(`B-COOPMAT-NEG-ZERO-PRODUCT`).
 
 **Risks:** an emulator that shares a bug with the kernel (mitigated by the f32
 anchor, emulators written from the spec, and known-answer tests); a kernel whose

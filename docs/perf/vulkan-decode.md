@@ -516,6 +516,10 @@ compiler handles that array and those loops worse.
 
 ## IQ4_XS decode GEMV baselines (2026-11-30, 2026-12-08)
 
+Recorded 2026-11-30 and 2026-12-08, before IQ4_XS joined the int8 decode set:
+`ef20a542` added its int8 decode builds and `mmv_mw.decode_int8@iq4_xs` is on by
+default, so model decode no longer runs the tree kernel these tables measure.
+
 In the RADV `decode_gemv_bw` run in B-AMDWIN-Q4K-GEMV (RX 9060 XT, Mesa 25.3.5,
 `main` at `5ac0d13f`, 3 runs), IQ4_XS had only its tree build (`native_iq4xs`)
 and ran a float kernel in model decode. Its tree means against Q4_K's tree on

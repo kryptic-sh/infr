@@ -839,14 +839,15 @@ prompt 0 (`gpu`, `INFR_TOL_REFCACHE=on`) showed that
 `gemm.coopmat_fresh_acc=true` worsens first-position max KL by +28% (`1.2284e-4`
 to `1.5718e-4`) and prefill max KL by 2.2x (`1.1512e-5` to `2.5408e-5`),
 confirming RDNA3's excess is not the RDNA4 accumulate-bias bug
-(`B-XTX-COOPMAT-ACCUM-NOISE`), whereas `gemm.float_coopmat=false` drops
-first-position max KL 321x (`3.8309e-7`, `cos_min=1.000000`), prefill max KL 33x
-(`3.4986e-7`), and decode max KL 9.5x (`3.0951e-7`), and passes the full
-`gpu_seam_tolerance_lfm3` gate (all 9 `lfm3-f16` shadow cells PASS, `lfm3-f16`
-greedy `116/116`, `lfm3-q4` passes with zero stale defects). Prefill cost on
-`LFM3-1.7B-F16` (ABBA, `-r 3`, under `gatr perf`): `pp512@d0` `5322.12` to
-`4205.86` t/s (`0.790x`, `-21.0%`), `pp512@d16384` `4775.13` to `3807.41` t/s
-(`0.797x`, `-20.3%`); K-quant models are unaffected. The per-run table is in
+(`docs/testing/gpu-tolerance.md`, "The RDNA3 cooperative-matrix accumulate"),
+whereas `gemm.float_coopmat=false` drops first-position max KL 321x
+(`3.8309e-7`, `cos_min=1.000000`), prefill max KL 33x (`3.4986e-7`), and decode
+max KL 9.5x (`3.0951e-7`), and passes the full `gpu_seam_tolerance_lfm3` gate
+(all 9 `lfm3-f16` shadow cells PASS, `lfm3-f16` greedy `116/116`, `lfm3-q4`
+passes with zero stale defects). Prefill cost on `LFM3-1.7B-F16` (ABBA, `-r 3`,
+under `gatr perf`): `pp512@d0` `5322.12` to `4205.86` t/s (`0.790x`, `-21.0%`),
+`pp512@d16384` `4775.13` to `3807.41` t/s (`0.797x`, `-20.3%`); K-quant models
+are unaffected. The per-run table is in
 [`perf/devices/rx7900xtx-radv.md`](perf/devices/rx7900xtx-radv.md). Set
 `gemm.float_coopmat=true` to restore the coopmat GEMMs on RDNA3 RADV.
 
@@ -1072,14 +1073,15 @@ their floor.
 
 **Reading.** RDNA4's coopmat accumulate error is one-signed: the mean is −0.63
 (`gemm_proj` m=4) to −0.97 (`native_gemm_warp_f16_sk`) of the RMS. The RX 7900
-XTX's RDNA3 unit is zero-mean (means −0.186 to +0.210 in `docs/backlog.md`,
-B-XTX-COOPMAT-ACCUM-NOISE). RDNA4's accumulate is now fitted and modelled as
-`CoopmatUnit::Rdna4` in the per-kernel harness (`B-RDNA4-COOPMAT-ACCUM`, the
-one-signed bias is its plain floor on every addend); the whole-model emulation
-(infr-cpu) still models no coopmat unit. The earlier inference, that a bias adds
-up across layers where zero-mean noise averages out, no longer explains the XTX
-result: the XTX fails `lfm3-f16`'s first position too
-(`docs/testing/gpu-tolerance.md`, "linux-xtx"), and its unit is zero-mean.
+XTX's RDNA3 unit is zero-mean (means −0.186 to +0.210 in
+`docs/testing/gpu-tolerance.md`, "The RDNA3 cooperative-matrix accumulate").
+RDNA4's accumulate is now fitted and modelled as `CoopmatUnit::Rdna4` in the
+per-kernel harness (`B-RDNA4-COOPMAT-ACCUM`, the one-signed bias is its plain
+floor on every addend); the whole-model emulation (infr-cpu) still models no
+coopmat unit. The earlier inference, that a bias adds up across layers where
+zero-mean noise averages out, no longer explains the XTX result: the XTX fails
+`lfm3-f16`'s first position too (`docs/testing/gpu-tolerance.md`, "linux-xtx"),
+and its unit is zero-mean.
 
 The run length below is a **model, not a measurement**: the fitted rule
 (`rdna4d.py`) over f16-rounded `N(0,1)` activations times `0.02 N(0,1)` weights,

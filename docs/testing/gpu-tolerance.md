@@ -1185,11 +1185,11 @@ plan 23 S8's known-defects list and follow-up kernel/emulation fixes):
      `Vulkan1` pass (`Vulkan1` `qwen3-0.6b` p0 decode `kl_max = 1.7958e-3` vs
      `offset = 2.0649e-3` / `bound = 5.1622e-3`, `0.35x`).
    - Root cause: on `Vulkan0`, prefill computes in `F16-operand` (RDNA3 WMMA
-     coopmat, whose accumulate rounding (`B-COOPMAT-NEG-ZERO-PRODUCT`,
-     `B-XTX-COOPMAT-ACCUM-NOISE`) is modelled per kernel, not whole-model)
-     before quantizing K/V into `q8_0`; 1-ulp prefill perturbations flip `q8_0`
-     KV codes that amplify at decode position 33. Tracked for S8 / RDNA3 WMMA
-     whole-model emulation evaluation.
+     coopmat, whose accumulate rounding (`B-COOPMAT-NEG-ZERO-PRODUCT`, "The
+     RDNA3 cooperative-matrix accumulate") is modelled per kernel, not
+     whole-model) before quantizing K/V into `q8_0`; 1-ulp prefill perturbations
+     flip `q8_0` KV codes that amplify at decode position 33. Tracked for S8 /
+     RDNA3 WMMA whole-model emulation evaluation.
 
 3. **P2 (emulation coverage gap, `NotEmulated`) — `exl3-qwen3-0.6b-3.0bpw` on
    BOTH `Vulkan0` and `Vulkan1` (`gpu`, `gpu-ub32`, `gpu-float-static`, all 3
@@ -1790,6 +1790,10 @@ too. The Q4_K_M models are unaffected: K-quant dtypes do not take this setting.
 
 ## The RDNA3 cooperative-matrix accumulate
 
+Recorded 2026-12-09, when plan 23 S5d measured the RX 7900 XTX's
+cooperative-matrix GEMMs and S5d2 fitted their accumulate bit for bit and
+modelled it in the per-kernel harness.
+
 Plan 23 S5d's per-kernel harness (`kernel_precision.rs`, `float_gemm_coopmat`),
 on `Vulkan0` (RX 7900 XTX, RADV, Mesa 26.3.1), measured the f16-operand
 cooperative-matrix GEMMs against a host f32 sum of the same rounded products.
@@ -1805,10 +1809,10 @@ The RMS error, in units of `u·Σ|t|`, over that floor:
 | `native_gemm_warp_bf16_n128` m=130 k=512  | 1.3726 | 5.6773  | 4.14      | +0.003      |
 | `native_gemm_warp_bf16_n128` m=64 k=4096  | 1.4116 | 16.3961 | 11.61     | −0.186      |
 
-This is the unit behind the XTX's other tolerance misses today: native EXL3's
-prefill (fixed by routing it to the fma GEMM, `18d0cdb9`) and
-`B-TOL-QWEN3-UB32-XTX`. Owner's decision (2026-12-09): model the accumulate
-rounding in the emulation, not a wider bound.
+This is the unit behind the XTX's other tolerance misses then: native EXL3's
+prefill (fixed by routing it to the fma GEMM, `18d0cdb9`) and the Qwen3 ub32
+prefill miss (backlog `B-TOL-QWEN3-UB32-XTX`). Owner's decision (2026-12-09):
+model the accumulate rounding in the emulation, not a wider bound.
 
 **Fitted and emulated (plan 23 S5d2, 2026-12-09).** The rule is
 `coopmat_rdna3_step` in `kernel_precision.rs` (its doc states it), summed by
@@ -1834,12 +1838,12 @@ RX 9060 XT under RADV and modelled in the per-kernel harness.
 
 The LFM3-F16 first-position diagnosis (`B-LFM3-F16-COOPMAT-PREFILL-FIRST` in
 `docs/backlog.md`) localised the bias to the coopmat GEMMs; RDNA3's accumulate
-was fitted the same way (`B-XTX-COOPMAT-ACCUM-NOISE`). Fitted on the RX 9060 XT
-(RADV GFX1200, Mesa 26.3.1); the harness models it as `CoopmatUnit::Rdna4`
-(selected for the `AmdRdna4` architecture bucket), `coopmat_rdna4_group` /
-`coopmat_rdna4_step` / `coopmat_rdna4_dot`, and `Order::CoopmatRdna4`, which is
-the floor of `float_gemm_coopmat` on such a device (the same
-`coopmat_split_k_sum` split-K form as RDNA3).
+was fitted the same way ("The RDNA3 cooperative-matrix accumulate", above).
+Fitted on the RX 9060 XT (RADV GFX1200, Mesa 26.3.1); the harness models it as
+`CoopmatUnit::Rdna4` (selected for the `AmdRdna4` architecture bucket),
+`coopmat_rdna4_group` / `coopmat_rdna4_step` / `coopmat_rdna4_dot`, and
+`Order::CoopmatRdna4`, which is the floor of `float_gemm_coopmat` on such a
+device (the same `coopmat_split_k_sum` split-K form as RDNA3).
 
 **The rule.** One K = 16 WMMA step takes its four 4-wide K groups in the order K
 offsets 0..3, 8..11, 4..7, 12..15 (not K order). A group, given the accumulator:

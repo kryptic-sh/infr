@@ -939,7 +939,8 @@ const KV_VULKAN_PREFIXES: usize = 8;
 /// V=q8_0 on the integrated GPU. A GPU row scored against the CPU's PREVIOUS row — a cache that
 /// served the wrong position — measured about 0.5 for every format, so the floor sits far from
 /// both. A uniform error of a few percent in a stored block scale stays above every floor; the
-/// measurements are in `docs/backlog.md` § B141.
+/// measurements are in `docs/testing/gpu-tolerance.md`, "The exact and cosine GPU tests: what G4
+/// did with each".
 const KV_VULKAN_COSINE_MIN: f64 = 0.98;
 
 /// [`KV_VULKAN_COSINE_MIN`] for the 3- to 5-bit formats (the 4- and 5-bit block quants, iq4_nl,

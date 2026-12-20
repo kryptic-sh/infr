@@ -1246,12 +1246,13 @@ what the model's name suggests, and the reason the 8-row fix was a tier choice
 
 **Why the experts are not the first suspect, yet.** Under the AMD Windows driver
 the experts' int8 coopmat prefill tier runs, and B184's Windows profile put the
-distance elsewhere; under RADV that tier is **off**, because B231 measured it
-losing 11.5% on Qwen3-1.7B Q4_K_M and 7.5% on Qwen3-8B Q6_K (it passes its
-parity, so this is a RADV throughput result, not an accuracy one). B231 measured
-the dense GEMM, not the expert GEMV, so whether an int8 expert tier would pay
-under RADV is **unmeasured** — it is the one experiment that could move the
-MoE's prefill without touching attention.
+distance elsewhere; under RADV that tier is **off**, because it lost 11.5% on
+Qwen3-1.7B Q4_K_M and 7.5% on Qwen3-8B Q6_K (`docs/kernel-tuning.md`, the
+`gemm_i8cm_kq` RADV paragraph; it passes its parity, so this is a RADV
+throughput result, not an accuracy one). That measurement was of the dense GEMM,
+not the expert GEMV, so whether an int8 expert tier would pay under RADV is
+**unmeasured** — it is the one experiment that could move the MoE's prefill
+without touching attention.
 
 **What is left, in order:**
 

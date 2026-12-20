@@ -11137,8 +11137,10 @@ covered. The Metal sites compile for the Apple target but were not run.
   `KV_VULKAN_PREFIXES` prefixes of `kv_check_prompt` (each a batched prefill
   that writes the cache, then one decode step that reads it) must differ from
   the Vulkan f16 cache's, and must reach a per-bit-width cosine floor against
-  the CPU reference backend running the same format. Measured 2026-11-13 on
-  Qwen3-0.6B; each item names its device. What it leaves uncovered:
+  the CPU reference backend running the same format. The f32 cache's exemption
+  and the scale-error probe are recorded in `docs/testing/gpu-tolerance.md`,
+  "The exact and cosine GPU tests: what G4 did with each". What it leaves
+  uncovered:
   - **The coopmat prefill attention tiers are never reached.**
     `verify_dense_vulkan` sizes the KV cache at the prompt plus two rows, and
     the flash and nonfa tiers each need the KV length rounded up to their tile
@@ -12651,17 +12653,12 @@ the packed route's absence) so both are tested on one machine.
 
 **Tag:** vulkan · perf · **Blocked on:** nothing; each item is its own slice
 
-**Swept 2026-12-02** (`infr compare --sweep`, RX 7900 XTX under Mesa RADV
-26.3.1, llama.cpp `89a6a470` with `-DGGML_VULKAN=ON`, `build-vulkan` in
-`ref/llama.cpp`, static, r=3): the dense models are ahead — pp512 1.28x on
-Qwen3-1.7B Q4_K_M and 1.07x on Qwen3-8B Q6_K, tg128 1.02x and 1.04x, tg64@d4096
-1.09x and 1.04x, pp4@d4096 1.42x and 1.39x; Qwen3-0.6B is 1.48x on pp512 but
-**0.92x on tg128**. The MoE model is behind on every ar-shaped metric:
-Qwen3-30B-A3B Q4_K_M pp512 3921 against 4192 (**0.94x**), tg128 217 against 243
-(**0.90x**), tg64@d4096 184 against 200 (**0.92x**), pp4@d4096 1.02x. This is
-the RADV column of the gap this entry describes; the paragraphs below are the
-AMD Windows driver's, and the experts' int8 prefill tier the Windows driver runs
-is off here (B231 measured it losing 7.5-11.5% under RADV), which is the first
+The RADV column of this gap is the 2026-12-12 sweep in
+`docs/perf/devices/rx7900xtx-radv.md` (run 1): the Qwen3-30B-A3B MoE row is
+behind llama.cpp at pp512 (0.94), tg128 (0.88) and tg64@d4k (0.91). The
+paragraphs below are the AMD Windows driver's, and the experts' int8 prefill
+tier the Windows driver runs is off under RADV (the dense GEMM lost there:
+`docs/kernel-tuning.md`, the `gemm_i8cm_kq` RADV paragraph), which is the first
 difference to explain in the prefill row.
 
 Measured on the RX 7900 XTX with the AMD Windows driver (not RADV), pp512 / tg,
@@ -12673,28 +12670,29 @@ ms against llama.cpp's 129.4 ms; what is left, largest first:
 - **Dense K-quant prefill now runs on int8 coopmat (2026-11-15, CHANGELOG); what
   that slice left:**
   - The GEMM is gated on the AMD proprietary driver (`i8cm_kq_ready`). RADV
-    RDNA3/RDNA4 was not measured; the old Q8_0 int8 kernel lost to f16 there
+    RDNA4 was not measured; the old Q8_0 int8 kernel lost to f16 there
     (`docs/perf/playbook.md`), but that kernel staged a 16-column tile per
     workgroup and is not evidence about this one. Measure there before widening.
-    **Measured on RDNA3 RADV 2026-12-02 (B231): the tier arms and passes its
-    parity there, and it loses prefill — 11.5% on Qwen3-1.7B Q4_K_M, 7.5% on
-    Qwen3-8B Q6_K — so it is not widened to RADV.**
-  - Q8_0, Q4_0/Q5_0/Q4_1/Q5_1, IQ4_NL/IQ4_XS, MXFP4 and Q3_K prefill still
-    dequantize into `native_gemm_warp_*`; llama.cpp runs all of them on the same
-    int8 coopmat MMQ on RDNA3. Each is a weight decode in `prefetch` /
-    `store_to_shared` of `native_gemm_i8cm_kq.comp` plus a build; the existing
-    `native_gemm_i8cm_q8_0.comp` measurement kernel would then be redundant.
+    RDNA3 RADV was measured and declined (`docs/kernel-tuning.md`, the
+    `gemm_i8cm_kq` RADV paragraph).
+  - Q5_0, Q5_1 and MXFP4 have no int8 coopmat build. Q5_0 and Q5_1 prefill
+    dequantize into `native_gemm_warp_*`; MXFP4 has no warp build
+    (`native_gemm_warp_kernel_name` returns `None` for it). llama.cpp runs all
+    of them on the same int8 coopmat MMQ on RDNA3. Each is a weight decode in
+    `prefetch` / `store_to_shared` of `native_gemm_i8cm_kq.comp` plus a build.
+  - Q8_0 runs on the kq GEMM wherever `gemm_i8cm_kq.enabled` is on (the
+    `amd-proprietary-i8cm-kq` row). `native_gemm_i8cm_q8_0.comp` is reached only
+    through the `gemm.i8_coopmat_q8` opt-in (off by default, set by no row),
+    which wins over the kq tier for Q8_0 in `quant_linear` (`adapter.rs`). It
+    also carries the `INFR_I8_ROW_SCALE` experiment and a `-DSTREAMED` twin, so
+    retiring it means moving that experiment first.
   - The MoE expert GEMMs (`native_gemm_mmq_q4k_xp` and siblings, dp4a) do not
     use it; the streamed dense path does since 2026-11-15
     (`internals/disk-streaming.md` §9, step 4). llama.cpp's
     `matmul_id_subgroup_q4_k_q8_1` is the expert analogue.
-  - No split-K variant; no tile between the two was tried.
+  - No split-K variant; no tile between the two was tried (the tile figures are
+    in `docs/kernel-tuning.md`, the `gemm_i8cm_kq` tile paragraph).
   - Precision: B192 has the measured cost on real text.
-  - The gate is `DriverId::AMD_PROPRIETARY`, which Linux AMDGPU-PRO reports too;
-    only the Windows driver was measured. On those devices the int8
-    accumulator-layout probe (`verify_i8_coopmat_layout`) now runs at init by
-    default, where it used to run only under `INFR_I8_COOPMAT=1`; a failure logs
-    an error and leaves the int8 GEMMs off.
   - Q6_K reads `d` and its scale pair as the whole 32-bit word holding them, as
     `native_decode.glsl`'s `ru16` does: for a word-aligned superblock the `d`
     word runs 2 bytes past the superblock's end. That stays in bounds because
@@ -12712,14 +12710,12 @@ ms against llama.cpp's 129.4 ms; what is left, largest first:
   id-indexed expert GEMVs are close; per-token device time (no replay) is below
   the wall time, so part of the rest is host/submit side and was not profiled.
   Qwen3-30B-A3B decode per-op is at or below llama.cpp's.
-- **Decode, like for like (2026-12-01).** Those decode figures came from infr
-  decoding the model's own tokens. Since `infr bench` decodes llama-bench's
-  random ids (`docs/perf/benchmarking.md`), the gap still stands: Qwen3-30B-A3B
-  tg64 d0 on the XTX is 165.0 against 202.7 (−18.6%), and ERNIE on the RX 9060
-  XT under RADV is in `perf/vulkan-long-context.md`, "ERNIE re-measured" (three
-  alternated rounds, main `440c828e`). The per-op parity above says the
-  remainder is outside the expert GEMVs: profile a whole decode token against
-  llama.cpp's, host and submit side included, before choosing a kernel.
+- **Decode, like for like (2026-12-01).** The Qwen3-30B-A3B tg64 d0 gap on the
+  XTX stands (`docs/perf/benchmarking.md`), and ERNIE on the RX 9060 XT under
+  RADV is in `perf/vulkan-long-context.md`, "ERNIE re-measured". The per-op
+  parity above says the remainder is outside the expert GEMVs: profile a whole
+  decode token against llama.cpp's, host and submit side included, before
+  choosing a kernel.
 
 **Paged decode throughput** is no longer here: the early-submit cadence
 (`paging.early_submit`) replaced the overlap the accidental watchdog split used
@@ -12728,7 +12724,7 @@ options it points to are in `docs/plan/06-pager-eviction.md` ("A paged decode
 step, host and GPU" and step 5). What that slice found and left is B185.
 
 **Not re-measured:** the README / `docs/perf/results.md` table, which is a RADV
-snapshot; nothing here was run on RADV.
+snapshot.
 
 ### B185 — what the paged early-submit slice found and left (2026-11-14)
 
@@ -13588,12 +13584,11 @@ gemma-3-1b (rows re-set on RADV 2026-11-23):
   and hold the Float runs to the fine row there.
 - **The f16 cooperative-matrix prefill path's accuracy cost is unfixed:**
   gemma's Float runs on the RX 7900 XTX (RADV) measure 1.02e-2 worst KL where
-  the f32-operand path measures 7.14e-4 (B231: no tuning row matches RADV).
-  Option: run a prefill's first positions through f32-operand kernels; a handful
-  of rows is not reliably enough, it costs short-prompt prefill speed, and its
-  size needs the first-rows curve on a GPU and more than one prompt. Also not
-  done: the split-K builds against a host model, and a planted bug that lives
-  only in a cooperative-matrix GEMM.
+  the f32-operand path measures 7.14e-4. Option: run a prefill's first positions
+  through f32-operand kernels; a handful of rows is not reliably enough, it
+  costs short-prompt prefill speed, and its size needs the first-rows curve on a
+  GPU and more than one prompt. Also not done: the split-K builds against a host
+  model, and a planted bug that lives only in a cooperative-matrix GEMM.
 - **Why positions 0 to 2 keep every digit with `gemm.dp4a_kq` off is not
   explained** (RADV, `Vulkan1`, Linux; gemma-3's Int8 smoke row, prompt 2: 0.68,
   0.81 and 0.18 unchanged while the decode worst KL goes from 0.180 to 2.17e-2
@@ -13744,18 +13739,22 @@ tests have to go by. **[read]**
 **Tag:** vulkan · tuning · linux · perf · tests · **Kind:** coverage gap,
 measurement to run
 
-`crates/infr-vulkan/src/tuning/table.toml` has MESA_RADV rows for both RDNA4
-cards and each card's `device.llc_bytes` (the RDNA2 iGPU's rows are
-AMD_PROPRIETARY); on RDNA3 under RADV only `attn_flash.row_own`
+`crates/infr-vulkan/src/tuning/table.toml` has MESA_RADV rows for the RDNA4 card
+(`attn_flash.force_bm32`, `attn_flash.sg_rows`, `mmv_mw.decode_int8@q4_k`,
+`gemm.float_coopmat`, `gemm.coopmat_fresh_acc`, `attn_split.decode_gqa_heads`)
+and for the RDNA2 iGPU (`attn_split.rows_x`), and a `device.llc_bytes` row for
+each discrete card; on RDNA3 under RADV only `attn_flash.row_own`
 (`radv-rdna3-flash-row-own`), `attn_flash.sg_rows` (`radv-rdna3-flash-sg-rows`),
-`exl3_mmv.fuse_had` (`radv-rdna3-exl3-fuse-had`), `gemm.float_coopmat`
+`attn_flash.gqa_fold` (`radv-rdna3-flash-gqa-fold`), `exl3_mmv.fuse_had`
+(`radv-rdna3-exl3-fuse-had`), `gemm.float_coopmat`
 (`radv-rdna3-float-coopmat-off`) and `logits.decode_row`
 (`radv-rx7900xtx-logits-direct`) have rows, so the RX 7900 XTX runs the generic
-defaults for the rest (`split_k.scale_by_cu` off, `gemm_i8cm_kq.enabled` off)
-and the integrated GPU the generic `queue.family`. **[read]** the table;
-**[ran]** the kernels a shipped run builds on the RX 7900 XTX under RADV 26.3.1
-hold `native_gemm_warp_*` and no `native_gemm_i8cm_*` (Qwen3-0.6B and
-gemma-3-1b, 2026-11-23).
+defaults for the rest (`split_k.scale_by_cu` off, `gemm_i8cm_kq.enabled` off,
+the latter measured and declined: `docs/kernel-tuning.md`, the `gemm_i8cm_kq`
+RADV paragraph) and the integrated GPU the generic `queue.family`. **[read]**
+the table; **[ran]** the kernels a shipped run builds on the RX 7900 XTX under
+RADV 26.3.1 hold `native_gemm_warp_*` and no `native_gemm_i8cm_*` (Qwen3-0.6B
+and gemma-3-1b, 2026-11-23).
 
 - **Coverage.** The Linux GPU gate never runs `native_gemm_i8cm_kq` through a
   model: on the RX 7900 XTX under RADV the Int8 tolerance configurations prefill
@@ -13766,13 +13765,31 @@ gemma-3-1b, 2026-11-23).
 - **Performance.** The rows were measured on the Windows driver; their evidence
   fields give `attn_output` 458 to 302 us for the split-K row and pp512 of
   Qwen3-1.7B from 7580.6 to 11901.5 t/s for the int8 K-quant row. Still
-  unmeasured under RADV: `split_k.scale_by_cu` and the decode GQA ladder.
+  unmeasured under RADV on RDNA3: `split_k.scale_by_cu` and the decode GQA
+  ladder.
 - **What a tuning pass on RADV needs:** a quiet window; `infr bench` pp512 and
-  tg128 on the models the rows cite, each parameter forced both ways with
-  `INFR_TUNE`, interleaved; `i8cm_kq_matches_its_decomposition` and the int8
-  cooperative-matrix layout check passing on Mesa 26.3.1 before anything is
-  timed; the GPU gate with the candidate values forced; then rows keyed on the
-  RADV driver name with those figures as their source.
+  tg128 on the models the rows cite, `split_k.scale_by_cu` and the decode GQA
+  ladder (on RDNA3) each forced both ways with `INFR_TUNE`, interleaved; the GPU
+  gate with the candidate values forced; then rows keyed on the RADV driver name
+  with those figures as their source.
+
+### B-I8CM-KQ-PARAM-DOCS — `gemm_i8cm_kq` has no parameter paragraph (2026-12-20)
+
+**Tag:** docs · tuning
+
+`docs/kernel-tuning.md` has no paragraph for `gemm_i8cm_kq.enabled` or
+`gemm_i8cm_kq.l_fill_per_cu`, both in
+`crates/infr-vulkan/src/tuning/families.rs` (`enabled`: the int8
+cooperative-matrix K-quant, Q2_0, PQ2_0, IQ4_NL, IQ4_XS, Q8_0, Q4_0 and Q4_1
+prefill GEMM, default off, on by the `amd-proprietary-i8cm-kq` row and off again
+by `amd-proprietary-rdna4-i8cm-kq-off` on RDNA4; `l_fill_per_cu`: the large tile
+once its grid has this many workgroups per compute unit, default 2). The
+`amd-proprietary-i8cm-kq` row also applies to Linux AMDGPU-PRO, where nothing
+was measured (the `i8cm_kq_ready` doc comment). Give each its paragraph in the
+parameter reference, with `INFR_TUNE` and `--set` spellings and the rows that
+set it. The dated tile and RADV paragraphs recorded under `gemm.i8_coopmat_q8`
+would then move under them, the tile figures under `l_fill_per_cu`, as a move
+landing apart from the new text.
 
 ### B208 — what the FMA tier (`internals/math.md`, S6) left (2026-11-18)
 

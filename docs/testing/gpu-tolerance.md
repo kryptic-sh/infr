@@ -3364,7 +3364,7 @@ worst legitimate value / tolerance / smallest planted bug that crossed it:
 **gemma-3-1b's rows were re-set 2026-11-23** from `measure_gpu_tolerance` on
 Linux 7.3.5-arch1-1, Mesa RADV 26.3.1, headless (no compositor running), on both
 GPUs. At the prompts' own ends: every gemma configuration below, native lanes
-and wave64 forced, tuning rows on and off (no tuning row matches RADV, B231, and
+and wave64 forced, tuning rows on and off (no tuning row matched RADV then, and
 the two runs print the same values). With the prompt end moved by
 `INFR_TOL_SPLIT` (prompt 0 ended after 4, 8 and 20 tokens; prompt 1 after 4, 5,
 6, 8, 10, 12, 14, 16, 20, 24, 28, 40 and 50; prompt 2 after 4, 16, 64, 150, 170,
@@ -3964,7 +3964,7 @@ open).
   (`INFR_TUNE=split_k.fixed_grid=0`) moves the two rows to 4.18e-3 and 1.98e-3,
   inside the bound: one reordering, which shows the value moves with the
   summation and does not show which path is the more accurate. No tuning row
-  matches RADV (B231), so the card's Int8 configurations prefill on the same f16
+  matched RADV then, so the card's Int8 configurations prefilled on the same f16
   GEMMs (the identical 1.022885e-2).
 - **`Vulkan1`, gemma-3's Int8 smoke row, prompt 2**: position 179, the first
   decode row, flips its top-1 at a 1.185-nat margin against the 1-nat near tie
@@ -4065,9 +4065,9 @@ Float row's of the time, 6.4e-3 worst KL):
   operands; that a difference of that size moves this row by 2.4 times is an
   inference, supported by the split curve, where position 13 ranges from 5.86e-3
   to 1.03e-2 with split-K unchanged.
-- _Why int8 on and off agree._ No row of `tuning/table.toml` matches RADV
-  (B231), so the int8 cooperative-matrix GEMM is off and the Int8 configurations
-  prefill on the same f16 GEMMs as Float: the identical 1.022885e-2.
+- _Why int8 on and off agree._ No row of `tuning/table.toml` matched RADV then,
+  so the int8 cooperative-matrix GEMM was off and the Int8 configurations
+  prefilled on the same f16 GEMMs as Float: the identical 1.022885e-2.
 - _Against Windows._ The same card and kernel family measured a Float worst of
   3.2e-3 there (position 40), against 3.0e-4 with wave64 forced and 1.6e-3 on
   the integrated GPU, and it set the bound. Why that run is lower than this one
@@ -5308,18 +5308,18 @@ the greedy check then comes with the case.
 **Kept, a whole-vocabulary logit cosine against the CPU** (B60: such a cosine
 cannot separate a match from a mismatch; each also asserts something else):
 
-| Test                                           | Model file               | Path                                                                       | Here    | Why it stays                                                                                                                                                                       |
-| ---------------------------------------------- | ------------------------ | -------------------------------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gpu_seam_kv_q8_tracks_cpu`                    | Qwen3-0.6B Q4_K_M        | the q8_0 KV cache, coupled and on one side only                            | ran     | Only the coupled cache has a row (KvQ8, which the gate and the greedy check run); the one-sided ones have none                                                                     |
-| `gpu_seam_kv_formats_track_cpu`                | Qwen3-0.6B Q4_K_M        | every other KV cache format                                                | ran     | No row below 8 bits, and turbo3's distance is unexplained (B207)                                                                                                                   |
-| `gpu_seam_int8_prefill_tracks_cpu`             | Qwen3-0.6B Q4_K_M        | the int8 cooperative-matrix K-quant prefill GEMM, with a check that it ran | skipped | Skips because that GEMM does not run under RADV (B231), not for a missing file. Qwen3's Int8 row scores the same prefill wherever the kernel runs, which could not be checked here |
-| `gpu_seam_matches_cpu_ernie4_5_moe`            | ERNIE-4.5-21B-A3B Q4_K_M | a real MoE model's prefill, last row                                       | ran     | No real MoE row (B207)                                                                                                                                                             |
-| `gpu_seam_matches_cpu_qwen35moe`               | Qwen3.6-35B-A3B          | the same on the DeltaNet skeleton                                          | skipped | B60                                                                                                                                                                                |
-| `gpu_seam_matches_cpu_diffusion_gemma`         | DiffusionGemma-26B-A4B   | causal prefill, last row                                                   | skipped |                                                                                                                                                                                    |
-| `gpu_seam_matches_cpu_diffusion_gemma_denoise` | DiffusionGemma-26B-A4B   | a canvas denoise step                                                      | skipped | A forced run does not drive a denoise step                                                                                                                                         |
-| `gpu_seam_matches_cpu_bitnet`                  | bitnet_b1_58-large       | TQ2_0 prefill, last row                                                    | skipped |                                                                                                                                                                                    |
-| `gpu_seam_matches_cpu_deepseek2`               | DeepSeek-V2-Lite         | MLA attention and MoE prefill, last row                                    | skipped |                                                                                                                                                                                    |
-| `gpu_prefill_matches_llama_debug_dump`         | a llama.cpp dump's model | prefill against llama.cpp's logits                                         | skipped | Skips without `INFR_LLAMA_DUMP`. Not a comparison with the CPU: llama.cpp comparisons stay tolerance-based (`internals/math.md`, "What stays tolerance-based")                     |
+| Test                                           | Model file               | Path                                                                       | Here    | Why it stays                                                                                                                                                                                                                               |
+| ---------------------------------------------- | ------------------------ | -------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `gpu_seam_kv_q8_tracks_cpu`                    | Qwen3-0.6B Q4_K_M        | the q8_0 KV cache, coupled and on one side only                            | ran     | Only the coupled cache has a row (KvQ8, which the gate and the greedy check run); the one-sided ones have none                                                                                                                             |
+| `gpu_seam_kv_formats_track_cpu`                | Qwen3-0.6B Q4_K_M        | every other KV cache format                                                | ran     | No row below 8 bits, and turbo3's distance is unexplained (B207)                                                                                                                                                                           |
+| `gpu_seam_int8_prefill_tracks_cpu`             | Qwen3-0.6B Q4_K_M        | the int8 cooperative-matrix K-quant prefill GEMM, with a check that it ran | skipped | Skips because that GEMM does not run under RADV (the `gemm_i8cm_kq` RADV paragraph in `docs/kernel-tuning.md`), not for a missing file. Qwen3's Int8 row scores the same prefill wherever the kernel runs, which could not be checked here |
+| `gpu_seam_matches_cpu_ernie4_5_moe`            | ERNIE-4.5-21B-A3B Q4_K_M | a real MoE model's prefill, last row                                       | ran     | No real MoE row (B207)                                                                                                                                                                                                                     |
+| `gpu_seam_matches_cpu_qwen35moe`               | Qwen3.6-35B-A3B          | the same on the DeltaNet skeleton                                          | skipped | B60                                                                                                                                                                                                                                        |
+| `gpu_seam_matches_cpu_diffusion_gemma`         | DiffusionGemma-26B-A4B   | causal prefill, last row                                                   | skipped |                                                                                                                                                                                                                                            |
+| `gpu_seam_matches_cpu_diffusion_gemma_denoise` | DiffusionGemma-26B-A4B   | a canvas denoise step                                                      | skipped | A forced run does not drive a denoise step                                                                                                                                                                                                 |
+| `gpu_seam_matches_cpu_bitnet`                  | bitnet_b1_58-large       | TQ2_0 prefill, last row                                                    | skipped |                                                                                                                                                                                                                                            |
+| `gpu_seam_matches_cpu_deepseek2`               | DeepSeek-V2-Lite         | MLA attention and MoE prefill, last row                                    | skipped |                                                                                                                                                                                                                                            |
+| `gpu_prefill_matches_llama_debug_dump`         | a llama.cpp dump's model | prefill against llama.cpp's logits                                         | skipped | Skips without `INFR_LLAMA_DUMP`. Not a comparison with the CPU: llama.cpp comparisons stay tolerance-based (`internals/math.md`, "What stays tolerance-based")                                                                             |
 
 Recorded 2026-11-13, on Qwen3-0.6B, when the Vulkan KV-format tests
 (`gpu_seam_kv_q8_tracks_cpu`, `gpu_seam_kv_formats_track_cpu`) were read and

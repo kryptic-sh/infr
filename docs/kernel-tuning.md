@@ -398,10 +398,10 @@ together; the built kernels show `native_gemv_kq_fma_*`): every model's
 fails under the two together,
 `gpu_seam_tolerance_float_runs_build_no_int8_kernel`, at its own guard: with
 `gemv.kq_fma` forced the shipped configuration builds no int8 kernel under RADV
-(the int8 prefill GEMM does not run there either, B231), so the check says it
-cannot fail. Each alone, the same day, device and driver, with `infr tune check`
-on Qwen3-0.6B Q4_K_M (every check of the model's six configurations and the
-greedy check; no default was changed):
+(the int8 prefill GEMM does not run there either: the `gemm_i8cm_kq` RADV
+paragraph below), so the check says it cannot fail. Each alone, the same day,
+device and driver, with `infr tune check` on Qwen3-0.6B Q4_K_M (every check of
+the model's six configurations and the greedy check; no default was changed):
 
 | Forced                                                     | Verdict | Closest to a bound                                                          | Decode worst KL, `gpu` (Int8) | Decode worst KL, `gpu-float` (Float, bound 8.5e-5) |
 | ---------------------------------------------------------- | ------- | --------------------------------------------------------------------------- | ----------------------------- | -------------------------------------------------- |

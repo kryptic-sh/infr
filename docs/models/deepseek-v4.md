@@ -521,6 +521,14 @@ never read from a buffer (HCA reads none; the CSA and LID compressors read block
 value 0, score `-inf`). That is why the reset zeroes the rings but not the
 compressed caches, where the reference's `clear_compressed` zeroes both.
 
+**Decided 2026-11-16 (`c0bd942e`).** **The reset does not zero the compressed
+caches**, where llama.cpp's `clear_compressed` does. Why that is safe is the
+invariant in `docs/models/deepseek-v4.md` § "Buffers and rewind". Zeroing a CSA
+cache costs a context-sized upload per new prompt
+(`runner::zero_unrewindable_state` has the argument). Decided, not an oversight;
+revisit if a path ever reads a compressed row past a row's own `(pos+1)/ratio`,
+or resumes a session without that reset.
+
 ## Compressed layers on the CPU
 
 The CPU's compressed layers cost what they use. `Op::Attention` attends only the

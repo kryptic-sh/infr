@@ -7587,13 +7587,6 @@ in the emit" and "Buffers and rewind"; `docs/models/deepseek-v4-prefill.md`;
 - **Per-step inputs are allocated per step.** `upload_step_i32` allocates and
   uploads one small staging buffer per V4 compressor input per graph; a decode
   that kept them across steps would save the allocations. Not measured.
-- **The reset does not zero the compressed caches**, where llama.cpp's
-  `clear_compressed` does. Why that is safe is the invariant in
-  `docs/models/deepseek-v4.md` § "Buffers and rewind". Zeroing a CSA cache costs
-  a context-sized upload per new prompt (`runner::zero_unrewindable_state` has
-  the argument). Decided, not an oversight; revisit if a path ever reads a
-  compressed row past a row's own `(pos+1)/ratio`, or resumes a session without
-  that reset.
 
 ### B-DSV4 — what the V4 attention primitives do NOT cover yet (2026-08-10)
 

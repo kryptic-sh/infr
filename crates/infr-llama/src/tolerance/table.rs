@@ -227,7 +227,8 @@ pub const TABLE: &[Entry] = &[
     // Every limit but the steady near tie was set on Windows, from a worst KL of 0.26 from
     // position 2 on and 0.87 in the first two (both on the integrated GPU, native lanes, config
     // `gpu`, prompt 2, positions 115 and 1), where the RX 7900 XTX measured 2.6e-2 and 0.33
-    // natively: ten times apart, unexplained (B207). Under RADV the integrated GPU, and the RX
+    // natively: ten times apart, explained 2026-11-27 (`docs/testing/gpu-tolerance.md`, "gemma-3 on
+    // the non-coopmat dp4a tier"). Under RADV the integrated GPU, and the RX
     // 7900 XTX with wave64 forced, measure 0.310 from position 2 on (prompt 1, position 13) and
     // 0.81 in the first two: inside the bounds, with less than the rule's margin left (B207).
     // The steady near tie is from RADV, 2026-11-23: the widest top-1 miss at the prompts' own

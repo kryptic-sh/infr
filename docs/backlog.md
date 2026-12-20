@@ -6225,7 +6225,7 @@ the synthetic f16 model passed in every run.
   at position 114 under 0.71 and KL 0.65 at position 155 over 0.52. The greedy
   check passes. `gpu_seam_tolerance_synthetic_f32` fails the same two runs:
   prefill logit deviation 3.96e-3 at position 115 over 3.9e-3. Plan 19 S2b. The
-  same symptom on the AMD iGPU is B207.
+  same symptom on the AMD iGPU is B-DP4A-GEMMA3-INT8.
 - **Narrowed down (2026-11-27): the dp4a kernels behind `i8_dot`, not an
   Intel-only cause.** Each probe was `infr tune check --dev Vulkan0` on
   gemma3-1b with `kernels.vulkan.dp4a_kq=false` (now `gemm.dp4a_kq=false`)
@@ -6237,16 +6237,16 @@ the synthetic f16 model passed in every run.
   prompt's prefill miss. In the non-coopmat tier `i8_dot` alone gates
   `NcGemm::Mmq`, the dense dp4a mmq GEMM fed by the `quant_q8` prepass, plus the
   dp4a decode GEMV (`kernels.vulkan.mmv`) and `mrow`. So the defect is the dp4a
-  tier's, shared with the AMD iGPU (B207), and the Windows session owns the fix
-  (plan 19 S2b). Not yet split: the decode GEMV from the dense GEMM
+  tier's, shared with the AMD iGPU (B-DP4A-GEMMA3-INT8), and the Windows session
+  owns the fix (plan 19 S2b). Not yet split: the decode GEMV from the dense GEMM
   (`dp4a_kq=false` with `mmv=false`). On this class (integrated Xe1 under ANV:
   Xe-LP and Xe-LPG, measured on Xe-LP only) they defaulted off by the table row
   `intel-xe-lp-anv-integrated-i8-dot` (`device.i8_dot` false, by
   B-ACCURACY-AUDIT's rule). That row is now `intel-xe-lp-anv-integrated-mmq-lo`:
   the dot is back on and the prefill GEMMs run two int8 codes per activation
   (`gemm.mmq_lo`), gated here on 2026-11-28 (B-DP4A-GEMMA3-INT8). Not checked:
-  whether the AMD iGPU (B207, the same symptom) is owed a row of its own; that
-  needs `infr tune check` on it.
+  whether the AMD iGPU (B-DP4A-GEMMA3-INT8, the same symptom) is owed a row of
+  its own; that needs `infr tune check` on it.
 - **`gemv.kq_fma` on this class: measured 2026-11-27, not taken.** With the
   `device.i8_dot` row on, the tg128 figures are in `perf/devices/xe1-anv.md`
   (`-r 3`, alternated, load under 1.6), and `infr tune check` passes with it on
@@ -6732,7 +6732,8 @@ by default"); what is below is not.
   fast, not accepted. Leads so far, none measured for speed: finer activation
   blocks (8 elements simulated at about 40% fewer differing selections on the
   GPU; 32-element blocks cut the CPU's dense-Linear part 3 to 7 times), and
-  float activations with a faster kernel. B207 holds the study's detail.
+  float activations with a faster kernel. `docs/testing/gpu-tolerance.md`, "MoE
+  routing, int8 against float", holds the study's detail.
 
 - **How to read the unforced (own-routing) figures, measured 2026-11-26.** A run
   that picks its own experts is deterministic (two processes gave byte-identical
@@ -14624,470 +14625,168 @@ work (`internals/math.md`) and not re-read for this entry:
 `docs/testing/gpu-tolerance.md` describes the gate; `tolerance::table::TABLE`
 holds its values. What it leaves:
 
-- **The production CPU's first-token row is wrong on SmolLM3-3B, and the
-  production CPU is far from the reference elsewhere on gemma-3 and ERNIE.** Not
-  noise and not the harness: the reviewer of this slice forced the reference's
-  tokens through the production CPU on SmolLM3-3B and found every large KL at
-  position 0 (prompt "Write…": KL 4.88; reference top-1 `"system"` at p=0.996,
-  production top-1 `"bdb"` at p=0.169, its logits collapsed to [-13.5, 13.8];
-  the other two prompts 3.33 and 1.92 at position 0), every later position at
-  most about 2e-2. The measurement here (`measure_gpu_tolerance`, RX 7900 XTX
-  native, CPU production against the CPU reference, worst KL at the first two
-  positions / worst from position 2 on, per prompt 0, 1, 2):
+- **The int8 class only catches gross bugs, and a single mis-scaled block is
+  invisible.** An op-level check of each int8 kernel against its own
+  decomposition, for every family the tuning table can switch, would close the
+  first; only the dequant parity tests cover the second.
 
-  | Model            | First rows                         | From position 2 on              |
-  | ---------------- | ---------------------------------- | ------------------------------- |
-  | SmolLM3-3B       | 1.92, 4.88, 3.33 (all position 0)  | at most 2.0e-2                  |
-  | gemma-3-1b       | 7.9e-3, 4.6e-2, 1.88 (pos 1, 1, 0) | 2.2e-2; **1.35 (pos 13)**; 0.97 |
-  | ERNIE-4.5-0.3B   | 0.60, 0.27, 0.84 (all position 0)  | 0.22 (decode, pos 36); 0.12     |
-  | Qwen2.5-0.5B     | 2.2e-2, 0.10, 5.1e-2               | at most 1.6e-2                  |
-  | LFM3-1.7B Q4_K_M | 5.2e-2, 0.10, 9.9e-2               | at most 4.5e-2                  |
-  | Qwen3-0.6B       | 7.5e-2, 7.7e-2, 3.7e-2             | at most 6.1e-2                  |
-  | Qwen3.5-0.8B     | 2.6e-2, 8.7e-3, 6.8e-2             | at most 3.4e-2                  |
+Routed-expert (MoE) models:
 
-  On the same rows the shipped int8 GPU stays within 0.33 (gemma-3 position 0)
-  and 8e-3 (SmolLM3). **Cause proven and fixed (2026-11-18):** `quantize_q8`
-  took one scale per 256 activations, so the first token's massive-activation
-  dimensions rounded the rest of their blocks to 0 or ±1; it now splits such
-  outliers into a sparse part, and position 0 is at its steady-state order on
-  every model above that was measured (`docs/internals/cpu-activations.md` has
-  the evidence, the options and the before/after tables). gemma-3's large
-  distances away from position 0 are not outliers: B209 owns them. The table
-  above was taken before the fix; the tolerance table's CPU-side rows were not
-  re-run.
-
-- **The int8 class only catches gross bugs.** With the int8-activation kernels
-  on (the shipped default for every quantized model) the GPU's own activation
-  quantization is two to three orders of magnitude larger than its float
-  rounding. On Qwen3-0.6B (RX 7900 XTX, static decode path) an RMSNorm epsilon
-  ten times too large and a 1% scale error on every block of one `ffn_down`
-  tensor left the int8 run's distance where the clean run's is (steady KL
-  1.35e-2 and 1.46e-2 against the clean run's 1.47e-2), so no bound on that run
-  can see them, even after the first rows got their own bound; the int8-off
-  (`vulkan_float`) run caught both. A bug that lives only in an int8 kernel is
-  that run's blind spot: it is left to the op-level bounds (`seam_op_parity`'s
-  `*_within_int8_bound`, `i8cm_kq_matches_its_decomposition`). An op-level check
-  for each int8 kernel against its own decomposition, for every family the
-  tuning table can switch, is what would close it.
-- **A single mis-scaled block is invisible** (one Q4_K block's scale times 1.01:
-  every metric at half its bound or less in both classes). Only a weight-level
-  check (the dequant parity tests) covers it.
-- **Routed-expert (MoE) models are forced along the reference's routing; what
-  that leaves** (2026-11-23). A router near tie used to throw the comparison
-  off: on the synthetic MoE both RADV GPUs select another expert at position
-  107, layer 0, where the CPU reference's margin is 2.14e-4 of selection
-  probability, and every later row inherited it (worst KL 2.87e-3 scored, 0.371
-  at the position itself). A forced run now takes the reference's expert
-  selections as well as its tokens (`Op::MoeFfn::expert_ids`), reads back what
-  each of its own routers would have selected (`Op::MoeRoute`), and the gate
-  holds those selections to the row's `route_near_tie`
-  (`tolerance::metrics::RouteScore`); the synthetic MoE has a row and a gate
-  test (`gpu_seam_tolerance_synthetic_moe`), and `docs/testing/gpu-tolerance.md`
-  has the mechanism, the measurements and the planted bugs. Open:
-  - **No real MoE model has a row or a gate test; the routing investigation is
-    done, the decision is the owner's** (2026-11-25,
-    `docs/testing/gpu-tolerance.md`, "MoE routing, int8 against float", which
-    has the tables and commands). ERNIE-4.5-21B-A3B and Qwen3-30B-A3B Q4_K_M
-    (`measure_gpu_tolerance`, keys `ernie-21b-moe` and `qwen3-30b-moe`) on both
-    RADV GPUs, forced and unforced. Verified in code: no router dispatch in
-    `adapter.rs` reaches an int8 tier, whatever the router's dtype, and the
-    router reads the f32 `hn` before the experts quantize theirs. Both files
-    ship `ffn_gate_inp` as F32, which takes `linear_f32r_*` in the shipped and
-    the Float runs alike (kernel lists read for both models). So "the router fed
-    float activations" is what ships; no switch was built (it would select no
-    other kernel), and the int8 error reaches the routers through the hidden
-    state. Forced, shipped runs select differently at 242 to 574 selections
-    (margins up to 3.2e-2 on ERNIE, 1.7e-2 on Qwen3-30B-A3B), Float runs at 8 to
-    23 (up to 2.7e-5 and 3.4e-4). The upstream share is per device: on the RX
-    7900 XTX the routed experts' int8 batched prefill GEMM is the larger part
-    and the dense decode GEMVs the rest; on the integrated GPU the dense prefill
-    GEMM (the int8 `mmq` tile of `nc_gemm_choice` whenever `i8_dot` is on and
-    `mmq_fallback` is not off) carries most of it: with the other two float 353
-    (ERNIE) and 389 (Qwen3-30B-A3B) selections still differ, and with
-    `mmq_fallback` off as well 13 and 14, the Float run's figures exactly
-    (`gpu-ub32-both-float-nofallback`, measured directly). The decomposition is
-    closed on both devices. **Recommended: keep the default as shipped; give the
-    Int8 class of a real MoE row no routing check (its near tie would have to be
-    4.9e-2 on ERNIE and 2.5e-2 on Qwen3-30B-A3B, about three times a uniform
-    share, which holds nothing) and let its Float rows carry the routing, at
-    4.0e-5 (ERNIE) and 5.1e-4 (Qwen3-30B-A3B) by the 1.5x rule.** That needs
-    `route_near_tie` to be settable per class to "not checked", which `Entry`
-    cannot say today (`None` means "no router"). The owner may prefer instead to
-    move MoE models to float kernels, or to take the next item's upstream fix
-    first; what either costs is unmeasured. Adding a row is a measurement plus a
-    `gpu_seam_tolerance_*` test; whether the gate should carry a 13 to 19 GB
-    model is the owner's call (on the integrated GPU the test's memory rule
-    needs about 39 GB of free host memory for ERNIE, about 50 GB for
-    Qwen3-30B-A3B).
-  - **The GPU activation quantizer, measured and partly built (2026-11-25,
-    `docs/testing/gpu-tolerance.md`, "The routed experts' outlier quantizer").**
-    Simulated on the CPU reference's own expert activations (a scratch
-    instrumentation of its expert banks, not committed): (b) f32 scales and sums
-    change nothing; (a) carrying a 32-block's largest value exactly when it is
-    over 16 times every other fixes the first rows (Qwen3-30B-A3B 3.4e-2 to
-    2.5e-4) and lowers the forced KL; (c) 16- and 8-element blocks only shrink
-    the first rows (9.4e-3, 3.4e-3) but are the one lever on the routing gap (8
-    elements: 314 to 188 selections differing on Qwen3-30B-A3B). (a) is built
-    behind the tuning parameter `quant_q8.experts_hi` (on by default since
-    2026-11-26): `quant_q8.comp -DHI` and the Q4_K/Q6_K resident expert tiles
-    `-DACT_HI`, switched in `Op::MoeFfn`'s resident batched arm. Left: the
-    prefill and decode A/B (commands in the doc); the paged expert path (`_xpg`)
-    and the other expert formats keep the shipped quantizer; the integrated
-    GPU's int8 dense prefill GEMM (`nc_gemm_choice`'s `mmq` tile), the larger
-    share of that device's gap, has no outlier handling, nor do the dense decode
-    GEMVs; Windows has run none of it. The ratio (16, the CPU's) is a trade the
-    simulation puts close: 8 takes a little more of the steady KL.
-  - **Decode and prefill cost of the float alternatives: timed once, not in a
-    quiet window** (`docs/testing/gpu-tolerance.md`, "Cost"). A quiet window is
-    still owed; the A/B commands are in `docs/testing/gpu-tolerance.md`. The
-    router itself costs the same in every configuration (one F32 GEMV per routed
-    layer per token, no activation pass). Float loses the int8 dense decode
-    GEMVs and, with `i8_dot` off, the routed experts' batched prefill GEMM
-    altogether (every chunk then takes the per-row small-batch path), so its
-    prefill cost may be large.
-  - **Qwen3-30B-A3B's first rows are far off on the shipped GPU path**: 3.8e-2
-    (RX 7900 XTX) and 3.9e-2 (integrated GPU) in the first two positions, three
-    times the CPU production's 1.1e-2. Cause found: position 0's massive
-    activations make the other 31 elements of their 32-block quantize to 0 in
-    the routed experts' activations. Fixed with `quant_q8.experts_hi` on (2.5e-4
-    and 1.3e-3, the rest on the integrated GPU being its int8 dense prefill
-    GEMM); on by default since 2026-11-26, so the shipped path no longer has it.
-  - **The CPU production path is far from the reference on both MoE models**:
-    forced along the reference's routing, 1003 (ERNIE) and 1135 (Qwen3-30B-A3B)
-    selections differ, at margins up to 1.5e-2 and 1.8e-2, and the worst KL from
-    position 2 on is 3.3e-2 and 5.2e-2, against at most 1.3e-2 and 3.4e-3 on the
-    shipped GPU. Candidate causes, inferred: `quantize_q8` takes one scale per
-    256 activations where `quant_q8.comp` takes one per 32; the outlier split
-    acts only above `HI_RATIO`; and the CPU quantizes every K-quant `Linear`,
-    the prefill's attention projections included, where the RX 7900 XTX keeps
-    its dense prefill on f16 cooperative-matrix GEMMs. **Partly tested**
-    (`cpu_act_quant`'s `per_position_against_the_reference`, its own four chat
-    prompts and 8 decoded tokens, routing forced, the simulation on dense
-    `Linear`s only, the expert banks and the router left float): the CPU
-    reference with its dense activations round-tripped through production's rule
-    (`256:2:16:127:1`) measures a mean KL from position 2 on of 1.8e-3, 1.9e-3,
-    4.2e-3 and 8.5e-4 on Qwen3-30B-A3B's four prompts (production: 4.0e-3,
-    2.6e-3, 4.9e-3, 1.9e-3), and through 32-element blocks (`32:0:0:127`)
-    3.9e-4, 4.2e-4, 7.6e-4 and 2.7e-4; on ERNIE 2.8e-3, 2.9e-3, 3.7e-3, 7.8e-4
-    (production 4.5e-3, 3.7e-3, 3.8e-3, 1.05e-3) against 6.3e-4, 4.5e-4,
-    6.25e-4, 1.4e-4. So the dense `Linear`s' 256-element blocks carry much of
-    production's distance and 32-element blocks would cut that part three to
-    seven times; the rest is the expert banks, which that simulation did not
-    reach (`linear_tap::simulated` was read in `Op::Linear` only). Routing
-    selections were not counted in the simulation. Since plan 23 S3b the
-    simulation (`ActEmu::Candidate`) reaches the router and expert banks too,
-    not yet rerun on these models. Next: the same with the expert banks
-    simulated, then a decision on the CPU block size with its speed measured.
-  - **Unforced KL is a poor measure on a routed-expert model**: Float runs left
-    on their own routers measure up to 5.0e-2 (Qwen3-30B-A3B, integrated GPU),
-    worse than the shipped run's 2.2e-2 there. At that row (prompt 2, prefill
-    position 163) the routers first part from the reference's at layer 16 on a
-    4.1e-6 margin and nine later layers of the position follow; that the KL
-    comes from those differences is inferred, not shown by flipping one
-    selection. Any user-facing comparison of the two classes should use top-1
-    agreement or a forced run.
-  - **The routing near tie has no rule for a model that never selects
-    differently.** The synthetic row's is 1.5 times the one legitimate
-    difference seen. A row whose legitimate runs show none would get 0 by that
-    rule, and then fail on the first device that does differ at a real near tie.
-    The top-1 near tie has a floor for this (0.25 nats, 1 nat); a floor in
-    selection score would have to be argued per model, since a router's margins
-    scale with its expert count. Not decided.
-  - **Windows has run none of it**: the row, the gate test, the own-routing
-    check and the planted bugs are RADV only.
-  - **A paged MoE model cannot be forced.** `execute_paged_moe` (Vulkan) refuses
-    `expert_ids`, so a forced run of a model whose experts are paged fails with
-    that error instead of running. Implementing the supplied selection there is
-    the change.
-  - **`Op::MoeRoute` on Vulkan repeats the router dispatch of the `Op::MoeFfn`
-    lowering** (the choice between `linear_native`, `linear_f32` and `linear` by
-    the router's dtype) so that no existing line of the adapter moved.
-    **[read]** That choice is now written out in
-    `crates/infr-vulkan/src/adapter.rs` at each of: the `Op::MoeRoute` arm of
-    `lower_op`, the batched branch and the small-m branch of its `Op::MoeFfn`
-    arm, and `execute_paged_moe`. They must stay in step. The one drift guard,
-    `gpu_seam_tolerance_own_routing_is_the_selection_it_runs`, runs the
-    synthetic model one token at a time: it covers the small-m branch with an
-    f32 router (`linear_f32`) against the `Op::MoeRoute` arm, and neither the
-    batched branch, nor the paged path, nor a quantized or f16 router. The fix
-    is one helper that every one of those sites calls. Not done in this slice:
-    it moves existing lines of a file a Windows session is working in.
-  - **Vulkan reads back the selection, not the scores** (`moe_topk` does not
-    write them; `Op::MoeRoute::dst_scores` is refused there), so only a CPU run
-    can be the reference of a routing comparison. Metal refuses `Op::MoeRoute`
-    by name: a `ForcedOn::Metal` arm needs it implemented first.
-  - **The dual dense-and-MoE layers** (gemma-4 MoE, DiffusionGemma) emit the
-    same readback and take a supplied selection through the same helper
-    (`emit_route`), and no such model is cached here: **not run**.
-  - **A forced run does not run the path from a router's own pick into its
-    experts.** Its expert kernels read the supplied ids. That the two paths
-    compute the same bits is shown on the synthetic model only (the own-routing
-    check above, replayed and static decode, both GPUs), not on a batched
-    prefill and not on quantized expert banks.
-  - **A 1% scale of one layer's routed down bank is missed** by the synthetic
-    row (0.35 of the KL bound and 0.77 of the mean bound on the CPU reference;
-    1.36 times the mean bound on both GPUs, where the device's own distance adds
-    to it). The shared expert beside the bank is not scaled.
+- **A real MoE row is the owner's decision.** ERNIE-4.5-21B-A3B and
+  Qwen3-30B-A3B have no row or gate test. Recommended: keep the default; give a
+  real MoE row's Int8 class no routing check and let its Float rows carry the
+  routing (4.0e-5 ERNIE, 5.1e-4 Qwen3-30B-A3B, by the 1.5x rule). That needs
+  `route_near_tie` settable per class to "not checked", which `Entry` cannot say
+  (`None` means "no router"). Alternatives: move MoE models to float kernels
+  (cost unmeasured), or take the `experts_hi` leftovers first. Whether the gate
+  carries a 13 to 19 GB model (about 39 GB and 50 GB of free host memory on the
+  integrated GPU) is the owner's call.
+- **`quant_q8.experts_hi` leftovers:** the prefill and decode A/B (commands in
+  the doc); the paged expert path (`_xpg`) and other expert formats keep the
+  shipped quantizer; the integrated GPU's int8 dense prefill GEMM
+  (`nc_gemm_choice`'s `mmq` tile) and the dense decode GEMVs have no outlier
+  handling; Windows has run none of it.
+- **The float alternatives' decode and prefill cost** was timed once, not in a
+  quiet window (`docs/testing/gpu-tolerance.md`, "Cost." in "MoE routing, int8
+  against float", with the A/B commands).
+- **The CPU production path is far from the reference on both MoE models**
+  (forced: 1003 and 1135 selections differ). Next: rerun `cpu_act_quant`'s
+  `per_position_against_the_reference` with the router and expert banks
+  simulated (`ActEmu::Candidate` reaches them since plan 23 S3b), then decide
+  the CPU block size with its speed measured.
+- **The routing near tie has no rule for a model that never selects
+  differently:** 1.5 times zero is 0, and the first device that differs at a
+  real near tie fails. The top-1 near tie has a floor (0.25 nats, 1 nat); a
+  selection-score floor would have to be argued per model. Not decided.
+- **Windows has run none of the MoE gate:** the row, the gate test, the
+  own-routing check and the planted bugs are RADV only.
+- **A paged MoE model cannot be forced:** `execute_paged_moe` refuses
+  `expert_ids`.
+- **`Op::MoeRoute` repeats the router dispatch choice** at four sites in
+  `crates/infr-vulkan/src/adapter.rs` (the `Op::MoeRoute` arm, the batched and
+  small-m branches of `Op::MoeFfn`, `execute_paged_moe`); one helper would end
+  the drift risk. The one guard,
+  `gpu_seam_tolerance_own_routing_is_the_selection_it_runs`, covers the small-m
+  f32 branch only.
+- **Vulkan reads back the selection, not the scores**
+  (`Op::MoeRoute::dst_scores` is refused), so only a CPU run can be a routing
+  reference; Metal refuses `Op::MoeRoute`, so a `ForcedOn::Metal` arm needs it
+  first.
+- **The dual dense-and-MoE layers** (gemma-4 MoE, DiffusionGemma) take a
+  supplied selection through `emit_route`: not run, no such model cached.
+- **A forced run does not run the path from a router's own pick into its
+  experts;** that the two compute the same bits is shown on the synthetic model
+  only, not on a batched prefill or quantized expert banks.
+- **A 1% scale of one layer's routed down bank is missed** by the synthetic row
+  (0.35 of the KL bound, 0.77 of the mean bound on the CPU reference; 1.36 times
+  the mean bound on both GPUs). The shared expert is not scaled.
 - **Gate and up swapped (e) gives NaN logits on the RX 7900 XTX and finite ones
-  on the integrated GPU** (both RADV, Qwen3-0.6B, both classes; KL 620x and
-  3.3e5x its bound on the integrated GPU). The gate fails either way; why the
-  two devices handle the same overflow differently is not looked into.
-- **gemma-3-1b's rows were re-set on RADV; what that leaves** (2026-11-23, Linux
-  7.3.5-arch1-1, Mesa `mesa` and `vulkan-radeon` 26.3.1-2, headless, no
-  compositor running). Its Float check is split in two
-  (`PathClass::FloatNoCoopmat`, the fine row, scored with the cooperative-matrix
-  tier off, and Float, now a smoke row for the f16 cooperative-matrix prefill
-  path), its Int8 smoke row's near tie is raised, gemma-3 is a planted-bug
-  target (`gpu_planted_gemma3`), and `gpu_seam_tolerance_gemma3` passes on both
-  RADV GPUs with no environment knob (`docs/testing/gpu-tolerance.md`, "The
-  table" and "Mutations", has the values and both sides of each gap). Open:
-  - **Windows has not run the new rows.** FloatNoCoopmat is set from RADV alone
-    (worst KL 8.81e-4 on both GPUs): no Windows run of the
-    `gpu-float-nocoopmat*` configurations exists. The one older Windows figure
-    that may be of this path, the integrated GPU's Float worst of 1.6e-3 quoted
-    under "Against Windows" in the evidence (`docs/testing/gpu-tolerance.md`,
-    "Running it"), has no printed run behind it, is from the code of 2026-11-18,
-    and is of this path only by inference (that device took the non-coopmat
-    GEMMs on Qwen3); it set nothing, and would sit inside the KL bound. Owed on
-    the Windows box: `gpu_seam_tolerance_gemma3` on both GPUs, and
-    `measure_gpu_tolerance` for gemma with the three `gpu-float-nocoopmat*`
-    configurations, natively and with wave64 forced. A run outside the row there
-    is a finding to investigate, not a reason to widen it.
-  - **The fine row's gap to (d) is thin.** A 1% scale of one layer's FFN output
-    (on gemma the post-FFN norm's gain, `blk.10.post_ffw_norm`: the norm absorbs
-    a scale of the whole `ffn_down`) measures a steady worst KL of 2.6e-3 on the
-    CPU reference against the clean reference and 2.3e-3 on both GPUs: 1.26
-    times the row's KL bound. It also fails the first rows' mean KL (2.5 times
-    its bound on both GPUs, where the legitimate value is 1.6e-6 against a bound
-    of 1.2e-4) and the steady cosine (1.5 times its bound's distance from 1).
-    (c), the epsilon, is 14 times over the KL bound.
-  - **gemma's Int8 smoke row does not hold at moved prompt ends, so those runs
-    set none of it.** With prompt 1 ended early (`INFR_TOL_SPLIT`), so that
-    position 13 and its neighbours are int8 decode rows, the RX 7900 XTX (native
-    lanes, `gpu`) measures a decode worst KL of 0.618 (ended after 10 tokens,
-    position 13; mean 9.0e-2, logit deviation 0.165) and 0.70 (after 12,
-    position 40; mean 8.8e-2, deviation 0.192, cosine 0.546): over the row's
-    steady KL, mean and deviation bounds, with a top-1 miss at a 1.349-nat
-    reference margin (after 10, position 22, where the GPU's choice is 1.96 nats
-    under the reference's), wider than the near tie. On the integrated GPU the
-    prefill mean goes over its bound with prompt 2 ended after 16 tokens
-    (3.46e-2 over 13 rows) and after 4 (4.0e-2, one row), and with prompt 1
-    ended after 16 (3.2e-2); its worst KL there is 0.478 (prompt 1 after 12,
-    position 13), inside. No gate configuration ends a prompt there, but a
-    different prompt set could. Position 13 of prompt 1 is the row the
-    production CPU misses by 1.35 (the table at the top of this entry; B209).
-    Not looked into: whether the int8 decode GEMVs' distance on that row is all
-    activation quantization. Needs a decision: re-derive the whole row with the
-    moved ends in (it then admits more than it does now), or find why those rows
-    are that far first.
-  - **The Int8 row's margins at the gated prompt ends are thin on the integrated
-    GPU.** Configuration `gpu` (the RX 7900 XTX with wave64 forced gives the
-    same digits): worst KL 0.310 at prompt 1, position 13, against the 0.26 the
-    row was set from on Windows, 1.7 times under the bound; mean KL 1.65e-2,
-    1.63 times under; logit deviation 0.115, 1.30 times under. The rule asks for
-    2, 2 and 1.5. Only the steady near tie was re-set (1.5 times the 1.185-nat
-    miss at prompt 2, position 179).
-  - **The coopmat-free runs repeat the Float runs on a device without the
-    tier.** Where the Float run builds no cooperative-matrix GEMM (the
-    integrated GPU; any device with wave64 forced) the three
-    `gpu-float-nocoopmat*` runs build the kernels the three `gpu-float*` runs
-    built and measure the same values, and gemma's test went from 116 s to 202 s
-    on the integrated GPU. The obvious option: skip them when the two kernel
-    lists are equal, which
-    `gpu_seam_tolerance_nocoopmat_runs_build_no_coopmat_gemm` already computes,
-    and hold the Float runs to the fine row there instead. Not done in this
-    slice.
-  - **The f16 cooperative-matrix prefill path's accuracy cost is unfixed.** On
-    the RX 7900 XTX under RADV gemma-3's Float configurations measure a worst KL
-    of 1.02e-2 (prompt 1, position 13) where the f32-operand path measures
-    7.14e-4, and no tuning row matches RADV (B231), so the card's Int8
-    configurations prefill on the same f16 GEMMs. The product option: run the
-    first positions of a prefill through f32-operand kernels. It would help
-    every cooperative-matrix device, Windows included; but the simulation in
-    that evidence says a handful of rows is not reliably enough (three held,
-    four to eight did not, of this prompt's 32), so it is a kernel-selection
-    change with a prefill-speed cost on short prompts, unmeasured on any GPU, in
-    code another session owns. Its size is not known until the first-rows curve
-    is taken on a GPU and on more than one prompt. The evidence:
-    `docs/testing/gpu-tolerance.md`, "Running it".
-  - **The dp4a K-quant prefill GEMM is the far int8 kernel on the integrated
-    GPU.** Configuration `gpu`, prompt 2 (180 tokens), position 179, the first
-    decode row, flips its top-1 at a 1.185-nat reference margin (KL there 0.18);
-    the near tie now admits it. Every Float configuration measures 3.1e-6 at
-    that position.
-    - _It does not follow the end of the prompt **[ran]**._ Ended at 150 tokens
-      (position 179 a decode row 30 past the boundary) it measures 0.200 and
-      flips; at 170, 0.170 and does not; at 183 and 190 (position 179 a
-      batched-prefill row) 0.166 and does not.
-    - _It is the KV the dp4a K-quant prefill GEMM wrote **[ran]**._ With
-      `kernels.vulkan.dp4a_kq` (now `gemm.dp4a_kq`) off (`gpu-no-dp4a-kq`:
-      `native_gemm_dp4a_q4k` and `_q6k` are the only kernels that drop out,
-      their weights then taking `native_gemm_mmq_q4k_streamed` /
-      `_q6k_streamed`, still int8 activations, and the int8 decode GEMVs
-      unchanged) position 179 measures 2.17e-2 and does not flip, the decode
-      phase's worst KL goes from 0.180 to 2.17e-2 and the prefill's mean from
-      1.53e-2 to 5.9e-3. Positions 0 to 2 keep their values to every digit
-      (0.68, 0.81, 0.18), which was not explained. This is a lead for the entry
-      below on gemma's int8 distance on this GPU: the far kernel is the dp4a
-      K-quant GEMM, not the `mmq` one.
-    - Position 179 is the last token of the prompt, where the reference's top
-      two candidates are 1.185 nats apart; a KL of 0.17 to 0.20 is enough to
-      swap them in some runs.
-  - **Should every model have a FloatNoCoopmat row?** Only gemma-3 has one,
-    because only its Float row was outside its bound on a cooperative-matrix
-    device. The other models' Float rows carry the same f16-operand cost inside
-    their bounds (Qwen3-0.6B's clean Float run is at 0.31 of its KL bound on the
-    RX 7900 XTX and 0.13 on the integrated GPU, the planted-bug table), so a
-    coopmat-free row per model would be a tighter fine check for each. Not
-    measured for any other model: it needs `measure_gpu_tolerance` with the
-    `gpu-float-nocoopmat*` configurations per model on every device, and three
-    more runs per model in the gate.
-  - **Not done:** the first-rows curve on a GPU; the split-K builds against a
-    host model; any planted bug that lives only inside a cooperative-matrix
-    GEMM, which is what the Float smoke row and the op-level tests are left to
-    catch.
+  on the integrated GPU** (RADV, Qwen3-0.6B): why is not looked into.
 
-- **What the greedy check leaves** (2026-11-23; `docs/testing/gpu-tolerance.md`,
-  "The greedy check"). A forced run records and executes a fresh decode plan per
-  step, so it never replays one recording at advancing positions and never
-  chains. Each gate case now also generates greedily three ways (chained, one
-  replay per token, the forced driver on its own argmax), from its plain prompts
-  and from one chat-templated prompt, requires the same stop, the same tokens
-  and bit-identical logits one step later, and holds the tokens to the CPU
-  reference outside near ties. Open:
-  - **Lost with the retired tests:** a 48-token generation (the longest is now
-    33), the text hash through detokenization (token ids are compared; the CPU
-    goldens still hash text), and the red paths shown on the old tests (a Vulkan
-    rope base cut 1000×, a halved attention scale, LFM3's history rebuild), none
-    shown again on a gate case.
-  - **Windows has not run it.** Bit-for-bit agreement of a chain, a replay and a
-    fresh recording was measured under RADV only, on both GPUs. A difference
-    under the Windows driver would be a finding about that driver's replays, and
-    would show as a red gate case, not a silent pass.
-  - **The integrated GPU chains nothing** (`Backend::max_decode_chain` is 1 on a
-    device that splits its submits), so on the Linux machine the chained decode
-    is compared on the RX 7900 XTX alone; the integrated GPU compares the
-    replayed decode with the stepped one.
-  - **A chained step's logits are never read.** The check sees a chain through
-    its tokens and through the one row after it. An error in the head or the
-    argmax of a chained step that flips no token is not seen. A forced chain
-    would need the chain to read back every step's logits.
-  - **Not exercised:** the chained sampler (`Op::Sample`'s uniform ring,
-    temperature above 0), a chain length other than the shipped
-    `spec.decode_chain`, a chain or a replay on a KV format other than f16 and
-    coupled q8_0, on a session continued from an earlier turn, and on every
-    model without a gate case.
-  - **The token rule sees gross bugs only.** On Qwen3-0.6B, both GPUs
-    (`gpu_planted_greedy_tokens`): gate and up swapped and the rope pairing put
-    several tokens of a prompt past the near tie in both classes; the nibble map
-    and a dropped attention residual one token each (the residual, in Int8, on
-    the chat prompt alone); the epsilon and the 1% scale none. The logit rows of
-    the forced runs are what catch those.
-  - **The stop rule and the chained count were shown red by throwaway edits**,
-    not by a committed test (the runner returning after its first chained
-    submit; the chained generation ignoring end tokens). A planted bug for each
-    would make that permanent.
-  - **A routed-expert model's greedy tokens are not held to the reference.**
-    Left to its own routers a run parts from the reference at a router near tie,
-    which the token rule cannot tell from a wrong token; a rule that reads the
-    routing along the GPU's own tokens would be needed. Its chained, replayed
-    and stepped generations are compared with each other. Only the synthetic MoE
-    is a gate case, and it does not chain.
-  - **The synthetic models do not chain** (their token embedding is gathered on
-    the host), so the chained decode is exercised on real model files only.
-- **The `Vulkan1` table data predates the full prefill head there.** Until
-  2026-11-22 the integrated GPU's int8-off runs scored the prefill on each
-  chunk's last row only, under a submit cap of 4, because the full head (one
-  vocabulary-wide `native_q6k` dispatch, 3.26 s at the default 128-row chunk)
-  was reset by Windows. The backend now cuts that dispatch into ranges, each in
-  its own submit (the work bound, `internals/dispatch.md`, B226), the workaround
-  is gone, and the tolerance tests pass there with every prefill row scored and
-  no table row changed. What is left: the `Vulkan1` rows were SET from the
-  workaround runs (native lanes, tuning rows on only; gemma-3's and Qwen3.5's
-  full-head int8-off runs had not completed), so `measure_gpu_tolerance` has not
-  been re-run there to see how much room the full head leaves under them.
-- **gemma-3-1b's int8 distance is ten times larger on the integrated GPU than on
-  the RX 7900 XTX: explained 2026-11-27** (`docs/testing/gpu-tolerance.md`,
-  "gemma-3 on the non-coopmat dp4a tier"; B-DP4A-GEMMA3-INT8 has what is left).
-  The model keeps five of a layer's seven projections in Q5_0 or Q8_0; a device
-  with cooperative matrices runs those on f16 warp GEMMs and only the K-quants
-  on int8, while the non-coopmat tier runs all of them on the int8 `mmq` GEMMs
-  (kernel lists of the 7900 XTX with and without `INFR_NO_COOPMAT`). No kernel
-  is wrong; the distance is the 32-element int8 rounding's own. What follows is
-  the record as it stood. Worst KL from position 2 on, configuration `gpu`: 0.26
-  on `Vulkan1` (prompt 2, position 115; 0.87 at position 1), 2.6e-2 on the 7900
-  natively (0.33 at position 0), 0.11 with wave64 forced, 1.2e-2 with the
-  generic tuning (rows off). The other models' int8 rows stay within about 3x
-  across the same paths, apart from LFM3 Q4_K_M (9x, its rows-off run the low
-  one). The 7900 natively runs the int8 coopmat GEMM (`native_gemm_i8cm_*`);
-  with wave64 forced, and on the integrated GPU, the dp4a `native_gemm_mmq_*`
-  runs instead (the int8-free check's kernel lists, on Qwen3 **[ran]**; on gemma
-  **[I]**). Those are the two far paths, so the mmq GEMM on gemma's large
-  activations was the first guess. A later run on `Vulkan1` under RADV points at
-  the dp4a K-quant GEMM instead (`native_gemm_dp4a_q4k` / `_q6k`: with
-  `kernels.vulkan.dp4a_kq` (now `gemm.dp4a_kq`) off, prompt 2's decode worst KL
-  goes from 0.180 to 2.17e-2 and its prefill mean from 1.53e-2 to 5.9e-3; the
-  entry above on RADV). The localization since puts it on the int8 rounding
-  itself, on every int8 path, not on one kernel; until a device runs
-  `gemm.mmq_lo`, gemma's Int8 row stays a smoke check.
+gemma-3-1b (rows re-set on RADV 2026-11-23):
+
+- **Windows has not run the new rows.** Owed there: `gpu_seam_tolerance_gemma3`
+  on both GPUs, and `measure_gpu_tolerance` for gemma with the three
+  `gpu-float-nocoopmat*` configurations, natively and wave64 forced. The one
+  older Windows figure that may be of that path, the integrated GPU's Float
+  worst of 1.6e-3 (no printed run, the code of 2026-11-18), sets nothing. A run
+  outside the row is a finding, not a reason to widen it.
+- **The fine row's gap to (d) is thin:** a 1% scale of one layer's FFN output is
+  1.26 times the KL bound and 2.5 times the first rows' mean bound; (c) is 14
+  times over.
+- **The Int8 smoke row does not hold at moved prompt ends** (`INFR_TOL_SPLIT`):
+  the RX 7900 XTX measures a decode worst KL of 0.618 and 0.70 and a top-1 miss
+  at a 1.349-nat margin; the integrated GPU's prefill mean goes over (3.2e-2 to
+  4.0e-2). No gate configuration ends a prompt there. Needs a decision:
+  re-derive the row with the moved ends in, or first find why those rows are
+  that far (is it all activation quantization?).
+- **The Int8 row's margins at the gated ends are thin on the integrated GPU:**
+  worst KL 1.7, mean KL 1.63 and logit deviation 1.30 times under their bounds
+  (the rule asks 2, 2 and 1.5).
+- **The coopmat-free runs repeat the Float runs on a device without the tier**
+  (the integrated GPU; wave64 forced): gemma's test went from 116 s to 202 s.
+  Skip them when the two kernel lists are equal, which
+  `gpu_seam_tolerance_nocoopmat_runs_build_no_coopmat_gemm` already computes,
+  and hold the Float runs to the fine row there.
+- **The f16 cooperative-matrix prefill path's accuracy cost is unfixed:**
+  gemma's Float runs on the RX 7900 XTX (RADV) measure 1.02e-2 worst KL where
+  the f32-operand path measures 7.14e-4 (B231: no tuning row matches RADV).
+  Option: run a prefill's first positions through f32-operand kernels; a handful
+  of rows is not reliably enough, it costs short-prompt prefill speed, and its
+  size needs the first-rows curve on a GPU and more than one prompt. Also not
+  done: the split-K builds against a host model, and a planted bug that lives
+  only in a cooperative-matrix GEMM.
+- **Why positions 0 to 2 keep every digit with `gemm.dp4a_kq` off is not
+  explained** (RADV, `Vulkan1`, Linux; gemma-3's Int8 smoke row, prompt 2: 0.68,
+  0.81 and 0.18 unchanged while the decode worst KL goes from 0.180 to 2.17e-2
+  and the prefill mean from 1.53e-2 to 5.9e-3).
+- **Should every model have a FloatNoCoopmat row?** Only gemma-3 has one. Every
+  other model's Float row carries the same f16-operand cost inside its bounds
+  (Qwen3-0.6B at 0.31 of its KL bound on the RX 7900 XTX); not measured, and
+  three more runs per model in the gate.
+
+What the greedy check leaves (`docs/testing/gpu-tolerance.md`, "The greedy
+check"):
+
+- **Lost with the retired tests:** a 48-token generation (the longest is now
+  33), the text hash through detokenization, and the red paths shown on the old
+  tests (a rope base cut 1000x, a halved attention scale, LFM3's history
+  rebuild).
+- **The integrated GPU chains nothing** (`Backend::max_decode_chain` is 1
+  there), so the chained decode is compared on the RX 7900 XTX alone.
+- **A chained step's logits are never read:** an error in the head or argmax of
+  a chained step that flips no token is not seen; a forced chain would need to
+  read back every step's logits.
+- **Not exercised:** the chained sampler (`Op::Sample`, temperature above 0), a
+  chain length other than `spec.decode_chain`, KV formats other than f16 and
+  coupled q8_0, a session continued from an earlier turn, and every model
+  without a gate case.
+- **The token rule sees gross bugs only** (`gpu_planted_greedy_tokens`); the
+  logit rows of the forced runs catch the rest.
+- **The stop rule and the chained count were shown red by throwaway edits,** not
+  a committed test; a planted bug for each would make that permanent.
+- **A routed-expert model's greedy tokens are not held to the reference** (a run
+  on its own routers parts from it at a near tie, which the token rule cannot
+  tell from a wrong token); a rule reading the routing along the GPU's own
+  tokens is needed. The synthetic MoE is the only gate case, and it does not
+  chain; the synthetic models never chain (the embedding is gathered on the
+  host).
+
+Other:
+
+- **The `Vulkan1` table rows were set from the pre-2026-11-22 workaround runs**
+  (last row of each chunk, submit cap 4); `measure_gpu_tolerance` has not been
+  rerun there with the full head to see how much room is left under them.
 - **The int8-free check's marker list is typed by hand** (`INT8_KERNEL_MARKERS`
-  in `tests/gpu_tolerance.rs`): the Vulkan crate has no central list of
-  int8-activation kernels, so an int8 kernel named outside the markers would
-  pass it unseen. A per-kernel "reads int8 activations" fact beside
-  `tuning/classes.rs`'s classification would close it.
+  in `tests/gpu_tolerance.rs`): an int8 kernel named outside it passes unseen. A
+  per-kernel "reads int8 activations" fact beside `tuning/classes.rs` would
+  close it.
 - **The q8_0 KV class sits two orders above the float class** (Qwen3-0.6B worst
-  KL about 2e-2 against 4e-5): the GPU quantizes the f16 RoPE output into the
-  cache, the CPU reference its f32 one. It catches what the int8 class catches.
-  Below 8 bits it is worse: K=f16 V=turbo3 measured KL 0.34-0.37 against the CPU
-  reference running turbo3, with top-1 flips at 1.3-1.6-nat margins (Qwen3 0.6B
-  and 1.7B), against 0.12-0.17 for V=q4_0. Worth checking that the GPU and CPU
-  turbo3 codecs agree; not looked into, and no low-bit KV row is in the table.
+  KL about 2e-2 against 4e-5). K=f16 V=turbo3 measured KL 0.34 to 0.37 against
+  the CPU running turbo3 (V=q4_0: 0.12 to 0.17), with top-1 flips at 1.3 to 1.6
+  nats: check that the GPU and CPU turbo3 codecs agree. No low-bit KV row.
 - **Qwen2.5-0.5B's float prefill is twenty times further than the other Qwens'**
-  (worst KL 8.1e-4, one top-1 flip; decode is normal). It carries q/k/v biases,
-  which the others do not. Not looked into; Qwen2.5 has no gate row.
+  (worst KL 8.1e-4, one top-1 flip; q/k/v biases). Not looked into; no gate row.
 - **On the integrated GPU the gate filter leaves out every test named `moe` or
-  `ernie`** (`& not (test(moe) | test(ernie))`, `docs/testing/gpu-tolerance.md`,
-  "Running it"). Pre-existing, and the doc gives no reason beside it; the reason
-  inferred from the doc's other sections is host memory, since a resident MoE
-  model on a unified-memory device takes twice its file plus a margin and the
-  real MoE files are ERNIE-4.5-21B and Qwen3-30B. The cost: `test(ernie)` also
-  drops `gpu_seam_tolerance_ernie` and the other tests of the 240 MB
-  ERNIE-4.5-0.3B, and `test(moe)` drops the synthetic MoE's tolerance case, so
-  those run there only when someone runs them by hand (2026-11-23: the whole
-  `gpu_seam_tolerance_*` set was, and passes). Every ERNIE-21B GPU test has
-  `moe` in its name, so `test(moe)` alone would keep the real MoE models out and
-  let the small ERNIE cases back in, and the two synthetic MoE tolerance tests
-  could be named back in; not changed here because the filter is the record of
-  what was run.
-- **Tests still to convert, each needing a row first** (the record in
-  `docs/testing/gpu-tolerance.md` lists them one by one):
-  `gpu_seam_golden_qwen3moe`, the last text hash, and the real-MoE token and
-  cosine tests (the Int8 routing near tie of a real MoE model is undecided,
-  above); the exact-token tests of Qwen2.5, Llama-3.2-1B Q8_0 and SmolLM3 (no
-  row; the Llama-3.2-1B Q4_K_M file has rows since 2026-11-29); the KV-format
-  cosine tests (only the coupled q8_0 cache has a row; turbo3's distance is
-  unexplained, above); the models not cached on the Linux machine.
+  `ernie`** (`& not (test(moe) | test(ernie))`, doc "Running it"), which drops
+  the 240 MB ERNIE-4.5-0.3B and the synthetic MoE cases with the real MoE
+  models. `test(moe)` alone would keep the real ones out and let the small ERNIE
+  cases back in. Not changed: the filter is the record of what was run.
+- **Tests still to convert** (plan 23 S9's registry takes the rest):
   `gpu_seam_matches_cpu_gemma3` goes once `gpu_seam_tolerance_gemma3` has passed
-  on the Windows box against the rows re-set under RADV. "A row first" is
-  superseded: plan 23 S9 (`docs/plan/23-tolerance-by-data-type.md`) retires
-  `TABLE` and `DEEP_TABLE` for a model registry, so each of these converts once
-  its model is in that registry. (These were the open part of G4 of phase 11 of
-  the plans, closed 2026-12-15.)
+  on the Windows box against the rows re-set under RADV; the models not cached
+  on the Linux machine. The doc's retired-tests tables ("The exact and cosine
+  GPU tests: what G4 did with each") list the rest.
 - **Owed on the Windows box:** the `gpu_seam_tolerance_*` tests on both GPUs
-  with the greedy check in them, which has run under RADV only.
-- **Not covered by the gate:** every real MoE model (the synthetic one is; see
-  the routed-expert entry above), KV formats other than f16 and q8_0, models not
-  cached here (B60's Qwen3.5-MoE and DiffusionGemma), Metal (no Apple hardware:
-  the doc says how a Mac owner would add it), and every device but these two.
-- **`infr tune check` sees what the gate sees and no more** (2026-11-23). It is
-  the same evaluation on the same prompts, so every blind spot above is the
-  command's too: a tuning parameter whose effect lives only in an int8 kernel is
-  judged by the Int8 smoke row; one that acts only past the prompts' depth (the
-  longest prompt is under 200 tokens and each run decodes 32 steps), in a
-  context deeper than that, in a batch shape the prompts never make, in the
-  chained sampler or at another chain length, is not exercised at all. A PASS
-  says the device is inside the model's rows on these runs, not that the
-  parameter is safe at every shape. B234 has what the command itself left out.
+  with the greedy check in them (RADV only so far).
+- **Not covered by the gate:** every real MoE model, KV formats other than f16
+  and q8_0, models not cached here (B60's Qwen3.5-MoE and DiffusionGemma), Metal
+  (no Apple hardware), and every device but these two.
+- **`infr tune check` sees what the gate sees and no more:** a parameter acting
+  only in an int8 kernel is judged by the Int8 smoke row; one acting past the
+  prompts' depth, in another batch shape, in the chained sampler or at another
+  chain length is not exercised. A PASS is not "safe at every shape". B234 has
+  what the command itself left out.
 
 ### B234 — tolerance rows are keyed by file name: key them by content, and name a hub file without fetching it (2026-11-23)
 
@@ -15183,8 +14882,9 @@ gemma-3-1b, 2026-11-23).
 - **Coverage.** The Linux GPU gate never runs `native_gemm_i8cm_kq` through a
   model: on the RX 7900 XTX under RADV the Int8 tolerance configurations prefill
   on the f16 cooperative-matrix GEMMs, as the Float ones do (gemma-3's prefill
-  rows are identical in both, B207), so the table's Int8 rows are scored there
-  on int8 decode only. The kernel's own tests in `infr-vulkan` still run.
+  rows are identical in both: `docs/testing/gpu-tolerance.md`, "Running it"), so
+  the table's Int8 rows are scored there on int8 decode only. The kernel's own
+  tests in `infr-vulkan` still run.
 - **Performance.** The rows were measured on the Windows driver; their evidence
   fields give `attn_output` 458 to 302 us for the split-K row and pp512 of
   Qwen3-1.7B from 7580.6 to 11901.5 t/s for the int8 K-quant row. **The int8

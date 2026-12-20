@@ -941,12 +941,12 @@ pub fn measure(key: &str) {
 }
 
 /// The longest one [`gate`] call may run. A forced run that stops making progress (the integrated
-/// GPU's long Float runs did, B207) fails the test with a message saying so, rather than holding
-/// the gate until someone notices (CPU reference compute does not count: [`watchdog`]). About 4.5
-/// times the slowest test measured (LFM3, both files, on the integrated GPU), so a slower device
-/// has room. The bound is per call: a test that calls `gate` twice can run twice as long, and with
-/// the test process ended the tests after it in the same process do not run (each nextest test is
-/// its own process; plain `cargo test` is one).
+/// GPU's long Float runs did; `docs/testing/gpu-tolerance.md`, "Running it") fails the test with a
+/// message saying so, rather than holding the gate until someone notices (CPU reference compute
+/// does not count: [`watchdog`]). About 4.5 times the slowest test measured (LFM3, both files, on
+/// the integrated GPU), so a slower device has room. The bound is per call: a test that calls
+/// `gate` twice can run twice as long, and with the test process ended the tests after it in the
+/// same process do not run (each nextest test is its own process; plain `cargo test` is one).
 pub const GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
 
 /// Fails the whole test process with a message if it is still alive when the deadline passes;
@@ -984,7 +984,7 @@ pub fn watchdog(what: &str, limit: std::time::Duration) -> Watchdog {
             let msg = format!(
                 "FAIL: {what} still running after {} s ({} s of CPU reference compute excused): \
                  a hang, not a tolerance result; stopping the test process \
-                 (docs/backlog.md B207)\n",
+                 (docs/testing/gpu-tolerance.md, Running it)\n",
                 armed.elapsed().as_secs(),
                 credit.as_secs()
             );

@@ -146,9 +146,7 @@ to 103, against a true 4.9976 (mpmath); it now scores that value to six digits
 across the range, and a token at -100 moved to -15 scores its true 3.03e-7
 instead of infinity.
 
-**The top-set cosine is nearly blind on high-entropy rows.** Its single
-rest-of-mass component dominates when the union holds little mass (two rows flat
-over different 1000-token sets of a 32000 vocabulary: 0.99993 at KL 30), and
+**The top-set cosine on high-entropy rows** (the table's top-k cosine row):
 `1 - cos` grows with the square of the leaked mass. KL gates the same rows, so
 nothing passes on the cosine alone. A Bhattacharyya coefficient (`Σ √(p q)`)
 would have the right shape; not changed now, because it means re-deriving the
@@ -186,11 +184,13 @@ What it says:
   production CPU's own distance to the reference: the two int8 paths quantize
   different values at different points, and their errors add. Scoring a GPU
   against the production CPU would charge it with the CPU's error.
-- **The production CPU's first-token row is wrong on SmolLM3-3B** (KL 1.9 to 4.9
-  at position 0 on every prompt, at most 2e-2 after it), and the production CPU
-  is far off away from position 0 on gemma-3 (1.35 at position 13) and ERNIE
-  (0.22). The int8 GPU is within 8e-3 on SmolLM3's same rows. Recorded in B207
-  with the per-position breakdown; it is a CPU slice of its own.
+- **The production CPU's first-token row was wrong on SmolLM3-3B** (KL 1.9 to
+  4.9 at position 0 on every prompt, at most 2e-2 after it), and the production
+  CPU is far off away from position 0 on gemma-3 (1.35 at position 13) and ERNIE
+  (0.22). The int8 GPU is within 8e-3 on SmolLM3's same rows. The first-token
+  row was fixed 2026-11-18 (commit `18d5f2bf`, the outlier split in
+  `quantize_q8`); `internals/cpu-activations.md` has the per-position breakdown,
+  before and after.
 - **The GPU's int8 distance is its own quantization, not a bug.** Turning the
   int8 kernels off brings the quantized models to 5e-6 to 4e-5 worst KL from
   position 2 on (gemma-3 3e-3): the same kernels' float arithmetic.
@@ -2936,20 +2936,17 @@ INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --features mutations 
 (`infr-llama`'s `mutations` feature, `tests/planted/`) and ran on both GPUs of
 the Linux machine:
 
-- **The GPU demonstrations are in no CI job**: they need a GPU. CI runs the CPU
-  one (`planted_bugs_fail_the_gate_on_the_cpu`) and clippy with the feature, on
-  the Linux legs of the `test` and `clippy` jobs.
 - **Not planted:** a dropped bias (q/k/v bias, Qwen2.5), any bug with the q8 KV
   cache, any bug in a real MoE model (the synthetic MoE takes the router bias
   and two in its routed expert banks; its batched and int8 expert kernels never
-  run), and any model but Qwen3-0.6B, gemma-3-1b, ERNIE-4.5-0.3B F16 and the
-  synthetic ones. Bugs (a) and (b) opt their graphs out of the replayed decode,
-  so the replayed decode never runs with either of them planted; every other bug
-  reaches it.
-- **Two catches on the synthetic llama are thin.** In the CPU demonstration (c)
-  is caught at a worst KL of 1.19x its bound (and a logit deviation of 4.43e-3
-  against 3.9e-3), and (d) only on mean KL, at 1.43x (worst KL 0.73x). They are
-  the first to turn into misses if the synthetic model or its row changes.
+  run), and any model but Qwen3-0.6B, Llama-3.2-1B Q4_K_M, gemma-3-1b,
+  ERNIE-4.5-0.3B F16 and the synthetic ones (the shadow demonstrations add
+  ERNIE-4.5-0.3B Q4_K_M, for the verdict only). Bugs (a) and (b) opt their
+  graphs out of the replayed decode, so the replayed decode never runs with
+  either of them planted; every other bug reaches it.
+- **The (c) and (d) catches on the synthetic llama are thin** (1.19x and 1.43x,
+  below): the first to turn into misses if the synthetic model or its row
+  changes.
 
 `gpu_planted_shadow_int8_llama32`, `gpu_planted_shadow_int8_ernie_q4` and
 `gpu_planted_shadow_int8_qwen3` (`planted/shadow.rs`) are different: they judge
@@ -3149,7 +3146,8 @@ Windows, scratch build) and agreeing with it everywhere it overlaps:
   run's distance where the clean run's is, on both GPUs; the Float runs catch
   (c) and (d). The new bugs, (g) and (h), are gross and caught in both classes.
   A bug living only inside an int8 kernel is the Float run's blind spot, covered
-  by the op-level bounds (B207).
+  by the op-level bounds (`kquant_linear_*_within_int8_bound` and
+  `i8cm_kq_matches_its_decomposition`, "What int8 prefill activations cost").
 - **A sub-percent error in one weight block (d1) is invisible** to every row and
   on every path, the CPU reference's own included (0.003x on the synthetic
   model). Only a weight-level check (the dequant parity tests) covers it.
@@ -3625,7 +3623,7 @@ tests, failed after 7.8 s; the assertion message was not captured here). The
 same binary then passed five times alone and three times after a neighbouring
 test (`goes_red`, `lfm3`), and the reworked test (two hook-off runs compared
 first, then `All` and `LastOfChunk`, small chunks) passed six times. That gate
-overlapped this round's stall experiments on the same GPU (section 0b of
+overlapped the 2026-11-18 stall experiments on the same GPU (section 0b of
 `internals/dispatch.md`: hung and lost-device runs), the likeliest cause, but
 not shown. If it recurs, the reworked test's message says whether two hook-off
 decodes already differ (nondeterminism) or the head changed them, with the first
@@ -3635,10 +3633,9 @@ differing row and token.
 on `Vulkan1` took available memory from 32.5 GB to 2.4 GB before the memory
 guard stopped it; a repeat with one configuration peaked near 11 GB used and
 returned it between runs. Another session's WSL VM was also growing at the time,
-so the cause is not settled. The tolerance tests now skip, with a printed line,
-on an integrated GPU whose free host memory is under twice the model plus a
-margin (`unified_host_margin`); that prices one resident load, so it would not
-stop growth that is the harness's own.
+so the cause is not settled. The skip rule above (`UNIFIED_RESIDENT_FACTOR` and
+`UNIFIED_HOST_MARGIN`) prices one resident load, so it does not stop growth that
+is the harness's own.
 
 These tests are one part of the **GPU gate**, the ignored GPU tests run on each
 device before a slice lands. Its filter was kept in the scripts of whoever ran
@@ -5231,6 +5228,24 @@ What the numbers say:
   against 4.7e-2), and Qwen3-30B-A3B's first rows are worse on both GPUs
   (above). So the shipped GPU's routing error is not out of line with what the
   CPU already ships; the CPU's own distance is a finding of its own (B207).
+  Candidate causes, inferred: `quantize_q8` takes one scale per 256 activations
+  where `quant_q8.comp` takes one per 32; the outlier split acts only above
+  `HI_RATIO`; and the CPU quantizes every K-quant `Linear`, the prefill's
+  attention projections included, where the RX 7900 XTX keeps its dense prefill
+  on f16 cooperative-matrix GEMMs. **Partly tested** (`cpu_act_quant`'s
+  `per_position_against_the_reference`, its own four chat prompts and 8 decoded
+  tokens, routing forced, the simulation on dense `Linear`s only, the expert
+  banks and the router left float): the CPU reference with its dense activations
+  round-tripped through production's rule (`256:2:16:127:1`) measures a mean KL
+  from position 2 on of 1.8e-3, 1.9e-3, 4.2e-3 and 8.5e-4 on Qwen3-30B-A3B's
+  four prompts (production: 4.0e-3, 2.6e-3, 4.9e-3, 1.9e-3), and through
+  32-element blocks (`32:0:0:127`) 3.9e-4, 4.2e-4, 7.6e-4 and 2.7e-4; on ERNIE
+  2.8e-3, 2.9e-3, 3.7e-3, 7.8e-4 (production 4.5e-3, 3.7e-3, 3.8e-3, 1.05e-3)
+  against 6.3e-4, 4.5e-4, 6.25e-4, 1.4e-4. So the dense `Linear`s' 256-element
+  blocks carry much of production's distance and 32-element blocks would cut
+  that part three to seven times; the rest is the expert banks, which that
+  simulation did not reach (`linear_tap::simulated` was read in `Op::Linear`
+  only). Routing selections were not counted in the simulation.
 
 **Cost.** The Float alternative was timed on Qwen3-30B-A3B Q4_K_M, RX 7900 XTX,
 2026-11-25, the shipped run and the Float run (the flags below) alternated three
@@ -5950,7 +5965,7 @@ inputs alone on int8 give 1.3e-2, 3.4e-3, 2.0e-3 and 1.3e-3; the Q5_0 and Q8_0
 inputs alone 2.0e-2, 4.0e-3, 4.1e-3 and 3.6e-3 (the CPU dispatch splits the
 weights the same way, `linear_tap::uses_q8_32`). On the device the 33-token
 prompt's prefill mean is 1.63e-3 with cooperative matrices (worst 1.16e-2) and
-1.35e-2 without them; that is the "ten times" of B207.
+1.35e-2 without them; that is the gap between the two tiers.
 
 ### What changes the int8 rounding would buy
 

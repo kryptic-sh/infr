@@ -50,6 +50,14 @@ prints `[-1, -9223372036854775808]`), infr prints the true values. The indent
 bound: `tojson(indent=2000)` renders in llama.cpp and is refused by infr
 (`TEMPLATE_WIDTH_MAX`, the guard against a template-sized allocation).
 
+**Deliberate limits against Python.** A value nested deeper than
+`tojson::NESTING_MAX` is refused where Python prints it, by `tojson` and by the
+Python-style printing of a value (`py_str`); the limit is llama.cpp's
+`JINJA_RECURSIVE_LIMIT`, and it also keeps a deep value from overflowing the
+stack. minijinja itself refuses a string repeated past 100,000,000 bytes
+(`MAX_REPEATED_STRING_LEN`), which bounds what one `*` of an untrusted template
+can allocate.
+
 **Variables.** infr always passes `tools` (null without tools) and
 `add_generation_prompt`; llama.cpp leaves `tools` out when there are none and
 `add_generation_prompt` out when false. Only Llama 3.2's template asks
@@ -163,21 +171,42 @@ before sending it.
 
 ## Tokenization
 
-Recorded 2026-11-12, when the tokenizer's end-of-generation set followed
-`llama-vocab.cpp` (the case-class decision 2026-12-07):
+Recorded 2026-11-12, when tokenization was aligned with `llama-vocab.cpp`; the
+GPT-4o case classes 2026-12-07.
 
+The slice made runs of spaces, the Llama-3 and Qwen3.5 pre-tokenizers (and the
+aliases that share a regex infr has) and the end-of-generation set follow
+`llama-vocab.cpp`, checked against the vocab fixtures in the llama.cpp checkout
+(`models/ggml-vocab-*.gguf.inp/.out`): gemma-4 46/46 rows, llama-bpe 47/47,
+qwen35 51/51.
+
+- **SPM decode.** `add_space_prefix` defaults as the reference does, the prefix
+  is added before every fragment that starts the text or follows a special
+  token, and Phi-3 / jina / modern-bert whitespace stripping around special
+  tokens is ported (`SpecialStrip`). The decoder never strips: every infr caller
+  decodes generated ids, and llama.cpp's server keeps the space on a reply.
+- **UNKNOWN-typed tokens are special**, as in `cache_special_tokens`, so a
+  literal `<unk>` in text becomes that token, and a generated one is dropped by
+  the reply paths that decode with `skip_special = true` (streaming and the
+  `generate_*` helpers); llama.cpp's server does the same unless run with
+  `--special`.
 - **End of generation is narrower than llama.cpp's on purpose.** llama.cpp
   matches its list by text and then forces the token to CONTROL, so it stops on
   Qwen's `</s>` (a NORMAL token in the qwen2 / qwen35 vocabs). `eog_ids` counts
   a text match only when `tokenizer.ggml.token_type` says CONTROL or
   USER_DEFINED, so a literal `</s>` in a reply still prints; ids the GGUF
   declares as eos / eot / eom always count. With no token-type array the set is
-  the old three names. llama.cpp's FIM pad / rep / sep ids are not in infr's
-  set.
+  `UNTYPED_EOG_TOKEN_TEXTS` (`<|im_end|>`, `<|endoftext|>`, `<|eot_id|>`).
+  llama.cpp's FIM pad / rep / sep ids are not in infr's set. For the same reason
+  infr does not strip whitespace around Phi-3's `</s>`, which llama.cpp does
+  because it forces that token to CONTROL.
 - **The GPT-4o regex family keeps HF's exact case classes** (decided 2026-12-07:
   HF's tokenizer is what these models were trained with): llama.cpp's ASCII
   approximation does not split a lowercase letter followed by a non-ASCII
   uppercase one (`"getÄnderung"`), HF and infr do.
+- **A pre-type with no regex of its own gets the GPT-2 regex, with a warning**,
+  where llama.cpp throws on an unknown one: erroring would refuse files that
+  load today.
 
 ## Tool calls and constrained replies
 

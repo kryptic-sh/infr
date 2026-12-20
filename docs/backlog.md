@@ -10628,42 +10628,28 @@ wholesale. So:
 
 ### B104 — tokenizer: where infr still differs from llama.cpp (2026-11-12)
 
-The 2026-11-12 slice made runs of spaces, the Llama-3 and Qwen3.5 pre-tokenizers
-(and the aliases that share a regex infr has) and the end-of-generation set
-follow `llama-vocab.cpp`, checked against the vocab fixtures in the llama.cpp
-checkout (`models/ggml-vocab-*.gguf.inp/.out`): gemma-4 46/46 rows, llama-bpe
-47/47, qwen35 51/51. What still differs:
+The 2026-11-12 slice aligned most of tokenization with `llama-vocab.cpp`. What
+it did and decided is in `docs/server.md`, "Tokenization". What still differs:
 
-- **SPM decode keeps a leading space llama.cpp's `detokenize` would drop.**
-  `add_space_prefix` now defaults as the reference does, the prefix is added
-  before every fragment that starts the text or follows a special token, and
-  Phi-3 / jina / modern-bert whitespace stripping around special tokens is
-  ported (`SpecialStrip`). The decoder never strips: every infr caller decodes
-  generated ids, and llama.cpp's server keeps the space on a reply. Decoding a
-  whole BOS-less sequence from position 0 therefore differs by one space; no
-  path does that. Fixture round-trips are 46/46 only when that one space is
-  allowed for. Under `tokenizer.ggml.metaspace.prepend_scheme = "first"` the
-  prefix goes only on text at the very start (for `llama` only when
-  `add_space_prefix` is on; for `gemma4` always); llama.cpp's detokenize then
-  also drops the first piece's space after skipped control tokens, which does
-  not apply to replies. `gemma4` with `always` keeps its word split unported and
-  warns.
-- **Phi-3's `</s>` is not stripped around**: llama.cpp forces that token to
-  CONTROL and infr does not (next bullet).
-- **UNKNOWN-typed tokens are now special**, as in `cache_special_tokens`, so a
-  literal `<unk>` in text becomes that token, and a generated one is dropped by
-  the reply paths that decode with `skip_special = true` (streaming and the
-  `generate_*` helpers) — llama.cpp's server does the same unless run with
-  `--special`. Gemma 3's vocab was not checked for other type-2 tokens; the
-  golden did not move.
-- Not checked against vocabs outside the fixtures (gpt-oss, Kimi, MiniMax).
-- **Pre-types with a regex infr does not have** (minicpm5, youtu, tekken-num3,
-  falcon, starcoder, refact, command-r and any unknown name) still get the GPT-2
-  regex, now with a warning; llama.cpp throws on an unknown one. Erroring was
-  not chosen because it would refuse files that load today. `nemotron-3.5-embed`
-  has Tekken's regex and `ignore_merges` upstream but also strips a ZWNJ after
-  `[` and `<` before splitting (`llm_tokenizer_bpe_session::tokenize`), a
-  normalisation infr lacks, so it stays unmapped until that is ported.
+- **SPM decode keeps a leading space llama.cpp's `detokenize` would drop.** The
+  decoder never strips (`docs/server.md`, "Tokenization"), so decoding a whole
+  BOS-less sequence from position 0 differs by one space; no path does that.
+  Fixture round-trips are 46/46 only when that one space is allowed for. Under
+  `tokenizer.ggml.metaspace.prepend_scheme = "first"` the prefix goes only on
+  text at the very start (for `llama` only when `add_space_prefix` is on; for
+  `gemma4` always); llama.cpp's detokenize then also drops the first piece's
+  space after skipped control tokens, which does not apply to replies. `gemma4`
+  with `always` keeps its word split unported and warns.
+- **UNKNOWN-typed tokens:** Gemma 3's vocab was not checked for other type-2
+  tokens; the golden did not move.
+- The end-of-generation set (`docs/server.md`, "Tokenization") was not checked
+  against vocabs outside the fixtures (gpt-oss, Kimi, MiniMax).
+- **Pre-types with a regex infr does not have:** minicpm5, youtu, tekken-num3,
+  falcon, starcoder, refact, command-r and any unknown name.
+  `nemotron-3.5-embed` has Tekken's regex and `ignore_merges` upstream but also
+  strips a ZWNJ after `[` and `<` before splitting
+  (`llm_tokenizer_bpe_session::tokenize`), a normalisation infr lacks, so it
+  stays unmapped until that is ported.
 - gemma4's newline-run split and whole-token special case in llama.cpp are not
   replicated; the fixture matches without them.
 - Local Qwen3.5 golden hashes may have moved, since `qwen35` changed regex; they
@@ -10982,7 +10968,8 @@ first. What is left:
 
 `response_format`, the `Host` check, SSE keep-alive, `serve.max_body_bytes` and
 preparing a request before it takes a slot have shipped. Left, all read in code
-unless marked:
+unless marked. The decisions and what JSON mode does are in `docs/server.md`,
+"Tool calls and constrained replies" and "Request fields" (`max_tokens: -1`):
 
 - **Numbers in intersected subschemas keep only the schema's own bounds**
   (`allOf`, applicators beside sibling keywords, a property matching a pattern
@@ -10998,9 +10985,6 @@ unless marked:
   check.
 - **A mask-time grammar error** is a 500, or a `server_error` frame after the
   200 on a stream; the session stays usable (read, not run).
-- **Thinking is off under `response_format`.** llama.cpp lets the model reason
-  first and constrains only the content, through a per-template reasoning parser
-  infr does not have.
 - **The prompt is still tokenized twice** — once to count it, once inside the
   backend, which takes text. Removing that needs a token-input path on every
   backend. The render and the grammar compile happen once.
@@ -11017,9 +11001,6 @@ unless marked:
   function); the arrival log line's `prompt_tokens`, checked by eye only.
 - **`crates/infr-cli/src/main.rs` keeps growing**: the serve adapter and its
   tests belong in their own module.
-- **`max_tokens: -1` means the server default (`sampling.max_new`)**, chosen on
-  2026-11-12; llama.cpp reads `n_predict: -1` as "until the context is full".
-  Recorded so the difference is a decision and not an accident.
 
 ### B232 — `strftime_local` reads `TZ` unsynchronised with `std::env::set_var` (2026-11-23)
 
@@ -12081,9 +12062,6 @@ What is left:
   - minijinja's formatter applies some specs its own way: `'{:,}'.format(false)`
     gives `False` (Python formats the integer, `0`) and `'{:.3}'.format(5)`
     gives `5` (Python refuses a precision on an integer).
-  - Deliberate limits: a value nested deeper than `tojson::NESTING_MAX` is
-    refused where Python prints it, and minijinja refuses a string repeated past
-    100,000,000 bytes (`MAX_REPEATED_STRING_LEN`).
 - **Tools and messages are passed as the request wrote them.** llama-server
   rebuilds each tool as `{type, function: {name, description, parameters}}`
   (`common_chat_tools_parse_oaicompat` then

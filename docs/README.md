@@ -38,7 +38,8 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
 - [kernel-tuning.md](kernel-tuning.md): the Vulkan kernel tuning parameters, how
   their values resolve, and `infr tune`.
 - [server.md](server.md): the HTTP server reference, covering routes, request
-  fields, `logprobs`, status codes, authentication, `/metrics` and `/status`.
+  fields, tokenization, `logprobs`, status codes, authentication, `/metrics` and
+  `/status`.
 - [architecture.md](architecture.md): the whole-system shape, with the seams,
   the crate layout, the CLI surface and the standing risks.
 

@@ -88,10 +88,11 @@ rules first (bit-identical output, or within the tolerance rows). In order:
    at long context instead of masking: the scalar `-DCOMP` kernel attends every
    visible compressed key, so a CSA layer's cost grows with `n_visible` where
    the reference compacts to the top-k from position 2051 on (`docs/backlog.md`
-   § B-DSV4, § B-DSHW-FUSED-REF). Test: the GPU-vs-CPU tier test of S9, then a
-   depth sweep at 16384 and 32768.
-4. The indexer's cost per CSA layer on Vulkan (`docs/backlog.md` §
-   B-DSHW-FUSED-REF).
+   § B-DSV4; `docs/models/deepseek-v4.md`, "Where upstream's fused DeepSeek
+   kernels live"). Test: the GPU-vs-CPU tier test of S9, then a depth sweep at
+   16384 and 32768.
+4. The indexer's cost per CSA layer on Vulkan (`docs/models/deepseek-v4.md`,
+   "Where upstream's fused DeepSeek kernels live").
 5. `CompressPool` and hyper-connection kernels (B-DSV4-POOL, B-DSV4-HC).
 6. Decode replay for V4, measured first (`docs/backlog.md` § B-DSV4, §
    B-DSV4-HASH).

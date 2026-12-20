@@ -749,6 +749,6 @@ are what must read the share once M3 exists.
 - One backend, pager or allocator shared by several models.
 - Moving a resident model between devices without a park.
 - Adding models at run time through the API; the set is declared.
-- Rate limits per client (B5, declined), and sharing residents between
-  processes.
+- Rate limits per client (declined, `docs/server.md` "Rate limiting"), and
+  sharing residents between processes.
 - Metal beyond a model count: it reports no device room to budget against.

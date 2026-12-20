@@ -2507,10 +2507,11 @@ impl SeamModel {
             }
             unprofiled(depth + 1, 0, &mut state)?;
         }
-        // Untimed warm rep AT THE MEASURED SHAPE, discarded (backlog B6/B16). The (8, 2) turn
-        // above does NOT cover the shape being timed — it prefills 7 rows and decodes 2 — so the
-        // first TIMED rep was paying that shape's one-time costs (its pipeline variants, its
-        // first-touch scratch pools) inside the measured window, and `avg_ts` averaged them in.
+        // Untimed warm rep AT THE MEASURED SHAPE, discarded (docs/perf/benchmarking.md, "Run-to-run
+        // spread and the bench warmup"). The (8, 2) turn above does NOT cover the shape being
+        // timed — it prefills 7 rows and decodes 2 — so the first TIMED rep was paying that shape's
+        // one-time costs (its pipeline variants, its first-touch scratch pools) inside the
+        // measured window, and `avg_ts` averaged them in.
         //
         // Measured, Qwen3.6-35B-A3B UD-IQ3_S `pp4 @ d4096`, per-rep wall for the timed m=4 chunk
         // (`INFR_PROF_STAGES=1`) across six processes: rep 1 came in at 24.6 / 40.1 / 45.6 / 42.3

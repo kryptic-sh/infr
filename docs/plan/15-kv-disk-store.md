@@ -62,7 +62,8 @@ Rules that hold across them:
   host memory (staging, the later RAM block cache) is charged where
   `refuse_unhostable_kv` charges the weights' host tier.
 - **A block is reused only at the position it was computed at.** No re-roping,
-  so backlog B-MLA-KV-SHIFT does not apply.
+  so the KV-shift finding in `docs/models/deepseek.md`, "A KV shift and the YaRN
+  magnitude", does not apply.
 
 ## Sharing system RAM
 

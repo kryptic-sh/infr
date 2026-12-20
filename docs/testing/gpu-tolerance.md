@@ -2437,7 +2437,7 @@ identified); with the parameter on the `gpu` run's greedy check fails too (not
 re-run since). The routed-expert test
 (`gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only`) fails on the RX
 7900 XTX at the defaults, on `main` the same way, and with the parameter on the
-same way again (B-MOE-FLOAT-BITS-WIN-XTX); it passes on the integrated GPU, with
+same way again (B-ERNIE-MOE-FLOAT-BITS); it passes on the integrated GPU, with
 the parameter on too. No teacher-forced float row fails in any run with the
 fixed tile, on either device.
 

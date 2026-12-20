@@ -3751,10 +3751,10 @@ fn workload_note(workload: &str) -> String {
 /// How the reps SPREAD, as `min-max` t/s plus the peak-to-peak percentage of the mean — the half
 /// of a benchmark result an average deletes.
 ///
-/// Backlog B6: on this hardware a prefill average is reproducible to a few percent and a
-/// single leg can be 9% off, so an average alone cannot tell a real 3% win from noise. The spread
-/// can, and it costs nothing to print — the samples are already in hand. Empty/one-sample input
-/// gives an empty string (nothing to say).
+/// See docs/perf/benchmarking.md, "Run-to-run spread and the bench warmup": on this hardware a
+/// prefill average is reproducible to a few percent and a single leg can be 9% off, so an average
+/// alone cannot tell a real 3% win from noise. The spread can, and it costs nothing to print — the
+/// samples are already in hand. Empty/one-sample input gives an empty string (nothing to say).
 fn spread_note(samples: &[f64], avg: f64) -> String {
     if samples.len() < 2 {
         return String::new();
@@ -5738,7 +5738,7 @@ mod tests {
     /// combination of the optional MTP and placement blocks.
     ///
     /// This guards the exact failure that made `infr compare --sweep` print `ERR` for all 35 rows
-    /// at 68a74b2 (backlog B6): `ModelBench::infr_json` runs `serde_json::from_slice` over the
+    /// at 68a74b2: `ModelBench::infr_json` runs `serde_json::from_slice` over the
     /// child's WHOLE stdout and reads `[0]["avg_ts"]`, so anything that malforms this line — or
     /// any diagnostic printed beside it — takes down every cell of a sweep at once, silently, as
     /// a measurement failure rather than a crash. The stdout-purity half is enforced in `main`
@@ -5786,8 +5786,8 @@ mod tests {
                 serde_json::from_str(&line).unwrap_or_else(|e| panic!("{name}: {e}: {line}"));
             // Exactly what `ModelBench::infr_json` and `llama-bench -o json` readers do.
             assert_eq!(v[0]["avg_ts"].as_f64(), Some(110.0), "{name}");
-            // The per-rep samples are carried, not just their mean (backlog B6: a single value
-            // hides the one leg in thirteen that was 8.9% low).
+            // The per-rep samples are carried, not just their mean (see docs/perf/benchmarking.md:
+            // a single value hides the one leg in thirteen that was 8.9% low).
             assert_eq!(
                 v[0]["reps_ts"].as_array().map(|a| a.len()),
                 Some(3),

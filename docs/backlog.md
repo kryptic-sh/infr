@@ -2241,26 +2241,6 @@ score scale as a push constant (`0.0` = their own `1/√hd`), so a YaRN file's
   and GPUs other than the RX 7900 XTX and RX 9060 XT. A YaRN prefill past depth
   32768 was not run.
 
-### B-BONSAI-S6-PARKED — the pq2_0m KV cache, parked on a Vulkan two-width bug (2026-12-06)
-
-**Kind:** work in progress, after the accuracy fixes (plan 38).
-
-The plan is `docs/plan/38-pq2_0m-kv-cache.md`, scheduled after the accuracy
-fixes (owner, 2026-12-13); its S1 ports the remote branch
-`xtx-win/s6-pq2_0m-kv-parked` (`5f00a01c` the slice, `15671b8f` review round 2
-WIP, `cbba26b7` temporary diagnostics) onto `main`, and its S0 records the
-`Bonsai-1.7B` K-side figures here until `B-PQ2_0M-QWEN3-K` exists on `main`. The
-open defect (gemma-4-E2B, Vulkan wrong when the rotation runs on some layers and
-not others) and its diagnosis are in plan 38 S3. The figures were first recorded
-here in `637c0348`, from runs with the `INFR_DIAG_*` probes in `cbba26b7`; S1
-drops that commit.
-
-The coopmat finding is parked beside it on `xtx-win/coopmat-neg-zero-parked`
-(`9ca40627`, a WMMA probe): f16 operands round to nearest, but a negative
-activation times a zero weight biases the f32 result one ulp toward −∞, the
-candidate for the Bonsai first-row gap. Not yet confirmed, emulated or measured
-per model; plan 38 S2 decides what becomes of it.
-
 ### B-KV-ATTN-ROT — llama.cpp rotates every quantized KV cache; infr rotates none on main (2026-12-06)
 
 **Kind:** accuracy, needs measurement and a decision. llama.cpp (upstream and
@@ -2450,10 +2430,10 @@ formats as `B-BONSAI-CPU-OPT`, on every device we have: the RX 7900 XTX and the
 Raphael iGPU here (AMD Windows driver), plus Xe1 / MX550 / RDNA4 through the
 other sessions.
 
-- **Already open for `Q2_0`:** `B-TERNARY-Q2_0-GAP` (Raphael `Bonsai-1.7B`
-  `pp2@8k` / `pp8@8k` / `tg`, and testing the 1-warp `Q2_0` GEMV `706a435c` on
-  Raphael) and `B-XE1-MX550-BEAT-LLAMA` Slice 17 (Bonsai short turns on Xe1,
-  MX550 `tg128`). Fold those in rather than duplicating them.
+- **Open for `Q2_0`:** Raphael `Bonsai-1.7B` `pp2@8k` / `pp8@8k` / `tg`, and
+  testing the 1-warp `Q2_0` GEMV `706a435c` on Raphael; and
+  `B-XE1-MX550-BEAT-LLAMA` Slice 17 (Bonsai short turns on Xe1, MX550 `tg128`,
+  the remaining ~2%).
 - **New formats:** each new format's first Vulkan / Metal kernel lands correct
   first (tolerance rows), then is tuned against the fork's Vulkan build, with
   any new shape or threshold exposed through `crates/infr-vulkan/src/tuning/`.
@@ -3382,25 +3362,6 @@ pattern still drifts from the current conventions (`AGENTS.md`, "Naming"):
 - **Float GEMV/GEMM prefixes:** older float kernels use `linear_*.comp`,
   `matmul_f32.comp`, and `gemm_*.comp` alongside the newer `native_gemv*.comp` /
   `native_mmv*.comp` / `native_gemm*.comp` families.
-
-### B-TERNARY-Q2_0-GAP — remaining Bonsai Q2_0 gaps on Raphael iGPU and Intel Xe1 / MX550 (2026-12-02)
-
-**Kind:** performance gap against llama.cpp on the ternary path; the major
-kernels landed on `main`: `Q2_0` int8 `dp4a` decode (`bfa5c8f8`), int8 coopmat
-prefill (`8d5a72e7`), the wide non-coopmat MMQ with its `FMT_Q2_0` builds
-(`59698205`), `mmv_mrow.wide_out_f_max` and `m16_wide_out_f_max` at `65536`
-(`9c47268e`) and the 1-warp `Q2_0` `dp4a` decode GEMV (`706a435c`). The
-baselines and each slice's before and after figures are in
-`perf/devices/rx7900xtx-amdwin.md`,
-`perf/devices/raphael-amdwin-ddr5-6000-64gb.md`, `perf/devices/xe1-anv.md` and
-`perf/devices/mx550.md`.
-
-**What remains open:**
-
-- Raphael iGPU `Bonsai-1.7B` `pp2@8k`, `pp8@8k` and `tg`, and testing `706a435c`
-  on the Raphael.
-- Intel Xe1 short turns and the MX550 `B17 tg128` remaining ~2%
-  (`B-XE1-MX550-BEAT-LLAMA` Slice 17).
 
 ### B-UMA-PROBE-LEFT — what the placement probe leaves (2026-12-01)
 
@@ -5292,31 +5253,16 @@ expected there but was not read).
 
 ### B-UNNAMED-FLAKE — an unidentified flaky test (2026-11-29)
 
-**Kind:** flaky test, not identified and not investigated. Twice on 2026-11-29,
-on the Linux laptop (Intel RPL-U iGPU, NVIDIA MX550), one test failed once and
-passed on every rerun, both times under heavy concurrent CPU load from an
-`infr tune check` computing its CPU reference:
-
-- once in `cargo nextest run --workspace --exclude infr-llama`, which fails fast
-  and stopped at 1016 of 1325;
-- once in
-  `cargo nextest run -p infr-llama -E 'not test(cpu_kv_mainline_quants_coherent)'`
-  (that test is now split into one `cpu_kv_<format>_coherent` test per format).
-
-The test names were not captured: the output went to a pipe that kept only the
-summary. Whether it was the same test both times is unknown; the first run's
-crates include infr-server, so the server slot-gauge flake (since fixed) is one
-candidate there, but the second run was infr-llama's own tests. The second's
-likely class is a timing- or watchdog-sensitive test that a loaded CPU pushes
-past a bound. Next time, write the full output to a file and keep it, so the
-failing test's name and message survive.
-
-The first was almost certainly the server slot-gauge flake, since fixed: the
-first failure was in the same suite
-(`cargo nextest run --workspace --exclude infr-llama`), and on 2026-11-30 a run
-of that suite named
-`infr-server tests::streaming_panic_is_reported_as_a_failure` failing once, then
-passing 5 of 5 reruns alone.
+**Kind:** flaky test, not identified and not investigated. On 2026-11-29, on the
+Linux laptop (Intel RPL-U iGPU, NVIDIA MX550), one test failed once and passed
+on every rerun in
+`cargo nextest run -p infr-llama -E 'not test(cpu_kv_mainline_quants_coherent)'`
+(that test is now split into one `cpu_kv_<format>_coherent` test per format),
+under heavy concurrent CPU load from an `infr tune check` computing its CPU
+reference. The test name was not captured. The likely class is a timing- or
+watchdog-sensitive test that a loaded CPU pushes past a bound. Next time, write
+the full output to a file and keep it, so the failing test's name and message
+survive.
 
 ### B-MX550-FLOAT-FORWARD — the non-coopmat tier has no tiled K-quant GEMM without int8 dot or `gemm.kq_fma` (2026-11-30)
 
@@ -6286,7 +6232,7 @@ XTX (`Vulkan0`) and Ryzen integrated GPU (`Vulkan1`), AMD Windows driver
 - `gpu_seam_tolerance` gate: 13 of 14 on each GPU. Each failure is one that
   fails identically on `main` before the change: `Vulkan0`
   `gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only`
-  (B-MOE-FLOAT-BITS-WIN-XTX), `Vulkan1` gemma-3's float greedy check, 95 of 126
+  (B-ERNIE-MOE-FLOAT-BITS), `Vulkan1` gemma-3's float greedy check, 95 of 126
   tokens (since fixed).
 - Speed, Qwen3-1.7B Q4_K_M, `3def4aec` against `72e8d84f`, 6 rounds alternating
   the two builds, two copies of each binary rotated, `infr bench -r 3`, total
@@ -7404,8 +7350,8 @@ every driver, and something S1 of plan 16 should look at before the tile goes on
 under Float. The figures and the list of what was not run are in
 `docs/testing/gpu-tolerance.md`, same section. Two gate tests failed under this
 driver at the defaults, with or without this change: gemma-3's float greedy
-check on the integrated GPU and B-MOE-FLOAT-BITS-WIN-XTX. The first has since
-been fixed.
+check on the integrated GPU and B-ERNIE-MOE-FLOAT-BITS. The first has since been
+fixed.
 
 **Why it is off.** It moves only the Q4_0/Q4_K/Q6_K prefill Linears with
 `in_f % 256 == 0` to f32; everything else on that tier stays on the int8 `mmq`
@@ -7593,8 +7539,8 @@ they keep the speed. What is left:
   other blocks bitwise unchanged.
 - **`gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only` fails on the
   RX 7900 XTX** ("ernie-21b-moe: mmv_mw.moe_float (shipped on) changed the
-  logits bits", B-MOE-FLOAT-BITS-WIN-XTX's text), with `INFR_NO_COOPMAT=1` (on
-  the first build, which ran two codes there by default) and at the defaults on
+  logits bits", B-ERNIE-MOE-FLOAT-BITS's text), with `INFR_NO_COOPMAT=1` (on the
+  first build, which ran two codes there by default) and at the defaults on
   `0642de45` plus the change. At the defaults the two-code path is not reached,
   so the change is not its cause there; without coopmat it was not run without
   the change.
@@ -7614,26 +7560,6 @@ they keep the speed. What is left:
   float-to-int conversion makes of it). An all-NaN block is covered by
   `two_code_quantizer_matches_the_plain_one_at_f16_range_edges`.
 - **Not run:** Intel ANV with the fix, RADV, GCN.
-
-### B-MOE-FLOAT-BITS-WIN-XTX — the routed-expert decode switch test fails on the RX 7900 XTX under the AMD Windows driver (2026-11-27)
-
-**Kind:** failing gate test at the shipped defaults, on `main`; not diagnosed.
-
-`INFR_DEV=Vulkan0 cargo nextest run --release --run-ignored all --test-threads 1 -E 'test(gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only)'`
-fails on the RX 7900 XTX under the AMD Windows driver (AMD proprietary 2.0.353,
-`driverInfo` "25.10.36 (LLPC)", read with `vulkaninfo --summary`), Windows 11:
-"ernie-21b-moe: mmv_mw.moe_float (shipped on) changed the logits bits". That
-assertion comes after the one on the kernels, so the shipped run of
-ERNIE-4.5-21B-A3B built the kernels of `gpu-dense-decode-float` and gave other
-logits bits; the Qwen3-0.6B half of the test had passed by then. Seen once on
-`main` at `2813f6e4` and twice on the compensated-sum change on top of it (at
-the defaults and with `INFR_TUNE=gemm.kq_fma=true`), the same text each time. On
-the integrated GPU under the same driver the test passes, at the defaults and
-with the parameter on (both models ran, no skip).
-
-Not known: whether two runs of one configuration agree bit for bit on that card
-and driver (the test compares two configurations and does not run either twice),
-which is the first thing to check, and how far apart the two runs' logits are.
 
 ### B-GQA-DECODE-PARKED — a GQA-batched decode attention pass, parked (2026-11-28)
 
@@ -7754,20 +7680,6 @@ MTP, which is parked (`mtp_enabled()` returns `false`), so while MTP stays
 parked a smoke run proves the sharded forward pass but NOT the checkpoint bytes;
 that half needs another caller of the checkpoint path, or MTP revived. Worth
 doing once by hand even without CI.
-
-### B5 — `infr serve` has no rate limiting
-
-**Tag:** CR-S7 (partial) · **Decision:** out of scope for this binary
-
-Recorded in `docs/server.md`, "Rate limiting".
-
-### B6 — a four-token bench column resolves nothing under ~10%
-
-**Tag:** diagnosed + fixed 2026-08-02 · **Blocked on:** nothing; what is left is
-a measurement floor nobody intends to chase
-
-Recorded in `docs/perf/benchmarking.md`, "Run-to-run spread and the bench
-warmup".
 
 ### B7 — decode at depth: two designs declined, one landed, one still open
 
@@ -8394,20 +8306,20 @@ regression this entry is about is beyond the table's depth and unaffected.
 decision — soften the trigger, or accept that one table row is measured with a
 different submit structure
 
-B6 recorded `VulkanBackend::observe_forward`'s submit splitter as a latent
-hazard that had never fired. It fires. Benching **Qwen3.6-27B Q4_K_M** at
-`-d 4096`, the untimed depth prime is a single 1633-dispatch forward that takes
-**~1.01 s** — just past the 1 s `SUBMIT_DANGER_NS` threshold — so the cap
-latches and every later forward in the process, **including the timed ones**,
-splits every ~400 dispatches. Reproduced in **3 of 3** processes (caps 392 / 401
-/ 403, read from the `submit_cap` field `infr bench --json` emits and the
-matching WARN line). It also arms on **Qwen3-30B-A3B** on four of the nine
-deep-context legs: cap 269 on `pp512`/`tg128` at `-d 32768`, and 342 / 222 on
-`pg8192,512` at d16384 / d32768. It does not arm on the d16384 `pp512`/`tg128`
-legs or anywhere at d8192, so the trigger tracks the single longest forward in
-the process, not the depth. Also observed 2026-08-04 on **gemma-3-12b Q4_K_M at
-`-p 131056`** (cap 133) — a whole-window prefill is long enough to latch it, so
-any deep-prefill measurement on that model is split too.
+`VulkanBackend::observe_forward`'s submit splitter was thought a latent hazard
+that had never fired. It fires. Benching **Qwen3.6-27B Q4_K_M** at `-d 4096`,
+the untimed depth prime is a single 1633-dispatch forward that takes **~1.01 s**
+— just past the 1 s `SUBMIT_DANGER_NS` threshold — so the cap latches and every
+later forward in the process, **including the timed ones**, splits every ~400
+dispatches. Reproduced in **3 of 3** processes (caps 392 / 401 / 403, read from
+the `submit_cap` field `infr bench --json` emits and the matching WARN line). It
+also arms on **Qwen3-30B-A3B** on four of the nine deep-context legs: cap 269 on
+`pp512`/`tg128` at `-d 32768`, and 342 / 222 on `pg8192,512` at d16384 / d32768.
+It does not arm on the d16384 `pp512`/`tg128` legs or anywhere at d8192, so the
+trigger tracks the single longest forward in the process, not the depth. Also
+observed 2026-08-04 on **gemma-3-12b Q4_K_M at `-p 131056`** (cap 133) — a
+whole-window prefill is long enough to latch it, so any deep-prefill measurement
+on that model is split too.
 
 **Why it matters.** The dispatched kernels stay byte-identical, so this is
 invisible to `INFR_PROF_OPS` and to any golden; only the submit structure
@@ -9203,13 +9115,13 @@ a silent fallback.
   (`decode_eligible` refuses it). It is the scalar one-workgroup-per-(row, head)
   kernel and attends EVERY visible compressed key, masking the unselected ones
   with the bias, so a CSA layer's cost grows with `n_visible` (ctx/4) where the
-  reference's flash path compacts to the top-k (B-DSHW-FUSED-REF). The
-  tensor-parallel lowering refuses it (the compressed cache has no per-rank
-  split). **Metal refuses `comp`** outright: V4's head dim 512 is past its
-  attention bound, so a kernel there would serve no model yet (plan 09 S10).
-  Metal's indexer kernel takes `block_ratio` but has not run anywhere; the macOS
-  CI job runs `crates/infr-metal/tests/parity.rs`, whose indexer case is
-  ratio 1.
+  reference's flash path compacts to the top-k (`docs/models/deepseek-v4.md`,
+  "Where upstream's fused DeepSeek kernels live"). The tensor-parallel lowering
+  refuses it (the compressed cache has no per-rank split). **Metal refuses
+  `comp`** outright: V4's head dim 512 is past its attention bound, so a kernel
+  there would serve no model yet (plan 09 S10). Metal's indexer kernel takes
+  `block_ratio` but has not run anywhere; the macOS CI job runs
+  `crates/infr-metal/tests/parity.rs`, whose indexer case is ratio 1.
 - **The CPU attention arm widens the compressed prefix to f32 on every call**
   (2026-11-16): `len` rows per op, the same pattern as its raw cache, so a CSA
   layer at long context converts `ctx/4` rows per decode step before attending
@@ -10256,14 +10168,6 @@ DeepSeek defect".
   comment records the 2026-08-12 re-bless and the text it now generates), but it
   locks what infr does, not what is correct — see B102.
 
-### B-DSHW-FUSED-REF — where upstream's fused DeepSeek kernels live (2026-08-11, updated 2026-11-16)
-
-**Tag:** deepseek · reference · **Blocked on:** nothing; this is a design
-reference, not a defect
-
-Recorded in `docs/models/deepseek-v4.md`, "Where upstream's fused DeepSeek
-kernels live".
-
 ### B-DSHW-PULL — the llama.cpp reference has moved past the pin the docs name (2026-08-11, updated 2026-11-12)
 
 **Tag:** deepseek · reference · **Blocked on:** nothing
@@ -11296,20 +11200,6 @@ clients can retry it differently from a crash. Needs the user's call on the
 status code; the change itself is a few lines in `infr-server`'s two chat
 handlers.
 
-### Cleared
-
-- Empty-logit sampling does not expose a reachable empty-vocabulary generation
-  path; its public helper's token-zero result remains internal behavior.
-- DSV4 compressor zero-dimension arithmetic is currently unreachable bring-up
-  code, not a production defect.
-- Ordinary-attention `key_bias` is retained because incompatible flash/dynamic
-  paths are rejected and biased attention is routed through consuming kernels.
-- Sampled GGUF shard and tensor offsets use checked arithmetic and validate
-  alignment and mapped ranges before slicing.
-- Examined stop matching, SSE terminal framing, and completion accounting retain
-  their stated token-boundary invariants.
-- Unknown model IDs intentionally route to the documented default hosted model.
-
 ### Hardening
 
 - `download_to_blob` trusts an existing expected-hash blob because its
@@ -11437,31 +11327,6 @@ Same backend, smaller: on the m = 1 path of CPU `Op::Linear`
 (`crates/infr-cpu/src/lib.rs`), `quantize_q8` of the activation row runs
 serially per projection, so Q/K/V/gate/up re-quantize the same normed input.
 Estimated well under 1 %.
-
-### Review coverage gaps (2026-11-08)
-
-What those three passes left unread has since been read or is listed under
-"Review coverage as of 2026-11-12" at the end of this file. Cleared by the
-correctness pass (do not re-open without new evidence): GGUF header parsing
-bounds, hub path validation and resume, server bearer comparison / auth gating /
-`StopMatcher` / `[DONE]` guard, sampling seed and penalty indexing, KV
-prefix-reuse rules, the template fuel bound, and the `unsafe` in `infr-plat`
-lock/signal, `infr-core` `hostpager.rs`, and `infr-cpu` `pool.rs`. Cleared by
-the perf pass: compiled-template caching, `ChatStream` / `StopMatcher` cursors
-(not quadratic), mapped host-visible `upload`/`download`, lazy `token_embd`
-dequant.
-
-### B97 — docs still to condense or restructure (2026-11-08, updated 2026-12-08)
-
-**Tag:** docs · **Blocked on:** the YaRN and native-math branches landing
-
-The 2026-12-08 restructure grouped the docs into `models/`, `backends/`,
-`internals/`, `perf/` and `testing/`, split the old plan doc into
-`architecture.md` and guides, and condensed `perf/vulkan-review.md`, the survey
-in `backends/igpu.md` and `testing/synthetic-models.md`. Still open:
-
-- **Split `docs/testing/gpu-tolerance.md`.** Deferred until the YaRN and
-  native-math branches land, since both edit it.
 
 ### B98 — the codebase audit's four deferred findings (2026-07-21, moved 2026-11-10)
 
@@ -12620,12 +12485,6 @@ prefill chunk at `MOE_SMALL_M_CHUNK_CAP` through the placement pins
   isolated prompt lengths 1.1 to 2.4 RMS away from the CPU on Vulkan (both arms,
   Q8_0/Q5_0/Q4_K banks), with neighbours at 2e-2 to 7e-2; consistent with a
   routing flip, not verified. The tests use `FORCE_BIAS` or a routing margin.
-
-### B-MLA-KV-SHIFT — a KV shift re-ropes cached K with the magnitude (2026-11-25)
-
-**Kind:** finding read from the reference, not verified by a run.
-
-Recorded in `docs/models/deepseek.md`, "A KV shift and the YaRN magnitude".
 
 ### B147 — seam emitters against llama.cpp, 2026-11-12: fixed, capped, refused and left (2026-11-12)
 

@@ -7,8 +7,7 @@ already done), and the cells in `B-PLAN23-S7-FINDINGS` are fixed or entered as
 known defects. Until then this plan is read, not built. S0 below is a
 measurement and may run earlier only if the owner says so.
 
-Closes S6 of plan 28 (closed 2026-12-15, its record `docs/models/bonsai.md`) and
-`B-BONSAI-S6-PARKED`.
+Closes S6 of plan 28 (closed 2026-12-15, its record `docs/models/bonsai.md`).
 
 ## Goal
 
@@ -128,7 +127,7 @@ about.
   `-ctv pq2_0m`, f16 against pq2_0m, rotation on, KL of the next-token
   distribution on a 1258-token prompt as the branch did. Then the same with K
   only and V only. `B-PQ2_0M-QWEN3-K` is not on `main` until S1, so the figures
-  go in `B-BONSAI-S6-PARKED` for now, and S1 moves them into the entry.
+  go in this section for now, and S1 moves them into the entry.
 - **Verified by:** a figure for each of the three cases beside the f16 row, and
   Qwen3-0.6B re-run in the same session as the control (it must reproduce the
   garbling, or the setup is wrong).
@@ -258,7 +257,7 @@ it one.
   256 and 512; Vulkan wrong when the rotation runs on some layers and not
   others), then lift S1's refusal. Add gemma-4-E2B to the gate's models and
   create its pq2_0m shadow case. Every other Vulkan device then runs it.
-- **Diagnosis so far** (from `main`'s `B-BONSAI-S6-PARKED`, commit `637c0348`;
+- **Diagnosis so far** (first recorded in `main`'s backlog in commit `637c0348`;
   runs made with the `INFR_DIAG_*` probes of the dropped commit `cbba26b7`;
   KL(CPU against Vulkan) on the RX 7900 XTX unless stated):
   - 0.29 with both layer kinds rotated, 1.37 with Q and K rotated and V not;
@@ -329,8 +328,8 @@ The shadow gate skips Metal (`precision: None`), so it cannot be the check.
 ## When it ships
 
 Close out as `AGENTS.md` says: leftovers to the backlog, this file deleted, this
-plan's line in the index and plan 28's (which names this plan) marked done,
-`B-BONSAI-S6-PARKED` deleted, and the branch `xtx-win/s6-pq2_0m-kv-parked`
-deleted after the owner agrees. The branch `xtx-win/coopmat-neg-zero-parked` is
-deleted if S2 closed `B-COOPMAT-NEG-ZERO-PRODUCT`, and stays, named in the
-entry, if the entry is still open.
+plan's line in the index and plan 28's (which names this plan) marked done, and
+the branch `xtx-win/s6-pq2_0m-kv-parked` deleted after the owner agrees. The
+branch `xtx-win/coopmat-neg-zero-parked` is deleted if S2 closed
+`B-COOPMAT-NEG-ZERO-PRODUCT`, and stays, named in the entry, if the entry is
+still open.

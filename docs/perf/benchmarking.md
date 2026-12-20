@@ -147,7 +147,7 @@ Recorded 2026-08-02, when the prefill columns' run-to-run spread was diagnosed
 and fixed:
 
 The prefill columns' 6.8–34.5% run-to-run spread was **not** tier
-nondeterminism, which is what the backlog entry B6 originally claimed:
+nondeterminism, which is what the old backlog entry B6 originally claimed:
 `INFR_PROF_OPS=1` over six back-to-back runs produced a byte-identical (op name,
 dispatch count) signature while throughput moved 1029.5 → 1120.4 t/s, and
 nothing feeds a tier decision live VRAM at bench scale. The cause was that

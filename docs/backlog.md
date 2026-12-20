@@ -9333,13 +9333,8 @@ them. GPU tests in `vram_limit_tests` (`overflow_*`,
   of what is free left alone and does not know about the spill, so a streamed
   spill can be refused where a smaller tier would have let it run; sizing the
   tier net of the spilled part would fix that.
-- **The streamed spill's window is narrow.** Qwen3-1.7B Q4_K_M, ctx 40960, RX
-  7900 XTX, 2026-11-25: 1800 MiB of room left the arenas short of their floor,
-  1850 and 1900 streamed with the whole cache in system RAM, 1950 kept the
-  weights resident. The test derives its room from the spill rung's own pricing
-  (`spill_resident_room`) and skips, saying so, where no window exists. The
-  reserve's layer-major term is priced at the whole window, which a short prompt
-  never uses.
+- **The streamed spill's window is narrow.** The reserve's layer-major term is
+  priced at the whole window, which a short prompt never uses.
 - **Forks after startup are not host-checked.** `ParallelSeam::init_slots`
   checks the forks it makes at boot (`refuse_unhostable_forks`); a fork
   `SlotPool::pick` makes on demand is not, and a host allocation it cannot get
@@ -10574,17 +10569,6 @@ What that leaves unverified:
 ### B103 — the released binaries' CPU baseline: checked in CI; floor decision and macOS x86_64 FMA open (2026-11-11)
 
 **Tag:** release / CI · **Kind:** open decision
-
-`.cargo/config.toml` sets `-C target-cpu=native` for `x86_64-unknown-linux-gnu`
-and `x86_64-pc-windows-msvc`, and until 2026-11-12 the `dist` job in
-`.github/workflows/ci.yml` built those triples with no flags of its own. Read
-alone, that said the release archives are compiled for whatever CPU the runner
-had, and would `SIGILL` on an older one.
-
-They are not. Disassembling the v0.2.0 release assets shows a baseline build:
-legacy-SSE moves outnumber VEX ones 168838 to 4877 in the Linux binary and
-193129 to 6653 in the Windows one, which a `native` build on an AVX2 runner
-would invert. The AVX2/AVX-512 code present is the runtime-dispatched kernels.
 
 The reason is in the job log, not the repo:
 `actions-rust-lang/setup-rust-toolchain` exports `RUSTFLAGS=-D warnings` by
@@ -12102,36 +12086,12 @@ one. llama.cpp prepends the BOS whenever the file sets `add_bos_token`. There is
 no ERNIE-specific rule in either engine; for ERNIE 4.5, infr matching the
 reference is a consequence of that general policy, not of a check.
 
-**What the reference wants for ERNIE 4.5:** Baidu's `tokenizer_config.json` for
-ERNIE-4.5-0.3B-PT has `add_bos_token: false`, and the model card tokenizes the
-chat render with `add_special_tokens=False`, so the reference input starts with
-the template's own `<|begin_of_sentence|>` and no `<s>`. The unsloth 0.3B GGUF
-sets `add_bos_token = true` (the 21B-A3B GGUF sets it `false`), so llama.cpp
-prepends `<s>` on the 0.3B file: `llama-completion -sp` prints
-`<s><|begin_of_sentence|> User: …`.
-
-**It changes the output.** Measured 2026-11-13 on the CPU unless noted,
-`--temp 0`, on the chat-rendered "What is the capital of France? Answer in one
-paragraph.":
-
-- llama.cpp F16 with its `<s>`: "The capital of France is Paris."
-- llama.cpp F16 with `add_bos_token` overridden to false: "The capital of France
-  is Paris. It is located in the heart of the country and is known for its rich
-  history, cultural attractions, and international influence." infr F16 on the
-  CPU and on Vulkan0 prints exactly this.
-- llama.cpp Q4_K_M with its `<s>`: "France is the capital of France."
-- llama.cpp Q4_K_M without it: "France is known for its rich history, culture,
-  and political power. The capital of France is Paris. …"; infr Q4_K_M on the
-  CPU and Vulkan0 starts the same and continues "… is Paris, which is located
-  …".
-
-So on this file infr follows the reference and llama.cpp does not. **The open
-question is the general policy:** a model whose template omits `{{ bos_token }}`
-and whose reference relies on the tokenizer adding it would lose its BOS in
-infr. None of the cached families was checked for that. The options are to
-honour `add_bos_token` (then this ERNIE file regresses to llama.cpp's behaviour
-unless its flag is overridden), or to keep the template-only rule and record it
-as deliberate.
+**The open question is the general policy:** a model whose template omits
+`{{ bos_token }}` and whose reference relies on the tokenizer adding it would
+lose its BOS in infr. None of the cached families was checked for that. The
+options are to honour `add_bos_token` (then this ERNIE file regresses to
+llama.cpp's behaviour unless its flag is overridden), or to keep the
+template-only rule and record it as deliberate.
 
 **Related, not verified:** the same `tokenizer_config.json` has
 `add_prefix_space: false`. The converter writes `add_space_prefix` from that key
@@ -12139,10 +12099,6 @@ as deliberate.
 carries no `tokenizer.ggml.add_space_prefix`, so both llama.cpp and infr prefix
 a space (the tokenizer test pins llama.cpp's ids). Whether the Hugging Face
 tokenizer agrees was not checked.
-
-Also seen, not a bug: `<|end_of_sentence|>`, which the template writes after
-each assistant turn, is in neither engine's end-of-generation list. The 0.3B
-model ends its turns with `</s>`, the declared EOS.
 
 **Since then, raw `/v1/completions` honours the key** (`OaiRenderer::with_bos`
 in `crates/infr-llama/src/chat/mod.rs`), so "nothing reads `add_bos_token`"

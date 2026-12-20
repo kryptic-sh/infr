@@ -201,3 +201,19 @@ after `AlreadyExists` or `AddrInUse`, never after `PermissionDenied`. Every
 goes through `infr_plat::test_support::retry_denied` (the `test-support`
 feature), which retries a denial with a doubling wait (`DENIED_ATTEMPTS`,
 `DENIED_BACKOFF`).
+
+## The released binaries' CPU baseline
+
+Recorded 2026-11-11 and 2026-11-12, when the v0.2.0 release assets were
+disassembled:
+
+`.cargo/config.toml` sets `-C target-cpu=native` for `x86_64-unknown-linux-gnu`
+and `x86_64-pc-windows-msvc`, and until 2026-11-12 the `dist` job in
+`.github/workflows/ci.yml` built those triples with no flags of its own. Read
+alone, that said the release archives are compiled for whatever CPU the runner
+had, and would `SIGILL` on an older one.
+
+They are not. Disassembling the v0.2.0 release assets shows a baseline build:
+legacy-SSE moves outnumber VEX ones 168838 to 4877 in the Linux binary and
+193129 to 6653 in the Windows one, which a `native` build on an AVX2 runner
+would invert. The AVX2/AVX-512 code present is the runtime-dispatched kernels.

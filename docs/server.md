@@ -208,6 +208,38 @@ qwen35 51/51.
   where llama.cpp throws on an unknown one: erroring would refuse files that
   load today.
 
+Recorded 2026-11-13, when ERNIE 4.5's BOS was checked against llama.cpp on the
+chat route:
+
+**What the reference wants for ERNIE 4.5:** Baidu's `tokenizer_config.json` for
+ERNIE-4.5-0.3B-PT has `add_bos_token: false`, and the model card tokenizes the
+chat render with `add_special_tokens=False`, so the reference input starts with
+the template's own `<|begin_of_sentence|>` and no `<s>`. The unsloth 0.3B GGUF
+sets `add_bos_token = true` (the 21B-A3B GGUF sets it `false`), so llama.cpp
+prepends `<s>` on the 0.3B file: `llama-completion -sp` prints
+`<s><|begin_of_sentence|> User: …`.
+
+**It changes the output.** Measured 2026-11-13 on the CPU unless noted,
+`--temp 0`, on the chat-rendered "What is the capital of France? Answer in one
+paragraph.":
+
+- llama.cpp F16 with its `<s>`: "The capital of France is Paris."
+- llama.cpp F16 with `add_bos_token` overridden to false: "The capital of France
+  is Paris. It is located in the heart of the country and is known for its rich
+  history, cultural attractions, and international influence." infr F16 on the
+  CPU and on Vulkan0 prints exactly this.
+- llama.cpp Q4_K_M with its `<s>`: "France is the capital of France."
+- llama.cpp Q4_K_M without it: "France is known for its rich history, culture,
+  and political power. The capital of France is Paris. …"; infr Q4_K_M on the
+  CPU and Vulkan0 starts the same and continues "… is Paris, which is located
+  …".
+
+So on this file infr follows the reference and llama.cpp does not.
+
+Also seen, not a bug: `<|end_of_sentence|>`, which the template writes after
+each assistant turn, is in neither engine's end-of-generation list. The 0.3B
+model ends its turns with `</s>`, the declared EOS.
+
 ## Tool calls and constrained replies
 
 A forced `tool_choice` (`"required"` or a named function) that runs out of

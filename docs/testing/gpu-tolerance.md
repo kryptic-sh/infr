@@ -6932,6 +6932,22 @@ Recorded 2026-12-09, when plan 23 S5h landed:
 - `moe_weight_scale` (no multiply-add, one rounded multiply per output) reaches
   1.000 of its half-ulp bound, which a tie meets exactly; not a fault.
 
+**Recorded 2026-12-09 (`c6aae912`), when plan 23 S5h landed:** the offsets of
+the three S5h data-type workarounds, each from the case named.
+
+- **`exl3.prefill_coopmat`:** Against one reference, the f64 product over the
+  f32 activations, the coopmat leg is 1.5e-4 to 2.5e-4 off and the fma leg
+  4.0e-7 to 1.9e-6 (outliers 100 to 10000, `measure_exl3_prefill_coopmat`).
+- **`quant_q8.experts_hi`:** On the outlier tokens' slots, the plain build loses
+  0.29 to 0.36 of the output past the outlier's own term (outliers 1500 and
+  10000; 0.038 to 0.065 at 100), the outlier build 0.011 to 0.014, so it cuts
+  the loss about 25-fold; whole-output offsets hide most of this (6.1e-3 against
+  2.3e-4 at 1500), `measure_experts_hi`.
+- **`mmv_mw.moe_float`:** Nothing in the int8 GEMV is MoE-specific, and it
+  passes its own bound, but on a first-token outlier row (a worst case, not a
+  typical decode row) it loses 0.14 to 0.41 of the output past the outlier's own
+  term at outliers 1500 and 10000 (0.025 to 0.043 at 100), `measure_moe_float`.
+
 ## Data-type offset report (plan 23 S6)
 
 Independent of any GPU or driver, `infr_llama::tolerance::offsets` measures the

@@ -172,6 +172,10 @@ print the device; `infr devices` maps 0 and 1 to those cards. Under the AMD
 Windows driver the same tests fail in parallel on the Raphael
 (B-IGPU-STAGED-UPLOAD-CORRUPT).
 
+**Recorded 2026-12-01 (`ea994aad`), AMD Windows driver:** The parity tests
+(`attn_decode_parity`, `attn_split_host`) pass on the RX 7900 XTX in parallel
+and on the Raphael iGPU with `--test-threads 1` (18 of 18).
+
 **The 2026-12-07 ladder runs, read.** Moved here on 2026-12-15 from
 `perf/devices/rx9060xt-radv.md`; the two A/Bs (the tables) stay there:
 "2026-12-07: `attn_split.decode_gqa_heads`, `1`, `2`, `4` and `auto`" (the text

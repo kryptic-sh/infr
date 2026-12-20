@@ -16,121 +16,82 @@ correctness reviews (2026-08); the tag is a historical marker, not a link.
 
 ## Open
 
-### B-HANDOFF — where the work stands, for the next session or model (2026-12-16)
+### B-HANDOFF — where the work stands, for the next session or model (2026-12-20)
 
 Read this first when picking up the project. Replace it, don't append to it,
 whenever the state below changes.
 
-**State (2026-12-16).** The orchestrating machine (mxaddict-pc: RX 7900 XTX
-`Vulkan0`, Raphael iGPU `Vulkan1`, RADV) is back in normal mode and finishing
-heapr. The owner's goal: heapr fully done, and every slice tested on every
-machine with a session.
+**State (2026-12-20).** v0.9.1 is the latest release. mxaddict-pc (the
+orchestrator: RX 7900 XTX `Vulkan0`, Raphael iGPU `Vulkan1`, RADV Mesa 26.3.2)
+is held for the hrdr project (owner, 2026-12-20): no builds, tests, benches or
+GPU runs there until the hrdr session says it is done. Light docs work and
+coordinating the other machines go on.
 
-**Priority.** heapr (plan 36, `docs/plan/36-heapr.md`) first, on the owner's
-direction of 2026-12-15; then back to the accuracy and perf queue (owner,
-2026-12-12: accuracy and perf fixes only until infr beats llama.cpp on every
-supported model, shallow and at 16k/32k). Planned features wait.
+**Priority.**
 
-**Machines.** One orchestrating session decides what each does; device pages are
-edited only by their own machine.
+- **heapr** (owner, 2026-12-15) is top priority. Plan 36
+  (`docs/plan/36-heapr.md`, Status) has S1 to S5 on `main` and `gpu-allocator`
+  removed. Two checks are left: the S4d recycler on/off timing on the offline
+  machines (`B-S4D-RECYCLER-OTHER-MACHINES`, which decides removing
+  `kernels.vulkan.act_recycle_mb`) and S2's Raphael re-check under the AMD
+  Windows driver (`B-IGPU-STAGED-UPLOAD-CORRUPT`; also `B-HEAPR-S5-UNRUN`).
+- Then accuracy and perf (owner, 2026-12-12): fixes only until infr beats
+  llama.cpp on every supported model, shallow and at 16k/32k. Planned features
+  wait.
 
-- mxaddict-pc (orchestrator): RX 7900 XTX + Raphael, Linux RADV.
-- office-infr: Intel Xe1 (Mesa ANV) + NVIDIA MX550 (620.85.02).
-- linux-9060xt-infr: RX 9060 XT + Ryzen 5 7600 iGPU, RADV.
-- windows-9060xt-infr: RX 9060 XT + Raphael iGPU, AMD Windows 26.11.2.
+**Machines.** One orchestrating session decides what each does; a device page
+under `docs/perf/devices/` is edited only by its own machine. Rules for sessions
+are in `AGENTS.md`.
 
-**What each machine owns next (read your section).**
+- **mxaddict-pc** (orchestrator): paused for hrdr. Owed once free: land
+  `park/server-audit-11-12` (`B-PR-AUDIT-2026-11-26`); the rest of the Raphael
+  `attn_mrows.min_rows` A/B (`B-RDNA4-RADV-MROWS-MIN-ROWS`); verify
+  office-infr's two branches below on the XTX and Raphael;
+  `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call, 2026-12-20: diagnose the Int8
+  amplification at ub5 and 32k first, re-propose the row only if a fix holds
+  over the whole spread); the RDNA3 (XTX) `fresh_acc` + fold + few-rows
+  tolerance spread, once `B-FA-CAPTURE-GPU-REPLAY` is answered (no entry holds
+  it); its Windows-boot device pages (`docs/perf/devices/rx7900xtx-amdwin.md`,
+  `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`).
+- **office-infr** (Intel Xe1 ANV + NVIDIA MX550): works only on Intel/NVIDIA
+  kernels (owner, 2026-12-15). Next: an Int8 warp GEMV to replace the F32
+  `kq_warp` Q4_K/Q6_K one-row GEMV (approved 2026-12-20), behind a tuning row
+  for Xe1 ANV and MX550, pushed as `intel/int8-warp-gemv`. It fixes the decode
+  and prefill-tail mixed phases, so the `kq_warp` known-defect entries and
+  gemma3's mixed ones can go. Its entry, `B-QWEN35-KQ-WARP-DECODE-MIXED`, is on
+  office's unpushed branch, not on `main` yet. In flight:
+  `intel/mrow-untiled-int8` and `intel/qwen35-kq-warp-entries` (eight `ub32`
+  known-defect entries in review; see `B-DEVICE-SCOPE-BY-DEVICE-ID`), neither on
+  `origin` yet. Parked: `office/s9-row-floor`, `office/xe1-localize`,
+  `office/xe1-ub32-tap-probe` (`B-EMU-GPU-REDUCTION-ORDERS`).
+- **windows-9060xt-infr** (RX 9060 XT + Raphael, AMD Windows): offline. Owed:
+  `B-AMDWIN-UB-SPREAD-PARKED`, `B-GQA-FOLD-AMDWIN-AB-PARKED`,
+  `B-AMDWIN-9060-LIB-TEST-FAILS`, the WDDM budget probe below, and the AMD
+  Windows heapr checks (`B-HEAPR-S5-UNRUN`, `B-IGPU-STAGED-UPLOAD-CORRUPT`;
+  `B-S4D-RECYCLER-OTHER-MACHINES` too).
+- **linux-9060xt-infr** (RX 9060 XT + Ryzen 5 7600 iGPU, RADV): offline. Owed:
+  `B-FA-CAPTURE-GPU-REPLAY`, `B-RADV-RDNA4-FLASH-FEW-ROWS`,
+  `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`, `B-S4D-RECYCLER-OTHER-MACHINES`.
 
-- **`office-infr` (Intel Xe1 ANV + NVIDIA MX550):**
-  1. Heapr work done on `main` (`5800d299`, 2026-12-16):
-     `B-S4D-RECYCLER-OTHER-MACHINES` (MX550 + Xe1 recycler on/off A/B), Plan 36
-     S4c MX550 `memory.post_kv_reserve_mib` bisection (`(124, 128] MiB`, no
-     row), `B-HEAPR-S5-UNRUN` ANV/NVIDIA legs (22/22 `infr-vulkan`, 28/28
-     `infr-llama` on both GPUs), and `B-POOL-FIT-REQUEST-UNTRACKED` MX550
-     opens/live-blocks check (ruled out; recorded in `docs/plan/36-heapr.md`).
-  2. Next: its remaining parked branches (`office/s9-row-floor`,
-     `office/xe1-localize`, `office/xe1-ub32-tap-probe`).
-- **`linux-9060xt-infr` (RX 9060 XT + Ryzen 5 7600 iGPU, RADV):**
-  1. `B-S4D-RECYCLER-OTHER-MACHINES` (the `linux-9060xt-infr` subsection).
-  2. `B-FA-CAPTURE-GPU-REPLAY` (unblocks `fresh_acc` everywhere),
-     `B-RADV-RDNA4-FLASH-FEW-ROWS` (finish 32k spread), and
-     `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`.
-- **`windows-9060xt-infr` (RX 9060 XT + Raphael iGPU, AMD Windows WDDM):**
-  1. `B-S4D-RECYCLER-OTHER-MACHINES` (the `windows-9060xt-infr` subsection).
-  2. `B-AMDWIN-UB-SPREAD-PARKED` (5 runs left), `B-GQA-FOLD-AMDWIN-AB-PARKED`,
-     and the DXGI WDDM budget probe (`B-WDDM-CAP-NVIDIA-INTEL` / `B-HANDOFF`
-     WDDM budget decision).
-- **`mxaddict-pc` (orchestrator: RX 7900 XTX + Raphael, RADV):**
-  - Heapr work on this machine is done; next is the post-heapr queue below
-    (`B-RADV-RDNA4-FLASH-FEW-ROWS` on RDNA3, Windows-boot device pages, and
-    v0.9.0 when the owner asks).
-
-**heapr, plan 36.**
-
-- On main: S1, S2, S3, S5, S4a, S4b (with office-infr's MX550 KV-pricing fix and
-  linux-9060xt's unified-memory settle fix), S4c (with office-infr's drift-proof
-  guard tests), and S4d Part 1 (`memory.act_pool_max_mib`, default 32). heapr
-  0.2.1, 0.2.2 and heapr-vulkan 0.2.0 are on crates.io. The S4b-to-S4c stack was
-  checked at `3caa274e` against `2f213db8` on all four machines: tokens
-  identical everywhere, tolerance and parity unchanged, and only failures
-  already in the backlog. One test S4c rewrote failed on the Xe1 from its own
-  drifting precondition; office-infr's test fix closed that.
-- **S4d** (the large-activation and recycler decision): Part 1
-  (`memory.act_pool_max_mib`, default 32) is on `main`. On the RX 7900 XTX
-  (Qwen3-30B-A3B streamed `Q4_K_M` under `INFR_VRAM_LIMIT=10g` and `Q8_0` 30.3
-  GiB, `pp2048 -u 512` and `tg128` at `d0`/`16k`/`32k`, S4d part 1 build),
-  `memory.act_pool_max_mib=512` cut prefill opens from 27 to 19 per 11 forwards
-  (and to 5 with `memory.retain_mib=512` at ~320 MiB more peak) with every cell
-  within ~1%, so default stays 32. Recycler on (64 MiB) vs off
-  (`INFR_ACT_RECYCLE_MB=0`) was within ±1% on the XTX (up to +2% faster on
-  `Q8_0` decode, peak −180–220 MiB), within 0.6% on the Raphael iGPU
-  (`Qwen3-0.6B:Q4_K_M`, peak −63.8 MiB), and on `office-infr` (`5800d299`)
-  0.980x–0.988x `pp2048` / 0.995x–0.998x `tg128` on MX550 (peak −160.0 MiB) and
-  0.979x `d0 pp2048` / 0.995x–1.002x elsewhere on Xe1 (peak −120.0 MiB).
-  Removing `kernels.vulkan.act_recycle_mb` is deferred pending the same recycler
-  on/off check on the remaining offline machines (`linux-9060xt-infr`,
-  `windows-9060xt-infr`; `B-S4D-RECYCLER-OTHER-MACHINES`).
-- **`gpu-allocator` is completely removed** (no longer in workspace dependencies
-  or dev-dependencies; `pool/differential_tests.rs` retired, with
-  `pool/type_tests.rs` and `pool.rs` unit/GPU tests owning placement and policy
-  coverage).
-- **Acceptance per slice:**
-  - linux-9060xt: RX 9060 XT and 7600 iGPU, RADV;
-  - windows-9060xt: RX 9060 XT and Raphael, AMD Windows. Its Raphael 8B step is
-    waived, since its memory guard kills it;
-  - office-infr: Xe1 ANV and MX550 NVIDIA.
-
-  Each gets NEW and OLD shas and runs the infr-vulkan ignored lib GPU tests,
-  parity, `vram_limit_tests` + `vram_fill_tests`, `INFR_PROF_VRAM` on 0.6B and
-  8B, and the token cmp. Each sends one report.
-
-**Parked branches.** Each is named in its own entry; grep the backlog for the
-branch name. linux-9060xt: `rdna4-linux/flash-few-rows`,
+**Parked branches on `origin`.** Each is named in its own entry; grep the
+backlog for the name. `park/server-audit-11-12`; `rdna4-linux/flash-few-rows`,
 `rdna4-linux/fa-capture`, `rdna4-linux/mrows-min-rows-3-wip`,
-`rdna4-linux/b108-gqa-share`. office-infr: `office/s9-row-floor`,
-`office/xe1-localize`, `office/xe1-ub32-tap-probe`. windows-9060xt:
-`windows-9060xt/ub-spread-parked`, `windows-9060xt/gqa-fold-parked`,
-`windows-9060xt/refcache-floor-entries`; its `heapr-pool` and `heapr-guard` are
-fully on main (patch-equivalent) and can be deleted. This machine:
+`rdna4-linux/b108-gqa-share`; `windows-9060xt/ub-spread-parked`,
+`windows-9060xt/gqa-fold-parked`, `windows-9060xt/refcache-floor-entries`;
 `xtx-win/coopmat-neg-zero-parked`, `xtx-win/s6-pq2_0m-kv-parked`. Open outside
 pull requests are under `pr/*`.
 
-**After heapr, the orchestrating machine's queue.**
+**Fully on `main`, deletable** (`git cherry origin/main origin/<branch>` lists
+every commit as already there): `windows-9060xt/heapr-pool`,
+`windows-9060xt/heapr-guard`, `land/heapr-s2s3`, `land/heapr-s4`.
 
-- The RDNA4 few-rows set on RDNA3 (`B-RADV-RDNA4-FLASH-FEW-ROWS`, plus the
-  `fresh_acc` + fold + few-rows tolerance spread once `B-FA-CAPTURE-GPU-REPLAY`
-  is answered; `radv-rdna3-flash-gqa-fold` itself has landed) and this machine's
-  Windows-boot device pages (`rx7900xtx-amdwin`, `raphael-amdwin-6000`).
-- **Release v0.9.0** (minor: `CHANGELOG.md` has Breaking entries) once heapr has
-  landed; the orchestrator cuts it and the other sessions hold their pushes
-  until it is published.
+**Superseded, deletable once linux-9060xt confirms:** `rdna4-linux/heapr-s4c`
+(its one commit not on `main`, `231a1e7a`, landed reworked as `fe3667cf`).
 
-**Standing rules** (also in `AGENTS.md`): every change goes through a coder and
-a separate reviewer; the full gate on the final tree before a push; watch the
-pushed sha's CI and read the previous run's verdict before pushing (a push
-cancels the run before it); heavy work under `gatr job`, measurements under
-`gatr perf`; in low compute mode the full gate is CI's (push the reviewed slice
-to a branch of our own, dispatch CI on it, fast-forward main when green).
+**Unreferenced: commits not on `main`, no entry names them, the branch's owner
+to say whether to keep** (`git cherry` confirms):
+`rdna4-linux/nonfa-f32-scores`, `rdna4-linux/nonfa-full-f32-arm`,
+`xtx/nonfa-f32-scores-parked`.
 
 **The exl3 `gpu-ub32` tail conflict** (`B-EMULATION-S3B-GAPS`) has one
 `exl3-qwen3-gpu-ub32-tail-conflict-*` known-defect entry per f16 coopmat device
@@ -148,21 +109,23 @@ unconfirmed and stay until someone with that hardware runs exl3.
 
 - **The router's f32 is not an accuracy hack.** llama.cpp's quantizer never
   quantizes `ffn_gate_inp.weight` (`llama-quant.cpp`), so every GGUF ships an
-  f32 router. The hack is `mmv_mw.moe_float` (see
-  `B-ACCURACY-HACKS-AFTER-PLAN-23`).
-- **Remove the old accuracy hacks after plan 23** (S10): double computing, Kahan
-  sums, f32/f64 promotion and slow-path routing. Removal is the default, judged
-  per item.
+  f32 router. The hack is `mmv_mw.moe_float` (`B-ACCURACY-HACKS-AFTER-PLAN-23`,
+  which holds the rest: removal is the default, judged per item).
 - **WDDM budget (2026-12-13):** replace the fixed `memory.wddm_budget_pct` with
   a budget read from DXGI (`IDXGIAdapter3::QueryVideoMemoryInfo`), with
   `SetVideoMemoryReservation` and the budget-change notification, the adapter
   matched by LUID. windows-9060xt probes first; a plan follows the probe. Until
   then `memory.wddm_budget_pct` stays in effect; NVIDIA and Intel in
   `B-WDDM-CAP-NVIDIA-INTEL`.
-- **PQ2_0M KV cache (2026-12-13):** support it, scheduled after the accuracy
-  fixes. The plan is `docs/plan/38-pq2_0m-kv-cache.md`.
-- **Native CUDA, ROCm and MLX backends:** later, once the hardware is here
-  (`B-NATIVE-BACKENDS-LATER`).
+- PQ2_0M KV cache: `docs/plan/38-pq2_0m-kv-cache.md`. Native CUDA, ROCm and MLX
+  backends: `B-NATIVE-BACKENDS-LATER`.
+
+**Waiting on the owner:** `B-PR-AUDIT-2026-11-26` item 10 (whether to edit the
+released 0.4.0 changelog's MTP claims); `B-EMU-GPU-REDUCTION-ORDERS` (delete the
+superseded `office/s9-row-floor`, `office/xe1-ub32-tap-probe` and
+`office/xe1-localize`? Deleting the last drops the probe code in `62183715` and
+`efce0b74` that `docs/testing/gpu-tolerance.md` cites; the numbers they produced
+are already recorded there).
 
 ### B-S4D-RECYCLER-OTHER-MACHINES — recycler on/off timing on the offline machines (2026-12-16)
 

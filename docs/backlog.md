@@ -7199,12 +7199,7 @@ tier under BOTH dense streaming and the paged MoE cache — numbers in
   before then.
 - **The reader's concurrency, by platform.** `FileBlockIo` splits a block across
   `IO_FANOUT` concurrent positioned reads, measured 1.2-1.5 → 2.2 GB/s on Linux
-  on the Samsung 980. On Windows a handle opened for synchronous I/O runs its
-  requests one at a time, so since 2026-11-16 every shard is opened `IO_FANOUT`
-  times and reads take the handles in turn: with random 2.75 MB reads of the 98
-  GB V4 file, sixteen threads on one handle read 0.65 GB/s (one thread's speed)
-  and four threads on a handle each 1.05 GB/s, eight or sixteen no more
-  (standalone bench). Untested on macOS. A rotational disk is also untested and
+  on the Samsung 980. Untested on macOS. A rotational disk is also untested and
   is the one case where the concurrency could plausibly HURT (seek
   interleaving); nothing in the code adapts to device type.
 - **The rest of phase 5**, still gated on measurements not taken: io_uring only

@@ -389,6 +389,13 @@ seek/read race between workers. No new dependency. A fixed worker pool serves
 the prefetch queue; thread count and prefetch depth are **hardcoded** until a
 measurement demands a knob (§4).
 
+**Recorded 2026-11-16 (`2c41814f`).** On Windows a handle opened for synchronous
+I/O runs its requests one at a time, so since 2026-11-16 every shard is opened
+`IO_FANOUT` times and reads take the handles in turn: with random 2.75 MB reads
+of the 98 GB V4 file, sixteen threads on one handle read 0.65 GB/s (one thread's
+speed) and four threads on a handle each 1.05 GB/s, eight or sixteen no more
+(standalone bench).
+
 A trivial in-memory `BlockIo` in `infr-testkit`, with fault injection (short
 reads, errors, delays), is what makes every tier assertion able to go red.
 

@@ -1130,27 +1130,24 @@ non-factored expert dtype dequantized per row through `bytes_to_f32`.
 
 ### Dense CPU prefill and decode against llama.cpp (`backlog.md` B188)
 
+Pre-fix baseline, 2026-11-14, for the post-fix table below.
 `LFM3-1.7B-Q4_K_M.gguf`, `infr bench` against `llama-bench` (llama.cpp
-`5676dfbe0`), measured on 2026-11-14 with the CPU 1–3% busy before each run
-(`typeperf`); no other session was asked to pause:
+`5676dfbe0`), with the CPU 1–3% busy before each run (`typeperf`); no other
+session was asked to pause:
 
-| device                | infr pp512 | llama.cpp pp512 | infr tg128 | llama.cpp tg128 |
-| --------------------- | ---------: | --------------: | ---------: | --------------: |
-| Vulkan0 (RX 7900 XTX) |     7259.0 |        10103.09 |      488.6 |          379.54 |
-| Vulkan1 (integrated)  |      138.3 |          195.94 |       23.6 |           25.11 |
-| CPU (16 threads)      |      565.5 |         1082.25 |       51.3 |           60.43 |
+| device           | infr pp512 | llama.cpp pp512 | infr tg128 | llama.cpp tg128 |
+| ---------------- | ---------: | --------------: | ---------: | --------------: |
+| CPU (16 threads) |      565.5 |         1082.25 |       51.3 |           60.43 |
 
 Every infr CPU pp512 mean includes a cold first rep near 160 t/s (the mmap
-page-in of B173). Profiled on 2026-11-15 with `INFR_PROF_OPS=1` (plus
-`INFR_PROF_OP_SHAPES=1` on Vulkan) against llama.cpp's `GGML_VK_PERF_LOGGER=1`.
+page-in of B173). Profiled on 2026-11-15 with `INFR_PROF_OPS=1`.
 
 **What the profile pinned on LFM3, now fixed:** the CPU `Op::ShortConv` took
 4130.8-4279.0 us per layer per pp512 chunk, 53.70-55.63 ms of a 661.6-665.1 ms
 warm forward, in serial index arithmetic around a scalar conv; it now takes
 389.8-435.3 us (CHANGELOG). The rest is not LFM3-specific: Qwen3-1.7B Q4_K_M, a
-dense model of the same width, trails by about the same ratio on each device
-(pp512: CPU 742.9 best warm rep against 993.53, Vulkan0 7597.2 against 9730.23,
-Vulkan1 126.3 against 186.83; CPU tg128 49.6 against 56.64).
+dense model of the same width, trails by about the same ratio on the CPU (pp512
+742.9 best warm rep against 993.53; tg128 49.6 against 56.64).
 
 2026-11-15; Windows CPU, two interleaved rounds of four reps:
 

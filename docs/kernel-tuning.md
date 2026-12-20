@@ -2019,7 +2019,9 @@ alike. Default: `gemm.dp4a_kq = true` (except on integrated Intel Xe1 under Mesa
 ANV via `intel-xe-lp-anv-integrated-no-dp4a-kq` and on the NVIDIA MX550 via
 `nvidia-mx550-no-dp4a-kq`, where table rows turn it off) and
 `gemm.dp4a_kq_min_rows = 64`. `INFR_TUNE=gemm.dp4a_kq=false` turns it off
-everywhere; it has no older spelling.
+everywhere; it has no older spelling. The floor of 64 was measured on Qwen3
+only: pp64 139.3 t/s on the dp4a GEMM against 145.3 on the mmq tile, pp80 162.6
+against 93.8.
 
 `gemm_warp.bm32_max_m`, `gemm_warp.bm16_max_m`, `gemm_warp.wide_min_grid`,
 `gemm_warp.wide_tile`, and `gemm_warp.direct_a` control tile selection for the

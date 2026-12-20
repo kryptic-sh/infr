@@ -13840,95 +13840,72 @@ the drain arm of `adapter::execute_paged_moe`); the measurements are in
   last staged slot of an off session (`release_staged_fills`) drop it in place,
   waiting for a read in progress. Once per session at most; left as is.
 
-### B188 — LFM3 against llama.cpp: CPU closed, Vulkan0 attention and head gate left (2026-11-14, profiled 2026-11-15)
+### B188 — LFM3 against llama.cpp: CPU closed, Vulkan items left (2026-11-14, profiled 2026-11-15)
 
-**Tag:** perf · lfm3 · **Blocked on:** nothing; what is left is the Vulkan0
-attention and head gate, each its own slice (the CPU remainder is in B173)
+**Tag:** perf · lfm3 · **Blocked on:** nothing; what is left is the owed
+device-page figures, the Vulkan0 attention and head gate, and the Vulkan1 items
+below, each its own slice (the CPU remainder is in B173)
 
-- **Vulkan0, the dense GEMM: closed by the int8 coopmat K-quant GEMM**
-  (CHANGELOG; LFM3 pp512 7165.3 / 7045.8 to 12098.1 / 12075.9 t/s against
-  llama.cpp's 10172.32). What is left on that device's pp512 profile
-  (`INFR_PROF_OPS`, 2 reps): the head-gate GEMV (below) at 80.8 us per attention
-  layer, attention (`attn_flash_warp_bm32` 275.5 us, `attn_pv_warp` 215.9 us),
-  and the quant passes at 14.7 us each.
-- **Vulkan1 (integrated): closed, prefill and decode now ahead of llama.cpp**
-  (2026-11-15, CHANGELOG: the register-blocked `native_gemm_dp4a_kq` GEMM, the
-  register-blocked `attn_nc_fa`, a four-output int8 decode GEMV at every width).
-  `infr bench` three reps, interleaved with the previous build, against
-  `llama-bench` in the same window: Qwen3-1.7B pp512 231.9-232.0 against 187.04,
-  tg128 27.4-27.5 against 25.46; LFM3-1.7B pp512 236.7-236.8 against 195.95,
-  tg128 26.7 against 25.27. What is left on the pp512 profile (one rep,
-  `INFR_PROF_OPS`): Qwen3 2.20 s of device time (llama.cpp's perf logger
-  2.72966e+06 us), of it the dp4a GEMMs 1.80 s, `attn_nc_fa_hd128` 254.8 ms
-  (llama.cpp `FLASH_ATTN_EXT` 325380 us), `quant_q8` 84.1 ms over 448 passes;
-  LFM3 2.16 s, of it the fused gate/up 971.0 ms (10.1 ms per call), `ffn_down`
-  250.0 / 243.1 ms (Q6_K / Q4_K), attention 94.2 ms, the head-gate GEMV
-  (`gemv_streamed:m128:2048x16`) 9.2 ms. Open on this device:
-  - The dp4a GEMM reaches about 805 GFLOPS on the gate/up shape (2·128·2048·
-    12288 in 8.0 ms); the device's dp4a peak was not measured. In the tile sweep
-    below the larger per-thread tiles lost to register spills. Untried:
-    nibble-packed Q4_K in shared memory (half the weight reads, llama.cpp's
-    layout) and a wider k step with fewer staging registers.
-  - Prefill chunks of 64 rows or fewer keep the `native_gemm_mmq_*` tile (tuning
-    parameter `gemm.dp4a_kq_min_rows`, default 64, measured on Qwen3 only: pp64
-    139.3 t/s dp4a against 145.3 mmq, pp80 162.6 against 93.8). A 64-token dp4a
-    tile was not built.
-  - Decode device time (`INFR_SEAM_NO_REPLAY=1`, 32 tokens): LFM3 1.20 s, Qwen3
-    1.18 s, against llama.cpp's 39666.6 and 40111.4 us for one token. The LFM3
-    2048x512 k/v projections stay on the dequant GEMV (61.1 us `gemv_rm_v2`,
-    Q4_K; 80.4 us plain, Q6_K) against llama.cpp's 22.672 and 30.52 us; see the
-    declined item below for why. The Q6_K lm_head is behind too: 7.6 ms (LFM3)
-    and 9.0 ms (Qwen3) against 7319.04 and 8460.76 us; llama.cpp runs Q6_K on
-    its dequant GEMV on AMD, infr's scalar Q6_K GEMV is far slower there (19.5
-    ms for the LFM3 lm_head with `kernels.vulkan.mmv_mw=false`, now
-    `mmv_mw.decode_int8=false`).
+- **Owed to the Windows install's device pages** (`rx7900xtx-amdwin.md`,
+  `raphael-amdwin-ddr5-6000-64gb.md`, edited only by that machine); no newer
+  LFM3 figure is on either page. Vulkan0, the int8 coopmat K-quant GEMM
+  (CHANGELOG): LFM3 pp512 7165.3 / 7045.8 to 12098.1 / 12075.9 t/s against
+  llama.cpp's 10172.32. Vulkan1, the register-blocked `native_gemm_dp4a_kq`
+  GEMM, `attn_nc_fa` and a four-output int8 decode GEMV at every width
+  (2026-11-15, CHANGELOG; three reps interleaved with the previous build against
+  `llama-bench`): LFM3-1.7B pp512 236.7-236.8 against 195.95, tg128 26.7 against
+  25.27.
+- **Vulkan0 pp512 profile** (`INFR_PROF_OPS`, 2 reps): the head-gate GEMV at
+  80.8 us per attention layer (after the int8 coopmat GEMM; the 75.3 us per
+  layer below is from the profile before it), attention (`attn_flash_warp_bm32`
+  275.5 us, `attn_pv_warp` 215.9 us) and the quant passes at 14.7 us each. The
+  head-gate projection (2048x16) at m=512 runs as the per-row GEMV
+  (`gemv_streamed`, one workgroup per output): 75.3 us per layer on Vulkan0
+  against llama.cpp's 3.956 us, 1.25% of device time; 162.6 us per chunk on the
+  integrated GPU. No prefill GEMM tiles n below 64, so a fix is a small-n
+  kernel, or a padded weight plus a gate stride on `Op::HeadGate` on all three
+  backends.
+- **Vulkan1 (integrated), open.** The pp512 profile (one rep): LFM3 2.16 s of
+  device time, of it the fused gate/up 971.0 ms (10.1 ms per call), `ffn_down`
+  250.0 / 243.1 ms (Q6_K / Q4_K), attention 94.2 ms.
+  - `native_gemm_dp4a_kq` reaches about 805 GFLOPS on the Qwen3-1.7B gate/up
+    shape (2·128·2048·12288 in 8.0 ms); the device's dp4a peak was not measured.
+    Untried: nibble-packed Q4_K in shared memory (half the weight reads,
+    llama.cpp's layout) and a wider k step with fewer staging registers; the
+    larger per-thread tiles lost to register spills (`perf/playbook.md`).
+  - Chunks of 64 rows or fewer keep the `native_gemm_mmq_*` tile
+    (`gemm.dp4a_kq_min_rows`, `kernel-tuning.md`). The shipped dp4a tile is 128
+    tokens by 64 rows; the sweep's 64-token tile was never timed at pp64 or
+    below.
+  - Saturating against non-saturating dp4a on the RDNA2 iGPU: the one AMD figure
+    for the plain form went the other way (gate/up 13.6 to 14.5 ms, Windows
+    driver; `perf/playbook.md`), yet `07732677` (2026-12-05) made it the default
+    everywhere, measured on the MX550 only. The Raphael amdwin sweep at
+    `9c47268e`, which contains it, has Qwen3-1.7B pp512 at 211 t/s against
+    231.9-232.0 on 2026-11-15; other commits (`2abeb482`) may explain the drop.
+    Owed: an A/B of the two forms, on the Windows install or on Raphael under
+    RADV. `no_shader_calls_dot_packed_4x8_acc_sat` (`shader_builtin_lint.rs`)
+    now rejects the saturating call and no tuning switch picks between the
+    forms, so the A/B needs a temporary local build of the saturating form,
+    which cannot land as is.
+  - The Q6_K lm_head decode is behind: 7.6 ms (LFM3) and 9.0 ms (Qwen3) against
+    llama.cpp's 7319.04 and 8460.76 us. llama.cpp runs Q6_K on its dequant GEMV
+    on AMD; infr's scalar Q6_K GEMV is far slower there (19.5 ms for the LFM3
+    lm_head with `kernels.vulkan.mmv_mw=false`, now `mmv_mw.decode_int8=false`).
   - Not measured: any other non-coopmat GPU. Intel Arc, a discrete RDNA1/RDNA2
-    card or anything else without an f16 cooperative matrix now takes the dp4a
-    GEMM and the new attention unmeasured; the four-output GEMV change is gated
-    on `Capabilities::integrated` and reaches no discrete GPU. It does reach
-    every other device that reports itself integrated: Intel iGPUs and Apple
-    GPUs under MoltenVK now take the four-output GEMV at every width, measured
-    on neither. Small-m prefill (rows 2-8) on an integrated GPU now takes the
-    four-output GEMV at in_f >= 2048 too, unmeasured.
+    card or anything else without an f16 cooperative matrix takes the dp4a GEMM
+    and the new attention unmeasured. The four-output GEMV, gated on
+    `Capabilities::integrated`, reaches no discrete GPU but every other
+    integrated one (Intel iGPUs, Apple GPUs under MoltenVK), measured on
+    neither; small-m prefill (rows 2-8) at `in_f` of 2048 or more takes it too,
+    unmeasured.
   - Verify batches past 8 rows take the two-output m16 GEMV build, so on an
-    integrated GPU decode and such a verify no longer share a reduction at
-    in_f >= 2048 (they already did not below 2048 on any device).
+    integrated GPU decode and such a verify no longer share a reduction when
+    `in_f` is 2048 or more (they already did not below 2048 on any device).
   - `kquant_linear_*_within_int8_bound` (`seam_op_parity`) runs through the
     adapter and so through the dp4a GEMM on this device, but asserts which GEMM
     ran only for the int8 coopmat one; a dp4a counter like `i8cm_kq_counts`
     would make it say so.
-- **CPU: closed for prefill, LFM3 decode level** (2026-11-15, CHANGELOG: the
-  spin pool's threads had been sharing cores, and the decode Q4_K/Q6_K dots took
-  a horizontal sum per sub-block). The figures are in `perf/cpu.md`. What is
-  left on the CPU is in B173.
-
-**Open, measured once:**
-
-- **The int8 decode GEMV for the small k/v projections on an integrated GPU**
-  (dropping `mmv_mw_choice`'s 2M-element floor when `Capabilities::integrated`).
-  Measured on the RDNA2 iGPU, LFM3-1.7B: the figures are in
-  `perf/devices/raphael-amdwin-ddr5-6000-64gb.md`. It was declined because it
-  moves numerics and so flipped the text hash `gpu_seam_golden_qwen3` on that
-  device (got `0xe91c03c96815974c`, text still coherent). That hash is retired
-  since 2026-11-23 (G4: `testing/gpu-tolerance.md`, "The exact and cosine GPU
-  tests"), so the reason is gone and the change is open. What it needs now: the
-  `gpu_seam_tolerance_*` tests passing on the integrated GPU with the floor
-  dropped (int8 activations on those GEMVs are Int8-class arithmetic, which the
-  rows already admit; not run), and the speed measured again in a quiet window
-  on more than LFM3, under both drivers (the one figure is from the Windows
-  driver).
-
-**Considered and declined, with what was measured:**
-
-- **Tiles for the dp4a K-quant GEMM on the integrated GPU**: the sweep is in
-  `perf/playbook.md`. A required subgroup size of 32 measured identical: the
-  driver already picks wave32.
-- **The head-gate projection (2048x16) at m=512 on Vulkan** runs as the per-row
-  GEMV (`gemv_streamed`, one workgroup per output): 75.3 us per layer on Vulkan0
-  against llama.cpp's 3.956 us, 1.25% of device time; 162.6 us per chunk on the
-  integrated GPU. No prefill GEMM tiles n below 64, so a fix is a small-n
-  kernel, or a padded weight plus a gate stride on `Op::HeadGate` on all three
-  backends. Not done for that share.
 
 ### B189 — what the LFM3 phase did not verify (2026-11-14)
 

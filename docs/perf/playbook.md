@@ -788,14 +788,21 @@ rep each, before the attention change; per-call gate/up and Q6_K `ffn_down`:
 A required subgroup size of 32 measured identical to the shipped tile: the
 driver already picks wave32.
 
-### Declined for LFM3 on Vulkan (`backlog.md` B188)
+### LFM3 on Vulkan: levers considered (`backlog.md` B188)
+
+Entry dated 2026-11-14 (profiled 2026-11-15). LFM3-1.7B Q4_K_M; Vulkan0 is the
+RX 7900 XTX, the integrated GPU the RDNA2 iGPU.
 
 - **Plain `dotPacked4x8EXT` plus an add instead of the saturating accumulate**
-  in the old mmq kernel: the gate/up call went from 13.6 to 14.5 ms; the
-  saturating form maps to the native instruction on this driver.
+  (`dotPacked4x8AccSatEXT`) in the `native_gemm_mmq_*` kernels. Declined on
+  2026-11-15: the gate/up call went from 13.6 to 14.5 ms on the integrated GPU,
+  where the saturating form maps to the native instruction on the AMD Windows
+  driver. Reversed by `07732677` on 2026-12-05, which moved every dp4a shader to
+  the non-saturating form with bit-identical output, measured on the MX550 only
+  (Qwen3-0.6B pp16/pp32/pp64 +19.2% / +36.7% / +38.9%).
 - **A larger ubatch on the integrated GPU** (pp512 is compute-bound there):
-  126.5 t/s at 256 and 126.6 at 512 against 126.2 at the default 128, before
-  this slice.
+  126.5 t/s at 256 and 126.6 at 512 against 126.2 at the default 128, measured
+  before the 2026-11-15 `native_gemm_dp4a_kq` and `attn_nc_fa` changes.
 - **Fused QKV for LFM3 on Vulkan.** `fuse_qkv_decision` refuses it because the
   short-convolution layers have no `attn_q` and because 5 of the 11 attention
   layers carry a Q6_K `attn_v`. On Vulkan0 the separate q, k and v GEMMs cost

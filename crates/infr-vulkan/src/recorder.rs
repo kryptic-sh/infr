@@ -792,7 +792,8 @@ const BDA_CHUNK_UNIT_MAX: u64 = 1 << 32;
 /// activation rows of width `in_f`? A discrete GPU takes it below 2048 wide, where the
 /// two-output layout leaves lanes of the workgroup idle; an integrated GPU at every width, where
 /// it measured faster at every LFM3-1.7B decode shape on the RDNA2 iGPU (the per-op timings are
-/// in the CHANGELOG and backlog B188).
+/// in the CHANGELOG and `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`, "Int8 decode GEMV
+/// for the small k/v projections").
 fn mmv_o4(vk: &infr_core::config::VulkanCfg, in_f: usize, o4: MmvO4) -> bool {
     vk.mmv_o4 && (in_f < o4.max_in_f || o4.all_widths)
 }

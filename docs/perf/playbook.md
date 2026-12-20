@@ -760,6 +760,10 @@ control is what separates them:
    `d_split = 8` is right for ITS configuration, not universally, and **the
    original B7 target (d32768) remains a negative**.
 
+Why the `attn_decode` gains differ by model is in
+[`vulkan-long-context.md`](vulkan-long-context.md), "Why the `attn_decode` gains
+are model-shaped (`backlog.md` B7)".
+
 ### The held-K MLA variant (`backlog.md` B-DSHW-MLA-SCALAR-TIER)
 
 Entry dated 2026-08-11, re-measured 2026-08-12. DeepSeek-V2-Lite-Chat Q4_K_M on

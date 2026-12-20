@@ -841,6 +841,15 @@ at d32768 `attn_decode_hd256` beats `attn_partial_bda` 152.9 vs 167.0 µs on
 qwen35. Gemma's 40 SWA layers are window-capped (18.4 µs flat from d4096 to
 d32768), so most of its layers cannot grow with depth.
 
+The one place the specialization loses is gemma above d16384. Its 8 global
+layers scale hard enough that `attn_decode` scales 14% worse with depth than the
+kernel it replaced there; it crosses over between d16384 and d32768 and loses
+1.5% at d32768 (gemma-3-12b tg128 70.8 against 71.9). Backlog `B15` holds the
+open decision while it is open.
+
+The `d_split` sweep behind the same change is in [`playbook.md`](playbook.md),
+"Attention at decode depth (`backlog.md` B7)".
+
 ### The Q8_0 KV dequant prepass at depth (`backlog.md` B-LONG-CONTEXT-AUDIT item 1)
 
 Measured 2026-11-30 in the runs of "Coopmat flash prefill at depth" in
@@ -867,6 +876,13 @@ than the 32-row one in the flash kernel at d8192 and d32768 (Qwen3-1.7B pp512,
 `attn_flash.force_bm32` against the default, 3 alternated pairs,
 linux-9060xt-infr). So a 64-row tile in 32 KiB (output kept in the coopmat
 accumulators, about 25 KB, bit-identical by design) was not built.
+
+This is the run the "What the profiles say" section gives as the
+`radv-rdna4-flash-bm32` row's "6.5 to 10% faster" (seen from the other side:
+pp512 +6.5% at d8192 and +9.9% at d32768 for the 32-row tile, the flash kernel's
+time 9.9% and 10.4% shorter; `CHANGELOG.md`, Mesa RADV 25.3.5, release at `main`
+14549709). The "7 to 8% slower" of "The split count and the tile" is a separate,
+later run of the same comparison, and the Mesa 26.3.1 re-measure is a third.
 
 ### Split-K window and tile defaults (`backlog.md` B-LLC-S3-S5-LEFT)
 

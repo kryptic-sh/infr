@@ -5117,8 +5117,8 @@ To do:
 entries named below. Coding agents send the longest contexts (tens of thousands
 of tokens of code, tool output and history, growing turn by turn), so the
 numbers that matter are prefill at 32K to 128K tokens, decode at that depth, and
-the time to the first token of each new turn. Every figure this repo records
-today is short-context (B63).
+the time to the first token of each new turn. What is recorded so far is in
+`docs/perf/vulkan-long-context.md`.
 
 **What matters most, in the owner's words:** "low latency input processing (fast
 prefill) and then good performing decode on output". So the first target is
@@ -5126,66 +5126,24 @@ prefill throughput at depth, the time an agent waits before any output, and the
 second is decode throughput at that depth; both are measured and optimized
 together, prefill first.
 
-**Next after plan 21 (owner, 2026-11-30):** once the CPU cache blocking of plan
-21 is finished, attention at depth is the next focus. B-LONG-CONTEXT-AUDIT has
-what is measured and read so far; the first step is the llama.cpp comparison at
-32K (step 1 below). The deep-context tolerance check is built
-(`gpu_deep_tolerance_*`, `docs/testing/gpu-tolerance.md`, "At depth"; what it
-leaves is B-DEEP-TOLERANCE-GAPS), so every attention change can be held to the
-accuracy rules at 16K.
-
 In order:
 
-1. **Measure first (B63).** Per model that fits on the RX 7900 XTX, and on the
-   iGPU and CPU where it fits: pp at 8K, 32K and the model's longest practical
-   context, tg at those depths, and an `INFR_PROF_OPS` per-op profile at depth,
-   against llama.cpp on the same GGUF and device, under `agent-lock perf`. The
-   profile, not the throughput, says which ops degrade with depth. **RX 9060 XT
-   done 2026-12-01** (`perf/vulkan-long-context.md`):
-   - Prefill against llama.cpp on Qwen3-1.7B, Qwen3-8B and gemma-3-4b loses at
-     both depths. ERNIE-4.5-21B-A3B, re-measured like for like on `440c828e`
-     (resident at d32768, random-id decode), is in the same place. The figures
-     are in `perf/vulkan-long-context.md` ("RX 9060 XT" and "ERNIE
-     re-measured").
-   - Decode on the dense models is level or ahead at d0 and within about 3%
-     deeper, except in one place:
-     - Qwen3-8B at d32768, −33.5%: `attn_decode` at the bandwidth in
-       `perf/vulkan-long-context.md` ("Where the time goes (RX 9060 XT)"),
-       likely its 4 query heads per KV head each reading K/V. Grouping them
-       (`attn_split.decode_gqa_heads`) gained at that cell on the RX 7900 XTX
-       and on the 9060 XT under RADV (the figures are in
-       `perf/vulkan-long-context.md`). No row was added on the 9060 XT: it loses
-       elsewhere (B-DECODE-GQA-LEFT).
-   - At d32768 the coopmat flash kernel (`attn_flash_warp_bm32`) is 76 to 85% of
-     prefill on the two Qwen3 models, at about 12 TFLOP/s where llama.cpp's
-     attention runs at least 1.9 and an estimated 2.7 to 3.6 times faster (cf.
-     B-RADV-RDNA4-FLASH).
-   - gemma's global layers take the non-flash path.
-
-   **Raphael under RADV done 2026-12-01** (Qwen3-1.7B; same doc). infr prefilled
-   in its 128-row iGPU chunk, `llama-bench` in 512-row chunks. The depth rows
-   and the per-op shares are in `perf/vulkan-long-context.md`. The RX 7900 XTX
-   and the CPU are not measured here.
-
+1. **Measure first (B63).** B63 owns the model matrix at the request's own shape
+   (pp35000 plus tg512 at depth 35000, with an `INFR_PROF_OPS` profile). Also
+   owed here: CPU prefill at depth and decode at d32768 (`docs/perf/cpu.md`,
+   "Decode attention at depth (B108)"), the iGPU for models other than
+   Qwen3-1.7B where they fit, and the RX 7900 XTX's per-op profile at depth
+   beyond what `docs/perf/vulkan-long-context.md` records (not re-audited which
+   models have one); the XTX's cells against llama.cpp are in
+   `docs/perf/devices/rx7900xtx-radv.md`. The profile, not the throughput, says
+   which ops degrade with depth.
 2. **Attention at depth.** B15 (`attn_decode` loses on gemma above d16384), B7
    (decode at depth: the design still open), the split-K and flash prefill
    policies at long `kv_len`, and B108 on the CPU (decode attention at depth).
-   **Started 2026-12-01 on the RX 9060 XT** (`perf/vulkan-long-context.md`,
-   "Flash prefill at depth: what limits the kernel"):
-   - The flash split count and tile are not the lever (the figures are in
-     `perf/vulkan-long-context.md`, "The split count and the tile"); the time is
-     inside `attn_flash_warp_bm32`, which RADV runs at 4 subgroups per SIMD with
-     all 256 VGPRs (B-RADV-RDNA4-FLASH).
-   - On Raphael, `attn_nc_fa_hd128` at d8192 takes the same time in 128-row and
-     512-row chunks, so the kernel, not the chunk height, is the gap there.
-   - Done: the shared-memory flash kernels skip the O rescale and its barrier
-     for a key block where no row's max moved. Same bits; the speed-up is in
-     `perf/vulkan-long-context.md` ("Skipping the rescale when no row's max
-     moved").
-   - Next, from the read of llama.cpp's `flash_attn_cm1_flip`: subgroups that
-     own their rows with Q and O in registers, Q in registers alone, and, for
-     the flash prefill, one K/V read shared by a KV group's query heads (decode
-     already has it: `attn_split.decode_gqa_heads`).
+   The kernel half of the prefill work is `docs/plan/27-attention-at-depth.md`
+   (S3 and S7 not built); what is measured is in
+   `docs/perf/vulkan-long-context.md`, "Flash prefill at depth: what limits the
+   kernel".
 3. **Turn-to-turn reuse.** An agent resends the same growing prefix, so KV
    prefix reuse across requests in `infr serve` decides the time to first token:
    check what is reused today, how far it reaches, and what breaks it.
@@ -5206,12 +5164,12 @@ and to the deep-context tolerance tests (`-E 'test(gpu_deep_tolerance)'`).
 
 **Kind:** findings from a read-only audit of the path a prefill chunk takes onto
 a long KV cache (prompt continuation and `infr bench -d`), for
-B-LONG-CONTEXT-PRIORITY items 2 and 3. Nothing was run; each item says how sure
-it is. Ranked by likely effect on long-context wall time. The deep-context
-tolerance check measures what this costs in accuracy: B-DEEP-TOLERANCE-GAPS has
-the distances that grow with depth (Qwen3 on the q8 cache above all),
-B-DEEP-IGPU-FLOAT the iGPU's deep-prompt NaN (the AMD Windows driver's `tanh`,
-not attention).
+B-LONG-CONTEXT-PRIORITY items 2 and 3. The audit ran nothing; items 1 and 3 were
+measured afterwards, and each item says how sure it is. Ranked by likely effect
+on long-context wall time. The deep-context tolerance check measures what this
+costs in accuracy: B-DEEP-TOLERANCE-GAPS has the distances that grow with depth
+(Qwen3 on the q8 cache above all), B-DEEP-IGPU-FLOAT the iGPU's deep-prompt NaN
+(the AMD Windows driver's `tanh`, not attention).
 
 1. **A quantized KV cache is dequantized in full on every chunk, in every layer
    (read, certain).** In `adapter.rs` `lower_op`'s attention arm, a Q8_0 side
@@ -5227,32 +5185,25 @@ not attention).
    `flash_dequant` does for coopmat), or a persistent f16 shadow of the prefix
    updated only for new rows where memory allows; either is held to the
    tolerance gate at depth. **Measured 2026-11-30, smaller than this item's rank
-   implied** (same runs as item 3): It grows with depth and with the number of
-   chunks, so it matters more for long prompts cut into small chunks (an iGPU's
-   128-row ubatch, serve's parallel cap) than here; attention (item 3) dominates
-   first.
+   implied** (`docs/perf/vulkan-long-context.md`, "The Q8_0 KV dequant prepass
+   at depth"). It grows with depth and with the number of chunks, so it matters
+   more for long prompts cut into small chunks (an iGPU's 128-row ubatch,
+   serve's parallel cap) than here; attention (item 3) dominates first.
 2. **`attn_nc_fa` has no split over the KV length:** recorded in
    `docs/perf/vulkan-long-context.md`, "The non-coopmat flash prefill has no KV
    split".
-3. **On the AMD Windows driver the coopmat flash prefill is held to its 32-row
-   tile (read, certain; cost not measured).** The row `radv-rdna4-flash-bm32`
-   now makes the 32-row tile RADV's default on RDNA4 (CHANGELOG); re-measured on
-   Mesa 26.3.1 on 2026-12-07, the 64-row tile was 5.1% and 7.0% slower in pp512
-   at d8192 and d32768 (4373.74 and 1730.69 t/s against 4609.31 and 1860.76;
-   `perf/devices/rx9060xt-radv.md`). Not measured: the test-only
-   `attn_flash_reg` BR64 build against bm32. **Measured 2026-11-30** on the RX
-   7900 XTX under the AMD Windows driver (Qwen3-1.7B Q4_K_M,
-   `infr bench -p 512 -n 0 -d D -r 2`, `INFR_PROF_OPS=1`, f16 and Q8_0 KV
-   alternated twice under `agent-lock perf`); its share of device time and pp512
-   at both depths are in `perf/devices/rx7900xtx-amdwin.md`. So on this card the
-   32-row flash tile is the long-context prefill cost, and the lever this list
-   ranks first in effect. **Taken 2026-12-04 on the RX 7900 XTX:** plan 27's
-   accumulator-O build (`attn_flash_own_bm32`, 18,816 B of shared against the
-   32-row `attn_flash_warp_bm32`'s 31,104) is on there through the row
-   `amd-proprietary-rdna3-flash-row-own`: 18.4 → 12.9 ms a flash dispatch and
-   Qwen3-1.7B pp512 at d32768 926.5 → 1288.8 t/s
-   (`perf/vulkan-long-context.md`). The RX 9060 XT under this driver is
-   unmeasured.
+3. **The coopmat flash prefill on the RX 9060 XT under the AMD Windows driver is
+   held to its 32-row tile (read, certain).** The audit and the RADV decline of
+   a 64-row tile are in `docs/perf/vulkan-long-context.md`, "The 64-row coopmat
+   flash tile under the AMD Windows driver". The RX 7900 XTX's fix
+   (`attn_flash_own_bm32`, `attn_flash_sg`, `attn_flash.gqa_fold`, the
+   `amd-proprietary-rdna3-flash-*` rows) is in the same doc, "The flash tier at
+   depth (2026-12-03): what pp8/pp16 were missing", and in
+   `docs/plan/27-attention-at-depth.md`. Open: RDNA4 under the AMD Windows
+   driver is unmeasured for the accumulator-O build (`attn_flash.row_own`),
+   `attn_flash.sg_rows` and `attn_flash.gqa_fold` (`table.toml` has no
+   `amd-proprietary-rdna4-flash-*` row), and the test-only `attn_flash_reg` BR64
+   build against bm32 is not measured.
 4. **The coopmat `nonfa` tier materializes the whole score matrix per chunk
    (read, certain; cost likely).** For hd ≠ 128 (gemma, qwen35) and windowed
    layers, `attention_prefill_nonfa` computes `[mpad × kv_pad]` scores including
@@ -5310,9 +5261,9 @@ turns it on.
 ### B-RDNA4-NEW-MATH — use RDNA4's new math on the RX 9060 XT (2026-12-01)
 
 **Tag:** vulkan · amd · **Assigned:** the Linux RX 9060 XT session, after its
-attention-at-depth measurement (B-LONG-CONTEXT-AUDIT step 1). **Kind:** queued
-work, owner decision 2026-12-01. The one-writer rule for opt-in kernels (its FP8
-kernels too) now lives in `B-NEXTGEN-VULKAN-CAPS`.
+attention-at-depth measurement (B-LONG-CONTEXT-PRIORITY step 1). **Kind:**
+queued work, owner decision 2026-12-01. The one-writer rule for opt-in kernels
+(its FP8 kernels too) now lives in `B-NEXTGEN-VULKAN-CAPS`.
 
 RDNA4 adds math RDNA3 lacks (the card reports `VK_EXT_shader_float8` with FP8
 cooperative matrices, native bf16 cooperative matrices, and faster matrix units
@@ -6951,11 +6902,9 @@ parked a smoke run proves the sharded forward pass but NOT the checkpoint bytes;
 that half needs another caller of the checkpoint path, or MTP revived. Worth
 doing once by hand even without CI.
 
-### B7 — decode at depth: two designs declined, one landed, one still open
+### B7 — decode at depth: width by workgroup count is still open
 
-**Tag:** measured 2026-08-02 · **Blocked on:** nothing; slices 3a and 3b have
-LANDED and are deleted from here — what remains open is (b), width by workgroup
-count
+**Tag:** measured 2026-08-02 · **Blocked on:** nothing
 
 The largest remaining gap to llama.cpp is decode at depth, not prefill.
 Qwen3-30B-A3B Q4_K_M on a 7900 XTX against `llama-bench c629da5` loses at depth
@@ -6968,7 +6917,9 @@ The two declined designs, and what the oracle does instead: recorded in
 `docs/perf/playbook.md`, "Attention at decode depth (`backlog.md` B7)".
 
 **Still open — (b) width by workgroup count.** Choose `w` from `nh * n_chunks`
-against the device CU count rather than from depth. Needs shapes the probe never
+against the device CU count rather than from depth. The sweep behind it is in
+`docs/perf/playbook.md`, "Attention at decode depth (`backlog.md` B7)"; its
+per-width table is in `9df7fbb3^:docs/backlog.md`. Needs shapes the probe never
 covered — it only tested `nh=32 nkv=4 hd=128` — and its per-width numbers were
 measured against the OLD reference, so the ratios overstate the remaining
 headroom by the 4–8% slice 3a already took. Treat it as a mid-depth lever: it
@@ -6989,17 +6940,6 @@ prefill), the bound-SSBO (non-BDA) dispatch, `chunk > 512` (only reachable above
 RING cache on a `window == 0` layer (unreachable today — only SWA layers are
 allocated as rings — and the static gate's row bound rejects it rather than
 assuming).
-
-**Two traps the shipped kernels carry, worth reading before touching them.**
-
-- The hd 256/512 QK tail loop must keep `attn_partial`'s redundant
-  `if (r < hd4)` guard AND read `hd4` from the push constant at runtime. Folded
-  to a build-time literal the guard vanishes, ACO fuses the terms into one FMA
-  chain, and the chunk score moves 1 ULP — which `attn_combine`'s `exp(m_c - M)`
-  weight turns into 136/2048 non-identical outputs. The shader says so; do not
-  "clean it up".
-- `INFR_NO_ATTN_HD=1` is a **DIAGNOSTIC, not a bitwise A/B**. Its cost is in
-  `perf/playbook.md`.
 
 The one place the specialization LOSES is gemma above d16384 — see B15.
 
@@ -9661,7 +9601,8 @@ of those families beyond the four above already have a depth profile in
 - **SWA models (`gemma3`, and anything with a sliding window) should be FLAT in
   depth by construction**; if not, that is a BUG, not a perf item. (The gemma
   decode attention's SWA layers were measured flat, 18.4 us from d4096 to
-  d32768, in B7; the whole-model curve was not.)
+  d32768, in `perf/vulkan-long-context.md`, "Why the `attn_decode` gains are
+  model-shaped (`backlog.md` B7)"; the whole-model curve was not.)
 - **`qwen35` / `qwen35moe` are hybrid**: DeltaNet layers are linear in sequence
   length, the attention layers are not, so their depth curve should bend
   differently from every dense model, and this is the family the user's

@@ -12323,21 +12323,19 @@ f32"):
 
 **Tag:** cpu · determinism · math
 
-- **Decision for the owner: `silu(-inf)` and `gelu_tanh(-inf)` are NaN.** The
-  helpers reproduce the expressions the call sites always wrote,
-  `x / (1 + e^-x)` (`-inf/inf`) and `0.5 x (1 + tanh(...))` (`-inf * 0`), so the
-  migration changed no special value. The mathematical limits are 0 and `-0`.
-  Returning them would touch every SiLU/GELU activation (`act_slice`, the gated
-  norms, the short convolution, Metal's `act_fn`, the Diffusion-Gemma
-  self-conditioning GELU) and needs the special-value tables in
+- **Decision for the owner: `silu(-inf)` and `gelu_tanh(-inf)` are NaN.** Why
+  they are NaN, and the limits, are in `docs/internals/math.md`, "Special values
+  and NaN". Returning the limits would touch every SiLU/GELU activation
+  (`act_slice`, the gated norms, the short convolution, Metal's `act_fn`, the
+  Diffusion-Gemma self-conditioning GELU) and needs the special-value tables in
   `docs/internals/math.md` and `helper_special_values` changed; an `-inf`
   activation input is already a broken forward, so the gain is only that it
   would not turn into NaN there. The GPU shaders compute their own and were not
   checked.
-- **`powf` is correctly rounded on every input tested, not proven** (see
-  `docs/internals/math.md`). Its production uses are RoPE's frequencies
-  (`rope_freqs`, once per op) and the pager's Zipf shape; a proof needs a
-  worst-case search over the pairs RoPE uses at least.
+- **`powf` is not proven correctly rounded** (`docs/internals/math.md`, "What it
+  guarantees"). Its production uses are RoPE's frequencies (`rope_freqs`, once
+  per op) and the pager's Zipf shape; a proof needs a worst-case search over the
+  pairs RoPE uses at least.
 - **aarch64 is compiled, never run or measured.** CI's macOS job runs the grid
   hashes; the speed of the two-lane NEON path (the baseline tier there) against
   Apple's libm is unknown: run `measure_math_against_std` on a Mac

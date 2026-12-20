@@ -10517,12 +10517,6 @@ From `docs/perf/cpu.md`'s worklist, whose quant-coverage slices all landed:
    `crates/infr-cpu/src/kernels.rs` stop at AVX-512BW / AVX2; the other int8
    formats have VNNI. (VNNI cannot be exercised on any dev or CI box — B3.)
 
-Declined, kept so it is not re-proposed: **DeltaNet input-clone elimination**.
-The DeltaNet arm clones `q/k/v` to split borrows; measured ~216 MB of memcpy per
-512-token prefill on the 9B, about 0.1% of a ~4.7 s prefill, with no RSS cost
-and nothing to clone at decode. Revisit only if a profile flags DeltaNet
-allocation.
-
 ## Plan and code review 2026-11-11
 
 Every plan doc (the whole-system plan doc, `deepseek.md`, `qwen38.md`,
@@ -12219,33 +12213,6 @@ row came from `cpu_prefill_matches_llama_debug_dump` fed a hand-made token file
 file, so only its printed infr top-5 means anything, and that run fails the
 test's comparison by construction. The golden is kept: the flip sits inside
 llama.cpp's own prefill-versus-decode spread.
-
-**ERNIE's ocean prompt is a near tie at Q4_K_M.**
-`gpu_seam_matches_cpu_ernie4_5` (retired 2026-11-23 to
-`gpu_seam_tolerance_ernie`, which holds the GPU's greedy tokens to the reference
-only outside near ties; `docs/testing/gpu-tolerance.md`) ran the ocean prompt on
-the F16 file (723955168 bytes) because on Q4_K_M it failed on both GPUs: after
-"The ocean is a vast," the f32-activation CPU oracle (`generate_cpu_reference`)
-picks " vast", while the Vulkan decode, infr's production CPU path and
-llama.cpp's CPU pick " dynamic". Prefill logits at that token, measured
-2026-11-13 (they reproduce the review's figures):
-
-| path                         | " dynamic" (11290) | " vast" (12791) | top-1 by |
-| ---------------------------- | -----------------: | --------------: | -------- |
-| infr production CPU (int8)   |          16.520996 |       16.190592 | 0.330    |
-| Vulkan0 prefill (7900 XTX)   |           16.47949 |       16.536148 | 0.057    |
-| Vulkan1 prefill (integrated) |          16.530031 |       16.559702 | 0.030    |
-
-The reference backend's own value is not exposed (no reference-mode prefill).
-The docs on `SeamModel::generate_cpu_reference`, `seam_vulkan_matches_cpu`,
-`CpuBackend::reference` and `generate_dense_cpu_mode` said the int8 activation
-error is invisible at Q4_K and above; they now say it can flip a near tie.
-`gpu_seam_matches_cpu_ernie4_5_q4_k_m` (retired the same day to the same case)
-covered the Q4_K_M kernels on a prompt chosen for its margins instead. Its
-9-token answer was clear by at least 1.46 on every path, which also made it
-blind to a Vulkan rope base off by 1000x (the 32-token F16 case caught that
-one); it did catch a halved attention scale. Neither red path has been shown
-again on `gpu_seam_tolerance_ernie`.
 
 ### B169 — the llama.cpp logit oracle passes an ERNIE 4.5 with permuted Q/K (2026-11-13)
 

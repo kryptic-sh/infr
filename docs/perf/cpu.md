@@ -863,6 +863,17 @@ prefetcher already predicts the sequential weight stream, and a mistuned
 prefetch distance evicts useful lines. Only revisit if `perf` shows
 latency-bound (not bandwidth-bound) stalls on an _irregular_ access pattern.
 
+## DeltaNet input-clone elimination — declined
+
+Measured 2026-07-22; recorded here when the worklist's open items moved to the
+backlog (2026-11-10).
+
+Declined, kept so it is not re-proposed: **DeltaNet input-clone elimination**.
+The DeltaNet arm clones `q/k/v` to split borrows; measured ~216 MB of memcpy per
+512-token prefill on the 9B, about 0.1% of a ~4.7 s prefill, with no RSS cost
+and nothing to clone at decode. Revisit only if a profile flags DeltaNet
+allocation.
+
 ## Measurements moved from the backlog and side docs
 
 Each entry keeps the model or shape, the raw number, and the date and hardware

@@ -503,41 +503,6 @@ Run:
 nextest on this box loses cross-test GPU contention (15/19 parallel, 19/19
 serial).
 
-**The two gaps that blocked it, closed 2026-12-12:**
-
-- **A whole-buffer placement past the price.**
-  `overflow_spills_an_explicit_ctx_that_does_not_fit` left 109,445,120 bytes
-  free against a 111,232,512 reserve: the split priced 1,174,405,120 bytes and
-  the backend committed 1,180,368,896. The 5,963,776 bytes are the 42 spilled KV
-  buffers' GPU page tables — host-mapped but device-addressed, so the driver
-  charges device heap 0 for them. Nothing priced it. `kv_stays_in_vram` now
-  keeps one more buffer's commitment free past the reserve, which is the
-  placement's granularity; the case passes at 32 MiB.
-- **The fit planned room the guard did not have.** Not `act_held`, which read 0
-  at the refusal. The 128 MiB upload staging ring is allocated on the device's
-  small device-local host-visible heap, and that driver lowers `heapBudget` by
-  what is allocated there, so the guard's free figure for that heap fell by
-  232,783,872 bytes (222 MiB) while the ring stood. The weight load is now
-  priced at twice the ring's bytes where the driver reports the heap's budget
-  below its size (`staging_ring_price`), and `VramInfo::held` keeps held
-  activations out of every plan; the 892 MiB case now loads instead of being
-  refused mid-way.
-
-**The ring lever, done 2026-12-13:** `memory.staging_ring` (`auto`, `bar`,
-`system`) places the weight-load ring in host-visible system memory, and `auto`
-does so where the driver itself reports a small separate BAR heap's budget (no
-ceiling) below its size and the guard prices the ring twice
-(`staging_heap_lowers_budget_from`, the MX550; the Windows budget cap alone does
-not move it), so `WeightLoadCost::staging` is 0 there and the fit,
-`staging_past_reserve` and the guard's held bytes agree. Measured on the MX550
-(driver 620.85.02): filling the ring runs 3.74 GB/s in system memory against
-5.03 GB/s in the BAR (`uma_probe`, 479 MiB, 7 rounds); a whole `infr run` load
-of Qwen3-1.7B `Q4_K_M` took 0.780, 0.783, 0.792, 0.857, 0.787 s with the BAR
-ring and 0.836, 0.834, 0.825, 0.847, 0.820 s with the system ring (6 alternated
-reps per arm, the first dropped), and 0.779, 0.793, 0.785, 0.823, 0.809 s with a
-32 MiB BAR ring. The 32 MiB set was 17/19 before, 18/19 with either alternative
-ring; with the system ring both premise cases below pass.
-
 Moved here on 2026-12-21 from the backlog's `B-XE1-MX550-BEAT-LLAMA` entry.
 
 - **S2a ported onto `main` (2026-12-09): the post-load fit no longer counts the
@@ -587,6 +552,41 @@ Moved here on 2026-12-21 from the backlog's `B-XE1-MX550-BEAT-LLAMA` entry.
   `INFR_PROF_VRAM=1` confirms `open pool blocks` stay at 4.0 MiB at the fit and
   8.0 MiB through session init and forward (`usage - by_type` 8.1–8.5 MiB),
   instead of opening a 256 MiB block behind the re-clamp's back.
+
+**The two gaps that blocked it, closed 2026-12-12:**
+
+- **A whole-buffer placement past the price.**
+  `overflow_spills_an_explicit_ctx_that_does_not_fit` left 109,445,120 bytes
+  free against a 111,232,512 reserve: the split priced 1,174,405,120 bytes and
+  the backend committed 1,180,368,896. The 5,963,776 bytes are the 42 spilled KV
+  buffers' GPU page tables — host-mapped but device-addressed, so the driver
+  charges device heap 0 for them. Nothing priced it. `kv_stays_in_vram` now
+  keeps one more buffer's commitment free past the reserve, which is the
+  placement's granularity; the case passes at 32 MiB.
+- **The fit planned room the guard did not have.** Not `act_held`, which read 0
+  at the refusal. The 128 MiB upload staging ring is allocated on the device's
+  small device-local host-visible heap, and that driver lowers `heapBudget` by
+  what is allocated there, so the guard's free figure for that heap fell by
+  232,783,872 bytes (222 MiB) while the ring stood. The weight load is now
+  priced at twice the ring's bytes where the driver reports the heap's budget
+  below its size (`staging_ring_price`), and `VramInfo::held` keeps held
+  activations out of every plan; the 892 MiB case now loads instead of being
+  refused mid-way.
+
+**The ring lever, done 2026-12-13:** `memory.staging_ring` (`auto`, `bar`,
+`system`) places the weight-load ring in host-visible system memory, and `auto`
+does so where the driver itself reports a small separate BAR heap's budget (no
+ceiling) below its size and the guard prices the ring twice
+(`staging_heap_lowers_budget_from`, the MX550; the Windows budget cap alone does
+not move it), so `WeightLoadCost::staging` is 0 there and the fit,
+`staging_past_reserve` and the guard's held bytes agree. Measured on the MX550
+(driver 620.85.02): filling the ring runs 3.74 GB/s in system memory against
+5.03 GB/s in the BAR (`uma_probe`, 479 MiB, 7 rounds); a whole `infr run` load
+of Qwen3-1.7B `Q4_K_M` took 0.780, 0.783, 0.792, 0.857, 0.787 s with the BAR
+ring and 0.836, 0.834, 0.825, 0.847, 0.820 s with the system ring (6 alternated
+reps per arm, the first dropped), and 0.779, 0.793, 0.785, 0.823, 0.809 s with a
+32 MiB BAR ring. The 32 MiB set was 17/19 before, 18/19 with either alternative
+ring; with the system ring both premise cases below pass.
 
 **Finding, settled 2026-12-13 (the one remaining failure of the 32 MiB set):**
 `auto_ctx_before_the_load_is_the_ctx_after_it` bounded what the fit priced and
@@ -765,6 +765,30 @@ against 15360 at 256, and Bonsai-1.7B 18944 against 13312. Re-confirmed on
 on `Ternary-Bonsai-1.7B` ctx `18944` hit a `12.8–13.8 MiB` right-sized refusal
 on forward 54–56, confirming `128` sits right on the edge.
 
+Moved here on 2026-12-21 from the backlog's `B-MX550-VRAM-RESERVES` entry.
+
+- **The default context's spill rung is now refused before the load when the
+  weights leave it no room.** `auto_ctx_before_the_load_is_the_ctx_after_it`
+  went red once the spill defaulted on (its Qwen3.5-0.8B case at 1100 MiB, run
+  on the MX550, a discrete NVIDIA card: opened at the 1024-token minimum, then
+  refused after the weights took 544,276,480 bytes, 0.01 GiB short of the spill
+  reserve). `SeamModel::refuse_spill_short_of_room` prices the reserve against
+  the room the resident footprint leaves, and the paged or streamed footprint's
+  only when the resident spill fails, and refuses before the load, with the
+  re-clamp's own message (`refuse_spill_short_of_reserve`). The explicit-context
+  spill has no room check: placement may stream the weights where the check
+  would price them resident
+  (`a_streamed_spill_is_priced_before_an_automatic_host_tier` and two other
+  tests failed when it was applied there), so an explicit window whose weights
+  leave less than the reserve is still refused after the load. Its host check
+  (`refuse_unhostable_ctx`) does try the paged and streamed footprints, but only
+  when the resident one is refused.
+- **The deep-fill test runs a user-set q8_0 cache.** It guards the post-KV
+  reserve at the deepest fill the card serves; with no automatic q8 an f16 cache
+  fits half that depth (Qwen3-0.6B 8192 and Bonsai-1.7B 7168 against 15360 and
+  13312 at 256 MiB), so the test now sets `kv.type_k` / `kv.type_v` to q8_0
+  itself and the plan 36 S2 acceptance depth is unchanged.
+
 **Premise cases, as found before the ring lever:** with the ring held back, the
 room a minimum-context session needs to load is above the room at which its
 cache would spill, so two cases fail on their premise rather than on the
@@ -794,30 +818,6 @@ rows cached). The Xe1 (Vulkan0, unified memory) was tried before the skip and
 passed in 1209 s: the fit accepts the whole trained window (Qwen3-0.6B 40952 of
 40960 tokens, Bonsai-1.7B 32760 of 32768, f16 KV), so there is no boundary
 search and no reserve to undercut. The test now skips there, printing why.
-
-Moved here on 2026-12-21 from the backlog's `B-MX550-VRAM-RESERVES` entry.
-
-- **The default context's spill rung is now refused before the load when the
-  weights leave it no room.** `auto_ctx_before_the_load_is_the_ctx_after_it`
-  went red once the spill defaulted on (its Qwen3.5-0.8B case at 1100 MiB, run
-  on the MX550, a discrete NVIDIA card: opened at the 1024-token minimum, then
-  refused after the weights took 544,276,480 bytes, 0.01 GiB short of the spill
-  reserve). `SeamModel::refuse_spill_short_of_room` prices the reserve against
-  the room the resident footprint leaves, and the paged or streamed footprint's
-  only when the resident spill fails, and refuses before the load, with the
-  re-clamp's own message (`refuse_spill_short_of_reserve`). The explicit-context
-  spill has no room check: placement may stream the weights where the check
-  would price them resident
-  (`a_streamed_spill_is_priced_before_an_automatic_host_tier` and two other
-  tests failed when it was applied there), so an explicit window whose weights
-  leave less than the reserve is still refused after the load. Its host check
-  (`refuse_unhostable_ctx`) does try the paged and streamed footprints, but only
-  when the resident one is refused.
-- **The deep-fill test runs a user-set q8_0 cache.** It guards the post-KV
-  reserve at the deepest fill the card serves; with no automatic q8 an f16 cache
-  fits half that depth (Qwen3-0.6B 8192 and Bonsai-1.7B 7168 against 15360 and
-  13312 at 256 MiB), so the test now sets `kv.type_k` / `kv.type_v` to q8_0
-  itself and the plan 36 S2 acceptance depth is unchanged.
 
 Recorded 2026-12-13 and 2026-12-14, on the Xe1 (`Vulkan0`, Mesa ANV 26.3.1),
 where the `vram_limit_tests` read a system-wide `VK_EXT_memory_budget` figure
@@ -1590,6 +1590,26 @@ measured: Qwen3-0.6B (g2) at depth on the MX550, gemma-3-1b (g4) on the Xe1, and
 pp512 at depth 0. It is off because it loses at depth on both devices; the one
 win is Xe1 at d32768, and Xe1 loses at d16384.
 
+Moved here on 2026-12-21 from the backlog's `B-XE1-MX550-BEAT-LLAMA` entry: the
+diagnosis of `attn_nc_fa.comp` as it stood before the f16 K/V/Q staging of
+`e3157fa9` ("Slice 14B", whose cells were `MX550 Q06 load@4k` -59%, `G3 load@8k`
+-53% and `Xe1 G3 load@16k` -7%):
+
+- Status 2026-12-13: the `-59%` and this profile were the slow mode at a 128-row
+  chunk. At the default chunk `load@4k` is -16% and attention is still the gap
+  (`docs/perf/devices/mx550.md`).
+- `INFR_PROF_OPS=1` on `MX550 Q06 load@4k` proved `attn_nc_fa_hd128_g2` takes
+  **62.1% of total GPU time (4.29 s, 4.8 ms/dispatch)** — not submit-cap
+  throttling.
+- Root cause: `attn_nc_fa.comp` re-loads `Qs` from global memory on every `b0`
+  KV block × `hd/32` chunks, stages `Qs`/`KVs` in `f32` `vec4` (> 24 KB shared →
+  1 WG/SM on MX550), burns 15 barriers (`hd=128`) / 27 barriers (`hd=256`) per
+  64 keys, and has low register blocking (`4×2` QK, `2×4` PV).
+- Fix: stage `Qs` ONCE before the `b0` loop in `f16vec4` + stage `K`/`V` in
+  `f16vec4` (`BN = 32`, ~22.4 KB shared → 2 WGs/SM on MX550, 0 `k0`/`VC` chunk
+  loops for `hd=128`, 4–5 barriers/block instead of 15, higher `4×4`/`4×8`
+  register blocking).
+
 `attn_nc_fa.min_head_rows` is the fewest `query rows * KV heads` tiles that take
 the non-coopmat flash prefill below 64 query rows, once the cache holds
 `attn_flash.min_kv_deep` keys; a smaller prompt stays on the split-K tier, which
@@ -1755,6 +1775,12 @@ split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
   takes, and the slice 16 profile in `docs/backlog.md` already blamed SIMD32
   register spills on that device); `attn_mrows.subgroup` below is the lever for
   testing it.
+
+  Moved here on 2026-12-21 from the backlog's `B-XE1-MX550-BEAT-LLAMA` entry.
+
+  Root cause: `attn_partial_mrows.comp` has `g = 1` head/workgroup (re-streaming
+  K/V 2×–4× across GQA heads) and pins `requiredSubgroupSize = 32` (forcing
+  SIMD32 register spilling on Intel Xe1).
 
 - `attn_mrows.subgroup` (16 or 32) is the lanes of the subgroup the rows-batched
   workgroup is pinned to (`requiredSubgroupSize`). At 32 (the 32-lane builds)

@@ -2133,22 +2133,6 @@ What S2b has to weigh from it:
 
 #### Profiled Next Optimization Slices (Ready to Pick Up Cold)
 
-1. **Slice 14B — Optimize `attn_nc_fa.comp` (`MX550 Q06 load@4k` -59%,
-   `G3 load@8k` -53%, `Xe1 G3 load@16k` -7%):**
-   - Status 2026-12-13: the `-59%` and this profile were the slow mode at a
-     128-row chunk. At the default chunk `load@4k` is -16% and attention is
-     still the gap (`docs/perf/devices/mx550.md`).
-   - `INFR_PROF_OPS=1` on `MX550 Q06 load@4k` proved `attn_nc_fa_hd128_g2` takes
-     **62.1% of total GPU time (4.29 s, 4.8 ms/dispatch)** — not submit-cap
-     throttling.
-   - Root cause: `attn_nc_fa.comp` re-loads `Qs` from global memory on every
-     `b0` KV block × `hd/32` chunks, stages `Qs`/`KVs` in `f32` `vec4` (> 24 KB
-     shared → 1 WG/SM on MX550), burns 15 barriers (`hd=128`) / 27 barriers
-     (`hd=256`) per 64 keys, and has low register blocking (`4×2` QK, `2×4` PV).
-   - Fix: stage `Qs` ONCE before the `b0` loop in `f16vec4` + stage `K`/`V` in
-     `f16vec4` (`BN = 32`, ~22.4 KB shared → 2 WGs/SM on MX550, 0 `k0`/`VC`
-     chunk loops for `hd=128`, 4–5 barriers/block instead of 15, higher
-     `4×4`/`4×8` register blocking).
 2. **Slice 15 follow-ups (the decode row's fix and its root cause:
    `docs/perf/devices/mx550.md`, "LM head logits in device memory"):**
    - **One-shot scopes price the decode row even where it is placed direct.**
@@ -2184,11 +2168,8 @@ What S2b has to weigh from it:
    `pp2`/`pp4`/`pp8@depth`, -11% to -49%):**
    - `INFR_PROF_OPS=1` on `Xe1 Q17 pp4@8k` proved `attn_partial_mrows_c256_bda`
      takes **67.6% of total GPU time (4.4 ms/layer)**.
-   - Root cause: `attn_partial_mrows.comp` has `g = 1` head/workgroup
-     (re-streaming K/V 2×–4× across GQA heads) and pins
-     `requiredSubgroupSize = 32` (forcing SIMD32 register spilling on Intel
-     Xe1). Head sharing now exists behind `attn_mrows.gqa_heads` and lost on the
-     Xe1 and MX550 (figures in `docs/kernel-tuning.md`); native SIMD16 reduction
+   - Head sharing now exists behind `attn_mrows.gqa_heads` and lost on the Xe1
+     and MX550 (figures in `docs/kernel-tuning.md`); native SIMD16 reduction
      (16b) remains.
    - Open, `attn_mrows.gqa_heads` (default 1, figures in
      `docs/kernel-tuning.md`): the same A/B on other devices, the RX 7900 XTX

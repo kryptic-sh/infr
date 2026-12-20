@@ -6502,9 +6502,10 @@ a line when its work ships.
   Measure decode and prefill for a short against a tall prefill chunk on a
   spilled session (RX 7900 XTX under `INFR_VRAM_LIMIT`, quiet window). Change
   the default where the result is clear; bring a real trade-off back to the
-  owner. The decode side of spill-before-stream against stream-first is "Spill
-  before stream is unmeasured" in B62; its prefill side is not covered there and
-  stays owed here.
+  owner. The decode side of spill-before-stream against stream-first is the
+  first bullet of B62, "A decision the orchestrator made, open to the owner's
+  veto, not measured"; its prefill side is not covered there and stays owed
+  here.
 
 - **Item 9, sampler order: match llama.cpp.** Top-p on the raw probabilities,
   temperature last, in `sampling.rs`, `infr-cpu`'s `sample_token`,
@@ -8848,23 +8849,24 @@ only after measuring total name-lookup time on a model with about 2000 tensors.
 
 **Tag:** vram · kv · **Blocked on:** nothing
 
-The spill itself ships: under `kv.overflow` an explicit window no cache format
-fits beside the weights, and the auto-sized minimum when nothing fits, open and
-run with the part of the cache that does not fit in system RAM. One rule says
-how much of a cache goes to device memory (`seam::kv_spill_split` over
-`infr_vulkan::kv_vram_bytes`, the rule the allocation applies buffer by buffer,
-`kv_stays_in_vram`), one figure says what it leaves free
-(`seam::kv_spill_reserve`), and the fit before the load, dense placement's spill
-rung, the re-clamp and the backend (`Backend::set_kv_spill_reserve`) all read
-them. GPU tests in `vram_limit_tests` (`overflow_*`,
-`spilled_kv_gives_the_logits_of_a_resident_one`). Left:
+The spill itself ships (`docs/config.md`, `[kv]`;
+`docs/internals/disk-streaming.md` §3.8 "Placement"; the departure from the
+decided order and its reasoning are in
+`docs/plan/13-caps-refusals-and-decisions.md`, "S3 — ladder order and the cache
+percentage — done 2026-11-25"). Left:
 
 - **A decision the orchestrator made, open to the owner's veto, not measured.**
   Under `kv.overflow`, when no cache format fits beside the weights but the
   weights fit without it, placement keeps the weights resident and spills the
   cache, where the decided order streams the weights first (plan 13 S3, which
-  has the reasoning). No run compared the two; the comparison is the measurement
-  to take, in "Spill before stream is unmeasured" below.
+  has the reasoning). No run compared the two. The measurement to take: decode
+  speed of a resident-weights session with a spilled cache against the same
+  model streaming its weights with the cache resident, at shallow and deep
+  context (for example Qwen3-1.7B at 512 and 32768 tokens of depth), in a quiet
+  window; if streaming wins at depth, the rung should choose by the window. The
+  rooms to start from are the 1900 MiB (streams) and 1950 MiB (weights resident)
+  rows of the window in `docs/internals/disk-streaming.md` §3.8 "Placement";
+  whether one room can run both arms is unchecked.
 - **The two sides read "explicit" from different places** (read in code, not
   run). Before the load it is which entry point was called:
   `SeamModel::vulkan_session_on` and the token-count arm of
@@ -8926,14 +8928,6 @@ them. GPU tests in `vram_limit_tests` (`overflow_*`,
   generation part of the weights' host tier is touched and visible to the host
   probe, and `host_tier_bytes` still counts all of it (doc of
   `PlacementPins::host_tier_bytes`). Conservative; traced in code, not run.
-- **Spill before stream is unmeasured** (plan 13 S3's departure). Measure decode
-  speed of a resident-weights session with a spilled cache against the same
-  model streaming its weights with the cache resident, at shallow and deep
-  context (for example Qwen3-1.7B at 512 and 32768 tokens of depth), in a quiet
-  window; if streaming wins at depth, the rung should choose by the window. The
-  rooms to start from are the 1900 MiB (streams) and 1950 MiB (weights resident)
-  rows of the window in `docs/internals/disk-streaming.md` §3.8 "Placement";
-  whether one room can run both arms is unchecked.
 - **The spill at the minimum keeps the session's own format.** An auto-sized
   window below the minimum in both formats spills f16 (`clamp_rung` tries q8_0
   only for a whole fit), so more of it goes to system RAM than a q8_0 cache
@@ -8946,8 +8940,6 @@ them. GPU tests in `vram_limit_tests` (`overflow_*`,
   placement prices the whole cache in VRAM (`moe_expert_budget`) and has no
   spill rung; the runner's reserve still applies to an MoE session's cache. Not
   run on either.
-- **The refusal messages still suggest `INFR_KV_OVERFLOW=1` on a unified-memory
-  device**, where it changes no context decision.
 - **Not measured:** decode or prefill speed with a spilled cache (no hot path
   changed: the KV read seam was always by device address; a spilled run reads
   the spilled layers over PCIe), and the integrated GPU's behaviour under a real
@@ -13238,30 +13230,29 @@ tasks).
 it (`submit.budget_ms`). `internals/dispatch.md`, "S1 and S2, as built and
 measured", has the measurements. What it does not do:
 
-- **Kernels that carry no estimate count as free.** Only the GEMMs recorded by
-  `tag_gemm`'s call sites (`matmul_native_off`, `matmul_native_cm8`,
-  `matmul_native_f16a`, `matmul_native_f32a`, `matmul_native_splitk`,
-  `matmul_i8cm_kq`, `matmul_dp4a_kq`, `matmul_mmq_q4k`, `matmul_mmq_q6k`,
-  `matmul_mmq_at`, `matmul_fma_at`), the per-row GEMV (`linear_native_at`'s
-  multi-row dispatch), the fork's `native_gemv_kq_fma_mrow` and the non-coopmat
-  flash prefill attention (`attention_prefill_nc_fa`) say what they cost, and
-  only over more than one row. The GEMMs with no estimate are `matmul_proj_at`,
-  `matmul_bf16cm`, the opt-in `matmul_i8cm_q8_0*` and `matmul_f8cm_q8_0*` tiers,
-  and the batched MoE expert GEMM (`matmul_mmq_experts`,
-  `matmul_mmq_experts_paged`). So are the multi-row GEMVs of the 2-to-16 row
-  band (`native_mmv_mrow*`), every other attention kernel, convolutions, the
-  DeltaNet and hyper kernels, MoE routing and scatter, gathers, norms and
-  activations. None of the second group was heavy in the profiles of
-  `internals/dispatch.md` section 0d; the untagged GEMMs were not profiled on a
-  slow device. To add one: tag it where it is recorded, with its FLOPs and
-  `work::Split` (`Flat` only if the shader does not read `gl_NumWorkGroups`,
-  which `record_dispatch` checks against the SPIR-V), and add its kernel to
-  `tests/work_split_parity.rs`.
+- **Kernels that carry no estimate count as free.** Only the kernels
+  `recorder.rs` passes to `tag_gemm`/`tag_gemm_wide`, and the GEMVs and
+  attention that call `work_next` directly (`linear_native_at`,
+  `linear_kq_fma_mrow_nr`, `linear_kq_warp_mrow_nr`,
+  `linear_mmv_q2_warp_mrow_mode_at`, `attention_prefill_nc_fa`), say what they
+  cost, and only over more than one row (`internals/dispatch.md`, "The work
+  model"). The GEMMs with no estimate are `matmul_proj_at`, `matmul_bf16cm`, the
+  opt-in `matmul_i8cm_q8_0*` and `matmul_f8cm_q8_0*` tiers, and the batched MoE
+  expert GEMM (`matmul_mmq_experts`, `matmul_mmq_experts_paged`). So are the
+  multi-row GEMVs of the 2-to-16 row band (`native_mmv_mrow*`), every other
+  attention kernel, convolutions, the DeltaNet and hyper kernels, MoE routing
+  and scatter, gathers, norms and activations. None of the second group was
+  heavy in the profiles of `internals/dispatch.md` section 0d; the untagged
+  GEMMs were not profiled on a slow device. To add one: tag it where it is
+  recorded, with its FLOPs and `work::Split` (`Flat` only if the shader does not
+  read `gl_NumWorkGroups`, which `record_dispatch` checks against the SPIR-V),
+  and add its kernel to `tests/work_split_parity.rs`.
 - **A batched MoE layer is one op with most of its work untagged.** One
   `Op::MoeFfn` records one tagged dispatch (the router GEMV) and expert GEMMs
-  with no estimate. On the RX 7900 XTX, Qwen3-30B-A3B Q4_K_M at
-  `-u 1024 -p 1024` is estimated at 151 ms a forward against 270 to 288 ms of
-  GPU time, with no work cut and nothing learned. Not run on a slow device.
+  with no estimate. The RX 7900 XTX figures (151 ms estimated against 270 to 288
+  ms of GPU time, Qwen3-30B-A3B at `-u 1024`) are in `internals/dispatch.md`,
+  "S1 and S2, as built and measured"; no work was cut and nothing learned. Not
+  run on a slow device.
 - **Nothing refuses a kernel that cannot be cut.** If one is ever tagged and
   heavy, a refusal needs a GPU test that produces it.
 - **A recording that cannot open submits keeps heavy dispatches whole.** A
@@ -13291,17 +13282,17 @@ measured", has the measurements. What it does not do:
   about 76 and about 89 t/s, and which one a run gets is not explained.** To
   separate the binaries on this workload the state has to be found first: memory
   bandwidth taken by another process is the first thing to rule out, since this
-  GPU reads its weights from DRAM [I].
+  GPU reads its weights from DRAM [I]. The readings are in
+  `internals/dispatch.md`, "S1 and S2, as built and measured".
 - **`device.submit_dispatches = N` moves where the cap starts, not where it
-  ends** (issue 94: 128 and 256 both ended on 62). The docs now say so. A
-  DECISION for the owner: whether an explicit N should instead pin the cap,
-  which would let a user raise it past what the measured loop allows, at their
-  own risk now that the work bound holds the heavy dispatches. Not changed.
-- **The RX 580's limit on the compute ring is not known.** PR 106 moved a
-  discrete card's submits to a compute-only queue family, and amdgpu's
-  `lockup_timeout` gives compute jobs a longer default than the 2 s the reporter
-  measured on the graphics ring. The budget still assumes 2 s. Asked on
-  issue 94.
+  ends** (`docs/kernel-tuning.md`, `device.submit_dispatches`). A DECISION for
+  the owner: whether an explicit N should instead pin the cap, which would let a
+  user raise it past what the measured loop allows, at their own risk now that
+  the work bound holds the heavy dispatches. Not changed.
+- **The RX 580's limit on the compute ring is not known.** The reasoning (PR
+  106's compute-only queue family, amdgpu's `lockup_timeout`) is in
+  `internals/dispatch.md`, "0e. The RX 580 on `main`, reported (2026-11-19)";
+  the measurement is in B227. The budget still assumes 2 s. Asked on issue 94.
 - **A 2 s submit on a fast discrete card was not run.** The 500 ms default
   assumes the RX 7900 XTX is reset at 2 s; the measured resets are the
   integrated GPU's and the reporter's RX 580.

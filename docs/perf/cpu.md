@@ -1283,7 +1283,7 @@ Whole-model, median paired gain of the baseline build: Qwen3-1.7B prefill
 +207.9% (3.1×), gemma-3-1b prefill +54.9% (1.55×), reference-mode decode +90.5%
 (1.9×).
 
-### Activation split (`backlog.md` B210)
+### Activation split (`docs/internals/cpu-activations.md`, "Speed with the exact sparse dot")
 
 2026-11-19. Medians −0.69% to +1.43% against `1b16e66b`, against an A-against-A
 noise of up to 1.22%.

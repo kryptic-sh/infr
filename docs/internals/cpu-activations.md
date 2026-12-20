@@ -253,10 +253,10 @@ prompt (one figure where only the chat prompt was run):
   ("How a part is dotted") brought it within the noise (Speed). The ratio is the
   trade: at 8 the split fires on several times as many blocks and measured 14 to
   17% slower Qwen3-1.7B pp512 in three pairs with the other agent compiling, so
-  8 was dropped. At 64 ERNIE's and SmolLM3's first tokens are not fixed; 32 is
-  the last ratio that fixes them both, with no margin. 16 is committed (backlog
-  B210). What the ratio does not reach at 16 is ERNIE's position 1 on its chat
-  template (below).
+  8 was dropped. At 32 Qwen3-1.7B pp512 was level in this branch's rounds. At 64
+  ERNIE's and SmolLM3's first tokens are not fixed; 32 is the last ratio that
+  fixes them both, with no margin. 16 is committed. What the ratio does not
+  reach at 16 is ERNIE's position 1 on its chat template (below).
 
 ### After the fix
 
@@ -289,7 +289,7 @@ to 0.148).
 ERNIE-4.5-0.3B's position 1 on its chat template went from 0.19 to 0.13, not to
 its steady state: that row's own outliers stand 8 to 16 times above the rest of
 their blocks (at ratio 8 it reaches 0.029). It is the place the ratio trade
-shows (B210).
+shows.
 
 #### The position the split made worse
 
@@ -552,13 +552,15 @@ CPU goldens and the identity suites pass unchanged). `cpu_act_quant`'s
 every simulated scheme, four prompts): position 0 at 1.4e-4 on the chat prompts
 and 4e-5 on the raw one, position 1 at 1e-5 and 1.42e-3, the raw prompt's median
 1.3e-3, as "After the fix" lists, and the chat prompts' worst position 240 at
-0.691. That table's later chat positions are not comparable with these:
-SmolLM3's template stamps the day into its system block
-(`Today Date: {{ strftime_now(..) }}`, filled from the local clock by
-`infr-chat`), so the chat prompts' tokens, and every position after the date,
-change from one day to the next. The table was measured on 2026-11-18, when the
-worst position was 229 (0.33; position 240 was 0.22 that day). Per-position
-numbers on a date-stamping template compare only within one day (backlog B224).
+0.691 (229 at 0.027, the review's run). That table's later chat positions are
+not comparable with these: SmolLM3's template stamps the day into its system
+block (`Today Date: {{ strftime_now("%d %B %Y") }}`, filled from the local clock
+by `infr-chat`), so the chat prompts' tokens, and every position after the date,
+change from one day to the next; positions 0 to 240 of those prompts are the
+shared system preamble that follows the date. The table was measured on
+2026-11-18, when the worst position was 229 (0.33; position 240 was 0.22 that
+day). Per-position numbers on a date-stamping template compare only within one
+day.
 
 Goldens checked (2026-11-19): `cpu_golden_smollm3` renders through
 `smollm3_render`, whose `/system_override` system message replaces the dated

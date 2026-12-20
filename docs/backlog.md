@@ -13682,38 +13682,17 @@ rows.
 
 ### B210 — the activation split's ratio: speed against margin (2026-11-18)
 
-**Tag:** cpu · accuracy · perf · **Kind:** decision taken, alternatives recorded
+**Tag:** cpu · accuracy · perf · **Kind:** open, measurement then the owner's
+call
 
-`quant::HI_RATIO` is 16 (`docs/internals/cpu-activations.md`). The figure that
-costs is the per-row one on the FFN-down inputs, where the split fires all
-through a sequence (measured by the review: 5.4% / 16.1% of rows on Qwen3-1.7B's
-Q4_K / Q6_K down inputs on the bench prompt (ids 0 to 99 then), 32% / 38% on
-gemma-3-1b; about 1,930 and 7,100 split blocks per forward), not the per-block
-rate this entry first quoted (0 to 1.1% of all projection-input blocks past
-position 0 on that bench prompt). As first landed, each split block cost a
-one-block kernel call per weight row (about 70 to 90 ns, 15 to 20 times a block
-of the packed GEMM): 3.5% of Qwen3-1.7B pp512 and 1.9% of gemma-3-1b's on a
-native build, 1.65% and 1.5% on a baseline build, and 2.9% of
-ERNIE-4.5-21B-A3B's MoE prefill (quiet machine, 2026-11-19). The exact sparse
-dot (`kernels/hi.rs`, 2026-11-19) evaluates the same expression from the codes'
-weight elements alone, with no output bit changed, and brought every prefill
-back to within the noise of the build before the split, native and baseline
-(`docs/internals/cpu-activations.md`, "Speed with the exact sparse dot"; the
-medians and the A-against-A noise are in `perf/cpu.md`). What is left:
-gemma-3-1b's FFN-down layers at about 5 ms of an 850 ms forward in the per-op
-profile, and the grid formats (B223). At 8 the split is somewhat better
-(ERNIE-4.5-0.3B's position 1, which attends to position 0's value row, reaches
-0.029 against 0.13 at 16 and 0.19 before) but measured 14 to 17% slower
-Qwen3-1.7B pp512 in three disturbed pairs with the one-block kernel calls; it
-fires on several times as many blocks, and what that costs with the exact sparse
-dot is not measured. At 32 Qwen3-1.7B pp512 was level in this branch's rounds,
-but 32 is the last ratio that still fixes ERNIE's and SmolLM3's first tokens (64
-leaves them at 0.61 and 0.30), so it has no margin. Do not raise the ratio;
-whether 8 is now affordable is open (a measurement, then the owner's call: it
-changes output bits).
-
-Recorded in `docs/internals/cpu-activations.md`, "The position the split made
-worse".
+`quant::HI_RATIO` is 16. Whether 8 is affordable now that the exact sparse dot
+exists is open: it needs a measurement, then the owner's call, since it changes
+output bits. At 8 the split is better (ERNIE-4.5-0.3B's position 1 reaches 0.029
+against 0.13 at 16) but measured 14 to 17% slower Qwen3-1.7B pp512 in three
+disturbed pairs with the one-block kernel calls; it fires on several times as
+many blocks, and what that costs with the exact sparse dot is not measured. The
+figures and the other ratios are in `docs/internals/cpu-activations.md`,
+"Options measured"; the grid formats' sparse dot is B223.
 
 ### B211 — the 32-element activation path is not split (2026-11-18)
 
@@ -13757,29 +13736,21 @@ tasks).
 
 **Tag:** cpu · tests · perf · **Kind:** open, protocol
 
-- **Date-stamped chat templates.** SmolLM3's template writes
-  `Today Date: {{ strftime_now("%d %B %Y") }}` into its default system block,
-  and `infr-chat`'s `strftime_now` (`template.rs`) formats
-  `std::time::SystemTime::now()` through `infr_plat::localtime::strftime_local`
-  with no way to fix the clock: no parameter, environment variable or test hook.
-  So `cpu_act_quant`'s chat prompts on SmolLM3 tokenize differently every day,
-  and its per-position KL after the date (positions 0 to 240 of those prompts
-  are the shared system preamble that follows it) is comparable only within one
-  day: on 2026-11-18 the worst chat position was 229 at 0.33 (240 at 0.22); on
-  2026-11-19, on `origin/main` and the exact sparse dot alike, 240 at 0.691 (229
-  at 0.027, the review's run). Nothing regressed. Fix: a way to pin the date for
-  tests and measurements (a render option or a test-only clock in `infr-chat`),
-  then use it in `cpu_act_quant`; not done here, to add no production surface in
-  a CPU slice. gemma-4-E2B's template was not checked (not cached here; its
-  golden skips).
-- **The binary's file.** In the 2026-11-19 rounds
-  (`docs/internals/cpu-activations.md`, "Speed with the exact sparse dot") a
-  copy of the native binary ran 1.22% ahead of the original in 12 of 12
-  Qwen3-1.7B prefill rounds although the order was reversed every other round:
-  an offset tied to the file, not its position. Next time, rotate the physical
-  copies between rounds (each build as several copies, a different one each
-  round) or take an A-against-A pair per build; until then a paired difference
-  under about 1.2% is unresolved however many rounds agree.
+- **Date-stamped chat templates.** `infr-chat`'s `strftime_now` (`template.rs`)
+  formats `std::time::SystemTime::now()` through
+  `infr_plat::localtime::strftime_local` with no way to fix the clock: no
+  parameter, environment variable or test hook, so SmolLM3's dated system block
+  makes `cpu_act_quant`'s chat prompts tokenize differently every day (the facts
+  are in `docs/internals/cpu-activations.md`, "Speed with the exact sparse
+  dot"). Fix: a way to pin the date for tests and measurements (a render option
+  or a test-only clock in `infr-chat`), then use it in `cpu_act_quant`; not done
+  here, to add no production surface in a CPU slice. gemma-4-E2B's template was
+  not checked (not cached here; its golden skips).
+- **The binary's file.** Next time, rotate the physical copies between rounds
+  (each build as several copies, a different one each round) or take an
+  A-against-A pair per build; until then a paired difference under about 1.2% is
+  unresolved however many rounds agree. The measurement is in
+  `docs/internals/cpu-activations.md`, "Speed with the exact sparse dot".
 
 ### B214 — the MoE models' chunk-height identity was not run under WSL (2026-11-18)
 
@@ -14233,9 +14204,11 @@ state into an `Err` at every wait. Still open:
   the recorded command buffer cannot do without re-recording or a host-side
   reset per token. Worth doing with a decode A/B to show its cost; until then
   this is the gap.
-- About 7.5 µs per decode token on the XTX and about 80 to 150 µs on the
-  integrated GPU (two A/Bs). Why the integrated GPU pays ten to twenty times
-  more per token is not known. Alternatives for later:
+- **The bounded fence wait costs decode about 7.5 µs per token on the XTX and
+  about 80 to 150 µs on the integrated GPU (two A/Bs).** Why the integrated GPU
+  pays ten to twenty times more per token is not known. The measurement and the
+  variants tried are in `docs/internals/dispatch.md`, "What the bounded waits
+  cost decode". Alternatives for later:
   - `vkQueueWaitIdle` for the decode replay only, bounded from outside: a
     watchdog thread that, past the bound, reports the stuck submit and ends the
     process (the waiting thread cannot be released).

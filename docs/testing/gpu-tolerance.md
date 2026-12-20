@@ -425,6 +425,18 @@ graph, op or part of an op the report did not file is refused when it executes.
 A run whose ops declared two precisions (a 32-row prefill's short last chunk), a
 dispatch that is inconsistent or untagged, and FP8 are refused whole.
 
+**Forced routing: refused, and the refusal stands (2026-12-07).** The CPU
+computes a routed-expert FFN's router logits even when the selection is supplied
+(`Op::MoeFfn::expert_ids`), since the routing weights come from them, and the
+emulated run refuses a part the report did not file. By reading
+`infr-vulkan/src/adapter.rs` on 2026-12-07: the resident `MoeFfn` arms dispatch
+the router under a forced selection too (`moe_topk` only copies the ids) and
+file `Part::Router`, and the paged arm refuses `expert_ids` outright, so no
+Vulkan run files a forced `MoeFfn` without its router. A fallback that emulated
+an unfiled router as f32 was written and dropped: no backend produces the case,
+it would also fire for DeepSeek V4's hash-routed layers, and it would turn a
+report gap into a number.
+
 **The CPU proving ground** (plan 23 S4). The same machinery runs on the CPU's
 own int8 path, in CI with no GPU: `Emulation::cpu_production_int8()` declares
 production's activation quantizers, and

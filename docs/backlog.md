@@ -3279,20 +3279,10 @@ does not model it, and plan 38 S2 decides with plan 23 whether it should.
   long prompt on a large-vocabulary model is a large entry, and the cache's size
   cap (`Limits::DEFAULT`) evicts the least recently used past it. Whether a full
   gate's entries fit under that cap was not measured.
-- **Forced routing: refused, and the refusal stands.** The CPU computes a
-  routed-expert FFN's router logits even when the selection is supplied
-  (`Op::MoeFfn::expert_ids`), since the routing weights come from them, and the
-  emulated run refuses a part the report did not file. By reading
-  `infr-vulkan/src/adapter.rs` on 2026-12-07: the resident `MoeFfn` arms
-  dispatch the router under a forced selection too (`moe_topk` only copies the
-  ids) and file `Part::Router`, and the paged arm refuses `expert_ids` outright,
-  so no Vulkan run files a forced `MoeFfn` without its router. A fallback that
-  emulated an unfiled router as f32 was written and dropped: no backend produces
-  the case, it would also fire for DeepSeek V4's hash-routed layers, and it
-  would turn a report gap into a number. If a backend ever skips the router on a
-  forced selection, decide then whether that router is f32 or the op has no
-  router part. No routed-expert model has been emulated on a GPU run (the CI
-  tests use the synthetic MoE through uniform tables and a one-op graph).
+- If a backend ever skips the router on a forced selection, decide then whether
+  that router is f32 or the op has no router part. No routed-expert model has
+  been emulated on a GPU run (the CI tests use the synthetic MoE through uniform
+  tables and a one-op graph).
 - **A candidate quantizer now reaches the experts.** `cpu_act_quant`'s simulated
   schemes (`ActEmu::Candidate`) round a routed-expert FFN's router and expert
   inputs too, which `linear_tap::simulate` never did, so its Qwen3-30B-A3B

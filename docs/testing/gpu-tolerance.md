@@ -6478,6 +6478,54 @@ the f16 build based on `main` at `3cadb520` against the branch tip based on
 builds also differ by `main`'s changes between their bases, which were not
 separated out.
 
+## Elementwise per-kernel cases (plan 23 S5g)
+
+Moved here on 2026-12-20 from the backlog entry for what plan 23 S5g leaves.
+
+- The plan's planted fault does not show on RADV. `inversesqrt` replaced by
+  `1.0 / sqrt` in a copy of `rmsnorm.comp`
+  (`a_planted_rsqrt_as_one_over_sqrt_is_measured`) compiles to different SPIR-V
+  but gives the same bits on all 38400 outputs of the family's case: the driver
+  folds the reciprocal of the root back into its reciprocal-root instruction.
+  With the scale `precise` the copy moves 12729 of 38400 outputs and its scale
+  reaches 2.047 ulp of the exact root on 8192 rows whose mean square is exact
+  (the built kernel 0.789). That is past `inversesqrt`'s 2-ulp allowance; it
+  sits inside the family's bound (0.48 of it) only because the bound also allows
+  the quotient `tot / dim` its 2.5 ulp, which on these rows is exact. So the
+  test is a measurement, not a gate: a driver with a correctly rounded `sqrt`
+  and `/` would give the copy no visible error, and a gate there would fail
+  correct hardware. The precision faults that are gates are an f16 sum of
+  squares in `rmsnorm` and, in the softmax, a scale cut to f16's mantissa and an
+  f16 row sum. (Figures the same on the XTX and the Raphael iGPU.)
+- The RMS check is judged only where an output's error is the reduction's.
+  `the_rms_is_judged_only_where_a_conforming_exp_stays_under_it` evaluates each
+  case on the host with an `exp` off by the spec's whole `3 + 2·|x|` ulp, one
+  way every call (the worst bias a conforming driver may have), against the
+  host's own `exp`: the norms without a gate do not move, `rmsnorm_gate` goes
+  from 1.22 to 12.3 and the softmax cases from 13.7, 13.3 and 7.0 to 101, 70.5
+  and 49.7 (units of `u·mag`). Ten times the floor and more, where the check
+  fails at `RMS_MULTIPLE` (2), so a conforming device could fail them, and both
+  are now held by the bound alone. The softmax's reduction keeps an
+  `exp`-independent check from its production outputs: each is `e'·inv` with
+  `inv = 1/tot'` and `tot'` the GPU's own sum of the same `e'`, so a row's
+  outputs added in f64 come to `1 + δ_div − δ_sum` plus at most one u from the
+  products, whatever `exp` returned. `row_sum_score` holds the RMS over rows of
+  `(Σ row − 1)/u` to `RMS_MULTIPLE` times the host's plus two allowances the
+  floor does not carry: the driver divide's 2.5 ulp, and a contraction term,
+  `Σ w_i·|d_i|/u` per row, `d_i` the element's unfused argument less its fused
+  one (`(x·scale − m0) − fma(x, scale, −m0)`, computed on the host), because
+  without `NoContraction` the spec lets a driver contract `x·scale − m0` into an
+  fma at one of the kernel's two `exp` sites and not the other, so the two
+  exponents need not be the same bits. It also relies on `exp` giving the same
+  bits for the same argument at both sites, which every driver does in practice
+  but GLSL does not promise for an expression that is not `precise`. The term is
+  zero where `x·scale` is exact (scales 1 and 0.5) and 7.68 u at scale 0.7. On
+  the XTX and the Raphael iGPU (the same figures) the cases sit at 1.078 to
+  1.550 u against limits of 5.053 to 14.128 u, and the f16 row sum fails it at
+  5738 times its limit (it passed the worst-case bound's 1.26 times only
+  narrowly). `rmsnorm_gate`'s reduction is the same code as `rmsnorm`'s, whose
+  RMS is still judged.
+
 ## Data-type offset report (plan 23 S6)
 
 Independent of any GPU or driver, `infr_llama::tolerance::offsets` measures the

@@ -146,6 +146,14 @@ to 103, against a true 4.9976 (mpmath); it now scores that value to six digits
 across the range, and a token at -100 moved to -15 scores its true 3.03e-7
 instead of infinity.
 
+**The top-set cosine is nearly blind on high-entropy rows.** Its single
+rest-of-mass component dominates when the union holds little mass (two rows flat
+over different 1000-token sets of a 32000 vocabulary: 0.99993 at KL 30), and
+`1 - cos` grows with the square of the leaked mass. KL gates the same rows, so
+nothing passes on the cosine alone. A Bhattacharyya coefficient (`Σ √(p q)`)
+would have the right shape; not changed now, because it means re-deriving the
+table.
+
 ## The three-way comparison: which CPU mode is the reference
 
 Measured 2026-11-18 on the RX 7900 XTX (`Vulkan0`, native lanes, tuning rows
@@ -2924,6 +2932,25 @@ INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --features mutations 
   --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(gpu_planted)'
 ```
 
+**What the mutation demonstrations (G3) do not cover.** They are committed
+(`infr-llama`'s `mutations` feature, `tests/planted/`) and ran on both GPUs of
+the Linux machine:
+
+- **The GPU demonstrations are in no CI job**: they need a GPU. CI runs the CPU
+  one (`planted_bugs_fail_the_gate_on_the_cpu`) and clippy with the feature, on
+  the Linux legs of the `test` and `clippy` jobs.
+- **Not planted:** a dropped bias (q/k/v bias, Qwen2.5), any bug with the q8 KV
+  cache, any bug in a real MoE model (the synthetic MoE takes the router bias
+  and two in its routed expert banks; its batched and int8 expert kernels never
+  run), and any model but Qwen3-0.6B, gemma-3-1b, ERNIE-4.5-0.3B F16 and the
+  synthetic ones. Bugs (a) and (b) opt their graphs out of the replayed decode,
+  so the replayed decode never runs with either of them planted; every other bug
+  reaches it.
+- **Two catches on the synthetic llama are thin.** In the CPU demonstration (c)
+  is caught at a worst KL of 1.19x its bound (and a logit deviation of 4.43e-3
+  against 3.9e-3), and (d) only on mean KL, at 1.43x (worst KL 0.73x). They are
+  the first to turn into misses if the synthetic model or its row changes.
+
 `gpu_planted_shadow_int8_llama32`, `gpu_planted_shadow_int8_ernie_q4` and
 `gpu_planted_shadow_int8_qwen3` (`planted/shadow.rs`) are different: they judge
 the shadow verdict, not the table rows, of a copy with one layer's `ffn_down`
@@ -3590,6 +3617,28 @@ Every test ends as a pass, a fail or a printed `skip:` line, never a hang:
   `internals/dispatch.md`), so the head runs as it is. Until 2026-11-22 those
   runs scored the prefill on each chunk's last row only, under a submit cap of
   4: a harness workaround, removed with no table row changed.
+
+**One unreproduced failure of
+`gpu_seam_tolerance_prefill_head_leaves_decode_unchanged` on `Vulkan1`**, in a
+full GPU gate run (2026-11-18, the tree at `ad3b4458`, after about 170 other GPU
+tests, failed after 7.8 s; the assertion message was not captured here). The
+same binary then passed five times alone and three times after a neighbouring
+test (`goes_red`, `lfm3`), and the reworked test (two hook-off runs compared
+first, then `All` and `LastOfChunk`, small chunks) passed six times. That gate
+overlapped this round's stall experiments on the same GPU (section 0b of
+`internals/dispatch.md`: hung and lost-device runs), the likeliest cause, but
+not shown. If it recurs, the reworked test's message says whether two hook-off
+decodes already differ (nondeterminism) or the head changed them, with the first
+differing row and token.
+
+**One run starved the host.** A full-configuration measurement of LFM3-1.7B F16
+on `Vulkan1` took available memory from 32.5 GB to 2.4 GB before the memory
+guard stopped it; a repeat with one configuration peaked near 11 GB used and
+returned it between runs. Another session's WSL VM was also growing at the time,
+so the cause is not settled. The tolerance tests now skip, with a printed line,
+on an integrated GPU whose free host memory is under twice the model plus a
+margin (`unified_host_margin`); that prices one resident load, so it would not
+stop growth that is the harness's own.
 
 These tests are one part of the **GPU gate**, the ignored GPU tests run on each
 device before a slice lands. Its filter was kept in the scripts of whoever ran

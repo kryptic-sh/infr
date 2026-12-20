@@ -759,7 +759,7 @@ In that order:
   `B-METAL-SWA-RING`, `B-METAL-HEAD-DIM-256`, `B-METAL-ARGMAX-ROWS`, EXL3 on
   Metal (plan 31 S7e), the Metal bench driver (`B-METAL-BENCH-DRIVER`),
   `B-MACOS-DEFAULT-BACKEND`, `B68`.
-- **CI and housekeeping:** `B143`, `B196`, `B103` (its macOS x86_64 part).
+- **CI and housekeeping:** `B143`, `B196`.
 
 **Declined:** multi-GPU (tensor, expert or pipeline parallel) on Metal. Apple
 Silicon has one GPU per machine, so `tp*.rs`, `ep.rs` and `p2p.rs` have nothing
@@ -9284,12 +9284,9 @@ them. GPU tests in `vram_limit_tests` (`overflow_*`,
 - **A decision the orchestrator made, open to the owner's veto, not measured.**
   Under `kv.overflow`, when no cache format fits beside the weights but the
   weights fit without it, placement keeps the weights resident and spills the
-  cache, where the decided order streams the weights first. Spilled rows are
-  read over PCIe in proportion to the depth a generation reaches, while streamed
-  weights are read again every token whatever the depth, and the fit before the
-  load already spills such a window on the assumption of resident weights. No
-  run compared the two; the comparison is the measurement to take. Streaming
-  still comes first when the weights do not fit resident at all.
+  cache, where the decided order streams the weights first (plan 13 S3, which
+  has the reasoning). No run compared the two; the comparison is the measurement
+  to take, in "Spill before stream is unmeasured" below.
 - **The two sides read "explicit" from different places** (read in code, not
   run). Before the load it is which entry point was called:
   `SeamModel::vulkan_session_on` and the token-count arm of
@@ -9333,8 +9330,14 @@ them. GPU tests in `vram_limit_tests` (`overflow_*`,
   of what is free left alone and does not know about the spill, so a streamed
   spill can be refused where a smaller tier would have let it run; sizing the
   tier net of the spilled part would fix that.
-- **The streamed spill's window is narrow.** The reserve's layer-major term is
-  priced at the whole window, which a short prompt never uses.
+- **The streamed spill's window is narrow.** Measured in
+  `docs/internals/disk-streaming.md` §3.8 "Placement" (Qwen3-1.7B, RX 7900 XTX).
+  The reserve's layer-major term is priced at the whole window, which a short
+  prompt never uses (`layer_major_act_bytes` through `stream_layer_major_bytes`,
+  read by `kv_spill_reserve_terms` and so by `spill_split_held`). That is
+  deliberate in the code: the buffers are allocated mid-prefill, so an
+  under-reserve is a VRAM-guard refusal on a long prompt. A smaller price would
+  widen the window and expose that refusal; nobody has decided that trade.
 - **Forks after startup are not host-checked.** `ParallelSeam::init_slots`
   checks the forks it makes at boot (`refuse_unhostable_forks`); a fork
   `SlotPool::pick` makes on demand is not, and a host allocation it cannot get
@@ -9348,9 +9351,11 @@ them. GPU tests in `vram_limit_tests` (`overflow_*`,
 - **Spill before stream is unmeasured** (plan 13 S3's departure). Measure decode
   speed of a resident-weights session with a spilled cache against the same
   model streaming its weights with the cache resident, at shallow and deep
-  context (for example Qwen3-1.7B at 512 and 32768 tokens of depth, at a room
-  where both are possible), in a quiet window; if streaming wins at depth, the
-  rung should choose by the window.
+  context (for example Qwen3-1.7B at 512 and 32768 tokens of depth), in a quiet
+  window; if streaming wins at depth, the rung should choose by the window. The
+  rooms to start from are the 1900 MiB (streams) and 1950 MiB (weights resident)
+  rows of the window in `docs/internals/disk-streaming.md` §3.8 "Placement";
+  whether one room can run both arms is unchecked.
 - **The spill at the minimum keeps the session's own format.** An auto-sized
   window below the minimum in both formats spills f16 (`clamp_rung` tries q8_0
   only for a whole fit), so more of it goes to system RAM than a q8_0 cache
@@ -10566,35 +10571,29 @@ What that leaves unverified:
 - **Stage 1's `gpu_seam_matches_cpu_deepseek` is still not written** — recorded
   in `models/deepseek.md` § Stage 1, repeated here so it is not only in a plan.
 
-### B103 — the released binaries' CPU baseline: checked in CI; floor decision and macOS x86_64 FMA open (2026-11-11)
+### B103 — the released binaries' CPU baseline: checked in CI; floor decision open (2026-11-11)
 
 **Tag:** release / CI · **Kind:** open decision
 
-The reason is in the job log, not the repo:
-`actions-rust-lang/setup-rust-toolchain` exports `RUSTFLAGS=-D warnings` by
-default, and an environment `RUSTFLAGS` replaces `[target.*] rustflags`
-wholesale. So:
+The released `x86_64-*` binaries are baseline builds, and every `dist` leg
+checks it before packaging (`.github/scripts/check-x86-baseline.sh`); the
+mechanism and the disassembly evidence are in `docs/testing/ci-matrix.md`,
+"Things worth knowing before editing it" and "The released binaries' CPU
+baseline".
 
-- **The baseline is stated and checked on every `x86_64-*` `dist` artifact**
-  (stated 2026-11-12; check shipped 2026-12-10): the `dist` job passes
-  `-D warnings` as `rustflags` to the toolchain action and as `RUSTFLAGS` on
-  both build steps, and `Check x86_64 baseline CPU` runs
-  `.github/scripts/check-x86-baseline.sh` (using `llvm-tools`'s `llvm-objdump`)
-  on `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, and
-  `x86_64-apple-darwin` before packaging, failing if legacy-SSE moves are zero
-  or VEX/EVEX moves exceed 25% of legacy-SSE moves (proven locally to pass on a
-  baseline `rustc -O` build and fail on `-C target-cpu=native`). Still open: a
-  decision on whether the baseline floor should be raised (for example
-  `x86-64-v2`).
-- **Every CI job that uses that action tests the baseline build, not the
-  `native` one developers run.** The comment in `.cargo/config.toml` says the
-  CPU backend leans on host-CPU autovectorisation; that code path as compiled
-  locally is therefore never what CI's `cargo test` or the CPU goldens execute.
-  `docs/testing/ci-matrix.md` now says so.
-- **Not measured (macOS x86_64 FMA):** the macOS x86_64 asset, which has no
-  rustflags table at all and so compiles every `f32::mul_add` in the CPU backend
-  without FMA; whether that is a libm call per element there was reported by the
-  review and not measured.
+**Decision, for the owner:** whether the baseline floor should be raised. The
+options:
+
+- Keep plain `x86-64`: runs on every x86-64 CPU. The f32 dots already recover
+  their baseline cost through the runtime-dispatched FMA tier
+  (`docs/internals/math.md`, "The f32 dots on baseline builds"); the other costs
+  of a baseline build (no AVX2 autovectorisation of the scalar loops, `mul_add`
+  outside `Dots`) are unmeasured, so no gain from v2 or v3 has been measured.
+- `x86-64-v2` (SSE4.2, POPCNT): drops Intel before Nehalem and AMD before
+  Bulldozer.
+- `x86-64-v3` (AVX, AVX2, FMA, BMI1/2 and others): drops Intel before Haswell,
+  AMD before Excavator, and AVX-less Pentium/Celeron/Atom parts, and would make
+  the `Dots` FMA runtime dispatch unnecessary (a build with FMA compiles none).
 
 ### B104 — tokenizer: where infr still differs from llama.cpp (2026-11-12)
 
@@ -12072,42 +12071,46 @@ does not cover, and what was decided:
   of the old pager ran ~1.5× slower than the same source built alone) no longer
   reproduces with the new code; its cause was never identified.
 
-### B166 — infr never adds a BOS outside the chat template, whatever `add_bos_token` says (2026-11-13)
+### B166 — the chat route never adds a BOS outside the chat template, whatever `add_bos_token` says (2026-11-13)
 
 **Tag:** chat · tokenizer · **Needs:** a decision on honouring `add_bos_token`
 
-**The rule, read in the code:** nothing in infr reads
-`tokenizer.ggml.add_bos_token`. `SeamModel::encode` calls
+**The rule, read in the code:** the chat route and `infr run` add a BOS only
+where the template writes one. `SeamModel::encode` calls
 `Tokenizer::encode(text, false)`, which adds no special token, and `render_core`
 (`crates/infr-chat/src/template.rs`) hands the BOS to the chat template only as
-the `bos_token` variable. So a prompt starts with a BOS exactly when the
-template writes one, for every model, and a raw prompt (no template) never gets
-one. llama.cpp prepends the BOS whenever the file sets `add_bos_token`. There is
-no ERNIE-specific rule in either engine; for ERNIE 4.5, infr matching the
-reference is a consequence of that general policy, not of a check.
+the `bos_token` variable, so a chat prompt starts with a BOS exactly when the
+template writes one, for every model. Raw `/v1/completions` follows
+`tokenizer.ggml.add_bos_token` (`OaiRenderer::with_bos`,
+`crates/infr-llama/src/chat/mod.rs`). `infr bench --workload text` tokenizes
+through `SeamModel::bench_text`, which calls `encode`, so it gets no BOS
+whatever `add_bos_token` says. llama.cpp prepends the BOS whenever the file sets
+`add_bos_token`. There is no ERNIE-specific rule in either engine; for ERNIE
+4.5, infr matching the reference on the chat route is a consequence of that
+general policy, not of a check.
 
-**The open question is the general policy:** a model whose template omits
-`{{ bos_token }}` and whose reference relies on the tokenizer adding it would
-lose its BOS in infr. None of the cached families was checked for that. The
-options are to honour `add_bos_token` (then this ERNIE file regresses to
-llama.cpp's behaviour unless its flag is overridden), or to keep the
-template-only rule and record it as deliberate.
+**The open question is the general policy on the chat route:** a model whose
+template omits `{{ bos_token }}` and whose reference relies on the tokenizer
+adding it would lose its BOS in infr. None of the cached families was checked
+for that. The options are to honour `add_bos_token` (then
+`unsloth/ERNIE-4.5-0.3B-PT-GGUF`, whose flag is `true`, regresses to llama.cpp's
+behaviour unless its flag is overridden), or to keep the template-only rule and
+record it as deliberate. The ERNIE 4.5 measurement is in `docs/server.md`,
+"Tokenization".
 
-**Related, not verified:** the same `tokenizer_config.json` has
-`add_prefix_space: false`. The converter writes `add_space_prefix` from that key
-(`Ernie4_5Model.set_vocab` in `conversion/ernie.py`), but the unsloth 0.3B GGUF
-carries no `tokenizer.ggml.add_space_prefix`, so both llama.cpp and infr prefix
-a space (the tokenizer test pins llama.cpp's ids). Whether the Hugging Face
-tokenizer agrees was not checked.
+**Related, not verified:** Baidu's `tokenizer_config.json` for ERNIE-4.5-0.3B-PT
+has `add_prefix_space: false`. The converter writes `add_space_prefix` from that
+key (`Ernie4_5Model.set_vocab` in `conversion/ernie.py`), but the unsloth 0.3B
+GGUF carries no `tokenizer.ggml.add_space_prefix`, so both llama.cpp and infr
+prefix a space (the tokenizer test pins llama.cpp's ids). Whether the Hugging
+Face tokenizer agrees was not checked.
 
-**Since then, raw `/v1/completions` honours the key** (`OaiRenderer::with_bos`
-in `crates/infr-llama/src/chat/mod.rs`), so "nothing reads `add_bos_token`"
-above holds only for chat and `infr run`. `with_bos` still differs from
-llama.cpp's `llama_vocab::load` defaults: without the key it adds a BOS only for
-`llama` (SentencePiece), where llama.cpp also defaults it on for the `llama-bpe`
-group (Llama 3, Falcon3, LFM2, ...), `tekken`, `chameleon` and `bert`; and
-llama.cpp forces it on for the `gemma4` pre-tokenizer even when the key says
-`false`. Verified by reading `with_bos` (2026-12-07, tokenization review).
+**Open on `/v1/completions`:** `with_bos` differs from llama.cpp's
+`llama_vocab::load` defaults: without the key it adds a BOS only for `llama`
+(SentencePiece), where llama.cpp also defaults it on for the `llama-bpe` group
+(Llama 3, Falcon3, LFM2, ...), `tekken`, `chameleon` and `bert`; and llama.cpp
+forces it on for the `gemma4` pre-tokenizer even when the key says `false`.
+Verified by reading `with_bos` (2026-12-07, tokenization review).
 
 ### B167 — CPU goldens the CI job does not run (2026-11-13)
 
@@ -14884,8 +14887,7 @@ alike (`docs/server.md` records the policy); byte fallback and the streaming
 window across split characters are right; UNKNOWN and CONTROL tokens are hidden
 on decode as llama.cpp's `token_to_piece` does; NaN scores, merges naming an
 unknown token and encode errors are handled without a panic; BPE merging is not
-quadratic. B166's opening line, that nothing reads `add_bos_token`, is stale:
-`OaiRenderer::with_bos` reads it for `/v1/completions`.
+quadratic.
 
 **Not read:** `infr-chat` template rendering, `hf/tests.rs`, llama.cpp's SPM
 session internals (score tie-breaks), and `tokenizer_st_partition`'s match order

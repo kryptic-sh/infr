@@ -245,7 +245,7 @@ the split too, as does its Q6_K twin `matmul_mmq_q6k`, which only tests call.
   (`legacy=3233 vex=0`, `0.00%`), static `-C target-cpu=native` failed the ratio
   guard (`legacy=2182 vex=1771`, `81.16%`), and dynamic `-C target-cpu=native`
   failed the zero-legacy guard (`legacy=0 vex=1771`). What it left is backlog
-  B103 (whether to raise the x86_64 floor and measuring macOS x86_64 `mul_add`).
+  B103 (whether to raise the x86_64 floor).
 - **B-HWDET-VENDOR-RULES:** `INFR_COOPMAT_FORCE` next to `INFR_NO_COOPMAT` — not
   started.
 - **B115:** malformed `INFR_*` numbers are hard errors — done 2026-12-08

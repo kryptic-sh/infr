@@ -7532,64 +7532,37 @@ Only the GEMM tiles are near today's shapes.
 
 **Tag:** CR-2026-08-09 deepseek · **Blocked on:** nothing
 
-**Slice A (ratio 0) is DONE and generates** — see `docs/models/deepseek-v4.md` §
-"The ratio-0 layer emit". What is left:
-
-**Slice B — ratios 4 and 128.** Both compressed tiers are DONE on the CPU (plan
-09 S5 to S7, 2026-11-16): the compressor emit (`seam/dsv4_emit/`), the CSA
-tier's lightning indexer, the persistent caches and rings
-(`seam::dsv4_comp_bufs`, `SeamKv::cbufs`), the `wpush` handles and the no-rewind
-predicate (`Config::has_unrewindable_state`), matched to llama.cpp's logits on
-the synthetic all-HCA, all-CSA and every-tier files
-(`docs/models/deepseek-v4.md` § "The compressed tiers in the emit" and its
-"Buffers and rewind" section, and `docs/models/deepseek-v4-oracle.md` § "Slice
-S7: what the oracle found, and what breaking it showed" for the numbers and the
-breaks). What is left:
+Both layer tiers and the ratio-0 emit are done on the CPU
+(`docs/models/deepseek-v4.md` § "The ratio-0 layer emit", "The compressed tiers
+in the emit" and "Buffers and rewind"; `docs/models/deepseek-v4-prefill.md`;
+`docs/models/deepseek-v4-oracle.md`). What is left:
 
 - **The shipped V4-Flash file's numbers.** It runs on the CPU since 2026-11-16
   and generated coherent text for two prompts (§ B-DSV4-REAL), but no oracle has
-  checked a number it computes: llama.cpp cannot load it on this machine. Its
-  geometry (43 layers: 2 ratio-0, 21 CSA, 20 HCA; head 512 with a 64-dim rope;
-  indexer 64 heads × 128, `top_k` 512; window 128) is read off the first shard's
-  metadata. The comparison is plan 09 S8.
+  checked a number it computes: llama.cpp cannot load it on this machine. The
+  comparison is plan 09 S8.
 - **The LID cache's width under the KV formats.** The compressed caches take the
-  raw cache's format (`check_attention` demands one dtype across segments).
-  `kv_row_align_ok` holds every compressed row to the 32-element blocks, and
-  TurboQuant's 128-element groups are now held to every compressed row too
-  (`kv_turbo_align_ok`). No quantized KV format has been run on a V4 file (§
-  below on the rotation).
+  raw cache's format (`check_attention` demands one dtype across segments). No
+  quantized KV format has been run on a V4 file (§ the rotation bullet below).
 - **GPU backends.** A compressed layer on Vulkan or Metal is refused by name
   (`gpu_synthetic_deepseek4_refuses_a_compressed_layer_on_vulkan`). Nothing in
-  the HCA graph has been run on a GPU: `Op::GatherRows`, `Op::CompressPool`,
-  `Op::EmbedGather` over an f32 APE table, the ring persisted by `Op::Copy` into
-  an f32 Input, and the two-segment attention all exist on Vulkan, but no
-  GPU-vs-CPU test of the whole tier exists (plan 09 S9).
-- **Batched prefill is the CPU's only.** Since 2026-11-16 the CPU prefills a V4
-  prompt in chunks (`dsv4_emit::batched_prefill_ok`;
-  `docs/models/deepseek-v4-prefill.md`, "Batched prefill"), bit-identical to one
-  position per graph on every synthetic layout. A GPU backend still prefills one
-  position per graph: the compressed tiers are refused there anyway, and a
-  multi-row ratio-0 V4 graph (the hyper-connection ops, `Op::GatherI32`, the
-  sinks attention at `rows > 1`) has never run on Vulkan. Lifting it there is
-  part of plan 09 S9, with a GPU-vs-CPU test of the chunked graph.
-- **Chunked and one-position prefill differ on int8-path expert banks.** The
-  CPU's `Op::MoeFfn` sets `int8_ok = rows >= 2 && !reference`, so a chunk feeds
-  Q4_K, Q5_K, Q6_K and Q8_0 expert banks int8-quantized activations
-  (`expert_acts_kind`) where a one-row graph (one position per graph, and every
-  decode step) feeds them f32; the difference reaches the routers, the indexer's
-  selections at near-ties and the logits. Measured on the synthetic file with
-  Q8_0 banks
-  (`quantized_banks_chunked_prefill_is_close_and_reference_is_exact`): 1.71e-4
-  at the prompt's end, 2.37e-4 at the first decoded position, 87 of 594
-  selections flipped; bit-identical in reference mode. Every MoE model's CPU
-  batched prefill makes this trade; it is recorded, not a defect. The shipped
-  V4-Flash file's routed banks are all Q2_K (read from its tensor-info header),
-  which stays on f32 activations at any row count, so it does not reach that
-  file's experts; the synthetic file in the shipped dtypes is bit-identical
-  chunked and one position per graph
-  (`shipped_dtypes_chunked_prefill_equals_one_position_per_graph`). Not checked
-  on the real file itself: a long prompt there at `INFR_UBATCH=1` against the
-  default (§ B-DSV4-REAL: a 5-token prompt alone takes 16 s).
+  the compressed tier has run on a GPU, and no GPU-vs-CPU test of the whole tier
+  exists. Batched prefill is the CPU's only
+  (`docs/models/deepseek-v4-prefill.md`), and a multi-row ratio-0 V4 graph (the
+  hyper-connection ops, `Op::GatherI32`, the sinks attention at `rows > 1`) has
+  never run on Vulkan, so lifting it there needs a GPU-vs-CPU test of the
+  chunked graph too. The V4 gate never consults `moe_batched_ok`, and the other
+  backends' batched expert path needs `MOE_MMQ_DTYPES` banks, which the
+  synthetic file's f32 banks are not (`docs/models/deepseek-v4-prefill.md`, §
+  "Batched prefill"), so a GPU chunked-graph test on that file needs banks of
+  such a dtype. Plan 09 S9.
+- **Chunked and one-position prefill on the real file, not checked.** The
+  difference on int8-path expert banks is recorded, not a defect
+  (`docs/models/deepseek-v4-prefill.md`, § "Batched prefill", "Quantized expert
+  banks"). The shipped V4-Flash file's routed banks are all Q2_K, which stays on
+  f32 activations at any row count, so it should not reach that file's experts.
+  Not checked on the real file itself: a long prompt there at `INFR_UBATCH=1`
+  against the default (§ B-DSV4-REAL: a 5-token prompt alone takes 16 s).
 - **Quantized KV caches round differently from llama.cpp's.** At a quantized
   `type_k` with a head width divisible by 64 (q8_0, q4_0 on V4-Flash's 512),
   llama.cpp's `llama_kv_cache` rotates q, the raw row, the compressed row and
@@ -7615,32 +7588,12 @@ breaks). What is left:
   uploads one small staging buffer per V4 compressor input per graph; a decode
   that kept them across steps would save the allocations. Not measured.
 - **The reset does not zero the compressed caches**, where llama.cpp's
-  `clear_compressed` does. Every row a graph reads was written since the last
-  reset by the one contiguous sequence the session holds (an extending turn
-  reads the rows earlier turns wrote; every other turn resets), a compressed row
-  is read only once committed, and zeroing a CSA cache costs a context-sized
-  upload per new prompt (`runner::zero_unrewindable_state` has the argument).
-  Decided, not an oversight; revisit if a path ever reads a compressed row past
-  a row's own `(pos+1)/ratio`, or resumes a session without that reset.
-
-**What slice A left unverified, in its own right:**
-
-- **`batch > 1` runs on the CPU only** (see "Batched prefill is the CPU's only"
-  above). The fixture's f32 expert banks fail `moe_batched_ok`, which the V4
-  gate does not consult on the CPU, whose `Op::MoeFfn` takes any dtype at any
-  row count.
-- **A partial layer span carries the widened stream since 2026-11-17**
-  (`DecodeHandles::hc_resid`, `docs/models/deepseek-v4-prefill.md` §
-  "Layer-major prefill on the CPU"), so layer-major prefill serves V4 on the
-  CPU. Not run on any GPU backend: V4's batched prefill is the CPU's only.
-- **Metal has never been executed** (no Apple hardware). The V4 emit is
-  backend-generic, so Metal will take it as soon as its own gaps close — but its
-  DEVICE MoE path asserts `MoeGating::Softmax` and V4's gating is mandatory
-  `SqrtSoftplus` (§ B-DSV4-HASH), so a V4 MoE layer aborts there first.
-- **A real V4 GGUF has been opened (2026-08-12):** recorded in
-  `docs/models/deepseek-v4.md`, "The shipped V4-Flash file's tensor shapes".
-  What is still NOT verified against a real file: any NUMBER the graph computes
-  (see "The shipped V4-Flash file's numbers" above).
+  `clear_compressed` does. Why that is safe is the invariant in
+  `docs/models/deepseek-v4.md` § "Buffers and rewind". Zeroing a CSA cache costs
+  a context-sized upload per new prompt (`runner::zero_unrewindable_state` has
+  the argument). Decided, not an oversight; revisit if a path ever reads a
+  compressed row past a row's own `(pos+1)/ratio`, or resumes a session without
+  that reset.
 
 ### B-DSV4 — what the V4 attention primitives do NOT cover yet (2026-08-10)
 
@@ -7887,14 +7840,16 @@ Hash routing now EMITS and generates on CPU + Vulkan: `Op::GatherI32`
 refuses a hash-routed layer. See `docs/models/deepseek-v4.md` § "Hash routing
 and the SwiGLU clamp". What is left:
 
-- **`Op::GatherI32` is REFUSED on Metal**, by name, in `run_op`. Implementing it
-  alone would move the failure one op later without making anything work: the
-  Metal DEVICE `Op::MoeFfn` path asserts `MoeGating::Softmax` and V4's gating is
-  mandatory `SqrtSoftplus`, so a V4 MoE layer cannot run there either way (the
-  same blocker this entry has recorded since 2026-08-10). Whoever lifts the
-  sqrt-softplus assert owns the gather too — it is one small MSL kernel, or a
-  host arm beside `Op::MoeFfn`'s existing host fallback, which already
-  implements `expert_ids`.
+- **`Op::GatherI32` is REFUSED on Metal**, by name, in `run_op`, and a V4 MoE
+  layer cannot run there anyway: the Metal DEVICE `Op::MoeFfn` path asserts
+  `MoeGating::Softmax` and V4's gating is mandatory `SqrtSoftplus` (recorded
+  since 2026-08-10), so implementing the gather alone would only move the
+  failure one op later. Hash routing and the clamp are implemented there
+  (`moe_topk`'s `hash` flag, `gatedact_f32`'s `do_clamp`/`limit`) and
+  `moe_ffn_hash_routing_parity` covers the softmax shape; the sqrt-softplus
+  refusal is the real blocker and is untouched. Whoever lifts the assert owns
+  the gather too: one small MSL kernel, or a host arm beside `Op::MoeFfn`'s
+  existing host fallback, which already implements `expert_ids`.
 - **The gather has NO `_dyn` twin and was not considered for the replay tape.**
   It falls through `decode_eligible`'s `_ => {}`, i.e. it is treated as
   replay-safe (it is: pos-independent, and its `ids` input is the same buffer
@@ -7907,19 +7862,15 @@ and the SwiGLU clamp". What is left:
   cached across layers) instead of one dispatch each. At `hash_layer_count = 3`
   on the shipped file that is 3 dispatches of 6 threads — expected to be noise
   next to the MoE itself, but nothing was profiled.
-- **The table is read as ONE bound storage buffer**, not through the
-  resident-BDA arena. Fine at `n_expert_used * n_vocab` dwords (3.1 MB on the
-  shipped file, 8 MB at a 256k vocab and `n_used = 8`), and `Recorder::vkb`
-  asserts the range against the device's real `maxStorageBufferRange` — but a
-  future table that tripped that assert would need a `-DSTREAMED` twin, which
-  does not exist.
-- **`batch > 1` runs on the CPU only.** The CPU's batched V4 prefill gathers
-  each row's experts by its own token id, from the chunk's ids (`PfChunk::ids`
-  when the embedding is gathered on the host, the chunk's input when it is
-  gathered in the graph); `seam/dsv4_emit/tests/prefill.rs` holds both to one
-  position per graph. On Vulkan V4 still prefills one position per graph (§
-  B-DSV4-WIRING), so `gather_i32.comp` has run at `rows > 1` only in the
-  op-level parity test.
+- **The table is read as ONE bound storage buffer** (size and rationale in
+  `docs/models/deepseek-v4.md` § "Hash routing and the SwiGLU clamp"; 8 MB at a
+  256k vocab and `n_used = 8`), and `Recorder::vkb` asserts the range against
+  the device's real `maxStorageBufferRange`. A future table that tripped that
+  assert would need a `-DSTREAMED` twin, which does not exist.
+- **`batch > 1` runs on the CPU only** (the CPU side is in
+  `docs/models/deepseek-v4-prefill.md` § "Batched prefill"). On Vulkan V4 still
+  prefills one position per graph (§ B-DSV4-WIRING, the GPU backends bullet), so
+  `gather_i32.comp` has run at `rows > 1` only in the op-level parity test.
 
 - **The Vulkan PAGED MoE path refuses both features.** `execute_paged_moe`
   returns an error for `expert_ids` and for a clamp with
@@ -7927,14 +7878,6 @@ and the SwiGLU clamp". What is left:
   VRAM (Llama-4-Scout); a V4 hash layer is not that model, and a second untested
   hash path there would have had no caller. If a V4 checkpoint ever needs the
   pager this is the gap.
-- **Metal's DEVICE MoE path is only reachable for softmax gating.** Its arm
-  asserts `MoeGating::Softmax`, and V4's gating is mandatory `SqrtSoftplus`, so
-  a real V4 MoE layer on Metal would abort at that assert even with the gather
-  in hand. Hash routing and the clamp are implemented there anyway (`moe_topk`'s
-  `hash` flag, `gatedact_f32`'s `do_clamp`/`limit`) and
-  `moe_ffn_hash_routing_parity` covers the softmax shape; the sqrt-softplus
-  refusal is the real blocker for V4 on Metal and is untouched. Lifting it is
-  what makes the refused `Op::GatherI32` above worth writing.
 - **Vulkan's strided/sigmoid gated forms refuse the clamp.** `gelu_mul_off`
   (gemma4's per-layer-embd gate) and `mul_sigmoid` push the clamp words as zero
   and the adapter returns an error if a clamp reaches them. V4 is SiLU, so

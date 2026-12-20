@@ -625,9 +625,8 @@ deterministic. Logs are on mxaddict-pc, in `~/.cache/infr-xtx-fewrows/spread/`.
 amplify a small change in the attention output. No `min_rows` setting keeps 4
 rows and leaves out 5.
 
-**Decision for the owner.** Either decline the row, or diagnose the Int8
-amplification at ub5 and 32k first and re-propose it only if a fix holds over
-the whole spread.
+**Next (owner's call, 2026-12-20):** diagnose the Int8 amplification at ub5 and
+32k first; re-propose the row only if a fix holds over the whole spread.
 
 ### B-FA-CAPTURE-GPU-REPLAY — the flash prefill capture harness is built, its GPU replay never ran (2026-12-15)
 
@@ -10950,10 +10949,27 @@ relative to each row's own limit instead of an absolute value. Either way, the
 stale check must still fire per prompt. Found by the review of the ERNIE-Q4
 RDNA3 entries; not changed there because it touches every entry.
 
+### B-DEVICE-SCOPE-BY-DEVICE-ID — known-defect scopes are wider than the tuning rows they describe (2026-12-20)
+
+**Tag:** tolerance · known defects · shared code
+
+The gemma3 `-xe1` and `-mx550` known-defect entries (and the qwen35 `kq_warp`
+decode entries on `intel/qwen35-kq-warp-entries`, not yet on `main`) describe
+tuning rows that match only the MX550's device id and an integrated Xe1. Their
+`DeviceScope` can name only an architecture bucket and a driver
+(`NvidiaPreTuring`, Xe1 under ANV), which is wider. A device in the same bucket
+without the row (a GTX 1650, say) does not mix, so those entries would report
+STALE there and fail `forced::settle`. No machine we run is in that gap.
+
+The work: give `DeviceScope::Targeted` a device-id and an integrated/discrete
+field, matched from `RunEnv`, and narrow these entries with them. This is shared
+code, so the orchestrator sequences it.
+
 ### B-INT8-FLOOR-GPU-SPREAD — the order floor cannot cover the int8 GEMV's own valid lane layouts (2026-12-19)
 
-**Tag:** tolerance · gate · plan 23 S9 · **Blocked on:** the owner's choice of
-fix (below); blocks `B-PLAN23-S9-SWITCH-OVER` on RDNA2/RDNA3 RADV
+**Tag:** tolerance · gate · plan 23 S9 · **Blocked on:**
+`B-EMU-GPU-REDUCTION-ORDERS`; blocks `B-PLAN23-S9-SWITCH-OVER` on RDNA2/RDNA3
+RADV
 
 Since `8bef1c62` (`mmv_mw.min_elems` 2M to 0, `mmv_mrow.min_elems` 8M to 0,
 `mmv_mrow.min_m` 3 to 2), two shadow cells fail on the RX 7900 XTX and the
@@ -10968,8 +10984,7 @@ Raphael iGPU under RADV 26.3.1 (main `55106490`, `INFR_TOL_REFCACHE=on`):
   restored.
 
 The binding `TABLE` rows pass both, so the defaults stay on (a kernel that
-passes its binding row stays on). The two `-rdna3` ERNIE decode-mixed entries in
-`KNOWN_DEFECTS` are stale on the XTX since `8bef1c62` and still to be removed.
+passes its binding row stays on).
 
 **Diagnosis (XTX, main `c6d83d49`): legitimate noise, not a kernel or emulation
 defect.** On RDNA3 decode and the m <= 16 rows take `native_mmv_mrow` (rows=1
@@ -10987,14 +11002,11 @@ gap (ERNIE decode worst 1.46e-2, gemma3 first 1.48e-2): it comes from the ops
 outside the int8 Linears (attention, norms), whose last bits flip int8 codes
 downstream.
 
-**Options:**
-
-- Add a GPU-side spread to the floor: rerun the Int8 cell in its other valid
-  lane layouts and take the widest spread. One or two more GPU runs per Int8
-  cell; a construction change, not a bound change.
-- Keep Int8 single-row `kl_max` and the 2-row first-phase `kl_mean` advisory
-  after S9 (a policy call).
-- Full GPU-order emulation of every op (`B-EMU-GPU-REDUCTION-ORDERS`), large.
+**The fix (owner's call, 2026-12-20):** full GPU-order emulation
+(`B-EMU-GPU-REDUCTION-ORDERS`), so the reference tracks each valid lane layout
+(default, `mmv_mrow.o4_all_widths`, `mmv_mrow.o4_max_in_f=0`) and the ops
+outside the int8 Linears. Until it lands these cells stay advisory `UNEXPECTED`
+lines.
 
 **Also from `8bef1c62`, unconfirmed against the old tuning:** prefill on 12-row
 prompts mixes the F16-operand LM-head GEMM with the int8 `_m16` builds

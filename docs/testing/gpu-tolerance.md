@@ -516,6 +516,14 @@ arm; attention, the norms, the MoE router Linear (`moe_router_emu`), the
 routed-expert Linears and the MLA, DeltaNet and indexer dots keep their own
 sums. That is enough to move f16 roundings downstream.
 
+**Where the floor falls short: the int8 GEMV's own lane layouts.** On RADV the
+Int8 decode and first-token rows of `ernie-0.3b-q4` and `gemma3-1b` land outside
+both the bound and the floor, and three lane layouts the per-kernel harness
+proves equivalent move the row alone (`B-INT8-FLOOR-GPU-SPREAD`). Two fixes were
+declined on 2026-12-20: widening the floor with a GPU-side spread (rerunning the
+Int8 cell in each valid layout), and keeping these Int8 checks advisory after
+S9. The fix taken is full GPU-order emulation (`B-EMU-GPU-REDUCTION-ORDERS`).
+
 **The Xe1 float `ub32` miss, localised per op** (recorded 2026-12-12, as the
 evidence for reproducing the GPU's reduction orders in the emulated reference;
 the former `B-XE1-UB32-FLOAT-PREFILL`, fixed by the S9 floor): gemma3-1b

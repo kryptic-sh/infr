@@ -9165,6 +9165,8 @@ these gaps:
 **Tag:** tolerance · accuracy · plan 23 · **Blocked on:** nothing (a later
 fidelity slice; the S9 per-row floor it follows has landed; owner, 2026-12-12)
 
+Planned in `docs/plan/41-gpu-order-emulation.md`.
+
 The emulated reference rounds what each kernel declares but sums in the CPU's
 order (`attn_emu.rs`, "Not reproduced"). Reproducing the GPU's orders would make
 the emulation's f16 roundings land with the GPU's.
@@ -9314,11 +9316,11 @@ gap (ERNIE decode worst 1.46e-2, gemma3 first 1.48e-2): it comes from the ops
 outside the int8 Linears (attention, norms), whose last bits flip int8 codes
 downstream.
 
-**The fix (owner's call, 2026-12-20):** full GPU-order emulation
-(`B-EMU-GPU-REDUCTION-ORDERS`), so the reference tracks each valid lane layout
-(default, `mmv_mrow.o4_all_widths`, `mmv_mrow.o4_max_in_f=0`) and the ops
-outside the int8 Linears. Until it lands these cells stay advisory `UNEXPECTED`
-lines.
+**The fix (owner's call, 2026-12-20):** full GPU-order emulation, planned in
+`docs/plan/41-gpu-order-emulation.md` (`B-EMU-GPU-REDUCTION-ORDERS`), so the
+reference tracks each valid lane layout (default, `mmv_mrow.o4_all_widths`,
+`mmv_mrow.o4_max_in_f=0`) and the ops outside the int8 Linears. Until it lands
+these cells stay advisory `UNEXPECTED` lines.
 
 **Also from `8bef1c62`, unconfirmed against the old tuning:** prefill on 12-row
 prompts mixes the F16-operand LM-head GEMM with the int8 `_m16` builds

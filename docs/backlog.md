@@ -15363,14 +15363,7 @@ the RX 7900 XTX and the Raphael iGPU, headless and in a desktop session
 **What is still unmeasured on Linux.** Desktop responsiveness under either
 family (no frame-time statistic was taken while a forward ran), and any GPU but
 those two. The owner's hypothesis, that headless it costs nothing, was refuted
-on the RX 7900 XTX. The only other Linux figure is the contributor's, on an RX
-580 under RADV (Polaris10), in the description of pull request 106 under "Cost":
-qwen2.5-0.5b Q4_K_M, pp512 1311.6 to 1299.9 t/s and tg256 161.6 to 152.2 t/s,
-"about 6% decode", prefill unchanged; and in the same description and the
-changelog, zeta-2.1 Q4_K_M, prefill 153 to 166 tok/s and decode 31.2 to 30.7
-tok/s while glxgears held 130 fps where it had dropped to 7. Whether a desktop
-was running during the qwen2.5 re-measurement is not stated (glxgears implies
-one for the zeta run).
+on the RX 7900 XTX.
 
 The measurements on Windows and Linux, and the owner's decision against display
 detection: recorded in `docs/kernel-tuning.md`, "Which queue inference runs on".
@@ -15385,75 +15378,6 @@ tuning row that sets `queue.family = auto` for AMD integrated GPUs on the
 proprietary driver rests on a measurement of an integrated GPU with no display
 attached. To settle it on Windows: repeat the A/B with the monitor on the
 integrated GPU's output, and again with the RX 7900 XTX driving nothing.
-
-**Commands.** Build `infr` in release. The model is `Qwen3-1.7B-Q4_K_M.gguf`
-from the `unsloth/Qwen3-1.7B-GGUF` repository (`$M` below). Pick the device with
-`infr devices` and put its name in `$DEV` (`Vulkan0`, ...).
-
-```sh
-infr devices
-infr tune show --dev $DEV    # the queue.family line: value, source, family picked
-
-# The same setting from each of its three places (use any one):
-#   config file:   [kernels.vulkan.tune]
-#                  "queue.family" = "graphics"     # auto | compute | graphics
-#   environment:   INFR_TUNE=queue.family=graphics
-#   command line:  --set kernels.vulkan.tune.queue.family=graphics
-infr tune show --dev $DEV --set kernels.vulkan.tune.queue.family=compute  | grep queue.family
-infr tune show --dev $DEV --set kernels.vulkan.tune.queue.family=graphics | grep queue.family
-
-# Interleave the two arms, at least 6 rounds, one process per sample.
-for r in 1 2 3 4 5 6; do
-  for q in graphics compute; do
-    echo "round $r queue.family=$q"
-    INFR_TUNE=queue.family=$q infr bench $M --dev $DEV -p 512 -n 0 -r 1 --json
-    INFR_TUNE=queue.family=$q infr bench $M --dev $DEV -p 0 -n 128 -r 1 --json
-  done
-done
-```
-
-Run the whole loop twice: once headless (stop the display manager, or boot to a
-text console, and check that no compositor is running) and once inside a desktop
-session. Alternate which arm goes first between rounds if the samples drift.
-Record with the numbers: the GPU, the Mesa version and the kernel version
-(`uname -r`), whether a display server was running and which, whether the
-measured GPU is the one driving the display, and the machine's load
-(`top -b -n 2 -d 3`) before and after. A figure taken beside another build or
-benchmark is labelled with that load or retaken.
-
-**What else to check there.**
-
-- **The family in use.** The startup log line
-  `[infr] vulkan: queue.family = auto, picked queue family N (compute-only, timestampValidBits B): ...`
-  names it and says why, and the `queue.family` line of `infr tune show` carries
-  the same text after the value's source. Use `compute` for the measured arm,
-  not `auto`, so that a fallback to the universal family is a warning and not a
-  silent second `graphics` arm. `B` must not be 0: a compute-only family with no
-  valid timestamp bits is refused with a warning that says so, and the universal
-  family is used.
-- **Timestamps on it.**
-  `INFR_PROF_OPS=1 infr bench $M --dev $DEV -p 512 -n 0 -r 1` prints a per-op
-  device report; its `device total` should be a little under the forward's wall
-  time (512 divided by the reported t/s). On the RX 7900 XTX under Windows it
-  was 42.1 ms of 47.0 ms on the compute-only family and 41.3 ms of 46.7 ms on
-  the universal one. A total far off the wall time, or zero, means the segment
-  timing the submit splitter and the work bound (`crate::work`) rely on is wrong
-  on that family.
-- **The work bound's times.** `crates/infr-vulkan/tests/work_split_parity.rs`
-  and `first_forward_split.rs` pass on that family
-  (`INFR_DEV=$DEV cargo nextest run --release --run-ignored all -E 'binary(work_split_parity) | binary(first_forward_split)'`;
-  the first builds its config from the environment without `INFR_TUNE`, so it
-  follows the device's default, which is `auto` on a discrete card).
-- **The watchdog that applies.** amdgpu's `lockup_timeout` module parameter
-  takes per-ring values (graphics, compute, and others; `modinfo amdgpu`
-  describes the order, and `/sys/module/amdgpu/parameters/lockup_timeout` holds
-  what is set; neither was read in the session that wrote this). The work bound
-  assumes a submit is reset after about 2 s (`submit.budget_ms`,
-  `internals/dispatch.md` section 0d), which was measured on a graphics ring.
-  Record the value that applies to the compute ring on that kernel. If it is
-  longer, the bound is merely conservative there; if a reset is ever seen on the
-  compute ring, the time the submit had run is the missing number (a failure
-  lists the last forward segments with their GPU times).
 
 **Still not measured on Linux:** any measure of desktop responsiveness. The
 transfer-queue candidate (B230) and the Windows side (the display confound

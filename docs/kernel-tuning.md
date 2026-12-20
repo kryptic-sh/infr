@@ -824,18 +824,18 @@ the speed back without the bias is `B-RDNA4-COOPMAT-ACCUM`'s target.
 under RADV** (`vendor = amd`, `arch = AmdRdna3`, `driver = MESA_RADV`), the same
 accuracy-first choice on RDNA3. On the RX 7900 XTX (Mesa RADV 26.3.1,
 `3afff3b0`, `Vulkan0`), a 3-arm `measure_gpu_tolerance` check on `lfm3-f16`
-prompt 0 (`gpu`, `INFR_TOL_REFCACHE=on`) showed that `gemm.coopmat_fresh_acc=true`
-worsens first-position max KL by +28% (`1.2284e-4` to `1.5718e-4`) and prefill
-max KL by 2.2x (`1.1512e-5` to `2.5408e-5`), confirming RDNA3's excess is not
-the RDNA4 accumulate-bias bug (`B-XTX-COOPMAT-ACCUM-NOISE`), whereas
-`gemm.float_coopmat=false` drops first-position max KL 321x (`3.8309e-7`,
-`cos_min=1.000000`), prefill max KL 33x (`3.4986e-7`), and decode max KL 9.5x
-(`3.0951e-7`), and passes the full `gpu_seam_tolerance_lfm3` gate (all 9
-`lfm3-f16` shadow cells PASS, `lfm3-f16` greedy `116/116`, `lfm3-q4` passes with
-zero stale defects). Prefill cost on `LFM3-1.7B-F16` (ABBA, `-r 3`, under
-`gatr perf`): `pp512@d0` `5322.12` to `4205.86` t/s (`0.790x`, `-21.0%`),
-`pp512@d16384` `4775.13` to `3807.41` t/s (`0.797x`, `-20.3%`); K-quant models
-are unaffected. The per-run table is in
+prompt 0 (`gpu`, `INFR_TOL_REFCACHE=on`) showed that
+`gemm.coopmat_fresh_acc=true` worsens first-position max KL by +28% (`1.2284e-4`
+to `1.5718e-4`) and prefill max KL by 2.2x (`1.1512e-5` to `2.5408e-5`),
+confirming RDNA3's excess is not the RDNA4 accumulate-bias bug
+(`B-XTX-COOPMAT-ACCUM-NOISE`), whereas `gemm.float_coopmat=false` drops
+first-position max KL 321x (`3.8309e-7`, `cos_min=1.000000`), prefill max KL 33x
+(`3.4986e-7`), and decode max KL 9.5x (`3.0951e-7`), and passes the full
+`gpu_seam_tolerance_lfm3` gate (all 9 `lfm3-f16` shadow cells PASS, `lfm3-f16`
+greedy `116/116`, `lfm3-q4` passes with zero stale defects). Prefill cost on
+`LFM3-1.7B-F16` (ABBA, `-r 3`, under `gatr perf`): `pp512@d0` `5322.12` to
+`4205.86` t/s (`0.790x`, `-21.0%`), `pp512@d16384` `4775.13` to `3807.41` t/s
+(`0.797x`, `-20.3%`); K-quant models are unaffected. The per-run table is in
 [`perf/devices/rx7900xtx-radv.md`](perf/devices/rx7900xtx-radv.md). Set
 `gemm.float_coopmat=true` to restore the coopmat GEMMs on RDNA3 RADV.
 
@@ -1635,9 +1635,9 @@ head dim (`attn_flash`, `attn_flash_partial`), the BDA builds
 (`attn_flash.kv_bda`), the staged and dequant-in-flash builds, and
 `attn_flash.warp = false`. A device without subgroup shuffle and vote in compute
 shaders keeps it off, and the tuning report says so. Default: off, and on for
-AMD RDNA4 under RADV (`radv-rdna4-flash-sg-rows`), discrete AMD RDNA3 under
-RADV (`radv-rdna3-flash-sg-rows`) and discrete AMD RDNA3 under the AMD Windows
-driver (`amd-proprietary-rdna3-flash-sg-rows`)
+AMD RDNA4 under RADV (`radv-rdna4-flash-sg-rows`), discrete AMD RDNA3 under RADV
+(`radv-rdna3-flash-sg-rows`) and discrete AMD RDNA3 under the AMD Windows driver
+(`amd-proprietary-rdna3-flash-sg-rows`)
 ([`perf/vulkan-long-context.md`](perf/vulkan-long-context.md)).
 
 `attn_flash.gqa_fold` makes a flash-prefill tile row a `(token, query head)`
@@ -1796,26 +1796,26 @@ default where measured: `"2@0;4@4"` on the RX 9060 XT under RADV, and
 (taking `1` while the layer fits cache and `2` past it, without `auto`'s `4@4`
 step, which loses on those two devices).
 
-`attn_split.rows_x` (`false` or `true`, default `false`) switches static
-small-m (`rows > 1`) split-K attention pass 1 (`attn_partial.comp`) to the
-row-major `-DROWS_X` grid `(rows * group, n_chunks, nkv)` (where
-`group = nh / nkv`), decoding `(row, head)` from `gl_WorkGroupID.x`, `chunk`
-from `gl_WorkGroupID.y`, and `kvh` from `gl_WorkGroupID.z`. Every reader of one
-`(kvh, chunk)` K/V slice runs consecutively along `x` for L2 reuse. Single-row
-decode (`rows == 1`), `attn_decode`, and `attn_mrows` are untouched. Output is
-bit-identical to the default grid (`attn_partial_rows_x_matches_bitwise`). On
-the RX 7900 XTX under RADV (`perf/devices/rx7900xtx-radv.md`), results are
-mixed (`+1.8%` to `+6.6%` on Qwen3-8B `pp2`/`pp4@d32768`, `-5.7%` on
-Qwen3-30B-A3B `pp4@d32768`, `-3.3%` on Qwen3-0.6B `pp4@d16384`), so the generic
-default stays `false`. On integrated AMD RDNA2 under RADV (Raphael iGPU,
+`attn_split.rows_x` (`false` or `true`, default `false`) switches static small-m
+(`rows > 1`) split-K attention pass 1 (`attn_partial.comp`) to the row-major
+`-DROWS_X` grid `(rows * group, n_chunks, nkv)` (where `group = nh / nkv`),
+decoding `(row, head)` from `gl_WorkGroupID.x`, `chunk` from `gl_WorkGroupID.y`,
+and `kvh` from `gl_WorkGroupID.z`. Every reader of one `(kvh, chunk)` K/V slice
+runs consecutively along `x` for L2 reuse. Single-row decode (`rows == 1`),
+`attn_decode`, and `attn_mrows` are untouched. Output is bit-identical to the
+default grid (`attn_partial_rows_x_matches_bitwise`). On the RX 7900 XTX under
+RADV (`perf/devices/rx7900xtx-radv.md`), results are mixed (`+1.8%` to `+6.6%`
+on Qwen3-8B `pp2`/`pp4@d32768`, `-5.7%` on Qwen3-30B-A3B `pp4@d32768`, `-3.3%`
+on Qwen3-0.6B `pp4@d16384`), so the generic default stays `false`. On integrated
+AMD RDNA2 under RADV (Raphael iGPU,
 `perf/devices/raphael-radv-ddr5-6000-64gb.md`), it wins all 4 measured cells by
 `+4.9%` to `+30.0%` (Qwen3-0.6B `pp2`/`pp4`/`pp8@d4096` and `pp4@d16384`), so
 the built-in row `radv-rdna2-integrated-attn-split-rows-x` enables it there. On
 the NVIDIA MX550 (`perf/devices/mx550.md`), it wins all 5 measured cells by
 `+8.3%` to `+24.3%` (`gemma-3-1b-it` `pp4`/`pp8`/`pp16@d16384` and
 `Qwen3.5-0.8B` `pp4`/`pp8@d8192`), so the built-in row
-`nvidia-mx550-attn-split-rows-x` enables it there. On integrated Intel Xe1
-under Mesa ANV (`perf/devices/xe1-anv.md`), it stays `false`: with
+`nvidia-mx550-attn-split-rows-x` enables it there. On integrated Intel Xe1 under
+Mesa ANV (`perf/devices/xe1-anv.md`), it stays `false`: with
 `attn_mrows.min_rows = 4` it lifted `hd = 128` `pp2` by `+10.4%` to `+19.2%`
 (`Qwen3-0.6B` `pp2@d8192`/`d16384`, `Ternary-Bonsai-1.7B` `pp2@d8192`) while
 regressing `hd = 256` `gemma-3-1b-it` `pp4`/`pp8@d16384` by `-2.4%` to `-2.7%`;
@@ -2478,6 +2478,84 @@ So the compute-only family's decode cost on the RX 7900 XTX under RADV, about
 desktop sharing the GPU, and the hypothesis that it vanishes headless is
 refuted. Raw samples: `~/.cache/infr-queue-ab/headless.log` and `desktop.log`
 (the lines starting `sample dev=`).
+
+The only other Linux figure is the contributor's, on an RX 580 under RADV
+(Polaris10), in the description of pull request 106 under "Cost": qwen2.5-0.5b
+Q4_K_M, pp512 1311.6 to 1299.9 t/s and tg256 161.6 to 152.2 t/s, "about 6%
+decode", prefill unchanged; and in the same description and the changelog,
+zeta-2.1 Q4_K_M, prefill 153 to 166 tok/s and decode 31.2 to 30.7 tok/s while
+glxgears held 130 fps where it had dropped to 7. Whether a desktop was running
+during the qwen2.5 re-measurement is not stated (glxgears implies one for the
+zeta run).
+
+**Commands.** Build `infr` in release. The model is `Qwen3-1.7B-Q4_K_M.gguf`
+from the `unsloth/Qwen3-1.7B-GGUF` repository (`$M` below). Pick the device with
+`infr devices` and put its name in `$DEV` (`Vulkan0`, ...).
+
+```sh
+infr devices
+infr tune show --dev $DEV    # the queue.family line: value, source, family picked
+
+# The same setting from each of its three places (use any one):
+#   config file:   [kernels.vulkan.tune]
+#                  "queue.family" = "graphics"     # auto | compute | graphics
+#   environment:   INFR_TUNE=queue.family=graphics
+#   command line:  --set kernels.vulkan.tune.queue.family=graphics
+infr tune show --dev $DEV --set kernels.vulkan.tune.queue.family=compute  | grep queue.family
+infr tune show --dev $DEV --set kernels.vulkan.tune.queue.family=graphics | grep queue.family
+
+# Interleave the two arms, at least 6 rounds, one process per sample.
+for r in 1 2 3 4 5 6; do
+  for q in graphics compute; do
+    echo "round $r queue.family=$q"
+    INFR_TUNE=queue.family=$q infr bench $M --dev $DEV -p 512 -n 0 -r 1 --json
+    INFR_TUNE=queue.family=$q infr bench $M --dev $DEV -p 0 -n 128 -r 1 --json
+  done
+done
+```
+
+Run the whole loop twice: once headless (stop the display manager, or boot to a
+text console, and check that no compositor is running) and once inside a desktop
+session. Alternate which arm goes first between rounds if the samples drift.
+Record with the numbers: the GPU, the Mesa version and the kernel version
+(`uname -r`), whether a display server was running and which, whether the
+measured GPU is the one driving the display, and the machine's load
+(`top -b -n 2 -d 3`) before and after. A figure taken beside another build or
+benchmark is labelled with that load or retaken.
+
+**What else to check there.**
+
+- **The family in use.** The startup log line
+  `[infr] vulkan: queue.family = auto, picked queue family N (compute-only, timestampValidBits B): ...`
+  names it and says why, and the `queue.family` line of `infr tune show` carries
+  the same text after the value's source. Use `compute` for the measured arm,
+  not `auto`, so that a fallback to the universal family is a warning and not a
+  silent second `graphics` arm. `B` must not be 0: a compute-only family with no
+  valid timestamp bits is refused with a warning that says so, and the universal
+  family is used.
+- **Timestamps on it.**
+  `INFR_PROF_OPS=1 infr bench $M --dev $DEV -p 512 -n 0 -r 1` prints a per-op
+  device report; its `device total` should be a little under the forward's wall
+  time (512 divided by the reported t/s). On the RX 7900 XTX under Windows it
+  was 42.1 ms of 47.0 ms on the compute-only family and 41.3 ms of 46.7 ms on
+  the universal one. A total far off the wall time, or zero, means the segment
+  timing the submit splitter and the work bound (`crate::work`) rely on is wrong
+  on that family.
+- **The work bound's times.** `crates/infr-vulkan/tests/work_split_parity.rs`
+  and `first_forward_split.rs` pass on that family
+  (`INFR_DEV=$DEV cargo nextest run --release --run-ignored all -E 'binary(work_split_parity) | binary(first_forward_split)'`;
+  the first builds its config from the environment without `INFR_TUNE`, so it
+  follows the device's default, which is `auto` on a discrete card).
+- **The watchdog that applies.** amdgpu's `lockup_timeout` module parameter
+  takes per-ring values (graphics, compute, and others; `modinfo amdgpu`
+  describes the order, and `/sys/module/amdgpu/parameters/lockup_timeout` holds
+  what is set; neither was read in the session that wrote this). The work bound
+  assumes a submit is reset after about 2 s (`submit.budget_ms`,
+  `internals/dispatch.md` section 0d), which was measured on a graphics ring.
+  Record the value that applies to the compute ring on that kernel. If it is
+  longer, the bound is merely conservative there; if a reset is ever seen on the
+  compute ring, the time the submit had run is the missing number (a failure
+  lists the last forward segments with their GPU times).
 
 **Decided (owner, 2026-11-22): no display detection.** The compute-only queue is
 the default, and a user who wants the last of the throughput at the desktop's

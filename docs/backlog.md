@@ -8045,8 +8045,9 @@ and Metal refuse the file's first compressed layer by name.
   classes, 4.8 s of summed read time at 12g) before the experts; 16 s for five
   tokens. Not optimized.
 - **A long prompt prefills layer-major since 2026-11-17** and reads each routed
-  expert once (§ B-CPU-EXPERT-PAGING has the runs and what is left); a
-  1443-token prompt in two default chunks prefilled in 195 to 207 s.
+  expert once (§ B-CPU-EXPERT-PAGING has what is left (`docs/perf/cpu.md`,
+  "DeepSeek V4 prefill on the CPU", has the runs)); a 1443-token prompt in two
+  default chunks prefilled in 195 to 207 s.
 - **Buffered reads grow the system file cache's working set.** On the 48-token
   default run `\Memory\Cache Bytes` rose from 245 MiB to 3701 MiB, which counts
   as in use, not available; available memory bottomed at 19154 MiB against the
@@ -8070,9 +8071,10 @@ only its routed experts (`CpuBackend::moe_banks`). Left:
   slots for each bank of that pool's slice size one layer has (three on
   V4-Flash's split banks: 768 slots, 2.1 GB), because a prefill chunk can route
   to every expert and the op pins all of a layer's banks together. Below that
-  the banks stay mapped, as any unseatable class does. Pinning per bank, or per
-  group of buckets, would lower the floor; not built, and no budget that small
-  was tried on a real MoE file.
+  the banks stay mapped, as any unseatable class does. Layer-major prefill reads
+  each expert once only while a layer's union fits beside what is pinned, which
+  the floor guarantees. Pinning per bank, or per group of buckets, would lower
+  the floor; not built, and no budget that small was tried on a real MoE file.
 - **`infr serve --parallel N` on the CPU** holds up to N ops' pins at once; the
   floor prices one (the gap B35 records for the whole tier, now larger for
   experts). And each CPU resident sizes its arena when it opens: a second
@@ -8097,33 +8099,25 @@ only its routed experts (`CpuBackend::moe_banks`). Left:
   expert once (2026-11-17); what that left.**
   `docs/models/deepseek-v4-prefill.md` § "Layer-major prefill on the CPU" has
   the design and the tests, and `docs/perf/cpu.md` § "DeepSeek V4 prefill on the
-  CPU" the runs. On the real file a 1443-token prompt in two default chunks
-  (1024 + 418) read 23 292 expert blocks (64.1 GB), each exactly once by the
-  pager trace, and prefilled in 206.83 and 195.16 s; chunk-major had spent 209.5
-  s on its first chunk alone when the run guard stopped it at 235 s. Left:
+  CPU" the runs and figures. Evidence: a 1443-token prompt in two default chunks
+  read 23 292 expert blocks, each exactly once by the pager trace. Left:
   - **Small chunks stay chunk-major, by measurement only.** In 32-row chunks a
-    69-token prompt was slower layer-major (98.96 and 114.89 s against 91.59 s),
-    so the default needs chunks of `seam::HOST_LAYER_MAJOR_MIN_ROWS` (256);
-    nothing between 32 and 1024 rows was run, so the threshold is a choice
-    between two points. The likely cause is that a small chunk's sweep (about 20
-    GB) stays in the OS file cache, so chunk-major's re-reads are copies; that
-    was inferred from timings, not measured per read (the re-read counters
+    69-token prompt was slower layer-major (`docs/perf/cpu.md`), so the default
+    needs chunks of `seam::HOST_LAYER_MAJOR_MIN_ROWS` (256); nothing between 32
+    and 1024 rows was run, so the threshold is a choice between two points. The
+    likely cause is that a small chunk's sweep (about 20 GB) stays in the OS
+    file cache, so chunk-major's re-reads are copies; that was inferred from
+    timings, not measured per read (the re-read counters
     `HostPagerStats::rereads` now exist; no chunk-major run printed them).
     Unbuffered reads (B-DSV4-REAL) would remove the confound and the double
     caching both, and might let the order pay at any height.
-  - **The chunk-major arm of the decisive comparison did not finish**: the run
-    guard stopped it at 11.5 GB available (the box's buffered reads grow the
-    system cache; another session held memory too). Its total is an estimate
-    from the rate of its last 11 layers (about 310 s).
   - **Non-wait time of the 32-row runs** (16.0 s layer-major against 8.8 s) is
     unexplained: the synthetic bench shows no per-span cost (229.3 against 230.8
     ms for 16 graphs against 80), so it was not the span graphs.
   - **The decode warm start keeps only the last row's experts and the most
-    routed of the last chunk** (`paged::done_keep`, 8 a bank): the first
-    decode-loop pass hit 470 of 774 expert pins after a 1443-token prompt (729
-    misses of 774 without it). The share now comes from the pool's room
-    (`PagedWeights::done_keep_share`). Counting routed rows over all of a
-    layer's chunks, not just its last, was not tried.
+    routed of the last chunk** (`PagedWeights::done_keep_share`; hit counts in
+    `docs/perf/cpu.md`). Counting routed rows over all of a layer's chunks, not
+    just its last, was not tried.
   - **Not measured, and so not on by default: chunks of 256 rows, and concurrent
     sessions.** `HOST_LAYER_MAJOR_MIN_ROWS` (256) admits first chunks no run had
     (only 32, slower, and 1024, faster, were measured); a request sharing the
@@ -8151,12 +8145,6 @@ only its routed experts (`CpuBackend::moe_banks`). Left:
     not gigabytes. Chunk-major had read about 1.7 times the bytes by then (108
     GB predicted against 64), and buffered reads grow the system file cache's
     working set (§ B-DSV4-REAL), which is the more likely cause; not measured.
-  - **An arena with no slots cannot stream** (`PagedWeights::streams` asks for
-    slots): unreachable on the CPU, whose pools always have at least one
-    (`HostPager::new` refuses none), kept as a guard.
-  - **The pool still needs one layer's every expert** (768 slots, 2.1 GB on
-    V4-Flash): layer-major reads each expert once only while a layer's union
-    fits beside what is pinned, which the floor guarantees.
   - **Other families keep chunk-major on the CPU arena**
     (`seam::host_layer_major`): no other family was checked bit for bit
     layer-major on the CPU (gemma4's KV-sharing layers read another layer's
@@ -12679,8 +12667,6 @@ Routed-expert (MoE) models:
   differently:** 1.5 times zero is 0, and the first device that differs at a
   real near tie fails. The top-1 near tie has a floor (0.25 nats, 1 nat); a
   selection-score floor would have to be argued per model. Not decided.
-- **Windows has run none of the MoE gate:** the row, the gate test, the
-  own-routing check and the planted bugs are RADV only.
 - **A paged MoE model cannot be forced:** `execute_paged_moe` refuses
   `expert_ids`.
 - **`Op::MoeRoute` repeats the router dispatch choice** at four sites in
@@ -12748,10 +12734,8 @@ gemma-3-1b (rows re-set on RADV 2026-11-23):
 What the greedy check leaves (`docs/testing/gpu-tolerance.md`, "The greedy
 check"):
 
-- **Lost with the retired tests:** a 48-token generation (the longest is now
-  33), the text hash through detokenization, and the red paths shown on the old
-  tests (a rope base cut 1000x, a halved attention scale, LFM3's history
-  rebuild).
+- **Lost with the retired tests:** `docs/testing/gpu-tolerance.md`, "What was
+  lost with them".
 - **The integrated GPU chains nothing** (`Backend::max_decode_chain` is 1
   there), so the chained decode is compared on the RX 7900 XTX alone.
 - **A chained step's logits are never read:** an error in the head or argmax of
@@ -12798,7 +12782,8 @@ Other:
   on the Linux machine. The doc's retired-tests tables ("The exact and cosine
   GPU tests: what G4 did with each") list the rest.
 - **Owed on the Windows box:** the `gpu_seam_tolerance_*` tests on both GPUs
-  with the greedy check in them (RADV only so far).
+  with the greedy check in them (RADV only so far), and the MoE gate: its row,
+  the gate test, the own-routing check and the planted bugs are RADV only.
 - **Not covered by the gate:** every real MoE model, KV formats other than f16
   and q8_0, models not cached here (B60's Qwen3.5-MoE and DiffusionGemma), Metal
   (no Apple hardware), and every device but these two.

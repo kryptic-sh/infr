@@ -5752,23 +5752,24 @@ the free at once while the free figure came back about 2 s later. Left:
 ### B-GEMMA-DECODE-ROPE-GAIN — gemma-3 decode got 19% faster from the RoPE table, and why is unknown (2026-11-28)
 
 Plan 19 S2c made the rotary shaders read the CPU's frequency table from a
-buffer. On the Intel iGPU (Mesa ANV,
-`--set kernels.vulkan.tune.device.i8_dot=true`, quiet machine, builds
-alternated), the gemma-3-1b-it Q4_K_M tg128 gain is in `perf/devices/xe1-anv.md`
-(`infr bench -p 0 -n 128 -r 3`, two rounds each). The build before the RoPE work
-ran lower still, so this is more than RoPE ever cost. Qwen3-1.7B decode barely
-moved, and prefill is unchanged on both. The output did not change: the kernel
-dumps are bit-identical to the build before, the tolerance rows are identical,
-and greedy `infr run` text is identical.
+buffer. On the Intel iGPU (Mesa ANV, with the int8 dot on, quiet machine, builds
+alternated; the run set it with `--set kernels.vulkan.tune.device.i8_dot=true`,
+a parameter since removed: the dot is now on wherever the device has the
+hardware-accelerated 4x8 signed packed int8 dot, and `kernels.vulkan.i8_dot`
+only masks it), the gemma-3-1b-it Q4_K_M tg128 gain is in
+`perf/devices/xe1-anv.md` (`infr bench -p 0 -n 128 -r 3`, two rounds each). The
+build before the RoPE work ran lower still, so this is more than RoPE ever cost.
+Qwen3-1.7B decode barely moved, and prefill is unchanged on both. The output did
+not change: the kernel dumps are bit-identical to the build before, the
+tolerance rows are identical, and greedy `infr run` text is identical.
 
 What is known:
 
 - The decode dispatch structure is the same. `prof.stages` shows the same
   barrier counts per submit; the exec time per token is in
   `perf/devices/xe1-anv.md`.
-- The decode submits are not in the `prof.ops` report, which covers only the
-  prefill chunks. In prefill, the `qk_norm_rope` dispatch time is in
-  `perf/devices/xe1-anv.md`, which is far too little to explain 11 ms a token.
+- In prefill, the `qk_norm_rope` dispatch time is in `perf/devices/xe1-anv.md`,
+  which is far too little to explain 11 ms a token.
 - A review of the diff found no skipped or shortened work: the workgroup counts,
   fused KV writes and record-once path are unchanged.
 
@@ -5784,7 +5785,7 @@ A guess, not shown: the decode path's record-once `qk_norm_rope` variants
 (`USE_PARAMS`, BDA) were slow on ANV in a way the static ones are not. Examples
 are register spills, or a heavy per-workgroup lane-0 prologue that serialised a
 latency-bound dispatch. To find out, get per-op device times for the decode
-submits on both builds.
+submits on both builds (`INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1`).
 
 ### B-ROPE-REFUSAL-TIMING — the RoPE context refusal fires at the first generate (2026-11-27)
 
@@ -6054,8 +6055,8 @@ present at `90540239`; `docs/testing/gpu-tolerance.md` "The reference cache").
   lock); the memory and time of the second model load the separately loaded
   reference costs on large models; whether any code the CPU reference runs lives
   in a crate the fingerprint does not hash, beyond a spot check (a test now
-  fails when a new workspace crate is reachable and unclassified). The
-  2026-12-07 review found that it does, fixed except for
+  fails when a new workspace crate is reachable and unclassified). Two reads of
+  `infr-vulkan`, which the fingerprint does not hash, remain:
   B-TOL-REFCACHE-VULKAN-RESIDUE.
 - **Known limits:** the canary recomputes one run per case, so a key gap that
   only affects longer prompts or the KV-format and forced-along runs is caught
@@ -6089,6 +6090,9 @@ were not traced further:
 - `infr_vulkan::decode_logits_direct_for` and `mapped_device_local` in
   `seam/logits.rs` `write_direct`: chooses a copy path for the logits row, not a
   value. Not checked whether a CPU buffer reaches it.
+
+The reads traced and found not reached are in `docs/testing/gpu-tolerance.md`,
+"The reference cache".
 
 ### B-SERVE-COMPLETIONS-LOGPROBS — what the `/v1/completions` and logprobs follow-ups left (2026-11-26)
 
@@ -14174,16 +14178,13 @@ non-streaming drop paths should log and account for them.
 A read-only pass over the GPU tolerance harness's CPU-reference cache
 (`INFR_TOL_REFCACHE`): its key, what `verify` recomputes, and whether a stale
 entry can pass a gate. Same method as the sections above. No gap found lets a
-stale reference pass the gate on today's models, with one dependency: the plain
-reference read `infr-vulkan` code the fingerprint does not hash, which was safe
-only if the two embedding paths it chose between were bit-identical, which a
-code comment said and no test showed. Fixed: the tables moved to `infr-core` and
-`embed_gather_host_parity` tests the paths; two smaller reads remain in
+stale reference pass the gate on today's models; the reads of `infr-vulkan`,
+which the fingerprint does not hash, that remain are in
 B-TOL-REFCACHE-VULKAN-RESIDUE. The directory-model gap is out of reach (every
 gate model, synthetic ones included, is a GGUF file), and the emulated reference
 is report-only. Already recorded and not repeated: B-REFERENCE-CACHE (the canary
 recomputes one greedy run; external feature unification and a local `[patch]`
-escape the fingerprint), and the always-dirty `infr-llama` build script (fixed).
+escape the fingerprint).
 
 **Checked and sound (by reading):** key lines compared verbatim on read, token
 lists as length plus SHA-256, weights hashed as a chunked tree with the length;
@@ -14196,23 +14197,10 @@ without swallowing errors; and `CI` turning the cache off.
 
 ### Coverage of the reference-cache review
 
-- **Read in full:** `crates/infr-llama/build.rs`,
-  `crates/infr-llama/src/tolerance/oracle.rs`, the test support's `oracle.rs`,
-  and `docs/testing/gpu-tolerance.md`'s "The reference cache".
-- **Read in part:** the test support's `forced.rs` (the gate entry points and
-  `reference_case`), `tolerance/gate.rs`, `tolerance/greedy.rs`,
-  `oracle/tests.rs`, `infr-core`'s `kernel_cache.rs`, the seam's `model.rs`,
-  `mod.rs` and `runner.rs` where they reach the key or the emulation,
-  `infr-cpu`'s `simd.rs`, reference constructors, `CpuBackend::capabilities` and
-  its `Op::EmbedGather` arm, `infr-vulkan`'s `gemm.rs`
-  (`embed_gather_kernel_name` and `embed_gather_spv`), `infr-gguf`'s directory
-  loader, the config layer's partial merge, `infr-vulkan`'s `linear.rs`, and the
-  manifests and build scripts of the hashed crates.
-- **Not read:** `docs/plan/17-reference-cache.md` (last present at `90540239`),
-  `gpu_tolerance.rs` beyond its test names, the rest of `oracle/tests.rs`,
-  `infr-plat`'s lock, `forced_run`, the rest of the CPU backend,
-  `Emulation::from_report`, and `infr-cpu`'s thread pool (so results being
-  identical across thread counts is taken on trust).
+- **Not read:** `gpu_tolerance.rs` beyond its test names, the rest of
+  `oracle/tests.rs`, `infr-plat`'s lock, `forced_run`, the rest of the CPU
+  backend, `Emulation::from_report`, and `infr-cpu`'s thread pool (so results
+  being identical across thread counts is taken on trust).
 
 ## Chat parsing review 2026-12-07
 

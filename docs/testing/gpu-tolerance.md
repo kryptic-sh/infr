@@ -4460,8 +4460,8 @@ after, which is why keeping one backend across runs
 grep of the non-test `infr_vulkan::` uses in `crates/infr-llama/src` found
 these:
 
-The other non-test `infr_vulkan::` reads in `seam/mod.rs` were traced by reading
-their callers, and the CPU reference does not reach them:
+Those in `seam/mod.rs` were traced by reading their callers, and the CPU
+reference does not reach them:
 
 - **`linear::dense_stream_supported`** (in `dense_stream_groups`): its two
   callers are `dense_stream_load_held`, which takes a `&VulkanBackend`, and

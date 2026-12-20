@@ -13770,12 +13770,8 @@ tasks).
   at 0.027, the review's run). Nothing regressed. Fix: a way to pin the date for
   tests and measurements (a render option or a test-only clock in `infr-chat`),
   then use it in `cpu_act_quant`; not done here, to add no production surface in
-  a CPU slice. Goldens checked (2026-11-19): `cpu_golden_smollm3` renders
-  through `smollm3_render`, whose `/system_override` system message replaces the
-  dated block, and asserts the render has no `Today Date`; of the cached GGUFs
-  the CPU goldens use (Qwen3, Qwen3.5, gemma-3-1b, ERNIE, LFM3, Qwen3-30B-A3B,
-  ERNIE-21B), only SmolLM3's template contains `strftime_now`. gemma-4-E2B's
-  template was not checked (not cached here; its golden skips).
+  a CPU slice. gemma-4-E2B's template was not checked (not cached here; its
+  golden skips).
 - **The binary's file.** In the 2026-11-19 rounds
   (`docs/internals/cpu-activations.md`, "Speed with the exact sparse dot") a
   copy of the native binary ran 1.22% ahead of the original in 12 of 12
@@ -14237,26 +14233,9 @@ state into an `Err` at every wait. Still open:
   the recorded command buffer cannot do without re-recording or a host-side
   reset per token. Worth doing with a decode A/B to show its cost; until then
   this is the gap.
-- **The bounded wait costs decode about 0.4%; accepted for now (2026-11-19).** A
-  returned error is a better failure than a hang or a killed process.
-  Interleaved A/B against `main` (`086ebff0`), Qwen3-1.7B Q4_K_M, six rounds
-  each, no other session on the machine: tg128 476.87 against 478.59 t/s on the
-  RX 7900 XTX (branch lower in all six rounds) and 27.20 against 27.31 on the
-  integrated GPU (lower in five of six); pp512 11910 against 11970 and 231.38
-  against 231.66 (lower in four and six of six). About 7.5 µs per decode token
-  on the XTX and about 80 to 150 µs on the integrated GPU (two A/Bs). **The
-  cause is the fence wait itself on AMD's Windows driver, on both GPUs:** with
-  the fence still on the work's own submit but waited by `vkQueueWaitIdle`
-  instead, decode matched `main` (XTX 478.52 against 478.28, five rounds;
-  integrated GPU 27.31 against 27.30 with the branch at 27.24, six rounds). On
-  the XTX, waiting on the fence with no timeout (475.64), spinning on
-  `vkGetFenceStatus` for up to 5 ms first (476.45) and waiting on a timeline
-  semaphore (`vkWaitSemaphores`, no fence reset; 475.90) all cost the same as
-  the bounded wait, so it is how late the driver reports a fence or semaphore
-  signalled, not the timeout, the reset or a wake-up; the device-fault extension
-  made no difference (475.76 without it). Those four variants ran on the XTX
-  only. Why the integrated GPU pays ten to twenty times more per token is not
-  known. Alternatives for later:
+- About 7.5 µs per decode token on the XTX and about 80 to 150 µs on the
+  integrated GPU (two A/Bs). Why the integrated GPU pays ten to twenty times
+  more per token is not known. Alternatives for later:
   - `vkQueueWaitIdle` for the decode replay only, bounded from outside: a
     watchdog thread that, past the bound, reports the stuck submit and ends the
     process (the waiting thread cannot be released).
@@ -14267,8 +14246,6 @@ state into an `Err` at every wait. Still open:
     than two wait styles.
   - Not an option: bounding only every Nth token, because the others stay
     unbounded.
-
-  The experiment code is not in the tree.
 
 - **The missing-closing-timestamp check has no automated test.** It fired on
   real hardware in the three production runs of `internals/dispatch.md` section

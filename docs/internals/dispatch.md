@@ -760,3 +760,27 @@ cannot open submits, the overlap of timed dispatches, the dispatch-cap loop
 judging a forward the work bound already cut, the two states of the integrated
 GPU's SmolLM3 run, the RX 580's limit on the compute ring, and the checks that
 have no test.
+
+### What the bounded waits cost decode (2026-11-19)
+
+Recorded 2026-11-19, when the bounded waits were measured against `main`:
+
+**The bounded wait costs decode about 0.4%; accepted for now (2026-11-19).** A
+returned error is a better failure than a hang or a killed process. Interleaved
+A/B against `main` (`086ebff0`), Qwen3-1.7B Q4_K_M, six rounds each, no other
+session on the machine: tg128 476.87 against 478.59 t/s on the RX 7900 XTX
+(branch lower in all six rounds) and 27.20 against 27.31 on the integrated GPU
+(lower in five of six); pp512 11910 against 11970 and 231.38 against 231.66
+(lower in four and six of six). **The cause is the fence wait itself on AMD's
+Windows driver, on both GPUs:** with the fence still on the work's own submit
+but waited by `vkQueueWaitIdle` instead, decode matched `main` (XTX 478.52
+against 478.28, five rounds; integrated GPU 27.31 against 27.30 with the branch
+at 27.24, six rounds). On the XTX, waiting on the fence with no timeout
+(475.64), spinning on `vkGetFenceStatus` for up to 5 ms first (476.45) and
+waiting on a timeline semaphore (`vkWaitSemaphores`, no fence reset; 475.90) all
+cost the same as the bounded wait, so it is how late the driver reports a fence
+or semaphore signalled, not the timeout, the reset or a wake-up; the
+device-fault extension made no difference (475.76 without it). Those four
+variants ran on the XTX only.
+
+The experiment code is not in the tree.

@@ -10665,49 +10665,20 @@ run at `b8b45814` (before the per-call KV widen was removed), `infr` was at
 0.23x at d4096 (13.1 / 13.0 against 56.4 / 59.1) and 0.15x to 0.16x at d16384
 (3.72 / 3.65 against 23.8 / 23.7); not re-measured on that machine or model.
 
-**Where the time is (profile of `807302e1`, 2026-12-09).** samply, decode window
-self time over all threads (the last 4.0 s / 1.0 s of a tg32 run, against runs
-of about 4.1 s / 1.08 s), Ryzen 5 7600, 6 threads, `Qwen3-0.6B` (16 heads, 8 KV
-heads, head_dim 128, 28 layers): at d16384 `dot_n_f16_scalar` (QK) 42.4%,
-`axpy_f16_scalar` (PV) 33.3%, the attend body 11.3%, the pool's `worker_loop`
-3.1%, the weight GEMV 3.9%; at d4096 28.0%, 29.1%, 10.0%, 10.5% and 13.4%.
-Profiles: `~/infr-logs/b108/samply-807-d{4096,16384}.json.gz`, local to the 9060
-XT box.
-
 **Tried and parked: one task per KV head (2026-12-09).** Branch
 `rdna4-linux/b108-gqa-share` (`cc35e2a4`, on `3972a660`): one attention task
 serves every query head of a KV head so each K/V row is read once per group
 (`Dots::dot_mn_f16`, `Dots::axpy_m_f16`, one attend path for every group size,
 op_hashes group-1 cases blessed from the parent). Reviewed clean, full gate
-green, bit-identical. **Measured slower; do not land as is.** ABBA under
-`gatr perf` (`~/.cache/infr-b108/abba2.sh`: A = `3972a660`, B = `cc35e2a4`,
-llama-bench `db11654` between, `-r 3`), avg t/s per run:
-
-| cell        | A 1    | A 2    | B 1    | B 2    | llama.cpp         |
-| ----------- | ------ | ------ | ------ | ------ | ----------------- |
-| tg64 d0     | 122.15 | 122.59 | 121.61 | 122.58 | 131.39 / 131.58   |
-| pp512 d0    | 797.85 | 797.84 | 775.19 | 786.22 | 1041.48 / 1028.03 |
-| tg64 d4096  | 30.35  | 29.61  | 25.47  | 23.81  | 40.26 / 40.14     |
-| pp512 d4096 | 82.05  | 85.15  | 80.61  | 79.83  | 284.56 / 284.13   |
-
-tg64 d0 overlaps; the other three cells have both B runs below both A runs (tg64
-d4096 about −18%, pp512 d4096 about −4%, pp512 d0 about −2%). The run was
-stopped at a wrap-up after A's first tg64 d16384 run (7.80 t/s, `-r 2`); no
-d16384 or d32768 cell was completed. Why it loses is not established: the
-obvious candidate is that decode then runs `n_kv` tasks (8 here) over 6 threads,
-so two threads take two tasks each while four idle, against 16 tasks before; the
-extra KV reads it removes were evidently not the limit at d4096. What is owed:
-profile `cc35e2a4` to confirm the cause; a variant that keeps at least as many
-tasks as threads (split each group's key range, which changes the summation
-order and so goes through the tolerance gate, or share only when `n_kv` is a
-multiple of the thread count); then the full A/B at d0/4096/16384/32768 for tg64
-and pp512.
-
-**Prefill at depth, first measured (2026-12-09, same table).** With the CPU
-bench fixed (`3972a660`), `infr` pp512 at d4096 is 82.05 / 85.15 t/s against
-llama.cpp 284.56 / 284.13: 0.29x, a larger gap than decode's. pp512 at d0 is
-0.77x (797.85 / 797.84 against 1041.48 / 1028.03). Prefill at d16384 and d32768
-is not measured.
+green, bit-identical. **Measured slower; do not land as is.** Why it loses is
+not established: the obvious candidate is that decode then runs `n_kv` tasks (8
+here) over 6 threads, so two threads take two tasks each while four idle,
+against 16 tasks before; the extra KV reads it removes were evidently not the
+limit at d4096. What is owed: profile `cc35e2a4` to confirm the cause; a variant
+that keeps at least as many tasks as threads (split each group's key range,
+which changes the summation order and so goes through the tolerance gate, or
+share only when `n_kv` is a multiple of the thread count); then the full A/B at
+d0/4096/16384/32768 for tg64 and pp512.
 
 **Coverage gaps.**
 
@@ -10721,11 +10692,8 @@ is not measured.
   is above). The Bonsai model of the 2026-12-06 measurement is not re-measured
   either.
 
-**Unexplained.** The two llama.cpp runs at d16384 in the baseline before the
-change disagreed by 23% (10.90 and 8.39 t/s, reps 10.90 / 10.91 / 10.90 against
-8.39 / 8.38 / 8.39, loads 0.88 and 0.93;
-`~/infr-logs/b108/baseline-results.txt`). The later A/B measured 12.18 and
-11.53, which suggests 8.39 was the outlier; why it was low is not known.
+**Unexplained.** The later A/B measured 12.18 and 11.53, which suggests 8.39 was
+the outlier; why it was low is not known.
 
 ## Remaining-area review 2026-11-11
 
@@ -12401,12 +12369,8 @@ final build, 16 threads:
 
 - **Qwen3-1.7B pp512**: the per-op breakdown, and LFM3-1.7B's window in the same
   profile, are in `perf/cpu.md`.
-- **Attention.** Single-threaded on a Qwen3 pp512 layer (34.49 ms): taking the
-  `exp` out left 32.62 ms, taking the PV accumulation out as well left 20.37 ms,
-  so the q·k dots and their bookkeeping are about 60% and PV about a third
-  (measured with the PV chunking in place, which changed nothing and was
-  declined). A register-blocked q·k tile (several queries against several keys,
-  each dot keeping `dot`'s eight-lane FMA order so the result stays
+- **Attention.** A register-blocked q·k tile (several queries against several
+  keys, each dot keeping `dot`'s eight-lane FMA order so the result stays
   bit-identical) is the untried next step; what did not help is in
   `perf/cpu.md`, "Considered and declined, prefill and thread placement".
 - **Decode**: Qwen3-1.7B's tg128 against llama.cpp, and the single-threaded
@@ -12415,27 +12379,17 @@ final build, 16 threads:
   the serial ops between the GEMVs, and the activation quantization the q/k/v
   and gate/up Linears each redo on the same input (`quantize_q8` measured 1.27
   us per 2048-element row, so at most a fraction of a millisecond per token).
-- **A fresh process's first forward pays the mmap page-in**: about 3 s on
-  Qwen3-1.7B whatever the thread count (single-thread pp512's first rep is in
-  `perf/cpu.md`; 16 threads, pp64 first rep 20.18 t/s against 1076.55-1096.52),
-  so the soft faults serialize. `infr bench` pp runs no longer show it (the
-  warmup is the timed prompt itself; Qwen3-30B-A3B's first pp512 rep 417.37
-  against 415.36-418.04), but a real first request does. The CPU bench's warmup
-  is now a whole timed rep, so a MoE model's first tg rep no longer pays for
-  experts the one-token warmup never routed to (Qwen3-30B-A3B tg64 reps 3.68,
-  26.24, 25.24 and 3.66, 27.58, 27.68 before; 26.53, 27.02, 27.20 and 27.32,
-  27.43, 27.17 after). Windows gets no `WillNeed` hint (the `madvise` in
-  `Gguf::map_and_parse` is `cfg(unix)`); whether `PrefetchVirtualMemory` maps
-  pages in or only reads them into the standby list (the file is already cached
-  on a re-run, so the second would not help) was not tested.
+- **A fresh process's first forward pays the mmap page-in**: Windows gets no
+  `WillNeed` hint (the `madvise` in `Gguf::map_and_parse` is `cfg(unix)`);
+  whether `PrefetchVirtualMemory` maps pages in or only reads them into the
+  standby list (the file is already cached on a re-run, so the second would not
+  help) was not tested.
 - **Thread placement is Windows only.** The spin pool's threads select CPU sets
   naming one logical processor per allowed core
   (`infr_plat::cpu::spread_placement`) when they fit one per core. Linux and
   macOS have no placement in `infr_plat::cpu`, so the OS places the pool there;
-  whether Linux has the same SMT placement problem was not measured (B76). Under
-  a restricted affinity the placement stays inside it: `start /affinity 5` ran
-  Qwen3-1.7B on two threads, logical processors 0 and 2 at 98.46-100% and 1, 3
-  and 30 at 0-5.97% (`typeperf`). Not measured or not verified:
+  whether Linux has the same SMT placement problem was not measured (B76). Not
+  measured or not verified:
   - A hybrid part. The fastest-class preference is unit-tested only, and whether
     the default thread count should be the P-cores alone there (it counts every
     allowed core, so an 8P+16E part gets 24 threads, of which the E-cores may

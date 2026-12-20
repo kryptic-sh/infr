@@ -775,6 +775,47 @@ here (12.18, 11.53) against 10.90 and 8.39 in the earlier baseline suggests 8.39
 was the outlier, unexplained. Raw lines: `~/infr-logs/b108/abba-results.txt`
 (`== start 2026-12-08T21:15:18` block).
 
+The two llama.cpp runs at d16384 in the baseline before the change disagreed by
+23% (10.90 and 8.39 t/s, reps 10.90 / 10.91 / 10.90 against 8.39 / 8.38 / 8.39,
+loads 0.88 and 0.93; `~/infr-logs/b108/baseline-results.txt`).
+
+### Profile after the fix, and one task per KV head (2026-12-09)
+
+Recorded 2026-12-09: a profile of the fix as landed (`807302e1`), and the parked
+branch `rdna4-linux/b108-gqa-share` (`cc35e2a4`, on `3972a660`, one attention
+task per KV head) measured against its parent, with the same scripts under
+`~/.cache/infr-b108/` and llama-bench `db11654` as the A/B above.
+
+**Where the time is (profile of `807302e1`, 2026-12-09).** samply, decode window
+self time over all threads (the last 4.0 s / 1.0 s of a tg32 run, against runs
+of about 4.1 s / 1.08 s), Ryzen 5 7600, 6 threads, `Qwen3-0.6B` (16 heads, 8 KV
+heads, head_dim 128, 28 layers): at d16384 `dot_n_f16_scalar` (QK) 42.4%,
+`axpy_f16_scalar` (PV) 33.3%, the attend body 11.3%, the pool's `worker_loop`
+3.1%, the weight GEMV 3.9%; at d4096 28.0%, 29.1%, 10.0%, 10.5% and 13.4%.
+Profiles: `~/infr-logs/b108/samply-807-d{4096,16384}.json.gz`, local to the 9060
+XT box.
+
+ABBA under `gatr perf` (`~/.cache/infr-b108/abba2.sh`: A = `3972a660`, B =
+`cc35e2a4`, llama-bench `db11654` between, `-r 3`), avg t/s per run:
+
+| cell        | A 1    | A 2    | B 1    | B 2    | llama.cpp         |
+| ----------- | ------ | ------ | ------ | ------ | ----------------- |
+| tg64 d0     | 122.15 | 122.59 | 121.61 | 122.58 | 131.39 / 131.58   |
+| pp512 d0    | 797.85 | 797.84 | 775.19 | 786.22 | 1041.48 / 1028.03 |
+| tg64 d4096  | 30.35  | 29.61  | 25.47  | 23.81  | 40.26 / 40.14     |
+| pp512 d4096 | 82.05  | 85.15  | 80.61  | 79.83  | 284.56 / 284.13   |
+
+tg64 d0 overlaps; the other three cells have both B runs below both A runs (tg64
+d4096 about −18%, pp512 d4096 about −4%, pp512 d0 about −2%). The run was
+stopped at a wrap-up after A's first tg64 d16384 run (7.80 t/s, `-r 2`); no
+d16384 or d32768 cell was completed.
+
+**Prefill at depth, first measured (2026-12-09, same table).** With the CPU
+bench fixed (`3972a660`), `infr` pp512 at d4096 is 82.05 / 85.15 t/s against
+llama.cpp 284.56 / 284.13: 0.29x, a larger gap than decode's. pp512 at d0 is
+0.77x (797.85 / 797.84 against 1041.48 / 1028.03). Prefill at d16384 and d32768
+is not measured.
+
 ## The bottleneck ranking (why the list is ordered as it is)
 
 1. **Fewer bytes (native quant coverage)** — dominant decode lever.
@@ -1062,6 +1103,23 @@ Entry dated 2026-11-14, re-measured 2026-11-15; Windows CPU, 16 threads,
   Single-threaded it is level: 31.66 against 31.82 tg32.
 - A fresh process's first forward: single-thread pp512 first rep 70.37 t/s
   against 118.05–118.16 warm.
+- **Attention.** Single-threaded on a Qwen3 pp512 layer (34.49 ms): taking the
+  `exp` out left 32.62 ms, taking the PV accumulation out as well left 20.37 ms,
+  so the q·k dots and their bookkeeping are about 60% and PV about a third
+  (measured with the PV chunking in place, which changed nothing and was
+  declined).
+- **A fresh process's first forward pays the mmap page-in**: about 3 s on
+  Qwen3-1.7B whatever the thread count (16 threads, pp64 first rep 20.18 t/s
+  against 1076.55-1096.52), so the soft faults serialize. `infr bench` pp runs
+  no longer show it (the warmup is the timed prompt itself; Qwen3-30B-A3B's
+  first pp512 rep 417.37 against 415.36-418.04), but a real first request does.
+  The CPU bench's warmup is now a whole timed rep, so a MoE model's first tg rep
+  no longer pays for experts the one-token warmup never routed to (Qwen3-30B-A3B
+  tg64 reps 3.68, 26.24, 25.24 and 3.66, 27.58, 27.68 before; 26.53, 27.02,
+  27.20 and 27.32, 27.43, 27.17 after).
+- Under a restricted affinity the placement stays inside it: `start /affinity 5`
+  ran Qwen3-1.7B on two threads, logical processors 0 and 2 at 98.46-100% and 1,
+  3 and 30 at 0-5.97% (`typeperf`).
 
 #### Considered and declined, prefill and thread placement
 

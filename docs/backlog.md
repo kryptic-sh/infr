@@ -5129,13 +5129,12 @@ In order:
    models have one); the XTX's cells against llama.cpp are in
    `docs/perf/devices/rx7900xtx-radv.md`. The profile, not the throughput, says
    which ops degrade with depth.
-2. **Attention at depth.** B15 (`attn_decode` loses on gemma above d16384), B7
-   (decode at depth: the design still open), the split-K and flash prefill
-   policies at long `kv_len`, and B108 on the CPU (decode attention at depth).
-   The kernel half of the prefill work is `docs/plan/27-attention-at-depth.md`
-   (S3 and S7 not built); what is measured is in
-   `docs/perf/vulkan-long-context.md`, "Flash prefill at depth: what limits the
-   kernel".
+2. **Attention at depth.** B7 (decode at depth: the design still open), the
+   split-K and flash prefill policies at long `kv_len`, and B108 on the CPU
+   (decode attention at depth). The kernel half of the prefill work is
+   `docs/plan/27-attention-at-depth.md` (S3 and S7 not built); what is measured
+   is in `docs/perf/vulkan-long-context.md`, "Flash prefill at depth: what
+   limits the kernel".
 3. **Turn-to-turn reuse.** An agent resends the same growing prefix, so KV
    prefix reuse across requests in `infr serve` decides the time to first token:
    check what is reused today, how far it reaches, and what breaks it.
@@ -6871,7 +6870,8 @@ RING cache on a `window == 0` layer (unreachable today — only SWA layers are
 allocated as rings — and the static gate's row bound rejects it rather than
 assuming).
 
-The one place the specialization LOSES is gemma above d16384 — see B15.
+Gemma above d16384 was the one place it lost (1.5% at d32768); a 2026-12-20
+re-measure found the loss gone (`docs/perf/devices/rx7900xtx-radv.md`).
 
 ### B8 — what is still ESTIMATED after the measured-fit slice
 
@@ -7327,48 +7327,6 @@ time or hardware, not difficulty.
   streams or pages. A model that does not fit this card would cover both;
   `INFR_CACHE=<size>` forces the streaming path but with the caller's budget,
   not the derived one.
-
-### B15 — `attn_decode` crosses over and LOSES on gemma above d16384
-
-**Tag:** measured 2026-08-02 · **Blocked on:** a decision — gate the
-specialization, or accept 1.5% at deep context on gemma
-
-`attn_decode` (B7 slices 3a/3b) is bit-identical to `attn_partial` and leaner on
-paper (96 VGPRs / 3072 B LDS against 120 / 5120), and it wins at every depth
-measured before this one. On **gemma-3-12b at d32768 it loses 1.5%** (tg128 70.8
-/ 70.8 / 70.6 / 70.6 ON against 71.9 / 71.9 / 71.7 / 71.7 OFF).
-
-**Why gemma and not qwen35, at the same head dim and the same depth.** Both are
-`nh=16 hd=256`, so both grids move the same 537 MB per layer-token — but gemma
-has `nkv=8` where qwen35 has `nkv=4`, so gemma's UNIQUE KV footprint is 268 MB
-against 134 MB and it gets half the re-read reuse out of the 96 MB Infinity
-Cache. Achieved rate at d32768: qwen35 537 MB / 152.9 µs = **3.5 TB/s**
-(cache-served, and the specialization wins 1.09× there); gemma 537 MB / 335.7 µs
-= **1.6 TB/s**, far closer to DRAM. HYPOTHESIS, consistent with all the data but
-NOT directly instrumented (no counter was read): the leaner kernel's extra
-occupancy — 16 waves/SIMD against 12 — helps while the kernel is
-occupancy/latency-limited and hurts once it is streaming-bound, because more
-concurrent streams cost locality. Reading RGP/`RADV` memory counters on the two
-builds at d32768 would settle it.
-
-**The options.** (a) Leave it: 1.5% on one model at one depth, against 4–7% on
-Qwen3-30B-A3B and 1.09× on the qwen35 kernel. (b) Gate `attn_decode` on
-something that predicts the regime — the crossover tracks `kv_len * nkv * hd`
-against cache size, not depth alone, so a depth threshold would be wrong on
-qwen35, which is still gaining at d32768. (c) Chase the occupancy hypothesis and
-fix the kernel rather than gate it. Nothing here is urgent; it is recorded so
-the next profile does not rediscover it as a mystery.
-
-**Re-measure first.** The figures above predate `attn_decode` changes: 6f9b959c
-(K/V shared across a GQA group in decode, `attn_split.decode_gqa_heads`, 2 by
-default on every device, so the RX 7900 XTX runs it), and three chunk-policy
-changes that touch both legs (`attn_decode.comp` and `attn_partial.comp`):
-77772b05 (chunk floor 16, not 64), 5b2206d3 (the split-K chunk may grow to the
-kernel's stage bound) and afafc120 (chunk capped at `SC_MAX`). Re-measure
-gemma-3-12b at d16384 and d32768, ON against `attn_decode.enabled=false`, before
-acting on the options; the crossover may be gone. The profile behind the figures
-is in `docs/perf/vulkan-long-context.md`, "Why the `attn_decode` gains are
-model-shaped (`backlog.md` B7)".
 
 ### B17 — the submit splitter arms for real on Qwen3.6-27B at d4096
 

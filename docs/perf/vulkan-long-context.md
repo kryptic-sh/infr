@@ -842,13 +842,16 @@ at d32768 `attn_decode_hd256` beats `attn_partial_bda` 152.9 vs 167.0 µs on
 qwen35. Gemma's 40 SWA layers are window-capped (18.4 µs flat from d4096 to
 d32768), so most of its layers cannot grow with depth.
 
-The one place the specialization loses is gemma above d16384. Its 8 global
-layers scale hard enough that `attn_decode` scales 14% worse with depth than the
-kernel it replaced there; it crosses over between d16384 and d32768 and loses
-1.5% at d32768 (gemma-3-12b tg128 70.8 against 71.9). Backlog `B15` holds the
-open decision while it is open.
+On 2026-08-02 the one place the specialization lost was gemma above d16384. Its
+8 global layers scaled hard enough that `attn_decode` scaled 14% worse with
+depth than the kernel it replaced there; it crossed over between d16384 and
+d32768 and lost 1.5% at d32768 (gemma-3-12b tg128 70.8 against 71.9).
+Re-measured 2026-12-20 at `b506b08d`, the loss is gone: `ON/OFF` is 1.009 at
+d16384 and 1.000 at d32768
+([`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md), "2026-12-20:
+`attn_decode.enabled` A/B (gemma-3-12b)").
 
-Recorded 2026-08-02, for backlog B15, from the profiled runs
+Recorded 2026-08-02, for the crossover study, from the profiled runs
 (`INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1`) of the same 2026-08-02 A/B: ON is the
 decode-only `attn_decode` family, OFF the general `attn_partial_bda`
 (`INFR_NO_ATTN_DECODE=1` then, `attn_decode.enabled=false` now).

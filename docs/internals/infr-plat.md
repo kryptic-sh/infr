@@ -23,6 +23,7 @@ it that way.
 
 | module      | capability                                     |
 | ----------- | ---------------------------------------------- |
+| `cache`     | data-cache sizes and sharing per level         |
 | `cpu`       | physical core count, compute-thread placement  |
 | `fileio`    | positioned reads and writes                    |
 | `link`      | the content-addressed store's link step        |
@@ -33,6 +34,18 @@ it that way.
 | `proc`      | process liveness                               |
 | `signal`    | `SIGINT` / `SIGTERM`, or the local equivalent  |
 | `stdin`     | an interruptible byte read from fd 0           |
+
+`cache` reads the OS's report on each OS that has one: Windows
+(`GetLogicalProcessorInformationEx`), Linux (the sysfs walk under
+`/sys/devices/system/cpu`) and macOS (`sysctlbyname`: per performance level on
+Apple silicon, `hw.cacheconfig` on Intel Macs). Elsewhere, where the OS answers
+nothing usable, and on 32-bit Windows (the record layout it reads is 64-bit), it
+tries CPUID on x86 and then a fallback. The Linux sysfs walk is tested against a
+fixture tree on every platform. The macOS reading is tested against recorded M1
+and Intel Mac values on every platform (`macos_sysctl_values_read`).
+`this_host_reports_its_caches` checks the live host on Windows, Linux and macOS:
+against real sysfs on CI's Linux jobs, and on the `macos-15` leg (a one-level
+Apple-silicon guest, its L2 shared by its 3 processors).
 
 ## What must not be sanded off
 
@@ -68,6 +81,17 @@ case is documented at its definition rather than smoothed over:
 - **`proc::pid_alive`** answers `true` where there is no probe — losing a
   tripwire rather than reporting a live process as dead. A new platform should
   get a real probe, not inherit that arm.
+- **`cache::available`** is `std::thread::available_parallelism`, and 1 when
+  that errs. It is the processor count of `Caches::fallback` and of the CPUID
+  reading, and off Windows it is also the affinity: `cpu::allowed_logical` is
+  `imp::allowed_logical().unwrap_or_else(cache::available)`, and the non-Windows
+  arm returns `None`. infr-cpu passes that to `Caches::per_thread` to size the
+  prefill blocking. `Caches::share` gives a smaller `allowed` a smaller share
+  (`ceil(threads · l / allowed)` workers on an instance), so a cgroup CPU quota,
+  which std counts as a narrower affinity on Linux, makes the blocks smaller.
+  The over-count cases std documents (a sandbox that hides the affinity or the
+  quota, a VM with CPU limits) would make them larger, up to `Caches::logical`,
+  which `share` clamps `allowed` to. None of those cases was tested.
 
 `fileio::write_all_at` is deliberately **not** in that list: std's unix
 `write_all_at` loops internally over short writes and `EINTR`, and Windows has

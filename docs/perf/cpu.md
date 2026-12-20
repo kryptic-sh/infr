@@ -593,16 +593,19 @@ the median of the three runs' medians, the ratios their range:
 Every wider tile beats four at every `nb`, on both formats: 2 to 12% on Q4_K,
 0.5 to 10% on Q6_K. Eight beats six almost everywhere; on Q4_K six wins at nb
 48, 64 and 80 by about 1% but loses at 56 and 100, a pattern with no trend in
-the group's size, so no break point by `nb` was taken. The time per super-block
-per token does not rise as the group outgrows L1d (8.4 to 303 KiB): there is no
-L1 ceiling for S4's reduction split to win back.
+the group's size, so no break point by `nb` was taken. A packed 8-row group is
+about 11 bytes per input element, so past roughly 4K inputs it no longer fits
+L1d. The time per super-block per token does not rise as the group outgrows L1d
+(8.4 to 303 KiB): there is no L1 ceiling to win back, which is why plan 21 S4
+(splitting the reduction) was closed.
 
 On a Ryzen 5 7600 (Zen 4, Linux), the same microbench at `9a03ac20`, pinned,
 median of three runs solo and of six with the SMT sibling busy: Q6_K six tokens
 6 to 8% faster than four at every `nb` and eight 5 to 6%, so six is best there;
 Q4_K eight 0.5 to 5% faster (mostly 1.5 to 3% from nb 8 up), six 0 to 2%. No L1
-ceiling either, solo or paired; the paired run took about 1.95× the solo time,
-flat in `nb`, so the shared VNNI and load ports limit it, not L1.
+ceiling either, solo or paired, up to 145 KiB groups; the paired run took about
+1.95× the solo time, flat in `nb`, so the shared VNNI and load ports limit it,
+not L1.
 
 **End to end.** One release build of this change, the setting at 4, 6 and 8 (and
 unset, then a variant that chose six for Q4_K rows of 48 or more super-blocks,
@@ -769,15 +772,16 @@ or idle; an inference from the frame, not confirmed), so at d4096 attention is
 the main cost but the weights are not negligible.
 
 `infr` is still below llama.cpp at depth; the remaining attention time is the QK
-dots and the attend body, not profiled after the fix (see `backlog.md` B108).
-Not measured: decode at d32768, and prefill at depth. The llama.cpp d16384 pair
-here (12.18, 11.53) against 10.90 and 8.39 in the earlier baseline suggests 8.39
-was the outlier, unexplained. Raw lines: `~/infr-logs/b108/abba-results.txt`
-(`== start 2026-12-08T21:15:18` block).
+dots, the PV axpy (`axpy_f16_scalar`) and the attend body, profiled after the
+fix in "Profile after the fix, and one task per KV head" below. Not measured:
+decode at d32768, and prefill at d16384 / d32768.
 
 The two llama.cpp runs at d16384 in the baseline before the change disagreed by
 23% (10.90 and 8.39 t/s, reps 10.90 / 10.91 / 10.90 against 8.39 / 8.38 / 8.39,
-loads 0.88 and 0.93; `~/infr-logs/b108/baseline-results.txt`).
+loads 0.88 and 0.93; `~/infr-logs/b108/baseline-results.txt`). The llama.cpp
+d16384 pair here (12.18, 11.53) against 10.90 and 8.39 in the earlier baseline
+suggests 8.39 was the outlier, unexplained. Raw lines:
+`~/infr-logs/b108/abba-results.txt` (`== start 2026-12-08T21:15:18` block).
 
 ### Profile after the fix, and one task per KV head (2026-12-09)
 
@@ -1101,25 +1105,25 @@ Entry dated 2026-11-14, re-measured 2026-11-15; Windows CPU, 16 threads,
   box was shared); the 2048×7680 gate/up took 148.70–165.23 ms of it.
 - Qwen3-1.7B tg128: 56.72–56.83 t/s against llama.cpp's 59.88–60.24.
   Single-threaded it is level: 31.66 against 31.82 tg32.
-- A fresh process's first forward: single-thread pp512 first rep 70.37 t/s
-  against 118.05–118.16 warm.
 - **Attention.** Single-threaded on a Qwen3 pp512 layer (34.49 ms): taking the
   `exp` out left 32.62 ms, taking the PV accumulation out as well left 20.37 ms,
   so the q·k dots and their bookkeeping are about 60% and PV about a third
   (measured with the PV chunking in place, which changed nothing and was
   declined).
-- **A fresh process's first forward pays the mmap page-in**: about 3 s on
-  Qwen3-1.7B whatever the thread count (16 threads, pp64 first rep 20.18 t/s
-  against 1076.55-1096.52), so the soft faults serialize. `infr bench` pp runs
-  no longer show it (the warmup is the timed prompt itself; Qwen3-30B-A3B's
-  first pp512 rep 417.37 against 415.36-418.04), but a real first request does.
-  The CPU bench's warmup is now a whole timed rep, so a MoE model's first tg rep
-  no longer pays for experts the one-token warmup never routed to (Qwen3-30B-A3B
+- A fresh process's first forward pays the mmap page-in: single-thread pp512
+  first rep 70.37 t/s against 118.05–118.16 warm; about 3 s on Qwen3-1.7B
+  whatever the thread count (16 threads, pp64 first rep 20.18 t/s against
+  1076.55-1096.52), so the soft faults serialize. `infr bench` pp runs no longer
+  show it (the warmup is the timed prompt itself; Qwen3-30B-A3B's first pp512
+  rep 417.37 against 415.36-418.04), but a real first request does. The CPU
+  bench's warmup is now a whole timed rep, so a MoE model's first tg rep no
+  longer pays for experts the one-token warmup never routed to (Qwen3-30B-A3B
   tg64 reps 3.68, 26.24, 25.24 and 3.66, 27.58, 27.68 before; 26.53, 27.02,
   27.20 and 27.32, 27.43, 27.17 after).
-- Under a restricted affinity the placement stays inside it: `start /affinity 5`
-  ran Qwen3-1.7B on two threads, logical processors 0 and 2 at 98.46-100% and 1,
-  3 and 30 at 0-5.97% (`typeperf`).
+- Under a restricted affinity the spin pool's CPU-set placement
+  (`infr_plat::cpu::spread_placement`) stays inside it: `start /affinity 5` ran
+  Qwen3-1.7B on two threads, logical processors 0 and 2 at 98.46-100% and 1, 3
+  and 30 at 0-5.97% (`typeperf`).
 
 #### Considered and declined, prefill and thread placement
 

@@ -10655,24 +10655,20 @@ it did and decided is in `docs/server.md`, "Tokenization". What still differs:
 measurement (profile, A/B tables, method) is in `perf/cpu.md`, "Decode attention
 at depth (B108)".
 
-**The gap that is left.** On a Ryzen 5 7600 (6 threads, `Qwen3-0.6B` `Q4_K_M`,
-`gatr perf`, 2026-12-08) `infr` decodes at 0.75x of llama.cpp at d4096 (30.34
-and 30.14 t/s against 40.44 and 40.06) and 0.67x at d16384 (7.97 and 7.79
-against 12.18 and 11.53). At d0 it is 0.94x (122.74 and 123.15 against 129.99
-and 131.49). On the 2026-12-06 Ryzen 9 9950X3D, `Ternary-Bonsai-1.7B` `Q2_0_g64`
-run at `b8b45814` (before the per-call KV widen was removed), `infr` was at
-0.35x to 0.37x at d0 (45.5 / 45.3 t/s against llama.cpp 129.5 / 122.4), 0.22x to
-0.23x at d4096 (13.1 / 13.0 against 56.4 / 59.1) and 0.15x to 0.16x at d16384
-(3.72 / 3.65 against 23.8 / 23.7); not re-measured on that machine or model.
+**The gap that is left.** On a Ryzen 5 7600 (6 threads, `Qwen3-0.6B` `Q4_K_M`)
+`infr` decodes at 0.75x of llama.cpp at d4096 and 0.67x at d16384, and 0.94x at
+d0 (`perf/cpu.md`, "Decode attention at depth (B108)").
 
 **Tried and parked: one task per KV head (2026-12-09).** Branch
 `rdna4-linux/b108-gqa-share` (`cc35e2a4`, on `3972a660`): one attention task
 serves every query head of a KV head so each K/V row is read once per group
 (`Dots::dot_mn_f16`, `Dots::axpy_m_f16`, one attend path for every group size,
 op_hashes group-1 cases blessed from the parent). Reviewed clean, full gate
-green, bit-identical. **Measured slower; do not land as is.** Why it loses is
-not established: the obvious candidate is that decode then runs `n_kv` tasks (8
-here) over 6 threads, so two threads take two tasks each while four idle,
+green, bit-identical. **Measured slower; do not land as is.** The tg64 d4096
+cell fell from 30.35 and 29.61 t/s to 25.47 and 23.81, about −18%
+(`perf/cpu.md`, "Profile after the fix, and one task per KV head"). Why it loses
+is not established: the obvious candidate is that decode then runs `n_kv` tasks
+(8 here) over 6 threads, so two threads take two tasks each while four idle,
 against 16 tasks before; the extra KV reads it removes were evidently not the
 limit at d4096. What is owed: profile `cc35e2a4` to confirm the cause; a variant
 that keeps at least as many tasks as threads (split each group's key range,
@@ -10689,11 +10685,9 @@ d0/4096/16384/32768 for tg64 and pp512.
   as long as `KV_WIDEN_CHUNK`. A case that materializes an f16 prefix (an
   emulation-rounded K) past one chunk would close it.
 - Not measured: decode at d32768, and prefill at d16384 / d32768 (pp512 at d4096
-  is above). The Bonsai model of the 2026-12-06 measurement is not re-measured
-  either.
-
-**Unexplained.** The later A/B measured 12.18 and 11.53, which suggests 8.39 was
-the outlier; why it was low is not known.
+  is in `perf/cpu.md`, "Profile after the fix, and one task per KV head"). The
+  Bonsai model of the 2026-12-06 measurement (`perf/cpu.md`,
+  "Ternary-Bonsai-1.7B Q2_0 against llama.cpp") is not re-measured either.
 
 ## Remaining-area review 2026-11-11
 
@@ -12367,8 +12361,6 @@ level with llama.cpp on Qwen3-1.7B and LFM3-1.7B Q4_K_M and decode is within
 about 6%. What is left, from `INFR_PROF_OPS=1` on one warm pp512 forward of the
 final build, 16 threads:
 
-- **Qwen3-1.7B pp512**: the per-op breakdown, and LFM3-1.7B's window in the same
-  profile, are in `perf/cpu.md`.
 - **Attention.** A register-blocked q·k tile (several queries against several
   keys, each dot keeping `dot`'s eight-lane FMA order so the result stays
   bit-identical) is the untried next step; what did not help is in
@@ -12416,9 +12408,6 @@ final build, 16 threads:
   expansion (`q6k_pack_group_into` is scalar bit-fiddling, paid per call per
   group); a 16-row by 4-token GEMM tile (one activation broadcast feeding two
   weight vectors) for the packed K-quant GEMM.
-
-**Considered and declined (2026-11-15):** recorded in `docs/perf/cpu.md`,
-"Considered and declined, prefill and thread placement".
 
 ### B174 — the loose MoE prefill comparison passes a Vulkan router that ignores the bias (2026-11-14)
 
@@ -14519,12 +14508,14 @@ The CPU backend's kernel settings are single global values
 `kernels.cpu.moe_largest_first`, the decode-once route choices in
 `crates/infr-cpu/src/lib.rs`), so a setting that wins on one CPU and loses on
 another, or wins for one weight format and not another, has no home. Two
-measured cases need one (B235): the packed GEMM's token tile, where six beats
-eight for Q6_K on the Ryzen 5 7600 (Zen 4) and loses to it on the Ryzen 9
-9950X3D (Zen 5); and the MoE expert blocking, which may pay at the AVX2 tier
-only. The Vulkan backend already has the shape: a table of rows keyed by device
-facts, with per-format parameters (`mmv_mw.decode_int8@q4_k`) and recorded
-evidence (`crates/infr-vulkan/src/tuning/table.toml`). The CPU equivalent is
+measured cases need one (`perf/cpu.md`, "Packed GEMM token tiles, measured" and
+"MoE expert GEMMs: blocking and task order, measured"): the packed GEMM's token
+tile, where six beats eight for Q6_K on the Ryzen 5 7600 (Zen 4) and loses to it
+on the Ryzen 9 9950X3D (Zen 5) (whether Q4_K follows on Zen 4 is open); and the
+MoE expert blocking, which may pay at the AVX2 tier only. The Vulkan backend
+already has the shape: a table of rows keyed by device facts, with per-format
+parameters (`mmv_mw.decode_int8@q4_k`) and recorded evidence
+(`crates/infr-vulkan/src/tuning/table.toml`). The CPU equivalent is
 two-dimensional (owner, 2026-12-01): **per CPU and per data type**. A CPU has no
 driver layer, and the CPU model already determines its architecture and ISA, so
 rows key on the CPU model alone (an AVX2-only part is simply a CPU whose row
@@ -14579,21 +14570,6 @@ The prefill `Op::Linear` blocking (`crates/infr-cpu/src/prefill.rs`, sized from
   the ubatch raised to the prompt (`perf/cpu.md`). Attention is most of those
   runs, so a few-percent effect inside the Linears is not resolved; a per-op
   profile of the Linears at depth would settle it.
-- **The innermost level is not sized to L1, and need not be.** A packed 8-row
-  group is about 11 bytes per input element, so past roughly 4K inputs it no
-  longer fits L1d; but the single-thread microbench
-  (`repack::bench::packed_gemm_time_by_reduction_length`) shows no rise in time
-  per super-block per token up to 303 KiB groups on the Ryzen 9 9950X3D or 145
-  KiB on the Ryzen 5 7600 (solo and with the SMT sibling busy), so splitting the
-  reduction has nothing to win (plan 21 S4, closed). The token tile it ran with
-  is now `kernels.cpu.packed_tile`, default eight (S4b); the 7600 favours six on
-  Q6_K in that microbench. End to end on the 7600, six is level with eight at
-  pp512/pp2048 and ahead on real text, by 3.5% on Qwen3-1.7B Q6_K (every round)
-  and 2.3% on Q4_K_M (`perf/cpu.md`). On the 9950X3D the same Q6_K comparison
-  (Qwen3-1.7B and Qwen3-8B Q6_K, six rounds) has eight ahead of six in every
-  cell by 0.5 to 2.7%, so a per-format default is ruled out. Open: a per-CPU
-  default (six for Q6_K on Zen 4), which needs a CPU property to key it on that
-  the two measured boxes actually differ by, and whether Q4_K follows on Zen 4.
 - **The MoE expert GEMMs' blocking and largest-first order are off by default**
   (`kernels.cpu.moe_blocking`, `kernels.cpu.moe_largest_first`; plan 21 S3).
   Both are bit-identical. On the 9950X3D the blocking gained on `infr bench`'s
@@ -14607,22 +14583,10 @@ The prefill `Op::Linear` blocking (`crates/infr-cpu/src/prefill.rs`, sized from
   the i7-1355U and chunks larger than the 1024-row default. Why largest-first
   loses was not investigated; a guess is that it puts the small, weight-bound
   buckets' tasks together at the end, where they contend for memory bandwidth.
-- **OS arms run here: Windows, Linux and Apple silicon.** The Linux sysfs walk
-  is tested against a fixture tree on every platform, and CI's Linux jobs run
-  `this_host_reports_its_caches` against real sysfs. The macOS `sysctlbyname`
-  reading (per performance level on Apple silicon, `hw.cacheconfig` on Intel
-  Macs) is tested against recorded M1 and Intel Mac values on every platform
-  (`macos_sysctl_values_read`), and `this_host_reports_its_caches` passed on
-  CI's `macos-15` leg (a one-level Apple-silicon guest, its L2 shared by its 3
-  processors; plan 21 S6). Intel Macs have no runner here, so that arm stays
-  fixture-only. The CPUID fallback was cross-checked against Windows' report on
-  the 9950X3D only.
-- **Process affinity on Linux** comes from `std::thread::available_parallelism`,
-  which also counts a cgroup CPU quota as a narrower affinity; that errs toward
-  smaller blocks, never larger.
-- **No cache counters.** `perf` is still not installed on the dev box, so the
-  gain (about 2% on Qwen3-1.7B Q4_K_M) is a throughput figure, not a measured
-  drop in L3 traffic.
+- **Two cache-detection arms are not covered** (the rest is in
+  `docs/internals/infr-plat.md`, "What it owns"): the Intel-Mac `hw.cacheconfig`
+  arm has no runner here and stays fixture-only, and the CPUID fallback was
+  cross-checked against Windows' report on the 9950X3D only.
 
 ### B236 — Q8_0 prefill on the decode-once route at AVX-512: declined for now (2026-11-30)
 

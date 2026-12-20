@@ -1781,15 +1781,16 @@ an NVIDIA Ada or Blackwell run. Default: off.
 `attn_pv_warp` (BN=128) for P·V. Off, each stage takes its 4-warp build
 (`attn_qk`, `attn_pv`).
 
-The non-flash coopmat tier (`nonfa_route`) now picks, for a chunk that passes
-its other gates: the 4-byte f32 score tile where it and the split-K partial
-scratch bind; else split-K (f32 scores) where its partials bind, with the
-smallest chunk of 512 or 1024 keys that fits (`nonfa_refused_split_chunk`); else
-the f16-score build of the tier (`attn_qk{,_warp}_s16`, `attn_softmax_s16`, 2
-bytes a score), which is the kernel and the accuracy main had; else the tiers
-below it, which fail where main failed (the f16 tile does not bind either): an
-error from `lower_op` where split-K cannot stage the chunk either (64 rows of 16
-heads past 2,096,896 keys), as main's tile allocation was.
+Not a parameter: the route of the non-flash coopmat attention tier
+(`nonfa_route` in `adapter.rs`) picks, for a chunk that passes its other gates,
+the 4-byte f32 score tile where it and the split-K partial scratch bind; else
+split-K (f32 scores) where its partials bind, with the smallest chunk of 512 or
+1024 keys that fits (`nonfa_refused_split_chunk`); else the f16-score build of
+the tier (`attn_qk{,_warp}_s16`, `attn_softmax_s16`, 2 bytes a score), which are
+the kernels and the accuracy the tier had before the 4-byte tile; else the tiers
+below it, which fail where the f16 tile does not bind either, as they did
+before: an error from `lower_op` where split-K cannot stage the chunk either (64
+rows of 16 heads past 2,096,896 keys).
 
 `mla.sg_enabled` (default `true`) lets DeepSeek MLA attention take the subgroup
 single-pass tier (`mla.comp`'s `-DMLA_SG` builds) on a device that can pin

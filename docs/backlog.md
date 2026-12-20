@@ -986,7 +986,10 @@ v0.7.0), so no shipped CLI or server build reaches this. Related entries:
 B-METAL-ARGMAX-ROWS (MTP on Metal), and the bullet on MTP verify on a MoE model
 with `mmv_mw.moe_float` in B-DECISIONS-2026-11-26, the same decode/verify
 bit-identity class on the Linear side. When MTP is revisited, a verify batch
-(`Graph::mtp_verify`) has to score its rows as the decode step does:
+(`Graph::mtp_verify`) has to score its rows as the decode step does. Keeping a
+batch below `SPLIT_K_ROW_LIMIT` rows off flash, nc_fa and the rows-batched tier
+(`flash_prefill_admits`, `nc_fa_admits`, `batched_attn_ok`) is done, see
+`docs/models/mtp.md`, "How infr runs it". What is left:
 
 - **Left as it was, by design:** a verify batch of `SPLIT_K_ROW_LIMIT` rows or
   more (the MTP prime, one un-chunked verify over the whole prompt) still takes
@@ -995,7 +998,7 @@ bit-identity class on the Linear side. When MTP is revisited, a verify batch
   the prompt.
 - **Gap, no end-to-end test:** `mtp_spec_matches_target_only_greedy`
   (`crates/infr-llama/tests/cpu_backend.rs`) never reaches 8192 keys, so it
-  exercises none of these guards, and it already fails at shallow depth on int8
+  exercises none of those guards, and it already fails at shallow depth on int8
   decode noise (its own doc). Nothing runs MTP against plain greedy at depth.
 - **Not fixed, can still break bit-identity** (reviewer's findings, not
   confirmed on a device): with a Q8 KV cache, decode reads Q8 natively while a
@@ -1578,20 +1581,23 @@ the chunk's rows across several split-K dispatches so each partials buffer fits,
 or bound the prefill microbatch by depth where the placement reserve is
 computed. Not decided.
 
-What is left, and no new error is:
+The route the non-flash coopmat tier takes for a chunk whose non-flash score
+tile does not bind is in `docs/kernel-tuning.md` (`nonfa_route`, beside
+`attn_nonfa`). What is left (none of it a new error):
 
-- **Slower, unmeasured:** a chunk whose tile fit main's 2-byte layout but not
-  the 4-byte one and whose split-K partials bind ran the non-flash tier on main
-  and runs split-K now (1024 rows, head dim 256: 65,536 to 130,816 padded keys
-  for 16 heads, 43,776 to 87,296 for 24). Split-K is probably slower there, and
-  more accurate. Nothing deeper than d32k is measured.
-- **Unverified on a device:** the f16-score build serves 1024 rows of 16 heads
-  at head dim 512 from 130,049 to 130,816 keys, and chunks of 64 rows past
-  1,048,576 keys (to 2,096,896 at 16 heads), where split-K cannot bind or stage.
-  It is built, its precision table row and tokens are checked, and the routing
-  is tested, but no GPU ran the 130k/1M-key fallback route end-to-end in this
-  slice; its accuracy is main's, being main's kernel. Past a million keys only
-  an `INFR_KV_OVERFLOW` context reaches it.
+- **Slower, unmeasured:** a chunk whose tile fit the old 2-byte score layout but
+  not the 4-byte one, and whose split-K partials bind, used to take the
+  non-flash tier and takes split-K (1024 rows, head dim 256: 65,536 to 130,816
+  padded keys for 16 heads, 43,776 to 87,296 for 24). Split-K is probably slower
+  there, and more accurate. Nothing deeper than d32k is measured.
+- **Unverified on a device:** the f16-score build of the non-flash tier serves
+  1024 rows of 16 heads at head dim 512 from 130,049 to 130,816 keys, and chunks
+  of 64 rows past 1,048,576 keys (to 2,096,896 at 16 heads), where split-K
+  cannot bind or stage. It is built, its precision table row and tokens are
+  checked, and the routing is tested, but no GPU ran the 130k/1M-key fallback
+  route end-to-end when it landed; its accuracy is the tier's before the 4-byte
+  tile, being the same kernel. Past a million keys only an `INFR_KV_OVERFLOW`
+  context reaches it.
 
 ### B-TOL-QWEN3-UB32-XTX — `gpu_seam_tolerance_qwen3` misses one prefill KL bound on the RX 7900 XTX (2026-12-07)
 
@@ -2056,21 +2062,23 @@ other sessions.
 
 `HostLogits` (8915c110) gives the decode logits row a device-local buffer where
 the `Readback` buffer is not mapped device-local memory. On the RX 7900 XTX
-(`Vulkan0`, RADV, Mesa 26.3.1) it costs `tg128` on Qwen3-0.6B `Q4_K_M` 652.8 →
-617.9 t/s (-5.3%) (`docs/perf/devices/rx7900xtx-radv.md` at `0896dcde`,
-2026-12-07 entry); `logits.decode_row = direct` (row
-`radv-rx7900xtx-logits-direct`) puts it back at 653.96 t/s. The mechanism is not
-found, which is why the row exists as a tuning parameter and not as a rule.
+(`Vulkan0`, RADV, Mesa 26.3.1) it costs `tg128` d0 on Qwen3-0.6B `Q4_K_M` 653.45
+(`abdda370`) → 618.75 t/s (-5.3%) (`docs/perf/devices/rx7900xtx-radv.md`,
+"2026-12-07: `logits.decode_row`, auto against direct");
+`logits.decode_row = direct` (row `radv-rx7900xtx-logits-direct`) puts it back
+at 653.96 t/s. The mechanism is not found, which is why the row exists as a
+tuning parameter and not as a rule.
 
-- Other cards: RX 9060 XT under RADV flat (-0.6 to +0.6%; the per-run figures
-  are in `docs/perf/vulkan-decode.md`, "Decode logits on device, `8915c110`
-  against `abdda370` (2026-12-07)"); AMD Windows driver on the RX 9060 XT below
-  in every decode cell, by under 1% (-0.76% at depth 0, about -0.25% at depth;
-  `direct` itself not yet measured there, an A/B owed by its session); the MX550
-  (no ReBAR) gains +11.4%; the Intel Xe1 iGPU's `Readback` is mapped
-  device-local, so `auto` writes it directly; Raphael's (RADV) is not, so `auto`
-  copies there, at no measured cost (tg128 67.98 against 68.08 t/s with and
-  without the device row; abdda370 68.05).
+The evidence from the diagnosis is under `logits.decode_row` in
+`docs/kernel-tuning.md`. On the other cards: the RX 9060 XT under RADV flat
+(-0.6 to +0.6%; the per-run figures are in `docs/perf/vulkan-decode.md`, "Decode
+logits on device, `8915c110` against `abdda370` (2026-12-07)"); AMD Windows
+driver on the RX 9060 XT below in every decode cell, by under 1% (-0.76% at
+depth 0, about -0.25% at depth; `direct` itself not yet measured there, an A/B
+owed by its session); the MX550 (no ReBAR) gains +11.4%; the Intel Xe1 iGPU's
+`Readback` is mapped device-local, so `auto` writes it directly; Raphael's
+(RADV) is not, so `auto` copies there, at no measured cost (tg128 67.98 against
+68.08 t/s with and without the device row; abdda370 68.05).
 
 To find: why a VRAM-writing LM head does not overlap with the next dispatch
 under replay on RDNA3 (a barrier or cache-flush the VRAM write brings, a

@@ -136,19 +136,20 @@ Limits when it ran:
 
 Verify batches and the attention tiers:
 
-- **Done:** a verify batch below `SPLIT_K_ROW_LIMIT` rows is kept off flash,
-  nc_fa and the rows-batched tier, in `flash_prefill_admits`, `nc_fa_admits` and
-  `batched_attn_ok`. Tests:
+- **The guard:** a verify batch below `SPLIT_K_ROW_LIMIT` rows is kept off
+  flash, nc_fa and the rows-batched tier, in `flash_prefill_admits`,
+  `nc_fa_admits` and `batched_attn_ok`. Tests:
   `an_mtp_verify_batch_is_not_admitted_to_flash_prefill`,
   `an_mtp_verify_batch_is_not_admitted_to_nc_fa`,
   `an_mtp_verify_batch_is_not_admitted_to_the_batched_attention_tier`, and the
   GPU test `an_mtp_verify_graph_dispatches_the_per_row_split_k_kernel`.
-- **What reached those tiers before:** flash needed hd 128, f16 coopmat,
-  `rows * nkv >= attn_flash.min_head_rows`, `rows >= attn_flash.min_rows` and
-  `attn_flash.min_kv_deep` keys. nc_fa needed no f16 coopmat,
-  `rows * nkv >= attn_nc_fa.min_head_rows`, the same `min_rows` and
-  `min_kv_deep`. On Intel Xe1 ANV, `intel-xe-lp-anv-integrated-attn-depth-short`
-  lowers `min_kv_deep` and `intel-xe-lp-anv-integrated-nc-fa-head-rows` lowers
+- **What reached those tiers before the guard:** flash needed hd 128, f16
+  coopmat, `rows * nkv >= attn_flash.min_head_rows`,
+  `rows >= attn_flash.min_rows` and `attn_flash.min_kv_deep` keys. nc_fa needed
+  no f16 coopmat, `rows * nkv >= attn_nc_fa.min_head_rows`, the same `min_rows`
+  and `min_kv_deep`. On Intel Xe1 ANV,
+  `intel-xe-lp-anv-integrated-attn-depth-short` lowers `min_kv_deep` and
+  `intel-xe-lp-anv-integrated-nc-fa-head-rows` lowers
   `attn_nc_fa.min_head_rows`; on the integrated RDNA2 `AMD_PROPRIETARY` part,
   `amd-proprietary-rdna2-integrated-attn-depth-short` lowers `min_kv_deep`; on
   the MX550, `nvidia-mx550-nc-fa-head-rows` raises `attn_nc_fa.min_head_rows`.

@@ -2078,14 +2078,6 @@ vs `llama.cpp` (`d8c5a344f`) documented in
   and `nvidia-mx550-nc-fa-head-rows` record, with `min_head_rows={1,16,24,32}`,
   3 interleaved rounds under `agent-lock perf`. Add a row for that class if `24`
   loses.
-- **Where `attn_nc_fa.min_head_rows` stands (2026-12-07).** Default `24`, Xe1
-  row `16`, MX550 row `28`. `gemma-3-1b-it` `Q4_K_M`,
-  `infr bench <gguf> --dev <dev> -p P -n 0 -d D -r 1 --set kernels.vulkan.tune.attn_nc_fa.min_head_rows=V`,
-  mean of 3 alternated rounds, raw t/s, release build of `8915c110`:
-  - Raphael iGPU (`Vulkan1`, Mesa 26.3.1 RADV, `--ctx 16640`, the `24` default
-    against `32` on one binary), `32` / `24`: `pp16@8k` 112.1 / 112.2,
-    `pp16@16k` 97.4 / 97.3, `pp24@8k` 137.0 / 138.6, `pp24@16k` 115.6 / 116.7,
-    `pp28@8k` 151.9 / 160.8, `pp28@16k` 126.2 / 135.5 t/s.
   - Intel Xe1 (`Vulkan0`, Mesa ANV 26.3.1), `1` / `16` / `32`: `pp24@8k` 139.9 /
     139.8 / 124.1, `pp28@8k` 162.9 / 162.8 / 135.4, `pp24@16k` 112.0 / 112.1 /
     88.1, `pp28@16k` 130.4 / 130.4 / 93.0 t/s.
@@ -2120,70 +2112,24 @@ ruled-out `attn_nc_fa.pv_unroll8` and `attn_nc_fa.gqa_heads` are in
 
 #### Post-load fit and the reserve (S2a, 2026-12-09)
 
-- **S2a ported onto `main` (2026-12-09): the post-load fit no longer counts the
-  upload staging ring.** The runner's cold init ends the weight-load scope
-  (which drains and frees the ring, then waits in `drain_staging_ring` for
-  asynchronous kernel BO reclaim) before `reclamp_ctx_to_live_room`, and every
-  pre-load fit and budget holds back only `staging_past_reserve` (the ring past
-  `POST_KV_DEVICE_RESERVE`, `0` today) instead of the ring beside the reserve.
-  Live post-`gpu-allocator 0.28.0` measurements (2026-12-09):
-  - **NVIDIA MX550 (`Vulkan1`, driver 620.85.02, `Qwen3-0.6B` Q4_K_M,
-    `INFR_PROF_VRAM=1`):** at
-    `'after the weight load and context fit, before the KV cache'`,
-    `driver budget` rose 1,800.6 to 1,928.6 MiB (+128.0 MiB), `driver usage`
-    fell 645.8 to 389.8 MiB (-256.0 MiB), `usage - by_type` fell 136.1 to 8.1
-    MiB, and `open pool blocks` sat at 4.0 MiB (8.0 MiB at
-    `after the session init` / `after the first forward` / end of run,
-    `usage - by_type` 8.1–8.5 MiB). `Qwen3-0.6B` default context rose 5,120 to
-    8,192 tokens (zero post-load re-clamp); `Qwen3-1.7B` went from refused at
-    every context to 2,048 tokens in F16 KV (zero post-load re-clamp);
-    `Qwen3-0.6B -p 4096 -n 0` stayed at `ubatch 1024` (1,280.8 t/s) instead of
-    dropping to `ubatch 128` (555–616 t/s slow mode). `VK_EXT_memory_budget`
-    updated synchronously at +0 ms (+384 MiB immediately, 0 ms wait).
-  - **Intel Xe1 (`Vulkan0`, Mesa 26.3.1 ANV, `i915` UMA):** dropping the
-    `4 × 32 MiB` staging ring updates `heapUsage` (-128 MiB) immediately, while
-    `i915`'s async BO-free workqueue takes ~2 ms to return the `shmem` pages to
-    Linux `MemAvailable`, so `heapBudget` transiently dips -128 MiB at +0 ms
-    (net 0 MiB reclaimed) before rebounding +114–128 MiB at +2 ms.
-    `VulkanShared::drain_staging_ring` now polls raw driver availability
-    (`vram_limit = None`, `held = false`) every 2 ms up to 100 ms until at least
-    3/4 of the counted ring bytes reappear (0 sleeps on synchronous drivers).
-  - **GPU `vram_limit_tests` verification (2026-12-09):** **19/19 PASS** on
-    Intel Xe1 (`Vulkan0`: `auto_ctx_before_the_load_is_the_ctx_after_it`
-    `excess = 0` on all 24 rooms, `unused = +14.2 / +17.2 MiB`;
-    `clamped_kv_opens_no_pooled_block` (now
-    `clamped_kv_commits_no_more_than_its_buffers_price`) `+0` on every room;
-    `explicit_ctx_short_of_the_room_after_the_weights_is_refused` PASS) and
-    **17/19 PASS** on NVIDIA MX550 (`Vulkan1`: `auto_ctx` `excess = 0` on all 24
-    rooms, `unused = +7.3 / +9.3 MiB`;
-    `overflow_spills_the_minimum_when_nothing_fits` PASS exact to the byte;
-    `explicit_ctx_short_of_the_room_after_the_weights_is_refused` PASS). The 2
-    streamed-spill failures on MX550 exposed a separate pre-existing non-ReBAR
-    BAR accounting gap (fixed by pricing pager upload rings against VRAM only
-    when they fit the device's `DEVICE_LOCAL | HOST_VISIBLE` BAR).
+What S2b has to weigh from it:
 
-  What S2b has to weigh from it:
-  - **The ring no longer pads the post-KV margin.** Before S2a the re-clamp read
-    the room with the ring held, so on every device that counts the ring the run
-    had `POST_KV_DEVICE_RESERVE` plus the ring's 128 MiB once the ring was
-    freed. Now it has the reserve alone. The 181 MiB of growth the reserve was
-    sized on fits under 256 MiB, but the gemma-4-31B `INFR_VRAM_LIMIT`-tight
-    re-check on the RX 7900 XTX is owed before the reserve is resized.
-  - **The 256 MiB post-fit pool-block caveat is gone.** `gpu-allocator 0.28.0`
-    (`aad0c0d6`, 4 MiB first blocks) landed on `main`, and live MX550
-    `INFR_PROF_VRAM=1` confirms `open pool blocks` stay at 4.0 MiB at the fit
-    and 8.0 MiB through session init and forward (`usage - by_type` 8.1–8.5
-    MiB), instead of opening a 256 MiB block behind the re-clamp's back.
-  - **Test mirrors outside the seam still add the whole ring:**
-    `MOE_UPLOAD_STAGING` in `crates/infr-llama/tests/cpu_backend.rs`
-    (`resident_run_need`), `OpenedRoom::staging` in
-    `crates/infr-llama/tests/support/hostroom.rs` and the resident floor in
-    `tests/support/placement_room.rs`, described in
-    `docs/testing/gpu-tolerance.md`. They now overstate a run's need by the
-    ring, so they skip or pick rooms conservatively; not changed in S2a (outside
-    its file set).
+- **The ring no longer pads the post-KV margin.** Before S2a the re-clamp read
+  the room with the ring held, so on every device that counts the ring the run
+  had `POST_KV_DEVICE_RESERVE` plus the ring's 128 MiB once the ring was freed.
+  Now it has the reserve alone. The 181 MiB of growth the reserve was sized on
+  fits under 256 MiB, but the gemma-4-31B `INFR_VRAM_LIMIT`-tight re-check on
+  the RX 7900 XTX is owed before the reserve is resized.
+- **Test mirrors outside the seam still add the whole ring:**
+  `MOE_UPLOAD_STAGING` in `crates/infr-llama/tests/cpu_backend.rs`
+  (`resident_run_need`), `OpenedRoom::staging` in
+  `crates/infr-llama/tests/support/hostroom.rs` and the resident floor in
+  `tests/support/placement_room.rs`, described in
+  `docs/testing/gpu-tolerance.md`. They now overstate a run's need by the ring,
+  so they skip or pick rooms conservatively; not changed in S2a (outside its
+  file set).
 
-  2026-12-13: no resize is pending; see the decision in `B-MX550-VRAM-RESERVES`.
+2026-12-13: no resize is pending; see the decision in `B-MX550-VRAM-RESERVES`.
 
 #### Profiled Next Optimization Slices (Ready to Pick Up Cold)
 
@@ -2254,8 +2200,6 @@ ruled-out `attn_nc_fa.pv_unroll8` and `attn_nc_fa.gqa_heads` are in
      depth A/B, d4096 accuracy measurements, and per-kernel `attn_mrows`
      precision coverage (`sg32` and `sg16`, `measure_reduction_orders`
      bit-for-bit) in `docs/kernel-tuning.md` and `docs/perf/devices/xe1-anv.md`.
-     In the diagnosis probe the two-head 16-lane build still spilled
-     (`INTEL_DEBUG=cs`, ANV), so `gqa_heads` is not expected to win there.
    - Open: why pp8@d8192 is flat on the Xe1 under `gqa_heads` when pp4 loses
      most of its rate. Whether pp8 takes this tier at all at that depth was not
      checked.
@@ -4005,74 +3949,6 @@ shrink the slab for the 32-row tile.
 
 ### B-MX550-SLOW-MODE — the MX550 drops into a slow mode under sustained prefill, default config included (2026-12-01)
 
-**Kind:** device or driver behaviour, cause outside infr not pinned down; worked
-around by the submit splitter, which bounds it. On the NVIDIA MX550 (TU117,
-proprietary driver 620.73.04 with its GSP firmware on, 30 W power limit, runtime
-D3 off, kernel 7.3.6), Qwen3-0.6B Q4_K_M, `INFR_DEV=Vulkan1`,
-`infr bench -p 2048 -n 0` with
-`--set kernels.vulkan.tune.gemm.kq_fma=true --set kernels.vulkan.tune.gemv.kq_fma=true`,
-one forward of a process can run for 17.2 to 24.0 s of GPU busy time against 0.4
-to 0.8 s, and the splitter arms. All runs were alternated under
-`agent-lock perf`, on a release build of `f67c4ced` and a probe build of it:
-
-- **Split-K, as on `main`, `-r 3`:** 10 of 15 processes.
-- **The same with the partials buffer kept alive for the whole process**
-  (probe): 3 of 3. So the per-forward `kq_splitk_part` allocation is not the
-  trigger.
-- **The same with `INFR_SUBMIT_DISPATCHES=16` from the start:** a slow rep in 3
-  of 3 (the t/s are in `perf/devices/mx550.md`). So a long submit is not the
-  trigger either.
-- **One k slice** (`gemm.kq_fma_split_k = false`): 0 of 4 at `-r 3` but 3 of 3
-  at `-r 6`. Split-K brings it on sooner; it does not cause it.
-- **The default int8 path, pp2048:** 0 of 3 at `-r 3` and 0 of 3 at `-r 6`. One
-  `-r 6` run stalled for 6.1 s; two short processes had opened the device during
-  it, and the stall started about 5 s after the second exited.
-- **The default int8 path, a deep fill:** it stalled in 7 of 7 processes:
-  - The command: `infr bench -p 0 -n 512 -d 4096 -r 3` (and once `-n 16 -r 1`),
-    whose fill runs in 128-row chunks.
-  - Settings: the default config, or the same with `gemv.kq_fma` off as well.
-    That leaves nothing fp32 in the run.
-  - One chunk's forward was far slower than its neighbours (the figures are in
-    `perf/devices/mx550.md`).
-  - In the logged run the chunks after it took 1107, 491 and 326 ms before
-    returning to normal.
-
-  So the default config meets it on any long prompt; only the splitter keeps
-  that bounded.
-
-- **Decode at depth:** `-n 512 -d 4096 -r 3`, three processes each way, the row
-  `nvidia-mx550-gemv-kq-fma` against `gemv.kq_fma` off. No slow rep, every
-  spread 0.1 to 0.2%; the tg512 figures are in `perf/devices/mx550.md`, so the
-  decode row is not what brings it on.
-
-What the slow mode looks like:
-
-- **Per dispatch** (a probe printing each dispatch's timestamps): a heavy
-  dispatch takes a whole number of quanta. The attention figures are in
-  `perf/devices/mx550.md`. kq_fma slices took 68.0, 135.5, 202.6 and 405.0 ms.
-  On the int8 path the GEMMs took 16.4, 32.9, 49.7 and 100.5 ms, steps of about
-  16.6 ms.
-- **Light kernels keep their speed:** `splitk_reduce_kahan` (since removed in
-  plan 23 S10) at about 120 µs, `add`, `rmsnorm` and `silu_mul_fused`.
-- **Timing:** in the one traced stall it started abruptly in the middle of a
-  forward, held for about 6.5 s, then tailed off over a second or so.
-- **`nvidia-smi` through it:**
-  - The SM clock sits at 1785 to 1815 MHz with only the `reliability` clock
-    event reason set (bit 0x400). Outside it, the clock is 1395 to 1500 MHz with
-    `sw_power_cap`.
-  - Power is about 29.5 W in both states. `hw_slowdown`, `hw_power_brake` and
-    both thermal reasons stay off.
-  - `dmon` memory utilisation is 72 to 73% against 26 to 27%, with SM at 100%.
-  - `pmon` shows infr as the only process.
-  - One stall happened at 68 to 71 °C, so it is not thermal.
-  - The kernel log has no Xid or NVRM line in those windows.
-
-So the GPU sits at its top clock with no throttle reason while heavy kernels
-advance in fixed quanta and memory traffic triples. That looks like the device
-time-slicing or stalling under its own power or firmware control, not like
-anything infr records. infr opens one queue on one device, and no other thread
-submits work to it when the model is resident.
-
 - **Next:** each of these is a system change on the laptop, and the owner
   deferred all three (2026-12-01, no rush):
   - **GSP off, deferred:** the laptop runs the `nvidia-open` kernel modules,
@@ -4085,47 +3961,6 @@ submits work to it when the model is resident.
   The same alternation then shows which of them, if any, removes the stall. The
   deep fill above is the quickest repro: it stalls within one process.
 
-- **infr walks into it at 128-row chunks (2026-12-07, driver 620.85.02):**
-  Qwen3-0.6B `-p 4096 -n 0` at the 128-row chunk the post-load re-clamp picks
-  was slow in 14 of 16 processes, and from about 3,300 to 3,600 prompt tokens on
-  at a pinned 128 rows; at 512 rows it never was. `llama-bench` at `-ub 128` hit
-  it in 1 of 3. So it is the card or driver, and the re-clamp lowering the chunk
-  is what reaches it (`B-XE1-MX550-BEAT-LLAMA`).
-- **Not a VRAM overcommit (2026-12-07):** peak `nvidia-smi` `memory.used` was
-  1,298 MiB for infr and 1,142 MiB for `llama-bench`, of 2,048.
-- **At the default chunk, one rep in three still meets it (2026-12-12, driver
-  620.85.02, release `dc7c1144`):**
-  `infr bench unsloth/Qwen3-0.6B-GGUF:Q4_K_M --dev Vulkan1 -p 4096 -n 0 -r 3` at
-  the `ubatch 1024` the default config now picks gave 1,263.36 / 1,259.63 /
-  388.78 t/s; the third is the slow mode, and the submit splitter armed in that
-  process (533 dispatches, 1186 ms). Not seen again in the 2026-12-13
-  re-measure: 8 of 8 default-chunk runs stayed out of it (`load@4k` is 1,237 vs
-  `llama.cpp`'s 1,479 t/s, -16%, `docs/perf/devices/mx550.md`).
-- **The collapse again at the default chunk (2026-12-14, driver 620.85.02, run
-  B):**
-  `infr bench unsloth/Qwen3-0.6B-GGUF:Q4_K_M --dev Vulkan1 -p 4096 -n 0 -r 3`
-  (`ubatch 1024`) lost its third timed rep in 3 of 4 runs, on both builds of the
-  f16 K/V staging A/B (base `17dd0ca0`, new `a2615032`, landed on `main` as
-  `e3157fa9`). Reps in t/s:
-
-  | Build | Round 1                  | Round 2                   |
-  | ----- | ------------------------ | ------------------------- |
-  | base  | 1269.43, 1260.20, 385.23 | 1225.98, 1223.52, 1221.56 |
-  | new   | 1428.33, 1421.44, 391.33 | 1409.24, 1405.57, 362.82  |
-
-  `pp512` and the `gemma-3-1b-it` deep cells in the same run had no slow rep.
-  The JSON's `submit_cap` tracks it: 17 (base round 1), 16 (new round 1) and 16
-  (new round 2) in the three collapsed runs, 108 in the clean base round 2. 108
-  is the splitter's normal re-arm from the length of a 1024-row forward
-  (2026-12-13: "split every 108 to 112 dispatches"), so 16 and 17 are consistent
-  with the splitter having armed on a slow forward (the stderr that would show
-  the splitter arming was not kept). One run on one machine, and a correlation,
-  not a cause.
-
-- **`gemm.kq_fma_split_k`** was first written to avoid this. One slice stalls
-  too, so it does not fix the slow mode. It landed anyway, default on
-  everywhere, as the one-slice variant behind its parameter for hardware where
-  one slice wins (the owner's decision, 2026-12-01).
 - **Risk elsewhere:** `gemm.kq_fma` was written for GCN (an RX 580 under RADV,
   PRs 105 to 107 and 112). Whether any other device shows a slow mode like this
   is not known; the RX 580 contributor's issue (#124) is the place to ask for an
@@ -5235,114 +5070,13 @@ discrete-GPU results are in `docs/perf/vulkan-q4k-packed-meta.md`.
 
 **Kind:** findings from a run, the fixes in progress and queued.
 
-**The device.** A laptop's Intel Raptor Lake-P UHD Graphics (`RPL-U`, PCI id
-`0xa721`, Xe-LP), Mesa 26.3.1 ANV, Linux 7.2.14. `infr devices` lists it as
-`Vulkan0` (integrated, 11.5 GiB device-local), with llvmpipe as `Vulkan1`.
-Properties that differ from the AMD parts everything was tuned on: subgroup
-range 8 to 32 (no 64), `maxComputeSharedMemorySize` 48 KiB, no cooperative
-matrix, 4x8-bit packed integer dot products accelerated, 15 GiB of host memory
-in all. The laptop's NVIDIA MX550 (TU117) was not run: its module did not load
+The laptop's NVIDIA MX550 (TU117) was not run: its module did not load
 (driver/library mismatch after a kernel package update, pending a reboot). No
 NVIDIA result exists yet.
 
-**The model-free GPU gate on `INFR_DEV=Vulkan0`.** This was the gate filter in
-`docs/testing/gpu-tolerance.md` "Running it", restricted to the kernel parity
-binaries, `seam_op_parity` and `test(gpu_synthetic)`, release build at
-`2813f6e4`, run serially: 484 run, 475 passed, 9 failed. The failures fall into
-four groups.
+Not checked: whether the AMD iGPU (B-DP4A-GEMMA3-INT8, the same symptom) is owed
+a row of its own; that needs `infr tune check` on it.
 
-1. **RoPE missed the reference on Intel:** fixed in `8e0a650a` (every rotary
-   shader takes its angle from `rope_angle.glsl`; `rope_angle_matches_f64`,
-   `rope_matches_host` and `rope_freq_factors_match_ggml_at_long_positions` hold
-   it).
-2. **Three multi-device tests failed on llvmpipe instead of skipping:** fixed,
-   since CPU devices take no `VulkanN` index (`listed_devices`).
-3. **Two slow-device tests forced wave64, which Intel cannot pin:** fixed
-   (`gpu_seam_first_forward_split_on_a_slow_device` and
-   `gpu_seam_work_split_slow_class_forward_under_the_default_budget` now use
-   `slow_class_support::slow_by` instead of `INFR_FORCE_WAVE64=1`; verified
-   passing on Xe1 `Vulkan0`, 2026-12-17).
-4. **The two pool-guard tests see room the filler should have taken.**
-   `pool::gpu_tests::a_pooled_buffer_in_an_open_block_is_admitted_below_its_size`
-   reports 1160773632 B of room after `fill_to` left half a request, and
-   `a_pooled_buffer_that_opens_a_block_is_refused_by_the_guard` reports
-   989855744 B. `limited` sets the limit from the live `VK_EXT_memory_budget`
-   reading, and after a large allocation `alloc_room` is still about a gigabyte
-   above what the test expects. Suspected, not shown: ANV's budget on a
-   unified-memory device follows host memory (which other processes and swap
-   move) or does not count a buffer before its pages are touched. Not
-   investigated further.
-
-**The RoPE fix on the two AMD GPUs (2026-11-27).** `3def4aec` (all four rotary
-shaders take their angle from `rope_angle.glsl`), on the Windows box: RX 7900
-XTX (`Vulkan0`) and Ryzen integrated GPU (`Vulkan1`), AMD Windows driver
-2.0.353, release, serially, reference cache `on`.
-
-- `infr-vulkan` lib ignored tests matching `rope`, `qk_norm`, `mla_`: 12 of 12
-  on each GPU. `rope_angle_matches_f64` printed
-  `rope_sincos over 3668172 angles: worst 1.079e-7 absolute (|x| >= pi/4), 1.19 ulp (|x| < pi/4)`
-  on both. `seam_op_parity` matching `rope`: 2 of 2 on each (the
-  `Rope+ff vulkan pos 131070` err/tol line was not captured).
-- `gpu_seam_tolerance` gate: 13 of 14 on each GPU. Each failure is one that
-  fails identically on `main` before the change: `Vulkan0`
-  `gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only`
-  (B-ERNIE-MOE-FLOAT-BITS), `Vulkan1` gemma-3's float greedy check, 95 of 126
-  tokens (since fixed).
-- Speed, Qwen3-1.7B Q4_K_M, `3def4aec` against `72e8d84f`, 6 rounds alternating
-  the two builds, two copies of each binary rotated, `infr bench -r 3`, total
-  CPU load under 15%:
-
-  | Device               | pp512, t/s           | tg128, t/s               |
-  | -------------------- | -------------------- | ------------------------ |
-  | RX 7900 XTX          | 11545.13 to 11334.35 | 453.43 to 440.48 (-2.9%) |
-  | Ryzen integrated GPU | 230.51 to 225.49     | 27.15 to 27.11           |
-
-  pp512 is 1.8% slower on the RX 7900 XTX (copies of one build 0.5% apart) and
-  2.2% on the integrated GPU (copies 0.08% apart). tg128 on the integrated GPU
-  moved less than its copies differ (0.6%). The RX 7900 XTX decode cost is owned
-  by the Intel session's follow-up (the frequency table computed once on the
-  host).
-
-Everything else in that filter passed on the iGPU, including every float and
-K-quant GEMV/GEMM parity binary, decode split-K attention, the logits tail,
-`seam_op_parity` apart from the RoPE test, and the Intel `caps` unit tests.
-
-**The model gate on the iGPU (2026-11-27).** This was the gate filter's model
-half,
-`test(gpu_seam) | test(gpu_prefill) | test(lfm3) | test(qwen35) | test(gemma) | test(paged) | test(deepseek) | test(dsv4) | test(mtp_head_cpu_vulkan_parity) | test(vram_limit_tests)`
-without the `infr-vulkan` binaries and `seam_op_parity` already run above, on
-`INFR_DEV=Vulkan0`, release, serially, reference cache `on`: 277 run, 273
-passed, 4 failed. The tolerance cases for Qwen3, Qwen3.5, LFM3, ERNIE 0.3B and
-the synthetic f16 model passed in every run.
-
-- **The int8 runs miss on two models; the float runs pass.**
-  `gpu_seam_tolerance_gemma3` fails `gpu` and `gpu-ub32` only: mean KL 0.062
-  over 0.027 on the 33-token prompt; on the 180-token prompt, top-k cosine 0.60
-  at position 114 under 0.71 and KL 0.65 at position 155 over 0.52. The greedy
-  check passes. `gpu_seam_tolerance_synthetic_f32` fails the same two runs:
-  prefill logit deviation 3.96e-3 at position 115 over 3.9e-3. Plan 19 S2b. The
-  same symptom on the AMD iGPU is B-DP4A-GEMMA3-INT8.
-- **Narrowed down (2026-11-27): the dp4a kernels behind `i8_dot`, not an
-  Intel-only cause.** Each probe was `infr tune check --dev Vulkan0` on
-  gemma3-1b with `kernels.vulkan.dp4a_kq=false` (now `gemm.dp4a_kq=false`)
-  added. Turning off `tune.gemv.kq_fma`, `tune.device.sg_pref=32` (the subgroup
-  width), `mmq`, or `mmv_mw` with `mrow` left the 33-token prompt's prefill mean
-  KL at 6.1968e-2 each time; decode moved at most from 5.94e-2 to 5.59e-2. With
-  `kernels.vulkan.i8_dot=false` every configuration passes (prefill mean KL
-  3.27e-5, decode 2.31e-5). `dp4a_kq=false` alone clears most of the long
-  prompt's prefill miss. In the non-coopmat tier `i8_dot` alone gates
-  `NcGemm::Mmq`, the dense dp4a mmq GEMM fed by the `quant_q8` prepass, plus the
-  dp4a decode GEMV (`kernels.vulkan.mmv`) and `mrow`. So the defect is the dp4a
-  tier's, shared with the AMD iGPU (B-DP4A-GEMMA3-INT8), and the Windows session
-  owns the fix (plan 19 S2b). Not yet split: the decode GEMV from the dense GEMM
-  (`dp4a_kq=false` with `mmv=false`). On this class (integrated Xe1 under ANV:
-  Xe-LP and Xe-LPG, measured on Xe-LP only) they defaulted off by the table row
-  `intel-xe-lp-anv-integrated-i8-dot` (`device.i8_dot` false, by
-  B-ACCURACY-AUDIT's rule). That row is now `intel-xe-lp-anv-integrated-mmq-lo`:
-  the dot is back on and the prefill GEMMs run two int8 codes per activation
-  (`gemm.mmq_lo`), gated here on 2026-11-28 (B-DP4A-GEMMA3-INT8). Not checked:
-  whether the AMD iGPU (B-DP4A-GEMMA3-INT8, the same symptom) is owed a row of
-  its own; that needs `infr tune check` on it.
 - **`gemv.kq_fma` on this class: measured 2026-11-27, not taken.** With the
   `device.i8_dot` row on, the tg128 figures are in `perf/devices/xe1-anv.md`
   (`-r 3`, alternated, load under 1.6), and `infr tune check` passes with it on
@@ -9425,23 +9159,8 @@ one:
   re-checked with `INFR_VRAM_LIMIT`-tight runs.
 - The budget guard and `kv_stays_in_vram` agree to the byte.
 
-**The post-KV reserve after plan 36's S4c (office-infr, 2026-12-16, on
-`land/heapr-s4` at `3caa274e`).** S4c sizes a refused shared block to its
-request. With it, the smallest `memory.post_kv_reserve_mib` with which
-`a_fitted_ctx_fills_to_its_length_without_a_guard_refusal` passes on the MX550
-is in (124, 128] MiB; before S4c it was in (214, 228] MiB. The bisection went
-256, 128 pass, then 64, 96, 112, 120, 124 fail, one run per step. The failing
-steps were refused at a 32.0 MiB request (Qwen3-0.6B) or a 23.5 to 26.8 MiB new
-shared block (Bonsai-1.7B). Plan 36 lands a row only in 140 to 170 MiB, so no
-row landed and the default stays 256. At 128 Qwen3-0.6B served 17152 tokens
-against 15360 at 256, and Bonsai-1.7B 18944 against 13312. Re-confirmed on
-`main` (`5800d299`, 2026-12-16: `128` pass on `Qwen3-0.6B` `17152` and
-`Ternary-Bonsai-1.7B` `18944`, `124` fail on `Ternary-Bonsai-1.7B` at a
-`32.0 MiB` request), where `INFR_PROF_VRAM=1` `infr run`/`infr bench` at `128`
-on `Ternary-Bonsai-1.7B` ctx `18944` hit a `12.8–13.8 MiB` right-sized refusal
-on forward 54–56, confirming `128` sits right on the edge. A row is open: it
-would need a margin above 128 and a deep fill, as the 32 MiB row did before it
-was removed.
+A row is open: it would need a margin above 128 and a deep fill, as the 32 MiB
+row did before it was removed.
 
 Starting point from the orchestrator's read, unconfirmed: the pool's plan
 (`heapr`'s `plan`, read by `check_vram_commit`) may already charge the block
@@ -9462,22 +9181,6 @@ Still owed: the Qwen3-30B-A3B paged-model measurement above, and a check that
 **KV fit slice, findings 2026-12-13 (the automatic q8 removal and the spill
 default).**
 
-- **The default context's spill rung is now refused before the load when the
-  weights leave it no room.** `auto_ctx_before_the_load_is_the_ctx_after_it`
-  went red once the spill defaulted on (its Qwen3.5-0.8B case at 1100 MiB, run
-  on the MX550, a discrete NVIDIA card: opened at the 1024-token minimum, then
-  refused after the weights took 544,276,480 bytes, 0.01 GiB short of the spill
-  reserve). `SeamModel::refuse_spill_short_of_room` prices the reserve against
-  the room the resident footprint leaves, and the paged or streamed footprint's
-  only when the resident spill fails, and refuses before the load, with the
-  re-clamp's own message (`refuse_spill_short_of_reserve`). The explicit-context
-  spill has no room check: placement may stream the weights where the check
-  would price them resident
-  (`a_streamed_spill_is_priced_before_an_automatic_host_tier` and two other
-  tests failed when it was applied there), so an explicit window whose weights
-  leave less than the reserve is still refused after the load. Its host check
-  (`refuse_unhostable_ctx`) does try the paged and streamed footprints, but only
-  when the resident one is refused.
 - **The retake order is tested as pure logic only.** `retake_needed` and
   `adopt_retake` (`a_resident_spill_that_passes_beats_a_streamed_serve`) pin
   that a resident spill that passes its room and host checks is kept, and that a
@@ -9502,11 +9205,6 @@ default).**
   rung it never changes them, so `LiveCtx::k_fmt` / `v_fmt` and the runner's
   handling of a re-pinned format are now pass-through; left in place to keep the
   slice to the rung. Simplify them in a later cleanup.
-- **The deep-fill test runs a user-set q8_0 cache.** It guards the post-KV
-  reserve at the deepest fill the card serves; with no automatic q8 an f16 cache
-  fits half that depth (Qwen3-0.6B 8192 and Bonsai-1.7B 7168 against 15360 and
-  13312 at 256 MiB), so the test now sets `kv.type_k` / `kv.type_v` to q8_0
-  itself and the plan 36 S2 acceptance depth is unchanged.
 - **Not exercised here:** the tests that skip without a model
   (`a_paged_default_context_just_above_the_minimum_generates`,
   `default_ctx_pages_a_model_past_the_limit_instead_of_refusing`,

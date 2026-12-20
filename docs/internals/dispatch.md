@@ -784,3 +784,117 @@ device-fault extension made no difference (475.76 without it). Those four
 variants ran on the XTX only.
 
 The experiment code is not in the tree.
+
+### The MX550's slow mode under sustained prefill (2026-12-01 to 2026-12-14)
+
+Moved here on 2026-12-21 from the backlog's `B-MX550-SLOW-MODE` entry.
+
+**Kind:** device or driver behaviour, cause outside infr not pinned down; worked
+around by the submit splitter, which bounds it. On the NVIDIA MX550 (TU117,
+proprietary driver 620.73.04 with its GSP firmware on, 30 W power limit, runtime
+D3 off, kernel 7.3.6), Qwen3-0.6B Q4_K_M, `INFR_DEV=Vulkan1`,
+`infr bench -p 2048 -n 0` with
+`--set kernels.vulkan.tune.gemm.kq_fma=true --set kernels.vulkan.tune.gemv.kq_fma=true`,
+one forward of a process can run for 17.2 to 24.0 s of GPU busy time against 0.4
+to 0.8 s, and the splitter arms. All runs were alternated under
+`agent-lock perf`, on a release build of `f67c4ced` and a probe build of it:
+
+- **Split-K, as on `main`, `-r 3`:** 10 of 15 processes.
+- **The same with the partials buffer kept alive for the whole process**
+  (probe): 3 of 3. So the per-forward `kq_splitk_part` allocation is not the
+  trigger.
+- **The same with `INFR_SUBMIT_DISPATCHES=16` from the start:** a slow rep in 3
+  of 3 (the t/s are in `perf/devices/mx550.md`). So a long submit is not the
+  trigger either.
+- **One k slice** (`gemm.kq_fma_split_k = false`): 0 of 4 at `-r 3` but 3 of 3
+  at `-r 6`. Split-K brings it on sooner; it does not cause it.
+- **The default int8 path, pp2048:** 0 of 3 at `-r 3` and 0 of 3 at `-r 6`. One
+  `-r 6` run stalled for 6.1 s; two short processes had opened the device during
+  it, and the stall started about 5 s after the second exited.
+- **The default int8 path, a deep fill:** it stalled in 7 of 7 processes:
+  - The command: `infr bench -p 0 -n 512 -d 4096 -r 3` (and once `-n 16 -r 1`),
+    whose fill runs in 128-row chunks.
+  - Settings: the default config, or the same with `gemv.kq_fma` off as well.
+    That leaves nothing fp32 in the run.
+  - One chunk's forward was far slower than its neighbours (the figures are in
+    `perf/devices/mx550.md`).
+  - In the logged run the chunks after it took 1107, 491 and 326 ms before
+    returning to normal.
+
+  So the default config meets it on any long prompt; only the splitter keeps
+  that bounded.
+
+- **Decode at depth:** `-n 512 -d 4096 -r 3`, three processes each way, the row
+  `nvidia-mx550-gemv-kq-fma` against `gemv.kq_fma` off. No slow rep, every
+  spread 0.1 to 0.2%; the tg512 figures are in `perf/devices/mx550.md`, so the
+  decode row is not what brings it on.
+
+What the slow mode looks like:
+
+- **Per dispatch** (a probe printing each dispatch's timestamps): a heavy
+  dispatch takes a whole number of quanta. The attention figures are in
+  `perf/devices/mx550.md`. kq_fma slices took 68.0, 135.5, 202.6 and 405.0 ms.
+  On the int8 path the GEMMs took 16.4, 32.9, 49.7 and 100.5 ms, steps of about
+  16.6 ms.
+- **Light kernels keep their speed:** `splitk_reduce_kahan` (since removed in
+  plan 23 S10) at about 120 µs, `add`, `rmsnorm` and `silu_mul_fused`.
+- **Timing:** in the one traced stall it started abruptly in the middle of a
+  forward, held for about 6.5 s, then tailed off over a second or so.
+- **`nvidia-smi` through it:**
+  - The SM clock sits at 1785 to 1815 MHz with only the `reliability` clock
+    event reason set (bit 0x400). Outside it, the clock is 1395 to 1500 MHz with
+    `sw_power_cap`.
+  - Power is about 29.5 W in both states. `hw_slowdown`, `hw_power_brake` and
+    both thermal reasons stay off.
+  - `dmon` memory utilisation is 72 to 73% against 26 to 27%, with SM at 100%.
+  - `pmon` shows infr as the only process.
+  - One stall happened at 68 to 71 °C, so it is not thermal.
+  - The kernel log has no Xid or NVRM line in those windows.
+
+So the GPU sits at its top clock with no throttle reason while heavy kernels
+advance in fixed quanta and memory traffic triples. That looks like the device
+time-slicing or stalling under its own power or firmware control, not like
+anything infr records. infr opens one queue on one device, and no other thread
+submits work to it when the model is resident.
+
+- **infr walks into it at 128-row chunks (2026-12-07, driver 620.85.02):**
+  Qwen3-0.6B `-p 4096 -n 0` at the 128-row chunk the post-load re-clamp picks
+  was slow in 14 of 16 processes, and from about 3,300 to 3,600 prompt tokens on
+  at a pinned 128 rows; at 512 rows it never was. `llama-bench` at `-ub 128` hit
+  it in 1 of 3. So it is the card or driver, and the re-clamp lowering the chunk
+  is what reaches it (`B-XE1-MX550-BEAT-LLAMA`).
+- **Not a VRAM overcommit (2026-12-07):** peak `nvidia-smi` `memory.used` was
+  1,298 MiB for infr and 1,142 MiB for `llama-bench`, of 2,048.
+- **At the default chunk, one rep in three still meets it (2026-12-12, driver
+  620.85.02, release `dc7c1144`):**
+  `infr bench unsloth/Qwen3-0.6B-GGUF:Q4_K_M --dev Vulkan1 -p 4096 -n 0 -r 3` at
+  the `ubatch 1024` the default config now picks gave 1,263.36 / 1,259.63 /
+  388.78 t/s; the third is the slow mode, and the submit splitter armed in that
+  process (533 dispatches, 1186 ms). Not seen again in the 2026-12-13
+  re-measure: 8 of 8 default-chunk runs stayed out of it (`load@4k` is 1,237 vs
+  `llama.cpp`'s 1,479 t/s, -16%, `docs/perf/devices/mx550.md`).
+- **The collapse again at the default chunk (2026-12-14, driver 620.85.02, run
+  B):**
+  `infr bench unsloth/Qwen3-0.6B-GGUF:Q4_K_M --dev Vulkan1 -p 4096 -n 0 -r 3`
+  (`ubatch 1024`) lost its third timed rep in 3 of 4 runs, on both builds of the
+  f16 K/V staging A/B (base `17dd0ca0`, new `a2615032`, landed on `main` as
+  `e3157fa9`). Reps in t/s:
+
+  | Build | Round 1                  | Round 2                   |
+  | ----- | ------------------------ | ------------------------- |
+  | base  | 1269.43, 1260.20, 385.23 | 1225.98, 1223.52, 1221.56 |
+  | new   | 1428.33, 1421.44, 391.33 | 1409.24, 1405.57, 362.82  |
+
+  `pp512` and the `gemma-3-1b-it` deep cells in the same run had no slow rep.
+  The JSON's `submit_cap` tracks it: 17 (base round 1), 16 (new round 1) and 16
+  (new round 2) in the three collapsed runs, 108 in the clean base round 2. 108
+  is the splitter's normal re-arm from the length of a 1024-row forward
+  (2026-12-13: "split every 108 to 112 dispatches"), so 16 and 17 are consistent
+  with the splitter having armed on a slow forward (the stderr that would show
+  the splitter arming was not kept). One run on one machine, and a correlation,
+  not a cause.
+
+- **`gemm.kq_fma_split_k`** was first written to avoid this. One slice stalls
+  too, so it does not fix the slow mode. It landed anyway, default on
+  everywhere, as the one-slice variant behind its parameter for hardware where
+  one slice wins (the owner's decision, 2026-12-01).

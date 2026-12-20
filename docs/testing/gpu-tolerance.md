@@ -1804,6 +1804,115 @@ or `qwen3-30b-moe`).
   (`Summary [ 431.295s] 1 test run: 0 passed, 1 failed`).
 - `gpu_seam_tolerance_moe` skips the whole test without `ernie-21b-moe`.
 
+### The Intel Xe1 bring-up gate runs and the RoPE fix on the AMD GPUs (2026-11-27 to 2026-12-17)
+
+Moved here on 2026-12-21 from the backlog's `B-INTEL-IGPU` (deleted) entry.
+
+**The device.** A laptop's Intel Raptor Lake-P UHD Graphics (`RPL-U`, PCI id
+`0xa721`, Xe-LP), Mesa 26.3.1 ANV, Linux 7.2.14. `infr devices` lists it as
+`Vulkan0` (integrated, 11.5 GiB device-local), with llvmpipe as `Vulkan1`.
+Properties that differ from the AMD parts everything was tuned on: subgroup
+range 8 to 32 (no 64), `maxComputeSharedMemorySize` 48 KiB, no cooperative
+matrix, 4x8-bit packed integer dot products accelerated, 15 GiB of host memory
+in all.
+
+**The model-free GPU gate on `INFR_DEV=Vulkan0`.** This was the gate filter in
+`docs/testing/gpu-tolerance.md` "Running it", restricted to the kernel parity
+binaries, `seam_op_parity` and `test(gpu_synthetic)`, release build at
+`2813f6e4`, run serially: 484 run, 475 passed, 9 failed. The failures fall into
+four groups.
+
+1. **RoPE missed the reference on Intel:** fixed in `8e0a650a` (every rotary
+   shader takes its angle from `rope_angle.glsl`; `rope_angle_matches_f64`,
+   `rope_matches_host` and `rope_freq_factors_match_ggml_at_long_positions` hold
+   it).
+2. **Three multi-device tests failed on llvmpipe instead of skipping:** fixed,
+   since CPU devices take no `VulkanN` index (`listed_devices`).
+3. **Two slow-device tests forced wave64, which Intel cannot pin:** fixed
+   (`gpu_seam_first_forward_split_on_a_slow_device` and
+   `gpu_seam_work_split_slow_class_forward_under_the_default_budget` now use
+   `slow_class_support::slow_by` instead of `INFR_FORCE_WAVE64=1`; verified
+   passing on Xe1 `Vulkan0`, 2026-12-17).
+4. **The two pool-guard tests see room the filler should have taken.**
+   `pool::gpu_tests::a_pooled_buffer_in_an_open_block_is_admitted_below_its_size`
+   reports 1160773632 B of room after `fill_to` left half a request, and
+   `a_pooled_buffer_that_opens_a_block_is_refused_by_the_guard` reports
+   989855744 B. `limited` sets the limit from the live `VK_EXT_memory_budget`
+   reading, and after a large allocation `alloc_room` is still about a gigabyte
+   above what the test expects. Suspected, not shown: ANV's budget on a
+   unified-memory device follows host memory (which other processes and swap
+   move) or does not count a buffer before its pages are touched. Not
+   investigated further.
+
+**The RoPE fix on the two AMD GPUs (2026-11-27).** `3def4aec` (all four rotary
+shaders take their angle from `rope_angle.glsl`), on the Windows box: RX 7900
+XTX (`Vulkan0`) and Ryzen integrated GPU (`Vulkan1`), AMD Windows driver
+2.0.353, release, serially, reference cache `on`.
+
+- `infr-vulkan` lib ignored tests matching `rope`, `qk_norm`, `mla_`: 12 of 12
+  on each GPU. `rope_angle_matches_f64` printed
+  `rope_sincos over 3668172 angles: worst 1.079e-7 absolute (|x| >= pi/4), 1.19 ulp (|x| < pi/4)`
+  on both. `seam_op_parity` matching `rope`: 2 of 2 on each (the
+  `Rope+ff vulkan pos 131070` err/tol line was not captured).
+- `gpu_seam_tolerance` gate: 13 of 14 on each GPU. Each failure is one that
+  fails identically on `main` before the change: `Vulkan0`
+  `gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only`
+  (B-ERNIE-MOE-FLOAT-BITS), `Vulkan1` gemma-3's float greedy check, 95 of 126
+  tokens (since fixed).
+- Speed, Qwen3-1.7B Q4_K_M, `3def4aec` against `72e8d84f`, 6 rounds alternating
+  the two builds, two copies of each binary rotated, `infr bench -r 3`, total
+  CPU load under 15%:
+
+  | Device               | pp512, t/s           | tg128, t/s               |
+  | -------------------- | -------------------- | ------------------------ |
+  | RX 7900 XTX          | 11545.13 to 11334.35 | 453.43 to 440.48 (-2.9%) |
+  | Ryzen integrated GPU | 230.51 to 225.49     | 27.15 to 27.11           |
+
+  pp512 is 1.8% slower on the RX 7900 XTX (copies of one build 0.5% apart) and
+  2.2% on the integrated GPU (copies 0.08% apart). tg128 on the integrated GPU
+  moved less than its copies differ (0.6%). The RX 7900 XTX decode cost is owned
+  by the Intel session's follow-up (the frequency table computed once on the
+  host).
+
+Everything else in that filter passed on the iGPU, including every float and
+K-quant GEMV/GEMM parity binary, decode split-K attention, the logits tail,
+`seam_op_parity` apart from the RoPE test, and the Intel `caps` unit tests.
+
+**The model gate on the iGPU (2026-11-27).** This was the gate filter's model
+half,
+`test(gpu_seam) | test(gpu_prefill) | test(lfm3) | test(qwen35) | test(gemma) | test(paged) | test(deepseek) | test(dsv4) | test(mtp_head_cpu_vulkan_parity) | test(vram_limit_tests)`
+without the `infr-vulkan` binaries and `seam_op_parity` already run above, on
+`INFR_DEV=Vulkan0`, release, serially, reference cache `on`: 277 run, 273
+passed, 4 failed. The tolerance cases for Qwen3, Qwen3.5, LFM3, ERNIE 0.3B and
+the synthetic f16 model passed in every run.
+
+- **The int8 runs miss on two models; the float runs pass.**
+  `gpu_seam_tolerance_gemma3` fails `gpu` and `gpu-ub32` only: mean KL 0.062
+  over 0.027 on the 33-token prompt; on the 180-token prompt, top-k cosine 0.60
+  at position 114 under 0.71 and KL 0.65 at position 155 over 0.52. The greedy
+  check passes. `gpu_seam_tolerance_synthetic_f32` fails the same two runs:
+  prefill logit deviation 3.96e-3 at position 115 over 3.9e-3. Plan 19 S2b. The
+  same symptom on the AMD iGPU is B-DP4A-GEMMA3-INT8.
+- **Narrowed down (2026-11-27): the dp4a kernels behind `i8_dot`, not an
+  Intel-only cause.** Each probe was `infr tune check --dev Vulkan0` on
+  gemma3-1b with `kernels.vulkan.dp4a_kq=false` (now `gemm.dp4a_kq=false`)
+  added. Turning off `tune.gemv.kq_fma`, `tune.device.sg_pref=32` (the subgroup
+  width), `mmq`, or `mmv_mw` with `mrow` left the 33-token prompt's prefill mean
+  KL at 6.1968e-2 each time; decode moved at most from 5.94e-2 to 5.59e-2. With
+  `kernels.vulkan.i8_dot=false` every configuration passes (prefill mean KL
+  3.27e-5, decode 2.31e-5). `dp4a_kq=false` alone clears most of the long
+  prompt's prefill miss. In the non-coopmat tier `i8_dot` alone gates
+  `NcGemm::Mmq`, the dense dp4a mmq GEMM fed by the `quant_q8` prepass, plus the
+  dp4a decode GEMV (`kernels.vulkan.mmv`) and `mrow`. So the defect is the dp4a
+  tier's, shared with the AMD iGPU (B-DP4A-GEMMA3-INT8), and the Windows session
+  owns the fix (plan 19 S2b). Not yet split: the decode GEMV from the dense GEMM
+  (`dp4a_kq=false` with `mmv=false`). On this class (integrated Xe1 under ANV:
+  Xe-LP and Xe-LPG, measured on Xe-LP only) they defaulted off by the table row
+  `intel-xe-lp-anv-integrated-i8-dot` (`device.i8_dot` false, by
+  B-ACCURACY-AUDIT's rule). That row is now `intel-xe-lp-anv-integrated-mmq-lo`:
+  the dot is back on and the prefill GEMMs run two int8 codes per activation
+  (`gemm.mmq_lo`), gated here on 2026-11-28 (B-DP4A-GEMMA3-INT8).
+
 ### windows-9060xt-infr: the flash prefill score-scale input, accuracy (2026-12-07)
 
 Moved here on 2026-12-15 from `perf/devices/rx9060xt-amdwin.md` ("2026-12-07 —

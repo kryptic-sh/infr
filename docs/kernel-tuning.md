@@ -538,6 +538,56 @@ reps per arm, the first dropped), and 0.779, 0.793, 0.785, 0.823, 0.809 s with a
 32 MiB BAR ring. The 32 MiB set was 17/19 before, 18/19 with either alternative
 ring; with the system ring both premise cases below pass.
 
+Moved here on 2026-12-21 from the backlog's `B-XE1-MX550-BEAT-LLAMA` entry.
+
+- **S2a ported onto `main` (2026-12-09): the post-load fit no longer counts the
+  upload staging ring.** The runner's cold init ends the weight-load scope
+  (which drains and frees the ring, then waits in `drain_staging_ring` for
+  asynchronous kernel BO reclaim) before `reclamp_ctx_to_live_room`, and every
+  pre-load fit and budget holds back only `staging_past_reserve` (the ring past
+  `POST_KV_DEVICE_RESERVE`, `0` today) instead of the ring beside the reserve.
+  Live post-`gpu-allocator 0.28.0` measurements (2026-12-09):
+  - **NVIDIA MX550 (`Vulkan1`, driver 620.85.02, `Qwen3-0.6B` Q4_K_M,
+    `INFR_PROF_VRAM=1`):** at
+    `'after the weight load and context fit, before the KV cache'`,
+    `driver budget` rose 1,800.6 to 1,928.6 MiB (+128.0 MiB), `driver usage`
+    fell 645.8 to 389.8 MiB (-256.0 MiB), `usage - by_type` fell 136.1 to 8.1
+    MiB, and `open pool blocks` sat at 4.0 MiB (8.0 MiB at
+    `after the session init` / `after the first forward` / end of run,
+    `usage - by_type` 8.1–8.5 MiB). `Qwen3-0.6B` default context rose 5,120 to
+    8,192 tokens (zero post-load re-clamp); `Qwen3-1.7B` went from refused at
+    every context to 2,048 tokens in F16 KV (zero post-load re-clamp);
+    `Qwen3-0.6B -p 4096 -n 0` stayed at `ubatch 1024` (1,280.8 t/s) instead of
+    dropping to `ubatch 128` (555–616 t/s slow mode). `VK_EXT_memory_budget`
+    updated synchronously at +0 ms (+384 MiB immediately, 0 ms wait).
+  - **Intel Xe1 (`Vulkan0`, Mesa 26.3.1 ANV, `i915` UMA):** dropping the
+    `4 × 32 MiB` staging ring updates `heapUsage` (-128 MiB) immediately, while
+    `i915`'s async BO-free workqueue takes ~2 ms to return the `shmem` pages to
+    Linux `MemAvailable`, so `heapBudget` transiently dips -128 MiB at +0 ms
+    (net 0 MiB reclaimed) before rebounding +114–128 MiB at +2 ms.
+    `VulkanShared::drain_staging_ring` now polls raw driver availability
+    (`vram_limit = None`, `held = false`) every 2 ms up to 100 ms until at least
+    3/4 of the counted ring bytes reappear (0 sleeps on synchronous drivers).
+  - **GPU `vram_limit_tests` verification (2026-12-09):** **19/19 PASS** on
+    Intel Xe1 (`Vulkan0`: `auto_ctx_before_the_load_is_the_ctx_after_it`
+    `excess = 0` on all 24 rooms, `unused = +14.2 / +17.2 MiB`;
+    `clamped_kv_opens_no_pooled_block` (now
+    `clamped_kv_commits_no_more_than_its_buffers_price`) `+0` on every room;
+    `explicit_ctx_short_of_the_room_after_the_weights_is_refused` PASS) and
+    **17/19 PASS** on NVIDIA MX550 (`Vulkan1`: `auto_ctx` `excess = 0` on all 24
+    rooms, `unused = +7.3 / +9.3 MiB`;
+    `overflow_spills_the_minimum_when_nothing_fits` PASS exact to the byte;
+    `explicit_ctx_short_of_the_room_after_the_weights_is_refused` PASS). The 2
+    streamed-spill failures on MX550 exposed a separate pre-existing non-ReBAR
+    BAR accounting gap (fixed by pricing pager upload rings against VRAM only
+    when they fit the device's `DEVICE_LOCAL | HOST_VISIBLE` BAR).
+
+- **The 256 MiB post-fit pool-block caveat is gone.** `gpu-allocator 0.28.0`
+  (`aad0c0d6`, 4 MiB first blocks) landed on `main`, and live MX550
+  `INFR_PROF_VRAM=1` confirms `open pool blocks` stay at 4.0 MiB at the fit and
+  8.0 MiB through session init and forward (`usage - by_type` 8.1–8.5 MiB),
+  instead of opening a 256 MiB block behind the re-clamp's back.
+
 **Finding, settled 2026-12-13 (the one remaining failure of the 32 MiB set):**
 `auto_ctx_before_the_load_is_the_ctx_after_it` bounded what the fit priced and
 the load did not take by the ring's price, which is 0 with a system ring. For
@@ -697,6 +747,24 @@ Decision (orchestrator, 2026-12-13):
   chunk when the requested context needs it, and `infr bench`'s `+16` stays,
   because its untimed warmup turn runs through the same session.
 
+Moved here on 2026-12-21 from the backlog's `B-MX550-VRAM-RESERVES` entry.
+
+**The post-KV reserve after plan 36's S4c (office-infr, 2026-12-16, on
+`land/heapr-s4` at `3caa274e`).** S4c sizes a refused shared block to its
+request. With it, the smallest `memory.post_kv_reserve_mib` with which
+`a_fitted_ctx_fills_to_its_length_without_a_guard_refusal` passes on the MX550
+is in (124, 128] MiB; before S4c it was in (214, 228] MiB. The bisection went
+256, 128 pass, then 64, 96, 112, 120, 124 fail, one run per step. The failing
+steps were refused at a 32.0 MiB request (Qwen3-0.6B) or a 23.5 to 26.8 MiB new
+shared block (Bonsai-1.7B). Plan 36 lands a row only in 140 to 170 MiB, so no
+row landed and the default stays 256. At 128 Qwen3-0.6B served 17152 tokens
+against 15360 at 256, and Bonsai-1.7B 18944 against 13312. Re-confirmed on
+`main` (`5800d299`, 2026-12-16: `128` pass on `Qwen3-0.6B` `17152` and
+`Ternary-Bonsai-1.7B` `18944`, `124` fail on `Ternary-Bonsai-1.7B` at a
+`32.0 MiB` request), where `INFR_PROF_VRAM=1` `infr run`/`infr bench` at `128`
+on `Ternary-Bonsai-1.7B` ctx `18944` hit a `12.8–13.8 MiB` right-sized refusal
+on forward 54–56, confirming `128` sits right on the edge.
+
 **Premise cases, as found before the ring lever:** with the ring held back, the
 room a minimum-context session needs to load is above the room at which its
 cache would spill, so two cases fail on their premise rather than on the
@@ -726,6 +794,30 @@ rows cached). The Xe1 (Vulkan0, unified memory) was tried before the skip and
 passed in 1209 s: the fit accepts the whole trained window (Qwen3-0.6B 40952 of
 40960 tokens, Bonsai-1.7B 32760 of 32768, f16 KV), so there is no boundary
 search and no reserve to undercut. The test now skips there, printing why.
+
+Moved here on 2026-12-21 from the backlog's `B-MX550-VRAM-RESERVES` entry.
+
+- **The default context's spill rung is now refused before the load when the
+  weights leave it no room.** `auto_ctx_before_the_load_is_the_ctx_after_it`
+  went red once the spill defaulted on (its Qwen3.5-0.8B case at 1100 MiB, run
+  on the MX550, a discrete NVIDIA card: opened at the 1024-token minimum, then
+  refused after the weights took 544,276,480 bytes, 0.01 GiB short of the spill
+  reserve). `SeamModel::refuse_spill_short_of_room` prices the reserve against
+  the room the resident footprint leaves, and the paged or streamed footprint's
+  only when the resident spill fails, and refuses before the load, with the
+  re-clamp's own message (`refuse_spill_short_of_reserve`). The explicit-context
+  spill has no room check: placement may stream the weights where the check
+  would price them resident
+  (`a_streamed_spill_is_priced_before_an_automatic_host_tier` and two other
+  tests failed when it was applied there), so an explicit window whose weights
+  leave less than the reserve is still refused after the load. Its host check
+  (`refuse_unhostable_ctx`) does try the paged and streamed footprints, but only
+  when the resident one is refused.
+- **The deep-fill test runs a user-set q8_0 cache.** It guards the post-KV
+  reserve at the deepest fill the card serves; with no automatic q8 an f16 cache
+  fits half that depth (Qwen3-0.6B 8192 and Bonsai-1.7B 7168 against 15360 and
+  13312 at 256 MiB), so the test now sets `kv.type_k` / `kv.type_v` to q8_0
+  itself and the plan 36 S2 acceptance depth is unchanged.
 
 Recorded 2026-12-13 and 2026-12-14, on the Xe1 (`Vulkan0`, Mesa ANV 26.3.1),
 where the `vram_limit_tests` read a system-wide `VK_EXT_memory_budget` figure
@@ -1510,6 +1602,17 @@ for integrated Intel Xe1 under Mesa ANV
 GeForce MX550 (`nvidia-mx550-nc-fa-head-rows`). The coopmat tiers' floor is
 `attn_flash.min_head_rows`, below.
 
+Moved here on 2026-12-21 from the backlog's `B-XE1-MX550-BEAT-LLAMA` entry.
+
+- **Where `attn_nc_fa.min_head_rows` stands (2026-12-07).** Default `24`, Xe1
+  row `16`, MX550 row `28`. `gemma-3-1b-it` `Q4_K_M`,
+  `infr bench <gguf> --dev <dev> -p P -n 0 -d D -r 1 --set kernels.vulkan.tune.attn_nc_fa.min_head_rows=V`,
+  mean of 3 alternated rounds, raw t/s, release build of `8915c110`:
+  - Raphael iGPU (`Vulkan1`, Mesa 26.3.1 RADV, `--ctx 16640`, the `24` default
+    against `32` on one binary), `32` / `24`: `pp16@8k` 112.1 / 112.2,
+    `pp16@16k` 97.4 / 97.3, `pp24@8k` 137.0 / 138.6, `pp24@16k` 115.6 / 116.7,
+    `pp28@8k` 151.9 / 160.8, `pp28@16k` 126.2 / 135.5 t/s.
+
 `attn_flash.min_head_rows` and `attn_flash.min_kv_deep` set the small-m deep-KV
 entry floors for the flash prefill tiers (64+ query rows take flash at any
 depth):
@@ -1682,6 +1785,11 @@ split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
   fills for the 32-lane one-head BDA build (and 492 spills / 814 fills for the
   two-head build), dropping to 13 spills and 89 fills for the 16-lane one-head
   build.
+
+  Moved here on 2026-12-21 from the backlog's `B-XE1-MX550-BEAT-LLAMA` entry.
+
+  In the diagnosis probe the two-head 16-lane build still spilled
+  (`INTEL_DEBUG=cs`, ANV), so `gqa_heads` is not expected to win there.
 
   Measured 2026-12-15 on Intel Xe1 (`Vulkan0`, Mesa ANV 26.3.1), same release
   binary, `INFR_TUNE=attn_mrows.subgroup=32` against `=16`, ABBA, two rounds of

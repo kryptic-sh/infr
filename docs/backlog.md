@@ -14165,64 +14165,22 @@ at the arena slot's address. What that slice did not do:
   (`native_gemm_f8cm_q8_0.comp` reads a bound weight; only the prepack's
   `repack_q8_to_f8` has a `-DSTREAMED` twin), so it needs a shader change. None
   is measured or tested on a streamed weight.
-- **SmolLM3-3B decodes faster streamed than resident** (RX 7900 XTX, tg128:
-  251.3 t/s at `INFR_CACHE=2G` against 228.3 resident, 2026-11-15). Linear
-  routing is identical at m = 1, and neither run replays (SmolLM3's NoPE layers
-  keep it off the record-once replay, B157; resident with
-  `INFR_SEAM_NO_REPLAY=1` is 228.4). The difference is early submit
-  (`paging.early_submit`), which only a paged forward gets: the streamed run
-  with `--set paging.early_submit=0` drops to 223.0, and resident with
-  `INFR_NO_FUSE_ADD=1` (the Linear+Add fusion the streamed run lacks) is 224.8,
-  so streamed without early submit sits just below resident for the missing
-  fusion. Resident static decode records the whole forward before submitting,
-  and the streamed one overlaps recording with the GPU. One `INFR_PROF_OPS=1`
-  tg64 of each shows the same kernels except the fused `_res` GEMVs against
-  plain GEMVs plus `add` (resident 40128 dispatches, streamed 44736), but
-  profiling itself serializes the forward (resident with and without replay give
-  the same 40128-dispatch report, 255.8 and 256.9 ms device total, so it cannot
-  show the overlap) and the streamed profile's per-dispatch times came out about
-  twice the resident ones (attention 43.8 against 24.1 us), which reads as a GPU
-  clock difference under the profiler, not a kernel one. Suggests: early submit
-  for resident static forwards (a non-replaying model such as SmolLM3) could be
-  worth about 10% decode there. Not tried.
+- Suggests: early submit for resident static forwards (a non-replaying model
+  such as SmolLM3) could be worth about 10% decode there. Not tried.
 - **The paged MoE path still records arena barriers on a hit.** Step 2 above
   made the dense pager record them only around a copy;
   `adapter::execute_paged_moe` still records one before and one after every
   paged `MoeFfn`'s staging, copy or not, so a wholly resident expert layer pays
   two full barriers per forward. Not measured; applying the same rule there is a
   possible later step.
-- **The arena-barrier change is checked by output, not by a validator.** The
-  streamed parity suites passed 5 times on `Vulkan0` and 3 on `Vulkan1` after
-  barriers went to copies only. Synchronization validation was tried
-  (`VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation` with
-  `VK_LAYER_VALIDATE_SYNC=1`, SDK 1.4.357) and logged no hazard, but it logged
-  none either with `INFR_NOBARRIER=1`, so it was not shown to be running and
-  proves nothing; it also cannot see the arena's pointer reads at all. A working
-  syncval recipe, checked against `INFR_NOBARRIER`, is still to find. The same
-  holds for the streamed decode replay (step 3 above): its ordering argument is
-  written on `DensePagerSession::stage` and checked only by token identity, the
-  streamed parity suites passing 5 times on `Vulkan0` and 3 on `Vulkan1` with no
-  flake.
+- **The arena-barrier change is checked by output, not by a validator.** A
+  working syncval recipe, checked against `INFR_NOBARRIER`, is still to find.
 - **Streamed replay under `serve --parallel` rests on the step baton.** The
   replay's ordering assumes executes on one backend are serialised: two
   unserialised threads could have a replay read a block whose copy another
   thread recorded but has not submitted (the dense session's mutex does not
-  prevent that; see `DensePagerSession::stage`). Every execute reachable from
-  `ParallelSeam::generate` (`generate_dense_vulkan_session` into
-  `generate_dense_backend_bound`) was traced to a `RequestCtx::gate_pass` scope
-  on 2026-11-15: placement and the cold init, the prefix-seed KV copy, the
-  recurrent-state restore and snapshot, the decode IO allocations, each prefill
-  chunk or layer-major span, the record-once plan's build and its drop, and
-  every decode-loop iteration (chained chunk, replayed step, per-token rebuild,
-  and the logits, hidden-state and sampled-id readbacks). The verify and denoise
-  branches are not reachable from it. The engine's warmup decodes a token before
-  any request, which stages every block, so under `serve --parallel` a cache
-  that holds every block is full before two sequences run and its epoch then
-  moves only on a taken-back or rolled-back placement.
-  `synthetic_streamed_parallel_sequences_rebuild_on_an_epoch_move` runs two
-  sequences on one engine with a forced move between them. A new execute site
-  added without the baton would break this silently; nothing checks it
-  mechanically.
+  prevent that; see `DensePagerSession::stage`). A new execute site added
+  without the baton would break this silently; nothing checks it mechanically.
 - **The placement epoch is global to the session.** Any placement moves it,
   including one of a block no current recording reads, which then costs every
   live recording a needless re-record (one per sequence). Holding every block,

@@ -6058,13 +6058,6 @@ present at `90540239`; `docs/testing/gpu-tolerance.md` "The reference cache").
   fails when a new workspace crate is reachable and unclassified). Two reads of
   `infr-vulkan`, which the fingerprint does not hash, remain:
   B-TOL-REFCACHE-VULKAN-RESIDUE.
-- **Known limits:** the canary recomputes one run per case, so a key gap that
-  only affects longer prompts or the KV-format and forced-along runs is caught
-  by `INFR_TOL_REFCACHE=verify`, not by `on`. The fingerprint does not cover
-  external crates' feature unification or a local `[patch]`. A generation was
-  about 2.2 GB before the 16K deep cases, which add their 100 to 170 MB entries,
-  and a new one starts with most commits that touch the hashed crates; old ones
-  go after three days or past the 16 GB cap.
 
 ### B-TOL-REFCACHE-VULKAN-RESIDUE — what the CPU reference still reads from infr-vulkan (2026-12-07)
 
@@ -14185,15 +14178,6 @@ gate model, synthetic ones included, is a GGUF file), and the emulated reference
 is report-only. Already recorded and not repeated: B-REFERENCE-CACHE (the canary
 recomputes one greedy run; external feature unification and a local `[patch]`
 escape the fingerprint).
-
-**Checked and sound (by reading):** key lines compared verbatim on read, token
-lists as length plus SHA-256, weights hashed as a chunked tree with the length;
-every engine-config path plus the whole `EngineConfig`'s `Debug`; the emulation
-fingerprint; the fingerprint's length-prefixed inputs, including
-`target-cpu=native` through `CARGO_ENCODED_RUSTFLAGS`; the transitive crate
-list; writes through a temp file, fsync and rename with length and checksum
-checks; `verify` recomputing every lookup and comparing every stored field
-without swallowing errors; and `CI` turning the cache off.
 
 ### Coverage of the reference-cache review
 

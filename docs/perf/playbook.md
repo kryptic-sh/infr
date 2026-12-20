@@ -788,6 +788,26 @@ rep each, before the attention change; per-call gate/up and Q6_K `ffn_down`:
 A required subgroup size of 32 measured identical to the shipped tile: the
 driver already picks wave32.
 
+### Declined for LFM3 on Vulkan (`backlog.md` B188)
+
+- **Plain `dotPacked4x8EXT` plus an add instead of the saturating accumulate**
+  in the old mmq kernel: the gate/up call went from 13.6 to 14.5 ms; the
+  saturating form maps to the native instruction on this driver.
+- **A larger ubatch on the integrated GPU** (pp512 is compute-bound there):
+  126.5 t/s at 256 and 126.6 at 512 against 126.2 at the default 128, before
+  this slice.
+- **Fused QKV for LFM3 on Vulkan.** `fuse_qkv_decision` refuses it because the
+  short-convolution layers have no `attn_q` and because 5 of the 11 attention
+  layers carry a Q6_K `attn_v`. On Vulkan0 the separate q, k and v GEMMs cost
+  152.8, 47.5 and 47.5-50.5 us plus their split-K reduces; fusing can save at
+  most part of the k and v share, and a per-layer rule would fuse 6 layers. Not
+  built or measured.
+- **`Op::ShortConv` on Vulkan** recomputes `B ⊙ X` per tap and runs as two
+  dispatches, and is already ahead of llama.cpp: `shortconv_par` 19.7 us and
+  `shortconv_shift` 1.9 us per layer on Vulkan0 against `SSM_CONV` 20.483 us
+  plus a `CONCAT` and two `MUL`s; 278.9 us against `SSM_CONV` 1023.68 us on the
+  integrated GPU. No change.
+
 ### The per-read file check (`backlog.md`, 2026-11-25)
 
 Linux, warm page cache (each read is a memcpy, so the check's share is at its

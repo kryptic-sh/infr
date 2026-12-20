@@ -13845,28 +13845,6 @@ the drain arm of `adapter::execute_paged_moe`); the measurements are in
 **Tag:** perf · lfm3 · **Blocked on:** nothing; what is left is the Vulkan0
 attention and head gate, each its own slice (the CPU remainder is in B173)
 
-`LFM3-1.7B-Q4_K_M.gguf`, `infr bench` against `llama-bench` (llama.cpp
-`5676dfbe0`), measured on 2026-11-14 with the CPU 1–3% busy before each run
-(`typeperf`); no other session was asked to pause:
-
-| device                | infr pp512 | llama.cpp pp512 | infr tg128 | llama.cpp tg128 |
-| --------------------- | ---------: | --------------: | ---------: | --------------: |
-| Vulkan0 (RX 7900 XTX) |     7259.0 |        10103.09 |      488.6 |          379.54 |
-| Vulkan1 (integrated)  |      138.3 |          195.94 |       23.6 |           25.11 |
-| CPU (16 threads)      |      565.5 |         1082.25 |       51.3 |           60.43 |
-
-Every infr CPU pp512 mean includes a cold first rep near 160 t/s (the mmap
-page-in of B173). Profiled on 2026-11-15 with `INFR_PROF_OPS=1` (plus
-`INFR_PROF_OP_SHAPES=1` on Vulkan) against llama.cpp's `GGML_VK_PERF_LOGGER=1`.
-
-**What the profile pinned on LFM3, now fixed:** the CPU `Op::ShortConv` took
-4130.8-4279.0 us per layer per pp512 chunk, 53.70-55.63 ms of a 661.6-665.1 ms
-warm forward, in serial index arithmetic around a scalar conv; it now takes
-389.8-435.3 us (CHANGELOG). The rest is not LFM3-specific: Qwen3-1.7B Q4_K_M, a
-dense model of the same width, trails by about the same ratio on each device
-(pp512: CPU 742.9 best warm rep against 993.53, Vulkan0 7597.2 against 9730.23,
-Vulkan1 126.3 against 186.83; CPU tg128 49.6 against 56.64).
-
 - **Vulkan0, the dense GEMM: closed by the int8 coopmat K-quant GEMM**
   (CHANGELOG; LFM3 pp512 7165.3 / 7045.8 to 12098.1 / 12075.9 t/s against
   llama.cpp's 10172.32). What is left on that device's pp512 profile
@@ -13945,29 +13923,12 @@ Vulkan1 126.3 against 186.83; CPU tg128 49.6 against 56.64).
 - **Tiles for the dp4a K-quant GEMM on the integrated GPU**: the sweep is in
   `perf/playbook.md`. A required subgroup size of 32 measured identical: the
   driver already picks wave32.
-- **Plain `dotPacked4x8EXT` plus an add instead of the saturating accumulate**
-  in the old mmq kernel: the gate/up call went from 13.6 to 14.5 ms; the
-  saturating form maps to the native instruction on this driver.
-- **A larger ubatch on the integrated GPU** (pp512 is compute-bound there):
-  126.5 t/s at 256 and 126.6 at 512 against 126.2 at the default 128, before
-  this slice.
-- **Fused QKV for LFM3 on Vulkan.** `fuse_qkv_decision` refuses it because the
-  short-convolution layers have no `attn_q` and because 5 of the 11 attention
-  layers carry a Q6_K `attn_v`. On Vulkan0 the separate q, k and v GEMMs cost
-  152.8, 47.5 and 47.5-50.5 us plus their split-K reduces; fusing can save at
-  most part of the k and v share, and a per-layer rule would fuse 6 layers. Not
-  built or measured.
 - **The head-gate projection (2048x16) at m=512 on Vulkan** runs as the per-row
   GEMV (`gemv_streamed`, one workgroup per output): 75.3 us per layer on Vulkan0
   against llama.cpp's 3.956 us, 1.25% of device time; 162.6 us per chunk on the
   integrated GPU. No prefill GEMM tiles n below 64, so a fix is a small-n
   kernel, or a padded weight plus a gate stride on `Op::HeadGate` on all three
   backends. Not done for that share.
-- **`Op::ShortConv` on Vulkan** recomputes `B ⊙ X` per tap and runs as two
-  dispatches, and is already ahead of llama.cpp: `shortconv_par` 19.7 us and
-  `shortconv_shift` 1.9 us per layer on Vulkan0 against `SSM_CONV` 20.483 us
-  plus a `CONCAT` and two `MUL`s; 278.9 us against `SSM_CONV` 1023.68 us on the
-  integrated GPU. No change.
 
 ### B189 — what the LFM3 phase did not verify (2026-11-14)
 

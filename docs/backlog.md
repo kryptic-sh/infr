@@ -13883,11 +13883,12 @@ below, each its own slice (the CPU remainder is in B173)
     everywhere, measured on the MX550 only. The Raphael amdwin sweep at
     `9c47268e`, which contains it, has Qwen3-1.7B pp512 at 211 t/s against
     231.9-232.0 on 2026-11-15; other commits (`2abeb482`) may explain the drop.
-    Owed: an A/B of the two forms, on the Windows install or on Raphael under
-    RADV. `no_shader_calls_dot_packed_4x8_acc_sat` (`shader_builtin_lint.rs`)
-    now rejects the saturating call and no tuning switch picks between the
-    forms, so the A/B needs a temporary local build of the saturating form,
-    which cannot land as is.
+    Under RADV it costs nothing at pp512 or tg128 and 1.8% at pp64
+    (`perf/playbook.md`, 2026-12-20). Owed: the same A/B on the Windows install.
+    `no_shader_calls_dot_packed_4x8_acc_sat` (`shader_builtin_lint.rs`) now
+    rejects the saturating call and no tuning switch picks between the forms, so
+    the A/B needs a temporary local build of the saturating form, which cannot
+    land as is.
   - The Q6_K lm_head decode is behind: 7.6 ms (LFM3) and 9.0 ms (Qwen3) against
     llama.cpp's 7319.04 and 8460.76 us. llama.cpp runs Q6_K on its dequant GEMV
     on AMD; infr's scalar Q6_K GEMV is far slower there (19.5 ms for the LFM3

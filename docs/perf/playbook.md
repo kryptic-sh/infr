@@ -799,7 +799,14 @@ RX 7900 XTX, the integrated GPU the RDNA2 iGPU.
   where the saturating form maps to the native instruction on the AMD Windows
   driver. Reversed by `07732677` on 2026-12-05, which moved every dp4a shader to
   the non-saturating form with bit-identical output, measured on the MX550 only
-  (Qwen3-0.6B pp16/pp32/pp64 +19.2% / +36.7% / +38.9%).
+  (Qwen3-0.6B pp16/pp32/pp64 +19.2% / +36.7% / +38.9%). Re-measured on the
+  Raphael iGPU under RADV (`Vulkan1`, Mesa 26.3.2, Qwen3-1.7B Q4_K_M,
+  2026-12-20, main `1d5d396a` against the same tree with the saturating form
+  restored, A B B A, `-r 3`, under `gatr perf`; 1-minute load 5.6 at the start,
+  decaying from the builds, 1.2 at the end): pp512 242.37 plain against 242.65
+  saturating t/s, pp64 224.32 against 228.36 (saturating 1.8% faster), tg128
+  34.08 against 34.06; the dp4a GEMM kernels' device time differs by 0.5% or
+  less. The Windows driver was not re-measured.
 - **A larger ubatch on the integrated GPU** (pp512 is compute-bound there):
   126.5 t/s at 256 and 126.6 at 512 against 126.2 at the default 128, measured
   before the 2026-11-15 `native_gemm_dp4a_kq` and `attn_nc_fa` changes.

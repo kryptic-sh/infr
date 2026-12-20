@@ -2462,8 +2462,6 @@ cross-tier tuning wins to defaults"). Open, on the RX 7900 XTX:
   iGPU, 0.1 s on the XTX with its row bypassed), and since S2 the first decode
   forward reads the figure, so a run with
   `kernels.vulkan.pipeline_cache_disk = false` pays this at its first decode.
-  Reading the kept figure while writing nothing was considered and not done, to
-  keep the switch's meaning (no cache file touched) whole.
 - **Sweeps that keep nothing** (refused for memory that is not device-local, cut
   short of the fixed limits by free memory, or no knee; `Sweep::to_keep`) repeat
   in every later process. Not seen on the devices measured so far (XTX, Raphael,

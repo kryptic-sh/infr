@@ -2053,6 +2053,10 @@ until a new driver version, or until the file is deleted, which measures again.
 `kernels.vulkan.pipeline_cache_disk = false` (`INFR_NO_PIPELINE_CACHE`) turns
 the file off too: every process that reads the figure then sweeps.
 
+**Considered and declined (2026-12-02, `3bef0ce8`):** Reading the kept figure
+while writing nothing was considered and not done, to keep the switch's meaning
+(no cache file touched) whole.
+
 `infr tune show` prints the figure and where it came from: the row, the setting,
 or `default; measured by the bandwidth sweep` with the file it is kept in (or,
 when that run measured it, the knee and the two rates). `infr devices` prints it

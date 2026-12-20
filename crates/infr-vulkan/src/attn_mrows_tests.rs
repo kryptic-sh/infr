@@ -4,14 +4,14 @@
 //! rows over 8192 or more keys. On Qwen3 (8 kv heads, hd 128) 8 or more rows take `attn_flash` at
 //! that depth (`rows * nkv >= attn_flash.min_head_rows` at `kv >= attn_flash.min_kv_deep`), so a
 //! lowered `min_rows` moves 3 to 7 rows there; 8 to 11 rows reach the tier only on shapes flash
-//! does not take, which the hd 64 shape stands for. The context is `B-RDNA4-RADV-MROWS-MIN-ROWS`
-//! in `docs/backlog.md`.
+//! does not take, which the hd 64 shape stands for. The context is "The RDNA4 RADV mrows row, ub3
+//! to ub7" in `docs/testing/gpu-tolerance.md`.
 //!
 //! No other check reaches that corner. `attn_partial_mrows_bda_matches_bound` compares the pointer
 //! build with the bound build at 4 rows and 400 keys; the tolerance gate's prompts end below 8192
 //! keys; and the bounded deep case (`gate_deep`) has no chunk-height knob, so its runs prefill in
 //! chunks of 1024 or 32 rows (`measure_gpu_tolerance` with `INFR_TOL_DEPTH` and `INFR_TOL_UBATCH`
-//! can run the deep prompt at a small chunk height; the backlog entry has what it showed).
+//! can run the deep prompt at a small chunk height; that section has what it showed).
 //!
 //! Two tests. The first runs each case through three routes against one f64 host reference over
 //! the same f16 inputs: the bound build and the pointer build of the rows-batched kernel, and the

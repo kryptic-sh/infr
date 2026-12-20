@@ -366,12 +366,9 @@ path-only).
 
 **What it is.** On the RX 9060 XT (RADV), 2- to 4-token turns deep in the cache
 trail llama.cpp badly (0.40x to 0.70x at 16k and 32k in the 2026-12-13 sweep,
-`docs/perf/devices/rx9060xt-radv.md`). A per-op profile of Qwen3-1.7B at depth
-16384 put 78 to 84% of device time in `attn_partial_bda`, whose time grows with
-the row count (496 µs per layer at 2 rows, 881 µs at 4), where 8 rows take
-`attn_flash_sg` at 240 µs per layer. The rows-batched split-K tier
-(`attn_partial_mrows_c256`) serves those shapes once `attn_mrows.min_rows`
-admits them; its default is 12. `attn_flash.min_rows = 2` changed nothing.
+`docs/perf/devices/rx9060xt-radv.md`). The rows-batched split-K tier serves
+those shapes once `attn_mrows.min_rows` admits them; the profile behind it is in
+`docs/kernel-tuning.md`, under `attn_mrows.min_rows`.
 
 **Decision (orchestrator, 2026-12-14):** an RDNA4 + `MESA_RADV` class row in
 `crates/infr-vulkan/src/tuning/table.toml` setting `attn_mrows.min_rows = 3`
@@ -379,37 +376,16 @@ admits them; its default is 12. `attn_flash.min_rows = 2` changed nothing.
 at depth, and depth on the bigger model outweighs the small models' 2-token
 gain.
 
-**Measured** (RX 9060 XT, Mesa RADV 26.3.1, kernel 7.3.7, `Vulkan0`; infr
-release build of `b97fc69c`, `--config` an empty file;
-`infr bench <model> -p P -n 0 -d D -r 3` with `INFR_TUNE` unset or set, the arms
-alternated over two rounds, under `gatr perf`, started at a 1-minute load below
-1; Qwen3 Q4_K_M throughout). Each cell is the two rounds' t/s.
-
-- At depth 0 and 4096, `min_rows = 2` moved nothing, as `min_kv` 8192 gates it:
-  every pp2, pp3, pp4 and pp6 cell of the three models stayed within -0.9% (1.7B
-  pp2 at d0) to +1.8% (1.7B pp6 at d4096) of the default.
-- Default against `attn_mrows.min_rows = 2`: the per-cell t/s are on the 9060 XT
-  device page, `docs/perf/devices/rx9060xt-radv.md`, "2026-12-14:
-  `attn_mrows.min_rows`, default against 2".
-
-- The 2-token turns split by model: the 0.6B and 1.7B gain 4 to 19% at 8k to
-  32k, and the 8B loses (8192: 72.6/72.1 to 67.5/67.8; 16384: 52.3/53.2 to
-  48.0/48.0; 32768: 34.7/34.4 to 31.6/31.6 t/s). The Xe1 row initially stopped
-  at 4 for the same kind of 2-token loss before `subgroup = 16` removed its
-  SIMD32 spills and let Xe1 drop to 2 on 2026-12-17.
-- Default against `attn_mrows.min_rows = 3`, a separate run of the same setup
-  (release binary sha256 prefix `9299a815d2c4`, not recorded against a commit;
-  pp2 stays on the default route, pp3 and pp4 take the win): the per-cell t/s
-  are on the same page, "2026-12-14: `attn_mrows.min_rows`, default against 3".
+**Measured:** the per-cell t/s of the default against `min_rows = 2` and against
+3 are on the 9060 XT device page, `docs/perf/devices/rx9060xt-radv.md`
+("2026-12-14: `attn_mrows.min_rows`, default against 2" and "... against 3").
 
 **Status: held, not landed.** The row (`radv-rdna4-mrows-min-rows` in
 `table.toml`, its snapshot, tuning test, `docs/kernel-tuning.md`, the 9060 XT
 device page, `infr.example.toml` and the CHANGELOG entry) is written and parked
 on `rdna4-linux/mrows-min-rows-3-wip` (`027d722d`). It does not land while one
-deep-case cell is over its row, below. The speedups above stand.
-
-- **Gate design was the owner's call**, now made: rule (c) (below). No bound was
-  widened.
+deep-case cell is over its row (`docs/testing/gpu-tolerance.md`, "The RDNA4 RADV
+mrows row, ub3 to ub7"). The speedups on the device page stand.
 
 **To land the row:** the owner's rule (c) (2026-12-14) applies, as for the AMD
 Windows row (`B-MROWS-UB4-DEEP-DECODE-SENSITIVITY`); the rule, check by check,

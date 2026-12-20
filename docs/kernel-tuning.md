@@ -1425,7 +1425,13 @@ split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
   [`perf/devices/xe1-anv.md`](perf/devices/xe1-anv.md)), to `4` for integrated
   AMD RDNA2 under the AMD Windows driver
   (`amd-proprietary-rdna2-integrated-attn-depth-short`), and to `2` for the
-  NVIDIA MX550 (`nvidia-mx550-attn-depth-short`).
+  NVIDIA MX550 (`nvidia-mx550-attn-depth-short`). On the RX 9060 XT (RADV), a
+  per-op profile of Qwen3-1.7B at depth 16384 put 78 to 84% of device time in
+  `attn_partial_bda`, whose time grows with the row count (496 µs per layer at 2
+  rows, 881 µs at 4), where 8 rows take `attn_flash_sg` at 240 µs per layer;
+  `attn_flash.min_rows = 2` changed nothing there; the rows-batched tier takes
+  those shapes once `min_rows` admits them (an RDNA4 RADV row at `3` is held on
+  a branch, not in `table.toml`).
 - `attn_mrows.min_kv` is the fewest cached keys that take the rows-batched
   split-K tier. Default: `8192`; lowered to `2048` for integrated Intel Xe1
   under Mesa ANV (`intel-xe-lp-anv-integrated-attn-depth-short`) and integrated

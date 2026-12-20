@@ -14075,131 +14075,77 @@ commits.
 
 **Tag:** streaming · plan 05 · **Blocked on:** nothing; each is its own slice
 
-F16 and F32 dense projections stream on Vulkan since 2026-11-15: the planner
-admits `infr_vulkan::linear::dense_stream_supported` dtypes, and a streamed
-float `Op::Linear` runs `float_linear` (adapter) — the resident float dispatch —
-at the arena slot's address. What that slice did not do:
+What dense streaming still lacks after phase 08's steps 0 to 4 and 6; the record
+is `docs/internals/disk-streaming.md` §9.
 
-- **A streamed f16 Linear+Add pair is unfused.** `execute_static` removes every
-  streamed weight's `Linear→Add` fusion because the native fused kernels bake a
-  zero offset, so a streamed f16 decode residual runs `linear_f16` plus a
-  standalone Add where the resident one runs `linear_res`. Same arithmetic (the
-  fused kernel adds the residual to the same reduction), one more dispatch per
-  pair. `Recorder::linear_add_at` already takes an address, so keeping the f16
-  pairs fused is a filter change plus a test. Not measured.
-- **The resident footprint still misprices two load-time widenings.**
-  `weights::tensor_resident_bytes` now counts every dtype at its file bytes
-  except `I2S`, but `wload` also widens an f16/bf16 depthwise conv kernel
-  (`ssm_conv1d`, `shortconv.conv`) and deepseek2's quantised `attn_k_b`/
-  `attn_v_b`, and a bf16/f16 `.bias` or norm weight from a safetensors
-  directory, to f32. Small tensors; the estimate is low by their difference.
+- **Step 5, Linear+Add fused for streamed weights**, f16 pairs included:
+  `unfuse_streamed_adds` (adapter) drops the fusion in the static path and the
+  replay though `Recorder::linear_add_at` and its native and mmv variants take
+  an address. Bar: token-identical to resident on a holds-all budget and on an
+  evicting one, no regression on B36's Qwen3-14B evicting shape.
+- **Step 7, only if a gap remains after step 5:** early submit off for the
+  static forwards of a session that holds every block, decided by measurement;
+  same bar.
+- **Not known:** what a barrier that names the transfer stage costs on the AMD
+  driver, apart from the per-forward totals; whether address-taking variants
+  exist for the multi-weight GEMV route of other vendors' drivers; B36's
+  Qwen3-14B evicting shape, not re-measured (the session was held to models
+  under 4 GB; a multi-chunk prompt on an evicting cache still runs layer-major,
+  so step 1 does not touch it, and step 2 removes barriers only on hits).
+- **The resident footprint misprices some load-time widenings.**
+  `weights::tensor_resident_bytes` counts most dtypes at file bytes (`I2S` and
+  `Exl3` aside), but `wload` widens f16/bf16 depthwise conv kernels, deepseek2's
+  quantised `attn_k_b`/`attn_v_b` and bf16/f16 `.bias` or norm weights from a
+  safetensors directory to f32. Small tensors; the estimate is low by the
+  difference.
 - **The MTP head's norm widening is unverified at run time.**
-  `upload_mtp_head_bufs` (`mtp/mod.rs`) widens a non-F32 norm to f32 before the
-  binder, as `wload` does, but only the name matcher
-  (`the_norm_matcher_takes_exactly_the_listed_norm_tensors`) is tested; nothing
-  runs that path, so CI would not catch a break there. Checking it needs a
-  qwen35 MTP GGUF with F16 norms, run on a GPU backend. Not done.
+  `upload_mtp_head_bufs` (`mtp/mod.rs`) widens a non-F32 norm; only the name
+  matcher (`the_norm_matcher_takes_exactly_the_listed_norm_tensors`) is tested.
+  Needs a qwen35 MTP GGUF with F16 norms on a GPU backend.
 - **The norm guard cannot name the file tensor.**
-  `infr_core::graph::check_norm_weights_f32` reports "tensor 17" for a weight
-  the seam declared, because `wpush` (`seam/runner.rs`) declares weights with no
-  label and `wspecs` carries only `(dtype, numel)`. Either label each weight in
-  `wpush` from a name list kept beside `wspecs`, or carry the name in `wspecs`;
-  the hand-pushed `wspecs` entries for the globals would need names too. Not
-  done: the loader widens every norm, so the guard is a backstop.
-- **The streamed path costs throughput even when every block is resident.**
-  Measured and split in `internals/disk-streaming.md` §9 (step 0; the steps are
-  those of phase 08 of the plans, last present at `90540239`). Steps 1 and 2
-  there landed on 2026-11-15: layer-major prefill now runs only for a
-  multi-chunk prompt on a cache that cannot hold every block, and the arena
-  barriers only around a staging copy. The ERNIE-4.5-0.3B F16 and Qwen3-1.7B
-  Q4_K_M figures are in `perf/devices/rx7900xtx-amdwin.md`; the integrated GPU's
-  are in `internals/disk-streaming.md` §9, step 6. Step 4 landed the same day: a
-  streamed quantised Linear now takes the resident routing
-  (`adapter::quant_linear`) at every row count — that was the old streamed GEMV
-  route, the suspect named here before. Step 3 landed the same day: a session
-  whose cache holds every block now decodes through the record-once replay and
-  the chain, re-recording when the dense pager's placement epoch moves. What is
-  left is Linear+Add fusion for streamed weights (step 5), the known difference.
-  - **Step 5, Linear+Add fused for streamed weights.** `unfuse_streamed_adds`
-    (adapter) still drops the fusion of every streamed weight, in the static
-    path and in the decode replay, although `Recorder::linear_add_at`,
-    `linear_add_native_at` and `linear_add_mmv_at` take an address (the f16 case
-    is the first bullet of this entry). Observable: a streamed decode forward
-    has the same dispatch count as a resident one. Step 0 measured the fusion at
-    about 1% of ERNIE's resident decode without replay and about 3 t/s of
-    Qwen3-1.7B's. Its bar, as plan 08 set it: output token-identical to the
-    resident path on a budget that holds every block and on one that evicts, and
-    no regression on B36's Qwen3-14B evicting shape.
-  - **Step 7, only if a gap remains after step 5:** early submit off for the
-    static forwards of a session that holds every block, decided by measurement.
-    Early submit was a gain on every streamed decode step 0 measured, so nothing
-    points at it yet.
-  - **Not known:** what a barrier that names the transfer stage costs on the AMD
-    driver, apart from the per-forward totals; whether address-taking variants
-    exist for the multi-weight GEMV route used on other vendors' drivers; B36's
-    Qwen3-14B evicting shape, not re-measured (the session was held to models
-    under 4 GB; a multi-chunk prompt on an evicting cache still runs
-    layer-major, so step 1 does not touch it, and step 2 removes barriers only
-    on hits).
-- **Replayed streamed decode steps count no pager hits.** A replay makes no
-  `DensePagerSession::stage` call, so `paging.stats` and `dense_pager_totals`
-  cover static forwards and the staging pass only: a session holding every block
-  shows its prefill's hits and nothing for its decode. Documented on
-  `print_stats_if_enabled`; crediting hits per replay would need a counter-only
-  entry point on `infr_core::pager::Pager`, not built.
-- **Streamed quantised Linears skip four opt-in tiers.** `quant_linear` runs a
-  streamed slot past the `_cm8` warptile (`gemm.cm8`), the fp8 coopmat GEMM
-  (`gemm_f8cm.enabled`), the int8 Q8_0 coopmat GEMM (`gemm.i8_coopmat_q8`) and
-  the bf16 coopmat GEMM (`gemm_bf16cm.enabled`), because their dispatches bind
-  the resident weight buffer, and takes the next tier down instead. With one of
-  those switches on, a streamed Linear therefore runs a different-precision
-  kernel from its resident twin and the outputs are not bit-identical; on the
-  default configuration no route differs. What enabling each would take: the
-  `_cm8` and BF16CM warptiles already compile under `-DSTREAMED`
-  (`native_gemm_warp`'s arena reads), and `build.rs` drops their twins only
-  because nothing calls them (`dead_streamed_twin`) — emit the twins and add
-  `_at` recorder methods. The int8 Q8_0 GEMM has an arena-addressed build and
-  recorder method (`Recorder::matmul_i8cm_q8_0_at`), compiled only for its
-  parity test (`parity` feature); its row-scale variant's `_streamed` SPV is
-  built but has no `_at` method. The fp8 GEMM has no streamed build at all
-  (`native_gemm_f8cm_q8_0.comp` reads a bound weight; only the prepack's
-  `repack_q8_to_f8` has a `-DSTREAMED` twin), so it needs a shader change. None
+  `infr_core::graph::check_norm_weights_f32` reports "tensor 17" because `wpush`
+  (`seam/runner.rs`) declares weights with no label; label them there or carry
+  the name in `wspecs`, whose hand-pushed entries for the globals would need
+  names too. The loader widens every norm, so the guard is a backstop.
+- **Replayed streamed decode steps count no pager hits.** No `stage` call, so
+  `paging.stats` omits a session's decode; crediting hits needs a counter-only
+  entry point on `infr_core::pager::Pager`.
+- **Streamed quantised Linears skip four opt-in tiers** (`gemm.cm8`,
+  `gemm_f8cm.enabled`, `gemm.i8_coopmat_q8`, `gemm_bf16cm.enabled`) because
+  their dispatches bind the resident buffer, so with one on the output is not
+  bit-identical to resident (on the default configuration no route differs).
+  `_cm8` and BF16CM already compile under `-DSTREAMED` (`native_gemm_warp`'s
+  arena reads); `dead_streamed_twin` in `build.rs` drops their twins only
+  because nothing calls them, so emit them and add `_at` recorder methods. Int8
+  Q8_0 has `Recorder::matmul_i8cm_q8_0_at`, compiled for its parity test only;
+  its row-scale variant's `_streamed` SPV is built with no `_at` method. fp8
+  needs a shader change: `native_gemm_f8cm_q8_0.comp` reads a bound weight. None
   is measured or tested on a streamed weight.
-- Suggests: early submit for resident static forwards (a non-replaying model
-  such as SmolLM3) could be worth about 10% decode there. Not tried.
-- **The paged MoE path still records arena barriers on a hit.** Step 2 above
-  made the dense pager record them only around a copy;
-  `adapter::execute_paged_moe` still records one before and one after every
-  paged `MoeFfn`'s staging, copy or not, so a wholly resident expert layer pays
-  two full barriers per forward. Not measured; applying the same rule there is a
-  possible later step.
-- **The arena-barrier change is checked by output, not by a validator.** A
+- **Early submit for resident static forwards** (a non-replaying model such as
+  SmolLM3) could be worth about 10% decode there (RX 7900 XTX, tg128: 251.3
+  streamed against 228.3 resident). Not tried. Evidence:
+  `docs/internals/disk-streaming.md` §9, "Checks and measurements not in the
+  step results".
+- **The paged MoE path still records arena barriers on a hit**
+  (`adapter::execute_paged_moe`); applying the copies-only rule there is a
+  possible later step, not measured.
+- **The arena-barrier and replay ordering are checked by output only.** A
   working syncval recipe, checked against `INFR_NOBARRIER`, is still to find.
-- **Streamed replay under `serve --parallel` rests on the step baton.** The
-  replay's ordering assumes executes on one backend are serialised: two
-  unserialised threads could have a replay read a block whose copy another
-  thread recorded but has not submitted (the dense session's mutex does not
-  prevent that; see `DensePagerSession::stage`). A new execute site added
-  without the baton would break this silently; nothing checks it mechanically.
-- **The placement epoch is global to the session.** Any placement moves it,
-  including one of a block no current recording reads, which then costs every
-  live recording a needless re-record (one per sequence). Holding every block,
-  that happens only while blocks are first placed, so it was left; a per-block
-  check (compare the recording's own slots) would remove it.
+  Evidence: `docs/internals/disk-streaming.md` §9.
+- **Streamed replay under `serve --parallel` rests on the step baton.** A new
+  execute site added without the baton would break it silently; nothing checks
+  it mechanically. Evidence: `docs/internals/disk-streaming.md` §9.
+- **The placement epoch is global to the session.** A placement of a block no
+  recording reads still forces a re-record per sequence; a per-block check would
+  remove it. Only matters while blocks are first placed.
 - **A session whose cache holds every block still reserves the layer-major
-  activation.** `dense_stream_budget_at` holds `layer_major_act_bytes` back from
-  the arenas for every streamed session, because the arenas are sized before it
-  is known whether they will hold every block. A session that ends up holding
-  them never runs layer-major, so that reserve (`ctx * n_embd * 4` bytes) is
-  unused; at a borderline budget it can be what keeps the cache from holding
-  every block. Safe direction, not measured.
-- **Not verified:** a slot placed past 4 GiB of an arena (the base is a 64-bit
-  host-computed address and the float kernels never add the slot position in
-  u32, read in `DensePagerSession::stage`, but no test allocates such an arena);
-  an f16 or f32 model larger than VRAM under AUTO placement (every run here
-  forced the cap with `paging.cache`; the f32 pricing fix that placement depends
-  on is unit-tested only); an f16 `w_off` (refused, as it is resident); the
-  Metal backend (no pager, unchanged).
+  activation** (`stream_layer_major_bytes` / `layer_major_act_bytes` in
+  `seam/mod.rs`, `ctx * n_embd * 4` bytes), which can keep a borderline budget
+  from holding every block. Not measured.
+- **Not verified:** a slot placed past 4 GiB of an arena (no test allocates
+  one); an f16 or f32 model larger than VRAM under AUTO placement (the f32
+  pricing fix is unit-tested only); an f16 `w_off` (refused, as resident); the
+  Metal backend (no pager).
 
 ### B194 — the Qwen3-30B-A3B tests take host RAM low on the discrete GPU too (2026-11-15)
 

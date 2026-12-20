@@ -912,9 +912,9 @@ of the resident path, with nothing given up when blocks do not fit.
 
 **Why:** the streamed path engages whenever a budget is capped or placement
 decides a model is borderline, and it cost throughput even when nothing was ever
-evicted. The recorded case is in `backlog.md` B193 (ERNIE-4.5-0.3B F16, RX 7900
-XTX, every block resident: prefill and decode both well below the resident
-figures, same kernels).
+evicted. The recorded case is ERNIE-4.5-0.3B F16 (RX 7900 XTX, every block
+resident: prefill and decode both well below the resident figures, same
+kernels).
 
 ### What step 0 measured
 
@@ -1216,11 +1216,9 @@ before the recording was made, and that barrier's second scope covers the
 replay's pointer reads in either `INFR_NO_GPU_POS` mode; a slot a recording
 reads can be written only after its block leaves it, which moves the epoch. It
 assumes executes on one backend are serialised, which `serve --parallel` does
-with its step baton; the execute sites were traced and are listed in
-`backlog.md` B193, and
-`synthetic_streamed_parallel_sequences_rebuild_on_an_epoch_move` runs two
-sequences on one engine across an epoch move. Every placement change is shown to
-move the epoch by `every_placement_change_moves_the_dense_epoch`.
+with its step baton; the execute sites were traced, as the next paragraph lists.
+Every placement change is shown to move the epoch by
+`every_placement_change_moves_the_dense_epoch`.
 
 Every execute reachable from `ParallelSeam::generate`
 (`generate_dense_vulkan_session` into `generate_dense_backend_bound`) was traced

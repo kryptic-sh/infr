@@ -2895,9 +2895,8 @@ bound is not widened.
 **Kind:** low-priority naming cleanup in `crates/infr-vulkan/shaders/` (and
 their `build.rs` / `gemm.rs` / doc references).
 
-The `attention*` → `attn_*`, K-quant underscore (`q4_k`/`q5_k`/`q6_k`), and
-flash include (`attn_flash_*.glsl`) renames are done. One legacy filename
-pattern still drifts from the current conventions (`AGENTS.md`, "Naming"):
+One legacy filename pattern still drifts from the current conventions
+(`AGENTS.md`, "Naming"):
 
 - **Float GEMV/GEMM prefixes:** older float kernels use `linear_*.comp`,
   `matmul_f32.comp`, and `gemm_*.comp` alongside the newer `native_gemv*.comp` /
@@ -6038,10 +6037,11 @@ reference cache warm the first forced run may open within its lag. Not measured.
 **Kind:** remaining work and gaps; slice 1 shipped (phase 17 of the plans, last
 present at `90540239`; `docs/testing/gpu-tolerance.md` "The reference cache").
 
-- The rest is the GPU side: every forced run and greedy generation opens a fresh
-  Vulkan backend and uploads the weights again. One backend per configuration
-  (plan 17's slice 3, now `docs/plan/18-serve-model-manager.md` T1) is the
-  larger saving and is not built.
+- One backend per configuration (plan 17's slice 3, now
+  `docs/plan/18-serve-model-manager.md` T1) is a larger saving than the cache\'s
+  and is not built: every forced run and greedy generation opens a fresh Vulkan
+  backend and uploads the weights again. The timings are in
+  `docs/testing/gpu-tolerance.md`, "The reference cache".
 - **Slice 2 is not done:** the remaining callers (`infr tune check` calls
   `gate::check`, which passes no cache, so its CPU reference is computed every
   time) and the quiet-window measurement, cache off against cold against warm,
@@ -14165,11 +14165,9 @@ non-streaming drop paths should log and account for them.
 
 A read-only pass over the GPU tolerance harness's CPU-reference cache
 (`INFR_TOL_REFCACHE`): its key, what `verify` recomputes, and whether a stale
-entry can pass a gate. Same method as the sections above. the reads of
+entry can pass a gate. Same method as the sections above. The reads of
 `infr-vulkan`, which the fingerprint does not hash, that remain are in
-B-TOL-REFCACHE-VULKAN-RESIDUE. Already recorded and not repeated:
-B-REFERENCE-CACHE (the canary recomputes one greedy run; external feature
-unification and a local `[patch]` escape the fingerprint).
+B-TOL-REFCACHE-VULKAN-RESIDUE.
 
 ### Coverage of the reference-cache review
 

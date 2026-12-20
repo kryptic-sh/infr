@@ -2071,26 +2071,14 @@ row where it wins:
   because it is closer to the f32 reference and is about 1.9 times smaller in
   VRAM for the Qwen3-0.6B test model (the projections about 5 times; the head
   and embedding stay F16). Its prefill is slower than the dense route on the Xe1
-  and its decode at depth is faster. Measured at round 2 of S7d-3 on the Intel
-  Xe1 (RPL-U, Mesa 26.3.1-arch1.3 ANV), Qwen3-0.6B EXL3 3.0 bpw,
+  and its decode at depth is faster. Measured at round 2 of S7d-3 (the
+  provisioning-at-compile change of round 3 moves a one-time allocation only) on
+  the Intel Xe1 (RPL-U, Mesa 26.3.1-arch1.3 ANV), Qwen3-0.6B EXL3 3.0 bpw (the
+  dir model),
   `infr bench <model> --dev Vulkan0 <cell> --json --set kernels.vulkan.tune.exl3.native=true|false`,
-  two ABBA blocks of `-r 2` per cell (four runs per arm), under `gatr perf`
-  (load 0.95 at the start, 0.02 at the end); means, `t/s`:
-
-  | Cell                        | native | dense  | native/dense |
-  | --------------------------- | ------ | ------ | ------------ |
-  | pp512                       | 297.98 | 380.26 | 0.784        |
-  | pp2048                      | 259.47 | 319.27 | 0.813        |
-  | pp512 at d4096              | 166.55 | 188.32 | 0.884        |
-  | pp512 at d16384 (ctx 17408) | 66.51  | 69.82  | 0.953        |
-  | tg128 at d16384             | 6.86   | 6.75   | 1.017        |
-
-  Not measured: d32768 (skipped for the Xe1's time budget, as a d16384 cell
-  already takes minutes per run on the iGPU), the MX550's dense arm (the dense
-  model does not fit its 2 GiB), and the RX 7900 XTX and RX 9060 XT. The min and
-  max of every cell are in `B-EXL3-NATIVE-SPEED` (`docs/backlog.md`).
-
-  Means with [min to max], `t/s`:
+  two ABBA blocks of `-r 2` per cell (native, dense, dense, native; four runs
+  per arm), under `gatr perf` (load 0.95 at the start, 0.02 at the end); means
+  with [min to max], `t/s`:
 
   | Cell                        | native (`t/s`)         | dense (`t/s`)          | native/dense |
   | --------------------------- | ---------------------- | ---------------------- | ------------ |
@@ -2128,12 +2116,16 @@ row where it wins:
   | tg128 at d16384 | 99.6           | not run                | 157.8         | 0.631        |
 
   So on a card with cheap bandwidth the native path loses at decode too (the
-  dispatch count below, by the Xe1's reasoning), and its prefill pays the fma
-  GEMM on top of the rotations: the fix costs 0.72x of the coopmat route at
-  pp512, narrowing to 0.88x at d16384. Native stays the default by the decision
-  above; these are the figures (c) and the dispatch items below have to win
-  back. Not measured: d32768, the RX 9060 XT, and the MX550's dense arm (the
-  dense model does not fit its 2 GiB).
+  dispatch count, estimated in `docs/plan/31-model-formats.md`, S7d-3, "Decode
+  dispatch cost"), and its prefill pays the fma GEMM on top of the rotations:
+  the fix costs 0.72x of the coopmat route at pp512, narrowing to 0.88x at
+  d16384. Native stays the default on every Vulkan device and no tuning row
+  turns `exl3.native` off, even where a card measures it slower; these are the
+  figures the open work in `B-EXL3-NATIVE-SPEED` (`docs/backlog.md`) has to win
+  back. Not measured: d32768 (skipped on the Xe1 for its time budget, as a
+  d16384 cell already takes minutes per run on the iGPU; not run on the RX 7900
+  XTX), the RX 9060 XT, and the MX550's dense arm (the dense model does not fit
+  its 2 GiB).
 
 - `exl3.prefill_coopmat` (default `false` everywhere) lets the native path's
   multi-row linear take the f16 cooperative-matrix GEMM on a device that has it
@@ -2147,7 +2139,9 @@ row where it wins:
   other model's GEMM choice changes. On the RX 7900 XTX (Vulkan0, RADV) with it
   on, `gpu_seam_tolerance_exl3_qwen3` fails at prefill position 0 and with it
   off passes (`B-EXL3-VULKAN-NATIVE`, `docs/backlog.md`). Its cost in prefill
-  speed is not measured here.
+  speed on the RX 7900 XTX is the native coopmat column above (the fma route
+  costs 0.72x of it at pp512, 0.88x at d16384); the RX 9060 XT is not measured
+  here.
 - `exl3_dequant.tiles` (`2`, `4` or `8`, default `4`) is the 16x16 trellis tiles
   per workgroup of `exl3_dequant`, one 32-lane fragment each, so 64, 128 or 256
   invocations (the `exl3_dequant_t{2,4,8}` builds).

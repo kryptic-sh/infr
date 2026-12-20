@@ -1140,11 +1140,11 @@ LM head stays a dense F16 weight. The measured dispatch cost, the VRAM fit, the
 - **The dense fallback is not gated.** The gate runs the native path only, so
   the fallback's looser bound (about twice the native path's) is an accuracy gap
   that is not checked by a test of its own.
-- **Prefill cost of the fma GEMM on the RDNA cards** (the route
-  `exl3.prefill_coopmat` off sends the native linear to) is not measured here;
-  the orchestrator's A/B owes it. The opt-in coopmat route waits on plan 23 S7's
-  f16-operand tier against the emulated reference. The RX 9060 XT under AMD
-  Windows takes the fma route pending a confirming run on windows-9060xt.
+- **Prefill cost of the fma GEMM on the RX 9060 XT** (the route
+  `exl3.prefill_coopmat` off sends the native linear to) is not measured here.
+  The opt-in coopmat route waits on plan 23 S7's f16-operand tier against the
+  emulated reference. The RX 9060 XT under AMD Windows takes the fma route
+  pending a confirming run on windows-9060xt.
 - **`infr bench -d 4096` on the MX550** is refused by the VRAM guard while
   `infr run` holds 0.92 GiB at a context of 1024; the gap is not investigated.
 
@@ -1156,28 +1156,22 @@ LM head stays a dense F16 weight. The measured dispatch cost, the VRAM fit, the
 (`B-EXL3-VULKAN-NATIVE`, tolerance). A measured regression is this slice, not a
 row. What to build, in the order the evidence points:
 
-- **(c) The native prefill gap.** Measured at round 2 of S7d-3 (the
-  provisioning-at-compile change of round 3 moves a one-time allocation only):
-  Intel Xe1 (RPL-U), Mesa 26.3.1-arch1.3 ANV, Qwen3-0.6B EXL3 3.0 bpw (the dir
-  model),
-  `infr bench <model> --dev Vulkan0 <cell> --json --set kernels.vulkan.tune.exl3.native=true|false`,
-  under `gatr perf` (1-minute load 0.95 at the start, 0.02 at the end). Each
-  cell is `-r 2`, run as two ABBA blocks (native, dense, dense, native), so four
-  runs per arm per cell.
+- **(c) The native prefill gap.** The Xe1 and RX 7900 XTX figures and the
+  profile shares are in `docs/kernel-tuning.md`, `exl3.native`.
 
   Plan, in this order:
 
-  2. **(c2) Fold the rotations into their neighbours**: the forward one into the
+  1. **Fold the rotations into their neighbours**: the forward one into the
      preceding norm's output or the dequant-GEMM's activation load, the inverse
      into the GEMM's epilogue, which removes two dispatches and two activation
      round trips per linear. This touches the GEMM, which on an f16-coopmat
      device must stay on f32 activations (`exl3.prefill_coopmat`, `18d0cdb9`):
      the coopmat GEMM failed the tolerance row on the RX 7900 XTX at position 0.
-  3. **(c3) Dequantize less**: reuse a weight's `W_hat` across a prompt's chunks
-     instead of once per linear per chunk. At most the 7.6% above; a scratch per
-     weight costs the dense weights back (what the format saves), so a cache
-     keyed to the room left, or a larger default chunk for a native model,
-     trades the two.
+  2. **Dequantize less**: reuse a weight's `W_hat` across a prompt's chunks
+     instead of once per linear per chunk. At most the 7.6% `exl3_dequant_t4`
+     share (`docs/kernel-tuning.md`, `exl3.native`); a scratch per weight costs
+     the dense weights back (what the format saves), so a cache keyed to the
+     room left, or a larger default chunk for a native model, trades the two.
 
 - **Fuse the gate/up and q/k/v linears of the trellis path.** They are separate
   because each has its own `suh` and `svh`; their forward rotations read the
@@ -1191,22 +1185,6 @@ row. What to build, in the order the evidence points:
   `splitk_reduce` pass was already skipped at `exl3_mmv.split_k` 1 and the fused
   reduce is the inverse rotation alone there, so that skip is moot on the fused
   path. What is left: the gate/up and q/k/v fusion, in the item above.
-- **Dispatch count, an estimate from the graph shape, not a measurement.** When
-  `exl3_mmv.fuse_had` is on, each projection is `exl3_mmv_had` and
-  `exl3_reduce_had`: two dispatches (four when off at the default
-  `exl3_mmv.split_k` of 4). A dense layer has seven projections, q, k, v, o,
-  gate, up, down; counted as the runner emits them, 5 to 7 GEMVs (gate and up
-  fuse into one with `combined_gu`, q, k and v into one or stay three), so up to
-  7 x 2 = 14 native dispatches when fused (up to 28 when unfused) against 5 to 7
-  dense per layer, before the norms, RoPE, attention and the activation that
-  both paths share. On the Xe1 the native decode was 3 to 5 percent faster than
-  dense before the fold (17.19 and 17.05 against 16.32 and 16.53 `t/s`), the
-  device being bandwidth-bound; a device with cheap bandwidth and costly
-  dispatches shows the count, and the RX 7900 XTX is such a device: native
-  decode there was 0.52x dense shallow and 0.63x at d16384 (the table under
-  (c)). The RX 7900 XTX and Raphael iGPU fold measurements are recorded in
-  `docs/kernel-tuning.md`, `exl3_mmv.fuse_had` (2026-12-10); **Pending:** the RX
-  9060 XT measurement.
 - **Open from the rotation fold.** Each `exl3_mmv_had` workgroup rotates the
   128-blocks of its k range itself, so every workgroup of a split repeats the
   same rotation (the price of no extra dispatch and no intermediate write); a
@@ -1224,9 +1202,6 @@ row. What to build, in the order the evidence points:
   device. Unmeasured: RX 9060 XT (RDNA4), Windows drivers, Intel Arc, newer
   NVIDIA.
 
-- **Multi-row decode** (speculative verify, two to eight rows) dequantizes the
-  whole weight per linear; a row-batched trellis GEMV (a new kernel) would serve
-  it. Open in `B-EXL3-VULKAN-NATIVE`.
 - **Fused trellis GEMM for prefill.** Prefill currently runs `exl3_dequant` into
   the `W_hat` scratch buffer followed by a separate F16 GEMM (`(c)` above).
   Fusing trellis dequantization into the prefill GEMM would avoid the separate

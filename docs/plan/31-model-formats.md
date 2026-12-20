@@ -598,7 +598,7 @@ lands.
          worst values, which equal the S7d-1 row's; the row's comment gives
          every figure. Red: the right-rotation's `svh` sign dropped fails the
          GPU test, the CPU math test and the gate. Performance and the measured
-         dispatch cost are the next bullet; the native path's speed work is
+         dispatch cost are the next bullet; the native path's open speed work is
          `docs/backlog.md`, `B-EXL3-NATIVE-SPEED`.
        - **Measurements and gaps (2026-12-08, moved from the backlog).**
          - _Decode dispatch cost._ Every projection is `Hadamard`, `Linear`
@@ -614,11 +614,19 @@ lands.
            faster on this bandwidth-bound device in spite of the extra
            dispatches. Prefill is slower: the dequantization of every
            projection's `W_hat` into the scratch runs before the fma GEMM
-           (`B-EXL3-NATIVE-SPEED` has the figures). MX550 (native alone, the
-           dense weights do not fit): pp512 780.24 and 775.17, tg128 49.29 and
-           49.29, tg128 at d1024 46.04 and at d2048 43.42 (`-u 128`). These
-           figures predate the rotations being folded into the GEMV and its
-           reduce.
+           (`docs/kernel-tuning.md`, `exl3.native`, has the figures). MX550
+           (native alone, the dense weights do not fit): pp512 780.24 and
+           775.17, tg128 49.29 and 49.29, tg128 at d1024 46.04 and at d2048
+           43.42 (`-u 128`). These figures predate the rotations being folded
+           into the GEMV and its reduce. An estimate from the graph shape, not a
+           measurement: with `exl3_mmv.fuse_had` on, each projection is
+           `exl3_mmv_had` and `exl3_reduce_had`, two dispatches (four when off
+           at the default `exl3_mmv.split_k` of 4). A dense layer has seven
+           projections; counted as the runner emits them, 5 to 7 GEMVs (gate and
+           up fuse into one with `combined_gu`, q, k and v into one or stay
+           three), so up to 7 x 2 = 14 native dispatches when fused (up to 28
+           when unfused) against 5 to 7 dense per layer, before the norms, RoPE,
+           attention and the activation that both paths share.
          - _Fit._ The Qwen3-0.6B EXL3 model prices at the trellis 165,150,720
            bytes, the sign vectors 2,523,136 bytes (f32), the largest `W_hat`
            scratch 6,291,456 bytes, the dense head 311,164,928 bytes and the F16
@@ -668,7 +676,7 @@ lands.
      - **S7d-4, follow-ups.** Padded widths on the GPU, a column-chunked LM
        head, a row-batched GEMV, and a dedicated prefill GEMM (the hybrid's
        prefill is 0.784 of the dense path's at pp512 on the Xe1, 0.953 at
-       d16384; the figures are in `docs/backlog.md`, `B-EXL3-NATIVE-SPEED`).
+       d16384; the figures are in `docs/kernel-tuning.md`, `exl3.native`).
 
    - **S7e, Metal**, held to the same CPU reference. The diffusers directory and
      the stable-diffusion.cpp layout belong to plan 30. They build on S1's

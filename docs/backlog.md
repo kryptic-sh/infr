@@ -13587,6 +13587,60 @@ refused.
 `hf/config.rs`, `hf/tests.rs`, most of `hf/tokenizer.rs`, `hf/lfm3.rs` and
 `watch.rs`; `build.rs`, the example and the fixtures.
 
+### B-CHAT-TOKENIZER-REVIEW-2026-12-21 — what a read of the chat template and tokenizer paths left open (2026-12-21)
+
+**Tag:** chat · tokenizer · hardening · **Blocked on:** nothing (item 3 waits on
+a choice)
+
+A review (2026-12-21, read only, nothing run) of `crates/infr-chat`'s template
+rendering, `crates/infr-llama/src/tokenizer.rs` and `hf/tokenizer.rs`. The fuel
+and recursion limits, the absence of file and env access, the bounded helper
+widths and the template cache held up. Special tokens parsed in user text are
+the documented policy (`docs/server.md`, "Control-token text in messages"), as
+in llama.cpp's chat route. Not repeated: B149 (template memory; its string-`*`
+part is now capped by minijinja's `MAX_REPEATED_STRING_LEN`), B158, B159, B166,
+B170, B187, B104, B137, B140, `B-TOK-MMBERT-STRIP`, `B-STREAM-TAIL-LEFTOVERS`,
+`B-GRAMMAR-STUCK-LEFTOVERS`.
+
+1. **A template can likely abort the process with a deeply nested value**
+   (inferred, not reproduced).
+   `{% set ns = namespace(x=[]) %}{% for i in range(100000) %}{% for j in range(10) %}{% set ns.x = [ns.x] %}{% endfor %}{% endfor %}`
+   nests about a million levels within `CHAT_TEMPLATE_FUEL`; `NESTING_MAX`
+   guards only infr's own printers (`tojson::write_value`, `pystr::write_repr`),
+   while minijinja's drop and `Display` recurse, so the stack overflows and
+   `infr serve` dies for every client. Fuel cannot catch it. First a test that
+   reproduces the abort; then an upstream depth limit, or a depth-counting
+   wrapper if minijinja's list building can be hooked (unverified). Belongs with
+   B149.
+2. **A replayed assistant turn's `reasoning_content` is dropped.**
+   `ChatMessageDto` has no such field (the response DTO does), and neither do
+   `ChatMessage` nor `message_to_json`. llama.cpp passes it to the template;
+   Qwen3's renders it in `<think>` for turns after the last user query, so in
+   thinking-model tool loops infr's prompt differs. Fix: carry it through, with
+   a render test that fails without it.
+3. **Choice: text parts are joined with no separator** (`flatten_content`;
+   `chat_request_array_content_deserializes_and_flattens` pins `"hello world"`).
+   llama.cpp joins with `\n`; HF hands the parts array to the template. Join
+   with `\n`, or record infr's rule in `docs/server.md`.
+4. **A missing EOS id defaults to 2** (`chat/mod.rs` `open_with_tokenizer`,
+   `config.rs`, `qwen35.rs`: `eos_token_id")?.unwrap_or(2)`). On a byte-level
+   BPE vocabulary id 2 is an ordinary token (`#` in Qwen-style ones), which then
+   joins the stop set. llama.cpp defaults by tokenizer model (2 for SPM, 11 for
+   gpt2). Fix: the same per-model default, or no EOS.
+5. **No in-tree test runs llama.cpp's vocab fixtures**
+   (`models/ggml-vocab-*.gguf.inp/.out`); the matches `docs/server.md` cites
+   were one-off. `deepseek_v4_tokenizes_as_llama_cpp` is ignored and skips
+   without its model. Fix: an ignored test over the fixtures when
+   `ref/llama.cpp` is present, or vendor them (MIT) for CI.
+6. **Nits:** `render_core`'s comment promises a BOS fallback to the tokenizer's
+   own token that the code does not have; `render_chat_jinja` drops the template
+   error (`.ok()`), so the REPL reports "no usable chat template" even when the
+   template refused the conversation on purpose.
+
+Not read: `stream.rs`, `tools.rs`, `tool_schemas.rs`, `grammar.rs`, the
+`jinja2_text` tests, the streaming-decode window, `hf/tokenizer.rs` past its
+first 320 lines.
+
 ### B-SERVER-REVIEW-2026-12-21 — what a read of `infr-server` left open (2026-12-21)
 
 **Tag:** serve · hardening · **Blocked on:** nothing (items 5 and 7 wait on the

@@ -2912,10 +2912,15 @@ iterations, with one backend and no compute: a 2 MiB block of the source lands
 into a readback buffer return the same bad bytes, so the stored data is wrong:
 the upload, not the readback. Never seen on the RX 7900 XTX.
 
-- **What decides it:** gpu-allocator puts `upload`'s `CpuToGpu` staging in its
-  preferred type, device-local + host-visible + coherent, which on this iGPU is
-  memory type 2 on a 256 MiB heap. Taking the staging from host RAM (`GpuToCpu`,
-  type 3) instead took it to 0 of 40, alone and with two backends.
+- **What decides it:** observed under gpu-allocator, which put `upload`'s
+  `CpuToGpu` staging in its preferred type (device-local + host-visible +
+  coherent): on this iGPU, memory type 2 on a 256 MiB heap. Taking the staging
+  from host RAM (`GpuToCpu`, type 3) instead took it to 0 of 40, alone and with
+  two backends. The pool is a heapr pool now and picks the same preferred type
+  for `CpuToGpu` (`crates/infr-vulkan/src/pool.rs` module doc,
+  `heapr_vulkan::memory_type_for`).
+- **Ruled out, recorded:** `docs/perf/vulkan-uma-memory.md`, "Raphael iGPU, AMD
+  Windows driver" ("Recorded 2026-12-01").
 - **Exposure:** the decode-attention parity binary holds two GPU tests since the
   grouped decode landed, and fails on Raphael when they run in parallel. Weight
   loads use the staging ring, also `CpuToGpu`; no corruption was shown there,
@@ -2936,6 +2941,11 @@ the upload, not the readback. Never seen on the RX 7900 XTX.
   ring in type 2 (6 fills of 512 MiB, every read checked) and the 40 MiB
   one-shot round trip (20 of 20 right) were clean on Raphael, so the trigger
   depends on state the probe does not set up.
+- **Owed: the plan 36 S2 Raphael re-check.** The 40 MiB upload and download
+  round trip, 40 iterations, every read checked, on both builds (before and
+  after the heapr swap), on Raphael under the AMD Windows driver
+  (`docs/plan/36-heapr.md`). No doc records a result. It is for the machine with
+  Raphael under the AMD Windows driver.
 
 ### B-VRAM-LIMIT-REFUSES-STREAM — spill/rung-pin follow-ups and AMD Windows Raphael rows after `INFR_VRAM_LIMIT` streaming (2026-12-02)
 
@@ -3023,51 +3033,29 @@ its half of the test.
 `-DGQA_G` builds of `attn_decode.comp`; `docs/perf/vulkan-decode.md`, "Decode
 attention with GQA groups").
 
-- **Default promoted to `2`; `auto` ladder evaluations tracked separately.**
-  Plan 26 S2 (`06e97d9b`) built the `auto` LLC ladder, and `82100dd7` promoted
-  `attn_split.decode_gqa_heads` to default `2` across all devices (removing the
-  four fixed-2 rows for the RX 7900 XTX, Raphael iGPU, Intel Xe1 under ANV, and
-  NVIDIA MX550; `B-LLC-DECODE-GQA-CELLS` tracks remaining `auto` ladder
-  evaluations). Measured before promotion: the RX 7900 XTX and the Raphael iGPU
-  under the AMD Windows driver, the RX 9060 XT under RADV (2026-12-02;
-  `perf/vulkan-decode.md`, "RX 9060 XT under RADV": Qwen3-8B tg64 gains 25.5% at
-  G=2 and 28.8% at G=4 at d32768, loses 2.3% and 4.2% at d8192, and Qwen3-1.7B
-  loses 1.8% at d32768, 447.8 to 460.1 µs a layer), and the Intel Xe1 iGPU under
-  ANV and the NVIDIA MX550 (2026-12-02; `perf/vulkan-decode.md`, "Intel Xe1 iGPU
-  and NVIDIA MX550": Xe1 −2.7% at d0 and −1.7% at d4096 on Qwen3-0.6B, −1.9% at
-  d0 on Qwen3-1.7B, +11% / +43% at d16384 / d32768, +7.0% for Qwen3-1.7B at
-  d16384; MX550 −1.1% at d0, +3.5% at d4096). G=4 is unmeasured on both Xe1 and
-  MX550: the models that ran have two query heads per KV head, and Qwen3-4B did
-  not run cleanly in the 15 GiB host's shared memory; the MX550 holds Qwen3-0.6B
-  only to d4096. Unmeasured devices: the RX 9060 XT under the AMD Windows
-  driver, RADV on the Raphael (not timed), other NVIDIA and Intel parts, and
-  Apple.
-- **Shallow cost on the RX 7900 XTX and RX 9060 XT `auto` ladder tuning:** fixed
-  G=2 takes a shallow cost of 0.8% (Qwen3-8B) and 1.1% (Qwen3-1.7B) at d0 on the
-  RX 7900 XTX, and Qwen3-1.7B gains nothing at any depth there (its one-head
-  pass already reads near memory bandwidth); taken under the depth rule. Plan 26
-  S2 (`06e97d9b`) built the `auto` LLC ladder over `kv_len · nkv · hd` against
-  `device.llc_bytes`, while `82100dd7` promoted fixed `2` as the cross-tier
-  default. On the RX 9060 XT, Qwen3-1.7B at d32768 (a 134 MB layer) loses with
-  grouping while Qwen3-8B at d32768 (the same per-layer size, twice the query
-  heads per KV head) gains 25 to 29%, and d8192 runs the other way (both have a
-  33.5 MB layer, Qwen3-1.7B gains 0.9% while Qwen3-8B loses 2.3 to 4.2%);
-  `B-LLC-DECODE-GQA-CELLS` tracks testing `auto` there and deciding whether a
-  device-specific ladder or group-ratio term is warranted.
-- **G=4 is behind G=2 on the XTX and Raphael** (234 against 240 µs a layer on
-  the XTX, 2.7 against 2.8 ms on Raphael), but ahead on the RX 9060 XT under
-  RADV at d32768 (+28.8% against +25.5% over G=1, Qwen3-8B). Not measured on the
-  Xe1 or the MX550. Kept under keep-kernels: a device with more registers per
-  lane or a larger group ratio may differ.
+- **Unmeasured devices:** the RX 9060 XT under the AMD Windows driver, RADV on
+  the Raphael (`attn_split.decode_gqa_heads` is not timed in
+  `docs/perf/devices/raphael-radv-ddr5-5600-32gb.md`, which times
+  `attn_nc_fa.gqa_heads` only), other NVIDIA and Intel parts, and Apple. The
+  measured devices' figures are in `docs/perf/vulkan-decode.md`, "Decode
+  attention with GQA groups"; the `auto` ladder's cells are
+  `B-LLC-DECODE-GQA-CELLS`.
+- **G=4 against G=2 on more hardware.** G=4 is behind G=2 on the RX 7900 XTX,
+  the Raphael iGPU under the AMD Windows driver, Intel Xe1 under ANV and the
+  NVIDIA MX550 (Bonsai-4B, the only 4:1 model run there;
+  `docs/perf/vulkan-decode.md`, "Decode attention with GQA groups";
+  `docs/perf/devices/xe1-anv.md` and `docs/perf/devices/mx550.md`,
+  "`attn_split.decode_gqa_heads` A/B"), but ahead on the RX 9060 XT under RADV
+  at d32768 (+28.8% against +25.5% over G=1, Qwen3-8B). Kept under keep-kernels:
+  a device with more registers per lane or a larger group ratio may differ.
 - **Not covered by the grouped builds:** head dims 256 and 512 and
   sliding-window layers (gemma's global layers are hd 256 with GQA), the planar
   Q8 and mainline-quant KV caches, and the bound-SSBO dispatch. Each takes 1.
 - **Bit identity on Raphael holds only run serially under the AMD Windows
-  driver.** Under RADV they pass in parallel on the Raphael (6 of 6 logged runs)
-  and on the RX 9060 XT. In parallel on Raphael under the AMD Windows driver
-  they fail on random shapes, one-head legs included, because the parity binary
-  now holds two GPU tests: see B-IGPU-STAGED-UPLOAD-CORRUPT, which is not a
-  decode-attention defect.
+  driver.** In parallel there the parity tests fail on random shapes, one-head
+  legs included, because the parity binary now holds two GPU tests: see
+  B-IGPU-STAGED-UPLOAD-CORRUPT, which is not a decode-attention defect. The
+  passing runs are in `docs/perf/vulkan-decode.md`, "RX 9060 XT under RADV".
 - **No hd-128 model without GQA is cached here**, so "a model without GQA is not
   slower" rests on the narrowing (such a layer takes the unchanged one-head
   build) and on G=1 matching the base build within the spread on the XTX.
@@ -3386,16 +3374,16 @@ sub-slice covering its kernel lands, rather than all after S9. The inventory (a
 read-only sweep of the shaders, `families.rs`, `table.toml` and the history,
 2026-12-09; the tolerance TABLE was not read row by row):
 
-| Workaround                                                                                                                 | What it does                                                                                                        | Added for                                                                              | Speed cost known                                                      | Judged by                                                                                                                                                                                                                                                                                                                                                  |
-| -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `exl3.prefill_coopmat` off                                                                                                 | EXL3 prefill avoids the f16-operand coopmat GEMM                                                                    | `18d0cdb9`: XTX first-token outlier past Qwen3's row                                   | about 2× prefill on the XTX (B-EXL3 table)                            | S5h: **not decidable by S5** (a data-type change: f16 activations for f32). Both legs pass their own bounds (coopmat at most 0.0196 of it on the XTX), but that bound cannot see the activations' f16 rounding. Evidence owed: the f32-anchored offset within a data-type budget (S6), or today's row on Qwen3 EXL3 at position 0 on the XTX, and an A/B   |
-| `quant_q8.experts_hi` on everywhere (`quant_q8.comp -DHI`)                                                                 | Routed experts carry each block's largest activation exactly, a second remainder term (double computing)            | `a3e93df4`: Qwen3-30B-A3B first-row KL                                                 | prefill cost owed a re-measure; made ERNIE-21B's iGPU rows worse      | S5h: **not decidable by S5** (a data-type change: the outlier quantizer for the plain one). Both builds pass their own bounds. The measured offsets argue for keeping it. Evidence owed: the f32-anchored offset within a data-type budget (S6), or today's row on Qwen3-30B-A3B's first rows, and an A/B                                                  |
-| `mmv_mw.moe_float` on everywhere                                                                                           | On MoE graphs, one-row Linears use f32 GEMVs, not int8                                                              | `a3e93df4`, router accuracy                                                            | ERNIE-21B decode, most on iGPUs; no figure                            | S5h: **not decidable by S5** (a data-type change: int8 activations for f32). The f32 GEMV has no case (`B-S5D-LEFT`). Evidence owed: the f32-anchored offset within a data-type budget (S6), or today's rows on the models `a3e93df4` made it for (router accuracy), and an A/B; the router itself was decided in S5i (exempt by declaration when f32/f32) |
-| `gemm.mmq_lo` (Xe1 row), `quant_lo.glsl`, `-DACT_LO`                                                                       | Two int8 codes per activation (residual code) plus an exact block-sum correction; reads each weight twice per token | `d0c9ab18` (after `fe3555b5`): gemma-3 int8 rows on Xe1                                | `slo` about 2.6% of iGPU pp512; 138.87 to 135.22 t/s on the 7600 iGPU | S5e: likely a declared "two-code int8" class rather than removal                                                                                                                                                                                                                                                                                           |
-| `rope_angle.glsl` double-float angle (`rope_two_prod`, Dekker split, Cody-Waite sincos), `precise float ang` in `mla.comp` | GPU rope angle equals the CPU's bit for bit                                                                         | `8e0a650a` (ANV pow/sin/cos slack at position 131070), `f9e1a0d3`                      | about 2% Intel iGPU prefill                                           | S5g: **keep** `rope_sincos`; the rope's `exact_div` a candidate pending S7 and an A/B (below)                                                                                                                                                                                                                                                              |
-| `exact_div.glsl`, `f16_ceil`/`f16_read_ceil` in the quantizers                                                             | Correctly rounded scale and reciprocal so int8 and KV codes equal the host's                                        | `f9e1a0d3`: native `/` failed gemma-3 int8 decode on the 7600 iGPU (AMD Windows)       | small, not recorded                                                   | S5g: the rope's use a candidate pending S7 and an A/B (below); the quantizers' use needs S5e's non-fixed-point case                                                                                                                                                                                                                                        |
-| `precise` and explicit `fma()` in `native_gemv_kq_warp`, `native_gemv_kq_fma` and their mrow builds                        | Stop reassociation and contraction                                                                                  | reason not confirmed                                                                   | not recorded                                                          | S5d                                                                                                                                                                                                                                                                                                                                                        |
-| Xe1 `gemv.kq_fma` row; leftover int8-off and per-format `mmv_mw.decode_int8@<format>` rows                                 | Route decode off int8                                                                                               | Xe1 from `fe3555b5`'s int8 failure; others mostly speed (the MX550 row is a speed win) | per row                                                               | S5e: audit each row's `evidence`                                                                                                                                                                                                                                                                                                                           |
+| Workaround                                                                                                                 | What it does                                                                                                        | Added for                                                                              | Speed cost known                                                                                                                         | Judged by                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exl3.prefill_coopmat` off                                                                                                 | EXL3 prefill avoids the f16-operand coopmat GEMM                                                                    | `18d0cdb9`: XTX first-token outlier past Qwen3's row                                   | `docs/kernel-tuning.md`, the `exl3.prefill_coopmat` paragraph: the fma route costs 0.72x of coopmat at pp512, 0.88x at d16384 on the XTX | S5h: **not decidable by S5** (a data-type change: f16 activations for f32). Both legs pass their own bounds (coopmat at most 0.0196 of it on the XTX), but that bound cannot see the activations' f16 rounding. The measured offsets are in `docs/testing/gpu-tolerance.md`, "MoE, EXL3 and recurrent per-kernel cases (plan 23 S5h)", `exl3.prefill_coopmat`. Evidence owed: the f32-anchored offset within a data-type budget (S6), or today's row on Qwen3 EXL3 at position 0 on the XTX, and an A/B |
+| `quant_q8.experts_hi` on everywhere (`quant_q8.comp -DHI`)                                                                 | Routed experts carry each block's largest activation exactly, a second remainder term (double computing)            | `a3e93df4`: Qwen3-30B-A3B first-row KL                                                 | prefill cost owed a re-measure; made ERNIE-21B's iGPU rows worse                                                                         | S5h: **not decidable by S5** (a data-type change: the outlier quantizer for the plain one). Both builds pass their own bounds. The measured offsets are in `docs/testing/gpu-tolerance.md`, "MoE, EXL3 and recurrent per-kernel cases (plan 23 S5h)", `quant_q8.experts_hi`. The measured offsets argue for keeping it. Evidence owed: the f32-anchored offset within a data-type budget (S6), or today's row on Qwen3-30B-A3B's first rows, and an A/B                                                 |
+| `mmv_mw.moe_float` on everywhere                                                                                           | On MoE graphs, one-row Linears use f32 GEMVs, not int8                                                              | `a3e93df4`, router accuracy                                                            | ERNIE-21B decode, most on iGPUs; no figure                                                                                               | S5h: **not decidable by S5** (a data-type change: int8 activations for f32). The measured offsets are in `docs/testing/gpu-tolerance.md`, "MoE, EXL3 and recurrent per-kernel cases (plan 23 S5h)", `mmv_mw.moe_float`. The f32 GEMV has no case (`B-S5D-LEFT`). Evidence owed: the f32-anchored offset within a data-type budget (S6), or today's rows on the models `a3e93df4` made it for (router accuracy), and an A/B; the router itself was decided in S5i (exempt by declaration when f32/f32)   |
+| `gemm.mmq_lo` (Xe1 row), `quant_lo.glsl`, `-DACT_LO`                                                                       | Two int8 codes per activation (residual code) plus an exact block-sum correction; reads each weight twice per token | `d0c9ab18` (after `fe3555b5`): gemma-3 int8 rows on Xe1                                | `slo` about 2.6% of iGPU pp512; 138.87 to 135.22 t/s on the 7600 iGPU                                                                    | S5e: likely a declared "two-code int8" class rather than removal                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `rope_angle.glsl` double-float angle (`rope_two_prod`, Dekker split, Cody-Waite sincos), `precise float ang` in `mla.comp` | GPU rope angle equals the CPU's bit for bit                                                                         | `8e0a650a` (ANV pow/sin/cos slack at position 131070), `f9e1a0d3`                      | about 2% Intel iGPU prefill                                                                                                              | S5g: **keep** `rope_sincos`; the rope's `exact_div` a candidate pending S7 and an A/B (below)                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `exact_div.glsl`, `f16_ceil`/`f16_read_ceil` in the quantizers                                                             | Correctly rounded scale and reciprocal so int8 and KV codes equal the host's                                        | `f9e1a0d3`: native `/` failed gemma-3 int8 decode on the 7600 iGPU (AMD Windows)       | small, not recorded                                                                                                                      | S5g: the rope's use a candidate pending S7 and an A/B (below); the quantizers' use needs S5e's non-fixed-point case                                                                                                                                                                                                                                                                                                                                                                                     |
+| `precise` and explicit `fma()` in `native_gemv_kq_warp`, `native_gemv_kq_fma` and their mrow builds                        | Stop reassociation and contraction                                                                                  | reason not confirmed                                                                   | not recorded                                                                                                                             | S5d                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Xe1 `gemv.kq_fma` row; leftover int8-off and per-format `mmv_mw.decode_int8@<format>` rows                                 | Route decode off int8                                                                                               | Xe1 from `fe3555b5`'s int8 failure; others mostly speed (the MX550 row is a speed win) | per row                                                                                                                                  | S5e: audit each row's `evidence`                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 **The rope verdict (plan 23 S5g, 2026-12-09): keep `rope_sincos`; the rope's
 `exact_div` is a candidate for removal, pending S7 and an A/B.**

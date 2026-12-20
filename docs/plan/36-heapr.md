@@ -8,9 +8,11 @@ dependencies). S2 (memory locations from heapr-vulkan, then pool placement), S3
 1 (`memory.act_pool_max_mib`) are on `main`, and `gpu-allocator` is completely
 removed from workspace dependencies and dev-dependencies
 (`pool/differential_tests.rs` retired; `pool/type_tests.rs` and `pool.rs`
-unit/GPU tests own the placement and policy coverage). Only S4d's recycler
-on/off check on the remaining offline machines (`linux-9060xt-infr`,
-`windows-9060xt-infr`; `B-S4D-RECYCLER-OTHER-MACHINES`) remains open.
+unit/GPU tests own the placement and policy coverage). Two checks remain open:
+S4d's recycler on/off check on the remaining offline machines
+(`linux-9060xt-infr`, `windows-9060xt-infr`; `B-S4D-RECYCLER-OTHER-MACHINES`),
+and S2's Raphael re-check under the AMD Windows driver
+(`B-IGPU-STAGED-UPLOAD-CORRUPT` in `docs/backlog.md`).
 
 Source: a read-only research report on `main`, code reads with no runs. Where
 the report marks a claim as an inference, this plan says so. Nothing below was

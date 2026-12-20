@@ -56,13 +56,10 @@ are in `AGENTS.md`.
 - **office-infr** (Intel Xe1 ANV + NVIDIA MX550): works only on Intel/NVIDIA
   kernels (owner, 2026-12-15). Next: an Int8 warp GEMV to replace the F32
   `kq_warp` Q4_K/Q6_K one-row GEMV (approved 2026-12-20), behind a tuning row
-  for Xe1 ANV and MX550, pushed as `intel/int8-warp-gemv`. It fixes the decode
-  and prefill-tail mixed phases, so the `kq_warp` known-defect entries and
-  gemma3's mixed ones can go. Its entry, `B-QWEN35-KQ-WARP-DECODE-MIXED`, is on
-  office's unpushed branch, not on `main` yet. In flight:
-  `intel/mrow-untiled-int8` and `intel/qwen35-kq-warp-entries` (eight `ub32`
-  known-defect entries in review; see `B-DEVICE-SCOPE-BY-DEVICE-ID`), neither on
-  `origin` yet. Parked: `office/s9-row-floor`, `office/xe1-localize`,
+  for Xe1 ANV and MX550, on `intel/int8-warp-gemv`; it retires the known-defect
+  entries in `B-QWEN35-KQ-WARP-DECODE-MIXED`, and gemma3's mixed ones. In
+  flight: `intel/mrow-untiled-int8` (pushed; awaiting the XTX and Raphael
+  checks). Parked: `office/s9-row-floor`, `office/xe1-localize`,
   `office/xe1-ub32-tap-probe` (`B-EMU-GPU-REDUCTION-ORDERS`).
 - **windows-9060xt-infr** (RX 9060 XT + Raphael, AMD Windows): offline. Owed:
   `B-AMDWIN-UB-SPREAD-PARKED`, `B-GQA-FOLD-AMDWIN-AB-PARKED`,
@@ -3710,6 +3707,33 @@ that a "no unit" kernel really does no arithmetic. Options: classify
 multiply-accumulate in the scan (a heuristic over `fma(`, `*` and `+=` in loops,
 noisy), or leave it to the harness and the reviewer. Not decided.
 
+### B-QWEN35-KQ-WARP-DECODE-MIXED — Int8 phases mix F32 and Int8 where `gemv.kq_warp` is on (2026-12-20)
+
+On Intel Xe1 (Mesa ANV) and the NVIDIA MX550 the `gemv.kq_warp` rows put the
+one-row Q4_K and Q6_K Linears on the F32 `native_gemv_kq_warp_*`, so the gate
+reports mixed phases: Qwen3.5-0.8B decode, and the `gpu-ub32` prompt 1 prefill
+tail of Qwen3-0.6B, Qwen3-1.7B and Qwen3.5-0.8B. ERNIE-4.5-0.3B's prompt 1
+prefill tail mixes too, from a different, unattributed cause (below). Seen in
+`docs/testing/gpu-tolerance.md`, "office-infr: Intel Xe1 ANV and NVIDIA MX550".
+The `qwen35-0.8b-*-int8-decode-mixed-*` and `*-gpu-ub32-int8-prefill-mixed-*`
+entries in `crates/infr-llama/src/tolerance/known_defects/defects.rs` hold the
+observed sets as bookkeeping, not a fix. Their scopes are wider than the rows
+(`B-DEVICE-SCOPE-BY-DEVICE-ID`).
+
+- **The Int8 warp GEMV (approved 2026-12-20, branch `intel/int8-warp-gemv`):**
+  an int8 one-warp (32-lane) Q4_K and Q6_K decode GEMV, like
+  `native_mmv_q2_warp`, behind a tuning row for Xe1 ANV and the MX550, that
+  keeps the speed `gemv.kq_warp` gives there. When it lands and wins, the decode
+  and Qwen prefill-tail entries (and gemma-3-1b's
+  `gemma3-1b-gpu-int8-decode-mixed-xe1` and its siblings) go stale and are
+  deleted with it.
+- **ERNIE's F32 `native_mrow_q6k`:** one Q6_K Linear of the 3-row tail takes
+  `MrowArm::F32` in `mrow_arm` instead of the int8 `native_mmv_mrow_q6k_*`.
+  Which Linear it is, and why `mmv_gate` is false for it, is not established. It
+  needs a per-op dispatch read of the tail chunk on a GPU run; then an int8
+  route for it, or a decision to keep it F32. The ERNIE entries are deleted with
+  that.
+
 ### B-PRECISION-MIXED — gate configurations whose phases mix data types (2026-12-01)
 
 Plan 23 S1's precision report (`docs/testing/gpu-tolerance.md`, "The precision
@@ -3742,7 +3766,7 @@ The mixed phases, with the Linear kernels of each data type the report named:
 - **Qwen3-0.6B `gpu-ub32` prefill, both devices, and `gpu-float-ub32` prefill on
   the RX 7900 XTX**: the same f32 GEMVs (`native_q4k_rm2_reg`, `native_q6k`, and
   their `_res`/`_rm2` builds in the float run) beside the int8 or
-  cooperative-matrix GEMMs, from the 2-row tail of a 32-row chunk. On RADV that
+  cooperative-matrix GEMMs, from the 1-row tail of a 32-row chunk. On RADV that
   tail is now the Int8 `mmv_mrow` in `gpu-ub32` (`8bef1c62`: `mmv_mrow.min_m` 2,
   `min_elems` 0) and an F32 GEMV in `gpu-float-ub32` (the note on the
   `*-gpu-float-ub32-tail-conflict*` entries), and `1f858fd2` (2026-12-20) re-ran
@@ -9267,13 +9291,15 @@ RDNA3 entries; not changed there because it touches every entry.
 
 **Tag:** tolerance · known defects · shared code
 
-The gemma3 `-xe1` and `-mx550` known-defect entries (and the qwen35 `kq_warp`
-decode entries on `intel/qwen35-kq-warp-entries`, not yet on `main`) describe
-tuning rows that match only the MX550's device id and an integrated Xe1. Their
-`DeviceScope` can name only an architecture bucket and a driver
-(`NvidiaPreTuring`, Xe1 under ANV), which is wider. A device in the same bucket
-without the row (a GTX 1650, say) does not mix, so those entries would report
-STALE there and fail `forced::settle`. No machine we run is in that gap.
+The gemma3 `-xe1` and `-mx550` known-defect entries, the qwen35 `kq_warp` decode
+entries and the Qwen `gpu-ub32` prefill-tail entries
+(`B-QWEN35-KQ-WARP-DECODE-MIXED`) describe tuning rows that match only the
+MX550's device id and an integrated Xe1. Their `DeviceScope` can name only an
+architecture bucket and a driver (`NvidiaPreTuring`, Xe1 under ANV), which is
+wider. A device in the same bucket without the row (a GTX 1650, say) does not
+mix, so those entries would report STALE there and fail `forced::settle`. No
+machine we run is in that gap. Whether the ERNIE prefill-tail entries depend on
+a row at all is not established (their F32 kernel is not a `kq_warp` one).
 
 The work: give `DeviceScope::Targeted` a device-id and an integrated/discrete
 field, matched from `RunEnv`, and narrow these entries with them. This is shared

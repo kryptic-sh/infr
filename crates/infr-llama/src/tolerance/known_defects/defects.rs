@@ -60,14 +60,14 @@ const fn coopmat_driver(driver: &'static str) -> DeviceScope {
 macro_rules! qwen3_float_tail_note {
     ("0.6B", $class:literal) => {
         concat!(
-            "Qwen3-0.6B gpu-float-ub32 prompt 1 (32+2 chunks) hits 169 conflicted ops on coopmat \
-             devices (32-row coopmat GEMM vs 2-row F32 GEMV). Covers ",
+            "Qwen3-0.6B gpu-float-ub32 prompt 1 (32+1 chunks) hits 169 conflicted ops on coopmat \
+             devices (32-row coopmat GEMM vs 1-row F32 GEMV). Covers ",
             $class,
         )
     };
     ("1.7B", $class:literal) => {
         concat!(
-            "Qwen3-1.7B gpu-float-ub32 prompt 1 (32+2 chunks) hits 169 conflicted ops on coopmat \
+            "Qwen3-1.7B gpu-float-ub32 prompt 1 (32+1 chunks) hits 169 conflicted ops on coopmat \
              devices. Covers ",
             $class,
         )
@@ -246,7 +246,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "prompt 1 (32+2 chunk) hits 1 conflicted op on coopmat devices when the short \
+        note: "prompt 1 hits 1 conflicted op on coopmat devices when the short \
                tail chunk takes a different Linear kernel than the 32-row chunk. Covers RDNA3 \
                under Mesa RADV; confirmed there. Prune this entry and its row in the \
                exl3 tail-conflict scope test in known_defects/tests.rs when this class's \
@@ -269,7 +269,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "prompt 1 (32+2 chunk) hits 1 conflicted op on coopmat devices when the short \
+        note: "prompt 1 hits 1 conflicted op on coopmat devices when the short \
                tail chunk takes a different Linear kernel than the 32-row chunk. Covers RDNA3 \
                under the AMD Windows driver; unconfirmed there. Prune this entry and its row in \
                the exl3 tail-conflict scope test in known_defects/tests.rs when this class's \
@@ -284,7 +284,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "prompt 1 (32+2 chunk) hits 1 conflicted op on coopmat devices when the short \
+        note: "prompt 1 hits 1 conflicted op on coopmat devices when the short \
                tail chunk takes a different Linear kernel than the 32-row chunk. Covers RDNA4 \
                under the AMD Windows driver; confirmed there. Prune this entry and its row in \
                the exl3 tail-conflict scope test in known_defects/tests.rs when this class's \
@@ -307,7 +307,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "prompt 1 (32+2 chunk) hits 1 conflicted op on coopmat devices when the short \
+        note: "prompt 1 hits 1 conflicted op on coopmat devices when the short \
                tail chunk takes a different Linear kernel than the 32-row chunk. Covers NVIDIA \
                Turing and newer under the proprietary driver; unconfirmed there. Prune this \
                entry and its row in the exl3 tail-conflict scope test in \
@@ -330,7 +330,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "prompt 1 (32+2 chunk) hits 1 conflicted op on coopmat devices when the short \
+        note: "prompt 1 hits 1 conflicted op on coopmat devices when the short \
                tail chunk takes a different Linear kernel than the 32-row chunk. Covers AMD \
                under AMDVLK; unconfirmed there. Prune this entry and its row in the \
                exl3 tail-conflict scope test in known_defects/tests.rs when this class's \
@@ -353,7 +353,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "prompt 1 (32+2 chunk) hits 1 conflicted op on coopmat devices when the short \
+        note: "prompt 1 hits 1 conflicted op on coopmat devices when the short \
                tail chunk takes a different Linear kernel than the 32-row chunk. Covers NVIDIA \
                under Mesa NVK; unconfirmed there. Prune this entry and its row in the exl3 \
                tail-conflict scope test in known_defects/tests.rs when this class's exl3 gate \
@@ -594,8 +594,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "Qwen3-0.6B gpu-ub32 prompt 1 (32+2 chunks) hits conflicted ops on RDNA4 RADV \
-               (32-row F16-operand coopmat GEMM vs 2-row Int8/b32 mmv_mrow on Q6_K)",
+        note: "Qwen3-0.6B gpu-ub32 prompt 1 (32+1 chunks) hits conflicted ops on RDNA4 RADV \
+               (32-row F16-operand coopmat GEMM vs 1-row Int8/b32 mmv_mrow on Q6_K)",
     },
     KnownDefect {
         id: "qwen3-0.6b-gpu-float-ub32-tail-conflict-rdna4",
@@ -683,7 +683,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "Qwen3-1.7B gpu-ub32 prompt 1 (32+2 chunks) hits 169 conflicted ops on RDNA4 RADV",
+        note: "Qwen3-1.7B gpu-ub32 prompt 1 (32+1 chunks) hits 169 conflicted ops on RDNA4 RADV",
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-float-ub32-tail-conflict-rdna4",
@@ -779,7 +779,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "synthetic-f16 gpu-ub32 prompt 1 (32+2 chunks) hits 13 conflicted ops on coopmat \
+        note: "synthetic-f16 gpu-ub32 prompt 1 (32+1 chunks) hits 13 conflicted ops on coopmat \
                devices whose float GEMMs run on coopmat; RDNA3 under RADV \
                (`radv-rdna3-float-coopmat-off`) and RDNA4 under RADV and under AMD Windows \
                (`radv-rdna4-float-coopmat-off`, `amd-proprietary-rdna4-float-coopmat-off`) run \
@@ -1148,6 +1148,286 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "gemma-3-1b gpu-ub32 prompt 2 prefill top-1 miss at pos 156, widest 1.682 nats over \
                the 1.50-nat near-tie margin, on NVIDIA MX550",
     },
+    // ── B-QWEN35-KQ-WARP-DECODE-MIXED: Qwen3.5-0.8B decode on Intel Xe1 ANV and NVIDIA MX550.
+    KnownDefect {
+        id: "qwen35-0.8b-gpu-int8-decode-mixed-xe1",
+        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "Qwen3.5-0.8B gpu decode on Intel Xe1 ANV mixes F32 \
+               native_gemv_kq_warp_q4k/q4k_res/q6k/q6k_res with Int8/b32 \
+               native_mmv_mrow_q5k_o4_m4/q5k_o4_m4_res/q8_0_o4_m4 on \
+               all 3 prompts",
+    },
+    KnownDefect {
+        id: "qwen35-0.8b-gpu-int8-decode-mixed-mx550",
+        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "Qwen3.5-0.8B gpu decode on NVIDIA MX550 mixes F32 \
+               native_gemv_kq_warp_q4k/q4k_res/q6k/q6k_res with Int8/b32 \
+               native_mmv_mrow_q5k_o4_m4/q5k_m4_res/q8_0_o4_m4 on \
+               all 3 prompts",
+    },
+    KnownDefect {
+        id: "qwen35-0.8b-gpu-ub32-int8-decode-mixed-xe1",
+        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "Qwen3.5-0.8B gpu-ub32 decode on Intel Xe1 ANV mixes F32 \
+               native_gemv_kq_warp_q4k/q4k_res/q6k/q6k_res with Int8/b32 \
+               native_mmv_mrow_q5k_o4_m4/q5k_o4_m4_res/q8_0_o4_m4 on \
+               all 3 prompts",
+    },
+    KnownDefect {
+        id: "qwen35-0.8b-gpu-ub32-int8-decode-mixed-mx550",
+        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "Qwen3.5-0.8B gpu-ub32 decode on NVIDIA MX550 mixes F32 \
+               native_gemv_kq_warp_q4k/q4k_res/q6k/q6k_res with Int8/b32 \
+               native_mmv_mrow_q5k_o4_m4/q5k_m4_res/q8_0_o4_m4 on \
+               all 3 prompts",
+    },
+    // ── B-QWEN35-KQ-WARP-DECODE-MIXED: gpu-ub32 prompt 1 prefill tail on the same two devices.
+    KnownDefect {
+        id: "qwen3-0.6b-gpu-ub32-int8-prefill-mixed-xe1",
+        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        model: "Qwen3-0.6B-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "Int8/b32-two-code"],
+        },
+        note: "Qwen3-0.6B gpu-ub32 prompt 1 prefill on Intel Xe1 ANV mixes F32 \
+               native_gemv_kq_warp_q4k/q4k_res/q6k/q6k_res with Int8/b32-two-code \
+               native_gemm_mmq_q4k_lo/q6k_lo \
+               across the 32-row chunk and its tail chunk",
+    },
+    KnownDefect {
+        id: "qwen3-1.7b-gpu-ub32-int8-prefill-mixed-xe1",
+        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        model: "Qwen3-1.7B-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "Int8/b32-two-code"],
+        },
+        note: "Qwen3-1.7B gpu-ub32 prompt 1 prefill on Intel Xe1 ANV mixes F32 \
+               native_gemv_kq_warp_q4k/q4k_res/q6k/q6k_res with Int8/b32-two-code \
+               native_gemm_mmq_q4k_lo/q6k_lo \
+               across the 32-row chunk and its tail chunk",
+    },
+    KnownDefect {
+        id: "qwen35-0.8b-gpu-ub32-int8-prefill-mixed-xe1",
+        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "Int8/b32", "Int8/b32-two-code"],
+        },
+        note: "Qwen3.5-0.8B gpu-ub32 prompt 1 prefill on Intel Xe1 ANV mixes F32 \
+               native_gemv_kq_warp_q4k/q4k_res/q6k/q6k_res with Int8/b32 \
+               native_mmv_mrow_q5k_o4_m4/q5k_o4_m4_res/q8_0_m16/q8_0_o4_m4 and Int8/b32-two-code \
+               native_gemm_mmq_q4k_lo/q5k_lo/q6k_lo \
+               across the 32-row chunk and its tail chunk",
+    },
+    KnownDefect {
+        id: "ernie-0.3b-q4-gpu-ub32-int8-prefill-mixed-xe1",
+        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "Int8/b32", "Int8/b32-two-code"],
+        },
+        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 1 prefill on Intel Xe1 ANV mixes F32 \
+               native_mrow_q6k with Int8/b32 native_mmv_mrow_q4k_o4_m4_packed_meta/q6k_o4_m4 and \
+               Int8/b32-two-code native_gemm_mmq_q4k_lo/q6k_lo \
+               across the 32-row chunk and its tail chunk",
+    },
+    KnownDefect {
+        id: "qwen3-0.6b-gpu-ub32-int8-prefill-mixed-mx550",
+        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        model: "Qwen3-0.6B-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "Qwen3-0.6B gpu-ub32 prompt 1 prefill on NVIDIA MX550 mixes F32 \
+               native_gemv_kq_warp_q4k/q4k_res/q6k/q6k_res with Int8/b32 \
+               native_gemm_mmq_q4k_streamed/q6k_streamed \
+               across the 32-row chunk and its tail chunk",
+    },
+    KnownDefect {
+        id: "qwen3-1.7b-gpu-ub32-int8-prefill-mixed-mx550",
+        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        model: "Qwen3-1.7B-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "Qwen3-1.7B gpu-ub32 prompt 1 prefill on NVIDIA MX550 mixes F32 \
+               native_gemv_kq_warp_q4k/q4k_res/q6k/q6k_res with Int8/b32 \
+               native_gemm_mmq_q4k_streamed/q6k_streamed \
+               across the 32-row chunk and its tail chunk",
+    },
+    KnownDefect {
+        id: "qwen35-0.8b-gpu-ub32-int8-prefill-mixed-mx550",
+        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "Qwen3.5-0.8B gpu-ub32 prompt 1 prefill on NVIDIA MX550 mixes F32 \
+               native_gemv_kq_warp_q4k/q4k_res/q6k/q6k_res with Int8/b32 \
+               native_gemm_mmq_q4k_streamed/q5k/q6k_streamed and \
+               native_mmv_mrow_q5k_m4_res/q5k_o4_m4/q8_0_m16/q8_0_o4_m4 \
+               across the 32-row chunk and its tail chunk",
+    },
+    KnownDefect {
+        id: "ernie-0.3b-q4-gpu-ub32-int8-prefill-mixed-mx550",
+        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 1 prefill on NVIDIA MX550 mixes F32 \
+               native_mrow_q6k with Int8/b32 native_gemm_mmq_q4k_streamed/q6k_streamed and \
+               native_mmv_mrow_q4k_m4/q4k_o4_m4_packed_meta/q6k_m4/q6k_o4_m4 \
+               across the 32-row chunk and its tail chunk",
+    },
     // ── B-PLAN23-S7-FINDINGS: the RX 9060 XT (RDNA4 RADV, Mesa 26.3.1) cells, linux-9060xt run of
     //    2026-12-12 (docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). ERNIE, LFM3 and
     //    Qwen3.5 have never run on another device, so their entries are scoped here and widen
@@ -1193,7 +1473,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 1 (32+4 chunks) hits 109 conflicted ops on \
+        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 1 (32+3 chunks) hits 109 conflicted ops on \
                RDNA4 RADV when the short tail chunk takes a different Linear kernel than the \
                32-row chunk. Other devices unverified: this model has never been run on another \
                device.",
@@ -1295,8 +1575,9 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "LFM3-1.7B Q4_K_M gpu-ub32 prompt 1 (32+3 chunks) hits 119 conflicted ops on RDNA4 \
-               RADV. Other devices unverified: this model has never been run on another device.",
+        note: "LFM3-1.7B Q4_K_M gpu-ub32 prompt 1 (a 32-row chunk plus a short \
+               tail) hits 119 conflicted ops on RDNA4 RADV. Other devices unverified: this model \
+               has never been run on another device.",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-first-kl-mean-rdna4-nofa",
@@ -1573,7 +1854,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 1 (32+2 chunks) hits 109 conflicted ops \
+        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 1 (32+3 chunks) hits 109 conflicted ops \
                on AMD Windows RDNA4 (RX 9060 XT)",
     },
     KnownDefect {
@@ -1736,8 +2017,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "LFM3-1.7B Q4_K_M gpu-ub32 prompt 1 (32+2 chunks) hits 119 conflicted ops on AMD \
-               Windows RDNA4 (RX 9060 XT)",
+        note: "LFM3-1.7B Q4_K_M gpu-ub32 prompt 1 (a 32-row chunk plus a short \
+               tail) hits 119 conflicted ops on AMD Windows RDNA4 (RX 9060 XT)",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-prefill-mixed-f32-f16-rdna4-win",
@@ -1957,7 +2238,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "Qwen3-0.6B gpu-ub32 prompt 1 (32+2 chunks) hits 169 conflicted ops on AMD \
+        note: "Qwen3-0.6B gpu-ub32 prompt 1 (32+1 chunks) hits 169 conflicted ops on AMD \
                Windows RDNA4 (RX 9060 XT)",
     },
     KnownDefect {
@@ -1995,7 +2276,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "Qwen3-1.7B gpu-ub32 prompt 1 (32+2 chunks) hits 169 conflicted ops on AMD \
+        note: "Qwen3-1.7B gpu-ub32 prompt 1 (32+1 chunks) hits 169 conflicted ops on AMD \
                Windows RDNA4 (RX 9060 XT)",
     },
     KnownDefect {
@@ -2007,7 +2288,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "Qwen3.5-0.8B gpu-ub32 prompt 1 (32+2 chunks) hits 127 conflicted ops on AMD \
+        note: "Qwen3.5-0.8B gpu-ub32 prompt 1 (32+1 chunks) hits 127 conflicted ops on AMD \
                Windows RDNA4 (RX 9060 XT)",
     },
     KnownDefect {
@@ -2019,7 +2300,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "Qwen3.5-0.8B gpu-float-ub32 prompt 1 (32+2 chunks) hits 127 conflicted ops on \
+        note: "Qwen3.5-0.8B gpu-float-ub32 prompt 1 (32+1 chunks) hits 127 conflicted ops on \
                AMD Windows RDNA4 (RX 9060 XT)",
     },
     // ── B-PLAN23-S7-FINDINGS: the same driver on the Ryzen 5 7600 iGPU (RDNA2), which the
@@ -2067,7 +2348,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 1 (32+2 chunks) hits 1 conflicted op on \
+        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 1 (32+3 chunks) hits 1 conflicted op on \
                AMD Windows RDNA2 (Ryzen 5 7600 iGPU)",
     },
     KnownDefect {
@@ -2205,8 +2486,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "LFM3-1.7B Q4_K_M gpu-ub32 prompt 1 (32+2 chunks) hits 12 conflicted ops on AMD \
-               Windows RDNA2 (Ryzen 5 7600 iGPU)",
+        note: "LFM3-1.7B Q4_K_M gpu-ub32 prompt 1 (a 32-row chunk plus a short \
+               tail) hits 12 conflicted ops on AMD Windows RDNA2 (Ryzen 5 7600 iGPU)",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-prefill-mixed-f32-i8-rdna2-win",
@@ -2259,7 +2540,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "Qwen3-0.6B gpu-ub32 prompt 1 (32+2 chunks) hits 56 conflicted ops on AMD \
+        note: "Qwen3-0.6B gpu-ub32 prompt 1 (32+1 chunks) hits 56 conflicted ops on AMD \
                Windows RDNA2 (Ryzen 5 7600 iGPU)",
     },
     KnownDefect {
@@ -2285,7 +2566,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "Qwen3.5-0.8B gpu-ub32 prompt 1 (32+2 chunks) hits 12 conflicted ops on AMD \
+        note: "Qwen3.5-0.8B gpu-ub32 prompt 1 (32+1 chunks) hits 12 conflicted ops on AMD \
                Windows RDNA2 (Ryzen 5 7600 iGPU)",
     },
 ];

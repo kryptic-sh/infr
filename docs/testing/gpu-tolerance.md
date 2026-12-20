@@ -1274,12 +1274,13 @@ plan 23 S8's known-defects list and follow-up kernel/emulation fixes):
 
 6. **P4 (known `ub32` tail-chunk conflicts, `NotEmulated`,
    `B-EMULATION-S3B-GAPS` / `B-PRECISION-MIXED`):**
-   - Prompt 1 (34 tokens = 32-row chunk + 2-row tail chunk) hits conflicted ops
-     sharing `(graph, op_index)` on `Vulkan0` (`qwen3-0.6b` `gpu-ub32` &
-     `gpu-float-ub32` 169 ops; `qwen3-1.7b` `gpu-ub32` & `gpu-float-ub32` 169
-     ops; `synthetic-f16` `gpu-ub32` 13 ops; `exl3-qwen3-0.6b-3.0bpw` `gpu-ub32`
-     1 op) and on `Vulkan1` (`qwen3-0.6b` `gpu-ub32` 56 ops). Every
-     `gpu-float-ub32` run on `Vulkan1` is conflict-free and passes.
+   - Prompt 1 (34 tokens: 33 prefilled as a 32-row chunk + 1-row tail chunk, the
+     last token going to decode) hits conflicted ops sharing `(graph, op_index)`
+     on `Vulkan0` (`qwen3-0.6b` `gpu-ub32` & `gpu-float-ub32` 169 ops;
+     `qwen3-1.7b` `gpu-ub32` & `gpu-float-ub32` 169 ops; `synthetic-f16`
+     `gpu-ub32` 13 ops; `exl3-qwen3-0.6b-3.0bpw` `gpu-ub32` 1 op) and on
+     `Vulkan1` (`qwen3-0.6b` `gpu-ub32` 56 ops). Every `gpu-float-ub32` run on
+     `Vulkan1` is conflict-free and passes.
 
 ### office-infr: Intel Xe1 ANV and NVIDIA MX550 (2026-12-11)
 
@@ -1319,6 +1320,25 @@ New on these devices:
   the emulated reference build the GPU's fused `Op::GatedRmsNorm` graph, and the
   qwen35 and Bonsai-2 `-graph-mismatch-` entries were removed (confirmation on a
   GPU pending).
+- **`qwen35` `Int8` decode mixes F32 and Int8 on both (2026-12-20):**
+  `gpu_seam_tolerance_qwen35` on `main` at `c6d83d49`, `INFR_TOL_REFCACHE=on`,
+  Xe1 (`Vulkan0`, Mesa ANV 26.3.1) and MX550 (`Vulkan1`, NVIDIA 620.85.02). The
+  table passes on both. The shadow reports decode as mixed: F32
+  `native_gemv_kq_warp_q4k`/`q4k_res`/`q6k`/`q6k_res` beside Int8/b32
+  `native_mmv_mrow_q5k_o4_m4`/`q8_0_o4_m4` and the residual `q5k_o4_m4_res`
+  (Xe1) or `q5k_m4_res` (MX550), on `gpu` prompts 0 to 2 and `gpu-ub32` prompts
+  0 and 2 (`gpu-ub32` prompt 1 is `NOT_EMULATED`). There is no KL, mean or top-1
+  shadow miss on these cells. Held by the four
+  `qwen35-0.8b-*-int8-decode-mixed-*` entries (`B-QWEN35-KQ-WARP-DECODE-MIXED`).
+  A later run on a tree containing `1f858fd2` (per-forward emulation) and these
+  entries emulates `gpu-ub32` prompt 1, which then mixes in decode on both
+  devices as well, and in prefill for `qwen3-0.6b`, `qwen3-1.7b`, `qwen35-0.8b`
+  and `ernie-0.3b-q4`. The runner sends the last prompt token to decode, so the
+  prompt prefills as a 32-row chunk and a tail chunk, one row for the Qwen
+  models (34 tokens) and three for ERNIE (36). The tail's Q4_K/Q6_K Linears
+  (Qwen) run F32 `native_gemv_kq_warp_*` and one Q6_K Linear on ERNIE runs F32
+  `native_mrow_q6k`, beside the int8 kernels; held by the
+  `*-gpu-ub32-int8-prefill-mixed-*` entries.
 
 At capture time no `STALE:` or matched `known,` lines were logged on either
 device: the RADV entries' scopes do not cover them. With the S8 entries above,

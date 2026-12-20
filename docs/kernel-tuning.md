@@ -73,7 +73,12 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   Q4_K/Q6_K decode and MTP verify while leaving `linear_f32_mo` and one-row
   `linear_bf16` under `gemv.kq_fma`. Default: off, enabled on the NVIDIA MX550
   by a device row (`nvidia-mx550-gemv-kq-warp`) and on integrated Intel Xe1
-  under Mesa ANV by a class row (`intel-xe-lp-anv-integrated-gemv-kq-warp`).
+  under Mesa ANV by a class row (`intel-xe-lp-anv-integrated-gemv-kq-warp`). The
+  rows stay on because they win decode on these devices (evidence in each row in
+  `crates/infr-vulkan/src/tuning/table.toml`), at the cost of F32 Linears beside
+  the int8 ones in Qwen3.5's decode and the Qwen prefill tail, which the
+  known-defect entries of `B-QWEN35-KQ-WARP-DECODE-MIXED` hold until an int8
+  warp GEMV replaces them.
 - `gemv.kq_warp_rows` selects the number of output rows per workgroup for
   `native_gemv_kq_warp` and `native_gemv_kq_warp_mrow` (`2` or `4`). Default:
   `2`.

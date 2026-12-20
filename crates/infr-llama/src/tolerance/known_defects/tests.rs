@@ -758,15 +758,7 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
 
     // Targeted RDNA3 / RADV entries are NOT stale on Intel Xe1, NVIDIA MX550, AMD Windows, or
     // RDNA4.
-    let xe1 = RunEnv {
-        has_f16_coopmat: false,
-        float_coopmat: true,
-        quant_coopmat: true,
-        coopmat_fresh_acc: false,
-        has_i8_dot: true,
-        arch: Some("IntelXe1"),
-        driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
-    };
+    let xe1 = office_xe1_env();
     let win_rdna3 = RunEnv {
         has_f16_coopmat: true,
         float_coopmat: true,
@@ -858,6 +850,32 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
     );
 }
 
+/// The office machine's Intel Xe1 (Mesa ANV) device, as the known-defect scopes key it.
+fn office_xe1_env() -> RunEnv {
+    RunEnv {
+        has_f16_coopmat: false,
+        float_coopmat: true,
+        quant_coopmat: true,
+        coopmat_fresh_acc: false,
+        has_i8_dot: true,
+        arch: Some("IntelXe1"),
+        driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
+    }
+}
+
+/// The office machine's NVIDIA MX550 (proprietary driver) device.
+fn office_mx550_env() -> RunEnv {
+    RunEnv {
+        has_f16_coopmat: false,
+        float_coopmat: true,
+        quant_coopmat: true,
+        coopmat_fresh_acc: false,
+        has_i8_dot: true,
+        arch: Some("NvidiaPreTuring"),
+        driver: Some("NVIDIA_PROPRIETARY".into()),
+    }
+}
+
 /// The cells the office machine's two GPUs actually reported (docs/testing/gpu-tolerance.md,
 /// "Shadow sweeps by device", office-infr, 2026-12-12), replayed through the real table.
 /// Every cell must match its entry: a ceiling below the measurement, a mistyped scope string
@@ -868,24 +886,8 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
 #[test]
 fn the_office_machine_cells_are_all_accounted_for() {
     let model = "gemma-3-1b-it-Q4_K_M.gguf";
-    let xe1 = RunEnv {
-        has_f16_coopmat: false,
-        float_coopmat: true,
-        quant_coopmat: true,
-        coopmat_fresh_acc: false,
-        has_i8_dot: true,
-        arch: Some("IntelXe1"),
-        driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
-    };
-    let mx550 = RunEnv {
-        has_f16_coopmat: false,
-        float_coopmat: true,
-        quant_coopmat: true,
-        coopmat_fresh_acc: false,
-        has_i8_dot: true,
-        arch: Some("NvidiaPreTuring"),
-        driver: Some("NVIDIA_PROPRIETARY".into()),
-    };
+    let xe1 = office_xe1_env();
+    let mx550 = office_mx550_env();
 
     fn mixed_decode() -> ShadowFailure {
         mixed_failure("decode", F32_INT8)
@@ -950,30 +952,143 @@ fn the_office_machine_cells_are_all_accounted_for() {
     }
 }
 
+const B32: Math = Math::Int8(Int8Act::Block32);
+const TWO_CODE: Math = Math::Int8(Int8Act::Block32TwoCode);
+/// The math set Intel Xe1 reports for the `gpu-ub32` prompt 1 prefill of Qwen3.5 and ERNIE.
+const XE1_TAIL_WIDE: &[Math] = &[Math::F32, B32, TWO_CODE];
+
+/// A failed shadow verdict carrying `failures`.
+fn failing(failures: Vec<ShadowFailure>) -> ShadowVerdict {
+    ShadowVerdict::Fail {
+        phases: Vec::new(),
+        routing: None,
+        reasons: Vec::new(),
+        structured_failures: failures,
+    }
+}
+
+/// The Qwen3.5-0.8B `gemv.kq_warp` mixed decode on the office machine's two GPUs, replayed
+/// through the real table: every `gpu` cell matches its entry and no applicable entry goes
+/// stale. The `gpu-ub32` cells are replayed by
+/// `the_ub32_tail_mixed_prefill_is_accounted_for_on_the_office_machine`.
+#[test]
+fn the_qwen35_kq_warp_mixed_decode_is_accounted_for_on_the_office_machine() {
+    let mixed = || failing(vec![mixed_failure("decode", F32_INT8)]);
+    for env in [office_xe1_env(), office_mx550_env()] {
+        accounted_verdicts(
+            "Qwen3.5-0.8B-Q4_K_M.gguf",
+            "gpu",
+            &env,
+            &[(0, mixed()), (1, mixed()), (2, mixed())],
+        );
+    }
+}
+
+/// The `gpu-ub32` prompt 1 prefill mix on the office machine's two GPUs: the tail chunk's F32
+/// Linears beside the int8 kernels of the 32-row chunk. Each device's exact observed set
+/// matches its own entry. Without the prefill failure (the tail on the int8 route) that entry,
+/// and only it, goes stale; the other device's set and a foreign driver leave the prefill
+/// failure unexpected. Qwen3.5 also replays its decode mix on all three prompts.
+#[test]
+fn the_ub32_tail_mixed_prefill_is_accounted_for_on_the_office_machine() {
+    let xe1_q3: &[Math] = &[Math::F32, TWO_CODE];
+    let mx550: &[Math] = F32_INT8;
+    // (model, entry id prefix, Xe1 set, MX550 set)
+    let cells: [(&str, &str, &[Math], &[Math]); 4] = [
+        ("Qwen3-0.6B-Q4_K_M.gguf", "qwen3-0.6b", xe1_q3, mx550),
+        ("Qwen3-1.7B-Q4_K_M.gguf", "qwen3-1.7b", xe1_q3, mx550),
+        (
+            "Qwen3.5-0.8B-Q4_K_M.gguf",
+            "qwen35-0.8b",
+            XE1_TAIL_WIDE,
+            mx550,
+        ),
+        (
+            "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
+            "ernie-0.3b-q4",
+            XE1_TAIL_WIDE,
+            mx550,
+        ),
+    ];
+    // Prompt 1 as observed: the prefill mix of `prefill_math` (when the tail still mixes) and,
+    // for Qwen3.5, its decode mix too. Qwen3.5's decode entry also applies on prompts 0 and 2,
+    // so those are replayed or it reports stale.
+    let run = |model: &str, env: &RunEnv, prefill_math: Option<&[Math]>| {
+        let decode = || mixed_failure("decode", F32_INT8);
+        let mut prompt1: Vec<ShadowFailure> = prefill_math
+            .map(|math| mixed_failure("prefill", math))
+            .into_iter()
+            .collect();
+        let mut verdicts = Vec::new();
+        if model.starts_with("Qwen3.5") {
+            prompt1.push(decode());
+            verdicts.push((0, failing(vec![decode()])));
+            verdicts.push((2, failing(vec![decode()])));
+        }
+        // A prompt whose phases all pass is a `Pass`, as a live run reports it.
+        verdicts.push((
+            1,
+            if prompt1.is_empty() {
+                ShadowVerdict::Pass {
+                    phases: Vec::new(),
+                    routing: None,
+                }
+            } else {
+                failing(prompt1)
+            },
+        ));
+        evaluate_default_run(model, "gpu-ub32", env, &verdicts, &[])
+    };
+    let prefill_unexpected = |report: &KnownDefectReport| {
+        report
+            .unexpected_failures
+            .iter()
+            .any(|f| f.contains("prompt 1 shadow: prefill"))
+    };
+    for (model, prefix, xe1_math, mx550_math) in cells {
+        for (env, dev, math, other) in [
+            (office_xe1_env(), "xe1", xe1_math, mx550_math),
+            (office_mx550_env(), "mx550", mx550_math, xe1_math),
+        ] {
+            let ok = run(model, &env, Some(math));
+            assert!(ok.unexpected_failures.is_empty(), "{model} {dev}");
+            assert!(ok.stale_defects.is_empty(), "{model} {dev}");
+            // The tail on the int8 route: no prefill failure, so the device's own prefill
+            // entry is the one left stale.
+            let int8_tail = run(model, &env, None);
+            assert!(int8_tail.unexpected_failures.is_empty(), "{model} {dev}");
+            let stale: Vec<&str> = int8_tail.stale_defects.iter().map(|d| d.id).collect();
+            assert_eq!(
+                stale,
+                [format!("{prefix}-gpu-ub32-int8-prefill-mixed-{dev}")],
+                "{model} {dev}"
+            );
+            // The other device's set is not this device's observed one.
+            assert!(
+                prefill_unexpected(&run(model, &env, Some(other))),
+                "{model} {dev}"
+            );
+            // A foreign driver is out of scope.
+            let foreign = RunEnv {
+                driver: Some("MESA_RADV".into()),
+                ..env
+            };
+            assert!(
+                prefill_unexpected(&run(model, &foreign, Some(math))),
+                "{model} {dev}"
+            );
+        }
+    }
+}
+
 /// The office-infr entries are keyed to their own hardware. Widening one scope — to `Any`,
 /// or by dropping `coopmat`/`arch`/`driver` — would excuse the same mixing on a device whose
 /// cells the replay test does not replay, where the live gate only logs an unexpected line.
 /// Every new entry must apply to its own device and to none of the foreign ones.
 #[test]
 fn the_office_machine_entries_stay_scoped_to_their_devices() {
-    let xe1 = RunEnv {
-        has_f16_coopmat: false,
-        float_coopmat: true,
-        quant_coopmat: true,
-        coopmat_fresh_acc: false,
-        has_i8_dot: true,
-        arch: Some("IntelXe1"),
-        driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
-    };
-    let mx550 = RunEnv {
-        has_f16_coopmat: false,
-        float_coopmat: true,
-        quant_coopmat: true,
-        coopmat_fresh_acc: false,
-        has_i8_dot: true,
-        arch: Some("NvidiaPreTuring"),
-        driver: Some("NVIDIA_PROPRIETARY".into()),
-    };
+    let xe1 = office_xe1_env();
+    let mx550 = office_mx550_env();
     // The same vendors' other parts, and the RADV/Windows devices whose own cells other
     // entries cover.
     let foreign = [
@@ -1104,7 +1219,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
             );
         }
     }
-    assert_eq!(checked, 16, "every office-infr entry must be checked");
+    assert_eq!(checked, 28, "every office-infr entry must be checked");
 }
 
 /// Replays `verdicts` of one `(model, config)` run through the real table and asserts every

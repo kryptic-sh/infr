@@ -15239,10 +15239,7 @@ sections 0d and 0e have the measurements behind it. What it does not do:
   version refused, before submit, a dispatch that could not be cut and had been
   measured far past the budget on a reset-prone device. No tagged kernel is
   uncuttable, so nothing reached it and it had no GPU test; it went, with
-  `work::Split::No`. A kernel that cannot be cut the way its tag says (a `Flat`
-  tag on a shader that reads `gl_NumWorkGroups`, a `WideGrid` kernel on a
-  three-dimensional grid) is recorded whole. If such a kernel is ever tagged and
-  heavy, a refusal needs a GPU test that produces it.
+  `work::Split::No`.
 - **A recording that cannot open submits keeps heavy dispatches whole.** A
   persistent recording (the decode replay tape, replayed whole) and every
   recording under `device.submit_dispatches = 0` record a tagged dispatch as
@@ -15268,39 +15265,15 @@ sections 0d and 0e have the measurements behind it. What it does not do:
   and scales them by one factor when even so they ran faster than estimated.
   That can only err slow for the group, and a timed kernel latched on a slow
   sample no longer pushes the others down (the first version set the measured
-  time against the whole estimate, timed kernels included, and did). Subtracting
-  the timed kernels' estimate from the measured time, as review suggested, was
-  not done: their rate is the slowest of a few samples, so it overstates them,
-  and the overstatement would be handed to the untimed kernels as speed (a timed
-  kernel estimated at 100 ms that really took 50, beside an untimed one whose
-  200 ms prior is exact: measured 250 less 100 leaves 150, and the untimed
-  kernel would be scaled to three quarters of its true time). Two costs. Within
-  the group one factor is shared, so a kernel much slower against its prior than
-  its neighbours still comes out too fast, by at most the gain bound, and only a
-  timed dispatch raises it; nothing was built to provoke that on a GPU. And
-  where a timed kernel carries most of a segment, the untimed ones stay on their
-  priors: on the RX 7900 XTX with SmolLM3-3B at `-u 4096` only
-  `native_gemm_i8cm_q4k_l` is learned, and the forward is estimated at 1098 ms
-  against about 850 ms of GPU time.
+  time against the whole estimate, timed kernels included, and did). And where a
+  timed kernel carries most of a segment, the untimed ones stay on their priors:
+  on the RX 7900 XTX with SmolLM3-3B at `-u 4096` only `native_gemm_i8cm_q4k_l`
+  is learned, and the forward is estimated at 1098 ms against about 850 ms of
+  GPU time.
 - **The gain bound holds estimates above real time wherever a kernel is more
   than that much faster than its prior.** It is 3 at the integrated GPU's 250 ms
   budget (it was a constant 8, which let a full submit at the floor run 4 s if
-  the prior was exact) and 2 at 500 ms. On the integrated GPU the int8 GEMMs are
-  held at 384 GFLOP/s (timed at 502 to 770 before the bound) and the flash
-  prefill attention at 48 (170 before), so its estimates read about twice the
-  GPU time: Qwen3-1.7B `pp512` 1018 to 1253 ms a forward against 510 to 594,
-  SmolLM3-3B `-u 2048` 55.8 s against 27.4 to 27.6. More cuts by work, no
-  failure and no throughput seen lost: SmolLM3 takes 216 work cuts a forward
-  where it took 180, and Qwen3-1.7B is cut by work where the dispatch cap cut
-  it, four cuts a forward either way (pp512 231.0 t/s). On the RX 7900 XTX the
-  timed matrix GEMM is held at 24576 GFLOP/s (27100 to 34952 measured before the
-  bound). Raising the int8 and attention priors toward what was measured would
-  remove the clamp on this GPU, at the price of a less pessimistic first forward
-  on devices nobody measured; not done.
-- **The prior's margin is thin for one shape.** `submit.prior_gflops` is 16 on
-  the 2-CU integrated GPU; its per-row GEMV measured 29.9 GFLOP/s on a 2048 x
-  22016 weight and 18.8 on 22016 x 2048 (the slow-class test's shapes). The
-  budget's eighth of 2 s is what absorbs a prior that is wrong.
+  the prior was exact) and 2 at 500 ms.
 - **No 14B-class dense model was run.** The review asked for Qwen3-14B at
   `-u 1024` on the RX 7900 XTX; it is not in the cache and is larger than the
   download allowance. SmolLM3-3B at `-u 4096` stood in (about the same FLOPs a
@@ -15329,25 +15302,10 @@ sections 0d and 0e have the measurements behind it. What it does not do:
   forward lines. Since the second fix round its later forwards are cut by work
   too, in place of the dispatch cap's cuts and as many (four a forward).
 - **SmolLM3-3B `-u 2048 -p 2048` on the integrated GPU reads in two states,
-  about 76 and about 89 t/s, and which one a run gets is not explained.** The
-  first S2 run recorded 91.3 to 91.9 t/s; on 2026-11-22, later, three runs of
-  the final binary gave 72.3, 72.5 and 71.7 and one of the binary from before
-  the fix round 73.6, with the same cuts per forward as the first run (72
-  dispatches cut, 180 work cuts), so the same work took longer on the GPU (about
-  28 s a forward). An interleaved A/B of the two binaries then (six rounds, one
-  run each of two copies per round, `-r 1`) read 72.6 to 81.0 t/s in its first
-  three rounds and mostly 87.0 to 90.3 from the fourth on, with single runs of
-  either binary in the other state among them (one binary 76.7 then the other
-  87.0 in consecutive runs; three runs at 89 to 90 then one at 76.5). Means:
-  81.22 t/s after the fix round against 82.06 before, with the two copies of one
-  binary 3.3% and 1.4% apart, so that set does not compare the binaries. Under
-  one busy core of 32 throughout but for one round at 1.07 (Windows'
-  `CompatTelRunner`). The second fix round's three runs read 73.8, 73.8 and 79.2
-  t/s, the third with forwards of 23.2 to 26.9 s where the other two took 27.4
-  to 28.4. Qwen3-1.7B `pp512` on the same GPU is steady (231.03 against 231.07
-  t/s over six rounds). To separate the binaries on this workload the state has
-  to be found first: memory bandwidth taken by another process is the first
-  thing to rule out, since this GPU reads its weights from DRAM [I].
+  about 76 and about 89 t/s, and which one a run gets is not explained.** To
+  separate the binaries on this workload the state has to be found first: memory
+  bandwidth taken by another process is the first thing to rule out, since this
+  GPU reads its weights from DRAM [I].
 - **`device.submit_dispatches = N` moves where the cap starts, not where it
   ends** (issue 94: 128 and 256 both ended on 62). The docs now say so. A
   DECISION for the owner: whether an explicit N should instead pin the cap,
@@ -15398,11 +15356,8 @@ sections 0d and 0e have the measurements behind it. What it does not do:
 - **`INFR_PROF_OPS` across a cut dispatch was checked once, by a run.**
   SmolLM3-3B `-u 2048 -r 1` on the integrated GPU, profiled: the per-op tables
   of the measured forward (73 of them, one a recorder) sum to 27311.6 ms against
-  27266.0 ms of GPU time for that forward, no stamp was dropped, and a cut
-  dispatch is counted once, with all its ranges under its one label (the tables
-  count 694 dispatches where the forward reports 802; the difference fits the
-  extra ranges, which were not counted separately). The warm-up forwards are not
-  profiled. No test asserts any of it.
+  27266.0 ms of GPU time for that forward, no stamp was dropped. No test asserts
+  any of it.
 - **A timestamp counter that wraps is handled in the arithmetic only.**
   `work::ticks_between` takes an interval under the queue's
   `timestampValidBits`, with a unit test; no device here was seen to wrap, and

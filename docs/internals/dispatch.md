@@ -465,6 +465,10 @@ What ran, all on 2026-11-22 with the final binary unless said:
   first forward, bit-identical to the same forward in one submit. The GEMV there
   measured about 410 GFLOP/s, so that prior is pessimistic for the XTX; what it
   is on GCN is the reporter's to measure.
+- **The prior's margin is thin for one shape.** `submit.prior_gflops` is 16 on
+  the 2-CU integrated GPU; its per-row GEMV measured 29.9 GFLOP/s on a 2048 x
+  22016 weight and 18.8 on 22016 x 2048 (the slow-class test's shapes). The
+  budget's eighth of 2 s is what absorbs a prior that is wrong.
 - **Defaults on the fast path.** `infr tune show` against `main` differs on both
   GPUs only by the two new lines and the hash (`submit.budget_ms` 1000 and
   `submit.prior_gflops` 768 on the RX 7900 XTX, 250 and 16 on the integrated
@@ -531,6 +535,10 @@ What ran, all on 2026-11-22 with the final binary unless said:
   not open, a rejected tuning key included; it now skips only with no Vulkan
   device and no `INFR_DEV`.
 - **The refusal path could not be reached** and is gone, with `Split::No`.
+- A kernel that cannot be cut the way its tag says (a `Flat` tag on a shader
+  that reads `gl_NumWorkGroups`, a `WideGrid` kernel on a three-dimensional
+  grid) is recorded whole. If such a kernel is ever tagged and heavy, a refusal
+  needs a GPU test that produces it.
 - **Recorder**: a cut recorder waits for its submitted buffers before freeing
   the profiling pool they write to, and reports all of its dispatches (766 a
   forward where it said 397, SmolLM3-3B `-u 2048` on the integrated GPU); the
@@ -570,6 +578,22 @@ sampled before each round, lowest and highest:
   once (5.1 t/s; 72 dispatches cut and 432 or 434 work cuts a forward). The
   `-u 2048` throughput is not the 91 t/s recorded above: the same day it read
   between 72 and 90 with either binary (B226).
+- The first S2 run recorded 91.3 to 91.9 t/s; on 2026-11-22, later, three runs
+  of the final binary gave 72.3, 72.5 and 71.7 and one of the binary from before
+  the fix round 73.6, with the same cuts per forward as the first run (72
+  dispatches cut, 180 work cuts), so the same work took longer on the GPU (about
+  28 s a forward). An interleaved A/B of the two binaries then (six rounds, one
+  run each of two copies per round, `-r 1`) read 72.6 to 81.0 t/s in its first
+  three rounds and mostly 87.0 to 90.3 from the fourth on, with single runs of
+  either binary in the other state among them (one binary 76.7 then the other
+  87.0 in consecutive runs; three runs at 89 to 90 then one at 76.5). Means:
+  81.22 t/s after the fix round against 82.06 before, with the two copies of one
+  binary 3.3% and 1.4% apart, so that set does not compare the binaries. Under
+  one busy core of 32 throughout but for one round at 1.07 (Windows'
+  `CompatTelRunner`). The second fix round's three runs read 73.8, 73.8 and 79.2
+  t/s, the third with forwards of 23.2 to 26.9 s where the other two took 27.4
+  to 28.4. Qwen3-1.7B `pp512` on the same GPU is steady (231.03 against 231.07
+  t/s over six rounds).
 - **The GPU tests of this round** (`binary(work_split_parity)`, the two ignored
   lib tests, `test(gpu_seam_tolerance)`, `binary(first_forward_split)`): 20 of
   20 on the RX 7900 XTX (354 s) and 20 of 20 on the integrated GPU (671 s),
@@ -607,6 +631,16 @@ cut, and the MoE forward is estimated at 151 ms under either budget).
   timed kernels' estimate from the measured time was considered and not done:
   that estimate overstates them (the slowest of a few samples), and the
   overstatement would become speed for the untimed ones (B226 has the numbers).
+- Subtracting the timed kernels' estimate from the measured time, as review
+  suggested, was not done: their rate is the slowest of a few samples, so it
+  overstates them, and the overstatement would be handed to the untimed kernels
+  as speed (a timed kernel estimated at 100 ms that really took 50, beside an
+  untimed one whose 200 ms prior is exact: measured 250 less 100 leaves 150, and
+  the untimed kernel would be scaled to three quarters of its true time). Two
+  costs. Within the group one factor is shared, so a kernel much slower against
+  its prior than its neighbours still comes out too fast, by at most the gain
+  bound, and only a timed dispatch raises it; nothing was built to provoke that
+  on a GPU.
 - **The gain bound did not hold what its comment claimed.** A submit holds about
   two budgets, so a constant 8 let a full submit at the floor run 4 s on a
   reset-prone device, and it ignored the budget in use. It is now what keeps two
@@ -615,6 +649,17 @@ cut, and the MoE forward is estimated at 151 ms under either budget).
   1000 ms. The test that re-derived the constant is replaced by one that builds
   such a submit and checks its real time, for the defaults and for budgets a
   user sets.
+- On the integrated GPU the int8 GEMMs are held at 384 GFLOP/s (timed at 502 to
+  770 before the bound) and the flash prefill attention at 48 (170 before), so
+  its estimates read about twice the GPU time: Qwen3-1.7B `pp512` 1018 to 1253
+  ms a forward against 510 to 594, SmolLM3-3B `-u 2048` 55.8 s against 27.4 to
+  27.6. More cuts by work, no failure and no throughput seen lost: SmolLM3 takes
+  216 work cuts a forward where it took 180, and Qwen3-1.7B is cut by work where
+  the dispatch cap cut it, four cuts a forward either way (pp512 231.0 t/s). On
+  the RX 7900 XTX the timed matrix GEMM is held at 24576 GFLOP/s (27100 to 34952
+  measured before the bound). Raising the int8 and attention priors toward what
+  was measured would remove the clamp on this GPU, at the price of a less
+  pessimistic first forward on devices nobody measured; not done.
 - **A sample was bounded on the fast side only.** An interval is now taken under
   the queue's `timestampValidBits` (across a wrap of a narrower counter it read
   as nearly 2^64 ticks), a sample is held within 64 times its prior on the slow
@@ -669,7 +714,11 @@ table above (`main` at `7488e8fc`, two copies of each binary, `-r 3`):
   GPUs listed after each.
 - **`INFR_PROF_OPS` across cut dispatches**, checked by one profiled run of the
   `-u 2048` reproduction: the per-op tables of the measured forward sum to
-  27311.6 ms against 27266.0 ms of GPU time, with no stamp dropped.
+  27311.6 ms against 27266.0 ms of GPU time, with no stamp dropped. A cut
+  dispatch is counted once, with all its ranges under its one label (the tables
+  count 694 dispatches where the forward reports 802; the difference fits the
+  extra ranges, which were not counted separately). The warm-up forwards are not
+  profiled.
 - **The targeted GPU tests**: 20 of 20 on the RX 7900 XTX (369 s) and on the
   integrated GPU (652 s), native lanes; the ten outside the tolerance tests also
   with `INFR_FORCE_WAVE64=1`, on both. The full gate was not run by this round.

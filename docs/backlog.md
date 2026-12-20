@@ -1163,24 +1163,9 @@ row. What to build, in the order the evidence points:
   `infr bench <model> --dev Vulkan0 <cell> --json --set kernels.vulkan.tune.exl3.native=true|false`,
   under `gatr perf` (1-minute load 0.95 at the start, 0.02 at the end). Each
   cell is `-r 2`, run as two ABBA blocks (native, dense, dense, native), so four
-  runs per arm per cell. Means with [min to max], `t/s`:
+  runs per arm per cell.
 
-  | Cell                        | native (`t/s`)         | dense (`t/s`)          | native/dense |
-  | --------------------------- | ---------------------- | ---------------------- | ------------ |
-  | pp512 (`-p 512 -n 0`)       | 297.98 [297.25-298.75] | 380.26 [380.02-380.44] | 0.784        |
-  | pp2048 (`-p 2048 -n 0`)     | 259.47 [259.18-259.75] | 319.27 [318.42-319.65] | 0.813        |
-  | pp512 at d4096              | 166.55 [166.48-166.63] | 188.32 [188.21-188.39] | 0.884        |
-  | pp512 at d16384 (ctx 17408) | 66.51 [66.42-66.59]    | 69.82 [69.81-69.85]    | 0.953        |
-  | tg128 at d16384             | 6.86 [6.85-6.87]       | 6.75 [6.73-6.75]       | 1.017        |
-
-  The gap narrows with depth as attention takes over the time. Where it goes,
-  from `INFR_PROF_OPS=1` on the same device and model (`-p 512 -n 0 -r 1`, one
-  profiled graph segment each; profiling slows the run, so these are shares, not
-  `t/s`): native spends 70.6% of device time in `native_gemm_fma_f16` (29.99 ms,
-  the dense route's 30.76 ms), 14.7% in `hadamard` (21 dispatches, 297 us each)
-  and 7.6% in `exl3_dequant_t4` (11 dispatches, 294 us each); dense spends 91.4%
-  in the GEMM. So the rotations cost about twice the dequantization, and the
-  GEMM itself is not slower. Plan, in this order:
+  Plan, in this order:
 
   2. **(c2) Fold the rotations into their neighbours**: the forward one into the
      preceding norm's output or the dequant-GEMM's activation load, the inverse
@@ -1193,37 +1178,6 @@ row. What to build, in the order the evidence points:
      weight costs the dense weights back (what the format saves), so a cache
      keyed to the room left, or a larger default chunk for a native model,
      trades the two.
-
-  **RX 7900 XTX** (2026-12-09, after `18d0cdb9`, so native prefill takes the f32
-  fma GEMM; `Vulkan0`, Mesa 26.3.1-arch1.3 RADV NAVI31, the same model,
-  `infr bench <model> <cell> -r 3 --ctx 20480 --json` with `INFR_TUNE` setting
-  each arm, under `gatr perf`, the arms interleaved over two rounds; the best of
-  the two rounds' means, `t/s`). The 1-minute load was 1.29 to 1.67: a desktop
-  program held one CPU core throughout. `native coopmat` is
-  `exl3.prefill_coopmat=true`, the route that fails the tolerance row on this
-  device, shown only for the cost of the fix:
-
-  | Cell            | native (`t/s`) | native coopmat (`t/s`) | dense (`t/s`) | native/dense |
-  | --------------- | -------------- | ---------------------- | ------------- | ------------ |
-  | pp512           | 7856.6         | 10962.4                | 16357.5       | 0.480        |
-  | pp2048          | 9480.7         | 13228.2                | 17108.1       | 0.554        |
-  | pp512 at d4096  | 6452.3         | 8168.7                 | 10958.5       | 0.589        |
-  | pp512 at d16384 | 3914.6         | 4439.4                 | 5138.8        | 0.762        |
-  | tg128           | 125.5          | not run                | 243.7         | 0.515        |
-  | tg128 at d16384 | 99.6           | not run                | 157.8         | 0.631        |
-
-  So on a card with cheap bandwidth the native path loses at decode too (the
-  dispatch count below, by the Xe1's reasoning), and its prefill pays the fma
-  GEMM on top of the rotations: the fix costs 0.72x of the coopmat route at
-  pp512, narrowing to 0.88x at d16384. Native stays the default by the decision
-  above; these are the figures (c) and the dispatch items below have to win
-  back. Not measured: d32768, the RX 9060 XT, and the MX550's dense arm (the
-  dense model does not fit its 2 GiB).
-
-  `hadamard.comp`'s padding-workgroup guards are both tested
-  (`hadamard_vulkan_is_the_cpu_bits`: the narrow build's by a shape of more
-  chunks than a grid row holds, the wide build's, one block per workgroup, by
-  70,001 blocks of 256).
 
 - **Fuse the gate/up and q/k/v linears of the trellis path.** They are separate
   because each has its own `suh` and `svh`; their forward rotations read the

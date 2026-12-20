@@ -7359,31 +7359,6 @@ paper (96 VGPRs / 3072 B LDS against 120 / 5120), and it wins at every depth
 measured before this one. On **gemma-3-12b at d32768 it loses 1.5%** (tg128 70.8
 / 70.8 / 70.6 / 70.6 ON against 71.9 / 71.9 / 71.7 / 71.7 OFF).
 
-**Where the time goes.** At d32768 the specialized family costs 128 × 335.7 µs +
-640 × 18.1 µs = **54.6 ms** across the same 768 pass-1 dispatches that
-`attn_partial_bda` serves in **51.0 ms** — 7.1% slower on attention, which lands
-as +1.4% on the device total (229.8 vs 226.6 ms) and shows up as the 1.5%
-throughput loss. `attn_combine` is untouched (9.3 ms both legs), so the whole
-difference is pass 1.
-
-**The global (non-SWA) layers are the regressor, and the argument needs no
-modelling.** Because the SWA kernel is flat in depth, the d8192 → d32768 DELTA
-belongs entirely to the 128 global dispatches: ON `attn_decode_hd256` goes 79.2
-→ 335.7 µs (**+256.5**), OFF `attn_partial_bda`'s total goes 22.3 → 51.0 ms
-(**+224.4 µs** per global dispatch). The specialized kernel scales **14% worse
-with depth**. Taking the SWA cost as equal in both legs (18.4 / 18.4 / 18.5 /
-18.1 µs, measured on the ON leg) the implied per-dispatch global cost is:
-
-| depth | `attn_decode_hd256` | implied `attn_partial_bda` global | ratio |
-| ----- | ------------------- | --------------------------------- | ----- |
-| 4096  | 40.1                | ~43                               | 1.08× |
-| 8192  | 79.2                | ~82                               | 1.04× |
-| 16384 | 153.4               | ~163                              | 1.06× |
-| 32768 | 335.7               | ~308                              | 0.92× |
-
-**Crossover is between d16384 and d32768**, and end-to-end tg128 agrees: 1.008×
-at d16384, 0.985× at d32768.
-
 **Why gemma and not qwen35, at the same head dim and the same depth.** Both are
 `nh=16 hd=256`, so both grids move the same 537 MB per layer-token — but gemma
 has `nkv=8` where qwen35 has `nkv=4`, so gemma's UNIQUE KV footprint is 268 MB
@@ -9532,14 +9507,6 @@ a hot path
   and the splitter only ever ratchets down. A per-model starting cap would need
   the same watchdog evidence the current one was set from (see
   [backends/igpu.md](backends/igpu.md)).
-- **Declined: keeping an existing blob instead of renaming over it.** The review
-  suspected that committing a download over an already-cached blob would fail on
-  Windows while another infr has that blob memory-mapped. std's `fs::rename`
-  succeeds there (POSIX semantics, and std opens files with
-  `FILE_SHARE_DELETE`); `MoveFileExW`, which `persist::commit_file` adopted on
-  2026-11-12, does not ("Access is denied", run 2026-11-13). `commit_file` now
-  falls back to std's rename plus a flush of the renamed file when `MoveFileExW`
-  refuses, and `a_commit_replaces_a_mapped_file` holds the case on every OS.
 - **Which `link_blob` arm runs on Windows.** Observed on this dev box: the
   snapshot entry `infr pull` made on 2026-09-23 is a symlink, so the
   `symlink_file` arm ran (Developer Mode grants the privilege). The hard-link
@@ -9551,15 +9518,9 @@ a hot path
 - **No read-ahead hint at model load.** `infr-gguf`'s `WillNeed` advice is
   `cfg(unix)`; the Windows equivalent is `PrefetchVirtualMemory`. Not measured
   whether load time on Windows suffers for it.
-- **`K=turbo2` is far from the CPU on both GPUs.** A throwaway diagnostic
-  (2026-11-13) compared `prefill_logits_vulkan` with `prefill_logits_cpu` on
-  prefixes of `kv_check_prompt` (40, 70 and 80 tokens): `K=turbo2` with an f16 V
-  scored a logit cosine of 0.5 to 0.74 on both GPUs, against 0.94 to 0.99 for
-  `V=turbo2` with an f16 K. That is the "K needs more precision than V" rule,
-  and `K=turbo2` is not a configuration any test runs; recorded so the number is
-  not rediscovered as a GPU bug. (The 7900 XTX failure of the old text-asserting
-  Vulkan KV test, which this bullet used to describe, went with B141's numeric
-  check: `gpu_seam_kv_formats_track_cpu` passes on both GPUs.)
+- (The 7900 XTX failure of the old text-asserting Vulkan KV test, which this
+  bullet used to describe, went with B141's numeric check:
+  `gpu_seam_kv_formats_track_cpu` passes on both GPUs.)
 - **Remaining iGPU benchmark exclusions.** `bandwidth_probe` needs a separate
   small-workload/upload-cache design; `interconnect_probe` remains blocked by
   B69. Do not run these unchanged on a small Windows iGPU. The selected bounded

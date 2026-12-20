@@ -108,6 +108,19 @@ case is documented at its definition rather than smoothed over:
 no such wrapper, so the hand-rolled loop is the same operation. Classifying it
 correctly matters as much as flagging the others.
 
+Recorded 2026-11-13, when `persist::commit_file` was made to replace a blob
+another process has memory-mapped, for a suspicion of the 2026-09-23 Windows
+review:
+
+- **Declined: keeping an existing blob instead of renaming over it.** The review
+  suspected that committing a download over an already-cached blob would fail on
+  Windows while another infr has that blob memory-mapped. std's `fs::rename`
+  succeeds there (POSIX semantics, and std opens files with
+  `FILE_SHARE_DELETE`); `MoveFileExW`, which `persist::commit_file` adopted on
+  2026-11-12, does not ("Access is denied", run 2026-11-13). `commit_file` now
+  falls back to std's rename plus a flush of the renamed file when `MoveFileExW`
+  refuses, and `a_commit_replaces_a_mapped_file` holds the case on every OS.
+
 ## What is deliberately outside it
 
 - **`infr-metal`.** It is a backend, and the hardware seam in this tree is

@@ -5404,6 +5404,14 @@ same format.
   iq4_nl 0.9749 and turbo2 0.9581 on the integrated GPU — so a smaller error is
   inside one row's noise.
 
+- **`K=turbo2` is far from the CPU on both GPUs.** A throwaway diagnostic
+  (2026-11-13) compared `prefill_logits_vulkan` with `prefill_logits_cpu` on
+  prefixes of `kv_check_prompt` (40, 70 and 80 tokens): `K=turbo2` with an f16 V
+  scored a logit cosine of 0.5 to 0.74 on both GPUs, against 0.94 to 0.99 for
+  `V=turbo2` with an f16 K. That is the "K needs more precision than V" rule,
+  and `K=turbo2` is not a configuration any test runs; recorded so the number is
+  not rediscovered as a GPU bug.
+
 **Not in scope, unchanged:** the GPU-against-GPU comparisons (session reuse and
 prefix sharing against a fresh prefill, paged and streamed against resident,
 replay against static for DiffusionGemma, the multi-GPU splits against one

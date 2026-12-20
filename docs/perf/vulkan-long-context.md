@@ -847,6 +847,36 @@ kernel it replaced there; it crosses over between d16384 and d32768 and loses
 1.5% at d32768 (gemma-3-12b tg128 70.8 against 71.9). Backlog `B15` holds the
 open decision while it is open.
 
+Recorded 2026-08-02, for backlog B15, from the profiled runs
+(`INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1`) of the same 2026-08-02 A/B: ON is the
+decode-only `attn_decode` family, OFF the general `attn_partial_bda`
+(`INFR_NO_ATTN_DECODE=1` then, `attn_decode.enabled=false` now).
+
+**Where the time goes.** At d32768 the specialized family costs 128 × 335.7 µs +
+640 × 18.1 µs = **54.6 ms** across the same 768 pass-1 dispatches that
+`attn_partial_bda` serves in **51.0 ms** — 7.1% slower on attention, which lands
+as +1.4% on the device total (229.8 vs 226.6 ms) and shows up as the 1.5%
+throughput loss. `attn_combine` is untouched (9.3 ms both legs), so the whole
+difference is pass 1.
+
+**The global (non-SWA) layers are the regressor, and the argument needs no
+modelling.** Because the SWA kernel is flat in depth, the d8192 → d32768 DELTA
+belongs entirely to the 128 global dispatches: ON `attn_decode_hd256` goes 79.2
+→ 335.7 µs (**+256.5**), OFF `attn_partial_bda`'s total goes 22.3 → 51.0 ms
+(**+224.4 µs** per global dispatch). The specialized kernel scales **14% worse
+with depth**. Taking the SWA cost as equal in both legs (18.4 / 18.4 / 18.5 /
+18.1 µs, measured on the ON leg) the implied per-dispatch global cost is:
+
+| depth | `attn_decode_hd256` | implied `attn_partial_bda` global | ratio |
+| ----- | ------------------- | --------------------------------- | ----- |
+| 4096  | 40.1                | ~43                               | 1.08× |
+| 8192  | 79.2                | ~82                               | 1.04× |
+| 16384 | 153.4               | ~163                              | 1.06× |
+| 32768 | 335.7               | ~308                              | 0.92× |
+
+**Crossover is between d16384 and d32768**, and end-to-end tg128 agrees: 1.008×
+at d16384, 0.985× at d32768.
+
 The `d_split` sweep behind the same change is in [`playbook.md`](playbook.md),
 "Attention at decode depth (`backlog.md` B7)".
 

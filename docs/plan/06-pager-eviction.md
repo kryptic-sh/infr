@@ -782,7 +782,7 @@ Only where the simulator shows a gap to Belady worth closing:
   and the DRAM tier sees only VRAM's misses, so it holds the experts most
   recently missed rather than a mirror of VRAM's hot set
   (`docs/internals/disk-streaming.md` §3.6 says what that costs). Exclusive
-  placement would make DRAM hold the next-hottest set instead (B36 lists it as
+  placement would make DRAM hold the next-hottest set instead (B35 lists it as
   unbuilt). Simulate the two-tier miss counts before building.
 - **Dense stays as it is:** `schedule`'s stable prefix is within
   `(n_slots − 1)/(n_blocks − 1)` misses per pass of Belady in steady state (0.5–

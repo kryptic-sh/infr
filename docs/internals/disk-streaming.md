@@ -414,10 +414,13 @@ gated on the phase-0 counters.
 invariant and `infr_gguf::watch::WeightWatch` only detects it at CLI/request
 checkpoints (backlog B30). Runtime re-reading makes it worse than it is with a
 mapping: a truncate gives short reads and a rewrite gives silently different
-bytes mid-generation. Minimum handling: `FileBlockIo` records
-`(len, mtime, ino)` from its own fd at open and re-stats **once per forward
-pass** (not per read), failing the generation loudly on a change. That is one
-syscall per pass and it turns a silent-wrong-output class into an error.
+bytes mid-generation. Handling: `FileBlockIo` records `(len, mtime)` from the
+descriptor the model was mapped from and, after **every block read**,
+re-`fstat`s each shard that read touched (`FileStamp`, once per shard per read
+in the usual case: a piece repeating the previous piece's shard is not checked
+again), failing the read by name on a change. That is one syscall per shard per
+block, costed in `docs/perf/playbook.md`, and it turns a silent-wrong-output
+class into an error.
 
 **Considered and rejected: an advisory `flock`.** `infr` cannot corrupt its own
 mapping in the first place — `pull.rs` downloads to a temp and renames, nothing
@@ -500,6 +503,15 @@ once per chunk. Re-measured on the paging review's shape — Qwen3-14B Q8_0 / RX
 rounds with the arm order permuted and a cold page cache before every run — at
 the 1024-row default chunk: 25.27 → 6.31 GB read and 341.9 → 779.9 pp t/s, the
 read volume now exactly a single-chunk prefill's.
+
+**Recorded 2026-08-05 (`0ce7b160`).** Streaming asks for layer-major
+(`Backend::dense_paged`, or `host_streams` with `seam::host_layer_major`), and
+`layer_major_prefill`'s `spannable` arm refuses gemma4-E2B, whose
+`per_layer_inp` the graph prologue builds. That gate is load-bearing, not
+belt-and-braces: E2B DOES take the batched-prefill path, so while the only
+refusal was the `assert!` in `build`, a streamed E2B panicked on an ordinary
+`infr bench <e2b> --set paging.cache=200m`. Covered by
+`gpu_seam_streamed_e2b_stays_chunk_major`.
 
 **Prefetch:**
 

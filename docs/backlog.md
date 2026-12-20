@@ -7159,18 +7159,13 @@ escape and `\u` paths that the punctuation alphabet cannot.
 Adding it means a `fuzz/` crate, a nightly job, and a decision about how long
 per target per week.
 
-### B35 — tiered weight paging: phase 4 unbuilt, phase 5 one lever in
+### B35 — tiered weight paging: phase 4 unbuilt, three phase-5 levers in
 
 **Tag:** design slice 2026-08-04 · **Blocked on:** phase 4 needs Apple hardware
 this host does not have
 
-`docs/internals/disk-streaming.md` carries the design and the per-phase
-verification. **Phases 0-3 have LANDED** (baseline measured, core
-`blockio`/`hostpager`/pins, CPU backend on the DRAM tier, and the Vulkan third
-tier under BOTH dense streaming and the paged MoE cache — numbers in
-`docs/perf/results.md`), and the tier now **beats mmap on both backends**: CPU
-2.06x at a 1.5 GB cap, Vulkan 2.17x on decode at an 8 GB cap with a 7 GB arena
-(1.41x with a 3 GB one). What is left:
+`docs/internals/disk-streaming.md` carries the design, the per-phase
+verification and what phases 0-3 delivered. What is left:
 
 - **Phase 4, Metal / UMA collapse.** Unbuilt and **unverifiable here**: no Apple
   hardware, and `infr-metal` does not compile on this box. Writing it blind
@@ -7187,16 +7182,13 @@ tier under BOTH dense streaming and the paged MoE cache — numbers in
   Metal half; `B-MAC-PARITY` lists it. The options and their trade-off are
   written out in the plan's §7 as an open question for the user — do not
   re-derive them.
-- **Prefetch is deprioritized, and that reversal is the useful part.** It is
-  still unbuilt on every backend (`HostPager::pin` reads synchronously, and on
-  Vulkan under the dense/MoE session mutex). It was recorded here as "the
-  leading suspect" for the GPU tier being slow. It was not: the run is I/O-bound
-  by orders of magnitude — roughly 12.5 GB read per token against tens of
-  milliseconds of GPU compute — so hiding a read behind compute has nearly
-  nothing to hide it behind. The read was too SLOW, not too LATE, and the
-  concurrent reader is what fixed it. Prefetch only becomes interesting once the
-  arena is big enough that the tier stops being I/O-bound. Do not build it
-  before then.
+- **Prefetch is deprioritized.** It is still unbuilt on every backend
+  (`HostPager::pin` reads synchronously, and on Vulkan under the dense/MoE
+  session mutex). The tier is I/O-bound by orders of magnitude, so hiding a read
+  behind compute has nearly nothing to hide it behind
+  (`docs/perf/vulkan-uma-memory.md`, "What is left is reading fewer bytes, not
+  overlapping the reads"). Prefetch only becomes interesting once the arena is
+  big enough that the tier stops being I/O-bound. Do not build it before then.
 - **The reader's concurrency, by platform.** `FileBlockIo` splits a block across
   `IO_FANOUT` concurrent positioned reads, measured 1.2-1.5 → 2.2 GB/s on Linux
   on the Samsung 980. Untested on macOS. A rotational disk is also untested and
@@ -7224,16 +7216,13 @@ rediscovered:
   exposed than the CPU one — `DensePagerSession::stage` drops its pin before
   returning, so its floor is one slot per pool regardless of N — while the CPU
   interpreter holds a whole op's pins across the op.
-- **The per-read file check (2026-11-25): what it costs and what it leaves.**
+- **The per-read file check (2026-11-25): what it leaves.**
   `FileBlockIo::read_block` re-stats every shard a block touched, after the
-  read, and fails it by name on a changed length or mtime. The small blocks that
-  matter are experts: `Pageable::class` (`infr-cpu/src/paged.rs`) applies
-  `MIN_PAGED_BYTES` to a whole expert bank and then cuts it per expert, so
-  expert blocks of a few hundred KiB are normal. The measured costs are in
-  `perf/playbook.md`. So at a realistic expert size the cost is about 1% of a
-  page-cache hit and less against a read that goes to disk. A cheaper form (stat
-  once per request or per forward pass) was not built; it would give up catching
-  a change between two reads of the same request. Windows' `metadata()`
+  read, and fails it by name on a changed length or mtime. Its measured cost is
+  in `docs/perf/playbook.md`, "The per-read file check"; the blocks that matter
+  are experts, a few hundred KiB each. A cheaper form (stat once per request or
+  per forward pass) was not built; it would give up catching a change between
+  two reads of the same request. Windows' `metadata()`
   (`GetFileInformationByHandle`) was not measured. What it leaves: a block
   already resident in the DRAM arena before the change keeps being served (it
   holds the bytes the model loaded, so it is consistent, not wrong); nothing
@@ -7249,43 +7238,28 @@ of the slice that found it
 
 A read of the whole paging path (DISK `blockio`, DRAM `hostpager`, VRAM
 `infr-vulkan::pager`, the CPU `paged` pools and the seam placement) against the
-counters `INFR_PAGER_STATS` reports. Three items LANDED from it — the concurrent
-reader, the admission doorkeeper, and auto-sizing — and only the last leaves a
-residue worth tracking; what follows is that plus what was deliberately left.
+counters `INFR_PAGER_STATS` reports. What follows is what it left open.
 
-- **Auto-sizing LANDED on every platform; only Linux has been measured.**
-  `infr_core::hostmem::available_bytes` sizes the arena from
-  `infr_plat::mem::available`, which now has a Linux arm (`MemAvailable` floored
-  by the tightest cgroup limit), a macOS arm (`host_statistics64`) and a Windows
-  arm (`GlobalMemoryStatusEx`, clamped by a Job Object limit). The tier turns
-  itself on whenever a model does not fit. Measured on Linux only: it picks 7.44
-  GB under an 8 GB cap and reaches 0.38 t/s against the swept best of 0.39. The
-  macOS and Windows arms are only checked for plausible figures (the
+- **Auto-sizing: macOS and Windows not benchmarked, Linux figure from the old
+  rule.** The probe arms and the rule are in `docs/internals/disk-streaming.md`
+  §4.1. The macOS and Windows arms are only checked for plausible figures (the
   `*_live_probe_is_plausible` tests, which pass on CI's macOS and Windows legs);
-  neither has been benchmarked against a cap. **The rule changed on 2026-11-16**
-  from leaving an eighth of available memory to leaving half (and, on the CPU,
-  pricing the run's KV cache, unpaged weights, a 1 GiB activation reserve and
-  the repack cache first): an eighth sized a 38.47 GB arena on the Windows box
-  and starved it (§ B-DSV4-REAL). The Linux 7.44 GB / 0.38 t/s figure above was
-  taken under the old rule and was not re-measured; under an 8 GB cap the new
-  rule takes about half as much, for the Vulkan tiers too. The GPU-side trade
-  between the two rules: recorded in `docs/internals/disk-streaming.md`, "4.1
-  How the automatic budget is decided".
+  neither has been benchmarked against a cap. The Linux 7.44 GB / 0.38 t/s
+  figure (`docs/perf/vulkan-uma-memory.md`) was taken under the old rule and was
+  not re-measured; under an 8 GB cap the new rule takes about half as much, for
+  the Vulkan tiers too.
 - **The unified-memory path's sizing is unverified.** An iGPU/APU streams
   `DISK → GPU-accessible RAM` with no host cache (`HostPager::stream_only`,
-  selected by `DeviceCaps::unified_memory`). The MECHANISM is covered on a
-  discrete GPU by `INFR_DRAM_BYPASS` — the dense leg in `dense_tier_parity`
-  content-checks it and the MoE leg in
-  `gpu_seam_paged_moe_host_tier_matches_resident` is token-identical. The
-  selection and a streamed run on an iGPU: recorded in
+  selected by `DeviceCaps::unified_memory`). The mechanism, its coverage on a
+  discrete GPU and the selection are recorded in
   `docs/internals/disk-streaming.md`, "4.0 Unified memory has TWO tiers, not
   three". What is NOT covered is the sizing: nothing sizes `paging.cache` (which
   on such parts comes out of shared RAM) against HOST memory the way
   `paging.dram` is. Left: the feature (a host-memory term in the arena sizing).
   Metal has no pager until phase 4, so it inherits none of this yet.
-- **Layer-major prefill LANDED; what is left is where it does not reach.**
-  Recorded in `docs/internals/disk-streaming.md`, "Prefill order decides what a
-  sweep costs". The residue:
+- **Layer-major prefill: where it does not reach.** Recorded in
+  `docs/internals/disk-streaming.md`, "Prefill order decides what a sweep
+  costs". The residue:
   - **The remaining gap to the single-chunk arm is HOST cost, not I/O.** Same
     6.31 GB read as the single-chunk arm, but 779.9 t/s against its 1049.6:
     layer-major builds and compiles a graph per (layer, chunk) — 40 x 4 here —
@@ -7308,13 +7282,9 @@ residue worth tracking; what follows is that plus what was deliberately left.
     other family on the CPU keep chunk-major: the gate is `Backend::dense_paged`
     (or `host_streams` with `seam::host_layer_major`), and the E2B arch is
     refused by `layer_major_prefill`'s `spannable` arm (its `per_layer_inp` is
-    prologue-built and a later span cannot see it). That gate is load-bearing,
-    not belt-and-braces: E2B DOES take the batched-prefill path, so while the
-    only refusal was the `assert!` in `build`, a streamed E2B panicked on an
-    ordinary `infr bench <e2b> --set paging.cache=200m`. Covered by
-    `gpu_seam_streamed_e2b_stays_chunk_major`. A paged MoE prefill has the same
-    `ceil(P/ubatch)` structure and was never swept; whether the expert cache's
-    locality makes it the same win is unknown.
+    prologue-built and a later span cannot see it). A paged MoE prefill has the
+    same `ceil(P/ubatch)` structure and was never swept; whether the expert
+    cache's locality makes it the same win is unknown.
   - **Not measured: more than one prompt length, and any model but this one.**
     The sweep is P=4096 on one dense model, one drive, one GPU. The claim that
     the ratio grows with prompt length is arithmetic (`ceil(P/ubatch)` sweeps
@@ -12067,9 +12037,10 @@ the drain arm of `adapter::execute_paged_moe`); the measurements are in
   either. What in the reads slows the forward was not found: CPU or cache
   interference of the kernel's buffered-read copy, interrupts, or the file cache
   are all unchecked guesses. Two things to try, both outside the fill code: a
-  file handle of the reader's own opened for overlapped or unbuffered I/O
-  (`FileBlockIo` reads through one synchronous handle, B35), and reading a run
-  of a bank's adjacent experts in one call (`HostPager::read` reads one block).
+  file handle of the reader's own opened for overlapped or unbuffered I/O (on
+  Windows `FileBlockIo` opens `IO_FANOUT` synchronous handles per shard,
+  `docs/internals/disk-streaming.md` §3.5), and reading a run of a bank's
+  adjacent experts in one call (`HostPager::read` reads one block).
 - **Fill throughput is the reader's, and it is slow.** One background thread
   reads one expert at a time; an expert no token routed to was never read, so it
   comes off the drive cold. More reads in flight would shorten that (timings in
@@ -12299,16 +12270,19 @@ is `docs/internals/disk-streaming.md` §9.
   `unfuse_streamed_adds` (adapter) drops the fusion in the static path and the
   replay though `Recorder::linear_add_at` and its native and mmv variants take
   an address. Bar: token-identical to resident on a holds-all budget and on an
-  evicting one, no regression on B36's Qwen3-14B evicting shape.
+  evicting one, no regression on the Qwen3-14B evicting shape
+  (`docs/internals/disk-streaming.md`, "Prefill order decides what a sweep
+  costs").
 - **Step 7, only if a gap remains after step 5:** early submit off for the
   static forwards of a session that holds every block, decided by measurement;
   same bar.
 - **Not known:** what a barrier that names the transfer stage costs on the AMD
   driver, apart from the per-forward totals; whether address-taking variants
-  exist for the multi-weight GEMV route of other vendors' drivers; B36's
-  Qwen3-14B evicting shape, not re-measured (the session was held to models
-  under 4 GB; a multi-chunk prompt on an evicting cache still runs layer-major,
-  so step 1 does not touch it, and step 2 removes barriers only on hits).
+  exist for the multi-weight GEMV route of other vendors' drivers; the Qwen3-14B
+  evicting shape (`docs/internals/disk-streaming.md`, "Prefill order decides
+  what a sweep costs"), not re-measured (the session was held to models under 4
+  GB; a multi-chunk prompt on an evicting cache still runs layer-major, so step
+  1 does not touch it, and step 2 removes barriers only on hits).
 - **The resident footprint misprices some load-time widenings.**
   `weights::tensor_resident_bytes` counts most dtypes at file bytes (`I2S` and
   `Exl3` aside), but `wload` widens f16/bf16 depthwise conv kernels, deepseek2's

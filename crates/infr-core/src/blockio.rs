@@ -317,7 +317,8 @@ impl BlockIo for FileBlockIo {
         // first as a short read and the change is what explains it. The cost is one `fstat` per
         // shard touched (pieces come in extent order, so skipping a repeat of the previous shard
         // checks each once in the usual case): noise beside a weight block of a megabyte or
-        // more, but not beside a block of a few KiB (backlog B35 has the measurement).
+        // more, but not beside a block of a few KiB (`docs/perf/playbook.md`, "The per-read file
+        // check", has the measurement).
         let also = || {
             read.as_ref()
                 .err()

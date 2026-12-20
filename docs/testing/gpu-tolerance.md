@@ -1306,7 +1306,8 @@ sends RDNA4 RADV's F16 and BF16 prefill to the fma GEMM, so the 9 `lfm3-f16`
 entries (every config) are removed: 25 entries are scoped to RDNA4 RADV (45 with
 the Bonsai-2 entries below) and the replay no longer carries the `lfm3-f16`
 runs. The 75 and 50 above are the sweep as it ran, before the row. The row's
-effect on those cells is measured in `B-LFM3-F16-COOPMAT-PREFILL-FIRST`.
+effect on those cells is measured in `docs/kernel-tuning.md`,
+`gemm.float_coopmat`.
 
 **ERNIE, LFM3 and Qwen3.5 were run on the RX 7900 XTX and the Raphael iGPU on
 2026-12-13** (below, "linux-xtx"). The entries here stay scoped to RDNA4 RADV,
@@ -1388,7 +1389,8 @@ The two non-shadow test failures of the run:
   never are; S9 retires `TABLE`). **Fixed (2026-12-13)** by the
   `radv-rdna4-coopmat-fresh-acc` tuning row: the cell reads 3.583064e-6 (worst
   6.473582e-6) with it, bit-identical misses at `53eac501`, `c3367895`,
-  `21048df0` and `fa312854` before it (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`).
+  `21048df0` and `fa312854` before it (the row's `evidence` in
+  `crates/infr-vulkan/src/tuning/table.toml`).
 - **`gpu_seam_tolerance_precision_router_is_not_mixed` failed deterministically
   on this 16 GB card**: Qwen3-30B-A3B Q4_K_M was refused with "VRAM budget
   exceeded: 108.0 MiB requested + 15.58 GiB already in use (live driver
@@ -1513,9 +1515,9 @@ New on these devices, ranked (accuracy first):
   `gpu-float-ub32`) and 12 ops on the iGPU (`gpu-ub32` only).
 - **`lfm3-f16` first-position KL on the XTX
   (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`).** The excess found on the RX 9060 XT
-  appears on RDNA3 too, so the symptom is not RDNA4-only; whether the cause is
-  shared is not diagnosed (that entry). The `lfm3-q4` first-position miss does
-  not reproduce on the XTX. The Raphael iGPU has none.
+  appears on RDNA3 too, so the symptom is not RDNA4-only; the cause inside the
+  coopmat GEMMs is unexplained on both (that entry). The `lfm3-q4`
+  first-position miss does not reproduce on the XTX. The Raphael iGPU has none.
 
   Prompt 0 first kl_max is 1.7203e-4 at pos 0 over the 1.0000e-4 limit (about
   10.2x the emulated offset, against about 11x on the RX 9060 XT), and first

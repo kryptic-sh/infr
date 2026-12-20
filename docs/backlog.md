@@ -1551,148 +1551,66 @@ iGPU), which the 2026-12-13 runs answered.
 ### B-LFM3-F16-COOPMAT-PREFILL-FIRST — LFM3 first-position KL far past the emulated offset on F16-operand prefill (2026-12-12)
 
 Found by the S7 shadow sweep on the RX 9060 XT (RADV, Mesa 26.3.1, `main` at
-`c3367895`; see the "linux-9060xt" subsection of
-`docs/testing/gpu-tolerance.md`, "Shadow sweeps by device"). The numbers, from
-the run's log:
+`c3367895`): on F16-operand (coopmat) prefill the GPU sits farther from the
+reference than the emulation predicts at position 0, in the `first` phase only.
+The figures are in `docs/testing/gpu-tolerance.md`, "Shadow sweeps by device",
+subsection "linux-9060xt" (`lfm3-f16` prompt 0, `gpu`, `gpu-ub32`,
+`gpu-float-static`, and `lfm3-q4` prompt 0, `gpu-float`, `gpu-float-ub32`,
+`gpu-float-static`). The per-kernel cases and the `gemm.float_coopmat` A/B that
+located it in the coopmat GEMMs are in `docs/kernel-tuning.md`
+(`gemm.float_coopmat`; "The coopmat accumulate bias and the fresh accumulators,
+measured").
 
-- `lfm3-f16` prompt 0, `gpu`, `gpu-ub32`, `gpu-float-static`: first kl_max
-  1.9181e-4 at pos 0 over the 1.0000e-4 shadow bound (emulated offset
-  1.6801e-5); first kl_mean 1.0126e-4 over 2.3032e-5 (emulated offset
-  9.2127e-6).
-- `lfm3-f16` `gpu-ub32` prompt 2: first kl_mean 3.4098e-5 over 3.1757e-5
-  (emulated offset 1.2703e-5).
-- `lfm3-q4` prompt 0, `gpu-float`, `gpu-float-ub32`, `gpu-float-static`: first
-  kl_mean 2.8232e-5 over 2.0000e-5 (emulated offset 4.5143e-6).
+**Also on RDNA3 (RX 7900 XTX, 2026-12-13).** The XTX shows the same
+first-position excess on `lfm3-f16`, and `lfm3-q4` does not repeat it (figures
+in the "linux-xtx" subsection of `docs/testing/gpu-tolerance.md`). On RDNA3 RADV
+the float coopmat GEMMs are off by the row `radv-rdna3-float-coopmat-off`
+(`docs/kernel-tuning.md`, `gemm.float_coopmat`); what still has no explanation
+is why the F16 coopmat GEMM sits that far from the reference on either
+architecture (item 2, below).
 
-**Measured:** on F16-operand (coopmat) prefill the GPU sits farther from the
-reference than the emulation predicts at position 0: about 11x on `lfm3-f16`
-prompt 0 (kl_max 1.9181e-4 against offset 1.6801e-5, kl_mean 1.0126e-4 against
-9.2127e-6), about 6x on `lfm3-q4` prompt 0 (2.8232e-5 against 4.5143e-6) and
-about 2.7x on `lfm3-f16` `gpu-ub32` prompt 2 (3.4098e-5 against 1.2703e-5), in
-the `first` phase only; the other phases of these runs stay inside their bounds
-(only the mixed-phase failures, recorded separately, fail there). **Localised
-(2026-12-12), not yet confirmed:** the per-kernel S5 cases, recorded in
-`docs/kernel-tuning.md`, point at the coopmat GEMMs. **Confirmed (2026-12-12)**
-by the `gemm.float_coopmat` A/B on LFM3, which leaves attention on coopmat: see
-the Decision below (the whole-model mask below also masked attention coopmat).
-
-**Also on RDNA3 (RX 7900 XTX, 2026-12-13).** The S7 run on the XTX (`Vulkan0`,
-Mesa RADV 26.3.1, `main` at `8b9589ae`, `INFR_TOL_REFCACHE=on`; see the
-"linux-xtx" subsection of `docs/testing/gpu-tolerance.md`, "Shadow sweeps by
-device") shows the same first-position excess on `lfm3-f16` (`lfm3-q4` does not
-repeat it, below), so the symptom is not RDNA4-only; whether the cause is shared
-is not diagnosed (below).
-
-**Diagnosed and mitigated on RDNA3 RADV (2026-12-17): row
-`radv-rdna3-float-coopmat-off`.** A 3-arm `measure_gpu_tolerance` check on the
-RX 7900 XTX (`Vulkan0`, Mesa RADV 26.3.1, `3afff3b0`, `lfm3-f16`, prompt 0,
-`gpu`, `INFR_TOL_REFCACHE=on`) isolated the cause:
-
-- `default` (`gemm.float_coopmat=true,gemm.coopmat_fresh_acc=false`): first
-  kl_max `1.2284e-4` (kl_mean `6.5222e-5`), prefill kl_max `1.1512e-5`, decode
-  kl_max `2.9418e-6`.
-- `gemm.coopmat_fresh_acc=true`: first kl_max `1.5718e-4` (worsens +28%),
-  prefill kl_max `2.5408e-5` (worsens 2.2x) — confirms RDNA3's `lfm3-f16` excess
-  is not the RDNA4 accumulate-bias bug (consistent with
-  `B-XTX-COOPMAT-ACCUM-NOISE`).
-- `gemm.float_coopmat=false`: first kl_max `3.8309e-7` (321x better,
-  `cos_min=1.000000`), prefill kl_max `3.4986e-7` (33x better), decode kl_max
-  `3.0951e-7` (9.5x better).
-
-The full seam tolerance gate (`gpu_seam_tolerance_lfm3` with
-`gemm.float_coopmat=false`, `INFR_TOL_REFCACHE=on`) passes (`917.548s`): all 9
-`lfm3-f16` shadow cells (`p0/p1/p2` x `gpu/gpu-ub32/gpu-float-static`) PASS,
-`lfm3-f16` greedy `116/116`, and `lfm3-q4` passes with zero stale defects. The
-tuning row `radv-rdna3-float-coopmat-off`
-(`crates/infr-vulkan/src/tuning/table.toml`) sets `gemm.float_coopmat = false`
-for `vendor = amd, arch = AmdRdna3, driver = MESA_RADV`. Prefill cost on
-`LFM3-1.7B-F16` (ABBA, `-r 3`, `gatr perf`, recorded in
-`docs/perf/devices/rx7900xtx-radv.md`): `pp512@d0` `5322.12` to `4205.86` t/s
-(`0.790x`, `-21.0%`), `pp512@d16384` `4775.13` to `3807.41` t/s (`0.797x`,
-`-20.3%`); K-quant models are unaffected.
-
-**Per-kernel S5 cases, and the reading of them:** recorded in
-`docs/kernel-tuning.md`, "The coopmat accumulate bias and the fresh
-accumulators, measured".
-
-**Decision (owner, 2026-12-12): accuracy.** On RDNA4 under RADV, F16 and BF16
-float GEMMs take the fma GEMM by default: the tuning row
-`radv-rdna4-float-coopmat-off` (`crates/infr-vulkan/src/tuning/table.toml`) sets
-`gemm.float_coopmat = false` for
-`vendor = amd, arch = AmdRdna4, driver = MESA_RADV`. The AMD Windows driver on
-RDNA4 got the same row, `amd-proprietary-rdna4-float-coopmat-off` (2026-12-13;
-the bias shows there too, F16 prefill is 15% to 48% slower, figures in
-`B-RDNA4-COOPMAT-ACCUM`). The RADV measurement, on the RX 9060 XT (release build
-of `c5ea4e31`, `INFR_TUNE` ON and OFF alternated ON OFF OFF ON; the full table
-is in the row, in `docs/kernel-tuning.md` and in
-`docs/perf/devices/rx9060xt-radv.md`): prefill drops to 0.66x (LFM3-F16 pp512),
-0.52x (ERNIE-F16 pp512), and 0.76x (ERNIE-F16 pp512@d16384); GPU-vs-f32
-first-position KL max falls from 1.9099e-4 (LFM3-F16 p1) to 6.6130e-7, and every
-LFM3-F16 cell and five of six ERNIE-F16 cells improve. One ERNIE-F16 cell
-worsens (prompt 2 prefill, 1.6033e-5 to 3.3368e-5, 2.1x). The Q4_K_M models' KL
-is equal to the digits measured (`gemm.float_coopmat` does not reroute K-quant
-dtypes), so the `lfm3-q4` `gpu-float*` entries of this backlog item stayed until
-the `radv-rdna4-coopmat-fresh-acc` row (below) closed them. All speed and
-accuracy figures are from F16 models; BF16 takes the same route and is
-unmeasured. One-row decode is unchanged, but multi-row float Linears (an MTP
-verify, `m` of 2 or more) take the fma GEMM too, and decode throughput was not
-measured. The nine `lfm3-f16-*-rdna4` `KNOWN_DEFECTS` entries are removed.
+**Decision (owner, 2026-12-12): accuracy.** F16 and BF16 float GEMMs take the
+fma GEMM by default on RDNA4 under RADV, on RDNA4 under the AMD Windows driver
+and on RDNA3 under RADV (rows `radv-rdna4-float-coopmat-off`,
+`amd-proprietary-rdna4-float-coopmat-off`, `radv-rdna3-float-coopmat-off`,
+`crates/infr-vulkan/src/tuning/table.toml`; figures in `docs/kernel-tuning.md`
+and the device pages). All speed and accuracy figures are from F16 models; BF16
+takes the same route and is unmeasured. One-row decode is unchanged, but
+multi-row float Linears (an MTP verify, `m` of 2 or more) take the fma GEMM too,
+and decode throughput was not measured.
 
 **What remains**, in the owner's order:
 
-1. **K-quant coopmat switch (exists; measured).** The tuning parameter
-   `gemm.quant_coopmat` (default `true`, no row) sends quantized-weight prefill
-   Linears to the non-coopmat tier when `false`, with attention and float
-   weights unchanged (`gemm_route_caps` in `adapter.rs`;
-   `INFR_TUNE=gemm.quant_coopmat=false`, ignored GPU test
-   `adapter::tests::quant_coopmat_switch_flips_the_quant_gemm`, model
-   `qwen3-1.7b-q6k` in `forced::MODELS`). Measured on LFM3-Q4 and a Q6_K model
-   (2026-12-13, in `B-RDNA4-COOPMAT-ACCUM`): owner decision, keep coopmat as the
-   K-quant default and fix the bias in the kernel (item 2). `gemm.float_coopmat`
-   covers F16 and BF16 only; the `lfm3-q4` `gpu-float*` first-position entries
-   were this item's K-quant half and are closed by item 2's row. The
-   known-defect scope carries `gemm.quant_coopmat` and `gemm.coopmat_fresh_acc`
-   (`RunEnv`, `DeviceScope::Targeted`); the three `lfm3-q4` `gpu-float*` prompt
-   0 first `kl_mean` `-nofa` entries apply only with the row overridden off
-   (`INFR_TUNE=gemm.coopmat_fresh_acc=false`) and `gemm.quant_coopmat` on. The
-   other K-quant entries are not scoped on `gemm.quant_coopmat`: a gate run with
-   it off would report them stale, and `forced::settle` panics on a stale entry,
-   so any default that turns it off needs that scoping first. A whole gate run
-   with fresh accumulators off still fails the `qwen3-1.7b` `gpu-float` prompt 2
+1. **K-quant coopmat switch (exists; measured in `docs/kernel-tuning.md`,
+   `gemm.quant_coopmat`).** The tuning parameter `gemm.quant_coopmat` (default
+   `true`, no row) sends quantized-weight prefill Linears to the non-coopmat
+   tier when `false`, with attention and float weights unchanged
+   (`gemm_route_caps` in `adapter.rs`; `INFR_TUNE=gemm.quant_coopmat=false`,
+   ignored GPU test `adapter::tests::quant_coopmat_switch_flips_the_quant_gemm`,
+   model `qwen3-1.7b-q6k` in `forced::MODELS`). Owner decision (2026-12-13):
+   keep coopmat as the K-quant default and fix the bias in the kernel
+   (`gemm.coopmat_fresh_acc`, `docs/kernel-tuning.md`). The known-defect scope
+   carries `gemm.quant_coopmat` and `gemm.coopmat_fresh_acc` (`RunEnv`,
+   `DeviceScope::Targeted`). The three `lfm3-q4` `gpu-float`, `gpu-float-ub32`
+   and `gpu-float-static` prompt 0 first `kl_mean` `-nofa` entries (2.8232e-5
+   over 2.0000e-5, emulated offset 4.5143e-6; they replaced the entries the
+   `radv-rdna4-coopmat-fresh-acc` row closed) apply only with the row overridden
+   off (`INFR_TUNE=gemm.coopmat_fresh_acc=false`) and `gemm.quant_coopmat` on;
+   the replay check is
+   `the_lfm3_q4_first_kl_mean_cells_follow_the_fresh_acc_setting`. The other
+   K-quant entries are not scoped on `gemm.quant_coopmat`: a gate run with it
+   off would report them stale, and `forced::settle` panics on a stale entry, so
+   any default that turns it off needs that scoping first. A whole gate run with
+   fresh accumulators off still fails the `qwen3-1.7b` `gpu-float` prompt 2
    first row (7.212e-6 over 7.0e-6): that is a correct failure of that
    configuration, which no known defect can excuse (a table-row miss comes from
    `Tolerance::violations`, and rows are keyed by table and class, not tuning),
-   so an A/B of the switch goes through `measure_gpu_tolerance`. The replay
-   check is `the_lfm3_q4_first_kl_mean_cells_follow_the_fresh_acc_setting`.
-2. **Win the speed back with the bias contained (done for RDNA4 RADV K-quants,
-   2026-12-13: row `radv-rdna4-coopmat-fresh-acc`).** The tuning parameter
-   `gemm.coopmat_fresh_acc` (default `false`; the row sets it `true` on RDNA4
-   under RADV) selects `_fa` twins of the F16, BF16 and K-quant (Q2_K to Q6_K)
-   coopmat GEMMs: each BK k-tile accumulates from zero and is added into the
-   running accumulators in f32, so the accumulation run is BK, not K
-   (`gemm_proj_fa`, `gemm_proj_warp_fa`, `native_gemm_warp_*_fa`; routing is
-   unchanged, the recorder swaps the name: `native_gemm_routed_name`,
-   `gemm_proj_kernel`). It is also the owner's chosen fix for the K-quant half
-   (decision 2026-12-13 in `B-RDNA4-COOPMAT-ACCUM`).
-
-   The run-length model, the per-kernel harness with fresh accumulators and the
-   register budget: recorded in `docs/kernel-tuning.md`, "The coopmat accumulate
-   bias and the fresh accumulators, measured".
-
-   **Fixed for RDNA4 RADV K-quants (2026-12-13) by the row
-   `radv-rdna4-coopmat-fresh-acc`** (`gemm.coopmat_fresh_acc = true` for
-   `vendor = amd, arch = AmdRdna4, driver = MESA_RADV`; float coopmat stays off
-   there). The `lfm3-q4` first `kl_mean` part of this entry is closed: the known
-   defects `lfm3-q4-gpu-float-first-kl-mean-rdna4`,
-   `lfm3-q4-gpu-float-ub32-first-kl-mean-rdna4` and
-   `lfm3-q4-gpu-float-static-first-kl-mean-rdna4` are replaced by `-nofa`
-   entries, scoped to `coopmat_fresh_acc` off, so they apply only to a run that
-   overrides the row off (the `-win` entries are the AMD Windows driver's and
-   stay), and the `qwen3-1.7b` `gpu-float` prompt 2 first row miss is fixed. The
-   speed (deep cells +2.1% to +3.2%) is in `docs/perf/devices/rx9060xt-radv.md`;
-   the accuracy figures and the log names are in `docs/testing/gpu-tolerance.md`
-   ("The fresh-accumulator row on the RX 9060 XT, accuracy runs"), and the
-   decode routing in `docs/kernel-tuning.md` (`gemm.coopmat_fresh_acc`).
+   so an A/B of the switch goes through `measure_gpu_tolerance`.
+2. **Win the speed back with the bias contained.** `gemm.coopmat_fresh_acc` is
+   on by default only through the row `radv-rdna4-coopmat-fresh-acc` (RDNA4
+   RADV, K-quants; `docs/kernel-tuning.md`, `gemm.coopmat_fresh_acc`; accuracy
+   runs in `docs/testing/gpu-tolerance.md`, "The fresh-accumulator row on the RX
+   9060 XT, accuracy runs").
 
    **LFM3-F16 under float coopmat stays open, unexplained.** RX 9060 XT RADV,
    `gemm.float_coopmat=true` (`fa312854`, arm B), LFM3-F16 prompt 0: first

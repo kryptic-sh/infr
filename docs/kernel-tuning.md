@@ -1067,8 +1067,8 @@ B-XTX-COOPMAT-ACCUM-NOISE). RDNA4's accumulate is now fitted and modelled as
 one-signed bias is its plain floor on every addend); the whole-model emulation
 (infr-cpu) still models no coopmat unit. The earlier inference, that a bias adds
 up across layers where zero-mean noise averages out, no longer explains the XTX
-result: the XTX fails `lfm3-f16`'s first position too (`docs/backlog.md`,
-B-LFM3-F16-COOPMAT-PREFILL-FIRST, "Also on RDNA3"), and its unit is zero-mean.
+result: the XTX fails `lfm3-f16`'s first position too
+(`docs/testing/gpu-tolerance.md`, "linux-xtx"), and its unit is zero-mean.
 
 The run length below is a **model, not a measurement**: the fitted rule
 (`rdna4d.py`) over f16-rounded `N(0,1)` activations times `0.02 N(0,1)` weights,

@@ -477,6 +477,13 @@ and `kv_turbo_align_ok` holds TurboQuant to every compressed row. Pinned by
 geometry and 4096 tokens of f16, 220 741 976 bytes, of which 40 386 560 are the
 compressed tiers.
 
+**Recorded 2026-11-24 (`bea1cf0c`): the device memory allocations one Vulkan
+session slot makes, each KV buffer being its own `VkDeviceMemory` counted
+against `maxMemoryAllocationCount`.** Per slot, read in code (`kv_slot_allocs`):
+two per layer, plus three per V4 HCA layer and six per CSA layer, plus two per
+recurrent layer's snapshot. DeepSeek V4-Flash (43 layers: 2 ratio-0, 21 CSA, 20
+HCA) is the largest in the codebase: 2 x 43 + 20 x 3 + 21 x 6 = 272.
+
 **No partial rewind.** `Config::has_unrewindable_state` (recurrent state, or a
 V4 compressed layer) is true for a V4 file with a compressed layer, as for
 qwen35 and LFM3, and every caller that would truncate a session reads it: the

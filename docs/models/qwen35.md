@@ -86,6 +86,14 @@ attn_output.
   head_v_dim=128] f32.
 - KV cache: only for the 6 attention layers (head_dim 256).
 
+**Recorded 2026-11-24 (`d9e46449`): Qwen3.5-0.8B's state buffers against the
+VRAM guard's minimum, in the refuse rung (`kv_guarded_bytes`) and the KV
+estimate (`kv_bytes_estimate_fmt`).** The guard (and so the floor) counts only
+buffers of at least `infr_vulkan::VRAM_GUARD_MIN_ALLOC`: on Qwen3.5-0.8B each
+DeltaNet layer's S state is exactly 1 MiB and counts, and only its 73 728-byte
+convolution state is skipped (18 layers x (73 728 + 1 048 576) = 20 201 472
+bytes, the snapshot the estimate adds).
+
 ## How it runs
 
 - **On the shared transformer runner** (`seam::generate_dense_backend`) via

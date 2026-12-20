@@ -6735,11 +6735,7 @@ measured it. Left:
   the snapshot is allocated on first use, the decode loop survives its refusal
   (B131), and a slot that never snapshots never allocates it. So an explicit
   `--ctx` that fills the device is not refused over it, and the MTP path can
-  still fail a request on it. The guard (and so the floor) counts only buffers
-  of at least `infr_vulkan::VRAM_GUARD_MIN_ALLOC`: on Qwen3.5-0.8B each DeltaNet
-  layer's S state is exactly 1 MiB and counts, and only its 73 728-byte
-  convolution state is skipped (18 layers x (73 728 + 1 048 576) = 20 201 472
-  bytes, the snapshot the estimate adds).
+  still fail a request on it.
 - **Callers can still pass the estimate something the runner will not
   allocate.** The function is exact for the ring flag, chunk height and formats
   it is given; two callers derive those apart from the runner.
@@ -6750,7 +6746,8 @@ measured it. Left:
   each of `n_slots` a context of one slot's fit divided by `n_slots`, so every
   term that does not scale with the context is counted once for all of them:
   - A recurrent layer's state and its snapshot. On Qwen3.5-0.8B, 2 x 20 201 472
-    = 40 402 944 bytes (38.5 MiB) per extra slot.
+    = 40 402 944 bytes (38.5 MiB) per extra slot. 20 201 472:
+    `docs/models/qwen35.md`, after "State caches (decode)".
   - The sliding-window rings, the largest. With the ring on, each slot's window
     layers hold `kv_rows_at`'s `window + chunk` rows (rounded to 64) whatever
     its context. Arithmetic from gemma-3-1b-it's GGUF metadata, not a run: 26
@@ -6783,11 +6780,12 @@ measured it. Left:
   priced; the spill-reserve tests allow `RESIDUAL_SLACK` (16 KiB) a buffer for
   it, and `clamped_kv_commits_no_more_than_its_buffers_price` reads the process
   heap usage, which does not show it. At about 6 KB a buffer, a 15-slot V4 serve
-  (15 x 272 buffers) would lose about 24 MB, under `POST_KV_DEVICE_RESERVE` (256
-  MiB), which covers it here. Pricing it would mean measuring it somewhere other
-  than the UMA budget (the probe's per-allocation overhead reads the process
-  heap usage, which does not show it); decide once it is measured on the RX 7900
-  XTX, where the budget is plain VRAM.
+  (15 x 272 buffers; 272: `docs/models/deepseek-v4.md`, "Buffers and rewind")
+  would lose about 24 MB, under `POST_KV_DEVICE_RESERVE` (256 MiB), which covers
+  it here. Pricing it would mean measuring it somewhere other than the UMA
+  budget (the probe's per-allocation overhead reads the process heap usage,
+  which does not show it); decide once it is measured on the RX 7900 XTX, where
+  the budget is plain VRAM.
 - **`kv_alloc_cost`'s measurement, where it was not made.** The backend measures
   it once at construction (`probe_kv_alloc_cost`): the median of three dedicated
   allocations of each of `KV_COST_PROBES` (4 bytes, 64 KiB, 64 KiB + 4, 2 MiB +
@@ -6819,10 +6817,7 @@ measured it. Left:
 - **The allocation count.** Each KV buffer counts against
   `maxMemoryAllocationCount` (RADV reports 4 294 967 295 on both GPUs here;
   Vulkan guarantees only 4096, and a driver may report just that; none here
-  does). Per slot, read in code (`kv_slot_allocs`): two per layer, plus three
-  per V4 HCA layer and six per CSA layer, plus two per recurrent layer's
-  snapshot. DeepSeek V4-Flash (43 layers: 2 ratio-0, 21 CSA, 20 HCA) is the
-  largest in the codebase: 2 x 43 + 20 x 3 + 21 x 6 = 272.
+  does). 272: `docs/models/deepseek-v4.md`, "Buffers and rewind".
   `infr serve --parallel N` has no upper bound and allocates every slot at
   startup (`ParallelSeam::init_slots` forks them). 15 x 272 = 4 080, so against
   a limit of 4096 a V4 serve has room for 15 slots at most, fewer once the

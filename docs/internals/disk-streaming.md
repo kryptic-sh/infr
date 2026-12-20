@@ -105,15 +105,14 @@ with the table.
 
 ### 1.2 The constraint prior art already established
 
-Backlog **B30** records a rejected experiment: copying the GGUF into an
+This section records a rejected experiment (PR #90): copying the GGUF into an
 anonymous mapping. Measured on a 16 GiB Qwen3.6-27B, warm cache: load 1.87 s →
 10.5 s (5.6x), and 14 GiB of evictable page cache became 20.2 GiB of anonymous
 RSS.
 
-Anonymous pages are swap-only, so a model larger than RAM goes from slow to
-unrunnable — the Llama-4 Scout blob on this host is 47.5 GiB against 60 GiB of
-RAM. Reverted in `5ba6b3f`; the same PR's tensor byte-count overflow check was
-kept.
+Anonymous pages are swap-only, so a model that nearly fills RAM goes from slow
+to unrunnable — the 47.5 GiB Llama-4 Scout blob nearly fills a 60 GiB host. PR
+#90 was reverted in `5ba6b3f`; its tensor byte-count overflow check was kept.
 
 - **Anonymous, non-evictable host memory is the expensive kind.** Our DRAM arena
   is exactly that, so its budget is explicit, bounded, and off unless the
@@ -418,7 +417,11 @@ mapping in the first place — `pull.rs` downloads to a temp and renames, nothin
 anywhere opens a blob for writing — so a lock has no in-house writer to conflict
 with. And it does not bind the writer that actually matters:
 `cp new.gguf live.gguf` opens the destination `O_TRUNC` and takes no lock, nor
-does any editor, nor llama.cpp.
+does any editor, nor llama.cpp. If it is ever revisited, the machinery is
+`infr_plat::lock::FileLock` (`flock` on Unix, `LockFileEx` on Windows; see
+[`infr-plat.md`](infr-plat.md)), which takes only an exclusive lock today: a
+revisit needs a shared mode, since an exclusive lock would stop two `infr`
+processes sharing one model.
 
 ### 3.6 Tier policy — two shapes, chosen by model class
 
@@ -593,11 +596,11 @@ The existing ladder gains one rung at the bottom, and the banner states per-pass
 disk bytes and the throughput ceiling they imply — so a user sees the number
 before waiting for it.
 
-**Host DRAM budget.** There is no host-memory probe in the tree. Explicit
-`paging.dram` always wins; otherwise probe via the existing `libc` dependency
-(`sysconf(_SC_PHYS_PAGES)`/`_SC_AVPHYS_PAGES`, `sysctl hw.memsize` + `vm_stat`).
-Where no probe exists — Windows, which CI does not build (B30) — an explicit
-budget is required and the absence is reported, never guessed. See §7.
+**Host DRAM budget.** Explicit `paging.dram` always wins; otherwise the probe is
+`infr_plat::mem::available` (Linux with its cgroup limit, macOS, and Windows
+with its Job Object limit; see [`infr-plat.md`](infr-plat.md)). Where no probe
+exists — any other platform — an explicit budget is required and the absence is
+reported, never guessed. See §7.
 
 **Fit pricing under `INFR_VRAM_LIMIT`.** The fit prices exactly the chunk the
 placement runs: the paged fit (`paged_load_held` on the fit's refuse rung, with

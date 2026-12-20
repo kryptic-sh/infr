@@ -6247,28 +6247,27 @@ Read from the code, not run.
 **Kind:** decisions for the owner and gaps, after the follow-ups to PRs #117 and
 #118.
 
-- **Decision: what a reported logprob includes.** Values come from the logits
-  after `logit_bias` and the penalties and before temperature and the truncating
-  samplers, as the contributor wrote it. llama.cpp's server reports from the raw
-  logits. Documented in the README; changing it is a small edit in the seam
-  runner (`token_logprob`'s caller) plus the docs.
-- **`/v1/completions` returns logprobs in the chat shape**, not the legacy
-  `tokens` / `token_logprobs` arrays, and `echo` gives the prompt no entries, so
-  an evaluation harness that sends the legacy integer still cannot read the
-  reply. With `top_logprobs` absent the default is the llama.cpp one (twenty
-  alternatives); OpenAI's chat route defaults to none. Not changed.
-- **A logprobs request can change a seeded sampled reply** on a backend that
-  samples on the GPU or runs MTP: it moves to the host sampler and plain decode,
-  which draw from the same distribution but not the same tokens. Greedy output
-  is the same. Not measured: how often they differ.
+- **Decision, for the owner: what a reported logprob includes.** The values are
+  the logits after `logit_bias` and the penalties, before temperature and the
+  truncating samplers (`docs/server.md`, "Logprobs"); llama.cpp's server reports
+  from the raw logits. Switching to raw is a small edit at the `token_logprob`
+  callers in `crates/infr-llama/src/seam/runner.rs`, plus the docs.
+- **Decision, for the owner: the `/v1/completions` logprobs shape.** It returns
+  the chat shape, not the legacy `tokens` / `token_logprobs` arrays, so an
+  evaluation harness that sends the legacy integer cannot read the reply; with
+  `top_logprobs` absent it defaults to twenty alternatives (llama.cpp's), where
+  OpenAI's chat route defaults to none. Not changed.
+- **Not measured:** how often a logprobs request changes a seeded sampled reply
+  on a backend that samples on the GPU or runs MTP (`docs/server.md`,
+  "Logprobs", "Cost and limits").
 - **The normalizer's log is binary32** (`infr_core::math::ln`), because the
   platform `ln` is forbidden in production code (`no_platform_libm`); a binary64
   `ln` in `infr_core::math` would remove the last few 1e-7 of error.
-- **Decision: a stray `</think>` in a streamed reply is content text.**
-  `ChatStream` used to panic on one (and, pushed whole, drop the text before
-  it). `split_think`, the non-streaming history parser, reads the text before a
-  stray closer as reasoning; a stream can only match that by holding every
-  reply's content back until it ends. The two now disagree on such a reply.
+- **Decision, for the owner: a stray `</think>` with thinking on** is content in
+  `ChatStream` (`a_stray_closer_after_streamed_content_does_not_panic`) and
+  reasoning in `split_think`. Accept the disagreement, or hold every reply's
+  content back until it ends to match `split_think`, which costs streaming.
+  Thinking off agrees.
 - **Not re-timed:** the tool-call parsers after their tracing was made opt-in (a
   review measured the always-tracing version at about ten times HEAD on a 148 KB
   reply, once, not in a quiet window).
@@ -6350,34 +6349,14 @@ guessed):
 - **Not run:** GPU (Vulkan, Metal) loads of a directory; a model large enough
   for the streaming tiers to page from safetensors shards.
 
-- **EXL3 (ExLlamaV3's quantization format) is intended, not soon.** The owner
-  first tabled it, then decided it is a good feature to support; issue #104 was
-  told so on 2026-11-26 (safetensors first, EXL3 after, a plan and a dependency
-  decision before either, and no pull requests for either until the plans
-  exist). The contributor's fork has work on it (`exl3_dot.comp`,
-  `exl3_hadamard.comp`, a branch `exl3-phase0-perplexity`), none of it reviewed
-  here. Its reference has to be ExLlamaV3 itself, since llama.cpp does not read
-  the format, so the comparison is against ExLlamaV3's own logits (plan 31 S7a
-  built that oracle). What is left: reviewing the fork's work and the rest of
-  plan 31's S7.
-- **Loading models from safetensors is wanted** ("a given"), but not as an
-  ad-hoc addition: it needs a plan under `docs/plan/` first. What the plan has
-  to settle: which sources (a Hugging Face model directory with `config.json`
-  and tokenizer files; which architectures map onto the seam's existing
-  configs), full-precision only or with quantization at load, how weights stream
-  from disk (the same disk to RAM to VRAM tiers as GGUF), where the CPU
-  reference comes from (transformers, or llama.cpp on a converted file), and
-  what it shares with the GGUF loader.
-- **A dependency policy is owed with it.** Decide which new dependencies are
-  acceptable and on what terms before either feature is planned in detail: the
-  rules so far are case by case (a new dependency is the owner's call and lands
-  as an optional feature; `gemm`/`image` were refused for PR #110 in favour of
-  the seam and our own `crcbl-image`; `redb`/`redis` were refused for the KV
-  store). The policy should say what earns a dependency (untrusted-format
-  parsing someone else has hardened, versus arithmetic we already have), whether
-  it must be optional, limits on its transitive tree, `unsafe` and licences
-  (`deny.toml` exists), and whether a small format such as the safetensors
-  header (a JSON header and raw tensors) is written here instead.
+- **`infr compare <dir>` has no directory oracle path:** llama-bench cannot read
+  a directory, so the CLI's oracle path is GGUF only (facts recorded in plan 31,
+  "What a Hugging Face directory needs beyond tensors").
+- **A dependency policy is owed** (plan 31, "Decisions owed", has the
+  questions). The rules so far are case by case: a new dependency is the owner's
+  call and lands as an optional feature; `gemm`/`image` were refused for PR #110
+  in favour of the seam and our own `crcbl-image`; `redb`/`redis` were refused
+  for the KV store.
 
 ### B-ACCURACY-AUDIT — default-on kernels that fail accuracy go default off (2026-11-26)
 
@@ -7577,19 +7556,6 @@ operation infr itself performs.
   same-length in-place rewrite landing in the load's own timer tick is invisible
   to every stamp check here, not only one whose mtime was restored on purpose.
   The tests move the mtime explicitly for that reason.
-
-**Considered and rejected: copying the file into an anonymous mapping.** PR #90
-did exactly that and it works, but it is not affordable. Measured on a 16 GiB
-Qwen3.6-27B, warm page cache, two reps each: warm load 1.87 s → 10.5 s (5.6x,
-re-opening almost exactly the gap `model-load-time` closed), and 14 GiB of
-evictable page cache became 20.2 GiB of anonymous RSS.
-
-**Considered and rejected: an advisory `flock`.** Reusable machinery exists
-(`FileLock` in `pull.rs`) if this is ever revisited, and it should be taken
-SHARED — exclusive would stop two `infr` processes sharing one model. `FileLock`
-is portable as of PR #91: the `libc::flock` call is now a `cfg(unix)` arm with a
-`LockFileEx` counterpart, so a revisit no longer has to solve Windows first, and
-CI tests it on windows-2025 as well as ubuntu-26.04 and macos-15.
 
 ### B34 — no fuzz targets, and there is an obvious first one
 

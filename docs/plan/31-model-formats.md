@@ -265,8 +265,8 @@ lands.
 7. **S6: GPTQ / AWQ**, if wanted after S5 (both are affine int with a group
    scale and zero, so they likely share S5's kernels).
 8. **S7: EXL3** (built ahead of S2c–S6; see the status), against ExLlamaV3,
-   reviewing the contributor's fork work (`exl3_dot.comp`, `exl3_hadamard.comp`)
-   rather than starting over. In sub-slices, each landing on its own:
+   written from ExLlamaV3's own sources (S7d) rather than from the issue #104
+   contributor's fork. In sub-slices, each landing on its own:
    - **S7a, the oracle. Done 2026-12-08.** `ref/exllamav3` is cloned (MIT,
      checked 2026-12-07; in the README's Acknowledgments), and ExLlamaV3 1.7.1
      runs as the reference from `ref/.venv-exl3` on CUDA, on the MX550 laptop

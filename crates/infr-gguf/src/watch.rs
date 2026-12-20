@@ -8,8 +8,9 @@
 //! writer (`cp new.gguf live.gguf`, which opens the destination `O_TRUNC`) asks for nothing.
 //!
 //! So this does not prevent. It NOTICES, and turns a corrupted mapping from silent wrong output
-//! into a named error. That is the whole claim — see `docs/backlog.md` B30 for why the preventing
-//! options were each rejected.
+//! into a named error. That is the whole claim — see `docs/backlog.md` B30 for what the detection
+//! misses, and `docs/internals/disk-streaming.md` §1.2 and §3.5 for why the preventing options were
+//! each rejected.
 //!
 //! **It watches an inode, not a name.** [`WeightWatch::check`] re-`fstat`s a held descriptor
 //! rather than re-`stat`ing the path, and the distinction is the design:

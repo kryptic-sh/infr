@@ -1565,6 +1565,14 @@ changing; not done, because it flips a recorded decision.
   row is unexplained (the iGPU never takes flash, so the score-scale change
   cannot move it); the row stands (`docs/testing/gpu-tolerance.md`).
 
+### B-NONFA-UNSERVED-STALE-DOC — `nonfa_unserved`'s doc comment compares against a branch (2026-12-20)
+
+The doc comment on `nonfa_unserved` in `crates/infr-vulkan/src/adapter.rs` says
+the forward fails "as main's did when the tile allocation was refused", wording
+from the branch that added the f16 score tile. Reword it against what shipped
+(the tiers below fail as they did before the 4-byte tile), as
+`docs/kernel-tuning.md` now does beside `attn_nonfa`. A code-comment slice.
+
 ### B-SPLITK-PARTIALS-BINDING-RANGE — split-K prefill partials pass `maxStorageBufferRange` at about 131k keys on the 512 chunk (2026-12-14)
 
 **Tag:** limits · vulkan · not a regression

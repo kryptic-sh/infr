@@ -13587,6 +13587,45 @@ refused.
 `hf/config.rs`, `hf/tests.rs`, most of `hf/tokenizer.rs`, `hf/lfm3.rs` and
 `watch.rs`; `build.rs`, the example and the fixtures.
 
+### B-GGUF-REVIEW-2026-12-21 — what a read of `infr-gguf` left open (2026-12-21)
+
+**Tag:** loader · hardening · **Blocked on:** nothing
+
+A review of `crates/infr-gguf` (2026-12-21, read only, nothing run) found no
+real bug; the parser bounds counts, offsets, alignment, layout and block sizes,
+and its block table matches ggml and the Prism fork. Left open:
+
+- **Hardening: metadata expands in memory, and a split set keeps every shard's
+  copy.** A `UINT8` metadata array of 16 Mi elements (`MAX_META_ARRAY_ELEMENTS`,
+  a per-shard budget) decodes to 16 Mi `MetaValue`s, about 32 bytes each, and
+  `Gguf::open_split` keeps every shard's `ShardParts.metadata` until `assemble`
+  drops all but the first, so N crafted shards cost about N × 512 MiB before any
+  error. Fix: cut each later shard's metadata to its `split.*` keys after
+  `check_shard_position`, or charge one budget for the whole set by decoded
+  size.
+- **Hardening: the Hugging Face path does not cap tensor dimensions.**
+  `safetensors::parse_entry` and `hf::open_dir` accept any rank; the GGUF path
+  refuses more than `MAX_TENSOR_DIMS`. Nothing downstream was found to assume 4
+  or fewer.
+- **Diagnostics:** a big-endian GGUF fails the version check in
+  `Gguf::map_and_parse` as "unsupported GGUF version 50331648"; gguf.cpp checks
+  `(version & 0xFFFF) == 0` and names the endianness mismatch.
+- **Decision: invalid UTF-8 in a metadata string refuses the file**
+  (`Reader::read_gguf_str`), where gguf.cpp accepts it. Keep refusing, or decode
+  lossily outside the architecture and tensor names; either way the doc comment
+  should say which.
+- **Nits:** `dequant::dequant_codebook` is public with an `unimplemented!` arm
+  and an I2S arm that returns an empty `Vec` on a short slice (safe today only
+  behind `dequant_block`); its per-arm block sizes repeat
+  `decode_spec::block_layout`, and `is_quant` / `has_factored_form` list the
+  same dtypes twice; the comment in `safetensors::parse_header` claiming the
+  coverage rule catches a duplicate tensor name holds only when the ranges
+  differ; `tensor_byte_count_overflow_errors` does not assert which check fired;
+  `real_model_if_path_set` skips silently when `INFR_TEST_GGUF` is unset.
+- **Not reviewed:** the middle of `dequant.rs` (`factor_block`'s K-quant arms),
+  `hf/config.rs` beyond `gguf_shape`, `hf/tokenizer.rs` beyond `vocab`, and the
+  `exl3/tests.rs`, `hf/tests.rs` and `hf/exl3_tests.rs` modules.
+
 ### B-GGUF-STRICT-KEYS-OPEN — open owner questions on strict GGUF keys and nested arrays (2026-12-09)
 
 Follow-up questions left open from the GGUF parser hardening slice:

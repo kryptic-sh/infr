@@ -370,7 +370,9 @@ conventions in use.
 - **Experimental kernels:** the kernel name, and the tuning value that selects
   it, start with `exp_` (`exp_native_gemv_kq_warp_i8_q4k`,
   `gemv.kq_warp_act = "exp_int8"`), so a log, a profile or a config shows at a
-  glance that an experimental kernel ran.
+  glance that an experimental kernel ran. A switch whose only effect is to turn
+  an experimental kernel on is named `exp_` itself (`gemv.exp_foo = true`), so
+  the tuning tests that refuse `exp_` values and parameters cover it too.
 - **Settings:** a tuning parameter is `family.param` (`gemm.kq_fma`,
   `attn_nc_fa.gqa_heads`), with `@format` for a per-format value
   (`mmv_mw.decode_int8@q4_k`); a config key is a dotted path

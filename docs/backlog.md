@@ -36,8 +36,8 @@ agreed to builds, tests and `gatr perf` runs (2026-12-21).
   Windows driver (`B-IGPU-STAGED-UPLOAD-CORRUPT`; also `B-HEAPR-S5-UNRUN`).
 - Then accuracy, perf and the refactors (owner, 2026-12-12, reconfirmed
   2026-12-21) before any new model support: plan 41 (S0a next), plans 42 and 43
-  (R1 on `main`; R2, R3 and M0 next), plan 44 after plan 40's S2. All RX 9060 XT
-  work waits until those machines are online (owner, 2026-12-21).
+  (R1 to R3 on `main`; R4 next), plan 44 after plan 40's S2. All RX 9060 XT work
+  waits until those machines are online (owner, 2026-12-21).
 
 **Machines.** One orchestrating session decides what each does; a device page
 under `docs/perf/devices/` is edited only by its own machine. Rules for sessions
@@ -1179,11 +1179,12 @@ emulated run's graphs had other ids than the report's.
 `GraphShape::gated_rmsnorm` now records whether the GPU run fused it, and
 `CpuBackend::reference_emulating` reports that, so the emulated run builds the
 fused graph (`an_emulated_qwen35_run_fuses_the_gated_rmsnorm_where_the_gpu_did`
-in `seam::runner::tests`, `crates/infr-llama/src/seam/runner.rs`, on a synthetic
-qwen35 model, so CI runs it). The qwen35 and Bonsai-2 `-graph-mismatch-` entries
-are removed from `KNOWN_DEFECTS`. Not yet verified on a GPU: rerun this gate and
-the `qwen35-0.8b` / Bonsai-2 tolerance gates to get the emulated shadow verdict,
-and record whatever other refusal shows up in place of the mismatch.
+in `seam::runner::tests`, `crates/infr-llama/src/seam/runner_tests.rs`, on a
+synthetic qwen35 model, so CI runs it). The qwen35 and Bonsai-2
+`-graph-mismatch-` entries are removed from `KNOWN_DEFECTS`. Not yet verified on
+a GPU: rerun this gate and the `qwen35-0.8b` / Bonsai-2 tolerance gates to get
+the emulated shadow verdict, and record whatever other refusal shows up in place
+of the mismatch.
 
 ### B-METAL-SHADER-REVIEW — first read of the Metal KV writers, indexer, norms and DeltaNet (2026-12-09)
 
@@ -5679,7 +5680,7 @@ guessed):
   lfm3 pair tests are bit-identical, and
   `bf16_biases_in_a_directory_run_as_their_f32_values` (`hf_safetensors.rs`) and
   `f16_qkv_biases_under_the_qwen2_permute_run_as_their_f32_values`
-  (`seam/runner.rs`) hold the widened biases to their f32 values.
+  (`seam/runner_tests.rs`) hold the widened biases to their f32 values.
   `f16_and_bf16_norms_in_a_directory_run_on_vulkan_as_on_the_cpu` runs F16 and
   BF16 norms on Vulkan against the CPU. No GPU backend has run a directory
   otherwise: not a widened bias, LFM3's widened conv weight or bf16 attention
@@ -10725,9 +10726,9 @@ Still not read by any pass, stated as a gap:
   `kernel_names.rs`; the non-ignored host tests in
   `infr-vulkan/tests/ gemm_bench.rs` and `moe_id_gemv_real_dims.rs`; most of
   `tests/synthetic_deepseek2.rs`; the bodies of the non-ignored `seam_op_parity`
-  tests; the `#[cfg(test)]` modules of `seam/runner.rs`, `seam/weights.rs` and
-  `recorder.rs`; `infr-hub/src/testhttp.rs`; `infr-plat`'s Windows-job native
-  tests; the infr-server tests beyond a grep.
+  tests; `seam/runner_tests.rs`, the test modules of `seam/weights.rs`, and
+  `recorder_tests.rs`; `infr-hub/src/testhttp.rs`; `infr-plat`'s Windows-job
+  native tests; the infr-server tests beyond a grep.
 - **Vulkan:** `matmul_native_off`, `matmul_native_splitk`, `matmul_native_f16a`,
   `matmul_native_f32a` and `dispatch_gemv_chunked` (what this list named before
   was read on 2026-11-13; see B155).
@@ -11302,7 +11303,7 @@ the hardware GitHub assigns, and nothing in the logs says which. What each job
 covers:
 
 - the `linux`, `windows` and `macos` jobs (`cargo nextest run --workspace`):
-  `linear_prefill_matches_the_single_token_kernels_bitwise` (lib.rs) and
+  `linear_prefill_matches_the_single_token_kernels_bitwise` (lib_tests.rs) and
   `expert_gemm_range_matches_the_single_token_kernels_bitwise` (moe.rs) run on
   every host and compare whatever route it takes against the single-token
   kernels, on both sides of `repack::packed_min_tokens`. The packed-only tests

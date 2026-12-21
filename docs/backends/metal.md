@@ -436,9 +436,9 @@ first: a device whose pipeline cap is under the kernel's thread need gets an
 `.github/workflows/metal.yml` turns that red on a filtered run.
 `tests/device_facts.rs` counts the pipeline-binding sites in `exec.rs` and
 checks each records its name. `replay_gpu_decode_ops_observe_dynamic_inputs`
-(`exec.rs`) asserts the graph is replay-capable, then that the second `execute`
-re-encoded `attnvec_dyn_f16kv_hd256` from the tape; head width 256 is the one
-the runner's caps admit.
+(`exec_tests.rs`) asserts the graph is replay-capable, then that the second
+`execute` re-encoded `attnvec_dyn_f16kv_hd256` from the tape; head width 256 is
+the one the runner's caps admit.
 
 `tests/pcache.rs` — the pipeline cache end to end, and a gate on it actually
 being USED, not merely reloadable: cold is `hits == 0`/`misses > 0` + a

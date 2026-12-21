@@ -153,7 +153,7 @@ and it is built.
   dispatch sites look up. S1 picks one. The list is kernel names, not PSO
   labels; `Pipelines::get` does not record, since it also serves lookups that
   never run. A route-assertion helper in the tests builds on it. Then rewrite
-  `replay_gpu_decode_ops_observe_dynamic_inputs` (`exec.rs`).
+  `replay_gpu_decode_ops_observe_dynamic_inputs` (`exec_tests.rs`).
 - **Built:** the second way. `Pipelines::get` returns a `Pso` (the pipeline and
   its kernel name, dereferencing to the pipeline); the `dispatch` and `encode*`
   helpers and `TapeEntry` take and hold a `Pso`, so a dispatch site cannot lack

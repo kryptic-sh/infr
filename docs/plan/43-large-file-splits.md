@@ -1,13 +1,13 @@
 # 43 — Large files into modules
 
-**Status:** M0 done for `adapter.rs` and `recorder.rs`, M0b (2026-12-22), M15
-(`graph/`, 2026-12-21) and M1 (`tuning/tests/`, 2026-12-22); the rest planned.
-The standing rule is `AGENTS.md`'s "File size"; this plan is the work for the
-files already past its limits. Planned 2026-12-21 on the owner's request (seams
-that are fine but sit in files that should be broken up). The owner put this
-work, with the accuracy and performance work, ahead of new model support
-(2026-12-21). Behaviour changes that some splits need first are plan 42's;
-"Build order and sequencing with plan 42" orders the two.
+**Status:** M0 (2026-12-22), M0b (2026-12-22), M15 (`graph/`, 2026-12-21) and M1
+(`tuning/tests/`, 2026-12-22) done; the rest planned. The standing rule is
+`AGENTS.md`'s "File size"; this plan is the work for the files already past its
+limits. Planned 2026-12-21 on the owner's request (seams that are fine but sit
+in files that should be broken up). The owner put this work, with the accuracy
+and performance work, ahead of new model support (2026-12-21). Behaviour changes
+that some splits need first are plan 42's; "Build order and sequencing with plan
+42" orders the two.
 
 ## Why
 
@@ -34,9 +34,10 @@ production and the `#[cfg(test)] mod` blocks or test files,
 | `infr-metal/src/exec.rs`          | 5,760      | 966    | 14                 |
 | `infr-cpu/src/kernels.rs`         | 7,443      | 3,818  | 9                  |
 
-For `recorder.rs` and `adapter.rs` the tests are the sibling files M0 made
-(`recorder_tests.rs` with `chunk_math_tests.rs`, and `adapter_tests.rs`). The
-survey of the rest of the tree added these, all past the limits in `AGENTS.md`:
+For the files in these tables that had inline tests, the tests are now the files
+M0 and M0b made (for example `recorder_tests.rs` with `chunk_math_tests.rs`,
+`adapter_tests.rs`, and `seam/runner_tests.rs`). The survey of the rest of the
+tree added these, all past the limits in `AGENTS.md`:
 
 | File                                              | Production | Tests |
 | ------------------------------------------------- | ---------- | ----- |
@@ -132,16 +133,22 @@ keeps the same privacy, so no visibility changes. File names:
 One commit per file, ordered by the table's commit count, so the busiest files
 gain first.
 
-**Done:** `adapter.rs` (`d6c5941c`) and `recorder.rs` (`e47a61b1`), with the
-`no_platform_libm` scanner made to honour `#[path]` first (`1b6be8e6`). The rest
-of the list is still to do.
+**Done 2026-12-22.** `adapter.rs` (`d6c5941c`) and `recorder.rs` (`e47a61b1`),
+with the `no_platform_libm` scanner made to honour `#[path]` first (`1b6be8e6`),
+then every other file in the list, one commit per file. Each test module sits in
+the file its module's directory or crate root calls for
+(`seam/seam_helper_tests.rs`, `seam/model/<module>.rs`, `lib_tests.rs`,
+`main_tests.rs`), under the same module name. `infr-cpu`'s `test_util` fixtures
+went to `src/test_util.rs`. `infr-metal`'s `kernel_names.rs` now scrapes
+`exec_tests.rs` with `exec.rs`.
 
-The test files M0 creates are big: `seam/mod.rs`'s largest module (6,045 lines),
-the runner's (5,939), the server's (4,186), `kernels.rs`'s (3,818),
-`infr-vulkan`'s `lib.rs` (3,676), `config.rs`'s (3,535) and the CLI's (3,196).
-Nothing splits them yet, so each production slice (M5, M6, M8, M10, M11, M12,
-M14) ends by splitting its tests along the same seams, as `AGENTS.md` asks of a
-test file past 3,000 lines.
+The test files M0 created are big: `seam/seam_helper_tests.rs` (5,903 lines),
+`seam/runner_tests.rs` (5,910), the server's `lib_tests.rs` (4,170),
+`kernels/kernel_tests.rs` (3,805), `infr-vulkan`'s `lib_tests.rs` (3,670),
+`config_tests.rs` (3,519) and the CLI's `main_tests.rs` (3,184). Nothing splits
+them yet, so each production slice (M5, M6, M8, M10, M11, M12, M14) ends by
+splitting its tests along the same seams, as `AGENTS.md` asks of a test file
+past 3,000 lines.
 
 ### M0b — Tests out of the mid-size files
 
@@ -512,7 +519,7 @@ which edits `ggml_type_to_dtype` and the block-size code this moves into
 
 Build order:
 
-1. M0 for the remaining files, which depend on nothing else.
+1. M0, done 2026-12-22.
 2. Right after office-infr's `intel/int8-warp-gemv` lands (it is office's local
    branch, not yet on the remote), the owner's expedite for `adapter.rs` and
    `recorder.rs`: M2, M2t, M3, M4's adapter part, then M3t. It goes ahead of the
@@ -525,7 +532,6 @@ Build order:
 
 Constraints:
 
-- M0 before R4, so R4's diff is not buried in test code.
 - M15 before R9. M16 before plan 41's S4 and plan 39's `check_cached` change.
 - R4 before M5 and M6; R5 before M7; R11 with M9.
 - M3, M4 and M8 before R9 and R10, which then edit the split files; M5 before

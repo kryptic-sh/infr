@@ -1,0 +1,70 @@
+//! [`ForwardJob`]: what one `generate_dense_backend` call is asked for beyond its prompt.
+
+use super::routing::RouteTap;
+use super::runner::PrefillTap;
+use super::sc::DenoiseReq;
+use super::weights::BoundWeights;
+
+/// The optional inputs and outputs of one
+/// [`generate_dense_backend`](super::runner::generate_dense_backend) /
+/// [`generate_dense_backend_bound`](super::runner::generate_dense_backend_bound) call. `Default`
+/// asks for none of them: the ordinary prefill and sampled decode. Set only the fields a call
+/// needs.
+///
+/// `'a` borrows the buffers and requests the caller keeps; `'r` is the lifetime inside the
+/// [`RouteTap`] (its forced [`Routing`](super::Routing)). They are separate because `&mut T` is
+/// invariant in `T`: one shared lifetime would keep the tap mutably borrowed for as long as the
+/// routing lives, and `forced_run` could not read the tap after the call.
+#[derive(Default)]
+pub(crate) struct ForwardJob<'a, 'r> {
+    /// What an earlier call on this same backend bound (see [`BoundWeights`]): a cold `state` then
+    /// takes those weights and session-stable derivations instead of binding and deriving its
+    /// own, and allocates only its KV and IO buffers.
+    pub(crate) prebound: Option<&'a BoundWeights>,
+    /// A grammar the sampled tokens must follow. It needs host logits, so it turns the
+    /// GPU-resident argmax paths off.
+    pub(crate) constraint: Option<&'a mut crate::grammar::Constraint>,
+    /// Speculative VERIFY: one batched forward of the prompt's un-cached suffix with the LM head
+    /// on every suffix row, whose `[m, vocab]` logits are written here.
+    pub(crate) verify: Option<&'a mut Vec<f32>>,
+    /// GPU-resident MTP verify accept (issue #31): when `Some` alongside `verify`, the VERIFY
+    /// branch appends a per-row `Op::Argmax` to the batched forward and downloads the `m` u32
+    /// greedy ids into this (leaving `verify`'s logits vec EMPTY, so only `m * 4` bytes cross the
+    /// bus, not `m * vocab * 4`). Falls back to the full-logits download (this vec left empty,
+    /// `verify` filled as before) when the backend lacks `Capabilities::argmax_rows`, when a
+    /// grammar constraint needs host logits, or under `INFR_NO_GPU_ARGMAX` /
+    /// `INFR_NO_GPU_MTP_ACCEPT`. The caller must handle both shapes (`ids.is_empty()` is the host
+    /// path).
+    pub(crate) verify_ids: Option<&'a mut Vec<u32>>,
+    /// Captures the LAST prompt token's raw logits (the per-token loop's first `is_decode` row,
+    /// i.e. the causal-prefill result) without disturbing the sampled continuation. Unlike
+    /// `verify` (a batched m-row forward, MoE-incompatible) this rides the existing rows == 1
+    /// per-token loop, so it works for MoE and diffusion-gemma models too.
+    pub(crate) logits_out: Option<&'a mut Vec<f32>>,
+    /// MTP h-tap (issue #33, docs/models/mtp.md): captures the LM-head INPUT rows (post
+    /// `output_norm`, pre `w_lm`; see `DecodeHandles::h_out`) for the same row(s) `logits_out` /
+    /// `verify` came from: `[ne]` for the per-token decode loop's frontier row, `[m * ne]` for
+    /// speculative VERIFY's `m` rows. `None` adds no extra op or download (see `h_tap`'s doc on
+    /// `build`). This is the MTP driver's primitive (`h_p` in `docs/models/mtp.md`); it is also
+    /// checked against the logits (`lm_head(h_row) == logits_row`).
+    pub(crate) h_out: Option<&'a mut Vec<f32>>,
+    /// DiffusionGemma canvas denoise (see [`DenoiseReq`]): short-circuits the call into one
+    /// forward over the canvas rows.
+    pub(crate) denoise_req: Option<DenoiseReq<'a>>,
+    /// The in-flight SEQUENCE's own state (`infr serve`): its sampling overrides, its
+    /// stop-sequence abort latch, and its turn on the GPU baton. `None` resolves sampling purely
+    /// from the env, polls no abort latch and takes no gate. See [`crate::sampling::RequestCtx`].
+    pub(crate) req: Option<&'a crate::sampling::RequestCtx>,
+    /// Teacher-forced scoring (`crate::tolerance`): when `Some`, every ORDINARY batched-prefill
+    /// chunk also runs the LM head over the trailing rows [`PrefillTap::rows`] names, and appends
+    /// their logits and positions to the tap, in position order. The layer ops are the production
+    /// prefill's unchanged; only the head is added. Left empty when the prompt takes no batched
+    /// prefill (a suffix of two tokens or fewer, or a model without one). `None` adds no head,
+    /// buffer or download.
+    pub(crate) prefill_logits: Option<&'a mut PrefillTap>,
+    /// Teacher-forced scoring of a routed-expert model: when `Some`, every graph the ordinary
+    /// prefill and the per-token decode build also reads back each router-selected layer's own
+    /// selection (`Op::MoeRoute`), and with [`RouteTap::forced`] runs those layers on the
+    /// supplied selection instead of their own. `None` adds no op, input, buffer or download.
+    pub(crate) route: Option<&'a mut RouteTap<'r>>,
+}

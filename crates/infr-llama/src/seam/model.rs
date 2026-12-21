@@ -3230,13 +3230,7 @@ impl DiffusionGemmaCpuSession {
             |_| {},
             &mut self.state,
             self.max_ctx,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            crate::seam::ForwardJob::default(),
         )?;
         Ok(())
     }
@@ -3271,21 +3265,18 @@ impl DiffusionGemmaCpuSession {
             |_| {},
             &mut self.state,
             self.max_ctx,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(crate::seam::DenoiseReq {
-                canvas_tokens,
-                sc_logits,
-                temp_inv,
-                out_logits: &mut out_logits,
-                u: None,
-                sample_temp_inv: 0.0,
-                reduced: &mut reduced,
-            }),
-            None,
+            crate::seam::ForwardJob {
+                denoise_req: Some(crate::seam::DenoiseReq {
+                    canvas_tokens,
+                    sc_logits,
+                    temp_inv,
+                    out_logits: &mut out_logits,
+                    u: None,
+                    sample_temp_inv: 0.0,
+                    reduced: &mut reduced,
+                }),
+                ..Default::default()
+            },
         )?;
         Ok(out_logits)
     }
@@ -3321,13 +3312,7 @@ impl DiffusionGemmaVulkanSession {
             |_| {},
             &mut self.state,
             self.max_ctx,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            crate::seam::ForwardJob::default(),
         )?;
         // Once per prefill (a denoise step would print per step — far too noisy).
         self.be.print_moe_pager_stats();
@@ -3381,21 +3366,18 @@ impl DiffusionGemmaVulkanSession {
             |_| {},
             &mut self.state,
             self.max_ctx,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(crate::seam::DenoiseReq {
-                canvas_tokens,
-                sc_logits,
-                temp_inv,
-                out_logits: &mut out_logits,
-                u,
-                sample_temp_inv,
-                reduced: &mut reduced,
-            }),
-            None,
+            crate::seam::ForwardJob {
+                denoise_req: Some(crate::seam::DenoiseReq {
+                    canvas_tokens,
+                    sc_logits,
+                    temp_inv,
+                    out_logits: &mut out_logits,
+                    u,
+                    sample_temp_inv,
+                    reduced: &mut reduced,
+                }),
+                ..Default::default()
+            },
         )?;
         Ok(match reduced {
             Some(r) => crate::seam::DenoiseOutcome::Reduced(r),
@@ -3430,13 +3412,7 @@ impl DiffusionGemmaMetalSession {
             |_| {},
             &mut self.state,
             self.max_ctx,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            crate::seam::ForwardJob::default(),
         )?;
         Ok(())
     }
@@ -3465,21 +3441,18 @@ impl DiffusionGemmaMetalSession {
             |_| {},
             &mut self.state,
             self.max_ctx,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(crate::seam::DenoiseReq {
-                canvas_tokens,
-                sc_logits,
-                temp_inv,
-                out_logits: &mut out_logits,
-                u: None,
-                sample_temp_inv: 0.0,
-                reduced: &mut reduced,
-            }),
-            None,
+            crate::seam::ForwardJob {
+                denoise_req: Some(crate::seam::DenoiseReq {
+                    canvas_tokens,
+                    sc_logits,
+                    temp_inv,
+                    out_logits: &mut out_logits,
+                    u: None,
+                    sample_temp_inv: 0.0,
+                    reduced: &mut reduced,
+                }),
+                ..Default::default()
+            },
         )?;
         Ok(out_logits)
     }

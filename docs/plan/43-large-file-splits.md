@@ -290,8 +290,7 @@ state its arms share (its own commit), then
 
 ### M5 — `seam/runner.rs`
 
-After plan 42's R4. Almost all of its production code is
-`generate_dense_backend_bound`. Its seams:
+Almost all of its production code is `generate_dense_backend_bound`. Its seams:
 
 - **Session start**: prefix reuse, the recurrent-state rules (extend, resume
   from the snapshot, zero), `ring_keeps` and the fallbacks. Pure over the cached
@@ -310,7 +309,7 @@ mutations clippy and tests.
 
 ### M6 — `seam/mod.rs` by responsibility
 
-After R4. `seam/{host_tier,placement,kv_size,stream_fit}.rs`,
+`seam/{host_tier,placement,kv_size,stream_fit}.rs`,
 `seam/{moe_promote,verify,forced}.rs` and
 `seam/binders/{moe,tp,ep,pipeline}.rs`. It has `target_os` arms: the macOS leg.
 
@@ -449,8 +448,8 @@ slice that needs to change it does this split first.
 
 ### M18 — `infr-llama/src/mtp/mod.rs`
 
-Beside the existing `backends.rs`; after R4 and R6, and the lowest priority of
-the plan. `mod.rs` (2,889 production lines) becomes:
+Beside the existing `backends.rs`; after R6, and the lowest priority of the
+plan. `mod.rs` (2,889 production lines) becomes:
 
 - `mod.rs`: `mtp_enabled`, `should_use_mtp`, `has_mtp_head`, the re-exports;
 - `weights.rs`: `MtpHeadWeights`, `load_mtp_head`, the tensor lookups,
@@ -533,11 +532,11 @@ Build order:
 Constraints:
 
 - M15 before R9. M16 before plan 41's S4 and plan 39's `check_cached` change.
-- R4 before M5 and M6; R5 before M7; R11 with M9.
+- R5 before M7; R11 with M9.
 - M3, M4 and M8 before R9 and R10, which then edit the split files; M5 before
   R9, which edits the runner's denoise branch.
 - M17 and M13's `vram_limit_tests` split before R10.
-- M18 after R4 and R6.
+- M18 after R6.
 - M20 after plan 39's S3; M21 after R8.
 - M19 after plan 41's S0a and before its S2a to S2d.
 

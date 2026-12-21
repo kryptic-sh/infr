@@ -2,15 +2,13 @@
 //! drives it through a [`Backend`]. This is the giant `generate_dense_backend` — the single
 //! forward every entry point in `super` (CPU/Vulkan/Metal, one-shot/session/verify/denoise) funnels
 //! through. Pure-move split of `seam.rs` — see `super` for the module overview.
-use super::routing::{emit_route, RouteAsk, RouteBufs, RouteHandles, RouteTap};
-use super::sc::{
-    build_sc_embt, diffusion_self_cond, DenoiseCache, DenoiseReq, EbReduced, SelfCondWeights,
-};
+use super::routing::{emit_route, RouteAsk, RouteBufs, RouteHandles};
+use super::sc::{build_sc_embt, diffusion_self_cond, DenoiseCache, EbReduced, SelfCondWeights};
 use super::weights::{
-    AttnW, BoundWeights, DeltaW, Dsv4CompW, Dsv4CompressorW, Dsv4IndexerW, Dsv4W, FfnW, HcTriple,
-    IndexerW, LayerHcW, LayerW, MixerW, MlaW, MoeSharedW, SeamKv, SeamWeights, SessionStable,
-    ShortConvW,
+    AttnW, DeltaW, Dsv4CompW, Dsv4CompressorW, Dsv4IndexerW, Dsv4W, FfnW, HcTriple, IndexerW,
+    LayerHcW, LayerW, MixerW, MlaW, MoeSharedW, SeamKv, SeamWeights, SessionStable, ShortConvW,
 };
+use super::ForwardJob;
 use super::{common_prefix_len, e2b_ipl_rows, kv_forces_static, BindWeight, WBytes};
 use crate::hadamard::Site;
 use crate::seam::TokenEmbd;
@@ -624,8 +622,8 @@ fn zero_unrewindable_state(
     Ok(())
 }
 
-/// [`generate_dense_backend_bound`] with nothing bound yet: a cold `state` binds every weight
-/// through `bind_weight`.
+/// [`generate_dense_backend_bound`], with the same arguments: a pass-through for callers that name
+/// the function without the `_bound` suffix.
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn generate_dense_backend(
@@ -641,16 +639,9 @@ pub(crate) fn generate_dense_backend(
     on_token: impl FnMut(u32),
     state: &mut Option<SeamKv>,
     want_ctx: usize,
-    constraint: Option<&mut crate::grammar::Constraint>,
-    verify: Option<&mut Vec<f32>>,
-    verify_ids: Option<&mut Vec<u32>>,
-    logits_out: Option<&mut Vec<f32>>,
-    h_out: Option<&mut Vec<f32>>,
-    denoise_req: Option<DenoiseReq>,
-    req: Option<&crate::sampling::RequestCtx>,
+    job: ForwardJob<'_, '_>,
 ) -> AResult<(Vec<u32>, GenStats)> {
     generate_dense_backend_bound(
-        None,
         be,
         bind_weight,
         g,
@@ -663,20 +654,12 @@ pub(crate) fn generate_dense_backend(
         on_token,
         state,
         want_ctx,
-        constraint,
-        verify,
-        verify_ids,
-        logits_out,
-        h_out,
-        denoise_req,
-        req,
-        None, // prefill_logits
-        None, // route
+        job,
     )
 }
 
 /// What the teacher-forced harness asks the batched prefill for (see
-/// `generate_dense_backend_bound`'s `prefill_logits`), and what it got back.
+/// [`ForwardJob::prefill_logits`]), and what it got back.
 #[derive(Default)]
 pub(crate) struct PrefillTap {
     /// Which of each chunk's rows the head runs over.
@@ -751,13 +734,11 @@ impl<T> Drop for GatedPlan<'_, T> {
     }
 }
 
-/// The dense forward. `prebound`, when given, is what an earlier call on this same `be` bound (see
-/// [`BoundWeights`]): a cold `state` then takes those weights and session-stable derivations
-/// instead of binding and deriving its own, and allocates only its KV and IO buffers.
+/// The dense forward. [`ForwardJob`] names what it is asked for beyond the prompt, `prebound` among
+/// it: what an earlier call on this same `be` bound (see [`super::weights::BoundWeights`]).
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn generate_dense_backend_bound(
-    prebound: Option<&BoundWeights>,
     be: &dyn Backend,
     bind_weight: &BindWeight,
     g: &Gguf,
@@ -774,59 +755,18 @@ pub(crate) fn generate_dense_backend_bound(
     mut on_token: impl FnMut(u32),
     state: &mut Option<SeamKv>,
     want_ctx: usize,
-    mut constraint: Option<&mut crate::grammar::Constraint>,
-    verify: Option<&mut Vec<f32>>,
-    // GPU-resident MTP verify accept (issue #31): when `Some` alongside `verify`, the VERIFY
-    // branch appends a per-row `Op::Argmax` to the batched forward and downloads the m u32
-    // greedy ids into this (leaving `verify`'s logits vec EMPTY — only m×4 bytes cross the bus,
-    // not m×vocab×4). Falls back to the full-logits download (this vec left empty, `verify`
-    // filled as before) when the backend lacks `Capabilities::argmax_rows`, when a grammar
-    // constraint needs host logits, or under INFR_NO_GPU_ARGMAX / INFR_NO_GPU_MTP_ACCEPT (A/B).
-    // The caller must handle both shapes (`ids.is_empty()` = host path). `None` everywhere but
-    // the MTP driver's `run_verify`.
-    verify_ids: Option<&mut Vec<u32>>,
-    // Phase-1 DiffusionGemma validation hook: captures the LAST prompt token's raw logits (the
-    // per-token loop's first `is_decode` row, i.e. the causal-prefill result) without disturbing
-    // the sampled continuation. `None` everywhere else. Unlike `verify` (a batched m-row forward,
-    // MoE-incompatible — see its guard below) this rides the existing rows==1 per-token loop, so
-    // it works for MoE/diffusion-gemma models too.
-    mut logits_out: Option<&mut Vec<f32>>,
-    // MTP h-tap (issue #33, docs/models/mtp.md): captures the LM-head INPUT rows (post-`output_norm`,
-    // pre-`w_lm` — `DecodeHandles::h_out`'s doc) for the SAME row(s) `logits_out`/`verify` came
-    // from: `[ne]` for the per-token decode loop's frontier row, `[m * ne]` for speculative
-    // VERIFY's `m` rows. `None` everywhere else (no extra op, no extra download — see `h_tap`'s
-    // doc on `build`). This is the MTP driver's primitive (`h_p` in `docs/models/mtp.md`); it is also
-    // checked against the logits (`lm_head(h_row) == logits_row`).
-    mut h_out: Option<&mut Vec<f32>>,
-    // Phase-2 DiffusionGemma canvas denoise (see `DenoiseReq`'s doc). `None` everywhere else.
-    denoise_req: Option<DenoiseReq>,
-    // The in-flight SEQUENCE's own state (`infr serve`): its sampling overrides, its stop-sequence
-    // abort latch, and its turn on the GPU baton.
-    //
-    // Explicitly per-SEQUENCE, and deliberately LAST so that adding it could not silently reshuffle
-    // the `Option`-heavy tail above (a misplaced bare `None` would still typecheck). This used to be
-    // a `thread_local!`, which was only sound while one generation owned one thread; N concurrent
-    // sequences make that wrong by construction — see `crate::sampling::RequestCtx`.
-    //
-    // `None` on every non-serve path (run / both goldens / MTP / most tests): sampling then
-    // resolves purely from the env, no abort latch is polled, and no gate is taken — byte-for-byte
-    // the pre-existing behavior. `infr bench`'s llama-bench workload passes one for its decode
-    // feed alone: neutral sampling and no gate, its abort latch polled but never set.
-    req: Option<&crate::sampling::RequestCtx>,
-    // Teacher-forced scoring (`crate::tolerance`): when `Some`, every ORDINARY batched-prefill
-    // chunk also runs the LM head over the trailing rows `PrefillTap::rows` names (all of them,
-    // the last, or those from a position on), and appends their logits and positions to the
-    // tap, in position order. The layer ops are the production prefill's unchanged; only the
-    // head is added. Left empty when the prompt takes no batched prefill (a suffix of two tokens
-    // or fewer, or a model without one). `None` everywhere but that harness: no head, no
-    // buffer, no download.
-    mut prefill_logits: Option<&mut PrefillTap>,
-    // Teacher-forced scoring of a routed-expert model: when `Some`, every graph the ordinary
-    // prefill and the per-token decode build also reads back each router-selected layer's own
-    // selection (`Op::MoeRoute`), and with `RouteTap::forced` runs those layers on the supplied
-    // selection instead of their own. `None` everywhere but that harness: no op, no input, no
-    // buffer, no download.
-    mut route: Option<&mut RouteTap>,
+    ForwardJob {
+        prebound,
+        mut constraint,
+        verify,
+        verify_ids,
+        mut logits_out,
+        mut h_out,
+        denoise_req,
+        req,
+        mut prefill_logits,
+        mut route,
+    }: ForwardJob<'_, '_>,
 ) -> AResult<(Vec<u32>, GenStats)> {
     let c = cfg;
     let route_ask = route.as_deref().map(|t| RouteAsk {
@@ -2401,7 +2341,7 @@ pub(crate) fn generate_dense_backend_bound(
                  // callers) instead of the host-embedded f32 `hidden` rows.
                  use_ids: bool,
                  // Sets `Graph::mtp_verify` — see that field's doc. `true` from ONLY the
-                 // speculative-VERIFY call site below (this fn's `verify` param is `Some`);
+                 // speculative-VERIFY call site below (`ForwardJob::verify` is `Some`);
                  // `false` from every other caller (decode loop, batched prefill, DG denoise).
                  mtp_verify: bool,
                  // LAYER SPAN: emit the ops for `span` only, and carry the residual stream in a

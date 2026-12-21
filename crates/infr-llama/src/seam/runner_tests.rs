@@ -832,13 +832,7 @@ fn host_only_token_embd_shape_is_refused() {
         |_| {},
         &mut state,
         32,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
+        super::ForwardJob::default(),
     )
     .expect_err("mis-shaped token_embd must be refused on CPU untied load")
     .to_string();
@@ -872,13 +866,10 @@ fn q35_logits(
         |_| {},
         state,
         32,
-        None,
-        None,
-        None,
-        Some(&mut logits),
-        None,
-        None,
-        None,
+        super::ForwardJob {
+            logits_out: Some(&mut logits),
+            ..Default::default()
+        },
     )
     .expect("qwen35 synthetic generation");
     logits
@@ -1317,13 +1308,11 @@ fn qwen35_aborted_prefill_matches_a_fresh_slot() {
                 |_| {},
                 state,
                 32,
-                None,
-                None,
-                None,
-                Some(&mut logits),
-                None,
-                None,
-                req,
+                super::ForwardJob {
+                    logits_out: Some(&mut logits),
+                    req,
+                    ..Default::default()
+                },
             )
             .map(|_| logits)
         };
@@ -1448,13 +1437,11 @@ fn with_vulkan_run(
             },
             state,
             ctx,
-            None,
-            None,
-            None,
-            logits,
-            None,
-            None,
-            req,
+            super::ForwardJob {
+                logits_out: logits,
+                req,
+                ..Default::default()
+            },
         )
         .expect("synthetic generation on Vulkan")
     };
@@ -2619,13 +2606,10 @@ fn llama_run(
         |_| {},
         state,
         64,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(req),
+        super::ForwardJob {
+            req: Some(req),
+            ..Default::default()
+        },
     )?;
     Ok(out)
 }
@@ -2884,13 +2868,10 @@ fn fresh_logits(
         |_| {},
         &mut None,
         64,
-        None,
-        None,
-        None,
-        Some(&mut logits),
-        None,
-        None,
-        None,
+        super::ForwardJob {
+            logits_out: Some(&mut logits),
+            ..Default::default()
+        },
     )
     .expect("synthetic generation");
     logits
@@ -3228,13 +3209,10 @@ fn vulkan_logits_past_the_mirror(
         |_| {},
         &mut None,
         64,
-        None,
-        None,
-        None,
-        Some(&mut logits),
-        None,
-        None,
-        None,
+        super::ForwardJob {
+            logits_out: Some(&mut logits),
+            ..Default::default()
+        },
     )
     .expect("synthetic generation on Vulkan");
     drop(bypass);
@@ -3455,13 +3433,11 @@ fn buffers_only_the_host_reads_are_readback() {
         |_| {},
         &mut None,
         prompt.len() + 2,
-        None,
-        Some(&mut logits),
-        None,
-        None,
-        Some(&mut h),
-        None,
-        None,
+        super::ForwardJob {
+            verify: Some(&mut logits),
+            h_out: Some(&mut h),
+            ..Default::default()
+        },
     )
     .expect("verify forward");
     assert!(!logits.is_empty() && !h.is_empty());
@@ -3484,13 +3460,11 @@ fn buffers_only_the_host_reads_are_readback() {
         |_| {},
         &mut None,
         prompt.len() + 2,
-        None,
-        None,
-        None,
-        Some(&mut logits),
-        Some(&mut h),
-        None,
-        None,
+        super::ForwardJob {
+            logits_out: Some(&mut logits),
+            h_out: Some(&mut h),
+            ..Default::default()
+        },
     )
     .expect("decode with the h tap");
     assert!(!h.is_empty());
@@ -3501,7 +3475,6 @@ fn buffers_only_the_host_reads_are_readback() {
     let embd = std::sync::OnceLock::new();
     let mut tap = super::PrefillTap::default();
     super::generate_dense_backend_bound(
-        None,
         &be,
         &crate::seam::cpu_upload_bind(&be.cpu),
         &g,
@@ -3514,15 +3487,10 @@ fn buffers_only_the_host_reads_are_readback() {
         |_| {},
         &mut None,
         prompt.len() + 2,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(&mut tap),
-        None,
+        super::ForwardJob {
+            prefill_logits: Some(&mut tap),
+            ..Default::default()
+        },
     )
     .expect("prefill with logits");
     assert!(!tap.positions.is_empty());
@@ -3676,13 +3644,7 @@ fn classed_oneshot_executes(
         |_| {},
         &mut None,
         prompt.len() + 2,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
+        super::ForwardJob::default(),
     )
     .expect("synthetic one-shot");
     be.executes.into_inner()
@@ -3746,13 +3708,7 @@ fn llama4_context_is_capped_at_the_faithful_limit() {
         |_| {},
         &mut slot,
         limit + 1000,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
+        super::ForwardJob::default(),
     )
     .expect("llama4 synthetic generation");
     assert_eq!(slot.expect("slot initialized").max_ctx, limit);
@@ -4246,13 +4202,7 @@ fn a_reply_at_the_context_cap_is_trimmed() {
             |_| n += 1,
             &mut None,
             prompt.len() + max_new + 1,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            super::ForwardJob::default(),
         )
         .map(|_| n)
     };
@@ -4293,13 +4243,7 @@ fn llama_rope_freqs_of_the_wrong_length_are_refused() {
         |_| {},
         &mut None,
         64,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
+        super::ForwardJob::default(),
     )
     .expect_err("a 3-element rope_freqs on a 16-wide rope must be refused");
     assert_eq!(
@@ -4367,13 +4311,7 @@ fn a_context_past_the_rope_angle_limit_is_refused_at_session_sizing() {
         |_| {},
         &mut None,
         limit + 1,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
+        super::ForwardJob::default(),
     )
     .expect_err("a context past the rope angle limit must be refused");
     assert!(
@@ -4497,13 +4435,10 @@ fn ring_rewind_after_a_shorter_turn_matches_a_fresh_slot() {
             |_| {},
             state,
             CTX,
-            None,
-            None,
-            None,
-            Some(&mut out),
-            None,
-            None,
-            None,
+            super::ForwardJob {
+                logits_out: Some(&mut out),
+                ..Default::default()
+            },
         )
         .expect("gemma3 synthetic generation");
         out
@@ -4579,13 +4514,10 @@ fn fork_and_seed_outside_the_placement_scope_keep_the_ring_height() {
             |_| {},
             state,
             CTX,
-            None,
-            None,
-            None,
-            Some(&mut out),
-            None,
-            None,
-            None,
+            super::ForwardJob {
+                logits_out: Some(&mut out),
+                ..Default::default()
+            },
         )
         .expect("gemma3 synthetic generation");
         out
@@ -4660,13 +4592,11 @@ fn ring_after_an_aborted_prefill_matches_a_fresh_slot() {
                 |_| {},
                 state,
                 CTX,
-                None,
-                None,
-                None,
-                Some(&mut out),
-                None,
-                None,
-                req,
+                super::ForwardJob {
+                    logits_out: Some(&mut out),
+                    req,
+                    ..Default::default()
+                },
             )
             .map(|_| out)
         };
@@ -4837,13 +4767,7 @@ fn for_each_counted_cpu_run(
             |_| {},
             &mut slot,
             ctx,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            super::ForwardJob::default(),
         )
         .expect("synthetic generation");
         let kv = slot.as_mut().expect("slot initialized");
@@ -4960,13 +4884,7 @@ fn runner_allocates_the_kv_pair_the_fit_prices() {
             |_| {},
             &mut slot,
             ctx,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            super::ForwardJob::default(),
         )
         .expect("synthetic generation");
         let kv = slot.as_ref().expect("slot initialized");
@@ -5054,13 +4972,10 @@ fn runner_seeds_repeat_penalty_from_full_prompt_including_cached_prefix() {
                 |t| out.push(t),
                 slot,
                 64,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(&ctx),
+                super::ForwardJob {
+                    req: Some(&ctx),
+                    ..Default::default()
+                },
             )
             .expect("synthetic generation");
             out
@@ -5405,13 +5320,7 @@ fn cold_init_reclamp_trims_reply_instead_of_spurious_context_overflow() {
         |_| {},
         &mut state,
         want_ctx,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
+        super::ForwardJob::default(),
     )
     .expect("cold-init reclamp must trim max_new, not raise spurious ContextOverflow");
     let kv = state.as_ref().expect("slot initialized");
@@ -5439,13 +5348,7 @@ fn cold_init_reclamp_trims_reply_instead_of_spurious_context_overflow() {
         |_| {},
         &mut state2,
         want_ctx,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
+        super::ForwardJob::default(),
     )
     .expect_err("prompt filling live.ctx must still overflow");
     assert!(
@@ -5548,13 +5451,11 @@ fn grammar_constrained_decode_emits_logprobs() {
         },
         &mut state,
         64,
-        Some(&mut constraint),
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(&req),
+        super::ForwardJob {
+            constraint: Some(&mut constraint),
+            req: Some(&req),
+            ..Default::default()
+        },
     )
     .expect("constrained decode with logprobs");
     assert_eq!(ids.len(), 3, "grammar emits exactly 3 tokens: {ids:?}");
@@ -5626,13 +5527,11 @@ fn grammar_constrained_decode_emits_logprobs() {
         },
         &mut state2,
         64,
-        Some(&mut forced_cst),
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(&req2),
+        super::ForwardJob {
+            constraint: Some(&mut forced_cst),
+            req: Some(&req2),
+            ..Default::default()
+        },
     )
     .expect("forced constrained decode with logprobs");
     assert_eq!(forced_ids, [a, b]);
@@ -5842,7 +5741,6 @@ fn moe_graph_emission_classifies_router_ops_across_architectures() {
             taken: Vec::new(),
         };
         super::generate_dense_backend_bound(
-            None,
             &spy,
             &crate::seam::cpu_upload_bind(&spy.inner),
             &g,
@@ -5855,15 +5753,10 @@ fn moe_graph_emission_classifies_router_ops_across_architectures() {
             |_| {},
             &mut state,
             64,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(&mut tap),
+            super::ForwardJob {
+                route: Some(&mut tap),
+                ..Default::default()
+            },
         )
         .unwrap_or_else(|e| panic!("{arch}: {e:#}"));
 

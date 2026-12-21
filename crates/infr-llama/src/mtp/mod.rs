@@ -2109,13 +2109,12 @@ fn run_verify(
         |_| {},
         state,
         max_ctx,
-        None,
-        Some(&mut logits),
-        Some(&mut ids),
-        None,
-        Some(&mut h),
-        None,
-        None,
+        crate::seam::ForwardJob {
+            verify: Some(&mut logits),
+            verify_ids: Some(&mut ids),
+            h_out: Some(&mut h),
+            ..Default::default()
+        },
     )?;
     if ids.is_empty() {
         // Host fallback: the runner downloaded the m×vocab logits instead (see this fn's doc).
@@ -2171,13 +2170,12 @@ fn run_verify_full(
         |_| {},
         state,
         max_ctx,
-        None,
-        Some(&mut logits),
-        None, // verify_ids: None forces the full-logits download path (see this fn's doc)
-        None,
-        Some(&mut h),
-        None,
-        None,
+        crate::seam::ForwardJob {
+            verify: Some(&mut logits),
+            // `verify_ids: None` forces the full-logits download path (see this fn's doc)
+            h_out: Some(&mut h),
+            ..Default::default()
+        },
     )?;
     Ok((logits, h))
 }
@@ -2231,13 +2229,11 @@ fn run_prime_last(
         |_| {},
         state,
         max_ctx,
-        None,
-        None,
-        None,
-        want_logits.then_some(&mut logits),
-        Some(&mut h),
-        None,
-        None,
+        crate::seam::ForwardJob {
+            logits_out: want_logits.then_some(&mut logits),
+            h_out: Some(&mut h),
+            ..Default::default()
+        },
     )?;
     anyhow::ensure!(
         ids.len() == 1 && h.len() == cfg.n_embd,

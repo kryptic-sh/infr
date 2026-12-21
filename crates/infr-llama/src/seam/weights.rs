@@ -1431,13 +1431,7 @@ mod tests {
             |_| {},
             &mut src_slot,
             32,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            crate::seam::ForwardJob::default(),
         )
         .expect("populate src slot");
         let src = src_slot.expect("src initialized");

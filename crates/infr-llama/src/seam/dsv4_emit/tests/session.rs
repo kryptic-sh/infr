@@ -207,13 +207,11 @@ impl Model {
             |_| {},
             state,
             SESSION_CTX,
-            None,
-            None,
-            None,
-            Some(&mut logits),
-            None,
-            None,
-            req,
+            crate::seam::ForwardJob {
+                logits_out: Some(&mut logits),
+                req,
+                ..Default::default()
+            },
         )?;
         assert_eq!(logits.len(), self.cfg.vocab);
         Ok(Gen {

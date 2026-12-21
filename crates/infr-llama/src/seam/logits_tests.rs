@@ -272,7 +272,6 @@ mod tests {
             let capture_first = !gpu_argmax;
             let (ids, counts) = placed(direct, || {
                 let (ids, _) = crate::seam::runner::generate_dense_backend_bound(
-                    None,
                     &spy,
                     &crate::seam::cpu_upload_bind(&spy.inner),
                     &g,
@@ -285,15 +284,10 @@ mod tests {
                     |_| {},
                     &mut state,
                     64,
-                    None,
-                    None,
-                    None,
-                    capture_first.then_some(&mut first_buf),
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
+                    crate::seam::ForwardJob {
+                        logits_out: capture_first.then_some(&mut first_buf),
+                        ..Default::default()
+                    },
                 )
                 .expect("synthetic generate");
                 ids

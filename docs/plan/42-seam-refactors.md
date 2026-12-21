@@ -2,9 +2,9 @@
 
 **Status:** planned 2026-12-21 on the owner's request ("refactors that are
 sorely needed, mainly older seams that need to adapt to the new way we use
-them"). R1 (`ec35bf31`), R2 (`e20bcead`) and R3 (`b36ed9d6`) are on `main`. The
-owner put these refactors, with the accuracy and performance work, ahead of new
-model support (2026-12-21). Its companion, plan 43, splits the large files;
+them"). R1 (`ec35bf31`), R2 (`e20bcead`), R3 (`b36ed9d6`) and R4 are on `main`.
+The owner put these refactors, with the accuracy and performance work, ahead of
+new model support (2026-12-21). Its companion, plan 43, splits the large files;
 "Sequencing with plan 43" orders the two.
 
 ## Why
@@ -62,24 +62,6 @@ code, and every `NOT_MIGRATED` variable still read.
   that session to land or park it, the slice lands, and the session rebases.
 
 ## Slices, in build order
-
-### R4 — `ForwardJob`: one struct for the runner's optional inputs and outputs
-
-Replace the positional `Option` arguments of `generate_dense_backend` and
-`generate_dense_backend_bound` with one `ForwardJob` struct with `Default` and
-named fields. That covers the grammar constraint, `verify`, `verify_ids`,
-`logits_out`, `h_out`, the denoise request and the request context, and
-`_bound`'s `prefill_logits`, `route` and `prebound`. Every call site names what
-it fills. The `verify_*` wrappers in `seam/mod.rs` and the DiffusionGemma
-sessions shrink to the fields they set.
-
-Behaviour unchanged. This goes before plan 43's runner split (M5), so the pieces
-that split extracts take one struct.
-
-**Verified by:** the compiler; `cpu_backend.rs`, `seam_op_parity` and the
-mutations tests; the tolerance gate on the XTX on one dense, one qwen35 and one
-DiffusionGemma model (a wrong field fills the wrong buffer, which those catch);
-a greedy-stream bit-identity check on the same models.
 
 ### R5 — One DiffusionGemma session
 
@@ -201,11 +183,10 @@ stems.
 Plan 43's "Build order and sequencing with plan 42" is the one order; this
 repeats what it puts on this plan's slices.
 
-- R1 to R3 are on `main`: small and independent of the splits.
+- R1 to R4 are on `main`: small and independent of the splits.
 - The owner's expedite: right after office-infr's `intel/int8-warp-gemv` lands,
   M2, M2t, M3, M4's adapter part and M3t (`recorder.rs` and `adapter.rs`) go
   ahead of the other splits, and ahead of R9 and R10, which edit those files.
-- R4 before M5 (the runner) and M6 (`seam/mod.rs`).
 - R5 before M7 (`seam/model.rs`).
 - R11 with M9 (`build.rs` and `gemm.rs`).
 - R8 before M21 (`infr-gguf/src/lib.rs`), which moves the `ggml_type_to_dtype`
@@ -216,7 +197,7 @@ repeats what it puts on this plan's slices.
   runner's denoise branch.
 - M17 (`infr-vulkan`'s `pager.rs`) and the `vram_limit_tests` split of M13
   before R10.
-- M18 (`mtp/mod.rs`) after R4 and R6.
+- M18 (`mtp/mod.rs`) after R6.
 
 ## Not in this plan
 
@@ -236,8 +217,8 @@ repeats what it puts on this plan's slices.
 
 ## Risks
 
-- **R4 and R5 touch every generate path.** A slot or backend mix-up shows only
-  on the GPU, which CI does not have: their gate runs on the XTX.
+- **R5 touches every generate path.** A slot or backend mix-up shows only on the
+  GPU, which CI does not have: its gate runs on the XTX.
 - **R9 changes the CPU's DiffusionGemma path**, and only CI's macOS leg compiles
   the Metal one.
 - **Other sessions' branches** in `seam/` and `infr-vulkan`: handled by the

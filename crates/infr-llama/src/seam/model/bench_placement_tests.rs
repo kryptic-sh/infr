@@ -264,13 +264,7 @@ fn slot_pool_pick_preserves_source_slot_on_seed_from_error() {
         |_| {},
         &mut slot0,
         64,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
+        crate::seam::ForwardJob::default(),
     )
     .expect("populate slot 0");
     let slot0 = slot0.expect("slot 0 initialized");
@@ -351,13 +345,7 @@ fn dense_session_refresh_max_ctx_updates_after_cold_init_reclamp_even_on_error()
         |_| {},
         &mut sess.pool.slots[slot],
         sess.max_ctx,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
+        crate::seam::ForwardJob::default(),
     );
     sess.refresh_max_ctx(slot);
     let err = res.expect_err("prompt longer than reclamped window must return ContextOverflow");

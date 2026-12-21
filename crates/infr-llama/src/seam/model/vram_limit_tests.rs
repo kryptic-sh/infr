@@ -2028,13 +2028,10 @@ pub(super) mod tests {
             |id| ids.push(id),
             &mut state,
             ctx,
-            None,
-            None,
-            None,
-            Some(&mut logits),
-            None,
-            None,
-            None,
+            crate::seam::ForwardJob {
+                logits_out: Some(&mut logits),
+                ..Default::default()
+            },
         )
         .map_err(|e| format!("the run failed: {e}"))?;
         let counts = vk.kv_spill_counts();

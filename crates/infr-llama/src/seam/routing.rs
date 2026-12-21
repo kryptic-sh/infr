@@ -131,7 +131,7 @@ pub(super) fn assemble_routing(
 }
 
 /// What the teacher-forced harness asks of the model's router-selected expert layers (see
-/// `generate_dense_backend_bound`'s `route`), and what it got back.
+/// [`ForwardJob::route`](super::ForwardJob::route)), and what it got back.
 pub(crate) struct RouteTap<'a> {
     /// The selection every such layer runs on, at every position this call feeds: a reference
     /// run's. `None` leaves each layer on its own router's.

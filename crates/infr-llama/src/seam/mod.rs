@@ -20,6 +20,7 @@ use infr_gguf::{Gguf, TensorBytes};
 mod dsv4_emit;
 mod dsv4_plan;
 mod exl3;
+mod job;
 pub(crate) mod logits;
 pub mod model;
 mod routing;
@@ -28,6 +29,7 @@ mod sc;
 mod weights;
 pub(crate) mod wshape;
 
+pub(crate) use job::ForwardJob;
 pub use routing::Routing;
 pub(crate) use runner::generate_dense_backend;
 pub(crate) use runner::{is_norm_weight, widen_to_f32_bytes};
@@ -824,7 +826,6 @@ pub(crate) fn generate_dense_cpu_session(
             cfg.moe.as_ref().map(|m| m.n_expert),
         );
         runner::generate_dense_backend_bound(
-            res.bound.as_ref(),
             &res.be,
             &bind,
             g,
@@ -837,15 +838,12 @@ pub(crate) fn generate_dense_cpu_session(
             on_token,
             state,
             want_ctx,
-            constraint,
-            None, // verify
-            None, // verify_ids
-            None, // logits_out
-            None, // h_out
-            None, // denoise_req
-            req,
-            None, // prefill_logits
-            None, // route
+            ForwardJob {
+                prebound: res.bound.as_ref(),
+                constraint,
+                req,
+                ..Default::default()
+            },
         )
     };
     // A cold init that got as far as building `state` left the bound weights in it, whole, even
@@ -992,8 +990,23 @@ pub(crate) fn generate_dense_vulkan_session(
         vulkan_moe_binder(vk, g, cfg, ec, true, want_ctx)?
     };
     let out = generate_dense_backend(
-        vk, &*bind, g, cfg, ec, token_embd, ple, prompt, max_new, on_token, state, want_ctx,
-        constraint, None, None, None, None, None, req,
+        vk,
+        &*bind,
+        g,
+        cfg,
+        ec,
+        token_embd,
+        ple,
+        prompt,
+        max_new,
+        on_token,
+        state,
+        want_ctx,
+        ForwardJob {
+            constraint,
+            req,
+            ..Default::default()
+        },
     )?;
     // INFR_PAGER_STATS=1: cumulative hit/miss/eviction counters since this pager was installed
     // (persists across calls on the same session — see `MoePagerSession`). A no-op when no paged
@@ -6219,13 +6232,7 @@ fn run_dense_oneshot(
         on_token,
         &mut None,
         prompt.len() + max_new + 1,
-        None, // constraint
-        None, // verify
-        None, // verify_ids
-        None, // logits_out
-        None, // h_out
-        None, // denoise_req
-        None, // req
+        ForwardJob::default(),
     )
 }
 
@@ -6853,13 +6860,11 @@ pub(crate) fn generate_dense_metal_session(
         on_token,
         state,
         want_ctx,
-        constraint,
-        None,
-        None,
-        None,
-        None,
-        None,
-        req,
+        ForwardJob {
+            constraint,
+            req,
+            ..Default::default()
+        },
     )
 }
 
@@ -6896,13 +6901,10 @@ pub(crate) fn verify_dense_metal2(
         |_| {},
         state,
         want_ctx,
-        None,
-        Some(&mut logits),
-        None,
-        None,
-        None,
-        None,
-        None,
+        ForwardJob {
+            verify: Some(&mut logits),
+            ..Default::default()
+        },
     )?;
     Ok((logits, stats.prompt_secs))
 }
@@ -6936,13 +6938,10 @@ pub(crate) fn verify_dense_cpu(
         |_| {},
         &mut state,
         tokens.len() + 2,
-        None,
-        None,
-        None,
-        Some(&mut logits),
-        None,
-        None,
-        None,
+        ForwardJob {
+            logits_out: Some(&mut logits),
+            ..Default::default()
+        },
     )?;
     Ok(logits)
 }
@@ -6977,13 +6976,11 @@ pub(crate) fn verify_dense_cpu_with_h(
         |_| {},
         &mut state,
         tokens.len() + 2,
-        None,
-        None,
-        None,
-        Some(&mut logits),
-        Some(&mut h),
-        None,
-        None,
+        ForwardJob {
+            logits_out: Some(&mut logits),
+            h_out: Some(&mut h),
+            ..Default::default()
+        },
     )?;
     Ok((logits, h))
 }
@@ -7020,13 +7017,11 @@ pub(crate) fn verify_rows_cpu_with_h(
         |_| {},
         &mut state,
         tokens.len() + 2,
-        None,
-        Some(&mut logits),
-        None,
-        None,
-        Some(&mut h),
-        None,
-        None,
+        ForwardJob {
+            verify: Some(&mut logits),
+            h_out: Some(&mut h),
+            ..Default::default()
+        },
     )?;
     Ok((logits, h))
 }
@@ -7081,13 +7076,10 @@ pub(crate) fn verify_dense_vulkan(
         |_| {},
         &mut state,
         tokens.len() + 2,
-        None,
-        None,
-        None,
-        Some(&mut logits),
-        None,
-        None,
-        None,
+        ForwardJob {
+            logits_out: Some(&mut logits),
+            ..Default::default()
+        },
     )?;
     Ok(logits)
 }
@@ -7122,13 +7114,10 @@ pub(crate) fn verify_rows_vulkan(
         |_| {},
         &mut state,
         tokens.len() + 2,
-        None,
-        Some(&mut logits),
-        None,
-        None,
-        None,
-        None,
-        None,
+        ForwardJob {
+            verify: Some(&mut logits),
+            ..Default::default()
+        },
     )?;
     Ok(logits)
 }
@@ -7241,11 +7230,11 @@ pub struct GraphShape {
 /// Drive `prompt` and then `n_steps` forced tokens through `be`, capturing the logits at every
 /// position, on the production paths: one ORDINARY batched prefill of `prompt[..len-1]` (chunked
 /// at the engine's `device.ubatch`; the LM head is added over its rows through
-/// `generate_dense_backend_bound`'s `prefill_logits`, nothing else changes), then one per-token
-/// decode step per position from `len-1` on, each a warm call on the same session that feeds
-/// exactly the one new token, so it reads KV written by the prefill and by every earlier decode
-/// step. `next(step, row)` picks the token fed after each decode row: the reference's greedy
-/// argmax, or the reference's recorded token when the backend under test is forced along it.
+/// `ForwardJob::prefill_logits`, nothing else changes), then one per-token decode step per
+/// position from `len-1` on, each a warm call on the same session that feeds exactly the one new
+/// token, so it reads KV written by the prefill and by every earlier decode step.
+/// `next(step, row)` picks the token fed after each decode row: the reference's greedy argmax, or
+/// the reference's recorded token when the backend under test is forced along it.
 ///
 /// The decode step is the per-token path: where the backend replays, each step is a warm call that
 /// builds, records and executes a fresh replay plan once, so the record-once-replay-many mechanism
@@ -7306,7 +7295,6 @@ pub(crate) fn forced_run(
         ..Default::default()
     };
     runner::generate_dense_backend_bound(
-        None,
         be,
         bind_weight,
         g,
@@ -7319,15 +7307,11 @@ pub(crate) fn forced_run(
         |_| {},
         &mut state,
         want_ctx,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        (head != PrefillHead::Off).then_some(&mut tap),
-        route_tap.as_mut(),
+        ForwardJob {
+            prefill_logits: (head != PrefillHead::Off).then_some(&mut tap),
+            route: route_tap.as_mut(),
+            ..Default::default()
+        },
     )?;
     let vocab = cfg.vocab;
     let prefill_rows = tap.positions.len();
@@ -7362,7 +7346,6 @@ pub(crate) fn forced_run(
     for step in 0..n_steps {
         let mut row = Vec::new();
         let (_, stats) = runner::generate_dense_backend_bound(
-            None,
             be,
             bind_weight,
             g,
@@ -7375,15 +7358,11 @@ pub(crate) fn forced_run(
             |_| {},
             &mut state,
             want_ctx,
-            None,
-            None,
-            None,
-            Some(&mut row),
-            None,
-            None,
-            None,
-            None,
-            route_tap.as_mut(),
+            ForwardJob {
+                logits_out: Some(&mut row),
+                route: route_tap.as_mut(),
+                ..Default::default()
+            },
         )?;
         if row.len() != vocab {
             return Err(anyhow!(
@@ -7596,7 +7575,6 @@ pub(crate) fn forced_ctx_vulkan(
     let bind = vulkan_upload_bind(&vk, g, cfg);
     let mut state = None;
     runner::generate_dense_backend_bound(
-        None,
         &vk,
         &bind,
         g,
@@ -7609,15 +7587,7 @@ pub(crate) fn forced_ctx_vulkan(
         |_| {},
         &mut state,
         want_ctx,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
+        ForwardJob::default(),
     )?;
     state
         .map(|s| s.max_ctx())
@@ -7737,13 +7707,10 @@ pub(crate) fn greedy_tail_vulkan(
         |_| {},
         &mut state,
         want_ctx,
-        None,
-        None,
-        None,
-        Some(&mut row),
-        None,
-        None,
-        None,
+        ForwardJob {
+            logits_out: Some(&mut row),
+            ..Default::default()
+        },
     )?;
     // A step that re-prefilled would score a prefill, not the KV the generation wrote. The one
     // re-prefill allowed is `resumed_at_boundary`'s.

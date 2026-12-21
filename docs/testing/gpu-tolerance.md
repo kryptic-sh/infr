@@ -22,10 +22,10 @@ backends' full-vocabulary logits are captured at every position
   engine's `device.ubatch` (the tests run the default and `SMALL_UBATCH`, so the
   long prompt spans several chunks and the small-`m` GEMM tiers run). The LM
   head is added over every chunk row (`PrefillHead::All`) or each chunk's last
-  row (`PrefillHead::LastOfChunk`) through `generate_dense_backend_bound`'s
-  `prefill_logits` hook; it is `None` (no head, no buffer, no download) on every
-  production call. That head is a vocabulary-wide GEMM production never runs, so
-  prefill-row scores include its error; that it changes nothing else is a test
+  row (`PrefillHead::LastOfChunk`) through `ForwardJob::prefill_logits`; it is
+  `None` (no head, no buffer, no download) on every production call. That head
+  is a vocabulary-wide GEMM production never runs, so prefill-row scores include
+  its error; that it changes nothing else is a test
   (`gpu_seam_tolerance_prefill_head_leaves_decode_unchanged`: the decode rows,
   which read the KV the prefill wrote, are bit-identical with and without it).
 - **Decode rows**: one per-token decode step per position, each a warm call on

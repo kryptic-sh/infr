@@ -224,7 +224,7 @@ impl std::error::Error for UnsupportedSampling {}
 /// whichever config was installed last. Request A's temperature would silently apply to request B.
 ///
 /// So the state is now EXPLICIT and per-sequence: the scheduler hands each in-flight sequence its
-/// own `RequestCtx`, threaded into `generate_dense_backend` as `req: Option<&RequestCtx>` and read
+/// own `RequestCtx`, threaded into `generate_dense_backend` as `ForwardJob::req` and read
 /// nowhere else. `None` (`infr run`, a `bench` run that feeds no decode — a text workload, or a
 /// prefill alone — and every golden) means "inherit the process default", i.e. byte-for-byte the
 /// pre-existing behavior — there is no thread-local left on any

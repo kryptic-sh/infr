@@ -9,7 +9,8 @@
 //! copy of the shader source, as happened once: the native-read KV kernels disappeared and
 //! q4_0 decode at depth ran 3x slower with zero errors anywhere) degrades performance invisibly
 //! instead of failing. This test turns that class red: it scrapes every kernel-shaped string
-//! literal out of exec.rs and asserts each one resolves in the library.
+//! literal out of exec.rs and its unit tests (exec_tests.rs) and asserts each one resolves in the
+//! library.
 
 /// A string literal in exec.rs is "kernel-shaped" when it starts with one of the kernel-family
 /// prefixes. Names are scraped from the SOURCE (include_str! at compile time), so a new dispatch
@@ -288,10 +289,16 @@ fn a_tripwire_survives_reformatting_of_its_optimization() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn every_dispatchable_kernel_exists_in_the_library() {
-    let src = include_str!("../src/exec.rs");
+    // The executor's own unit tests dispatch kernels too (`exec_tests.rs`), so they are scraped
+    // with it.
+    let src = [
+        include_str!("../src/exec.rs"),
+        include_str!("../src/exec_tests.rs"),
+    ]
+    .concat();
     // Scrape "..." literals. exec.rs kernel names are plain [a-z0-9_] identifiers.
     let mut names: Vec<String> = Vec::new();
-    let mut rest = src;
+    let mut rest = src.as_str();
     while let Some(q) = rest.find('"') {
         rest = &rest[q + 1..];
         let Some(end) = rest.find('"') else { break };

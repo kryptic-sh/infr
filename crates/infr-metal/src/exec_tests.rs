@@ -1,0 +1,963 @@
+use super::*;
+use infr_core::backend::{Backend, Buffer, BufferUsage};
+use infr_core::graph::{AttnMask, Graph};
+use infr_core::tensor::TensorDesc;
+
+/// Read a `constant constexpr uint <name> = <integer>;` back out of MSL source. Panics when the
+/// declaration is gone — a shader that no longer states its bound is exactly the drift this
+/// guards.
+fn msl_constexpr_u32(src: &str, name: &str) -> u32 {
+    let prefix = format!("constant constexpr uint {name} = ");
+    for line in src.lines() {
+        let Some(rest) = line.trim_start().strip_prefix(prefix.as_str()) else {
+            continue;
+        };
+        let v = rest
+            .split(';')
+            .next()
+            .unwrap_or_else(|| panic!("`{name}` declaration has no value"))
+            .trim();
+        return v
+            .parse()
+            .unwrap_or_else(|e| panic!("`{name} = {v}` is not a u32: {e}"));
+    }
+    panic!("`constant constexpr uint {name}` not found in the shader source");
+}
+
+/// `MLA_MAX_KEY_LEN` / `MLA_MAX_KV_LORA_RANK` are the host's copy of `mla_f16kv_one`'s scratch
+/// array sizes, and nothing in the toolchain ties the two together — the shader could be
+/// re-sized and the `Op::Mla` guard would go on enforcing the old number (rejecting work the
+/// kernel now fits, or, the dangerous direction, admitting dims that overrun `q_full`/`vacc`).
+/// Read the numbers back out of the shader text and compare, and check the arrays are still
+/// declared THROUGH the constants rather than with bare literals this test could not see.
+#[test]
+fn mla_shader_bounds_match_host() {
+    let src = include_str!("../shaders/attention.metal");
+    assert_eq!(
+        msl_constexpr_u32(src, "MLA_MAX_KEY_LEN"),
+        MLA_MAX_KEY_LEN,
+        "attention.metal's q_full[] capacity drifted from the host guard"
+    );
+    assert_eq!(
+        msl_constexpr_u32(src, "MLA_MAX_KV_LORA_RANK"),
+        MLA_MAX_KV_LORA_RANK,
+        "attention.metal's vacc[] capacity drifted from the host guard"
+    );
+    assert!(
+        src.contains("float q_full[MLA_MAX_KEY_LEN];"),
+        "attention.metal's q_full[] is no longer sized by MLA_MAX_KEY_LEN"
+    );
+    assert!(
+        src.contains("float vacc[MLA_MAX_KV_LORA_RANK];"),
+        "attention.metal's vacc[] is no longer sized by MLA_MAX_KV_LORA_RANK"
+    );
+}
+
+#[test]
+fn the_f32_cache_refusal_lists_exactly_the_native_table() {
+    let m = MetalCfg::default();
+    let msg = f32_cache_cause(DType::Iq2Xxs, CacheUse::NonLinear, &m);
+    // Every table row is named, and the list is derived: each named format has a kernel.
+    for &(d, kern, _) in NATIVE_QUANT_KERNELS {
+        assert!(msg.contains(&format!("{d:?}")), "{d:?} missing from: {msg}");
+        assert_eq!(native_quant_kernel(d, true), Some(kern));
+        // A table dtype is never reported as lacking a kernel, whatever its use.
+        for usage in [CacheUse::LinearFallback, CacheUse::NonLinear] {
+            let msg = f32_cache_cause(d, usage, &m);
+            assert!(!msg.contains("has no native Metal kernel"), "{d:?}: {msg}");
+        }
+    }
+    assert!(msg.contains("Q5K") && msg.contains("Iq1M"), "{msg}");
+}
+
+#[test]
+fn the_f32_cache_refusal_names_the_true_cause_per_case() {
+    let m = MetalCfg {
+        f16_native: false,
+        kquant_native: false,
+        ..MetalCfg::default()
+    };
+    // (a) A float Linear weight with its switch off names the switch.
+    let f16 = f32_cache_cause(DType::F16, CacheUse::LinearFallback, &m);
+    assert!(f16.contains("kernels.metal.f16_native=false"), "{f16}");
+    assert!(!f16.contains("no native"), "{f16}");
+    // (b) A quant outside the table has no kernel; a gated one names its switch.
+    let i2s = f32_cache_cause(DType::I2S, CacheUse::LinearFallback, &m);
+    assert!(i2s.contains("I2S has no native Metal kernel"), "{i2s}");
+    assert!(!i2s.contains("kernels.metal.kquant_native is"), "{i2s}");
+    let q5k = f32_cache_cause(DType::Q5K, CacheUse::LinearFallback, &m);
+    assert!(
+        q5k.contains("only with kernels.metal.kquant_native on"),
+        "{q5k}"
+    );
+    assert!(native_quant_kernel(DType::Q5K, false).is_none());
+    assert!(native_quant_kernel(DType::Q4K, false).is_some());
+    // (c) A non-Linear tensor names no switch and no missing kernel, even with one off.
+    for dt in [DType::F16, DType::Bf16, DType::F32, DType::Q5K] {
+        let msg = f32_cache_cause(dt, CacheUse::NonLinear, &m);
+        assert!(msg.contains("reads its weights at f32"), "{msg}");
+        assert!(!msg.contains("kernels.metal.f16_native=false"), "{msg}");
+        assert!(!msg.contains("no native Metal kernel"), "{msg}");
+    }
+}
+
+#[test]
+fn a_kv_write_past_the_cache_end_is_refused() {
+    // 4 rows of width 8.
+    assert!(check_kv_write(32, 1, 8, 3, false).is_ok());
+    assert!(check_kv_write(32, 4, 8, 0, false).is_ok());
+    assert!(check_kv_write(32, 1, 8, 4, false).is_err());
+    assert!(check_kv_write(32, 2, 8, 3, false).is_err());
+    assert!(check_kv_write(32, 1, 8, usize::MAX, false).is_err());
+    // A replay tape's position is dynamic: only the row count is checkable.
+    assert!(check_kv_write(32, 1, 8, 99, true).is_ok());
+    assert!(check_kv_write(32, 5, 8, 0, true).is_err());
+}
+
+#[test]
+fn replay_gpu_decode_op_eligibility() {
+    let mut g = infr_core::graph::Graph::new();
+    let logits = g.input(TensorDesc::new(vec![128], DType::F32));
+    let uniform = g.input(TensorDesc::new(vec![64], DType::F32));
+    let ids = g.input(TensorDesc::new(vec![2], DType::I32));
+    let q4k = g.weight(TensorDesc::new(vec![8, 256], DType::Q4K));
+    let q5k = g.weight(TensorDesc::new(vec![8, 256], DType::Q5K));
+    let token = g.output(TensorDesc::new(vec![1], DType::F32));
+    let gathered = g.output(TensorDesc::new(vec![2, 256], DType::F32));
+
+    assert_eq!(
+        replay_gpu_decode_op_supported(
+            &Op::Argmax {
+                x: logits,
+                dst: token,
+                n: 128,
+                rows: 1,
+            },
+            &g,
+        ),
+        Some(true),
+    );
+    assert_eq!(
+        replay_gpu_decode_op_supported(
+            &Op::Argmax {
+                x: logits,
+                dst: token,
+                n: 128,
+                rows: 2,
+            },
+            &g,
+        ),
+        Some(false),
+    );
+    assert_eq!(
+        replay_gpu_decode_op_supported(
+            &Op::Sample {
+                x: logits,
+                u: uniform,
+                dst: token,
+                n: 128,
+                top_k: 40,
+                temp: 0.8,
+                top_p: 0.95,
+            },
+            &g,
+        ),
+        Some(true),
+    );
+    assert_eq!(
+        replay_gpu_decode_op_supported(
+            &Op::EmbedGather {
+                ids,
+                table: q4k,
+                dst: gathered,
+                rows: 1,
+                ne: 256,
+                scale: 1.0,
+            },
+            &g,
+        ),
+        Some(true),
+    );
+    assert_eq!(
+        replay_gpu_decode_op_supported(
+            &Op::EmbedGather {
+                ids,
+                table: q4k,
+                dst: gathered,
+                rows: 2,
+                ne: 256,
+                scale: 1.0,
+            },
+            &g,
+        ),
+        Some(false),
+    );
+    assert_eq!(
+        replay_gpu_decode_op_supported(
+            &Op::EmbedGather {
+                ids,
+                table: q5k,
+                dst: gathered,
+                rows: 1,
+                ne: 256,
+                scale: 1.0,
+            },
+            &g,
+        ),
+        Some(false),
+    );
+}
+
+#[test]
+fn embed_gather_msl_reads_raw_i32_ids() {
+    let src = include_str!("../shaders/embed_gather.metal");
+    assert_eq!(
+        src.matches("device const int*").count(),
+        3,
+        "quant, f16, and bf16 gather entry points must share the raw-i32 ID ABI",
+    );
+    assert!(
+        !src.contains("device const float*  ids"),
+        "numeric-f32 IDs require a host mirror and cannot be replayed",
+    );
+}
+
+#[test]
+fn sample_msl_has_position_dynamic_entrypoint() {
+    let src = include_str!("../shaders/elementwise_norms.metal");
+    assert!(src.contains("kernel void sample_f32_dyn"));
+    assert!(
+        src.contains("positions[0]") && src.contains("& 63u"),
+        "dynamic sampling must select the runner's position-indexed uniform slot",
+    );
+}
+
+#[test]
+fn sample_msl_has_vocab_split_entrypoints() {
+    let src = include_str!("../shaders/elementwise_norms.metal");
+    assert!(src.contains("kernel void sample_f32_stage1"));
+    assert!(src.contains("kernel void sample_f32_stage2"));
+    assert!(src.contains("kernel void sample_f32_stage2_dyn"));
+}
+
+#[test]
+fn sample_stage1_tracks_selected_logits_per_lane() {
+    let src = include_str!("../shaders/elementwise_norms.metal");
+    assert!(src.contains("uint used_mask = 0u"));
+    assert!(src.contains("used_mask |= 1u << slot"));
+}
+
+#[test]
+fn qknormrope_uses_combined_sincos() {
+    let src = include_str!("../shaders/rope_ffn.metal");
+    assert_eq!(src.matches("sincos(ang, c)").count(), 2);
+}
+
+#[test]
+fn rmsnorm_has_vec4_decode_entrypoint() {
+    let src = include_str!("../shaders/elementwise_norms.metal");
+    assert!(src.contains("kernel void rmsnorm_vec4_f32"));
+    assert!(src.contains("device const float4* x"));
+    assert!(src.contains("device const float4* w"));
+    assert!(src.contains("device float4*       dst"));
+}
+
+#[test]
+fn rmsnorm_vec4_policy_only_targets_wide_decode_rows() {
+    assert!(prefer_rmsnorm_vec4(1, 2048));
+    assert!(prefer_rmsnorm_vec4(4, 5376));
+    assert!(!prefer_rmsnorm_vec4(5, 5376));
+    assert!(!prefer_rmsnorm_vec4(1, 1152));
+    assert!(!prefer_rmsnorm_vec4(1, 2049));
+}
+
+#[test]
+fn gated_rmsnorm_msl_fuses_silu_on_store() {
+    let src = include_str!("../shaders/elementwise_norms.metal");
+    assert!(src.contains("kernel void gated_rmsnorm_f32"));
+    assert!(src.contains("float silu = z / (1.0f + exp(-z))"));
+}
+
+/// Match a shader tripwire on TOKENS, not on exact source formatting — the same helper the
+/// `kernel_names` suite uses, and for the same reason: these `.metal` files are macro bodies
+/// with column-aligned `\` continuations, so adding one long line re-pads its neighbours and a
+/// formatter may respace an expression without changing a bit of generated code. A raw
+/// `contains` tripwire goes red on both, and a guard that cries wolf is one the next person
+/// relaxes.
+fn contains_tokens(src: &str, needle: &str) -> bool {
+    let despace = |s: &str| -> String { s.chars().filter(|c| !c.is_whitespace()).collect() };
+    despace(src).contains(&despace(needle))
+}
+
+#[test]
+fn deltanet_msl_has_hoisted_gate_scan() {
+    let src = include_str!("../shaders/deltanet.metal");
+    assert!(contains_tokens(src, "kernel void deltanet_gates_f32"));
+    assert!(contains_tokens(src, "host_name(\"deltanet_gates_k4\")"));
+    // The 8-row crossover itself: rows=4 measured NEUTRAL and rows=2 REGRESSED, so the
+    // prepared path must not be taken below 8 (see `prefer_deltanet_gate_prep`).
+    assert!(!prefer_deltanet_gate_prep(4));
+    assert!(prefer_deltanet_gate_prep(8));
+}
+
+#[test]
+fn deltanet_msl_has_hoisted_qk_norm() {
+    let src = include_str!("../shaders/deltanet.metal");
+    assert!(contains_tokens(src, "kernel void deltanet_norm_f32_t"));
+    assert!(contains_tokens(src, "host_name(\"deltanet_prepared_k4\")"));
+    // Q/k prep first wins at 8 rows; 4 rows measured neutral because it stays inline.
+    assert!(!prefer_deltanet_norm_prep(4));
+    assert!(prefer_deltanet_norm_prep(8));
+}
+
+#[test]
+fn conv1d_msl_has_parallel_prefill_passes() {
+    let src = include_str!("../shaders/deltanet.metal");
+    assert!(contains_tokens(src, "kernel void conv1d_silu_par_f32"));
+    assert!(contains_tokens(src, "kernel void conv1d_shift_f32"));
+    assert!(!prefer_conv1d_parallel(2, 4));
+    assert!(prefer_conv1d_parallel(3, 4));
+}
+
+#[test]
+fn argmax_split_policy_only_targets_vocab_scale_inputs() {
+    assert_eq!(argmax_split_groups(151_936), Some(38));
+    assert_eq!(argmax_split_groups(32_768), Some(8));
+    assert_eq!(argmax_split_groups(8_192), None);
+    assert_eq!(argmax_split_groups(4_099), None);
+}
+
+#[test]
+fn sample_split_policy_only_targets_vocab_scale_inputs() {
+    assert_eq!(sample_split_groups(151_936), Some(38));
+    assert_eq!(sample_split_groups(32_768), Some(8));
+    assert_eq!(sample_split_groups(8_192), None);
+    assert_eq!(sample_split_groups(4_099), None);
+}
+
+#[test]
+fn sample_split_sizes_merge_candidates_from_top_k() {
+    assert_eq!(sample_split_shape(151_936, 20), Some((38, 760)));
+    assert_eq!(sample_split_shape(151_936, 64), Some((38, 2_432)));
+    assert_eq!(sample_split_shape(8_192, 20), None);
+}
+
+#[test]
+fn sample_top_k_clamps_to_group_cap() {
+    assert_eq!(sample_top_k(20), 20);
+    assert_eq!(sample_top_k(64), 64);
+    // A top_k past the shader's per-group SAMPLE_KMAX must clamp so the packed stage-1 param
+    // and the scratch sizing agree (no out-of-bounds device write).
+    assert_eq!(sample_top_k(100), 64);
+    // The candidate count in `sample_split_shape` is derived from the SAME clamp.
+    assert_eq!(sample_split_shape(151_936, 100), Some((38, 38 * 64)));
+}
+
+#[test]
+fn softmax_tier_needs_full_256_wide_group() {
+    assert_eq!(softmax_tier(256), SoftmaxTier::Wide);
+    assert_eq!(softmax_tier(1024), SoftmaxTier::Wide);
+    // A capacity-capped device can't run the 256-wide cross-lane reduction correctly.
+    assert_eq!(softmax_tier(255), SoftmaxTier::HostScalar);
+    assert_eq!(softmax_tier(0), SoftmaxTier::HostScalar);
+}
+
+#[test]
+fn qui_linear_kerns_are_format_matched() {
+    // Every base `weight_qui` can produce. The single registry must map each base × suffix to
+    // the format-matched kernel name for all four cooperative/row-tiled variants.
+    let bases = [
+        "linear_quik4",
+        "linear_quik6",
+        "linear_quik8",
+        "linear_q4k",
+        "linear_q5k",
+        "linear_q2k",
+        "linear_q3k",
+        "linear_q6k",
+        "linear_q8_0",
+        "linear_q5_0",
+        "linear_q4_0",
+        "linear_q5_1",
+        "linear_q4_1",
+        "linear_mxfp4",
+        "linear_nvfp4",
+        "linear_q2_0",
+        "linear_pq2_0",
+        "linear_tq2_0",
+        "linear_tq1_0",
+        "linear_ptq1_0",
+        "linear_q1_0",
+        "linear_pq1_0",
+        "linear_iq4xs",
+        "linear_iq4nl",
+        "linear_iq2xxs",
+        "linear_iq3xxs",
+        "linear_iq3s",
+        "linear_iq2s",
+        "linear_iq2xs",
+        "linear_iq1s",
+        "linear_iq1m",
+    ];
+    for base in bases {
+        let k =
+            qui_linear_kerns(base).unwrap_or_else(|| panic!("no registry entry for base {base}"));
+        assert_eq!(k.hmm, format!("{base}_hmm").as_str());
+        assert_eq!(k.cmm, format!("{base}_cmm").as_str());
+        assert_eq!(k.rt, format!("{base}_rt").as_str());
+        let expected_cmm_ks = format!("{base}_cmm_ks");
+        assert_eq!(k.cmm_ks, expected_cmm_ks.as_str());
+    }
+    // Q2_K/Q3_K are now NATIVE (their `linear_q2k`/`linear_q3k` decode kernels exist), so the
+    // registry resolves them like every other native K-quant.
+    assert!(qui_linear_kerns("linear_q2k").is_some());
+    assert!(qui_linear_kerns("linear_q3k").is_some());
+    // An unknown base is still a loud registry miss, never a silent quik8 default.
+    assert!(qui_linear_kerns("linear_quik_bogus").is_none());
+}
+
+#[test]
+fn iq4nl_small_multirow_prefers_rt() {
+    assert!(!prefer_iq4nl_rt("linear_iq4nl", 1));
+    for m in 2..=4 {
+        assert!(prefer_iq4nl_rt("linear_iq4nl", m));
+    }
+    assert!(!prefer_iq4nl_rt("linear_iq4nl", 5));
+    assert!(!prefer_iq4nl_rt("linear_q4_0", 2));
+}
+
+/// The mrv m-ladder moved to the shared `infr_core::tier` policy (candidate F): the configured
+/// band must reproduce the OLD inline `(2..=8).contains(&m) && out_f < 65536` decision exactly.
+#[test]
+fn mrv_band_matches_inline_formula() {
+    use infr_core::tier::{linear_tier, LinearTier};
+    let old = |m: usize, out_f: usize| (2..=8).contains(&m) && out_f < 65536;
+    for m in 0usize..=12 {
+        for &out_f in &[1usize, 1152, 6912, 9216, 65_535, 65_536, 248_320] {
+            let tier = linear_tier(m, out_f, &[MRV_BAND]);
+            assert_eq!(
+                matches!(tier, LinearTier::MultiRow { .. }),
+                old(m, out_f),
+                "mrv band m={m} out_f={out_f}"
+            );
+            assert_eq!(m == 1, tier == LinearTier::Decode, "decode m={m}");
+        }
+    }
+    // INFR_METAL_LMHEAD_MRV lifts ONLY the lm_head ceiling — the m window is untouched.
+    let lifted = infr_core::tier::MultiRowBand {
+        out_f_max: usize::MAX,
+        ..MRV_BAND
+    };
+    assert!(lifted.contains(8, 248_320));
+    assert!(!lifted.contains(9, 248_320));
+    assert!(!lifted.contains(1, 6912));
+}
+
+#[test]
+fn q5k_row_tile_policy_is_limited_to_four_rows() {
+    for m in [1usize, 2, 3, 5] {
+        assert!(!prefer_q5k_rt("linear_q5k", m, true));
+    }
+    assert!(prefer_q5k_rt("linear_q5k", 4, true));
+    assert!(!prefer_q5k_rt("linear_q5k", 4, false));
+    assert!(!prefer_q5k_rt("linear_q4k", 4, true));
+}
+
+#[test]
+fn counter_profiles_use_selected_linear_kernel_for_every_row_count() {
+    assert_eq!(
+        counter_linear_label(true, "linear_q5k_cmm"),
+        Some("linear_q5k_cmm"),
+    );
+    assert_eq!(counter_linear_label(false, "linear_q5k_cmm"), None);
+}
+
+/// The smallest graph `replay_shape` admits: a `QkNormRope` and a one-row f16 attention. Every
+/// tensor is Internal or a Weight, so an empty `Bindings` passes its binding check.
+fn replay_base_graph() -> Graph {
+    let mut g = Graph::new();
+    let x = g.internal(TensorDesc::new(vec![1, 64], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![64], DType::F32));
+    let positions = g.internal(TensorDesc::new(vec![1], DType::I32));
+    let q = g.internal(TensorDesc::new(vec![1, 64], DType::F16));
+    g.push(Op::QkNormRope {
+        x,
+        weight: w,
+        positions,
+        dst: q,
+        rows: 1,
+        n_head: 1,
+        head_dim: 64,
+        rope_dim: 64,
+        theta: 1e4,
+        eps: 1e-6,
+        freq_factors: None,
+        x_stride: 0,
+    });
+    let k_cache = g.internal(TensorDesc::new(vec![8, 64], DType::F16));
+    let v_cache = g.internal(TensorDesc::new(vec![8, 64], DType::F16));
+    let dst = g.internal(TensorDesc::new(vec![1, 64], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache,
+        v_cache,
+        dst,
+        rows: 1,
+        kv_len: 1,
+        n_head: 1,
+        n_kv: 1,
+        head_dim: 64,
+        scale: 0.125,
+        mask: AttnMask::Causal,
+        pos: 0,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    g
+}
+
+/// Append a single-row Q4_K `MoeFfn` the device arm runs, unless `fused_gate_up`,
+/// `down_scale` or a separate router input (`own_router_x`) send it to the host.
+fn push_moe(g: &mut Graph, fused_gate_up: bool, down_scale: bool, own_router_x: bool) {
+    let x = g.internal(TensorDesc::new(vec![1, 256], DType::F32));
+    let router_x = if own_router_x {
+        g.internal(TensorDesc::new(vec![1, 256], DType::F32))
+    } else {
+        x
+    };
+    let router = g.weight(TensorDesc::new(vec![2, 256], DType::F32));
+    let exps = g.weight(TensorDesc::new(vec![2, 256, 256], DType::Q4K));
+    let scale = g.weight(TensorDesc::new(vec![2], DType::F32));
+    let dst = g.internal(TensorDesc::new(vec![1, 256], DType::F32));
+    g.push(Op::MoeFfn {
+        x,
+        router_x,
+        router,
+        gate_exps: exps,
+        up_exps: exps,
+        down_exps: exps,
+        down_scale: down_scale.then_some(scale),
+        dst,
+        ne: 256,
+        n_expert: 2,
+        n_used: 2,
+        n_ff_exp: 256,
+        scale: 1.0,
+        act: infr_core::graph::Activation::Silu,
+        gating: infr_core::graph::MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        fused_gate_up,
+        ep_band: None,
+        exp_probs_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        expert_ids: None,
+        swiglu_clamp: None,
+    });
+}
+
+/// B128: replay admission must refuse every graph holding an op whose arm computes on the
+/// host, since the tape records only device dispatches and would replay without the op. The
+/// old checks admitted `RmsNormAdd` (host-only), a `MoeFfn` the arm sends to the host for a
+/// fused gate/up bank or a down scale, and a graph that opted out of replay.
+#[test]
+fn replay_refuses_graphs_with_host_computed_ops() {
+    let mut cfg = infr_core::config::Config::default();
+    cfg.kernels.metal.moe = true;
+    let m = &cfg.kernels.metal;
+    let b = Bindings::new();
+    assert!(
+        replay_shape(&replay_base_graph(), &b, m),
+        "the base graph replays"
+    );
+    let mut g = replay_base_graph();
+    push_moe(&mut g, false, false, false);
+    assert!(replay_shape(&g, &b, m), "a device-path MoE replays");
+
+    let mut g = replay_base_graph();
+    let x = g.internal(TensorDesc::new(vec![1, 64], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![64], DType::F32));
+    let dst = g.internal(TensorDesc::new(vec![1, 64], DType::F32));
+    g.push(Op::RmsNormAdd {
+        x,
+        weight: w,
+        dst,
+        rows: 1,
+        dim: 64,
+        eps: 1e-6,
+    });
+    assert!(!replay_shape(&g, &b, m), "RmsNormAdd runs on the host");
+
+    for (fused, scaled, own_router_x) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let mut g = replay_base_graph();
+        push_moe(&mut g, fused, scaled, own_router_x);
+        assert!(
+            !replay_shape(&g, &b, m),
+            "MoeFfn fused_gate_up={fused} down_scale={scaled} router_x!=x={own_router_x} \
+             runs on the host"
+        );
+    }
+
+    let mut g = replay_base_graph();
+    g.no_decode_replay = true;
+    assert!(!replay_shape(&g, &b, m), "the graph opted out of replay");
+}
+
+/// B126: the scratch pool holds one buffer per tag, reused for any request it fits and grown
+/// geometrically. The KV dequant prepass asks for a size that grows by a row per decode token;
+/// the old pool, keyed on (size, tag), kept one buffer per size for the backend's life.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn scratch_pool_keeps_one_buffer_per_tag() {
+    let be = MetalBackend::new().expect("Metal backend");
+    let row = 64;
+    // Every distinct buffer handed out, held so none is freed and its address reused.
+    let mut distinct: Vec<Arc<MtlBuffer>> = Vec::new();
+    for kv_len in 1..=512 {
+        let buf = be.scratch_buf(kv_len * row, 18).unwrap();
+        assert!(buf.length() as usize >= kv_len * row * 4);
+        if !distinct.iter().any(|b| Arc::ptr_eq(b, &buf)) {
+            distinct.push(buf);
+        }
+    }
+    assert_eq!(
+        be.scratch.lock().unwrap().len(),
+        1,
+        "one entry for the tag, not one per size"
+    );
+    assert_eq!(
+        distinct.len(),
+        512usize.ilog2() as usize + 1,
+        "growth reallocations"
+    );
+    let last = be.scratch_buf(512 * row, 18).unwrap();
+    let small = be.scratch_buf(row, 18).unwrap();
+    assert!(
+        Arc::ptr_eq(&last, &small),
+        "a smaller request reuses the pooled buffer"
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn replay_gpu_decode_ops_observe_dynamic_inputs() {
+    // Head width 256 has the smallest `attnvec_threads` need, so it is the width the runner's
+    // pipeline caps admit (docs/backends/metal.md).
+    const HD: usize = 256;
+    const TEST: &str = "replay_gpu_decode_ops_observe_dynamic_inputs";
+    let be = MetalBackend::new().expect("Metal backend");
+    let kernel = dyn_attnvec_kern(DType::F16, HD);
+    if let Err(why) = be.kernel_fits(kernel, attnvec_threads(HD)) {
+        infr_testkit::not_exercised(TEST, &why);
+        return;
+    }
+    let mut g = Graph::new();
+
+    let rope_x = g.input(TensorDesc::new(vec![1, 1, HD], DType::F32));
+    let positions = g.input(TensorDesc::new(vec![1], DType::I32));
+    let rope_weight = g.weight(TensorDesc::new(vec![HD], DType::F32));
+    let rope_dst = g.internal(TensorDesc::new(vec![1, 1, HD], DType::F32));
+    g.push(Op::QkNormRope {
+        x: rope_x,
+        weight: rope_weight,
+        positions,
+        dst: rope_dst,
+        rows: 1,
+        n_head: 1,
+        head_dim: HD as u32,
+        rope_dim: HD as u32,
+        theta: 10_000.0,
+        eps: 1e-6,
+        freq_factors: None,
+        x_stride: 0,
+    });
+
+    let norm_weight = g.weight(TensorDesc::new(vec![HD], DType::F32));
+    let norm_dst = g.internal(TensorDesc::new(vec![1, 1, HD], DType::F32));
+    g.push(Op::GatedRmsNorm {
+        x: rope_x,
+        weight: norm_weight,
+        gate: rope_x,
+        dst: norm_dst,
+        rows: 1,
+        n_head: 1,
+        head_dim: HD as u32,
+        eps: 1e-6,
+    });
+
+    let q = g.input(TensorDesc::new(vec![1, 1, HD], DType::F32));
+    let k_cache = g.input(TensorDesc::new(vec![8, 1, HD], DType::F16));
+    let v_cache = g.input(TensorDesc::new(vec![8, 1, HD], DType::F16));
+    let attn_dst = g.internal(TensorDesc::new(vec![1, 1, HD], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache,
+        v_cache,
+        dst: attn_dst,
+        rows: 1,
+        kv_len: 1,
+        n_head: 1,
+        n_kv: 1,
+        head_dim: HD as u32,
+        scale: 0.0625,
+        mask: AttnMask::Causal,
+        pos: 0,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+
+    let ids = g.input(TensorDesc::new(vec![1], DType::I32));
+    let table = g.weight(TensorDesc::new(vec![8, HD], DType::F16));
+    let gathered = g.output(TensorDesc::new(vec![1, HD], DType::F32));
+    g.push(Op::EmbedGather {
+        ids,
+        table,
+        dst: gathered,
+        rows: 1,
+        ne: HD as u32,
+        scale: 1.0,
+    });
+
+    let logits = g.input(TensorDesc::new(vec![128], DType::F32));
+    let uniform = g.input(TensorDesc::new(vec![64], DType::F32));
+    let sampled = g.output(TensorDesc::new(vec![1], DType::F32));
+    let greedy = g.output(TensorDesc::new(vec![1], DType::F32));
+    g.push(Op::Sample {
+        x: logits,
+        u: uniform,
+        dst: sampled,
+        n: 128,
+        top_k: 4,
+        temp: 1.0,
+        top_p: 1.0,
+    });
+    g.push(Op::Argmax {
+        x: logits,
+        dst: greedy,
+        n: 128,
+        rows: 1,
+    });
+
+    let alloc = |bytes: &[u8]| -> Box<dyn Buffer> {
+        let buf = be
+            .alloc(bytes.len().max(4), BufferUsage::Activations)
+            .unwrap();
+        be.upload(buf.as_ref(), bytes).unwrap();
+        buf
+    };
+    let zeros_f32 = vec![0u8; HD * 4];
+    let zeros_f16_cache = vec![0u8; 8 * HD * 2];
+    let table_values: Vec<u16> = (0..8)
+        .flat_map(|row| std::iter::repeat_n(half::f16::from_f32(row as f32).to_bits(), HD))
+        .collect();
+    let norm_weight_values = [1.0f32; HD];
+    let logits_values: Vec<f32> = (0..128).map(|i| -(i as f32) * 0.1).collect();
+    let mut uniform_values = [0.0f32; 64];
+    uniform_values[0] = 0.01;
+
+    let rope_x_buf = alloc(&zeros_f32);
+    let rope_weight_buf = alloc(bytemuck::cast_slice(&[1.0f32; HD]));
+    let norm_weight_buf = alloc(bytemuck::cast_slice(&norm_weight_values));
+    let positions_buf = alloc(bytemuck::cast_slice(&[0i32]));
+    let q_buf = alloc(&zeros_f32);
+    let k_buf = alloc(&zeros_f16_cache);
+    let v_buf = alloc(&zeros_f16_cache);
+    let ids_buf = alloc(bytemuck::cast_slice(&[1i32]));
+    let table_buf = alloc(bytemuck::cast_slice(&table_values));
+    let gathered_buf = alloc(&vec![0u8; HD * 4]);
+    let logits_buf = alloc(bytemuck::cast_slice(&logits_values));
+    let uniform_buf = alloc(bytemuck::cast_slice(&uniform_values));
+    let sampled_buf = alloc(&[0u8; 4]);
+    let greedy_buf = alloc(&[0u8; 4]);
+
+    let mut bindings = Bindings::new();
+    bindings.bind(rope_x, rope_x_buf.as_ref());
+    bindings.bind(rope_weight, rope_weight_buf.as_ref());
+    bindings.bind(norm_weight, norm_weight_buf.as_ref());
+    bindings.bind(positions, positions_buf.as_ref());
+    bindings.bind(q, q_buf.as_ref());
+    bindings.bind(k_cache, k_buf.as_ref());
+    bindings.bind(v_cache, v_buf.as_ref());
+    bindings.bind(ids, ids_buf.as_ref());
+    bindings.bind(table, table_buf.as_ref());
+    bindings.bind(gathered, gathered_buf.as_ref());
+    bindings.bind(logits, logits_buf.as_ref());
+    bindings.bind(uniform, uniform_buf.as_ref());
+    bindings.bind(sampled, sampled_buf.as_ref());
+    bindings.bind(greedy, greedy_buf.as_ref());
+
+    let plan = be.compile(&g).unwrap();
+    // Asserted first, before anything runs: a graph the executor refuses to record would
+    // otherwise leave this test passing without ever exercising the tape.
+    assert_eq!(
+        be.replay_blocker(&g, &bindings),
+        None,
+        "the decode graph must be replay-capable"
+    );
+    be.observe_dispatches(true);
+    be.execute(plan.as_ref(), &bindings).unwrap();
+    be.assert_kernel_dispatched(kernel);
+    let first_tape = {
+        let replay = be.replay.lock().unwrap();
+        let tape = replay.as_ref().expect("first execute must record a tape");
+        (tape.fp, tape.entries.len())
+    };
+
+    let mut gathered_bytes = vec![0u8; HD * 4];
+    be.download(gathered_buf.as_ref(), &mut gathered_bytes)
+        .unwrap();
+    assert_eq!(bytemuck::cast_slice::<u8, f32>(&gathered_bytes)[0], 1.0);
+    let mut token_bytes = [0u8; 4];
+    be.download(sampled_buf.as_ref(), &mut token_bytes).unwrap();
+    assert_eq!(u32::from_le_bytes(token_bytes), 0);
+
+    be.upload(ids_buf.as_ref(), bytemuck::cast_slice(&[6i32]))
+        .unwrap();
+    be.upload(positions_buf.as_ref(), bytemuck::cast_slice(&[7i32]))
+        .unwrap();
+    uniform_values[7] = 0.99;
+    be.upload(uniform_buf.as_ref(), bytemuck::cast_slice(&uniform_values))
+        .unwrap();
+    // Forget the recording run's dispatches: the second execute must replay the tape, so the
+    // dynamic attention kernel has to come back through `encode_tape`.
+    be.observe_dispatches(true);
+    be.execute(plan.as_ref(), &bindings).unwrap();
+    be.assert_kernel_replayed(kernel);
+    be.observe_dispatches(false);
+
+    let second_tape = {
+        let replay = be.replay.lock().unwrap();
+        let tape = replay
+            .as_ref()
+            .expect("second execute must retain the tape");
+        (tape.fp, tape.entries.len())
+    };
+    assert_eq!(
+        second_tape, first_tape,
+        "second execute rebuilt the replay tape"
+    );
+    be.download(gathered_buf.as_ref(), &mut gathered_bytes)
+        .unwrap();
+    assert_eq!(bytemuck::cast_slice::<u8, f32>(&gathered_bytes)[0], 6.0);
+    be.download(sampled_buf.as_ref(), &mut token_bytes).unwrap();
+    assert_eq!(u32::from_le_bytes(token_bytes), 3);
+    be.download(greedy_buf.as_ref(), &mut token_bytes).unwrap();
+    assert_eq!(u32::from_le_bytes(token_bytes), 0);
+
+    let mut chain_bindings = Bindings::new();
+    chain_bindings.bind(rope_x, rope_x_buf.as_ref());
+    chain_bindings.bind(rope_weight, rope_weight_buf.as_ref());
+    chain_bindings.bind(norm_weight, norm_weight_buf.as_ref());
+    chain_bindings.bind(positions, positions_buf.as_ref());
+    chain_bindings.bind(q, q_buf.as_ref());
+    chain_bindings.bind(k_cache, k_buf.as_ref());
+    chain_bindings.bind(v_cache, v_buf.as_ref());
+    chain_bindings.bind(ids, ids_buf.as_ref());
+    chain_bindings.bind(table, table_buf.as_ref());
+    chain_bindings.bind(gathered, gathered_buf.as_ref());
+    chain_bindings.bind(logits, logits_buf.as_ref());
+    chain_bindings.bind(uniform, uniform_buf.as_ref());
+    chain_bindings.bind(sampled, ids_buf.as_ref());
+    chain_bindings.bind(greedy, greedy_buf.as_ref());
+
+    uniform_values[0] = 0.01;
+    uniform_values[1] = 0.99;
+    uniform_values[2] = 0.01;
+    be.upload(uniform_buf.as_ref(), bytemuck::cast_slice(&uniform_values))
+        .unwrap();
+    be.upload(ids_buf.as_ref(), bytemuck::cast_slice(&[6i32]))
+        .unwrap();
+    be.upload(positions_buf.as_ref(), bytemuck::cast_slice(&[0i32]))
+        .unwrap();
+
+    let chain_plan = be.compile(&g).unwrap();
+    let ids = be
+        .execute_chain(chain_plan.as_ref(), &chain_bindings, 3)
+        .unwrap()
+        .expect("Metal replay must support device-side token chains");
+    assert_eq!(ids, vec![0, 3, 0]);
+
+    be.download(gathered_buf.as_ref(), &mut gathered_bytes)
+        .unwrap();
+    assert_eq!(
+        bytemuck::cast_slice::<u8, f32>(&gathered_bytes)[0],
+        3.0,
+        "the third replay must gather the second replay's sampled ID",
+    );
+    be.download(positions_buf.as_ref(), &mut token_bytes)
+        .unwrap();
+    assert_eq!(i32::from_le_bytes(token_bytes), 2);
+
+    let mut unsupported = Graph::new();
+    let bad_rope_x = unsupported.input(TensorDesc::new(vec![1, 1, 64], DType::F32));
+    let bad_positions = unsupported.input(TensorDesc::new(vec![1], DType::I32));
+    let bad_rope_dst = unsupported.internal(TensorDesc::new(vec![1, 1, 64], DType::F32));
+    unsupported.push(Op::Rope {
+        x: bad_rope_x,
+        positions: bad_positions,
+        dst: bad_rope_dst,
+        rows: 1,
+        n_head: 1,
+        head_dim: 64,
+        rope_dim: 64,
+        theta: 10_000.0,
+        freq_factors: None,
+        x_stride: 0,
+        neox: false,
+        backward: false,
+    });
+    let bad_ids = unsupported.input(TensorDesc::new(vec![1], DType::I32));
+    let bad_table = unsupported.weight(TensorDesc::new(vec![8, 64], DType::F16));
+    let bad_gathered = unsupported.output(TensorDesc::new(vec![1, 64], DType::F32));
+    unsupported.push(Op::EmbedGather {
+        ids: bad_ids,
+        table: bad_table,
+        dst: bad_gathered,
+        rows: 1,
+        ne: 64,
+        scale: 1.0,
+    });
+    let bad_logits = unsupported.input(TensorDesc::new(vec![128], DType::F32));
+    let bad_uniform = unsupported.input(TensorDesc::new(vec![64], DType::F32));
+    let bad_sampled = unsupported.output(TensorDesc::new(vec![1], DType::F32));
+    unsupported.push(Op::Sample {
+        x: bad_logits,
+        u: bad_uniform,
+        dst: bad_sampled,
+        n: 128,
+        top_k: 4,
+        temp: 1.0,
+        top_p: 1.0,
+    });
+    be.upload(ids_buf.as_ref(), bytemuck::cast_slice(&[6i32]))
+        .unwrap();
+    let mut bad_bindings = Bindings::new();
+    bad_bindings.bind(bad_rope_x, rope_x_buf.as_ref());
+    bad_bindings.bind(bad_positions, positions_buf.as_ref());
+    bad_bindings.bind(bad_ids, ids_buf.as_ref());
+    bad_bindings.bind(bad_table, table_buf.as_ref());
+    bad_bindings.bind(bad_gathered, gathered_buf.as_ref());
+    bad_bindings.bind(bad_logits, logits_buf.as_ref());
+    bad_bindings.bind(bad_uniform, uniform_buf.as_ref());
+    bad_bindings.bind(bad_sampled, ids_buf.as_ref());
+    let bad_plan = be.compile(&unsupported).unwrap();
+    assert!(
+        be.execute_chain(bad_plan.as_ref(), &bad_bindings, 3)
+            .unwrap()
+            .is_none(),
+        "a graph without a replayable decode shape cannot chain",
+    );
+    be.download(ids_buf.as_ref(), &mut token_bytes).unwrap();
+    assert_eq!(
+        i32::from_le_bytes(token_bytes),
+        6,
+        "declining a chain must not execute any graph side effects",
+    );
+}

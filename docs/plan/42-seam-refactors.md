@@ -203,7 +203,7 @@ repeats what it puts on this plan's slices.
 
 - R1 to R3 are on `main`: small and independent of the splits.
 - Plan 43's M0 and M0b (tests out of the large files) before R4, so R4's diff is
-  not buried in test code. `sampling.rs` (M0b) before R7.
+  not buried in test code.
 - The owner's expedite: right after office-infr's `intel/int8-warp-gemv` lands,
   M2, M2t, M3, M4's adapter part and M3t (`recorder.rs` and `adapter.rs`) go
   ahead of the other splits, and ahead of R9 and R10, which edit those files.

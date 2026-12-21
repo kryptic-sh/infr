@@ -1,12 +1,13 @@
 # 43 — Large files into modules
 
-**Status:** M0 done for `adapter.rs` and `recorder.rs` (2026-12-21); the rest
-planned. The standing rule is `AGENTS.md`'s "File size"; this plan is the work
-for the files already past its limits. Planned 2026-12-21 on the owner's request
-(seams that are fine but sit in files that should be broken up). The owner put
-this work, with the accuracy and performance work, ahead of new model support
-(2026-12-21). Behaviour changes that some splits need first are plan 42's;
-"Build order and sequencing with plan 42" orders the two.
+**Status:** M0 done for `adapter.rs` and `recorder.rs`, and M0b for the files
+outside `infr-vulkan` (2026-12-21); the rest planned. The standing rule is
+`AGENTS.md`'s "File size"; this plan is the work for the files already past its
+limits. Planned 2026-12-21 on the owner's request (seams that are fine but sit
+in files that should be broken up). The owner put this work, with the accuracy
+and performance work, ahead of new model support (2026-12-21). Behaviour changes
+that some splits need first are plan 42's; "Build order and sequencing with plan
+42" orders the two.
 
 ## Why
 
@@ -144,38 +145,18 @@ test file past 3,000 lines.
 ### M0b — Tests out of the mid-size files
 
 The same move for the files whose inline tests are larger than their production
-code (production/test lines, measured 2026-12-21):
+code. The files outside `infr-vulkan` moved on 2026-12-21; these are left
+(production/test lines, measured 2026-12-21):
 
-| File                                 | Production | Tests |
-| ------------------------------------ | ---------- | ----- |
-| `infr-cpu/src/emulation.rs`          | 1,093      | 1,792 |
-| `infr-llama/src/grammar.rs`          | 686        | 2,132 |
-| `infr-llama/src/sampling.rs`         | 1,141      | 1,654 |
-| `infr-vulkan/src/caps.rs`            | 1,301      | 1,477 |
-| `infr-chat/src/stream.rs`            | 881        | 1,451 |
-| `infr-vulkan/src/precision.rs`       | 681        | 1,376 |
-| `infr-llama/src/tolerance/shadow.rs` | 1,016      | 1,032 |
-| `infr-llama/src/tokenizer.rs`        | 653        | 1,239 |
-| `infr-core/src/hostpager.rs`         | 820        | 853   |
-| `infr-server/src/completions.rs`     | 485        | 778   |
-| `infr-core/src/blockio.rs`           | 512        | 696   |
-| `infr-hub/src/store.rs`              | 451        | 666   |
-| `infr-vulkan/src/work.rs`            | 457        | 577   |
-| `infr-cli/src/tune_check.rs`         | 467        | 499   |
-| `infr-metal/src/policy.rs`           | 308        | 526   |
-| `infr-cpu/src/attn_emu.rs`           | 276        | 510   |
-| `infr-core/src/pager/sim.rs`         | 360        | 424   |
+| File                           | Production | Tests |
+| ------------------------------ | ---------- | ----- |
+| `infr-vulkan/src/caps.rs`      | 1,301      | 1,477 |
+| `infr-vulkan/src/precision.rs` | 681        | 1,376 |
+| `infr-vulkan/src/work.rs`      | 457        | 577   |
 
-Ordering and gate notes:
-
-- `sampling.rs` before R7, and `emulation.rs` before plan 41's slices after S0a.
-- `precision.rs`'s `recorder_sources` has `include_str!("recorder.rs")`; once
-  the tests move into `precision/` it becomes `"../recorder.rs"`.
-- `policy.rs` has Apple arms: the Apple-target clippy locally, then the macOS
-  leg.
-- The `infr-core`, `infr-cpu`, `infr-llama` and `infr-chat` files are in
-  `REFERENCE_CRATES`, so the full gate on them recomputes the CPU reference
-  cache.
+They wait for office-infr's int8-warp branch to land in `infr-vulkan`.
+`precision.rs`'s `recorder_sources` has `include_str!("recorder.rs")`; once the
+tests move into `precision/` it becomes `"../recorder.rs"`.
 
 ### M1 — `tuning/tests.rs` by section
 
@@ -544,8 +525,7 @@ Build order:
 
 Constraints:
 
-- M0 and M0b before R4, so R4's diff is not buried in test code; `sampling.rs`
-  (M0b) before R7; `emulation.rs` (M0b) before the plan 41 slices after S0a.
+- M0 and M0b before R4, so R4's diff is not buried in test code.
 - M15 before R9. M16 before plan 41's S4 and plan 39's `check_cached` change.
 - R4 before M5 and M6; R5 before M7; R11 with M9.
 - M3, M4 and M8 before R9 and R10, which then edit the split files; M5 before

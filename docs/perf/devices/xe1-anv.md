@@ -182,7 +182,7 @@ under "Dated sweeps and A/Bs", not the summary table.
 
 - **Setup:** 2026-12-21, 04:21:35 to 06:22:00 +08:00 (both cards, `Vulkan0`
   first), release build of `intel/mrow-untiled-int8` (built from an unpushed
-  pre-rebase commit whose tree differs from 3e247510 only in docs/backlog.md,
+  pre-rebase commit whose tree differs from 4d7aa504 only in docs/backlog.md,
   the MX550 row (table.toml, its snapshot and test) and the wording of
   CHANGELOG.md, infr.example.toml, kernel-tuning.md and the families.rs rule
   string; both arms set the parameter explicitly), clean tree, `Vulkan0`

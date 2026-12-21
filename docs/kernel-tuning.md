@@ -1565,7 +1565,7 @@ Accuracy (logs
 office-infr machine): `gpu_seam_tolerance_qwen35` with `INFR_TOL_REFCACHE=on`
 and `INFR_TUNE=mmv_mrow.untiled_int8=false|true` passed on both cards (all four
 runs), on `bd72a545`, the branch's round-2 tip (pushed, since replaced), clean
-tree; it differs from 3e247510 in the MX550 row (table.toml, its snapshot and
+tree; it differs from 4d7aa504 in the MX550 row (table.toml, its snapshot and
 test), the Xe1 row's source fields, the device-page A/B sections and the wording
 of CHANGELOG.md, infr.example.toml, kernel-tuning.md and the families.rs rule
 string; both arms set `INFR_TUNE` explicitly. The runs took 2026-12-21 06:55:22
@@ -1649,7 +1649,7 @@ The two new ignored GPU tests,
 `mmv_mrow_chunked_rows_match_host_reference_and_separate_calls`
 (`tests/mmv_mrow_legacy_formats.rs`), passed on `Vulkan0` (Xe1) and `Vulkan1`
 (MX550) (2026-12-21 11:39:04 and 11:41:00 +08:00, `2 tests run: 2 passed` each),
-on the code of 3e247510 (the tree differed from it only in docs and the Xe1
+on the code of 4d7aa504 (the tree differed from it only in docs and the Xe1
 row's source text in `crates/infr-vulkan/src/tuning/table.toml`); captured with
 `--no-capture`, and neither test printed a skip line (log
 `~/infr-logs/untiled-int8/untiled-newtests-nocapture.log` on the office-infr

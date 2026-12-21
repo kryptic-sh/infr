@@ -1330,15 +1330,18 @@ New on these devices:
   0 and 2 (`gpu-ub32` prompt 1 is `NOT_EMULATED`). There is no KL, mean or top-1
   shadow miss on these cells. Held by the four
   `qwen35-0.8b-*-int8-decode-mixed-*` entries (`B-QWEN35-KQ-WARP-DECODE-MIXED`).
-  A later run on a tree containing `1f858fd2` (per-forward emulation) and these
-  entries emulates `gpu-ub32` prompt 1, which then mixes in decode on both
-  devices as well, and in prefill for `qwen3-0.6b`, `qwen3-1.7b`, `qwen35-0.8b`
-  and `ernie-0.3b-q4`. The runner sends the last prompt token to decode, so the
-  prompt prefills as a 32-row chunk and a tail chunk, one row for the Qwen
-  models (34 tokens) and three for ERNIE (36). The tail's Q4_K/Q6_K Linears
-  (Qwen) run F32 `native_gemv_kq_warp_*` and one Q6_K Linear on ERNIE runs F32
+  A later run (2026-12-20, both devices, `INFR_TOL_REFCACHE=on`) on a tree of
+  `1f858fd2` (per-forward emulation) plus the office entries and untiled-int8
+  commits (local commits with no sha), these entries among them, emulates
+  `gpu-ub32` prompt 1, which then mixes in decode on both devices as well, and
+  in prefill for `qwen3-0.6b`, `qwen3-1.7b`, `qwen35-0.8b` and `ernie-0.3b-q4`.
+  The runner sends the last prompt token to decode, so the prompt prefills as a
+  32-row chunk and a tail chunk, one row for the Qwen models (34 tokens) and
+  three for ERNIE (36). The tail's Q4_K/Q6_K Linears (Qwen) run F32
+  `native_gemv_kq_warp_*` and one Q6_K Linear on ERNIE runs F32
   `native_mrow_q6k`, beside the int8 kernels; held by the
-  `*-gpu-ub32-int8-prefill-mixed-*` entries.
+  `*-gpu-ub32-int8-prefill-mixed-*` entries (the ERNIE ones under
+  `B-MROW-MAX-OUT-F-TAIL-MIXED`).
 
 At capture time no `STALE:` or matched `known,` lines were logged on either
 device: the RADV entries' scopes do not cover them. With the S8 entries above,

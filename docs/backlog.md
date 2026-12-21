@@ -3616,13 +3616,13 @@ noisy), or leave it to the harness and the reviewer. Not decided.
 On Intel Xe1 (Mesa ANV) and the NVIDIA MX550 the `gemv.kq_warp` rows put the
 one-row Q4_K and Q6_K Linears on the F32 `native_gemv_kq_warp_*`, so the gate
 reports mixed phases: Qwen3.5-0.8B decode, and the `gpu-ub32` prompt 1 prefill
-tail of Qwen3-0.6B, Qwen3-1.7B and Qwen3.5-0.8B. ERNIE-4.5-0.3B's prompt 1
-prefill tail mixes too, from a different, unattributed cause (below). Seen in
+tail of Qwen3-0.6B, Qwen3-1.7B and Qwen3.5-0.8B. Seen in
 `docs/testing/gpu-tolerance.md`, "office-infr: Intel Xe1 ANV and NVIDIA MX550".
 The `qwen35-0.8b-*-int8-decode-mixed-*` and `*-gpu-ub32-int8-prefill-mixed-*`
 entries in `crates/infr-llama/src/tolerance/known_defects/defects.rs` hold the
 observed sets as bookkeeping, not a fix. Their scopes are wider than the rows
-(`B-DEVICE-SCOPE-BY-DEVICE-ID`).
+(`B-DEVICE-SCOPE-BY-DEVICE-ID`). ERNIE-4.5-0.3B's prompt 1 prefill-tail entries
+moved to `B-MROW-MAX-OUT-F-TAIL-MIXED`.
 
 - **The Int8 warp GEMV (approved 2026-12-20, branch `intel/int8-warp-gemv`):**
   an int8 one-warp (32-lane) Q4_K and Q6_K decode GEMV, like
@@ -3631,12 +3631,32 @@ observed sets as bookkeeping, not a fix. Their scopes are wider than the rows
   and Qwen prefill-tail entries (and gemma-3-1b's
   `gemma3-1b-gpu-int8-decode-mixed-xe1` and its siblings) go stale and are
   deleted with it.
-- **ERNIE's F32 `native_mrow_q6k`:** one Q6_K Linear of the 3-row tail takes
-  `MrowArm::F32` in `mrow_arm` instead of the int8 `native_mmv_mrow_q6k_*`.
-  Which Linear it is, and why `mmv_gate` is false for it, is not established. It
-  needs a per-op dispatch read of the tail chunk on a GPU run; then an int8
-  route for it, or a decision to keep it F32. The ERNIE entries are deleted with
-  that.
+
+### B-MROW-MAX-OUT-F-TAIL-MIXED — ERNIE-0.3B's 3-row tail takes an F32 LM head (2026-12-21)
+
+ERNIE-4.5-0.3B's prompt 1 `gpu-ub32` prefill tail (3 rows after the 32-row
+chunk) mixes data types on the Intel Xe1 and the NVIDIA MX550: one Q6_K Linear
+runs F32 `native_mrow_q6k` beside the int8 kernels. The Linear is the tied Q6_K
+LM head (`out_f` 103424). It fails `mmv_gate` on `mmv_mrow.max_out_f`
+(default 65536) in `mrow_arm` and takes `MrowArm::F32`. Confirmed on the Xe1
+(`Vulkan0`): a run with `INFR_TUNE=mmv_mrow.max_out_f=1000000` on main
+`04ab732c`, `INFR_TOL_REFCACHE=on`, reported that cell's prefill as Int8 only
+and passed with 0 UNEXPECTED. The ceiling is deliberate (it keeps vocab-sized
+heads off the int8 multi-row GEMV), not a device row, so every device in the
+bucket mixes. Not run on the MX550 with the ceiling lifted. The
+`ernie-0.3b-q4-gpu-ub32-int8-prefill-mixed-xe1` and `-mx550` entries in
+`crates/infr-llama/src/tolerance/known_defects/defects.rs` hold the cells until
+this is decided.
+
+**Decision it waits on:**
+
+- (a) Keep the ceiling and hold ERNIE's tail as known. Costs nothing, keeps the
+  mixed phase.
+- (b) Lift the ceiling for `m >= 2` tails only. Removes the mix; needs a
+  precision and a perf check on vocab-wide heads (the ceiling exists for a
+  measured reason) and the MX550 run above.
+- (c) Route a multi-row vocab-wide head to the int8 GEMM tier instead. Most
+  work, keeps the GEMV off wide heads.
 
 ### B-PRECISION-MIXED — gate configurations whose phases mix data types (2026-12-01)
 
@@ -8924,8 +8944,9 @@ MX550's device id and an integrated Xe1. Their `DeviceScope` can name only an
 architecture bucket and a driver (`NvidiaPreTuring`, Xe1 under ANV), which is
 wider. A device in the same bucket without the row (a GTX 1650, say) does not
 mix, so those entries would report STALE there and fail `forced::settle`. No
-machine we run is in that gap. Whether the ERNIE prefill-tail entries depend on
-a row at all is not established (their F32 kernel is not a `kq_warp` one).
+machine we run is in that gap. The ERNIE prefill-tail entries
+(`B-MROW-MAX-OUT-F-TAIL-MIXED`) are not in it: their cause is the shared
+`mmv_mrow.max_out_f` ceiling, not a row, so the whole bucket mixes.
 
 The work: give `DeviceScope::Targeted` a device-id and an integrated/discrete
 field, matched from `RunEnv`, and narrow these entries with them. This is shared

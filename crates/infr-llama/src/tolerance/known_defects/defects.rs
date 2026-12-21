@@ -1312,9 +1312,10 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                native_gemm_mmq_q4k_lo/q5k_lo/q6k_lo \
                across the 32-row chunk and its tail chunk",
     },
+    // ── B-MROW-MAX-OUT-F-TAIL-MIXED: ERNIE-0.3B gpu-ub32 prompt 1 prefill tail (3 rows), Xe1 ANV.
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-ub32-int8-prefill-mixed-xe1",
-        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        backlog: "B-MROW-MAX-OUT-F-TAIL-MIXED",
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -1333,7 +1334,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 1 prefill on Intel Xe1 ANV mixes F32 \
                native_mrow_q6k with Int8/b32 native_mmv_mrow_q4k_o4_m4_packed_meta/q6k_o4_m4 and \
                Int8/b32-two-code native_gemm_mmq_q4k_lo/q6k_lo \
-               across the 32-row chunk and its tail chunk",
+               across the 32-row chunk and its tail chunk; the F32 Linear is the tied Q6_K LM \
+               head (out_f 103424), which fails mmv_gate on mmv_mrow.max_out_f",
     },
     KnownDefect {
         id: "qwen3-0.6b-gpu-ub32-int8-prefill-mixed-mx550",
@@ -1405,9 +1407,10 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                native_mmv_mrow_q5k_m4_res/q5k_o4_m4/q8_0_m16/q8_0_o4_m4 \
                across the 32-row chunk and its tail chunk",
     },
+    // ── B-MROW-MAX-OUT-F-TAIL-MIXED: the same tail on the NVIDIA MX550.
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-ub32-int8-prefill-mixed-mx550",
-        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        backlog: "B-MROW-MAX-OUT-F-TAIL-MIXED",
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -1426,7 +1429,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 1 prefill on NVIDIA MX550 mixes F32 \
                native_mrow_q6k with Int8/b32 native_gemm_mmq_q4k_streamed/q6k_streamed and \
                native_mmv_mrow_q4k_m4/q4k_o4_m4_packed_meta/q6k_m4/q6k_o4_m4 \
-               across the 32-row chunk and its tail chunk",
+               across the 32-row chunk and its tail chunk; the same Linear as on the Xe1 (not \
+               run on the MX550 with mmv_mrow.max_out_f lifted)",
     },
     // ── B-PLAN23-S7-FINDINGS: the RX 9060 XT (RDNA4 RADV, Mesa 26.3.1) cells, linux-9060xt run of
     //    2026-12-12 (docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). ERNIE, LFM3 and

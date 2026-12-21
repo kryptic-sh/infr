@@ -204,15 +204,17 @@ both **Linux (Mesa RADV)** and **Windows (AMD proprietary driver)** across
 shallow (`pp512`, `tg128`, `d4096`) and long-context (`16k` / `32k` loads,
 replies, short turns and whole turns) workloads, both engines on matched flags:
 
-- **RX 7900 XTX / Mesa RADV 26.3.1** (2026-12-12 sweep at `c3367895` vs
-  llama.cpp `89a6a470`; infr / llama.cpp t/s in brackets): dense models ahead on
-  prefill (`pp512` +5% (8B, 3,251 / 3,092) to +58% (0.6B, 36,355 / 23,042)) and
-  short-turn ingest (`pp4@d4096` +28% (0.6B, 1,163 / 911) to +29% (8B, 297 /
-  230)), decode roughly level (`tg128` -9% (0.6B, 665 / 734) to +2% (8B, 121 /
-  118)), and `Qwen3-30B-A3B` MoE behind on `pp512` (-6%, 3,883 / 4,149), `tg128`
-  (-12%, 214 / 242) and `tg64@d4096` (-9%, 182 / 200). The 0.6B shallow cells
-  (`pp512`, `tg128`, `pp4@d4096`) started at a 1-minute load of 2.52; the 0.6B
-  depth rows, not cited here, ran under load and are to be re-measured.
+- **RX 7900 XTX / Mesa RADV 26.3.2** (2026-12-21 `--standard` sweep at
+  `f8907437` vs llama.cpp `89a6a470`; infr / llama.cpp t/s and the ratio in
+  brackets): the Qwen3 `Q4_K_M` models ahead on prefill (`pp512` 1.246x (8B,
+  3,902 / 3,131) to 1.584x (0.6B, 34,940 / 22,061)) and short-turn ingest
+  (`pp4@d4096` 1.262x (0.6B, 1,180 / 934) to 1.427x (1.7B, 938 / 657)), decode
+  roughly level (`tg128` 0.894x (0.6B, 666 / 746) to 1.023x (8B, 146 / 143)),
+  and ERNIE-4.5-0.3B `F16` behind (`pp512` 0.451x, 16,972 / 37,668). Qwen3-8B
+  `Q6_K` and the `Qwen3-30B-A3B` MoE are from the earlier 2026-12-12 sweep at
+  `c3367895` (Mesa 26.3.1, llama.cpp `89a6a470`): 8B `Q6_K` `pp512` 3,251 /
+  3,092 and `tg128` 121 / 118; the MoE behind on `pp512` (3,883 / 4,149),
+  `tg128` (214 / 242) and `tg64@d4096` (182 / 200).
 - **RX 7900 XTX / AMD Windows driver 2.0.353** (2026-12-05 sweep vs llama.cpp
   `5676dfbe0`): **88 wins, 1 tie, 7 losses across all 96 rows** (zero clamped
   rows) — dense models ahead on prefill (`pp512` +6% to +30%), decode (`tg128`

@@ -2507,58 +2507,40 @@ are `B-AMDWIN-Q4K-GEMV` (decode), `B-RADV-RDNA4-FLASH` and
 **First step:** profile (a) in `B-SWEEP-9060XT-IGPU-AMDWIN-OWED`, to find which
 GEMM Q6_K prefill takes and its share.
 
-### B-SHORT-TURN-DEPTH — a 2–4-row turn at 32k depth is still 0.47–0.62× of llama.cpp (2026-12-03)
+### B-SHORT-TURN-DEPTH — the 2–4-row turns at 32k depth are still behind llama.cpp (2026-12-03)
 
 **Kind:** the rows below the flash tier's floor and the remaining MoE gap are
 open.
 
-The 2026-12-02/03 deep sweep found a 4/8/16-row suffix prefill at 32k running at
-0.27–0.58× of llama.cpp on every dense model, with 92% of the device time in
-`attn_partial_bda`. The policy fixes (the split-K chunk ceiling, the coopmat
-flash prefill from 8 rows, `14430f2a`'s 8-row `attn_partial_mrows` admission,
-`attn_flash_own` / `attn_flash_sg` / `attn_flash.gqa_fold`) are recorded with
-their raw t/s in `docs/perf/vulkan-long-context.md`,
-`docs/perf/devices/rx7900xtx-radv.md` at `0896dcde` and
-`docs/perf/devices/rx7900xtx-amdwin.md`.
+**What is open** (`docs/perf/devices/rx7900xtx-radv.md`, runs 2, 4 and 5):
 
-**What is left, and it is not a policy lever any more:**
+- `pp4@d32k` is behind on every model: Qwen3-0.6B 0.857, 1.7B 0.905, 8B Q4_K_M
+  0.600, 8B Q6_K 0.61, MoE 0.61.
+- `pp2@d32k` is behind on 8B (Q4_K_M 0.883, Q6_K 0.79) and the MoE (0.65); 0.6B
+  and 1.7B are ahead (1.405, 1.356).
+- The MoE's cells at depth (`pp2`–`pp16` at 16k and 32k) run 0.55–0.90, `B184`'s
+  gap under RADV where the experts' int8 prefill tier stays off.
+- The RX 9060 XT under AMD Windows (`docs/perf/devices/rx9060xt-amdwin.md`, runs
+  2 and 3): `pp2@d32k` 0.53–0.67× (0.6B 0.53, 1.7B 0.57, 8B Q4_K_M 0.57 on
+  2026-12-14; 8B Q6_K 0.67 on 2026-12-08), against the XTX's 0.79–1.405×;
+  `pp4@d32k` 0.31–0.43×, against the XTX's 0.600–0.905×.
 
-- **2- and 4-row suffixes at depth** — 1.7B 1.33× / 0.91×, 8B 0.78× / 0.62× at
-  32k. They are below the flash floor because flash loses there (2 rows 85.3
-  against 253.4 t/s; 4 rows 167.4 against 301.5), so the split-K partial is
-  right and its per-chunk cost is the remaining gap: 1.5 ms for a 32k span
-  against llama.cpp's 0.42 ms a layer. That is a kernel slice —
-  `attn_partial.comp`'s score and P·V loops without cooperative matrices, and
-  K/V re-read per chunk on a span far past the 96 MiB LLC.
-- **The rows-batched tier is already the right one** at 16 rows (289.4 t/s
-  shipped against 241.8 per-row and 228.0 with a 512-key chunk), so nothing is
-  gained by moving 16–31 rows off it.
-- **Qwen3-8B Q6_K's context load** is now 0.93–0.94× and its 2/4-row suffixes
-  0.78× / 0.62×.
-- **The MoE (Qwen3-30B-A3B) across remaining depths and shapes** — `14430f2a`
-  lifted `pp8@d32000` on RADV from `0.49×` to `0.60×` (113.8 → 140.0/138.9 t/s)
-  via 8-row `attn_partial_mrows` admission for `rows * nkv < 64`, while the rest
-  of the MoE gap (0.60–0.85×, `B184`'s gap under RADV where the experts' int8
-  prefill tier stays off) remains open. The 2026-12-17 rerun at `d05d32ad`
-  (`docs/perf/devices/rx7900xtx-radv.md`, Run 4) confirmed `experts_paged: 0/48`
-  and `kv_k: f16, kv_v: f16` at both 16k and 32k (`pp8@d32k` 135 vs 244 t/s,
-  0.55×).
+**Evidence.** The 2- and 4-row cells stay on the split-K partial
+(`attn_partial_bda`) because the other routes lose there: the page's 2026-12-20
+`attn_mrows.min_rows` A/B (`12` default against `4`/`3`/`2`) has the batched
+route at 0.847–0.869 of the default on `pp4@d32768` for 0.6B and 1.7B
+(0.956–0.963 for 8B) and `min_rows=2` at 0.514–0.612 on `pp2@d32768`. The
+remaining cost is the partial kernel's per-chunk time. Indirect evidence for it
+is `a1381780`'s profile (2026-12-03, Qwen3-1.7B at 8 rows and 32k, before 8 rows
+moved to flash): 1.5 ms per dispatch against llama.cpp's 11.7 ms for the same
+prefill (0.42 ms a layer), in `docs/perf/vulkan-long-context.md`, "The split-K
+partial's cost per dispatch at 32k".
 
-**The RX 9060 XT under AMD Windows 2.0.416 (2026-12-08)** is worse than the
-XTX's 0.47–0.62× at 32k on pp4 (0.33–0.43×) and similar on pp2 (0.60–0.67×).
-Each cell is Qwen3-0.6B / 1.7B / 8B, infr / llama.cpp t/s (ratio), from the
-2026-12-08 sweep (the 8B Q6_K cells are run 3 of
-`docs/perf/devices/rx9060xt-amdwin.md`; the 0.6B and 1.7B cells are superseded
-by the 2026-12-14 sweep there and exist only here and in `docs/backlog.md` at
-`90540239`, "B-SWEEP-9060XT-IGPU-AMDWIN-OWED", the entry that held the whole
-table):
-
-- pp2@32768: 66/110 (0.60x), 62/95 (0.65x), 32/48 (0.67x)
-- pp4@32768: 75/229 (0.33x), 72/179 (0.40x), 39/90 (0.43x)
-- pp4@16384: 141/322 (0.44x), 133/232 (0.58x), 64/106 (0.61x)
-
-Profile (b) in that entry (Qwen3-0.6B pp4 at depth 32768, attention against the
-rest) is owed and says whether `attn_partial_bda` is the whole gap here too.
+**What it would take:** a kernel slice, `attn_partial.comp`'s score and P·V
+loops without cooperative matrices, and K/V re-read per chunk on a span far past
+the 96 MiB LLC. Profile (b) in `B-SWEEP-9060XT-IGPU-AMDWIN-OWED` (Qwen3-0.6B pp4
+at depth 32768, attention against the rest) is owed and says whether
+`attn_partial_bda` is the whole gap on the RX 9060 XT too.
 
 ### B-TOLERANCE-SHORT-SUFFIX-DEPTH — no tolerance row exercises an 8–23-row prefill at depth (2026-12-03)
 
@@ -2608,6 +2590,10 @@ Open:
    and the ratio, so the order, worst first, is derivable from the ratios. The
    2026-12-12 list this entry carried is in `docs/backlog.md` at `c9230ca6`.
 
+   A near-threshold target, just outside it: the XTX's Qwen3-8B `Q6_K` context
+   load, `pp16k@d0` 0.95 and `pp32k@d0` 0.91 (-9%; run 2 on
+   `docs/perf/devices/rx7900xtx-radv.md`).
+
    The 2026-12-06 list's other targets (Raphael `Qwen3-30B-A3B` `-41%` to
    `-23%`; Raphael `Bonsai-1.7B Q2_0` `pp2@8k`/`pp8@8k`/`tg`, testing `706a435c`
    there) are not in the 2026-12-12 sweep and were not re-measured.
@@ -2623,11 +2609,9 @@ are in `docs/perf/devices/rx7900xtx-radv.md`'s `Runs` list, and in
   shallow + `pp512@d16k`/`tg128@d16k` and `Qwen3-1.7B` shallow). Run the 0.6B
   deep cells at 16k only, with `-r 1`: a 32k run is reported to have timed out
   on the iGPU (that report is not in the raw files).
-- The remaining XTX `Qwen3-0.6B` Run 3 deep cells (`load`, `tg256`, short turns
-  and whole turns at 16k and 32k) rerun at a 1-minute load below 1: the recorded
-  run started at load 9.95 (the shallow sweep before it, 16.40), so those rows
-  are marked as taken under load (`pp512@d16k`/`d32k` and `tg128@d16k`/`d32k`
-  were cleanly measured on 2026-12-17 at `d05d32ad`, Run 4).
+- The XTX `Qwen3-0.6B` `pg8192,512@d16k` cell (Run 3 in
+  `docs/perf/devices/rx7900xtx-radv.md`), rerun at a 1-minute load below 1: the
+  recorded run started at load 9.95.
 
 **Moved out (2026-12-06):** `attn_decode.{dsw, wg}`, `deltanet_seq.ncol` and
 `rmsnorm_add.wide` each need a new kernel build, not a shape exposure, and are

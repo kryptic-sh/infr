@@ -993,6 +993,13 @@ already the right one: 289.4 t/s for the shipped `mrows` kernel against 241.8
 for the per-row split path and 228.0 with a 512-key chunk at pp16/32k (1.7B), so
 the remaining cost is the kernel, not the tier.
 
+As of 2026-12-03 the 16-row cell takes the flash tier of the section below, so
+the 289.4 t/s comparison above is closed (1.7B `pp16@32k` 288.5 → 594.4 t/s
+there); the current reading, from 2026-12-21: `pp16@d32k` is 1,517 against 834
+t/s (1.820×) on Qwen3-0.6B, 1,330 against 641 (2.073×) on 1.7B and 487 against
+274 (1.781×) on 8B Q4_K_M
+([`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md), run 5).
+
 ### The flash tier at depth (2026-12-03): what pp8/pp16 were missing
 
 With the chunk at the kernel's bound, a profile put the whole short-suffix
@@ -1231,8 +1238,8 @@ Qwen3-0.6B/1.7B/8B; [`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md)).
 Qwen3-30B-A3B has 4 KV heads, so 8 query rows are 32 row-head tiles — below the
 flash prefill's floor — and the rows-batched `attn_partial_mrows` tier started
 at 12 rows, which left that cell on the per-row split-K grid that re-reads the
-whole 32k span once a row. Admitted at 8 rows where flash refuses for exactly
-that reason (`hd == 128`, a deep cache,
+whole 32k span once a row. Admitted at 8 rows (`14430f2a`) where flash refuses
+for exactly that reason (`hd == 128`, a deep cache,
 `rows × KV heads < FLASH_MIN_HEAD_ROWS`): the MoE's pp8 is 113.8 → 140.0 / 138.9
 t/s at d=32000 (+22.8%, 0.49× → 0.60× of llama.cpp) and 183.8 → 212.1 at
 d=16000. The dense models are untouched because flash takes their 8 rows first
@@ -1342,6 +1349,30 @@ time at 8 and 16 rows. So on this cell, the 1.7B at 32k, a `min_rows` row can
 reach only 2 to 7 rows, and `pp8` and `pp16` spend 76% to 80% of their GPU time
 in `attn_flash_warp_bm32`. llama.cpp's attention time was not measured. The
 other models and depths were not profiled.
+
+### The split-K partial's cost per dispatch at 32k (`a1381780`, 2026-12-03)
+
+Moved here from `docs/backlog.md`'s `B-SHORT-TURN-DEPTH`; the figures are as
+`a1381780` recorded them, measured before 8 rows moved to flash and not
+re-measured. RX 7900 XTX under RADV,
+`INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr bench <model> -p 8 -n 0 -d 32000`
+(depth 32,000). Qwen3-1.7B at 8 rows: `attn_partial_bda` takes 125.7 ms of 137.1
+ms, which is 1.5 ms per dispatch for a 32k-key span, against llama.cpp finishing
+the same 8-row prefill in 11.7 ms (0.42 ms a layer).
+
+### Short-turn cells at 16k and 32k, RX 9060 XT (2026-12-08 sweep)
+
+Moved here from `docs/backlog.md`'s `B-SHORT-TURN-DEPTH`. RX 9060 XT, AMD
+Windows driver 2.0.416, Qwen3-0.6B / 1.7B / 8B, infr / llama.cpp t/s (ratio),
+from the 2026-12-08 sweep. The 8B Q6_K cells are run 3 of
+`perf/devices/rx9060xt-amdwin.md`; the 0.6B and 1.7B cells are superseded by the
+2026-12-14 sweep there and exist only here and in `docs/backlog.md` at
+`90540239`, `B-SWEEP-9060XT-IGPU-AMDWIN-OWED`, the entry that held the whole
+2026-12-08 table.
+
+- pp2@32768: 66/110 (0.60x), 62/95 (0.65x), 32/48 (0.67x)
+- pp4@32768: 75/229 (0.33x), 72/179 (0.40x), 39/90 (0.43x)
+- pp4@16384: 141/322 (0.44x), 133/232 (0.58x), 64/106 (0.61x)
 
 ### Qwen3-1.7B at depth, RX 9060 XT (2026-11-28/29 bring-up)
 

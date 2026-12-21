@@ -1,133 +1,185 @@
 # RX 7900 XTX (RDNA3, 24 GB) — Vulkan / RADV
 
-| Row                  | Value                                                                                                                               |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| GPU and architecture | AMD Radeon RX 7900 XTX, RDNA3, 96 CUs                                                                                               |
-| Device memory        | 24 GB VRAM; device-local heap size under RADV not recorded                                                                          |
-| Host                 | Ryzen 9 9950X3D; DDR5, 2 x 32 GB at a configured 6000 MT/s (rated 4800), dual channel, 64 GB                                        |
-| Driver               | Mesa RADV 26.3.2 (`vulkaninfo --summary`)                                                                                           |
-| OS                   | Linux (Arch); kernel `7.3.9-arch1-1` (2026-12-20; kernel at runs 1–3 not recorded)                                                  |
-| Owner                | the 9950X3D PC, Linux                                                                                                               |
-| Last full sweep      | 2026-12-12 at `c3367895` (llama.cpp `89a6a470`); deep-cell rerun 2026-12-17 at `d05d32ad` (llama.cpp `1579b02545`, `-ngl 99 -fa 1`) |
+| Row                  | Value                                                                                                                                                                                                                                                                     |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GPU and architecture | AMD Radeon RX 7900 XTX, RDNA3, 96 CUs                                                                                                                                                                                                                                     |
+| Device memory        | 24 GB VRAM; device-local heap size under RADV not recorded                                                                                                                                                                                                                |
+| Host                 | Ryzen 9 9950X3D; DDR5, 2 x 32 GB at a configured 6000 MT/s (rated 4800), dual channel, 64 GB                                                                                                                                                                              |
+| Driver               | Mesa RADV 26.3.2 (`vulkaninfo --summary`)                                                                                                                                                                                                                                 |
+| OS                   | Linux (Arch); kernel `7.3.9-arch1-1` (2026-12-20; kernel at runs 1–3 not recorded)                                                                                                                                                                                        |
+| Owner                | the 9950X3D PC, Linux                                                                                                                                                                                                                                                     |
+| Last full sweep      | 2026-12-21 at `f8907437` (llama.cpp `89a6a470`; `--standard`, Qwen3-0.6B, 1.7B, 8B Q4_K_M and ERNIE-4.5-0.3B F16); earlier full sweep 2026-12-12 at `c3367895` (llama.cpp `89a6a470`); deep-cell rerun 2026-12-17 at `d05d32ad` (llama.cpp `1579b02545`, `-ngl 99 -fa 1`) |
 
 ## Summary table
 
-| Model               | Quant  | Shape                | infr t/s | llama.cpp t/s | infr/llama | Run |
-| ------------------- | ------ | -------------------- | -------: | ------------: | ---------: | --- |
-| Qwen3-0.6B          | Q4_K_M | pp512@d0             |   36,355 |        23,042 |       1.58 | 1   |
-| Qwen3-0.6B          | Q4_K_M | tg128@d0             |      665 |           734 |       0.91 | 1   |
-| Qwen3-0.6B          | Q4_K_M | pp2@d0               |      742 |           820 |       0.90 | 3   |
-| Qwen3-0.6B          | Q4_K_M | pp4@d0               |    1,247 |         1,466 |       0.85 | 3   |
-| Qwen3-0.6B          | Q4_K_M | pp8@d0               |    1,880 |         2,161 |       0.87 | 3   |
-| Qwen3-0.6B          | Q4_K_M | pp16@d0              |    2,490 |         2,566 |       0.97 | 3   |
-| Qwen3-0.6B          | Q4_K_M | tg64@d4k             |      508 |           471 |       1.08 | 1   |
-| Qwen3-0.6B          | Q4_K_M | pp4@d4k              |    1,163 |           911 |       1.28 | 1   |
-| Qwen3-0.6B          | Q4_K_M | pp8k@d0              |     owed |          owed |       owed | —   |
-| Qwen3-0.6B          | Q4_K_M | pp16k@d0             |   11,380 |         9,768 |       1.16 | 3   |
-| Qwen3-0.6B          | Q4_K_M | pp32k@d0             |    6,537 |         5,692 |       1.15 | 3   |
-| Qwen3-0.6B          | Q4_K_M | pp512@d16k           |    9,012 |         4,882 |       1.85 | 4   |
-| Qwen3-0.6B          | Q4_K_M | pp512@d32k           |    4,625 |         2,796 |       1.65 | 4   |
-| Qwen3-0.6B          | Q4_K_M | pp4k@d16k            |     owed |          owed |       owed | —   |
-| Qwen3-0.6B          | Q4_K_M | pp4k@d32k            |     owed |          owed |       owed | —   |
-| Qwen3-0.6B          | Q4_K_M | pp2@d16k             |      455 |           301 |       1.51 | 3   |
-| Qwen3-0.6B          | Q4_K_M | pp4@d16k             |      574 |           602 |       0.95 | 3   |
-| Qwen3-0.6B          | Q4_K_M | pp8@d16k             |      716 |           892 |       0.80 | 3   |
-| Qwen3-0.6B          | Q4_K_M | pp16@d16k            |    1,244 |         1,088 |       1.14 | 3   |
-| Qwen3-0.6B          | Q4_K_M | pp2@d32k             |      292 |           191 |       1.53 | 3   |
-| Qwen3-0.6B          | Q4_K_M | pp4@d32k             |      323 |           366 |       0.88 | 3   |
-| Qwen3-0.6B          | Q4_K_M | pp8@d32k             |      402 |           657 |       0.61 | 3   |
-| Qwen3-0.6B          | Q4_K_M | pp16@d32k            |      732 |           826 |       0.89 | 3   |
-| Qwen3-0.6B          | Q4_K_M | tg128@d16k           |      281 |           276 |       1.02 | 4   |
-| Qwen3-0.6B          | Q4_K_M | tg128@d32k           |      177 |           174 |       1.02 | 4   |
-| Qwen3-0.6B          | Q4_K_M | tg256@d16k           |      278 |           276 |       1.01 | 3   |
-| Qwen3-0.6B          | Q4_K_M | tg256@d32k           |      175 |           174 |       1.00 | 3   |
-| Qwen3-0.6B          | Q4_K_M | pg2048,256@d16k      |    1,753 |         1,635 |       1.07 | 3   |
-| Qwen3-0.6B          | Q4_K_M | pg2048,256@d32k      |    1,073 |         1,021 |       1.05 | 3   |
-| Qwen3-0.6B          | Q4_K_M | pg8192,512@d16k      |    2,225 |         2,067 |       1.08 | 3   |
-| Qwen3-0.6B          | Q4_K_M | pg8192,512@d32k      |    1,425 |         1,320 |       1.08 | 3   |
-| Qwen3-1.7B          | Q4_K_M | pp512@d0             |   15,270 |        11,792 |       1.29 | 1   |
-| Qwen3-1.7B          | Q4_K_M | tg128@d0             |      439 |           454 |       0.97 | 1   |
-| Qwen3-1.7B          | Q4_K_M | pp2@d0               |      479 |           583 |       0.82 | 2   |
-| Qwen3-1.7B          | Q4_K_M | pp4@d0               |      982 |           938 |       1.05 | 2   |
-| Qwen3-1.7B          | Q4_K_M | pp8@d0               |    1,513 |         1,579 |       0.96 | 2   |
-| Qwen3-1.7B          | Q4_K_M | pp16@d0              |    1,962 |         1,494 |       1.31 | 2   |
-| Qwen3-1.7B          | Q4_K_M | tg64@d4k             |      361 |           341 |       1.06 | 1   |
-| Qwen3-1.7B          | Q4_K_M | pp4@d4k              |      851 |           667 |       1.28 | 1   |
-| Qwen3-1.7B          | Q4_K_M | pp8k@d0              |     owed |          owed |       owed | —   |
-| Qwen3-1.7B          | Q4_K_M | pp16k@d0             |    8,305 |         6,855 |       1.21 | 2   |
-| Qwen3-1.7B          | Q4_K_M | pp32k@d0             |    5,394 |         4,566 |       1.18 | 2   |
-| Qwen3-1.7B          | Q4_K_M | pp512@d16k           |     owed |          owed |       owed | —   |
-| Qwen3-1.7B          | Q4_K_M | pp512@d32k           |     owed |          owed |       owed | —   |
-| Qwen3-1.7B          | Q4_K_M | pp4k@d16k            |     owed |          owed |       owed | —   |
-| Qwen3-1.7B          | Q4_K_M | pp4k@d32k            |     owed |          owed |       owed | —   |
-| Qwen3-1.7B          | Q4_K_M | pp2@d16k             |      354 |           236 |       1.50 | 2   |
-| Qwen3-1.7B          | Q4_K_M | pp4@d16k             |      514 |           445 |       1.16 | 2   |
-| Qwen3-1.7B          | Q4_K_M | pp8@d16k             |      619 |           774 |       0.80 | 2   |
-| Qwen3-1.7B          | Q4_K_M | pp16@d16k            |    1,077 |           780 |       1.38 | 2   |
-| Qwen3-1.7B          | Q4_K_M | pp2@d32k             |      253 |           179 |       1.42 | 2   |
-| Qwen3-1.7B          | Q4_K_M | pp4@d32k             |      300 |           332 |       0.90 | 2   |
-| Qwen3-1.7B          | Q4_K_M | pp8@d32k             |      376 |           575 |       0.65 | 2   |
-| Qwen3-1.7B          | Q4_K_M | pp16@d32k            |      678 |           637 |       1.06 | 2   |
-| Qwen3-1.7B          | Q4_K_M | tg256@d16k           |      226 |           224 |       1.01 | 2   |
-| Qwen3-1.7B          | Q4_K_M | tg256@d32k           |      154 |           136 |       1.14 | 2   |
-| Qwen3-1.7B          | Q4_K_M | pg2048,256@d16k      |    1,452 |         1,342 |       1.08 | 2   |
-| Qwen3-1.7B          | Q4_K_M | pg2048,256@d32k      |      958 |           827 |       1.16 | 2   |
-| Qwen3-1.7B          | Q4_K_M | pg8192,512@d16k      |    1,907 |         1,671 |       1.14 | 2   |
-| Qwen3-1.7B          | Q4_K_M | pg8192,512@d32k      |    1,289 |         1,112 |       1.16 | 2   |
-| Qwen3-8B            | Q4_K_M | every required shape |     owed |          owed |       owed | —   |
-| ERNIE-4.5-0.3B-PT   | F16    | every required shape |     owed |          owed |       owed | —   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp512@d0             |    3,883 |         4,149 |       0.94 | 1   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | tg128@d0             |      214 |           242 |       0.88 | 1   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp2@d0               |      224 |           284 |       0.79 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp4@d0               |      277 |           440 |       0.63 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp8@d0               |      435 |           548 |       0.79 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp16@d0              |      480 |           433 |       1.11 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | tg64@d4k             |      182 |           200 |       0.91 | 1   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp4@d4k              |      269 |           260 |       1.03 | 1   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp16k@d0             |    2,294 |         2,494 |       0.92 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp32k@d0             |    1,517 |         1,728 |       0.88 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp512@d16k           |    1,767 |         1,643 |       1.08 | 4   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp512@d32k           |    1,090 |         1,020 |       1.07 | 4   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp2@d16k             |      131 |           156 |       0.84 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp4@d16k             |      159 |           208 |       0.76 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp8@d16k             |      213 |           283 |       0.75 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp16@d16k            |      258 |           287 |       0.90 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp2@d32k             |       84 |           131 |       0.65 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp4@d32k             |      103 |           169 |       0.61 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp8@d32k             |      135 |           244 |       0.55 | 4   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp16@d32k            |      177 |           246 |       0.72 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | tg128@d16k           |      120 |           151 |       0.80 | 4   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | tg128@d32k           |       83 |           117 |       0.71 | 4   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | tg256@d16k           |      120 |           153 |       0.78 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | tg256@d32k           |       79 |           119 |       0.67 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pg2048,256@d16k      |      637 |           774 |       0.82 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pg2048,256@d32k      |      411 |           536 |       0.77 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pg8192,512@d16k      |      783 |           928 |       0.84 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pg8192,512@d32k      |      469 |           653 |       0.72 | 2   |
-| Qwen3-8B            | Q6_K   | pp512@d0             |    3,251 |         3,092 |       1.05 | 1   |
-| Qwen3-8B            | Q6_K   | tg128@d0             |      121 |           118 |       1.02 | 1   |
-| Qwen3-8B            | Q6_K   | pp2@d0               |      165 |           197 |       0.83 | 2   |
-| Qwen3-8B            | Q6_K   | pp4@d0               |      398 |           362 |       1.10 | 2   |
-| Qwen3-8B            | Q6_K   | pp8@d0               |      681 |           506 |       1.34 | 2   |
-| Qwen3-8B            | Q6_K   | pp16@d0              |    1,078 |           504 |       2.14 | 2   |
-| Qwen3-8B            | Q6_K   | tg64@d4k             |      111 |           108 |       1.03 | 1   |
-| Qwen3-8B            | Q6_K   | pp4@d4k              |      297 |           230 |       1.29 | 1   |
-| Qwen3-8B            | Q6_K   | pp16k@d0             |    2,109 |         2,218 |       0.95 | 2   |
-| Qwen3-8B            | Q6_K   | pp32k@d0             |    1,544 |         1,688 |       0.91 | 2   |
-| Qwen3-8B            | Q6_K   | pp2@d16k             |      111 |           120 |       0.92 | 2   |
-| Qwen3-8B            | Q6_K   | pp4@d16k             |      188 |           206 |       0.91 | 2   |
-| Qwen3-8B            | Q6_K   | pp8@d16k             |      247 |           272 |       0.91 | 2   |
-| Qwen3-8B            | Q6_K   | pp16@d16k            |      440 |           271 |       1.62 | 2   |
-| Qwen3-8B            | Q6_K   | pp2@d32k             |       81 |           102 |       0.79 | 2   |
-| Qwen3-8B            | Q6_K   | pp4@d32k             |      107 |           176 |       0.61 | 2   |
-| Qwen3-8B            | Q6_K   | pp8@d32k             |      136 |           241 |       0.56 | 2   |
-| Qwen3-8B            | Q6_K   | pp16@d32k            |      285 |           240 |       1.19 | 2   |
-| Qwen3-8B            | Q6_K   | tg256@d16k           |       88 |            89 |       0.99 | 2   |
-| Qwen3-8B            | Q6_K   | tg256@d32k           |       60 |            72 |       0.84 | 2   |
-| Qwen3-8B            | Q6_K   | pg2048,256@d16k      |      526 |           539 |       0.98 | 2   |
-| Qwen3-8B            | Q6_K   | pg2048,256@d32k      |      325 |           417 |       0.78 | 2   |
-| Qwen3-8B            | Q6_K   | pg8192,512@d16k      |      699 |           729 |       0.96 | 2   |
-| Qwen3-8B            | Q6_K   | pg8192,512@d32k      |      429 |           551 |       0.78 | 2   |
+| Model               | Quant  | Shape           | infr t/s | llama.cpp t/s | infr/llama | Run |
+| ------------------- | ------ | --------------- | -------: | ------------: | ---------: | --- |
+| Qwen3-0.6B          | Q4_K_M | pp512@d0        |   34,940 |        22,061 |      1.584 | 5   |
+| Qwen3-0.6B          | Q4_K_M | tg128@d0        |      666 |           746 |      0.894 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pp2@d0          |      681 |           821 |      0.830 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pp4@d0          |    1,280 |         1,473 |      0.870 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pp8@d0          |    2,210 |         2,196 |      1.006 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pp16@d0         |    3,243 |         2,665 |      1.217 | 5   |
+| Qwen3-0.6B          | Q4_K_M | tg64@d4k        |      511 |           475 |      1.075 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pp4@d4k         |    1,180 |           934 |      1.262 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pp8k@d0         |   23,211 |        14,829 |      1.565 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pp16k@d0        |   15,180 |         9,699 |      1.565 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pp32k@d0        |    8,588 |         5,656 |      1.518 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pp512@d16k      |    8,561 |         4,552 |      1.881 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pp4k@d16k       |    7,905 |         4,858 |      1.627 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pp2@d16k        |      347 |           313 |      1.109 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pp4@d16k        |      582 |           598 |      0.973 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pp8@d16k        |    1,405 |           923 |      1.521 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pp16@d16k       |    2,227 |         1,094 |      2.037 | 5   |
+| Qwen3-0.6B          | Q4_K_M | tg256@d16k      |      281 |           276 |      1.019 | 5   |
+| Qwen3-0.6B          | Q4_K_M | tg128@d16k      |      281 |           276 |       1.02 | 4   |
+| Qwen3-0.6B          | Q4_K_M | pg2048,256@d16k |    1,890 |         1,632 |      1.158 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pg8192,512@d16k |    2,225 |         2,067 |       1.08 | 3   |
+| Qwen3-0.6B          | Q4_K_M | pp512@d32k      |    4,560 |         2,621 |      1.740 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pp4k@d32k       |    4,256 |         2,818 |      1.510 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pp2@d32k        |      278 |           198 |      1.405 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pp4@d32k        |      321 |           375 |      0.857 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pp8@d32k        |      953 |           672 |      1.418 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pp16@d32k       |    1,517 |           834 |      1.820 | 5   |
+| Qwen3-0.6B          | Q4_K_M | tg256@d32k      |      176 |           174 |      1.016 | 5   |
+| Qwen3-0.6B          | Q4_K_M | tg128@d32k      |      177 |           174 |       1.02 | 4   |
+| Qwen3-0.6B          | Q4_K_M | pg2048,256@d32k |    1,152 |         1,016 |      1.134 | 5   |
+| Qwen3-0.6B          | Q4_K_M | pg8192,512@d32k |    1,425 |         1,320 |       1.08 | 3   |
+| Qwen3-1.7B          | Q4_K_M | pp512@d0        |   14,892 |        11,465 |      1.299 | 5   |
+| Qwen3-1.7B          | Q4_K_M | tg128@d0        |      430 |           451 |      0.953 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pp2@d0          |      535 |           585 |      0.914 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pp4@d0          |    1,016 |           984 |      1.033 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pp8@d0          |    1,667 |         1,599 |      1.042 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pp16@d0         |    2,518 |         1,514 |      1.663 | 5   |
+| Qwen3-1.7B          | Q4_K_M | tg64@d4k        |      358 |           339 |      1.056 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pp4@d4k         |      938 |           657 |      1.427 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pp8k@d0         |   13,324 |         8,955 |      1.488 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pp16k@d0        |   10,174 |         6,781 |      1.500 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pp32k@d0        |    6,686 |         4,519 |      1.480 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pp512@d16k      |    6,541 |         3,742 |      1.748 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pp4k@d16k       |    6,273 |         3,983 |      1.575 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pp2@d16k        |      368 |           241 |      1.526 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pp4@d16k        |      491 |           436 |      1.126 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pp8@d16k        |    1,163 |           735 |      1.583 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pp16@d16k       |    1,852 |           782 |      2.368 | 5   |
+| Qwen3-1.7B          | Q4_K_M | tg256@d16k      |      225 |           224 |      1.004 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pg2048,256@d16k |    1,525 |         1,335 |      1.143 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pg8192,512@d16k |    1,907 |         1,671 |       1.14 | 2   |
+| Qwen3-1.7B          | Q4_K_M | pp512@d32k      |    3,852 |         2,343 |      1.644 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pp4k@d32k       |    3,715 |         2,510 |      1.480 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pp2@d32k        |      243 |           179 |      1.356 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pp4@d32k        |      300 |           331 |      0.905 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pp8@d32k        |      865 |           573 |      1.509 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pp16@d32k       |    1,330 |           641 |      2.073 | 5   |
+| Qwen3-1.7B          | Q4_K_M | tg256@d32k      |      154 |           135 |      1.138 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pg2048,256@d32k |    1,008 |           824 |      1.223 | 5   |
+| Qwen3-1.7B          | Q4_K_M | pg8192,512@d32k |    1,289 |         1,112 |       1.16 | 2   |
+| Qwen3-8B            | Q4_K_M | pp512@d0        |    3,902 |         3,131 |      1.246 | 5   |
+| Qwen3-8B            | Q4_K_M | tg128@d0        |      146 |           143 |      1.023 | 5   |
+| Qwen3-8B            | Q4_K_M | pp2@d0          |      244 |           242 |      1.008 | 5   |
+| Qwen3-8B            | Q4_K_M | pp4@d0          |      450 |           415 |      1.083 | 5   |
+| Qwen3-8B            | Q4_K_M | pp8@d0          |      749 |           672 |      1.114 | 5   |
+| Qwen3-8B            | Q4_K_M | pp16@d0         |    1,035 |           651 |      1.591 | 5   |
+| Qwen3-8B            | Q4_K_M | tg64@d4k        |      132 |           127 |      1.040 | 5   |
+| Qwen3-8B            | Q4_K_M | pp4@d4k         |      360 |           256 |      1.404 | 5   |
+| Qwen3-8B            | Q4_K_M | pp8k@d0         |    3,214 |         2,723 |      1.180 | 5   |
+| Qwen3-8B            | Q4_K_M | pp16k@d0        |    2,637 |         2,285 |      1.154 | 5   |
+| Qwen3-8B            | Q4_K_M | pp32k@d0        |    1,926 |         1,723 |      1.117 | 5   |
+| Qwen3-8B            | Q4_K_M | pp512@d16k      |    1,986 |         1,505 |      1.320 | 5   |
+| Qwen3-8B            | Q4_K_M | pp4k@d16k       |    1,822 |         1,591 |      1.145 | 5   |
+| Qwen3-8B            | Q4_K_M | pp2@d16k        |      147 |           131 |      1.127 | 5   |
+| Qwen3-8B            | Q4_K_M | pp4@d16k        |      207 |           224 |      0.926 | 5   |
+| Qwen3-8B            | Q4_K_M | pp8@d16k        |      497 |           346 |      1.439 | 5   |
+| Qwen3-8B            | Q4_K_M | pp16@d16k       |      624 |           322 |      1.938 | 5   |
+| Qwen3-8B            | Q4_K_M | tg256@d16k      |      101 |           101 |      0.997 | 5   |
+| Qwen3-8B            | Q4_K_M | pg2048,256@d16k |      623 |           590 |      1.057 | 5   |
+| Qwen3-8B            | Q4_K_M | pp512@d32k      |    1,283 |         1,041 |      1.233 | 5   |
+| Qwen3-8B            | Q4_K_M | pp4k@d32k       |    1,196 |         1,093 |      1.094 | 5   |
+| Qwen3-8B            | Q4_K_M | pp2@d32k        |     96.1 |           109 |      0.883 | 5   |
+| Qwen3-8B            | Q4_K_M | pp4@d32k        |      114 |           190 |      0.600 | 5   |
+| Qwen3-8B            | Q4_K_M | pp8@d32k        |      393 |           286 |      1.375 | 5   |
+| Qwen3-8B            | Q4_K_M | pp16@d32k       |      487 |           274 |      1.781 | 5   |
+| Qwen3-8B            | Q4_K_M | tg256@d32k      |     66.1 |          79.0 |      0.836 | 5   |
+| Qwen3-8B            | Q4_K_M | pg2048,256@d32k |      365 |           444 |      0.824 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp512@d0        |   16,972 |        37,668 |      0.451 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | tg128@d0        |      365 |           702 |      0.520 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp2@d0          |      163 |           945 |      0.172 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp4@d0          |      329 |         1,560 |      0.211 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp8@d0          |      642 |         2,576 |      0.249 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp16@d0         |    1,165 |         4,515 |      0.258 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | tg64@d4k        |      334 |           630 |      0.530 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp4@d4k         |      377 |         1,167 |      0.323 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp8k@d0         |   16,428 |        26,229 |      0.626 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp16k@d0        |   13,180 |        17,309 |      0.761 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp32k@d0        |    9,536 |        10,085 |      0.946 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp512@d16k      |    8,622 |         7,357 |      1.172 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp4k@d16k       |    8,990 |         8,350 |      1.077 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp2@d16k        |      159 |           530 |      0.300 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp4@d16k        |      249 |           909 |      0.273 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp8@d16k        |      461 |         1,410 |      0.327 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp16@d16k       |      763 |         1,757 |      0.434 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | tg256@d16k      |      253 |           489 |      0.517 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pg2048,256@d16k |    1,873 |         3,093 |      0.605 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp512@d32k      |    5,805 |         4,291 |      1.353 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp4k@d32k       |    5,745 |         4,806 |      1.195 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp2@d32k        |      137 |           442 |      0.309 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp4@d32k        |      247 |           712 |      0.346 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp8@d32k        |      413 |         1,016 |      0.407 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pp16@d32k       |      552 |         1,200 |      0.460 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | tg256@d32k      |      245 |           390 |      0.629 | 5   |
+| ERNIE-4.5-0.3B-PT   | F16    | pg2048,256@d32k |    1,655 |         2,149 |      0.770 | 5   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp512@d0        |    3,883 |         4,149 |       0.94 | 1   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | tg128@d0        |      214 |           242 |       0.88 | 1   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp2@d0          |      224 |           284 |       0.79 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp4@d0          |      277 |           440 |       0.63 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp8@d0          |      435 |           548 |       0.79 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp16@d0         |      480 |           433 |       1.11 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | tg64@d4k        |      182 |           200 |       0.91 | 1   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp4@d4k         |      269 |           260 |       1.03 | 1   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp16k@d0        |    2,294 |         2,494 |       0.92 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp32k@d0        |    1,517 |         1,728 |       0.88 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp512@d16k      |    1,767 |         1,643 |       1.08 | 4   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp512@d32k      |    1,090 |         1,020 |       1.07 | 4   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp2@d16k        |      131 |           156 |       0.84 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp4@d16k        |      159 |           208 |       0.76 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp8@d16k        |      213 |           283 |       0.75 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp16@d16k       |      258 |           287 |       0.90 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp2@d32k        |       84 |           131 |       0.65 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp4@d32k        |      103 |           169 |       0.61 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp8@d32k        |      135 |           244 |       0.55 | 4   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp16@d32k       |      177 |           246 |       0.72 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | tg128@d16k      |      120 |           151 |       0.80 | 4   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | tg128@d32k      |       83 |           117 |       0.71 | 4   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | tg256@d16k      |      120 |           153 |       0.78 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | tg256@d32k      |       79 |           119 |       0.67 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pg2048,256@d16k |      637 |           774 |       0.82 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pg2048,256@d32k |      411 |           536 |       0.77 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pg8192,512@d16k |      783 |           928 |       0.84 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pg8192,512@d32k |      469 |           653 |       0.72 | 2   |
+| Qwen3-8B            | Q6_K   | pp512@d0        |    3,251 |         3,092 |       1.05 | 1   |
+| Qwen3-8B            | Q6_K   | tg128@d0        |      121 |           118 |       1.02 | 1   |
+| Qwen3-8B            | Q6_K   | pp2@d0          |      165 |           197 |       0.83 | 2   |
+| Qwen3-8B            | Q6_K   | pp4@d0          |      398 |           362 |       1.10 | 2   |
+| Qwen3-8B            | Q6_K   | pp8@d0          |      681 |           506 |       1.34 | 2   |
+| Qwen3-8B            | Q6_K   | pp16@d0         |    1,078 |           504 |       2.14 | 2   |
+| Qwen3-8B            | Q6_K   | tg64@d4k        |      111 |           108 |       1.03 | 1   |
+| Qwen3-8B            | Q6_K   | pp4@d4k         |      297 |           230 |       1.29 | 1   |
+| Qwen3-8B            | Q6_K   | pp16k@d0        |    2,109 |         2,218 |       0.95 | 2   |
+| Qwen3-8B            | Q6_K   | pp32k@d0        |    1,544 |         1,688 |       0.91 | 2   |
+| Qwen3-8B            | Q6_K   | pp2@d16k        |      111 |           120 |       0.92 | 2   |
+| Qwen3-8B            | Q6_K   | pp4@d16k        |      188 |           206 |       0.91 | 2   |
+| Qwen3-8B            | Q6_K   | pp8@d16k        |      247 |           272 |       0.91 | 2   |
+| Qwen3-8B            | Q6_K   | pp16@d16k       |      440 |           271 |       1.62 | 2   |
+| Qwen3-8B            | Q6_K   | pp2@d32k        |       81 |           102 |       0.79 | 2   |
+| Qwen3-8B            | Q6_K   | pp4@d32k        |      107 |           176 |       0.61 | 2   |
+| Qwen3-8B            | Q6_K   | pp8@d32k        |      136 |           241 |       0.56 | 2   |
+| Qwen3-8B            | Q6_K   | pp16@d32k       |      285 |           240 |       1.19 | 2   |
+| Qwen3-8B            | Q6_K   | tg256@d16k      |       88 |            89 |       0.99 | 2   |
+| Qwen3-8B            | Q6_K   | tg256@d32k      |       60 |            72 |       0.84 | 2   |
+| Qwen3-8B            | Q6_K   | pg2048,256@d16k |      526 |           539 |       0.98 | 2   |
+| Qwen3-8B            | Q6_K   | pg2048,256@d32k |      325 |           417 |       0.78 | 2   |
+| Qwen3-8B            | Q6_K   | pg8192,512@d16k |      699 |           729 |       0.96 | 2   |
+| Qwen3-8B            | Q6_K   | pg8192,512@d32k |      429 |           551 |       0.78 | 2   |
 
 ### Runs
 
@@ -162,22 +214,21 @@ files.
    - Arm order: not recorded.
    - Load: in the table under run 3.
    - Ubatch: each tool's default (the raw output prints `ubatch: tool-default`).
-3. **2026-12-12, depth rerun, Qwen3-0.6B, taken under load and to be
-   re-measured.** Same builds, driver, command, reps and ubatch as run 2, under
-   its own `gatr perf` lock. It started at a 1-minute load of 9.95, which fell
-   to 1.10 by the end. Its own shallow sweep (`Vulkan0-q06deep.sweep.txt`, load
-   16.40 at the start and 9.95 at the end) is not used in the table: `pp512`
-   35,920 vs 20,828, `tg128` 659 vs 740, `tg64@d4096` 502 vs 478, `pp4@d4096`
-   1,152 vs 878 t/s. Rerun at a load below 1 (`docs/backlog.md`,
-   `B-TUNABLE-KERNEL-SHAPES`).
+3. **2026-12-12, depth rerun, Qwen3-0.6B, `pg8192,512@d16k` and `@d32k`, taken
+   under load; only `@d16k` is to be re-measured.** Same builds, driver,
+   command, reps and ubatch as run 2, under its own `gatr perf` lock. It started
+   at a 1-minute load of 9.95, which fell to 1.10 by the end. `@d32k` is not
+   re-measured: plan 40 drops `pg8192,512@d32k`, as 32768 + 8704 exceeds Qwen3's
+   40,960-token trained context. Rerun `@d16k` at a load below 1
+   (`docs/backlog.md`, `B-TUNABLE-KERNEL-SHAPES`).
 
    The 1-minute load (`/proc/loadavg`, read by the harness script before and
-   after each run), runs 1 to 3:
+   after each run), for the runs whose rows still cite them:
 
    | Model       | Shallow sweep start (run 1) | Depth run start (runs 2, 3) | Depth run end |
    | ----------- | --------------------------: | --------------------------: | ------------: |
-   | 0.6B        |                        2.52 |                        9.95 |          1.10 |
-   | 1.7B        |                        1.22 |                        0.80 |          0.57 |
+   | 0.6B        |                           — |                        9.95 |          1.10 |
+   | 1.7B        |                           — |                        0.80 |          0.57 |
    | 8B Q6_K     |                        0.37 |                        0.89 |          0.32 |
    | 30B-A3B MoE |                        0.68 |                        2.17 |          0.27 |
 
@@ -211,6 +262,142 @@ files.
    | Qwen3-30B-A3B pp512@d32k | 1090.04 / 1089.89 | 1019.61 / 1019.69      | 1.069 |
    | Qwen3-30B-A3B tg128@d32k | 82.60 / 82.62     | 116.93 / 117.29        | 0.705 |
    | Qwen3-30B-A3B pp8@d32k   | 134.85 / 135.84   | 245.71 / 242.81        | 0.554 |
+
+5. **2026-12-21, `--standard` sweep, Qwen3-0.6B, Qwen3-1.7B, Qwen3-8B Q4_K_M and
+   ERNIE-4.5-0.3B-PT F16.**
+   - infr: release at `f8907437`.
+   - llama.cpp: build `89a6a470` (number 3138),
+     `ref/llama.cpp/build-vulkan/bin/llama-bench`
+     (`-DGGML_VULKAN=ON -DBUILD_SHARED_LIBS=OFF`, release, static; from that
+     build directory's `CMakeCache.txt`: `CMAKE_BUILD_TYPE=Release`,
+     `BUILD_SHARED_LIBS=OFF`, `GGML_VULKAN=ON`).
+   - Driver: Mesa RADV 26.3.2, `--dev Vulkan0`; kernel `7.3.9-arch1-1`. Source:
+     `/var/log/pacman.log` (`mesa` and `vulkan-radeon` 26.3.2-1 and `linux`
+     7.3.9.arch1-1 installed 2026-12-18; no later upgrade of either) and
+     `uptime -s` (boot 2026-12-18 00:12:37 +0800, after that upgrade).
+   - Models: `unsloth/Qwen3-0.6B-GGUF`, `unsloth/Qwen3-1.7B-GGUF`,
+     `unsloth/Qwen3-8B-GGUF` (all `Q4_K_M`) and
+     `unsloth/ERNIE-4.5-0.3B-PT-GGUF:F16`.
+   - Command:
+     `infr compare --standard <models> --dev Vulkan0 -r 3 --llama-bench ref/llama.cpp/build-vulkan/bin/llama-bench`.
+   - Arm order: ABBA, 2 rounds per cell. Reps: `-r 3` after each tool's warm-up.
+   - Load: under `gatr perf` (start 2026-12-21T08:24:31Z, end 09:16:58Z);
+     1-minute load 0.89 at the start and 0.49 at the end, and 0.12 to 3.25 at
+     the start of individual cells (in the table below).
+   - Ubatch: `infr` 1024, `llama-bench` 512; KV `k f16 v f16` on every model.
+   - Ratios are the three-decimal ones `infr compare` printed. Per-rep spread
+     and the 1-minute load at each cell's start, verbatim from its output:
+
+   | Model             | Shape           | infr reps (min-max) | llama.cpp reps (min-max) | 1-min load |
+   | ----------------- | --------------- | ------------------: | -----------------------: | ---------: |
+   | Qwen3-0.6B        | pp512@d0        |         29243-38685 |              12561-26065 |       0.89 |
+   | Qwen3-0.6B        | tg128@d0        |             664-669 |                  705-771 |       0.90 |
+   | Qwen3-0.6B        | pp2@d0          |             649-712 |                  809-829 |       0.90 |
+   | Qwen3-0.6B        | pp4@d0          |           1146-1317 |                1457-1491 |       0.91 |
+   | Qwen3-0.6B        | pp8@d0          |           2042-2355 |                2097-2356 |       0.91 |
+   | Qwen3-0.6B        | pp16@d0         |           3109-3475 |                2041-3186 |       0.91 |
+   | Qwen3-0.6B        | tg64@d4k        |             509-514 |                  468-482 |       0.91 |
+   | Qwen3-0.6B        | pp4@d4k         |           1095-1273 |                 715-1033 |       0.92 |
+   | Qwen3-0.6B        | pp8k@d0         |         23055-23328 |              14815-14843 |       0.92 |
+   | Qwen3-0.6B        | pp16k@d0        |         15135-15205 |                9680-9714 |       0.86 |
+   | Qwen3-0.6B        | pp32k@d0        |           8565-8619 |                5653-5661 |       0.69 |
+   | Qwen3-0.6B        | pp512@d16k      |           8421-8622 |                4397-4644 |       0.42 |
+   | Qwen3-0.6B        | pp4k@d16k       |           7861-7957 |                4835-4872 |       1.77 |
+   | Qwen3-0.6B        | pp2@d16k        |             290-393 |                  275-357 |       1.42 |
+   | Qwen3-0.6B        | pp4@d16k        |             561-600 |                  525-669 |       1.30 |
+   | Qwen3-0.6B        | pp8@d16k        |           1321-1476 |                  876-999 |       1.26 |
+   | Qwen3-0.6B        | pp16@d16k       |           2024-2326 |                1057-1116 |       1.24 |
+   | Qwen3-0.6B        | tg256@d16k      |             281-281 |                  275-276 |       1.13 |
+   | Qwen3-0.6B        | pg2048,256@d16k |           1886-1893 |                1626-1634 |       0.95 |
+   | Qwen3-0.6B        | pp512@d32k      |           4528-4607 |                2563-2661 |       0.62 |
+   | Qwen3-0.6B        | pp4k@d32k       |           4243-4270 |                2801-2833 |       1.42 |
+   | Qwen3-0.6B        | pp2@d32k        |             267-288 |                  189-207 |       2.24 |
+   | Qwen3-0.6B        | pp4@d32k        |             316-330 |                  355-403 |       1.67 |
+   | Qwen3-0.6B        | pp8@d32k        |             877-989 |                  634-720 |       1.17 |
+   | Qwen3-0.6B        | pp16@d32k       |           1486-1556 |                  773-876 |       0.91 |
+   | Qwen3-0.6B        | tg256@d32k      |             176-177 |                  173-174 |       0.74 |
+   | Qwen3-0.6B        | pg2048,256@d32k |           1150-1153 |                1015-1017 |       0.58 |
+   | Qwen3-1.7B        | pp512@d0        |         14622-15513 |              11306-11674 |       0.93 |
+   | Qwen3-1.7B        | tg128@d0        |             429-431 |                  442-457 |       1.02 |
+   | Qwen3-1.7B        | pp2@d0          |             495-563 |                  567-615 |       0.94 |
+   | Qwen3-1.7B        | pp4@d0          |            979-1037 |                 927-1065 |       0.94 |
+   | Qwen3-1.7B        | pp8@d0          |           1601-1727 |                1437-1761 |       0.94 |
+   | Qwen3-1.7B        | pp16@d0         |           2393-2665 |                1334-1662 |       0.94 |
+   | Qwen3-1.7B        | tg64@d4k        |             357-358 |                  334-342 |       0.94 |
+   | Qwen3-1.7B        | pp4@d4k         |             918-953 |                  493-745 |       0.86 |
+   | Qwen3-1.7B        | pp8k@d0         |         13272-13358 |                8945-8960 |       0.79 |
+   | Qwen3-1.7B        | pp16k@d0        |         10147-10190 |                6775-6789 |       0.62 |
+   | Qwen3-1.7B        | pp32k@d0        |           6680-6692 |                4516-4523 |       0.43 |
+   | Qwen3-1.7B        | pp512@d16k      |           6440-6611 |                3550-3825 |       0.81 |
+   | Qwen3-1.7B        | pp4k@d16k       |           6256-6299 |                3961-3994 |       0.71 |
+   | Qwen3-1.7B        | pp2@d16k        |             358-381 |                  227-262 |       0.58 |
+   | Qwen3-1.7B        | pp4@d16k        |             426-536 |                  416-456 |       0.64 |
+   | Qwen3-1.7B        | pp8@d16k        |           1143-1204 |                  699-769 |       0.54 |
+   | Qwen3-1.7B        | pp16@d16k       |           1821-1888 |                  758-815 |       0.42 |
+   | Qwen3-1.7B        | tg256@d16k      |             224-225 |                  223-224 |       0.36 |
+   | Qwen3-1.7B        | pg2048,256@d16k |           1518-1530 |                1333-1337 |       0.36 |
+   | Qwen3-1.7B        | pp512@d32k      |           3807-3882 |                2296-2370 |       0.20 |
+   | Qwen3-1.7B        | pp4k@d32k       |           3706-3741 |                2499-2516 |       0.32 |
+   | Qwen3-1.7B        | pp2@d32k        |             218-257 |                  168-192 |       0.72 |
+   | Qwen3-1.7B        | pp4@d32k        |             298-302 |                  314-357 |       0.75 |
+   | Qwen3-1.7B        | pp8@d32k        |             828-882 |                  553-592 |       0.72 |
+   | Qwen3-1.7B        | pp16@d32k       |           1222-1380 |                  608-659 |       0.54 |
+   | Qwen3-1.7B        | tg256@d32k      |             153-154 |                  135-135 |       0.33 |
+   | Qwen3-1.7B        | pg2048,256@d32k |           1007-1009 |                  822-825 |       0.27 |
+   | Qwen3-8B          | pp512@d0        |           3797-3980 |                3045-3206 |       0.57 |
+   | Qwen3-8B          | tg128@d0        |             146-146 |                  142-143 |       0.71 |
+   | Qwen3-8B          | pp2@d0          |             241-247 |                  217-268 |       0.63 |
+   | Qwen3-8B          | pp4@d0          |             440-461 |                  369-447 |       1.06 |
+   | Qwen3-8B          | pp8@d0          |             720-783 |                  593-734 |       1.06 |
+   | Qwen3-8B          | pp16@d0         |            979-1086 |                  604-688 |       1.29 |
+   | Qwen3-8B          | tg64@d4k        |             132-132 |                  127-128 |       1.29 |
+   | Qwen3-8B          | pp4@d4k         |             343-375 |                  237-271 |       3.25 |
+   | Qwen3-8B          | pp8k@d0         |           3208-3222 |                2723-2724 |       3.07 |
+   | Qwen3-8B          | pp16k@d0        |           2634-2640 |                2284-2287 |       1.56 |
+   | Qwen3-8B          | pp32k@d0        |           1924-1928 |                1721-1726 |       0.81 |
+   | Qwen3-8B          | pp512@d16k      |           1969-2004 |                1470-1519 |       0.73 |
+   | Qwen3-8B          | pp4k@d16k       |           1817-1828 |                1588-1595 |       0.54 |
+   | Qwen3-8B          | pp2@d16k        |             146-149 |                  123-137 |       0.39 |
+   | Qwen3-8B          | pp4@d16k        |             204-210 |                  211-228 |       0.29 |
+   | Qwen3-8B          | pp8@d16k        |             475-510 |                  316-365 |       0.30 |
+   | Qwen3-8B          | pp16@d16k       |             614-639 |                  271-348 |       0.23 |
+   | Qwen3-8B          | tg256@d16k      |             101-101 |                  101-102 |       1.11 |
+   | Qwen3-8B          | pg2048,256@d16k |             623-624 |                  589-591 |       0.74 |
+   | Qwen3-8B          | pp512@d32k      |           1275-1295 |                1031-1048 |       0.43 |
+   | Qwen3-8B          | pp4k@d32k       |           1195-1197 |                1090-1095 |       0.38 |
+   | Qwen3-8B          | pp2@d32k        |           95.5-97.2 |                  102-114 |       0.77 |
+   | Qwen3-8B          | pp4@d32k        |             114-115 |                  183-195 |       0.30 |
+   | Qwen3-8B          | pp8@d32k        |             356-407 |                  273-294 |       1.20 |
+   | Qwen3-8B          | pp16@d32k       |             483-490 |                  264-282 |       0.69 |
+   | Qwen3-8B          | tg256@d32k      |           66.0-66.3 |                78.9-79.2 |       0.30 |
+   | Qwen3-8B          | pg2048,256@d32k |             365-366 |                  443-444 |       0.29 |
+   | ERNIE-4.5-0.3B-PT | pp512@d0        |         16578-17556 |              29146-44955 |       0.12 |
+   | ERNIE-4.5-0.3B-PT | tg128@d0        |             363-369 |                  672-719 |       0.19 |
+   | ERNIE-4.5-0.3B-PT | pp2@d0          |             148-175 |                  936-950 |       0.17 |
+   | ERNIE-4.5-0.3B-PT | pp4@d0          |             307-350 |                1540-1575 |       0.17 |
+   | ERNIE-4.5-0.3B-PT | pp8@d0          |             595-690 |                2532-2651 |       0.17 |
+   | ERNIE-4.5-0.3B-PT | pp16@d0         |           1079-1252 |                4398-4722 |       0.17 |
+   | ERNIE-4.5-0.3B-PT | tg64@d4k        |             330-336 |                  600-644 |       0.17 |
+   | ERNIE-4.5-0.3B-PT | pp4@d4k         |             365-385 |                 953-1267 |       0.16 |
+   | ERNIE-4.5-0.3B-PT | pp8k@d0         |         16081-16703 |              25636-26694 |       0.16 |
+   | ERNIE-4.5-0.3B-PT | pp16k@d0        |         13096-13510 |              17227-17362 |       0.21 |
+   | ERNIE-4.5-0.3B-PT | pp32k@d0        |           9486-9631 |              10074-10093 |       0.23 |
+   | ERNIE-4.5-0.3B-PT | pp512@d16k      |           8567-8671 |                7167-7602 |       0.27 |
+   | ERNIE-4.5-0.3B-PT | pp4k@d16k       |           8970-9002 |                8151-8565 |       0.38 |
+   | ERNIE-4.5-0.3B-PT | pp2@d16k        |             127-186 |                  405-595 |       0.39 |
+   | ERNIE-4.5-0.3B-PT | pp4@d16k        |             219-272 |                 725-1007 |       0.36 |
+   | ERNIE-4.5-0.3B-PT | pp8@d16k        |             427-482 |                1177-1548 |       0.31 |
+   | ERNIE-4.5-0.3B-PT | pp16@d16k       |             737-854 |                1634-1823 |       0.28 |
+   | ERNIE-4.5-0.3B-PT | tg256@d16k      |             253-254 |                  483-496 |       0.34 |
+   | ERNIE-4.5-0.3B-PT | pg2048,256@d16k |           1870-1876 |                3076-3123 |       0.26 |
+   | ERNIE-4.5-0.3B-PT | pp512@d32k      |           5787-5821 |                4108-4358 |       0.19 |
+   | ERNIE-4.5-0.3B-PT | pp4k@d32k       |           5734-5758 |                4753-4855 |       0.95 |
+   | ERNIE-4.5-0.3B-PT | pp2@d32k        |             123-144 |                  357-505 |       0.74 |
+   | ERNIE-4.5-0.3B-PT | pp4@d32k        |             239-254 |                  598-815 |       1.68 |
+   | ERNIE-4.5-0.3B-PT | pp8@d32k        |             384-441 |                 884-1109 |       1.37 |
+   | ERNIE-4.5-0.3B-PT | pp16@d32k       |             548-558 |                1013-1304 |       1.07 |
+   | ERNIE-4.5-0.3B-PT | tg256@d32k      |             244-246 |                  389-392 |       0.91 |
+   | ERNIE-4.5-0.3B-PT | pg2048,256@d32k |           1652-1659 |                2140-2154 |       0.67 |
 
 How far single short-turn cells reproduce, from the `.cells.txt` re-runs:
 [`../benchmarking.md`](../benchmarking.md), "Short-turn cells re-run one at a

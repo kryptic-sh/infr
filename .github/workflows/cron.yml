@@ -49,13 +49,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Pinned: `deny.toml`'s gates were written and verified against this
-      # version, and cargo-deny changes what its checks mean between minors.
-      # A prebuilt binary rather than `cargo install` — nothing here needs to
-      # compile it, and it is the difference between seconds and minutes.
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      # version, and cargo-deny changes what its checks mean between minors, so
+      # the action's own default version is not used. The action installs a
+      # prebuilt binary and runs `cargo deny --all-features check`.
+      - uses: kryptic-sh/actions/cargo-deny@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
-          tool: cargo-deny@0.19.7
-      - run: cargo deny --all-features check
+          version: 0.19.7
 
   # Miri: the undefined-behaviour interpreter, over the one part of this tree it
   # can actually reach.
@@ -110,27 +109,24 @@ jobs:
     # quietly burning a six-hour runner.
     timeout-minutes: 45
     env:
-      MIRIFLAGS:
-        -Zmiri-disable-isolation -Zmiri-tree-borrows -Zmiri-ignore-leaks
-      # The repo's `rust-toolchain.toml` names `stable`; this outranks it, so
-      # every step here runs nightly whatever the setup action leaves behind.
-      RUSTUP_TOOLCHAIN: nightly
+      # The miri action has no `rustflags` input and its setup step exports no
+      # `RUSTFLAGS` of its own, so the job sets it.
+      RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # No glslc step, unlike every job in ci.yml: `infr-cpu`'s graph does not
       # include `infr-vulkan`, so nothing here compiles a shader.
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      #
+      # The action installs nightly with `miri`, builds miri's sysroot and runs
+      # each line of `tests` as `cargo +nightly miri test <line>`; `+nightly`
+      # outranks the repo's `rust-toolchain.toml`, which names `stable`.
+      # `cache-key` keeps this job's rust-cache entry apart from ci.yml's stable
+      # ones. The action builds miri's sysroot with `CARGO_BUILD_WARNINGS=warn`
+      # and runs the tests under its default, `deny`.
+      - uses: kryptic-sh/actions/miri@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
-          toolchain: nightly
-          components: miri
-          cache: false
-          rustflags: -D warnings
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Its own cache: a miri sysroot build shares nothing with the stable
-          # artifacts ci.yml caches.
-          shared-key: miri
-      - run: cargo miri setup
-      # Quoted: a plain YAML scalar ending in `:` parses as a mapping key.
-      - run: 'cargo miri test -p infr-cpu pool::'
-      - run: 'cargo miri test -p infr-core hostpager::'
+          miriflags: -Zmiri-disable-isolation -Zmiri-tree-borrows -Zmiri-ignore-leaks
+          cache-key: miri
+          tests: |
+            -p infr-cpu pool::
+            -p infr-core hostpager::

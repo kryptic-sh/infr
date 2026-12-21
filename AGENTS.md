@@ -158,11 +158,15 @@ on every command. Run GPU commands one at a time.
 - Run what CI runs before pushing: `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets --locked -- -D warnings`,
   `cargo nextest run --workspace --locked`, and
-  `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`. The
-  docs job fails on a public item's doc linking to a private one.
-- CI updates to the latest stable Rust (`rustup update --no-self-update stable`)
-  before running checks; run `rustup check` locally so your clippy pass is not
-  behind CI's lints.
+  `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`, and
+  `cargo machete`. The docs job fails on a public item's doc linking to a
+  private one.
+- CI updates to the latest stable Rust (the `kryptic-sh/actions/rust-setup` step
+  syncs the channel `rust-toolchain.toml` names) before running checks; run
+  `rustup check` locally so your clippy pass is not behind CI's lints.
+- CI also runs `cargo machete` (unused dependencies) in its own `machete` job. A
+  dependency used only through a macro's expansion goes under
+  `[package.metadata.cargo-machete] ignored` with a comment saying where.
 - Apple (`aarch64-apple-darwin`, covering the pure-Rust crates including
   `infr-metal` — matching `.github/workflows/ci.yml`'s `metal-check` job) and
   Windows (`x86_64-pc-windows-msvc`) `cfg` arms can be clippy-checked from Linux
@@ -178,7 +182,10 @@ on every command. Run GPU commands one at a time.
 - macOS CI blocks a release, not a slice. On a push to `main`, a macOS job that
   fails or never gets a runner does not hold the slice back unless the change is
   macOS- or Metal-specific; do not wait for it or rerun it. On a `v*` tag every
-  macOS job must pass before anything is published.
+  macOS job must pass before anything is published. Likewise a `CI verdict` that
+  is red or pending only because of the `macos` job (a failure or no runner)
+  does not hold a slice that is not macOS- or Metal-specific; it still blocks a
+  release.
 
 ## How work is run
 

@@ -1196,7 +1196,6 @@ dependencies = [
 name = "infr-cpu"
 version = "0.9.1"
 dependencies = [
- "anyhow",
  "bytemuck",
  "half",
  "infr-core",
@@ -1225,8 +1224,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
- "tracing",
 ]
 
 [[package]]
@@ -1242,7 +1239,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "thiserror 2.0.21",
  "tracing",
 ]
 
@@ -1307,7 +1303,6 @@ dependencies = [
 name = "infr-prof"
 version = "0.9.1"
 dependencies = [
- "proc-macro2",
  "quote",
  "syn 2.0.119",
 ]
@@ -1365,7 +1360,6 @@ dependencies = [
  "memmap2",
  "rayon",
  "rngr",
- "thiserror 2.0.21",
  "toml",
  "tracing",
 ]

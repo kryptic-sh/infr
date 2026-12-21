@@ -7,9 +7,22 @@ on:
   pull_request:
   workflow_dispatch: {}
 
+# A superseded run is cancelled only where that is safe. Each pull request has
+# one group and the pushes to a branch share another, so a newer push cancels
+# the older queued or running run. That includes a push to `main` while the bump
+# commit of a release is still being checked: push nothing to `main` between a
+# bump commit and its tag. A tag push is the release and must finish, and a
+# `workflow_dispatch` is started by hand, so both get their own group per ref
+# and sha and are never cancelled.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  group: >-
+    ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' &&
+    github.event.pull_request.number || (github.event_name == 'push' &&
+    github.ref_type == 'branch' && github.ref) || format('{0}-{1}',
+    github.ref, github.sha) }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' || (github.event_name == 'push' &&
+    github.ref_type == 'branch') }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -46,13 +59,11 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
-          toolchain: stable
           components: rustfmt
           cache: false
           rustflags: -D warnings
-      - run: rustup update --no-self-update stable
       - run: cargo fmt --all -- --check
 
   clippy:
@@ -67,13 +78,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
-          toolchain: stable
           components: clippy
           cache: false
           rustflags: -D warnings
-      - run: rustup update --no-self-update stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # `infr-llama`'s `mutations` feature (the planted-bug hooks of
@@ -109,12 +118,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
-          toolchain: stable
           cache: false
           rustflags: -D warnings
-      - run: rustup update --no-self-update stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo doc --workspace --no-deps --locked --keep-going
         env:
@@ -124,18 +131,31 @@ jobs:
   # RustSec advisories against `Cargo.lock`, on every change. `cargo audit`
   # fetches the advisory DB itself and fails only on a vulnerability: an
   # unmaintained or yanked crate is a warning. `cron.yml`'s cargo-deny run
-  # rechecks a quiet tree weekly.
+  # rechecks a quiet tree weekly. The action installs a prebuilt binary at its
+  # own pinned version (its `version` input).
   audit:
     name: cargo audit
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # A prebuilt binary rather than `cargo install`, as for cargo-deny.
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: kryptic-sh/actions/cargo-audit@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+
+  # A dependency no source file names. A crate used only through a macro's
+  # expansion is listed under `[package.metadata.cargo-machete]` in its
+  # manifest, with the reason. A job of its own, so a finding cannot skip the
+  # steps of `test`; nothing is built, so it needs no glslc or cache.
+  machete:
+    name: cargo machete (unused dependencies)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
-          tool: cargo-audit
-      - run: cargo audit
+          cache: false
+          rustflags: -D warnings
+      - uses: kryptic-sh/actions/machete@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
 
   # Linux and Windows; macOS is the `macos` job.
   test:
@@ -148,12 +168,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
-          toolchain: stable
           cache: false
           rustflags: -D warnings
-      - run: rustup update --no-self-update stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
@@ -277,12 +295,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
-          toolchain: stable
           cache: false
           rustflags: -D warnings
-      - run: rustup update --no-self-update stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Cache the downloaded GGUFs across runs. The key encodes the exact model
       # set + quant, so it only re-downloads when that list changes (bump the
@@ -364,12 +380,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
-          toolchain: stable
           cache: false
           rustflags: -D warnings
-      - run: rustup update --no-self-update stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --workspace --locked
 
@@ -391,15 +405,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
-          toolchain: stable
-          target: aarch64-apple-darwin
+          targets: aarch64-apple-darwin
           components: clippy
           cache: false
           rustflags: -D warnings
-      - run: rustup update --no-self-update stable
-      - run: rustup target add aarch64-apple-darwin
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run:
           cargo clippy -p infr-plat -p infr-prof -p infr-prof-rt -p infr-core -p
@@ -436,14 +447,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
-          toolchain: stable
-          target: aarch64-unknown-linux-gnu
+          targets: aarch64-unknown-linux-gnu
           cache: false
           rustflags: -D warnings
-      - run: rustup update --no-self-update stable
-      - run: rustup target add aarch64-unknown-linux-gnu
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -461,7 +469,7 @@ jobs:
           aarch64-unknown-linux-gnu.2.28
 
   # macOS, in ONE job: clippy, the whole test suite and the Metal parity suite, the packaging of
-  # both Apple release targets (a dry run on every non-PR push and manual run, the upload on a `v*`
+  # the Apple release target (a dry run on every non-PR push and manual run, the upload on a `v*`
   # tag), then (on `main` pushes and manual runs) the informational CPU bench. They were six jobs on
   # `macos-15` (a `dist` leg per Apple target among them), each paying a runner start, checkout,
   # toolchain, cache restore and a mostly cold build; macOS runners are the scarce ones, so they
@@ -506,13 +514,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
-          toolchain: stable
           components: clippy
           cache: false
           rustflags: -D warnings
-      - run: rustup update --no-self-update stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -625,41 +631,24 @@ jobs:
           cargo test --release -p infr-cpu --lib --locked --color never kernels::bench \
             -- --ignored --nocapture --test-threads=1 2>&1 | tee kbench.log
           grep '^kbench:' kbench.log
-      # PACKAGING RUNS ON EVERY NON-PR PUSH AND MANUAL RUN ON PURPOSE: a dry run that proves both
-      # Apple targets still package before a tag is cut. Only the publish jobs are gated on `v*`
+      # PACKAGING RUNS ON EVERY NON-PR PUSH AND MANUAL RUN ON PURPOSE: a dry run that proves the
+      # Apple target still packages before a tag is cut. Only the publish jobs are gated on `v*`
       # tags; do not gate these steps to tags to save the runner.
       #
-      # Packaging of both Apple release targets, the same steps `dist` runs for
+      # Packaging of the Apple release target, the same steps `dist` runs for
       # Linux and Windows (`.github/actions/dist-package`): the release build with
-      # the baseline flags, the smoke run, the x86_64 baseline-CPU check and the
-      # archive. On every push that is not a pull request it is a dry run that
-      # catches a packaging break before a tag; on a `v*` tag the same steps
-      # upload the `infr-<target>` artifacts `publish-github-release` fetches.
-      # `x86_64-apple-darwin` is cross-compiled on the arm64 runner and its smoke
-      # run goes through Rosetta, as it did in `dist`. `macos-min` is the
-      # deployment floor each target ships with. Builds go outside `target/`:
-      # see the job's cache note above.
-      - name: Add the Apple release targets (for the packaging dry run)
-        id: package-setup
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' && github.event_name != 'pull_request' }}
-        run: |
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          rustup component add llvm-tools
+      # the baseline flags, the smoke run and the archive. On every push that is
+      # not a pull request it is a dry run that catches a packaging break before
+      # a tag; on a `v*` tag the same steps upload the `infr-<target>` artifacts
+      # `publish-github-release` fetches. `macos-min` is the deployment floor it
+      # ships with. Builds go outside `target/`: see the job's cache note above.
       - name: Package aarch64-apple-darwin (dry run; uploaded on v* tags)
         id: package-aarch64
-        if: ${{ !cancelled() && steps.package-setup.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && github.event_name != 'pull_request' }}
         uses: ./.github/actions/dist-package
         with:
           target: aarch64-apple-darwin
           macos-min: "11.0"
-          target-dir: ${{ runner.temp }}/infr-dist-target
-          upload: ${{ startsWith(github.ref, 'refs/tags/v') }}
-      - name: Package x86_64-apple-darwin (dry run; uploaded on v* tags)
-        if: ${{ !cancelled() && steps.package-setup.outcome == 'success' }}
-        uses: ./.github/actions/dist-package
-        with:
-          target: x86_64-apple-darwin
-          macos-min: "10.15"
           target-dir: ${{ runner.temp }}/infr-dist-target
           upload: ${{ startsWith(github.ref, 'refs/tags/v') }}
       # Whole-model CPU speed on Apple Silicon, scalar kernels against the NEON
@@ -750,12 +739,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
-          toolchain: stable
           cache: false
           rustflags: -D warnings
-      - run: rustup update --no-self-update stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Same model and quant as `cpu-goldens`, and the same cache-key rule: bump
       # the suffix when the model below changes. The path is where infr itself
@@ -793,11 +780,11 @@ jobs:
   # dispatch). It is a dry run that proves every target still packages before a tag is cut, so a
   # packaging break is found on `main`, not while releasing. Only the publish jobs
   # (`publish-github-release` and the ones after it) are gated on `v*` tags. Do not gate packaging
-  # to tags to save runners: the Apple targets, which cost the most, are in the `macos` job for that
+  # to tags to save runners: the Apple target, which costs the most, is in the `macos` job for that
   # reason, still dry-run on `main`.
   #
   # PRs skip it, and `linux-arm-check` covers its aarch64 Linux leg there with
-  # a `check` (no link). Linux and Windows only: the two Apple targets are
+  # a `check` (no link). Linux and Windows only: the Apple target is
   # packaged by the `macos` job, so macOS runs on one runner, and both jobs
   # build and pack through `.github/actions/dist-package`. Uploading to a
   # GitHub Release is the separate, tag-gated job below.
@@ -881,14 +868,11 @@ jobs:
       # The shipped binaries are built for each target's BASELINE CPU, which
       # `dist-package` states and verifies (its header says why). The toolchain
       # action's `rustflags` input is the same value for the rest of this job.
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
-          toolchain: stable
-          target: ${{ matrix.target }}
+          targets: ${{ matrix.target }}
           cache: false
           rustflags: ${{ env.DIST_RUSTFLAGS }}
-      - run: rustup update --no-self-update stable
-      - run: rustup target add ${{ matrix.target }}
       - name: Install llvm-tools
         if: startsWith(matrix.target, 'x86_64-')
         run: rustup component add llvm-tools
@@ -912,6 +896,40 @@ jobs:
           zigbuild-target: ${{ env.DIST_ZIGBUILD_TARGET }}
           upload: "true"
 
+  # One verdict over every check job, so a run has a single check that stands
+  # for all of them instead of one per job and leg. It runs `if: always()`, and
+  # the action fails on a needed job that failed, was cancelled, or was skipped
+  # without being allowed to be. Two are skipped by design: `dist` on pull
+  # requests (its dry run is for pushes and manual runs) and `linux-arm-check`
+  # on tags (`dist` covers that target there). The publish jobs are not in
+  # `needs`: they are gated on the checks themselves and run on tags only.
+  ci-verdict:
+    name: CI verdict
+    needs:
+      [
+        fmt,
+        clippy,
+        docs,
+        audit,
+        machete,
+        test,
+        cpu-goldens,
+        build,
+        metal-check,
+        linux-arm-check,
+        macos,
+        windows-smoke,
+        dist,
+      ]
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: kryptic-sh/actions/ci-verdict@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+        with:
+          needs: ${{ toJSON(needs) }}
+          allow-skipped: linux-arm-check dist
+
   # Gated on every check job, so a red check SKIPS the release rather than
   # shipping past it — read the run's job list, not its summary, after a tag.
   publish-github-release:
@@ -923,6 +941,7 @@ jobs:
         clippy,
         docs,
         audit,
+        machete,
         test,
         cpu-goldens,
         build,
@@ -961,7 +980,7 @@ jobs:
       # The body is the curated changelog section: GitHub's generated notes
       # only list merged pull requests, so they miss commits pushed straight
       # to `main`.
-      - uses: kryptic-sh/actions/github-release@70a74f0c11e1d292a9f60511fd4e47a1ee1da217 # v0.6.4
+      - uses: kryptic-sh/actions/github-release@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           files: dist/*
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -976,12 +995,11 @@ jobs:
           persist-credentials: false
       # `cargo publish` builds each crate to verify it; infr-vulkan's build.rs needs glslc.
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
-          toolchain: stable
           cache: false
           rustflags: -D warnings
-      - uses: kryptic-sh/actions/crates-publish@70a74f0c11e1d292a9f60511fd4e47a1ee1da217 # v0.6.4
+      - uses: kryptic-sh/actions/crates-publish@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           # Explicit order: `infr-metal` carries a versioned `infr-cpu`
@@ -1005,7 +1023,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: kryptic-sh/actions/aur-bin@70a74f0c11e1d292a9f60511fd4e47a1ee1da217 # v0.6.4
+      - uses: kryptic-sh/actions/aur-bin@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           ssh-key: ${{ secrets.AUR_SSH_KEY }}
           description: >-
@@ -1027,7 +1045,7 @@ jobs:
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-26.04
     steps:
-      - uses: kryptic-sh/actions/brew-tap@70a74f0c11e1d292a9f60511fd4e47a1ee1da217 # v0.6.4
+      - uses: kryptic-sh/actions/brew-tap@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           ssh-key: ${{ secrets.BREW_SSH_KEY }}
           description: >-
@@ -1042,7 +1060,7 @@ jobs:
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-26.04
     steps:
-      - uses: kryptic-sh/actions/scoop-bucket@70a74f0c11e1d292a9f60511fd4e47a1ee1da217 # v0.6.4
+      - uses: kryptic-sh/actions/scoop-bucket@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           ssh-key: ${{ secrets.SCOOP_SSH_KEY }}
           description: >-

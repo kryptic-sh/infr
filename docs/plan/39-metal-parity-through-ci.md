@@ -62,8 +62,9 @@ and it is built.
   it lands on `main` first; after that
   `gh workflow run metal.yml --ref <branch> -f filter=...` runs a branch.
 - **Same steps as the Metal steps of `ci.yml`'s `macos` job,** with the same
-  pinned action SHAs: checkout, `setup-rust-toolchain` (stable, `cache: false`,
-  `-D warnings`), `rustup update`, `Swatinem/rust-cache`. The job id is `macos`,
+  pinned action SHAs: checkout, `kryptic-sh/actions/rust-setup` (follows
+  `rust-toolchain.toml`'s `stable`, synced to the latest release;
+  `cache: false`, `-D warnings`), `Swatinem/rust-cache`. The job id is `macos`,
   as in `ci.yml`, so the rust-cache key matches the cache `main` saves. The key
   also hashes the `CARGO_*` and `RUST*` environment, so the workflow-level `env`
   is copied from `ci.yml` exactly, and the `env` input must not set a `CARGO_*`
@@ -92,7 +93,8 @@ and it is built.
   also fails when its output has any `not exercised` line, and the step summary
   lists every such line; test result lines and device facts go to
   `$GITHUB_STEP_SUMMARY`; `timeout-minutes` bounds it;
-  `concurrency: metal-${{ github.ref }}` cancels a superseded run.
+  `concurrency: metal-${{ github.run_id }}` gives every dispatch a group of its
+  own, so none is cancelled by another.
 - **Models for the whole-model leg:** restored with `actions/cache/restore`
   only, from the key the `test` job saves on `main`
   (`hf-goldens-os-qwen3-06b_qwen35-08b-q4km-v1-${{ runner.os }}`: Qwen3-0.6B
@@ -109,8 +111,8 @@ and it is built.
 - **Red first, on CI.** Commit A carries the test only; dispatch it and see it
   fail for the stated reason. Commit B carries the fix; dispatch it and see it
   green. Both run ids go in commit B's body. A test never seen red is not a
-  check. Wait for commit A's red verdict before pushing B: the dispatch
-  workflow's concurrency group cancels A's run when B's starts.
+  check. Wait for commit A's red verdict before pushing B: a run that has not
+  finished is not yet a red one, and the fix proves nothing before it has.
 - **Route assertions.** Every kernel test asserts the kernel it names was
   dispatched (S1's helper), or prints `not exercised on this device` and does
   not count as a pass. A fallback must not pass for the kernel. Where the

@@ -20,7 +20,6 @@ infr-gguf.workspace = true
 bytemuck.workspace = true
 half.workspace = true
 rayon.workspace = true
-anyhow.workspace = true
 tracing.workspace = true
 infr-plat.workspace = true
 
@@ -28,3 +27,8 @@ infr-plat.workspace = true
 # The shared backend decode-parity harness (`tests/decode_parity.rs`).
 infr-testkit.workspace = true
 rngr.workspace = true
+
+[package.metadata.cargo-machete]
+# `infr_prof::instrument` (the `profile` feature) expands to `::infr_prof_rt::...`
+# paths, which cargo-machete cannot see in the source.
+ignored = ["infr-prof-rt"]

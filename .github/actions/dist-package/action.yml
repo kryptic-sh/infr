@@ -4,7 +4,7 @@ description: >
   can, check the x86_64 baseline CPU, and pack the `infr-<ref>-<target>`
   archive and its `.sha256`, optionally uploading them as the `infr-<target>`
   artifact. The one place that knows how, for `ci.yml`'s `dist` job (Linux and
-  Windows) and its `macos` job (the two Apple targets), so a packaging change
+  Windows) and its `macos` job (the Apple target), so a packaging change
   lands once.
 
 # The caller has already checked out, installed glslc, the toolchain and the
@@ -72,7 +72,6 @@ runs:
         infr-cli --bin infr
     # Every target the runner can execute, so a binary that links but cannot
     # start (a missing DLL, a too-new glibc symbol) fails here, not for a user.
-    # The x86_64 Apple target runs on the arm64 macOS runner under Rosetta.
     - name: Smoke artifact
       if: inputs.target != 'aarch64-unknown-linux-gnu'
       shell: bash

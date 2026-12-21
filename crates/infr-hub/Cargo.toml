@@ -15,7 +15,6 @@ serde_json.workspace = true
 reqwest.workspace = true
 sha2.workspace = true
 indicatif.workspace = true
-thiserror.workspace = true
 tracing.workspace = true
 infr-gguf.workspace = true
 

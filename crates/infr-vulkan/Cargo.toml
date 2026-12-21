@@ -26,7 +26,6 @@ infr-prof = { workspace = true, optional = true }
 infr-prof-rt.workspace = true
 infr-core.workspace = true
 ash.workspace = true
-thiserror.workspace = true
 half.workspace = true
 bytemuck.workspace = true
 tracing.workspace = true
@@ -48,3 +47,8 @@ memmap2.workspace = true
 infr-testkit.workspace = true
 infr-plat.workspace = true
 rngr.workspace = true
+
+[package.metadata.cargo-machete]
+# `infr_prof::instrument` (the `profile` feature) expands to `::infr_prof_rt::...`
+# paths, which cargo-machete cannot see in the source.
+ignored = ["infr-prof-rt"]

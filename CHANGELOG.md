@@ -57,6 +57,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **CI uses the shared `kryptic-sh/actions` for toolchain setup and checks.**
+  `rust-setup` replaces `setup-rust-toolchain` plus `rustup update`,
+  `cargo-audit`, `cargo-deny` and `miri` replace their hand-built steps,
+  `ci.yml` gains a `machete` job (`cargo machete`) and a final `CI verdict` job
+  over every check job, and a newer push to a branch or pull request cancels the
+  older `ci.yml` run while tags and manual runs never are. `metal.yml` runs are
+  no longer cancelled by a later dispatch.
+- **`infr-gguf`, `infr-cpu`, `infr-vulkan`, `infr-hub` and `infr-prof` drop
+  dependencies nothing used:** `thiserror` (`infr-gguf`, `infr-vulkan`,
+  `infr-hub`), `tracing` (`infr-gguf`), `anyhow` (`infr-cpu`) and `proc-macro2`
+  (`infr-prof`). No public API changes.
 - **CI runs macOS as one job.** `.github/workflows/ci.yml`'s `macos` job
   (`macOS (clippy, tests, Metal, packaging dry run)`) replaces the `macos-15`
   legs of the `clippy` and `test` matrices, `test-macos` and `cpu-bench-macos`,
@@ -141,6 +152,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `KNOWN_DEFECTS` entries that excused the refusal
   (`qwen35-0.8b-*-graph-mismatch-*`, `bonsai2-2b-*-graph-mismatch-rdna4`) are
   removed.
+
+### Removed
+
+- **Prebuilt Intel macOS binaries and the Intel Homebrew bottle are no longer
+  published.** `x86_64-apple-darwin` is dropped from the release targets: the
+  `macos` job packages `aarch64-apple-darwin` only, and the Homebrew formula is
+  arm64-only. The last release with them is v0.9.1; Intel Mac users build from
+  source. The code is unchanged: `infr-plat`'s and the other crates'
+  x86_64-macOS `cfg` arms stay, since this drops a release target, not source
+  support.
 
 ## [0.9.1] - 2026-12-18
 

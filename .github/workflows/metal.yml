@@ -60,9 +60,12 @@ on:
 permissions:
   contents: read
 
+# Every run is started by hand, so none is cancelled and none waits for another:
+# the group is the run itself. (A group shared by ref would cancel a run still
+# going when the next dispatch of that ref starts.)
 concurrency:
-  group: metal-${{ github.ref }}
-  cancel-in-progress: true
+  group: metal-${{ github.run_id }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -89,13 +92,11 @@ jobs:
       # `infr-metal`-only run does not need it.
       - if: ${{ inputs.whole_model || inputs.clippy }}
         uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
-          toolchain: stable
           components: clippy
           cache: false
           rustflags: -D warnings
-      - run: rustup update --no-self-update stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: false

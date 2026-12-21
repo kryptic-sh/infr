@@ -10,8 +10,8 @@ single-platform.
 not a matrix leg: the one `macos` job (`macos-15`) runs clippy, the workspace
 tests and the Metal suite as steps of a single runner, each its own step that
 runs even when an earlier one failed, so macOS pays one runner start, checkout,
-toolchain and cache restore instead of several. It also packages the two Apple
-release targets (see below) and, on pushes to `main` and manual runs, runs the
+toolchain and cache restore instead of several. It also packages the Apple
+release target (see below) and, on pushes to `main` and manual runs, runs the
 informational CPU bench (`infr bench`, scalar against NEON) on the aarch64
 packaging step's binary. The job's single rust-cache entry is saved from `main`
 only, and the packaging builds go to a target directory outside `target/`, so
@@ -117,10 +117,11 @@ Packaging runs on every push that is not a pull request, and on manual runs, on
 purpose: off a tag it is a dry run that proves every target still packages
 before a tag is cut, and only the publish jobs are gated on tags (the archives
 are uploaded on `v*` tags). The Linux and Windows targets are `dist`'s matrix;
-the two Apple targets are steps of the `macos` job, which builds and packs them
-through the same `.github/actions/dist-package` action and uploads the archives
-on tags. On a pull request each target is compiled by something else, or by
-nothing:
+the Apple target is a step of the `macos` job, which builds and packs it through
+the same `.github/actions/dist-package` action and uploads the archive on tags.
+On a pull request each target is compiled by something else, or by nothing.
+`x86_64-apple-darwin` is not a release target: the last release with an Intel
+macOS archive is v0.9.1.
 
 | Target                      | Compiled on a pull request by                                        |
 | --------------------------- | -------------------------------------------------------------------- |
@@ -128,10 +129,9 @@ nothing:
 | `aarch64-unknown-linux-gnu` | `linux-arm-check` (check only, no link)                              |
 | `x86_64-pc-windows-msvc`    | `clippy`, `test`, `windows-smoke` (release)                          |
 | `aarch64-apple-darwin`      | the `macos` job on `macos-15`; `metal-check` cross-lints nine crates |
-| `x86_64-apple-darwin`       | nothing (`backlog.md` B196)                                          |
 
-What only a push exercises: a release-profile build for aarch64 Linux and both
-macOS targets, `CARGO_PROFILE_RELEASE_STRIP=debuginfo`, the glibc 2.28 link
+What only a push exercises: a release-profile build for aarch64 Linux and the
+macOS target, `CARGO_PROFILE_RELEASE_STRIP=debuginfo`, the glibc 2.28 link
 through zig, the macOS deployment floors (`MACOSX_DEPLOYMENT_TARGET`), linking
 the aarch64 Linux binary, and the archives themselves (each target's `Package`
 dry run). The CPU baseline is not on that list: every CI job, pull request or
@@ -149,19 +149,20 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   a `[target.<triple>]` table applies whenever that triple is the build target,
   whatever the host.
 - **Those tables do not apply on the runners.** The
-  `actions-rust-lang/setup-rust-toolchain` step sets `rustflags: -D warnings`
-  explicitly (the action's own default is empty since v2, and then exports no
-  `RUSTFLAGS` at all), and an environment `RUSTFLAGS` replaces
-  `[target.*] rustflags` wholesale. So CI builds, tests and packages a
-  baseline-CPU binary, and `target-cpu=native` is a local-build setting only. A
-  new job's `setup-rust-toolchain` step must keep `rustflags: -D warnings`, or
-  that job silently builds with `target-cpu=native`.
-  `.github/actions/dist-package` also sets `RUSTFLAGS` (`-D warnings`) on both
-  its build steps, zigbuild and native. In it, every `x86_64-*` target verifies
-  the compiled binary before packaging via `Check x86_64 baseline CPU`
-  (`.github/scripts/check-x86-baseline.sh`), which streams `llvm-tools`'s
-  `llvm-objdump` over the binary and fails if legacy-SSE move count is zero or
-  VEX/EVEX moves exceed 25% of legacy-SSE moves (`backlog.md` B103).
+  `kryptic-sh/actions/rust-setup` step sets `rustflags: -D warnings` explicitly
+  (its default is empty, and then it exports no `RUSTFLAGS` at all; the miri
+  job, whose action has no such input, sets `RUSTFLAGS` in its `env`), and an
+  environment `RUSTFLAGS` replaces `[target.*] rustflags` wholesale. So CI
+  builds, tests and packages a baseline-CPU binary, and `target-cpu=native` is a
+  local-build setting only. A new job's `rust-setup` step must keep
+  `rustflags: -D warnings`, or that job silently builds with
+  `target-cpu=native`. `.github/actions/dist-package` also sets `RUSTFLAGS`
+  (`-D warnings`) on both its build steps, zigbuild and native. In it, every
+  `x86_64-*` target verifies the compiled binary before packaging via
+  `Check x86_64 baseline CPU` (`.github/scripts/check-x86-baseline.sh`), which
+  streams `llvm-tools`'s `llvm-objdump` over the binary and fails if legacy-SSE
+  move count is zero or VEX/EVEX moves exceed 25% of legacy-SSE moves
+  (`backlog.md` B103).
 - **The Windows leg builds `x86_64-pc-windows-msvc`.** The nine pure-Rust crates
   (`infr-plat`, `infr-prof`, `infr-prof-rt`, `infr-core`, `infr-gguf`,
   `infr-cpu`, `infr-vulkan`, `infr-metal`, `infr-testkit`) cross-lint directly
@@ -193,11 +194,44 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   own `mirror.gcr.io` Arch image by digest and runs
   `pacman -Sy archlinux-keyring` followed by `pacman -Su` inside `docker run`
   before generating `.SRCINFO`.
-- **`rust-toolchain.toml` names `stable`,** but every job still passes
-  `toolchain:` to `setup-rust-toolchain`, which installs that toolchain and sets
-  it as a `rustup override` for the checkout; the override outranks the file.
-  The miri job in `cron.yml` also sets `RUSTUP_TOOLCHAIN: nightly`. Jobs with no
-  setup step (`audit`, `deny`) run the runner's stable through the file.
+- **`rust-toolchain.toml` names `stable`, and the jobs follow it.** Every
+  toolchain step is `kryptic-sh/actions/rust-setup` with no `toolchain` input,
+  so it installs what the file names (`stable`, with its `clippy` and `rustfmt`)
+  and syncs that channel to the latest release before anything is built, so a
+  runner's older preinstalled stable is not the one tested. It takes `targets`
+  and `components` for the rest, so no job runs `rustup update` or
+  `rustup target add` by hand; the `llvm-tools` component of the `dist` job is
+  still added with `rustup`, because it is added later in the job. Every call
+  passes `cache: false` (rust-cache is a step of its own, with the job's own
+  `save-if` and key) and keeps the action's `build-warnings: deny`, which sets
+  `CARGO_BUILD_WARNINGS=deny` as the previous toolchain action did, so a cargo
+  warning fails the job beside `-D warnings`. The miri job in `cron.yml` uses
+  the `miri` action, which installs nightly and names it as `cargo +nightly`, so
+  the file does not reach it. The `audit` and `deny` jobs have no toolchain step
+  and run the runner's stable through the file.
+- **Checks and what runs them.** `audit` runs `kryptic-sh/actions/cargo-audit`
+  at the action's default version, and `cron.yml`'s `deny` runs
+  `kryptic-sh/actions/cargo-deny` at `0.19.7`, the version `deny.toml`'s gates
+  were written against (the action's own default is newer). Both install a
+  prebuilt binary. The `machete` job (checkout and toolchain only, no build)
+  runs `cargo machete` through `kryptic-sh/actions/machete`; a dependency that
+  only a macro's expansion names (`infr-prof-rt`, through
+  `#[infr_prof::instrument]`) is listed under `[package.metadata.cargo-machete]`
+  in its manifest with the reason.
+- **`ci-verdict` is the run's one verdict.** It needs every check job of
+  `ci.yml` (the `clippy` and `test` matrices count as one each, and the `macos`
+  job and `dist`'s legs are in), runs `if: always()` and calls
+  `kryptic-sh/actions/ci-verdict`: a needed job that failed, was cancelled or
+  was skipped fails it. `dist` (skipped on pull requests) and `linux-arm-check`
+  (skipped on tags) are in its `allow-skipped`; every other skip is a failure.
+  The publish jobs are not in it, and a new check job is added to its `needs`.
+- **What a newer run cancels.** In `ci.yml` a pull request has one concurrency
+  group and the pushes to a branch share another, so a newer push cancels the
+  older run. A tag push and a manual run get a group per ref and sha and are
+  never cancelled. A push to `main` therefore cancels the bump commit's run when
+  it lands before the tag: push nothing to `main` between the two. `cron.yml`
+  never cancels, and `metal.yml`, which only runs by hand, gives each run a
+  group of its own.
 - **Runner cost.** Windows and macOS bill at higher multipliers than Linux. If
   the matrix ever needs trimming, `clippy` is the cheaper leg to keep and `test`
   the expensive one.

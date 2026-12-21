@@ -265,6 +265,15 @@ on every command. Run GPU commands one at a time.
   measured and on which devices in the parameter's docs; the backlog holds only
   what is still open. A kernel is removed only once the hardware it could serve
   is well covered and it is known for a fact to be of no use there.
+- Keep an experimental kernel we plan to revisit or keep developing, even when
+  it fails its accuracy checks today. It is marked experimental by name (see
+  Naming), lands off by default behind its tuning parameter, and no row in
+  `table.toml` may select it: a user reaches it only by choosing it explicitly.
+  Its parameter's docs say it is experimental, what it fails and by how much, on
+  which devices; a backlog entry names the planned work and what it would
+  change. When that work is dropped, the kernel is removed with its entry. When
+  it passes its checks, it loses the prefix and becomes an ordinary kernel under
+  the rule above.
 - Make kernel shapes and tiers tunable per hardware. Every new GPU kernel
   variant, tile geometry, split-K / chunking policy, or dispatch threshold must
   be exposed through `crates/infr-vulkan/src/tuning/` (`families.rs` +
@@ -352,6 +361,10 @@ conventions in use.
   keep quant suffixes consistent within a family (preferring the canonical
   lowercase dtype spelling like `q4_k`, `q2_0`). GLSL has no namespaces, so
   every helper function carries its domain as a prefix (`rope_sincos`).
+- **Experimental kernels:** the kernel name, and the tuning value that selects
+  it, start with `exp_` (`exp_native_gemv_kq_warp_i8_q4k`,
+  `gemv.kq_warp_act = "exp_int8"`), so a log, a profile or a config shows at a
+  glance that an experimental kernel ran.
 - **Settings:** a tuning parameter is `family.param` (`gemm.kq_fma`,
   `attn_nc_fa.gqa_heads`), with `@format` for a per-format value
   (`mmv_mw.decode_int8@q4_k`); a config key is a dotted path

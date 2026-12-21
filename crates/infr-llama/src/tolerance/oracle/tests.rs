@@ -828,6 +828,10 @@ fn workspace_deps(text: &str) -> Vec<String> {
 #[path = "../../../tests/support/hf_dir.rs"]
 mod hf_dir;
 
+/// Which files only exist under `cfg(test)`, as the source scanners in `infr-core` read it.
+#[path = "../../../../infr-core/tests/scan_support/test_only.rs"]
+mod test_only;
+
 /// A Hugging Face model directory's key lines, as `Oracle::new` takes them for its cache key.
 fn dir_key(dir: &Path) -> String {
     weights_lines(&Gguf::open(dir).expect("open the directory")).expect("key lines")
@@ -1263,11 +1267,10 @@ fn an_excluded_file_adds_behaviour_only_to_types_it_declares() {
 }
 
 /// What the guard on the reference path can and cannot see: it reads every `.rs` file under
-/// `infr-llama/src` that `EXCLUDED` does not name and the test's own skip list does not name (the
-/// oracle's own files and test-only files such as `shadow_tests.rs`; nothing in another crate),
-/// and fails when a production line of one holds an excluded module's name as a whole identifier,
-/// anywhere on the line outside a comment: a path, a grouped or multi-line import, a `mod`, a
-/// field, a variable.
+/// `infr-llama/src` that `EXCLUDED` does not name and that no `#[cfg(test)]` module declaration
+/// names (`test_only`; nothing in another crate), and fails when a production line of one holds
+/// an excluded module's name as a whole identifier, anywhere on the line outside a comment: a
+/// path, a grouped or multi-line import, a `mod`, a field, a variable.
 /// The three files that judge runs (`tolerance/mod.rs`, `gate.rs`, `shadow.rs`) pin every line
 /// that does, verbatim. So a new use from the oracle, the seam, the graph or any other file goes
 /// red, and so does a new line in a pinned file, until someone reads it and either moves the
@@ -1329,6 +1332,18 @@ fn nothing_on_the_reference_path_names_an_excluded_module() {
         .collect();
     let mut files = Vec::new();
     rust_files(&llama.join("src"), &mut files);
+    let test_only = test_only::test_only_files(&files);
+    // The helper classified the tree: a moved-out test file and the oracle's own files are in it.
+    for known in [
+        "src/tolerance/shadow/shadow_tests.rs",
+        "src/tolerance/oracle/tests.rs",
+        "src/tolerance/oracle/fingerprint.rs",
+    ] {
+        assert!(
+            test_only.contains(&llama.join(known)),
+            "{known} is not test-only"
+        );
+    }
     let mut seen = 0;
     let mut mentioned = Vec::new();
     for file in files {
@@ -1340,15 +1355,10 @@ fn nothing_on_the_reference_path_names_an_excluded_module() {
         if super::fingerprint::is_excluded(&format!("infr-llama/{rel}")) {
             continue;
         }
-        // The list itself and the tests that read it name the modules, and are not on the
-        // reference path; nor is the test module moved out of `shadow.rs`.
-        if [
-            "src/tolerance/oracle/tests.rs",
-            "src/tolerance/oracle/fingerprint.rs",
-            "src/tolerance/shadow/shadow_tests.rs",
-        ]
-        .contains(&rel.as_str())
-        {
+        // The list itself (`fingerprint.rs`) and the tests that read it (`oracle/tests.rs`) name
+        // the modules and are not on the reference path; nor is any file a `#[cfg(test)]` module
+        // declaration names, those two among them.
+        if test_only.contains(&file) {
             continue;
         }
         seen += 1;

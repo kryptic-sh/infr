@@ -28,8 +28,11 @@
 //! still fails the test. Adding a file to any list is a visible edit to this test, which is the
 //! point.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+
+#[path = "scan_support/test_only.rs"]
+mod test_only;
 
 /// Crates whose job IS writing to the process's streams: the binaries the user invokes. A
 /// `// print-ok:` marker is honoured anywhere in these; everywhere else it is not.
@@ -117,10 +120,6 @@ fn repo_crates_dir() -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
-fn canonical_or_owned(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -136,8 +135,7 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Collect every `.rs` file under `<crates_root>/*/src` that is compiled only under `cfg(test)`
-/// (either via an inner `#![cfg(test)]` attribute, via a parent `#[cfg(test)] mod name;`
-/// declaration, or transitively as a submodule of one).
+/// (see `test_only`).
 fn collect_test_only_files(crates_root: &Path) -> HashSet<PathBuf> {
     let mut all_files = Vec::new();
     if let Ok(entries) = std::fs::read_dir(crates_root) {
@@ -145,73 +143,7 @@ fn collect_test_only_files(crates_root: &Path) -> HashSet<PathBuf> {
             collect_rs_files(&entry.path().join("src"), &mut all_files);
         }
     }
-    collect_test_only_in_files(&all_files)
-}
-
-fn collect_test_only_in_files(files: &[PathBuf]) -> HashSet<PathBuf> {
-    let mut test_only: HashSet<PathBuf> = HashSet::new();
-    let mut queue: VecDeque<PathBuf> = VecDeque::new();
-
-    for path in files {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            continue;
-        };
-        let analysis = analyze_cfg_test(&text);
-        if analysis.whole_file_test_only {
-            let key = canonical_or_owned(path);
-            if test_only.insert(key) {
-                queue.push_back(path.clone());
-            }
-        }
-        for m in analysis.cfg_test_out_of_line_mods {
-            if let Some(child) = resolve_mod_file(path, &m.name, m.path_attr.as_deref()) {
-                let key = canonical_or_owned(&child);
-                if test_only.insert(key) {
-                    queue.push_back(child);
-                }
-            }
-        }
-    }
-
-    // Transitively mark submodules declared inside already-test-only files.
-    while let Some(parent) = queue.pop_front() {
-        let Ok(text) = std::fs::read_to_string(&parent) else {
-            continue;
-        };
-        for m in find_all_out_of_line_mods(&text) {
-            if let Some(child) = resolve_mod_file(&parent, &m.name, m.path_attr.as_deref()) {
-                let key = canonical_or_owned(&child);
-                if test_only.insert(key) {
-                    queue.push_back(child);
-                }
-            }
-        }
-    }
-
-    test_only
-}
-
-fn resolve_mod_file(parent: &Path, mod_name: &str, path_attr: Option<&str>) -> Option<PathBuf> {
-    let parent_dir = parent.parent()?;
-    if let Some(explicit) = path_attr {
-        let candidate = parent_dir.join(explicit);
-        return candidate.is_file().then_some(candidate);
-    }
-    let file_name = parent.file_name()?.to_str()?;
-    let search_dir = if matches!(file_name, "lib.rs" | "main.rs" | "mod.rs") {
-        parent_dir.to_path_buf()
-    } else {
-        parent_dir.join(parent.file_stem()?)
-    };
-    let direct = search_dir.join(format!("{mod_name}.rs"));
-    if direct.is_file() {
-        return Some(direct);
-    }
-    let nested = search_dir.join(mod_name).join("mod.rs");
-    if nested.is_file() {
-        return Some(nested);
-    }
-    None
+    test_only::test_only_files(&all_files)
 }
 
 fn scan_dir(
@@ -230,7 +162,7 @@ fn scan_dir(
         if path.is_dir() {
             scan_dir(&path, crate_name, root, test_only, out, marked);
         } else if path.extension().is_some_and(|e| e == "rs") {
-            if test_only.contains(&canonical_or_owned(&path)) {
+            if test_only.contains(&path) {
                 continue;
             }
             scan_file(&path, crate_name, root, out, marked);
@@ -357,15 +289,9 @@ impl Tok {
     }
 }
 
-struct OutOfLineMod {
-    name: String,
-    path_attr: Option<String>,
-}
-
 struct CfgTestAnalysis {
     whole_file_test_only: bool,
     skip_spans: Vec<(usize, usize)>,
-    cfg_test_out_of_line_mods: Vec<OutOfLineMod>,
 }
 
 /// Lex Rust enough to locate `#[cfg(...)]` attributes, balanced delimiters, comments, strings, and
@@ -655,35 +581,6 @@ fn is_cfg_test_attr(inner: &[Tok], src: &str) -> bool {
     false
 }
 
-/// Extract the string value from `#[path = "..."]`.
-fn parse_path_attr(inner: &[Tok], src: &str) -> Option<String> {
-    if inner.len() == 3
-        && inner[0].text(src) == "path"
-        && inner[1].text(src) == "="
-        && inner[2].kind == TokKind::Str
-    {
-        return unquote_str_literal(inner[2].text(src));
-    }
-    None
-}
-
-fn unquote_str_literal(lit: &str) -> Option<String> {
-    if let Some(rest) = lit.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        return Some(rest.to_string());
-    }
-    if let Some(rest) = lit.strip_prefix('r') {
-        let hashes = rest.bytes().take_while(|&b| b == b'#').count();
-        let after = &rest[hashes..];
-        if let Some(inner) = after.strip_prefix('"') {
-            let suffix = format!("\"{}", "#".repeat(hashes));
-            if let Some(val) = inner.strip_suffix(&suffix) {
-                return Some(val.to_string());
-            }
-        }
-    }
-    None
-}
-
 fn skip_balanced(toks: &[Tok], src: &str, open_idx: usize, open: &str, close: &str) -> usize {
     let mut depth = 1usize;
     let mut j = open_idx + 1;
@@ -699,34 +596,16 @@ fn skip_balanced(toks: &[Tok], src: &str, open_idx: usize, open: &str, close: &s
     j
 }
 
-fn skip_any_delim(toks: &[Tok], src: &str, idx: usize) -> Option<usize> {
-    match toks.get(idx)?.text(src) {
-        "(" => Some(skip_balanced(toks, src, idx, "(", ")")),
-        "[" => Some(skip_balanced(toks, src, idx, "[", "]")),
-        "{" => Some(skip_balanced(toks, src, idx, "{", "}")),
-        _ => None,
-    }
-}
-
 /// Skip the single Rust item, statement, field, match arm, or block decorated by the outer
-/// `#[cfg(test)]` attribute ending at `idx`. Returns `(end_tok_exclusive, out_of_line_mod)`.
-fn skip_decorated(
-    toks: &[Tok],
-    src: &str,
-    idx: usize,
-    initial_path: Option<String>,
-) -> (usize, Option<OutOfLineMod>) {
+/// `#[cfg(test)]` attribute ending at `idx`. Returns the token index just past it.
+fn skip_decorated(toks: &[Tok], src: &str, idx: usize) -> usize {
     let mut j = idx;
-    let mut path_attr = initial_path;
     // Skip any stacked outer attributes between `#[cfg(test)]` and the item.
-    while let Some((false, end, inner)) = parse_attr(toks, src, j) {
-        if let Some(p) = parse_path_attr(inner, src) {
-            path_attr = Some(p);
-        }
+    while let Some((false, end, _)) = parse_attr(toks, src, j) {
         j = end;
     }
     if j >= toks.len() {
-        return (j, None);
+        return j;
     }
 
     // Skip visibility and qualifiers to classify the construct.
@@ -757,7 +636,7 @@ fn skip_decorated(
         }
     }
     if k >= toks.len() {
-        return (k, None);
+        return k;
     }
     let head = toks[k].text(src);
 
@@ -767,13 +646,7 @@ fn skip_decorated(
         && toks[k + 1].kind == TokKind::Ident
         && toks[k + 2].text(src) == ";"
     {
-        return (
-            k + 3,
-            Some(OutOfLineMod {
-                name: toks[k + 1].text(src).to_string(),
-                path_attr,
-            }),
-        );
+        return k + 3;
     }
 
     // Constructs that always terminate at a depth-0 `;` (even when their RHS contains `{ ... }`).
@@ -787,15 +660,15 @@ fn skip_decorated(
                 depth += 1;
             } else if matches!(t, ")" | "]" | "}") {
                 if depth == 0 {
-                    return (k, None);
+                    return k;
                 }
                 depth -= 1;
             } else if t == ";" && depth == 0 {
-                return (k + 1, None);
+                return k + 1;
             }
             k += 1;
         }
-        return (k, None);
+        return k;
     }
 
     // `if ... { ... } [else if ... { ... }]* [else { ... }]`.
@@ -806,13 +679,13 @@ fn skip_decorated(
                 k += 1;
                 continue;
             }
-            return (k, None);
+            return k;
         }
     }
 
     // `while [let ...] ... { ... }`.
     if head == "while" {
-        return (skip_cond_and_block(toks, src, k), None);
+        return skip_cond_and_block(toks, src, k);
     }
 
     // Items / control flow terminated by a depth-0 `{ ... }` block (or `;` for bodyless decls).
@@ -837,20 +710,20 @@ fn skip_decorated(
         while k < toks.len() {
             let t = toks[k].text(src);
             if t == "{" && depth == 0 {
-                return (skip_balanced(toks, src, k, "{", "}"), None);
+                return skip_balanced(toks, src, k, "{", "}");
             } else if t == ";" && depth == 0 {
-                return (k + 1, None);
+                return k + 1;
             } else if matches!(t, "(" | "[" | "{") {
                 depth += 1;
             } else if matches!(t, ")" | "]" | "}") {
                 if depth == 0 {
-                    return (k, None);
+                    return k;
                 }
                 depth -= 1;
             }
             k += 1;
         }
-        return (k, None);
+        return k;
     }
 
     // General case: macro call (`thread_local! { ... }`, `foo!(...);`), struct/enum/literal field
@@ -861,7 +734,7 @@ fn skip_decorated(
     while k < toks.len() {
         let t = toks[k].text(src);
         if t == "!" && depth == 0 && k + 1 < toks.len() && toks[k + 1].text(src) == "{" {
-            return (skip_balanced(toks, src, k + 1, "{", "}"), None);
+            return skip_balanced(toks, src, k + 1, "{", "}");
         }
         if t == "=>" && depth == 0 {
             saw_arrow = true;
@@ -871,22 +744,22 @@ fn skip_decorated(
             if end < toks.len() && toks[end].text(src) == "," {
                 end += 1;
             }
-            return (end, None);
+            return end;
         }
         if matches!(t, "(" | "[" | "{") {
             depth += 1;
         } else if matches!(t, ")" | "]" | "}") {
             if depth == 0 {
                 // Closing delimiter of enclosing struct/match/call when trailing comma was omitted.
-                return (k, None);
+                return k;
             }
             depth -= 1;
         } else if matches!(t, ";" | ",") && depth == 0 {
-            return (k + 1, None);
+            return k + 1;
         }
         k += 1;
     }
-    (k, None)
+    k
 }
 
 /// Skip an `if`/`while` head (handling `let Pat { ... } = expr` struct patterns) and its `{ ... }`
@@ -926,9 +799,7 @@ fn skip_cond_and_block(toks: &[Tok], src: &str, start: usize) -> usize {
 fn analyze_cfg_test(src: &str) -> CfgTestAnalysis {
     let toks = tokenize(src);
     let mut skip_spans = Vec::new();
-    let mut cfg_test_out_of_line_mods = Vec::new();
     let mut brace_depth = 0usize;
-    let mut pending_path: Option<String> = None;
     let mut i = 0usize;
 
     while i < toks.len() {
@@ -939,7 +810,6 @@ fn analyze_cfg_test(src: &str) -> CfgTestAnalysis {
                         return CfgTestAnalysis {
                             whole_file_test_only: true,
                             skip_spans: Vec::new(),
-                            cfg_test_out_of_line_mods: Vec::new(),
                         };
                     }
                     // Inner `#![cfg(test)]` inside a module or block: skip only up to the
@@ -964,29 +834,19 @@ fn analyze_cfg_test(src: &str) -> CfgTestAnalysis {
                         src.len()
                     };
                     skip_spans.push((toks[i].start, span_end));
-                    pending_path = None;
                     i = j;
                     continue;
                 }
-                let (item_end, out_mod) = skip_decorated(&toks, src, attr_end, pending_path.take());
+                let item_end = skip_decorated(&toks, src, attr_end);
                 if item_end > i {
                     skip_spans.push((toks[i].start, toks[item_end - 1].end));
-                }
-                if let Some(m) = out_mod {
-                    cfg_test_out_of_line_mods.push(m);
                 }
                 i = item_end;
                 continue;
             }
-            if !is_inner {
-                if let Some(p) = parse_path_attr(inner, src) {
-                    pending_path = Some(p);
-                }
-            }
             i = attr_end;
             continue;
         }
-        pending_path = None;
         let t = toks[i].text(src);
         if t == "{" {
             brace_depth += 1;
@@ -999,56 +859,7 @@ fn analyze_cfg_test(src: &str) -> CfgTestAnalysis {
     CfgTestAnalysis {
         whole_file_test_only: false,
         skip_spans,
-        cfg_test_out_of_line_mods,
     }
-}
-
-/// Find every top-level out-of-line `mod <name>;` declaration in a test-only file so its
-/// submodules are marked test-only too.
-fn find_all_out_of_line_mods(src: &str) -> Vec<OutOfLineMod> {
-    let toks = tokenize(src);
-    let mut out = Vec::new();
-    let mut i = 0usize;
-    let mut pending_path: Option<String> = None;
-
-    while i < toks.len() {
-        if let Some((is_inner, attr_end, inner)) = parse_attr(&toks, src, i) {
-            if !is_inner {
-                if let Some(p) = parse_path_attr(inner, src) {
-                    pending_path = Some(p);
-                }
-            }
-            i = attr_end;
-            continue;
-        }
-        let t = toks[i].text(src);
-        if t == "pub" {
-            i += 1;
-            if i < toks.len() && toks[i].text(src) == "(" {
-                i = skip_balanced(&toks, src, i, "(", ")");
-            }
-            continue;
-        }
-        if t == "mod"
-            && i + 2 < toks.len()
-            && toks[i + 1].kind == TokKind::Ident
-            && toks[i + 2].text(src) == ";"
-        {
-            out.push(OutOfLineMod {
-                name: toks[i + 1].text(src).to_string(),
-                path_attr: pending_path.take(),
-            });
-            i += 3;
-            continue;
-        }
-        pending_path = None;
-        if let Some(next) = skip_any_delim(&toks, src, i) {
-            i = next;
-        } else {
-            i += 1;
-        }
-    }
-    out
 }
 
 /// `mac` appears as a macro CALL, not as the tail of a longer name (`println!` inside `eprintln!`,
@@ -1236,9 +1047,9 @@ fn out_of_line_cfg_test_mod_files_are_skipped_transitively() {
     std::fs::write(&suite_sub, "fn s() { println!(\"ok\"); }\n").unwrap();
 
     let test_only = collect_test_only_files(dir.path());
-    assert!(!test_only.contains(&canonical_or_owned(&lib)));
-    assert!(test_only.contains(&canonical_or_owned(&suite_mod)));
-    assert!(test_only.contains(&canonical_or_owned(&suite_sub)));
+    assert!(!test_only.contains(&lib));
+    assert!(test_only.contains(&suite_mod));
+    assert!(test_only.contains(&suite_sub));
 
     let mut offenders = Vec::new();
     let mut marked = 0;
@@ -1360,8 +1171,8 @@ fn path_attr_before_cfg_test_resolves_out_of_line_test_module() {
     std::fs::write(&alt, "fn t() { eprintln!(\"ok\"); }\n").unwrap();
 
     let test_only = collect_test_only_files(dir.path());
-    assert!(!test_only.contains(&canonical_or_owned(&lib)));
-    assert!(test_only.contains(&canonical_or_owned(&alt)));
+    assert!(!test_only.contains(&lib));
+    assert!(test_only.contains(&alt));
 
     let mut offenders = Vec::new();
     let mut marked = 0;

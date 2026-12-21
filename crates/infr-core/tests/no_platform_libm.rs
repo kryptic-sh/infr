@@ -35,8 +35,12 @@
 //! there is no allowlist or marker: a platform call anywhere in production code outside the
 //! math module fails the scan. A new use needs a function in `infr_core::math` instead.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+
+#[path = "scan_support/test_only.rs"]
+mod test_only;
+
+use test_only::blank_code::blank_comments_and_literals;
 
 /// The platform math functions (`f32`/`f64` methods that lower to the C runtime).
 const FORBIDDEN: &[&str] = &[
@@ -94,30 +98,13 @@ fn scan(crates: &Path) -> Report {
             )
         })
         .collect();
-    // Files that are test-only because a `#[cfg(test)] mod x;` declares them, and (for a module
-    // with submodules) everything under the module's directory.
-    let mut test_files = HashSet::new();
-    for (path, src) in &parsed {
-        for m in &src.test_mods {
-            for c in module_files(path, &m.name, m.path.as_deref()) {
-                test_files.insert(c);
-            }
-        }
-    }
-    let test_dirs: Vec<PathBuf> = test_files
-        .iter()
-        .map(|f| {
-            if f.file_name().is_some_and(|n| n == "mod.rs") {
-                f.parent().unwrap().to_path_buf()
-            } else {
-                f.with_extension("")
-            }
-        })
-        .collect();
+    // Files that are test-only because a `#[cfg(test)] mod x;` declares them, and what those
+    // declare.
+    let test_files = test_only::test_only_files(&files);
     let mut offenders = Vec::new();
     let mut scanned = 0usize;
     for (path, src) in &parsed {
-        if test_files.contains(path) || test_dirs.iter().any(|d| path.starts_with(d)) {
+        if test_files.contains(path) {
             continue;
         }
         scanned += 1;
@@ -149,66 +136,18 @@ fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The files `mod name;` in `decl` can refer to: the `#[path = "…"]` file when the declaration
-/// has one (relative to `decl`'s directory, for a mod-rs file and a non-mod-rs file alike, with
-/// `..` folded away so it matches a collected file), else the files its name resolves to. That
-/// holds for a declaration outside an inline `mod { }` block; a `#[path]` inside one is relative
-/// to that block's directory, which this does not handle (nothing in the tree has one).
-fn module_files(decl: &Path, name: &str, path: Option<&str>) -> Vec<PathBuf> {
-    let dir = decl.parent().unwrap();
-    if let Some(path) = path {
-        return vec![fold_dots(&dir.join(path))];
-    }
-    let stem = decl.file_stem().unwrap().to_string_lossy();
-    let base = if matches!(&*stem, "lib" | "main" | "mod") {
-        dir.to_path_buf()
-    } else {
-        dir.join(&*stem)
-    };
-    vec![
-        base.join(format!("{name}.rs")),
-        base.join(name).join("mod.rs"),
-    ]
-}
-
-/// `path` with its `.` and `..` components folded away, without touching the filesystem.
-fn fold_dots(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for c in path.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir if out.file_name().is_some() => {
-                out.pop();
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// A `#[cfg(test)] mod name;` declaration, with the file its `#[path = "…"]` names, if any.
-#[derive(Debug, PartialEq)]
-struct TestMod {
-    name: String,
-    path: Option<String>,
-}
-
 /// A source file split into its code (comments and literals blanked, `#[cfg(test)]` code
 /// removed, line structure kept).
 struct Source {
     code: Vec<String>,
-    /// The `#[cfg(test)] mod name;` declarations.
-    test_mods: Vec<TestMod>,
 }
 
 impl Source {
     fn parse(text: &str) -> Source {
         let blank = blank_comments_and_literals(text);
-        let (code, test_mods) = remove_cfg_test_items(&blank, text);
+        let code = remove_cfg_test_items(&blank);
         Source {
             code: code.lines().map(str::to_owned).collect(),
-            test_mods,
         }
     }
 
@@ -366,122 +305,6 @@ fn ident_before(b: &[u8], k: usize) -> Option<&str> {
     (s < k).then(|| std::str::from_utf8(&b[s..k]).unwrap())
 }
 
-/// `text` with every comment and string/char literal replaced by spaces (newlines kept).
-fn blank_comments_and_literals(text: &str) -> String {
-    let c: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len());
-    // One space per byte, so a byte offset in the blanked text is the same offset in `text`.
-    let blank = |out: &mut String, ch: char| {
-        if ch == '\n' {
-            out.push('\n');
-        } else {
-            out.extend(std::iter::repeat_n(' ', ch.len_utf8()));
-        }
-    };
-    let mut i = 0;
-    while i < c.len() {
-        let at = |k: usize| c.get(k).copied().unwrap_or('\0');
-        if at(i) == '/' && at(i + 1) == '/' {
-            while i < c.len() && c[i] != '\n' {
-                blank(&mut out, c[i]);
-                i += 1;
-            }
-        } else if at(i) == '/' && at(i + 1) == '*' {
-            let mut depth = 0;
-            loop {
-                if at(i) == '/' && at(i + 1) == '*' {
-                    depth += 1;
-                    blank(&mut out, c[i]);
-                    blank(&mut out, c[i + 1]);
-                    i += 2;
-                } else if at(i) == '*' && at(i + 1) == '/' {
-                    depth -= 1;
-                    blank(&mut out, c[i]);
-                    blank(&mut out, c[i + 1]);
-                    i += 2;
-                    if depth == 0 {
-                        break;
-                    }
-                } else if i >= c.len() {
-                    break;
-                } else {
-                    blank(&mut out, c[i]);
-                    i += 1;
-                }
-            }
-        } else if (at(i) == 'r' || (at(i) == 'b' && at(i + 1) == 'r'))
-            && (i == 0 || !(c[i - 1].is_alphanumeric() || c[i - 1] == '_'))
-            && {
-                let mut k = i + if at(i) == 'b' { 2 } else { 1 };
-                while at(k) == '#' {
-                    k += 1;
-                }
-                at(k) == '"'
-            }
-        {
-            // Raw string: r"..." / r#"..."# (and b-prefixed).
-            let mut k = i + if at(i) == 'b' { 2 } else { 1 };
-            let mut hashes = 0;
-            while at(k) == '#' {
-                hashes += 1;
-                k += 1;
-            }
-            k += 1; // opening quote
-            loop {
-                if k >= c.len() {
-                    break;
-                }
-                if c[k] == '"' && (1..=hashes).all(|h| at(k + h) == '#') {
-                    k += 1 + hashes;
-                    break;
-                }
-                k += 1;
-            }
-            for &ch in &c[i..k.min(c.len())] {
-                blank(&mut out, ch);
-            }
-            i = k;
-        } else if at(i) == '"' {
-            blank(&mut out, c[i]);
-            i += 1;
-            while i < c.len() && c[i] != '"' {
-                if c[i] == '\\' {
-                    blank(&mut out, c[i]);
-                    i += 1;
-                }
-                if i < c.len() {
-                    blank(&mut out, c[i]);
-                    i += 1;
-                }
-            }
-            if i < c.len() {
-                blank(&mut out, c[i]);
-                i += 1;
-            }
-        } else if at(i) == '\'' && (at(i + 1) == '\\' || at(i + 2) == '\'') {
-            // A char literal ('x', '\n', '\u{..}'); a lifetime has no closing quote here.
-            let mut k = i + 1;
-            if at(k) == '\\' {
-                k += 2;
-                while k < c.len() && c[k] != '\'' {
-                    k += 1;
-                }
-            } else {
-                k += 1;
-            }
-            k += 1;
-            for &ch in &c[i..k.min(c.len())] {
-                blank(&mut out, ch);
-            }
-            i = k;
-        } else {
-            out.push(c[i]);
-            i += 1;
-        }
-    }
-    out
-}
-
 /// Item keywords whose item ends at its body's closing brace (or a `;` before any body).
 const BRACE_ITEMS: &[&str] = &[
     "fn",
@@ -499,47 +322,23 @@ const SEMI_ITEMS: &[&str] = &["const", "static", "use", "type", "let"];
 /// Words that may precede an item keyword.
 const QUALIFIERS: &[&str] = &["pub", "unsafe", "async", "default", "const"];
 
-/// `code` with every `#[cfg(test)]`-attributed element blanked, and the `#[cfg(test)] mod name;`
-/// declarations among them. `code` is `text` with comments and literals blanked, byte for byte,
-/// so a `#[path = "…"]` string is read from `text`.
-fn remove_cfg_test_items(code: &str, text: &str) -> (String, Vec<TestMod>) {
+/// `code` (a source with comments and literals blanked) with every `#[cfg(test)]`-attributed
+/// element blanked. The files such a `mod x;` declaration names are `test_only`'s business.
+fn remove_cfg_test_items(code: &str) -> String {
     let mut b: Vec<u8> = code.as_bytes().to_vec();
-    let mut mods = Vec::new();
     let mut i = 0;
     while i < b.len() {
         let Some(end) = match_cfg_test(&b, i) else {
             i += 1;
             continue;
         };
-        // Further attributes on the same element, and the `#[path = "…"]` among them.
-        let mut path = path_attr_before(&b, text, i);
+        // Further attributes on the same element.
         let mut k = skip_ws(&b, end);
         while k < b.len() && b[k] == b'#' {
             let close = matching(&b, skip_ws(&b, k + 1)).map_or(b.len(), |e| e + 1);
-            path = path.or_else(|| path_attr(&b, text, k, close));
             k = skip_ws(&b, close);
         }
-        let start = k;
-        let stop = element_end(&b, start);
-        let words = leading_words(&b, start);
-        if words.first().map(String::as_str) == Some("mod")
-            || (words.len() >= 2 && words[0] == "pub" && words[1] == "mod")
-        {
-            let item = String::from_utf8_lossy(&b[start..stop]).to_string();
-            if item.trim_end().ends_with(';') {
-                if let Some(name) = item
-                    .split(|ch: char| ch.is_whitespace() || ch == ';')
-                    .filter(|w| !w.is_empty())
-                    .skip_while(|w| *w != "mod")
-                    .nth(1)
-                {
-                    mods.push(TestMod {
-                        name: name.to_string(),
-                        path,
-                    });
-                }
-            }
-        }
+        let stop = element_end(&b, k);
         for ch in &mut b[i..stop] {
             if *ch != b'\n' {
                 *ch = b' ';
@@ -547,46 +346,7 @@ fn remove_cfg_test_items(code: &str, text: &str) -> (String, Vec<TestMod>) {
         }
         i = stop;
     }
-    (String::from_utf8(b).unwrap(), mods)
-}
-
-/// The string of the attribute `#[path = "…"]` spanning `start..end` in `code`, read from `text`.
-fn path_attr(code: &[u8], text: &str, start: usize, end: usize) -> Option<String> {
-    let open = skip_ws(code, skip_ws(code, start) + 1);
-    if code.get(open) != Some(&b'[') {
-        return None;
-    }
-    let (name, after) = ident_at(code, skip_ws(code, open + 1))?;
-    let eq = skip_ws(code, after);
-    if name != "path" || code.get(eq) != Some(&b'=') {
-        return None;
-    }
-    let value = text.get(eq + 1..end)?;
-    let from = value.find('"')? + 1;
-    let len = value[from..].find('"')?;
-    Some(value[from..from + len].to_string())
-}
-
-/// The `#[path = "…"]` among the attributes directly before the `#[cfg(test)]` at `at`.
-fn path_attr_before(code: &[u8], text: &str, at: usize) -> Option<String> {
-    let mut end = at;
-    loop {
-        let close = skip_ws_back(code, end).checked_sub(1)?;
-        if code.get(close) != Some(&b']') {
-            return None;
-        }
-        let open = (0..close)
-            .rev()
-            .find(|&j| code[j] == b'[' && matching(code, j) == Some(close))?;
-        let hash = skip_ws_back(code, open).checked_sub(1)?;
-        if code.get(hash) != Some(&b'#') {
-            return None;
-        }
-        if let Some(p) = path_attr(code, text, hash, close + 1) {
-            return Some(p);
-        }
-        end = hash;
-    }
+    String::from_utf8(b).unwrap()
 }
 
 /// The identifiers at the start of an element, past `pub(...)`, until the first non-identifier.
@@ -746,8 +506,6 @@ fn g(x: f64) -> f64 { x.log2() + x.ln_1p() }
     );
     let errs = src.check("sample.rs");
     assert_eq!(errs.len(), 8, "{errs:#?}");
-    let mods: Vec<&str> = src.test_mods.iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(mods, ["more_tests"]);
 }
 
 /// `#[cfg(test)]` on a field, a variant, a match arm, a struct-literal field or a statement
@@ -888,56 +646,4 @@ fn powi_is_allowed_only_where_exact() {
     ] {
         assert_eq!(names(bad), ["powi"], "{bad}");
     }
-}
-
-/// A `#[cfg(test)]` module declaration with a `#[path = "…"]`, before or after the `cfg`, makes
-/// the file the path names test-only, relative to the declaring file's directory; one without
-/// resolves by name.
-#[test]
-fn a_path_attribute_on_a_test_module_names_its_test_only_file() {
-    let decl = |text: &str| -> Vec<TestMod> { Source::parse(text).test_mods };
-    for text in [
-        "#[cfg(test)]\n#[path = \"x/y_tests.rs\"]\nmod tests;",
-        "#[path = \"x/y_tests.rs\"]\n#[cfg(test)]\nmod tests;",
-        "#[cfg(test)] #[path=\"x/y_tests.rs\"] pub mod tests;",
-    ] {
-        let mods = decl(text);
-        assert_eq!(
-            mods,
-            [TestMod {
-                name: "tests".into(),
-                path: Some("x/y_tests.rs".into())
-            }],
-            "{text}"
-        );
-    }
-    let plain = decl("#[cfg(test)]\nmod more_tests;");
-    assert_eq!(plain[0].path, None);
-    // A path on a module that is not `cfg(test)` is not a test-only file.
-    assert!(decl("#[path = \"x/y.rs\"]\nmod m;").is_empty());
-    // Resolution: against the declaring file's directory, mod-rs or not; by name without a path.
-    let files =
-        |decl: &str, name: &str, path: Option<&str>| module_files(Path::new(decl), name, path);
-    assert_eq!(
-        files("/c/src/rec.rs", "tests", Some("x/y_tests.rs")),
-        [PathBuf::from("/c/src/x/y_tests.rs")]
-    );
-    assert_eq!(
-        files("/c/src/rec/mod.rs", "tests", Some("y_tests.rs")),
-        [PathBuf::from("/c/src/rec/y_tests.rs")]
-    );
-    // `..` is folded, so a path back into `src/` matches the collected file.
-    assert_eq!(
-        files("/c/src/a/rec.rs", "tests", Some("../b/./y_tests.rs")),
-        [PathBuf::from("/c/src/b/y_tests.rs")]
-    );
-    // A multi-byte character before the declaration must not shift the path string: blanking is
-    // one space per byte.
-    let mods =
-        decl("// \u{2014} \u{e9}\u{e9}\n#[cfg(test)]\n#[path = \"x/y_tests.rs\"]\nmod tests;");
-    assert_eq!(mods[0].path.as_deref(), Some("x/y_tests.rs"));
-    assert_eq!(
-        files("/c/src/rec.rs", "t", None)[0],
-        PathBuf::from("/c/src/rec/t.rs")
-    );
 }

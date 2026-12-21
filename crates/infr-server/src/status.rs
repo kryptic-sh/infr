@@ -154,12 +154,12 @@ mod tests {
 
         fn chat(
             &self,
-            _messages: &[infr_engine::ChatMessage],
+            _messages: &[infr_chat::ChatMessage],
             _tools: Option<&serde_json::Value>,
             _tool_choice: Option<&str>,
             _params: &crate::GenParams,
             _cancel: &Arc<AtomicBool>,
-            _on_delta: &mut dyn FnMut(infr_engine::Delta),
+            _on_delta: &mut dyn FnMut(infr_chat::Delta),
         ) -> anyhow::Result<crate::ChatOutcome> {
             unreachable!("status-only test fixture")
         }

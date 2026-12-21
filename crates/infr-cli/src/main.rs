@@ -1452,23 +1452,23 @@ fn cmd_pull(model: &str, cfg: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Streams generated text through THE shared reasoning splitter (`infr_engine::ChatStream` — the
+/// Streams generated text through THE shared reasoning splitter (`infr_chat::ChatStream` — the
 /// same one `infr serve` emits OpenAI deltas from), dimming the reasoning so it's visually
 /// distinct from the answer. Because run and serve consume one splitter, every thinking model is
 /// exposed identically on both surfaces — a new reasoning format lands in `infr-chat` once. On a
 /// non-TTY the raw model text passes through untouched (markers preserved for piped output).
 struct ThinkRender {
-    split: infr_engine::ChatStream,
+    split: infr_chat::ChatStream,
     in_think: bool,
     tty: bool,
 }
 impl ThinkRender {
     /// `thinking` is whether thinking is on for the turn, as its prompt was rendered
-    /// ([`infr_engine::thinking_enabled`]).
+    /// ([`infr_chat::thinking_enabled`]).
     fn new(thinking: bool) -> Self {
         use std::io::IsTerminal;
         Self {
-            split: infr_engine::ChatStream::new(None, thinking),
+            split: infr_chat::ChatStream::new(None, thinking),
             in_think: false,
             tty: std::io::stdout().is_terminal(),
         }
@@ -1505,9 +1505,9 @@ impl ThinkRender {
     }
     /// Style transitions ride the delta KIND: entering Reasoning dims+italicizes, entering
     /// Content resets. The splitter already stripped the markers.
-    fn render(d: infr_engine::Delta, in_think: &mut bool) {
+    fn render(d: infr_chat::Delta, in_think: &mut bool) {
         match d {
-            infr_engine::Delta::Reasoning(t) => {
+            infr_chat::Delta::Reasoning(t) => {
                 if !*in_think {
                     // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and takes no
                     // lock (see `infr_plat::signal::install_handlers`); `tracing` allocates and locks.
@@ -1518,7 +1518,7 @@ impl ThinkRender {
                 // lock (see `infr_plat::signal::install_handlers`); `tracing` allocates and locks.
                 print!("{t}");
             }
-            infr_engine::Delta::Content(t) => {
+            infr_chat::Delta::Content(t) => {
                 if *in_think {
                     // Close the dim reasoning with a blank line: `<think>` models emit their own
                     // whitespace around `</think>`, but channel-format models (diffusion-gemma,
@@ -1539,8 +1539,8 @@ impl ThinkRender {
                 // lock (see `infr_plat::signal::install_handlers`); `tracing` allocates and locks.
                 print!("{t}");
             }
-            infr_engine::Delta::ToolCall { .. } => {}
-            infr_engine::Delta::Logprob(_) => {}
+            infr_chat::Delta::ToolCall { .. } => {}
+            infr_chat::Delta::Logprob(_) => {}
         }
     }
 }
@@ -1728,7 +1728,7 @@ fn cmd_run(
     // first turn's reported prefill rate measures prefill, not one-time pipeline builds — a cold
     // diffusion-gemma prefill measured 26 t/s vs 1424 t/s warm, all compile.
     model.warmup()?;
-    let mut chat = infr_llama::chat::Chat::new(model, infr_engine::thinking_enabled(&cfg));
+    let mut chat = infr_llama::chat::Chat::new(model, infr_chat::thinking_enabled(&cfg));
     // Live denoise canvas view (diffusion-gemma only — see `DiffusionVisual`'s doc); `None` when
     // unset/not-DG/not-a-tty leaves `run_chat_turn` on the exact pre-existing `chat.turn` path.
     let mut visual = if is_dg {
@@ -1745,7 +1745,7 @@ fn cmd_run(
             max_new,
             visual.as_mut(),
             &watch,
-            infr_engine::thinking_enabled(&cfg),
+            infr_chat::thinking_enabled(&cfg),
         )?;
         return Ok(());
     }
@@ -1776,7 +1776,7 @@ fn cmd_run(
             max_new,
             visual.as_mut(),
             &watch,
-            infr_engine::thinking_enabled(&cfg),
+            infr_chat::thinking_enabled(&cfg),
         ) {
             // A shutdown-aborted turn reports the abort as an error; don't print it as a failure,
             // just leave the REPL (main then exits 130/143).
@@ -2515,19 +2515,19 @@ impl infr_server::ChatGenerator for SeamGenerator {
 
     fn chat(
         &self,
-        messages: &[infr_engine::ChatMessage],
+        messages: &[infr_chat::ChatMessage],
         tools: Option<&serde_json::Value>,
         tool_choice: Option<&str>,
         params: &infr_server::GenParams,
         cancel: &Arc<std::sync::atomic::AtomicBool>,
-        on_delta: &mut dyn FnMut(infr_engine::Delta),
+        on_delta: &mut dyn FnMut(infr_chat::Delta),
     ) -> anyhow::Result<infr_server::ChatOutcome> {
         run_chat(self, messages, tools, tool_choice, params, cancel, on_delta)
     }
 
     fn prepare(
         &self,
-        messages: &[infr_engine::ChatMessage],
+        messages: &[infr_chat::ChatMessage],
         tools: Option<&serde_json::Value>,
         tool_choice: Option<&str>,
         params: &infr_server::GenParams,
@@ -2538,12 +2538,12 @@ impl infr_server::ChatGenerator for SeamGenerator {
     fn chat_prepared(
         &self,
         prepared: infr_server::PreparedRequest,
-        messages: &[infr_engine::ChatMessage],
+        messages: &[infr_chat::ChatMessage],
         tools: Option<&serde_json::Value>,
         tool_choice: Option<&str>,
         params: &infr_server::GenParams,
         cancel: &Arc<std::sync::atomic::AtomicBool>,
-        on_delta: &mut dyn FnMut(infr_engine::Delta),
+        on_delta: &mut dyn FnMut(infr_chat::Delta),
     ) -> anyhow::Result<infr_server::ChatOutcome> {
         match prepared.into_state::<Prepared>() {
             Some(p) => run_prepared(self, p, params, cancel, on_delta),
@@ -2567,7 +2567,7 @@ impl infr_server::ChatGenerator for SeamGenerator {
         params: &infr_server::GenParams,
         cancel: &Arc<std::sync::atomic::AtomicBool>,
         on_text: &mut dyn FnMut(&str),
-        on_logprob: &mut dyn FnMut(infr_engine::TokenLogprob),
+        on_logprob: &mut dyn FnMut(infr_chat::TokenLogprob),
     ) -> anyhow::Result<infr_server::ChatOutcome> {
         run_completion(self, prompt, params, cancel, on_text, Some(on_logprob))
     }
@@ -2610,19 +2610,19 @@ impl infr_server::ChatGenerator for ParallelGenerator {
 
     fn chat(
         &self,
-        messages: &[infr_engine::ChatMessage],
+        messages: &[infr_chat::ChatMessage],
         tools: Option<&serde_json::Value>,
         tool_choice: Option<&str>,
         params: &infr_server::GenParams,
         cancel: &Arc<std::sync::atomic::AtomicBool>,
-        on_delta: &mut dyn FnMut(infr_engine::Delta),
+        on_delta: &mut dyn FnMut(infr_chat::Delta),
     ) -> anyhow::Result<infr_server::ChatOutcome> {
         run_chat(self, messages, tools, tool_choice, params, cancel, on_delta)
     }
 
     fn prepare(
         &self,
-        messages: &[infr_engine::ChatMessage],
+        messages: &[infr_chat::ChatMessage],
         tools: Option<&serde_json::Value>,
         tool_choice: Option<&str>,
         params: &infr_server::GenParams,
@@ -2633,12 +2633,12 @@ impl infr_server::ChatGenerator for ParallelGenerator {
     fn chat_prepared(
         &self,
         prepared: infr_server::PreparedRequest,
-        messages: &[infr_engine::ChatMessage],
+        messages: &[infr_chat::ChatMessage],
         tools: Option<&serde_json::Value>,
         tool_choice: Option<&str>,
         params: &infr_server::GenParams,
         cancel: &Arc<std::sync::atomic::AtomicBool>,
-        on_delta: &mut dyn FnMut(infr_engine::Delta),
+        on_delta: &mut dyn FnMut(infr_chat::Delta),
     ) -> anyhow::Result<infr_server::ChatOutcome> {
         match prepared.into_state::<Prepared>() {
             Some(p) => run_prepared(self, p, params, cancel, on_delta),
@@ -2662,7 +2662,7 @@ impl infr_server::ChatGenerator for ParallelGenerator {
         params: &infr_server::GenParams,
         cancel: &Arc<std::sync::atomic::AtomicBool>,
         on_text: &mut dyn FnMut(&str),
-        on_logprob: &mut dyn FnMut(infr_engine::TokenLogprob),
+        on_logprob: &mut dyn FnMut(infr_chat::TokenLogprob),
     ) -> anyhow::Result<infr_server::ChatOutcome> {
         run_completion(self, prompt, params, cancel, on_text, Some(on_logprob))
     }
@@ -2692,7 +2692,7 @@ fn run_completion(
     params: &infr_server::GenParams,
     cancel: &Arc<std::sync::atomic::AtomicBool>,
     on_text: &mut dyn FnMut(&str),
-    mut on_logprob: Option<&mut dyn FnMut(infr_engine::TokenLogprob)>,
+    mut on_logprob: Option<&mut dyn FnMut(infr_chat::TokenLogprob)>,
 ) -> anyhow::Result<infr_server::ChatOutcome> {
     be.weights().check()?;
     let prompt = be.renderer().with_bos(prompt);
@@ -2777,7 +2777,7 @@ fn forced_tool_call(body: &str) -> Option<(String, String)> {
 fn piece_logprobs(
     be: &dyn GenBackend,
     req: &infr_llama::sampling::RequestCtx,
-) -> Vec<infr_engine::TokenLogprob> {
+) -> Vec<infr_chat::TokenLogprob> {
     req.take_logprobs()
         .into_iter()
         .filter(|lp| !be.token_hidden(lp.token))
@@ -2788,8 +2788,8 @@ fn piece_logprobs(
 /// Fill one token's `text`/`bytes` (and its alternatives') from the backend's tokenizer.
 fn resolve_logprob(
     be: &dyn GenBackend,
-    mut lp: infr_engine::TokenLogprob,
-) -> infr_engine::TokenLogprob {
+    mut lp: infr_chat::TokenLogprob,
+) -> infr_chat::TokenLogprob {
     if let Some((text, bytes)) = be.token_text(lp.token) {
         lp.text = text;
         lp.bytes = bytes;
@@ -2813,12 +2813,12 @@ enum Plan {
     /// `tool_choice: "auto"`.
     Json {
         constraint: infr_llama::grammar::Constraint,
-        calls: Option<infr_engine::ToolSchemas>,
+        calls: Option<infr_chat::ToolSchemas>,
     },
     /// Free text through the reasoning/content/tool-call splitter, parsing tool calls against
     /// `tools`, the declared schemas, when tools are offered and callable (`None` otherwise).
     Free {
-        tools: Option<infr_engine::ToolSchemas>,
+        tools: Option<infr_chat::ToolSchemas>,
     },
 }
 
@@ -2845,7 +2845,7 @@ struct Prepared {
 /// reasoning parser this crate does not have; reason-first was not taken here.
 fn prepare(
     be: &dyn GenBackend,
-    messages: &[infr_engine::ChatMessage],
+    messages: &[infr_chat::ChatMessage],
     tools: Option<&serde_json::Value>,
     tool_choice: Option<&str>,
     params: &infr_server::GenParams,
@@ -2885,7 +2885,7 @@ fn prepare(
     }
     let calls = tools
         .filter(|_| tool_parsing_allowed(tools, tool_choice))
-        .map(infr_engine::ToolSchemas::from_tools);
+        .map(infr_chat::ToolSchemas::from_tools);
     let Some(format) = &params.response_format else {
         return Ok(Prepared {
             prompt: be
@@ -2932,8 +2932,8 @@ fn refuse_logprobs_with(
 /// template's own message; any other error as is.
 fn template_refused(e: anyhow::Error) -> anyhow::Error {
     let raised = e
-        .downcast_ref::<infr_engine::TemplateError>()
-        .and_then(infr_engine::TemplateError::raised);
+        .downcast_ref::<infr_chat::TemplateError>()
+        .and_then(infr_chat::TemplateError::raised);
     match raised {
         Some(message) => infr_server::ParamError {
             param: "messages",
@@ -2969,7 +2969,7 @@ fn grammar_rejected(e: anyhow::Error, param: &'static str) -> anyhow::Error {
 /// behind `GenBackend::generate`; a request that is not prepared tokenizes once.
 fn prepare_for_server(
     be: &dyn GenBackend,
-    messages: &[infr_engine::ChatMessage],
+    messages: &[infr_chat::ChatMessage],
     tools: Option<&serde_json::Value>,
     tool_choice: Option<&str>,
     params: &infr_server::GenParams,
@@ -2988,12 +2988,12 @@ fn prepare_for_server(
 /// [`run_prepared`].
 fn run_chat(
     be: &dyn GenBackend,
-    messages: &[infr_engine::ChatMessage],
+    messages: &[infr_chat::ChatMessage],
     tools: Option<&serde_json::Value>,
     tool_choice: Option<&str>,
     params: &infr_server::GenParams,
     cancel: &Arc<std::sync::atomic::AtomicBool>,
-    on_delta: &mut dyn FnMut(infr_engine::Delta),
+    on_delta: &mut dyn FnMut(infr_chat::Delta),
 ) -> anyhow::Result<infr_server::ChatOutcome> {
     let prepared = prepare(be, messages, tools, tool_choice, params)?;
     run_prepared(be, prepared, params, cancel, on_delta)
@@ -3018,7 +3018,7 @@ fn run_prepared(
     prepared: Prepared,
     params: &infr_server::GenParams,
     cancel: &Arc<std::sync::atomic::AtomicBool>,
-    on_delta: &mut dyn FnMut(infr_engine::Delta),
+    on_delta: &mut dyn FnMut(infr_chat::Delta),
 ) -> anyhow::Result<infr_server::ChatOutcome> {
     // Refuse before generating, not after: once the weight file has been overwritten under the
     // mapping this process cannot produce a trustworthy reply, and a served answer carries no
@@ -3095,7 +3095,7 @@ fn run_prepared(
                     ))
                 };
             };
-            on_delta(infr_engine::Delta::ToolCall { name, arguments });
+            on_delta(infr_chat::Delta::ToolCall { name, arguments });
             Ok(chat_outcome(infr_server::Finish::ToolCalls, &gstats))
         }
         // `response_format`: the constrained reply streams as content as it is decided, or —
@@ -3138,9 +3138,9 @@ fn run_prepared(
             Ok(chat_outcome(finish, &stats))
         }
         Plan::Free { tools } => {
-            let mut stream = infr_engine::ChatStream::new(
+            let mut stream = infr_chat::ChatStream::new(
                 tools,
-                infr_engine::thinking_enabled(be.renderer().engine_cfg()),
+                infr_chat::thinking_enabled(be.renderer().engine_cfg()),
             );
             // Stop sequences run on the RAW decoded text, BEFORE the reasoning/tool splitter — so
             // a stop string that spans two tokens still fires, and a partial stop prefix is held
@@ -3154,11 +3154,11 @@ fn run_prepared(
                 // Template-prefilled thinking (the PROMPT ends with the `<think>` opener): inject
                 // a synthetic opener so the splitter emits the head as Reasoning deltas,
                 // mirroring `Chat::turn` — run and serve expose thinking identically.
-                if infr_engine::prompt_prefills_think(&prompt) {
+                if infr_chat::prompt_prefills_think(&prompt) {
                     stream.push("<think>", &mut *od);
                 }
                 let mut send =
-                    |out: Vec<infr_server::TokenText>, od: &mut dyn FnMut(infr_engine::Delta)| {
+                    |out: Vec<infr_server::TokenText>, od: &mut dyn FnMut(infr_chat::Delta)| {
                         for run in out {
                             stream.push_with_logprobs(&run.text, run.logprobs, od);
                         }
@@ -3219,11 +3219,11 @@ struct ConstrainedReply {
     held: String,
     /// The declared tools the call block is parsed against (empty when the grammar has no call
     /// branch, and then never consulted).
-    tools: infr_engine::ToolSchemas,
+    tools: infr_chat::ToolSchemas,
 }
 
 impl ConstrainedReply {
-    fn new(tools: Option<infr_engine::ToolSchemas>) -> Self {
+    fn new(tools: Option<infr_chat::ToolSchemas>) -> Self {
         Self {
             calls: tools.is_none().then_some(false),
             held: String::new(),
@@ -3231,12 +3231,12 @@ impl ConstrainedReply {
         }
     }
 
-    fn push(&mut self, text: &str, on_delta: &mut dyn FnMut(infr_engine::Delta)) {
+    fn push(&mut self, text: &str, on_delta: &mut dyn FnMut(infr_chat::Delta)) {
         if text.is_empty() {
             return;
         }
         if self.calls == Some(false) {
-            on_delta(infr_engine::Delta::Content(text.to_string()));
+            on_delta(infr_chat::Delta::Content(text.to_string()));
             return;
         }
         self.held.push_str(text);
@@ -3248,24 +3248,24 @@ impl ConstrainedReply {
             self.calls = Some(true);
         } else if !TOOL_CALL_OPEN.starts_with(head) {
             self.calls = Some(false);
-            on_delta(infr_engine::Delta::Content(std::mem::take(&mut self.held)));
+            on_delta(infr_chat::Delta::Content(std::mem::take(&mut self.held)));
         }
     }
 
     /// Send what is held. Returns whether tool calls were sent. A call block that does not parse
     /// (cut off by `max_tokens`) is sent as content, as an unforced reply's would be.
-    fn finish(self, on_delta: &mut dyn FnMut(infr_engine::Delta)) -> bool {
+    fn finish(self, on_delta: &mut dyn FnMut(infr_chat::Delta)) -> bool {
         if self.held.is_empty() {
             return false;
         }
         if self.calls == Some(true) {
-            let (rest, calls) = infr_engine::parse_hermes_tool_calls(&self.held, &self.tools);
+            let (rest, calls) = infr_chat::parse_hermes_tool_calls(&self.held, &self.tools);
             if !calls.is_empty() {
                 if !rest.trim().is_empty() {
-                    on_delta(infr_engine::Delta::Content(rest));
+                    on_delta(infr_chat::Delta::Content(rest));
                 }
                 for call in calls {
-                    on_delta(infr_engine::Delta::ToolCall {
+                    on_delta(infr_chat::Delta::ToolCall {
                         name: call.name,
                         arguments: serde_json::to_string(&call.arguments)
                             .expect("serde_json::Value always serializes"),
@@ -3274,7 +3274,7 @@ impl ConstrainedReply {
                 return true;
             }
         }
-        on_delta(infr_engine::Delta::Content(self.held));
+        on_delta(infr_chat::Delta::Content(self.held));
         false
     }
 }
@@ -6155,10 +6155,10 @@ mod tests {
     // --- response_format: reply routing and request planning --------------------------------
 
     /// Feed `pieces` through a [`ConstrainedReply`]; returns its deltas and whether it fired calls.
-    fn route_reply(calls_allowed: bool, pieces: &[&str]) -> (Vec<infr_engine::Delta>, bool) {
+    fn route_reply(calls_allowed: bool, pieces: &[&str]) -> (Vec<infr_chat::Delta>, bool) {
         let mut out = Vec::new();
         let mut reply = ConstrainedReply::new(
-            calls_allowed.then(|| infr_engine::ToolSchemas::from_tools(&weather_tools())),
+            calls_allowed.then(|| infr_chat::ToolSchemas::from_tools(&weather_tools())),
         );
         for p in pieces {
             reply.push(p, &mut |d| out.push(d));
@@ -6167,11 +6167,11 @@ mod tests {
         (out, fired)
     }
 
-    fn content_of(deltas: &[infr_engine::Delta]) -> String {
+    fn content_of(deltas: &[infr_chat::Delta]) -> String {
         deltas
             .iter()
             .filter_map(|d| match d {
-                infr_engine::Delta::Content(t) => Some(t.as_str()),
+                infr_chat::Delta::Content(t) => Some(t.as_str()),
                 _ => None,
             })
             .collect()
@@ -6203,7 +6203,7 @@ mod tests {
         assert!(fired);
         assert_eq!(content_of(&d), "");
         match d.as_slice() {
-            [infr_engine::Delta::ToolCall { name, arguments }] => {
+            [infr_chat::Delta::ToolCall { name, arguments }] => {
                 assert_eq!(name, "get_weather");
                 assert_eq!(arguments, "{\"city\":\"Oslo\"}");
             }
@@ -6392,8 +6392,8 @@ mod tests {
         }
     }
 
-    fn user_hi() -> [infr_engine::ChatMessage; 1] {
-        [infr_engine::ChatMessage {
+    fn user_hi() -> [infr_chat::ChatMessage; 1] {
+        [infr_chat::ChatMessage {
             role: "user".into(),
             content: "hi".into(),
             ..Default::default()
@@ -6490,7 +6490,7 @@ mod tests {
                 &params_with(Some(infr_server::ResponseFormat::JsonObject)),
                 &Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 &mut |d| {
-                    if let infr_engine::Delta::Content(t) = d {
+                    if let infr_chat::Delta::Content(t) = d {
                         content.push_str(&t)
                     }
                 },
@@ -6561,8 +6561,8 @@ mod tests {
                 &params_with(None),
                 &Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 &mut |d| match d {
-                    infr_engine::Delta::Content(t) => content.push_str(&t),
-                    infr_engine::Delta::ToolCall { name, .. } => calls.push(name),
+                    infr_chat::Delta::Content(t) => content.push_str(&t),
+                    infr_chat::Delta::ToolCall { name, .. } => calls.push(name),
                     _ => {}
                 },
             )
@@ -6606,9 +6606,9 @@ mod tests {
             &params_with(None),
             &Arc::new(std::sync::atomic::AtomicBool::new(false)),
             &mut |d| match d {
-                infr_engine::Delta::Reasoning(t) => reasoning.push_str(&t),
-                infr_engine::Delta::Content(t) => content.push_str(&t),
-                infr_engine::Delta::ToolCall { name, arguments } => calls.push((name, arguments)),
+                infr_chat::Delta::Reasoning(t) => reasoning.push_str(&t),
+                infr_chat::Delta::Content(t) => content.push_str(&t),
+                infr_chat::Delta::ToolCall { name, arguments } => calls.push((name, arguments)),
                 _ => {}
             },
         )
@@ -6734,7 +6734,7 @@ mod tests {
             &json,
             &Arc::new(std::sync::atomic::AtomicBool::new(false)),
             &mut |d| {
-                if let infr_engine::Delta::Content(t) = d {
+                if let infr_chat::Delta::Content(t) = d {
                     content.push_str(&t);
                 }
             },
@@ -7012,7 +7012,7 @@ mod tests {
             let mut n_gen = 0;
             for &(id, _, piece) in &self.tokens {
                 n_gen += 1;
-                req.push_logprob(infr_engine::TokenLogprob::unresolved(
+                req.push_logprob(infr_chat::TokenLogprob::unresolved(
                     id,
                     -(id as f32) / 100.0,
                     Vec::new(),
@@ -7047,8 +7047,8 @@ mod tests {
     /// puts on it (those emitted since the previous chunk), and the entries left for the finish
     /// chunk.
     type Chunks = (
-        Vec<(String, Vec<infr_engine::TokenLogprob>)>,
-        Vec<infr_engine::TokenLogprob>,
+        Vec<(String, Vec<infr_chat::TokenLogprob>)>,
+        Vec<infr_chat::TokenLogprob>,
     );
 
     /// `/v1/completions` on `be`: entries arrive through `on_logprob` ahead of the text they ride.
@@ -7080,8 +7080,8 @@ mod tests {
             params,
             &Arc::new(std::sync::atomic::AtomicBool::new(false)),
             &mut |d| match d {
-                infr_engine::Delta::Logprob(lp) => pending.push(lp),
-                infr_engine::Delta::Content(text) => {
+                infr_chat::Delta::Logprob(lp) => pending.push(lp),
+                infr_chat::Delta::Content(text) => {
                     chunks.push((text, std::mem::take(&mut pending)))
                 }
                 other => assert!(pending.is_empty(), "{pending:?} rode {other:?}"),

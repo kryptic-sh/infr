@@ -1161,8 +1161,8 @@ dependencies = [
  "clap_complete",
  "clap_complete_nushell",
  "clap_mangen",
+ "infr-chat",
  "infr-core",
- "infr-engine",
  "infr-hub",
  "infr-llama",
  "infr-plat",
@@ -1207,20 +1207,6 @@ dependencies = [
  "infr-testkit",
  "rayon",
  "rngr",
- "tracing",
-]
-
-[[package]]
-name = "infr-engine"
-version = "0.9.1"
-dependencies = [
- "anyhow",
- "infr-chat",
- "infr-core",
- "infr-gguf",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
  "tracing",
 ]
 
@@ -1340,7 +1326,6 @@ dependencies = [
  "http-body-util",
  "infr-chat",
  "infr-core",
- "infr-engine",
  "serde",
  "serde_json",
  "subtle",

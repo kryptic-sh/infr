@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr-engine` is no longer published.** It only re-exported `infr-chat`; use
+  `infr-chat` for the same items (`ChatMessage`, `Delta`, `ChatStream`,
+  `ToolCall`, `ToolSchemas`, `TokenLogprob` and the rest). Its released versions
+  stay on crates.io.
 - **Removed `infr_llama::chat::CpuDenseChat::new_metal`, and the non-macOS
   `DiffusionGemmaChat::new_metal`.** Nothing could use them: the only caller was
   the non-macOS arm of `infr-cli`'s backend selection, which always answered

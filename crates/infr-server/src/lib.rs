@@ -1,4 +1,5 @@
-//! OpenAI-compatible HTTP server (axum + SSE). Talks only to `infr-engine` — never the GPU.
+//! OpenAI-compatible HTTP server (axum + SSE). Talks to `infr-chat` and `infr-core`'s config and
+//! shutdown — never the GPU.
 //!
 //! Reference for the wire mapping (streaming, `reasoning_content`, tool_calls): the working
 //! shim at `~/Projects/scratch/dgemma-openai-server.py`. See docs/architecture.md.
@@ -45,8 +46,8 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use infr_chat::{ChatMessage, Delta, ToolCall};
 use infr_core::config::{Config, TEMPERATURE_RANGE, TOP_P_RANGE};
-use infr_engine::{ChatMessage, Delta, ToolCall};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
@@ -165,7 +166,7 @@ pub trait ChatGenerator: Send + Sync {
         params: &GenParams,
         cancel: &Arc<AtomicBool>,
         on_text: &mut dyn FnMut(&str),
-        _on_logprob: &mut dyn FnMut(infr_engine::TokenLogprob),
+        _on_logprob: &mut dyn FnMut(infr_chat::TokenLogprob),
     ) -> anyhow::Result<ChatOutcome> {
         if params.logprobs {
             return Err(ParamError {
@@ -2700,7 +2701,7 @@ async fn non_streaming(
         let mut reasoning = String::new();
         let mut content = String::new();
         let mut tool_calls: Vec<OAIToolCall> = Vec::new();
-        let mut logprobs: Vec<infr_engine::TokenLogprob> = Vec::new();
+        let mut logprobs: Vec<infr_chat::TokenLogprob> = Vec::new();
         // Per-request tally: plain locals, folded into the shared counters once at the end.
         let mut tally = ReqTally::new();
 
@@ -2857,7 +2858,7 @@ async fn streaming(
         // Log probabilities wait here for the content delta they belong to. The splitter emits
         // each answer token's entry just before the delta carrying its text, so a chunk carries
         // both together.
-        let mut pending_logprobs: Vec<infr_engine::TokenLogprob> = Vec::new();
+        let mut pending_logprobs: Vec<infr_chat::TokenLogprob> = Vec::new();
         // Per-request tally: plain locals inside the generation, folded in once below.
         let mut tally = ReqTally::new();
 
@@ -3798,14 +3799,14 @@ mod tests {
             on_delta: &mut dyn FnMut(Delta),
         ) -> anyhow::Result<ChatOutcome> {
             assert!(params.logprobs, "the server only asks when requested");
-            let mut top = vec![infr_engine::TokenLogprobAlt {
+            let mut top = vec![infr_chat::TokenLogprobAlt {
                 token: 9,
                 text: "ho".into(),
                 bytes: b"ho".to_vec(),
                 logprob: -1.5,
             }];
             top.truncate(params.top_logprobs);
-            on_delta(Delta::Logprob(infr_engine::TokenLogprob {
+            on_delta(Delta::Logprob(infr_chat::TokenLogprob {
                 token: 7,
                 text: "hi".into(),
                 bytes: b"hi".to_vec(),

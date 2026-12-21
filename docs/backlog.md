@@ -11870,8 +11870,7 @@ Options, none tried:
 - **Add `x86_64-apple-darwin` to `metal-check`'s Linux cross-lint.** Cheap, and
   the nine crates it covers include `infr-cpu`, which holds most of the
   `target_arch` code, but it leaves out `infr-llama`, `infr-hub`, `infr-chat`,
-  `infr-engine`, `infr-server` and `infr-cli`, whose C/C++ dependencies need an
-  Apple SDK.
+  `infr-server` and `infr-cli`, whose C/C++ dependencies need an Apple SDK.
 - **Leave it.** x86_64 macOS shares `c_char` signedness with x86_64 Linux, which
   `clippy` and `test` cover, and no `cfg` in `crates/` combines
   `target_os = "macos"` with `x86_64` today, so the class of break this misses

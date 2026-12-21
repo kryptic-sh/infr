@@ -124,7 +124,6 @@ infr/
 │   ├── infr-hub        # model resolve + download into the shared HuggingFace Hub cache
 │   ├── infr-llama      # Config, arch table, the unified seam runner, tokenizer, sampling, diffusion
 │   ├── infr-chat       # chat templating + the tool-call dialects
-│   ├── infr-engine     # re-exports infr-chat's chat-text API for `run` / `serve` (the load pipeline is infr-llama's)
 │   ├── infr-server     # axum OpenAI-compatible HTTP + SSE
 │   ├── infr-cli        # the `infr` binary (clap subcommands)
 │   ├── infr-prof       # per-op profiling front-end

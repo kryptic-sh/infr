@@ -394,7 +394,7 @@ jobs:
   # The crate list is every crate that cross-builds. The rest cannot: `ring`
   # (via rustls → reqwest → infr-hub) and `onig_sys` (via tokenizers →
   # infr-chat/infr-llama) are C/C++ and need an Apple toolchain, which takes
-  # infr-hub, infr-chat, infr-llama, infr-engine, infr-server and infr-cli with
+  # infr-hub, infr-chat, infr-llama, infr-server and infr-cli with
   # them. Those are covered natively by the `macos-15` matrix leg.
   metal-check:
     name: cargo clippy (Apple target)
@@ -929,7 +929,7 @@ jobs:
           # `crates-publish`'s auto-tsort omits dev-dep edges.
           crates: >-
             infr-plat infr-prof infr-prof-rt infr-core infr-gguf infr-hub
-            infr-chat infr-cpu infr-vulkan infr-metal infr-engine infr-server
+            infr-chat infr-cpu infr-vulkan infr-metal infr-server
             infr-llama infr-cli
 
   # Prerelease tags (e.g. v0.9.0-rc1) skip the three package channels below:

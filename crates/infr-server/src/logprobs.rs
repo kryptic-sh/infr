@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 
-use infr_engine::TokenLogprob;
+use infr_chat::TokenLogprob;
 use serde::Serialize;
 
 use crate::StopMatcher;
@@ -36,8 +36,8 @@ pub struct ChatTokenLogprobAlt {
 
 impl ChatLogprobs {
     /// The wire shape for a run of generated tokens. Text and bytes come from the backend that
-    /// filled the [`TokenLogprob`](infr_engine::TokenLogprob) entries in.
-    pub fn from_tokens(tokens: &[infr_engine::TokenLogprob]) -> Self {
+    /// filled the [`TokenLogprob`](infr_chat::TokenLogprob) entries in.
+    pub fn from_tokens(tokens: &[infr_chat::TokenLogprob]) -> Self {
         Self {
             content: tokens
                 .iter()
@@ -215,7 +215,7 @@ mod tests {
     /// A clamped log probability goes out as a number, never as `null`.
     #[test]
     fn the_lowest_finite_logprob_serializes_as_a_number() {
-        let lp = infr_engine::TokenLogprob::unresolved(1, f32::MIN, Vec::new());
+        let lp = infr_chat::TokenLogprob::unresolved(1, f32::MIN, Vec::new());
         let v = serde_json::to_value(ChatLogprobs::from_tokens(&[lp])).unwrap();
         assert!(v["content"][0]["logprob"].is_number(), "{v}");
     }

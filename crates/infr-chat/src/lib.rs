@@ -1,7 +1,7 @@
 //! Shared chat text logic — turning conversations into model prompts and parsing model output back
-//! out. **No GPU, no model, no inference.** Used by `infr-llama` (to feed the forward pass) and by
-//! `infr-engine`/`infr-server` (the OpenAI-shaped API) so prompt rendering lives in ONE place instead
-//! of being re-implemented next to each backend.
+//! out. **No GPU, no model, no inference.** Used by `infr-llama` (to feed the forward pass), by
+//! `infr-server` (the OpenAI-shaped API) and by `infr-cli` (`infr run`'s streaming), so prompt
+//! rendering lives in ONE place instead of being re-implemented next to each backend.
 //!
 //! - [`render_chat_jinja`] / [`render_chat_user`] — render a GGUF's embedded `tokenizer.chat_template`
 //!   (jinja, via minijinja) into a prompt string. Return `None` when the GGUF has no template (or it

@@ -581,17 +581,17 @@ mod tests {
             params: &GenParams,
             _cancel: &Arc<AtomicBool>,
             on_text: &mut dyn FnMut(&str),
-            on_logprob: &mut dyn FnMut(infr_engine::TokenLogprob),
+            on_logprob: &mut dyn FnMut(infr_chat::TokenLogprob),
         ) -> anyhow::Result<ChatOutcome> {
             assert!(params.logprobs, "the server only asks when requested");
-            let mut top = vec![infr_engine::TokenLogprobAlt {
+            let mut top = vec![infr_chat::TokenLogprobAlt {
                 token: 9,
                 text: "ho".into(),
                 bytes: b"ho".to_vec(),
                 logprob: -1.5,
             }];
             top.truncate(params.top_logprobs);
-            on_logprob(infr_engine::TokenLogprob {
+            on_logprob(infr_chat::TokenLogprob {
                 token: 7,
                 text: "hi".into(),
                 bytes: b"hi".to_vec(),

@@ -3,6 +3,8 @@
 //! emulated reference applies these per op, and the per-kernel tests hold the GPU's own outputs
 //! to them.
 //!
+//! [`order`] holds the reduction-order models and their host f32 evaluators.
+//!
 //! The quantizers are transcribed from their shaders, which are the specification:
 //! `quant_q8.comp` (the plain build, `-DHI` for [`Int8Variant::Outlier`] and `-DLO` for
 //! [`Int8Variant::TwoCode`]), `quant_q8_row.comp` ([`Int8Block::Row`]) and `native_mmv_mrow.comp`'s
@@ -37,6 +39,8 @@
 
 use crate::precision::{Int8Block, Int8Quant, Int8Variant, QRound, Round, ScaleType};
 use half::{bf16, f16};
+
+pub mod order;
 
 /// How far a block's largest magnitude must stand above every other one for the
 /// [`Int8Variant::Outlier`] quantizer to split it: `quant_q8.comp`'s `QUANT_Q8_HI_RATIO`.

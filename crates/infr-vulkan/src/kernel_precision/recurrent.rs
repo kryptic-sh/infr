@@ -49,7 +49,6 @@ use super::direct::{
     down_f32, measure_direct_orders, record, run_direct_family, up_f32, DirectCase, Judged,
 };
 use super::elementwise::{host_exp, silu, spec_exp_high, uniform, Bounded};
-use super::halving_tree;
 use super::moe::{
     bounded_score, conforming_floors, differ, ln, order_figures, sigmoid, sqrt, Floors, FUSED,
     WRITTEN,
@@ -57,6 +56,7 @@ use super::moe::{
 use super::Lcg;
 use crate::VulkanBackend;
 use infr_core::backend::BufferUsage;
+use infr_core::emulate::order::halving_tree;
 use infr_testkit::bound::{self, Score};
 
 /// The case ids of these families, as the table's rows name them.

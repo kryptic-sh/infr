@@ -144,6 +144,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the Xe1 or the MX550, so no device row sets it: it is opt-in through `--set`
   or `INFR_TUNE`. The figures are in `docs/kernel-tuning.md`.
 
+- **`infr_core::emulate::order`, a public module holding the host f32 order
+  models of the GPU precision harness**, among them `Order`, `Int8Order` with
+  `Lanes`, `Term` and `Form`, `AttnOrder`, their evaluators (`sum_in_order`,
+  `dot_in_order`, `int8_dot_in_order`, the coopmat units' accumulates), the
+  `halving_tree` and `adjacent_tree` lane trees, and the int8 weight-block
+  `decode` with `WBlock`. They moved out of `infr-vulkan`'s test-only
+  `kernel_precision` unchanged, so the CPU emulation can call them.
 - **Tuning parameter `mmv_mrow.untiled_int8` (default `false`; `true` on
   integrated Intel Xe1 under Mesa ANV only; the NVIDIA MX550 row is held for an
   accuracy margin): a quantised `Linear` the tiled GEMMs cannot take (`out_f`

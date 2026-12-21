@@ -298,8 +298,8 @@ floor at k = 512 and 4096 (S5d, 2026-12-09), with a mean near zero. The owner
 decided on 2026-12-09 to model that unit's accumulate rounding in the emulation
 and hold the coopmat kernels to their own emulation, not to give the class a
 wider multiple. S5d2 did: RDNA3's WMMA accumulate (`Order::CoopmatRdna3`,
-`coopmat_rdna3_dot` in `kernel_precision.rs`) is the floor of a coopmat case on
-an `AmdRdna3` device, at the same `RMS_MULTIPLE`. RDNA4's own accumulate
+`coopmat_rdna3_dot` in `infr_core::emulate::order`) is the floor of a coopmat
+case on an `AmdRdna3` device, at the same `RMS_MULTIPLE`. RDNA4's own accumulate
 (`Order::CoopmatRdna4`, `coopmat_rdna4_dot`, fitted on the RX 9060 XT) is the
 floor on an `AmdRdna4` device (`B-RDNA4-COOPMAT-ACCUM`); any other coopmat
 device keeps the sequential placeholder and prints that its unit is unmodelled.

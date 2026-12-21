@@ -1288,7 +1288,8 @@ At p2048 with the parameter off and on (`spill2-q4-fafalse.log` and
 `spill2-q4-fatrue.log`, `spill2-f16-fafalse.log` and `spill2-f16-fatrue.log`)
 the LFM3-Q4_K_M histograms are identical, and in LFM3-F16 one shader goes from
 120 to 168 VGPRs. The per-kernel harness takes the matching order for each twin
-(`kernel_precision`, `Order::CoopmatRdna4 { fresh_bk }`), and
+(`kernel_precision`,
+`infr_core::emulate::order::Order::CoopmatRdna4 { fresh_bk }`), and
 `INFR_TUNE=gemm.coopmat_fresh_acc=true` switches it for a run.
 
 **The coopmat accumulate bias and the fresh accumulators, measured.** Recorded

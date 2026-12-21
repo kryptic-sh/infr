@@ -1426,14 +1426,15 @@ all the product floors, so its gain does not follow from the fitted rule; no
 gain is claimed, and its cost (3 more f32 adds per O fragment per block, and the
 VGPR, occupancy and spill check) is only worth paying if the data say the
 accumulator floors dominate. The cheapest discriminator is on the CPU, with no
-kernel: the existing per-kernel harness model (`coopmat_rdna4_dot`,
-`CoopmatUnit::Rdna4` in `kernel_precision.rs`) can predict the `_fa` P.V
-residual on these exact inputs. If it reproduces about -1.5e-7 to -4e-7, the P.V
-side is confirmed and the score side is not needed; if it falls well short, look
-at the score accumulate, the f16 rounding of P and exp. That is the next step,
-not built in this slice. Two more, cheaper than a kernel family: P carried as an
-f16 hi/lo split for the P.V MMA (a coopmat A operand must be f16) separates the
-f16 rounding of P, and an f32-exp variant separates exp.
+kernel: the existing per-kernel harness model (`coopmat_rdna4_dot` in
+`infr_core::emulate::order`, `CoopmatUnit::Rdna4` in `kernel_precision.rs`) can
+predict the `_fa` P.V residual on these exact inputs. If it reproduces about
+-1.5e-7 to -4e-7, the P.V side is confirmed and the score side is not needed; if
+it falls well short, look at the score accumulate, the f16 rounding of P and
+exp. That is the next step, not built in this slice. Two more, cheaper than a
+kernel family: P carried as an f16 hi/lo split for the P.V MMA (a coopmat A
+operand must be f16) separates the f16 rounding of P, and an f32-exp variant
+separates exp.
 
 **What the gate can and cannot say.** The `_fa` builds are asserted per (build,
 depth) to satisfy `|mean(flash - per-row)| <= T + 4 standard errors`, with `T`
@@ -3052,8 +3053,8 @@ are in `docs/testing/gpu-tolerance.md`, "The RX 7900 XTX's negative-times-zero
 product on the AMD Windows driver".
 
 Plan 23 S5d2 later fitted the same unit's accumulate bit for bit on RADV (Mesa
-26.3.1) (`coopmat_rdna3_step` in `crates/infr-vulkan/src/kernel_precision.rs`):
-a negative addend enters one quantum toward −∞ of the pair's alignment exponent,
+26.3.1) (`coopmat_rdna3_step` in `crates/infr-core/src/emulate/order.rs`): a
+negative addend enters one quantum toward −∞ of the pair's alignment exponent,
 so the zero-weight case is one instance of it, emulated per kernel
 (`Order::CoopmatRdna3`). See `docs/testing/gpu-tolerance.md`, "The RDNA3
 cooperative-matrix accumulate". Whether the two drivers share the rule is

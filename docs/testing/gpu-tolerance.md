@@ -2052,8 +2052,8 @@ prefill miss (backlog `B-TOL-QWEN3-UB32-XTX`). Owner's decision (2026-12-09):
 model the accumulate rounding in the emulation, not a wider bound.
 
 **Fitted and emulated (plan 23 S5d2, 2026-12-09).** The rule is
-`coopmat_rdna3_step` in `kernel_precision.rs` (its doc states it), summed by
-`coopmat_rdna3_dot` with the split-K form: K pairs as (2i, 2i+1); each step
+`coopmat_rdna3_step` in `infr_core::emulate::order` (its doc states it), summed
+by `coopmat_rdna3_dot` with the split-K form: K pairs as (2i, 2i+1); each step
 aligns the two products and the accumulator at an exponent from the products'
 operand-exponent sums (not their values) and the accumulator's, truncates to 26
 bits below it, puts a fixed offset on each negative addend, and rounds once to

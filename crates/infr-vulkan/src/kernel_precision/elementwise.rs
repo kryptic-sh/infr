@@ -42,7 +42,8 @@
 //! **The RMS.** Where a kernel's output error is its reduction's (the norms without a gate), the
 //! RMS of `err / (u · mag)` is also held to [`bound::RMS_MULTIPLE`] times a floor: the same RMS of
 //! a host f32 evaluation in the kernel's own shape ([`workgroup_sum`]: each thread's strided terms
-//! in order, its subgroup's lanes by [`super::adjacent_tree`], the subgroups' partials in order;
+//! in order, its subgroup's lanes by [`infr_core::emulate::order::adjacent_tree`], the subgroups'
+//! partials in order;
 //! `measure_elementwise_orders` measures that order on the device). That floor is one driver's
 //! arithmetic: a driver may contract `ss + v·v` or an output's final multiply-add into an fma, and
 //! adds `rmsnorm_wide`'s `dot(v, v)` in an order GLSL leaves to it (RADV's is not the in-order
@@ -106,11 +107,12 @@
 
 use super::attention::{EXP_ULPS_BASE, EXP_ULPS_PER_ARG};
 use super::moe::{conforming_floors, forms_note, order_figures, Floors, FUSED, WRITTEN};
-use super::{adjacent_tree, slack, Lcg};
+use super::{slack, Lcg};
 use crate::ops::ROPE_SINCOS_ABS;
 use crate::precision_table::{row_of, Row, TABLE};
 use crate::VulkanBackend;
 use half::{bf16, f16};
+use infr_core::emulate::order::adjacent_tree;
 use infr_core::graph::{Activation, Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 use infr_testkit::bound::{self, Score};

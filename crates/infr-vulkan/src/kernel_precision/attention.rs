@@ -66,7 +66,8 @@
 //! a floor: the same RMS of a host f32 evaluation of the kernel in its own shape ([`AttnOrder`],
 //! read from each shader by [`attn_order_of`]): its Q·K order, its blocks and splits, the order
 //! it sums a row and accumulates P·V in, its combine and normalisation, and on an RDNA3 device
-//! the WMMA accumulate of a cooperative-matrix tile ([`super::coopmat_rdna3_dot`]). The host's
+//! the WMMA accumulate of a cooperative-matrix tile
+//! ([`infr_core::emulate::order::coopmat_rdna3_dot`]). The host's
 //! `exp` is not the GPU's, so the floor holds the class, not the bits. Where P is rounded, a key
 //! whose weight sits near a rounding boundary flips by a whole step on the GPU or on the host
 //! alike, from their own score and `exp` errors, so the flips stay in both RMS figures; a dropped
@@ -90,13 +91,16 @@
 //! [`a_planted_mrows_wrong_p_precision_exceeds_the_bound`]) run real kernels and score them
 //! against a reference the fault would have to match; none edits a shader.
 
-use super::{adjacent_tree, check_dispatch, coopmat_rdna3_dot, coopmat_rdna3_step, halving_tree};
-use super::{CoopmatUnit, Lcg};
+use super::{check_dispatch, CoopmatUnit, Lcg};
 use crate::precision_table::{row_of, TABLE};
 use crate::VulkanBackend;
 use half::{bf16, f16};
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::emulate;
+use infr_core::emulate::order::{
+    adjacent_tree, coopmat_rdna3_dot, coopmat_rdna3_step, halving_tree, qk_lanes, row_sum,
+    AttnOrder, Combine, Norm, PvOrder, QkOrder, RowSum,
+};
 use infr_core::graph::{AttnMask, Graph, Op};
 use infr_core::precision::{DispatchTag, KvRead, Phase, Precision, Round};
 use infr_core::tensor::{DType, TensorDesc};
@@ -1017,87 +1021,6 @@ fn mla_scale() -> f64 {
 
 // ─── the floor: each kernel's shape in f32 ────────────────────────────────────────────────────
 
-/// How a kernel takes Q·K.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum QkOrder {
-    /// One accumulator over the elements in order (`attn_kv`, `attn_nc_fa`, `attn.comp`).
-    Sequential,
-    /// 32 lanes, lane `l` holding the vec4s `l, l + 32, ..` of the row, each summed as a GLSL
-    /// `dot` and added in turn, then the lanes by a subgroup add (`attn_partial`,
-    /// `attn_partial_mrows_c256`).
-    Lanes32,
-    /// 16 lanes, lane `l` holding the vec4s `l, l + 16, ..` of the row, each summed as a GLSL
-    /// `dot` and added in turn, then the 16 lanes by a subgroup add
-    /// (`attn_partial_mrows_c256_sg16`).
-    Lanes16,
-    /// A cooperative-matrix tile with f16 operands (the flash kernels).
-    Coopmat,
-}
-
-/// How a kernel sums one block's probabilities into the row's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RowSum {
-    /// In key order (`attn.comp`, `mla_sg`).
-    Sequential,
-    /// 64 threads, thread `t` taking keys `t, t + 64, ..`, then a halving tree (`attn_kv`,
-    /// `attn_partial`, `attn_partial_mrows_c256`, `attn_partial_mrows_c256_sg16`).
-    Halving64,
-    /// 4 lanes of 16 consecutive keys each, then a clustered add (the flash kernels).
-    Cluster4x16,
-    /// 8 threads of 8 consecutive keys each, then the 8 in order (`attn_nc_fa`).
-    Threads8x8,
-}
-
-/// How a kernel accumulates P·V.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PvOrder {
-    /// A block's terms summed in key order, then `acc = acc·corr + part` (`attn_kv`,
-    /// `attn_nc_fa`, `mla_sg`).
-    BlockSequential,
-    /// As `BlockSequential`, with the keys split across `n` subgroups by `j % n` and the subgroup
-    /// partials added in subgroup order `((p_0 + p_1) + ...)` (`attn_partial` at a head dim of 128
-    /// or under and `attn_partial_mrows_c256` with `n = 2`; `attn_partial_mrows_c256_sg16` with
-    /// `n = 4`).
-    BlockSubgroups(usize),
-    /// `acc = acc·corr`, then each term added to it in key order (`attn.comp`).
-    Running,
-    /// The cooperative-matrix accumulator: `acc = acc·corr`, then the f16 P and V pairs of
-    /// consecutive keys accumulated by the matrix unit (the flash kernels).
-    Coopmat,
-}
-
-/// How a kernel merges its split-K partials.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Combine {
-    /// One partial.
-    None,
-    /// `attn_combine.comp`: `l = Σ l_c·w_c`, `acc = Σ acc_c·w_c` in chunk order, `acc·(1/l)`.
-    Chunks,
-    /// `attn_flash_combine.comp`: the same sums, then `acc / l`.
-    Flash,
-}
-
-/// A kernel's normalisation of a single partial.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Norm {
-    MulInv,
-    Div,
-}
-
-/// The shape of a kernel's attention, which sets its floor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct AttnOrder {
-    qk: QkOrder,
-    /// Keys per online block (a whole split or chunk for a two-pass kernel).
-    tile: usize,
-    /// Keys per split-K partial, from the first key.
-    split: Option<usize>,
-    rowsum: RowSum,
-    pv: PvOrder,
-    combine: Combine,
-    norm: Norm,
-}
-
 /// The shape of `stem`, from its shader, for a case of `case` with the flash splits it pins, on a
 /// device that took `chunk` keys a decode chunk (read by `attn_partial` alone, which panics
 /// without it). A stem with no entry panics, so a case for a new kernel cannot run with a guessed
@@ -1212,47 +1135,6 @@ fn qk_f32(order: QkOrder, unit: CoopmatUnit, q: &[f32], k: &[f32]) -> f32 {
         (QkOrder::Coopmat, CoopmatUnit::Rdna3) => coopmat_rdna3_dot(q, k, 1),
         (QkOrder::Lanes32, _) => qk_lanes(q, k, 32),
         (QkOrder::Lanes16, _) => qk_lanes(q, k, 16),
-    }
-}
-
-/// Subgroup-lane Q·K dot over `width` lanes: lane `l` sums its strided vec4 `dot`s in turn, then
-/// `adjacent_tree` reduces across the `width` lanes.
-fn qk_lanes(q: &[f32], k: &[f32], width: usize) -> f32 {
-    let vecs = q.len() / 4;
-    let lanes: Vec<f32> = (0..width)
-        .map(|lane| {
-            (lane..vecs).step_by(width).fold(0.0f32, |acc, v| {
-                let (a, b) = (&q[4 * v..4 * v + 4], &k[4 * v..4 * v + 4]);
-                acc + (((a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]) + a[3] * b[3])
-            })
-        })
-        .collect();
-    adjacent_tree(lanes)
-}
-
-/// The f32 sum of a block's probabilities `p` in `order`.
-fn row_sum(order: RowSum, p: &[f32]) -> f32 {
-    let seq = |xs: &[f32]| xs.iter().fold(0.0f32, |a, &x| a + x);
-    match order {
-        RowSum::Sequential => seq(p),
-        RowSum::Halving64 => halving_tree(
-            (0..64)
-                .map(|t| p.iter().skip(t).step_by(64).fold(0.0f32, |a, &x| a + x))
-                .collect(),
-        ),
-        RowSum::Cluster4x16 => {
-            let mut lanes = [0.0f32; 4];
-            for (c, lane) in lanes.iter_mut().enumerate() {
-                *lane = seq(p.get(c * 16..((c + 1) * 16).min(p.len())).unwrap_or(&[]));
-            }
-            adjacent_tree(lanes.to_vec())
-        }
-        RowSum::Threads8x8 => {
-            let parts: Vec<f32> = (0..8)
-                .map(|t| seq(p.get(t * 8..((t + 1) * 8).min(p.len())).unwrap_or(&[])))
-                .collect();
-            seq(&parts)
-        }
     }
 }
 

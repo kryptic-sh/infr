@@ -29,8 +29,8 @@ use super::direct::{
     DirectCase, Judged,
 };
 use super::int8::{
-    decode, evaluate, halves, has_min, int8_order_of, mmv_stem, tensor_bytes, weight_bytes,
-    BlockTerm, WBlock, INT8_LEAF_MULTIPLIES, MMV_N, MMV_TUNE,
+    evaluate, halves, has_min, int8_order_of, mmv_stem, tensor_bytes, weight_bytes,
+    INT8_LEAF_MULTIPLIES, MMV_N, MMV_TUNE,
 };
 use super::moe::{
     conforming_floors, order_figures, outlier_rows, quant_bufs, stored, Floors, FUSED, OUTLIER,
@@ -41,6 +41,7 @@ use crate::precision::{int8, Q8_OUTLIER, Q8_PLAIN};
 use crate::VulkanBackend;
 use half::f16;
 use infr_core::backend::BufferUsage;
+use infr_core::emulate::order::{decode, BlockTerm, WBlock};
 use infr_core::emulate::{self, BLOCK};
 use infr_core::tensor::DType;
 use infr_testkit::bound::{self, Score};
@@ -328,7 +329,7 @@ fn mmq_run(be: &VulkanBackend, c: &Mmq, magnitude: f32, drop_hres: bool) -> Resu
 /// term as `acc += dval·dl·float(qsum)` (Q6_K: each half; Q4_K: `acc += dval·dl·float(qsum) −
 /// mm·sval`), then a split block's remainder as `acc += h·(dl·q4 − mm)` (Q6_K: `acc += h·(dl·q6)`).
 /// Vulkan lets a driver contract any `a·b + c` there into an fma or not, and S5e found RADV
-/// associating Q4_K's term other than as written (`int8::Term::ScaledThenMinusMin`), so a model
+/// associating Q4_K's term other than as written (`order::Term::ScaledThenMinusMin`), so a model
 /// is a Q4_K term form ([`Q4kTerm`]), whether the formats without a minimum fuse `acc + x·q`, and
 /// a remainder form ([`Remainder`]). With `x = dval·dl` and `qs = float(qsum)`, [`MMQ_FLOORS`]
 /// covers exactly: each term form once, its remainder fully fused ([`Remainder::BothFused`])

@@ -64,10 +64,14 @@
 //! unaltered reference; neither edits a shader.
 
 use super::moe::{conforming_floors, forms_note, order_figures, Floors, FUSED, WRITTEN};
-use super::{adjacent_tree, check_dispatch, run_linear, Lcg, LinearRun, Run, LONG_K, N, X_DECADES};
+use super::{check_dispatch, run_linear, Lcg, LinearRun, Run, LONG_K, N, X_DECADES};
 use crate::precision::Q8_PLAIN;
 use crate::precision_table::{row_of, TABLE};
 use half::f16;
+use infr_core::emulate::order::{
+    decode, f16_at, int8_dot_in_form, int8_dot_in_order, BlockTerm, Form, HalfFused, Int8Order,
+    Lanes, Term, WBlock,
+};
 use infr_core::emulate::{self, Quantized, BLOCK};
 use infr_core::precision::{Act, Int8Block, Int8Variant, MinSum, Precision, ScaleType, Weight};
 use infr_core::tensor::DType;
@@ -88,16 +92,6 @@ pub(super) const INT8_LEAF_MULTIPLIES: usize = 2;
 
 // ─── the weight ───────────────────────────────────────────────────────────────────────────────
 
-/// One 32-element block of a weight as an int8 kernel reads it: the signed codes of its integer
-/// dot, the scale of each 16-element half (the same twice for a format with one scale per block),
-/// and the minimum it takes off against the activation block's sum (zero for a symmetric format).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct WBlock {
-    pub(super) q: [i8; BLOCK],
-    pub(super) s: [f32; 2],
-    pub(super) m: f32,
-}
-
 /// Whether a 32-element block of `dtype` carries a scale per 16-element half.
 pub(super) fn halves(dtype: DType) -> bool {
     dtype == DType::Q6K
@@ -106,103 +100,6 @@ pub(super) fn halves(dtype: DType) -> bool {
 /// Whether a block of `dtype` carries a minimum.
 pub(super) fn has_min(dtype: DType) -> bool {
     dtype == DType::Q4K
-}
-
-/// The f16 at byte `at` of `b`, widened.
-fn f16_at(b: &[u8], at: usize) -> f32 {
-    f16::from_le_bytes([b[at], b[at + 1]]).to_f32()
-}
-
-/// Q4_K's 6-bit scale and minimum of sub-block `j` from its 12 packed bytes (llama.cpp's
-/// `get_scale_min_k4`).
-fn q4k_scale_min(sc: &[u8], j: usize) -> (u8, u8) {
-    if j < 4 {
-        (sc[j] & 63, sc[j + 4] & 63)
-    } else {
-        (
-            (sc[j + 4] & 0xF) | ((sc[j - 4] >> 6) << 4),
-            (sc[j + 4] >> 4) | ((sc[j] >> 6) << 4),
-        )
-    }
-}
-
-/// `bytes`, whole blocks of `dtype`, as the 32-element blocks an int8 kernel reads: from the GGUF
-/// layouts (llama.cpp's `dequantize_row_*`), element by element, not from the shaders' word-wide
-/// unpacking. [`the_weight_decomposition_is_the_host_dequant`] holds it to the host dequant.
-pub(super) fn decode(dtype: DType, bytes: &[u8]) -> Vec<WBlock> {
-    let (epb, bpb) = infr_gguf::block_layout(dtype);
-    assert!(
-        bytes.len().is_multiple_of(bpb),
-        "{} bytes are not whole {dtype:?} blocks",
-        bytes.len()
-    );
-    let mut out = Vec::with_capacity(bytes.len() / bpb * epb / BLOCK);
-    for blk in bytes.chunks(bpb) {
-        match dtype {
-            DType::Q8_0 => {
-                let d = f16_at(blk, 0);
-                let q = std::array::from_fn(|j| blk[2 + j] as i8);
-                out.push(WBlock {
-                    q,
-                    s: [d; 2],
-                    m: 0.0,
-                });
-            }
-            DType::Q4_0 => {
-                let d = f16_at(blk, 0);
-                let q = std::array::from_fn(|j| {
-                    let byte = blk[2 + j % 16];
-                    let nibble = if j < 16 { byte & 0xF } else { byte >> 4 };
-                    nibble as i8 - 8
-                });
-                out.push(WBlock {
-                    q,
-                    s: [d; 2],
-                    m: 0.0,
-                });
-            }
-            DType::Q4K => {
-                let (d, dmin) = (f16_at(blk, 0), f16_at(blk, 2));
-                let (sc, qs) = (&blk[4..16], &blk[16..144]);
-                for j in 0..8 {
-                    let (scale, min) = q4k_scale_min(sc, j);
-                    let shift = 4 * (j % 2);
-                    let q = std::array::from_fn(|e| ((qs[32 * (j / 2) + e] >> shift) & 0xF) as i8);
-                    out.push(WBlock {
-                        q,
-                        s: [d * f32::from(scale); 2],
-                        m: dmin * f32::from(min),
-                    });
-                }
-            }
-            DType::Q6K => {
-                let d = f16_at(blk, 208);
-                for b in 0..8 {
-                    let (h, part) = (b / 4, b % 4);
-                    let ql = &blk[64 * h..64 * h + 64];
-                    let qh = &blk[128 + 32 * h..128 + 32 * h + 32];
-                    let sc = &blk[192 + 8 * h..192 + 8 * h + 8];
-                    let q = std::array::from_fn(|l| {
-                        let (low, shift) = match part {
-                            0 => (ql[l] & 0xF, 0),
-                            1 => (ql[l + 32] & 0xF, 2),
-                            2 => (ql[l] >> 4, 4),
-                            _ => (ql[l + 32] >> 4, 6),
-                        };
-                        (low | (((qh[l] >> shift) & 3) << 4)) as i8 - 32
-                    });
-                    let scale = |i: usize| d * f32::from(sc[i] as i8);
-                    out.push(WBlock {
-                        q,
-                        s: [scale(2 * part), scale(2 * part + 1)],
-                        m: 0.0,
-                    });
-                }
-            }
-            other => panic!("no int8 case over {other:?} weights"),
-        }
-    }
-    out
 }
 
 /// The decades the weights' block scales span.
@@ -301,17 +198,6 @@ fn quantize_rows(
     Ok((rows, min))
 }
 
-/// One block of one output as the kernel's arithmetic sees it: the activation scale and stored
-/// sum, the weight's half scales and minimum, and the exact integer dot of each half.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct BlockTerm {
-    pub(super) da: f32,
-    pub(super) sa: f32,
-    pub(super) s: [f32; 2],
-    pub(super) m: f32,
-    pub(super) i: [i32; 2],
-}
-
 /// The terms of one output: activation row `q` against the weight row `w`, the minimum taken
 /// against the stored block sum as `min` says, or, for a format with no minimum (`None`), not
 /// taken at all: those kernels have no minimum term, so a stored sum past f16's range (an
@@ -377,172 +263,6 @@ fn bound_k(leaves: usize) -> usize {
 }
 
 // ─── the kernels' shapes ──────────────────────────────────────────────────────────────────────
-
-/// How a kernel forms a block's term and adds it to its accumulator, transcribed from the shader
-/// (each multiply and add rounded as written, an explicit `fma` rounded once), with one exception
-/// that RADV's measured order forces. `I` is the integer dot of the block (the sum of both halves'
-/// for a one-scale format), `s` its scale, `m` and `sA` the minimum and the stored sum. The floor
-/// is this form ([`Term::form`]); [`candidates`] lists the others a conforming driver may take.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Term {
-    /// `acc = (acc + s·dA·I) − m·sA`. The source writes `acc += s·dA·I − m·sA`
-    /// (`native_mmv_mrow`'s `f0 * da * float(dp) - f1 * sa`, `native_gemm_mmq_*`'s
-    /// `dval * dl * float(qsum) - mm * sval`), but RADV adds the scaled dot to the accumulator
-    /// first and takes the minimum term off after, an association the source does not mark
-    /// `precise`, as `measure_reduction_orders`' Q4_K classes show. With no minimum (`m = 0`) the
-    /// two forms are one.
-    ScaledThenMinusMin,
-    /// `acc += dA·(s₀·I₀ + s₁·I₁)` (`native_mmv_mrow`'s Q6_K arm).
-    HalvesThenScale,
-    /// `acc += dA·s₀·I₀; acc += dA·s₁·I₁` (`native_gemm_mmq_q6_k`'s loop over the halves).
-    HalvesEachAdded,
-    /// `t = fma(I·dA, s, acc); acc = fma(sA, −m, t)` (`native_gemm_dp4a_kq`'s and
-    /// `native_gemm_i8cm_kq`'s one-scale arm; a symmetric format's second fma adds zero).
-    FmaScaledThenMin,
-    /// `dot = fma(I₀, s₀, I₁·s₁); acc = fma(dot, dA, acc)` (their two-scale arm).
-    FmaHalves,
-}
-
-impl Term {
-    /// The form the floor takes this term in.
-    pub(super) fn form(self) -> Form {
-        match self {
-            Term::ScaledThenMinusMin => Form::MinAfter,
-            Term::HalvesThenScale => Form::Halves {
-                inner: HalfFused::Neither,
-                outer_fused: false,
-            },
-            Term::HalvesEachAdded => Form::EachAdded {
-                fused: [false; 2],
-                dot_first: false,
-            },
-            Term::FmaScaledThenMin => Form::FmaMin {
-                dot_split: false,
-                min_split: false,
-            },
-            Term::FmaHalves => Form::FmaHalves {
-                inner_split: false,
-                outer_split: false,
-            },
-        }
-    }
-}
-
-/// Which product of `s₀·I₀ + s₁·I₁` a driver fuses into the add.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum HalfFused {
-    Neither,
-    First,
-    Second,
-}
-
-/// One evaluation of a block's term a conforming driver may take: how each multiply-add the
-/// shader writes rounds, and the reassociations listed. Vulkan lets a driver contract `a·b + c`
-/// into an fma or not, and GLSL lets one round an `fma()` outside a `precise` expression as a
-/// multiply and an add, or reassociate an expression that is not `precise`; the forms enumerate
-/// the contractions, Q4_K's minimum term taken after the scaled dot, and the scaled dot's
-/// product taken as `s·(dA·I)`, not every reassociation (`B-S5E-LEFT`). With `x = s·dA`
-/// (rounded), `M = m·sA` and the halves' `Iₕ`:
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Form {
-    /// `acc + (x·I − M)`, every product rounded: as the one-scale sources write it.
-    Written,
-    /// `acc + fma(x, I, −M)`.
-    WrittenDotFused,
-    /// `acc + fma(−m, sA, x·I)`.
-    WrittenMinFused,
-    /// `(acc + x·I) − M`: the minimum taken after, nothing fused ([`Term::ScaledThenMinusMin`]).
-    MinAfter,
-    /// `fma(x, I, acc) − M`; with no minimum, the written form's add contracted.
-    MinAfterDotFused,
-    /// `fma(−m, sA, acc + x·I)`.
-    MinAfterMinFused,
-    /// `fma(−m, sA, fma(x, I, acc))`.
-    MinAfterBothFused,
-    /// `acc + (s·(dA·I) − M)`: the written form with the scaled dot's product reassociated.
-    WrittenDotFirst,
-    /// `(acc + s·(dA·I)) − M`; with no minimum, `acc + s·(dA·I)`.
-    MinAfterDotFirst,
-    /// `acc + dA·(s₀·I₀ + s₁·I₁)`, with `inner` fused into the halves' add and, where
-    /// `outer_fused`, `fma(dA, ·, acc)`.
-    Halves { inner: HalfFused, outer_fused: bool },
-    /// `acc + (dA·sₕ)·Iₕ` for each half, or `fma(dA·sₕ, Iₕ, acc)` for a half `fused` names; or,
-    /// where `dot_first`, `acc + sₕ·(dA·Iₕ)` for each.
-    EachAdded { fused: [bool; 2], dot_first: bool },
-    /// `t = fma(I·dA, s, acc); acc = fma(sA, −m, t)`, either fma split into a multiply and an add.
-    FmaMin { dot_split: bool, min_split: bool },
-    /// `fma(fma(I₀, s₀, I₁·s₁), dA, acc)`, either fma split.
-    FmaHalves {
-        inner_split: bool,
-        outer_split: bool,
-    },
-}
-
-/// `a·b + c` rounded once, or as a multiply then an add where `split`.
-fn fma_or_split(a: f32, b: f32, c: f32, split: bool) -> f32 {
-    if split {
-        a * b + c
-    } else {
-        a.mul_add(b, c)
-    }
-}
-
-impl Form {
-    /// `acc` plus the block term `t`, as this form rounds it.
-    pub(super) fn add(self, acc: f32, t: &BlockTerm) -> f32 {
-        let (i0, i1) = (t.i[0] as f32, t.i[1] as f32);
-        let i = (t.i[0] + t.i[1]) as f32;
-        let x = t.s[0] * t.da;
-        let mn = t.m * t.sa;
-        match self {
-            Form::Written => acc + (x * i - mn),
-            Form::WrittenDotFused => acc + x.mul_add(i, -mn),
-            Form::WrittenMinFused => acc + (-t.m).mul_add(t.sa, x * i),
-            Form::MinAfter => (acc + x * i) - mn,
-            Form::MinAfterDotFused => x.mul_add(i, acc) - mn,
-            Form::MinAfterMinFused => (-t.m).mul_add(t.sa, acc + x * i),
-            Form::MinAfterBothFused => (-t.m).mul_add(t.sa, x.mul_add(i, acc)),
-            Form::WrittenDotFirst => acc + (t.s[0] * (t.da * i) - mn),
-            Form::MinAfterDotFirst => (acc + t.s[0] * (t.da * i)) - mn,
-            Form::Halves { inner, outer_fused } => {
-                let halves = match inner {
-                    HalfFused::Neither => t.s[0] * i0 + t.s[1] * i1,
-                    HalfFused::First => t.s[0].mul_add(i0, t.s[1] * i1),
-                    HalfFused::Second => t.s[1].mul_add(i1, t.s[0] * i0),
-                };
-                if outer_fused {
-                    t.da.mul_add(halves, acc)
-                } else {
-                    acc + t.da * halves
-                }
-            }
-            Form::EachAdded { fused, dot_first } => [0, 1].into_iter().fold(acc, |acc, h| {
-                let ih = t.i[h] as f32;
-                if dot_first {
-                    acc + t.s[h] * (t.da * ih)
-                } else if fused[h] {
-                    (t.da * t.s[h]).mul_add(ih, acc)
-                } else {
-                    acc + (t.da * t.s[h]) * ih
-                }
-            }),
-            Form::FmaMin {
-                dot_split,
-                min_split,
-            } => {
-                let acc = fma_or_split(i * t.da, t.s[0], acc, dot_split);
-                fma_or_split(t.sa, -t.m, acc, min_split)
-            }
-            Form::FmaHalves {
-                inner_split,
-                outer_split,
-            } => {
-                let dot = fma_or_split(i0, t.s[0], i1 * t.s[1], inner_split);
-                fma_or_split(dot, t.da, acc, outer_split)
-            }
-        }
-    }
-}
 
 /// The forms of Q4_K's one-scale term with its minimum, the adopted [`Form::MinAfter`] first.
 const MIN_FORMS: [(&str, Form); 9] = [
@@ -711,27 +431,6 @@ pub(super) fn candidates(term: Term, min: bool) -> &'static [(&'static str, Form
     forms
 }
 
-/// How a kernel spreads an output's blocks over its threads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Lanes {
-    /// One thread adds every block in order (the tiled GEMMs: each thread owns its outputs).
-    Sequential,
-    /// `n` lanes, lane `l` adding blocks `l, l + n, ..` in order from zero, then the lanes summed
-    /// by a subgroup add, which RADV combines as [`adjacent_tree`] (`native_mmv_mrow`: 16 lanes per
-    /// output in the four-output `-DOUTS4` build, `subgroupClusteredAdd(.., 16)`; 64 in the
-    /// two-output build, a `subgroupAdd` per subgroup and the subgroups' partials added in order,
-    /// which for 32- or 64-wide subgroups is the same tree over 64).
-    Strided(usize),
-}
-
-/// The reduction order of an int8 kernel: how each block's term is formed and added, and over how
-/// many lanes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Int8Order {
-    pub(super) lanes: Lanes,
-    pub(super) term: Term,
-}
-
 /// The order of the int8 kernel `stem`, from its shader. A stem with no entry panics, so a case for
 /// a new kernel cannot run with a guessed class.
 pub(super) fn int8_order_of(stem: &str) -> Int8Order {
@@ -767,26 +466,6 @@ pub(super) fn int8_order_of(stem: &str) -> Int8Order {
             order(seq, Term::FmaHalves)
         }
         other => panic!("no int8 reduction order for `{other}`: read its shader and add it"),
-    }
-}
-
-/// The f32 value of one output from its block terms in `order`.
-fn int8_dot_in_order(order: Int8Order, terms: &[BlockTerm]) -> f32 {
-    int8_dot_in_form(order.lanes, order.term.form(), terms)
-}
-
-/// The f32 value of one output from its block terms over `lanes`, each term added in `form`.
-fn int8_dot_in_form(lanes: Lanes, form: Form, terms: &[BlockTerm]) -> f32 {
-    let lane = |blocks: &mut dyn Iterator<Item = &BlockTerm>| {
-        blocks.fold(0.0f32, |acc, t| form.add(acc, t))
-    };
-    match lanes {
-        Lanes::Sequential => lane(&mut terms.iter()),
-        Lanes::Strided(n) => adjacent_tree(
-            (0..n)
-                .map(|l| lane(&mut terms.iter().skip(l).step_by(n)))
-                .collect(),
-        ),
     }
 }
 

@@ -57,10 +57,10 @@ the same inputs. Each modelled kernel has a per-kernel GPU test that shows it:
 - the test can fail: every other candidate in the kernel's enumerated set must
   differ from the GPU on at least one output, as `measure_reduction_orders`
   reports per class. The set is each `Form` the harness enumerates for the term
-  (`int8::candidates`), each lane count, each tree (`adjacent_tree`,
-  `halving_tree`, sequential), fused and unfused. A candidate that matches the
-  GPU as well as the adopted one means the inputs do not discriminate, and the
-  test fails until they do.
+  (`int8::candidates`, which stays in `infr-vulkan`), each lane count, each tree
+  (`adjacent_tree`, `halving_tree`, sequential), fused and unfused. A candidate
+  that matches the GPU as well as the adopted one means the inputs do not
+  discriminate, and the test fails until they do.
 
 Where an op calls a GPU built-in that Vulkan holds only to a loose bound (`/`,
 `inversesqrt`, `exp`, `tanh`; `docs/internals/math.md`, "On the GPU"), bit
@@ -78,12 +78,14 @@ built-ins are settled under D1.
 
 ### Where the order models live
 
-Today every order model is private and test-only in `infr-vulkan`:
-`kernel_precision` is `#[cfg(test)]` in `lib.rs`, and the models are its `Order`
-and `order_of`, `int8::Int8Order`, `Lanes`, `Term`, `Form` and `int8_order_of`,
-`attention::AttnOrder` and `attn_order_of`, and the shared trees `halving_tree`,
-`adjacent_tree` and `DOT8_CHUNK_ORDER`. The CPU emulation cannot call them:
-`infr-cpu` depends on `infr-core`, `infr-gguf` and `infr-plat`, and
+After S0a the order models live in `infr-core`; before it they were private and
+test-only in `infr-vulkan`: `kernel_precision` is `#[cfg(test)]` in `lib.rs`,
+and the models were its `Order` and `order_of`, `int8::Int8Order`, `Lanes`,
+`Term`, `Form` and `int8_order_of`, `attention::AttnOrder` and `attn_order_of`,
+and the shared trees `halving_tree`, `adjacent_tree` and `DOT8_CHUNK_ORDER`. S0a
+moved all of these but the `*_order_of` lookups into
+`infr_core::emulate::order`. The CPU emulation could not call them from where
+they were: `infr-cpu` depends on `infr-core`, `infr-gguf` and `infr-plat`, and
 `infr-vulkan` on `infr-core`, `infr-gguf` and `heapr`; neither depends on the
 other, and only `infr-llama` depends on both.
 
@@ -92,7 +94,7 @@ on, and `infr_core::emulate` already holds the host roundings both sides share
 (`emulate::quantize` is what the GPU harness and `infr_cpu::emulation` both
 call). The new module holds:
 
-- **descriptors** as plain data: a `ReduceOrder` (name to settle in S0a) with
+- **descriptors** as plain data: a `ReduceOrder` (name to settle in S0b) with
   one variant per reduction shape (the lane tree, `Dot8`, the sequential and
   split-K fma, the coopmat units, the int8 lanes with their block term, the
   attention shape, the norm's row sum, the quantizer's block sum);
@@ -107,7 +109,7 @@ proposed: it would sit exactly where `infr-core` already sits in the graph.
 misses every cached reference.
 
 The int8 weight-block decode the int8 evaluator needs
-(`kernel_precision::int8::decode`, `WBlock`) reads raw block bytes and moves
+(`infr_core::emulate::order::decode`, `WBlock`) reads raw block bytes and moves
 with it.
 
 ### How a kernel declares its order
@@ -212,6 +214,21 @@ verification is that nothing moved: the harness's printed floors are identical
 before and after on one device, and the CPU unit tests of the trees move with
 them. `infr-core` is in `REFERENCE_CRATES`, so every cached reference misses
 after this slice: the first gate run on each machine pays a cold cache.
+
+What S0a leaves in `infr-vulkan`, and why:
+
+- `floor_row` and its `Partial` (the attention floor's online softmax) call
+  `f32::exp`, which the `no_platform_libm` scan refuses in `infr-core`
+  production code, and `infr_core::math::exp` could change the harness's floors.
+  They move with S2c, which emulates attention and settles the `exp` under D1.
+- `CoopmatUnit` and `qk_f32`: `CoopmatUnit::of` reads `infr-vulkan`'s device
+  types (`tuning::arch_name`, `caps::DeviceArch`), and an inherent `impl` cannot
+  be split across crates, so `of` becomes a free function in `infr-vulkan` when
+  the enum moves. S2c needs it, since `qk_f32` and `floor_row` take the unit.
+- The `int8::candidates` form tables, `evaluate` and `Evaluated` use the
+  harness's `Floors`, `WRITTEN` and `FUSED` and its bound code, so they are
+  harness, not evaluator, and stay. The unit tests that need them, or the
+  harness's inputs, stay with them.
 
 **S0b.** As "How a kernel declares its order" says. Verification: a CPU test
 that two reports differing only in one op's descriptor fingerprint differently;

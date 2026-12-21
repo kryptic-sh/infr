@@ -82,7 +82,8 @@ pull requests are under `pr/*`.
 every commit as already there): `windows-9060xt/heapr-pool`,
 `windows-9060xt/heapr-guard`, `land/heapr-s2s3`, `land/heapr-s4`,
 `intel/qwen35-kq-warp-entries` (landed as `40dafb84`), `intel/backlog-prune`
-(landed as `b69fbd38`..`879506a1`).
+(landed as `b69fbd38`..`879506a1`), `intel/mrow-untiled-int8` (landed as
+`4d7aa504`..`d3277cb5`).
 
 **Superseded, deletable once linux-9060xt confirms:** `rdna4-linux/heapr-s4c`
 (its one commit not on `main`, `231a1e7a`, landed reworked as `fe3667cf`).

@@ -16,16 +16,15 @@ correctness reviews (2026-08); the tag is a historical marker, not a link.
 
 ## Open
 
-### B-HANDOFF — where the work stands, for the next session or model (2026-12-20)
+### B-HANDOFF — where the work stands, for the next session or model (2026-12-21)
 
 Read this first when picking up the project. Replace it, don't append to it,
 whenever the state below changes.
 
-**State (2026-12-20).** v0.9.1 is the latest release. mxaddict-pc (the
+**State (2026-12-21).** v0.9.1 is the latest release. mxaddict-pc (the
 orchestrator: RX 7900 XTX `Vulkan0`, Raphael iGPU `Vulkan1`, RADV Mesa 26.3.2)
-is held for the hrdr project (owner, 2026-12-20): no builds, tests, benches or
-GPU runs there until the hrdr session says it is done. Light docs work and
-coordinating the other machines go on.
+is free again: the hrdr session shares it within the normal agent limits, and
+agreed to builds, tests and `gatr perf` runs (2026-12-21).
 
 **Priority.**
 
@@ -35,31 +34,34 @@ coordinating the other machines go on.
   machines (`B-S4D-RECYCLER-OTHER-MACHINES`, which decides removing
   `kernels.vulkan.act_recycle_mb`) and S2's Raphael re-check under the AMD
   Windows driver (`B-IGPU-STAGED-UPLOAD-CORRUPT`; also `B-HEAPR-S5-UNRUN`).
-- Then accuracy and perf (owner, 2026-12-12): fixes only until infr beats
-  llama.cpp on every supported model, shallow and at 16k/32k. Planned features
-  wait.
+- Then accuracy, perf and the refactors (owner, 2026-12-12, reconfirmed
+  2026-12-21) before any new model support: plan 41 (S0a next), plans 42 and 43
+  (R1 on `main`; R2, R3 and M0 next), plan 44 after plan 40's S2. All RX 9060 XT
+  work waits until those machines are online (owner, 2026-12-21).
 
 **Machines.** One orchestrating session decides what each does; a device page
 under `docs/perf/devices/` is edited only by its own machine. Rules for sessions
 are in `AGENTS.md`.
 
-- **mxaddict-pc** (orchestrator): paused for hrdr. Owed once free: the rest of
-  the Raphael `attn_mrows.min_rows` A/B (`B-RDNA4-RADV-MROWS-MIN-ROWS`); verify
-  office-infr's two branches below on the XTX and Raphael;
-  `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call, 2026-12-20: diagnose the Int8
-  amplification at ub5 and 32k first, re-propose the row only if a fix holds
-  over the whole spread); the RDNA3 (XTX) `fresh_acc` + fold + few-rows
-  tolerance spread, once `B-FA-CAPTURE-GPU-REPLAY` is answered (no entry holds
-  it); its Windows-boot device pages (`docs/perf/devices/rx7900xtx-amdwin.md`,
+- **mxaddict-pc** (orchestrator): owed, after a fresh `infr compare --standard`
+  baseline on the XTX and Raphael and the XTX `pp8@32k` gap: the rest of the
+  Raphael `attn_mrows.min_rows` A/B (`B-RDNA4-RADV-MROWS-MIN-ROWS`);
+  `B-DELTANET-LAYER-MAJOR-UNTESTED`; `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's
+  call, 2026-12-20: diagnose the Int8 amplification at ub5 and 32k first,
+  re-propose the row only if a fix holds over the whole spread); the RDNA3 (XTX)
+  `fresh_acc` + fold + few-rows tolerance spread, once `B-FA-CAPTURE-GPU-REPLAY`
+  is answered (no entry holds it); its Windows-boot device pages
+  (`docs/perf/devices/rx7900xtx-amdwin.md`,
   `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`).
 - **office-infr** (Intel Xe1 ANV + NVIDIA MX550): works only on Intel/NVIDIA
-  kernels (owner, 2026-12-15). Next: an Int8 warp GEMV to replace the F32
-  `kq_warp` Q4_K/Q6_K one-row GEMV (approved 2026-12-20), behind a tuning row
-  for Xe1 ANV and MX550, on `intel/int8-warp-gemv`; it retires the known-defect
-  entries in `B-QWEN35-KQ-WARP-DECODE-MIXED`, and gemma3's mixed ones. In
-  flight: `intel/mrow-untiled-int8` (pushed; awaiting the XTX and Raphael
-  checks). Parked: `office/s9-row-floor`, `office/xe1-localize`,
-  `office/xe1-ub32-tap-probe` (`B-EMU-GPU-REDUCTION-ORDERS`).
+  kernels (owner, 2026-12-15). In flight: an Int8 warp GEMV to replace the F32
+  `kq_warp` Q4_K/Q6_K one-row GEMV, behind a tuning row, on
+  `intel/int8-warp-gemv`. Its Xe1 row is dropped (gemma3's TABLE row failed on
+  it, 2026-12-21; `B-XE1-INT8-WARP-GEMMA3-DECODE` once pushed), so it stays on
+  the MX550 if the MX550 arms pass; the tolerance gate is re-run on the final
+  tree, qwen3-1.7b included, before the push. Parked: `office/s9-row-floor`,
+  `office/xe1-localize`, `office/xe1-ub32-tap-probe`
+  (`B-EMU-GPU-REDUCTION-ORDERS`).
 - **windows-9060xt-infr** (RX 9060 XT + Raphael, AMD Windows): offline. Owed:
   `B-AMDWIN-UB-SPREAD-PARKED`, `B-GQA-FOLD-AMDWIN-AB-PARKED`,
   `B-AMDWIN-9060-LIB-TEST-FAILS`, the WDDM budget probe below, and the AMD
@@ -81,7 +83,8 @@ every commit as already there): `windows-9060xt/heapr-pool`,
 `windows-9060xt/heapr-guard`, `land/heapr-s2s3`, `land/heapr-s4`,
 `intel/qwen35-kq-warp-entries` (landed as `40dafb84`), `intel/backlog-prune`
 (landed as `b69fbd38`..`879506a1`), `intel/mrow-untiled-int8` (landed as
-`4d7aa504`..`d3277cb5`).
+`4d7aa504`..`d3277cb5`), `park/server-audit-11-12` (landed reworked as
+`1b16c214`).
 
 **Superseded, deletable once linux-9060xt confirms:** `rdna4-linux/heapr-s4c`
 (its one commit not on `main`, `231a1e7a`, landed reworked as `fe3667cf`).
@@ -13870,6 +13873,24 @@ measured.
   `flash_reg_br` pick the half-size tiles. Profile pp512 with `INFR_PROF_OPS=1`:
   under about 20% of prefill in attention the tile is not the lever; over about
   40% a register-heavy redesign is worth scoping.
+
+### B-DELTANET-LAYER-MAJOR-UNTESTED — streamed qwen35 prefill runs layer-major with no test (2026-12-21)
+
+A dense qwen35 (gated DeltaNet) model that overflows VRAM gets
+`Backend::dense_paged()`, and with it layer-major prefill by default
+(`paging.layer_major.unwrap_or(streaming)`): the only architecture gate at both
+`layer_major_prefill` call sites in `seam/runner.rs` is `!e2b`, and
+`dense_stream_groups` streams every layer's FFN groups, DeltaNet layers
+included. Nothing tests it: the Vulkan layer-major identity test,
+`gpu_seam_dense_stream_prefill_layer_major_matches_chunk_major`
+(`tests/cpu_backend.rs`), runs Qwen3-1.7B only. A chunk-order mistake in the
+conv/S state carried between chunks inside one layer would go unseen.
+
+- **The work:** the same identity test (layer-major against chunk-major, bit for
+  bit, forced streaming) on a qwen35 model, run on the RX 7900 XTX; or a gate
+  refusing layer-major for recurrent layers if it fails.
+- **Evidence:** read from the tree at `3bac5cd7` in the plan 42 R1 review; not
+  run.
 
 ### B-SYNTHETIC-FIXTURES-LEFT — architectures without a synthetic fixture, and the harness work they wait on (2026-12-08)
 

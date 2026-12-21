@@ -93,6 +93,9 @@ Each item is checked to have no caller first, and removed with its docs.
   `SeamModel::render_chat`. Its eos/bos refusal test moves onto `SeamModel`. The
   same commit deletes `B-PR-AUDIT-2026-11-26`'s bullet about
   `qwen35::Cfg::from_gguf`. `Breaking`.
+- **`Chat`'s `'a` lifetime** (`Box<dyn ChatModel + 'a>` in `chat/mod.rs`). It
+  was for the old borrowed `ChatSession`; every `ChatModel` impl now owns its
+  model, so the lifetime and its parameter on `Chat` go. `Breaking`.
 - **`kv.rs`**, which holds only `MoeConfig`: the type moves to where plan 43's
   `config.rs` split puts the MoE reader (M12), or to `config.rs` if R2 lands
   first, and M12 carries it.

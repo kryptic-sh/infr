@@ -1549,12 +1549,113 @@ cooperative-matrix device the route swaps an f32 `Linear` for an int8 one inside
 a phase that stays f16-operand mixed, so there it buys no consistency and is
 unmeasured. Off keeps the per-row f32 GEMV. Default: off; on for integrated
 Intel Xe1 under Mesa ANV (its `table.toml` row), the device class it was
-measured on.
+measured on. The NVIDIA MX550 row is held for the accuracy margin below
+(`B-MX550-UNTILED-INT8-MARGIN`).
 
 The A/Bs are the "`mmv_mrow.untiled_int8`" sections of
 [`perf/devices/xe1-anv.md`](perf/devices/xe1-anv.md) and
-[`perf/devices/mx550.md`](perf/devices/mx550.md); every other device, Raphael's
-RDNA2 iGPU among them, is unmeasured.
+[`perf/devices/mx550.md`](perf/devices/mx550.md): `true` measured faster on
+prefill at every depth on both cards, more on the MX550. Decode is flat on the
+MX550 and, on the Xe1, shows one low `true` run (30.02 against about 30.7); Xe1
+`pp33@d0` is -0.2% (the project rule is that deep prefill outweighs shallow).
+Every other device, Raphael's RDNA2 iGPU among them, is unmeasured.
+
+Accuracy (logs
+`~/infr-logs/untiled-int8/untiled-tol-Vulkan{0,1}-{false,true}.log` on the
+office-infr machine): `gpu_seam_tolerance_qwen35` with `INFR_TOL_REFCACHE=on`
+and `INFR_TUNE=mmv_mrow.untiled_int8=false|true` passed on both cards (all four
+runs), on `bd72a545`, the branch's round-2 tip (pushed, since replaced), clean
+tree; it differs from 3e247510 in the MX550 row (table.toml, its snapshot and
+test), the Xe1 row's source fields, the device-page A/B sections and the wording
+of CHANGELOG.md, infr.example.toml, kernel-tuning.md and the families.rs rule
+string; both arms set `INFR_TUNE` explicitly. The runs took 2026-12-21 06:55:22
+to 08:10:02 +08:00. With `true`, the Int8 prefill phases the `false` arm flags
+as mixed (`native_q8_0=F32`) are unmixed, three per card (`gpu` prompts 1 and 2,
+`gpu-ub32` prompt 2). On the Xe1 all three are `UNEXPECTED` shadow lines in the
+`false` log; on the MX550 two are, and `gpu-ub32` prompt 2 was a known entry. No
+`UNEXPECTED` line remains. `gpu-ub32` prompt 1 prefill stays mixed in both arms
+through the `kq_warp` F32 tail (a known entry). The printed figures of prompt 0
+and of every float configuration are unchanged between the arms (the logs print
+5 to 7 significant digits and run no bit-identity check).
+
+Prefill KL of the four changed cells, `false` -> `true`: `kl_max` against the
+emulated reference (the shadow lines, with their bound in parentheses) and the
+worst and mean KL against the f32 (CPU) reference (the "distance from the GPU"
+blocks). Every `kl_mean` bound is 2.0000e-3, except 2.1663e-3 (`gpu`) and
+2.1678e-3 (`gpu-ub32`) in the `false` arm of MX550 prompt 1.
+
+| Card  | Cell          | `kl_max`, emulated (bound)                      | f32 worst KL           | f32 mean KL          |
+| ----- | ------------- | ----------------------------------------------- | ---------------------- | -------------------- |
+| Xe1   | `gpu` p1      | 9.9540e-8 -> 2.8773e-7 (1.0000e-2)              | 1.8858e-7 -> 4.6434e-6 | 2.870e-8 -> 1.082e-6 |
+| Xe1   | `gpu` p2      | 3.4339e-7 -> 8.2421e-7 (1.0000e-2)              | 2.6066e-7 -> 1.6784e-5 | 4.081e-8 -> 1.475e-6 |
+| Xe1   | `gpu-ub32` p1 | 8.3955e-6 -> 4.4703e-5 (1.0000e-2)              | 8.6799e-5 -> 7.6785e-5 | 2.828e-6 -> 3.473e-6 |
+| Xe1   | `gpu-ub32` p2 | 1.7851e-7 -> 7.5342e-7 (1.0000e-2)              | 4.0209e-7 -> 1.5009e-5 | 4.027e-8 -> 1.431e-6 |
+| MX550 | `gpu` p1      | 3.5748e-3 -> 2.7212e-3 (1.0000e-2 -> 1.0092e-2) | 3.0780e-3 -> 5.1074e-3 | 8.593e-4 -> 7.861e-4 |
+| MX550 | `gpu` p2      | 4.3517e-3 -> 4.0265e-3 (1.3198e-2 -> 1.0000e-2) | 3.2462e-3 -> 2.8289e-3 | 6.170e-4 -> 6.422e-4 |
+| MX550 | `gpu-ub32` p1 | 3.5748e-3 -> 2.7212e-3 (1.0000e-2 -> 1.0092e-2) | 3.0780e-3 -> 5.1074e-3 | 8.590e-4 -> 7.775e-4 |
+| MX550 | `gpu-ub32` p2 | 3.8110e-3 -> 9.2400e-3 (1.3198e-2 -> 1.0000e-2) | 3.4358e-3 -> 5.7472e-3 | 6.047e-4 -> 6.751e-4 |
+
+Against the f32 reference these cells move away on the Xe1: `gpu` p1, `gpu` p2
+and `gpu-ub32` p2 worst KL rise from 1.9e-7..4.0e-7 to 4.6e-6..1.7e-5, and their
+mean KL rises 35 to 38 times; `gpu-ub32` p1 improves. On the MX550 `gpu` and
+`gpu-ub32` prompt 1 move away, worst 3.0780e-3 -> 5.1074e-3 (+66%), while their
+emulated `kl_max` improves; `gpu-ub32` prompt 2 worst rises 3.4358e-3 ->
+5.7472e-3 and `gpu` prompt 2 improves. One cell comes near its bound: MX550
+`gpu-ub32` prompt 2 prefill `kl_max` against the emulated reference goes from
+3.8110e-3 (bound 1.3198e-2) to 9.2400e-3 (bound 1.0000e-2), that is 92.4% of the
+bound against 28.9% before, from one run per arm, so the spread is unknown. Both
+moves count: the bound is `max(offset * 2.5, class floor)` with the Int8 floor
+1.0e-2 (`docs/testing/gpu-tolerance.md`, the shadow gate), the `false` offset
+5.2791e-3 gives 1.3198e-2 and the `true` offset 3.4861e-3 gives 8.715e-3, under
+the floor, so 1.0000e-2 (the `true` arm's emulated reference sits closer to
+f32); and `kl_max` itself rises 2.4 times. (The `false` arm's one lifted row,
+position 155 of 177, floor 1.3922e-2 set by the `Reversed/LaneTree64` order,
+raises only that row's own bound.) The likely cause (untested) is GPU-order
+effects the emulation does not track: the int8 GEMV's lane layouts and, per
+`B-INT8-FLOOR-GPU-SPREAD`, mainly the ops outside the int8 Linears (attention,
+norms); that evidence comes from the XTX and Raphael under RADV, not the MX550
+(plan 41 is the full GPU-order emulation). This is why the MX550 row is held
+(`B-MX550-UNTILED-INT8-MARGIN`). `gpu` and `gpu-ub32` prompt 1 match in
+`kl_max`, bound and f32 worst KL in both arms and differ only in the means: the
+worst rows are at positions 6 (emulated) and 7 (f32), inside the first 32 rows.
+
+The `first` and `decode` shadow lines of prompts 1 and 2 move too, since decode
+starts from the KV cache the prefill wrote. Emulated `kl_max`, `false` -> `true`
+over the four cells: Xe1 `first` 6.16e-8..8.38e-8 -> 4.57e-8..6.57e-7 and
+`decode` 1.9765e-4..3.3055e-4 -> 4.6721e-4..5.7022e-4 (largest, `gpu-ub32`
+prompt 2, against a bound of 1.0000e-2); MX550 `first` 1.4038e-3..2.3618e-3 ->
+2.1038e-3..2.3336e-3 (bounds 1.0000e-2 and 1.6335e-2 -> 1.0000e-2 and 1.1383e-2)
+and `decode` 6.6011e-4..2.1375e-3 -> 7.8532e-4..2.4676e-3 (largest, `gpu` prompt
+2, against 1.0000e-2). MX550 `first` `kl_mean` on prompt 2 rises 8.4856e-4 ->
+1.4982e-3 (bound 8.9650e-3 -> 6.3643e-3).
+
+Against the f32 reference, worst and mean KL of `first` and `decode`, these
+cells move away (`gpu-ub32` `first` equals `gpu` `first`), and every other
+`first` and `decode` cell of prompts 1 and 2 improves on both cards:
+
+- Xe1 `first`, prompt 1 (`gpu` and `gpu-ub32`): worst 2.8285e-7 -> 2.4764e-6,
+  mean 1.8559e-7 -> 1.9486e-6. Prompt 2: worst 8.3741e-7 -> 1.5684e-6 (1.87
+  times), mean 4.2094e-7 -> 8.2672e-7 (1.96 times).
+- Xe1 `decode`, `gpu` prompt 1: worst 9.0960e-4 -> 1.3446e-3, mean 2.3619e-4 ->
+  2.5739e-4.
+- MX550 `first`, prompt 2 (`gpu` and `gpu-ub32`): worst 5.8730e-3 -> 6.9182e-3,
+  mean 3.0839e-3 -> 3.5826e-3 (about 1.17 times).
+- MX550 `decode`, `gpu` prompt 2: worst 9.7836e-4 -> 3.1885e-3, mean 2.2341e-4
+  -> 5.1174e-4; `gpu-ub32` prompt 2: worst 1.4554e-3 -> 2.7812e-3, mean
+  2.6025e-4 -> 4.1265e-4.
+
+The two new ignored GPU tests,
+`an_untiled_q8_linear_dispatches_the_int8_gemv_in_chunks` (`adapter.rs`) and
+`mmv_mrow_chunked_rows_match_host_reference_and_separate_calls`
+(`tests/mmv_mrow_legacy_formats.rs`), passed on `Vulkan0` (Xe1) and `Vulkan1`
+(MX550) (2026-12-21 11:39:04 and 11:41:00 +08:00, `2 tests run: 2 passed` each),
+on the code of 3e247510 (the tree differed from it only in docs and the Xe1
+row's source text in `crates/infr-vulkan/src/tuning/table.toml`); captured with
+`--no-capture`, and neither test printed a skip line (log
+`~/infr-logs/untiled-int8/untiled-newtests-nocapture.log` on the office-infr
+machine). The recorder-level test prints the worst absolute difference against
+its host reference: Xe1 m33 7.388e-5 and m180 3.438e-4, MX550 m33 7.598e-5 and
+m180 2.388e-4.
 
 `attn_nc_fa.pv_unroll8` picks the P·V loop of the non-coopmat flash prefill
 attention (`attn_nc_fa_hd128`, `_hd256`, `_hd512`, the path a device without a

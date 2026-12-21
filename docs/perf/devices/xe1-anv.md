@@ -178,6 +178,41 @@ under "Dated sweeps and A/Bs", not the summary table.
 
 ## Dated sweeps and A/Bs
 
+### 2026-12-21: `mmv_mrow.untiled_int8` `false` against `true`
+
+- **Setup:** 2026-12-21, 04:21:35 to 06:22:00 +08:00 (both cards, `Vulkan0`
+  first), release build of `intel/mrow-untiled-int8` (built from an unpushed
+  pre-rebase commit whose tree differs from 3e247510 only in docs/backlog.md,
+  the MX550 row (table.toml, its snapshot and test) and the wording of
+  CHANGELOG.md, infr.example.toml, kernel-tuning.md and the families.rs rule
+  string; both arms set the parameter explicitly), clean tree, `Vulkan0`
+  (Intel(R) Graphics (RPL-U), Xe-LP integrated), Mesa `26.3.1` ANV (`vulkaninfo`
+  driverInfo `Mesa 26.3.1-arch1.3`, package `vulkan-intel 1:26.3.1-3`), `i915`;
+  unsloth `Qwen3.5-0.8B-Q4_K_M.gguf`, f16 KV, default `llama-bench` workload;
+  `INFR_TUNE=mmv_mrow.untiled_int8=true|false infr --config /dev/null bench --dev Vulkan0 <model> -p P -n N -d D -r 3 --ctx 34816 --json`
+  (`avg_ts`; the bench's own untimed warmup precedes the 3 reps); ABBA per cell
+  (`true false false true`), 2 runs per arm, cells in table order, under
+  `gatr perf`, 1-minute load `0.92` at start (5-minute `5.17`, 15-minute
+  `13.40`), `0.01` to `0.92` per run (highest on the first Xe1 runs: `0.92`,
+  `0.85`, `0.78`), `0.19` at end; no llama.cpp involved. Decode never takes the
+  route, so `tg128` is the control.
+
+| Model          | Quant  | Cell                 | `false` runs (mean) t/s  | `true` runs (mean) t/s   | `true/false` |
+| -------------- | ------ | -------------------- | ------------------------ | ------------------------ | -----------: |
+| `Qwen3.5-0.8B` | Q4_K_M | `pp33@d0`            | 323.83 / 323.81 (323.82) | 323.11 / 323.33 (323.22) |        0.998 |
+| `Qwen3.5-0.8B` | Q4_K_M | `pp512@d0`           | 766.95 / 767.36 (767.15) | 777.62 / 777.63 (777.62) |        1.014 |
+| `Qwen3.5-0.8B` | Q4_K_M | `pp2048@d0`          | 731.46 / 729.51 (730.49) | 737.41 / 736.97 (737.19) |        1.009 |
+| `Qwen3.5-0.8B` | Q4_K_M | `tg128@d0` (control) | 30.80 / 30.70 (30.75)    | 30.77 / 30.02 (30.39)    |        0.988 |
+| `Qwen3.5-0.8B` | Q4_K_M | `pp512@d16384`       | 310.99 / 310.72 (310.86) | 312.40 / 313.09 (312.75) |        1.006 |
+| `Qwen3.5-0.8B` | Q4_K_M | `pp2048@d16384`      | 267.07 / 267.27 (267.17) | 268.60 / 268.54 (268.57) |        1.005 |
+| `Qwen3.5-0.8B` | Q4_K_M | `pp512@d32768`       | 195.45 / 195.46 (195.45) | 196.23 / 196.42 (196.32) |        1.004 |
+| `Qwen3.5-0.8B` | Q4_K_M | `pp2048@d32768`      | 186.52 / 186.56 (186.54) | 187.19 / 187.22 (187.20) |        1.004 |
+
+**Verdict:** `true` wins 6/7 prefill cells (`+0.4%` to `+1.4%`, every depth) and
+loses `pp33@d0` by `-0.2%`, with one low `true` `tg128` run (`30.02` against
+about `30.7`); backs `intel-xe-lp-anv-integrated-mrow-untiled-int8`
+([`docs/kernel-tuning.md`](../../kernel-tuning.md)).
+
 ### 2026-12-18: `gemm.mmq_lo` per-dtype (`@q2_0`/`@pq2_0 = false`) on `pp512`
 
 - **Setup:** 2026-12-18, release build of `main` `5d113811`, `Vulkan0` (Intel

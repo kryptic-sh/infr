@@ -81,9 +81,9 @@ step 3 — not an unconditional load, which breaks every other family.
 The layer graph is assembled in `crates/infr-llama/src/seam/runner.rs`. Prefer
 composing existing `Op`s. If the family genuinely needs a new one:
 
-1. add the variant to `Op` in `crates/infr-core/src/graph.rs`, and make sure its
-   `io()` names **every** buffer the body reads — the CPU backend panics on a
-   read the `io()` did not declare, which is the check that catches this.
+1. add the variant to `Op` in `crates/infr-core/src/graph/op.rs`, and make sure
+   its `io()` names **every** buffer the body reads — the CPU backend panics on
+   a read the `io()` did not declare, which is the check that catches this.
 2. implement it in `infr-cpu` first;
 3. add a parity case to `crates/infr-llama/tests/seam_op_parity.rs`;
 4. implement it in `infr-vulkan` and `infr-metal`, each verified against the CPU

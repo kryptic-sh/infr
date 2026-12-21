@@ -1,13 +1,13 @@
 # 43 — Large files into modules
 
 **Status:** M0 done for `adapter.rs` and `recorder.rs`, and M0b for the files
-outside `infr-vulkan` (2026-12-21); the rest planned. The standing rule is
-`AGENTS.md`'s "File size"; this plan is the work for the files already past its
-limits. Planned 2026-12-21 on the owner's request (seams that are fine but sit
-in files that should be broken up). The owner put this work, with the accuracy
-and performance work, ahead of new model support (2026-12-21). Behaviour changes
-that some splits need first are plan 42's; "Build order and sequencing with plan
-42" orders the two.
+outside `infr-vulkan` (2026-12-21), and M15 (`graph/`, 2026-12-21); the rest
+planned. The standing rule is `AGENTS.md`'s "File size"; this plan is the work
+for the files already past its limits. Planned 2026-12-21 on the owner's request
+(seams that are fine but sit in files that should be broken up). The owner put
+this work, with the accuracy and performance work, ahead of new model support
+(2026-12-21). Behaviour changes that some splits need first are plan 42's;
+"Build order and sequencing with plan 42" orders the two.
 
 ## Why
 
@@ -168,6 +168,11 @@ modules see `tests/mod.rs`'s private helpers, so no visibility changes. Test
 paths change on purpose: the slice lists them.
 
 ### M15 — `infr-core/src/graph.rs` to `graph/`
+
+**Done 2026-12-21.** `op.rs` stays above the split threshold on purpose: `Op` is
+one enum with its `kind` and `io`, and stays whole. The tests are in
+`graph/graph_tests.rs`. `impl Op`'s profiler sites now report module
+`infr_core::graph::op`.
 
 After M0 and before R9. `graph.rs` (2,260 production lines, 1,425 of tests)
 becomes:

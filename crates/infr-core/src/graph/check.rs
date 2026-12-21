@@ -1,0 +1,277 @@
+use super::{AttnMask, Graph, Op, HADAMARD_MAX_BLOCK};
+use crate::tensor::{DType, TensorId};
+
+/// Refuse a graph whose norm op reads a weight that is not f32, naming the op, the tensor and its
+/// dtype. The GPU norm kernels (Vulkan's `rmsnorm*`/`layernorm`, Metal's `rmsnorm_*`) bind the
+/// weight as plain floats, so an f16 or bf16 weight is read as twice as many floats: wrong values,
+/// and reads past the end of the buffer. The loader widens every norm weight to f32, so this is
+/// the backstop for a graph builder that does not; a GPU backend runs it when it compiles a graph.
+/// The CPU backend reads a weight in any dtype and does not.
+pub fn check_norm_weights_f32(g: &Graph) -> Result<(), String> {
+    for (index, op) in g.ops.iter().enumerate() {
+        let weights: [Option<TensorId>; 2] = match *op {
+            Op::RmsNorm { weight, .. }
+            | Op::RmsNormAdd { weight, .. }
+            | Op::GatedRmsNorm { weight, .. }
+            | Op::QkNormRope { weight, .. } => [Some(weight), None],
+            Op::LayerNorm { weight, bias, .. } => [Some(weight), Some(bias)],
+            Op::QkNorm { weight, .. } => [weight, None],
+            _ => continue,
+        };
+        for w in weights.into_iter().flatten() {
+            let dtype = g.desc(w).dtype;
+            if dtype != DType::F32 {
+                let name = g.tensors[w.0 as usize]
+                    .label
+                    .as_deref()
+                    .map_or_else(|| format!("tensor {}", w.0), |l| format!("{l:?}"));
+                return Err(format!(
+                    "Op::{} (op {index}) reads the weight {name} as {dtype:?}; the norm kernels \
+                     read f32, so the loader must widen it",
+                    op.kind()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The host-side geometry check every backend runs before an [`Op::Hadamard`]: f32 operands, a
+/// power-of-two `block` of at most [`HADAMARD_MAX_BLOCK`] that divides `n`, `signs` holding `n`
+/// values, and `x` and `dst` holding `rows × n`.
+pub fn check_hadamard(g: &Graph, op: &Op) -> Result<(), String> {
+    let Op::Hadamard {
+        x,
+        signs,
+        dst,
+        rows,
+        n,
+        block,
+        ..
+    } = *op
+    else {
+        return Err(format!("check_hadamard: got {}", op.kind()));
+    };
+    if !block.is_power_of_two() || block > HADAMARD_MAX_BLOCK {
+        return Err(format!(
+            "Op::Hadamard: block {block} is not a power of two of at most {HADAMARD_MAX_BLOCK}"
+        ));
+    }
+    if n == 0 || !n.is_multiple_of(block) {
+        return Err(format!(
+            "Op::Hadamard: block {block} does not divide the row width {n}"
+        ));
+    }
+    let total = u64::from(rows) * u64::from(n);
+    for (what, t, want) in [
+        ("x", x, total),
+        ("signs", signs, u64::from(n)),
+        ("dst", dst, total),
+    ] {
+        let d = g.desc(t);
+        if d.dtype != crate::DType::F32 {
+            return Err(format!(
+                "Op::Hadamard: {what} must be F32, got {:?}",
+                d.dtype
+            ));
+        }
+        if (d.numel() as u64) < want {
+            return Err(format!(
+                "Op::Hadamard: {what} holds {} values, short of {want}",
+                d.numel()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The host-side geometry check every backend runs before an [`Op::GatherRows`]: dtypes, the
+/// column window inside a source row, groups that cannot overlap, and an `idx` and `dst` large
+/// enough for every entry the op touches. Returns the source's row count, the bound past which an
+/// index is out of range. Index VALUES are not checked here; see the op's doc.
+pub fn check_gather_rows(g: &Graph, op: &Op) -> Result<usize, String> {
+    let Op::GatherRows {
+        src,
+        idx,
+        dst,
+        rows,
+        idx_off,
+        src_stride,
+        src_col,
+        n,
+        group,
+        dst_group_stride,
+        dst_row_off,
+        ..
+    } = *op
+    else {
+        return Err(format!("check_gather_rows: got {}", op.kind()));
+    };
+    for (what, t, want) in [
+        ("src", src, crate::DType::F32),
+        ("idx", idx, crate::DType::I32),
+        ("dst", dst, crate::DType::F32),
+    ] {
+        let got = g.desc(t).dtype;
+        if got != want {
+            return Err(format!(
+                "Op::GatherRows: {what} must be {want:?}, got {got:?}"
+            ));
+        }
+    }
+    if src == dst {
+        return Err("Op::GatherRows: src and dst are the same tensor".into());
+    }
+    if n == 0 || group == 0 {
+        return Err(format!(
+            "Op::GatherRows: n {n} / group {group} — a gather copies at least one column of at \
+             least one row per group"
+        ));
+    }
+    if u64::from(src_col) + u64::from(n) > u64::from(src_stride) {
+        return Err(format!(
+            "Op::GatherRows: columns [{src_col}, {src_col} + {n}) leave a {src_stride}-wide \
+             source row"
+        ));
+    }
+    if u64::from(dst_row_off) + u64::from(group) > u64::from(dst_group_stride) {
+        return Err(format!(
+            "Op::GatherRows: a group of {group} rows at offset {dst_row_off} overruns its \
+             {dst_group_stride}-row stride into the next group"
+        ));
+    }
+    let idx_len = g.desc(idx).numel() as u64;
+    if u64::from(idx_off) + u64::from(rows) > idx_len {
+        return Err(format!(
+            "Op::GatherRows: entries [{idx_off}, {idx_off} + {rows}) leave the {idx_len}-entry \
+             index"
+        ));
+    }
+    if rows > 0 {
+        let last = u64::from(rows - 1);
+        let (grp, g64) = (last / u64::from(group), u64::from(group));
+        let dst_rows = grp
+            .checked_mul(u64::from(dst_group_stride))
+            .and_then(|v| v.checked_add(u64::from(dst_row_off)))
+            .and_then(|v| v.checked_add(last % g64))
+            .and_then(|v| v.checked_add(1))
+            .ok_or_else(|| {
+                format!(
+                    "Op::GatherRows: destination row count overflows u64 (rows={rows}, \
+                     group={group}, dst_group_stride={dst_group_stride}, \
+                     dst_row_off={dst_row_off})"
+                )
+            })?;
+        let dst_len = g.desc(dst).numel() as u64;
+        let need = dst_rows.checked_mul(u64::from(n)).ok_or_else(|| {
+            format!(
+                "Op::GatherRows: writes {dst_rows} rows of {n} (overflows u64) into a \
+                 {dst_len}-element dst"
+            )
+        })?;
+        if need > dst_len {
+            return Err(format!(
+                "Op::GatherRows: writes {dst_rows} rows of {n} into a {dst_len}-element dst"
+            ));
+        }
+    }
+    Ok(g.desc(src).numel() / src_stride as usize)
+}
+
+/// The host-side check of an additive score bias read at row stride `cols`: [`Op::Attention`]'s
+/// `key_bias` and its segment's [`CompSegment::bias`](super::CompSegment::bias), and [`Op::Mla`]'s `key_bias`. The kernels
+/// index it as `bias[row * cols + col]`, so the shape must be EXACTLY `rows * cols` f32: a shorter
+/// one is read past its end, and a longer one (an [`Op::TopkMask`] run at a wider `kv_len`) puts
+/// every row after the first at the wrong offset, which no kernel can notice.
+pub fn check_score_bias(
+    g: &Graph,
+    bias: TensorId,
+    rows: u32,
+    cols: u32,
+    what: &str,
+) -> Result<(), String> {
+    let d = g.desc(bias);
+    if d.dtype != crate::DType::F32 {
+        return Err(format!("{what}: the bias must be F32, got {:?}", d.dtype));
+    }
+    let (have, want) = (d.numel() as u64, u64::from(rows) * u64::from(cols));
+    if have != want {
+        return Err(format!(
+            "{what}: the bias holds {have} elements, not rows {rows} x {cols} — it is read at row \
+             stride {cols}"
+        ));
+    }
+    Ok(())
+}
+
+/// The host-side check every backend runs before an [`Op::Attention`]: the `key_bias` shape
+/// ([`check_score_bias`]) and, when `comp` is set, the segment's contract on [`CompSegment`](super::CompSegment) and
+/// the field's doc, which a kernel cannot enforce. A zero ratio would divide by zero; a cache whose
+/// rows are not whole, or fewer than `len`, would be read past its end or at the wrong offset; a
+/// cache in another dtype than the raw one is not the reference's layout (`llama_kv_cache_dsv4`
+/// allocates every tier with the same `type_k`). Which dtypes a kernel reads is each backend's
+/// business.
+pub fn check_attention(g: &Graph, op: &Op) -> Result<(), String> {
+    let Op::Attention {
+        k_cache,
+        rows,
+        kv_len,
+        n_kv,
+        head_dim,
+        mask,
+        key_bias,
+        comp,
+        ..
+    } = *op
+    else {
+        return Err(format!("check_attention: got {}", op.kind()));
+    };
+    if let Some(b) = key_bias {
+        check_score_bias(g, b, rows, kv_len, "Op::Attention key_bias")?;
+    }
+    let Some(c) = comp else {
+        return Ok(());
+    };
+    if c.ratio == 0 {
+        return Err("Op::Attention comp: ratio 0 — a block holds at least one position".into());
+    }
+    if key_bias.is_some() {
+        return Err(
+            "Op::Attention comp: key_bias is set too — the compressed segment carries its own \
+             bias and no backend combines a raw-side one with it"
+                .into(),
+        );
+    }
+    if matches!(mask, AttnMask::Canvas { .. }) {
+        return Err(
+            "Op::Attention comp: AttnMask::Canvas — compressed visibility is causal by definition"
+                .into(),
+        );
+    }
+    let (cd, kd) = (g.desc(c.cache).dtype, g.desc(k_cache).dtype);
+    if cd != kd {
+        return Err(format!(
+            "Op::Attention comp: the compressed cache is {cd:?} but the raw cache is {kd:?} — \
+             every tier shares one cache dtype"
+        ));
+    }
+    let row = u64::from(n_kv) * u64::from(head_dim);
+    let numel = g.desc(c.cache).numel() as u64;
+    if row == 0 || !numel.is_multiple_of(row) {
+        return Err(format!(
+            "Op::Attention comp: the compressed cache holds {numel} elements, not whole rows of \
+             n_kv x head_dim = {row}"
+        ));
+    }
+    if numel / row < u64::from(c.len) {
+        return Err(format!(
+            "Op::Attention comp: the compressed cache holds {} rows but len is {}",
+            numel / row,
+            c.len
+        ));
+    }
+    if let Some(b) = c.bias {
+        check_score_bias(g, b, rows, c.len, "Op::Attention comp")?;
+    }
+    Ok(())
+}

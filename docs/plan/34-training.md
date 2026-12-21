@@ -121,7 +121,7 @@ is a separate later decision, not part of this plan.
 
 ## Anchors in the code
 
-- `crates/infr-core/src/graph.rs` — extend `Op` with grad ops; training-graph
+- `crates/infr-core/src/graph/op.rs` — extend `Op` with grad ops; training-graph
   builder lives beside it.
 - `crates/infr-core/src/backend.rs` — `alloc`/`compile`/`execute` seam reused
   as-is; activations become persistent bindings.

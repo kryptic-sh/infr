@@ -1,0 +1,1422 @@
+use super::*;
+
+/// A GPU norm kernel reads its weight as f32, so `check_norm_weights_f32` refuses a norm op
+/// over an f16 or bf16 weight, naming the op, the tensor and the dtype, in every op that has
+/// a weight, and accepts the same graph once the weight is f32.
+#[test]
+fn a_norm_over_a_non_f32_weight_is_refused_by_name_and_dtype() {
+    let graph = |dt: DType| {
+        let mut g = Graph::default();
+        let x = g.input(TensorDesc::new(vec![8], DType::F32));
+        let dst = g.internal(TensorDesc::new(vec![8], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![8], dt));
+        g.label(w, "blk.0.attn_norm.weight");
+        g.push(Op::RmsNorm {
+            x,
+            weight: w,
+            dst,
+            rows: 1,
+            dim: 8,
+            eps: 1e-6,
+        });
+        g
+    };
+    assert_eq!(check_norm_weights_f32(&graph(DType::F32)), Ok(()));
+    for dt in [DType::F16, DType::Bf16] {
+        let err = check_norm_weights_f32(&graph(dt)).expect_err("a non-f32 norm weight");
+        assert!(err.contains("RmsNorm"), "{err}");
+        assert!(err.contains("blk.0.attn_norm.weight"), "{err}");
+        assert!(err.contains(&format!("{dt:?}")), "{err}");
+    }
+    let mut g = graph(DType::F32);
+    let x = g.input(TensorDesc::new(vec![8], DType::F32));
+    let dst = g.internal(TensorDesc::new(vec![8], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![8], DType::F32));
+    let bias = g.weight(TensorDesc::new(vec![8], DType::F16));
+    g.push(Op::LayerNorm {
+        x,
+        weight: w,
+        bias,
+        dst,
+        rows: 1,
+        dim: 8,
+        eps: 1e-6,
+    });
+    let err = check_norm_weights_f32(&g).expect_err("an f16 LayerNorm bias");
+    assert!(err.contains("LayerNorm") && err.contains("F16"), "{err}");
+    // A weight with no label is named by its tensor id.
+    assert!(err.contains(&format!("tensor {}", bias.0)), "{err}");
+}
+
+/// Every tensor handle `op` holds: each `TensorId` and `Option<TensorId>` field, and the
+/// handles inside its `CompSegment` and `HyperGates`. An exhaustive match that names every field
+/// of every variant (no `..` and no wildcard arm), so a new variant, or a new field of any type,
+/// fails to compile here until it is listed — which is what keeps
+/// [`io_names_every_tensor_an_op_holds`] complete.
+fn tensor_fields(op: &Op) -> Vec<TensorId> {
+    match *op {
+        Op::RmsNorm {
+            x,
+            weight,
+            dst,
+            rows: _,
+            dim: _,
+            eps: _,
+        } => vec![x, weight, dst],
+        Op::RmsNormAdd {
+            x,
+            weight,
+            dst,
+            rows: _,
+            dim: _,
+            eps: _,
+        } => vec![x, weight, dst],
+        Op::LayerNorm {
+            x,
+            weight,
+            bias,
+            dst,
+            rows: _,
+            dim: _,
+            eps: _,
+        } => vec![x, weight, bias, dst],
+        Op::Linear {
+            x,
+            weight,
+            dst,
+            m: _,
+            in_f: _,
+            out_f: _,
+            w_off: _,
+        } => vec![x, weight, dst],
+        Op::Softmax {
+            x,
+            dst,
+            rows: _,
+            dim: _,
+            scale: _,
+            scale_buf,
+        } => {
+            let mut v = vec![x, dst];
+            v.extend(scale_buf);
+            v
+        }
+        Op::QkNorm {
+            x,
+            weight,
+            dst,
+            rows: _,
+            n_head: _,
+            head_dim: _,
+            eps: _,
+            x_stride: _,
+        } => {
+            let mut v = vec![x, dst];
+            v.extend(weight);
+            v
+        }
+        Op::GatedRmsNorm {
+            x,
+            weight,
+            gate,
+            dst,
+            rows: _,
+            n_head: _,
+            head_dim: _,
+            eps: _,
+        } => vec![x, weight, gate, dst],
+        Op::Rope {
+            x,
+            positions,
+            dst,
+            rows: _,
+            n_head: _,
+            head_dim: _,
+            rope_dim: _,
+            theta: _,
+            freq_factors,
+            x_stride: _,
+            neox: _,
+            backward: _,
+        } => {
+            let mut v = vec![x, positions, dst];
+            v.extend(freq_factors);
+            v
+        }
+        Op::QkNormRope {
+            x,
+            weight,
+            positions,
+            dst,
+            rows: _,
+            n_head: _,
+            head_dim: _,
+            rope_dim: _,
+            theta: _,
+            eps: _,
+            freq_factors,
+            x_stride: _,
+        } => {
+            let mut v = vec![x, weight, positions, dst];
+            v.extend(freq_factors);
+            v
+        }
+        Op::WriteKv {
+            src,
+            cache,
+            rows: _,
+            row_stride: _,
+            pos: _,
+        } => vec![src, cache],
+        Op::Attention {
+            q,
+            k_cache,
+            v_cache,
+            dst,
+            rows: _,
+            kv_len: _,
+            n_head: _,
+            n_kv: _,
+            head_dim: _,
+            scale: _,
+            mask: _,
+            pos: _,
+            sinks,
+            key_bias,
+            comp,
+        } => {
+            let mut v = vec![q, k_cache, v_cache, dst];
+            v.extend(sinks);
+            v.extend(key_bias);
+            if let Some(CompSegment {
+                cache,
+                len: _,
+                ratio: _,
+                bias,
+            }) = comp
+            {
+                v.push(cache);
+                v.extend(bias);
+            }
+            v
+        }
+        Op::Mla {
+            q,
+            k_cache,
+            wk_b,
+            wv_b,
+            dst,
+            rows: _,
+            kv_len: _,
+            n_head: _,
+            q_head_dim: _,
+            kv_lora_rank: _,
+            qk_nope_dim: _,
+            qk_rope_dim: _,
+            v_head_dim: _,
+            scale: _,
+            mask: _,
+            pos: _,
+            theta: _,
+            freq_factors,
+            key_bias,
+        } => {
+            let mut v = vec![q, k_cache, wk_b, wv_b, dst];
+            v.extend(freq_factors);
+            v.extend(key_bias);
+            v
+        }
+        Op::TopkMask {
+            idx,
+            dst,
+            rows: _,
+            kv_len: _,
+            top_k: _,
+        } => vec![idx, dst],
+        Op::HyperConnectMix {
+            mixes,
+            scale,
+            base,
+            pre,
+            gates,
+            rows: _,
+            hc: _,
+            eps: _,
+            n_iter: _,
+        } => {
+            let mut v = vec![mixes, scale, base, pre];
+            if let Some(HyperGates { post, comb }) = gates {
+                v.push(post);
+                v.push(comb);
+            }
+            v
+        }
+        Op::HyperConnectPre {
+            x,
+            weights,
+            dst,
+            rows: _,
+            hc: _,
+            n_embd: _,
+        } => vec![x, weights, dst],
+        Op::HyperConnectPost {
+            x,
+            residual,
+            post,
+            comb,
+            dst,
+            rows: _,
+            hc: _,
+            n_embd: _,
+        } => vec![x, residual, post, comb, dst],
+        Op::CompressPool {
+            values,
+            scores,
+            dst,
+            blocks: _,
+            window: _,
+            n_embd: _,
+        } => vec![values, scores, dst],
+        Op::LightningIndexer {
+            q,
+            k_cache,
+            weights,
+            dst,
+            rows: _,
+            kv_len: _,
+            n_head: _,
+            head_dim: _,
+            top_k: _,
+            scale: _,
+            pos: _,
+            block_ratio: _,
+        } => vec![q, k_cache, weights, dst],
+        Op::GatedAct {
+            gate,
+            up,
+            dst,
+            rows: _,
+            nff: _,
+            act: _,
+            up_off: _,
+            up_stride: _,
+            gate_stride: _,
+            gate_block_width: _,
+            swiglu_clamp: _,
+        } => vec![gate, up, dst],
+        Op::GatedActFused {
+            gu,
+            dst,
+            rows: _,
+            nff: _,
+            act: _,
+            swiglu_clamp: _,
+        } => vec![gu, dst],
+        Op::Add { a, b, dst, n: _ } => vec![a, b, dst],
+        Op::AddBias {
+            x,
+            bias,
+            dst,
+            rows: _,
+            n: _,
+        } => vec![x, bias, dst],
+        Op::Scale { x, dst, s: _, n: _ } => vec![x, dst],
+        Op::MulVec {
+            x,
+            vec,
+            dst,
+            rows: _,
+            n: _,
+        } => vec![x, vec, dst],
+        Op::Hadamard {
+            x,
+            signs,
+            dst,
+            rows: _,
+            n: _,
+            block: _,
+            inverse: _,
+        } => vec![x, signs, dst],
+        Op::AttnTemp {
+            x,
+            dst,
+            rows: _,
+            n: _,
+            pos: _,
+            floor_scale: _,
+            scale: _,
+            offset: _,
+        } => vec![x, dst],
+        Op::Softcap {
+            x,
+            dst,
+            cap: _,
+            n: _,
+        } => vec![x, dst],
+        Op::Argmax {
+            x,
+            dst,
+            n: _,
+            rows: _,
+        } => vec![x, dst],
+        Op::ArgmaxProb {
+            x,
+            dst_id,
+            dst_prob,
+            n: _,
+        } => vec![x, dst_id, dst_prob],
+        Op::Sample {
+            x,
+            u,
+            dst,
+            n: _,
+            top_k: _,
+            temp: _,
+            top_p: _,
+        } => vec![x, u, dst],
+        Op::EmbedGather {
+            ids,
+            table,
+            dst,
+            rows: _,
+            ne: _,
+            scale: _,
+        } => vec![ids, table, dst],
+        Op::GatherI32 {
+            ids,
+            table,
+            dst,
+            rows: _,
+            ne: _,
+        } => vec![ids, table, dst],
+        Op::GatherRows {
+            src,
+            idx,
+            dst,
+            rows: _,
+            idx_off: _,
+            src_stride: _,
+            src_col: _,
+            n: _,
+            group: _,
+            dst_group_stride: _,
+            dst_row_off: _,
+            fill: _,
+        } => vec![src, idx, dst],
+        Op::Copy {
+            src,
+            src_off: _,
+            dst,
+            dst_off: _,
+            n: _,
+        } => vec![src, dst],
+        Op::CopyStrided {
+            src,
+            src_off: _,
+            src_stride: _,
+            dst,
+            dst_off: _,
+            dst_stride: _,
+            rows: _,
+            n: _,
+        } => vec![src, dst],
+        Op::MoeFfn {
+            x,
+            router_x,
+            router,
+            gate_exps,
+            up_exps,
+            down_exps,
+            down_scale,
+            fused_gate_up: _,
+            dst,
+            ne: _,
+            n_expert: _,
+            n_used: _,
+            n_ff_exp: _,
+            scale: _,
+            act: _,
+            swiglu_clamp: _,
+            gating: _,
+            norm_w: _,
+            weight_before: _,
+            ep_band: _,
+            exp_probs_b,
+            n_expert_groups: _,
+            n_expert_groups_used: _,
+            expert_ids,
+        } => {
+            let mut v = vec![x, router_x, router, gate_exps, up_exps, down_exps, dst];
+            v.extend(down_scale);
+            v.extend(exp_probs_b);
+            v.extend(expert_ids);
+            v
+        }
+        Op::MoeRoute {
+            router_x,
+            router,
+            exp_probs_b,
+            dst_ids,
+            dst_scores,
+            ne: _,
+            n_expert: _,
+            n_used: _,
+            gating: _,
+            n_expert_groups: _,
+            n_expert_groups_used: _,
+        } => {
+            let mut v = vec![router_x, router, dst_ids];
+            v.extend(exp_probs_b);
+            v.extend(dst_scores);
+            v
+        }
+        Op::Conv1dSilu {
+            x,
+            weight,
+            state,
+            dst,
+            rows: _,
+            channels: _,
+            kernel: _,
+        } => vec![x, weight, state, dst],
+        Op::ShortConv {
+            bcx,
+            weight,
+            state,
+            dst,
+            rows: _,
+            channels: _,
+            kernel: _,
+        } => vec![bcx, weight, state, dst],
+        Op::HeadGate {
+            x,
+            gate,
+            dst,
+            rows: _,
+            n_head: _,
+            head_dim: _,
+        } => vec![x, gate, dst],
+        Op::DeltaNet {
+            q,
+            k,
+            v,
+            b,
+            a,
+            a_coef,
+            dt_bias,
+            state,
+            dst,
+            rows: _,
+            n_vhead: _,
+            n_khead: _,
+            head_k: _,
+            head_v: _,
+            eps: _,
+            src_stride: _,
+        } => vec![q, k, v, b, a, a_coef, dt_bias, state, dst],
+        Op::MoeSharedExpertAdd {
+            moe,
+            shexp,
+            gate,
+            dst,
+            rows: _,
+            n: _,
+        } => vec![moe, shexp, gate, dst],
+    }
+}
+
+/// One instance of every [`Op`] variant, each tensor field a distinct handle and every optional
+/// handle present. A struct literal must name every field, so a new field fails to compile here.
+fn every_op() -> Vec<Op> {
+    let next = std::cell::Cell::new(0u32);
+    let t = || {
+        next.set(next.get() + 1);
+        TensorId(next.get())
+    };
+    vec![
+        Op::RmsNorm {
+            x: t(),
+            weight: t(),
+            dst: t(),
+            rows: 0,
+            dim: 0,
+            eps: 0.0,
+        },
+        Op::RmsNormAdd {
+            x: t(),
+            weight: t(),
+            dst: t(),
+            rows: 0,
+            dim: 0,
+            eps: 0.0,
+        },
+        Op::LayerNorm {
+            x: t(),
+            weight: t(),
+            bias: t(),
+            dst: t(),
+            rows: 0,
+            dim: 0,
+            eps: 0.0,
+        },
+        Op::Linear {
+            x: t(),
+            weight: t(),
+            dst: t(),
+            m: 0,
+            in_f: 0,
+            out_f: 0,
+            w_off: 0,
+        },
+        Op::Softmax {
+            x: t(),
+            dst: t(),
+            rows: 0,
+            dim: 0,
+            scale: 0.0,
+            scale_buf: Some(t()),
+        },
+        Op::QkNorm {
+            x: t(),
+            weight: Some(t()),
+            dst: t(),
+            rows: 0,
+            n_head: 0,
+            head_dim: 0,
+            eps: 0.0,
+            x_stride: 0,
+        },
+        Op::GatedRmsNorm {
+            x: t(),
+            weight: t(),
+            gate: t(),
+            dst: t(),
+            rows: 0,
+            n_head: 0,
+            head_dim: 0,
+            eps: 0.0,
+        },
+        Op::Rope {
+            x: t(),
+            positions: t(),
+            dst: t(),
+            rows: 0,
+            n_head: 0,
+            head_dim: 0,
+            rope_dim: 0,
+            theta: 0.0,
+            freq_factors: Some(t()),
+            x_stride: 0,
+            neox: false,
+            backward: false,
+        },
+        Op::QkNormRope {
+            x: t(),
+            weight: t(),
+            positions: t(),
+            dst: t(),
+            rows: 0,
+            n_head: 0,
+            head_dim: 0,
+            rope_dim: 0,
+            theta: 0.0,
+            eps: 0.0,
+            freq_factors: Some(t()),
+            x_stride: 0,
+        },
+        Op::WriteKv {
+            src: t(),
+            cache: t(),
+            rows: 0,
+            row_stride: 0,
+            pos: 0,
+        },
+        Op::Attention {
+            q: t(),
+            k_cache: t(),
+            v_cache: t(),
+            dst: t(),
+            rows: 0,
+            kv_len: 0,
+            n_head: 0,
+            n_kv: 0,
+            head_dim: 0,
+            scale: 0.0,
+            mask: AttnMask::Causal,
+            pos: 0,
+            sinks: Some(t()),
+            key_bias: Some(t()),
+            comp: Some(CompSegment {
+                cache: t(),
+                len: 0,
+                ratio: 1,
+                bias: Some(t()),
+            }),
+        },
+        Op::Mla {
+            q: t(),
+            k_cache: t(),
+            wk_b: t(),
+            wv_b: t(),
+            dst: t(),
+            rows: 0,
+            kv_len: 0,
+            n_head: 0,
+            q_head_dim: 0,
+            kv_lora_rank: 0,
+            qk_nope_dim: 0,
+            qk_rope_dim: 0,
+            v_head_dim: 0,
+            scale: 0.0,
+            mask: AttnMask::Causal,
+            pos: 0,
+            theta: 0.0,
+            freq_factors: Some(t()),
+            key_bias: Some(t()),
+        },
+        Op::TopkMask {
+            idx: t(),
+            dst: t(),
+            rows: 0,
+            kv_len: 0,
+            top_k: 0,
+        },
+        Op::HyperConnectMix {
+            mixes: t(),
+            scale: t(),
+            base: t(),
+            pre: t(),
+            gates: Some(HyperGates {
+                post: t(),
+                comb: t(),
+            }),
+            rows: 0,
+            hc: 0,
+            eps: 0.0,
+            n_iter: 0,
+        },
+        Op::HyperConnectPre {
+            x: t(),
+            weights: t(),
+            dst: t(),
+            rows: 0,
+            hc: 0,
+            n_embd: 0,
+        },
+        Op::HyperConnectPost {
+            x: t(),
+            residual: t(),
+            post: t(),
+            comb: t(),
+            dst: t(),
+            rows: 0,
+            hc: 0,
+            n_embd: 0,
+        },
+        Op::CompressPool {
+            values: t(),
+            scores: t(),
+            dst: t(),
+            blocks: 0,
+            window: 0,
+            n_embd: 0,
+        },
+        Op::LightningIndexer {
+            q: t(),
+            k_cache: t(),
+            weights: t(),
+            dst: t(),
+            rows: 0,
+            kv_len: 0,
+            n_head: 0,
+            head_dim: 0,
+            top_k: 0,
+            scale: 0.0,
+            pos: 0,
+            block_ratio: 0,
+        },
+        Op::GatedAct {
+            gate: t(),
+            up: t(),
+            dst: t(),
+            rows: 0,
+            nff: 0,
+            act: Activation::Silu,
+            up_off: 0,
+            up_stride: 0,
+            gate_stride: 0,
+            gate_block_width: 0,
+            swiglu_clamp: None,
+        },
+        Op::GatedActFused {
+            gu: t(),
+            dst: t(),
+            rows: 0,
+            nff: 0,
+            act: Activation::Silu,
+            swiglu_clamp: None,
+        },
+        Op::Add {
+            a: t(),
+            b: t(),
+            dst: t(),
+            n: 0,
+        },
+        Op::AddBias {
+            x: t(),
+            bias: t(),
+            dst: t(),
+            rows: 0,
+            n: 0,
+        },
+        Op::Scale {
+            x: t(),
+            dst: t(),
+            s: 0.0,
+            n: 0,
+        },
+        Op::MulVec {
+            x: t(),
+            vec: t(),
+            dst: t(),
+            rows: 0,
+            n: 0,
+        },
+        Op::Hadamard {
+            x: t(),
+            signs: t(),
+            dst: t(),
+            rows: 0,
+            n: 0,
+            block: 0,
+            inverse: false,
+        },
+        Op::AttnTemp {
+            x: t(),
+            dst: t(),
+            rows: 0,
+            n: 0,
+            pos: 0,
+            floor_scale: 0,
+            scale: 0.0,
+            offset: 0,
+        },
+        Op::Softcap {
+            x: t(),
+            dst: t(),
+            cap: 0.0,
+            n: 0,
+        },
+        Op::Argmax {
+            x: t(),
+            dst: t(),
+            n: 0,
+            rows: 0,
+        },
+        Op::ArgmaxProb {
+            x: t(),
+            dst_id: t(),
+            dst_prob: t(),
+            n: 0,
+        },
+        Op::Sample {
+            x: t(),
+            u: t(),
+            dst: t(),
+            n: 0,
+            top_k: 0,
+            temp: 0.0,
+            top_p: 0.0,
+        },
+        Op::EmbedGather {
+            ids: t(),
+            table: t(),
+            dst: t(),
+            rows: 0,
+            ne: 0,
+            scale: 0.0,
+        },
+        Op::GatherI32 {
+            ids: t(),
+            table: t(),
+            dst: t(),
+            rows: 0,
+            ne: 0,
+        },
+        Op::GatherRows {
+            src: t(),
+            idx: t(),
+            dst: t(),
+            rows: 0,
+            idx_off: 0,
+            src_stride: 0,
+            src_col: 0,
+            n: 0,
+            group: 0,
+            dst_group_stride: 0,
+            dst_row_off: 0,
+            fill: 0.0,
+        },
+        Op::Copy {
+            src: t(),
+            src_off: 0,
+            dst: t(),
+            dst_off: 0,
+            n: 0,
+        },
+        Op::CopyStrided {
+            src: t(),
+            src_off: 0,
+            src_stride: 0,
+            dst: t(),
+            dst_off: 0,
+            dst_stride: 0,
+            rows: 0,
+            n: 0,
+        },
+        Op::MoeFfn {
+            x: t(),
+            router_x: t(),
+            router: t(),
+            gate_exps: t(),
+            up_exps: t(),
+            down_exps: t(),
+            down_scale: Some(t()),
+            fused_gate_up: false,
+            dst: t(),
+            ne: 0,
+            n_expert: 0,
+            n_used: 0,
+            n_ff_exp: 0,
+            scale: 0.0,
+            act: Activation::Silu,
+            swiglu_clamp: None,
+            gating: MoeGating::Softmax,
+            norm_w: false,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: Some(t()),
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            expert_ids: Some(t()),
+        },
+        Op::MoeRoute {
+            router_x: t(),
+            router: t(),
+            exp_probs_b: Some(t()),
+            dst_ids: t(),
+            dst_scores: Some(t()),
+            ne: 0,
+            n_expert: 0,
+            n_used: 0,
+            gating: MoeGating::Softmax,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+        },
+        Op::Conv1dSilu {
+            x: t(),
+            weight: t(),
+            state: t(),
+            dst: t(),
+            rows: 0,
+            channels: 0,
+            kernel: 0,
+        },
+        Op::ShortConv {
+            bcx: t(),
+            weight: t(),
+            state: t(),
+            dst: t(),
+            rows: 0,
+            channels: 0,
+            kernel: 0,
+        },
+        Op::HeadGate {
+            x: t(),
+            gate: t(),
+            dst: t(),
+            rows: 0,
+            n_head: 0,
+            head_dim: 0,
+        },
+        Op::DeltaNet {
+            q: t(),
+            k: t(),
+            v: t(),
+            b: t(),
+            a: t(),
+            a_coef: t(),
+            dt_bias: t(),
+            state: t(),
+            dst: t(),
+            rows: 0,
+            n_vhead: 0,
+            n_khead: 0,
+            head_k: 0,
+            head_v: 0,
+            eps: 0.0,
+            src_stride: 0,
+        },
+        Op::MoeSharedExpertAdd {
+            moe: t(),
+            shexp: t(),
+            gate: t(),
+            dst: t(),
+            rows: 0,
+            n: 0,
+        },
+    ]
+}
+
+/// **The memoized handle sets follow the ops.** A push after a query answers for the new op; a
+/// clone whose ops are replaced (the executors' sub-graphs) answers for its own ops, not the
+/// original's; a query after the public `ops` changed length behind the memo panics.
+#[test]
+fn memoized_sets_never_answer_for_other_ops() {
+    let mut g = Graph::new();
+    let x = g.input(crate::tensor::TensorDesc::new(
+        vec![4],
+        crate::tensor::DType::F32,
+    ));
+    let c = g.input(crate::tensor::TensorDesc::new(
+        vec![8],
+        crate::tensor::DType::F16,
+    ));
+    let y = g.internal(crate::tensor::TensorDesc::new(
+        vec![4],
+        crate::tensor::DType::F32,
+    ));
+    g.push(Op::Scale {
+        x,
+        dst: y,
+        s: 1.0,
+        n: 4,
+    });
+    assert!(!g.touched().contains(&c) && g.in_place_inputs().is_empty());
+    g.push(Op::WriteKv {
+        src: x,
+        cache: c,
+        rows: 1,
+        row_stride: 4,
+        pos: 0,
+    });
+    assert!(g.touched().contains(&c) && g.in_place_inputs().contains(&c));
+    let mut sub = g.clone();
+    sub.ops.truncate(1);
+    assert!(!sub.touched().contains(&c) && sub.in_place_inputs().is_empty());
+    let stale = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        g.ops.pop();
+        g.touched().len()
+    }));
+    assert!(stale.is_err(), "a query after the ops shrank answered");
+}
+
+/// **`has_routed_experts` follows the ops** as the memoized sets do: false before an
+/// `Op::MoeFfn` is pushed, true after, false again on a clone cut back before it, and true
+/// once that cut says it is a part of a routed forward (`part_of_routed`).
+#[test]
+fn has_routed_experts_follows_the_ops() {
+    let ops = every_op();
+    let moe = ops
+        .iter()
+        .find(|op| matches!(op, Op::MoeFfn { .. }))
+        .expect("every_op lists MoeFfn")
+        .clone();
+    let other = ops
+        .iter()
+        .find(|op| !matches!(op, Op::MoeFfn { .. }))
+        .expect("every_op lists another op")
+        .clone();
+    let mut g = Graph::new();
+    g.push(other);
+    assert!(!g.has_routed_experts());
+    g.push(moe);
+    assert!(g.has_routed_experts());
+    let mut sub = g.clone();
+    sub.ops.truncate(1);
+    assert!(!sub.has_routed_experts());
+    sub.part_of_routed = true;
+    assert!(
+        sub.has_routed_experts(),
+        "a part of a routed forward answers for the forward"
+    );
+}
+
+/// **`Op::io` names every tensor an op holds.** The interpreters (the CPU's and Metal's) load
+/// and write back only the handles some op's `io()` lists (`crate::exec::provisions`), so a
+/// tensor an op reads but `io()` omits would reach that op as an empty vector. Checked for every
+/// variant against [`tensor_fields`]; `Op::Mla`'s `freq_factors` was the one gap found.
+#[test]
+fn io_names_every_tensor_an_op_holds() {
+    let ops = every_op();
+    let mut seen = std::collections::HashSet::new();
+    for op in &ops {
+        assert!(seen.insert(op.kind()), "{} listed twice", op.kind());
+        let (r, w) = op.io();
+        let named: std::collections::HashSet<TensorId> = r.into_iter().chain(w).collect();
+        let missing: Vec<TensorId> = tensor_fields(op)
+            .into_iter()
+            .filter(|id| !named.contains(id))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "Op::{}'s io() omits handles {missing:?}",
+            op.kind()
+        );
+    }
+}
+
+use crate::tensor::{DType, TensorDesc};
+
+/// `Op::io` reports the exact read/write handles — the contract the multi-device pipeline
+/// executor infers each op's device and cut tensors from.
+#[test]
+fn op_io_reads_and_writes() {
+    let t = |n: u32| TensorId(n);
+    // Linear reads x + weight, writes dst.
+    let lin = Op::Linear {
+        x: t(0),
+        weight: t(1),
+        dst: t(2),
+        m: 1,
+        in_f: 4,
+        out_f: 4,
+        w_off: 0,
+    };
+    assert_eq!(lin.io(), (vec![t(0), t(1)], vec![t(2)]));
+
+    // In-place residual Add: reads a + b, writes dst (== a here).
+    let add = Op::Add {
+        a: t(2),
+        b: t(3),
+        dst: t(2),
+        n: 4,
+    };
+    assert_eq!(add.io(), (vec![t(2), t(3)], vec![t(2)]));
+
+    // WriteKv: the KV cache is BOTH read and written (stateful append pins the op's device).
+    let wk = Op::WriteKv {
+        src: t(5),
+        cache: t(6),
+        rows: 1,
+        row_stride: 8,
+        pos: 0,
+    };
+    assert_eq!(wk.io(), (vec![t(5), t(6)], vec![t(6)]));
+
+    // Attention reads q + both caches, writes dst (caches are read-only here — WriteKv wrote them).
+    let attn = Op::Attention {
+        q: t(7),
+        k_cache: t(6),
+        v_cache: t(8),
+        dst: t(9),
+        rows: 1,
+        kv_len: 1,
+        n_head: 1,
+        n_kv: 1,
+        head_dim: 8,
+        scale: 1.0,
+        mask: AttnMask::Causal,
+        pos: 0,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    };
+    assert_eq!(attn.io(), (vec![t(7), t(6), t(8)], vec![t(9)]));
+}
+
+/// Every optional `Op::MoeFfn` operand is a read when present — `exp_probs_b` included. The CPU
+/// interpreter pins paged weights from this list, and the multi-device executors use it to
+/// decide which device runs an op and which tensors each segment binds, so a router bias
+/// missing here is a weight none of them knows the op reads.
+#[test]
+fn op_io_moe_ffn_optional_reads() {
+    let t = |n: u32| TensorId(n);
+    let moe = |down_scale, exp_probs_b, expert_ids| Op::MoeFfn {
+        x: t(0),
+        router_x: t(1),
+        router: t(2),
+        gate_exps: t(3),
+        up_exps: t(4),
+        down_exps: t(5),
+        down_scale,
+        fused_gate_up: false,
+        dst: t(6),
+        ne: 8,
+        n_expert: 4,
+        n_used: 2,
+        n_ff_exp: 8,
+        scale: 1.0,
+        act: Activation::Silu,
+        swiglu_clamp: None,
+        gating: MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        expert_ids,
+    };
+    let base = vec![t(0), t(1), t(2), t(3), t(4), t(5)];
+    assert_eq!(moe(None, None, None).io(), (base.clone(), vec![t(6)]));
+    for (op, extra) in [
+        (moe(Some(t(7)), None, None), t(7)),
+        (moe(None, Some(t(8)), None), t(8)),
+        (moe(None, None, Some(t(9))), t(9)),
+    ] {
+        let (reads, writes) = op.io();
+        assert_eq!(writes, vec![t(6)]);
+        assert!(reads.contains(&extra), "{extra:?} missing from {reads:?}");
+        assert_eq!(reads.len(), base.len() + 1);
+    }
+}
+
+/// Optional read operands (rope `freq_factors`) appear only when present.
+#[test]
+fn op_io_optional_operands() {
+    let t = |n: u32| TensorId(n);
+    let rope = |ff: Option<TensorId>| Op::Rope {
+        x: t(0),
+        positions: t(1),
+        dst: t(0),
+        rows: 1,
+        n_head: 1,
+        head_dim: 8,
+        rope_dim: 8,
+        theta: 1e4,
+        freq_factors: ff,
+        x_stride: 0,
+        neox: false,
+        backward: false,
+    };
+    assert_eq!(rope(None).io(), (vec![t(0), t(1)], vec![t(0)]));
+    assert_eq!(rope(Some(t(2))).io(), (vec![t(0), t(1), t(2)], vec![t(0)]));
+    // `Op::QkNorm`'s weight and `Op::Attention`'s sinks are the same shape of optional read.
+    let qkn = |w: Option<TensorId>| Op::QkNorm {
+        x: t(0),
+        weight: w,
+        dst: t(0),
+        rows: 1,
+        n_head: 2,
+        head_dim: 4,
+        eps: 1e-6,
+        x_stride: 0,
+    };
+    assert_eq!(
+        qkn(None).io(),
+        (vec![t(0)], vec![t(0)]),
+        "V4's weightless Q norm reads no weight at all"
+    );
+    assert_eq!(qkn(Some(t(1))).io(), (vec![t(0), t(1)], vec![t(0)]));
+    // `Op::Attention`'s key_bias is the same shape of optional read as `Op::Mla`'s, and combines
+    // independently with sinks (DeepSeek V4's CSA layers carry both at once).
+    let attn = |sk: Option<TensorId>, kb: Option<TensorId>| Op::Attention {
+        q: t(0),
+        k_cache: t(1),
+        v_cache: t(2),
+        dst: t(3),
+        rows: 1,
+        kv_len: 1,
+        n_head: 1,
+        n_kv: 1,
+        head_dim: 8,
+        scale: 1.0,
+        mask: AttnMask::Causal,
+        pos: 0,
+        sinks: sk,
+        key_bias: kb,
+        comp: None,
+    };
+    assert_eq!(
+        attn(None, None).io(),
+        (vec![t(0), t(1), t(2)], vec![t(3)]),
+        "every existing arch (sinks and key_bias both None) reads exactly what it always did"
+    );
+    assert_eq!(
+        attn(Some(t(4)), None).io(),
+        (vec![t(0), t(1), t(2), t(4)], vec![t(3)])
+    );
+    assert_eq!(
+        attn(None, Some(t(5))).io(),
+        (vec![t(0), t(1), t(2), t(5)], vec![t(3)])
+    );
+    assert_eq!(
+        attn(Some(t(4)), Some(t(5))).io(),
+        (vec![t(0), t(1), t(2), t(4), t(5)], vec![t(3)]),
+        "sinks and key_bias combine — CSA's shape"
+    );
+    // `Op::Mla`'s optional top-k score mask is the same shape of optional read operand.
+    let mla = |kb: Option<TensorId>| Op::Mla {
+        q: t(0),
+        k_cache: t(1),
+        wk_b: t(2),
+        wv_b: t(3),
+        dst: t(4),
+        rows: 1,
+        kv_len: 1,
+        n_head: 1,
+        q_head_dim: 8,
+        kv_lora_rank: 4,
+        qk_nope_dim: 4,
+        qk_rope_dim: 4,
+        v_head_dim: 4,
+        scale: 1.0,
+        mask: AttnMask::Causal,
+        pos: 0,
+        theta: 1e4,
+        freq_factors: None,
+        key_bias: kb,
+    };
+    assert_eq!(
+        mla(None).io(),
+        (vec![t(0), t(1), t(2), t(3)], vec![t(4)]),
+        "deepseek2 (key_bias None) reads exactly what it always did"
+    );
+    assert_eq!(
+        mla(Some(t(5))).io(),
+        (vec![t(0), t(1), t(2), t(3), t(5)], vec![t(4)])
+    );
+    // A minimal graph round-trips a declared handle's kind (keeps the tensor imports live).
+    let mut g = Graph::new();
+    let w = g.weight(TensorDesc::new(vec![4], DType::F32));
+    assert_eq!(g.kind(w), TensorKind::Weight);
+}
+
+/// `in_place_inputs` must report exactly the KV-cache handles the ops mutate in place
+/// (`WriteKv`'s `cache`, `Attention`'s `k_cache`/`v_cache`) — the set the CPU/Metal `execute`
+/// use to skip the O(max_ctx) working-store round-trip — and must be MEMOIZED (computed once,
+/// the same set handed back per token) rather than rescanned/re-allocated per call.
+#[test]
+fn in_place_inputs_is_the_kv_set_and_memoized() {
+    let t = |n: u32| TensorId(n);
+    let mut g = Graph::new();
+    g.push(Op::WriteKv {
+        src: t(5),
+        cache: t(6),
+        rows: 1,
+        row_stride: 8,
+        pos: 0,
+    });
+    g.push(Op::Attention {
+        q: t(7),
+        k_cache: t(6),
+        v_cache: t(8),
+        dst: t(9),
+        rows: 1,
+        kv_len: 1,
+        n_head: 1,
+        n_kv: 1,
+        head_dim: 8,
+        scale: 1.0,
+        mask: AttnMask::Causal,
+        pos: 0,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    // A non-KV op must NOT contribute any in-place input.
+    g.push(Op::Add {
+        a: t(9),
+        b: t(9),
+        dst: t(9),
+        n: 8,
+    });
+
+    let want: std::collections::HashSet<TensorId> = [t(6), t(8)].into_iter().collect();
+    let first = g.in_place_inputs();
+    assert_eq!(first, &want);
+
+    // Memoized: a second query returns the SAME cached set (same address), never recomputed.
+    let first_ptr = first as *const _;
+    let second = g.in_place_inputs();
+    assert_eq!(second, &want);
+    assert_eq!(
+        second as *const _, first_ptr,
+        "set was recomputed, not cached"
+    );
+
+    // A clone with an already-filled cache carries the same set (byte-identical semantics).
+    assert_eq!(g.clone().in_place_inputs(), &want);
+}
+
+/// The host butterfly panics on a length it cannot transform whole.
+#[test]
+#[should_panic(expected = "is not a power of two")]
+fn the_hadamard_butterfly_refuses_a_ragged_length() {
+    hadamard_block(&mut [1.0; 6]);
+}
+
+/// `check_hadamard` takes a good geometry, in place too, and refuses each bad one by name.
+#[test]
+fn a_bad_hadamard_geometry_is_refused() {
+    let mut g = Graph::new();
+    let f32d = |n| crate::tensor::TensorDesc::new(vec![n], crate::DType::F32);
+    let x = g.input(f32d(3 * 64));
+    let signs = g.weight(f32d(64));
+    let short = g.weight(f32d(32));
+    let dst = g.internal(f32d(3 * 64));
+    let op = |x, signs, dst, n, block| Op::Hadamard {
+        x,
+        signs,
+        dst,
+        rows: 3,
+        n,
+        block,
+        inverse: false,
+    };
+    assert_eq!(check_hadamard(&g, &op(x, signs, dst, 64, 16)), Ok(()));
+    assert_eq!(check_hadamard(&g, &op(x, signs, x, 64, 64)), Ok(()));
+    for (bad, want) in [
+        (op(x, signs, dst, 64, 12), "not a power of two"),
+        (op(x, signs, dst, 64, 0), "not a power of two"),
+        (
+            op(
+                x,
+                signs,
+                dst,
+                2 * HADAMARD_MAX_BLOCK,
+                2 * HADAMARD_MAX_BLOCK,
+            ),
+            "not a power of two",
+        ),
+        (op(x, signs, dst, 48, 32), "does not divide"),
+        (op(x, short, dst, 64, 16), "signs holds 32"),
+        (op(x, signs, short, 64, 16), "dst holds 32"),
+    ] {
+        let err = check_hadamard(&g, &bad).expect_err(want);
+        assert!(err.contains(want), "{err:?} does not say {want:?}");
+    }
+}
+
+/// `check_gather_rows` rejects geometries whose `dst_rows * n` overflows `u64` with a clean
+/// error instead of panicking in debug or wrapping past the `dst_len` guard in release.
+#[test]
+fn check_gather_rows_rejects_destination_size_overflow() {
+    let mut g = Graph::new();
+    let rows = 1u32 << 20;
+    let n = 1u32 << 24;
+    let dst_group_stride = 1u32 << 24;
+    let src = g.input(TensorDesc::new(vec![1, n as usize], DType::F32));
+    let idx = g.input(TensorDesc::new(vec![rows as usize], DType::I32));
+    let dst = g.internal(TensorDesc::new(vec![16], DType::F32));
+    let op = Op::GatherRows {
+        src,
+        idx,
+        dst,
+        rows,
+        idx_off: 0,
+        n,
+        src_col: 0,
+        src_stride: n,
+        group: 1,
+        dst_row_off: 0,
+        dst_group_stride,
+        fill: 0.0,
+    };
+    let err = check_gather_rows(&g, &op).expect_err("must reject u64 overflow");
+    assert!(
+        err.contains("overflows u64"),
+        "expected overflow error, got: {err}"
+    );
+}

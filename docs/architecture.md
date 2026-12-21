@@ -102,7 +102,7 @@ requests, chat text and token streams.
 Drawn at the level of **semantic tensor ops**: the model builds an ordered
 op-list (`Graph`) over typed tensor handles; each backend compiles + executes it
 however it likes. The as-built trait, op set, and the dtype-awareness decision
-live in `crates/infr-core/src/graph.rs` (`Op`) and
+live in `crates/infr-core/src/graph/op.rs` (`Op`) and
 `crates/infr-core/src/backend.rs` (`Backend::compile` / `execute` /
 `execute_chain`) — read those, not a paraphrase.
 

@@ -104,11 +104,11 @@ Already present and directly reusable:
 
 Note on naming: there is no `MoeConfig` type. Everything the router is
 configured by lives as **fields on the `Op::MoeFfn` variant** in
-`infr-core/src/graph.rs` (`gating`, `norm_w`, `scale`, `n_expert`, `n_used`,
+`infr-core/src/graph/op.rs` (`gating`, `norm_w`, `scale`, `n_expert`, `n_used`,
 `n_ff_exp`, `down_scale`, `fused_gate_up`, `weight_before`, `ep_band`) — grep
 for the variant, not for a struct.
 
-- **Sigmoid MoE gating** — `MoeGating::Sigmoid` (`infr-core/src/graph.rs`),
+- **Sigmoid MoE gating** — `MoeGating::Sigmoid` (`infr-core/src/graph/op.rs`),
   CPU + Vulkan. This is V3's `scoring_func`.
 - **Gate-weight normalisation on/off** (`Op::MoeFfn`'s `norm_w`) — DeepSeek's
   `norm_topk_prob`.

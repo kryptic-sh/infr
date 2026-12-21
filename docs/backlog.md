@@ -13890,6 +13890,31 @@ Qwen3-0.6B token, `quant_q8` alone 112 of them at about 15% of device time
   `intel/int8-warp-gemv` also changes (`quant_q8_pooled`); code starts once that
   branch lands.
 
+### B-F16-GEMV-STRUCTURE — F16 weights run fallback kernels at every m (2026-12-21)
+
+ERNIE F16 on the XTX is 0.17-0.46x llama.cpp at `pp2` to `pp16`, 0.52x at
+`tg128@d0` and 0.45x at `pp512@d0` (2026-12-21 standard sweep); the profile and
+the routing are in `docs/perf/vulkan-decode.md`, "F16 weights on the RX 7900
+XTX". Owner's order (2026-12-21): after `B-DECODE-QUANT-Q8-FUSION`.
+
+- **S1, decode and m=2..8:** an F16 build of `native_gemv_bf16.comp` (an
+  `unpackHalf2x16` variant beside the BF16 unpack), routed for F16 from
+  `float_linear` at m=1 (plain and `_res`) and m=2..8 (`MROW`); precision rows
+  for the new stems (`linear_f16` is pinned as `lane_tree(64,1)`); outputs per
+  workgroup as a tuning parameter. Math stays f32, so the order changes and the
+  F16 models' tolerance rows (ERNIE, LFM3) must hold.
+- **S2, m=9..16:** an `MR=16` band, its crossover against the FMA tile measured
+  on the XTX.
+- **S3, large prefill:** win `pp512` back without the coopmat accuracy loss the
+  RDNA3 row avoids: either a coopmat GEMM that keeps the activations' low bits
+  (unproven guess at the cause, needs the tolerance harness first), or a better
+  FMA tile (wide weight loads, larger BK).
+- **Also:** `rope_f16_dyn_bda` at 13.6 us and `attn_kv_dyn_bda` at 9.2 us per
+  decode call, against about 3.4 us for the quantized models' fused norm+RoPE;
+  look once S1 lands.
+- **Sequencing:** `float_linear` is in `adapter.rs`, which office-infr's
+  `intel/int8-warp-gemv` also changes.
+
 ### B-BENCH-DG-METAL-LATE-REFUSAL — `infr bench` refuses Metal off macOS only at run time (2026-12-21)
 
 `infr bench`'s diffusion-gemma arm in `crates/infr-cli/src/main.rs` still

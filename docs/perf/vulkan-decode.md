@@ -469,6 +469,44 @@ What it shows:
   `tg128@d0` gap against llama.cpp (666 against 746 t/s in the 2026-12-21
   standard sweep). Removing dispatches is the lever: `B-DECODE-QUANT-Q8-FUSION`.
 
+## F16 weights on the RX 7900 XTX (2026-12-21)
+
+ERNIE-4.5-0.3B-PT `F16`, same machine, build and lock as the section above
+(1-minute load 0.79 at the start). Raw output:
+`~/.cache/infr-f16-probe-e8xczc/out.txt` on this machine. `tg128` 365.4 t/s
+(`-r 5`, 363.5-367.3), `pp4` 338.6 t/s (`-r 5`, 289.9-379.3); the 2026-12-21
+standard sweep has llama.cpp at 702 and 1560.
+
+| Shape   | Kernel                                       | Dispatches | us each |
+| ------- | -------------------------------------------- | ---------: | ------: |
+| decode  | `linear_res`                                 |         36 |    21.0 |
+| decode  | `lin_f16:m1:1024x6144`                       |         18 |    36.8 |
+| decode  | `lin_f16:m1:1024x2048`                       |         18 |    21.5 |
+| decode  | `lin_vocab_out`                              |          1 |   257.6 |
+| decode  | `rope_f16_dyn_bda`                           |         18 |    13.6 |
+| decode  | `attn_kv_dyn_bda`                            |         18 |     9.2 |
+| `pp4`   | `native_gemm_fma_f16:m4:3072x1024`           |         18 |   284.9 |
+| `pp4`   | `native_gemm_fma_f16:m4:2048x1024`           |         18 |   189.3 |
+| `pp512` | `native_gemm_fma_f16` (90.8% of device time) |        108 |   237.8 |
+
+Why, from the code at `e20bcead`:
+
+- F16 and F32 weights go to `float_linear` before any quantized tier
+  (`float_weights_skip_native_tiers` pins it). Decode runs `linear_f16.comp`
+  (`linear_res.comp` with the residual fused): one 64-thread workgroup per
+  output, scalar 2-byte loads, a shared-memory tree reduction, no tuning family.
+  The quantized decode GEMV (`native_mmv_mrow.comp`) has several outputs per
+  workgroup, a subgroup reduction and 16-byte loads.
+- Every m from 2 up runs `native_gemm_fma_f16`, a 64x64 FMA tile, because the
+  `radv-rdna3-float-coopmat-off` row turns `gemm.float_coopmat` off on RDNA3
+  RADV for accuracy (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`). At m=2 to 16 it
+  launches n/64 workgroups with most tile rows empty; the quantized formats use
+  the multi-row GEMV there.
+- `native_gemv_bf16.comp` already has the multi-row (`MROW`) and residual builds
+  for BF16. llama.cpp's F16 mat-vec (`mul_mat_vec_f16_f32_f32`, f32 math like
+  ours) takes m up to 8, two rows per workgroup, vector loads and a subgroup
+  reduction.
+
 ## A contributor's GQA-batched decode pass, parked
 
 Recorded 2026-11-28, considered and declined for now:

@@ -1,6 +1,5 @@
-//! Shared model-config types. (The bespoke KV-cache/scratch structs that lived here died with
-//! the bespoke engine — the seam holds its state in `seam::SeamKv`, including qwen35's
-//! gated-DeltaNet conv/S state.)
+//! Shared model-config types. The seam holds its session state in `seam::SeamKv`: the KV cache,
+//! qwen35's gated-DeltaNet conv/S state and the per-step IO buffers.
 
 /// Routed-expert (MoE) shape: expert count, top-k, per-expert FFN width, routed-weight scale, and
 /// the gating semantics (`gating`/`norm_w`/`weight_before`) that differ between softmax MoE

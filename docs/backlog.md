@@ -6867,10 +6867,10 @@ counters `INFR_PAGER_STATS` reports. What follows is what it left open.
     load, which it is not today.
   - **Only the dense Vulkan path, and DeepSeek V4 on the CPU's host arena**
     (since 2026-11-17, `Backend::host_streams`; § B-CPU-EXPERT-PAGING). Vulkan's
-    MoE expert paging, MTP, the qwen35/DeltaNet bespoke path, Metal and every
-    other family on the CPU keep chunk-major: the gate is `Backend::dense_paged`
-    (or `host_streams` with `seam::host_layer_major`), and the E2B arch is
-    refused by `layer_major_prefill`'s `spannable` arm (its `per_layer_inp` is
+    MoE expert paging, MTP, Metal and every other family on the CPU keep
+    chunk-major: the gate is `Backend::dense_paged` (or `host_streams` with
+    `seam::host_layer_major`), and the E2B arch is refused by
+    `layer_major_prefill`'s `spannable` arm (its `per_layer_inp` is
     prologue-built and a later span cannot see it). A paged MoE prefill has the
     same `ceil(P/ubatch)` structure and was never swept; whether the expert
     cache's locality makes it the same win is unknown.

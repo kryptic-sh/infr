@@ -3037,7 +3037,7 @@ fn run_prepared(
     };
     match plan {
         // Forced tool_choice ("required"/named): the grammar-constrained call body (the same
-        // llguidance machinery as the bespoke path — grammar::constrained_step runs inside the
+        // llguidance machinery as `Plan::Json` — grammar::constrained_step runs inside the
         // seam decode), parsed from the primed `<tool_call>` opener on. A forced choice is a
         // contract: the reply carries the requested call or no call at all, never ordinary text
         // in its place. A call cut off before it was complete (`max_tokens`, a full context, a

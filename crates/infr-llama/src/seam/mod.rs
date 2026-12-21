@@ -952,7 +952,7 @@ fn warm_binder<'a>() -> Box<BindWeight<'a>> {
 
 /// [`generate_dense_vulkan`] with a caller-held [`SeamKv`]: hold `state` (+ a `want_ctx` capacity)
 /// across calls and each turn prefills only the suffix that differs from the cached tokens —
-/// ChatSession-style KV reuse on the agnostic seam.
+/// KV reuse on the agnostic seam.
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn generate_dense_vulkan_session(
@@ -7855,16 +7855,6 @@ impl WBytes {
 pub(crate) type BindWeight<'a> =
     dyn Fn(&str, WBytes, DType, usize) -> AResult<(Box<dyn Buffer>, DType)> + 'a;
 
-/// Persistent per-session seam state: the uploaded weights, the KV cache (sized to `max_ctx`
-/// once), the per-step IO buffers, and the token ids currently MATERIALIZED in the cache. A caller
-/// holding one across `generate_dense_backend` calls gets ChatSession-style KV reuse — each turn
-/// prefills only the token suffix that differs from `cached` (the common-prefix diff), so a
-/// growing conversation stops re-prefilling its whole history. Pass a fresh `None` for the old
-/// one-shot behavior.
-/// Byte size of `elems` KV-cache elements stored as `dt`. Q8_0 = 34 bytes / 32-elem block
-/// (a 2-byte f16 scale + 32 int8), F16 = 2 bytes, else raw f32. K and V pick their dtype
-/// independently, so this is called per-side. Q8_0 is rounded up to a u32 multiple so the Vulkan
-/// backend can bind the buffer as a `uint` array (its planar Q8 layout reads codes/scales as words).
 /// A quantized KV cache dtype that forces per-execute static decode on the GPU (record-once replay
 /// is disabled for it). Must match the adapter's `decode_eligible` rejection — with one pair-wise
 /// exception the caller handles: COUPLED Q8_0 (K==V==Q8) replays (store_q8_dyn + the planar-Q8 dyn

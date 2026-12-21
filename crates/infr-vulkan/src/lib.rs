@@ -13080,7 +13080,7 @@ mod ssm_tests {
             dtb.as_ref(),
             sbuf.as_ref(),
             ob.as_ref(),
-            1, // rows: single-token bespoke path
+            1, // rows: single-token decode
             nv,
             nk,
             kd,
@@ -13143,7 +13143,7 @@ mod ssm_tests {
             wb.as_ref(),
             sbuf.as_ref(),
             ob.as_ref(),
-            1, // rows: single-token bespoke path
+            1, // rows: single-token decode
             cc,
             kconv,
         );

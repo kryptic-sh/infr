@@ -1,17 +1,12 @@
 //! Agnostic chat orchestration: ONE shared [`Chat`] over a per-backend [`ChatModel`], so every
-//! architecture runs the identical multi-turn REPL instead of 5 bespoke chat loops.
+//! architecture runs the identical multi-turn REPL instead of a chat loop per backend.
 //!
-//! Each backend keeps its own bespoke forward (dense `ChatSession` with a persistent KV cache, the
-//! eager `generate_moe`, qwen35's per-token loop, the CPU compute-graph runner). A backend only
-//! implements two primitives — [`render`](ChatModel::render) a message list through the model's OWN
-//! chat template, and [`generate`](ChatModel::generate) a reply for an already-rendered prompt. The
-//! shared [`Chat`] owns the conversation history, re-renders it every turn, strips the model's
-//! `<think>` reasoning from what it stores, and reports [`GenStats`]. Turn orchestration lives in
-//! ONE place; only the two primitives differ per architecture.
-//!
-//! The boxed trait object is lifetime-bounded (`Box<dyn ChatModel + '_>`) so the borrow-based dense
-//! `ChatSession` (which borrows `&Llama`) needs no ownership change — the caller owns the `Llama`,
-//! the box borrows it.
+//! A backend only implements two primitives — [`render`](ChatModel::render) a message list through
+//! the model's OWN chat template, and [`generate`](ChatModel::generate) a reply for an
+//! already-rendered prompt. The shared [`Chat`] owns the conversation history, re-renders it
+//! every turn, strips the model's `<think>` reasoning from what it stores, and reports
+//! [`GenStats`]. Turn orchestration lives in ONE place; only the two primitives differ per
+//! architecture.
 //!
 //! Per-backend [`ChatModel`] impls live one file per backend (module split): `vulkan` (dense +
 //! qwen35 on the Vulkan seam), `metal` (macOS-only dense + speculative), `cpu` (the CPU/Metal
@@ -340,7 +335,7 @@ impl<'a> Chat<'a> {
 
 /// Standalone OpenAI-shaped prompt renderer over a GGUF's own chat template — tool specs and prior
 /// tool calls/results included (`infr_chat::render_chat_oai`). Model-independent: the serve-side
-/// render for seam-backed [`ChatModel`]s, so serve never needs the bespoke `Llama` just to render.
+/// render for seam-backed [`ChatModel`]s, so serve never needs a loaded model just to render.
 pub struct OaiRenderer {
     gguf: infr_gguf::Gguf,
     tokenizer: tokenizers::Tokenizer,

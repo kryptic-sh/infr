@@ -17,9 +17,7 @@
 //! [`render_chat_messages`]). The actual forward — batched/chunked prefill + per-token decode —
 //! runs through the UNIFIED backend-agnostic seam (`crate::seam`, the shared model type at
 //! `seam/model.rs`, `MixerW::DeltaNet` in `seam/weights.rs`), the SAME engine every other
-//! architecture uses. There used to be a second, bespoke qwen35-only seam living in this file
-//! (reachable via a temporary env-gated escape hatch) for cross-validation during the cutover;
-//! it's gone now that the unified path is the only one (issue #30, phase 4).
+//! architecture uses.
 
 use anyhow::{anyhow, bail, Result};
 use infr_core::WeightSource;

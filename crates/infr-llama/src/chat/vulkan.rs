@@ -7,7 +7,7 @@ use anyhow::Result;
 
 /// Dense/MoE on the VULKAN agnostic seam with a persistent KV session (`INFR_SEAM=1` for
 /// `infr run`): weights upload once, and every turn prefills only the token suffix that differs
-/// from the previous turn — the seam twin of the bespoke `ChatSession`'s incremental prefill.
+/// from the previous turn — the session keeps the materialized tokens and diffs against them.
 ///
 /// This is the default `infr run`/`infr serve` path for EVERY arch including qwen35 (Phase 3
 /// cutover — see the matching comment at both CLI call sites), so it's also where MTP mode

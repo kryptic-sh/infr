@@ -640,19 +640,11 @@ fn precision_begin(
     }
 }
 
-/// Peephole: fuse `QkNormRope(k → k16)` + `WriteKv(k16 → cache, pos)` into a single Qk-norm+RoPE that
-/// writes directly into the KV cache with the row offset baked in (matches the production Recorder).
-/// This drops the intermediate f16 scratch, the copy dispatch, and one pipeline barrier per layer.
-///
-/// The intermediate tensor (k16) has ONE TensorId reused across ALL layers' QkNormRope ops, so the
-/// map is keyed by OP INDEX (not TensorId): each layer's pair maps to its own KV-cache buffer.
-/// Returns (fused: op index of the QkNormRope → (cache, row offset `pos`); skip: absorbed WriteKv ops).
 /// Per-execute transient-scratch pool: the SAME (tag, bytes) key across ops returns the SAME
 /// buffer. Layers are serialized by dataflow and the recorder's hazard tracking turns each
-/// rewrite into an ordinary WAR/WAW barrier (the bespoke path shares its split scratch across
-/// layers the same way), so per-tag reuse is safe — and it cuts the held transient VRAM from
-/// O(n_layer) to O(1) buffers per tag. Without it, an 8B p8000 prefill held 36 layers × ~1GB of
-/// flash-attention partials (≈38 GB) and took the device down.
+/// rewrite into an ordinary WAR/WAW barrier, so per-tag reuse is safe — and it cuts the held
+/// transient VRAM from O(n_layer) to O(1) buffers per tag. Without it, a long prefill holds every
+/// layer's flash-attention partials at once and can take the device down.
 type ScratchPool = HashMap<(&'static str, usize), Box<dyn Buffer>>;
 
 /// mmv (int8 dp4a decode GEMV) size gate for the m≥3 small-m PREFILL mrow path: below this
@@ -1210,8 +1202,8 @@ fn linear_add_weight_ok_no_f16(dt: infr_core::DType) -> bool {
 static LINEAR_ADD_WEIGHT_OK_NO_F16: fn(infr_core::DType) -> bool = linear_add_weight_ok_no_f16;
 
 /// This adapter's [`FusionCfg`](infr_core::fusion::FusionCfg): the `Linear→Add` residual fusion
-/// (`INFR_NO_FUSE_ADD` hatch) and the `Rope/QkNormRope→WriteKv` KV-write fusion. `plan_fusions`
-/// returns the same `(fused, skip)` the two former private peepholes did.
+/// (`INFR_NO_FUSE_ADD` hatch) and the `Rope/QkNormRope→WriteKv` KV-write fusion. The adapter
+/// hands it to `plan_fusions`, which returns the fused op indices and the absorbed ops to skip.
 fn fusion_cfg(be_: &VulkanBackend) -> infr_core::fusion::FusionCfg<'static> {
     infr_core::fusion::FusionCfg {
         linear_add: Some(infr_core::fusion::LinearAddCfg {
@@ -1884,9 +1876,9 @@ fn lower_op(
     transient: &mut Vec<Box<dyn Buffer>>,
     // Per-execute Dynamic-attention contexts: the prologue args AND the pm/pl/pacc split scratch,
     // shared by every attention op of the same shape (layers are serialized by dataflow, so one
-    // set per shape suffices — the bespoke path shares its split scratch the same way; per-layer
-    // sets cost 28x the VRAM and added run-to-run placement variance). A uniform model (qwen3)
-    // holds one entry; gemma's SWA/global alternation (and gemma4-12b's hd 256/512) holds a few.
+    // set per shape suffices; per-layer sets cost 28x the VRAM and added run-to-run placement
+    // variance). A uniform model (qwen3) holds one entry; gemma's SWA/global alternation (and
+    // gemma4-12b's hd 256/512) holds a few.
     dyn_args: &mut Vec<DynAttnCtx>,
     pool: &mut ScratchPool,
     // Quantized-activation memo: `Some((x, m, in_f, pool))` when the pooled `{pool}_*` scratch
@@ -2545,8 +2537,8 @@ fn lower_op(
                 }
             }
         }
-        // Combined [rows, 2*nff] gate|up buffer — the bespoke path's silu/gelu_mul_fused shape
-        // (one GEMV/GEMM produced the whole gu, this reads both halves per row).
+        // Combined [rows, 2*nff] gate|up buffer: one GEMV/GEMM produced the whole gu,
+        // and this reads both halves per row.
         Op::GatedActFused {
             gu,
             dst,
@@ -2666,10 +2658,11 @@ fn lower_op(
                 },
             }
         }
-        // Fused per-head RMSNorm + RoPE. Peephole (see `kv_write_peephole`): a QkNormRope whose dst
-        // feeds an immediately-following WriteKv is redirected to write the KV cache directly at row
-        // `pos` (its WriteKv is skipped). Static uses the pos push constant + `out_base=pos`; Dynamic
-        // uses `qk_norm_rope_dyn` (pos from `params`, `out_base_mul` 1 for the cache write, 0 for Q).
+        // Fused per-head RMSNorm + RoPE. KV-write fusion (see `infr_core::fusion::plan_kv_write`):
+        // a QkNormRope whose dst feeds an immediately-following WriteKv is redirected to write the
+        // KV cache directly at row `pos` (its WriteKv is skipped). Static uses the pos push
+        // constant + `out_base=pos`; Dynamic uses `qk_norm_rope_dyn` (pos from `params`,
+        // `out_base_mul` 1 for the cache write, 0 for Q).
         Op::QkNormRope {
             x,
             weight,
@@ -2685,10 +2678,11 @@ fn lower_op(
             x_stride,
             ..
         } => {
-            // `fused` carries the WRITE ROW (already `pos % cap_rows` for an SWA ring cache —
-            // see `kv_write_peephole`); `kcap` is the fused cache's row capacity for the DYNAMIC
-            // path, where the row must be derived from the live params pos in-kernel (the ring
-            // modulo rides the same params channel as the pos itself — never a baked constant).
+            // `fused` carries the WRITE ROW (already `pos % cap_rows` for an SWA ring cache — see
+            // `infr_core::fusion::plan_kv_write`); `kcap` is the fused cache's row capacity for the
+            // DYNAMIC path, where the row must be derived from the live params pos in-kernel (the
+            // ring modulo rides the same params channel as the pos itself — never a baked
+            // constant).
             // The strided (interleaved q+gate) kernels have no frequency-factor build and the ff
             // builds read `x` densely, so the pair has no kernel at all — refuse rather than read
             // the wrong rows.
@@ -4758,19 +4752,19 @@ fn lower_op(
             // ── BATCHED MoE FFN (rows > 1: the seam's prefill chunks AND DiffusionGemma's canvas
             // denoise): GPU-resident expert routing (top-k → bucket count/scan/scatter, all
             // on-GPU) + a prologue that writes per-expert INDIRECT dispatch args from the counts —
-            // so the whole expert loop records with NO host readback (the bespoke path downloads
-            // counts mid-graph to size its GEMMs; indirect dispatch replaces that). Gate/up AND
-            // down each independently accept Q4_K/Q5_K/Q6_K/Q8_0/Q5_0/Q5_1/Q2_K/Q3_K (split OR
-            // fused gate/up; Q5_0 is what the shipped diffusiongemma-26B-A4B-it-GGUF's down banks
-            // use; Q5_1 is what the shipped gemma-4-26B-A4B-it-GGUF's down banks use (29/30
-            // layers); Q5_K/Q6_K is what unsloth-dynamic Qwen3.6-MoE quants mix into most layers'
-            // gate/up/down banks; Q2_K/Q3_K is Llama-4-Scout's shipped gate/up (Q2_K) and down
-            // (Q3_K) — every dtype routes through the SAME dtype-generic `matmul_mmq_experts` dp4a
-            // kernel table, so there's no per-role dtype restriction beyond that shared set —
-            // MXFP4/NVFP4 joined it via the IQ4_NL signed-codebook treatment, IQ2_S/IQ3_S (the
-            // UD-IQ3_S expert pair) via shared-LUT grid staging. The remaining non-mmq formats
-            // (IQ1_*/IQ2_XXS/IQ2_XS/IQ3_XXS, ternary, floats — see `MOE_MMQ_DTYPES`'s DELIBERATE
-            // EXCLUSIONS doc) route through the per-token path below regardless of role.
+            // so the whole expert loop records with NO host readback (indirect dispatch sizes the
+            // GEMMs from the on-GPU counts). Gate/up AND down each independently accept
+            // Q4_K/Q5_K/Q6_K/Q8_0/Q5_0/Q5_1/Q2_K/Q3_K (split OR fused gate/up; Q5_0 is what the
+            // shipped diffusiongemma-26B-A4B-it-GGUF's down banks use; Q5_1 is what the shipped
+            // gemma-4-26B-A4B-it-GGUF's down banks use (29/30 layers); Q5_K/Q6_K is what
+            // unsloth-dynamic Qwen3.6-MoE quants mix into most layers' gate/up/down banks;
+            // Q2_K/Q3_K is Llama-4-Scout's shipped gate/up (Q2_K) and down (Q3_K) — every dtype
+            // routes through the SAME dtype-generic `matmul_mmq_experts` dp4a kernel table, so
+            // there's no per-role dtype restriction beyond that shared set — MXFP4/NVFP4 joined it
+            // via the IQ4_NL signed-codebook treatment, IQ2_S/IQ3_S (the UD-IQ3_S expert pair) via
+            // shared-LUT grid staging. The remaining non-mmq formats (IQ1_*/IQ2_XXS/IQ2_XS/IQ3_XXS,
+            // ternary, floats — see `MOE_MMQ_DTYPES`'s DELIBERATE EXCLUSIONS doc) route through the
+            // per-token path below regardless of role.
             //
             // Fused gate_up (diffusion-gemma): native block formats can't be split at an
             // arbitrary row offset without block-alignment gymnastics (Q4_K's superblocks straddle

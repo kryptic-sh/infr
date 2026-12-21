@@ -1300,8 +1300,7 @@ fn seam_vulkan_matches_cpu_cfg(
 
 /// Persistent-session KV reuse on the Vulkan seam: turn 2 extends turn 1's prompt, so the session
 /// must (a) generate EXACTLY what a fresh full-prefill of the same prompt generates, and (b)
-/// prefill only the un-cached suffix (stats.n_prompt ≪ the full prompt length). The seam twin of
-/// the bespoke ChatSession's incremental prefill.
+/// prefill only the un-cached suffix (stats.n_prompt ≪ the full prompt length).
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_kv_reuse_matches_fresh() {
@@ -2823,10 +2822,8 @@ const QWEN35_GOLDEN: &[(&str, usize, u64)] = &[
 /// CPU-only: qwen35 / Qwen3-Next golden-hash lock (gated-DeltaNet recurrence + conv + gated full
 /// attention), through the UNIFIED shared-transformer path (`SeamModel::generate_cpu`, i.e.
 /// `seam::generate_dense_cpu` with the `MixerW::DeltaNet` branch) — the same runner every other
-/// arch's `cpu_golden_*` test above locks. (Historically this ran through a bespoke qwen35-only
-/// seam that lived in `qwen35.rs`; that seam was proven token-identical to this unified path
-/// during the cutover and has since been deleted — issue #30.) The `cpu-goldens` CI jobs download
-/// the model, so it runs by default and self-skips where the GGUF is absent.
+/// arch's `cpu_golden_*` test above locks. The `cpu-goldens` CI jobs download the model, so it
+/// runs by default and self-skips where the GGUF is absent.
 #[test]
 fn cpu_golden_qwen35() {
     let path = need_model!(qwen35_08b(), "Qwen3.5-0.8B");

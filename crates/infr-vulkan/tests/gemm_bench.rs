@@ -828,8 +828,7 @@ fn qwen35_dn_attn_bench() {
 }
 
 /// Isolated decode-attention kernel A/B at deep context (qwen3-0.6b dims, kv=8000): the push-const
-/// split, the params-driven dyn split, and the self-chunking dynac variant. Hunts the seam-vs-
-/// bespoke deep-decode gap.
+/// split, the params-driven dyn split, and the self-chunking dynac variant.
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn decode_attn_variants_bench() {
@@ -868,7 +867,7 @@ fn decode_attn_variants_bench() {
         }
     };
 
-    // static split (bespoke-style): adaptive chunk for kv=8000
+    // static split: adaptive chunk for kv=8000
     let chunk = (kv_len / 32).clamp(64, 512);
     let n_chunks = kv_len.div_ceil(chunk);
     let pm = be

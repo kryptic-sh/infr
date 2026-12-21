@@ -31,7 +31,7 @@ impl Default for Sampler {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Sampler {
     /// The process-default sampler, read from the resolved [`infr_core::config::SamplingCfg`] — the seam paths'
-    /// sampling config (the bespoke path plumbs the same values through `Llama::set_sampling`).
+    /// sampling config.
     ///
     /// Was `Sampler::from_env()` until the config migration. Its doc CONTRACT is
     /// unchanged and is what `SamplingCfg::default()` now carries: nothing set ⇒ `temp: 0.0` ⇒

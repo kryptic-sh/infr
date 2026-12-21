@@ -349,7 +349,7 @@ fn session_stable(
         None
     };
     // Combined gate+up FFN weights (one GEMV/GEMM + GatedActFused instead of two Linears +
-    // GatedAct — the bespoke path's fused-gu shape, ~1 dispatch/layer off the decode hot loop).
+    // GatedAct: one dispatch per layer fewer on the decode hot loop).
     // Requires the backend to opt in (Vulkan; the CPU keeps zero-copy separate tensors) AND every
     // dense layer's gate/up to share a dtype (the concat is one [2*nff, ne] tensor). The decision
     // is global so the upload order and `build`'s handle declarations always agree. NOT gated on
@@ -2093,9 +2093,9 @@ pub(crate) fn generate_dense_backend_bound(
     // caller — so `start`/`cached` are left untouched: the `if denoise_req.is_some()` guard just
     // below makes both a no-op). `P` for the denoise graph is this, NOT `start`.
     let denoise_p = cached.len();
-    // ChatSession-style prefix reuse: KV rows 0..start are already materialized for `cached`'s
-    // shared prefix — prefill only the suffix. Always leave ≥1 prompt token to process so the
-    // first generated token samples from fresh logits.
+    // Prefix reuse: KV rows 0..start are already materialized for `cached`'s shared prefix —
+    // prefill only the suffix. Always leave ≥1 prompt token to process so the first generated
+    // token samples from fresh logits.
     //
     // A recurrent layer's state (qwen35's gated DeltaNet, LFM's short convolution) is an
     // APPEND-ONLY summary, not a per-position cache — it can't rewind to an arbitrary shared prefix
@@ -4612,10 +4612,11 @@ pub(crate) fn generate_dense_backend_bound(
                         });
                     }
                     // gemma4 weightless per-head RMSNorm on V (= x/rms) before caching. Emitted BEFORE
-                    // the K QkNormRope so that op stays ADJACENT to its WriteKv — the Vulkan adapter's
-                    // kv_write_peephole only fuses an immediately-following pair, and the record-once
-                    // decode path REQUIRES the K write fused (a standalone f16 WriteKv has no dyn
-                    // kernel). V only depends on the raw K projection, so the order is free.
+                    // the K QkNormRope so that op stays ADJACENT to its WriteKv — the shared fusion
+                    // (`infr_core::fusion::plan_kv_write`) only fuses an immediately-following
+                    // pair, and the record-once decode path REQUIRES the K write fused (a
+                    // standalone f16 WriteKv has no dyn kernel). V only depends on the raw K
+                    // projection, so the order is free.
                     if let Some(ones) = v_ones {
                         g.push(Op::QkNorm {
                             x: v,
@@ -6427,7 +6428,7 @@ pub(crate) fn generate_dense_backend_bound(
         // One giant graph would scale the internal activation/attention scratch with the whole
         // prompt (an 8B p8000 prefill built a multi-second single submission whose tail work
         // tripped the amdgpu ring watchdog → device lost) and bakes a multi-second unpreemptible
-        // submit; fixed-size chunks bound both, exactly like the bespoke path's ubatches.
+        // submit; fixed-size chunks bound both.
         // Shared reader (`crate::seam::ubatch_rows`): the SWA ring sizing must cover exactly
         // this chunk height — see `kv_rows_at`' correctness bound.
         // Prefill vs in-flight decodes (`infr serve --parallel N`): the chunk is the unit of GPU

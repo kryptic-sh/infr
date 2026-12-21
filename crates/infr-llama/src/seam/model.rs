@@ -677,7 +677,7 @@ impl SeamModel {
     /// Open a persistent Vulkan seam session: weights uploaded ONCE, the KV cache sized to
     /// `max_ctx`, and the materialized-token cache that makes every later
     /// [`generate_vulkan_session`](Self::generate_vulkan_session) call prefill only the suffix
-    /// that differs from the previous turn (ChatSession-style KV reuse on the agnostic seam).
+    /// that differs from the previous turn (KV reuse on the agnostic seam).
     pub fn vulkan_session(&self, max_ctx: usize) -> Result<DenseVulkanSession> {
         self.vulkan_session_on(None, max_ctx)
     }
@@ -3214,8 +3214,7 @@ impl DiffusionGemmaCpuSession {
     /// Causal prefill of `tokens` (encoder scalars, chunked/per-token like every other dense
     /// prefill on this seam) — writes KV rows `0..tokens.len()`. Call once per block before
     /// [`denoise`](Self::denoise); a second call with a prompt that EXTENDS the previous one
-    /// continues the session (ChatSession-style prefix reuse), matching every other session on
-    /// this seam.
+    /// continues the session (prefix reuse), matching every other session on this seam.
     pub fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()> {
         let bind = crate::seam::cpu_upload_bind(&self.be);
         crate::seam::generate_dense_backend(

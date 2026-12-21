@@ -1,11 +1,10 @@
 //! Shared peephole graph-rewrite fusion pass.
 //!
-//! Every GPU backend (Vulkan, Metal) independently re-implemented the SAME device-agnostic
-//! peephole rewrites over the [`Graph`] IR — matching adjacent ops and folding them into one fused
-//! kernel dispatch. This module hosts that logic ONCE; each backend supplies a [`FusionCfg`] naming
-//! which patterns it can fuse and, per pattern, a `fn(DType) -> bool` predicate intersecting the
-//! rewrite with the backend's own fused-kernel coverage. The result is a [`FusionPlan`] the backend
-//! consumes exactly as it consumed its private `(fused, skip)` pair before.
+//! The device-agnostic peephole rewrites over the [`Graph`] IR: matching adjacent ops and folding
+//! them into one fused kernel dispatch. A backend supplies a [`FusionCfg`] naming which patterns
+//! it fuses, with a dtype predicate (`LinearAddCfg::weight_ok`) where its fused-kernel coverage
+//! varies. The result is a [`FusionPlan`]: the fused op indices and the absorbed ops the backend
+//! skips.
 //!
 //! Two patterns are covered:
 //!
@@ -14,8 +13,8 @@
 //!    standalone `Add` kernel and the round-trip of the un-added projection. The decode
 //!    `o_proj`/`down_proj` shape. Vulkan and Metal both do this.
 //! 2. **`Rope/QkNormRope → WriteKv`** ([`FusionCfg::kv_write`]) — redirect a fused rope kernel's
-//!    f16 K-row write straight into an f16 KV cache, absorbing the standalone `WriteKv`. Vulkan's
-//!    `kv_write_peephole`, including the SWA ring-wrap guard.
+//!    f16 K-row write straight into an f16 KV cache, absorbing the standalone `WriteKv`. Skipped
+//!    where an SWA ring cache's write would cross the ring's wrap boundary.
 //!
 //! ## Live-range bounding (a correctness fix, applied to ALL backends)
 //!

@@ -350,6 +350,11 @@ pub(crate) struct SessionStable {
     pub(super) moe_batched_ok: bool,
 }
 
+/// Persistent per-session seam state: the uploaded weights, the KV cache (sized to `max_ctx`
+/// once), the per-step IO buffers, and the token ids currently MATERIALIZED in the cache. A caller
+/// holding one across `generate_dense_backend` calls gets KV reuse: each turn prefills only the
+/// token suffix that differs from `cached` (the common-prefix diff), so a growing conversation
+/// stops re-prefilling its whole history. Pass `None` for a one-shot call.
 pub(crate) struct SeamKv {
     /// The uploaded weights, SHARED across slots (Arc): forking a new conversation slot costs
     /// only its KV + IO buffers, never a re-upload.

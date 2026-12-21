@@ -391,9 +391,8 @@ fn qknormrope_parity_qwen35_dims() {
 
 /// The REAL qwen35 attention handshake: QkNormRope (writes f16 q) → Attention (reads f16 q, f16 KV
 /// cache, writes f32 o). Reproduces the exact producer→consumer dtype flow at qwen35 dims (hd=256,
-/// PARTIAL rope=64, GQA nh=4/nkv=2, BATCHED rows>1). The dense seam never exercises attn_kv at
-/// rows>1 (hd=128 → flash) and the bespoke qwen35 only runs it at rows=1, so batched attn_kv is
-/// untested. Output is f32 → clean CPU-vs-Vulkan comparison. Localizes the seam NaN to this pair.
+/// PARTIAL rope=64, GQA nh=4/nkv=2, BATCHED rows>1). Output is f32 → clean CPU-vs-Vulkan
+/// comparison.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn qknormrope_attn_chain() {

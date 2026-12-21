@@ -786,7 +786,19 @@ fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict()
 /// file of the `recorder/` submodules that holds code (not the `_tests` files), so a dispatch
 /// added in one of them is read by the scans below as one in `recorder.rs` is.
 fn recorder_sources() -> String {
-    let mut all = include_str!("recorder.rs").to_string();
+    recorder_source_files()
+        .into_iter()
+        .map(|(_, body)| body)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The files `recorder_sources` joins, each with its path under `src/`.
+fn recorder_source_files() -> Vec<(String, String)> {
+    let mut all = vec![(
+        "recorder.rs".to_string(),
+        include_str!("recorder.rs").to_string(),
+    )];
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/recorder");
     let mut files: Vec<_> = std::fs::read_dir(&dir)
         .expect("the recorder submodule directory")
@@ -799,8 +811,9 @@ fn recorder_sources() -> String {
     files.sort();
     assert!(!files.is_empty(), "no recorder submodule read");
     for f in files {
-        all.push('\n');
-        all.push_str(&std::fs::read_to_string(&f).expect("a readable submodule"));
+        let name = format!("recorder/{}", f.file_name().unwrap().to_string_lossy());
+        let body = std::fs::read_to_string(&f).expect("a readable submodule");
+        all.push((name, body));
     }
     all
 }
@@ -1182,72 +1195,116 @@ fn every_recorder_dispatch_is_marked() {
             _ => None,
         })
         .collect();
-    let body = recorder_sources();
-    let body = body.as_str();
-    let (mut method, mut armed, mut checked) = ("", Armed::No, 0usize);
-    let mut rounding_literal = false;
+    let files = recorder_source_files();
+    let mut checked = 0usize;
+    let mut per_file: Vec<(&str, usize)> = Vec::new();
     let mut methods_seen = Vec::new();
     let mut literals_seen = 0usize;
     let mut unmarked = Vec::new();
     let mut not_rounding = Vec::new();
-    for (i, line) in body.lines().enumerate() {
-        let code = line.split("//").next().unwrap_or("");
-        let head = code
-            .strip_prefix("    pub(crate) fn ")
-            .or_else(|| code.strip_prefix("    pub fn "))
-            .or_else(|| code.strip_prefix("    fn "));
-        if let Some(h) = head {
-            method = h.split(['(', '<']).next().unwrap_or("");
-            methods_seen.push(method);
-            armed = Armed::No;
-            rounding_literal = false;
-            continue;
+    for (file, body) in &files {
+        let (mut method, mut armed, mut rounding_literal) = ("", Armed::No, false);
+        let before = checked;
+        for (i, line) in body.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            let head = code
+                .strip_prefix("    pub(crate) fn ")
+                .or_else(|| code.strip_prefix("    pub fn "))
+                .or_else(|| code.strip_prefix("    fn "));
+            if let Some(h) = head {
+                method = h.split(['(', '<']).next().unwrap_or("");
+                methods_seen.push(method);
+                armed = Armed::No;
+                rounding_literal = false;
+                continue;
+            }
+            if HELPERS.contains(&method) {
+                continue;
+            }
+            if literals.iter().any(|l| code.contains(l.as_str())) {
+                rounding_literal = true;
+                literals_seen += 1;
+            }
+            if code.contains("self.math(") {
+                armed = Armed::Math;
+                continue;
+            }
+            if code.contains("self.rounds(") {
+                armed = Armed::Rounds;
+                continue;
+            }
+            if code.contains("self.neutral()") {
+                armed = Armed::Neutral;
+                continue;
+            }
+            let dispatch = code.contains("self.stamp(")
+                || code.match_indices("self.dispatch").any(|(at, m)| {
+                    code[at + m.len()..]
+                        .trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
+                        .starts_with('(')
+                });
+            if !dispatch {
+                continue;
+            }
+            checked += 1;
+            let at = format!("{file}, line {} in {method}", i + 1);
+            if armed == Armed::No {
+                unmarked.push(at.clone());
+            }
+            let rounds = rounding_methods.contains(&method) || rounding_literal;
+            if rounds && armed != Armed::Rounds {
+                not_rounding.push(at);
+            }
+            if !code.contains("=>") {
+                armed = Armed::No;
+                rounding_literal = false;
+            }
         }
-        if HELPERS.contains(&method) {
-            continue;
-        }
-        if literals.iter().any(|l| code.contains(l.as_str())) {
-            rounding_literal = true;
-            literals_seen += 1;
-        }
-        if code.contains("self.math(") {
-            armed = Armed::Math;
-            continue;
-        }
-        if code.contains("self.rounds(") {
-            armed = Armed::Rounds;
-            continue;
-        }
-        if code.contains("self.neutral()") {
-            armed = Armed::Neutral;
-            continue;
-        }
-        let dispatch = code.contains("self.stamp(")
-            || code.match_indices("self.dispatch").any(|(at, m)| {
-                code[at + m.len()..]
-                    .trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
-                    .starts_with('(')
-            });
-        if !dispatch {
-            continue;
-        }
-        checked += 1;
-        let at = format!("recorder sources, line {} in {method}", i + 1);
-        if armed == Armed::No {
-            unmarked.push(at.clone());
-        }
-        let rounds = rounding_methods.contains(&method) || rounding_literal;
-        if rounds && armed != Armed::Rounds {
-            not_rounding.push(at);
-        }
-        if !code.contains("=>") {
-            armed = Armed::No;
-            rounding_literal = false;
+        per_file.push((file.as_str(), checked - before));
+    }
+    // The files on disk, listed here apart from `recorder_source_files`, so a file or a
+    // subdirectory of `recorder/` that the scan does not read is named, not skipped.
+    let mut on_disk = vec!["recorder.rs".to_string()];
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/recorder");
+    for e in std::fs::read_dir(&dir).expect("the recorder submodule directory") {
+        let path = e.expect("a submodule entry").path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            !path.is_dir() || name.ends_with("_tests"),
+            "recorder/{name} is a directory: the scan reads only top-level files"
+        );
+        if name.ends_with(".rs") && !name.ends_with("_tests.rs") {
+            on_disk.push(format!("recorder/{name}"));
         }
     }
+    on_disk.sort();
+    let mut scanned: Vec<String> = per_file.iter().map(|(f, _)| f.to_string()).collect();
+    scanned.sort();
+    assert_eq!(on_disk, scanned, "the scan skipped a recorder source file");
+    // Every file the scan reads must hold dispatches, or be named in `NO_DISPATCHES` with its
+    // reason: a module that drops out of `recorder_source_files`, or whose dispatches move
+    // somewhere the scan does not read, then fails by name instead of passing with fewer checks.
+    const NO_DISPATCHES: &[(&str, &str)] = &[(
+        "recorder/work_cut.rs",
+        "the work-bound machinery (timestamps, cutting a grid into ranges, accounting): it \
+         implements `record_dispatch` and `rollover` and makes no marked dispatch itself",
+    )];
+    let silent: Vec<_> = per_file
+        .iter()
+        .filter(|(f, n)| *n == 0 && !NO_DISPATCHES.iter().any(|(a, _)| a == f))
+        .map(|(f, _)| *f)
+        .collect();
     assert!(
-        checked >= 150,
-        "only {checked} dispatches found: the scan reads nothing"
+        silent.is_empty(),
+        "recorder files with no dispatch the scan could check: {silent:?}"
+    );
+    let stale: Vec<_> = NO_DISPATCHES
+        .iter()
+        .filter(|(a, _)| per_file.iter().any(|(f, n)| f == a && *n > 0))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "`NO_DISPATCHES` names a file that has dispatches: {stale:?}"
     );
     let missing: Vec<_> = rounding_methods
         .iter()

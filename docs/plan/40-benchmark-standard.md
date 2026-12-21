@@ -1,7 +1,8 @@
 # 40 — One benchmark standard for every device page
 
 **Status:** approved by the owner (2026-12-14); S1 landed (`80b9b612`), S2 next.
-Source: an audit of `docs/perf/devices/`.
+Plan 44 (self-describing runs) lands after S2 and before S3 and S4. Source: an
+audit of `docs/perf/devices/`.
 
 ## Goal
 

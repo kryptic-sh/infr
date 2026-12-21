@@ -89,6 +89,7 @@ fixed CPU reference to judge tuned values against.
 | 40    | [One benchmark standard for every device page](40-benchmark-standard.md) | approved 2026-12-14; S1 landed (`80b9b612`), S2 next                              |
 | 42    | [Seams the unified runner outgrew](42-seam-refactors.md)                 | planned 2026-12-21                                                                |
 | 43    | [Large files into modules](43-large-file-splits.md)                      | planned 2026-12-21                                                                |
+| 44    | [Self-describing benchmark runs](44-self-describing-runs.md)             | planned 2026-12-21; lands after plan 40's S2, before its S3 and S4                |
 
 ## Notes on the model phases
 

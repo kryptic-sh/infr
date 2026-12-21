@@ -4078,7 +4078,7 @@ struct DgBenchResult {
 
 /// Core diffusion-gemma decode loop (Phase 4, `docs/models/diffusion-gemma.md`): drives
 /// `crate::diffusion::diffusion_generate` directly over a persistent
-/// `DiffusionGemmaCpuSession`/`DiffusionGemmaVulkanSession` — the SAME primitive
+/// `DiffusionGemmaSession` — the SAME primitive
 /// `DiffusionGemmaChat::generate` (run/serve) uses — rather than going through the generic
 /// `ChatModel::generate`, because bench needs the step/block counts `GenStats` alone doesn't carry.
 /// Used by BOTH `cmd_bench_diffusion_gemma` (prints the result) and `ModelBench::dg_infr` (Phase

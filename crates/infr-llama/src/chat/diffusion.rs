@@ -1,80 +1,11 @@
-//! [`DiffusionGemmaChat`]: the diffusion-gemma [`ChatModel`], over a persistent per-backend
-//! session ([`DiffusionSess`]) selected by [`DgBackend`] at construction.
+//! [`DiffusionGemmaChat`]: the diffusion-gemma [`ChatModel`], over a persistent
+//! [`DiffusionGemmaSession`] of the backend its constructor names.
 
 use super::ChatModel;
+use crate::seam::model::DiffusionGemmaSession;
 use crate::{GenStats, SeamModel};
 use anyhow::Result;
-
-/// Either DiffusionGemma session (Phase 2/D, `seam/model.rs`) behind
-/// [`crate::diffusion::DiffusionSession`] — lets [`DiffusionGemmaChat`] hold ONE persistent
-/// session across turns regardless of backend.
-enum DiffusionSess {
-    // Boxed so the enum's size is a pointer regardless of which session it holds — the three
-    // session structs differ enough in size to trip clippy's `large_enum_variant` (the
-    // `#[cfg(macos)]` Metal variant makes the spread, so the check only fires on a macOS build —
-    // the Linux clippy CI job never compiles it).
-    Cpu(Box<crate::seam::model::DiffusionGemmaCpuSession>),
-    Vulkan(Box<crate::seam::model::DiffusionGemmaVulkanSession>),
-    /// Phase D: the Metal twin, macOS only (see `DiffusionGemmaChat::new_metal`).
-    #[cfg(target_os = "macos")]
-    Metal(Box<crate::seam::model::DiffusionGemmaMetalSession>),
-}
-
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-impl crate::diffusion::DiffusionSession for DiffusionSess {
-    fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()> {
-        match self {
-            DiffusionSess::Cpu(s) => s.prefill(model, tokens),
-            DiffusionSess::Vulkan(s) => s.prefill(model, tokens),
-            #[cfg(target_os = "macos")]
-            DiffusionSess::Metal(s) => s.prefill(model, tokens),
-        }
-    }
-    fn denoise(
-        &mut self,
-        model: &SeamModel,
-        canvas_tokens: &[u32],
-        sc_logits: Option<&[f32]>,
-        temp_inv: f32,
-        sample_temp_inv: f32,
-        u: &[f32],
-    ) -> Result<crate::seam::DenoiseOutcome> {
-        use crate::seam::DenoiseOutcome;
-        match self {
-            DiffusionSess::Cpu(s) => Ok(DenoiseOutcome::Logits(s.denoise(
-                model,
-                canvas_tokens,
-                sc_logits,
-                temp_inv,
-            )?)),
-            DiffusionSess::Vulkan(s) => s.denoise(
-                model,
-                canvas_tokens,
-                sc_logits,
-                temp_inv,
-                sample_temp_inv,
-                Some(u),
-            ),
-            #[cfg(target_os = "macos")]
-            DiffusionSess::Metal(s) => Ok(DenoiseOutcome::Logits(s.denoise(
-                model,
-                canvas_tokens,
-                sc_logits,
-                temp_inv,
-            )?)),
-        }
-    }
-}
-
-/// Which backend [`DiffusionGemmaChat`] opens its session on — decided at construction, before a
-/// session is ever opened (mirrors `DiffusionSess`'s three variants).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DgBackend {
-    Vulkan,
-    Cpu,
-    #[cfg(target_os = "macos")]
-    Metal,
-}
+use infr_core::backend::Backend;
 
 /// diffusion-gemma (Phase 3/D — block text-diffusion, see `docs/models/diffusion-gemma.md` and
 /// `crate::diffusion`): the entropy-bound decode loop over a persistent session, Vulkan by
@@ -83,43 +14,23 @@ enum DgBackend {
 /// loads a model). The session is opened lazily on the first turn (its KV cache is sized once the
 /// model's `n_ctx_train`/`INFR_CTX` is known) and stays open across turns: multi-turn REPL
 /// re-sends the WHOLE running token stream as the "prefix" each turn, and the session's own
-/// prefix-diff prefill (see `DiffusionGemmaCpuSession::prefill`'s doc) re-sends only the un-cached
+/// prefix-diff prefill (see `DiffusionGemmaSession::prefill`'s doc) re-sends only the un-cached
 /// suffix, exactly like every other seam session on this crate.
-pub struct DiffusionGemmaChat {
+pub struct DiffusionGemmaChat<B> {
     model: SeamModel,
-    backend: DgBackend,
-    sess: Option<DiffusionSess>,
+    /// Opens the backend's session at a KV size (the constructor picked the backend).
+    open: fn(&SeamModel, usize) -> Result<DiffusionGemmaSession<B>>,
+    sess: Option<DiffusionGemmaSession<B>>,
     max_ctx: usize,
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-impl DiffusionGemmaChat {
+impl DiffusionGemmaChat<infr_vulkan::VulkanBackend> {
     /// Production Vulkan session.
     pub fn new(model: SeamModel) -> Self {
         Self {
             model,
-            backend: DgBackend::Vulkan,
-            sess: None,
-            max_ctx: 0,
-        }
-    }
-
-    /// Reference CPU session (`INFR_CPU=1`).
-    pub fn new_cpu(model: SeamModel) -> Self {
-        Self {
-            model,
-            backend: DgBackend::Cpu,
-            sess: None,
-            max_ctx: 0,
-        }
-    }
-
-    /// Reference Metal session (`INFR_DEV=metal`, Phase D), macOS only.
-    #[cfg(target_os = "macos")]
-    pub fn new_metal(model: SeamModel) -> Self {
-        Self {
-            model,
-            backend: DgBackend::Metal,
+            open: SeamModel::diffusion_gemma_vulkan_session,
             sess: None,
             max_ctx: 0,
         }
@@ -127,7 +38,34 @@ impl DiffusionGemmaChat {
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-impl DiffusionGemmaChat {
+impl DiffusionGemmaChat<infr_cpu::CpuBackend> {
+    /// Reference CPU session (`INFR_CPU=1`).
+    pub fn new_cpu(model: SeamModel) -> Self {
+        Self {
+            model,
+            open: |model, max_ctx| Ok(model.diffusion_gemma_cpu_session(max_ctx)),
+            sess: None,
+            max_ctx: 0,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl DiffusionGemmaChat<infr_metal::MetalBackend> {
+    /// Reference Metal session (`INFR_DEV=metal`, Phase D), macOS only.
+    pub fn new_metal(model: SeamModel) -> Self {
+        Self {
+            model,
+            open: SeamModel::diffusion_gemma_metal_session,
+            sess: None,
+            max_ctx: 0,
+        }
+    }
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl<B: Backend> DiffusionGemmaChat<B> {
     /// The turn plan for `prompt` tokens and a reply budget of `max_new` (see [`plan_turn`]):
     /// the session the turn needs and the budget the room left allows.
     fn plan(&self, prompt: usize, max_new: usize) -> Result<TurnPlan, crate::ContextOverflow> {
@@ -143,26 +81,15 @@ impl DiffusionGemmaChat {
     /// sizing comment at the call site in [`generate`](ChatModel::generate).
     fn ensure_sess(&mut self, plan: &TurnPlan) -> Result<()> {
         let model = &self.model;
-        let backend = self.backend;
+        let open = self.open;
         ensure_session_slot(&mut self.sess, &mut self.max_ctx, plan, |max_ctx| {
-            Ok(match backend {
-                DgBackend::Cpu => {
-                    DiffusionSess::Cpu(Box::new(model.diffusion_gemma_cpu_session(max_ctx)))
-                }
-                DgBackend::Vulkan => {
-                    DiffusionSess::Vulkan(Box::new(model.diffusion_gemma_vulkan_session(max_ctx)?))
-                }
-                #[cfg(target_os = "macos")]
-                DgBackend::Metal => {
-                    DiffusionSess::Metal(Box::new(model.diffusion_gemma_metal_session(max_ctx)?))
-                }
-            })
+            open(model, max_ctx)
         })
     }
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-impl ChatModel for DiffusionGemmaChat {
+impl<B: Backend> ChatModel for DiffusionGemmaChat<B> {
     fn render_model(&self) -> &SeamModel {
         &self.model
     }
@@ -189,7 +116,6 @@ impl ChatModel for DiffusionGemmaChat {
     }
 
     fn warmup(&mut self) -> Result<()> {
-        use crate::diffusion::DiffusionSession;
         // A tiny PREFILL-only forward compiles the lazily-built pipelines (GEMM/attention/batched
         // MoE — a cold DG prefill was measured at 26 t/s vs 1424 t/s warm, ~5s of one-time compile
         // otherwise billed to the first request). No denoise: the canvas plans build per (cc, p)
@@ -246,7 +172,7 @@ impl ChatModel for DiffusionGemmaChat {
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-impl DiffusionGemmaChat {
+impl<B: Backend> DiffusionGemmaChat<B> {
     /// Shared body of [`ChatModel::generate`]/[`ChatModel::generate_with_step_hook`] — `on_step:
     /// None` (the plain `generate` path) is byte-identical to the pre-hook implementation: the
     /// hook is only ever read inside [`crate::diffusion::diffusion_generate`]'s step loop, and a

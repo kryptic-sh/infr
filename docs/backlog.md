@@ -36,7 +36,7 @@ agreed to builds, tests and `gatr perf` runs (2026-12-21).
   Windows driver (`B-IGPU-STAGED-UPLOAD-CORRUPT`; also `B-HEAPR-S5-UNRUN`).
 - Then accuracy, perf and the refactors (owner, 2026-12-12, reconfirmed
   2026-12-21) before any new model support: plan 41 (S0a next), plans 42 and 43
-  (R1 to R4 on `main`; R5 next), plan 44 after plan 40's S2. All RX 9060 XT work
+  (R1 to R5 on `main`; R6 next), plan 44 after plan 40's S2. All RX 9060 XT work
   waits until those machines are online (owner, 2026-12-21).
 
 **Machines.** One orchestrating session decides what each does; a device page

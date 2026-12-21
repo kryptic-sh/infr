@@ -315,8 +315,9 @@ mutations clippy and tests.
 
 ### M7 — `seam/model.rs` by backend
 
-After R5. `impl SeamModel` blocks in `model/{vulkan,metal,cpu,multi_gpu}.rs` and
-`model/{forced,diffusion_gemma,spec}.rs`. Its `target_os` arms move with the
+`impl SeamModel` blocks in `model/{vulkan,metal,cpu,multi_gpu}.rs` and
+`model/{forced,spec}.rs`, and the `diffusion_gemma_*_session` constructors move
+into the existing `model/diffusion_gemma.rs`. Its `target_os` arms move with the
 Metal code (the macOS leg) and its `mutations` arm with its code. The
 token-streaming wrapper repeated across the file (`StreamOffsets`,
 `stream_token`, `finish_stream`) becomes one helper: a change, in its own commit
@@ -532,7 +533,7 @@ Build order:
 Constraints:
 
 - M15 before R9. M16 before plan 41's S4 and plan 39's `check_cached` change.
-- R5 before M7; R11 with M9.
+- R11 with M9.
 - M3, M4 and M8 before R9 and R10, which then edit the split files; M5 before
   R9, which edits the runner's denoise branch.
 - M17 and M13's `vram_limit_tests` split before R10.

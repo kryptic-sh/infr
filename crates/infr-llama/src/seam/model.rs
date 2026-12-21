@@ -11,7 +11,9 @@ use std::path::Path;
 use tokenizers::Tokenizer;
 
 mod bench;
+mod diffusion_gemma;
 pub use bench::{BenchWorkload, BENCH_TEXT_BUILTIN};
+pub use diffusion_gemma::DiffusionGemmaSession;
 
 /// The placement/dispatch choices a Vulkan bench run actually settled on — reported next to the
 /// throughput figure by [`SeamModel::bench_vulkan`]'s caller.
@@ -1899,19 +1901,15 @@ impl SeamModel {
     }
 
     /// Open a Phase-2 DiffusionGemma denoise session on the CPU reference backend (see
-    /// `docs/models/diffusion-gemma.md`): [`prefill`](DiffusionGemmaCpuSession::prefill) causally
+    /// `docs/models/diffusion-gemma.md`): [`prefill`](DiffusionGemmaSession::prefill) causally
     /// prefills the prompt ONCE (encoder scalars, KV rows `0..P`), then repeated
-    /// [`denoise`](DiffusionGemmaCpuSession::denoise) calls forward the C-row canvas (decoder
+    /// [`denoise`](DiffusionGemmaSession::denoise) calls forward the C-row canvas (decoder
     /// scalars, the bidirectional `Canvas` mask) against the SAME session — each call OVERWRITES
     /// KV rows `P..P+C`, so a caller can denoise the same block with a different partially-
     /// unmasked canvas over and over (the loop Phase 3 drives). `max_ctx` sizes the session's KV
     /// cache (must fit the whole prompt + canvas_length + any headroom for later blocks).
-    pub fn diffusion_gemma_cpu_session(&self, max_ctx: usize) -> DiffusionGemmaCpuSession {
-        DiffusionGemmaCpuSession {
-            be: CpuBackend::new_with(self.ecfg.clone()),
-            state: None,
-            max_ctx,
-        }
+    pub fn diffusion_gemma_cpu_session(&self, max_ctx: usize) -> DiffusionGemmaSession<CpuBackend> {
+        DiffusionGemmaSession::new_cpu(CpuBackend::new_with(self.ecfg.clone()), max_ctx)
     }
 
     /// [`diffusion_gemma_cpu_session`](Self::diffusion_gemma_cpu_session)'s Vulkan twin, for the
@@ -1919,40 +1917,33 @@ impl SeamModel {
     pub fn diffusion_gemma_vulkan_session(
         &self,
         max_ctx: usize,
-    ) -> Result<DiffusionGemmaVulkanSession> {
+    ) -> Result<DiffusionGemmaSession<infr_vulkan::VulkanBackend>> {
         let vk = infr_vulkan::VulkanBackend::new_with(self.ecfg.clone())
             .map_err(|e| anyhow!("vulkan init: {e}"))?;
-        Ok(DiffusionGemmaVulkanSession {
-            state: None,
-            max_ctx,
-            pins: std::sync::Arc::new(
-                crate::seam::PlacementPins::for_model(
-                    &vk.capabilities(),
-                    &self.cfg,
-                    crate::seam::moe_experts_run_int8(&vk),
-                )
-                .with_decode_logits_of(&vk),
-            ),
-            be: vk,
-        })
+        let pins = std::sync::Arc::new(
+            crate::seam::PlacementPins::for_model(
+                &vk.capabilities(),
+                &self.cfg,
+                crate::seam::moe_experts_run_int8(&vk),
+            )
+            .with_decode_logits_of(&vk),
+        );
+        Ok(DiffusionGemmaSession::new_vulkan(vk, pins, max_ctx))
     }
 
     /// [`diffusion_gemma_vulkan_session`](Self::diffusion_gemma_vulkan_session)'s Metal twin
     /// (Phase D — see docs/models/diffusion-gemma.md's Metal note). The denoise path
-    /// (`generate_dense_backend`'s `denoise_req` branch) is backend-generic, so this is exactly
-    /// the Vulkan constructor with Metal's own weight-upload closure.
+    /// (`generate_dense_backend`'s `denoise_req` branch) is backend-generic, so the session is the
+    /// CPU one on a Metal backend: native-dtype weight upload, no placement pins, no pager stats
+    /// and no GPU reducer.
     #[cfg(target_os = "macos")]
     pub fn diffusion_gemma_metal_session(
         &self,
         max_ctx: usize,
-    ) -> Result<DiffusionGemmaMetalSession> {
+    ) -> Result<DiffusionGemmaSession<infr_metal::MetalBackend>> {
         let mtl = infr_metal::MetalBackend::new_with(self.ecfg.clone())
             .map_err(|e| anyhow!("metal init: {e}"))?;
-        Ok(DiffusionGemmaMetalSession {
-            be: mtl,
-            state: None,
-            max_ctx,
-        })
+        Ok(DiffusionGemmaSession::new_metal(mtl, max_ctx))
     }
 
     /// The `n` token ids [`BenchWorkload::LlamaBench`] feeds as a prompt: drawn uniformly from
@@ -3176,285 +3167,6 @@ impl SeamModel {
             )
         })?;
         Ok(generated)
-    }
-}
-
-/// A persistent CPU-reference session for DiffusionGemma's two-pass forward (Phase 2 — see
-/// docs/models/diffusion-gemma.md and [`SeamModel::diffusion_gemma_cpu_session`]). Model-independent (like
-/// [`DenseVulkanSession`]/`DenseMetalSession`) — `prefill`/`denoise` take the `&SeamModel` per
-/// call instead of borrowing it at construction, so a [`crate::chat::ChatModel`] can hold both an
-/// owned `SeamModel` and a persistent session side by side (Phase 3 — no self-referential borrow).
-pub struct DiffusionGemmaCpuSession {
-    be: CpuBackend,
-    state: Option<crate::seam::SeamKv>,
-    max_ctx: usize,
-}
-
-/// [`DiffusionGemmaCpuSession`]'s Vulkan twin (see [`SeamModel::diffusion_gemma_vulkan_session`]).
-pub struct DiffusionGemmaVulkanSession {
-    be: infr_vulkan::VulkanBackend,
-    state: Option<crate::seam::SeamKv>,
-    max_ctx: usize,
-    /// This session's OWN placement pins (see [`crate::seam::PlacementPins`]) — DG binds through
-    /// the shared `vulkan_moe_binder`, so its placement decisions must stay per-session too.
-    pins: std::sync::Arc<crate::seam::PlacementPins>,
-}
-
-/// [`DiffusionGemmaVulkanSession`]'s Metal twin (Phase D — see
-/// [`SeamModel::diffusion_gemma_metal_session`]).
-#[cfg(target_os = "macos")]
-pub struct DiffusionGemmaMetalSession {
-    be: infr_metal::MetalBackend,
-    state: Option<crate::seam::SeamKv>,
-    max_ctx: usize,
-}
-
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-impl DiffusionGemmaCpuSession {
-    /// Causal prefill of `tokens` (encoder scalars, chunked/per-token like every other dense
-    /// prefill on this seam) — writes KV rows `0..tokens.len()`. Call once per block before
-    /// [`denoise`](Self::denoise); a second call with a prompt that EXTENDS the previous one
-    /// continues the session (prefix reuse), matching every other session on this seam.
-    pub fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()> {
-        let bind = crate::seam::cpu_upload_bind(&self.be);
-        crate::seam::generate_dense_backend(
-            &self.be,
-            &*bind,
-            &model.gguf,
-            &model.cfg,
-            &model.ecfg,
-            model.embd(),
-            model.per_layer_embd.as_ref(),
-            tokens,
-            1, // rides the ordinary per-token causal-prefill loop (see `verify_dense_cpu`'s doc)
-            |_| {},
-            &mut self.state,
-            self.max_ctx,
-            crate::seam::ForwardJob::default(),
-        )?;
-        Ok(())
-    }
-
-    /// ONE canvas denoise forward over the session's already-prefilled prompt (see
-    /// `DenoiseReq`'s doc): `canvas_tokens.len()` MUST match every call on this session (the
-    /// model's `canvas_length`). Returns `[canvas_tokens.len() * vocab]` raw logits. `sc_logits`
-    /// is the PREVIOUS step's raw canvas logits for self-conditioning (`None` = off, matching the
-    /// reference's step-0 gate); `temp_inv` is the self-conditioning softmax temperature divisor
-    /// (unused when `sc_logits` is `None`). Panics-free even before [`prefill`](Self::prefill) is
-    /// ever called — errors instead (an empty prompt, P=0).
-    pub fn denoise(
-        &mut self,
-        model: &SeamModel,
-        canvas_tokens: &[u32],
-        sc_logits: Option<&[f32]>,
-        temp_inv: f32,
-    ) -> Result<Vec<f32>> {
-        let mut out_logits = Vec::new();
-        let mut reduced = None; // CPU never requests the GPU reducer (`u: None` below) — stays `None`
-        let bind = crate::seam::cpu_upload_bind(&self.be);
-        crate::seam::generate_dense_backend(
-            &self.be,
-            &*bind,
-            &model.gguf,
-            &model.cfg,
-            &model.ecfg,
-            model.embd(),
-            model.per_layer_embd.as_ref(),
-            &[], // denoise never touches the prompt/generation token stream — see `DenoiseReq`
-            0,
-            |_| {},
-            &mut self.state,
-            self.max_ctx,
-            crate::seam::ForwardJob {
-                denoise_req: Some(crate::seam::DenoiseReq {
-                    canvas_tokens,
-                    sc_logits,
-                    temp_inv,
-                    out_logits: &mut out_logits,
-                    u: None,
-                    sample_temp_inv: 0.0,
-                    reduced: &mut reduced,
-                }),
-                ..Default::default()
-            },
-        )?;
-        Ok(out_logits)
-    }
-}
-
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-impl DiffusionGemmaVulkanSession {
-    /// [`DiffusionGemmaCpuSession::prefill`]'s Vulkan twin. Weights bind through the SHARED
-    /// `crate::seam::vulkan_moe_binder` so DG gets the same MoE expert placement tiers
-    /// (resident / `INFR_CACHE` / auto-paged) as every other MoE model — DG's fused
-    /// `ffn_gate_up_exps` bank pages under `Role::Gate` and its mixed Q5_0/Q8_0 down banks split
-    /// into per-byte-size pools (see `infr_vulkan::pager`'s MoE-session doc).
-    pub fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()> {
-        let _scope = crate::seam::PlacementScope::enter(self.pins.clone());
-        let bind = crate::seam::vulkan_moe_binder(
-            &self.be,
-            &model.gguf,
-            &model.cfg,
-            &model.ecfg,
-            self.state.is_none(),
-            self.max_ctx,
-        )?;
-        crate::seam::generate_dense_backend(
-            &self.be,
-            &*bind,
-            &model.gguf,
-            &model.cfg,
-            &model.ecfg,
-            model.embd(),
-            model.per_layer_embd.as_ref(),
-            tokens,
-            1,
-            |_| {},
-            &mut self.state,
-            self.max_ctx,
-            crate::seam::ForwardJob::default(),
-        )?;
-        // Once per prefill (a denoise step would print per step — far too noisy).
-        self.be.print_moe_pager_stats();
-        Ok(())
-    }
-
-    /// [`DiffusionGemmaCpuSession::denoise`]'s Vulkan twin. Perf slice 3
-    /// (docs/models/diffusion-gemma.md): when `u` is `Some`, this asks `generate_dense_backend` to try the
-    /// GPU entropy-bound sampler reducer on this step's logits (see
-    /// [`crate::seam::DenoiseOutcome`]) — `sample_temp_inv` is THIS step's sampler temperature
-    /// divisor (`denoise_block`'s local `temp_inv`, distinct from `temp_inv` above, which is the
-    /// PREVIOUS step's self-conditioning divisor) and `u` is `canvas_tokens.len()` host-drawn
-    /// uniform `[0,1)` floats (the seeded CDF-inversion draw). `u: None` always takes the ordinary
-    /// full-logits path (`gpu_seam_matches_cpu_diffusion_gemma_denoise`'s direct row-by-row
-    /// comparison needs the full array); the backend may ALSO decline on its own (falls back to
-    /// `DenoiseOutcome::Logits`) even when `u` is `Some` — the caller (`diffusion.rs::denoise_block`,
-    /// or a direct test) handles both outcomes.
-    pub fn denoise(
-        &mut self,
-        model: &SeamModel,
-        canvas_tokens: &[u32],
-        sc_logits: Option<&[f32]>,
-        temp_inv: f32,
-        sample_temp_inv: f32,
-        u: Option<&[f32]>,
-    ) -> Result<crate::seam::DenoiseOutcome> {
-        let mut out_logits = Vec::new();
-        let mut reduced = None;
-        let _scope = crate::seam::PlacementScope::enter(self.pins.clone());
-        // The shared placement-aware binder (see `prefill`): only ever CALLED when this denoise
-        // is the session's first load (no prior `prefill` — a direct-denoise test), where it must
-        // make the same placement decision prefill would have.
-        let bind = crate::seam::vulkan_moe_binder(
-            &self.be,
-            &model.gguf,
-            &model.cfg,
-            &model.ecfg,
-            self.state.is_none(),
-            self.max_ctx,
-        )?;
-        crate::seam::generate_dense_backend(
-            &self.be,
-            &*bind,
-            &model.gguf,
-            &model.cfg,
-            &model.ecfg,
-            model.embd(),
-            model.per_layer_embd.as_ref(),
-            &[],
-            0,
-            |_| {},
-            &mut self.state,
-            self.max_ctx,
-            crate::seam::ForwardJob {
-                denoise_req: Some(crate::seam::DenoiseReq {
-                    canvas_tokens,
-                    sc_logits,
-                    temp_inv,
-                    out_logits: &mut out_logits,
-                    u,
-                    sample_temp_inv,
-                    reduced: &mut reduced,
-                }),
-                ..Default::default()
-            },
-        )?;
-        Ok(match reduced {
-            Some(r) => crate::seam::DenoiseOutcome::Reduced(r),
-            None => crate::seam::DenoiseOutcome::Logits(out_logits),
-        })
-    }
-}
-
-/// Phase D: Metal twin of [`DiffusionGemmaVulkanSession`] (see
-/// [`SeamModel::diffusion_gemma_metal_session`]). `generate_dense_backend`'s `denoise_req` branch
-/// is backend-generic (verified — nothing in it besides the Phase-B `gpu_sc` gate distinguishes
-/// Vulkan, and that gate now includes Metal too, see `seam.rs`), so this only differs from
-/// the Vulkan twin in its weight-upload closure: Metal uploads weights in their NATIVE GGUF dtype
-/// with no padding (matching `generate_dense_metal_session`'s closure), unlike Vulkan's
-/// `pad_to_u32_align`.
-#[cfg(target_os = "macos")]
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-impl DiffusionGemmaMetalSession {
-    /// [`DiffusionGemmaCpuSession::prefill`]'s Metal twin.
-    pub fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()> {
-        let bind = crate::seam::metal_upload_bind(&self.be);
-        crate::seam::generate_dense_backend(
-            &self.be,
-            &*bind,
-            &model.gguf,
-            &model.cfg,
-            &model.ecfg,
-            model.embd(),
-            model.per_layer_embd.as_ref(),
-            tokens,
-            1,
-            |_| {},
-            &mut self.state,
-            self.max_ctx,
-            crate::seam::ForwardJob::default(),
-        )?;
-        Ok(())
-    }
-
-    /// [`DiffusionGemmaCpuSession::denoise`]'s Metal twin.
-    pub fn denoise(
-        &mut self,
-        model: &SeamModel,
-        canvas_tokens: &[u32],
-        sc_logits: Option<&[f32]>,
-        temp_inv: f32,
-    ) -> Result<Vec<f32>> {
-        let mut out_logits = Vec::new();
-        let mut reduced = None; // Metal never requests the GPU reducer (`u: None` below, Phase D — Vulkan only for this slice)
-        let bind = crate::seam::metal_upload_bind(&self.be);
-        crate::seam::generate_dense_backend(
-            &self.be,
-            &*bind,
-            &model.gguf,
-            &model.cfg,
-            &model.ecfg,
-            model.embd(),
-            model.per_layer_embd.as_ref(),
-            &[],
-            0,
-            |_| {},
-            &mut self.state,
-            self.max_ctx,
-            crate::seam::ForwardJob {
-                denoise_req: Some(crate::seam::DenoiseReq {
-                    canvas_tokens,
-                    sc_logits,
-                    temp_inv,
-                    out_logits: &mut out_logits,
-                    u: None,
-                    sample_temp_inv: 0.0,
-                    reduced: &mut reduced,
-                }),
-                ..Default::default()
-            },
-        )?;
-        Ok(out_logits)
     }
 }
 

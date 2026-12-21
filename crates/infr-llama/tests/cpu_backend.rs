@@ -4868,6 +4868,14 @@ fn gemma4_12b() -> Option<PathBuf> {
 // tests further down — see docs/models/diffusion-gemma.md. 26B-A4B Q4_K_M is large (16 GB); a CPU prefill of ~16 tokens takes
 // on the order of a minute.
 
+/// The full logits of a DiffusionGemma denoise; `why` says why a reduced outcome is a bug.
+fn dg_logits(outcome: infr_llama::seam::DenoiseOutcome, why: &str) -> Vec<f32> {
+    match outcome {
+        infr_llama::seam::DenoiseOutcome::Logits(v) => v,
+        infr_llama::seam::DenoiseOutcome::Reduced(_) => panic!("{why}"),
+    }
+}
+
 fn diffusion_gemma_model() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("INFR_TEST_DIFFUSION_GEMMA") {
         return Some(PathBuf::from(p));
@@ -5029,7 +5037,8 @@ fn cpu_diffusion_gemma_denoise_step() {
     let canvas: Vec<u32> = vec![mask_id; canvas_len];
     let t1 = std::time::Instant::now();
     let logits1 = session
-        .denoise(&model, &canvas, None, 1.0)
+        .denoise(&model, &canvas, None, 1.0, 1.0, None)
+        .map(|o| dg_logits(o, "the CPU backend never reduces a denoise step"))
         .expect("cpu denoise step 1 (no SC)");
     eprintln!(
         "cpu_diffusion_gemma_denoise_step: denoise (no SC) {:.1}s",
@@ -5064,7 +5073,8 @@ fn cpu_diffusion_gemma_denoise_step() {
     );
     let t2 = std::time::Instant::now();
     let logits2 = session
-        .denoise(&model, &canvas2, None, 1.0)
+        .denoise(&model, &canvas2, None, 1.0, 1.0, None)
+        .map(|o| dg_logits(o, "the CPU backend never reduces a denoise step"))
         .expect("cpu denoise step 2 (different canvas)");
     eprintln!(
         "cpu_diffusion_gemma_denoise_step: denoise (overwrite check) {:.1}s",
@@ -5084,7 +5094,8 @@ fn cpu_diffusion_gemma_denoise_step() {
     // Self-conditioning smoke test: feed the first call's raw logits back as sc_logits.
     let t3 = std::time::Instant::now();
     let logits_sc = session
-        .denoise(&model, &canvas, Some(&logits1), 1.0)
+        .denoise(&model, &canvas, Some(&logits1), 1.0, 1.0, None)
+        .map(|o| dg_logits(o, "the CPU backend never reduces a denoise step"))
         .expect("cpu denoise with self-conditioning");
     eprintln!(
         "cpu_diffusion_gemma_denoise_step: denoise (self-cond) {:.1}s",
@@ -5131,7 +5142,8 @@ fn gpu_seam_matches_cpu_diffusion_gemma_denoise() {
     let canvas: Vec<u32> = vec![mask_id; canvas_len];
     let t0 = std::time::Instant::now();
     let cpu_logits = cpu_session
-        .denoise(&model, &canvas, None, 1.0)
+        .denoise(&model, &canvas, None, 1.0, 1.0, None)
+        .map(|o| dg_logits(o, "the CPU backend never reduces a denoise step"))
         .expect("cpu denoise");
     let cpu_secs = t0.elapsed().as_secs_f64();
 
@@ -5146,12 +5158,7 @@ fn gpu_seam_matches_cpu_diffusion_gemma_denoise() {
     let gpu_outcome = vk_session
         .denoise(&model, &canvas, None, 1.0, 1.0, None)
         .expect("vulkan denoise");
-    let gpu_logits = match gpu_outcome {
-        infr_llama::seam::DenoiseOutcome::Logits(v) => v,
-        infr_llama::seam::DenoiseOutcome::Reduced(_) => {
-            panic!("u: None must always take the full-logits path")
-        }
-    };
+    let gpu_logits = dg_logits(gpu_outcome, "u: None must always take the full-logits path");
     let gpu_secs = t1.elapsed().as_secs_f64();
     eprintln!(
         "gpu_seam_matches_cpu_diffusion_gemma_denoise: cpu {cpu_secs:.1}s vulkan {gpu_secs:.1}s"
@@ -5256,12 +5263,7 @@ fn gpu_diffusion_gemma_denoise_replay_matches_static() {
         let outcome = sess
             .denoise(&model, &canvas, None, 1.0, 1.0, None)
             .expect("vulkan denoise");
-        match outcome {
-            infr_llama::seam::DenoiseOutcome::Logits(v) => v,
-            infr_llama::seam::DenoiseOutcome::Reduced(_) => {
-                panic!("u: None must always take the full-logits path")
-            }
-        }
+        dg_logits(outcome, "u: None must always take the full-logits path")
     };
 
     let replay = run(false);

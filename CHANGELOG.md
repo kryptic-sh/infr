@@ -8,6 +8,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **Replaced `DiffusionGemmaCpuSession`, `DiffusionGemmaVulkanSession` and
+  `DiffusionGemmaMetalSession` (`infr_llama::seam::model`) with one generic
+  `DiffusionGemmaSession<B>`.**
+  `SeamModel::diffusion_gemma_{cpu,vulkan,metal}_session` now return
+  `DiffusionGemmaSession<CpuBackend>`, `DiffusionGemmaSession<VulkanBackend>`
+  and `DiffusionGemmaSession<MetalBackend>`. `denoise` is one method on every
+  backend, `denoise(model, canvas, sc_logits, temp_inv, sample_temp_inv, u)`,
+  and returns a `DenoiseOutcome`: the CPU and Metal sessions used to take four
+  arguments and return the logits, and now ignore `sample_temp_inv` and `u` and
+  always return `DenoiseOutcome::Logits`. `infr_llama::chat::DiffusionGemmaChat`
+  is generic over the backend too (`DiffusionGemmaChat<B>`); `new`, `new_cpu`
+  and `new_metal` are unchanged.
 - **`infr-engine` is no longer published.** It only re-exported `infr-chat`; use
   `infr-chat` for the same items (`ChatMessage`, `Delta`, `ChatStream`,
   `ToolCall`, `ToolSchemas`, `TokenLogprob` and the rest). Its released versions

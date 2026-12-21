@@ -1405,7 +1405,7 @@ pub struct MtpHeadSession<'a> {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> MtpHeadSession<'a> {
     /// Construct over the CPU reference backend (zero-copy mmap weight upload — mirrors
-    /// `seam/model.rs`'s `DiffusionGemmaCpuSession` closures).
+    /// `CpuBinding` in `seam/model/diffusion_gemma.rs`, i.e. `cpu_upload_bind`).
     pub fn new_cpu(
         cpu_be: &'a infr_cpu::CpuBackend,
         g: &Gguf,
@@ -1439,8 +1439,8 @@ impl<'a> MtpHeadSession<'a> {
         )
     }
 
-    /// Construct over the Vulkan backend (padded upload — mirrors `seam/model.rs`'s
-    /// `DiffusionGemmaVulkanSession` closures).
+    /// Construct over the Vulkan backend (padded upload — mirrors
+    /// `VulkanBinding` in `seam/model/diffusion_gemma.rs`, which calls `vulkan_moe_binder`).
     pub fn new_vulkan(
         vk: &'a infr_vulkan::VulkanBackend,
         g: &Gguf,

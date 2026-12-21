@@ -1,5 +1,5 @@
-//! Phase 3: the entropy-bound block-diffusion decode loop (backend-agnostic — drives either
-//! [`crate::seam::model::DiffusionGemmaCpuSession`] or its Vulkan twin through the small
+//! Phase 3: the entropy-bound block-diffusion decode loop (backend-agnostic — drives a
+//! [`crate::seam::model::DiffusionGemmaSession`] on any backend through the small
 //! [`DiffusionSession`] trait). Ports `diffusion_generate_entropy_bound` + `run_turn`'s block loop
 //! from the oracle reference (`~/Projects/mxaddict/llama.cpp-dg/examples/diffusion/diffusion.cpp`
 //! and `diffusion-cli.cpp`) — see `docs/models/diffusion-gemma.md`'s "Decode loop" section. Line refs in
@@ -11,14 +11,15 @@
 //! output (a 128-expert top-8 MoE model's CPU/Vulkan routing already diverges legitimately), only
 //! the SAME schedule/acceptance/stop semantics under a fixed seed.
 
-use crate::seam::model::{DiffusionGemmaCpuSession, DiffusionGemmaVulkanSession, SeamModel};
+use crate::seam::model::{DiffusionGemmaSession, SeamModel};
 use crate::seam::DenoiseOutcome;
 use crate::{Config, GenStats};
 use anyhow::Result;
 use rayon::prelude::*;
 
-/// The two DiffusionGemma sessions' shared shape (Phase 2, `seam/model.rs`): causal prefill of the
-/// committed prefix, then a canvas denoise forward. One decode loop below drives either backend.
+/// The DiffusionGemma session's shape (Phase 2, `seam/model.rs`): causal prefill of the committed
+/// prefix, then a canvas denoise forward. One decode loop below drives it; the trait exists so the
+/// loop's tests can drive a mock, and [`DiffusionGemmaSession`] is its one implementation.
 ///
 /// Perf slice 3 (docs/models/diffusion-gemma.md): `sample_temp_inv`/`u` let a Vulkan session try the GPU
 /// entropy-bound sampler reducer for THIS step (see [`DenoiseOutcome`]) — `sample_temp_inv` is the
@@ -40,34 +41,12 @@ pub trait DiffusionSession {
     ) -> Result<DenoiseOutcome>;
 }
 
+/// CPU and Metal ignore `sample_temp_inv` and `u` (the session passes the reducer nothing there)
+/// and always return `DenoiseOutcome::Logits`; Vulkan forwards both.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-impl DiffusionSession for DiffusionGemmaCpuSession {
+impl<B: infr_core::backend::Backend> DiffusionSession for DiffusionGemmaSession<B> {
     fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()> {
-        DiffusionGemmaCpuSession::prefill(self, model, tokens)
-    }
-    fn denoise(
-        &mut self,
-        model: &SeamModel,
-        canvas_tokens: &[u32],
-        sc_logits: Option<&[f32]>,
-        temp_inv: f32,
-        _sample_temp_inv: f32,
-        _u: &[f32],
-    ) -> Result<DenoiseOutcome> {
-        Ok(DenoiseOutcome::Logits(DiffusionGemmaCpuSession::denoise(
-            self,
-            model,
-            canvas_tokens,
-            sc_logits,
-            temp_inv,
-        )?))
-    }
-}
-
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-impl DiffusionSession for DiffusionGemmaVulkanSession {
-    fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()> {
-        DiffusionGemmaVulkanSession::prefill(self, model, tokens)
+        DiffusionGemmaSession::prefill(self, model, tokens)
     }
     fn denoise(
         &mut self,
@@ -78,7 +57,7 @@ impl DiffusionSession for DiffusionGemmaVulkanSession {
         sample_temp_inv: f32,
         u: &[f32],
     ) -> Result<DenoiseOutcome> {
-        DiffusionGemmaVulkanSession::denoise(
+        DiffusionGemmaSession::denoise(
             self,
             model,
             canvas_tokens,
@@ -87,33 +66,6 @@ impl DiffusionSession for DiffusionGemmaVulkanSession {
             sample_temp_inv,
             Some(u),
         )
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-impl DiffusionSession for crate::seam::model::DiffusionGemmaMetalSession {
-    fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()> {
-        crate::seam::model::DiffusionGemmaMetalSession::prefill(self, model, tokens)
-    }
-    fn denoise(
-        &mut self,
-        model: &SeamModel,
-        canvas_tokens: &[u32],
-        sc_logits: Option<&[f32]>,
-        temp_inv: f32,
-        _sample_temp_inv: f32,
-        _u: &[f32],
-    ) -> Result<DenoiseOutcome> {
-        Ok(DenoiseOutcome::Logits(
-            crate::seam::model::DiffusionGemmaMetalSession::denoise(
-                self,
-                model,
-                canvas_tokens,
-                sc_logits,
-                temp_inv,
-            )?,
-        ))
     }
 }
 

@@ -2,10 +2,10 @@
 
 **Status:** planned 2026-12-21 on the owner's request ("refactors that are
 sorely needed, mainly older seams that need to adapt to the new way we use
-them"). R1 (`ec35bf31`), R2 (`e20bcead`), R3 (`b36ed9d6`) and R4 are on `main`.
-The owner put these refactors, with the accuracy and performance work, ahead of
-new model support (2026-12-21). Its companion, plan 43, splits the large files;
-"Sequencing with plan 43" orders the two.
+them"). R1 (`ec35bf31`), R2 (`e20bcead`), R3 (`b36ed9d6`), R4 and R5 are on
+`main`. The owner put these refactors, with the accuracy and performance work,
+ahead of new model support (2026-12-21). Its companion, plan 43, splits the
+large files; "Sequencing with plan 43" orders the two.
 
 ## Why
 
@@ -62,28 +62,6 @@ code, and every `NOT_MIGRATED` variable still read.
   that session to land or park it, the slice lands, and the session rebases.
 
 ## Slices, in build order
-
-### R5 — One DiffusionGemma session
-
-Replace `DiffusionGemma{Cpu,Vulkan,Metal}Session` (`seam/model.rs`), the
-`DiffusionSession` trait with its forwarding impls (`diffusion.rs`) and the
-`DiffusionSess` enum (`chat/diffusion.rs`) with one generic
-`DiffusionGemmaSession<B, X>`, on the pattern of the existing generic
-`DenseSession<B, X>`. The copies differ in the backend type, the weight binder,
-and Vulkan's placement pins and pager stats.
-
-- The entropy-bound `u` stays `Option<&[f32]>` and is passed only where the
-  backend reduces it (Vulkan). Passing it on the CPU and Metal would compute the
-  same output but add an upload and three readback buffers per denoise step.
-- `gpu_seam_matches_cpu_diffusion_gemma_denoise` calls the Vulkan `denoise` with
-  `u: None` directly; that call keeps working.
-- `Breaking`: the per-backend session types are public (`seam::model`,
-  `diffusion`).
-
-**Verified by:** `gpu_seam_matches_cpu_diffusion_gemma_denoise` and the
-DiffusionGemma cases in `cpu_backend.rs` on the XTX and CPU; bit-identity of the
-Vulkan and CPU denoise streams before and after. The Metal arm is only
-compile-checked, by the macOS leg; CI runs no DiffusionGemma model.
 
 ### R6 — One MTP gate
 
@@ -183,11 +161,10 @@ stems.
 Plan 43's "Build order and sequencing with plan 42" is the one order; this
 repeats what it puts on this plan's slices.
 
-- R1 to R4 are on `main`: small and independent of the splits.
+- R1 to R5 are on `main`: small and independent of the splits.
 - The owner's expedite: right after office-infr's `intel/int8-warp-gemv` lands,
   M2, M2t, M3, M4's adapter part and M3t (`recorder.rs` and `adapter.rs`) go
   ahead of the other splits, and ahead of R9 and R10, which edit those files.
-- R5 before M7 (`seam/model.rs`).
 - R11 with M9 (`build.rs` and `gemm.rs`).
 - R8 before M21 (`infr-gguf/src/lib.rs`), which moves the `ggml_type_to_dtype`
   and block-size code R8 edits.
@@ -217,8 +194,6 @@ repeats what it puts on this plan's slices.
 
 ## Risks
 
-- **R5 touches every generate path.** A slot or backend mix-up shows only on the
-  GPU, which CI does not have: its gate runs on the XTX.
 - **R9 changes the CPU's DiffusionGemma path**, and only CI's macOS leg compiles
   the Metal one.
 - **Other sessions' branches** in `seam/` and `infr-vulkan`: handled by the

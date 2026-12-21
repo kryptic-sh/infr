@@ -2,9 +2,10 @@
 
 **Status:** planned 2026-12-21 on the owner's request ("refactors that are
 sorely needed, mainly older seams that need to adapt to the new way we use
-them"). Not started. The owner put these refactors, with the accuracy and
-performance work, ahead of new model support (2026-12-21). Its companion, plan
-43, splits the large files; "Sequencing with plan 43" orders the two.
+them"). R1 (`ec35bf31`) and R2 (`e20bcead`) are on `main`; R3 next. The owner
+put these refactors, with the accuracy and performance work, ahead of new model
+support (2026-12-21). Its companion, plan 43, splits the large files;
+"Sequencing with plan 43" orders the two.
 
 ## Why
 
@@ -61,46 +62,6 @@ code, and every `NOT_MIGRATED` variable still read.
   that session to land or park it, the slice lands, and the session rebases.
 
 ## Slices, in build order
-
-### R1 — Stale docs that name the old engine
-
-Docs and comments only. Every mention of `ChatSession`, `generate_moe`,
-`Llama::set_sampling` and the "bespoke `Llama`" (a grep finds them in `chat/`,
-`seam/`, `sampling.rs` and `tests/cpu_backend.rs`); the doc comment in
-`adapter.rs` that describes a QkNormRope peephole and is now attached to
-`type ScratchPool`; and "the bespoke path" in `adapter.rs` and `runner.rs`. Each
-comment is rewritten to what the code does now, or removed.
-
-**Verified by:** `cargo doc` with `-D warnings`; a grep for each removed name
-coming back empty.
-
-### R2 — Dead code
-
-Each item is checked to have no caller first, and removed with its docs.
-
-- **`CpuDenseChat`'s Metal mode** (its `metal` field and `new_metal`). Its only
-  caller is the non-macOS arm of `build_chat_model` in `infr-cli`, which always
-  answers "only available on macOS"; macOS uses `MetalSeamChat`. The non-macOS
-  arm of `DiffusionGemmaChat::new_metal` is the same dead path. Both are refused
-  at backend selection instead, with the same message. `Breaking` for the
-  removed constructors; `Changed` for where the refusal happens.
-- **`Capabilities::buffer_device_address`.** Read only by a `debug_assert!` in
-  `DensePager::new` and by `tests/moe_id_gemv_real_dims.rs`; Vulkan refuses a
-  device without BDA before either runs. The field, those two reads and the
-  `has_bda` branches in device setup after the refusal go. `Breaking`.
-- **`qwen35.rs`'s `Cfg`, `render_chat`, `render_chat_messages` and
-  `is_qwen35`.** Called only from that file's tests; every real caller uses
-  `SeamModel::render_chat`. Its eos/bos refusal test moves onto `SeamModel`. The
-  same commit deletes `B-PR-AUDIT-2026-11-26`'s bullet about
-  `qwen35::Cfg::from_gguf`. `Breaking`.
-- **`Chat`'s `'a` lifetime** (`Box<dyn ChatModel + 'a>` in `chat/mod.rs`). It
-  was for the old borrowed `ChatSession`; every `ChatModel` impl now owns its
-  model, so the lifetime and its parameter on `Chat` go. `Breaking`.
-- **`kv.rs`**, which holds only `MoeConfig`: the type moves to where plan 43's
-  `config.rs` split puts the MoE reader (M12), or to `config.rs` if R2 lands
-  first, and M12 carries it.
-
-**Verified by:** the full gate; the macOS leg for the Metal refusal.
 
 ### R3 — Retire `infr-engine`
 

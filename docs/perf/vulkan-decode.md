@@ -426,6 +426,49 @@ frozen at load. A chained decode is re-checked only at the chain's first
 position, so a band crossed inside a chain waits for the next one; it then
 declines and lets the per-token execute re-record.
 
+## Where shallow decode time goes (2026-12-21)
+
+Qwen3-0.6B `Q4_K_M`, `tg128@d0`, RX 7900 XTX (`Vulkan0`), RADV Mesa 26.3.2,
+release build of `f8907437`, under one `gatr perf` lock at a 1-minute load of
+0.75. Commands: `infr bench unsloth/Qwen3-0.6B-GGUF --dev Vulkan0 -p 0 -n 128`,
+`-r 5` for the two timed rows, `-r 1` for the two profiled ones. Raw output:
+`~/.cache/infr-dispatch-probe-pfD6Y2/out.txt` on this machine.
+
+| Run                                     | Result                                                                            |
+| --------------------------------------- | --------------------------------------------------------------------------------- |
+| Replay (the default), `-r 5`            | 666.1 t/s (663.9-669.5)                                                           |
+| `INFR_SEAM_NO_REPLAY=1`, `-r 5`         | 448.3 t/s (420.1-503.6)                                                           |
+| `INFR_PROF_STAGES=1`, replay            | setup 0.000 ms/tok, exec (record+submit+gpu) 1.505 ms/tok, 399 barriers per token |
+| `INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1` | 1.6 to 1.7 ms device time over 511 dispatches per token                           |
+
+Per token, from the profiled run (timestamps add overhead, so the shares are
+approximate):
+
+| Kernel                                  | Dispatches | us each | Share |
+| --------------------------------------- | ---------: | ------: | ----: |
+| `native_mmv_mrow_q4k_o4_m4_packed_meta` |         98 |     3.6 | 21.9% |
+| `quant_q8`                              |        112 |     2.1 | 14.9% |
+| `native_mmv_mrow_q4k_m4_res`            |         42 |     5.3 | 13.9% |
+| `rmsnorm`                               |         57 |     3.2 | 11.3% |
+| `native_mmv_mrow_q6k_o4_m4`             |         15 |    10.6 |  9.9% |
+| `attn_decode_g2_dynac`                  |         28 |     4.1 |  7.2% |
+| `qk_norm_rope_dyn_bda`                  |         28 |     3.4 |  6.0% |
+| `native_mmv_mrow_q6k_m4_res`            |         14 |     6.1 |  5.3% |
+| `attn_combine_live`                     |         28 |     1.8 |  3.2% |
+| the rest                                |         89 |         |  6.4% |
+
+What it shows:
+
+- The host is out of the token loop: replay records nothing per token, and the
+  summed device time is about the wall time per token, so the GPU is not waiting
+  on the CPU. Replay is worth 666 against 448 t/s.
+- The token is many small dispatches, nearly one barrier each. `quant_q8`,
+  `rmsnorm`, `qk_norm_rope` and `attn_combine_live` together take about a third
+  of the device time while doing little work each, so at this size decode is
+  bound by per-dispatch fixed cost as much as by the GEMVs. That is the shallow
+  `tg128@d0` gap against llama.cpp (666 against 746 t/s in the 2026-12-21
+  standard sweep). Removing dispatches is the lever: `B-DECODE-QUANT-Q8-FUSION`.
+
 ## A contributor's GQA-batched decode pass, parked
 
 Recorded 2026-11-28, considered and declined for now:

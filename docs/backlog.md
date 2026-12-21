@@ -13869,6 +13869,36 @@ measured.
   under about 20% of prefill in attention the tile is not the lever; over about
   40% a register-heavy redesign is worth scoping.
 
+### B-DECODE-QUANT-Q8-FUSION — fuse the int8 activation quantize into its producer (2026-12-21)
+
+Owner's priority (2026-12-21): ahead of the F16 (ERNIE) gap. Shallow decode on
+the XTX is bound by per-dispatch cost: 511 dispatches and 399 barriers per
+Qwen3-0.6B token, `quant_q8` alone 112 of them at about 15% of device time
+(`docs/perf/vulkan-decode.md`, "Where shallow decode time goes").
+
+- **The work:** have the kernel that produces a GEMV's input (the RMSNorm, the
+  residual add) also write its int8 blocks and scales, so the separate
+  `quant_q8` dispatch and its barrier go; check whether any input is still
+  quantized more than once. Then the same for `rmsnorm` into the GEMV prologue
+  if the first lands.
+- **Must hold:** bit identity of the int8 blocks and scales against `quant_q8`
+  (same rounding), so no tolerance row moves; on Vulkan and Metal, with the
+  tuning-table exposure AGENTS.md asks for if it is not a pure win.
+- **Measure:** `tg128@d0` and `tg256@d16k/d32k` on Qwen3-0.6B and 8B, XTX and
+  Raphael, ABBA under `gatr perf`, dispatch count before and after.
+- **Sequencing:** `quant_q8`'s setup is in `adapter.rs`, which office-infr's
+  `intel/int8-warp-gemv` also changes (`quant_q8_pooled`); code starts once that
+  branch lands.
+
+### B-BENCH-DG-METAL-LATE-REFUSAL — `infr bench` refuses Metal off macOS only at run time (2026-12-21)
+
+`infr bench`'s diffusion-gemma arm in `crates/infr-cli/src/main.rs` still
+compiles a Metal arm on every target and refuses it at run time, the shape plan
+42 R2 removed from `build_chat_model` (which now refuses through `ChatBackend`
+before any model file opens). The work: refuse Metal at backend selection there
+too, with a test that a missing GGUF gets the Metal message, not a file-open
+error. Found in the R2 review; not run.
+
 ### B-DELTANET-LAYER-MAJOR-UNTESTED — streamed qwen35 prefill runs layer-major with no test (2026-12-21)
 
 A dense qwen35 (gated DeltaNet) model that overflows VRAM gets

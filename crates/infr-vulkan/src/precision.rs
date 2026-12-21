@@ -1465,15 +1465,11 @@ mod tests {
         assert_eq!(flagged, vec![("route_on_q4k", Some(DType::Q4K))], "{r}");
     }
 
-    /// The recorder's code: `recorder.rs` up to its tests module, then every file of the
-    /// `recorder/` submodules that holds code (not the `_tests` files), so a dispatch added in
-    /// one of them is read by the scans below as one in `recorder.rs` is.
+    /// The recorder's code: `recorder.rs`, whose test modules live in `_tests` files, then every
+    /// file of the `recorder/` submodules that holds code (not the `_tests` files), so a dispatch
+    /// added in one of them is read by the scans below as one in `recorder.rs` is.
     fn recorder_sources() -> String {
-        let src = include_str!("recorder.rs");
-        let mut all = src[..src
-            .find("\nmod tests")
-            .expect("recorder.rs has its tests module")]
-            .to_string();
+        let mut all = include_str!("recorder.rs").to_string();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/recorder");
         let mut files: Vec<_> = std::fs::read_dir(&dir)
             .expect("the recorder submodule directory")

@@ -8695,13 +8695,6 @@ Coverage gaps, stated plainly:
   astral characters either, so whether the bytes the model received were right
   was not established.
 
-A structural problem noticed, not addressed (out of scope for the session):
-`crates/infr-vulkan/build.rs` (3,708 lines, most of it one shader build list)
-and `crates/infr-vulkan/src/lib.rs` are monoliths, and `lib.rs` is still
-growing. The build list would split naturally by kernel family into data files
-or per-family modules; `lib.rs` along its existing sections (device creation,
-probes, allocation).
-
 ### B70 — no MoE model above 256 experts has ever been run (2026-09-03)
 
 **Tag:** Vulkan MoE coverage · **Blocked on:** nothing; a gap, stated so the B67
@@ -10506,6 +10499,10 @@ path. The cause and the design are in
 [`models/mtp.md`](models/mtp.md#mtp-is-parked-2026-07-31); this entry is the way
 back: the gate in front of it, and the first bugs a re-enable hits.
 
+**Decide when un-parking:** whether the MTP driver and the Metal draft-model
+`SpecMetalChat` should share one speculative-decode driver; today they share
+only `spec_accept` (plan 42, "Not in this plan").
+
 - **Blocked on:** `mtp_spec_matches_target_only_greedy` in
   `crates/infr-llama/tests/cpu_backend.rs`, which is `#[ignore]`d and
   deliberately not weakened. The int8-activation decode kernels carry per-token
@@ -11703,31 +11700,6 @@ fixed:
 - The widening of qwen35's `ssm_conv1d` kernel to f32 at load has no qwen35
   test; the LFM3 one (`synthetic_lfm3_vulkan_reads_an_f16_conv_kernel`) covers
   the shared code.
-
-### B190 — `seam/runner.rs` keeps growing with no seam (2026-11-14)
-
-**Tag:** maintainability · seam
-
-`crates/infr-llama/src/seam/runner.rs` is one file holding the whole
-`generate_dense_backend` (one function spanning most of the file) and its test
-module. Every new arch adds a mixer arm to the graph build and a rule to the
-session start, so each port makes the function longer and every review of it
-reads all of it. The seams it already has, each nameable and testable alone:
-
-- **Session start** — the `start` computation: prefix reuse, the recurrent-state
-  rules (extend, resume from the snapshot, zero), `ring_keeps` and the
-  fallbacks. Pure over `cached`, `written_end`, the snapshot length and the ring
-  geometry, so it could be a function with unit tests rather than a block
-  reached only through whole generations.
-- **Mixer emits** — the `MixerW::Attn` / `DeltaNet` / `ShortConv` / `Mla` /
-  `Dsv4` arms of the per-layer build, one module each.
-- **Weight loading** — the `wload` sequence and its `wpush` mirror, which must
-  stay in the same order (one module would put the two side by side).
-- **The decode loop** — chain, per-token and replay paths.
-- **The tests** — `mod tests` as `seam/runner/tests.rs`.
-
-Not started: a move-only split first, then behaviour changes in their own
-commits.
 
 ### B193 — what float dense streaming left (2026-11-15)
 

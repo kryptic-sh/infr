@@ -4,7 +4,7 @@
 //! `Graph` runs on either backend. Built incrementally; ops not yet mapped return an error.
 
 use crate::linear::native_dense_supported;
-use crate::recorder::{Recorder, FLASH_KV_TILE, NONFA_KV_TILE};
+use crate::recorder::{Recorder, FLASH_KV_TILE, NONFA_KV_TILE, STORAGE_OFFSET_ALIGN};
 use crate::{be, VulkanBackend};
 use infr_core::backend::{Bindings, Buffer, BufferUsage, Plan};
 use infr_core::error::{Error, Result};
@@ -7322,9 +7322,22 @@ fn mrow_arm(
     in_f: usize,
     out_f: usize,
 ) -> Option<MrowArm> {
+    mrow_arm_from(t, graph, dt, m, in_f, out_f, t.tuning.mmv_mrow_min_m)
+}
+
+/// [`mrow_arm`] with the int8 kernel's row floor given as `min_m` instead of `mmv_mrow.min_m`.
+fn mrow_arm_from(
+    t: NcTier<'_>,
+    graph: &Graph,
+    dt: infr_core::DType,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    min_m: usize,
+) -> Option<MrowArm> {
     let mmv_gate = t.caps.i8_dot
         && t.tuning.mmv_mrow_enabled
-        && m >= t.tuning.mmv_mrow_min_m
+        && m >= min_m
         && in_f * out_f >= t.tuning.mmv_mrow_min_elems
         && out_f < t.tuning.mmv_mrow_max_out_f
         && crate::gemm::native_mmv_mrow_kernel_name(dt).is_some()
@@ -7361,6 +7374,47 @@ fn mrow_arm(
     } else {
         None
     }
+}
+
+/// The row count of each int8 multi-row GEMV dispatch that serves a `dt` `Linear` of `m` rows the
+/// tiled tier cannot take and the multi-row bands stop short of (`m` past the band maximum), or
+/// `None` to leave it on the per-row f32 dequant GEMV. Only `out_f % 64 != 0` can take it:
+/// [`mrow_arm_from`] already requires `in_f % 32 == 0`. Taken only where `mmv_mrow.untiled_int8`
+/// is on and [`mrow_arm`] gives a full chunk the int8 arm. Such a `Linear` then no longer mixes an
+/// int8 prefill phase without a cooperative matrix tier, and [`prefill_is_f32_only`] reads this same
+/// rule so the fp32 K-quant tile's demotion takes it together with the in-band int8 arm; another
+/// `Linear` of the phase can still run an f32 kernel. A coopmat phase stays f16-operand mixed
+/// whatever this returns, which is why the parameter is on only for the device classes measured.
+///
+/// The rows go in chunks of the returned count, the last one the remainder. The remainder takes
+/// the int8 arm whatever `mmv_mrow.min_m` says: that floor is for the rows a band is worth
+/// choosing for, and a tail of a longer batch is not that choice. A one-row tail is judged as the
+/// two-row band, whose builds serve one row too (the bands start at two rows). Each chunk's
+/// activation, scale and output offsets must be a multiple of [`STORAGE_OFFSET_ALIGN`], so a
+/// shape whose chunks would land elsewhere stays on the per-row GEMV.
+fn untiled_int8_chunk(
+    t: NcTier<'_>,
+    graph: &Graph,
+    dt: infr_core::DType,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+) -> Option<usize> {
+    let chunk = t.tuning.mmv_mrow_max_m.min(MROW_BANDS[MROW16_BAND].max_m);
+    let tiled_shape = out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
+    let aligned = [chunk * in_f, chunk * (in_f / 32) * 2, chunk * out_f * 4]
+        .iter()
+        .all(|bytes| bytes.is_multiple_of(STORAGE_OFFSET_ALIGN));
+    let int8_at = |rows: usize, min_m: usize| {
+        mrow_arm_from(t, graph, dt, rows, in_f, out_f, min_m) == Some(MrowArm::Int8)
+    };
+    (t.tuning.mmv_mrow_untiled_int8
+        && m > chunk
+        && !tiled_shape
+        && aligned
+        && int8_at(chunk, t.tuning.mmv_mrow_min_m)
+        && (m.is_multiple_of(chunk) || int8_at((m % chunk).max(2), 1)))
+    .then_some(chunk)
 }
 
 /// Whether every prefill computation in `graph` runs on a float arm with the fp32 K-quant tile
@@ -7426,6 +7480,11 @@ fn prefill_is_f32_only(t: NcTier<'_>, graph: &Graph) -> bool {
                 // under the int8 floor, is f32 here and must not refuse the tile).
                 Some(MrowArm::F32) => return true,
                 None => {}
+            }
+            // …and one past the bands the tiled tier cannot take runs the int8 multi-row GEMV in
+            // chunks (`untiled_int8_chunk`).
+            if untiled_int8_chunk(t, graph, dt, m, in_f, out_f).is_some() {
+                return false;
             }
             let gemm_ok = out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
             !(gemm_ok
@@ -7734,7 +7793,8 @@ fn quant_linear(
         true,
     );
     let nc_tier = NcTier::with_caps(be_, &route_caps);
-    if let Some(arm) = mrow_arm(mrow_tier_of(nc_tier, graph, m), graph, dt, m, in_f, out_f) {
+    let mrow_tier = mrow_tier_of(nc_tier, graph, m);
+    if let Some(arm) = mrow_arm(mrow_tier, graph, dt, m, in_f, out_f) {
         // Int8 dp4a multi-row GEMV: quantize the m activation rows once (`quant_q8`), then
         // integer-dot the raw weight blocks against ALL rows — the dequant mrow's
         // per-sub-block scalar byte-extract dequant is the m-batch GEMV cost on ALU-bound
@@ -7791,6 +7851,40 @@ fn quant_linear(
             return Ok(());
         }
         rec.linear_native_mrow_at(dt, w.addr, w_off, xb, y, m, in_f, out_f);
+        return Ok(());
+    }
+    // Past the bands, on a shape the tiled tier cannot take: the same int8 kernel and activation
+    // prepass over the rows in chunks (`untiled_int8_chunk`), not the per-row f32 GEMV, so a phase
+    // without a cooperative matrix tier does not mix data types.
+    if let Some(chunk) = untiled_int8_chunk(mrow_tier, graph, dt, m, in_f, out_f) {
+        let nblk = in_f / 32;
+        let qa = pooled(pool, be_, "mmvr_qa", m * in_f)?;
+        let dact = pooled(pool, be_, "mmvr_dact", m * nblk * 2)?;
+        let sact = pooled(pool, be_, "mmvr_sact", m * nblk * 2)?;
+        if memo_prev != Some((*x, m, in_f, "mmvr")) {
+            rec.quant_q8(
+                xb,
+                pool[&qa].as_ref(),
+                pool[&dact].as_ref(),
+                pool[&sact].as_ref(),
+                m,
+                in_f,
+            );
+        }
+        *mmv_memo = Some((*x, m, in_f, "mmvr"));
+        rec.linear_mmv_mrow_chunked_at(
+            dt,
+            w.addr,
+            w_off,
+            pool[&qa].as_ref(),
+            pool[&dact].as_ref(),
+            pool[&sact].as_ref(),
+            y,
+            m,
+            chunk,
+            in_f,
+            out_f,
+        );
         return Ok(());
     }
     let gemm_ok = m > 1 && out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
@@ -11930,12 +12024,121 @@ mod tests {
         ));
     }
 
+    /// The tuning an int8 prefill on a device without a tiled path for the weight runs: the int8
+    /// multi-row GEMV with no element floor and a `min_m` row floor.
+    fn untiled_tuning(untiled_int8: bool, min_m: usize) -> crate::tuning::Tuning {
+        crate::tuning::Tuning {
+            mmv_mrow_min_elems: 0,
+            mmv_mrow_min_m: min_m,
+            mmv_mrow_untiled_int8: untiled_int8,
+            ..kq_tuning()
+        }
+    }
+
+    /// A Q8_0 `Linear` of 16 outputs (Qwen3.5's `ssm_alpha`/`ssm_beta`) past the multi-row bands
+    /// takes the int8 multi-row GEMV in chunks of the band maximum, covering every row once; with
+    /// `mmv_mrow.untiled_int8` off it has no chunk, and a shape the tiled tier takes never does.
+    #[test]
+    fn an_untiled_linear_past_the_bands_takes_the_int8_gemv_in_chunks() {
+        let (caps, vk) = (nc_caps(true), infr_core::config::VulkanCfg::default());
+        let (on, off) = (untiled_tuning(true, 2), untiled_tuning(false, 2));
+        let (t_on, t_off) = (nc_tier(&caps, &vk, &on), nc_tier(&caps, &vk, &off));
+        let g = prefill_graph(&[(DType::Q8_0, 64, 1024, 16)]);
+        assert_eq!(
+            untiled_int8_chunk(t_on, &g, DType::Q8_0, 64, 1024, 16),
+            Some(16)
+        );
+        assert_eq!(
+            untiled_int8_chunk(t_off, &g, DType::Q8_0, 64, 1024, 16),
+            None
+        );
+        // The same Linear inside the bands is `mrow_arm`'s, and a tileable one is the tiled tier's.
+        assert_eq!(
+            untiled_int8_chunk(t_on, &g, DType::Q8_0, 12, 1024, 16),
+            None
+        );
+        assert_eq!(
+            untiled_int8_chunk(t_on, &g, DType::Q8_0, 64, 1024, 64),
+            None
+        );
+        // Chunking covers every row once: a one-row tail (33), a full last chunk (64) and a four-row
+        // tail (180).
+        for (m, tail) in [(33, 1), (64, 16), (180, 4)] {
+            assert_eq!(
+                untiled_int8_chunk(t_on, &g, DType::Q8_0, m, 1024, 16),
+                Some(16)
+            );
+            let chunks: Vec<_> = crate::recorder::row_chunks(m, 16).collect();
+            assert_eq!(chunks.last().map(|c| c.1), Some(tail), "m = {m}");
+            let mut next = 0;
+            for (row0, rows) in chunks {
+                assert_eq!(row0, next, "m = {m}: chunks leave a gap or overlap");
+                assert!((1..=16).contains(&rows), "m = {m}");
+                next += rows;
+            }
+            assert_eq!(next, m);
+        }
+        // The row floor binds the full chunk only: a tail below it (1 and 2 rows at 33 and 34)
+        // still takes the int8 arm, and a floor past the chunk takes the route away.
+        for min_m in [3, 8] {
+            let tuning = untiled_tuning(true, min_m);
+            let t = nc_tier(&caps, &vk, &tuning);
+            for m in [33, 34] {
+                assert_eq!(
+                    untiled_int8_chunk(t, &g, DType::Q8_0, m, 1024, 16),
+                    Some(16),
+                    "min_m = {min_m}, m = {m}"
+                );
+            }
+        }
+        let past_chunk = untiled_tuning(true, 17);
+        let t = nc_tier(&caps, &vk, &past_chunk);
+        assert_eq!(untiled_int8_chunk(t, &g, DType::Q8_0, 33, 1024, 16), None);
+        // Chunk offsets that would break the offset alignment keep the per-row GEMV: `in_f = 96`
+        // puts a chunk's scales at 16 * 3 * 2 = 96 bytes.
+        assert_eq!(untiled_int8_chunk(t_on, &g, DType::Q8_0, 64, 96, 16), None);
+    }
+
+    /// An int8 prefill phase holding such a Linear is not f32-only, so the fp32 K-quant tile is
+    /// never chosen into it; with `mmv_mrow.untiled_int8` off, or with the int8 arm demoted, the
+    /// Linear is f32 and the phase stays f32.
+    #[test]
+    fn an_untiled_int8_linear_makes_its_prefill_phase_int8() {
+        let (caps, vk) = (nc_caps(true), infr_core::config::VulkanCfg::default());
+        let (on, off) = (untiled_tuning(true, 2), untiled_tuning(false, 2));
+        let (t_on, t_off) = (nc_tier(&caps, &vk, &on), nc_tier(&caps, &vk, &off));
+        let g = prefill_graph(&[(DType::Q8_0, 64, 1024, 16)]);
+        // With `gemm.kq_fma` on, this graph's only Linear is the one the phase's f32-ness turns
+        // on, so the fp32 tile's demotion takes the route away; off, the chunks run.
+        let no_kq = crate::tuning::Tuning {
+            gemm_kq_fma: false,
+            ..untiled_tuning(true, 2)
+        };
+        assert_eq!(
+            prefill_route(nc_tier(&caps, &vk, &no_kq), &g, DType::Q8_0, 64, 1024, 16),
+            PrefillRoute::MrowInt8Chunked
+        );
+        assert_eq!(
+            prefill_route(t_off, &g, DType::Q8_0, 64, 1024, 16),
+            PrefillRoute::Gemm(None)
+        );
+        assert_eq!(
+            prefill_route(t_on, &g, DType::Q8_0, 64, 1024, 16),
+            PrefillRoute::Gemm(None)
+        );
+        assert!(!prefill_is_f32_only(t_on, &g));
+        assert!(prefill_is_f32_only(t_off, &g));
+        assert!(prefill_is_f32_only(t_on.demoting_int8_mrow(), &g));
+    }
+
     /// What `quant_linear` dispatches for a `dt` Linear of `m` rows on `t`'s device: the multi-row
     /// GEMV arm `mrow_arm` gives it under `mrow_tier_of`, else the tiled GEMM `nc_gemm_choice`
     /// picks.
     #[derive(Debug, PartialEq, Eq)]
     enum PrefillRoute {
         MrowInt8,
+        /// `untiled_int8_chunk`'s chunked int8 multi-row GEMV, past the bands.
+        MrowInt8Chunked,
         MrowF32,
         Gemm(Option<NcGemm>),
     }
@@ -11948,9 +12151,13 @@ mod tests {
         in_f: usize,
         out_f: usize,
     ) -> PrefillRoute {
-        match mrow_arm(mrow_tier_of(t, graph, m), graph, dt, m, in_f, out_f) {
+        let mrow_tier = mrow_tier_of(t, graph, m);
+        match mrow_arm(mrow_tier, graph, dt, m, in_f, out_f) {
             Some(MrowArm::Int8) => PrefillRoute::MrowInt8,
             Some(MrowArm::F32) => PrefillRoute::MrowF32,
+            None if untiled_int8_chunk(mrow_tier, graph, dt, m, in_f, out_f).is_some() => {
+                PrefillRoute::MrowInt8Chunked
+            }
             None => PrefillRoute::Gemm(nc_gemm_choice(
                 t,
                 graph,
@@ -19778,6 +19985,109 @@ mod tests {
         assert!(!crate::recorder::bda_weight_breaches(dt, in_f, out_f, &vk));
         vk.bda_chunk_elems = Some((in_f * out_f) as u64);
         assert!(crate::recorder::bda_weight_breaches(dt, in_f, out_f, &vk));
+    }
+
+    /// Lowers a Q8_0 `Linear` of 16 outputs (Qwen3.5's `ssm_alpha`) at 34 and 33 rows and reads
+    /// back the dispatches the recorder was asked for: with `mmv_mrow.untiled_int8` on, the int8
+    /// multi-row GEMV runs once per chunk of `mmv_mrow.max_m` rows (two full chunks and a tail
+    /// of two and of one row), each with the grid and the build `mmv_mrow_variant` gives its row
+    /// count; with it off, no such dispatch is recorded. The route is the `Linear`'s own lowering,
+    /// so a predicate that returns no chunk fails here, not only in `untiled_int8_chunk`'s tests.
+    #[test]
+    #[ignore = "requires a Vulkan GPU with an accelerated int8 dot"]
+    fn an_untiled_q8_linear_dispatches_the_int8_gemv_in_chunks() {
+        let (dt, in_f, out_f) = (DType::Q8_0, 1024usize, 16usize);
+        let w: Vec<f32> = (0..in_f * out_f)
+            .map(|i| ((i as f32 * 0.37).sin()) * 0.5)
+            .collect();
+        let wq = q8_0(&w);
+        let x: Vec<f32> = (0..34 * in_f).map(|i| (i as f32 * 0.013).cos()).collect();
+        for untiled_int8 in [true, false] {
+            let mut cfg = crate::test_config();
+            cfg.kernels.vulkan.tune.pin("mmv_mrow.min_elems", "0");
+            cfg.kernels.vulkan.tune.pin("mmv_mrow.min_m", "2");
+            // The fp32 K-quant tile's demotion would otherwise take the route off, and the chunk
+            // and build names below assume the m16 band's height.
+            cfg.kernels.vulkan.tune.pin("gemm.kq_fma", "false");
+            cfg.kernels.vulkan.tune.pin("mmv_mrow.max_m", "16");
+            cfg.kernels.vulkan.tune.pin(
+                "mmv_mrow.untiled_int8",
+                if untiled_int8 { "true" } else { "false" },
+            );
+            let Some(be_) =
+                infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+            else {
+                return;
+            };
+            if !be_.caps().i8_dot {
+                eprintln!("skip: device lacks accelerated int8 dot");
+                return;
+            }
+            let o4 = crate::recorder::MmvO4::of(be_.tuning());
+            for (m, tail) in [(34usize, 2usize), (33, 1)] {
+                let mut g = Graph::new();
+                let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+                let wi = g.weight(TensorDesc::new(vec![out_f, in_f], dt));
+                let yi = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+                g.push(Op::Linear {
+                    x: xi,
+                    weight: wi,
+                    dst: yi,
+                    m: m as u32,
+                    in_f: in_f as u32,
+                    out_f: out_f as u32,
+                    w_off: 0,
+                });
+                let xb = be_.alloc(m * in_f * 4, BufferUsage::Activations).unwrap();
+                be_.upload(xb.as_ref(), bytemuck::cast_slice(&x[..m * in_f]))
+                    .unwrap();
+                let wb = be_.alloc(wq.len(), BufferUsage::Weights).unwrap();
+                be_.upload(wb.as_ref(), &wq).unwrap();
+                let yb = be_.alloc(m * out_f * 4, BufferUsage::Activations).unwrap();
+                let plan = be_.compile(&g).unwrap();
+                let mut bind = Bindings::new();
+                bind.bind(xi, xb.as_ref());
+                bind.bind(wi, wb.as_ref());
+                bind.bind(yi, yb.as_ref());
+                let (res, grids) =
+                    crate::recorder::capture_test_grids(|| be_.execute(plan.as_ref(), &bind));
+                res.unwrap();
+                let got: Vec<_> = grids
+                    .iter()
+                    .filter(|(name, _)| name.starts_with("native_mmv_mrow"))
+                    .collect();
+                if !untiled_int8 {
+                    assert!(got.is_empty(), "m = {m}: {got:?} with the route off");
+                    continue;
+                }
+                let want: Vec<(&str, [u32; 3])> = [16, 16, tail]
+                    .into_iter()
+                    .map(|rows| {
+                        let (name, _, outs) = crate::recorder::mmv_mrow_variant(
+                            &be_.cfg().kernels.vulkan,
+                            dt,
+                            rows,
+                            in_f,
+                            false,
+                            o4,
+                        )
+                        .expect("an int8 build for every chunk's row count");
+                        (name, [(out_f as u32).div_ceil(outs), 1, 1])
+                    })
+                    .collect();
+                assert_eq!(
+                    got.iter().map(|&&(n, g)| (n, g)).collect::<Vec<_>>(),
+                    want,
+                    "m = {m}: chunk dispatches"
+                );
+                // The full chunks are the m16 build, the tail is not.
+                assert!(
+                    want[0].0.ends_with("m16") && want[1].0 == want[0].0,
+                    "{want:?}"
+                );
+                assert!(!want[2].0.ends_with("m16"), "{want:?}");
+            }
+        }
     }
 
     /// Plan 23 S5i GPU verification on a real int8 MoE prefill:

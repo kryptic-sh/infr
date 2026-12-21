@@ -1530,6 +1530,32 @@ proving bit-identical wins across AMD RDNA2 iGPUs under AMD Windows and RADV,
 integrated Intel Xe1 under Mesa ANV, and NVIDIA MX550, while flat on discrete RX
 7900 XTX; [`perf/vulkan-q4k-packed-meta.md`](perf/vulkan-q4k-packed-meta.md)).
 
+`mmv_mrow.untiled_int8` keeps an int8 prefill phase int8 on a `Linear` the tiled
+tier cannot take. A weight whose `out_f` is not a multiple of 64 (Qwen3.5's
+`ssm_alpha` and `ssm_beta`, `out_f = 16`) has no tiled GEMM, and past the
+multi-row bands (more rows than `mmv_mrow.max_m`) it used to fall to the per-row
+f32 dequantising GEMV, so a prefill of more than `mmv_mrow.max_m` rows ran one
+f32 `Linear` among int8 ones and the plan 23 precision report called the phase
+"mixed Linear data types". On, the rows go through the int8 multi-row GEMV in
+chunks of `mmv_mrow.max_m` rows (the last chunk the remainder, whatever
+`mmv_mrow.min_m` says), after the same `quant_q8` activation pass the in-band
+arm runs; the chunks need each activation, scale and output offset to be a
+multiple of 256 bytes, and a shape that misses that keeps the per-row GEMV. The
+fp32 K-quant tile's demotion (`gemm.kq_fma`) takes this route off together with
+the in-band int8 GEMV, so on a device without a cooperative matrix tier this
+`Linear` no longer mixes an int8 prefill phase (a tileable `Linear` of another
+type, or an F16 or BF16 weight, can still run the f32 tile). On a
+cooperative-matrix device the route swaps an f32 `Linear` for an int8 one inside
+a phase that stays f16-operand mixed, so there it buys no consistency and is
+unmeasured. Off keeps the per-row f32 GEMV. Default: off; on for integrated
+Intel Xe1 under Mesa ANV (its `table.toml` row), the device class it was
+measured on.
+
+The A/Bs are the "`mmv_mrow.untiled_int8`" sections of
+[`perf/devices/xe1-anv.md`](perf/devices/xe1-anv.md) and
+[`perf/devices/mx550.md`](perf/devices/mx550.md); every other device, Raphael's
+RDNA2 iGPU among them, is unmeasured.
+
 `attn_nc_fa.pv_unroll8` picks the P·V loop of the non-coopmat flash prefill
 attention (`attn_nc_fa_hd128`, `_hd256`, `_hd512`, the path a device without a
 usable f16 cooperative matrix takes). On, it unrolls `PV_UNROLL` keys at a time

@@ -50,6 +50,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   on a shape gate), or an F32 weight computed in a narrower type, still mixes
   the phase.
 
+### Added
+
+- **Tuning parameter `mmv_mrow.untiled_int8` (default `false`; `true` on
+  integrated Intel Xe1 under Mesa ANV only; the NVIDIA MX550 row is held for an
+  accuracy margin): a quantised `Linear` the tiled GEMMs cannot take (`out_f`
+  not a multiple of 64) runs the int8 multi-row GEMV in chunks of
+  `mmv_mrow.max_m` rows past the multi-row bands, instead of the per-row f32
+  dequantising GEMV.** An int8 prefill of Qwen3.5-0.8B-Q4_K_M on more than
+  `mmv_mrow.max_m` rows ran `ssm_alpha` / `ssm_beta` (Q8_0, `out_f = 16`) on
+  that f32 GEMV among int8 `Linear`s, which plan 23's precision report calls
+  "mixed Linear data types". On a device without a cooperative matrix tier,
+  `prefill_is_f32_only` counts such a `Linear` as int8, and the fp32 K-quant
+  tile's demotion (`gemm.kq_fma`) takes this route off together with the in-band
+  int8 GEMV, so this `Linear` no longer mixes an int8 prefill phase (a tileable
+  `Linear` of another type, or an F16 or BF16 weight, can still run the f32
+  tile). On a cooperative-matrix device the route swaps an f32 `Linear` for an
+  int8 one inside a phase that stays f16-operand mixed, so it is off there until
+  measured. `INFR_TUNE=mmv_mrow.untiled_int8=true|false` sets it.
+
 ### Fixed
 
 - **The plan 23 tolerance gate scores a chunked prefill whose last chunk is

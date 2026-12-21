@@ -593,6 +593,9 @@ pub(crate) struct Tuning {
     pub mmv_o4_all_widths: bool,
     /// `mmv_mrow.q4k_packed_meta`: the Q4_K four-outputs builds take their packed-metadata twin.
     pub mmv_q4k_packed_meta: bool,
+    /// `mmv_mrow.untiled_int8`: a `Linear` past the multi-row bands that the tiled tier cannot
+    /// take runs the int8 multi-row GEMV in row chunks (`adapter::untiled_int8_chunk`).
+    pub mmv_mrow_untiled_int8: bool,
     /// `mmv_decode.enabled`: the legacy m=1 int8 decode GEMV (`native_mmv_*.comp`:
     /// `linear_mmv_at`, and `linear_add_mmv`), ANDed with the `kernels.vulkan.mmv_decode` and
     /// `kernels.vulkan.mmv` config keys at its call sites.

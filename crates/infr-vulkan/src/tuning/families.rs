@@ -880,6 +880,25 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.mmv_q4k_packed_meta = v.flag(),
     },
     Param {
+        family: "mmv_mrow",
+        name: "untiled_int8",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "a Linear past the multi-row bands (more rows than mmv_mrow.max_m) whose shape the \
+              tiled GEMMs cannot take (out_f not a multiple of 64) runs the int8 multi-row GEMV \
+              in row chunks, so an int8 prefill has no Linear on the f32 per-row GEMV; off keeps \
+              that GEMV",
+        rule: "false; true on integrated Intel Xe1 under Mesa ANV (its table.toml row), the \
+               device class it was measured on; the NVIDIA MX550 row is held for an accuracy \
+               margin; off elsewhere: unmeasured on the other non-coopmat devices (Raphael's \
+               RDNA2 iGPU among them), and on a cooperative-matrix device it swaps an f32 \
+               Linear for an int8 one inside a phase that stays f16-operand mixed",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.mmv_mrow_untiled_int8),
+        set: |t, _, v| t.mmv_mrow_untiled_int8 = v.flag(),
+    },
+    Param {
         family: "mmv_decode",
         name: "enabled",
         kind: Kind::Variant,

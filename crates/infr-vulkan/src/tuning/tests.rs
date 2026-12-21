@@ -483,6 +483,8 @@ fn defaults_are_the_pre_table_rules() {
             "{id}"
         );
         assert!(t.mmv_q4k_packed_meta, "{id}");
+        // Off by default; on only where the table's measured rows say so.
+        assert_eq!(t.mmv_mrow_untiled_int8, id == "intel-rplu-igpu-anv", "{id}");
         assert_eq!(t.attn_nc_fa_gqa_heads, 2, "{id}");
         assert_eq!(t.attn_nc_fa_rows, 32, "{id}");
         assert_eq!(t.attn_mrows_mode, super::AttnMrowsMode::Auto, "{id}");

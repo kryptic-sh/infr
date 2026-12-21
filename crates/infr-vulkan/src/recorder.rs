@@ -1074,6 +1074,18 @@ pub(crate) fn bda_weight_breaches(
 /// The maximum output-row count of a `[out_f, in_f]` weight per addressing unit. See [`OutRowChunk`].
 const BDA_CHUNK_ROW_ALIGN: usize = 64;
 
+/// A storage-buffer descriptor offset that is a multiple of this is valid on any device: it is the
+/// Vulkan spec's largest `minStorageBufferOffsetAlignment`.
+pub(crate) const STORAGE_OFFSET_ALIGN: usize = 256;
+
+/// The `(first row, row count)` of each chunk of `chunk` rows that `m` rows split into, the last
+/// one the remainder.
+pub(crate) fn row_chunks(m: usize, chunk: usize) -> impl Iterator<Item = (usize, usize)> {
+    (0..m)
+        .step_by(chunk)
+        .map(move |row0| (row0, chunk.min(m - row0)))
+}
+
 /// Workgroups one `native_gemm_kq_fma` dispatch records — row tiles × column tiles × k slices —
 /// or, as the error, that count when it is past `max_x`. The kernel recovers the flat id from
 /// `gl_WorkGroupID.x` alone (the k slice is the top of it), so this grid records through plain
@@ -2479,6 +2491,22 @@ impl<'a> Recorder<'a> {
             buffer: vb.buffer,
             offset: (elem_off as u64) * 4,
             range: vk::WHOLE_SIZE,
+        }
+    }
+
+    /// [`Self::vkb`] starting `byte_off` bytes into an ordinary activation buffer, for binding one
+    /// row-range of a batch. A non-zero offset must be a multiple of [`STORAGE_OFFSET_ALIGN`].
+    fn vkb_bytes(b: &dyn Buffer, byte_off: usize) -> vk::DescriptorBufferInfo {
+        if byte_off == 0 {
+            return Self::vkb(b);
+        }
+        assert!(
+            byte_off.is_multiple_of(STORAGE_OFFSET_ALIGN),
+            "row-range binding offset {byte_off} is not device-aligned"
+        );
+        vk::DescriptorBufferInfo {
+            offset: byte_off as u64,
+            ..Self::vkb_off(b, 0)
         }
     }
 
@@ -5597,7 +5625,73 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
+        self.linear_mmv_mrow_rows_at(
+            dtype, arena_addr, w_base, qa, dact, sact, residual, y, 0, rows, in_f, out_f,
+        );
+    }
+
+    /// [`Self::linear_mmv_mrow_at`] over `m` quantized rows in chunks of `chunk` rows (the last one
+    /// the remainder), for a batch longer than the m16 band's rows (`MROW_BANDS`): each chunk's
+    /// result is the one a call on just its rows gives.
+    ///
+    /// The chunks write disjoint row ranges of `y` and read disjoint ranges of `qa`, `dact` and
+    /// `sact`, so all but the first run with barriers suppressed ([`Self::suppress_sync`]); the
+    /// next unsuppressed dispatch fences the batch.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv_mrow_chunked_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        y: &dyn Buffer,
+        m: usize,
+        chunk: usize,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        debug_assert!(
+            !self.suppress.get(),
+            "the chunks' first dispatch must run unsuppressed to order after its producers, and \
+             turning suppression off afterwards would end a caller's batch early"
+        );
+        for (i, (row0, rows)) in row_chunks(m, chunk).enumerate() {
+            if i == 1 {
+                self.suppress_sync(true);
+            }
+            self.linear_mmv_mrow_rows_at(
+                dtype, arena_addr, w_base, qa, dact, sact, None, y, row0, rows, in_f, out_f,
+            );
+        }
+        self.suppress_sync(false);
+    }
+
+    /// One chunk of [`Self::linear_mmv_mrow_chunked_at`]: [`Self::linear_mmv_mrow_at`] over `rows`
+    /// rows starting at row `row0` of the quantized activations and of `y`. The kernel indexes both
+    /// from their bound offsets.
+    #[allow(clippy::too_many_arguments)]
+    fn linear_mmv_mrow_rows_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        row0: usize,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+    ) {
         debug_assert!((1..=16).contains(&rows));
+        debug_assert!(
+            row0 == 0 || residual.is_none(),
+            "a row range with a fused residual is not offset"
+        );
         debug_assert!(
             residual.is_none() || rows == 1,
             "fused residual is decode-only (rows=1)"
@@ -5633,16 +5727,17 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        let nblk = in_f / 32;
         let mut bufs = vec![
             Self::vkb(qa),
-            Self::vkb(qa),
-            Self::vkb(dact),
-            Self::vkb(sact),
+            Self::vkb_bytes(qa, row0 * in_f),
+            Self::vkb_bytes(dact, row0 * nblk * 2),
+            Self::vkb_bytes(sact, row0 * nblk * 2),
         ];
         if let Some(r) = residual {
             bufs.push(Self::vkb(r));
         }
-        bufs.push(Self::vkb(y));
+        bufs.push(Self::vkb_bytes(y, row0 * out_f * 4));
         self.math(om::int8(Q8_PLAIN));
         self.dispatch_wide(k, &bufs, 1, &push, groups);
     }

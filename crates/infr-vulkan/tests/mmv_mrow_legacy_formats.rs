@@ -1,6 +1,8 @@
 //! Host-reference parity for the LEGACY 32-block int8 dp4a GEMV arms — Q5_0, Q4_1, Q5_1, IQ4_NL
 //! (`native_mmv_mrow.comp`'s `FMT_Q5_0`/`FMT_Q4_1`/… `wdec`s). Q8_0 and Q4_0 are held to their
-//! bound by `kernel_precision`'s `int8_mmv` cases (plan 23 S5e), at both block parities.
+//! bound by `kernel_precision`'s `int8_mmv` cases (plan 23 S5e), at both block parities. The one
+//! Q8_0 test here, `mmv_mrow_chunked_rows_match_host_reference_and_separate_calls`, covers the
+//! chunked row ranges of `Recorder::linear_mmv_mrow_chunked_at`, not the weight decode.
 //!
 //! Same technique as `mmv_mw_parity`'s Q2_K/Q3_K/Q5_K host references, and for the same reason: the
 //! shader unpacks these blocks WORD-parallel (aligned/funnel-shifted u32 loads, nibble masks, SWAR
@@ -236,6 +238,148 @@ fn mmv_mrow_legacy_formats_match_host_reference() {
         }
     }
     println!("legacy 32-block int8 mrow == from-scratch host reference (worst {worst:.2e})");
+}
+
+/// A Q8_0 `Linear` of more rows than the kernel's band takes the int8 multi-row GEMV in chunks
+/// (`Recorder::linear_mmv_mrow_chunked_at`, the route `mmv_mrow.untiled_int8` turns on), each chunk
+/// reading its own rows of the one quantized activation and writing its own rows of `y`. One
+/// recording must (a) match the host reference within the bound above and (b) match, bit for bit,
+/// separate calls on each chunk's own buffers: a wrong row offset on any of `qa`, `dact`, `sact`
+/// or `y` reads or writes the wrong rows. It drives the recorder directly, so it runs on the
+/// device `INFR_DEV` picks whatever `mmv_mrow.untiled_int8` says.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn mmv_mrow_chunked_rows_match_host_reference_and_separate_calls() {
+    let be = VulkanBackend::new().unwrap();
+    let (dt, in_f, out_f, chunk) = (DType::Q8_0, 1024usize, 16usize, 16usize);
+    let nblk = in_f / 32;
+    let read = |b: &dyn infr_core::backend::Buffer, n: usize| -> Vec<u8> {
+        let mut out = vec![0u8; n];
+        be.download(b, &mut out).unwrap();
+        out
+    };
+    let src = make_weights(dt, in_f * out_f / 32);
+    let (arena, addr) = be.alloc_arena_bda(src.len()).unwrap();
+    be.upload(arena.as_ref(), &src).unwrap();
+    // 33 and 180 rows leave a one-row and a four-row tail.
+    for m in [33usize, 180] {
+        let xs: Vec<f32> = (0..m * in_f)
+            .map(|i| ((i % 97) as f32 - 48.0) * 0.021 + ((i / in_f) as f32) * 0.013)
+            .collect();
+        let x = be.alloc(m * in_f * 4, BufferUsage::Activations).unwrap();
+        be.upload(x.as_ref(), bytemuck::cast_slice(&xs)).unwrap();
+        let qa = be.alloc(m * in_f, BufferUsage::Activations).unwrap();
+        let dact = be.alloc(m * nblk * 2, BufferUsage::Activations).unwrap();
+        let sact = be.alloc(m * nblk * 2, BufferUsage::Activations).unwrap();
+        let y = be.alloc(m * out_f * 4, BufferUsage::Activations).unwrap();
+        let rec = be.recorder().unwrap();
+        rec.quant_q8(
+            x.as_ref(),
+            qa.as_ref(),
+            dact.as_ref(),
+            sact.as_ref(),
+            m,
+            in_f,
+        );
+        rec.linear_mmv_mrow_chunked_at(
+            dt,
+            addr,
+            0,
+            qa.as_ref(),
+            dact.as_ref(),
+            sact.as_ref(),
+            y.as_ref(),
+            m,
+            chunk,
+            in_f,
+            out_f,
+        );
+        rec.finish().unwrap();
+        let qa_b = read(qa.as_ref(), m * in_f);
+        let dact_b = read(dact.as_ref(), m * nblk * 2);
+        let sact_b = read(sact.as_ref(), m * nblk * 2);
+        let got: Vec<f32> =
+            bytemuck::cast_slice::<u8, f32>(&read(y.as_ref(), m * out_f * 4)).to_vec();
+
+        // (a) The host reference over the GPU's own quantized activations: a Q8_0 block is an f16
+        // scale then 32 signed codes.
+        let f16s = |b: &[u8]| -> Vec<f64> {
+            b.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| f16v(c[0], c[1]) as f64)
+                .collect()
+        };
+        // Q8_0 has no min term, so the activation sums (`sact`) do not enter.
+        let da_h = f16s(&dact_b);
+        let mut worst_abs = 0f64;
+        let mut sumsq = 0f64;
+        for r in 0..m {
+            for o in 0..out_f {
+                let mut acc = 0f64;
+                for s in 0..nblk {
+                    let bd = (o * nblk + s) * blk_bytes(dt);
+                    let d = f16v(src[bd], src[bd + 1]) as f64;
+                    let dp: i64 = (0..32)
+                        .map(|j| {
+                            src[bd + 2 + j] as i8 as i64 * qa_b[r * in_f + s * 32 + j] as i8 as i64
+                        })
+                        .sum();
+                    acc += d * da_h[r * nblk + s] * dp as f64;
+                }
+                worst_abs =
+                    infr_testkit::nan_max64(worst_abs, (got[r * out_f + o] as f64 - acc).abs());
+                sumsq += acc * acc;
+            }
+        }
+        let rms = (sumsq / (m * out_f) as f64).sqrt();
+        assert!(rms > 0.0, "m = {m}: the reference is all zeros");
+        println!("  chunked m{m}: worst |Δ| {worst_abs:.3e} / out-RMS {rms:.3e}");
+        assert!(
+            worst_abs / rms < 2e-3,
+            "m = {m}: chunked int8 mrow diverges from the host reference ({:.2e} of the output RMS)",
+            worst_abs / rms
+        );
+
+        // (b) Separate calls, each on its own chunk-sized buffers holding that chunk's rows.
+        for row0 in (0..m).step_by(chunk) {
+            let rows = chunk.min(m - row0);
+            let up = |bytes: &[u8]| {
+                let b = be.alloc(bytes.len(), BufferUsage::Activations).unwrap();
+                be.upload(b.as_ref(), bytes).unwrap();
+                b
+            };
+            let qa_c = up(&qa_b[row0 * in_f..(row0 + rows) * in_f]);
+            let dact_c = up(&dact_b[row0 * nblk * 2..(row0 + rows) * nblk * 2]);
+            let sact_c = up(&sact_b[row0 * nblk * 2..(row0 + rows) * nblk * 2]);
+            let y_c = be
+                .alloc(rows * out_f * 4, BufferUsage::Activations)
+                .unwrap();
+            let rec = be.recorder().unwrap();
+            rec.linear_mmv_mrow_at(
+                dt,
+                addr,
+                0,
+                qa_c.as_ref(),
+                dact_c.as_ref(),
+                sact_c.as_ref(),
+                None,
+                y_c.as_ref(),
+                rows,
+                in_f,
+                out_f,
+            );
+            rec.finish().unwrap();
+            let want = read(y_c.as_ref(), rows * out_f * 4);
+            let have = bytemuck::cast_slice::<f32, u8>(&got[row0 * out_f..(row0 + rows) * out_f]);
+            assert_eq!(
+                have,
+                &want[..],
+                "m = {m}: chunk at row {row0} ({rows} rows) differs from a separate call"
+            );
+        }
+    }
+    println!("chunked int8 mrow == host reference == separate per-chunk calls");
 }
 
 /// From-scratch host decode of a 32-element sub-block of `Q2_0` (18-byte, 64-element block) or

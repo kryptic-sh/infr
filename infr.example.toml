@@ -427,6 +427,12 @@ act_recycle_mb = 64
 # multi-row GEMV. Unqualified ("mmv_mrow.prefill_int8") sets every format.
 # Default: true for all 14 formats.
 # "mmv_mrow.prefill_int8@q4_k" = true
+# Whether a Linear past the multi-row bands whose shape the tiled GEMMs cannot take
+# (out_f not a multiple of 64) runs the int8 multi-row GEMV in row chunks instead of
+# the per-row f32 GEMV, so an int8 prefill has no f32 Linear. Default: false; true on
+# integrated Intel Xe1 under Mesa ANV only (the NVIDIA MX550 row is held for an accuracy
+# margin).
+# "mmv_mrow.untiled_int8" = true
 # Non-coopmat dp4a K-quant prefill GEMM row floor (`m > dp4a_kq_min_rows`, 1..=4096).
 # "gemm.dp4a_kq_min_rows" = 64
 # Whether the non-coopmat tier's int8 prefill GEMMs of a weight format run on two

@@ -1348,6 +1348,74 @@ device: the RADV entries' scopes do not cover them. With the S8 entries above,
 both devices log `known, B-PLAN23-S7-FINDINGS` for every `gemma3-1b` cell above
 and no `STALE:`.
 
+#### int8 against f32 `kq_warp`, per prompt (2026-12-21)
+
+`gemv.kq_warp_act=int8` (since renamed `exp_int8`) against `f32` (the default),
+each scored against the f32 CPU reference on the office-infr machine, on a
+pre-rename build whose kernel sources equal those of the commit that added the
+`exp_native_gemv_kq_warp_*` kernels, apart from the `exp_` rename and
+comment-only edits, `INFR_TOL_REFCACHE=on`. The gate logs are
+`~/infr-logs/int8-warp/gate-{Vulkan0,Vulkan1}-{int8,f32}.log` on that machine;
+the per-prompt comparison is read from them. Prefill was unchanged except the
+`gpu-ub32` prompt 1 tail chunk, so the prefill rows that read 1.00× on all three
+metrics are left out. Each cell is int8 → f32, with the int8-over-f32 factor in
+parentheses. `Vulkan0` is the Xe1 (Mesa ANV), `Vulkan1` the MX550 (NVIDIA
+proprietary). The gemma3-1b rows are `gpu` decode, without a factor.
+
+**Xe1 (`Vulkan0`)**
+
+| Model         | Config   | Prompt | Phase   | KL worst, int8 → f32             | KL mean, int8 → f32              | top-k cos worst, int8 → f32 |
+| ------------- | -------- | ------ | ------- | -------------------------------- | -------------------------------- | --------------------------- |
+| ernie-0.3b-q4 | gpu      | p0     | decode  | 1.168e-02 → 2.585e-03 (4.52×)    | 1.581e-03 → 4.789e-04 (3.30×)    | 0.995232 → 0.999300         |
+| ernie-0.3b-q4 | gpu      | p1     | decode  | 4.131e-03 → 1.533e-05 (269.47×)  | 1.324e-03 → 2.108e-06 (628.18×)  | 0.995633 → 0.999984         |
+| ernie-0.3b-q4 | gpu      | p2     | decode  | 7.750e-03 → 4.235e-05 (183.01×)  | 1.793e-03 → 2.660e-06 (673.96×)  | 0.994666 → 0.999991         |
+| ernie-0.3b-q4 | gpu-ub32 | p0     | decode  | 1.168e-02 → 2.585e-03 (4.52×)    | 1.581e-03 → 4.789e-04 (3.30×)    | 0.995232 → 0.999300         |
+| ernie-0.3b-q4 | gpu-ub32 | p1     | decode  | 7.967e-03 → 2.704e-05 (294.65×)  | 1.637e-03 → 5.529e-06 (296.13×)  | 0.991459 → 0.999988         |
+| ernie-0.3b-q4 | gpu-ub32 | p2     | decode  | 5.293e-03 → 1.536e-05 (344.63×)  | 1.215e-03 → 1.575e-06 (771.18×)  | 0.998625 → 0.999996         |
+| qwen3-0.6b    | gpu      | p0     | decode  | 6.264e-03 → 5.174e-04 (12.11×)   | 6.855e-04 → 1.819e-04 (3.77×)    | 0.996009 → 0.999701         |
+| qwen3-0.6b    | gpu      | p1     | decode  | 2.466e-03 → 4.100e-06 (601.41×)  | 1.020e-03 → 7.829e-07 (1302.91×) | 0.998102 → 0.999997         |
+| qwen3-0.6b    | gpu      | p2     | decode  | 6.475e-03 → 6.693e-06 (967.41×)  | 1.049e-03 → 1.299e-06 (807.58×)  | 0.995641 → 0.999994         |
+| qwen3-0.6b    | gpu-ub32 | p0     | decode  | 6.264e-03 → 5.174e-04 (12.11×)   | 6.855e-04 → 1.819e-04 (3.77×)    | 0.996009 → 0.999701         |
+| qwen3-0.6b    | gpu-ub32 | p1     | decode  | 3.151e-03 → 5.076e-06 (620.82×)  | 9.858e-04 → 5.703e-07 (1728.64×) | 0.997470 → 0.999996         |
+| qwen3-0.6b    | gpu-ub32 | p1     | prefill | 8.663e-06 → 3.468e-06 (2.50×)    | 8.060e-07 → 5.269e-07 (1.53×)    | 0.999998 → 0.999998         |
+| qwen3-0.6b    | gpu-ub32 | p2     | decode  | 1.223e-02 → 4.312e-06 (2836.28×) | 1.096e-03 → 1.025e-06 (1069.26×) | 0.991097 → 0.999999         |
+| qwen35-0.8b   | gpu      | p0     | decode  | 1.136e-03 → 2.664e-04 (4.26×)    | 2.343e-04 → 5.961e-05 (3.93×)    | 0.998574 → 0.999742         |
+| qwen35-0.8b   | gpu      | p1     | decode  | 9.536e-03 → 1.345e-03 (7.09×)    | 1.002e-03 → 2.574e-04 (3.89×)    | 0.998724 → 0.999115         |
+| qwen35-0.8b   | gpu      | p2     | decode  | 1.556e-03 → 8.279e-04 (1.88×)    | 3.481e-04 → 1.132e-04 (3.08×)    | 0.998727 → 0.999307         |
+| qwen35-0.8b   | gpu-ub32 | p0     | decode  | 1.136e-03 → 2.664e-04 (4.26×)    | 2.343e-04 → 5.961e-05 (3.93×)    | 0.998574 → 0.999742         |
+| qwen35-0.8b   | gpu-ub32 | p1     | decode  | 4.213e-03 → 1.260e-03 (3.34×)    | 1.070e-03 → 2.134e-04 (5.02×)    | 0.996988 → 0.999680         |
+| qwen35-0.8b   | gpu-ub32 | p1     | prefill | 1.130e-04 → 7.678e-05 (1.47×)    | 4.642e-06 → 3.473e-06 (1.34×)    | 0.999998 → 0.999998         |
+| qwen35-0.8b   | gpu-ub32 | p2     | decode  | 3.291e-03 → 5.599e-04 (5.88×)    | 4.200e-04 → 1.088e-04 (3.86×)    | 0.996424 → 0.999661         |
+| gemma3-1b     | gpu      | p0     | decode  | 6.724e-3 → 7.921e-3              | 3.683e-3 → 3.251e-3              | 0.997347 → 0.996393         |
+| gemma3-1b     | gpu      | p1     | decode  | 3.614e-1 → 5.336e-2              | 4.157e-2 → 7.765e-3              | 0.654784 → 0.934205         |
+| gemma3-1b     | gpu      | p2     | decode  | 1.492e-3 → 2.243e-3              | 1.951e-4 → 1.959e-4              | 0.999722 → 0.999390         |
+
+**MX550 (`Vulkan1`)**
+
+| Model         | Config   | Prompt | Phase  | KL worst, int8 → f32           | KL mean, int8 → f32           | top-k cos worst, int8 → f32 |
+| ------------- | -------- | ------ | ------ | ------------------------------ | ----------------------------- | --------------------------- |
+| ernie-0.3b-q4 | gpu      | p0     | decode | 1.076e-02 → 3.670e-03 (2.93×)  | 2.107e-03 → 6.138e-04 (3.43×) | 0.996652 → 0.998896         |
+| ernie-0.3b-q4 | gpu      | p1     | decode | 8.646e-03 → 3.231e-03 (2.68×)  | 2.357e-03 → 9.368e-04 (2.52×) | 0.992609 → 0.997884         |
+| ernie-0.3b-q4 | gpu      | p2     | decode | 5.451e-03 → 1.581e-03 (3.45×)  | 1.609e-03 → 3.677e-04 (4.38×) | 0.995004 → 0.999422         |
+| ernie-0.3b-q4 | gpu-ub32 | p0     | decode | 1.076e-02 → 3.670e-03 (2.93×)  | 2.107e-03 → 6.138e-04 (3.43×) | 0.996652 → 0.998896         |
+| ernie-0.3b-q4 | gpu-ub32 | p1     | decode | 3.517e-02 → 3.124e-03 (11.26×) | 3.161e-03 → 9.304e-04 (3.40×) | 0.967197 → 0.997979         |
+| ernie-0.3b-q4 | gpu-ub32 | p2     | decode | 6.543e-03 → 2.238e-03 (2.92×)  | 1.677e-03 → 3.847e-04 (4.36×) | 0.995460 → 0.999303         |
+| qwen3-0.6b    | gpu      | p0     | decode | 2.017e-03 → 7.489e-04 (2.69×)  | 4.830e-04 → 1.658e-04 (2.91×) | 0.998464 → 0.999490         |
+| qwen3-0.6b    | gpu      | p1     | decode | 1.375e-02 → 1.112e-03 (12.36×) | 1.692e-03 → 2.872e-04 (5.89×) | 0.993650 → 0.999402         |
+| qwen3-0.6b    | gpu      | p2     | decode | 7.508e-03 → 1.939e-03 (3.87×)  | 1.247e-03 → 5.039e-04 (2.47×) | 0.993166 → 0.998814         |
+| qwen3-0.6b    | gpu-ub32 | p0     | decode | 2.017e-03 → 7.489e-04 (2.69×)  | 4.830e-04 → 1.658e-04 (2.91×) | 0.998464 → 0.999490         |
+| qwen3-0.6b    | gpu-ub32 | p1     | decode | 2.321e-03 → 1.126e-03 (2.06×)  | 1.120e-03 → 2.905e-04 (3.86×) | 0.998325 → 0.999380         |
+| qwen3-0.6b    | gpu-ub32 | p2     | decode | 1.363e-02 → 1.991e-03 (6.84×)  | 1.521e-03 → 5.444e-04 (2.79×) | 0.989989 → 0.997608         |
+| qwen35-0.8b   | gpu      | p0     | decode | 1.576e-03 → 2.701e-04 (5.83×)  | 1.933e-04 → 4.836e-05 (4.00×) | 0.998198 → 0.999701         |
+| qwen35-0.8b   | gpu      | p1     | decode | 4.738e-03 → 1.941e-03 (2.44×)  | 1.304e-03 → 4.439e-04 (2.94×) | 0.995875 → 0.998692         |
+| qwen35-0.8b   | gpu      | p2     | decode | 1.477e-03 → 9.784e-04 (1.51×)  | 3.852e-04 → 2.234e-04 (1.72×) | 0.998828 → 0.999063         |
+| qwen35-0.8b   | gpu-ub32 | p0     | decode | 1.576e-03 → 2.701e-04 (5.83×)  | 1.933e-04 → 4.836e-05 (4.00×) | 0.998198 → 0.999701         |
+| qwen35-0.8b   | gpu-ub32 | p1     | decode | 3.952e-03 → 1.399e-03 (2.82×)  | 1.088e-03 → 4.064e-04 (2.68×) | 0.997070 → 0.999116         |
+| qwen35-0.8b   | gpu-ub32 | p2     | decode | 3.888e-03 → 1.455e-03 (2.67×)  | 5.625e-04 → 2.603e-04 (2.16×) | 0.996769 → 0.998496         |
+| gemma3-1b     | gpu      | p0     | decode | 2.973e-2 → 2.312e-2            | 2.275e-3 → 3.423e-3           | 0.985439 → 0.989099         |
+| gemma3-1b     | gpu      | p1     | decode | 6.726e-2 → 8.697e-2            | 8.504e-3 → 1.083e-2           | 0.955629 → 0.966636         |
+| gemma3-1b     | gpu      | p2     | decode | 3.478e-3 → 7.534e-3            | 6.659e-4 → 6.015e-4           | 0.999172 → 0.995531         |
+
 ### linux-9060xt: RX 9060 XT RADV (2026-12-12)
 
 Run:

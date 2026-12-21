@@ -791,6 +791,8 @@ fn kq_warp_gemv_and_mrow_parity() {
         let cfg = infr_testkit::gpu_env::env_config_with_tune(&[
             ("gemv.kq_warp", "true"),
             ("gemv.kq_warp_rows", nr),
+            // Pin f32 so no row or override moves the route off the F32 kernels under test.
+            ("gemv.kq_warp_act", "f32"),
         ]);
         let Some(abe) =
             infr_testkit::gpu_or_skip(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
@@ -828,5 +830,339 @@ fn kq_warp_gemv_and_mrow_parity() {
             );
         }
         println!("adapter gemv.kq_warp=true nr={nr}: OK ({built:?})");
+    }
+}
+
+/// The int8 activations `quant_q8` wrote for `rows` rows of `x`, read back from the device:
+/// `(qa codes, dact scales)`, each row `in_f` codes and `in_f / 32` scales.
+fn quantize_rows(be: &VulkanBackend, x: &[f32], rows: usize, in_f: usize) -> (Vec<u8>, Vec<u8>) {
+    let nblk = in_f / 32;
+    let xb = upload(be, bytemuck::cast_slice(x), BufferUsage::Activations);
+    let qa = be.alloc(rows * in_f, BufferUsage::Activations).unwrap();
+    let dact = be.alloc(rows * nblk * 2, BufferUsage::Activations).unwrap();
+    let sact = be.alloc(rows * nblk * 2, BufferUsage::Activations).unwrap();
+    let rec = be.recorder().unwrap();
+    rec.quant_q8(
+        xb.as_ref(),
+        qa.as_ref(),
+        dact.as_ref(),
+        sact.as_ref(),
+        rows,
+        in_f,
+    );
+    rec.finish().unwrap();
+    let mut qa_h = vec![0u8; rows * in_f];
+    let mut da_h = vec![0u8; rows * nblk * 2];
+    be.download(qa.as_ref(), &mut qa_h).unwrap();
+    be.download(dact.as_ref(), &mut da_h).unwrap();
+    (qa_h, da_h)
+}
+
+/// One row's activations as the kernel sees them: code times its block's scale, in f64.
+fn dequant_activations(qa: &[u8], dact: &[u8]) -> Vec<f64> {
+    qa.iter()
+        .enumerate()
+        .map(|(i, &q)| {
+            let d = half::f16::from_le_bytes([dact[i / 32 * 2], dact[i / 32 * 2 + 1]]);
+            f64::from(d) * f64::from(q as i8)
+        })
+        .collect()
+}
+
+/// GPU parity for the int8 build of the 1-warp K-quant decode GEMV
+/// (`native_gemv_kq_warp.comp -DINT8`) and its multi-row MTP-verify twin:
+/// 1. `linear_exp_kq_warp_i8_nr` matches an f64 host reference computed from the exact `qa`/`dact`
+///    bytes `quant_q8` wrote and the dequantized weights, for Q4_K and Q6_K, NR = 2 and 4,
+///    res = false and true, over shapes with an odd superblock count, an odd (and nonzero)
+///    `w_base`, an `out_f` that leaves a tail workgroup, and a multi-superblock row.
+/// 2. `linear_exp_kq_warp_mrow_i8_nr` (rows = 2, 4, 7) is host-correct and bit-identical, row for
+///    row, to `linear_exp_kq_warp_i8_nr` on the same row's codes.
+///
+/// The bound is relative to the sum of the products' magnitudes: the integer dots are exact, so
+/// what is left is f32 rounding of the scale products and the accumulation.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn kq_warp_i8_gemv_and_mrow_parity() {
+    let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(std::sync::Arc::new(
+        infr_testkit::gpu_env::env_config_with_tune(&[]),
+    ))) else {
+        eprintln!("skip: no Vulkan device");
+        return;
+    };
+    if !be.capabilities().i8_dot {
+        eprintln!("skip: device lacks an accelerated int8 dot");
+        return;
+    }
+    const REL: f64 = 2e-5;
+    const MAX_ROWS: usize = 7;
+    let mut checked = 0usize;
+    // (in_f, out_f, w_base): 768 is three superblocks (odd), w_base 256 puts a Q6_K row on an odd
+    // 210-byte superblock, 13 and 257 leave tails at both NR.
+    let shapes = [
+        (256usize, 13usize, 0usize),
+        (768, 257, 256),
+        (1024, 64, 256),
+        (1536, 37, 256),
+        (3072, 13, 0),
+    ];
+    for dt in [DType::Q4K, DType::Q6K] {
+        for (in_f, out_f, w_base) in shapes {
+            let n = w_base + in_f * out_f;
+            let bank = synth(dt, n, 0x5d ^ (in_f * out_f) as u64 ^ dt as u64);
+            let wq = infr_gguf::dequant::dequant_block(dt, &bank).unwrap();
+            let w = upload(&be, &pad_to_u32_align(&bank), BufferUsage::Weights);
+            let mut rng = Rng(rngr::Lcg64::new(23 + in_f as u64 + out_f as u64));
+            let xv: Vec<f32> = (0..MAX_ROWS * in_f).map(|_| rng.f32()).collect();
+            let rv: Vec<f32> = (0..out_f).map(|_| rng.f32()).collect();
+            let r = upload(&be, bytemuck::cast_slice(&rv), BufferUsage::Activations);
+            let nblk = in_f / 32;
+            let (qa_all, da_all) = quantize_rows(&be, &xv, MAX_ROWS, in_f);
+            let row_bytes = |r: usize| {
+                (
+                    &qa_all[r * in_f..(r + 1) * in_f],
+                    &da_all[r * nblk * 2..(r + 1) * nblk * 2],
+                )
+            };
+            let host = |row: usize, o: usize, res: bool| -> (f64, f64) {
+                let (qa, da) = row_bytes(row);
+                let xhat = dequant_activations(qa, da);
+                let wrow = &wq[w_base + o * in_f..w_base + (o + 1) * in_f];
+                let prods: Vec<f64> = wrow.iter().zip(&xhat).map(|(a, b)| *a as f64 * b).collect();
+                let mag: f64 = prods.iter().map(|p| p.abs()).sum();
+                let add = if res { rv[o] as f64 } else { 0.0 };
+                (
+                    prods.iter().sum::<f64>() + add,
+                    REL * (mag + add.abs()) + 1e-6,
+                )
+            };
+
+            // Decode: every row, both NR, with and without the residual.
+            let mut decoded = std::collections::HashMap::new();
+            for row in 0..MAX_ROWS {
+                let (qa, da) = row_bytes(row);
+                let qab = upload(&be, qa, BufferUsage::Activations);
+                let dab = upload(&be, da, BufferUsage::Activations);
+                for nr in [2usize, 4] {
+                    for res in [false, true] {
+                        let y = be.alloc(out_f * 4, BufferUsage::Activations).unwrap();
+                        let rec = be.recorder().unwrap();
+                        rec.linear_exp_kq_warp_i8_nr(
+                            dt,
+                            w.as_ref(),
+                            w_base,
+                            qab.as_ref(),
+                            dab.as_ref(),
+                            res.then_some(r.as_ref()),
+                            y.as_ref(),
+                            in_f,
+                            out_f,
+                            nr,
+                        );
+                        rec.finish().unwrap();
+                        let mut got = vec![0f32; out_f];
+                        be.download(y.as_ref(), bytemuck::cast_slice_mut(&mut got))
+                            .unwrap();
+                        for (o, g) in got.iter().enumerate() {
+                            let (want, tol) = host(row, o, res);
+                            assert!(
+                                (*g as f64 - want).abs() <= tol,
+                                "kq_warp_i8 {dt:?} {in_f}x{out_f} w_base {w_base} nr {nr} \
+                                 res {res} row {row}: out {o} got {g} want {want} (tol {tol})"
+                            );
+                            checked += 1;
+                        }
+                        if !res {
+                            decoded.insert((row, nr), got);
+                        }
+                    }
+                }
+            }
+
+            // Verify twin: host-correct, and the decode kernel's bits row for row.
+            for nr in [2usize, 4] {
+                for rows in [2usize, 4, 7] {
+                    let qab = upload(&be, &qa_all[..rows * in_f], BufferUsage::Activations);
+                    let dab = upload(&be, &da_all[..rows * nblk * 2], BufferUsage::Activations);
+                    let y = be
+                        .alloc(rows * out_f * 4, BufferUsage::Activations)
+                        .unwrap();
+                    let rec = be.recorder().unwrap();
+                    rec.linear_exp_kq_warp_mrow_i8_nr(
+                        dt,
+                        w.as_ref(),
+                        w_base,
+                        qab.as_ref(),
+                        dab.as_ref(),
+                        y.as_ref(),
+                        rows,
+                        in_f,
+                        out_f,
+                        nr,
+                    );
+                    rec.finish().unwrap();
+                    let mut got = vec![0f32; rows * out_f];
+                    be.download(y.as_ref(), bytemuck::cast_slice_mut(&mut got))
+                        .unwrap();
+                    for row in 0..rows {
+                        for o in 0..out_f {
+                            let g = got[row * out_f + o];
+                            let (want, tol) = host(row, o, false);
+                            assert!(
+                                (g as f64 - want).abs() <= tol,
+                                "kq_warp_mrow_i8 {dt:?} {in_f}x{out_f} w_base {w_base} nr {nr} \
+                                 rows {rows}: ({row},{o}) got {g} want {want} (tol {tol})"
+                            );
+                            let d = decoded[&(row, nr)][o];
+                            assert_eq!(
+                                g.to_bits(),
+                                d.to_bits(),
+                                "kq_warp_mrow_i8 {dt:?} {in_f}x{out_f} w_base {w_base} nr {nr} \
+                                 rows {rows}: ({row},{o}) mrow {g} != decode {d}"
+                            );
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+            println!("kq_warp_i8 {dt:?} {in_f}x{out_f} w_base {w_base}: OK");
+        }
+    }
+    // The loops ran: a guard that matched nothing would pass vacuously.
+    assert!(checked > 10_000, "only {checked} outputs were compared");
+    println!("kq_warp_i8: {checked} outputs compared");
+}
+
+/// `gemv.kq_warp_act` through the adapter: `exp_int8` builds only the `exp_*_i8_*` kernels of the
+/// 1-warp K-quant GEMV for a one-row `Linear`, the same with its residual `Add` fused, and an
+/// MTP-verify batch, and the precision log files them as Int8; `f32` builds only the F32 ones and
+/// files F32.
+/// The kernel names are the dispatch the recorder chose, not an output comparison.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn kq_warp_act_selects_the_kernel_family_through_the_adapter() {
+    use infr_core::graph::{Graph, Op};
+    use infr_core::precision::{Math, Phase};
+    use infr_core::tensor::TensorDesc;
+    let (m_verify, in_f, out_f) = (4usize, 512usize, 37usize);
+    for act in ["exp_int8", "f32"] {
+        let cfg = infr_testkit::gpu_env::env_config_with_tune(&[
+            ("gemv.kq_warp", "true"),
+            ("gemv.kq_warp_rows", "2"),
+            ("gemv.kq_warp_act", act),
+            ("gemv.kq_fma", "false"),
+            ("mmv_mw.decode_int8", "true"),
+            ("mmv_mw.min_elems", "0"),
+        ]);
+        let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+        else {
+            return;
+        };
+        if act == "exp_int8" && !be.capabilities().i8_dot {
+            eprintln!("skip int8: device lacks an accelerated int8 dot");
+            continue;
+        }
+        be.record_precision();
+        be.op_phase(Phase::Decode);
+        for dt in [DType::Q4K, DType::Q6K] {
+            let case = infr_testkit::LinearCase::new(dt, m_verify, in_f, out_f).with_seed(0x77);
+            let (w_bytes, x) = infr_testkit::case_inputs(case);
+            run_linear(&be, dt, &w_bytes, &x, (m_verify, in_f, out_f), true);
+            run_linear(&be, dt, &w_bytes, &x[..in_f], (1, in_f, out_f), false);
+            // `Linear` then `Add` of its output: the fused residual build.
+            let mut g = Graph::new();
+            let xid = g.input(TensorDesc::new(vec![1, in_f], DType::F32));
+            let wid = g.weight(TensorDesc::new(vec![out_f, in_f], dt));
+            let rid = g.input(TensorDesc::new(vec![1, out_f], DType::F32));
+            let lin = g.internal(TensorDesc::new(vec![1, out_f], DType::F32));
+            let out = g.output(TensorDesc::new(vec![1, out_f], DType::F32));
+            g.push(Op::Linear {
+                x: xid,
+                weight: wid,
+                dst: lin,
+                m: 1,
+                in_f: in_f as u32,
+                out_f: out_f as u32,
+                w_off: 0,
+            });
+            g.push(Op::Add {
+                a: rid,
+                b: lin,
+                dst: out,
+                n: out_f as u32,
+            });
+            infr_testkit::run_graph(
+                &be,
+                &g,
+                &[
+                    (xid, infr_testkit::f32_bytes(&x[..in_f])),
+                    (wid, w_bytes.clone()),
+                    (rid, infr_testkit::f32_bytes(&vec![0.5; out_f])),
+                ],
+                out,
+                out_f,
+            );
+        }
+        // The experimental int8 builds carry an `exp_` prefix on top of the
+        // family name, so the family test strips it first.
+        let is_kq_warp = |n: &str| {
+            n.strip_prefix("exp_")
+                .unwrap_or(n)
+                .starts_with("native_gemv_kq_warp")
+        };
+        let built: Vec<&str> = be
+            .built_kernel_names()
+            .into_iter()
+            .filter(|n| is_kq_warp(n))
+            .collect();
+        let is_i8 = |n: &str| n.contains("_i8_");
+        let want: Vec<&str> = if act == "exp_int8" {
+            vec![
+                "exp_native_gemv_kq_warp_i8_q4k",
+                "exp_native_gemv_kq_warp_i8_q4k_res",
+                "exp_native_gemv_kq_warp_mrow_i8_q4k",
+                "exp_native_gemv_kq_warp_i8_q6k",
+                "exp_native_gemv_kq_warp_i8_q6k_res",
+                "exp_native_gemv_kq_warp_mrow_i8_q6k",
+            ]
+        } else {
+            vec![
+                "native_gemv_kq_warp_q4k",
+                "native_gemv_kq_warp_q4k_res",
+                "native_gemv_kq_warp_mrow_q4k",
+                "native_gemv_kq_warp_q6k",
+                "native_gemv_kq_warp_q6k_res",
+                "native_gemv_kq_warp_mrow_q6k",
+            ]
+        };
+        for n in &want {
+            assert!(
+                built.contains(n),
+                "gemv.kq_warp_act={act}: no {n} in {built:?}"
+            );
+        }
+        assert!(
+            built.iter().all(|n| is_i8(n) == (act == "exp_int8")),
+            "gemv.kq_warp_act={act}: built the other family too: {built:?}"
+        );
+        let report = be.precision();
+        let math = |m: &Math| m.to_string();
+        let kq: Vec<(String, &str)> = report
+            .decode
+            .kernels
+            .iter()
+            .filter(|(_, _, k)| is_kq_warp(k))
+            .map(|(_, m, k)| (math(m), *k))
+            .collect();
+        for n in &want {
+            assert!(
+                kq.iter().any(|(_, k)| k == n),
+                "gemv.kq_warp_act={act}: {n} was not filed as dispatched: {kq:?}"
+            );
+        }
+        let want_math = if act == "exp_int8" { "Int8/b32" } else { "F32" };
+        for (m, k) in &kq {
+            assert_eq!(m, want_math, "gemv.kq_warp_act={act}: {k} declared {m}");
+        }
+        println!("gemv.kq_warp_act={act}: built {built:?}, filed {kq:?}");
     }
 }

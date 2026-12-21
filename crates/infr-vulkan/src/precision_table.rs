@@ -1081,6 +1081,21 @@ pub(crate) static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
+            Stem::Prefix("exp_native_gemv_kq_warp_i8_"),
+            Stem::Prefix("exp_native_gemv_kq_warp_mrow_i8_"),
+        ],
+        unit: Some(ComputeUnit::Dp4a),
+        allowed: &[int8(Q8_PLAIN)],
+        narrow: &[],
+        router: false,
+        case: None,
+        reason: Some(
+            "no per-kernel harness case yet: the 1-warp K-quant GEMVs on int8 activations are \
+             held by the kq_warp_i8_gemv_and_mrow_parity host-reference test (B-S5E-LEFT)",
+        ),
+    },
+    Row {
+        stems: &[
             Stem::Prefix("native_mmv_id_"),
             Stem::Prefix("native_mmv_iq4xs"),
             Stem::Prefix("native_mmv_mrow_iq4nl"),

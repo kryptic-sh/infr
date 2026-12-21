@@ -272,6 +272,15 @@ fn expert_stride_bytes(dtype: infr_core::DType, stride: usize) -> u32 {
     bytes as u32
 }
 
+/// The precision a 1-warp K-quant GEMV declares for its activation format: the f32 activations
+/// as they are, or quant_q8's plain int8 codes.
+fn kq_warp_math(act: crate::gemm::KqWarpAct) -> Precision {
+    match act {
+        crate::gemm::KqWarpAct::F32 => om::F32_LINEAR,
+        crate::gemm::KqWarpAct::ExpInt8 => om::int8(Q8_PLAIN),
+    }
+}
+
 /// Reject a native-block dispatch whose K axis is off the 32-element sub-block grid.
 ///
 /// Every `native_decode.glsl` consumer walks K as `nsub = in_f / 32` whole 32-element sub-blocks —
@@ -4950,32 +4959,106 @@ impl<'a> Recorder<'a> {
         out_f: usize,
         nr: usize,
     ) {
+        self.kq_warp_decode(
+            dtype,
+            crate::gemm::KqWarpAct::F32,
+            w,
+            w_base,
+            &[x],
+            residual,
+            y,
+            in_f,
+            out_f,
+            nr,
+        );
+    }
+
+    /// [`Self::linear_kq_warp`] on quant_q8's int8 activations (`qa`, `dact`; `sact` is not read):
+    /// the same lane geometry with dp4a, `gemv.kq_warp_act = exp_int8`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_exp_kq_warp_i8(
+        &self,
+        dtype: infr_core::DType,
+        w: &dyn Buffer,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        let nr = self.tuning().gemv_kq_warp_rows;
+        self.linear_exp_kq_warp_i8_nr(dtype, w, w_base, qa, dact, residual, y, in_f, out_f, nr);
+    }
+
+    /// [`Self::linear_exp_kq_warp_i8`] at an explicit `nr` (2 or 4) rows per workgroup.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_exp_kq_warp_i8_nr(
+        &self,
+        dtype: infr_core::DType,
+        w: &dyn Buffer,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        nr: usize,
+    ) {
+        self.kq_warp_decode(
+            dtype,
+            crate::gemm::KqWarpAct::ExpInt8,
+            w,
+            w_base,
+            &[qa, dact],
+            residual,
+            y,
+            in_f,
+            out_f,
+            nr,
+        );
+    }
+
+    /// The one-row 1-warp K-quant GEMV on `act` activations; `acts` is `[x]` for f32 and
+    /// `[qa, dact]` for int8.
+    #[allow(clippy::too_many_arguments)]
+    fn kq_warp_decode(
+        &self,
+        dtype: infr_core::DType,
+        act: crate::gemm::KqWarpAct,
+        w: &dyn Buffer,
+        w_base: usize,
+        acts: &[&dyn Buffer],
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        nr: usize,
+    ) {
         let arena_addr = w
             .device_addr()
             .expect("resident-BDA weight: linear_kq_warp requires a u64 BDA device address");
-        let (name, spv) = crate::gemm::native_gemv_kq_warp_spv(dtype, residual.is_some(), nr)
-            .expect("linear_kq_warp: dtype/nr gated by native_gemv_kq_warp_spv");
+        let (name, spv) = crate::gemm::native_gemv_kq_warp_spv(dtype, act, residual.is_some(), nr)
+            .expect("linear_kq_warp: dtype/act/nr gated by native_gemv_kq_warp_spv");
         debug_assert!(in_f.is_multiple_of(256) && w_base.is_multiple_of(256));
         self.label_gemv(name, 1, in_f, out_f);
         // Pin `sg_pref` (16 on Intel, 32 elsewhere; wave64 overrides to 64/VW_WHOLE) so the
         // decode kernel and its multi-row verify twin always compile at the same subgroup width
         // and execute the exact same reduction tree (bit-identical row for row).
-        let kern = self.be.kernel_sg(name, spv, 3, 20, self.sgp());
+        let mut bufs: Vec<_> = acts.iter().map(|b| Self::vkb(*b)).collect();
+        bufs.push(Self::vkb(residual.unwrap_or(acts[0])));
+        bufs.push(Self::vkb(y));
+        let kern = self.be.kernel_sg(name, spv, bufs.len(), 20, self.sgp());
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(w_base as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
-        let r = residual.unwrap_or(x);
-        self.math(om::F32_LINEAR);
-        self.dispatch_wide(
-            kern,
-            &[Self::vkb(x), Self::vkb(r), Self::vkb(y)],
-            1,
-            &push,
-            out_f.div_ceil(nr) as u32,
-        );
+        self.math(kq_warp_math(act));
+        self.dispatch_wide(kern, &bufs, 1, &push, out_f.div_ceil(nr) as u32);
     }
 
     /// Multi-row MTP-verify twin of [`Self::linear_kq_warp`] (`native_gemv_kq_warp_mrow.comp`):
@@ -5012,16 +5095,97 @@ impl<'a> Recorder<'a> {
         out_f: usize,
         nr: usize,
     ) {
+        self.kq_warp_mrow(
+            dtype,
+            crate::gemm::KqWarpAct::F32,
+            w,
+            w_base,
+            &[x],
+            y,
+            rows,
+            in_f,
+            out_f,
+            nr,
+        );
+    }
+
+    /// [`Self::linear_kq_warp_mrow`] on quant_q8's int8 activations of `rows` rows (`qa`, `dact`),
+    /// bit-identical row for row to [`Self::linear_exp_kq_warp_i8`] at the same `nr`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_exp_kq_warp_mrow_i8(
+        &self,
+        dtype: infr_core::DType,
+        w: &dyn Buffer,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        y: &dyn Buffer,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        let nr = self.tuning().gemv_kq_warp_rows;
+        self.linear_exp_kq_warp_mrow_i8_nr(dtype, w, w_base, qa, dact, y, rows, in_f, out_f, nr);
+    }
+
+    /// [`Self::linear_exp_kq_warp_mrow_i8`] at an explicit `nr` (2 or 4) output columns per
+    /// workgroup.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_exp_kq_warp_mrow_i8_nr(
+        &self,
+        dtype: infr_core::DType,
+        w: &dyn Buffer,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        y: &dyn Buffer,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+        nr: usize,
+    ) {
+        self.kq_warp_mrow(
+            dtype,
+            crate::gemm::KqWarpAct::ExpInt8,
+            w,
+            w_base,
+            &[qa, dact],
+            y,
+            rows,
+            in_f,
+            out_f,
+            nr,
+        );
+    }
+
+    /// The multi-row 1-warp K-quant GEMV on `act` activations; `acts` is `[x]` for f32 and
+    /// `[qa, dact]` for int8.
+    #[allow(clippy::too_many_arguments)]
+    fn kq_warp_mrow(
+        &self,
+        dtype: infr_core::DType,
+        act: crate::gemm::KqWarpAct,
+        w: &dyn Buffer,
+        w_base: usize,
+        acts: &[&dyn Buffer],
+        y: &dyn Buffer,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+        nr: usize,
+    ) {
         let arena_addr = w
             .device_addr()
             .expect("resident-BDA weight: linear_kq_warp_mrow requires a u64 BDA device address");
-        let (name, spv) = crate::gemm::native_gemv_kq_warp_mrow_spv(dtype, nr)
-            .expect("linear_kq_warp_mrow: dtype/nr gated by native_gemv_kq_warp_mrow_spv");
+        let (name, spv) = crate::gemm::native_gemv_kq_warp_mrow_spv(dtype, act, nr)
+            .expect("linear_kq_warp_mrow: dtype/act/nr gated by native_gemv_kq_warp_mrow_spv");
         debug_assert!(in_f.is_multiple_of(256) && w_base.is_multiple_of(256));
         self.label_gemv(name, rows, in_f, out_f);
-        // Match `linear_kq_warp_nr`'s subgroup pin so verify and decode always share the same
+        // Match `kq_warp_decode`'s subgroup pin so verify and decode always share the same
         // subgroup width and reduction tree.
-        let kern = self.be.kernel_sg(name, spv, 2, 24, self.sgp());
+        let mut bufs: Vec<_> = acts.iter().map(|b| Self::vkb(*b)).collect();
+        bufs.push(Self::vkb(y));
+        let kern = self.be.kernel_sg(name, spv, bufs.len(), 24, self.sgp());
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -5038,14 +5202,8 @@ impl<'a> Recorder<'a> {
                 crate::work::Split::WideGrid,
             );
         }
-        self.math(om::F32_LINEAR);
-        self.dispatch_wide(
-            kern,
-            &[Self::vkb(x), Self::vkb(y)],
-            1,
-            &push,
-            tiles * groups,
-        );
+        self.math(kq_warp_math(act));
+        self.dispatch_wide(kern, &bufs, 1, &push, tiles * groups);
     }
     /// Non-coopmat float-weight prefill GEMM (the "fma-warp" tier): `c = a·W[w_base]ᵀ`, `a` f32
     /// activations, `w` raw f16/bf16/f32 words read NATIVELY (bf16 keeps its full exponent

@@ -795,3 +795,89 @@ taken from the first matching line of each run's log.
 sizes the time is dispatch latency, not bandwidth. Its first shape, the `qkv`
 m=1 GEMV, took `native_q4k_rm2_reg`; the later sites' kernels are not
 attributable from that bench.
+
+## The int8 `kq_warp` GEMV is memory-bound on the Xe1 and the MX550 (2026-12-21)
+
+`gemv.kq_warp_act = exp_int8` (the experimental `exp_native_gemv_kq_warp_i8_*`
+builds of `native_gemv_kq_warp`) against `f32`, on the office-infr machine. The
+runs below were made before the value and the kernels were renamed with the
+`exp_` prefix, so their commands spell the value `int8`. The read: decode
+`kq_warp` is memory-bound on both cards; the int8 build reads the same weight
+bytes, and its `quant_q8` pass cancels the per-call gain.
+
+**Per-call time and achieved bandwidth** (d0), against the DRAM plateau that
+`llc::tests::llc_sweep` measures: 23 GB/s on the Xe1, 94 GB/s on the MX550.
+Weight bytes are Q4_K 144 B and Q6_K 210 B per 256 weights. The qwen3 LM head
+runs as `lin_vocab_out` in the f32 arm: 5731 to 6532 µs per call over the 128
+token calls on the Xe1 (d0 and d4096), 1541 to 1561 µs on the MX550.
+
+| Shape                           | Bytes       | Xe1 int8                  | Xe1 f32                   | MX550 int8               | MX550 f32                |
+| ------------------------------- | ----------- | ------------------------- | ------------------------- | ------------------------ | ------------------------ |
+| q6k 1024×151936 (qwen3 LM head) | 127,626,240 | 5800 µs, 22.0 GB/s (96%)  |                           | 1500 µs, 85.1 GB/s (91%) |                          |
+| q4k 1024×6144 (qwen3)           | 3,538,944   | 157.1 µs, 22.5 GB/s (98%) | 164.7 µs, 21.5 GB/s (93%) | 44.0 µs, 80.4 GB/s (86%) | 45.5 µs, 77.8 GB/s (83%) |
+| q4k 6912×1152 (gemma3)          | 4,478,976   | 216.5 µs, 20.7 GB/s (90%) | 254.9 µs, 17.6 GB/s (76%) | 58.1 µs, 77.1 GB/s (82%) | 60.3 µs, 74.3 GB/s (79%) |
+| q6k 6912×1152 (gemma3)          | 6,531,840   | 430.8 µs, 15.2 GB/s (66%) | 379.8 µs, 17.2 GB/s (75%) | 78.2 µs, 83.5 GB/s (89%) | 81.7 µs, 79.9 GB/s (85%) |
+
+**Device time over 128 tokens**, `kq_warp` plus the added `quant_q8`, int8 / f32
+in ms, excluding the qwen3 LM head:
+
+| Card  | gemma3 d0       | gemma3 d4096    | qwen3 d0        | qwen3 d4096     |
+| ----- | --------------- | --------------- | --------------- | --------------- |
+| Xe1   | 1217.9 / 1188.4 | 1214.4 / 1299.9 | 1663.9 / 1689.7 | 1728.1 / 1751.0 |
+| MX550 | 283.2 / 281.1   | 296.6 / 320.6   | 507.9 / 494.4   | 521.7 / 555.7   |
+
+`kq_warp`'s share of f32 decode device time:
+
+- Xe1: gemma3 20.3% (d0) and 20.0% (d4096); qwen3 61.2% and 30.8%.
+- MX550: gemma3 18.4% and 19.4%; qwen3 58.7% and 34.5%.
+
+On the Xe1 the int8 Q6_K 6912×1152 build is 13% slower per call at d0, 430.8 µs
+against 379.8 µs, and 2.6% slower at d4096, 428.7 µs against 417.7 µs, from one
+profiled run per arm. An untested hypothesis, not a finding: Q6_K's 6-bit unpack
+into packed int8 costs more ALU than the f32 FMA path on the Xe1, and that shape
+is not saturating bandwidth.
+
+**Method.** The binary is a pre-rename build whose kernel sources equal those of
+the commit that added the `exp_native_gemv_kq_warp_*` kernels, apart from the
+`exp_` rename and comment-only edits (the include's name and the kernel entry
+names), the same tree the tolerance gate ran on. On the unsloth
+`gemma-3-1b-it-Q4_K_M.gguf` and `Qwen3-0.6B-Q4_K_M.gguf`:
+`INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 INFR_SEAM_NO_REPLAY=1 INFR_TUNE=gemv.kq_warp_act={int8|f32} infr --config /dev/null bench --dev {Vulkan0|Vulkan1} <model> -p 0 -n 128 -d {0|4096} -r 1 --ctx 5120`,
+under `gatr perf`, the script waiting for a 1-minute load below 1 before
+starting, one profiled run per arm. `Vulkan0` is the Intel RPL-U Xe1 (Mesa ANV),
+`Vulkan1` the NVIDIA MX550 (proprietary driver). The raw reports are in
+`~/infr-logs/int8-warp/prof-raw/` on the office-infr machine.
+
+### Decode A/B (2026-12-21)
+
+`INFR_TUNE=gemv.kq_warp_act={int8|f32} infr --config /dev/null bench --dev {Vulkan0|Vulkan1} <model> -p P -n N -d D -r 3 --ctx {34816 on Vulkan0 | 5120 on Vulkan1} --json`,
+the unsloth `Qwen3-0.6B-Q4_K_M.gguf` and `Qwen3.5-0.8B-Q4_K_M.gguf`. ABBA per
+cell, one pre-rename build whose kernel sources equal those of the commit that
+added the `exp_native_gemv_kq_warp_*` kernels, apart from the `exp_` rename and
+comment-only edits (the include's name and the kernel entry names), on an
+earlier base than the build the tolerance gate and the profile ran on
+(`int8-ab.sh`'s `BIN` names the A/B build), A = `int8`, B = `f32`, under
+`gatr perf`, each run started at a 1-minute load below 1 (the tsv logs 0.08 to
+0.92). Each figure is the mean of the two cells of an arm; the spread columns
+are (max - min) / mean of those two cells. Raw:
+`~/infr-logs/int8-warp/int8-ab.tsv`, script `int8-ab.sh`, on the office-infr
+machine. The MX550 16k and 32k cells were not run (context).
+
+| Device          | Model        | Shape       | int8 t/s | f32 t/s | int8 vs f32 | int8 spread | f32 spread |
+| --------------- | ------------ | ----------- | -------- | ------- | ----------- | ----------- | ---------- |
+| Vulkan0 (Xe1)   | Qwen3-0.6B   | tg128 d0    | 47.28    | 47.47   | -0.4%       | 0.4%        | 0.8%       |
+| Vulkan0 (Xe1)   | Qwen3-0.6B   | tg64 d16384 | 9.06     | 9.11    | -0.5%       | 1.0%        | 0.1%       |
+| Vulkan0 (Xe1)   | Qwen3-0.6B   | tg64 d32768 | 4.97     | 4.97    | +0.0%       | 0.0%        | 0.0%       |
+| Vulkan0 (Xe1)   | Qwen3-0.6B   | pp512 d0    | 984.33   | 983.89  | +0.0%       | 0.7%        | 0.5%       |
+| Vulkan0 (Xe1)   | Qwen3.5-0.8B | tg128 d0    | 29.78    | 29.41   | +1.3%       | 1.4%        | 0.2%       |
+| Vulkan0 (Xe1)   | Qwen3.5-0.8B | tg64 d16384 | 22.61    | 22.55   | +0.2%       | 0.0%        | 0.2%       |
+| Vulkan0 (Xe1)   | Qwen3.5-0.8B | tg64 d32768 | 19.28    | 19.30   | -0.1%       | 0.3%        | 0.2%       |
+| Vulkan0 (Xe1)   | Qwen3.5-0.8B | pp512 d0    | 766.42   | 768.00  | -0.2%       | 0.8%        | 0.0%       |
+| Vulkan1 (MX550) | Qwen3-0.6B   | tg128 d0    | 149.89   | 151.82  | -1.3%       | 1.0%        | 0.4%       |
+| Vulkan1 (MX550) | Qwen3-0.6B   | tg64 d4096  | 84.78    | 85.52   | -0.9%       | 0.1%        | 0.2%       |
+| Vulkan1 (MX550) | Qwen3-0.6B   | pp512 d0    | 2755.15  | 2752.14 | +0.1%       | 0.7%        | 0.8%       |
+| Vulkan1 (MX550) | Qwen3.5-0.8B | tg128 d0    | 114.98   | 114.08  | +0.8%       | 0.0%        | 0.3%       |
+| Vulkan1 (MX550) | Qwen3.5-0.8B | tg64 d4096  | 100.50   | 99.16   | +1.4%       | 1.6%        | 0.1%       |
+| Vulkan1 (MX550) | Qwen3.5-0.8B | pp512 d0    | 1632.57  | 1631.03 | +0.1%       | 0.0%        | 0.2%       |
+
+Decode differs by -1.3% to +1.4%; prefill by -0.2% to +0.1%.

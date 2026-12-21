@@ -1,6 +1,6 @@
 device = "NVIDIA GeForce RTX 2080 Ti (NvidiaTuring, NVIDIA_PROPRIETARY)"
 match = "vendor=nvidia arch=NvidiaTuring driver=NVIDIA_PROPRIETARY integrated=false device_id=0x1e07 cu=68 subgroup=32-32 driver_version=0x0"
-hash = "27d13f6a"
+hash = "cebd8a33"
 rows = []
 
 [params]
@@ -10,6 +10,7 @@ rows = []
 "gemv.kq_fma" = { value = "false", source = "default" }
 "gemv.kq_warp" = { value = "false", source = "default" }
 "gemv.kq_warp_rows" = { value = "2", source = "default" }
+"gemv.kq_warp_act" = { value = "f32", source = "default" }
 "gemv_kq_fma.rows" = { value = "auto", source = "default" }
 "gemv_kq_fma.min_wg_per_cu" = { value = "4", source = "default" }
 "gemv_f32.mo_tpo_log2" = { value = "auto", source = "default" }

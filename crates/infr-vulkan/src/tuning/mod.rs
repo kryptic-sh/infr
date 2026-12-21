@@ -519,6 +519,9 @@ pub(crate) struct Tuning {
     /// `gemv.kq_warp_rows`: output rows per workgroup of `native_gemv_kq_warp` and its verify twin
     /// (2 or 4).
     pub gemv_kq_warp_rows: usize,
+    /// `gemv.kq_warp_act`: the activation format of `native_gemv_kq_warp` and its verify twin, f32
+    /// or (experimental, `exp_int8`) quant_q8's int8 codes.
+    pub gemv_kq_warp_act: crate::gemm::KqWarpAct,
     /// `gemv_kq_fma.rows`: output rows per workgroup of `native_gemv_kq_fma` and its verify twin
     /// (4 or 8), or 0 for the fill heuristic (`Recorder::kq_fma_gemv_rows`).
     pub gemv_kq_fma_rows: usize,

@@ -232,6 +232,13 @@ act_recycle_mb = 64
 # Output rows per workgroup for native_gemv_kq_warp and its verify twin (2 or 4).
 # Default: 2.
 # "gemv.kq_warp_rows" = 2
+# Activation format of native_gemv_kq_warp and its verify twin: "f32" (default) or
+# "exp_int8" (EXPERIMENTAL: quant_q8's codes and block scales, dp4a on the same lane
+# geometry; needs an accelerated int8 dot, kernels.vulkan.mmv, mmv_mw.decode_int8 for the
+# format and no mmv_mw.moe_float graph, else f32 runs). exp_int8 fails its accuracy checks
+# on gemma-3-1b and does not speed decode up on the Xe1 or the MX550; see
+# docs/kernel-tuning.md. No built-in row sets "exp_int8".
+# "gemv.kq_warp_act" = "f32"
 # Rows per workgroup of the fp32 K-quant decode GEMV (native_gemv_kq_fma and its
 # verify twin): auto, 4 or 8. auto takes 8 where it fills the last k pass at
 # least 10% better and leaves min_wg_per_cu 8-row workgroups per compute unit.

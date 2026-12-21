@@ -54,6 +54,18 @@ and lists non-default `(param, value)` pairs set by two or more rows (marking
 cross-tier integrated + discrete spans) whose generic default should be reviewed
 for promotion.
 
+An experimental kernel may land even if it fails its accuracy checks. Its kernel
+names and the tuning value that selects it start with `exp_`; a bool parameter
+whose only effect is an experimental kernel is itself named `exp_…`. It is off
+by default, no `table.toml` row may select it (the test
+`no_builtin_row_selects_an_experimental_kernel` fails on a row that sets a value
+or a parameter starting with `exp_`, and
+`no_parameter_resolves_to_an_experimental_kernel_on_any_device` fails on a
+fixture device whose resolved report shows an `exp_` value, such as a flipped
+family default, or an `exp_` parameter that is not at its default or is on), its
+parameter docs say it is experimental, what it fails, by how much and on which
+devices, and a backlog entry names the planned work.
+
 Four parameters carry kernels and choices contributed from an RX 580 under RADV
 (PRs 105 to 107 and 112). `gemv.kq_fma` and `attn_split.decode_min_chunk`
 default to what was measured there on that class of device only, so every other
@@ -76,12 +88,67 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   under Mesa ANV by a class row (`intel-xe-lp-anv-integrated-gemv-kq-warp`). The
   rows stay on because they win decode on these devices (evidence in each row in
   `crates/infr-vulkan/src/tuning/table.toml`), at the cost of F32 Linears beside
-  the int8 ones in Qwen3.5's decode and the Qwen prefill tail, which the
-  known-defect entries of `B-QWEN35-KQ-WARP-DECODE-MIXED` hold until an int8
-  warp GEMV replaces them.
+  the int8 ones in Qwen3.5's and gemma-3-1b's decode and the Qwen prefill tail,
+  which the known-defect entries of `B-QWEN35-KQ-WARP-DECODE-MIXED` hold.
+  `gemv.kq_warp_act = exp_int8` (below) is the experimental int8 alternative,
+  off on every device.
 - `gemv.kq_warp_rows` selects the number of output rows per workgroup for
   `native_gemv_kq_warp` and `native_gemv_kq_warp_mrow` (`2` or `4`). Default:
   `2`.
+- `gemv.kq_warp_act` selects the activation format of the 1-warp GEMV: `f32`
+  (default) reads the f32 activations as before; `exp_int8` is **experimental**
+  and reads `quant_q8`'s int8 codes and block scales and dots them with dp4a on
+  the same lane geometry (the `exp_native_gemv_kq_warp_i8_*` and
+  `exp_native_gemv_kq_warp_mrow_i8_*` builds, declared Int8 like the other int8
+  GEMVs, so a run that is Int8 stays Int8 through its decode Linears). It needs
+  what the other int8 decode GEMVs need (an accelerated int8 dot,
+  `kernels.vulkan.mmv`, `mmv_mw.decode_int8` for the format, no
+  `mmv_mw.moe_float` graph) and runs the `f32` build where one is missing. The
+  decode and the MTP verify twin share one choice, and agree bit for bit row by
+  row in either format. The Q4_K min term and the Q6_K `-32` rebias use the
+  exact integer sum of the lane's codes (one dp4a against ones), not the f16
+  `sact` buffer, so `sact` is not read. Default: `f32` on every device, and no
+  built-in row sets `exp_int8`. It fails its accuracy checks, measured
+  2026-12-21 against the f32 CPU reference, `exp_int8` against `f32` `kq_warp`,
+  on a pre-rename build whose kernel sources equal those of the commit that
+  added the `exp_native_gemv_kq_warp_*` kernels, apart from the `exp_` rename
+  and comment-only edits:
+  - Xe1, gemma3-1b: the TABLE row breaks, prompt 1 decode mean KL 4.1573e-2
+    against the row's 2.7e-2 (top-k cos 0.655 against 0.711).
+  - MX550, gemma3-1b: prompt 0 decode kl_max against the emulated reference is
+    1.9171e-2, over the known-defect entry's `max_measured` of 1.6e-2.
+  - Both cards: decode KL mean is 1.7× to 1729× worse on ERNIE, qwen3-0.6b and
+    qwen35-0.8b, while staying inside their TABLE rows.
+  - Speed: decode is within -1.3% to +1.4% of `f32`, and the Xe1 Q6_K build is
+    slower per call (the A/B and the per-call figures are in
+    `docs/perf/vulkan-decode.md`).
+  - Decode `kq_warp` is memory-bound on both cards: the int8 build reads the
+    same weight bytes, and its `quant_q8` pass cancels the per-call gain.
+    Per-call times, achieved bandwidth and the 128-token device time are in
+    `docs/perf/vulkan-decode.md`, "The int8 `kq_warp` GEMV is memory-bound on
+    the Xe1 and the MX550". So int8 activations cannot speed decode up on these
+    cards; a decode win there needs fewer bytes per weight, which is a different
+    lever. The parameter stays for hardware where `kq_warp` is compute-bound.
+  - Against its own emulation (Xe1, gemma3-1b `gpu`, decode, the shadow check;
+    logs `~/infr-logs/int8-warp/gate-Vulkan0-int8.log` and
+    `gate-Vulkan0-f32.log`). `exp_int8` decode is pure int8 (`mixed=false` on
+    all three prompts) and emulated, so the reference models the int8 path.
+    Prompts 0 and 2 pass: prompt 0 kl_max 8.8717e-3 against bound 1.2709e-2 and
+    kl_mean 3.1283e-3 against 4.3633e-3; prompt 2 kl_max 4.1682e-3 against
+    1.0000e-2 and kl_mean 3.1239e-4 against 2.0000e-3. Prompt 1 fails on
+    kl_mean, 2.3440e-2 against bound 1.6934e-2 (emulated offset 6.7736e-3, a
+    sixth of the 4.1573e-2 above); its kl_max 1.2738e-1 is inside bound
+    2.0821e-1 (offset 8.3283e-2). The default `f32` arm is mixed (`mixed=true`,
+    F32 `kq_warp` with int8 `native_mmv_mrow_*`) and so not faithfully emulated;
+    prompt 1 fails its shadow on two counts there: kl_mean 9.6546e-3 against
+    bound 3.7666e-3 (offset 1.5066e-3), and kl_max 3.6062e-2 at pos 53 over its
+    row limit 3.2494e-2 (shadow bound 1.7367e-2, emulated offset 6.9467e-3), the
+    known gemma3 prompt-1 sensitivity (`B-PLAN23-S7-FINDINGS`). Each arm's
+    kl_mean is 1.38 times its own bound for `exp_int8` (2.3440e-2 / 1.6934e-2)
+    and 2.56 times for `f32` (9.6546e-3 / 3.7666e-3), scored against different
+    references. The emulation does not model the `exp_` kernels' own lane order
+    (`B-S5E-LEFT`), so the `exp_int8` figure points at the kernel or the ops
+    around it without proving it. The planned work is `B-EXP-KQ-WARP-INT8`.
 - `gemv.bf16_dot` turns on the opt-in native bfloat16 dot-product BF16
   decode/multi-row GEMV (`native_bf16_dot`, `native_bf16_dot_res`,
   `native_mrow_bf16_dot`, built from `native_gemv_bf16.comp -DUSE_BF16_DOT`),

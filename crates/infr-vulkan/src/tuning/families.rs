@@ -387,6 +387,27 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.gemv_kq_warp_rows = v.usize(),
     },
     Param {
+        family: "gemv",
+        name: "kq_warp_act",
+        kind: Kind::Variant,
+        ty: Ty::Choice(crate::gemm::KqWarpAct::NAMES),
+        axis: Axis::None,
+        doc: "the activation format of native_gemv_kq_warp and its multi-row verify twin: f32, or \
+              exp_int8 (EXPERIMENTAL: quant_q8's codes and block scales, dotted with dp4a on the \
+              same lane geometry; needs an accelerated int8 dot, `kernels.vulkan.mmv`, \
+              `mmv_mw.decode_int8` for the weight's format and no `mmv_mw.moe_float` graph, and \
+              falls back to f32 without them). exp_int8 fails its accuracy checks and buys no \
+              decode speed, so no device row selects it; the figures are in \
+              docs/kernel-tuning.md",
+        rule: "f32",
+        default: |_, _| Value::Text(crate::gemm::KqWarpAct::F32.name().to_string()),
+        get: |t, _| Value::Text(t.gemv_kq_warp_act.name().to_string()),
+        set: |t, _, v| {
+            t.gemv_kq_warp_act = crate::gemm::KqWarpAct::from_name(v.text())
+                .expect("validated as a KqWarpAct");
+        },
+    },
+    Param {
         family: "gemv_kq_fma",
         name: "rows",
         kind: Kind::Variant,

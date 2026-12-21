@@ -120,6 +120,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`gemv.kq_warp_act` (`f32` or `exp_int8`, default `f32`) selects the
+  activation format of the 1-warp Q4_K/Q6_K decode GEMV; `exp_int8` is
+  experimental.** `exp_int8` runs the `exp_native_gemv_kq_warp_i8_*` builds of
+  `native_gemv_kq_warp` and the `exp_native_gemv_kq_warp_mrow_i8_*` builds of
+  its MTP-verify twin on `quant_q8`'s codes with dp4a, on the F32 kernel's lane
+  geometry. It needs an accelerated int8 dot, `kernels.vulkan.mmv`,
+  `mmv_mw.decode_int8` for the format and no `mmv_mw.moe_float` graph, and runs
+  the F32 build otherwise. It fails its accuracy checks on gemma-3-1b (the Xe1
+  TABLE row and the MX550 known-defect entry) and does not speed decode up on
+  the Xe1 or the MX550, so no device row sets it: it is opt-in through `--set`
+  or `INFR_TUNE`. The figures are in `docs/kernel-tuning.md`.
+
 - **Tuning parameter `mmv_mrow.untiled_int8` (default `false`; `true` on
   integrated Intel Xe1 under Mesa ANV only; the NVIDIA MX550 row is held for an
   accuracy margin): a quantised `Linear` the tiled GEMMs cannot take (`out_f`

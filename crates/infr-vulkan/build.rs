@@ -1081,6 +1081,67 @@ fn main() {
             "native_gemv_kq_warp_mrow_q6k_nr4",
             &["-DFMT_Q6K", "-DNR=4"],
         ),
+        // The same kernels on quant_q8's int8 activations (`gemv.kq_warp_act = exp_int8`).
+        (
+            "native_gemv_kq_warp",
+            "exp_native_gemv_kq_warp_i8_q4k",
+            &["-DFMT_Q4K", "-DINT8"],
+        ),
+        (
+            "native_gemv_kq_warp",
+            "exp_native_gemv_kq_warp_i8_q4k_nr4",
+            &["-DFMT_Q4K", "-DINT8", "-DNR=4"],
+        ),
+        (
+            "native_gemv_kq_warp",
+            "exp_native_gemv_kq_warp_i8_q4k_res",
+            &["-DFMT_Q4K", "-DINT8", "-DUSE_RES"],
+        ),
+        (
+            "native_gemv_kq_warp",
+            "exp_native_gemv_kq_warp_i8_q4k_res_nr4",
+            &["-DFMT_Q4K", "-DINT8", "-DUSE_RES", "-DNR=4"],
+        ),
+        (
+            "native_gemv_kq_warp",
+            "exp_native_gemv_kq_warp_i8_q6k",
+            &["-DFMT_Q6K", "-DINT8"],
+        ),
+        (
+            "native_gemv_kq_warp",
+            "exp_native_gemv_kq_warp_i8_q6k_nr4",
+            &["-DFMT_Q6K", "-DINT8", "-DNR=4"],
+        ),
+        (
+            "native_gemv_kq_warp",
+            "exp_native_gemv_kq_warp_i8_q6k_res",
+            &["-DFMT_Q6K", "-DINT8", "-DUSE_RES"],
+        ),
+        (
+            "native_gemv_kq_warp",
+            "exp_native_gemv_kq_warp_i8_q6k_res_nr4",
+            &["-DFMT_Q6K", "-DINT8", "-DUSE_RES", "-DNR=4"],
+        ),
+        (
+            "native_gemv_kq_warp_mrow",
+            "exp_native_gemv_kq_warp_mrow_i8_q4k",
+            &["-DFMT_Q4K", "-DINT8"],
+        ),
+        (
+            "native_gemv_kq_warp_mrow",
+            "exp_native_gemv_kq_warp_mrow_i8_q4k_nr4",
+            &["-DFMT_Q4K", "-DINT8", "-DNR=4"],
+        ),
+        (
+            "native_gemv_kq_warp_mrow",
+            "exp_native_gemv_kq_warp_mrow_i8_q6k",
+            &["-DFMT_Q6K", "-DINT8"],
+        ),
+        (
+            "native_gemv_kq_warp_mrow",
+            "exp_native_gemv_kq_warp_mrow_i8_q6k_nr4",
+            &["-DFMT_Q6K", "-DINT8", "-DNR=4"],
+        ),
         ("linear_f32r", "linear_f32r_mrow8", &["-DMROW=8"]),
         // One row, vec4 K stream: the decode-hot router GEMV (ERNIE-4.5 2560→64, qwen3moe
         // 2048→128) — see `Recorder::linear_f32_at`.

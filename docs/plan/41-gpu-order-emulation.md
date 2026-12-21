@@ -393,6 +393,16 @@ the built-ins (D1) or a real defect, and the slice stops and reports which.
 which the Xe1 and MX550 tuning rows turn on. The inventory is re-taken on those
 devices first.
 
+The int8 builds `exp_native_gemv_kq_warp_i8_*` and
+`exp_native_gemv_kq_warp_mrow_i8_*` (`gemv.kq_warp_act = exp_int8`) are not
+modelled: the order emulation has no entry for them, and `B-S5E-LEFT` lists them
+as having no case. `gemv.kq_warp_act = exp_int8` is experimental and no row
+selects it. If it ever stops being experimental and a row selects it, S5 on that
+device targets kernels the emulation does not cover. Closing it takes an
+`int8_order_of` entry read from `exp_native_gemv_kq_warp_i8.glsl` (the per-lane
+dp4a dots, the fma chain over a lane's four blocks, then the `subgroupAdd`
+across lanes) and a per-kernel case in `kernel_precision/int8.rs`.
+
 **S6.** Per device class: re-take the inventory, run `measure_reduction_orders`
 and the per-kernel bit-identity tests, fill the driver's part for that device,
 re-run the device's gate. The Numeric known defects a modelled device no longer

@@ -41,6 +41,74 @@ fn builtin_rows_are_well_formed() {
     }
 }
 
+/// An experimental kernel is off by default and no built-in row may select it. Its kernel names
+/// and the tuning value that selects it start with `exp_` (`gemv.kq_warp_act = exp_int8`), so a row
+/// that sets a value starting with `exp_` selects one. A bool parameter whose only effect is an
+/// experimental kernel cannot be told apart by its value (`true`), so it must itself be named
+/// `exp_…`: a row that sets a parameter whose name (the part after `family.`, before any
+/// `@qualifier`) starts with `exp_` is refused the same way.
+#[test]
+fn no_builtin_row_selects_an_experimental_kernel() {
+    let rows = table::parse(table::BUILTIN, "table.toml").expect("table.toml parses");
+    let mut checked = 0;
+    for r in &rows {
+        for (k, v) in &r.params {
+            let name = k.split_once('.').map_or(k.as_str(), |(_, n)| n);
+            assert!(
+                !name.starts_with("exp_"),
+                "row `{}` sets the experimental parameter `{k}`",
+                r.id
+            );
+            assert!(
+                !v.trim().trim_matches('"').starts_with("exp_"),
+                "row `{}` sets `{k}` to the experimental value `{v}`",
+                r.id
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "the built-in table has no parameters to check");
+}
+
+/// On every fixture device, with no environment and the default config, no parameter resolves to
+/// an experimental value (one starting with `exp_`), and a parameter named `exp_…` stays at its
+/// generic default and is not switched on. This reads the resolved report, so it also catches a
+/// family default flipped to an experimental kernel, which the row scan above cannot see.
+#[test]
+fn no_parameter_resolves_to_an_experimental_kernel_on_any_device() {
+    let mut devices = 0;
+    let mut params = 0;
+    let mut saw_kq_warp_act = false;
+    for (id, f) in fixtures() {
+        let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
+        devices += 1;
+        for p in &r.report.params {
+            params += 1;
+            saw_kq_warp_act |= p.key == "gemv.kq_warp_act";
+            assert!(
+                !p.value.starts_with("exp_"),
+                "{id}: `{}` resolves to the experimental value `{}` ({})",
+                p.key,
+                p.value,
+                p.source
+            );
+            let name = p.key.split_once('.').map_or(p.key.as_str(), |(_, n)| n);
+            if name.starts_with("exp_") {
+                assert!(
+                    p.is_default() && !matches!(p.value.as_str(), "true" | "on" | "1"),
+                    "{id}: experimental parameter `{}` resolves to `{}` ({})",
+                    p.key,
+                    p.value,
+                    p.source
+                );
+            }
+        }
+    }
+    assert!(devices > 0, "no fixture ran");
+    assert!(params > 0, "no parameter was checked");
+    assert!(saw_kq_warp_act, "`gemv.kq_warp_act` was not scanned");
+}
+
 /// No built-in row may match the device the table knows nothing about.
 #[test]
 fn no_row_matches_the_unknown_fixture() {

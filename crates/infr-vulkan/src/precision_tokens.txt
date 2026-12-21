@@ -1166,6 +1166,40 @@ exl3_mmv_w4
   1 const EXL3_XOR=0x3B603B60u
   1 qual precise
 
+exp_native_gemv_kq_warp_i8_q4k
+exp_native_gemv_kq_warp_i8_q4k_nr4
+exp_native_gemv_kq_warp_i8_q4k_res
+exp_native_gemv_kq_warp_i8_q4k_res_nr4
+  1 call unpackHalf2x16
+  1 const BLK=144u
+  6 qual precise
+  1 type float16_t
+
+exp_native_gemv_kq_warp_i8_q6k
+exp_native_gemv_kq_warp_i8_q6k_nr4
+exp_native_gemv_kq_warp_i8_q6k_res
+exp_native_gemv_kq_warp_i8_q6k_res_nr4
+  1 call unpackHalf2x16
+  1 const BLK=210u
+  6 qual precise
+  1 type float16_t
+
+exp_native_gemv_kq_warp_mrow_i8_q4k
+exp_native_gemv_kq_warp_mrow_i8_q4k_nr4
+  1 call unpackHalf2x16
+  1 const BLK=144u
+  1 const MR=4u
+  6 qual precise
+  1 type float16_t
+
+exp_native_gemv_kq_warp_mrow_i8_q6k
+exp_native_gemv_kq_warp_mrow_i8_q6k_nr4
+  1 call unpackHalf2x16
+  1 const BLK=210u
+  1 const MR=4u
+  6 qual precise
+  1 type float16_t
+
 gemm_coopmat_tiled
   1 const BK=32u
   1 const BM=64u

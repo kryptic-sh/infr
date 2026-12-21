@@ -1241,7 +1241,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                native_mmv_mrow_q5k_o4_m4/q5k_m4_res/q8_0_o4_m4 on \
                all 3 prompts",
     },
-    // ── B-QWEN35-KQ-WARP-DECODE-MIXED: gpu-ub32 prompt 1 prefill tail on the same two devices.
+    // ── B-QWEN35-KQ-WARP-DECODE-MIXED: gpu-ub32 prompt 1 prefill tail on Intel Xe1 ANV.
     KnownDefect {
         id: "qwen3-0.6b-gpu-ub32-int8-prefill-mixed-xe1",
         backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
@@ -1337,6 +1337,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                across the 32-row chunk and its tail chunk; the F32 Linear is the tied Q6_K LM \
                head (out_f 103424), which fails mmv_gate on mmv_mrow.max_out_f",
     },
+    // ── B-QWEN35-KQ-WARP-DECODE-MIXED: Qwen3-0.6B, Qwen3-1.7B and Qwen3.5-0.8B gpu-ub32 prompt 1
+    //    prefill tail on the NVIDIA MX550 (the Xe1 counterparts are above).
     KnownDefect {
         id: "qwen3-0.6b-gpu-ub32-int8-prefill-mixed-mx550",
         backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",

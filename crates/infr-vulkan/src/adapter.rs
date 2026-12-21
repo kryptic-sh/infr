@@ -882,13 +882,39 @@ fn kq_fma_gemv(
     )
 }
 
-/// Whether a resident `Linear` of `m` rows takes the 1-warp fp32 K-quant GEMV
-/// (`native_gemv_kq_warp.comp` / `native_gemv_kq_warp_mrow.comp`), and which one. Shares the
-/// exact decode+MTP-verify symmetry contract with [`kq_fma_choice`].
+/// The activation format the 1-warp K-quant GEMV of a `dt` weight runs on: `gemv.kq_warp_act`,
+/// except that `int8` needs what every int8 decode GEMV needs (an accelerated int8 dot,
+/// `kernels.vulkan.mmv`, `mmv_mw.decode_int8` for the format, and no routed-expert graph kept on
+/// float by `mmv_mw.moe_float`) and is f32 where one is missing.
+fn kq_warp_act_for(
+    caps: &infr_core::backend::Capabilities,
+    vk: &infr_core::config::VulkanCfg,
+    t: &crate::tuning::Tuning,
+    dt: infr_core::DType,
+    moe_float: bool,
+) -> crate::gemm::KqWarpAct {
+    use crate::gemm::KqWarpAct;
+    if t.gemv_kq_warp_act == KqWarpAct::ExpInt8
+        && caps.i8_dot
+        && vk.mmv
+        && t.mmv_decode_int8(dt)
+        && !moe_float
+    {
+        KqWarpAct::ExpInt8
+    } else {
+        KqWarpAct::F32
+    }
+}
+
+/// Whether a resident `Linear` of `m` rows takes the 1-warp K-quant GEMV
+/// (`native_gemv_kq_warp.comp` / `native_gemv_kq_warp_mrow.comp`) on `act` activations, and which
+/// one. Shares the exact decode+MTP-verify symmetry contract with [`kq_fma_choice`], and one `act`
+/// serves both so the two streams cannot split between f32 and int8.
 #[allow(clippy::too_many_arguments)]
 fn kq_warp_choice(
     on: bool,
     nr: usize,
+    act: crate::gemm::KqWarpAct,
     dt: infr_core::DType,
     m: usize,
     in_f: usize,
@@ -897,8 +923,8 @@ fn kq_warp_choice(
     breaches: bool,
 ) -> Option<KqFma> {
     let shape_ok = on
-        && crate::gemm::native_gemv_kq_warp_spv(dt, false, nr).is_some()
-        && crate::gemm::native_gemv_kq_warp_mrow_spv(dt, nr).is_some()
+        && crate::gemm::native_gemv_kq_warp_spv(dt, act, false, nr).is_some()
+        && crate::gemm::native_gemv_kq_warp_mrow_spv(dt, act, nr).is_some()
         && in_f.is_multiple_of(256)
         && w_off.is_multiple_of(256)
         && !breaches;
@@ -913,7 +939,7 @@ fn kq_warp_choice(
     }
 }
 
-/// [`kq_warp_choice`] for a `Linear` on `be_`.
+/// [`kq_warp_choice`] for a `Linear` on `be_`, with the activation format it runs on.
 fn kq_warp_gemv(
     be_: &VulkanBackend,
     graph: &Graph,
@@ -922,12 +948,15 @@ fn kq_warp_gemv(
     in_f: usize,
     out_f: usize,
     w_off: usize,
-) -> Option<KqFma> {
+) -> Option<(KqFma, crate::gemm::KqWarpAct)> {
     let t = be_.tuning();
-    let breaches = crate::recorder::bda_weight_breaches(dt, in_f, out_f, &be_.cfg().kernels.vulkan);
+    let vk = &be_.cfg().kernels.vulkan;
+    let breaches = crate::recorder::bda_weight_breaches(dt, in_f, out_f, vk);
+    let act = kq_warp_act_for(be_.caps(), vk, t, dt, moe_decode_float(be_, graph));
     kq_warp_choice(
         t.gemv_kq_warp,
         t.gemv_kq_warp_rows,
+        act,
         dt,
         m,
         in_f,
@@ -935,6 +964,7 @@ fn kq_warp_gemv(
         graph.mtp_verify,
         breaches,
     )
+    .map(|mode| (mode, act))
 }
 
 /// Dispatch arm for the 1-warp int8 dp4a `Q2_0`/`PQ2_0` GEMV (`mmv_mw.q2_warp`): decode (`m == 1`)
@@ -1115,6 +1145,52 @@ fn pooled(
         e.insert(be_.alloc_uninit(key.1, BufferUsage::Activations)?);
     }
     Ok(key)
+}
+
+/// Pool tags of the `quant_q8` outputs `(codes, block scales, block sums)` the decode tier
+/// (`m == 1`) and the multi-row verify tier each own: the two tiers keep separate pool and memo
+/// tags.
+const Q8_TAGS_DECODE: (&str, &str, &str) = ("mmv_qa", "mmv_dact", "mmv_sact");
+const Q8_TAGS_VERIFY: (&str, &str, &str) = ("mmvr_qa", "mmvr_dact", "mmvr_sact");
+
+/// The pooled `quant_q8` outputs of one activation matrix, as pool keys (only the `exp_int8`
+/// `kq_warp` arms use [`quant_q8_pooled`] so far; `B-QUANT-Q8-POOLED-REUSE`).
+struct Q8Act {
+    qa: (&'static str, usize),
+    dact: (&'static str, usize),
+    sact: (&'static str, usize),
+}
+
+/// Get-or-alloc the three `quant_q8` outputs for `m` rows of `in_f` and, unless `reuse` says the
+/// same `x` was already quantized into them, record the quantize.
+#[allow(clippy::too_many_arguments)]
+fn quant_q8_pooled(
+    rec: &Recorder<'_>,
+    pool: &mut ScratchPool,
+    be_: &VulkanBackend,
+    xb: &dyn Buffer,
+    m: usize,
+    in_f: usize,
+    tags: (&'static str, &'static str, &'static str),
+    reuse: bool,
+) -> Result<Q8Act> {
+    let nblk = in_f / 32;
+    let act = Q8Act {
+        qa: pooled(pool, be_, tags.0, m * in_f)?,
+        dact: pooled(pool, be_, tags.1, m * nblk * 2)?,
+        sact: pooled(pool, be_, tags.2, m * nblk * 2)?,
+    };
+    if !reuse {
+        rec.quant_q8(
+            xb,
+            pool[&act.qa].as_ref(),
+            pool[&act.dact].as_ref(),
+            pool[&act.sact].as_ref(),
+            m,
+            in_f,
+        );
+    }
+    Ok(act)
 }
 
 /// Small-m MoE scratch handle: a pooled `(tag, bytes)` key (the default — rides the per-execute
@@ -2106,9 +2182,36 @@ fn lower_op(
                 }
                 let (rr, yf) = (r(*residual)?, r(*final_dst)?);
                 if native_dense_supported(dt) {
-                    if kq_warp_gemv(be_, graph, dt, 1, in_f, out_f, 0) == Some(KqFma::Decode) {
-                        rec.linear_kq_warp(dt, w, 0, xb, Some(rr), yf, in_f, out_f);
-                        return Ok(());
+                    match kq_warp_gemv(be_, graph, dt, 1, in_f, out_f, 0) {
+                        Some((KqFma::Decode, crate::gemm::KqWarpAct::F32)) => {
+                            rec.linear_kq_warp(dt, w, 0, xb, Some(rr), yf, in_f, out_f);
+                            return Ok(());
+                        }
+                        Some((KqFma::Decode, crate::gemm::KqWarpAct::ExpInt8)) => {
+                            let q8 = quant_q8_pooled(
+                                rec,
+                                pool,
+                                be_,
+                                xb,
+                                1,
+                                in_f,
+                                Q8_TAGS_DECODE,
+                                false,
+                            )?;
+                            rec.linear_exp_kq_warp_i8(
+                                dt,
+                                w,
+                                0,
+                                pool[&q8.qa].as_ref(),
+                                pool[&q8.dact].as_ref(),
+                                Some(rr),
+                                yf,
+                                in_f,
+                                out_f,
+                            );
+                            return Ok(());
+                        }
+                        _ => {}
                     }
                     if kq_fma_gemv(be_, graph, dt, 1, in_f, out_f, 0) == Some(KqFma::Decode) {
                         rec.linear_kq_fma(dt, w, 0, xb, Some(rr), yf, in_f, out_f);
@@ -7452,6 +7555,8 @@ fn prefill_is_f32_only(t: NcTier<'_>, graph: &Graph) -> bool {
             // `quant_linear` dispatches the int8 `native_mmv_q2_warp_mrow` verify twin ahead of
             // `mrow_arm`, including shapes where `mrow_arm` returns `F32` (e.g. `m = 2 < min_m`) or
             // `None` (e.g. `m = 9..=16` past `m16_wide_out_f_max`).
+            let moe_float = t.tuning.mmv_mw_moe_float && graph.has_routed_experts();
+            let breaches = crate::recorder::bda_weight_breaches(dt, in_f, out_f, t.vk);
             if q2_warp_choice(
                 t.caps,
                 t.vk,
@@ -7462,10 +7567,31 @@ fn prefill_is_f32_only(t: NcTier<'_>, graph: &Graph) -> bool {
                 out_f,
                 w_off,
                 graph.mtp_verify,
-                t.tuning.mmv_mw_moe_float && graph.has_routed_experts(),
-                crate::recorder::bda_weight_breaches(dt, in_f, out_f, t.vk),
+                moe_float,
+                breaches,
             )
             .is_some()
+            {
+                return false;
+            }
+            // The same holds for the int8 `exp_native_gemv_kq_warp_mrow_i8_*` verify twin
+            // (`gemv.kq_warp_act = exp_int8`), also dispatched ahead of `mrow_arm`. Its f32 build
+            // is an f32 Linear, which the fall-through below judges like any other f32 Linear (it
+            // can only decline the tile, never admit it wrongly).
+            let kq_act = kq_warp_act_for(t.caps, t.vk, t.tuning, dt, moe_float);
+            if kq_act == crate::gemm::KqWarpAct::ExpInt8
+                && kq_warp_choice(
+                    t.tuning.gemv_kq_warp,
+                    t.tuning.gemv_kq_warp_rows,
+                    kq_act,
+                    dt,
+                    m,
+                    in_f,
+                    w_off,
+                    graph.mtp_verify,
+                    breaches,
+                )
+                .is_some()
             {
                 return false;
             }
@@ -7691,16 +7817,61 @@ fn quant_linear(
     // decode int8-quantized. The int8 bands' own gates (an accelerated dot, a weight size
     // floor, an output width cutoff) likewise say nothing about what decode took.
     if let Some(wb) = w.buffer {
-        match kq_warp_gemv(be_, graph, dt, m, in_f, out_f, w_off) {
-            Some(KqFma::Decode) => {
-                rec.linear_kq_warp(dt, wb, w_off, xb, None, y, in_f, out_f);
-                return Ok(());
+        if let Some((mode, act)) = kq_warp_gemv(be_, graph, dt, m, in_f, out_f, w_off) {
+            let decode = mode == KqFma::Decode;
+            match act {
+                crate::gemm::KqWarpAct::F32 if decode => {
+                    rec.linear_kq_warp(dt, wb, w_off, xb, None, y, in_f, out_f);
+                }
+                crate::gemm::KqWarpAct::F32 => {
+                    rec.linear_kq_warp_mrow(dt, wb, w_off, xb, y, m, in_f, out_f);
+                }
+                crate::gemm::KqWarpAct::ExpInt8 => {
+                    let (tags, memo_tag) = if decode {
+                        (Q8_TAGS_DECODE, "mmv")
+                    } else {
+                        (Q8_TAGS_VERIFY, "mmvr")
+                    };
+                    // Same x already quantized by the Linear before it? Reuse it (`mmv_memo`).
+                    let q8 = quant_q8_pooled(
+                        rec,
+                        pool,
+                        be_,
+                        xb,
+                        m,
+                        in_f,
+                        tags,
+                        memo_prev == Some((*x, m, in_f, memo_tag)),
+                    )?;
+                    *mmv_memo = Some((*x, m, in_f, memo_tag));
+                    if decode {
+                        rec.linear_exp_kq_warp_i8(
+                            dt,
+                            wb,
+                            w_off,
+                            pool[&q8.qa].as_ref(),
+                            pool[&q8.dact].as_ref(),
+                            None,
+                            y,
+                            in_f,
+                            out_f,
+                        );
+                    } else {
+                        rec.linear_exp_kq_warp_mrow_i8(
+                            dt,
+                            wb,
+                            w_off,
+                            pool[&q8.qa].as_ref(),
+                            pool[&q8.dact].as_ref(),
+                            y,
+                            m,
+                            in_f,
+                            out_f,
+                        );
+                    }
+                }
             }
-            Some(KqFma::Verify) => {
-                rec.linear_kq_warp_mrow(dt, wb, w_off, xb, y, m, in_f, out_f);
-                return Ok(());
-            }
-            None => {}
+            return Ok(());
         }
         match kq_fma_gemv(be_, graph, dt, m, in_f, out_f, w_off) {
             Some(KqFma::Decode) => {

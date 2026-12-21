@@ -54,13 +54,9 @@ are in `AGENTS.md`.
   (`docs/perf/devices/rx7900xtx-amdwin.md`,
   `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`).
 - **office-infr** (Intel Xe1 ANV + NVIDIA MX550): works only on Intel/NVIDIA
-  kernels (owner, 2026-12-15). In flight: an Int8 warp GEMV to replace the F32
-  `kq_warp` Q4_K/Q6_K one-row GEMV, behind a tuning row, on
-  `intel/int8-warp-gemv`. Its Xe1 row is dropped (gemma3's TABLE row failed on
-  it, 2026-12-21; `B-XE1-INT8-WARP-GEMMA3-DECODE` once pushed), so it stays on
-  the MX550 if the MX550 arms pass; the tolerance gate is re-run on the final
-  tree, qwen3-1.7b included, before the push. Kept for plan 41 S1:
-  `office/xe1-localize` (`B-EMU-GPU-REDUCTION-ORDERS`).
+  kernels (owner, 2026-12-15). Next: `B-QWEN35-KQ-WARP-DECODE-MIXED`,
+  `B-QWEN35-MX550-Q8_0-PREFILL-MIXED` and `B-EXP-KQ-WARP-INT8`. Kept for plan 41
+  S1: `office/xe1-localize` (`B-EMU-GPU-REDUCTION-ORDERS`).
 - **windows-9060xt-infr** (RX 9060 XT + Raphael, AMD Windows): offline. Owed:
   `B-AMDWIN-UB-SPREAD-PARKED`, `B-GQA-FOLD-AMDWIN-AB-PARKED`,
   `B-AMDWIN-9060-LIB-TEST-FAILS`, the WDDM budget probe below, and the AMD
@@ -3319,14 +3315,17 @@ through the plain quantizer. The rows in `precision_table.rs` that still carry a
   `mmv_mw_parity.rs`).
 - Builds: the GEMV's 16-row (`_m16`), residual (`_res`), fused-quantizer
   (`_fuseq`) and non-packed Q4_K four-output builds, the expert GEMVs
-  (`native_mmv_id_*`), `native_mmv_mw_*` and `native_mmv_q*`; `mmq`'s expert
-  (`_xp`), two-code (`_lo`), wide and bound-weight (`native_gemm_mmq_q4k`,
-  `native_gemm_mmq_q6k`) builds; the dp4a `_lo` builds; the RDNA4 (`_gfx12`)
-  int8 coopmat builds (a device taking them prints the family as skipped, and
-  `i8cm_kq_matches_its_decomposition` keeps their decomposition for every
-  format), the Q8_0 int8 coopmat kernel (`native_gemm_i8cm_q8_0`, `_streamed`)
-  and its row-scale build (`_rowscale`, which needs a case through the row-scale
-  quantizer).
+  (`native_mmv_id_*`), `native_mmv_mw_*` and `native_mmv_q*`; the 1-warp K-quant
+  GEMVs on int8 activations (`exp_native_gemv_kq_warp_i8_*` and
+  `exp_native_gemv_kq_warp_mrow_i8_*`, held only by
+  `kq_warp_i8_gemv_and_mrow_parity`, with no emulation of their lane order);
+  `mmq`'s expert (`_xp`), two-code (`_lo`), wide and bound-weight
+  (`native_gemm_mmq_q4k`, `native_gemm_mmq_q6k`) builds; the dp4a `_lo` builds;
+  the RDNA4 (`_gfx12`) int8 coopmat builds (a device taking them prints the
+  family as skipped, and `i8cm_kq_matches_its_decomposition` keeps their
+  decomposition for every format), the Q8_0 int8 coopmat kernel
+  (`native_gemm_i8cm_q8_0`, `_streamed`) and its row-scale build (`_rowscale`,
+  which needs a case through the row-scale quantizer).
 - The fp8 path: the E4M3 coopmat GEMM (`native_gemm_f8cm_*`), its row quantizer
   (`quant_f8_row`) and the Q8_0-to-E4M3 weight repack (`repack_q8_to_f8`).
   Covering them takes an E4M3 emulation of the activations and the repacked
@@ -3615,22 +3614,74 @@ noisy), or leave it to the harness and the reviewer. Not decided.
 
 On Intel Xe1 (Mesa ANV) and the NVIDIA MX550 the `gemv.kq_warp` rows put the
 one-row Q4_K and Q6_K Linears on the F32 `native_gemv_kq_warp_*`, so the gate
-reports mixed phases: Qwen3.5-0.8B decode, and the `gpu-ub32` prompt 1 prefill
-tail of Qwen3-0.6B, Qwen3-1.7B and Qwen3.5-0.8B. Seen in
-`docs/testing/gpu-tolerance.md`, "office-infr: Intel Xe1 ANV and NVIDIA MX550".
-The `qwen35-0.8b-*-int8-decode-mixed-*` and `*-gpu-ub32-int8-prefill-mixed-*`
-entries in `crates/infr-llama/src/tolerance/known_defects/defects.rs` hold the
-observed sets as bookkeeping, not a fix. Their scopes are wider than the rows
-(`B-DEVICE-SCOPE-BY-DEVICE-ID`). ERNIE-4.5-0.3B's prompt 1 prefill-tail entries
-moved to `B-MROW-MAX-OUT-F-TAIL-MIXED`.
+reports mixed phases: Qwen3.5-0.8B decode, gemma-3-1b decode, and the `gpu-ub32`
+prompt 1 prefill tail of Qwen3-0.6B, Qwen3-1.7B and Qwen3.5-0.8B. The
+`qwen35-0.8b-*-int8-decode-mixed-*` and the Qwen
+`*-gpu-ub32-int8-prefill-mixed-*` entries in
+`crates/infr-llama/src/tolerance/known_defects/defects.rs` hold the observed
+sets as bookkeeping, not a fix; the `gemma3-1b-*int8-decode-mixed-*` entries are
+filed under `B-PLAN23-S7-FINDINGS`. The qwen entries' scopes are wider than the
+rows (`B-DEVICE-SCOPE-BY-DEVICE-ID`). The int8 build of the GEMV
+(`gemv.kq_warp_act = exp_int8`) clears the mix but is experimental: it fails
+gemma3's accuracy and buys no speed there (`docs/kernel-tuning.md`,
+`B-EXP-KQ-WARP-INT8`).
 
-- **The Int8 warp GEMV (approved 2026-12-20, branch `intel/int8-warp-gemv`):**
-  an int8 one-warp (32-lane) Q4_K and Q6_K decode GEMV, like
-  `native_mmv_q2_warp`, behind a tuning row for Xe1 ANV and the MX550, that
-  keeps the speed `gemv.kq_warp` gives there. When it lands and wins, the decode
-  and Qwen prefill-tail entries (and gemma-3-1b's
-  `gemma3-1b-gpu-int8-decode-mixed-xe1` and its siblings) go stale and are
-  deleted with it.
+**Open:** accept the mix as known, or find another route that keeps `kq_warp`'s
+speed with int8 Linears.
+
+### B-QWEN35-MX550-Q8_0-PREFILL-MIXED — Qwen3.5-0.8B prefill mixes F32 `native_q8_0` with int8 on the MX550 (2026-12-21)
+
+On the MX550, Qwen3.5-0.8B prefill mixes F32 `native_q8_0` with Int8/b32
+`gemm_mmq` on prompts 1 and 2, for `gpu` and `gpu-ub32`, with
+`gemv.kq_warp_act = f32` (the default, so this is what ships). It is log-only
+under `TableWithShadow`. Only the `ub32` prefill-mixed `-mx550` entry covers
+part of it; `gpu` has no entry. Evidence: `gate-Vulkan1-f32.log` in
+`~/infr-logs/int8-warp/` on the office-infr machine, on a pre-rename build whose
+kernel sources equal those of the commit that added the
+`exp_native_gemv_kq_warp_*` kernels, apart from the `exp_` rename and
+comment-only edits.
+
+Open: diagnose why the `q8_0` tensors take the F32 `native_q8_0` GEMV in
+prefill, then route them int8 or add the entry.
+
+### B-EXP-KQ-WARP-INT8 — make the experimental int8 `kq_warp` GEMV worth turning on (2026-12-22)
+
+`gemv.kq_warp_act = exp_int8` (the `exp_native_gemv_kq_warp_i8_*` and
+`exp_native_gemv_kq_warp_mrow_i8_*` builds) is off everywhere and selected by no
+row: it fails its accuracy checks and buys no decode speed on the Xe1 and the
+MX550, where `kq_warp` is memory-bound. What it fails, by how much and on which
+devices is in `docs/kernel-tuning.md`, `gemv.kq_warp_act`. The work: a control
+first, then two directions.
+
+- **First, a control: device or kernel.** The GPU already sits further from its
+  own emulated int8 maths than the emulation does from f32 (`gemv.kq_warp_act`
+  in `docs/kernel-tuning.md`); this tells the two causes apart. Compare against
+  the existing int8 `native_mmv_mrow_*` at rows=1 on the same Linears. On the
+  Intel Xe1, run `gpu_seam_tolerance_gemma3` with
+  `INFR_TUNE=gemv.kq_warp=false,gemv.kq_fma=false`: the Xe1 row sets both
+  `gemv.kq_warp` (`intel-xe-lp-anv-integrated-gemv-kq-warp`) and `gemv.kq_fma`
+  (`intel-xe-lp-anv-integrated-gemv-kq-fma`) true, and the dispatch tries
+  `kq_fma_gemv` right after `kq_warp_gemv`, so `kq_warp` alone off lands on the
+  fp32 `native_gemv_kq_fma_*`. With both off (and
+  `mmv_mw.decode_int8@q4_k`/`@q6_k` at their default true) attn_output and
+  ffn_down take the existing rows=1 int8 GEMV. Compare its decode KL worst and
+  mean with the `exp_int8` and `f32` arms. If the control also fails the row, it
+  is int8 activations on this device; if it passes, the loss is in the `exp_`
+  kernel itself (lane layout or accumulation order, how `dact` is applied, or
+  the Q4_K min term).
+- **(a) Accurate enough.** Find what makes the int8 activations accurate enough
+  here: a finer activation scale granularity than the 32-wide `quant_q8` block,
+  or keeping specific Linears (the ones that move gemma3-1b most) on f32. The
+  bar is gemma3-1b inside its Xe1 TABLE row and the MX550 entry, with no other
+  model moving past its row.
+- **(b) Somewhere it pays.** Find where `kq_warp` is compute-bound, so int8 buys
+  speed: a faster-DRAM device, or the batched multi-row verify GEMV. Measure the
+  per-call time against the DRAM plateau first, as `docs/perf/vulkan-decode.md`
+  does for the Xe1 and the MX550.
+- **Streamed weights.** `prefill_is_f32_only`'s `exp_int8` check cannot see a
+  weight's residency, so a streamed weight declines the f32 K-quant tile on an
+  MTP-verify graph (the safe side). The caller must pass residency down before
+  `exp_int8` loses its prefix.
 
 ### B-MROW-MAX-OUT-F-TAIL-MIXED — ERNIE-0.3B's 3-row tail takes an F32 LM head (2026-12-21)
 
@@ -13854,9 +13905,6 @@ Qwen3-0.6B token, `quant_q8` alone 112 of them at about 15% of device time
   tuning-table exposure AGENTS.md asks for if it is not a pure win.
 - **Measure:** `tg128@d0` and `tg256@d16k/d32k` on Qwen3-0.6B and 8B, XTX and
   Raphael, ABBA under `gatr perf`, dispatch count before and after.
-- **Sequencing:** `quant_q8`'s setup is in `adapter.rs`, which office-infr's
-  `intel/int8-warp-gemv` also changes (`quant_q8_pooled`); code starts once that
-  branch lands.
 
 ### B-F16-GEMV-STRUCTURE — F16 weights run fallback kernels at every m (2026-12-21)
 
@@ -13880,8 +13928,6 @@ XTX". Owner's order (2026-12-21): after `B-DECODE-QUANT-Q8-FUSION`.
 - **Also:** `rope_f16_dyn_bda` at 13.6 us and `attn_kv_dyn_bda` at 9.2 us per
   decode call, against about 3.4 us for the quantized models' fused norm+RoPE;
   look once S1 lands.
-- **Sequencing:** `float_linear` is in `adapter.rs`, which office-infr's
-  `intel/int8-warp-gemv` also changes.
 
 ### B-BENCH-DG-METAL-LATE-REFUSAL — `infr bench` refuses Metal off macOS only at run time (2026-12-21)
 
@@ -14053,3 +14099,14 @@ rediscover them
   decode submit against `WATCHDOG_NS` on the 64 GB machine
   (`raphael-radv-ddr5-6000-64gb`, the Linux box), or on the 32 GB one with
   weight streaming.
+
+### B-QUANT-Q8-POOLED-REUSE — hand-rolled pooled `quant_q8` blocks (2026-12-21)
+
+`quant_q8_pooled` in `crates/infr-vulkan/src/adapter.rs` allocates the pooled
+`qa`/`dact`/`sact` buffers and records `quant_q8`; only the `exp_int8` `kq_warp`
+arms use it. The same hand-written block is in the q2_warp decode arm and the
+`mmv_mrow` and plain `mmv` tiers of the fused-residual arm of `lower_op`, and in
+`quant_linear`: the q2_warp decode and verify arms, the `mmv_mrow` tier, the
+`untiled_int8_chunk` prepass, and the two `mmv` tiers at its end. Moving them
+onto the helper removes the drift risk of copies; it is a pure move, to land
+apart from any behaviour change.

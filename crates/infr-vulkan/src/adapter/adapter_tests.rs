@@ -1076,6 +1076,7 @@ fn kq_fma_decode_and_verify_share_one_choice() {
 /// invalid `nr` values decline both, and turning the flag off declines both.
 #[test]
 fn kq_warp_decode_and_verify_share_one_choice() {
+    use crate::gemm::KqWarpAct::F32;
     use infr_core::DType::{Q4K, Q5K, Q6K, Q8_0};
     let max_verify = MROW_BANDS[MROW16_BAND].max_m;
     for nr in [1usize, 2, 3, 4, 8] {
@@ -1083,7 +1084,8 @@ fn kq_warp_decode_and_verify_share_one_choice() {
             for in_f in [256usize, 768, 2560, 100, 288] {
                 for w_off in [0usize, 256, 96] {
                     for breaches in [false, true] {
-                        let decode = kq_warp_choice(true, nr, dt, 1, in_f, w_off, false, breaches);
+                        let decode =
+                            kq_warp_choice(true, nr, F32, dt, 1, in_f, w_off, false, breaches);
                         let takes = matches!(nr, 2 | 4)
                             && matches!(dt, Q4K | Q6K)
                             && in_f.is_multiple_of(256)
@@ -1093,17 +1095,17 @@ fn kq_warp_decode_and_verify_share_one_choice() {
                             format!("{dt:?} nr {nr} in_f {in_f} w_off {w_off} breach {breaches}");
                         assert_eq!(decode, takes.then_some(KqFma::Decode), "{what}");
                         assert_eq!(
-                            kq_warp_choice(true, nr, dt, 1, in_f, w_off, true, breaches),
+                            kq_warp_choice(true, nr, F32, dt, 1, in_f, w_off, true, breaches),
                             decode,
                             "{what}"
                         );
                         for m in 2..=max_verify + 2 {
                             let verify =
-                                kq_warp_choice(true, nr, dt, m, in_f, w_off, true, breaches);
+                                kq_warp_choice(true, nr, F32, dt, m, in_f, w_off, true, breaches);
                             let want = (takes && m <= max_verify).then_some(KqFma::Verify);
                             assert_eq!(verify, want, "{what} m {m}");
                             assert_eq!(
-                                kq_warp_choice(true, nr, dt, m, in_f, w_off, false, breaches),
+                                kq_warp_choice(true, nr, F32, dt, m, in_f, w_off, false, breaches),
                                 None,
                                 "{what} m {m}: an ordinary batch took the verify kernel"
                             );
@@ -1111,7 +1113,9 @@ fn kq_warp_decode_and_verify_share_one_choice() {
                         for m in 1..=max_verify {
                             for verify in [false, true] {
                                 assert_eq!(
-                                    kq_warp_choice(false, nr, dt, m, in_f, w_off, verify, breaches),
+                                    kq_warp_choice(
+                                        false, nr, F32, dt, m, in_f, w_off, verify, breaches
+                                    ),
                                     None,
                                     "{what} m {m}: taken with the parameter off"
                                 );
@@ -1119,6 +1123,106 @@ fn kq_warp_decode_and_verify_share_one_choice() {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// `gemv.kq_warp_act = exp_int8` resolves to int8 only where every int8 decode GEMV could run
+/// (an accelerated int8 dot, `kernels.vulkan.mmv`, `mmv_mw.decode_int8` for the format, no
+/// `moe_float` graph) and to f32 otherwise; `f32` is never changed. The one resolved format
+/// then serves decode and verify alike, for both builds of every format and row count.
+#[test]
+fn kq_warp_int8_act_resolves_and_serves_decode_and_verify() {
+    use crate::gemm::KqWarpAct::{ExpInt8, F32};
+    use infr_core::DType::{Q4K, Q5K, Q6K};
+    let dot = infr_core::backend::Capabilities {
+        i8_dot: true,
+        ..Default::default()
+    };
+    let no_dot = infr_core::backend::Capabilities::default();
+    let vk = infr_core::config::VulkanCfg::default();
+    let mut vk_no_mmv = vk.clone();
+    vk_no_mmv.mmv = false;
+    let tune = |s: &str| crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", s)]);
+    let int8 =
+        tune("gemv.kq_warp_act=exp_int8,mmv_mw.decode_int8@q4_k=true,mmv_mw.decode_int8@q6_k=true");
+    let f32_act =
+        tune("gemv.kq_warp_act=f32,mmv_mw.decode_int8@q4_k=true,mmv_mw.decode_int8@q6_k=true");
+    let q4_off = tune(
+        "gemv.kq_warp_act=exp_int8,mmv_mw.decode_int8@q4_k=false,mmv_mw.decode_int8@q6_k=true",
+    );
+    assert_eq!(int8.gemv_kq_warp_act, ExpInt8);
+    assert_eq!(f32_act.gemv_kq_warp_act, F32);
+
+    for dt in [Q4K, Q6K] {
+        assert_eq!(
+            kq_warp_act_for(&dot, &vk, &int8, dt, false),
+            ExpInt8,
+            "{dt:?}"
+        );
+        assert_eq!(
+            kq_warp_act_for(&dot, &vk, &f32_act, dt, false),
+            F32,
+            "{dt:?}"
+        );
+        assert_eq!(
+            kq_warp_act_for(&no_dot, &vk, &int8, dt, false),
+            F32,
+            "{dt:?}: no i8 dot"
+        );
+        assert_eq!(
+            kq_warp_act_for(&dot, &vk_no_mmv, &int8, dt, false),
+            F32,
+            "{dt:?}: no mmv"
+        );
+        assert_eq!(
+            kq_warp_act_for(&dot, &vk, &int8, dt, true),
+            F32,
+            "{dt:?}: moe_float"
+        );
+    }
+    assert_eq!(
+        kq_warp_act_for(&dot, &vk, &q4_off, Q4K, false),
+        F32,
+        "decode_int8@q4_k off"
+    );
+    assert_eq!(kq_warp_act_for(&dot, &vk, &q4_off, Q6K, false), ExpInt8);
+    // A format `mmv_mw.decode_int8` has no qualifier for has no int8 decode arm.
+    assert_eq!(
+        kq_warp_act_for(&dot, &vk, &int8, infr_core::DType::F16, false),
+        F32
+    );
+    // One it has (Q5_K) resolves to int8, but only Q4_K and Q6_K have a warp build, in either
+    // format, so the choice declines it whichever way the activations go.
+    assert_eq!(kq_warp_act_for(&dot, &vk, &int8, Q5K, false), ExpInt8);
+    for act in [F32, ExpInt8] {
+        assert_eq!(
+            kq_warp_choice(true, 2, act, Q5K, 1, 256, 0, false, false),
+            None
+        );
+    }
+
+    let max_verify = MROW_BANDS[MROW16_BAND].max_m;
+    for dt in [Q4K, Q6K] {
+        for nr in [2usize, 4] {
+            let decode = kq_warp_choice(true, nr, ExpInt8, dt, 1, 256, 0, false, false);
+            assert_eq!(decode, Some(KqFma::Decode), "{dt:?} nr {nr}");
+            assert_eq!(
+                kq_warp_choice(true, nr, ExpInt8, dt, 1, 256, 0, true, false),
+                decode
+            );
+            for m in 2..=max_verify + 2 {
+                assert_eq!(
+                    kq_warp_choice(true, nr, ExpInt8, dt, m, 256, 0, true, false),
+                    (m <= max_verify).then_some(KqFma::Verify),
+                    "{dt:?} nr {nr} m {m}"
+                );
+                assert_eq!(
+                    kq_warp_choice(true, nr, ExpInt8, dt, m, 256, 0, false, false),
+                    None,
+                    "{dt:?} nr {nr} m {m}: an ordinary batch took the verify kernel"
+                );
             }
         }
     }
@@ -2795,6 +2899,66 @@ fn q2_warp_verify_refuses_f32_only_prefill() {
         None
     );
     assert!(!prefill_is_f32_only(t_k16_nommq, &g_m12));
+}
+
+/// `prefill_is_f32_only` must return `false` whenever `kq_warp_choice` routes a `Q4_K` or `Q6_K`
+/// `mtp_verify` Linear to the int8 `exp_native_gemv_kq_warp_mrow_i8_*` twin
+/// (`gemv.kq_warp_act = exp_int8`), even when `mrow_arm` returns `F32` (`m = 2 < mmv_mrow.min_m`)
+/// or `None` (`m = 9..=16` past `m16_wide_out_f_max`), and return `true` on the same graphs with
+/// `gemv.kq_warp_act = f32` and on ordinary prefill.
+#[test]
+fn exp_int8_kq_warp_verify_refuses_f32_only_prefill() {
+    let caps = nc_caps(true);
+    let vk = infr_core::config::VulkanCfg::default();
+    let tune = |act: &str, extra: &str| {
+        crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[(
+                "INFR_TUNE",
+                &format!("gemv.kq_warp=true,gemv.kq_warp_act={act},{extra}"),
+            )],
+        )
+    };
+    for dt in [DType::Q4K, DType::Q6K] {
+        // Case 1: `mrow_arm` returns `Some(MrowArm::F32)` (`m = 2 < min_m = 3`).
+        let f32_m2 = tune("f32", "mmv_mrow.min_m=3");
+        let int8_m2 = tune("exp_int8", "mmv_mrow.min_m=3");
+        let mut g_m2 = prefill_graph(&[(dt, 2, 2048, 2048)]);
+        g_m2.mtp_verify = true;
+        let t_f32 = nc_tier(&caps, &vk, &f32_m2);
+        let t_int8 = nc_tier(&caps, &vk, &int8_m2);
+        assert_eq!(
+            mrow_arm(t_int8, &g_m2, dt, 2, 2048, 2048),
+            Some(MrowArm::F32),
+            "{dt:?}"
+        );
+        assert!(prefill_is_f32_only(t_f32, &g_m2), "{dt:?} f32 m=2");
+        assert!(!prefill_is_f32_only(t_int8, &g_m2), "{dt:?} exp_int8 m=2");
+        // Ordinary prefill (`mtp_verify = false`) never takes the verify twin.
+        g_m2.mtp_verify = false;
+        assert!(prefill_is_f32_only(t_int8, &g_m2), "{dt:?} prefill m=2");
+
+        // Case 2: `mrow_arm` returns `None` (`m = 12`, `out_f = 12288 > m16_wide_out_f_max`),
+        // with `mmq_fallback = false` so only the `exp_int8` branch tells int8 from f32.
+        let cap = "mmv_mrow.m16_wide_out_f_max=8192";
+        let f32_m12 = tune("f32", cap);
+        let int8_m12 = tune("exp_int8", cap);
+        let mut vk_no_mmq = vk.clone();
+        vk_no_mmq.mmq_fallback = false;
+        let mut g_m12 = prefill_graph(&[(dt, 12, 2048, 12288)]);
+        g_m12.mtp_verify = true;
+        let t_f32 = nc_tier(&caps, &vk_no_mmq, &f32_m12);
+        let t_int8 = nc_tier(&caps, &vk_no_mmq, &int8_m12);
+        assert_eq!(
+            mrow_arm(t_int8, &g_m12, dt, 12, 2048, 12288),
+            None,
+            "{dt:?}"
+        );
+        assert!(prefill_is_f32_only(t_f32, &g_m12), "{dt:?} f32 m=12");
+        assert!(!prefill_is_f32_only(t_int8, &g_m12), "{dt:?} exp_int8 m=12");
+        g_m12.mtp_verify = false;
+        assert!(prefill_is_f32_only(t_int8, &g_m12), "{dt:?} prefill m=12");
+    }
 }
 
 /// `mrow_arm` honors `mmv_mrow.min_elems`, `mmv_mrow.min_m`, `mmv_mrow.max_out_f`,
@@ -8361,6 +8525,7 @@ fn moe_decode_float_switch_config_routes_q4k_to_mmv_on_all_device_rows() {
                 kq_warp_choice(
                     t.gemv_kq_warp,
                     t.gemv_kq_warp_rows,
+                    t.gemv_kq_warp_act,
                     DType::Q4K,
                     1,
                     2048,

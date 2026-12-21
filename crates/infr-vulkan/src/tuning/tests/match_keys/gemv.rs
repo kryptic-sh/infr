@@ -90,3 +90,27 @@ fn kq_warp_defaults_off_and_rows_is_two_or_four() {
         );
     }
 }
+
+/// `gemv.kq_warp_act` is `f32` on every device (no built-in row sets `exp_int8`), takes `f32` or
+/// `exp_int8` through `INFR_TUNE`, and refuses any other spelling.
+#[test]
+fn kq_warp_act_defaults_f32_on_every_device_and_takes_exp_int8_by_override() {
+    use crate::gemm::KqWarpAct::{ExpInt8, F32};
+    let mut ran = 0;
+    for (id, f) in fixtures() {
+        let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
+        assert_eq!(r.tuning.gemv_kq_warp_act, F32, "{id}: gemv.kq_warp_act");
+        for (spelled, want) in [("f32", F32), ("exp_int8", ExpInt8)] {
+            let cfg = env_cfg(&[("INFR_TUNE", &format!("gemv.kq_warp_act={spelled}"))]);
+            let r = resolve_with(&f, &cfg, table::builtin(), None).unwrap();
+            assert_eq!(r.tuning.gemv_kq_warp_act, want, "{id}: INFR_TUNE {spelled}");
+        }
+        ran += 1;
+    }
+    assert!(ran > 0, "no fixture ran");
+    let cfg = env_cfg(&[("INFR_TUNE", "gemv.kq_warp_act=f16")]);
+    assert!(
+        resolve_with(&fixture("mx550-nvidia"), &cfg, table::builtin(), None).is_err(),
+        "gemv.kq_warp_act=f16 should be rejected"
+    );
+}

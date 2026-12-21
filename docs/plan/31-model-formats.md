@@ -528,7 +528,7 @@ lands.
          order. `exl3_dequant` is declared neutral: its f16 is the format's own
          definition, bit-exact with the host, not a rounding the dispatch adds.
          Its store is visible to the narrow-store scan (`Narrow::Exact` in
-         `precision.rs`'s `NARROW`, which now also reads the `recorder/`
+         `precision_tests.rs`'s `NARROW`, which now also reads the `recorder/`
          submodule files).
        - **Tuning** (`exl3_dequant.tiles` 2, 4 or 8, default 4; `exl3_mmv.warps`
          1, 2 or 4, default 2; `exl3_mmv.split_k` 1..=16, default 4;

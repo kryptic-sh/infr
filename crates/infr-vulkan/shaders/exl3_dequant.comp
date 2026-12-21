@@ -20,7 +20,7 @@ layout(binding = 1) writeonly buffer DB { uint dst[]; };
 #include "exl3.glsl"
 
 // The one store: two fp16 bit patterns rounded by `exl3_f32_to_f16_rne`, packed here by hand. The
-// name is there so `precision.rs`'s narrow-store scan sees an f16 store in a shader that uses
+// name is there so `precision_tests.rs`'s narrow-store scan sees an f16 store in a shader that uses
 // neither a 16-bit type nor `packHalf2x16`.
 void f16_pair_store(uint at, uint lo, uint hi) {
     dst[at] = lo | (hi << 16);

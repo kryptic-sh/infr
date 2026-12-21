@@ -175,7 +175,7 @@ impl Recorder<'_> {
         }
         // The f16 `W_hat` is the format's own definition, bit-exact with the host, not a rounding
         // this dispatch adds to a model's arithmetic: neutral. The GEMM that reads it as its
-        // weight declares `Weight::F16 { exact: true }` (plan 31 S7d-3; `precision.rs`'s
+        // weight declares `Weight::F16 { exact: true }` (plan 31 S7d-3; `precision_tests.rs`'s
         // `Narrow::Exact`).
         self.neutral();
         self.dispatch_wide(

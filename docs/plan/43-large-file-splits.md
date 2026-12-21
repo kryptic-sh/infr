@@ -1,14 +1,13 @@
 # 43 — Large files into modules
 
-**Status:** M0 done for `adapter.rs` and `recorder.rs`, and M0b for the files
-outside `infr-vulkan` (2026-12-21), M15 (`graph/`, 2026-12-21) and M1
-(`tuning/tests/`, 2026-12-22); the rest planned. The standing rule is
-`AGENTS.md`'s "File size"; this plan is the work for the files already past its
-limits. Planned 2026-12-21 on the owner's request (seams that are fine but sit
-in files that should be broken up). The owner put this work, with the accuracy
-and performance work, ahead of new model support (2026-12-21). Behaviour changes
-that some splits need first are plan 42's; "Build order and sequencing with plan
-42" orders the two.
+**Status:** M0 done for `adapter.rs` and `recorder.rs`, M0b (2026-12-22), M15
+(`graph/`, 2026-12-21) and M1 (`tuning/tests/`, 2026-12-22); the rest planned.
+The standing rule is `AGENTS.md`'s "File size"; this plan is the work for the
+files already past its limits. Planned 2026-12-21 on the owner's request (seams
+that are fine but sit in files that should be broken up). The owner put this
+work, with the accuracy and performance work, ahead of new model support
+(2026-12-21). Behaviour changes that some splits need first are plan 42's;
+"Build order and sequencing with plan 42" orders the two.
 
 ## Why
 
@@ -120,11 +119,12 @@ points at the file with `#[path]`
 (`#[cfg(test)] #[path = "adapter/adapter_tests.rs"] mod tests;`). A child module
 keeps the same privacy, so no visibility changes. File names:
 
-- a module's tests go under the module's directory, named `<module>_tests.rs`
+- a module with a directory keeps its tests there, named `<module>_tests.rs`
   (`adapter/adapter_tests.rs`, `seam/seam_tests.rs` for `seam/mod.rs`) (the
-  existing pattern: `recorder/exl3_tests.rs`, `seam/model/vram_limit_tests.rs`),
-  so the `_tests` stem keeps `recorder_sources` and similar scanners skipping
-  them;
+  existing pattern: `recorder/exl3_tests.rs`, `seam/model/vram_limit_tests.rs`);
+  one without a directory gets a sibling `<module>_tests.rs` (`caps_tests.rs`
+  for `caps.rs`), as `AGENTS.md`'s "File size" says. The `_tests` stem keeps
+  `recorder_sources` and similar scanners skipping them;
 - a crate root's tests go to `src/lib_tests.rs` or `src/main_tests.rs`;
 - a file with several inline test modules (`seam/mod.rs`, `seam/model.rs`) gets
   one file per module; modules already named `*_tests` keep their names.
@@ -145,19 +145,13 @@ test file past 3,000 lines.
 
 ### M0b — Tests out of the mid-size files
 
-The same move for the files whose inline tests are larger than their production
-code. The files outside `infr-vulkan` moved on 2026-12-21; these are left
-(production/test lines, measured 2026-12-21):
-
-| File                           | Production | Tests |
-| ------------------------------ | ---------- | ----- |
-| `infr-vulkan/src/caps.rs`      | 1,301      | 1,477 |
-| `infr-vulkan/src/precision.rs` | 681        | 1,376 |
-| `infr-vulkan/src/work.rs`      | 457        | 577   |
-
-They wait for office-infr's int8-warp branch to land in `infr-vulkan`.
-`precision.rs`'s `recorder_sources` has `include_str!("recorder.rs")`; once the
-tests move into `precision/` it becomes `"../recorder.rs"`.
+**Done 2026-12-22.** The same move for the files whose inline tests were larger
+than their production code: the files outside `infr-vulkan` on 2026-12-21, and
+`caps.rs`, `precision.rs` and `work.rs` on 2026-12-22. The three `infr-vulkan`
+files each became a sibling `<module>_tests.rs` under the same `mod tests` name
+(the 2026-12-21 ones went under `<module>/` directories), so no test path
+changed. The relative paths resolve to the same files, since each test file sits
+beside its module.
 
 ### M1 — `tuning/tests.rs` by section
 
@@ -518,7 +512,7 @@ which edits `ggml_type_to_dtype` and the block-size code this moves into
 
 Build order:
 
-1. M0 and M0b for the remaining files, which depend on nothing else.
+1. M0 for the remaining files, which depend on nothing else.
 2. Right after office-infr's `intel/int8-warp-gemv` lands (it is office's local
    branch, not yet on the remote), the owner's expedite for `adapter.rs` and
    `recorder.rs`: M2, M2t, M3, M4's adapter part, then M3t. It goes ahead of the
@@ -531,7 +525,7 @@ Build order:
 
 Constraints:
 
-- M0 and M0b before R4, so R4's diff is not buried in test code.
+- M0 before R4, so R4's diff is not buried in test code.
 - M15 before R9. M16 before plan 41's S4 and plan 39's `check_cached` change.
 - R4 before M5 and M6; R5 before M7; R11 with M9.
 - M3, M4 and M8 before R9 and R10, which then edit the split files; M5 before

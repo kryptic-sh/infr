@@ -9177,7 +9177,7 @@ constant instead.
 
 ### B-RECORDER-SCAN-FLOOR — the recorder scan's coverage floor is loose (2026-12-21)
 
-`recorder_sources`' dispatch-marker test in `infr-vulkan/src/precision.rs`
+`recorder_sources`' dispatch-marker test in `infr-vulkan/src/precision_tests.rs`
 asserts `checked >= 150`, a fixed floor that does not track the recorder's
 dispatch count. A split that drops a recorder module out of the scan could drop
 a whole module's dispatches and still pass. Raise the floor near the real count,

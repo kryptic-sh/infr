@@ -3,9 +3,9 @@
 **Status:** planned 2026-12-21 on the owner's request ("refactors that are
 sorely needed, mainly older seams that need to adapt to the new way we use
 them"). R1 (`ec35bf31`), R2 (`e20bcead`) and R3 (`b36ed9d6`) are on `main`; plan
-43's M0 and M0b come before R4. The owner put these refactors, with the accuracy
-and performance work, ahead of new model support (2026-12-21). Its companion,
-plan 43, splits the large files; "Sequencing with plan 43" orders the two.
+43's M0 comes before R4. The owner put these refactors, with the accuracy and
+performance work, ahead of new model support (2026-12-21). Its companion, plan
+43, splits the large files; "Sequencing with plan 43" orders the two.
 
 ## Why
 
@@ -202,8 +202,8 @@ Plan 43's "Build order and sequencing with plan 42" is the one order; this
 repeats what it puts on this plan's slices.
 
 - R1 to R3 are on `main`: small and independent of the splits.
-- Plan 43's M0 and M0b (tests out of the large files) before R4, so R4's diff is
-  not buried in test code.
+- Plan 43's M0 (tests out of the large files) before R4, so R4's diff is not
+  buried in test code.
 - The owner's expedite: right after office-infr's `intel/int8-warp-gemv` lands,
   M2, M2t, M3, M4's adapter part and M3t (`recorder.rs` and `adapter.rs`) go
   ahead of the other splits, and ahead of R9 and R10, which edit those files.

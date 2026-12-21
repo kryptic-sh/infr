@@ -2,10 +2,10 @@
 
 **Status:** planned 2026-12-21 on the owner's request ("refactors that are
 sorely needed, mainly older seams that need to adapt to the new way we use
-them"). R1 (`ec35bf31`) and R2 (`e20bcead`) are on `main`; R3 next. The owner
-put these refactors, with the accuracy and performance work, ahead of new model
-support (2026-12-21). Its companion, plan 43, splits the large files;
-"Sequencing with plan 43" orders the two.
+them"). R1 (`ec35bf31`), R2 (`e20bcead`) and R3 (`b36ed9d6`) are on `main`; plan
+43's M0 and M0b come before R4. The owner put these refactors, with the accuracy
+and performance work, ahead of new model support (2026-12-21). Its companion,
+plan 43, splits the large files; "Sequencing with plan 43" orders the two.
 
 ## Why
 
@@ -62,25 +62,6 @@ code, and every `NOT_MIGRATED` variable still read.
   that session to land or park it, the slice lands, and the session rebases.
 
 ## Slices, in build order
-
-### R3 — Retire `infr-engine`
-
-`crates/infr-engine/src/lib.rs` only re-exports `infr_chat`, its own doc says
-there is no engine seam left, and its manifest declares dependencies it does not
-use.
-
-- Rewrite every `infr_engine::` import to `infr_chat::`.
-- Remove the crate from the workspace members and the workspace dependency
-  table, the `infr-cli` and `infr-server` manifests, the publish list and the
-  comment that names it in `ci.yml`, `docs/architecture.md`, the module docs of
-  `infr-server` and `infr-chat` that mention it, and `B196`'s list of crates in
-  `docs/backlog.md`.
-- `Breaking`: the crate is no longer published; its released versions stay on
-  crates.io.
-
-**Verified by:** the compiler; the full gate; `cargo publish --dry-run` (or
-`cargo package`) for `infr-server` and `infr-cli` locally before pushing, since
-the release job runs only on a tag.
 
 ### R4 — `ForwardJob`: one struct for the runner's optional inputs and outputs
 
@@ -217,15 +198,27 @@ stems.
 
 ## Sequencing with plan 43
 
-- R1 to R3 first: small and independent of the splits.
-- Plan 43's M0 (tests out of the large files) before R4, so R4's diff is not
-  buried in test code.
+Plan 43's "Build order and sequencing with plan 42" is the one order; this
+repeats what it puts on this plan's slices.
+
+- R1 to R3 are on `main`: small and independent of the splits.
+- Plan 43's M0 and M0b (tests out of the large files) before R4, so R4's diff is
+  not buried in test code. `sampling.rs` (M0b) before R7.
+- The owner's expedite: right after office-infr's `intel/int8-warp-gemv` lands,
+  M2, M2t, M3, M4's adapter part and M3t (`recorder.rs` and `adapter.rs`) go
+  ahead of the other splits, and ahead of R9 and R10, which edit those files.
 - R4 before M5 (the runner) and M6 (`seam/mod.rs`).
 - R5 before M7 (`seam/model.rs`).
 - R11 with M9 (`build.rs` and `gemm.rs`).
+- R8 before M21 (`infr-gguf/src/lib.rs`), which moves the `ggml_type_to_dtype`
+  and block-size code R8 edits.
+- M15 (`graph.rs`) before R9, which adds an `Op` arm.
 - R9 and R10 after M3, M4 and M8, so they edit the split files (R9 adds an `Op`
   arm to all three executors M4 splits), and R9 after M5, since it edits the
   runner's denoise branch.
+- M17 (`infr-vulkan`'s `pager.rs`) and the `vram_limit_tests` split of M13
+  before R10.
+- M18 (`mtp/mod.rs`) after R4 and R6.
 
 ## Not in this plan
 

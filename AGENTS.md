@@ -370,6 +370,66 @@ conventions in use.
   `<machine-or-vendor>/<slice>` (`rdna4-linux/…`, `intel/…`, `nvidia/…`);
   commits follow Conventional Commits, as below.
 
+## File size
+
+A file holds one responsibility. Size is the signal to look for a second one;
+the seam, not the line count, decides where to split.
+`docs/plan/43-large-file-splits.md` is the current plan for the files already
+past these limits.
+
+- **Count production and test lines apart.** An inline `#[cfg(test)] mod` often
+  doubles a file, so judge the production code on its own.
+- **Production code:** comfortable under about 500 lines; fine up to about 1,000
+  if it is one responsibility; split it past about 1,500, or as soon as a second
+  responsibility can be named. Past about 2,000 lines it almost always holds
+  several modules.
+- **Tests:** an inline test module that outgrows its file moves out, declared
+  with `#[cfg(test)] #[path = "…"] mod tests;` so no test path changes: the
+  moved module keeps its existing name (`mod tests`, or `mod logits_tests` and
+  so on). A module with a directory keeps them in `<module>/<module>_tests.rs`
+  (`adapter/adapter_tests.rs`); one without a directory in a sibling
+  `<module>_tests.rs` (`seam/logits_tests.rs`); a crate root's go to
+  `src/lib_tests.rs` or `src/main_tests.rs`. A crate-level test-only module
+  (`kq_gemm_tests.rs`) is a plain `#[cfg(test)] mod`. A test file past about
+  3,000 lines is split by feature area into a directory of modules, with its
+  shared harness in a module of its own.
+- **Functions:** a long function is split at its steps, whatever the size of its
+  file. A match over `Op` with arms that share state gets a context struct
+  first.
+- **Shaders:** a `.comp` kernel that grows variants by `#ifdef` until a reader
+  cannot follow one build is split into its own kernels, with the shared code in
+  a `<topic>.glsl` include.
+- **New code lands in the module it belongs to.** A change that would push a
+  file past these limits, or add a new responsibility to it, puts the new code
+  in a module of its own; a reviewer sends it back like any other nit.
+- **Splitting existing code is a move.** Use the seams the code already has,
+  keep the public surface (re-export from the old path), widen visibility only
+  to `pub(super)` or `pub(crate)`, and change no behaviour in the same commit. A
+  move can still change behaviour, so a review checks these by name:
+  - **Profiler sites.** `infr_prof::instrument` names a site by
+    `module_path!()`, so a moved function's name changes, and an `impl` block
+    carrying `#[cfg_attr(feature = "profile", infr_prof::instrument)]` that is
+    split across modules loses instrumentation unless each new block carries the
+    attribute. Update the `docs/perf/` text that names a moved site.
+  - **Source scanners.** Tests that read source files by path must still see
+    what they saw before, and the commit shows it: `recorder_sources`
+    (`infr-vulkan/src/precision.rs`, which reads the top-level `recorder/*.rs`
+    files and skips `_tests` stems), the raw-end allowlist in `infr-vulkan`'s
+    `lib.rs` tests, `no_platform_libm` and `no_bare_print` (`infr-core/tests/`,
+    the latter with its per-file report and harness lists), and the config env
+    and key scans (`infr-core/src/config/tests.rs`).
+  - **Test inventory.** A forgotten `mod x;` drops tests with a green gate.
+    Compare `cargo nextest list --workspace --run-ignored all` before and after:
+    the same tests by name, unless the move renames paths on purpose, in which
+    case list the renames and update every exact-name filter (`ci.yml`'s
+    `test(=…)`).
+  - **The diff.**
+    `git diff --color-moved=dimmed-zebra --color-moved-ws=allow-indentation-change`
+    shows only moved lines, `mod`, `use` and visibility lines, new `impl`
+    headers for a split block and copied profiler attributes. A moved test
+    module loses one indent level: dedent the old block mechanically, run
+    rustfmt on both sides, and the two must be identical.
+
 ## Before opening a pull request
 
 Outside contributions come as pull requests against `main`. Each of these was

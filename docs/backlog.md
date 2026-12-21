@@ -59,9 +59,8 @@ are in `AGENTS.md`.
   `intel/int8-warp-gemv`. Its Xe1 row is dropped (gemma3's TABLE row failed on
   it, 2026-12-21; `B-XE1-INT8-WARP-GEMMA3-DECODE` once pushed), so it stays on
   the MX550 if the MX550 arms pass; the tolerance gate is re-run on the final
-  tree, qwen3-1.7b included, before the push. Parked: `office/s9-row-floor`,
-  `office/xe1-localize`, `office/xe1-ub32-tap-probe`
-  (`B-EMU-GPU-REDUCTION-ORDERS`).
+  tree, qwen3-1.7b included, before the push. Kept for plan 41 S1:
+  `office/xe1-localize` (`B-EMU-GPU-REDUCTION-ORDERS`).
 - **windows-9060xt-infr** (RX 9060 XT + Raphael, AMD Windows): offline. Owed:
   `B-AMDWIN-UB-SPREAD-PARKED`, `B-GQA-FOLD-AMDWIN-AB-PARKED`,
   `B-AMDWIN-9060-LIB-TEST-FAILS`, the WDDM budget probe below, and the AMD
@@ -122,11 +121,7 @@ unconfirmed and stay until someone with that hardware runs exl3.
   backends: `B-NATIVE-BACKENDS-LATER`.
 
 **Waiting on the owner:** `B-PR-AUDIT-2026-11-26` item 10 (whether to edit the
-released 0.4.0 changelog's MTP claims); `B-EMU-GPU-REDUCTION-ORDERS` (delete the
-superseded `office/s9-row-floor`, `office/xe1-ub32-tap-probe` and
-`office/xe1-localize`? Deleting the last drops the probe code in `62183715` and
-`efce0b74` that `docs/testing/gpu-tolerance.md` cites; the numbers they produced
-are already recorded there).
+released 0.4.0 changelog's MTP claims).
 
 ### B-S4D-RECYCLER-OTHER-MACHINES — recycler on/off timing on the offline machines (2026-12-16)
 
@@ -8844,14 +8839,6 @@ recompute; and the XTX with coopmat off.
 mean serializing its reductions, so the GPU's own order stays; and the bound is
 not widened or refit from this row (the floor, not a wider bound, is the
 answer).
-
-**Superseded diagnosis branches, a decision for the user: delete?**
-`office/s9-row-floor` (the parked two-order attempt),
-`office/xe1-ub32-tap-probe` (the first tap probe) and `office/xe1-localize` (the
-localization probe). The numbers they produced are recorded in
-`docs/testing/gpu-tolerance.md`, "The Xe1 float `ub32` miss, localised per op",
-but deleting `office/xe1-localize` drops the probe code in `62183715` and
-`efce0b74`, which that section cites.
 
 Start with the f32 float GEMV family (`native_gemv`: `native_q4k`, `native_q6k`,
 `native_q5_0`, `native_q8_0`, declared `F32_LINEAR`), which gemma3-1b's float

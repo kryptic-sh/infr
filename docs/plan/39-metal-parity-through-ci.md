@@ -11,7 +11,7 @@ hold was left out. Nothing here was run on a Mac.
 
 ## Why
 
-Nobody on the project has a Mac (`docs/setup.md`, and the `test-macos` comment
+Nobody on the project has a Mac (`docs/setup.md`, and the `macos` job's comment
 in `.github/workflows/ci.yml`). `B-MAC-PARITY` indexes what the Metal backend
 (`crates/infr-metal`) lacks, and most of it waits on hardware. But CI's
 `macos-15` runner has a real Metal device: run 49049926541 reports "Apple
@@ -61,15 +61,15 @@ and it is built.
   only. GitHub offers a dispatch only for a workflow on the default branch, so
   it lands on `main` first; after that
   `gh workflow run metal.yml --ref <branch> -f filter=...` runs a branch.
-- **Same steps as `test-macos`,** with the same pinned action SHAs: checkout,
-  `setup-rust-toolchain` (stable, `cache: false`, `-D warnings`),
-  `rustup update`, `Swatinem/rust-cache`. The job id stays `test-macos` so the
-  rust-cache key matches the cache `main` saves. The key also hashes the
-  `CARGO_*` and `RUST*` environment, so the workflow-level `env` is copied from
-  `ci.yml` exactly, and the `env` input must not set a `CARGO_*` or `RUST*`
-  variable before the rust-cache step (it applies to the test step only). The
-  dispatch workflow uses `save-if: false`, so a partial `target/` is never saved
-  under `main`'s key.
+- **Same steps as the Metal steps of `ci.yml`'s `macos` job,** with the same
+  pinned action SHAs: checkout, `setup-rust-toolchain` (stable, `cache: false`,
+  `-D warnings`), `rustup update`, `Swatinem/rust-cache`. The job id is `macos`,
+  as in `ci.yml`, so the rust-cache key matches the cache `main` saves. The key
+  also hashes the `CARGO_*` and `RUST*` environment, so the workflow-level `env`
+  is copied from `ci.yml` exactly, and the `env` input must not set a `CARGO_*`
+  or `RUST*` variable before the rust-cache step (it applies to the test step
+  only). The dispatch workflow uses `save-if: false`, so a partial `target/` is
+  never saved under `main`'s key.
 - **Skip what an `infr-metal`-only run does not need:**
   `cargo build --workspace`, and `install-glslc` unless `whole_model` or
   `clippy` is set: `infr-llama` depends on `infr-vulkan`, whose `build.rs` runs
@@ -82,8 +82,8 @@ and it is built.
   with `filter` appended), `probes`, `env` (KEY=VALUE lines), `whole_model`,
   `clippy`
   (`cargo clippy -p infr-metal -p infr-llama --all-targets --locked -- -D warnings`)
-  and `test_threads`. `ci.yml`'s clippy matrix also lints `infr-llama` on
-  `macos-15` (`docs/testing/ci-matrix.md`), but it does not run on a branch
+  and `test_threads`. `ci.yml`'s clippy matrix also lints `infr-llama` in its
+  `macos` job (`docs/testing/ci-matrix.md`), but it does not run on a branch
   push; so for a `mac/<slice>` branch the `clippy` input is the only Apple lint
   of `infr-llama` before the slice lands.
 - **Guards:** the run fails when the summed "N passed" is zero, so a filter
@@ -457,8 +457,8 @@ then CI covers their fallbacks only.
    borrowed rows hide that; own rows need a Mac to measure honestly.
 2. **Is S8 a prerequisite of plan 23 S9?** If the table retires first, Metal has
    no gate in between.
-3. **Copy the `test-macos` steps, or a reusable workflow?** A reusable workflow
-   changes the check's name; does branch protection match it?
+3. **Copy the `macos` job's Metal steps, or a reusable workflow?** A reusable
+   workflow changes the check's name; does branch protection match it?
 4. **`B-MACOS-DEFAULT-BACKEND`:** should a Mac with no `--dev` default to Metal?
    Today `resolve_backend` falls back to `Vulkan(None)` with no device.
 5. **Does plan 38 S4** (Metal `PQ2_0M`) wait for S2 and S8? Its op-level check

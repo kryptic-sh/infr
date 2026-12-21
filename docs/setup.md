@@ -20,8 +20,8 @@ What has been verified where:
   one on the project has a Metal device, so how those numbers were taken is
   unverified here.
 
-CI builds, lints and unit-tests on `ubuntu-26.04`, `macos-15` and `windows-2025`
-and runs one end-to-end CPU generation on Windows
+CI builds, lints and unit-tests on `ubuntu-26.04`, `macos-15` (one `macos` job)
+and `windows-2025`, and runs one end-to-end CPU generation on Windows
 ([testing/ci-matrix.md](testing/ci-matrix.md)); CI has no GPU, so the Vulkan
 path is verified only on developer machines.
 
@@ -231,7 +231,7 @@ cargo test --workspace            # or: cargo nextest run --workspace
 
 The same commands run on every platform. On macOS the Metal parity suite is
 `cargo test -p infr-metal --locked -- --include-ignored --nocapture`; its tests
-are `#[ignore]`d and need a real Metal device (`test-macos` in CI).
+are `#[ignore]`d and need a real Metal device (the `macos` job in CI).
 
 The model-gated tests find their GGUFs through the same cache lookup as `infr`,
 so they run wherever the model is already downloaded and print `skip:` where it

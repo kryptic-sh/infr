@@ -18,21 +18,24 @@ env:
   # to surface upstream incompatibility early. Mirrors the krypt / tikr baseline.
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
-# infr builds on Linux, macOS and Windows, and `clippy` + `test` run natively on
-# all three (see `docs/testing/ci-matrix.md`). Every runner needs `glslc` — shaderc's GLSL
-# compiler — because `infr-vulkan/build.rs` compiles the compute shaders to SPIR-V
-# at build time with no prebuilt fallback; `.github/actions/install-glslc` is the
-# one place that knows how per platform. ash dlopens Vulkan at runtime, so no
-# libvulkan is needed to BUILD, and the GPU integration tests are `#[ignore]`d
-# (they need a real device) — CI runs the CPU suite.
+# infr builds on Linux, macOS and Windows. `clippy` + `test` run natively on
+# Linux and Windows as a matrix, and on macOS as the steps of the one `macos`
+# job (see `docs/testing/ci-matrix.md`): macOS runners are the scarce ones, and
+# a job apiece paid its own start, checkout, toolchain and cold build. Every
+# runner needs `glslc` — shaderc's GLSL compiler — because
+# `infr-vulkan/build.rs` compiles the compute shaders to SPIR-V at build time
+# with no prebuilt fallback; `.github/actions/install-glslc` is the one place
+# that knows how per platform. ash dlopens Vulkan at runtime, so no libvulkan is
+# needed to BUILD, and the GPU integration tests are `#[ignore]`d (they need a
+# real device) — CI runs the CPU suite.
 #
 # The CPU output is the same bits on every OS, SIMD tier and thread count
 # (`docs/internals/math.md`), so the exact-token goldens run on all
 # three: `cpu-goldens` runs the whole golden file on Linux, and the `test`
-# matrix's Windows and macOS legs run two of its goldens after their own suite
-# (macOS's is aarch64, and informational until it has passed once: B205). What
-# stays single-platform, and why: `build` is a release-profile smoke test the matrix already covers in
-# debug; `test-macos` runs the Metal
+# matrix's Windows leg and the `macos` job run two of its goldens after their
+# own suite (macOS's is aarch64, and informational until it has passed once:
+# B205). What stays single-platform, and why: `build` is a release-profile smoke
+# test the matrix already covers in debug; `macos` runs the Metal
 # parity suite, which needs a real Metal device and `--include-ignored`;
 # `windows-smoke` is a Windows-only gap-filler, since Linux and macOS already
 # download and run models in other jobs.
@@ -56,10 +59,11 @@ jobs:
     name: cargo clippy (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
-      # One platform's lint failure must not hide the other two's.
+      # One platform's lint failure must not hide the other's. macOS is the
+      # `macos` job.
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, macos-15, windows-2025]
+        os: [ubuntu-26.04, windows-2025]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
@@ -133,13 +137,14 @@ jobs:
           tool: cargo-audit
       - run: cargo audit
 
+  # Linux and Windows; macOS is the `macos` job.
   test:
     name: cargo test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, macos-15, windows-2025]
+        os: [ubuntu-26.04, windows-2025]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
@@ -166,8 +171,9 @@ jobs:
           cargo nextest run -p infr-llama --locked --features mutations --test
           gpu_tolerance -E 'test(planted_bugs_fail_the_gate_on_the_cpu) |
           test(/^planted::shadow::tests::/)'
-      # Two CPU goldens on Windows and macOS: the checked-in hashes are the
-      # Linux ones, and one CPU output on every system is the point
+      # Two CPU goldens on Windows, and on macOS in the `macos` job below: the
+      # checked-in hashes are the Linux ones, and one CPU output on every system
+      # is the point
       # (`docs/internals/math.md`). They reuse the debug build above (`infr-cpu`
       # is built at opt-level 3 in dev) rather than a release build with a
       # rust-cache entry of its own. The models (Qwen3-0.6B 379 MB, Qwen3.5-0.8B
@@ -236,23 +242,6 @@ jobs:
             -E 'test(=tests::completions_route_matches_the_engine_on_a_real_model) | test(=tests::completions_logprobs_are_the_models_on_a_real_model) | test(=tests::a_reply_ending_mid_character_is_flushed_only_when_not_streamed_on_a_real_model)' 2>&1 \
             | tee completions.log
           grep -E "Summary .* 3 tests run: 3 passed" completions.log
-      # The int8 kernels' speed at each SIMD tier this runner has, scalar
-      # against the NEON `dotprod` kernels (`infr-cpu`'s `kernels/bench.rs`):
-      # one release test binary, the tiers interleaved round by round, medians
-      # printed as `kbench:` lines (`grep '^kbench:'` pulls the table from the
-      # log). A shared runner's absolute figures vary, the ratio to scalar is
-      # the number to read, and a slow run is not a failure, so this step only
-      # reports; that every tier gives the scalar bits is the suite above
-      # (`tier_tests`, `op_hashes`). It runs even when a step above failed:
-      # the timings are wanted either way.
-      - name: Kernel timings by SIMD tier (scalar vs NEON)
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
-        continue-on-error: true
-        shell: bash
-        run: |
-          cargo test --release -p infr-cpu --lib --locked --color never kernels::bench \
-            -- --ignored --nocapture --test-threads=1 2>&1 | tee kbench.log
-          grep '^kbench:' kbench.log
 
   # CPU generation goldens against REAL models. The `cpu_golden_*` /
   # `cpu_kv_*` tests in `infr-llama/tests/cpu_backend.rs` self-skip when the
@@ -389,13 +378,13 @@ jobs:
   # typechecks and lints what the Linux jobs compile for a different arch, plus
   # `infr-metal`, which they never build at all (it is `#![cfg(target_os =
   # "macos")]`). Catches arch-conditional dead code and Op-signature drift in
-  # under a minute, before the `macos-15` runners spend three.
+  # under a minute, before the `macos` job spends its minutes.
   #
   # The crate list is every crate that cross-builds. The rest cannot: `ring`
   # (via rustls → reqwest → infr-hub) and `onig_sys` (via tokenizers →
   # infr-chat/infr-llama) are C/C++ and need an Apple toolchain, which takes
   # infr-hub, infr-chat, infr-llama, infr-server and infr-cli with
-  # them. Those are covered natively by the `macos-15` matrix leg.
+  # them. Those are covered natively by the `macos` job.
   metal-check:
     name: cargo clippy (Apple target)
     runs-on: ubuntu-26.04
@@ -471,11 +460,22 @@ jobs:
           cargo-zigbuild check --workspace --all-targets --locked --target
           aarch64-unknown-linux-gnu.2.28
 
-  # macOS / Metal: the Linux jobs above never build `infr-metal` (it is
-  # `#![cfg(target_os = "macos")]`). This job builds the workspace on an
-  # Apple-Silicon runner — which has a real Metal device — and runs the
-  # infr-metal parity suite. Those tests are `#[ignore]`d like the Vulkan GPU
-  # tests, so they need an explicit `--include-ignored`.
+  # macOS, in ONE job: clippy, the whole test suite and the Metal parity suite, the packaging of
+  # both Apple release targets (a dry run on every non-PR push and manual run, the upload on a `v*`
+  # tag), then (on `main` pushes and manual runs) the informational CPU bench. They were six jobs on
+  # `macos-15` (a `dist` leg per Apple target among them), each paying a runner start, checkout,
+  # toolchain, cache restore and a mostly cold build; macOS runners are the scarce ones, so they
+  # share all of that here and trade wall time for it. Each check is a step of its own, named for
+  # what it runs, and every one runs even when an earlier one failed (`!cancelled()`), so a clippy
+  # failure does not hide a test failure; the job is red if any of them failed. The `tools` step is
+  # the setup's last: a check runs only when the setup before it worked, so a broken setup is
+  # reported once, not as a failure of every check.
+  #
+  # The Linux jobs never build `infr-metal` (it is `#![cfg(target_os =
+  # "macos")]`); this one runs on an Apple-Silicon runner, which has a real
+  # Metal device, and runs the infr-metal parity suite. Those tests are
+  # `#[ignore]`d like the Vulkan GPU tests, so they need an explicit
+  # `--include-ignored`.
   #
   # `--nocapture` is load-bearing, not debug noise: `tests/pcache.rs` prints the
   # cold-vs-warm pipeline-cache breakdown (MSL front end, which is NOT cached,
@@ -484,13 +484,24 @@ jobs:
   # this project has a Metal device.
   #
   # The bandwidth probes (`gemv_bw`, `deltanet_bw`, `moe_bw`,
-  # `dispatch_overhead`) are evidence, not checks, and took most of this step's
-  # time: they are not in the list below, and run from `metal.yml`'s `probes`
-  # input. This list is `metal.yml`'s `tests` default plus `pcache`,
+  # `dispatch_overhead`) are evidence, not checks, and took most of the Metal
+  # step's time: they are not in the list below, and run from `metal.yml`'s
+  # `probes` input. This list is `metal.yml`'s `tests` default plus `pcache`,
   # `pcache_blob` and the doc tests, which only this job runs. A new test target
   # of `infr-metal` that is not a probe belongs in both lists.
-  test-macos:
-    name: cargo test (macOS / Metal)
+  #
+  # One rust-cache for the whole job, saved from `main` only, as in
+  # `linux-arm-check`: the repository's cache is over its limit, and an entry
+  # a pull request saves is readable by that pull request alone. The job id is
+  # part of the key, so `metal.yml`'s job carries the same id (`macos`) to
+  # restore this entry. The two packaging builds go to a target directory
+  # outside `target/`, so their release artifacts are never saved into that
+  # entry (`dist` kept a cache entry per target; these are cold). What does
+  # land in it: the debug build and the clippy output, and the kbench step's
+  # release test build of `infr-cpu` (`target/release`). The bench reuses the
+  # packaged binary and builds nothing.
+  macos:
+    name: macOS (clippy, tests, Metal, packaging dry run)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -498,67 +509,194 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: stable
+          components: clippy
           cache: false
           rustflags: -D warnings
       - run: rustup update --no-self-update stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --workspace --locked
-      - run:
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install cargo-nextest
+        id: tools
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: nextest
+      # The `mutations` and `profile` feature clippy runs of the `clippy` job are
+      # Linux only (the code is the same on every platform), so none here.
+      - name: cargo clippy
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: cargo build --workspace
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: cargo build --workspace --locked
+      - name: cargo nextest run --workspace
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: cargo nextest run --workspace --locked
+      - name: cargo test --doc --workspace
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: cargo test --doc --workspace --locked
+      # Metal parity suite. `--doc` cannot be combined with the target selectors,
+      # so the doc tests are the next step.
+      - name: cargo test -p infr-metal (parity suite)
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run:
           cargo test -p infr-metal --locked --lib --test parity --test
           shared_decode_parity --test kernel_names --test backend --test
           device_facts --test policy --test pcache --test pcache_blob --
           --include-ignored --nocapture
-      # `--doc` cannot be combined with the target selectors above.
-      - run: cargo test -p infr-metal --locked --doc
-
-  # Whole-model CPU speed on Apple Silicon, scalar kernels against the NEON
-  # `dotprod` ones: the figure the `kbench:` kernel table in the macOS test leg
-  # cannot give. One release `infr` binary, Qwen3-0.6B Q4_K_M from the macOS
-  # golden models cache (restored, never saved: the repository's cache is over
-  # its limit), `infr bench --dev cpu` at `INFR_CPU_MAX_TIER=scalar` and
-  # uncapped, interleaved for three rounds, printed as `mbench:` lines.
-  #
-  # Its own job because a release `infr-cli` build is too long for the required
-  # test leg (2 min on the Linux `build` job with a warm cache, more here
-  # cold), and informational: shared-runner timings vary, so `continue-on-error`
-  # keeps it from ever failing the workflow. rust-cache restores but does not
-  # save, for the same cache limit, so the build is usually cold. A cache miss
-  # on the model skips the bench rather than downloading it.
-  cpu-bench-macos:
-    name: infr bench (macOS arm64 CPU, scalar vs NEON)
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-    runs-on: macos-15
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-        with:
-          toolchain: stable
-          cache: false
-          rustflags: -D warnings
-      - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: false
+      - name: cargo test -p infr-metal --doc
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: cargo test -p infr-metal --locked --doc
+      # Two CPU goldens: the same step as the `test` job's on Windows (its comment
+      # has the cache cost and why the models live in their own hub cache). macOS
+      # is the first whole-model run on aarch64. The models are saved only when
+      # their download step succeeded, which the other legs' implicit `success()`
+      # used to guarantee and `!cancelled()` does not.
       - name: Restore the golden models
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         id: os-models
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/hf-goldens
           key: hf-goldens-os-qwen3-06b_qwen35-08b-q4km-v1-${{ runner.os }}
-      - run: cargo build --release -p infr-cli --locked
-      - name: Whole-model CPU speed by SIMD tier
+      - name: Download the golden models
+        id: os-download
+        if: ${{ !cancelled() && steps.os-models.outcome == 'success' && steps.os-models.outputs.cache-hit != 'true' }}
         shell: bash
         env:
           HF_HUB_CACHE: ${{ runner.temp }}/hf-goldens
-          CACHE_HIT: ${{ steps.os-models.outputs.cache-hit }}
         run: |
-          if [ "$CACHE_HIT" != "true" ]; then
-            echo "mbench: the golden models cache missed; nothing measured"
+          fetch() {
+            local attempt
+            for attempt in 1 2 3; do
+              if "$@"; then return 0; fi
+              if [ "$attempt" -lt 3 ]; then
+                echo "::warning::'$*' failed (attempt $attempt); retrying in 30s"
+                sleep 30
+              fi
+            done
+            return 1
+          }
+          fetch pipx install huggingface_hub
+          fetch hf download unsloth/Qwen3-0.6B-GGUF Qwen3-0.6B-Q4_K_M.gguf
+          fetch hf download unsloth/Qwen3.5-0.8B-GGUF Qwen3.5-0.8B-Q4_K_M.gguf
+      - name: Save the golden models
+        if: >-
+          ${{ !cancelled() && steps.os-download.outcome == 'success'
+          && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/hf-goldens
+          key: hf-goldens-os-qwen3-06b_qwen35-08b-q4km-v1-${{ runner.os }}
+      # `INFR_TEST_REQUIRE_MODELS` turns a missing model into a failure, and the
+      # summary must say both ran: a skip, or a filter that matches nothing,
+      # would otherwise pass.
+      - name: CPU goldens (Qwen3-0.6B, Qwen3.5-0.8B)
+        if: ${{ !cancelled() && steps.os-models.outcome == 'success' }}
+        shell: bash
+        env:
+          HF_HUB_CACHE: ${{ runner.temp }}/hf-goldens
+          INFR_TEST_REQUIRE_MODELS: "1"
+        run: |
+          cargo nextest run -p infr-llama --test cpu_backend --locked --color never \
+            -E 'test(=cpu_golden_qwen3) | test(=cpu_golden_qwen35)' 2>&1 | tee goldens.log
+          grep -E "Summary .* 2 tests run: 2 passed" goldens.log
+          # `/v1/completions` served from Qwen3-0.6B and checked against the engine:
+          # its text, and its `logprobs` against the engine's own logits, and a
+          # reply ending mid-character flushed only when not streamed.
+          cargo nextest run -p infr-cli --locked --color never \
+            -E 'test(=tests::completions_route_matches_the_engine_on_a_real_model) | test(=tests::completions_logprobs_are_the_models_on_a_real_model) | test(=tests::a_reply_ending_mid_character_is_flushed_only_when_not_streamed_on_a_real_model)' 2>&1 \
+            | tee completions.log
+          grep -E "Summary .* 3 tests run: 3 passed" completions.log
+      # The int8 kernels' speed at each SIMD tier this runner has, scalar
+      # against the NEON `dotprod` kernels (`infr-cpu`'s `kernels/bench.rs`):
+      # one release test binary, the tiers interleaved round by round, medians
+      # printed as `kbench:` lines (`grep '^kbench:'` pulls the table from the
+      # log). A shared runner's absolute figures vary, the ratio to scalar is
+      # the number to read, and a slow run is not a failure, so this step only
+      # reports; that every tier gives the scalar bits is the suite above
+      # (`tier_tests`, `op_hashes`). It runs even when a step above failed:
+      # the timings are wanted either way.
+      - name: Kernel timings by SIMD tier (scalar vs NEON)
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          cargo test --release -p infr-cpu --lib --locked --color never kernels::bench \
+            -- --ignored --nocapture --test-threads=1 2>&1 | tee kbench.log
+          grep '^kbench:' kbench.log
+      # PACKAGING RUNS ON EVERY NON-PR PUSH AND MANUAL RUN ON PURPOSE: a dry run that proves both
+      # Apple targets still package before a tag is cut. Only the publish jobs are gated on `v*`
+      # tags; do not gate these steps to tags to save the runner.
+      #
+      # Packaging of both Apple release targets, the same steps `dist` runs for
+      # Linux and Windows (`.github/actions/dist-package`): the release build with
+      # the baseline flags, the smoke run, the x86_64 baseline-CPU check and the
+      # archive. On every push that is not a pull request it is a dry run that
+      # catches a packaging break before a tag; on a `v*` tag the same steps
+      # upload the `infr-<target>` artifacts `publish-github-release` fetches.
+      # `x86_64-apple-darwin` is cross-compiled on the arm64 runner and its smoke
+      # run goes through Rosetta, as it did in `dist`. `macos-min` is the
+      # deployment floor each target ships with. Builds go outside `target/`:
+      # see the job's cache note above.
+      - name: Add the Apple release targets (for the packaging dry run)
+        id: package-setup
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && github.event_name != 'pull_request' }}
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          rustup component add llvm-tools
+      - name: Package aarch64-apple-darwin (dry run; uploaded on v* tags)
+        id: package-aarch64
+        if: ${{ !cancelled() && steps.package-setup.outcome == 'success' }}
+        uses: ./.github/actions/dist-package
+        with:
+          target: aarch64-apple-darwin
+          macos-min: "11.0"
+          target-dir: ${{ runner.temp }}/infr-dist-target
+          upload: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      - name: Package x86_64-apple-darwin (dry run; uploaded on v* tags)
+        if: ${{ !cancelled() && steps.package-setup.outcome == 'success' }}
+        uses: ./.github/actions/dist-package
+        with:
+          target: x86_64-apple-darwin
+          macos-min: "10.15"
+          target-dir: ${{ runner.temp }}/infr-dist-target
+          upload: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      # Whole-model CPU speed on Apple Silicon, scalar kernels against the NEON
+      # `dotprod` ones: the figure the `kbench:` kernel table above cannot give.
+      # One release `infr` binary, Qwen3-0.6B Q4_K_M from the golden models
+      # restored above, `infr bench --dev cpu` at `INFR_CPU_MAX_TIER=scalar` and
+      # uncapped, interleaved for three rounds, printed as `mbench:` lines.
+      #
+      # Informational: shared-runner timings vary, so the step is
+      # `continue-on-error` and never fails the job. Only on pushes to `main`
+      # (and a manual run): it is a measurement, not a check. It runs the
+      # aarch64 packaging step's binary instead of building its own, which
+      # differs from a plain release build only in `CARGO_PROFILE_RELEASE_STRIP`
+      # and the deployment floor, neither of which affects speed. If that step
+      # did not succeed, or the models are not there (a cache hit or the
+      # download step above), it says so and measures nothing; it never
+      # downloads or builds.
+      - name: Whole-model CPU speed by SIMD tier
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+        continue-on-error: true
+        shell: bash
+        env:
+          BENCH_BIN: ${{ runner.temp }}/infr-dist-target/aarch64-apple-darwin/release/infr
+          HF_HUB_CACHE: ${{ runner.temp }}/hf-goldens
+          PACKAGED: ${{ steps.package-aarch64.outcome }}
+          MODELS_PRESENT: ${{ steps.os-models.outputs.cache-hit == 'true' || steps.os-download.outcome == 'success' }}
+        run: |
+          if [ "$PACKAGED" != "success" ] || [ ! -x "$BENCH_BIN" ]; then
+            echo "mbench: the aarch64 packaging step did not produce a binary; nothing measured"
+            exit 0
+          fi
+          if [ "$MODELS_PRESENT" != "true" ]; then
+            echo "mbench: the golden models are not there; nothing measured"
             exit 0
           fi
           model=unsloth/Qwen3-0.6B-GGUF:Q4_K_M
+          bin="$BENCH_BIN"
           # `--json` prints `[{"avg_ts": X, ...}]`: the mean tokens/s of the reps.
           # One `infr bench`: `$1` is `scalar` (ceiling) or `uncapped` (none,
           # the CPU's widest tier: `dotprod` here), `$2` the test's name.
@@ -566,10 +704,10 @@ jobs:
             local tier=$1 test=$2 ts
             shift 2
             if [ "$tier" = scalar ]; then
-              ts=$(INFR_CPU_MAX_TIER=scalar ./target/release/infr bench "$model" \
+              ts=$(INFR_CPU_MAX_TIER=scalar "$bin" bench "$model" \
                 --dev cpu -r 2 --json "$@")
             else
-              ts=$(env -u INFR_CPU_MAX_TIER ./target/release/infr bench "$model" \
+              ts=$(env -u INFR_CPU_MAX_TIER "$bin" bench "$model" \
                 --dev cpu -r 2 --json "$@")
             fi
             ts=$(echo "$ts" | grep -o '"avg_ts": *[0-9.]*' | grep -o '[0-9.]*$' || true)
@@ -649,10 +787,20 @@ jobs:
           }
           Write-Host "generated: $out"
 
-  # Release packaging, after the sibling repos (hrdr, gpur, krypt). Runs on every
-  # main push as a packaging dry run and on every v* tag; PRs skip it, and
-  # `linux-arm-check` covers its aarch64 Linux leg there with a `check` (no
-  # link). Uploading to a GitHub Release is the separate, tag-gated job below.
+  # Release packaging, after the sibling repos (hrdr, gpur, krypt).
+  #
+  # PACKAGING RUNS ON EVERY NON-PR PUSH AND MANUAL RUN ON PURPOSE (a push to `main`, a tag, a
+  # dispatch). It is a dry run that proves every target still packages before a tag is cut, so a
+  # packaging break is found on `main`, not while releasing. Only the publish jobs
+  # (`publish-github-release` and the ones after it) are gated on `v*` tags. Do not gate packaging
+  # to tags to save runners: the Apple targets, which cost the most, are in the `macos` job for that
+  # reason, still dry-run on `main`.
+  #
+  # PRs skip it, and `linux-arm-check` covers its aarch64 Linux leg there with
+  # a `check` (no link). Linux and Windows only: the two Apple targets are
+  # packaged by the `macos` job, so macOS runs on one runner, and both jobs
+  # build and pack through `.github/actions/dist-package`. Uploading to a
+  # GitHub Release is the separate, tag-gated job below.
   #
   # Linux goes through `cargo zigbuild` against glibc 2.28 so the binary runs on
   # distros older than the runner; zig also compiles the C/C++ that `tokenizers`
@@ -662,54 +810,42 @@ jobs:
   # aarch64 cross build too.
   #
   # The name is static and `target` is the only matrix value, so GitHub names
-  # each leg `Package (<target>)`. A name built from `${{ matrix.target }}` is
-  # shown unexpanded on pull requests, where the `if` skips the job before its
-  # matrix exists; and GitHub's suffix lists EVERY matrix value, so the other
-  # per-target settings are looked up from the triple instead of being matrix
-  # keys.
+  # each leg `Package, dry run on main and release on tags (<target>)`. A name
+  # built from `${{ matrix.target }}` is shown unexpanded on pull requests,
+  # where the `if` skips the job before its matrix exists; and GitHub's suffix
+  # lists EVERY matrix value, so the other per-target settings are looked up
+  # from the triple instead of being matrix keys.
   dist:
-    name: Package
+    name: Package, dry run on main and release on tags
     if: github.event_name != 'pull_request'
     runs-on:
       ${{ fromJSON('{
       "x86_64-unknown-linux-gnu":"ubuntu-26.04",
       "aarch64-unknown-linux-gnu":"ubuntu-26.04",
-      "x86_64-pc-windows-msvc":"windows-2025",
-      "aarch64-apple-darwin":"macos-15",
-      "x86_64-apple-darwin":"macos-15"
+      "x86_64-pc-windows-msvc":"windows-2025"
       }')[matrix.target] }}
-    # The release profile keeps line tables for profilers, which bloats the ELF
-    # binaries; a shipped binary drops them and keeps symbols, so a panic
-    # backtrace still names its functions.
     env:
-      CARGO_PROFILE_RELEASE_STRIP: debuginfo
       DIST_RUSTFLAGS: -D warnings
-      # Empty off Linux, which selects the native build below.
+      # Empty off Linux, which selects the native build in `dist-package`.
       DIST_ZIGBUILD_TARGET:
         ${{ endsWith(matrix.target, '-linux-gnu') && format('{0}.2.28',
         matrix.target) || '' }}
-      DIST_MACOS_MIN:
-        ${{ fromJSON('{
-        "aarch64-apple-darwin":"11.0",
-        "x86_64-apple-darwin":"10.15"
-        }')[matrix.target] || '' }}
-      DIST_ARCHIVE:
-        ${{ endsWith(matrix.target, '-windows-msvc') && 'zip' || 'tar.gz' }}
     strategy:
       fail-fast: false
       matrix:
         # Adding a target means updating, in this job: the `runs-on` table, the
-        # `DIST_ZIGBUILD_TARGET` / `DIST_ARCHIVE` rules and the `DIST_MACOS_MIN`
-        # table in `env`, the `Check per-target settings` step, and the `Smoke
-        # artifact` condition; and, outside it, the publish jobs that fetch
-        # archives by name. A target missing from `runs-on` fails the run before
-        # any runner starts; the check step catches the rest.
+        # `DIST_ZIGBUILD_TARGET` rule in `env`, the `Check per-target settings`
+        # step, and the list below; and, outside it, `.github/actions/dist-package`
+        # (its archive and smoke rules key on the triple) and the publish jobs
+        # that fetch archives by name. A target missing from `runs-on` fails the
+        # run before any runner starts; the check step catches the rest. An
+        # Apple target is not added here but to the `macos` job's packaging
+        # steps (its `macos-min` is that job's table), and likewise needs the
+        # publish jobs checked.
         target:
           - x86_64-unknown-linux-gnu
           - aarch64-unknown-linux-gnu
           - x86_64-pc-windows-msvc
-          - aarch64-apple-darwin
-          - x86_64-apple-darwin
     steps:
       # The settings above are lookups and suffix rules on the triple, so a
       # target they do not know falls through to a default. Refuse that here,
@@ -722,7 +858,6 @@ jobs:
           case "$TARGET" in
             *-unknown-linux-gnu) want_os=Linux ;;
             *-pc-windows-msvc) want_os=Windows ;;
-            *-apple-darwin) want_os=macOS ;;
             *)
               echo "::error::dist has no per-target settings for $TARGET; see the comment above its matrix"
               exit 1
@@ -730,10 +865,6 @@ jobs:
           esac
           if [ "$RUNNER_OS" != "$want_os" ]; then
             echo "::error::$TARGET runs on $RUNNER_OS, expected $want_os; fix dist's runs-on table"
-            exit 1
-          fi
-          if [ "$want_os" = macOS ] && [ -z "$DIST_MACOS_MIN" ]; then
-            echo "::error::$TARGET has no entry in dist's DIST_MACOS_MIN table"
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -747,13 +878,9 @@ jobs:
             exit 1
           fi
       - uses: ./.github/actions/install-glslc
-      # The shipped binaries are built for each target's BASELINE CPU; the
-      # AVX2 / AVX-512 kernels are picked at run time. `.cargo/config.toml` asks
-      # for `target-cpu=native` on the x86_64 triples, which would tie a release
-      # to the runner's CPU, and an environment `RUSTFLAGS` replaces that table
-      # wholesale. It used to be this action's default that happened to set
-      # one; it is set here and on the build steps so the baseline is stated,
-      # not inherited, and verified by `Check x86_64 baseline CPU` below.
+      # The shipped binaries are built for each target's BASELINE CPU, which
+      # `dist-package` states and verifies (its header says why). The toolchain
+      # action's `rustflags` input is the same value for the rest of this job.
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: stable
@@ -778,79 +905,12 @@ jobs:
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-zigbuild
-      - name: Build binary (zigbuild)
-        if: env.DIST_ZIGBUILD_TARGET != ''
-        env:
-          RUSTFLAGS: ${{ env.DIST_RUSTFLAGS }}
-        run:
-          cargo zigbuild --release --locked --target ${{
-          env.DIST_ZIGBUILD_TARGET }} -p infr-cli --bin infr
-      - name: Build binary (native)
-        if: env.DIST_ZIGBUILD_TARGET == ''
-        env:
-          MACOSX_DEPLOYMENT_TARGET: ${{ env.DIST_MACOS_MIN }}
-          RUSTFLAGS: ${{ env.DIST_RUSTFLAGS }}
-        run:
-          cargo build --release --locked --target ${{ matrix.target }} -p
-          infr-cli --bin infr
-      # Every target the runner can execute, so a binary that links but cannot
-      # start (a missing DLL, a too-new glibc symbol) fails here, not for a user.
-      - name: Smoke artifact
-        if: matrix.target != 'aarch64-unknown-linux-gnu'
-        shell: bash
-        run: ./target/${{ matrix.target }}/release/infr --version
-      # Guard the baseline-CPU build on every x86_64 release artifact: a global
-      # `-C target-cpu=native` build on an AVX2/AVX-512 runner replaces legacy-SSE
-      # moves with VEX/EVEX across the binary and would SIGILL on older CPUs.
-      - name: Check x86_64 baseline CPU
-        if: startsWith(matrix.target, 'x86_64-')
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          BIN="./target/${TARGET}/release/infr"
-          case "$TARGET" in
-            *-windows-*) BIN="${BIN}.exe" ;;
-          esac
-          bash .github/scripts/check-x86-baseline.sh "$BIN"
-      # Branch refs can contain `/`; tags never do.
-      - name: Package (Linux / macOS)
-        if: env.DIST_ARCHIVE == 'tar.gz'
-        shell: bash
-        run: |
-          REF=${GITHUB_REF_NAME//\//-}
-          ARCHIVE="infr-${REF}-${{ matrix.target }}.tar.gz"
-          mkdir -p dist
-          cp target/${{ matrix.target }}/release/infr dist/
-          cp README.md LICENSE dist/
-          tar -czf "$ARCHIVE" -C dist .
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"
-          else
-            shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
-          fi
-      - name: Package (Windows)
-        if: env.DIST_ARCHIVE == 'zip'
-        shell: pwsh
-        run: |
-          $ref = $env:GITHUB_REF_NAME -replace '/', '-'
-          $archive = "infr-$ref-${{ matrix.target }}.zip"
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/${{ matrix.target }}/release/infr.exe dist/
-          Copy-Item README.md, LICENSE dist/
-          Compress-Archive -Path dist/* -DestinationPath $archive
-          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()
-          # LF, not Out-File's CRLF: `sha256sum -c` reads the CR into the name.
-          Set-Content -NoNewline -Encoding ascii -Path "$archive.sha256" -Value "$hash  $archive`n"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: ./.github/actions/dist-package
         with:
-          name: infr-${{ matrix.target }}
-          if-no-files-found: error
-          path: |
-            infr-*.tar.gz
-            infr-*.tar.gz.sha256
-            infr-*.zip
-            infr-*.zip.sha256
+          target: ${{ matrix.target }}
+          rustflags: ${{ env.DIST_RUSTFLAGS }}
+          zigbuild-target: ${{ env.DIST_ZIGBUILD_TARGET }}
+          upload: "true"
 
   # Gated on every check job, so a red check SKIPS the release rather than
   # shipping past it — read the run's job list, not its summary, after a tag.
@@ -867,7 +927,7 @@ jobs:
         cpu-goldens,
         build,
         metal-check,
-        test-macos,
+        macos,
         windows-smoke,
       ]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')

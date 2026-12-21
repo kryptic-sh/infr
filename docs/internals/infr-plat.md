@@ -44,7 +44,7 @@ tries CPUID on x86 and then a fallback. The Linux sysfs walk is tested against a
 fixture tree on every platform. The macOS reading is tested against recorded M1
 and Intel Mac values on every platform (`macos_sysctl_values_read`).
 `this_host_reports_its_caches` checks the live host on Windows, Linux and macOS:
-against real sysfs on CI's Linux jobs, and on the `macos-15` leg (a one-level
+against real sysfs on CI's Linux jobs, and on the `macos` job (a one-level
 Apple-silicon guest, its L2 shared by its 3 processors).
 
 ## What must not be sanded off

@@ -7,8 +7,9 @@ name: Metal
 # a workflow on the default branch, so this file lands on `main` before it can
 # run a branch.
 #
-# It runs the `test-macos` steps of `ci.yml` without what an `infr-metal`-only
-# run does not need: the workspace build, and `glslc`. The job id is `test-macos`
+# It runs the Metal steps of `ci.yml`'s `macos` job without what an
+# `infr-metal`-only run does not need: the workspace build, and `glslc`. The job
+# id is `macos`, as in `ci.yml`,
 # so rust-cache finds the cache `main` saves; the key also hashes the `CARGO_*`
 # and `RUST*` environment, so the workflow-level `env` below is `ci.yml`'s
 # exactly, and the `env` input is applied to the test step only. `save-if: false`
@@ -71,7 +72,7 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
-  test-macos:
+  macos:
     name: cargo test (macOS / Metal, dispatch)
     runs-on: macos-15
     timeout-minutes: 60

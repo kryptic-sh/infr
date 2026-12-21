@@ -57,6 +57,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **CI runs macOS as one job.** `.github/workflows/ci.yml`'s `macos` job
+  (`macOS (clippy, tests, Metal, packaging dry run)`) replaces the `macos-15`
+  legs of the `clippy` and `test` matrices, `test-macos` and `cpu-bench-macos`,
+  and packages both Apple release targets through the new
+  `.github/actions/dist-package` action (also used by `dist`), so `dist` is now
+  the Linux and Windows targets only. `metal.yml`'s job id is now `macos` to
+  keep restoring that job's rust-cache entry.
+- **The macOS CPU bench (`mbench:` lines) runs on pushes to `main` and manual
+  runs only**, not on pull requests as `cpu-bench-macos` did, to save runner
+  minutes. It measures the aarch64 packaging step's binary instead of its own
+  release build of `infr-cli`.
+- **Apple release archives are uploaded as artifacts on `v*` tags only.** On a
+  push to `main` they are built, smoke-run and packed as a dry run, but not
+  uploaded.
 - **`infr run` / `infr serve` on a non-macOS build refuse `--dev metal` as soon
   as the backend is selected, before any model file is opened**, with the same
   "the Metal backend is only available on macOS" message, instead of building a

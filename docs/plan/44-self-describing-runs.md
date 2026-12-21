@@ -132,7 +132,7 @@ Vulkan, Metal and CPU. `Added` in the changelog.
 **Verified by:** `crates/infr-cli/tests/bench_json_stdout.rs` extended to the
 device fields (CPU, on a synthetic GGUF); a new ignored Vulkan test of the same
 row, run on the XTX; a macOS-only, non-ignored Metal test in `infr-cli` that the
-`macos-15` leg of `cargo nextest run --workspace` picks up.
+`macos` job's `cargo nextest run --workspace` picks up.
 
 ### S2 — The host and load readers in `infr-plat`
 

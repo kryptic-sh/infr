@@ -355,11 +355,10 @@ them.
 
 **Speed**, scalar against `dotprod` on one machine. CI prints both figures on
 every run, each line with a fixed prefix to `grep` for: the kernels as `kbench:`
-lines in the macOS test job (`cargo test (macos-15)`, step "Kernel timings by
-SIMD tier"), the whole model as `mbench:` lines in the separate
-`infr bench (macOS arm64 CPU, scalar vs NEON)` job. Both only report: a slow run
-fails neither, and the bench job never fails the workflow. On a Mac, from a
-checkout:
+lines in the `macos` job (step "Kernel timings by SIMD tier"), the whole model
+as `mbench:` lines in its "Whole-model CPU speed by SIMD tier" step (pushes to
+`main` and manual runs only). Both only report: a slow run fails neither, and
+the bench step never fails the workflow. On a Mac, from a checkout:
 
 ```sh
 # The kernels, every tier in one process.

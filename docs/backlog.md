@@ -726,7 +726,7 @@ hardware is here.
 ### B-MAC-PARITY — the Metal backend's gaps against Vulkan, as one index (2026-12-12)
 
 **Kind:** index of Mac work · **Blocked on:** a Mac on the project. Nobody runs
-one today (the `test-macos` comment in `.github/workflows/ci.yml`, and
+one today (the `macos` job's comment in `.github/workflows/ci.yml`, and
 `docs/setup.md`), so every item here that needs hardware evidence waits for one.
 CI's `macos-15` runner does have a Metal device and runs `infr-metal`'s tests on
 it, so correctness items that a test can check (parity, kernel names) do not
@@ -788,7 +788,7 @@ together. Done when the S7 shadow sweep runs on a Mac with its findings filed in
 
 **Tag:** metal · ci · accuracy
 
-CI's `test-macos` job runs `infr-metal`'s test targets
+CI's `macos` job runs `infr-metal`'s test targets
 (`--include-ignored --nocapture`, an explicit list in `ci.yml`): per-op parity
 against the CPU reference (`tests/parity.rs`) plus the crate's other tests
 (`kernel_names.rs`, `pcache.rs`, `device_facts.rs`); the bandwidth probes run
@@ -797,7 +797,7 @@ no model, so no forward pass of any family is checked end to end on Metal
 (`B125` notes there is no llama-family model test and points here; the
 2026-11-11 test review found, by reading, that the Metal sampling test uses
 Qwen3 and compares Metal with Metal, and that the Llama test is greedy). The
-other macOS legs run CPU goldens, not Metal. Add a small-model run on the macOS
+other macOS steps run CPU goldens, not Metal. Add a small-model run on the macOS
 runner: one small GGUF from the listed sources, scored against the CPU reference
 within a stated bound, not a golden hash. Mind the runner's GPU working set
 (`recommendedMaxWorkingSetSize` 5010800640 bytes, about 4.67 GiB, from the
@@ -4991,12 +4991,12 @@ the pull request's changed files.
   `main`, `v*` tags, every `pull_request` and `workflow_dispatch`, with no path
   filter on any trigger or job. Its jobs: `fmt`, `clippy` (a matrix over
   operating systems), `docs`, `audit`, `test` (a matrix), `cpu-goldens`,
-  `build`, `metal-check`, `linux-arm-check`, `test-macos`, `cpu-bench-macos`,
-  `windows-smoke`, then `dist` (skipped on pull requests) and the publish jobs,
-  whose `publish-github-release` `needs` the build and test jobs and runs only
-  on a `v*` tag push. The only `if:` conditions are on tags and on the event
-  type, never on paths. `.github/workflows/cron.yml` runs `deny` and `miri`
-  weekly and on dispatch.
+  `build`, `metal-check`, `linux-arm-check`, `macos`, `windows-smoke`, then
+  `dist` (skipped on pull requests) and the publish jobs, whose
+  `publish-github-release` `needs` the build and test jobs and runs only on a
+  `v*` tag push. The only `if:` conditions are on tags and on the event type,
+  never on paths. `.github/workflows/cron.yml` runs `deny` and `miri` weekly and
+  on dispatch.
 - **How, without a new dependency:** a first job lists the pull request's
   changed files against its base (`git diff --name-only`) and maps them to the
   jobs that need them, and the other jobs read its outputs in their `if:`.
@@ -9515,11 +9515,11 @@ What that leaves unverified:
 
 **Tag:** release / CI · **Kind:** open decision
 
-The released `x86_64-*` binaries are baseline builds, and every `dist` leg
-checks it before packaging (`.github/scripts/check-x86-baseline.sh`); the
-mechanism and the disassembly evidence are in `docs/testing/ci-matrix.md`,
-"Things worth knowing before editing it" and "The released binaries' CPU
-baseline".
+The released `x86_64-*` binaries are baseline builds, and every packaging step
+(the `dist` legs and the `macos` job's x86_64 Apple one) checks it before
+packaging (`.github/scripts/check-x86-baseline.sh`); the mechanism and the
+disassembly evidence are in `docs/testing/ci-matrix.md`, "Things worth knowing
+before editing it" and "The released binaries' CPU baseline".
 
 **Decision, for the owner:** whether the baseline floor should be raised. The
 options:
@@ -9952,11 +9952,11 @@ covered. The Metal sites compile for the Apple target but were not run.
   skipping there: `embedded_tokenizer_matches_sidecar` (needs a `tokenizer.json`
   beside the GGUF, which an HF cache snapshot does not have).
 - **Metal model-level tests.** The `metal_*` tests in `cpu_backend.rs` are
-  macOS-only and model-gated, and `test-macos` runs only `-p infr-metal` and
-  downloads nothing (confirmed in `ci.yml`). Metal's runner, session, slot pool
-  and sampling integration therefore never executes anywhere — no one on the
-  project has a Metal device. `docs/testing/ci-matrix.md` was corrected on this
-  point.
+  macOS-only and model-gated, and the `macos` job's Metal steps run only
+  `-p infr-metal` and download nothing (confirmed in `ci.yml`). Metal's runner,
+  session, slot pool and sampling integration therefore never executes anywhere
+  — no one on the project has a Metal device. `docs/testing/ci-matrix.md` was
+  corrected on this point.
 - **CPU goldens on Windows and macOS** now run in CI (two models, after the
   `test` matrix suite); each case has one hash for every platform, identical
   natively on Windows and under WSL (`internals/math.md`, "The bit-identity
@@ -11844,15 +11844,15 @@ streaming detokenizer.
 
 **Tag:** ci coverage · **Blocked on:** a decision on runner cost
 
-`dist` packages five targets but skips pull requests, and the table in
-`docs/testing/ci-matrix.md` (§ Release targets on pull requests) lists what
-compiles each one there instead. `x86_64-apple-darwin` is the one with nothing:
-the `macos-15` runners are Apple Silicon, so `clippy`, `test` and `test-macos`
-all build `aarch64-apple-darwin`, and `metal-check` cross-lints that same triple
-from Linux. A break confined to x86_64 macOS (an x86_64 SIMD arm gated on
-`target_os = "macos"`, a `MACOSX_DEPLOYMENT_TARGET = 10.15` API floor) is found
-by the packaging leg on `main` after merge, as issue #93 was on aarch64 Linux
-before `linux-arm-check`.
+`dist` and the `macos` job package five targets but skip pull requests, and the
+table in `docs/testing/ci-matrix.md` (§ Release targets on pull requests) lists
+what compiles each one there instead. `x86_64-apple-darwin` is the one with
+nothing: the `macos-15` runners are Apple Silicon, so the `macos` job builds
+`aarch64-apple-darwin` (and packages `x86_64-apple-darwin` on a push), and
+`metal-check` cross-lints that same triple from Linux. A break confined to
+x86_64 macOS (an x86_64 SIMD arm gated on `target_os = "macos"`, a
+`MACOSX_DEPLOYMENT_TARGET = 10.15` API floor) is found by the packaging leg on
+`main` after merge, as issue #93 was on aarch64 Linux before `linux-arm-check`.
 
 Options, none tried:
 
@@ -12004,7 +12004,7 @@ work (`internals/math.md`) and not re-read for this entry:
 1. **aarch64: most families have no NEON kernel yet.** The `dotprod` tier
    (`kernels/neon.rs`) covers Q4_K, Q6_K and Q8_0, one-row and batch; CI's macOS
    leg holds them to the scalar bits (`tier_tests`, `op_hashes`) and prints
-   their speed against scalar (`kbench:` lines); the `cpu-bench-macos` job
+   their speed against scalar (`kbench:` lines); the `macos` job's bench step
    prints the whole model's (`mbench:`). Measured on shared runners on
    2026-11-19 (`docs/internals/math.md`, aarch64, has the tables; the figures
    are in `perf/cpu.md`). **Next for prefill: an aarch64 packed or tiled GEMM**
@@ -12041,9 +12041,9 @@ work (`internals/math.md`) and not re-read for this entry:
     job's `hf-windows-smoke-qwen3-06b-q4km-v1`; sharing one entry would save
     about 370 MB.
   - The `Swatinem/rust-cache` steps save on pull requests too, except
-    `linux-arm-check` (`save-if` on `main`) and `cpu-bench-macos` (never). A
-    pull request's entry is readable only by that pull request, so each can
-    evict a `main` entry every later run would have used;
+    `linux-arm-check` and `macos` (`save-if` on `main`). A pull request's entry
+    is readable only by that pull request, so each can evict a `main` entry
+    every later run would have used;
     `save-if: ${{ github.ref == 'refs/heads/main' }}` would stop that, at the
     cost of a cold second run within a long-lived pull request.
   - `dist`'s setup-zig saves a new Zig cache entry on every run, about 21 MB

@@ -5,8 +5,18 @@ single-platform.
 
 ## The matrix
 
-`clippy` and `test` each run on `ubuntu-26.04`, `macos-15` and `windows-2025`
-with `fail-fast: false`, so one platform's failure never hides another's.
+`clippy` and `test` each run on `ubuntu-26.04` and `windows-2025` with
+`fail-fast: false`, so one platform's failure never hides the other's. macOS is
+not a matrix leg: the one `macos` job (`macos-15`) runs clippy, the workspace
+tests and the Metal suite as steps of a single runner, each its own step that
+runs even when an earlier one failed, so macOS pays one runner start, checkout,
+toolchain and cache restore instead of several. It also packages the two Apple
+release targets (see below) and, on pushes to `main` and manual runs, runs the
+informational CPU bench (`infr bench`, scalar against NEON) on the aarch64
+packaging step's binary. The job's single rust-cache entry is saved from `main`
+only, and the packaging builds go to a target directory outside `target/`, so
+the entry holds no packaging artifacts (it does hold `target/release` from the
+kernel-timings step's release test build).
 
 Every runner needs `glslc`: `infr-vulkan/build.rs` shells out to it once per
 compute shader and has no prebuilt-SPIR-V fallback, so it is a hard build
@@ -40,27 +50,28 @@ through the build jobs skips a release. macOS is retried but not cached
   [synthetic-models.md](synthetic-models.md): tolerance-scored logit goldens on
   synthetic fixtures are portable by construction. **That plan is the enabler
   for model-level coverage on all three platforms.**
-- **`test-macos`** runs the Metal parity suite, which needs a real Metal device
-  and `--include-ignored`. `tests/pcache.rs`'s `--nocapture` output is the only
-  place the cold-vs-warm pipeline-cache measurement exists, so it is
+- **`macos`** runs, among its steps, the Metal parity suite, which needs a real
+  Metal device and `--include-ignored`. `tests/pcache.rs`'s `--nocapture` output
+  is the only place the cold-vs-warm pipeline-cache measurement exists, so it is
   load-bearing rather than debug noise, and `tests/device_facts.rs` prints what
   the runner's Metal device allows (its families, memory and every pipeline's
   thread cap). The bandwidth probes (`gemv_bw`, `deltanet_bw`, `moe_bw`,
   `dispatch_overhead`) are evidence, not checks, and are not in this job's test
   list.
 - **`metal.yml`** is a dispatch-only workflow for Metal work, not part of a pull
-  request's checks. It runs the `test-macos` steps for `infr-metal` alone, with
-  a test-name `filter`, the list of test targets (`tests`), the bandwidth probes
-  (`probes`), extra environment (`env`) and an optional clippy run, and writes
-  the device facts, the pipeline caps and every `not exercised` line to the step
-  summary. Its default `tests` list is not `test-macos`'s: it drops `pcache`,
-  `pcache_blob` and the doc tests. It fails when its filtered run passed no test
-  (a filter matching nothing; the probes' passes are counted apart and do not
-  rescue it), and a filtered run also fails on any `not exercised` line. Its job
-  id is `test-macos` so it restores the rust-cache entry `main` saves, and it
-  saves none of its own. GitHub offers a dispatch only for a workflow on the
-  default branch: `gh workflow run metal.yml --ref <branch> -f filter=<name>`.
-  See [plan 39](../plan/39-metal-parity-through-ci.md).
+  request's checks. It runs the `macos` job's Metal steps for `infr-metal`
+  alone, with a test-name `filter`, the list of test targets (`tests`), the
+  bandwidth probes (`probes`), extra environment (`env`) and an optional clippy
+  run, and writes the device facts, the pipeline caps and every `not exercised`
+  line to the step summary. Its default `tests` list is not the `macos` job's:
+  it drops `pcache`, `pcache_blob` and the doc tests. It fails when its filtered
+  run passed no test (a filter matching nothing; the probes' passes are counted
+  apart and do not rescue it), and a filtered run also fails on any
+  `not exercised` line. Its job id is `macos` so it restores the rust-cache
+  entry `main` saves, and it saves none of its own. GitHub offers a dispatch
+  only for a workflow on the default branch:
+  `gh workflow run metal.yml --ref <branch> -f filter=<name>`. See
+  [plan 39](../plan/39-metal-parity-through-ci.md).
 - **`windows-smoke`** pulls a model and runs one CPU generation on the Windows
   runner. The matrix already compiles and unit-tests there, so this exists for
   the part unit tests cannot reach: the cache location, a real ranged download,
@@ -74,8 +85,9 @@ through the build jobs skips a release. macOS is retried but not cached
   link is not a symlink. Windows-only, though the other legs cover less of this
   path than that suggests: `cpu-goldens` fetches its models with `hf download`
   and then opens them from the cache, so on Linux only the cache layout and the
-  GGUF open are exercised, not infr's own downloader; and `test-macos` downloads
-  no model at all (backlog B140).
+  GGUF open are exercised, not infr's own downloader; and the `macos` job
+  downloads only the two CPU-golden models, never the model a Metal test loads
+  (backlog B140).
 - **`metal-check`** cross-lints for `aarch64-apple-darwin` from the Linux
   runner. It covers the nine crates that cross-build; `ring` (via rustls →
   reqwest → infr-hub) and `onig_sys` (via tokenizers → infr-chat/infr-llama) are
@@ -101,24 +113,30 @@ through the build jobs skips a release. macOS is retried but not cached
 
 ## Release targets on pull requests
 
-`dist` runs on pushes to `main` and on tags only. On a pull request each of its
-targets is compiled by something else, or by nothing:
+Packaging runs on every push that is not a pull request, and on manual runs, on
+purpose: off a tag it is a dry run that proves every target still packages
+before a tag is cut, and only the publish jobs are gated on tags (the archives
+are uploaded on `v*` tags). The Linux and Windows targets are `dist`'s matrix;
+the two Apple targets are steps of the `macos` job, which builds and packs them
+through the same `.github/actions/dist-package` action and uploads the archives
+on tags. On a pull request each target is compiled by something else, or by
+nothing:
 
-| Target                      | Compiled on a pull request by                                                       |
-| --------------------------- | ----------------------------------------------------------------------------------- |
-| `x86_64-unknown-linux-gnu`  | `clippy`, `test`, `build` (release)                                                 |
-| `aarch64-unknown-linux-gnu` | `linux-arm-check` (check only, no link)                                             |
-| `x86_64-pc-windows-msvc`    | `clippy`, `test`, `windows-smoke` (release)                                         |
-| `aarch64-apple-darwin`      | `clippy`, `test`, `test-macos` on `macos-15`; `metal-check` cross-lints nine crates |
-| `x86_64-apple-darwin`       | nothing (`backlog.md` B196)                                                         |
+| Target                      | Compiled on a pull request by                                        |
+| --------------------------- | -------------------------------------------------------------------- |
+| `x86_64-unknown-linux-gnu`  | `clippy`, `test`, `build` (release)                                  |
+| `aarch64-unknown-linux-gnu` | `linux-arm-check` (check only, no link)                              |
+| `x86_64-pc-windows-msvc`    | `clippy`, `test`, `windows-smoke` (release)                          |
+| `aarch64-apple-darwin`      | the `macos` job on `macos-15`; `metal-check` cross-lints nine crates |
+| `x86_64-apple-darwin`       | nothing (`backlog.md` B196)                                          |
 
 What only a push exercises: a release-profile build for aarch64 Linux and both
 macOS targets, `CARGO_PROFILE_RELEASE_STRIP=debuginfo`, the glibc 2.28 link
 through zig, the macOS deployment floors (`MACOSX_DEPLOYMENT_TARGET`), linking
-the aarch64 Linux binary, and the archives themselves. The CPU baseline is not
-on that list: every CI job, pull request or not, builds for the baseline CPU,
-because the toolchain action's `RUSTFLAGS` replaces `.cargo/config.toml`'s
-`target-cpu=native` (see below).
+the aarch64 Linux binary, and the archives themselves (each target's `Package`
+dry run). The CPU baseline is not on that list: every CI job, pull request or
+not, builds for the baseline CPU, because the toolchain action's `RUSTFLAGS`
+replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
 
 ## Things worth knowing before editing it
 
@@ -137,10 +155,10 @@ because the toolchain action's `RUSTFLAGS` replaces `.cargo/config.toml`'s
   `[target.*] rustflags` wholesale. So CI builds, tests and packages a
   baseline-CPU binary, and `target-cpu=native` is a local-build setting only. A
   new job's `setup-rust-toolchain` step must keep `rustflags: -D warnings`, or
-  that job silently builds with `target-cpu=native`. `dist` also sets
-  `RUSTFLAGS` (`DIST_RUSTFLAGS`, `-D warnings`) on both its build steps,
-  zigbuild and native. In `dist`, every `x86_64-*` leg verifies the compiled
-  binary before packaging via `Check x86_64 baseline CPU`
+  that job silently builds with `target-cpu=native`.
+  `.github/actions/dist-package` also sets `RUSTFLAGS` (`-D warnings`) on both
+  its build steps, zigbuild and native. In it, every `x86_64-*` target verifies
+  the compiled binary before packaging via `Check x86_64 baseline CPU`
   (`.github/scripts/check-x86-baseline.sh`), which streams `llvm-tools`'s
   `llvm-objdump` over the binary and fails if legacy-SSE move count is zero or
   VEX/EVEX moves exceed 25% of legacy-SSE moves (`backlog.md` B103).
@@ -152,16 +170,17 @@ because the toolchain action's `RUSTFLAGS` replaces `.cargo/config.toml`'s
   `lib.exe` on `msvc` and stay covered by the native Windows CI leg. A local
   cross-lint is therefore a fast pre-check and not a substitute for the runner.
 - **`dist`'s only matrix value is `target`, and its name is the static
-  `Package`.** GitHub names each leg `Package (<target>)` from that. A name
+  `Package, dry run on main and release on tags`.** GitHub names each leg
+  `Package, dry run on main and release on tags (<target>)` from that. A name
   built from `${{ matrix.target }}` shows up unexpanded on pull requests, where
   the job-level `if` skips the job before its matrix exists, and every extra
-  matrix key would join the suffix; so the runner, the zigbuild triple, the
-  macOS floor and the archive format are derived from the triple in the job's
-  `runs-on` and `env` instead. The comment above the matrix lists everything a
-  new target must be added to; a target missing from the `runs-on` table fails
-  the run before a runner starts, and the job's first step,
-  `Check per-target settings`, fails on an unknown target family, a runner of
-  the wrong OS, or a macOS target with no deployment floor.
+  matrix key would join the suffix; so the runner and the zigbuild triple are
+  derived from the triple in the job's `runs-on` and `env`, and the archive
+  format in `.github/actions/dist-package`, instead. The comment above the
+  matrix lists everything a new target must be added to; a target missing from
+  the `runs-on` table fails the run before a runner starts, and the job's first
+  step, `Check per-target settings`, fails on an unknown target family or a
+  runner of the wrong OS.
 - **Every action is pinned to a commit**, with its exact version tag in a
   trailing comment (`@<sha> # vX.Y.Z`): the release jobs hold a
   `contents: write` token and the AUR, Homebrew, Scoop and crates.io

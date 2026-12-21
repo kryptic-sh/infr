@@ -344,7 +344,7 @@ of its "Library callers" section.
   (about 310, one heading).
 - History narration to git or the changelog: `backends/igpu.md` ("Campaign
   log"), `testing/ci-matrix.md` ("**Landed.**" opener; also add the missing
-  `cpu-bench-macos`, `fmt`, `docs` and `cron.yml` jobs),
+  `macos` bench step, `fmt`, `docs` and `cron.yml` jobs),
   `testing/synthetic-models.md` (written as a proposal).
 
 ### S13: plan "as built" extraction

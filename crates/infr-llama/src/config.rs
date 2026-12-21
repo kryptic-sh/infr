@@ -1884,9 +1884,10 @@ impl Config {
                     routed_weights_scale()?,
                 )
             } else if deepseek2 || deepseek4 {
-                // For the GLM 4.7 Lite test below, `deepseek2.cpp::load_arch_hparams` sizes the
-                // vocabulary from `{arch}.vocab_size`, else the token list (not the embedding rows
-                // `vocab` is read from).
+                // For the GLM 4.7 Lite test in `config_tests.rs`,
+                // `deepseek2.cpp::load_arch_hparams` sizes the vocabulary from
+                // `{arch}.vocab_size`, else the token list (not the embedding rows `vocab` is
+                // read from).
                 let glm47_lite =
                     || -> Result<bool> {
                         let n_vocab = match meta_u64(g, &mk("vocab_size"))? {

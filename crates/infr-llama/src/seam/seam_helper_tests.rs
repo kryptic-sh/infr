@@ -1518,7 +1518,7 @@ fn dense_ubatch_ladder_is_the_only_one() {
     assert_eq!(super::ubatch_candidates(&pinned(2048)), vec![2048]);
 }
 
-/// **Drift guard.** Every VRAM budget in this file — the residency predicate, the
+/// **Drift guard.** Every VRAM budget in `seam/mod.rs` — the residency predicate, the
 /// streaming budget, the MoE expert budget — must be taken against the ALLOCATOR's ceiling
 /// (`VramInfo::alloc_room` = free minus the guard headroom the snapshot carries), never the raw
 /// free figure. The placement sweeps used to compare against `vram.available`, so they could

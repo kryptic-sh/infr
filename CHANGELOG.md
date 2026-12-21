@@ -57,21 +57,41 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The crates.io metadata is complete, and the packaging metadata comes from
+  Cargo.** `[workspace.package]` sets `authors` (`mxaddict`) and `homepage`
+  (`https://www.kryptic.sh/projects/infr/`), which every crate now inherits, so
+  crates.io shows them. `infr-cli`'s `description` is now
+  `Pure-Rust LLM inference engine with an OpenAI-compatible server`, without the
+  trailing `(the infr binary)`. The AUR, Homebrew and Scoop publish jobs read
+  the description, license, homepage and binaries (and, for the AUR, the
+  maintainer) from `infr-cli`'s `Cargo.toml`, and the completions, man page, AUR
+  dependencies and Scoop note from its `[package.metadata.kryptic]` table,
+  instead of repeating them in `.github/workflows/ci.yml`. The published formula
+  and Scoop manifest now carry the kryptic.sh homepage rather than the GitHub
+  URL, and the AUR repository's `LICENSE` is written by the action
+  (`pkg/aur/LICENSE` is gone).
 - **CI uses the shared `kryptic-sh/actions` for toolchain setup and checks.**
   `rust-setup` replaces `setup-rust-toolchain` plus `rustup update`,
   `cargo-audit`, `cargo-deny` and `miri` replace their hand-built steps,
-  `ci.yml` gains a `machete` job (`cargo machete`) and a final `CI verdict` job
-  over every check job, and a newer push to a branch or pull request cancels the
-  older `ci.yml` run while tags and manual runs never are. `metal.yml` runs are
-  no longer cancelled by a later dispatch.
+  `ci.yml` gains `cargo machete` and a final `CI verdict` job over every check
+  job, and a newer push to a branch or pull request cancels the older `ci.yml`
+  run while tags and manual runs never are. `metal.yml` runs are no longer
+  cancelled by a later dispatch.
 - **`infr-gguf`, `infr-cpu`, `infr-vulkan`, `infr-hub` and `infr-prof` drop
   dependencies nothing used:** `thiserror` (`infr-gguf`, `infr-vulkan`,
   `infr-hub`), `tracing` (`infr-gguf`), `anyhow` (`infr-cpu`) and `proc-macro2`
   (`infr-prof`). No public API changes.
+- **CI runs Linux and Windows as one job each.** `ci.yml`'s `linux` job
+  (`Linux (fmt, clippy, docs, audit, machete, tests)`) and `windows` job
+  (`Windows (clippy, tests, CPU goldens)`) replace the `fmt`, `clippy`, `docs`,
+  `audit` and `test` jobs, and, like the `macos` job, run
+  `kryptic-sh/actions/rust-checks` (v0.8.0). The jobs add a
+  `cargo build --workspace --locked` step, and a Windows golden step now also
+  runs when a check before it failed.
 - **CI runs macOS as one job.** `.github/workflows/ci.yml`'s `macos` job
   (`macOS (clippy, tests, Metal, packaging dry run)`) replaces the `macos-15`
   legs of the `clippy` and `test` matrices, `test-macos` and `cpu-bench-macos`,
-  and packages both Apple release targets through the new
+  and packages the aarch64 Apple release target through the new
   `.github/actions/dist-package` action (also used by `dist`), so `dist` is now
   the Linux and Windows targets only. `metal.yml`'s job id is now `macos` to
   keep restoring that job's rust-cache entry.

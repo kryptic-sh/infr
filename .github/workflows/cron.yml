@@ -52,7 +52,7 @@ jobs:
       # version, and cargo-deny changes what its checks mean between minors, so
       # the action's own default version is not used. The action installs a
       # prebuilt binary and runs `cargo deny --all-features check`.
-      - uses: kryptic-sh/actions/cargo-deny@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/cargo-deny@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           version: 0.19.7
 
@@ -123,7 +123,7 @@ jobs:
       # `cache-key` keeps this job's rust-cache entry apart from ci.yml's stable
       # ones. The action builds miri's sysroot with `CARGO_BUILD_WARNINGS=warn`
       # and runs the tests under its default, `deny`.
-      - uses: kryptic-sh/actions/miri@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/miri@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           miriflags: -Zmiri-disable-isolation -Zmiri-tree-borrows -Zmiri-ignore-leaks
           cache-key: miri

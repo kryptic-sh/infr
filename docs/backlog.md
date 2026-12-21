@@ -11310,7 +11310,7 @@ whether a run of `.github/workflows/ci.yml` exercises the packed path depends on
 the hardware GitHub assigns, and nothing in the logs says which. What each job
 covers:
 
-- `cargo test (ubuntu/macos/windows)` (`cargo nextest run --workspace`):
+- the `linux`, `windows` and `macos` jobs (`cargo nextest run --workspace`):
   `linear_prefill_matches_the_single_token_kernels_bitwise` (lib.rs) and
   `expert_gemm_range_matches_the_single_token_kernels_bitwise` (moe.rs) run on
   every host and compare whatever route it takes against the single-token

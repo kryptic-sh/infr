@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
 
 [features]
 # Host instrumentation: turns every `#[cfg_attr(feature = "profile", infr_prof::instrument)]` live

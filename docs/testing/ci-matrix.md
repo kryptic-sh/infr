@@ -5,18 +5,33 @@ single-platform.
 
 ## The matrix
 
-`clippy` and `test` each run on `ubuntu-26.04` and `windows-2025` with
-`fail-fast: false`, so one platform's failure never hides the other's. macOS is
-not a matrix leg: the one `macos` job (`macos-15`) runs clippy, the workspace
-tests and the Metal suite as steps of a single runner, each its own step that
-runs even when an earlier one failed, so macOS pays one runner start, checkout,
-toolchain and cache restore instead of several. It also packages the Apple
-release target (see below) and, on pushes to `main` and manual runs, runs the
-informational CPU bench (`infr bench`, scalar against NEON) on the aarch64
-packaging step's binary. The job's single rust-cache entry is saved from `main`
-only, and the packaging builds go to a target directory outside `target/`, so
-the entry holds no packaging artifacts (it does hold `target/release` from the
-kernel-timings step's release test build).
+Each OS has one job, built on `kryptic-sh/actions/rust-checks`: `linux`
+(`ubuntu-26.04`), `windows` (`windows-2025`) and `macos` (`macos-15`). The
+action sets up the toolchain, the cache and nextest, then runs each generic
+check as a step of its own, each even when an earlier one failed, and fails at
+its end naming every failed check; the job's own steps follow it, gated on its
+`setup-ok` output (`!cancelled() && steps.checks.outputs.setup-ok == 'true'`),
+so a broken setup is reported once. One job per OS, rather than a job per check,
+keeps the number of concurrent jobs and the runner starts, checkouts and
+toolchain installs down, and one platform's failure never hides another's.
+
+| Job       | `rust-checks` runs                                                                                        | Steps after it                                                    |
+| --------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `linux`   | fmt, doc (intra-doc links), audit, machete, clippy and two clippy feature sets, build, nextest, doc tests | the planted-bug CPU demonstration                                 |
+| `windows` | clippy, build, nextest, doc tests                                                                         | the two CPU goldens                                               |
+| `macos`   | clippy, build, nextest, doc tests                                                                         | Metal parity suite, goldens, kernel timings, packaging, CPU bench |
+
+The two clippy feature sets (`infr-llama/mutations`, and `profile` on
+`infr-cli`) are Linux only: the code is the same on every platform. The `macos`
+job runs clippy, the workspace tests and the Metal suite on a single runner, so
+macOS pays one runner start, checkout, toolchain and cache restore instead of
+several. It also packages the Apple release target (see below) and, on pushes to
+`main` and manual runs, runs the informational CPU bench (`infr bench`, scalar
+against NEON) on the aarch64 packaging step's binary. The job's single
+rust-cache entry is saved from `main` only, and the packaging builds go to a
+target directory outside `target/`, so the entry holds no packaging artifacts
+(it does hold `target/release` from the kernel-timings step's release test
+build).
 
 Every runner needs `glslc`: `infr-vulkan/build.rs` shells out to it once per
 compute shader and has no prebuilt-SPIR-V fallback, so it is a hard build
@@ -73,27 +88,27 @@ through the build jobs skips a release. macOS is retried but not cached
   `gh workflow run metal.yml --ref <branch> -f filter=<name>`. See
   [plan 39](../plan/39-metal-parity-through-ci.md).
 - **`windows-smoke`** pulls a model and runs one CPU generation on the Windows
-  runner. The matrix already compiles and unit-tests there, so this exists for
-  the part unit tests cannot reach: the cache location, a real ranged download,
-  the blob link, and a GGUF open, on an actual Windows filesystem. It is the
-  only place `link_blob`'s hard-link fallback runs — a GitHub runner's account
-  has no `SeCreateSymbolicLinkPrivilege`, so `symlink_file` is refused there —
-  and only on a cache miss, because it restores `~/.cache/huggingface` from the
-  Actions cache and on a hit `link_blob` never runs. On the Windows dev box with
-  Developer Mode the `symlink_file` arm runs (the snapshot entry `infr pull`
-  made on 2026-09-23 was a symlink); `infr-hub` warns once per process when the
-  link is not a symlink. Windows-only, though the other legs cover less of this
-  path than that suggests: `cpu-goldens` fetches its models with `hf download`
-  and then opens them from the cache, so on Linux only the cache layout and the
-  GGUF open are exercised, not infr's own downloader; and the `macos` job
-  downloads only the two CPU-golden models, never the model a Metal test loads
-  (backlog B140).
+  runner. The `windows` job already compiles and unit-tests there, so this
+  exists for the part unit tests cannot reach: the cache location, a real ranged
+  download, the blob link, and a GGUF open, on an actual Windows filesystem. It
+  is the only place `link_blob`'s hard-link fallback runs — a GitHub runner's
+  account has no `SeCreateSymbolicLinkPrivilege`, so `symlink_file` is refused
+  there — and only on a cache miss, because it restores `~/.cache/huggingface`
+  from the Actions cache and on a hit `link_blob` never runs. On the Windows dev
+  box with Developer Mode the `symlink_file` arm runs (the snapshot entry
+  `infr pull` made on 2026-09-23 was a symlink); `infr-hub` warns once per
+  process when the link is not a symlink. Windows-only, though the other legs
+  cover less of this path than that suggests: `cpu-goldens` fetches its models
+  with `hf download` and then opens them from the cache, so on Linux only the
+  cache layout and the GGUF open are exercised, not infr's own downloader; and
+  the `macos` job downloads only the two CPU-golden models, never the model a
+  Metal test loads (backlog B140).
 - **`metal-check`** cross-lints for `aarch64-apple-darwin` from the Linux
   runner. It covers the nine crates that cross-build; `ring` (via rustls →
   reqwest → infr-hub) and `onig_sys` (via tokenizers → infr-chat/infr-llama) are
   C/C++ and need an Apple toolchain, which rules out the other six. Those are
-  covered by the native leg. Keeping this job is about latency, not coverage: an
-  arch-conditional problem fails here in about a minute instead of three.
+  covered by the native jobs. Keeping this job is about latency, not coverage:
+  an arch-conditional problem fails here in about a minute instead of three.
 - **`linux-arm-check`** runs `cargo-zigbuild check` over the whole workspace,
   all targets, for `aarch64-unknown-linux-gnu`, on pull requests and pushes to
   `main` (not tags). `dist` is the only other job that compiles that target, and
@@ -125,9 +140,9 @@ macOS archive is v0.9.1.
 
 | Target                      | Compiled on a pull request by                                        |
 | --------------------------- | -------------------------------------------------------------------- |
-| `x86_64-unknown-linux-gnu`  | `clippy`, `test`, `build` (release)                                  |
+| `x86_64-unknown-linux-gnu`  | `linux`, `build` (release)                                           |
 | `aarch64-unknown-linux-gnu` | `linux-arm-check` (check only, no link)                              |
-| `x86_64-pc-windows-msvc`    | `clippy`, `test`, `windows-smoke` (release)                          |
+| `x86_64-pc-windows-msvc`    | `windows`, `windows-smoke` (release)                                 |
 | `aarch64-apple-darwin`      | the `macos` job on `macos-15`; `metal-check` cross-lints nine crates |
 
 What only a push exercises: a release-profile build for aarch64 Linux and the
@@ -149,12 +164,13 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   a `[target.<triple>]` table applies whenever that triple is the build target,
   whatever the host.
 - **Those tables do not apply on the runners.** The
-  `kryptic-sh/actions/rust-setup` step sets `rustflags: -D warnings` explicitly
-  (its default is empty, and then it exports no `RUSTFLAGS` at all; the miri
-  job, whose action has no such input, sets `RUSTFLAGS` in its `env`), and an
-  environment `RUSTFLAGS` replaces `[target.*] rustflags` wholesale. So CI
-  builds, tests and packages a baseline-CPU binary, and `target-cpu=native` is a
-  local-build setting only. A new job's `rust-setup` step must keep
+  `kryptic-sh/actions/rust-setup` and `rust-checks` steps set
+  `rustflags: -D warnings` explicitly (the default is empty, and then no
+  `RUSTFLAGS` is exported at all; the miri job, whose action has no such input,
+  sets `RUSTFLAGS` in its `env`), and an environment `RUSTFLAGS` replaces
+  `[target.*] rustflags` wholesale. So CI builds, tests and packages a
+  baseline-CPU binary, and `target-cpu=native` is a local-build setting only. A
+  new job's `rust-setup` or `rust-checks` step must keep
   `rustflags: -D warnings`, or that job silently builds with
   `target-cpu=native`. `.github/actions/dist-package` also sets `RUSTFLAGS`
   (`-D warnings`) on both its build steps, zigbuild and native. In it, every
@@ -163,12 +179,12 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   streams `llvm-tools`'s `llvm-objdump` over the binary and fails if legacy-SSE
   move count is zero or VEX/EVEX moves exceed 25% of legacy-SSE moves
   (`backlog.md` B103).
-- **The Windows leg builds `x86_64-pc-windows-msvc`.** The nine pure-Rust crates
-  (`infr-plat`, `infr-prof`, `infr-prof-rt`, `infr-core`, `infr-gguf`,
+- **The `windows` job builds `x86_64-pc-windows-msvc`.** The nine pure-Rust
+  crates (`infr-plat`, `infr-prof`, `infr-prof-rt`, `infr-core`, `infr-gguf`,
   `infr-cpu`, `infr-vulkan`, `infr-metal`, `infr-testkit`) cross-lint directly
   on `x86_64-pc-windows-msvc` from Linux (`AGENTS.md`), while the remaining
   workspace crates pull C/C++ dependencies (`ring`, `onig_sys`) that need
-  `lib.exe` on `msvc` and stay covered by the native Windows CI leg. A local
+  `lib.exe` on `msvc` and stay covered by the native `windows` job. A local
   cross-lint is therefore a fast pre-check and not a substitute for the runner.
 - **`dist`'s only matrix value is `target`, and its name is the static
   `Package, dry run on main and release on tags`.** GitHub names each leg
@@ -190,41 +206,43 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   Monday, for the workflows and for the composite actions under
   `.github/actions/`, which it scans only because `directories` lists them;
   minors and patches are bumped by hand, re-resolving the tag's commit with
-  `gh api`. The `aur-bin` shared action (`kryptic-sh/actions/aur-bin`) pins its
-  own `mirror.gcr.io` Arch image by digest and runs
-  `pacman -Sy archlinux-keyring` followed by `pacman -Su` inside `docker run`
-  before generating `.SRCINFO`.
+  `gh api`. The shared actions are all pinned to the v0.8.0 commit of
+  `kryptic-sh/actions`. The `aur-bin` shared action
+  (`kryptic-sh/actions/aur-bin`) pins its own `mirror.gcr.io` Arch image by
+  digest and runs `pacman -Sy archlinux-keyring` followed by `pacman -Su` inside
+  `docker run` before generating `.SRCINFO`.
 - **`rust-toolchain.toml` names `stable`, and the jobs follow it.** Every
-  toolchain step is `kryptic-sh/actions/rust-setup` with no `toolchain` input,
-  so it installs what the file names (`stable`, with its `clippy` and `rustfmt`)
-  and syncs that channel to the latest release before anything is built, so a
-  runner's older preinstalled stable is not the one tested. It takes `targets`
-  and `components` for the rest, so no job runs `rustup update` or
-  `rustup target add` by hand; the `llvm-tools` component of the `dist` job is
-  still added with `rustup`, because it is added later in the job. Every call
-  passes `cache: false` (rust-cache is a step of its own, with the job's own
-  `save-if` and key) and keeps the action's `build-warnings: deny`, which sets
+  toolchain step is `kryptic-sh/actions/rust-setup` or `rust-checks` with no
+  `toolchain` input, so it installs what the file names (`stable`, with its
+  `clippy` and `rustfmt`) and syncs that channel to the latest release before
+  anything is built, so a runner's older preinstalled stable is not the one
+  tested. `rust-setup` takes `targets` and `components` for the rest, so no job
+  runs `rustup update` or `rustup target add` by hand; the `llvm-tools`
+  component of the `dist` job is still added with `rustup`, because it is added
+  later in the job. Every `rust-setup` call passes `cache: false` (rust-cache is
+  a step of its own, with the job's own `save-if` and key), while `rust-checks`
+  caches itself (its `cache-on-failure` is `false` and, on `macos`, `save-if` is
+  `main` only). Both keep the action's `build-warnings: deny`, which sets
   `CARGO_BUILD_WARNINGS=deny` as the previous toolchain action did, so a cargo
   warning fails the job beside `-D warnings`. The miri job in `cron.yml` uses
   the `miri` action, which installs nightly and names it as `cargo +nightly`, so
-  the file does not reach it. The `audit` and `deny` jobs have no toolchain step
-  and run the runner's stable through the file.
-- **Checks and what runs them.** `audit` runs `kryptic-sh/actions/cargo-audit`
-  at the action's default version, and `cron.yml`'s `deny` runs
-  `kryptic-sh/actions/cargo-deny` at `0.19.7`, the version `deny.toml`'s gates
-  were written against (the action's own default is newer). Both install a
-  prebuilt binary. The `machete` job (checkout and toolchain only, no build)
-  runs `cargo machete` through `kryptic-sh/actions/machete`; a dependency that
-  only a macro's expansion names (`infr-prof-rt`, through
-  `#[infr_prof::instrument]`) is listed under `[package.metadata.cargo-machete]`
-  in its manifest with the reason.
+  the file does not reach it. The `deny` job has no toolchain step and runs the
+  runner's stable through the file.
+- **Checks and what runs them.** The `linux` job's `rust-checks` runs `audit`
+  (`cargo audit`) and `machete` (`cargo machete`) at the actions' default
+  versions, and `cron.yml`'s `deny` runs `kryptic-sh/actions/cargo-deny` at
+  `0.19.7`, the version `deny.toml`'s gates were written against (the action's
+  own default is newer); `rust-checks`' own `deny` is off in `ci.yml`. All
+  install a prebuilt binary. A dependency that only a macro's expansion names
+  (`infr-prof-rt`, through `#[infr_prof::instrument]`) is listed under
+  `[package.metadata.cargo-machete]` in its manifest with the reason.
 - **`ci-verdict` is the run's one verdict.** It needs every check job of
-  `ci.yml` (the `clippy` and `test` matrices count as one each, and the `macos`
-  job and `dist`'s legs are in), runs `if: always()` and calls
-  `kryptic-sh/actions/ci-verdict`: a needed job that failed, was cancelled or
-  was skipped fails it. `dist` (skipped on pull requests) and `linux-arm-check`
-  (skipped on tags) are in its `allow-skipped`; every other skip is a failure.
-  The publish jobs are not in it, and a new check job is added to its `needs`.
+  `ci.yml` (`linux`, `windows`, `macos` and `dist`'s legs are in), runs
+  `if: always()` and calls `kryptic-sh/actions/ci-verdict`: a needed job that
+  failed, was cancelled or was skipped fails it. `dist` (skipped on pull
+  requests) and `linux-arm-check` (skipped on tags) are in its `allow-skipped`;
+  every other skip is a failure. The publish jobs are not in it, and a new check
+  job is added to its `needs`.
 - **What a newer run cancels.** In `ci.yml` a pull request has one concurrency
   group and the pushes to a branch share another, so a newer push cancels the
   older run. A tag push and a manual run get a group per ref and sha and are
@@ -232,9 +250,9 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   it lands before the tag: push nothing to `main` between the two. `cron.yml`
   never cancels, and `metal.yml`, which only runs by hand, gives each run a
   group of its own.
-- **Runner cost.** Windows and macOS bill at higher multipliers than Linux. If
-  the matrix ever needs trimming, `clippy` is the cheaper leg to keep and `test`
-  the expensive one.
+- **Runner cost.** Windows and macOS bill at higher multipliers than Linux. If a
+  job ever needs trimming, Windows and macOS are the expensive ones; the
+  Linux-only checks are cheap to keep.
 - **Watching CI from a machine without a GitHub login (owner, 2026-12-08).** No
   login is needed on the RX 9060 XT boxes. `gh` has no anonymous mode even for a
   public repository, and the unauthenticated API allows 60 requests an hour,

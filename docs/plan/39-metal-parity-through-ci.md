@@ -96,7 +96,7 @@ and it is built.
   `concurrency: metal-${{ github.run_id }}` gives every dispatch a group of its
   own, so none is cancelled by another.
 - **Models for the whole-model leg:** restored with `actions/cache/restore`
-  only, from the key the `test` job saves on `main`
+  only, from the key the `macos` job saves on `main`
   (`hf-goldens-os-qwen3-06b_qwen35-08b-q4km-v1-${{ runner.os }}`: Qwen3-0.6B
   Q4_K_M and Qwen3.5-0.8B Q4_K_M from `unsloth`). On a miss the leg downloads
   with the fetch retry helper and does not save, and

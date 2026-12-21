@@ -3324,9 +3324,8 @@ tighter table later cannot break the test. Each bug and run prints a `PLANTED`
 line with its verdict and its worst ratio over the steady phases (from position
 2 on).
 
-CI runs the CPU demonstration and clippy with the feature on its Linux legs
-(`.github/workflows/ci.yml`, the `test` and `clippy` jobs); the GPU ones need a
-GPU and run by hand.
+CI runs the CPU demonstration and clippy with the feature in the `linux` job
+(`.github/workflows/ci.yml`); the GPU ones need a GPU and run by hand.
 
 ```text
 # no GPU or model: every bug on the synthetic llama and the synthetic MoE, CPU reference

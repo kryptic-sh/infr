@@ -20,8 +20,8 @@ What has been verified where:
   one on the project has a Metal device, so how those numbers were taken is
   unverified here.
 
-CI builds, lints and unit-tests on `ubuntu-26.04`, `macos-15` (one `macos` job)
-and `windows-2025`, and runs one end-to-end CPU generation on Windows
+CI builds, lints and unit-tests on `ubuntu-26.04`, `macos-15` and `windows-2025`
+(one job per OS), and runs one end-to-end CPU generation on Windows
 ([testing/ci-matrix.md](testing/ci-matrix.md)); CI has no GPU, so the Vulkan
 path is verified only on developer machines.
 

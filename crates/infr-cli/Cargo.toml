@@ -1,16 +1,32 @@
 [package]
 name = "infr-cli"
-description = "Pure-Rust LLM inference engine with an OpenAI-compatible server (the infr binary)"
+description = "Pure-Rust LLM inference engine with an OpenAI-compatible server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 readme = "../../README.md"
 repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
 
 [[bin]]
 name = "infr"
 path = "src/main.rs"
+
+[package.metadata.kryptic]
+# Read by the packaging actions in `.github/workflows/ci.yml` (`aur-bin`, `brew-tap`,
+# `scoop-bucket`): `infr --completions <shell>` and `infr --man` are installed.
+completions = true
+man = true
+
+[package.metadata.kryptic.aur]
+# infr loads libvulkan at run time, so the loader is a runtime dependency only.
+depends = ["glibc", "gcc-libs", "vulkan-icd-loader"]
+optdepends = ["vulkan-driver: a Vulkan driver for your GPU (mesa, nvidia-utils, ...)"]
+
+[package.metadata.kryptic.scoop]
+notes = "Enable PowerShell completions: add 'infr --completions powershell | Out-String | Invoke-Expression' to your $PROFILE."
 
 [features]
 # Host instrumentation: turns the build-time profiler on in every crate that has it

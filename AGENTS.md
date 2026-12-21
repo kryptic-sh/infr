@@ -155,25 +155,31 @@ on every command. Run GPU commands one at a time.
   failing test; grep the docs for the names a change touches before committing.
   The list in "Changelog and docs, in the same pull request" below applies to
   direct commits too.
-- Run what CI runs before pushing: `cargo fmt --all -- --check`,
-  `cargo clippy --workspace --all-targets --locked -- -D warnings`,
-  `cargo nextest run --workspace --locked`, and
-  `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`, and
-  `cargo machete`. The docs job fails on a public item's doc linking to a
-  private one.
+- Run what CI's `linux` job runs before pushing: `cargo fmt --all -- --check`,
+  `cargo clippy --workspace --all-targets --locked -- -D warnings` (plus the
+  same with `--features infr-llama/mutations`, and
+  `cargo clippy -p infr-cli --all-targets --locked --features profile -- -D warnings`),
+  `cargo build --workspace --locked`, `cargo nextest run --workspace --locked`,
+  `cargo test --doc --workspace --locked`,
+  `RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links -D rustdoc::private_intra_doc_links" cargo doc --workspace --no-deps --locked --keep-going`,
+  `cargo nextest run -p infr-llama --locked --features mutations --test gpu_tolerance -E 'test(planted_bugs_fail_the_gate_on_the_cpu) | test(/^planted::shadow::tests::/)'`,
+  `cargo audit` and `cargo machete`. The doc check fails on a public item's doc
+  linking to a private one.
 - CI updates to the latest stable Rust (the `kryptic-sh/actions/rust-setup` step
   syncs the channel `rust-toolchain.toml` names) before running checks; run
   `rustup check` locally so your clippy pass is not behind CI's lints.
-- CI also runs `cargo machete` (unused dependencies) in its own `machete` job. A
-  dependency used only through a macro's expansion goes under
-  `[package.metadata.cargo-machete] ignored` with a comment saying where.
+- CI also runs `cargo machete` (unused dependencies), as a step of the `linux`
+  job (one job per OS: `linux`, `windows`, `macos`, built on
+  `kryptic-sh/actions/rust-checks`). A dependency used only through a macro's
+  expansion goes under `[package.metadata.cargo-machete] ignored` with a comment
+  saying where.
 - Apple (`aarch64-apple-darwin`, covering the pure-Rust crates including
   `infr-metal` — matching `.github/workflows/ci.yml`'s `metal-check` job) and
   Windows (`x86_64-pc-windows-msvc`) `cfg` arms can be clippy-checked from Linux
   via
   `cargo clippy -p infr-plat -p infr-prof -p infr-prof-rt -p infr-core -p infr-gguf -p infr-cpu -p infr-vulkan -p infr-metal -p infr-testkit --all-targets --locked --target <triple> -- -D warnings`.
   This catches `cfg`-gated drift before pushing; crates pulling C/C++
-  dependencies (`ring`, `onig_sys`) stay covered by the native CI matrix legs.
+  dependencies (`ring`, `onig_sys`) stay covered by the native CI jobs.
 - Watch CI for the pushed commit, inspect its jobs, and resolve failures before
   considering the slice complete. Poll CI with `gh run view`, not `gh run watch`
   (which blocks and burns API quota on repeated polling). A successful push

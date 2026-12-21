@@ -31,10 +31,11 @@ env:
   # to surface upstream incompatibility early. Mirrors the krypt / tikr baseline.
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
-# infr builds on Linux, macOS and Windows. `clippy` + `test` run natively on
-# Linux and Windows as a matrix, and on macOS as the steps of the one `macos`
-# job (see `docs/testing/ci-matrix.md`): macOS runners are the scarce ones, and
-# a job apiece paid its own start, checkout, toolchain and cold build. Every
+# infr builds on Linux, macOS and Windows, and each OS's checks (`clippy` and
+# the tests, plus fmt, docs, audit and machete on Linux) are the steps of one job
+# (`linux`, `windows`, `macos`; see `docs/testing/ci-matrix.md`) built on
+# `kryptic-sh/actions/rust-checks`: a job apiece paid its own runner start,
+# checkout, toolchain and cold build, and macOS runners are the scarce ones. Every
 # runner needs `glslc` — shaderc's GLSL compiler — because
 # `infr-vulkan/build.rs` compiles the compute shaders to SPIR-V at build time
 # with no prebuilt fallback; `.github/actions/install-glslc` is the one place
@@ -44,151 +45,95 @@ env:
 #
 # The CPU output is the same bits on every OS, SIMD tier and thread count
 # (`docs/internals/math.md`), so the exact-token goldens run on all
-# three: `cpu-goldens` runs the whole golden file on Linux, and the `test`
-# matrix's Windows leg and the `macos` job run two of its goldens after their
-# own suite (macOS's is aarch64, and informational until it has passed once:
-# B205). What stays single-platform, and why: `build` is a release-profile smoke
-# test the matrix already covers in debug; `macos` runs the Metal
+# three: `cpu-goldens` runs the whole golden file on Linux, and the `windows`
+# and `macos` jobs run two of its goldens after their own suite (macOS's is
+# aarch64, and informational until it has passed once: B205). What stays
+# single-platform, and why: `build` is a release-profile smoke test the
+# per-OS jobs already cover in debug; `macos` runs the Metal
 # parity suite, which needs a real Metal device and `--include-ignored`;
 # `windows-smoke` is a Windows-only gap-filler, since Linux and macOS already
 # download and run models in other jobs.
 
 jobs:
-  fmt:
-    name: cargo fmt --check
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
-        with:
-          components: rustfmt
-          cache: false
-          rustflags: -D warnings
-      - run: cargo fmt --all -- --check
-
-  clippy:
-    name: cargo clippy (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      # One platform's lint failure must not hide the other's. macOS is the
-      # `macos` job.
-      fail-fast: false
-      matrix:
-        os: [ubuntu-26.04, windows-2025]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/install-glslc
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
-        with:
-          components: clippy
-          cache: false
-          rustflags: -D warnings
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # `infr-llama`'s `mutations` feature (the planted-bug hooks of
-      # `docs/testing/gpu-tolerance.md`) is compiled out of every other build, so a
-      # change near its hooks would break only the feature build. Linux only:
-      # the hooks are the same code on every platform.
-      - name: cargo clippy with the mutations feature
-        if: runner.os == 'Linux'
-        run:
-          cargo clippy --workspace --all-targets --locked --features
-          infr-llama/mutations -- -D warnings
-      # The `profile` feature (host instrumentation, `docs/perf/playbook.md`)
-      # is compiled out of every other build, so a missed optional-dependency
-      # edge would only show in a profiling build. Linux only, like the
-      # feature above.
-      - name: cargo clippy with the profile feature
-        if: runner.os == 'Linux'
-        run:
-          cargo clippy -p infr-cli --all-targets --locked --features profile --
-          -D warnings
-
-  # Intra-doc links are not checked by `cargo build` or `clippy`, so they rot
-  # silently: this job was added after a single pass fixed 140 broken links across
-  # nine crates. Linux-only because a doc link resolves the same everywhere.
+  # Linux, in ONE job: fmt, clippy (the default run and the two feature builds),
+  # the intra-doc link check, audit, machete, the whole test suite and the
+  # planted-bug demonstration. They were six jobs, each paying a runner start, a
+  # checkout and a toolchain; one job per OS keeps the number of concurrent jobs
+  # down. `kryptic-sh/actions/rust-checks` runs the generic checks as steps of
+  # its own, each even when an earlier one failed, and fails at its end naming
+  # every failed check; the repo's own steps follow it and gate on its
+  # `setup-ok` output, so a broken setup is reported once. macOS is the `macos`
+  # job.
   #
-  # `--keep-going` is load-bearing. Without it cargo stops at the FIRST crate that
-  # fails, which is how the backlog entry that prompted the cleanup came to record
-  # "23 links across 4 crates" when the real figure was 140 across 9 — a partial
-  # run reported as a total.
-  docs:
-    name: cargo doc (intra-doc links)
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/install-glslc
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
-        with:
-          cache: false
-          rustflags: -D warnings
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo doc --workspace --no-deps --locked --keep-going
-        env:
-          RUSTDOCFLAGS:
-            "-D rustdoc::broken_intra_doc_links -D rustdoc::private_intra_doc_links"
-
-  # RustSec advisories against `Cargo.lock`, on every change. `cargo audit`
-  # fetches the advisory DB itself and fails only on a vulnerability: an
-  # unmaintained or yanked crate is a warning. `cron.yml`'s cargo-deny run
-  # rechecks a quiet tree weekly. The action installs a prebuilt binary at its
-  # own pinned version (its `version` input).
-  audit:
-    name: cargo audit
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/cargo-audit@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
-
-  # A dependency no source file names. A crate used only through a macro's
+  # `doc` is the intra-doc link check: links are not checked by `cargo build` or
+  # `clippy`, so they rot silently (a single pass once fixed 140 broken links
+  # across nine crates). Linux-only because a doc link resolves the same
+  # everywhere. The action passes `--keep-going`, which is load-bearing: without
+  # it cargo stops at the FIRST crate that fails, which is how a backlog entry
+  # once recorded "23 links across 4 crates" when the real figure was 140 across
+  # 9 — a partial run reported as a total.
+  #
+  # `audit` checks RustSec advisories against `Cargo.lock` on every change: it
+  # fails only on a vulnerability, an unmaintained or yanked crate is a warning.
+  # `cron.yml`'s cargo-deny run rechecks a quiet tree weekly. `machete` finds a
+  # dependency no source file names; a crate used only through a macro's
   # expansion is listed under `[package.metadata.cargo-machete]` in its
-  # manifest, with the reason. A job of its own, so a finding cannot skip the
-  # steps of `test`; nothing is built, so it needs no glslc or cache.
-  machete:
-    name: cargo machete (unused dependencies)
+  # manifest, with the reason.
+  #
+  # The two clippy feature sets: `infr-llama`'s `mutations` feature (the
+  # planted-bug hooks of `docs/testing/gpu-tolerance.md`) is compiled out of
+  # every other build, so a change near its hooks would break only the feature
+  # build; and the `profile` feature (host instrumentation,
+  # `docs/perf/playbook.md`) likewise, so a missed optional-dependency edge
+  # would only show in a profiling build. Linux only: the code is the same on
+  # every platform.
+  linux:
+    name: Linux (fmt, clippy, docs, audit, machete, tests)
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
-        with:
-          cache: false
-          rustflags: -D warnings
-      - uses: kryptic-sh/actions/machete@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
-
-  # Linux and Windows; macOS is the `macos` job.
-  test:
-    name: cargo test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-26.04, windows-2025]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - id: checks
+        uses: kryptic-sh/actions/rust-checks@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
-          cache: false
           rustflags: -D warnings
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
-        with:
-          tool: nextest
-      - run: cargo nextest run --workspace --locked
-      - run: cargo test --doc --workspace --locked
+          cache-on-failure: 'false'
+          fmt: 'true'
+          doc: 'true'
+          doc-rustdocflags: >-
+            -D rustdoc::broken_intra_doc_links -D
+            rustdoc::private_intra_doc_links
+          audit: 'true'
+          machete: 'true'
+          clippy-feature-sets: |
+            --features infr-llama/mutations
+            -p infr-cli --features profile
       # The planted-bug demonstration that needs no GPU or model: every bug of
       # `docs/testing/gpu-tolerance.md`'s Mutations section planted in the synthetic
       # models and scored on the CPU reference, so the gate is shown to fail
       # on every push, and the pure comparison the shadow-gate demonstration judges
-      # its faults by, on synthetic rows. Linux only, like the feature's clippy step.
+      # its faults by, on synthetic rows. Linux only, like the feature's clippy run.
       - name: The planted-bug CPU demonstration
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.checks.outputs.setup-ok == 'true' }}
         run:
           cargo nextest run -p infr-llama --locked --features mutations --test
           gpu_tolerance -E 'test(planted_bugs_fail_the_gate_on_the_cpu) |
           test(/^planted::shadow::tests::/)'
+
+  # Windows, in ONE job: clippy, the whole test suite and two CPU goldens (see
+  # the `linux` job for how `rust-checks` and the steps after it fit together).
+  # macOS is the `macos` job.
+  windows:
+    name: Windows (clippy, tests, CPU goldens)
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/install-glslc
+      - id: checks
+        uses: kryptic-sh/actions/rust-checks@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+        with:
+          rustflags: -D warnings
+          cache-on-failure: 'false'
       # Two CPU goldens on Windows, and on macOS in the `macos` job below: the
       # checked-in hashes are the Linux ones, and one CPU output on every system
       # is the point
@@ -204,16 +149,19 @@ jobs:
       # per OS, 379 + 508 MB, about 0.9 GB each, and no rust-cache entry of its
       # own. With the Linux models entry's change to `-v3` (1.66 GB, replacing
       # the 1.1 GB `-v2`, which is no longer written and ages out), these steps
-      # add about 2.3 GB to the repository's cache.
+      # add about 2.3 GB to the repository's cache. They run even when a check
+      # above failed (`!cancelled()`), and the models are saved only when their
+      # download step succeeded.
       - name: Restore the golden models
-        if: runner.os != 'Linux'
+        if: ${{ !cancelled() && steps.checks.outputs.setup-ok == 'true' }}
         id: os-models
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/hf-goldens
           key: hf-goldens-os-qwen3-06b_qwen35-08b-q4km-v1-${{ runner.os }}
       - name: Download the golden models
-        if: runner.os != 'Linux' && steps.os-models.outputs.cache-hit != 'true'
+        id: os-download
+        if: ${{ !cancelled() && steps.os-models.outcome == 'success' && steps.os-models.outputs.cache-hit != 'true' }}
         shell: bash
         env:
           HF_HUB_CACHE: ${{ runner.temp }}/hf-goldens
@@ -234,8 +182,8 @@ jobs:
           fetch hf download unsloth/Qwen3.5-0.8B-GGUF Qwen3.5-0.8B-Q4_K_M.gguf
       - name: Save the golden models
         if: >-
-          runner.os != 'Linux' && steps.os-models.outputs.cache-hit != 'true'
-          && github.ref == 'refs/heads/main'
+          ${{ !cancelled() && steps.os-download.outcome == 'success'
+          && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/hf-goldens
@@ -244,7 +192,7 @@ jobs:
       # summary must say both ran: a skip, or a filter that matches nothing,
       # would otherwise pass.
       - name: CPU goldens (Qwen3-0.6B, Qwen3.5-0.8B)
-        if: runner.os != 'Linux'
+        if: ${{ !cancelled() && steps.os-models.outcome == 'success' }}
         shell: bash
         env:
           HF_HUB_CACHE: ${{ runner.temp }}/hf-goldens
@@ -295,7 +243,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           cache: false
           rustflags: -D warnings
@@ -356,7 +304,8 @@ jobs:
       # `raise_exception` answered `400` from gemma-3-1b-it, and a forced tool call
       # cut by `max_tokens` answered `200` `length` from Qwen3-0.6B, and a reply ending
       # mid-character flushed only when not streamed; these live in the
-      # `infr` binary's tests, which the model-less matrix only ever runs as a skip.
+      # `infr` binary's tests, which the model-less workspace test runs of the
+      # `linux`, `windows` and `macos` jobs only ever run as a skip.
       - name: The completions and chat routes and a template raise on a real model
         shell: bash
         env:
@@ -369,7 +318,8 @@ jobs:
           done
       # The library's model-gated tests (forced-tool grammar masking, special-token
       # handling in user text) return early without a model, so the model-less
-      # matrix reports them as passed; this job has the models, and requires them.
+      # `linux`, `windows` and `macos` jobs report them as passed; this job has
+      # the models, and requires them.
       - run: cargo test --release -p infr-llama --lib --locked
         env:
           INFR_TEST_REQUIRE_MODELS: "1"
@@ -380,7 +330,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           cache: false
           rustflags: -D warnings
@@ -405,7 +355,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           targets: aarch64-apple-darwin
           components: clippy
@@ -447,7 +397,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           targets: aarch64-unknown-linux-gnu
           cache: false
@@ -475,9 +425,9 @@ jobs:
   # toolchain, cache restore and a mostly cold build; macOS runners are the scarce ones, so they
   # share all of that here and trade wall time for it. Each check is a step of its own, named for
   # what it runs, and every one runs even when an earlier one failed (`!cancelled()`), so a clippy
-  # failure does not hide a test failure; the job is red if any of them failed. The `tools` step is
-  # the setup's last: a check runs only when the setup before it worked, so a broken setup is
-  # reported once, not as a failure of every check.
+  # failure does not hide a test failure; the job is red if any of them failed. The generic checks
+  # are `kryptic-sh/actions/rust-checks`' (clippy, build, nextest, doc tests); its `setup-ok` output
+  # gates every step after it, so a broken setup is reported once, not as a failure of every check.
   #
   # The Linux jobs never build `infr-metal` (it is `#![cfg(target_os =
   # "macos")]`); this one runs on an Apple-Silicon runner, which has a real
@@ -514,52 +464,33 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
-        with:
-          components: clippy
-          cache: false
-          rustflags: -D warnings
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install cargo-nextest
-        id: tools
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
-        with:
-          tool: nextest
-      # The `mutations` and `profile` feature clippy runs of the `clippy` job are
+      # The `mutations` and `profile` feature clippy runs of the `linux` job are
       # Linux only (the code is the same on every platform), so none here.
-      - name: cargo clippy
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: cargo build --workspace
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-        run: cargo build --workspace --locked
-      - name: cargo nextest run --workspace
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-        run: cargo nextest run --workspace --locked
-      - name: cargo test --doc --workspace
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-        run: cargo test --doc --workspace --locked
+      - id: checks
+        uses: kryptic-sh/actions/rust-checks@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+        with:
+          rustflags: -D warnings
+          cache-on-failure: 'false'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Metal parity suite. `--doc` cannot be combined with the target selectors,
       # so the doc tests are the next step.
       - name: cargo test -p infr-metal (parity suite)
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.checks.outputs.setup-ok == 'true' }}
         run:
           cargo test -p infr-metal --locked --lib --test parity --test
           shared_decode_parity --test kernel_names --test backend --test
           device_facts --test policy --test pcache --test pcache_blob --
           --include-ignored --nocapture
       - name: cargo test -p infr-metal --doc
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.checks.outputs.setup-ok == 'true' }}
         run: cargo test -p infr-metal --locked --doc
-      # Two CPU goldens: the same step as the `test` job's on Windows (its comment
+      # Two CPU goldens: the same step as the `windows` job's (its comment
       # has the cache cost and why the models live in their own hub cache). macOS
       # is the first whole-model run on aarch64. The models are saved only when
       # their download step succeeded, which the other legs' implicit `success()`
       # used to guarantee and `!cancelled()` does not.
       - name: Restore the golden models
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.checks.outputs.setup-ok == 'true' }}
         id: os-models
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -624,7 +555,7 @@ jobs:
       # (`tier_tests`, `op_hashes`). It runs even when a step above failed:
       # the timings are wanted either way.
       - name: Kernel timings by SIMD tier (scalar vs NEON)
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.checks.outputs.setup-ok == 'true' }}
         continue-on-error: true
         shell: bash
         run: |
@@ -644,7 +575,7 @@ jobs:
       # ships with. Builds go outside `target/`: see the job's cache note above.
       - name: Package aarch64-apple-darwin (dry run; uploaded on v* tags)
         id: package-aarch64
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' && github.event_name != 'pull_request' }}
+        if: ${{ !cancelled() && steps.checks.outputs.setup-ok == 'true' && github.event_name != 'pull_request' }}
         uses: ./.github/actions/dist-package
         with:
           target: aarch64-apple-darwin
@@ -667,7 +598,7 @@ jobs:
       # download step above), it says so and measures nothing; it never
       # downloads or builds.
       - name: Whole-model CPU speed by SIMD tier
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+        if: ${{ !cancelled() && steps.checks.outputs.setup-ok == 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         continue-on-error: true
         shell: bash
         env:
@@ -721,7 +652,7 @@ jobs:
             echo "mbench: $test median scalar $s t/s, uncapped $u t/s, uncapped/scalar $r"
           done
 
-  # Windows end to end: the matrix compiles and unit-tests on Windows, but until
+  # Windows end to end: the `windows` job compiles and unit-tests on Windows, but until
   # this job nothing there had ever downloaded a model or run a generation — and
   # downloading is where Windows actually differs. It exercises, on a real
   # Windows filesystem and in one command, the whole path the unit tests can only
@@ -739,7 +670,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           cache: false
           rustflags: -D warnings
@@ -868,7 +799,7 @@ jobs:
       # The shipped binaries are built for each target's BASELINE CPU, which
       # `dist-package` states and verifies (its header says why). The toolchain
       # action's `rustflags` input is the same value for the rest of this job.
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           targets: ${{ matrix.target }}
           cache: false
@@ -907,12 +838,8 @@ jobs:
     name: CI verdict
     needs:
       [
-        fmt,
-        clippy,
-        docs,
-        audit,
-        machete,
-        test,
+        linux,
+        windows,
         cpu-goldens,
         build,
         metal-check,
@@ -925,7 +852,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
-      - uses: kryptic-sh/actions/ci-verdict@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/ci-verdict@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           needs: ${{ toJSON(needs) }}
           allow-skipped: linux-arm-check dist
@@ -937,12 +864,8 @@ jobs:
     needs:
       [
         dist,
-        fmt,
-        clippy,
-        docs,
-        audit,
-        machete,
-        test,
+        linux,
+        windows,
         cpu-goldens,
         build,
         metal-check,
@@ -980,7 +903,7 @@ jobs:
       # The body is the curated changelog section: GitHub's generated notes
       # only list merged pull requests, so they miss commits pushed straight
       # to `main`.
-      - uses: kryptic-sh/actions/github-release@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/github-release@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           files: dist/*
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -995,11 +918,11 @@ jobs:
           persist-credentials: false
       # `cargo publish` builds each crate to verify it; infr-vulkan's build.rs needs glslc.
       - uses: ./.github/actions/install-glslc
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           cache: false
           rustflags: -D warnings
-      - uses: kryptic-sh/actions/crates-publish@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/crates-publish@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           # Explicit order: `infr-metal` carries a versioned `infr-cpu`
@@ -1019,25 +942,18 @@ jobs:
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-26.04
     steps:
-      # For the LICENSE and .gitignore kept in the AUR repository.
+      # For `Cargo.toml`, which the action reads the package metadata from, and
+      # the .gitignore kept in the AUR repository.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: kryptic-sh/actions/aur-bin@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      # Everything that describes the package is in `crates/infr-cli/Cargo.toml`,
+      # its `[package.metadata.kryptic]` table included.
+      - uses: kryptic-sh/actions/aur-bin@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
+          package: infr-cli
           ssh-key: ${{ secrets.AUR_SSH_KEY }}
-          description: >-
-            Pure-Rust LLM inference engine with an OpenAI-compatible server
-            (binary release)
-          license: MIT
-          # infr loads libvulkan at run time, so the loader is a runtime dependency only.
-          depends: glibc gcc-libs vulkan-icd-loader
-          optdepends: >-
-            vulkan-driver: a Vulkan driver for your GPU (mesa, nvidia-utils,
-            ...)
-          completions: 'true'
-          man: 'true'
-          files: pkg/aur/LICENSE pkg/aur/.gitignore
+          files: pkg/aur/.gitignore
 
   brew-tap:
     name: Publish Homebrew formula
@@ -1045,14 +961,14 @@ jobs:
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-26.04
     steps:
-      - uses: kryptic-sh/actions/brew-tap@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      # For `Cargo.toml`, which the action reads the package metadata from.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - uses: kryptic-sh/actions/brew-tap@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+        with:
+          package: infr-cli
           ssh-key: ${{ secrets.BREW_SSH_KEY }}
-          description: >-
-            Pure-Rust LLM inference engine with an OpenAI-compatible server
-          license: MIT
-          completions: 'true'
-          man: 'true'
 
   scoop-bucket:
     name: Publish Scoop manifest
@@ -1060,12 +976,11 @@ jobs:
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-26.04
     steps:
-      - uses: kryptic-sh/actions/scoop-bucket@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      # For `Cargo.toml`, which the action reads the package metadata from.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - uses: kryptic-sh/actions/scoop-bucket@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+        with:
+          package: infr-cli
           ssh-key: ${{ secrets.SCOOP_SSH_KEY }}
-          description: >-
-            Pure-Rust LLM inference engine with an OpenAI-compatible server
-          license: MIT
-          notes: >-
-            Enable PowerShell completions: add 'infr --completions powershell |
-            Out-String | Invoke-Expression' to your $PROFILE.

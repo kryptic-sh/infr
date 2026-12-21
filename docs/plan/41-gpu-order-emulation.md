@@ -1,9 +1,9 @@
 # 41 — GPU-order emulation: the emulated reference sums in the GPU's own orders
 
-**Status:** planned; D1 to D3 wait on the owner. The plan itself is the owner's
-decision of 2026-12-20, option (c) of `docs/backlog.md`
-`B-INT8-FLOOR-GPU-SPREAD`; it builds what `B-EMU-GPU-REDUCTION-ORDERS`
-describes. Not started.
+**Status:** planned; D1 to D3 decided by the owner 2026-12-21 (the
+recommendations). The plan itself is the owner's decision of 2026-12-20, option
+(c) of `docs/backlog.md` `B-INT8-FLOOR-GPU-SPREAD`; it builds what
+`B-EMU-GPU-REDUCTION-ORDERS` describes. Not started.
 
 ## Why
 
@@ -443,7 +443,7 @@ the NVIDIA MX550 (office-infr). Each machine runs its own slice.
   model whatever runs, they do not change what runs); and pinning the GPU's
   order to the CPU's (declined by the owner, 2026-12-12).
 
-**Decisions for the owner:**
+**Decisions** (the owner took each recommendation, 2026-12-21):
 
 - **D1, the GPU built-ins inside modelled ops** (`/`, `inversesqrt`, `exp`,
   which Vulkan allows 2.5, 2 and 3 + 2|x| ulp, and `tanh` through
@@ -461,7 +461,7 @@ the NVIDIA MX550 (office-infr). Each machine runs its own slice.
   - (c) Leave them unmodelled: per-op identity covers the reductions only, and
     no phase that calls one is ever fully modelled, so under D2 it keeps the
     floor.
-  - Recommended: S2a first, then (a) where it is exact, and (b) for an op only
+  - **Decided:** S2a first, then (a) where it is exact, and (b) for an op only
     if S4's cells still fail on it.
 - **D2, the floor on a fully modelled phase.**
   - (a) A phase drops the six-order floor only when every kernel the inventory
@@ -475,7 +475,7 @@ the NVIDIA MX550 (office-infr). Each machine runs its own slice.
     reference onto the GPU's order; the floor's six runs and its spread stay, so
     a defect smaller than the spread at a row stays hidden there, and the cache
     cost stays.
-  - Recommended: (a), applied in S4.
+  - **Decided:** (a), applied in S4.
 - **D3, lane layouts in the standing gate.**
   - (a) The three-layout runs are S4's one-off verification, and the per-kernel
     tests cover every layout's stems afterwards. This holds only if each machine
@@ -484,4 +484,4 @@ the NVIDIA MX550 (office-infr). Each machine runs its own slice.
     order (a changed result is then a new driver row, not a wider bound).
   - (b) Add non-default layouts to the gate's configurations, so every sweep
     exercises them end to end. Costs gate time and cache space per layout.
-  - Recommended: (a).
+  - **Decided:** (a).

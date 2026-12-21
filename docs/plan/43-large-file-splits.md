@@ -1,13 +1,14 @@
 # 43 — Large files into modules
 
 **Status:** M0 done for `adapter.rs` and `recorder.rs`, and M0b for the files
-outside `infr-vulkan` (2026-12-21), and M15 (`graph/`, 2026-12-21); the rest
-planned. The standing rule is `AGENTS.md`'s "File size"; this plan is the work
-for the files already past its limits. Planned 2026-12-21 on the owner's request
-(seams that are fine but sit in files that should be broken up). The owner put
-this work, with the accuracy and performance work, ahead of new model support
-(2026-12-21). Behaviour changes that some splits need first are plan 42's;
-"Build order and sequencing with plan 42" orders the two.
+outside `infr-vulkan` (2026-12-21), M15 (`graph/`, 2026-12-21) and M1
+(`tuning/tests/`, 2026-12-22); the rest planned. The standing rule is
+`AGENTS.md`'s "File size"; this plan is the work for the files already past its
+limits. Planned 2026-12-21 on the owner's request (seams that are fine but sit
+in files that should be broken up). The owner put this work, with the accuracy
+and performance work, ahead of new model support (2026-12-21). Behaviour changes
+that some splits need first are plan 42's; "Build order and sequencing with plan
+42" orders the two.
 
 ## Why
 
@@ -160,12 +161,12 @@ tests move into `precision/` it becomes `"../recorder.rs"`.
 
 ### M1 — `tuning/tests.rs` by section
 
-Test-only, and edited by every tuning commit. It already has section headers.
-Split into `tuning/tests/{mod,fixtures,table,params,defaults,resolution}.rs` and
-`tuning/tests/{report,inventory,ranges,precedence,audit}.rs`, with the
-row-match-key section split per tuning family to match `families.rs`. Child
-modules see `tests/mod.rs`'s private helpers, so no visibility changes. Test
-paths change on purpose: the slice lists them.
+**Done 2026-12-22.** `tuning/tests/` by section; `match_keys/` one module per
+`families.rs` family plus `shared` for cross-family tests; `table` became
+`builtin_table` (it collided with the imported `table` module). Helpers the
+siblings share are `pub(super)`. Each test path gained its module
+(`tuning::tests::<module>::` or `tuning::tests::match_keys::<family>::`); the
+commit lists the renames.
 
 ### M15 — `infr-core/src/graph.rs` to `graph/`
 

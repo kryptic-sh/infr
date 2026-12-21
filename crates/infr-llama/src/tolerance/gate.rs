@@ -2228,8 +2228,8 @@ mod tests {
 
     /// The float runs keep the int8 coopmat K-quant GEMM off whatever a user layer set: their pin
     /// is what the resolver's order (level, then given order) picks over `INFR_TUNE` and `--set`
-    /// turning it on. `tuning::tests::a_code_pin_wins_over_every_user_level` holds the resolver
-    /// to the same order.
+    /// turning it on. `tuning::tests::precedence::a_code_pin_wins_over_every_user_level` holds
+    /// the resolver to the same order.
     #[test]
     fn the_float_runs_pin_the_int8_coopmat_gemm_off_over_the_user() {
         let user = EngineConfig::load_from_layers(&[

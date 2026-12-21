@@ -72,19 +72,19 @@ impl crate::diffusion::DiffusionSession for DiffusionSess {
 enum DgBackend {
     Vulkan,
     Cpu,
+    #[cfg(target_os = "macos")]
     Metal,
 }
 
 /// diffusion-gemma (Phase 3/D — block text-diffusion, see `docs/models/diffusion-gemma.md` and
 /// `crate::diffusion`): the entropy-bound decode loop over a persistent session, Vulkan by
-/// default, or the CPU/Metal reference backends under `INFR_CPU`/`INFR_METAL` (Phase D added the
-/// Metal DG session — macOS only; the non-macOS build still compiles `new_metal`, `generate`
-/// errors clearly at runtime instead, matching every other INFR_METAL backend on this crate). The
-/// session is opened lazily on the first turn (its KV cache is sized once the model's
-/// `n_ctx_train`/`INFR_CTX` is known) and stays open across turns: multi-turn REPL re-sends
-/// the WHOLE running token stream as the "prefix" each turn, and the session's own prefix-diff
-/// prefill (see `DiffusionGemmaCpuSession::prefill`'s doc) re-sends only the un-cached suffix,
-/// exactly like every other seam session on this crate.
+/// default, or the CPU/Metal reference backends under `INFR_DEV=cpu|metal` (Phase D added the
+/// Metal DG session — macOS only; the CLI refuses the Metal backend on other targets before it
+/// loads a model). The session is opened lazily on the first turn (its KV cache is sized once the
+/// model's `n_ctx_train`/`INFR_CTX` is known) and stays open across turns: multi-turn REPL
+/// re-sends the WHOLE running token stream as the "prefix" each turn, and the session's own
+/// prefix-diff prefill (see `DiffusionGemmaCpuSession::prefill`'s doc) re-sends only the un-cached
+/// suffix, exactly like every other seam session on this crate.
 pub struct DiffusionGemmaChat {
     model: SeamModel,
     backend: DgBackend,
@@ -114,8 +114,8 @@ impl DiffusionGemmaChat {
         }
     }
 
-    /// Reference Metal session (`INFR_METAL=1`, Phase D). Compiles on every target (like
-    /// `CpuDenseChat::new_metal`) — the macOS check happens in `generate`, at session-open time.
+    /// Reference Metal session (`INFR_DEV=metal`, Phase D), macOS only.
+    #[cfg(target_os = "macos")]
     pub fn new_metal(model: SeamModel) -> Self {
         Self {
             model,
@@ -152,19 +152,9 @@ impl DiffusionGemmaChat {
                 DgBackend::Vulkan => {
                     DiffusionSess::Vulkan(Box::new(model.diffusion_gemma_vulkan_session(max_ctx)?))
                 }
+                #[cfg(target_os = "macos")]
                 DgBackend::Metal => {
-                    #[cfg(target_os = "macos")]
-                    {
-                        DiffusionSess::Metal(Box::new(
-                            model.diffusion_gemma_metal_session(max_ctx)?,
-                        ))
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    {
-                        return Err(anyhow::anyhow!(
-                            "the Metal backend is only available on macOS"
-                        ));
-                    }
+                    DiffusionSess::Metal(Box::new(model.diffusion_gemma_metal_session(max_ctx)?))
                 }
             })
         })

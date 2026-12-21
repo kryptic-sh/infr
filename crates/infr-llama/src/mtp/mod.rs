@@ -120,12 +120,12 @@ pub fn should_use_mtp(cfg: &crate::Config, ec: &crate::EngineConfig) -> bool {
 }
 
 /// Cheap arch/head check from a resolved GGUF path — no `Config`/tensor validation, just the
-/// metadata flag (mirrors `qwen35::is_qwen35`/`diffusion::is_diffusion_gemma`'s "peek without a
-/// full load" convention). `infr compare`'s MTP DECODE section and the `--sweep` `mtp` column
-/// (issue #33, phase 4 — perf-bottleneck visibility) use this to decide whether a model needs the
-/// extra measurement at all, cheaper than `Config::from_gguf` (which validates every other field
-/// too) for a check this narrow. Callers must ALSO check [`mtp_enabled`] — while MTP is parked this
-/// stays truthful about the FILE (the head really is there), it just must not be acted on.
+/// metadata flag (mirrors `diffusion::is_diffusion_gemma`'s "peek without a full load" convention).
+/// `infr compare`'s MTP DECODE section and the `--sweep` `mtp` column (issue #33, phase 4 —
+/// perf-bottleneck visibility) use this to decide whether a model needs the extra measurement at
+/// all, cheaper than `Config::from_gguf` (which validates every other field too) for a check this
+/// narrow. Callers must ALSO check [`mtp_enabled`] — while MTP is parked this stays truthful about
+/// the FILE (the head really is there), it just must not be acted on.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn has_mtp_head(path: &std::path::Path) -> bool {
     let Ok(g) = Gguf::open(path) else {

@@ -2502,13 +2502,7 @@ impl DensePagerSession {
 
     pub fn new(vk: &VulkanBackend, layout: DensePagerLayout) -> Result<Self> {
         // The streamed kernels read the arena by 64-bit device address (native_weight_addr.glsl), so
-        // BDA is required. It is probed and hard-errored globally at init (lib.rs, `caps()
-        // .buffer_device_address`); assert here so a future refactor that lands a dense session on a
-        // BDA-less device fails loudly rather than allocating an un-addressable arena.
-        debug_assert!(
-            vk.caps().buffer_device_address,
-            "dense streaming needs bufferDeviceAddress (BDA arena)"
-        );
+        // BDA is required; device init refuses a device without it.
         let mut pools = Vec::with_capacity(layout.pools.len());
         let mut max_slot = 4usize;
         let trace = TraceFile::for_config(vk.cfg().paging.trace.as_deref())?;

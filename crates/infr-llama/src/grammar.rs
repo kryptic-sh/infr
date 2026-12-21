@@ -1000,7 +1000,7 @@ c: \"a\" | \"b\""
         let path = qwen3_06b()?;
         let g = infr_gguf::Gguf::open(&path).expect("open gguf");
         let cfg = crate::Config::from_gguf(&g).expect("config");
-        let tok = crate::build_tokenizer(&g).expect("tokenizer");
+        let tok = crate::tokenizer::build_tokenizer(&g).expect("tokenizer");
         let tools = serde_json::json!([{
             "type": "function",
             "function": {
@@ -1131,7 +1131,7 @@ c: \"a\" | \"b\""
         };
         let g = infr_gguf::Gguf::open(&path).expect("open gguf");
         let cfg = crate::Config::from_gguf(&g).expect("config");
-        let tok = crate::build_tokenizer(&g).expect("tokenizer");
+        let tok = crate::tokenizer::build_tokenizer(&g).expect("tokenizer");
         let json = tok.to_string(false).expect("serialize tokenizer");
         let mut bt = ByteTokenizer::from_json_bytes(json.as_bytes()).expect("byte tokenizer");
         bt.set_eos_tokens(&[cfg.eos]);
@@ -1277,7 +1277,7 @@ c: \"a\" | \"b\""
         };
         let g = infr_gguf::Gguf::open(&path).expect("open gguf");
         let cfg = crate::Config::from_gguf(&g).expect("config");
-        let tok = crate::build_tokenizer(&g).expect("tokenizer");
+        let tok = crate::tokenizer::build_tokenizer(&g).expect("tokenizer");
         let env = build_tok_env(&tok, cfg.vocab, &[cfg.eos]).expect("tok env");
 
         let tools = serde_json::json!([{
@@ -2040,7 +2040,7 @@ c: \"a\" | \"b\""
         let path = qwen3_06b()?;
         let g = infr_gguf::Gguf::open(&path).expect("open gguf");
         let cfg = crate::Config::from_gguf(&g).expect("config");
-        let tok = crate::build_tokenizer(&g).expect("tokenizer");
+        let tok = crate::tokenizer::build_tokenizer(&g).expect("tokenizer");
         Some((tok, cfg.vocab, cfg.eos))
     }
 
@@ -2153,7 +2153,7 @@ c: \"a\" | \"b\""
         eprintln!("response_format reply ({} tokens): {out:?}", stats.n_gen);
         let g = infr_gguf::Gguf::open(&path).expect("open gguf");
         let cfg = crate::Config::from_gguf(&g).expect("config");
-        let tok = crate::build_tokenizer(&g).expect("tokenizer");
+        let tok = crate::tokenizer::build_tokenizer(&g).expect("tokenizer");
         Some((out, stats, tok, cfg.vocab, cfg.eos))
     }
 

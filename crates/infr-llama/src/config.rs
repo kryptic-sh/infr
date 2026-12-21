@@ -2,13 +2,36 @@
 use crate::yarn::{yarn_freq_divisors, Yarn, YARN_BETA_FAST, YARN_BETA_SLOW, YARN_EXT_FACTOR};
 use crate::{
     check_per_layer_len, md_arr, meta_bool, meta_f32_per_layer, meta_f64, meta_u32, meta_u64,
-    meta_u8, meta_value_kind, MoeConfig,
+    meta_u8, meta_value_kind,
 };
 use anyhow::{bail, Context, Result};
 use infr_core::config::RopeCfg;
 use infr_core::loader::MetaValue;
 use infr_core::WeightSource;
 use infr_gguf::Gguf;
+
+/// Routed-expert (MoE) shape: expert count, top-k, per-expert FFN width, routed-weight scale, and
+/// the gating semantics (`gating`/`norm_w`/`weight_before`) that differ between softmax MoE
+/// (qwen3moe/qwen35moe/diffusion-gemma) and llama4's sigmoid top-1.
+#[derive(Clone, Copy, Debug)]
+pub struct MoeConfig {
+    pub n_expert: usize,
+    pub n_used: usize,
+    pub n_ff_exp: usize,
+    pub scale: f32,
+    /// Router gating function (softmax over experts vs per-expert sigmoid — `infr_core::graph::MoeGating`).
+    pub gating: infr_core::graph::MoeGating,
+    /// Renormalize the selected top-k weights to sum to 1 (`true` for softmax MoE; `false` for
+    /// llama4's un-normalized sigmoid top-1). Threaded into `Op::MoeFfn.norm_w`.
+    pub norm_w: bool,
+    /// Apply the routing weight to the expert INPUT (llama4 `weight_before_ffn`) vs the output.
+    /// Threaded into `Op::MoeFfn.weight_before`.
+    pub weight_before: bool,
+    /// DeepSeek V3+: number of expert groups for group-limited routing (0 = no grouping).
+    pub n_expert_groups: u32,
+    /// DeepSeek V3+: number of groups selected per routing decision.
+    pub n_expert_groups_used: u32,
+}
 
 /// llama4's attention chunk: the `n_swa` its rope layers attend within and the
 /// `n_attn_temp_floor_scale` of its NoPE temperature — both hardcoded in
@@ -1145,7 +1168,7 @@ impl Config {
             | crate::arch::LFM3 => true,
             // qwen35's full-attention layers are qk-normed like qwen3/gemma (see `docs/models/qwen35.md`).
             // Kept as its own match arm (rather than folded into `arch::TRANSFORMER` above) because
-            // `is_qwen35` gates a handful of qwen35-only fields below it; the error message renders
+            // `qwen35` gates a handful of qwen35-only fields below it; the error message renders
             // both lists so the supported set can't drift from the match arms above. `QWEN35_MOE`
             // (Qwen3.6 MoE) shares the exact same attention/qk-norm shape as dense `QWEN35` — only
             // its FFN differs (see the `moe`/`shexp_ff` parses below).
@@ -2140,9 +2163,8 @@ impl Config {
             .find(|t| t.name == "token_embd.weight")
             .and_then(|t| t.shape.last().copied())
             .context("token_embd.weight shape")?;
-        // qwen35 (gated-DeltaNet hybrid) extras — ports of the old seam's `qwen35::Cfg::from_gguf`.
-        // These metadata keys sit directly under `qwen35.*` (NOT `qwen35.attention.*`), matching the
-        // old seam's parser exactly.
+        // qwen35 (gated-DeltaNet hybrid) extras. These metadata keys sit directly under `qwen35.*`
+        // (NOT `qwen35.attention.*`).
         let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) = if qwen35 {
             (
                 // Positive: the conv state keeps `ssm_d_conv - 1` past steps.

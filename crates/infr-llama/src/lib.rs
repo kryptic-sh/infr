@@ -22,8 +22,6 @@ pub use seam::model::{BenchPlacement, BenchWorkload, SeamModel, BENCH_TEXT_BUILT
 pub mod diffusion;
 mod util;
 pub(crate) use util::*;
-mod kv;
-pub use kv::MoeConfig;
 pub mod grammar;
 #[cfg(feature = "mutations")]
 pub mod mutation;
@@ -31,7 +29,7 @@ pub mod mutation;
 pub mod parallel;
 pub mod sampling;
 pub mod tolerance;
-pub use config::{trained_context, Config};
+pub use config::{trained_context, Config, MoeConfig};
 
 /// The ENGINE configuration ([`infr_core::config::Config`]), re-exported under a name that cannot
 /// be confused with this crate's own MODEL [`Config`] (the GGUF-derived architecture description).
@@ -53,10 +51,8 @@ pub use weights::{weight_footprint, weight_footprint_for, WeightFootprint};
 pub use infr_gguf::watch::WeightWatch;
 pub mod mtp;
 mod quant;
-pub mod qwen35;
 mod tokenizer;
 pub(crate) use quant::*;
-pub(crate) use tokenizer::*;
 
 /// Metadata-only peek: is this GGUF a Llama 4 model (`arch::LLAMA4`)? llama4's MoE routing
 /// (sigmoid / no-renorm / weight-before-FFN) + iRoPE are CPU-only for now — the GPU `MoeFfn`

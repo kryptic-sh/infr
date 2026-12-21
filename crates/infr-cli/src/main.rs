@@ -77,6 +77,28 @@ impl CompletionShell {
     }
 }
 
+/// The backends the chat funnel ([`build_chat_model`]) builds a model for: [`Backend`] without
+/// Metal off macOS, so a match over it is exhaustive on every target.
+enum ChatBackend {
+    Cpu,
+    Vulkan,
+    #[cfg(target_os = "macos")]
+    Metal,
+}
+
+/// Narrow `backend` to what the chat funnel can build; off macOS the Metal backend is refused here,
+/// before any model is opened.
+fn chat_backend(backend: Backend) -> anyhow::Result<ChatBackend> {
+    match backend {
+        Backend::Cpu => Ok(ChatBackend::Cpu),
+        Backend::Vulkan(_) => Ok(ChatBackend::Vulkan),
+        #[cfg(target_os = "macos")]
+        Backend::Metal => Ok(ChatBackend::Metal),
+        #[cfg(not(target_os = "macos"))]
+        Backend::Metal => anyhow::bail!("the Metal backend is only available on macOS"),
+    }
+}
+
 /// The backend selected for a forward. Produced by the ONE decision function [`resolve_backend`]
 /// (from `--dev` + whatever `device.dev` the other layers carry) and by the ONE reader
 /// [`selected_backend`] (from the resolved [`Config`] alone) — so `--dev`,
@@ -1534,44 +1556,37 @@ fn build_chat_model(
     is_dg: bool,
     cfg: &Arc<Config>,
 ) -> anyhow::Result<Box<dyn infr_llama::chat::ChatModel + Send>> {
-    let backend = selected_backend(cfg)?;
+    let backend = chat_backend(selected_backend(cfg)?)?;
     if is_dg {
         // diffusion-gemma (Phase 3/D, docs/models/diffusion-gemma.md): the entropy-bound block-diffusion
         // loop over a persistent session — Vulkan by default, CPU under INFR_DEV=cpu, Metal under
-        // INFR_DEV=metal (the non-macOS build still compiles the Metal arm; `DiffusionGemmaChat::generate`
-        // errors clearly at runtime there).
+        // INFR_DEV=metal (macOS only; `chat_backend` refuses it on other targets).
         tracing::info!(
             "[{} — diffusion-gemma entropy-bound block decode]",
             match backend {
-                Backend::Cpu => "cpu backend",
-                Backend::Metal => "metal backend",
-                Backend::Vulkan(_) => "vulkan seam",
+                ChatBackend::Cpu => "cpu backend",
+                #[cfg(target_os = "macos")]
+                ChatBackend::Metal => "metal backend",
+                ChatBackend::Vulkan => "vulkan seam",
             }
         );
         let loaded = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
         return Ok(match backend {
-            Backend::Cpu => Box::new(infr_llama::chat::DiffusionGemmaChat::new_cpu(loaded)),
-            Backend::Metal => Box::new(infr_llama::chat::DiffusionGemmaChat::new_metal(loaded)),
-            Backend::Vulkan(_) => Box::new(infr_llama::chat::DiffusionGemmaChat::new(loaded)),
+            ChatBackend::Cpu => Box::new(infr_llama::chat::DiffusionGemmaChat::new_cpu(loaded)),
+            #[cfg(target_os = "macos")]
+            ChatBackend::Metal => Box::new(infr_llama::chat::DiffusionGemmaChat::new_metal(loaded)),
+            ChatBackend::Vulkan => Box::new(infr_llama::chat::DiffusionGemmaChat::new(loaded)),
         });
     }
-    match &backend {
-        Backend::Metal => {
+    match backend {
+        #[cfg(target_os = "macos")]
+        ChatBackend::Metal => {
             tracing::info!(
                 "[metal backend — dense/MoE forward on Apple GPU via the agnostic compute graph, persistent KV session]"
             );
-            #[cfg(target_os = "macos")]
-            {
-                metal_chat_model(gguf, tok, cfg)
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                Ok(Box::new(infr_llama::chat::CpuDenseChat::new_metal(
-                    infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?,
-                )))
-            }
+            metal_chat_model(gguf, tok, cfg)
         }
-        Backend::Cpu => {
+        ChatBackend::Cpu => {
             tracing::info!(
                 "[cpu backend — dense/MoE forward on CPU via the agnostic compute graph, no GPU]"
             );
@@ -1583,7 +1598,7 @@ fn build_chat_model(
         // (per-turn suffix-only prefill), record-once decode replay, MoE expert auto-fit. qwen35
         // (Qwen3.5) lands here too (same seam, `Config::from_gguf` + `MixerW::DeltaNet`), as does
         // llama4 Scout (its Q2_K bank runs on the paged expert cache).
-        Backend::Vulkan(_) => {
+        ChatBackend::Vulkan => {
             tracing::info!(
                 "[vulkan seam — dense/MoE on the agnostic compute graph, persistent KV session]"
             );
@@ -5214,6 +5229,30 @@ mod tests {
         let cfg = resolve_cfg(&[("INFR_DEV", "Vulkan1")], flags, &[]);
         assert_eq!(cfg.device.dev.as_deref(), Some("metal"));
         assert_eq!(selected_backend(&cfg).unwrap(), Backend::Metal);
+    }
+
+    /// Off macOS, `build_chat_model` refuses the Metal backend at selection, before it touches the
+    /// model file: a path that does not exist still gets the Metal message, for the diffusion-gemma
+    /// funnel and the dense one alike.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn metal_is_refused_before_the_model_loads_off_macos() {
+        let cfg = Arc::new(resolve_cfg(
+            &[("INFR_DEV", "metal")],
+            PartialConfig::default(),
+            &[],
+        ));
+        let missing = Path::new("/nonexistent/infr-r2-metal-refusal.gguf");
+        for is_dg in [true, false] {
+            let Err(err) = build_chat_model(missing, None, is_dg, &cfg) else {
+                panic!("is_dg={is_dg}: the Metal backend must be refused off macOS");
+            };
+            let msg = format!("{err:#}");
+            assert!(
+                msg.contains("the Metal backend is only available on macOS"),
+                "is_dg={is_dg}: {msg}"
+            );
+        }
     }
 
     #[test]

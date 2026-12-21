@@ -8,6 +8,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **Removed `infr_llama::chat::CpuDenseChat::new_metal`, and the non-macOS
+  `DiffusionGemmaChat::new_metal`.** Nothing could use them: the only caller was
+  the non-macOS arm of `infr-cli`'s backend selection, which always answered
+  "only available on macOS". `DiffusionGemmaChat::new_metal` is now macOS only.
+- **Removed the public `buffer_device_address` field of
+  `infr_core::backend::Capabilities`.** The Vulkan backend already refuses a
+  device without bufferDeviceAddress at init, so nothing needed the field: only
+  a `debug_assert!` in the dense pager and a test read it.
+- **Removed the `infr_llama::qwen35` module, with `Cfg`, `render_chat`,
+  `render_chat_messages` and `is_qwen35`.** Nothing but their own tests called
+  them; the `qwen35` fields of `Config::from_gguf` and `SeamModel::render_chat`
+  / `render_chat_messages` replace them.
+- **`infr_llama::chat::Chat` loses its lifetime parameter, and `Chat::new` takes
+  a `Box<dyn ChatModel>`.** Every `ChatModel` owns its model, so a borrowing one
+  is no longer expressible.
 - **`infr_cpu::CpuBackend::reference_emulating` takes a fourth argument,
   `gated_rmsnorm: bool`, and `infr_llama::seam::GraphShape` gains a public
   `gated_rmsnorm` field.** The emulated CPU reference reports it as
@@ -38,6 +53,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`infr run` / `infr serve` on a non-macOS build refuse `--dev metal` as soon
+  as the backend is selected, before any model file is opened**, with the same
+  "the Metal backend is only available on macOS" message, instead of building a
+  chat model that failed on its first turn.
 - **A Linear whose weight the model file stores as F32 no longer makes a plan 23
   phase mixed, on every device.** A dispatch declaring f32 activations over the
   weight read as stored in F32 (`Weight::F32`, f32 accumulation) is left out of

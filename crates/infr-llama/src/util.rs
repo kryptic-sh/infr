@@ -1039,7 +1039,7 @@ mod stream_tests {
     /// That vocabulary built by the loader itself, so the decoder chain is the one an SPM GGUF
     /// really gets.
     fn spm_gguf(add_space_prefix: bool) -> Tokenizer {
-        crate::tokenizer_from_metadata(&spm_metadata(add_space_prefix)).unwrap()
+        crate::tokenizer::tokenizer_from_metadata(&spm_metadata(add_space_prefix)).unwrap()
     }
 
     /// The same vocabulary with the decoder an HF Llama-2 `tokenizer.json` ships: `▁` → space,

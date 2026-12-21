@@ -63,7 +63,7 @@ impl Routing {
 /// once and each readback is a selection: `n_used` distinct experts.
 pub(super) fn assemble_routing(
     layers: Vec<usize>,
-    mc: &crate::kv::MoeConfig,
+    mc: &crate::MoeConfig,
     taken: &[RouteTaken],
     positions: usize,
     with_scores: bool,
@@ -191,7 +191,7 @@ pub(super) fn emit_route(
     layer: usize,
     batch: usize,
     ne: usize,
-    mc: &crate::kv::MoeConfig,
+    mc: &crate::MoeConfig,
     router_x: TensorId,
     router: TensorId,
     exp_probs_b: Option<TensorId>,
@@ -239,7 +239,7 @@ impl RouteBufs {
         be: &dyn Backend,
         layers: Vec<usize>,
         rows: usize,
-        mc: &crate::kv::MoeConfig,
+        mc: &crate::MoeConfig,
         tap: &RouteTap,
     ) -> AResult<Self> {
         let alloc = |n: usize, usage| be.alloc(n * 4, usage).map_err(|e| anyhow!("{e}"));
@@ -337,7 +337,7 @@ impl RouteBufs {
 mod tests {
     use super::*;
 
-    const MC: crate::kv::MoeConfig = crate::kv::MoeConfig {
+    const MC: crate::MoeConfig = crate::MoeConfig {
         n_expert: 4,
         n_used: 2,
         n_ff_exp: 8,

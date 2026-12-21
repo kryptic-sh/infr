@@ -129,10 +129,8 @@ fn selected_backend() -> Option<(VulkanBackend, Case)> {
     .into_iter()
     .max()
     .unwrap();
-    if !be.capabilities().buffer_device_address
-        || (be.max_shared_memory_bytes() as usize) < grid_bytes + 8 * 4
-    {
-        println!("excluded: native id-GEMV requires BDA and sufficient grid shared memory");
+    if (be.max_shared_memory_bytes() as usize) < grid_bytes + 8 * 4 {
+        println!("excluded: native id-GEMV requires sufficient grid shared memory");
         return None;
     }
     println!(

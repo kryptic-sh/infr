@@ -64,9 +64,12 @@ pub const GEMMA3: &str = "gemma3";
 /// in diffusion-gemma's dual FFN (`FfnW::DiffusionMoe`) via `Config::dual_moe`, autoregressive.
 pub const GEMMA4: &str = "gemma4";
 /// Qwen3.5/3.6 gated-DeltaNet hybrid (DENSE FFN) — runs through `Config::from_gguf`'s `qwen35`
-/// fields + `MixerW::DeltaNet` (see `crate::qwen35::Cfg` for the raw metadata parse). NOT
-/// llama.cpp's `qwen3next` (a sibling arch with a different DeltaNet V-broadcast pattern) — that
-/// one is still rejected on purpose. `QWEN35_MOE` below is the routed-expert sibling.
+/// fields + `MixerW::DeltaNet`. NOT llama.cpp's `qwen3next`, a sibling arch whose DeltaNet V heads
+/// broadcast in a different pattern: Qwen3-Next blocks them (`[k0_v0, k0_v1, k1_v2, k1_v3]`) while
+/// Qwen3.5 interleaves (`[k0_v0, k1_v1, k0_v2, k1_v3]`, the `h % n_khead` tiling the
+/// `Op::DeltaNet` kernels implement). A `qwen3next` GGUF through this code would produce silently
+/// wrong output, so `Config::from_gguf`'s arch gate rejecting it is load-bearing, not cosmetic.
+/// `QWEN35_MOE` below is the routed-expert sibling.
 pub const QWEN35: &str = "qwen35";
 /// Qwen3.6 MoE (35B-A3B etc. — same gated-DeltaNet hybrid as `QWEN35`, but a routed-expert MoE
 /// FFN on EVERY layer, delta or full-attention, plus a Qwen2-MoE-style shared expert gated by a
@@ -147,7 +150,7 @@ pub fn is_bitnet(arch: &str) -> bool {
 }
 
 /// What `Config::from_gguf` — the shared TRANSFORMER-skeleton path — accepts, MINUS `QWEN35`
-/// (kept as its own match arm since `is_qwen35` gates a handful of qwen35-only fields — see
+/// (kept as its own match arm since `qwen35` gates a handful of qwen35-only fields — see
 /// `Config::from_gguf`). The split is by code path, not FFN sparsity: this list includes the
 /// routed-MoE `qwen3moe` (same attention/KV machinery, an expert FFN swapped in).
 pub const TRANSFORMER: &[&str] = &[

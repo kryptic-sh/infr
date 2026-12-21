@@ -4672,7 +4672,7 @@ impl VulkanBackend {
         // epilogue). Runs the full `caps::check_coopmat2_support` gate and reports it on the
         // startup banner — the extension string alone says almost nothing. Warn only when the
         // extension IS advertised and the gate still says no; silent on devices that lack it.
-        let coopmat2_probe = probe_coopmat2(entry, instance, physical_device, &has_ext, has_bda);
+        let coopmat2_probe = probe_coopmat2(entry, instance, physical_device, &has_ext);
         let coopmat2 = crate::caps::check_coopmat2_support(&coopmat2_probe);
         if let (true, Err(why)) = (coopmat2_probe.has_ext, &coopmat2) {
             tracing::warn!(
@@ -4967,7 +4967,7 @@ impl VulkanBackend {
         {
             ext_ptrs.push(c"VK_KHR_vulkan_memory_model".as_ptr());
         }
-        if has_bda && dev_props.api_version < vk::API_VERSION_1_2 && has_bda_ext {
+        if dev_props.api_version < vk::API_VERSION_1_2 && has_bda_ext {
             ext_ptrs.push(c"VK_KHR_buffer_device_address".as_ptr());
         }
         if has_ext_sem && dev_props.api_version < vk::API_VERSION_1_2 && has_timeline_ext {
@@ -5196,9 +5196,7 @@ impl VulkanBackend {
         if has_sgsize || has_full_sg {
             device_ci = device_ci.push_next(&mut sgsize_ci);
         }
-        if has_bda {
-            device_ci = device_ci.push_next(&mut bda_ci);
-        }
+        device_ci = device_ci.push_next(&mut bda_ci);
         if has_i8_dot {
             device_ci = device_ci.push_next(&mut intdot_ci);
         }
@@ -5310,7 +5308,6 @@ impl VulkanBackend {
             integrated,
             compute_units,
             default_ubatch: Some(tuned.submit_ubatch_rows),
-            buffer_device_address: has_bda,
             max_shared_memory_bytes: props.limits.max_compute_shared_memory_size,
             // An INTEGRATED_GPU has no VRAM to be separate FROM: its "device-local" heap is system
             // DDR reached through the GART (proven on RADV RAPHAEL_MENDOCINO — see `vram_info`,
@@ -8696,10 +8693,10 @@ fn probe_coopmat2(
     instance: &ash::Instance,
     physical_device: vk::PhysicalDevice,
     has_ext: &dyn Fn(&CStr) -> bool,
-    buffer_device_address: bool,
 ) -> crate::caps::Coopmat2Probe {
     let mut probe = crate::caps::Coopmat2Probe {
-        buffer_device_address,
+        // Device init refuses a device without bufferDeviceAddress before this probe runs.
+        buffer_device_address: true,
         ..Default::default()
     };
     if !has_ext(c"VK_NV_cooperative_matrix2") {

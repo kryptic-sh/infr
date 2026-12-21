@@ -93,9 +93,7 @@ pub trait ChatModel {
     ///
     /// True for `CpuDenseChat` (the CPU backend) and `DenseSeamChat` (the Vulkan seam). No Metal
     /// backend `infr serve` runs reports them: on macOS it serves `MetalSeamChat` or
-    /// `SpecMetalChat`, which keep the default. `CpuDenseChat::new_metal` answers true, since its
-    /// reference-Metal decode is the same loop, but the CLI builds it only off macOS, where it
-    /// cannot generate at all. The diffusion backend keeps the default.
+    /// `SpecMetalChat`, which keep the default. The diffusion backend keeps the default.
     fn supports_logprobs(&self) -> bool {
         false
     }
@@ -229,20 +227,20 @@ fn strip_think(reply: &str, thinking: bool) -> String {
 /// The SINGLE arch-agnostic chat: owns the conversation history + `<think>`-stripping, drives any
 /// [`ChatModel`] backend. Every architecture uses this one turn implementation and REPL, so a working
 /// multi-turn REPL is uniform (no per-backend "one-shot only" special cases).
-pub struct Chat<'a> {
-    model: Box<dyn ChatModel + 'a>,
+pub struct Chat {
+    model: Box<dyn ChatModel>,
     /// Thinking is on for the turns (`thinking_enabled`), as the model's prompts are rendered.
     thinking: bool,
     history: Vec<(String, String)>,
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-impl<'a> Chat<'a> {
+impl Chat {
     /// Wrap a per-backend [`ChatModel`] in the shared multi-turn chat. `thinking` is whether
     /// thinking is on for its turns, the value its prompts are rendered with
     /// ([`infr_chat::thinking_enabled`] of the model's config); history keeps a reply's answer by
     /// that rule ([`infr_chat::ChatStream`]).
-    pub fn new(model: Box<dyn ChatModel + 'a>, thinking: bool) -> Self {
+    pub fn new(model: Box<dyn ChatModel>, thinking: bool) -> Self {
         Self {
             model,
             thinking,
@@ -667,7 +665,7 @@ mod tests {
         for (k, v) in extra {
             md.kv.insert(k.into(), v);
         }
-        crate::tokenizer_from_metadata(&md).expect("synthetic vocab")
+        crate::tokenizer::tokenizer_from_metadata(&md).expect("synthetic vocab")
     }
 
     /// A literal `<0x41>` piece is one byte only where `<0xXX>` is the byte fallback: in a

@@ -685,9 +685,9 @@ pub fn diffusion_generate(
     })
 }
 
-/// Cheap architecture peek (mirrors [`crate::qwen35::is_qwen35`]): open the GGUF and read
-/// `general.architecture` without building a full [`SeamModel`] — lets `infr run`/`serve` pick the
-/// diffusion decode loop (and its own default token budget) before paying a full model load.
+/// Cheap architecture peek: open the GGUF and read `general.architecture` without building a full
+/// [`SeamModel`] — lets `infr run`/`serve` pick the diffusion decode loop (and its own default
+/// token budget) before paying a full model load.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn is_diffusion_gemma(path: &std::path::Path) -> bool {
     use infr_core::WeightSource;

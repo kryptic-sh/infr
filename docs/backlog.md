@@ -5784,9 +5784,6 @@ commits from `1b292bb5` on, none fixed yet.
   (`lfm3_layer_kinds`), where the other readers say "must be positive"; it is
   refused either way. Its zeros are layer markers, so "positive" would misstate
   that key.
-- **`qwen35::Cfg::from_gguf`** (the raw metadata parse only tests use) reads
-  `head_count_kv` as a scalar with no check; it feeds no attention, so it was
-  left.
 
 To fix:
 
@@ -9960,9 +9957,7 @@ covered. The Metal sites compile for the Apple target but were not run.
   also runs the library tests, so the grammar tests and
   `library_literal_mode_does_not_match_special_token_text` execute. Still
   skipping there: `embedded_tokenizer_matches_sidecar` (needs a `tokenizer.json`
-  beside the GGUF, which an HF cache snapshot does not have) and
-  `loads_and_dims` in `qwen35.rs` (needs Qwen3.5-0.8B, which the job does not
-  download).
+  beside the GGUF, which an HF cache snapshot does not have).
 - **Metal model-level tests.** The `metal_*` tests in `cpu_backend.rs` are
   macOS-only and model-gated, and `test-macos` runs only `-p infr-metal` and
   downloads nothing (confirmed in `ci.yml`). Metal's runner, session, slot pool
@@ -10740,8 +10735,8 @@ beyond the 2026-11-11 list:
   dequant, sampler, softmax and layernorm bodies; the flash, partial, decode,
   nc_fa, ktile and `attn_kv` attention kernels.
 - **infr-llama:** every graph emitter in `seam/runner.rs` against its llama.cpp
-  builder; `seam/mod.rs`, `seam/model.rs`, `seam/sc.rs`, `seam/dsv4_plan.rs`,
-  `qwen35.rs`; most of `mtp/`.
+  builder; `seam/mod.rs`, `seam/model.rs`, `seam/sc.rs`, `seam/dsv4_plan.rs`;
+  most of `mtp/`.
 - **infr-cpu:** every kernel family in `kernels.rs` across its SIMD tiers
   against `ggml-quants.c`; `turbo.rs`; `pool.rs`.
 - **infr-core:** `iquant_grids.rs` (compared with `ggml-common.h` by script,
@@ -13611,10 +13606,10 @@ B170, B187, B104, B137, B140, `B-TOK-MMBERT-STRIP`, `B-STREAM-TAIL-LEFTOVERS`,
    llama.cpp joins with `\n`; HF hands the parts array to the template. Join
    with `\n`, or record infr's rule in `docs/server.md`.
 4. **A missing EOS id defaults to 2** (`chat/mod.rs` `open_with_tokenizer`,
-   `config.rs`, `qwen35.rs`: `eos_token_id")?.unwrap_or(2)`). On a byte-level
-   BPE vocabulary id 2 is an ordinary token (`#` in Qwen-style ones), which then
-   joins the stop set. llama.cpp defaults by tokenizer model (2 for SPM, 11 for
-   gpt2). Fix: the same per-model default, or no EOS.
+   `config.rs`: `eos_token_id")?.unwrap_or(2)`). On a byte-level BPE vocabulary
+   id 2 is an ordinary token (`#` in Qwen-style ones), which then joins the stop
+   set. llama.cpp defaults by tokenizer model (2 for SPM, 11 for gpt2). Fix: the
+   same per-model default, or no EOS.
 5. **No in-tree test runs llama.cpp's vocab fixtures**
    (`models/ggml-vocab-*.gguf.inp/.out`); the matches `docs/server.md` cites
    were one-off. `deepseek_v4_tokenizes_as_llama_cpp` is ignored and skips

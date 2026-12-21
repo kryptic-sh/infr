@@ -99,8 +99,6 @@ bytes, the snapshot the estimate adds).
 - **On the shared transformer runner** (`seam::generate_dense_backend`) via
   `MixerW::DeltaNet`, on CPU, Vulkan and Metal — the same run / serve / bench
   paths, multi-slot serve, and shared-path optimizations as every other arch.
-  `qwen35.rs` holds only the raw metadata parse (`Cfg`), arch detection
-  (`is_qwen35`) and the chat-template renderer.
 - **The no-rewind rule.** DeltaNet layers keep conv/S state in the session's
   per-layer buffers (fixed f32, no KV). The session reuses that state only on an
   EXACT prompt extension: recurrent state cannot rewind, so anything else

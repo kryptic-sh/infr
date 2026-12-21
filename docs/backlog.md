@@ -9204,6 +9204,29 @@ alternated against a build where the rule is a fixed small slack, with both
 tools' raw t/s; if the buffer-sized rule loses, price the overshoot as a
 constant instead.
 
+### B-RECORDER-SCAN-FLOOR — the recorder scan's coverage floor is loose (2026-12-21)
+
+`recorder_sources`' dispatch-marker test in `infr-vulkan/src/precision.rs`
+asserts `checked >= 150`, a fixed floor that does not track the recorder's
+dispatch count. A split that drops a recorder module out of the scan could drop
+a whole module's dispatches and still pass. Raise the floor near the real count,
+or assert that every top-level `recorder/*.rs` production file contributed at
+least one dispatch. Matters before plan 43's M2.
+
+### B-SCANNER-MOD-RESOLUTION-DUPLICATED — two scanners resolve modules apart (2026-12-21)
+
+`infr-core/tests/no_platform_libm.rs` (`module_files`, `fold_dots`) and
+`infr-core/tests/no_bare_print.rs` (`resolve_mod_file`, `canonical_or_owned`)
+each work out which file a `#[cfg(test)] #[path] mod` names, with different
+code: one folds `..` lexically, the other canonicalises. Neither handles a
+`#[path]` inside an inline `mod { }` block. Move the resolution into one helper
+both tests use (`tests/support/` or a shared module) so a fix lands once. A
+third copy is due: `nothing_on_the_reference_path_names_an_excluded_module`
+(`infr-llama/src/tolerance/oracle/tests.rs`) skips only in-file test modules, so
+each moved test file under `infr-llama/src` needs a per-file skip entry. The
+shared helper should let it skip every file a `#[cfg(test)]` declaration names;
+land it before plan 43's M16, which moves more `tolerance/` tests.
+
 ## Whole-codebase correctness review 2026-08-30
 
 ### Decision — a deadline that fires during prefill returns HTTP 500

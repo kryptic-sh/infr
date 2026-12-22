@@ -4634,6 +4634,14 @@ entry of the current one unused that long, the least recently used entries past
 the last hour, a symlink, anything outside its directory, or a file it cannot
 prove its own by name and header, and removes a directory only once it is empty.
 
+**Why the cache is not committed to the repo (asked by the owner, 2026-12-22).**
+An entry holds every scored position's logits as raw f32, exact to the bit. On
+mxaddict-pc 309 entries averaged 79 MB, the largest 221 MB; zstd saved 11% of a
+67 MB one. An edit to any hashed crate retires them all, and 175 commits in the
+14 days before did that. The f32 reference is the same for every card; only the
+emulated ones differ by card. What makes the wait shorter instead is storing
+only what the checks read (`docs/backlog.md`, "The cap overflows").
+
 **Measured: the S9 order floor overflows the size cap (2026-12-13).** On
 windows-9060xt-infr (RX 9060 XT, AMD Windows), the full `gpu_seam_tolerance`
 gate on `Vulkan0` with `INFR_TOL_REFCACHE=on` took `Summary [2171.521s]` before

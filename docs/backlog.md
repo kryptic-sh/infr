@@ -97,8 +97,10 @@ are in `AGENTS.md`.
   `office/xe1-localize` (`B-EMU-GPU-REDUCTION-ORDERS`).
 - **infr-windows-9060xt** (windows-9060xt-infr in older text; RX 9060 XT +
   Raphael, AMD Windows). Queue, in order: `B-AMDWIN-9060-LIB-TEST-FAILS`; the
-  Bonsai benchmark on the RX 9060 XT; `B-ACT-RETAIN-WDDM`; plan 46's S0;
-  `B-AMDWIN-UB-SPREAD-PARKED` and `B-GQA-FOLD-AMDWIN-AB-PARKED`; the WDDM
+  Bonsai benchmark on the RX 9060 XT; the parked reference-cache branch
+  `windows-9060xt/refcache-floor-entries`, rebased once S9 and its `TABLE` slice
+  are on `main`, since they edit the same files; `B-ACT-RETAIN-WDDM`; plan 46's
+  S0; `B-AMDWIN-UB-SPREAD-PARKED` and `B-GQA-FOLD-AMDWIN-AB-PARKED`; the WDDM
   reservation run and plan below; `--man-dir` (`B-MAN-COMPLETIONS-CHANNELS`);
   plan 43 M8 and M17; plan 42 R7 and R8.
 - **infr-linux-9060xt** (linux-9060xt-infr in older text; RX 9060 XT + Ryzen 5

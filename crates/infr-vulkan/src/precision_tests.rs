@@ -832,9 +832,10 @@ fn method_head(code: &str) -> Option<&str> {
     head.split(['(', '<']).next()
 }
 
-/// Whether `code` matches `^    (pub(\(\w+\))? )?(const )?(unsafe )?fn `: every form of method
-/// head, wider than the ones [`method_head`] parses, so a new form fails the check in
-/// `recorder_source_files` instead of being read as a body line.
+/// Whether `code` matches `^    (pub(\(\w+\))? )?(const )?(unsafe )?fn `: the method head forms
+/// that regex covers, wider than the ones [`method_head`] parses, so a new one of them fails the
+/// check in `recorder_source_files` instead of being read as a body line. It does not cover
+/// `async fn`, `extern "C" fn` or `pub(in path) fn`, which the recorder does not use.
 fn looks_like_method_head(code: &str) -> bool {
     let Some(mut rest) = code.strip_prefix("    ") else {
         return false;
@@ -861,6 +862,37 @@ fn looks_like_method_head(code: &str) -> bool {
     let rest = rest.strip_prefix("const ").unwrap_or(rest);
     let rest = rest.strip_prefix("unsafe ").unwrap_or(rest);
     rest.starts_with("fn ")
+}
+
+#[test]
+fn method_heads_are_read_at_one_indent_in_the_forms_the_recorder_uses() {
+    for (line, name) in [
+        ("    fn a(", "a"),
+        ("    pub fn b(&self)", "b"),
+        ("    pub(crate) fn c<'a>(", "c"),
+        ("    pub(super) fn d(", "d"),
+    ] {
+        assert!(looks_like_method_head(line), "`{line}` is a method head");
+        assert_eq!(method_head(line), Some(name), "`{line}`");
+    }
+    // The wider forms are recognised as heads, and `method_head` does not parse them: that gap
+    // is what makes `recorder_source_files` fail on one.
+    for line in ["    const fn a(", "    pub(super) unsafe fn a("] {
+        assert!(looks_like_method_head(line), "`{line}` is a method head");
+        assert_eq!(method_head(line), None, "`{line}`");
+    }
+    for line in [
+        "        fn nested(",
+        "    // fn commented(",
+        "    let x = f(",
+        "fn top(",
+    ] {
+        assert!(
+            !looks_like_method_head(line),
+            "`{line}` is not a method head"
+        );
+        assert_eq!(method_head(line), None, "`{line}`");
+    }
 }
 
 /// What every shader that writes narrower than f32 stores, and where the recorder declares

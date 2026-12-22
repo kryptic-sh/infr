@@ -191,6 +191,16 @@ blocks the queue; delete each once answered):
    kernels that are not tuned yet.
 7. **`B-PR-AUDIT-2026-11-26` item 10:** edit the released 0.4.0 changelog's MTP
    claims?
+8. **May a phase that mixes data types pass the emulated gate?** Plan 23's rule
+   (owner, 2026-12-01) is no: each path computes in one data type. The emulated
+   reference has since learned to round each kernel in its own type, and the
+   default routes mix on purpose for speed: an F16 GEMM for the full chunk, int8
+   or F32 for the last rows, on most models of the RX 7900 XTX
+   (`B-RDNA3-RADV-SWITCH-BLOCKERS`), on RDNA4, and LFM3 on the Xe1 and the
+   MX550. Options: (a) keep the rule, excuse each mix by a known-defect entry
+   per card, and fix the routing later, which may cost speed; (b) a mixed phase
+   passes when it is inside the strictest bound among its types, and the mix is
+   still printed. Recommended: (b), which widens no bound. Until answered: (a).
 
 ### B-ACT-RETAIN-WDDM — keeping more activation memory may speed up prefill under WDDM (2026-12-22)
 
@@ -3819,10 +3829,11 @@ today; each fails once the card is in `SWITCHED_DEVICES` (plan 23 S9).
   36 over 1.7472e-2, emulated offset 6.9887e-3. Not diagnosed. It is an Int8
   decode, so rerun it once plan 41's S0b and S1 emulate the lane order.
 
-**Left:** Gemma-3 and the MoE models, which that run did not score; a rule for
-scoring a phase that mixes formats, which both AMD generations need before they
-can switch, then the ERNIE decode. The float configurations of LFM3 and Qwen3.5
-mix on every prompt, so it is not only a short-last-chunk effect there.
+**Left:** Gemma-3 and the MoE models, which that run did not score; the mixed
+phases, by known-defect entries or by a new rule ("Waiting on the owner",
+question 8), which both AMD generations need before they can switch; then the
+ERNIE decode. The float configurations of LFM3 and Qwen3.5 mix on every prompt,
+so it is not only a short-last-chunk effect there.
 
 ### B-RDNA4-RADV-QWEN3-PREFILL-MIXED — Qwen3-0.6B prefill mixes data types on the RX 9060 XT, only logged today (2026-12-22)
 

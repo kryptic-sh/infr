@@ -3076,15 +3076,18 @@ int8-activation kernel was found.
   it; a method that calls `kv_inline` with `None` for a dequant build, for one,
   passes it. Cross-checking each dispatch's declared KV read against the kernel
   actually bound, at run time, is plan 23 S5's job.
-- **The per-forward emulation has run on the RX 7900 XTX and the Raphael iGPU
-  (Mesa RADV) only.** How it works: `docs/testing/gpu-tolerance.md`, "The
-  precision report". Owed on every other device class's machine: a gate run that
-  scores the cells its `*-gpu-ub32-tail-conflict*` and
-  `*-gpu-float-ub32-tail-conflict*` entries excuse (all `NotEmulated`
-  "conflicted op") and prunes the entries it reports stale, unless a count
-  mismatch or a conflict within one forward shows up instead.
-  `gpu_emulated_reference` (Qwen3-0.6B) checks that the ub32 report has no
-  conflict and keeps prefill ops by forward, that its emulated run completes,
+- **The per-forward emulation has run on the RX 7900 XTX, the Raphael iGPU and,
+  for Qwen3-0.6B, the RX 9060 XT (all Mesa RADV) only.** How it works:
+  `docs/testing/gpu-tolerance.md`, "The precision report". Owed on RDNA4 RADV
+  (RX 9060 XT): `qwen3-1.7b`, `ernie`, `lfm3-q4`, `qwen35-0.8b` and `bonsai2`
+  (`Q2_0`, `PQ2_0` and `PTQ1_0`), and an `exl3` run as a check of the emulation,
+  with no RDNA4 RADV tail-conflict entry to prune. Owed on every other device
+  class's machine: a gate run that scores the cells its
+  `*-gpu-ub32-tail-conflict*` and `*-gpu-float-ub32-tail-conflict*` entries
+  excuse (all `NotEmulated` "conflicted op") and prunes the entries it reports
+  stale, unless a count mismatch or a conflict within one forward shows up
+  instead. `gpu_emulated_reference` (Qwen3-0.6B) checks that the ub32 report has
+  no conflict and keeps prefill ops by forward, that its emulated run completes,
   and that flipping a Linear's activations in the last chunk's entry alone moves
   the emulated output. A decode op whose recordings differ (a replay re-recorded
   at another ladder band) is emulated in each replayed forward from the last
@@ -3145,11 +3148,12 @@ does not model it, and plan 38 S2 decides with plan 23 whether it should.
   it. Each is refused loudly if one occurs.
 - **The `ub32` tail-chunk entries.** The `*-tail-conflict-*` entries in
   `crates/infr-llama/src/tolerance/known_defects/defects.rs` cite this id for
-  the device classes whose gate has not re-run since the per-forward emulation
-  (`1f858fd2`, 2026-12-20). Each such run scores those cells and prunes the
-  entries it reports stale. The owed runs are in `B-PRECISION-S2-GAPS` (its
-  per-forward emulation bullet), and the exl3 prune steps are in `B-HANDOFF` and
-  the others' in the P4 comment in `defects.rs`.
+  the device classes and models whose gate has not re-run since the per-forward
+  emulation (`1f858fd2`, 2026-12-20). Each such run scores those cells and
+  prunes the entries it reports stale. The owed runs are in
+  `B-PRECISION-S2-GAPS` (its per-forward emulation bullet), and the exl3 prune
+  steps are in `B-HANDOFF` and the others' in the doc comment of
+  `the_qwen3_tail_conflict_entries_cover_their_classes`.
 - **Attention gaps (S3c2).** `infr_cpu::attn_emu` emulates attention;
   `docs/testing/gpu-tolerance.md`, "The emulated reference", its "**Attention**
   (plan 23 S3c2, `infr_cpu::attn_emu`)" paragraph and "Attention over a whole
@@ -3832,10 +3836,11 @@ The mixed phases, with the Linear kernels of each data type the report named:
   tail is now the Int8 `mmv_mrow` in `gpu-ub32` (`8bef1c62`: `mmv_mrow.min_m` 2,
   `min_elems` 0) and an F32 GEMV in `gpu-float-ub32` (the note on the
   `*-gpu-float-ub32-tail-conflict*` entries), and `1f858fd2` (2026-12-20) re-ran
-  both on the RX 7900 XTX and Raphael and retired their refusals there; the
-  `-rdna4` entries are RDNA4 RADV's. Open: the AMD Windows driver was not re-run
-  for either; the other driver classes are tracked under B-PRECISION-S2-GAPS
-  (the per-forward emulation bullet).
+  both on the RX 7900 XTX and Raphael and retired their refusals there. The RX
+  9060 XT rerun at `72848e70` retired Qwen3-0.6B's on RDNA4 RADV; Qwen3-1.7B's
+  `-rdna4` entries stay until its rerun. Open: the AMD Windows driver was not
+  re-run for either; the other driver classes are tracked under
+  B-PRECISION-S2-GAPS (the per-forward emulation bullet).
 - **gemma-3-1b `gpu` and `gpu-ub32` prefill on the RX 7900 XTX**: the
   cooperative-matrix GEMMs for the Q5_0 and Q8_0 Linears
   (`native_gemm_warp_q5_0*`, `native_gemm_warp_q8_0*`, F16 operands) beside the

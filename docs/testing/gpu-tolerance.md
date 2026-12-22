@@ -1573,6 +1573,17 @@ same 45 unexpected shadow cells. All 45 are `NotEmulated`, now known defects
   not investigated for these models; other devices are unverified, since the
   office-infr sweep's 5 ub32 conflicted tails are not broken down by model.
 
+**Per-forward emulation rerun, Qwen3-0.6B (2026-12-22, RX 9060 XT, Mesa RADV
+26.3.1, `72848e70`, `INFR_TOL_REFCACHE` `on`, the default).**
+`gpu_seam_tolerance_qwen3` exceeds no bound and fails only on two stale entries,
+`qwen3-0.6b-gpu-ub32-tail-conflict-rdna4` and
+`qwen3-0.6b-gpu-float-ub32-tail-conflict-rdna4`, as does a build of `3df65581`
+with test-only additions, from before plan 43 M3 split the Vulkan adapter into
+modules (`72848e70` is `main` after that split). Both entries are removed, and
+`the_rx_9060_xt_cells_are_all_accounted_for` now asserts that Qwen3-0.6B's two
+refusals are unexpected. The other RDNA4 RADV reruns are owed
+(`B-PRECISION-S2-GAPS`, its per-forward emulation bullet).
+
 ### linux-xtx: RX 7900 XTX and Raphael iGPU, ERNIE, LFM3 and Qwen3.5 (2026-12-13)
 
 Run, one test per device in turn:

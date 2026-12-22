@@ -582,32 +582,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     // ── P4: ub32 prompt-1 tail-chunk conflicted ops (B-EMULATION-S3B-GAPS) ────────────────────
     // One entry per device class; each machine prunes its own class when its gate run reports
-    // the entry stale, and updates `the_qwen3_tail_conflict_entries_cover_their_classes`: the id
-    // leaves `INT8` or its class leaves `CLASSES`, and then an RDNA4 RADV entry's family gets
-    // `on_rdna4` 0, while another class's row moves from `covered` to `uncovered`.
-    KnownDefect {
-        id: "qwen3-0.6b-gpu-ub32-tail-conflict-rdna4",
-        backlog: "B-EMULATION-S3B-GAPS",
-        model: "Qwen3-0.6B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "Qwen3-0.6B gpu-ub32 prompt 1 (32+1 chunks) hits conflicted ops on RDNA4 RADV \
-               (32-row F16-operand coopmat GEMM vs 1-row Int8/b32 mmv_mrow on Q6_K)",
-    },
-    KnownDefect {
-        id: "qwen3-0.6b-gpu-float-ub32-tail-conflict-rdna4",
-        backlog: "B-EMULATION-S3B-GAPS",
-        model: "Qwen3-0.6B-Q4_K_M.gguf",
-        config: "gpu-float-ub32",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: qwen3_float_tail_note!("0.6B", "RDNA4 under Mesa RADV; confirmed there."),
-    },
+    // the entry stale. The steps are in the doc comment of
+    // `the_qwen3_tail_conflict_entries_cover_their_classes`.
     KnownDefect {
         id: "qwen3-0.6b-gpu-float-ub32-tail-conflict-amd-windows",
         backlog: "B-EMULATION-S3B-GAPS",

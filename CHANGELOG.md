@@ -196,7 +196,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   graph, recorded or replayed, and the emulated CPU reference numbers its
   forwards the same way and rounds each chunk as that chunk's kernels declared.
   An emulated run that executes another number of forwards of a graph than the
-  GPU run did is an error.
+  GPU run did is an error. The two Qwen3-0.6B RDNA4 RADV `ub32` tail-conflict
+  `KNOWN_DEFECTS` entries that a rerun on the RX 9060 XT found stale are
+  removed.
 
 - **The plan 23 tolerance gate (`gpu_seam_tolerance_*`, `infr tune check`) no
   longer refuses the emulated reference of every qwen35-family GPU run**

@@ -57,8 +57,9 @@ are in `AGENTS.md`.
 
 - **mxaddict-pc** (orchestrator). Queue, in order: plan 43 M3's GPU check on the
   XTX (the ignored `infr-vulkan` lib tests pass, 301 of 301, at `e154a719`; the
-  tolerance gate is left); the Bonsai benchmark on the XTX at d0, 16k and 32k,
-  `PTQ1_0` and `Q1_0` included; `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call,
+  tolerance gate is left); the 64-row side of the changed flash tests on the XTX
+  (`B-S5F-LEFT`); the Bonsai benchmark on the XTX at d0, 16k and 32k, `PTQ1_0`
+  and `Q1_0` included; `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call,
   2026-12-20: diagnose the Int8 amplification at ub5 and 32k first, re-propose
   the row only if a fix holds over the whole spread); `B-F16-GEMV-STRUCTURE` S1
   (kernels and precision rows first, the routing in `adapter/linear_route.rs`
@@ -68,7 +69,8 @@ are in `AGENTS.md`.
   (XTX) `fresh_acc` + fold + few-rows tolerance spread, once
   `B-FA-CAPTURE-GPU-REPLAY` is answered (no entry holds it); its Windows-boot
   device pages (`docs/perf/devices/rx7900xtx-amdwin.md`,
-  `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`).
+  `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`) and, under the same
+  boot, `B-IGPU-STAGED-UPLOAD-CORRUPT`'s before and after heapr check.
 - **infr-linux-intel-xe1-mx550** (office-infr in older text; Intel Xe1 ANV +
   NVIDIA MX550): works only on Intel/NVIDIA kernels and plan 41 (owner,
   2026-12-15 and 2026-12-21). Queue, in order: the default-tuning audit on both
@@ -2858,11 +2860,12 @@ the upload, not the readback. Never seen on the RX 7900 XTX.
   ring in type 2 (6 fills of 512 MiB, every read checked) and the 40 MiB
   one-shot round trip (20 of 20 right) were clean on Raphael, so the trigger
   depends on state the probe does not set up.
-- **Owed: the plan 36 S2 Raphael re-check.** The 40 MiB upload and download
-  round trip, 40 iterations, every read checked, on both builds (before and
-  after the heapr swap), on Raphael under the AMD Windows driver
-  (`docs/plan/36-heapr.md`). No doc records a result. It is for the machine with
-  Raphael under the AMD Windows driver.
+- **Owed: the before and after heapr check on mxaddict-pc's Raphael under a
+  Windows boot**, the one with the separate 256 MiB heap: the 40 MiB upload and
+  download round trip, 40 iterations, every read checked, on both builds
+  (`docs/plan/36-heapr.md`, S2). infr-windows-9060xt's Raphael, which has no
+  such heap, read 0 bad on both builds, so its result neither clears nor blames
+  heapr (`docs/perf/vulkan-uma-memory.md`, "Raphael iGPU, AMD Windows driver").
 
 ### B-VRAM-LIMIT-REFUSES-STREAM — spill/rung-pin follow-ups and AMD Windows Raphael rows after `INFR_VRAM_LIMIT` streaming (2026-12-02)
 
@@ -8612,26 +8615,13 @@ class.
   RX 9060 XT) and delete this entry once green there. All four pass on the RX
   9060 XT under AMD Windows (`3bdc1019`).
 
-### B-HEAPR-S5-UNRUN — plan 36 S5's mapped placements are unrun on AMD Windows (2026-12-15, updated 2026-12-16)
+### B-HEAPR-S5-UNRUN — the UMA spill branch is untested on AMD Windows Raphael, and one spill test flaked once (2026-12-15, updated 2026-12-22)
 
 **Tag:** vulkan · memory · test · related: plan 36 S5
 
-S5 moved `alloc_vram_mapped` (the unified-memory spill, the `kv.overflow` host
-KV buffers and the system-placed staging ring) onto dedicated blocks of the
-pool's heap (`Pool::allocate_in_type`). Its GPU checks passed on `mxaddict-pc`
-under RADV (RX 7900 XTX `Vulkan0` and Raphael iGPU `Vulkan1`) and on
-`office-infr` on `main` (`5800d299`, 2026-12-16) under Mesa `26.3.1-arch1.3` ANV
-(Intel Xe1 `Vulkan0`) and NVIDIA `620.85.02` (MX550 `Vulkan1`): 22/22
-`infr-vulkan` lib GPU tests (`pool::gpu_tests`,
-`vram_breakdown_tally_follows_each_kind_of_allocation`, `uma_probe::tests`) and
-28/28 `infr-llama` GPU tests (`vram_limit_tests`, `vram_fill_tests`) passed on
-both `office-infr` devices. Left:
-
-- Run the same checks on the AMD Windows driver: the `infr-vulkan` lib tests
-  `pool::gpu_tests`, `vram_breakdown_tally_follows_each_kind_of_allocation` and
-  `uma_probe::tests`, and `vram_limit_tests` and `vram_fill_tests` in
-  `infr-llama`. Whether a run on Raphael took `make_buf_ex_once`'s UMA spill
-  branch was not checked.
+- No test exercises `make_buf_ex_once`'s UMA spill branch on the Raphael iGPU
+  under the AMD Windows driver: it was taken 0 times across plan 36 S5's runs
+  there (`docs/plan/36-heapr.md`, S5).
 - `overflow_spills_the_minimum_when_nothing_fits` failed once on the XTX with S5
   ("1036 MiB of room: the backend placed 67108864 bytes in device memory, the
   split priced 33554432"), in the first of two full `vram_limit_tests` runs; it

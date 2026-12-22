@@ -562,7 +562,10 @@ In build order. Every test below is **proposed, not written**.
   - B-IGPU-STAGED-UPLOAD-CORRUPT, on Raphael under the AMD Windows driver, on
     both builds: the 40 MiB upload and download round trip, 40 iterations, every
     read checked. The corruption depends on allocation and free order, which the
-    swap changes, so a clean pass is evidence and not proof;
+    swap changes, so a clean pass is evidence and not proof. Run on 2026-12-22
+    on infr-windows-9060xt and inconclusive: its Raphael has no separate 256 MiB
+    heap, and the build before heapr is clean there too
+    (`docs/perf/vulkan-uma-memory.md`, "Raphael iGPU, AMD Windows driver");
   - perf, per AGENTS.md "Performance claims": `gatr perf`, the two builds
     alternated, `-r 3` with the warm-up rep dropped (stated in the result), the
     1-minute load below 1 before starting, pp512, tg128, and prefill and decode
@@ -1168,8 +1171,14 @@ In build order. Every test below is **proposed, not written**.
   on `main` (`5800d299`, 2026-12-16) under Mesa `26.3.1-arch1.3` ANV (Intel Xe1
   `Vulkan0`) and NVIDIA `620.85.02` (MX550 `Vulkan1`), where all 22/22
   `infr-vulkan` lib GPU tests and 28/28 `infr-llama` `vram_limit_tests` +
-  `vram_fill_tests` passed on both devices; only AMD Windows remains in
-  `docs/backlog.md`, B-HEAPR-S5-UNRUN.
+  `vram_fill_tests` passed on both devices. Under AMD Windows 26.11.2, on
+  infr-windows-9060xt (RX 9060 XT and Raphael, `3bdc1019`, 2026-12-22), the
+  `infr-vulkan` tests `pool::gpu_tests`,
+  `vram_breakdown_tally_follows_each_kind_of_allocation` and `uma_probe::tests`
+  passed 22/22 on each device, and `vram_limit_tests` and `vram_fill_tests`
+  passed 28/28 on each, printing 12 skip lines on the RX 9060 XT and 16 on
+  Raphael. `make_buf_ex_once`'s UMA spill branch was taken 0 times on Raphael.
+  What is left is in `docs/backlog.md`, B-HEAPR-S5-UNRUN.
 
 - **Later, not scheduled:** crcbl adoption, after heapr is done and infr is
   migrated to it (decision 4); the D3D12 adapter (`ID3D12Heap`, placed

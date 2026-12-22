@@ -147,6 +147,23 @@ B-IGPU-STAGED-UPLOAD-CORRUPT:** the causes ruled out for the wrong 40 MiB
   pipeline cache, and any kernel. Some allocation and free orders pass 30 of 30;
   the sequence that triggers it was not pinned down.
 
+**Recorded 2026-12-22 on infr-windows-9060xt** (Ryzen 5 7600 Raphael, a 512 MiB
+carve-out, and the RX 9060 XT; AMD Windows driver 26.11.2), for plan 36's S2
+re-check of B-IGPU-STAGED-UPLOAD-CORRUPT: a 40 MiB `Backend::upload` then
+download, every byte compared, one backend, no compute, the destination
+allocated once and per iteration, 40 iterations each, 2 runs.
+
+| Build                     | Raphael bad | RX 9060 XT bad |
+| ------------------------- | ----------: | -------------: |
+| `dfcfbf9d` (before heapr) |    0 of 160 |       0 of 160 |
+| `3bdc1019`                |    0 of 160 |       0 of 160 |
+
+It does not clear the bug. This Raphael has no separate 256 MiB heap: a
+`CpuToGpu` buffer of that size lands in type 2 on the 11,315,445,760-byte
+device-local heap, while the corruption was recorded with type 2 on a separate
+256 MiB heap. The build before heapr is clean here too, so the result says
+nothing about heapr.
+
 ## RX 7900 XTX, AMD Windows driver
 
 Vulkan0, driver 25.10.36, 1 GiB per arm, same conditions. This card drives the

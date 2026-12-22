@@ -260,6 +260,23 @@ on every command. Run GPU commands one at a time.
   of one commit failed to compile against the other's `infr-vulkan` this way).
   Check that the two binaries differ (`cmp`).
 
+## Where a memory goes
+
+The owner's rules (2026-12-22), by what the fact depends on:
+
+- **This project, any machine:** here in `AGENTS.md`, as a short rule; the
+  longer explanation goes in the doc that owns the topic. A lesson goes in the
+  next section. A session sends it to the orchestrator, which adds it.
+- **This project and one machine:** that machine's own memory for this project.
+  A fact about a card or driver that shapes how kernels are written, tested or
+  tuned is not private to a machine: it goes in the docs.
+- **One machine, any project:** that machine's global memory, where the harness
+  has one, never a shared rules file deployed from the dotfiles. Name the
+  machine in it, since such a folder can be copied to another one.
+
+A fact that mixes these is split. Open work goes to `docs/backlog.md`. A memory
+never holds a secret, finished work, or what the repo or `git log` already says.
+
 ## Lessons learned
 
 Each of these cost one of our sessions a wrong result or lost hours. They hold
@@ -278,7 +295,14 @@ session that learns another sends it to the orchestrator, which adds it here.
   cannot pin a subgroup width skips that width's tests, planted mistakes
   included.
 - Print a command's exit code before filtering its output. A `grep` for results
-  hides a failed build.
+  hides a failed build, and a pipe returns the last command's status, so
+  `if pgrep … | cut …` is always true. A summary script that truncates can cut
+  off the one line that mattered.
+- To show that each fix has a test, undo one fix at a time and rerun its test.
+  Compare a hash of the tree before and after, so no undo is left behind.
+- For a rule over several inputs (flag, config, device), have the reviewer run
+  the whole table on the old and the new build. When the brief dictates the fix,
+  ask the reviewer to attack that too.
 - A filter that matches nothing measures nothing. `INFR_TOL_MODELS` takes the
   model key (`bonsai2-2b`), not the test's suffix (`bonsai2`); check that the
   log holds measurements.
@@ -322,7 +346,17 @@ session that learns another sends it to the orchestrator, which adds it here.
 - All sessions share one GitHub API limit. Look at a run once, 20 to 30 minutes
   after it started, instead of polling it.
 - A job's log can be read only once the whole run has finished.
-- Read a sha from `git rev-parse` after the push, then send it.
+- Read a sha from `git rev-parse` after the push, then send it. Cite only pushed
+  commits: a rebase changes the id and the citation goes dead.
+- Record the tree id the gate ran on (`git rev-parse HEAD^{tree}`) and compare
+  it before pushing, above all after a rebase or a squash.
+- `gh run list --branch main` lists every workflow's runs. Add
+  `--workflow ci.yml`, or another one's green run looks like CI's.
+- A macOS job that was cancelled with no steps never got a runner. Read the
+  check run's annotations before looking for a bug.
+- Prettier versions disagree on the same file: run `npx --yes prettier@3.10.3`.
+- Give a sub-agent the exact tool paths and known limits in its brief, or each
+  fresh one finds them out again.
 - A question goes up the chain: a sub-agent asks its session, a session asks the
   orchestrator, and the orchestrator asks the owner. Nobody waits with a
   blocking prompt; open work goes on, with the best proper solution available.
@@ -605,7 +639,7 @@ missed in a pull request we then had to correct by hand:
 - A new config key updates `docs/config.md` and `infr.example.toml`; a new
   server route or request field updates `docs/server.md`; a new tuning parameter
   updates `docs/kernel-tuning.md`.
-- Markdown goes through `npx prettier --write`.
+- Markdown goes through `npx prettier@3.10.3 --write`.
 
 **Tests**
 

@@ -2370,15 +2370,16 @@ with and without the residual:
   the row loop stays unrolled. It has not been timed there.
 
 **The other drivers** (2026-12-22, `d60f5658` or the builds of `4a7b1800`
-against `99864cb4`; the `sg_gemv` cases pass on each, at every width the GPU can
-pin):
+against `99864cb4`; on the RX 7900 XTX, `f105a818` against `25009fa7`; the
+`sg_gemv` cases pass on each, at every width the GPU can pin):
 
-| GPU, driver                     | Default width                                                                                            | Native 64 under `INFR_FORCE_WAVE64=1` against the emulated 32 |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| RX 9060 XT, RADV (Mesa 26.3.1)  | 32: identical code, rows 2, 4, 8                                                                         | faster, below                                                 |
-| RX 9060 XT, AMD Windows 26.11.2 | 32: level, below                                                                                         | slower, below                                                 |
-| Xe1 (RPL-U), Mesa ANV           | 16: identical code at rows 2, and at 4 and 8 once the binding-table slots are renumbered; the same at 32 | cannot pin 64                                                 |
-| MX550, NVIDIA 620.85.02         | 32: `decode_gemv_bw` medians within -0.2% to +0.8%, spread up to 2.1%                                    | cannot pin 64                                                 |
+| GPU, driver                     | Default width                                                                                            | Native 64 under `INFR_FORCE_WAVE64=1` against the emulated 32                                              |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| RX 9060 XT, RADV (Mesa 26.3.1)  | 32: identical code, rows 2, 4, 8                                                                         | faster, below                                                                                              |
+| RX 9060 XT, AMD Windows 26.11.2 | 32: level, below                                                                                         | slower, below                                                                                              |
+| RX 7900 XTX, RADV (Mesa 26.3.2) | 32: identical code, rows 2, 4, 8, with and without the residual                                          | not timed: 4 to 10 fewer instructions, no scratch use, but RADV's own latency estimate is 12 to 13% higher |
+| Xe1 (RPL-U), Mesa ANV           | 16: identical code at rows 2, and at 4 and 8 once the binding-table slots are renumbered; the same at 32 | cannot pin 64                                                                                              |
+| MX550, NVIDIA 620.85.02         | 32: `decode_gemv_bw` medians within -0.2% to +0.8%, spread up to 2.1%                                    | cannot pin 64                                                                                              |
 
 Decode, tg128, `INFR_TUNE=mmv_mw.decode_int8@q6_k=false`, under `gatr perf`,
 builds alternated, old then new in t/s:

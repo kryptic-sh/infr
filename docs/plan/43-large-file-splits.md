@@ -435,7 +435,10 @@ Later steps for `attention.rs`:
 - The `attention` function itself, about 1,080 lines, needs a refactor slice of
   its own.
 
-Tolerance gate: <pending>
+Tolerance gate on the RX 7900 XTX (RADV, Mesa 26.3.2), before the rebase onto
+`main`: 23 of the 26 `gpu_seam_tolerance` tests pass. `bonsai2`, `exl3_qwen3`
+and `qwen3` fail on the same lines at `e179c15e`, the tree before the move, and
+every figure `qwen3` prints is the same on both.
 
 ### M5 — `seam/runner.rs`
 

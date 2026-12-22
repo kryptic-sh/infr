@@ -23,18 +23,16 @@ whenever the state below changes.
 
 **State (2026-12-22).** v0.9.1 is the latest release. mxaddict-pc (the
 orchestrator: RX 7900 XTX `Vulkan0`, Raphael iGPU `Vulkan1`, RADV Mesa 26.3.2)
-is paused in low compute mode; `B-MXADDICT-PC-PAUSED` lists the GPU checks to
-resume with. The machine-agnostic work the RX 9060 XT machines took over stays
-with them.
+is in normal compute mode. The machine-agnostic work the RX 9060 XT machines
+took over stays with them.
 
 **Priority (owner, 2026-12-22).** What blocks other work, then wrong results,
 then the biggest speed gaps, then cleanup. A free machine takes its highest
 item; a lower tier does not wait for every item above it.
 
-1. **Unblock:** landing plan 43 M4 and M3t (all kernel routing work edits those
-   files), plan 10's width mechanism, plan 23's S9 and plan 41's S0b, each
-   written and waiting on GPU checks (`B-MXADDICT-PC-PAUSED`); then plan 41's
-   S0c and S1.
+1. **Unblock:** plan 23's S9 (`intel/tolerance-stack`: the Intel laptop's full
+   accuracy runs are left) and plan 41's S0b (`intel/plan41-s0b`: its GPU checks
+   pass, landing is left); then plan 41's S0c and S1.
 2. **Accuracy:** `B-MX550-BONSAI2-UB32-DECODE`.
 3. **Biggest speed gaps:** Bonsai against the fork on the discrete AMD cards,
    which no page has (`B-BONSAI-GPU-OPT`); `B-RADV-RDNA3-FLASH-FEW-ROWS`;
@@ -71,14 +69,14 @@ checked on infr-linux-intel-xe1-mx550, 64 on any of the AMD GPUs.
 under `docs/perf/devices/` is edited only by its own machine. Rules for sessions
 are in `AGENTS.md`.
 
-- **mxaddict-pc** (orchestrator). Queue, in order: `B-MXADDICT-PC-PAUSED`, then
-  landing what it clears; the 64-row side of the changed flash tests on the XTX
-  (`B-S5F-LEFT`); the Bonsai benchmark on the XTX at d0, 16k and 32k, `PTQ1_0`
-  and `Q1_0` included; plan 41's S0c on both GPUs, then S1 once S0b is on
-  `main`; `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call, 2026-12-20: diagnose
-  the Int8 amplification at ub5 and 32k first, re-propose the row only if a fix
-  holds over the whole spread); `B-F16-GEMV-STRUCTURE` S1 (what is left is the
-  routing in `adapter/linear_route.rs`, which this machine edits from now on);
+- **mxaddict-pc** (orchestrator). Queue, in order: landing plan 41's S0b; the
+  64-row side of the changed flash tests on the XTX (`B-S5F-LEFT`); the Bonsai
+  benchmark on the XTX at d0, 16k and 32k, `PTQ1_0` and `Q1_0` included; plan
+  41's S0c on both GPUs, then S1 once S0b is on `main`;
+  `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call, 2026-12-20: diagnose the Int8
+  amplification at ub5 and 32k first, re-propose the row only if a fix holds
+  over the whole spread); `B-F16-GEMV-STRUCTURE` S1 (what is left is the routing
+  in `adapter/linear_route.rs`, which this machine edits from now on);
   `B-DECODE-QUANT-Q8-FUSION`; F16 S2 and S3; a fresh `infr compare --standard`
   baseline on Raphael, whose last sweep is partial, and on the XTX; the RDNA3
   (XTX) `fresh_acc` + fold + few-rows tolerance spread (no entry holds it; what
@@ -90,12 +88,14 @@ are in `AGENTS.md`.
 - **infr-linux-intel-xe1-mx550** (office-infr in older text; Intel Xe1 ANV +
   NVIDIA MX550): works only on Intel/NVIDIA kernels and plan 41 (owner,
   2026-12-15 and 2026-12-21). Queue, in order: plan 23's S9 for its two GPUs,
-  which stops `TABLE` binding on a switched card (`intel/exl3-emulated-graph`;
-  what is left is its GPU runs and red proofs); the short Bonsai turns on the
-  Xe1 (`B-XE1-MX550-BEAT-LLAMA`, Slice 17); `B-QWEN35-KQ-WARP-DECODE-MIXED`,
-  `B-QWEN35-MX550-Q8_0-PREFILL-MIXED` and `B-EXP-KQ-WARP-INT8`; plan 43's M19
-  and M16. Kept for plan 41 S1: `office/xe1-localize`
-  (`B-EMU-GPU-REDUCTION-ORDERS`).
+  which stops `TABLE` binding on a switched card (`intel/tolerance-stack`, which
+  holds `intel/exl3-emulated-graph`; what is left is its full accuracy runs. On
+  the RX 7900 XTX its `gpu_seam_tolerance_exl3_qwen3` fails only on the stale
+  `exl3-qwen3-gpu-ub32-tail-conflict-rdna3-radv` entry, deleted when it lands);
+  the short Bonsai turns on the Xe1 (`B-XE1-MX550-BEAT-LLAMA`, Slice 17);
+  `B-QWEN35-KQ-WARP-DECODE-MIXED`, `B-QWEN35-MX550-Q8_0-PREFILL-MIXED` and
+  `B-EXP-KQ-WARP-INT8`; plan 43's M19 and M16. Kept for plan 41 S1:
+  `office/xe1-localize` (`B-EMU-GPU-REDUCTION-ORDERS`).
 - **infr-windows-9060xt** (windows-9060xt-infr in older text; RX 9060 XT +
   Raphael, AMD Windows). Queue, in order: the Bonsai slices in the order
   `B-BONSAI-GPU-OPT` gives (int8 tiers and warp builds); the parked
@@ -107,12 +107,11 @@ are in `AGENTS.md`.
   R8.
 - **infr-linux-9060xt** (linux-9060xt-infr in older text; RX 9060 XT + Ryzen 5
   7600 iGPU, RADV). Queue, in order: the RDNA4 tolerance reruns;
-  `B-FLOAT-TILE-32-PARKED`; the Bonsai benchmark on the RX 9060 XT. Until M4 and
-  M3t are on `main` it alone edits `adapter.rs` and `adapter/`; once M3t is on
-  `main`, plan 16's S1 and the routing of the float kernels;
-  `B-RADV-RDNA4-FLASH-FEW-ROWS`; `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`;
-  `B-RDNA4-RADV-MROWS-MIN-ROWS`, with the rest of its Raphael A/B;
-  `B-DELTANET-LAYER-MAJOR-UNTESTED`; `B-FLASH-FRESH-ACC-RDNA4-ROW`.
+  `B-FLOAT-TILE-32-PARKED`; the Bonsai benchmark on the RX 9060 XT; plan 16's S1
+  and the routing of the float kernels; `B-RADV-RDNA4-FLASH-FEW-ROWS`;
+  `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`; `B-RDNA4-RADV-MROWS-MIN-ROWS`, with
+  the rest of its Raphael A/B; `B-DELTANET-LAYER-MAJOR-UNTESTED`;
+  `B-FLASH-FRESH-ACC-RDNA4-ROW`.
 
 **Parked branches on `origin`.** Each is named in its own entry; grep the
 backlog for the name. `rdna4-linux/flash-few-rows`, `rdna4-linux/fa-capture`,
@@ -130,9 +129,9 @@ every commit as already there): `windows-9060xt/heapr-pool`,
 `4d7aa504`..`d3277cb5`), `park/server-audit-11-12` (landed reworked as
 `1b16c214`).
 
-**Superseded by plan 43 M3, deletable once M3 is on `main`:**
-`xtx/m3-adapter-split-parked`. Its last commit (`a0d55020`, the unfinished
-`exec` move) landed reworked, so `git cherry` will not list it as already there.
+**Superseded by plan 43 M3, deletable:** `xtx/m3-adapter-split-parked`. Its last
+commit (`a0d55020`, the unfinished `exec` move) landed reworked, so `git cherry`
+will not list it as already there.
 
 **The exl3 `gpu-ub32` tail conflict** (`B-EMULATION-S3B-GAPS`) has one
 `exl3-qwen3-gpu-ub32-tail-conflict-*` known-defect entry per f16 coopmat device
@@ -3791,26 +3790,6 @@ still describe the running sum; the light gate, the review and the full gate; a
 timed A/B of the two orders. On RADV the `q4k_t128` build goes from 128 to 192
 VGPRs and from 3002 to 3065 instructions, which matters most on GCN, where fewer
 waves then fit.
-
-### B-MXADDICT-PC-PAUSED — GPU checks owed on the RX 7900 XTX when mxaddict-pc resumes (2026-12-22)
-
-Stopped with low compute mode on. In order, one at a time on `Vulkan0`:
-
-1. Plan 43 M4 (`d74f845f`): `gpu_seam_tolerance_gemma3`,
-   `gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only` and
-   `gpu_seam_tolerance_qwen3` again. The first gate gave no verdict for the
-   first two (a timeout under load, a model not yet downloaded).
-   `gpu_seam_tolerance_bonsai2` failed twice with the same figure (`gpu-ub32`
-   prompt 2 decode KL 8.3623e-3 over 5.9000e-3). Then whatever still fails on
-   `e179c15e`; if the figures match, M4 lands with M3t (`e0406f3d`).
-2. `intel/exl3-emulated-graph` (`606b48a6`): `gpu_seam_tolerance_exl3_qwen3`.
-3. `rdna3-linux/width-mechanism` (`99864cb4`): its five tests, plainly and with
-   `INFR_FORCE_WAVE64=1`, then the machine code of the old and new builds.
-4. The `mrows` and `mmq_wide_matches` lib tests, to confirm the masked re-sum on
-   RDNA3; they pass on every other GPU here.
-5. `intel/plan41-s0b` (`823eebea`):
-   `the_decode_report_of_a_gpu_run_files_the_int8_gemv_orders`. Its other checks
-   pass on this card and on Raphael.
 
 ### B-RDNA3-RADV-SWITCH-BLOCKERS — what the new gate still refuses on the RX 7900 XTX (2026-12-22)
 
@@ -8273,16 +8252,15 @@ filter on `coopmat_f16`).
   natively there; the fork's other wave64-native kernels (`a1f58563b` and
   follow-ups) are plan 10's S6 onwards. Speed on GCN is not measured.
 
-### B-SG-GEMV-WIDTHS — the specialized subgroup GEMV: the RX 7900 XTX check, GCN, and width 8 on the Xe1 (2026-12-22)
+### B-SG-GEMV-WIDTHS — the specialized subgroup GEMV: GCN, and width 8 on the Xe1 (2026-12-22)
 
-**Tag:** vulkan · perf · accuracy · **Blocked on:** the RX 7900 XTX; a GCN owner
+**Tag:** vulkan · perf · accuracy · **Blocked on:** a GCN owner, for the first
+item
 
 `native_gemv_sg` takes its width by specialization constant
 (`docs/kernel-tuning.md`, "Subgroup width and rows of a `params.glsl` kernel",
 which says how "no slower" is shown and what each driver gave). Open:
 
-- **The RX 7900 XTX under RADV:** its `sg_gemv` cases, plainly and with
-  `INFR_FORCE_WAVE64=1`, and the machine code of the old and new builds.
 - **A wave64-only card (GCN).** Native 64 is its default for this kernel and is
   timed on none. Under AMD's Windows driver the RX 9060 XT lost 13 to 15% with
   it on the forced path; `gemv_sg.width=32` runs the emulation to compare with.

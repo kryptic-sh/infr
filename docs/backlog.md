@@ -62,13 +62,13 @@ are in `AGENTS.md`.
   and `Q1_0` included; `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call,
   2026-12-20: diagnose the Int8 amplification at ub5 and 32k first, re-propose
   the row only if a fix holds over the whole spread); `B-F16-GEMV-STRUCTURE` S1
-  (kernels and precision rows first, the routing in `adapter/linear_route.rs`
-  once M3t is on `main`); the `PTQ1_0` and `Q1_0` int8 tiers;
-  `B-DECODE-QUANT-Q8-FUSION`; F16 S2 and S3; a fresh `infr compare --standard`
-  baseline on Raphael, whose last sweep is partial, and on the XTX; the RDNA3
-  (XTX) `fresh_acc` + fold + few-rows tolerance spread, once
-  `B-FA-CAPTURE-GPU-REPLAY` is answered (no entry holds it); its Windows-boot
-  device pages (`docs/perf/devices/rx7900xtx-amdwin.md`,
+  (kernels and precision rows first, then the routing in
+  `adapter/linear_route.rs`, which this machine edits from now on); the `PTQ1_0`
+  and `Q1_0` int8 tiers; `B-DECODE-QUANT-Q8-FUSION`; F16 S2 and S3; a fresh
+  `infr compare --standard` baseline on Raphael, whose last sweep is partial,
+  and on the XTX; the RDNA3 (XTX) `fresh_acc` + fold + few-rows tolerance
+  spread, once `B-FA-CAPTURE-GPU-REPLAY` is answered (no entry holds it); its
+  Windows-boot device pages (`docs/perf/devices/rx7900xtx-amdwin.md`,
   `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`) and, under the same
   boot, `B-IGPU-STAGED-UPLOAD-CORRUPT`'s before and after heapr check.
 - **infr-linux-intel-xe1-mx550** (office-infr in older text; Intel Xe1 ANV +
@@ -87,11 +87,11 @@ are in `AGENTS.md`.
   plan 43 M8 and M17; plan 42 R7 and R8.
 - **infr-linux-9060xt** (linux-9060xt-infr in older text; RX 9060 XT + Ryzen 5
   7600 iGPU, RADV). Queue, in order: plan 43 M3's GPU check, M4's adapter part
-  and M3t, during which it alone edits `adapter.rs` and `adapter/`;
-  `B-FA-CAPTURE-GPU-REPLAY`; the Bonsai benchmark on the RX 9060 XT;
-  `B-RADV-RDNA4-FLASH-FEW-ROWS`; `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`;
-  `B-RDNA4-RADV-MROWS-MIN-ROWS`, with the rest of its Raphael A/B;
-  `B-DELTANET-LAYER-MAJOR-UNTESTED`.
+  and M3t, during which it alone edits `adapter.rs` and `adapter/` (but for
+  `linear_route.rs`, mxaddict-pc's); `B-FA-CAPTURE-GPU-REPLAY`; the Bonsai
+  benchmark on the RX 9060 XT; `B-RADV-RDNA4-FLASH-FEW-ROWS`;
+  `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`; `B-RDNA4-RADV-MROWS-MIN-ROWS`, with
+  the rest of its Raphael A/B; `B-DELTANET-LAYER-MAJOR-UNTESTED`.
 
 **Parked branches on `origin`.** Each is named in its own entry; grep the
 backlog for the name. `rdna4-linux/flash-few-rows`, `rdna4-linux/fa-capture`,
@@ -8611,9 +8611,9 @@ class.
   pins `gemm.float_coopmat=true` across all three arms (unit-tested on the
   RDNA3/RDNA4 fixtures) and accepts the `_fa` twins (`gemm_proj_fa`,
   `native_gemm_warp_f16_sk_fa`) enabled by `radv-rdna4-coopmat-fresh-acc`.
-- **Left to close:** run all four tests on the two RADV cards (RX 7900 XTX and
-  RX 9060 XT) and delete this entry once green there. All four pass on the RX
-  9060 XT under AMD Windows (`3bdc1019`).
+- **Left to close:** run all four tests on the RX 9060 XT under RADV and delete
+  this entry once green there. All four pass on the RX 9060 XT under AMD Windows
+  (`3bdc1019`) and on the RX 7900 XTX under RADV (`e154a719`).
 
 ### B-HEAPR-S5-UNRUN — the UMA spill branch is untested on AMD Windows Raphael, and one spill test flaked once (2026-12-15, updated 2026-12-22)
 

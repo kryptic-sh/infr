@@ -12,6 +12,7 @@ use std::collections::HashSet;
 use ash::vk;
 
 use crate::precision::{self as om, Q8_OUTLIER, Q8_PLAIN, Q8_ROW, Q8_TWO_CODE};
+use infr_core::emulate::order::ReduceOrder;
 use infr_core::precision::{Part, Precision, Rounds};
 use infr_core::{backend::Buffer, error::Result};
 
@@ -49,7 +50,7 @@ use choose::{
 };
 pub(crate) use choose::{
     flash_bm, flash_fold_plan, flash_reg_br, flash_warp_on, kq_fma_gemv_rows,
-    mmv_mrow_fuseq_variant, mmv_mrow_variant, moe_mmq_hi_ok, MmvO4,
+    mmv_mrow_fuseq_variant, mmv_mrow_order, mmv_mrow_variant, moe_mmq_hi_ok, MmvO4,
 };
 #[cfg(test)]
 pub(crate) use choose::{
@@ -1009,6 +1010,20 @@ impl<'a> Recorder<'a> {
             self.be
                 .precision_log()
                 .mark_next(crate::precision::Mark::Math(p));
+        }
+    }
+
+    /// [`Self::math`], also declaring the order the kernel sums in: what `order` returns, on a
+    /// device that declares it ([`crate::precision::declares_int8_lanes`]). `order` is not called
+    /// while recording is off.
+    pub(crate) fn math_in(&self, p: Precision, order: impl FnOnce() -> Option<ReduceOrder>) {
+        if self.math_on {
+            let log = self.be.precision_log();
+            let order = order().filter(|_| log.declares_int8_lanes());
+            log.mark_next(match order {
+                Some(o) => crate::precision::Mark::Ordered(p, o),
+                None => crate::precision::Mark::Math(p),
+            });
         }
     }
 

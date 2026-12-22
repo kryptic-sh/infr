@@ -1469,7 +1469,7 @@ impl<'a> Recorder<'a> {
             bufs.push(Self::vkb(r));
         }
         bufs.push(Self::vkb_bytes(y, row0 * out_f * 4));
-        self.math(om::int8(Q8_PLAIN));
+        self.math_in(om::int8(Q8_PLAIN), || mmv_mrow_order(dtype, rows, outs));
         self.dispatch_wide(k, &bufs, 1, &push, groups);
     }
 

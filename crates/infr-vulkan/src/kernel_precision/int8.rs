@@ -37,7 +37,7 @@
 //! where a float kernel's is 32 products, so the bound is far tighter than the float GEMMs'.
 //!
 //! **The floor** is the RMS of a host f32 evaluation of the same leaves in the kernel's own shape,
-//! [`Int8Order`] (read from each shader by [`int8_order_of`]): how the kernel forms each block's
+//! [`Int8Order`] (read from each shader, [`int8_order_of`]): how the kernel forms each block's
 //! term ([`Term`]: which multiplies round, which are fused, whether a two-scale block's halves are
 //! added to the accumulator one by one) and how it spreads the blocks over lanes ([`Lanes`]:
 //! sequential, or strided lanes summed by RADV's subgroup tree). That is one driver's choice:
@@ -70,7 +70,7 @@ use crate::precision_table::{row_of, TABLE};
 use half::f16;
 use infr_core::emulate::order::{
     decode, f16_at, int8_dot_in_form, int8_dot_in_order, BlockTerm, Form, HalfFused, Int8Order,
-    Lanes, Term, WBlock,
+    Lanes, ReduceOrder, Term, WBlock,
 };
 use infr_core::emulate::{self, Quantized, BLOCK};
 use infr_core::precision::{Act, Int8Block, Int8Variant, MinSum, Precision, ScaleType, Weight};
@@ -431,26 +431,20 @@ pub(super) fn candidates(term: Term, min: bool) -> &'static [(&'static str, Form
     forms
 }
 
-/// The order of the int8 kernel `stem`, from its shader. A stem with no entry panics, so a case for
-/// a new kernel cannot run with a guessed class.
+/// The order of the int8 kernel `stem`, from its shader: the GEMVs' from the precision table's
+/// [`Row::orders`](crate::precision_table::Row::orders), the GEMMs' from here. A stem with no
+/// entry panics, so a case for a new kernel cannot run with a guessed class.
 pub(super) fn int8_order_of(stem: &str) -> Int8Order {
+    if stem.starts_with("native_mmv_mrow_") {
+        let stated = row_of(TABLE, stem).ok().and_then(|row| row.order_of(stem));
+        let Some(ReduceOrder::Int8Lanes(order)) = stated else {
+            panic!("no int8 reduction order for `{stem}`: read its shader and add it to its row");
+        };
+        return order;
+    }
     let order = |lanes, term| Int8Order { lanes, term };
-    let (seq, o4, two) = (Lanes::Sequential, Lanes::Strided(16), Lanes::Strided(64));
+    let seq = Lanes::Sequential;
     match stem {
-        "native_mmv_mrow_q4_0_o4_m4"
-        | "native_mmv_mrow_q4_0_o4"
-        | "native_mmv_mrow_q8_0_o4_m4"
-        | "native_mmv_mrow_q8_0_o4"
-        | "native_mmv_mrow_q4k_o4_m4_packed_meta"
-        | "native_mmv_mrow_q4k_o4_packed_meta" => order(o4, Term::ScaledThenMinusMin),
-        "native_mmv_mrow_q4_0_m4"
-        | "native_mmv_mrow_q4_0"
-        | "native_mmv_mrow_q8_0_m4"
-        | "native_mmv_mrow_q8_0"
-        | "native_mmv_mrow_q4k_m4"
-        | "native_mmv_mrow_q4k" => order(two, Term::ScaledThenMinusMin),
-        "native_mmv_mrow_q6k_o4_m4" | "native_mmv_mrow_q6k_o4" => order(o4, Term::HalvesThenScale),
-        "native_mmv_mrow_q6k_m4" | "native_mmv_mrow_q6k" => order(two, Term::HalvesThenScale),
         "native_gemm_mmq_q4_0" | "native_gemm_mmq_q8_0" | "native_gemm_mmq_q4k_streamed" => {
             order(seq, Term::ScaledThenMinusMin)
         }

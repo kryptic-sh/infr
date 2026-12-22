@@ -1,17 +1,18 @@
 //! The kernel-to-precision table, a second and independent statement of what each built kernel
 //! computes in (plan 23, S5). Production keeps declaring at the dispatch site
-//! ([`crate::recorder::Recorder::math`], [`crate::recorder::Recorder::rounds`]); when precision
-//! recording is enabled (`VulkanBackend::record_precision`), [`crate::precision::PrecisionLog`]
-//! consults [`is_f32_router_kernel`] for the plan 23 S5i router exemption, and the tests hold
-//! the dispatch declarations against the table.
+//! ([`crate::recorder::Recorder::math`], [`crate::recorder::Recorder::math_in`],
+//! [`crate::recorder::Recorder::rounds`]); when precision recording is enabled
+//! (`VulkanBackend::record_precision`), [`crate::precision::PrecisionLog`] consults
+//! [`is_f32_router_kernel`] for the plan 23 S5i router exemption, and the tests hold the dispatch
+//! declarations against the table.
 //!
 //! A [`Row`] is a family of build output stems (the names `build.rs` writes as `<stem>.spv`, which
 //! are also what [`crate::VulkanBackend::built_kernel_names`] and a dispatch tag's kernel name
 //! carry), the compute unit those kernels multiply on, the [`Precision`] descriptors a dispatch of
-//! them may declare, and the narrow stores they make. Each row has exactly one of a harness case
-//! (the test that holds the kernel near its emulation) and a reason there is none yet.
-//! [`every_built_kernel_has_a_row`] keeps the table complete: a kernel added to `build.rs` fails
-//! it until it has a row.
+//! them may declare, the orders their stems sum in ([`Row::orders`]), and the narrow stores they
+//! make. Each row has exactly one of a harness case (the test that holds the kernel near its
+//! emulation) and a reason there is none yet. [`every_built_kernel_has_a_row`] keeps the table
+//! complete: a kernel added to `build.rs` fails it until it has a row.
 //!
 //! The stems come from `build.rs`'s own list (`BUILT_STEMS`), not from a scan of `OUT_DIR`, which
 //! it never clears. Every matcher of every row must match a built stem, so a removed kernel shows
@@ -26,6 +27,7 @@ use crate::precision::{
     ATTN_THREE_PASS_S16, F32_LINEAR, F32_WEIGHT_LINEAR, FP8, INT8_FUSED, Q8_OUTLIER, Q8_PLAIN,
     Q8_ROW, Q8_TWO_CODE,
 };
+use infr_core::emulate::order::{Int8Order, Lanes, ReduceOrder, Term};
 use infr_core::precision::{Acc, Act, KvRead, Precision, Weight};
 
 /// One family of build output stems.
@@ -96,6 +98,11 @@ pub(crate) struct Row {
     /// is `true`, the row allows only f32 activations with f32 weights, and the dispatch's
     /// [`infr_core::precision::OpRole`] is [`infr_core::precision::OpRole::Router`].
     pub router: bool,
+    /// The order each of these kernels sums in, read from its shader, with the stems that sum in
+    /// it; a stem in no list states none. It is the kernel's own part, whatever the device: a
+    /// backend declares it only where the driver's part is measured, so a dispatch may declare
+    /// no order, but never one its stem does not state.
+    pub orders: &'static [(ReduceOrder, &'static [&'static str])],
     /// The harness case that holds these kernels near their emulation.
     pub case: Option<&'static str>,
     /// Why there is no case: a gap names its sub-slice or backlog entry.
@@ -105,6 +112,15 @@ pub(crate) struct Row {
 impl Row {
     fn matches(&self, stem: &str) -> bool {
         self.stems.iter().any(|s| s.matches(stem))
+    }
+
+    /// The order [`Row::orders`] states for the kernel `stem`.
+    #[cfg(test)]
+    pub(crate) fn order_of(&self, stem: &str) -> Option<ReduceOrder> {
+        self.orders
+            .iter()
+            .find(|(_, stems)| stems.contains(&stem))
+            .map(|&(order, _)| order)
     }
 
     /// `true` when this row marks a router kernel and allows strictly f32 activations with f32
@@ -121,6 +137,16 @@ impl Row {
             None => format!("row {index} (no stems)"),
         }
     }
+}
+
+/// The int8 lanes' order over `lanes` lanes per output, each block's term formed as `term`:
+/// `native_mmv_mrow.comp`'s `-DOUTS4` builds take each output over 16 lanes
+/// (`subgroupClusteredAdd(.., 16)`), its two-output builds over the 64 of the workgroup.
+const fn int8_lanes(lanes: usize, term: Term) -> ReduceOrder {
+    ReduceOrder::Int8Lanes(Int8Order {
+        lanes: Lanes::Strided(lanes),
+        term,
+    })
 }
 
 /// The reason of a row whose case a later sub-slice of plan 23 S5 adds, with an optional note on
@@ -177,6 +203,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[ATTN_THREE_PASS],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the three-pass attention (f32 scores, f16 P, scaled Q), which the reference does not follow yet (B-S5F-LEFT)"),
     },
@@ -189,6 +216,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[ATTN_THREE_PASS_S16],
         narrow: &[Store::F16],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the three-pass attention with f16 scores (the fallback for a tile too big to bind), which the reference does not follow yet (B-S5F-LEFT)"),
     },
@@ -201,6 +229,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[ATTN_THREE_PASS, ATTN_THREE_PASS_S16],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the three-pass attention (f32 or f16 scores, f16 P, scaled Q), which the reference does not follow yet (B-S5F-LEFT)"),
     },
@@ -213,6 +242,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[Store::F16],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the three-pass attention's softmax over f32 or f16 scores and its f16 P store (B-S5F-LEFT)"),
     },
@@ -226,6 +256,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("attn_decode"),
         reason: None,
     },
@@ -237,6 +268,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("attn_flash"),
         reason: None,
     },
@@ -250,6 +282,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the replay combine (_live), the three-pass attention's P·V reduce and the attention temperature scale (B-S5F-LEFT)"),
     },
@@ -261,6 +294,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the replay prologue, which only computes the live chunk grid (B-S5F-LEFT)"),
     },
@@ -273,6 +307,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: FLASH_INLINE,
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: dequant-in-flash over Q4/Q5 block caches (B-S5F-LEFT)"),
     },
@@ -289,6 +324,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[ATTN_FLASH],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("attn_flash"),
         reason: None,
     },
@@ -319,6 +355,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[ATTN_FLASH],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the other flash builds (the bm16 tile, the bm32 tiles other than `attn_flash_warp_bm32` and `attn_flash_own_bm32`, the GQA fold, the fused, register-O, subgroup-row, cm2, staged, BDA and fresh-accumulator `_fa` builds) (B-S5F-LEFT)"),
     },
@@ -330,6 +367,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: ATTN_INLINE,
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the inline-decode builds over Q4/Q5 block caches (B-S5F-LEFT)"),
     },
@@ -342,6 +380,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[ATTN_F32],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("attn_decode"),
         reason: None,
     },
@@ -354,6 +393,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[ATTN_F32],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("attn_mrows"),
         reason: None,
     },
@@ -366,6 +406,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[ATTN_F32],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("attn_nc_fa"),
         reason: None,
     },
@@ -402,6 +443,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[ATTN_F32],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the replay (_dyn, _dynac), BDA, Q8, the other rows-batched (_bda, _g2, _g4, un-chunked), head-dim-general, sinks, bias and compressed-segment builds, attn_decode, the dsplit and ktile probes, and the other attn_nc_fa builds (B-S5F-LEFT)"),
     },
@@ -414,6 +456,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[ATTN_F32_Q],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("attn_mla"),
         reason: None,
     },
@@ -425,6 +468,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[ATTN_F32_Q],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("attn_online"),
         reason: None,
     },
@@ -438,6 +482,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[ATTN_F32_Q],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the YaRN frequency-factor (_ff) and key-bias (_bias) latent attention builds (B-S5F-LEFT)"),
     },
@@ -449,6 +494,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet (B-S5F-LEFT); lightning_indexer is declared neutral at its dispatch although it computes dot-product scores; whether it carries a Precision is open"),
     },
@@ -460,6 +506,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the compressed-segment pooling (B-S5F-LEFT)"),
     },
@@ -471,6 +518,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[Store::F16],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the KV dequantize prepasses into f16 (B-S5F-LEFT)"),
     },
@@ -484,6 +532,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[Store::Int8],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the KV quantizers (B-S5F-LEFT)"),
     },
@@ -495,6 +544,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[Store::F16],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the f16 KV and activation stores (B-S5F-LEFT)"),
     },
@@ -506,6 +556,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[Store::Bf16],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the bf16 KV store (B-S5F-LEFT)"),
     },
@@ -517,6 +568,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the f32 KV store, a copy (B-S5F-LEFT)"),
     },
@@ -529,6 +581,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: F16_EXACT,
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("float_gemm_coopmat"),
         reason: None,
     },
@@ -541,6 +594,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: F16_EXACT,
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: pending!("S5d", "no S5d case reaches it"),
     },
@@ -553,6 +607,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: F16_EXACT,
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: pending!("S5d", "no recorder dispatch declares these two; the descriptor is read from the shader"),
     },
@@ -590,6 +645,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: F16_STAGED,
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: pending!("S5d"),
     },
@@ -601,6 +657,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: BF16_OPERAND,
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: pending!("S5d"),
     },
@@ -610,6 +667,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: F16_EXACT,
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("float_gemm_coopmat"),
         reason: None,
     },
@@ -622,6 +680,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: F16_STAGED,
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("float_gemm_coopmat"),
         reason: None,
     },
@@ -644,6 +703,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: F16_STAGED,
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: pending!("S5d"),
     },
@@ -655,6 +715,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[F32_WEIGHT_LINEAR],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("float_gemm_fma"),
         reason: None,
     },
@@ -667,6 +728,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[F32_LINEAR],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("float_gemm_fma"),
         reason: None,
     },
@@ -678,6 +740,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[F32_LINEAR],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("kq_fma_gemm"),
         reason: None,
     },
@@ -689,6 +752,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[F32_WEIGHT_LINEAR],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: pending!("S5d", "dispatched by Backend::matmul_f32, outside the recorder, so no dispatch tag declares it; the descriptor is read from the shader"),
     },
@@ -702,6 +766,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("kq_fma_gemm"),
         reason: None,
     },
@@ -714,6 +779,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: F16_EXACT,
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: pending!("S5d"),
     },
@@ -726,6 +792,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: BF16_OPERAND,
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: pending!("S5d", "the unit is read from the shader source (a bf16vec dot), not from a scan"),
     },
@@ -740,6 +807,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[F32_WEIGHT_LINEAR],
         narrow: &[],
         router: true,
+        orders: &[],
         case: Some("float_gemv"),
         reason: None,
     },
@@ -752,6 +820,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[F32_WEIGHT_LINEAR],
         narrow: &[],
         router: true,
+        orders: &[],
         case: None,
         reason: pending!("S5d", "the non-vec4 f32 GEMV builds (unaligned or non-multiple-of-4 in_f, or INFR_NO_F32_V4), no S5d case reaches them"),
     },
@@ -771,6 +840,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[F32_LINEAR],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("f16_gemv"),
         reason: None,
     },
@@ -785,6 +855,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[F32_LINEAR],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("float_gemv"),
         reason: None,
     },
@@ -877,6 +948,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[F32_LINEAR],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: pending!("S5d", "the dequantizing GEMVs over quantized weights, and the float GEMV variants no S5d case reaches (a tuning knob or a device capability selects them), have no case"),
     },
@@ -889,6 +961,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[F32_LINEAR],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("sg_gemv"),
         reason: None,
     },
@@ -900,6 +973,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[F32_WEIGHT_LINEAR],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: pending!("S5d"),
     },
@@ -912,6 +986,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[int8(Q8_PLAIN)],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("int8_dp4a"),
         reason: None,
     },
@@ -925,6 +1000,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[int8(Q8_PLAIN), int8(Q8_TWO_CODE)],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: Q5_K and the two-code (_lo) builds (B-S5E-LEFT)"),
     },
@@ -941,6 +1017,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[int8(Q8_PLAIN), int8(Q8_TWO_CODE)],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("int8_mmq"),
         reason: None,
     },
@@ -954,6 +1031,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[int8(Q8_PLAIN)],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("int8_mmq"),
         reason: None,
     },
@@ -982,6 +1060,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[int8(Q8_PLAIN), int8(Q8_TWO_CODE)],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the other formats, the paged expert (_xpg) builds and the two-code (_lo), wide and bound-weight builds (B-S5E-LEFT, B-S5H-LEFT); the allowed set is the union over the family: the two-code (_lo) builds are not split out yet"),
     },
@@ -1004,6 +1083,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[int8(Q8_PLAIN)],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("moe_mmq"),
         reason: None,
     },
@@ -1022,6 +1102,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[int8(Q8_OUTLIER)],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("moe_mmq"),
         reason: None,
     },
@@ -1033,6 +1114,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[int8(Q8_ROW)],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the whole-row activation scale build of the Q8_0 int8 coopmat GEMM; covering it takes a case through the row-scale quantizer (B-S5E-LEFT)"),
     },
@@ -1051,6 +1133,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[int8(Q8_PLAIN)],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("int8_i8cm"),
         reason: None,
     },
@@ -1079,6 +1162,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[int8(Q8_PLAIN)],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the other formats, the RDNA4 (_gfx12) builds and the Q8_0 measurement kernel (B-S5E-LEFT)"),
     },
@@ -1097,6 +1181,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[INT8_FUSED],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the residual-add (_res) and fused-quantizer (_fuseq) GEMV builds; covering them takes the residual add and the fused quantizer's rounding in the reference (B-S5E-LEFT)"),
     },
@@ -1123,6 +1208,44 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[int8(Q8_PLAIN)],
         narrow: &[],
         router: false,
+        orders: &[
+            (
+                int8_lanes(16, Term::ScaledThenMinusMin),
+                &[
+                    "native_mmv_mrow_q4_0_o4",
+                    "native_mmv_mrow_q4_0_o4_m4",
+                    "native_mmv_mrow_q4k_o4_m4_packed_meta",
+                    "native_mmv_mrow_q4k_o4_packed_meta",
+                    "native_mmv_mrow_q8_0_o4",
+                    "native_mmv_mrow_q8_0_o4_m4",
+                ],
+            ),
+            (
+                int8_lanes(64, Term::ScaledThenMinusMin),
+                &[
+                    "native_mmv_mrow_q4_0",
+                    "native_mmv_mrow_q4_0_m4",
+                    "native_mmv_mrow_q4k",
+                    "native_mmv_mrow_q4k_m4",
+                    "native_mmv_mrow_q8_0",
+                    "native_mmv_mrow_q8_0_m4",
+                ],
+            ),
+            (
+                int8_lanes(16, Term::HalvesThenScale),
+                &[
+                    "native_mmv_mrow_q6k_o4",
+                    "native_mmv_mrow_q6k_o4_m4",
+                ],
+            ),
+            (
+                int8_lanes(64, Term::HalvesThenScale),
+                &[
+                    "native_mmv_mrow_q6k",
+                    "native_mmv_mrow_q6k_m4",
+                ],
+            ),
+        ],
         case: Some("int8_mmv"),
         reason: None,
     },
@@ -1135,6 +1258,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[int8(Q8_PLAIN)],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some(
             "no per-kernel harness case yet: the 1-warp K-quant GEMVs on int8 activations are \
@@ -1179,8 +1303,41 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[int8(Q8_PLAIN)],
         narrow: &[],
         router: false,
+        orders: &[
+            (
+                int8_lanes(16, Term::ScaledThenMinusMin),
+                &[
+                    "native_mmv_mrow_q4_0_o4_m4_res",
+                    "native_mmv_mrow_q4k_o4",
+                    "native_mmv_mrow_q4k_o4_m4",
+                    "native_mmv_mrow_q4k_o4_m4_res",
+                    "native_mmv_mrow_q4k_o4_m4_res_packed_meta",
+                    "native_mmv_mrow_q8_0_o4_m4_res",
+                ],
+            ),
+            (
+                int8_lanes(64, Term::ScaledThenMinusMin),
+                &[
+                    "native_mmv_mrow_q4_0_m4_res",
+                    "native_mmv_mrow_q4k_m4_res",
+                    "native_mmv_mrow_q8_0_m4_res",
+                ],
+            ),
+            (
+                int8_lanes(16, Term::HalvesThenScale),
+                &[
+                    "native_mmv_mrow_q6k_o4_m4_res",
+                ],
+            ),
+            (
+                int8_lanes(64, Term::HalvesThenScale),
+                &[
+                    "native_mmv_mrow_q6k_m4_res",
+                ],
+            ),
+        ],
         case: None,
-        reason: Some("no per-kernel case yet: the other formats, the 16-row, residual and non-packed Q4_K builds, the expert GEMVs, and the mmv_mw and native_mmv kernels (B-S5E-LEFT)"),
+        reason: Some("no per-kernel case yet: the other formats, the 16-row, residual and non-packed Q4_K builds, the expert GEMVs, and the mmv_mw and native_mmv kernels (B-S5E-LEFT). The residual builds (one f32 add of the residual after the reduced sum) and the non-packed Q4_K ones state their orders; the 16-row, expert, mmv_mw, native_mmv and other-format kernels state none (plan 41 S1)"),
     },
     Row {
         stems: &[
@@ -1190,6 +1347,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[FP8],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the fp8 (E4M3) coopmat GEMM, opt-in on RDNA4; covering it takes an fp8 emulation and an RDNA4 device (B-S5E-LEFT)"),
     },
@@ -1204,6 +1362,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[Store::Int8, Store::F16],
         router: false,
+        orders: &[],
         case: Some("moe_quant"),
         reason: None,
     },
@@ -1216,6 +1375,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[Store::Int8, Store::F16],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the two-code and row-scale int8 activation quantizers; their own tests (quant_q8_*) hold them to the host (B-S5E-LEFT)"),
     },
@@ -1228,6 +1388,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[Store::Fp8],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the fp8 row quantizer and the Q8_0-to-E4M3 weight repack of the fp8 coopmat GEMM; covering them takes an fp8 emulation and an RDNA4 device (B-S5E-LEFT)"),
     },
@@ -1239,6 +1400,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[Store::F16],
         router: false,
+        orders: &[],
         case: Some("norm"),
         reason: None,
     },
@@ -1255,6 +1417,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("norm"),
         reason: None,
     },
@@ -1270,6 +1433,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("activation"),
         reason: None,
     },
@@ -1281,6 +1445,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("softcap"),
         reason: None,
     },
@@ -1293,6 +1458,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("softmax"),
         reason: None,
     },
@@ -1307,6 +1473,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("plumbing"),
         reason: None,
     },
@@ -1320,6 +1487,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the scaled adds and the head gate (B-S5G-LEFT, B-S5H-LEFT)"),
     },
@@ -1332,6 +1500,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("hadamard"),
         reason: None,
     },
@@ -1343,6 +1512,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("exl3_reduce_had"),
         reason: None,
     },
@@ -1354,6 +1524,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[Store::F16],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the fused per-head norm and rope, whose parts the norm and rope cases hold (B-S5G-LEFT)"),
     },
@@ -1366,6 +1537,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[Store::F16],
         router: false,
+        orders: &[],
         case: Some("rope"),
         reason: None,
     },
@@ -1379,6 +1551,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[Store::F16],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the record-once and device-address builds of the f16 rope, the same rotation as rope_f16 (B-S5G-LEFT)"),
     },
@@ -1393,6 +1566,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("rope"),
         reason: None,
     },
@@ -1404,6 +1578,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("a test-only kernel that drives rope_angle.glsl for ops::tests::rope_angle_matches_f64, which holds its sine and cosine to f64 and its divide bit for bit"),
     },
@@ -1416,6 +1591,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("argmax"),
         reason: None,
     },
@@ -1428,6 +1604,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("plumbing"),
         reason: None,
     },
@@ -1459,6 +1636,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: argmax with its softmax probability, the samplers and top-k mask, DiffusionGemma's sampler, and the quantized embedding gathers (B-S5G-LEFT)"),
     },
@@ -1470,6 +1648,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("plumbing"),
         reason: None,
     },
@@ -1483,6 +1662,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: integer and row gathers and the decode replay's id log and parameter advance, which move data without rounding it (B-S5G-LEFT)"),
     },
@@ -1494,6 +1674,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the hyper-connection mixes, which multiply streams but declare no Precision at their dispatch (B-S5G-LEFT)"),
     },
@@ -1505,6 +1686,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("moe_router"),
         reason: None,
     },
@@ -1519,6 +1701,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("moe_accumulate"),
         reason: None,
     },
@@ -1533,6 +1716,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the batched arm's bucket sort, the expert-parallel band remap, diffusion-gemma's expert sampler and the shared expert's gated add (B-S5H-LEFT)"),
     },
@@ -1544,6 +1728,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[Store::F16],
         router: false,
+        orders: &[],
         case: Some("exl3_dequant"),
         reason: None,
     },
@@ -1555,6 +1740,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[F32_LINEAR],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("exl3_mmv"),
         reason: None,
     },
@@ -1566,6 +1752,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the chunked DeltaNet's preparation, which multiplies on cooperative matrices but declares no Precision at its dispatch, so the allowed set stays empty (B-S5H-LEFT, B-PRECISION-UNDECLARED)"),
     },
@@ -1578,6 +1765,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("conv"),
         reason: None,
     },
@@ -1589,6 +1777,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: Some("deltanet"),
         reason: None,
     },
@@ -1605,6 +1794,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("no per-kernel case yet: the chunked and sequence-split DeltaNet kernels and the strided build (B-S5H-LEFT)"),
     },
@@ -1616,6 +1806,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("a diagnostic probe, not dispatched by a model run; no per-kernel case planned"),
     },
@@ -1629,6 +1820,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         router: false,
+        orders: &[],
         case: None,
         reason: Some("a diagnostic probe, not dispatched by a model run; no per-kernel case planned"),
     },
@@ -1804,7 +1996,8 @@ pub(crate) fn is_f32_router_kernel(kernel: &str) -> bool {
     row_of(TABLE, kernel).is_ok_and(Row::is_f32_router)
 }
 
-/// `tag` against `table`: its kernel's row must list the descriptor the dispatch declared, the
+/// `tag` against `table`: its kernel's row must list the descriptor the dispatch declared, state
+/// the order it declared (none declared passes: an unmeasured device declares none), the
 /// row's compute unit must be able to run it, its `router_row` flag must match the row, and a
 /// router op or router row must not declare non-f32 arithmetic. A tag that carries no descriptor
 /// passes only on a kernel with no matrix unit: it declared no matrix or attention arithmetic, and
@@ -1820,6 +2013,15 @@ fn check_tag_in(table: &[Row], tag: &infr_core::precision::DispatchTag) -> Resul
             tag.router_row,
             row.is_f32_router()
         ));
+    }
+    if let Some(order) = tag.order {
+        let stated = row.order_of(tag.kernel);
+        if stated != Some(order) {
+            return Err(format!(
+                "`{}` declared the order {order:?}, its table row states {stated:?}",
+                tag.kernel
+            ));
+        }
     }
     let Some(prec) = tag.prec else {
         return match row.unit {
@@ -1921,6 +2123,7 @@ mod tests {
             allowed: &[],
             narrow: &[],
             router: false,
+            orders: &[],
             case: None,
             reason: Some("a reason"),
         }
@@ -2102,6 +2305,7 @@ mod tests {
             kv: None,
             kernel,
             router_row: false,
+            order: None,
         }
     }
 
@@ -2111,6 +2315,84 @@ mod tests {
             allowed,
             ..row(&[Stem::Exact("k")])
         }]
+    }
+
+    /// `check_tag` holds a declared order to its kernel's row: another order than the row's, or
+    /// any order on a kernel whose row states none, is an error. No declared order passes.
+    #[test]
+    fn a_declared_order_the_row_does_not_state_fails_the_check() {
+        let with = |kernel, lanes: Option<usize>| infr_core::precision::DispatchTag {
+            order: lanes.map(|n| int8_lanes(n, Term::ScaledThenMinusMin)),
+            ..tagged(kernel, Some(int8(Q8_PLAIN)))
+        };
+        let check = |kernel, lanes| check_tag(&with(kernel, lanes));
+        check("native_mmv_mrow_q4k", Some(64)).unwrap();
+        check("native_mmv_mrow_q4k", None).unwrap();
+        check("native_mmv_mrow_q4k_m16", None).unwrap();
+        for (kernel, lanes) in [("native_mmv_mrow_q4k", 16), ("native_mmv_mrow_q4k_m16", 64)] {
+            let err = check(kernel, Some(lanes)).unwrap_err();
+            assert!(err.contains("declared the order"), "{kernel}: {err}");
+        }
+    }
+
+    /// The order the recorder declares for each int8 GEMV build it can pick is the one the table
+    /// states for that stem, none where the table states none, and the table states no order for
+    /// a stem the recorder cannot pick.
+    #[test]
+    fn the_recorders_int8_gemv_orders_are_the_tables() {
+        use crate::recorder::{mmv_mrow_order, mmv_mrow_variant, MmvO4};
+        use infr_core::DType;
+
+        let mut vk = infr_core::config::VulkanCfg::default();
+        let mut declared = std::collections::BTreeSet::new();
+        for dtype in [
+            DType::Q4_0,
+            DType::Q4_1,
+            DType::Q5_0,
+            DType::Q5_1,
+            DType::Q8_0,
+            DType::Q2K,
+            DType::Q3K,
+            DType::Q4K,
+            DType::Q5K,
+            DType::Q6K,
+            DType::Iq4Nl,
+            DType::Iq4Xs,
+            DType::Q2_0,
+            DType::Pq2_0,
+        ] {
+            // Bit 0: `mmv_m4`; bit 1: the four-output builds; bit 2: the packed Q4_K header.
+            for knobs in 0..8u32 {
+                vk.mmv_m4 = knobs & 1 != 0;
+                let o4 = MmvO4 {
+                    max_in_f: 0,
+                    all_widths: knobs & 2 != 0,
+                    q4k_packed_meta: knobs & 4 != 0,
+                };
+                for (rows, res) in (1..=16).flat_map(|r| [(r, false), (r, true)]) {
+                    let Some((stem, _, outs)) = mmv_mrow_variant(&vk, dtype, rows, 4096, res, o4)
+                    else {
+                        continue;
+                    };
+                    let row = row_of(TABLE, stem).unwrap();
+                    let order = mmv_mrow_order(dtype, rows, outs);
+                    assert_eq!(order, row.order_of(stem), "{stem} rows={rows} outs={outs}");
+                    if order.is_some() {
+                        declared.insert(stem);
+                    }
+                }
+            }
+        }
+        let mut stated: Vec<&str> = TABLE
+            .iter()
+            .flat_map(|row| {
+                row.orders
+                    .iter()
+                    .flat_map(|(_, stems)| stems.iter().copied())
+            })
+            .collect();
+        stated.sort_unstable();
+        assert_eq!(stated, declared.into_iter().collect::<Vec<_>>());
     }
 
     #[test]
@@ -2370,6 +2652,7 @@ mod tests {
             kv: None,
             kernel,
             router_row,
+            order: None,
         };
         // Valid f32 router: passes check_tag and is exempt.
         let router_f32 = mk(OpRole::Router, "linear_f32r_v4", F32_WEIGHT_LINEAR, true);

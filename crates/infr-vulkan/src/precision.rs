@@ -29,7 +29,11 @@
 //! Off unless a caller asks for it ([`crate::VulkanBackend::record_precision`]): a recorder then
 //! reads one bool per dispatch and the adapter one atomic per op.
 
+use crate::caps::DeviceArch;
 use crate::recorder::FLASH_KV_TILE;
+use crate::tuning::{arch_name, driver_name, DeviceFacts};
+use ash::vk;
+use infr_core::emulate::order::ReduceOrder;
 use infr_core::graph::{Graph, Op};
 use infr_core::precision::{
     graph_id, Acc, Act, DispatchTag, GraphForwards, Inconsistent, Int8Block, Int8Quant,
@@ -46,6 +50,9 @@ use std::sync::Mutex;
 pub(crate) enum Mark {
     /// Matrix or attention arithmetic in this precision.
     Math(Precision),
+    /// [`Mark::Math`] with the order the kernel sums in, on a device that declares it
+    /// ([`PrecisionLog::declares_int8_lanes`]).
+    Ordered(Precision, ReduceOrder),
     /// No arithmetic of its own; rounds what it writes.
     Rounds(Rounds),
     /// No arithmetic of its own, and nothing rounded.
@@ -105,12 +112,25 @@ struct State {
 #[derive(Default)]
 pub(crate) struct PrecisionLog {
     on: AtomicBool,
+    /// [`declares_int8_lanes`] of the backend's device, settled by [`Self::resolve_orders`].
+    int8_lanes: AtomicBool,
     state: Mutex<State>,
 }
 
 impl PrecisionLog {
     pub(crate) fn enable(&self) {
         self.on.store(true, Ordering::Relaxed);
+    }
+
+    /// Settle, for the backend's `device`, whether its dispatches declare the int8 lanes' order.
+    pub(crate) fn resolve_orders(&self, device: &DeviceFacts) {
+        self.int8_lanes
+            .store(declares_int8_lanes(device), Ordering::Relaxed);
+    }
+
+    /// Whether [`Self::resolve_orders`] found a device that declares the int8 lanes' order.
+    pub(crate) fn declares_int8_lanes(&self) -> bool {
+        self.int8_lanes.load(Ordering::Relaxed)
     }
 
     pub(crate) fn on(&self) -> bool {
@@ -313,9 +333,10 @@ fn file(
     };
     let open = s.op.as_mut().expect("filed under an open op");
     open.dispatched = true;
-    let prec = match mark {
-        Some(Mark::Math(p)) => Some(p),
-        _ => None,
+    let (prec, order) = match mark {
+        Some(Mark::Math(p)) => (Some(p), None),
+        Some(Mark::Ordered(p, o)) => (Some(p), Some(o)),
+        _ => (None, None),
     };
     open.tagged |= prec.is_some();
     if mark.is_none() && role != OpRole::KvWrite {
@@ -388,6 +409,7 @@ fn file(
                 index: op.index,
                 part: op.part,
                 prec,
+                order,
                 rounds,
                 kv,
                 kernel,
@@ -399,6 +421,22 @@ fn file(
         [None, None] => add(None),
         kv => kv.into_iter().flatten().for_each(|f| add(Some(f))),
     }
+}
+
+/// Whether dispatches on `device` declare the order the int8 lanes sum in
+/// ([`infr_core::emulate::order::Lanes::Strided`]). The kernels' source fixes the lanes and the
+/// term; the tree a subgroup add combines them in is the driver's, measured on RDNA2 and RDNA3
+/// under RADV only (`docs/backlog.md`, `B-S5E-LEFT`), and the lane model holds only for 32- or
+/// 64-wide subgroups. The `int8_mmv` kernels pin no width, so the whole pinnable range must lie
+/// in that. The wave64 path, which runs virtual 32-lane subgroups, is not measured. Every other
+/// device declares nothing, so its reports and cache keys say nothing about the order.
+pub(crate) fn declares_int8_lanes(device: &DeviceFacts) -> bool {
+    let measured = [DeviceArch::AmdRdna2, DeviceArch::AmdRdna3];
+    device.driver.as_deref() == Some(driver_name(vk::DriverId::MESA_RADV).as_str())
+        && measured.into_iter().any(|a| device.arch == arch_name(a))
+        && !device.wave64
+        && device.subgroup_min >= 32
+        && device.subgroup_max <= 64
 }
 
 /// The data type of the weight each part of a projection op reads, as the graph declares it:

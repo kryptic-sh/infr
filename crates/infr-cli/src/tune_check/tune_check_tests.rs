@@ -172,6 +172,7 @@ fn mixed_decode() -> PrecisionReport {
         kv: None,
         kernel,
         router_row: false,
+        order: None,
     };
     let int8 = Act::Int8 {
         quant: Int8Quant {
@@ -320,6 +321,7 @@ fn tune_check_report_says_pass_and_fail() {
                     kv: None,
                     kernel: "linear_f32r_mrow8_v4",
                     router_row: true,
+                    order: None,
                 },
                 DispatchTag {
                     phase: Phase::Prefill,
@@ -333,6 +335,7 @@ fn tune_check_report_says_pass_and_fail() {
                     kv: None,
                     kernel: "native_gemm_mmq_q4k_xp",
                     router_row: false,
+                    order: None,
                 },
                 // A dense Linear over an F32-stored weight: exempt from `mixed` as well.
                 DispatchTag {
@@ -347,6 +350,7 @@ fn tune_check_report_says_pass_and_fail() {
                     kv: None,
                     kernel: "linear_f32r_v4",
                     router_row: true,
+                    order: None,
                 },
             ],
             &[],
@@ -458,6 +462,7 @@ fn the_json_names_conflicts_and_inconsistent_dispatches() {
         kv: None,
         kernel,
         router_row: false,
+        order: None,
     };
     let bad = Inconsistent {
         phase: Phase::Decode,

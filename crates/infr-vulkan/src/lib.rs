@@ -3793,6 +3793,9 @@ impl VulkanBackend {
     /// on a fresh backend: a recording made before it is not seen. Off by default, where it costs
     /// one bool per dispatch.
     pub fn record_precision(&self) {
+        self.shared
+            .precision
+            .resolve_orders(&self.shared.tuning_report.device);
         self.shared.precision.enable();
     }
 

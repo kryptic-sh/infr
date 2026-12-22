@@ -33,6 +33,7 @@ fn linear_tag(phase: Phase, index: u32, act: Act, kernel: &'static str) -> Dispa
         kv: None,
         kernel,
         router_row: false,
+        order: None,
     }
 }
 
@@ -49,6 +50,7 @@ fn kv_tag(phase: Phase, dt: DType) -> DispatchTag {
         kv: Some(dt),
         kernel: "write_kv",
         router_row: false,
+        order: None,
     }
 }
 
@@ -185,6 +187,7 @@ fn shadow_class_follows_precision_report_not_config_name() {
         kv: None,
         kernel: "linear_f32r_mrow8_v4",
         router_row: true,
+        order: None,
     };
     let moe_int8 = PrecisionReport::from_tags(
         &[

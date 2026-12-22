@@ -176,6 +176,7 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
         kv: None,
         kernel,
         router_row: false,
+        order: None,
     };
 
     let clean_f32_report = PrecisionReport::from_tags(
@@ -562,6 +563,7 @@ fn known_defects_excuse_matched_entries_and_fail_when_stale() {
         kv: None,
         kernel,
         router_row: false,
+        order: None,
     };
     let clean_report = PrecisionReport::from_tags(
         &[
@@ -999,6 +1001,7 @@ fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
         kv: None,
         kernel,
         router_row: false,
+        order: None,
     };
     let clean_f32_report = PrecisionReport::from_tags(
         &[

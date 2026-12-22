@@ -14,6 +14,7 @@
 
 pub use crate::attn_emu::AttnEmu;
 use crate::linear_tap::{uses_q8_32, ActSim};
+use infr_core::emulate::order::ReduceOrder;
 use infr_core::emulate::{self, Unsupported, LO_DIV};
 use infr_core::graph::Graph;
 use infr_core::precision::{
@@ -500,6 +501,10 @@ pub struct Emulation {
     sum_order: SumOrder,
     /// Each Linear's, and each part of a routed-expert FFN's, emulation.
     linears: HashMap<(EntryKey, Part), LinearEmu>,
+    /// The orders the GPU's kernels of each op and part were declared to sum in, ascending, for
+    /// those that declared one. The emulation does not evaluate them: they are what a cache of
+    /// its runs keys by ([`Self::fingerprint`]).
+    orders: HashMap<(EntryKey, Part), Vec<ReduceOrder>>,
     /// Each KV store's source rounding.
     kv_source: HashMap<EntryKey, Round>,
     /// Every op the report filed.
@@ -579,6 +584,12 @@ impl Emulation {
             index,
             why,
         };
+        for &(part, order, _) in &op.orders {
+            let filed = self.orders.entry((key, part)).or_default();
+            if let Err(at) = filed.binary_search(&order) {
+                filed.insert(at, order);
+            }
+        }
         match op.role {
             OpRole::Linear | OpRole::Router => {
                 for &(part, precision, _) in &op.math {
@@ -650,6 +661,13 @@ impl Emulation {
             self.kv_source
                 .iter()
                 .map(|(&k, v)| format!("kv {} {v:?}", key_text(k, None))),
+        );
+        // A line only where an order was filed, so a table with none keeps the text it had before
+        // the orders existed.
+        lines.extend(
+            self.orders
+                .iter()
+                .map(|(&(k, part), v)| format!("order {} {v:?}", key_text(k, Some(part)))),
         );
         lines.extend(self.known.iter().map(|k| format!("known {k:?}")));
         lines.extend(self.graph_forwards.iter().map(|((phase, graph), f)| {

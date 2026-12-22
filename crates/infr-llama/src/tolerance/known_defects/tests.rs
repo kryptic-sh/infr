@@ -41,6 +41,7 @@ fn linear_tag(phase: Phase, index: u32, act: Act, kernel: &'static str) -> Dispa
         kv: None,
         kernel,
         router_row: false,
+        order: None,
     }
 }
 

@@ -13,6 +13,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   without subgroup size control. It used to pin a width there anyway.
 - **`infr_core::emulate::order::Order` gains a `LaneBlocks { lanes, fused }`
   variant.**
+- **`infr_core::precision::DispatchTag` gains a public `order` field and
+  `OpEntry` a public `orders` field**: the order a kernel sums in
+  (`infr_core::emulate::order::ReduceOrder`, new). The int8 `native_mmv_mrow`
+  GEMVs declare it on RDNA2 and RDNA3 under RADV; `Emulation::fingerprint` then
+  holds it, so those runs' cached emulated references are keyed anew. Nothing
+  computes with it yet. `Int8Order`, `Lanes` and `Term` also derive `Hash` and
+  `Ord`.
 - **Replaced `DiffusionGemmaCpuSession`, `DiffusionGemmaVulkanSession` and
   `DiffusionGemmaMetalSession` (`infr_llama::seam::model`) with one generic
   `DiffusionGemmaSession<B>`.**

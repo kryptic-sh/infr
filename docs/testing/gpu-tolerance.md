@@ -286,6 +286,18 @@ dispatches of the same op, and so is such an op none of whose dispatches carried
 a data type: a kernel added without its mark shows instead of reading as one
 without arithmetic.
 
+**The summing order.** A dispatch may also declare the order its kernel sums in
+(`DispatchTag::order`, `infr_core::emulate::order::ReduceOrder`), filed beside
+the precision per op, part and forward (`OpEntry::orders`). Kernels of one part
+that sum in different orders are not a conflict. Only the int8 `native_mmv_mrow`
+builds of at most 8 rows over Q4_0, Q8_0, Q4_K and Q6_K declare one
+(`mmv_mrow_order`: the lane count of the build and the block term), and only on
+a device whose driver's part is measured (`declares_int8_lanes`): RDNA2 and
+RDNA3 under RADV, at 32- or 64-wide subgroups, not on the wave64 path. Every
+other dispatch and device files none. `precision_table::Row::orders` states each
+stem's order again, read from the shader, and `check_tag` refuses a declared
+order its row does not state. Nothing evaluates the order yet (plan 41).
+
 **The data types** (`infr_core::precision::Math`), by the shaders that compute
 in them:
 
@@ -911,20 +923,22 @@ and the CPU reference builds `DenseF32`). The emulated run goes through the
 reference cache like any other (`Oracle::run_emulated`), its key holding a
 digest of the table (`Emulation::fingerprint`, sorted entries as text, whose
 graph ids hash through `DefaultHasher`, which std does not keep stable across
-Rust releases: a toolchain change only misses the cache cold) and the graph
-shape, and nothing the plain reference's keys hold changing, so another table or
-shape misses and the plain entries are not touched; it has its own first-served
-canary. With the cache on, the first run pays one extra CPU reference run per
-configuration and prompt, and the cache gains one entry per prompt,
-configuration and table (tables differ by device and driver, so they are not
-shared across them). An entry holds every scored position's logits, positions
-times vocabulary times four bytes, against the cache's size cap
-(`Limits::DEFAULT`, evicting the least recently used past it, and entries unused
-for three days): a full gate's entries do not fit (more than twice the cap;
-"Measured: the S9 order floor overflows the size cap", below). Without a cache
-(`infr tune check`, which does not use one) every configuration and prompt costs
-one more CPU run, whose distances `infr tune check` logs at debug level only,
-with the other per-prompt values, and does not put in its `--json`.
+Rust releases: a toolchain change only misses the cache cold; an `order` line
+per op and part that declared a summing order, so a table with none keeps the
+text it had) and the graph shape, and nothing the plain reference's keys hold
+changing, so another table or shape misses and the plain entries are not
+touched; it has its own first-served canary. With the cache on, the first run
+pays one extra CPU reference run per configuration and prompt, and the cache
+gains one entry per prompt, configuration and table (tables differ by device and
+driver, so they are not shared across them). An entry holds every scored
+position's logits, positions times vocabulary times four bytes, against the
+cache's size cap (`Limits::DEFAULT`, evicting the least recently used past it,
+and entries unused for three days): a full gate's entries do not fit (more than
+twice the cap; "Measured: the S9 order floor overflows the size cap", below).
+Without a cache (`infr tune check`, which does not use one) every configuration
+and prompt costs one more CPU run, whose distances `infr tune check` logs at
+debug level only, with the other per-prompt values, and does not put in its
+`--json`.
 
 The GPU's distance from the f32 reference and its distance from the emulated
 reference normally differ by a factor of one to three, in either direction (one

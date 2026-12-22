@@ -1,4 +1,5 @@
 use super::*;
+use infr_core::emulate::order::{Int8Order, Lanes, Term};
 use infr_core::precision::{Inconsistent, Int8Act, Math};
 use infr_core::TensorDesc;
 
@@ -51,6 +52,68 @@ fn run(log: &PrecisionLog, m: Mark, kernel: &'static str, reads: &[BufKey], writ
     log.mark_next(m);
     let all: Vec<BufKey> = reads.iter().chain(writes).copied().collect();
     log.dispatched(kernel, &all, writes.len());
+}
+
+/// Only RDNA2 and RDNA3 under RADV, at 32- or 64-wide subgroups, declare the int8 lanes' order:
+/// every other device files none, so its reports and reference cache keys say nothing about it.
+#[test]
+fn only_radv_rdna2_and_rdna3_at_wide_subgroups_declare_int8_orders() {
+    use crate::tuning::tests::{fixture, fixtures};
+    let declaring: Vec<String> = fixtures()
+        .into_iter()
+        .filter(|(_, facts)| declares_int8_lanes(facts))
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(declaring, ["rx7900xtx-radv", "raphael-igpu-radv"]);
+    let xtx = fixture("rx7900xtx-radv");
+    for (subgroup_min, subgroup_max, wave64) in [
+        (16, 64, false),
+        (8, 32, false),
+        (32, 128, false),
+        (0, 0, false),
+        (64, 64, true),
+    ] {
+        let facts = DeviceFacts {
+            subgroup_min,
+            subgroup_max,
+            wave64,
+            ..xtx.clone()
+        };
+        assert!(!declares_int8_lanes(&facts), "{facts:?}");
+    }
+    let log = PrecisionLog::default();
+    log.resolve_orders(&xtx);
+    assert!(log.declares_int8_lanes());
+    log.resolve_orders(&fixture("rx9060xt-radv"));
+    assert!(!log.declares_int8_lanes());
+}
+
+/// A mark with an order keeps it for a dispatcher that re-marks its chunks, and files it beside
+/// the precision.
+#[test]
+fn a_marks_order_is_re_marked_and_filed() {
+    let (g, lin, _) = graph();
+    let log = PrecisionLog::default();
+    log.enable();
+    log.set_phase(Phase::Decode);
+    log.begin_op(&g, 0, &lin);
+    let order = ReduceOrder::Int8Lanes(Int8Order {
+        lanes: Lanes::Strided(64),
+        term: Term::ScaledThenMinusMin,
+    });
+    log.mark_next(Mark::Ordered(int8(Q8_PLAIN), order));
+    let mark = log.pending().expect("marked");
+    run(&log, mark, "first", &[QA], &[Y]);
+    run(&log, mark, "second", &[QA], &[Y]);
+    let tags = log.tags();
+    assert_eq!(tags.len(), 2, "{tags:?}");
+    for t in tags {
+        assert_eq!(
+            (t.prec, t.order),
+            (Some(int8(Q8_PLAIN)), Some(order)),
+            "{t:?}"
+        );
+    }
 }
 
 /// A mark lands on the dispatch after it and no other; the phase, op index and KV formats are
@@ -1135,6 +1198,12 @@ fn a_kv_read_counts_as_declared_only_from_kv_inline() {
     ));
     assert!(!ok("self.math(om::attn_flash(kv, other));", &method));
     assert!(!ok("self.math(om::attn_flash(kv));", &method));
+    // A `self.math_in(..)` line is not read either, so it is refused, even with both KV reads
+    // declared.
+    assert!(!ok(
+        "self.math_in(om::attn_flash(kv, kv), || None);",
+        &method
+    ));
     // A mark split over lines is not read, so it is refused rather than passed.
     assert!(!ok("self.math(om::attn_flash(", &method));
     // Every other line naming `kv` refuses it, whatever it does.
@@ -1216,7 +1285,9 @@ fn every_f16_rounding_kv_read_is_declared() {
             for (name, lines) in users {
                 let mut marks = 0;
                 for m in lines {
-                    if m.contains("self.math(") {
+                    // `kv_from_inline` reads no `self.math_in(..)` line, so one here is refused
+                    // until it does.
+                    if m.contains("self.math(") || m.contains("self.math_in(") {
                         marks += 1;
                         if !kv_from_inline(m, lines) {
                             wrong.push(format!("{name}: {}", m.trim()));
@@ -1234,13 +1305,13 @@ fn every_f16_rounding_kv_read_is_declared() {
     );
 }
 
-/// Every dispatch the recorder records outside its dispatch helpers is marked in its source:
-/// a `self.math(..)`, `self.rounds(..)` or `self.neutral()` since the dispatch before it in
-/// the same method. A dispatch in a `match` arm (`=> self.dispatch…`) shares the mark before
-/// its `match` with the other arms, so it needs one without taking it. A dispatch of a kernel
-/// [`NARROW`] names (in a method it lists, or after a literal it lists) is marked as rounding.
-/// Read off the source because the dispatches a model reaches depend on the device: a GPU run
-/// cannot see them all.
+/// Every dispatch the recorder records outside its dispatch helpers is marked in its source: a
+/// `self.math(..)`, `self.math_in(..)`, `self.rounds(..)` or `self.neutral()` since the dispatch
+/// before it in the same method. A dispatch in a `match` arm (`=> self.dispatch…`) shares the
+/// mark before its `match` with the other arms, so it needs one without taking it. A dispatch of
+/// a kernel [`NARROW`] names (in a method it lists, or after a literal it lists) is marked as
+/// rounding. Read off the source because the dispatches a model reaches depend on the device: a
+/// GPU run cannot see them all.
 #[test]
 fn every_recorder_dispatch_is_marked() {
     #[derive(Clone, Copy, PartialEq)]
@@ -1298,7 +1369,7 @@ fn every_recorder_dispatch_is_marked() {
                 rounding_literal = true;
                 literals_seen += 1;
             }
-            if code.contains("self.math(") {
+            if code.contains("self.math(") || code.contains("self.math_in(") {
                 armed = Armed::Math;
                 continue;
             }

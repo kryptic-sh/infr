@@ -9,6 +9,8 @@
 //! moves the emulated output. Both kernels are cooperative-matrix ones, and their runs pad the
 //! KV caches so the prefill can take them.
 //!
+//! The decode report of ERNIE-4.5-0.3B Q4_K_M files the int8 GEMVs' orders (plan 41 S0b).
+//!
 //! Run: `INFR_DEV=Vulkan0 cargo test -p infr-llama --test gpu_emulated_reference -- --ignored`
 
 #[allow(dead_code, unused_imports)]
@@ -444,4 +446,43 @@ fn the_emulated_three_pass_attention_of_a_gpu_run() {
             }
         )
     });
+}
+
+/// A recorded decode of ERNIE-4.5-0.3B Q4_K_M files the order of every int8 `native_mmv_mrow`
+/// kernel it ran on RDNA2 and RDNA3 under RADV, and no order at all on any other device.
+#[test]
+#[ignore = "requires a Vulkan GPU and the cached ERNIE-4.5-0.3B Q4_K_M"]
+fn the_decode_report_of_a_gpu_run_files_the_int8_gemv_orders() {
+    let Some(case) = forced::open_or_skip("ernie-0.3b-q4") else {
+        return;
+    };
+    let g = gpu_run(&case.model, |_| {}, &case.prompts[1]);
+    let report = g
+        .precision
+        .as_ref()
+        .expect("a Vulkan run reports its precision");
+    let measured = g.device_driver.as_deref() == Some("MESA_RADV")
+        && matches!(g.device_arch, Some("AmdRdna2" | "AmdRdna3"));
+    if !measured {
+        for phase in [&report.prefill, &report.decode] {
+            for op in phase.ops.values().chain(phase.forwards.values()) {
+                assert!(op.orders.is_empty(), "an unmeasured device filed {op:?}");
+            }
+        }
+        return;
+    }
+    let decode = &report.decode;
+    let mut gemvs = 0;
+    for op in decode.ops.values().chain(decode.forwards.values()) {
+        for &(part, _, kernel) in &op.math {
+            if kernel.starts_with("native_mmv_mrow_") {
+                gemvs += 1;
+                assert!(
+                    op.orders.iter().any(|&(p, _, k)| p == part && k == kernel),
+                    "{kernel} filed no order: {op:?}"
+                );
+            }
+        }
+    }
+    assert!(gemvs > 0, "the decode ran no int8 GEMV: {report}");
 }

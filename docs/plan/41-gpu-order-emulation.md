@@ -1,9 +1,9 @@
 # 41 — GPU-order emulation: the emulated reference sums in the GPU's own orders
 
-**Status:** planned; D1 to D3 decided by the owner 2026-12-21 (the
+**Status:** in progress; D1 to D3 decided by the owner 2026-12-21 (the
 recommendations). The plan itself is the owner's decision of 2026-12-20, option
 (c) of `docs/backlog.md` `B-INT8-FLOOR-GPU-SPREAD`; it builds what
-`B-EMU-GPU-REDUCTION-ORDERS` describes. Not started.
+`B-EMU-GPU-REDUCTION-ORDERS` describes. S0a and S0b are done, and S0c is next.
 
 ## Why
 
@@ -94,10 +94,11 @@ on, and `infr_core::emulate` already holds the host roundings both sides share
 (`emulate::quantize` is what the GPU harness and `infr_cpu::emulation` both
 call). The new module holds:
 
-- **descriptors** as plain data: a `ReduceOrder` (name to settle in S0b) with
-  one variant per reduction shape (the lane tree, `Dot8`, the sequential and
-  split-K fma, the coopmat units, the int8 lanes with their block term, the
-  attention shape, the norm's row sum, the quantizer's block sum);
+- **descriptors** as plain data: `ReduceOrder`, with one variant per reduction
+  shape (the lane tree, `Dot8`, the sequential and split-K fma, the coopmat
+  units, the int8 lanes with their block term, the attention shape, the norm's
+  row sum, the quantizer's block sum), added by the slice that first declares
+  each; today only `Int8Lanes`;
 - **evaluators**: the host f32 arithmetic of each descriptor, the code that is
   in the harness today, moved, not rewritten.
 
@@ -119,15 +120,15 @@ module doc: a backend tags a dispatch where it chooses the kernel, never from
 the kernel's name after the fact):
 
 - **The dispatch declares it.** The recorder marks a dispatch with its
-  descriptor where it picks the kernel, beside its `Precision`. `DispatchTag`
-  and `OpEntry::math` carry it; `PrecisionReport` files it per op and per
-  forward as it files the precision.
+  descriptor where it picks the kernel, beside its `Precision`
+  (`Recorder::math_in`). `DispatchTag::order` and `OpEntry::orders` carry it;
+  `PrecisionReport` files it per op and per forward as it files the precision.
+  Kernels of one part that sum in different orders are not a conflict.
 - **The table states it again, independently.** `precision_table::Row` gains the
-  order column, read from the shader, as `order_of` and `int8_order_of` are
-  today. A test holds every dispatch's declared descriptor to its row, as
-  `check_tag` holds the precision. `precision_table` is compiled in production
-  (`lib.rs` has no `cfg` on it; `kernel_precision.rs`'s module doc says it is
-  `#[cfg(test)]`, which is stale), so the recorder can read its column.
+  order column (`Row::orders`, by stem), read from the shader. `check_tag` holds
+  every declared descriptor to it, as it holds the precision; no declared order
+  passes, since an unmeasured device declares none. The recorder does not read
+  the column, so the two stay independent statements.
 - **The other reducing ops enter the report.** `infr_core::precision::classify`
   tags only `OpRole::Linear`, `Router`, `Attention` and `KvWrite`, so a norm's
   or an activation's dispatch is filed nowhere. S2b adds a role for the ops
@@ -155,11 +156,14 @@ A descriptor has two parts:
   reassociation of the inner loop (the `Form` candidates: RADV reassociates
   Q4_K's minimum term where NVIDIA's driver keeps it as written).
 
-The backend resolves the driver's part once per device, from a per-driver table
-in `infr-vulkan` keyed like the existing device scopes (architecture bucket,
-driver, subgroup size; `CoopmatUnit::of` is the precedent). A device or kernel
-with no measured row files `None`, and that op keeps today's behaviour: summed
-in the CPU's order. So an unmodelled device loses nothing it has today.
+The backend resolves the driver's part once per device, in `infr-vulkan`, keyed
+like the existing device scopes (architecture bucket, driver, subgroup size;
+`CoopmatUnit::of` is the precedent). For the int8 lanes the rule is
+`declares_int8_lanes` (`precision.rs`): RADV on RDNA2 or RDNA3, with the whole
+pinnable subgroup range within 32 to 64 and not on the wave64 path, since the
+`native_mmv_mrow` kernels pin no width. A device or kernel with no measured row
+files `None`, and that op keeps today's behaviour: summed in the CPU's order. So
+an unmodelled device loses nothing it has today.
 
 ### How lane layouts enter
 
@@ -230,11 +234,13 @@ What S0a leaves in `infr-vulkan`, and why:
   harness, not evaluator, and stay. The unit tests that need them, or the
   harness's inputs, stay with them.
 
-**S0b.** As "How a kernel declares its order" says. Verification: a CPU test
-that two reports differing only in one op's descriptor fingerprint differently;
-a CPU test that a dispatch declaring a descriptor its row does not hold fails
-the agreement check; a GPU run's report on the XTX lists a descriptor on every
-`native_mmv_mrow` op of ERNIE's decode. This slice too edits crates in
+**S0b.** As "How a kernel declares its order" says, filled for the int8 GEMVs:
+the rows-up-to-8 builds of Q4_0, Q8_0, Q4_K (packed header or not) and Q6_K,
+their residual builds included. Done; its GPU report passes on the XTX and
+Raphael (RADV, Mesa 26.3.2, 2026-12-22):
+`the_decode_report_of_a_gpu_run_files_the_int8_gemv_orders`
+(`crates/infr-llama/tests/gpu_emulated_reference.rs`), which checks a descriptor
+on every `native_mmv_mrow` kernel of ERNIE's decode. The slice edits crates in
 `REFERENCE_CRATES` (`infr-core`, `infr-cpu`), so every cached reference misses
 again.
 
@@ -291,13 +297,12 @@ before S1 starts.
 
 **S1.** Four parts, one loop:
 
-- **Orders for every int8 GEMV build the inventory names.** `int8_order_of`
-  covers the rows=1, `_m4` and `_o4` builds of Q4_0, Q8_0, Q4_K and Q6_K; the
-  `_m16` builds, the residual builds (`_m4_res`, `_o4_m4_res`, and Q4_K's
-  `_o4_m4_res_packed_*` twin) and the other GEMV formats have no entry
-  (`B-S5E-LEFT`). Add an entry for each, read from the shader. A residual build
-  adds the residual after the reduced sum; confirm from its shader that this is
-  the one f32 add the CPU's separate `Add` does.
+- **Orders for every int8 GEMV build the inventory names.** The table states
+  them for the rows-up-to-8 builds of Q4_0, Q8_0, Q4_K and Q6_K, residual ones
+  included (`native_mmv_mrow.comp` adds the residual after the reduced sum, the
+  one f32 add the CPU's separate `Add` does). The `_m16` builds, the
+  fused-quantizer builds and the other GEMV formats state none and declare none:
+  add each the inventory names, read from the shader.
 - **The quantizer's block sums.** `emulate.rs` lists the order of a block's sum
   (`sact`, `slo`) as not reproduced: `quant_q8.comp` sums each block with a
   `subgroupAdd`, the emulation in element order (`Quantized::sum`). The XTX

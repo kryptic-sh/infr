@@ -1,4 +1,5 @@
 use super::*;
+use infr_core::emulate::order::{Int8Order, Lanes, Term};
 use infr_core::precision::{Acc, DispatchTag, Inconsistent, KvRead, Untagged};
 
 const PLAIN: Int8Quant = Int8Quant {
@@ -37,6 +38,7 @@ fn tag(
         kv: None,
         kernel: "k",
         router_row: false,
+        order: None,
     }
 }
 
@@ -685,6 +687,83 @@ fn a_table_filed_by_forward_has_its_own_fingerprint() {
         }
     }
     assert_eq!(by_forward, fp(&two_forwards(int8_linear(), f32l)));
+}
+
+/// An int8 Linear's tag of op `index`, its kernel `kernel` declared to sum over `lanes` lanes.
+fn ordered(index: u32, kernel: &'static str, lanes: Option<usize>) -> DispatchTag {
+    let mut t = tag(
+        Phase::Decode,
+        OpRole::Linear,
+        "Linear",
+        index,
+        Part::Whole,
+        Some(int8_linear()),
+        None,
+    );
+    t.kernel = kernel;
+    t.order = lanes.map(|n| {
+        ReduceOrder::Int8Lanes(Int8Order {
+            lanes: Lanes::Strided(n),
+            term: Term::ScaledThenMinusMin,
+        })
+    });
+    t
+}
+
+fn fingerprint_of(tags: &[DispatchTag]) -> String {
+    Emulation::from_report(&report(tags))
+        .unwrap_or_else(|r| panic!("{r}"))
+        .fingerprint()
+}
+
+/// The order is part of a table's identity where one was filed, and a report that filed none
+/// keys as it did before the orders existed.
+#[test]
+fn an_ops_declared_order_keys_the_cache_and_none_adds_nothing() {
+    let other = ordered(1, "b", Some(64));
+    let of = |lanes| fingerprint_of(&[ordered(0, "a", lanes), other]);
+    let (none, two, four) = (of(None), of(Some(64)), of(Some(16)));
+    assert_ne!(two, four, "two orders of one op must key apart");
+    assert_ne!(none, two);
+    // Without its order lines, a table with orders is the table without them.
+    let strip = |f: &str| {
+        f.lines()
+            .filter(|l| !l.starts_with("order "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let bare = fingerprint_of(&[
+        ordered(0, "a", None),
+        DispatchTag {
+            order: None,
+            ..other
+        },
+    ]);
+    assert_eq!(strip(&two), bare);
+    assert_eq!(strip(&four), bare);
+    assert_eq!(
+        strip(&none).lines().count() + 1,
+        none.lines().count(),
+        "only the other op filed an order: {none}"
+    );
+}
+
+/// Kernels of one part that sum in different orders are not two precisions: the table still
+/// builds, and keeps both orders in one order whichever was filed first.
+#[test]
+fn two_orders_of_one_precision_in_one_op_are_no_conflict() {
+    let tags = [ordered(0, "a", Some(64)), ordered(0, "b", Some(16))];
+    let r = report(&tags);
+    assert!(r.decode.conflicts.is_empty(), "{r}");
+    let entry = &r.decode.ops[&(7, 0)];
+    assert_eq!(entry.orders.len(), 2, "{entry:?}");
+    assert!(r.decode.forwards.is_empty(), "{r}");
+    let print = fingerprint_of(&tags);
+    assert_eq!(print, fingerprint_of(&[tags[1], tags[0]]));
+    let lines: Vec<&str> = print.lines().filter(|l| l.starts_with("order ")).collect();
+    assert_eq!(lines.len(), 1, "{print}");
+    let at = |n: &str| lines[0].find(n).expect(n);
+    assert!(at("Strided(16)") < at("Strided(64)"), "{print}");
 }
 
 /// What [`run_linear`] returns: each forward's output or the first execute's error, and the

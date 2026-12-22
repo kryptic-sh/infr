@@ -649,7 +649,7 @@ pub struct BlockTerm {
 /// that RADV's measured order forces. `I` is the integer dot of the block (the sum of both halves'
 /// for a one-scale format), `s` its scale, `m` and `sA` the minimum and the stored sum. The floor
 /// is this form ([`Term::form`]); `candidates` lists the others a conforming driver may take.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Term {
     /// `acc = (acc + s·dA·I) − m·sA`. The source writes `acc += s·dA·I − m·sA`
     /// (`native_mmv_mrow`'s `f0 * da * float(dp) - f1 * sa`, `native_gemm_mmq_*`'s
@@ -811,7 +811,7 @@ impl Form {
 }
 
 /// How a kernel spreads an output's blocks over its threads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Lanes {
     /// One thread adds every block in order (the tiled GEMMs: each thread owns its outputs).
     Sequential,
@@ -825,10 +825,20 @@ pub enum Lanes {
 
 /// The reduction order of an int8 kernel: how each block's term is formed and added, and over how
 /// many lanes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Int8Order {
     pub lanes: Lanes,
     pub term: Term,
+}
+
+/// The order one dispatch's kernel sums in, as the backend declares it beside the precision
+/// ([`crate::precision::DispatchTag::order`]). It holds the kernel's own part, fixed by its
+/// source; the driver's part (the subgroup add's tree) is why a backend declares it only on the
+/// devices it was measured on. One variant per reduction shape that is declared today.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ReduceOrder {
+    /// The int8 kernels' block terms over their lanes ([`int8_dot_in_order`]).
+    Int8Lanes(Int8Order),
 }
 
 /// The f32 value of one output from its block terms in `order`.

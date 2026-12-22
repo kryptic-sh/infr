@@ -480,6 +480,7 @@ fn the_gate_scores_the_emulated_reference_beside_the_f32_one() {
         kv: None,
         kernel: "k",
         router_row: false,
+        order: None,
     };
     let lin = |act| Precision::Linear {
         act,
@@ -945,6 +946,7 @@ fn quantized_kv_runs_compute_no_extra_orders_and_float_or_int8_runs_every_order(
         kv: None,
         kernel: "k",
         router_row: false,
+        order: None,
     };
     let int8_report = PrecisionReport::from_tags(
         &[int8_tag(Phase::Prefill), int8_tag(Phase::Decode)],

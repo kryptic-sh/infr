@@ -3,9 +3,9 @@
 //! the run recorded, and holds the output to an f64 reference over the operands rounded as the
 //! tag's descriptor says.
 //!
-//! **Why it lives in the crate and not in `tests/`.** [`crate::precision_table`] is test-only
-//! (`#[cfg(test)]`), so an integration test cannot call [`check_tag`], and exposing the table
-//! through a feature would make it public API only for this. The GPU cases are `#[ignore]`d like
+//! **Why it lives in the crate and not in `tests/`.** [`check_tag`] is test-only
+//! (`#[cfg(test)]`), so an integration test cannot call it, and exposing the table through a
+//! feature would make it public API only for this. The GPU cases are `#[ignore]`d like
 //! every GPU test: `INFR_DEV=Vulkan0 cargo nextest run -p infr-vulkan --lib --run-ignored all -E
 //! 'test(kernel_precision)' --test-threads 1 --no-capture`.
 //!
@@ -1821,6 +1821,7 @@ fn tag(kernel: &'static str, prec: Option<Precision>) -> DispatchTag {
         kv: None,
         kernel,
         router_row: crate::precision_table::is_f32_router_kernel(kernel),
+        order: None,
     }
 }
 

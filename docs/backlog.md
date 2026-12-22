@@ -31,8 +31,7 @@ then the biggest speed gaps, then cleanup. A free machine takes its highest
 item; a lower tier does not wait for every item above it.
 
 1. **Unblock:** plan 23's S9 (`intel/tolerance-stack`: the Intel laptop's full
-   accuracy runs are left) and plan 41's S0b (`intel/plan41-s0b`: its GPU checks
-   pass, landing is left); then plan 41's S0c and S1.
+   accuracy runs are left); then plan 41's S0c and S1.
 2. **Accuracy:** `B-MX550-BONSAI2-UB32-DECODE`.
 3. **Biggest speed gaps:** Bonsai against the fork on the discrete AMD cards,
    which no page has (`B-BONSAI-GPU-OPT`); `B-RADV-RDNA3-FLASH-FEW-ROWS`;
@@ -69,14 +68,13 @@ checked on infr-linux-intel-xe1-mx550, 64 on any of the AMD GPUs.
 under `docs/perf/devices/` is edited only by its own machine. Rules for sessions
 are in `AGENTS.md`.
 
-- **mxaddict-pc** (orchestrator). Queue, in order: landing plan 41's S0b; the
-  64-row side of the changed flash tests on the XTX (`B-S5F-LEFT`); the Bonsai
-  benchmark on the XTX at d0, 16k and 32k, `PTQ1_0` and `Q1_0` included; plan
-  41's S0c on both GPUs, then S1 once S0b is on `main`;
-  `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call, 2026-12-20: diagnose the Int8
-  amplification at ub5 and 32k first, re-propose the row only if a fix holds
-  over the whole spread); `B-F16-GEMV-STRUCTURE` S1 (what is left is the routing
-  in `adapter/linear_route.rs`, which this machine edits from now on);
+- **mxaddict-pc** (orchestrator). Queue, in order: the 64-row side of the
+  changed flash tests on the XTX (`B-S5F-LEFT`); the Bonsai benchmark on the XTX
+  at d0, 16k and 32k, `PTQ1_0` and `Q1_0` included; plan 41's S0c on both GPUs,
+  then S1; `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call, 2026-12-20: diagnose
+  the Int8 amplification at ub5 and 32k first, re-propose the row only if a fix
+  holds over the whole spread); `B-F16-GEMV-STRUCTURE` S1 (what is left is the
+  routing in `adapter/linear_route.rs`, which this machine edits from now on);
   `B-DECODE-QUANT-Q8-FUSION`; F16 S2 and S3; a fresh `infr compare --standard`
   baseline on Raphael, whose last sweep is partial, and on the XTX; the RDNA3
   (XTX) `fresh_acc` + fold + few-rows tolerance spread (no entry holds it; what
@@ -3806,7 +3804,7 @@ today; each fails once the card is in `SWITCHED_DEVICES` (plan 23 S9).
   gap on RDNA4.
 - **ERNIE-0.3B Q4 `gpu` and `gpu-ub32` decode:** `kl_max` 1.8416e-2 at position
   36 over 1.7472e-2, emulated offset 6.9887e-3. Not diagnosed. It is an Int8
-  decode, so rerun it once plan 41's S0b and S1 emulate the lane order.
+  decode, so rerun it once plan 41's S1 emulates the lane order.
 
 **Left:** Gemma-3 and the MoE models, which that run did not score; the mixed
 phases, which both AMD generations need before they can switch: a mixed phase

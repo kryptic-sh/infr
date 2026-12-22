@@ -19,6 +19,7 @@
 //! The report changes no verdict: it says what a run computed in, so that bounds can follow the
 //! data type (plan 23).
 
+use crate::emulate::order::ReduceOrder;
 use crate::graph::{Graph, Op};
 use crate::DType;
 use std::collections::BTreeMap;
@@ -514,6 +515,9 @@ pub struct DispatchTag {
     /// arithmetic of its own (a quantize, a split-K reduce, a KV store or dequantize), or one
     /// left unmarked, which is also an [`Untagged`].
     pub prec: Option<Precision>,
+    /// The order the dispatch's kernel sums in, for one the backend declares it for: beside a
+    /// [`prec`](Self::prec) only. `None`: not declared, which says nothing about the order.
+    pub order: Option<ReduceOrder>,
     /// What the dispatch rounded into its output, for one that did no arithmetic of its own.
     pub rounds: Option<Rounds>,
     /// The KV cache format the op read or wrote (one tag per format where K and V differ);
@@ -613,6 +617,9 @@ pub struct OpEntry {
     /// The op's kind, as the graph names it.
     pub name: &'static str,
     pub math: Vec<(Part, Precision, &'static str)>,
+    /// The order each kernel of [`Self::math`] was declared to sum in, for those that declared
+    /// one. Kernels of one part may differ here: that is not a conflict.
+    pub orders: Vec<(Part, ReduceOrder, &'static str)>,
     pub rounds: Vec<(Rounds, &'static str)>,
     pub kv: Vec<DType>,
 }
@@ -624,6 +631,7 @@ impl OpEntry {
             role: t.role,
             name: t.op,
             math: Vec::new(),
+            orders: Vec::new(),
             rounds: Vec::new(),
             kv: Vec::new(),
         }
@@ -638,6 +646,9 @@ impl OpEntry {
         }
         if let Some(p) = t.prec {
             push_unique(&mut self.math, (t.part, p, t.kernel));
+        }
+        if let Some(o) = t.order {
+            push_unique(&mut self.orders, (t.part, o, t.kernel));
         }
         if let Some(r) = t.rounds {
             push_unique(&mut self.rounds, (r, t.kernel));
@@ -655,6 +666,9 @@ impl OpEntry {
         for &m in &other.math {
             push_unique(&mut self.math, m);
         }
+        for &o in &other.orders {
+            push_unique(&mut self.orders, o);
+        }
         for &r in &other.rounds {
             push_unique(&mut self.rounds, r);
         }
@@ -667,6 +681,7 @@ impl OpEntry {
     /// iterate.
     fn sort(&mut self) {
         self.math.sort_unstable();
+        self.orders.sort_unstable();
         self.rounds
             .sort_by_key(|&(r, kernel)| (format!("{r:?}"), kernel));
         self.kv.sort_by_key(|d| format!("{d:?}"));
@@ -726,7 +741,7 @@ pub struct PhaseMath {
     /// What the backend could not place, as `(role, op kind, kernel)` (see [`Untagged`]).
     pub untagged: Vec<(OpRole, &'static str, Option<&'static str>)>,
     /// Each tagged op by its graph ([`graph_id`]) and its index in it: the precision of every
-    /// kernel it ran, over every forward of the run. In a report
+    /// kernel it ran (and its order, where declared), over every forward of the run. In a report
     /// [`merged`](PrecisionReport::merge) over several runs, the union of the runs' ops.
     pub ops: BTreeMap<(u64, u32), OpEntry>,
     /// The ops whose forwards filed different entries (a precision, a rounding, a KV format), by
@@ -1234,6 +1249,7 @@ mod tests {
             kv: None,
             kernel,
             router_row: false,
+            order: None,
         }
     }
 
@@ -1461,6 +1477,7 @@ mod tests {
     /// of one op are a conflict, in different parts they are not; a merge keeps each run's.
     #[test]
     fn ops_are_kept_by_index_and_conflicts_by_part() {
+        use crate::emulate::order::{Int8Order, Lanes, Term};
         let t = |index, part, prec, rounds, kernel| DispatchTag {
             phase: Phase::Prefill,
             role: OpRole::Linear,
@@ -1473,6 +1490,7 @@ mod tests {
             kv: None,
             kernel,
             router_row: false,
+            order: None,
         };
         let f32 = prec(Math::F32, OpRole::Linear);
         let tags = [
@@ -1518,6 +1536,29 @@ mod tests {
         assert_eq!(m.prefill.ops[&(0, 7)].math.len(), 4);
         m.merge(&c);
         assert_eq!(m.prefill.conflicts, vec![(0, 7, Part::ExpertsDown)]);
+        // And each run's orders, sorted, whichever run came first.
+        let lanes = |n| {
+            ReduceOrder::Int8Lanes(Int8Order {
+                lanes: Lanes::Strided(n),
+                term: Term::ScaledThenMinusMin,
+            })
+        };
+        let run = |n, kernel| {
+            let tag = DispatchTag {
+                order: Some(lanes(n)),
+                ..t(7, Part::ExpertsDown, Some(int8(PLAIN)), None, kernel)
+            };
+            PrecisionReport::from_tags(&[tag], &[], &[])
+        };
+        let mut merged = run(64, "b");
+        merged.merge(&run(16, "a"));
+        assert_eq!(
+            merged.prefill.ops[&(0, 7)].orders,
+            vec![
+                (Part::ExpertsDown, lanes(16), "a"),
+                (Part::ExpertsDown, lanes(64), "b")
+            ]
+        );
     }
 
     /// An op whose forwards each declared one precision, but not the same one, is kept forward by
@@ -1537,6 +1578,7 @@ mod tests {
             kv: None,
             kernel,
             router_row: false,
+            order: None,
         };
         let f32 = prec(Math::F32, OpRole::Linear);
         let (a, b, same) = (
@@ -1599,6 +1641,7 @@ mod tests {
             kv: Some(kv),
             kernel,
             router_row: false,
+            order: None,
         };
         let flash = t(Some(attn), None, DType::Q8_0, "flash");
         let deq = t(None, Some(Rounds::KvDequantF16), DType::Q8_0, "dequant");
@@ -1789,6 +1832,7 @@ mod tests {
             kv,
             kernel,
             router_row: false,
+            order: None,
         };
         let attn = prec(Math::F16Operand, OpRole::Attention);
         let tags = [
@@ -1849,6 +1893,7 @@ mod tests {
             kv: None,
             kernel,
             router_row,
+            order: None,
         };
         let router_ok = mk(
             0,

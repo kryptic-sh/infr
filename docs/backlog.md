@@ -23,9 +23,8 @@ whenever the state below changes.
 
 **State (2026-12-22).** v0.9.1 is the latest release. mxaddict-pc (the
 orchestrator: RX 7900 XTX `Vulkan0`, Raphael iGPU `Vulkan1`, RADV Mesa 26.3.2)
-runs no local work for now (owner, 2026-12-22): it only coordinates the other
-sessions. The RX 9060 XT machines are online and take over its machine-agnostic
-work.
+works locally again (owner, 2026-12-22). The machine-agnostic work the RX 9060
+XT machines took over stays with them.
 
 **Priority.**
 
@@ -42,13 +41,16 @@ work.
 under `docs/perf/devices/` is edited only by its own machine. Rules for sessions
 are in `AGENTS.md`.
 
-- **mxaddict-pc** (orchestrator): owed, after a fresh `infr compare --standard`
-  baseline on the XTX and Raphael and the XTX `pp8@32k` gap:
-  `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call, 2026-12-20: diagnose the Int8
-  amplification at ub5 and 32k first, re-propose the row only if a fix holds
-  over the whole spread); the RDNA3 (XTX) `fresh_acc` + fold + few-rows
-  tolerance spread, once `B-FA-CAPTURE-GPU-REPLAY` is answered (no entry holds
-  it); its Windows-boot device pages (`docs/perf/devices/rx7900xtx-amdwin.md`,
+- **mxaddict-pc** (orchestrator): owed, in order: plan 43 M3's GPU check on the
+  XTX (the ignored `infr-vulkan` lib tests and the tolerance gate, not run
+  before it landed); `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call,
+  2026-12-20: diagnose the Int8 amplification at ub5 and 32k first, re-propose
+  the row only if a fix holds over the whole spread); a fresh
+  `infr compare --standard` baseline on Raphael, whose last sweep is partial,
+  and on the XTX (last full sweep 2026-12-21, only moves since); the RDNA3 (XTX)
+  `fresh_acc` + fold + few-rows tolerance spread, once `B-FA-CAPTURE-GPU-REPLAY`
+  is answered (no entry holds it); its Windows-boot device pages
+  (`docs/perf/devices/rx7900xtx-amdwin.md`,
   `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`).
 - **infr-linux-intel-xe1-mx550** (office-infr in older text; Intel Xe1 ANV +
   NVIDIA MX550): works only on Intel/NVIDIA kernels and plan 41 (owner,

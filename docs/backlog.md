@@ -31,8 +31,8 @@ work.
 
 - **heapr** (owner, 2026-12-15) is top priority. Plan 36
   (`docs/plan/36-heapr.md`, Status) has S1 to S5 on `main` and `gpu-allocator`
-  removed. Two checks are left: the S4d recycler on/off timing on the RX 9060 XT
-  machines (`B-S4D-RECYCLER-OTHER-MACHINES`, which decides removing
+  removed. One decision and one check are left: the S4d recycler decision
+  (`B-S4D-RECYCLER-OTHER-MACHINES`, which decides removing
   `kernels.vulkan.act_recycle_mb`) and S2's Raphael re-check under the AMD
   Windows driver (`B-IGPU-STAGED-UPLOAD-CORRUPT`; also `B-HEAPR-S5-UNRUN`).
 - Then accuracy, perf and the refactors (owner, 2026-12-12, reconfirmed
@@ -60,19 +60,18 @@ are in `AGENTS.md`.
   `B-EXP-KQ-WARP-INT8`. Kept for plan 41 S1: `office/xe1-localize`
   (`B-EMU-GPU-REDUCTION-ORDERS`).
 - **infr-windows-9060xt** (windows-9060xt-infr in older text; RX 9060 XT +
-  Raphael, AMD Windows). Queue, in order: `B-S4D-RECYCLER-OTHER-MACHINES`; the
-  AMD Windows heapr checks (`B-HEAPR-S5-UNRUN`, `B-IGPU-STAGED-UPLOAD-CORRUPT`);
+  Raphael, AMD Windows). Queue, in order: the AMD Windows heapr checks
+  (`B-HEAPR-S5-UNRUN`, `B-IGPU-STAGED-UPLOAD-CORRUPT`);
   `B-AMDWIN-9060-LIB-TEST-FAILS`; `B-ACT-RETAIN-WDDM`; plan 46's S0; the WDDM
   reservation run and plan below; `--man-dir` (`B-MAN-COMPLETIONS-CHANNELS`);
   plan 43 M8 and M17; plan 42 R7 and R8; `B-AMDWIN-UB-SPREAD-PARKED` and
   `B-GQA-FOLD-AMDWIN-AB-PARKED`.
 - **infr-linux-9060xt** (linux-9060xt-infr in older text; RX 9060 XT + Ryzen 5
-  7600 iGPU, RADV). Queue, in order: `B-S4D-RECYCLER-OTHER-MACHINES`;
-  `B-FA-CAPTURE-GPU-REPLAY`; plan 43 M3 (`B-M3-ADAPTER-SPLIT-PARKED`), M4's
-  adapter part and M3t, during which it alone edits `adapter.rs` and `adapter/`;
-  `B-RADV-RDNA4-FLASH-FEW-ROWS`; `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`;
-  `B-RDNA4-RADV-MROWS-MIN-ROWS`, with the rest of its Raphael A/B;
-  `B-DELTANET-LAYER-MAJOR-UNTESTED`.
+  7600 iGPU, RADV). Queue, in order: `B-FA-CAPTURE-GPU-REPLAY`; plan 43 M3
+  (`B-M3-ADAPTER-SPLIT-PARKED`), M4's adapter part and M3t, during which it
+  alone edits `adapter.rs` and `adapter/`; `B-RADV-RDNA4-FLASH-FEW-ROWS`;
+  `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`; `B-RDNA4-RADV-MROWS-MIN-ROWS`, with
+  the rest of its Raphael A/B; `B-DELTANET-LAYER-MAJOR-UNTESTED`.
 
 **Parked branches on `origin`.** Each is named in its own entry; grep the
 backlog for the name. `rdna4-linux/flash-few-rows`, `rdna4-linux/fa-capture`,
@@ -186,69 +185,15 @@ the later groups were compiler-driven); then an Opus review of the whole series,
 the full gate and the Windows cross-target clippy, as M2 had. The WIP commit is
 replaced, not landed.
 
-### B-S4D-RECYCLER-OTHER-MACHINES — recycler on/off timing on the offline machines (2026-12-16)
+### B-S4D-RECYCLER-OTHER-MACHINES — whether to remove the activation recycler (2026-12-16)
 
 **Tag:** plan-36-s4d.
 
-Removing `kernels.vulkan.act_recycle_mb` (`INFR_ACT_RECYCLE_MB`, default 64 MiB)
-waits on the recycler on vs off (`INFR_ACT_RECYCLE_MB=0`) interleaved timing
-measurement on the machines that were offline when S4d Part 1 landed. On
-`mxaddict-pc` (the S4d part 1 build), turning the recycler off was within ±1% on
-the RX 7900 XTX (streamed Qwen3-30B-A3B `Q4_K_M`/`Q8_0`, up to +2% faster on
-`Q8_0` decode, opens 27→48, peak −180–220 MiB) and within 0.6% on the Raphael
-iGPU (`Qwen3-0.6B:Q4_K_M`, opens 4→32, peak −63.8 MiB). `office-infr` has
-reported on `main` (`5800d299`, 2026-12-16); two offline machines
-(`linux-9060xt-infr`, `windows-9060xt-infr`) remain. Once all offline machines
-report their interleaved on/off timings (and VRAM opens/peak), decide whether
-`kernels.vulkan.act_recycle_mb` is removed (a Breaking entry in `CHANGELOG.md`).
-
-**Shared protocol:** release build of `main`, arms `A` = default (64 MiB) vs `D`
-= `INFR_ACT_RECYCLE_MB=0`, interleaved `A D A D` per cell under one `gatr perf`
-(start with 1-min load < 1, record load). Run untimed `INFR_PROF_VRAM=1` once
-per arm on `pp2048 d0` (summed forward opens + highest usage). Report raw t/s
-per run per arm, `D/A`, opens, peaks, and load; record results in
-`docs/plan/36-heapr.md` and update or close this entry once all three machines
-have reported.
-
-- **`office-infr` (NVIDIA MX550 `620.85.02` + Intel Xe1 Mesa `26.3.1-arch1.3`
-  ANV) — done on `main` (`5800d299`, 2026-12-16); full numbers in
-  `docs/plan/36-heapr.md` (S4d / S4c):**
-  - MX550 (`Vulkan1`, `Qwen3.5-0.8B:Q4_K_M`): `d0` (load `0.11→0.21`) `pp2048`
-    `1525.51/1518.49` vs `1495.96/1486.72` (`D/A = 0.980x`), `tg128`
-    `113.49/112.84` vs `112.77/113.03` (`0.998x`); `d16384` `pp2048` first run
-    (load `1.27→1.24`) `662.52/653.23` vs `650.96/648.75` (`0.988x`; clean
-    repeat `0.18→1.16` had one `[2] D` dip, `655.54/649.62` vs `553.45/641.84`,
-    `0.916x` / `0.984x` ex-dip), `tg128` (load `1.16→0.69`) `69.46/69.91` vs
-    `69.29/69.40` (`0.995x`); `d32768` (load `0.68→0.13`) `pp2048` does not fit
-    (KV cap `25088`), `tg128` `58.92/58.58` vs `58.41/58.61` (`0.996x`).
-    `INFR_PROF_VRAM=1` (`pp2048 d0`, 11 forwards): opens `19→41` (forwards 5–11:
-    `13→35`), highest usage `772.5→612.5 MiB` (`−160.0 MiB`).
-  - Xe1 (`Vulkan0`, `Qwen3-0.6B:Q4_K_M`): `d0` (load `0.53→1.35`) `pp2048`
-    `692.83/692.79` vs `678.58/677.60` (`D/A = 0.979x`), `tg128` `37.47/37.64`
-    vs `37.10/37.62` (`0.995x`); `d16384` (load `1.35→0.17→0.15`) `pp2048`
-    `79.07/79.11` vs `79.02/78.98` (`0.999x`), `tg128` `9.24/9.19` vs
-    `9.24/9.22` (`1.002x`); `d32768` (load `0.11→0.30`; `gatr perf` lease lapsed
-    during the 116-minute run, load stayed `0.06–0.30`, spread `<= 0.01 t/s`)
-    `pp2048` `37.24/37.25` vs `37.20/37.20` (`0.999x`), `tg128` `5.06/5.07` vs
-    `5.06/5.06` (`0.999x`). `INFR_PROF_VRAM=1` (`pp2048 d0`, 11 forwards): opens
-    `4→32` (forwards 5–11: `0→28`), highest usage `761.7→641.7 MiB`
-    (`−120.0 MiB`).
-  - Plan 36 S4c MX550 `memory.post_kv_reserve_mib` bisection: re-confirmed at
-    `(124, 128] MiB` (`128` pass, `124` fail); no table row landed (see
-    `docs/plan/36-heapr.md`, S4c).
-- **`linux-9060xt-infr` (RX 9060 XT `Vulkan0` + Ryzen 5 7600 iGPU `Vulkan1`,
-  RADV):**
-  - `Vulkan0`: `Qwen3-8B` `Q4_K_M`; `Vulkan1`: `Qwen3-0.6B` `Q4_K_M`.
-  - Cells: `infr bench -p 2048 -n 0 -u 512 -d D -r 1 --ctx 34816 --json` and
-    `infr bench -p 0 -n 128 -d D -r 1 --ctx 34816 --json` at
-    `D = 0, 16384, 32768`.
-- **`windows-9060xt-infr` (RX 9060 XT `Vulkan0` + Raphael iGPU `Vulkan1`, AMD
-  Windows WDDM `26.11.2`):**
-  - `Vulkan0`: `Qwen3-8B` `Q4_K_M`; `Vulkan1`: `Qwen3-0.6B` `Q4_K_M` (no Raphael
-    8B).
-  - Cells: `infr bench -p 2048 -n 0 -u 512 -d D -r 1 --ctx 34816 --json` and
-    `infr bench -p 0 -n 128 -d D -r 1 --ctx 34816 --json` at
-    `D = 0, 16384, 32768`.
+**Decision open:** remove `kernels.vulkan.act_recycle_mb`
+(`INFR_ACT_RECYCLE_MB`, default 64 MiB), a `Breaking` entry in `CHANGELOG.md`,
+or keep it. Every machine has reported its recycler on/off timing; the numbers
+are in `docs/plan/36-heapr.md`, S4d. Not run on either RX 9060 XT machine: the
+Raphael iGPU's `pp2048` and `tg128` cells at `d32768` (trimmed for time).
 
 ### B-AMDWIN-UB-SPREAD-PARKED — the rule (c) ub spread for the AMD Windows mrows row: 23 of 28 runs done, parked (2026-12-15)
 

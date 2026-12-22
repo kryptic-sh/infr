@@ -105,8 +105,8 @@ Then:
   them; the sessions rebase onto it. A slice whose review finds a problem it
   cannot fix within the sitting is dropped and redone, rather than holding the
   file frozen. Plans with open work in these files: 23 (S10), 39 (Metal
-  `exec.rs`) and 41 (from S0a), and `B-S4D-RECYCLER-OTHER-MACHINES`, whose
-  timing check can still remove `kernels.vulkan.act_recycle_mb` and so edit
+  `exec.rs`) and 41 (from S0a), and `B-S4D-RECYCLER-OTHER-MACHINES`, whose open
+  decision can still remove `kernels.vulkan.act_recycle_mb` and so edit
   `pool.rs` and `lib.rs` of `infr-vulkan` and the config files. The orchestrator
   checks each before a slice.
 

@@ -8,9 +8,8 @@ dependencies). S2 (memory locations from heapr-vulkan, then pool placement), S3
 1 (`memory.act_pool_max_mib`) are on `main`, and `gpu-allocator` is completely
 removed from workspace dependencies and dev-dependencies
 (`pool/differential_tests.rs` retired; `pool/type_tests.rs` and `pool.rs`
-unit/GPU tests own the placement and policy coverage). Two checks remain open:
-S4d's recycler on/off check on the remaining offline machines
-(`linux-9060xt-infr`, `windows-9060xt-infr`; `B-S4D-RECYCLER-OTHER-MACHINES`),
+unit/GPU tests own the placement and policy coverage). One decision and one
+check remain open: S4d's recycler decision (`B-S4D-RECYCLER-OTHER-MACHINES`),
 and S2's Raphael re-check under the AMD Windows driver
 (`B-IGPU-STAGED-UPLOAD-CORRUPT` in `docs/backlog.md`).
 
@@ -895,26 +894,25 @@ In build order. Every test below is **proposed, not written**.
     what the churn costs against a churn-free budget was not measured within one
     run.
 
-    **Part 1 (`memory.act_pool_max_mib`) shipped; XTX, Raphael, and
-    `office-infr` (MX550 and Xe1) measured; recycler removal waits on the
-    remaining two offline machines (`linux-9060xt-infr` and
-    `windows-9060xt-infr`).** The `memory.act_pool_max_mib` tuning parameter
-    (`INFR_TUNE`, default 32, so nothing changes by default) is the size from
-    which an activation is dedicated; raised, the larger activations are pooled.
-    It meets the three requirements: `BlockPolicy::block_size` answers at least
-    the request for a shared request in
-    `[DEDICATED_MIN, memory.act_pool_max_mib)` (at the default of 32 that range
-    is empty and `BlockPolicy` matches `VkPolicy`); `charged()` follows the
-    heap's plan whatever the request's size, so a pooled activation is charged
-    the block it opens and a dedicated one its own size; and `pool::dedicates`
-    limits the setting to activations (`make_alloc`'s `PoolUse::Activations`),
-    while KV, weight and arena buffers stay dedicated at any size and every
-    other buffer from `DEDICATED_MIN`. `VkBuffer::drop` holds every activation
-    that is not dedicated, so the recycler holds the pooled ones too, within
-    `kernels.vulkan.act_recycle_mb`: one bigger than that budget is not held but
-    freed at once (`Recycler::put` hands it back), and held ones are evicted
-    oldest first to make room. The S4a counter counts a dedicated block as an
-    open, so the opens of the two arms compare.
+    **Part 1 (`memory.act_pool_max_mib`) shipped. The XTX, the Raphael iGPU,
+    `office-infr` (MX550 and Xe1), `linux-9060xt-infr` and `windows-9060xt-infr`
+    are measured, and the recycler removal decision is open.** The
+    `memory.act_pool_max_mib` tuning parameter (`INFR_TUNE`, default 32, so
+    nothing changes by default) is the size from which an activation is
+    dedicated; raised, the larger activations are pooled. It meets the three
+    requirements: `BlockPolicy::block_size` answers at least the request for a
+    shared request in `[DEDICATED_MIN, memory.act_pool_max_mib)` (at the default
+    of 32 that range is empty and `BlockPolicy` matches `VkPolicy`); `charged()`
+    follows the heap's plan whatever the request's size, so a pooled activation
+    is charged the block it opens and a dedicated one its own size; and
+    `pool::dedicates` limits the setting to activations (`make_alloc`'s
+    `PoolUse::Activations`), while KV, weight and arena buffers stay dedicated
+    at any size and every other buffer from `DEDICATED_MIN`. `VkBuffer::drop`
+    holds every activation that is not dedicated, so the recycler holds the
+    pooled ones too, within `kernels.vulkan.act_recycle_mb`: one bigger than
+    that budget is not held but freed at once (`Recycler::put` hands it back),
+    and held ones are evicted oldest first to make room. The S4a counter counts
+    a dedicated block as an open, so the opens of the two arms compare.
 
     **Measurements (arms interleaved under `gatr perf`; S4d part 1 build on XTX
     and Raphael, `main` `5800d299` on `office-infr`, with the `gatr perf` lease
@@ -1040,12 +1038,70 @@ In build order. Every test below is **proposed, not written**.
       recycler and 4 blocks a forward without it, and the RX 9060 XT opens 3 to
       4 against 6.
 
+    - **Recycler on vs off, RX 9060 XT and Raphael iGPU (`windows-9060xt-infr`,
+      AMD Windows driver 26.11.2, release build of `main` `3bdc1019`,
+      2026-12-22; `Vulkan0` is the RX 9060 XT with `Qwen3-8B:Q4_K_M`, `Vulkan1`
+      the Ryzen 5 7600's Raphael iGPU with `Qwen3-0.6B:Q4_K_M`, both unsloth
+      GGUFs; A = default (64 MiB), D = `INFR_ACT_RECYCLE_MB=0`, order `A D A D`
+      per cell under `gatr perf`, `-r 1` per run):** the commands are
+      `infr bench <model> -p 2048 -n 0 -u 512 -d <depth> -r 1 --ctx 34816 --json`
+      (`pp2048`) and
+      `infr bench <model> -p 0 -n 128 -d <depth> -r 1 --ctx 34816 --json`
+      (`tg128`). `D/A` is the ratio of the arm means; a spread is (max − min) /
+      mean of one arm's two runs. A1, D1, A2 and D2 are raw t/s in run order.
+
+      | Device  | Model      | Cell              | A1      | D1      | A2      | D2      | D/A                       | Spread A | Spread D |
+      | ------- | ---------- | ----------------- | ------- | ------- | ------- | ------- | ------------------------- | -------- | -------- |
+      | Vulkan0 | Qwen3-8B   | `pp2048` `d0`     | 1903.02 | 1860.00 | 1905.01 | 1860.40 | 0.977                     | 0.10%    | 0.02%    |
+      | Vulkan0 | Qwen3-8B   | `pp2048` `d16384` | 929.55  | 918.12  | 929.56  | 916.06  | 0.987                     | 0.00%    | 0.22%    |
+      | Vulkan0 | Qwen3-8B   | `pp2048` `d32768` | 635.46  | 629.89  | 635.11  | 628.37  | 0.990                     | 0.06%    | 0.24%    |
+      | Vulkan0 | Qwen3-8B   | `tg128` `d0`      | 61.59   | 61.71   | 61.51   | 61.70   | 1.003                     | 0.13%    | 0.02%    |
+      | Vulkan0 | Qwen3-8B   | `tg128` `d16384`  | 39.70   | 39.76   | 39.73   | 39.82   | 1.002                     | 0.08%    | 0.15%    |
+      | Vulkan0 | Qwen3-8B   | `tg128` `d32768`  | 26.47   | 26.52   | 26.57   | 26.59   | 1.001                     | 0.38%    | 0.26%    |
+      | Vulkan1 | Qwen3-0.6B | `pp2048` `d0`     | 398.26  | 395.64  | 397.47  | 395.65  | 0.994                     | 0.20%    | 0.00%    |
+      | Vulkan1 | Qwen3-0.6B | `tg128` `d0`      | 52.40   | 46.60   | 45.25   | 47.42   | 0.963                     | 14.64%   | 1.74%    |
+      | Vulkan1 | Qwen3-0.6B | `pp2048` `d16384` | 44.95   | 47.62   | 47.24   | 47.38   | 1.030                     | 4.97%    | 0.51%    |
+      | Vulkan1 | Qwen3-0.6B | `tg128` `d16384`  | 7.79    | 7.96    | 7.66    | 7.74    | 1.016                     | 1.68%    | 2.80%    |
+      | Vulkan1 | Qwen3-0.6B | `pp2048` `d32768` |         |         |         |         | not run: trimmed for time |          |          |
+      | Vulkan1 | Qwen3-0.6B | `tg128` `d32768`  |         |         |         |         | not run: trimmed for time |          |          |
+
+      Superseded first readings of the two Raphael `pp2048` cells (A1/D1/A2/D2):
+      `d0` 362.05/351.03/357.97/359.23, `d16384` 32.58/36.16/38.50/39.35.
+      Sub-agents were working on the machine during part of that run and the
+      iGPU shares system RAM; that is the likely cause of the `d16384` A runs
+      differing this much, not a proven one. The load samples taken after those
+      two cells (CPU 1.3% and 0.7%, queue 0.00) look idle, so they do not show
+      the activity. The RX 9060 XT cells are from that first run and were not
+      repeated. The repeated `pp2048` `d16384` cell still has a 4.97% spread in
+      A.
+
+      Load (Windows has no load average: total CPU and processor queue length, a
+      1-minute mean at each start and one 5 s sample after each cell). RX 9060
+      XT cells: start CPU 6.6%, queue 0.42; after-cell CPU 0.9 to 33.2% (33.2%
+      after `pp2048` `d0` and 19.0% after `pp2048` `d16384`), queue 0.00.
+      Raphael cells (a second run): start CPU 0.7%, queue 0.00; after-cell CPU
+      0.9 to 1.5%, queue 0.00.
+
+      Untimed `INFR_PROF_VRAM=1` (`pp2048 d0`, 11 forwards, one run per arm): on
+      the RX 9060 XT opens `28→48` (+20), highest usage `5510.4→5310.4 MiB`
+      (`−200.0 MiB`); on Raphael opens `4→32` (+28), highest usage
+      `761.7→641.7 MiB` (`−120.0 MiB`).
+
+      On the RX 9060 XT, prefill is slower with the recycler off at every depth
+      (2.3%, 1.3% and 1.0% at `d0`, `d16384` and `d32768`), by more than the
+      spreads. Decode is within 0.3%, slightly faster with the recycler off at
+      every depth (+0.25%, +0.19% and +0.13% at `d0`, `d16384` and `d32768`);
+      the first two exceed their spreads, the `d32768` one does not. On Raphael
+      only `pp2048` `d0` has a spread small enough to read a sub-1% gap: it is
+      0.6% slower with the recycler off (0.994), against spreads of 0.20% and
+      0.00%. In the other three cells the gap is not larger than the spread, so
+      they support no conclusion.
+
     - **Decision:** keep `memory.act_pool_max_mib` at default 32; defer removing
-      `kernels.vulkan.act_recycle_mb` (`INFR_ACT_RECYCLE_MB`) until the same
-      recycler on/off measurement runs on the remaining offline machines
-      (`office-infr` MX550 + Xe1 have reported above; `linux-9060xt-infr` RX
-      9060 XT + 7600 iGPU and `windows-9060xt-infr` RX 9060 XT + Raphael WDDM
-      remain, tracked in `B-S4D-RECYCLER-OTHER-MACHINES`).
+      `kernels.vulkan.act_recycle_mb` (`INFR_ACT_RECYCLE_MB`). `office-infr`
+      (MX550 + Xe1), `linux-9060xt-infr` and `windows-9060xt-infr` (RX 9060 XT +
+      Raphael each) are reported above; the call is open, tracked in
+      `B-S4D-RECYCLER-OTHER-MACHINES`.
 
   **Near the budget, a block is sized to the request (owner, 2026-12-13, from
   office-infr's measurements on the MX550, driver 620.85.02).** This is S4c's

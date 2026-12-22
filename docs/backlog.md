@@ -59,8 +59,8 @@ are in `AGENTS.md`.
 - **windows-9060xt-infr** (RX 9060 XT + Raphael, AMD Windows). Queue, in order:
   `B-S4D-RECYCLER-OTHER-MACHINES`; the AMD Windows heapr checks
   (`B-HEAPR-S5-UNRUN`, `B-IGPU-STAGED-UPLOAD-CORRUPT`);
-  `B-AMDWIN-9060-LIB-TEST-FAILS`; the WDDM budget probe below; plan 43 M8 and
-  M17; plan 42 R7 and R8; `B-AMDWIN-UB-SPREAD-PARKED` and
+  `B-AMDWIN-9060-LIB-TEST-FAILS`; the WDDM reservation run and plan below; plan
+  43 M8 and M17; plan 42 R7 and R8; `B-AMDWIN-UB-SPREAD-PARKED` and
   `B-GQA-FOLD-AMDWIN-AB-PARKED`.
 - **linux-9060xt-infr** (RX 9060 XT + Ryzen 5 7600 iGPU, RADV). Queue, in order:
   `B-S4D-RECYCLER-OTHER-MACHINES`; `B-FA-CAPTURE-GPU-REPLAY`; plan 43 M3
@@ -105,8 +105,13 @@ unconfirmed and stay until someone with that hardware runs exl3.
 - **WDDM budget (2026-12-13):** replace the fixed `memory.wddm_budget_pct` with
   a budget read from DXGI (`IDXGIAdapter3::QueryVideoMemoryInfo`), with
   `SetVideoMemoryReservation` and the budget-change notification, the adapter
-  matched by LUID. windows-9060xt probes first; a plan follows the probe. Until
-  then `memory.wddm_budget_pct` stays in effect; NVIDIA and Intel in
+  matched by LUID. The probe ran on both AMD Windows devices
+  ([`perf/vulkan-uma-memory.md`](perf/vulkan-uma-memory.md), "The WDDM
+  video-memory budget probe"). Left, on windows-9060xt: one fill with a
+  reservation held, to see whether it stops the budget contracting, then the
+  plan. On the RX 9060 XT `heapBudget` equalled DXGI's figure, so the plan puts
+  to the owner whether DXGI is needed beyond the notification. Until then
+  `memory.wddm_budget_pct` stays in effect; NVIDIA and Intel in
   `B-WDDM-CAP-NVIDIA-INTEL`.
 - PQ2_0M KV cache: `docs/plan/38-pq2_0m-kv-cache.md`. Native CUDA, ROCm and MLX
   backends: `B-NATIVE-BACKENDS-LATER`.

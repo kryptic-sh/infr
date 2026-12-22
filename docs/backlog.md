@@ -8274,17 +8274,26 @@ filter on `coopmat_f16`).
   natively there; the fork's other wave64-native kernels (`a1f58563b` and
   follow-ups) are plan 10's S6 onwards. Speed on GCN is not measured.
 
-### B-SG-GEMV-SPEC-UNTIMED — the specialized subgroup GEMV is untimed, and unchecked off RADV Raphael (2026-12-22)
+### B-SG-GEMV-WIDTHS — the specialized subgroup GEMV: the RX 7900 XTX check, GCN, and width 8 on the Xe1 (2026-12-22)
 
-**Tag:** vulkan · perf · accuracy · **Blocked on:** timing runs; the other GPUs
+**Tag:** vulkan · perf · accuracy · **Blocked on:** the RX 7900 XTX; a GCN owner
 
 `native_gemv_sg` takes its width by specialization constant
 (`docs/kernel-tuning.md`, "Subgroup width and rows of a `params.glsl` kernel",
-which also says how "no slower" is shown). Open: that check on every driver but
-RADV on Raphael, whose machine code is compared (at width 32 identical; native
-64 differs from the emulation it replaces on the wave64 path and is untimed);
-widths 8 and 16; the `sg_gemv` cases and `measure_reduction_orders` on a driver
-other than RADV on Raphael. The rest is plan 10's S4 row.
+which says how "no slower" is shown and what each driver gave). Open:
+
+- **The RX 7900 XTX under RADV:** its `sg_gemv` cases, plainly and with
+  `INFR_FORCE_WAVE64=1`, and the machine code of the old and new builds.
+- **A wave64-only card (GCN).** Native 64 is its default for this kernel and is
+  timed on none. Under AMD's Windows driver the RX 9060 XT lost 13 to 15% with
+  it on the forced path; `gemv_sg.width=32` runs the emulation to compare with.
+- **Width 8 on the Xe1.** `decode_gemv_bw` at the default 2 rows reads 13 to 22%
+  more GB/s than width 16 on every shape the default route takes (12288x4096:
+  13.23 against 11.56), 32 reads 34 to 58% less, and at 4 or 8 rows 8 wins on
+  few shapes. Next: a model-level A/B of `gemv_sg.width=8`, then a row.
+- **`decode_gemv_bw` on a small card:** it panics on the VRAM budget on the
+  MX550 (each column holds its own 200 MB of weights), and prints whole GB/s,
+  which hides several percent there.
 
 By default the route reaches this kernel in routed-expert Q6_K models on the RX
 7900 XTX, RX 9060 XT and Raphael (`mmv_mw.moe_float` is on), only for streamed

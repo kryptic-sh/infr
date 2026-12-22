@@ -2365,8 +2365,33 @@ with and without the residual:
 - On the wave64 path the old default was the 32-lane emulation and the new one
   is native 64. Its code has 4 to 16 fewer instructions, all scalar mask moves,
   the same vector registers, loads, multiplies and branches, no scratch use, and
-  the row loop stays unrolled. It has not been timed, and no other driver's code
-  has been compared (plan 10's S4 row names them).
+  the row loop stays unrolled. It has not been timed there.
+
+**The other drivers** (2026-12-22, `d60f5658` or the builds of `4a7b1800`
+against `99864cb4`; the `sg_gemv` cases pass on each, at every width the GPU can
+pin):
+
+| GPU, driver                     | Default width                                                                                            | Native 64 under `INFR_FORCE_WAVE64=1` against the emulated 32 |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| RX 9060 XT, RADV (Mesa 26.3.1)  | 32: identical code, rows 2, 4, 8                                                                         | faster, below                                                 |
+| RX 9060 XT, AMD Windows 26.11.2 | 32: level, below                                                                                         | slower, below                                                 |
+| Xe1 (RPL-U), Mesa ANV           | 16: identical code at rows 2, and at 4 and 8 once the binding-table slots are renumbered; the same at 32 | cannot pin 64                                                 |
+| MX550, NVIDIA 620.85.02         | 32: `decode_gemv_bw` medians within -0.2% to +0.8%, spread up to 2.1%                                    | cannot pin 64                                                 |
+
+Decode, tg128, `INFR_TUNE=mmv_mw.decode_int8@q6_k=false`, under `gatr perf`,
+builds alternated, old then new in t/s:
+
+| GPU, driver, model                     | Path          | d0              | d16384        | d32768        |
+| -------------------------------------- | ------------- | --------------- | ------------- | ------------- |
+| RX 9060 XT, RADV, Qwen3-1.7B Q6_K      | forced wave64 | 171.01 / 174.94 | 83.82 / 86.29 | 53.89 / 54.19 |
+| RX 9060 XT, AMD Windows, Qwen3-8B Q6_K | default       | 38.38 / 38.37   | 29.27 / 29.27 | -             |
+| RX 9060 XT, AMD Windows, Qwen3-8B Q6_K | forced wave64 | 36.07 / 30.58   | 27.83 / 24.22 | -             |
+
+The Windows loss on the forced path holds nothing back: the card runs 32, and
+the switch is for tests. Whether a wave64-only card loses the same way under
+that driver is open (`B-SG-GEMV-WIDTHS`). Off RADV, neither reading of the sums
+matches bit for bit (AMD's Windows driver matches the fused one at width 64 on
+one of two shapes); the fused one is the closer on the Xe1 and the MX550.
 
 **No conversion costs speed.** At the values a device runs today, the converted
 kernel must be no slower than the build it replaces. If it is slower, the kernel
@@ -2414,7 +2439,8 @@ INFR_DEV=<dev> <dump variables> gatr job -- cargo nextest run -p infr-vulkan \
 - RADV: `RADV_DEBUG=shaders,nocache`; compare the text from `disasm:` to
   `s_endpgm` under each marker, without the `;` comments.
 - ANV (Intel): `INTEL_DEBUG=cs MESA_SHADER_CACHE_DISABLE=true`; compare the
-  `Native code for` listing under each marker. Not tried here.
+  `Native code for` listing under each marker, after renaming the `bti(N)`
+  slots, which are also the last byte of the send descriptor.
 - NVIDIA and AMD's Windows driver: no dump method is known here. Go straight to
   timing.
 

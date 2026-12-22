@@ -56,6 +56,14 @@ item; a lower tier does not wait for every item above it.
 check is left, on a Raphael with the separate 256 MiB heap under the AMD Windows
 driver (`B-IGPU-STAGED-UPLOAD-CORRUPT`; also `B-HEAPR-S5-UNRUN`).
 
+**Kernel slices of plans 10 and 16** (owner, 2026-12-22: move faster). A slice
+is the kernels, their precision rows and their per-kernel tests, with no
+routing, so several machines write them at once, each owning the shader files it
+names. It lands off by default, once its accuracy cases pass on one of our GPUs
+with the width or the lineup forced; speed is measured later. Plan 10's S3 comes
+first; the orchestrator splits the rest then. Widths 8 and 16 are checked on
+infr-linux-intel-xe1-mx550, 64 on any of the AMD GPUs.
+
 **Machines.** One orchestrating session decides what each does; a device page
 under `docs/perf/devices/` is edited only by its own machine. Rules for sessions
 are in `AGENTS.md`.
@@ -69,7 +77,8 @@ are in `AGENTS.md`.
   the Int8 amplification at ub5 and 32k first, re-propose the row only if a fix
   holds over the whole spread); `B-F16-GEMV-STRUCTURE` S1 (kernels and precision
   rows first, then the routing in `adapter/linear_route.rs`, which this machine
-  edits from now on); the `PTQ1_0` and `Q1_0` int8 tiers;
+  edits from now on); plan 10's S3, the width mechanism, which edits no adapter
+  file and so does not wait for M3t; the `PTQ1_0` and `Q1_0` int8 tiers;
   `B-DECODE-QUANT-Q8-FUSION`; F16 S2 and S3; a fresh `infr compare --standard`
   baseline on Raphael, whose last sweep is partial, and on the XTX; the RDNA3
   (XTX) `fresh_acc` + fold + few-rows tolerance spread, once
@@ -96,12 +105,10 @@ are in `AGENTS.md`.
   7600 iGPU, RADV). Queue, in order: plan 43 M3's GPU check, M4's adapter part
   and M3t, during which it alone edits `adapter.rs` and `adapter/` (but for
   `linear_route.rs`, mxaddict-pc's); `B-FA-CAPTURE-GPU-REPLAY`; the Bonsai
-  benchmark on the RX 9060 XT; once M3t is on `main`, plan 16's S1, then plan
-  10's S3, then the rest of plan 16 and plan 10's width slices
-  (infr-linux-intel-xe1-mx550 checks widths 8 and 16 on the Xe1);
-  `B-RADV-RDNA4-FLASH-FEW-ROWS`; `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`;
-  `B-RDNA4-RADV-MROWS-MIN-ROWS`, with the rest of its Raphael A/B;
-  `B-DELTANET-LAYER-MAJOR-UNTESTED`.
+  benchmark on the RX 9060 XT; once M3t is on `main`, plan 16's S1 and the
+  routing of the float kernels; `B-RADV-RDNA4-FLASH-FEW-ROWS`;
+  `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`; `B-RDNA4-RADV-MROWS-MIN-ROWS`, with
+  the rest of its Raphael A/B; `B-DELTANET-LAYER-MAJOR-UNTESTED`.
 
 **Parked branches on `origin`.** Each is named in its own entry; grep the
 backlog for the name. `rdna4-linux/flash-few-rows`, `rdna4-linux/fa-capture`,

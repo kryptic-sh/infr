@@ -39,7 +39,9 @@ item; a lower tier does not wait for every item above it.
    which no page has (`B-BONSAI-GPU-OPT`); `B-RADV-RDNA3-FLASH-FEW-ROWS`;
    `B-F16-GEMV-STRUCTURE` S1; the full float kernel lineup for GPUs without fast
    int8 (plan 16, S1 and S3 to S6: full coverage, no benchmark here, then the RX
-   580's owner tests it; owner, 2026-12-22); the `PTQ1_0` and `Q1_0` int8 tiers
+   580's owner tests it; owner, 2026-12-22), and every subgroup width (plan 10,
+   S3 first, since plan 16's kernels build on it; each off until tested on real
+   hardware; owner, 2026-12-22); the `PTQ1_0` and `Q1_0` int8 tiers
    (`B-BONSAI-GPU-OPT`, Slice E); the short Bonsai turns on the Xe1
    (`B-XE1-MX550-BEAT-LLAMA`, Slice 17).
 4. **Smaller or unproven gains:** `B-ACT-RETAIN-WDDM`; plan 46's S0;
@@ -93,10 +95,12 @@ are in `AGENTS.md`.
   7600 iGPU, RADV). Queue, in order: plan 43 M3's GPU check, M4's adapter part
   and M3t, during which it alone edits `adapter.rs` and `adapter/` (but for
   `linear_route.rs`, mxaddict-pc's); `B-FA-CAPTURE-GPU-REPLAY`; the Bonsai
-  benchmark on the RX 9060 XT; plan 16's float lineup, S1 first, once M3t is on
-  `main`; `B-RADV-RDNA4-FLASH-FEW-ROWS`;
-  `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`; `B-RDNA4-RADV-MROWS-MIN-ROWS`, with
-  the rest of its Raphael A/B; `B-DELTANET-LAYER-MAJOR-UNTESTED`.
+  benchmark on the RX 9060 XT; once M3t is on `main`, plan 16's S1, then plan
+  10's S3, then the rest of plan 16 and plan 10's width slices
+  (infr-linux-intel-xe1-mx550 checks widths 8 and 16 on the Xe1);
+  `B-RADV-RDNA4-FLASH-FEW-ROWS`; `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`;
+  `B-RDNA4-RADV-MROWS-MIN-ROWS`, with the rest of its Raphael A/B;
+  `B-DELTANET-LAYER-MAJOR-UNTESTED`.
 
 **Parked branches on `origin`.** Each is named in its own entry; grep the
 backlog for the name. `rdna4-linux/flash-few-rows`, `rdna4-linux/fa-capture`,
@@ -8147,8 +8151,8 @@ representable for those values. Still absent:
   (one width for the curated decode family); every other subgroup kernel pins
   32, `MLA_SG_WIDTH` (reported as `mla.sg_width`, fixed) or the driver's choice.
   A per-kernel pin needs the spec-constant mechanism (plan 10 S3) and is the
-  per-architecture table upstream has (`gpu_pipeline_configs`). Still not
-  justified by a measurement here.
+  per-architecture table upstream has (`gpu_pipeline_configs`). Queued: plan 10,
+  "Every subgroup width".
 - **One threshold not yet migrated:** `MMV_MIN_ELEMS` in `adapter/choose.rs` (48
   Mi weight elements, the size gate of the m>=3 small-m prefill mrow path, below
   which the int8 GEMV's extra `quant_q8` dispatch costs more than the kernel

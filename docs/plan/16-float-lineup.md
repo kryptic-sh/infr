@@ -167,9 +167,10 @@ Under the accuracy rule, each slice shows its output is in the right class.
 
 ## Slices
 
-Each ships alone through coder then reviewer. Build order: S1, S3, S5, S4, S6,
-then the RX 580 run, then S2. S7 needs benchmarks on our GPUs and waits outside
-this scope.
+Each ships alone through coder then reviewer. Every kernel takes its subgroup
+width from plan 10's S3 mechanism, so that slice comes before S3 here. Build
+order: S1, S3, S5, S4, S6, then the RX 580 run, then S2. S7 needs benchmarks on
+our GPUs and waits outside this scope.
 
 | #   | Slice                                                                                                                                                                                                                                                                                                          | Unlocks                                                                                      |
 | --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |

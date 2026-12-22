@@ -20,6 +20,52 @@ needs a paged arena. What remains is below. The slice write-ups are in `git log`
 for this file; `crates/infr-vulkan/src/tuning/` and `infr tune list` describe
 the tree.
 
+## Every subgroup width (owner, 2026-12-22)
+
+Every kernel that uses subgroups runs at every width devices report, from one
+source each: the width is a specialization constant (S3), never a copied shader.
+
+What Vulkan 1.3 devices report, from the reports on vulkan.gpuinfo.org read on
+2026-12-22 (reports, not units sold; all platforms):
+
+| Width | Reports with it as the smallest | Reports with it as the largest |
+| ----: | ------------------------------: | -----------------------------: |
+|     1 |                              26 |                             26 |
+|     4 |                             590 |                            151 |
+|     8 |                            1394 |                            533 |
+|    16 |                             659 |                            497 |
+|    32 |                            3955 |                           4194 |
+|    64 |                            1221 |                           1933 |
+|   128 |                               3 |                            514 |
+
+Today `caps::subgroup_mode` refuses a device that can pin neither 32 nor 64, so
+one whose largest width is 1, 4, 8 or 16 does not run at all. A device with 64
+and not 32 (GCN) runs everything through the `wave64.glsl` emulation.
+
+|                  Width | Today                                     | Goal                                                                  | Checked on                                                                |
+| ---------------------: | ----------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+|                     32 | native, every kernel                      | stays                                                                 | every machine we have                                                     |
+|                     64 | emulated as two halves of 32              | native per kernel (S4, S6 to S8, S11), the emulation as fallback      | RX 7900 XTX, RX 9060 XT and Raphael pin 64; speed on GCN needs the RX 580 |
+|                     16 | a few builds (`-DSG=16`), only beside 32  | native, and enough on its own (S14)                                   | the Xe1                                                                   |
+|                      8 | the `native_*_sg8` builds, only beside 32 | native, and enough on its own (S14)                                   | the Xe1                                                                   |
+|                      4 | refused                                   | native (S14)                                                          | no GPU here; Mesa's llvmpipe if it reports 4, checked in S14              |
+| 1, or no width control | refused                                   | the kernels without subgroup operations (S15)                         | any GPU here, with the subgroup operations masked off                     |
+|                    128 | runs at 64 where the range holds it       | native only if a device that has nothing smaller turns up (3 reports) | no device here                                                            |
+
+- **Accuracy per width.** A width changes the order a sum is added in, so each
+  width gets its own emulated order and per-kernel case (plan 41's descriptors);
+  no bound is widened for one.
+- **Shared memory and workgroup limits** shrink with the class of device that is
+  only 4, 8 or 16 wide: a tile that does not fit falls to the next one by the
+  existing limit checks, and the smallest must fit the Vulkan minimum (16 KiB,
+  128 invocations).
+- **Built, but off until tested (owner, 2026-12-22).** A new width lands behind
+  its setting and becomes a device's default only once it was run on that kind
+  of hardware, by us or by a user. A device refused today stays refused by
+  default; the refusal names the setting that tries its width, marked untested,
+  so its owner can report back (S14, S15).
+- **New kernels are born with it:** plan 16's float kernels use S3's mechanism.
+
 ## 0. Constraints from the toolchain
 
 ### What glslang and SPIR-V allow [R]
@@ -306,6 +352,19 @@ Each is green on Linux and Windows CI and needs no macOS verification.
 | S9  | Rows for the two local GPUs from sweeps of everything converted so far, native 32 against native 64 against unpinned included                                                                   | the protocol below                                                                                                          |
 | S11 | Class 3: the attention split family (chunk policy as push constants read by `attn_live`, `SC_MAX`, workgroup size, the per-key reduction width)                                                 | parity; gemma-3-12b at d16384/d32768 (`docs/perf/vulkan-long-context.md`, "Why the `attn_decode` gains are model-shaped")   |
 | S12 | Class 5b in batches, as Intel or NVIDIA numbers ask for it                                                                                                                                      | parity; perf guard                                                                                                          |
+
+**S14: devices only 4, 8 or 16 wide.** Once S6, S7 and S11 are in,
+`caps::subgroup_mode` accepts them under an opt-in width setting beside
+`force_wave64`, which also forces a narrower width on a device that has it.
+Checks: the whole tolerance gate on the Xe1 forced to 8 and to 16, and a CPU
+test that every kernel a model can reach resolves to a build on a fixture of
+each width.
+
+**S15: no usable subgroup.** A route of kernels without subgroup operations
+(class 5, plus shared-memory reductions for what has none) for width 1, for a
+device without subgroup size control and for one without the arithmetic
+operations. Checks: the tolerance gate with the operations masked off. Opt-in,
+as S14.
 
 Class 4 gets no slice: its tile shapes stay builds, and the host's choice among
 them becomes a variant parameter in the table (S1, S10).

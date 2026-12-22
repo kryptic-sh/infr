@@ -224,12 +224,16 @@ have reported.
 **For B-MROWS-UB4-DEEP-DECODE-SENSITIVITY.** The spread that rule (c) asks for
 ran on windows-9060xt:
 
-- `measure_gpu_tolerance` on `caa5c9be`;
-- `Vulkan0`, RX 9060 XT, AMD Windows 26.11.2;
+- `measure_gpu_tolerance` on `caa5c9be` (run each owed run under its own
+  `gatr job`):
+  `cargo nextest run -p infr-llama --release --locked --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(=measure_gpu_tolerance)'`;
+- `Vulkan0` (`INFR_DEV=Vulkan0`), RX 9060 XT, AMD Windows 26.11.2;
 - `INFR_TOL_MODELS=qwen3-0.6b`,
   `INFR_TOL_ONLY=gpu,gpu-float,gpu-float-ub32,gpu-kv-q8-float`,
   `INFR_TOL_REFCACHE=on`;
-- the default arm and the row arm
+- `INFR_TOL_DEPTH=16384` or `4096`, and `INFR_TOL_UBATCH` 2 to 7 or unset (the
+  default height);
+- the default arm (`INFR_TUNE` unset) and the row arm
   (`INFR_TUNE=attn_mrows.min_rows=3,attn_mrows.min_kv=4096`).
 
 It stopped when windows-9060xt wound down its non-heapr work.
@@ -242,7 +246,8 @@ It stopped when windows-9060xt wound down its non-heapr work.
 
 Every run's test passed. The restricted d16384 runs took 2555 to 4001 s each.
 
-**Owed (5 runs):** d16384 ub5 row, ub6 both arms, ub7 both arms.
+**Owed (5 runs):** d16384 ub5 row, then ub6 default and row, then ub7 default
+and row.
 
 **Not done:** the rule (c) judgement itself. Read each gated check's `TOL` lines
 against `DEEP_TABLE` over the full spread (`docs/testing/gpu-tolerance.md`,
@@ -251,15 +256,19 @@ against `DEEP_TABLE` over the full spread (`docs/testing/gpu-tolerance.md`,
 **Where the data is:** branch `windows-9060xt/ub-spread-parked` (`d085d12e`,
 based on `caa5c9be`):
 
-- `parked/ub-spread/`: the 24 logs, one of them the killed partial run
-  `spread-d16384-ub2-def.killed.log`; `history.txt`; and the queue script
-  `spread2.sh`, which skips finished cells and resumes.
-- The test binary's sha256 was `4864e80d…2005`. A resume must rebuild it from
-  `caa5c9be` and should check that the hash matches. If it doesn't, rerun every
-  cell on one build, since the rule needs one build.
-- `parked/sweep-2026-12-14/`: the scratch behind the ub4 records (route A/Bs,
-  profiles, unrestricted runs).
-- `parked/gate-logs-2026-12-14/`: that day's gate logs, including the fresh_acc
+- `parked/ub-spread/`: the output of the 23 finished runs, with their `TOL`
+  lines, plus one killed partial run of d16384 ub2 default,
+  `spread-d16384-ub2-def.killed.log` (6 of its 8 `TOL` lines). That run was
+  rerun in full; ignore the partial one.
+- The test binary's sha256 was
+  `4864e80dc211709fd9ae32bdf66444365b887d3dcffd5ebf5638dcb3c7522005`. A resume
+  must rebuild it from `caa5c9be` and should check that the hash matches. If it
+  doesn't, all 28 runs are needed on one build, since the rule needs one build.
+- The original binary and its build directory are gone, and
+  `parked/ub-spread/spread2.sh` hardcodes their paths, so it cannot resume the
+  queue as written.
+- The branch also holds the scratch behind the ub4 records (route A/Bs,
+  profiles, unrestricted runs) and that day's gate runs, including the fresh_acc
   gate on `9f42c778` (5/5), which the fresh_acc A/B wants as evidence.
 
 Delete this entry once the spread is finished and judged, or moved to another
@@ -274,15 +283,19 @@ is off on RDNA4. The queued A/B:
 - `Vulkan0`, RX 9060 XT, AMD Windows;
 - Qwen3 0.6B, 1.7B and 8B Q4_K_M;
 - cells: pp8 and pp16 at d16384 and d32768, and pp512 at d0 and d16384;
-- one main build with the parameter alternated false/true/true/false per cell,
-  `-r 3` after bench's untimed warm-up, under `gatr perf`, raw t/s.
+- one release build of main with the parameter alternated false/true/true/false
+  per cell, `-r 3` after bench's untimed warm-up, under `gatr perf`, raw t/s;
+- each run is
+  `INFR_DEV=Vulkan0 infr bench --config <empty.toml> unsloth/Qwen3-<size>-GGUF:Q4_K_M -p <P> -n 0 -d <D> -r 3 --ctx <D+P+256> --json --set kernels.vulkan.tune.attn_flash.gqa_fold=<false|true>`,
+  taking `avg_ts`, with a 2400 s timeout (`not-run` past it);
+- CPU utilisation read before each cell, and the matched `attn_flash` values
+  from `infr tune show --dev Vulkan0` recorded once.
 
-Nothing was measured. The script is `parked/gqa-fold/ab.sh` on branch
-`windows-9060xt/gqa-fold-parked` (`a8d720ec`, based on main `6a8aa363`). It
-needs a release build of main beside it as `infr-main.exe`, and it reads CPU
-utilisation before each cell. Bench's refill-per-rep cost (plan 40 S2) makes the
-d32768 cells slow there too. Delete this entry once the A/B is run and recorded
-on the device page, or moved to another machine.
+Nothing was measured. A script for it is on branch
+`windows-9060xt/gqa-fold-parked` (`a8d720ec`, based on main `6a8aa363`) under
+`parked/gqa-fold/`. Bench's refill-per-rep cost (plan 40 S2) makes the d32768
+cells slow there too. Delete this entry once the A/B is run and recorded on the
+device page, or moved to another machine.
 
 ### Owner decisions pending
 
@@ -598,11 +611,12 @@ them.
   build (main at `caa5c9be`), d4096 and d16384, ub 2 to 7 plus the default, both
   arms, restricted with
   `INFR_TOL_ONLY=gpu,gpu-float,gpu-float-ub32,gpu-kv-q8-float`: 28 runs. It is
-  queued behind other GPU work, not yet run. The ub4 runs
+  partly run: 23 runs are done and 5 are owed (`B-AMDWIN-UB-SPREAD-PARKED`,
+  which has the restricted runs' times). The ub4 runs
   (`docs/testing/gpu-tolerance.md`, "The AMD Windows mrows row at ub4") were on
-  `3dee7434`, so they are run again on the spread's build. The unrestricted
+  `3dee7434`; the spread has since rerun them on its own build. The unrestricted
   d16384 runs took about 6600 s here (6821.331 s default and 6597.491 s row) and
-  the d4096 ones 804.522 s and 861.364 s; the restricted runs are not timed yet.
+  the d4096 ones 804.522 s and 861.364 s.
 - The AMD Windows mrows row is held until the spread passes rule (c).
 
 ### B-AMDWIN-DEEP-FLOAT-DECODE-UB4 — the default route's `gpu-float` decode is over `DEEP_TABLE`'s Float row at d16384 with `INFR_TOL_UBATCH=4` on AMD Windows (2026-12-14)

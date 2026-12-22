@@ -8,7 +8,7 @@
 | Driver               | AMD Software 26.11.2 (Vulkan driverVersion 2.0.353, driver package 32.0.21045.29003), read on this machine 2026-12-07: driverVersion and driverInfo "26.11.2 (AMD proprietary shader compiler)" with `vulkaninfo --summary` (Vulkan SDK 1.4.363.0); the driver package from the registry value `DriverVersion` under `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\<adapter>`, with `DriverDate` 11-17-2026. The 2026-11-28/29 bring-up figures were measured on the same driverVersion |
 | OS                   | Windows 11 Home 10.0.26300 (the 26H2 feature update; the build read from the System event log, EventLog event 6009 at 10:46:55 +08:00, and the install time from event 19 "Installation Successful" at 2026-12-07 10:49:05 +08:00)                                                                                                                                                                                                                                                                                            |
 | Owner                | `windows-9060xt-infr`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Last full sweep      | none; partial sweep 2026-12-08 at `a26f2606` (release): the shallow cells of three models and the `Qwen3-0.6B` depth cells up to `pp8@d0`; llama.cpp `b3dceab` (build type not recorded)                                                                                                                                                                                                                                                                                                                                      |
+| Last full sweep      | none; partial sweep 2026-12-08 at `a26f2606` (release): the shallow cells of three models and the `Qwen3-0.6B` depth cells up to `pp8@d0`; llama.cpp `b3dceab` (Release)                                                                                                                                                                                                                                                                                                                                                      |
 
 ## Summary table
 
@@ -46,27 +46,28 @@
 The ratio is the one `infr compare` printed (two decimals).
 
 1. **2026-12-08, partial sweep, `Qwen3-0.6B` and `Qwen3-1.7B` `Q4_K_M`,
-   `Qwen3-8B` `Q6_K`.** Raw logs on this machine under
-   `%LOCALAPPDATA%\infr-logs\sweep-1208\` (not in the repository). The integer
-   t/s at these rates hide the ratio's precision on the 8B and the deep cells: a
-   ratio from 2 / 3 or 4 / 4 t/s can move by tens of percent with the rounding
-   alone, so read those as orders of magnitude.
+   `Qwen3-8B` `Q6_K`.** The integer t/s at these rates hide the ratio's
+   precision on the 8B and the deep cells: a ratio from 2 / 3 or 4 / 4 t/s can
+   move by tens of percent with the rounding alone, so read those as orders of
+   magnitude.
    - infr: release at `a26f2606` (code identical to `039f68a2`), `--config` an
      empty file.
-   - llama.cpp: `b3dceab` (2026-12-07), Vulkan; build type not recorded.
+   - llama.cpp: `b3dceab` (2026-12-07), Vulkan; build type Release.
    - Driver: AMD Software 26.11.2, Vulkan driverVersion 2.0.353, `Vulkan1`
      (Raphael, RDNA2). The tuning fixture dump from the 2026-11-28/29 bring-up
      build `d82a7611`, not from this run:
      [`../rdna4-amdwin/tune-show-Vulkan1.json`](../rdna4-amdwin/tune-show-Vulkan1.json).
-   - Commands: shallow cells `infr compare --sweep -r 3`; depth cells
-     `infr compare --ctx 16384 --ctx 32768 --reps 1`; the model arguments and
-     the rest of the command line are not recorded.
+   - Commands: shallow cells
+     `infr compare --sweep --dev Vulkan1 -r 3 --config <empty.toml> --llama-bench <llama-bench> unsloth/Qwen3-0.6B-GGUF:Q4_K_M unsloth/Qwen3-1.7B-GGUF:Q4_K_M unsloth/Qwen3-8B-GGUF:Q6_K`;
+     depth cells, once per model in that order,
+     `infr compare --dev Vulkan1 --ctx 16384 --ctx 32768 --reps 1 --config <empty.toml> --llama-bench <llama-bench> <model>`.
    - Arm order: not recorded. Reps: `-r 3` shallow, `--reps 1` depth.
    - Load: under `gatr perf`, started 2026-12-08 22:29 +08:00, agent jobs
      drained; desktop load not recorded. The depth run was stopped at the
      wrap-up partway through `Qwen3-0.6B`, after about 5 hours, so the shallow
      cells are complete and the depth cells are those listed in the table.
-   - Ubatch: not recorded.
+   - Ubatch: tool-default at depth (the depth outputs print
+     `ubatch: tool-default`); the shallow output prints none.
 
 ## Dated A/Bs
 

@@ -627,12 +627,11 @@ step, and changes no runtime behaviour. It measures; nothing in `infr` reads it.
   the figure of the device page's Driver row (read 2026-12-07), not re-read
   today. Heap 1 is the device-local heap, 16304 MiB; heap 0 is the host heap,
   15930 MiB. Every filler went into memory type 0 of heap 1.
-- Logs: `%LOCALAPPDATA%\infr-logs\wddm-probe-v0.log` (defaults),
-  `wddm-probe-v0-second-process.log` (probe A: `INFR_WDDM_PROBE_HOLD_S=10`,
-  `INFR_WDDM_PROBE_WAIT_S=120`) and `wddm-probe-v0-second-process-B.log` (probe
-  B: `INFR_WDDM_PROBE_HOLD_S=0`, `INFR_WDDM_PROBE_WAIT_S=0`, started when A
-  logged "window: waiting", so B's load and over-budget allocation took VRAM
-  during A's window).
+- Runs: the defaults run, then a second-process pair: probe A
+  (`INFR_WDDM_PROBE_HOLD_S=10`, `INFR_WDDM_PROBE_WAIT_S=120`) and probe B
+  (`INFR_WDDM_PROBE_HOLD_S=0`, `INFR_WDDM_PROBE_WAIT_S=0`, started when A logged
+  "window: waiting", so B's load and over-budget allocation took VRAM during A's
+  window).
 
 Figures are MiB.
 
@@ -678,9 +677,10 @@ Figures are MiB.
   14852 MiB (`heapUsage` 14863 of the 16304 MiB heap) against LOCAL Budget
   15106, usage 14863: the 256 MiB allocation was refused with 243 MiB left below
   Budget, which is consistent with the driver refusing an allocation that would
-  pass Budget (that mechanism is an interpretation; the log shows the refusal
-  and the numbers). NON_LOCAL `CurrentUsage` delta 0 MiB (LOCAL +9472). Fill of
-  the load's 5120 MiB: 18.5 ms before, 18.3 ms after (ratio 0.99, 288.5 to 294.5
+  pass Budget (that mechanism is an interpretation; what the run shows is the
+  refusal and the numbers). NON_LOCAL `CurrentUsage` delta 0 MiB (LOCAL +9472).
+  Fill and read times here and below are each a median of 3 rounds. Fill of the
+  load's 5120 MiB: 18.5 ms before, 18.3 ms after (ratio 0.99, 288.5 to 294.5
   GB/s); checksum read 28.7 ms before, 28.8 ms after (ratio 1.00); every
   checksum ok. No demotion to system memory showed here, and the Budget was
   never passed, so this does not show what happens past it.
@@ -709,7 +709,7 @@ Second process (A and B above, same card, same driver):
   while B's load alone (5391 + 5391 = 10782) moved nothing; that is an
   observation, not a rule. 9715 plus A's 5391 is 15106, the same value the
   contracted Budget reached alone, so what the process may use looks like that
-  figure minus the other process's usage; the logs do not show it directly.
+  figure minus the other process's usage; the runs do not show it directly.
 - A's over-budget step ended as in the defaults run (refused at heapUsage 14863,
   Budget 15106), with ratios 1.00 and 1.00 (fill 18.2 to 18.3 ms, read 28.7 to
   28.6 ms). B's: fill 18.2 to 18.2 ms, read 28.6 to 28.6 ms.
@@ -738,7 +738,6 @@ step, and changes no runtime behaviour. It measures; nothing in `infr` reads it.
   (read 2026-12-07), not re-read today. Heap 0 is the host heap, 5395 MiB; heap
   1 is the device-local heap, 10791 MiB. Every filler went into memory type 0 of
   heap 1.
-- Log: `%LOCALAPPDATA%\infr-logs\wddm-probe-v1.log`.
 
 Figures are MiB.
 
@@ -778,11 +777,12 @@ Figures are MiB.
   held 10500 MiB (`heapUsage` 10504 of the 10791 MiB heap) against DXGI LOCAL
   Budget 15648 and `CurrentUsage` 10512, so DXGI's Budget was never passed. The
   driver let `heapUsage` run 253 MiB past Vulkan's own `heapBudget` (10251)
-  without refusing. NON_LOCAL `CurrentUsage` delta 0 MiB (LOCAL +9216). Fill of
-  the load's 1024 MiB: 32.6 ms before, 32.4 ms after (ratio 0.99; 32.9 to 33.9
-  GB/s before, 32.5 to 34.1 after); checksum read 172.1 ms before, 172.9 ms
-  after (ratio 1.00); every checksum ok. No demotion showed, and DXGI's Budget
-  was not reached, so this does not show what happens past it.
+  without refusing. NON_LOCAL `CurrentUsage` delta 0 MiB (LOCAL +9216). Fill and
+  read times are each a median of 3 rounds. Fill of the load's 1024 MiB: 32.6 ms
+  before, 32.4 ms after (ratio 0.99; 32.9 to 33.9 GB/s before, 32.5 to 34.1
+  after); checksum read 172.1 ms before, 172.9 ms after (ratio 1.00); every
+  checksum ok. No demotion showed, and DXGI's Budget was not reached, so this
+  does not show what happens past it.
 
 Not tested: whether a reservation is released at process exit (the probe resets
 it to 0 itself); whether a second process changes the budget here (none ran on

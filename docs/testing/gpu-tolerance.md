@@ -1680,10 +1680,9 @@ New on these devices, ranked (accuracy first):
 
 Run:
 `INFR_DEV=VulkanN INFR_TOL_REFCACHE=on cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored only --test-threads 1 --no-capture --no-fail-fast -E 'test(gpu_seam_tolerance)'`,
-release at `c3367895`, AMD Windows driver `26.11.2`, logs at
-`%LOCALAPPDATA%/infr-logs/s7-shadow-v{0,1}-c3367895.log`. The counts are the
-logs' per-prompt `shadow:` lines, counted with `grep`. RX 9060 XT (`Vulkan0`,
-RDNA4, driverVersion `2.0.416`): 26/26 tests passed, **80 PASS / 54 FAIL / 22
+release at `c3367895`, AMD Windows driver `26.11.2`. The counts are the runs'
+per-prompt `shadow:` lines, counted with `grep`. RX 9060 XT (`Vulkan0`, RDNA4,
+driverVersion `2.0.416`): 26/26 tests passed, **80 PASS / 54 FAIL / 22
 NOT_EMULATED**, 2227.013 s. Ryzen 5 7600 iGPU (`Vulkan1`, Raphael, RDNA2,
 driverVersion `2.0.353`): 26/26 passed, **112 PASS / 26 FAIL / 18
 NOT_EMULATED**, 3570.422 s. Both logged 0 `STALE:` lines; `Vulkan0` logged 79
@@ -1696,16 +1695,16 @@ and `bonsai-1.7b-q1_0-gpu-float-static-prefill-mixed` (3 prompts each), and
 `qwen3-1.7b-gpu-float-ub32-tail-conflict` and
 `synthetic-f16-gpu-ub32-tail-conflict` (prompt 1 each); `Vulkan1` logged none.
 
-The `RunEnv` strings these devices report, read from the code (the logs do not
+The `RunEnv` strings these devices report, read from the code (the runs do not
 print them): `arch` is `AmdRdna4` on the 9060 XT (`device_architecture` in
 `crates/infr-vulkan/src/caps.rs` checks `VK_EXT_shader_float8` first) and
 `AmdRdna2` on Raphael (no float8, no mixed-signedness dot), `driver` is
 `AMD_PROPRIETARY` (`tuning::driver_name`, the `DriverId` enumerant). Live f16
 coopmat: yes on `Vulkan0` (`coopmat_trust` believes the proprietary driver on
-RDNA3 and newer, and the `F16-operand` prefill kernels run in its logs); no on
+RDNA3 and newer, and the `F16-operand` prefill kernels run in its sweep); no on
 `Vulkan1` (the same function refuses coopmat on RDNA2 under this driver, and its
-logs hold no `F16-operand` kernel). The float configs turn `i8_dot` off, and the
-`nocoopmat` ones the coopmat tier, so the entries' scopes follow the
+sweep holds no `F16-operand` kernel). The float configs turn `i8_dot` off, and
+the `nocoopmat` ones the coopmat tier, so the entries' scopes follow the
 configuration.
 
 New on these devices, ranked:
@@ -1767,12 +1766,12 @@ four `Vulkan1` float prefill entries were removed), each with `coopmat`,
 the two `Vulkan0` `gemma3-1b` `gpu-float-nocoopmat` and `-static` prefill ones
 were removed after the live re-run, the S9 floor (`66199bc8`) clearing those
 cells), conflicts under `B-EMULATION-S3B-GAPS` (6 and 4) and the `qwen35-0.8b`
-graph mismatches (5 and 5). Mixed entries match the exact math signature the log
+graph mismatches (5 and 5). Mixed entries match the exact math signature the run
 shows; `kl` ceilings sit 6.2% to 6.7% over the measured figure (three
 significant digits), which each note records; the two top-1 entries
 (`gemma3-1b-gpu-prefill-top1-rdna2-win` and its `ub32` twin) follow the existing
 1.8 ceiling (+7.0% over the 1.682-nat widest miss).
-`the_amd_windows_cells_are_all_accounted_for` replays the cells of the two logs
+`the_amd_windows_cells_are_all_accounted_for` replays the cells of the two runs
 that the older entries did not cover (the 77 and 47 `UNEXPECTED:` cells that
 remain after the two floor-cleared `Vulkan0` cells and the four `Vulkan1`
 `gemma3-1b` `gpu-float*` prompt 2 prefill cells were dropped; not the 12
@@ -1799,8 +1798,8 @@ floor (`66199bc8`): `Vulkan0` (RX 9060 XT)
 S9 floor and removed; the one failure was `gpu_seam_tolerance_gemma3` panicking
 on them); `Vulkan1` (Ryzen 5 7600 iGPU)
 `Summary [8226.111s] 26 tests run: 26 passed (7 slow), 34 skipped`, 51 `known`,
-0 `UNEXPECTED:`, 0 `STALE:` (logs `s8-floor-verify-v{0,1}.log`). `Vulkan0`'s
-`gemma3` confirmation on the tree with the two entries removed
+0 `UNEXPECTED:`, 0 `STALE:`. `Vulkan0`'s `gemma3` confirmation on the tree with
+the two entries removed
 (`cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored only -E 'test(=gpu_seam_tolerance_gemma3)'`,
 `INFR_TOL_REFCACHE=on`):
 `Summary [1805.586s] 1 test run: 1 passed (1 slow), 59 skipped`, 10
@@ -1820,17 +1819,17 @@ entries were removed (confirmation on a GPU pending).
 
 **EXL3 (`exl3-qwen3-0.6b-3.0bpw`) was skipped by the sweep**
 (`gpu_seam_tolerance_exl3_qwen3` ran 0.011 s there on `Vulkan0`, 0.019 s on
-`Vulkan1`) and run alone at `0b914563` on both devices
-(`s7-exl3-v{0,1}-0b914563.log`): 1/1 passed (`Vulkan0` 200.054 s, `Vulkan1`
-229.661 s), 9 NOT_EMULATED cells each, all 9 logged `known,` on both devices
-against the existing `exl3-qwen3-*` entries (graph mismatch on `gpu`, `gpu-ub32`
-and `gpu-float-static`; on `Vulkan0` `gpu-ub32` prompt 1 is the `tail-conflict`
-entry), 0 `UNEXPECTED:` and 0 `STALE:`. EXL3 needs no new entry.
+`Vulkan1`) and run alone at `0b914563` on both devices: 1/1 passed (`Vulkan0`
+200.054 s, `Vulkan1` 229.661 s), 9 NOT_EMULATED cells each, all 9 logged
+`known,` on both devices against the existing `exl3-qwen3-*` entries (graph
+mismatch on `gpu`, `gpu-ub32` and `gpu-float-static`; on `Vulkan0` `gpu-ub32`
+prompt 1 is the `tail-conflict` entry), 0 `UNEXPECTED:` and 0 `STALE:`. EXL3
+needs no new entry.
 
 **Cold-cache runs at `f71a9130` (2026-12-13).** The same command on `main` at
 `f71a9130`, with an empty reference-cache generation, on drivers reported by
 Windows as `32.0.32029.2010` (RX 9060 XT) and `32.0.21045.29003` (Ryzen 5 7600
-iGPU), logs `%LOCALAPPDATA%/infr-logs/refcache-cold-v{0,1}.log`. `Vulkan0`:
+iGPU). `Vulkan0`:
 `Summary [8255.553s] 26 tests run: 26 passed (7 slow), 34 skipped`, **82 PASS /
 52 FAIL / 22 NOT_EMULATED**, 89 `known,` (48 `B-PRECISION-MIXED`, 32
 `B-PLAN23-S7-FINDINGS`, 9 `B-EMULATION-S3B-GAPS`), 0 `UNEXPECTED:`, 0 `STALE:`.
@@ -4617,11 +4616,9 @@ compute:
 
 The working set is over twice the cap, and LRU at that size gives a warm run
 nothing. At `f71a9130`, full gate, `INFR_TOL_REFCACHE=on`, cold `Vulkan0` then
-cold `Vulkan1` then warm `Vulkan0` (logs
-`%LOCALAPPDATA%/infr-logs/refcache-{cold-v0,cold-v1,warm-v0}.log`; the entry
-sizes come from listing the generation's `e-*.ref` files every 30 s, so an entry
-stored and evicted between two listings is missed and the sizes are lower
-bounds):
+cold `Vulkan1` then warm `Vulkan0` (the entry sizes come from listing the
+generation's `e-*.ref` files every 30 s, so an entry stored and evicted between
+two listings is missed and the sizes are lower bounds):
 
 | Run            | Summary                                        | `refcache hit` | `refcache stored` | cleanup passes |
 | -------------- | ---------------------------------------------- | -------------- | ----------------- | -------------- |

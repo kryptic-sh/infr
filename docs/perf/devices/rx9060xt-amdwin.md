@@ -129,10 +129,9 @@
 
 ### Runs
 
-The ratio is the one `infr compare` printed (two decimals). The raw files of
-runs 1 and 2 stayed on this machine (not in the repository). The output they
-printed is not repeated here: every cell of it is in the summary table above,
-and `docs/perf/devices/rx9060xt-amdwin.md` at `90540239` has it verbatim.
+The ratio is the one `infr compare` printed (two decimals). The output runs 1
+and 2 printed is not repeated here: every cell of it is in the summary table
+above, and `docs/perf/devices/rx9060xt-amdwin.md` at `90540239` has it verbatim.
 
 1. **2026-12-14, `--sweep` run, `Qwen3-0.6B`, `Qwen3-1.7B` and `Qwen3-8B`, all
    `Q4_K_M`.**
@@ -171,19 +170,20 @@ and `docs/perf/devices/rx9060xt-amdwin.md` at `90540239` has it verbatim.
 
 3. **2026-12-08, sweep, `Qwen3-8B` `Q6_K` only.** The run also covered the
    `Qwen3-0.6B` and `Qwen3-1.7B` `Q4_K_M` models; their cells are superseded by
-   runs 1 and 2 and are not on this page. Raw logs on this machine under
-   `%LOCALAPPDATA%\infr-logs\sweep-1208\` (not in the repository).
+   runs 1 and 2 and are not on this page.
    - infr: release at `a26f2606` (code identical to `039f68a2`), `--config` an
      empty file.
-   - llama.cpp: `b3dceab` (2026-12-07), Vulkan; build type not recorded.
+   - llama.cpp: `b3dceab` (2026-12-07), Vulkan; build type Release.
    - Driver: AMD Software 26.11.2, Vulkan driverVersion 2.0.416, `Vulkan0`.
-   - Commands: shallow cells `infr compare --sweep -r 3`; depth cells
-     `infr compare --ctx 16384 --ctx 32768 --reps 1`; the model arguments and
-     the rest of the command line are not recorded.
+   - Commands: shallow cells
+     `infr compare --sweep --dev Vulkan0 -r 3 --config <empty.toml> --llama-bench <llama-bench> unsloth/Qwen3-0.6B-GGUF:Q4_K_M unsloth/Qwen3-1.7B-GGUF:Q4_K_M unsloth/Qwen3-8B-GGUF:Q6_K`;
+     depth cells, once per model in that order,
+     `infr compare --dev Vulkan0 --ctx 16384 --ctx 32768 --reps 1 --config <empty.toml> --llama-bench <llama-bench> <model>`.
    - Arm order: not recorded. Reps: `-r 3` shallow, `--reps 1` depth.
    - Load: under `gatr perf`, 2026-12-08 21:35 to 22:29 +08:00, agent jobs
      drained; desktop load not recorded.
-   - Ubatch: not recorded.
+   - Ubatch: tool-default at depth (the depth outputs print
+     `ubatch: tool-default`); the shallow output prints none.
    - `Qwen3-30B-A3B` was left out: it needs 18.56 GB and `C:` had about 27 GB
      free (orchestrator-agreed).
 
@@ -390,9 +390,8 @@ accepted by the depth rule) and above every P run at d16384 and d32768; backs
 ### 2026-11-28/29 — bring-up at `d82a7611`
 
 Copied from the bring-up record of the `windows-9060xt-infr` session, the first
-run of infr on the AMD proprietary Windows driver on RDNA4; the raw logs stayed
-on that box under `%LOCALAPPDATA%\infr-logs\`. The iGPU's tuning rows, gate run,
-microbenchmarks and depth profile from the same session are in
+run of infr on the AMD proprietary Windows driver on RDNA4. The iGPU's tuning
+rows, gate run, microbenchmarks and depth profile from the same session are in
 `docs/backends/igpu.md`, `docs/testing/gpu-tolerance.md`,
 `docs/perf/vulkan-decode.md` and `docs/perf/vulkan-long-context.md`; its page is
 [`raphael-amdwin-ddr5-5600-32gb.md`](raphael-amdwin-ddr5-5600-32gb.md).

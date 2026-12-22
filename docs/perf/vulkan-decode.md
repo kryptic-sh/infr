@@ -723,9 +723,8 @@ layout, which still owe their check on this driver).
 
 ### Ryzen 5 7600 iGPU
 
-Copied from the bring-up record of the `windows-9060xt-infr` session; the raw
-logs stayed on that box under `%LOCALAPPDATA%\infr-logs\`. The RX 9060 XT's
-figures from the same session are in the "RX 9060 XT" section above.
+Copied from the bring-up record of the `windows-9060xt-infr` session. The RX
+9060 XT's figures from the same session are in the "RX 9060 XT" section above.
 
 - Every run is at `main` `d82a7611`, release build.
 - Device: Vulkan1, AMD Radeon(TM) Graphics (Raphael, RDNA2, 2 CUs), device ID

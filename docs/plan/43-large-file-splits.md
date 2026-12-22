@@ -239,7 +239,9 @@ multiset:
   `recurrent.rs`, `moe.rs`, `sample.rs` (selection, `id_log`, `params_advance`),
   `submit.rs` (finish, replay recording, the barriers, timestamps);
 - `elementwise.rs`: copies, gathers, scales, adds, the activation gates,
-  `hadamard`, the `quant_q8*` quantizers and the bandwidth probes.
+  `hadamard`, the `quant_q8`, `quant_q8_with` and `quant_q8_lo` quantizers and
+  the bandwidth probes (`quant_q8_row` and `quant_f8_row` went to `matmul.rs`
+  with the f8 GEMMs, and `quant_q8_gather*` to `moe.rs`).
 
 `recorder.rs` keeps the core: `Recorder` and its constructor, the segment and
 dispatch plumbing (`sync`, `dispatch3`, `dispatch_indirect`, the buffer
@@ -264,8 +266,10 @@ flat files in `recorder/`, as M2 did, one commit per file:
 
 - `attention.rs` (3,077 lines) along its five seams: MLA, the indexer and the
   compressor (`mla`, `topk_mask`, `lightning_indexer`, `gather_rows`,
-  `compress_pool`), single-pass decode (`attn_kv*`, `attention`, `attn_temp`),
-  prefill (`attention_prefill_*`), KV store, quantize and dequantize (`store_*`,
+  `compress_pool`), single-pass decode (`attn_kv`, `attn_kv_sinks`,
+  `attn_kv_bias`, `attn_kv_sinks_bias`, `attn_kv_comp`, `attn_kv_at`,
+  `attn_kv_dyn`, `attn_kv_dyn_at`, `attention`, `attn_temp`), prefill
+  (`attention_prefill_*`), KV store, quantize and dequantize (`store_*`,
   `quant_kv`, `quant_turbo`, `dequant_*`) and split-KV decode (`attn_kv_split*`,
   the replay decisions, `attn_live_prologue`), the largest piece at over a
   thousand lines;

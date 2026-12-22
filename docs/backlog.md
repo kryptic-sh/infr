@@ -3757,7 +3757,7 @@ Stopped with low compute mode on. In order, one at a time on `Vulkan0`:
    `gpu_seam_tolerance_bonsai2` failed twice with the same figure (`gpu-ub32`
    prompt 2 decode KL 8.3623e-3 over 5.9000e-3). Then whatever still fails on
    `e179c15e`; if the figures match, M4 lands with M3t (`e0406f3d`).
-2. `intel/exl3-emulated-graph` (`606b48a6`): `gpu_seam_tolerance_exl3_qwen3`.
+2. `intel/tolerance-stack`: `gpu_seam_tolerance_exl3_qwen3`.
 3. `rdna3-linux/width-mechanism` (`99864cb4`): its five tests, plainly and with
    `INFR_FORCE_WAVE64=1`, then the machine code of the old and new builds.
 4. The `mrows` and `mmq_wide_matches` lib tests, to confirm the masked re-sum on
@@ -3773,11 +3773,13 @@ The tolerance gate at `d74f845f` (plan 43 M4) on the RX 7900 XTX (RADV, Mesa
 today; each fails once the card is in `SWITCHED_DEVICES` (plan 23 S9).
 
 - **ERNIE-0.3B Q4 `gpu` and `gpu-ub32` decode:** `kl_max` 1.8416e-2 at position
-  36 over 1.7472e-2, emulated offset 6.9887e-3. Not diagnosed. It is an Int8
-  decode, so rerun it once plan 41's S0b and S1 emulate the lane order.
+  36 over 1.7472e-2, emulated offset 6.9887e-3. `B-INT8-FLOOR-GPU-SPREAD`
+  diagnoses this cell as legitimate int8 order noise; rerun it once plan 41's
+  S0b and S1 emulate the lane order.
 
 **Left:** Gemma-3 and the MoE models, which that run did not score, and the
-ERNIE decode.
+ERNIE decode. Cells that failed only for mixing still need a score under the
+strictest bound (`B-PLAN23-S9-SWITCH-OVER`).
 
 ### B-EXP-KQ-WARP-INT8 — make the experimental int8 `kq_warp` GEMV worth turning on (2026-12-22)
 
@@ -9169,14 +9171,14 @@ Open, each a sweep of the device and then its `SWITCHED_DEVICES` entry:
 On the two switched devices some cases still have no verdict at default tuning
 (`B-XE1-UNSCORED-CASES`, `B-SMALL-CARD-COVERAGE`), so their gate can fail there
 on a cell nobody entered. Audit them and fix or enter what they report.
-`gpu_seam_tolerance_exl3_qwen3` still owes a GPU run, on both switched cards
-first, confirming that the emulated reference now builds the native graphs
-(`GraphShape::native_exl3`): a run with no prompt emulated and scored fails. The
-deep cases (`gpu_deep_tolerance_*`) have no shadow sweep there either, and check
-no known defects: a deep defect needs a depth-scoped entry, which the table
-cannot express yet. Each unexpected cell is fixed or entered, and an entry for a
-deep run has to be scoped to depth, because the short-prompt entries excuse
-nothing there. The `gpu_planted_*` and
+`gpu_seam_tolerance_exl3_qwen3` owes a run on both switched cards (Xe1, MX550),
+then on the RX 7900 XTX. On the switched cards a run with no prompt emulated and
+scored fails; on the XTX read the shadow verdicts, which are only logged there.
+The deep cases (`gpu_deep_tolerance_*`) have no shadow sweep there either, and
+check no known defects: a deep defect needs a depth-scoped entry, which the
+table cannot express yet. Each unexpected cell is fixed or entered, and an entry
+for a deep run has to be scoped to depth, because the short-prompt entries
+excuse nothing there. The `gpu_planted_*` and
 `gpu_seam_tolerance_goes_red_on_a_scaled_weight` tests are owed a run on both,
 to show the shadow gate catches what the rows did.
 

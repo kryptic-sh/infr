@@ -1333,7 +1333,19 @@ plan 23 S8's known-defects list and follow-up kernel/emulation fixes):
      mode) before S9 switches EXL3 off `TABLE`.
    - **Fixed (2026-12-22):** `GraphShape::native_exl3` now makes the emulated
      reference build the GPU's rotated graph, and the `exl3-qwen3-*`
-     `-graph-mismatch` entries were removed (confirmation on a GPU pending).
+     `-graph-mismatch` entries were removed.
+   - **Confirmed on the Raphael iGPU (2026-12-22):** on RADV, Mesa 26.3.2, no
+     cooperative matrix, `gpu_seam_tolerance_exl3_qwen3` passes in 1057 s. All 9
+     emulated verdicts pass (`gpu`, `gpu-ub32`, `gpu-float-static`, prompts 0 to
+     2): no `UNEXPECTED`, no `STALE`, no refusal, no mix, every phase `F32`
+     class. Worst `kl_max` is 7.7368e-6 in prefill (`gpu-ub32`, prompt 2,
+     position 105) and 6.6628e-6 in decode (`gpu`, prompt 2, position 194)
+     against a bound of 5.0000e-5; worst `kl_mean` is 9.2676e-7 against
+     1.0000e-5. Every scored top-1 matched. Measured on the EXL3 fix
+     (`606b48a6`, before it was rebased), before mixed phases were scored; no
+     phase of this run mixes, so that rule changes nothing in it. The run used
+     `INFR_TOL_REFCACHE=on` (the default): 18 references were read from the
+     cache and 43 computed and stored.
 
 4. **P3 (mixed prefill, new finding) — `bonsai-1.7b-q1_0` (`gpu`, `gpu-ub32`,
    `gpu-float-static`, all 3 prompts) on `Vulkan0` (RX 7900 XTX):**

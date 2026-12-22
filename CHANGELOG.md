@@ -118,11 +118,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   printed, marked as not binding. They fail on a shadow failure, and on anything
   the shadow gate cannot score (an emulation refusal, no precision report, a
   vacuous check), unless a known-defect entry explains it; a run with no prompt
-  emulated and scored fails even then, so `gpu_seam_tolerance_exl3_qwen3` fails
-  on both cards until the EXL3 graph mismatch is fixed; deep cases check no
-  entries, and are emulated without `INFR_TOL_DEEP_EMULATE`. The greedy check
-  binds as before. The shadow gate bounds no top-k cosine, logit deviation or
-  rank. Every other card is held to its rows, its shadow failures only logged.
+  emulated and scored fails even then; deep cases check no entries, and are
+  emulated without `INFR_TOL_DEEP_EMULATE`. The greedy check binds as before.
+  The shadow gate bounds no top-k cosine, logit deviation or rank. Every other
+  card is held to its rows, its shadow failures only logged.
   `infr tune check --json` adds `binding` to each check. A row's limits are not
   binding on any card under YaRN either, where the emulated gate already decided
   the verdict: a check over its limit there now reads `over (not binding)`

@@ -27,23 +27,27 @@ check. No bound moves in this plan.
 
 **Binding condition.** On the RX 7900 XTX (`Vulkan0`) and the Raphael iGPU
 (`Vulkan1`) under RADV, these four cells pass their shadow checks with every
-bound unchanged, under each valid lane layout of the int8 GEMV (the default,
-`INFR_TUNE=mmv_mrow.o4_all_widths=true` and `INFR_TUNE=mmv_mrow.o4_max_in_f=0`):
+bound unchanged, under each of the three lane layouts of the int8 GEMV, each
+pinning both parameters: mixed (`mmv_mrow.o4_all_widths=false`,
+`mmv_mrow.o4_max_in_f` at its default), all four-output (`o4_all_widths=true`)
+and all two-output (`o4_all_widths=false`, `o4_max_in_f=0`). All four-output is
+an integrated GPU's default, under which `o4_max_in_f` reads nothing, so one
+parameter alone does not select a layout:
 
 - `ernie-0.3b-q4` `gpu` and `gpu-ub32`, prompt 0, decode [Int8];
 - `gemma3-1b` `gpu` and `gpu-ub32`, prompt 0, first [Int8].
 
 **What governs S4 (the binding check).** No `KNOWN_DEFECTS` entry may be added
 for those cells. The baseline is the default-tuning sweep S0c takes on both
-machines, before any slice changes what is computed; its `UNEXPECTED` lines are
-recorded with the inventory. S4 lands only when both machines' sweeps print no
-`UNEXPECTED` line that is new against that baseline, and when the four binding
-cells print none at all. A new one is diagnosed and fixed in the plan, or S4
-stops and goes to the owner; it is not entered as a known defect. A baseline
-line outside the binding cells keeps its own backlog entry and does not block
-S4. On the devices S6 brings in, which carry no binding condition, a new
-`UNEXPECTED` cell goes through the usual route: fixed, or entered with its own
-backlog entry.
+machines (the full gate sweep, a run of its own beside the inventory), before
+any slice changes what is computed; its `UNEXPECTED` lines are recorded with the
+inventory. S4 lands only when both machines' sweeps print no `UNEXPECTED` line
+that is new against that baseline, and when the four binding cells print none at
+all. A new one is diagnosed and fixed in the plan, or S4 stops and goes to the
+owner; it is not entered as a known defect. A baseline line outside the binding
+cells keeps its own backlog entry and does not block S4. On the devices S6
+brings in, which carry no binding condition, a new `UNEXPECTED` cell goes
+through the usual route: fixed, or entered with its own backlog entry.
 
 **What "reproduces the order" means.** For a kernel the plan models on a device
 class, the emulation's output for that op equals the GPU's **bit for bit** on
@@ -246,8 +250,9 @@ again.
 
 **S0c, the kernel inventory.** Run the four binding cells on both devices under
 the three layouts, each in its own mode, and list every kernel each phase
-dispatches, by stem, with the slice that models it. The source is the precision
-log's dispatch stream, not the profiler:
+dispatches, by stem, with the slice that models it. The code is in the tree
+(`docs/testing/gpu-tolerance.md`, "The kernel inventory"); the runs and the list
+are owed. The source is the precision log's dispatch stream, not the profiler:
 
 - **Why not the profiler.** `INFR_PROF_OPS` reads nothing in decode by replay
   (`Recorder` sets `prof_ops = enabled && !persistent`, so a replay recorder
@@ -256,21 +261,20 @@ log's dispatch stream, not the profiler:
   `attn_decode_dynac`; `label_next` can replace a timestamp's label; and
   dispatches past the timestamp pool are dropped. So the binding cells are never
   run under `INFR_SEAM_NO_REPLAY=1` for the inventory.
-- **What the log sees.** Every dispatch, the replay recorder's included, goes
-  through `Recorder::stamp`, which, with precision recording on, passes the
-  kernel's own label (before any `label_next` override is applied) to
-  `PrecisionLog::dispatched`. That files a dispatch only when a phase and an op
-  are open (`if let (Some(phase), Some(op)) = (s.phase, s.op)`), and `begin_op`
-  sets `s.op` from `infr_core::precision::classify`, which is `None` for the ops
-  it does not classify (norms, activations, RoPE, the residual adds): their
-  dispatches reach `dispatched` and are filed nowhere.
-- **The extension (part of S0c).** Keep the open op's graph, index and name in
-  `begin_op` even when `classify` returns `None`, and have `dispatched` record
-  `(phase, graph, index, op name, kernel)` for those dispatches in a list the
-  report carries beside its classified ops. It changes no classified op's filing
-  and no verdict.
+- **What the log sees.** Every dispatch of a forward, the replay recorder's
+  included, goes through `Recorder::stamp`, which, with precision recording on,
+  passes the kernel's own label (before any `label_next` override is applied) to
+  `PrecisionLog::dispatched`. That files the precision of the dispatches of the
+  ops `infr_core::precision::classify` names, and counts every dispatch: under
+  its op, classified (`PhaseMath::dispatched`) or not (norms, activations, RoPE,
+  the residual adds; `PhaseMath::unclassified`), and under no op of a phase
+  (`PrecisionReport::unplaced`). The counts change no classified op's filing and
+  no verdict.
 
-The baseline sweep of "What governs S4" is taken in the same runs. The list is
+The code edits `infr-core`, a crate in `REFERENCE_CRATES`, so every cached
+reference misses once after it, as after S0a and S0b.
+
+The baseline sweep of "What governs S4" is taken separately. The list is
 recorded in `docs/testing/gpu-tolerance.md` beside the emulated reference and
 linked from here; it is the definition of "fully modelled". It must place, at
 least:
@@ -401,13 +405,14 @@ F16-operand coopmat GEMM, its RDNA3 accumulate is `Order::CoopmatRdna3`, fitted
 bit for bit on the XTX, and the inventory says what the Raphael iGPU takes
 instead. Every binding phase ends in the LM head, so S4 cannot pass without it.
 
-**S4.** The binding condition, run on both devices under the three layouts with
-`INFR_TOL_REFCACHE=on` (say so in the record), plus each device's full
-default-tuning sweep, under the rule in "What governs S4". First the tap over
-every op the inventory lists, so that each phase is shown fully modelled before
-it is judged; then the floor dropped on fully modelled phases (D2). If the cells
-still fail with every op of the phase modelled and tapped equal, what is left is
-the built-ins (D1) or a real defect, and the slice stops and reports which.
+**S4.** The binding condition, run on both devices under the three layouts (both
+parameters pinned, as in the goal) with `INFR_TOL_REFCACHE=on` (say so in the
+record), plus each device's full default-tuning sweep, under the rule in "What
+governs S4". First the tap over every op the inventory lists, so that each phase
+is shown fully modelled before it is judged; then the floor dropped on fully
+modelled phases (D2). If the cells still fail with every op of the phase
+modelled and tapped equal, what is left is the built-ins (D1) or a real defect,
+and the slice stops and reports which.
 
 **S5.** The float and K-quant decode GEMVs on the office devices: `native_gemv`
 (gemma3-1b's float prefill runs it there: the Xe1 `ub32` evidence in
@@ -510,11 +515,13 @@ the NVIDIA MX550 (office-infr). Each machine runs its own slice.
     cost stays.
   - **Decided:** (a), applied in S4.
 - **D3, lane layouts in the standing gate.**
-  - (a) The three-layout runs are S4's one-off verification, and the per-kernel
-    tests cover every layout's stems afterwards. This holds only if each machine
-    runs those `#[ignore]`d per-kernel tests with every gate sweep: they are the
-    only check on a non-default layout, and on a driver update that changes an
-    order (a changed result is then a new driver row, not a wider bound).
+  - (a) The three-layout runs (mixed, all four-output, all two-output, both
+    `mmv_mrow` parameters pinned) are S4's one-off verification, and the
+    per-kernel tests cover every layout's stems afterwards. This holds only if
+    each machine runs those `#[ignore]`d per-kernel tests with every gate sweep:
+    they are the only check on a non-default layout, and on a driver update that
+    changes an order (a changed result is then a new driver row, not a wider
+    bound).
   - (b) Add non-default layouts to the gate's configurations, so every sweep
     exercises them end to end. Costs gate time and cache space per layout.
   - **Decided:** (a).

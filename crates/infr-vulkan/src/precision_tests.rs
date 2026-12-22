@@ -4,7 +4,7 @@ use infr_core::precision::{Inconsistent, Int8Act, Math};
 use infr_core::TensorDesc;
 
 /// A graph holding one Linear and one Attention over a q8_0 K and an f16 V cache.
-fn graph() -> (Graph, Op, Op) {
+pub(super) fn graph() -> (Graph, Op, Op) {
     let mut g = Graph::new();
     let t = |g: &mut Graph, dt| g.internal(TensorDesc::new(vec![64], dt));
     let (x, w, y) = (
@@ -43,12 +43,18 @@ fn graph() -> (Graph, Op, Op) {
 }
 
 /// Buffers standing for the activation `x`, its int8 codes `qa`, and an output `y`.
-const X: BufKey = (1, 0);
+pub(super) const X: BufKey = (1, 0);
 const QA: BufKey = (2, 0);
-const Y: BufKey = (3, 0);
+pub(super) const Y: BufKey = (3, 0);
 
 /// A dispatch of `kernel` marked `m`, reading `reads` and writing `writes`.
-fn run(log: &PrecisionLog, m: Mark, kernel: &'static str, reads: &[BufKey], writes: &[BufKey]) {
+pub(super) fn run(
+    log: &PrecisionLog,
+    m: Mark,
+    kernel: &'static str,
+    reads: &[BufKey],
+    writes: &[BufKey],
+) {
     log.mark_next(m);
     let all: Vec<BufKey> = reads.iter().chain(writes).copied().collect();
     log.dispatched(kernel, &all, writes.len());

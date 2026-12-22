@@ -26,6 +26,12 @@
 //! all, is kept as [`Inconsistent`]. A buffer is matched by its handle and the offset it is bound
 //! at, which every quantizer and its GEMMs share.
 //!
+//! Every dispatch under an open op is also counted by site, the ops `classify` does not name
+//! (norms, activations, RoPE, the residual adds) included, which are filed nowhere else
+//! ([`infr_core::precision::PhaseMath::unclassified`]). A dispatch under no op of a phase (the
+//! decode replay's position advance and sampled-id log) is counted too
+//! ([`PrecisionReport::unplaced`]): nothing recorded while the log is on goes unlisted.
+//!
 //! Off unless a caller asks for it ([`crate::VulkanBackend::record_precision`]): a recorder then
 //! reads one bool per dispatch and the adapter one atomic per op.
 
@@ -36,9 +42,9 @@ use ash::vk;
 use infr_core::emulate::order::ReduceOrder;
 use infr_core::graph::{Graph, Op};
 use infr_core::precision::{
-    graph_id, Acc, Act, DispatchTag, GraphForwards, Inconsistent, Int8Block, Int8Quant,
-    Int8Variant, KvRead, MinSum, OpRole, Part, Phase, Precision, PrecisionReport, QRound, Round,
-    Rounds, ScaleType, Untagged, Weight,
+    graph_id, Acc, Act, DispatchSite, DispatchTag, GraphForwards, Inconsistent, Int8Block,
+    Int8Quant, Int8Variant, KvRead, MinSum, OpRole, Part, Phase, Precision, PrecisionReport,
+    QRound, Round, Rounds, ScaleType, UnplacedSite, Untagged, Weight,
 };
 use infr_core::DType;
 use std::collections::{HashMap, HashSet};
@@ -79,6 +85,16 @@ struct OpenOp {
     tagged: bool,
 }
 
+/// The open op when [`infr_core::precision::classify`] does not name it: its dispatches are only
+/// counted.
+#[derive(Clone, Copy)]
+struct OtherOp {
+    name: &'static str,
+    /// The op's graph ([`graph_id`]).
+    graph: u64,
+    index: u32,
+}
+
 /// The forward being executed.
 #[derive(Clone, Copy)]
 struct OpenForward {
@@ -94,6 +110,12 @@ struct OpenForward {
 struct State {
     phase: Option<Phase>,
     op: Option<OpenOp>,
+    /// The open op, when `op` is `None` because it is not classified.
+    other: Option<OtherOp>,
+    /// The dispatches recorded, counted by phase, whether the op is classified, and site.
+    counts: HashMap<(Phase, bool, DispatchSite), u64>,
+    /// The dispatches recorded outside every op of a phase, counted by site.
+    unplaced: HashMap<UnplacedSite, u64>,
     /// The mark the next dispatch takes.
     next: Option<Mark>,
     forward: Option<OpenForward>,
@@ -198,7 +220,13 @@ impl PrecisionLog {
             open.recorded |= Some(open.key) == phase.map(|p| (p, id));
         }
         let index = u32::try_from(index).expect("a graph holds fewer than 2^32 ops");
-        s.op = infr_core::precision::classify(graph, op).map(|(role, name, kv)| OpenOp {
+        let classified = infr_core::precision::classify(graph, op);
+        s.other = classified.is_none().then(|| OtherOp {
+            name: op.kind(),
+            graph: id,
+            index,
+        });
+        s.op = classified.map(|(role, name, kv)| OpenOp {
             role,
             name,
             graph: id,
@@ -242,8 +270,26 @@ impl PrecisionLog {
         let mut s = self.state.lock().unwrap();
         let mark = s.next.take();
         let (reads, writes) = buffers.split_at(buffers.len() - n_out);
-        if let (Some(phase), Some(op)) = (s.phase, s.op) {
-            file(&mut s, phase, op, mark, kernel, reads);
+        match (s.phase, s.op, s.other) {
+            (Some(phase), Some(op), _) => {
+                count(&mut s, phase, true, op.graph, op.index, op.name, kernel);
+                file(&mut s, phase, op, mark, kernel, reads);
+            }
+            (Some(phase), None, Some(o)) => {
+                count(&mut s, phase, false, o.graph, o.index, o.name, kernel);
+            }
+            // No op open, or no phase: listed apart, under the open forward's phase only, so
+            // that a dispatch between forwards is never filed in the phase last marked.
+            _ if self.on() => {
+                let op = s.op.map(|o| o.name).or(s.other.map(|o| o.name));
+                let phase = match op {
+                    Some(_) => None,
+                    None => s.forward.map(|f| f.key.0),
+                };
+                let site = UnplacedSite { phase, op, kernel };
+                *s.unplaced.entry(site).or_default() += 1;
+            }
+            _ => {}
         }
         for w in writes {
             match mark {
@@ -304,15 +350,41 @@ impl PrecisionLog {
     /// The report of everything filed so far.
     pub(crate) fn report(&self) -> PrecisionReport {
         let s = self.state.lock().unwrap();
-        PrecisionReport::from_forward_tags(
+        let mut report = PrecisionReport::from_forward_tags(
             s.tags.iter().map(|(f, t)| (*f, t)),
             s.forwards_run
                 .iter()
                 .map(|(&(phase, graph), f)| (phase, graph, f.clone())),
             &s.untagged,
             &s.inconsistent,
-        )
+        );
+        for (&(phase, classified, site), &n) in &s.counts {
+            report.add_dispatches(phase, classified, site, n);
+        }
+        for (&site, &n) in &s.unplaced {
+            report.add_unplaced(site, n);
+        }
+        report
     }
+}
+
+/// Count one dispatch of `kernel` under the op `name` at `index` of `graph`.
+fn count(
+    s: &mut State,
+    phase: Phase,
+    classified: bool,
+    graph: u64,
+    index: u32,
+    name: &'static str,
+    kernel: &'static str,
+) {
+    let site = DispatchSite {
+        graph,
+        index,
+        op: name,
+        kernel,
+    };
+    *s.counts.entry((phase, classified, site)).or_default() += 1;
 }
 
 /// File a dispatch of `kernel` with `mark` under the open `op`: its tag, an untagged record when
@@ -502,6 +574,7 @@ fn part_weights(graph: &Graph, op: &Op) -> PartWeights {
 /// it belonged to a dispatch that was never recorded.
 fn close(s: &mut State) {
     s.next = None;
+    s.other = None;
     let (Some(op), Some(phase)) = (s.op.take(), s.phase) else {
         return;
     };
@@ -720,3 +793,7 @@ pub(crate) fn kv_store(src_f16: bool, dst: DType) -> Rounds {
 #[cfg(test)]
 #[path = "precision_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "precision_dispatch_tests.rs"]
+mod dispatch_tests;

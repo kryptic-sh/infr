@@ -9301,9 +9301,10 @@ downstream.
 
 **The fix (owner's call, 2026-12-20):** full GPU-order emulation, planned in
 `docs/plan/41-gpu-order-emulation.md` (`B-EMU-GPU-REDUCTION-ORDERS`), so the
-reference tracks each valid lane layout (default, `mmv_mrow.o4_all_widths`,
-`mmv_mrow.o4_max_in_f=0`) and the ops outside the int8 Linears. Until it lands
-these cells stay advisory `UNEXPECTED` lines.
+reference tracks each valid lane layout (mixed, all four-output and all
+two-output, as `docs/plan/41-gpu-order-emulation.md` pins them) and the ops
+outside the int8 Linears. Until it lands these cells stay advisory `UNEXPECTED`
+lines.
 
 **Also from `8bef1c62`, unconfirmed against the old tuning:** prefill on 12-row
 prompts mixes the F16-operand LM-head GEMM with the int8 `_m16` builds

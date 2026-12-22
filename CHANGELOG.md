@@ -13,6 +13,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   without subgroup size control. It used to pin a width there anyway.
 - **`infr_core::emulate::order::Order` gains a `LaneBlocks { lanes, fused }`
   variant.**
+- **`infr_core::precision::PhaseMath` gains public `dispatched` and
+  `unclassified` fields, and `PrecisionReport` a public `unplaced` one**: the
+  dispatches of a run counted by graph, op index, op name and kernel
+  (`DispatchSite`), the second for the ops the report does not classify (norms,
+  activations, RoPE, the residual adds), and those under no op of a phase by
+  phase and kernel (`UnplacedSite`). No verdict, score, refusal or reference
+  cache key reads them.
 - **`infr_core::precision::DispatchTag` gains a public `order` field and
   `OpEntry` a public `orders` field**: the order a kernel sums in
   (`infr_core::emulate::order::ReduceOrder`, new). The int8 `native_mmv_mrow`

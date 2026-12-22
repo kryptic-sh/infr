@@ -280,11 +280,12 @@ reference (below) has to find it. Every other op is not filed at all: norms,
 RoPE, activations, residual adds, sampling; the recurrent ops (DeltaNet, short
 convolutions); DeepSeek's lightning indexer and compressed pooling, whose scores
 only select keys and pool rows; and the hyper-connection mixes, small weighted
-sums of the residual streams. A dispatch of a Linear or attention op that
-carried neither mark is kept as **untagged** with its kernel, also beside tagged
-dispatches of the same op, and so is such an op none of whose dispatches carried
-a data type: a kernel added without its mark shows instead of reading as one
-without arithmetic.
+sums of the residual streams. Their dispatches are only counted ("The kernel
+inventory", below). A dispatch of a Linear or attention op that carried neither
+mark is kept as **untagged** with its kernel, also beside tagged dispatches of
+the same op, and so is such an op none of whose dispatches carried a data type:
+a kernel added without its mark shows instead of reading as one without
+arithmetic.
 
 **The summing order.** A dispatch may also declare the order its kernel sums in
 (`DispatchTag::order`, `infr_core::emulate::order::ReduceOrder`), filed beside
@@ -1186,6 +1187,66 @@ when a shader's source no longer matches. After reading the diff, regenerate the
 file with
 `INFR_TEST_TOKENS_UPDATE=1 cargo nextest run -p infr-vulkan -E 'test(every_stems_precision_tokens)'`
 and review the file's diff.
+
+## The kernel inventory
+
+Plan 41's slice S0c defines a fully modelled phase by the list of every kernel
+the binding cells dispatch: `ernie-0.3b-q4` decode and `gemma3-1b`'s first
+phase, each on `gpu` and `gpu-ub32` over prompt 0. The precision log gives it:
+beside what each classified op computed in, it counts every dispatch by graph,
+op index, op name and kernel (`PhaseMath::dispatched`), and under the same key
+the dispatches of the ops it does not classify (`PhaseMath::unclassified`). A
+dispatch under no op of a phase is counted apart (`PrecisionReport::unplaced`):
+the decode replay's `params_advance`, before the first op, and `id_log`, after
+the last, under the open forward's phase, and likewise the `bw_sweep` that
+measures the cache size when `attn_split.decode_gqa_heads` is `auto` and no size
+is known. So every dispatch the recorder makes while the log is on is listed. An
+op is the one the adapter opened: a kernel that does a fused op's work too is
+listed under it, and a RoPE that writes the KV cache itself is listed as that
+`WriteKv`, among the classified ops. The counts are of dispatches recorded: a
+replayed decode records each forward the gate's forced run makes, and a chain
+that replays one recording adds none. None of these counts changes a verdict, a
+score, a refusal or a cache key.
+
+`list_the_kernels_of_the_binding_cells`
+(`crates/infr-llama/tests/gpu_kernel_inventory.rs`) makes the cells' runs
+through the gate (`gate::evaluate_with`, so through the reference cache and the
+replayed decode; it never sets `INFR_SEAM_NO_REPLAY`), once per lane layout of
+the int8 GEMV. Each layout pins both `mmv_mrow` parameters, above any setting,
+environment variable or tuning file:
+
+| Layout          | `mmv_mrow.o4_all_widths` | `mmv_mrow.o4_max_in_f` |
+| --------------- | ------------------------ | ---------------------- |
+| mixed           | `false`                  | its generic default    |
+| all four-output | `true`                   | its generic default    |
+| all two-output  | `false`                  | `0`                    |
+
+The test prints which of them the device runs with nothing pinned (all
+four-output on an integrated GPU), and fails when the user's tuning sets either
+parameter, since that print would then not be the device's. It fails unless the
+three layouts dispatched different `native_mmv_mrow` builds in decode. That is
+not asked of the prefill: past 8 rows the GEMV takes its `_m16` build before
+either parameter is read.
+
+It also fails where a model or device is missing, where a run's rows could not
+be scored or the run was not emulated, and where a report lacks what a replayed
+run records, a `params_advance` in decode for every step among it. A watchdog
+(`GATE_TIMEOUT`, credited with CPU reference compute) stops a hung layout. Run
+it on one device at a time:
+
+```text
+INFR_DEV=Vulkan0 gatr job --what "kernel inventory" -- \
+  cargo nextest run -p infr-llama --release --test gpu_kernel_inventory \
+  --run-ignored all --test-threads 1 --no-capture
+```
+
+Per device, layout, run and phase it prints each kernel with its dispatch count
+and the ops that dispatched it, `classified` or `unclassified`, the phase's
+shadow class, the kernels under no op, and each run's `UNEXPECTED` shadow lines.
+The run-level near-tie minimum, which one prompt cannot meet, is printed apart
+as no verdict on the cell; the gate's own known-defect lines above the summary
+still count it as `UNEXPECTED`. These lines cover the cells and prompt 0 only; a
+device's default-tuning baseline is its full gate sweep ("Running it").
 
 ## Shadow sweeps by device
 

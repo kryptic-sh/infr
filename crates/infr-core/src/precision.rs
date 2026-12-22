@@ -24,6 +24,9 @@ use crate::graph::{Graph, Op};
 use crate::DType;
 use std::collections::BTreeMap;
 
+mod dispatches;
+pub use dispatches::{DispatchCounts, DispatchSite, UnplacedSite};
+
 /// The part of a run a forward belongs to: the batched prefill of the prompt, or the per-token
 /// forwards after it. A model whose prompt takes no batched prefill feeds it through per-token
 /// forwards, which are [`Phase::Decode`] here.
@@ -760,6 +763,13 @@ pub struct PhaseMath {
     pub conflicts: Vec<(u64, u32, Part)>,
     /// The dispatches whose declared precision disagreed with what wrote their inputs.
     pub inconsistent: Vec<Inconsistent>,
+    /// The dispatches recorded under the ops the report classifies, counted by site. Beside the
+    /// ops' filed entries, which say what each computed in, not how often.
+    pub dispatched: DispatchCounts,
+    /// The dispatches recorded under the ops [`classify`] does not name (norms, activations,
+    /// RoPE, the residual adds): they carry no precision, order or verdict, and nothing but the
+    /// count is filed.
+    pub unclassified: DispatchCounts,
 }
 
 impl PhaseMath {
@@ -913,6 +923,8 @@ impl PhaseMath {
         for &c in &other.inconsistent {
             push_unique(&mut self.inconsistent, c);
         }
+        dispatches::merge_counts(&mut self.dispatched, &other.dispatched);
+        dispatches::merge_counts(&mut self.unclassified, &other.unclassified);
         self.sort();
     }
 }
@@ -1021,6 +1033,10 @@ impl std::fmt::Display for PhaseMath {
 pub struct PrecisionReport {
     pub prefill: PhaseMath,
     pub decode: PhaseMath,
+    /// The dispatches made outside every op of a phase, counted by site. With each phase's
+    /// [`PhaseMath::dispatched`] and [`PhaseMath::unclassified`] they are every dispatch
+    /// recorded.
+    pub unplaced: BTreeMap<UnplacedSite, u64>,
 }
 
 impl PrecisionReport {
@@ -1120,6 +1136,9 @@ impl PrecisionReport {
     pub fn merge(&mut self, other: &PrecisionReport) {
         self.prefill.merge(&other.prefill);
         self.decode.merge(&other.decode);
+        for (&site, &n) in &other.unplaced {
+            self.add_unplaced(site, n);
+        }
     }
 
     /// Any phase's Linears mixed classes.

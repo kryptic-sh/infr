@@ -2112,7 +2112,7 @@ mod tests {
             prefill.linear.push(Math::Int8(Int8Act::Block32));
             PrecisionReport {
                 prefill,
-                decode: Default::default(),
+                ..Default::default()
             }
         };
         assert!(!without_int8_kernels(

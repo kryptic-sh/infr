@@ -119,6 +119,25 @@ unconfirmed and stay until someone with that hardware runs exl3.
 **Waiting on the owner:** `B-PR-AUDIT-2026-11-26` item 10 (whether to edit the
 released 0.4.0 changelog's MTP claims).
 
+### B-DOCS-CITE-LOCAL-FILES — docs cite logs and scripts that exist on one machine only (2026-12-22)
+
+**Rule (owner, 2026-12-22):** docs never cite a cache file or any file outside
+the repo (`AGENTS.md`, "How the docs are organized").
+
+**The work:** about 110 lines break it, most in `docs/testing/gpu-tolerance.md`
+and `docs/kernel-tuning.md`, the rest in this file, `docs/perf/` and
+`docs/internals/math.md`; also `known_defects/amd_windows_tests.rs` and the
+`command` strings in `table.toml` that name a local config or log. Find them
+with
+`git grep -nE '~/\.cache/infr-|infr-logs|LOCALAPPDATA|/tmp/|scratchpad|[A-Za-z0-9_-]+\.log\b'`,
+leaving out the workflows' own logs and text that explains where a tool keeps
+its files.
+
+Each machine does the lines citing its own files, since only it can read them:
+where the doc does not already state what the file showed, copy the figure in,
+then drop the path. Nothing measured is lost, and no figure changes. Last, a
+test that fails on a new citation, with those exemptions listed.
+
 ### B-M3-ADAPTER-SPLIT-PARKED — plan 43 M3, the `adapter.rs` split, parked on a branch (2026-12-22)
 
 **Branch:** `xtx/m3-adapter-split-parked` at `a0d55020`, on `main` `81c31387`.

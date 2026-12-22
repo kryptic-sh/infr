@@ -32,13 +32,22 @@ are organized" section states the rules; read it before moving or adding a doc.
   to the owning doc.
 - A page under `docs/perf/devices/` is edited only by the machine it describes.
 - A move changes no wording and lands apart from content edits.
+- **Never cite a file that is not in the repo:** no log, script, capture or
+  directory under `~/.cache`, `~/infr-logs`, `/tmp`, a scratchpad or anywhere
+  else on one machine, in a doc, a code comment, a tuning row or a commit
+  message. Such files are not persistent, and nobody else can open them. Put
+  what it showed in the doc: the figures, the command, the commit, the device
+  and driver. A script others need to repeat the result is committed. Allowed: a
+  path infr or another tool uses, where the text explains that behaviour (the
+  Hugging Face cache, the reference cache, `target/release/infr` in a command),
+  and a public upstream source, named by its repository.
 
 ### The backlog is open work only
 
 - **An entry holds only what is still open:** the work, what it would take, the
-  evidence in a line or two (a test name, a log path, a sha), and the decision
-  it waits on, with the options. A decision waiting on the owner is open work;
-  one already made is not.
+  evidence in a line or two (a test name, a sha, the figure itself), and the
+  decision it waits on, with the options. A decision waiting on the owner is
+  open work; one already made is not.
 - **No lab notebook.** Measurement tables, run logs, diagnosis narratives,
   history and decisions already made go to the doc that owns the topic
   (`docs/kernel-tuning.md`, `docs/testing/gpu-tolerance.md`, a device page,

@@ -93,7 +93,7 @@ impl<'a> Recorder<'a> {
         a: &dyn Buffer,
         // The weight's 64-bit base address: a resident weight's own BDA address
         // (`w.device_addr()`), or a dense-pager streamed block's slot base in the pager arena (see
-        // adapter.rs `quant_linear`). The picked tile reads the weight by this address
+        // the adapter's `quant_linear`). The picked tile reads the weight by this address
         // (native_weight_addr.glsl); it is never bound as a descriptor.
         w_addr: u64,
         w_base: usize,
@@ -825,7 +825,7 @@ impl<'a> Recorder<'a> {
     /// its per-row f32 descale factor, applied to the output in the shader's epilogue. `c` is
     /// `ceil(m/64)*64` rows (same padding convention as `matmul_native`). Picks the WIDE (BN=256,
     /// BK=32) tile when `n%256==0`, else the NARROW_N (BN=128, BK=64) tile — mirrors
-    /// `matmul_native_off`'s self-contained wide/narrow pick; the caller (adapter.rs `f8cm_ok`)
+    /// `matmul_native_off`'s self-contained wide/narrow pick; the caller (the adapter's `f8cm_ok`)
     /// already checked shape eligibility for one of these before calling in. Requires `k%32==0`
     /// (wide) or `k%64==0` (narrow). Correctness UNVALIDATED on hardware without fp8 coopmat.
     #[allow(clippy::too_many_arguments)]
@@ -893,8 +893,8 @@ impl<'a> Recorder<'a> {
     /// `native_gemm_warp.comp`'s BF16CM doc). `c` is `ceil(m/64)*64` rows (same padding convention
     /// as `matmul_native`). Picks the WIDE (BN=256, BK=32) tile when `n%256==0`, else the NARROW_N
     /// (BN=128, BK=64) tile — mirrors `matmul_f8cm_q8_0`'s wide/narrow pick; the caller
-    /// (adapter.rs `bf16cm_ok`) already checked shape eligibility for one of these before calling
-    /// in. Requires `k%32==0` (wide) or `k%64==0` (narrow). No A_GLOBAL variant (mirrors
+    /// (the adapter's `bf16cm_ok`) already checked shape eligibility for one of these before
+    /// calling in. Requires `k%32==0` (wide) or `k%64==0` (narrow). No A_GLOBAL variant (mirrors
     /// `native_gemm_warp_bf16`, which also has none). Correctness UNVALIDATED on hardware without
     /// bf16 coopmat.
     #[allow(clippy::too_many_arguments)]
@@ -948,12 +948,12 @@ impl<'a> Recorder<'a> {
     /// measured 0.73x f16 on RDNA4) lets fp8's 2x WMMA rate actually win. `qa`/`srow` are the
     /// SAME pre-scaled fp8 activations / per-row descale `matmul_f8cm_q8_0` uses (from
     /// `quant_f8_row`) — only the weight path differs. `w8` is always its own base (element 0):
-    /// the adapter repacks into a per-shape pooled scratch buffer every call (see adapter.rs
-    /// `f8cm_ok`'s INFR_F8_PREPACK arm), so no `w_base` parameter is needed (the push constant's
-    /// `w_base` field is unused under `-DPREPACK`, kept at 0 only to share the push-const layout).
-    /// `c` is `ceil(m/64)*64` rows, same convention as `matmul_f8cm_q8_0`. Gated by
-    /// `gemm_f8cm.enabled=true` + `INFR_F8_PREPACK=1`. Correctness UNVALIDATED on hardware without fp8
-    /// coopmat.
+    /// the adapter repacks into a per-shape pooled scratch buffer every call (see the
+    /// INFR_F8_PREPACK arm of the adapter's `f8cm_ok`), so no `w_base` parameter is needed (the
+    /// push constant's `w_base` field is unused under `-DPREPACK`, kept at 0 only to share the
+    /// push-const layout). `c` is `ceil(m/64)*64` rows, same convention as `matmul_f8cm_q8_0`.
+    /// Gated by `gemm_f8cm.enabled=true` + `INFR_F8_PREPACK=1`. Correctness UNVALIDATED on hardware
+    /// without fp8 coopmat.
     #[allow(clippy::too_many_arguments)]
     pub fn matmul_f8cm_q8_0_prepacked(
         &self,
@@ -1003,10 +1003,10 @@ impl<'a> Recorder<'a> {
     /// `matmul_f8cm_q8_0_prepacked` reads directly. `w` is the Q8_0 SOURCE weight buffer, `w_base`
     /// the usual element-offset convention into it (fused-QKV slices / stacked-MoE expert offset);
     /// `w8` is written starting at element 0 (the caller's pooled per-shape scratch — see
-    /// adapter.rs `f8cm_ok`'s INFR_F8_PREPACK arm). `w8` is `[n, k]` E4M3, 1 byte/elem. Gated by
-    /// `gemm_f8cm.enabled=true` + `INFR_F8_PREPACK=1`. Repacks EVERY call (no cross-call weight cache)
-    /// — a real deployment would cache the repack at load time; this is a per-op profiling
-    /// isolation path.
+    /// the INFR_F8_PREPACK arm of the adapter's `f8cm_ok`). `w8` is `[n, k]` E4M3, 1 byte/elem.
+    /// Gated by `gemm_f8cm.enabled=true` + `INFR_F8_PREPACK=1`. Repacks EVERY call (no cross-call
+    /// weight cache) — a real deployment would cache the repack at load time; this is a per-op
+    /// profiling isolation path.
     pub fn repack_q8_to_f8(
         &self,
         w: &dyn Buffer,
@@ -1878,8 +1878,8 @@ impl<'a> Recorder<'a> {
     /// LUT/weight read, so unrouted experts may be absent (their window entries are whatever the
     /// mirror held — never dereferenced). Covers every dtype `paged_mmq_ok` accepts — the FULL
     /// `MOE_MMQ_DTYPES` set, since
-    /// `MOE_MMQ_PAGED_DTYPES` now mirrors it (see adapter.rs's drift-guard doc); `sact` is `Some`
-    /// only for the min-carrying dtypes (Q4_K/Q5_K/Q5_1/Q4_1 — the rest are
+    /// `MOE_MMQ_PAGED_DTYPES` now mirrors it (`moe_mmq_drift_test` checks the mirror); `sact` is
+    /// `Some` only for the min-carrying dtypes (Q4_K/Q5_K/Q5_1/Q4_1 — the rest are
     /// symmetric-or-self-summed, same `MOE_MMQ_SACT_DTYPES` split the resident twin uses). Tile
     /// selection (BM=64 vs 32) matches the resident twin.
     #[allow(clippy::too_many_arguments)]

@@ -1935,12 +1935,12 @@ fn repack_matches_resident() {
 // ─── fused-residual family (this slice): native/mmv/mmv_mrow `-DUSE_RES` streamed twins ───────
 // The decode Linear+Add fusion (`linear_add_native` / `linear_add_mmv` / `linear_mmv_mrow` with
 // `Some(residual)`) dispatches resident weights today — the fused-add peephole filters streamed
-// weights OUT before this path is ever reached (adapter.rs). This slice adds the matching
-// `_res_streamed` SPIR-V + Rust plumbing so the resident-BDA endgame (deleting every bound-SSBO
-// weight path) has a residual twin ready when that filter is eventually lifted. Same bitwise
-// contract as the rest of this file (offset 0 AND a non-zero offset with a garbage prefix), with a
-// non-trivial MIXED-SIGN residual buffer so a dropped or zeroed residual add shows up as a visibly
-// wrong answer instead of an accidental pass.
+// weights OUT before this path is ever reached (the adapter's `unfuse_streamed_adds`). This slice
+// adds the matching `_res_streamed` SPIR-V + Rust plumbing so the resident-BDA endgame (deleting
+// every bound-SSBO weight path) has a residual twin ready when that filter is eventually lifted.
+// Same bitwise contract as the rest of this file (offset 0 AND a non-zero offset with a garbage
+// prefix), with a non-trivial MIXED-SIGN residual buffer so a dropped or zeroed residual add shows
+// up as a visibly wrong answer instead of an accidental pass.
 
 /// Mixed-sign residual values — deliberately not all-positive/all-zero so a broken (or missing)
 /// residual add can't pass by producing a coincidentally-plausible magnitude.

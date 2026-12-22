@@ -1590,7 +1590,7 @@ pub(crate) fn native_gemm_kq_fma_supported(dtype: infr_core::DType) -> bool {
 }
 /// SPIR-V for the non-coopmat float-weight prefill GEMM (the "fma-warp" tier, see
 /// `native_gemm_fma.comp`): shared-memory fma warptile for f16/bf16/f32 weights on devices
-/// without a usable f16 coopmat (adapter.rs `nc_fma`). Returns the kernel-cache NAME (SPIR-V via
+/// without a usable f16 coopmat (the adapter's `nc_fma`). Returns the kernel-cache NAME (SPIR-V via
 /// [`native_gemm_fma_spv`]);
 /// `None` for any other dtype.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

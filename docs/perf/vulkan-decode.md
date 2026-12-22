@@ -533,7 +533,7 @@ then RM, while `native_sg_streamed_build_spv` builds SG for Q6_K only. So that
 table's Q4_K "tree", RM and SG figures are one kernel (their spread run-to-run
 noise), and its Q6_K figures are what they say. A model's Q4_K decode on a
 device with an int8 dot may not run that kernel at all: `mmv_mw.decode_int8` and
-`mmv_mw_choice` (`adapter.rs`) send large Q4_K layers to the int8
+`mmv_mw_choice` (in the Vulkan adapter) send large Q4_K layers to the int8
 `linear_mmv_mrow` path, which the bench did not measure then (`kq_fma_gemv` in
 "Microbenchmarks at the AMD Windows bring-up" (RX 9060 XT, below) put it at 270
 GB/s on the 9060 XT under that driver, over a rotation small enough to be partly

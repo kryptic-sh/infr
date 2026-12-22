@@ -63,11 +63,11 @@ split-K chunk.
 
 ### The coopmat prefill (`attn_flash_warp`)
 
-The tier is `adapter.rs`'s `flash_prefill_covers` (rows ≥ 64, or rows ≥ the
-`attn_flash.min_rows` floor with a KV span ≥ 8192 and `rows × KV heads` at least
-`FLASH_MIN_HEAD_ROWS`), plus `hd == 128`, a causal mask (any score scale: it
-rides a push constant) and a padded KV read that fits the cache. The kernel is
-the register-tiled warp partial (`attn_flash_warp.comp`), picked because
+The tier is `adapter/choose.rs`'s `flash_prefill_covers` (rows ≥ 64, or rows ≥
+the `attn_flash.min_rows` floor with a KV span ≥ 8192 and `rows × KV heads` at
+least `FLASH_MIN_HEAD_ROWS`), plus `hd == 128`, a causal mask (any score scale:
+it rides a push constant) and a padded KV read that fits the cache. The kernel
+is the register-tiled warp partial (`attn_flash_warp.comp`), picked because
 `attn_flash.warp` is on; `-DSTAGE` and `-DDEQUANT` are opt-in and off.
 
 The KV span **is** split across workgroups (`attn_flash_warp.comp:123`,
@@ -98,7 +98,7 @@ Pass 1's grid puts the query row in `y` (`attn_partial.comp:270`, the recorder's
 `attn_kv_split_impl`), so every row re-reads the whole K/V from DRAM and each KV
 head's slice is re-read `rows · group` times. The rows-batched tier
 (`attn_partial_mrows`) is gated to `rows >= 12 && kv_len >= 8192`
-(`adapter.rs:1130`) at a fixed 256-key chunk. Flash at 2 rows pads to a 64-row
+(`batched_attn_ok`) at a fixed 256-key chunk. Flash at 2 rows pads to a 64-row
 tile (32× the MMA work), which is why it loses 3× there.
 
 ### The MoE's 8-row cell

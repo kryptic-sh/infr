@@ -1,8 +1,10 @@
-//! Symmetric-int8 proof for Q2_K/Q3_K/Q5_K: the m=1 DECODE tier (`linear_mmv_mw`, gated by
-//! `adapter::mmv_mw_choice`) and the m>=2 VERIFY/prefill tier (`linear_mmv_mrow`, gated by
-//! `adapter::mmv_gate`) must agree row-for-row, since both now take the int8 dp4a path for these
-//! dtypes by default on AMD (see adapter.rs's `mmv_mw_choice` doc). A dtype that is int8 in one
-//! stream and f32-exact (or differently-reassociated int8) in the other is exactly the bug class
+//! Symmetric-int8 proof for Q2_K/Q3_K/Q5_K: the multi-row kernel (`linear_mmv_mrow`), which serves
+//! plain decode at rows=1 (the adapter's `mmv_mw_choice`) and the m>=2 verify/prefill tier, must
+//! agree row for row with the one-row kernel `linear_mmv_mw`. That one is only the reference this
+//! test compares with: no production code dispatches it. These dtypes decode on int8 by default on
+//! a device with an int8 dot (`mmv_mw.decode_int8`; the `mmv_mw_choice` and
+//! `mrow_int8_prefill_dtypes` docs give the per-dtype policy). A dtype that is int8 in one stream
+//! and f32-exact (or differently-reassociated int8) in the other is exactly the bug class
 //! that broke Q5_K MTP token-identity — this test is the guard against reintroducing it for
 //! Q2_K/Q3_K (and now Q5_K itself, whose original break IS this bug class) now that
 //! `native_mmv_mrow.comp` has FMT_Q2K/FMT_Q3K/FMT_Q5K support (ported from `native_mmv_mw.comp`'s
@@ -89,9 +91,8 @@ fn mrow_matches_mmv_mw_q2k_q3k() {
                 be.download(y_mrow.as_ref(), &mut got).unwrap();
                 let got = bytemuck::cast_slice::<u8, f32>(&got).to_vec();
 
-                // Oracle: the m=1 DECODE tier (linear_mmv_mw, the same kernel adapter.rs's
-                // `mmv_mw_choice` picks for plain decode) on each row independently, same
-                // per-row quant_q8 activations.
+                // Oracle: the one-row reference kernel `linear_mmv_mw` (no production code
+                // dispatches it) on each row independently, same per-row quant_q8 activations.
                 for r in 0..m {
                     let xr = be.alloc(k * 4, BufferUsage::Activations).unwrap();
                     be.upload(xr.as_ref(), bytemuck::cast_slice(&xs[r * k..(r + 1) * k]))

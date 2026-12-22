@@ -129,10 +129,10 @@ corner.
   else the kept file, else a sweep run then (`llc::settle`). `infr tune show`
   reads it (`VulkanBackend::tuning_report_measured`), and so does S2's
   cache-aware decode ladder: a decode forward of a one-row attention graph
-  settles it before recording (`adapter::settle_llc_for_decode`), so the first
-  such decode forward may run the sweep. The tuning hash leaves the parameter
-  out while it is at its default (`families::MEASURED`), so a measurement's
-  noise never moves the banner's hash.
+  settles it before recording (`settle_llc_for_decode` in `adapter/exec.rs`), so
+  the first such decode forward may run the sweep. The tuning hash leaves the
+  parameter out while it is at its default (`families::MEASURED`), so a
+  measurement's noise never moves the banner's hash.
 - **The rows.** Device rows keyed by vendor, driver, PCI id and compute-unit
   count, under both the AMD Windows driver and RADV: the RX 7900 XTX at 96 MiB
   (`amd-proprietary-rx7900xtx-llc`, `radv-rx7900xtx-llc`) and the RX 9060 XT at

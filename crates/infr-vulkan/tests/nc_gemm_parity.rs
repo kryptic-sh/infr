@@ -1,4 +1,4 @@
-//! Parity + determinism for the NON-COOPMAT prefill GEMM tier's kernels (adapter.rs
+//! Parity + determinism for the NON-COOPMAT prefill GEMM tier's kernels (the adapter's
 //! `nc_mmq`/`nc_fma` — the Intel Arc route, exercisable anywhere since these kernels use no
 //! coopmat):
 //!

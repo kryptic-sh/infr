@@ -14,7 +14,8 @@ fn defaults_are_the_pre_table_rules() {
             32
         };
         assert_eq!(t.sg_pref, sg, "{id}");
-        // adapter.rs's split_k_cu_for_driver + amd_proprietary_driver, and i8cm_kq_wanted's gate.
+        // Under the AMD proprietary driver only: split-K scales with the compute units, and the
+        // int8 coopmat KQ path is on (`i8cm_kq_wanted`'s gate).
         let amd_prop = f.driver.as_deref() == Some("AMD_PROPRIETARY");
         assert_eq!(t.split_k_scale_by_cu, amd_prop, "{id}");
         // Except on RDNA4, where `amd-proprietary-rdna4-i8cm-kq-off` (added after the table)
@@ -26,7 +27,7 @@ fn defaults_are_the_pre_table_rules() {
             "{id}"
         );
         assert_eq!(t.i8cm_kq_l_fill_per_cu, 2, "{id}");
-        // the recorder's mmv_o4 and adapter.rs's mmv_mw / mrow_arm int8 entry thresholds.
+        // the recorder's mmv_o4 and the adapter's mmv_mw / mrow_arm int8 entry thresholds.
         assert_eq!(t.mmv_mw_min_elems, 0, "{id}");
         assert_eq!(
             (

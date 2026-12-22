@@ -291,8 +291,8 @@ and 693.6 ms, so time is linear in dispatches and nothing hangs at those counts;
 ms at m=8. Production was not exposed (`gemv.kq_fma` defaults to
 `!dot_accelerated`, off on this device). The cause was that each GPU benchmark
 decided for itself how much work goes into one submit, and nothing checked it,
-while production solved the same problem in `adapter::execute_static` with no
-shared code ([how it splits](../internals/dispatch.md)).
+while production solved the same problem in the adapter's `execute_static` with
+no shared code ([how it splits](../internals/dispatch.md)).
 
 Benches outside the runner, and why they are safe:
 
@@ -328,8 +328,8 @@ shape what a bench can share:
   cannot protect m=1 GEMV benches, `quant_q8` or any untagged kernel.
 - A raw `Recorder` range-cuts one heavy tagged dispatch (`record_dispatch` in
   `recorder/work_cut.rs`, when not persistent and splitting is enabled) but
-  never closes a submit between ops. `segment_cut` is called from
-  `adapter::execute_static` and from the runner (`infr_vulkan::bench::run`).
+  never closes a submit between ops. `segment_cut` is called from the adapter's
+  `execute_static` and from the runner (`infr_vulkan::bench::run`).
 - `submit_cap_from_measurement` clamps to at least `MIN_CAP` (16), which is
   wrong for a bench whose dispatches take 60 ms or more.
 

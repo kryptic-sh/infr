@@ -233,7 +233,7 @@ cfg_struct! {
         /// records the rest. The count doubles after every cut, and starts over each time the
         /// forward drains the queue (a paged MoE layer reading its router ids back) or rotates its
         /// staging ring, so a forward takes a logarithmic number of cuts between two of those,
-        /// and those can come once per layer (`adapter::EarlySubmit` in `infr-vulkan`). A
+        /// and those can come once per layer (the adapter's `EarlySubmit` in `infr-vulkan`). A
         /// throughput mechanism, separate from the submit splitter (`device.submit_dispatches`),
         /// which bounds a submit against the GPU hang watchdog: a segment is closed when EITHER
         /// count is reached, so this never lengthens a submit the splitter would have cut.

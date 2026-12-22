@@ -236,9 +236,9 @@ fn early_submit_cuts_a_paged_forward_and_keeps_its_output() {
 
 /// The same chain through a ring that rotates at nearly every miss: ring halves are rewritten
 /// while early-cut segments are in flight, and the output is still the resident one bit for bit.
-/// The cadence starts over at every rotation (`adapter::EarlySubmit`), so the rotating run takes
-/// more early cuts than the run that never rotates; a cadence that carried on across rotations
-/// would take no more, since a rotation only shortens the recorder the cadence counts in.
+/// The cadence starts over at every rotation (the adapter's `EarlySubmit`), so the rotating run
+/// takes more early cuts than the run that never rotates; a cadence that carried on across
+/// rotations would take no more, since a rotation only shortens the recorder the cadence counts in.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn early_submit_starts_over_after_a_ring_rotation() {

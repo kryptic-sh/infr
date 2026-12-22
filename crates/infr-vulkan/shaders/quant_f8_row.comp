@@ -1,18 +1,19 @@
 #version 460
 // Row-wise (whole-K) fp8 (E4M3) activation quantization — the activation-scaling pass for
-// `native_gemm_f8cm_q8_0.comp` (gated by gemm_f8cm.enabled=true + caps.f8_coopmat, see adapter.rs
-// `f8cm_ok`). Mirrors `quant_q8_row.comp`'s structure exactly (one workgroup per row, 256 threads
-// = 8 wave32 subgroups, two passes: amax reduce then quantize), but the QUANTITY being scaled into
-// is E4M3's float range, not int8's fixed-point range: E4M3's max normal magnitude is 448.0, and
-// unscaled LLM activations routinely exceed that (E4M3 has only 4 exponent bits — a ~1e38 f32
-// range collapses to +-448), which is the root cause of the garbage output `native_gemm_f8cm_q8_0`
-// produced on RDNA4 before this pass existed: casting f32 straight to floate4m3_t silently
-// saturates to +-inf/NaN on any activation whose magnitude exceeds 448. So the scale here is a pure
-// RANGE rescale (`amax / 448.0`), not a fixed-point quantization step size like quant_q8_row's
-// `amax / 127.0` — the elements written to `qa` are still ordinary (lossy, 3-mantissa-bit) floats,
-// just scaled to fit E4M3's dynamic range. `native_gemm_f8cm_q8_0.comp`'s epilogue multiplies the
-// f32 accumulator by `srow[row]` to undo this scale (`C[m,n] = C'[m,n] * scale_m`, since scaling
-// every element of a GEMM's row by `s` scales that whole output row by `s`).
+// `native_gemm_f8cm_q8_0.comp` (gated by gemm_f8cm.enabled=true + caps.f8_coopmat, see the
+// adapter's `f8cm_ok`). Mirrors `quant_q8_row.comp`'s structure exactly (one workgroup per row, 256
+// threads = 8 wave32 subgroups, two passes: amax reduce then quantize), but the QUANTITY being
+// scaled into is E4M3's float range, not int8's fixed-point range: E4M3's max normal magnitude is
+// 448.0, and unscaled LLM activations routinely exceed that (E4M3 has only 4 exponent bits — a
+// ~1e38 f32 range collapses to +-448), which is the root cause of the garbage output
+// `native_gemm_f8cm_q8_0` produced on RDNA4 before this pass existed: casting f32 straight to
+// floate4m3_t silently saturates to +-inf/NaN on any activation whose magnitude exceeds 448. So the
+// scale here is a pure RANGE rescale (`amax / 448.0`), not a fixed-point quantization step size
+// like quant_q8_row's `amax / 127.0` — the elements written to `qa` are still ordinary (lossy,
+// 3-mantissa-bit) floats, just scaled to fit E4M3's dynamic range. `native_gemm_f8cm_q8_0.comp`'s
+// epilogue multiplies the f32 accumulator by `srow[row]` to undo this scale (`C[m,n] = C'[m,n] *
+// scale_m`, since scaling every element of a GEMM's row by `s` scales that whole output row by
+// `s`).
 //
 // Q8_0 weight elements (dequantized to f32, then cast to floate4m3_t) are NOT scaled here: Q8_0's
 // int8 * per-block-f16-scale values are already small (bounded by the model's weight distribution,

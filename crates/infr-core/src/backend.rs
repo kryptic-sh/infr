@@ -131,7 +131,7 @@ pub struct Capabilities {
     /// the GPU on an older Mesa (commit ad82a77; the standalone `coopmat_int8_test` harness
     /// confirmed the fix). The kernel is therefore an ADDITIONAL opt-in gate on top of this: the
     /// adapter only dispatches it when the Vulkan tuning parameter `gemm.i8_coopmat_q8` is also on
-    /// (default off) — see adapter.rs's `Op::Linear` GEMM branch. The Vulkan backend adds a third
+    /// (default off) — see the adapter's `Op::Linear` GEMM branch. The Vulkan backend adds a third
     /// gate the other tiers have no equivalent of: the kernel reads its accumulator elements at a
     /// (row,col) mapping the cooperative-matrix spec fixes per IMPLEMENTATION, so that mapping is
     /// read back from a known-answer product on the actual device, and the tier is armed only when

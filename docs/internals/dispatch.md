@@ -13,7 +13,7 @@ decision, is in [`../perf/benchmarking.md`](../perf/benchmarking.md).
 
 ## How a cut works
 
-`adapter::execute_static` cuts between ops through the pure
+The adapter's `execute_static` cuts between ops through the pure
 `crate::segment_cut(dispatches, cap, work_ns, budget, early)`, with precedence
 Watchdog, then Work, then Early. It submits with `submit_nowait`, keeps at most
 `MAX_INFLIGHT` (2) unwaited segments, and calls `seed_barrier` on the new
@@ -64,9 +64,8 @@ hard-coded 2 s, measured only on RADV (2.06 s) and AMD Windows TDR.
 
 A raw `Recorder` range-cuts one heavy tagged dispatch (`record_dispatch` in
 `recorder/work_cut.rs`, when not persistent and splitting is enabled) but never
-closes a submit between ops. `segment_cut` is called from
-`adapter::execute_static` and from the GPU bench runner
-(`infr_vulkan::bench::run`).
+closes a submit between ops. `segment_cut` is called from the adapter's
+`execute_static` and from the GPU bench runner (`infr_vulkan::bench::run`).
 
 The known gaps in this coverage are in `docs/backlog.md`:
 `B-DECODE-REPLAY-FROZEN-CAP`, `B-CHAINED-DECODE-UNBOUNDED`, B226 (untagged

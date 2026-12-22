@@ -1,8 +1,8 @@
 #version 460
 // int8 cooperative-matrix (WMMA) prefill GEMM for Q8_0 weights — MEASUREMENT variant, gated behind
-// gemm.i8_coopmat_q8 (default off, see adapter.rs). C[m,n] = A[m,k]·Wᵀ via native SINT8×SINT8→SINT32
-// coopmat tiles (16x16x16 — the exact config `coopmat_int8_test`'s "baseline" variant proved
-// hang-free + bit-exact on this driver).
+// gemm.i8_coopmat_q8 (default off, see the adapter). C[m,n] = A[m,k]·Wᵀ via native
+// SINT8×SINT8→SINT32 coopmat tiles (16x16x16 — the exact config `coopmat_int8_test`'s "baseline"
+// variant proved hang-free + bit-exact on this driver).
 //
 // Activations are pre-quantized by `quant_q8` (int8 `qa` + per-32-block f16 `dact`, mirroring the
 // dp4a mmq pass-1). Q8_0 weight bytes are ALREADY signed int8 (native_decode.glsl FMT_Q8_0) with a

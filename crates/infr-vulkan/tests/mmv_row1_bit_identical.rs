@@ -25,7 +25,7 @@
 //! that pre-fix gap (`linear_mmv_mw` WARPS=1 vs `linear_mmv_mrow` m=3 row 0, Q4_K, same exact-
 //! equality check this file uses) measured 1481/2048 output elements differing bit-for-bit (worst
 //! abs diff 1.53e-5) — plenty to flip a greedy token. `linear_mmv_mw` itself is untouched by this
-//! fix; no decode tier calls it any more, on any vendor (see adapter.rs's `mmv_mw_choice`).
+//! fix; no decode tier calls it any more, on any vendor (see the adapter's `mmv_mw_choice`).
 //!
 //! Run: cargo test -p infr-vulkan --test mmv_row1_bit_identical -- --ignored --nocapture
 use infr_core::backend::{Backend, BufferUsage};

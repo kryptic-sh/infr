@@ -11,7 +11,7 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_EXT_control_flow_attributes : require
-// -DBF16CM (opt-in, RDNA4 bf16 WMMA; see adapter.rs `bf16cm_ok`): swaps the coopmat A/B operand
+// -DBF16CM (opt-in, RDNA4 bf16 WMMA; see the adapter's `bf16cm_ok`): swaps the coopmat A/B operand
 // type float16_t -> bfloat16_t, so FMT_BF16 weights keep bf16's full 8-bit exponent range end
 // to end: the weight bits (already bf16-truncated f32, an exact decode) and f32 activations both
 // cast straight to bfloat16_t. The default build casts them to float16_t and nothing saturates

@@ -9,7 +9,7 @@
 //! # Design (block-agnostic core, MoE plugs in today)
 //! [`GpuPager`] only knows about uniform `slot_bytes`-sized blocks keyed by an opaque
 //! `infr_core::pager::BlockId` — it has no idea a block is "an expert". The MoE integration
-//! (`infr-llama`'s seam / this crate's `adapter.rs`) packs a `BlockId` from `(layer, role,
+//! (`infr-llama`'s seam / this crate's adapter) packs a `BlockId` from `(layer, role,
 //! expert_id)` and stages it through [`MoePagerSession::stage_role`] (a recorded ring→arena copy
 //! per miss, [`GpuPager::touch_staged`]) before dispatching the id-indexed GEMV/GEMM through the
 //! LUT hop (the `PAGED` branch in `shaders/native_gemv_id.comp` / `native_gemv_id_multi.comp`:
@@ -931,7 +931,8 @@ pub struct MoePagerSession {
     /// Pinned staging RING for the recorded-upload path ([`GpuPager::touch_staged`]): two
     /// fence-rotated halves of [`Self::ring_half_bytes`] each, so the CPU stages the next
     /// segment's misses while the GPU executes the previous one (see
-    /// `adapter::execute_paged_moe`'s rotation). Sized by [`MoePagerLayout::ring_bytes`].
+    /// the ring rotation in the adapter's `execute_paged_moe`). Sized by
+    /// [`MoePagerLayout::ring_bytes`].
     ring: Box<dyn Buffer>,
     ring_half_bytes: usize,
     /// LUT tape: an append-only run of frozen per-(layer, role) LUT windows (`n_expert` u32 slot
@@ -2681,10 +2682,10 @@ impl DensePagerSession {
     ///
     /// - A pipeline barrier orders every command before it in submission order against every
     ///   command after it, across command buffers and submits on the backend's one queue. Arena
-    ///   commands reach the queue in two ways. A static forward (`adapter::execute_static`, and
-    ///   `adapter::stage_for_replay`, which records only copies) submits each segment before
-    ///   opening the next and ends with a blocking submit, so its recording order is its
-    ///   submission order. A decode replay (`adapter::current_replay`) records no copy, only
+    ///   commands reach the queue in two ways. A static forward (the adapter's `execute_static`,
+    ///   and the adapter's `stage_for_replay`, which records only copies) submits each segment
+    ///   before opening the next and ends with a blocking submit, so its recording order is its
+    ///   submission order. A decode replay (the adapter's `current_replay`) records no copy, only
     ///   reads, and is covered by the last item below. Other submits reach the same queue in
     ///   between (scratch zero-fills, uploads, the positions readback fallback) but none of them
     ///   reads or writes a dense arena; nothing outside this fn writes one. Two forwards never

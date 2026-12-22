@@ -256,7 +256,7 @@ fail]**, so the reference is no weaker than the backend's real floor.
 | `mx550-nvidia`        | MX550 (TU117, no tensor cores), NVIDIA proprietary | `gpu_seam_tolerance` and `infr tune check` runs on the laptop (2026-11-30), B-MX550-FLOAT-FORWARD                   | maintainer, measured fixture                |
 | `rx580-gcn-radv`      | RX 580, RADV                                       | contributor speed figures, no tolerance run                                                                         | goes to the reference (decision 3)          |
 | `intel-arc-a770-anv`  | Arc A770, ANV                                      | code comments, older field figures, no gate run                                                                     | untested                                    |
-| `nvidia-rtx2080ti`    | RTX 2080 Ti                                        | `mmv_mw` notes in `adapter.rs`, no gate run                                                                         | untested                                    |
+| `nvidia-rtx2080ti`    | RTX 2080 Ti                                        | `mmv_mw` notes in `adapter/choose.rs`, no gate run                                                                  | untested                                    |
 | `unknown`             | –                                                  | –                                                                                                                   | untested                                    |
 
 Each fixture's `tested` field in `fixtures.toml` carries the first word of its

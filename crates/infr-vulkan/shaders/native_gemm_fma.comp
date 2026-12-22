@@ -5,8 +5,8 @@
 // coopmat only at M=8,N=8,K=16 — see lib.rs `has_coop_matrix`): every other "warp" GEMM here is
 // coopmat SPIR-V, so before this kernel a float-weight prefill GEMM fell all the way to the
 // per-row scalar GEMVs (`linear`/`linear_native_off`), re-streaming the whole weight once per
-// row — the 10-30x Arc prefill gap. Selected by the adapter's non-coopmat tier (adapter.rs
-// `nc_fma`, gated `!caps.f16_coopmat`); it does not need to beat the coopmat tile, it needs to
+// row — the 10-30x Arc prefill gap. Selected by the adapter's non-coopmat tier
+// (`nc_fma`, gated `!caps.f16_coopmat`); it does not need to beat the coopmat tile, it needs to
 // amortize each weight element across a 64-row tile.
 //
 // Design constraints (Intel Arc audit — the target this ships for, tuned blind on RADV):

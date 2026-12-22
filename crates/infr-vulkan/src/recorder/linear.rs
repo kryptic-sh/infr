@@ -1805,7 +1805,7 @@ impl<'a> Recorder<'a> {
     /// FILLER (`x`) since the arena is never bound as a descriptor; `arena_lo`/`arena_hi` are
     /// appended LAST to the push block, after the resident `w_base` slot (always 0 — the residual
     /// native GEMV is not used for stacked experts). Reached through [`Self::linear_add_native`]
-    /// for a resident weight; a streamed weight never takes the fused Linear+Add yet (adapter.rs's
+    /// for a resident weight; a streamed weight never takes the fused Linear+Add yet (the adapter's
     /// `execute_static` unfuses it).
     #[allow(clippy::too_many_arguments)]
     pub fn linear_add_native_at(
@@ -1939,7 +1939,7 @@ impl<'a> Recorder<'a> {
     /// descriptor; `residual` is inserted right before the trailing `y` write (6 bindings total, vs
     /// the plain arm's 5), and `arena_lo`/`arena_hi` are appended LAST to the push block. Reached
     /// through [`Self::linear_add_mmv`] for a resident weight; a streamed weight never takes the
-    /// fused Linear+Add yet (adapter.rs's `execute_static` unfuses it).
+    /// fused Linear+Add yet (the adapter's `execute_static` unfuses it).
     #[allow(clippy::too_many_arguments)]
     pub fn linear_add_mmv_at(
         &self,

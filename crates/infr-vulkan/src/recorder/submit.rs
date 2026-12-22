@@ -41,8 +41,8 @@ impl<'a> Recorder<'a> {
     /// It is a full compute/transfer barrier, so it also stops independent dispatches on either
     /// side from overlapping. The dense pager records it only around a copy and never for a block
     /// that is already resident (`pager::DensePagerSession::stage` argues why a hit needs none).
-    /// The paged MoE path (`adapter::execute_paged_moe`) still records one before and one after
-    /// each paged `MoeFfn`'s staging whether or not that staging copied anything, and
+    /// The paged MoE path (the adapter's `execute_paged_moe`) still records one before and one
+    /// after each paged `MoeFfn`'s staging whether or not that staging copied anything, and
     /// `MoePagerSession::stage_ready_fills` brackets the fills it admits.
     pub fn arena_stream_barrier(&self) {
         let mb = vk::MemoryBarrier::default()
@@ -196,7 +196,7 @@ impl<'a> Recorder<'a> {
 
     /// Abandon a partially recorded command buffer WITHOUT submitting it, releasing exactly what
     /// [`Self::finish`] releases (command buffer, descriptor pools, query pool) — the shutdown path
-    /// (`adapter::execute_static`'s abort on the `infr_core::shutdown` latch).
+    /// (the abort on the `infr_core::shutdown` latch in the adapter's `execute_static`).
     ///
     /// The point is that the work recorded so far is WASTE: the forward it belongs to is being
     /// abandoned, so nothing will ever read what those dispatches would write. Submitting it anyway
@@ -219,7 +219,7 @@ impl<'a> Recorder<'a> {
     /// `PendingSegment` whose `PendingSegment::wait` blocks on a fence and releases the
     /// command buffer / descriptor pools. The paged-MoE executor uses this to keep staging the
     /// next segment's expert uploads on the CPU while the GPU chews the one just submitted
-    /// (`adapter::execute_paged_moe`'s ring rotation). Profiling recorders (INFR_PROF /
+    /// (the ring rotation in the adapter's `execute_paged_moe`). Profiling recorders (INFR_PROF /
     /// INFR_PROF_OPS) degrade to the blocking [`Self::finish`] — their reports need completed
     /// timestamps — and hand back an already-drained segment, so callers need no special case.
     ///
@@ -361,9 +361,10 @@ impl<'a> Recorder<'a> {
     /// buffers live.
     ///
     /// A decode recording that must be watchdog-split records several segments back to back
-    /// (`adapter::record_decode_replay`): each continuation recorder opens with [`Self::seed_barrier`]
-    /// and its own segment is a SEPARATE submit at replay time, so no single submit can trip the
-    /// per-submit GPU hang watchdog. A discrete GPU records the whole decode into one segment.
+    /// (the adapter's `record_decode_replay`): each continuation recorder opens with
+    /// [`Self::seed_barrier`] and its own segment is a SEPARATE submit at replay time, so no single
+    /// submit can trip the per-submit GPU hang watchdog. A discrete GPU records the whole decode
+    /// into one segment.
     pub(crate) fn end_segment(self) -> Result<RecordedSegment> {
         if let Err(e) = self.settle() {
             if !self.be.shared.poisoned() {

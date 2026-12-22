@@ -615,7 +615,7 @@ pub struct Recorder<'a> {
     suppress: std::cell::Cell<bool>,
     /// Dispatches recorded into THIS command buffer so far (counted at the `stamp` chokepoint).
     /// The submit splitter reads it to decide when the segment has grown to the device's cap —
-    /// see `VulkanShared::submit_dispatch_cap` and `adapter::execute_static`.
+    /// see `VulkanShared::submit_dispatch_cap` and the adapter's `execute_static`.
     dispatches: std::cell::Cell<usize>,
     /// The first and last kernel recorded into this command buffer, so a submit that never
     /// completes can be named (`gpu_wait::SubmitDesc`).
@@ -1776,11 +1776,11 @@ pub(crate) struct RecordedSegment {
 /// The step is one or more `RecordedSegment`s. A discrete GPU (no submit cap) records the whole
 /// decode into ONE segment and replays it in a single submit — the tuned fast path, unchanged. A
 /// device that must split its forward against the per-submit GPU hang watchdog records the decode
-/// across several watchdog-sized segments (`adapter::record_decode_replay`), and [`Self::replay`]
-/// submits each SEPARATELY so no single submit is ever the whole (potentially >2 s) decode. The
-/// same `_dyn`/params/ring decode semantics are preserved either way — splitting only distributes
-/// the identical dispatch stream across command buffers, with a seeded global barrier at each
-/// segment head carrying cross-segment ordering.
+/// across several watchdog-sized segments (the adapter's `record_decode_replay`), and
+/// [`Self::replay`] submits each SEPARATELY so no single submit is ever the whole (over 2 s,
+/// potentially) decode. The same `_dyn`/params/ring decode semantics are preserved either way —
+/// splitting only distributes the identical dispatch stream across command buffers, with a seeded
+/// global barrier at each segment head carrying cross-segment ordering.
 pub struct RecordedCmd {
     shared: std::sync::Arc<crate::VulkanShared>,
     /// One (discrete) or several (watchdog-split) resubmittable segments, in execution order.
@@ -1885,9 +1885,9 @@ impl RecordedCmd {
     ///
     /// A submit that fails part-way still waits for the segments submitted before it, so the
     /// recording has stopped running when this returns either way: a caller holding a lock until
-    /// the replay is over (the dense streaming replay, `adapter::current_replay`) holds it that
-    /// long on the error path too. On a lost device the wait returns at once with its own error,
-    /// and every wait is bounded (`gpu_wait`), so the lock is never held forever.
+    /// the replay is over (the dense streaming replay, the adapter's `current_replay`) holds it
+    /// that long on the error path too. On a lost device the wait returns at once with its own
+    /// error, and every wait is bounded (`gpu_wait`), so the lock is never held forever.
     pub fn replay(&self) -> Result<()> {
         self.shared.live()?;
         let device = &self.shared.device;

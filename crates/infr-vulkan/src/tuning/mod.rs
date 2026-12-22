@@ -564,10 +564,10 @@ pub(crate) struct Tuning {
     pub mmv_mw_decode_int8: [bool; MMV_MW_DTYPES.len()],
     /// `mmv_mw.moe_float`: a graph with routed experts keeps every one-row `Linear` off the int8
     /// decode GEMVs, exactly as `mmv_mw.decode_int8 = false` does for every format
-    /// (`adapter::moe_decode_float`).
+    /// (the adapter's `moe_decode_float`).
     pub mmv_mw_moe_float: bool,
     /// `mmv_mw.min_elems`: fewest weight elements (`in_f * out_f`) that take the one-row int8
-    /// decode GEMV (`adapter::mmv_mw_choice`).
+    /// decode GEMV (the adapter's `mmv_mw_choice`).
     pub mmv_mw_min_elems: usize,
     /// `mmv_mw.fuse_quant`: the int8 decode GEMV quantizes its activations inline instead of a
     /// separate `quant_q8` dispatch, where a fused build exists.
@@ -577,7 +577,7 @@ pub(crate) struct Tuning {
     /// `k16_nr1`, or `k16_nr2`.
     pub mmv_q2_warp: crate::gemm::Q2WarpMode,
     /// `mmv_mrow.enabled`: the int8 multi-row GEMV arm; off keeps the f32 dequantising multi-row
-    /// GEMV where it exists (`adapter::mrow_arm`).
+    /// GEMV where it exists (the adapter's `mrow_arm`).
     pub mmv_mrow_enabled: bool,
     /// `mmv_mrow.*`: int8 multi-row GEMV entry gates (`MrowArm::Int8`), wide-output ceilings
     /// (`mrow_bands`), and four-outputs build layout.
@@ -597,7 +597,7 @@ pub(crate) struct Tuning {
     /// `mmv_mrow.q4k_packed_meta`: the Q4_K four-outputs builds take their packed-metadata twin.
     pub mmv_q4k_packed_meta: bool,
     /// `mmv_mrow.untiled_int8`: a `Linear` past the multi-row bands that the tiled tier cannot
-    /// take runs the int8 multi-row GEMV in row chunks (`adapter::untiled_int8_chunk`).
+    /// take runs the int8 multi-row GEMV in row chunks (the adapter's `untiled_int8_chunk`).
     pub mmv_mrow_untiled_int8: bool,
     /// `mmv_decode.enabled`: the legacy m=1 int8 decode GEMV (`native_mmv_*.comp`:
     /// `linear_mmv_at`, and `linear_add_mmv`), ANDed with the `kernels.vulkan.mmv_decode` and
@@ -657,7 +657,7 @@ pub(crate) struct Tuning {
     /// `_r64` GQA builds, `crate::gemm::attn_nc_fa_rows` says where they are taken).
     pub attn_nc_fa_rows: usize,
     /// `attn_nc_fa.min_head_rows`: the fewest `rows * nkv` tiles below 64 rows that take the
-    /// non-coopmat flash prefill (`crate::adapter::nc_fa_admits`).
+    /// non-coopmat flash prefill (the adapter's `nc_fa_admits`).
     pub attn_nc_fa_min_head_rows: usize,
     /// `attn_split.decode_min_chunk`: the chunk floor of decode split-K attention
     /// (`crate::attn_chunk`).
@@ -711,7 +711,7 @@ pub(crate) struct Tuning {
     pub split_k_min_k: usize,
     pub split_k_max_splits: usize,
     /// `gemm_warp.*`: coopmat warp-tile prefill GEMM tile selection (`recorder::matmul_native_*`
-    /// and `adapter::native_warp_gemm`).
+    /// and the adapter's `native_warp_gemm`).
     pub gemm_warp_bm32_max_m: usize,
     pub gemm_warp_bm16_max_m: usize,
     pub gemm_warp_wide_min_grid: usize,
@@ -737,7 +737,7 @@ pub(crate) struct Tuning {
     /// (`splitk_reduce` summing the slices), or always runs one slice.
     pub gemm_kq_fma_split_k: bool,
     /// `gemm_kq_fma.{wide_fill_per_cu, split_k_per_cu}`: that GEMM's wide-tile grid floor and
-    /// split-K aim, in workgroups per compute unit (`adapter::KqFmaFill`).
+    /// split-K aim, in workgroups per compute unit (the adapter's `KqFmaFill`).
     pub gemm_kq_fma_wide_fill_per_cu: usize,
     pub gemm_kq_fma_split_k_per_cu: usize,
     /// `gemm_proj.warp_min_m`: fewest rows that take the 8-warp `gemm_proj_warp` f16 projection

@@ -909,7 +909,7 @@ struct VulkanShared {
     /// What the multi-row GEMVs and the dp4a K-quant GEMM have recorded
     /// ([`VulkanBackend::linear_tier_counts`]).
     linear_tier_counts: [AtomicU64; 3],
-    /// `adapter::execute_static` calls ([`VulkanBackend::static_executes`]).
+    /// The adapter's `execute_static` calls ([`VulkanBackend::static_executes`]).
     static_executes: AtomicU64,
     /// Arena barriers recorded around pager staging copies ([`VulkanBackend::arena_barriers`]).
     arena_barriers: AtomicU64,
@@ -3830,10 +3830,10 @@ impl VulkanBackend {
             .is_ok_and(|was| was == 1)
     }
 
-    /// How many `adapter::execute_static` calls this backend has made since it was built. The
-    /// record-once decode replay also records op by op and is not counted. A layer-major prefill
-    /// makes one per (layer, chunk) and a chunk-major one one per chunk, which the output cannot
-    /// show, so this is how a test sees which order ran.
+    /// How many calls to the adapter's `execute_static` this backend has made since it was built.
+    /// The record-once decode replay also records op by op and is not counted. A layer-major
+    /// prefill makes one per (layer, chunk) and a chunk-major one one per chunk, which the output
+    /// cannot show, so this is how a test sees which order ran.
     pub fn static_executes(&self) -> u64 {
         self.shared.static_executes.load(Ordering::Relaxed)
     }
@@ -6498,7 +6498,7 @@ impl VulkanBackend {
     }
 
     /// Locked access to the paged-MoE session for the adapter's `execute_static` — `pub(crate)`
-    /// (only `adapter.rs` reaches into this); see `pager.rs`'s module doc for why this lives
+    /// (only the adapter reaches into this); see `pager.rs`'s module doc for why this lives
     /// outside the `Graph`/`Bindings` seam instead of a per-op flag.
     pub(crate) fn moe_pager(&self) -> &crate::pager::MoePagerCell {
         &self.moe_pager
@@ -9109,8 +9109,8 @@ fn next_submit_cap(cur: usize, busy_ns: u64, dispatches: usize, disabled: bool) 
 
 /// Why a forward closed the open segment and submitted it before its recording ended — without
 /// waiting, except for [`SegmentCut::Drain`], which waits for the queue. `Watchdog`, `Work` and
-/// `Early` are `adapter::execute_static`'s cuts at an op boundary, checked in that order by
-/// [`segment_cut`]: the splitter's two bounds first, so the early cadence can only ever add cuts
+/// `Early` are the cuts of the adapter's `execute_static` at an op boundary, checked in that order
+/// by [`segment_cut`]: the splitter's two bounds first, so the early cadence can only ever add cuts
 /// to the ones the splitter makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SegmentCut {
@@ -9118,10 +9118,10 @@ pub(crate) enum SegmentCut {
     Watchdog = 0,
     /// The paged forwards' early-submit cadence (`paging.early_submit`) was reached.
     Early = 1,
-    /// A paged forward's staging ring half was full (`adapter::rotate_stream`), mid-op.
+    /// A paged forward's staging ring half was full (the adapter's `rotate_stream`), mid-op.
     Rotation = 2,
     /// A paged MoE layer that was not wholly resident read its router ids back
-    /// (`adapter::sync_stream`), submitting the open segment and draining the queue.
+    /// (the adapter's `sync_stream`), submitting the open segment and draining the queue.
     Drain = 3,
     /// The work recorded into the segment reached the work bound (`submit.budget_ms`, see
     /// `crate::work`).

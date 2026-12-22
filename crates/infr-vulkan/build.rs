@@ -2289,9 +2289,10 @@ fn main() {
             "native_mmv_mw_q3k_w8_res",
             &["-DFMT_Q3K", "-DWARPS=8", "-DUSE_RES"],
         ),
-        // Q5_K mmv_mw: int8 decode arm (see adapter.rs's `mmv_mw_choice` doc). Same
-        // {plain,res} × WARPS∈{4,8} set as Q2_K/Q3_K; `native_mmv_mw` is in SG16_SOURCES below,
-        // so `_sg16` twins get compiled too and wired in `gemm::native_mmv_mw_spv`.
+        // Q5_K mmv_mw: the one-row int8 kernel. No decode tier dispatches it, only its parity tests
+        // do (see the adapter's `mmv_mw_choice` doc). Same {plain,res} × WARPS∈{4,8} set as
+        // Q2_K/Q3_K; `native_mmv_mw` is in SG16_SOURCES below, so `_sg16` twins get compiled too
+        // and wired in `gemm::native_mmv_mw_spv`.
         (
             "native_mmv_mw",
             "native_mmv_mw_q5k_w4",
@@ -2355,7 +2356,7 @@ fn main() {
         // rows=1 DECODE builds (-DUSE_RES, always -DMRV=4 since decode's rows is always 1): the fix
         // for the mmv_mw/mrow reassociation gap (README footnote 3) — decode (m=1) now
         // dispatches THIS shader, not native_mmv_mw.comp, on every vendor, for the dtypes that
-        // need decode/verify bit-identity (see adapter.rs's `mmv_mw_choice`).
+        // need decode/verify bit-identity (see the adapter's `mmv_mw_choice`).
         (
             "native_mmv_mrow",
             "native_mmv_mrow_q4k_m4_res",
@@ -2404,7 +2405,7 @@ fn main() {
             &["-DFMT_IQ4XS", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
         ),
         // Q2_K / Q3_K multi-row (m=2..8): symmetric-decode partners for `mmv_mw_choice`'s Q2_K/Q3_K
-        // decode tier (adapter.rs) — without these the MTP verify batch would keep the f32-exact
+        // decode tier (the adapter) — without these the MTP verify batch would keep the f32-exact
         // dequant mrow for a dtype whose m=1 decode already went int8, exactly the asymmetry that
         // broke Q5_K token-identity. Math ported from native_mmv_mw.comp's FMT_Q2K/FMT_Q3K.
         ("native_mmv_mrow", "native_mmv_mrow_q2k", &["-DFMT_Q2K"]),
@@ -2463,11 +2464,12 @@ fn main() {
             &["-DFMT_Q3K", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
         ),
         // Q5_K multi-row: NEW int8 arm — previously no int8 tier in either stream. Gated by
-        // adapter.rs `mrow_int8_dtype_ok` the same way as Q2_K/Q3_K (tied to the decode policy set,
-        // never unconditional) so this dtype can never ship verify-int8/decode-f32-exact by default
-        // — that exact split is the historical Q5_K MTP token-divergence bug. Post-unification this
-        // same shader serves BOTH the m>=2 verify/prefill tier and (on AMD) the rows=1 decode tier,
-        // so the -DUSE_RES twins below are required for the decode Linear+Add fusion.
+        // the adapter's `mrow_int8_dtype_ok` the same way as Q2_K/Q3_K (tied to the decode policy
+        // set, never unconditional) so this dtype can never ship verify-int8/decode-f32-exact by
+        // default — that exact split is the historical Q5_K MTP token-divergence bug.
+        // Post-unification this same shader serves BOTH the m>=2 verify/prefill tier and (on AMD)
+        // the rows=1 decode tier, so the -DUSE_RES twins below are required for the decode
+        // Linear+Add fusion.
         ("native_mmv_mrow", "native_mmv_mrow_q5k", &["-DFMT_Q5K"]),
         (
             "native_mmv_mrow",
@@ -2943,7 +2945,7 @@ fn main() {
         ("native_gemm_mmq_q4_k", "native_gemm_mmq_q4k", &[]),
         ("native_gemm_mmq_q6_k", "native_gemm_mmq_q6k", &[]),
         // DENSE (non-expert-grid) builds of the remaining mmq dtypes — the non-coopmat prefill
-        // GEMM tier (adapter.rs `nc_mmq`): on a device without a usable 16x16x16 f16 coopmat
+        // GEMM tier (the adapter's `nc_mmq`): on a device without a usable 16x16x16 f16 coopmat
         // (Intel Arc/ANV) but WITH packed int8 dot, dense prefill GEMMs of every
         // `infr_core::tensor::MOE_MMQ_DTYPES` member route through these instead of the per-row
         // scalar GEMVs. Same shader sources as the `_xp` expert-grid builds below — only the
@@ -2978,7 +2980,7 @@ fn main() {
         ),
         // Non-coopmat float-weight prefill GEMM ("fma-warp" tier, see native_gemm_fma.comp): the
         // shared-memory fma warptile for f16/bf16/f32 weights on devices without a usable f16
-        // coopmat (adapter.rs `nc_fma`). No subgroup ops, no f16 extensions — dispatchable on
+        // coopmat (the adapter's `nc_fma`). No subgroup ops, no f16 extensions — dispatchable on
         // any device the backend accepts.
         ("native_gemm_fma", "native_gemm_fma_f16", &["-DFMT_F16"]),
         ("native_gemm_fma", "native_gemm_fma_bf16", &["-DFMT_BF16"]),
@@ -3109,7 +3111,7 @@ fn main() {
             &["-DHD_MAX=256", "-DPV_FULL_UNROLL", "-DGQA_G=4u", "-DROWS64"],
         ),
         // int8 coopmat (WMMA) prefill GEMM, Q8_0 only — measurement kernel gated behind
-        // `gemm.i8_coopmat_q8` (see adapter.rs / docs in the .comp file). Default-off; correctness
+        // `gemm.i8_coopmat_q8` (see the adapter / docs in the .comp file). Default-off; correctness
         // validated against native_gemm_mmq_q8_0/native_gemm_warp_q8_0.
         ("native_gemm_i8cm_q8_0", "native_gemm_i8cm_q8_0", &[]),
         // "Idea 2" measurement variant: whole-row (block-invariant) activation scale instead of
@@ -3122,7 +3124,7 @@ fn main() {
         ),
         // int8 coopmat (WMMA) prefill GEMM for the K-quants, Q2_0, IQ4_NL, IQ4_XS and legacy
         // 32-element formats (Q8_0, Q4_0, Q4_1), weight read by device address
-        // (native_gemm_i8cm_kq.comp; adapter.rs `i8cm_kq_choice`). Two tiles per format: `_l`
+        // (native_gemm_i8cm_kq.comp; the adapter's `i8cm_kq_choice`). Two tiles per format: `_l`
         // (128 tokens x 128 rows, 512 threads) for grids that fill the device, `_m` (64 x 64,
         // 128 threads) for the narrower ones.
         (
@@ -3368,7 +3370,7 @@ fn main() {
             ],
         ),
         // Packed-int8-dot K-quant prefill GEMM for devices without an int8 cooperative matrix
-        // (native_gemm_dp4a_kq.comp; adapter.rs `dp4a_kq_ok`): BT tokens x BW weight rows per
+        // (native_gemm_dp4a_kq.comp; the adapter's `dp4a_kq_ok`): BT tokens x BW weight rows per
         // workgroup, TT x TW outputs per thread. MIRRORS `gemm::DP4A_KQ_TILE`.
         (
             "native_gemm_dp4a_kq",
@@ -3572,7 +3574,7 @@ fn main() {
         // scale instead of per-32-block; see quant_q8_row.comp). Gated by INFR_I8_ROW_SCALE=1.
         ("quant_q8_row", "quant_q8_row", &[]),
         // fp8 (E4M3) coopmat prefill GEMM, Q8_0 only — gated behind gemm_f8cm.enabled=true +
-        // caps.f8_coopmat (RDNA4 native fp8 WMMA; see adapter.rs `f8cm_ok` / the .comp file's
+        // caps.f8_coopmat (RDNA4 native fp8 WMMA; see the adapter's `f8cm_ok` / the .comp file's
         // design doc). Default-off; correctness UNVALIDATED on this box (no fp8 coopmat hardware
         // here — compile-checked only), pending an RDNA4 run. Same 256-thread/8-warp warptile as
         // native_gemm_warp (BM=64xBN=256 wide); -DNARROW_N mirrors native_gemm_warp's n%128
@@ -3604,8 +3606,8 @@ fn main() {
         // -DPREPACK measurement variant: reads a pre-packed E4M3 weight buffer directly (no
         // in-shader Q8_0 dequant) — tests whether removing the dqblk bottleneck lets fp8 beat f16
         // (see native_gemm_f8cm_q8_0.comp header). Gated behind gemm_f8cm.enabled=true +
-        // INFR_F8_PREPACK=1 (adapter.rs `f8cm_ok`'s INFR_F8_PREPACK arm). Default path (unset) is
-        // completely unaffected — these are new, additive SPIR-V entries.
+        // INFR_F8_PREPACK=1 (the INFR_F8_PREPACK arm of the adapter's `f8cm_ok`). Default path
+        // (unset) is completely unaffected — these are new, additive SPIR-V entries.
         (
             "native_gemm_f8cm_q8_0",
             "native_gemm_f8cm_q8_0_prepack",
@@ -3854,7 +3856,7 @@ fn main() {
         ),
         // PAGED expert-grid variants (Scout's batched prefill through the GpuPager arena+LUT —
         // see the shaders' PAGED doc): every dtype the batched-MoE gate (`mmq_ok`) covers, now
-        // that `paged_mmq_ok` mirrors it in full (see adapter.rs's drift-guard doc).
+        // that `paged_mmq_ok` mirrors it in full (`moe_mmq_drift_test` checks the mirror).
         (
             "native_gemm_mmq_q2_k",
             "native_gemm_mmq_q2_k_xpg",
@@ -4328,7 +4330,7 @@ fn main() {
         ),
         // NATIVE bf16 cooperative-matrix (WMMA) variant of the SAME production warptile above —
         // gated behind gemm_bf16cm.enabled=true + caps.bf16_coopmat (RDNA4 native bf16 WMMA; see
-        // adapter.rs `bf16cm_ok` / native_gemm_warp.comp's BF16CM doc). -DBF16CM swaps ONLY the
+        // the adapter's `bf16cm_ok` / native_gemm_warp.comp's BF16CM doc). -DBF16CM swaps ONLY the
         // coopmat A/B operand type (float16_t -> bfloat16_t, so FMT_BF16 weights are not
         // narrowed to f16) — every other structural choice (staging, tiling, dqblk, epilogue) is
         // the IDENTICAL tuned production kernel `native_gemm_warp_bf16` uses, so this should match
@@ -4902,7 +4904,7 @@ fn main() {
     //     the 8-warp warptile: wide/NARROW_N/A_GLOBAL/SPLIT_K/BM* × every quant format, plus the
     //     opt-in -DBF16CM / `_cm8` (-DCM_M=8) coopmat variants and the -DFMT_F16 split-K build). A
     //     streamed dense prefill Linear routes through the SAME tile the resident path picks, just
-    //     arena-addressed (adapter.rs `quant_linear`). Previously EXCLUDED BF16CM/CM_M=8/
+    //     arena-addressed (the adapter's `quant_linear`). Previously EXCLUDED BF16CM/CM_M=8/
     //     FMT_F16 as opt-in-only or float-upload-only — re-audited: none of the three change the
     //     weight-READ source. BF16CM/CM_M only retype/resize the coopmat A/B fragment (CMTYPE /
     //     CM_M/CM_N), and FMT_F16's dq/dqblk (native_decode.glsl) route through the exact same

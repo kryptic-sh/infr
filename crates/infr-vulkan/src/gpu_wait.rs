@@ -39,7 +39,7 @@ use crate::VulkanShared;
 /// It must sit far above the longest LEGITIMATE wait and still end a stuck one in human time. The
 /// two mistakes are not alike: too low a bound poisons the backend on work that would have
 /// completed, too high a one only delays an error in a rare case. One wait can cover several
-/// segments (the pipelined window of `adapter::execute_static`), and a heavy chunk on a slow
+/// segments (the pipelined window of the adapter's `execute_static`), and a heavy chunk on a slow
 /// device can run seconds per segment, so the bound is set well above the longest waits
 /// measured, which `docs/config.md` records beside the key with their workloads.
 pub const DEFAULT_GPU_WAIT_TIMEOUT_MS: u64 = 120_000;

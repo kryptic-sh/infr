@@ -15,7 +15,7 @@
 // position by construction — same threads, same sub-block striding, same accumulation order, same
 // subgroupAdd width, whether `rows` is 1 or 16. This is the fix for the mmv_mw/mrow reassociation
 // gap README footnote 3 described (no decode tier dispatches mmv_mw on any vendor; only its parity
-// tests do, see adapter.rs's `mmv_mw_choice`). `-DUSE_RES` fuses a
+// tests do, see the adapter's `mmv_mw_choice`). `-DUSE_RES` fuses a
 // residual add (`y = residual + x·Wᵀ`) — only ever dispatched at rows=1 (the decode Linear+Add
 // fusion); the shader does not special-case this, it just adds `r_buf` unconditionally, which is
 // only reached by row 0 when rows=1.
@@ -29,13 +29,13 @@
 // set -DFMT_Q8_0 / -DFMT_Q4_0 / -DFMT_Q5_0 / -DFMT_Q4_1 / -DFMT_Q5_1 / -DFMT_IQ4NL / -DFMT_Q2_0,
 // select the weight format (the formats
 // with a symmetric-int8 tier on either the decode `mmv_mw` or the verify `mrow` side — see
-// adapter.rs's `mmv_mw_choice`/`mmv_gate` doc for the per-dtype policy table; others keep the
-// dequant mrow fallback). Q2_K/Q3_K's dequant math is a direct port of `native_mmv_mw.comp`'s
-// already host-reference-validated FMT_Q2K/FMT_Q3K `dpsub` (see
-// `mmv_mw_q2k_q3k_match_host_reference`) — weight-only unpack hoisted out of the per-row loop the
-// same way Q4_K/Q6_K already are here. FMT_Q5K mirrors FMT_Q4K's word-parallel wdec exactly (same
-// 6-bit packed scale/min layout, same f0/f1 accumulation shape), plus a second aligned-u32 load for
-// the 5th-bit `qh` plane — see the wdec doc below.
+// the adapter's `mmv_mw_choice` (decode and MTP verify) and `mrow_int8_prefill_dtypes` (ordinary
+// prefill) docs for the per-dtype policy; others keep the dequant mrow fallback). Q2_K/Q3_K's
+// dequant math is a direct port of `native_mmv_mw.comp`'s already host-reference-validated
+// FMT_Q2K/FMT_Q3K `dpsub` (see `mmv_mw_q2k_q3k_match_host_reference`) — weight-only unpack hoisted
+// out of the per-row loop the same way Q4_K/Q6_K already are here. FMT_Q5K mirrors FMT_Q4K's
+// word-parallel wdec exactly (same 6-bit packed scale/min layout, same f0/f1 accumulation shape),
+// plus a second aligned-u32 load for the 5th-bit `qh` plane — see the wdec doc below.
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_integer_dot_product : require

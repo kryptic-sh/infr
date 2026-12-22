@@ -5097,7 +5097,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
     //   2. Auto (unset): fully resident (the fast path, zero change) when the banks fit VRAM;
     //      otherwise the pager with budget = remaining VRAM after dense, KV and the activation
     //      reserve, at the tallest chunk that keeps the experts resident if one does.
-    // Paging rides the adapter's paged executor split (`infr_vulkan::adapter::execute_static`'s
+    // Paging rides the adapter's paged executor split (`execute_static`'s
     // paged branch). FUSED gate_up banks (gemma-4 MoE / DiffusionGemma) page under `Role::Gate`
     // with a double-width slot, and MIXED-dtype roles (unsloth-dynamic quants bumping a subset
     // of layers' banks to a wider format) split into per-(role, slot_bytes) arena pools — see

@@ -2383,11 +2383,11 @@ device the float runs with the new kernel on the same Linears pass their rows
 prefill, not from either kernel. Why the mix is further from the reference than
 all-int8 is not established. That is why `gemm.kq_fma` is off by default
 wherever int8 arms can run — and since 2026-12-03 the choice enforces it: the
-tile is selected only into a prefill that is f32 throughout
-(`prefill_is_f32_only` in `adapter.rs`), so the mix this table measures can no
-longer be built. On this device, with the gate in place, `gemm.kq_fma=true`
-builds no `native_gemm_kq_fma` kernel for gemma-3 and reproduces the default's
-numbers to the digit.
+tile is selected only into a prefill that is f32 throughout (the adapter's
+`prefill_is_f32_only`), so the mix this table measures can no longer be built.
+On this device, with the gate in place, `gemm.kq_fma=true` builds no
+`native_gemm_kq_fma` kernel for gemma-3 and reproduces the default's numbers to
+the digit.
 
 Recorded 2026-12-03, when the int8 mix was gated out of the prefill:
 
@@ -5735,10 +5735,10 @@ in the code:
 
 - **The router's GEMV is never an int8 kernel on Vulkan.** Every site that
   dispatches it (the `Op::MoeRoute` arm of `lower_op`, the batched and the
-  small-m branches of the `Op::MoeFfn` arm, and `execute_paged_moe`, all in
-  `crates/infr-vulkan/src/adapter.rs`) chooses by the router weight's dtype
-  between `Recorder::linear_native` (the SG, RM and plain dequantizing GEMVs, on
-  f32 activations), `linear_f32` and `linear` (f16 weight). None of them goes
+  small-m branches of the `Op::MoeFfn` arm, and `execute_paged_moe`, all in the
+  Vulkan adapter) chooses by the router weight's dtype between
+  `Recorder::linear_native` (the SG, RM and plain dequantizing GEMVs, on f32
+  activations), `linear_f32` and `linear` (f16 weight). None of them goes
   through `quant_q8` or an int8 tier (`quant_linear`'s), whatever the router's
   dtype.
 - **Both models ship the router as F32** (`ffn_gate_inp.weight`: `[2560, 64]` on
@@ -6331,16 +6331,15 @@ default on every device since 2026-11-26 ("On by default" below; off:
 `--set kernels.vulkan.tune.mmv_mw.moe_float=false` or
 `INFR_TUNE=mmv_mw.moe_float=false`). With it on, a graph that runs an
 `Op::MoeFfn` lowers every one-row `Linear`, and an MTP verify batch's (which
-must score as one row does), exactly as `mmv_mw.decode_int8 = false` does
-(`moe_decode_float` in `adapter.rs`); a graph without routed experts is
-untouched. A part of a forward compiled on its own (a multi-GPU segment, a
-layer-major prefill's layer span) answers for the whole forward
-(`Graph::part_of_routed`), so a part without an `Op::MoeFfn` follows the model.
-Its harness configuration was `gpu-moe-decode-float`, whose rows are in the
-tables above; on both MoE models and both GPUs they equal
-`gpu-dense-decode-float`'s figure for figure. With the parameter on by default
-those configurations are the shipped `gpu` run, and `DIAGNOSIS_CONFIGS` holds
-the off side instead (below).
+must score as one row does), exactly as `mmv_mw.decode_int8 = false` does (the
+adapter's `moe_decode_float`); a graph without routed experts is untouched. A
+part of a forward compiled on its own (a multi-GPU segment, a layer-major
+prefill's layer span) answers for the whole forward (`Graph::part_of_routed`),
+so a part without an `Op::MoeFfn` follows the model. Its harness configuration
+was `gpu-moe-decode-float`, whose rows are in the tables above; on both MoE
+models and both GPUs they equal `gpu-dense-decode-float`'s figure for figure.
+With the parameter on by default those configurations are the shipped `gpu` run,
+and `DIAGNOSIS_CONFIGS` holds the off side instead (below).
 
 Tests: `moe_decode_float_switch` (adapter, both GPUs) builds two one-row decode
 graphs with two Q4_K `Linear`s at int8-GEMV size, one fused with its residual

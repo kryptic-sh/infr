@@ -76,9 +76,9 @@ feature is **not** "make it possible". It is "make it not thrash":
 
 A fourth reason is about degree, not category: `DensePagerSession::stage`
 memcpys mmap bytes into the pinned ring while holding the session mutex (see
-`stage_dense_linear` in `infr-vulkan/src/adapter.rs`), and `schedule_staged`'s
-copy is a rayon parallel section under that same `std::sync::Mutex`. A major
-fault there **already** blocks on disk under the lock. An explicit read does not
+`stage_dense_linear` in `infr-vulkan`'s adapter), and `schedule_staged`'s copy
+is a rayon parallel section under that same `std::sync::Mutex`. A major fault
+there **already** blocks on disk under the lock. An explicit read does not
 invent that stall, it lengthens it — and, unlike the fault, it can be moved off
 the critical path by prefetch. The fence wait that follows is outside the guard,
 so the guard is not held across submission.
@@ -519,10 +519,10 @@ refusal was the `assert!` in `build`, a streamed E2B panicked on an ordinary
   read when layer `l` starts.
 - MoE on CPU: the router runs on the host, so layer `l`'s ids are known before
   its FFN executes — prefetch at the router, execute after.
-- MoE on GPU: ids arrive by device→host readback per layer (the paged `MoeFfn`
-  arm in `adapter.rs`), so the next layer's ids do not exist yet and there is no
-  exact prefetch to be had. v1 does nothing clever here; frequency-warmed
-  promotion is a phase-5 lever, not part of the architecture.
+- MoE on GPU: ids arrive by device→host readback per layer (the adapter's paged
+  `MoeFfn` arm), so the next layer's ids do not exist yet and there is no exact
+  prefetch to be had. v1 does nothing clever here; frequency-warmed promotion is
+  a phase-5 lever, not part of the architecture.
 
 ### 3.7 Backend integration
 
@@ -1062,8 +1062,8 @@ Extra work the streamed path did per forward once every block was in VRAM, in
 the order step 0 found them to cost:
 
 1. **Layer-major prefill ran even when it saves no reads.** Fixed by step 1.
-2. **Decode never replayed and never chained.** `adapter::replays` was false
-   while `dense_paged()`, and the runner's `mirror_admits` repeated the
+2. **Decode never replayed and never chained.** The adapter's `replays` was
+   false while `dense_paged()`, and the runner's `mirror_admits` repeated the
    condition, so every token rebuilt, recompiled, re-recorded and waited. Fixed
    by step 3 for a cache that holds every block.
 3. **Quantised streamed Linears skipped resident kernel tiers.** Fixed by step
@@ -1076,8 +1076,8 @@ the order step 0 found them to cost:
    `Recorder::linear_add_at`, `linear_add_native_at` and `linear_add_mmv_at`
    take an address. About 1% of resident decode with replay off.
 6. **Early-submit cadence** is active only on paged paths, and a net gain there.
-7. **The paged MoE path still records its arena barriers on a hit.**
-   `adapter::execute_paged_moe` records one `arena_stream_barrier` before and
+7. **The paged MoE path still records its arena barriers on a hit.** The
+   adapter's `execute_paged_moe` records one `arena_stream_barrier` before and
    one after each paged `MoeFfn`'s staging whether or not anything was copied,
    so a wholly resident expert layer pays two full barriers. Not measured, not
    changed here; the same copies-only rule is a possible later step for the MoE
@@ -1188,16 +1188,16 @@ weight (F16/F32 already shared `float_linear`):
 | 2–16 | the int8 multi-row GEMV (m ≥ 3, weight ≥ 8M elements, int8 dot) or the dequant one (m ≤ 8), per `MROW_BANDS`                                                   | plain GEMV per row                            | same                                   | plain GEMV per row          |
 | > 16 | opt-in `_cm8`/fp8/int8 Q8_0/bf16 coopmat tiers, then the int8 K-quant coopmat GEMM (Q4_K/Q5_K/Q6_K, AMD proprietary), then narrow Q4_K mmq, then the warp tile | narrow Q4_K mmq (or dp4a), else the warp tile | dp4a K-quant GEMM (m > 64) or mmq, fma | same as resident            |
 
-Now both run one function, `adapter::quant_linear`, with the weight given as an
-address plus the resident buffer when there is one. A streamed slot skips only
-the opt-in tiers whose kernel binds the weight buffer (`_cm8`, fp8, int8 Q8_0
-and bf16 coopmat), reads the narrow Q4_K mmq through its arena-addressed build,
-and keeps the chunked per-row GEMV for a weight past the u32 addressing cap
-(`bda_weight_breaches`). A non-coopmat grid past the x limit stays on its tiled
-GEMM, which splits it (`dispatch_wide`, since plan 13 S9). A resident weight
-takes that GEMV too at up to the multi-row band's 16 rows, where the multi-row
-GEMVs, which are not chunked, used to take a breaching weight; past 16 rows the
-resident Linear still fails loudly, as before. With `gemm.cm8`,
+Now both run one function, the adapter's `quant_linear`, with the weight given
+as an address plus the resident buffer when there is one. A streamed slot skips
+only the opt-in tiers whose kernel binds the weight buffer (`_cm8`, fp8, int8
+Q8_0 and bf16 coopmat), reads the narrow Q4_K mmq through its arena-addressed
+build, and keeps the chunked per-row GEMV for a weight past the u32 addressing
+cap (`bda_weight_breaches`). A non-coopmat grid past the x limit stays on its
+tiled GEMM, which splits it (`dispatch_wide`, since plan 13 S9). A resident
+weight takes that GEMV too at up to the multi-row band's 16 rows, where the
+multi-row GEMVs, which are not chunked, used to take a breaching weight; past 16
+rows the resident Linear still fails loudly, as before. With `gemm.cm8`,
 `gemm_f8cm.enabled`, `gemm.i8_coopmat_q8` or `gemm_bf16cm.enabled` set, a
 streamed Linear takes the next tier down from its resident twin, so the
 bit-identity below holds on the default configuration only. The
@@ -1269,7 +1269,7 @@ SmolLM3 decode difference on the iGPU is one round of noise, not retaken.
 
 What was built:
 
-- **Admission.** `adapter::replays` admits a dense streaming session when
+- **Admission.** The adapter's `replays` admits a dense streaming session when
   `DensePagerSession::holds_every_block`, and the runner's `mirror_admits` asks
   `Backend::dense_holds_every_block`. A cache that cannot hold every block keeps
   the static path, unchanged; so does a model the replay cannot express
@@ -1279,8 +1279,8 @@ What was built:
   `forget_unsubmitted` takes back); `DensePagerSession::placement_epoch` sums it
   over the pools. A decode recording stores the epoch its slot addresses were
   read at (`DecodeReplay::epoch`).
-- **Before every replay or chained submit** (`adapter::current_replay`, called
-  from `execute` and `execute_chain`), the epoch is read under the dense
+- **Before every replay or chained submit** (the adapter's `current_replay`,
+  called from `execute` and `execute_chain`), the epoch is read under the dense
   session's lock; a moved epoch drops the recording and records again, as a
   rebound buffer does, and the lock is held until the replay has completed.
 - **Staging pass.** Before recording, any streamed weight of the graph that is

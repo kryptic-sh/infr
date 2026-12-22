@@ -1012,7 +1012,7 @@ release build of `c5ea4e31`, `--config` an empty file,
 pp512 and pp2048 spread widely, so those ratios are loose. One-row decode is
 unchanged (it takes the GEMV path), but multi-row F16 Linears (such as an MTP
 verify, `m` of 2 or more) take the fma GEMM too (`float_linear` and
-`gemm_route_caps` in `adapter.rs`); for BF16, small `m` takes the multi-row arm
+`gemm_route_caps` in the adapter); for BF16, small `m` takes the multi-row arm
 first. Decode throughput was not measured.
 
 The speed it costs, prefill t/s per run, ON (coopmat) then OFF (fma):
@@ -1430,7 +1430,7 @@ that apply only with `gemm.coopmat_fresh_acc=false` (and `gemm.quant_coopmat`
 on); a run on the row's tree passed both tests (`gpu_seam_tolerance_lfm3` and
 `gpu_seam_tolerance_qwen3_1_7b`) with no `UNEXPECTED` and no `STALE`. One-row
 K-quant decode takes the GEMV and is unaffected, small-`m` K-quant Linears take
-the multi-row GEMV bands first (`mrow_arm`, ahead of `gemm_ok` in `adapter.rs`)
+the multi-row GEMV bands first (`mrow_arm`, ahead of `gemm_ok` in the adapter)
 and only shapes that reach the coopmat GEMM take the `_fa` twins; decode
 throughput was not measured. The fresh accumulators do not explain the F16
 first-position excess of LFM3-F16 under float coopmat
@@ -1444,7 +1444,7 @@ A/B of `gemm.coopmat_fresh_acc`):
 
 **Decode.** One-row K-quant decode takes the GEMV and is unaffected. Small-`m`
 K-quant Linears take the multi-row GEMV bands first (`mrow_arm`, ahead of
-`gemm_ok` in `adapter.rs`); only shapes that reach the coopmat GEMM take the
+`gemm_ok` in the adapter); only shapes that reach the coopmat GEMM take the
 `_fa` twins. Only that routing order was read, not the tile choice per `m`, and
 decode throughput was not measured.
 
@@ -2238,9 +2238,9 @@ an NVIDIA Ada or Blackwell run. Default: off.
 `attn_pv_warp` (BN=128) for P·V. Off, each stage takes its 4-warp build
 (`attn_qk`, `attn_pv`).
 
-Not a parameter: the route of the non-flash coopmat attention tier
-(`nonfa_route` in `adapter.rs`) picks, for a chunk that passes its other gates,
-the 4-byte f32 score tile where it and the split-K partial scratch bind; else
+Not a parameter: the route of the non-flash coopmat attention tier (the
+adapter's `nonfa_route`) picks, for a chunk that passes its other gates, the
+4-byte f32 score tile where it and the split-K partial scratch bind; else
 split-K (f32 scores) where its partials bind, with the smallest chunk of 512 or
 1024 keys that fits (`nonfa_refused_split_chunk`); else the f16-score build of
 the tier (`attn_qk{,_warp}_s16`, `attn_softmax_s16`, 2 bytes a score), which are
@@ -2395,16 +2395,17 @@ measurement does not: it is settled the first time something reads the figure,
 so opening a device costs nothing for it. `infr tune show` reads it, and so does
 a decode forward of a graph with a one-row attention when
 `attn_split.decode_gqa_heads` is `auto` or a ladder: the grouped ladder is
-chosen from it, so the first such forward (`adapter::settle_llc_for_decode`)
-settles it before recording, running the sweep then when no figure is kept yet.
-`infr devices` prints a row, a setting or the kept figure without settling. A
-figure is kept in `~/.cache/infr/vk-llc-<vendor>-<device>-<name-hash>.bin`
-(beside the pipeline cache, keyed by the driver version and the device name)
-only when the sweep found a positive drop and read up to its fixed limits, the
-ones that do not move with load: a sweep the free memory cut short, or one that
-found no drop, holds for that process only, and the next process to read the
-figure measures again. Once a figure is kept, a later read takes it from there
-until a new driver version, or until the file is deleted, which measures again.
+chosen from it, so the first such forward (the adapter's
+`settle_llc_for_decode`) settles it before recording, running the sweep then
+when no figure is kept yet. `infr devices` prints a row, a setting or the kept
+figure without settling. A figure is kept in
+`~/.cache/infr/vk-llc-<vendor>-<device>-<name-hash>.bin` (beside the pipeline
+cache, keyed by the driver version and the device name) only when the sweep
+found a positive drop and read up to its fixed limits, the ones that do not move
+with load: a sweep the free memory cut short, or one that found no drop, holds
+for that process only, and the next process to read the figure measures again.
+Once a figure is kept, a later read takes it from there until a new driver
+version, or until the file is deleted, which measures again.
 `kernels.vulkan.pipeline_cache_disk = false` (`INFR_NO_PIPELINE_CACHE`) turns
 the file off too: every process that reads the figure then sweeps.
 
@@ -2430,13 +2431,12 @@ figure is exact for them; a user tuning file's row that does could list another
 figure than an open settles. Any code that reads `VulkanBackend::llc` must read
 it after open or before or between forwards, never with segments in flight (the
 sweep submits its own command buffers and may block every other reader for up to
-about a second), and settle it before recording, as
-`adapter::settle_llc_for_decode` does for the decode ladder. To measure a card
-that has a row, bypass the row (`--set kernels.vulkan.tuning.disable=<row id>`).
-The tuning hash leaves the measured figure out (see above). The sweep reads the
-whole device's cache while nothing else runs, so on a card shared with other
-work the cache a model can count on is smaller; a fixed value is the override
-for that.
+about a second), and settle it before recording, as the adapter's
+`settle_llc_for_decode` does for the decode ladder. To measure a card that has a
+row, bypass the row (`--set kernels.vulkan.tuning.disable=<row id>`). The tuning
+hash leaves the measured figure out (see above). The sweep reads the whole
+device's cache while nothing else runs, so on a card shared with other work the
+cache a model can count on is smaller; a fixed value is the override for that.
 
 The sweep on the 9950X3D PC, moved here on 2026-12-15 from its Mesa RADV device
 pages:

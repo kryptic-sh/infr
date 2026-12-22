@@ -2269,7 +2269,7 @@ mod tests {
             let xbuf = be.alloc(m * k * 4, BufferUsage::Activations).unwrap();
             be.upload(xbuf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
 
-            // Plain 1-code quantization (padded to 64 rows — NOT 128 — matching adapter.rs)
+            // Plain 1-code quantization (padded to 64 rows — NOT 128 — matching the adapter)
             let qa = be.alloc(mpad * k, BufferUsage::Activations).unwrap();
             let dact = be.alloc(mpad * nblk * 2, BufferUsage::Activations).unwrap();
             let sact = be.alloc(mpad * nblk * 2, BufferUsage::Activations).unwrap();
@@ -2372,7 +2372,7 @@ mod tests {
                     );
                 } else {
                     // Symmetric format without a fused 64x64 `-DACT_LO` build (Q2_0): mirror
-                    // `adapter.rs`'s two-pass `matmul_mmq_at` + `add_scaled` reference.
+                    // the adapter's two-pass `matmul_mmq_at` + `add_scaled` reference.
                     let tmp = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
                     rec.matmul_mmq_at(
                         dt,

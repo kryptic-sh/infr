@@ -1,13 +1,14 @@
 # 43 — Large files into modules
 
 **Status:** M0 (2026-12-22), M0b (2026-12-22), M15 (`graph/`, 2026-12-21), M1
-(`tuning/tests/`, 2026-12-22) and M2 (`recorder.rs`, 2026-12-22) done; the rest
-planned. The standing rule is `AGENTS.md`'s "File size"; this plan is the work
-for the files already past its limits. Planned 2026-12-21 on the owner's request
-(seams that are fine but sit in files that should be broken up). The owner put
-this work, with the accuracy and performance work, ahead of new model support
-(2026-12-21). Behaviour changes that some splits need first are plan 42's;
-"Build order and sequencing with plan 42" orders the two.
+(`tuning/tests/`, 2026-12-22), M2 (`recorder.rs`, 2026-12-22) and M3
+(`adapter.rs`, 2026-12-22) done; the rest planned. The standing rule is
+`AGENTS.md`'s "File size"; this plan is the work for the files already past its
+limits. Planned 2026-12-21 on the owner's request (seams that are fine but sit
+in files that should be broken up). The owner put this work, with the accuracy
+and performance work, ahead of new model support (2026-12-21). Behaviour changes
+that some splits need first are plan 42's; "Build order and sequencing with plan
+42" orders the two.
 
 ## Why
 
@@ -303,12 +304,37 @@ Gate: the test inventory with the renames listed, the Windows clippy.
 
 ### M3 — `adapter.rs` by function group
 
-Whole-function groups: `adapter/replay.rs` (decode replay), `adapter/exec.rs`
-(`execute`, `execute_plan`, `execute_chain`, `execute_static`),
-`adapter/linear_route.rs` (`NcTier`, `quant_linear`, `nc_prefill_gemm`,
-`float_linear`), `adapter/paged_moe.rs` (`stage_and_window`,
-`execute_paged_moe`) and `adapter/choose.rs` (the kernel choosers and their
-constants).
+**Done 2026-12-22.** Whole functions moved from `adapter.rs` into flat child
+modules in `adapter/`, one commit per group (from "move the adapter's kernel
+choosers out" to "move the adapter's executors out"), each a pure move checked
+by line multiset:
+
+- `choose.rs`: the kernel choosers and their constants, and
+  `VulkanBackend::split_k_splits`;
+- `linear_route.rs`: the `Linear` routing (`NcTier`, `mrow_arm`, `quant_linear`,
+  `nc_prefill_gemm`, `float_linear`) and the DeltaNet route;
+- `paged_moe.rs`: the paged streaming (`PagedStream`, `stage_dense_linear`,
+  `stage_and_window`, `execute_paged_moe`);
+- `replay.rs`: the decode replay's recording and preparation (`current_replay`,
+  `record_decode_replay`, `stage_for_replay`, `unfuse_streamed_adds`,
+  `recorded_bindings`);
+- `exec.rs`: `execute`, `execute_plan`, `execute_chain`, `execute_static`, the
+  replay guards, `MAX_INFLIGHT` and `EarlySubmit`.
+
+`adapter.rs` keeps `VkDecodePlan`, `DecodeReplay`, `compile`, the decode
+eligibility checks, the scratch and pool helpers, `lower_op`, the segment
+submit, abort and discard helpers and `lower_e2b_gate`. A helper used by one
+module sits in it, except the choosers, which stay together in `choose.rs` even
+where only `linear_route.rs` calls them. `pub(super)` marks only what another
+file of `adapter/` or `adapter.rs` uses; the paths other crate modules name
+(`adapter::execute`, `adapter::ATTN_SPLIT` and the rest) are re-exported. Moved
+functions now report profiler sites under `adapter::<module>`; code comments
+name the adapter's items, not module paths. The executors commit also adjusts
+the `choose.rs` and `replay.rs` module headers and turns the doc links to
+`execute_static` and `replays` into code spans (comments only).
+
+`linear_route.rs` (about 2,000 lines) is still past the file-size limit and is a
+later split.
 
 ### M3t — `adapter/adapter_tests.rs` by topic
 
@@ -577,9 +603,9 @@ Build order:
 1. M0, done 2026-12-22.
 2. Right after office-infr's `intel/int8-warp-gemv` lands (it is office's local
    branch, not yet on the remote), the owner's expedite for `adapter.rs` and
-   `recorder.rs`: M2, M2t, M3, M4's adapter part, then M3t. It goes ahead of the
-   `quant_q8` fusion and the F16 GEMV work in those files, and ahead of M1, M15
-   and M16 (2026-12-21).
+   `recorder.rs`: M2, M2t, M3, M4's adapter part, then M3t (M2 and M3 done
+   2026-12-22). It goes ahead of the `quant_q8` fusion and the F16 GEMV work in
+   those files, and ahead of M1, M15 and M16 (2026-12-21).
 3. M1, M15, M16.
 4. M4's CPU and Metal parts, M5, M6, M7, M8, M17, M9, M10, M11, M12, M13, M14,
    M18, then M20 (after plan 39's S3) and M21 (after plan 42's R8).

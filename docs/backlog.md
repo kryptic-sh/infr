@@ -35,8 +35,8 @@ work.
   (`B-IGPU-STAGED-UPLOAD-CORRUPT`; also `B-HEAPR-S5-UNRUN`).
 - Then accuracy, perf and the refactors (owner, 2026-12-12, reconfirmed
   2026-12-21) before any new model support: plan 41 (S0a on `main`; S1 next),
-  plans 42 and 43 (R1 to R5 and M0, M0b, M1, M2 on `main`; M3 with linux-9060xt,
-  `B-M3-ADAPTER-SPLIT-PARKED`), plan 44 after plan 40's S2.
+  plans 42 and 43 (R1 to R5 and M0, M0b, M1, M2, M3 on `main`), plan 44 after
+  plan 40's S2.
 
 **Machines.** One orchestrating session decides what each does; a device page
 under `docs/perf/devices/` is edited only by its own machine. Rules for sessions
@@ -65,11 +65,11 @@ are in `AGENTS.md`.
   plan 43 M8 and M17; plan 42 R7 and R8; `B-AMDWIN-UB-SPREAD-PARKED` and
   `B-GQA-FOLD-AMDWIN-AB-PARKED`.
 - **infr-linux-9060xt** (linux-9060xt-infr in older text; RX 9060 XT + Ryzen 5
-  7600 iGPU, RADV). Queue, in order: `B-FA-CAPTURE-GPU-REPLAY`; plan 43 M3
-  (`B-M3-ADAPTER-SPLIT-PARKED`), M4's adapter part and M3t, during which it
-  alone edits `adapter.rs` and `adapter/`; `B-RADV-RDNA4-FLASH-FEW-ROWS`;
-  `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`; `B-RDNA4-RADV-MROWS-MIN-ROWS`, with
-  the rest of its Raphael A/B; `B-DELTANET-LAYER-MAJOR-UNTESTED`.
+  7600 iGPU, RADV). Queue, in order: `B-FA-CAPTURE-GPU-REPLAY`; plan 43 M4's
+  adapter part and M3t, during which it alone edits `adapter.rs` and `adapter/`;
+  `B-RADV-RDNA4-FLASH-FEW-ROWS`; `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`;
+  `B-RDNA4-RADV-MROWS-MIN-ROWS`, with the rest of its Raphael A/B;
+  `B-DELTANET-LAYER-MAJOR-UNTESTED`.
 
 **Parked branches on `origin`.** Each is named in its own entry; grep the
 backlog for the name. `rdna4-linux/flash-few-rows`, `rdna4-linux/fa-capture`,
@@ -85,6 +85,10 @@ every commit as already there): `windows-9060xt/heapr-pool`,
 (landed as `b69fbd38`..`879506a1`), `intel/mrow-untiled-int8` (landed as
 `4d7aa504`..`d3277cb5`), `park/server-audit-11-12` (landed reworked as
 `1b16c214`).
+
+**Superseded by plan 43 M3, deletable once M3 is on `main`:**
+`xtx/m3-adapter-split-parked`. Its last commit (`a0d55020`, the unfinished
+`exec` move) landed reworked, so `git cherry` will not list it as already there.
 
 **The exl3 `gpu-ub32` tail conflict** (`B-EMULATION-S3B-GAPS`) has one
 `exl3-qwen3-gpu-ub32-tail-conflict-*` known-defect entry per f16 coopmat device
@@ -165,23 +169,6 @@ of the run's own output held those. To do, on linux-9060xt: profile both arms at
 run-length table in "The coopmat accumulate bias and the fresh accumulators,
 measured" (about 0 / 0.46), which nothing on record produced; it is a CPU model,
 described above that table.
-
-### B-M3-ADAPTER-SPLIT-PARKED — plan 43 M3, the `adapter.rs` split, parked on a branch (2026-12-22)
-
-**Branch:** `xtx/m3-adapter-split-parked` at `a0d55020`, on `main` `81c31387`.
-Four groups are committed there, each checked as a pure move (a multiset line
-compare against its parent): `choose`, `linear_route`, `paged_moe`, `replay`
-(`adapter.rs` 9,847 to 5,608 lines). The fifth, `exec`, is a WIP commit stopped
-mid-step: not compiled, not reviewed.
-
-**Left** (linux-9060xt, on a new branch `rdna4-linux/m3-adapter-split`): finish
-`exec` (`execute`, `execute_plan`, `execute_chain`, `execute_static`, with the
-replay guards `replays`, `decode_replay_ready`, `refuse_replay_only`,
-`bindings_unchanged`, `gqa_current`, `settle_llc_for_decode`); redo
-`choose.rs`'s `pub(super)` items with the compiler (they came from a word grep;
-the later groups were compiler-driven); then an Opus review of the whole series,
-the full gate and the Windows cross-target clippy, as M2 had. The WIP commit is
-replaced, not landed.
 
 ### B-AMDWIN-UB-SPREAD-PARKED — the rule (c) ub spread for the AMD Windows mrows row: 23 of 28 runs done, parked (2026-12-15)
 
@@ -559,9 +546,9 @@ them.
   The default passes everything.
 - Which half of the row matters: the tier is admitted only when
   `kv_len >= attn_mrows.min_kv && rows >= attn_mrows.min_rows`
-  (`batched_attn_ok` in `crates/infr-vulkan/src/adapter.rs`). At ub4 a chunk has
-  4 rows and the default `attn_mrows.min_rows` is 12. At d16384 only the
-  `min_rows=3` half matters, since the default `min_kv` 8192 already admits
+  (`batched_attn_ok` in `crates/infr-vulkan/src/adapter/choose.rs`). At ub4 a
+  chunk has 4 rows and the default `attn_mrows.min_rows` is 12. At d16384 only
+  the `min_rows=3` half matters, since the default `min_kv` 8192 already admits
   those chunks. At d4096 both halves are needed, and they affect only the
   prefill chunks at `kv_len` of 4096 or more, the last 65 or so tokens of the
   4161-token prompt. The same holds for `gpu-kv-q8-float`: for any multi-row
@@ -1332,10 +1319,11 @@ and decode throughput was not measured.
    `gemm.quant_coopmat`).** The tuning parameter `gemm.quant_coopmat` (default
    `true`, no row) sends quantized-weight prefill Linears to the non-coopmat
    tier when `false`, with attention and float weights unchanged
-   (`gemm_route_caps` in `adapter.rs`; `INFR_TUNE=gemm.quant_coopmat=false`,
-   ignored GPU test `adapter::tests::quant_coopmat_switch_flips_the_quant_gemm`,
-   model `qwen3-1.7b-q6k` in `forced::MODELS`). Owner decision (2026-12-13):
-   keep coopmat as the K-quant default and fix the bias in the kernel
+   (`gemm_route_caps` in `adapter/linear_route.rs`;
+   `INFR_TUNE=gemm.quant_coopmat=false`, ignored GPU test
+   `adapter::tests::quant_coopmat_switch_flips_the_quant_gemm`, model
+   `qwen3-1.7b-q6k` in `forced::MODELS`). Owner decision (2026-12-13): keep
+   coopmat as the K-quant default and fix the bias in the kernel
    (`gemm.coopmat_fresh_acc`, `docs/kernel-tuning.md`). The known-defect scope
    carries `gemm.quant_coopmat` and `gemm.coopmat_fresh_acc` (`RunEnv`,
    `DeviceScope::Targeted`). The three `lfm3-q4` `gpu-float`, `gpu-float-ub32`
@@ -2426,8 +2414,8 @@ Xe1 and MX550 cells of 2026-12-10, which ship the `1@0;2@1` rows
   recording, charging the sweep to it and skewing a timing probe;
   `attn_decode_parity.rs` and `gemm_bench.rs` pin fixed integer values so they
   bypass `be.llc()` regardless. The production path settles in
-  `execute`/`execute_chain` (`adapter::settle_llc_for_decode`); the fix is to
-  settle before recording, as `attn_split_host`, `kv_addr_parity` and
+  `execute`/`execute_chain` (`settle_llc_for_decode` in `adapter/exec.rs`); the
+  fix is to settle before recording, as `attn_split_host`, `kv_addr_parity` and
   `attn_dsplit_probe.rs` already do.
 - **`execute_chain`'s ladder-band decline is untested.** The ignored GPU test
   `a_grouped_decode_tape_records_one_decision_per_op_and_re_records_across_a_band`
@@ -4330,11 +4318,12 @@ file): the figures are in `perf/devices/mx550.md`. Every prefill matmul was
 `native_q4k` / `native_q6k`, the one-row GEMV, where the default path's
 `native_gemm_dp4a_q4k` ran the tiled GEMM. So the slow forwards are prefills.
 
-The cause is `adapter::nc_gemm_choice`, the non-coopmat tiled tier: with no f16
-coopmat and `i8_dot` off, `Mmq` is out; `gemm.kq_fma` is off by default there;
-`Fma` covers only float weights. So it returns `None` for Q4_K and Q6_K and the
-Linear falls to the per-row GEMV. Decode has the same shape: with `mrow` and the
-int8 kernels off there is no fast float decode GEMV unless `gemv.kq_fma` is on.
+The cause is `nc_gemm_choice` in `adapter/linear_route.rs`, the non-coopmat
+tiled tier: with no f16 coopmat and `i8_dot` off, `Mmq` is out; `gemm.kq_fma` is
+off by default there; `Fma` covers only float weights. So it returns `None` for
+Q4_K and Q6_K and the Linear falls to the per-row GEMV. Decode has the same
+shape: with `mrow` and the int8 kernels off there is no fast float decode GEMV
+unless `gemv.kq_fma` is on.
 
 **Not only the MX550's float config.** That combination (no coopmat, no int8
 dot, `gemm.kq_fma` off) is plan 20's reference tier: `device.i8_dot` off, and
@@ -6962,12 +6951,13 @@ counters `INFR_PAGER_STATS` reports. What follows is what it left open.
     inert there until something forces it on.
 
 - **The dense session mutex spans the disk read.** `stage_dense_linear`
-  (`infr-vulkan/src/adapter.rs`) holds `be_.dense_pager().lock()` across
-  `DensePagerSession::stage`, which reaches `HostPager::fill` and blocks on I/O.
-  Irrelevant to `bench` (one sequence), but under `infr serve --parallel N`
-  every sequence serializes on every other sequence's disk reads. Related to the
-  `--parallel` sizing gap recorded in B35 but a distinct problem: that one is
-  about arena capacity, this one is about lock hold time.
+  (`infr-vulkan/src/adapter/paged_moe.rs`) holds `be_.dense_pager().lock()`
+  across `DensePagerSession::stage`, which reaches `HostPager::fill` and blocks
+  on I/O. Irrelevant to `bench` (one sequence), but under
+  `infr serve --parallel N` every sequence serializes on every other sequence's
+  disk reads. Related to the `--parallel` sizing gap recorded in B35 but a
+  distinct problem: that one is about arena capacity, this one is about lock
+  hold time.
 
 ### B48 — the segment-abort error paths are wired but never fired (2026-08-10)
 
@@ -8108,14 +8098,14 @@ representable for those values. Still absent:
   A per-kernel pin needs the spec-constant mechanism (plan 10 S3) and is the
   per-architecture table upstream has (`gpu_pipeline_configs`). Still not
   justified by a measurement here.
-- **One threshold not yet migrated:** `adapter::MMV_MIN_ELEMS` (48 Mi weight
-  elements, the size gate of the m>=3 small-m prefill mrow path, below which the
-  int8 GEMV's extra `quant_q8` dispatch costs more than the kernel saves), still
-  a constant with no tuning parameter. It becomes one when a measurement on some
-  device wants a different value. The other thresholds this entry listed are
-  parameters now (`7e755dd1`): `mmv_mw.min_elems`, `gemm_warp.wide_min_grid`,
-  `gemm_warp.bm32_max_m` / `bm16_max_m` (the dense small-tile bands),
-  `gemm.dp4a_kq_min_rows` and `split_k.max_splits`.
+- **One threshold not yet migrated:** `MMV_MIN_ELEMS` in `adapter/choose.rs` (48
+  Mi weight elements, the size gate of the m>=3 small-m prefill mrow path, below
+  which the int8 GEMV's extra `quant_q8` dispatch costs more than the kernel
+  saves), still a constant with no tuning parameter. It becomes one when a
+  measurement on some device wants a different value. The other thresholds this
+  entry listed are parameters now (`7e755dd1`): `mmv_mw.min_elems`,
+  `gemm_warp.wide_min_grid`, `gemm_warp.bm32_max_m` / `bm16_max_m` (the dense
+  small-tile bands), `gemm.dp4a_kq_min_rows` and `split_k.max_splits`.
 - **Wave64-only hardware runs through an emulation, not a per-op table**: a
   device that cannot pin 32 but can pin 64 (AMD GCN) takes the wave64 path,
   which is decided from the subgroup range (`caps::subgroup_mode`), not from the
@@ -10706,10 +10696,11 @@ These manifest warnings are left, since they do not fail `-D warnings`:
 ### B155 — Vulkan streamed prefill and the default decode GEMV, 2026-11-13 read (2026-11-13)
 
 A read-only pass over the Vulkan code the coverage list had as unread
-(`streamed_prefill_gemm`, since folded into `adapter::quant_linear`,
-`native_sg_choice`, `native_rm_choice`, the `native_gemm_fma.comp` body, the mmq
-shader headers). Nothing was built or run by it. The `native_gemv_rm_v2` finding
-was re-read at its site afterwards; the rest is the reviewer's account.
+(`streamed_prefill_gemm`, since folded into `quant_linear`
+(`adapter/linear_route.rs`), `native_sg_choice`, `native_rm_choice`, the
+`native_gemm_fma.comp` body, the mmq shader headers). Nothing was built or run
+by it. The `native_gemv_rm_v2` finding was re-read at its site afterwards; the
+rest is the reviewer's account.
 
 - **Streamed quantised Linear routing: what is still unverified.** Since
   2026-11-15 resident and streamed quantised Linears share `quant_linear` (plan
@@ -10758,9 +10749,9 @@ the survey found") that are not fixed, each re-read at its site on 2026-11-13;
 what is inference is said.
 
 - **Split-path ids are not deduplicated.** On a small-m `MoeFfn` with an absent
-  expert, `execute_paged_moe` (`adapter.rs`) downloads the router's ids buffer
-  and passes all `rows × n_used` entries to `stage_and_window` as they are. A
-  repeated expert is a same-batch VRAM hit (`moe_tier_parity`'s
+  expert, `execute_paged_moe` (`adapter/paged_moe.rs`) downloads the router's
+  ids buffer and passes all `rows × n_used` entries to `stage_and_window` as
+  they are. A repeated expert is a same-batch VRAM hit (`moe_tier_parity`'s
   `a_repeated_expert_is_staged_once` pins that it reaches the host tier once),
   but each repeat is still a `Pager::touch` and counts as a hit in
   `paging.stats`, so the hit rate on that path is inflated by repeats. Only rows
@@ -11495,9 +11486,10 @@ ms against llama.cpp's 129.4 ms; what is left, largest first:
   - Q8_0 runs on the kq GEMM wherever `gemm_i8cm_kq.enabled` is on (the
     `amd-proprietary-i8cm-kq` row). `native_gemm_i8cm_q8_0.comp` is reached only
     through the `gemm.i8_coopmat_q8` opt-in (off by default, set by no row),
-    which wins over the kq tier for Q8_0 in `quant_linear` (`adapter.rs`). It
-    also carries the `INFR_I8_ROW_SCALE` experiment and a `-DSTREAMED` twin, so
-    retiring it means moving that experiment first.
+    which wins over the kq tier for Q8_0 in `quant_linear`
+    (`adapter/linear_route.rs`). It also carries the `INFR_I8_ROW_SCALE`
+    experiment and a `-DSTREAMED` twin, so retiring it means moving that
+    experiment first.
   - The MoE expert GEMMs (`native_gemm_mmq_q4k_xp` and siblings, dp4a) do not
     use it; the streamed dense path does since 2026-11-15
     (`internals/disk-streaming.md` §9, step 4). llama.cpp's
@@ -11542,9 +11534,9 @@ snapshot.
 
 **Tag:** vulkan · perf · paging · **Blocked on:** nothing
 
-Found while adding `paging.early_submit` (`adapter::EarlySubmit`); the
-measurements are in `docs/plan/06-pager-eviction.md`, "A paged decode step, host
-and GPU".
+Found while adding `paging.early_submit` (`EarlySubmit` in `adapter/exec.rs`);
+the measurements are in `docs/plan/06-pager-eviction.md`, "A paged decode step,
+host and GPU".
 
 - **The splitter undercounts a paged forward's dispatches.** `execute_static`
   adds to `submitted_dispatches` only the segments its own cut submits and the
@@ -11577,8 +11569,9 @@ and GPU".
 **Tag:** vulkan · perf · paging · **Blocked on:** nothing
 
 Found while adding fills (`MoePagerSession::request_fills`, `stage_ready_fills`,
-the drain arm of `adapter::execute_paged_moe`); the measurements are in
-`docs/plan/06-pager-eviction.md`, "Filling a cache that holds the model".
+the drain arm of `execute_paged_moe` in `adapter/paged_moe.rs`); the
+measurements are in `docs/plan/06-pager-eviction.md`, "Filling a cache that
+holds the model".
 
 - **A short decode from no prefill still pays for the fill reads.** At
   `paging.cache=20g`, tg128 with no prefill is about 3% below the build without
@@ -11845,8 +11838,8 @@ is `docs/internals/disk-streaming.md` §9.
   `docs/internals/disk-streaming.md` §9, "Checks and measurements not in the
   step results".
 - **The paged MoE path still records arena barriers on a hit**
-  (`adapter::execute_paged_moe`); applying the copies-only rule there is a
-  possible later step, not measured.
+  (`execute_paged_moe` in `adapter/paged_moe.rs`); applying the copies-only rule
+  there is a possible later step, not measured.
 - **The arena-barrier and replay ordering are checked by output only.** A
   working syncval recipe, checked against `INFR_NOBARRIER`, is still to find.
   Evidence: `docs/internals/disk-streaming.md` §9.
@@ -12219,9 +12212,9 @@ Routed-expert (MoE) models:
 - **A paged MoE model cannot be forced:** `execute_paged_moe` refuses
   `expert_ids`.
 - **`Op::MoeRoute` repeats the router dispatch choice** at four sites in
-  `crates/infr-vulkan/src/adapter.rs` (the `Op::MoeRoute` arm, the batched and
-  small-m branches of `Op::MoeFfn`, `execute_paged_moe`); one helper would end
-  the drift risk. The one guard,
+  `crates/infr-vulkan/src/adapter.rs` and `adapter/paged_moe.rs` (the
+  `Op::MoeRoute` arm, the batched and small-m branches of `Op::MoeFfn`,
+  `execute_paged_moe`); one helper would end the drift risk. The one guard,
   `gpu_seam_tolerance_own_routing_is_the_selection_it_runs`, covers the small-m
   f32 branch only.
 - **Vulkan reads back the selection, not the scores**
@@ -14119,9 +14112,9 @@ a shared core carries their behaviour into benchmarks.
 
 Notes for the extraction, from a static reading at `cbc06bf3` (not measured):
 
-- `execute_static` is about 385 lines inside an `adapter.rs` of about 18k lines:
-  one loop mixing the shutdown poll, the cut decision, submit-and-continue,
-  `lower_e2b_gate`, paged streaming and abort.
+- `execute_static` is about 385 lines (in `adapter/exec.rs`): one loop mixing
+  the shutdown poll, the cut decision, submit-and-continue, `lower_e2b_gate`,
+  paged streaming and abort.
 - The cut logic exists in four places: `execute_static`, `Recorder::rollover`,
   `rotate_stream` and `record_decode_replay`. `segment_cut` is already a pure
   seam, and a `Segmenter` (budgets plus a "close and continue" helper) is
@@ -14163,11 +14156,11 @@ rediscover them
 
 ### B-QUANT-Q8-POOLED-REUSE — hand-rolled pooled `quant_q8` blocks (2026-12-21)
 
-`quant_q8_pooled` in `crates/infr-vulkan/src/adapter.rs` allocates the pooled
-`qa`/`dact`/`sact` buffers and records `quant_q8`; only the `exp_int8` `kq_warp`
-arms use it. The same hand-written block is in the q2_warp decode arm and the
-`mmv_mrow` and plain `mmv` tiers of the fused-residual arm of `lower_op`, and in
-`quant_linear`: the q2_warp decode and verify arms, the `mmv_mrow` tier, the
-`untiled_int8_chunk` prepass, and the two `mmv` tiers at its end. Moving them
-onto the helper removes the drift risk of copies; it is a pure move, to land
-apart from any behaviour change.
+`quant_q8_pooled` in `crates/infr-vulkan/src/adapter/linear_route.rs` allocates
+the pooled `qa`/`dact`/`sact` buffers and records `quant_q8`; only the
+`exp_int8` `kq_warp` arms use it. The same hand-written block is in the q2_warp
+decode arm and the `mmv_mrow` and plain `mmv` tiers of the fused-residual arm of
+`lower_op`, and in `quant_linear`: the q2_warp decode and verify arms, the
+`mmv_mrow` tier, the `untiled_int8_chunk` prepass, and the two `mmv` tiers at
+its end. Moving them onto the helper removes the drift risk of copies; it is a
+pure move, to land apart from any behaviour change.

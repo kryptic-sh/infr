@@ -137,13 +137,13 @@ fn settle_fails_on_bound_and_harness_failures() {
     );
 }
 
-/// Plan 23 S7: in [`gate::GateMode::TableWithShadow`], shadow gate failures (such as a mixed
-/// phase) are recorded on [`gate::RunOutcome::shadow`] and logged without failing the existing
-/// `TABLE` verdict. Under [`gate::GateMode::Emulated`] (opt-in YaRN), the shadow gate holds the
-/// verdict: an in-bound emulated run passes even when its f32 distance exceeds the non-YaRN
-/// `TABLE` row, while an over-bound emulated run, a mixed phase, or an unemulatable run that
-/// reported precision fails; a Metal-like run (`precision: None`) is gracefully marked
-/// `not_exercised`.
+/// Plan 23 S7: in [`gate::GateMode::TableWithShadow`] on a device not switched over (plan 23 S9),
+/// shadow gate failures (such as a mixed phase) are recorded on [`gate::RunOutcome::shadow`] and
+/// logged without failing the existing `TABLE` verdict. Under [`gate::GateMode::Emulated`]
+/// (opt-in YaRN), the shadow gate holds the verdict: an in-bound emulated run passes even when its
+/// f32 distance exceeds the non-YaRN `TABLE` row, while an over-bound emulated run, a mixed phase,
+/// or an unemulatable run that reported precision fails; a Metal-like run (`precision: None`) is
+/// gracefully marked `not_exercised`.
 #[test]
 fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
     use infr_core::precision::{
@@ -739,6 +739,360 @@ fn known_defects_excuse_matched_entries_and_fail_when_stale() {
     };
     assert!(verdict_metal.stale_known_defects().is_empty());
     assert!(!settle_fails(&verdict_metal));
+}
+
+/// A card as a forced run reports it: architecture bucket, driver, PCI device id and whether it
+/// is integrated.
+#[derive(Clone, Copy, Debug)]
+struct Card(&'static str, &'static str, u32, bool);
+
+// The two switched cards, two others of their buckets (Arc Alchemist and a GTX 1650), and one of
+// another vendor.
+const XE1_CARD: Card = Card("IntelXe1", "INTEL_OPEN_SOURCE_MESA", 0xa721, true);
+const MX550_CARD: Card = Card("NvidiaPreTuring", "NVIDIA_PROPRIETARY", 0x1f9f, false);
+const ARC_CARD: Card = Card("IntelXe1", "INTEL_OPEN_SOURCE_MESA", 0x56a0, false);
+const GTX_1650_CARD: Card = Card("NvidiaPreTuring", "NVIDIA_PROPRIETARY", 0x1f82, false);
+const RDNA3_CARD: Card = Card("AmdRdna3", "MESA_RADV", 0x744c, false);
+
+/// One evaluation, under `gate_mode`, of the clean synthetic llama's `gpu` run on the CPU, held to
+/// `table`'s rows and known defects, as `card` without cooperative matrices and with the int8 dot:
+/// prompt `pi` reports `report(pi)`, and the emulation is `f32`, or the report's own refusal where
+/// the report has a conflict.
+fn shadow_verdict_on(
+    gate_mode: infr_llama::tolerance::gate::GateMode,
+    table: &str,
+    card: Card,
+    report: impl Fn(usize) -> infr_core::precision::PrecisionReport,
+) -> infr_llama::tolerance::gate::Verdict {
+    shadow_verdict_through(None, gate_mode, table, card, report)
+}
+
+/// [`shadow_verdict_on`] with every CPU reference run served through `cache` when one is given.
+fn shadow_verdict_through(
+    cache: Option<&infr_llama::tolerance::oracle::RefCache>,
+    gate_mode: infr_llama::tolerance::gate::GateMode,
+    table: &str,
+    card: Card,
+    report: impl Fn(usize) -> infr_core::precision::PrecisionReport,
+) -> infr_llama::tolerance::gate::Verdict {
+    use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu};
+    use infr_llama::tolerance::gate::{self, Comparison, Reference, Verdict};
+
+    let clean = forced::open_case("synthetic-f32").expect("synthetic model");
+    let reference = match cache {
+        None => forced::reference(&clean),
+        Some(cache) => Reference::cached(&clean, cache).expect("a cached reference"),
+    };
+    let cmp = Comparison {
+        key: table,
+        table,
+        reference: &reference,
+        test: &clean,
+        on: infr_llama::seam::ForcedOn::CpuReference,
+        emulated: true,
+        gate_mode,
+    };
+    let Card(arch, driver, device_id, integrated) = card;
+    let forced = gate::evaluate_with_emulation(
+        &cmp,
+        &[("gpu", Float)],
+        |_, _, _, _| {},
+        |pi, _, g| {
+            g.device_arch = Some(arch);
+            g.device_driver = Some(driver.to_string());
+            g.device_id = Some(device_id);
+            g.device_integrated = Some(integrated);
+            g.f16_coopmat = false;
+            g.i8_dot = true;
+            g.precision = Some(report(pi));
+        },
+        |rep| {
+            if rep.conflicts().next().is_some() {
+                Emulation::from_report(rep)
+            } else {
+                Ok(Emulation::uniform(
+                    LinearEmu {
+                        act: ActEmu::None,
+                        weight: infr_core::precision::Round::None,
+                        min: infr_core::precision::MinSum::None,
+                    },
+                    infr_core::precision::Round::None,
+                ))
+            }
+        },
+        &mut |_| {},
+    )
+    .expect("shadow evaluation ran");
+    Verdict {
+        forced,
+        greedy: Default::default(),
+    }
+}
+
+/// A tag of one Linear dispatch computing in `act`.
+fn linear_tag(
+    phase: infr_core::precision::Phase,
+    index: u32,
+    act: infr_core::precision::Act,
+    kernel: &'static str,
+) -> infr_core::precision::DispatchTag {
+    use infr_core::precision::{Acc, Act, DispatchTag, MinSum, OpRole, Part, Precision, Weight};
+    let (weight, acc) = match act {
+        Act::Int8 { .. } => (
+            Weight::Int8Codes {
+                min: MinSum::Stored,
+            },
+            Acc::I32,
+        ),
+        _ => (Weight::Widened, Acc::F32),
+    };
+    DispatchTag {
+        phase,
+        role: OpRole::Linear,
+        op: "Linear",
+        graph: 1,
+        index,
+        part: Part::Whole,
+        prec: Some(Precision::Linear { act, weight, acc }),
+        rounds: None,
+        kv: None,
+        kernel,
+        router_row: false,
+    }
+}
+
+/// A report of one prefill Linear per `(index, activation, kernel)` and an f32 decode Linear.
+fn prefill_report(
+    prefill: &[(u32, infr_core::precision::Act, &'static str)],
+) -> infr_core::precision::PrecisionReport {
+    use infr_core::precision::{Act, Phase, PrecisionReport};
+    let mut tags: Vec<_> = prefill
+        .iter()
+        .map(|&(index, act, kernel)| linear_tag(Phase::Prefill, index, act, kernel))
+        .collect();
+    tags.push(linear_tag(Phase::Decode, 0, Act::F32, "native_q4k"));
+    PrecisionReport::from_tags(&tags, &[], &[])
+}
+
+/// A prefill whose two Linears compute in f32 and f16.
+fn mixed_prefill_report() -> infr_core::precision::PrecisionReport {
+    use infr_core::precision::Act;
+    prefill_report(&[
+        (0, Act::F32, "native_q4k"),
+        (1, Act::F16, "native_gemm_warp_q4k"),
+    ])
+}
+
+#[test]
+fn an_unexpected_mixed_phase_fails_on_a_switched_device() {
+    use infr_llama::tolerance::gate::GateMode;
+    for card in [XE1_CARD, MX550_CARD] {
+        let verdict = shadow_verdict_on(GateMode::TableWithShadow, "synthetic-f32", card, |_| {
+            mixed_prefill_report()
+        });
+        let named = |list: &[String]| list.iter().any(|f| f.contains("mixed Linear"));
+        assert!(
+            named(&verdict.forced.failures),
+            "{card:?}: {:?}",
+            verdict.forced.failures
+        );
+        assert!(
+            named(&verdict.forced.bound_failures),
+            "{card:?}: {:?}",
+            verdict.forced.bound_failures
+        );
+        let why = settle_panic(&verdict).expect("an unexpected mix passed settle");
+        assert!(why.contains("mixed Linear"), "{why}");
+    }
+}
+
+#[test]
+fn an_unexpected_mixed_phase_is_only_logged_on_an_unlisted_device() {
+    use infr_llama::tolerance::gate::GateMode;
+    for card in [RDNA3_CARD, ARC_CARD, GTX_1650_CARD] {
+        let verdict = shadow_verdict_on(GateMode::TableWithShadow, "synthetic-f32", card, |_| {
+            mixed_prefill_report()
+        });
+        assert!(
+            !verdict.unexpected_shadow_failures().is_empty(),
+            "{card:?}: the run did not mix, so this shows nothing"
+        );
+        assert!(
+            verdict.forced.failures.is_empty(),
+            "{card:?}: {:?}",
+            verdict.forced.failures
+        );
+        assert!(!settle_fails(&verdict));
+    }
+}
+
+#[test]
+fn an_unexpected_emulation_refusal_fails_on_a_switched_device_outside_the_bounds() {
+    use infr_core::precision::Act;
+    let conflicted = || {
+        prefill_report(&[
+            (0, Act::F32, "native_q4k"),
+            (0, Act::F16, "native_gemm_warp_q4k"),
+        ])
+    };
+    let clean = || prefill_report(&[(0, Act::F32, "native_gemm_fma")]);
+    let mode = infr_llama::tolerance::gate::GateMode::TableWithShadow;
+    let verdict = shadow_verdict_on(mode, "synthetic-f32", XE1_CARD, |pi| {
+        if pi == 0 {
+            conflicted()
+        } else {
+            clean()
+        }
+    });
+    let refused = |list: &[String]| list.iter().any(|f| f.contains("not emulated"));
+    assert!(
+        refused(&verdict.forced.failures),
+        "{:?}",
+        verdict.forced.failures
+    );
+    assert!(
+        verdict.forced.bound_failures.is_empty(),
+        "{:?}",
+        verdict.forced.bound_failures
+    );
+    assert!(settle_fails(&verdict));
+}
+
+/// The emulated gate already fails a switched device's run, so nothing is carried twice.
+#[test]
+fn the_emulated_gate_lists_a_switched_devices_mixed_phase_once() {
+    use infr_core::precision::Act;
+    let verdict = shadow_verdict_on(
+        infr_llama::tolerance::gate::GateMode::Emulated,
+        "synthetic-f32",
+        XE1_CARD,
+        |pi| {
+            if pi == 0 {
+                mixed_prefill_report()
+            } else {
+                prefill_report(&[(0, Act::F32, "native_gemm_fma")])
+            }
+        },
+    );
+    for list in [&verdict.forced.failures, &verdict.forced.bound_failures] {
+        let mixed = list.iter().filter(|f| f.contains("mixed Linear")).count();
+        assert_eq!(mixed, 1, "{list:?}");
+    }
+}
+
+/// The synthetic run is held to the rows and known defects of a real model: the one entry that
+/// applies to Qwen3.5-0.8B `gpu` on the Xe1 is its mixed decode.
+#[test]
+fn a_failure_a_known_defect_explains_leaves_a_switched_device_green() {
+    use infr_core::precision::{
+        Act, Int8Block, Int8Quant, Int8Variant, Phase, PrecisionReport, QRound, ScaleType,
+    };
+    use infr_llama::tolerance::gate::GateMode;
+    let int8 = Act::Int8 {
+        quant: Int8Quant {
+            block: Int8Block::B32,
+            variant: Int8Variant::Plain,
+            scale: ScaleType::F16,
+            rounding: QRound::TiesEven,
+        },
+        fused: false,
+    };
+    let mixed_decode = PrecisionReport::from_tags(
+        &[
+            linear_tag(Phase::Prefill, 0, Act::F32, "native_gemm_fma"),
+            linear_tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+            linear_tag(Phase::Decode, 1, int8, "native_mmv_mrow_q4k"),
+        ],
+        &[],
+        &[],
+    );
+    let verdict = shadow_verdict_on(
+        GateMode::TableWithShadow,
+        "Qwen3.5-0.8B-Q4_K_M.gguf",
+        XE1_CARD,
+        |_| mixed_decode.clone(),
+    );
+    let shadow = verdict.forced.runs[0]
+        .shadow
+        .as_ref()
+        .expect("shadow outcome");
+    assert!(
+        !shadow.known_defects.matched_known.is_empty(),
+        "nothing matched a known defect: {:?}",
+        shadow.failures
+    );
+    assert!(
+        verdict.forced.failures.is_empty(),
+        "{:?}",
+        verdict.forced.failures
+    );
+    assert!(!settle_fails(&verdict));
+}
+
+/// What the switched list decides never reaches the CPU reference: a switched card's evaluation
+/// asks the reference cache for the very entries an unswitched card's stored, the emulated
+/// summation orders of the order floor included, and computes each to the same bits. The source
+/// scan (`nothing_on_the_reference_path_names_an_excluded_module`) cannot show this of the lines
+/// it pins.
+#[test]
+fn switching_a_card_changes_no_reference_the_evaluation_computes() {
+    use infr_cpu::emulation::SumOrder;
+    use infr_llama::tolerance::gate::{GateMode, PROMPTS};
+    use infr_llama::tolerance::oracle::Mode;
+    use std::collections::BTreeSet;
+
+    let root = oracle::Root::new("switched-card");
+    // The verdict, the cache's lookup lines and its entries.
+    let evaluate = |card: Card, mode: Mode| {
+        let (cache, lines) = oracle::open(&root, oracle::FP, mode);
+        let verdict = shadow_verdict_through(
+            Some(&cache),
+            GateMode::TableWithShadow,
+            "synthetic-f32",
+            card,
+            |_| mixed_prefill_report(),
+        );
+        let lookups: Vec<String> = lines
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.starts_with("refcache "))
+            .cloned()
+            .collect();
+        (verdict, lookups, cache.entries())
+    };
+
+    let (unswitched, stored, entries) = evaluate(ARC_CARD, Mode::On);
+    assert!(unswitched.failures().is_empty());
+    assert!(
+        stored.iter().all(|l| l.starts_with("refcache stored ")),
+        "{stored:?}"
+    );
+    // One plain reference per prompt, and one emulated per prompt and summation order.
+    let emulated = stored.iter().filter(|l| l.contains("emulated, ")).count();
+    assert_eq!(emulated, PROMPTS.len() * SumOrder::ALL.len(), "{stored:?}");
+    assert_eq!(entries.len(), PROMPTS.len() + emulated, "{stored:?}");
+
+    let (switched, verified, after) = evaluate(XE1_CARD, Mode::Verify);
+    assert!(
+        !switched.failures().is_empty(),
+        "the card was not switched, so this shows nothing"
+    );
+    assert_eq!(after, entries);
+    assert!(
+        verified.iter().all(|l| l.starts_with("refcache verified ")),
+        "{verified:?}"
+    );
+    let looked_up: BTreeSet<String> = verified
+        .iter()
+        .filter_map(|l| l.split_whitespace().nth(2).map(str::to_string))
+        .collect();
+    let held: BTreeSet<String> = entries
+        .iter()
+        .filter_map(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(looked_up, held);
 }
 
 /// The deep case's host-memory check refuses a host without the room and admits one with it, on

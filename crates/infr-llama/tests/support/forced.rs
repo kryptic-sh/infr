@@ -1108,6 +1108,9 @@ fn report_rope_plan(key: &str, plan: &gate::RopeRuns) {
 /// reference with no batched prefill, a greedy recording or chain failure) and any comparison
 /// with a bound ([`gate::Verdict::bound_failures`]) both fail the test. An `Err` from
 /// [`gate::check_cached`] panics before this. A run with both lists names both in its one panic.
+///
+/// Stale known-defect entries fail on every device. Unexpected shadow failures are in those two
+/// lists, so fail here, only where the shadow gate binds ([`gate::GateMode`]).
 pub fn settle(subject: &str, verdict: &gate::Verdict) {
     let harness = verdict.harness_failures();
     let bounds = verdict.bound_failures();

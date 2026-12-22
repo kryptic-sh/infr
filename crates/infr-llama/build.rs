@@ -9,8 +9,8 @@
 // paths bit-identical. The reads that remain are in `docs/backlog.md`.
 //
 // The fingerprint covers what computes the reference. The sources that only judge a finished run
-// (the known-defects table, the order floor) are listed with their reasons in
-// `fingerprint::EXCLUDED` and leave the hash, so editing one does not open a cold generation; a
+// (the known-defects table, the order floor, the switched devices) are listed with their reasons
+// in `fingerprint::EXCLUDED` and leave the hash, so editing one does not open a cold generation; a
 // source in doubt stays in, because a stale cached reference is the danger the cache is built
 // against. Everything else under `src/` of `REFERENCE_CRATES` is hashed, so a new file is covered
 // by default.

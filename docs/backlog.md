@@ -59,9 +59,10 @@ are in `AGENTS.md`.
 - **windows-9060xt-infr** (RX 9060 XT + Raphael, AMD Windows). Queue, in order:
   `B-S4D-RECYCLER-OTHER-MACHINES`; the AMD Windows heapr checks
   (`B-HEAPR-S5-UNRUN`, `B-IGPU-STAGED-UPLOAD-CORRUPT`);
-  `B-AMDWIN-9060-LIB-TEST-FAILS`; the WDDM reservation run and plan below;
-  `--man-dir` (`B-MAN-COMPLETIONS-CHANNELS`); plan 43 M8 and M17; plan 42 R7 and
-  R8; `B-AMDWIN-UB-SPREAD-PARKED` and `B-GQA-FOLD-AMDWIN-AB-PARKED`.
+  `B-AMDWIN-9060-LIB-TEST-FAILS`; `B-ACT-RETAIN-WDDM`; plan 46's S0; the WDDM
+  reservation run and plan below; `--man-dir` (`B-MAN-COMPLETIONS-CHANNELS`);
+  plan 43 M8 and M17; plan 42 R7 and R8; `B-AMDWIN-UB-SPREAD-PARKED` and
+  `B-GQA-FOLD-AMDWIN-AB-PARKED`.
 - **linux-9060xt-infr** (RX 9060 XT + Ryzen 5 7600 iGPU, RADV). Queue, in order:
   `B-S4D-RECYCLER-OTHER-MACHINES`; `B-FA-CAPTURE-GPU-REPLAY`; plan 43 M3
   (`B-M3-ADAPTER-SPLIT-PARKED`), M4's adapter part and M3t, during which it
@@ -147,13 +148,11 @@ rest helps.
 
 - **First, on windows-9060xt, no code:** defaults against
   `memory.act_pool_max_mib=512`, the same with `memory.retain_mib=512`, and the
-  recycler off, on Qwen3-0.6B and 8B. On the RX 7900 XTX (RADV) the first two
-  moved speed by about 1% or less, and the second cost about 320 MiB more at
-  peak (`docs/plan/36-heapr.md`, S4d).
-- **If it wins:** a driver-scoped row, or one activation arena per graph:
-  transients placed once by lifetime and reused by every forward, which would
-  open nothing in steady state and could also lower the peak. That needs a
-  design first.
+  recycler off, on Qwen3-0.6B and 8B, and on Qwen3-30B-A3B streamed. On the RX
+  7900 XTX (RADV) the first two moved speed by about 1% or less, and the second
+  cost about 320 MiB more at peak (`docs/plan/36-heapr.md`, S4d).
+- **If it wins:** a driver-scoped row, and it counts towards building plan 46,
+  the activation arena.
 
 ### B-KQ-FMA-12TOK-COST — what `gemm.kq_fma` costs a 12-token prefill is half recorded (2026-12-22)
 

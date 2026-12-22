@@ -90,6 +90,7 @@ fixed CPU reference to judge tuned values against.
 | 42    | [Seams the unified runner outgrew](42-seam-refactors.md)                 | R1 to R5 on main                                                                                                                 |
 | 43    | [Large files into modules](43-large-file-splits.md)                      | M0 (2026-12-22), M0b (2026-12-22), M15 (2026-12-21), M1 (2026-12-22), M2 (2026-12-22) done; M2b next, then M2t; the rest planned |
 | 44    | [Self-describing benchmark runs](44-self-describing-runs.md)             | planned 2026-12-21; lands after plan 40's S2, before its S3 and S4                                                               |
+| 46    | [One planned arena for a pass's working buffers](46-activation-arena.md) | approved 2026-12-22; S0 (the estimate) next, on windows-9060xt; the rest waits for its decision and plan 43's M3t                |
 
 ## Notes on the model phases
 

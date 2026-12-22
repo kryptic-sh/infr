@@ -132,7 +132,7 @@ impl<'a> Recorder<'a> {
     /// math validated against the sequential form in tests/chunked_delta_math.rs (including a
     /// partial-chunk case). Use for rows ≥ 2 — prefill AND the MTP verify batch (m≈2-19 rows), which
     /// measurably beats the sequential kernel down to rows=2 (rows==1 decode keeps the sequential
-    /// kernel; see the call site in adapter.rs for why). See shaders/deltanet_chunked.comp.
+    /// kernel; see the call site in adapter/lower/recurrent.rs for why). See shaders/deltanet_chunked.comp.
     #[allow(clippy::too_many_arguments)]
     pub fn deltanet_chunked(
         &self,

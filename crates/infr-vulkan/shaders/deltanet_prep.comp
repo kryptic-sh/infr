@@ -26,10 +26,10 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 #define C 32u
 // Widest head_k_dim the shared-memory state/row buffers hold; the host refuses wider heads
-// (`DN_MAX_KD` in src/adapter.rs mirrors this value).
+// (`DN_MAX_KD` in src/adapter/lower/recurrent.rs mirrors this value).
 #define DN_MAX_KD 128u
 // K extent of one f16 coopmat fragment of the D/Dq contraction loop; the host refuses a
-// head_k_dim that is not a whole number of them (`DN_PREP_KSTEP` in src/adapter.rs).
+// head_k_dim that is not a whole number of them (`DN_PREP_KSTEP` in src/adapter/lower/recurrent.rs).
 #define DN_PREP_KSTEP 16u
 
 layout(push_constant) uniform PC {

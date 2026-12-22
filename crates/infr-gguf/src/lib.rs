@@ -8,7 +8,7 @@
 //! References:
 //!   `ref/llama.cpp/ggml/include/gguf.h`  (format spec)
 //!   `ref/llama.cpp/ggml/include/ggml.h`  (ggml_type enum)
-//!   `~/Projects/llama.cpp/conversion/diffusion_gemma.py` (tensor names / keys)
+//!   llama.cpp PR #24423's `conversion/diffusion_gemma.py` (tensor names / keys)
 
 pub mod dequant;
 pub mod exl3;

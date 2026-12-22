@@ -32,10 +32,10 @@ out of that tree at `b10356-2-g030ebb5`
 already has was read out of this one. Where something was **not** verified it
 says so — those lines are the ones to check first, not to trust.
 
-**The checkout has since moved to `b10688-1-g57291f2`**
-(`57291f2644af8c9df0dd8d44395881c5bdcf0ecd`), 331 commits later, and those
-commits were **not** re-diffed against this document. Re-read at `57291f2` were
-only `deepseek4.cpp`'s `load_arch_tensors` shapes and the hyper-connection
+**On 2026-11-12 the checkout read was at `b10688-1-g57291f2`**
+(`57291f2644af8c9df0dd8d44395881c5bdcf0ecd`), 331 commits past that pin, and
+those commits were **not** re-diffed against this document. Re-read at `57291f2`
+were only `deepseek4.cpp`'s `load_arch_tensors` shapes and the hyper-connection
 stream seed in its graph prologue; see `backlog.md` § B-DSHW-PULL.
 
 The document was originally written against `b10218-1-gc629da5`
@@ -1014,7 +1014,7 @@ assumption would have done. Item 7 is still open (backlog).
 Recorded 2026-08-11, when the llama.cpp checkout was pulled to the pin this
 document names:
 
-`~/Projects/mxaddict/llama.cpp` was pulled from `b10218-1-gc629da5`
+The checkout was pulled from `b10218-1-gc629da5`
 (`c629da565c80b0b17fac6262acdca4d772e745d8`) to `b10356-2-g030ebb5`
 (`030ebb558a5820b444a8f836ed5cdd46c9b4bd7a`) — 139 commits, and all four files
 `docs/models/deepseek.md` names as the source of its maths changed.

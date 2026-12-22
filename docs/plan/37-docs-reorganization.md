@@ -130,10 +130,6 @@ machines.
   `AGENTS.md` and `perf/README.md` say `gatr perf` (renamed in `9e0ae9af`). The
   "How a measurement is recorded" instructions use `gatr`; dated records keep
   the old name.
-- Personal paths in reference docs (`diffusion-gemma.md`,
-  `testing/reference-implementations.md`, `perf/benchmarking.md`, and the
-  `00-index.md` notes): `~/Projects/mxaddict/...` and `~/Projects/scratch/...`
-  become `ref/` checkouts or "the author's fork at `<commit>`".
 - Device pages still name rows that no longer exist, a few in present tense in
   dated entries. Each machine edits its own page:
   - `radv-igpu-flash-min-rows`: `raphael-radv-ddr5-6000-64gb.md` (the 9950X3D

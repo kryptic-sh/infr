@@ -1,8 +1,8 @@
 //! Phase 3: the entropy-bound block-diffusion decode loop (backend-agnostic — drives a
 //! [`crate::seam::model::DiffusionGemmaSession`] on any backend through the small
 //! [`DiffusionSession`] trait). Ports `diffusion_generate_entropy_bound` + `run_turn`'s block loop
-//! from the oracle reference (`~/Projects/mxaddict/llama.cpp-dg/examples/diffusion/diffusion.cpp`
-//! and `diffusion-cli.cpp`) — see `docs/models/diffusion-gemma.md`'s "Decode loop" section. Line refs in
+//! from the oracle reference (llama.cpp PR #24423's `examples/diffusion/diffusion.cpp` and
+//! `diffusion-cli.cpp`) — see `docs/models/diffusion-gemma.md`'s "Decode loop" section. Line refs in
 //! comments below point at `diffusion.cpp`'s `diffusion_generate_entropy_bound` (the sampler) and
 //! `diffusion-cli.cpp`'s `run_turn` (the block/commit/trim loop), both read 2026-07-05.
 //!

@@ -41,6 +41,8 @@ are organized" section states the rules; read it before moving or adding a doc.
   path infr or another tool uses, where the text explains that behaviour (the
   Hugging Face cache, the reference cache, `target/release/infr` in a command),
   and a public upstream source, named by its repository.
+  `crates/infr-core/tests/no_local_file_citations.rs` fails on such a citation;
+  each exemption there states its reason.
 
 ### The backlog is open work only
 

@@ -125,23 +125,6 @@ unconfirmed and stay until someone with that hardware runs exl3.
 **Waiting on the owner:** `B-PR-AUDIT-2026-11-26` item 10 (whether to edit the
 released 0.4.0 changelog's MTP claims).
 
-### B-DOCS-CITE-LOCAL-FILES — no test stops a doc citing a file outside the repo (2026-12-22)
-
-**Rule (owner, 2026-12-22):** docs never cite a cache file or any file outside
-the repo (`AGENTS.md`, "How the docs are organized"). The docs follow it now.
-
-**Left** (linux-9060xt, after its perf lock):
-
-- the `command` strings in `table.toml` that name a local log, written on its
-  local branch `rdna4-linux/table-toml-local-paths`;
-- the module doc of `crates/infr-server/src/lib.rs`, which names a script under
-  `~/Projects/scratch`;
-- a test that scans the docs, the Rust sources and `table.toml` and fails on a
-  new citation (`~/.cache/infr-*`, `infr-logs`, `%LOCALAPPDATA%\infr-logs`,
-  `~/Projects`, `/tmp/`, a scratchpad, a bare `*.log` name), with the exemptions
-  listed: text that explains where a tool keeps its files, and files on a parked
-  branch.
-
 ### B-ACT-RETAIN-WDDM — keeping more activation memory may speed up prefill under WDDM (2026-12-22)
 
 With the activation recycler on, Qwen3-8B Q4_K_M `pp2048@d0` on the RX 9060 XT
@@ -8361,17 +8344,16 @@ allows it.
 
 **Tag:** deepseek · reference · **Blocked on:** nothing
 
-**The checkout is no longer at the pin `030ebb5`.**
-`~/Projects/mxaddict/llama.cpp` is now at `b10688-1-g57291f2`
-(`57291f2644af8c9df0dd8d44395881c5bdcf0ecd`), 331 commits past `030ebb5`. Those
-commits were NOT re-diffed against `docs/models/deepseek.md`; re-read at
-`57291f2` (read, not diffed) were only `deepseek4.cpp`'s `load_arch_tensors`
-shapes — which still size V4 tensors with `n_embd_head_k()`, layer 0's and so
-the sliding-window head width (see `wshape::expected_weight_shape`) — and the
-hyper-connection stream seed in its graph prologue (`ggml_repeat_4d` of the
-token embedding across the `hc_mult` streams, which is what infr does). The
-record of the earlier pull is in `docs/models/deepseek.md`, "The 2026-08-11
-reference pull, itemised".
+**The checkout is no longer at the pin `030ebb5`.** On 2026-11-12 the checkout
+read was at `b10688-1-g57291f2` (`57291f2644af8c9df0dd8d44395881c5bdcf0ecd`),
+331 commits past `030ebb5`. Those commits were NOT re-diffed against
+`docs/models/deepseek.md`; re-read at `57291f2` (read, not diffed) were only
+`deepseek4.cpp`'s `load_arch_tensors` shapes — which still size V4 tensors with
+`n_embd_head_k()`, layer 0's and so the sliding-window head width (see
+`wshape::expected_weight_shape`) — and the hyper-connection stream seed in its
+graph prologue (`ggml_repeat_4d` of the token embedding across the `hc_mult`
+streams, which is what infr does). The record of the earlier pull is in
+`docs/models/deepseek.md`, "The 2026-08-11 reference pull, itemised".
 
 ### W2 — GGUF tensor lookup is O(n) per call (CR-N2, perf half)
 

@@ -1,8 +1,9 @@
 //! OpenAI-compatible HTTP server (axum + SSE). Talks to `infr-chat` and `infr-core`'s config and
 //! shutdown — never the GPU.
 //!
-//! Reference for the wire mapping (streaming, `reasoning_content`, tool_calls): the working
-//! shim at `~/Projects/scratch/dgemma-openai-server.py`. See docs/architecture.md.
+//! The wire mapping follows the OpenAI chat-completions shape: replies stream as
+//! `chat.completion.chunk` deltas, reasoning text goes in `reasoning_content`, apart from
+//! `content`, and tool calls go in `tool_calls`. See docs/architecture.md.
 //!
 //! Routes (`auth` = gated by `serve.api_keys` when any is configured — see `auth_gate`):
 //!   GET  /health                -> 200 OK, or 503 once a backend is poisoned           (open)

@@ -100,9 +100,6 @@ Treat these checkouts as the source of truth over any summary in these docs.
   `INFR_LLAMA_DIFFUSION_CLI` > `PATH` > the fork's build dirs — see
   `ModelBench::llama_diffusion_cli_path` and
   [`perf/benchmarking.md`](../perf/benchmarking.md).
-- **`dgemma-openai-server.py`** — the original OpenAI shim prototype (channel
-  split, `<|tool_call>` parsing), a scratch script on the author's machine that
-  is not in this repository. Its logic now lives in `infr-chat` / `infr-server`.
 - **`ref/`** in this repo — vendored reference C++ sources, read-only.
 
 The DiffusionGemma model spec (canvas length, mask token, entropy-bound

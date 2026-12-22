@@ -33,17 +33,16 @@ item; a lower tier does not wait for every item above it.
 1. **Unblock:** plan 23's S9 (`intel/tolerance-stack`: the Intel laptop's full
    accuracy runs are left); then plan 41's S0c and S1.
 2. **Accuracy:** `B-MX550-BONSAI2-UB32-DECODE`.
-3. **Biggest speed gaps:** Bonsai against the fork on the discrete AMD cards,
-   which no page has (`B-BONSAI-GPU-OPT`); `B-RADV-RDNA3-FLASH-FEW-ROWS`;
-   `B-F16-GEMV-STRUCTURE` S1; the full float kernel lineup for GPUs without fast
-   int8 (plan 16, S1 and S3 to S6: full coverage, no benchmark here, then the RX
-   580's owner tests it; owner, 2026-12-22), and every subgroup width (plan 10,
-   S6 onwards, and what S4 still owes; the width that matches the hardware
-   becomes the default once it has passed its accuracy checks on a GPU running
-   it, and a card and driver where another native width measures faster gets a
-   tuning row; owner, 2026-12-22); the `PTQ1_0` and `Q1_0` int8 tiers
-   (`B-BONSAI-GPU-OPT`, Slice E); the short Bonsai turns on the Xe1
-   (`B-XE1-MX550-BEAT-LLAMA`, Slice 17).
+3. **Biggest speed gaps:** Bonsai against the fork (`B-BONSAI-GPU-OPT`);
+   `B-RADV-RDNA3-FLASH-FEW-ROWS`; `B-F16-GEMV-STRUCTURE` S1; the full float
+   kernel lineup for GPUs without fast int8 (plan 16, S1 and S3 to S6: full
+   coverage, no benchmark here, then the RX 580's owner tests it; owner,
+   2026-12-22), and every subgroup width (plan 10, S6 onwards, and what S4 still
+   owes; the width that matches the hardware becomes the default once it has
+   passed its accuracy checks on a GPU running it, and a card and driver where
+   another native width measures faster gets a tuning row; owner, 2026-12-22);
+   the `PTQ1_0` and `Q1_0` int8 tiers (`B-BONSAI-GPU-OPT`, Slice E); the short
+   Bonsai turns on the Xe1 (`B-XE1-MX550-BEAT-LLAMA`, Slice 17).
 4. **Smaller or unproven gains:** `B-ACT-RETAIN-WDDM`; plan 46's S0;
    `B-DECODE-QUANT-Q8-FUSION`; `B-F16-GEMV-STRUCTURE` S2 and S3; the parked RX
    9060 XT tuning.
@@ -68,9 +67,7 @@ checked on infr-linux-intel-xe1-mx550, 64 on any of the AMD GPUs.
 under `docs/perf/devices/` is edited only by its own machine. Rules for sessions
 are in `AGENTS.md`.
 
-- **mxaddict-pc** (orchestrator). Queue, in order: the 64-row side of the
-  changed flash tests on the XTX (`B-S5F-LEFT`); the Bonsai benchmark on the XTX
-  at d0, 16k and 32k, `PTQ1_0` and `Q1_0` included; plan 41's S0c on both GPUs,
+- **mxaddict-pc** (orchestrator). Queue, in order: plan 41's S0c on both GPUs,
   then S1; `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call, 2026-12-20: diagnose
   the Int8 amplification at ub5 and 32k first, re-propose the row only if a fix
   holds over the whole spread); `B-F16-GEMV-STRUCTURE` S1 (what is left is the
@@ -2090,6 +2087,16 @@ other sessions.
   - **Order:** `dqblk` for those formats, bit-identical; Slice E for `PTQ1_0`;
     Slice E for `Q1_0` / `PQ1_0`; warp builds for `Q2_0` / `PQ2_0`; warp builds
     for `PTQ1_0`, then `Q1_0` / `PQ1_0`.
+- **Gaps on the RX 7900 XTX (RADV, `6101a09f` against fork `ba8becb`,
+  [`devices/rx7900xtx-radv.md`](perf/devices/rx7900xtx-radv.md), run 6).** The
+  same order as above fits:
+  - **`PTQ1_0`:** 0.10 to 0.15 on pp2 to pp8 at d0, 0.29 to 0.36 on decode, 0.38
+    to 0.62 on prefill from pp512 up.
+  - **`Q1_0`:** 0.14 to 0.35 on pp2 to pp16 at d0, 0.40 on pp512 and tg128.
+  - **Prefill of `Q2_0`, `PQ2_0` and `Q2_0_g64` at d0:** 0.46 to 0.50 on pp512.
+    At depth the short turns are ahead of the fork (1.03 to 4.05).
+- **`infr compare` prints no quant for `PTQ1_0` and `PQ2_0`:** the model name
+  keeps the suffix and the `Quant` column reads `-`.
 - **New formats:** each new format's first Vulkan / Metal kernel lands correct
   first (tolerance rows), then is tuned against the fork's Vulkan build, with
   any new shape or threshold exposed through `crates/infr-vulkan/src/tuning/`.
@@ -2114,8 +2121,7 @@ other sessions.
     `7.12 → 111.11 t/s` (`15.6×`, `decode_int8@pq2_0=false` `7.06`, +3.1% over
     same-binary `Q2_0` `107.82 t/s`).
   - Remaining for `PQ2_0`: measure `native_gemm_i8cm_pq2_0_{l,m}` on an int8
-    coopmat GPU (RX 7900 XTX / RX 9060 XT) and measure against the Bonsai fork
-    and at depth (16k / 32k).
+    coopmat GPU (RX 7900 XTX / RX 9060 XT).
 - **Prioritized remaining GPU slices (audited 2026-12-10):**
   - **Slice B (`Q2_0`/`PQ2_0` short turns + 1-warp decode cleanup):** remaining
     open items after reverting the conditional BDA load / `-DNO_SHARED` and
@@ -2144,15 +2150,13 @@ other sessions.
   has and no more:** the dense GEMV (`native_ptq1_0`), coopmat GEMM, the expert
   GEMVs and the embedding gather, all `native_decode.glsl`'s `TQ1_0` decode at
   `TQ1_0_QK = 128`, and on Metal `DEC16_TQ1_0_CODEC` at 128. No multi-row GEMV
-  and no int8 tier exists for either format. Not measured: no `PTQ1_0`
-  throughput on either GPU yet.
+  and no int8 tier exists for either format.
 - **`Q1_0` and `PQ1_0` (`docs/models/bonsai.md` S5, 2026-12-06) have only the
   float decode:** the dense GEMV, coopmat GEMM, the expert GEMVs and the
   embedding gather from `native_decode.glsl`'s `FMT_Q1_0` at `Q1_0_QK` 128 and
   64, and Metal's `DEC16_Q1_0_CODEC`; no multi-row GEMV and no int8 tier (a
-  sign-bit dp4a decode would be cheap). Not measured: no throughput on either
-  GPU yet.
-- Measure shallow and deep cells (16k and 32k) on both GPUs here, raw `t/s`
+  sign-bit dp4a decode would be cheap).
+- Measure shallow and deep cells (16k and 32k) on Raphael under RADV, raw `t/s`
   beside every ratio.
 
 ### B-LM-HEAD-VRAM-WRITE-REPLAY — why the LM head's VRAM write loses its overlap under replay on the RX 7900 XTX (2026-12-07)
@@ -3571,16 +3575,11 @@ rows in `precision_table.rs` that name `B-S5F-LEFT` have no case:
   and MX550 ran `mla_sg` (all 5 `attn_mla` cases, 0 skipped; worst RMS 1.119x
   floor on Xe1, 1.137x on MX550). Owed: RDNA4 under RADV. The RX 9060 XT under
   AMD Windows ran the flash family and the wrong-tile fault on the `_bm32`
-  builds only: its `maxComputeSharedMemorySize` is 32768 B. The changed tests
-  (`attn_flash_matches_its_emulation`, `measure_reduction_orders` and
-  `a_planted_wrong_kv_tile_exceeds_the_bound`, which pin
-  `attn_flash.force_bm32=false`) need their 64-row side rerun on a 64
-  KiB-shared-memory device: the RX 7900 XTX under RADV (mxaddict-pc). A device
-  whose subgroup range does not include the width `mla_sg` pins
-  (`gemm::mla_sg_tier`) prints the `mla_sg` cases and measurement class as
-  skipped and still runs the scalar `mla` cases. The backend does not refuse
-  such a device: a wave64-only one (or `kernels.vulkan.force_wave64`) runs with
-  a range of 64 alone.
+  builds only: its `maxComputeSharedMemorySize` is 32768 B. A device whose
+  subgroup range does not include the width `mla_sg` pins (`gemm::mla_sg_tier`)
+  prints the `mla_sg` cases and measurement class as skipped and still runs the
+  scalar `mla` cases. The backend does not refuse such a device: a wave64-only
+  one (or `kernels.vulkan.force_wave64`) runs with a range of 64 alone.
 
 ### B-S5G-LEFT — what plan 23 S5g leaves (2026-12-09)
 

@@ -424,6 +424,7 @@ fn run_moe(
         std::sync::Arc::new(emulation),
         false,
         false,
+        false,
     );
     // `v` stored as `dt`.
     let upload = |dt: DType, v: Vec<f32>, usage| {
@@ -715,6 +716,7 @@ fn run_linear(emulation: impl FnOnce(u64) -> Emulation, times: usize) -> LinearR
     let be = crate::CpuBackend::reference_emulating(
         std::sync::Arc::new(infr_core::config::Config::default()),
         std::sync::Arc::new(emulation(graph_id(&g))),
+        false,
         false,
         false,
     );

@@ -3321,7 +3321,7 @@ pub(crate) fn weight_upload_units_of(
 ) -> Vec<u64> {
     let fuse_qkv = runner::fuse_qkv_decision(combined_gu, g, cfg, ec);
     // The runner uploads native EXL3 linears unfused (each has its own rotation signs).
-    let native = exl3 == infr_core::Exl3Weights::Native && !g.exl3_weights().is_empty();
+    let native = exl3.rotates() && !g.exl3_weights().is_empty();
     let fuse_gu = runner::fuse_gu_decision(combined_gu, g, cfg) && !native;
     upload_units_of_tensors(g.tensors(), fuse_qkv, fuse_gu, exl3, keep)
 }
@@ -7229,6 +7229,9 @@ pub struct GraphShape {
     /// (`Capabilities::gated_rmsnorm` and `kernels.gated_rmsnorm` both on) rather than emitting
     /// `Op::QkNorm` then `Op::GatedAct`.
     pub gated_rmsnorm: bool,
+    /// Whether the runner built an EXL3 model's linears between their rotations, gate and up
+    /// unfused ([`infr_core::Exl3Weights::rotates`]); `false` for a model with no EXL3 weight.
+    pub native_exl3: bool,
     /// The prefill chunk height; `None` leaves the backend's own.
     pub ubatch: Option<usize>,
 }
@@ -7423,6 +7426,7 @@ pub(crate) fn forced_run(
         shape: GraphShape {
             combined_gu: be.capabilities().combined_gu,
             gated_rmsnorm: be.capabilities().gated_rmsnorm && ec.kernels.gated_rmsnorm,
+            native_exl3: be.capabilities().exl3.rotates() && !g.exl3_weights().is_empty(),
             ubatch: Some(ubatch_rows(ec)),
         },
     })
@@ -7430,9 +7434,10 @@ pub(crate) fn forced_run(
 
 /// [`forced_run`] on a fresh CPU backend (`reference` picks `kernels.cpu.reference`). With
 /// `emulated`, the backend is an emulated reference ([`CpuBackend::reference_emulating`]) that
-/// reports the GPU run's `combined_gu` and `gated_rmsnorm` and runs at its prefill chunk height
-/// ([`GraphShape`]), so the runner builds that run's graphs. What holds it to them is the emulation
-/// itself: a graph whose id or ops the GPU run's report does not hold is refused when it executes.
+/// reports the GPU run's `combined_gu`, `gated_rmsnorm` and `native_exl3` and runs at its prefill
+/// chunk height ([`GraphShape`]), so the runner builds that run's graphs. What holds it to them is
+/// the emulation itself: a graph whose id or ops the GPU run's report does not hold is refused
+/// when it executes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn forced_run_cpu(
     reference: bool,
@@ -7473,6 +7478,7 @@ pub(crate) fn forced_run_cpu(
         emulation,
         shape.combined_gu,
         shape.gated_rmsnorm,
+        shape.native_exl3,
     );
     let bind = cpu_upload_bind(&be);
     let run = forced_run(
@@ -7918,3 +7924,7 @@ mod placement_room;
 #[cfg(test)]
 #[path = "placement_room_tests.rs"]
 mod placement_room_tests;
+
+#[cfg(test)]
+#[path = "exl3_emulated_tests.rs"]
+mod exl3_emulated_tests;

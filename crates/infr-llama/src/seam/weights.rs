@@ -655,6 +655,9 @@ pub(super) fn alloc_dsv4_comp_bufs(
 pub(crate) struct SeamWeights {
     pub(super) wbufs: Vec<Box<dyn Buffer>>,
     pub(super) wspecs: Vec<(DType, usize)>,
+    /// The positions in `wbufs` of the EXL3 weights loaded in the rotated basis, in the order
+    /// their rotation signs were uploaded (`super::exl3::pair_signs`).
+    pub(super) rotated_at: Vec<usize>,
     pub(super) rf_buf: Option<(Box<dyn Buffer>, usize)>,
     /// DeepSeek V2+ YaRN per-pair frequency divisors (`yarn_ff`), uploaded once like `rf_buf`.
     pub(super) yff_buf: Option<(Box<dyn Buffer>, usize)>,

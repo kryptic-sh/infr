@@ -358,7 +358,7 @@ fn session_stable(
     // out_f=2*2112=4224 clears %128. See `FfnW::DiffusionMoe::fused_gu`.
     // Each native EXL3 linear has its own `suh` and `svh`, so gate and up (and q, k and v) cannot
     // share one weight upload.
-    let native_exl3 = caps.exl3 == infr_core::Exl3Weights::Native && !g.exl3_weights().is_empty();
+    let native_exl3 = caps.exl3.rotates() && !g.exl3_weights().is_empty();
     let fuse_gu = fuse_gu_decision(caps.combined_gu, g, c) && !native_exl3;
     // Combined QKV: one [qrow+2·kvrow, ne] weight → prefill runs ONE wide GEMM (the separate
     // q/k/v GEMMs are narrow-n and underfill a big GPU — the pp512 sweep's dominant cost), and
@@ -983,9 +983,10 @@ pub(crate) fn generate_dense_backend_bound(
             let permute_rows = |src: &[u8], heads: usize, row_b: usize| -> AResult<Vec<u8>> {
                 permute_neox_rows(src, heads, c.head_dim, c.rope_dim, row_b)
             };
-            // The EXL3 linears kept as packed trellis, in upload order: each gets its two rotation
-            // sign vectors after every other weight (`build` declares them in the same order).
-            let mut native_names: Vec<String> = Vec::new();
+            // The EXL3 linears loaded in the rotated basis, as (position in `wbufs`, name), in
+            // upload order: each gets its two rotation sign vectors after every other weight
+            // (`build` declares them in the same order).
+            let mut rotated: Vec<(usize, String)> = Vec::new();
             let mut wload = |names: &[&str]| -> AResult<()> {
                 // Found AND the shape the graph will index it as: a mismatch is refused here, naming
                 // both shapes, rather than read out of bounds by the first forward pass.
@@ -1014,11 +1015,12 @@ pub(crate) fn generate_dense_backend_bound(
                 };
                 let first_dtype = info(names[0])?.dtype;
                 let (bytes, dt, numel) = if first_dtype == DType::Exl3
-                    && super::exl3::takes_trellis(exl3_mode, names[0])
+                    && super::exl3::takes_rotations(exl3_mode, names[0])
                 {
-                    // A native EXL3 linear keeps its packed trellis: the graph rotates around it
+                    // A native EXL3 linear stays in the rotated basis: the graph rotates around it
                     // (`exl3::Rotations`) and each linear has its own `suh` and `svh`, so there
-                    // is no fused group, and a q/k row permute cannot be applied to packed tiles.
+                    // is no fused group, and a q/k row permute, which would act in the unrotated
+                    // basis, cannot be applied to it.
                     let [name] = names else {
                         return Err(anyhow!("native EXL3 weights are not fused: {names:?}"));
                     };
@@ -1030,9 +1032,16 @@ pub(crate) fn generate_dense_backend_bound(
                         ));
                     }
                     let numel = info(name)?.shape.iter().product();
-                    let tb = g.tensor_bytes_arc(name).map_err(|e| anyhow!("{e}"))?;
-                    native_names.push((*name).to_string());
-                    (WBytes::Mmap(tb), DType::Exl3, numel)
+                    rotated.push((wbufs.len(), (*name).to_string()));
+                    // The same graph over the packed trellis, or over the dense `W_hat` it
+                    // stands for.
+                    if exl3_mode == infr_core::Exl3Weights::Native {
+                        let tb = g.tensor_bytes_arc(name).map_err(|e| anyhow!("{e}"))?;
+                        (WBytes::Mmap(tb), DType::Exl3, numel)
+                    } else {
+                        let (bytes, dt) = super::exl3::rotated_dense(c, name, g)?;
+                        (WBytes::Owned(bytes), dt, numel)
+                    }
                 } else if matches!(first_dtype, DType::I2S | DType::Exl3) {
                     // BitNet i2_s carries a per-TENSOR trailing f32 scale and an interleaved 128-group
                     // packing (see `DType::I2S`) — neither composes with the per-row weight streaming
@@ -1571,7 +1580,8 @@ pub(crate) fn generate_dense_backend_bound(
             }
             // The native EXL3 linears' rotation signs: `suh`, then `svh / 128`, per linear in upload
             // order (`super::exl3::rotation_signs`; the matching handles are in `build`).
-            for name in &native_names {
+            let rotated_at: Vec<usize> = rotated.iter().map(|&(at, _)| at).collect();
+            for (_, name) in &rotated {
                 let (suh, svh) = super::exl3::rotation_signs(name, g)?;
                 for v in [suh, svh] {
                     let b = be
@@ -1583,7 +1593,7 @@ pub(crate) fn generate_dense_backend_bound(
                     wspecs.push((DType::F32, v.len()));
                 }
             }
-            Some((wbufs, wspecs, layer_has_epb))
+            Some((wbufs, wspecs, rotated_at, layer_has_epb))
         };
         // The weight-upload staging ring's bytes on this session's device, for the test that
         // the fit reads the room with the ring freed.
@@ -1834,7 +1844,7 @@ pub(crate) fn generate_dense_backend_bound(
             .alloc(4, BufferUsage::Staging)
             .map_err(|e| anyhow!("{e}"))?;
         let weights = match fresh {
-            Some((wbufs, wspecs, layer_has_epb)) => {
+            Some((wbufs, wspecs, rotated_at, layer_has_epb)) => {
                 let rf_buf = match &stable.rope_freqs {
                     Some(rf) => {
                         let b = be
@@ -1860,6 +1870,7 @@ pub(crate) fn generate_dense_backend_bound(
                 std::sync::Arc::new(SeamWeights {
                     wbufs,
                     wspecs,
+                    rotated_at,
                     rf_buf,
                     yff_buf,
                     layer_has_epb,
@@ -1994,6 +2005,7 @@ pub(crate) fn generate_dense_backend_bound(
     let SeamWeights {
         wbufs,
         wspecs,
+        rotated_at,
         rf_buf,
         yff_buf,
         layer_has_epb,
@@ -2967,10 +2979,11 @@ pub(crate) fn generate_dense_backend_bound(
                 out: g.internal(f32d(batch * widest)),
             }
         });
-        // Native EXL3 (`exl3::Rotations`): the two sign vectors of every trellis weight, declared
-        // after all else in the order the upload loop pushed them.
+        // Native EXL3 (`exl3::Rotations`): the two sign vectors of every rotated-basis weight,
+        // declared after all else in the order the upload loop pushed them.
         let declared = weights.clone();
-        let exl3_signs = super::exl3::pair_signs(&declared, wspecs, || wpush(&mut g, &mut weights));
+        let exl3_signs =
+            super::exl3::pair_signs(&declared, rotated_at, || wpush(&mut g, &mut weights));
         // `logits_rows == 0` (task #27): a HEADLESS graph — the chunked batched-prefill path,
         // whose per-chunk logits nothing ever consumes (the sampler reads the decode loop's own
         // fresh logits for the LAST prompt token; earlier rows' logits were always discarded).
@@ -2981,7 +2994,7 @@ pub(crate) fn generate_dense_backend_bound(
 
         // scratch (sized to the per-layer max × batch; ops reallocate dst, so these are upper bounds)
         let hn = g.internal(f32d(batch * ne));
-        // Native EXL3: the activation before and after each trellis `Linear`, in the rotated
+        // Native EXL3: the activation before and after each rotated `Linear`, in the rotated
         // basis, as wide as the widest input and output of the projections that use them.
         let exl3_rot = (!exl3_signs.is_empty()).then(|| super::exl3::Rotations {
             signs: exl3_signs,

@@ -1,7 +1,8 @@
 //! EXL3 weights on the CPU and Vulkan backends: each linear is dequantized once at load into the
 //! dense weight the backend runs natively, as `wload` does for BitNet `I2S` (plan 31 S7c, S7d-1),
 //! or, on a backend whose mode is [`Exl3Weights::Native`], stays a packed trellis between the
-//! rotations the graph applies around it (plan 31 S7d-3).
+//! rotations the graph applies around it (plan 31 S7d-3). [`Exl3Weights::RotatedF16`] builds that
+//! same graph over the dense rotated weight.
 //!
 //! The dense weight is the full `W = diag(suh) · H · W_hat · H · diag(svh)` of
 //! [`infr_gguf::exl3::dequant_exl3`]. Production backends round it to F16, which is the precision
@@ -64,9 +65,10 @@ fn refuse_unsupported(
 
 use crate::weights::EXL3_DENSE_HEAD as LM_HEAD;
 
-/// Whether the EXL3 weight `name` stays a packed trellis in `mode`.
-pub(super) fn takes_trellis(mode: Exl3Weights, name: &str) -> bool {
-    mode == Exl3Weights::Native && name != LM_HEAD
+/// Whether the EXL3 weight `name` is loaded in the rotated basis in `mode`, for the graph to
+/// rotate around.
+pub(super) fn takes_rotations(mode: Exl3Weights, name: &str) -> bool {
+    mode.rotates() && name != LM_HEAD
 }
 
 /// The projections the native graph rotates around: the dense transformer's own attention and
@@ -93,13 +95,13 @@ fn rotated_projection(name: &str) -> bool {
         })
 }
 
-/// Refuse, in [`Exl3Weights::Native`] mode, an EXL3 weight that is not one of the
+/// Refuse, in a mode that [`Exl3Weights::rotates`], an EXL3 weight that is not one of the
 /// [`rotated_projection`]s.
 fn refuse_unrotated<'a>(
     mode: Exl3Weights,
     mut names: impl Iterator<Item = &'a str>,
 ) -> AResult<()> {
-    if mode != Exl3Weights::Native {
+    if !mode.rotates() {
         return Ok(());
     }
     match names.find(|n| !rotated_projection(n)) {
@@ -114,22 +116,23 @@ fn refuse_unrotated<'a>(
 }
 
 /// The graph handles of the rotations a native EXL3 linear sits between: the sign vectors of each
-/// trellis weight, and the two scratch activations the rotated product passes through.
+/// rotated-basis weight, and the two scratch activations the rotated product passes through.
 pub(super) struct Rotations {
-    /// A trellis weight's `(suh, svh / HADAMARD_BLOCK)` handles.
+    /// A rotated-basis weight's `(suh, svh / HADAMARD_BLOCK)` handles.
     pub signs: HashMap<TensorId, (TensorId, TensorId)>,
-    /// Holds the forward rotation's result, the trellis `Linear`'s input.
+    /// Holds the forward rotation's result, the rotated `Linear`'s input.
     pub x_rot: TensorId,
-    /// Holds the trellis `Linear`'s result, the inverse rotation's input.
+    /// Holds the rotated `Linear`'s result, the inverse rotation's input.
     pub y_rot: TensorId,
 }
 
 impl Rotations {
     /// `dst[m, out_f] = x[m, in_f] · W^T`: a plain `Linear` for a weight with no rotations, else
     /// `W = diag(suh) · H · W_hat · H · diag(svh)` as the graph `Hadamard(forward, suh)`, `Linear`
-    /// on the trellis (the product `x_rot · W_hat`), `Hadamard(inverse, svh / HADAMARD_BLOCK)`.
-    /// The butterflies are unnormalized, so the two `1 / sqrt(HADAMARD_BLOCK)` of the two `H`
-    /// are the `1 / HADAMARD_BLOCK` in the second sign vector.
+    /// on the rotated weight (the product `x_rot · W_hat`),
+    /// `Hadamard(inverse, svh / HADAMARD_BLOCK)`. The butterflies are unnormalized, so the two
+    /// `1 / sqrt(HADAMARD_BLOCK)` of the two `H` are the `1 / HADAMARD_BLOCK` in the second sign
+    /// vector.
     pub fn linear(
         &self,
         g: &mut Graph,
@@ -183,23 +186,21 @@ impl Rotations {
     }
 }
 
-/// The sign-vector handles of every native trellis weight: `weights` are the handles declared so
-/// far and `wspecs` the dtype and size each was uploaded as, in the same order, and `declare`
-/// declares the next uploaded weight. The loader uploads `suh` then `svh` for each trellis weight
-/// in that same order after all others, so the pairing is by position and a reordering of either
-/// side pairs a weight with another's signs.
+/// The sign-vector handles of every rotated-basis weight: `weights` are the handles declared so
+/// far, `rotated_at` the upload positions of the rotated-basis ones among them, and `declare`
+/// declares the next uploaded weight. The loader uploads `suh` then `svh` for each such weight in
+/// the order of `rotated_at` after all others, so a reordering of either side pairs a weight with
+/// another's signs.
 pub(super) fn pair_signs(
     weights: &[TensorId],
-    wspecs: &[(DType, usize)],
+    rotated_at: &[usize],
     mut declare: impl FnMut() -> TensorId,
 ) -> HashMap<TensorId, (TensorId, TensorId)> {
-    weights
+    rotated_at
         .iter()
-        .zip(wspecs)
-        .filter(|(_, (dt, _))| *dt == DType::Exl3)
-        .map(|(&w, _)| {
+        .map(|&at| {
             let suh = declare();
-            (w, (suh, declare()))
+            (weights[at], (suh, declare()))
         })
         .collect()
 }
@@ -245,15 +246,16 @@ fn fold_signs(suh: &[u8], svh: &[u8]) -> (Vec<f32>, Vec<f32>) {
     (widen(suh), svh)
 }
 
-/// Refuse, in [`Exl3Weights::DenseF16Unpadded`] and [`Exl3Weights::Native`] mode, a weight whose
-/// stored widths are its real ones padded to [`HADAMARD_BLOCK`]: the GPU paths do not pad
-/// activations. Each item is `(name, stored, real)`, the real shape being the error
-/// [`real_shape`] gave when the model's metadata disagrees.
+/// Refuse, in [`Exl3Weights::DenseF16Unpadded`] mode and one that [`Exl3Weights::rotates`], a
+/// weight whose stored widths are its real ones padded to [`HADAMARD_BLOCK`]: the GPU paths do not
+/// pad activations, and the rotated weight cannot be cut back to its real widths. Each item is
+/// `(name, stored, real)`, the real shape being the error [`real_shape`] gave when the model's
+/// metadata disagrees.
 fn refuse_padded<'a>(
     mode: Exl3Weights,
     weights: impl Iterator<Item = (&'a str, [usize; 2], AResult<[usize; 2]>)>,
 ) -> AResult<()> {
-    if !matches!(mode, Exl3Weights::DenseF16Unpadded | Exl3Weights::Native) {
+    if mode != Exl3Weights::DenseF16Unpadded && !mode.rotates() {
         return Ok(());
     }
     for (name, stored, real) in weights {
@@ -325,16 +327,45 @@ pub(super) fn dense(
     )
     .map_err(|e| anyhow!("{name}: {e}"))?;
     let mut out = Vec::with_capacity(rows_in * rows_out * elem);
-    for o in 0..rows_out {
-        for i in 0..rows_in {
-            let v = full[i * w.out_features + o];
-            match dtype {
-                DType::F32 => out.extend(v.to_le_bytes()),
-                _ => out.extend(infr_gguf::dequant::f32_to_f16_sat(v).to_le_bytes()),
-            }
+    for v in gguf_order(&full, [rows_in, rows_out], w.out_features) {
+        match dtype {
+            DType::F32 => out.extend(v.to_le_bytes()),
+            _ => out.extend(infr_gguf::dequant::f32_to_f16_sat(v).to_le_bytes()),
         }
     }
     Ok((out, dtype))
+}
+
+/// The rotated weight `W_hat` of the EXL3 linear `name` as a dense F16 weight in the layout the
+/// graph indexes ([`dense`]'s): the values the GPU's trellis kernels decode, which
+/// [`Exl3Weights::RotatedF16`] multiplies between the rotations. Little-endian bytes.
+pub(super) fn rotated_dense(c: &Config, name: &str, g: &Gguf) -> AResult<(Vec<u8>, DType)> {
+    let real = real_shape(c, name, g)?;
+    let w = &g.exl3_weights()[name];
+    let trellis = g
+        .tensor_bytes_arc(name)
+        .map_err(|e| anyhow!("{name}: {e}"))?;
+    let what = infr_gguf::exl3::dequant_exl3_rotated(
+        &trellis,
+        w.in_features,
+        w.out_features,
+        usize::from(w.bits),
+    )
+    .map_err(|e| anyhow!("{name}: {e}"))?;
+    let out = gguf_order(&what, real, w.out_features)
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    Ok((out, DType::F16))
+}
+
+/// The `[in, out]` values of `full`, row-major with `stride` outputs to a row, in GGUF order (one
+/// row of `rows_in` values per output), cut to `rows_in` by `rows_out`.
+fn gguf_order<T: Copy>(
+    full: &[T],
+    [rows_in, rows_out]: [usize; 2],
+    stride: usize,
+) -> impl Iterator<Item = T> + '_ {
+    (0..rows_out).flat_map(move |o| (0..rows_in).map(move |i| full[i * stride + o]))
 }
 
 #[cfg(test)]
@@ -362,6 +393,7 @@ mod tests {
             Exl3Weights::DenseF16Unpadded,
             Exl3Weights::DenseF32,
             Exl3Weights::Native,
+            Exl3Weights::RotatedF16,
         ] {
             assert!(refuse_unsupported("any", mode, &linear()).is_ok());
         }
@@ -392,9 +424,10 @@ mod tests {
         }
     }
 
-    /// Only the unpadded mode refuses a padded width, naming the weight and both shapes.
+    /// Only the unpadded and rotating modes refuse a padded width, naming the weight and both
+    /// shapes.
     #[test]
-    fn a_padded_width_is_refused_only_in_the_unpadded_mode() {
+    fn a_padded_width_is_refused_in_every_mode_that_takes_none() {
         let padded = || [("blk.0.ffn_down.weight", [256, 128], Ok([192, 128]))].into_iter();
         for mode in [
             Exl3Weights::DenseF16,
@@ -403,7 +436,11 @@ mod tests {
         ] {
             assert!(refuse_padded(mode, padded()).is_ok(), "{mode:?}");
         }
-        for mode in [Exl3Weights::DenseF16Unpadded, Exl3Weights::Native] {
+        for mode in [
+            Exl3Weights::DenseF16Unpadded,
+            Exl3Weights::Native,
+            Exl3Weights::RotatedF16,
+        ] {
             let why = refuse_padded(mode, padded())
                 .expect_err("a padded width must be refused")
                 .to_string();
@@ -418,8 +455,9 @@ mod tests {
         }
     }
 
-    /// Native mode keeps every projection of a dense transformer, and the dense head, as the weights
-    /// it rotates around, and refuses any other EXL3 weight by name; the other modes ask nothing.
+    /// The rotating modes keep every projection of a dense transformer, and the dense head, as the
+    /// weights they rotate around, and refuse any other EXL3 weight by name; the other modes ask
+    /// nothing.
     #[test]
     fn native_mode_takes_only_the_projections_it_rotates_around() {
         let ok = [
@@ -433,6 +471,7 @@ mod tests {
             "output.weight",
         ];
         assert!(refuse_unrotated(Exl3Weights::Native, ok.into_iter()).is_ok());
+        assert!(refuse_unrotated(Exl3Weights::RotatedF16, ok.into_iter()).is_ok());
         for bad in [
             "blk.0.ffn_gate_exps.weight",
             "blk.0.attn_q_a.weight",
@@ -444,11 +483,14 @@ mod tests {
                 .expect_err("an unrotated weight must be refused")
                 .to_string();
             assert!(why.contains(bad), "{why}");
+            assert!(refuse_unrotated(Exl3Weights::RotatedF16, [bad].into_iter()).is_err());
             assert!(refuse_unrotated(Exl3Weights::DenseF16, [bad].into_iter()).is_ok());
         }
-        assert!(takes_trellis(Exl3Weights::Native, "blk.0.attn_q.weight"));
-        assert!(!takes_trellis(Exl3Weights::Native, "output.weight"));
-        assert!(!takes_trellis(
+        for mode in [Exl3Weights::Native, Exl3Weights::RotatedF16] {
+            assert!(takes_rotations(mode, "blk.0.attn_q.weight"));
+            assert!(!takes_rotations(mode, "output.weight"));
+        }
+        assert!(!takes_rotations(
             Exl3Weights::DenseF16Unpadded,
             "blk.0.attn_q.weight"
         ));
@@ -638,20 +680,13 @@ mod tests {
         }
     }
 
-    /// A weight is paired with the signs uploaded for it, by position among the trellis weights:
-    /// trellises interleaved with other weights, in an order that is no size order.
+    /// A weight is paired with the signs uploaded for it, by position among the rotated-basis
+    /// weights: rotated ones interleaved with other weights.
     #[test]
-    fn signs_are_paired_with_their_trellis_weight_by_upload_order() {
+    fn signs_are_paired_with_their_rotated_weight_by_upload_order() {
         let ids: Vec<TensorId> = (0..5).map(TensorId).collect();
-        let wspecs = [
-            (DType::F32, 8),
-            (DType::Exl3, 100),
-            (DType::F16, 50),
-            (DType::Exl3, 200),
-            (DType::Exl3, 100),
-        ];
         let mut next = 10;
-        let pairs = pair_signs(&ids, &wspecs, || {
+        let pairs = pair_signs(&ids, &[1, 3, 4], || {
             next += 1;
             TensorId(next - 1)
         });

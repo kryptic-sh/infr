@@ -35,7 +35,7 @@ item; a lower tier does not wait for every item above it.
    files), plan 10's width mechanism, plan 23's S9 and plan 41's S0b, each
    written and waiting on GPU checks (`B-MXADDICT-PC-PAUSED`); then plan 41's
    S0c and S1.
-2. **Accuracy:** `B-AMDWIN-9060-LIB-TEST-FAILS`; `B-MX550-BONSAI2-UB32-DECODE`.
+2. **Accuracy:** `B-MX550-BONSAI2-UB32-DECODE`.
 3. **Biggest speed gaps:** Bonsai against the fork on the discrete AMD cards,
    which no page has (`B-BONSAI-GPU-OPT`); `B-RADV-RDNA3-FLASH-FEW-ROWS`;
    `B-F16-GEMV-STRUCTURE` S1; the full float kernel lineup for GPUs without fast
@@ -736,6 +736,17 @@ driver-dependent.
   (Vulkan1) and the Xe1 (Vulkan0), so the coopmat flash and non-fa prefill
   kernels' masked-V handling is not exercised by any device here. It needs a
   device with that tier.
+
+### B-LIB-TEST-FIXES-UNRUN — two things the AMD Windows lib-test fixes did not run (2026-12-22)
+
+- The 16-lane builds (`attn_partial_mrows_c256*_sg16`) with the masked re-sum in
+  `mrows_resum_step`: neither GPU on the AMD Windows box can pin 16. It is a
+  default on Xe LP (`intel-xe-lp-anv-integrated-mrows-sg16`). Run
+  `attn_mrows_sg16_gqa_heads_are_bit_identical` and the other `sg16` `mrows`
+  tests there.
+- `mmq_wide_matches_mmq_and_decomposition_across_all_20_builds` now holds the
+  64x64 two-pass `Q2_0` / `PQ2_0` `act_lo` reference to f64 too: unmeasured on
+  RADV, ANV and NVIDIA.
 
 ### B-DISK-STREAMING-CROSSOVER — Unattributed crossover figure in `docs/internals/disk-streaming.md` §1.3 (2026-12-13)
 
@@ -8674,20 +8685,6 @@ percentage — done 2026-11-25"). Left:
   changed: the KV read seam was always by device address; a spilled run reads
   the spilled layers over PCIe), and the integrated GPU's behaviour under a real
   (not `INFR_VRAM_LIMIT`) memory shortage.
-
-### B-AMDWIN-9060-LIB-TEST-FAILS — three infr-vulkan GPU lib tests fail on the RX 9060 XT under AMD Windows (2026-12-15, updated 2026-12-22)
-
-On `Vulkan0` (RX 9060 XT, AMD Windows 26.11.2, driverVersion 2.0.416),
-`cargo nextest run -p infr-vulkan --release --lib --run-ignored only` fails
-these on `3bdc1019`; they failed the same way before heapr (`6a8aa363`). Not
-diagnosed:
-
-- `attn_mrows_gqa_heads_are_bit_identical`: "the shared build moved a bit" (pacc
-  18).
-- `mmq_wide_matches_mmq_and_decomposition_across_all_20_builds`: one ulp
-  (1103297385 against 1103297386, Q4K Tile128x64).
-- `tests::config_vram_limit_caps_the_budget_and_the_guard`: "the fit's ceiling
-  under the limit: 1583208039".
 
 ### B-HUB-FANOUT-TEST-DEADLINE — a download test fails on a machine under heavy load (2026-12-22)
 

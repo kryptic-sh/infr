@@ -2229,8 +2229,10 @@ mod tests {
     /// `n = 128, 256`, and non-zero `w_base` (`256` for Q4_K/Q6_K — exercising Q6_K's odd 210 B
     /// block funnel; `128` and `256` for PQ2_0 — exercising odd and even 34 B block offsets; `64`
     /// and `128` for Q2_0 — exercising odd and even 18 B block offsets; and `32` for Q5_0/Q8_0 —
-    /// exercising odd 2-byte block alignment). Also verifies bitwise identity against 64×64 MMQ
-    /// plain (and fused `-DACT_LO` where one exists) and that rows `m..mpad` in `c` stay untouched.
+    /// exercising odd 2-byte block alignment). Wide against 64×64, and each of the two against f64,
+    /// are held to the bounds. Also verifies bitwise identity against 64×64 MMQ plain (and fused
+    /// `-DACT_LO` where one exists), except on AMD's proprietary driver, and that rows `m..mpad`
+    /// in `c` stay untouched.
     #[test]
     #[ignore = "requires a Vulkan GPU with int8 dot"]
     fn mmq_wide_matches_mmq_and_decomposition_across_all_20_builds() {
@@ -2247,6 +2249,9 @@ mod tests {
         }
         const DEC_TOL: f64 = 1e-5;
         const MMQ_TOL: f64 = 1e-5;
+        // Under AMD's proprietary driver the wide and 64x64 builds can differ in the last bits;
+        // both still hold the bounds.
+        let bit_exact = be.shared.driver_id != Some(ash::vk::DriverId::AMD_PROPRIETARY);
         const SENTINEL: f32 = -777.25;
         let lo_step = 1.0 / crate::recorder::QUANT_Q8_LO_DIV as f64;
         // (m, k, n, w_base_blks): 0 -> zero offset, 1 -> 1 block (odd), 2 -> 2 blocks (even)
@@ -2489,6 +2494,8 @@ mod tests {
 
                     let (mut worst_dec_p, mut worst_dec_l) = (0f64, 0f64);
                     let (mut worst_mmq_p, mut worst_mmq_l) = (0f64, 0f64);
+                    let (mut worst_ref_p, mut worst_ref_l) = (0f64, 0f64);
+                    let (mut bits_p, mut bits_l) = (0usize, 0usize);
                     for r in 0..m {
                         for o in 0..n {
                             let (mut want_p, mut mag_p) = (0f64, 0f64);
@@ -2523,6 +2530,16 @@ mod tests {
                             let el = (gl - want_l).abs() / mag_l;
                             let mp = (gp - rp).abs() / mag_p;
                             let ml = (gl - rl).abs() / mag_l;
+                            let xp = (rp - want_p).abs() / mag_p;
+                            let xl = (rl - want_l).abs() / mag_l;
+                            worst_ref_p = worst_ref_p.max(xp);
+                            worst_ref_l = worst_ref_l.max(xl);
+                            bits_p += usize::from(
+                                got_plain[r * n + o].to_bits() != ref_plain[r * n + o].to_bits(),
+                            );
+                            bits_l += usize::from(
+                                got_lo[r * n + o].to_bits() != ref_lo[r * n + o].to_bits(),
+                            );
                             worst_dec_p = worst_dec_p.max(ep);
                             worst_dec_l = worst_dec_l.max(el);
                             worst_mmq_p = worst_mmq_p.max(mp);
@@ -2538,22 +2555,34 @@ mod tests {
                                  row {r} col {o}: got {gl} want {want_l} (rel {el:e})"
                             );
                             assert!(
+                                xp <= DEC_TOL,
+                                "{dt:?} {tile:?} 64x64 mmq plain (m={m},k={k},n={n},w_base={w_base}) \
+                                 row {r} col {o}: got {rp} want {want_p} (rel {xp:e})"
+                            );
+                            assert!(
+                                xl <= DEC_TOL,
+                                "{dt:?} {tile:?} 64x64 mmq act_lo (m={m},k={k},n={n},w_base={w_base}) \
+                                 row {r} col {o}: got {rl} want {want_l} (rel {xl:e})"
+                            );
+                            assert!(
                                 mp <= MMQ_TOL,
                                 "{dt:?} {tile:?} plain vs 64x64 mmq (m={m},k={k},n={n},w_base={w_base}) \
                                  row {r} col {o}: wide {gp} ref {rp} (rel {mp:e})"
                             );
-                            assert_eq!(
-                                got_plain[r * n + o].to_bits(),
-                                ref_plain[r * n + o].to_bits(),
-                                "{dt:?} {tile:?} plain not bitwise identical to 64x64 mmq \
-                                 (m={m},k={k},n={n},w_base={w_base}) row {r} col {o}: wide {gp} ref {rp}"
-                            );
+                            if bit_exact {
+                                assert_eq!(
+                                    got_plain[r * n + o].to_bits(),
+                                    ref_plain[r * n + o].to_bits(),
+                                    "{dt:?} {tile:?} plain not bitwise identical to 64x64 mmq \
+                                     (m={m},k={k},n={n},w_base={w_base}) row {r} col {o}: wide {gp} ref {rp}"
+                                );
+                            }
                             assert!(
                                 ml <= MMQ_TOL,
                                 "{dt:?} {tile:?} act_lo vs 64x64 mmq (m={m},k={k},n={n},w_base={w_base}) \
                                  row {r} col {o}: wide {gl} ref {rl} (rel {ml:e})"
                             );
-                            if has_mmq_lo {
+                            if bit_exact && has_mmq_lo {
                                 assert_eq!(
                                     got_lo[r * n + o].to_bits(),
                                     ref_lo[r * n + o].to_bits(),
@@ -2566,7 +2595,9 @@ mod tests {
                     eprintln!(
                         "{dt:?} {tile:?} (m={m},k={k},n={n},w_base={w_base}): \
                          dec plain={worst_dec_p:e} lo={worst_dec_l:e} | \
-                         vs64 plain={worst_mmq_p:e} lo={worst_mmq_l:e}"
+                         vs64 plain={worst_mmq_p:e} lo={worst_mmq_l:e} | \
+                         64 plain={worst_ref_p:e} lo={worst_ref_l:e} | \
+                         bits differing plain={bits_p} lo={bits_l}"
                     );
                 }
             }

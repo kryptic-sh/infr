@@ -651,8 +651,8 @@ pp8@d16384); backs the row `radv-rdna3-flash-sg-rows`
 ### 2026-12-17: nonfa f32 scores A/B (Qwen3.5-0.8B)
 
 - Trees: `main` (`e3157fa9`, f16 scores), `fix` (`e3157fa9` + rebased
-  `7744b422`, f32 scores with f16 P in place), `full_f32` (f32 scores and f32 P
-  in place). Release builds.
+  `7744b422`, landed as `bf49abc7`, f32 scores with f16 P in place), `full_f32`
+  (f32 scores and f32 P in place). Release builds.
 - Device and driver: `Vulkan0`, Mesa 26.3.1 RADV.
 - Models: `unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M` (non-flash coopmat tier) and
   `unsloth/Qwen3-0.6B-GGUF:Q4_K_M` (flash tier sanity check).
@@ -670,8 +670,9 @@ pp8@d16384); backs the row `radv-rdna3-flash-sg-rows`
 | Qwen3-0.6B pp512@d16384   | 6143.66 / 6138.22 (6140.94)    | 6127.33 / 6141.35 (6134.34)    |      0.999 | 6129.70 / 6117.32 (6123.51)    |           0.997 |
 
 Verdict: `fix` passes `gpu_deep_tolerance_qwen35` on this card (`5.123e-4`
-against `1.3e-3`, down from `1.3912e-3` on `main`), beats `full_f32` at depth,
-and lands as the default non-flash path at a 5–12% deep-prefill cost.
+against `1.3e-3`, down from `1.3912e-3` on `main`; an earlier `full_f32` build
+passed at `7.25e-4`), beats `full_f32` at depth, and lands as the default
+non-flash path at a 5–12% deep-prefill cost.
 
 ### 2026-12-10: `exl3_mmv.fuse_had`, `false` against `true`
 

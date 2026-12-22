@@ -24,48 +24,50 @@ whenever the state below changes.
 **State (2026-12-22).** v0.9.1 is the latest release. mxaddict-pc (the
 orchestrator: RX 7900 XTX `Vulkan0`, Raphael iGPU `Vulkan1`, RADV Mesa 26.3.2)
 runs no local work for now (owner, 2026-12-22): it only coordinates the other
-sessions. The RX 9060 XT machines are coming back online (owner, 2026-12-22).
+sessions. The RX 9060 XT machines are online and take over its machine-agnostic
+work.
 
 **Priority.**
 
 - **heapr** (owner, 2026-12-15) is top priority. Plan 36
   (`docs/plan/36-heapr.md`, Status) has S1 to S5 on `main` and `gpu-allocator`
-  removed. Two checks are left: the S4d recycler on/off timing on the offline
+  removed. Two checks are left: the S4d recycler on/off timing on the RX 9060 XT
   machines (`B-S4D-RECYCLER-OTHER-MACHINES`, which decides removing
   `kernels.vulkan.act_recycle_mb`) and S2's Raphael re-check under the AMD
   Windows driver (`B-IGPU-STAGED-UPLOAD-CORRUPT`; also `B-HEAPR-S5-UNRUN`).
 - Then accuracy, perf and the refactors (owner, 2026-12-12, reconfirmed
   2026-12-21) before any new model support: plan 41 (S0a on `main`; S1 next),
-  plans 42 and 43 (R1 to R5 and M0, M0b, M1, M2 on `main`; M3 parked,
-  `B-M3-ADAPTER-SPLIT-PARKED`), plan 44 after plan 40's S2. All RX 9060 XT work
-  waits until those machines are online (owner, 2026-12-21).
+  plans 42 and 43 (R1 to R5 and M0, M0b, M1, M2 on `main`; M3 with linux-9060xt,
+  `B-M3-ADAPTER-SPLIT-PARKED`), plan 44 after plan 40's S2.
 
 **Machines.** One orchestrating session decides what each does; a device page
 under `docs/perf/devices/` is edited only by its own machine. Rules for sessions
 are in `AGENTS.md`.
 
 - **mxaddict-pc** (orchestrator): owed, after a fresh `infr compare --standard`
-  baseline on the XTX and Raphael and the XTX `pp8@32k` gap: the rest of the
-  Raphael `attn_mrows.min_rows` A/B (`B-RDNA4-RADV-MROWS-MIN-ROWS`);
-  `B-DELTANET-LAYER-MAJOR-UNTESTED`; `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's
-  call, 2026-12-20: diagnose the Int8 amplification at ub5 and 32k first,
-  re-propose the row only if a fix holds over the whole spread); the RDNA3 (XTX)
-  `fresh_acc` + fold + few-rows tolerance spread, once `B-FA-CAPTURE-GPU-REPLAY`
-  is answered (no entry holds it); its Windows-boot device pages
-  (`docs/perf/devices/rx7900xtx-amdwin.md`,
+  baseline on the XTX and Raphael and the XTX `pp8@32k` gap:
+  `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call, 2026-12-20: diagnose the Int8
+  amplification at ub5 and 32k first, re-propose the row only if a fix holds
+  over the whole spread); the RDNA3 (XTX) `fresh_acc` + fold + few-rows
+  tolerance spread, once `B-FA-CAPTURE-GPU-REPLAY` is answered (no entry holds
+  it); its Windows-boot device pages (`docs/perf/devices/rx7900xtx-amdwin.md`,
   `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`).
 - **office-infr** (Intel Xe1 ANV + NVIDIA MX550): works only on Intel/NVIDIA
   kernels (owner, 2026-12-15). Next: `B-QWEN35-KQ-WARP-DECODE-MIXED`,
   `B-QWEN35-MX550-Q8_0-PREFILL-MIXED` and `B-EXP-KQ-WARP-INT8`. Kept for plan 41
   S1: `office/xe1-localize` (`B-EMU-GPU-REDUCTION-ORDERS`).
-- **windows-9060xt-infr** (RX 9060 XT + Raphael, AMD Windows): offline. Owed:
-  `B-AMDWIN-UB-SPREAD-PARKED`, `B-GQA-FOLD-AMDWIN-AB-PARKED`,
-  `B-AMDWIN-9060-LIB-TEST-FAILS`, the WDDM budget probe below, and the AMD
-  Windows heapr checks (`B-HEAPR-S5-UNRUN`, `B-IGPU-STAGED-UPLOAD-CORRUPT`;
-  `B-S4D-RECYCLER-OTHER-MACHINES` too).
-- **linux-9060xt-infr** (RX 9060 XT + Ryzen 5 7600 iGPU, RADV): offline. Owed:
-  `B-FA-CAPTURE-GPU-REPLAY`, `B-RADV-RDNA4-FLASH-FEW-ROWS`,
-  `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`, `B-S4D-RECYCLER-OTHER-MACHINES`.
+- **windows-9060xt-infr** (RX 9060 XT + Raphael, AMD Windows). Queue, in order:
+  `B-S4D-RECYCLER-OTHER-MACHINES`; the AMD Windows heapr checks
+  (`B-HEAPR-S5-UNRUN`, `B-IGPU-STAGED-UPLOAD-CORRUPT`);
+  `B-AMDWIN-9060-LIB-TEST-FAILS`; the WDDM budget probe below; plan 43 M8 and
+  M17; plan 42 R7 and R8; `B-AMDWIN-UB-SPREAD-PARKED` and
+  `B-GQA-FOLD-AMDWIN-AB-PARKED`.
+- **linux-9060xt-infr** (RX 9060 XT + Ryzen 5 7600 iGPU, RADV). Queue, in order:
+  `B-S4D-RECYCLER-OTHER-MACHINES`; `B-FA-CAPTURE-GPU-REPLAY`; plan 43 M3
+  (`B-M3-ADAPTER-SPLIT-PARKED`), M4's adapter part and M3t, during which it
+  alone edits `adapter.rs` and `adapter/`; `B-RADV-RDNA4-FLASH-FEW-ROWS`;
+  `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`; `B-RDNA4-RADV-MROWS-MIN-ROWS`, with
+  the rest of its Raphael A/B; `B-DELTANET-LAYER-MAJOR-UNTESTED`.
 
 **Parked branches on `origin`.** Each is named in its own entry; grep the
 backlog for the name. `rdna4-linux/flash-few-rows`, `rdna4-linux/fa-capture`,
@@ -81,14 +83,6 @@ every commit as already there): `windows-9060xt/heapr-pool`,
 (landed as `b69fbd38`..`879506a1`), `intel/mrow-untiled-int8` (landed as
 `4d7aa504`..`d3277cb5`), `park/server-audit-11-12` (landed reworked as
 `1b16c214`).
-
-**Superseded, deletable once linux-9060xt confirms:** `rdna4-linux/heapr-s4c`
-(its one commit not on `main`, `231a1e7a`, landed reworked as `fe3667cf`).
-
-**Unreferenced: commits not on `main`, no entry names them, the branch's owner
-to say whether to keep** (`git cherry` confirms):
-`rdna4-linux/nonfa-f32-scores`, `rdna4-linux/nonfa-full-f32-arm`,
-`xtx/nonfa-f32-scores-parked`.
 
 **The exl3 `gpu-ub32` tail conflict** (`B-EMULATION-S3B-GAPS`) has one
 `exl3-qwen3-gpu-ub32-tail-conflict-*` known-defect entry per f16 coopmat device
@@ -128,13 +122,14 @@ compare against its parent): `choose`, `linear_route`, `paged_moe`, `replay`
 (`adapter.rs` 9,847 to 5,608 lines). The fifth, `exec`, is a WIP commit stopped
 mid-step: not compiled, not reviewed.
 
-**Left:** finish `exec` (`execute`, `execute_plan`, `execute_chain`,
-`execute_static`, with the replay guards `replays`, `decode_replay_ready`,
-`refuse_replay_only`, `bindings_unchanged`, `gqa_current`,
-`settle_llc_for_decode`); redo `choose.rs`'s `pub(super)` items with the
-compiler (they came from a word grep; the later groups were compiler-driven);
-then an Opus review of the whole series, the full gate and the Windows
-cross-target clippy, as M2 had. The WIP commit is replaced, not landed.
+**Left** (linux-9060xt, on a new branch `rdna4-linux/m3-adapter-split`): finish
+`exec` (`execute`, `execute_plan`, `execute_chain`, `execute_static`, with the
+replay guards `replays`, `decode_replay_ready`, `refuse_replay_only`,
+`bindings_unchanged`, `gqa_current`, `settle_llc_for_decode`); redo
+`choose.rs`'s `pub(super)` items with the compiler (they came from a word grep;
+the later groups were compiler-driven); then an Opus review of the whole series,
+the full gate and the Windows cross-target clippy, as M2 had. The WIP commit is
+replaced, not landed.
 
 ### B-S4D-RECYCLER-OTHER-MACHINES — recycler on/off timing on the offline machines (2026-12-16)
 
@@ -8512,12 +8507,12 @@ diagnosed:
 
 `pool::gpu_tests`' `limited_with` can derive its `INFR_VRAM_LIMIT` from a budget
 reading that still lags an earlier test's frees on RADV. It happened once, in a
-full `infr-vulkan --lib` run on the RX 9060 XT (linux-9060xt, on
-`rdna4-linux/heapr-s4c`): the guard read 5703282688 B of room under a limit
-meant for about 1 GiB, and `a_guard_refusal_drains_the_cache_and_then_succeeds`
-failed at its first filler, on `maxStorageBufferRange`. That line predates S4c.
-It did not reproduce in five later runs. Fix idea: settle the reading before
-deriving the limit.
+full `infr-vulkan --lib` run on the RX 9060 XT (linux-9060xt, on the S4c branch,
+landed as `fe3667cf`): the guard read 5703282688 B of room under a limit meant
+for about 1 GiB, and `a_guard_refusal_drains_the_cache_and_then_succeeds` failed
+at its first filler, on `maxStorageBufferRange`. That line predates S4c. It did
+not reproduce in five later runs. Fix idea: settle the reading before deriving
+the limit.
 
 ### B-NVIDIA-BAR-ROOM-OVERSTATED — on the MX550 a freed device-local block raises the guard's room about three times its size (2026-12-16)
 
@@ -13969,8 +13964,9 @@ included. Nothing tests it: the Vulkan layer-major identity test,
 conv/S state carried between chunks inside one layer would go unseen.
 
 - **The work:** the same identity test (layer-major against chunk-major, bit for
-  bit, forced streaming) on a qwen35 model, run on the RX 7900 XTX; or a gate
-  refusing layer-major for recurrent layers if it fails.
+  bit, forced streaming) on a qwen35 model, run on the RX 9060 XT
+  (linux-9060xt); or a gate refusing layer-major for recurrent layers if it
+  fails.
 - **Evidence:** read from the tree at `3bac5cd7` in the plan 42 R1 review; not
   run.
 

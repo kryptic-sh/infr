@@ -1302,6 +1302,12 @@ fn every_recorder_dispatch_is_marked() {
             "closing and submitting a recording (finish, replay recording, the global and seed \
              barriers, timestamps): it records barriers and copies, and no marked dispatch",
         ),
+        (
+            "recorder.rs",
+            "the core: the struct, its constructor and the dispatch helpers (`dispatch3`, \
+             `dispatch_indirect`, `sync`) the scan skips; every op that marks a dispatch lives in \
+             a family module",
+        ),
     ];
     let silent: Vec<_> = per_file
         .iter()

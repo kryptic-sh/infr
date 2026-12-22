@@ -324,7 +324,7 @@ Where each run's reading is written down:
 
 Verdict: `min_rows = 3` wins pp3 and pp4 on all three models at 8192 to 32768
 and leaves pp2 on the default route; backs the row `radv-rdna4-mrows-min-rows`,
-written and held on `rdna4-linux/mrows-min-rows-3-wip` (`027d722d`), not in
+written and held on `rdna4-linux/mrows-min-rows-3-wip` (`23faec42`), not in
 `table.toml`.
 
 ### 2026-12-14: `attn_mrows.min_rows`, default against 2

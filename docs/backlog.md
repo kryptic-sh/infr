@@ -379,9 +379,11 @@ gain.
 **Status: held, not landed.** The row (`radv-rdna4-mrows-min-rows` in
 `table.toml`, its snapshot, tuning test, `docs/kernel-tuning.md`, the 9060 XT
 device page, `infr.example.toml` and the CHANGELOG entry) is written and parked
-on `rdna4-linux/mrows-min-rows-3-wip` (`027d722d`). It does not land while one
-deep-case cell is over its row (`docs/testing/gpu-tolerance.md`, "The RDNA4 RADV
-mrows row, ub3 to ub7"). The speedups on the device page stand.
+on `rdna4-linux/mrows-min-rows-3-wip` (`23faec42`, rebased onto `3bdc1019` on
+2026-12-22; not built since, and its snapshot hash needs
+`INFR_TUNING_SNAPSHOT_UPDATE`). It does not land while one deep-case cell is
+over its row (`docs/testing/gpu-tolerance.md`, "The RDNA4 RADV mrows row, ub3 to
+ub7"). The speedups on the device page stand.
 
 **To land the row:** the owner's rule (c) (2026-12-14) applies, as for the AMD
 Windows row (`B-MROWS-UB4-DEEP-DECODE-SENSITIVITY`); the rule, check by check,
@@ -420,7 +422,11 @@ Qwen3-1.7B at depth 16384 on the RX 9060 XT: 224 us a layer for
 `attn_flash_own_fold_bm16` at 4 rows against 880 for `attn_partial_bda`, and 244
 against 493 for `attn_flash_sg` at 2 rows (one INFR_PROF_OPS profile, not a
 throughput measurement). The row is parked on branch
-`rdna4-linux/flash-few-rows` (`a4c2c397`) and does not ship.
+`rdna4-linux/flash-few-rows` (`5d26aec8`, rebased onto `3bdc1019` on 2026-12-22;
+not built since, and its snapshot hash needs `INFR_TUNING_SNAPSHOT_UPDATE`) and
+does not ship. Its accuracy tests are on `main` in a newer form
+(`attn_flash_few_rows_tests.rs`), so the branch holds the row, its tuning tests
+and one plan check.
 
 **Why it is held.** `measure_gpu_tolerance` on config `gpu-float`, Qwen3-0.6B,
 depth 16384, `INFR_TOL_UBATCH=5` with the row on gave a prefill `kl_max` of
@@ -459,10 +465,9 @@ once confirmed.
 **Next.** At `INFR_TOL_DEPTH=32768`, run the default arm at ub8, both arms at
 ub16 and at the default ubatch, and judge each check by (c). Then the row slice:
 the row with its evidence (the 1.312e-2 outlier, and that `min_head_rows=16` is
-what matters), and the `table.toml` evidence strings repointed
-(B-TABLE-TOML-RADV-9060-EVIDENCE). Whether to spread ub2 to ub7 at 32k is the
-orchestrator's call after that. Its `gqa_fold` half also wants the A/B in
-B-PLAN27-S5-GQA-FOLD.
+what matters), with its PROVISIONAL `command` text replaced. Whether to spread
+ub2 to ub7 at 32k is the orchestrator's call after that. Its `gqa_fold` half
+also wants the A/B in B-PLAN27-S5-GQA-FOLD.
 
 ### B-RADV-RDNA3-FLASH-FEW-ROWS — an XTX row for flash prefill at 4 to 7 query rows fails rule (c) on one Int8 cell (2026-12-20)
 
@@ -495,19 +500,20 @@ rows and leaves out 5.
 
 ### B-FA-CAPTURE-GPU-REPLAY — the flash prefill capture harness is built, its GPU replay never ran (2026-12-15)
 
-**Parked:** `rdna4-linux/fa-capture` (`d6f9f483`, on main `0896dcde`; 4 review
-rounds, the last clean; full gate 2958/2958). It asks why `attn_flash.fresh_acc`
-moves Qwen3-1.7B away from the CPU reference around 16k (worse at d15360, d16384
-and d17408) while Qwen3-0.6B moves closer. The `fresh_acc` rows stay held until
-that is answered.
+**Parked:** `rdna4-linux/fa-capture` (`7bd25b37`, rebased onto `3bdc1019` on
+2026-12-22 and not built since; before the rebase, as `d6f9f483`, 4 review
+rounds, the last clean, and full gate 2958/2958). It asks why
+`attn_flash.fresh_acc` moves Qwen3-1.7B away from the CPU reference around 16k
+(worse at d15360, d16384 and d17408) while Qwen3-0.6B moves closer. The
+`fresh_acc` rows stay held until that is answered.
 
 `crates/infr-llama/tests/facap_capture.rs` captures a real layer's Q, K and V at
 depth through an op tap behind infr-cpu's `facap` feature (enabled only by
 infr-llama's dev-dependency).
 `crates/infr-vulkan/src/attn_flash_capture_tests.rs`
-(`facap_flash_prefill_error`) replays a capture through the plain and `_fa`
-flash prefill against an f64 reference, per head. Knobs: `INFR_FACAP_MODEL`,
-`INFR_FACAP_DEPTH`, `INFR_FACAP_LAYER`, `INFR_FACAP_ROWS`,
+(`facap_flash_prefill_error_on_real_attention_inputs`) replays a capture through
+the plain and `_fa` flash prefill against an f64 reference, per head. Knobs:
+`INFR_FACAP_MODEL`, `INFR_FACAP_DEPTH`, `INFR_FACAP_LAYER`, `INFR_FACAP_ROWS`,
 `INFR_FACAP_RECAPTURE`; the default rows are 5, 16 and 64. CPU captures of both
 models at d16384, layer 14, a 64-row chunk at kv_len 16448, exist on
 linux-9060xt (`~/.cache/infr-facap/`, 67,633,192 bytes each) and are cheap to
@@ -9641,7 +9647,8 @@ at depth (B108)".
 d0 (`perf/cpu.md`, "Decode attention at depth (B108)").
 
 **Tried and parked: one task per KV head (2026-12-09).** Branch
-`rdna4-linux/b108-gqa-share` (`cc35e2a4`, on `3972a660`): one attention task
+`rdna4-linux/b108-gqa-share` (`cd3575ea`, rebased onto `3bdc1019` on 2026-12-22
+and not built since; measured as `cc35e2a4`, on `3972a660`): one attention task
 serves every query head of a KV head so each K/V row is read once per group
 (`Dots::dot_mn_f16`, `Dots::axpy_m_f16`, one attend path for every group size,
 op_hashes group-1 cases blessed from the parent). Reviewed clean, full gate
@@ -9651,7 +9658,7 @@ cell fell from 30.35 and 29.61 t/s to 25.47 and 23.81, about −18%
 is not established: the obvious candidate is that decode then runs `n_kv` tasks
 (8 here) over 6 threads, so two threads take two tasks each while four idle,
 against 16 tasks before; the extra KV reads it removes were evidently not the
-limit at d4096. What is owed: profile `cc35e2a4` to confirm the cause; a variant
+limit at d4096. What is owed: profile the branch to confirm the cause; a variant
 that keeps at least as many tasks as threads (split each group's key range,
 which changes the summation order and so goes through the tolerance gate, or
 share only when `n_kv` is a multiple of the thread count); then the full A/B at

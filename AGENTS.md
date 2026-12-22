@@ -153,10 +153,14 @@ on every command. Run GPU commands one at a time.
 
 ## Branch and delivery
 
-- Keep all work on `main`.
+- Finished work lands on `main`, and only the orchestrating session pushes
+  there. Every other session pushes its slice to its own branch
+  (`<machine>/<slice>`, see Naming), sends the orchestrator the branch and sha,
+  and goes on with its next slice; it opens no pull request and does not push to
+  a branch it has handed over. The orchestrator reads it, rebases it and lands
+  it. A session working alone is its own orchestrator.
 - Pull the latest changes before continuing each slice of work, preserving local
   changes when integrating upstream work.
-- Commit and push each completed slice to `main`.
 - Keep the docs up to date in the same commit as the change, whether it lands on
   `main` directly or through a pull request. Every doc that describes what
   changed is updated: `README.md`, `docs/config.md`, `infr.example.toml`,
@@ -234,12 +238,12 @@ on every command. Run GPU commands one at a time.
   edited by two at once.
 - Releases. The orchestrating session decides when to cut one: after big
   progress (a large perf win, a new model family or format, a fix users want),
-  once it has safely landed. Other sessions hold their pushes to `main` from the
-  cut until the release run is confirmed published. The GitHub release body is
-  the version's `CHANGELOG.md` section, extracted by `publish-github-release`;
-  the heading must match the tag's version without the leading `v` (so
-  `v0.7.0-rc1` needs `## [0.7.0-rc1]`), and a tag whose section is missing,
-  empty, or duplicated fails the release.
+  once it has safely landed. Nothing is pushed to `main` from the cut until the
+  release run is confirmed published. The GitHub release body is the version's
+  `CHANGELOG.md` section, extracted by `publish-github-release`; the heading
+  must match the tag's version without the leading `v` (so `v0.7.0-rc1` needs
+  `## [0.7.0-rc1]`), and a tag whose section is missing, empty, or duplicated
+  fails the release.
 - Models and disk. Test models from the sources listed above may be downloaded
   without asking while the disk has room: check the free space and the file
   size, run big downloads under `gatr job`, and `sha256sum` the blob against its
@@ -255,6 +259,99 @@ on every command. Run GPU commands one at a time.
   build output, so cargo silently reuses the other commit's artifacts (a build
   of one commit failed to compile against the other's `infr-vulkan` this way).
   Check that the two binaries differ (`cmp`).
+
+## Lessons learned
+
+Each of these cost one of our sessions a wrong result or lost hours. They hold
+on any machine; what is true of one card or driver is in the doc that owns it. A
+session that learns another sends it to the orchestrator, which adds it here.
+
+**Is the result real?**
+
+- Fluent output does not show that the model math is right, and neither does the
+  CPU and the GPU agreeing: a defect in the shared graph is in both. Compare
+  logits with llama.cpp's on the same token ids, at several prompt lengths, and
+  run a model known to be good through the same harness.
+- A skipped test passes. Set `INFR_TEST_REQUIRE_MODELS=1` on GPU runs, where the
+  models should be there, and leave it unset for the full CPU gate, as CI does.
+  Search the log for `skip` before counting a pass as coverage: a driver that
+  cannot pin a subgroup width skips that width's tests, planted mistakes
+  included.
+- Print a command's exit code before filtering its output. A `grep` for results
+  hides a failed build.
+- A filter that matches nothing measures nothing. `INFR_TOL_MODELS` takes the
+  model key (`bonsai2-2b`), not the test's suffix (`bonsai2`); check that the
+  log holds measurements.
+- Check the probe before reporting the bug it found. A kernel test sizes ids,
+  `x` and `y` for every row and slot: a short buffer reads out of range and can
+  reset the driver, which looks like a kernel bug.
+- When no test catches a planted mistake, first check that the code can change a
+  result at all. If it cannot, remove it instead of writing a test for it.
+- A test that only counts failures passes on the wrong failure. Assert the
+  message.
+- Bit-identical output on one driver says nothing about another.
+- A GPU failure that does not follow the code can be persisted driver state: try
+  a run without the pipeline cache (`docs/config.md`), and keep a copy of the
+  cache file before deleting it.
+
+**Builds and scripts**
+
+- One target directory per worktree or exported tree. Trees that share one reuse
+  each other's artifacts, and a build that succeeds may then test the wrong
+  code. Rerun a result that came from a shared one.
+- Copy a binary you will time out of `target/` under its own name; the next
+  build replaces it.
+- Before a full gate, check the free disk space: a cold one needs tens of
+  gigabytes.
+- `gatr job` registers a job; it does not wait for other jobs. On a small
+  machine, start one only when `gatr status` lists none running.
+- A shader that builds here can fail in CI, whose `glslc` is older. Keep a
+  global `const` in GLSL to plain literals: one set from `uintBitsToFloat(...)`
+  built locally and failed there.
+- Stopping a script can leave the build or the GPU run it started going, even
+  after the `gatr` lock is free. Look for its child processes, and end them by
+  PID, before starting the next job or switching the tree's commit.
+- Bash reads a script while it runs: write a new one, never edit the one that is
+  running. After a detached launch, check within seconds that its log grows.
+
+**CI and handing work over**
+
+- A push to a work branch starts no CI; only `main`, tags and pull requests do.
+  Start it with `gh workflow run ci.yml --ref <branch>`. No newer run cancels a
+  dispatched one, so cancel your own outdated runs.
+- All sessions share one GitHub API limit. Look at a run once, 20 to 30 minutes
+  after it started, instead of polling it.
+- A job's log can be read only once the whole run has finished.
+- Read a sha from `git rev-parse` after the push, then send it.
+- A question goes up the chain: a sub-agent asks its session, a session asks the
+  orchestrator, and the orchestrator asks the owner. Nobody waits with a
+  blocking prompt; open work goes on, with the best proper solution available.
+  These always wait for the owner: widening a bound or weakening a test,
+  deleting work or branches, a new dependency, and posting on GitHub.
+
+**The tolerance gate**
+
+- Keep the CPU quiet while it runs. Its watchdog (`GATE_TIMEOUT`) can end a run
+  on a loaded machine without a verdict.
+- Read the log, not just the exit code: on a card that has not switched to the
+  emulated gate, an `UNEXPECTED` shadow verdict is only logged.
+- Change the files that are in the reference cache's fingerprint before a sweep,
+  not after it, or every CPU reference is computed twice.
+
+**Timings**
+
+- Show by the kernel log or a profile that the changed kernel runs in the cell
+  you are about to time.
+- Compare the driver's machine code first where it can be dumped: identical code
+  needs no timing.
+- After a warm-up run, time both orders (A, B, B, A). The first run on a cool
+  card is the fastest, so the build that always goes second looks slower.
+- Measure before designing. Our guesses at what makes a kernel slow have been
+  wrong more often than right.
+- A regression is diagnosed before it is reverted: keep the version that showed
+  it until you know where the time went.
+- A brief for an agent that works beside a timing says: nothing heavy outside
+  `gatr`, and no searches outside the repo.
 
 ## What to work on
 

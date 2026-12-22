@@ -81,7 +81,7 @@ its 8 shapes x 12 configs, including single-key chunks and a ring past its wrap.
 M=/path/to/gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf
 for d in 16 64 128 512 2048; do
   infr bench "$M" -p 0 -n 24 -d $d -r 1 --ctx 8192 --dev Vulkan0 \
-    --config /tmp/infr-empty.toml --json
+    --config <empty.toml> --json
 done
 ```
 

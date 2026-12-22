@@ -119,24 +119,33 @@ unconfirmed and stay until someone with that hardware runs exl3.
 **Waiting on the owner:** `B-PR-AUDIT-2026-11-26` item 10 (whether to edit the
 released 0.4.0 changelog's MTP claims).
 
-### B-DOCS-CITE-LOCAL-FILES — docs cite logs and scripts that exist on one machine only (2026-12-22)
+### B-DOCS-CITE-LOCAL-FILES — no test stops a doc citing a file outside the repo (2026-12-22)
 
 **Rule (owner, 2026-12-22):** docs never cite a cache file or any file outside
-the repo (`AGENTS.md`, "How the docs are organized").
+the repo (`AGENTS.md`, "How the docs are organized"). The docs follow it now.
 
-**The work:** about 110 lines break it, most in `docs/testing/gpu-tolerance.md`
-and `docs/kernel-tuning.md`, the rest in this file, `docs/perf/` and
-`docs/internals/math.md`; also `known_defects/amd_windows_tests.rs` and the
-`command` strings in `table.toml` that name a local config or log. Find them
-with
-`git grep -nE '~/\.cache/infr-|infr-logs|LOCALAPPDATA|/tmp/|scratchpad|[A-Za-z0-9_-]+\.log\b'`,
-leaving out the workflows' own logs and text that explains where a tool keeps
-its files.
+**Left** (linux-9060xt, after its perf lock):
 
-Each machine does the lines citing its own files, since only it can read them:
-where the doc does not already state what the file showed, copy the figure in,
-then drop the path. Nothing measured is lost, and no figure changes. Last, a
-test that fails on a new citation, with those exemptions listed.
+- the `command` strings in `table.toml` that name a local log, written on its
+  local branch `rdna4-linux/table-toml-local-paths`;
+- the module doc of `crates/infr-server/src/lib.rs`, which names a script under
+  `~/Projects/scratch`;
+- a test that scans the docs, the Rust sources and `table.toml` and fails on a
+  new citation (`~/.cache/infr-*`, `infr-logs`, `%LOCALAPPDATA%\infr-logs`,
+  `~/Projects`, `/tmp/`, a scratchpad, a bare `*.log` name), with the exemptions
+  listed: text that explains where a tool keeps its files, and files on a parked
+  branch.
+
+### B-KQ-FMA-12TOK-COST — what `gemm.kq_fma` costs a 12-token prefill is half recorded (2026-12-22)
+
+`docs/kernel-tuning.md` gives the profiler's device time with `kq_f32_prefill`
+(60.3 ms on LFM3-Q4, 67.8 ms on Qwen3-1.7B-Q6_K, RX 9060 XT RADV, one rep). It
+used to say 68.6 and 68.0 ms, against 11.0 and 12.1 ms before, "about 6x"; none
+of the run's own output held those. To do, on linux-9060xt: profile both arms at
+12 tokens and state both. In the same pass, recompute the fma row of the
+run-length table in "The coopmat accumulate bias and the fresh accumulators,
+measured" (about 0 / 0.46), which nothing on record produced; it is a CPU model,
+described above that table.
 
 ### B-M3-ADAPTER-SPLIT-PARKED — plan 43 M3, the `adapter.rs` split, parked on a branch (2026-12-22)
 

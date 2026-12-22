@@ -3,8 +3,8 @@
 **Status:** planned 2026-12-21 at the owner's request; decisions D1 to D7 taken
 by the owner the same day (below). Not started. **Sequencing (D6):** after plan
 40's S2 and before its S3 and S4, so every device page plan 40 refreshes is
-filled from the run record with the raw output kept. Open to an outside
-contributor (pull request #144 is pointed here).
+filled from the run record. Open to an outside contributor (pull request #144 is
+pointed here).
 
 ## Why
 

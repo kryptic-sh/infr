@@ -134,7 +134,7 @@ publisher's own modeling code does the same: the repo's `auto_map` files
 `trust_remote_code=True`, rotate the first `int(0.5 × head_dim) // 2` pairs on
 the full head-dimension progression and zero the rest. Those files are not in
 the cached snapshot (`infr pull` fetches only what the loader reads); they were
-fetched from the repo into a session scratchpad and read, never run.
+fetched from the repo and read, never run.
 
 transformers 5.26.0 (the `ref/.venv` install, not the `ref/transformers`
 checkout) differs: its in-tree `Lfm3RotaryEmbedding` sends `default` to a
@@ -157,6 +157,5 @@ llama.cpp over the whole vocabulary: as shipped, max |Δ| 0.48, KL 6.8e-3, top-5
 top-5 5/5. llama.cpp's BF16 CPU path sits about 0.12 off both infr and
 transformers, which agree with each other to f32 noise. So LFM3 runs correctly
 in infr; transformers' in-tree class is a valid reference for this checkpoint
-only with the type forced to `proportional`. The scripts (`oracle.py`,
-`top5.py`) live only in a session scratchpad, which is not durable; rerun them
-from this description.
+only with the type forced to `proportional`. The scripts were not kept; repeat
+the check from this description.

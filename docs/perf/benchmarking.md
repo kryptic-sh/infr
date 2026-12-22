@@ -178,13 +178,12 @@ the current tree.
 
 Moved here on 2026-12-15 from `perf/devices/rx7900xtx-radv.md` (the RX 7900 XTX
 under Mesa 26.3.1 RADV, `Vulkan0`, infr release `c3367895`, `llama-bench`
-`89a6a470`), where it checked that page's 2026-12-12 sweep; the raw files are
-the ones its `Runs` list names.
+`89a6a470`), where it checked that page's 2026-12-12 sweep.
 
-Each model's `.cells.txt` re-runs the short-turn cells one at a time, at depth
-0, 16384 and 32768: `pp2`, `pp4`, `pp8`, `pp16` (`-n 0`) and a 64-token decode,
-both tools, `-r 3`, with the load at each cell. The commands, per cell and depth
-`D`, with `--ctx` set to `D` plus 1024:
+Each model's short-turn cells were re-run one at a time, at depth 0, 16384 and
+32768: `pp2`, `pp4`, `pp8`, `pp16` (`-n 0`) and a 64-token decode, both tools,
+`-r 3`, with the load at each cell. The commands, per cell and depth `D`, with
+`--ctx` set to `D` plus 1024:
 
 ```sh
 infr bench <model> --dev Vulkan0 --ctx <D+1024> -p P -n N -d D -r 3 --json

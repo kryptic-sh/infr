@@ -1256,8 +1256,9 @@ unchanged from the old KQ arm, and every gpu-ref line is identical to the
 `mmv_mrow.enabled=false` run. The 12-token kernel list shows only
 `native_gemm_kq_fma_q4k` and `q6k` tiles and `splitk_reduce`, with no
 `mmvr_streamed` and no `mmq`. Cost, from the profiler at 12 tokens (one rep,
-`INFR_PROF_OPS`, not a measurement): device time 11.0 to 68.6 ms for LFM3 and
-12.1 to 68.0 ms for Qwen3, about 6x.
+`INFR_PROF_OPS`, not a measurement): device time 60.3 ms for LFM3 and 67.8 ms
+for Qwen3 with the change. The same figure without it is not on record
+(`B-KQ-FMA-12TOK-COST`).
 
 `gemm.coopmat_fresh_acc` (default `false`; the row
 `radv-rdna4-coopmat-fresh-acc` sets it `true` on RDNA4 under RADV) selects the
@@ -3024,12 +3025,12 @@ ms with the format `[GFX,Compute,SDMA,Video]`: on this kernel one default covers
 every ring.
 
 **Measured on Linux, in a desktop session (2026-11-24).** The same pinned binary
-(`a66f3d06`) and script (`~/.cache/infr-queue-ab/run.sh desktop`), RADV (Mesa
-26.3.1, kernel 7.3.5), Hyprland running (Wayland, Xwayland beside it), DP-1
-connected on the RX 7900 XTX, Qwen3-1.7B Q4_K_M, 6 rounds with the first arm
-alternating, the CPU 99.4% to 99.7% idle in every reading before a sample.
-Medians, with the lowest and highest sample; the headless arm's medians beside
-them (a different window, so compare the changes, not the absolute figures):
+(`a66f3d06`) and script, RADV (Mesa 26.3.1, kernel 7.3.5), Hyprland running
+(Wayland, Xwayland beside it), DP-1 connected on the RX 7900 XTX, Qwen3-1.7B
+Q4_K_M, 6 rounds with the first arm alternating, the CPU 99.4% to 99.7% idle in
+every reading before a sample. Medians, with the lowest and highest sample; the
+headless arm's medians beside them (a different window, so compare the changes,
+not the absolute figures):
 
 | Device                                    | What, t/s | `graphics`                      | `compute`                       | Change | Headless change (medians) |
 | ----------------------------------------- | --------- | ------------------------------- | ------------------------------- | ------ | ------------------------- |
@@ -3041,8 +3042,7 @@ them (a different window, so compare the changes, not the absolute figures):
 So the compute-only family's decode cost on the RX 7900 XTX under RADV, about
 2%, is the same with and without a desktop session: it is not caused by the
 desktop sharing the GPU, and the hypothesis that it vanishes headless is
-refuted. Raw samples: `~/.cache/infr-queue-ab/headless.log` and `desktop.log`
-(the lines starting `sample dev=`).
+refuted.
 
 The only other Linux figure is the contributor's, on an RX 580 under RADV
 (Polaris10), in the description of pull request 106 under "Cost": qwen2.5-0.5b

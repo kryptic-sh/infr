@@ -118,7 +118,7 @@ swap) names the value it was measured on in its own entry.
    when not upstream) and build type, the driver, the exact command, the arm
    order, the reps, the load or `gatr perf` window, and each tool's ubatch.
    Per-cell spread and load go in `infr compare --standard`'s detail table under
-   the `Runs` entry, or in the kept raw output it links.
+   the `Runs` entry.
 
    The required models and shapes come first, in the order of the canonical
    shapes in `docs/perf/benchmarking.md` (plan 40 S3 moves them there; until
@@ -130,15 +130,16 @@ swap) names the value it was measured on in its own entry.
    a format llama.cpp cannot run. A page with no sweep yet says so in one line
    here and has no table.
 
-   Ratios keep each source's own precision. `0.000` is only for runs whose raw
-   output was kept, linked from the `Runs` entry; a three-decimal ratio is never
-   recomputed from rounded integer t/s.
+   Ratios keep each source's own precision. `0.000` is only for a ratio computed
+   from the tools' unrounded t/s, and those t/s go in the entry; a three-decimal
+   ratio is never recomputed from rounded integer t/s.
 
 2. **Dated A/Bs**, newest first. Each is a `###` heading with the date and the
    lever, a Setup line or list with no narrative (tree or trees, device and
    driver, command, arm order, reps, load), one table of the raw per-run t/s
    with the means and the ratio, and a one-line Verdict naming the row or
-   default it backs. A tolerance-gate log is linked, not pasted.
+   default it backs. A tolerance-gate result is stated in the doc that owns it
+   and linked from here.
 
 **Perf data only.** A device page holds the header table, the summary table with
 its `Runs` list (each entry may carry its run's detail table), and the dated

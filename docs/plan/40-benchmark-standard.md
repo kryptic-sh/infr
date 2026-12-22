@@ -44,8 +44,8 @@ Owner decisions (2026-12-15), on the device-page template:
 - The summary table holds every model tested on the card, latest figure only per
   (model, quant, shape); the page is kept fresh, and what the table supersedes
   is deleted (`docs/perf/README.md`, "Device pages").
-- Ratio precision is the source's own; `0.000` only for runs whose raw output
-  was kept, linked from the `Runs` entry.
+- Ratio precision is the source's own; `0.000` only for a ratio computed from
+  the tools' unrounded t/s, stated in the entry (`docs/perf/README.md`).
 
 ## Shapes
 
@@ -97,9 +97,8 @@ keys a row to the `Runs` list under the table (date, infr sha, llama.cpp
 `Run` column; it is appended when the output is pasted onto a page.
 
 - t/s to 1 decimal below 100, otherwise integers.
-- The ratio at the source's own precision: `0.000` only for runs whose raw
-  output was kept (linked from the `Runs` entry), never recomputed from rounded
-  t/s.
+- The ratio at the source's own precision: `0.000` only for a ratio computed
+  from the tools' unrounded t/s, never recomputed from rounded t/s.
 - Canonical shape names `pp<P>@d<D>`, `tg<G>@d<D>` and `pg<P>,<G>@d<D>`, always
   with `@d`, and D in k when it divides by 1024.
 

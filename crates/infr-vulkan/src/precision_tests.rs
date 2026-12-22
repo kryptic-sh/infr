@@ -1284,11 +1284,18 @@ fn every_recorder_dispatch_is_marked() {
     // Every file the scan reads must hold dispatches, or be named in `NO_DISPATCHES` with its
     // reason: a module that drops out of `recorder_source_files`, or whose dispatches move
     // somewhere the scan does not read, then fails by name instead of passing with fewer checks.
-    const NO_DISPATCHES: &[(&str, &str)] = &[(
-        "recorder/work_cut.rs",
-        "the work-bound machinery (timestamps, cutting a grid into ranges, accounting): it \
-         implements `record_dispatch` and `rollover` and makes no marked dispatch itself",
-    )];
+    const NO_DISPATCHES: &[(&str, &str)] = &[
+        (
+            "recorder/work_cut.rs",
+            "the work-bound machinery (timestamps, cutting a grid into ranges, accounting): it \
+             implements `record_dispatch` and `rollover` and makes no marked dispatch itself",
+        ),
+        (
+            "recorder/choose.rs",
+            "the kernel choosers (free functions from a tuning set, a dtype and a shape to a \
+             build, tile or row count): they record nothing",
+        ),
+    ];
     let silent: Vec<_> = per_file
         .iter()
         .filter(|(f, n)| *n == 0 && !NO_DISPATCHES.iter().any(|(a, _)| a == f))

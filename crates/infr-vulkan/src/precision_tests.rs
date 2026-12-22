@@ -782,18 +782,10 @@ fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict()
     assert_eq!(flagged, vec![("route_on_q4k", Some(DType::Q4K))], "{r}");
 }
 
-/// The recorder's code: `recorder.rs`, whose test modules live in `_tests` files, then every
-/// file of the `recorder/` submodules that holds code (not the `_tests` files), so a dispatch
-/// added in one of them is read by the scans below as one in `recorder.rs` is.
-fn recorder_sources() -> String {
-    recorder_source_files()
-        .into_iter()
-        .map(|(_, body)| body)
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// The files `recorder_sources` joins, each with its path under `src/`.
+/// The recorder's code, each file with its path under `src/`: `recorder.rs`, whose test modules
+/// live in `_tests` files, then every file of the `recorder/` submodules that holds code (not the
+/// `_tests` files), so a dispatch added in one of them is read by the scans below as one in
+/// `recorder.rs` is. Every method head in them parses through [`method_head`].
 fn recorder_source_files() -> Vec<(String, String)> {
     let mut all = vec![(
         "recorder.rs".to_string(),
@@ -815,7 +807,60 @@ fn recorder_source_files() -> Vec<(String, String)> {
         let body = std::fs::read_to_string(&f).expect("a readable submodule");
         all.push((name, body));
     }
+    for (file, body) in &all {
+        for line in body.lines() {
+            let code = line.split("//").next().unwrap_or("");
+            assert!(
+                !looks_like_method_head(code) || method_head(code).is_some(),
+                "{file}: `{code}` is a method head `method_head` does not parse, so the scans \
+                 would fold its lines into the method above it"
+            );
+        }
+    }
     all
+}
+
+/// The name of the method a recorder source line declares, for the head forms the recorder
+/// uses: four spaces of indent, then `pub(crate)`, `pub(super)`, `pub` or no visibility, then
+/// `fn`. `code` is the line without its comment.
+fn method_head(code: &str) -> Option<&str> {
+    let head = code
+        .strip_prefix("    pub(crate) fn ")
+        .or_else(|| code.strip_prefix("    pub(super) fn "))
+        .or_else(|| code.strip_prefix("    pub fn "))
+        .or_else(|| code.strip_prefix("    fn "))?;
+    head.split(['(', '<']).next()
+}
+
+/// Whether `code` matches `^    (pub(\(\w+\))? )?(const )?(unsafe )?fn `: every form of method
+/// head, wider than the ones [`method_head`] parses, so a new form fails the check in
+/// `recorder_source_files` instead of being read as a body line.
+fn looks_like_method_head(code: &str) -> bool {
+    let Some(mut rest) = code.strip_prefix("    ") else {
+        return false;
+    };
+    if let Some(after) = rest.strip_prefix("pub") {
+        rest = match after.strip_prefix('(') {
+            Some(inner) => match inner.split_once(')') {
+                Some((vis, tail))
+                    if !vis.is_empty() && vis.chars().all(|c| c.is_alphanumeric() || c == '_') =>
+                {
+                    match tail.strip_prefix(' ') {
+                        Some(t) => t,
+                        None => return false,
+                    }
+                }
+                _ => return false,
+            },
+            None => match after.strip_prefix(' ') {
+                Some(t) => t,
+                None => return false,
+            },
+        };
+    }
+    let rest = rest.strip_prefix("const ").unwrap_or(rest);
+    let rest = rest.strip_prefix("unsafe ").unwrap_or(rest);
+    rest.starts_with("fn ")
 }
 
 /// What every shader that writes narrower than f32 stores, and where the recorder declares
@@ -1111,21 +1156,20 @@ fn every_f16_rounding_kv_read_is_declared() {
         "the shaders that round a decoded KV cache to f16 (left) are not the ones \
          `KV_F16_INLINE` lists (right)"
     );
-    let body = recorder_sources();
-    let body = body.as_str();
-    // Each method's name and lines.
+    let files = recorder_source_files();
+    // Each method's name and lines; a file's lines before its first method head belong to none.
     let mut methods: Vec<(&str, Vec<&str>)> = Vec::new();
-    for line in body.lines() {
-        let code = line.split("//").next().unwrap_or("");
-        let head = code
-            .strip_prefix("    pub(crate) fn ")
-            .or_else(|| code.strip_prefix("    pub(super) fn "))
-            .or_else(|| code.strip_prefix("    pub fn "))
-            .or_else(|| code.strip_prefix("    fn "));
-        if let Some(h) = head {
-            methods.push((h.split(['(', '<']).next().unwrap_or(""), Vec::new()));
-        } else if let Some((_, lines)) = methods.last_mut() {
-            lines.push(code);
+    for (_, body) in &files {
+        let first = methods.len();
+        for line in body.lines() {
+            let code = line.split("//").next().unwrap_or("");
+            if let Some(name) = method_head(code) {
+                methods.push((name, Vec::new()));
+            } else if methods.len() > first {
+                if let Some((_, lines)) = methods.last_mut() {
+                    lines.push(code);
+                }
+            }
         }
     }
     let mut wrong = Vec::new();
@@ -1208,13 +1252,8 @@ fn every_recorder_dispatch_is_marked() {
         let before = checked;
         for (i, line) in body.lines().enumerate() {
             let code = line.split("//").next().unwrap_or("");
-            let head = code
-                .strip_prefix("    pub(crate) fn ")
-                .or_else(|| code.strip_prefix("    pub(super) fn "))
-                .or_else(|| code.strip_prefix("    pub fn "))
-                .or_else(|| code.strip_prefix("    fn "));
-            if let Some(h) = head {
-                method = h.split(['(', '<']).next().unwrap_or("");
+            if let Some(name) = method_head(code) {
+                method = name;
                 methods_seen.push(method);
                 armed = Armed::No;
                 rounding_literal = false;
@@ -1300,13 +1339,12 @@ fn every_recorder_dispatch_is_marked() {
         (
             "recorder/submit.rs",
             "closing and submitting a recording (finish, replay recording, the global and seed \
-             barriers, timestamps): it records barriers and copies, and no marked dispatch",
+             barriers, timestamps): it records barriers and timestamps, and no marked dispatch",
         ),
         (
             "recorder.rs",
-            "the core: the struct, its constructor and the dispatch helpers (`dispatch3`, \
-             `dispatch_indirect`, `sync`) the scan skips; every op that marks a dispatch lives in \
-             a family module",
+            "the core: the struct, its constructor and the dispatch helpers in `HELPERS`, which \
+             the scan skips; every op that marks a dispatch lives in a family module",
         ),
     ];
     let silent: Vec<_> = per_file

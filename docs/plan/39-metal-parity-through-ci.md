@@ -353,8 +353,8 @@ and it is built.
 - **Does:** `MAX_HD` in `shaders/attention.metal` caps `acc[]`, and the executor
   refuses larger heads ("exceeds MAX_HD 256"). Gemma 4 alternates head widths
   256 and 512 (the sliding layers and the global ones), so every Gemma 4 model
-  fails on Metal today. Vulkan's `ATTN_KV_MAX_HD` (`adapter.rs`) bounds
-  `attn_kv.comp`, and its `hd512` parity cases
+  fails on Metal today. Vulkan's `ATTN_KV_MAX_HD` (`adapter/lower/attention.rs`)
+  bounds `attn_kv.comp`, and its `hd512` parity cases
   (`crates/infr-vulkan/tests/attn_decode_parity.rs`) test the `attn_decode`
   kernel: two Vulkan kernels, neither the Metal one. Raise the Metal cap, write
   Metal cases at both widths modeled on those, and keep the loud refusal above

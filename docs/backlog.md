@@ -601,11 +601,11 @@ them.
   prefill chunks at `kv_len` of 4096 or more, the last 65 or so tokens of the
   4161-token prompt. The same holds for `gpu-kv-q8-float`: for any multi-row
   chunk the q8 cache is dequantized to f16 (`deq_k` and `k_q8_eff` in
-  `adapter.rs`, where the effective q8 flags are false by construction), so its
-  prefill reaches the mrows tier exactly like the other runs. Decode, at 1 row,
-  never takes the tier on either arm, so the decode differences can only come
-  through the prefill history, unless a run differs from itself; run-to-run
-  reproducibility was not checked.
+  `adapter/lower/attention.rs`, where the effective q8 flags are false by
+  construction), so its prefill reaches the mrows tier exactly like the other
+  runs. Decode, at 1 row, never takes the tier on either arm, so the decode
+  differences can only come through the prefill history, unless a run differs
+  from itself; run-to-run reproducibility was not checked.
 - linux-9060xt reported the `gpu-float` decode cell going the other way on RADV
   (row over, default under at ub4), and found its off arm alone moving about 2x
   with chunk height. That is reported by linux-9060xt, not measured here.
@@ -921,13 +921,14 @@ model"), measured there at about 3× slower than f16 at d4096.
 
 Vulkan uses the same prepass model, so most of this is not a Metal-only gap:
 turbo2/3/4 expand through `dequant_turbo_f16.comp`, and Q4_1/Q5_0/Q5_1 take
-`dequant_kv_f16` for token decode as well (`crates/infr-vulkan/src/adapter.rs`,
-the attention KV expansion, `rec.dequant_kv_f16`). The one difference is in
-PREFILL: Vulkan's coopmat flash prefill decodes Q4_0/Q4_1/Q5_0/Q5_1 in-kernel
-when the flash geometry holds, K and V share the format and `attn_flash.dequant`
-is on (`flash_dequant_fmt`), skipping the prepass. So the parity gap is that
-prefill decode, for Q4_1, Q5_0 and Q5_1 (Q4_0 is already native on Metal).
-Whether Metal's `attnflash2` kernels can take it, and what it is worth, needs a
+`dequant_kv_f16` for token decode as well
+(`crates/infr-vulkan/src/adapter/lower/attention.rs`, the attention KV
+expansion, `rec.dequant_kv_f16`). The one difference is in PREFILL: Vulkan's
+coopmat flash prefill decodes Q4_0/Q4_1/Q5_0/Q5_1 in-kernel when the flash
+geometry holds, K and V share the format and `attn_flash.dequant` is on
+(`flash_dequant_fmt`), skipping the prepass. So the parity gap is that prefill
+decode, for Q4_1, Q5_0 and Q5_1 (Q4_0 is already native on Metal). Whether
+Metal's `attnflash2` kernels can take it, and what it is worth, needs a
 measurement at d16384 and d32768 (the doc's figure is at d4096 and is for
 decode); start from `B-METAL-PERF-SWEEP`. The decode cost of the prepass, which
 re-expands the whole prefix every token, is a lever for both backends, not a
@@ -940,12 +941,8 @@ XTX, Qwen3-8B, inline against prepass: Q4_0 0.98x / 1.00x / 1.00x and Q5_0 0.97x
 regression (0.52-0.86x) but ties the prepass at best, which is why the switch
 stays off. So block-at-a-time in-kernel decode is not a known win on RDNA3, and
 for Metal an in-kernel decode of these formats is not a known win either;
-measure before building one. (The comment in the `decode_inline` gate in
-`adapter.rs`, which still describes the per-element 0.86x / 0.72x / 0.61x
-regression, is inconsistent with the dqv4 decoder added in the same commit
-(`633a4864` added this comment too); fixing that code comment belongs to a later
-code change, not to this entry.) The doc also says turbo2/3/4 destroy small
-models on every backend, so they are not a target.
+measure before building one. The doc also says turbo2/3/4 destroy small models
+on every backend, so they are not a target.
 
 ### B-METAL-SHADER-FRONTEND-CACHE — every launch recompiles the MSL front end (2026-12-12)
 
@@ -1013,14 +1010,14 @@ The Metal attention kernels cap `head_dim` at `MAX_HD` (in
 `shaders/attention.metal`), the size of their `acc[]` array, and refuse larger
 heads ("exceeds MAX_HD 256"). Gemma 4 alternates head widths 256 and 512, so
 every Gemma 4 model fails on Metal. Vulkan's `ATTN_KV_MAX_HD`
-(`crates/infr-vulkan/src/adapter.rs`) bounds `attn_kv.comp`, and its `hd512`
-parity cases (`crates/infr-vulkan/tests/attn_decode_parity.rs`) test the
-`attn_decode` kernel, so neither is the Metal kernel's counterpart one-to-one.
-Lift the Metal cap to cover Gemma 4's global head width, and keep the loud
-refusal above it. Whether CI can run the kernel or only its fallback depends on
-the runner's per-pipeline thread cap, which `docs/backends/metal.md` ("CI runner
-device facts") records: the static `attnvec_*` kernels at head widths 64 and 128
-are SHORT there, and head width 256 is not.
+(`crates/infr-vulkan/src/adapter/lower/attention.rs`) bounds `attn_kv.comp`, and
+its `hd512` parity cases (`crates/infr-vulkan/tests/attn_decode_parity.rs`) test
+the `attn_decode` kernel, so neither is the Metal kernel's counterpart
+one-to-one. Lift the Metal cap to cover Gemma 4's global head width, and keep
+the loud refusal above it. Whether CI can run the kernel or only its fallback
+depends on the runner's per-pipeline thread cap, which `docs/backends/metal.md`
+("CI runner device facts") records: the static `attnvec_*` kernels at head
+widths 64 and 128 are SHORT there, and head width 256 is not.
 
 ### B-METAL-ARGMAX-ROWS — Metal has no multi-row argmax or argmax-with-probability (2026-12-12)
 
@@ -1643,16 +1640,16 @@ changing; not done, because it flips a recorded decision.
 **Tag:** limits · vulkan · not a regression
 
 A prefill chunk on the split-K tier (a ring past its wrap, or a short cache)
-pools `split_pacc` as `rows * nh * n_chunks * hd * 4` bytes in `adapter.rs`,
-with the fixed 512-key chunk for 64 or more rows. For a 1024-row chunk at 16
-heads and head dim 256 that passes a 4 GiB binding range at 131,072 keys (256
-chunks). The failure is an allocation error, read from the code and not run:
-`pooled` calls `alloc_uninit`, whose `make_alloc` runs `check_bindable_size` for
-activation buffers and returns an `Err` naming `maxStorageBufferRange`,
-host-side before any dispatch is recorded, so not a device loss. Options: split
-the chunk's rows across several split-K dispatches so each partials buffer fits,
-or bound the prefill microbatch by depth where the placement reserve is
-computed. Not decided.
+pools `split_pacc` as `rows * nh * n_chunks * hd * 4` bytes in
+`adapter/lower/attention.rs`, with the fixed 512-key chunk for 64 or more rows.
+For a 1024-row chunk at 16 heads and head dim 256 that passes a 4 GiB binding
+range at 131,072 keys (256 chunks). The failure is an allocation error, read
+from the code and not run: `pooled` calls `alloc_uninit`, whose `make_alloc`
+runs `check_bindable_size` for activation buffers and returns an `Err` naming
+`maxStorageBufferRange`, host-side before any dispatch is recorded, so not a
+device loss. Options: split the chunk's rows across several split-K dispatches
+so each partials buffer fits, or bound the prefill microbatch by depth where the
+placement reserve is computed. Not decided.
 
 The route the non-flash coopmat tier takes for a chunk whose non-flash score
 tile does not bind is in `docs/kernel-tuning.md` (`nonfa_route`, beside
@@ -1853,7 +1850,8 @@ The flash prefill kernels (`attn_flash`, `attn_flash_partial`,
 `attn_flash_warp`, `attn_flash_own`, `attn_flash_sg`, `attn_flash_cm2`) take the
 score scale as a push constant (`0.0` = their own `1/√hd`), so a YaRN file's
 `gain/√hd` takes the flash route (`flash_geom` in
-`crates/infr-vulkan/src/adapter.rs` no longer tests the scale). Left:
+`crates/infr-vulkan/src/adapter/lower/attention.rs` no longer tests the scale).
+Left:
 
 - **`attn_flash_cm2` ran on no device here.** It reads the scale like the other
   builds, but needs `VK_NV_cooperative_matrix2`, which neither RADV GPU has, so
@@ -3199,8 +3197,8 @@ does not model it, and plan 38 S2 decides with plan 23 whether it should.
   - **The scratch is read from `Rounds::F16` under the attention op.** The
     emulation treats any `Rounds::F16` or `Rounds::KvDequantF16` filed under an
     attention op as the K/V scratch, so a future cast of Q inside an attention
-    op would be misread as a K/V rounding; nothing does it today (by reading
-    `adapter.rs`'s `store_f16` callers, not by a test).
+    op would be misread as a K/V rounding; nothing does it today (by reading the
+    adapter's `store_f16` callers, not by a test).
   - **Per op, on a real run's inputs, not measured.** S5f holds the kernels it
     covers (`B-S5F-LEFT` lists the rest) to an f64 reference of the same
     descriptor on synthetic inputs
@@ -3382,9 +3380,10 @@ The RMS table behind the heading's "4 to 12 times" and the fit are in
 ### B-S5D-LEFT — what plan 23 S5d leaves (2026-12-09)
 
 - The dequantizing GEMVs have no per-kernel case yet (`kq_fma_gemv.rs` remains),
-  and the GEMM's route tests in `adapter.rs` (`KQ_FMA_BOUND`) stay as they are.
-  The fp32 K-quant prefill GEMM (`native_gemm_kq_`) and `splitk_reduce` are now
-  covered by `kernel_precision::kq_fma_gemm_matches_its_emulation` (plan 23 S10,
+  and the GEMM's route tests in `adapter/adapter_tests.rs` (`KQ_FMA_BOUND`) stay
+  as they are. The fp32 K-quant prefill GEMM (`native_gemm_kq_`) and
+  `splitk_reduce` are now covered by
+  `kernel_precision::kq_fma_gemm_matches_its_emulation` (plan 23 S10,
   2026-12-11), retiring `nc_kq_fma_gemm_is_as_accurate_as_the_gemv` and
   `nc_kq_fma_splitk_is_as_accurate_as_the_gemv`.
 
@@ -3637,12 +3636,12 @@ cases have these gaps:
   allows it) is not exercised, and no ulp allowance covers a flush.
 - `ops.rs`'s older host checks (`rmsnorm_matches_host`, `rope_matches_host`,
   `rope_wider_than_a_workgroup_matches_host`, `silu_mul_matches_host`,
-  `add_matches_host`, each at a fixed `1e-4` or `1e-6`) and `adapter.rs`'s
-  `softmax_graph_matches_host` and `softmax_dyn_graph_matches_host` were not
-  replaced: the brief named `layernorm_ref`, `softmax_ref` and `logits_tail.rs`
-  only, and some of them hold a ragged or wider-than-a-workgroup grid that the
-  S5g cases do not. Replacing each means checking that a case covers its grid
-  first.
+  `add_matches_host`, each at a fixed `1e-4` or `1e-6`) and
+  `adapter/adapter_tests.rs`'s `softmax_graph_matches_host` and
+  `softmax_dyn_graph_matches_host` were not replaced: the brief named
+  `layernorm_ref`, `softmax_ref` and `logits_tail.rs` only, and some of them
+  hold a ragged or wider-than-a-workgroup grid that the S5g cases do not.
+  Replacing each means checking that a case covers its grid first.
 - `exact_div.glsl` in the quantizers was not judged (S5e's cases feed the
   quantizer its own fixed points, `B-S5E-LEFT`); `mla.comp`'s scalar tier and
   Metal's fast-math off were not looked at.
@@ -4947,15 +4946,15 @@ gate run prefills at one split, and the split-K partials and their
 and beyond, are held only by op tests (the CPU check at a forced four splits,
 and `attn_flash_warp_bm32_matches_bm64_bitwise` against the other tile).
 
-Read from `adapter.rs` (`flash_geom`), a prefill chunk takes the flash tier at
-64 or more rows with hd 128, a causal mask, the standard scale, f16 coopmat and
-a cache that covers the 64-key padded read. ERNIE-4.5-0.3B and Qwen3-0.6B have
-hd 128 (their GGUF `attention.key_length`), so their long prompt (182 to 185
-tokens) on the `gpu` and `gpu-float*` configurations (one default chunk) should
-take `attn_flash_warp`, or `attn_flash_warp_bm32` where a row forces it, as
-`docs/testing/gpu-tolerance.md` says. `gpu-ub32` (32-row chunks under 8192 keys)
-does not. The kernel lists printed by the 2026-11-30 run on the RX 9060 XT under
-RADV (`gpu_seam_tolerance_float_runs_build_no_int8_kernel`,
+Read from `adapter/lower/attention.rs` (`flash_geom`), a prefill chunk takes the
+flash tier at 64 or more rows with hd 128, a causal mask, the standard scale,
+f16 coopmat and a cache that covers the 64-key padded read. ERNIE-4.5-0.3B and
+Qwen3-0.6B have hd 128 (their GGUF `attention.key_length`), so their long prompt
+(182 to 185 tokens) on the `gpu` and `gpu-float*` configurations (one default
+chunk) should take `attn_flash_warp`, or `attn_flash_warp_bm32` where a row
+forces it, as `docs/testing/gpu-tolerance.md` says. `gpu-ub32` (32-row chunks
+under 8192 keys) does not. The kernel lists printed by the 2026-11-30 run on the
+RX 9060 XT under RADV (`gpu_seam_tolerance_float_runs_build_no_int8_kernel`,
 `..._moe_decode_float_reaches_moe_models_only`,
 `..._nocoopmat_runs_build_no_coopmat_gemm`) show no `attn_flash*`, but each of
 those tests runs prompt 1 (36 tokens) for 4 steps, below the 64-row floor, so
@@ -5032,7 +5031,7 @@ costs in accuracy: B-DEEP-TOLERANCE-GAPS has the distances that grow with depth
 (the AMD Windows driver's `tanh`, not attention).
 
 1. **A quantized KV cache is dequantized in full on every chunk, in every layer
-   (read, certain).** In `adapter.rs` `lower_op`'s attention arm, a Q8_0 side
+   (read, certain).** In `attention` (`adapter/lower/attention.rs`), a Q8_0 side
    takes the f16 prepass whenever `rows > 1` (`deq_k`/`deq_v`), and the scratch
    (`kvdeq_k`/`kvdeq_v`, `deq_rows`) covers the whole cached prefix up to
    `kv_len`. Other quant formats do the same unless the coopmat-only
@@ -12437,8 +12436,8 @@ Routed-expert (MoE) models:
 - **A paged MoE model cannot be forced:** `execute_paged_moe` refuses
   `expert_ids`.
 - **`Op::MoeRoute` repeats the router dispatch choice** at four sites in
-  `crates/infr-vulkan/src/adapter.rs` and `adapter/paged_moe.rs` (the
-  `Op::MoeRoute` arm, the batched and small-m branches of `Op::MoeFfn`,
+  `crates/infr-vulkan/src/adapter/lower/moe.rs` and `adapter/paged_moe.rs`
+  (`moe_route`, the batched and small-m branches of `moe_ffn`,
   `execute_paged_moe`); one helper would end the drift risk. The one guard,
   `gpu_seam_tolerance_own_routing_is_the_selection_it_runs`, covers the small-m
   f32 branch only.
@@ -12797,8 +12796,9 @@ reviewer, none was run.
   multiplies by a power of two where the other shifts; equal except at subnormal
   products); the `rule` strings of the tuning parameters in `tuning/families.rs`
   still spell their defaults' digits beside the constants (the convention of
-  every parameter there, left alone), and comments in `adapter.rs` and
-  `recorder.rs` that spell the split policy's numbers were not touched.
+  every parameter there, left alone), and comments in
+  `adapter/lower/attention.rs` and `recorder.rs` that spell the split policy's
+  numbers were not touched.
 
 ### B209 — gemma-3-1b's mid-sequence CPU distance is int8 noise, not outliers (2026-11-18)
 
@@ -14399,7 +14399,7 @@ rediscover them
 the pooled `qa`/`dact`/`sact` buffers and records `quant_q8`; only the
 `exp_int8` `kq_warp` arms use it. The same hand-written block is in the q2_warp
 decode arm and the `mmv_mrow` and plain `mmv` tiers of the fused-residual arm of
-`lower_op`, and in `quant_linear`: the q2_warp decode and verify arms, the
-`mmv_mrow` tier, the `untiled_int8_chunk` prepass, and the two `mmv` tiers at
-its end. Moving them onto the helper removes the drift risk of copies; it is a
-pure move, to land apart from any behaviour change.
+`linear` (`adapter/lower/linear.rs`), and in `quant_linear`: the q2_warp decode
+and verify arms, the `mmv_mrow` tier, the `untiled_int8_chunk` prepass, and the
+two `mmv` tiers at its end. Moving them onto the helper removes the drift risk
+of copies; it is a pure move, to land apart from any behaviour change.

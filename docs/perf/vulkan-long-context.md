@@ -1224,12 +1224,13 @@ across 15 cells:
 Every cell already admitted by `flash_row_gate` (`rows * nkv >= 64`, 10/10
 cells) wins by +37.6% to +262.2% while `8B pp32000` stays flat (+0.1%, routed to
 `attn_flash_sg`). Admitting `rows * nkv < 64` off `attn_partial` regressed
-`8B pp2@32k` (-23.3%) and `30B pp8@16k` (-15.2%), so `adapter.rs` keeps
-`flash_geom` gated on `flash_row_gate`. The row
-`amd-proprietary-rdna3-flash-gqa-fold` turns it on for discrete RDNA3 under AMD
-Windows, and `radv-rdna3-flash-gqa-fold` turns it on for discrete RDNA3 under
-RADV (2026-12-17, +20.5% to +139.2% on `pp8`/`pp16` at `d16384`/`d32768` across
-Qwen3-0.6B/1.7B/8B; [`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md)).
+`8B pp2@32k` (-23.3%) and `30B pp8@16k` (-15.2%), so
+`adapter/lower/attention.rs` keeps `flash_geom` gated on `flash_row_gate`. The
+row `amd-proprietary-rdna3-flash-gqa-fold` turns it on for discrete RDNA3 under
+AMD Windows, and `radv-rdna3-flash-gqa-fold` turns it on for discrete RDNA3
+under RADV (2026-12-17, +20.5% to +139.2% on `pp8`/`pp16` at `d16384`/`d32768`
+across Qwen3-0.6B/1.7B/8B;
+[`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md)).
 
 ### The rows-batched tier at 8 rows (2026-12-03)
 

@@ -79,7 +79,8 @@ fn main() {
         // The bound builds above stay compiled — attn_partial stays DUAL-ARM (its .comp also serves
         // the quantized-KV-prefill split read off the dequant f16 scratch, which is Activations with no
         // device address → bound). Production forks to these when the KV buffers report a device address
-        // (see Recorder::attn_kv_split_at / _dynac_at and adapter/lower/attention.rs's `device_addr()` fork).
+        // (see Recorder::attn_kv_split_at / _dynac_at and adapter/lower/attention.rs's
+        // `device_addr()` fork).
         ("attn_partial", "attn_partial_bda", &["-DKV_BDA"]),
         (
             "attn_partial",
@@ -348,7 +349,8 @@ fn main() {
         // always share the cache dtype, so both sides route through one FMT (-DKMAINLINE -DVMAINLINE).
         // Always -DKV_BDA (the inline decode reads by device address). `_nohd` twin for
         // INFR_NO_ATTN_HD A/B (matches the f16 `attn_partial_nohd_bda`). Selected by
-        // Recorder::attn_kv_split_impl's `kv_ml` arm; adapter/lower/attention.rs's `decode_inline` gate.
+        // Recorder::attn_kv_split_impl's `kv_ml` arm; adapter/lower/attention.rs's `decode_inline`
+        // gate.
         (
             "attn_partial",
             "attn_partial_ml_q4_0_bda",
@@ -1210,7 +1212,8 @@ fn main() {
         // side's `-DSTREAMED`. The bound builds above stay compiled — attn_kv stays DUAL-ARM (its
         // .comp also serves the quantized-KV-prefill scalar read off the dequant f16 scratch, which is
         // Activations with no device address → bound). Production forks to these when the KV buffers
-        // report a device address (see Recorder::attn_kv_at / adapter/lower/attention.rs's `device_addr()` fork).
+        // report a device address (see Recorder::attn_kv_at / adapter/lower/attention.rs's
+        // `device_addr()` fork).
         ("attn_kv", "attn_kv_bda", &["-DKV_BDA"]),
         ("attn_kv", "attn_kv_dyn_bda", &["-DUSE_PARAMS", "-DKV_BDA"]),
         ("attn_kv", "attn_kv_q8_bda", &["-DKQ8", "-DVQ8", "-DKV_BDA"]),
@@ -1247,7 +1250,8 @@ fn main() {
         // Activations, no device address → bound); the store_q8/quant_kv/store_kv_dense/dequant_q8_f16/
         // dequant_kv_f16 kernels went BDA-only (slice 5): their base builds compile the (now
         // unconditional) BDA shader and their bound twins were deleted — always-KV-cache, no scratch
-        // caller. See adapter/lower/attention.rs (the `device_addr()`-driven fork) and tests/kv_addr_parity.rs.
+        // caller. See the adapter's `device_addr()` forks (`adapter/lower/`) and
+        // tests/kv_addr_parity.rs.
         ("store_f16", "store_f16_bda", &["-DKV_BDA"]),
         (
             "store_f16",
@@ -3020,13 +3024,13 @@ fn main() {
         ("native_gemm_fma", "native_gemm_fma_f16", &["-DFMT_F16"]),
         ("native_gemm_fma", "native_gemm_fma_bf16", &["-DFMT_BF16"]),
         ("native_gemm_fma", "native_gemm_fma_f32", &["-DFMT_F32"]),
-        // Non-coopmat shared-memory fma flash-attention prefill (adapter/lower/attention.rs `nc_fa_ok`, see
-        // attn_nc_fa.comp): the attention companion of the fma GEMM tier above. No subgroup ops.
-        // One build per head-dim ceiling (hd<=128, hd<=256, hd<=512), the recorder picking the
-        // smallest that fits the layer. Shared memory depends on `HD_MAX` (because `Q_ONCE` stages
-        // the whole query tile for hd<=128 and hd<=512): every non-`_r64` build stays within the
-        // 32 KB every device guarantees (hd<=128 BM=32: 27520 B, hd<=256 BM=32: 21632 B, hd<=512
-        // BM=16: 31168 B), while the BM=64 (`_r64`) builds use more
+        // Non-coopmat shared-memory fma flash-attention prefill (adapter/lower/attention.rs
+        // `nc_fa_ok`, see attn_nc_fa.comp): the attention companion of the fma GEMM tier above. No
+        // subgroup ops. One build per head-dim ceiling (hd<=128, hd<=256, hd<=512), the recorder
+        // picking the smallest that fits the layer. Shared memory depends on `HD_MAX` (because
+        // `Q_ONCE` stages the whole query tile for hd<=128 and hd<=512): every non-`_r64` build
+        // stays within the 32 KB every device guarantees (hd<=128 BM=32: 27520 B, hd<=256 BM=32:
+        // 21632 B, hd<=512 BM=16: 31168 B), while the BM=64 (`_r64`) builds use more
         // (`gemm::NC_FA_ROWS64_SHARED_BYTES`, up to 46848 B).
         ("attn_nc_fa", "attn_nc_fa_hd128", &[]),
         ("attn_nc_fa", "attn_nc_fa_hd256", &["-DHD_MAX=256"]),

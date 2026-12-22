@@ -362,11 +362,11 @@ pub(super) fn split_k_chunk_count_cap(span: usize, chunk: usize) -> usize {
     infr_core::tier::cap_chunk_count(span, chunk, ATTN_MAX_CHUNKS)
 }
 
-/// Narrow-n deep-k split-K count for the coopmat-warp prefill GEMM (see `native_warp_gemm`): a plain tile's grid underfills the device for narrow-n
-/// (`n=1024` → 64 wgs on a 96-wg part), so split k across enough extra workgroups to fill, with a
-/// fixed-order reduce. Returns 1 (direct tile, no partials round-trip) for wide/filled shapes.
-/// Shared by `quant_linear`'s coopmat warp tile and `float_linear`'s F16 split-K arm, resident
-/// and streamed alike.
+/// Narrow-n deep-k split-K count for the coopmat-warp prefill GEMM (see `native_warp_gemm`): a
+/// plain tile's grid underfills the device for narrow-n (`n=1024` → 64 wgs on a 96-wg part), so
+/// split k across enough extra workgroups to fill, with a fixed-order reduce. Returns 1 (direct
+/// tile, no partials round-trip) for wide/filled shapes. Shared by `quant_linear`'s coopmat warp
+/// tile and `float_linear`'s F16 split-K arm, resident and streamed alike.
 ///
 /// `window` is [`split_k_window`]: a GEMM whose plain tile grid is below that many workgroups
 /// splits, aiming at twice it.

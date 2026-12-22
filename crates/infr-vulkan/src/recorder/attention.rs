@@ -454,9 +454,9 @@ impl<'a> Recorder<'a> {
     /// `-DKV_BDA` twin of [`Self::attn_kv`] (#74 slice 1): reads the K/V cache by 64-bit device
     /// address (`k_addr`/`v_addr`, kv_addr.glsl) instead of the bound SSBOs at slots 1/2. Bit-
     /// identical to the bound build (proven by kv_addr_parity.rs); production forks here from
-    /// adapter/lower/attention.rs when both KV buffers report a `device_addr` (attn_kv stays dual-arm: the
-    /// quantized-KV-prefill scalar read off the Activations dequant scratch has none → bound). Push
-    /// grows by k_lo/k_hi/v_lo/v_hi (uvec2 splits, avoiding 8-byte push alignment).
+    /// adapter/lower/attention.rs when both KV buffers report a `device_addr` (attn_kv stays
+    /// dual-arm: the quantized-KV-prefill scalar read off the Activations dequant scratch has none
+    /// → bound). Push grows by k_lo/k_hi/v_lo/v_hi (uvec2 splits, avoiding 8-byte push alignment).
     ///
     /// `kc`/`vc` are still bound at slots 1/2 as INERT descriptors the shader never reads — solely so
     /// `Recorder::sync`'s hazard tracker still sees the KV read and orders it after the store kernel's
@@ -1035,17 +1035,18 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// Non-coopmat shared-memory fma flash-attention prefill (`attn_nc_fa.comp`, adapter/lower/attention.rs
-    /// `nc_fa_ok` — the Intel Arc tier): fused tile QK^T → online softmax → PV, one workgroup per
-    /// (BM-row query tile, head), no subgroup ops, no pinned subgroup size, no scratch buffers.
-    /// Handles causal + sliding-window masks, ring KV caches (position → row via the `cap` push
-    /// constant, attn_partial's mapping), caller scale (0 → 1/√hd) and GQA. f16 KV only (the
-    /// adapter dequants quantized KV to the f16 ring-layout scratch before rows>1 attention).
-    /// `q`/`attn` rows need NOT be tile-padded: pad rows stage zeros / are never written. The
-    /// P·V loop's shape is the backend's `attn_nc_fa.pv_unroll8`; `attn_nc_fa.gqa_heads` lets a
-    /// workgroup take 2 or 4 heads of one kv group (narrowed by `gemm::attn_gqa_heads`),
-    /// bit-identical to the one-head tiles, and `attn_nc_fa.rows = 64` doubles a GQA tile's rows
-    /// where `gemm::attn_nc_fa_rows` allows it, bit-identical to 32 (for finite inputs).
+    /// Non-coopmat shared-memory fma flash-attention prefill (`attn_nc_fa.comp`,
+    /// adapter/lower/attention.rs `nc_fa_ok` — the Intel Arc tier): fused tile QK^T → online
+    /// softmax → PV, one workgroup per (BM-row query tile, head), no subgroup ops, no pinned
+    /// subgroup size, no scratch buffers. Handles causal + sliding-window masks, ring KV caches
+    /// (position → row via the `cap` push constant, attn_partial's mapping), caller scale (0 →
+    /// 1/√hd) and GQA. f16 KV only (the adapter dequants quantized KV to the f16 ring-layout
+    /// scratch before rows>1 attention). `q`/`attn` rows need NOT be tile-padded: pad rows stage
+    /// zeros / are never written. The P·V loop's shape is the backend's `attn_nc_fa.pv_unroll8`;
+    /// `attn_nc_fa.gqa_heads` lets a workgroup take 2 or 4 heads of one kv group (narrowed by
+    /// `gemm::attn_gqa_heads`), bit-identical to the one-head tiles, and `attn_nc_fa.rows = 64`
+    /// doubles a GQA tile's rows where `gemm::attn_nc_fa_rows` allows it, bit-identical to 32 (for
+    /// finite inputs).
     #[allow(clippy::too_many_arguments)]
     pub fn attention_prefill_nc_fa(
         &self,

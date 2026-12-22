@@ -1,14 +1,14 @@
 # 43 — Large files into modules
 
 **Status:** M0 (2026-12-22), M0b (2026-12-22), M15 (`graph/`, 2026-12-21), M1
-(`tuning/tests/`, 2026-12-22), M2 (`recorder.rs`, 2026-12-22) and M3
-(`adapter.rs`, 2026-12-22) done; the rest planned. The standing rule is
-`AGENTS.md`'s "File size"; this plan is the work for the files already past its
-limits. Planned 2026-12-21 on the owner's request (seams that are fine but sit
-in files that should be broken up). The owner put this work, with the accuracy
-and performance work, ahead of new model support (2026-12-21). Behaviour changes
-that some splits need first are plan 42's; "Build order and sequencing with plan
-42" orders the two.
+(`tuning/tests/`, 2026-12-22), M2 (`recorder.rs`, 2026-12-22), M3 (`adapter.rs`,
+2026-12-22) and M4's adapter part (`adapter/lower/`, 2026-12-22) done; the rest
+planned. The standing rule is `AGENTS.md`'s "File size"; this plan is the work
+for the files already past its limits. Planned 2026-12-21 on the owner's request
+(seams that are fine but sit in files that should be broken up). The owner put
+this work, with the accuracy and performance work, ahead of new model support
+(2026-12-21). Behaviour changes that some splits need first are plan 42's;
+"Build order and sequencing with plan 42" orders the two.
 
 ## Why
 
@@ -358,9 +358,6 @@ are the same shape: one match over `Op`. Each gets a context struct for the
 state its arms share (its own commit), then
 `{adapter/lower,exec}/{attention,linear,moe,norm_rope,recurrent,sample,misc}.rs`.
 
-- adapter: after M3. The `LowerCtx` step runs the XTX tolerance gate on more
-  than one architecture, since the arms share mutable state (the pool, the
-  dynamic arguments, the quant memo).
 - CPU: its SIMD and architecture `cfg` arms and its `const CAP` generic go
   through every piece; locally the `aarch64-unknown-linux-gnu` and Apple-target
   clippy, then the macOS leg (CI's only aarch64 leg on a push).
@@ -368,6 +365,61 @@ state its arms share (its own commit), then
   and one macOS run. If the leg gets no runner, the slice is pushed to a branch
   and kept off `main` until it does; `exec.rs` is not held frozen meanwhile, and
   the slice is redone if `exec.rs` moves.
+
+**Adapter part done 2026-12-22**; the CPU and Metal parts are planned. One
+refactor commit ("give lower_op a context struct"), then one commit per family,
+from "move the elementwise, copy and gather ops out" to "move the attention and
+KV-write ops out". `lower_op` is now one match over `Op` that calls into
+`adapter/lower/` (declared in `adapter/lower.rs`):
+
+- `attention.rs`: attention, the KV-cache write, `AttnTemp`, `HeadGate`, MLA,
+  the indexer, top-k mask, compressor and row gather, with `MLA_MAX_KEY_LEN`,
+  `MLA_MAX_KV_LORA_RANK`, `ATTN_KV_MAX_HD` and `is_kv_inline_decode`;
+- `linear.rs`: `Linear`;
+- `moe.rs`: the MoE router, FFN and shared-expert add, with `SmB` and `sm_buf`;
+- `norm_rope.rs`: the norms, softmax, RoPE and the hyper-connection mixes, with
+  `QK_NORM_ROPE_MAX_HD`, `may_be_ring_cache` and `hyper_check_hc`;
+- `recurrent.rs`: `DeltaNet`, `Conv1dSilu` and `ShortConv`, with `DN_MAX_KD` and
+  `DN_PREP_KSTEP`;
+- `sample.rs`: `Sample`, `Argmax`, `ArgmaxProb`;
+- `misc.rs`: the adds, scales and copies, the activation gates, `Hadamard`,
+  `Softcap` and the gathers.
+
+`adapter.rs` keeps `LowerCtx` and `lower_op`, and what code outside one family
+uses: `DynAttnCtx` (the executors drain it), `pooled` and `ScratchPool`,
+`moe_small_m_threshold` (`paged_moe.rs` reads it too) and the KV dtype
+predicates that decode eligibility shares (`is_kv_prepass` and the three it
+calls).
+
+- **The context goes by value.** Each function destructures `LowerCtx` into
+  locals of the names the arms already used, so the bodies moved unchanged but
+  for indentation and rustfmt's re-wrapping. Tensors resolve through
+  `LowerCtx::resolver`, whose buffers borrow the inputs and not the context.
+  `lower_op` takes the quant memo once, before the match, and hands it to
+  `linear`.
+- **One function per op,** one-line ops included. A function matching several
+  ops would need a catch-all arm; this way `lower_op` stays exhaustive over
+  `Op`. Each function's `let ... else` is `unreachable!` only for a miswired
+  dispatcher.
+- **Profiler:** the new functions carry no `instrument` attribute, so each op
+  still records the one `lower_op` site instead of two nested ones. `sm_buf` and
+  `is_kv_inline_decode` kept theirs and report under `adapter::lower::moe` and
+  `adapter::lower::attention`.
+
+Lines (`wc -l`): `adapter.rs` 936, `lower.rs` 11, `attention.rs` 1,579,
+`linear.rs` 332, `misc.rs` 386, `moe.rs` 930, `norm_rope.rs` 704, `recurrent.rs`
+310, `sample.rs` 109. `attention.rs` is past the file-size limit, mostly the one
+`attention` function, and is a later split.
+
+Later steps for `attention.rs`:
+
+- `mla`, `lightning_indexer`, `topk_mask`, `compress_pool` and `gather_rows`
+  (about 300 lines, with the two MLA bounds) leave it once M2b names that
+  group's file.
+- The `attention` function itself, about 1,080 lines, needs a refactor slice of
+  its own.
+
+Tolerance gate: <pending>
 
 ### M5 — `seam/runner.rs`
 
@@ -603,10 +655,11 @@ Build order:
 1. M0, done 2026-12-22.
 2. Right after office-infr's `intel/int8-warp-gemv` lands (it is office's local
    branch, not yet on the remote), the owner's expedite for `adapter.rs` and
-   `recorder.rs`: M2, M2t, M3, M4's adapter part, then M3t (M2 and M3 done
-   2026-12-22). It goes ahead of the F16 GEMV work and the `quant_q8` fusion in
-   those files, and ahead of M1, M15 and M16 (2026-12-21). The rest of this plan
-   is cleanup, behind the accuracy and speed work (owner, 2026-12-22).
+   `recorder.rs`: M2, M2t, M3, M4's adapter part, then M3t (M2, M3 and M4's
+   adapter part done 2026-12-22). It goes ahead of the F16 GEMV work and the
+   `quant_q8` fusion in those files, and ahead of M1, M15 and M16 (2026-12-21).
+   The rest of this plan is cleanup, behind the accuracy and speed work (owner,
+   2026-12-22).
 3. M1, M15, M16.
 4. M4's CPU and Metal parts, M5, M6, M7, M8, M17, M9, M10, M11, M12, M13, M14,
    M18, then M20 (after plan 39's S3) and M21 (after plan 42's R8).

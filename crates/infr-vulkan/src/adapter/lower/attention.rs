@@ -27,7 +27,7 @@ pub(in crate::adapter) const MLA_MAX_KV_LORA_RANK: u32 = 512;
 
 /// Widest head the scalar `attn_kv.comp` family serves: its `q_sh` shared array, and the
 /// `acc` dims its 64 threads each own. MIRRORS its `#define ATTN_KV_MAX_HD`; the `Op::Attention`
-/// arm ([`attention`]) refuses a wider head on the compressed-segment route, and
+/// arm ([`attention()`]) refuses a wider head on the compressed-segment route, and
 /// `attn_kv_bound_matches_host` fails if the two drift.
 pub(in crate::adapter) const ATTN_KV_MAX_HD: usize = 512;
 

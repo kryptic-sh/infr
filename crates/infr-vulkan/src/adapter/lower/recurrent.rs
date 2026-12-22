@@ -1,4 +1,4 @@
-//! `lower_op`'s arms for DeltaNet and the gated short convolutions.
+//! `lower_op`'s arms for `DeltaNet`, `Conv1dSilu` and `ShortConv`.
 
 use super::*;
 

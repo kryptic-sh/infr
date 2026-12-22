@@ -9048,9 +9048,9 @@ fn probe_device_facts(
 // ── tests ─────────────────────────────────────────────────────────────────────
 
 /// Gate for unit tests that dispatch a cooperative-matrix kernel directly, bypassing the
-/// adapter's tiering that would never pick one here: false (with a visible skip line) when `be` lacks
-/// the f16 coopmat tier. Without it such a test compiles the kernel anyway, and RADV on an RDNA2
-/// iGPU aborts inside ACO on the unsupported WMMA opcode, taking the whole test binary down.
+/// adapter's tiering that would never pick one here: false (with a visible skip line) when `be`
+/// lacks the f16 coopmat tier. Without it such a test compiles the kernel anyway, and RADV on an
+/// RDNA2 iGPU aborts inside ACO on the unsupported WMMA opcode, taking the whole test binary down.
 #[cfg(test)]
 pub(crate) fn test_has_f16_coopmat(be: &VulkanBackend, test: &str) -> bool {
     let ok = be.caps().f16_coopmat();

@@ -1734,7 +1734,8 @@ cells move away (`gpu-ub32` `first` equals `gpu` `first`), and every other
   2.6025e-4 -> 4.1265e-4.
 
 The two new ignored GPU tests,
-`an_untiled_q8_linear_dispatches_the_int8_gemv_in_chunks` (`adapter.rs`) and
+`an_untiled_q8_linear_dispatches_the_int8_gemv_in_chunks`
+(`adapter/adapter_tests.rs`) and
 `mmv_mrow_chunked_rows_match_host_reference_and_separate_calls`
 (`tests/mmv_mrow_legacy_formats.rs`), passed on `Vulkan0` (Xe1) and `Vulkan1`
 (MX550) (2026-12-21 11:39:04 and 11:41:00 +08:00, `2 tests run: 2 passed` each),

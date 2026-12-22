@@ -45,7 +45,7 @@ heapr.workspace = true
 [dev-dependencies]
 memmap2.workspace = true
 # The shared backend decode-parity harness (`tests/shared_decode_parity.rs`, plus the converted
-# `*_matches_host` unit tests in `adapter.rs`).
+# `*_matches_host` unit tests in `adapter/adapter_tests.rs`).
 infr-testkit.workspace = true
 infr-plat.workspace = true
 rngr.workspace = true

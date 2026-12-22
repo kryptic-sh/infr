@@ -7918,7 +7918,7 @@ fn moe_topk_selects_by_score_then_lowest_id() {
 }
 
 /// First run of digits after `marker` — `128` from `layout(local_size_x = 128,`, `8` from
-/// `#define MAX_CHUNKS 8u`. (`adapter.rs`'s `glsl_define_u32` cannot read the latter: GLSL's
+/// `#define MAX_CHUNKS 8u`. (`adapter_tests.rs`'s `glsl_define_u32` cannot read the latter: GLSL's
 /// `u` suffix is not part of a `u32`.)
 fn glsl_u32_after(src: &str, marker: &str) -> usize {
     let rest = src

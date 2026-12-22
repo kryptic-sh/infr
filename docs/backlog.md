@@ -34,7 +34,7 @@ item; a lower tier does not wait for every item above it.
    routing work edits those files); the default-tuning audit, then plan 23's S9
    and plan 41's S0b, S0c and S1.
 2. **Accuracy:** `B-FA-CAPTURE-GPU-REPLAY`; `B-AMDWIN-9060-LIB-TEST-FAILS`;
-   `B-MX550-BONSAI2-UB32-DECODE`, rechecked after S9.
+   `B-MX550-BONSAI2-UB32-DECODE`.
 3. **Biggest speed gaps:** Bonsai against the fork on the discrete AMD cards,
    which no page has (`B-BONSAI-GPU-OPT`); `B-RADV-RDNA3-FLASH-FEW-ROWS`;
    `B-F16-GEMV-STRUCTURE` S1; the full float kernel lineup for GPUs without fast
@@ -89,12 +89,12 @@ are in `AGENTS.md`.
 - **infr-linux-intel-xe1-mx550** (office-infr in older text; Intel Xe1 ANV +
   NVIDIA MX550): works only on Intel/NVIDIA kernels and plan 41 (owner,
   2026-12-15 and 2026-12-21). Queue, in order: the default-tuning audit on both
-  GPUs; plan 23's S9, per device; plan 41's S0b (mxaddict-pc runs its GPU
-  check); `B-MX550-BONSAI2-UB32-DECODE`, rechecked; the short Bonsai turns on
-  the Xe1 (`B-XE1-MX550-BEAT-LLAMA`, Slice 17); `B-QWEN35-KQ-WARP-DECODE-MIXED`,
-  `B-QWEN35-MX550-Q8_0-PREFILL-MIXED` and `B-EXP-KQ-WARP-INT8`; plan 43's M19
-  and M16. Kept for plan 41 S1: `office/xe1-localize`
-  (`B-EMU-GPU-REDUCTION-ORDERS`).
+  GPUs; plan 23's S9, per device; then the slice that stops `TABLE` binding on a
+  switched card; plan 41's S0b (mxaddict-pc runs its GPU check); the short
+  Bonsai turns on the Xe1 (`B-XE1-MX550-BEAT-LLAMA`, Slice 17);
+  `B-QWEN35-KQ-WARP-DECODE-MIXED`, `B-QWEN35-MX550-Q8_0-PREFILL-MIXED` and
+  `B-EXP-KQ-WARP-INT8`; plan 43's M19 and M16. Kept for plan 41 S1:
+  `office/xe1-localize` (`B-EMU-GPU-REDUCTION-ORDERS`).
 - **infr-windows-9060xt** (windows-9060xt-infr in older text; RX 9060 XT +
   Raphael, AMD Windows). Queue, in order: `B-AMDWIN-9060-LIB-TEST-FAILS`; the
   Bonsai benchmark on the RX 9060 XT; `B-ACT-RETAIN-WDDM`; plan 46's S0;
@@ -185,13 +185,6 @@ blocks the queue; delete each once answered):
    kernels that are not tuned yet.
 7. **`B-PR-AUDIT-2026-11-26` item 10:** edit the released 0.4.0 changelog's MTP
    claims?
-8. **Does an old `TABLE` row stop binding once a card is switched over?** On the
-   MX550, `gpu_seam_tolerance_bonsai2` misses only its `TABLE` row (`gpu-ub32`
-   prompt 2 decode, KL 9.2740e-3 over 5.9000e-3, `9471140f`) and passes every
-   check against the emulated reference (4.1856e-3, bound 1.0000e-2). Options:
-   (a) on a switched card the row stops binding for a phase the emulated gate
-   scored, as plan 23's S9 row says; (b) it binds, and the test stays red, until
-   `TABLE` is retired everywhere. Recommended: (a), as its own slice after S9.
 
 ### B-ACT-RETAIN-WDDM — keeping more activation memory may speed up prefill under WDDM (2026-12-22)
 
@@ -1206,7 +1199,7 @@ row. What to build, in the order the evidence points:
   cross-run figures (not a controlled A/B): EXL3 runs at about 0.2 to 0.4 times
   GGUF Q4_K_M on Qwen3-0.6B.
 
-### B-MX550-BONSAI2-UB32-DECODE — Bonsai-2 Q2_0's `gpu-ub32` decode is past its row on the MX550 (2026-12-09)
+### B-MX550-BONSAI2-UB32-DECODE — Bonsai-2 Q2_0's `gpu-ub32` decode is past its old row on the MX550 and the RX 7900 XTX under RADV (2026-12-09, updated 2026-12-22)
 
 **Tag:** vulkan · accuracy · tolerance · **Blocked on:** plan 23 S7/S9 (emulated
 reference for qwen35 / DeltaNet); diagnosed
@@ -1227,24 +1220,15 @@ in the measured set. Command:
 
 Recorded in `docs/testing/gpu-tolerance.md`, "The table".
 
-**Resolution:** Same as `B-TOL-QWEN3-UB32-XTX` — do not widen the row and do not
-revert `nvidia-mx550-mmv-q2-warp` (`k16_nr1`) to pick a luckier summation-order
-draw. Resolved by plan 23 S7/S9 once `qwen35`/DeltaNet runs against the emulated
-reference. The graph-shape mismatch that kept every `qwen35` / Bonsai-2 run from
-it is fixed on the code side: `gpu_seam_tolerance_bonsai2` printed
-`"the emulated GPU run filed no Linear at Prefill op 4"` because Vulkan sets
-`Capabilities::gated_rmsnorm` and emits `Op::GatedRmsNorm` while the CPU emits
-`Op::QkNorm` + `Op::GatedAct`, and `graph_id` hashes each op's kind, so the
-emulated run's graphs had other ids than the report's.
-`GraphShape::gated_rmsnorm` now records whether the GPU run fused it, and
-`CpuBackend::reference_emulating` reports that, so the emulated run builds the
-fused graph (`an_emulated_qwen35_run_fuses_the_gated_rmsnorm_where_the_gpu_did`
-in `seam::runner::tests`, `crates/infr-llama/src/seam/runner_tests.rs`, on a
-synthetic qwen35 model, so CI runs it). The qwen35 and Bonsai-2
-`-graph-mismatch-` entries are removed from `KNOWN_DEFECTS`. Not yet verified on
-a GPU: rerun this gate and the `qwen35-0.8b` / Bonsai-2 tolerance gates to get
-the emulated shadow verdict, and record whatever other refusal shows up in place
-of the mismatch.
+The RX 7900 XTX under RADV (Mesa 26.3.2) fails in the same cell: KL 8.3623e-3 at
+position 183 (`d74f845f`, 2026-12-22). Both cards pass it against the emulated
+reference, bound 1.0000e-2: 4.1856e-3 on the MX550 (`9471140f`), 3.5490e-3 on
+the RX 7900 XTX.
+
+**Resolution (owner, 2026-12-22):** the old row stops binding on a card once it
+is switched over (plan 23, S9). The row is not widened and
+`nvidia-mx550-mmv-q2-warp` stays. Left: that slice for the MX550, and the switch
+of the RX 7900 XTX. The test stays red until then.
 
 ### B-METAL-SHADER-REVIEW — first read of the Metal KV writers, indexer, norms and DeltaNet (2026-12-09)
 

@@ -5,3 +5,4 @@ use super::*;
 pub(super) mod misc;
 pub(super) mod norm_rope;
 pub(super) mod recurrent;
+pub(super) mod sample;

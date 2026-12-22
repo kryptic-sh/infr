@@ -863,6 +863,9 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::Conv1dSilu { .. } => return lower::recurrent::conv1d_silu(cx, op),
         Op::ShortConv { .. } => return lower::recurrent::short_conv(cx, op),
         Op::DeltaNet { .. } => return lower::recurrent::deltanet(cx, op),
+        Op::Sample { .. } => return lower::sample::sample(cx, op),
+        Op::Argmax { .. } => return lower::sample::argmax(cx, op),
+        Op::ArgmaxProb { .. } => return lower::sample::argmax_prob(cx, op),
         _ => {}
     }
     let r = cx.resolver();
@@ -2433,83 +2436,6 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                 *head_dim as usize,
             );
         }
-        Op::Sample {
-            x,
-            u,
-            dst,
-            n,
-            top_k,
-            temp,
-            top_p,
-        } => {
-            // `sample_topk.comp` gathers candidates into `shared float gval[KMAX]`; a top_k of 1
-            // is greedy and belongs to `Op::Argmax`.
-            if !(2..=crate::gemm::SAMPLE_KMAX).contains(&(*top_k as usize)) {
-                return Err(be(format!(
-                    "vulkan adapter: Op::Sample top_k {top_k} is outside the GPU sampler's \
-                     2..={} range",
-                    crate::gemm::SAMPLE_KMAX
-                )));
-            }
-            let cand = pooled(pool, be_, "sample_cand", 2 * 256 * *top_k as usize * 4)?;
-            match mode {
-                // Record-once/self-advancing path (single-shot `execute` OR chained
-                // `execute_chain` — the same recording serves both): `u` is a 64-slot ring keyed
-                // by the self-advancing `params[0]`, matching `id_log`'s ring geometry.
-                RopeMode::Dynamic(params) => {
-                    rec.sample_topk_chain(
-                        r(*x)?,
-                        pool[&cand].as_ref(),
-                        r(*u)?,
-                        *params,
-                        r(*dst)?,
-                        *n as usize,
-                        *top_k as usize,
-                        *temp,
-                        *top_p,
-                    );
-                }
-                // Classic per-execute recording: `u` is the plain 1-float buffer.
-                RopeMode::Static(_) => {
-                    rec.sample_topk(
-                        r(*x)?,
-                        pool[&cand].as_ref(),
-                        r(*u)?,
-                        r(*dst)?,
-                        *n as usize,
-                        *top_k as usize,
-                        *temp,
-                        *top_p,
-                    );
-                }
-            }
-        }
-        Op::Argmax { x, dst, n, rows } => {
-            let part = pooled(pool, be_, "argmax_part", 512 * 4)?;
-            rec.argmax(
-                r(*x)?,
-                pool[&part].as_ref(),
-                r(*dst)?,
-                *n as usize,
-                *rows as usize,
-            );
-        }
-        Op::ArgmaxProb {
-            x,
-            dst_id,
-            dst_prob,
-            n,
-        } => {
-            // 3*256 f32 scratch: (max, idx-bits, sum_exp) triples — see argmax_prob.comp.
-            let part = pooled(pool, be_, "argmax_prob_part", 768 * 4)?;
-            rec.argmax_prob(
-                r(*x)?,
-                pool[&part].as_ref(),
-                r(*dst_id)?,
-                r(*dst_prob)?,
-                *n as usize,
-            );
-        }
         // The router's own selection and nothing run on it (the teacher-forced tolerance
         // comparison): the router dispatch and the `moe_topk` call of the `Op::MoeFfn` arm below,
         // with no hash selection, so the ids are the ones that arm picks from the same operands.
@@ -3623,7 +3549,10 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         | Op::HyperConnectPost { .. }
         | Op::Conv1dSilu { .. }
         | Op::ShortConv { .. }
-        | Op::DeltaNet { .. } => unreachable!(),
+        | Op::DeltaNet { .. }
+        | Op::Sample { .. }
+        | Op::Argmax { .. }
+        | Op::ArgmaxProb { .. } => unreachable!(),
     }
     Ok(())
 }

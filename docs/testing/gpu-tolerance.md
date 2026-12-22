@@ -5291,6 +5291,11 @@ before it byte for byte, only the two `finished in` timings differ), and from
 the three red runs of `attn_partial_mrows_matches_per_row_route_on_noisy_inputs`
 (scale, mask, dropped chunk).
 
+Both tests run the per-row pass with `attn_split.rows_x` pinned off
+(`attn_partial_bda`) and on (`attn_partial_bda_rx`), whatever the device's row
+says, each held to the same bound. The route counts and figures below are of the
+off setting alone.
+
 - `attn_partial_mrows_small_rows_deep_matches_host_reference`: 3, 4, 8 and 11
   rows over 8192 and 8269 keys, three routes against an f64 reference with
   planted dominant keys (72 printed route-cases); worst error

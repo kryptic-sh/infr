@@ -13,17 +13,19 @@
 //! chunks of 1024 or 32 rows (`measure_gpu_tolerance` with `INFR_TOL_DEPTH` and `INFR_TOL_UBATCH`
 //! can run the deep prompt at a small chunk height; that section has what it showed).
 //!
-//! Two tests. The first runs each case through three routes against one f64 host reference over
-//! the same f16 inputs: the bound build and the pointer build of the rows-batched kernel, and the
-//! per-row split-K pass (`attn_partial_bda`) that those row counts take at the default
-//! `min_rows`, so the errors of the route being replaced and the route being added read side by
-//! side. Its inputs are made sharp on purpose: near-uniform softmax weights over thousands of
-//! keys make any one key's share tiny, so a wrong mask would hide under any tolerance. Each row's
-//! own newest key (position `pos + i`, the diagonal) is a dominant key whose K and V differ per kv
-//! head, so a mask, a scale or a q-head to kv-head mapping that is wrong moves the output by far
-//! more than the bound. That was shown, by perturbing the host reference, for a mask one position
-//! long, a scale 1% off and the mapping `h % nkv`; a single wrong non-dominant key, or a dropped
-//! chunk of them, is not claimed.
+//! Two tests. The first runs each case through three routes against one f64 host reference over the
+//! same f16 inputs: the bound build and the pointer build of the rows-batched kernel, and the
+//! per-row split-K pass (`attn_partial_bda`, or its row-major twin `attn_partial_bda_rx` under
+//! `attn_split.rows_x`) that those row counts take at the default `min_rows`, so the errors of the
+//! route being replaced and the route being added read side by side. Both tests run the per-row
+//! pass with that setting pinned off and pinned on, whatever the device's own tuning says, so each
+//! of the two kernels is held to the bound on every device. The first test's inputs are made sharp
+//! on purpose: near-uniform softmax weights over thousands of keys make any one key's share tiny,
+//! so a wrong mask would hide under any tolerance. Each row's own newest key (position `pos + i`,
+//! the diagonal) is a dominant key whose K and V differ per kv head, so a mask, a scale or a q-head
+//! to kv-head mapping that is wrong moves the output by far more than the bound. That was shown, by
+//! perturbing the host reference, for a mask one position long, a scale 1% off and the mapping
+//! `h % nkv`; a single wrong non-dominant key, or a dropped chunk of them, is not claimed.
 //!
 //! The second compares the rows-batched kernel with the per-row pass directly, on noisy inputs
 //! with no planted key, under a much tighter bound and with a signed-bias check. Both routes share
@@ -101,7 +103,8 @@ pub(crate) mod tests {
         MrowsBound,
         /// `attn_partial_mrows_c256_bda`, K/V by device address: what the adapter dispatches.
         MrowsBda,
-        /// `attn_partial_bda`, one row per workgroup: the route below `attn_mrows.min_rows`.
+        /// `attn_partial_bda`, one row per workgroup, or its row-major twin `attn_partial_bda_rx`
+        /// under `attn_split.rows_x`: the route below `attn_mrows.min_rows`.
         PerRowBda,
         /// `attn_partial_mrows_c256_sg16`: the 16-lane build (`attn_mrows.subgroup` 16), K/V bound.
         MrowsBoundSg16,
@@ -110,10 +113,13 @@ pub(crate) mod tests {
     }
 
     impl Route {
-        fn kernel(self) -> &'static str {
+        /// The kernel the recorder picks for more than one query row with `attn_split.rows_x` =
+        /// `rows_x`, which moves only the per-row pass.
+        fn kernel(self, rows_x: bool) -> &'static str {
             match self {
                 Route::MrowsBound => "attn_partial_mrows_c256",
                 Route::MrowsBda => "attn_partial_mrows_c256_bda",
+                Route::PerRowBda if rows_x => "attn_partial_bda_rx",
                 Route::PerRowBda => "attn_partial_bda",
                 Route::MrowsBoundSg16 => "attn_partial_mrows_c256_sg16",
                 Route::MrowsBdaSg16 => "attn_partial_mrows_c256_bda_sg16",
@@ -152,17 +158,37 @@ pub(crate) mod tests {
         2.0 * max_abs(v) * (gamma(chunk + kv_len.div_ceil(chunk) + EXP_ULPS) + score_err)
     }
 
-    /// The route ran: its kernel is the only pass-1 kernel among the dispatches.
-    pub(crate) fn assert_pass1(route: Route, dispatched: &[&'static str]) {
+    /// The route ran: the kernel `be`'s tuning picks for it, for more than one query row, is the
+    /// only pass-1 kernel among the dispatches.
+    pub(crate) fn assert_pass1(be: &VulkanBackend, route: Route, dispatched: &[&'static str]) {
         let pass1: Vec<_> = dispatched
             .iter()
             .filter(|n| n.starts_with("attn_partial"))
             .collect();
         assert_eq!(
             pass1,
-            [&route.kernel()],
+            [&route.kernel(be.tuning().attn_split_rows_x)],
             "pass-1 kernels dispatched, of all {dispatched:?}"
         );
+    }
+
+    /// `attn_split.rows_x` both ways, each with the kernel the per-row pass must then dispatch
+    /// for more than one row.
+    const PER_ROW_KERNELS: [(bool, &str); 2] =
+        [(false, "attn_partial_bda"), (true, "attn_partial_bda_rx")];
+
+    /// One backend per entry of `PER_ROW_KERNELS`, with the setting pinned over the device's row.
+    fn per_row_backends() -> [(VulkanBackend, &'static str); 2] {
+        PER_ROW_KERNELS.map(|(rows_x, kernel)| {
+            let mut cfg = crate::test_config();
+            cfg.kernels
+                .vulkan
+                .tune
+                .pin("attn_split.rows_x", if rows_x { "true" } else { "false" });
+            let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+            assert_eq!(be.tuning().attn_split_rows_x, rows_x);
+            (be, kernel)
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -261,10 +287,10 @@ pub(crate) mod tests {
     }
 
     /// Rows-batched split-K attention at 3 to 11 rows over 8192 or more keys, on the bound and the
-    /// pointer builds, against an f64 host reference over the same f16 inputs; the per-row
-    /// split-K pass it displaces is run on the same cases, each route held to its own [`bound`]
-    /// (derived from the summation depths of its chunk and combine, not fitted to the outputs).
-    /// The measured errors, printed per case, are far below it.
+    /// pointer builds, against an f64 host reference over the same f16 inputs; the per-row split-K
+    /// pass it displaces is run on the same cases with `attn_split.rows_x` off and on, each kernel
+    /// held to its route's [`bound`] (derived from the summation depths of its chunk and combine,
+    /// not fitted to the outputs). The measured errors, printed per case, are far below it.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attn_partial_mrows_small_rows_deep_matches_host_reference() {
@@ -282,15 +308,20 @@ pub(crate) mod tests {
     }
 
     /// A backend with `attn_mrows.subgroup` = `subgroup`, or `None` (after saying why) where the
-    /// device runs another width than asked for.
+    /// device runs another width than asked for. `attn_mrows.gqa_heads` is pinned to 1: a device
+    /// row or setting above it dispatches a `-DGQA_G` build, not the one [`Route`] names.
     fn subgroup_backend(subgroup: u32) -> Option<VulkanBackend> {
         if subgroup == 32 {
             let mut cfg = crate::test_config();
             cfg.kernels.vulkan.tune.pin("attn_mrows.subgroup", "32");
+            cfg.kernels.vulkan.tune.pin("attn_mrows.gqa_heads", "1");
             return Some(VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap());
         }
         let sg = subgroup.to_string();
-        let cfg = infr_testkit::gpu_env::env_config_with_tune(&[("attn_mrows.subgroup", &sg)]);
+        let cfg = infr_testkit::gpu_env::env_config_with_tune(&[
+            ("attn_mrows.subgroup", &sg),
+            ("attn_mrows.gqa_heads", "1"),
+        ]);
         let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
         if be.tuning().attn_mrows_subgroup != subgroup {
             println!("skipped: this device cannot pin subgroup {subgroup}");
@@ -303,21 +334,33 @@ pub(crate) mod tests {
         let Some(be) = subgroup_backend(subgroup) else {
             return;
         };
-        let routes = if subgroup == 16 {
-            [Route::MrowsBoundSg16, Route::MrowsBdaSg16, Route::PerRowBda]
+        let (bound_route, bda_route) = if subgroup == 16 {
+            (Route::MrowsBoundSg16, Route::MrowsBdaSg16)
         } else {
-            [Route::MrowsBound, Route::MrowsBda, Route::PerRowBda]
+            (Route::MrowsBound, Route::MrowsBda)
         };
-        let mut worst = [0f64; 3];
+        let [(off, off_kernel), (on, on_kernel)] = &per_row_backends();
+        // Each arm: the route, its backend, and the literal kernel name where one is pinned.
+        let arms = [
+            (bound_route, &be, None),
+            (bda_route, &be, None),
+            (Route::PerRowBda, off, Some(*off_kernel)),
+            (Route::PerRowBda, on, Some(*on_kernel)),
+        ];
+        let mut worst = [0f64; 4];
         for &(nh, nkv, hd) in SHAPES {
             for &rows in ROWS {
                 for &kv_len in KV_LENS {
                     let (q, k, v) = inputs(rows, kv_len, nh, nkv, hd);
                     let want = reference((&q, &k, &v), rows, kv_len, nh, nkv, hd).o;
-                    for (r, route) in routes.into_iter().enumerate() {
+                    for (a, &(route, be, pinned)) in arms.iter().enumerate() {
                         let (got, dispatched) =
-                            run_route(&be, route, (&q, &k, &v), rows, kv_len, nh, nkv, hd);
-                        assert_pass1(route, &dispatched);
+                            run_route(be, route, (&q, &k, &v), rows, kv_len, nh, nkv, hd);
+                        if let Some(name) = pinned {
+                            assert!(dispatched.contains(&name), "no {name} in {dispatched:?}");
+                        }
+                        assert_pass1(be, route, &dispatched);
+                        let kernel = route.kernel(be.tuning().attn_split_rows_x);
                         let tol = bound(route, (&q, &k, &v), kv_len, hd);
                         let err = got
                             .iter()
@@ -328,23 +371,22 @@ pub(crate) mod tests {
                                 |m, e| if e.is_nan() { f64::INFINITY } else { m.max(e) },
                             );
                         println!(
-                            "{} rows={rows} kv={kv_len} nh={nh}/{nkv} hd={hd}: max_err {err:e} \
-                             (bound {tol:e})",
-                            route.kernel()
+                            "{kernel} rows={rows} kv={kv_len} nh={nh}/{nkv} hd={hd}: \
+                             max_err {err:e} (bound {tol:e})"
                         );
                         assert!(
                             err < tol,
-                            "{} rows={rows} kv={kv_len} nh={nh}/{nkv} hd={hd}: max_err {err:e} \
-                             over the bound {tol:e}",
-                            route.kernel()
+                            "{kernel} rows={rows} kv={kv_len} nh={nh}/{nkv} hd={hd}: \
+                             max_err {err:e} over the bound {tol:e}"
                         );
-                        worst[r] = worst[r].max(err);
+                        worst[a] = worst[a].max(err);
                     }
                 }
             }
         }
-        for (route, w) in routes.into_iter().zip(worst) {
-            println!("worst over every case: {} max_err {w:e}", route.kernel());
+        for ((route, be, _), w) in arms.into_iter().zip(worst) {
+            let kernel = route.kernel(be.tuning().attn_split_rows_x);
+            println!("worst over every case: {kernel} max_err {w:e}");
         }
     }
 
@@ -573,9 +615,12 @@ pub(crate) mod tests {
         (mean, (1.0 / total).sqrt())
     }
 
-    /// Rows-batched split-K attention against the per-row `attn_partial_bda`, on noisy inputs
-    /// with no planted key (3 to 7 rows, 8269 and 16449 keys, three seeds, hd 128 with GQA and
-    /// hd 64), each pass-1 kernel dispatched through the pointer build.
+    /// Rows-batched split-K attention against the per-row split-K pass, on noisy inputs with
+    /// no planted key (3 to 7 rows, 8269 and 16449 keys, three seeds, hd 128 with GQA and hd 64),
+    /// each pass-1 kernel dispatched through the pointer build. The per-row pass runs with
+    /// `attn_split.rows_x` off and on, and each of the two is compared with the rows-batched kernel
+    /// on its own: every check below is per setting, the cases of one never pooled with the
+    /// other's, since both read the same inputs.
     ///
     /// Three checks, two of them asserted. Every element's difference is under [`pair_bound`];
     /// the largest difference over its bound is printed and must stay below 1. The signed mean of
@@ -613,9 +658,18 @@ pub(crate) mod tests {
             Route::MrowsBda
         };
         let p = Route::PerRowBda;
-        let (mut max_ratio, mut max_ulp) = (0f64, 0u64);
-        let (mut z_d_worst, mut z_d_sum, mut cases) = (0f64, 0f64, 0f64);
-        let (mut errs_m, mut errs_p) = (Vec::new(), Vec::new());
+        let per_row = per_row_backends();
+        /// What the comparison with one per-row kernel adds up to over the cases.
+        #[derive(Default)]
+        struct Pair {
+            max_ratio: f64,
+            max_ulp: u64,
+            z_d_worst: f64,
+            z_d_sum: f64,
+            errs_p: Vec<(f64, f64)>,
+        }
+        let mut pairs: [Pair; 2] = Default::default();
+        let mut errs_m = Vec::new();
         for &(nh, nkv, hd) in SHAPES {
             for &rows in PAIR_ROWS {
                 for &kv_len in PAIR_KV_LENS {
@@ -626,68 +680,78 @@ pub(crate) mod tests {
                         let want = reference((&q, &k, &v), rows, kv_len, nh, nkv, hd);
                         let (got_m, dispatched) =
                             run_route(&be, m, (&q, &k, &v), rows, kv_len, nh, nkv, hd);
-                        assert_pass1(m, &dispatched);
-                        let (got_p, dispatched) =
-                            run_route(&be, p, (&q, &k, &v), rows, kv_len, nh, nkv, hd);
-                        assert_pass1(p, &dispatched);
-                        let mut ratio = 0f64;
-                        for e in 0..got_m.len() {
-                            let d = (f64::from(got_m[e]) - f64::from(got_p[e])).abs();
-                            let bound =
-                                pair_bound((m, p), kv_len, want.abs_sum[e], want.score_sens[e]);
-                            ratio = ratio.max(if d.is_nan() { f64::INFINITY } else { d / bound });
-                            if want.o[e].abs() >= ULP_FLOOR {
-                                max_ulp = max_ulp.max(ulp_distance(got_m[e], got_p[e]));
-                            }
-                        }
-                        let diff: Vec<f64> = got_m
-                            .iter()
-                            .zip(&got_p)
-                            .map(|(a, b)| f64::from(*a) - f64::from(*b))
-                            .collect();
+                        assert_pass1(&be, m, &dispatched);
                         let err = |got: &[f32]| -> Vec<f64> {
                             got.iter()
                                 .zip(&want.o)
                                 .map(|(a, b)| f64::from(*a) - b)
                                 .collect()
                         };
-                        let b_d = bias(&diff, hd);
-                        let (b_m, b_p) = (bias(&err(&got_m), hd), bias(&err(&got_p), hd));
-                        let z_d = z_score(b_d);
-                        println!(
-                            "{tag}: max |d|/bound {ratio:.3e}, z(mrows - per-row) {z_d:+.2}; mean \
-                             error against f64: mrows {:+.3e} +- {:.1e}, per-row {:+.3e} +- {:.1e}",
-                            b_m.0, b_m.1, b_p.0, b_p.1
-                        );
-                        assert!(ratio < 1.0, "{tag}: |d| is {ratio} of its bound");
-                        assert!(
-                            z_d.abs() <= BIAS_SIGMAS,
-                            "{tag}: the mean of mrows - per-row is {z_d:+.2} standard errors \
-                             from zero"
-                        );
-                        max_ratio = max_ratio.max(ratio);
-                        z_d_worst = z_d_worst.max(z_d.abs());
-                        (z_d_sum, cases) = (z_d_sum + z_d, cases + 1.0);
+                        let b_m = bias(&err(&got_m), hd);
                         errs_m.push(b_m);
-                        errs_p.push(b_p);
+                        for ((be_p, name), pair) in per_row.iter().zip(&mut pairs) {
+                            let (got_p, dispatched) =
+                                run_route(be_p, p, (&q, &k, &v), rows, kv_len, nh, nkv, hd);
+                            assert!(dispatched.contains(name), "no {name} in {dispatched:?}");
+                            assert_pass1(be_p, p, &dispatched);
+                            let mut ratio = 0f64;
+                            for e in 0..got_m.len() {
+                                let d = (f64::from(got_m[e]) - f64::from(got_p[e])).abs();
+                                let bound =
+                                    pair_bound((m, p), kv_len, want.abs_sum[e], want.score_sens[e]);
+                                ratio =
+                                    ratio.max(if d.is_nan() { f64::INFINITY } else { d / bound });
+                                if want.o[e].abs() >= ULP_FLOOR {
+                                    pair.max_ulp =
+                                        pair.max_ulp.max(ulp_distance(got_m[e], got_p[e]));
+                                }
+                            }
+                            let diff: Vec<f64> = got_m
+                                .iter()
+                                .zip(&got_p)
+                                .map(|(a, b)| f64::from(*a) - f64::from(*b))
+                                .collect();
+                            let b_p = bias(&err(&got_p), hd);
+                            let z_d = z_score(bias(&diff, hd));
+                            println!(
+                                "{name} {tag}: max |d|/bound {ratio:.3e}, z(mrows - per-row) \
+                                 {z_d:+.2}; mean error against f64: mrows {:+.3e} +- {:.1e}, \
+                                 per-row {:+.3e} +- {:.1e}",
+                                b_m.0, b_m.1, b_p.0, b_p.1
+                            );
+                            assert!(ratio < 1.0, "{name} {tag}: |d| is {ratio} of its bound");
+                            assert!(
+                                z_d.abs() <= BIAS_SIGMAS,
+                                "{name} {tag}: the mean of mrows - per-row is {z_d:+.2} standard \
+                                 errors from zero"
+                            );
+                            pair.max_ratio = pair.max_ratio.max(ratio);
+                            pair.z_d_worst = pair.z_d_worst.max(z_d.abs());
+                            pair.z_d_sum += z_d;
+                            pair.errs_p.push(b_p);
+                        }
                     }
                 }
             }
         }
-        println!(
-            "worst over every case: max |d|/bound {max_ratio:.3e}, max ulp distance {max_ulp} \
-             (outputs >= {ULP_FLOOR}), max |z(mrows - per-row)| {z_d_worst:.2}"
-        );
-        let z_d = z_d_sum / cases.sqrt();
-        let (pm, pp) = (pool(&errs_m), pool(&errs_p));
-        println!(
-            "pooled over {cases} cases: z(mrows - per-row) {z_d:+.2}; mean error against f64: \
-             mrows {:+.3e} +- {:.1e}, per-row {:+.3e} +- {:.1e}",
-            pm.0, pm.1, pp.0, pp.1
-        );
-        assert!(
-            z_d.abs() <= BIAS_SIGMAS,
-            "mrows differs from per-row by a bias: pooled z {z_d:+.2}"
-        );
+        for ((_, name), pair) in per_row.iter().zip(&pairs) {
+            println!(
+                "{name}, worst over every case: max |d|/bound {:.3e}, max ulp distance {} \
+                 (outputs >= {ULP_FLOOR}), max |z(mrows - per-row)| {:.2}",
+                pair.max_ratio, pair.max_ulp, pair.z_d_worst
+            );
+            let cases = errs_m.len();
+            let z_d = pair.z_d_sum / (cases as f64).sqrt();
+            let (pm, pp) = (pool(&errs_m), pool(&pair.errs_p));
+            println!(
+                "{name}, pooled over {cases} cases: z(mrows - per-row) {z_d:+.2}; mean error \
+                 against f64: mrows {:+.3e} +- {:.1e}, per-row {:+.3e} +- {:.1e}",
+                pm.0, pm.1, pp.0, pp.1
+            );
+            assert!(
+                z_d.abs() <= BIAS_SIGMAS,
+                "mrows differs from {name} by a bias: pooled z {z_d:+.2}"
+            );
+        }
     }
 }

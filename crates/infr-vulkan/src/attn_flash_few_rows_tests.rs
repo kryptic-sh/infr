@@ -731,7 +731,9 @@ mod tests {
         b_p: (f64, f64),
     }
 
-    /// The per-row route on noisy inputs for one case; `be` runs it.
+    /// The per-row route on noisy inputs for one case; `be` runs it, under the device's own
+    /// `attn_split.rows_x`: it is here as the pass the flash builds displace on this device, and
+    /// the check of each of its kernels is in `attn_mrows_tests`.
     fn noisy_case(
         be: &VulkanBackend,
         (rows, kv_len, nh, nkv, hd): (usize, usize, usize, usize, usize),
@@ -749,7 +751,7 @@ mod tests {
         let xs = (&x.0[..], &x.1[..], &x.2[..]);
         let want = reference(xs, rows, kv_len, nh, nkv, hd);
         let (got_p, dispatched) = run_route(be, Route::PerRowBda, xs, rows, kv_len, nh, nkv, hd);
-        assert_pass1(Route::PerRowBda, &dispatched);
+        assert_pass1(be, Route::PerRowBda, &dispatched);
         let b_p = bias(&signed_err(&got_p, &want.o), hd);
         NoisyCase {
             tag,

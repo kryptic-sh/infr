@@ -136,6 +136,25 @@ the repo (`AGENTS.md`, "How the docs are organized"). The docs follow it now.
   listed: text that explains where a tool keeps its files, and files on a parked
   branch.
 
+### B-ACT-RETAIN-WDDM — keeping more activation memory may speed up prefill under WDDM (2026-12-22)
+
+With the activation recycler on, Qwen3-8B Q4_K_M `pp2048@d0` on the RX 9060 XT
+under AMD Windows still opens 28 blocks over 11 forwards: an activation of
+`DEDICATED_MIN` or more is dedicated, and the recycler never holds it. Turning
+the recycler off (48 opens) costs about 25 ms per pp2048 there and nothing under
+RADV, so an open looks expensive under WDDM. Not measured: whether removing the
+rest helps.
+
+- **First, on windows-9060xt, no code:** defaults against
+  `memory.act_pool_max_mib=512`, the same with `memory.retain_mib=512`, and the
+  recycler off, on Qwen3-0.6B and 8B. On the RX 7900 XTX (RADV) the first two
+  moved speed by about 1% or less, and the second cost about 320 MiB more at
+  peak (`docs/plan/36-heapr.md`, S4d).
+- **If it wins:** a driver-scoped row, or one activation arena per graph:
+  transients placed once by lifetime and reused by every forward, which would
+  open nothing in steady state and could also lower the peak. That needs a
+  design first.
+
 ### B-KQ-FMA-12TOK-COST — what `gemm.kq_fma` costs a 12-token prefill is half recorded (2026-12-22)
 
 `docs/kernel-tuning.md` gives the profiler's device time with `kq_f32_prefill`

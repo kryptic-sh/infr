@@ -361,7 +361,8 @@ session that learns another sends it to the orchestrator, which adds it here.
   orchestrator, and the orchestrator asks the owner. Nobody waits with a
   blocking prompt; open work goes on, with the best proper solution available.
   These always wait for the owner: widening a bound or weakening a test,
-  deleting work or branches, a new dependency, and posting on GitHub.
+  deleting work or branches, a force-push outside our own branches, a new
+  dependency, and posting on GitHub.
 
 **The tolerance gate**
 
@@ -384,11 +385,20 @@ session that learns another sends it to the orchestrator, which adds it here.
   wrong more often than right.
 - A regression is diagnosed before it is reverted: keep the version that showed
   it until you know where the time went.
+- `gatr perf` runs back to back let one waiting job in per gap, so another
+  agent's checks can starve. Hold the later runs on a flag file until those are
+  done.
 - A brief for an agent that works beside a timing says: nothing heavy outside
   `gatr`, and no searches outside the repo.
 
 ## What to work on
 
+- **The order (owner, 2026-12-22):** what blocks other work, then accuracy, then
+  the biggest speed gaps, then smaller gains, then cleanup. New model support
+  comes last, after all of these. A free machine takes the highest item it can
+  do. The target is to beat llama.cpp on every supported model and on every
+  machine's hardware, shallow and at 16k and 32k depth, with accuracy held.
+  `docs/backlog.md` (`B-HANDOFF`) has the current queue.
 - Accuracy comes first. A performance change is accepted when its output stays
   within the accuracy bounds: unchanged (shown by a bit-identity check), or held
   to the CPU reference within the tolerance harness's rows on every model and
@@ -445,13 +455,22 @@ session that learns another sends it to the orchestrator, which adds it here.
   extension (such as `VK_KHR_shader_integer_dot_product` when
   `integerDotProduct4x8BitPackedSignedAccelerated` is false) as available,
   because emulated paths are slower than native float.
+- Speed is not given up for cleaner or more convenient code (owner, 2026-12-22).
+  A converted or refactored hot path becomes the default only once it is shown
+  no slower than what it replaces, on each driver.
+- Which subgroup width a card and driver runs is decided by measurement: the
+  hardware's own width by default, and a `table.toml` row where another native
+  width is faster. Never an emulated width.
+- When a GPU built-in (`exp`, `tanh`) is a source of error, report its per-op
+  error, its share of the gap and what a precise version costs. The owner
+  chooses between modelling it in the emulation and changing the kernel.
 - Do not shy away from a large refactor when it is worth it for correctness, for
   performance, or for both. Say what it buys, and verify it: a test that can
   fail for correctness, a measurement for performance.
-- New model families and planned features are in scope. Support recent models
-  people will actually run; an older or less useful family gets support only
-  when it is genuinely little work. The reference for a port is the llama.cpp
-  checkout at `ref/llama.cpp` (gitignored: clone
+- New model families and planned features are in scope, in the order above.
+  Support recent models people will actually run; an older or less useful family
+  gets support only when it is genuinely little work. The reference for a port
+  is the llama.cpp checkout at `ref/llama.cpp` (gitignored: clone
   https://github.com/ggml-org/llama.cpp there), and for Prism ML Bonsai models
   (ternary/1-bit formats, `Q2_0`/`PQ2_0`/`PTQ1_0`, Bonsai 2/2.5) the fork at
   `ref/llama.cpp-bonsai` (gitignored: clone
@@ -715,6 +734,10 @@ missed in a pull request we then had to correct by hand:
   `--ctx` depths, 16k and 32k by default; use it (or `infr bench -d` for a
   single cell), and record each depth's raw `t/s` with its ratio like every
   other column.
+- **Every perf slice reports `pp512@d16384` and `pp512@d32768`** before and
+  after, on its device, at `-r 3`, with llama.cpp's `t/s` and the ratio, even
+  when it targets something else (owner, 2026-12-14): that is an agent's turn
+  deep in a session. A cell the machine has no room for is listed as not run.
 - **Re-run the full hardware sweep periodically (every 3–5 stacked perf
   changes).** Individual slices verify their own A/B cells to isolate one lever
   at a time, but stacked changes interact across models, depths, and memory

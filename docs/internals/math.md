@@ -821,6 +821,12 @@ in `iq4_nl`'s `best_index`, whose product `xs` is used elsewhere, stayed split
 and gave the host's bits. So the quantizers' `precise` temporaries are
 load-bearing on RADV, not only on drivers that contract more.
 
+**`precise` reaches further than the line it is on.** On a local that reads a
+shared array it marks everything feeding that local `NoContraction`, the hot
+loop included (0 to 44 marks in one GEMV, the output unchanged). Put the step
+that needs it in a function of its own, and count the `NoContraction`
+decorations of each build before and after.
+
 ### What the removed library cost
 
 The library's cost per call, as a multiple of the GLSL built-in it replaced,

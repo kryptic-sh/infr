@@ -856,7 +856,7 @@ fn submitted_command_buffers_end_with_the_host_read_dependency() {
             "host-to-device weight copies; the host reads nothing back",
         ),
         (
-            "recorder.rs",
+            "recorder/submit.rs",
             "discard",
             "a recording abandoned unsubmitted",
         ),

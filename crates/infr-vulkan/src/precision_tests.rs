@@ -1297,6 +1297,11 @@ fn every_recorder_dispatch_is_marked() {
             "the kernel choosers (free functions from a tuning set, a dtype and a shape to a \
              build, tile or row count): they record nothing",
         ),
+        (
+            "recorder/submit.rs",
+            "closing and submitting a recording (finish, replay recording, the global and seed \
+             barriers, timestamps): it records barriers and copies, and no marked dispatch",
+        ),
     ];
     let silent: Vec<_> = per_file
         .iter()

@@ -177,6 +177,13 @@ blocks the queue; delete each once answered):
    kernels that are not tuned yet.
 7. **`B-PR-AUDIT-2026-11-26` item 10:** edit the released 0.4.0 changelog's MTP
    claims?
+8. **Does an old `TABLE` row stop binding once a card is switched over?** On the
+   MX550, `gpu_seam_tolerance_bonsai2` misses only its `TABLE` row (`gpu-ub32`
+   prompt 2 decode, KL 9.2740e-3 over 5.9000e-3, `9471140f`) and passes every
+   check against the emulated reference (4.1856e-3, bound 1.0000e-2). Options:
+   (a) on a switched card the row stops binding for a phase the emulated gate
+   scored, as plan 23's S9 row says; (b) it binds, and the test stays red, until
+   `TABLE` is retired everywhere. Recommended: (a), as its own slice after S9.
 
 ### B-ACT-RETAIN-WDDM — keeping more activation memory may speed up prefill under WDDM (2026-12-22)
 

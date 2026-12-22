@@ -91,6 +91,16 @@ shared vec4 vsh[(NSG - 1u) * NS * 32u]; // per-(head, row) V partials of subgrou
 shared vec4 vsh[NS * 32u];  // per-(head, row) subgroup-1 V partials
 #endif
 
+// One step of the masked re-sum, `precise` so that every `GQA_G` build adds it in the order written
+// and matches the one-head build bit for bit; a compiler may otherwise reassociate or contract it
+// differently in each build. A function of its own because glslang marks every float operation
+// that reaches a `precise` value `NoContraction`, through the shared arrays (`sc`, so the scores
+// and the softmax) too, and stops at a function's parameters.
+vec4 mrows_resum_step(vec4 sum, float p, vec4 v) {
+    precise vec4 s = sum + p * v;
+    return s;
+}
+
 void main() {
     uint t = gl_LocalInvocationIndex;
 #ifdef KV_BDA
@@ -264,8 +274,9 @@ void main() {
                 acc[k * HV + v] = vec4(0.0);
                 for (uint j = j0 + sg; j < j1; j += nsg) {
                     bool live = j >= lo_i && j < qpos1;
-                    acc[k * HV + v] += sc[k * SC + (j - j0)]
-                        * (live ? VVEC4(j * stride + kvh * hd4 + d4) : vec4(0.0));
+                    acc[k * HV + v] = mrows_resum_step(
+                        acc[k * HV + v], sc[k * SC + (j - j0)],
+                        live ? VVEC4(j * stride + kvh * hd4 + d4) : vec4(0.0));
                 }
             }
         }
@@ -316,9 +327,10 @@ void main() {
         }
         // A key one row of the group masks has p = 0 for that row, but 0·V is NaN where V is not
         // finite, though the row never attends it. A finite sum read no non-finite V; a (head, row)
-        // whose sum is not finite is summed again with 0 in place of its masked keys' V. Its acc
-        // starts at +0 and is never -0, so adding +0 in place of ±0 keeps every bit where V is
-        // finite.
+        // whose sum is not finite is summed again with 0 in place of its masked keys' V, the whole
+        // vec4 at once. A component whose V is finite gets the same terms again (its acc starts at
+        // +0 and is never -0, so +0 in place of ±0 adds nothing different), but not necessarily the
+        // same bits: the compiler may fuse the first sum's multiply-adds, and not this one's.
         for (uint k = 0u; k < NS; k++) {
             if (any(equal(floatBitsToUint(acc[k]) & 0x7f800000u, uvec4(0x7f800000u)))) {
                 uint qpos1 = pc.pos + row0 + (k % RB) + 1u;
@@ -326,7 +338,8 @@ void main() {
                 acc[k] = vec4(0.0);
                 for (uint j = j0 + sg; j < j1; j += nsg) {
                     bool live = j >= lo_i && j < qpos1;
-                    acc[k] += sc[k * SC + (j - j0)] * (live ? VVEC4(j * stride + base) : vec4(0.0));
+                    acc[k] = mrows_resum_step(acc[k], sc[k * SC + (j - j0)],
+                                              live ? VVEC4(j * stride + base) : vec4(0.0));
                 }
             }
         }

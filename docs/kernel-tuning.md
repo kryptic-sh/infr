@@ -1909,9 +1909,11 @@ split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
   each K/V element once and applies it to its heads (`-DGQA_G`, the
   `attn_partial_mrows_c256_g2` / `_g4` builds and their `_bda` twins). Every
   head keeps its own scores, reductions and accumulators in the order the
-  one-head build uses, so the output is bit-identical to 1. A layer whose heads
-  per KV head the value does not divide takes the largest of 2 and 1 that does,
-  and a device whose shared memory does not hold the build
+  one-head build uses, so the output is bit-identical to 1. The masked re-sum,
+  which runs where a sum is not finite, is `precise` (`mrows_resum_step`), since
+  a compiler may order that loop differently per build. A layer whose heads per
+  KV head the value does not divide takes the largest of 2 and 1 that does, and
+  a device whose shared memory does not hold the build
   (`attn_mrows_shared_bytes`, which depends on the subgroup width in use) takes
   the next one down. Default: `1`, and no device row sets it: sharing lost on
   both devices it was measured on (below), so it is kept for devices it may

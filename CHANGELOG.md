@@ -176,6 +176,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`attn_mrows.gqa_heads` 2 and 4 could differ from 1 in the last bit where the
+  cache held a non-finite V row.** The masked re-sum of the rows-batched pass 1
+  (`attn_partial_mrows.comp`) is now `precise`, so the shared builds add it in
+  the same order as the one-head build.
 - **`/v1/completions` answers `prompt: []` with "prompt is required", and reads
   `n`, `best_of` and the legacy `logprobs` count as whole numbers.** The empty
   array used to answer "batched prompts are not supported". `"n": 1.0` is `1`,

@@ -684,12 +684,14 @@ attn_partial_mrows
   1 const NS=1
   1 const RB=4u
   1 const SC=512u
+  1 qual precise
   3 type f16vec4
 
 attn_partial_mrows_c256
   1 const NS=1
   1 const RB=4u
   1 const SC=256u
+  1 qual precise
   3 type f16vec4
 
 attn_partial_mrows_c256_bda
@@ -698,6 +700,7 @@ attn_partial_mrows_c256_bda
   1 const RB=4u
   1 const SC=256u
   1 ctor float16_t
+  1 qual precise
   1 type f16vec4
   2 type float16_t
 
@@ -709,6 +712,7 @@ attn_partial_mrows_c256_bda_sg16
   1 const RB=4u
   1 const SC=256u
   1 ctor float16_t
+  1 qual precise
   1 type f16vec4
   2 type float16_t
 
@@ -716,6 +720,7 @@ attn_partial_mrows_c256_g2
   1 const NS=2
   1 const RB=4u
   1 const SC=256u
+  1 qual precise
   3 type f16vec4
 
 attn_partial_mrows_c256_g2_bda
@@ -724,6 +729,7 @@ attn_partial_mrows_c256_g2_bda
   1 const RB=4u
   1 const SC=256u
   1 ctor float16_t
+  1 qual precise
   1 type f16vec4
   2 type float16_t
 
@@ -735,6 +741,7 @@ attn_partial_mrows_c256_g2_bda_sg16
   1 const RB=4u
   1 const SC=256u
   1 ctor float16_t
+  1 qual precise
   1 type f16vec4
   2 type float16_t
 
@@ -744,12 +751,14 @@ attn_partial_mrows_c256_g2_sg16
   1 const NSG=4u
   1 const RB=4u
   1 const SC=256u
+  1 qual precise
   3 type f16vec4
 
 attn_partial_mrows_c256_g4
   1 const NS=4
   1 const RB=4u
   1 const SC=256u
+  1 qual precise
   3 type f16vec4
 
 attn_partial_mrows_c256_g4_bda
@@ -758,6 +767,7 @@ attn_partial_mrows_c256_g4_bda
   1 const RB=4u
   1 const SC=256u
   1 ctor float16_t
+  1 qual precise
   1 type f16vec4
   2 type float16_t
 
@@ -769,6 +779,7 @@ attn_partial_mrows_c256_g4_bda_sg16
   1 const RB=4u
   1 const SC=256u
   1 ctor float16_t
+  1 qual precise
   1 type f16vec4
   2 type float16_t
 
@@ -778,6 +789,7 @@ attn_partial_mrows_c256_g4_sg16
   1 const NSG=4u
   1 const RB=4u
   1 const SC=256u
+  1 qual precise
   3 type f16vec4
 
 attn_partial_mrows_c256_sg16
@@ -786,6 +798,7 @@ attn_partial_mrows_c256_sg16
   1 const NSG=4u
   1 const RB=4u
   1 const SC=256u
+  1 qual precise
   3 type f16vec4
 
 attn_pv

@@ -175,6 +175,9 @@ pub(crate) mod tests {
     /// mask them: the NaN is the key after row 0's own, past row 0's causal end; the `+inf` is
     /// the last row's own key, past every other row's; the `-inf` is the key at row 0's window
     /// base, below every later row's.
+    /// A planted window can leave no row with a finite `o` element (row 0 attends the `-inf` key,
+    /// every later row the NaN one); such a case checks `pm`, `pl` and `pacc` but nothing finite
+    /// in `o`.
     fn plant_non_finite(
         v: &mut [f32],
         (rows, kv_len): (usize, usize),
@@ -248,6 +251,8 @@ pub(crate) mod tests {
         let shared = [(2, backend(2, subgroup)), (4, backend(4, subgroup))];
         let max_shared = one.max_shared_memory_bytes();
         let mut reached = [false; 5];
+        // Finite `o` elements compared in the planted cases.
+        let mut finite_o = 0usize;
         for &(nh, nkv, hd) in SHAPES {
             for rows in ROWS {
                 for &kv_len in KV_LENS {
@@ -301,6 +306,13 @@ pub(crate) mod tests {
                                         None,
                                         "{tag} want {want}: the shared build moved a bit"
                                     );
+                                    if planted {
+                                        finite_o += base
+                                            .o
+                                            .iter()
+                                            .filter(|&&x| f32::from_bits(x).is_finite())
+                                            .count();
+                                    }
                                     reached[taken] = true;
                                 }
                             }
@@ -309,6 +321,7 @@ pub(crate) mod tests {
                 }
             }
         }
+        assert!(finite_o > 0, "no planted case compared a finite o element");
         // Each shared build ran, unless this device's shared memory cannot hold it.
         for g in [2, 4] {
             if crate::gemm::attn_mrows_shared_bytes(g, sg) > max_shared {

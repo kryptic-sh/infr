@@ -1,5 +1,6 @@
 //! The decode replay: the record-once command buffer a decode-eligible graph replays across tokens,
-//! its streamed-weight slots and placement epoch, and the recording that builds it.
+//! its streamed-weight slots and placement epoch, and the recording that builds it. `DecodeReplay`
+//! itself and the eligibility checks stay in `adapter.rs`.
 
 use super::*;
 
@@ -24,7 +25,7 @@ const REPLAY_PREPARE_ATTEMPTS: usize = 4;
 /// one if there is none, and return the dense session's lock for the caller to hold across the
 /// replay's submit and wait (`None` when no weight streams, and nothing to hold).
 ///
-/// A dense streaming session reaches here only while its cache holds every block ([`replays`]).
+/// A dense streaming session reaches here only while its cache holds every block (`replays`).
 /// The recording bakes each streamed weight's slot address, which stays right only while no
 /// placement changes, so it carries the session's placement epoch and is checked against it, under
 /// the session's lock, before every submit: a moved epoch drops it and records again, as a rebound
@@ -43,7 +44,7 @@ const REPLAY_PREPARE_ATTEMPTS: usize = 4;
 ///
 /// `aliases` is the resident replacement map the caller holds for the whole recording and replay
 /// (plan 14, slice D): the recording resolves each promoted expert bank through it and carries its
-/// revision, so a recording from another revision is refused by [`replays`] and dropped.
+/// revision, so a recording from another revision is refused by `replays` and dropped.
 pub(super) fn current_replay<'a>(
     be_: &'a VulkanBackend,
     graph: &Graph,
@@ -169,6 +170,23 @@ pub(super) fn unfuse_streamed_adds(
     Ok(())
 }
 
+/// Every non-`Internal` tensor `bindings` supplies, with its buffer's identity: what a recording
+/// resolves from `bindings` and freezes into its descriptors. Taken once, at record time.
+fn recorded_bindings(
+    scratch: &[Option<Box<dyn Buffer>>],
+    bindings: &Bindings,
+) -> Vec<(TensorId, BoundId)> {
+    scratch
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.is_none())
+        .filter_map(|(i, _)| {
+            let id = TensorId(i as u32);
+            bindings.get(id).map(|b| (id, bound_id(b)))
+        })
+        .collect()
+}
+
 /// Build the record-once decode replay: persistent scratch + params SSBO, one recording via the
 /// `_dyn` (params-driven) kernels for the pos-dependent ops. Only called for a [`decode_eligible`]
 /// graph.
@@ -176,7 +194,7 @@ pub(super) fn unfuse_streamed_adds(
 /// `aliases` is the resident replacement map for promoted paged expert banks (plan 14, slice D).
 /// The recording bakes the buffers it resolves, so it takes the map — and stamps its
 /// [`WeightAliases::revision`] into the recording — under the caller's read lock; a later install
-/// moves the revision and [`replays`] refuses the tape. `None` when no alias exists, which is every
+/// moves the revision and `replays` refuses the tape. `None` when no alias exists, which is every
 /// run that never promotes a layer.
 ///
 /// The returned recording is replayed (not submitted here) — the caller updates `params` and

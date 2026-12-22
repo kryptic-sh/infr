@@ -1,6 +1,6 @@
-//! The adapter's kernel choosers: the free functions that turn a tuning set, a dtype and a shape
-//! into the kernel, tile or route a lowered op takes, with the constants they read. They read the
-//! tuning and record nothing.
+//! The adapter's kernel choosers: what turns a tuning set, a dtype and a shape into the kernel,
+//! tile or route a lowered op takes, with the constants they read. Free functions, and
+//! `VulkanBackend::split_k_splits`. They read the tuning and record nothing.
 
 use super::*;
 

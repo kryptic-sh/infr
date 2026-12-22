@@ -73,7 +73,7 @@ pub(super) struct DirectCase {
 /// Open an op on `be`'s precision log, so the dispatches a case records directly are filed as a
 /// graph op's are (the log files nothing outside an op). The op is a `Linear`, which the log
 /// classifies as a matrix op: the role is not what the checks read; the kernel and its tag are.
-fn open_op(be: &VulkanBackend) {
+pub(super) fn open_op(be: &VulkanBackend) {
     let mut g = Graph::new();
     let x = g.input(TensorDesc::new(vec![1, 1], DType::F32));
     let weight = g.weight(TensorDesc::new(vec![1, 1], DType::F32));

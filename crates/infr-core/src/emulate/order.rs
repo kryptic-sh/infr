@@ -589,6 +589,20 @@ pub fn decode(dtype: DType, bytes: &[u8]) -> Vec<WBlock> {
                     m: 0.0,
                 });
             }
+            DType::Q5_0 => {
+                let d = f16_at(blk, 0);
+                let high = u32::from_le_bytes([blk[2], blk[3], blk[4], blk[5]]);
+                let q = std::array::from_fn(|j| {
+                    let byte = blk[6 + j % 16];
+                    let nibble = if j < 16 { byte & 0xF } else { byte >> 4 };
+                    (nibble | ((((high >> j) & 1) as u8) << 4)) as i8 - 16
+                });
+                out.push(WBlock {
+                    q,
+                    s: [d; 2],
+                    m: 0.0,
+                });
+            }
             DType::Q4K => {
                 let (d, dmin) = (f16_at(blk, 0), f16_at(blk, 2));
                 let (sc, qs) = (&blk[4..16], &blk[16..144]);
@@ -646,9 +660,11 @@ pub struct BlockTerm {
 
 /// How a kernel forms a block's term and adds it to its accumulator, transcribed from the shader
 /// (each multiply and add rounded as written, an explicit `fma` rounded once), with one exception
-/// that RADV's measured order forces. `I` is the integer dot of the block (the sum of both halves'
-/// for a one-scale format), `s` its scale, `m` and `sA` the minimum and the stored sum. The floor
-/// is this form ([`Term::form`]); `candidates` lists the others a conforming driver may take.
+/// that RADV's measured association forces. `I` is the integer dot of the block (the sum of both
+/// halves' for a one-scale format), `s` its scale, `m` and `sA` the minimum and the stored sum.
+/// The per-kernel floor takes this form ([`Term::form`]); `candidates` lists the others a
+/// conforming driver may take. What a driver computes is measured apart and declared beside the
+/// term ([`ReduceOrder::Int8Lanes`]): RADV on RDNA2 contracts `native_mmv_mrow`'s multiply-adds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Term {
     /// `acc = (acc + s·dA·I) − m·sA`. The source writes `acc += s·dA·I − m·sA`
@@ -695,7 +711,7 @@ impl Term {
 }
 
 /// Which product of `s₀·I₀ + s₁·I₁` a driver fuses into the add.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum HalfFused {
     Neither,
     First,
@@ -709,7 +725,7 @@ pub enum HalfFused {
 /// the contractions, Q4_K's minimum term taken after the scaled dot, and the scaled dot's
 /// product taken as `s·(dA·I)`, not every reassociation (`B-S5E-LEFT`). With `x = s·dA`
 /// (rounded), `M = m·sA` and the halves' `Iₕ`:
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Form {
     /// `acc + (x·I − M)`, every product rounded: as the one-scale sources write it.
     Written,
@@ -832,16 +848,23 @@ pub struct Int8Order {
 }
 
 /// The order one dispatch's kernel sums in, as the backend declares it beside the precision
-/// ([`crate::precision::DispatchTag::order`]). It holds the kernel's own part, fixed by its
-/// source; the driver's part (the subgroup add's tree) is why a backend declares it only on the
-/// devices it was measured on. One variant per reduction shape that is declared today.
+/// ([`crate::precision::DispatchTag::order`]): the kernel's own part, fixed by its source, and
+/// the driver's, measured per device generation; a backend declares nothing where it has not
+/// measured the driver's. One variant per reduction shape that is declared today.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ReduceOrder {
-    /// The int8 kernels' block terms over their lanes ([`int8_dot_in_order`]).
-    Int8Lanes(Int8Order),
+    /// The int8 kernels' block terms over their lanes ([`int8_dot_in_form`]).
+    Int8Lanes {
+        /// The kernel's lanes and block term.
+        order: Int8Order,
+        /// How the driver computes that term: which multiply-adds it contracts, and how it
+        /// associates them.
+        form: Form,
+    },
 }
 
-/// The f32 value of one output from its block terms in `order`.
+/// The f32 value of one output from its block terms in `order`, each added in the floor's form
+/// ([`Term::form`]).
 pub fn int8_dot_in_order(order: Int8Order, terms: &[BlockTerm]) -> f32 {
     int8_dot_in_form(order.lanes, order.term.form(), terms)
 }

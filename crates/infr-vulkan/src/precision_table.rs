@@ -27,7 +27,9 @@ use crate::precision::{
     ATTN_THREE_PASS_S16, F32_LINEAR, F32_WEIGHT_LINEAR, FP8, INT8_FUSED, Q8_OUTLIER, Q8_PLAIN,
     Q8_ROW, Q8_TWO_CODE,
 };
-use infr_core::emulate::order::{Int8Order, Lanes, ReduceOrder, Term};
+#[cfg(test)]
+use infr_core::emulate::order::ReduceOrder;
+use infr_core::emulate::order::{Int8Order, Lanes, Term};
 use infr_core::precision::{Acc, Act, KvRead, Precision, Weight};
 
 /// One family of build output stems.
@@ -102,7 +104,7 @@ pub(crate) struct Row {
     /// it; a stem in no list states none. It is the kernel's own part, whatever the device: a
     /// backend declares it only where the driver's part is measured, so a dispatch may declare
     /// no order, but never one its stem does not state.
-    pub orders: &'static [(ReduceOrder, &'static [&'static str])],
+    pub orders: &'static [(Int8Order, &'static [&'static str])],
     /// The harness case that holds these kernels near their emulation.
     pub case: Option<&'static str>,
     /// Why there is no case: a gap names its sub-slice or backlog entry.
@@ -116,7 +118,7 @@ impl Row {
 
     /// The order [`Row::orders`] states for the kernel `stem`.
     #[cfg(test)]
-    pub(crate) fn order_of(&self, stem: &str) -> Option<ReduceOrder> {
+    pub(crate) fn order_of(&self, stem: &str) -> Option<Int8Order> {
         self.orders
             .iter()
             .find(|(_, stems)| stems.contains(&stem))
@@ -142,11 +144,11 @@ impl Row {
 /// The int8 lanes' order over `lanes` lanes per output, each block's term formed as `term`:
 /// `native_mmv_mrow.comp`'s `-DOUTS4` builds take each output over 16 lanes
 /// (`subgroupClusteredAdd(.., 16)`), its two-output builds over the 64 of the workgroup.
-const fn int8_lanes(lanes: usize, term: Term) -> ReduceOrder {
-    ReduceOrder::Int8Lanes(Int8Order {
+const fn int8_lanes(lanes: usize, term: Term) -> Int8Order {
+    Int8Order {
         lanes: Lanes::Strided(lanes),
         term,
-    })
+    }
 }
 
 /// The reason of a row whose case a later sub-slice of plan 23 S5 adds, with an optional note on
@@ -1312,14 +1314,24 @@ pub(crate) static TABLE: &[Row] = &[
                     "native_mmv_mrow_q4k_o4_m4",
                     "native_mmv_mrow_q4k_o4_m4_res",
                     "native_mmv_mrow_q4k_o4_m4_res_packed_meta",
+                    "native_mmv_mrow_q5_0_o4",
+                    "native_mmv_mrow_q5_0_o4_m4",
+                    "native_mmv_mrow_q5_0_o4_m4_res",
                     "native_mmv_mrow_q8_0_o4_m4_res",
                 ],
             ),
             (
                 int8_lanes(64, Term::ScaledThenMinusMin),
                 &[
+                    "native_mmv_mrow_q4_0_m16",
                     "native_mmv_mrow_q4_0_m4_res",
+                    "native_mmv_mrow_q4k_m16",
                     "native_mmv_mrow_q4k_m4_res",
+                    "native_mmv_mrow_q5_0",
+                    "native_mmv_mrow_q5_0_m16",
+                    "native_mmv_mrow_q5_0_m4",
+                    "native_mmv_mrow_q5_0_m4_res",
+                    "native_mmv_mrow_q8_0_m16",
                     "native_mmv_mrow_q8_0_m4_res",
                 ],
             ),
@@ -1332,12 +1344,13 @@ pub(crate) static TABLE: &[Row] = &[
             (
                 int8_lanes(64, Term::HalvesThenScale),
                 &[
+                    "native_mmv_mrow_q6k_m16",
                     "native_mmv_mrow_q6k_m4_res",
                 ],
             ),
         ],
         case: None,
-        reason: Some("no per-kernel case yet: the other formats, the 16-row, residual and non-packed Q4_K builds, the expert GEMVs, and the mmv_mw and native_mmv kernels (B-S5E-LEFT). The residual builds (one f32 add of the residual after the reduced sum) and the non-packed Q4_K ones state their orders; the 16-row, expert, mmv_mw, native_mmv and other-format kernels state none (plan 41 S1)"),
+        reason: Some("no per-kernel case yet: the other formats, the 16-row, residual and non-packed Q4_K builds, the expert GEMVs, and the mmv_mw and native_mmv kernels (B-S5E-LEFT). The Q4_0, Q5_0, Q8_0, Q4_K and Q6_K native_mmv_mrow builds here state their orders (a residual build adds the residual by one f32 add after the reduced sum) and int8_mmv_reproduces_its_order_bit_for_bit holds them; the expert, mmv_mw, native_mmv and other-format kernels state none"),
     },
     Row {
         stems: &[
@@ -2014,7 +2027,7 @@ fn check_tag_in(table: &[Row], tag: &infr_core::precision::DispatchTag) -> Resul
             row.is_f32_router()
         ));
     }
-    if let Some(order) = tag.order {
+    if let Some(ReduceOrder::Int8Lanes { order, .. }) = tag.order {
         let stated = row.order_of(tag.kernel);
         if stated != Some(order) {
             return Err(format!(
@@ -2322,14 +2335,17 @@ mod tests {
     #[test]
     fn a_declared_order_the_row_does_not_state_fails_the_check() {
         let with = |kernel, lanes: Option<usize>| infr_core::precision::DispatchTag {
-            order: lanes.map(|n| int8_lanes(n, Term::ScaledThenMinusMin)),
+            order: lanes.map(|n| ReduceOrder::Int8Lanes {
+                order: int8_lanes(n, Term::ScaledThenMinusMin),
+                form: Term::ScaledThenMinusMin.form(),
+            }),
             ..tagged(kernel, Some(int8(Q8_PLAIN)))
         };
         let check = |kernel, lanes| check_tag(&with(kernel, lanes));
         check("native_mmv_mrow_q4k", Some(64)).unwrap();
         check("native_mmv_mrow_q4k", None).unwrap();
-        check("native_mmv_mrow_q4k_m16", None).unwrap();
-        for (kernel, lanes) in [("native_mmv_mrow_q4k", 16), ("native_mmv_mrow_q4k_m16", 64)] {
+        check("native_mmv_mrow_q2k_m16", None).unwrap();
+        for (kernel, lanes) in [("native_mmv_mrow_q4k", 16), ("native_mmv_mrow_q2k_m16", 64)] {
             let err = check(kernel, Some(lanes)).unwrap_err();
             assert!(err.contains("declared the order"), "{kernel}: {err}");
         }
@@ -2375,7 +2391,7 @@ mod tests {
                         continue;
                     };
                     let row = row_of(TABLE, stem).unwrap();
-                    let order = mmv_mrow_order(dtype, rows, outs);
+                    let order = mmv_mrow_order(dtype, outs).map(|(order, _)| order);
                     assert_eq!(order, row.order_of(stem), "{stem} rows={rows} outs={outs}");
                     if order.is_some() {
                         declared.insert(stem);

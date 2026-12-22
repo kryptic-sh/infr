@@ -44,7 +44,8 @@
 //!
 //! **The int8 kernels** (S5e: the dp4a GEMVs, the dense `mmq` GEMM, the dp4a K-quant GEMM and the
 //! int8 cooperative-matrix GEMM) are the families of [`int8`], which share this module's runner,
-//! dispatch check and lane trees and say how their bound and floor differ.
+//! dispatch check and lane trees and say how their bound and floor differ. [`int8_order`] holds the
+//! int8 GEMVs and the plain quantizer's block sums to their orders bit for bit (plan 41).
 //!
 //! **The attention kernels** (S5f: the decode split and its combine, the rows-batched split-K
 //! `attn_partial_mrows` at 32 and 16 lanes, the flash kernels and their combine, `attn_nc_fa`,
@@ -96,6 +97,7 @@ mod elementwise;
 mod exl3;
 mod f16_gemv;
 mod int8;
+mod int8_order;
 mod moe;
 mod moe_mmq;
 mod recurrent;

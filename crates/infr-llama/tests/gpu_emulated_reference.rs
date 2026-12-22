@@ -449,7 +449,7 @@ fn the_emulated_three_pass_attention_of_a_gpu_run() {
 }
 
 /// A recorded decode of ERNIE-4.5-0.3B Q4_K_M files the order of every int8 `native_mmv_mrow`
-/// kernel it ran on RDNA2 and RDNA3 under RADV, and no order at all on any other device.
+/// kernel it ran on RDNA2 under RADV, and no order at all on any other device.
 #[test]
 #[ignore = "requires a Vulkan GPU and the cached ERNIE-4.5-0.3B Q4_K_M"]
 fn the_decode_report_of_a_gpu_run_files_the_int8_gemv_orders() {
@@ -461,8 +461,8 @@ fn the_decode_report_of_a_gpu_run_files_the_int8_gemv_orders() {
         .precision
         .as_ref()
         .expect("a Vulkan run reports its precision");
-    let measured = g.device_driver.as_deref() == Some("MESA_RADV")
-        && matches!(g.device_arch, Some("AmdRdna2" | "AmdRdna3"));
+    let measured =
+        g.device_driver.as_deref() == Some("MESA_RADV") && g.device_arch == Some("AmdRdna2");
     if !measured {
         for phase in [&report.prefill, &report.decode] {
             for op in phase.ops.values().chain(phase.forwards.values()) {

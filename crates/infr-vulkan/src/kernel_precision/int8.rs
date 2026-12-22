@@ -48,8 +48,9 @@
 //! Q4_K's minimum term taken after or as written, the scaled dot's product reassociated; not
 //! every reassociation GLSL allows, nor the lanes' tree, `B-S5E-LEFT`) and checks that each keeps
 //! its RMS within `RMS_MULTIPLE` times the adopted floor's ([`super::moe::conforming_floors`]),
-//! as S5h's cases do. `measure_reduction_orders` says which of those forms a device's kernel
-//! takes, on inputs whose leaves are exact.
+//! as S5h's cases do. `measure_reduction_orders` shows how a device associates a term's adds, on
+//! inputs whose leaves are exact, so it shows neither which multiply-adds it contracts nor which
+//! form it takes; `int8_mmv_reproduces_its_order_bit_for_bit` does that for the GEMVs.
 //!
 //! **What runs where.** Every case is device-independent by its pinned tuning parameters and says
 //! which kernel it must dispatch. A family whose tier the device lacks (the GEMVs and the dp4a
@@ -70,7 +71,7 @@ use crate::precision_table::{row_of, TABLE};
 use half::f16;
 use infr_core::emulate::order::{
     decode, f16_at, int8_dot_in_form, int8_dot_in_order, BlockTerm, Form, HalfFused, Int8Order,
-    Lanes, ReduceOrder, Term, WBlock,
+    Lanes, Term, WBlock,
 };
 use infr_core::emulate::{self, Quantized, BLOCK};
 use infr_core::precision::{Act, Int8Block, Int8Variant, MinSum, Precision, ScaleType, Weight};
@@ -108,7 +109,7 @@ const W_SCALE_DECADES: f32 = 2.0;
 /// The byte offsets of the f16 scales (and the minimum's) in a block of `dtype`.
 fn scale_offsets(dtype: DType) -> &'static [usize] {
     match dtype {
-        DType::Q8_0 | DType::Q4_0 => &[0],
+        DType::Q8_0 | DType::Q4_0 | DType::Q5_0 => &[0],
         DType::Q4K => &[0, 2],
         DType::Q6K => &[208],
         other => panic!("no int8 case over {other:?} weights"),
@@ -202,7 +203,11 @@ fn quantize_rows(
 /// against the stored block sum as `min` says, or, for a format with no minimum (`None`), not
 /// taken at all: those kernels have no minimum term, so a stored sum past f16's range (an
 /// infinity) never reaches them.
-fn block_terms(q: &Quantized, w: &[WBlock], min: Option<MinSum>) -> Result<Vec<BlockTerm>, String> {
+pub(super) fn block_terms(
+    q: &Quantized,
+    w: &[WBlock],
+    min: Option<MinSum>,
+) -> Result<Vec<BlockTerm>, String> {
     w.iter()
         .enumerate()
         .map(|(b, wb)| {
@@ -234,7 +239,7 @@ fn block_terms(q: &Quantized, w: &[WBlock], min: Option<MinSum>) -> Result<Vec<B
 
 /// The exact value of an output from its terms, and the magnitudes of its leaves summed: each
 /// scaled half of a two-scale format, each scaled block otherwise, and each minimum term.
-fn exact_and_mag(terms: &[BlockTerm], two_scales: bool) -> (f64, f64) {
+pub(super) fn exact_and_mag(terms: &[BlockTerm], two_scales: bool) -> (f64, f64) {
     let (mut want, mut mag) = (0f64, 0f64);
     for t in terms {
         let p = |h: usize| f64::from(t.da) * f64::from(t.s[h]) * f64::from(t.i[h]);
@@ -437,7 +442,7 @@ pub(super) fn candidates(term: Term, min: bool) -> &'static [(&'static str, Form
 pub(super) fn int8_order_of(stem: &str) -> Int8Order {
     if stem.starts_with("native_mmv_mrow_") {
         let stated = row_of(TABLE, stem).ok().and_then(|row| row.order_of(stem));
-        let Some(ReduceOrder::Int8Lanes(order)) = stated else {
+        let Some(order) = stated else {
             panic!("no int8 reduction order for `{stem}`: read its shader and add it to its row");
         };
         return order;
@@ -1538,7 +1543,7 @@ fn every_int8_case_expects_a_built_stem_whose_row_names_its_family() {
 /// minimums.
 #[test]
 fn the_weight_decomposition_is_the_host_dequant() {
-    for dtype in FORMATS {
+    for dtype in FORMATS.into_iter().chain([DType::Q5_0]) {
         let bytes = weight_bytes(dtype, 4 * 256, 7);
         let want = infr_testkit::dequant_oracle(dtype, &bytes);
         let blocks = decode(dtype, &bytes);

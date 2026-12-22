@@ -60,18 +60,28 @@ pub(super) fn run(
     log.dispatched(kernel, &all, writes.len());
 }
 
-/// Only RDNA2 and RDNA3 under RADV, at 32- or 64-wide subgroups, declare the int8 lanes' order:
-/// every other device files none, so its reports and reference cache keys say nothing about it.
+/// The subgroup tree is measured on RDNA2 and RDNA3 under RADV at 32- or 64-wide subgroups, and
+/// the int8 GEMVs' block terms on RDNA2 alone: every other device declares no order, so its
+/// reports and reference cache keys say nothing about it.
 #[test]
-fn only_radv_rdna2_and_rdna3_at_wide_subgroups_declare_int8_orders() {
+fn only_measured_devices_declare_int8_orders() {
     use crate::tuning::tests::{fixture, fixtures};
-    let declaring: Vec<String> = fixtures()
-        .into_iter()
-        .filter(|(_, facts)| declares_int8_lanes(facts))
-        .map(|(id, _)| id)
-        .collect();
-    assert_eq!(declaring, ["rx7900xtx-radv", "raphael-igpu-radv"]);
-    let xtx = fixture("rx7900xtx-radv");
+    let measured = |f: fn(&DeviceFacts) -> bool| -> Vec<String> {
+        fixtures()
+            .into_iter()
+            .filter(|(_, facts)| f(facts))
+            .map(|(id, _)| id)
+            .collect()
+    };
+    assert_eq!(
+        measured(measures_subgroup_tree),
+        ["rx7900xtx-radv", "raphael-igpu-radv"]
+    );
+    assert_eq!(
+        measured(|d| int8_reading(d).is_some()),
+        ["raphael-igpu-radv"]
+    );
+    let raphael = fixture("raphael-igpu-radv");
     for (subgroup_min, subgroup_max, wave64) in [
         (16, 64, false),
         (8, 32, false),
@@ -83,15 +93,43 @@ fn only_radv_rdna2_and_rdna3_at_wide_subgroups_declare_int8_orders() {
             subgroup_min,
             subgroup_max,
             wave64,
-            ..xtx.clone()
+            ..raphael.clone()
         };
-        assert!(!declares_int8_lanes(&facts), "{facts:?}");
+        assert!(!measures_subgroup_tree(&facts), "{facts:?}");
+        assert!(int8_reading(&facts).is_none(), "{facts:?}");
     }
     let log = PrecisionLog::default();
-    log.resolve_orders(&xtx);
-    assert!(log.declares_int8_lanes());
-    log.resolve_orders(&fixture("rx9060xt-radv"));
-    assert!(!log.declares_int8_lanes());
+    log.resolve_orders(&raphael);
+    assert_eq!(log.int8_reading(), Some(&RADV_RDNA2));
+    log.resolve_orders(&fixture("rx7900xtx-radv"));
+    assert_eq!(log.int8_reading(), None);
+}
+
+/// The form an int8 GEMV files for each format under RADV's RDNA2 reading, at both builds:
+/// only Q4_K's term takes a minimum off, only Q6_K's has two scales, and a format with no order
+/// files none.
+#[test]
+fn each_format_files_its_own_int8_form() {
+    use crate::recorder::mmv_mrow_declared;
+    let halves = Form::Halves {
+        inner: HalfFused::Second,
+        outer_fused: true,
+    };
+    for (dtype, form) in [
+        (DType::Q4_0, Some(Form::MinAfterDotFused)),
+        (DType::Q5_0, Some(Form::MinAfterDotFused)),
+        (DType::Q8_0, Some(Form::MinAfterDotFused)),
+        (DType::Q4K, Some(Form::MinAfterBothFused)),
+        (DType::Q6K, Some(halves)),
+        (DType::Q5K, None),
+        (DType::Q2K, None),
+    ] {
+        for outs in [2, 4] {
+            let filed = mmv_mrow_declared(&RADV_RDNA2, dtype, outs)
+                .map(|ReduceOrder::Int8Lanes { form, .. }| form);
+            assert_eq!(filed, form, "{dtype:?} outs={outs}");
+        }
+    }
 }
 
 /// A mark with an order keeps it for a dispatcher that re-marks its chunks, and files it beside
@@ -103,10 +141,13 @@ fn a_marks_order_is_re_marked_and_filed() {
     log.enable();
     log.set_phase(Phase::Decode);
     log.begin_op(&g, 0, &lin);
-    let order = ReduceOrder::Int8Lanes(Int8Order {
-        lanes: Lanes::Strided(64),
-        term: Term::ScaledThenMinusMin,
-    });
+    let order = ReduceOrder::Int8Lanes {
+        order: Int8Order {
+            lanes: Lanes::Strided(64),
+            term: Term::ScaledThenMinusMin,
+        },
+        form: Term::ScaledThenMinusMin.form(),
+    };
     log.mark_next(Mark::Ordered(int8(Q8_PLAIN), order));
     let mark = log.pending().expect("marked");
     run(&log, mark, "first", &[QA], &[Y]);

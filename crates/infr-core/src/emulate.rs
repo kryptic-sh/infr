@@ -15,10 +15,12 @@
 //!
 //! **Not reproduced:**
 //!
-//! - The order of a block's sum (`sact`, `slo`): a shader sums with a subgroup reduction in an
-//!   order of its own, and the emulation sums in element order ([`Quantized::sum`]), so the two
-//!   can differ in the last bits of the f32 sum and, near a rounding boundary, in the f16 it is
-//!   stored as.
+//! - The order of a block's sum where the scale is an f32 (`sact` of the plain build, and of an
+//!   outlier block that does not split): a shader sums with a subgroup reduction in an order of
+//!   its own, and the emulation sums in element order ([`Quantized::sum`]), so the two can differ
+//!   in the last bits of the f32 sum and, near a rounding boundary, in the f16 it is stored as.
+//!   Under an f16 scale (the two-code build, a split outlier block) every partial sum is exact,
+//!   except where the scale is past f16's range, which [`f16_read_ceil`] leaves unrounded.
 //! - The rounding of an f16 store: SPIR-V leaves a conversion to `float16_t` to the driver unless
 //!   the module declares a rounding mode, and infr declares round-to-nearest-even only on devices
 //!   that support the declaration and were seen to truncate without it

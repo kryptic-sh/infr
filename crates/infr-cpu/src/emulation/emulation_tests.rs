@@ -701,11 +701,12 @@ fn ordered(index: u32, kernel: &'static str, lanes: Option<usize>) -> DispatchTa
         None,
     );
     t.kernel = kernel;
-    t.order = lanes.map(|n| {
-        ReduceOrder::Int8Lanes(Int8Order {
+    t.order = lanes.map(|n| ReduceOrder::Int8Lanes {
+        order: Int8Order {
             lanes: Lanes::Strided(n),
             term: Term::ScaledThenMinusMin,
-        })
+        },
+        form: Term::ScaledThenMinusMin.form(),
     });
     t
 }

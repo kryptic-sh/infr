@@ -1,0 +1,811 @@
+//! Bit identity of the orders plan 41 models: every `native_mmv_mrow` build whose row states an
+//! int8 order, and the block sums of `quant_q8` and `quant_q8_lo`.
+//!
+//! **The GEMVs.** Each build runs on what the real `quant_q8` makes of activations that are not
+//! its fixed points, so the block terms and their sums round. The host value is computed from the
+//! codes, scales and sums read back from that run, so the quantizer's own order is not judged
+//! here, in the lanes and the form the dispatch filed ([`int8_dot_in_form`]). Every output must
+//! equal it bit for bit, and every other candidate must differ from the GPU on some output: each
+//! other form of the block term ([`candidates`]), and each other lane count and tree. A candidate
+//! that matches as well as the filed order means the inputs do not tell the two apart.
+//!
+//! **The quantizers.** `quant_q8` scales by an f32 `amax / 127`, so its products round and its
+//! subgroup add's order shows in the f16 `sact`: the test holds it to the tree a subgroup add
+//! combines in ([`adjacent_tree`]), not to the element order [`emulate::quantize`] sums in, on
+//! blocks where the two store different f16 values. `quant_q8_lo` scales by an f16 (but for a
+//! block whose scale is past f16's range, which `f16_read_ceil` leaves unrounded), which makes
+//! every product and partial sum exact, so its `sact` and `slo` are one value in every order and
+//! are held to the emulation.
+//!
+//! The tree of a subgroup add is the driver's, so what depends on it runs only on a device whose
+//! tree is measured ([`measures_subgroup_tree`]). The form of a block's term is the driver's too:
+//! on such a device with no reading of it ([`int8_reading`]) the GEMV test declares nothing,
+//! scores the source's form and prints the candidates that match, without counting the build as
+//! run.
+
+use super::direct::{down, down_f32, open_op, record, up, up_f32, zeros};
+use super::elementwise::{backend, device_of, edited};
+use super::int8::{
+    block_terms, candidates, exact_and_mag, halves, has_min, tensor_bytes, weight_bytes,
+};
+use super::moe::{block_scale, quant_bufs, stored, Stored};
+use super::{Lcg, X_DECADES};
+use crate::precision::{int8_reading, measures_subgroup_tree, Q8_PLAIN, RADV_RDNA2};
+use crate::precision_table::{check_tag, row_of, TABLE};
+use crate::recorder::{mmv_mrow_variant, MmvO4};
+use crate::VulkanBackend;
+use half::f16;
+use infr_core::backend::BufferUsage;
+use infr_core::emulate::order::{
+    adjacent_tree, decode, halving_tree, int8_dot_in_form, BlockTerm, Form, Int8Order, Lanes,
+    ReduceOrder, WBlock,
+};
+use infr_core::emulate::{self, Quantized, BLOCK};
+use infr_core::precision::{Int8Quant, Int8Variant, MinSum, Precision, Weight};
+use infr_core::tensor::DType;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The weight formats whose `native_mmv_mrow` builds have a stated order.
+const FORMATS: [DType; 5] = [
+    DType::Q4_0,
+    DType::Q5_0,
+    DType::Q8_0,
+    DType::Q4K,
+    DType::Q6K,
+];
+
+/// The input widths, whole super-blocks of every format. The shorter has more blocks than the
+/// four-output build has lanes and fewer than the two-output build has, so some of the latter's
+/// lanes sit idle; the longer has more than both, and a multiple of neither.
+const WIDTHS: [usize; 2] = [1536, 6400];
+
+/// Output columns: odd, so the last workgroup of either build has a tail.
+const OUTS: usize = 129;
+
+// ─── the builds ───────────────────────────────────────────────────────────────────────────────
+
+/// One `native_mmv_mrow` build and how to dispatch it.
+struct Build {
+    dtype: DType,
+    res: bool,
+    all_widths: bool,
+    packed_meta: bool,
+    /// The row counts that pick it.
+    rows: BTreeSet<usize>,
+}
+
+/// Every build the recorder can pick for [`FORMATS`] that it declares an order for, by stem.
+fn builds() -> BTreeMap<&'static str, Build> {
+    let vk = infr_core::config::VulkanCfg::default();
+    let mut out = BTreeMap::new();
+    for dtype in FORMATS {
+        for (all_widths, packed_meta) in
+            [(false, true), (false, false), (true, true), (true, false)]
+        {
+            for (rows, res) in (1..=16).flat_map(|r| [(r, false), (r, true)]) {
+                // A residual is fused at one row only.
+                if res && rows != 1 {
+                    continue;
+                }
+                let o4 = MmvO4 {
+                    max_in_f: 0,
+                    all_widths,
+                    q4k_packed_meta: packed_meta,
+                };
+                let Some((stem, ..)) = mmv_mrow_variant(&vk, dtype, rows, WIDTHS[0], res, o4)
+                else {
+                    continue;
+                };
+                out.entry(stem)
+                    .or_insert_with(|| Build {
+                        dtype,
+                        res,
+                        all_widths,
+                        packed_meta,
+                        rows: BTreeSet::new(),
+                    })
+                    .rows
+                    .insert(rows);
+            }
+        }
+    }
+    out
+}
+
+/// The fewest and the most rows that pick `b`.
+fn row_counts(b: &Build) -> BTreeSet<usize> {
+    b.rows
+        .first()
+        .into_iter()
+        .chain(b.rows.last())
+        .copied()
+        .collect()
+}
+
+/// The order the table states for `stem`.
+fn stated(stem: &str) -> Int8Order {
+    let row = row_of(TABLE, stem).unwrap_or_else(|e| panic!("{e}"));
+    let Some(order) = row.order_of(stem) else {
+        panic!("`{stem}`'s row states no int8 order");
+    };
+    order
+}
+
+// ─── the inputs and the host values ───────────────────────────────────────────────────────────
+
+/// One case's operands, the same for every build of a format at a shape.
+struct Operands {
+    x: Vec<f32>,
+    w_bytes: Vec<u8>,
+    w: Vec<WBlock>,
+    residual: Vec<f32>,
+}
+
+fn operands(dtype: DType, rows: usize, k: usize) -> Operands {
+    let seed = (rows * 131 + k * 7) as u64 ^ ((dtype as u64) << 32);
+    let mut rng = Lcg::new(seed);
+    let mut x: Vec<f32> = (0..rows * k).map(|_| rng.value(false, X_DECADES)).collect();
+    for row in x.chunks_mut(k) {
+        for blk in row.chunks_mut(BLOCK).step_by(ALIGNED) {
+            let a = rng.value(true, X_DECADES);
+            blk.iter_mut()
+                .for_each(|v| *v = a * (1.0 - 0.3 * (rng.bits() % 1024) as f32 / 1024.0));
+        }
+    }
+    let residual = (0..OUTS).map(|_| rng.value(false, X_DECADES)).collect();
+    let mut w_bytes = weight_bytes(dtype, OUTS * k, seed as u32 ^ 0x5eed);
+    align_weight(dtype, &mut w_bytes, k);
+    let w = decode(dtype, &w_bytes);
+    Operands {
+        x,
+        w_bytes,
+        w,
+        residual,
+    }
+}
+
+/// Every [`ALIGNED`]th block of a row has activations of one sign and near its largest
+/// magnitude, and, in the formats of [`align_weight`], codes near the most negative.
+const ALIGNED: usize = 5;
+
+/// Give the aligned blocks of a Q4_0 or Q5_0 weight of rows of `k` their two most negative codes,
+/// so that their integer dots are large: with their narrow codes a random block's dot is small
+/// enough that its product with the activation scale is exact, and reassociating the scaled dot
+/// then changes no output.
+fn align_weight(dtype: DType, bytes: &mut [u8], k: usize) {
+    // The bytes of a block ahead of its `qs`: the scale, and Q5_0's fifth-bit plane.
+    let head = match dtype {
+        DType::Q4_0 => 2,
+        DType::Q5_0 => 6,
+        _ => return,
+    };
+    let (_, bpb) = infr_gguf::block_layout(dtype);
+    for row in bytes.chunks_mut(k / BLOCK * bpb) {
+        for blk in row.chunks_mut(bpb).step_by(ALIGNED) {
+            blk[2..head].fill(0);
+            blk[head..].iter_mut().for_each(|b| *b &= 0x11);
+        }
+    }
+}
+
+/// A tree over lane partials.
+type Tree = fn(Vec<f32>) -> f32;
+
+fn in_turn(v: Vec<f32>) -> f32 {
+    v.into_iter().fold(0.0, |a, b| a + b)
+}
+
+const TREES: [(&str, Tree); 3] = [
+    ("adjacent tree", adjacent_tree),
+    ("halving tree", halving_tree),
+    ("lanes in turn", in_turn),
+];
+
+/// The lane counts a build could take.
+const LANE_COUNTS: [usize; 3] = [16, 32, 64];
+
+/// One other way a conforming driver or a wrong model could sum an output.
+enum Other {
+    /// The filed lanes and tree, the term in another form.
+    Form(Form),
+    /// The filed form over another lane count or tree.
+    Lanes(usize, Tree),
+    /// One accumulator over every block.
+    Sequential,
+}
+
+/// Every candidate but `order` with its term in `form`, by name.
+fn others(order: Int8Order, form: Form, dtype: DType) -> Vec<(String, Other)> {
+    let mut out: Vec<(String, Other)> = candidates(order.term, has_min(dtype))
+        .iter()
+        .filter(|&&(_, other)| other != form)
+        .map(|&(name, other)| (name.to_string(), Other::Form(other)))
+        .collect();
+    for n in LANE_COUNTS {
+        for (i, (name, tree)) in TREES.into_iter().enumerate() {
+            if !(order.lanes == Lanes::Strided(n) && i == 0) {
+                out.push((format!("{n} lanes, {name}"), Other::Lanes(n, tree)));
+            }
+        }
+    }
+    out.push(("one accumulator".into(), Other::Sequential));
+    out
+}
+
+fn value(order: Int8Order, form: Form, other: &Other, terms: &[BlockTerm]) -> f32 {
+    match *other {
+        Other::Form(other) => int8_dot_in_form(order.lanes, other, terms),
+        Other::Lanes(n, tree) => tree(
+            (0..n)
+                .map(|l| {
+                    let lane: Vec<BlockTerm> = terms.iter().skip(l).step_by(n).copied().collect();
+                    int8_dot_in_form(Lanes::Sequential, form, &lane)
+                })
+                .collect(),
+        ),
+        Other::Sequential => int8_dot_in_form(Lanes::Sequential, form, terms),
+    }
+}
+
+/// What the outputs of one stem's cases showed.
+#[derive(Default)]
+struct Tally {
+    outputs: usize,
+    /// Dot products whose f32 sum in the filed order is not the exact one.
+    rounded: usize,
+    /// Outputs that differ from the filed order, and the first of them.
+    differ: usize,
+    first: Option<String>,
+    /// Per other candidate, the outputs that differ from it.
+    others: BTreeMap<String, usize>,
+}
+
+impl Tally {
+    /// Score `got` (`rows × OUTS`) against the quantized rows `q` and the weight, in `order` and
+    /// every other candidate, the filed term in `form`, `residual` added after the sum.
+    #[allow(clippy::too_many_arguments)]
+    fn add(
+        &mut self,
+        order: Int8Order,
+        form: Form,
+        dtype: DType,
+        min: Option<MinSum>,
+        q: &[Quantized],
+        w: &[WBlock],
+        residual: Option<&[f32]>,
+        got: &[f32],
+    ) {
+        let others = others(order, form, dtype);
+        let nb = w.len() / OUTS;
+        assert_eq!(got.len(), q.len() * OUTS);
+        for (r, q) in q.iter().enumerate() {
+            for (o, wr) in w.chunks(nb).enumerate() {
+                let terms = block_terms(q, wr, min).unwrap_or_else(|e| panic!("{e}"));
+                let add = |v: f32| residual.map_or(v, |res| res[o] + v);
+                let sum = int8_dot_in_form(order.lanes, form, &terms);
+                let (exact, _) = exact_and_mag(&terms, halves(dtype));
+                let (host, gpu) = (add(sum), got[r * OUTS + o]);
+                self.outputs += 1;
+                self.rounded += usize::from(f64::from(sum) != exact);
+                if host.to_bits() != gpu.to_bits() {
+                    self.differ += 1;
+                    self.first.get_or_insert_with(|| {
+                        format!("row {r} output {o}: got {gpu:?}, the order gives {host:?}")
+                    });
+                }
+                for (name, other) in &others {
+                    let v = add(value(order, form, other, &terms));
+                    *self.others.entry(name.clone()).or_default() +=
+                        usize::from(v.to_bits() != gpu.to_bits());
+                }
+            }
+        }
+    }
+
+    /// The candidates that matched every output.
+    fn indistinct(&self) -> Vec<&str> {
+        self.others
+            .iter()
+            .filter(|&(_, &d)| d == 0)
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
+
+    fn verdict(&self) -> Result<(), String> {
+        if let Some(first) = &self.first {
+            return Err(format!(
+                "{} of {} outputs differ from the filed order, first {first}; candidates matching \
+                 every output: {:?}",
+                self.differ,
+                self.outputs,
+                self.indistinct()
+            ));
+        }
+        if self.rounded * 2 <= self.outputs {
+            return Err(format!(
+                "only {} of {} sums round, so the inputs say nothing of order",
+                self.rounded, self.outputs
+            ));
+        }
+        let indistinct = self.indistinct();
+        if !indistinct.is_empty() {
+            return Err(format!(
+                "also matched on every output: {}",
+                indistinct.join("; ")
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A quantizer run's rows as a kernel reads them: codes, f16 scales and f16 block sums.
+fn as_read(s: &Stored, rows: usize, k: usize) -> Vec<Quantized> {
+    let nblk = k / BLOCK;
+    let wide = |v: &[u16]| v.iter().map(|&b| f16::from_bits(b).to_f32()).collect();
+    (0..rows)
+        .map(|r| Quantized {
+            codes: s.codes[r * k..(r + 1) * k].to_vec(),
+            dact: wide(&s.dact[r * nblk..(r + 1) * nblk]),
+            sact: wide(&s.sact[r * nblk..(r + 1) * nblk]),
+            sum: Vec::new(),
+            hres: Vec::new(),
+            qlo: Vec::new(),
+            slo: Vec::new(),
+        })
+        .collect()
+}
+
+// ─── the GEMVs ────────────────────────────────────────────────────────────────────────────────
+
+/// The width an unpinned compute pipeline of the GEMVs' 64 threads runs at on `be`'s driver:
+/// `wave64_probe` widened to that workgroup, writing `gl_SubgroupSize`. A probe of the driver's
+/// pick, not read from the GEMV's own pipeline.
+fn unpinned_width(be: &VulkanBackend) -> u32 {
+    let spv = edited(
+        "wave64_probe",
+        &[
+            ("local_size_x = 32,", "local_size_x = 64,"),
+            ("= subgroupAdd(1u);", "= gl_SubgroupSize;"),
+        ],
+    );
+    let kernel = be.kernel("wave64_probe_width_planted", &spv, 1, 0);
+    let out = be
+        .run_kernel(kernel, &[], 64 * 3, &[], 1)
+        .expect("run the width probe");
+    out[1].to_bits()
+}
+
+/// What one build's cases showed.
+struct Ran {
+    tally: Tally,
+    /// Whether the dispatches declared an order, which the tally then holds them to.
+    declared: bool,
+    device: String,
+}
+
+/// Run `stem`'s cases on this device into one [`Tally`], or why they were skipped.
+fn run_build(stem: &'static str, b: &Build) -> Result<Result<Ran, String>, String> {
+    let flag = |on: bool| if on { "true" } else { "false" };
+    let tune = [
+        ("mmv_mrow.o4_all_widths", flag(b.all_widths)),
+        ("mmv_mrow.o4_max_in_f", "0"),
+        ("mmv_mrow.q4k_packed_meta", flag(b.packed_meta)),
+    ];
+    let Some(be) = backend(&tune) else {
+        return Ok(Err("no Vulkan device".into()));
+    };
+    if !be.caps().i8_dot {
+        return Ok(Err("no accelerated packed int8 dot".into()));
+    }
+    open_op(&be);
+    let facts = &be.tuning_report().device;
+    if !measures_subgroup_tree(facts) {
+        return Ok(Err("the device's subgroup tree is not measured".into()));
+    }
+    let declared = int8_reading(facts).is_some();
+    let mut tally = Tally::default();
+    for k in WIDTHS {
+        for rows in row_counts(b) {
+            let op = operands(b.dtype, rows, k);
+            let bx = up_f32(&be, &op.x, BufferUsage::Activations);
+            let bw = up(&be, &tensor_bytes(&[], &op.w_bytes), BufferUsage::Weights);
+            let addr = bw.device_addr().ok_or("the weight has no device address")?;
+            let bufs = quant_bufs(&be, rows, k);
+            let br = b
+                .res
+                .then(|| up_f32(&be, &op.residual, BufferUsage::Activations));
+            let y = zeros(&be, rows * OUTS * 4);
+            let (recorded, grids) = crate::recorder::capture_test_grids(|| {
+                record(&be, |rec| {
+                    let [qa, dact, sact, _] = bufs.each_ref().map(|q| q.as_ref());
+                    rec.quant_q8(bx.as_ref(), qa, dact, sact, rows, k);
+                    rec.linear_mmv_mrow_at(
+                        b.dtype,
+                        addr,
+                        0,
+                        qa,
+                        dact,
+                        sact,
+                        br.as_deref(),
+                        y.as_ref(),
+                        rows,
+                        k,
+                        OUTS,
+                    );
+                    Ok(())
+                })
+            });
+            recorded?;
+            let ran: BTreeSet<&str> = grids.iter().map(|(kernel, _)| *kernel).collect();
+            if ran != BTreeSet::from(["quant_q8", stem]) {
+                return Err(format!("dispatched {ran:?}"));
+            }
+            let tags = be.precision_log().tags();
+            let tag = tags
+                .iter()
+                .rfind(|t| t.kernel == stem)
+                .ok_or("no tag was filed")?;
+            check_tag(tag)?;
+            let (order, form) = match tag.order {
+                Some(ReduceOrder::Int8Lanes { order, form }) if declared => (order, form),
+                None if !declared => (stated(stem), stated(stem).term.form()),
+                other => return Err(format!("the dispatch filed {other:?}")),
+            };
+            if order != stated(stem) {
+                return Err(format!("the dispatch filed {order:?}, not the row's order"));
+            }
+            let Some(Precision::Linear {
+                weight: Weight::Int8Codes { min },
+                ..
+            }) = tag.prec
+            else {
+                return Err(format!("the dispatch declared {:?}", tag.prec));
+            };
+            let q = as_read(&stored(&be, &bufs, rows, k, false), rows, k);
+            tally.add(
+                order,
+                form,
+                b.dtype,
+                has_min(b.dtype).then_some(min),
+                &q,
+                &op.w,
+                b.res.then_some(op.residual.as_slice()),
+                &down_f32(&be, y.as_ref(), rows * OUTS),
+            );
+        }
+    }
+    let device = format!("{}, {} lanes", device_of(&be), unpinned_width(&be));
+    Ok(Ok(Ran {
+        tally,
+        declared,
+        device,
+    }))
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn int8_mmv_reproduces_its_order_bit_for_bit() {
+    let builds = builds();
+    let (mut ran, mut failures) = (0, Vec::new());
+    for (&stem, b) in &builds {
+        match run_build(stem, b) {
+            Ok(Ok(Ran {
+                tally,
+                declared: false,
+                device,
+            })) => {
+                let mut matching = tally.indistinct();
+                if tally.differ == 0 {
+                    matching.push("the source's form");
+                }
+                say!(
+                    "UNMEASURED int8 order `{stem}` on {device}: no reading for this generation; \
+                     candidates matching all {} outputs: {matching:?}",
+                    tally.outputs
+                );
+            }
+            Ok(Ok(Ran { tally, device, .. })) => {
+                ran += 1;
+                let verdict = tally.verdict();
+                let fewest = tally.others.values().min().copied().unwrap_or(0);
+                say!(
+                    "int8 order `{stem}` on {device}: {}; {} of {} outputs differ from the filed \
+                     order, {} sums round, every other candidate differs on at least {fewest}",
+                    if verdict.is_ok() { "PASS" } else { "FAIL" },
+                    tally.differ,
+                    tally.outputs,
+                    tally.rounded
+                );
+                if let Err(why) = verdict {
+                    failures.push(format!("`{stem}`: {why}"));
+                }
+            }
+            Ok(Err(why)) => say!("SKIPPED int8 order `{stem}`: {why}"),
+            Err(why) => failures.push(format!("`{stem}`: {why}")),
+        }
+    }
+    say!("RAN {ran} of {} int8 GEMV builds", builds.len());
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(
+        ran == 0 || ran == builds.len(),
+        "only {ran} of {} builds ran",
+        builds.len()
+    );
+}
+
+// ─── the quantizers ───────────────────────────────────────────────────────────────────────────
+
+/// A block's `sact` as f16 bits in each order its sum could take: element order (the
+/// emulation's), [`adjacent_tree`] and [`halving_tree`], over the products of the f32 scale.
+fn plain_sums(blk: &[f32]) -> [u16; 3] {
+    let q = emulate::quantize(Q8_PLAIN, blk).expect("the plain quantizer");
+    let d = block_scale(blk, false);
+    let products: Vec<f32> = q.codes.iter().map(|&c| d * f32::from(c)).collect();
+    [
+        q.sum[0],
+        adjacent_tree(products.clone()),
+        halving_tree(products),
+    ]
+    .map(|s| f16::from_f32(s).to_bits())
+}
+
+const SUM_NAMES: [&str; 3] = ["element order", "adjacent tree", "halving tree"];
+
+/// The blocks of each kind [`telling_blocks`] looks for.
+const TELLING: usize = 32;
+
+/// The width of the quantizer cases' rows.
+const SUM_K: usize = 1024;
+
+/// Whole rows of [`SUM_K`]: at least [`TELLING`] blocks whose f16 sum tells the adjacent tree
+/// from element order, as many that tell it from the halving tree, and zero blocks to fill the
+/// last row.
+fn telling_blocks() -> Vec<f32> {
+    let mut rng = Lcg::new(0x5ac7);
+    let mut out = Vec::new();
+    let mut found = [0usize; 2];
+    for _ in 0..4_000_000 {
+        let blk: [f32; BLOCK] = std::array::from_fn(|_| rng.value(false, X_DECADES));
+        let [elements, adjacent, halving] = plain_sums(&blk);
+        let tells = [elements != adjacent, halving != adjacent];
+        if (0..2).any(|i| tells[i] && found[i] < TELLING) {
+            for i in 0..2 {
+                found[i] += usize::from(tells[i]);
+            }
+            out.extend_from_slice(&blk);
+        }
+        if found.iter().all(|&n| n >= TELLING) {
+            out.resize(out.len().next_multiple_of(SUM_K), 0.0);
+            return out;
+        }
+    }
+    panic!("only {found:?} blocks tell the orders apart");
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn quant_q8_block_sums_are_the_subgroup_adds_tree() {
+    let Some(be) = backend(&[]) else {
+        say!("SKIPPED quant_q8's block sums: no Vulkan device");
+        return;
+    };
+    if !measures_subgroup_tree(&be.tuning_report().device) {
+        say!("SKIPPED quant_q8's block sums: the device's subgroup tree is not measured");
+        return;
+    }
+    let x = telling_blocks();
+    let rows = x.len() / SUM_K;
+    let bx = up_f32(&be, &x, BufferUsage::Activations);
+    let bufs = quant_bufs(&be, rows, SUM_K);
+    record(&be, |rec| {
+        let [qa, dact, sact, _] = bufs.each_ref().map(|q| q.as_ref());
+        rec.quant_q8(bx.as_ref(), qa, dact, sact, rows, SUM_K);
+        Ok(())
+    })
+    .unwrap();
+    let got = stored(&be, &bufs, rows, SUM_K, false);
+    let mut differ = [0usize; 3];
+    for (b, blk) in x.chunks(BLOCK).enumerate() {
+        for (d, want) in differ.iter_mut().zip(plain_sums(blk)) {
+            *d += usize::from(got.sact[b] != want);
+        }
+    }
+    let note: Vec<String> = SUM_NAMES
+        .iter()
+        .zip(differ)
+        .map(|(name, d)| format!("{name} {d}"))
+        .collect();
+    say!(
+        "quant_q8 sact on {}, pinned to 32 lanes: blocks that differ, of {}: {}",
+        device_of(&be),
+        x.len() / BLOCK,
+        note.join(", ")
+    );
+    let [elements, adjacent, halving] = differ;
+    assert_eq!(adjacent, 0, "sact is not the adjacent tree's: {note:?}");
+    assert!(
+        elements > 0 && halving > 0,
+        "another order matched every block: {note:?}"
+    );
+}
+
+/// The two-code quantizer's descriptor.
+fn two_code() -> Int8Quant {
+    Int8Quant {
+        variant: Int8Variant::TwoCode,
+        ..Q8_PLAIN
+    }
+}
+
+/// The two-code quantizer's inputs: [`telling_blocks`], the blocks whose plain sum depends on the
+/// order.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn quant_q8_lo_block_sums_equal_the_emulation() {
+    let Some(be) = backend(&[]) else {
+        say!("SKIPPED quant_q8_lo's block sums: no Vulkan device");
+        return;
+    };
+    let x = telling_blocks();
+    let (rows, nblk) = (x.len() / SUM_K, SUM_K / BLOCK);
+    let bx = up_f32(&be, &x, BufferUsage::Activations);
+    let bufs = quant_bufs(&be, rows, SUM_K);
+    let qlo = zeros(&be, rows * SUM_K);
+    let slo = zeros(&be, rows * nblk * 4);
+    record(&be, |rec| {
+        let [qa, dact, sact, _] = bufs.each_ref().map(|q| q.as_ref());
+        rec.quant_q8_lo(
+            bx.as_ref(),
+            qa,
+            dact,
+            sact,
+            qlo.as_ref(),
+            slo.as_ref(),
+            rows,
+            SUM_K,
+        );
+        Ok(())
+    })
+    .unwrap();
+    let got = stored(&be, &bufs, rows, SUM_K, false);
+    let got_qlo = down(&be, qlo.as_ref(), rows * SUM_K);
+    let got_slo = down_f32(&be, slo.as_ref(), rows * nblk);
+    let quant = two_code();
+    for (r, row) in x.chunks(SUM_K).enumerate() {
+        let want = emulate::quantize(quant, row).expect("the two-code quantizer");
+        for b in 0..nblk {
+            let at = r * nblk + b;
+            assert_eq!(
+                got.sact[at],
+                f16::from_f32(want.sact[b]).to_bits(),
+                "row {r} block {b}: sact"
+            );
+            assert_eq!(
+                got_slo[at].to_bits(),
+                want.slo[b].to_bits(),
+                "row {r} block {b}: slo {} against {}",
+                got_slo[at],
+                want.slo[b]
+            );
+        }
+        let at = r * SUM_K..(r + 1) * SUM_K;
+        assert_eq!(&got.codes[at.clone()], want.codes, "row {r}: codes");
+        let lo: Vec<i8> = got_qlo[at].iter().map(|&b| b as i8).collect();
+        assert_eq!(lo, want.qlo, "row {r}: second codes");
+    }
+    say!(
+        "quant_q8_lo sact and slo on {}, pinned to 32 lanes: {} blocks equal the emulation",
+        device_of(&be),
+        rows * nblk
+    );
+}
+
+// ─── checks that need no GPU ──────────────────────────────────────────────────────────────────
+
+/// The bit-identity test runs exactly the stems the table states an int8 order for.
+#[test]
+fn every_stated_int8_gemv_order_has_a_bit_identity_build() {
+    let stated: BTreeSet<&str> = TABLE
+        .iter()
+        .flat_map(|row| row.orders.iter().flat_map(|(_, stems)| stems.iter()))
+        .copied()
+        .filter(|stem| stem.starts_with("native_mmv_mrow_"))
+        .collect();
+    assert_eq!(builds().keys().copied().collect::<BTreeSet<_>>(), stated);
+}
+
+/// On the host, with the emulated quantizer standing for the GPU's and the stated order for its
+/// output, the GEMV cases' inputs make most sums round and tell every other candidate apart, for
+/// each format, lane count and residual arm the builds have, with the term in the source's form
+/// and in each measured reading's.
+#[test]
+fn the_bit_identity_inputs_tell_every_candidate_apart() {
+    let mut seen = Vec::new();
+    for (stem, b) in builds() {
+        let order = stated(stem);
+        let kind = (b.dtype, order.lanes, b.res);
+        if seen.contains(&kind) {
+            continue;
+        }
+        seen.push(kind);
+        let min = has_min(b.dtype).then_some(MinSum::Stored);
+        let Some(ReduceOrder::Int8Lanes { form: read, .. }) =
+            RADV_RDNA2.declare(order, min.is_some())
+        else {
+            panic!("`{stem}`: the reading has no form for {order:?}");
+        };
+        assert!(
+            candidates(order.term, min.is_some())
+                .iter()
+                .any(|&(_, f)| f == read),
+            "`{stem}`: {read:?} is no enumerated form of {:?}",
+            order.term
+        );
+        for form in [order.term.form(), read] {
+            let mut tally = Tally::default();
+            for k in WIDTHS {
+                for rows in row_counts(&b) {
+                    let op = operands(b.dtype, rows, k);
+                    let q: Vec<Quantized> = op
+                        .x
+                        .chunks(k)
+                        .map(|row| emulate::quantize(Q8_PLAIN, row).expect("the plain quantizer"))
+                        .collect();
+                    let residual = b.res.then_some(op.residual.as_slice());
+                    let got: Vec<f32> = q
+                        .iter()
+                        .flat_map(|q| {
+                            op.w.chunks(k / BLOCK).enumerate().map(move |(o, wr)| {
+                                let terms = block_terms(q, wr, min).unwrap();
+                                let v = int8_dot_in_form(order.lanes, form, &terms);
+                                residual.map_or(v, |r| r[o] + v)
+                            })
+                        })
+                        .collect();
+                    tally.add(order, form, b.dtype, min, &q, &op.w, residual, &got);
+                }
+            }
+            tally
+                .verdict()
+                .unwrap_or_else(|e| panic!("`{stem}` {form:?}: {e}"));
+        }
+    }
+    assert!(seen.len() >= FORMATS.len() * 2, "{seen:?}");
+}
+
+/// The quantizer cases' blocks tell `quant_q8`'s sum orders apart in the stored f16, and on the
+/// same blocks every order gives `quant_q8_lo` the emulation's `sact` and `slo`: its scale is an
+/// f16, within f16's range on these inputs.
+#[test]
+fn the_plain_block_sum_depends_on_the_order_and_the_two_code_one_does_not() {
+    let x = telling_blocks();
+    let mut tell = [0usize; 2];
+    let (mut remainders, mut fixes) = (0, 0);
+    for blk in x.chunks(BLOCK) {
+        let [elements, adjacent, halving] = plain_sums(blk);
+        tell[0] += usize::from(elements != adjacent);
+        tell[1] += usize::from(halving != adjacent);
+        let q = emulate::quantize(two_code(), blk).expect("the two-code quantizer");
+        let d = q.dact[0];
+        let products: Vec<f32> = q.codes.iter().map(|&c| d * f32::from(c)).collect();
+        let seconds: Vec<f32> = q.qlo.iter().map(|&c| f32::from(c)).collect();
+        for sum in [in_turn, adjacent_tree, halving_tree] {
+            let s = sum(products.clone());
+            let stored = f16::from_f32(s).to_f32();
+            let fix = if d > 0.0 {
+                emulate::LO_DIV * (s - stored) / d
+            } else {
+                0.0
+            };
+            assert_eq!(stored.to_bits(), q.sact[0].to_bits());
+            assert_eq!((sum(seconds.clone()) + fix).to_bits(), q.slo[0].to_bits());
+            fixes += usize::from(fix != 0.0);
+        }
+        remainders += usize::from(seconds.iter().any(|&v| v != 0.0));
+    }
+    assert!(tell.iter().all(|&n| n >= TELLING), "{tell:?}");
+    assert!(
+        remainders > 0 && fixes > 0,
+        "slo was never taken: {remainders} blocks with second codes, {fixes} remainders"
+    );
+}

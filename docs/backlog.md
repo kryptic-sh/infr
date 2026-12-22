@@ -391,7 +391,7 @@ page; the accuracy record is in `docs/kernel-tuning.md` under
   the int8 GEMV's lane layouts and, per `B-INT8-FLOOR-GPU-SPREAD`, mainly the
   ops outside the int8 Linears (attention, norms), whose last bits flip int8
   codes downstream. That evidence comes from the XTX and Raphael under RADV, not
-  the MX550.
+  the MX550, and needs re-checking (`B-INT8-FLOOR-GPU-SPREAD`).
 - **What would clear it:** repeat runs of the cell in both arms that show the
   spread, or plan 41's GPU-order emulation.
 - **Decision:** whether to restore the `nvidia-mx550-mrow-untiled-int8` row
@@ -3427,7 +3427,9 @@ The RMS table behind the heading's "4 to 12 times" and the fit are in
 
 S5e's int8 cases (`kernel_precision/int8.rs`) cover Q4_0, Q8_0, Q4_K and Q6_K
 through the plain quantizer. The rows in `precision_table.rs` that still carry a
-`reason` name what has no case:
+`reason` name what has no case (the `native_mmv_mrow` builds among them that
+state an order are held bit for bit by
+`int8_mmv_reproduces_its_order_bit_for_bit`, but not by the tolerance harness):
 
 - Formats: the GEMV's Q4_1, Q5_0, Q5_1, IQ4_NL, IQ4_XS, Q2_0, Q2_K, Q3_K and
   Q5_K arms; `mmq`'s other formats; the dp4a GEMM's Q5_K; the int8 coopmat
@@ -3456,9 +3458,10 @@ through the plain quantizer. The rows in `precision_table.rs` that still carry a
   and fused (`mmv_mw.fuse_quant`) quantizers have no case; their parity tests
   (`two_code_gemms_match_the_exact_dot`,
   `expert_gemm_hi_matches_its_decomposition`, `quant_q8_*`) keep their own
-  bounds. The `quant_q8` row itself has no case: S5e's activations are its fixed
-  points, so it rounds nothing there, and a case of its own needs inputs that
-  are not.
+  bounds. The `quant_q8` row's case is S5h's `moe_quant` (codes and scales bit
+  for bit, `sact` to its bound), and
+  `quant_q8_block_sums_are_the_subgroup_adds_tree` holds its `sact` bit for bit,
+  both on inputs that are not its fixed points.
 - The accuracy workarounds `B-ACCURACY-HACKS-AFTER-PLAN-23` lists for S5e were
   not judged. `quant_q8.experts_hi` and `gemm.mmq_lo` need cases for the outlier
   and two-code quantizers first. `exact_div.glsl` needs a case whose activations
@@ -3472,10 +3475,15 @@ through the plain quantizer. The rows in `precision_table.rs` that still carry a
   the four-output build's 8-wide path (`part4`, when `gl_SubgroupSize < 16`) and
   the two-output build's sum of per-subgroup partials on subgroups narrower than
   32 add in other orders, which no class models.
-- Not enumerated in `int8::candidates`: the lanes' tree (each floor keeps RADV's
-  `Lanes`), a product reassociated inside an explicit `fma` (`fma(I·s, dA, ·)`
-  for `fma(I·dA, s, ·)`), and product reassociation combined with a contraction.
-  The forms that are enumerated, and what each device measured, are in
+- RDNA3 under RADV has no `Int8Reading` for `native_mmv_mrow`, so it declares no
+  int8 order: `int8_mmv_reproduces_its_order_bit_for_bit` there names the
+  matching forms. The int8 GEMMs' forms are unmeasured on every device
+  (`measure_reduction_orders`' inputs cannot show a contraction).
+- Not enumerated in `int8::candidates`: the lanes' tree (each floor of the
+  tolerance harness keeps RADV's `Lanes`; `int8_order.rs` varies the tree), a
+  product reassociated inside an explicit `fma` (`fma(I·s, dA, ·)` for
+  `fma(I·dA, s, ·)`), and product reassociation combined with a contraction. The
+  forms that are enumerated, and what each device measured, are in
   `docs/testing/gpu-tolerance.md`, "The int8 minimum term's form on each
   driver".
 
@@ -9297,7 +9305,11 @@ proves equivalent move the row alone: default 1.8416e-2,
 Transcribing the GPU's Linear arithmetic into the emulation did not close the
 gap (ERNIE decode worst 1.46e-2, gemma3 first 1.48e-2): it comes from the ops
 outside the int8 Linears (attention, norms), whose last bits flip int8 codes
-downstream.
+downstream. **That conclusion needs re-checking once RDNA3's form of the int8
+block term is known:** RADV contracts it on RDNA2
+(`docs/testing/gpu-tolerance.md`, "The precision report"), the form the
+transcription used is not recorded, and an uncontracted one did not reproduce
+such a GPU.
 
 **The fix (owner's call, 2026-12-20):** full GPU-order emulation, planned in
 `docs/plan/41-gpu-order-emulation.md` (`B-EMU-GPU-REDUCTION-ORDERS`), so the

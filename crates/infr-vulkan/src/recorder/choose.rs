@@ -3,6 +3,7 @@
 //! nothing.
 
 use super::*;
+use crate::precision::Int8Reading;
 use infr_core::emulate::order::{Int8Order, Lanes, ReduceOrder, Term};
 
 /// `matmul_mmq_experts`' BM=64 → BM=32 row-tile and BN=64 → BN=128 column-tile selection,
@@ -719,25 +720,32 @@ pub(crate) fn mmv_mrow_variant(
         .map(|(n, s)| (n, s, if o4 { 4 } else { 2 }))
 }
 
-/// The order the build [`mmv_mrow_variant`] picks for `rows` rows of `dtype` sums in, `outs`
-/// being its outputs per workgroup: what the recorder declares beside its precision. The
-/// four-output build sums each output over 16 lanes and the two-output one over 64; Q6_K scales
-/// its two halves before the accumulate. `None` for the builds not modelled: the 16-row ones
-/// (past 8 rows) and every other format. The precision table states the same orders per stem,
-/// read from the shader.
-pub(crate) fn mmv_mrow_order(
-    dtype: infr_core::DType,
-    rows: usize,
-    outs: u32,
-) -> Option<ReduceOrder> {
-    use infr_core::DType::{Q4K, Q4_0, Q6K, Q8_0};
-    let term = match dtype {
-        Q4_0 | Q8_0 | Q4K => Term::ScaledThenMinusMin,
-        Q6K => Term::HalvesThenScale,
+/// The kernel's part of the order the build [`mmv_mrow_variant`] picks for `dtype` sums in, `outs`
+/// being its outputs per workgroup, and whether its block term takes a weight minimum off. The
+/// four-output build sums each output over 16 lanes and the two-output one, the 16-row builds
+/// among them, over 64; Q6_K scales its two halves before the accumulate. `None` for the formats
+/// not modelled. The precision table states the same orders per stem, read from the shader.
+pub(crate) fn mmv_mrow_order(dtype: infr_core::DType, outs: u32) -> Option<(Int8Order, bool)> {
+    use infr_core::DType::{Q4K, Q4_0, Q5_0, Q6K, Q8_0};
+    let (term, min) = match dtype {
+        Q4_0 | Q5_0 | Q8_0 => (Term::ScaledThenMinusMin, false),
+        Q4K => (Term::ScaledThenMinusMin, true),
+        Q6K => (Term::HalvesThenScale, false),
         _ => return None,
     };
     let lanes = Lanes::Strided(if outs == 4 { 16 } else { 64 });
-    (rows <= 8).then_some(ReduceOrder::Int8Lanes(Int8Order { lanes, term }))
+    Some((Int8Order { lanes, term }, min))
+}
+
+/// What the recorder declares beside the precision of a [`mmv_mrow_variant`] build on a device
+/// with `reading`: [`mmv_mrow_order`] with the form the device computes its term in.
+pub(crate) fn mmv_mrow_declared(
+    reading: &Int8Reading,
+    dtype: infr_core::DType,
+    outs: u32,
+) -> Option<ReduceOrder> {
+    let (order, min) = mmv_mrow_order(dtype, outs)?;
+    reading.declare(order, min)
 }
 
 /// The FUSE_QUANT (`mmv_mw.fuse_quant`) twin of [`mmv_mrow_variant`] for a single decode row —

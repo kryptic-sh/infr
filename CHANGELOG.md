@@ -22,10 +22,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   cache key reads them.
 - **`infr_core::precision::DispatchTag` gains a public `order` field and
   `OpEntry` a public `orders` field**: the order a kernel sums in
-  (`infr_core::emulate::order::ReduceOrder`, new). The int8 `native_mmv_mrow`
-  GEMVs declare it on RDNA2 and RDNA3 under RADV; `Emulation::fingerprint` then
-  holds it, so those runs' cached emulated references are keyed anew. Nothing
-  computes with it yet. `Int8Order`, `Lanes` and `Term` also derive `Hash` and
+  (`infr_core::emulate::order::ReduceOrder`, new): for an int8 kernel its lanes
+  and block term, and the `Form` the driver computes the term in. The int8
+  `native_mmv_mrow` GEMVs over Q4_0, Q5_0, Q8_0, Q4_K and Q6_K declare it on
+  RDNA2 under RADV; `Emulation::fingerprint` then holds it, so those runs'
+  cached emulated references are keyed anew. Nothing computes with it yet.
+  `Int8Order`, `Lanes`, `Term`, `Form` and `HalfFused` also derive `Hash` and
   `Ord`.
 - **Replaced `DiffusionGemmaCpuSession`, `DiffusionGemmaVulkanSession` and
   `DiffusionGemmaMetalSession` (`infr_llama::seam::model`) with one generic

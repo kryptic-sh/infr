@@ -39,7 +39,7 @@ use crate::caps::DeviceArch;
 use crate::recorder::FLASH_KV_TILE;
 use crate::tuning::{arch_name, driver_name, DeviceFacts};
 use ash::vk;
-use infr_core::emulate::order::ReduceOrder;
+use infr_core::emulate::order::{Form, HalfFused, Int8Order, ReduceOrder, Term};
 use infr_core::graph::{Graph, Op};
 use infr_core::precision::{
     graph_id, Acc, Act, DispatchSite, DispatchTag, GraphForwards, Inconsistent, Int8Block,
@@ -57,7 +57,7 @@ pub(crate) enum Mark {
     /// Matrix or attention arithmetic in this precision.
     Math(Precision),
     /// [`Mark::Math`] with the order the kernel sums in, on a device that declares it
-    /// ([`PrecisionLog::declares_int8_lanes`]).
+    /// ([`PrecisionLog::int8_reading`]).
     Ordered(Precision, ReduceOrder),
     /// No arithmetic of its own; rounds what it writes.
     Rounds(Rounds),
@@ -134,8 +134,8 @@ struct State {
 #[derive(Default)]
 pub(crate) struct PrecisionLog {
     on: AtomicBool,
-    /// [`declares_int8_lanes`] of the backend's device, settled by [`Self::resolve_orders`].
-    int8_lanes: AtomicBool,
+    /// [`int8_reading`] of the backend's device, settled by [`Self::resolve_orders`].
+    int8_reading: Mutex<Option<&'static Int8Reading>>,
     state: Mutex<State>,
 }
 
@@ -144,15 +144,15 @@ impl PrecisionLog {
         self.on.store(true, Ordering::Relaxed);
     }
 
-    /// Settle, for the backend's `device`, whether its dispatches declare the int8 lanes' order.
+    /// Settle, for the backend's `device`, the driver's part of the orders its dispatches declare.
     pub(crate) fn resolve_orders(&self, device: &DeviceFacts) {
-        self.int8_lanes
-            .store(declares_int8_lanes(device), Ordering::Relaxed);
+        *self.int8_reading.lock().unwrap() = int8_reading(device);
     }
 
-    /// Whether [`Self::resolve_orders`] found a device that declares the int8 lanes' order.
-    pub(crate) fn declares_int8_lanes(&self) -> bool {
-        self.int8_lanes.load(Ordering::Relaxed)
+    /// What [`Self::resolve_orders`] found: how the device computes the int8 GEMVs' block terms,
+    /// or `None` where that is not measured and they declare no order.
+    pub(crate) fn int8_reading(&self) -> Option<&'static Int8Reading> {
+        *self.int8_reading.lock().unwrap()
     }
 
     pub(crate) fn on(&self) -> bool {
@@ -495,20 +495,71 @@ fn file(
     }
 }
 
-/// Whether dispatches on `device` declare the order the int8 lanes sum in
-/// ([`infr_core::emulate::order::Lanes::Strided`]). The kernels' source fixes the lanes and the
-/// term; the tree a subgroup add combines them in is the driver's, measured on RDNA2 and RDNA3
-/// under RADV only (`docs/backlog.md`, `B-S5E-LEFT`), and the lane model holds only for 32- or
-/// 64-wide subgroups. The `int8_mmv` kernels pin no width, so the whole pinnable range must lie
-/// in that. The wave64 path, which runs virtual 32-lane subgroups, is not measured. Every other
-/// device declares nothing, so its reports and cache keys say nothing about the order.
-pub(crate) fn declares_int8_lanes(device: &DeviceFacts) -> bool {
+/// Whether the tree `device`'s subgroup add combines lanes in is measured
+/// ([`infr_core::emulate::order::adjacent_tree`]): on RDNA2 and RDNA3 under RADV only
+/// (`docs/backlog.md`, `B-S5E-LEFT`), and for the int8 lane model only at 32- or 64-wide
+/// subgroups. The `int8_mmv` kernels pin no width, so the whole pinnable range must lie in that.
+/// The wave64 path, which runs virtual 32-lane subgroups, is not measured.
+pub(crate) fn measures_subgroup_tree(device: &DeviceFacts) -> bool {
     let measured = [DeviceArch::AmdRdna2, DeviceArch::AmdRdna3];
     device.driver.as_deref() == Some(driver_name(vk::DriverId::MESA_RADV).as_str())
         && measured.into_iter().any(|a| device.arch == arch_name(a))
         && !device.wave64
         && device.subgroup_min >= 32
         && device.subgroup_max <= 64
+}
+
+/// The driver's part of the int8 `native_mmv_mrow` order: the form each block term is computed
+/// in, which their sources leave to the driver (no sum is `precise`). Measured per generation by
+/// `int8_mmv_reproduces_its_order_bit_for_bit`, which names the form a device computes.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Int8Reading {
+    /// The one-scale term of a format with no minimum.
+    symmetric: Form,
+    /// The one-scale term of a format with a minimum (Q4_K).
+    with_min: Form,
+    /// The two-scale term (Q6_K).
+    halves: Form,
+}
+
+/// RADV's reading on RDNA2: every multiply-add of the accumulate fused.
+///
+/// Measured on the Raphael iGPU, under one Mesa version and at the one subgroup width the driver
+/// picked (`docs/testing/gpu-tolerance.md`, "The precision report"). That other RDNA2 parts, other
+/// Mesa versions and the other width compute the same is assumed, not measured; the test says
+/// otherwise where one does not.
+pub(crate) const RADV_RDNA2: Int8Reading = Int8Reading {
+    // `fma(s·dA, I, acc)`.
+    symmetric: Form::MinAfterDotFused,
+    // `fma(−m, sA, fma(s·dA, I, acc))`.
+    with_min: Form::MinAfterBothFused,
+    // `fma(dA, fma(s₁, I₁, s₀·I₀), acc)`.
+    halves: Form::Halves {
+        inner: HalfFused::Second,
+        outer_fused: true,
+    },
+};
+
+impl Int8Reading {
+    /// The order a dispatch of a kernel declaring `order` sums in, over a weight with a block
+    /// minimum (`min`) or without; `None` for a term this reading has no form for.
+    pub(crate) fn declare(&self, order: Int8Order, min: bool) -> Option<ReduceOrder> {
+        let form = match (order.term, min) {
+            (Term::ScaledThenMinusMin, false) => self.symmetric,
+            (Term::ScaledThenMinusMin, true) => self.with_min,
+            (Term::HalvesThenScale, false) => self.halves,
+            _ => return None,
+        };
+        Some(ReduceOrder::Int8Lanes { order, form })
+    }
+}
+
+/// How `device` computes the int8 `native_mmv_mrow` kernels' block terms, or `None` where that
+/// is not measured: it then declares nothing, so its reports and cache keys say nothing about
+/// the order. RDNA3 under RADV has no reading yet.
+pub(crate) fn int8_reading(device: &DeviceFacts) -> Option<&'static Int8Reading> {
+    (measures_subgroup_tree(device) && device.arch == arch_name(DeviceArch::AmdRdna2))
+        .then_some(&RADV_RDNA2)
 }
 
 /// The data type of the weight each part of a projection op reads, as the graph declares it:

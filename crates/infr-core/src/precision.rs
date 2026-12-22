@@ -1556,11 +1556,12 @@ mod tests {
         m.merge(&c);
         assert_eq!(m.prefill.conflicts, vec![(0, 7, Part::ExpertsDown)]);
         // And each run's orders, sorted, whichever run came first.
-        let lanes = |n| {
-            ReduceOrder::Int8Lanes(Int8Order {
+        let lanes = |n| ReduceOrder::Int8Lanes {
+            order: Int8Order {
                 lanes: Lanes::Strided(n),
                 term: Term::ScaledThenMinusMin,
-            })
+            },
+            form: Term::ScaledThenMinusMin.form(),
         };
         let run = |n, kernel| {
             let tag = DispatchTag {

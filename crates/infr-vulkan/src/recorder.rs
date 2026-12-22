@@ -11,6 +11,7 @@ use std::collections::HashSet;
 
 use ash::vk;
 
+use crate::precision::Int8Reading;
 use crate::precision::{self as om, Q8_OUTLIER, Q8_PLAIN, Q8_ROW, Q8_TWO_CODE};
 use infr_core::emulate::order::ReduceOrder;
 use infr_core::precision::{Part, Precision, Rounds};
@@ -49,13 +50,13 @@ use choose::{
     native_rm_choice, native_sg_choice, nonfa_pv_warp, nonfa_qk_warp,
 };
 pub(crate) use choose::{
-    flash_bm, flash_fold_plan, flash_reg_br, flash_warp_on, kq_fma_gemv_rows,
-    mmv_mrow_fuseq_variant, mmv_mrow_order, mmv_mrow_variant, moe_mmq_hi_ok, MmvO4,
+    flash_bm, flash_fold_plan, flash_reg_br, flash_warp_on, kq_fma_gemv_rows, mmv_mrow_declared,
+    mmv_mrow_fuseq_variant, mmv_mrow_variant, moe_mmq_hi_ok, MmvO4,
 };
 #[cfg(test)]
 pub(crate) use choose::{
     flash_fold_tile_shared_bytes, flash_kernel_name, flash_own_tile_shared_bytes,
-    flash_reg_tile_shared_bytes, flash_routed_build, flash_tile_shared_bytes,
+    flash_reg_tile_shared_bytes, flash_routed_build, flash_tile_shared_bytes, mmv_mrow_order,
 };
 
 /// Coopmat prefill shmem-staging mode for `attention_prefill_flash` (Levers 2 & 5,
@@ -1013,13 +1014,17 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    /// [`Self::math`], also declaring the order the kernel sums in: what `order` returns, on a
-    /// device that declares it ([`crate::precision::declares_int8_lanes`]). `order` is not called
-    /// while recording is off.
-    pub(crate) fn math_in(&self, p: Precision, order: impl FnOnce() -> Option<ReduceOrder>) {
+    /// [`Self::math`], also declaring the order the kernel sums in: what `order` makes of the
+    /// device's measured reading ([`crate::precision::int8_reading`]). `order` is not called
+    /// while recording is off or on a device with no reading.
+    pub(crate) fn math_in(
+        &self,
+        p: Precision,
+        order: impl FnOnce(&Int8Reading) -> Option<ReduceOrder>,
+    ) {
         if self.math_on {
             let log = self.be.precision_log();
-            let order = order().filter(|_| log.declares_int8_lanes());
+            let order = log.int8_reading().and_then(order);
             log.mark_next(match order {
                 Some(o) => crate::precision::Mark::Ordered(p, o),
                 None => crate::precision::Mark::Math(p),

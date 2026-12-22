@@ -1014,7 +1014,7 @@ pub(super) fn quant_bufs(be: &VulkanBackend, rows: usize, k: usize) -> [Box<dyn 
 
 /// The f32 scale a block of `v` is quantized with, before it is stored: `amax / 127`, or for an
 /// outlier block that splits, the rest's, rounded up to an f16 (`quant_q8.comp`).
-fn block_scale(v: &[f32], hi: bool) -> f32 {
+pub(super) fn block_scale(v: &[f32], hi: bool) -> f32 {
     let amax = v.iter().fold(0f32, |a, x| a.max(x.abs()));
     if hi {
         let top = v.iter().position(|x| x.abs() == amax).unwrap_or(0);

@@ -290,14 +290,79 @@ arithmetic.
 **The summing order.** A dispatch may also declare the order its kernel sums in
 (`DispatchTag::order`, `infr_core::emulate::order::ReduceOrder`), filed beside
 the precision per op, part and forward (`OpEntry::orders`). Kernels of one part
-that sum in different orders are not a conflict. Only the int8 `native_mmv_mrow`
-builds of at most 8 rows over Q4_0, Q8_0, Q4_K and Q6_K declare one
-(`mmv_mrow_order`: the lane count of the build and the block term), and only on
-a device whose driver's part is measured (`declares_int8_lanes`): RDNA2 and
-RDNA3 under RADV, at 32- or 64-wide subgroups, not on the wave64 path. Every
-other dispatch and device files none. `precision_table::Row::orders` states each
-stem's order again, read from the shader, and `check_tag` refuses a declared
-order its row does not state. Nothing evaluates the order yet (plan 41).
+that sum in different orders are not a conflict. It has two parts:
+
+- **The kernel's**, read from the shader: the lane count and the block term
+  (`Int8Order`). `precision_table::Row::orders` states it per stem, the recorder
+  states it again (`mmv_mrow_order`), and `check_tag` refuses a declared order
+  whose kernel part its row does not state.
+- **The driver's**, measured: the `Form` each block term is computed in, since
+  no sum in these shaders is `precise` (`Int8Reading`, `precision.rs`). RADV on
+  RDNA2 fuses every multiply-add of the accumulate: `fma(s·dA, I, acc)` for a
+  format with no minimum, `fma(−m, sA, fma(s·dA, I, acc))` for Q4_K, and
+  `fma(dA, fma(s₁, I₁, s₀·I₀), acc)` for Q6_K's two scales.
+
+Only the int8 `native_mmv_mrow` builds over Q4_0, Q5_0, Q8_0, Q4_K and Q6_K
+declare one, and only on a device with a measured reading (`int8_reading`):
+RDNA2 under RADV, at 32- or 64-wide subgroups, not on the wave64 path. RDNA3 has
+none yet. Every other dispatch and device files none. The emulated reference
+does not evaluate the order yet (plan 41); the per-kernel tests below do.
+
+**The orders bit for bit** (plan 41 S1,
+`crates/infr-vulkan/src/kernel_precision/int8_order.rs`):
+
+- `int8_mmv_reproduces_its_order_bit_for_bit` runs every `native_mmv_mrow` build
+  whose row states an order, on what the real `quant_q8` makes of activations
+  that are not its fixed points, and holds each output to the host evaluator in
+  the lanes and form the dispatch filed, from the codes, scales and sums read
+  back from that run. Every other enumerated form, lane count and tree must
+  differ from the GPU on some output. A failure names the candidates that match
+  every output. On a device whose subgroup tree is measured but whose form is
+  not (RDNA3 under RADV), it prints those candidates per build as `UNMEASURED`
+  and counts no build as run, so its last line reads `RAN 0 of` the builds. The
+  Q4_0 and Q5_0 inputs align some blocks' activations and weight codes: with
+  random codes their integer dots are small enough that `s·(dA·I)` and
+  `(s·dA)·I` are the same f32 on every output.
+- `quant_q8_block_sums_are_the_subgroup_adds_tree` holds `sact` to the tree a
+  subgroup add combines in, on blocks where element order and a halving tree
+  store another f16. The emulated quantizer sums in element order.
+- `quant_q8_lo_block_sums_equal_the_emulation` holds `sact` and `slo` to the
+  emulation. The two-code build's scale is an f16, so its sums are exact and no
+  order changes them, except for a block whose scale is past f16's range, which
+  `f16_read_ceil` leaves unrounded; the inputs have none.
+
+The first two need a measured subgroup tree (`measures_subgroup_tree`) and print
+`SKIPPED` elsewhere. The GEMV builds pin no subgroup width, so a pass holds at
+the width the driver picks, which each line prints from a probe of an unpinned
+pipeline of the same workgroup size.
+
+**The measured reading: RADV on RDNA2.** Raphael iGPU (Ryzen 9 9950X3D), RADV
+Mesa 26.3.2, 2026-12-23, `a4b7e8cd` plus the change that added these tests:
+
+```bash
+INFR_DEV=Vulkan1 cargo nextest run -p infr-vulkan --lib --release --locked \
+  --run-ignored only --test-threads 1 --no-capture --no-fail-fast \
+  -E 'test(kernel_precision::int8_order)'
+```
+
+- GEMVs: `RAN 38 of 38 int8 GEMV builds`. Every build printed 64 lanes and no
+  output differing from the filed order; over every build, the other candidate
+  closest to the GPU differed on 26 outputs at the fewest.
+- `quant_q8`, pinned to 32 lanes, blocks whose `sact` differs, of 64: element
+  order 35, adjacent tree 0, halving tree 32.
+- `quant_q8_lo`, pinned to 32 lanes: all 64 blocks equal the emulation in `sact`
+  and `slo`.
+
+**Why the int8 family's own cases do not see the contraction.**
+`int8_mmv_matches_its_emulation` holds an output to an f64 reference within a
+bound, and its RMS to a multiple of a floor's: it compares no bits, and a fused
+and an unfused sum differ in the last ones. `measure_reduction_orders`' int8
+classes compare bits, but on inputs where every leaf is exact, where a fused and
+an unfused multiply-add give one sum. Those cases' floors are the source's form
+(`Term::form`), which RADV on RDNA2 does not compute for these GEMVs;
+`every_enumerated_int8_form_stays_within_the_multiple_of_the_floor` holds the
+fused forms to the same multiple, and no floor or bound was changed. The other
+int8 kernel families' forms have not been measured on inputs that round.
 
 **The data types** (`infr_core::precision::Math`), by the shaders that compute
 in them:
@@ -2526,6 +2591,9 @@ The open finding that stays is LFM3-F16 under float coopmat, not this row's:
 Recorded when plan 23 S5e ran its int8 cases on RADV (2026-12-09) and on the
 Intel Xe1 and NVIDIA MX550 (2026-12-10).
 
+- What these classes show is the association of a term's adds, not its
+  contraction: their inputs make every leaf exact ("The precision report", "The
+  orders bit for bit").
 - The floor's term forms are RADV's (the minimum taken after the scaled dot,
   `Term::ScaledThenMinusMin`); the other enumerated forms of each term are held
   to `RMS_MULTIPLE` times it (`int8::candidates`, `bfab1ad7`). Measured by

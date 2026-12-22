@@ -3,7 +3,8 @@
 **Status:** in progress; D1 to D3 decided by the owner 2026-12-21 (the
 recommendations). The plan itself is the owner's decision of 2026-12-20, option
 (c) of `docs/backlog.md` `B-INT8-FLOOR-GPU-SPREAD`; it builds what
-`B-EMU-GPU-REDUCTION-ORDERS` describes. S0a and S0b are done, and S0c is next.
+`B-EMU-GPU-REDUCTION-ORDERS` describes. S0a and S0b are done, S0c's kernel list
+is owed, and S1's kernel side is in the tree.
 
 ## Why
 
@@ -16,9 +17,11 @@ fixes (widening the floor with a GPU-side spread; keeping Int8 `kl_max` advisory
 after S9) are in `docs/testing/gpu-tolerance.md`, "Where the floor falls short:
 the int8 GEMV's own lane layouts", and in `B-INT8-FLOOR-GPU-SPREAD`'s diagnosis,
 which also records that transcribing only the GPU's Linear arithmetic did not
-close the gap: the ops outside the int8 Linears flip int8 codes downstream. So
-the reference has to reproduce the GPU's orders for every op of the phase, not
-for the Linears alone.
+close the gap, and concludes that the ops outside the int8 Linears flip int8
+codes downstream. So the reference has to reproduce the GPU's orders for every
+op of the phase, not for the Linears alone. That transcription's form of the
+int8 block term is not recorded, and RDNA3's is not known, so the conclusion
+needs re-checking once it is.
 
 The owner's order: accuracy first, and fix the reference rather than loosen the
 check. No bound moves in this plan.
@@ -157,17 +160,18 @@ A descriptor has two parts:
   `OUTS4` build reduces by `subgroupClusteredAdd(.., 16)` at 16 lanes or more
   and through `part4` on 8-wide subgroups), the order a `subgroupAdd` combines
   in (`adjacent_tree` is RADV's, measured), and the compiler's contraction and
-  reassociation of the inner loop (the `Form` candidates: RADV reassociates
-  Q4_K's minimum term where NVIDIA's driver keeps it as written).
+  reassociation of the inner loop (the `Form` candidates: RADV on RDNA2 fuses
+  every multiply-add of `native_mmv_mrow`'s accumulate, NVIDIA's driver keeps
+  Q4_K's minimum term as written).
 
 The backend resolves the driver's part once per device, in `infr-vulkan`, keyed
 like the existing device scopes (architecture bucket, driver, subgroup size;
 `CoopmatUnit::of` is the precedent). For the int8 lanes the rule is
-`declares_int8_lanes` (`precision.rs`): RADV on RDNA2 or RDNA3, with the whole
-pinnable subgroup range within 32 to 64 and not on the wave64 path, since the
-`native_mmv_mrow` kernels pin no width. A device or kernel with no measured row
-files `None`, and that op keeps today's behaviour: summed in the CPU's order. So
-an unmodelled device loses nothing it has today.
+`int8_reading` (`precision.rs`): RADV on RDNA2, with the whole pinnable subgroup
+range within 32 to 64 and not on the wave64 path, since the `native_mmv_mrow`
+kernels pin no width. RDNA3's reading is owed. A device or kernel with no
+measured row files `None`, and that op keeps today's behaviour: summed in the
+CPU's order. So an unmodelled device loses nothing it has today.
 
 ### How lane layouts enter
 
@@ -202,7 +206,7 @@ floor section; `docs/internals/math.md` for S2a's measurements).
 | Slice | What                                                                                                                                                                                                                                     | Hardware for the evidence                                                    |
 | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | S0a   | Move the order models and evaluators into `infr_core::emulate::order`; the harness calls them. Move only, no behaviour change                                                                                                            | none (CPU tests); harness re-run on the XTX to show it unchanged             |
-| S0b   | The descriptor in the report: the recorder declares it, `precision_table::Row` states it, the agreement test, `Emulation::fingerprint`. Filled for the int8 GEMV builds only; every other kernel files `None`                            | XTX and Raphael: a recorded report shows descriptors on the GEMVs            |
+| S0b   | The descriptor in the report: the recorder declares it, `precision_table::Row` states it, the agreement test, `Emulation::fingerprint`. Filled for the int8 GEMV builds only; every other kernel files `None`                            | Raphael: a recorded report shows descriptors on the GEMVs; XTX owed          |
 | S0c   | The kernel inventory of the four binding cells, both devices, three layouts, from the precision log's dispatch stream extended to unclassified ops, each kernel assigned a slice: the definition of "fully modelled"; the baseline sweep | XTX and Raphael, here                                                        |
 | S1    | The int8 `native_mmv_mrow` builds the inventory names, the quantizer's block sums, the emulation's int8 arm, and the op tap seam                                                                                                         | XTX and Raphael, here                                                        |
 | S2a   | Measure the built-ins the inventory's kernels call against correctly rounded host results (input to D1)                                                                                                                                  | XTX and Raphael, here                                                        |
@@ -240,13 +244,15 @@ What S0a leaves in `infr-vulkan`, and why:
 
 **S0b.** As "How a kernel declares its order" says, filled for the int8 GEMVs:
 the rows-up-to-8 builds of Q4_0, Q8_0, Q4_K (packed header or not) and Q6_K,
-their residual builds included. Done; its GPU report passes on the XTX and
-Raphael (RADV, Mesa 26.3.2, 2026-12-22):
+their residual builds included. Done. It declared the source's form as the
+driver's and declared it on RDNA3 too; S1's bit-identity test replaced the first
+with a measured reading and dropped the second. The GPU report test,
 `the_decode_report_of_a_gpu_run_files_the_int8_gemv_orders`
-(`crates/infr-llama/tests/gpu_emulated_reference.rs`), which checks a descriptor
-on every `native_mmv_mrow` kernel of ERNIE's decode. The slice edits crates in
-`REFERENCE_CRATES` (`infr-core`, `infr-cpu`), so every cached reference misses
-again.
+(`crates/infr-llama/tests/gpu_emulated_reference.rs`), checks a descriptor on
+every `native_mmv_mrow` kernel of ERNIE's decode on RDNA2, and passes on Raphael
+with the measured reading (RADV, Mesa 26.3.2, 2026-12-23); its rerun on the XTX,
+which now declares none, is owed. The slice edits crates in `REFERENCE_CRATES`
+(`infr-core`, `infr-cpu`), so every cached reference misses again.
 
 **S0c, the kernel inventory.** Run the four binding cells on both devices under
 the three layouts, each in its own mode, and list every kernel each phase
@@ -299,42 +305,32 @@ least:
 A kernel the inventory finds that is not on this list gets a slice ahead of S4
 before S1 starts.
 
-**S1.** Four parts, one loop:
+**S1.** The kernel side is in the tree; the emulation side is left.
 
-- **Orders for every int8 GEMV build the inventory names.** The table states
-  them for the rows-up-to-8 builds of Q4_0, Q8_0, Q4_K and Q6_K, residual ones
-  included (`native_mmv_mrow.comp` adds the residual after the reduced sum, the
-  one f32 add the CPU's separate `Add` does). The `_m16` builds, the
-  fused-quantizer builds and the other GEMV formats state none and declare none:
-  add each the inventory names, read from the shader.
-- **The quantizer's block sums.** `emulate.rs` lists the order of a block's sum
-  (`sact`, `slo`) as not reproduced: `quant_q8.comp` sums each block with a
-  `subgroupAdd`, the emulation in element order (`Quantized::sum`). The XTX
-  diagnosis in `B-INT8-FLOOR-GPU-SPREAD` found the GPU's `quant_q8` bit-equal to
-  `emulate::quantize`; that is a measurement on that run's inputs, not a test.
-  Add a GPU test that holds `sact` and `slo` bit-equal to the emulation on
-  inputs where the two orders differ (with the same control as above: the
-  element-order sum must differ from the GPU's somewhere). If the inventory
-  lists a fused-quantizer build (`native_mmv_mrow_q4k_m4_fuseq`,
-  `_q4k_o4_m4_fuseq`, `_q4k_m4_res_fuseq`, `_q4k_o4_m4_res_fuseq` and their Q6_K
-  twins), the test covers it too: those quantize inside the GEMV (`fuse_quant`
-  in `native_mmv_mrow.comp`), keep `da` and `sa` in f32 and sum `sa` serially,
-  so their block sums and scales are not `quant_q8`'s: the test holds them to
-  the existing `ScaleType::F32` path of `emulate::quantize` (unrounded scale and
-  sum, element order), which matches the GPU's serial `precise` sum. If it fails
-  on a device, model the block sum's tree in `emulate::quantize`, driven by the
-  driver's part.
-- **The per-kernel bit-identity test** (named for its claim, for example
-  `int8_mmv_reproduces_its_order_bit_for_bit`): each build above, on activations
-  through the real `quant_q8` that are not its fixed points (unlike
-  `int8_mmv_matches_its_emulation`'s inputs, which keep every block term exact
-  so only the lanes round), at widths that exercise both builds' lane loops and
-  a tail, with every candidate of the enumerated set required to differ.
+The `native_mmv_mrow` builds over Q4_0, Q5_0, Q8_0, Q4_K and Q6_K, the 16-row
+and residual ones included, state their orders, and their per-kernel tests and
+the quantizers' block-sum tests are in
+`crates/infr-vulkan/src/kernel_precision/int8_order.rs`
+(`docs/testing/gpu-tolerance.md`, "The precision report"). The fused-quantizer
+builds and the other GEMV formats state none and declare none. S0c's list is
+still owed; no run so far has dispatched a fused-quantizer build. If the list
+names one, S1 covers it too, holding its block sums to `emulate::quantize`'s
+`ScaleType::F32` path (unrounded scale and sum, element order).
+
+- **The XTX.** RDNA3's reading (`Int8Reading`) is owed: the GEMV test there
+  prints the matching forms, running every build and counting none until it has
+  one.
+- **The block sum's tree.** Under the plain quantizer's f32 scale the f16 `sact`
+  depends on the order, and `emulate::quantize` sums in element order, so the
+  emulation has to take the subgroup add's tree there, driven by the driver's
+  part. `sact` of the two-code build and of a split outlier block, and `slo`,
+  are exact in every order (an f16 scale, within f16's range), so there is
+  nothing to model in them.
 - **The emulation's int8 arm.** Today an emulated int8 Linear is an f32 dot over
   decoded activations (`LinearEmu::activations`, `decode_int8`). With a modelled
   descriptor it computes what the kernel computes: the exact integer dot per
   block from the quantizer's codes (`emulate::quantize`) and the weight's codes,
-  the block term in the descriptor's form, the stored-sum minimum term, the
+  the block term in the descriptor's `Form`, the stored-sum minimum term, the
   lanes and the tree. Without one it stays as today. A CPU unit test holds the
   arm to the evaluator on a one-op graph, and shows it differs from the
   `Forward` arm on inputs where they should.
@@ -350,9 +346,9 @@ before S1 starts.
 Verification: the per-kernel and block-sum tests green on the XTX and Raphael;
 the tap shows the int8 Linears bit-equal along the four cells' runs; the cells'
 figures re-measured under each layout and recorded (they are not expected to
-pass yet: the diagnosis says the Linears alone do not close the gap); the CPU
-proving ground (`tests/cpu_emulation.rs`) unchanged, since its tables carry no
-descriptor.
+pass yet: the diagnosis says the Linears alone do not close the gap, a
+conclusion owed a re-check, "Why"); the CPU proving ground
+(`tests/cpu_emulation.rs`) unchanged, since its tables carry no descriptor.
 
 **S2a.** For each built-in the inventory's kernels call (`inversesqrt`, `exp`,
 `tanh` through `safe_tanh`, and `/` at the divisors the norms and `silu_mul`
@@ -404,6 +400,10 @@ contraction are the driver's) and give the row its precision case. If it is the
 F16-operand coopmat GEMM, its RDNA3 accumulate is `Order::CoopmatRdna3`, fitted
 bit for bit on the XTX, and the inventory says what the Raphael iGPU takes
 instead. Every binding phase ends in the LM head, so S4 cannot pass without it.
+
+The int8 GEMMs' forms are not known: `measure_reduction_orders`' int8 classes
+use inputs on which a contraction cannot show, so S3 measures them, on inputs
+that round, before it declares any.
 
 **S4.** The binding condition, run on both devices under the three layouts (both
 parameters pinned, as in the goal) with `INFR_TOL_REFCACHE=on` (say so in the

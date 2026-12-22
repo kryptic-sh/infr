@@ -10,14 +10,13 @@ pub struct Catch<'a> {
 }
 
 /// Of the gate's `failures`, those naming a prompt of the run `run`, split into what catches a
-/// bug and what the emulated gate refused. A vacuity count names no prompt, and a phase mixing
-/// Linear data types compared nothing with a bound, so neither is either.
+/// bug and what the emulated gate refused. A vacuity count names no prompt, so it is neither.
 pub fn catches<'a>(failures: &'a [String], run: &str) -> Catch<'a> {
     let prefix = format!("{run} prompt ");
     let (refused, caught): (Vec<&str>, Vec<&str>) = failures
         .iter()
         .map(String::as_str)
-        .filter(|f| f.starts_with(&prefix) && !f.contains("mixed Linear data types"))
+        .filter(|f| f.starts_with(&prefix))
         .partition(|f| f.contains(" shadow: not emulated ("));
     Catch { caught, refused }
 }

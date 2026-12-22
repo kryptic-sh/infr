@@ -439,10 +439,9 @@ the NVIDIA MX550 (office-infr). Each machine runs its own slice.
   above stop printing `UNEXPECTED`, under each layout.
 - **`KNOWN_DEFECTS`**: only `DefectMatch::Numeric` entries on a device the plan
   models can go, and only when that device's gate reports them `STALE`; none is
-  deleted on a prediction. `MixedPhase` entries (which kernels a phase mixed),
-  `NotEmulated` entries (a graph the emulation cannot build) and the
-  `B-EMULATION-S3B-GAPS` `ub32` tail-chunk entries are about other things and
-  this plan does not touch them.
+  deleted on a prediction. `NotEmulated` entries (a graph the emulation cannot
+  build) and the `B-EMULATION-S3B-GAPS` `ub32` tail-chunk entries are about
+  other things and this plan does not touch them.
 
 ## Risks and open questions
 

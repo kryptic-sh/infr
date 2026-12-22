@@ -8,6 +8,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_llama::tolerance::shadow::ShadowFailure::MixedPhase` and
+  `tolerance::known_defects::DefectMatch::MixedPhase` are removed, and
+  `shadow::ShadowPhaseResult` gains `pub mix: Option<String>`** (see Changed).
+- **The emulated gate scores routing per phase.** `tolerance::RouteScore` gains
+  `pub later: Option<(usize, f64)>`, `shadow::ShadowBound` loses
+  `route_near_tie_share`, and `shadow::ShadowClass::route_near_tie_share` is
+  replaced by `route_near_tie_shares`, which returns the prefill's and the
+  decode's. `tolerance::gate::Reference::emulated_scored` takes the run's
+  `&PrecisionReport` where it took the routing near-tie share.
 - **`infr_llama::tolerance::Check` gains `pub binding: bool` and
   `tolerance::gate::RunOutcome` gains `pub row_binds: bool`,** both `false` for
   a tolerance row's limit on a switched card or under YaRN (see Changed). Code
@@ -90,25 +99,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **A phase whose Linears mix data types no longer fails the emulated gate
+  (shadow gate) on any card; it is judged at the strictest bounds of the types
+  in it.** Every metric (max and mean KL, the top-1 near-tie margin, the routing
+  near-tie share of the phase's own positions) takes the strictest bound among
+  the data types of the phase's Linears, F32-stored weights and routers aside,
+  so a mixed phase's numeric limits are tighter than before and can newly fail.
+  The routing share, one for the whole run until now, is split where the decode
+  starts when a phase mixes; a phase that does not mix keeps the share it had.
+  The mix is printed with its types and kernels, `infr tune check` reports the
+  same verdict, and the precision report keeps its `mixed` flag. The mixed-phase
+  known-defect entries are removed.
 - **On an integrated Intel Xe1 (Mesa ANV) and on the NVIDIA MX550 (proprietary
   driver), both without 16x16x16 f16 cooperative matrices, the GPU tolerance
   gate's emulated checks replace the tolerance rows (plan 23 S9).** There
   `infr tune check` and the `gpu_seam_tolerance_*` and `gpu_deep_tolerance_*`
   tests no longer fail on a `TABLE` or `DEEP_TABLE` limit: each is still
   printed, marked as not binding. They fail on a shadow failure, and on anything
-  the shadow gate cannot score (an emulation refusal, a mixed phase, no
-  precision report, a vacuous check), unless a known-defect entry explains it; a
-  run with no prompt emulated and scored fails even then, so
-  `gpu_seam_tolerance_exl3_qwen3` fails on both cards until the EXL3 graph
-  mismatch is fixed; deep cases check no entries, and are emulated without
-  `INFR_TOL_DEEP_EMULATE`. The greedy check binds as before. The shadow gate
-  bounds no top-k cosine, logit deviation or rank. Every other card is held to
-  its rows, its shadow failures only logged. `infr tune check --json` adds
-  `binding` to each check. A row's limits are not binding on any card under YaRN
-  either, where the emulated gate already decided the verdict: a check over its
-  limit there now reads `over (not binding)` rather than `FAIL` above a passing
-  verdict. `infr_llama::tolerance::switch_over` lists the devices, and the
-  Qwen3.5-0.8B `gpu` prefill mix on the MX550 is entered as a known defect.
+  the shadow gate cannot score (an emulation refusal, no precision report, a
+  vacuous check), unless a known-defect entry explains it; a run with no prompt
+  emulated and scored fails even then, so `gpu_seam_tolerance_exl3_qwen3` fails
+  on both cards until the EXL3 graph mismatch is fixed; deep cases check no
+  entries, and are emulated without `INFR_TOL_DEEP_EMULATE`. The greedy check
+  binds as before. The shadow gate bounds no top-k cosine, logit deviation or
+  rank. Every other card is held to its rows, its shadow failures only logged.
+  `infr tune check --json` adds `binding` to each check. A row's limits are not
+  binding on any card under YaRN either, where the emulated gate already decided
+  the verdict: a check over its limit there now reads `over (not binding)`
+  rather than `FAIL` above a passing verdict.
+  `infr_llama::tolerance::switch_over` lists the devices.
 - **The crates.io metadata is complete, and the packaging metadata comes from
   Cargo.** `[workspace.package]` sets `authors` (`mxaddict`) and `homepage`
   (`https://www.kryptic.sh/projects/infr/`), which every crate now inherits, so
@@ -163,9 +182,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   weight read as stored in F32 (`Weight::F32`, f32 accumulation) is left out of
   `PhaseMath::mixed`, as the S5i f32 router already was: its data type comes
   from the file, not from a choice of route. Bonsai-2's `ssm_alpha` /
-  `ssm_beta`, stored F32 with no int8 form, no longer fail an Int8 run's shadow
-  gate as "mixed Linear data types". The Linear is still emulated and scored as
-  F32, and counts toward the phase's effective class. A quantized weight a
+  `ssm_beta`, stored F32 with no int8 form, no longer make an Int8 run's phase
+  report as "mixed Linear data types". The Linear is still emulated and scored
+  as F32, and counts toward the phase's effective class. A quantized weight a
   kernel decodes to f32 (`Weight::Widened`, such as Qwen3.5's Q8_0 `ssm_alpha`
   on a shape gate), or an F32 weight computed in a narrower type, still mixes
   the phase.

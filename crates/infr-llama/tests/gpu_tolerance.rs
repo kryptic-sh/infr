@@ -146,12 +146,12 @@ fn settle_fails_on_bound_and_harness_failures() {
 }
 
 /// Plan 23 S7: in [`gate::GateMode::TableWithShadow`] on a device not switched over (plan 23 S9),
-/// shadow gate failures (such as a mixed phase) are recorded on [`gate::RunOutcome::shadow`] and
-/// logged without failing the existing `TABLE` verdict. Under [`gate::GateMode::Emulated`]
-/// (opt-in YaRN), the shadow gate holds the verdict: an in-bound emulated run passes even when its
-/// f32 distance exceeds the non-YaRN `TABLE` row, while an over-bound emulated run, a mixed phase,
-/// or an unemulatable run that reported precision fails; a Metal-like run (`precision: None`) is
-/// gracefully marked `not_exercised`.
+/// shadow gate failures are recorded on [`gate::RunOutcome::shadow`] and logged without failing
+/// the existing `TABLE` verdict, and a mixed phase is logged and no failure. Under
+/// [`gate::GateMode::Emulated`] (opt-in YaRN), the shadow gate holds the verdict: an in-bound
+/// emulated run passes even when its f32 distance exceeds the non-YaRN `TABLE` row, while an
+/// over-bound emulated run, mixed or not, or an unemulatable run that reported precision fails; a
+/// Metal-like run (`precision: None`) is gracefully marked `not_exercised`.
 #[test]
 fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
     use infr_core::precision::{
@@ -214,8 +214,9 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
         ))
     };
 
-    // 1. TableWithShadow: a mixed phase fails the shadow verdict (`ShadowRunStatus::Fail`) and
-    //    logs `shadow: FAIL`, without failing the TABLE evaluation.
+    // 1. TableWithShadow: a mixed phase inside its bounds passes the shadow verdict and logs the
+    //    mix; over them it fails that verdict and logs `shadow: FAIL`, without the shadow gate
+    //    failing the TABLE evaluation.
     let cmp_shadow = Comparison {
         key: "synthetic-f32",
         table: "synthetic-f32",
@@ -225,28 +226,60 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
         emulated: true,
         gate_mode: GateMode::TableWithShadow,
     };
-    let mut shadow_log = String::new();
-    let eval_shadow = gate::evaluate_with_emulation(
-        &cmp_shadow,
-        &runs,
-        |_, _, _, _| {},
-        |_, _, g| g.precision = Some(mixed_report.clone()),
-        |_| f32_emu(),
-        &mut |ev| shadow_log.push_str(&ev.to_string()),
-    )
-    .expect("shadow evaluation ran");
-    assert!(
-        eval_shadow.failures.is_empty(),
-        "shadow mode must not fail TABLE verdict: {:?}",
-        eval_shadow.failures
-    );
-    let s = eval_shadow.runs[0]
-        .shadow
-        .as_ref()
-        .expect("shadow outcome present");
-    assert_eq!(s.status, ShadowRunStatus::Fail);
-    assert!(s.failures.iter().any(|f| f.contains("mixed Linear")));
-    assert!(shadow_log.contains("shadow: FAIL"), "{shadow_log}");
+    for over in [false, true] {
+        let mut shadow_log = String::new();
+        let eval_shadow = gate::evaluate_with_emulation(
+            &cmp_shadow,
+            &runs,
+            |_, _, _, _| {},
+            |_, _, g| {
+                g.precision = Some(mixed_report.clone());
+                if over {
+                    let rows = 0..g.prefill_rows;
+                    switched::boost_top_token(g, rows);
+                }
+            },
+            |_| f32_emu(),
+            &mut |ev| shadow_log.push_str(&ev.to_string()),
+        )
+        .expect("shadow evaluation ran");
+        // The boosted rows may break the `TABLE` row itself; inside the bound nothing fails.
+        if over {
+            assert!(
+                !eval_shadow.failures.iter().any(|f| f.contains("shadow")),
+                "shadow mode must not fail TABLE verdict: {:?}",
+                eval_shadow.failures
+            );
+        } else {
+            assert!(
+                eval_shadow.failures.is_empty(),
+                "{:?}",
+                eval_shadow.failures
+            );
+        }
+        let s = eval_shadow.runs[0]
+            .shadow
+            .as_ref()
+            .expect("shadow outcome present");
+        assert!(
+            shadow_log.contains("mixed Linear data types"),
+            "{shadow_log}"
+        );
+        if over {
+            assert_eq!(s.status, ShadowRunStatus::Fail);
+            assert!(
+                s.failures
+                    .iter()
+                    .any(|f| f.contains("prefill [F32]: kl_max")),
+                "{:?}",
+                s.failures
+            );
+            assert!(shadow_log.contains("shadow: FAIL"), "{shadow_log}");
+        } else {
+            assert_eq!(s.status, ShadowRunStatus::Pass, "{:?}", s.failures);
+            assert!(!shadow_log.contains("FAIL"), "{shadow_log}");
+        }
+    }
 
     // 2. Emulated gating (YaRN): when a run's logits match its emulated reference even though
     //    its f32 distance exceeds the non-YaRN TABLE row, GateMode::Emulated PASSES.
@@ -373,12 +406,16 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
         eval_yarn_fail.bound_failures
     );
 
-    // 4. Emulated gating: a mixed phase FAILS the gating verdict.
+    // 4. Emulated gating: a mixed phase over its strictest bound FAILS the gating verdict.
     let eval_yarn_mixed = gate::evaluate_with_emulation(
         &cmp_emu_pass,
         &runs,
         |_, _, _, _| {},
-        |_, _, g| g.precision = Some(mixed_report.clone()),
+        |_, _, g| {
+            g.precision = Some(mixed_report.clone());
+            let rows = 0..g.prefill_rows;
+            switched::boost_top_token(g, rows);
+        },
         |_| f32_emu(),
         &mut |_| {},
     )
@@ -387,7 +424,7 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
         eval_yarn_mixed
             .bound_failures
             .iter()
-            .any(|f| f.contains("mixed Linear")),
+            .any(|f| f.contains("prefill [F32]: kl_max")),
         "{:?}",
         eval_yarn_mixed.bound_failures
     );
@@ -896,46 +933,86 @@ fn mixed_prefill_report() -> infr_core::precision::PrecisionReport {
     ])
 }
 
+/// One `gpu` evaluation of the synthetic llama on `card` under `gate_mode`, every prompt
+/// reporting [`mixed_prefill_report`], the prefill rows of the prompts `over` names boosted past
+/// the f32 bounds.
+fn mixed_prefill_verdict(
+    gate_mode: infr_llama::tolerance::gate::GateMode,
+    card: Card,
+    over: impl Fn(usize) -> bool,
+) -> infr_llama::tolerance::gate::Verdict {
+    let clean = forced::open_case("synthetic-f32").expect("synthetic model");
+    let reference = forced::reference(&clean);
+    switched::evaluate_as(
+        card,
+        "synthetic-f32",
+        &reference,
+        &clean,
+        (true, gate_mode),
+        |pi, g| {
+            g.precision = Some(mixed_prefill_report());
+            if over(pi) {
+                let rows = 0..g.prefill_rows;
+                switched::boost_top_token(g, rows);
+            }
+        },
+        |_| {
+            Ok(switched::uniform_emulation(
+                infr_cpu::emulation::ActEmu::None,
+            ))
+        },
+    )
+    .0
+}
+
+/// Whether `f` is the prefill's KL over the f32 bound.
+fn over_the_f32_bound(f: &str) -> bool {
+    f.contains("shadow: prefill [F32]: kl_max")
+}
+
 #[test]
-fn an_unexpected_mixed_phase_fails_on_a_switched_device() {
+fn a_mixed_phase_is_held_to_its_strictest_bound_on_a_switched_device() {
     use infr_llama::tolerance::gate::GateMode;
     for card in [XE1_CARD, MX550_CARD] {
-        let verdict = shadow_verdict_on(GateMode::TableWithShadow, "synthetic-f32", card, |_| {
-            mixed_prefill_report()
-        });
-        let named = |list: &[String]| list.iter().any(|f| f.contains("mixed Linear"));
+        let inside = mixed_prefill_verdict(GateMode::TableWithShadow, card, |_| false);
         assert!(
-            named(&verdict.forced.failures),
+            inside.forced.failures.is_empty(),
             "{card:?}: {:?}",
-            verdict.forced.failures
+            inside.forced.failures
         );
-        assert!(
-            named(&verdict.forced.bound_failures),
-            "{card:?}: {:?}",
-            verdict.forced.bound_failures
-        );
-        let why = settle_panic(&verdict).expect("an unexpected mix passed settle");
-        assert!(why.contains("mixed Linear"), "{why}");
+        assert!(!settle_fails(&inside));
+        let over = mixed_prefill_verdict(GateMode::TableWithShadow, card, |_| true);
+        for list in [&over.forced.failures, &over.forced.bound_failures] {
+            assert!(
+                list.iter().any(|f| over_the_f32_bound(f)),
+                "{card:?}: {list:?}"
+            );
+        }
+        assert!(settle_fails(&over));
     }
 }
 
 #[test]
-fn an_unexpected_mixed_phase_is_only_logged_on_an_unlisted_device() {
+fn a_mixed_phases_shadow_failure_is_only_logged_on_an_unlisted_device() {
     use infr_llama::tolerance::gate::GateMode;
     for card in [RDNA3_CARD, ARC_CARD, GTX_1650_CARD] {
-        let verdict = shadow_verdict_on(GateMode::TableWithShadow, "synthetic-f32", card, |_| {
-            mixed_prefill_report()
-        });
+        let inside = mixed_prefill_verdict(GateMode::TableWithShadow, card, |_| false);
+        assert!(inside.unexpected_shadow_failures().is_empty(), "{card:?}");
+        assert!(inside.forced.failures.is_empty(), "{card:?}");
+        assert!(!settle_fails(&inside));
+        let over = mixed_prefill_verdict(GateMode::TableWithShadow, card, |_| true);
         assert!(
-            !verdict.unexpected_shadow_failures().is_empty(),
-            "{card:?}: the run did not mix, so this shows nothing"
+            over.unexpected_shadow_failures()
+                .iter()
+                .any(|f| over_the_f32_bound(f)),
+            "{card:?}: the run is inside its bounds, so this shows nothing"
         );
+        // The rows bind here and the boost is past them too; the shadow gate adds nothing.
         assert!(
-            verdict.forced.failures.is_empty(),
+            !over.forced.failures.iter().any(|f| f.contains("shadow")),
             "{card:?}: {:?}",
-            verdict.forced.failures
+            over.forced.failures
         );
-        assert!(!settle_fails(&verdict));
     }
 }
 
@@ -948,6 +1025,10 @@ fn an_unexpected_emulation_refusal_fails_on_a_switched_device_outside_the_bounds
             (0, Act::F16, "native_gemm_warp_q4k"),
         ])
     };
+    assert!(
+        conflicted().prefill.mixed(),
+        "the refused phase is a mixed one"
+    );
     let clean = || prefill_report(&[(0, Act::F32, "native_gemm_fma")]);
     let mode = infr_llama::tolerance::gate::GateMode::TableWithShadow;
     let verdict = shadow_verdict_on(mode, "synthetic-f32", XE1_CARD, |pi| {
@@ -974,27 +1055,15 @@ fn an_unexpected_emulation_refusal_fails_on_a_switched_device_outside_the_bounds
 /// The emulated gate already fails a switched device's run, so nothing is carried twice.
 #[test]
 fn the_emulated_gate_lists_a_switched_devices_mixed_phase_once() {
-    use infr_core::precision::Act;
-    let verdict = shadow_verdict_on(
-        infr_llama::tolerance::gate::GateMode::Emulated,
-        "synthetic-f32",
-        XE1_CARD,
-        |pi| {
-            if pi == 0 {
-                mixed_prefill_report()
-            } else {
-                prefill_report(&[(0, Act::F32, "native_gemm_fma")])
-            }
-        },
-    );
+    use infr_llama::tolerance::gate::GateMode;
+    let verdict = mixed_prefill_verdict(GateMode::Emulated, XE1_CARD, |pi| pi == 0);
     for list in [&verdict.forced.failures, &verdict.forced.bound_failures] {
-        let mixed = list.iter().filter(|f| f.contains("mixed Linear")).count();
-        assert_eq!(mixed, 1, "{list:?}");
+        let over = list.iter().filter(|f| over_the_f32_bound(f)).count();
+        assert_eq!(over, 1, "{list:?}");
     }
 }
 
-/// A decode mixing f32 and int8 Linears: what Qwen3.5-0.8B's `gpu` known defect on the Xe1
-/// names.
+/// A decode mixing f32 and int8 Linears.
 fn mixed_decode_report() -> infr_core::precision::PrecisionReport {
     use infr_core::precision::{
         Act, Int8Block, Int8Quant, Int8Variant, Phase, PrecisionReport, QRound, ScaleType,
@@ -1017,34 +1086,6 @@ fn mixed_decode_report() -> infr_core::precision::PrecisionReport {
         &[],
         &[],
     )
-}
-
-/// The synthetic run is held to the rows and known defects of a real model: the one entry that
-/// applies to Qwen3.5-0.8B `gpu` on the Xe1 is its mixed decode.
-#[test]
-fn a_failure_a_known_defect_explains_leaves_a_switched_device_green() {
-    use infr_llama::tolerance::gate::GateMode;
-    let verdict = shadow_verdict_on(
-        GateMode::TableWithShadow,
-        "Qwen3.5-0.8B-Q4_K_M.gguf",
-        XE1_CARD,
-        |_| mixed_decode_report(),
-    );
-    let shadow = verdict.forced.runs[0]
-        .shadow
-        .as_ref()
-        .expect("shadow outcome");
-    assert!(
-        !shadow.known_defects.matched_known.is_empty(),
-        "nothing matched a known defect: {:?}",
-        shadow.failures
-    );
-    assert!(
-        verdict.forced.failures.is_empty(),
-        "{:?}",
-        verdict.forced.failures
-    );
-    assert!(!settle_fails(&verdict));
 }
 
 /// What the switched list decides never reaches the CPU reference: a switched card's evaluation
@@ -1082,6 +1123,7 @@ fn switching_a_card_changes_no_reference_the_evaluation_computes() {
 
     let (unswitched, stored, entries) = evaluate(ARC_CARD, Mode::On);
     assert!(unswitched.failures().is_empty());
+    assert!(unswitched.forced.runs[0].row_binds);
     assert!(
         stored.iter().all(|l| l.starts_with("refcache stored ")),
         "{stored:?}"
@@ -1093,7 +1135,7 @@ fn switching_a_card_changes_no_reference_the_evaluation_computes() {
 
     let (switched, verified, after) = evaluate(XE1_CARD, Mode::Verify);
     assert!(
-        !switched.failures().is_empty(),
+        !switched.forced.runs[0].row_binds,
         "the card was not switched, so this shows nothing"
     );
     assert_eq!(after, entries);
@@ -1331,11 +1373,11 @@ fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
     clean.tail = Some(32);
     clean.deep_emulate = true;
     let reference = forced::reference(&clean);
-    // Use a `(table, config, RunEnv)` pair (`Qwen3-0.6B-Q4_K_M.gguf`, `gpu-ub32`, an RDNA4 RADV
+    // Use a `(table, config, RunEnv)` pair (`Qwen3.5-0.8B-Q4_K_M.gguf`, `gpu-ub32`, an RDNA4 RADV
     // coopmat + `i8_dot` device) that has an applicable short-prompt `KNOWN_DEFECTS` entry
-    // (`qwen3-0.6b-gpu-ub32-decode-mixed-radv`), so asserting `stale_defects.is_empty()` is
+    // (`qwen35-0.8b-gpu-ub32-tail-conflict-rdna4`), so asserting `stale_defects.is_empty()` is
     // non-vacuous: turning `check_known` on for deep cases would flag it as stale.
-    const TABLE: &str = "Qwen3-0.6B-Q4_K_M.gguf";
+    const TABLE: &str = "Qwen3.5-0.8B-Q4_K_M.gguf";
     let runs = [("gpu-ub32", Float)];
     let device_env = infr_llama::tolerance::known_defects::RunEnv {
         has_f16_coopmat: true,
@@ -1411,7 +1453,7 @@ fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
 
     // 1. TableWithShadow on a deep case with deep_emulate=true: runs emulation and logs shadow
     //    verdict (Pass on clean f32), with known-defect matching kept off (so the applicable
-    //    short-prompt `qwen3-0.6b-gpu-ub32-decode-mixed-radv` entry is NOT flagged stale).
+    //    short-prompt `qwen35-0.8b-gpu-ub32-tail-conflict-rdna4` entry is NOT flagged stale).
     let cmp_shadow = Comparison {
         key: "synthetic-deep",
         table: TABLE,
@@ -1446,8 +1488,9 @@ fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
     assert!(shadow.known_defects.stale_defects.is_empty());
     assert!(log_shadow.contains("shadow: PASS"), "{log_shadow}");
 
-    // 2. GateMode::Emulated on a deep case with deep_emulate=true: a shadow failure (mixed
-    //    prefill) must fail Evaluation::failures even though known-defect matching is off.
+    // 2. GateMode::Emulated on a deep case with deep_emulate=true: a shadow failure (a mixed
+    //    prefill over its bound) must fail Evaluation::failures even though known-defect matching
+    //    is off.
     let cmp_emu = Comparison {
         gate_mode: GateMode::Emulated,
         ..cmp_shadow
@@ -1459,6 +1502,8 @@ fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
         |_, _, g| {
             device(g);
             g.precision = Some(mixed_report.clone());
+            let rows = 0..g.positions.len();
+            switched::boost_top_token(g, rows);
         },
         |_| f32_emu(),
         &mut |_| {},
@@ -1468,7 +1513,7 @@ fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
         eval_emu_fail
             .bound_failures
             .iter()
-            .any(|f| f.contains("mixed Linear")),
+            .any(|f| f.contains("[F32]: kl_max")),
         "deep GateMode::Emulated must surface shadow failures: {:?}",
         eval_emu_fail.bound_failures
     );
@@ -2186,12 +2231,11 @@ fn gpu_seam_tolerance_precision_nocoopmat_reports_no_f16_operand() {
     }
 }
 
-/// A configuration known to mix data types in a phase reports it: gemma-3-1b with the fp32
-/// K-quant decode GEMV forced on (`gemv.kq_fma`, `docs/backlog.md` B-PRECISION-MIXED) runs its
-/// K-quant decode Linears on the fp32 GEMVs while its Q5_0 Linears, whose rows are not whole
-/// K-quant superblocks, keep the int8 GEMV, so its decode is mixed, with both classes among the
-/// decode Linears' data types. Skipped with a printed line on a device whose decode runs no
-/// int8 kernel at all.
+/// A configuration known to mix data types in a phase reports it: gemma-3-1b with the fp32 K-quant
+/// decode GEMV forced on (`gemv.kq_fma`) runs its K-quant decode Linears on the fp32 GEMVs while
+/// its Q5_0 Linears, whose rows are not whole K-quant superblocks, keep the int8 GEMV, so its
+/// decode is mixed, with both classes among the decode Linears' data types. Skipped with a printed
+/// line on a device whose decode runs no int8 kernel at all.
 #[test]
 #[ignore = "needs gemma-3-1b-it Q4_K_M and a Vulkan GPU"]
 fn gpu_seam_tolerance_precision_reports_a_mixed_decode() {

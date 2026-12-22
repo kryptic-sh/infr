@@ -924,9 +924,8 @@ impl<'a> Reference<'a> {
             ShadowClass::near_tie_for_phase(report, OffsetPhase::Prefill),
             ShadowClass::near_tie_for_phase(report, OffsetPhase::Decode),
         );
-        let route_share = ShadowClass::route_near_tie_share(report);
         match table(report) {
-            Ok(e) => self.emulated_scored(r, reference_run, g, e, kv, near, route_share),
+            Ok(e) => self.emulated_scored(r, reference_run, g, e, kv, near, report),
             Err(refusal) => Ok(EmulatedOutcome::NotEmulated(format!(
                 "the report is refused: {refusal}"
             ))),
@@ -994,8 +993,8 @@ impl<'a> Reference<'a> {
 
     /// [`emulated_outcome`](Self::emulated_outcome) for the table `emulation`, run at `g`'s graph
     /// shape through the oracle (so through the cache, keyed by the table). `near` is
-    /// `(near_first, near_prefill, near_decode)` and `route_share` is the MoE routing near-tie
-    /// multiple of `1 / n_experts`.
+    /// `(near_first, near_prefill, near_decode)`; `report` decides the MoE routing near ties
+    /// ([`shadow::route_score`]).
     ///
     /// `emulation` is run in every [`SumOrder`] (each cached under its own key; `emulation`'s own
     /// order is replaced). The [`Forward`](SumOrder::Forward) run is the one the GPU run is
@@ -1018,7 +1017,7 @@ impl<'a> Reference<'a> {
         emulation: Emulation,
         kv: Option<(&str, &str)>,
         (near_first, near_prefill, near_decode): (f64, f64, f64),
-        route_share: f64,
+        report: &PrecisionReport,
     ) -> Result<EmulatedOutcome> {
         let steps = r.positions.len() - r.prefill_rows;
         let head = self.case.head(&r.seq[..r.seq.len() - steps]);
@@ -1055,11 +1054,13 @@ impl<'a> Reference<'a> {
         let offset = try_score_phases(reference_run, run, near_first, near_prefill, near_decode)
             .map_err(|e| anyhow!("the emulated reference offset cannot be scored: {e}"))?;
         let routing = match (&run.routing, &g.routing) {
-            (Some(emu_r), Some(_)) => {
+            (Some(emu_r), Some(got)) => {
                 anyhow::ensure!(emu_r.n_expert > 0, "emulated routing reported 0 experts");
-                let near_route = route_share / emu_r.n_expert as f64;
-                score_routing(run, g, near_route)
-                    .map_err(|e| anyhow!("the emulated routing cannot be scored: {e}"))?
+                let mut s =
+                    shadow::route_score(report, emu_r.n_expert, &g.positions, g.prefill_rows);
+                s.add(emu_r, got)
+                    .map_err(|e| anyhow!("the emulated routing cannot be scored: {e}"))?;
+                Some(s)
             }
             (None, None) => None,
             (Some(_), None) => {
@@ -1153,7 +1154,7 @@ pub enum GateMode {
     TableWithShadow,
     /// Gate each run against its emulated CPU reference using plan 23 S7's data-type bounds
     /// (used under opt-in YaRN, whose attention gain is not in `TABLE`). Non-YaRN `TABLE` row
-    /// bounds do not fail the verdict; S7 shadow failures, mixed phases, vacuous emulated checks,
+    /// bounds do not fail the verdict; S7 shadow failures, vacuous emulated checks,
     /// and missing emulation when a precision report is present do. On a switched device
     /// ([`switch_over::SWITCHED_DEVICES`]) every prompt that is not emulated fails, with or
     /// without a report, unless a known-defect entry accounts for it and another prompt of the run
@@ -1278,7 +1279,7 @@ pub struct Evaluation {
     pub failures: Vec<String>,
     /// The part of `failures` that is a model's row compared with a bound: a metric past its
     /// limit, or an expert selection off the reference's; and, where the shadow gate binds
-    /// ([`GateMode`]), a shadow bound, mixed-phase or routing failure, which on a switched
+    /// ([`GateMode`]), a shadow bound or routing failure, which on a switched
     /// device replaces the row's. Nothing else is in it.
     pub bound_failures: Vec<String>,
     /// What the evaluation could not exercise on this model or device, described: a pass says
@@ -1823,8 +1824,8 @@ impl Verdict {
 
     /// The part of [`Verdict::failures`] that is a comparison with a bound: a metric of a run
     /// past its row's limit (or past plan 23 S7's emulated shadow bound where the shadow gate
-    /// binds, [`GateMode`], which on a switched device replaces the row's), a mixed phase where
-    /// it binds, an expert selection off the reference's, or a greedy token off the reference's.
+    /// binds, [`GateMode`], which on a switched device replaces the row's), an expert selection
+    /// off the reference's, or a greedy token off the reference's.
     /// The greedy token rule binds on every device: it is a rule on chosen tokens with no
     /// counterpart in the shadow gate, and it takes its margin from the `TABLE` row.
     pub fn bound_failures(&self) -> Vec<String> {
@@ -1857,7 +1858,7 @@ impl Verdict {
     }
 
     /// Stale plan 23 S8 known-defect entries across every run of this verdict (entries applicable
-    /// to `(model, config, env)` whose run no longer mixed or no longer failed).
+    /// to `(model, config, env)` whose run no longer failed).
     pub fn stale_known_defects(&self) -> Vec<String> {
         self.forced
             .runs

@@ -445,7 +445,15 @@ fn the_gate_scores_the_emulated_reference_beside_the_f32_one() {
     let near = (0.05, 0.05);
     let plain = gate::try_score(r, &g, near.0, near.1).unwrap();
     let scored = |table: Emulation| match reference
-        .emulated_scored(r, r, &g, table, None, (near.1, near.0, near.0), 0.25)
+        .emulated_scored(
+            r,
+            r,
+            &g,
+            table,
+            None,
+            (near.1, near.0, near.0),
+            &PrecisionReport::default(),
+        )
         .expect("an emulated run")
     {
         EmulatedOutcome::Scored { scored, .. } => scored,
@@ -717,6 +725,11 @@ fn a_deep_case_skips_emulation_by_default_and_scores_when_opted_in() {
     assert!(logged.contains("floor_rows: lifted="), "{logged}");
 }
 
+/// The report a run stood in for a GPU's carries.
+fn report_of(run: &ForcedLogits) -> &PrecisionReport {
+    run.precision.as_ref().expect("a run with a report")
+}
+
 /// `Reference::emulated_scored`'s wiring, on a small synthetic model: it runs the table in every
 /// order of [`SumOrder::ALL`] (each its own cache entry), scores the GPU run against the
 /// `Forward` one only, gives every scored row a floor, and the floor is what the shadow verdict
@@ -733,7 +746,7 @@ fn the_emulated_reference_runs_every_order_and_its_floor_reaches_the_verdict() {
     let near = (0.05, 0.05, 0.05);
     let table = || rounding_table(Round::F16);
     let EmulatedOutcome::Scored { scored, floor, .. } = reference
-        .emulated_scored(r, r, &g, table(), None, near, 0.25)
+        .emulated_scored(r, r, &g, table(), None, near, report_of(&g))
         .expect("an emulated run")
     else {
         panic!("not emulated");
@@ -877,7 +890,7 @@ fn a_verify_mismatch_on_an_emulated_entry_fails_the_run() {
     let g = gate::forced(&case.model, ForcedOn::Cpu, |_| {}, r).expect("a forced cpu run");
     let greedy: Vec<_> = cache.entries();
     reference
-        .emulated_scored(r, r, &g, table(), None, near, 0.25)
+        .emulated_scored(r, r, &g, table(), None, near, &PrecisionReport::default())
         .expect("the entry is stored");
     let stored: Vec<_> = cache
         .entries()
@@ -890,7 +903,8 @@ fn a_verify_mismatch_on_an_emulated_entry_fails_the_run() {
         tamper(entry);
     }
     // On, the first served emulated entry is recomputed and compared: the canary fails too.
-    let canary = reference.emulated_scored(r, r, &g, table(), None, near, 0.25);
+    let canary =
+        reference.emulated_scored(r, r, &g, table(), None, near, &PrecisionReport::default());
     assert!(
         format!("{:#}", canary.expect_err("a tampered entry was served")).contains("canary"),
         "the canary"
@@ -905,7 +919,7 @@ fn a_verify_mismatch_on_an_emulated_entry_fails_the_run() {
             table(),
             None,
             near,
-            0.25,
+            &PrecisionReport::default(),
         )
         .expect_err("verify let a tampered emulated entry through");
     assert!(format!("{e:#}").contains("verify"), "{e:#}");
@@ -1023,7 +1037,7 @@ fn quantized_kv_runs_compute_no_extra_orders_and_float_or_int8_runs_every_order(
             ..cpu
         };
         let EmulatedOutcome::Scored { floor, .. } = reference
-            .emulated_scored(r, r, &g, table(), None, near, 0.25)
+            .emulated_scored(r, r, &g, table(), None, near, report_of(&g))
             .expect("an emulated run")
         else {
             panic!("not emulated");
@@ -1054,7 +1068,7 @@ fn verify_fails_on_a_tampered_entry_of_a_non_forward_order() {
     let r = &reference.runs[1];
     let g = gate::forced(&case.model, ForcedOn::Cpu, |_| {}, r).expect("a forced cpu run");
     reference
-        .emulated_scored(r, r, &g, table(), None, near, 0.25)
+        .emulated_scored(r, r, &g, table(), None, near, &PrecisionReport::default())
         .expect("every order is stored");
     // The emulated entries were stored in `SumOrder::ALL` order, after the greedy ones.
     let stored: Vec<String> = lines
@@ -1087,7 +1101,8 @@ fn verify_fails_on_a_tampered_entry_of_a_non_forward_order() {
         let (cache, _) = open(&root, FP, Mode::Verify);
         let reference = Reference::cached(&case, &cache).unwrap();
         let r = &reference.runs[1];
-        let out = reference.emulated_scored(r, r, &g, table(), None, near, 0.25);
+        let out =
+            reference.emulated_scored(r, r, &g, table(), None, near, &PrecisionReport::default());
         if expect_ok {
             out.expect("an untouched cache verifies");
         } else {

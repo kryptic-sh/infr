@@ -89,11 +89,10 @@ are in `AGENTS.md`.
 - **infr-linux-intel-xe1-mx550** (office-infr in older text; Intel Xe1 ANV +
   NVIDIA MX550): works only on Intel/NVIDIA kernels and plan 41 (owner,
   2026-12-15 and 2026-12-21). Queue, in order: plan 23's S9 for its two GPUs,
-  which stops `TABLE` binding on a switched card (`intel/exl3-emulated-graph`;
-  what is left is its GPU runs and red proofs); the short Bonsai turns on the
-  Xe1 (`B-XE1-MX550-BEAT-LLAMA`, Slice 17); `B-QWEN35-KQ-WARP-DECODE-MIXED`,
-  `B-QWEN35-MX550-Q8_0-PREFILL-MIXED` and `B-EXP-KQ-WARP-INT8`; plan 43's M19
-  and M16. Kept for plan 41 S1: `office/xe1-localize`
+  which stops `TABLE` binding on a switched card (`intel/tolerance-stack`; what
+  is left is its GPU runs); the short Bonsai turns on the Xe1
+  (`B-XE1-MX550-BEAT-LLAMA`, Slice 17); `B-EXP-KQ-WARP-INT8`; plan 43's M19 and
+  M16. Kept for plan 41 S1: `office/xe1-localize`
   (`B-EMU-GPU-REDUCTION-ORDERS`).
 - **infr-windows-9060xt** (windows-9060xt-infr in older text; RX 9060 XT +
   Raphael, AMD Windows). Queue, in order: the Bonsai slices in the order
@@ -1291,10 +1290,10 @@ Recorded in `docs/testing/gpu-tolerance.md`, "Shadow sweeps by device".
 **Still open for the XTX and the iGPU:** the XTX has no ERNIE-Q4 entries left
 and the `-rdna4` entries are unchanged. Still unentered are Raphael's ERNIE-Q4
 cells (the `Vulkan1` runs) and the XTX's and Raphael's LFM3-Q4 and Qwen3.5 cells
-(the mixed-phase and `NotEmulated` families of that subsection). When those are
-entered, rewrite the RDNA4 entries' `note` strings: they say the model has never
-been run on another device and wait on a cross-check on Linux RADV (XTX, Raphael
-iGPU), which the 2026-12-13 runs answered.
+(the `NotEmulated` family of that subsection, and any numeric miss). When those
+are entered, rewrite the RDNA4 entries' `note` strings: they say the model has
+never been run on another device and wait on a cross-check on Linux RADV (XTX,
+Raphael iGPU), which the 2026-12-13 runs answered.
 
 **Still owed for S7:**
 
@@ -1356,7 +1355,8 @@ and decode throughput was not measured.
    carries `gemm.quant_coopmat` and `gemm.coopmat_fresh_acc` (`RunEnv`,
    `DeviceScope::Targeted`). The three `lfm3-q4` `gpu-float`, `gpu-float-ub32`
    and `gpu-float-static` prompt 0 first `kl_mean` `-nofa` entries (2.8232e-5
-   over 2.0000e-5, emulated offset 4.5143e-6; they replaced the entries the
+   over the shadow bound, 1.1286e-5 since a mixed phase is held to its strictest
+   type, emulated offset 4.5143e-6; they replaced the entries the
    `radv-rdna4-coopmat-fresh-acc` row closed) apply only with the row overridden
    off (`INFR_TUNE=gemm.coopmat_fresh_acc=false`) and `gemm.quant_coopmat` on;
    the replay check is
@@ -3722,41 +3722,6 @@ that a "no unit" kernel really does no arithmetic. Options: classify
 multiply-accumulate in the scan (a heuristic over `fma(`, `*` and `+=` in loops,
 noisy), or leave it to the harness and the reviewer. Not decided.
 
-### B-QWEN35-KQ-WARP-DECODE-MIXED — Int8 phases mix F32 and Int8 where `gemv.kq_warp` is on (2026-12-20)
-
-On Intel Xe1 (Mesa ANV) and the NVIDIA MX550 the `gemv.kq_warp` rows put the
-one-row Q4_K and Q6_K Linears on the F32 `native_gemv_kq_warp_*`, so the gate
-reports mixed phases: Qwen3.5-0.8B decode, gemma-3-1b decode, and the `gpu-ub32`
-prompt 1 prefill tail of Qwen3-0.6B, Qwen3-1.7B and Qwen3.5-0.8B. The
-`qwen35-0.8b-*-int8-decode-mixed-*` and the Qwen
-`*-gpu-ub32-int8-prefill-mixed-*` entries in
-`crates/infr-llama/src/tolerance/known_defects/defects.rs` hold the observed
-sets as bookkeeping, not a fix; the `gemma3-1b-*int8-decode-mixed-*` entries are
-filed under `B-PLAN23-S7-FINDINGS`. The int8 build of the GEMV
-(`gemv.kq_warp_act = exp_int8`) clears the mix but is experimental: it fails
-gemma3's accuracy and buys no speed there (`docs/kernel-tuning.md`,
-`B-EXP-KQ-WARP-INT8`).
-
-**Open:** accept the mix as known, or find another route that keeps `kq_warp`'s
-speed with int8 Linears.
-
-### B-QWEN35-MX550-Q8_0-PREFILL-MIXED — Qwen3.5-0.8B prefill mixes F32 `native_q8_0` with int8 on the MX550 (2026-12-21)
-
-On the MX550, Qwen3.5-0.8B prefill mixes F32 `native_q8_0` with Int8/b32
-`gemm_mmq` on prompts 1 and 2, for `gpu` and `gpu-ub32`, with
-`gemv.kq_warp_act = f32` (the default, so this is what ships). Both
-configurations are held as known defects by their `qwen35-0.8b` prefill-mixed
-`-mx550` entries. Evidence: `gpu_seam_tolerance_qwen35` with
-`INFR_TOL_REFCACHE=on` on the office-infr machine's MX550 (`Vulkan1`, NVIDIA
-proprietary), 2026-12-21, passed its table and printed for `gpu` prompt 1
-`FAIL: prefill [Int8]: mixed Linear data types (F32 Int8/b32; kernels: native_q8_0=F32, native_gemm_mmq_q4k_streamed=Int8/b32, native_gemm_mmq_q5k=Int8/b32, native_gemm_mmq_q6k_streamed=Int8/b32)`,
-on a pre-rename build whose kernel sources equal those of the commit that added
-the `exp_native_gemv_kq_warp_*` kernels, apart from the `exp_` rename and
-comment-only edits.
-
-Open: diagnose why the `q8_0` tensors take the F32 `native_q8_0` GEMV in
-prefill, then route them int8 or accept the mix.
-
 ### B-FLOAT-TILE-32-PARKED — the float prefill tile's five new formats are written, not finished (2026-12-22)
 
 Branch `rdna3-linux/float-tile-32`, one unreviewed commit on
@@ -3807,52 +3772,12 @@ The tolerance gate at `d74f845f` (plan 43 M4) on the RX 7900 XTX (RADV, Mesa
 26.3.2, default tuning) logs these `UNEXPECTED` shadow verdicts. Only logged
 today; each fails once the card is in `SWITCHED_DEVICES` (plan 23 S9).
 
-- **"mixed Linear data types" in prefill**, F16-operand GEMMs beside F32 or
-  Int8/b32 tails, or both: Qwen3-0.6B, ERNIE-0.3B Q4 and Ternary-Bonsai-2-2B
-  `Q2_0` and `PQ2_0` (`gpu`, `gpu-ub32`, and all but ERNIE also
-  `gpu-float-ub32`), Ternary-Bonsai-2-2B `PTQ1_0` (`gpu-ub32`), Qwen3-1.7B
-  (`gpu-float-ub32`), and LFM3 and Qwen3.5-0.8B (every int8 and float
-  configuration with coopmat on). `B-RDNA4-RADV-QWEN3-PREFILL-MIXED` is the same
-  gap on RDNA4.
 - **ERNIE-0.3B Q4 `gpu` and `gpu-ub32` decode:** `kl_max` 1.8416e-2 at position
   36 over 1.7472e-2, emulated offset 6.9887e-3. Not diagnosed. It is an Int8
   decode, so rerun it once plan 41's S0b and S1 emulate the lane order.
 
-**Left:** Gemma-3 and the MoE models, which that run did not score; the mixed
-phases, which both AMD generations need before they can switch: a mixed phase
-passes when it is inside the strictest bound among its types, and the mix is
-still printed (owner, 2026-12-22; replaces plan 23's rule that it always fails;
-infr-linux-intel-xe1-mx550 builds it on its S9 stack). Then the ERNIE decode.
-The float configurations of LFM3 and Qwen3.5 mix on every prompt, so it is not
-only a short-last-chunk effect there.
-
-### B-RDNA4-RADV-QWEN3-PREFILL-MIXED — Qwen3-0.6B prefill mixes data types on the RX 9060 XT, only logged today (2026-12-22)
-
-`gpu_seam_tolerance_qwen3` on the RX 9060 XT (RADV, Mesa 26.3.1, default tuning)
-logs four `UNEXPECTED` shadow verdicts, "mixed Linear data types", all in the
-prefill of `Qwen3-0.6B-Q4_K_M.gguf`:
-
-- `gpu` and `gpu-ub32`, prompt 0 (12 tokens): the F16-operand
-  `native_gemm_warp_q6k_n128_ag_bm16_fa` beside the Int8/b32
-  `native_mmv_mrow_q4k_m16` and `native_mmv_mrow_q6k_m16`. The XTX shows the
-  same pattern (`B-INT8-FLOOR-GPU-SPREAD`, its last paragraph).
-- `gpu-ub32`, prompt 1: F32 `native_q4k_rm2_reg` and `native_q4k_rm2_reg_res`,
-  F16-operand `native_gemm_warp_q4k_sk_ag_fa`, `native_gemm_warp_q6k_n128_ag_fa`
-  and `native_gemm_warp_q6k_sk_ag_fa`, and Int8/b32 `native_mmv_mrow_q6k_m4_res`
-  and `native_mmv_mrow_q6k_o4_m4`.
-- `gpu-float-ub32`, prompt 1: F32 `native_q4k_rm2_reg`,
-  `native_q4k_rm2_reg_res`, `native_q6k`, `native_q6k_res` and `native_q6k_rm2`
-  beside the same three F16-operand GEMMs.
-
-The lines are identical at `72848e70` and `d74f845f`, before and after plan 43
-M4. The test passes its bounds; under `GateMode::TableWithShadow` these lines do
-not fail it. On prompt 1 the mix probably comes from the short last chunk, as in
-`B-PRECISION-MIXED`; that was not traced here.
-
-To do, before RDNA4 RADV is switched (`B-PLAN23-S9-SWITCH-OVER`), since an
-unscored phase then fails: route each phase to one data type, or enter each cell
-as a known defect. The card's other models have mixed phases too
-(`docs/testing/gpu-tolerance.md`, "Mixed phases, by model").
+**Left:** Gemma-3 and the MoE models, which that run did not score, and the
+ERNIE decode.
 
 ### B-EXP-KQ-WARP-INT8 — make the experimental int8 `kq_warp` GEMV worth turning on (2026-12-22)
 
@@ -3892,100 +3817,6 @@ first, then two directions.
   weight's residency, so a streamed weight declines the f32 K-quant tile on an
   MTP-verify graph (the safe side). The caller must pass residency down before
   `exp_int8` loses its prefix.
-
-### B-MROW-MAX-OUT-F-TAIL-MIXED — ERNIE-0.3B's 3-row tail takes an F32 LM head (2026-12-21)
-
-ERNIE-4.5-0.3B's prompt 1 `gpu-ub32` prefill tail (3 rows after the 32-row
-chunk) mixes data types on the Intel Xe1 and the NVIDIA MX550: one Q6_K Linear
-runs F32 `native_mrow_q6k` beside the int8 kernels. The Linear is the tied Q6_K
-LM head (`out_f` 103424). It fails `mmv_gate` on `mmv_mrow.max_out_f`
-(default 65536) in `mrow_arm` and takes `MrowArm::F32`. Confirmed on the Xe1
-(`Vulkan0`): a run with `INFR_TUNE=mmv_mrow.max_out_f=1000000` on main
-`04ab732c`, `INFR_TOL_REFCACHE=on`, reported that cell's prefill as Int8 only
-and passed with 0 UNEXPECTED. The ceiling is deliberate (it keeps vocab-sized
-heads off the int8 multi-row GEMV). It is a shared default, not a device row, so
-other cards in the bucket are expected to mix too (unmeasured). The
-`ernie-0.3b-q4-gpu-ub32-int8-prefill-mixed-xe1` and `-mx550` entries in
-`crates/infr-llama/src/tolerance/known_defects/defects.rs` are held to
-integrated Xe1 under ANV and to the MX550 until this is decided; the Xe1's exact
-set also needs the integrated-only `gemm.mmq_lo` row. Not run on the MX550 with
-the ceiling lifted.
-
-**Decision it waits on:**
-
-- (a) Keep the ceiling and hold ERNIE's tail as known. Costs nothing, keeps the
-  mixed phase.
-- (b) Lift the ceiling for `m >= 2` tails only. Removes the mix; needs a
-  precision and a perf check on vocab-wide heads (the ceiling exists for a
-  measured reason) and the MX550 run above.
-- (c) Route a multi-row vocab-wide head to the int8 GEMM tier instead. Most
-  work, keeps the GEMV off wide heads.
-
-### B-PRECISION-MIXED — gate configurations whose phases mix data types (2026-12-01)
-
-Plan 23 S1's precision report (`docs/testing/gpu-tolerance.md`, "The precision
-report") over every configuration the gate runs (`gate::runs_for`), from
-`measure_precision` on all three gate prompts with four decode steps, short
-prompts only (no deep case was inventoried). Per plan 23 a phase whose Linears
-mix data types is a known defect: S5 lists these, S6 fails them. Report only:
-nothing here changed a bound or a verdict.
-
-Measured on the Windows box, 2026-12-01: Vulkan0 RX 7900 XTX and Vulkan1 Raphael
-iGPU, both on the AMD Windows driver. The per-configuration table is in
-`docs/testing/gpu-tolerance.md`, "The precision report".
-
-The mixed phases, with the Linear kernels of each data type the report named:
-
-- **Shipped int8 decode, both models, both devices**: f32 dequant GEMVs
-  (`native_q4k_rm2_reg`, `native_q6k`; on gemma-3 also `native_q5_0`,
-  `native_q8_0`) beside the int8 GEMVs (`native_mmv_mrow_*`). On 2026-12-01 the
-  f32 ones were, per `8bef1c62`'s result, the `mmv_mw.min_elems` floor, 2 Mi
-  elements then (such as Qwen3-0.6B's 1024 by 1024 K and V projections), and for
-  gemma-3's Q8_0 also `mmv_mw.decode_int8` off (on since `dcf4d07a`,
-  2026-12-05). `8bef1c62` (2026-12-17) set the floor to 0 and records the mix
-  cleared on RDNA2 and RDNA3 RADV, with seam tolerance verified on Vulkan0 and
-  Vulkan1; its four RADV decode entries (`gemma3-1b-gpu-decode-mixed`,
-  `gemma3-1b-gpu-ub32-decode-mixed`, `qwen3-0.6b-gpu-decode-mixed-radv`,
-  `qwen3-0.6b-gpu-ub32-decode-mixed-radv`) now match only `AmdRdna4` with
-  coopmat, where the mix is the deliberate `radv-rdna4-q4k-decode-float` row.
-  Open: the AMD Windows `*-decode-mixed-*-win` entries were recorded on
-  2026-12-13 (`066da464`), before `8bef1c62`, and are not re-run.
-- **Qwen3-0.6B `gpu-ub32` prefill, both devices, and `gpu-float-ub32` prefill on
-  the RX 7900 XTX**: the same f32 GEMVs (`native_q4k_rm2_reg`, `native_q6k`, and
-  their `_res`/`_rm2` builds in the float run) beside the int8 or
-  cooperative-matrix GEMMs, from the 1-row tail of a 32-row chunk. On RADV that
-  tail is now the Int8 `mmv_mrow` in `gpu-ub32` (`8bef1c62`: `mmv_mrow.min_m` 2,
-  `min_elems` 0) and an F32 GEMV in `gpu-float-ub32` (the note on the
-  `*-gpu-float-ub32-tail-conflict*` entries), and `1f858fd2` (2026-12-20) re-ran
-  both on the RX 7900 XTX and Raphael and retired their refusals there. The RX
-  9060 XT rerun at `72848e70` retired Qwen3-0.6B's on RDNA4 RADV; Qwen3-1.7B's
-  `-rdna4` entries stay until its rerun. Open: the AMD Windows driver was not
-  re-run for either; the other driver classes are tracked under
-  B-PRECISION-S2-GAPS (the per-forward emulation bullet).
-- **gemma-3-1b `gpu` and `gpu-ub32` prefill on the RX 7900 XTX**: the
-  cooperative-matrix GEMMs for the Q5_0 and Q8_0 Linears
-  (`native_gemm_warp_q5_0*`, `native_gemm_warp_q8_0*`, F16 operands) beside the
-  int8 cooperative-matrix GEMMs for Q4_K and Q6_K (`native_gemm_i8cm_q4k_m`,
-  `native_gemm_i8cm_q6k_m`). The Int8 row is held to a prefill whose q/k/v,
-  gate/up and head Linears do not run int8 there.
-- **Forced `gemv.kq_fma` on gemma-3-1b** (the test
-  `gpu_seam_tolerance_precision_reports_a_mixed_decode`): decode
-  `native_gemv_kq_fma_q4k*`/`_q6k*` and `native_q5_0`/`native_q8_0` (F32) beside
-  `native_mmv_mrow_q5_0_o4_m4` (Int8) on both devices; on the RX 7900 XTX its
-  prefill is the mixed one above.
-
-By code reading only, to confirm on that device (plan 23's expected list):
-`gemv.kq_fma` decode on devices whose int8 dot is not accelerated (it is on by
-default there: K-quant decode Linears on f32, the rest int8; the RX 580 class
-and any device the tuning table marks so), and possibly the RDNA4 Windows int8
-cooperative-matrix row. The RX 9060 XT RADV Q4_K float-decode row is measured:
-`docs/testing/gpu-tolerance.md`, "linux-9060xt: RX 9060 XT RADV (2026-12-12)",
-"Mixed phases, by model". Not inventoried: the deep (16K) cases, whose attention
-may take other kernels; routed-expert models (whose f32 router was exempted by
-declaration in plan 23 S5i on 2026-12-10; on RX 7900 XTX, Qwen3-30B-A3B Q4_K_M
-shipped prefill still mixes `F16-operand` dense projections with
-`Int8/b32-outlier` experts, while with `coopmat=false` prefill reports `Int8`
-unmixed with `router F32`).
 
 ### B-TEST-SUITE-CPU-BOUND — the workspace suite's wall time is set by its CPU work, not its slowest test (2026-12-01)
 
@@ -9179,9 +9010,13 @@ Not covered: on the RX 9060 XT (RDNA4 RADV, Linux) ERNIE-Q4's Int8 decode does
 not overrun (kl_max `8.3e-4` to `1.5e-3`, floor `9e-4` to `1.1e-3`, bound
 `1.0e-2` to `2.6e-2`, `lifted=0`), so the floor is exercised there only as a
 no-op; the XTX (`Vulkan0`) is where it lifts a row
-(`docs/testing/gpu-tolerance.md`, "The precision report", the masking case). The
-Int8 phases of every Q4_K_M model measured here mix F32 and Int8 Linears on
-RADV, so the planted test judges the metrics and sets the mixed failure aside.
+(`docs/testing/gpu-tolerance.md`, "The precision report", the masking case).
+`8bef1c62` cleared the decode mix of F32 and Int8 Linears on RDNA2 and RDNA3
+RADV; RDNA4 still has it by the `radv-rdna4-q4k-decode-float` row, and such a
+phase is held to the F32 bounds. ERNIE-Q4's decode is recorded as mixed on every
+`gpu` prompt there, so the planted test's ERNIE arm has an Int8-class phase on
+that card only if a prefill of it is pure Int8; if none is,
+`demonstrate_shadow`'s `int8 > 0` assertion goes red. Not run.
 
 **Kv8 and FP8:** what would settle Kv8 is a measurement of the spread on the
 cells that fail today (the RDNA3 `qwen3-0.6b-kv-q8-float-decode-kl-rdna3` entry)
@@ -9275,6 +9110,10 @@ other device an `UNEXPECTED` line is logged and the run stays green, so a cell
 the `TABLE` row allows, or a known-defect entry with too low a ceiling or too
 narrow a scope, goes unseen there.
 
+No device, the two switched cards included, has been swept since a phase that
+mixes data types became held to the strictest of its types' bounds (2026-12-22),
+so numeric cells may newly fail.
+
 Open, each a sweep of the device and then its `SWITCHED_DEVICES` entry:
 
 - RDNA2 and RDNA3 under RADV (Raphael, RX 7900 XTX): also blocked on
@@ -9295,12 +9134,9 @@ first, confirming that the emulated reference now builds the native graphs
 (`GraphShape::native_exl3`): a run with no prompt emulated and scored fails. The
 deep cases (`gpu_deep_tolerance_*`) have no shadow sweep there either, and check
 no known defects: a deep defect needs a depth-scoped entry, which the table
-cannot express yet. The `gpu` decode mixing Linear data types on gemma-3-1b and
-Qwen3.5-0.8B is a known short-prompt defect on both cards, so
-`gpu_deep_tolerance_gemma3` and `gpu_deep_tolerance_qwen35` are expected to fail
-there if the same kernels run at depth. Each unexpected cell is fixed or
-entered, and an entry for a deep run has to be scoped to depth, because the
-short-prompt entries excuse nothing there. The `gpu_planted_*` and
+cannot express yet. Each unexpected cell is fixed or entered, and an entry for a
+deep run has to be scoped to depth, because the short-prompt entries excuse
+nothing there. The `gpu_planted_*` and
 `gpu_seam_tolerance_goes_red_on_a_scaled_weight` tests are owed a run on both,
 to show the shadow gate catches what the rows did.
 

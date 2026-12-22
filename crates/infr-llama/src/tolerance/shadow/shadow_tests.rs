@@ -2,7 +2,7 @@ use super::*;
 use crate::seam::Routing;
 use crate::tolerance::metrics::RowScore;
 use infr_core::precision::{
-    Acc, Act, DispatchTag, Int8Block, Int8Quant, Int8Variant, MinSum, OpRole, Part, Phase,
+    Acc, Act, DispatchTag, Int8Act, Int8Block, Int8Quant, Int8Variant, MinSum, OpRole, Part, Phase,
     Precision, QRound, ScaleType, Weight,
 };
 use infr_cpu::emulation::SumOrder;
@@ -272,7 +272,7 @@ fn shadow_gate_passes_in_bound_and_fails_every_violation() {
     assert!(fail_top1.is_fail());
     assert!(fail_top1.reasons().iter().any(|r| r.contains("top-1")));
 
-    // 5. Mixed Linear data types inside one phase fails (even at zero KL).
+    // 5. Mixed Linear data types inside one phase are no failure of their own.
     let mixed_rep = PrecisionReport::from_tags(
         &[
             linear_tag(Phase::Prefill, 0, Act::F32, "native_q4k"),
@@ -282,31 +282,14 @@ fn shadow_gate_passes_in_bound_and_fails_every_violation() {
         &[],
         &[],
     );
-    let fail_mixed = evaluate_prompt(
+    let ok_mixed = evaluate_prompt(
         &mixed_rep,
         &make_scored(near, near, 0.0, true),
         &zero_off,
         None,
         None,
     );
-    assert!(fail_mixed.is_fail());
-    assert!(
-        fail_mixed
-            .reasons()
-            .iter()
-            .any(|r| r.contains("mixed Linear data types") && r.contains("prefill")),
-        "{:?}",
-        fail_mixed.reasons()
-    );
-    // Prefill mixed failure is emitted once (not duplicated for both `first` and `prefill`).
-    assert_eq!(
-        fail_mixed
-            .reasons()
-            .iter()
-            .filter(|r| r.contains("mixed Linear"))
-            .count(),
-        1
-    );
+    assert!(ok_mixed.is_pass(), "{:?}", ok_mixed.reasons());
 
     // 6. MoE routing flip above uniform-share margin fails.
     let n_expert = 4usize;
@@ -1025,4 +1008,608 @@ fn unmatched_not_emulated_prompt_sets_shadow_run_status_to_fail() {
     assert_eq!(with_known.known_defects.matched_known.len(), 1);
     assert_eq!(with_known.known_defects.unexpected_not_emulated.len(), 1);
     assert!(with_known.known_defects.stale_defects.is_empty());
+}
+
+/// One Linear per activation of `prefill` and of `decode`, plus `extra`.
+fn linears_report(prefill: &[Act], decode: &[Act], extra: &[DispatchTag]) -> PrecisionReport {
+    let kernel = |act: Act| match act {
+        Act::F32 => "f32_k",
+        Act::F16 => "f16_k",
+        Act::Int8 { .. } => "int8_k",
+        _ => "other_k",
+    };
+    let tags: Vec<DispatchTag> = [(Phase::Prefill, prefill), (Phase::Decode, decode)]
+        .into_iter()
+        .flat_map(|(phase, acts)| {
+            (0u32..)
+                .zip(acts)
+                .map(move |(i, &act)| linear_tag(phase, i, act, kernel(act)))
+        })
+        .chain(extra.iter().cloned())
+        .collect();
+    PrecisionReport::from_tags(&tags, &[], &[])
+}
+
+#[test]
+fn the_class_of_a_compute_type_never_gets_finer_as_the_type_gets_coarser() {
+    let math = [
+        MathClass::F32,
+        MathClass::F16Operand,
+        MathClass::Bf16Operand,
+        MathClass::Int8,
+        MathClass::Fp8,
+    ];
+    // With `shadow_floors_cover_every_class_and_phase`, this is what makes the finest type of a
+    // mix the one with the strictest bound on every metric.
+    for kv_quant in [false, true] {
+        for pair in math.windows(2) {
+            assert!(
+                ShadowClass::from_math_and_kv(pair[0], kv_quant)
+                    <= ShadowClass::from_math_and_kv(pair[1], kv_quant),
+                "{pair:?} kv_quant={kv_quant}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_mixed_phase_takes_the_strictest_types_class_whatever_its_share_of_the_linears() {
+    let int8 = int8_act();
+    for (name, acts) in [
+        ("strict majority", [Act::F32, Act::F32, Act::F32, int8]),
+        ("one strict tail kernel", [int8, int8, int8, Act::F32]),
+    ] {
+        let report = linears_report(&acts, &[], &[]);
+        assert!(report.prefill.mixed(), "{name}");
+        for phase in [First, Prefill] {
+            assert_eq!(ShadowClass::for_phase(&report, phase), F32, "{name}");
+            assert_eq!(
+                ShadowClass::near_tie_for_phase(&report, phase),
+                floor(F32, phase).near_tie,
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_mixed_phase_over_the_strict_bound_fails_each_metric_the_loose_class_would_pass() {
+    let mixed = linears_report(&[Act::F32, int8_act()], &[], &[]);
+    let loose = linears_report(&[int8_act()], &[], &[]);
+    let strict = floor(F32, OffsetPhase::Prefill);
+    let between = (strict.near_tie + floor(Int8, OffsetPhase::Prefill).near_tie) / 2.0;
+    // The GPU's prefill KLs, and whether one more row misses the top-1 at a margin between the
+    // two classes' near ties.
+    let judge = |report: &PrecisionReport, kls: &[f64], miss: bool| {
+        let near = ShadowClass::near_tie_for_phase(report, OffsetPhase::Prefill);
+        let mut gpu = prefill_rows(near, kls);
+        if miss {
+            gpu.prefill.add(
+                kls.len(),
+                &RowScore {
+                    kl: 0.0,
+                    topk_cos: 1.0,
+                    logit_dev: 0.0,
+                    margin: between,
+                    top1_agrees: false,
+                    ref_top1_rank: 1,
+                },
+            );
+        }
+        evaluate_prompt(report, &gpu, &prefill_rows(near, &[0.0; ROWS]), None, None)
+    };
+    let mut spike = [0.0; ROWS];
+    spike[3] = strict.kl_max * 2.0;
+    let mean = [strict.kl_mean * 2.0; ROWS];
+    let zero = [0.0; ROWS];
+    for (metric, kls, miss) in [
+        ("kl_max", spike, false),
+        ("kl_mean", mean, false),
+        ("top-1", zero, true),
+    ] {
+        let v = judge(&mixed, &kls, miss);
+        assert!(v.is_fail(), "{metric}: {v:?}");
+        assert_eq!(v.reasons().len(), 1, "{metric}: {:?}", v.reasons());
+        assert!(v.reasons()[0].contains(metric), "{:?}", v.reasons());
+        let unmixed = judge(&loose, &kls, miss);
+        assert!(unmixed.is_pass(), "{metric}: {:?}", unmixed.reasons());
+    }
+}
+
+#[test]
+fn a_mix_inside_the_strict_bound_passes_and_is_printed_once_and_not_as_a_failure() {
+    let report = linears_report(&[Act::F32, int8_act()], &[Act::F32], &[]);
+    let near = |phase| ShadowClass::near_tie_for_phase(&report, phase);
+    let scored = make_scored(near(Prefill), near(Decode), 0.0, true);
+    let v = evaluate_prompt(&report, &scored, &scored, None, None);
+    assert!(v.is_pass(), "{:?}", v.reasons());
+    let [first, prefill, decode] = v.phases() else {
+        panic!("{v:?}");
+    };
+    assert!(first.mixed && prefill.mixed && !decode.mixed);
+    assert!(first.mix.is_some() && prefill.mix.is_none() && decode.mix.is_none());
+    let lines = v.format_lines("run");
+    assert_eq!(
+        lines.matches("mixed Linear data types").count(),
+        1,
+        "{lines}"
+    );
+    assert!(
+        lines.contains("(F32 Int8/b32; kernels: f32_k=F32, int8_k=Int8/b32), held to the F32"),
+        "{lines}"
+    );
+    assert!(!lines.contains("FAIL"), "{lines}");
+}
+
+#[test]
+fn a_mix_on_a_quantized_kv_cache_is_judged_as_kv8_and_takes_no_order_floor() {
+    for finer in [Act::F32, Act::F16] {
+        let report = linears_report(
+            &[finer, int8_act()],
+            &[finer, int8_act()],
+            &[kv_tag(Phase::Prefill, DType::Q8_0)],
+        );
+        for phase in OffsetPhase::ALL {
+            assert_eq!(ShadowClass::for_phase(&report, phase), Kv8, "{phase:?}");
+            assert!(!ShadowClass::phase_takes_order_floor(&report, phase));
+        }
+    }
+}
+
+#[test]
+fn a_mixed_phase_takes_its_own_types_and_an_unmixed_decode_inherits_as_before() {
+    let int8 = int8_act();
+    for (name, prefill, decode, prefill_class, decode_class) in [
+        (
+            "mixed decode after a finer unmixed prefill",
+            vec![Act::F16],
+            vec![Act::F32, int8],
+            F16Operand,
+            F32,
+        ),
+        (
+            "mixed decode after a coarser unmixed prefill",
+            vec![int8],
+            vec![Act::F32, Act::F16],
+            Int8,
+            F32,
+        ),
+        (
+            "unmixed f32 decode after a mixed prefill",
+            vec![Act::F32, int8],
+            vec![Act::F32],
+            F32,
+            Int8,
+        ),
+        (
+            "unmixed f16 decode after a mixed prefill",
+            vec![Act::F32, int8],
+            vec![Act::F16],
+            F32,
+            Int8,
+        ),
+    ] {
+        let report = linears_report(&prefill, &decode, &[]);
+        assert_eq!(
+            (
+                ShadowClass::for_phase(&report, Prefill),
+                ShadowClass::for_phase(&report, Decode)
+            ),
+            (prefill_class, decode_class),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_mixed_phase_takes_the_order_floor_only_when_every_type_of_it_does() {
+    for (other, takes) in [(int8_act(), true), (Act::Fp8, false)] {
+        let report = linears_report(&[Act::F32, other], &[], &[]);
+        assert_eq!(ShadowClass::for_phase(&report, Prefill), F32);
+        assert_eq!(
+            ShadowClass::phase_takes_order_floor(&report, Prefill),
+            takes,
+            "{other:?}"
+        );
+    }
+}
+
+/// A mixed decode's own types both take the floor, but the decode it would be unmixed inherits
+/// the prefill's `FP8`, which takes none.
+#[test]
+fn a_mixed_decode_takes_no_order_floor_after_an_fp8_prefill() {
+    for (prefill, takes) in [(Act::F32, true), (Act::Fp8, false)] {
+        let report = linears_report(&[prefill], &[Act::F32, Act::F16], &[]);
+        assert_eq!(ShadowClass::for_phase(&report, Decode), F32);
+        assert_eq!(
+            ShadowClass::phase_takes_order_floor(&report, Decode),
+            takes,
+            "{prefill:?}"
+        );
+    }
+}
+
+/// What a phase is judged by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Judged {
+    class: ShadowClass,
+    kl_max: f64,
+    kl_mean: f64,
+    near_tie: f64,
+    route_near_tie_share: f64,
+    order_floor: bool,
+}
+
+/// The rule from before a mix was allowed, frozen here with its own floors and no call into the
+/// code under test: the coarsest class the phase ran (attention included), the decode inheriting
+/// the prefill's class and quantized KV cache. The routing share was one for the whole run, the
+/// decode's, so it is that of `OffsetPhase::Decode` here whatever `phase` is asked about.
+fn coarsest_class_rule(
+    report: &PrecisionReport,
+    phase: OffsetPhase,
+    offset: Option<&RunScore>,
+) -> Judged {
+    let coarsest = |p: &PhaseMath| p.linear.iter().chain(&p.attention).map(|m| m.class()).max();
+    let quantized = |p: &PhaseMath| p.kv.contains(&DType::Q8_0);
+    let (compute, kv_quant) = match phase {
+        First | Prefill => (coarsest(&report.prefill), quantized(&report.prefill)),
+        Decode => (
+            coarsest(&report.prefill).max(coarsest(&report.decode)),
+            quantized(&report.prefill) || quantized(&report.decode),
+        ),
+    };
+    let class = match compute.unwrap_or(MathClass::F32) {
+        MathClass::Fp8 => Fp8,
+        MathClass::Int8 => Int8,
+        _ if kv_quant => Kv8,
+        MathClass::Bf16Operand => Bf16Operand,
+        MathClass::F16Operand => F16Operand,
+        MathClass::F32 => F32,
+    };
+    let (kl_max, kl_mean, near_tie, route_near_tie_share) = match (class, phase) {
+        (F32, _) => (5.0e-5, 1.0e-5, 0.25, 0.10),
+        (F16Operand, _) => (1.0e-4, 2.0e-5, 0.25, 0.25),
+        (Bf16Operand, _) => (1.0e-3, 2.0e-4, 1.00, 0.50),
+        (Kv8, First) => (1.0e-3, 5.0e-4, 1.00, 0.50),
+        (Kv8, _) => (5.0e-3, 1.0e-3, 1.00, 0.50),
+        (Int8 | Fp8, First) => (1.0e-2, 5.0e-3, 1.50, 0.50),
+        (Int8 | Fp8, _) => (1.0e-2, 2.0e-3, 1.50, 0.50),
+    };
+    let route_near_tie_share = match phase {
+        Decode => route_near_tie_share,
+        First | Prefill => coarsest_class_rule(report, Decode, None).route_near_tie_share,
+    };
+    let scaled = |v: Option<f64>, floor: f64| v.map_or(floor, |v| (v * 2.5).max(floor));
+    Judged {
+        class,
+        kl_max: scaled(offset.map(|o| o.kl.worst.value), kl_max),
+        kl_mean: scaled(offset.map(|o| o.kl.mean()), kl_mean),
+        near_tie,
+        route_near_tie_share,
+        order_floor: match class {
+            F32 | F16Operand | Bf16Operand => true,
+            Int8 => !kv_quant,
+            Kv8 | Fp8 => false,
+        },
+    }
+}
+
+/// Every set of Linear types in the prefill and in the decode (the empty one included, and two
+/// int8 quantizers, which are one class), with the KV cache quantized or not and no, f32 or f16
+/// attention in each.
+#[test]
+fn an_unmixed_phase_resolves_as_before_and_a_mixed_one_is_never_looser() {
+    let types = [
+        Math::F32,
+        Math::F16Operand,
+        Math::Bf16Operand,
+        Math::Int8(Int8Act::Block32),
+        Math::Int8(Int8Act::Block32TwoCode),
+        Math::Fp8,
+    ];
+    let mut halves = Vec::new();
+    for set in 0..1u32 << types.len() {
+        let linear: Vec<Math> = (0..types.len())
+            .filter(|i| set & (1 << i) != 0)
+            .map(|i| types[i])
+            .collect();
+        for attention in [None, Some(Math::F32), Some(Math::F16Operand)] {
+            for kv in [DType::F16, DType::Q8_0] {
+                halves.push(PhaseMath {
+                    linear: linear.clone(),
+                    attention: attention.into_iter().collect(),
+                    kv: vec![kv],
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    let offset = make_phase_score(0.25, 20, 1.0e-3, 1.0, true);
+    let (mut unmixed, mut mixed, mut tighter) = (0, 0, 0);
+    for prefill in &halves {
+        for decode in &halves {
+            let report = PrecisionReport {
+                prefill: prefill.clone(),
+                decode: decode.clone(),
+            };
+            for phase in OffsetPhase::ALL {
+                for off in [None, Some(&offset)] {
+                    let old = coarsest_class_rule(&report, phase, off);
+                    let bound = ShadowBound::from_offset(
+                        ShadowClass::for_phase(&report, phase),
+                        phase,
+                        off,
+                    );
+                    let (prefill_share, decode_share) = ShadowClass::route_near_tie_shares(&report);
+                    let new = Judged {
+                        class: bound.class,
+                        kl_max: bound.kl_max,
+                        kl_mean: bound.kl_mean,
+                        near_tie: ShadowClass::near_tie_for_phase(&report, phase),
+                        route_near_tie_share: match phase {
+                            First | Prefill => prefill_share,
+                            Decode => decode_share,
+                        },
+                        order_floor: ShadowClass::phase_takes_order_floor(&report, phase),
+                    };
+                    let mixes = match phase {
+                        First | Prefill => prefill.mixed(),
+                        Decode => decode.mixed(),
+                    };
+                    if !mixes {
+                        unmixed += 1;
+                        assert_eq!(new, old, "{phase:?}: {report:?}");
+                        continue;
+                    }
+                    mixed += 1;
+                    // The class of the finest type present (`types` is finest first), on the
+                    // phase's KV cache, the prefill's included for a decode.
+                    let (own, kv_quant) = match phase {
+                        First | Prefill => (prefill, prefill.kv.contains(&DType::Q8_0)),
+                        Decode => (
+                            decode,
+                            prefill.kv.contains(&DType::Q8_0) || decode.kv.contains(&DType::Q8_0),
+                        ),
+                    };
+                    let finest = types.iter().find(|t| own.linear.contains(t)).unwrap();
+                    let expected = match finest {
+                        Math::Fp8 => Fp8,
+                        Math::Int8(_) => Int8,
+                        _ if kv_quant => Kv8,
+                        Math::Bf16Operand => Bf16Operand,
+                        Math::F16Operand => F16Operand,
+                        Math::F32 => F32,
+                    };
+                    assert_eq!(new.class, expected, "{phase:?}: {report:?}");
+                    tighter += usize::from(new != old);
+                    assert!(
+                        new.kl_max <= old.kl_max
+                            && new.kl_mean <= old.kl_mean
+                            && new.near_tie <= old.near_tie
+                            && new.route_near_tie_share <= old.route_near_tie_share
+                            && (old.order_floor || !new.order_floor),
+                        "{phase:?}: {new:?} is looser than {old:?}: {report:?}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        unmixed > 0 && mixed > 0 && tighter > 0,
+        "{unmixed} {mixed} {tighter}"
+    );
+}
+
+/// Without F32 among a mix's types the finest one present is not F32: routers, F32-stored weights
+/// and f32 attention are not types of the mix.
+#[test]
+fn a_mix_takes_the_finest_type_of_its_own_linears_not_of_what_runs_beside_them() {
+    let half = PhaseMath {
+        linear: vec![Math::F16Operand, Math::Int8(Int8Act::Block32)],
+        attention: vec![Math::F32],
+        router: vec![Math::F32],
+        f32_weight: vec!["native_q4k"],
+        ..Default::default()
+    };
+    let report = PrecisionReport {
+        prefill: half.clone(),
+        decode: half,
+    };
+    for phase in OffsetPhase::ALL {
+        assert_eq!(
+            ShadowClass::for_phase(&report, phase),
+            F16Operand,
+            "{phase:?}"
+        );
+    }
+}
+
+#[test]
+fn a_mixed_decode_is_printed_once_and_is_no_failure() {
+    let report = linears_report(&[Act::F32], &[Act::F32, int8_act()], &[]);
+    let near = floor(F32, Prefill).near_tie;
+    let clean = make_scored(near, near, 0.0, true);
+    let verdict = evaluate_prompt(&report, &clean, &clean, None, None);
+    assert!(verdict.is_pass(), "{:?}", verdict.reasons());
+    let log = verdict.format_lines("gpu prompt 0");
+    assert_eq!(
+        log.matches("decode [F32]: mixed Linear data types").count(),
+        1,
+        "{log}"
+    );
+    assert!(
+        !log.contains("prefill [F32]: mixed") && !log.contains("FAIL"),
+        "{log}"
+    );
+}
+
+/// The verdict on a run that fed 20 positions, its logit rows at `positions` of which the first
+/// `prefill_rows` are the prefill's, whose router picks another expert at `pos` alone, by a margin
+/// of 0.08: over the F32 and F16-operand shares of 4 experts (0.025, 0.0625) and under the Int8 one
+/// (0.125).
+fn routing_verdict(
+    report: &PrecisionReport,
+    pos: usize,
+    positions: std::ops::Range<usize>,
+    prefill_rows: usize,
+) -> ShadowVerdict {
+    let n_expert = 4usize;
+    let reference = Routing {
+        layers: vec![0],
+        n_used: 1,
+        n_expert,
+        ids: vec![0; 20],
+        scores: (0..20).flat_map(|_| [0.5f32, 0.42, 0.1, 0.1]).collect(),
+    };
+    let mut test = reference.clone();
+    test.ids[pos] = 1;
+    let positions: Vec<usize> = positions.collect();
+    let mut routing = route_score(report, n_expert, &positions, prefill_rows);
+    routing.add(&reference, &test).unwrap();
+    let scored = Scored {
+        first: RunScore::new(ShadowClass::near_tie_for_phase(report, First)),
+        prefill: RunScore::new(ShadowClass::near_tie_for_phase(report, Prefill)),
+        decode: RunScore::new(ShadowClass::near_tie_for_phase(report, Decode)),
+    };
+    evaluate_prompt(report, &scored, &scored, Some(routing), None)
+}
+
+#[test]
+fn a_routing_flip_is_held_to_the_share_of_the_phase_of_its_position() {
+    let int8 = int8_act();
+    let (mix, pure_int8, pure_f32): (&[Act], &[Act], &[Act]) =
+        (&[Act::F32, int8], &[int8], &[Act::F32]);
+    // (name, prefill, decode, fails at the last prefill position, fails at the first decode one)
+    for (name, prefill, decode, at_prefill, at_decode) in [
+        (
+            "mixed prefill, inheriting decode",
+            mix,
+            pure_int8,
+            true,
+            false,
+        ),
+        (
+            "unmixed int8 prefill, mixed decode",
+            pure_int8,
+            mix,
+            false,
+            true,
+        ),
+        (
+            "unmixed f32 prefill, mixed decode",
+            pure_f32,
+            mix,
+            false,
+            true,
+        ),
+        (
+            "mixed prefill, unmixed f32 decode",
+            mix,
+            pure_f32,
+            true,
+            false,
+        ),
+        ("int8 throughout", pure_int8, pure_int8, false, false),
+        ("f32 throughout", pure_f32, pure_f32, true, true),
+    ] {
+        let report = linears_report(prefill, decode, &[]);
+        for (pos, fails) in [(9, at_prefill), (10, at_decode)] {
+            let verdict = routing_verdict(&report, pos, 0..20, 10);
+            assert_eq!(
+                verdict.is_fail(),
+                fails,
+                "{name}, position {pos}: {:?}",
+                verdict.reasons()
+            );
+            if fails {
+                assert!(verdict.reasons()[0].starts_with("routing: "), "{name}");
+            }
+        }
+    }
+    // With no prefill row the whole prompt went through per-token forwards, the decode's.
+    let report = linears_report(pure_int8, mix, &[]);
+    assert!(routing_verdict(&report, 0, 0..20, 0).is_fail());
+}
+
+#[test]
+fn a_routing_line_names_both_margins_only_when_they_differ() {
+    let int8 = int8_act();
+    let split = linears_report(&[Act::F32, int8], &[int8], &[]);
+    let log = routing_verdict(&split, 9, 0..20, 10).format_lines("gpu prompt 0");
+    assert!(
+        log.contains("near=2.5000e-2 before position 10, 1.2500e-1 from it"),
+        "{log}"
+    );
+    let one = linears_report(&[int8], &[int8], &[]);
+    let log = routing_verdict(&one, 9, 0..20, 10).format_lines("gpu prompt 0");
+    assert!(log.contains("near=1.2500e-1, widest="), "{log}");
+}
+
+/// The split is a position, not a row index: a run whose rows start at position 5 changes margins
+/// at its first decode row's position, 10, and not at its fifth position.
+#[test]
+fn the_routing_split_is_at_the_first_decode_rows_position_not_its_index() {
+    let report = linears_report(&[Act::F32, int8_act()], &[int8_act()], &[]);
+    for (pos, fails) in [(9, true), (10, false)] {
+        let verdict = routing_verdict(&report, pos, 5..20, 5);
+        assert_eq!(
+            verdict.is_fail(),
+            fails,
+            "position {pos}: {:?}",
+            verdict.reasons()
+        );
+    }
+}
+
+#[test]
+fn a_run_with_no_decode_row_is_scored_at_the_prefills_margin_alone() {
+    let report = linears_report(&[Act::F32, int8_act()], &[int8_act()], &[]);
+    let positions: Vec<usize> = (0..10).collect();
+    let routing = route_score(&report, 4, &positions, 10);
+    assert_eq!((routing.near_tie, routing.later), (0.10 / 4.0, None));
+}
+
+/// A `route_flips` failure measures its widest counted flip, not a wider one that the looser
+/// phase tolerates.
+#[test]
+fn a_routing_failure_measures_the_widest_flip_that_was_counted() {
+    let report = linears_report(&[Act::F32, int8_act()], &[int8_act()], &[]);
+    let n_expert = 4usize;
+    // Position 9, prefill (0.025): a flip 0.0625 wide is counted. Position 10, decode (0.125):
+    // one 0.09375 wide is tolerated. Every score is exact in f32.
+    let mut scores: Vec<f32> = (0..20).flat_map(|_| [0.5, 0.4375, 0.125, 0.125]).collect();
+    scores[10 * n_expert + 1] = 0.40625;
+    let reference = Routing {
+        layers: vec![0],
+        n_used: 1,
+        n_expert,
+        ids: vec![0; 20],
+        scores,
+    };
+    let mut test = reference.clone();
+    test.ids[9] = 1;
+    test.ids[10] = 1;
+    let positions: Vec<usize> = (0..20).collect();
+    let mut routing = route_score(&report, n_expert, &positions, 10);
+    routing.add(&reference, &test).unwrap();
+    assert_eq!((routing.widest_flip(), routing.misses.len()), (0.09375, 1));
+    let empty = Scored {
+        first: RunScore::new(ShadowClass::near_tie_for_phase(&report, First)),
+        prefill: RunScore::new(ShadowClass::near_tie_for_phase(&report, Prefill)),
+        decode: RunScore::new(ShadowClass::near_tie_for_phase(&report, Decode)),
+    };
+    let verdict = evaluate_prompt(&report, &empty, &empty, Some(routing), None);
+    let measured: Vec<f64> = verdict
+        .structured_failures()
+        .iter()
+        .filter_map(|f| match f {
+            ShadowFailure::Numeric {
+                metric: "route_flips",
+                measured,
+                ..
+            } => Some(*measured),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(measured, [0.0625]);
 }

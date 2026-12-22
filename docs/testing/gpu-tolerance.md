@@ -260,8 +260,9 @@ first-row split).
 For every Vulkan run the gate scores, which data type each phase actually
 computed in: plan 23's first slice, the ground the data-type bounds stand on.
 Plan 23 S7's shadow whole-model gate (`tolerance::shadow`, below) reads the
-report to classify each phase and check `mixed()`, alongside today's `TABLE`
-rows (and gates opt-in YaRN float runs directly).
+report to classify each phase (a mixed one, `mixed()`, at the strictest of its
+types' bounds), alongside today's `TABLE` rows (and gates opt-in YaRN float runs
+directly).
 
 **Where the tags come from.** The Vulkan backend tags a dispatch where it
 chooses the kernel, never from a kernel name afterwards. The adapter opens each
@@ -492,9 +493,28 @@ name or model name:
 - `decode` takes the coarsest `MathClass` across `report.prefill` and
   `report.decode` (and whether either touched a quantized KV cache), because
   decode reads the KV cache written during prefill.
-- `PhaseMath::mixed()` is checked strictly per phase (honoring S5i's declared
-  f32-router exemption and the F32-stored-weight exemption): mixing Linear data
-  types inside one phase is a shadow failure (`mixed=true`).
+- A phase whose Linears mix data types (`PhaseMath::mixed()`, honoring S5i's
+  declared f32-router exemption and the F32-stored-weight exemption) takes, for
+  every metric, the strictest bound among the types present. Each non-exempt
+  Linear's type, with the phase's KV quantization, gives a class, and the phase
+  is judged in the finest of those classes instead of the coarsest one it ran.
+  No floor below is smaller for a coarser class, so this never loosens a bound.
+  This holds for `decode` by its own Linears; an unmixed `decode` still inherits
+  from `prefill` as above. Attention, routers and F32-stored Linears do not
+  count as types present. The mix is not a failure: it is printed once per
+  prompt and phase with its types and kernels (the owner's decision, 2026-12-22:
+  "allow a mix that's accurate enough"). The offset still scales the bound, and
+  the order floor applies only when every type present takes it and so does the
+  class the phase would be judged in unmixed (a decode's includes the prefill's,
+  so an `FP8` or quantized-KV class it inherits still takes no floor).
+- On routed-expert models the routing near-tie share is per phase, split where
+  the logit rows' decode starts (`shadow::route_score`). The positions of a
+  phase that mixes take the strictest share among that phase's own types. The
+  positions of a phase that does not mix take the share of the coarsest class
+  over prefill and decode together, quantized KV cache included, whatever the
+  other phase does. The routing line names both margins and the position they
+  change at when they differ. The `TABLE` row's routing check keeps its one
+  margin.
 
 For each phase (`first`, `prefill`, `decode`), the KL bounds are the emulated
 noise floor times a single fixed multiple (`SHADOW_KL_MULTIPLE = 2.5`), clamped
@@ -731,8 +751,10 @@ prompt 2 (3 rows) on llama32-1b.
 
 The floor depends on the emulated runs alone, never the GPU run, so a GPU defect
 cannot raise its own limit; it only raises a row's limit, never lowers the
-bound. `kl_mean`, top-1, mixed phases and routing are not changed. A known
-defect's `max_measured` is held to the largest KL among the failing rows.
+bound. `kl_mean`, top-1 and routing are not changed, and a mixed phase takes the
+floor only when every type in it does and so does the class it would be judged
+in unmixed. A known defect's `max_measured` is held to the largest KL among the
+failing rows.
 
 Recorded 2026-12-13, as each machine re-judged its Int8 `kl_max` known-defect
 entries once the Int8 floor landed:
@@ -835,11 +857,11 @@ to six times the room they did. The test watchdog (`GATE_TIMEOUT`,
 `DEEP_GATE_TIMEOUT`) does not count the time spent computing CPU reference runs,
 so a cold cache does not trip it.
 
-Alongside `kl_max`, `kl_mean`, and `PhaseMath::mixed()`, the shadow gate checks
-zero top-1 disagreements above the fixed per-class near-tie margin (with
-`MIN_TOP1_SCORED` anti-vacuity across emulated prompts on `prefill` and
-`decode`), and on routed-expert models zero routing flips above the uniform
-share margin `route_near_tie_share / n_experts` (also held to `MIN_TOP1_SCORED`
+Alongside `kl_max` and `kl_mean`, the shadow gate checks zero top-1
+disagreements above the fixed per-class near-tie margin (with `MIN_TOP1_SCORED`
+anti-vacuity across emulated prompts on `prefill` and `decode`), and on
+routed-expert models zero routing flips above the uniform share margin
+`route_near_tie_share / n_experts` (also held to `MIN_TOP1_SCORED`
 anti-vacuity). Structured results live on `RunOutcome::shadow`
 (`Option<ShadowRunOutcome>`).
 
@@ -864,9 +886,9 @@ style limits should be adhered to." So on a switched card, in either mode:
 - The shadow gate holds every run, deep cases included, also for a comparison
   that asked for no emulated run.
 - What it cannot score fails unless a known-defect entry accounts for it: a
-  refused emulation, a mixed phase, a run with no precision report, a run that
-  reached no emulated verdict, a vacuous phase. Deep cases check no known
-  defects, so there every one of these fails.
+  refused emulation, a run with no precision report, a run that reached no
+  emulated verdict, a vacuous phase. Deep cases check no known defects, so there
+  every one of these fails.
 - A run with no prompt emulated and scored fails, even when known-defect entries
   account for every refusal: nothing scored it. The entries' prompts are then
   listed in `not_exercised` beside that one failure, which is not a bound
@@ -888,16 +910,16 @@ On an unswitched card:
 - `GateMode::Emulated` (selected automatically by `gate::check_cached` when
   `rope.scaling != RopeScaling::File`, i.e., opt-in YaRN): holds the run
   directly to the S7 shadow gate instead of `TABLE` rows. Any unexpected KL,
-  top-1, routing, mixing, or `MIN_TOP1_SCORED` violation, or any stale
-  known-defect entry, fails the verdict; failures matched by an applicable
-  known-defect entry are reported as `known, B-…` and do not fail the run. A
-  `NotEmulated` prompt whose precision report had inconsistent or untagged
-  dispatches fails immediately, as does a Vulkan run where zero prompts were
-  emulated (unless all `NotEmulated` prompts matched a known defect, or the run
-  is Metal `precision: None` or a deep case); Metal (`precision: None`), deep
-  cases (which do not run emulation), and an isolated conflicted prompt when
-  other prompts clear `MIN_TOP1_SCORED` are recorded in `not_exercised` rather
-  than crashing.
+  top-1, routing, or `MIN_TOP1_SCORED` violation, or any stale known-defect
+  entry, fails the verdict; failures matched by an applicable known-defect entry
+  are reported as `known, B-…` and do not fail the run. A `NotEmulated` prompt
+  whose precision report had inconsistent or untagged dispatches fails
+  immediately, as does a Vulkan run where zero prompts were emulated (unless all
+  `NotEmulated` prompts matched a known defect, or the run is Metal
+  `precision: None` or a deep case); Metal (`precision: None`), deep cases
+  (which do not run emulation), and an isolated conflicted prompt when other
+  prompts clear `MIN_TOP1_SCORED` are recorded in `not_exercised` rather than
+  crashing.
 
 **Known defects and staleness enforcement** (plan 23 S8,
 `crates/infr-llama/src/tolerance/known_defects/mod.rs`; the table is
@@ -911,10 +933,6 @@ values from `RunEnv`; a field a scope names does not match a run whose fact is
 unknown), and a narrow `DefectMatch` predicate naming its open `docs/backlog.md`
 `### B-…` heading:
 
-- `DefectMatch::MixedPhase { phase, linear_math }` matches only when `phase`
-  (`"prefill"` or `"decode"`) is mixed **and** its sorted canonical
-  `PhaseMath::linear` math names equal `linear_math` exactly (a new or wider mix
-  never matches).
 - `DefectMatch::Numeric { phase, metric, max_measured }` matches only when the
   named phase and metric (`"kl_max"`, `"kl_mean"`, `"top1"` widest miss in nats,
   or `"route_flips"`) failed shadow **and** the measured value stays finite and
@@ -934,12 +952,12 @@ shadow findings into `matched_known` (logged as `known, <backlog> (<id>)`),
 as `STALE: …`). Any entry applicable to `(model, config, env)` that matched zero
 times during the run is reported stale and fails both `GateMode::Emulated` and
 `forced::settle` on live GPU runs, so entries are removed as soon as a path
-stops mixing or stops failing. Runs with `precision: None` (Metal) and deep
-cases (`Case::tail.is_some()`) skip Vulkan known-defect staleness cleanly. CI
-tests (`known_defects_table_is_valid_and_references_open_backlog_entries` and
-its unit/integration companions) hold every entry to valid `TABLE`/`GPU_CONFIGS`
-names, canonical sorted math signatures, positive numeric ceilings, and an open
-`### B-…` heading in `docs/backlog.md`.
+stops failing. Runs with `precision: None` (Metal) and deep cases
+(`Case::tail.is_some()`) skip Vulkan known-defect staleness cleanly. CI tests
+(`known_defects_table_is_valid_and_references_open_backlog_entries` and its
+unit/integration companions) hold every entry to valid `TABLE`/`GPU_CONFIGS`
+names, positive numeric ceilings, and an open `### B-…` heading in
+`docs/backlog.md`.
 
 Any failure of the emulated run that is not an `EmulatedOutcome::NotEmulated`
 refusal still fails the evaluation, `gate::check_cached` and `infr tune check`
@@ -1123,13 +1141,15 @@ together: FP8 over Int8 over BF16-operand over F16-operand over F32; the places
 of bf16 and FP8 are provisional until a simulation of each says where they
 belong) and **`mixed`**: the phase's non-exempt Linears computed in more than
 one class (int8 beside float, or f16 operands beside f32; int8 Linears with
-different activation quantizers are one class). A model whose prompt takes no
-batched prefill feeds it through per-token forwards, which report as decode. A
-routed-expert model's f32 router is exempt from `mixed` (and filed under
-`router`, not `linear`) only when all three plan 23 S5i conditions hold: its
-precision-table row marks it the router, its kernel allows only f32 activations
-with f32 weights (`Weight::F32`), and its `OpRole` is `OpRole::Router`. A router
-declared non-f32 (such as int8) is recorded as a conflict.
+different activation quantizers are one class). The flag is not a failure: the
+shadow gate judges a mixed phase at the strictest bounds of its types ("The
+shadow whole-model gate", above). A model whose prompt takes no batched prefill
+feeds it through per-token forwards, which report as decode. A routed-expert
+model's f32 router is exempt from `mixed` (and filed under `router`, not
+`linear`) only when all three plan 23 S5i conditions hold: its precision-table
+row marks it the router, its kernel allows only f32 activations with f32 weights
+(`Weight::F32`), and its `OpRole` is `OpRole::Router`. A router declared non-f32
+(such as int8) is recorded as a conflict.
 
 **A Linear over an F32-stored weight is exempt from `mixed` too** (the owner's
 decision of 2026-12-20, on every device). A dispatch of a Linear or router op
@@ -1185,8 +1205,25 @@ the FloatNoCoopmat run reports no F16-operand dispatch, and the Float run does
 on a device with the cooperative-matrix tier. What the gate's configurations
 computed in on the RX 7900 XTX and the Raphael iGPU under the AMD Windows driver
 on 2026-12-01 is the table below; the mixed phases of later sweeps are under
-"Shadow sweeps by device", and those still open are in `docs/backlog.md`
-B-PRECISION-MIXED.
+"Shadow sweeps by device".
+
+Two mixes seen outside those sweeps:
+
+- **Qwen3-30B-A3B Q4_K_M, RX 7900 XTX (recorded 2026-12-10):** the shipped
+  prefill mixes `F16-operand` dense projections with `Int8/b32-outlier` experts;
+  with `coopmat=false` it reports `Int8` unmixed, with `router F32`.
+- **Qwen3-0.6B Q4_K_M prefill, RX 9060 XT (RADV, Mesa 26.3.1, default tuning,
+  2026-12-22, identical at `72848e70` and `d74f845f`):**
+  - `gpu` and `gpu-ub32`, prompt 0 (12 tokens): the F16-operand
+    `native_gemm_warp_q6k_n128_ag_bm16_fa` beside the Int8/b32
+    `native_mmv_mrow_q4k_m16` and `native_mmv_mrow_q6k_m16`.
+  - `gpu-ub32`, prompt 1: F32 `native_q4k_rm2_reg` and `native_q4k_rm2_reg_res`;
+    F16-operand `native_gemm_warp_q4k_sk_ag_fa`,
+    `native_gemm_warp_q6k_n128_ag_fa` and `native_gemm_warp_q6k_sk_ag_fa`;
+    Int8/b32 `native_mmv_mrow_q6k_m4_res` and `native_mmv_mrow_q6k_o4_m4`.
+  - `gpu-float-ub32`, prompt 1: F32 `native_q4k_rm2_reg`,
+    `native_q4k_rm2_reg_res`, `native_q6k`, `native_q6k_res` and
+    `native_q6k_rm2` beside the same three F16-operand GEMMs.
 
 Recorded 2026-12-01, on the Windows box (Vulkan0 RX 7900 XTX and Vulkan1 Raphael
 iGPU, both on the AMD Windows driver), the first precision report over the
@@ -1221,6 +1258,9 @@ file with
 and review the file's diff.
 
 ## Shadow sweeps by device
+
+Until 2026-12-22 a mixed phase failed the shadow gate and had known-defect
+entries of its own; the records below are as each run reported them.
 
 Recorded 2026-12-11 to 2026-12-13 as each machine ran plan 23 S7's shadow
 whole-model gate on its own devices: first the RX 7900 XTX and the Raphael iGPU
@@ -1302,10 +1342,10 @@ plan 23 S8's known-defects list and follow-up kernel/emulation fixes):
      `0.03x`).
    - Root cause: on coopmat devices, some `Q1_0` prefill projections dispatch
      `native_gemm_q1_0` (`F16-operand`) while others fall back to `native_q1_0`
-     (`F32`). Feeds `B-PRECISION-MIXED` and S8.
+     (`F32`). Fed S8.
 
-5. **P3 (known mixed shipped Int8 phases, `B-PRECISION-MIXED`) — `gemma3-1b`,
-   `qwen3-0.6b`, and `qwen3-1.7b` (`gpu` and `gpu-ub32`):**
+5. **P3 (known mixed shipped Int8 phases) — `gemma3-1b`, `qwen3-0.6b`, and
+   `qwen3-1.7b` (`gpu` and `gpu-ub32`):**
    - `gemma3-1b` (`Vulkan0` & `Vulkan1`): `decode [Int8]` mixes `F32`
      (`native_q4k_rm2_reg`, `native_q5_0`, `native_q8_0`) + `Int8/b32`
      (`native_mmv_mrow_*`) on all 3 prompts; `Vulkan0` also mixes `prefill` p0
@@ -1322,7 +1362,7 @@ plan 23 S8's known-defects list and follow-up kernel/emulation fixes):
      `gpu` and `gpu-ub32` are completely unmixed `Int8` and PASS!
 
 6. **P4 (known `ub32` tail-chunk conflicts, `NotEmulated`,
-   `B-EMULATION-S3B-GAPS` / `B-PRECISION-MIXED`):**
+   `B-EMULATION-S3B-GAPS`):**
    - Prompt 1 (34 tokens: 33 prefilled as a 32-row chunk + 1-row tail chunk, the
      last token going to decode) hits conflicted ops sharing `(graph, op_index)`
      on `Vulkan0` (`qwen3-0.6b` `gpu-ub32` & `gpu-float-ub32` 169 ops;
@@ -1379,19 +1419,17 @@ New on these devices:
   (Xe1) or `q5k_m4_res` (MX550), on `gpu` prompts 0 to 2 and `gpu-ub32` prompts
   0 and 2 (`gpu-ub32` prompt 1 is `NOT_EMULATED`). There is no KL, mean or top-1
   shadow miss on these cells. Held by the four
-  `qwen35-0.8b-*-int8-decode-mixed-*` entries (`B-QWEN35-KQ-WARP-DECODE-MIXED`).
-  A later run (2026-12-20, both devices, `INFR_TOL_REFCACHE=on`) on a tree of
-  `1f858fd2` (per-forward emulation) plus the office entries and untiled-int8
-  commits (local commits with no sha), these entries among them, emulates
-  `gpu-ub32` prompt 1, which then mixes in decode on both devices as well, and
-  in prefill for `qwen3-0.6b`, `qwen3-1.7b`, `qwen35-0.8b` and `ernie-0.3b-q4`.
-  The runner sends the last prompt token to decode, so the prompt prefills as a
-  32-row chunk and a tail chunk, one row for the Qwen models (34 tokens) and
-  three for ERNIE (36). The tail's Q4_K/Q6_K Linears (Qwen) run F32
-  `native_gemv_kq_warp_*` and one Q6_K Linear on ERNIE runs F32
-  `native_mrow_q6k`, beside the int8 kernels; held by the
-  `*-gpu-ub32-int8-prefill-mixed-*` entries (the ERNIE ones under
-  `B-MROW-MAX-OUT-F-TAIL-MIXED`).
+  `qwen35-0.8b-*-int8-decode-mixed-*` entries. A later run (2026-12-20, both
+  devices, `INFR_TOL_REFCACHE=on`) on a tree of `1f858fd2` (per-forward
+  emulation) plus the office entries and untiled-int8 commits (local commits
+  with no sha), these entries among them, emulates `gpu-ub32` prompt 1, which
+  then mixes in decode on both devices as well, and in prefill for `qwen3-0.6b`,
+  `qwen3-1.7b`, `qwen35-0.8b` and `ernie-0.3b-q4`. The runner sends the last
+  prompt token to decode, so the prompt prefills as a 32-row chunk and a tail
+  chunk, one row for the Qwen models (34 tokens) and three for ERNIE (36). The
+  tail's Q4_K/Q6_K Linears (Qwen) run F32 `native_gemv_kq_warp_*` and one Q6_K
+  Linear on ERNIE runs F32 `native_mrow_q6k`, beside the int8 kernels; held by
+  the `*-gpu-ub32-int8-prefill-mixed-*` entries.
 
 At capture time no `STALE:` or matched `known,` lines were logged on either
 device: the RADV entries' scopes do not cover them. With the S8 entries above,
@@ -1502,14 +1540,14 @@ here): `bonsai2-2b`, `bonsai2-2b-pq2_0`, `bonsai2-2b-ptq1_0`,
 `exl3-qwen3-0.6b-3.0bpw`. Of the 75 non-PASS cells, 25 were matched by existing
 S8 entries and 50 were not; the S8 entries below account for the 50 new ones (34
 entries scoped to RDNA4 RADV), and `the_rx_9060_xt_cells_are_all_accounted_for`
-replays all 75 non-PASS cells, the 25 already-matched ones included, against the
-real table. **Since 2026-12-12** the `radv-rdna4-float-coopmat-off` tuning row
-sends RDNA4 RADV's F16 and BF16 prefill to the fma GEMM, so the 9 `lfm3-f16`
-entries (every config) are removed: 25 entries are scoped to RDNA4 RADV (45 with
-the Bonsai-2 entries below) and the replay no longer carries the `lfm3-f16`
-runs. The 75 and 50 above are the sweep as it ran, before the row. The row's
-effect on those cells is measured in `docs/kernel-tuning.md`,
-`gemm.float_coopmat`.
+replays the non-PASS cells, the already-matched ones included, against the real
+table (since 2026-12-22 without the cells that only mixed data types). **Since
+2026-12-12** the `radv-rdna4-float-coopmat-off` tuning row sends RDNA4 RADV's
+F16 and BF16 prefill to the fma GEMM, so the 9 `lfm3-f16` entries (every config)
+are removed: 25 entries are scoped to RDNA4 RADV (45 with the Bonsai-2 entries
+below) and the replay no longer carries the `lfm3-f16` runs. The 75 and 50 above
+are the sweep as it ran, before the row. The row's effect on those cells is
+measured in `docs/kernel-tuning.md`, `gemm.float_coopmat`.
 
 **ERNIE, LFM3 and Qwen3.5 were run on the RX 7900 XTX and the Raphael iGPU on
 2026-12-13** (below, "linux-xtx"). The entries here stay scoped to RDNA4 RADV,
@@ -1844,27 +1882,27 @@ New on these devices, ranked:
 Entries landed: 67 `known_defects` entries scoped `Targeted` to
 `AMD_PROPRIETARY` and the arch, `AmdRdna4` (43) and `AmdRdna2` (24, after the
 four `Vulkan1` float prefill entries were removed), each with `coopmat`,
-`i8_dot` and `float_coopmat` as the configuration ran: mixing under
-`B-PRECISION-MIXED` (22 and 10), numeric under `B-PLAN23-S7-FINDINGS` (10 and 5;
-the two `Vulkan0` `gemma3-1b` `gpu-float-nocoopmat` and `-static` prefill ones
-were removed after the live re-run, the S9 floor (`66199bc8`) clearing those
-cells), conflicts under `B-EMULATION-S3B-GAPS` (6 and 4) and the `qwen35-0.8b`
-graph mismatches (5 and 5). Mixed entries match the exact math signature the run
-shows; `kl` ceilings sit 6.2% to 6.7% over the measured figure (three
-significant digits), which each note records; the two top-1 entries
-(`gemma3-1b-gpu-prefill-top1-rdna2-win` and its `ub32` twin) follow the existing
-1.8 ceiling (+7.0% over the 1.682-nat widest miss).
-`the_amd_windows_cells_are_all_accounted_for` replays the cells of the two runs
-that the older entries did not cover (the 77 and 47 `UNEXPECTED:` cells that
-remain after the two floor-cleared `Vulkan0` cells and the four `Vulkan1`
-`gemma3-1b` `gpu-float*` prompt 2 prefill cells were dropped; not the 12
-`known,` cells above, which the coopmat-scoped entries already matched) through
-the table, with each run's environment derived from its configuration by the
-shared `run_env_for`: no unexpected cell, no stale entry, every AMD Windows
-entry exercised. `the_amd_windows_entries_stay_scoped_to_their_devices` holds
-each entry off the other AMD Windows device, the other `i8_dot` class, a run
-with `gemm.float_coopmat` off, RADV (RDNA2, 3, 4), AMDVLK, RDNA3 under Windows,
-Xe1, the MX550 and a generic env. The scopes are the `AmdRdna4` and `AmdRdna2`
+`i8_dot` and `float_coopmat` as the configuration ran: mixing (22 and 10),
+numeric under `B-PLAN23-S7-FINDINGS` (10 and 5; the two `Vulkan0` `gemma3-1b`
+`gpu-float-nocoopmat` and `-static` prefill ones were removed after the live
+re-run, the S9 floor (`66199bc8`) clearing those cells), conflicts under
+`B-EMULATION-S3B-GAPS` (6 and 4) and the `qwen35-0.8b` graph mismatches (5 and
+5). Mixed entries match the exact math signature the run shows; `kl` ceilings
+sit 6.2% to 6.7% over the measured figure (three significant digits), which each
+note records; the two top-1 entries (`gemma3-1b-gpu-prefill-top1-rdna2-win` and
+its `ub32` twin) follow the existing 1.8 ceiling (+7.0% over the 1.682-nat
+widest miss). `the_amd_windows_cells_are_all_accounted_for` replays the cells of
+the two runs (since 2026-12-22 without those that only mixed data types) that
+the older entries did not cover (the 77 and 47 `UNEXPECTED:` cells that remain
+after the two floor-cleared `Vulkan0` cells and the four `Vulkan1` `gemma3-1b`
+`gpu-float*` prompt 2 prefill cells were dropped; not the 12 `known,` cells
+above, which the coopmat-scoped entries already matched) through the table, with
+each run's environment derived from its configuration by the shared
+`run_env_for`: no unexpected cell, no stale entry, every AMD Windows entry
+exercised. `the_amd_windows_entries_stay_scoped_to_their_devices` holds each
+entry off the other AMD Windows device, the other `i8_dot` class, a run with
+`gemm.float_coopmat` off, RADV (RDNA2, 3, 4), AMDVLK, RDNA3 under Windows, Xe1,
+the MX550 and a generic env. The scopes are the `AmdRdna4` and `AmdRdna2`
 buckets under this driver, so they hold every RDNA4 and RDNA2 part under it
 (other RDNA4 cards, discrete RX 6000, other Raphael iGPUs), not only these two;
 three entries sit within about 2% of their shadow bound and could go stale on
@@ -1914,7 +1952,7 @@ needs no new entry.
 Windows as `32.0.32029.2010` (RX 9060 XT) and `32.0.21045.29003` (Ryzen 5 7600
 iGPU). `Vulkan0`:
 `Summary [8255.553s] 26 tests run: 26 passed (7 slow), 34 skipped`, **82 PASS /
-52 FAIL / 22 NOT_EMULATED**, 89 `known,` (48 `B-PRECISION-MIXED`, 32
+52 FAIL / 22 NOT_EMULATED**, 89 `known,` (48 mixed-phase, 32
 `B-PLAN23-S7-FINDINGS`, 9 `B-EMULATION-S3B-GAPS`), 0 `UNEXPECTED:`, 0 `STALE:`.
 `Vulkan1`: `Summary [8050.843s] 26 tests run: 26 passed (7 slow), 34 skipped`,
 **112 PASS / 26 FAIL / 18 NOT_EMULATED**, 51 `known,` (24, 23 and 4 in the same

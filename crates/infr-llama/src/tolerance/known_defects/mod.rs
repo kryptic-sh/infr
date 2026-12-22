@@ -1,10 +1,8 @@
 //! Plan 23 S8: auditable known-defects list keyed by exact model (`TABLE`), exact configuration
 //! (`GPU_CONFIGS`), device/capability scope, and narrow failure signature, with staleness checks
-//! that fail any entry whose run no longer mixes or no longer fails.
+//! that fail any entry whose run no longer fails.
 //!
 //! No blanket wildcards exist here:
-//! - [`DefectMatch::MixedPhase`] matches ONLY when a phase is mixed AND its sorted canonical
-//!   `PhaseMath::linear` math names match `linear_math` **exactly**.
 //! - [`DefectMatch::Numeric`] matches ONLY when the named phase and metric failed the shadow gate
 //!   AND the measured value stays finite and `<= max_measured` (worse regressions fail loudly).
 //! - [`DefectMatch::NotEmulated`] matches ONLY when `ShadowVerdict::NotEmulated(reason)` contains
@@ -17,7 +15,6 @@ use super::gate::GPU_CONFIGS;
 use super::shadow::{ShadowFailure, ShadowVerdict};
 use super::table::TABLE;
 use crate::seam::ForcedLogits;
-use infr_core::precision::{Int8Act, Math, MathClass};
 use std::collections::BTreeSet;
 
 /// Execution environment facts captured from a Vulkan forced run (or constructed in tests) to
@@ -175,13 +172,6 @@ impl DeviceScope {
 /// Narrow failure predicate for a [`KnownDefect`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DefectMatch {
-    /// Matches ONLY when `phase` (`"prefill"` or `"decode"`) is mixed AND its sorted canonical
-    /// `PhaseMath::linear` math names equal `linear_math` **exactly** (e.g.
-    /// `&["F32", "Int8/b32"]`, `&["F16-operand", "Int8/b32"]`, `&["F32", "F16-operand"]`).
-    MixedPhase {
-        phase: &'static str,
-        linear_math: &'static [&'static str],
-    },
     /// Matches ONLY when `phase` (`"first"`, `"prefill"`, `"decode"`, or `"routing"`) fails shadow
     /// on `metric` (`"kl_max"`, `"kl_mean"`, `"top1"`, or `"route_flips"`) AND the measured value
     /// is finite and `<= max_measured`. For `"top1"`, `widest_miss` (in nats) is bounded by
@@ -239,7 +229,7 @@ impl MatchedDefect {
 }
 
 /// An applicable [`KnownDefect`] for `(model, config, env)` that matched zero times during a run:
-/// the path no longer mixes or no longer fails, so the entry is stale and must be removed.
+/// the path no longer fails, so the entry is stale and must be removed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StaleDefect {
     pub id: &'static str,
@@ -251,7 +241,7 @@ pub struct StaleDefect {
 impl StaleDefect {
     pub fn summary(&self) -> String {
         format!(
-            "stale known defect {} ({}) on {} `{}`: run no longer mixes or no longer fails; \
+            "stale known defect {} ({}) on {} `{}`: run no longer fails; \
              remove this entry from KNOWN_DEFECTS",
             self.id, self.backlog, self.model, self.config
         )
@@ -263,7 +253,7 @@ impl StaleDefect {
 pub struct KnownDefectReport {
     /// Failures and `NotEmulated` refusals accounted for by applicable [`KnownDefect`] entries.
     pub matched_known: Vec<MatchedDefect>,
-    /// Unexpected prompt-level bound/mixed/routing failures not matched by any [`KnownDefect`].
+    /// Unexpected prompt-level bound/routing failures not matched by any [`KnownDefect`].
     pub unexpected_bound_failures: Vec<String>,
     /// Unexpected `NotEmulated` refusals not matched by any [`KnownDefect`].
     pub unexpected_not_emulated: Vec<String>,
@@ -372,35 +362,6 @@ pub fn evaluate_run(
                                 }
                             }
                         }
-                        ShadowFailure::MixedPhase {
-                            phase,
-                            linear_math,
-                            message,
-                        } => {
-                            let actual: Vec<String> =
-                                linear_math.iter().map(ToString::to_string).collect();
-                            for (idx, d) in applicable.iter().enumerate() {
-                                if let DefectMatch::MixedPhase {
-                                    phase: want_phase,
-                                    linear_math: want_math,
-                                } = d.matcher
-                                {
-                                    if want_phase == *phase
-                                        && actual.len() == want_math.len()
-                                        && actual.iter().zip(want_math).all(|(a, b)| a == b)
-                                    {
-                                        hit_counts[idx] += 1;
-                                        matched_any = true;
-                                        report.matched_known.push(MatchedDefect {
-                                            id: d.id,
-                                            backlog: d.backlog,
-                                            prompt: *pi,
-                                            detail: message.clone(),
-                                        });
-                                    }
-                                }
-                            }
-                        }
                     }
                     if !matched_any {
                         let msg = format!("{config} prompt {pi} shadow: {}", sf.message());
@@ -428,26 +389,6 @@ pub fn evaluate_run(
     }
 
     report
-}
-
-/// Canonical `Math` values in `PhaseMath::linear` coarseness order (`Ord`).
-const CANONICAL_MATH: [Math; 8] = [
-    Math::F32,
-    Math::F16Operand,
-    Math::Bf16Operand,
-    Math::Int8(Int8Act::Block32),
-    Math::Int8(Int8Act::Block32Outlier),
-    Math::Int8(Int8Act::Block32TwoCode),
-    Math::Int8(Int8Act::Row),
-    Math::Fp8,
-];
-
-fn parse_canonical_math(name: &str) -> Option<(usize, Math)> {
-    CANONICAL_MATH
-        .iter()
-        .enumerate()
-        .find(|(_, m)| m.to_string() == name)
-        .map(|(i, &m)| (i, m))
 }
 
 /// Extract every open `### B-...` heading ID from `docs/backlog.md`.
@@ -480,9 +421,8 @@ pub fn open_backlog_ids(backlog_md: &str) -> BTreeSet<String> {
     ids
 }
 
-/// Validate a known-defects table against `TABLE`, `GPU_CONFIGS`, `runs_for`, canonical math
-/// names, and open `### B-...` headings in `backlog_md`. Returns a list of violations (empty when
-/// valid).
+/// Validate a known-defects table against `TABLE`, `GPU_CONFIGS`, `runs_for` and open `### B-...`
+/// headings in `backlog_md`. Returns a list of violations (empty when valid).
 pub fn validate_table(table: &[KnownDefect], backlog_md: &str) -> Vec<String> {
     let open_ids = open_backlog_ids(backlog_md);
     let mut seen_ids = BTreeSet::new();
@@ -535,49 +475,6 @@ pub fn validate_table(table: &[KnownDefect], backlog_md: &str) -> Vec<String> {
         }
 
         match d.matcher {
-            DefectMatch::MixedPhase { phase, linear_math } => {
-                if !matches!(phase, "prefill" | "decode") {
-                    errors.push(format!(
-                        "{}: MixedPhase phase {:?} must be \"prefill\" or \"decode\"",
-                        d.id, phase
-                    ));
-                }
-                if linear_math.len() < 2 {
-                    errors.push(format!(
-                        "{}: MixedPhase linear_math must have >= 2 entries, got {:?}",
-                        d.id, linear_math
-                    ));
-                }
-                let mut prev_rank: Option<usize> = None;
-                let mut classes: BTreeSet<MathClass> = BTreeSet::new();
-                for &name in linear_math {
-                    match parse_canonical_math(name) {
-                        Some((rank, m)) => {
-                            if let Some(prev) = prev_rank {
-                                if rank <= prev {
-                                    errors.push(format!(
-                                        "{}: MixedPhase linear_math {:?} is not strictly sorted \
-                                         in canonical Math coarseness order",
-                                        d.id, linear_math
-                                    ));
-                                }
-                            }
-                            prev_rank = Some(rank);
-                            classes.insert(m.class());
-                        }
-                        None => errors.push(format!(
-                            "{}: MixedPhase linear_math contains unknown Math name {:?}",
-                            d.id, name
-                        )),
-                    }
-                }
-                if classes.len() < 2 {
-                    errors.push(format!(
-                        "{}: MixedPhase linear_math {:?} must span >= 2 distinct MathClasses",
-                        d.id, linear_math
-                    ));
-                }
-            }
             DefectMatch::Numeric {
                 phase,
                 metric,

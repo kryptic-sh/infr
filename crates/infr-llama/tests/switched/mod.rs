@@ -4,7 +4,9 @@
 use super::*;
 
 /// A uniform emulation whose Linears read their activations as `act` says, nothing else rounded.
-fn uniform_emulation(act: infr_cpu::emulation::ActEmu) -> infr_cpu::emulation::Emulation {
+pub(super) fn uniform_emulation(
+    act: infr_cpu::emulation::ActEmu,
+) -> infr_cpu::emulation::Emulation {
     use infr_core::precision::{MinSum, Round};
     use infr_cpu::emulation::{Emulation, LinearEmu};
     Emulation::uniform(
@@ -50,10 +52,60 @@ const PLANTED_REFUSAL: infr_llama::tolerance::known_defects::KnownDefect = {
     }
 };
 
+/// Raise the reference's own top token by one nat on every row of `rows` of a run: a KL past the
+/// f32 floors that changes no top-1.
+pub(super) fn boost_top_token(
+    g: &mut infr_llama::seam::ForcedLogits,
+    rows: std::ops::Range<usize>,
+) {
+    for row in g
+        .logits
+        .chunks_exact_mut(g.vocab)
+        .skip(rows.start)
+        .take(rows.len())
+    {
+        let top = (0..row.len())
+            .max_by(|&a, &b| row[a].total_cmp(&row[b]))
+            .expect("a vocabulary");
+        row[top] += 1.0;
+    }
+}
+
+/// [`boost_top_token`] on the decode rows alone.
+fn boost_decode(g: &mut infr_llama::seam::ForcedLogits) {
+    let rows = g.prefill_rows..g.positions.len();
+    boost_top_token(g, rows);
+}
+
+/// Planted known defects excusing what [`boost_decode`] does to the `gpu` run held to
+/// Qwen3.5-0.8B's rows, whatever it measures.
+const PLANTED_DECODE_MISS: [infr_llama::tolerance::known_defects::KnownDefect; 2] = {
+    use infr_llama::tolerance::known_defects::{DefectMatch, DeviceScope, KnownDefect};
+    const fn entry(id: &'static str, metric: &'static str) -> KnownDefect {
+        KnownDefect {
+            id,
+            backlog: "B-PLANTED",
+            model: "Qwen3.5-0.8B-Q4_K_M.gguf",
+            config: "gpu",
+            scope: DeviceScope::Any,
+            matcher: DefectMatch::Numeric {
+                phase: "decode",
+                metric,
+                max_measured: 1.0e3,
+            },
+            note: "planted",
+        }
+    }
+    [
+        entry("planted-decode-kl-max", "kl_max"),
+        entry("planted-decode-kl-mean", "kl_mean"),
+    ]
+};
+
 /// One evaluation of `test`'s `gpu` run on the CPU against `reference`, held to `table`, under
 /// `(emulated, gate_mode)`, as `card`: `adjust` edits each forced run after the card's facts are
 /// set. The verdict, with no greedy half, and the log.
-fn evaluate_as(
+pub(super) fn evaluate_as(
     card: Card,
     table: &str,
     reference: &forced::Reference,
@@ -463,6 +515,7 @@ fn a_refusal_passes_only_a_planted_bug_that_changes_the_graph() {
         assert!(catch.refused.is_empty(), "{card:?}: {:?}", catch.refused);
         assert_eq!(catch.judge(true, row_binds, false), Judged::Caught);
     }
+    // A mix is no failure: it catches nothing.
     let mixed = evaluate_as(
         XE1_CARD,
         "synthetic-f32",
@@ -475,15 +528,8 @@ fn a_refusal_passes_only_a_planted_bug_that_changes_the_graph() {
     .0
     .forced
     .failures;
-    assert!(
-        mixed
-            .iter()
-            .any(|f| f.starts_with("gpu prompt ") && f.contains("mixed Linear")),
-        "{mixed:?}"
-    );
+    assert!(mixed.is_empty(), "{mixed:?}");
     let catch = catch::catches(&mixed, "gpu");
-    assert!(catch.caught.is_empty(), "{:?}", catch.caught);
-    assert!(catch.refused.is_empty(), "{:?}", catch.refused);
     assert_eq!(catch.judge(false, false, false), Judged::Missed);
     for (judged, passes, word) in [
         (Judged::Caught, true, "caught"),
@@ -500,6 +546,44 @@ fn a_refusal_passes_only_a_planted_bug_that_changes_the_graph() {
     }
 }
 
+/// The synthetic run is held to the rows of a real model and to planted known defects of it,
+/// which name the over-bound decode of the run: a switched card passes it.
+#[test]
+fn a_failure_a_known_defect_explains_leaves_a_switched_device_green() {
+    use infr_cpu::emulation::ActEmu;
+    use infr_llama::tolerance::gate::GateMode;
+    let clean = forced::open_case("synthetic-f32").expect("synthetic model");
+    let reference = forced::reference(&clean);
+    let (verdict, _) = evaluate_against(
+        &PLANTED_DECODE_MISS,
+        XE1_CARD,
+        "Qwen3.5-0.8B-Q4_K_M.gguf",
+        &reference,
+        &clean,
+        (true, GateMode::TableWithShadow),
+        |_, g| {
+            g.precision = Some(f32_report());
+            boost_decode(g);
+        },
+        |_| Ok(uniform_emulation(ActEmu::None)),
+    );
+    let shadow = verdict.forced.runs[0]
+        .shadow
+        .as_ref()
+        .expect("shadow outcome");
+    assert!(
+        !shadow.known_defects.matched_known.is_empty(),
+        "nothing matched a known defect: {:?}",
+        shadow.failures
+    );
+    assert!(
+        verdict.forced.failures.is_empty(),
+        "{:?}",
+        verdict.forced.failures
+    );
+    assert!(!settle_fails(&verdict));
+}
+
 /// The known defects were calibrated on the short prompts, so the failure one of them names on
 /// the Xe1 ([`a_failure_a_known_defect_explains_leaves_a_switched_device_green`]) still fails a
 /// deep run.
@@ -509,18 +593,24 @@ fn a_known_defect_of_the_short_prompts_excuses_nothing_at_depth() {
     use infr_llama::tolerance::gate::GateMode;
     let deep = synthetic_deep(false);
     let reference = forced::reference(&deep);
-    let (verdict, _) = evaluate_as(
+    let (verdict, _) = evaluate_against(
+        &PLANTED_DECODE_MISS,
         XE1_CARD,
         "Qwen3.5-0.8B-Q4_K_M.gguf",
         &reference,
         &deep,
         (true, GateMode::TableWithShadow),
-        |_, g| g.precision = Some(mixed_decode_report()),
+        |_, g| {
+            g.precision = Some(f32_report());
+            boost_decode(g);
+        },
         |_| Ok(uniform_emulation(ActEmu::None)),
     );
     let bounds = &verdict.forced.bound_failures;
     assert!(
-        bounds.iter().any(|f| f.contains("mixed Linear")),
+        bounds
+            .iter()
+            .any(|f| f.contains("shadow: decode [F32]: kl_")),
         "{bounds:?}"
     );
     let shadow = verdict.forced.runs[0].shadow.as_ref().expect("shadow");

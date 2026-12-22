@@ -204,9 +204,9 @@ impl Prompt {
         )
     }
 
-    /// The phases with a mixed Linear data type: that fails the verdict on its own (an F32 and an
-    /// Int8 kernel in one decode, which RADV does on every Q4_K_M model), so it is set aside
-    /// here and the metrics are what is judged.
+    /// The phases with a mixed Linear data type (an F32 and an Int8 kernel in one decode, as
+    /// RDNA4 under RADV has by its `radv-rdna4-q4k-decode-float` row): such a phase is judged at
+    /// the bounds of its strictest type, so it is no `Int8` phase here.
     fn mixed(&self) -> Vec<OffsetPhase> {
         match self.verdict(true) {
             ShadowVerdict::Pass { phases, .. } | ShadowVerdict::Fail { phases, .. } => {
@@ -232,14 +232,9 @@ impl Prompt {
         }
     }
 
-    /// The verdict's failures other than a mixed phase's, with the floor on or off.
-    fn metric_failures(&self, floor: bool) -> Vec<ShadowFailure> {
-        self.verdict(floor)
-            .structured_failures()
-            .iter()
-            .filter(|f| !matches!(f, ShadowFailure::MixedPhase { .. }))
-            .cloned()
-            .collect()
+    /// The verdict's failures, with the floor on or off.
+    fn failures(&self, floor: bool) -> Vec<ShadowFailure> {
+        self.verdict(floor).structured_failures().to_vec()
     }
 
     /// Every scored row of the prompt, `pi` its index, over all phases.
@@ -381,7 +376,7 @@ fn demonstrate_shadow(t: &Target, run: (&str, PathClass), fine: f32) {
             t.key,
             p.mixed()
         );
-        let on = p.metric_failures(true);
+        let on = p.failures(true);
         let m_on = p.margins(
             &format!("model={} device={device} fault=clean", t.key),
             pi,

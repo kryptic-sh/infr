@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_llama::tolerance::Check` gains `pub binding: bool` and
+  `tolerance::gate::RunOutcome` gains `pub row_binds: bool`,** both `false` for
+  a tolerance row's limit on a switched card or under YaRN (see Changed). Code
+  that builds a `Check` by field needs the new one.
 - **Known-defect scoping sees the PCI device id and whether the GPU is
   integrated.** `infr_llama::seam::ForcedLogits` gains
   `pub device_id: Option<u32>` and `pub device_integrated: Option<bool>`,
@@ -79,12 +83,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- **The GPU tolerance gate's shadow check now binds on an integrated Intel Xe1
-  (Mesa ANV) and on the NVIDIA MX550 (proprietary driver), both without 16x16x16
-  f16 cooperative matrices (plan 23 S9).** There `infr tune check` and the
-  `gpu_seam_tolerance_*` tests fail on a shadow failure, emulation refusal or
-  vacuous shadow check that no known-defect entry explains; on every other card
-  it is still only logged, as it is for deep cases.
+- **On an integrated Intel Xe1 (Mesa ANV) and on the NVIDIA MX550 (proprietary
+  driver), both without 16x16x16 f16 cooperative matrices, the GPU tolerance
+  gate's emulated checks replace the tolerance rows (plan 23 S9).** There
+  `infr tune check` and the `gpu_seam_tolerance_*` and `gpu_deep_tolerance_*`
+  tests no longer fail on a `TABLE` or `DEEP_TABLE` limit: each is still
+  printed, marked as not binding. They fail on a shadow failure, and on anything
+  the shadow gate cannot score (an emulation refusal, a mixed phase, no
+  precision report, a vacuous check), unless a known-defect entry explains it;
+  deep cases check no entries, and are emulated without `INFR_TOL_DEEP_EMULATE`.
+  The greedy check binds as before. The shadow gate bounds no top-k cosine,
+  logit deviation or rank. Every other card is held to its rows, its shadow
+  failures only logged. `infr tune check --json` adds `binding` to each check. A
+  row's limits are not binding on any card under YaRN either, where the emulated
+  gate already decided the verdict: a check over its limit there now reads
+  `over (not binding)` rather than `FAIL` above a passing verdict.
   `infr_llama::tolerance::switch_over` lists the devices, and the Qwen3.5-0.8B
   `gpu` prefill mix on the MX550 is entered as a known defect.
 - **The crates.io metadata is complete, and the packaging metadata comes from

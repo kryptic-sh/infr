@@ -3,12 +3,13 @@
 //!
 //! The floor raises each row's `kl_max` limit to the spread of the emulated reference's own
 //! summation orders, so a fault smaller than that spread at a row is not seen at that row. The
-//! table-row demonstrations in the parent module never reach the shadow verdict (they run with
-//! the emulated reference off), so this one does: a weight of the int8 path scaled by a small
-//! factor stands in for a kernel scale bug (the backend runs its production kernels on the wrong
-//! weight), and the shadow verdict is judged twice from the same scored runs, once with the floor
-//! and once without it, which is the gate before the floor reached `Int8`. No switch is needed
-//! for the second: the floor is an argument of `evaluate_prompt`.
+//! table-row demonstrations in the parent module do not ask for the emulated reference, so on an
+//! unswitched card they never reach the shadow verdict (a switched card emulates them all the
+//! same, and judges them by it). This one does on every card: a weight of the int8 path scaled
+//! by a small factor stands in for a kernel scale bug (the backend runs its production kernels on
+//! the wrong weight), and the shadow verdict is judged twice from the same scored runs, once with
+//! the floor and once without it, which is the gate before the floor reached `Int8`. No switch is
+//! needed for the second: the floor is an argument of `evaluate_prompt`.
 //!
 //! Each fault prints, per phase, its worst rows by margin (KL over the row's limit): the KL, the
 //! bound, the floor and the pair of orders that set it, the limit `max(bound, floor)`, and what

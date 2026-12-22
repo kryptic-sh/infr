@@ -62,7 +62,8 @@ fn recording_bug_fails_the_greedy_check(bug: Bug, says: &str, never: &str) {
         return;
     };
     let _guard = forced::watchdog("a recording bug's red path", forced::GATE_TIMEOUT);
-    let reference = forced::reference(&clean);
+    let reference_case = forced::reference_case(&clean);
+    let reference = forced::reference_with_cache(&reference_case, forced::ref_cache());
     let on = ForcedOn::Vulkan;
     let control = run_case("clean control", t.table, &reference, &clean, on, RUNS);
     assert!(
@@ -177,7 +178,8 @@ fn gpu_planted_greedy_tokens() {
         return;
     };
     let _guard = forced::watchdog("the greedy token demonstration", forced::GATE_TIMEOUT);
-    let reference = forced::reference(&clean);
+    let reference_case = forced::reference_case(&clean);
+    let reference = forced::reference_with_cache(&reference_case, forced::ref_cache());
     let green = forced::greedy(t.key, t.table, &reference, &clean, RUNS);
     assert!(
         green.is_empty(),

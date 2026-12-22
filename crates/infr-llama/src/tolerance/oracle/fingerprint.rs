@@ -38,7 +38,8 @@ pub(crate) const EXCLUDED: &[(&str, &str)] = &[
     ),
     (
         "infr-llama/src/tolerance/switch_over.rs",
-        "the switched devices only judge finished runs (held by the test \
+        "the switched devices only decide how finished runs are judged and which of them are \
+         emulated, never what a reference run computes (held by the test \
          `switching_a_card_changes_no_reference_the_evaluation_computes`); hashing the list would \
          turn every machine's cache cold each time a device is switched",
     ),

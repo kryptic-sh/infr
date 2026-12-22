@@ -17,6 +17,14 @@
 #[path = "support/forced.rs"]
 mod forced;
 
+/// What a planted bug's run comes to.
+#[path = "support/catch.rs"]
+mod catch;
+
+/// What the gate holds a switched card to, on the synthetic llama.
+#[path = "switched/mod.rs"]
+mod switched;
+
 /// The reference cache's tests on synthetic models (`infr_llama::tolerance::oracle`).
 #[path = "support/oracle.rs"]
 mod oracle;
@@ -792,18 +800,12 @@ fn shadow_verdict_through(
         emulated: true,
         gate_mode,
     };
-    let Card(arch, driver, device_id, integrated) = card;
     let forced = gate::evaluate_with_emulation(
         &cmp,
         &[("gpu", Float)],
         |_, _, _, _| {},
         |pi, _, g| {
-            g.device_arch = Some(arch);
-            g.device_driver = Some(driver.to_string());
-            g.device_id = Some(device_id);
-            g.device_integrated = Some(integrated);
-            g.f16_coopmat = false;
-            g.i8_dot = true;
+            on_card(g, card);
             g.precision = Some(report(pi));
         },
         |rep| {
@@ -827,6 +829,17 @@ fn shadow_verdict_through(
         forced,
         greedy: Default::default(),
     }
+}
+
+/// Make `g` a run of `card` without cooperative matrices and with the int8 dot.
+fn on_card(g: &mut infr_llama::seam::ForcedLogits, card: Card) {
+    let Card(arch, driver, device_id, integrated) = card;
+    g.device_arch = Some(arch);
+    g.device_driver = Some(driver.to_string());
+    g.device_id = Some(device_id);
+    g.device_integrated = Some(integrated);
+    g.f16_coopmat = false;
+    g.i8_dot = true;
 }
 
 /// A tag of one Linear dispatch computing in `act`.
@@ -980,14 +993,12 @@ fn the_emulated_gate_lists_a_switched_devices_mixed_phase_once() {
     }
 }
 
-/// The synthetic run is held to the rows and known defects of a real model: the one entry that
-/// applies to Qwen3.5-0.8B `gpu` on the Xe1 is its mixed decode.
-#[test]
-fn a_failure_a_known_defect_explains_leaves_a_switched_device_green() {
+/// A decode mixing f32 and int8 Linears: what Qwen3.5-0.8B's `gpu` known defect on the Xe1
+/// names.
+fn mixed_decode_report() -> infr_core::precision::PrecisionReport {
     use infr_core::precision::{
         Act, Int8Block, Int8Quant, Int8Variant, Phase, PrecisionReport, QRound, ScaleType,
     };
-    use infr_llama::tolerance::gate::GateMode;
     let int8 = Act::Int8 {
         quant: Int8Quant {
             block: Int8Block::B32,
@@ -997,7 +1008,7 @@ fn a_failure_a_known_defect_explains_leaves_a_switched_device_green() {
         },
         fused: false,
     };
-    let mixed_decode = PrecisionReport::from_tags(
+    PrecisionReport::from_tags(
         &[
             linear_tag(Phase::Prefill, 0, Act::F32, "native_gemm_fma"),
             linear_tag(Phase::Decode, 0, Act::F32, "native_q4k"),
@@ -1005,12 +1016,19 @@ fn a_failure_a_known_defect_explains_leaves_a_switched_device_green() {
         ],
         &[],
         &[],
-    );
+    )
+}
+
+/// The synthetic run is held to the rows and known defects of a real model: the one entry that
+/// applies to Qwen3.5-0.8B `gpu` on the Xe1 is its mixed decode.
+#[test]
+fn a_failure_a_known_defect_explains_leaves_a_switched_device_green() {
+    use infr_llama::tolerance::gate::GateMode;
     let verdict = shadow_verdict_on(
         GateMode::TableWithShadow,
         "Qwen3.5-0.8B-Q4_K_M.gguf",
         XE1_CARD,
-        |_| mixed_decode.clone(),
+        |_| mixed_decode_report(),
     );
     let shadow = verdict.forced.runs[0]
         .shadow
@@ -1103,8 +1121,8 @@ fn the_deep_host_check_refuses_a_host_without_the_room() {
     case.prompts = vec![(0..4096).map(|i| (i % 64) as u32).collect()];
     let total = Some(64 << 30);
     // The least free memory the check admits, by bisection.
-    let need = |integrated| {
-        let ok = |a| forced::deep_host_verdict(&case, integrated, Some(a), total).is_ok();
+    let need = |integrated, emulates| {
+        let ok = |a| forced::deep_host_verdict(&case, integrated, emulates, Some(a), total).is_ok();
         let (mut lo, mut hi) = (0u64, u64::MAX);
         // A check that admitted no memory at all, or refused all of it, could not go either way.
         assert!(
@@ -1121,8 +1139,15 @@ fn the_deep_host_check_refuses_a_host_without_the_room() {
         }
         hi
     };
-    let (discrete, integrated) = (need(false), need(true));
-    assert!(forced::deep_host_verdict(&case, false, None, total).is_err());
+    let (discrete, integrated) = (need(false, false), need(true, false));
+    assert!(forced::deep_host_verdict(&case, false, false, None, total).is_err());
+    // An emulated case holds a set of logit rows per summation order besides.
+    let rows =
+        (infr_llama::tolerance::gate::DEEP_TAIL + forced::N_DECODE) * case.model.config().vocab * 4;
+    assert_eq!(
+        need(false, true) - discrete,
+        (infr_cpu::emulation::SumOrder::ALL.len() * rows) as u64
+    );
     assert!(
         integrated > discrete,
         "an integrated device needs no more: {integrated} against {discrete}"
@@ -1664,8 +1689,9 @@ fn gpu_seam_tolerance_goes_red_on_a_scaled_weight() {
     let on = infr_llama::seam::ForcedOn::Vulkan;
     let red = forced::evaluate("synthetic-f32", &clean, &scaled, on, &[("gpu", Float)]);
     eprintln!("the scaled model's failures:\n  {}", red.join("\n  "));
+    // A switched card's KL failures are the shadow gate's, named `kl_max` / `kl_mean`.
     assert!(
-        red.iter().any(|f| f.contains("KL")),
+        red.iter().any(|f| f.contains("KL") || f.contains("kl_m")),
         "a {RED_SCALE}x {RED_TENSOR} passed the gate on the GPU: {red:?}"
     );
 }

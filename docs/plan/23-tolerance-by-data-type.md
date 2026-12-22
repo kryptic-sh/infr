@@ -528,13 +528,16 @@ offset there is about as large as the GPU's distance (prompt 1: offset
 `SHADOW_KL_MULTIPLE` x offset, so a bias smaller than the emulation's own offset
 at a prompt is not seen at that prompt; it is seen at prompt 0.
 
-**Binding per device.** Under `GateMode::TableWithShadow` the shadow gate binds
-on the devices in `tolerance::switch_over::SWITCHED_DEVICES` (the integrated Xe1
-under ANV and the MX550, without cooperative matrices): an unexpected shadow
-failure fails the evaluation beside the `TABLE` row. On every other device, and
-for deep cases, an `UNEXPECTED` shadow line is logged, not failed. Stale
-known-defect entries fail `forced::settle` everywhere. A device is added once
-its default sweep has no unexpected cell left.
+**Binding per device.** On the devices in
+`tolerance::switch_over::SWITCHED_DEVICES` (the integrated Xe1 under ANV and the
+MX550, without cooperative matrices) the shadow gate replaces `TABLE` and
+`DEEP_TABLE` (the owner's decision, 2026-12-22: "On a card that has switched to
+the new checks, the old limits should stop counting, only the new style limits
+should be adhered to"). On every other device the rows bind and an `UNEXPECTED`
+shadow line is logged, not failed. Stale known-defect entries fail
+`forced::settle` everywhere. A device is added once its default sweep has no
+unexpected cell left. What binds and what does not is in
+`docs/testing/gpu-tolerance.md`, "Two gate modes".
 
 ## Slices, in order
 

@@ -128,7 +128,12 @@ impl CheckReport {
                         c.metric,
                         check_number(c.measured),
                         check_number(bound),
-                        if c.pass { "ok" } else { "FAIL" }
+                        match (c.pass, c.binding) {
+                            (true, true) => "ok",
+                            (false, true) => "FAIL",
+                            (true, false) => "ok (not binding)",
+                            (false, false) => "over (not binding)",
+                        }
                     ));
                 }
                 if let Some(om) = &s.precision {
@@ -193,6 +198,7 @@ impl CheckReport {
                                 "limit": limit,
                                 "bound": bound,
                                 "pass": c.pass,
+                                "binding": c.binding,
                             })
                         }).collect::<Vec<_>>(),
                     })

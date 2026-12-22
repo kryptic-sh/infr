@@ -1,13 +1,13 @@
 # 43 — Large files into modules
 
-**Status:** M0 (2026-12-22), M0b (2026-12-22), M15 (`graph/`, 2026-12-21) and M1
-(`tuning/tests/`, 2026-12-22) done; the rest planned. The standing rule is
-`AGENTS.md`'s "File size"; this plan is the work for the files already past its
-limits. Planned 2026-12-21 on the owner's request (seams that are fine but sit
-in files that should be broken up). The owner put this work, with the accuracy
-and performance work, ahead of new model support (2026-12-21). Behaviour changes
-that some splits need first are plan 42's; "Build order and sequencing with plan
-42" orders the two.
+**Status:** M0 (2026-12-22), M0b (2026-12-22), M15 (`graph/`, 2026-12-21), M1
+(`tuning/tests/`, 2026-12-22) and M2 (`recorder.rs`, 2026-12-22) done; the rest
+planned. The standing rule is `AGENTS.md`'s "File size"; this plan is the work
+for the files already past its limits. Planned 2026-12-21 on the owner's request
+(seams that are fine but sit in files that should be broken up). The owner put
+this work, with the accuracy and performance work, ahead of new model support
+(2026-12-21). Behaviour changes that some splits need first are plan 42's;
+"Build order and sequencing with plan 42" orders the two.
 
 ## Why
 
@@ -66,8 +66,9 @@ scanners, the `nextest list` inventory, the `--color-moved` diff and the
 dedent/rustfmt identity check for moved test modules); each slice's review
 checks them by name. What is specific to this plan:
 
-- The raw-end allowlist in `infr-vulkan`'s `lib.rs` tests names `recorder.rs`:
-  M2 updates it in the same commit.
+- The raw-end allowlist in `infr-vulkan`'s `lib.rs` tests names the file of the
+  method holding a raw end; M2 moved `discard` to `recorder/submit.rs` and
+  updated it in the same commit, and a later move of such a method does too.
 - M12 creates an `infr-llama` `config/` beside `infr-core`'s. In
   `infr-core/src/config/tests.rs`, the unprefixed-name guard
   (`scan_trees_for_unprefixed_env_names`) and
@@ -125,7 +126,7 @@ keeps the same privacy, so no visibility changes. File names:
   existing pattern: `recorder/exl3_tests.rs`, `seam/model/vram_limit_tests.rs`);
   one without a directory gets a sibling `<module>_tests.rs` (`caps_tests.rs`
   for `caps.rs`), as `AGENTS.md`'s "File size" says. The `_tests` stem keeps
-  `recorder_sources` and similar scanners skipping them;
+  `recorder_source_files` and similar scanners skipping them;
 - a crate root's tests go to `src/lib_tests.rs` or `src/main_tests.rs`;
 - a file with several inline test modules (`seam/mod.rs`, `seam/model.rs`) gets
   one file per module; modules already named `*_tests` keep their names.
@@ -222,27 +223,80 @@ gate printing the same verdict lines, on a cold cache.
 
 ### M2 — `recorder.rs` by op family
 
-Its one `impl Recorder` block moves into `impl<'a> Recorder<'a>` blocks in child
-modules by op family: `recorder/{linear,matmul,attention}.rs` and
-`recorder/{norm_rope,recurrent,moe,sample,submit}.rs`, plus `recorder/choose.rs`
-for the free kernel choosers (`moe_mmq_desc` and the rest). `Recorder`,
-`FlashStage` and `PendingSegment` stay in `recorder.rs`. One family per commit,
-in one slice. The modules stay flat files in `recorder/`, because
-`recorder_sources` reads only the top-level `.rs` files there and a subdirectory
-would drop its code from the scans.
+**Done 2026-12-22.** The one `impl Recorder` block moved into
+`impl<'a> Recorder<'a>` blocks in flat child modules by op family, one commit
+per family (`737a362b` to `28f57b8c`), each a pure move checked by line
+multiset:
+
+- `choose.rs`: the free kernel choosers and their tables (`moe_mmq_desc`,
+  `gemm_warp_tile_choice`, `native_rm_choice`, `mmv_mrow_variant`, `flash_bm`,
+  `flash_fold_plan` and the rest), re-exported from `recorder.rs`;
+- `linear.rs` (the `linear*` methods, the id-indexed ones included), `matmul.rs`
+  (the `matmul*` methods, the batched expert GEMMs and the f8 helpers) and
+  `attention.rs` (attention, the KV-cache stores and dequantizes, MLA, the
+  indexer and the DeepSeek V4 compressor);
+- `norm_rope.rs` (norms, softmax, rope, the hyper-connection mixes),
+  `recurrent.rs`, `moe.rs`, `sample.rs` (selection, `id_log`, `params_advance`),
+  `submit.rs` (finish, replay recording, the barriers, timestamps);
+- `elementwise.rs`: copies, gathers, scales, adds, the activation gates,
+  `hadamard`, the `quant_q8*` quantizers and the bandwidth probes.
+
+`recorder.rs` keeps the core: `Recorder` and its constructor, the segment and
+dispatch plumbing (`sync`, `dispatch3`, `dispatch_indirect`, the buffer
+helpers), `RecordedCmd`, `RecordedSegment` and `PendingSegment`, `FlashStage`,
+the shader-mirror constants, and the grid and chunk helpers. A method used by
+one family sits in it, and `pub(super)` marks only a method another file calls
+(`expert_grid_x_or_refuse`, `stamp_segment_end`). The modules stay flat files in
+`recorder/`, because `recorder_source_files` reads only the top-level `.rs`
+files there and a subdirectory would drop its code from the scans.
+
+The scanners changed with it: `recorder_source_files` parses every method head
+through one `method_head` and fails on a head form it does not read (found when
+`pub(super)` helpers were folded into the preceding method), and
+`recorder/choose.rs`, `recorder/submit.rs` and `recorder.rs` carry
+`NO_DISPATCHES` reasons. Moved methods now report profiler sites under
+`recorder::<family>`; the docs name methods, not module paths.
+
+### M2b — the big families by sub-family
+
+After M2, three families are still past the file-size limits. They split into
+flat files in `recorder/`, as M2 did, one commit per file:
+
+- `attention.rs` (3,077 lines) along its five seams: MLA, the indexer and the
+  compressor (`mla`, `topk_mask`, `lightning_indexer`, `gather_rows`,
+  `compress_pool`), single-pass decode (`attn_kv*`, `attention`, `attn_temp`),
+  prefill (`attention_prefill_*`), KV store, quantize and dequantize (`store_*`,
+  `quant_kv`, `quant_turbo`, `dequant_*`) and split-KV decode (`attn_kv_split*`,
+  the replay decisions, `attn_live_prologue`), the largest piece at over a
+  thousand lines;
+- `linear.rs` (2,423) into float and K-quant (`linear.rs`), native-block and
+  id-indexed (`linear_native.rs`) and the mmv GEMVs (`linear_mmv.rs`);
+- `matmul.rs` (1,957) with the matrix-unit and dp4a GEMMs (`matmul_i8cm_*`,
+  `matmul_f8cm_*`, `matmul_bf16cm`, `matmul_dp4a_kq*`, the f8 helpers) in
+  `matmul_cm.rs`.
+
+File names are settled when the slice starts; a private helper moves with its
+only caller, and the scanner and `NO_DISPATCHES` rules of M2 apply unchanged.
+Gate: the test inventory, the Windows clippy and the profile-feature clippy.
 
 ### M2t — `recorder/recorder_tests.rs` by topic
 
-Right after M2. `recorder/recorder_tests.rs` (8,822 lines) becomes
-`recorder/recorder_tests/`, a directory the scanner does not read (it skips
-`_tests` stems and subdirectories):
+Right after M2b, with one test module per file M2b and M2 made.
+`recorder/recorder_tests.rs` (8,822 lines) becomes `recorder/recorder_tests/`, a
+directory the scanner does not read (it skips `_tests` stems and
+subdirectories):
 
 - `mod.rs`: `be_with`, the downloads, `wide_grid`, the CPU references;
-- `shader_consts`, `grids`, `attention_kv` (with the mrows cases);
-- `attention_flash`, `attention_nc_fa`, `attention_nonfa`;
-- `matmul`: the native GEMMs, projections, split-K, chunked GEMV, tile choice;
+- `shader_consts`, `grids`;
+- attention, after `attention.rs`'s pieces: `attention_kv` (single-pass decode,
+  with the mrows cases), `attention_split_kv`, `attention_kv_store`,
+  `attention_flash`, `attention_nc_fa` and `attention_nonfa` (prefill) and `mla`
+  (with the indexer and the compressor);
+- `linear` (the float, K-quant, native and mmv cases) and `matmul` (the native
+  GEMMs, projections, split-K, chunked GEMV, tile choice, and the matrix-unit
+  GEMMs of `matmul_cm.rs`);
 - `moe`: topk, coopvec, the EP band, the mmq table;
-- `norm_rope`, `embed` (the embed gather and Hadamard), `mla`.
+- `norm_rope`, `embed` (the embed gather and Hadamard).
 
 Gate: the test inventory with the renames listed, the Windows clippy.
 

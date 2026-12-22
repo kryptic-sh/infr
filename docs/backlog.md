@@ -142,8 +142,30 @@ unconfirmed and stay until someone with that hardware runs exl3.
 - PQ2_0M KV cache: `docs/plan/38-pq2_0m-kv-cache.md`. Native CUDA, ROCm and MLX
   backends: `B-NATIVE-BACKENDS-LATER`.
 
-**Waiting on the owner:** `B-PR-AUDIT-2026-11-26` item 10 (whether to edit the
-released 0.4.0 changelog's MTP claims).
+**Waiting on the owner** (asked 2026-12-22, to answer on return; nothing here
+blocks the queue; delete each once answered):
+
+1. **Does heapr count as done?** Its tests passed on every machine planned. The
+   one check left needs a Windows boot of mxaddict-pc, and the bug it is about
+   (`B-IGPU-STAGED-UPLOAD-CORRUPT`) predates heapr. Recommended: yes, with the
+   check kept in that entry.
+2. **When can mxaddict-pc boot into Windows?** For that check, and for its two
+   AMD Windows device pages.
+3. **Delete `xtx/m3-adapter-split-parked` on `origin`?** Plan 43 M3 replaced it.
+   Recommended: yes.
+4. **Delete the branches listed below as fully on `main`,** and the ones landed
+   on 2026-12-22: `intel/docs-local-files`, `rdna4-linux/docs-local-files`,
+   `windows-9060xt/docs-local-files`, `rdna4-linux/s4d-timing`,
+   `windows-9060xt/s4d-timing`, `rdna4-linux/m3-adapter-split`,
+   `windows-9060xt/wddm-reserve-fill`, `rdna4-linux/table-toml-local-paths`?
+   Recommended: yes.
+5. **Make `CI verdict` a required status check on `main`?** Recommended: no,
+   since work is pushed to `main` directly and the check runs after the push.
+6. **Bonsai's MTP draft head** (`docs/models/bonsai.md`, "What the fork adds"):
+   build it or decline it? Recommended: decline for now; it is speed on top of
+   kernels that are not tuned yet.
+7. **`B-PR-AUDIT-2026-11-26` item 10:** edit the released 0.4.0 changelog's MTP
+   claims?
 
 ### B-ACT-RETAIN-WDDM — keeping more activation memory may speed up prefill under WDDM (2026-12-22)
 

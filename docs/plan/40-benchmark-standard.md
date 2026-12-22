@@ -82,8 +82,7 @@ Not covered, and why:
   kernel, f16 KV with `-fa auto`, and each tool's ubatch. These go in the page's
   `Runs` entry with the date, the exact command, the arm order, the reps and the
   load or `gatr perf` window; per-cell spread and load go in
-  `infr compare --standard`'s detail table under the entry, or in the kept raw
-  output it links.
+  `infr compare --standard`'s detail table under the entry.
 - `pp512@d0` can measure clock ramping on RADV RDNA4
   (`docs/perf/benchmarking.md`).
 

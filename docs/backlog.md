@@ -21,10 +21,10 @@ correctness reviews (2026-08); the tag is a historical marker, not a link.
 Read this first when picking up the project. Replace it, don't append to it,
 whenever the state below changes.
 
-**State (2026-12-21).** v0.9.1 is the latest release. mxaddict-pc (the
+**State (2026-12-22).** v0.9.1 is the latest release. mxaddict-pc (the
 orchestrator: RX 7900 XTX `Vulkan0`, Raphael iGPU `Vulkan1`, RADV Mesa 26.3.2)
-is free again: the hrdr session shares it within the normal agent limits, and
-agreed to builds, tests and `gatr perf` runs (2026-12-21).
+runs no local work for now (owner, 2026-12-22): it only coordinates the other
+sessions. The RX 9060 XT machines are coming back online (owner, 2026-12-22).
 
 **Priority.**
 
@@ -35,8 +35,9 @@ agreed to builds, tests and `gatr perf` runs (2026-12-21).
   `kernels.vulkan.act_recycle_mb`) and S2's Raphael re-check under the AMD
   Windows driver (`B-IGPU-STAGED-UPLOAD-CORRUPT`; also `B-HEAPR-S5-UNRUN`).
 - Then accuracy, perf and the refactors (owner, 2026-12-12, reconfirmed
-  2026-12-21) before any new model support: plan 41 (S0a next), plans 42 and 43
-  (R1 to R5 on `main`; R6 next), plan 44 after plan 40's S2. All RX 9060 XT work
+  2026-12-21) before any new model support: plan 41 (S0a on `main`; S1 next),
+  plans 42 and 43 (R1 to R5 and M0, M0b, M1, M2 on `main`; M3 parked,
+  `B-M3-ADAPTER-SPLIT-PARKED`), plan 44 after plan 40's S2. All RX 9060 XT work
   waits until those machines are online (owner, 2026-12-21).
 
 **Machines.** One orchestrating session decides what each does; a device page
@@ -118,6 +119,22 @@ unconfirmed and stay until someone with that hardware runs exl3.
 
 **Waiting on the owner:** `B-PR-AUDIT-2026-11-26` item 10 (whether to edit the
 released 0.4.0 changelog's MTP claims).
+
+### B-M3-ADAPTER-SPLIT-PARKED — plan 43 M3, the `adapter.rs` split, parked on a branch (2026-12-22)
+
+**Branch:** `xtx/m3-adapter-split-parked` at `a0d55020`, on `main` `81c31387`.
+Four groups are committed there, each checked as a pure move (a multiset line
+compare against its parent): `choose`, `linear_route`, `paged_moe`, `replay`
+(`adapter.rs` 9,847 to 5,608 lines). The fifth, `exec`, is a WIP commit stopped
+mid-step: not compiled, not reviewed.
+
+**Left:** finish `exec` (`execute`, `execute_plan`, `execute_chain`,
+`execute_static`, with the replay guards `replays`, `decode_replay_ready`,
+`refuse_replay_only`, `bindings_unchanged`, `gqa_current`,
+`settle_llc_for_decode`); redo `choose.rs`'s `pub(super)` items with the
+compiler (they came from a word grep; the later groups were compiler-driven);
+then an Opus review of the whole series, the full gate and the Windows
+cross-target clippy, as M2 had. The WIP commit is replaced, not landed.
 
 ### B-S4D-RECYCLER-OTHER-MACHINES — recycler on/off timing on the offline machines (2026-12-16)
 

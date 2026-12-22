@@ -1,0 +1,376 @@
+//! The GEMM kernel choosers' and routing predicates, and the split-K plans.
+
+use super::*;
+
+/// `lower_op` sends an F16/F32 `Op::Linear` to `float_linear` ahead of the multi-row GEMV, the
+/// `_cm8` and int8 coopmat tiers and the native GEMV/GEMM arms. That order is only free while
+/// none of them has a float build: a float build added to one of them would be skipped, not
+/// taken, and this is where that shows.
+#[test]
+fn float_weights_skip_native_tiers() {
+    use infr_core::DType::{F16, F32};
+    for dt in [F16, F32] {
+        assert!(!native_dense_supported(dt), "{dt:?}");
+        assert!(crate::gemm::native_mrow_kernel_name(dt).is_none(), "{dt:?}");
+        assert!(
+            crate::gemm::native_mmv_mrow_kernel_name(dt).is_none(),
+            "{dt:?}"
+        );
+        assert!(
+            crate::gemm::native_gemm_warp_cm8_build_spv(dt).is_none(),
+            "{dt:?}"
+        );
+        assert!(
+            i8cm_kq_choice(dt, 512, 4096, 4096, 0, 96, 2).is_none(),
+            "{dt:?}"
+        );
+        assert!(crate::linear::dense_stream_supported(dt), "{dt:?}");
+    }
+}
+
+/// The int8 coopmat K-quant tile: the large tile once its own grid fills the device, the
+/// medium one below that, and nothing for a dtype, k, weight offset or width off every tile
+/// or a grid a 1-D workgroup id cannot reach.
+#[test]
+fn i8cm_kq_choice_picks_by_fill_and_shape() {
+    use crate::gemm::I8cmTile::{L, M};
+    use infr_core::DType::{
+        Iq4Nl, Iq4Xs, Pq2_0, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q6K, Q8_0,
+    };
+    const CU: u32 = 96;
+    // The large tile's fill per CU, as the 7900 XTX resolves it.
+    let l = crate::tuning::tests::fixture_tuning("rx7900xtx-amdwin").i8cm_kq_l_fill_per_cu;
+    // Qwen3-1.7B at pp512: the fused gate/up fills the device with the large tile; the
+    // 2048-wide projections and the narrow K/V ones do not.
+    assert_eq!(i8cm_kq_choice(Q4K, 512, 2048, 12288, 0, CU, l), Some(L));
+    assert_eq!(i8cm_kq_choice(Q4K, 512, 2048, 2048, 0, CU, l), Some(M));
+    assert_eq!(i8cm_kq_choice(Q6K, 512, 6144, 2048, 0, CU, l), Some(M));
+    assert_eq!(i8cm_kq_choice(Q5K, 512, 2048, 1024, 0, CU, l), Some(M));
+    for dt in [Q3K, Q2K, Iq4Xs] {
+        assert_eq!(i8cm_kq_choice(dt, 512, 2048, 12288, 0, CU, l), Some(L));
+        assert_eq!(i8cm_kq_choice(dt, 512, 2048, 2048, 0, CU, l), Some(M));
+        assert_eq!(i8cm_kq_choice(dt, 512, 2048, 2048, 128, CU, l), None);
+    }
+    assert_eq!(i8cm_kq_choice(Q2_0, 512, 2048, 12288, 0, CU, l), Some(L));
+    assert_eq!(i8cm_kq_choice(Q2_0, 512, 2048, 2048, 0, CU, l), Some(M));
+    // Q2_0 block alignment is 64: an odd 64-multiple of k (192) is off M's BK_STEP=4 (128),
+    // so it falls back to L when out_f % 128 == 0 and returns None otherwise; w_off % 64 == 0
+    // is accepted while 32 is rejected.
+    assert_eq!(i8cm_kq_choice(Q2_0, 128, 192, 128, 64, CU, l), Some(L));
+    assert_eq!(i8cm_kq_choice(Q2_0, 128, 192, 64, 0, CU, l), None);
+    assert_eq!(i8cm_kq_choice(Q2_0, 128, 256, 128, 32, CU, l), None);
+    // PQ2_0 block alignment is 128: k and w_off must be multiples of 128; 64/192 are rejected.
+    assert_eq!(i8cm_kq_choice(Pq2_0, 512, 2048, 12288, 0, CU, l), Some(L));
+    assert_eq!(i8cm_kq_choice(Pq2_0, 512, 2048, 2048, 0, CU, l), Some(M));
+    assert_eq!(i8cm_kq_choice(Pq2_0, 128, 256, 64, 128, CU, l), Some(M));
+    assert_eq!(i8cm_kq_choice(Pq2_0, 128, 192, 128, 0, CU, l), None);
+    assert_eq!(i8cm_kq_choice(Pq2_0, 128, 256, 128, 64, CU, l), None);
+    // 32-element formats (Q8_0, Q4_0, Q4_1, IQ4_NL): 32-element block alignment accepts odd
+    // 32-multiple w_off (32); odd 64-multiple k (192) falls back to L (BK_STEP=2); odd
+    // 32-multiple k (96) is off both tiles and returns None.
+    for dt in [Q8_0, Q4_0, Q4_1, Iq4Nl] {
+        assert_eq!(i8cm_kq_choice(dt, 512, 2048, 12288, 0, CU, l), Some(L));
+        assert_eq!(i8cm_kq_choice(dt, 512, 2048, 2048, 0, CU, l), Some(M));
+        assert_eq!(i8cm_kq_choice(dt, 128, 256, 64, 32, CU, l), Some(M));
+        assert_eq!(i8cm_kq_choice(dt, 128, 192, 128, 32, CU, l), Some(L));
+        assert_eq!(i8cm_kq_choice(dt, 128, 192, 64, 0, CU, l), None);
+        assert_eq!(i8cm_kq_choice(dt, 128, 96, 128, 0, CU, l), None);
+    }
+    // The threshold scales with the device.
+    assert_eq!(i8cm_kq_choice(Q4K, 512, 2048, 2048, 0, 32, l), Some(L));
+    // A width the large tile cannot cover takes the medium one even when it would fill.
+    assert_eq!(i8cm_kq_choice(Q4K, 4096, 2048, 64 * 401, 0, CU, l), Some(M));
+    assert_eq!(i8cm_kq_choice(Q5_0, 512, 2048, 2048, 0, CU, l), None);
+    assert_eq!(i8cm_kq_choice(Q4K, 512, 2080, 2048, 0, CU, l), None);
+    assert_eq!(i8cm_kq_choice(Q4K, 512, 2048, 2048, 128, CU, l), None);
+    assert_eq!(i8cm_kq_choice(Q4K, 512, 2048, 2016, 0, CU, l), None);
+    assert_eq!(i8cm_kq_choice(Q4K, 8192, 2048, 151_936, 0, CU, l), None);
+}
+
+/// The dp4a K-quant GEMM takes a K-quant Linear past one half token tile whose k, weight
+/// offset and width fit its tile and whose grid a 1-D workgroup id reaches; everything else
+/// keeps the per-dtype mmq tile, as does every shape with `gemm.dp4a_kq` off.
+#[test]
+fn dp4a_kq_ok_gates_dtype_shape_and_rows() {
+    use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
+    use infr_core::DType::{Q4K, Q5K, Q6K, Q8_0};
+    let on = fixture_tuning("unknown");
+    assert!(dp4a_kq_ok(&on, Q4K, 128, 2048, 12288, 0));
+    assert!(dp4a_kq_ok(&on, Q5K, 512, 2048, 1024, 0));
+    assert!(dp4a_kq_ok(&on, Q6K, 128, 6144, 2048, 0));
+    assert!(dp4a_kq_ok(&on, Q4K, 65, 2048, 2048, 0));
+    assert!(!dp4a_kq_ok(&on, Q4K, 64, 2048, 2048, 0));
+    let low = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm.dp4a_kq_min_rows=32")]);
+    assert!(dp4a_kq_ok(&low, Q4K, 33, 2048, 2048, 0));
+    assert!(!dp4a_kq_ok(&low, Q4K, 32, 2048, 2048, 0));
+    let high = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm.dp4a_kq_min_rows=128")]);
+    assert!(!dp4a_kq_ok(&high, Q4K, 128, 2048, 2048, 0));
+    assert!(dp4a_kq_ok(&high, Q4K, 129, 2048, 2048, 0));
+    assert!(!dp4a_kq_ok(&on, Q8_0, 128, 2048, 2048, 0));
+    assert!(!dp4a_kq_ok(&on, Q4K, 128, 2080, 2048, 0));
+    assert!(!dp4a_kq_ok(&on, Q4K, 128, 2048, 2048, 128));
+    assert!(!dp4a_kq_ok(&on, Q4K, 128, 2048, 2016, 0));
+    assert!(!dp4a_kq_ok(&on, Q4K, 128 * 1024, 2048, 151_936, 0));
+    let off = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm.dp4a_kq=false")]);
+    assert!(!dp4a_kq_ok(&off, Q4K, 128, 2048, 12288, 0));
+}
+
+/// `mmq_wide_ok` gates on `gemm.mmq_wide` (`off` / `128x64` / `128x128`), `gemm.mmq_wide_min_m`,
+/// supported dtypes, `in_f % 64`, `out_f % bn`, format-specific `w_off` alignment, and the
+/// device's shared-memory budget (both plain and `lo`).
+#[test]
+fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
+    use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
+    use infr_core::DType::{Pq2_0, Q2_0, Q4K, Q5K, Q5_0, Q6K, Q8_0};
+    const SH32K: usize = 32 * 1024;
+
+    let off = fixture_tuning("unknown");
+    assert!(!mmq_wide_ok(&off, SH32K, Q4K, false, 128, 2048, 2048, 0));
+
+    let t64 = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm.mmq_wide=128x64")]);
+    for dt in [Q4K, Q6K, Q5_0, Q8_0, Q2_0, Pq2_0] {
+        for lo in [false, true] {
+            assert!(mmq_wide_ok(&t64, SH32K, dt, lo, 65, 256, 64, 0));
+            assert!(!mmq_wide_ok(&t64, SH32K, dt, lo, 64, 256, 64, 0));
+        }
+    }
+    // Unsupported dtype, zero or unaligned k/n/w_off, and insufficient shared memory.
+    assert!(!mmq_wide_ok(&t64, SH32K, Q5K, false, 128, 256, 128, 0));
+    assert!(!mmq_wide_ok(&t64, SH32K, Q4K, false, 128, 0, 128, 0));
+    assert!(!mmq_wide_ok(&t64, SH32K, Q4K, false, 128, 256, 0, 0));
+    assert!(!mmq_wide_ok(&t64, SH32K, Q8_0, false, 128, 96, 128, 0));
+    assert!(!mmq_wide_ok(&t64, SH32K, Q4K, false, 128, 256, 96, 0));
+    assert!(!mmq_wide_ok(&t64, SH32K, Q4K, false, 128, 256, 128, 32));
+    assert!(!mmq_wide_ok(&t64, SH32K, Q6K, false, 128, 256, 128, 128));
+    assert!(mmq_wide_ok(&t64, SH32K, Q5_0, false, 128, 1152, 64, 32));
+    assert!(mmq_wide_ok(&t64, SH32K, Q8_0, true, 128, 1152, 64, 32));
+    assert!(!mmq_wide_ok(&t64, SH32K, Q5_0, false, 128, 1152, 64, 16));
+    assert!(mmq_wide_ok(&t64, SH32K, Q2_0, false, 128, 1152, 64, 64));
+    assert!(mmq_wide_ok(&t64, SH32K, Q2_0, true, 128, 1152, 64, 128));
+    assert!(!mmq_wide_ok(&t64, SH32K, Q2_0, false, 128, 1152, 64, 32));
+    assert!(!mmq_wide_ok(&t64, SH32K, Q2_0, true, 128, 96, 64, 0));
+    assert!(mmq_wide_ok(&t64, SH32K, Pq2_0, false, 128, 1152, 64, 128));
+    assert!(mmq_wide_ok(&t64, SH32K, Pq2_0, true, 128, 1152, 64, 256));
+    assert!(!mmq_wide_ok(&t64, SH32K, Pq2_0, false, 128, 1152, 64, 64));
+    assert!(!mmq_wide_ok(&t64, SH32K, Pq2_0, true, 128, 192, 64, 0));
+
+    let t128 = fixture_tuning_env(
+        "unknown",
+        &[("INFR_TUNE", "gemm.mmq_wide=128x128,gemm.mmq_wide_min_m=128")],
+    );
+    assert!(mmq_wide_ok(&t128, SH32K, Q4K, true, 128, 256, 128, 256));
+    assert!(!mmq_wide_ok(&t128, SH32K, Q4K, true, 127, 256, 128, 256));
+    assert!(!mmq_wide_ok(&t128, SH32K, Q4K, false, 128, 256, 64, 0));
+    // Tight shared-memory cap allows plain 128x128 (20,480 B) but rejects lo (29,696 B).
+    assert!(mmq_wide_ok(&t128, 24 * 1024, Q4K, false, 128, 256, 128, 0));
+    assert!(!mmq_wide_ok(&t128, 24 * 1024, Q4K, true, 128, 256, 128, 0));
+}
+
+/// [`split_k_window`] for `cu` compute units at the defaults, with the CU scaling on (`true`,
+/// as the `amd-proprietary-split-k` row sets it) or off (every other driver).
+fn window(cu: u32, scale: bool) -> usize {
+    let mut t = crate::tuning::tests::fixture_tuning("unknown");
+    t.split_k_scale_by_cu = scale;
+    split_k_window(&t, cu)
+}
+
+/// With the compute-unit count known, the window scales with it: on a 96-CU part the
+/// 128-wg pp512 projections the fixed window left on the plain tile now split, and a filled
+/// grid still does not.
+#[test]
+fn split_k_plan_scales_with_compute_units() {
+    // (m, in_f, out_f) → splits on 96 CUs: Qwen3-30B-A3B attn_output, SmolLM3 ffn_down,
+    // ERNIE-4.5 shared-expert up (192 wgs), and a filled 384-wg grid.
+    assert_eq!(split_k_plan(512, 4096, 2048, window(96, true), 1024, 8), 8);
+    assert_eq!(split_k_plan(512, 11008, 2048, window(96, true), 1024, 8), 8);
+    assert_eq!(split_k_plan(512, 2560, 3072, window(96, true), 1024, 8), 4);
+    assert_eq!(split_k_plan(512, 2048, 6144, window(96, true), 1024, 8), 1);
+    // The fixed window leaves the 128-wg shape whole.
+    assert_eq!(split_k_plan(512, 4096, 2048, window(0, true), 1024, 8), 1);
+    // `split_k.min_k` and `split_k.max_splits` overrides change the floor and cap cleanly.
+    let tuned_min_k = crate::tuning::tests::fixture_tuning_env(
+        "rx7900xtx-amdwin",
+        &[("INFR_TUNE", "split_k.min_k=4096,split_k.max_splits=16")],
+    );
+    assert_eq!(split_k_plan_for(&tuned_min_k, 96, 512, 2560, 2048), 1);
+    assert_eq!(split_k_plan_for(&tuned_min_k, 96, 64, 4096, 1024), 16);
+    let disabled = crate::tuning::tests::fixture_tuning_env(
+        "rx7900xtx-amdwin",
+        &[("INFR_TUNE", "split_k.max_splits=1")],
+    );
+    assert_eq!(split_k_plan_for(&disabled, 96, 512, 4096, 2048), 1);
+}
+
+/// A small or unknown CU count never narrows the window below the fixed one: every shape
+/// splits exactly as the fixed window splits it (the 2-CU iGPU and the unknown-count case
+/// behave as before the count was used).
+#[test]
+fn split_k_plan_small_or_unknown_cu_is_the_fixed_window() {
+    for cu in [0u32, 1, 2, 16, 31, 32] {
+        for &m in &[1usize, 16, 64, 256, 512, 1024] {
+            for &(in_f, out_f) in &[(4096usize, 2048usize), (2048, 512), (262144, 2816)] {
+                assert_eq!(
+                    split_k_plan(m, in_f, out_f, window(cu, true), 1024, 8),
+                    split_k_plan(m, in_f, out_f, window(0, true), 1024, 8),
+                    "cu={cu} m={m} in_f={in_f} out_f={out_f}"
+                );
+            }
+        }
+    }
+    // The DiffusionGemma soft-embedding shape (m=256, k=262144, n=2816 → 88 wgs) keeps its
+    // split on 2 CUs — a narrower window would drop it to the slow `matmul_proj` tile.
+    assert_eq!(split_k_plan(256, 262144, 2816, window(2, true), 1024, 8), 2);
+}
+
+/// Only the measured driver gets the scaled window: with `split_k.scale_by_cu` off (every
+/// driver but the AMD proprietary one) the CU count is ignored, and the two local devices
+/// resolve the scaling exactly as the old driver rule did.
+#[test]
+fn split_k_scaling_is_limited_to_the_measured_driver() {
+    assert_eq!(window(96, true), 384);
+    assert_eq!(window(96, false), 128);
+    assert_eq!(
+        split_k_plan(512, 4096, 2048, window(96, false), 1024, 8),
+        1,
+        "an unmeasured driver must keep the fixed window"
+    );
+    for (fixture, scaled) in [
+        ("rx7900xtx-amdwin", true),
+        ("raphael-igpu-amdwin", true),
+        ("rx7900xtx-radv", false),
+        ("nvidia-rtx2080ti", false),
+        ("intel-arc-a770-anv", false),
+        ("unknown", false),
+    ] {
+        let t = crate::tuning::tests::fixture_tuning(fixture);
+        assert_eq!(t.split_k_scale_by_cu, scaled, "{fixture}");
+    }
+}
+
+/// #6: the extracted `split_k_plan` must reproduce the copy-pasted narrow-grid/splits formula
+/// exactly (it fed the resident native-quant arm, the F16 split-K arm, and the streamed route)
+/// when the compute-unit count is unknown.
+#[test]
+fn split_k_plan_matches_inline_formula() {
+    let inline = |m: usize, in_f: usize, out_f: usize| -> usize {
+        let narrow_grid = m.div_ceil(64) * (out_f / 128).max(1);
+        if out_f.is_multiple_of(128) && in_f >= 1024 && narrow_grid < 128 {
+            (256 / narrow_grid).next_power_of_two().clamp(1, 8)
+        } else {
+            1
+        }
+    };
+    for &m in &[1usize, 16, 17, 64, 128, 256, 512, 1024] {
+        for &in_f in &[256usize, 512, 1024, 2048, 4096, 6144, 262144] {
+            for &out_f in &[128usize, 256, 512, 1024, 1152, 2048, 2816, 4096, 6144, 8192] {
+                assert_eq!(
+                    split_k_plan(m, in_f, out_f, window(0, true), 1024, 8),
+                    inline(m, in_f, out_f),
+                    "split_k_plan mismatch at m={m} in_f={in_f} out_f={out_f}"
+                );
+            }
+        }
+    }
+}
+
+/// The fp32 K-quant tile's split-K plan fills the device at a small grid, and backs off to a
+/// smaller slice count rather than cut k off a 256-element block boundary.
+#[test]
+fn kq_fma_split_plan_fills_the_grid_and_keeps_k_block_aligned() {
+    // A grid that already fills the device takes no slices; a tiny one takes the maximum.
+    assert_eq!(kq_fma_split_plan(4096, 4096, 8192, 64, 36, 8), 1);
+    assert_eq!(kq_fma_split_plan(2, 4096, 256, 64, 36, 8), 8);
+    // k must stay a whole number of 256-element blocks per slice: 768 is three blocks, which
+    // cannot halve, so the plan backs all the way off to the direct tile.
+    assert_eq!(kq_fma_split_plan(2, 768, 256, 64, 36, 8), 1);
+    assert_eq!(kq_fma_split_plan(2, 1024, 256, 64, 36, 8), 4);
+    // Below one full slice there is nothing to split.
+    assert_eq!(kq_fma_split_plan(2, 256, 256, 64, 36, 8), 1);
+    // The wide tile halves the grid, so it needs more slices to fill the same device.
+    assert_eq!(kq_fma_split_plan(2, 4096, 512, 64, 1, 8), 1);
+    assert_eq!(kq_fma_split_plan(2, 4096, 512, 128, 1, 8), 2);
+}
+
+/// The fp32 K-quant tile is planned against the device, so the tier never picks a build it
+/// cannot create or a grid it cannot dispatch: the wide tile needs its own shared memory, the
+/// narrow one its smaller budget, and a grid past `maxComputeWorkGroupCount[0]` declines the
+/// kernel (the caller then takes the arms it had before), where recording it would fail.
+#[test]
+fn kq_fma_plan_fits_the_device() {
+    use crate::gemm::native_gemm_kq_fma_shared_bytes as need;
+    let def = crate::tuning::tests::fixture_tuning("unknown");
+    let fill = KqFmaFill::of(&def);
+    let spec_min = Recorder::MAX_GROUP_COUNT_X;
+    let big = 64 * 1024;
+    // A tall prefill of a wide output: the wide tile fills the device at one slice
+    // (4 row tiles x 32 column tiles, 8 groups per compute unit).
+    assert_eq!(
+        kq_fma_plan(512, 4096, 4096, 16, big, spec_min, fill),
+        Some((128, 1))
+    );
+    // Shared memory for the narrow tile only: the narrow one, still filling the device.
+    assert_eq!(
+        kq_fma_plan(512, 4096, 4096, 16, need(128) - 1, spec_min, fill),
+        Some((64, 1))
+    );
+    assert_eq!(
+        kq_fma_plan(512, 4096, 4096, 16, need(64), spec_min, fill),
+        Some((64, 1))
+    );
+    // Below the narrow tile's budget no build can be created.
+    assert_eq!(
+        kq_fma_plan(512, 4096, 4096, 16, need(64) - 1, spec_min, fill),
+        None
+    );
+    // A 262k-vocab head at a 4096-row chunk: 32 row tiles x 2048 column tiles is past the
+    // guaranteed minimum, and fits a device that reports a wider limit.
+    assert_eq!(
+        kq_fma_plan(4096, 4096, 262_144, 16, big, spec_min, fill),
+        None
+    );
+    assert_eq!(
+        kq_fma_plan(4096, 4096, 262_144, 16, big, 65_536, fill),
+        Some((128, 1))
+    );
+    // Without the wide tile's memory the same head needs twice the groups.
+    assert_eq!(
+        kq_fma_plan(4096, 4096, 262_144, 16, need(64), 65_536, fill),
+        None
+    );
+    // The k slices count against the limit too, and are halved before the kernel is declined.
+    // (One row tile x four column tiles x eight slices.)
+    assert_eq!(kq_fma_plan(2, 4096, 256, 16, big, 32, fill), Some((64, 8)));
+    assert_eq!(kq_fma_plan(2, 4096, 256, 16, big, 31, fill), Some((64, 4)));
+    assert_eq!(kq_fma_plan(2, 4096, 256, 16, big, 4, fill), Some((64, 1)));
+    assert_eq!(kq_fma_plan(2, 4096, 256, 16, big, 3, fill), None);
+    // `gemm_kq_fma.wide_fill_per_cu` raises the wide tile's grid floor (its 128 groups no
+    // longer give 16 CUs 17 each), and `gemm_kq_fma.split_k_per_cu` lowers the split aim.
+    let tuned = |tune: &str| {
+        KqFmaFill::of(&crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[("INFR_TUNE", tune)],
+        ))
+    };
+    let wide17 = tuned("gemm_kq_fma.wide_fill_per_cu=17");
+    assert_eq!(
+        kq_fma_plan(512, 4096, 4096, 16, big, spec_min, wide17),
+        Some((64, 1))
+    );
+    let split1 = tuned("gemm_kq_fma.split_k_per_cu=1");
+    assert_eq!(
+        kq_fma_plan(2, 4096, 256, 16, big, 32, split1),
+        Some((64, 4))
+    );
+}
+
+/// The one shape `quant_linear` keeps off the tiled GEMMs: a weight at the u32 addressing cap
+/// (`bda_weight_breaches`, lowered here through `bda_chunk_elems`). A grid past the x limit is
+/// not one of them any more: those GEMMs record through `dispatch_wide`.
+#[test]
+fn tiled_gemms_refuse_only_a_breaching_weight() {
+    let (dt, in_f, out_f) = (DType::Q8_0, 256, 128);
+    let mut vk = infr_core::config::Config::default().kernels.vulkan;
+    assert!(!crate::recorder::bda_weight_breaches(dt, in_f, out_f, &vk));
+    vk.bda_chunk_elems = Some((in_f * out_f) as u64);
+    assert!(crate::recorder::bda_weight_breaches(dt, in_f, out_f, &vk));
+}

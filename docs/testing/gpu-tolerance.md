@@ -2510,7 +2510,7 @@ tile cannot cover (Q5_0/Q8_0, a K-quant whose `in_f` is not a multiple of 256) â
 or when any `Op::MoeFfn` past `moe.small_m` can run the batched int8 expert
 GEMMs. Decode rows are not part of the phase and do not count. The GPU-free
 tests `the_fp32_kq_tile_is_chosen_only_into_an_f32_prefill` and
-`an_int8_multi_row_gemv_keeps_the_fp32_tile_out_of_the_prefill` (plus
+`an_int8_multi_row_gemv_is_an_int8_phase_the_fp32_tile_demotes` (plus
 `a_routed_expert_prefill_past_the_small_batch_threshold_is_not_f32_only`) assert
 the exact choices and were seen to fail on the pre-gate choice.
 

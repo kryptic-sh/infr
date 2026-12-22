@@ -1357,9 +1357,9 @@ and decode throughput was not measured.
    tier when `false`, with attention and float weights unchanged
    (`gemm_route_caps` in `adapter/linear_route.rs`;
    `INFR_TUNE=gemm.quant_coopmat=false`, ignored GPU test
-   `adapter::tests::quant_coopmat_switch_flips_the_quant_gemm`, model
-   `qwen3-1.7b-q6k` in `forced::MODELS`). Owner decision (2026-12-13): keep
-   coopmat as the K-quant default and fix the bias in the kernel
+   `adapter::tests::gemm_dispatch::quant_coopmat_switch_flips_the_quant_gemm`,
+   model `qwen3-1.7b-q6k` in `forced::MODELS`). Owner decision (2026-12-13):
+   keep coopmat as the K-quant default and fix the bias in the kernel
    (`gemm.coopmat_fresh_acc`, `docs/kernel-tuning.md`). The known-defect scope
    carries `gemm.quant_coopmat` and `gemm.coopmat_fresh_acc` (`RunEnv`,
    `DeviceScope::Targeted`). The three `lfm3-q4` `gpu-float`, `gpu-float-ub32`
@@ -3380,9 +3380,9 @@ The RMS table behind the heading's "4 to 12 times" and the fit are in
 ### B-S5D-LEFT — what plan 23 S5d leaves (2026-12-09)
 
 - The dequantizing GEMVs have no per-kernel case yet (`kq_fma_gemv.rs` remains),
-  and the GEMM's route tests in `adapter/adapter_tests.rs` (`KQ_FMA_BOUND`) stay
-  as they are. The fp32 K-quant prefill GEMM (`native_gemm_kq_`) and
-  `splitk_reduce` are now covered by
+  and the GEMM's route tests in `adapter/adapter_tests/gemm_dispatch.rs`
+  (`KQ_FMA_BOUND`) stay as they are. The fp32 K-quant prefill GEMM
+  (`native_gemm_kq_`) and `splitk_reduce` are now covered by
   `kernel_precision::kq_fma_gemm_matches_its_emulation` (plan 23 S10,
   2026-12-11), retiring `nc_kq_fma_gemm_is_as_accurate_as_the_gemv` and
   `nc_kq_fma_splitk_is_as_accurate_as_the_gemv`.
@@ -3637,7 +3637,7 @@ cases have these gaps:
 - `ops.rs`'s older host checks (`rmsnorm_matches_host`, `rope_matches_host`,
   `rope_wider_than_a_workgroup_matches_host`, `silu_mul_matches_host`,
   `add_matches_host`, each at a fixed `1e-4` or `1e-6`) and
-  `adapter/adapter_tests.rs`'s `softmax_graph_matches_host` and
+  `adapter/adapter_tests/host_parity.rs`'s `softmax_graph_matches_host` and
   `softmax_dyn_graph_matches_host` were not replaced: the brief named
   `layernorm_ref`, `softmax_ref` and `logits_tail.rs` only, and some of them
   hold a ragged or wider-than-a-workgroup grid that the S5g cases do not.
@@ -7644,8 +7644,8 @@ and parity-tested on CPU + Vulkan (and typechecked on Metal). What is left:
   measured.
 - **`hc_mult` is capped at `HYPER_CONNECT_MAX_MULT`** by a host check in each
   backend, and the kernels size a private array by their own copy of it.
-  `adapter::tests::hyper_mix_bound_matches_host` fails if `hyper_mix.comp`'s
-  `HC_MAX` drifts from the Rust constant; the MSL copy in
+  `adapter::tests::shader_bounds::hyper_mix_bound_matches_host` fails if
+  `hyper_mix.comp`'s `HC_MAX` drifts from the Rust constant; the MSL copy in
   `elementwise_norms.metal` has no such test (Metal is not built on the Linux
   box, so the test would have to live in `infr-metal` and run on the macOS CI
   job).
@@ -8765,8 +8765,8 @@ on the S2 build `97b4fcd5`, so they are not heapr's. Run with
 `cargo nextest run -p infr-vulkan --release --locked --lib --run-ignored only --test-threads 1`
 on `Vulkan0` (RADV GFX1200, Mesa 26.3.1):
 
-- `adapter::tests::moe_decode_float_switch`: "switch off took no int8 GEMV at
-  one of the decode sites".
+- `adapter::tests::moe::moe_decode_float_switch`: "switch off took no int8 GEMV
+  at one of the decode sites".
 - `kernel_precision::exl3::measure_exl3_prefill_coopmat` and
   `kernel_precision::float_gemm_coopmat_matches_its_emulation`: "dispatched
   `native_gemm_fma_f16`, expected `gemm_proj`".
@@ -8785,7 +8785,7 @@ class.
 
 **Fix landed (2026-12-17, awaiting RDNA3/RDNA4 confirmation to close):**
 
-- `adapter::tests::moe_decode_float_switch` pins `gemv.kq_warp=false`,
+- `adapter::tests::moe::moe_decode_float_switch` pins `gemv.kq_warp=false`,
   `gemv.kq_fma=false`, and `mmv_mw.decode_int8` (`!off_everywhere`) via
   `moe_decode_float_switch_config` (unit-tested on `intel-rplu-igpu-anv`,
   `mx550-nvidia`, `rx9060xt-radv`, and `rx7900xtx-radv`). Passed on both Intel

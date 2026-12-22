@@ -2,13 +2,14 @@
 
 **Status:** M0 (2026-12-22), M0b (2026-12-22), M15 (`graph/`, 2026-12-21), M1
 (`tuning/tests/`, 2026-12-22), M2 (`recorder.rs`, 2026-12-22), M3 (`adapter.rs`,
-2026-12-22) and M4's adapter part (`adapter/lower/`, 2026-12-22) done; the rest
-planned. The standing rule is `AGENTS.md`'s "File size"; this plan is the work
-for the files already past its limits. Planned 2026-12-21 on the owner's request
-(seams that are fine but sit in files that should be broken up). The owner put
-this work, with the accuracy and performance work, ahead of new model support
-(2026-12-21). Behaviour changes that some splits need first are plan 42's;
-"Build order and sequencing with plan 42" orders the two.
+2026-12-22), M4's adapter part (`adapter/lower/`, 2026-12-22) and M3t
+(`adapter/adapter_tests/`, 2026-12-22) done; the rest planned. The standing rule
+is `AGENTS.md`'s "File size"; this plan is the work for the files already past
+its limits. Planned 2026-12-21 on the owner's request (seams that are fine but
+sit in files that should be broken up). The owner put this work, with the
+accuracy and performance work, ahead of new model support (2026-12-21).
+Behaviour changes that some splits need first are plan 42's; "Build order and
+sequencing with plan 42" orders the two.
 
 ## Why
 
@@ -37,8 +38,8 @@ production and the `#[cfg(test)] mod` blocks or test files,
 
 For the files in these tables that had inline tests, the tests are now the files
 M0 and M0b made (for example `recorder_tests.rs` with `chunk_math_tests.rs`,
-`adapter_tests.rs`, and `seam/runner_tests.rs`). The survey of the rest of the
-tree added these, all past the limits in `AGENTS.md`:
+`adapter_tests.rs`, since split by M3t, and `seam/runner_tests.rs`). The survey
+of the rest of the tree added these, all past the limits in `AGENTS.md`:
 
 | File                                              | Production | Tests |
 | ------------------------------------------------- | ---------- | ----- |
@@ -338,18 +339,33 @@ later split.
 
 ### M3t — `adapter/adapter_tests.rs` by topic
 
-After M4's adapter part. `adapter/adapter_tests.rs` (10,712 lines) becomes
-`adapter/adapter_tests/`:
+**Done 2026-12-22.** `adapter/adapter_tests/`, a pure move checked by line
+multiset and test inventory (`wc -l`):
 
-- `mod.rs`, plus `quant_blocks` (the `q8_0` to `deq_q3_k` synthesisers);
-- `attn_choice`;
-- `linear_route`: kq_fma, kq_warp and q2_warp, the split-K plans, the coopmat
-  switches, int8 and untiled GEMV, mrow, the mmv choice;
-- `host_parity`: the `*_graph_matches_host` tests;
-- `moe`, `replay`, `refusals`.
+| File               | Lines | Holds                                                    |
+| ------------------ | ----: | -------------------------------------------------------- |
+| `mod.rs`           |    31 | the imports, the child modules and `nc_caps`             |
+| `attn_choice.rs`   | 1,096 | attention tier, kernel and split-K chunk choice          |
+| `gemm_choice.rs`   |   376 | the GEMM choosers' and routing predicates, split-K       |
+| `gemm_dispatch.rs` |   607 | fp32 K-quant tile and coopmat switches, on the GPU       |
+| `gemv_choice.rs`   | 1,057 | the GEMV choosers, int8 decode and multi-row tiers       |
+| `host_parity.rs`   | 1,577 | graphs compared with a host reference                    |
+| `linear_route.rs`  | 1,231 | `Linear` and DeltaNet routing                            |
+| `moe.rs`           | 2,288 | mixture of experts over resident weights                 |
+| `moe_paged_ep.rs`  |   853 | mixture of experts over paged weights and across devices |
+| `quant_blocks.rs`  |   704 | the `q8_0` to `deq_q3_k` synthesisers                    |
+| `refusals.rs`      |   514 | refused shapes and ops                                   |
+| `replay.rs`        |   339 | decode replay and the paged early-submit cadence         |
+| `shader_bounds.rs` |   275 | host constants held to the shader sources                |
 
-Its 17 `include_str!` paths gain a `../`. Gate: the test inventory with the
-renames listed, the Windows clippy.
+The planned `linear_route` alone would have passed 3,000 lines, so it is split
+along `adapter/`'s own seams into `linear_route`, `gemm_choice`, `gemm_dispatch`
+and `gemv_choice`; `moe` likewise gives up its paged and multi-device tests to
+`moe_paged_ep`. `shader_bounds` holds the shader-text drift tests, which belong
+to no planned module and hold every shader `include_str!`.
+
+Renames: each test goes from `adapter::tests::<name>` to
+`adapter::tests::<module>::<name>`, with the function name unchanged.
 
 ### M4 — The three op executors by op family
 
@@ -655,8 +671,8 @@ Build order:
 1. M0, done 2026-12-22.
 2. Right after office-infr's `intel/int8-warp-gemv` lands (it is office's local
    branch, not yet on the remote), the owner's expedite for `adapter.rs` and
-   `recorder.rs`: M2, M2t, M3, M4's adapter part, then M3t (M2, M3 and M4's
-   adapter part done 2026-12-22). It goes ahead of the F16 GEMV work and the
+   `recorder.rs`: M2, M2t, M3, M4's adapter part, then M3t (M2, M3, M4's adapter
+   part and M3t done 2026-12-22). It goes ahead of the F16 GEMV work and the
    `quant_q8` fusion in those files, and ahead of M1, M15 and M16 (2026-12-21).
    The rest of this plan is cleanup, behind the accuracy and speed work (owner,
    2026-12-22).

@@ -16,7 +16,7 @@ use infr_vulkan::VulkanBackend;
 // ---- Q2_K / Q3_K synthetic encoders + reference decoders. Same internal-round-trip-only
 // contract as the adapter's test helpers (self-consistent test-data encoders whose DECODERS
 // match the GPU shaders' layout exactly), duplicated here because those helpers live in
-// adapter/adapter_tests.rs.
+// adapter/adapter_tests/quant_blocks.rs.
 
 fn q2_k(x: &[f32]) -> Vec<u8> {
     let base = |si: usize| 32 * (si >> 3) + 16 * (si & 1);
@@ -539,7 +539,7 @@ fn paged_mmq_expert_gemm_matches_host_under_eviction() {
 /// Q3_K are both symmetric-or-self-summed and never bind `sact`) and IQ4_XS as the down GEMM
 /// (codebook + Q4_K-shaped superblock, symmetric). Q4_0/IQ4_NL are strictly simpler members of the
 /// same two families (symmetric, no superblock) so are not separately paged-parity-tested here;
-/// their batched-resident coverage lives in adapter/adapter_tests.rs's
+/// their batched-resident coverage lives in adapter/adapter_tests/moe.rs's
 /// `moe_ffn_batched_fused_*_down_matches_host`.
 #[test]
 #[ignore = "requires a Vulkan GPU"]

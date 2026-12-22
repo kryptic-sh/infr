@@ -250,9 +250,9 @@ are much faster with `--release`. `--test-threads 1` keeps the GPU tests from
 contending for one device's memory.
 
 Three ignored `infr-vulkan` library tests open more than one device (`multi.rs`,
-`pipeline.rs` and `adapter/adapter_tests.rs` call `VulkanBackend::new_on` per
-index), so a run with `--include-ignored` touches the discrete GPU whatever
-`INFR_DEV` says.
+`pipeline.rs` and `adapter/adapter_tests/moe_paged_ep.rs` call
+`VulkanBackend::new_on` per index), so a run with `--include-ignored` touches
+the discrete GPU whatever `INFR_DEV` says.
 
 On an integrated GPU the device's memory is the host's, and a model held
 resident there costs more host RAM than its file size: the device copy plus the

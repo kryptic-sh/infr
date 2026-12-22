@@ -42,7 +42,7 @@ last use from `Op::io`, and reports per model:
 
 Models: Qwen3-8B, Qwen3-30B-A3B, and one each of gemma, qwen35 and LFM3, at the
 default prefill chunk, at depth 0, 16384 and 32768. S0 does not edit
-`adapter.rs` or `adapter/`, which linux-9060xt owns until plan 43's M3t lands.
+`adapter.rs` or `adapter/`.
 
 **Decision after S0.** Build it if either holds:
 

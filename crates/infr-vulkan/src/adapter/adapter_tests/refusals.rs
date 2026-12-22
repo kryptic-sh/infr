@@ -1,0 +1,514 @@
+//! Shapes and ops the adapter refuses.
+
+use super::*;
+
+/// B45 guard: `mla.comp` keeps its whole working state in FIXED-size shared arrays, so an
+/// `Op::Mla` whose latent does not fit must be refused BEFORE dispatch — a shared-memory
+/// overrun has no diagnostic (corrupted neighbours or a lost device, not a fault). Both halves
+/// of the condition get a case, and the boundary dims — `key_len` exactly `MLA_MAX_KEY_LEN` —
+/// must still RUN: a guard that rejected everything would satisfy the negative cases alone.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn mla_oversized_dims_are_refused() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    // One token, one head, a 2-wide nope/value part so only the latent dims vary.
+    let (rows, n_head, qk_nope, v_head_dim) = (1usize, 1usize, 2usize, 2usize);
+    let run = |kv_lora: usize, qk_rope: usize| -> Result<()> {
+        let key_len = kv_lora + qk_rope;
+        let q_head_dim = qk_nope + qk_rope;
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![rows, n_head, q_head_dim], DType::F32));
+        let k_cache = g.input(TensorDesc::new(vec![rows, key_len], DType::F16));
+        let wk_b = g.weight(TensorDesc::new(vec![n_head, kv_lora, qk_nope], DType::F32));
+        let wv_b = g.weight(TensorDesc::new(
+            vec![n_head, kv_lora, v_head_dim],
+            DType::F32,
+        ));
+        let dst = g.output(TensorDesc::new(vec![rows, n_head, v_head_dim], DType::F32));
+        g.push(Op::Mla {
+            q,
+            k_cache,
+            wk_b,
+            wv_b,
+            dst,
+            rows: rows as u32,
+            kv_len: rows as u32,
+            n_head: n_head as u32,
+            q_head_dim: q_head_dim as u32,
+            kv_lora_rank: kv_lora as u32,
+            qk_nope_dim: qk_nope as u32,
+            qk_rope_dim: qk_rope as u32,
+            v_head_dim: v_head_dim as u32,
+            scale: 1.0,
+            mask: AttnMask::Causal,
+            pos: 0,
+            theta: 10000.0,
+            freq_factors: None,
+            key_bias: None,
+        });
+        // Zeroed buffers of the exact shapes — the boundary case really dispatches over them.
+        let qb = be_.alloc(rows * n_head * q_head_dim * 4, BufferUsage::Activations)?;
+        let kb = be_.alloc(rows * key_len * 2, BufferUsage::Activations)?;
+        let wkb = be_.alloc(n_head * kv_lora * qk_nope * 4, BufferUsage::Weights)?;
+        let wvb = be_.alloc(n_head * kv_lora * v_head_dim * 4, BufferUsage::Weights)?;
+        let db = be_.alloc(rows * n_head * v_head_dim * 4, BufferUsage::Activations)?;
+        let plan = be_.compile(&g)?;
+        let mut bind = Bindings::new();
+        bind.bind(q, qb.as_ref());
+        bind.bind(k_cache, kb.as_ref());
+        bind.bind(wk_b, wkb.as_ref());
+        bind.bind(wv_b, wvb.as_ref());
+        bind.bind(dst, db.as_ref());
+        be_.execute(plan.as_ref(), &bind)
+    };
+    // Positive control at the exact boundary: kv_lora_rank fills `sv[]` and key_len fills
+    // `sq[]` to the last element.
+    let rope = (MLA_MAX_KEY_LEN - MLA_MAX_KV_LORA_RANK) as usize;
+    run(MLA_MAX_KV_LORA_RANK as usize, rope).expect("boundary dims must still dispatch");
+    // kv_lora_rank past `sv[]` (and, with it, key_len past `sq[]`).
+    let e = run(1024, 64).unwrap_err().to_string();
+    assert!(
+        e.contains("kv_lora_rank 1024") && e.contains("key_len 1088"),
+        "oversized kv_lora_rank: unexpected error text: {e}"
+    );
+    // key_len past `sq[]` while kv_lora_rank alone still fits `sv[]`.
+    let e = run(MLA_MAX_KV_LORA_RANK as usize, 128)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("key_len 640"),
+        "oversized key_len: unexpected error text: {e}"
+    );
+}
+
+/// #3: a strided-gate `Silu` (`gate_stride != 0`) is shape-legal but `silu_mul` reads the gate
+/// contiguously — it must ERROR (recoverable), not silently compute the wrong thing. Executing
+/// the graph must return `Err`, never succeed. (GPU-gated: reaches the guard via `lower_op`.)
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn gated_act_silu_strided_gate_errors() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let (rows, nff) = (1usize, 4usize);
+    let mut g = Graph::new();
+    let gate = g.input(TensorDesc::new(vec![rows, nff], DType::F32));
+    let up = g.input(TensorDesc::new(vec![rows, nff], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![rows, nff], DType::F32));
+    g.push(Op::GatedAct {
+        gate,
+        up,
+        dst,
+        rows: rows as u32,
+        nff: nff as u32,
+        act: Activation::Silu,
+        up_off: 0,
+        up_stride: 0,
+        gate_stride: (2 * nff) as u32, // strided gate — unsupported by silu_mul
+        gate_block_width: 0,
+        swiglu_clamp: None,
+    });
+    let gb = be_.alloc(rows * nff * 4, BufferUsage::Activations).unwrap();
+    let ub = be_.alloc(rows * nff * 4, BufferUsage::Activations).unwrap();
+    let yb = be_.alloc(rows * nff * 4, BufferUsage::Activations).unwrap();
+    let mut bind = Bindings::new();
+    bind.bind(gate, gb.as_ref());
+    bind.bind(up, ub.as_ref());
+    bind.bind(dst, yb.as_ref());
+    let res = be_
+        .compile(&g)
+        .and_then(|plan| be_.execute(plan.as_ref(), &bind));
+    assert!(
+        res.is_err(),
+        "strided-gate Silu must return Err (not compute silently-wrong / panic)"
+    );
+}
+
+/// #4: a cross-dtype (F32→F16) `Op::Copy` with `src_off != 0` is structurally valid but
+/// unsupported (`store_f16` has no source offset). It must return a recoverable `Err` — the old
+/// `assert_eq!` aborted the whole process. (GPU-gated: reaches the guard via `lower_op`.)
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn cross_dtype_copy_src_off_errors() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let mut g = Graph::new();
+    let src = g.input(TensorDesc::new(vec![4usize], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![2usize], DType::F16));
+    g.push(Op::Copy {
+        src,
+        src_off: 1, // nonzero source offset — unsupported for the cast-copy
+        dst,
+        dst_off: 0,
+        n: 2,
+    });
+    let sb = be_.alloc(4 * 4, BufferUsage::Activations).unwrap();
+    let db = be_.alloc(2 * 2, BufferUsage::Activations).unwrap();
+    let mut bind = Bindings::new();
+    bind.bind(src, sb.as_ref());
+    bind.bind(dst, db.as_ref());
+    let res = be_
+        .compile(&g)
+        .and_then(|plan| be_.execute(plan.as_ref(), &bind));
+    assert!(
+        res.is_err(),
+        "cross-dtype Copy with src_off!=0 must return Err (not panic the process)"
+    );
+}
+
+/// Compile and execute `g` once over zero-filled buffers, one per bound (non-Internal) tensor,
+/// `usage` naming any that need something other than Weights/Activations (KV caches, the
+/// positions staging buffer). The refusal tests below only need `lower_op` to run.
+fn run_zeroed(be_: &VulkanBackend, g: &Graph, usage: &[(TensorId, BufferUsage)]) -> Result<()> {
+    let mut bufs = Vec::new();
+    for (i, t) in g.tensors.iter().enumerate() {
+        let id = TensorId(i as u32);
+        let u = match (usage.iter().find(|(u, _)| *u == id), &t.kind) {
+            (_, TensorKind::Internal) => continue,
+            (Some((_, u)), _) => *u,
+            (None, TensorKind::Weight) => BufferUsage::Weights,
+            (None, _) => BufferUsage::Activations,
+        };
+        let d = g.desc(id);
+        let (blk_elems, blk_bytes) = infr_core::decode_spec::block_layout(d.dtype);
+        bufs.push((
+            id,
+            be_.alloc((d.numel() / blk_elems * blk_bytes).max(4), u)?,
+        ));
+    }
+    let mut bind = Bindings::new();
+    for (id, b) in &bufs {
+        bind.bind(*id, b.as_ref());
+    }
+    let plan = be_.compile(g)?;
+    be_.execute(plan.as_ref(), &bind)
+}
+
+/// Assert `res` is an error whose text contains `want`.
+fn refused(res: Result<()>, want: &str) {
+    let e = res
+        .err()
+        .unwrap_or_else(|| panic!("expected a refusal naming `{want}`, but it ran"))
+        .to_string();
+    assert!(e.contains(want), "refused for another reason: {e}");
+}
+
+/// `Op::QkNormRope` shapes no kernel serves are refused by name: a strided `x` together with
+/// frequency factors (the strided builds take none), and a head wider than the kernels'
+/// shared head buffer. The neighbouring shapes — strided without factors, a head exactly at
+/// the bound — still run.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn qk_norm_rope_unservable_shapes_are_refused() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let run = |hd: usize, strided: bool, ff: bool| {
+        let nh = 2usize;
+        let x_stride = if strided { 2 * nh * hd } else { 0 };
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![2 * nh * hd], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![hd], DType::F32));
+        let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+        let f = ff.then(|| g.weight(TensorDesc::new(vec![hd / 2], DType::F32)));
+        let dst = g.output(TensorDesc::new(vec![nh * hd], DType::F16));
+        g.push(Op::QkNormRope {
+            x,
+            weight: w,
+            positions: pos,
+            dst,
+            rows: 1,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e4,
+            eps: 1e-6,
+            freq_factors: f,
+            x_stride: x_stride as u32,
+        });
+        run_zeroed(&be_, &g, &[])
+    };
+    let max = QK_NORM_ROPE_MAX_HD as usize;
+    run(64, true, false).expect("strided x without factors must run");
+    run(64, false, true).expect("factors without a stride must run");
+    run(max, false, false).expect("a head at the bound must run");
+    refused(run(64, true, true), "both x_stride and freq_factors");
+    refused(run(max + 64, false, false), "exceeds the kernel's");
+}
+
+/// The record-once `_dyn` rope kernels without a ring row mapping (`rope_f16_dyn`, the
+/// interleaved `qk_norm_rope`) must not take a fused K write into a cache a sliding-window
+/// attention reads: once the position outran a ring's rows they would write past it. Refused
+/// by name; the same graphs over a causal (full-context) cache still record and run.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn record_once_rope_into_a_ring_cache_is_refused() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let (nh, nkv, hd, rows) = (2usize, 1usize, 64usize, 4usize);
+    let run = |interleaved: bool, mask: AttnMask| {
+        let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
+        let f16d = |n: usize| TensorDesc::new(vec![n], DType::F16);
+        let mut g = Graph::new();
+        let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+        let kc = g.input(f16d(rows * nkv * hd));
+        let vc = g.input(f16d(rows * nkv * hd));
+        let q = g.input(f32d(nh * hd));
+        let q16 = g.internal(f16d(nh * hd));
+        let k16 = g.internal(f16d(nkv * hd));
+        let dst = g.output(f32d(nh * hd));
+        if interleaved {
+            let kx = g.input(f32d(2 * nkv * hd));
+            let kw = g.weight(f32d(hd));
+            g.push(Op::QkNormRope {
+                x: kx,
+                weight: kw,
+                positions: pos,
+                dst: k16,
+                rows: 1,
+                n_head: nkv as u32,
+                head_dim: hd as u32,
+                rope_dim: hd as u32,
+                theta: 1e4,
+                eps: 1e-6,
+                freq_factors: None,
+                x_stride: (2 * nkv * hd) as u32,
+            });
+        } else {
+            let kx = g.input(f32d(nkv * hd));
+            g.push(Op::Rope {
+                x: kx,
+                positions: pos,
+                dst: k16,
+                rows: 1,
+                n_head: nkv as u32,
+                head_dim: hd as u32,
+                rope_dim: hd as u32,
+                theta: 1e4,
+                freq_factors: None,
+                x_stride: 0,
+                neox: false,
+                backward: false,
+            });
+        }
+        g.push(Op::WriteKv {
+            src: k16,
+            cache: kc,
+            rows: 1,
+            row_stride: (nkv * hd) as u32,
+            pos: 0,
+        });
+        g.push(Op::Rope {
+            x: q,
+            positions: pos,
+            dst: q16,
+            rows: 1,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e4,
+            freq_factors: None,
+            x_stride: 0,
+            neox: false,
+            backward: false,
+        });
+        g.push(Op::Attention {
+            q: q16,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: 1,
+            kv_len: 1,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask,
+            pos: 0,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        assert!(
+            decode_eligible(&be_, &g),
+            "the graph must take the record-once replay path"
+        );
+        run_zeroed(
+            &be_,
+            &g,
+            &[
+                (pos, BufferUsage::Staging),
+                (kc, BufferUsage::KvCache),
+                (vc, BufferUsage::KvCache),
+            ],
+        )
+    };
+    for interleaved in [false, true] {
+        run(interleaved, AttnMask::Causal).unwrap_or_else(|e| {
+            panic!("interleaved={interleaved}: a full-context cache must still run: {e}")
+        });
+        refused(
+            run(interleaved, AttnMask::SlidingWindow(2)),
+            "sliding-window ring KV cache",
+        );
+    }
+}
+
+/// Kernel limits that used to be debug-only assertions are refused by name from `lower_op`,
+/// in a release build too: the DeltaNet key head, the chunked-split prep step, the GPU
+/// sampler's top-k range, a Q8_0 KV row that is not whole blocks, a non-f16 MLA latent cache,
+/// and a byte copy between dtypes. Each limit's admissible neighbour still runs.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn op_limits_are_refused_by_name() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let f32d = |d: Vec<usize>| TensorDesc::new(d, DType::F32);
+
+    // DeltaNet: key head width.
+    let deltanet = |rows: usize, kd: usize| {
+        let (nv, nk, vd) = (1usize, 1usize, 32usize);
+        let mut g = Graph::new();
+        let q = g.input(f32d(vec![rows, nk * kd]));
+        let k = g.input(f32d(vec![rows, nk * kd]));
+        let v = g.input(f32d(vec![rows, nv * vd]));
+        let b = g.input(f32d(vec![rows, nv]));
+        let a = g.input(f32d(vec![rows, nv]));
+        let a_coef = g.weight(f32d(vec![nv]));
+        let dt_bias = g.weight(f32d(vec![nv]));
+        let state = g.input(f32d(vec![nv * kd * vd]));
+        let dst = g.output(f32d(vec![rows, nv * vd]));
+        g.push(Op::DeltaNet {
+            q,
+            k,
+            v,
+            b,
+            a,
+            a_coef,
+            dt_bias,
+            state,
+            dst,
+            rows: rows as u32,
+            n_vhead: nv as u32,
+            n_khead: nk as u32,
+            head_k: kd as u32,
+            head_v: vd as u32,
+            eps: 1e-6,
+            src_stride: 0,
+        });
+        run_zeroed(&be_, &g, &[])
+    };
+    deltanet(1, DN_MAX_KD).expect("a key head at the bound must run");
+    refused(deltanet(1, DN_MAX_KD + 1), "Op::DeltaNet head_k");
+    // A chunked batch on a key head that is not whole prep steps: the coopmat chunked-split
+    // path refuses it, the other chunked paths serve it.
+    let odd = DN_MAX_KD - DN_PREP_KSTEP / 2;
+    if be_.caps().f16_coopmat() {
+        refused(deltanet(2, odd), "chunked-split prep pass");
+    } else {
+        deltanet(2, odd).expect("no chunked-split path here: the monolithic kernel serves it");
+    }
+
+    // Sample: the GPU sampler's top-k range.
+    let sample = |top_k: u32| {
+        let n = 1024usize;
+        let mut g = Graph::new();
+        let x = g.input(f32d(vec![n]));
+        let u = g.input(f32d(vec![1]));
+        let dst = g.output(TensorDesc::new(vec![1], DType::I32));
+        g.push(Op::Sample {
+            x,
+            u,
+            dst,
+            n: n as u32,
+            top_k,
+            temp: 1.0,
+            top_p: 1.0,
+        });
+        run_zeroed(&be_, &g, &[])
+    };
+    let kmax = crate::gemm::SAMPLE_KMAX as u32;
+    sample(2).expect("top_k 2 must run");
+    sample(kmax).expect("top_k at the bound must run");
+    refused(sample(kmax + 1), "Op::Sample top_k");
+    refused(sample(1), "Op::Sample top_k");
+
+    // WriteKv into a Q8_0 cache: whole blocks per row.
+    let q8_block = infr_core::decode_spec::block_layout(DType::Q8_0).0;
+    let write_q8 = |rs: usize| {
+        let rows_cap = 4usize;
+        let mut g = Graph::new();
+        let src = g.input(f32d(vec![rs]));
+        let cache = g.input(TensorDesc::new(vec![rows_cap * rs], DType::Q8_0));
+        g.push(Op::WriteKv {
+            src,
+            cache,
+            rows: 1,
+            row_stride: rs as u32,
+            pos: 1,
+        });
+        run_zeroed(&be_, &g, &[(cache, BufferUsage::KvCache)])
+    };
+    write_q8(2 * q8_block).expect("a whole-block Q8_0 row must run");
+    refused(write_q8(q8_block + q8_block / 2), "multiple of the");
+
+    // Mla: the latent cache must be f16.
+    let mla = |cache_dt: DType| {
+        let (rows, n_head, kv_lora, rope, nope, vd) = (1usize, 1, 8usize, 4usize, 2usize, 2);
+        let key_len = kv_lora + rope;
+        let mut g = Graph::new();
+        let q = g.input(f32d(vec![rows, n_head, nope + rope]));
+        let k_cache = g.input(TensorDesc::new(vec![rows, key_len], cache_dt));
+        let wk_b = g.weight(f32d(vec![n_head, kv_lora, nope]));
+        let wv_b = g.weight(f32d(vec![n_head, kv_lora, vd]));
+        let dst = g.output(f32d(vec![rows, n_head, vd]));
+        g.push(Op::Mla {
+            q,
+            k_cache,
+            wk_b,
+            wv_b,
+            dst,
+            rows: rows as u32,
+            kv_len: rows as u32,
+            n_head: n_head as u32,
+            q_head_dim: (nope + rope) as u32,
+            kv_lora_rank: kv_lora as u32,
+            qk_nope_dim: nope as u32,
+            qk_rope_dim: rope as u32,
+            v_head_dim: vd as u32,
+            scale: 1.0,
+            mask: AttnMask::Causal,
+            pos: 0,
+            theta: 10000.0,
+            freq_factors: None,
+            key_bias: None,
+        });
+        run_zeroed(&be_, &g, &[])
+    };
+    mla(DType::F16).expect("an f16 latent cache must run");
+    refused(mla(DType::F32), "latent cache must be F16");
+
+    // Copy: only identity copies and F32→F16 convert.
+    let copy = |sdt: DType, ddt: DType| {
+        let mut g = Graph::new();
+        let src = g.input(TensorDesc::new(vec![8], sdt));
+        let dst = g.output(TensorDesc::new(vec![8], ddt));
+        g.push(Op::Copy {
+            src,
+            src_off: 0,
+            dst,
+            dst_off: 0,
+            n: 8,
+        });
+        run_zeroed(&be_, &g, &[])
+    };
+    copy(DType::F16, DType::F16).expect("an identity copy must run");
+    copy(DType::F32, DType::F16).expect("the F32→F16 conversion must run");
+    refused(copy(DType::F16, DType::F32), "Op::Copy F16→F32");
+    refused(copy(DType::I32, DType::F32), "Op::Copy I32→F32");
+}

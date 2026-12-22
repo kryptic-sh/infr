@@ -1,0 +1,607 @@
+//! The fp32 K-quant tile and the cooperative-matrix switches, run through the adapter.
+
+use super::quant_blocks::{deq_q4k, q4k};
+use super::*;
+
+/// A backend on the `INFR_DEV` device without its coopmat tier and with the tuning parameter
+/// `gemm.kq_fma` on, after `f` edits the rest of its Vulkan config; `None` without a GPU.
+fn kq_fma_backend(f: impl FnOnce(&mut infr_core::config::VulkanCfg)) -> Option<VulkanBackend> {
+    let mut cfg = crate::test_config();
+    cfg.kernels.vulkan.coopmat = false;
+    cfg.kernels
+        .vulkan
+        .tune
+        .entries
+        .push(infr_core::config::TuneEntry {
+            key: "gemm.kq_fma".into(),
+            value: "true".into(),
+            level: infr_core::config::TuneLevel::Cli,
+        });
+    f(&mut cfg.kernels.vulkan);
+    infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+}
+
+/// One `[m, in_f] x [out_f, in_f]ᵀ` Q4_K `Op::Linear` graph: its input, weight and output ids.
+fn q4k_linear_graph(m: usize, in_f: usize, out_f: usize) -> (Graph, TensorId, TensorId, TensorId) {
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let wi = g.weight(TensorDesc::new(vec![out_f, in_f], DType::Q4K));
+    let yi = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x: xi,
+        weight: wi,
+        dst: yi,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    (g, xi, wi, yi)
+}
+
+/// The input, the Q4_K weight bytes and the host reference of a `q4k_linear_graph` shape.
+fn q4k_linear_case(m: usize, in_f: usize, out_f: usize) -> (Vec<f32>, Vec<u8>, Vec<f32>) {
+    let x: Vec<f32> = (0..m * in_f)
+        .map(|i| ((i % 89) as f32 - 44.0) * 0.013)
+        .collect();
+    let w: Vec<f32> = (0..out_f * in_f)
+        .map(|i| (i as f32 * 0.031).sin() * 0.4)
+        .collect();
+    let wq = q4k(&w);
+    let want = infr_testkit::ref_linear(&x, &deq_q4k(&wq), m, in_f, out_f);
+    (x, wq, want)
+}
+
+/// The largest absolute difference of `got` from `want`, as a fraction of `want`'s RMS.
+fn worst_of_rms(got: &[f32], want: &[f32]) -> f64 {
+    assert_eq!(got.len(), want.len());
+    let rms = (want.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / want.len() as f64).sqrt();
+    let worst = got.iter().zip(want).fold(0f64, |a, (g, w)| {
+        infr_testkit::nan_max64(a, (*g as f64 - *w as f64).abs())
+    });
+    worst / rms
+}
+
+/// End to end on a device without coopmat, with `gemm.kq_fma` on: a prefill `Linear` whose
+/// fp32 K-quant grid is wider than the device's `maxComputeWorkGroupCount[0]` (played smaller
+/// through `TEST_KERNEL_LIMITS`) still runs and matches the host, on the kernels the tier
+/// chose before that GEMM existed; at the grid's own width it takes the fp32 K-quant GEMM.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn kq_fma_grid_past_the_limit_takes_the_other_arms() {
+    let (m, in_f, out_f) = (130usize, 256usize, 512usize);
+    let backend = || kq_fma_backend(|_| {});
+    let Some(probe) = backend() else {
+        return; // no GPU — self-skip
+    };
+    let cu = probe.caps().compute_units.max(1) as usize;
+    let shared = probe.caps().max_shared_memory_bytes;
+    let real_x = probe.kernel_limits().workgroup_count_x;
+    let fill = KqFmaFill::of(probe.tuning());
+    drop(probe);
+    let Some((bn, splits)) = kq_fma_plan(m, in_f, out_f, cu, shared, real_x, fill) else {
+        eprintln!("skip: this device cannot take the fp32 K-quant GEMM at all");
+        return;
+    };
+    let gx = crate::recorder::kq_fma_grid_x(m, out_f, bn, splits, u32::MAX).unwrap();
+    let (x, wq, want) = q4k_linear_case(m, in_f, out_f);
+    for (limit, kq) in [(gx, true), (gx - 1, false)] {
+        let Some(be_) = backend() else { return };
+        crate::TEST_KERNEL_LIMITS.with(|l| {
+            l.set(Some(crate::caps::KernelLimits {
+                workgroup_count_x: limit,
+                ..be_.shared.kernel_limits
+            }))
+        });
+        let (g, xi, wi, yi) = q4k_linear_graph(m, in_f, out_f);
+        let got = infr_testkit::run_graph(
+            &be_,
+            &g,
+            &[(xi, infr_testkit::f32_bytes(&x)), (wi, wq.clone())],
+            yi,
+            m * out_f,
+        );
+        crate::TEST_KERNEL_LIMITS.with(|l| l.set(None));
+        let built = be_.built_kernel_names();
+        assert_eq!(
+            built.iter().any(|k| k.starts_with("native_gemm_kq_fma")),
+            kq,
+            "limit {limit} against a grid of {gx}: built {built:?}"
+        );
+        // The f32 tile is held tighter than the int8 arm it replaces.
+        let bound = if kq { KQ_FMA_BOUND } else { 2e-2 };
+        let off = worst_of_rms(&got, &want);
+        assert!(
+            off < bound,
+            "limit {limit}: {off:.2e} of the output RMS off the host"
+        );
+    }
+}
+
+/// A backend on the `INFR_DEV` device with `gemm.float_coopmat`, `gemm.quant_coopmat` and
+/// `gemm.coopmat_fresh_acc` set as given; `None` without a GPU, or on a device without f16
+/// coopmat (where the switches have nothing to turn off).
+fn coopmat_switch_backend(
+    float_on: bool,
+    quant_on: bool,
+    fresh_acc: bool,
+) -> Option<VulkanBackend> {
+    let mut cfg = crate::test_config();
+    let tune = &mut cfg.kernels.vulkan.tune;
+    tune.pin(
+        "gemm.float_coopmat",
+        if float_on { "true" } else { "false" },
+    );
+    tune.pin(
+        "gemm.quant_coopmat",
+        if quant_on { "true" } else { "false" },
+    );
+    tune.pin(
+        "gemm.coopmat_fresh_acc",
+        if fresh_acc { "true" } else { "false" },
+    );
+    let be_ = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))?;
+    if !be_.caps().f16_coopmat() {
+        eprintln!("skip: this device has no f16 cooperative matrix");
+        return None;
+    }
+    Some(be_)
+}
+
+/// `n` elements of Q6_K blocks with arbitrary but finite contents (small scales, a small
+/// `d`): enough for a test that reads which kernels a Linear builds, not what it computes.
+fn synthetic_q6k(n: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(n / 256 * 210);
+    for blk in 0..n / 256 {
+        out.extend((0..192).map(|i| ((i * 37 + blk * 11) % 256) as u8));
+        out.extend((0..16).map(|i| (i % 5) as u8 + 1));
+        out.extend_from_slice(&half::f16::from_f32(0.01).to_le_bytes());
+    }
+    out
+}
+
+/// The kernels a fresh backend with the switches set as given builds for one prefill
+/// `Op::Linear` of `dt` weights; `None` where no coopmat device is available.
+fn coopmat_switch_kernels(
+    float_on: bool,
+    quant_on: bool,
+    fresh_acc: bool,
+    dt: DType,
+) -> Option<Vec<&'static str>> {
+    let (m, in_f, out_f) = (64usize, 256usize, 256usize);
+    let be_ = coopmat_switch_backend(float_on, quant_on, fresh_acc)?;
+    let x: Vec<f32> = (0..m * in_f)
+        .map(|i| ((i % 89) as f32 - 44.0) * 0.013)
+        .collect();
+    let w: Vec<f32> = (0..out_f * in_f)
+        .map(|i| (i as f32 * 0.031).sin() * 0.4)
+        .collect();
+    let wb: Vec<u8> = match dt {
+        DType::F16 => w
+            .iter()
+            .flat_map(|&v| half::f16::from_f32(v).to_le_bytes())
+            .collect(),
+        DType::Bf16 => w
+            .iter()
+            .flat_map(|&v| half::bf16::from_f32(v).to_le_bytes())
+            .collect(),
+        DType::Q6K => synthetic_q6k(out_f * in_f),
+        _ => q4k(&w),
+    };
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let wi = g.weight(TensorDesc::new(vec![out_f, in_f], dt));
+    let yi = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x: xi,
+        weight: wi,
+        dst: yi,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    infr_testkit::run_graph(
+        &be_,
+        &g,
+        &[(xi, infr_testkit::f32_bytes(&x)), (wi, wb)],
+        yi,
+        m * out_f,
+    );
+    Some(be_.built_kernel_names())
+}
+
+/// The coopmat prefill GEMM kernels a dense Linear can build.
+fn is_coopmat_gemm(k: &&str) -> bool {
+    k.starts_with("gemm_proj") || k.starts_with("native_gemm_warp")
+}
+
+/// The dp4a int8 prefill GEMM kernels of the non-coopmat tier (the mmq family and the
+/// `gemm.dp4a_kq` tile).
+fn is_dp4a_gemm(k: &&str) -> bool {
+    k.starts_with("native_gemm_mmq") || k.starts_with("native_gemm_dp4a_kq")
+}
+
+/// `gemm.float_coopmat` reaches the dispatch: by default an F16 and a BF16 prefill Linear
+/// build a cooperative-matrix GEMM (`gemm_proj*`, `native_gemm_warp_*`); with it off they build
+/// the non-coopmat fma GEMM (`native_gemm_fma_f16` / `native_gemm_fma_bf16`) and no coopmat
+/// one; a Q4_K Linear builds the same kernels either way. Reads which kernels were built,
+/// not the output values.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU with f16 cooperative matrix"]
+fn float_coopmat_switch_flips_the_float_gemm() {
+    for (dt, fma) in [
+        (DType::F16, "native_gemm_fma_f16"),
+        (DType::Bf16, "native_gemm_fma_bf16"),
+    ] {
+        let Some(on) = coopmat_switch_kernels(true, true, false, dt) else {
+            return;
+        };
+        let off = coopmat_switch_kernels(false, true, false, dt).expect("same device");
+        assert!(
+            on.iter().any(is_coopmat_gemm),
+            "{dt:?} default built {on:?}"
+        );
+        assert!(!on.contains(&fma), "{dt:?} default built {on:?}");
+        assert!(off.contains(&fma), "{dt:?} switch off built {off:?}");
+        assert!(
+            !off.iter().any(is_coopmat_gemm),
+            "{dt:?} switch off built {off:?}"
+        );
+    }
+    // Which Q4_K kernel this shape takes depends on the device, so only that the switch moves
+    // none of them is asserted.
+    let q_on = coopmat_switch_kernels(true, true, false, DType::Q4K).expect("same device");
+    let q_off = coopmat_switch_kernels(false, true, false, DType::Q4K).expect("same device");
+    assert_eq!(q_on, q_off, "a K-quant Linear must not follow the switch");
+}
+
+/// `gemm.quant_coopmat` reaches the dispatch: by default a Q4_K and a Q6_K prefill Linear build
+/// a cooperative-matrix GEMM (`native_gemm_warp_*`); with it off they build a dp4a int8 GEMM
+/// (`native_gemm_mmq*` / `native_gemm_dp4a_kq*`) and no coopmat one, and an F16 Linear builds
+/// the same kernels either way. Reads which kernels were built, not the output values.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU with f16 cooperative matrix"]
+fn quant_coopmat_switch_flips_the_quant_gemm() {
+    for dt in [DType::Q4K, DType::Q6K] {
+        let Some(on) = coopmat_switch_kernels(true, true, false, dt) else {
+            return;
+        };
+        let off = coopmat_switch_kernels(true, false, false, dt).expect("same device");
+        assert!(
+            on.iter().any(is_coopmat_gemm),
+            "{dt:?} default built {on:?}"
+        );
+        assert!(!on.iter().any(is_dp4a_gemm), "{dt:?} default built {on:?}");
+        assert!(
+            off.iter().any(is_dp4a_gemm),
+            "{dt:?} switch off built {off:?}"
+        );
+        assert!(
+            !off.iter().any(is_coopmat_gemm),
+            "{dt:?} switch off built {off:?}"
+        );
+    }
+    let f_on = coopmat_switch_kernels(true, true, false, DType::F16).expect("same device");
+    let f_off = coopmat_switch_kernels(true, false, false, DType::F16).expect("same device");
+    assert_eq!(f_on, f_off, "a float Linear must not follow the switch");
+}
+
+/// `gemm.coopmat_fresh_acc` reaches the dispatch: by default F16, BF16, Q4_K and Q6_K prefill
+/// Linears build a cooperative-matrix GEMM with no `_fa` twin among them; with it on they build
+/// coopmat GEMMs that are all `_fa` twins of those, and every other kernel they build is the
+/// same. Reads which kernels were built, not the output values
+/// (`float_gemm_coopmat_matches_its_emulation` and `measure_reduction_orders` read those, with
+/// the parameter pinned).
+#[test]
+#[ignore = "requires a Vulkan-capable GPU with f16 cooperative matrix"]
+fn coopmat_fresh_acc_switch_flips_the_coopmat_gemm_to_its_twin() {
+    for dt in [DType::F16, DType::Bf16, DType::Q4K, DType::Q6K] {
+        let Some(plain) = coopmat_switch_kernels(true, true, false, dt) else {
+            return;
+        };
+        let fresh = coopmat_switch_kernels(true, true, true, dt).expect("same device");
+        let split = |built: &[&'static str]| -> (Vec<&'static str>, Vec<&'static str>) {
+            let (mut gemms, mut rest): (Vec<_>, Vec<_>) =
+                built.iter().copied().partition(is_coopmat_gemm);
+            gemms.sort_unstable();
+            rest.sort_unstable();
+            (gemms, rest)
+        };
+        let ((plain_gemms, plain_rest), (fresh_gemms, fresh_rest)) = (split(&plain), split(&fresh));
+        assert!(!plain_gemms.is_empty(), "{dt:?} default built {plain:?}");
+        assert!(
+            plain_gemms.iter().all(|k| !k.ends_with("_fa")),
+            "{dt:?} default built {plain:?}"
+        );
+        let mut twins: Vec<String> = plain_gemms.iter().map(|k| format!("{k}_fa")).collect();
+        twins.sort_unstable();
+        assert_eq!(fresh_gemms, twins, "{dt:?} switch on built {fresh:?}");
+        assert_eq!(
+            fresh_rest, plain_rest,
+            "{dt:?}: the switch moved a kernel that is not a coopmat GEMM"
+        );
+    }
+}
+
+/// Every fresh-accumulator build the crate emits creates its compute pipeline, through the
+/// path the recorder dispatches by (`VulkanBackend::kernel_sg`, three buffers for a GEMM and
+/// six for a flash partial, the push block of its family, subgroup size 32): a driver that
+/// refuses a twin, or runs out of registers building it, fails here (`kernel_sg` panics on a
+/// failed build, and each name must then be in the backend's built set). The names come from
+/// the generated `FRESH_ACC_STEMS`, held equal to the `_fa` stems of `BUILT_STEMS` and
+/// non-empty, so a skipped or missing twin cannot pass. Run it under `RADV_DEBUG=shaderstats`
+/// with `INFR_NO_PIPELINE_CACHE=1 MESA_SHADER_CACHE_DISABLE=true` to read each shader's
+/// VGPRs, spills and scratch.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU with f16 cooperative matrix"]
+fn every_fresh_acc_twin_builds() {
+    let Some(be_) = coopmat_switch_backend(true, true, true) else {
+        return;
+    };
+    let built: Vec<&str> = crate::precision_table::BUILT_STEMS
+        .iter()
+        .copied()
+        .filter(|s| s.ends_with("_fa"))
+        .collect();
+    assert!(!built.is_empty(), "no `_fa` stem is built");
+    assert_eq!(crate::gemm::FRESH_ACC_STEMS, built.as_slice());
+    for &stem in crate::gemm::FRESH_ACC_STEMS {
+        // The flash twins (`attn_flash.fresh_acc`) are split-K partials: six buffers, and the
+        // push block of the bound build, or of the BDA one with the cache addresses.
+        if let Some(plain) = stem
+            .strip_suffix("_fa")
+            .filter(|p| p.starts_with("attn_flash"))
+        {
+            let (name, spv) = crate::gemm::attn_flash_fresh_acc_spv(plain)
+                .unwrap_or_else(|| panic!("`{stem}` has no flash getter"));
+            assert_eq!(name, stem);
+            be_.kernel_sg(
+                stem,
+                spv,
+                6,
+                if plain.contains("_bda") { 52 } else { 36 },
+                32,
+            );
+            continue;
+        }
+        let (spv, push): (&[u32], u32) = match stem {
+            "gemm_proj_fa" => (crate::gemm::gemm_proj_fa_spv(), 20),
+            "gemm_proj_warp_fa" => (crate::gemm::gemm_proj_warp_fa_spv(), 20),
+            // The split-K tiles carry the splits and mpad fields in their push block.
+            _ if stem.contains("_sk") => (crate::gemm::native_gemm_spv(stem).1, 32),
+            _ => (crate::gemm::native_gemm_spv(stem).1, 24),
+        };
+        be_.kernel_sg(stem, spv, 3, push, 32);
+    }
+    let names = be_.built_kernel_names();
+    for stem in crate::gemm::FRESH_ACC_STEMS {
+        assert!(names.contains(stem), "`{stem}` has no built pipeline");
+    }
+    eprintln!(
+        "every_fresh_acc_twin_builds: {} pipelines created",
+        crate::gemm::FRESH_ACC_STEMS.len()
+    );
+}
+
+/// The fp32 K-quant tile's bound against the host, as a fraction of the output RMS.
+const KQ_FMA_BOUND: f64 = 1e-4;
+
+/// The adapter's split-K route for the fp32 K-quant GEMM: `in_f` deep enough and the grid small
+/// enough that `kq_fma_plan` takes k slices, so the Linear builds the GEMM and its
+/// `splitk_reduce` pass, sums through the pooled partials buffer, and writes its `m` rows
+/// (not a multiple of 64) through the padded destination. It must match the host at the f32
+/// tile's bound.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn kq_fma_split_k_linear_matches_host() {
+    let (m, in_f, out_f) = (130usize, 1024usize, 256usize);
+    let Some(be_) = kq_fma_backend(|_| {}) else {
+        return; // no GPU — self-skip
+    };
+    let plan = kq_fma_plan(
+        m,
+        in_f,
+        out_f,
+        be_.caps().compute_units.max(1) as usize,
+        be_.caps().max_shared_memory_bytes,
+        be_.kernel_limits().workgroup_count_x,
+        KqFmaFill::of(be_.tuning()),
+    );
+    let Some((_, splits)) = plan else {
+        eprintln!("skip: this device cannot take the fp32 K-quant GEMM at all");
+        return;
+    };
+    if splits == 1 {
+        eprintln!("skip: this device fills at one k slice, so the split-K route is not taken");
+        return;
+    }
+    let (x, wq, want) = q4k_linear_case(m, in_f, out_f);
+    let (g, xi, wi, yi) = q4k_linear_graph(m, in_f, out_f);
+    let got = infr_testkit::run_graph(
+        &be_,
+        &g,
+        &[(xi, infr_testkit::f32_bytes(&x)), (wi, wq)],
+        yi,
+        m * out_f,
+    );
+    let built = be_.built_kernel_names();
+    assert!(
+        built.iter().any(|k| k.starts_with("native_gemm_kq_fma"))
+            && built.contains(&"splitk_reduce"),
+        "{splits} k slices planned, built {built:?}"
+    );
+    let off = worst_of_rms(&got, &want);
+    assert!(
+        off < KQ_FMA_BOUND,
+        "{off:.2e} of the output RMS off the host"
+    );
+}
+
+/// `gemm.kq_fma_split_k = false` reaches the Linear's kernel choice: on the shape of
+/// [`kq_fma_split_k_linear_matches_host`], which this device splits, the Linear builds the
+/// fp32 K-quant GEMM and no `splitk_reduce` pass, and still matches the host at the
+/// tile's bound.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn kq_fma_split_k_off_runs_one_slice() {
+    let (m, in_f, out_f) = (130usize, 1024usize, 256usize);
+    let Some(be_) = kq_fma_backend(|v| {
+        v.tune.entries.push(infr_core::config::TuneEntry {
+            key: "gemm.kq_fma_split_k".into(),
+            value: "false".into(),
+            level: infr_core::config::TuneLevel::Cli,
+        });
+    }) else {
+        return; // no GPU — self-skip
+    };
+    let plan = kq_fma_plan(
+        m,
+        in_f,
+        out_f,
+        be_.caps().compute_units.max(1) as usize,
+        be_.caps().max_shared_memory_bytes,
+        be_.kernel_limits().workgroup_count_x,
+        KqFmaFill::of(be_.tuning()),
+    );
+    let Some((_, splits)) = plan else {
+        eprintln!("skip: this device cannot take the fp32 K-quant GEMM at all");
+        return;
+    };
+    if splits == 1 {
+        eprintln!("skip: this device fills at one k slice, so there is no split to turn off");
+        return;
+    }
+    let (x, wq, want) = q4k_linear_case(m, in_f, out_f);
+    let (g, xi, wi, yi) = q4k_linear_graph(m, in_f, out_f);
+    let got = infr_testkit::run_graph(
+        &be_,
+        &g,
+        &[(xi, infr_testkit::f32_bytes(&x)), (wi, wq)],
+        yi,
+        m * out_f,
+    );
+    let built = be_.built_kernel_names();
+    assert!(
+        built.iter().any(|k| k.starts_with("native_gemm_kq_fma"))
+            && !built.contains(&"splitk_reduce"),
+        "split-K off, yet {splits} k slices were planned and built {built:?}"
+    );
+    let off = worst_of_rms(&got, &want);
+    assert!(
+        off < KQ_FMA_BOUND,
+        "{off:.2e} of the output RMS off the host"
+    );
+}
+
+/// `matmul_kq_fma_splitk_at`'s sum pass is one thread per output element, so a short chunk of
+/// a wide output passes the guaranteed `maxComputeWorkGroupCount[0]` where the GEMM's own tile
+/// grid stays far inside it (here 2050 tiles against a 65,600-workgroup sum). It must record
+/// through `dispatch_wide`'s 2-D split, which this checks by the grid it recorded, and still
+/// match the host. The recording devices here report a far larger x limit, so the unsplit grid
+/// would run here too; the grid is what shows the split.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn kq_fma_split_k_sum_past_the_limit_splits() {
+    let (m, k, n, bn, splits) = (2usize, 512usize, 65_600usize, 64usize, 2usize);
+    let max_x = Recorder::MAX_GROUP_COUNT_X;
+    let Some(be_) = kq_fma_backend(|_| {}) else {
+        return; // no GPU — self-skip
+    };
+    if crate::gemm::native_gemm_kq_fma_shared_bytes(bn) > be_.caps().max_shared_memory_bytes {
+        eprintln!("skip: this device's shared memory cannot hold the t{bn} fp32 K-quant tile");
+        return;
+    }
+    let mpad = m.div_ceil(64) * 64;
+    let groups = (mpad * n).div_ceil(crate::recorder::SPLITK_REDUCE_WG) as u32;
+    assert!(groups > max_x);
+    let (x, wq, want) = q4k_linear_case(m, k, n);
+    let w = be_.alloc(wq.len(), BufferUsage::Weights).unwrap();
+    be_.upload(w.as_ref(), &wq).unwrap();
+    let xb = be_.alloc(m * k * 4, BufferUsage::Activations).unwrap();
+    be_.upload(xb.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+    let parts = be_
+        .alloc(splits * mpad * n * 4, BufferUsage::Activations)
+        .unwrap();
+    let c = be_.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
+    let ((), grids) = crate::recorder::capture_test_grids(|| {
+        let rec = be_.recorder().unwrap();
+        rec.matmul_kq_fma_splitk(
+            DType::Q4K,
+            bn,
+            xb.as_ref(),
+            w.as_ref(),
+            0,
+            parts.as_ref(),
+            c.as_ref(),
+            m,
+            k,
+            n,
+            splits,
+        );
+        rec.finish().unwrap();
+    });
+    let mut got = vec![0u8; m * n * 4];
+    be_.download(c.as_ref(), &mut got).unwrap();
+    let got: Vec<f32> = got
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_ne_bytes(*b))
+        .collect();
+    let off = worst_of_rms(&got, &want);
+    assert!(
+        off < KQ_FMA_BOUND,
+        "{off:.2e} of the output RMS off the host"
+    );
+    let reduce: Vec<_> = grids
+        .iter()
+        .filter(|(k, _)| *k == "splitk_reduce")
+        .collect();
+    assert_eq!(
+        reduce,
+        [&("splitk_reduce", [max_x, groups.div_ceil(max_x), 1])]
+    );
+}
+
+/// With `gemm.kq_fma` on, a weight past the BDA addressing cap (lowered here to this weight's
+/// size) keeps the kernels it gets with the parameter off: on a device with neither coopmat
+/// nor int8 dot that is the GEMV, which chunks the weight. A row count past the multi-row
+/// band keeps the Linear off the band's own fallback, so a tiled-GEMM choice is refused.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn kq_fma_declines_a_breaching_weight() {
+    let (m, in_f, out_f) = (130usize, 512usize, 256usize);
+    let Some(be_) = kq_fma_backend(|vk| {
+        vk.i8_dot = false;
+        vk.bda_chunk_elems = Some((in_f * out_f) as u64);
+    }) else {
+        return; // no GPU — self-skip
+    };
+    assert!(crate::recorder::bda_weight_breaches(
+        DType::Q4K,
+        in_f,
+        out_f,
+        &be_.cfg().kernels.vulkan
+    ));
+    assert!(!be_.caps().i8_dot && !be_.caps().f16_coopmat());
+    let (x, wq, want) = q4k_linear_case(m, in_f, out_f);
+    let (g, xi, wi, yi) = q4k_linear_graph(m, in_f, out_f);
+    let got = infr_testkit::run_graph(
+        &be_,
+        &g,
+        &[(xi, infr_testkit::f32_bytes(&x)), (wi, wq)],
+        yi,
+        m * out_f,
+    );
+    let built = be_.built_kernel_names();
+    assert!(
+        !built.iter().any(|k| k.starts_with("native_gemm_kq_fma")),
+        "built {built:?}"
+    );
+    let off = worst_of_rms(&got, &want);
+    assert!(
+        off < KQ_FMA_BOUND,
+        "{off:.2e} of the output RMS off the host"
+    );
+}

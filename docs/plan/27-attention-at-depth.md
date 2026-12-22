@@ -274,7 +274,7 @@ INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr --config <empty file> bench --dev Vul
 
 ## Tests and docs
 
-- `adapter/adapter_tests.rs`'s
+- `adapter/adapter_tests/attn_choice.rs`'s
   `the_flash_prefill_tier_turns_over_with_kv_head_parallelism` gains S5's folded
   cases; the `ATTN_SPLIT` literals there only if a slice touches the split
   policy (S5 does, S6 does not); `attn_chunk.rs`'s pinned-chunk tests likewise.

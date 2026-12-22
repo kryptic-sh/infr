@@ -1,0 +1,1057 @@
+//! The GEMV choosers and the int8 decode and multi-row tiers: which rows, widths and dtypes take
+//! them.
+
+use super::quant_blocks::q8_0;
+use super::*;
+
+/// `mmv_mw.fuse_quant` and `gemm.i8_coopmat_q8` default off and take an override, and
+/// `mmv_mrow.prefill_int8` reaches the ordinary-prefill arm of the int8 multi-row gate without
+/// moving the verify arm.
+#[test]
+fn int8_gemv_and_gemm_switches_follow_tuning() {
+    use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
+    let def = fixture_tuning("unknown");
+    assert!(!def.mmv_mw_fuse_quant);
+    assert!(!def.gemm_i8_coopmat_q8);
+    assert!(mrow_int8_dtype_ok(&def, DType::Q4K, false));
+
+    let on = fixture_tuning_env(
+        "unknown",
+        &[(
+            "INFR_TUNE",
+            "mmv_mw.fuse_quant=true,gemm.i8_coopmat_q8=true,mmv_mrow.prefill_int8@q4_k=false",
+        )],
+    );
+    assert!(on.mmv_mw_fuse_quant);
+    assert!(on.gemm_i8_coopmat_q8);
+    assert!(!mrow_int8_dtype_ok(&on, DType::Q4K, false));
+    assert!(mrow_int8_dtype_ok(&on, DType::Q6K, false));
+    // Verify batches follow `mmv_mw.decode_int8`, not this parameter.
+    assert!(mrow_int8_dtype_ok(&on, DType::Q4K, true));
+}
+
+/// The fp32 K-quant GEMV is chosen for decode and for an MTP verify batch by ONE predicate,
+/// so a verify row and the decode row at its position cannot land on different numerics:
+/// wherever the decode row takes the fp32 kernel, a verify batch of every row count up to the
+/// multi-row bands' takes the twin, at every output width; and where decode does not, neither
+/// does verify. An ordinary prefill batch, a verify batch past the bands and a device with
+/// the parameter off take neither.
+#[test]
+fn kq_fma_decode_and_verify_share_one_choice() {
+    use infr_core::DType::{Q4K, Q5K, Q6K, Q8_0};
+    let max_verify = MROW_BANDS[MROW16_BAND].max_m;
+    for dt in [Q4K, Q6K, Q5K, Q8_0] {
+        for in_f in [256usize, 768, 2560, 100, 288] {
+            for w_off in [0usize, 256, 96] {
+                for breaches in [false, true] {
+                    let decode = kq_fma_choice(true, dt, 1, in_f, w_off, false, breaches);
+                    let takes = matches!(dt, Q4K | Q6K)
+                        && in_f.is_multiple_of(256)
+                        && w_off.is_multiple_of(256)
+                        && !breaches;
+                    let what = format!("{dt:?} in_f {in_f} w_off {w_off} breach {breaches}");
+                    assert_eq!(decode, takes.then_some(KqFma::Decode), "{what}");
+                    // The flag does not change what a decode row takes.
+                    assert_eq!(
+                        kq_fma_choice(true, dt, 1, in_f, w_off, true, breaches),
+                        decode,
+                        "{what}"
+                    );
+                    for m in 2..=max_verify + 2 {
+                        let verify = kq_fma_choice(true, dt, m, in_f, w_off, true, breaches);
+                        let want = (takes && m <= max_verify).then_some(KqFma::Verify);
+                        assert_eq!(verify, want, "{what} m {m}");
+                        assert_eq!(
+                            kq_fma_choice(true, dt, m, in_f, w_off, false, breaches),
+                            None,
+                            "{what} m {m}: an ordinary batch took the verify kernel"
+                        );
+                    }
+                    for m in 1..=max_verify {
+                        for verify in [false, true] {
+                            assert_eq!(
+                                kq_fma_choice(false, dt, m, in_f, w_off, verify, breaches),
+                                None,
+                                "{what} m {m}: taken with the parameter off"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `gemv.kq_warp` / `gemv.kq_warp_rows` keeps the same decode+MTP-verify symmetry contract as
+/// `kq_fma_choice`: decode and verify agree on every `(dt, nr, in_f, w_off, breaches)` tuple,
+/// invalid `nr` values decline both, and turning the flag off declines both.
+#[test]
+fn kq_warp_decode_and_verify_share_one_choice() {
+    use crate::gemm::KqWarpAct::F32;
+    use infr_core::DType::{Q4K, Q5K, Q6K, Q8_0};
+    let max_verify = MROW_BANDS[MROW16_BAND].max_m;
+    for nr in [1usize, 2, 3, 4, 8] {
+        for dt in [Q4K, Q6K, Q5K, Q8_0] {
+            for in_f in [256usize, 768, 2560, 100, 288] {
+                for w_off in [0usize, 256, 96] {
+                    for breaches in [false, true] {
+                        let decode =
+                            kq_warp_choice(true, nr, F32, dt, 1, in_f, w_off, false, breaches);
+                        let takes = matches!(nr, 2 | 4)
+                            && matches!(dt, Q4K | Q6K)
+                            && in_f.is_multiple_of(256)
+                            && w_off.is_multiple_of(256)
+                            && !breaches;
+                        let what =
+                            format!("{dt:?} nr {nr} in_f {in_f} w_off {w_off} breach {breaches}");
+                        assert_eq!(decode, takes.then_some(KqFma::Decode), "{what}");
+                        assert_eq!(
+                            kq_warp_choice(true, nr, F32, dt, 1, in_f, w_off, true, breaches),
+                            decode,
+                            "{what}"
+                        );
+                        for m in 2..=max_verify + 2 {
+                            let verify =
+                                kq_warp_choice(true, nr, F32, dt, m, in_f, w_off, true, breaches);
+                            let want = (takes && m <= max_verify).then_some(KqFma::Verify);
+                            assert_eq!(verify, want, "{what} m {m}");
+                            assert_eq!(
+                                kq_warp_choice(true, nr, F32, dt, m, in_f, w_off, false, breaches),
+                                None,
+                                "{what} m {m}: an ordinary batch took the verify kernel"
+                            );
+                        }
+                        for m in 1..=max_verify {
+                            for verify in [false, true] {
+                                assert_eq!(
+                                    kq_warp_choice(
+                                        false, nr, F32, dt, m, in_f, w_off, verify, breaches
+                                    ),
+                                    None,
+                                    "{what} m {m}: taken with the parameter off"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `gemv.kq_warp_act = exp_int8` resolves to int8 only where every int8 decode GEMV could run
+/// (an accelerated int8 dot, `kernels.vulkan.mmv`, `mmv_mw.decode_int8` for the format, no
+/// `moe_float` graph) and to f32 otherwise; `f32` is never changed. The one resolved format
+/// then serves decode and verify alike, for both builds of every format and row count.
+#[test]
+fn kq_warp_int8_act_resolves_and_serves_decode_and_verify() {
+    use crate::gemm::KqWarpAct::{ExpInt8, F32};
+    use infr_core::DType::{Q4K, Q5K, Q6K};
+    let dot = infr_core::backend::Capabilities {
+        i8_dot: true,
+        ..Default::default()
+    };
+    let no_dot = infr_core::backend::Capabilities::default();
+    let vk = infr_core::config::VulkanCfg::default();
+    let mut vk_no_mmv = vk.clone();
+    vk_no_mmv.mmv = false;
+    let tune = |s: &str| crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", s)]);
+    let int8 =
+        tune("gemv.kq_warp_act=exp_int8,mmv_mw.decode_int8@q4_k=true,mmv_mw.decode_int8@q6_k=true");
+    let f32_act =
+        tune("gemv.kq_warp_act=f32,mmv_mw.decode_int8@q4_k=true,mmv_mw.decode_int8@q6_k=true");
+    let q4_off = tune(
+        "gemv.kq_warp_act=exp_int8,mmv_mw.decode_int8@q4_k=false,mmv_mw.decode_int8@q6_k=true",
+    );
+    assert_eq!(int8.gemv_kq_warp_act, ExpInt8);
+    assert_eq!(f32_act.gemv_kq_warp_act, F32);
+
+    for dt in [Q4K, Q6K] {
+        assert_eq!(
+            kq_warp_act_for(&dot, &vk, &int8, dt, false),
+            ExpInt8,
+            "{dt:?}"
+        );
+        assert_eq!(
+            kq_warp_act_for(&dot, &vk, &f32_act, dt, false),
+            F32,
+            "{dt:?}"
+        );
+        assert_eq!(
+            kq_warp_act_for(&no_dot, &vk, &int8, dt, false),
+            F32,
+            "{dt:?}: no i8 dot"
+        );
+        assert_eq!(
+            kq_warp_act_for(&dot, &vk_no_mmv, &int8, dt, false),
+            F32,
+            "{dt:?}: no mmv"
+        );
+        assert_eq!(
+            kq_warp_act_for(&dot, &vk, &int8, dt, true),
+            F32,
+            "{dt:?}: moe_float"
+        );
+    }
+    assert_eq!(
+        kq_warp_act_for(&dot, &vk, &q4_off, Q4K, false),
+        F32,
+        "decode_int8@q4_k off"
+    );
+    assert_eq!(kq_warp_act_for(&dot, &vk, &q4_off, Q6K, false), ExpInt8);
+    // A format `mmv_mw.decode_int8` has no qualifier for has no int8 decode arm.
+    assert_eq!(
+        kq_warp_act_for(&dot, &vk, &int8, infr_core::DType::F16, false),
+        F32
+    );
+    // One it has (Q5_K) resolves to int8, but only Q4_K and Q6_K have a warp build, in either
+    // format, so the choice declines it whichever way the activations go.
+    assert_eq!(kq_warp_act_for(&dot, &vk, &int8, Q5K, false), ExpInt8);
+    for act in [F32, ExpInt8] {
+        assert_eq!(
+            kq_warp_choice(true, 2, act, Q5K, 1, 256, 0, false, false),
+            None
+        );
+    }
+
+    let max_verify = MROW_BANDS[MROW16_BAND].max_m;
+    for dt in [Q4K, Q6K] {
+        for nr in [2usize, 4] {
+            let decode = kq_warp_choice(true, nr, ExpInt8, dt, 1, 256, 0, false, false);
+            assert_eq!(decode, Some(KqFma::Decode), "{dt:?} nr {nr}");
+            assert_eq!(
+                kq_warp_choice(true, nr, ExpInt8, dt, 1, 256, 0, true, false),
+                decode
+            );
+            for m in 2..=max_verify + 2 {
+                assert_eq!(
+                    kq_warp_choice(true, nr, ExpInt8, dt, m, 256, 0, true, false),
+                    (m <= max_verify).then_some(KqFma::Verify),
+                    "{dt:?} nr {nr} m {m}"
+                );
+                assert_eq!(
+                    kq_warp_choice(true, nr, ExpInt8, dt, m, 256, 0, false, false),
+                    None,
+                    "{dt:?} nr {nr} m {m}: an ordinary batch took the verify kernel"
+                );
+            }
+        }
+    }
+}
+
+/// `mmv_mw.q2_warp` shares one decode+MTP-verify predicate (`q2_warp_choice`) across every
+/// mode (`off`/`nr2`/`k16_nr1`/`k16_nr2`), dtype, `decode_int8`, `moe_float`, `min_elems`,
+/// 64-element `in_f`/`w_off` alignment, and `breaches` combination.
+#[test]
+fn q2_warp_decode_and_verify_share_one_choice() {
+    use crate::gemm::Q2WarpMode;
+    use infr_core::DType::{Pq2_0, Q2_0, Q4K, Q6K, Q8_0};
+    let dot = infr_core::backend::Capabilities {
+        i8_dot: true,
+        ..Default::default()
+    };
+    let no_dot = infr_core::backend::Capabilities::default();
+    let vk = infr_core::config::VulkanCfg::default();
+    let mut vk_no_mmv = vk.clone();
+    vk_no_mmv.mmv = false;
+    let max_verify = MROW_BANDS[MROW16_BAND].max_m;
+
+    for (mode_str, want_mode) in [
+        ("off", Q2WarpMode::Off),
+        ("nr2", Q2WarpMode::Nr2),
+        ("k16_nr1", Q2WarpMode::K16Nr1),
+        ("k16_nr2", Q2WarpMode::K16Nr2),
+    ] {
+        let t = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[(
+                "INFR_TUNE",
+                &format!("mmv_mw.q2_warp={mode_str},mmv_mw.min_elems=4096"),
+            )],
+        );
+        assert_eq!(t.mmv_q2_warp, want_mode);
+
+        for dt in [Q2_0, Pq2_0, Q4K, Q6K, Q8_0] {
+            for (in_f, out_f) in [
+                (64usize, 64usize),
+                (128, 64),
+                (64, 32),
+                (96, 64),
+                (192, 65),
+                (256, 65),
+            ] {
+                for w_off in [0usize, 128, 64, 32] {
+                    for moe_float in [false, true] {
+                        for breaches in [false, true] {
+                            let align = match dt {
+                                Q2_0 => Some(64),
+                                Pq2_0 => Some(128),
+                                _ => None,
+                            };
+                            let takes = want_mode != Q2WarpMode::Off
+                                && align.is_some_and(|a| {
+                                    in_f.is_multiple_of(a) && w_off.is_multiple_of(a)
+                                })
+                                && in_f * out_f >= 4096
+                                && !moe_float
+                                && !breaches;
+                            let what = format!(
+                                "mode={mode_str} {dt:?} {in_f}x{out_f} w_off={w_off} \
+                                 moe_float={moe_float} breaches={breaches}"
+                            );
+                            let decode = q2_warp_choice(
+                                &dot, &vk, &t, dt, 1, in_f, out_f, w_off, false, moe_float,
+                                breaches,
+                            );
+                            assert_eq!(
+                                decode,
+                                takes.then_some(Q2Warp::Decode(want_mode)),
+                                "{what}"
+                            );
+                            assert_eq!(
+                                q2_warp_choice(
+                                    &dot, &vk, &t, dt, 1, in_f, out_f, w_off, true, moe_float,
+                                    breaches,
+                                ),
+                                decode,
+                                "{what}"
+                            );
+                            for m in 2..=max_verify + 2 {
+                                let verify = q2_warp_choice(
+                                    &dot, &vk, &t, dt, m, in_f, out_f, w_off, true, moe_float,
+                                    breaches,
+                                );
+                                let want =
+                                    (takes && m <= max_verify).then_some(Q2Warp::Verify(want_mode));
+                                assert_eq!(verify, want, "{what} m={m}");
+                                assert_eq!(
+                                    q2_warp_choice(
+                                        &dot, &vk, &t, dt, m, in_f, out_f, w_off, false, moe_float,
+                                        breaches,
+                                    ),
+                                    None,
+                                    "{what} m={m}: ordinary prefill took q2_warp verify"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // `decode_int8@q2_0=false`, `decode_int8@pq2_0=false`, `!caps.i8_dot`, and `!vk.mmv`
+    // decline both decode and verify.
+    let t_nr2 = crate::tuning::tests::fixture_tuning_env(
+        "unknown",
+        &[("INFR_TUNE", "mmv_mw.q2_warp=nr2,mmv_mw.min_elems=0")],
+    );
+    let t_q2_off = crate::tuning::tests::fixture_tuning_env(
+        "unknown",
+        &[(
+            "INFR_TUNE",
+            "mmv_mw.q2_warp=nr2,mmv_mw.min_elems=0,mmv_mw.decode_int8@q2_0=false",
+        )],
+    );
+    let t_pq2_off = crate::tuning::tests::fixture_tuning_env(
+        "unknown",
+        &[(
+            "INFR_TUNE",
+            "mmv_mw.q2_warp=nr2,mmv_mw.min_elems=0,mmv_mw.decode_int8@pq2_0=false",
+        )],
+    );
+    assert_eq!(t_nr2.mmv_q2_warp, Q2WarpMode::Nr2);
+    for (m, mtp) in [(1usize, false), (4, true)] {
+        for (dt, t_off) in [(Q2_0, &t_q2_off), (Pq2_0, &t_pq2_off)] {
+            assert!(
+                q2_warp_choice(&dot, &vk, &t_nr2, dt, m, 256, 64, 0, mtp, false, false).is_some()
+            );
+            assert_eq!(
+                q2_warp_choice(&dot, &vk, t_off, dt, m, 256, 64, 0, mtp, false, false),
+                None,
+                "{dt:?} m={m}: decode_int8=false must decline q2_warp"
+            );
+            assert_eq!(
+                q2_warp_choice(&no_dot, &vk, &t_nr2, dt, m, 256, 64, 0, mtp, false, false),
+                None,
+                "{dt:?} m={m}: !caps.i8_dot must decline q2_warp"
+            );
+            assert_eq!(
+                q2_warp_choice(&dot, &vk_no_mmv, &t_nr2, dt, m, 256, 64, 0, mtp, false, false),
+                None,
+                "{dt:?} m={m}: !vk.mmv must decline q2_warp"
+            );
+        }
+    }
+}
+
+/// The mrow m-ladder moved to the shared `infr_core::tier` policy (candidate F): the two
+/// configured bands must reproduce the OLD inline row/width expressions exactly, for every
+/// (m, out_f) either could see. A band edit that changes a routing decision fails here.
+#[test]
+fn mrow_bands_match_inline_formula() {
+    use infr_core::tier::{linear_tier, LinearTier};
+    // The pre-extraction expressions, verbatim.
+    let old_mrow =
+        |m: usize, out_f: usize| (2..=4).contains(&m) || ((5..=8).contains(&m) && out_f <= 65536);
+    let old_mrow16 = |m: usize, out_f: usize| (9..=16).contains(&m) && out_f <= 65536;
+    for m in 0usize..=24 {
+        for &out_f in &[
+            1usize, 64, 4096, 8191, 8192, 8193, 9216, 24576, 65536, 151_936,
+        ] {
+            let tier = linear_tier(m, out_f, &MROW_BANDS);
+            assert_eq!(
+                tier == LinearTier::MultiRow { band: MROW_BAND },
+                old_mrow(m, out_f),
+                "mrow band m={m} out_f={out_f}"
+            );
+            assert_eq!(
+                tier == LinearTier::MultiRow { band: MROW16_BAND },
+                old_mrow16(m, out_f),
+                "mrow16 band m={m} out_f={out_f}"
+            );
+            // m == 1 is the decode GEMV on every width — never a band.
+            assert_eq!(m == 1, tier == LinearTier::Decode, "decode m={m}");
+        }
+    }
+}
+
+/// THE symmetry invariant (the Q5_K token-divergence bug class, guarded at the policy level):
+/// for EVERY dtype, the m=1 DECODE tier (`mmv_mw.decode_int8`) and the m>=3 MTP-VERIFY
+/// tier (`mrow_int8_dtype_ok(.., verify: true)`) must agree on EVERY (vendor × setting)
+/// combination — int8 in both streams or in neither. A dtype that is int8 in one stream and
+/// f32-exact in the other flips the occasional greedy argmax between the spec and non-spec
+/// streams (this is precisely how the Q5_K attempt broke `mtp_spec_matches_target_only_greedy`,
+/// and how the pre-split code's unconditional Q4_K/Q6_K/IQ4_XS mrow tier could have too — see
+/// `mrow_int8_dtype_ok`'s doc).
+///
+/// This is the NEW, stronger invariant post-split: unlike the old test, NO dtype is exempt —
+/// `verify` no longer has an unconditional arm for Q4_K/Q6_K/IQ4_XS. ORDINARY prefill (verify:
+/// false) is intentionally NOT covered by this loop: it has no bit-identity partner, so it is
+/// checked separately below against `mmv_mrow.prefill_int8`'s default instead.
+///
+/// EVERY dtype with an int8 mrow build must be listed in `POLICY_DTYPES` — the k-quants, IQ4_XS,
+/// and the legacy 32-block family.
+const POLICY_DTYPES: [DType; 14] = [
+    DType::Q2K,
+    DType::Q3K,
+    DType::Q4K,
+    DType::Q5K,
+    DType::Q6K,
+    DType::Iq4Xs,
+    DType::Q8_0,
+    DType::Q4_0,
+    DType::Q5_0,
+    DType::Q4_1,
+    DType::Q5_1,
+    DType::Iq4Nl,
+    DType::Q2_0,
+    DType::Pq2_0,
+];
+
+#[test]
+fn int8_decode_and_mrow_tiers_agree_on_policy_dtypes() {
+    // The two vendors differ where the hardware does: wave64 RDNA3 against SIMD8/16 Arc, whose
+    // preferred decode subgroup is 16. Identical literals would make every "intel" assertion
+    // below a repeat of the "amd" one; distinct ones are what show the policy really is
+    // unified rather than keyed, somewhere, off the subgroup.
+    let amd = infr_core::backend::Capabilities {
+        i8_dot: true,
+        subgroup_min: 32,
+        subgroup_max: 64,
+        sg_pref: 64,
+        ..Default::default()
+    };
+    let intel = infr_core::backend::Capabilities {
+        i8_dot: true,
+        subgroup_min: 8,
+        subgroup_max: 32,
+        sg_pref: 16,
+        integrated: true,
+        ..Default::default()
+    };
+    // A device without packed int8 dot: the one capability the mmv_mw tier does key off.
+    let no_dp4a = infr_core::backend::Capabilities {
+        i8_dot: false,
+        ..intel.clone()
+    };
+    // `mmv_mw.decode_int8` at its defaults, every format on, and every format off. A VALUE per
+    // sweep step — no process env, no guard, no serialization needed. The decode set reads
+    // no capability, so one device's tuning serves both vendors.
+    let set = |v: &str| {
+        let tune = format!("mmv_mw.decode_int8={v}");
+        crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", &tune)])
+    };
+    let settings = [
+        ("default", crate::tuning::tests::fixture_tuning("unknown")),
+        ("true", set("true")),
+        ("false", set("false")),
+    ];
+    for (setting, t) in &settings {
+        for dt in POLICY_DTYPES {
+            let decode_int8 = t.mmv_decode_int8(dt);
+            let verify_int8 = mrow_int8_dtype_ok(t, dt, true);
+            assert_eq!(
+                decode_int8, verify_int8,
+                "decode_int8={setting} {dt:?}: decode int8={decode_int8} but MTP-verify \
+                 int8={verify_int8} — ASYMMETRIC (the Q5_K bug class)"
+            );
+            // By default, ordinary prefill is never more conservative than MTP-verify (the
+            // decode set's default is a subset of the prefill set's) — prefill has no partner
+            // to protect, so it is equal or more permissive. An override can make it stricter.
+            let prefill_int8 = mrow_int8_dtype_ok(t, dt, false);
+            assert!(
+                prefill_int8 || !verify_int8,
+                "decode_int8={setting} {dt:?}: verify int8={verify_int8} but prefill \
+                 int8={prefill_int8} — prefill is stricter than verify, backwards"
+            );
+        }
+    }
+    // The rest of the assertions are on the SHIPPING default.
+    let vk = infr_core::config::VulkanCfg::default();
+    let t = &settings[0].1;
+    // The shipping generic default: all 13 `MMV_MW_DTYPES` (including IQ4_XS) are ON in both
+    // decode and verify.
+    for dt in POLICY_DTYPES {
+        assert!(t.mmv_decode_int8(dt), "{dt:?} decode");
+        assert!(mrow_int8_dtype_ok(t, dt, true), "{dt:?} verify");
+    }
+    // Every dtype's ORDINARY PREFILL is on by default (`mmv_mrow.prefill_int8`) regardless of
+    // the decode/verify policy above — this is the actual point of the split: prefill has no
+    // partner to protect.
+    for (setting, t) in &settings {
+        for dt in POLICY_DTYPES {
+            assert!(
+                mrow_int8_dtype_ok(t, dt, false),
+                "decode_int8={setting} {dt:?} ordinary-prefill mrow must stay on"
+            );
+        }
+    }
+    // The int8 decode tier itself, at a projection-sized GEMV: both vendors are offered it for
+    // the same formats, and the device without dp4a is offered none — the f32 path — even
+    // though the dtype is on the decode list.
+    let (in_f, out_f) = (4096, 4096);
+    let mut offered = 0;
+    for dt in POLICY_DTYPES {
+        let pick = mmv_mw_choice(&amd, &vk, t, dt, in_f, out_f, false);
+        assert_eq!(
+            pick,
+            mmv_mw_choice(&intel, &vk, t, dt, in_f, out_f, false),
+            "{dt:?}: the int8 decode tier differs by vendor"
+        );
+        assert!(
+            !mmv_mw_choice(&no_dp4a, &vk, t, dt, in_f, out_f, false),
+            "{dt:?}: an int8 GEMV offered to a device without packed int8 dot"
+        );
+        offered += usize::from(pick);
+    }
+    assert!(
+        offered > 0,
+        "no dtype reached the int8 tier — the comparison above proved nothing"
+    );
+    // Every format off: no format reaches the tier, on either vendor.
+    for dt in POLICY_DTYPES {
+        for caps in [&amd, &intel] {
+            assert!(!mmv_mw_choice(
+                caps,
+                &vk,
+                &settings[2].1,
+                dt,
+                in_f,
+                out_f,
+                false
+            ));
+        }
+    }
+}
+
+/// `mmv_mw_choice` honors `mmv_mw.min_elems`: the shipped `0` default admits small shapes
+/// (while still enforcing `caps.i8_dot`, dtype policy, and `in_f % 32 == 0`), an override to
+/// `2 << 20` declines smaller projections (e.g. `1024x1024` / `1152x1152`) and admits
+/// `>= 2 << 20` (`2048x1024`), and `max` declines even large projections.
+#[test]
+fn mmv_mw_choice_follows_min_elems() {
+    let vk = infr_core::config::VulkanCfg::default();
+    let dot = nc_caps(true);
+    let no_dot = nc_caps(false);
+
+    let def = crate::tuning::tests::fixture_tuning("unknown");
+    assert_eq!(def.mmv_mw_min_elems, 0);
+    assert!(mmv_mw_choice(
+        &dot,
+        &vk,
+        &def,
+        DType::Q4K,
+        1024,
+        1024,
+        false
+    ));
+    assert!(mmv_mw_choice(
+        &dot,
+        &vk,
+        &def,
+        DType::Q4K,
+        1152,
+        1152,
+        false
+    ));
+    assert!(mmv_mw_choice(&dot, &vk, &def, DType::Q4K, 256, 256, false));
+    assert!(
+        !mmv_mw_choice(&dot, &vk, &def, DType::Q4K, 1000, 1024, false),
+        "in_f % 32 != 0 must stay off even at min_elems=0"
+    );
+    assert!(
+        !mmv_mw_choice(&no_dot, &vk, &def, DType::Q4K, 1024, 1024, false),
+        "no i8_dot must stay off even at min_elems=0"
+    );
+    let zero_q8_off = crate::tuning::tests::fixture_tuning_env(
+        "unknown",
+        &[("INFR_TUNE", "mmv_mw.decode_int8@q8_0=false")],
+    );
+    assert!(
+        !mmv_mw_choice(&dot, &vk, &zero_q8_off, DType::Q8_0, 1024, 1024, false),
+        "disabled decode dtype must stay off even at min_elems=0"
+    );
+
+    let floored = crate::tuning::tests::fixture_tuning_env(
+        "unknown",
+        &[("INFR_TUNE", "mmv_mw.min_elems=2097152")],
+    );
+    assert_eq!(floored.mmv_mw_min_elems, 2 << 20);
+    assert!(!mmv_mw_choice(
+        &dot,
+        &vk,
+        &floored,
+        DType::Q4K,
+        1024,
+        1024,
+        false
+    ));
+    assert!(!mmv_mw_choice(
+        &dot,
+        &vk,
+        &floored,
+        DType::Q4K,
+        1152,
+        1152,
+        false
+    ));
+    assert!(mmv_mw_choice(
+        &dot,
+        &vk,
+        &floored,
+        DType::Q4K,
+        2048,
+        1024,
+        false
+    ));
+    assert!(mmv_mw_choice(
+        &dot,
+        &vk,
+        &floored,
+        DType::Q4K,
+        1024,
+        2048,
+        false
+    ));
+
+    let cap_max = crate::tuning::tests::fixture_tuning_env(
+        "unknown",
+        &[("INFR_TUNE", "mmv_mw.min_elems=max")],
+    );
+    assert_eq!(cap_max.mmv_mw_min_elems, usize::MAX);
+    assert!(!mmv_mw_choice(
+        &dot,
+        &vk,
+        &cap_max,
+        DType::Q4K,
+        4096,
+        4096,
+        false
+    ));
+}
+
+/// The resolved tuning set of the local integrated GPU (`true`) or the local discrete one.
+fn tuned_for(integrated: bool) -> crate::tuning::Tuning {
+    crate::tuning::tests::fixture_tuning(if integrated {
+        "raphael-igpu-amdwin"
+    } else {
+        "rx7900xtx-amdwin"
+    })
+}
+
+/// [`crate::recorder::MmvO4`] on the local integrated GPU (`true`) or the discrete one.
+fn o4_of(integrated: bool) -> crate::recorder::MmvO4 {
+    crate::recorder::MmvO4::of(&tuned_for(integrated))
+}
+
+/// The decode tier offers the int8 mrow kernel only when the EXACT build the recorder will
+/// request exists: for every int8 decode dtype, layout knob and residual flag, on a discrete
+/// and an integrated device, a `true` from `mmv_mw_choice` must name a variant
+/// `mmv_mrow_variant` can load. The residual builds exist only at `mmv_m4`, so with that knob
+/// off a fused decode must be declined, not offered.
+#[test]
+fn mmv_choice_offers_only_built_variants() {
+    let mut declined_res = 0;
+    for integrated in [false, true] {
+        let caps = infr_core::backend::Capabilities {
+            i8_dot: true,
+            integrated,
+            ..Default::default()
+        };
+        for &dt in &POLICY_DTYPES {
+            for m4 in [false, true] {
+                for o4 in [false, true] {
+                    for res in [false, true] {
+                        for in_f in [1024usize, 4096] {
+                            let vk = infr_core::config::VulkanCfg {
+                                mmv_m4: m4,
+                                mmv_o4: o4,
+                                ..Default::default()
+                            };
+                            let out_f = 4096;
+                            let t = crate::tuning::tests::fixture_tuning_env(
+                                if integrated {
+                                    "raphael-igpu-amdwin"
+                                } else {
+                                    "rx7900xtx-amdwin"
+                                },
+                                &[("INFR_TUNE", "mmv_mw.decode_int8=true")],
+                            );
+                            let offered = mmv_mw_choice(&caps, &vk, &t, dt, in_f, out_f, res);
+                            let built = crate::recorder::mmv_mrow_variant(
+                                &vk,
+                                dt,
+                                1,
+                                in_f,
+                                res,
+                                crate::recorder::MmvO4::of(&t),
+                            )
+                            .is_some();
+                            if offered {
+                                assert!(
+                                    built,
+                                    "{dt:?} integrated={integrated} m4={m4} o4={o4} \
+                                     res={res} in_f={in_f}: offered a variant the recorder \
+                                     has no build for"
+                                );
+                            } else if res && !m4 {
+                                declined_res += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        declined_res > 0,
+        "no fused decode was declined under mmv_m4=false — the check above never ran"
+    );
+}
+
+/// An integrated GPU asks for the four-output (`o4`) int8 GEMV builds at every width, where a
+/// discrete one asks for them only below 2048 wide; the m=2..16 tier gates on the plain build
+/// alone and `linear_mmv_mrow_at` panics on a missing variant. So for every dtype with an int8
+/// mrow build, every layout knob, width class and row tier an integrated device can reach, the
+/// SPIR-V lookup must succeed; a fused-residual build must exist wherever the discrete device
+/// at the same knobs has one; and the FUSE_QUANT table must cover every dtype it covers at all.
+#[test]
+fn integrated_mmv_selection_finds_every_build() {
+    use crate::recorder::{mmv_mrow_fuseq_variant, mmv_mrow_variant};
+    let mut o4_wide = 0;
+    let mut fuseq = 0;
+    for &dt in &POLICY_DTYPES {
+        assert!(
+            crate::gemm::native_mmv_mrow_kernel_name(dt).is_some(),
+            "{dt:?} is listed in POLICY_DTYPES but has no int8 mrow build"
+        );
+        for m4 in [false, true] {
+            for o4 in [false, true] {
+                let vk = infr_core::config::VulkanCfg {
+                    mmv_m4: m4,
+                    mmv_o4: o4,
+                    ..Default::default()
+                };
+                // Below, at and above the width where a discrete GPU drops the `o4` build.
+                for in_f in [1024usize, 2048, 4096] {
+                    for rows in 1..=16 {
+                        let Some((name, _, outs)) =
+                            mmv_mrow_variant(&vk, dt, rows, in_f, false, o4_of(true))
+                        else {
+                            panic!(
+                                "{dt:?} m4={m4} o4={o4} in_f={in_f} rows={rows}: no int8 \
+                                 mrow build for an integrated device"
+                            );
+                        };
+                        if o4 && in_f >= 2048 && rows <= 8 {
+                            assert_eq!(outs, 4, "{name}: integrated took a two-output build");
+                            o4_wide += 1;
+                        }
+                    }
+                    let res_integrated =
+                        mmv_mrow_variant(&vk, dt, 1, in_f, true, o4_of(true)).is_some();
+                    let res_discrete =
+                        mmv_mrow_variant(&vk, dt, 1, in_f, true, o4_of(false)).is_some();
+                    assert_eq!(
+                        res_integrated, res_discrete,
+                        "{dt:?} m4={m4} o4={o4} in_f={in_f}: the fused-residual build \
+                         differs between an integrated and a discrete device"
+                    );
+                    for res in [false, true] {
+                        if crate::gemm::native_mmv_mrow_variant_fuseq_spv(dt, false, true, res)
+                            .is_some()
+                        {
+                            assert!(
+                                mmv_mrow_fuseq_variant(&vk, dt, in_f, res, o4_of(true)).is_some(),
+                                "{dt:?} o4={o4} in_f={in_f} res={res}: no FUSE_QUANT build \
+                                 for an integrated device"
+                            );
+                            fuseq += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(o4_wide > 0, "no wide integrated lookup took the o4 build");
+    assert!(
+        fuseq > 0,
+        "no dtype has a FUSE_QUANT build — that check never ran"
+    );
+}
+
+/// `mmv_mrow.q4k_packed_meta` swaps in the packed-metadata twin exactly where one is built: a
+/// Q4_K four-output build without the fused residual at the plain row cap, or at `m4` with or
+/// without it. Everywhere else — the parameter off, another dtype, the two-output layout, rows
+/// past 8, an OUTS4 residual without `m4` — the selection is the one the parameter-off lookup
+/// makes.
+#[test]
+fn mmv_q4k_meta_selects_the_packed_twin() {
+    use crate::recorder::{mmv_mrow_variant, MmvO4};
+    let mut packed = std::collections::BTreeSet::new();
+    let mut fell_back = 0;
+    for integrated in [false, true] {
+        for &dt in &POLICY_DTYPES {
+            for m4 in [false, true] {
+                for res in [false, true] {
+                    for in_f in [1024usize, 4096] {
+                        for rows in 1..=16 {
+                            let vk = infr_core::config::VulkanCfg {
+                                mmv_m4: m4,
+                                ..Default::default()
+                            };
+                            let pick = |meta| {
+                                let o4 = MmvO4 {
+                                    q4k_packed_meta: meta,
+                                    ..o4_of(integrated)
+                                };
+                                mmv_mrow_variant(&vk, dt, rows, in_f, res, o4)
+                                    .map(|(n, _, outs)| (n, outs))
+                            };
+                            let (scalar, on) = (pick(false), pick(true));
+                            let row_m4 = m4 && rows <= 4;
+                            let has_twin = dt == DType::Q4K
+                                && rows <= 8
+                                && matches!(scalar, Some((_, 4)))
+                                && (row_m4 || !res);
+                            let at = format!(
+                                "{dt:?} integrated={integrated} m4={m4} res={res} \
+                                 in_f={in_f} rows={rows}"
+                            );
+                            if has_twin {
+                                let (s, _) = scalar.unwrap();
+                                let want = format!("{s}_packed_meta");
+                                assert_eq!(
+                                    on.map(|(n, outs)| (n.to_string(), outs)),
+                                    Some((want, 4)),
+                                    "{at}: the parameter did not select the packed twin"
+                                );
+                                packed.insert((row_m4, res));
+                            } else {
+                                assert_eq!(
+                                    on, scalar,
+                                    "{at}: the parameter changed a build with no twin"
+                                );
+                                if dt == DType::Q4K {
+                                    fell_back += 1;
+                                }
+                            }
+                            if let Some((n, _)) = scalar {
+                                assert!(
+                                    !n.ends_with("_packed_meta"),
+                                    "{at}: the parameter off selected {n}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        packed.into_iter().collect::<Vec<_>>(),
+        [(false, false), (true, false), (true, true)],
+        "the packed twin was not selected for every (m4, res) build it has"
+    );
+    assert!(fell_back > 0, "no Q4_K lookup without a twin was checked");
+}
+
+/// Who gets the packed-metadata build: on by default across every device class (even with
+/// `INFR_TUNE_NO_ROWS`), and toggled either way round when `mmv_mrow.q4k_packed_meta` is set.
+#[test]
+fn mmv_q4k_packed_meta_default_and_overrides() {
+    use crate::tuning::tests::fixture_tuning_env;
+    const IGPU: &str = "raphael-igpu-amdwin";
+    const DGPU: &str = "rx7900xtx-amdwin";
+    const INTEL_IGPU: &str = "intel-rplu-igpu-anv";
+    const MX550: &str = "mx550-nvidia";
+    // A Q4_K decode GEMV that takes the four-output build on both device classes.
+    let name = |t: &crate::tuning::Tuning| {
+        let vk = infr_core::config::VulkanCfg::default();
+        crate::recorder::mmv_mrow_variant(
+            &vk,
+            DType::Q4K,
+            1,
+            1024,
+            false,
+            crate::recorder::MmvO4::of(t),
+        )
+        .map(|(n, _, _)| n)
+    };
+    // (fixture, environment layer, the parameter it should resolve to)
+    type Case = (&'static str, &'static [(&'static str, &'static str)], bool);
+    let cases: [Case; 7] = [
+        (IGPU, &[], true),
+        (DGPU, &[], true),
+        (INTEL_IGPU, &[], true),
+        (MX550, &[], true),
+        (IGPU, &[("INFR_TUNE_NO_ROWS", "1")], true),
+        (
+            IGPU,
+            &[("INFR_TUNE", "mmv_mrow.q4k_packed_meta=false")],
+            false,
+        ),
+        (
+            DGPU,
+            &[("INFR_TUNE", "mmv_mrow.q4k_packed_meta=true")],
+            true,
+        ),
+    ];
+    for (id, env, want) in cases {
+        let t = fixture_tuning_env(id, env);
+        assert_eq!(
+            t.mmv_q4k_packed_meta, want,
+            "{id} {env:?}: resolved parameter"
+        );
+        let want_name = if want {
+            "native_mmv_mrow_q4k_o4_m4_packed_meta"
+        } else {
+            "native_mmv_mrow_q4k_o4_m4"
+        };
+        assert_eq!(name(&t), Some(want_name), "{id} {env:?}: selected build");
+    }
+}
+
+/// Lowers a Q8_0 `Linear` of 16 outputs (Qwen3.5's `ssm_alpha`) at 34 and 33 rows and reads
+/// back the dispatches the recorder was asked for: with `mmv_mrow.untiled_int8` on, the int8
+/// multi-row GEMV runs once per chunk of `mmv_mrow.max_m` rows (two full chunks and a tail
+/// of two and of one row), each with the grid and the build `mmv_mrow_variant` gives its row
+/// count; with it off, no such dispatch is recorded. The route is the `Linear`'s own lowering,
+/// so a predicate that returns no chunk fails here, not only in `untiled_int8_chunk`'s tests.
+#[test]
+#[ignore = "requires a Vulkan GPU with an accelerated int8 dot"]
+fn an_untiled_q8_linear_dispatches_the_int8_gemv_in_chunks() {
+    let (dt, in_f, out_f) = (DType::Q8_0, 1024usize, 16usize);
+    let w: Vec<f32> = (0..in_f * out_f)
+        .map(|i| ((i as f32 * 0.37).sin()) * 0.5)
+        .collect();
+    let wq = q8_0(&w);
+    let x: Vec<f32> = (0..34 * in_f).map(|i| (i as f32 * 0.013).cos()).collect();
+    for untiled_int8 in [true, false] {
+        let mut cfg = crate::test_config();
+        cfg.kernels.vulkan.tune.pin("mmv_mrow.min_elems", "0");
+        cfg.kernels.vulkan.tune.pin("mmv_mrow.min_m", "2");
+        // The fp32 K-quant tile's demotion would otherwise take the route off, and the chunk
+        // and build names below assume the m16 band's height.
+        cfg.kernels.vulkan.tune.pin("gemm.kq_fma", "false");
+        cfg.kernels.vulkan.tune.pin("mmv_mrow.max_m", "16");
+        cfg.kernels.vulkan.tune.pin(
+            "mmv_mrow.untiled_int8",
+            if untiled_int8 { "true" } else { "false" },
+        );
+        let Some(be_) =
+            infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+        else {
+            return;
+        };
+        if !be_.caps().i8_dot {
+            eprintln!("skip: device lacks accelerated int8 dot");
+            return;
+        }
+        let o4 = crate::recorder::MmvO4::of(be_.tuning());
+        for (m, tail) in [(34usize, 2usize), (33, 1)] {
+            let mut g = Graph::new();
+            let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+            let wi = g.weight(TensorDesc::new(vec![out_f, in_f], dt));
+            let yi = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+            g.push(Op::Linear {
+                x: xi,
+                weight: wi,
+                dst: yi,
+                m: m as u32,
+                in_f: in_f as u32,
+                out_f: out_f as u32,
+                w_off: 0,
+            });
+            let xb = be_.alloc(m * in_f * 4, BufferUsage::Activations).unwrap();
+            be_.upload(xb.as_ref(), bytemuck::cast_slice(&x[..m * in_f]))
+                .unwrap();
+            let wb = be_.alloc(wq.len(), BufferUsage::Weights).unwrap();
+            be_.upload(wb.as_ref(), &wq).unwrap();
+            let yb = be_.alloc(m * out_f * 4, BufferUsage::Activations).unwrap();
+            let plan = be_.compile(&g).unwrap();
+            let mut bind = Bindings::new();
+            bind.bind(xi, xb.as_ref());
+            bind.bind(wi, wb.as_ref());
+            bind.bind(yi, yb.as_ref());
+            let (res, grids) =
+                crate::recorder::capture_test_grids(|| be_.execute(plan.as_ref(), &bind));
+            res.unwrap();
+            let got: Vec<_> = grids
+                .iter()
+                .filter(|(name, _)| name.starts_with("native_mmv_mrow"))
+                .collect();
+            if !untiled_int8 {
+                assert!(got.is_empty(), "m = {m}: {got:?} with the route off");
+                continue;
+            }
+            let want: Vec<(&str, [u32; 3])> = [16, 16, tail]
+                .into_iter()
+                .map(|rows| {
+                    let (name, _, outs) = crate::recorder::mmv_mrow_variant(
+                        &be_.cfg().kernels.vulkan,
+                        dt,
+                        rows,
+                        in_f,
+                        false,
+                        o4,
+                    )
+                    .expect("an int8 build for every chunk's row count");
+                    (name, [(out_f as u32).div_ceil(outs), 1, 1])
+                })
+                .collect();
+            assert_eq!(
+                got.iter().map(|&&(n, g)| (n, g)).collect::<Vec<_>>(),
+                want,
+                "m = {m}: chunk dispatches"
+            );
+            // The full chunks are the m16 build, the tail is not.
+            assert!(
+                want[0].0.ends_with("m16") && want[1].0 == want[0].0,
+                "{want:?}"
+            );
+            assert!(!want[2].0.ends_with("m16"), "{want:?}");
+        }
+    }
+}

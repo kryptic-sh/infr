@@ -1390,11 +1390,12 @@ the tree that added the twins, `INFR_NO_PIPELINE_CACHE=1`,
 `MESA_SHADER_CACHE_DISABLE=true`, `RADV_DEBUG=shaderstats,nocache`; blocks are
 counted by the `*** SHADER STATS ***` header):
 
-- **Every twin**: the ignored test `adapter::tests::every_fresh_acc_twin_builds`
-  creates the pipeline of every `_fa` build (the generated `FRESH_ACC_STEMS`, so
-  the plain and wide BN=256 tiles, the bm16 and bm32 row tiles, the bk32 tiles
-  and the BF16 twins too): `51 pipelines created`, `1 test run: 1 passed`. 52
-  stat blocks, every twin plus one 12-VGPR helper; 49 distinct driver pipeline
+- **Every twin**: the ignored test
+  `adapter::tests::gemm_dispatch::every_fresh_acc_twin_builds` creates the
+  pipeline of every `_fa` build (the generated `FRESH_ACC_STEMS`, so the plain
+  and wide BN=256 tiles, the bm16 and bm32 row tiles, the bk32 tiles and the
+  BF16 twins too): `51 pipelines created`, `1 test run: 1 passed`. 52 stat
+  blocks, every twin plus one 12-VGPR helper; 49 distinct driver pipeline
   hashes, against 48 distinct SPIR-V binaries plus the helper. No spilled VGPRs,
   no spilled SGPRs, no scratch. VGPR histogram, count x VGPRs: 1 x 12, 4 x 72,
   10 x 96, 10 x 120, 14 x 144, 2 x 168, 10 x 192, 1 x 240. One shader reaches
@@ -1735,7 +1736,7 @@ cells move away (`gpu-ub32` `first` equals `gpu` `first`), and every other
 
 The two new ignored GPU tests,
 `an_untiled_q8_linear_dispatches_the_int8_gemv_in_chunks`
-(`adapter/adapter_tests.rs`) and
+(`adapter/adapter_tests/gemv_choice.rs`) and
 `mmv_mrow_chunked_rows_match_host_reference_and_separate_calls`
 (`tests/mmv_mrow_legacy_formats.rs`), passed on `Vulkan0` (Xe1) and `Vulkan1`
 (MX550) (2026-12-21 11:39:04 and 11:41:00 +08:00, `2 tests run: 2 passed` each),

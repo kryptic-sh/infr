@@ -25,7 +25,7 @@ mod lower;
 mod paged_moe;
 mod replay;
 #[cfg(test)]
-#[path = "adapter/adapter_tests.rs"]
+#[path = "adapter/adapter_tests/mod.rs"]
 mod tests;
 
 use choose::*;

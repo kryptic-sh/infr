@@ -997,6 +997,49 @@ In build order. Every test below is **proposed, not written**.
       both arms. Highest usage fell less here: `672.2→612.2 MiB` on the MX550
       (`device_used` `581.9→566.8 MiB`), `641.7→641.7 MiB` on the Xe1, so the
       recycler's resident cost moves between runs.
+    - **Recycler on vs off, RX 9060 XT and Raphael iGPU (`linux-9060xt-infr`,
+      RADV, Mesa 26.3.1, `main` `3bdc1019`, release build, 2026-12-22,
+      `--ctx 34816`, `pp2048 -u 512` and `tg128`, `A D A D` per cell under
+      `gatr perf`; A = default, D = `INFR_ACT_RECYCLE_MB=0`; the script waited
+      for a 1-minute load below 1 at its start only, start load 0.94, so the
+      load column is what each cell's four runs started at):**
+
+      RX 9060 XT (`Vulkan0`), `Qwen3-8B:Q4_K_M`, `-r 1`:
+
+      | Cell              | A (t/s)           | D (t/s)           | D/A    | Load         |
+      | ----------------- | ----------------- | ----------------- | ------ | ------------ |
+      | `pp2048` `d0`     | 2003.09 / 2003.33 | 2003.97 / 2001.73 | 0.9998 | 0.87 to 0.95 |
+      | `pp2048` `d16384` | 1319.00 / 1315.77 | 1316.69 / 1315.20 | 0.9989 | 0.87 to 1.63 |
+      | `pp2048` `d32768` | 993.40 / 992.66   | 992.88 / 992.23   | 0.9995 | 0.44 to 1.01 |
+      | `tg128` `d0`      | 61.10 / 61.52     | 61.31 / 61.79     | 1.0039 | 0.39 to 0.51 |
+      | `tg128` `d16384`  | 39.24 / 39.62     | 39.33 / 39.34     | 0.9976 | 0.20 to 0.36 |
+      | `tg128` `d32768`  | 27.31 / 27.31     | 27.30 / 27.32     | 1.0000 | 0.22 to 0.28 |
+
+      Raphael iGPU of a Ryzen 5 7600 (`Vulkan1`), `Qwen3-0.6B:Q4_K_M`, `-r 3`
+      (each figure the mean of the run's three reps):
+
+      | Cell              | A (t/s)         | D (t/s)         | D/A   | Load         |
+      | ----------------- | --------------- | --------------- | ----- | ------------ |
+      | `pp2048` `d0`     | 390.60 / 383.19 | 388.05 / 379.87 | 0.992 | 0.14 to 0.38 |
+      | `pp2048` `d16384` | 38.22 / 37.99   | 36.96 / 37.59   | 0.978 | 0.09 to 0.30 |
+      | `tg128` `d0`      | 74.29 / 77.28   | 77.07 / 77.09   | 1.017 | 0.03 to 0.10 |
+      | `tg128` `d16384`  | 15.61 / 15.61   | 15.61 / 15.62   | 1.000 | 0.00 to 0.28 |
+
+      On the RX 9060 XT the recycler makes no difference: every cell is within
+      0.4%. The Raphael cells support no conclusion below about 2%: two runs of
+      one arm differ by up to 2.2% on prefill and by 4.0% on `tg128` `d0`, so
+      the 2.2% loss at `pp2048` `d16384` is at the edge of what they can show.
+      The Raphael `d32768` cells were not run: trimmed for time. The `tg128`
+      cells there ran under a second lock, started at load 0.03.
+
+      `INFR_PROF_VRAM=1` (`pp2048 -u 512 d0 -r 1`, 11 forwards, one run per
+      arm): on the RX 9060 XT opens `28→48`, highest usage `5488.1→5288.2 MiB`
+      (`−199.9 MiB`), activation peak `283.1 MiB` in both arms; on Raphael opens
+      `4→32`, highest usage `736.4→616.4 MiB` (`−120.0 MiB`), activation peak
+      `69.5 MiB` in both. From forward 5 on, Raphael opens nothing with the
+      recycler and 4 blocks a forward without it, and the RX 9060 XT opens 3 to
+      4 against 6.
+
     - **Decision:** keep `memory.act_pool_max_mib` at default 32; defer removing
       `kernels.vulkan.act_recycle_mb` (`INFR_ACT_RECYCLE_MB`) until the same
       recycler on/off measurement runs on the remaining offline machines

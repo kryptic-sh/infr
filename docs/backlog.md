@@ -52,23 +52,27 @@ are in `AGENTS.md`.
   tolerance spread, once `B-FA-CAPTURE-GPU-REPLAY` is answered (no entry holds
   it); its Windows-boot device pages (`docs/perf/devices/rx7900xtx-amdwin.md`,
   `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`).
-- **office-infr** (Intel Xe1 ANV + NVIDIA MX550): works only on Intel/NVIDIA
-  kernels (owner, 2026-12-15). Next: `B-QWEN35-KQ-WARP-DECODE-MIXED`,
-  `B-QWEN35-MX550-Q8_0-PREFILL-MIXED` and `B-EXP-KQ-WARP-INT8`. Kept for plan 41
-  S1: `office/xe1-localize` (`B-EMU-GPU-REDUCTION-ORDERS`).
-- **windows-9060xt-infr** (RX 9060 XT + Raphael, AMD Windows). Queue, in order:
-  `B-S4D-RECYCLER-OTHER-MACHINES`; the AMD Windows heapr checks
-  (`B-HEAPR-S5-UNRUN`, `B-IGPU-STAGED-UPLOAD-CORRUPT`);
+- **infr-linux-intel-xe1-mx550** (office-infr in older text; Intel Xe1 ANV +
+  NVIDIA MX550): works only on Intel/NVIDIA kernels and plan 41 (owner,
+  2026-12-15 and 2026-12-21). Queue, in order: the default-tuning audit on both
+  GPUs; plan 23's S9, per device; plan 41's S1; plan 43's M19 and M16. Then
+  `B-QWEN35-KQ-WARP-DECODE-MIXED`, `B-QWEN35-MX550-Q8_0-PREFILL-MIXED` and
+  `B-EXP-KQ-WARP-INT8`. Kept for plan 41 S1: `office/xe1-localize`
+  (`B-EMU-GPU-REDUCTION-ORDERS`).
+- **infr-windows-9060xt** (windows-9060xt-infr in older text; RX 9060 XT +
+  Raphael, AMD Windows). Queue, in order: `B-S4D-RECYCLER-OTHER-MACHINES`; the
+  AMD Windows heapr checks (`B-HEAPR-S5-UNRUN`, `B-IGPU-STAGED-UPLOAD-CORRUPT`);
   `B-AMDWIN-9060-LIB-TEST-FAILS`; `B-ACT-RETAIN-WDDM`; plan 46's S0; the WDDM
   reservation run and plan below; `--man-dir` (`B-MAN-COMPLETIONS-CHANNELS`);
   plan 43 M8 and M17; plan 42 R7 and R8; `B-AMDWIN-UB-SPREAD-PARKED` and
   `B-GQA-FOLD-AMDWIN-AB-PARKED`.
-- **linux-9060xt-infr** (RX 9060 XT + Ryzen 5 7600 iGPU, RADV). Queue, in order:
-  `B-S4D-RECYCLER-OTHER-MACHINES`; `B-FA-CAPTURE-GPU-REPLAY`; plan 43 M3
-  (`B-M3-ADAPTER-SPLIT-PARKED`), M4's adapter part and M3t, during which it
-  alone edits `adapter.rs` and `adapter/`; `B-RADV-RDNA4-FLASH-FEW-ROWS`;
-  `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`; `B-RDNA4-RADV-MROWS-MIN-ROWS`, with
-  the rest of its Raphael A/B; `B-DELTANET-LAYER-MAJOR-UNTESTED`.
+- **infr-linux-9060xt** (linux-9060xt-infr in older text; RX 9060 XT + Ryzen 5
+  7600 iGPU, RADV). Queue, in order: `B-S4D-RECYCLER-OTHER-MACHINES`;
+  `B-FA-CAPTURE-GPU-REPLAY`; plan 43 M3 (`B-M3-ADAPTER-SPLIT-PARKED`), M4's
+  adapter part and M3t, during which it alone edits `adapter.rs` and `adapter/`;
+  `B-RADV-RDNA4-FLASH-FEW-ROWS`; `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`;
+  `B-RDNA4-RADV-MROWS-MIN-ROWS`, with the rest of its Raphael A/B;
+  `B-DELTANET-LAYER-MAJOR-UNTESTED`.
 
 **Parked branches on `origin`.** Each is named in its own entry; grep the
 backlog for the name. `rdna4-linux/flash-few-rows`, `rdna4-linux/fa-capture`,

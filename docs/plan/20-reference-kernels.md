@@ -388,6 +388,7 @@ FloatNoCoopmat), so no state mixes int8 and f32.
 
 - Must not change: any value on a tested fixture; the tolerance rows of the
   existing classes; the decode-equals-verify contract; the `wave64.glsl`
-  emulation as the fallback.
+  emulation as the fallback, until plan 10's S17 replaces it with native 64-lane
+  kernels.
 - Non-goals: Metal and CPU (no tuning layer; the CPU is the reference); auto-q8
   KV under memory pressure; lowering the backend's admission floor.

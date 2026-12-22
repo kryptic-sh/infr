@@ -42,16 +42,20 @@ Today `caps::subgroup_mode` refuses a device that can pin neither 32 nor 64, so
 one whose largest width is 1, 4, 8 or 16 does not run at all. A device with 64
 and not 32 (GCN) runs everything through the `wave64.glsl` emulation.
 
-|                  Width | Today                                     | Goal                                                                  | Checked on                                                                |
-| ---------------------: | ----------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-|                     32 | native, every kernel                      | stays                                                                 | every machine we have                                                     |
-|                     64 | emulated as two halves of 32              | native per kernel (S4, S6 to S8, S11), the emulation as fallback      | RX 7900 XTX, RX 9060 XT and Raphael pin 64; speed on GCN needs the RX 580 |
-|                     16 | a few builds (`-DSG=16`), only beside 32  | native, and enough on its own (S14)                                   | the Xe1                                                                   |
-|                      8 | the `native_*_sg8` builds, only beside 32 | native, and enough on its own (S14)                                   | the Xe1                                                                   |
-|                      4 | refused                                   | native (S14)                                                          | no GPU here; Mesa's llvmpipe if it reports 4, checked in S14              |
-| 1, or no width control | refused                                   | the kernels without subgroup operations (S15)                         | any GPU here, with the subgroup operations masked off                     |
-|                    128 | runs at 64 where the range holds it       | native only if a device that has nothing smaller turns up (3 reports) | no device here                                                            |
+|                  Width | Today                                     | Goal                                                                    | Checked on                                                                |
+| ---------------------: | ----------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+|                     32 | native, every kernel                      | stays                                                                   | every machine we have                                                     |
+|                     64 | emulated as two halves of 32              | native, every kernel (S4, S6 to S8, S11, S17); the emulation is removed | RX 7900 XTX, RX 9060 XT and Raphael pin 64; speed on GCN needs the RX 580 |
+|                     16 | a few builds (`-DSG=16`), only beside 32  | native, and enough on its own (S14)                                     | the Xe1                                                                   |
+|                      8 | the `native_*_sg8` builds, only beside 32 | native, and enough on its own (S14)                                     | the Xe1                                                                   |
+|                      4 | refused                                   | native (S14)                                                            | no GPU here; Mesa's llvmpipe if it reports 4, checked in S14              |
+| 1, or no width control | refused                                   | the kernels without subgroup operations (S15)                           | any GPU here, with the subgroup operations masked off                     |
+|                    128 | runs at 64 where the range holds it       | native only if a device that has nothing smaller turns up (3 reports)   | no device here                                                            |
 
+- **Native, never emulated (owner, 2026-12-22).** A kernel at width N is pinned
+  to N lanes and uses all of them. Two halves of 32 inside a 64-lane wave, or a
+  32-lane kernel left half idle, does not count as support for 64. The emulation
+  only bridges until the last kernel is converted, then S17 deletes it.
 - **Accuracy per width.** A width changes the order a sum is added in, so each
   width gets its own emulated order and per-kernel case (plan 41's descriptors);
   no bound is widened for one.
@@ -161,7 +165,8 @@ wave under the emulation. The waste is workgroups of at most 32 invocations,
 which leave half of each wave idle: `native_gemv_sg`, `native_gemv_id_multi_sg`,
 `deltanet_seq`, `deltanet_norm`, `deltanet_gates`, `store_q8`. The class-3
 attention kernels are the opposite case: their 32 is the head dimension, and two
-32-lane halves of a 64-lane wave already is the natural algorithm there.
+32-lane halves of a 64-lane wave already is the natural algorithm there. They
+still get a native 64-lane form (S11), since the emulation goes.
 
 ## 2. Mechanism: spec constants for sizes, `-D` for code structure
 
@@ -191,8 +196,8 @@ descriptor's, replacing the per-constant drift tests.
 **Composition with the emulation.** A parameterized kernel specialized to 64
 lanes runs with `W64` false, pinned 64, with plain subgroup operations. If its
 resolved width is 32 on a wave64-only device, the host sets `W64` and today's
-emulation runs. The emulation stays the fallback for that case and for every
-unconverted kernel. Full subgroups are requested when the SPECIALIZED
+emulation runs. The emulation serves that case and the unconverted kernels only
+until S17 removes it. Full subgroups are requested when the SPECIALIZED
 `local_size_x` is a multiple of the pin.
 
 ## 3. Host side
@@ -354,18 +359,18 @@ picks.
 
 Each is green on Linux and Windows CI and needs no macOS verification.
 
-| #   | Slice                                                                                                                                                                                           | Verification                                                                                                                |
-| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| S2  | Contributor doc v0 (`docs/kernel-tuning.md`) and an issue form for tuning reports; links from the README and perf docs                                                                          | reads true against S1                                                                                                       |
-| S3  | The spec-constant mechanism: `params.glsl`, `kernel_p`, `LocalSizeId` and `SpecId` readers, the new limit checks, a probe that reports the real subgroup and workgroup sizes per specialization | the probe across workgroup sizes and pins on both GPUs; GPU gate unchanged                                                  |
-| S4  | First kernel end to end and the GCN win: `native_gemv_sg` on `P_SG`/`P_ROWS`, with a native 64-lane value (the community fork's commit `a1f58563b` is the reference)                            | equivalence at 32 and 16; on both GPUs native 64 against the CPU, and its speed against native 32 and the 32-lane emulation |
-| S5  | `infr tune sweep` and `check`, the parity and microbench harness, the report and row generator; doc v1                                                                                          | a sweep on both GPUs; a deliberately bad value shows FAIL and is never ranked                                               |
-| S6  | Class 2 batch A: the decode GEMVs (`native_mmv_mrow`, `native_gemv_mrow`, `native_gemv_id*`, `native_gemv_rm_v2`, `native_mmv_mw`) with a pin parameter                                         | equivalence; bit-identity at defaults; tolerance across pins; the decode-verify contract per pin; perf guard                |
-| S7  | Class 2 batch B: norms, softmax, quantization (`quant_q8`'s blocks per workgroup as the one-source group-count exemplar)                                                                        | as S6                                                                                                                       |
-| S8  | Class 2 batch C: the small-workgroup DeltaNet kernels                                                                                                                                           | Qwen3.5-0.8B; GCN gated                                                                                                     |
-| S9  | Rows for the two local GPUs from sweeps of everything converted so far, native 32 against native 64 against unpinned included                                                                   | the protocol below                                                                                                          |
-| S11 | Class 3: the attention split family (chunk policy as push constants read by `attn_live`, `SC_MAX`, workgroup size, the per-key reduction width)                                                 | parity; gemma-3-12b at d16384/d32768 (`docs/perf/vulkan-long-context.md`, "Why the `attn_decode` gains are model-shaped")   |
-| S12 | Class 5b in batches, as Intel or NVIDIA numbers ask for it                                                                                                                                      | parity; perf guard                                                                                                          |
+| #   | Slice                                                                                                                                                                                                                                                             | Verification                                                                                                                |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| S2  | Contributor doc v0 (`docs/kernel-tuning.md`) and an issue form for tuning reports; links from the README and perf docs                                                                                                                                            | reads true against S1                                                                                                       |
+| S3  | The spec-constant mechanism: `params.glsl`, `kernel_p`, `LocalSizeId` and `SpecId` readers, the new limit checks, a probe that reports the real subgroup and workgroup sizes per specialization                                                                   | the probe across workgroup sizes and pins on both GPUs; GPU gate unchanged                                                  |
+| S4  | First kernel end to end and the GCN win: `native_gemv_sg` on `P_SG`/`P_ROWS`, with a native 64-lane value (the community fork's commit `a1f58563b` is the reference)                                                                                              | equivalence at 32 and 16; on both GPUs native 64 against the CPU, and its speed against native 32 and the 32-lane emulation |
+| S5  | `infr tune sweep` and `check`, the parity and microbench harness, the report and row generator; doc v1                                                                                                                                                            | a sweep on both GPUs; a deliberately bad value shows FAIL and is never ranked                                               |
+| S6  | Class 2 batch A: the decode GEMVs (`native_mmv_mrow`, `native_gemv_mrow`, `native_gemv_id*`, `native_gemv_rm_v2`, `native_mmv_mw`) with a pin parameter                                                                                                           | equivalence; bit-identity at defaults; tolerance across pins; the decode-verify contract per pin; perf guard                |
+| S7  | Class 2 batch B: norms, softmax, quantization (`quant_q8`'s blocks per workgroup as the one-source group-count exemplar)                                                                                                                                          | as S6                                                                                                                       |
+| S8  | Class 2 batch C: the small-workgroup DeltaNet kernels                                                                                                                                                                                                             | Qwen3.5-0.8B; GCN gated                                                                                                     |
+| S9  | Rows for the two local GPUs from sweeps of everything converted so far, native 32 against native 64 against unpinned included                                                                                                                                     | the protocol below                                                                                                          |
+| S11 | Class 3: the attention split family, at every width: a native 64-lane form spreads the head dimension over all 64 lanes, in place of two halves of 32 (chunk policy as push constants read by `attn_live`, `SC_MAX`, workgroup size, the per-key reduction width) | parity; gemma-3-12b at d16384/d32768 (`docs/perf/vulkan-long-context.md`, "Why the `attn_decode` gains are model-shaped")   |
+| S12 | Class 5b in batches, as Intel or NVIDIA numbers ask for it                                                                                                                                                                                                        | parity; perf guard                                                                                                          |
 
 **S14: devices only 4, 8 or 16 wide.** Once S6, S7 and S11 are in,
 `caps::subgroup_mode` accepts them: 8 and 16 by default once S16's condition
@@ -386,6 +391,14 @@ width". Checks: a test over the device fixtures that names the width each kernel
 family resolves to; the tolerance gate on each of our GPUs whose default moves;
 the A/B on the Xe1. RDNA and NVIDIA already run 32, so their fixtures must not
 change.
+
+**S17: remove the wave64 emulation.** Once every subgroup kernel a wave64-only
+device can reach has a native 64-lane form: delete `wave64.glsl`, `W64`,
+`SubgroupMode::Wave64` and `wave64_probe`, and make `force_wave64` pin
+native 64. What a kernel gets wrong at 64 is fixed, not sent back to 32. Checks:
+a CPU test that, for each fixture and width, every reachable subgroup kernel's
+pinned width is the width it was specialized for; the tolerance gate with 64
+forced on the RX 7900 XTX and Raphael.
 
 Class 4 gets no slice: its tile shapes stay builds, and the host's choice among
 them becomes a variant parameter in the table (S1, S10).
@@ -524,17 +537,15 @@ tiers off.
 ## 7. Risks, non-goals, what must not change
 
 - **Must not change:** wave32 behaviour bit for bit on the RX 7900 XTX and the
-  integrated GPU; the `wave64.glsl` emulation as the fallback; the
-  `wave64_probe` startup check; decode equal to verify under any pin.
+  integrated GPU; decode equal to verify under any pin. The `wave64.glsl`
+  emulation and its `wave64_probe` startup check stay until S17 removes them.
 - **Non-goals:** cooperative-matrix shapes as free parameters; DeltaNet's chunk
-  length (it changes numerics); a native 64-lane attention (the halves are the
-  algorithm); spec-constant cluster sizes; converting class 5a without a
-  measurement asking for it.
+  length (it changes numerics); spec-constant cluster sizes; converting class 5a
+  without a measurement asking for it.
 - **Risks:** a driver specializing to different machine code than the `-D`
   compile **[U]**; register-pressure cliffs at wider rows, which only the
   sweep's timing can see; the on-disk pipeline cache growing during sweeps;
   contributed rows nobody here can verify (marked, logged, and switchable off).
-- **Gated on numbers from real GCN hardware (issue 94):** the GCN default for
-  the decode GEMV width, native 64 against the emulation for `native_mmv_mrow`
-  and the DeltaNet kernels, and whether GCN drivers list compute among the
-  required-subgroup-size stages.
+- **Needs real GCN hardware (issue 94):** how fast native 64 is, and whether GCN
+  drivers list compute among the required-subgroup-size stages. Native 64
+  becomes the GCN default on its accuracy checks alone (S16).

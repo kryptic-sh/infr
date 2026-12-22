@@ -8564,6 +8564,17 @@ diagnosed:
 - `tests::config_vram_limit_caps_the_budget_and_the_guard`: "the fit's ceiling
   under the limit: 1583208039".
 
+### B-HUB-FANOUT-TEST-DEADLINE — a download test fails on a machine under heavy load (2026-12-22)
+
+**Tag:** hub · test
+
+`pull::tests::the_last_file_of_a_set_takes_the_whole_budget` failed once on
+mxaddict-pc after 20.2 s, at a 1-minute load above 30; its waits are bounded by
+`testhttp::GATE_DEADLINE` (20 s of wall clock). The panic message was not kept,
+so which wait ran out is not known. The next full run passed, and so did 30
+repeats alone. Likely fix: bound its waits by the download standing still, as
+`a_slow_first_file_still_hands_over_its_connections` does.
+
 ### B-GPU-TEST-LIMITED-STALE-READING — a GPU pool test can derive its VRAM limit from a lagging budget reading (2026-12-16)
 
 `pool::gpu_tests`' `limited_with` can derive its `INFR_VRAM_LIMIT` from a budget

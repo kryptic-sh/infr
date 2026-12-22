@@ -42,15 +42,15 @@ Today `caps::subgroup_mode` refuses a device that can pin neither 32 nor 64, so
 one whose largest width is 1, 4, 8 or 16 does not run at all. A device with 64
 and not 32 (GCN) runs everything through the `wave64.glsl` emulation.
 
-|                  Width | Today                                     | Goal                                                                    | Checked on                                                                |
-| ---------------------: | ----------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-|                     32 | native, every kernel                      | stays                                                                   | every machine we have                                                     |
-|                     64 | emulated as two halves of 32              | native, every kernel (S4, S6 to S8, S11, S17); the emulation is removed | RX 7900 XTX, RX 9060 XT and Raphael pin 64; speed on GCN needs the RX 580 |
-|                     16 | a few builds (`-DSG=16`), only beside 32  | native, and enough on its own (S14)                                     | the Xe1                                                                   |
-|                      8 | the `native_*_sg8` builds, only beside 32 | native, and enough on its own (S14)                                     | the Xe1                                                                   |
-|                      4 | refused                                   | native (S14)                                                            | no GPU here; Mesa's llvmpipe if it reports 4, checked in S14              |
-| 1, or no width control | refused                                   | the kernels without subgroup operations (S15)                           | any GPU here, with the subgroup operations masked off                     |
-|                    128 | runs at 64 where the range holds it       | native only if a device that has nothing smaller turns up (3 reports)   | no device here                                                            |
+|                  Width | Today                                                        | Goal                                                                    | Checked on                                                                |
+| ---------------------: | ------------------------------------------------------------ | ----------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+|                     32 | native, every kernel                                         | stays                                                                   | every machine we have                                                     |
+|                     64 | emulated as two halves of 32                                 | native, every kernel (S4, S6 to S8, S11, S17); the emulation is removed | RX 7900 XTX, RX 9060 XT and Raphael pin 64; speed on GCN needs the RX 580 |
+|                     16 | the `_sg16` builds (`-DSG=16`), only beside 32               | native, and enough on its own (S14)                                     | the Xe1                                                                   |
+|                      8 | no build: the `_sg8` names are 8 rows a workgroup (`-DNR=8`) | native, and enough on its own (S14)                                     | the Xe1                                                                   |
+|                      4 | refused                                                      | native (S14)                                                            | no GPU here; Mesa's llvmpipe if it reports 4, checked in S14              |
+| 1, or no width control | refused                                                      | the kernels without subgroup operations (S15)                           | any GPU here, with the subgroup operations masked off                     |
+|                    128 | runs at 64 where the range holds it                          | native only if a device that has nothing smaller turns up (3 reports)   | no device here                                                            |
 
 - **Native, never emulated (owner, 2026-12-22).** A kernel at width N is pinned
   to N lanes and uses all of them. Two halves of 32 inside a 64-lane wave, or a

@@ -1,5 +1,6 @@
-//! The recorder's kernel choosers: the free functions that turn a tuning set, a dtype and a shape into
-//! the kernel build, tile or row count a dispatch takes. They read the tuning and record nothing.
+//! The recorder's kernel choosers: the free functions that turn a tuning set, a dtype and a shape
+//! into the kernel build, tile or row count a dispatch takes. They read the tuning and record
+//! nothing.
 
 use super::*;
 

@@ -933,6 +933,44 @@ pub(super) fn nonfa_pv_warp(t: &crate::tuning::Tuning, hd: u32) -> bool {
     hd.is_multiple_of(128) && t.nonfa_pv_warp
 }
 
+/// The build `attention_prefill_flash{,_reg}` routes `intended` to for `n` rows on a device
+/// with `shared` bytes of shared memory and `attn_flash.force_bm32` at `force_bm32`, by the
+/// recorder's own tile picks ([`flash_bm`], [`flash_reg_br`]). `intended` names the build on
+/// a 64 KB device; a `_br64` register-O name is a forced tile and kept.
+#[cfg(test)]
+pub(crate) fn flash_routed_build(
+    intended: &str,
+    shared: u32,
+    n: usize,
+    force_bm32: bool,
+) -> String {
+    if let Some(plain) = intended.strip_suffix("_fa") {
+        format!("{}_fa", flash_routed_build(plain, shared, n, force_bm32))
+    } else if intended == "attn_flash_sg" {
+        intended.to_string()
+    } else if let Some(rest) = intended.strip_prefix("attn_flash_reg") {
+        if rest.starts_with("_br64") || flash_reg_br(shared) == 128 {
+            intended.to_string()
+        } else {
+            format!("attn_flash_reg_br64{rest}")
+        }
+    } else {
+        let base = intended.replace("_bm32", "").replace("_bm16", "");
+        let row_own = base.starts_with("attn_flash_own");
+        match flash_bm(shared, n, force_bm32, row_own) {
+            64 => base,
+            16 => format!("{base}_bm16"),
+            _ => {
+                if let Some(stem) = base.strip_suffix("_bda") {
+                    format!("{stem}_bm32_bda")
+                } else {
+                    format!("{base}_bm32")
+                }
+            }
+        }
+    }
+}
+
 /// The query-row tile `attention_prefill_flash_reg` takes on a device with `shared` bytes of
 /// shared memory: 128 where it fits, else 64 (with no check that 64 fits).
 pub(crate) fn flash_reg_br(shared: u32) -> u32 {

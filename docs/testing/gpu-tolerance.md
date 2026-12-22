@@ -2271,6 +2271,32 @@ cannot separate: the within-block P.V chain (the step the twin bounds, so the
 leading one), the score accumulate (also a per-block chain, over the head dim,
 unchanged), the f16 rounding of P, and exp.
 
+### The flash emulation cases on the RX 9060 XT under AMD Windows (2026-12-22)
+
+RX 9060 XT (`Vulkan0`), AMD Windows driver 26.11.2, `f7b7ea65` with the change
+that made the flash cases expect the 32-row builds where shared memory does not
+hold the 64-row tile (32768 B here), release build:
+
+`INFR_DEV=Vulkan0 cargo nextest run --release --locked -p infr-vulkan --lib --run-ignored only --test-threads 1 --no-capture -E 'test(=kernel_precision::attention::a_planted_wrong_kv_tile_exceeds_the_bound) | test(=kernel_precision::attention::attn_flash_matches_its_emulation) | test(=kernel_precision::measure_reduction_orders)'`
+
+- `attn_flash_matches_its_emulation`: all 7 cases PASS on `attn_flash_own_bm32`
+  and `attn_flash_warp_bm32`, the worst at 0.3224 of its bound, floored as
+  sequential.
+- `a_planted_wrong_kv_tile_exceeds_the_bound`: caught on `attn_flash_own_bm32`
+  by the RMS, 348.96 against a floor of 62.09.
+- `measure_reduction_orders`: against the sequential floor, 3308 of 7168 outputs
+  differ for `attn_flash_own_bm32` at 64 keys, and 976 of 1024 for it and for
+  `attn_flash_warp_bm32` at 4096 keys.
+
+A host calculation made in review, not kept as a test, applied the RDNA4 rule
+above, fitted under RADV (`coopmat_rdna4_group`, `coopmat_rdna4_step`), to
+`exact_inputs` in these builds' order: 3308 of 7168 and 976 of 1024 outputs
+differ from the sequential floor, the two measured counts. The same groups in
+plain K order give 3244 and 952. Its limits: counts were compared, not output
+bits; Q is zero in those inputs, so Q·K, the `exp`, the rescale and P's rounding
+are not exercised; and `attn_flash_own_bm32` has no direct bitwise test against
+the 64-row build.
+
 ### The fresh-accumulator row on the RX 9060 XT, accuracy runs (2026-12-13)
 
 Moved here on 2026-12-15 from `perf/devices/rx9060xt-radv.md` (the 2026-12-13

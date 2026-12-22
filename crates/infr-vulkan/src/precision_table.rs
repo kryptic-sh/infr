@@ -278,8 +278,12 @@ pub(crate) static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
+            // The case runs a `_bm32` build only where the 64-row tile does not fit the
+            // device's shared memory (B-S5F-LEFT).
             Stem::Exact("attn_flash_own"),
+            Stem::Exact("attn_flash_own_bm32"),
             Stem::Exact("attn_flash_warp"),
+            Stem::Exact("attn_flash_warp_bm32"),
         ],
         unit: Some(ComputeUnit::Coopmat),
         allowed: &[ATTN_FLASH],
@@ -290,11 +294,16 @@ pub(crate) static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
-            Stem::Prefix("attn_flash_own_"),
+            Stem::Exact("attn_flash_own_bm32_fa"),
+            Stem::Exact("attn_flash_own_fa"),
+            Stem::Prefix("attn_flash_own_bm16"),
+            Stem::Prefix("attn_flash_own_fold"),
             Stem::Prefix("attn_flash_partial_bm32"),
             Stem::Prefix("attn_flash_partial_stage"),
             Stem::Prefix("attn_flash_reg"),
-            Stem::Prefix("attn_flash_warp_bm32"),
+            Stem::Exact("attn_flash_warp_bm32_bda"),
+            Stem::Exact("attn_flash_warp_bm32_bda_fa"),
+            Stem::Exact("attn_flash_warp_bm32_fa"),
             Stem::Exact("attn_flash"),
             Stem::Exact("attn_flash_bm32"),
             Stem::Exact("attn_flash_cm2"),
@@ -311,7 +320,7 @@ pub(crate) static TABLE: &[Row] = &[
         narrow: &[],
         router: false,
         case: None,
-        reason: Some("no per-kernel case yet: the other flash builds (bm16/bm32 tiles, the GQA fold, the fused, register-O, subgroup-row, cm2, staged, BDA and fresh-accumulator `_fa` builds) (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the other flash builds (the bm16 tile, the bm32 tiles other than `attn_flash_warp_bm32` and `attn_flash_own_bm32`, the GQA fold, the fused, register-O, subgroup-row, cm2, staged, BDA and fresh-accumulator `_fa` builds) (B-S5F-LEFT)"),
     },
     Row {
         stems: &[

@@ -54,7 +54,7 @@ pub(crate) use choose::{
 #[cfg(test)]
 pub(crate) use choose::{
     flash_fold_tile_shared_bytes, flash_kernel_name, flash_own_tile_shared_bytes,
-    flash_reg_tile_shared_bytes, flash_tile_shared_bytes,
+    flash_reg_tile_shared_bytes, flash_routed_build, flash_tile_shared_bytes,
 };
 
 /// Coopmat prefill shmem-staging mode for `attention_prefill_flash` (Levers 2 & 5,

@@ -2,10 +2,11 @@
 //! scalar `attn_kv` and the split-K `attn_partial` with `attn_combine`), the rows-batched split-K
 //! prefill (`attn_partial_mrows_c256` and its 16-lane twin `attn_partial_mrows_c256_sg16`, with
 //! `attn_combine`), the cooperative-matrix flash prefill (`attn_flash_own`, `attn_flash_warp` and
-//! `attn_flash_combine`), the fma flash tile `attn_nc_fa`, latent attention (`mla`, `mla_sg`) and
-//! the online-softmax `attn.comp` (`attention`). Each case runs one attention op on inputs of its
-//! own, checks the one tagged kernel it dispatched and holds every output to an f64 reference over
-//! the operands rounded as the tag's descriptor says.
+//! `attn_flash_combine`; the two flash builds' 32-row tiles where the device's shared memory does
+//! not hold the 64-row ones), the fma flash tile `attn_nc_fa`, latent attention (`mla`, `mla_sg`)
+//! and the online-softmax `attn.comp` (`attention`). Each case runs one attention op on inputs of
+//! its own, checks the one tagged kernel it dispatched and holds every output to an f64 reference
+//! over the operands rounded as the tag's descriptor says.
 //!
 //! **The reference** ([`reference_row`]) is the softmax the descriptor defines, in f64: Q, K and
 //! V rounded as declared ([`infr_core::emulate::round`], the rounding the CPU's attention
@@ -93,6 +94,7 @@
 
 use super::{check_dispatch, CoopmatUnit, Lcg};
 use crate::precision_table::{row_of, TABLE};
+use crate::recorder::flash_routed_build;
 use crate::VulkanBackend;
 use half::{bf16, f16};
 use infr_core::backend::{Backend, Buffer, BufferUsage};
@@ -1072,15 +1074,19 @@ fn attn_order_of(stem: &str, case: &AttnCase, chunk: Option<usize>) -> AttnOrder
             combine: Combine::Chunks,
             norm: Norm::MulInv,
         },
-        "attn_flash_own" | "attn_flash_warp" => AttnOrder {
-            qk: QkOrder::Coopmat,
-            tile: FLASH_TILE,
-            split: Some(flash_split(case.kv, case.splits())),
-            rowsum: RowSum::Cluster4x16,
-            pv: PvOrder::Coopmat,
-            combine: Combine::Flash,
-            norm: Norm::Div,
-        },
+        // A flash tile's rows (`BM_TILE`) size its workgroup and arrays and set `qmax`, so `kvend`:
+        // a smaller tile stops sooner, skipping only fully masked blocks. Keys keep their order.
+        "attn_flash_own" | "attn_flash_own_bm32" | "attn_flash_warp" | "attn_flash_warp_bm32" => {
+            AttnOrder {
+                qk: QkOrder::Coopmat,
+                tile: FLASH_TILE,
+                split: Some(flash_split(case.kv, case.splits())),
+                rowsum: RowSum::Cluster4x16,
+                pv: PvOrder::Coopmat,
+                combine: Combine::Flash,
+                norm: Norm::Div,
+            }
+        }
         "attn_nc_fa_hd128_g2" | "attn_nc_fa_hd256_g2" => AttnOrder {
             qk: QkOrder::Sequential,
             tile: FLASH_TILE,
@@ -1352,6 +1358,8 @@ fn mla_floor(case: &AttnCase, inp: &MlaInputs, order: &AttnOrder) -> Vec<f32> {
 /// What one run produced.
 struct AttnRun {
     got: Vec<f32>,
+    /// The one kernel the case expects on this device ([`expected_stem`]).
+    stem: String,
     tags: Vec<DispatchTag>,
     /// The device ran cooperative matrices for this run.
     coopmat: bool,
@@ -1386,6 +1394,17 @@ fn backend(case: &AttnCase) -> Option<VulkanBackend> {
     Some(be)
 }
 
+/// The kernel `case` expects on a device with `shared` bytes of shared memory and
+/// `attn_flash.force_bm32` at `force_bm32`: `case.stem`, which names a flash case's 64-row build,
+/// or the tile the recorder takes instead of it ([`flash_routed_build`]).
+fn expected_stem(case: &AttnCase, shared: u32, force_bm32: bool) -> String {
+    if case.family == "attn_flash" {
+        flash_routed_build(case.stem, shared, case.rows, force_bm32)
+    } else {
+        case.stem.to_string()
+    }
+}
+
 /// What a run read off its backend, beside its output.
 fn finish(be: &VulkanBackend, case: &AttnCase, got: Vec<f32>) -> AttnRun {
     let report = be.precision();
@@ -1402,6 +1421,11 @@ fn finish(be: &VulkanBackend, case: &AttnCase, got: Vec<f32>) -> AttnRun {
     let facts = &be.tuning_report().device;
     AttnRun {
         got,
+        stem: expected_stem(
+            case,
+            be.max_shared_memory_bytes(),
+            be.tuning().flash_force_bm32,
+        ),
         tags: be.precision_log().tags(),
         coopmat: be.caps().f16_coopmat(),
         mla_sg: crate::gemm::mla_sg_tier(be.tuning(), be.caps()),
@@ -1618,7 +1642,7 @@ fn reference_and_floor(
     scale: f32,
     ref_scale: f64,
 ) -> Result<(RowRef, Vec<f32>, AttnOrder), String> {
-    let order = attn_order_of(case.stem, case, Some(run.chunk));
+    let order = attn_order_of(&run.stem, case, Some(run.chunk));
     match inp {
         CaseInputs::Attention(a) => {
             let r = roundings(prec)?;
@@ -1642,7 +1666,7 @@ fn score_run(
     run: &AttnRun,
     got: &[f32],
 ) -> Result<Score, String> {
-    let (prec, _) = check_dispatch(&run.tags, case.stem)?;
+    let (prec, _) = check_dispatch(&run.tags, &run.stem)?;
     let scale = scale_f32(case.hd);
     let (reference, floor, _) =
         reference_and_floor(case, inp, run, &prec, scale, f64::from(scale))?;
@@ -1770,16 +1794,16 @@ fn run_attention_family(id: &str) {
                 say!(
                     "{id} {:<36} {:<22} {} {score}{unit}",
                     case.label(),
-                    case.stem,
+                    r.stem,
                     if verdict.is_ok() { "PASS" } else { "FAIL" }
                 );
                 worst = worst.max(score.worst_ratio);
                 worst_rms = worst_rms.max(score.rms_over_floor());
                 if let Err(why) = verdict {
-                    failures.push(format!("{} `{}`: {why}", case.label(), case.stem));
+                    failures.push(format!("{} `{}`: {why}", case.label(), r.stem));
                 }
             }
-            Err(why) => failures.push(format!("{} `{}`: {why}", case.label(), case.stem)),
+            Err(why) => failures.push(format!("{} `{}`: {why}", case.label(), r.stem)),
         }
         device = Some(r.device);
     }
@@ -1962,8 +1986,8 @@ fn a_planted_wrong_kv_tile_exceeds_the_bound() {
         );
         return;
     }
-    let (prec, _) = check_dispatch(&r.tags, case.stem).expect("the flash dispatch");
-    let order = attn_order_of(case.stem, &case, Some(r.chunk));
+    let (prec, _) = check_dispatch(&r.tags, &r.stem).expect("the flash dispatch");
+    let order = attn_order_of(&r.stem, &case, Some(r.chunk));
     let scale = f64::from(scale_f32(case.hd));
     let Precision::Attention { kv_tile, .. } = prec else {
         panic!("{prec:?}")
@@ -1981,7 +2005,8 @@ fn a_planted_wrong_kv_tile_exceeds_the_bound() {
         .verdict()
         .expect_err("a 64-key tile must exceed the bound of a 32-key one");
     say!(
-        "planted wrong KV tile on {}, caught by {}: {err}",
+        "planted wrong KV tile in `{}` on {}, caught by {}: {err}",
+        r.stem,
         r.device,
         caught_by(&caught)
     );
@@ -2347,7 +2372,7 @@ pub(super) fn measure_attention_orders() {
             );
             continue;
         };
-        let prec = match check_dispatch(&r.tags, case.stem) {
+        let prec = match check_dispatch(&r.tags, &r.stem) {
             Ok((prec, _)) => prec,
             // Only a family the device cannot run skips; a device that runs it and dispatched
             // another kernel is a routing failure, not a missing class.
@@ -2392,7 +2417,7 @@ pub(super) fn measure_attention_orders() {
         };
         say!(
             "attention order {class} (`{}` {}) on {}: {verdict}; {rounding} of {n} sums round",
-            case.stem,
+            r.stem,
             case.label(),
             r.device
         );
@@ -2606,6 +2631,7 @@ fn the_host_shapes_pass_the_bound() {
         for &unit in units {
             let run = AttnRun {
                 got: Vec::new(),
+                stem: case.stem.to_string(),
                 tags: Vec::new(),
                 coopmat: true,
                 mla_sg: true,
@@ -2691,6 +2717,66 @@ fn the_planted_faults_on_the_host_exceed_the_bound() {
     let unscaled = attention_floor(&case, &inp, &flash, &order, unit, 1.0);
     let s = judge("missing Q scale", reference.score(&unscaled));
     assert!(s.worst_ratio > 4.0, "{s}");
+}
+
+/// Every flash case, under its own pins, expects one build on each fixture device, named here
+/// per device: the 32-row tiles on the 32 KB ones, the 64-row ones on the 64 KB ones.
+#[test]
+fn every_flash_case_expects_the_tile_each_fixture_device_holds() {
+    const BM32: (&str, &str) = ("attn_flash_warp_bm32", "attn_flash_own_bm32");
+    const BM64: (&str, &str) = ("attn_flash_warp", "attn_flash_own");
+    let classes = attn_order_classes();
+    for (id, (warp, own)) in [
+        ("rx9060xt-amdwin", BM32),
+        ("rx7900xtx-amdwin", BM32),
+        ("rx9060xt-radv", BM64),
+        ("rx7900xtx-radv", BM64),
+    ] {
+        let facts = crate::tuning::tests::fixture(id);
+        let mut seen = 0;
+        for case in cases()
+            .iter()
+            .chain(classes.iter().map(|(_, c)| c))
+            .filter(|c| c.family == "attn_flash")
+        {
+            let mut cfg = infr_core::config::Config::default();
+            for (key, value) in case.tune {
+                cfg.kernels.vulkan.tune.pin(key, value);
+            }
+            let tuning = crate::tuning::resolve::resolve(&facts, &cfg)
+                .expect("resolves")
+                .tuning;
+            let want = match case.stem {
+                "attn_flash_warp" => warp,
+                "attn_flash_own" => own,
+                other => panic!("no name listed for `{other}`"),
+            };
+            let got = expected_stem(case, facts.max_shared_memory, tuning.flash_force_bm32);
+            assert_eq!(got, want, "{id}: {}", case.label());
+            assert_eq!(family_of(&got).as_deref(), Ok(case.family), "{got}");
+            attn_order_of(&got, case, Some(64));
+            seen += 1;
+        }
+        assert!(seen > 0, "{id}: no flash case");
+    }
+}
+
+/// A 64-row flash build is expected from exactly its shared-memory need up, and its 32-row tile
+/// one byte under it.
+#[test]
+fn the_expected_flash_tile_turns_at_each_builds_shared_memory_need() {
+    for (stem, shared, want) in [
+        ("attn_flash_warp", 62_207, "attn_flash_warp_bm32"),
+        ("attn_flash_warp", 62_208, "attn_flash_warp"),
+        ("attn_flash_own", 37_631, "attn_flash_own_bm32"),
+        ("attn_flash_own", 37_632, "attn_flash_own"),
+    ] {
+        assert_eq!(
+            flash_routed_build(stem, shared, 64, false),
+            want,
+            "{stem} with {shared} B"
+        );
+    }
 }
 
 /// On [`exact_inputs`] the shapes' sums round where order matters, and the reference is their

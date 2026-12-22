@@ -5326,38 +5326,6 @@ fn flash_builds(be: &VulkanBackend) -> Vec<String> {
     v
 }
 
-/// The build `attention_prefill_flash{,_reg}` routes `intended` to for `n` rows on a device
-/// with `shared` bytes of shared memory and `attn_flash.force_bm32` at `force_bm32`, by the
-/// recorder's own tile picks ([`flash_bm`], [`flash_reg_br`]). `intended` names the build on
-/// a 64 KB device; a `_br64` register-O name is a forced tile and kept.
-fn flash_routed_build(intended: &str, shared: u32, n: usize, force_bm32: bool) -> String {
-    if let Some(plain) = intended.strip_suffix("_fa") {
-        format!("{}_fa", flash_routed_build(plain, shared, n, force_bm32))
-    } else if intended == "attn_flash_sg" {
-        intended.to_string()
-    } else if let Some(rest) = intended.strip_prefix("attn_flash_reg") {
-        if rest.starts_with("_br64") || flash_reg_br(shared) == 128 {
-            intended.to_string()
-        } else {
-            format!("attn_flash_reg_br64{rest}")
-        }
-    } else {
-        let base = intended.replace("_bm32", "").replace("_bm16", "");
-        let row_own = base.starts_with("attn_flash_own");
-        match flash_bm(shared, n, force_bm32, row_own) {
-            64 => base,
-            16 => format!("{base}_bm16"),
-            _ => {
-                if let Some(stem) = base.strip_suffix("_bda") {
-                    format!("{stem}_bm32_bda")
-                } else {
-                    format!("{base}_bm32")
-                }
-            }
-        }
-    }
-}
-
 /// The shared memory the flash prefill build `name` needs, by the recorder's tile sizes
 /// ([`flash_tile_shared_bytes`], [`flash_own_tile_shared_bytes`],
 /// [`flash_fold_tile_shared_bytes`], [`flash_reg_tile_shared_bytes`]).

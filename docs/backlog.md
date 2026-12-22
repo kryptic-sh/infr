@@ -1415,11 +1415,16 @@ to −Q (`E` and `Q` as the fitted rule defines them:
 sample, not fitted; it may be a limit on how far the accumulator is shifted.
 
 **Not probed:** f16 overflow, f32-subnormal accumulators (the model asserts a
-normal f32 or zero accumulator), −0 operands, other drivers (keyed on the
-architecture, not the driver), other tiles (`gemm_proj_warp`, `gemm_coopmat_*`,
-`native_gemm_warp_bf16cm`, the staged K-quant `native_gemm_*` tiles) and the
-attention coopmat tiles (`attn_flash` on RDNA4 is still floored as sequential
-and says so). A coopmat device of any other architecture is still unmodelled.
+normal f32 or zero accumulator), −0 operands, the GEMM rule bit for bit on other
+drivers (keyed on the architecture, not the driver), and other tiles
+(`gemm_proj_warp`, `gemm_coopmat_*`, `native_gemm_warp_bf16cm`, the staged
+K-quant `native_gemm_*` tiles). For the attention tiles the evidence so far is
+matching mismatch counts under AMD Windows, output bits not compared and Q zero
+in those inputs (`docs/testing/gpu-tolerance.md`, "The flash emulation cases on
+the RX 9060 XT under AMD Windows"). Next: a bit-for-bit comparison with non-zero
+Q, before `CoopmatUnit::Rdna4` is wired into the attention floor, which still
+floors `attn_flash` as sequential; sequenced with plan 41. A coopmat device of
+any other architecture is still unmodelled.
 
 **Consequence (2026-12-12):** the owner chose accuracy over the prefill speed,
 so RDNA4 RADV runs F16 and BF16 GEMMs on the fma path by default
@@ -3425,12 +3430,12 @@ through the plain quantizer. The rows in `precision_table.rs` that still carry a
 S5f's attention cases (`kernel_precision/attention.rs`) cover `attn_kv`,
 `attn_partial` and `attn_combine` (decode), `attn_partial_mrows_c256` and
 `attn_partial_mrows_c256_sg16` with `attn_combine` (`attn_mrows`),
-`attn_flash_own` and `attn_flash_warp` with `attn_flash_combine` (prefill on a
-coopmat device), `attn_nc_fa_hd128_g2` and `attn_nc_fa_hd256_g2`, `mla_sg` and
-`mla`, and `attention` (`attn.comp`, reached only through
-`Recorder::attention`), all over f16 K and V caches with no sinks, bias, soft
-cap or compressed segment. The rows in `precision_table.rs` that name
-`B-S5F-LEFT` have no case:
+`attn_flash_own` and `attn_flash_warp` (their `_bm32` builds where shared memory
+does not hold the 64-row tile) with `attn_flash_combine` (prefill on a coopmat
+device), `attn_nc_fa_hd128_g2` and `attn_nc_fa_hd256_g2`, `mla_sg` and `mla`,
+and `attention` (`attn.comp`, reached only through `Recorder::attention`), all
+over f16 K and V caches with no sinks, bias, soft cap or compressed segment. The
+rows in `precision_table.rs` that name `B-S5F-LEFT` have no case:
 
 - The three-pass attention (`attn_qk*`, `attn_softmax`, `attn_pv*`,
   `attn_pv_reduce`), which the XTX takes for head dim 256 prefill: its scores
@@ -3441,11 +3446,17 @@ cap or compressed segment. The rows in `precision_table.rs` that name
   `attn_combine_live`, `attn_live`), the BDA, Q8, the other rows-batched
   (`_bda`, `_g2`, `_g4`, un-chunked), head-dim-general, sinks, bias and
   compressed-segment builds, `attn_decode`, the dsplit and ktile probes, the
-  other `attn_nc_fa` builds, and the other flash builds (bm16 and bm32 tiles,
-  GQA fold, fused, register-O, subgroup-row, cm2, staged and BDA). The replay
-  path keeps its own host mirror, `tests/attn_split_host.rs` (with its
-  `host_attention`), which also covers the combine's batch-of-8 edges no case
-  reaches.
+  other `attn_nc_fa` builds, and the other flash builds (bm16 tiles, the other
+  bm32 tiles, GQA fold, fused, register-O, subgroup-row, cm2, staged and BDA).
+  The replay path keeps its own host mirror, `tests/attn_split_host.rs` (with
+  its `host_attention`), which also covers the combine's batch-of-8 edges no
+  case reaches.
+- The `_bm32` flash builds get an emulation case only where the 64-row tile does
+  not fit. On 64 KiB devices they have none, although the row
+  `radv-rdna4-flash-bm32` forces that tile on RDNA4 under RADV (where
+  `radv-rdna4-flash-sg-rows` sends the hd-128 f16 prefill to `attn_flash_sg` by
+  default). The RX 9060 XT under RADV can close it, with a case that pins
+  `attn_flash.force_bm32=true`.
 - Formats: dequant-in-flash and the inline-decode builds over Q4 and Q5 block
   caches, the KV dequantize prepasses, the KV quantizers (`quant_kv_*`,
   `quant_turbo_*`, `store_q8*`) and the f16, bf16 and f32 KV stores.
@@ -3494,14 +3505,21 @@ cap or compressed segment. The rows in `precision_table.rs` that name
   of those now has these cases to judge each against.
 - Devices: verified on the RX 7900 XTX and the Raphael iGPU (RADV, Mesa 26.3.1),
   Intel Xe1 (`Vulkan0`, Mesa ANV), and NVIDIA MX550 (`Vulkan1`, proprietary
-  620.85.02); the flash family and the wrong-tile fault ran on the XTX only (no
+  620.85.02); the flash family and the wrong-tile fault ran on the XTX (no
   cooperative matrices on Raphael, Xe1 or MX550, printed as skipped). Both Xe1
   and MX550 ran `mla_sg` (all 5 `attn_mla` cases, 0 skipped; worst RMS 1.119x
-  floor on Xe1, 1.137x on MX550). Owed: RDNA4. A device whose subgroup range
-  does not include the width `mla_sg` pins (`gemm::mla_sg_tier`) prints the
-  `mla_sg` cases and measurement class as skipped and still runs the scalar
-  `mla` cases. The backend does not refuse such a device: a wave64-only one (or
-  `kernels.vulkan.force_wave64`) runs with a range of 64 alone.
+  floor on Xe1, 1.137x on MX550). Owed: RDNA4 under RADV. The RX 9060 XT under
+  AMD Windows ran the flash family and the wrong-tile fault on the `_bm32`
+  builds only: its `maxComputeSharedMemorySize` is 32768 B. The changed tests
+  (`attn_flash_matches_its_emulation`, `measure_reduction_orders` and
+  `a_planted_wrong_kv_tile_exceeds_the_bound`, which pin
+  `attn_flash.force_bm32=false`) need their 64-row side rerun on a 64
+  KiB-shared-memory device: the RX 7900 XTX under RADV (mxaddict-pc). A device
+  whose subgroup range does not include the width `mla_sg` pins
+  (`gemm::mla_sg_tier`) prints the `mla_sg` cases and measurement class as
+  skipped and still runs the scalar `mla` cases. The backend does not refuse
+  such a device: a wave64-only one (or `kernels.vulkan.force_wave64`) runs with
+  a range of 64 alone.
 
 ### B-S5G-LEFT — what plan 23 S5g leaves (2026-12-09)
 
@@ -8505,30 +8523,19 @@ percentage — done 2026-11-25"). Left:
   the spilled layers over PCIe), and the integrated GPU's behaviour under a real
   (not `INFR_VRAM_LIMIT`) memory shortage.
 
-### B-AMDWIN-9060-LIB-TEST-FAILS — nine infr-vulkan GPU lib tests fail on the RX 9060 XT under AMD Windows, before heapr too (2026-12-15)
+### B-AMDWIN-9060-LIB-TEST-FAILS — three infr-vulkan GPU lib tests fail on the RX 9060 XT under AMD Windows (2026-12-15, updated 2026-12-22)
 
-Found by windows-9060xt while checking plan 36 S5: on `Vulkan0` (RX 9060 XT, AMD
-Windows 26.11.2, driverVersion 2.0.416),
-`cargo nextest run -p infr-vulkan --release --lib --run-ignored only` fails nine
-tests, and the same nine fail identically on `86854ce2` (S3) and `6a8aa363`
-(before heapr). The Raphael iGPU under the same driver passes all 290. Not
+On `Vulkan0` (RX 9060 XT, AMD Windows 26.11.2, driverVersion 2.0.416),
+`cargo nextest run -p infr-vulkan --release --lib --run-ignored only` fails
+these on `3bdc1019`; they failed the same way before heapr (`6a8aa363`). Not
 diagnosed:
 
-- Routing the card's rows change (the same shape as
-  B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS):
-  `a_planted_wrong_kv_tile_exceeds_the_bound`,
-  `attn_flash_matches_its_emulation` and `measure_reduction_orders`
-  (`attn_flash_own` and `attn_flash_warp` dispatch their bm32 builds);
-  `float_gemm_coopmat_matches_its_emulation`, `measure_exl3_prefill_coopmat` and
-  `exl3_prefill_takes_the_fma_gemm_unless_coopmat_is_asked_for`
-  (`native_gemm_fma_f16`, since the RDNA4 AMD Windows row turns the float
-  coopmat off).
 - `attn_mrows_gqa_heads_are_bit_identical`: "the shared build moved a bit" (pacc
   18).
 - `mmq_wide_matches_mmq_and_decomposition_across_all_20_builds`: one ulp
-  (1103297385 against 1103297386).
+  (1103297385 against 1103297386, Q4K Tile128x64).
 - `tests::config_vram_limit_caps_the_budget_and_the_guard`: "the fit's ceiling
-  under the limit: 1587402343".
+  under the limit: 1583208039".
 
 ### B-GPU-TEST-LIMITED-STALE-READING — a GPU pool test can derive its VRAM limit from a lagging budget reading (2026-12-16)
 
@@ -8558,7 +8565,7 @@ heap contention also caused the retired `pool::differential_tests` to fall back
 on the second allocator, and linux-9060xt saw it end S4b's settle wait early on
 the MX550 (harmless there).
 
-### B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS — four infr-vulkan GPU tests fail on the RX 9060 XT under RADV because its rows turn their path off (2026-12-15, updated 2026-12-17)
+### B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS — four infr-vulkan GPU tests fail on the RX 9060 XT under RADV because its rows turn their path off (2026-12-15, updated 2026-12-22)
 
 Found by linux-9060xt while checking plan 36 S5 (`c269159f`); they fail the same
 on the S2 build `97b4fcd5`, so they are not heapr's. Run with
@@ -8601,8 +8608,9 @@ class.
   pins `gemm.float_coopmat=true` across all three arms (unit-tested on the
   RDNA3/RDNA4 fixtures) and accepts the `_fa` twins (`gemm_proj_fa`,
   `native_gemm_warp_f16_sk_fa`) enabled by `radv-rdna4-coopmat-fresh-acc`.
-- **Left to close:** run all four tests on RDNA3/RDNA4 (RX 7900 XTX RADV and RX
-  9060 XT RADV/AMDWin) and delete this entry once green there.
+- **Left to close:** run all four tests on the two RADV cards (RX 7900 XTX and
+  RX 9060 XT) and delete this entry once green there. All four pass on the RX
+  9060 XT under AMD Windows (`3bdc1019`).
 
 ### B-HEAPR-S5-UNRUN — plan 36 S5's mapped placements are unrun on AMD Windows (2026-12-15, updated 2026-12-16)
 

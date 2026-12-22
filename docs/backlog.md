@@ -88,12 +88,10 @@ are in `AGENTS.md`.
   boot, `B-IGPU-STAGED-UPLOAD-CORRUPT`'s before and after heapr check.
 - **infr-linux-intel-xe1-mx550** (office-infr in older text; Intel Xe1 ANV +
   NVIDIA MX550): works only on Intel/NVIDIA kernels and plan 41 (owner,
-  2026-12-15 and 2026-12-21). Queue, in order: its checks of
-  `windows-9060xt/lib-test-fixes` and `rdna3-linux/width-mechanism` (widths 8
-  and 16 run nowhere else); plan 23's S9 for its two GPUs, which stops `TABLE`
-  binding on a switched card (`intel/exl3-emulated-graph`; what is left is its
-  GPU runs and red proofs); the short Bonsai turns on the Xe1
-  (`B-XE1-MX550-BEAT-LLAMA`, Slice 17); `B-QWEN35-KQ-WARP-DECODE-MIXED`,
+  2026-12-15 and 2026-12-21). Queue, in order: plan 23's S9 for its two GPUs,
+  which stops `TABLE` binding on a switched card (`intel/exl3-emulated-graph`;
+  what is left is its GPU runs and red proofs); the short Bonsai turns on the
+  Xe1 (`B-XE1-MX550-BEAT-LLAMA`, Slice 17); `B-QWEN35-KQ-WARP-DECODE-MIXED`,
   `B-QWEN35-MX550-Q8_0-PREFILL-MIXED` and `B-EXP-KQ-WARP-INT8`; plan 43's M19
   and M16. Kept for plan 41 S1: `office/xe1-localize`
   (`B-EMU-GPU-REDUCTION-ORDERS`).
@@ -736,17 +734,6 @@ driver-dependent.
   (Vulkan1) and the Xe1 (Vulkan0), so the coopmat flash and non-fa prefill
   kernels' masked-V handling is not exercised by any device here. It needs a
   device with that tier.
-
-### B-LIB-TEST-FIXES-UNRUN — two things the AMD Windows lib-test fixes did not run (2026-12-22)
-
-- The 16-lane builds (`attn_partial_mrows_c256*_sg16`) with the masked re-sum in
-  `mrows_resum_step`: neither GPU on the AMD Windows box can pin 16. It is a
-  default on Xe LP (`intel-xe-lp-anv-integrated-mrows-sg16`). Run
-  `attn_mrows_sg16_gqa_heads_are_bit_identical` and the other `sg16` `mrows`
-  tests there.
-- `mmq_wide_matches_mmq_and_decomposition_across_all_20_builds` now holds the
-  64x64 two-pass `Q2_0` / `PQ2_0` `act_lo` reference to f64 too: unmeasured on
-  RADV, ANV and NVIDIA.
 
 ### B-DISK-STREAMING-CROSSOVER — Unattributed crossover figure in `docs/internals/disk-streaming.md` §1.3 (2026-12-13)
 
@@ -3819,8 +3806,8 @@ Stopped with low compute mode on. In order, one at a time on `Vulkan0`:
 2. `intel/exl3-emulated-graph` (`606b48a6`): `gpu_seam_tolerance_exl3_qwen3`.
 3. `rdna3-linux/width-mechanism` (`99864cb4`): its five tests, plainly and with
    `INFR_FORCE_WAVE64=1`, then the machine code of the old and new builds.
-4. `windows-9060xt/lib-test-fixes` (`4eaae1b2`): the `mrows` and
-   `mmq_wide_matches` lib tests.
+4. The `mrows` and `mmq_wide_matches` lib tests, to confirm the masked re-sum on
+   RDNA3; they pass on every other GPU here.
 5. `intel/plan41-s0b` (`823eebea`):
    `the_decode_report_of_a_gpu_run_files_the_int8_gemv_orders`. Its other checks
    pass on this card and on Raphael.

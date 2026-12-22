@@ -420,8 +420,8 @@ impl<'a> Recorder<'a> {
         self.linear_kq_fma_nr(dtype, w, w_base, x, residual, y, in_f, out_f, nr);
     }
 
-    /// Rows per workgroup for [`Self::linear_kq_fma`] on this device: the module's
-    /// `kq_fma_gemv_rows` rule applied to this backend's tuning and compute units.
+    /// Rows per workgroup for [`Self::linear_kq_fma`] on this device: the rule in `choose`'s
+    /// `kq_fma_gemv_rows` applied to this backend's tuning and compute units.
     pub fn kq_fma_gemv_rows(&self, in_f: usize, out_f: usize) -> usize {
         kq_fma_gemv_rows(
             self.tuning(),

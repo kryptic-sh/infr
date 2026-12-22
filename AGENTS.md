@@ -445,9 +445,10 @@ past these limits.
     split across modules loses instrumentation unless each new block carries the
     attribute. Update the `docs/perf/` text that names a moved site.
   - **Source scanners.** Tests that read source files by path must still see
-    what they saw before, and the commit shows it: `recorder_sources`
-    (`infr-vulkan/src/precision_tests.rs`, which reads the top-level
-    `recorder/*.rs` files and skips `_tests` stems), the raw-end allowlist in
+    what they saw before, and the commit shows it: `recorder_source_files`
+    (`infr-vulkan/src/precision_tests.rs`, which reads `recorder.rs` and the
+    top-level `recorder/*.rs` files, skips `_tests` stems, and fails on a method
+    head its `method_head` parser does not read), the raw-end allowlist in
     `infr-vulkan`'s `lib.rs` tests, `no_platform_libm` and `no_bare_print`
     (`infr-core/tests/`, the latter with its per-file report and harness lists),
     and the config env and key scans (`infr-core/src/config/tests.rs`).

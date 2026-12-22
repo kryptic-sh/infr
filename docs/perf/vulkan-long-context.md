@@ -414,7 +414,7 @@ Recorded 2026-11-30, by a read-only audit of the path a prefill chunk takes onto
 a long KV cache, then measured:
 
 **`attn_nc_fa` has no split over the KV length (read, certain; cost likely, not
-profiled).** The non-coopmat flash prefill (`recorder.rs`
+profiled).** The non-coopmat flash prefill (the recorder's
 `attention_prefill_nc_fa`, `shaders/attn_nc_fa.comp`) launches
 `ceil(rows/32) × nh` workgroups, each walking its whole causal prefix in 64-key
 blocks; every 32-row tile re-reads the whole K/V prefix, and q-heads sharing a

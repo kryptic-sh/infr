@@ -721,7 +721,7 @@ they were correct, just slower:
   the same card, with each head's arithmetic kept so the output is
   bit-identical; it is the tuning parameter `attn_split.decode_gqa_heads`
   (`backlog.md` B-DECODE-GQA-LEFT, `perf/vulkan-long-context.md`).
-- **The LDS-staged K-tile** — the design `recorder.rs`'s `attn_kv_split_impl`
+- **The LDS-staged K-tile** — the design the recorder's `attn_kv_split_impl`
   comment names ("per-thread full dots, no cross-lane reductions, which is how
   llama.cpp wins that cell"). Best of four configs is slower than the shipped
   kernel; the timings and the LDS-budget ladder are above. Not an implementation

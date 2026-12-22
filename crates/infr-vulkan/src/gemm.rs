@@ -3857,7 +3857,7 @@ pub(crate) fn native_gemm_mmq_nvfp4_xpg32_spv() -> &'static [u32] {
 }
 
 // STREAMED (`-DSTREAMED`) twins of the expert-grid `_xp*` getters above — the
-// resident-BDA fork of `matmul_mmq_experts` (see recorder.rs) reads the stacked expert
+// resident-BDA fork of `matmul_mmq_experts` (see the recorder) reads the stacked expert
 // bank from a `bufferDeviceAddress` arena instead of a bound SSBO; `pc.m` is repurposed as
 // the per-expert BYTE stride under this build (see the shaders' `#elif defined(STREAMED)`
 // EXPERT_GRID arm). PAGED builds never get a twin (STREAMED is the LUT-less resident form

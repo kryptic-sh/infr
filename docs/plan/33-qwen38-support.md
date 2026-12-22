@@ -158,8 +158,8 @@ and the sectioned-RoPE parse falls back cleanly when the key is absent.
 
 This section used to record an out-of-bounds `ssel_adj` write in `moe_topk.comp`
 above 256 experts, with no host-side guard. Both halves are fixed: the shader
-sizes `ssel_adj` from its own scan headroom, and `recorder.rs` refuses
-`n_expert` above `MOE_TOPK_MAX_EXPERTS` loudly
+sizes `ssel_adj` from its own scan headroom, and the recorder's `moe_topk`
+refuses `n_expert` above `MOE_TOPK_MAX_EXPERTS` loudly
 (`moe_topk_shader_ceiling_matches_host` keeps the two in step). What is still
 open is that no model above 256 experts has ever been RUN, so routing at 512
 experts is unverified — see `backlog.md` § B70. Both Qwen3.8 MoE models are the

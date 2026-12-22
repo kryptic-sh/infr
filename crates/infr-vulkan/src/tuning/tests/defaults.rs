@@ -26,7 +26,7 @@ fn defaults_are_the_pre_table_rules() {
             "{id}"
         );
         assert_eq!(t.i8cm_kq_l_fill_per_cu, 2, "{id}");
-        // recorder.rs's mmv_o4 and adapter.rs's mmv_mw / mrow_arm int8 entry thresholds.
+        // the recorder's mmv_o4 and adapter.rs's mmv_mw / mrow_arm int8 entry thresholds.
         assert_eq!(t.mmv_mw_min_elems, 0, "{id}");
         assert_eq!(
             (
@@ -118,7 +118,7 @@ fn defaults_are_the_pre_table_rules() {
             },
             "{id}"
         );
-        // recorder.rs's flash tile pick; the row `radv-rdna4-flash-bm32` forces 32 rows there.
+        // the recorder's flash tile pick; the row `radv-rdna4-flash-bm32` forces 32 rows there.
         let rdna4_radv = f.arch == "AmdRdna4" && f.driver.as_deref() == Some("MESA_RADV");
         assert_eq!(t.flash_force_bm32, rdna4_radv, "{id}");
         // `radv-rdna4-flash-sg-rows` (RDNA4 RADV), `radv-rdna3-flash-sg-rows` (discrete RDNA3

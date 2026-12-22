@@ -4888,7 +4888,7 @@ fn main() {
     //     decode/small-m GEMV family (any-m rows loop, spec-decode multi-row, subgroup-reduce
     //     projection band, multi-output-row, and its experimental variants). Both plain and
     //     -DUSE_RES builds get a twin: production DOES dispatch fused-residual GEMVs on resident
-    //     weights (the decode Linear+Add fusion — recorder.rs `linear_add_native`), and the
+    //     weights (the decode Linear+Add fusion — the recorder's `linear_add_native`), and the
     //     resident-BDA endgame needs every bound-SSBO weight path covered, residual or not
     //     (`native_gemv_mrow` itself has no `-DUSE_RES` build today — the multi-row spec-decode path
     //     never fuses a residual — so the guard is a no-op there). The STREAMED arm only reroutes
@@ -4919,7 +4919,7 @@ fn main() {
             "embed_gather" => true,
             // The int8 dp4a GEMV family. Same additive reasoning as the dequant GEMVs above
             // (including -DUSE_RES: production dispatches fused-residual int8 GEMVs on resident
-            // weights too — recorder.rs `linear_add_mmv`/`linear_mmv_mrow`); these carry their own
+            // weights too — the recorder's `linear_add_mmv`/`linear_mmv_mrow`); these carry their own
             // decode (not native_decode.glsl's), so each declares the `NW(i)` chokepoint locally —
             // see native_mmv.comp.
             "native_mmv" | "native_mmv_mrow" | "native_mmv_mw" => true,

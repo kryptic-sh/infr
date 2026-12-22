@@ -1957,7 +1957,7 @@ fn linear_add_native_matches_resident() {
     };
     // out_f=2048, in_f%32==0: Q6_K lands on the SG route (`native_sg_choice`) and Q4_K on the
     // default "reg" RM-variant route (`native_rm_v2_streamed_build_spv`'s res arm) — see
-    // recorder.rs's `linear_add_native`/`linear_add_native_at` routing precedence. Both are
+    // the recorder's `linear_add_native`/`linear_add_native_at` routing precedence. Both are
     // exercised here rather than falling through to the plain-GEMV arm.
     let (in_f, out_f) = (256usize, 2048usize);
     let res = synth_residual(out_f);

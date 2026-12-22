@@ -10324,10 +10324,10 @@ Left:
 - **The small-m recorders are not under the work-bounded submit splitter.**
   `linear_native_id_multi`, `linear_native_id_multi_at` and
   `linear_native_id_multi_paged` dispatch through `dispatch_wide` and never call
-  `work_next`/`tag_gemm` (read in `recorder.rs`, not run), so a small-m chunk's
-  cost is bounded only by the chunk height, which is why a model held to the
-  chunk cap (`MOE_SMALL_M_CHUNK_CAP`) relies on the chunk cap rather than on the
-  splitter.
+  `work_next`/`tag_gemm` (read in `recorder/work_cut.rs`, not run), so a small-m
+  chunk's cost is bounded only by the chunk height, which is why a model held to
+  the chunk cap (`MOE_SMALL_M_CHUNK_CAP`) relies on the chunk cap rather than on
+  the splitter.
 - **The capped path was run at toy sizes only.** `moe_batched_ffn_widths.rs` and
   the synthetic deepseek2 tests (prompts to 198 tokens, three capped chunks and
   a partial one, and the paged arm) cover it; no real-sized model with such a
@@ -12636,23 +12636,23 @@ tasks).
 it (`submit.budget_ms`). `internals/dispatch.md`, "S1 and S2, as built and
 measured", has the measurements. What it does not do:
 
-- **Kernels that carry no estimate count as free.** Only the kernels
-  `recorder.rs` passes to `tag_gemm`/`tag_gemm_wide`, and the GEMVs and
-  attention that call `work_next` directly (`linear_native_at`,
-  `linear_kq_fma_mrow_nr`, `linear_kq_warp_mrow_nr`,
-  `linear_mmv_q2_warp_mrow_mode_at`, `attention_prefill_nc_fa`), say what they
-  cost, and only over more than one row (`internals/dispatch.md`, "The work
-  model"). The GEMMs with no estimate are `matmul_proj_at`, `matmul_bf16cm`, the
-  opt-in `matmul_i8cm_q8_0*` and `matmul_f8cm_q8_0*` tiers, and the batched MoE
-  expert GEMM (`matmul_mmq_experts`, `matmul_mmq_experts_paged`). So are the
-  multi-row GEMVs of the 2-to-16 row band (`native_mmv_mrow*`), every other
-  attention kernel, convolutions, the DeltaNet and hyper kernels, MoE routing
-  and scatter, gathers, norms and activations. None of the second group was
-  heavy in the profiles of `internals/dispatch.md` section 0d; the untagged
-  GEMMs were not profiled on a slow device. To add one: tag it where it is
-  recorded, with its FLOPs and `work::Split` (`Flat` only if the shader does not
-  read `gl_NumWorkGroups`, which `record_dispatch` checks against the SPIR-V),
-  and add its kernel to `tests/work_split_parity.rs`.
+- **Kernels that carry no estimate count as free.** Only the kernels the
+  recorder passes to `tag_gemm`/`tag_gemm_wide`, and the GEMVs and attention
+  that call `work_next` directly (`linear_native_at`, `linear_kq_fma_mrow_nr`,
+  `linear_kq_warp_mrow_nr`, `linear_mmv_q2_warp_mrow_mode_at`,
+  `attention_prefill_nc_fa`), say what they cost, and only over more than one
+  row (`internals/dispatch.md`, "The work model"). The GEMMs with no estimate
+  are `matmul_proj_at`, `matmul_bf16cm`, the opt-in `matmul_i8cm_q8_0*` and
+  `matmul_f8cm_q8_0*` tiers, and the batched MoE expert GEMM
+  (`matmul_mmq_experts`, `matmul_mmq_experts_paged`). So are the multi-row GEMVs
+  of the 2-to-16 row band (`native_mmv_mrow*`), every other attention kernel,
+  convolutions, the DeltaNet and hyper kernels, MoE routing and scatter,
+  gathers, norms and activations. None of the second group was heavy in the
+  profiles of `internals/dispatch.md` section 0d; the untagged GEMMs were not
+  profiled on a slow device. To add one: tag it where it is recorded, with its
+  FLOPs and `work::Split` (`Flat` only if the shader does not read
+  `gl_NumWorkGroups`, which `record_dispatch` checks against the SPIR-V), and
+  add its kernel to `tests/work_split_parity.rs`.
 - **A batched MoE layer is one op with most of its work untagged.** One
   `Op::MoeFfn` records one tagged dispatch (the router GEMV) and expert GEMMs
   with no estimate. The RX 7900 XTX figures (151 ms estimated against 270 to 288

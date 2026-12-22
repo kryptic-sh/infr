@@ -94,7 +94,7 @@ shared float ssm_sum;
 // branch over ALL experts (it computes its own `mx_all` inline; see B49 there). Renormalization
 // cancels the shift algebraically, so a wrong shift surfaces only as overflow: `exp` past ~88.7 is
 // +inf and inf/inf is NaN. Regression test `moe_topk_softmax_bias_shifts_by_selection_max`
-// (recorder.rs) covers this function's shift; the un-renormalized branch's own shift is untested
+// (in the recorder's tests) covers this function's shift; the un-renormalized branch's own shift is untested
 // for the reason stated there.
 float score_of(float logit, float mx) {
     if (pc.gating == 0u) {

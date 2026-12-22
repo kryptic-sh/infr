@@ -163,12 +163,13 @@ in the CPU's order. So an unmodelled device loses nothing it has today.
 
 Through the kernel name, with no extra mechanism. `mmv_mrow.o4_all_widths` and
 `mmv_mrow.o4_max_in_f` choose between the four-output (`_o4`) and two-output
-builds per op (`recorder::mmv_o4`, `mmv_mrow_variant`), and the dispatch tag
-carries the build's stem. Each stem has one order, so each layout is a different
-set of per-op descriptors in the report, a different emulation table, and its
-own cache entries. The `_m16` builds share the two-output build's per-row order
-by construction (`native_mmv_mrow.comp`'s header: a row's contribution does not
-depend on `rows`); S1's test confirms it rather than assuming it.
+builds per op (the recorder's `mmv_o4`, `mmv_mrow_variant`), and the dispatch
+tag carries the build's stem. Each stem has one order, so each layout is a
+different set of per-op descriptors in the report, a different emulation table,
+and its own cache entries. The `_m16` builds share the two-output build's
+per-row order by construction (`native_mmv_mrow.comp`'s header: a row's
+contribution does not depend on `rows`); S1's test confirms it rather than
+assuming it.
 
 ### The floor
 

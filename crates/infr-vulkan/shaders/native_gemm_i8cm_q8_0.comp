@@ -18,7 +18,7 @@
 // Requires m%1 (row-padded internally), n%16==0, k%32==0. requiredSubgroupSize=32.
 //
 // #ifdef ROW_SCALE ("Idea 2" measurement, INFR_I8_ROW_SCALE=1, requires gemm.i8_coopmat_q8 too;
-// build variant `native_gemm_i8cm_q8_0_rowscale`, see recorder.rs `matmul_i8cm_q8_0_rowscale` +
+// build variant `native_gemm_i8cm_q8_0_rowscale`, see the recorder's `matmul_i8cm_q8_0_rowscale` +
 // `quant_q8_row.comp`): activations get ONE f16 scale per row over the WHOLE k dim instead of
 // quant_q8's per-32-block scale. Block-invariant, so it factors out of the per-block sum: `dv[16]`
 // is computed ONCE before the block loop (was: once per block, `nblk` global `dact` reads per
@@ -31,7 +31,7 @@
 // coherent (still a well-formed continuation, not garbage). Off by default even under
 // gemm.i8_coopmat_q8; opt in with INFR_I8_ROW_SCALE=1.
 //
-// PERF NOTES (three measured wins, all kept; see recorder.rs `matmul_i8cm_q8_0` for the matching
+// PERF NOTES (three measured wins, all kept; see the recorder's `matmul_i8cm_q8_0` for the matching
 // dispatch-side grid math):
 //
 // 0. In-fragment epilogue (no coopMatStore/shared round trip). KHR_cooperative_matrix v1 has no

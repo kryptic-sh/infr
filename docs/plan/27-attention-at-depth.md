@@ -71,8 +71,9 @@ the register-tiled warp partial (`attn_flash_warp.comp`), picked because
 `attn_flash.warp` is on; `-DSTAGE` and `-DDEQUANT` are opt-in and off.
 
 The KV span **is** split across workgroups (`attn_flash_warp.comp:123`,
-`:143-145`; the count comes from `Tuning::flash.count`, `recorder.rs:6835`), so
-splitting is not the missing piece. What the inner loop does, per 64-key block:
+`:143-145`; the count comes from `Tuning::flash.count`, in the recorder's
+`attention_prefill_flash`), so splitting is not the missing piece. What the
+inner loop does, per 64-key block:
 
 - reloads the Q tile from global for **every 16-column step** — 8 `coopMatLoad`
   A-fragment loads per block, per warp (`:191-194`);
@@ -93,9 +94,9 @@ kernel is latency-bound rather than MMA-bound.
 
 ### The small-m suffix (`attn_partial_bda`)
 
-Pass 1's grid puts the query row in `y` (`attn_partial.comp:270`,
-`recorder.rs:8436-8439`), so every row re-reads the whole K/V from DRAM and each
-KV head's slice is re-read `rows · group` times. The rows-batched tier
+Pass 1's grid puts the query row in `y` (`attn_partial.comp:270`, the recorder's
+`attn_kv_split_impl`), so every row re-reads the whole K/V from DRAM and each KV
+head's slice is re-read `rows · group` times. The rows-batched tier
 (`attn_partial_mrows`) is gated to `rows >= 12 && kv_len >= 8192`
 (`adapter.rs:1130`) at a fixed 256-key chunk. Flash at 2 rows pads to a 64-row
 tile (32× the MMA work), which is why it loses 3× there.
@@ -133,9 +134,9 @@ reload, accumulate into them, and store them to `po` at the end. Delete `Os`,
 softmax cluster order exactly as they are, so the output is bit-for-bit the old
 kernel's on the same split boundaries.
 
-Files: the new shader, `build.rs` (the BM 16/32/64 builds), `gemm.rs`,
-`recorder.rs` (`attention_prefill_flash`'s build selection and `flash_bm`),
-`lib.rs` (`FLASH_SHARED_PER_ROW`), `adapter.rs`, `tuning/families.rs`.
+Files: the new shader, `build.rs` (the BM 16/32/64 builds), `gemm.rs`, the
+recorder (`attention_prefill_flash`'s build selection and `flash_bm`), `lib.rs`
+(`FLASH_SHARED_PER_ROW`), `adapter.rs`, `tuning/families.rs`.
 
 Done when the raw-bit harness between `attn_flash_warp` and `attn_flash_own`
 passes on the same device and input, and `infr tune show`'s LDS figure falls

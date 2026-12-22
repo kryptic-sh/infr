@@ -4086,7 +4086,7 @@ impl CpuBackend {
                     // for this chunk/layer (this CPU interpreter's top-k routing is bit-identical
                     // to the GPU's, so this is a host-side stand-in for reading the GPU's own
                     // counts/offsets buffers without a mid-graph readback). Used to check whether
-                    // `matmul_mmq_experts`' BM=32/64 row-tile heuristic (recorder.rs,
+                    // `matmul_mmq_experts`' BM=32/64 row-tile heuristic (the recorder,
                     // MOE_EXPERT_SMALL_TILE_AVG_ROWS) — picked against a MEAN-BALANCED synthetic
                     // distribution — still holds up against real (possibly skewed) routing.
                     // `debug.moe_counts_dump` additionally dumps the raw

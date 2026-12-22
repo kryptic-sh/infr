@@ -26,7 +26,7 @@
 // on any activation whose magnitude exceeds 448. The fix (unchanged from the naive kernel):
 // activations are pre-scaled into E4M3's range by a separate pass, `quant_f8_row.comp` (one
 // workgroup per row, whole-row amax -> `scale = amax/448`), BEFORE this kernel runs — see
-// `quant_f8_row` in recorder.rs / the `f8cm_ok` dispatch in adapter.rs, which calls it ahead of
+// the recorder's `quant_f8_row` / the `f8cm_ok` dispatch in adapter.rs, which calls it ahead of
 // this kernel. This kernel reads the pre-scaled `floate4m3_t` activations directly (binding 0,
 // `qa[]`) and stages them into `As` with NO numeric conversion (mirrors `native_gemm_warp`'s
 // A_GLOBAL idea of reading pre-converted activations verbatim, just still through an LDS stage
@@ -84,7 +84,7 @@
 // (set at pipeline-creation time, `kernel_sg`). Weight format: Q8_0 only (raw signed int8 +
 // per-32-block f16 scale, native_decode.glsl FMT_Q8_0).
 //
-// -DPREPACK (measurement variant, see recorder.rs `matmul_f8cm_q8_0_prepacked` / adapter.rs
+// -DPREPACK (measurement variant, see the recorder's `matmul_f8cm_q8_0_prepacked` / adapter.rs
 // `f8cm_ok`'s INFR_F8_PREPACK arm): binding 1 becomes a PRE-PACKED E4M3 weight buffer
 // (`repack_q8_to_f8.comp` bakes the Q8_0 block scale in ONCE ahead of this dispatch), and the Bs
 // staging below reads it DIRECTLY — no dqblk, no per-dispatch Q8_0 decode. Everything else

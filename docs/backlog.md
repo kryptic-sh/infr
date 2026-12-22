@@ -59,9 +59,9 @@ are in `AGENTS.md`.
 - **windows-9060xt-infr** (RX 9060 XT + Raphael, AMD Windows). Queue, in order:
   `B-S4D-RECYCLER-OTHER-MACHINES`; the AMD Windows heapr checks
   (`B-HEAPR-S5-UNRUN`, `B-IGPU-STAGED-UPLOAD-CORRUPT`);
-  `B-AMDWIN-9060-LIB-TEST-FAILS`; the WDDM reservation run and plan below; plan
-  43 M8 and M17; plan 42 R7 and R8; `B-AMDWIN-UB-SPREAD-PARKED` and
-  `B-GQA-FOLD-AMDWIN-AB-PARKED`.
+  `B-AMDWIN-9060-LIB-TEST-FAILS`; the WDDM reservation run and plan below;
+  `--man-dir` (`B-MAN-COMPLETIONS-CHANNELS`); plan 43 M8 and M17; plan 42 R7 and
+  R8; `B-AMDWIN-UB-SPREAD-PARKED` and `B-GQA-FOLD-AMDWIN-AB-PARKED`.
 - **linux-9060xt-infr** (RX 9060 XT + Ryzen 5 7600 iGPU, RADV). Queue, in order:
   `B-S4D-RECYCLER-OTHER-MACHINES`; `B-FA-CAPTURE-GPU-REPLAY`; plan 43 M3
   (`B-M3-ADAPTER-SPLIT-PARKED`), M4's adapter part and M3t, during which it
@@ -8930,16 +8930,20 @@ completions plus man page tarball. What is open:
   root command only, so v0.9.1's `infr.1` lists `infr-run(1)`, `infr-serve(1)`
   and the rest without their flags, and those pages do not exist. The comment
   above it in `crates/infr-cli/src/main.rs` ("The man page includes every
-  subcommand and flag") is wrong. Fix: one page holding every subcommand's
-  options, which keeps the `--man` contract the shared actions use, or a page
-  per subcommand (`clap_mangen::generate_to`), which needs `aur-bin` and
-  `brew-tap` in `kryptic-sh/actions` to install several. A test asserts that a
-  subcommand's flag (`--max-new`) is in the output.
+  subcommand and flag") is wrong. Decided (owner, relayed by the dotfiles
+  session, 2026-12-22): one page per subcommand. Add `--man-dir <DIR>`, which
+  writes `infr.1` and `infr-<sub>[-<sub>].1` for every visible subcommand
+  through `clap_mangen::generate_to`; `--man` keeps printing the root page.
+  Tests: a subcommand's flag (`--max-new`) is in `infr-run.1`, and every page
+  `infr.1` refers to exists. windows-9060xt has this slice.
+- **Install every page.** Blocked on a `kryptic-sh/actions` release that teaches
+  `aur-bin`, `alpine-apk` and `brew-tap` to install all of `--man-dir`'s pages
+  (the dotfiles session gives the tag). Then repin the actions, switch the
+  metadata over, and have `publish-github-release` put the whole directory in
+  the completions plus man page tarball.
 - **`.deb` and `.rpm` do not exist** (B78). When they are added, their `assets`
-  include the completions and the man page.
+  include the completions and the man pages.
 - **Alpine does not exist,** and is blocked by B78's musl point.
-- **Scoop** has no man pages. Its manifest only prints a note with the
-  `$PROFILE` line for PowerShell completions; whether that is enough is open.
 
 ### B80 — what `/status` and `/metrics` do not report yet (2026-10-29)
 

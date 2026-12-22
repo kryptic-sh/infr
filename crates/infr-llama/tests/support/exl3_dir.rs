@@ -5,17 +5,16 @@ use super::hf_dir::{StTensor, synthetic_config, synthetic_dir};
 use std::path::PathBuf;
 
 /// A one-layer qwen3 checkout whose every linear is EXL3 at `bits` (the head at 6), with the
-/// declared `nff` and `vocab` and the stored (padded) widths `nff_stored` and `vocab_stored`;
+/// declared `nff` and `vocab` and the stored (padded) widths `nff_stored` and `vocab_stored`,
+/// every sign vector's magnitude multiplied by `gain`;
 /// and its twin, the same weights dequantized by hand into a checkout of `twin_dtype` (`"F16"`,
 /// rounded once from the f32 weight, or `"F32"`, the f32 weight itself). Trellis bytes are
 /// pseudo-random, which is a valid trellis. Returns `(exl3_dir, twin_dir)`.
 pub fn exl3_dirs(
     tag: &str,
     twin_dtype: &'static str,
-    nff: usize,
-    nff_stored: usize,
-    vocab: usize,
-    vocab_stored: usize,
+    [nff, nff_stored, vocab, vocab_stored]: [usize; 4],
+    gain: f32,
 ) -> (PathBuf, PathBuf) {
     const HIDDEN: usize = 128;
     const HEAD_DIM: usize = 64;
@@ -127,7 +126,7 @@ pub fn exl3_dirs(
         let scale = |n: usize, seed: usize| -> Vec<u8> {
             (0..n)
                 .flat_map(|i| {
-                    let magnitude = 0.04 + 0.01 * ((i * 7 + seed) % 5) as f32;
+                    let magnitude = gain * (0.04 + 0.01 * ((i * 7 + seed) % 5) as f32);
                     let v = if (i * 5 + seed).is_multiple_of(3) {
                         -magnitude
                     } else {

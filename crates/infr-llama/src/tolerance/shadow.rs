@@ -38,7 +38,7 @@
 //!   exemption).
 
 use super::gate::Scored;
-use super::known_defects::{self, KnownDefectReport, RunEnv};
+use super::known_defects::{self, KNOWN_DEFECTS, KnownDefect, KnownDefectReport, RunEnv};
 use super::metrics::RouteScore;
 use super::offsets::OffsetPhase;
 use super::order_floor::{OrderFloor, judge_kl_max};
@@ -376,6 +376,28 @@ impl ShadowRunOutcome {
         batched_prefill: bool,
         check_known_defects: bool,
     ) -> Self {
+        Self::finalize_against(
+            KNOWN_DEFECTS,
+            model,
+            run_name,
+            env,
+            prompts,
+            batched_prefill,
+            check_known_defects,
+        )
+    }
+
+    /// [`Self::finalize_for`] with `defects` in place of the known-defect table, so that a test
+    /// can plant its own entries.
+    pub(crate) fn finalize_against(
+        defects: &[KnownDefect],
+        model: &str,
+        run_name: &str,
+        env: Option<&RunEnv>,
+        prompts: Vec<(usize, ShadowVerdict)>,
+        batched_prefill: bool,
+        check_known_defects: bool,
+    ) -> Self {
         let mut emulated_prompts = 0usize;
         let mut prefill = ShadowPhaseTotals::default();
         let mut decode = ShadowPhaseTotals::default();
@@ -448,7 +470,8 @@ impl ShadowRunOutcome {
 
         let known_defects = if check_known_defects {
             let default_env = RunEnv::default();
-            known_defects::evaluate_default_run(
+            known_defects::evaluate_run(
+                defects,
                 model,
                 run_name,
                 env.unwrap_or(&default_env),

@@ -6,7 +6,7 @@ use super::{
     entry, gpu_config, overridden,
 };
 use crate::seam::{EmulationRefused, ForcedLogits, ForcedOn};
-use crate::tolerance::known_defects::RunEnv;
+use crate::tolerance::known_defects::{KNOWN_DEFECTS, KnownDefect, RunEnv};
 use crate::tolerance::order_floor::OrderFloor;
 use crate::tolerance::shadow::{ShadowRunOutcome, ShadowVerdict};
 use crate::tolerance::switch_over;
@@ -361,15 +361,52 @@ pub fn evaluate_with_emulation(
     table_builder: impl FnMut(&PrecisionReport) -> Result<Emulation, Refusal>,
     log: Log,
 ) -> Result<Evaluation> {
+    evaluate_against(
+        KNOWN_DEFECTS,
+        cmp,
+        runs,
+        seen,
+        adjust_run,
+        table_builder,
+        log,
+    )
+}
+
+/// [`evaluate_with_emulation`] with `defects` in place of the known-defect table, so that a test
+/// can plant its own entries.
+#[doc(hidden)]
+pub fn evaluate_against(
+    defects: &[KnownDefect],
+    cmp: &Comparison,
+    runs: &[(&str, PathClass)],
+    seen: impl FnMut(usize, &str, &ForcedLogits, Option<&Scored>),
+    adjust_run: impl FnMut(usize, &str, &mut ForcedLogits),
+    table_builder: impl FnMut(&PrecisionReport) -> Result<Emulation, Refusal>,
+    log: Log,
+) -> Result<Evaluation> {
     let live = Live {
         model: &cmp.test.model,
         on: cmp.on,
     };
-    evaluate_on(cmp, &live, runs, seen, adjust_run, table_builder, log)
+    evaluate_on(
+        defects,
+        cmp,
+        &live,
+        runs,
+        seen,
+        adjust_run,
+        table_builder,
+        log,
+    )
 }
 
-/// [`evaluate_with_emulation`] with the runs under test taken from `device`.
+/// [`evaluate_against`] with the runs under test taken from `device`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one evaluation's inputs, its table and its device"
+)]
 pub(super) fn evaluate_on(
+    defects: &[KnownDefect],
     cmp: &Comparison,
     device: &dyn Device,
     runs: &[(&str, PathClass)],
@@ -384,6 +421,7 @@ pub(super) fn evaluate_on(
     let mut evaluator = Evaluator {
         cmp: *cmp,
         device,
+        defects,
         findings: Findings::default(),
         seen: &mut seen,
         adjust_run: &mut adjust_run,
@@ -552,6 +590,8 @@ type TableBuilder<'a> = &'a mut dyn FnMut(&PrecisionReport) -> Result<Emulation,
 struct Evaluator<'a> {
     cmp: Comparison<'a>,
     device: &'a dyn Device,
+    /// The known-defect table the runs' shadow outcomes are classified against.
+    defects: &'a [KnownDefect],
     findings: Findings,
     seen: Seen<'a>,
     adjust_run: AdjustRun<'a>,
@@ -824,7 +864,8 @@ impl Evaluator<'_> {
         // (`KNOWN_DEFECTS` entries are calibrated and staleness-checked on the short-prompt
         // suite, so deep cases keep it off even when `Case::deep_emulate` is enabled).
         let check_known = state.saw_precision && case.tail.is_none();
-        let shadow = ShadowRunOutcome::finalize_for(
+        let shadow = ShadowRunOutcome::finalize_against(
+            self.defects,
             self.cmp.table,
             name,
             state.run_env.as_ref(),

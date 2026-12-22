@@ -836,6 +836,7 @@ pub fn compare(tapped: &Tapped, run_: &Run, shape: GraphShape) -> Vec<Row> {
                 Arc::new(unit_emulation(unit, &graph, run_)),
                 shape.combined_gu,
                 shape.gated_rmsnorm,
+                shape.native_exl3,
             );
             let emulated = run(&emulating, unit, &graph);
             let f32s = run(&plain, unit, &graph);

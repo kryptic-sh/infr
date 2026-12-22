@@ -33,6 +33,11 @@ pub enum Exl3Weights {
     /// otherwise. Like [`Self::DenseF16Unpadded`] it takes no padded width. The LM head stays
     /// dense F16.
     Native,
+    /// [`Self::Native`]'s graph, with the middle op's weight held as the dense F16 `W_hat` the
+    /// trellis stands for, rather than packed. The emulated CPU reference of a [`Self::Native`]
+    /// run takes it: its report files ops by their index in the rotated graphs, and the CPU has
+    /// no trellis kernel.
+    RotatedF16,
 }
 
 impl Exl3Weights {
@@ -41,9 +46,15 @@ impl Exl3Weights {
     pub fn element_bytes(self) -> Option<usize> {
         match self {
             Self::Refused => None,
-            Self::DenseF16 | Self::DenseF16Unpadded | Self::Native => Some(2),
+            Self::DenseF16 | Self::DenseF16Unpadded | Self::Native | Self::RotatedF16 => Some(2),
             Self::DenseF32 => Some(4),
         }
+    }
+
+    /// Whether each linear but the LM head is built between its two rotations, on a weight in the
+    /// rotated basis, rather than as one `Linear` on the full dense weight.
+    pub fn rotates(self) -> bool {
+        matches!(self, Self::Native | Self::RotatedF16)
     }
 }
 

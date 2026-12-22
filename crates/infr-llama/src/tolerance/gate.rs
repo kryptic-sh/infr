@@ -25,8 +25,8 @@ pub use configs::{
 pub use device::{CtxCall, Device, DriverCall, ForcedCall, Live, TailCall};
 use evaluate::evaluate_on;
 pub use evaluate::{
-    Comparison, EmulatedOutcome, Evaluation, GateMode, RunOutcome, Scored, evaluate_with,
-    evaluate_with_emulation, score_routing, try_score, try_score_phases,
+    Comparison, EmulatedOutcome, Evaluation, GateMode, RunOutcome, Scored, evaluate_against,
+    evaluate_with, evaluate_with_emulation, score_routing, try_score, try_score_phases,
 };
 pub use reference::{Reference, forced, forced_along, forced_reference, forced_with};
 pub(super) use runs::entry;

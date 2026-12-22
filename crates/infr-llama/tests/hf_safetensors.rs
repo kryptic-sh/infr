@@ -22,13 +22,11 @@ use std::path::PathBuf;
 
 #[path = "support/exl3_dir.rs"]
 mod exl3_dir;
-/// The synthetic checkouts, shared with the reference cache's key tests
-/// (`src/tolerance/oracle/tests.rs`, through `#[path]`).
+/// The synthetic checkouts, shared with the unit tests (`src/lib.rs`, through `#[path]`).
 #[path = "support/hf_dir.rs"]
 mod hf_dir;
 #[path = "support/llama_fixture.rs"]
 mod llama_fixture;
-use exl3_dir::exl3_dirs;
 use hf_dir::{StTensor, synthetic_config, synthetic_dir, synthetic_qwen3_dir};
 use llama_fixture::max_abs_diff;
 
@@ -499,6 +497,19 @@ fn a_directory_declaring_yarn_is_applied_and_one_declaring_linear_is_refused() {
     }
 }
 
+/// [`exl3_dir::exl3_dirs`] at the fixture's own sign magnitudes.
+fn exl3_dirs(
+    tag: &str,
+    twin_dtype: &'static str,
+    nff: usize,
+    nff_stored: usize,
+    vocab: usize,
+    vocab_stored: usize,
+) -> (PathBuf, PathBuf) {
+    let widths = [nff, nff_stored, vocab, vocab_stored];
+    exl3_dir::exl3_dirs(tag, twin_dtype, widths, 1.0)
+}
+
 /// An EXL3 directory runs on the CPU backend, dequantized once at load, and gives the logits of
 /// the same weights stored densely as F16, bit for bit: the transpose into the graph's layout,
 /// the load-time dequant and the dense weight's dtype are all on the path, so a wrong orientation
@@ -659,10 +670,13 @@ fn gpu_runs_an_exl3_directory_as_its_dense_twin() {
 /// and swapping `suh` between the first two trellis weights in upload order was not caught (the
 /// gate/up and `svh` swaps were not run). Which signs pair with which weight is not held by this
 /// test. The handle side (the positions of `weights` and `wspecs` to the sign handles) is held by
-/// `signs_are_paired_with_their_trellis_weight_by_upload_order` in `seam::exl3`; the upload side is
-/// paired by construction in `read_trellis` (`seam::runner::weight_order::bytes`), the one path
-/// that yields a `DType::Exl3` upload, which also records the name the sign uploads follow. That
-/// the native kernels ran is asserted, because the dense route also lands inside the row.
+/// `signs_are_paired_with_their_rotated_weight_by_upload_order` in `seam::exl3`; the upload side is
+/// paired by construction in `read_rotated` (`seam::runner::weight_order::bytes`), the one path
+/// that records a rotated-basis upload (`DType::Exl3` natively, F16 `W_hat` when the CPU
+/// emulates) and the name the sign uploads follow; and
+/// `an_emulated_native_exl3_run_builds_the_graphs_the_native_runner_builds` in
+/// `seam::exl3_emulated_tests` holds each weight to its own signs by name. That the native kernels
+/// ran is asserted, because the dense route also lands inside the row.
 ///
 /// The prefill kernel depends on its row count (one row fewer than the prompt's tokens), so two
 /// prompts are run: one whose prefill takes the multi-row trellis GEMV, and one that dequantizes

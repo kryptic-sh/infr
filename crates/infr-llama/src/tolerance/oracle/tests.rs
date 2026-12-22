@@ -56,6 +56,7 @@ fn run(seed: u32) -> ForcedLogits {
         shape: crate::seam::GraphShape {
             combined_gu: seed.is_multiple_of(2),
             gated_rmsnorm: !seed.is_multiple_of(2),
+            native_exl3: seed.is_multiple_of(3),
             canvas_in_graph: !seed.is_multiple_of(2),
             ubatch: (!seed.is_multiple_of(3)).then_some(512 + seed as usize),
         },
@@ -106,6 +107,26 @@ fn a_token_list_keys_by_length_and_digest() {
     other[23_456] += 1;
     assert_ne!(token_list(&other), line);
     assert_ne!(token_list(&deep[..39_999]), line);
+}
+
+/// An emulated entry's key names every choice of the graph shape: a reference of the rotated
+/// EXL3 graphs never serves for one of the plain ones.
+#[test]
+fn an_emulated_key_tells_the_native_exl3_shape_apart() {
+    let lines = |native_exl3| {
+        Emulated {
+            emulation: std::sync::Arc::new(infr_cpu::emulation::Emulation::uniform(
+                infr_cpu::emulation::LinearEmu::F32,
+                infr_core::precision::Round::None,
+            )),
+            shape: crate::seam::GraphShape {
+                native_exl3,
+                ..Default::default()
+            },
+        }
+        .key_lines()
+    };
+    assert_ne!(lines(true), lines(false));
 }
 
 /// A whole, well-sealed entry whose fields do not fit each other is refused by the decoder: the
@@ -929,9 +950,7 @@ fn workspace_deps(text: &str) -> Vec<String> {
     out
 }
 
-/// The synthetic Hugging Face checkouts the integration tests share.
-#[path = "../../../tests/support/hf_dir.rs"]
-mod hf_dir;
+use crate::hf_dir;
 
 /// Which files only exist under `cfg(test)`, as the source scanners in `infr-core` read it.
 #[path = "../../../../infr-core/tests/scan_support/test_only.rs"]
@@ -1398,7 +1417,7 @@ fn nothing_on_the_reference_path_names_an_excluded_module() {
         (
             "tolerance/gate/evaluate.rs",
             &[
-                "use crate::tolerance::known_defects::RunEnv;",
+                "use crate::tolerance::known_defects::{KNOWN_DEFECTS, KnownDefect, RunEnv};",
                 "use crate::tolerance::order_floor::OrderFloor;",
                 "use crate::tolerance::switch_over;",
                 "switch_over::bind(",
@@ -1424,6 +1443,7 @@ fn nothing_on_the_reference_path_names_an_excluded_module() {
         (
             "tolerance/gate/verdict.rs",
             &[
+                "use crate::tolerance::known_defects::KNOWN_DEFECTS;",
                 ".flat_map(|s| s.known_defects.stale_defects.iter().map(|d| d.summary()))",
                 ".flat_map(|s| s.known_defects.unexpected_failures.iter().cloned())",
             ],
@@ -1439,11 +1459,11 @@ fn nothing_on_the_reference_path_names_an_excluded_module() {
         (
             "tolerance/shadow.rs",
             &[
-                "use super::known_defects::{self, KnownDefectReport, RunEnv};",
+                "use super::known_defects::{self, KNOWN_DEFECTS, KnownDefect, KnownDefectReport, RunEnv};",
                 "use super::order_floor::{OrderFloor, judge_kl_max};",
                 "pub known_defects: KnownDefectReport,",
                 "let known_defects = if check_known_defects {",
-                "known_defects::evaluate_default_run(",
+                "known_defects::evaluate_run(",
                 "if !known_defects.stale_defects.is_empty()",
                 "|| !known_defects.unexpected_failures.is_empty()",
                 "} else if !known_defects.matched_known.is_empty() {",

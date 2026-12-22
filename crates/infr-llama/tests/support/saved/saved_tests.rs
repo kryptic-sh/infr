@@ -313,6 +313,7 @@ fn fixed() -> Fixed {
                 combined_gu: true,
                 gated_rmsnorm: true,
                 canvas_in_graph: true,
+                native_exl3: true,
                 ubatch: Some(32),
             },
         },

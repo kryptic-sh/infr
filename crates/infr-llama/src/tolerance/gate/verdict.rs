@@ -9,6 +9,7 @@ use super::{
 use crate::seam::ForcedOn;
 use crate::tolerance::PathClass;
 use crate::tolerance::greedy::{GreedyOutcome, ask_greedy, greedy_on};
+use crate::tolerance::known_defects::KNOWN_DEFECTS;
 use crate::tolerance::oracle::RefCache;
 use anyhow::{Context, Result};
 use infr_cpu::emulation::Emulation;
@@ -173,6 +174,7 @@ pub fn check_on(
         gate_mode,
     };
     let mut forced = evaluate_on(
+        KNOWN_DEFECTS,
         &cmp,
         device,
         runs,

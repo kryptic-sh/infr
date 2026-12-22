@@ -821,3 +821,7 @@ mod placement_room;
 #[cfg(test)]
 #[path = "seam/placement_room_tests.rs"]
 mod placement_room_tests;
+
+#[cfg(test)]
+#[path = "seam/exl3_emulated_tests.rs"]
+mod exl3_emulated_tests;

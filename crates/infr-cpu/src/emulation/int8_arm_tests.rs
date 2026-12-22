@@ -114,6 +114,7 @@ fn run_forwards(
         std::sync::Arc::new(emulation),
         false,
         false,
+        false,
     );
     let upload = |bytes: &[u8], usage| {
         let b = be.alloc(bytes.len(), usage).unwrap();

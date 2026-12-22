@@ -722,7 +722,7 @@ pub(super) fn session_stable(
     // path — fused out_f=2*2112=4224 clears %128. See `FfnW::DiffusionMoe::fused_gu`. Each native
     // EXL3 linear has its own `suh` and `svh`, so gate and up (and q, k and v) cannot share one
     // weight upload.
-    let native_exl3 = caps.exl3 == infr_core::Exl3Weights::Native && !g.exl3_weights().is_empty();
+    let native_exl3 = caps.exl3.rotates() && !g.exl3_weights().is_empty();
     let fuse_gu = fuse_gu_decision(caps.combined_gu, g, c) && !native_exl3;
     // Combined shared-expert gate+up (qwen35moe/llama4/... MoE with a shared expert): same
     // backend opt-in and native-EXL3 exclusion as the dense `fuse_gu` above.

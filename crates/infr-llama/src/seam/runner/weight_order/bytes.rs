@@ -11,9 +11,10 @@ impl Uploader<'_> {
     /// count.
     pub(super) fn read(&mut self, names: &[&str]) -> AResult<(WBytes, DType, usize)> {
         let first_dtype = self.info(names[0])?.dtype;
-        if first_dtype == DType::Exl3 && crate::seam::exl3::takes_trellis(self.exl3_mode, names[0])
+        if first_dtype == DType::Exl3
+            && crate::seam::exl3::takes_rotations(self.exl3_mode, names[0])
         {
-            self.read_trellis(names)
+            self.read_rotated(names)
         } else if crate::weights::rewritten_at_load(first_dtype) {
             self.read_dequantized(names, first_dtype)
         } else if let [name] = names {
@@ -78,10 +79,11 @@ impl Uploader<'_> {
         }
     }
 
-    /// A native EXL3 linear keeps its packed trellis: the graph rotates around it
+    /// A native EXL3 linear stays in the rotated basis: the graph rotates around it
     /// (`exl3::Rotations`) and each linear has its own `suh` and `svh`, so there is no fused
-    /// group, and a q/k row permute cannot be applied to packed tiles.
-    fn read_trellis(&mut self, names: &[&str]) -> AResult<(WBytes, DType, usize)> {
+    /// group, and a q/k row permute, which would act in the unrotated basis, cannot be applied
+    /// to it.
+    fn read_rotated(&mut self, names: &[&str]) -> AResult<(WBytes, DType, usize)> {
         let [name] = names else {
             return Err(anyhow!("native EXL3 weights are not fused: {names:?}"));
         };
@@ -93,13 +95,19 @@ impl Uploader<'_> {
             ));
         }
         let numel = self.info(name)?.shape.iter().product();
-        let tb = self
-            .cx
-            .g
-            .tensor_bytes_arc(name)
-            .map_err(|e| anyhow!("{e}"))?;
-        self.native_names.push((*name).to_string());
-        Ok((WBytes::Mmap(tb), DType::Exl3, numel))
+        self.rotated_names.push((*name).to_string());
+        // The same graph over the packed trellis, or over the dense `W_hat` it stands for.
+        if self.exl3_mode == infr_core::Exl3Weights::Native {
+            let tb = self
+                .cx
+                .g
+                .tensor_bytes_arc(name)
+                .map_err(|e| anyhow!("{e}"))?;
+            Ok((WBytes::Mmap(tb), DType::Exl3, numel))
+        } else {
+            let (bytes, dt) = crate::seam::exl3::rotated_dense(self.cx.c, name, self.cx.g)?;
+            Ok((WBytes::Owned(bytes), dt, numel))
+        }
     }
 
     /// BitNet i2_s carries a per-TENSOR trailing f32 scale and an interleaved 128-group packing

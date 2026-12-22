@@ -114,17 +114,21 @@ pub struct GraphShape {
     /// (Vulkan and Metal), which the CPU computes on the host unless told otherwise
     /// ([`infr_cpu::CpuBackend::with_canvas_in_graph`]).
     pub canvas_in_graph: bool,
+    /// Whether the runner built an EXL3 model's linears between their rotations, gate and up
+    /// unfused ([`infr_core::Exl3Weights::rotates`]); `false` for a model with no EXL3 weight.
+    pub native_exl3: bool,
     /// The prefill chunk height; `None` leaves the backend's own.
     pub ubatch: Option<usize>,
 }
 
 impl GraphShape {
     /// The shape of the graphs a run on `be` under `ec` builds.
-    pub(crate) fn of(be: &dyn Backend, ec: &EngineConfig) -> Self {
+    pub(crate) fn of(be: &dyn Backend, ec: &EngineConfig, has_exl3: bool) -> Self {
         let caps = be.capabilities();
         Self {
             combined_gu: caps.combined_gu,
             gated_rmsnorm: caps.gated_rmsnorm && ec.kernels.gated_rmsnorm,
+            native_exl3: has_exl3 && caps.exl3.rotates(),
             canvas_in_graph: runner::canvas_in_graph(be),
             ubatch: Some(ubatch_rows(ec)),
         }
@@ -151,6 +155,7 @@ impl GraphShape {
             emulation,
             self.combined_gu,
             self.gated_rmsnorm,
+            self.native_exl3,
         )
         .with_canvas_in_graph(self.canvas_in_graph);
         (ec, be)
@@ -348,7 +353,7 @@ pub fn forced_run(
         routing,
         chunk_starts,
         precision: None,
-        shape: GraphShape::of(be, ec),
+        shape: GraphShape::of(be, ec, !g.exl3_weights().is_empty()),
     })
 }
 

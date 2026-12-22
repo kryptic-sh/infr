@@ -560,7 +560,7 @@ pub fn weight_upload_units_of(
 ) -> Vec<u64> {
     let fuse_qkv = runner::fuse_qkv_decision(combined_gu, g, cfg, ec);
     // The runner uploads native EXL3 linears unfused (each has its own rotation signs).
-    let native = exl3 == infr_core::Exl3Weights::Native && !g.exl3_weights().is_empty();
+    let native = exl3.rotates() && !g.exl3_weights().is_empty();
     let fuse_gu = runner::fuse_gu_decision(combined_gu, g, cfg) && !native;
     let shexp_wgu = runner::shexp_wgu_decision(combined_gu, g, cfg) && !native;
     upload_units_of_tensors(g.tensors(), fuse_qkv, fuse_gu, shexp_wgu, exl3, keep)

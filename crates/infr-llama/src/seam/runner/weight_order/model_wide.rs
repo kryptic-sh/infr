@@ -252,10 +252,10 @@ pub(super) fn declare_hadamard(d: &mut Declarer<'_>) -> Option<crate::hadamard::
     })
 }
 
-/// The native EXL3 linears' rotation signs: `suh`, then `svh / 128`, per linear in upload
+/// The rotated-basis EXL3 linears' rotation signs: `suh`, then `svh / 128`, per linear in upload
 /// order (`crate::seam::exl3::rotation_signs`).
 pub(super) fn upload_exl3_signs(up: &mut Uploader<'_>) -> AResult<()> {
-    for name in std::mem::take(&mut up.native_names) {
+    for name in std::mem::take(&mut up.rotated_names) {
         let (suh, svh) = crate::seam::exl3::rotation_signs(&name, up.cx.g)?;
         for v in [suh, svh] {
             up.vector(&v)?;
@@ -264,8 +264,8 @@ pub(super) fn upload_exl3_signs(up: &mut Uploader<'_>) -> AResult<()> {
     Ok(())
 }
 
-/// Native EXL3 (`exl3::Rotations`): the two sign vectors of every trellis weight, declared after
-/// all else in upload order.
+/// Native EXL3 (`exl3::Rotations`): the two sign vectors of every rotated-basis weight, declared
+/// after all else in upload order.
 pub(super) fn declare_exl3_signs(d: &mut Declarer<'_>) -> HashMap<TensorId, (TensorId, TensorId)> {
     let declared: Vec<(TensorId, usize)> = d
         .weights
@@ -273,11 +273,9 @@ pub(super) fn declare_exl3_signs(d: &mut Declarer<'_>) -> HashMap<TensorId, (Ten
         .copied()
         .zip(d.weight_bufs.iter().copied())
         .collect();
-    let wspecs = d.cx.wspecs;
     let layout = d.cx.layout;
     crate::seam::exl3::pair_signs(
         &declared,
-        wspecs,
         &layout.exl3_weights,
         layout.exl3_sign_start,
         |slot| d.push_slot(slot),

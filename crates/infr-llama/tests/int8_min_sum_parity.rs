@@ -178,6 +178,7 @@ fn the_emulated_min_term_follows_the_gpu_kernels() {
                     Arc::new(e),
                     false,
                     false,
+                    false,
                 );
                 cpu.op_phase(phase);
                 run(&cpu)

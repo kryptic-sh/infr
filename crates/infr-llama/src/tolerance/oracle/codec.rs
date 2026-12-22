@@ -5,10 +5,9 @@ use anyhow::{Result, anyhow, bail, ensure};
 /// A [`ForcedLogits`] of the CPU reference in a defined encoding, field by field, little-endian:
 /// `vocab`, `prefill_rows`, the chunk starts, the positions, the sequence, the logits' bits, the
 /// routing (a tag, then its layers, `n_used`, `n_expert`, ids and scores' bits), the graph shape
-/// (`combined_gu`, `gated_rmsnorm` and `canvas_in_graph` as a byte each, then the chunk height
-/// behind a tag). An error
-/// for a run that built kernels, used the packed int8 dot or reported what its dispatches computed
-/// in: the CPU does none of these, and none is read back.
+/// (`combined_gu`, `gated_rmsnorm`, `native_exl3` and `canvas_in_graph` as a byte each, then the
+/// chunk height behind a tag). An error for a run that built kernels, used the packed int8 dot or
+/// reported what its dispatches computed in: the CPU does none of these, and none is read back.
 pub fn encode(f: &ForcedLogits) -> Result<Vec<u8>> {
     ensure!(
         f.kernels.is_empty()
@@ -50,6 +49,7 @@ pub fn encode(f: &ForcedLogits) -> Result<Vec<u8>> {
     }
     out.push(f.shape.combined_gu.into());
     out.push(f.shape.gated_rmsnorm.into());
+    out.push(f.shape.native_exl3.into());
     out.push(f.shape.canvas_in_graph.into());
     match f.shape.ubatch {
         None => out.push(0),
@@ -112,6 +112,11 @@ pub fn decode(b: &[u8]) -> Result<ForcedLogits> {
         1 => true,
         t => bail!("gated_rmsnorm byte {t}"),
     };
+    let native_exl3 = match r.take(1)?[0] {
+        0 => false,
+        1 => true,
+        t => bail!("native_exl3 byte {t}"),
+    };
     let canvas_in_graph = match r.take(1)?[0] {
         0 => false,
         1 => true,
@@ -160,6 +165,7 @@ pub fn decode(b: &[u8]) -> Result<ForcedLogits> {
         shape: GraphShape {
             combined_gu,
             gated_rmsnorm,
+            native_exl3,
             canvas_in_graph,
             ubatch,
         },

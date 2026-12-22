@@ -148,10 +148,11 @@ struct Uploader<'a> {
     wbufs: Vec<Box<dyn Buffer>>,
     wspecs: Vec<(DType, usize)>,
     layer_has_epb: Vec<bool>,
-    /// The EXL3 linears kept as packed trellis, in upload order: each gets its two rotation
-    /// sign vectors after every other weight (`declare_weights` declares them in the same order).
-    native_names: Vec<String>,
-    /// The `wspecs` slot of each native EXL3 weight, in `native_names` order.
+    /// The EXL3 linears loaded in the rotated basis, in upload order: each gets its two
+    /// rotation sign vectors after every other weight (`declare_weights` declares them in the
+    /// same order).
+    rotated_names: Vec<String>,
+    /// The `wspecs` slot of each rotated-basis weight, in `rotated_names` order.
     exl3_weights: Vec<usize>,
 }
 
@@ -165,7 +166,7 @@ impl<'a> Uploader<'a> {
             wbufs: Vec::new(),
             wspecs: Vec::new(),
             layer_has_epb: vec![false; cx.c.n_layer],
-            native_names: Vec::new(),
+            rotated_names: Vec::new(),
             exl3_weights: Vec::new(),
         })
     }
@@ -176,6 +177,7 @@ impl<'a> Uploader<'a> {
     /// one the load has to rewrite is one owned buffer. Records the native dtype + element count
     /// so `declare_weights` declares the handle to match.
     fn wload(&mut self, names: &[&str]) -> AResult<()> {
+        let rotated = self.rotated_names.len();
         let (bytes, dt, numel) = self.read(names)?;
         // bind_weight returns the EFFECTIVE dtype the buffer holds (the GPU binder may convert
         // float weights to f16), so the graph declares the handle to match what the backend will
@@ -184,7 +186,7 @@ impl<'a> Uploader<'a> {
         let slot = self.wspecs.len();
         self.wbufs.push(buf);
         self.wspecs.push((eff_dt, numel));
-        if eff_dt == DType::Exl3 {
+        if self.rotated_names.len() > rotated {
             self.exl3_weights.push(slot);
         }
         Ok(())

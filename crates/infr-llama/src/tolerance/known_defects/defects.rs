@@ -176,31 +176,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "gemma-3-1b prompt 2 plain 32-block Int8 prefill top-1 miss at pos 156 \
                (widest 1.682 nats over 1.50-nat margin) on RADV Raphael iGPU",
     },
-    // ── P2: EXL3 native Hadamard graph mismatch vs CPU DenseF32 emulation ─────────────────────
-    KnownDefect {
-        id: "exl3-qwen3-gpu-graph-mismatch",
-        backlog: "shadow-gate-findings",
-        model: "exl3-qwen3-0.6b-3.0bpw",
-        config: "gpu",
-        scope: DeviceScope::Any,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "the CPU built another graph than the GPU ran",
-        },
-        note: "Vulkan Exl3Weights::Native emits Op::Hadamard + packed trellis ops while \
-               CpuBackend::reference_emulating builds Exl3Weights::DenseF32",
-    },
-    KnownDefect {
-        id: "exl3-qwen3-gpu-ub32-graph-mismatch",
-        backlog: "shadow-gate-findings",
-        model: "exl3-qwen3-0.6b-3.0bpw",
-        config: "gpu-ub32",
-        scope: DeviceScope::Any,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "the CPU built another graph than the GPU ran",
-        },
-        note: "Vulkan Exl3Weights::Native emits Op::Hadamard + packed trellis ops while \
-               CpuBackend::reference_emulating builds Exl3Weights::DenseF32",
-    },
     // ── The tail conflict, one entry per coopmat device class but RDNA3 RADV, RDNA4 RADV ────
     // and RDNA4 under AMD's Windows driver, which have none. Each machine prunes its own class
     // on its next exl3 gate run; see docs/backlog/emulation-attention-gaps.md.
@@ -303,18 +278,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                under Mesa NVK; unconfirmed there. Prune this entry and its row in the exl3 \
                tail-conflict scope test in known_defects/tests.rs when this class's exl3 gate \
                run reports it stale",
-    },
-    KnownDefect {
-        id: "exl3-qwen3-gpu-float-static-graph-mismatch",
-        backlog: "shadow-gate-findings",
-        model: "exl3-qwen3-0.6b-3.0bpw",
-        config: "gpu-float-static",
-        scope: DeviceScope::Any,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "the CPU built another graph than the GPU ran",
-        },
-        note: "Vulkan Exl3Weights::Native emits Op::Hadamard + packed trellis ops while \
-               CpuBackend::reference_emulating builds Exl3Weights::DenseF32",
     },
     // ── P3: Bonsai-1.7B Q1_0 mixed F32 + F16-operand prefill on coopmat devices ───────────────
     KnownDefect {

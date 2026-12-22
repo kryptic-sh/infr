@@ -2074,11 +2074,14 @@ other sessions.
     `native_gemm_*` tile is 79% (2-2B) to 89% (1.7B) of pp512's device time;
     `native_gemm_warp.comp` has no Bonsai build. At d16k it is only 55% on 2-2B,
     so the warp tile alone cannot close that cell.
-  - **`Q1_0` GEMM:** 8.6 times `Q2_0`'s time per dispatch on the same shapes and
-    body, so its unpack comes first.
-  - **Order:** Slice E for `PTQ1_0`; warp builds for `Q2_0` / `PQ2_0`; Slice E
-    and the unpack for `Q1_0` / `PQ1_0`; warp builds for `PTQ1_0`, then `Q1_0` /
-    `PQ1_0`.
+  - **`Q1_0`, everything:** pp512 616 / 9479 (0.065), pp2 13.0 / 520 (0.025),
+    tg128 114 / 340 (0.334) on 1.7B. Its GEMM takes 8.6 times `Q2_0`'s time per
+    dispatch on the same shapes and body. Likely cause, not measured:
+    `native_decode.glsl` has no `dqblk` for `FMT_Q1_0`, `FMT_TQ1_0` or
+    `FMT_TQ2_0`, so each weight re-reads its block's scale.
+  - **Order:** `dqblk` for those formats, bit-identical; Slice E for `PTQ1_0`;
+    Slice E for `Q1_0` / `PQ1_0`; warp builds for `Q2_0` / `PQ2_0`; warp builds
+    for `PTQ1_0`, then `Q1_0` / `PQ1_0`.
 - **New formats:** each new format's first Vulkan / Metal kernel lands correct
   first (tolerance rows), then is tuned against the fork's Vulkan build, with
   any new shape or threshold exposed through `crates/infr-vulkan/src/tuning/`.

@@ -974,6 +974,8 @@ fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
         g.i8_dot = device_env.has_i8_dot;
         g.device_arch = device_env.arch;
         g.device_driver = device_env.driver.clone();
+        g.device_id = device_env.device_id;
+        g.device_integrated = device_env.integrated;
     };
     assert!(
         infr_llama::tolerance::known_defects::KNOWN_DEFECTS

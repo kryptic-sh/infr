@@ -860,10 +860,12 @@ test verdict:
 `defects.rs` beside it). `KNOWN_DEFECTS` lists observed shadow failures and
 `NotEmulated` gaps keyed by exact `TABLE` model name, exact `GPU_CONFIGS`
 configuration name, device/capability scope (`DeviceScope`: `Any`,
-`CoopmatOnly`, `NoCoopmatOnly`, or `Targeted` on capability/architecture/driver
-facts and the resolved `gemm.float_coopmat`, `gemm.quant_coopmat` and
-`gemm.coopmat_fresh_acc` tuning values from `RunEnv`), and a narrow
-`DefectMatch` predicate naming its open `docs/backlog.md` `### B-…` heading:
+`CoopmatOnly`, `NoCoopmatOnly`, or `Targeted` on capability, architecture,
+driver, PCI device id and integrated-or-discrete facts and the resolved
+`gemm.float_coopmat`, `gemm.quant_coopmat` and `gemm.coopmat_fresh_acc` tuning
+values from `RunEnv`; a field a scope names does not match a run whose fact is
+unknown), and a narrow `DefectMatch` predicate naming its open `docs/backlog.md`
+`### B-…` heading:
 
 - `DefectMatch::MixedPhase { phase, linear_math }` matches only when `phase`
   (`"prefill"` or `"decode"`) is mixed **and** its sorted canonical
@@ -1309,7 +1311,8 @@ New on these devices:
   capture. Those entries landed (`gemma3-1b-gpu-int8-decode-mixed-xe1` with its
   `kl-max`/`kl-mean` twins, the `gpu-ub32` set, and the twelve `mx550` entries
   after them; the two Int8 first `kl_max` `mx550` ones were pruned later, under
-  `B-INT8-ORDER-FLOOR`), scoped to the non-coopmat Xe1/ANV and NVIDIA buckets.
+  `B-INT8-ORDER-FLOOR`), scoped to non-coopmat devices: the Xe1 ones to
+  integrated Xe1 under ANV and the `mx550` ones to the MX550's device id.
 - **`NotEmulated` (71 on each):** the same device-independent family as above —
   qwen35's `GraphShape`/`gated_rmsnorm` mismatch (43), EXL3's dense-vs-native
   graph indices (23), and `ub32` conflicted tails (5) — none matched by an S8

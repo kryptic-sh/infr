@@ -11,6 +11,8 @@ const RDNA4_RADV: DeviceScope = DeviceScope::Targeted {
     coopmat_fresh_acc: None,
     arch: Some("AmdRdna4"),
     driver: Some("MESA_RADV"),
+    device_id: None,
+    integrated: None,
 };
 
 /// RDNA4 RADV under the `gpu-float*` configurations, which turn `kernels.vulkan.i8_dot` off, so the
@@ -23,6 +25,8 @@ const RDNA4_RADV_FLOAT: DeviceScope = DeviceScope::Targeted {
     coopmat_fresh_acc: None,
     arch: Some("AmdRdna4"),
     driver: Some("MESA_RADV"),
+    device_id: None,
+    integrated: None,
 };
 
 /// [`RDNA4_RADV_FLOAT`] with the `radv-rdna4-coopmat-fresh-acc` tuning row overridden off
@@ -38,6 +42,8 @@ const RDNA4_RADV_FLOAT_NO_FRESH_ACC: DeviceScope = DeviceScope::Targeted {
     coopmat_fresh_acc: Some(false),
     arch: Some("AmdRdna4"),
     driver: Some("MESA_RADV"),
+    device_id: None,
+    integrated: None,
 };
 
 /// Every device with live f16 coopmat under `driver`, whatever its arch: one coopmat device class
@@ -51,8 +57,41 @@ const fn coopmat_driver(driver: &'static str) -> DeviceScope {
         coopmat_fresh_acc: None,
         arch: None,
         driver: Some(driver),
+        device_id: None,
+        integrated: None,
     }
 }
+
+/// The PCI device id of the NVIDIA MX550, the one card the `nvidia-mx550-*` tuning rows match.
+const MX550_DEVICE_ID: u32 = 0x1f9f;
+
+/// An integrated Xe1 under Mesa ANV: the office-infr cells were measured on one, and the
+/// `intel-xe-lp-anv-integrated-*` tuning rows name that class, not a discrete card of the bucket.
+const XE1_IGPU: DeviceScope = DeviceScope::Targeted {
+    coopmat: Some(false),
+    i8_dot: Some(true),
+    float_coopmat: None,
+    quant_coopmat: None,
+    coopmat_fresh_acc: None,
+    arch: Some("IntelXe1"),
+    driver: Some("INTEL_OPEN_SOURCE_MESA"),
+    device_id: None,
+    integrated: Some(true),
+};
+
+/// The MX550 under the proprietary driver: the office-infr cells were measured on it, and the
+/// `nvidia-mx550-*` tuning rows name it, not another card of the `NvidiaPreTuring` bucket.
+const MX550: DeviceScope = DeviceScope::Targeted {
+    coopmat: Some(false),
+    i8_dot: Some(true),
+    float_coopmat: None,
+    quant_coopmat: None,
+    coopmat_fresh_acc: None,
+    arch: Some("NvidiaPreTuring"),
+    driver: Some("NVIDIA_PROPRIETARY"),
+    device_id: Some(MX550_DEVICE_ID),
+    integrated: None,
+};
 
 /// The note of a Qwen3 `gpu-float-ub32` tail-conflict entry: the defect, then "Covers " and the
 /// caller's free text, which names the device class and says whether a run there confirmed it.
@@ -95,6 +134,8 @@ const fn amd_windows(arch: &'static str, coopmat: bool, i8_dot: bool) -> DeviceS
         coopmat_fresh_acc: None,
         arch: Some(arch),
         driver: Some("AMD_PROPRIETARY"),
+        device_id: None,
+        integrated: None,
     }
 }
 
@@ -111,6 +152,8 @@ const fn float_coopmat_on(scope: DeviceScope) -> DeviceScope {
             coopmat_fresh_acc,
             arch,
             driver,
+            device_id,
+            integrated,
             ..
         } => DeviceScope::Targeted {
             coopmat,
@@ -120,6 +163,8 @@ const fn float_coopmat_on(scope: DeviceScope) -> DeviceScope {
             coopmat_fresh_acc,
             arch,
             driver,
+            device_id,
+            integrated,
         },
         other => other,
     }
@@ -148,6 +193,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("AmdRdna2"),
             driver: Some("MESA_RADV"),
+            device_id: None,
+            integrated: None,
         },
         matcher: DefectMatch::Numeric {
             phase: "prefill",
@@ -170,6 +217,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("AmdRdna2"),
             driver: Some("MESA_RADV"),
+            device_id: None,
+            integrated: None,
         },
         matcher: DefectMatch::Numeric {
             phase: "prefill",
@@ -193,6 +242,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("AmdRdna3"),
             driver: Some("MESA_RADV"),
+            device_id: None,
+            integrated: None,
         },
         matcher: DefectMatch::Numeric {
             phase: "decode",
@@ -242,6 +293,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("AmdRdna3"),
             driver: Some("MESA_RADV"),
+            device_id: None,
+            integrated: None,
         },
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
@@ -265,6 +318,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("AmdRdna3"),
             driver: Some("AMD_PROPRIETARY"),
+            device_id: None,
+            integrated: None,
         },
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
@@ -303,6 +358,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: None,
             driver: Some("NVIDIA_PROPRIETARY"),
+            device_id: None,
+            integrated: None,
         },
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
@@ -326,6 +383,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: None,
             driver: Some("AMD_OPEN_SOURCE"),
+            device_id: None,
+            integrated: None,
         },
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
@@ -349,6 +408,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_NVK"),
+            device_id: None,
+            integrated: None,
         },
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
@@ -425,6 +486,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("AmdRdna4"),
             driver: Some("MESA_RADV"),
+            device_id: None,
+            integrated: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
@@ -446,6 +509,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("AmdRdna4"),
             driver: Some("MESA_RADV"),
+            device_id: None,
+            integrated: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
@@ -467,6 +532,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_RADV"),
+            device_id: None,
+            integrated: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
@@ -488,6 +555,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_RADV"),
+            device_id: None,
+            integrated: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
@@ -509,6 +578,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("AmdRdna4"),
             driver: Some("MESA_RADV"),
+            device_id: None,
+            integrated: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
@@ -530,6 +601,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("AmdRdna4"),
             driver: Some("MESA_RADV"),
+            device_id: None,
+            integrated: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
@@ -551,6 +624,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_RADV"),
+            device_id: None,
+            integrated: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
@@ -572,6 +647,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_RADV"),
+            device_id: None,
+            integrated: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
@@ -751,6 +828,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: None,
             driver: None,
+            device_id: None,
+            integrated: None,
         },
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
@@ -767,24 +846,15 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     // ── B-PLAN23-S7-FINDINGS P3: gemma3-1b Int8 decode mixes F32 + Int8 on Intel Xe1 (ANV) and
     //    NVIDIA MX550 with a signature unlike RADV's (office-infr, 2026-12-12; the run is in
-    //    docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). The Targeted
-    //    scope is the driver's Xe1 bucket, so every Xe1 ANV part is held to these ceilings; the
-    //    numbers are the RPL-U iGPU's. The MX550 half is the `NvidiaPreTuring` bucket, which is
-    //    every NVIDIA part without the cooperative-matrix extension, not just this card.
+    //    docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). The Xe1 entries are scoped to
+    //    integrated parts (`XE1_IGPU`), so every Xe1 ANV iGPU is held to these ceilings; the
+    //    numbers are the RPL-U iGPU's. The MX550 half is in `MX550`'s scope.
     KnownDefect {
         id: "gemma3-1b-gpu-int8-decode-mixed-xe1",
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("IntelXe1"),
-            driver: Some("INTEL_OPEN_SOURCE_MESA"),
-        },
+        scope: XE1_IGPU,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -797,15 +867,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("IntelXe1"),
-            driver: Some("INTEL_OPEN_SOURCE_MESA"),
-        },
+        scope: XE1_IGPU,
         matcher: DefectMatch::Numeric {
             phase: "decode",
             metric: "kl_max",
@@ -819,15 +881,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("IntelXe1"),
-            driver: Some("INTEL_OPEN_SOURCE_MESA"),
-        },
+        scope: XE1_IGPU,
         matcher: DefectMatch::Numeric {
             phase: "decode",
             metric: "kl_mean",
@@ -842,15 +896,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("IntelXe1"),
-            driver: Some("INTEL_OPEN_SOURCE_MESA"),
-        },
+        scope: XE1_IGPU,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -863,15 +909,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("IntelXe1"),
-            driver: Some("INTEL_OPEN_SOURCE_MESA"),
-        },
+        scope: XE1_IGPU,
         matcher: DefectMatch::Numeric {
             phase: "decode",
             metric: "kl_max",
@@ -886,15 +924,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("IntelXe1"),
-            driver: Some("INTEL_OPEN_SOURCE_MESA"),
-        },
+        scope: XE1_IGPU,
         matcher: DefectMatch::Numeric {
             phase: "decode",
             metric: "kl_mean",
@@ -911,15 +941,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-        },
+        scope: MX550,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -932,15 +954,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-        },
+        scope: MX550,
         matcher: DefectMatch::Numeric {
             phase: "decode",
             metric: "kl_max",
@@ -954,15 +968,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-        },
+        scope: MX550,
         matcher: DefectMatch::Numeric {
             phase: "first",
             metric: "kl_mean",
@@ -976,15 +982,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-        },
+        scope: MX550,
         matcher: DefectMatch::Numeric {
             phase: "first",
             metric: "top1",
@@ -998,15 +996,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-        },
+        scope: MX550,
         matcher: DefectMatch::Numeric {
             phase: "prefill",
             metric: "top1",
@@ -1020,15 +1010,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-        },
+        scope: MX550,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -1041,15 +1023,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-        },
+        scope: MX550,
         matcher: DefectMatch::Numeric {
             phase: "decode",
             metric: "kl_max",
@@ -1063,15 +1037,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-        },
+        scope: MX550,
         matcher: DefectMatch::Numeric {
             phase: "first",
             metric: "kl_mean",
@@ -1085,15 +1051,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-        },
+        scope: MX550,
         matcher: DefectMatch::Numeric {
             phase: "first",
             metric: "top1",
@@ -1107,15 +1065,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-        },
+        scope: MX550,
         matcher: DefectMatch::Numeric {
             phase: "prefill",
             metric: "top1",
@@ -1130,15 +1080,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("IntelXe1"),
-            driver: Some("INTEL_OPEN_SOURCE_MESA"),
-        },
+        scope: XE1_IGPU,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -1153,15 +1095,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-        },
+        scope: MX550,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -1176,15 +1110,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("IntelXe1"),
-            driver: Some("INTEL_OPEN_SOURCE_MESA"),
-        },
+        scope: XE1_IGPU,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -1199,15 +1125,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-        },
+        scope: MX550,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -1223,15 +1141,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("IntelXe1"),
-            driver: Some("INTEL_OPEN_SOURCE_MESA"),
-        },
+        scope: XE1_IGPU,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "Int8/b32-two-code"],
@@ -1246,15 +1156,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("IntelXe1"),
-            driver: Some("INTEL_OPEN_SOURCE_MESA"),
-        },
+        scope: XE1_IGPU,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "Int8/b32-two-code"],
@@ -1269,15 +1171,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("IntelXe1"),
-            driver: Some("INTEL_OPEN_SOURCE_MESA"),
-        },
+        scope: XE1_IGPU,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "Int8/b32", "Int8/b32-two-code"],
@@ -1294,15 +1188,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-MROW-MAX-OUT-F-TAIL-MIXED",
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("IntelXe1"),
-            driver: Some("INTEL_OPEN_SOURCE_MESA"),
-        },
+        scope: XE1_IGPU,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "Int8/b32", "Int8/b32-two-code"],
@@ -1320,15 +1206,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-        },
+        scope: MX550,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "Int8/b32"],
@@ -1343,15 +1221,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-        },
+        scope: MX550,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "Int8/b32"],
@@ -1366,15 +1236,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-        },
+        scope: MX550,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "Int8/b32"],
@@ -1391,15 +1253,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-MROW-MAX-OUT-F-TAIL-MIXED",
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
         config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-        },
+        scope: MX550,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "Int8/b32"],

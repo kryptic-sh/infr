@@ -36,6 +36,8 @@ fn run(seed: u32) -> ForcedLogits {
         coopmat_fresh_acc: false,
         device_arch: None,
         device_driver: None,
+        device_id: None,
+        device_integrated: None,
         routing: Some(Routing {
             layers: vec![1, 3],
             n_used: 1,

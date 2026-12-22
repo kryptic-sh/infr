@@ -3742,8 +3742,7 @@ prompt 1 prefill tail of Qwen3-0.6B, Qwen3-1.7B and Qwen3.5-0.8B. The
 `*-gpu-ub32-int8-prefill-mixed-*` entries in
 `crates/infr-llama/src/tolerance/known_defects/defects.rs` hold the observed
 sets as bookkeeping, not a fix; the `gemma3-1b-*int8-decode-mixed-*` entries are
-filed under `B-PLAN23-S7-FINDINGS`. The qwen entries' scopes are wider than the
-rows (`B-DEVICE-SCOPE-BY-DEVICE-ID`). The int8 build of the GEMV
+filed under `B-PLAN23-S7-FINDINGS`. The int8 build of the GEMV
 (`gemv.kq_warp_act = exp_int8`) clears the mix but is experimental: it fails
 gemma3's accuracy and buys no speed there (`docs/kernel-tuning.md`,
 `B-EXP-KQ-WARP-INT8`).
@@ -3914,11 +3913,13 @@ LM head (`out_f` 103424). It fails `mmv_gate` on `mmv_mrow.max_out_f`
 (`Vulkan0`): a run with `INFR_TUNE=mmv_mrow.max_out_f=1000000` on main
 `04ab732c`, `INFR_TOL_REFCACHE=on`, reported that cell's prefill as Int8 only
 and passed with 0 UNEXPECTED. The ceiling is deliberate (it keeps vocab-sized
-heads off the int8 multi-row GEMV), not a device row, so every device in the
-bucket mixes. Not run on the MX550 with the ceiling lifted. The
+heads off the int8 multi-row GEMV). It is a shared default, not a device row, so
+other cards in the bucket are expected to mix too (unmeasured). The
 `ernie-0.3b-q4-gpu-ub32-int8-prefill-mixed-xe1` and `-mx550` entries in
-`crates/infr-llama/src/tolerance/known_defects/defects.rs` hold the cells until
-this is decided.
+`crates/infr-llama/src/tolerance/known_defects/defects.rs` are held to
+integrated Xe1 under ANV and to the MX550 until this is decided; the Xe1's exact
+set also needs the integrated-only `gemm.mmq_lo` row. Not run on the MX550 with
+the ceiling lifted.
 
 **Decision it waits on:**
 
@@ -9217,25 +9218,6 @@ What would close it: either a prompt list on `Numeric`, or a ceiling expressed
 relative to each row's own limit instead of an absolute value. Either way, the
 stale check must still fire per prompt. Found by the review of the ERNIE-Q4
 RDNA3 entries; not changed there because it touches every entry.
-
-### B-DEVICE-SCOPE-BY-DEVICE-ID — known-defect scopes are wider than the tuning rows they describe (2026-12-20)
-
-**Tag:** tolerance · known defects · shared code
-
-The gemma3 `-xe1` and `-mx550` known-defect entries, the qwen35 `kq_warp` decode
-entries and the Qwen `gpu-ub32` prefill-tail entries
-(`B-QWEN35-KQ-WARP-DECODE-MIXED`) describe tuning rows that match only the
-MX550's device id and an integrated Xe1. Their `DeviceScope` can name only an
-architecture bucket and a driver (`NvidiaPreTuring`, Xe1 under ANV), which is
-wider. A device in the same bucket without the row (a GTX 1650, say) does not
-mix, so those entries would report STALE there and fail `forced::settle`. No
-machine we run is in that gap. The ERNIE prefill-tail entries
-(`B-MROW-MAX-OUT-F-TAIL-MIXED`) are not in it: their cause is the shared
-`mmv_mrow.max_out_f` ceiling, not a row, so the whole bucket mixes.
-
-The work: give `DeviceScope::Targeted` a device-id and an integrated/discrete
-field, matched from `RunEnv`, and narrow these entries with them. This is shared
-code, so the orchestrator sequences it.
 
 ### B-INT8-FLOOR-GPU-SPREAD — the order floor cannot cover the int8 GEMV's own valid lane layouts (2026-12-19)
 

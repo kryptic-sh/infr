@@ -767,6 +767,8 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
         has_i8_dot: true,
         arch: Some("AmdRdna3"),
         driver: Some("AMD_PROPRIETARY".into()),
+        device_id: None,
+        integrated: None,
     };
     let rdna4 = RunEnv {
         has_f16_coopmat: true,
@@ -776,6 +778,8 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
         has_i8_dot: true,
         arch: Some("AmdRdna4"),
         driver: Some("MESA_RADV".into()),
+        device_id: None,
+        integrated: None,
     };
     let pass_clean = evaluate_prompt(&clean_report, &scores, &scores, None, None);
     let rep_xe1 = evaluate_default_run(
@@ -860,6 +864,8 @@ fn office_xe1_env() -> RunEnv {
         has_i8_dot: true,
         arch: Some("IntelXe1"),
         driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
+        device_id: Some(0xa721),
+        integrated: Some(true),
     }
 }
 
@@ -873,6 +879,8 @@ fn office_mx550_env() -> RunEnv {
         has_i8_dot: true,
         arch: Some("NvidiaPreTuring"),
         driver: Some("NVIDIA_PROPRIETARY".into()),
+        device_id: Some(0x1f9f),
+        integrated: Some(false),
     }
 }
 
@@ -1081,10 +1089,10 @@ fn the_ub32_tail_mixed_prefill_is_accounted_for_on_the_office_machine() {
     }
 }
 
-/// The office-infr entries are keyed to their own hardware. Widening one scope — to `Any`,
-/// or by dropping `coopmat`/`arch`/`driver` — would excuse the same mixing on a device whose
-/// cells the replay test does not replay, where the live gate only logs an unexpected line.
-/// Every new entry must apply to its own device and to none of the foreign ones.
+/// The office-infr entries are keyed to their own hardware. Widening one scope — to `Any`, or by
+/// dropping `coopmat`/`arch`/`driver`/`integrated`/`device_id` — would excuse the same mixing on a
+/// device whose cells the replay test does not replay, where the live gate only logs an unexpected
+/// line. Every new entry must apply to its own device and to none of the foreign ones.
 #[test]
 fn the_office_machine_entries_stay_scoped_to_their_devices() {
     let xe1 = office_xe1_env();
@@ -1102,6 +1110,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 has_i8_dot: true,
                 arch: Some("AmdRdna3"),
                 driver: Some("MESA_RADV".into()),
+                device_id: None,
+                integrated: None,
             },
         ),
         (
@@ -1114,6 +1124,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 has_i8_dot: true,
                 arch: Some("AmdRdna2"),
                 driver: Some("MESA_RADV".into()),
+                device_id: None,
+                integrated: None,
             },
         ),
         (
@@ -1126,6 +1138,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 has_i8_dot: true,
                 arch: Some("AmdRdna3"),
                 driver: Some("AMD_PROPRIETARY".into()),
+                device_id: None,
+                integrated: None,
             },
         ),
         (
@@ -1138,6 +1152,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 has_i8_dot: true,
                 arch: Some("AmdRdna4"),
                 driver: Some("MESA_RADV".into()),
+                device_id: None,
+                integrated: None,
             },
         ),
         (
@@ -1150,6 +1166,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 has_i8_dot: true,
                 arch: Some("IntelXe2"),
                 driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
+                device_id: None,
+                integrated: None,
             },
         ),
         (
@@ -1162,6 +1180,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 has_i8_dot: true,
                 arch: Some("IntelXe1"),
                 driver: Some("INTEL_PROPRIETARY_WINDOWS".into()),
+                device_id: None,
+                integrated: None,
             },
         ),
         (
@@ -1174,6 +1194,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 has_i8_dot: true,
                 arch: Some("NvidiaAmpere"),
                 driver: Some("NVIDIA_PROPRIETARY".into()),
+                device_id: None,
+                integrated: None,
             },
         ),
     ];
@@ -1184,6 +1206,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
             i8_dot,
             arch,
             driver,
+            device_id,
+            integrated,
             ..
         } = defect.scope
         else {
@@ -1194,8 +1218,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
             continue;
         }
         checked += 1;
-        // The arch+driver pair is what keys these entries to a device: a dropped field
-        // silently widens the entry to a whole vendor, which no live run here would show.
+        // The device id or the integrated flag is what keys these entries to a device: a dropped
+        // field silently widens the entry to its whole bucket, which no live run here would show.
         assert_eq!(
             coopmat,
             Some(false),
@@ -1204,6 +1228,21 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
         );
         assert!(i8_dot.is_some(), "{} must keep its i8_dot class", defect.id);
         assert!(driver.is_some(), "{} must keep its driver", defect.id);
+        if arch == "IntelXe1" {
+            assert_eq!(
+                (device_id, integrated),
+                (None, Some(true)),
+                "{} must stay on integrated parts",
+                defect.id
+            );
+        } else {
+            assert_eq!(
+                (device_id, integrated),
+                (Some(0x1f9f), None),
+                "{} must stay on the MX550",
+                defect.id
+            );
+        }
         let own = if arch == "IntelXe1" { &xe1 } else { &mx550 };
         assert!(
             defect.scope.matches(own),
@@ -1220,6 +1259,110 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
         }
     }
     assert_eq!(checked, 28, "every office-infr entry must be checked");
+}
+
+/// A discrete Xe1 under ANV and a second `NvidiaPreTuring` card share a bucket and a driver with
+/// the office machine's GPUs but take none of the rows that name those, so none of the narrowed
+/// entries applies and a clean run reports none of them stale.
+#[test]
+fn the_narrowed_entries_leave_other_cards_in_the_bucket_alone() {
+    // Arc Alchemist and GTX 1650 device ids.
+    let arc = RunEnv {
+        device_id: Some(0x56a0),
+        integrated: Some(false),
+        ..office_xe1_env()
+    };
+    let gtx = RunEnv {
+        device_id: Some(0x1f82),
+        ..office_mx550_env()
+    };
+    let narrowed: Vec<&KnownDefect> = KNOWN_DEFECTS
+        .iter()
+        .filter(|d| {
+            (d.scope.matches(&office_xe1_env()) || d.scope.matches(&office_mx550_env()))
+                && matches!(
+                    d.scope,
+                    DeviceScope::Targeted {
+                        arch: Some("IntelXe1" | "NvidiaPreTuring"),
+                        ..
+                    }
+                )
+        })
+        .collect();
+    assert_eq!(narrowed.len(), 28, "every narrowed entry must be checked");
+    for defect in &narrowed {
+        for env in [&arc, &gtx] {
+            assert!(!defect.scope.matches(env), "{} on {env:?}", defect.id);
+        }
+    }
+
+    let clean = || {
+        let pass = || ShadowVerdict::Pass {
+            phases: Vec::new(),
+            routing: None,
+        };
+        [(0, pass()), (1, pass()), (2, pass())]
+    };
+    let stale = |model: &str, config: &str, env: &RunEnv| -> Vec<&'static str> {
+        evaluate_default_run(model, config, env, &clean(), &[])
+            .stale_defects
+            .iter()
+            .map(|d| d.id)
+            .collect()
+    };
+    let none: [&str; 0] = [];
+    for config in ["gpu", "gpu-ub32"] {
+        for model in [
+            "Qwen3-0.6B-Q4_K_M.gguf",
+            "Qwen3-1.7B-Q4_K_M.gguf",
+            "Qwen3.5-0.8B-Q4_K_M.gguf",
+            "gemma-3-1b-it-Q4_K_M.gguf",
+            "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
+        ] {
+            for env in [&arc, &gtx] {
+                assert_eq!(
+                    stale(model, config, env),
+                    none,
+                    "{model} {config} on {env:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A run whose device id or integrated fact is unknown matches no scope that names it.
+#[test]
+fn an_unknown_device_fact_matches_no_scope_that_names_one() {
+    let unknown_id = RunEnv {
+        device_id: None,
+        ..office_mx550_env()
+    };
+    let unknown_kind = RunEnv {
+        integrated: None,
+        ..office_xe1_env()
+    };
+    let (mut by_id, mut by_kind) = (0, 0);
+    for defect in KNOWN_DEFECTS {
+        let DeviceScope::Targeted {
+            device_id,
+            integrated,
+            ..
+        } = defect.scope
+        else {
+            continue;
+        };
+        if device_id.is_some() {
+            by_id += 1;
+            assert!(defect.scope.matches(&office_mx550_env()), "{}", defect.id);
+            assert!(!defect.scope.matches(&unknown_id), "{}", defect.id);
+        }
+        if integrated.is_some() {
+            by_kind += 1;
+            assert!(defect.scope.matches(&office_xe1_env()), "{}", defect.id);
+            assert!(!defect.scope.matches(&unknown_kind), "{}", defect.id);
+        }
+    }
+    assert!(by_id > 0 && by_kind > 0, "no scope names a device fact");
 }
 
 /// Replays `verdicts` of one `(model, config)` run through the real table and asserts every
@@ -1335,6 +1478,8 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
         has_i8_dot: true,
         arch: Some("AmdRdna4"),
         driver: Some("MESA_RADV".into()),
+        device_id: None,
+        integrated: None,
     };
     let bonsai = "Bonsai-1.7B-Q1_0.gguf";
     let ernie = "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf";
@@ -1537,6 +1682,8 @@ fn the_lfm3_q4_first_kl_mean_cells_follow_the_fresh_acc_setting() {
         has_i8_dot: true,
         arch: Some("AmdRdna4"),
         driver: Some("MESA_RADV".into()),
+        device_id: None,
+        integrated: None,
     };
     let model = "LFM3-1.7B-Q4_K_M.gguf";
     let verdict = |failures| ShadowVerdict::Fail {
@@ -1645,6 +1792,8 @@ fn the_synthetic_f16_tail_conflict_follows_the_float_coopmat_setting() {
         has_i8_dot: true,
         arch: Some(arch),
         driver: Some(driver.into()),
+        device_id: None,
+        integrated: None,
     };
     for (label, env) in [
         ("RDNA3 XTX RADV", env(true, true, "AmdRdna3", "MESA_RADV")),
@@ -1682,6 +1831,8 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
         has_i8_dot: i8_dot,
         arch: Some(arch),
         driver: Some(driver.into()),
+        device_id: None,
+        integrated: None,
     };
     // The shipped RDNA4 RADV run: the `radv-rdna4-coopmat-fresh-acc` row has fresh accumulators on.
     let own = RunEnv {
@@ -1879,6 +2030,8 @@ fn the_qwen3_tail_conflict_entries_cover_their_classes() {
         has_i8_dot: true,
         arch: Some(arch),
         driver: Some(driver.into()),
+        device_id: None,
+        integrated: None,
     };
     let rdna4_radv = env(true, "AmdRdna4", "MESA_RADV");
     for f in &families {
@@ -1964,6 +2117,8 @@ fn the_exl3_tail_conflict_entries_cover_every_coopmat_class_but_rdna4_radv() {
         has_i8_dot: true,
         arch: Some(arch),
         driver: Some(driver.into()),
+        device_id: None,
+        integrated: None,
     };
     let applies = |env: &RunEnv| {
         KNOWN_DEFECTS

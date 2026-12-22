@@ -404,9 +404,11 @@ alone, at a 64-wide subgroup:
   order 35, adjacent tree 0, halving tree 32.
 - `quant_q8_lo`: all 64 blocks equal the emulation.
 
-That run was made before the reading was filed: the rerun with it filed, on that
-card, is owed. As for RDNA2, that other RDNA4 parts, other Mesa versions and the
-other subgroup width compute the same is assumed, not measured.
+That run was made before the reading was filed. With it filed (`1013c600`, the
+same card and day), the GEMV test checked all 38 builds, none differing, the
+block-sum test passed, and so did `gpu_emulated_reference`. As for RDNA2, that
+other RDNA4 parts, other Mesa versions and the other subgroup width compute the
+same is assumed, not measured.
 
 **Why the int8 family's own cases do not see the contraction.**
 `int8_mmv_matches_its_emulation` holds an output to an f64 reference within a

@@ -257,9 +257,9 @@ with a measured reading and dropped the second. The GPU report test,
 (`crates/infr-llama/tests/gpu_emulated_reference.rs`), checks a descriptor on
 every `native_mmv_mrow` kernel of ERNIE's decode on RDNA2, RDNA3 and RDNA4. It
 passes on Raphael and the XTX with their measured readings (RADV, Mesa 26.3.2,
-2026-12-23); its run on the RX 9060 XT, against RDNA4's, is owed. The slice
-edits crates in `REFERENCE_CRATES` (`infr-core`, `infr-cpu`), so every cached
-reference misses again.
+2026-12-23); it passed on the RX 9060 XT, against RDNA4's, at `1013c600`. The
+slice edits crates in `REFERENCE_CRATES` (`infr-core`, `infr-cpu`), so every
+cached reference misses again.
 
 **S0c, the kernel inventory.** Run the four binding cells on both devices under
 the three layouts, each in its own mode, and list every kernel each phase
@@ -336,8 +336,9 @@ sum, element order).
 
 Verified on both cards (RADV, Mesa 26.3.2, 2026-12-23): the per-kernel and
 block-sum tests pass with each reading filed, `RAN 38 of 38` on each. RDNA4's
-reading under RADV, S6's part for these GEMVs, is filed too; on the RX 9060 XT
-the per-kernel rerun with it filed and the ERNIE and gemma3 gates are owed.
+reading under RADV, S6's part for these GEMVs, is filed too; the per-kernel
+tests pass with it filed on the RX 9060 XT, whose ERNIE and gemma3 gates are
+owed.
 
 The cells, re-measured at the default layout, are in
 `docs/testing/gpu-tolerance.md`, "What computing the int8 Linears in the GPU's

@@ -10,6 +10,7 @@ use ash::vk;
 use infr_core::{backend::BufferUsage, error::Result, Backend};
 
 use super::{as_vk_buf, be, VulkanBackend};
+use crate::spec::{Constants, KernelParams, Shape};
 
 /// Cached, reusable compute objects for one kernel. All fields are Vulkan handles (Copy).
 #[derive(Clone, Copy)]
@@ -32,6 +33,10 @@ pub(crate) struct ComputeKernel {
     /// The subgroup pin the pipeline was created with, so a `DISPATCH_BASE` twin
     /// ([`VulkanBackend::dispatch_base_pipeline`]) is created the same way.
     pub pin: Option<SubgroupPin>,
+    /// With `name`, the kernel cache's key.
+    pub params: Option<KernelParams>,
+    /// What the pipeline was specialized with besides the pin: the twin takes it too.
+    pub constants: Constants,
     /// The shader declares `gl_NumWorkGroups` (`spirv::reads_num_workgroups`): its grid may then
     /// be cut into ranges only under a convention the op states (`work::Split::WideGrid`).
     pub reads_num_workgroups: bool,
@@ -51,7 +56,7 @@ fn hash_spv(spv: &[u32]) -> u64 {
 pub(crate) const WAVE64_SPEC_ID: u32 = 1000;
 
 /// The subgroup width the wave64 path pins every pipeline to.
-const WAVE64_WIDTH: u32 = 64;
+pub(crate) const WAVE64_WIDTH: u32 = 64;
 
 /// What `rope_angle.glsl`'s `rope_sincos` may be off by, absolute, from the sine and cosine of
 /// its f32 angle over the rope domain: [`tests::rope_angle_matches_f64`] derives it and holds the
@@ -106,7 +111,7 @@ pub(crate) fn try_make_compute_kernel(
     spv: &[u32],
     n_buf: usize,
     push_size: u32,
-    required_sg: Option<u32>,
+    shape: impl Into<Shape>,
     push_descriptor: bool,
     limits: crate::caps::KernelLimits,
     rte_f16: bool,
@@ -116,8 +121,13 @@ pub(crate) fn try_make_compute_kernel(
     // block here was sized against that floor by inspection. Checked before the layout is built so
     // an oversize block names itself instead of surfacing as a driver-side VUID.
     crate::caps::check_push_constant_size(name, push_size, limits.push_constants).map_err(be)?;
-    // Same for the workgroup size baked into the module.
-    crate::caps::check_kernel_workgroup(name, spv, &limits).map_err(be)?;
+    // Same for the workgroup size the module runs, as specialized.
+    let shape = shape.into();
+    let constants = shape.constants(wave64, spv);
+    crate::spec::check_constants_supplied(spv, &constants)
+        .map_err(|e| be(format!("kernel {name:?}: {e}")))?;
+    let pin = shape.pin(wave64, spv);
+    crate::caps::check_kernel_workgroup(name, spv, shape, wave64, &limits).map_err(be)?;
     // `spv` itself stays the kernel's identity (`spv_hash` below): the patch is a function of the
     // module and the device, so the same `spv` always builds the same pipeline here.
     let rte_patched = rte_f16.then(|| crate::spirv::with_rte_f16(spv)).flatten();
@@ -182,7 +192,6 @@ pub(crate) fn try_make_compute_kernel(
         }
     };
 
-    let pin = subgroup_pin(required_sg, wave64, crate::spirv::local_size(spv));
     // Everything built so far, for the error paths below (nothing else may return early past here
     // without releasing them).
     let undo = |device: &ash::Device| unsafe {
@@ -196,7 +205,7 @@ pub(crate) fn try_make_compute_kernel(
         shader,
         pipeline_layout,
         pin,
-        wave64,
+        &constants,
         vk::PipelineCreateFlags::empty(),
     ) {
         Ok(p) => p,
@@ -256,6 +265,8 @@ pub(crate) fn try_make_compute_kernel(
         push_size,
         spv_hash: hash_spv(spv),
         pin,
+        params: shape.params(),
+        constants,
         reads_num_workgroups: crate::spirv::reads_num_workgroups(spv),
     })
 }
@@ -274,16 +285,16 @@ fn twin_pipeline(
     }
 }
 
-/// Create one compute pipeline of `shader` under `layout`: the wave64 specialization when
-/// `wave64`, the subgroup `pin`, and `flags`. Shared by a kernel's own pipeline and its
-/// `DISPATCH_BASE` twin, so the two can only differ by `flags`.
+/// Create one compute pipeline of `shader` under `layout`: specialized with `constants`
+/// (`(constant_id, value)`, [`Shape::constants`]), the subgroup `pin`, and `flags`. Shared by a
+/// kernel's own pipeline and its `DISPATCH_BASE` twin, so the two can only differ by `flags`.
 fn create_pipeline(
     device: &ash::Device,
     pcache: vk::PipelineCache,
     shader: vk::ShaderModule,
     layout: vk::PipelineLayout,
     pin: Option<SubgroupPin>,
-    wave64: bool,
+    constants: &[(u32, u32)],
     flags: vk::PipelineCreateFlags,
 ) -> std::result::Result<vk::Pipeline, vk::Result> {
     let entry = c"main";
@@ -293,16 +304,26 @@ fn create_pipeline(
         .stage(vk::ShaderStageFlags::COMPUTE)
         .module(shader)
         .name(entry);
-    let w64_entry = vk::SpecializationMapEntry::default()
-        .constant_id(WAVE64_SPEC_ID)
-        .offset(0)
-        .size(std::mem::size_of::<vk::Bool32>());
-    let w64_data = vk::TRUE.to_ne_bytes();
-    let w64_spec = vk::SpecializationInfo::default()
-        .map_entries(std::slice::from_ref(&w64_entry))
-        .data(&w64_data);
-    if wave64 {
-        stage = stage.specialization_info(&w64_spec);
+    // Every constant is one 32-bit word, a `bool` as a `VkBool32`.
+    let entries: Vec<vk::SpecializationMapEntry> = constants
+        .iter()
+        .enumerate()
+        .map(|(i, &(id, _))| {
+            vk::SpecializationMapEntry::default()
+                .constant_id(id)
+                .offset((i * std::mem::size_of::<u32>()) as u32)
+                .size(std::mem::size_of::<u32>())
+        })
+        .collect();
+    let data: Vec<u8> = constants
+        .iter()
+        .flat_map(|&(_, v)| v.to_ne_bytes())
+        .collect();
+    let spec = vk::SpecializationInfo::default()
+        .map_entries(&entries)
+        .data(&data);
+    if !constants.is_empty() {
+        stage = stage.specialization_info(&spec);
     }
     if let Some(pin) = pin {
         req_sz = req_sz.required_subgroup_size(pin.size);
@@ -412,7 +433,7 @@ impl VulkanBackend {
         n_buf: usize,
         push_size: u32,
     ) -> ComputeKernel {
-        self.kernel_inner(name, spv, n_buf, push_size, None)
+        self.kernel_inner(name, spv, n_buf, push_size, Shape::Driver)
     }
 
     /// Like `kernel`, but pins the pipeline's subgroup size (coopmat needs wave32 on RDNA3).
@@ -431,15 +452,28 @@ impl VulkanBackend {
             spv,
             n_buf,
             push_size,
-            (sg_size > 0).then_some(sg_size),
+            (sg_size > 0).then_some(sg_size).into(),
         )
     }
 
-    /// Shared fetch-or-build for [`Self::kernel`]/[`Self::kernel_sg`]. The build runs UNDER the
-    /// cache lock so exactly one thread compiles a given `name` on concurrent first use — the old
-    /// lock→get→unlock→compile→lock→insert had two racing threads both build the full
-    /// shader+pipeline+pool and the second `insert` overwrite (and leak for process life) the
-    /// first's Vulkan objects.
+    /// Like `kernel`, for a `params.glsl` kernel specialized to `params`. Each value of `params`
+    /// is its own pipeline in the cache.
+    pub(crate) fn kernel_params(
+        &self,
+        name: &'static str,
+        spv: &[u32],
+        n_buf: usize,
+        push_size: u32,
+        params: KernelParams,
+    ) -> ComputeKernel {
+        self.kernel_inner(name, spv, n_buf, push_size, Shape::Params(params))
+    }
+
+    /// Shared fetch-or-build for [`Self::kernel`], [`Self::kernel_sg`] and
+    /// [`Self::kernel_params`]. The build runs UNDER the cache lock so exactly one thread compiles
+    /// a given `name` on concurrent first use — the old lock→get→unlock→compile→lock→insert had
+    /// two racing threads both build the full shader+pipeline+pool and the second `insert`
+    /// overwrite (and leak for process life) the first's Vulkan objects.
     ///
     /// A build that fails still panics (this surface is infallible until B98 threads a `Result`
     /// through), but only after the lock is released: a panic while holding it would poison the
@@ -451,10 +485,10 @@ impl VulkanBackend {
         spv: &[u32],
         n_buf: usize,
         push_size: u32,
-        required_sg: Option<u32>,
+        shape: Shape,
     ) -> ComputeKernel {
         let mut map = self.shared.kernels.lock().unwrap();
-        let cached = map.get(name).copied();
+        let cached = map.get(name).and_then(|m| m.get(&shape.params())).copied();
         let built = cached.is_none();
         let k = match cached {
             Some(k) => k,
@@ -465,7 +499,7 @@ impl VulkanBackend {
                 spv,
                 n_buf,
                 push_size,
-                required_sg,
+                shape,
                 self.shared.push_descriptor.is_some(),
                 self.kernel_limits(),
                 self.shared
@@ -473,7 +507,11 @@ impl VulkanBackend {
                     .load(std::sync::atomic::Ordering::Relaxed),
                 self.shared.wave64,
             ) {
-                Ok(k) => *map.entry(name).or_insert(k),
+                Ok(k) => *map
+                    .entry(name)
+                    .or_default()
+                    .entry(shape.params())
+                    .or_insert(k),
                 Err(e) => {
                     drop(map);
                     panic!(
@@ -489,8 +527,9 @@ impl VulkanBackend {
             // builds' kernel sets can be compared (`RUST_LOG=infr_vulkan::kernels=debug`).
             tracing::debug!(
                 target: "infr_vulkan::kernels",
-                "kernel built: {name} sg={} n_buf={n_buf} push={push_size}",
-                required_sg.map_or_else(|| "-".to_string(), |s| s.to_string()),
+                "kernel built: {name} sg={} n_buf={n_buf} push={push_size} params={:?}",
+                k.pin.map_or_else(|| "-".to_string(), |p| p.size.to_string()),
+                shape.params(),
             );
             self.shared.persist_pipeline_cache(); // new pipeline -> debounced disk save
         } else {
@@ -519,12 +558,13 @@ impl VulkanBackend {
 
     /// The twin of `k`'s pipeline created with `VK_PIPELINE_CREATE_DISPATCH_BASE_BIT`, which
     /// `vkCmdDispatchBase` with a non-zero base requires: the same shader module, layout,
-    /// specialization and subgroup pin, so it runs the same code. Built on first use and cached
-    /// by kernel name; only a dispatch the work bound cuts into ranges ever asks for one, so a
-    /// device that never cuts creates none and its kernels' own pipelines are untouched.
+    /// specialization and subgroup pin, so it runs the same code. Built on first use and cached by
+    /// kernel name and parameters; only a dispatch the work bound cuts into ranges ever asks for
+    /// one, so a device that never cuts creates none and its kernels' own pipelines are untouched.
     pub(crate) fn dispatch_base_pipeline(&self, k: &ComputeKernel) -> Result<vk::Pipeline> {
+        let key = (k.name, k.params);
         let mut map = self.shared.base_pipelines.lock().unwrap();
-        if let Some(&p) = map.get(k.name) {
+        if let Some(&p) = map.get(&key) {
             return Ok(p);
         }
         let built = create_pipeline(
@@ -533,11 +573,11 @@ impl VulkanBackend {
             k.shader,
             k.pipeline_layout,
             k.pin,
-            self.shared.wave64,
+            &k.constants,
             vk::PipelineCreateFlags::DISPATCH_BASE,
         );
         let p = twin_pipeline(k.name, built)?;
-        map.insert(k.name, p);
+        map.insert(key, p);
         drop(map);
         self.shared.persist_pipeline_cache();
         Ok(p)
@@ -875,11 +915,13 @@ pub(crate) mod tests {
                                   (a cluster-32 twin under VW_HALVES), then allow its opcode here";
         // Kernels written for any subgroup width, read for it: `moe_topk.comp` reduces with
         // subgroupMax/Min, picks a lane with subgroupElect and walks `gl_NumSubgroups` partials,
-        // none of which assumes 32 lanes; `wave64_probe.comp` reads the real subgroups on purpose;
+        // none of which assumes 32 lanes; `wave64_probe.comp` and `spec_probe.comp` read the real
+        // subgroups on purpose;
         // `native_bf16_sgrot*` / `native_mrow_bf16_sgrot` reduce with a `subgroupRotate` butterfly
         // over `gl_SubgroupSize` and walk `gl_NumSubgroups` partials (handling 8/16/32/64 natively).
         const WIDTH_AGNOSTIC: &[&str] = &[
             "moe_topk",
+            "spec_probe",
             "wave64_probe",
             "native_bf16_sgrot",
             "native_mrow_bf16_sgrot",
@@ -962,7 +1004,10 @@ pub(crate) mod tests {
                 agnostic += 1;
                 continue;
             }
-            let local = crate::spirv::local_size(&spv)
+            // A `params.glsl` module runs `W64` only at the emulated width: a wider one is native
+            // there, with `W64` off (`crate::spec::Shape::constants`).
+            let emulated = [(crate::spec::SG_SPEC_ID, crate::spec::EMULATED_WIDTH)];
+            let local = crate::spirv::local_size_with(&spv, &emulated)
                 .unwrap_or_else(|| panic!("{name}: no readable LocalSize"));
             let invocations: u32 = local.iter().product();
             assert!(

@@ -12,6 +12,7 @@
 
 use infr_core::{COOPMAT_TILE_16, COOPMAT_TILE_8};
 
+use crate::spec::Shape;
 use ash::vk;
 
 // ── cooperative-matrix tile selection ────────────────────────────────────────────────────────────
@@ -894,46 +895,61 @@ pub(crate) struct KernelLimits {
     /// batched-MoE expert GEMMs, whose grid cannot be split (`Recorder::expert_grid_x_or_refuse`);
     /// `Recorder::dispatch_wide` still splits at the guaranteed minimum.
     pub(crate) workgroup_count_x: u32,
+    /// `maxComputeWorkgroupSubgroups`: a pipeline that pins a width runs at most this many
+    /// subgroups a workgroup. 0 where the driver reports none (which without subgroup size
+    /// control is where nothing is pinned); no value can be true there, so nothing is checked
+    /// against it.
+    pub(crate) workgroup_subgroups: u32,
 }
 
 impl KernelLimits {
-    pub(crate) fn of(limits: &ash::vk::PhysicalDeviceLimits) -> Self {
+    pub(crate) fn of(limits: &ash::vk::PhysicalDeviceLimits, workgroup_subgroups: u32) -> Self {
         Self {
             push_constants: limits.max_push_constants_size,
             workgroup_invocations: limits.max_compute_work_group_invocations,
             workgroup_size: limits.max_compute_work_group_size,
             workgroup_count_x: limits.max_compute_work_group_count[0],
+            workgroup_subgroups,
         }
     }
 
-    /// Whether a kernel built from `spv` passes [`check_kernel_workgroup`] on this device. A caller
-    /// choosing between a wide kernel and a narrower drop-in asks THIS, so the choice and the
-    /// pipeline-build refusal cannot disagree.
-    pub(crate) fn admits(&self, spv: &[u32]) -> bool {
-        check_kernel_workgroup("", spv, self).is_ok()
+    /// Whether the pipeline `shape` makes of `spv` passes [`check_kernel_workgroup`] on this
+    /// device. A caller choosing between a wide kernel and a narrower drop-in asks THIS, with the
+    /// shape and `wave64` the build will be given, so the choice and the pipeline-build refusal
+    /// cannot disagree.
+    pub(crate) fn admits(&self, spv: &[u32], shape: Shape, wave64: bool) -> bool {
+        check_kernel_workgroup("", spv, shape, wave64, self).is_ok()
     }
 }
 
-/// [`check_workgroup_size`] over the workgroup `spv` declares. A module with no literal `LocalSize`
-/// passes (no shader here lacks one — `spirv::tests` asserts it — so this skips nothing real).
+/// [`check_workgroup_size`] over the workgroup `spv` runs as `shape` specializes it, at the width
+/// `shape` pins it to (on the wave64 path that is not the width asked for). A module with no
+/// readable local size passes (no shader here lacks one — `spirv::tests` asserts it — so this
+/// skips nothing real).
 pub(crate) fn check_kernel_workgroup(
     name: &str,
     spv: &[u32],
+    shape: Shape,
+    wave64: bool,
     limits: &KernelLimits,
 ) -> Result<(), String> {
-    match crate::spirv::local_size(spv) {
-        Some(local) => check_workgroup_size(name, local, limits),
+    let pinned = shape.pin(wave64, spv).map(|p| p.size);
+    match crate::spirv::local_size_with(spv, &shape.constants(wave64, spv)) {
+        Some(local) => check_workgroup_size(name, local, pinned, limits),
         None => Ok(()),
     }
 }
 
 /// Refuse a kernel whose workgroup (its SPIR-V `LocalSize`) exceeds this device's
-/// `maxComputeWorkGroupSize` in any dimension or `maxComputeWorkGroupInvocations` in total. The
-/// sizes are baked into the SPIR-V at build time, so a device below them cannot run that kernel at
-/// all; this names the kernel and the limit instead of building a pipeline the spec forbids.
+/// `maxComputeWorkGroupSize` in any dimension or `maxComputeWorkGroupInvocations` in total, or
+/// one `pinned` to a subgroup width that exceeds that width times `maxComputeWorkgroupSubgroups`.
+/// The sizes are fixed by the time the pipeline is built, so a device below them cannot run that
+/// kernel at all; this names the kernel and the limit instead of building a pipeline the spec
+/// forbids.
 pub(crate) fn check_workgroup_size(
     name: &str,
     local: [u32; 3],
+    pinned: Option<u32>,
     limits: &KernelLimits,
 ) -> Result<(), String> {
     for (axis, (have, max)) in ["x", "y", "z"]
@@ -954,6 +970,16 @@ pub(crate) fn check_workgroup_size(
              maxComputeWorkGroupInvocations is {}",
             limits.workgroup_invocations
         ));
+    }
+    if let Some(width) = pinned.filter(|_| limits.workgroup_subgroups > 0) {
+        let max = u64::from(width) * u64::from(limits.workgroup_subgroups);
+        if total > max {
+            return Err(format!(
+                "kernel {name:?} has {total} invocations per workgroup pinned to {width} lanes, \
+                 but this device's maxComputeWorkgroupSubgroups is {} ({max} invocations)",
+                limits.workgroup_subgroups
+            ));
+        }
     }
     Ok(())
 }
@@ -993,6 +1019,9 @@ pub(crate) struct SubgroupProbe {
     pub operations: vk::SubgroupFeatureFlags,
     /// `VkPhysicalDeviceSubgroupProperties::supportedStages`.
     pub stages: vk::ShaderStageFlags,
+    /// `VkPhysicalDeviceSubgroupSizeControlProperties::requiredSubgroupSizeStages` (empty without
+    /// size control): a width can be pinned only in a stage listed here.
+    pub required_size_stages: vk::ShaderStageFlags,
 }
 
 /// How the kernels' 32-lane subgroup arithmetic is met on a device.
@@ -1035,7 +1064,10 @@ pub(crate) fn flash_sg_supported(ops: vk::SubgroupFeatureFlags) -> bool {
 /// as is a device whose compute stage lacks [`REQUIRED_SUBGROUP_OPS`]. `force_wave64` takes the
 /// wave64 path on a device that can pin both widths, and is an error on one that cannot pin 64.
 pub(crate) fn subgroup_mode(p: &SubgroupProbe, force_wave64: bool) -> Result<SubgroupMode, String> {
-    let can_pin = |w: u32| p.size_control && p.min <= w && w <= p.max;
+    let pins_compute = p
+        .required_size_stages
+        .contains(vk::ShaderStageFlags::COMPUTE);
+    let can_pin = |w: u32| p.size_control && pins_compute && p.min <= w && w <= p.max;
     let mode = if can_pin(64) && (force_wave64 || !can_pin(32)) {
         SubgroupMode::Wave64 {
             forced: can_pin(32),
@@ -1043,16 +1075,17 @@ pub(crate) fn subgroup_mode(p: &SubgroupProbe, force_wave64: bool) -> Result<Sub
     } else if force_wave64 {
         return Err(format!(
             "kernels.vulkan.force_wave64 is set, but this device cannot pin a subgroup size of 64 \
-             (range [{}, {}], subgroup_size_control={})",
-            p.min, p.max, p.size_control
+             (range [{}, {}], subgroup_size_control={}, required sizes in {:?})",
+            p.min, p.max, p.size_control, p.required_size_stages
         ));
     } else if can_pin(32) {
         SubgroupMode::Native
     } else {
         return Err(format!(
             "infr's Vulkan backend requires a pinnable subgroup size of 32 or 64; this device's \
-             subgroup range is [{}, {}] and subgroup_size_control={}",
-            p.min, p.max, p.size_control
+             subgroup range is [{}, {}], subgroup_size_control={} and required sizes are taken in \
+             {:?}",
+            p.min, p.max, p.size_control, p.required_size_stages
         ));
     };
     if !p.stages.contains(vk::ShaderStageFlags::COMPUTE)

@@ -474,18 +474,15 @@ pub(crate) fn native_rm_v2_streamed_build_spv(
 /// this family (the bound-SSBO resident build died with the eager `Recorder::linear_native_sg`
 /// caller, its sole consumer). NOT bit-identical to the tree GEMV — reordered accumulation; the
 /// caller must gate to the projection band and re-bless any changed golden. Only Q6_K has an SG
-/// build (see `native_sg_choice` on Q4_K). `nr` ∈ {2,4,8}; `res`:
-/// `linear_add_native`'s SG route ([`crate::recorder::Recorder::linear_add_native`]) dispatches this
-/// with `res = true` before ever falling to RM, so the residual arm is load-bearing for
-/// [`crate::recorder::Recorder::linear_add_native_at`], not just a parity convenience. `sg16`
-/// selects the `-DSG=16` twin (Intel, `caps.sg_pref == 16` — pass false everywhere else for the
-/// byte-identical SG=32 build).
+/// build (see `native_sg_choice` on Q4_K). The subgroup width and the rows of a workgroup are
+/// specialization constants ([`crate::spec::KernelParams`]). `res`: `linear_add_native`'s SG route
+/// ([`crate::recorder::Recorder::linear_add_native`]) dispatches this with `res = true` before ever
+/// falling to RM, so the residual arm is load-bearing for
+/// [`crate::recorder::Recorder::linear_add_native_at`], not just a parity convenience.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_sg_streamed_build_spv(
     dtype: infr_core::DType,
     res: bool,
-    nr: u32,
-    sg16: bool,
 ) -> Option<(&'static str, &'static [u32])> {
     use infr_core::DType::*;
     macro_rules! v {
@@ -499,19 +496,9 @@ pub(crate) fn native_sg_streamed_build_spv(
             Some(($name, s))
         }};
     }
-    match (dtype, res, nr, sg16) {
-        (Q6K, false, 2, false) => v!("native_q6k_sg2"),
-        (Q6K, true, 2, false) => v!("native_q6k_sg2_res"),
-        (Q6K, false, 4, false) => v!("native_q6k_sg4"),
-        (Q6K, true, 4, false) => v!("native_q6k_sg4_res"),
-        (Q6K, false, 8, false) => v!("native_q6k_sg8"),
-        (Q6K, true, 8, false) => v!("native_q6k_sg8_res"),
-        (Q6K, false, 2, true) => v!("native_q6k_sg2_sg16"),
-        (Q6K, true, 2, true) => v!("native_q6k_sg2_res_sg16"),
-        (Q6K, false, 4, true) => v!("native_q6k_sg4_sg16"),
-        (Q6K, true, 4, true) => v!("native_q6k_sg4_res_sg16"),
-        (Q6K, false, 8, true) => v!("native_q6k_sg8_sg16"),
-        (Q6K, true, 8, true) => v!("native_q6k_sg8_res_sg16"),
+    match (dtype, res) {
+        (Q6K, false) => v!("native_q6k_sg"),
+        (Q6K, true) => v!("native_q6k_sg_res"),
         _ => None,
     }
 }

@@ -1,0 +1,254 @@
+//! The specialization constants of `shaders/params.glsl`: what the built modules declare against
+//! what the host supplies, the pin each [`Shape`] makes, and, on a device, that a specialized
+//! pipeline really runs that width.
+// Wrapped in its own `#[cfg(test)]` module, like every in-crate test, so the bare-print guard
+// (`infr-core/tests/no_bare_print.rs`) reads its skip notices as test output.
+#[cfg(test)]
+pub(crate) mod tests {
+    use crate::ops::{SubgroupPin, WAVE64_SPEC_ID};
+    use crate::spec::{
+        check_constants_supplied, KernelParams, Shape, EMULATED_WIDTH, ROWS_SPEC_ID, SG_SPEC_ID,
+    };
+    use crate::VulkanBackend;
+    use infr_core::backend::{Backend, BufferUsage};
+    use std::collections::BTreeSet;
+
+    const WIDTHS: [u32; 4] = [8, 16, 32, 64];
+
+    /// The kernels built from a source that takes `params.glsl`.
+    const PARAMS_STEMS: [&str; 3] = ["native_q6k_sg", "native_q6k_sg_res", "spec_probe"];
+
+    fn built(stem: &str) -> Vec<u32> {
+        let path = format!("{}/{stem}.spv", env!("OUT_DIR"));
+        crate::gemm::spv_words(&std::fs::read(&path).expect("read spv"))
+    }
+
+    fn params(sg: u32, rows: u32) -> Shape {
+        Shape::Params(KernelParams { sg, rows })
+    }
+
+    /// Every built module that declares a shape constant declares exactly the host's set
+    /// (beside `W64`), and no other module declares one. A module of the set runs the workgroup
+    /// each specialization names.
+    #[test]
+    fn every_params_module_declares_the_constants_the_host_supplies() {
+        let host: BTreeSet<u32> = params(32, 2)
+            .known_constants(false)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(host, [WAVE64_SPEC_ID, SG_SPEC_ID, ROWS_SPEC_ID].into());
+        let mut with_params = Vec::new();
+        for stem in crate::precision_table::BUILT_STEMS {
+            let spv = built(stem);
+            let ids = crate::spirv::spec_ids(&spv);
+            if !ids.iter().any(|&id| id != WAVE64_SPEC_ID) {
+                continue;
+            }
+            with_params.push(*stem);
+            assert!(
+                ids.is_subset(&host),
+                "{stem} declares {ids:?}, but the host supplies {host:?}"
+            );
+            assert!(
+                ids.contains(&SG_SPEC_ID),
+                "{stem} declares {ids:?}, without the width every params.glsl kernel takes"
+            );
+            for w in WIDTHS {
+                let constants = params(w, 4).known_constants(false);
+                check_constants_supplied(&spv, &constants).unwrap();
+                assert_eq!(
+                    crate::spirv::local_size_with(&spv, &constants),
+                    Some([w, 1, 1]),
+                    "{stem} at width {w}"
+                );
+            }
+        }
+        with_params.sort_unstable();
+        assert_eq!(with_params, PARAMS_STEMS);
+    }
+
+    #[test]
+    fn a_module_with_a_constant_left_out_is_refused() {
+        let spv = built("spec_probe");
+        for left_out in [SG_SPEC_ID, ROWS_SPEC_ID] {
+            let constants: Vec<(u32, u32)> = params(32, 2)
+                .known_constants(false)
+                .into_iter()
+                .filter(|&(id, _)| id != left_out)
+                .collect();
+            let err = check_constants_supplied(&spv, &constants).unwrap_err();
+            assert!(err.contains(&left_out.to_string()), "{err}");
+        }
+    }
+
+    /// A kernel that does not read a parameter does not declare it: the host then supplies only
+    /// what is declared. Played by `spec_probe` with `P_ROWS`'s decoration taken out.
+    #[test]
+    fn a_module_without_rows_is_supplied_without_rows() {
+        let spv = built("spec_probe");
+        let mut without = spv[..5].to_vec();
+        let mut at = 5;
+        while at < spv.len() {
+            let words = (spv[at] >> 16) as usize;
+            // `OpDecorate <target> SpecId 1014`.
+            let is_rows = matches!(
+                spv[at..at + words],
+                [w, _, 1, ROWS_SPEC_ID] if w == (4 << 16 | 71)
+            );
+            if !is_rows {
+                without.extend_from_slice(&spv[at..at + words]);
+            }
+            at += words;
+        }
+        assert_eq!(without.len() + 4, spv.len(), "the decoration was found");
+        let constants = params(16, 2).constants(false, &without);
+        assert_eq!(
+            constants.iter().map(|&(id, _)| id).collect::<Vec<_>>(),
+            [SG_SPEC_ID]
+        );
+        check_constants_supplied(&without, &constants).unwrap();
+        assert_eq!(params(16, 2).constants(false, &spv).len(), 2);
+    }
+
+    #[test]
+    fn a_params_kernel_pins_the_width_it_is_specialized_to() {
+        let spv = built("spec_probe");
+        for w in WIDTHS {
+            assert_eq!(
+                params(w, 2).pin(false, &spv),
+                Some(SubgroupPin {
+                    size: w,
+                    full: true
+                }),
+                "width {w}"
+            );
+            assert_eq!(params(w, 2).known_constants(false)[0], (WAVE64_SPEC_ID, 0));
+        }
+        // The wave64 path: 64 runs natively, `EMULATED_WIDTH` inside a 64-lane wave.
+        assert_eq!(
+            params(64, 2).pin(true, &spv),
+            Some(SubgroupPin {
+                size: 64,
+                full: true
+            })
+        );
+        assert_eq!(params(64, 2).known_constants(true)[0], (WAVE64_SPEC_ID, 0));
+        assert_eq!(
+            params(EMULATED_WIDTH, 2).pin(true, &spv),
+            Some(SubgroupPin {
+                size: 64,
+                full: false
+            })
+        );
+        assert_eq!(
+            params(EMULATED_WIDTH, 2).known_constants(true)[0],
+            (WAVE64_SPEC_ID, 1)
+        );
+    }
+
+    /// Run `spec_probe` specialized to `sg` and `rows` once and return its five words per
+    /// invocation.
+    fn probe(be: &VulkanBackend, sg: u32, rows: u32) -> Vec<[u32; 5]> {
+        let shape = params(sg, rows);
+        let spv =
+            crate::gemm::spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/spec_probe.spv")));
+        let k = crate::ops::try_make_compute_kernel(
+            &be.shared.device,
+            be.shared.pipeline_cache,
+            "spec_probe",
+            &spv,
+            1,
+            0,
+            shape,
+            be.shared.push_descriptor.is_some(),
+            be.kernel_limits(),
+            false,
+            be.shared.wave64,
+        )
+        .expect("build spec_probe");
+        let words = sg as usize * 5;
+        let dst = be.alloc(words * 4, BufferUsage::Readback).unwrap();
+        let vk_bufs = [crate::as_vk_buf(dst.as_ref()).unwrap().buffer];
+        let binding = be.eager_bind(&k, &vk_bufs).unwrap();
+        let shared = &be.shared;
+        be.one_shot(|cmd| unsafe {
+            shared
+                .device
+                .cmd_bind_pipeline(cmd, ash::vk::PipelineBindPoint::COMPUTE, k.pipeline);
+            binding.bind(shared, cmd, k.pipeline_layout);
+            shared.device.cmd_dispatch(cmd, 1, 1, 1);
+        })
+        .unwrap();
+        let mut got = vec![0u8; words * 4];
+        be.download(dst.as_ref(), &mut got).unwrap();
+        crate::ops::destroy_compute_kernel(&be.shared.device, &k);
+        bytemuck::cast_slice::<u8, [u32; 5]>(&got).to_vec()
+    }
+
+    /// A backend with `gemv_sg.width` pinned to `width`, on the wave64 path when `force_wave64`,
+    /// or `None` where the device refuses that width or path, which is printed. Any other failure
+    /// to open panics.
+    pub(crate) fn backend_at_width(width: u32, force_wave64: bool) -> Option<VulkanBackend> {
+        let mut cfg = infr_testkit::env_device_config();
+        cfg.kernels.vulkan.force_wave64 = force_wave64;
+        cfg.kernels
+            .vulkan
+            .tune
+            .pin("gemv_sg.width", &width.to_string());
+        match VulkanBackend::new_with(std::sync::Arc::new(cfg)) {
+            Ok(be) => Some(be),
+            Err(e) => {
+                let e = e.to_string();
+                assert!(
+                    e.contains("lanes") || e.contains("cannot pin a subgroup size of 64"),
+                    "width {width} force_wave64={force_wave64}: {e}"
+                );
+                println!("SKIPPED width {width} force_wave64={force_wave64}: {e}");
+                None
+            }
+        }
+    }
+
+    /// At every width the device can pin, natively and on the wave64 path, a specialized
+    /// pipeline is one subgroup of that many lanes (the whole 64-lane wave's `EMULATED_WIDTH`
+    /// invocations under the emulation), with the rows it was given.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn a_specialization_runs_the_width_and_rows_it_names() {
+        if infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(
+            infr_testkit::env_device_config(),
+        )))
+        .is_none()
+        {
+            return;
+        }
+        let mut ran = Vec::new();
+        for force_wave64 in [false, true] {
+            for width in WIDTHS {
+                let Some(be) = backend_at_width(width, force_wave64) else {
+                    continue;
+                };
+                let wave64 = be.shared.wave64;
+                let emulated = wave64 && width == EMULATED_WIDTH;
+                let lanes = if emulated { 64 } else { width };
+                let got = probe(&be, width, 3);
+                for (i, w) in got.iter().enumerate() {
+                    let [size, subgroups, wg_x, lane, rows] = *w;
+                    assert_eq!(
+                        (size, subgroups, wg_x, rows),
+                        (lanes, 1, width, 3),
+                        "width {width} wave64={wave64}: invocation {i} saw \
+                         (lanes, subgroups, local_size_x, rows)"
+                    );
+                    if !emulated {
+                        assert_eq!(lane, i as u32, "width {width}: invocation {i}'s lane");
+                    }
+                }
+                println!("width {width} wave64={wave64}: {lanes}-lane subgroups, 1 per workgroup");
+                ran.push((wave64, width));
+            }
+        }
+        assert!(!ran.is_empty(), "no width ran");
+    }
+}

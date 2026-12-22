@@ -224,42 +224,57 @@ fn vkb_refuses_a_sub_tensor_past_the_storage_range() {
     assert!(msg.contains("maxStorageBufferRange (1024)"), "{msg}");
 }
 
-/// A device whose compute limits hold the 256-thread `rmsnorm` but not the 1024-wide
-/// `rmsnorm_wide` decodes a wide hidden norm (`rows == 1`, `dim >= 2048`) on the narrow kernel
-/// — the selection asks the same predicate the pipeline build enforces — and gets the right
-/// answer, where choosing the wide kernel regardless would be refused at build.
+/// A device whose compute limits hold the 256-thread `rmsnorm` but not the 1024-wide `rmsnorm_wide`
+/// (its workgroup size, or the subgroups it takes at the pinned width) decodes a wide hidden norm
+/// (`rows == 1`, `dim >= 2048`) on the narrow kernel — the selection asks the same predicate the
+/// pipeline build enforces — and gets the right answer, where choosing the wide kernel regardless
+/// would be refused at build.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn rmsnorm_falls_back_to_the_narrow_kernel_on_a_small_device() {
     let be = be_with(|_| {});
-    let small = crate::caps::KernelLimits {
+    let device = be.shared.kernel_limits;
+    let narrow_x = crate::caps::KernelLimits {
         workgroup_invocations: 256,
         workgroup_size: [256, 256, 64],
-        ..be.shared.kernel_limits
+        ..device
     };
-    assert!(!small.admits(crate::gemm::rmsnorm_wide_spv()));
-    assert!(small.admits(crate::gemm::rmsnorm_spv()));
+    // 16 subgroups hold the narrow kernel at either width, and the wide one only at 64 lanes.
+    let few_subgroups = crate::caps::KernelLimits {
+        workgroup_subgroups: 16,
+        ..device
+    };
+    let shape = crate::spec::Shape::Pinned(32);
+    let wave64 = be.shared.wave64;
+    let wide_spv = crate::gemm::rmsnorm_wide_spv();
+    assert!(!narrow_x.admits(wide_spv, shape, wave64));
+    assert_eq!(few_subgroups.admits(wide_spv, shape, wave64), wave64);
     let (dim, eps) = (4096usize, 1e-6f32);
     let x: Vec<f32> = (0..dim).map(|i| ((i % 23) as f32 - 11.0) * 0.07).collect();
     let w: Vec<f32> = (0..dim).map(|i| 1.0 + (i % 7) as f32 * 0.01).collect();
     let (bx, bw) = (upf32(&be, &x), upf32(&be, &w));
     let by = be.alloc(dim * 4, BufferUsage::Readback).unwrap();
-    crate::TEST_KERNEL_LIMITS.with(|l| l.set(Some(small)));
-    let rec = be.recorder().unwrap();
-    rec.rmsnorm(bx.as_ref(), bw.as_ref(), by.as_ref(), 1, dim, eps);
-    rec.finish().unwrap();
-    crate::TEST_KERNEL_LIMITS.with(|l| l.set(None));
-    let mut got = vec![0f32; dim];
-    be.download(by.as_ref(), bytemuck::cast_slice_mut(&mut got))
-        .unwrap();
-    let ms = x.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>() / dim as f64;
-    let inv = 1.0 / (ms + f64::from(eps)).sqrt();
-    let err = got
-        .iter()
-        .zip(x.iter().zip(&w))
-        .map(|(g, (xv, wv))| (f64::from(*g) - f64::from(*xv) * inv * f64::from(*wv)).abs())
-        .fold(0f64, infr_testkit::nan_max64);
-    assert!(err < 1e-5, "narrow rmsnorm at dim {dim}: max_err={err:e}");
+    // The subgroup-count limits first: the narrow build they dispatch stays in the cache, and a
+    // cache hit is not checked again.
+    for small in [few_subgroups, narrow_x] {
+        assert!(small.admits(crate::gemm::rmsnorm_spv(), shape, wave64));
+        crate::TEST_KERNEL_LIMITS.with(|l| l.set(Some(small)));
+        let rec = be.recorder().unwrap();
+        rec.rmsnorm(bx.as_ref(), bw.as_ref(), by.as_ref(), 1, dim, eps);
+        rec.finish().unwrap();
+        crate::TEST_KERNEL_LIMITS.with(|l| l.set(None));
+        let mut got = vec![0f32; dim];
+        be.download(by.as_ref(), bytemuck::cast_slice_mut(&mut got))
+            .unwrap();
+        let ms = x.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>() / dim as f64;
+        let inv = 1.0 / (ms + f64::from(eps)).sqrt();
+        let err = got
+            .iter()
+            .zip(x.iter().zip(&w))
+            .map(|(g, (xv, wv))| (f64::from(*g) - f64::from(*xv) * inv * f64::from(*wv)).abs())
+            .fold(0f64, infr_testkit::nan_max64);
+        assert!(err < 1e-5, "narrow rmsnorm at dim {dim}: max_err={err:e}");
+    }
 }
 
 /// A kernel refused at build panics (the infallible `kernel` surface, B98) WITHOUT poisoning

@@ -6,7 +6,7 @@
 /// A kernel class (plan §1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShaderClass {
-    /// Already parameterized by a define, or width-agnostic.
+    /// Already parameterized by a define or a specialization constant, or width-agnostic.
     C1,
     /// Subgroup width only in local size, strides or per-subgroup arrays.
     C2,
@@ -183,6 +183,7 @@ pub(crate) static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("silu_mul_fused", C5a),
     ("softcap", C5a),
     ("softmax", C2),
+    ("spec_probe", C1),
     ("splitk_reduce", C5a),
     ("store_f16", C5a),
     ("store_kv_dense", C5a),

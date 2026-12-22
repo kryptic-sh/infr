@@ -60,7 +60,8 @@
 //! families of [`moe`], **the expert GEMMs** [`moe_mmq`]'s; **the EXL3 trellis dequant, its
 //! decode GEMV and the Hadamard transforms**, with the prefill GEMM's S10 measurement, are
 //! [`exl3`]'s; **the convolutions and the DeltaNet recurrence** are [`recurrent`]'s; **the F16
-//! builds of the BF16 GEMV**, which no model run selects yet, [`f16_gemv`]'s. They drive
+//! builds of the BF16 GEMV**, which no model run selects yet, [`f16_gemv`]'s; **the subgroup
+//! decode GEMV at every width** is [`sg_gemv`]'s. They drive
 //! the recorder directly ([`direct`]), so each stage is judged on the inputs it reads, and record
 //! precision tags under an open op, held to the table.
 
@@ -98,6 +99,7 @@ mod int8;
 mod moe;
 mod moe_mmq;
 mod recurrent;
+mod sg_gemv;
 
 /// Output columns of every case: a multiple of 64 and 128, so the GEMM tiers take it.
 const N: usize = 128;
@@ -1642,6 +1644,7 @@ fn measure_reduction_orders() {
     exl3::measure_exl3_orders();
     f16_gemv::measure_f16_orders();
     recurrent::measure_recurrent_orders();
+    sg_gemv::measure_sg_gemv_orders();
 }
 
 /// The share of outputs, in percent, on which modelling `linear_f16` as sequential must disagree
@@ -1862,6 +1865,7 @@ fn the_table_and_the_harness_name_the_same_cases() {
             .chain(&exl3::CASE_IDS)
             .chain(&f16_gemv::CASE_IDS)
             .chain(&recurrent::CASE_IDS)
+            .chain(&sg_gemv::CASE_IDS)
     };
     for row in TABLE {
         if let Some(id) = row.case {

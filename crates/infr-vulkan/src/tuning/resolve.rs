@@ -23,7 +23,7 @@ use infr_core::config::{Config, TuneLevel};
 use super::families::{self, Kind, Param, Qual, Value, PARAMS};
 use super::report::{ParamReport, RowReport, TuningReport};
 use super::table::{self, Row, Verified};
-use super::{DeviceFacts, Tuning};
+use super::{width, DeviceFacts, Tuning};
 
 /// The resolved set and its report.
 #[derive(Debug)]
@@ -170,7 +170,7 @@ fn resolve_only(
         } else {
             Stage::ClassRow
         };
-        let set = row_settings(row, stage, i, "row", &mut settings, |msg| {
+        let set = row_settings(facts, row, stage, i, "row", &mut settings, |msg| {
             tracing::warn!("[infr] tuning: {msg} — value dropped, the level below applies");
             Ok(())
         })?;
@@ -192,7 +192,7 @@ fn resolve_only(
                     format!("tuning file {} row", path.display()),
                 )
             };
-            let set = row_settings(row, stage, i, &label, &mut settings, Err)?;
+            let set = row_settings(facts, row, stage, i, &label, &mut settings, Err)?;
             note_row(row, &set, &mut rows_report, stage);
         }
     }
@@ -202,7 +202,8 @@ fn resolve_only(
     for (i, e) in tune.entries.iter().enumerate() {
         let label = key_label(e.level, &e.key);
         let (param, qual) = families::lookup(&e.key).map_err(|m| format!("{label}: {m}"))?;
-        let value = validate(param, &e.value).map_err(|m| format!("{label}: `{}` {m}", e.key))?;
+        let value =
+            validate_on(facts, param, &e.value).map_err(|m| format!("{label}: `{}` {m}", e.key))?;
         // The order `TuneMap::value_for` reads the same entries in (`tuning::tests` holds the two
         // equal).
         let (level, qualified, index) = infr_core::config::tune::apply_order(e, i);
@@ -235,6 +236,15 @@ fn resolve_only(
             {
                 value = s.value.clone();
                 source = s.label.clone();
+            }
+            let resolved = |key: &str| {
+                params
+                    .iter()
+                    .find(|r: &&ParamReport| r.key == key)
+                    .map(|r| r.source.as_str())
+            };
+            if let Some((followed, from)) = width::follow(p, &source, facts, &tuning, resolved) {
+                (value, source) = (followed, from);
             }
             if let Some((used, why)) = families::in_use(p, facts, &value) {
                 tracing::warn!("[infr] tuning: `{}` {why} — using {used}", p.key());
@@ -288,10 +298,18 @@ pub(crate) fn validate(p: &Param, raw: &str) -> Result<Value, String> {
     p.ty.parse(raw)
 }
 
+/// [`validate`], and whether the device `facts` describes can take the value.
+fn validate_on(facts: &DeviceFacts, p: &Param, raw: &str) -> Result<Value, String> {
+    let value = validate(p, raw)?;
+    width::check(p, facts, &value)?;
+    Ok(value)
+}
+
 /// Turn one matched row's params into settings. `on_bad` decides what an unknown key or a value
 /// that fails validation does: a built-in row's is warned about and skipped (`Ok`), a user
 /// file's is fatal (`Err`). Returns the keys the row set.
 fn row_settings(
+    facts: &DeviceFacts,
     row: &Row,
     stage: Stage,
     index: usize,
@@ -306,7 +324,7 @@ fn row_settings(
     };
     for (key, raw) in &row.params {
         let resolved = families::lookup(key)
-            .and_then(|(p, q)| validate(p, raw).map(|v| (p, q, v)))
+            .and_then(|(p, q)| validate_on(facts, p, raw).map(|v| (p, q, v)))
             .map_err(|m| format!("{label}: `{key}` {m}"));
         match resolved {
             Ok((param, qual, value)) => {

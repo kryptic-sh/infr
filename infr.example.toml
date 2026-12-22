@@ -224,6 +224,10 @@ act_recycle_mb = 64
 # (radv-rx7900xtx-logits-direct).
 # "logits.decode_row" = "auto"
 # "gemv_sg.rows" = 4
+# Lanes of the dense subgroup decode GEMV's subgroup: 8, 16, 32 or 64, one the
+# device can pin. Default: what device.sg_pref resolves to; 64 on wave64-only
+# devices and under force_wave64.
+# "gemv_sg.width" = 64
 # 1-warp (32-lane), zero-barrier fp32 Q4_K/Q6_K decode GEMV
 # (native_gemv_kq_warp + bit-identical MTP verify twin native_gemv_kq_warp_mrow).
 # Default: false (enabled on NVIDIA MX550 via nvidia-mx550-gemv-kq-warp and on

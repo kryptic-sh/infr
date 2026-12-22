@@ -81,14 +81,15 @@ pub(super) fn native_rm_choice(
     (rm == 2 || rm == 4).then_some(rm)
 }
 
-/// NUM_ROWS for the reassociation-tolerant subgroup decode GEMV (`native_gemv_sg.comp`), or `None`
-/// to keep the bit-identical tree/RM path. The subgroup form (wave32 + subgroupAdd, NR output rows)
-/// keeps 32×NR weight-load requests in flight per wave — the extra MLP that the shallow low-out_f
+/// NUM_ROWS for the reassociation-tolerant subgroup decode GEMV (`native_gemv_sg.comp`), or
+/// `None` to keep the bit-identical tree/RM path. The subgroup form (one subgroup of
+/// `gemv_sg.width` lanes per workgroup, subgroupAdd, NR output rows) keeps `gemv_sg.width`×NR
+/// weight-load requests in flight per workgroup — the extra MLP that the shallow low-out_f
 /// projection grid (q/k/v/o/down) needs to saturate DRAM. It REORDERS the accumulation (not
-/// bit-identical), so it is gated to the latency-starved projection BAND ONLY: the big lm_head /
-/// gate+up GEMVs (out_f ≥ ~16k) already saturate on the tree kernel and subgroupAdd measured a ~20%
-/// occupancy regression there. Q6_K ONLY (see below) — no Q4_K SG build exists.
-/// Tuning: `gemv_sg.enabled = false` forces the tree/RM path; `gemv_sg.rows`=2|4|8 sets NR;
+/// bit-identical), so it is gated to the latency-starved projection BAND ONLY: the big lm_head
+/// / gate+up GEMVs (out_f ≥ ~16k) already saturate on the tree kernel and subgroupAdd measured
+/// a ~20% occupancy regression there. Q6_K ONLY (see below) — no Q4_K SG build exists. Tuning:
+/// `gemv_sg.enabled = false` forces the tree/RM path; `gemv_sg.rows`=2|4|8 sets NR;
 /// `gemv_sg.min_out`/`max_out` set the band.
 pub(super) fn native_sg_choice(
     dtype: infr_core::DType,
@@ -97,17 +98,18 @@ pub(super) fn native_sg_choice(
     t: &crate::tuning::Tuning,
 ) -> Option<u32> {
     use infr_core::DType::*;
-    // Q6_K ONLY: the heavier Q6_K decode (210-byte super-blocks, more unpack ALU) is where wave32 +
-    // subgroupAdd's lower register/barrier overhead nets out. SG regressed against the tree/RM
-    // kernel on Q4_K; it has not been measured against the `gemv.variant` builds (no Q4_K SG build
-    // ships, though the shader takes any `FMT_*`). Q6_K also loses below out_f≈2048 (attn_v,
-    // out_f=1024: grid too shallow) and above the band (lm_head, out_f=151936: already peak on the
-    // tree kernel + subgroupAdd occupancy regression) — so the band is the out_f≈4096 Q6_K
-    // projections (ffn_down / o). Default NR=2 (best at every winning shape).
+    // Q6_K ONLY: the heavier Q6_K decode (210-byte super-blocks, more unpack ALU) is where the
+    // subgroup form with subgroupAdd's lower register/barrier overhead nets out. SG regressed
+    // against the tree/RM kernel on Q4_K; it has not been measured against the `gemv.variant`
+    // builds (no Q4_K SG build ships, though the shader takes any `FMT_*`). Q6_K also loses
+    // below out_f≈2048 (attn_v, out_f=1024: grid too shallow) and above the band (lm_head,
+    // out_f=151936: already peak on the tree kernel + subgroupAdd occupancy regression) — so the
+    // band is the out_f≈4096 Q6_K projections (ffn_down / o). Default NR=2 (best at every winning
+    // shape).
     if !matches!(dtype, Q6K) || !t.gemv_sg_enabled {
         return None;
     }
-    // wave32 lanes stride 32-elem sub-blocks; in_f must be a multiple of 32 (all projections are).
+    // The lanes stride 32-elem sub-blocks; in_f must be a multiple of 32 (all projections are).
     if !in_f.is_multiple_of(32) {
         return None;
     }

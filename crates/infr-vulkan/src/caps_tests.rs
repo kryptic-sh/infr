@@ -1202,23 +1202,74 @@ fn workgroup_size_is_checked_per_axis_and_in_total() {
         workgroup_invocations: 128,
         workgroup_size: [128, 128, 64],
         workgroup_count_x: 65_535,
+        workgroup_subgroups: 64,
     };
     let desktop = KernelLimits {
         workgroup_invocations: 1024,
         workgroup_size: [1024, 1024, 1024],
         ..floor
     };
-    assert_eq!(check_workgroup_size("k", [128, 1, 1], &floor), Ok(()));
-    assert_eq!(check_workgroup_size("k", [1024, 1, 1], &desktop), Ok(()));
-    let err = check_workgroup_size("rmsnorm_wide", [1024, 1, 1], &floor).unwrap_err();
+    assert_eq!(check_workgroup_size("k", [128, 1, 1], None, &floor), Ok(()));
+    assert_eq!(
+        check_workgroup_size("k", [1024, 1, 1], None, &desktop),
+        Ok(())
+    );
+    let err = check_workgroup_size("rmsnorm_wide", [1024, 1, 1], None, &floor).unwrap_err();
     assert!(
         err.contains("rmsnorm_wide") && err.contains("maxComputeWorkGroupSize[x]"),
         "{err}"
     );
-    let err = check_workgroup_size("k", [64, 4, 1], &floor).unwrap_err();
+    let err = check_workgroup_size("k", [64, 4, 1], None, &floor).unwrap_err();
     assert!(err.contains("maxComputeWorkGroupInvocations"), "{err}");
-    let err = check_workgroup_size("k", [1, 1, 128], &floor).unwrap_err();
+    let err = check_workgroup_size("k", [1, 1, 128], None, &floor).unwrap_err();
     assert!(err.contains("maxComputeWorkGroupSize[z]"), "{err}");
+}
+
+/// A pinned width bounds the workgroup at that width times `maxComputeWorkgroupSubgroups`; an
+/// unpinned kernel is not bounded by it.
+#[test]
+fn a_pinned_workgroup_is_checked_against_the_subgroup_count() {
+    // The Xe1 under ANV: 64 subgroups a workgroup, so 512 invocations at 8 lanes.
+    let limits = KernelLimits {
+        push_constants: 128,
+        workgroup_invocations: 1024,
+        workgroup_size: [1024, 1024, 1024],
+        workgroup_count_x: 65_535,
+        workgroup_subgroups: 64,
+    };
+    let check = |x, pinned| check_workgroup_size("k", [x, 1, 1], pinned, &limits);
+    assert_eq!(check(512, Some(8)), Ok(()));
+    assert_eq!(check(1024, Some(16)), Ok(()));
+    assert_eq!(check(1024, None), Ok(()));
+    let err = check(520, Some(8)).unwrap_err();
+    assert!(err.contains("maxComputeWorkgroupSubgroups is 64"), "{err}");
+    // A driver that reports 0 has not reported the limit: no kernel is refused for it.
+    let unreported = KernelLimits {
+        workgroup_subgroups: 0,
+        ..limits
+    };
+    assert_eq!(
+        check_workgroup_size("k", [1024, 1, 1], Some(8), &unreported),
+        Ok(())
+    );
+}
+
+/// The wide-or-narrow choice is checked at the width the build pins: `rmsnorm_wide`'s
+/// workgroup needs twice the subgroups at the 32 lanes it asks for that it needs on the wave64
+/// path, where it is pinned to the whole wave.
+#[test]
+fn a_kernel_choice_is_checked_at_the_width_the_build_pins() {
+    let limits = KernelLimits {
+        push_constants: 128,
+        workgroup_invocations: 1024,
+        workgroup_size: [1024, 1024, 1024],
+        workgroup_count_x: 65_535,
+        workgroup_subgroups: 16,
+    };
+    let spv = crate::gemm::rmsnorm_wide_spv();
+    assert!(!limits.admits(spv, Shape::Pinned(32), false));
+    assert!(limits.admits(spv, Shape::Pinned(32), true));
+    assert!(limits.admits(crate::gemm::rmsnorm_spv(), Shape::Pinned(32), false));
 }
 
 #[test]
@@ -1247,6 +1298,7 @@ fn flash_sg_needs_shuffle_and_vote() {
 fn sg(min: u32, max: u32) -> SubgroupProbe {
     SubgroupProbe {
         size_control: true,
+        required_size_stages: vk::ShaderStageFlags::COMPUTE,
         min,
         max,
         // What RADV and AMD's Windows driver report on RDNA3 (vulkaninfo).
@@ -1292,6 +1344,20 @@ fn subgroup_mode_takes_wave64_only_where_32_cannot_be_pinned() {
         let err = subgroup_mode(&p, false).unwrap_err();
         assert!(err.contains("32 or 64"), "{err}");
     }
+}
+
+/// A device whose compute stage is not among `requiredSubgroupSizeStages` cannot pin a width
+/// there, whatever its range: it is refused like a device without size control.
+#[test]
+fn a_width_compute_cannot_require_cannot_be_pinned() {
+    let p = SubgroupProbe {
+        required_size_stages: vk::ShaderStageFlags::FRAGMENT,
+        ..sg(32, 64)
+    };
+    let err = subgroup_mode(&p, false).unwrap_err();
+    assert!(err.contains("32 or 64"), "{err}");
+    let err = subgroup_mode(&p, true).unwrap_err();
+    assert!(err.contains("cannot pin a subgroup size of 64"), "{err}");
 }
 
 #[test]

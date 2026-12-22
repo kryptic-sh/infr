@@ -5,28 +5,27 @@
 #include "wave64.glsl"
 // llama-style REASSOCIATION-TOLERANT decode GEMV y = x·Wᵀ for the latency-STARVED low-out_f
 // projection shapes (q/k/v/o/down, out_f ~1024..8192). Structure ported from llama.cpp's
-// mul_mat_vec_q: one WAVE32 SUBGROUP per NR-output group, NO shared memory, NO barriers —
-// subgroupAdd finalizes each row. Each lane strides 32-elem weight sub-blocks (s = lane, lane+32,…)
-// and carries NR independent accumulators (one activation run feeds all NR rows), so a workgroup
-// keeps 32×NR weight-load requests in flight per wave — the MLP that lets the shallow low-out_f grid
+// mul_mat_vec_q: one SUBGROUP per NR-output group, NO shared memory, NO barriers — subgroupAdd
+// finalizes each row. Each lane strides 32-elem weight sub-blocks (s = lane, lane+P_SG,…) and
+// carries NR independent accumulators (one activation run feeds all NR rows), so a workgroup keeps
+// P_SG×NR weight-load requests in flight per wave — the MLP that lets the shallow low-out_f grid
 // saturate DRAM like lm_head/gate+up already do on the 64-thread tree kernel.
 //
-// NOT bit-identical to native_gemv: wave32 lane partitioning + the subgroupAdd reduction tree REORDER
-// the float accumulation vs the 64-thread shared tree-reduce (a valid different summation order,
-// ULP-level per element). Gated to the projection band ONLY — the big GEMVs (lm_head/gate+up) stay on
-// the tree kernel where subgroupAdd was measured to REGRESS occupancy ~20%. -DFMT_* selects the
-// format, -DNR=N the rows/workgroup, -DUSE_RES fuses a residual. Requires requiredSubgroupSize=SG.
+// NOT bit-identical to native_gemv: the lane partitioning and the subgroupAdd reduction tree
+// REORDER the float accumulation vs the 64-thread shared tree-reduce (a valid different summation
+// order, ULP-level per element). Gated to the projection band ONLY — the big GEMVs
+// (lm_head/gate+up) stay on the tree kernel where subgroupAdd was measured to REGRESS occupancy
+// ~20%. -DFMT_* selects the format, -DUSE_RES fuses a residual.
 //
-// -DSG=16|32 (default 32) sets the pinned subgroup width: the workgroup is always exactly ONE
-// subgroup (local_size_x = SG), lanes stride SG sub-blocks, and subgroupAdd spans SG lanes — the
-// same full reduction at either width, only the summation order differs (already blessed as
-// reassociation-tolerant). SG=16 is the Intel build (SIMD8/16 EUs; a pinned-32 compile starves
-// per-lane registers there — see caps.sg_pref); SG=32 SPIR-V is bit-identical to the pre-SG code.
+// The width (`P_SG`: 8, 16, 32 or 64) and the rows of a workgroup (`P_ROWS`) are specialization
+// constants (`params.glsl`): the workgroup is always exactly ONE subgroup, lanes stride P_SG
+// sub-blocks and subgroupAdd spans P_SG lanes — the same full reduction at every width, only the
+// summation order differs (already blessed as reassociation-tolerant).
 
-#ifndef SG
-#define SG 32
-#endif
-layout(local_size_x = SG, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_ROWS_DEFAULT 2
+#include "params.glsl"
+#define NR P_ROWS
 
 // Resident-BDA (see native_gemv.comp's header for the full rationale): the weight is read from the
 // arena pool by 64-bit device address instead of a bound SSBO — arena_lo/arena_hi appended LAST,
@@ -41,10 +40,6 @@ layout(binding = 2) readonly buffer RB2 { float r_buf[]; };
 layout(binding = 3) buffer YB { float y_buf[]; };
 #else
 layout(binding = 2) buffer YB { float y_buf[]; };
-#endif
-
-#ifndef NR
-#define NR 2
 #endif
 
 #include "native_weight_addr.glsl"
@@ -62,7 +57,7 @@ float dqsub(uint gstart, uint xoff) {
 }
 
 void main() {
-    uint lane = gl_SubgroupInvocationID; // 0..SG-1
+    uint lane = gl_SubgroupInvocationID; // 0..P_SG-1
     w_addr = arena_base(pc.arena_lo, pc.arena_hi); // resident slot base byte address; NO slot multiply
     // Flat-index recovery for a possibly-2-D dispatch grid — see native_gemv_rm.comp's main() for
     // why no extra bounds check is needed here (the existing `o < pc.out_f` guards already cover
@@ -71,7 +66,7 @@ void main() {
     uint nsub = pc.in_f / 32u;
     float acc[NR];
     [[unroll]] for (uint rr = 0u; rr < uint(NR); rr++) { acc[rr] = 0.0; }
-    for (uint s = lane; s < nsub; s += uint(SG)) {
+    for (uint s = lane; s < nsub; s += P_SG) {
         uint xoff = s * 32u;
         [[unroll]] for (uint rr = 0u; rr < uint(NR); rr++) {
             uint o = o0 + rr;

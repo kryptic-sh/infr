@@ -903,9 +903,7 @@ impl<'a> Recorder<'a> {
         // branch reachable here has a streamed kernel to route to.
         if rows == 1 {
             if let Some(nr) = native_sg_choice(dtype, in_f, out_f, self.tuning()) {
-                if crate::gemm::native_sg_streamed_build_spv(dtype, false, nr, self.sg16())
-                    .is_some()
-                {
+                if crate::gemm::native_sg_streamed_build_spv(dtype, false).is_some() {
                     self.linear_native_sg_at(dtype, arena_addr, w_base, x, y, in_f, out_f, nr);
                     return;
                 }
@@ -1136,9 +1134,11 @@ impl<'a> Recorder<'a> {
     ) {
         assert_native_k("linear_native_sg_at", in_f);
         self.label_gemv("gemv_sg_streamed", 1, in_f, out_f);
-        let (name, spv) = crate::gemm::native_sg_streamed_build_spv(dtype, false, nr, self.sg16())
+        let (name, spv) = crate::gemm::native_sg_streamed_build_spv(dtype, false)
             .expect("native sg streamed spv");
-        let k = self.be.kernel_sg(name, spv, 3, 24, self.sgp());
+        let k = self
+            .be
+            .kernel_params(name, spv, 3, 24, self.gemv_sg_params(nr));
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&1u32.to_ne_bytes()); // rows: SG serves m=1 decode only
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -1860,10 +1860,10 @@ impl<'a> Recorder<'a> {
         // Reassociation-tolerant subgroup route — precedence over RM, mirrors linear_add_native.
         if rows == 1 {
             if let Some(nr) = native_sg_choice(dtype, in_f, out_f, self.tuning()) {
-                if let Some((name, spv)) =
-                    crate::gemm::native_sg_streamed_build_spv(dtype, true, nr, self.sg16())
-                {
-                    let k = self.be.kernel_sg(name, spv, 4, 24, self.sgp());
+                if let Some((name, spv)) = crate::gemm::native_sg_streamed_build_spv(dtype, true) {
+                    let k = self
+                        .be
+                        .kernel_params(name, spv, 4, 24, self.gemv_sg_params(nr));
                     self.math(om::F32_LINEAR);
                     self.dispatch_wide(k, &bufs, 1, &push, (out_f as u32).div_ceil(nr));
                     return;

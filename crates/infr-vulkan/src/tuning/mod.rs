@@ -19,6 +19,7 @@ pub(crate) mod ladder;
 pub mod report;
 pub(crate) mod resolve;
 pub(crate) mod table;
+mod width;
 
 #[cfg(test)]
 mod classes;
@@ -555,6 +556,8 @@ pub(crate) struct Tuning {
     pub gemv_sg_enabled: bool,
     pub gemv_id_sg_enabled: bool,
     pub gemv_sg_rows: u32,
+    /// `gemv_sg.width`: the lanes of the dense subgroup GEMV's one subgroup.
+    pub gemv_sg_width: u32,
     pub gemv_sg_min_out: usize,
     pub gemv_sg_max_out: usize,
     /// `gemv_id_sg.{rows, min_out, max_out}`: the subgroup expert (id-indexed) decode GEMV's own

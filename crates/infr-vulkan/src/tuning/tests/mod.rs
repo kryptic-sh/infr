@@ -30,6 +30,7 @@ mod precedence;
 mod ranges;
 mod report;
 mod resolution;
+mod width;
 
 use fixtures::{cli_layer, env_cfg, env_layer, file_layer, resolve_fixture, tuning_dir, value_of};
 pub(crate) use fixtures::{fixture, fixture_tuning, fixture_tuning_env, fixtures};

@@ -24,6 +24,15 @@ pub enum Order {
         vec: usize,
         split2: bool,
     },
+    /// `native_gemv_sg.comp` at `lanes` lanes: lane `l` takes the 32-element sub-blocks `l,
+    /// l + lanes, ..`, sums each block's products in element order from zero, adds the block sums
+    /// into one accumulator in turn, and the lanes' accumulators meet in a subgroup add, modelled
+    /// as [`adjacent_tree`]. A different width cuts the blocks into different accumulators, so
+    /// each width is its own order. The shader's sums are not `precise`, so a compiler may
+    /// contract each block's multiply and add: `fused` is that reading, one FMA a term, which
+    /// needs the operands and so is summed by [`dot_in_order`]; `measure_reduction_orders`
+    /// reports which of the two a device runs.
+    LaneBlocks { lanes: usize, fused: bool },
     /// The one-row loop of `native_gemv_bf16.comp` (BF16 and F16 builds) over a 4-byte-aligned
     /// weight: 64 lanes, each taking chunks of 8 elements added in `DOT8_CHUNK_ORDER`, two
     /// chunks 512 elements apart per step (`acc += dot(A) + dot(B)`) while a second exists and
@@ -171,10 +180,33 @@ pub fn sum_in_order(order: Order, terms: &[f32]) -> f32 {
                 .collect();
             adjacent_tree(lanes)
         }
-        Order::SequentialFma { .. } | Order::CoopmatRdna3 { .. } | Order::CoopmatRdna4 { .. } => {
+        Order::LaneBlocks {
+            lanes,
+            fused: false,
+        } => lane_blocks(lanes, terms.len().div_ceil(BLOCK), |b| {
+            let end = terms.len().min((b + 1) * BLOCK);
+            terms[b * BLOCK..end].iter().fold(0.0f32, |a, &t| a + t)
+        }),
+        Order::LaneBlocks { fused: true, .. }
+        | Order::SequentialFma { .. }
+        | Order::CoopmatRdna3 { .. }
+        | Order::CoopmatRdna4 { .. } => {
             panic!("this accumulate reads the operands, not the products: use dot_in_order")
         }
     }
+}
+
+/// [`Order::LaneBlocks`]'s lanes over `blocks` blocks, each block's sum given by `block`.
+fn lane_blocks(lanes: usize, blocks: usize, block: impl Fn(usize) -> f32) -> f32 {
+    adjacent_tree(
+        (0..lanes)
+            .map(|l| {
+                (l..blocks)
+                    .step_by(lanes)
+                    .fold(0.0f32, |acc, b| acc + block(b))
+            })
+            .collect(),
+    )
 }
 
 /// The f32 dot product of `x` and `w` in `order`: the products rounded to f32 and summed by
@@ -199,6 +231,16 @@ pub fn dot_in_order(order: Order, x: &[f32], w: &[f32]) -> f32 {
                         .fold(0.0f32, |acc, (&a, &b)| a.mul_add(b, acc));
                     total + partial
                 })
+        }
+        Order::LaneBlocks { lanes, fused: true } => {
+            assert_eq!(x.len(), w.len());
+            lane_blocks(lanes, x.len().div_ceil(BLOCK), |b| {
+                let range = b * BLOCK..x.len().min((b + 1) * BLOCK);
+                x[range.clone()]
+                    .iter()
+                    .zip(&w[range])
+                    .fold(0.0f32, |acc, (&a, &b)| a.mul_add(b, acc))
+            })
         }
         Order::CoopmatRdna3 { splits, fresh_bk } => match fresh_bk {
             None => coopmat_rdna3_dot(x, w, splits),
@@ -945,6 +987,93 @@ mod tests {
             terms[at] = v;
         }
         terms
+    }
+
+    /// Each lane's blocks are every `lanes`-th one, summed block by block, then the lanes pair up
+    /// neighbours first. The terms are chosen so that any other grouping rounds differently.
+    #[test]
+    fn the_lane_block_order_strides_blocks_over_the_lanes() {
+        // Four blocks; the big term and the ones it can absorb sit where only the order says
+        // which meet first.
+        let terms = sparse(
+            4 * BLOCK,
+            &[(0, BIG), (BLOCK, 1.0), (2 * BLOCK, -BIG), (3 * BLOCK, 1.0)],
+        );
+        // 2 lanes: lane 0 has blocks 0 and 2 (BIG - BIG = 0), lane 1 blocks 1 and 3 (2).
+        assert_eq!(
+            sum_in_order(
+                Order::LaneBlocks {
+                    lanes: 2,
+                    fused: false
+                },
+                &terms
+            ),
+            2.0
+        );
+        // 4 lanes: (BIG + 1) + (-BIG + 1) = BIG + (-BIG + 1) = 1.
+        assert_eq!(
+            sum_in_order(
+                Order::LaneBlocks {
+                    lanes: 4,
+                    fused: false
+                },
+                &terms
+            ),
+            1.0
+        );
+        // 1 lane: blocks in order, (BIG + 1 - BIG) + 1 = 1.
+        assert_eq!(
+            sum_in_order(
+                Order::LaneBlocks {
+                    lanes: 1,
+                    fused: false
+                },
+                &terms
+            ),
+            1.0
+        );
+        // The lanes pair up, they do not add in turn (which would give 0): (1 + BIG) + (1 - BIG).
+        let lanes = sparse(
+            4 * BLOCK,
+            &[(0, 1.0), (BLOCK, BIG), (2 * BLOCK, 1.0), (3 * BLOCK, -BIG)],
+        );
+        assert_eq!(
+            sum_in_order(
+                Order::LaneBlocks {
+                    lanes: 4,
+                    fused: false
+                },
+                &lanes
+            ),
+            1.0
+        );
+        // Within a block the products add in element order: 1 is absorbed after BIG, and kept
+        // before it.
+        let block = sparse(BLOCK, &[(0, 1.0), (1, BIG), (2, -BIG)]);
+        assert_eq!(
+            sum_in_order(
+                Order::LaneBlocks {
+                    lanes: 8,
+                    fused: false
+                },
+                &block
+            ),
+            0.0
+        );
+    }
+
+    /// The fused reading rounds each product into the block's sum once: the part of `a * a` that
+    /// an f32 product drops survives the add.
+    #[test]
+    fn the_fused_lane_block_order_keeps_what_the_product_rounds_away() {
+        let a = 1.0f32 + 1.0 / 4096.0;
+        let mut x = vec![0.0f32; BLOCK];
+        let mut w = vec![0.0f32; BLOCK];
+        (x[0], w[0]) = (-(a * a), 1.0);
+        (x[1], w[1]) = (a, a);
+        let order = |fused| Order::LaneBlocks { lanes: 8, fused };
+        assert_eq!(dot_in_order(order(false), &x, &w), 0.0);
+        assert_eq!(dot_in_order(order(true), &x, &w), 1.0 / 16_777_216.0);
     }
 
     /// Lane 0's four chunks (64 chunks of 8 apart) hold `BIG`, 1, 1 and 1. Paired steps add

@@ -173,20 +173,23 @@ impl<'a> Recorder<'a> {
         // just idle 3/4 of the lanes, so both keep the 256-thread build. A device whose compute
         // limits cannot hold the 1024-wide workgroup decodes on the 256-thread build too: same
         // bindings, same push block, same result.
+        // The width both builds ask for; the check below is told it, as the build is.
+        let sg = 32;
         let wide = rows == 1
             && self.be.tuning().rmsnorm_wide
             && dim >= self.be.tuning().rmsnorm_wide_min_dim
             && dim.is_multiple_of(4)
-            && self
-                .be
-                .kernel_limits()
-                .admits(crate::gemm::rmsnorm_wide_spv());
+            && self.be.kernel_limits().admits(
+                crate::gemm::rmsnorm_wide_spv(),
+                crate::spec::Shape::Pinned(sg),
+                self.be.shared.wave64,
+            );
         let k = if wide {
             self.be
-                .kernel_sg("rmsnorm_wide", crate::gemm::rmsnorm_wide_spv(), 3, 12, 32)
+                .kernel_sg("rmsnorm_wide", crate::gemm::rmsnorm_wide_spv(), 3, 12, sg)
         } else {
             self.be
-                .kernel_sg("rmsnorm", crate::gemm::rmsnorm_spv(), 3, 12, 32)
+                .kernel_sg("rmsnorm", crate::gemm::rmsnorm_spv(), 3, 12, sg)
         };
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());

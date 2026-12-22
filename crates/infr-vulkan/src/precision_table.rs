@@ -850,7 +850,14 @@ pub(crate) static TABLE: &[Row] = &[
             Stem::Prefix("native_q4k"),
             Stem::Prefix("native_q5_"),
             Stem::Prefix("native_q5k"),
-            Stem::Prefix("native_q6k"),
+            Stem::Exact("native_q6k"),
+            Stem::Exact("native_q6k_res"),
+            Stem::Exact("native_q6k_rm2"),
+            Stem::Exact("native_q6k_rm2_res"),
+            Stem::Exact("native_q6k_rm2_sg"),
+            Stem::Exact("native_q6k_rm2_sg_res"),
+            Stem::Exact("native_q6k_rm4"),
+            Stem::Exact("native_q6k_rm4_res"),
             Stem::Prefix("native_q8_"),
             Stem::Prefix("native_tq1_"),
             Stem::Prefix("native_tq2_"),
@@ -872,6 +879,18 @@ pub(crate) static TABLE: &[Row] = &[
         router: false,
         case: None,
         reason: pending!("S5d", "the dequantizing GEMVs over quantized weights, and the float GEMV variants no S5d case reaches (a tuning knob or a device capability selects them), have no case"),
+    },
+    Row {
+        stems: &[
+            Stem::Exact("native_q6k_sg"),
+            Stem::Exact("native_q6k_sg_res"),
+        ],
+        unit: Some(ComputeUnit::Fma),
+        allowed: &[F32_LINEAR],
+        narrow: &[],
+        router: false,
+        case: Some("sg_gemv"),
+        reason: None,
     },
     Row {
         stems: &[
@@ -1603,6 +1622,7 @@ pub(crate) static TABLE: &[Row] = &[
     Row {
         stems: &[
             Stem::Prefix("bw_"),
+            Stem::Exact("spec_probe"),
             Stem::Prefix("wave64_"),
         ],
         unit: None,

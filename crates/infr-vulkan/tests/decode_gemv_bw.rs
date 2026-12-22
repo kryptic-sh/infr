@@ -105,7 +105,7 @@ impl Col {
         match (self, dt) {
             (Col::Tree, _) => Some(format!("native_{f}")),
             (Col::Rm(r), DType::Q4K | DType::Q6K) => Some(format!("native_{f}_rm{r}")),
-            (Col::Sg(n), DType::Q6K) => Some(format!("native_{f}_sg{n}")),
+            (Col::Sg(_), DType::Q6K) => Some(format!("native_{f}_sg")),
             (Col::Variant(v), DType::Q4K) | (Col::Variant(v @ "sg"), DType::Q6K) => {
                 Some(format!("native_{f}_rm2_{v}"))
             }
@@ -117,9 +117,10 @@ impl Col {
     }
 
     /// Whether `built`, the kernels this column's first dispatch built, are the ones [`Col::stem`]
-    /// claims. An SG build carries a `_sg16` suffix on a 16-wide-subgroup device, and the int8
-    /// build a layout suffix the `mmv_*` knobs choose, so those match on the stem; the rest
-    /// match exactly.
+    /// claims. The int8 build carries a layout suffix the `mmv_*` knobs choose, so it matches on
+    /// the stem; the rest match exactly. One SG build serves every rows and width by
+    /// specialization, so its name shows neither: that the pinned `gemv_sg.rows` reaches the
+    /// pipeline is what the library's `sg_gemv` cases check.
     fn runs(self, stem: &str, built: &[&str]) -> bool {
         let gemv: Vec<&str> = match self {
             Col::Int8 => {
@@ -134,7 +135,6 @@ impl Col {
             return false;
         };
         match self {
-            Col::Sg(_) => name == stem || name == format!("{stem}_sg16"),
             Col::Int8 => name.starts_with(stem),
             _ => name == stem,
         }

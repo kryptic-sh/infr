@@ -927,6 +927,11 @@ that churn. On a quiet Xe1 the reading moved up to 28 MiB across a weight load,
 which is what the margin is sized to; the margin is slack for that, not a bound
 on larger moves.
 
+`gemv_sg.rows` (2, 4 or 8; default 2), `gemv_sg.min_out` and `gemv_sg.max_out`
+set the dense subgroup GEMV's rows per workgroup and output band, and
+`gemv_sg.width` its subgroup width ("Subgroup width and rows of a `params.glsl`
+kernel", below).
+
 `gemv_id_sg.rows`, `gemv_id_sg.min_out` and `gemv_id_sg.max_out` set the
 subgroup expert (id-indexed) decode GEMV's own rows per workgroup (only 2, 4 and
 8 have builds; any other value keeps the tree id kernel) and output band.
@@ -2319,6 +2324,143 @@ to `2` with `subgroup = 16`, `attn_mrows` beats `attn_partial` + `rows_x` by
 `+27.7%` to `+37.0%` on `hd <= 128` `pp2` and leaves deep `attn_partial` mainly
 serving `hd = 256`.
 
+## Subgroup width and rows of a `params.glsl` kernel
+
+A kernel whose source includes `shaders/params.glsl` takes its subgroup width
+(`P_SG`) and, if it reads them, its rows per workgroup (`P_ROWS`) as
+specialization constants: one SPIR-V module serves every value, the workgroup is
+exactly one subgroup of `P_SG` invocations, pinned to that width with full
+subgroups, and nothing is emulated or built per width. The dense subgroup decode
+GEMV (`native_gemv_sg.comp`, Q6_K projections) is the one kernel converted so
+far.
+
+`gemv_sg.width` (`8`, `16`, `32`, `64`) picks its width. Left alone it is the
+width `device.sg_pref` resolves to, except on a wave64-only device (or under
+`kernels.vulkan.force_wave64`), where it is `64`: this kernel runs the whole
+wave natively there, while every other kernel keeps the `wave64.glsl` emulation.
+There `32` is still accepted and runs the emulation; `8` and `16` are not. On
+any other device the width must be in the device's subgroup range. A width the
+device cannot pin is refused when the backend opens, naming `gemv_sg.width`; a
+built-in table row that asks for one is dropped with a warning. A device whose
+compute stage cannot require a subgroup size is refused as one without size
+control (`requiredSubgroupSizeStages` lists all 8 stages on the MX550 under
+NVIDIA 620.85.02, and COMPUTE, TASK and MESH on the Xe1 under Mesa 26.3.1).
+
+Each width splits the K sum over a different number of lanes, so widths are not
+bit-identical to each other. Each is held to its own order (`Order::LaneBlocks`,
+the `sg_gemv` cases of the per-kernel harness), which sets the RMS floor: the
+shader's sums are not `precise`, so which multiplies and adds are contracted is
+the compiler's choice. `measure_reduction_orders` reports both readings; RADV on
+Raphael (Mesa 26.3.2) matches the fused one bit for bit. At one width the rows
+per workgroup (`gemv_sg.rows`) leave the output bits alone, and so does running
+32 lanes as the wave64 emulation
+(`rows_and_the_emulation_leave_the_output_bits_alone`).
+
+**Machine code against the `-D` builds it replaced**, from
+`RADV_DEBUG=shaders,nocache` on Raphael (RDNA2, Mesa 26.3.2), rows 2, 4 and 8
+with and without the residual:
+
+- At width 32, native and as the wave64 emulation, the specialized module's
+  final ISA is identical to the old build's.
+- On the wave64 path the old default was the 32-lane emulation and the new one
+  is native 64. Its code has 4 to 16 fewer instructions, all scalar mask moves,
+  the same vector registers, loads, multiplies and branches, no scratch use, and
+  the row loop stays unrolled. It has not been timed, and no other driver's code
+  has been compared (plan 10's S4 row names them).
+
+**No conversion costs speed.** At the values a device runs today, the converted
+kernel must be no slower than the build it replaces. If it is slower, the kernel
+keeps its `-D` builds for those values, still from the one shader source, and
+the specialized module serves only the other widths. Cleaner code is not
+evidence for making a conversion the default.
+
+To show it, for each driver:
+
+1. **Machine code first.** A driver on which the old and new builds compile to
+   identical code needs no timing (see "Comparing machine code" below).
+2. Otherwise, or where the driver has no way to dump it, time both builds
+   alternated under `gatr perf` on that device and driver, at both ends of the
+   context range where the route is reached there. "No slower" means the medians
+   differ by less than the run-to-run spread of the same binary against itself.
+   A default that changes on the wave64 path is timed there too: on a card that
+   can pin both 32 and 64, `INFR_FORCE_WAVE64=1` takes that path.
+3. Show that the kernel ran: `RUST_LOG=infr_vulkan::kernels=debug` prints
+   `kernel built: <name>` for every pipeline built.
+
+A driver nobody could check is named in the plan as unchecked.
+
+**Comparing machine code.** Both modules must be built as pipelines in one
+process: a test in `spec_tests.rs`, `#[ignore]`d and removed afterwards, that
+calls `ops::try_make_compute_kernel` with a null `vk::PipelineCache` twice per
+value, once on the old module (read from the old commit's build,
+`<dir>/target/debug/build/infr-vulkan/<hash>/out/<stem>.spv`, `<dir>` as below)
+with `Shape::Pinned(sg)` and once on the new one with `Shape::Params`, printing
+a marker line to stderr before each. Which old stem and shape pair with which
+new ones is the converted kernel's to say, in its backlog entry. The old commit
+is built beside the checkout, in a new directory under `~/.cache`:
+
+```sh
+mkdir -p <dir>/head && git archive <old sha> | tar -x -C <dir>/head
+cd <dir>/head && CARGO_TARGET_DIR=<dir>/target gatr job -- cargo build -p infr-vulkan --locked
+```
+
+Then, in the checkout, run the test alone, with the driver's dump variables:
+
+```sh
+INFR_DEV=<dev> <dump variables> gatr job -- cargo nextest run -p infr-vulkan \
+  --locked --run-ignored all --no-capture -E 'test(<the test>)' 2> <dir>/isa.txt
+```
+
+- RADV: `RADV_DEBUG=shaders,nocache`; compare the text from `disasm:` to
+  `s_endpgm` under each marker, without the `;` comments.
+- ANV (Intel): `INTEL_DEBUG=cs MESA_SHADER_CACHE_DISABLE=true`; compare the
+  `Native code for` listing under each marker. Not tried here.
+- NVIDIA and AMD's Windows driver: no dump method is known here. Go straight to
+  timing.
+
+**Converting the next kernel.** This fits a kernel whose workgroup is one
+subgroup. A workgroup of several (`native_mmv_mrow`, `native_gemv_mrow`,
+`native_gemv_id`, softmax, `native_mmv_mw`) waits for a subgroups-per-workgroup
+constant, which the first of those slices adds to `params.glsl`, `spec.rs` and
+`spec_tests`.
+
+1. In the shader, define `P_SG_DEFAULT`, and `P_ROWS_DEFAULT` only if it reads
+   `P_ROWS`; include `params.glsl` after `wave64.glsl`; delete the literal
+   `local_size`; use `P_SG` for lane strides and `P_ROWS` where the rows were a
+   `-D`. A width-dependent clustered operation cannot be a specialization
+   constant and stays a `-D` build.
+2. In `build.rs`, build it once per source, format and structural define.
+   `params.glsl` sources are compiled for SPIR-V 1.5 by themselves. Drop the
+   source from `SG16_SOURCES`, and remove the `_sg16` selectors and the per-rows
+   selectors that picked its old builds.
+3. Search for names of the old builds, `format!`-built ones included (tests and
+   benches under `crates/infr-vulkan/tests/` too).
+4. Add the width parameter in `tuning/families.rs` with its `Tuning` field, and
+   list it in `tuning/width.rs` (`WIDTHS`). A kernel pinned to 32 today keeps
+   32, on Intel too, where `device.sg_pref` is 16: its default is 32 (64 on the
+   wave64 path) and `follows_sg_pref` is false. Only a kernel that already
+   followed `device.sg_pref` follows it.
+5. Dispatch it through `VulkanBackend::kernel_params`, which keys the pipeline
+   cache on the name and the parameters. A new constant goes in `params.glsl`
+   and `spec.rs`.
+6. Add its stems to `PARAMS_STEMS` in `spec_tests.rs`. A kernel that declares
+   `shared` arrays sized by a constant also needs its shared-memory use checked
+   against `maxComputeSharedMemorySize` before the pipeline is built.
+7. Add an `Order` for each new summation shape and a harness case that runs
+   every width the device can pin, a wave64-path comparison, and a cut-dispatch
+   case if the op is tagged for the work bound; then a row in
+   `precision_table.rs`.
+8. Regenerate the snapshots (`INFR_TUNING_SNAPSHOT_UPDATE=1`) and
+   `precision_tokens.txt` (`INFR_TEST_TOKENS_UPDATE=1`), and read the diffs.
+9. Update `docs/config.md`, `infr.example.toml` and `CHANGELOG.md`.
+10. Show the defaults are the old kernel. Freeze the constants with
+    `spirv-opt --set-spec-const-default-value "1010:<width> 1014:<rows>" --freeze-spec-const --fold-spec-const-op-composite --unify-const -O --unify-const --canonicalize-ids`,
+    do the same to the old `-D` build (which has `W64` to freeze), and diff the
+    two disassemblies: only the `WorkgroupSize` constant, the literal
+    `LocalSize` it overrides, the order of constants and the numbering of types
+    should differ. Then show the conversion costs no speed, as under "No
+    conversion costs speed" above.
+
 ## Ladder values
 
 A tuning parameter may take a **ladder**: steps chosen by how far a measured
@@ -3207,3 +3349,5 @@ working directory.
 **What the device can use wins over what was asked.** A `device.sg_pref` of 16
 on a device that cannot pin a 16-wide subgroup runs at 32, as it always has;
 `infr tune show` reports 32 with the reason, and the banner hash is of 32.
+`gemv_sg.width` does not fall back: a width the device cannot pin is refused
+(above).

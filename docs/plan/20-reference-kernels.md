@@ -192,11 +192,12 @@ at decode.
 
 The backend refuses any device without Vulkan `bufferDeviceAddress`,
 `shaderInt8`, `computeFullSubgroups` (`check_required_features`) and the
-subgroup operations `caps::subgroup_mode` checks (wave64-only parts run the
-emulation). Every reference kernel runs within that set: no coopmat, no int8
-dot, no int8 coopmat. The attention and RoPE kernels also need `shaderFloat16`
-and 16-bit storage, which nothing refuses up front **[I: pipeline creation would
-fail]**, so the reference is no weaker than the backend's real floor.
+subgroup widths, stages and operations `caps::subgroup_mode` checks (wave64-only
+parts run the emulation). Every reference kernel runs within that set: no
+coopmat, no int8 dot, no int8 coopmat. The attention and RoPE kernels also need
+`shaderFloat16` and 16-bit storage, which nothing refuses up front **[I:
+pipeline creation would fail]**, so the reference is no weaker than the
+backend's real floor.
 
 ## 2. What the reference tier is
 

@@ -175,8 +175,9 @@ pub struct Capabilities {
     pub subgroup_min: u32,
     pub subgroup_max: u32,
     /// PREFERRED pinned subgroup size for the bandwidth-critical decode GEMV/reduction kernel
-    /// family (the `_sg16` SPIR-V twins: `native_gemv_sg` / `native_gemv_id_multi_sg` /
-    /// `native_mmv_mw` / `mul_mat_vec_q` / `quant_q8_row`). Capability-driven: devices where
+    /// family (the `_sg16` SPIR-V twins: `native_gemv_id_multi_sg` / `native_mmv_mw` /
+    /// `mul_mat_vec_q` / `quant_q8_row`; `native_gemv_sg`, specialized rather than built per
+    /// width, takes `gemv_sg.width`, which follows this). Capability-driven: devices where
     /// `subgroup_min <= 16` (SIMD8/SIMD16 EUs — Intel Arc, future small-subgroup GPUs) default
     /// to 16, everything else (RADV wave32, NVIDIA warp32) defaults to 32. Every OTHER pinned-32
     /// kernel (rmsnorm/softmax/coopmat GEMM/attention…) is unaffected by this field.

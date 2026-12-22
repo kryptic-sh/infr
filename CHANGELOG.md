@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **The Vulkan backend refuses a device whose compute stage cannot require a
+  subgroup size** (`requiredSubgroupSizeStages` without `COMPUTE`), as one
+  without subgroup size control. It used to pin a width there anyway.
+- **`infr_core::emulate::order::Order` gains a `LaneBlocks { lanes, fused }`
+  variant.**
 - **Replaced `DiffusionGemmaCpuSession`, `DiffusionGemmaVulkanSession` and
   `DiffusionGemmaMetalSession` (`infr_llama::seam::model`) with one generic
   `DiffusionGemmaSession<B>`.**
@@ -69,6 +74,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **On the wave64 path (a wave64-only device, or `kernels.vulkan.force_wave64`)
+  the dense subgroup decode GEMV now runs natively at 64 lanes** instead of the
+  `wave64.glsl` emulation; `gemv_sg.width=32` keeps the emulation. Its output
+  differs from before by summation order. It serves Q6_K projections in the
+  `gemv_sg.min_out` to `max_out` band that no other decode route takes first: in
+  a model with routed experts (`mmv_mw.moe_float`), with
+  `mmv_mw.decode_int8@q6_k=false`, or on a device without an accelerated int8
+  dot, and in each case only where `gemv.kq_warp` and `gemv.kq_fma` do not take
+  it (`kq_fma` is on by default without that dot, for a K width that is a
+  multiple of 256). Speed has not been measured, and no GCN card has run it.
+- **A kernel pinned to a subgroup width is now held to
+  `maxComputeWorkgroupSubgroups`:** a workgroup larger than that many subgroups
+  is refused by name at pipeline build instead of building an invalid pipeline,
+  and the wide `rmsnorm` falls back to the narrow one. A driver that reports 0
+  is not checked.
 - **The crates.io metadata is complete, and the packaging metadata comes from
   Cargo.** `[workspace.package]` sets `authors` (`mxaddict`) and `homepage`
   (`https://www.kryptic.sh/projects/infr/`), which every crate now inherits, so
@@ -132,6 +152,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **The dense subgroup decode GEMV (Q6_K projections) has its own subgroup
+  width, `gemv_sg.width` (`8`, `16`, `32`, `64`).** One shader serves every
+  width: the width and `gemv_sg.rows` are specialization constants, and the
+  per-rows and per-width builds (`native_q6k_sg2`, `_sg16` and the rest) are
+  gone. It defaults to the width `device.sg_pref` resolves to.
 - **F16 builds of the BF16 decode/multi-row GEMV** (`native_f16`,
   `native_f16_res`, `native_mrow_f16`, and `_rm2` / `_rm4` widths of each), with
   the Vulkan tuning parameter `gemv.f16_rows` (`1`, `2` or `4`, default `1`) for

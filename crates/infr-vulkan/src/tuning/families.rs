@@ -6,6 +6,7 @@
 //! code chose before, on every device. Moving a default is a later, separate step.
 
 use super::ladder::Schedule;
+use super::width;
 use super::{DeviceFacts, Tuning, MMQ_DTYPES, MMV_MW_DTYPES};
 
 /// How a parameter acts on the kernels.
@@ -18,6 +19,8 @@ pub(crate) enum Kind {
     Variant,
     /// A pinned subgroup width.
     Pin,
+    /// A specialization constant of a kernel (`shaders/params.glsl`): one build serves every value.
+    Spec,
     /// Must equal a literal compiled into a shader: reported, not settable, held by a drift test.
     Fixed,
 }
@@ -28,6 +31,7 @@ impl Kind {
             Kind::Host => "host",
             Kind::Variant => "variant",
             Kind::Pin => "pin",
+            Kind::Spec => "spec",
             Kind::Fixed => "fixed",
         }
     }
@@ -194,7 +198,7 @@ impl Value {
             other => unreachable!("validated as text, got {other:?}"),
         }
     }
-    fn u32(&self) -> u32 {
+    pub(super) fn u32(&self) -> u32 {
         u32::try_from(self.uint()).expect("range-checked to fit u32")
     }
     fn usize(&self) -> usize {
@@ -297,16 +301,11 @@ pub(crate) static PARAMS: &[Param] = &[
         kind: Kind::Pin,
         ty: Ty::Set(&[16, 32]),
         axis: Axis::None,
-        doc: "subgroup width the decode GEMV/reduction kernels that take one are pinned to",
+        doc: "subgroup width the decode GEMV/reduction kernels that take one are pinned to \
+              (the dense subgroup GEMV has its own, gemv_sg.width, which follows this one)",
         rule: "16 (or the minimum, if above 16) when the device can pin 16 or less, else 32; a \
                16 the device cannot pin falls back to 32",
-        default: |f, _| {
-            Value::Uint(if f.subgroup_min <= 16 {
-                16u64.max(u64::from(f.subgroup_min))
-            } else {
-                32
-            })
-        },
+        default: |f, _| width::sg_pref_default(f),
         get: |t, _| Value::Uint(u64::from(t.sg_pref)),
         set: |t, _, v| t.sg_pref = v.u32(),
     },
@@ -580,15 +579,30 @@ pub(crate) static PARAMS: &[Param] = &[
     Param {
         family: "gemv_sg",
         name: "rows",
-        kind: Kind::Variant,
+        kind: Kind::Spec,
         ty: uint(0, U32),
         axis: Axis::None,
         doc: "output rows per workgroup of the dense subgroup GEMV (gemv_id_sg.rows sets the \
-              expert one); only 2, 4 and 8 have builds, any other value keeps the tree kernel",
+              expert one); 2, 4 or 8 are taken, any other value keeps the tree kernel",
         rule: "2",
         default: |_, _| Value::Uint(2),
         get: |t, _| Value::Uint(u64::from(t.gemv_sg_rows)),
         set: |t, _, v| t.gemv_sg_rows = v.u32(),
+    },
+    Param {
+        family: "gemv_sg",
+        name: "width",
+        kind: Kind::Pin,
+        ty: Ty::Set(&[8, 16, 32, 64]),
+        axis: Axis::None,
+        doc: "lanes of the subgroup the dense subgroup GEMV's workgroup is pinned to and uses, \
+              one build serving each; a width the device cannot pin is refused, and on the wave64 \
+              path 64 is native and 32 runs the wave64.glsl emulation. Widths add the sums in \
+              different orders, so their outputs are not bit-identical",
+        rule: "the width device.sg_pref resolves to; 64 on the wave64 path",
+        default: |f, _| width::default_width(f),
+        get: |t, _| Value::Uint(u64::from(t.gemv_sg_width)),
+        set: |t, _, v| t.gemv_sg_width = v.u32(),
     },
     Param {
         family: "gemv_sg",

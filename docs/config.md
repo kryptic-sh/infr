@@ -185,7 +185,8 @@ path list. What follows is the shape plus the knobs people actually reach for.
 micro-batch (`ubatch`, `ubatch_parallel`), CPU `threads`, and two low-level
 device knobs (`submit_dispatches`, the submit splitter's starting cap and kill
 switch, see [Vulkan kernel tuning](kernel-tuning.md), and `gpu_wait_timeout_ms`,
-below). The subgroup width is the `device.sg_pref` tuning parameter.
+below). The subgroup width is the `device.sg_pref` tuning parameter, and
+`gemv_sg.width` for the dense subgroup GEMV.
 
 **`device.gpu_wait_timeout_ms`** (`INFR_GPU_WAIT_TIMEOUT_MS`, default 120000) is
 the longest the Vulkan backend waits for one piece of submitted GPU work. A wait

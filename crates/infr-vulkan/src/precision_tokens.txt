@@ -1137,18 +1137,6 @@ native_q6k_rm2_sg
 native_q6k_rm2_sg_res
 native_q6k_rm4
 native_q6k_rm4_res
-native_q6k_sg2
-native_q6k_sg2_res
-native_q6k_sg2_res_sg16
-native_q6k_sg2_sg16
-native_q6k_sg4
-native_q6k_sg4_res
-native_q6k_sg4_res_sg16
-native_q6k_sg4_sg16
-native_q6k_sg8
-native_q6k_sg8_res
-native_q6k_sg8_res_sg16
-native_q6k_sg8_sg16
 native_q8_0
 native_q8_0_res
 native_tq1_0
@@ -2823,6 +2811,11 @@ native_mrow_q8_0
   1 const MAX_SG=8u
   1 const MR=8u
 
+native_q6k_sg
+native_q6k_sg_res
+  1 call unpackHalf2x16
+  1 const P_ROWS=2
+
 qk_norm_rope
 qk_norm_rope_dyn
 qk_norm_rope_interleaved
@@ -3128,6 +3121,9 @@ rope_ff_neox
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
   19 qual precise
+
+spec_probe
+  1 const P_ROWS=1
 
 store_kv_bf16
   1 ctor float16_t

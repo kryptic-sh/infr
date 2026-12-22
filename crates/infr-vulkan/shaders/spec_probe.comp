@@ -1,0 +1,19 @@
+#version 460
+#extension GL_KHR_shader_subgroup_basic : require
+// What one specialization of params.glsl's constants really runs: for each invocation, the lanes
+// of its subgroup, the subgroups of the workgroup, the workgroup's x size, its lane and `P_ROWS`.
+// It takes no wave64.glsl on purpose: it reads the hardware's subgroups, not the virtual ones.
+#define P_SG_DEFAULT 32
+#define P_ROWS_DEFAULT 1
+#include "params.glsl"
+
+layout(binding = 0) writeonly buffer O { uint o[]; };
+
+void main() {
+    uint i = gl_LocalInvocationIndex * 5u;
+    o[i] = gl_SubgroupSize;
+    o[i + 1u] = gl_NumSubgroups;
+    o[i + 2u] = gl_WorkGroupSize.x;
+    o[i + 3u] = gl_SubgroupInvocationID;
+    o[i + 4u] = P_ROWS;
+}

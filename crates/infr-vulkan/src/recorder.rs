@@ -1724,6 +1724,15 @@ impl<'a> Recorder<'a> {
         self.sgp() == 16
     }
 
+    /// The parameters of the subgroup decode GEMV (`native_gemv_sg.comp`) at `rows` output rows a
+    /// workgroup: the width `gemv_sg.width` resolved to.
+    fn gemv_sg_params(&self, rows: u32) -> crate::spec::KernelParams {
+        crate::spec::KernelParams {
+            sg: self.tuning().gemv_sg_width,
+            rows,
+        }
+    }
+
     // ── #74 slice 3: KV-cache u64/BDA store + dequant-read `_at` twins ──────────────────────────
     // Each `_at` forks to the `-DKV_BDA` build (writes the DEST cache / reads the SOURCE cache by the
     // 64-bit `addr`) but keeps the KV buffer BOUND at its original slot as an INERT descriptor: a BDA

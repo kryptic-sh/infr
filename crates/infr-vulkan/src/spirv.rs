@@ -13,6 +13,8 @@
 //! Transcribed from the SPIR-V specification (unified, 1.6): the physical layout (§2.3), the
 //! logical layout (§2.4) and the enumerant values below.
 
+use std::collections::{BTreeSet, HashMap};
+
 /// SPIR-V's magic number, the module's first word.
 const MAGIC: u32 = 0x0723_0203;
 /// Words before the first instruction: magic, version, generator, bound, schema.
@@ -99,36 +101,105 @@ pub(crate) fn with_rte_f16(spv: &[u32]) -> Option<Vec<u32>> {
     Some(out)
 }
 
-/// The workgroup size `spv` declares with a literal `LocalSize` execution mode, or `None` when it
-/// declares none (a size set through specialization constants, which no shader here uses) or is
-/// not well-formed enough to read.
+/// The workgroup size `spv` declares, at the defaults of any specialization constants it takes it
+/// from: [`local_size_with`] with no constants.
 pub(crate) fn local_size(spv: &[u32]) -> Option<[u32; 3]> {
+    local_size_with(spv, &[])
+}
+
+/// The workgroup size `spv` runs when specialized with `constants` (`(constant_id, value)`): its
+/// `WorkgroupSize` constant where it declares one, which overrides any `LocalSize` (SPIR-V §2.4),
+/// each component taking its supplied value or else its default; else its literal `LocalSize`
+/// execution mode. `None` when it declares neither, or is not well-formed enough to read.
+pub(crate) fn local_size_with(spv: &[u32], constants: &[(u32, u32)]) -> Option<[u32; 3]> {
+    let mut literal = None;
+    let mut sized = None;
+    let mut composites = HashMap::new();
+    let mut values = HashMap::new();
+    let mut spec_ids = HashMap::new();
+    for ins in instructions(spv)? {
+        let ins = ins?;
+        match (ins[0] & 0xffff, ins) {
+            // Operands: entry-point <id>, mode, then the mode's literals.
+            (OP_EXECUTION_MODE, &[_, _, EXECUTION_MODE_LOCAL_SIZE, x, y, z]) => {
+                literal = Some([x, y, z]);
+            }
+            // Operands: target <id>, decoration, then the decoration's literals.
+            (OP_DECORATE, &[_, target, DECORATION_BUILT_IN, BUILT_IN_WORKGROUP_SIZE]) => {
+                sized = Some(target);
+            }
+            (OP_DECORATE, &[_, target, DECORATION_SPEC_ID, spec]) => {
+                spec_ids.insert(target, spec);
+            }
+            // Operands: result type, result <id>, value.
+            (OP_CONSTANT | OP_SPEC_CONSTANT, &[_, _, id, value]) => {
+                values.insert(id, value);
+            }
+            // Operands: result type, result <id>, the constituents' <id>s.
+            (OP_CONSTANT_COMPOSITE | OP_SPEC_CONSTANT_COMPOSITE, &[_, _, id, x, y, z]) => {
+                composites.insert(id, [x, y, z]);
+            }
+            _ => {}
+        }
+    }
+    let Some(sized) = sized else {
+        return literal;
+    };
+    let value = |id: u32| {
+        spec_ids
+            .get(&id)
+            .and_then(|spec| constants.iter().find(|(c, _)| c == spec))
+            .map(|&(_, v)| v)
+            .or_else(|| values.get(&id).copied())
+    };
+    let [x, y, z] = *composites.get(&sized)?;
+    Some([value(x)?, value(y)?, value(z)?])
+}
+
+/// The `constant_id` of every specialization constant `spv` declares, once each.
+pub(crate) fn spec_ids(spv: &[u32]) -> BTreeSet<u32> {
+    instructions(spv)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|ins| match (ins[0] & 0xffff, ins) {
+            (OP_DECORATE, &[_, _, DECORATION_SPEC_ID, spec]) => Some(spec),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The instructions of `spv`, or `None` when it has no SPIR-V header. An instruction that runs
+/// past the end, or claims no words, ends the list with a `None`.
+fn instructions(spv: &[u32]) -> Option<impl Iterator<Item = Option<&[u32]>>> {
     if spv.len() < HEADER_WORDS || spv[0] != MAGIC {
         return None;
     }
-    let mut at = HEADER_WORDS;
-    while at < spv.len() {
-        let word_count = (spv[at] >> 16) as usize;
-        if word_count == 0 || at + word_count > spv.len() {
-            return None;
+    let mut rest = Some(&spv[HEADER_WORDS..]);
+    Some(std::iter::from_fn(move || {
+        let words = rest.filter(|w| !w.is_empty())?;
+        let count = (words[0] >> 16) as usize;
+        if count == 0 || count > words.len() {
+            rest = None;
+            return Some(None);
         }
-        // Operands: entry-point <id>, mode, then the mode's literals.
-        if let [OP_EXECUTION_MODE_WORD, _, EXECUTION_MODE_LOCAL_SIZE, x, y, z] =
-            spv[at..at + word_count]
-        {
-            return Some([x, y, z]);
-        }
-        at += word_count;
-    }
-    None
+        let (ins, after) = words.split_at(count);
+        rest = Some(after);
+        Some(Some(ins))
+    }))
 }
 
-/// The first word of a `LocalSize` instruction: six words, `OpExecutionMode`.
-const OP_EXECUTION_MODE_WORD: u32 = inst_word(6, OP_EXECUTION_MODE);
+const OP_CONSTANT: u32 = 43;
+const OP_SPEC_CONSTANT: u32 = 50;
+const OP_CONSTANT_COMPOSITE: u32 = 44;
+const OP_SPEC_CONSTANT_COMPOSITE: u32 = 51;
+const DECORATION_SPEC_ID: u32 = 1;
 
 const OP_DECORATE: u32 = 71;
 /// `Decoration BuiltIn`, whose one literal is the built-in.
 const DECORATION_BUILT_IN: u32 = 11;
+/// `BuiltIn WorkgroupSize`: the constant that is the module's workgroup size.
+const BUILT_IN_WORKGROUP_SIZE: u32 = 25;
 /// `BuiltIn NumWorkgroups`: GLSL's `gl_NumWorkGroups`.
 const BUILT_IN_NUM_WORKGROUPS: u32 = 24;
 
@@ -234,9 +305,71 @@ mod tests {
         assert_eq!(local_size(&truncated), None, "LocalSize runs past the end");
     }
 
-    /// Every shader this crate builds declares its workgroup size as a literal `LocalSize`, so the
-    /// device-limit check in `ops::try_make_compute_kernel` sees every kernel rather than skipping
-    /// the ones it cannot read.
+    /// [`module`] with its workgroup size declared by a `WorkgroupSize` constant, as a
+    /// `params.glsl` kernel does: `x` is a specialization constant (id 1010, default 32), `y` and
+    /// `z` are 1.
+    fn sized_module() -> Vec<u32> {
+        let mut spv = module(0x0001_0500, 32);
+        spv.extend([
+            inst_word(4, OP_DECORATE),
+            10,
+            DECORATION_SPEC_ID,
+            1010,
+            inst_word(4, OP_DECORATE),
+            12,
+            DECORATION_BUILT_IN,
+            BUILT_IN_WORKGROUP_SIZE,
+            inst_word(4, OP_SPEC_CONSTANT),
+            3,
+            10,
+            32,
+            inst_word(4, OP_CONSTANT),
+            3,
+            11,
+            1,
+            inst_word(6, OP_SPEC_CONSTANT_COMPOSITE),
+            4,
+            12,
+            10,
+            11,
+            11,
+        ]);
+        spv
+    }
+
+    #[test]
+    fn a_workgroup_size_constant_overrides_the_literal_local_size() {
+        let spv = sized_module();
+        assert_eq!(local_size(&spv), Some([32, 1, 1]), "the defaults");
+        assert_eq!(local_size_with(&spv, &[(1010, 8)]), Some([8, 1, 1]));
+        assert_eq!(local_size_with(&spv, &[(7, 8)]), Some([32, 1, 1]));
+    }
+
+    /// A `WorkgroupSize` constant that cannot be read is no size at all: never the literal
+    /// `LocalSize` beside it, which the constant overrides.
+    #[test]
+    fn a_malformed_workgroup_size_constant_reads_as_none() {
+        let whole = sized_module();
+        let at = whole.len() - 6;
+        let mut unknown_constituent = whole.clone();
+        unknown_constituent[at + 3] = 99;
+        assert_eq!(
+            local_size(&unknown_constituent),
+            None,
+            "no such constituent"
+        );
+        let mut no_composite = whole.clone();
+        no_composite.truncate(at);
+        assert_eq!(local_size(&no_composite), None, "no composite");
+        let mut cut = whole.clone();
+        cut.truncate(whole.len() - 1);
+        assert_eq!(local_size(&cut), None, "the composite runs past the end");
+    }
+
+    /// Every shader this crate builds declares a workgroup size [`local_size`] reads, as a literal
+    /// `LocalSize` or a `WorkgroupSize` constant, so the device-limit check in
+    /// `ops::try_make_compute_kernel` sees every kernel rather than skipping the ones it cannot
+    /// read.
     #[test]
     fn every_built_shader_declares_a_readable_local_size() {
         let (mut n, mut widest) = (0, 0);

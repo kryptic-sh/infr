@@ -46,6 +46,9 @@ mod recorder;
 mod recycle;
 #[cfg(test)]
 mod shader_scan;
+mod spec;
+#[cfg(test)]
+mod spec_tests;
 mod spirv;
 pub mod tp;
 pub mod tp_allreduce;
@@ -560,6 +563,11 @@ fn check_required_features(shader_int8: bool, compute_full_subgroups: bool) -> R
     Ok(())
 }
 
+/// A kernel's place in the cache: by name, then by its parameters where it takes
+/// `params.glsl`'s (`None` for every other kernel).
+type KernelCache =
+    HashMap<&'static str, HashMap<Option<crate::spec::KernelParams>, crate::ops::ComputeKernel>>;
+
 // ── shared GPU state ──────────────────────────────────────────────────────────
 
 /// Device memory snapshot from [`VulkanBackend::vram`]. `available` is live free bytes when
@@ -854,11 +862,11 @@ struct VulkanShared {
     /// all-reduce path is LIVE (see `external_semaphore_supported`); a device that can't import a
     /// cross-device semaphore falls back to the host fence.
     external_semaphore_fd: Option<ash::khr::external_semaphore_fd::Device>,
-    /// Generic cache of compute kernels by name (see `ops.rs`).
-    kernels: Mutex<HashMap<&'static str, crate::ops::ComputeKernel>>,
+    /// Generic cache of compute kernels by name and parameters (see `ops.rs`).
+    kernels: Mutex<KernelCache>,
     /// `DISPATCH_BASE` twins of kernels whose dispatches the work bound cut into ranges, by
-    /// kernel name (see `VulkanBackend::dispatch_base_pipeline`).
-    base_pipelines: Mutex<HashMap<&'static str, vk::Pipeline>>,
+    /// kernel name and parameters (see `VulkanBackend::dispatch_base_pipeline`).
+    base_pipelines: Mutex<HashMap<(&'static str, Option<crate::spec::KernelParams>), vk::Pipeline>>,
     /// The work bound on one dispatch and one submit (`crate::work`).
     work: crate::work::WorkModel,
     /// Device pipeline cache, seeded from disk at init and persisted back (see `pcache.rs`) so
@@ -1224,7 +1232,7 @@ impl Drop for VulkanShared {
                     .kernels
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                for k in map.values() {
+                for k in map.values().flat_map(HashMap::values) {
                     crate::ops::destroy_compute_kernel(&self.device, k);
                 }
             }
@@ -3770,6 +3778,17 @@ impl VulkanBackend {
         v
     }
 
+    /// The parameters in the cache key of each cached `name` pipeline, for a test to check which
+    /// build a route dispatched.
+    #[cfg(test)]
+    pub(crate) fn built_kernel_params(&self, name: &str) -> Vec<crate::spec::KernelParams> {
+        let map = self.shared.kernels.lock().unwrap();
+        map.get(name)
+            .into_iter()
+            .flat_map(|by_params| by_params.keys().filter_map(|&p| p))
+            .collect()
+    }
+
     /// Start recording which data type each dispatch computes in, for [`Self::precision`]. Call it
     /// on a fresh backend: a recording made before it is not seen. Off by default, where it costs
     /// one bool per dispatch.
@@ -4545,6 +4564,7 @@ impl VulkanBackend {
                 },
                 operations: sg_props.supported_operations,
                 stages: sg_props.supported_stages,
+                required_size_stages: sgsize_props.required_subgroup_size_stages,
             };
             let mode = crate::caps::subgroup_mode(&probe, vkcfg.force_wave64)
                 .map_err(|e| be(format!("{e} — falling back to another backend")))?;
@@ -5611,7 +5631,10 @@ impl VulkanBackend {
                 kv_alloc_cost: OnceLock::new(),
                 max_memory_allocations: u64::from(props.limits.max_memory_allocation_count),
                 raw_memory_allocations: AtomicU64::new(0),
-                kernel_limits: crate::caps::KernelLimits::of(&props.limits),
+                kernel_limits: crate::caps::KernelLimits::of(
+                    &props.limits,
+                    sgsize_props.max_compute_workgroup_subgroups,
+                ),
                 rte_f16: AtomicBool::new(false),
                 wave64,
                 slow_device,
@@ -6147,7 +6170,7 @@ impl VulkanBackend {
             .lock()
             .unwrap()
             .keys()
-            .copied()
+            .map(|&(name, _)| name)
             .collect();
         v.sort_unstable();
         v

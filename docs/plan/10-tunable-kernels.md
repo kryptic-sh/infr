@@ -11,19 +11,34 @@ throwaway `glslc`/`spirv-opt` experiments (shaderc 2026.3). Tags: **[R]** read
 or run, **[I]** inferred, **[U]** unknown until measured.
 
 **Status:** S1 (the table, the resolver, `infr tune show/list`, the fixtures),
-S13a, S13b and S13h shipped; S13k shipped 2026-12-12 (steps (a)-(d): the route
-map, the four per-route switches `gemm.mmq`, `mmv_mrow.enabled`,
-`moe.int8_experts` and `mmv_decode.enabled`, the Intel no-regression check, and
-the `device.i8_dot` deletion); S10 moved to plan 20. Left from S13k: the paged
-`moe.int8_experts` arm is wired but not behaviourally tested, because the test
-needs a paged arena. What remains is below. The slice write-ups are in `git log`
-for this file; `crates/infr-vulkan/src/tuning/` and `infr tune list` describe
-the tree.
+S3 (the specialization-constant mechanism) and the S4 conversion of
+`native_gemv_sg` shipped (`docs/kernel-tuning.md`, "Subgroup width and rows of a
+`params.glsl` kernel"), S13a, S13b and S13h shipped; S13k shipped 2026-12-12
+(steps (a)-(d): the route map, the four per-route switches `gemm.mmq`,
+`mmv_mrow.enabled`, `moe.int8_experts` and `mmv_decode.enabled`, the Intel
+no-regression check, and the `device.i8_dot` deletion); S10 moved to plan 20.
+Left from S13k: the paged `moe.int8_experts` arm is wired but not behaviourally
+tested, because the test needs a paged arena. What remains is below. The slice
+write-ups are in `git log` for this file; `crates/infr-vulkan/src/tuning/` and
+`infr tune list` describe the tree.
 
 ## Every subgroup width (owner, 2026-12-22)
 
 Every kernel that uses subgroups runs at every width devices report, from one
 source each: the width is a specialization constant (S3), never a copied shader.
+
+**No conversion costs speed** (owner, 2026-12-22: "We can't sacrifice perf for
+code cleanliness or convenience"). At the values a device runs today, a
+converted kernel must be no slower than the build it replaces, in S3/S4 and
+every later conversion. Where it is slower, that kernel keeps its `-D` builds
+for those values, still from the one shader source, and the specialized module
+serves only the other widths. A conversion does not land as the default on
+evidence of cleaner code. It is shown per driver: identical machine code needs
+no timing there; otherwise both builds alternated under `gatr perf`, at both
+ends of the context range where the route is reached, with medians differing by
+less than the same binary's run-to-run spread, and proof the kernel ran
+(`docs/kernel-tuning.md`, "No conversion costs speed"). A driver nobody could
+check is named as unchecked in the slice's row.
 
 What Vulkan 1.3 devices report, from the reports on vulkan.gpuinfo.org read on
 2026-12-22 (reports, not units sold; all platforms):
@@ -88,10 +103,12 @@ and not 32 (GCN) runs everything through the `wave64.glsl` emulation.
 
 ### What glslang and SPIR-V allow [R]
 
-1. `layout(local_size_x_id = N)` emits `LocalSizeId`, not `LocalSize`, so
-   `spirv::local_size()` returns `None`: `caps::check_kernel_workgroup`, the
-   full-subgroups decision in `subgroup_pin` and
-   `subgroup_kernels_are_wave64_safe` all need a `LocalSizeId` reader.
+1. `layout(local_size_x_id = N)` compiled for SPIR-V 1.6 emits `LocalSizeId`,
+   which needs the `maintenance4` device feature; compiled for SPIR-V 1.5 it
+   emits a `WorkgroupSize`-decorated specialization constant that overrides the
+   literal `LocalSize`. `build.rs` targets 1.5 for every source that includes
+   `params.glsl`, so no feature is required, and `spirv::local_size_with` reads
+   the constant.
 2. Writing only `local_size_x_id = N` gives a default of 1. The default must be
    written in both forms
    (`layout(local_size_x = 32) in; layout(local_size_x_id = N) in;`), and the
@@ -101,9 +118,9 @@ and not 32 (GCN) runs everything through the `wave64.glsl` emulation.
 4. Spec constants do work for array sizes, `shared` arrays, loop bounds and
    cooperative-matrix dimensions (driver acceptance of the last is **[U]**).
 5. `spirv-opt --freeze-spec-const -O --canonicalize-ids` on a spec-constant
-   module, compared with the `-D` module of the same values, differs only in
-   `LocalSizeId` against `LocalSize` and the order of two constants. This is the
-   basis of the "defaults are today's kernels" proof.
+   module, compared with the `-D` module of the same values, differs only in the
+   `WorkgroupSize` constant, the order of constants and the numbering of types.
+   This is the basis of the "defaults are today's kernels" proof.
 6. Specialization data is not in the SPIR-V, so the shader fingerprint does not
    change with parameters; the driver's pipeline cache keys on the create info
    **[I]**, so the on-disk cache gains entries per parameter set.
@@ -129,8 +146,8 @@ subgroup extension); `native_gemm*` in class 4 means the coopmat builds only
 without including `wave64.glsl`.
 
 - **Class 1 — already parameterized or width-agnostic:** `native_gemv_sg`
-  (`-DSG`, `-DNR`), `native_gemv_id_multi_sg`, `native_mmv_mw` (`WARPS*SG`),
-  `quant_q8_row`, `moe_topk`, `wave64_probe`, and the probe-only
+  (`params.glsl`), `spec_probe`, `native_gemv_id_multi_sg`, `native_mmv_mw`
+  (`WARPS*SG`), `quant_q8_row`, `moe_topk`, `wave64_probe`, and the probe-only
   `attn_partial_dsplit` and `attn_ktile`. Selection goes through `caps.sg_pref`.
 - **Class 2 — width only in local size, strides or per-subgroup arrays
   (mechanical):** `rmsnorm` (incl. `_wide`), `layernorm`, `softmax`,
@@ -162,11 +179,11 @@ without including `wave64.glsl`.
 
 **Where GCN loses time today [I]:** workgroups of 64 or more already fill each
 wave under the emulation. The waste is workgroups of at most 32 invocations,
-which leave half of each wave idle: `native_gemv_sg`, `native_gemv_id_multi_sg`,
-`deltanet_seq`, `deltanet_norm`, `deltanet_gates`, `store_q8`. The class-3
-attention kernels are the opposite case: their 32 is the head dimension, and two
-32-lane halves of a 64-lane wave already is the natural algorithm there. They
-still get a native 64-lane form (S11), since the emulation goes.
+which leave half of each wave idle: `native_gemv_id_multi_sg`, `deltanet_seq`,
+`deltanet_norm`, `deltanet_gates`, `store_q8`. The class-3 attention kernels are
+the opposite case: their 32 is the head dimension, and two 32-lane halves of a
+64-lane wave already is the natural algorithm there. They still get a native
+64-lane form (S11), since the emulation goes.
 
 ## 2. Mechanism: spec constants for sizes, `-D` for code structure
 
@@ -184,14 +201,18 @@ still get a native 64-lane form (S11), since the emulation goes.
   module count **[I]**.
 
 **Conventions.** Reserved `constant_id` ranges: 1000–1009 backend-global (1000
-is `W64`); 1010–1019 standard shape parameters (`P_SG`, `P_WG_X/Y/Z`, `P_ROWS`,
-`P_WARPS`, `P_BLOCKS`, `P_SPLITS`, `P_UNROLL`, `P_TILE`); 1020–1099 further
-standard ones; 1100–1999 kernel-private. A shared header `shaders/params.glsl`,
-included after `wave64.glsl`, declares the constants from per-kernel defaults,
-writes the local size in the double form, derives dependent sizes, and offers a
-clustered-add helper that switches over literal arms. The SPIR-V `SpecId` set is
-the shader-side declaration; a unit test holds it equal to the Rust family
-descriptor's, replacing the per-constant drift tests.
+is `W64`); 1010–1019 standard shape parameters (1010 `P_SG`, 1011–1013
+`P_WG_X/Y/Z`, 1014 `P_ROWS`, then `P_WARPS`, `P_BLOCKS`, `P_SPLITS`, `P_UNROLL`,
+`P_TILE`); 1020–1099 further standard ones; 1100–1999 kernel-private. Only the
+constants a kernel reads are declared, and the host supplies exactly those:
+`P_SG` and `P_ROWS` today. A workgroup of several subgroups needs a
+subgroups-per-workgroup constant, which `params.glsl` does not have yet. A
+shared header `shaders/params.glsl`, included after `wave64.glsl`, declares the
+constants from per-kernel defaults, writes the local size in the double form,
+and derives dependent sizes. The first kernel that needs a clustered add at a
+specialized width adds a helper that switches over literal arms. The SPIR-V
+`SpecId` set is the shader-side declaration; a unit test (`spec_tests`) holds it
+equal to what the host supplies.
 
 **Composition with the emulation.** A parameterized kernel specialized to 64
 lanes runs with `W64` false, pinned 64, with plain subgroup operations. If its
@@ -218,8 +239,8 @@ until S17 removes it. Full subgroups are requested when the SPECIALIZED
 The device's facts are gathered once at backend creation: vendor, `DeviceArch`,
 driver id and version, device id, name, integrated, VRAM, compute units,
 subgroup range, required-subgroup-size stages, the compute workgroup limits
-(including `maxComputeWorkgroupSubgroups`, a new query), cooperative-matrix
-shapes, wave64 mode.
+(including `maxComputeWorkgroupSubgroups`), cooperative-matrix shapes, wave64
+mode.
 
 ### 3.2 Resolution: most specific wins, per parameter
 
@@ -285,7 +306,7 @@ id = "amd-rdna3-amdwin"
 match = { vendor = "amd", arch = "AmdRdna3", driver = "AMD_PROPRIETARY" }
 verified = "maintainer"            # or "contributor"
 source = { by = "…", device = "…", driver = "…", date = "…", command = "…", evidence = "…" }
-params = { "gemv_sg.nr" = 2, "mmv_mw.decode_int8@q4_k" = false }
+params = { "gemv_sg.rows" = 2, "mmv_mw.decode_int8@q4_k" = false }
 ```
 
 Tests: schema; every parameter exists and is in range; every row names a vendor
@@ -338,13 +359,16 @@ picks.
 - **Defaults are today's kernels.** (a) Structural, per converted family:
   compile the old source and the new one, freeze the new module's constants at
   the default values with `spirv-opt`, and diff; expected empty apart from the
-  `LocalSizeId` form. (b) Runtime, on both GPUs: the family's op-parity tests
-  bit-identical to the old build at defaults, and the full GPU gate with its
-  exact-token goldens, native and with `INFR_FORCE_WAVE64=1`. If a family drifts
-  because the driver specializes differently **[U]**, keep a `-D` build for the
-  default and use spec constants for non-default values. (c) Resolver: the
-  snapshot test, and the per-op kernel-name list of a prefill and a decode
-  identical before and after.
+  `WorkgroupSize` constant, the order of constants and the numbering of types.
+  Then the driver's machine code at those values against the old build's: a
+  difference is explained and fixed, or the kernel keeps its `-D` builds there
+  ("No conversion costs speed" above). (b) Runtime, on both GPUs: the family's
+  op-parity tests bit-identical to the old build at defaults, and the full GPU
+  gate with its exact-token goldens, native and with `INFR_FORCE_WAVE64=1`. If a
+  family drifts because the driver specializes differently **[U]**, keep a `-D`
+  build for the default and use spec constants for non-default values. (c)
+  Resolver: the snapshot test, and the per-op kernel-name list of a prefill and
+  a decode identical before and after.
 - **Across values:** bit-identical where the per-output summation order is
   unchanged, tolerance where a width change regroups a reduction; the
   decode-equals-verify contract (`mmv_row1_bit_identical`) holds under every
@@ -359,18 +383,17 @@ picks.
 
 Each is green on Linux and Windows CI and needs no macOS verification.
 
-| #   | Slice                                                                                                                                                                                                                                                             | Verification                                                                                                                |
-| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| S2  | Contributor doc v0 (`docs/kernel-tuning.md`) and an issue form for tuning reports; links from the README and perf docs                                                                                                                                            | reads true against S1                                                                                                       |
-| S3  | The spec-constant mechanism: `params.glsl`, `kernel_p`, `LocalSizeId` and `SpecId` readers, the new limit checks, a probe that reports the real subgroup and workgroup sizes per specialization                                                                   | the probe across workgroup sizes and pins on both GPUs; GPU gate unchanged                                                  |
-| S4  | First kernel end to end and the GCN win: `native_gemv_sg` on `P_SG`/`P_ROWS`, with a native 64-lane value (the community fork's commit `a1f58563b` is the reference)                                                                                              | equivalence at 32 and 16; on both GPUs native 64 against the CPU, and its speed against native 32 and the 32-lane emulation |
-| S5  | `infr tune sweep` and `check`, the parity and microbench harness, the report and row generator; doc v1                                                                                                                                                            | a sweep on both GPUs; a deliberately bad value shows FAIL and is never ranked                                               |
-| S6  | Class 2 batch A: the decode GEMVs (`native_mmv_mrow`, `native_gemv_mrow`, `native_gemv_id*`, `native_gemv_rm_v2`, `native_mmv_mw`) with a pin parameter                                                                                                           | equivalence; bit-identity at defaults; tolerance across pins; the decode-verify contract per pin; perf guard                |
-| S7  | Class 2 batch B: norms, softmax, quantization (`quant_q8`'s blocks per workgroup as the one-source group-count exemplar)                                                                                                                                          | as S6                                                                                                                       |
-| S8  | Class 2 batch C: the small-workgroup DeltaNet kernels                                                                                                                                                                                                             | Qwen3.5-0.8B; GCN gated                                                                                                     |
-| S9  | Rows for the two local GPUs from sweeps of everything converted so far, native 32 against native 64 against unpinned included                                                                                                                                     | the protocol below                                                                                                          |
-| S11 | Class 3: the attention split family, at every width: a native 64-lane form spreads the head dimension over all 64 lanes, in place of two halves of 32 (chunk policy as push constants read by `attn_live`, `SC_MAX`, workgroup size, the per-key reduction width) | parity; gemma-3-12b at d16384/d32768 (`docs/perf/vulkan-long-context.md`, "Why the `attn_decode` gains are model-shaped")   |
-| S12 | Class 5b in batches, as Intel or NVIDIA numbers ask for it                                                                                                                                                                                                        | parity; perf guard                                                                                                          |
+| #   | Slice                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Verification                                                                                                              |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| S2  | Contributor doc v0 (`docs/kernel-tuning.md`) and an issue form for tuning reports; links from the README and perf docs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | reads true against S1                                                                                                     |
+| S4  | Left of `native_gemv_sg` on `P_SG`/`P_ROWS`: widths 8 and 16 checked on the Xe1; its accuracy cases on the RX 7900 XTX, the RX 9060 XT, the MX550 (width 32) and AMD's Windows driver; which reading of its sums each driver compiles (RADV on Raphael, Mesa 26.3.2, runs the fused one bit for bit: the unfused one differs on 89 of 131 and 51 of 67 outputs at width 32, 92 of 131 and 50 of 67 at 64); no-slower on the drivers unchecked so far (RADV on the RX 7900 XTX, RX 9060 XT and RX 580; AMD's Windows driver; ANV on the Xe1; NVIDIA on the MX550), only RADV on Raphael having been checked (machine code identical at width 32, native 64 untimed). By default the route reaches the kernel in routed-expert Q6_K models on the XTX, 9060 XT and Raphael (`mmv_mw.moe_float`), only for streamed weights in such models on the MX550 and Xe1, and only for streamed weights on the RX 580. With a dense model `infr bench` reaches it only with `INFR_TUNE=mmv_mw.decode_int8@q6_k=false` (XTX, 9060 XT, Raphael), plus `gemv.kq_warp=false,gemv.kq_fma=false` (MX550, Xe1), or with `gemv.kq_fma=false` (RX 580). The old builds to compare with are listed in B-SG-GEMV-SPEC-UNTIMED | the `sg_gemv` cases and `measure_reduction_orders`; `decode_gemv_bw`'s SG columns; A/Bs at both ends of the context range |
+| S5  | `infr tune sweep` and `check`, the parity and microbench harness, the report and row generator; doc v1                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | a sweep on both GPUs; a deliberately bad value shows FAIL and is never ranked                                             |
+| S6  | Class 2 batch A: the decode GEMVs (`native_mmv_mrow`, `native_gemv_mrow`, `native_gemv_id*`, `native_gemv_rm_v2`, `native_mmv_mw`) with a pin parameter. `native_mmv_mrow`, `native_gemv_mrow`, `native_gemv_id` and `native_mmv_mw` run several subgroups a workgroup: the first of these slices adds the subgroups-per-workgroup constant to `params.glsl`, `spec.rs` and `spec_tests`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | equivalence; bit-identity at defaults; tolerance across pins; the decode-verify contract per pin; perf guard              |
+| S7  | Class 2 batch B: norms, softmax (after S6's subgroups-per-workgroup constant), quantization (`quant_q8`'s blocks per workgroup as the one-source group-count exemplar)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | as S6                                                                                                                     |
+| S8  | Class 2 batch C: the small-workgroup DeltaNet kernels                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Qwen3.5-0.8B; GCN gated                                                                                                   |
+| S9  | Rows for the two local GPUs from sweeps of everything converted so far, native 32 against native 64 against unpinned included                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | the protocol below                                                                                                        |
+| S11 | Class 3: the attention split family, at every width: a native 64-lane form spreads the head dimension over all 64 lanes, in place of two halves of 32 (chunk policy as push constants read by `attn_live`, `SC_MAX`, workgroup size, the per-key reduction width)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | parity; gemma-3-12b at d16384/d32768 (`docs/perf/vulkan-long-context.md`, "Why the `attn_decode` gains are model-shaped") |
+| S12 | Class 5b in batches, as Intel or NVIDIA numbers ask for it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | parity; perf guard                                                                                                        |
 
 **S14: devices only 4, 8 or 16 wide.** Once S6, S7 and S11 are in,
 `caps::subgroup_mode` accepts them: 8 and 16 by default once S16's condition

@@ -41,10 +41,10 @@ item; a lower tier does not wait for every item above it.
    `B-F16-GEMV-STRUCTURE` S1; the full float kernel lineup for GPUs without fast
    int8 (plan 16, S1 and S3 to S6: full coverage, no benchmark here, then the RX
    580's owner tests it; owner, 2026-12-22), and every subgroup width (plan 10,
-   S3 first, since plan 16's kernels build on it; the width that matches the
-   hardware becomes the default once it has passed its accuracy checks on a GPU
-   running it, and a card and driver where another native width measures faster
-   gets a tuning row; owner, 2026-12-22); the `PTQ1_0` and `Q1_0` int8 tiers
+   S6 onwards, and what S4 still owes; the width that matches the hardware
+   becomes the default once it has passed its accuracy checks on a GPU running
+   it, and a card and driver where another native width measures faster gets a
+   tuning row; owner, 2026-12-22); the `PTQ1_0` and `Q1_0` int8 tiers
    (`B-BONSAI-GPU-OPT`, Slice E); the short Bonsai turns on the Xe1
    (`B-XE1-MX550-BEAT-LLAMA`, Slice 17).
 4. **Smaller or unproven gains:** `B-ACT-RETAIN-WDDM`; plan 46's S0;
@@ -62,9 +62,10 @@ driver (`B-IGPU-STAGED-UPLOAD-CORRUPT`; also `B-HEAPR-S5-UNRUN`).
 is the kernels, their precision rows and their per-kernel tests, with no
 routing, so several machines write them at once, each owning the shader files it
 names. It lands off by default, once its accuracy cases pass on one of our GPUs
-with the width or the lineup forced; speed is measured later. Plan 10's S3 comes
-first; the orchestrator splits the rest then. Widths 8 and 16 are checked on
-infr-linux-intel-xe1-mx550, 64 on any of the AMD GPUs.
+with the width or the lineup forced; speed is measured later. The width
+mechanism is in the tree (`docs/kernel-tuning.md`, "Subgroup width and rows of a
+`params.glsl` kernel"); the orchestrator splits the rest. Widths 8 and 16 are
+checked on infr-linux-intel-xe1-mx550, 64 on any of the AMD GPUs.
 
 **Machines.** One orchestrating session decides what each does; a device page
 under `docs/perf/devices/` is edited only by its own machine. Rules for sessions
@@ -8184,25 +8185,16 @@ with limits below desktop drivers'
 Read from the device and enforced now: `maxPushConstantsSize` and the compute
 workgroup limits (`caps::KernelLimits`, checked per kernel by
 `caps::check_kernel_workgroup` in `ops::try_make_compute_kernel` and in
-`matmul_f32`, against the `LocalSize` `spirv::local_size` reads out of the
-module), and `maxStorageBufferRange` (`Recorder::vkb`'s release assert). A
-kernel the device cannot hold is refused by name, and the kernel cache releases
-its lock before that panic, so later requests still build. `Recorder::rmsnorm`
-asks the same predicate (`KernelLimits::admits`) before choosing the 1024-wide
-`rmsnorm_wide`, so a smaller device decodes on the 256-thread `rmsnorm`. All of
-this is tested through test-only overrides (see B144), not on a device that
-actually has such limits. What is left:
+`matmul_f32`, against the workgroup size the module runs as specialized and, for
+a pinned width, `maxComputeWorkgroupSubgroups`), and `maxStorageBufferRange`
+(`Recorder::vkb`'s release assert). A kernel the device cannot hold is refused
+by name, and the kernel cache releases its lock before that panic, so later
+requests still build. `Recorder::rmsnorm` asks the same predicate
+(`KernelLimits::admits`) before choosing the 1024-wide `rmsnorm_wide`, so a
+smaller device decodes on the 256-thread `rmsnorm`. All of this is tested
+through test-only overrides (see B144), not on a device that actually has such
+limits. What is left:
 
-- **The spec's subgroup-size rule (the VUID ending `-02756`): a pipeline built
-  with a pinned `requiredSubgroupSize` may have at most
-  `requiredSubgroupSize × maxComputeWorkgroupSubgroups` invocations.** Not
-  checked; `maxComputeWorkgroupSubgroups`
-  (`VkPhysicalDeviceSubgroupSizeControlProperties`) is not queried. Every kernel
-  builds and the `infr-vulkan` suite passes on the RX 7900 XTX and the Raphael
-  iGPU (run); whether either is near the limit was not checked, and a device
-  with a smaller one would build an invalid pipeline. A `caps::KernelLimits`
-  field plus a term in `check_workgroup_size`, testable through
-  `TEST_KERNEL_LIMITS`.
 - **A device under 256 invocations runs no rmsnorm at all.** The fallback is the
   256-thread build, so such a device is refused at the first norm. Vulkan only
   guarantees 128; desktop drivers report 1024 or more. A 128-thread twin would
@@ -8259,8 +8251,6 @@ filter on `coopmat_f16`).
 - **Unreachable builds:** the `_sg16` decode builds include `wave64.glsl` but
   are never dispatched on the wave64 path: `sg_pref` stays 32 there, since 16 is
   outside the [64, 64] range the path reports.
-- **Not checked:** `requiredSubgroupSizeStages` containing COMPUTE, for the 64
-  pin and for the existing 32 pin alike. Both drivers here report it.
 - **The Qwen3-30B-A3B "KV capacity 0" failures were not this path (settled
   2026-11-17):** on a quiet box, `gpu_seam_paged_moe_matches_resident_and_cpu`
   passed 62 of 62 runs alternating `origin/main` and the branch (15+15 native,
@@ -8279,13 +8269,49 @@ filter on `coopmat_f16`).
   integer `subgroupInclusiveAdd` under the header fails to compile (glslc: the
   macro's float arm cannot be assigned to a `uint`). No kernel has one; a kernel
   that needs one needs an integer twin added first.
-- **Possible later optimization:** the fork's wave64-native decode GEMV
-  (`a1f58563b` and follow-ups) uses all 64 lanes instead of two halves. A
-  32-wide workgroup on this path leaves half of each wave idle.
+- **Possible later optimization:** a 32-wide workgroup on this path leaves half
+  of each wave idle. The dense subgroup GEMV (`native_gemv_sg`) runs 64 lanes
+  natively there; the fork's other wave64-native kernels (`a1f58563b` and
+  follow-ups) are plan 10's S6 onwards. Speed on GCN is not measured.
 
-### B-HWDET-NO-ARCH-BUCKET — values can now be tuned per architecture; a per-kernel subgroup width still cannot (2026-11-17)
+### B-SG-GEMV-SPEC-UNTIMED — the specialized subgroup GEMV is untimed, and unchecked off RADV Raphael (2026-12-22)
 
-**Tag:** vulkan · detection · tuning · **Blocked on:** plan 10's S3/S6 for
+**Tag:** vulkan · perf · accuracy · **Blocked on:** timing runs; the other GPUs
+
+`native_gemv_sg` takes its width by specialization constant
+(`docs/kernel-tuning.md`, "Subgroup width and rows of a `params.glsl` kernel",
+which also says how "no slower" is shown). Open: that check on every driver but
+RADV on Raphael, whose machine code is compared (at width 32 identical; native
+64 differs from the emulation it replaces on the wave64 path and is untimed);
+widths 8 and 16; the `sg_gemv` cases and `measure_reduction_orders` on a driver
+other than RADV on Raphael. The rest is plan 10's S4 row.
+
+By default the route reaches this kernel in routed-expert Q6_K models on the RX
+7900 XTX, RX 9060 XT and Raphael (`mmv_mw.moe_float` is on), only for streamed
+weights in such models on the MX550 and Xe1, and only for streamed weights on
+the RX 580.
+
+A dense Q6_K model runs another decode GEMV, not this kernel. With one,
+`infr bench -p 0` reaches it with `INFR_TUNE=mmv_mw.decode_int8@q6_k=false` on
+the RX 7900 XTX, RX 9060 XT and Raphael; with
+`mmv_mw.decode_int8@q6_k=false,gemv.kq_warp=false,gemv.kq_fma=false` on the
+MX550 and Xe1; with `gemv.kq_fma=false` on the RX 580. The kernel-level A/B is
+`decode_gemv_bw`'s SG columns (`crates/infr-vulkan/tests/decode_gemv_bw.rs`),
+which dispatch the kernel by name whatever the routing.
+
+For the machine-code comparison, the old builds are those of `4a7b1800`, `N` the
+rows (2, 4, 8). The new stems are `native_q6k_sg` and `native_q6k_sg_res`; every
+pipeline takes 3 buffers (4 with the residual) and a 24-byte push block.
+
+| Device path                   | Old stem                   | Old shape                   | New `sg` |
+| ----------------------------- | -------------------------- | --------------------------- | -------- |
+| Width 32                      | `native_q6k_sgN[_res]`     | `Pinned(32)`                | 32       |
+| Intel, whose default is 16    | the same with `_sg16` last | `Pinned(16)`                | 16       |
+| Wave64 path (`wave64 = true`) | the width 32 stem          | `Pinned(32)`, `wave64=true` | 64       |
+
+### B-HWDET-NO-ARCH-BUCKET — values can now be tuned per architecture; a per-kernel subgroup width only for converted kernels (2026-11-17)
+
+**Tag:** vulkan · detection · tuning · **Blocked on:** plan 10's S6 onwards for
 per-kernel pins; measurements for everything else
 
 The architecture bucket (`caps::DeviceArch`, see B-HWDET-VENDOR-RULES) now has a
@@ -8297,12 +8323,12 @@ for that class — split counts, size bands, rows per workgroup, which build run
 device runs with and why. What a bucket was meant to buy is therefore
 representable for those values. Still absent:
 
-- **A per-kernel subgroup width.** The only pin parameter is `device.sg_pref`
-  (one width for the curated decode family); every other subgroup kernel pins
-  32, `MLA_SG_WIDTH` (reported as `mla.sg_width`, fixed) or the driver's choice.
-  A per-kernel pin needs the spec-constant mechanism (plan 10 S3) and is the
-  per-architecture table upstream has (`gpu_pipeline_configs`). Queued: plan 10,
-  "Every subgroup width".
+- **A per-kernel subgroup width.** Only the dense subgroup GEMV has a width of
+  its own (`gemv_sg.width`, on the spec-constant mechanism); the curated decode
+  family shares `device.sg_pref`, and every other subgroup kernel pins 32,
+  `MLA_SG_WIDTH` (reported as `mla.sg_width`, fixed) or the driver's choice.
+  Each conversion adds its width, which is the per-architecture table upstream
+  has (`gpu_pipeline_configs`). Queued: plan 10, "Every subgroup width".
 - **One threshold not yet migrated:** `MMV_MIN_ELEMS` in `adapter/choose.rs` (48
   Mi weight elements, the size gate of the m>=3 small-m prefill mrow path, below
   which the int8 GEMV's extra `quant_q8` dispatch costs more than the kernel

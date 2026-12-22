@@ -12,6 +12,9 @@ fn main() {
     gen_rope_limits(&out);
     // (source stem, output stem, extra glslc defines)
     let builds: &[(&str, &str, &[&str])] = &[
+        // Reports what a specialization of params.glsl's constants really runs (test-only, read by
+        // `spec_tests`).
+        ("spec_probe", "spec_probe", &[]),
         ("gemm_coopmat_tiled", "gemm_coopmat_tiled", &[]),
         ("gemm_warp", "gemm_warp", &[]),
         ("quant_q8", "quant_q8", &[]),
@@ -1591,27 +1594,16 @@ fn main() {
             "native_q6k_rm2_sg_res",
             &["-DFMT_Q6K", "-DRM=2", "-DUSE_RES", "-DVARIANT_SG"],
         ),
-        // Reassociation-tolerant subgroup + NUM_ROWS decode GEMV (wave32, subgroupAdd, no shared
-        // reduce) for the latency-STARVED out_f≈2048-8192 Q6_K projections (ffn_down / o / attn_qkv).
-        // NOT bit-identical to the tree GEMV (reordered accumulation); gated to that band only. Q6_K
-        // ONLY: no Q4_K SG build exists (see `native_sg_choice`). NR ∈ {2,4,8} × {plain,res}.
-        ("native_gemv_sg", "native_q6k_sg2", &["-DFMT_Q6K", "-DNR=2"]),
+        // Reassociation-tolerant subgroup + NUM_ROWS decode GEMV (subgroupAdd, no shared reduce) for
+        // the latency-STARVED out_f≈2048-8192 Q6_K projections (ffn_down / o / attn_qkv). NOT
+        // bit-identical to the tree GEMV (reordered accumulation); gated to that band only. Q6_K
+        // ONLY: no Q4_K SG build exists (see `native_sg_choice`). The subgroup width and the rows of
+        // a workgroup are specialization constants (params.glsl), so one module serves them all.
+        ("native_gemv_sg", "native_q6k_sg", &["-DFMT_Q6K"]),
         (
             "native_gemv_sg",
-            "native_q6k_sg2_res",
-            &["-DFMT_Q6K", "-DNR=2", "-DUSE_RES"],
-        ),
-        ("native_gemv_sg", "native_q6k_sg4", &["-DFMT_Q6K", "-DNR=4"]),
-        (
-            "native_gemv_sg",
-            "native_q6k_sg4_res",
-            &["-DFMT_Q6K", "-DNR=4", "-DUSE_RES"],
-        ),
-        ("native_gemv_sg", "native_q6k_sg8", &["-DFMT_Q6K", "-DNR=8"]),
-        (
-            "native_gemv_sg",
-            "native_q6k_sg8_res",
-            &["-DFMT_Q6K", "-DNR=8", "-DUSE_RES"],
+            "native_q6k_sg_res",
+            &["-DFMT_Q6K", "-DUSE_RES"],
         ),
         // Multi-row GEMV (m = 2..8: spec verify / short suffix prefill) — mainstream dense
         // projection formats only; the rest fall back to the tiled GEMM.
@@ -4839,12 +4831,7 @@ fn main() {
     // derive from SG; subgroup ops are width-agnostic). The base (SG=32) builds are byte-identical
     // to the pre-SG SPIR-V — the define only folds to the constants they already contained.
     // Selected at kernel-cache time by `caps.sg_pref == 16` (Intel); never created elsewhere.
-    const SG16_SOURCES: &[&str] = &[
-        "native_gemv_sg",
-        "native_gemv_id_multi_sg",
-        "native_mmv_mw",
-        "quant_q8_row",
-    ];
+    const SG16_SOURCES: &[&str] = &["native_gemv_id_multi_sg", "native_mmv_mw", "quant_q8_row"];
     let builds: Vec<(String, String, Vec<String>)> = builds
         .iter()
         .flat_map(|(src_stem, dst_stem, defines)| {
@@ -4939,10 +4926,7 @@ fn main() {
     //     never fuses a residual — so the guard is a no-op there). The STREAMED arm only reroutes
     //     the weight-word chokepoint (NW), which is independent of the USE_RES residual-buffer
     //     binding shuffle — see native_gemv.comp's binding layout (WB dropped under STREAMED; RB2/YB
-    //     shift is driven purely by USE_RES, unaffected by STREAMED). `native_gemv_sg` also rides
-    //     the SG16 twin expansion above (this closure runs AFTER it), so both the SG=32 and SG=16
-    //     builds get their own `_streamed` twin by construction — no separate SG16 handling needed
-    //     here.
+    //     shift is driven purely by USE_RES, unaffected by STREAMED).
     //   * native_gemm / native_gemm_warp — the prefill coopmat-dequant GEMM family (base 64×64 and
     //     the 8-warp warptile: wide/NARROW_N/A_GLOBAL/SPLIT_K/BM* × every quant format, plus the
     //     opt-in -DBF16CM / `_cm8` (-DCM_M=8) coopmat variants and the -DFMT_F16 split-K build). A
@@ -5308,7 +5292,15 @@ fn glslc_args(out: &str, src_stem: &str, defines: &[String]) -> Vec<String> {
     let mut args: Vec<String> = GLSLC_FLAGS.iter().map(|f| f.to_string()).collect();
     args.push(format!("-I{out}"));
     args.extend(defines.iter().cloned());
-    args.push(format!("shaders/{src_stem}.comp"));
+    let src = format!("shaders/{src_stem}.comp");
+    // A source that takes `params.glsl` declares its workgroup size by specialization constant.
+    // Targeting SPIR-V 1.5 keeps that a `WorkgroupSize` constant; 1.6 would make it `LocalSizeId`,
+    // which needs the `maintenance4` device feature.
+    let text = std::fs::read_to_string(&src).unwrap_or_else(|e| panic!("read {src}: {e}"));
+    if text.contains("#include \"params.glsl\"") {
+        args.push("--target-spv=spv1.5".to_string());
+    }
+    args.push(src);
     args
 }
 

@@ -412,10 +412,10 @@ time (2026-12-12)". The analysis behind the depth rows:
 - Arm order: `12 4 3 2 2 3 4 12` per cell (each arm twice, mirrored); the cells
   below list each arm's two readings, first order then mirrored order.
 - Paths: the tier is admitted at `kv_len >= min_kv` and `rows >= min_rows`
-  (`batched_attn_ok` in `crates/infr-vulkan/src/adapter.rs`, read from the
-  code), so at d0 no arm reaches the tier, at pp2 only `2` changes path (`4` and
-  `3` run what `12` runs), and at pp4 arms `4`, `3` and `2` all take the same
-  batched path.
+  (`batched_attn_ok` in `crates/infr-vulkan/src/adapter/choose.rs`, read from
+  the code), so at d0 no arm reaches the tier, at pp2 only `2` changes path (`4`
+  and `3` run what `12` runs), and at pp4 arms `4`, `3` and `2` all take the
+  same batched path.
 - Reps: `-r 5` each; a reading is the mean of its 5 reps. Ubatch 1024.
 - Load: under `gatr perf`, 1-minute load 0.93 at start to 0.60 at end.
 

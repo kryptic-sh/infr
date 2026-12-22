@@ -8,9 +8,8 @@ dependencies). S2 (memory locations from heapr-vulkan, then pool placement), S3
 1 (`memory.act_pool_max_mib`) are on `main`, and `gpu-allocator` is completely
 removed from workspace dependencies and dev-dependencies
 (`pool/differential_tests.rs` retired; `pool/type_tests.rs` and `pool.rs`
-unit/GPU tests own the placement and policy coverage). One decision and one
-check remain open: S4d's recycler decision (`B-S4D-RECYCLER-OTHER-MACHINES`),
-and S2's Raphael re-check under the AMD Windows driver
+unit/GPU tests own the placement and policy coverage). One check remains open:
+S2's Raphael re-check under the AMD Windows driver
 (`B-IGPU-STAGED-UPLOAD-CORRUPT` in `docs/backlog.md`).
 
 Source: a read-only research report on `main`, code reads with no runs. Where
@@ -896,7 +895,7 @@ In build order. Every test below is **proposed, not written**.
 
     **Part 1 (`memory.act_pool_max_mib`) shipped. The XTX, the Raphael iGPU,
     `office-infr` (MX550 and Xe1), `linux-9060xt-infr` and `windows-9060xt-infr`
-    are measured, and the recycler removal decision is open.** The
+    are measured, and the recycler stays on (Decision, below).** The
     `memory.act_pool_max_mib` tuning parameter (`INFR_TUNE`, default 32, so
     nothing changes by default) is the size from which an activation is
     dedicated; raised, the larger activations are pooled. It meets the three
@@ -1097,11 +1096,17 @@ In build order. Every test below is **proposed, not written**.
       0.00%. In the other three cells the gap is not larger than the spread, so
       they support no conclusion.
 
-    - **Decision:** keep `memory.act_pool_max_mib` at default 32; defer removing
-      `kernels.vulkan.act_recycle_mb` (`INFR_ACT_RECYCLE_MB`). `office-infr`
-      (MX550 + Xe1), `linux-9060xt-infr` and `windows-9060xt-infr` (RX 9060 XT +
-      Raphael each) are reported above; the call is open, tracked in
-      `B-S4D-RECYCLER-OTHER-MACHINES`.
+    - **Decision:** keep `memory.act_pool_max_mib` at default 32, and keep the
+      recycler on at its 64 MiB default (`kernels.vulkan.act_recycle_mb`,
+      `INFR_ACT_RECYCLE_MB`), on every device with no tuning row (2026-12-22).
+      With it off, `pp2048` `d0` prefill is about 2% slower on the RX 9060 XT
+      under the AMD Windows driver, the Xe1 and the MX550, and no cell of the RX
+      9060 XT under RADV moves by more than 0.4%. The clearest reading against
+      it is the RX 7900 XTX's streamed `Q8_0` decode, up to 2% faster with it
+      off. Its cost is memory: highest usage was 60 to 220 MiB lower with it
+      off, except in one Xe1 rerun where it did not change. Plan 46
+      (`46-activation-arena.md`) measures whether placing activations by
+      lifetime would replace it.
 
   **Near the budget, a block is sized to the request (owner, 2026-12-13, from
   office-infr's measurements on the MX550, driver 620.85.02).** This is S4c's

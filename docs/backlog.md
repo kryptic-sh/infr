@@ -31,10 +31,8 @@ work.
 
 - **heapr** (owner, 2026-12-15) is top priority. Plan 36
   (`docs/plan/36-heapr.md`, Status) has S1 to S5 on `main` and `gpu-allocator`
-  removed. One decision and one check are left: the S4d recycler decision
-  (`B-S4D-RECYCLER-OTHER-MACHINES`, which decides removing
-  `kernels.vulkan.act_recycle_mb`) and S2's Raphael re-check under the AMD
-  Windows driver (`B-IGPU-STAGED-UPLOAD-CORRUPT`; also `B-HEAPR-S5-UNRUN`).
+  removed. One check is left: S2's Raphael re-check under the AMD Windows driver
+  (`B-IGPU-STAGED-UPLOAD-CORRUPT`; also `B-HEAPR-S5-UNRUN`).
 - Then accuracy, perf and the refactors (owner, 2026-12-12, reconfirmed
   2026-12-21) before any new model support: plan 41 (S0a on `main`; S1 next),
   plans 42 and 43 (R1 to R5 and M0, M0b, M1, M2 on `main`; M3 with linux-9060xt,
@@ -184,16 +182,6 @@ replay guards `replays`, `decode_replay_ready`, `refuse_replay_only`,
 the later groups were compiler-driven); then an Opus review of the whole series,
 the full gate and the Windows cross-target clippy, as M2 had. The WIP commit is
 replaced, not landed.
-
-### B-S4D-RECYCLER-OTHER-MACHINES — whether to remove the activation recycler (2026-12-16)
-
-**Tag:** plan-36-s4d.
-
-**Decision open:** remove `kernels.vulkan.act_recycle_mb`
-(`INFR_ACT_RECYCLE_MB`, default 64 MiB), a `Breaking` entry in `CHANGELOG.md`,
-or keep it. Every machine has reported its recycler on/off timing; the numbers
-are in `docs/plan/36-heapr.md`, S4d. Not run on either RX 9060 XT machine: the
-Raphael iGPU's `pp2048` and `tg128` cells at `d32768` (trimmed for time).
 
 ### B-AMDWIN-UB-SPREAD-PARKED — the rule (c) ub spread for the AMD Windows mrows row: 23 of 28 runs done, parked (2026-12-15)
 

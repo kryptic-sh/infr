@@ -417,10 +417,10 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   turning the recycler off (`INFR_ACT_RECYCLE_MB=0` vs default 64 MiB) was
   within ±1% on the XTX (up to +2% faster on `Q8_0` decode, opens 27→48, peak
   −180–220 MiB) and within 0.6% on the Raphael iGPU (`Vulkan1`, RADV,
-  `Qwen3-0.6B:Q4_K_M` `d0`/`d4096`/`d16384`, opens 4→32, peak −63.8 MiB); every
-  machine has reported the same check (`docs/plan/36-heapr.md`, S4d), and
-  whether `kernels.vulkan.act_recycle_mb` is removed is an open decision
-  (`B-S4D-RECYCLER-OTHER-MACHINES` in `docs/backlog.md`).
+  `Qwen3-0.6B:Q4_K_M` `d0`/`d4096`/`d16384`, opens 4→32, peak −63.8 MiB); on the
+  RX 9060 XT under the AMD Windows driver, the Xe1 and the MX550 it made
+  `pp2048` `d0` prefill about 2% slower, so the recycler stays on at 64 MiB
+  everywhere (`docs/plan/36-heapr.md`, S4d).
 - `logits.decode_row` chooses where the LM head writes a session's decode logits
   row (`auto` or `direct`). `auto` (the default) writes a device-local buffer
   that the host reads through one copy per row it reads (recorded in-graph as an

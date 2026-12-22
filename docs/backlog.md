@@ -2047,6 +2047,14 @@ other sessions.
   testing the 1-warp `Q2_0` GEMV `706a435c` on Raphael; and
   `B-XE1-MX550-BEAT-LLAMA` Slice 17 (Bonsai short turns on Xe1, MX550 `tg128`,
   the remaining ~2%).
+- **Prefill is the gap on the RX 9060 XT (AMD Windows, 2026-12-22):** 0.37 to
+  0.64 times the fork from pp512 up, on 1.7B and 2-2B `Q2_0`; short turns and
+  decode are close to it or ahead (figures on the device page once the run is
+  complete). On a coopmat GPU these formats take the plain `native_gemm_*` tile:
+  `native_gemm_warp.comp`, which the K-quants and `Q4_0` take there, has no
+  `Q2_0`, `PQ2_0`, `PTQ1_0`, `Q1_0` or `PQ1_0` build. Next: add those builds
+  with the same tiles and split-K, off by default until measured. That it closes
+  the gap is a guess.
 - **New formats:** each new format's first Vulkan / Metal kernel lands correct
   first (tolerance rows), then is tuned against the fork's Vulkan build, with
   any new shape or threshold exposed through `crates/infr-vulkan/src/tuning/`.

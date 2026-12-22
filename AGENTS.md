@@ -306,6 +306,13 @@ session that learns another sends it to the orchestrator, which adds it here.
 - A filter that matches nothing measures nothing. `INFR_TOL_MODELS` takes the
   model key (`bonsai2-2b`), not the test's suffix (`bonsai2`); check that the
   log holds measurements.
+- Compare how many tests a filter selected with how many you expect. A test
+  behind a cargo feature (`gpu_planted_*` needs `--features mutations`) vanishes
+  from the run without a word.
+- A test of summation order or contraction needs inputs whose products and sums
+  round. On exact inputs every order gives the same bits, and the test passes on
+  the wrong one. Reading the shader does not settle it either: the driver may
+  contract any multiply-add that is not `precise`.
 - Check the probe before reporting the bug it found. A kernel test sizes ids,
   `x` and `y` for every row and slot: a short buffer reads out of range and can
   reset the driver, which looks like a kernel bug.

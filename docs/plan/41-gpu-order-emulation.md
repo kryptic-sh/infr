@@ -4,7 +4,8 @@
 recommendations). The plan itself is the owner's decision of 2026-12-20, option
 (c) of `docs/backlog.md` `B-INT8-FLOOR-GPU-SPREAD`; it builds what
 `B-EMU-GPU-REDUCTION-ORDERS` describes. S0a and S0b are done, S0c's kernel list
-is owed, and S1's kernel side is in the tree.
+is recorded and its baseline sweep on Raphael is owed, and S1's kernel side is
+in the tree.
 
 ## Why
 
@@ -257,8 +258,9 @@ which now declares none, is owed. The slice edits crates in `REFERENCE_CRATES`
 **S0c, the kernel inventory.** Run the four binding cells on both devices under
 the three layouts, each in its own mode, and list every kernel each phase
 dispatches, by stem, with the slice that models it. The code is in the tree
-(`docs/testing/gpu-tolerance.md`, "The kernel inventory"); the runs and the list
-are owed. The source is the precision log's dispatch stream, not the profiler:
+(`docs/testing/gpu-tolerance.md`, "The kernel inventory") and so is the list,
+from both devices. The source is the precision log's dispatch stream, not the
+profiler:
 
 - **Why not the profiler.** `INFR_PROF_OPS` reads nothing in decode by replay
   (`Recorder` sets `prof_ops = enabled && !persistent`, so a replay recorder
@@ -302,8 +304,7 @@ least:
 - the ops with no reduction (the residual adds, the KV stores, RoPE's angle):
   each marked order-free, with any built-in it calls placed under D1.
 
-A kernel the inventory finds that is not on this list gets a slice ahead of S4
-before S1 starts.
+Every kernel the inventory found is on this list.
 
 **S1.** The kernel side is in the tree; the emulation side is left.
 
@@ -312,10 +313,10 @@ and residual ones included, state their orders, and their per-kernel tests and
 the quantizers' block-sum tests are in
 `crates/infr-vulkan/src/kernel_precision/int8_order.rs`
 (`docs/testing/gpu-tolerance.md`, "The precision report"). The fused-quantizer
-builds and the other GEMV formats state none and declare none. S0c's list is
-still owed; no run so far has dispatched a fused-quantizer build. If the list
-names one, S1 covers it too, holding its block sums to `emulate::quantize`'s
-`ScaleType::F32` path (unrounded scale and sum, element order).
+builds and the other GEMV formats state none and declare none. S0c's list names
+no fused-quantizer build. If a later one does, S1 covers it too, holding its
+block sums to `emulate::quantize`'s `ScaleType::F32` path (unrounded scale and
+sum, element order).
 
 - **The XTX.** RDNA3's reading (`Int8Reading`) is owed: the GEMV test there
   prints the matching forms, running every build and counting none until it has

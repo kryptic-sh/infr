@@ -1313,6 +1313,38 @@ as no verdict on the cell; the gate's own known-defect lines above the summary
 still count it as `UNEXPECTED`. These lines cover the cells and prompt 0 only; a
 device's default-tuning baseline is its full gate sweep ("Running it").
 
+**The list** (2026-12-23, RX 7900 XTX at `422446bf` and Raphael at the change
+that landed as `a4b7e8cd`, RADV, Mesa 26.3.2). `gpu` and `gpu-ub32` dispatch the
+same kernels in every cell, and both cards the same ones except in the prefill's
+LM head. The last column is the plan 41 slice that models the kernel; the
+binding phases are `ernie-0.3b-q4`'s decode and `gemma3-1b`'s first token, which
+its prefill kernels compute.
+
+| Kernels                                                                                                                                      | Cells and phases           | Slice      |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- | ---------- |
+| `native_mmv_mrow_{q4k,q6k}_m16`                                                                                                              | both, prefill              | S1         |
+| `native_mmv_mrow_{q5_0,q8_0}_m16`                                                                                                            | gemma3, prefill            | S1         |
+| `native_mmv_mrow_{q4k,q6k}`: `_m4`, `_o4_m4` (`_packed_meta` on q4k)                                                                         | both, decode, by layout    | S1         |
+| the same with `_res`                                                                                                                         | ERNIE, decode, by layout   | S1         |
+| `native_mmv_mrow_{q5_0,q8_0}`: `_m4`, `_o4_m4`                                                                                               | gemma3, decode, by layout  | S1         |
+| `quant_q8`                                                                                                                                   | both, prefill and decode   | S1         |
+| `rmsnorm`                                                                                                                                    | both, prefill and decode   | S2b        |
+| `qk_norm_rope`, `qk_norm_rope_bda`; `_dyn`, `_dyn_bda` in decode                                                                             | gemma3, prefill and decode | S2b        |
+| `attn_kv_bda`; `attn_kv_dyn_bda` in decode                                                                                                   | both, prefill and decode   | S2c        |
+| `silu_mul_fused`                                                                                                                             | ERNIE, prefill and decode  | S2d        |
+| `gelu_mul_fused`                                                                                                                             | gemma3, prefill and decode | S2d        |
+| XTX: `native_gemm_warp_q6k_n128_ag_bm16` (ERNIE), `native_gemm_warp_q8_0_n128_ag_bm16` (gemma3)                                              | prefill's LM head          | S3         |
+| Raphael: `native_gemm_mmq_q6k_streamed` (ERNIE), `native_gemm_mmq_q8_0` (gemma3)                                                             | prefill's LM head          | S3         |
+| `add`, `rope_f16`, `rope_f16_bda` and their `_dyn` twins                                                                                     | see the note               | order-free |
+| `embed_gather_q6k`, `embed_gather_q8_0`, `store_f16_bda`, `store_f16_dyn_bda`, `copy_buffer`, the XTX's `store_f16`, `argmax_part`, `argmax` | both                       | order-free |
+| `params_advance`, `id_log`                                                                                                                   | both, decode, under no op  | no float   |
+
+`add` runs in both models' prefill and gemma3's decode (ERNIE's decode fuses it
+into the `_res` GEMVs); `rope_f16*` runs in ERNIE only. RoPE's sine and cosine
+are `rope_sincos`, not built-ins. The decode's LM head is an int8 GEMV above, so
+S1 covers it. No fused-quantizer build and no split attention or combine ran.
+Decode took the replay path in every run.
+
 ## Shadow sweeps by device
 
 Recorded 2026-12-11 to 2026-12-13 as each machine ran plan 23 S7's shadow

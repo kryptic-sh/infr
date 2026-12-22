@@ -23,16 +23,18 @@ whenever the state below changes.
 
 **State (2026-12-22).** v0.9.1 is the latest release. mxaddict-pc (the
 orchestrator: RX 7900 XTX `Vulkan0`, Raphael iGPU `Vulkan1`, RADV Mesa 26.3.2)
-works locally again (owner, 2026-12-22). The machine-agnostic work the RX 9060
-XT machines took over stays with them.
+is paused in low compute mode; `B-MXADDICT-PC-PAUSED` lists the GPU checks to
+resume with. The machine-agnostic work the RX 9060 XT machines took over stays
+with them.
 
 **Priority (owner, 2026-12-22).** What blocks other work, then wrong results,
 then the biggest speed gaps, then cleanup. A free machine takes its highest
 item; a lower tier does not wait for every item above it.
 
-1. **Unblock:** plan 43 M3's GPU checks, M4's adapter part and M3t (all kernel
-   routing work edits those files); the default-tuning audit, then plan 23's S9
-   and plan 41's S0b, S0c and S1.
+1. **Unblock:** landing plan 43 M4 and M3t (all kernel routing work edits those
+   files), plan 10's width mechanism, plan 23's S9 and plan 41's S0b, each
+   written and waiting on GPU checks (`B-MXADDICT-PC-PAUSED`); then plan 41's
+   S0c and S1.
 2. **Accuracy:** `B-AMDWIN-9060-LIB-TEST-FAILS`; `B-MX550-BONSAI2-UB32-DECODE`.
 3. **Biggest speed gaps:** Bonsai against the fork on the discrete AMD cards,
    which no page has (`B-BONSAI-GPU-OPT`); `B-RADV-RDNA3-FLASH-FEW-ROWS`;
@@ -41,7 +43,8 @@ item; a lower tier does not wait for every item above it.
    580's owner tests it; owner, 2026-12-22), and every subgroup width (plan 10,
    S3 first, since plan 16's kernels build on it; the width that matches the
    hardware becomes the default once it has passed its accuracy checks on a GPU
-   running it; owner, 2026-12-22); the `PTQ1_0` and `Q1_0` int8 tiers
+   running it, and a card and driver where another native width measures faster
+   gets a tuning row; owner, 2026-12-22); the `PTQ1_0` and `Q1_0` int8 tiers
    (`B-BONSAI-GPU-OPT`, Slice E); the short Bonsai turns on the Xe1
    (`B-XE1-MX550-BEAT-LLAMA`, Slice 17).
 4. **Smaller or unproven gains:** `B-ACT-RETAIN-WDDM`; plan 46's S0;
@@ -67,36 +70,35 @@ infr-linux-intel-xe1-mx550, 64 on any of the AMD GPUs.
 under `docs/perf/devices/` is edited only by its own machine. Rules for sessions
 are in `AGENTS.md`.
 
-- **mxaddict-pc** (orchestrator). Queue, in order: plan 43 M3's GPU check on the
-  XTX (the ignored `infr-vulkan` lib tests pass, 301 of 301, at `e154a719`; the
-  tolerance gate is left); the 64-row side of the changed flash tests on the XTX
+- **mxaddict-pc** (orchestrator). Queue, in order: `B-MXADDICT-PC-PAUSED`, then
+  landing what it clears; the 64-row side of the changed flash tests on the XTX
   (`B-S5F-LEFT`); the Bonsai benchmark on the XTX at d0, 16k and 32k, `PTQ1_0`
   and `Q1_0` included; plan 41's S0c on both GPUs, then S1 once S0b is on
   `main`; `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call, 2026-12-20: diagnose
   the Int8 amplification at ub5 and 32k first, re-propose the row only if a fix
   holds over the whole spread); `B-F16-GEMV-STRUCTURE` S1 (what is left is the
   routing in `adapter/linear_route.rs`, which this machine edits from now on);
-  plan 10's S3, the width mechanism, which edits no adapter file and so does not
-  wait for M3t; `B-DECODE-QUANT-Q8-FUSION`; F16 S2 and S3; a fresh
-  `infr compare --standard` baseline on Raphael, whose last sweep is partial,
-  and on the XTX; the RDNA3 (XTX) `fresh_acc` + fold + few-rows tolerance spread
-  (no entry holds it; what is left of the RDNA4 question it waited on is in
+  `B-DECODE-QUANT-Q8-FUSION`; F16 S2 and S3; a fresh `infr compare --standard`
+  baseline on Raphael, whose last sweep is partial, and on the XTX; the RDNA3
+  (XTX) `fresh_acc` + fold + few-rows tolerance spread (no entry holds it; what
+  is left of the RDNA4 question it waited on is in
   `B-FLASH-FRESH-ACC-RDNA4-ROW`); its Windows-boot device pages
   (`docs/perf/devices/rx7900xtx-amdwin.md`,
   `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`) and, under the same
   boot, `B-IGPU-STAGED-UPLOAD-CORRUPT`'s before and after heapr check.
 - **infr-linux-intel-xe1-mx550** (office-infr in older text; Intel Xe1 ANV +
   NVIDIA MX550): works only on Intel/NVIDIA kernels and plan 41 (owner,
-  2026-12-15 and 2026-12-21). Queue, in order: the default-tuning audit on both
-  GPUs; plan 23's S9, per device; then the slice that stops `TABLE` binding on a
-  switched card; plan 41's S0b (mxaddict-pc runs its GPU check); the short
-  Bonsai turns on the Xe1 (`B-XE1-MX550-BEAT-LLAMA`, Slice 17);
-  `B-QWEN35-KQ-WARP-DECODE-MIXED`, `B-QWEN35-MX550-Q8_0-PREFILL-MIXED` and
-  `B-EXP-KQ-WARP-INT8`; plan 43's M19 and M16. Kept for plan 41 S1:
-  `office/xe1-localize` (`B-EMU-GPU-REDUCTION-ORDERS`).
+  2026-12-15 and 2026-12-21). Queue, in order: its checks of
+  `windows-9060xt/lib-test-fixes` and `rdna3-linux/width-mechanism` (widths 8
+  and 16 run nowhere else); plan 23's S9 for its two GPUs, which stops `TABLE`
+  binding on a switched card (`intel/exl3-emulated-graph`; what is left is its
+  GPU runs and red proofs); the short Bonsai turns on the Xe1
+  (`B-XE1-MX550-BEAT-LLAMA`, Slice 17); `B-QWEN35-KQ-WARP-DECODE-MIXED`,
+  `B-QWEN35-MX550-Q8_0-PREFILL-MIXED` and `B-EXP-KQ-WARP-INT8`; plan 43's M19
+  and M16. Kept for plan 41 S1: `office/xe1-localize`
+  (`B-EMU-GPU-REDUCTION-ORDERS`).
 - **infr-windows-9060xt** (windows-9060xt-infr in older text; RX 9060 XT +
-  Raphael, AMD Windows). Queue, in order: `B-AMDWIN-9060-LIB-TEST-FAILS`; the
-  Bonsai benchmark on the RX 9060 XT; the Bonsai slices in the order
+  Raphael, AMD Windows). Queue, in order: the Bonsai slices in the order
   `B-BONSAI-GPU-OPT` gives (int8 tiers and warp builds); the parked
   reference-cache branch `windows-9060xt/refcache-floor-entries`, rebased once
   S9 and its `TABLE` slice are on `main`, since they edit the same files;
@@ -105,10 +107,10 @@ are in `AGENTS.md`.
   `--man-dir` (`B-MAN-COMPLETIONS-CHANNELS`); plan 43 M8 and M17; plan 42 R7 and
   R8.
 - **infr-linux-9060xt** (linux-9060xt-infr in older text; RX 9060 XT + Ryzen 5
-  7600 iGPU, RADV). Queue, in order: plan 43 M3's GPU check, M4's adapter part
-  and M3t, during which it alone edits `adapter.rs` and `adapter/` (but for
-  `linear_route.rs`, mxaddict-pc's); the Bonsai benchmark on the RX 9060 XT;
-  once M3t is on `main`, plan 16's S1 and the routing of the float kernels;
+  7600 iGPU, RADV). Queue, in order: the RDNA4 tolerance reruns;
+  `B-FLOAT-TILE-32-PARKED`; the Bonsai benchmark on the RX 9060 XT. Until M4 and
+  M3t are on `main` it alone edits `adapter.rs` and `adapter/`; once M3t is on
+  `main`, plan 16's S1 and the routing of the float kernels;
   `B-RADV-RDNA4-FLASH-FEW-ROWS`; `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`;
   `B-RDNA4-RADV-MROWS-MIN-ROWS`, with the rest of its Raphael A/B;
   `B-DELTANET-LAYER-MAJOR-UNTESTED`; `B-FLASH-FRESH-ACC-RDNA4-ROW`.

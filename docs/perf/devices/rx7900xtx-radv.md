@@ -183,17 +183,10 @@
 
 ### Runs
 
-Raw files (not in the repository) for runs 1 to 3:
-`~/.cache/infr-sweep-2026-12-12/out/` on this machine, per model
-`Vulkan0-<m>.sweep.txt` (run 1), `.deep.txt` (runs 2 and 3) and `.cells.txt`,
-where `m` is `q06` (Qwen3-0.6B), `q17` (1.7B), `q8` (8B) and `q30` (30B-A3B),
-plus `Vulkan0-q06deep.*`, the 0.6B depth rerun (run 3) that supersedes
-`Vulkan0-q06.deep.txt` (that run failed at once: it passed two model specs to a
-single-model `compare`). Models: `unsloth/Qwen3-0.6B-GGUF:Q4_K_M`,
+Models of runs 1 to 3: `unsloth/Qwen3-0.6B-GGUF:Q4_K_M`,
 `unsloth/Qwen3-1.7B-GGUF:Q4_K_M`, `unsloth/Qwen3-8B-GGUF:Q6_K` and
 `unsloth/Qwen3-30B-A3B-GGUF:Q4_K_M`, blobs checked against their `sha256` names.
-The ratio is the one `infr compare` printed (two decimals), copied from the raw
-files.
+The ratio is the one `infr compare` printed (two decimals).
 
 1. **2026-12-12, shallow sweep, all four models.**
    - infr: release at `c3367895`.
@@ -271,10 +264,10 @@ files.
      (`-DGGML_VULKAN=ON -DBUILD_SHARED_LIBS=OFF`, release, static; from that
      build directory's `CMakeCache.txt`: `CMAKE_BUILD_TYPE=Release`,
      `BUILD_SHARED_LIBS=OFF`, `GGML_VULKAN=ON`).
-   - Driver: Mesa RADV 26.3.2, `--dev Vulkan0`; kernel `7.3.9-arch1-1`. Source:
-     `/var/log/pacman.log` (`mesa` and `vulkan-radeon` 26.3.2-1 and `linux`
-     7.3.9.arch1-1 installed 2026-12-18; no later upgrade of either) and
-     `uptime -s` (boot 2026-12-18 00:12:37 +0800, after that upgrade).
+   - Driver: Mesa RADV 26.3.2, `--dev Vulkan0`; kernel `7.3.9-arch1-1`. Packages
+     `mesa` and `vulkan-radeon` 26.3.2-1 and `linux` 7.3.9.arch1-1, installed
+     2026-12-18 with no later upgrade of either; booted 2026-12-18 00:12:37
+     +0800, after that upgrade.
    - Models: `unsloth/Qwen3-0.6B-GGUF`, `unsloth/Qwen3-1.7B-GGUF`,
      `unsloth/Qwen3-8B-GGUF` (all `Q4_K_M`) and
      `unsloth/ERNIE-4.5-0.3B-PT-GGUF:F16`.

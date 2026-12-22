@@ -513,7 +513,7 @@ worst. Float prefill at that same cell is more accurate with the row (`kl_max`
 8.7057e-5, against 1.9446e-4 for the default), and so is Float at 32k
 throughout. KV-q8 prefill at 32k is also better: 0.240 for the row, 0.595 for
 the default. Ub2 and ub3 are bit-identical between the arms, so these runs are
-deterministic. Logs are on mxaddict-pc, in `~/.cache/infr-xtx-fewrows/spread/`.
+deterministic.
 
 **Guess, not verified.** The flash route itself looks correct, and Int8 seems to
 amplify a small change in the attention output. No `min_rows` setting keeps 4

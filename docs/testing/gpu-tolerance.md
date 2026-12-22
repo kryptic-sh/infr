@@ -693,8 +693,7 @@ copy's own failures.
   `1.9956e-2`, x1.01 `2.6040e-2`), so the floor-off arm "caught" x1.05 and x1.01
   only through that row, which the clean copy fails too. Counting it as a
   detection made the first version of the loss assertion fail. Those are the
-  logged figures (the first version of the test, on `6c09eae1`; the XTX logs are
-  on the orchestrating machine, `~/.cache/infr-int8floor-runs/`); that the floor
+  logged figures (the first version of the test, on `6c09eae1`); that the floor
   hid no detection and that the smallest fault caught with the floor on is x1.10
   on the XTX too (as on the 9060 XT and the Raphael iGPU) is derived by applying
   the per-row rule to them. The corrected test was re-run:
@@ -1616,8 +1615,7 @@ New on these devices, ranked (accuracy first):
   passes (prompt 0 decode kl_max 1.0047e-2 against a bound of 1.1888e-2); the
   AMD Windows 3.15e-2 was the same effect: the Int8 floor clears it
   (`B-INT8-ORDER-FLOOR`). `ernie-0.3b-f16` is clean on both devices (all 9 cells
-  PASS). Evidence: XTX logs of the diagnosis run, kept under
-  `~/.cache/infr-ernie-xtx-2026-12-13/`.
+  PASS).
   - Entries: none remain. The two `kl_max` entries
     (`ernie-0.3b-q4-gpu-decode-kl-max-rdna3` and its `gpu-ub32` twin) went stale
     once the Int8 order floor (`B-INT8-ORDER-FLOOR`;
@@ -2058,10 +2056,9 @@ aligns the two products and the accumulator at an exponent from the products'
 operand-exponent sums (not their values) and the accumulator's, truncates to 26
 bits below it, puts a fixed offset on each negative addend, and rounds once to
 nearest even; bf16 weights are rounded to f16 first. Measured matches on
-`Vulkan0` with the scratch probe (kept outside the repository at
-`~/.cache/infr-coopmat-diag/zz_coopmat_diag.rs.txt` on the XTX machine):
-2048/2048 for `gemm_proj` (f16, k = 32, 64, 512), `native_gemm_bf16` (k = 32)
-and `native_gemm_warp_bf16_n128` (k = 64, 512, 4096), and 1024/1024 for
+`Vulkan0` with a scratch probe that was not kept: 2048/2048 for `gemm_proj`
+(f16, k = 32, 64, 512), `native_gemm_bf16` (k = 32) and
+`native_gemm_warp_bf16_n128` (k = 64, 512, 4096), and 1024/1024 for
 `native_gemm_warp_f16_sk` at k = 4096, whose 512-long ranges each run the rule
 from zero before the f32 reduce. The harness's own transcription matches bit for
 bit too (`measure_reduction_orders`, 8192 of 8192 outputs on each coopmat stem),

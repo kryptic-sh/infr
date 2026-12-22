@@ -431,8 +431,7 @@ declines and lets the per-token execute re-record.
 Qwen3-0.6B `Q4_K_M`, `tg128@d0`, RX 7900 XTX (`Vulkan0`), RADV Mesa 26.3.2,
 release build of `f8907437`, under one `gatr perf` lock at a 1-minute load of
 0.75. Commands: `infr bench unsloth/Qwen3-0.6B-GGUF --dev Vulkan0 -p 0 -n 128`,
-`-r 5` for the two timed rows, `-r 1` for the two profiled ones. Raw output:
-`~/.cache/infr-dispatch-probe-pfD6Y2/out.txt` on this machine.
+`-r 5` for the two timed rows, `-r 1` for the two profiled ones.
 
 | Run                                     | Result                                                                            |
 | --------------------------------------- | --------------------------------------------------------------------------------- |
@@ -472,10 +471,9 @@ What it shows:
 ## F16 weights on the RX 7900 XTX (2026-12-21)
 
 ERNIE-4.5-0.3B-PT `F16`, same machine, build and lock as the section above
-(1-minute load 0.79 at the start). Raw output:
-`~/.cache/infr-f16-probe-e8xczc/out.txt` on this machine. `tg128` 365.4 t/s
-(`-r 5`, 363.5-367.3), `pp4` 338.6 t/s (`-r 5`, 289.9-379.3); the 2026-12-21
-standard sweep has llama.cpp at 702 and 1560.
+(1-minute load 0.79 at the start). `tg128` 365.4 t/s (`-r 5`, 363.5-367.3),
+`pp4` 338.6 t/s (`-r 5`, 289.9-379.3); the 2026-12-21 standard sweep has
+llama.cpp at 702 and 1560.
 
 | Shape   | Kernel                                       | Dispatches | us each |
 | ------- | -------------------------------------------- | ---------: | ------: |

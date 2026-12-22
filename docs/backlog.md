@@ -78,12 +78,11 @@ are in `AGENTS.md`.
   holds over the whole spread); `B-F16-GEMV-STRUCTURE` S1 (what is left is the
   routing in `adapter/linear_route.rs`, which this machine edits from now on);
   plan 10's S3, the width mechanism, which edits no adapter file and so does not
-  wait for M3t; the `PTQ1_0` and `Q1_0` int8 tiers; `B-DECODE-QUANT-Q8-FUSION`;
-  F16 S2 and S3; a fresh `infr compare --standard` baseline on Raphael, whose
-  last sweep is partial, and on the XTX; the RDNA3 (XTX) `fresh_acc` + fold +
-  few-rows tolerance spread, once `B-FA-CAPTURE-GPU-REPLAY` is answered (no
-  entry holds it); its Windows-boot device pages
-  (`docs/perf/devices/rx7900xtx-amdwin.md`,
+  wait for M3t; `B-DECODE-QUANT-Q8-FUSION`; F16 S2 and S3; a fresh
+  `infr compare --standard` baseline on Raphael, whose last sweep is partial,
+  and on the XTX; the RDNA3 (XTX) `fresh_acc` + fold + few-rows tolerance
+  spread, once `B-FA-CAPTURE-GPU-REPLAY` is answered (no entry holds it); its
+  Windows-boot device pages (`docs/perf/devices/rx7900xtx-amdwin.md`,
   `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`) and, under the same
   boot, `B-IGPU-STAGED-UPLOAD-CORRUPT`'s before and after heapr check.
 - **infr-linux-intel-xe1-mx550** (office-infr in older text; Intel Xe1 ANV +
@@ -97,12 +96,14 @@ are in `AGENTS.md`.
   `office/xe1-localize` (`B-EMU-GPU-REDUCTION-ORDERS`).
 - **infr-windows-9060xt** (windows-9060xt-infr in older text; RX 9060 XT +
   Raphael, AMD Windows). Queue, in order: `B-AMDWIN-9060-LIB-TEST-FAILS`; the
-  Bonsai benchmark on the RX 9060 XT; the parked reference-cache branch
-  `windows-9060xt/refcache-floor-entries`, rebased once S9 and its `TABLE` slice
-  are on `main`, since they edit the same files; `B-ACT-RETAIN-WDDM`; plan 46's
-  S0; `B-AMDWIN-UB-SPREAD-PARKED` and `B-GQA-FOLD-AMDWIN-AB-PARKED`; the WDDM
-  reservation run and plan below; `--man-dir` (`B-MAN-COMPLETIONS-CHANNELS`);
-  plan 43 M8 and M17; plan 42 R7 and R8.
+  Bonsai benchmark on the RX 9060 XT; the Bonsai slices in the order
+  `B-BONSAI-GPU-OPT` gives (int8 tiers and warp builds); the parked
+  reference-cache branch `windows-9060xt/refcache-floor-entries`, rebased once
+  S9 and its `TABLE` slice are on `main`, since they edit the same files;
+  `B-ACT-RETAIN-WDDM`; plan 46's S0; `B-AMDWIN-UB-SPREAD-PARKED` and
+  `B-GQA-FOLD-AMDWIN-AB-PARKED`; the WDDM reservation run and plan below;
+  `--man-dir` (`B-MAN-COMPLETIONS-CHANNELS`); plan 43 M8 and M17; plan 42 R7 and
+  R8.
 - **infr-linux-9060xt** (linux-9060xt-infr in older text; RX 9060 XT + Ryzen 5
   7600 iGPU, RADV). Queue, in order: plan 43 M3's GPU check, M4's adapter part
   and M3t, during which it alone edits `adapter.rs` and `adapter/` (but for
@@ -2047,14 +2048,20 @@ other sessions.
   testing the 1-warp `Q2_0` GEMV `706a435c` on Raphael; and
   `B-XE1-MX550-BEAT-LLAMA` Slice 17 (Bonsai short turns on Xe1, MX550 `tg128`,
   the remaining ~2%).
-- **Prefill is the gap on the RX 9060 XT (AMD Windows, 2026-12-22):** 0.37 to
-  0.64 times the fork from pp512 up, on 1.7B and 2-2B `Q2_0`; short turns and
-  decode are close to it or ahead (figures on the device page once the run is
-  complete). On a coopmat GPU these formats take the plain `native_gemm_*` tile:
-  `native_gemm_warp.comp`, which the K-quants and `Q4_0` take there, has no
-  `Q2_0`, `PQ2_0`, `PTQ1_0`, `Q1_0` or `PQ1_0` build. Next: add those builds
-  with the same tiles and split-K, off by default until measured. That it closes
-  the gap is a guess.
+- **Gaps on the RX 9060 XT (AMD Windows, `e154a719` against fork `ba8becb`,
+  2026-12-22), biggest first; owner of the work: infr-windows-9060xt.**
+  - **`PTQ1_0` decode and short turns:** tg128 54.4 / 332 t/s (0.164), pp2 39.2
+    / 492 (0.080). It runs the scalar `native_ptq1_0`, 116 us a dispatch where
+    `Q2_0`'s int8 kernel takes 19. `Q1_0` runs the same way. Slice E below.
+  - **Prefill, `Q2_0` / `PQ2_0`:** 0.37 to 0.64 from pp512 up. The plain
+    `native_gemm_*` tile is 79% (2-2B) to 89% (1.7B) of pp512's device time;
+    `native_gemm_warp.comp` has no Bonsai build. At d16k it is only 55% on 2-2B,
+    so the warp tile alone cannot close that cell.
+  - **`Q1_0` GEMM:** 8.6 times `Q2_0`'s time per dispatch on the same shapes and
+    body, so its unpack comes first.
+  - **Order:** Slice E for `PTQ1_0`; warp builds for `Q2_0` / `PQ2_0`; Slice E
+    and the unpack for `Q1_0` / `PQ1_0`; warp builds for `PTQ1_0`, then `Q1_0` /
+    `PQ1_0`.
 - **New formats:** each new format's first Vulkan / Metal kernel lands correct
   first (tolerance rows), then is tuned against the fork's Vulkan build, with
   any new shape or threshold exposed through `crates/infr-vulkan/src/tuning/`.

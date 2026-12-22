@@ -1145,10 +1145,10 @@ pub enum GateMode {
     /// only logged.
     ///
     /// On a device switched over ([`switch_over::SWITCHED_DEVICES`], plan 23 S9) the shadow gate
-    /// replaces the rows, whatever [`Comparison::emulated`] says: each run is emulated, deep
-    /// cases included, no limit of its row fails it, and what the shadow gate finds wrong or
-    /// cannot score fails it unless a known-defect entry accounts for it. Deep cases check no
-    /// known defects.
+    /// replaces the rows, whatever [`Comparison::emulated`] says: each run is emulated, deep cases
+    /// included, no limit of its row fails it, and what the shadow gate finds wrong or cannot score
+    /// fails it unless a known-defect entry accounts for it. Also, a run with no prompt emulated
+    /// and scored fails whatever the entries say. Deep cases check no known defects.
     #[default]
     TableWithShadow,
     /// Gate each run against its emulated CPU reference using plan 23 S7's data-type bounds
@@ -1156,7 +1156,8 @@ pub enum GateMode {
     /// bounds do not fail the verdict; S7 shadow failures, mixed phases, vacuous emulated checks,
     /// and missing emulation when a precision report is present do. On a switched device
     /// ([`switch_over::SWITCHED_DEVICES`]) every prompt that is not emulated fails, with or
-    /// without a report, unless a known-defect entry accounts for it.
+    /// without a report, unless a known-defect entry accounts for it and another prompt of the run
+    /// was emulated and scored.
     Emulated,
 }
 

@@ -218,16 +218,19 @@ fn a_run_with_no_precision_report_fails_a_switched_card() {
 }
 
 /// The one refusal a known defect of the EXL3 rows accounts for, and the same refusal under a
-/// model that has no such entry.
+/// model that has no such entry. The entry excuses a prompt, never a run nothing scored.
 #[test]
-fn a_refused_emulation_fails_a_switched_card_unless_a_known_defect_names_it() {
+fn a_switched_card_passes_a_refusal_only_when_known_and_another_prompt_is_scored() {
     use infr_core::precision::Phase;
-    use infr_cpu::emulation::Refusal;
+    use infr_cpu::emulation::{ActEmu, Refusal};
     use infr_llama::tolerance::gate::GateMode;
     let clean = forced::open_case("synthetic-f32").expect("synthetic model");
     let reference = forced::reference(&clean);
+    let prompts = clean.prompts.len();
     for mode in [GateMode::TableWithShadow, GateMode::Emulated] {
-        let run = |card, table| {
+        // The first `refuse` prompts' emulated runs are refused, the rest made.
+        let run = |card, table, refuse: usize| {
+            let mut asked = 0;
             evaluate_as(
                 card,
                 table,
@@ -236,6 +239,10 @@ fn a_refused_emulation_fails_a_switched_card_unless_a_known_defect_names_it() {
                 (true, mode),
                 |_, g| g.precision = Some(f32_report()),
                 |_| {
+                    asked += 1;
+                    if asked > refuse {
+                        return Ok(uniform_emulation(ActEmu::None));
+                    }
                     Err(Refusal::Unsupported {
                         phase: Phase::Prefill,
                         graph: 1,
@@ -245,39 +252,57 @@ fn a_refused_emulation_fails_a_switched_card_unless_a_known_defect_names_it() {
                 },
             )
         };
-        let (_, log) = run(RDNA3_CARD, "synthetic-f32");
+        let unscored = |failures: &[String]| {
+            failures
+                .iter()
+                .filter(|f| f.contains("nothing scored the run"))
+                .count()
+        };
+        let excused = |not_exercised: &[String]| {
+            not_exercised
+                .iter()
+                .filter(|n| n.contains("accounted for by a known defect"))
+                .count()
+        };
+        let (_, log) = run(RDNA3_CARD, "synthetic-f32", prompts);
         assert!(
             log.contains("the f32 reference's rows above stand alone"),
             "{log}"
         );
-        let (unnamed, log) = run(XE1_CARD, "synthetic-f32");
+        let (unnamed, log) = run(XE1_CARD, "synthetic-f32", prompts);
         assert!(
             log.contains("rows above do not bind on this card") && !log.contains("stand alone"),
             "{log}"
         );
-        assert!(
-            unnamed
-                .forced
-                .failures
-                .iter()
-                .any(|f| f.contains("not emulated")),
-            "{mode:?}: {:?}",
-            unnamed.forced.failures
-        );
-        assert!(settle_fails(&unnamed));
-        let (named, _) = run(XE1_CARD, "exl3-qwen3-0.6b-3.0bpw");
-        assert!(
-            named.forced.failures.is_empty(),
-            "{mode:?}: {:?}",
-            named.forced.failures
-        );
-        let skipped = named
-            .forced
-            .not_exercised
+        let failures = &unnamed.forced.failures;
+        let refused = failures
             .iter()
-            .filter(|n| n.contains("accounted for by a known defect"))
+            .filter(|f| f.contains("not emulated"))
             .count();
-        assert_eq!(skipped, clean.prompts.len(), "{mode:?}");
+        assert_eq!(refused, prompts, "{mode:?}: {failures:?}");
+        assert_eq!(unscored(failures), 0, "{mode:?}: {failures:?}");
+        assert!(settle_fails(&unnamed));
+
+        let (named, _) = run(XE1_CARD, "exl3-qwen3-0.6b-3.0bpw", prompts);
+        let failures = &named.forced.failures;
+        assert_eq!(failures.len(), 1, "{mode:?}: {failures:?}");
+        assert_eq!(unscored(failures), 1, "{mode:?}: {failures:?}");
+        assert!(named.forced.bound_failures.is_empty());
+        assert_eq!(excused(&named.forced.not_exercised), prompts, "{mode:?}");
+        assert!(settle_fails(&named));
+
+        let (partly, _) = run(XE1_CARD, "exl3-qwen3-0.6b-3.0bpw", prompts - 1);
+        assert!(
+            partly.forced.failures.is_empty(),
+            "{mode:?}: {:?}",
+            partly.forced.failures
+        );
+        assert_eq!(
+            excused(&partly.forced.not_exercised),
+            prompts - 1,
+            "{mode:?}"
+        );
+        assert!(!settle_fails(&partly));
     }
 }
 

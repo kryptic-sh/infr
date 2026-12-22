@@ -863,6 +863,11 @@ style limits should be adhered to." So on a switched card, in either mode:
   refused emulation, a mixed phase, a run with no precision report, a run that
   reached no emulated verdict, a vacuous phase. Deep cases check no known
   defects, so there every one of these fails.
+- A run with no prompt emulated and scored fails, even when known-defect entries
+  account for every refusal: nothing scored it. The entries' prompts are then
+  listed in `not_exercised` beside that one failure, which is not a bound
+  failure. A run with a scored prompt lists an excused refusal in
+  `not_exercised` only.
 - The shadow gate has no counterpart of the row's `topk_cos_min`,
   `logit_dev_max` and `rank_max`: on a switched card nothing bounds them.
 - Harness faults (a row that cannot be scored, a non-finite logit, a table row

@@ -533,11 +533,12 @@ at a prompt is not seen at that prompt; it is seen at prompt 0.
 MX550, without cooperative matrices) the shadow gate replaces `TABLE` and
 `DEEP_TABLE` (the owner's decision, 2026-12-22: "On a card that has switched to
 the new checks, the old limits should stop counting, only the new style limits
-should be adhered to"). On every other device the rows bind and an `UNEXPECTED`
-shadow line is logged, not failed. Stale known-defect entries fail
-`forced::settle` everywhere. A device is added once its default sweep has no
-unexpected cell left. What binds and what does not is in
-`docs/testing/gpu-tolerance.md`, "Two gate modes".
+should be adhered to"). A run there with no prompt emulated and scored fails,
+even when known defects account for every refusal. On every other device the
+rows bind and an `UNEXPECTED` shadow line is logged, not failed. Stale
+known-defect entries fail `forced::settle` everywhere. A device is added once
+its default sweep has no unexpected cell left. What binds and what does not is
+in `docs/testing/gpu-tolerance.md`, "Two gate modes".
 
 ## Slices, in order
 

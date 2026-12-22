@@ -253,8 +253,13 @@ mod tests {
         assert!(failures.is_empty(), "{failures:?}");
         assert_eq!(skipped.len(), 1, "{skipped:?}");
         // No verdict at any prompt.
-        let (failures, _) = run(&outcome(Vec::new()), false);
-        assert_eq!(failures.len(), 1, "{failures:?}");
+        for known_checked in [false, true] {
+            let (failures, _) = run(&outcome(Vec::new()), known_checked);
+            assert_eq!(
+                failures,
+                ["gpu: the emulated gate reached no prompt, so nothing holds this run"]
+            );
+        }
     }
 
     #[test]

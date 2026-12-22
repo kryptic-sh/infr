@@ -150,16 +150,23 @@ pub enum EmulatedOutcome {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GateMode {
     /// Hold each run to its `TABLE` / `DEEP_TABLE` row; when [`Comparison::emulated`] is set,
-    /// evaluate and log the shadow whole-model gate beside the rows. On a device switched over
-    /// ([`switch_over::SWITCHED_DEVICES`]) an unexpected shadow failure of a run whose known
-    /// defects are checked fails the evaluation too; on every other device, and for deep cases,
-    /// shadow failures are only logged.
+    /// evaluate and log the shadow whole-model gate beside the rows, whose failures are only
+    /// logged.
+    ///
+    /// On a device switched over ([`switch_over::SWITCHED_DEVICES`]) the shadow gate replaces the
+    /// rows, whatever [`Comparison::emulated`] says: each run is emulated, deep cases included,
+    /// no limit of its row fails it, and what the shadow gate finds wrong or cannot score fails
+    /// it unless a known-defect entry accounts for it. Also, a run with no prompt emulated and
+    /// scored fails whatever the entries say. Deep cases check no known defects.
     #[default]
     TableWithShadow,
     /// Gate each run against its emulated CPU reference using the shadow gate's data-type bounds
     /// (used under opt-in YaRN, whose attention gain is not in `TABLE`). Non-YaRN `TABLE` row
     /// bounds do not fail the verdict; shadow failures, mixed phases, vacuous emulated checks, and
-    /// missing emulation when a precision report is present do.
+    /// missing emulation when a precision report is present do. On a switched device
+    /// ([`switch_over::SWITCHED_DEVICES`]) every prompt that is not emulated fails, with or
+    /// without a report, unless a known-defect entry accounts for it and another prompt of the
+    /// run was emulated and scored.
     Emulated,
 }
 
@@ -173,6 +180,10 @@ pub struct RunOutcome {
     pub class: PathClass,
     /// That row.
     pub entry: &'static Entry,
+    /// Whether the row's limits can fail the run: `false` under [`GateMode::Emulated`], and on a
+    /// device switched over ([`switch_over::SWITCHED_DEVICES`]); the shadow gate replaces them
+    /// in both.
+    pub row_binds: bool,
     /// The settings of the configuration under test that the run's own edit wrote over, so that
     /// what ran is not what was set ([`overridden`]).
     pub overridden: Vec<Overridden>,
@@ -189,11 +200,12 @@ pub struct RunOutcome {
     /// What the run's dispatches computed in, per phase, merged over every prompt
     /// (`docs/testing/gpu-tolerance.md`, "The precision report"); `None` for a run on the CPU.
     pub precision: Option<PrecisionReport>,
-    /// With [`Comparison::emulated`] (or [`GateMode::Emulated`]), each scored prompt's index and
-    /// what the emulated reference came to beside the f32 reference's rows.
+    /// With [`Comparison::emulated`] (or [`GateMode::Emulated`], or on a switched device), each
+    /// scored prompt's index and what the emulated reference came to beside the f32 reference's
+    /// rows.
     pub emulated: Vec<(usize, EmulatedOutcome)>,
-    /// With [`Comparison::emulated`] (or [`GateMode::Emulated`]), the shadow whole-model gate
-    /// outcome across the run's prompts.
+    /// With [`Comparison::emulated`] (or [`GateMode::Emulated`], or on a switched device), the
+    /// shadow whole-model gate outcome across the run's prompts.
     pub shadow: Option<ShadowRunOutcome>,
 }
 
@@ -202,8 +214,10 @@ impl RunOutcome {
     /// with the worst value over the prompts: per phase (`first`, `prefill`, `decode`) the
     /// row's [`super::Tolerance::checks`], then for the two steady phases the count of positions
     /// above the near-tie margin (where the phase scored any), then a routed-expert model's
-    /// routing. A check here fails exactly when [`evaluate_with`] recorded a failure for it; a
-    /// row that could not be scored is a failure with no line here.
+    /// routing. Each carries [`RunOutcome::row_binds`] as [`Check::binding`]. A binding check
+    /// here fails exactly when [`evaluate_with`] recorded a failure for it; a check that does not
+    /// bind is a measurement, and no failure is recorded for it. A row that could not be scored
+    /// is a failure with no line here.
     ///
     /// # Panics
     ///
@@ -259,6 +273,9 @@ impl RunOutcome {
                 Check::at_least("route_scored", r.scored as f64, MIN_TOP1_SCORED as f64),
             ));
         }
+        for (_, c) in &mut out {
+            c.binding = self.row_binds;
+        }
         out
     }
 }
@@ -274,7 +291,8 @@ pub struct Evaluation {
     pub failures: Vec<String>,
     /// The part of `failures` that is a model's row compared with a bound: a metric past its
     /// limit, or an expert selection off the reference's; and, where the shadow gate binds
-    /// ([`GateMode`]), a shadow bound, mixed-phase or routing failure. Nothing else is in it.
+    /// ([`GateMode`]), a shadow bound, mixed-phase or routing failure, which on a switched
+    /// device replaces the row's. Nothing else is in it.
     pub bound_failures: Vec<String>,
     /// What the evaluation could not exercise on this model or device, described: a pass says
     /// nothing about these.
@@ -294,7 +312,8 @@ pub struct Comparison<'a> {
     pub on: ForcedOn,
     /// Score each run against the CPU reference emulating the run's own precision report and
     /// evaluate the shadow gate ([`RunOutcome::emulated`], [`RunOutcome::shadow`]). Forced on
-    /// whenever `gate_mode` is [`GateMode::Emulated`].
+    /// whenever `gate_mode` is [`GateMode::Emulated`], and on a switched device
+    /// ([`switch_over::SWITCHED_DEVICES`]).
     pub emulated: bool,
     /// Whether `TABLE` / `DEEP_TABLE` rows or the emulated gate decides the verdict.
     pub gate_mode: GateMode,
@@ -306,10 +325,11 @@ pub struct Comparison<'a> {
 /// after each run: the score is `None` when a row could not be scored, which is then a failure
 /// naming it.
 ///
-/// Per prompt, the first [`FIRST_ROWS`] positions must be within the entry's `first` bound, and
-/// the batched prefill's other rows and the decode rows each within its `steady` bound; over a
-/// case, each of those two phases must score at least [`MIN_TOP1_SCORED`] positions above the
-/// near-tie margin.
+/// Where the row binds ([`RunOutcome::row_binds`]; on a switched device the shadow gate decides
+/// instead, [`GateMode`]), per prompt, the first [`FIRST_ROWS`] positions must be within the
+/// entry's `first` bound, and the batched prefill's other rows and the decode rows each within
+/// its `steady` bound; over a case, each of those two phases must score at least
+/// [`MIN_TOP1_SCORED`] positions above the near-tie margin.
 ///
 /// A routed-expert model is forced along the reference's expert selections too, and its own
 /// selections are held to the entry's `route_near_tie` at every position and layer; over a case,
@@ -395,24 +415,29 @@ pub(super) fn evaluate_on(
             evaluator.run_prompt(&at, outcome, state)?;
         }
     }
-    if evaluator.run_emulated() {
-        for (o, state) in outcomes.iter_mut().zip(&mut states) {
-            let (shadow, check_known) = evaluator.finish_shadow(&o.name, state);
-            if evaluator.gates_on_emulation() {
-                evaluator.bind_shadow(&o.name, state, &shadow, check_known);
-            }
-            if evaluator.table_binds()
-                && check_known
-                && state.run_env.as_ref().is_some_and(switch_over::is_switched)
-            {
-                switch_over::bind(
-                    &shadow.known_defects,
-                    &mut evaluator.findings.failures,
-                    &mut evaluator.findings.bound_failures,
-                );
-            }
-            o.shadow = Some(shadow);
+    for (o, state) in outcomes.iter_mut().zip(&mut states) {
+        if !evaluator.run_emulated() && !state.switched {
+            continue;
         }
+        let (shadow, check_known) = evaluator.finish_shadow(&o.name, state);
+        if state.switched {
+            switch_over::bind(
+                &o.name,
+                &shadow,
+                check_known,
+                &mut evaluator.findings.failures,
+                &mut evaluator.findings.bound_failures,
+                &mut evaluator.findings.not_exercised,
+            );
+        } else if evaluator.gates_on_emulation() {
+            evaluator.bind_shadow(&o.name, state, &shadow, check_known);
+        }
+        if evaluator.gates_on_emulation() {
+            for s in &shadow.known_defects.stale_defects {
+                evaluator.findings.failures.push(s.summary());
+            }
+        }
+        o.shadow = Some(shadow);
     }
     if evaluator.table_binds() {
         evaluator.check_routing_vacuity(&outcomes);
@@ -449,11 +474,34 @@ pub(super) fn refuse_left_out(gate_mode: GateMode, key: &str, case: &Case) -> Re
     Ok(())
 }
 
+/// Refuse, on a switched device, a run the shadow gate would hold only a part of: no table row
+/// binds there, so the prompts a case leaves out of its emulation and a canvas step, which the
+/// gate scores no phase of, would be held to nothing.
+fn refuse_unheld(key: &str, case: &Case, g: &ForcedLogits) -> Result<()> {
+    if let EmulatedPrompts::Only { indices, why } = case.emulated_prompts {
+        anyhow::ensure!(
+            (0..case.prompts.len()).all(|pi| case.emulated_prompts.left_out(pi).is_none()),
+            "{key}: the case emulates only prompts {indices:?} ({why}), and on a switched card \
+             no table row binds, so its other prompts would be held to nothing. Run it on \
+             another card, or set the case's emulated_prompts to EmulatedPrompts::All and allow \
+             for the time"
+        );
+    }
+    anyhow::ensure!(
+        g.precision.as_ref().is_none_or(|p| p.denoise.is_empty()),
+        "{key}: the run took canvas denoise steps, which the shadow gate does not score, and on \
+         a switched card no table row binds"
+    );
+    Ok(())
+}
+
 /// What one run of an evaluation keeps across the prompts, beside its [`RunOutcome`].
 #[derive(Default)]
 struct RunState {
     /// An Int8-class run that scored no int8-activation kernel.
     int8_off: bool,
+    /// Whether the run is on a switched device.
+    switched: bool,
     /// The shadow verdict of every scored prompt while runs are emulated, `NotEmulated` ones
     /// included, under the prompt's index.
     shadow_prompts: Vec<(usize, ShadowVerdict)>,
@@ -512,7 +560,7 @@ struct Evaluator<'a> {
 }
 
 impl Evaluator<'_> {
-    /// Whether the table's rows decide the verdict.
+    /// Whether the table's rows decide the verdict, on a device not switched over.
     fn table_binds(&self) -> bool {
         self.cmp.gate_mode == GateMode::TableWithShadow
     }
@@ -556,12 +604,19 @@ impl Evaluator<'_> {
             along: r,
         })?;
         (self.adjust_run)(pi, name, &mut g);
+        // Read off the run's device facts, which a run without a precision report has too.
+        state.switched |= switch_over::is_switched(&RunEnv::from_forced(&g));
+        let switched = state.switched;
+        outcome.row_binds &= !switched;
+        if switched {
+            refuse_unheld(self.cmp.key, reference.case, &g)?;
+        }
         if let Some(line) = tail_without_boundary(name, pi, &g) {
             self.findings.not_exercised.push(line);
         }
         state.int8_off |= without_int8_kernels(self.cmp.on, class, &g);
         self.report_precision(at, &g, outcome, state);
-        self.judge_routing(at, &g, outcome)?;
+        self.judge_routing(at, &g, switched, outcome)?;
         let s = match try_score(
             &reference_run,
             &g,
@@ -579,12 +634,14 @@ impl Evaluator<'_> {
             }
         };
         (self.seen)(pi, name, &g, Some(&s));
-        self.judge_phases(at, &s, entry);
+        self.judge_phases(at, &s, switched, outcome.row_binds, entry);
+        let emulates = self.run_emulated() || switched;
         let left_out = reference.case.emulated_prompts.left_out(pi);
-        if let Some(why) = left_out.filter(|_| self.run_emulated()) {
+        if let Some(why) = left_out.filter(|_| emulates) {
             self.note_left_out(at, why);
-        } else if self.run_emulated() {
-            let (emulated, shadow_verdict) = reference.emulate_and_log(
+        } else if emulates {
+            let (emulated, shadow_verdict) = reference.emulate_logged(
+                reference.case.deep_emulate || switched,
                 &at.label,
                 r,
                 &reference_run,
@@ -594,7 +651,9 @@ impl Evaluator<'_> {
                 &mut self.table_builder,
                 &mut *self.log,
             )?;
-            if self.gates_on_emulation() {
+            // A switched device's refusals are bound after the prompts, with the known defects
+            // that may account for them.
+            if self.gates_on_emulation() && !switched {
                 self.note_not_emulated(at, &emulated, &g, state);
             }
             outcome.emulated.push((pi, emulated));
@@ -646,6 +705,7 @@ impl Evaluator<'_> {
         &mut self,
         at: &PromptRun,
         g: &ForcedLogits,
+        switched: bool,
         outcome: &mut RunOutcome,
     ) -> Result<()> {
         let PromptRun {
@@ -659,8 +719,13 @@ impl Evaluator<'_> {
                     .ok_or_else(|| {
                         anyhow!("{name} prompt {pi} routing: the reference read back none")
                     })?;
-                (self.log)(Event::Values(&format!("{}:\n{}", at.label, rs.report())));
-                if self.table_binds() {
+                (self.log)(Event::Values(&format!(
+                    "{}:\n{}{}",
+                    at.label,
+                    rs.report(),
+                    switch_over::row_note(switched, &rs.violations())
+                )));
+                if outcome.row_binds {
                     for v in rs.violations() {
                         self.findings
                             .bound_failure(format!("{name} prompt {pi} routing: {v}"));
@@ -682,24 +747,32 @@ impl Evaluator<'_> {
         Ok(())
     }
 
-    /// Log each scored phase and, where the table binds, judge it against the row.
-    fn judge_phases(&mut self, at: &PromptRun, s: &Scored, entry: &Entry) {
+    /// Log each scored phase and, where the row binds, judge it against the row.
+    fn judge_phases(
+        &mut self,
+        at: &PromptRun,
+        s: &Scored,
+        switched: bool,
+        row_binds: bool,
+        entry: &Entry,
+    ) {
         let PromptRun { pi, name, .. } = *at;
         for (phase, ps) in s.phases() {
             if ps.positions == 0 {
                 continue;
             }
+            let tol = if phase == "first" {
+                &entry.first
+            } else {
+                &entry.steady
+            };
             (self.log)(Event::Values(&format!(
-                "{}, {phase}:\n{}",
+                "{}, {phase}:\n{}{}",
                 at.label,
-                ps.report()
+                ps.report(),
+                switch_over::row_note(switched, &tol.violations(ps))
             )));
-            if self.table_binds() {
-                let tol = if phase == "first" {
-                    &entry.first
-                } else {
-                    &entry.steady
-                };
+            if row_binds {
                 for v in tol.violations(ps) {
                     self.findings
                         .bound_failure(format!("{name} prompt {pi} {phase}: {v}"));
@@ -802,20 +875,18 @@ impl Evaluator<'_> {
                 self.findings.failures.push(f.clone());
             }
         }
-        for s in &shadow.known_defects.stale_defects {
-            self.findings.failures.push(s.summary());
-        }
     }
 
     /// Fail each run whose routing check scored too few selections to mean anything.
     fn check_routing_vacuity(&mut self, outcomes: &[RunOutcome]) {
         for o in outcomes {
             if let Some(rs) = o.routing.as_ref().filter(|rs| rs.scored < MIN_TOP1_SCORED) {
-                self.findings.failures.push(format!(
+                let f = format!(
                     "{} routing: only {} of {} selections clear the {:.3e} near tie (at least \
                      {MIN_TOP1_SCORED} needed, or the routing check is vacuous)",
                     o.name, rs.scored, rs.calls, rs.near_tie
-                ));
+                );
+                self.vacuous(o.row_binds, f);
             }
         }
     }
@@ -827,13 +898,28 @@ impl Evaluator<'_> {
                 // No score: every prompt's row of this run failed to score, each a failure above.
                 let Some(ps) = ps else { continue };
                 if ps.top1_scored < MIN_TOP1_SCORED {
-                    self.findings.failures.push(format!(
+                    let f = format!(
                         "{} {phase}: only {} of {} positions clear the {}-nat near-tie margin \
                          (at least {MIN_TOP1_SCORED} needed, or the top-1 check is vacuous)",
                         o.name, ps.top1_scored, ps.positions, ps.near_tie
-                    ));
+                    );
+                    self.vacuous(o.row_binds, f);
                 }
             }
+        }
+    }
+
+    /// A row's check that scored too few positions, `f`: a failure where the row binds, else
+    /// only logged.
+    fn vacuous(&mut self, row_binds: bool, f: String) {
+        if row_binds {
+            self.findings.failures.push(f);
+        } else {
+            (self.log)(Event::Values(&format!(
+                "{} {}",
+                self.cmp.key,
+                switch_over::not_binding(&f)
+            )));
         }
     }
 
@@ -864,6 +950,7 @@ fn start_outcomes(cmp: &Comparison, runs: &[(&str, PathClass)]) -> Result<Vec<Ru
             name: name.to_string(),
             class,
             entry: entry(cmp.reference.case.rows(), cmp.table, class)?,
+            row_binds: cmp.gate_mode == GateMode::TableWithShadow,
             overridden: overridden(gpu_config(name)?, cmp.test.model.engine_config()),
             prompts: Vec::new(),
             prefill: None,
@@ -904,6 +991,7 @@ pub(super) fn classify_emulated_error(e: anyhow::Error) -> Result<EmulatedOutcom
 /// divergence and of the logit deviation, both references' side by side.
 pub(super) fn emulated_lines(
     label: &str,
+    switched: bool,
     f32_scored: &Scored,
     outcome: &EmulatedOutcome,
 ) -> String {
@@ -915,10 +1003,12 @@ pub(super) fn emulated_lines(
             ..
         } => (scored, f32_offset.as_ref().map(|plain| (offset, plain))),
         EmulatedOutcome::NotEmulated(why) => {
-            return format!(
-                "{label}: no emulated reference, the f32 reference's rows above stand alone: \
-                 {why}\n"
-            );
+            let rows = if switched {
+                "and the f32 reference's rows above do not bind on this card"
+            } else {
+                "the f32 reference's rows above stand alone"
+            };
+            return format!("{label}: no emulated reference, {rows}: {why}\n");
         }
     };
     let mut out = String::new();

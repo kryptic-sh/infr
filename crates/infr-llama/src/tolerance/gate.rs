@@ -1,6 +1,7 @@
 //! The gate's evaluation: the CPU reference's greedy run on the gate's prompts, the same tokens
 //! forced through another backend in each named configuration, the two scored row by row, and
-//! every limit of the model's tolerance rows that a run crossed.
+//! every limit of the model's tolerance rows that a run crossed. On a switched device
+//! ([`super::switch_over::SWITCHED_DEVICES`]) the shadow gate's bounds take the rows' place.
 //!
 //! This is the one evaluation: the `gpu_seam_tolerance_*` tests and `infr tune check` both call
 //! [`evaluate_with`] (and [`super::greedy::greedy`]), so a model is held to its rows the same way
@@ -147,7 +148,8 @@ pub struct Case {
     pub tail: Option<usize>,
     /// Whether a deep case (`tail.is_some()`) also runs its emulated CPU reference and shadow gate
     /// (`false` by default: each configuration's emulated runs cost as much as the deep reference
-    /// itself). Ignored when `tail` is `None`.
+    /// itself). A switched device ([`super::switch_over::SWITCHED_DEVICES`]) makes them whatever
+    /// this says. Ignored when `tail` is `None`.
     pub deep_emulate: bool,
     /// Which prompts are also scored against the emulated CPU reference. Every prompt is scored
     /// against the rows, and generated from by the greedy check, whichever this names.

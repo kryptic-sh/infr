@@ -116,6 +116,7 @@ fn card(checked: &forced::Checked) -> Card {
         driver: checked.facts.driver.clone(),
         driver_version: checked.facts.driver_version,
         device_id: checked.facts.device_id,
+        switched: checked.switched,
     }
 }
 
@@ -260,12 +261,14 @@ impl<'a> Subject<'a> {
         (table, gate::runs_under_rope(&runs, &forced::env_rope()))
     }
 
-    /// Why the host has no room for this case's references at depth, on no device.
-    fn host_refusal(&self, case: &Case) -> Option<String> {
+    /// Why the host has no room for this case's references at depth, on no device; `emulates`
+    /// where the emulated reference's runs are held beside them.
+    fn host_refusal(&self, case: &Case, emulates: bool) -> Option<String> {
         self.deep.as_ref()?;
         forced::deep_host_verdict(
             case,
             false,
+            emulates,
             infr_core::hostmem::available_bytes(),
             infr_plat::mem::total(),
         )
@@ -292,7 +295,7 @@ impl<'a> Subject<'a> {
         let Some(case) = self.open() else {
             return not_judged(split, &shown, "skipped");
         };
-        if let Some(why) = self.host_refusal(&case) {
+        if let Some(why) = self.host_refusal(&case, false) {
             eprintln!("skip: {} {why}", self.key);
             return not_judged(split, &shown, "skipped");
         }
@@ -432,7 +435,7 @@ impl<'a> Subject<'a> {
     ) -> Option<String> {
         let key = self.key;
         let shown = self.shown();
-        if let Some(why) = self.host_refusal(case) {
+        if let Some(why) = self.host_refusal(case, case.deep_emulate || saved.card.switched) {
             panic!("{key} {why}: the saved run stays, not judged");
         }
         if self.deep.is_some() {
@@ -625,6 +628,7 @@ fn stand_in_card() -> Card {
         driver: None,
         driver_version: 0,
         device_id: 0,
+        switched: false,
     }
 }
 

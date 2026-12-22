@@ -155,6 +155,8 @@ pub struct Card {
     pub driver: Option<String>,
     pub driver_version: u32,
     pub device_id: u32,
+    /// Whether it is held to the emulated gate, whose references scoring computes and holds.
+    pub switched: bool,
 }
 
 impl Card {

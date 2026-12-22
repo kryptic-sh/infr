@@ -2,18 +2,18 @@
 
 2026-12-09.
 
-**Tag:** vulkan · accuracy · tolerance · **Blocked on:** plan 23 S7/S9 (emulated
-reference for qwen35 / DeltaNet); diagnosed
+**Tag:** vulkan · accuracy · tolerance · **Blocked on:** a run on the MX550, and
+the switch of the RX 7900 XTX
 
-`gpu_seam_tolerance_bonsai2` (`Ternary-Bonsai-2-2B-Q2_0.gguf`, prism-ml) fails
-its old row in one cell, `gpu-ub32` prompt 2 decode, on the MX550 (`Vulkan1`)
-and the RX 7900 XTX under RADV (`Vulkan0`), and passes on both against the
-emulated reference. The figures, the diagnosis and the owner's decision
-(2026-12-22: the row is not widened, `nvidia-mx550-mmv-q2-warp` stays, and the
-old row stops binding on a card once it is switched over) are in
-`docs/testing/gpu-tolerance.md`, "The table". The `GatedRmsNorm` graph mismatch
-that kept the emulated reference from following this model was fixed on
-2026-12-19 (same doc).
+`gpu_seam_tolerance_bonsai2` (`Ternary-Bonsai-2-2B-Q2_0.gguf`, prism-ml) is past
+its `TABLE` row in one cell, `gpu-ub32` prompt 2 decode, on both cards, and
+passes the emulated check there on both. The MX550's figures are in
+`docs/testing/gpu-tolerance.md`, "office-infr: the switched cards'
+default-tuning audit"; on the RX 7900 XTX (RADV, Mesa 26.3.2, `d74f845f`, which
+is not on `main`: its landed form is `02f1d7cce`) KL is 8.3623e-3 at position
+183, and 3.5490e-3 against the emulated reference, bound 1.0000e-2. The row was
+set under AMD's Windows driver only; it is not widened, and
+`nvidia-mx550-mmv-q2-warp` stays (owner, 2026-12-22).
 
 On the Arc A750 (Mesa ANV 26.3.3, `gpu` config, the discrete gemm rows), the
 same gate's `gpu` prompt 2 Int8 decode cell (this item's cell is `gpu-ub32`)
@@ -33,5 +33,9 @@ at pos 183 over `5.9e-3`, mean `4.6488e-4` over `3.4e-4`, top-k cosine 0.995990
 under 0.9964, with 22 of 22 top-1 agreeing. Against the emulated reference it
 passes (KL `5.8203e-3` of `1.0e-2`).
 
-**Left:** plan 23 S9, the switch of the MX550, the RX 7900 XTX and the Raphael.
-The test stays red until then.
+Left:
+
+- MX550: the row no longer binds there. Owed is the test green on the card with
+  that rule in the tree.
+- RX 7900 XTX: the test stays red until that card is switched
+  ([`shadow-gate-switch-over`](shadow-gate-switch-over.md)).

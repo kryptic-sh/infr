@@ -1,8 +1,8 @@
-# Make the shadow gate binding on the remaining devices
+# Switch the remaining devices to the shadow gate
 
 2026-12-13.
 
-The shadow gate binds only on the devices in
+The shadow gate replaces the rows only on the devices in
 `tolerance::switch_over::SWITCHED_DEVICES` (an integrated Intel Xe1 under ANV
 and the NVIDIA MX550, both without 16x16x16 f16 cooperative matrices). On every
 other device an `UNEXPECTED` line is logged and the run stays green, so a cell
@@ -24,10 +24,22 @@ fixed or entered as known defects, and then its `SWITCHED_DEVICES` entry:
 - Every other card, Arc Alchemist and the other pre-Turing NVIDIA cards
   included, and every other architecture and driver: no sweep.
 
-On the two switched devices, `bonsai-1.7b-q1_0`, `exl3-qwen3-0.6b-3.0bpw`,
-`lfm3-q4` and `lfm3-f16` have not been audited at default tuning, so their gate
-can fail there on a cell nobody entered. Audit them and fix or enter what they
-report.
+On the two switched devices, `gpu_seam_tolerance_bonsai_q1_0`,
+`gpu_seam_tolerance_exl3_qwen3` and `gpu_seam_tolerance_lfm3` have not been
+audited at default tuning (their models were not cached), so their gate can fail
+there on a cell nobody entered. `gpu_seam_tolerance_exl3_qwen3` fails on both
+switched cards until the EXL3 graph mismatch is fixed: the
+`exl3-qwen3-*-graph-mismatch` entries account for every prompt's refusal, and a
+run with no prompt emulated and scored fails all the same. The deep cases
+(`gpu_deep_tolerance_*`) have no shadow sweep there either, and check no known
+defects: a deep defect needs a depth-scoped entry, which the table cannot
+express yet, and the `gpu` mixed decode of gemma-3-1b and Qwen3.5-0.8B is
+expected to fail their deep tests if the same kernels run at depth. The
+`gpu_planted_*` and `gpu_seam_tolerance_goes_red_on_a_scaled_weight` tests are
+owed a run on both, to show the shadow gate catches what the rows did.
+
+Before `TABLE` can be deleted, the greedy check's token rule needs a near-tie
+margin of its own: it binds on every device and still reads the row's.
 
 Known limit to carry into each switch: the bound is `SHADOW_KL_MULTIPLE` x the
 emulated offset, so a bias smaller than the emulation's own offset at a prompt

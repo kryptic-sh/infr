@@ -22,6 +22,7 @@ mod patch;
 /// The shadow gate's demonstrations, with the order floor on and off.
 mod shadow;
 
+use super::catch::{Catch, Judged, catches};
 use super::forced::{self, Case, Reference, Scored};
 use PathClass::{Float, FloatNoCoopmat, Int8};
 use infr_llama::mutation::Planted;
@@ -117,6 +118,13 @@ impl Bug {
         }
     }
 
+    /// Whether the bug changes the graph's identity (`precision::graph_id`, its op list), so
+    /// that the clean model's emulated run cannot build the bugged graph and the emulated gate
+    /// must refuse it ([`Catch::judge`]).
+    fn changes_graph(self) -> bool {
+        matches!(self, Self::AttnResidualDropped)
+    }
+
     /// Whether the gate may miss this bug on `t` in `class`, on every device: the misses
     /// `docs/testing/gpu-tolerance.md` records, but for the exact ones
     /// ([`Target::exact_misses`], which [`Bug::fault`] reads first). Such a run is measured and
@@ -136,9 +144,17 @@ impl Bug {
 
     /// What a run of this bug on `t` in `class` that the gate `caught`, or not, breaks of the
     /// record, if anything.
-    fn fault(self, t: &Target, class: PathClass, caught: bool) -> Option<&'static str> {
+    fn fault(
+        self,
+        t: &Target,
+        class: PathClass,
+        caught: bool,
+        row_binds: bool,
+    ) -> Option<&'static str> {
         if t.exact_misses.contains(&(self, class)) {
-            caught.then_some(
+            // The record is of a miss under the row: where the row does not bind, the shadow
+            // gate's bounds judge, and may catch it.
+            (caught && row_binds).then_some(
                 "failed the gate, though its miss is on record: remove the stale entry from \
                  the target's exact_misses and from docs/testing/gpu-tolerance.md",
             )
@@ -503,6 +519,8 @@ type Digests = std::collections::BTreeMap<(usize, String), (u64, u64)>;
 /// over its bounds (infinite when a row could not be scored), and the rows' digests.
 struct Outcome {
     failures: Vec<String>,
+    /// Each run's [`gate::RunOutcome::row_binds`], by the run's name.
+    row_binds: std::collections::BTreeMap<String, bool>,
     ratios: std::collections::BTreeMap<String, (f64, f64)>,
     digests: Digests,
 }
@@ -558,24 +576,20 @@ fn run_case(
             None => *r = (f64::INFINITY, f64::INFINITY),
         }
     };
-    let mut failures = forced::evaluate_with(label, table, reference, test, on, runs, &mut seen);
+    let evaluation = forced::evaluation_of(label, table, reference, test, on, runs, &mut seen);
+    let row_binds = evaluation
+        .runs
+        .iter()
+        .map(|r| (r.name.clone(), r.row_binds))
+        .collect();
+    let mut failures = evaluation.failures;
     forced::check_prefill(reference, label, &mut failures);
     Outcome {
         failures,
+        row_binds,
         ratios,
         digests,
     }
-}
-
-/// The failures of `run` that a scored row raised (a metric over its bound, or a row that could
-/// not be scored): the ones naming a prompt, not the vacuous-top-1 count over the whole run.
-fn metric_failures<'a>(o: &'a Outcome, run: &str) -> Vec<&'a str> {
-    let prefix = format!("{run} prompt ");
-    o.failures
-        .iter()
-        .filter(|f| f.starts_with(&prefix))
-        .map(String::as_str)
-        .collect()
 }
 
 /// Plant each of `bugs` in `t`'s model in turn, drive it on `on` with `runs`, and check what the
@@ -592,7 +606,10 @@ fn demonstrate(t: &Target, on: ForcedOn, runs: &[(&str, PathClass)], bugs: &[Bug
         ForcedOn::CpuReference | ForcedOn::Cpu | ForcedOn::Metal => format!("{on:?}"),
     };
     let t0 = std::time::Instant::now();
-    let reference = forced::reference(&clean);
+    // Served through the reference cache like the gate's own: on a switched card every control and
+    // planted run is emulated, and each then reads what one of them computed.
+    let reference_case = forced::reference_case(&clean);
+    let reference = forced::reference_with_cache(&reference_case, forced::ref_cache());
     let control = run_case("clean control", t.table, &reference, &clean, on, runs);
     let again = run_case(
         "clean control, again",
@@ -633,19 +650,25 @@ fn demonstrate(t: &Target, on: ForcedOn, runs: &[(&str, PathClass)], bugs: &[Bug
                     o.digests[&k].1 == control.digests[&k].1
                 })
                 .collect();
-            let caught = metric_failures(&o, run);
+            let catch = catches(&o.failures, run);
+            let judged = catch.judge(
+                bug.changes_graph(),
+                o.row_binds[run],
+                bug.may_miss(t, class),
+            );
+            let Catch { caught, refused } = catch;
             let (kl, mean) = o.ratios[run];
             println!(
                 "PLANTED model={} device={device} bug={:?} run={run} class={class:?} verdict={} \
                  kl_ratio={kl:.3} mean_ratio={mean:.3} first={}",
                 t.key,
                 bug,
-                if caught.is_empty() {
-                    "missed"
-                } else {
-                    "caught"
-                },
-                caught.first().copied().unwrap_or("-")
+                judged.verdict(),
+                caught
+                    .first()
+                    .or_else(|| refused.first())
+                    .copied()
+                    .unwrap_or("-")
             );
             if !unchanged.is_empty() {
                 wrong.push(format!(
@@ -654,7 +677,19 @@ fn demonstrate(t: &Target, on: ForcedOn, runs: &[(&str, PathClass)], bugs: &[Bug
                     bug.label()
                 ));
             }
-            if let Some(fault) = bug.fault(t, class, !caught.is_empty()) {
+            if judged == Judged::Refused {
+                wrong.push(format!(
+                    "{} on {run} ({class:?}): the emulation refused the bugged run, so nothing \
+                     compared it there:\n  {}",
+                    bug.label(),
+                    refused.join("\n  ")
+                ));
+            } else if let Some(fault) = bug.fault(
+                t,
+                class,
+                matches!(judged, Judged::Caught | Judged::ExpectedRefusal),
+                o.row_binds[run],
+            ) {
                 wrong.push(format!(
                     "{} on {run} ({class:?}) {fault}: KL {kl:.3}x and mean KL {mean:.3}x its \
                      bound",
@@ -718,18 +753,22 @@ fn latent_attention_planted_bugs_fail_the_gate_on_the_cpu() {
 #[test]
 fn an_exact_miss_fails_once_the_gate_catches_it() {
     let listed = Bug::OneHeadAbsorbScaled;
-    assert_eq!(listed.fault(&GLM, Float, false), None);
-    let stale = listed.fault(&GLM, Float, true).expect("a stale entry");
+    assert_eq!(listed.fault(&GLM, Float, false, true), None);
+    let stale = listed
+        .fault(&GLM, Float, true, true)
+        .expect("a stale entry");
+    // A row that does not bind (a switched card) holds no record of a miss.
+    assert_eq!(listed.fault(&GLM, Float, true, false), None);
     assert!(stale.contains("remove the stale entry"), "{stale}");
     assert_eq!(
-        Bug::OneHeadAbsorbWrong.fault(&GLM, Float, false),
+        Bug::OneHeadAbsorbWrong.fault(&GLM, Float, false, true),
         Some("passed the gate")
     );
     assert_eq!(
-        listed.fault(&GLM, FloatNoCoopmat, false),
+        listed.fault(&GLM, FloatNoCoopmat, false, true),
         Some("passed the gate")
     );
-    assert_eq!(listed.fault(&GLM, FloatNoCoopmat, true), None);
+    assert_eq!(listed.fault(&GLM, FloatNoCoopmat, true, true), None);
 }
 
 /// The same bugs in one of GLM-4.7-Flash's layers, held to its Float row on the CPU reference.
@@ -863,16 +902,20 @@ fn gpu_deep_tolerance_planted_window_qwen3() {
     let runs = &[("gpu-float", Float)];
     let on = ForcedOn::Vulkan;
     let label = Bug::FullAttentionWindow.label();
-    let reference = forced::reference(&clean);
-    let short = forced::evaluate_with(label, t.table, &reference, &test, on, runs, |_, _, _, _| {});
-    drop(reference);
+    // Both references go through the reference cache, as `demonstrate`'s does.
+    let short = {
+        let reference_case = forced::reference_case(&clean);
+        let reference = forced::reference_with_cache(&reference_case, forced::ref_cache());
+        forced::evaluate_with(label, t.table, &reference, &test, on, runs, |_, _, _, _| {})
+    };
     for case in [&mut clean, &mut test] {
         forced::make_deep(case, gate::DEEP_DEPTH);
     }
     let Some(device) = forced::deep_device_for(t.key, &clean, 2) else {
         return;
     };
-    let reference = forced::reference(&clean);
+    let reference_case = forced::reference_case(&clean);
+    let reference = forced::reference_with_cache(&reference_case, forced::ref_cache());
     let control = forced::evaluate_with(
         "clean control",
         t.table,
@@ -899,8 +942,15 @@ fn gpu_deep_tolerance_planted_window_qwen3() {
         control.is_empty(),
         "the clean model fails its deep rows on {device}, so nothing is measured: {control:?}"
     );
+    let refused = catches(&deep, "gpu-float").refused;
     assert!(
-        deep.iter().any(|f| f.contains("KL")),
+        refused.is_empty(),
+        "the emulation refused the bugged deep run on {device}, so nothing compared it: \
+         {refused:?}"
+    );
+    // A switched card's KL failures are the shadow gate's, named `kl_max` / `kl_mean`.
+    assert!(
+        deep.iter().any(|f| f.contains("KL") || f.contains("kl_m")),
         "the window of {DEEP_WINDOW} keys passed the deep rows on {device}: {deep:?}"
     );
 }

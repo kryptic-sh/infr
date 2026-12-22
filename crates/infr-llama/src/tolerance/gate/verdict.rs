@@ -31,8 +31,10 @@ impl Verdict {
 
     /// The part of [`Verdict::failures`] that is a comparison with a bound: a metric of a run past
     /// its row's limit (or past the emulated shadow bound where the shadow gate binds,
-    /// [`GateMode`]), a mixed phase where it binds, an expert selection off the reference's, or a
-    /// greedy token off the reference's.
+    /// [`GateMode`], which on a switched device replaces the row's), a mixed phase where it
+    /// binds, an expert selection off the reference's, or a greedy token off the reference's.
+    /// The greedy token rule binds on every device: it is a rule on chosen tokens with no
+    /// counterpart in the shadow gate, and it takes its margin from the `TABLE` row.
     pub fn bound_failures(&self) -> Vec<String> {
         let mut f = self.forced.bound_failures.clone();
         f.extend(self.greedy.bound_failures.iter().cloned());
@@ -87,9 +89,11 @@ impl Verdict {
 }
 
 /// The gate: on every prompt, each of `runs` on the Vulkan device of `test`'s engine configuration
-/// must be within the tolerance table's entry for (`table`, its class) of the CPU reference of
-/// `reference` ([`evaluate_with`](super::evaluate_with)), the reference's prefill rows must be what
-/// the case says of its model ([`Reference::check_prefill`]), and the greedy check
+/// must (on a device not switched over,
+/// [`switch_over::SWITCHED_DEVICES`](crate::tolerance::switch_over::SWITCHED_DEVICES)) be within
+/// the tolerance table's entry for (`table`, its class) of the CPU reference of `reference`
+/// ([`evaluate_with`](super::evaluate_with)), the reference's prefill rows must be what the case
+/// says of its model ([`Reference::check_prefill`]), and the greedy check
 /// ([`greedy`](crate::tolerance::greedy::greedy)) must hold the chained and the replayed decode,
 /// which no forced run exercises, to the per-token path, and the greedy tokens to the reference.
 /// `key` labels the logged events: every measured value, and the time each half took. What a pass

@@ -8,10 +8,12 @@ use super::{
 };
 use crate::seam::{ForcedLogits, ForcedOn, PrefillHead, Routing};
 use crate::tolerance::emulated_runs;
+use crate::tolerance::known_defects::RunEnv;
 use crate::tolerance::offsets::OffsetPhase;
 use crate::tolerance::oracle::{Oracle, Query, RefCache};
 use crate::tolerance::order_floor::OrderFloor;
 use crate::tolerance::shadow::{self, ShadowClass, ShadowVerdict};
+use crate::tolerance::switch_over;
 use crate::{EngineConfig, SeamModel};
 use anyhow::{Context, Result, anyhow};
 use infr_core::precision::PrecisionReport;
@@ -220,7 +222,21 @@ impl<'a> Reference<'a> {
         kv: Option<(&str, &str)>,
         table: impl FnOnce(&PrecisionReport) -> Result<Emulation, Refusal>,
     ) -> Result<EmulatedOutcome> {
-        if self.case.tail.is_some() && !self.case.deep_emulate {
+        self.outcome_with(self.case.deep_emulate, r, reference_run, g, kv, table)
+    }
+
+    /// [`emulated_outcome_with`](Self::emulated_outcome_with), a deep case's emulated run made
+    /// when `deep`: whether it is made is the caller's to say, what it computes is not.
+    fn outcome_with(
+        &self,
+        deep: bool,
+        r: &ForcedLogits,
+        reference_run: &ForcedLogits,
+        g: &ForcedLogits,
+        kv: Option<(&str, &str)>,
+        table: impl FnOnce(&PrecisionReport) -> Result<Emulation, Refusal>,
+    ) -> Result<EmulatedOutcome> {
+        if self.case.tail.is_some() && !deep {
             return Ok(EmulatedOutcome::NotEmulated(
                 "a deep case's emulated run is not made: it costs as much as the deep reference \
                  itself, per configuration (set INFR_TOL_DEEP_EMULATE=1 to opt in)"
@@ -271,7 +287,29 @@ impl<'a> Reference<'a> {
         table: impl FnOnce(&PrecisionReport) -> Result<Emulation, Refusal>,
         log: Log,
     ) -> Result<(EmulatedOutcome, ShadowVerdict)> {
-        let outcome = self.emulated_outcome_with(r, reference_run, g, kv, table)?;
+        let deep = self.case.deep_emulate;
+        self.emulate_logged(deep, label, r, reference_run, g, kv, f32_scored, table, log)
+    }
+
+    /// [`emulate_and_log`](Self::emulate_and_log), a deep case's emulated run made when `deep`
+    /// rather than as [`Case::deep_emulate`] says.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one GPU run and what it is scored with"
+    )]
+    pub(super) fn emulate_logged(
+        &self,
+        deep: bool,
+        label: &str,
+        r: &ForcedLogits,
+        reference_run: &ForcedLogits,
+        g: &ForcedLogits,
+        kv: Option<(&str, &str)>,
+        f32_scored: &Scored,
+        table: impl FnOnce(&PrecisionReport) -> Result<Emulation, Refusal>,
+        log: Log,
+    ) -> Result<(EmulatedOutcome, ShadowVerdict)> {
+        let outcome = self.outcome_with(deep, r, reference_run, g, kv, table)?;
         let shadow_verdict = match (&outcome, &g.precision) {
             (
                 EmulatedOutcome::Scored {
@@ -288,7 +326,10 @@ impl<'a> Reference<'a> {
                 ShadowVerdict::NotEmulated("the run reported no precision".into())
             }
         };
-        log(Event::Values(&emulated_lines(label, f32_scored, &outcome)));
+        let switched = switch_over::is_switched(&RunEnv::from_forced(g));
+        log(Event::Values(&emulated_lines(
+            label, switched, f32_scored, &outcome,
+        )));
         log(Event::Values(&shadow_verdict.format_lines(label)));
         Ok((outcome, shadow_verdict))
     }

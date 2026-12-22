@@ -19,6 +19,10 @@ pub struct Check {
     pub measured: f64,
     pub limit: Limit,
     pub pass: bool,
+    /// Whether failing this check fails the run: `false` for a tolerance row's limit where the
+    /// emulated gate decides instead (a device switched over, [`super::switch_over`], or
+    /// [`super::gate::GateMode::Emulated`]), which is measured and shown only.
+    pub binding: bool,
 }
 
 impl Check {
@@ -30,6 +34,7 @@ impl Check {
             limit: Limit::AtMost(bound),
             // "Not over the bound": an empty run's mean is NaN and crosses nothing.
             pass: measured.partial_cmp(&bound) != Some(std::cmp::Ordering::Greater),
+            binding: true,
         }
     }
 
@@ -40,6 +45,7 @@ impl Check {
             measured,
             limit: Limit::AtLeast(bound),
             pass: measured.partial_cmp(&bound) != Some(std::cmp::Ordering::Less),
+            binding: true,
         }
     }
 

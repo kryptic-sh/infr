@@ -33,6 +33,7 @@ fn card() -> Card {
         driver: Some("MESA_RADV".to_string()),
         driver_version: 7,
         device_id: 0x744c,
+        switched: false,
     }
 }
 

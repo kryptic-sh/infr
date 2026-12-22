@@ -4,14 +4,16 @@
 //! the one `infr tune check` runs too; the functions of the same names here call it, print what
 //! it logs, and panic where it returns an error.
 
+use infr_cpu::emulation::SumOrder;
 use infr_llama::seam::{ForcedLogits, ForcedOn, PrefillHead, Routing};
 use infr_llama::tolerance::gate;
 pub use infr_llama::tolerance::gate::{
     GPU_CONFIGS, GpuConfig, N_DECODE, Reference, SMALL_UBATCH, Scored, argmax, try_score,
     vulkan_float, vulkan_float_nocoopmat,
 };
+use infr_llama::tolerance::known_defects::RunEnv;
 use infr_llama::tolerance::oracle::{Mode, RefCache};
-use infr_llama::tolerance::{PathClass, RunScore};
+use infr_llama::tolerance::{PathClass, RunScore, switch_over};
 use std::fmt::Write as _;
 
 /// The residency rule that keeps a model off an integrated device without the host memory for it,
@@ -951,6 +953,9 @@ pub struct Checked {
     /// Its selector, `Vulkan<index>`.
     pub dev: String,
     pub facts: infr_vulkan::tuning::DeviceFacts,
+    /// Whether it is held to the emulated gate ([`switch_over::SWITCHED_DEVICES`]), whose
+    /// references a deep case then holds too.
+    pub switched: bool,
     /// Why the case is not run on it, if it is not.
     pub room: Result<(), String>,
 }
@@ -969,13 +974,23 @@ pub fn check_room(host_bytes: u64, device_bytes: u64) -> Option<Checked> {
             hostroom::resident_device_verdict(&vk, device_bytes)
         }
     });
-    let facts = vk.tuning_report().device.clone();
+    let report = vk.tuning_report();
+    let switched = switch_over::is_switched(&RunEnv {
+        has_f16_coopmat: infr_core::backend::Backend::capabilities(&vk).f16_coopmat(),
+        arch: Some(report.device.arch),
+        driver: report.device.driver.clone(),
+        device_id: Some(report.device.device_id),
+        integrated: Some(report.device.integrated),
+        ..RunEnv::no_coopmat()
+    });
+    let facts = report.device.clone();
     drop(vk);
     let dev = device.split(' ').next().unwrap_or_default().to_string();
     Some(Checked {
         device,
         dev,
         facts,
+        switched,
         room,
     })
 }
@@ -1025,7 +1040,8 @@ pub fn report_check(verdict: &gate::Verdict, time: &str) {
 /// [`gate::check_cached`] panics before this. A run with both lists names both in its one panic.
 ///
 /// Stale known-defect entries fail on every device. Unexpected shadow failures are in those two
-/// lists, so fail here, only where the shadow gate binds ([`gate::GateMode`]).
+/// lists, so fail here, only where the shadow gate binds ([`gate::GateMode`]), and on a switched
+/// device it binds in place of the tolerance rows.
 pub fn settle(subject: &str, verdict: &gate::Verdict) {
     if let Some(why) = failure(subject, verdict) {
         panic!("{why}");
@@ -1157,28 +1173,41 @@ pub fn kv_upper_bytes(case: &Case) -> u64 {
 /// or not, with `available` and `total` the host's memory: the CPU reference holds the model
 /// ([`hostroom::UNIFIED_RESIDENT_FACTOR`] per file byte) and its KV cache at depth
 /// ([`kv_upper_bytes`]) and so does a run on an integrated device, whose memory is the host's;
-/// both hold their logit rows; and [`hostroom::unified_host_margin`] stays free for the other
-/// sessions on the machine. Unlike the short prompts' rule this holds on a discrete device too,
+/// both hold their logit rows; a case that `emulates` also holds the logit rows of an emulated
+/// reference run per [`SumOrder`], and of one in the declared order, all at once, until they are
+/// scored against each other; and
+/// [`hostroom::unified_host_margin`] stays free for the other sessions on the machine. Unlike the
+/// short prompts' rule this holds on a discrete device too,
 /// for the reference's sake. `Err` says why not.
 pub fn deep_host_verdict(
     case: &Case,
     integrated: bool,
+    emulates: bool,
     available: Option<u64>,
     total: Option<u64>,
 ) -> Result<(), String> {
     let one = deep_reference_bytes(case);
     let rows = (gate::DEEP_TAIL + N_DECODE) * case.model.config().vocab * 4;
-    let need =
-        one * (1 + u64::from(integrated)) + 2 * rows as u64 + hostroom::unified_host_margin(total);
+    // The reference's rows and the run's, then one set per emulated order and one for the run in
+    // the declared order.
+    let sets = 2 + if emulates { SumOrder::ALL.len() + 1 } else { 0 };
+    let need = one * (1 + u64::from(integrated))
+        + (sets * rows) as u64
+        + hostroom::unified_host_margin(total);
     let gb = |b: u64| b as f64 / 1e9;
     match available {
         None => Err("no figure for free host memory, so nothing shows the deep case fits".into()),
         Some(a) if a < need => Err(format!(
             "the deep case needs {:.1} GB of host memory (the reference{}: model and KV at depth, \
-             the logit rows, the margin); {:.1} GB available",
+             the logit rows{}, the margin); {:.1} GB available",
             gb(need),
             if integrated {
                 " and the device run"
+            } else {
+                ""
+            },
+            if emulates {
+                " with the emulated runs'"
             } else {
                 ""
             },
@@ -1193,6 +1222,7 @@ pub fn deep_host_fits(key: &str, case: &Case, integrated: bool) -> bool {
     let host = deep_host_verdict(
         case,
         integrated,
+        false,
         infr_core::hostmem::available_bytes(),
         infr_plat::mem::total(),
     );
@@ -1214,9 +1244,12 @@ pub fn deep_device_for(key: &str, case: &Case, refs: u64) -> Option<String> {
 pub fn deep_room(case: &Case, refs: u64) -> Option<Checked> {
     let mut checked = check_room(case.bytes, case.bytes)?;
     let integrated = integrated_device();
+    // A switched card emulates its deep cases whatever the case asks.
+    let emulates = case.deep_emulate || checked.switched;
     let host = deep_host_verdict(
         case,
         integrated,
+        emulates,
         infr_core::hostmem::available_bytes()
             .map(|a| a.saturating_sub((refs - 1) * deep_reference_bytes(case))),
         infr_plat::mem::total(),
@@ -1303,7 +1336,9 @@ pub const DEEP_GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// [`gate_deep_depth`]), each run of [`gate::deep_runs_for`] held to the model's
 /// [`DEEP_TABLE`](infr_llama::tolerance::DEEP_TABLE) rows (which remain measured at
 /// [`gate::DEEP_DEPTH`]) on the prompt's tail and the decode after it. Emulated shadow runs are
-/// skipped by default and opted in with `INFR_TOL_DEEP_EMULATE=1` ([`parse_tol_deep_emulate`]).
+/// skipped by default and opted in with `INFR_TOL_DEEP_EMULATE=1` ([`parse_tol_deep_emulate`]);
+/// a switched card ([`switch_over::SWITCHED_DEVICES`]) makes them whatever it says, and is held
+/// to them instead of the rows.
 /// Skips as [`gate`] does; when the host lacks the memory for the reference and run at depth
 /// ([`deep_host_verdict`]), checked before anything runs; and when the device grants a run less
 /// KV context than the depth asks for (`gate::capacity_verdict`, each run's session sized on the
@@ -1620,6 +1655,19 @@ pub fn evaluate_with(
     runs: &[(&str, PathClass)],
     seen: impl FnMut(usize, &str, &ForcedLogits, Option<&Scored>),
 ) -> Vec<String> {
+    evaluation_of(key, table, reference, test, on, runs, seen).failures
+}
+
+/// [`evaluate_with`] with everything the evaluation came to, each run's outcome included.
+pub fn evaluation_of(
+    key: &str,
+    table: &str,
+    reference: &Reference,
+    test: &Case,
+    on: ForcedOn,
+    runs: &[(&str, PathClass)],
+    seen: impl FnMut(usize, &str, &ForcedLogits, Option<&Scored>),
+) -> gate::Evaluation {
     let cmp = gate::Comparison {
         key,
         table,
@@ -1631,7 +1679,6 @@ pub fn evaluate_with(
     };
     gate::evaluate_with(&cmp, runs, seen, &mut |e| println!("{e}"))
         .unwrap_or_else(|e| panic!("{e:#}"))
-        .failures
 }
 
 // ─── the driver's own check ──────────────────────────────────────────────────────

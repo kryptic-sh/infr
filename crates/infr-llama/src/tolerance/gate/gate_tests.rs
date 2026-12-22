@@ -68,9 +68,14 @@ fn a_declared_runs_log_gives_the_offset_to_both_references() {
         routing: None,
     };
     let f32_scored = scored(0.5);
-    let plain = emulated_lines("m", &f32_scored, &outcome(None));
+    let plain = emulated_lines("m", false, &f32_scored, &outcome(None));
     assert!(!plain.contains("offset"), "{plain}");
-    let both = emulated_lines("m", &f32_scored, &outcome(Some(Box::new(scored(0.0625)))));
+    let both = emulated_lines(
+        "m",
+        false,
+        &f32_scored,
+        &outcome(Some(Box::new(scored(0.0625)))),
+    );
     assert!(both.starts_with(&plain), "{both}");
     let line = both
         .split_once("offset from the f32 reference")

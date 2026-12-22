@@ -9178,7 +9178,12 @@ Raphael iGPU under RADV 26.3.1 (main `55106490`, `INFR_TOL_REFCACHE=on`):
   and 7.3347e-3). Still there with only `mmv_mw` restored, gone with all three
   restored.
 
-The binding `TABLE` rows pass both, so the defaults stay on (a kernel that
+A third cell, not diagnosed and not tried with the old tuning: `qwen3-0.6b`
+`gpu-ub32` prompt 2 decode [Int8] on Raphael (Mesa 26.3.1, `d74f845f`,
+2026-12-22) has kl_max 1.4136e-2 at pos 195 over its row limit 1.3984e-2. The
+emulated offset there is 5.5935e-3. That it is the same noise is an assumption.
+
+The binding `TABLE` rows pass all three, so the defaults stay on (a kernel that
 passes its binding row stays on).
 
 **Diagnosis (XTX, main `c6d83d49`): legitimate noise, not a kernel or emulation

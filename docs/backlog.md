@@ -8877,6 +8877,35 @@ attribution means building it locally. What is NOT done:
   distro. The smoke step runs `--version` on ubuntu-26.04 only, and aarch64
   Linux is never executed at all (it is cross-built).
 
+### B-MAN-COMPLETIONS-CHANNELS — the man page has no subcommand flags, and three package formats are missing (2026-12-22)
+
+**Tag:** delivery
+
+**Goal (owner, relayed by the dotfiles session, 2026-12-22):** every kryptic-sh
+CLI generates a man page and shell completions, and every package format that
+supports them installs them.
+
+`infr` is the only binary. `infr --completions` covers bash, zsh, fish,
+PowerShell, elvish and nushell; `infr --man` prints one page. As published for
+v0.9.1, the AUR package installs the bash, zsh and fish completions and the
+page, the Homebrew formula generates the same, and the release carries a
+completions plus man page tarball. What is open:
+
+- **The man page is incomplete.** `infr --man` renders `clap_mangen::Man` on the
+  root command only, so v0.9.1's `infr.1` lists `infr-run(1)`, `infr-serve(1)`
+  and the rest without their flags, and those pages do not exist. The comment
+  above it in `crates/infr-cli/src/main.rs` ("The man page includes every
+  subcommand and flag") is wrong. Fix: one page holding every subcommand's
+  options, which keeps the `--man` contract the shared actions use, or a page
+  per subcommand (`clap_mangen::generate_to`), which needs `aur-bin` and
+  `brew-tap` in `kryptic-sh/actions` to install several. A test asserts that a
+  subcommand's flag (`--max-new`) is in the output.
+- **`.deb` and `.rpm` do not exist** (B78). When they are added, their `assets`
+  include the completions and the man page.
+- **Alpine does not exist,** and is blocked by B78's musl point.
+- **Scoop** has no man pages. Its manifest only prints a note with the
+  `$PROFILE` line for PowerShell completions; whether that is enough is open.
+
 ### B80 — what `/status` and `/metrics` do not report yet (2026-10-29)
 
 **Tag:** serve · **Blocked on:** nothing; scoped out of the first slice

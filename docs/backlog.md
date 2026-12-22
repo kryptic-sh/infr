@@ -3755,6 +3755,28 @@ comment-only edits.
 Open: diagnose why the `q8_0` tensors take the F32 `native_q8_0` GEMV in
 prefill, then route them int8 or add the entry.
 
+### B-RDNA3-RADV-SWITCH-BLOCKERS — what the new gate still refuses on the RX 7900 XTX (2026-12-22)
+
+The tolerance gate at `d74f845f` (plan 43 M4) on the RX 7900 XTX (RADV, Mesa
+26.3.2, default tuning) logs these `UNEXPECTED` shadow verdicts. Only logged
+today; each fails once the card is in `SWITCHED_DEVICES` (plan 23 S9).
+
+- **"mixed Linear data types" in prefill**, F16-operand GEMMs beside F32 or
+  Int8/b32 tails, or both: Qwen3-0.6B, ERNIE-0.3B Q4 and Ternary-Bonsai-2-2B
+  `Q2_0` and `PQ2_0` (`gpu`, `gpu-ub32`, and all but ERNIE also
+  `gpu-float-ub32`), Ternary-Bonsai-2-2B `PTQ1_0` (`gpu-ub32`), Qwen3-1.7B
+  (`gpu-float-ub32`), and LFM3 and Qwen3.5-0.8B (every int8 and float
+  configuration with coopmat on). `B-RDNA4-RADV-QWEN3-PREFILL-MIXED` is the same
+  gap on RDNA4.
+- **ERNIE-0.3B Q4 `gpu` and `gpu-ub32` decode:** `kl_max` 1.8416e-2 at position
+  36 over 1.7472e-2, emulated offset 6.9887e-3. Not diagnosed. It is an Int8
+  decode, so rerun it once plan 41's S0b and S1 emulate the lane order.
+
+**Left:** Gemma-3 and the MoE models, which that run did not score; a rule for
+scoring a phase that mixes formats, which both AMD generations need before they
+can switch, then the ERNIE decode. The float configurations of LFM3 and Qwen3.5
+mix on every prompt, so it is not only a short-last-chunk effect there.
+
 ### B-RDNA4-RADV-QWEN3-PREFILL-MIXED — Qwen3-0.6B prefill mixes data types on the RX 9060 XT, only logged today (2026-12-22)
 
 `gpu_seam_tolerance_qwen3` on the RX 9060 XT (RADV, Mesa 26.3.1, default tuning)

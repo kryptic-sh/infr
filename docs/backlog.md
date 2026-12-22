@@ -32,7 +32,7 @@ item; a lower tier does not wait for every item above it.
 
 1. **Unblock:** plan 43 M3's GPU checks, M4's adapter part and M3t (all kernel
    routing work edits those files); the default-tuning audit, then plan 23's S9
-   and plan 41's S1.
+   and plan 41's S0b, S0c and S1.
 2. **Accuracy:** `B-FA-CAPTURE-GPU-REPLAY`; `B-AMDWIN-9060-LIB-TEST-FAILS`;
    `B-MX550-BONSAI2-UB32-DECODE`, rechecked after S9.
 3. **Biggest speed gaps:** Bonsai against the fork on the discrete AMD cards,
@@ -59,26 +59,28 @@ are in `AGENTS.md`.
   XTX (the ignored `infr-vulkan` lib tests pass, 301 of 301, at `e154a719`; the
   tolerance gate is left); the 64-row side of the changed flash tests on the XTX
   (`B-S5F-LEFT`); the Bonsai benchmark on the XTX at d0, 16k and 32k, `PTQ1_0`
-  and `Q1_0` included; `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call,
-  2026-12-20: diagnose the Int8 amplification at ub5 and 32k first, re-propose
-  the row only if a fix holds over the whole spread); `B-F16-GEMV-STRUCTURE` S1
-  (kernels and precision rows first, then the routing in
-  `adapter/linear_route.rs`, which this machine edits from now on); the `PTQ1_0`
-  and `Q1_0` int8 tiers; `B-DECODE-QUANT-Q8-FUSION`; F16 S2 and S3; a fresh
-  `infr compare --standard` baseline on Raphael, whose last sweep is partial,
-  and on the XTX; the RDNA3 (XTX) `fresh_acc` + fold + few-rows tolerance
-  spread, once `B-FA-CAPTURE-GPU-REPLAY` is answered (no entry holds it); its
-  Windows-boot device pages (`docs/perf/devices/rx7900xtx-amdwin.md`,
+  and `Q1_0` included; plan 41's S0c on both GPUs, then S1 once S0b is on
+  `main`; `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call, 2026-12-20: diagnose
+  the Int8 amplification at ub5 and 32k first, re-propose the row only if a fix
+  holds over the whole spread); `B-F16-GEMV-STRUCTURE` S1 (kernels and precision
+  rows first, then the routing in `adapter/linear_route.rs`, which this machine
+  edits from now on); the `PTQ1_0` and `Q1_0` int8 tiers;
+  `B-DECODE-QUANT-Q8-FUSION`; F16 S2 and S3; a fresh `infr compare --standard`
+  baseline on Raphael, whose last sweep is partial, and on the XTX; the RDNA3
+  (XTX) `fresh_acc` + fold + few-rows tolerance spread, once
+  `B-FA-CAPTURE-GPU-REPLAY` is answered (no entry holds it); its Windows-boot
+  device pages (`docs/perf/devices/rx7900xtx-amdwin.md`,
   `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`) and, under the same
   boot, `B-IGPU-STAGED-UPLOAD-CORRUPT`'s before and after heapr check.
 - **infr-linux-intel-xe1-mx550** (office-infr in older text; Intel Xe1 ANV +
   NVIDIA MX550): works only on Intel/NVIDIA kernels and plan 41 (owner,
   2026-12-15 and 2026-12-21). Queue, in order: the default-tuning audit on both
-  GPUs; plan 23's S9, per device; `B-MX550-BONSAI2-UB32-DECODE`, rechecked; plan
-  41's S1; the short Bonsai turns on the Xe1 (`B-XE1-MX550-BEAT-LLAMA`, Slice
-  17); `B-QWEN35-KQ-WARP-DECODE-MIXED`, `B-QWEN35-MX550-Q8_0-PREFILL-MIXED` and
-  `B-EXP-KQ-WARP-INT8`; plan 43's M19 and M16. Kept for plan 41 S1:
-  `office/xe1-localize` (`B-EMU-GPU-REDUCTION-ORDERS`).
+  GPUs; plan 23's S9, per device; plan 41's S0b (mxaddict-pc runs its GPU
+  check); `B-MX550-BONSAI2-UB32-DECODE`, rechecked; the short Bonsai turns on
+  the Xe1 (`B-XE1-MX550-BEAT-LLAMA`, Slice 17); `B-QWEN35-KQ-WARP-DECODE-MIXED`,
+  `B-QWEN35-MX550-Q8_0-PREFILL-MIXED` and `B-EXP-KQ-WARP-INT8`; plan 43's M19
+  and M16. Kept for plan 41 S1: `office/xe1-localize`
+  (`B-EMU-GPU-REDUCTION-ORDERS`).
 - **infr-windows-9060xt** (windows-9060xt-infr in older text; RX 9060 XT +
   Raphael, AMD Windows). Queue, in order: `B-AMDWIN-9060-LIB-TEST-FAILS`; the
   Bonsai benchmark on the RX 9060 XT; `B-ACT-RETAIN-WDDM`; plan 46's S0;

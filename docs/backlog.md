@@ -118,7 +118,8 @@ backlog for the name. `rdna4-linux/flash-few-rows`, `rdna4-linux/fa-capture`,
 `rdna4-linux/mrows-min-rows-3-wip`, `rdna4-linux/b108-gqa-share`;
 `windows-9060xt/ub-spread-parked`, `windows-9060xt/gqa-fold-parked`,
 `windows-9060xt/refcache-floor-entries`; `xtx-win/coopmat-neg-zero-parked`,
-`xtx-win/s6-pq2_0m-kv-parked`. Open outside pull requests are under `pr/*`.
+`xtx-win/s6-pq2_0m-kv-parked`; `rdna3-linux/float-tile-32`. Open outside pull
+requests are under `pr/*`.
 
 **Fully on `main`, deletable** (`git cherry origin/main origin/<branch>` lists
 every commit as already there): `windows-9060xt/heapr-pool`,
@@ -3754,6 +3755,50 @@ comment-only edits.
 
 Open: diagnose why the `q8_0` tensors take the F32 `native_q8_0` GEMV in
 prefill, then route them int8 or add the entry.
+
+### B-FLOAT-TILE-32-PARKED — the float prefill tile's five new formats are written, not finished (2026-12-22)
+
+Branch `rdna3-linux/float-tile-32`, one unreviewed commit on
+`rdna3-linux/width-mechanism` (`99864cb4`); infr-linux-9060xt finishes it. It is
+plan 16's S3: `native_gemm_kq_fma` builds for `Q5_0`, `Q8_0`, `Q4_1`, `Q5_1` and
+`IQ4_NL`, inner widths that are a multiple of 32 for the 32-element formats, and
+one change of summation order for every format: 32-element partials added in
+order instead of one running sum over `k`. `gemm.kq_fma` stays off by default.
+
+With the parameter on, gemma-3-1b on the Raphael iGPU (RADV),
+`gpu-float-nocoopmat`:
+
+- one running sum: prompt 1 prefill KL 3.0716e-3 and decode 2.2785e-3 over the
+  row's 1.8e-3, and prompt 2's first token 1.3613e-5 mean over the emulated
+  bound of 1.0e-5;
+- 32-element partials: 6.8732e-4 and 3.8060e-4, and every emulated verdict
+  reached passes. That run was stopped in its last configuration.
+
+**Left:** that gate to the end, then Qwen3-0.6B the same way; the docs, which
+still describe the running sum; the light gate, the review and the full gate; a
+timed A/B of the two orders. On RADV the `q4k_t128` build goes from 128 to 192
+VGPRs and from 3002 to 3065 instructions, which matters most on GCN, where fewer
+waves then fit.
+
+### B-MXADDICT-PC-PAUSED — GPU checks owed on the RX 7900 XTX when mxaddict-pc resumes (2026-12-22)
+
+Stopped with low compute mode on. In order, one at a time on `Vulkan0`:
+
+1. Plan 43 M4 (`d74f845f`): `gpu_seam_tolerance_gemma3`,
+   `gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only` and
+   `gpu_seam_tolerance_qwen3` again. The first gate gave no verdict for the
+   first two (a timeout under load, a model not yet downloaded).
+   `gpu_seam_tolerance_bonsai2` failed twice with the same figure (`gpu-ub32`
+   prompt 2 decode KL 8.3623e-3 over 5.9000e-3). Then whatever still fails on
+   `e179c15e`; if the figures match, M4 lands with M3t (`e0406f3d`).
+2. `intel/exl3-emulated-graph` (`606b48a6`): `gpu_seam_tolerance_exl3_qwen3`.
+3. `rdna3-linux/width-mechanism` (`99864cb4`): its five tests, plainly and with
+   `INFR_FORCE_WAVE64=1`, then the machine code of the old and new builds.
+4. `windows-9060xt/lib-test-fixes` (`4eaae1b2`): the `mrows` and
+   `mmq_wide_matches` lib tests.
+5. `intel/plan41-s0b` (`823eebea`):
+   `the_decode_report_of_a_gpu_run_files_the_int8_gemv_orders`. Its other checks
+   pass on this card and on Raphael.
 
 ### B-RDNA3-RADV-SWITCH-BLOCKERS — what the new gate still refuses on the RX 7900 XTX (2026-12-22)
 

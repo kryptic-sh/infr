@@ -4,8 +4,9 @@
 //! and marked as not binding. The shadow gate alone holds the run, under either
 //! [`super::gate::GateMode`], and what it cannot score fails unless a
 //! [`super::known_defects::KNOWN_DEFECTS`] entry accounts for it (the owner's decision of
-//! 2026-12-22). Harness faults and the greedy check bind as everywhere. Every other device is
-//! held to its rows, its shadow failures only logged.
+//! 2026-12-22). No entry makes a run pass that had no prompt emulated and scored. Harness faults
+//! and the greedy check bind as everywhere. Every other device is held to its rows, its shadow
+//! failures only logged.
 //!
 //! The cooperative-matrix class is part of a device's key, beside architecture and driver: the
 //! sweeps that switched these devices ran without the matrices, and a run with them takes other
@@ -22,6 +23,9 @@ use super::shadow::{ShadowRunOutcome, ShadowVerdict};
 /// Being listed means that `gate::evaluate_with` holds a run on the device to the shadow gate
 /// instead of its row, so the `gpu_seam_tolerance_*` and `gpu_deep_tolerance_*` tests and
 /// `infr tune check` all do.
+///
+/// A run on a listed device with no prompt emulated and scored fails, even when `KNOWN_DEFECTS`
+/// entries account for every refusal.
 ///
 /// A device is added only once a sweep of it at default tuning leaves no unexpected cell: each
 /// one fixed, or entered in `KNOWN_DEFECTS`. An entry covers every card of its key, not only the
@@ -86,8 +90,10 @@ pub(super) fn row_note(switched: bool, over: &[String]) -> String {
 /// lists, each message once: bound, mixed-phase and routing failures into both, `NotEmulated`
 /// prompts and vacuity failures into `failures` alone, since they compare nothing with a bound.
 /// With `known_checked` a failure that a known-defect entry accounts for is in neither, and a
-/// prompt left unemulated by one is `not_exercised`; without it every failure binds. A run the
-/// gate gave no verdict on at any prompt fails.
+/// prompt left unemulated by one is `not_exercised`; without it every failure binds. A run with
+/// no prompt emulated and scored fails all the same: when the entries account for every refusal
+/// one more message in `failures` says so, and a run the gate gave no verdict on at any prompt
+/// gets its own.
 pub(super) fn bind(
     run: &str,
     shadow: &ShadowRunOutcome,
@@ -138,6 +144,11 @@ pub(super) fn bind(
     if shadow.prompts.is_empty() {
         failures.push(format!(
             "{run}: the emulated gate reached no prompt, so nothing holds this run"
+        ));
+    } else if unexpected.is_empty() && shadow.prompts.iter().all(|(_, v)| v.is_not_emulated()) {
+        failures.push(format!(
+            "{run}: known defects account for every refusal, but no prompt was emulated and \
+             scored, so nothing scored the run"
         ));
     }
 }
@@ -219,8 +230,26 @@ mod tests {
         let (failures, skipped) = run(&outcome(refused()), false);
         assert_eq!(failures, ["gpu prompt 2 shadow: not emulated (refused)"]);
         assert!(skipped.is_empty(), "{skipped:?}");
-        // Accounted for: the report holds nothing unexpected.
+        // Accounted for, but the run's only prompt: nothing scored it.
         let (failures, skipped) = run(&outcome(refused()), true);
+        assert_eq!(
+            failures,
+            [
+                "gpu: known defects account for every refusal, but no prompt was emulated and \
+              scored, so nothing scored the run"
+            ]
+        );
+        assert_eq!(skipped.len(), 1, "{skipped:?}");
+        // Accounted for beside a scored prompt.
+        let mut scored = refused();
+        scored.push((
+            3,
+            ShadowVerdict::Pass {
+                phases: Vec::new(),
+                routing: None,
+            },
+        ));
+        let (failures, skipped) = run(&outcome(scored), true);
         assert!(failures.is_empty(), "{failures:?}");
         assert_eq!(skipped.len(), 1, "{skipped:?}");
         // No verdict at any prompt.

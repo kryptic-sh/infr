@@ -90,16 +90,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tests no longer fail on a `TABLE` or `DEEP_TABLE` limit: each is still
   printed, marked as not binding. They fail on a shadow failure, and on anything
   the shadow gate cannot score (an emulation refusal, a mixed phase, no
-  precision report, a vacuous check), unless a known-defect entry explains it;
-  deep cases check no entries, and are emulated without `INFR_TOL_DEEP_EMULATE`.
-  The greedy check binds as before. The shadow gate bounds no top-k cosine,
-  logit deviation or rank. Every other card is held to its rows, its shadow
-  failures only logged. `infr tune check --json` adds `binding` to each check. A
-  row's limits are not binding on any card under YaRN either, where the emulated
-  gate already decided the verdict: a check over its limit there now reads
-  `over (not binding)` rather than `FAIL` above a passing verdict.
-  `infr_llama::tolerance::switch_over` lists the devices, and the Qwen3.5-0.8B
-  `gpu` prefill mix on the MX550 is entered as a known defect.
+  precision report, a vacuous check), unless a known-defect entry explains it; a
+  run with no prompt emulated and scored fails even then, so
+  `gpu_seam_tolerance_exl3_qwen3` fails on both cards until the EXL3 graph
+  mismatch is fixed; deep cases check no entries, and are emulated without
+  `INFR_TOL_DEEP_EMULATE`. The greedy check binds as before. The shadow gate
+  bounds no top-k cosine, logit deviation or rank. Every other card is held to
+  its rows, its shadow failures only logged. `infr tune check --json` adds
+  `binding` to each check. A row's limits are not binding on any card under YaRN
+  either, where the emulated gate already decided the verdict: a check over its
+  limit there now reads `over (not binding)` rather than `FAIL` above a passing
+  verdict. `infr_llama::tolerance::switch_over` lists the devices, and the
+  Qwen3.5-0.8B `gpu` prefill mix on the MX550 is entered as a known defect.
 - **The crates.io metadata is complete, and the packaging metadata comes from
   Cargo.** `[workspace.package]` sets `authors` (`mxaddict`) and `homepage`
   (`https://www.kryptic.sh/projects/infr/`), which every crate now inherits, so

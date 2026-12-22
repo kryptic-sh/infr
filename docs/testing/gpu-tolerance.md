@@ -1354,13 +1354,13 @@ and no `STALE:`.
 each scored against the f32 CPU reference on the office-infr machine, on a
 pre-rename build whose kernel sources equal those of the commit that added the
 `exp_native_gemv_kq_warp_*` kernels, apart from the `exp_` rename and
-comment-only edits, `INFR_TOL_REFCACHE=on`. The gate logs are
-`~/infr-logs/int8-warp/gate-{Vulkan0,Vulkan1}-{int8,f32}.log` on that machine;
-the per-prompt comparison is read from them. Prefill was unchanged except the
-`gpu-ub32` prompt 1 tail chunk, so the prefill rows that read 1.00× on all three
-metrics are left out. Each cell is int8 → f32, with the int8-over-f32 factor in
-parentheses. `Vulkan0` is the Xe1 (Mesa ANV), `Vulkan1` the MX550 (NVIDIA
-proprietary). The gemma3-1b rows are `gpu` decode, without a factor.
+comment-only edits, `INFR_TOL_REFCACHE=on`. Each card ran
+`gpu_seam_tolerance_ernie`, `_gemma3`, `_qwen3` and `_qwen35` once per arm.
+Prefill was unchanged except the `gpu-ub32` prompt 1 tail chunk, so the prefill
+rows that read 1.00× on all three metrics are left out. Each cell is int8 → f32,
+with the int8-over-f32 factor in parentheses. `Vulkan0` is the Xe1 (Mesa ANV),
+`Vulkan1` the MX550 (NVIDIA proprietary). The gemma3-1b rows are `gpu` decode,
+without a factor.
 
 **Xe1 (`Vulkan0`)**
 

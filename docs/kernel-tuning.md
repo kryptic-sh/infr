@@ -129,26 +129,26 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
     the Xe1 and the MX550". So int8 activations cannot speed decode up on these
     cards; a decode win there needs fewer bytes per weight, which is a different
     lever. The parameter stays for hardware where `kq_warp` is compute-bound.
-  - Against its own emulation (Xe1, gemma3-1b `gpu`, decode, the shadow check;
-    logs `~/infr-logs/int8-warp/gate-Vulkan0-int8.log` and
-    `gate-Vulkan0-f32.log`). `exp_int8` decode is pure int8 (`mixed=false` on
-    all three prompts) and emulated, so the reference models the int8 path.
-    Prompts 0 and 2 pass: prompt 0 kl_max 8.8717e-3 against bound 1.2709e-2 and
-    kl_mean 3.1283e-3 against 4.3633e-3; prompt 2 kl_max 4.1682e-3 against
-    1.0000e-2 and kl_mean 3.1239e-4 against 2.0000e-3. Prompt 1 fails on
-    kl_mean, 2.3440e-2 against bound 1.6934e-2 (emulated offset 6.7736e-3, a
-    sixth of the 4.1573e-2 above); its kl_max 1.2738e-1 is inside bound
-    2.0821e-1 (offset 8.3283e-2). The default `f32` arm is mixed (`mixed=true`,
-    F32 `kq_warp` with int8 `native_mmv_mrow_*`) and so not faithfully emulated;
-    prompt 1 fails its shadow on two counts there: kl_mean 9.6546e-3 against
-    bound 3.7666e-3 (offset 1.5066e-3), and kl_max 3.6062e-2 at pos 53 over its
-    row limit 3.2494e-2 (shadow bound 1.7367e-2, emulated offset 6.9467e-3), the
-    known gemma3 prompt-1 sensitivity (`B-PLAN23-S7-FINDINGS`). Each arm's
-    kl_mean is 1.38 times its own bound for `exp_int8` (2.3440e-2 / 1.6934e-2)
-    and 2.56 times for `f32` (9.6546e-3 / 3.7666e-3), scored against different
-    references. The emulation does not model the `exp_` kernels' own lane order
-    (`B-S5E-LEFT`), so the `exp_int8` figure points at the kernel or the ops
-    around it without proving it. The planned work is `B-EXP-KQ-WARP-INT8`.
+  - Against its own emulation (Xe1, gemma3-1b `gpu`, decode, the shadow check of
+    `gpu_seam_tolerance_gemma3` with `INFR_TOL_REFCACHE=on`). `exp_int8` decode
+    is pure int8 (`mixed=false` on all three prompts) and emulated, so the
+    reference models the int8 path. Prompts 0 and 2 pass: prompt 0 kl_max
+    8.8717e-3 against bound 1.2709e-2 and kl_mean 3.1283e-3 against 4.3633e-3;
+    prompt 2 kl_max 4.1682e-3 against 1.0000e-2 and kl_mean 3.1239e-4 against
+    2.0000e-3. Prompt 1 fails on kl_mean, 2.3440e-2 against bound 1.6934e-2
+    (emulated offset 6.7736e-3, a sixth of the 4.1573e-2 above); its kl_max
+    1.2738e-1 is inside bound 2.0821e-1 (offset 8.3283e-2). The default `f32`
+    arm is mixed (`mixed=true`, F32 `kq_warp` with int8 `native_mmv_mrow_*`) and
+    so not faithfully emulated; prompt 1 fails its shadow on two counts there:
+    kl_mean 9.6546e-3 against bound 3.7666e-3 (offset 1.5066e-3), and kl_max
+    3.6062e-2 at pos 53 over its row limit 3.2494e-2 (shadow bound 1.7367e-2,
+    emulated offset 6.9467e-3), the known gemma3 prompt-1 sensitivity
+    (`B-PLAN23-S7-FINDINGS`). Each arm's kl_mean is 1.38 times its own bound for
+    `exp_int8` (2.3440e-2 / 1.6934e-2) and 2.56 times for `f32` (9.6546e-3 /
+    3.7666e-3), scored against different references. The emulation does not
+    model the `exp_` kernels' own lane order (`B-S5E-LEFT`), so the `exp_int8`
+    figure points at the kernel or the ops around it without proving it. The
+    planned work is `B-EXP-KQ-WARP-INT8`.
 - `gemv.bf16_dot` turns on the opt-in native bfloat16 dot-product BF16
   decode/multi-row GEMV (`native_bf16_dot`, `native_bf16_dot_res`,
   `native_mrow_bf16_dot`, built from `native_gemv_bf16.comp -DUSE_BF16_DOT`),
@@ -1628,23 +1628,22 @@ MX550 and, on the Xe1, shows one low `true` run (30.02 against about 30.7); Xe1
 `pp33@d0` is -0.2% (the project rule is that deep prefill outweighs shallow).
 Every other device, Raphael's RDNA2 iGPU among them, is unmeasured.
 
-Accuracy (logs
-`~/infr-logs/untiled-int8/untiled-tol-Vulkan{0,1}-{false,true}.log` on the
-office-infr machine): `gpu_seam_tolerance_qwen35` with `INFR_TOL_REFCACHE=on`
-and `INFR_TUNE=mmv_mrow.untiled_int8=false|true` passed on both cards (all four
-runs), on `bd72a545`, the branch's round-2 tip (pushed, since replaced), clean
-tree; it differs from 4d7aa504 in the MX550 row (table.toml, its snapshot and
-test), the Xe1 row's source fields, the device-page A/B sections and the wording
-of CHANGELOG.md, infr.example.toml, kernel-tuning.md and the families.rs rule
-string; both arms set `INFR_TUNE` explicitly. The runs took 2026-12-21 06:55:22
-to 08:10:02 +08:00. With `true`, the Int8 prefill phases the `false` arm flags
-as mixed (`native_q8_0=F32`) are unmixed, three per card (`gpu` prompts 1 and 2,
-`gpu-ub32` prompt 2). On the Xe1 all three are `UNEXPECTED` shadow lines in the
-`false` log; on the MX550 two are, and `gpu-ub32` prompt 2 was a known entry. No
-`UNEXPECTED` line remains. `gpu-ub32` prompt 1 prefill stays mixed in both arms
-through the `kq_warp` F32 tail (a known entry). The printed figures of prompt 0
-and of every float configuration are unchanged between the arms (the logs print
-5 to 7 significant digits and run no bit-identity check).
+Accuracy, on the office-infr machine: `gpu_seam_tolerance_qwen35` with
+`INFR_TOL_REFCACHE=on` and `INFR_TUNE=mmv_mrow.untiled_int8=false|true` passed
+on both cards (all four runs), on `bd72a545`, the branch's round-2 tip (pushed,
+since replaced), clean tree; it differs from 4d7aa504 in the MX550 row
+(table.toml, its snapshot and test), the Xe1 row's source fields, the
+device-page A/B sections and the wording of CHANGELOG.md, infr.example.toml,
+kernel-tuning.md and the families.rs rule string; both arms set `INFR_TUNE`
+explicitly. The runs took 2026-12-21 06:55:22 to 08:10:02 +08:00. With `true`,
+the Int8 prefill phases the `false` arm flags as mixed (`native_q8_0=F32`) are
+unmixed, three per card (`gpu` prompts 1 and 2, `gpu-ub32` prompt 2). On the Xe1
+all three are `UNEXPECTED` shadow lines in the `false` arm; on the MX550 two
+are, and `gpu-ub32` prompt 2 was a known entry. No `UNEXPECTED` line remains.
+`gpu-ub32` prompt 1 prefill stays mixed in both arms through the `kq_warp` F32
+tail (a known entry). The printed figures of prompt 0 and of every float
+configuration are unchanged between the arms (the gate prints 5 to 7 significant
+digits and runs no bit-identity check).
 
 Prefill KL of the four changed cells, `false` -> `true`: `kl_max` against the
 emulated reference (the shadow lines, with their bound in parentheses) and the
@@ -1719,11 +1718,9 @@ The two new ignored GPU tests,
 (MX550) (2026-12-21 11:39:04 and 11:41:00 +08:00, `2 tests run: 2 passed` each),
 on the code of 4d7aa504 (the tree differed from it only in docs and the Xe1
 row's source text in `crates/infr-vulkan/src/tuning/table.toml`); captured with
-`--no-capture`, and neither test printed a skip line (log
-`~/infr-logs/untiled-int8/untiled-newtests-nocapture.log` on the office-infr
-machine). The recorder-level test prints the worst absolute difference against
-its host reference: Xe1 m33 7.388e-5 and m180 3.438e-4, MX550 m33 7.598e-5 and
-m180 2.388e-4.
+`--no-capture`, and neither test printed a skip line. The recorder-level test
+prints the worst absolute difference against its host reference: Xe1 m33
+7.388e-5 and m180 3.438e-4, MX550 m33 7.598e-5 and m180 2.388e-4.
 
 `attn_nc_fa.pv_unroll8` picks the P·V loop of the non-coopmat flash prefill
 attention (`attn_nc_fa_hd128`, `_hd256`, `_hd512`, the path a device without a

@@ -843,10 +843,9 @@ the commit that added the `exp_native_gemv_kq_warp_*` kernels, apart from the
 names), the same tree the tolerance gate ran on. On the unsloth
 `gemma-3-1b-it-Q4_K_M.gguf` and `Qwen3-0.6B-Q4_K_M.gguf`:
 `INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 INFR_SEAM_NO_REPLAY=1 INFR_TUNE=gemv.kq_warp_act={int8|f32} infr --config /dev/null bench --dev {Vulkan0|Vulkan1} <model> -p 0 -n 128 -d {0|4096} -r 1 --ctx 5120`,
-under `gatr perf`, the script waiting for a 1-minute load below 1 before
-starting, one profiled run per arm. `Vulkan0` is the Intel RPL-U Xe1 (Mesa ANV),
-`Vulkan1` the NVIDIA MX550 (proprietary driver). The raw reports are in
-`~/infr-logs/int8-warp/prof-raw/` on the office-infr machine.
+under `gatr perf`, starting once the 1-minute load was below 1, one profiled run
+per arm. `Vulkan0` is the Intel RPL-U Xe1 (Mesa ANV), `Vulkan1` the NVIDIA MX550
+(proprietary driver).
 
 ### Decode A/B (2026-12-21)
 
@@ -855,13 +854,11 @@ the unsloth `Qwen3-0.6B-Q4_K_M.gguf` and `Qwen3.5-0.8B-Q4_K_M.gguf`. ABBA per
 cell, one pre-rename build whose kernel sources equal those of the commit that
 added the `exp_native_gemv_kq_warp_*` kernels, apart from the `exp_` rename and
 comment-only edits (the include's name and the kernel entry names), on an
-earlier base than the build the tolerance gate and the profile ran on
-(`int8-ab.sh`'s `BIN` names the A/B build), A = `int8`, B = `f32`, under
-`gatr perf`, each run started at a 1-minute load below 1 (the tsv logs 0.08 to
-0.92). Each figure is the mean of the two cells of an arm; the spread columns
-are (max - min) / mean of those two cells. Raw:
-`~/infr-logs/int8-warp/int8-ab.tsv`, script `int8-ab.sh`, on the office-infr
-machine. The MX550 16k and 32k cells were not run (context).
+earlier base than the build the tolerance gate and the profile ran on, A =
+`int8`, B = `f32`, under `gatr perf`, each run started at a 1-minute load below
+1 (0.08 to 0.92 across the runs). Each figure is the mean of the two cells of an
+arm; the spread columns are (max - min) / mean of those two cells. The MX550 16k
+and 32k cells were not run (context).
 
 | Device          | Model        | Shape       | int8 t/s | f32 t/s | int8 vs f32 | int8 spread | f32 spread |
 | --------------- | ------------ | ----------- | -------- | ------- | ----------- | ----------- | ---------- |

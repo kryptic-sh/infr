@@ -604,8 +604,9 @@ Build order:
 2. Right after office-infr's `intel/int8-warp-gemv` lands (it is office's local
    branch, not yet on the remote), the owner's expedite for `adapter.rs` and
    `recorder.rs`: M2, M2t, M3, M4's adapter part, then M3t (M2 and M3 done
-   2026-12-22). It goes ahead of the `quant_q8` fusion and the F16 GEMV work in
-   those files, and ahead of M1, M15 and M16 (2026-12-21).
+   2026-12-22). It goes ahead of the F16 GEMV work and the `quant_q8` fusion in
+   those files, and ahead of M1, M15 and M16 (2026-12-21). The rest of this plan
+   is cleanup, behind the accuracy and speed work (owner, 2026-12-22).
 3. M1, M15, M16.
 4. M4's CPU and Metal parts, M5, M6, M7, M8, M17, M9, M10, M11, M12, M13, M14,
    M18, then M20 (after plan 39's S3) and M21 (after plan 42's R8).

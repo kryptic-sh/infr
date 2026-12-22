@@ -26,49 +26,67 @@ orchestrator: RX 7900 XTX `Vulkan0`, Raphael iGPU `Vulkan1`, RADV Mesa 26.3.2)
 works locally again (owner, 2026-12-22). The machine-agnostic work the RX 9060
 XT machines took over stays with them.
 
-**Priority.**
+**Priority (owner, 2026-12-22).** What blocks other work, then wrong results,
+then the biggest speed gaps, then cleanup. A free machine takes its highest
+item; a lower tier does not wait for every item above it.
 
-- **heapr** (owner, 2026-12-15) is top priority. Plan 36
-  (`docs/plan/36-heapr.md`, Status) has S1 to S5 on `main` and `gpu-allocator`
-  removed. One check is left: S2's Raphael re-check under the AMD Windows driver
-  (`B-IGPU-STAGED-UPLOAD-CORRUPT`; also `B-HEAPR-S5-UNRUN`).
-- Then accuracy, perf and the refactors (owner, 2026-12-12, reconfirmed
-  2026-12-21) before any new model support: plan 41 (S0a on `main`; S1 next),
-  plans 42 and 43 (R1 to R5 and M0, M0b, M1, M2, M3 on `main`), plan 44 after
-  plan 40's S2.
+1. **Unblock:** plan 43 M3's GPU checks, M4's adapter part and M3t (all kernel
+   routing work edits those files); the default-tuning audit, then plan 23's S9
+   and plan 41's S1.
+2. **Accuracy:** `B-FA-CAPTURE-GPU-REPLAY`; `B-AMDWIN-9060-LIB-TEST-FAILS`;
+   `B-MX550-BONSAI2-UB32-DECODE`, rechecked after S9.
+3. **Biggest speed gaps:** Bonsai against the fork on the discrete AMD cards,
+   which no page has (`B-BONSAI-GPU-OPT`); `B-RADV-RDNA3-FLASH-FEW-ROWS`;
+   `B-F16-GEMV-STRUCTURE` S1; the `PTQ1_0` and `Q1_0` int8 tiers
+   (`B-BONSAI-GPU-OPT`, Slice E); the short Bonsai turns on the Xe1
+   (`B-XE1-MX550-BEAT-LLAMA`, Slice 17).
+4. **Smaller or unproven gains:** `B-ACT-RETAIN-WDDM`; plan 46's S0;
+   `B-DECODE-QUANT-Q8-FUSION`; `B-F16-GEMV-STRUCTURE` S2 and S3; the parked RX
+   9060 XT tuning.
+5. **Cleanup:** the rest of plans 42 and 43, the WDDM budget plan, `--man-dir`,
+   plan 44 after plan 40's S2.
+6. **New model support**, after all of these.
+
+**heapr:** plan 36 (`docs/plan/36-heapr.md`, Status) has S1 to S5 on `main`. One
+check is left, on a Raphael with the separate 256 MiB heap under the AMD Windows
+driver (`B-IGPU-STAGED-UPLOAD-CORRUPT`; also `B-HEAPR-S5-UNRUN`).
 
 **Machines.** One orchestrating session decides what each does; a device page
 under `docs/perf/devices/` is edited only by its own machine. Rules for sessions
 are in `AGENTS.md`.
 
-- **mxaddict-pc** (orchestrator): owed, in order: plan 43 M3's GPU check on the
-  XTX (the ignored `infr-vulkan` lib tests and the tolerance gate, not run
-  before it landed); `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call,
+- **mxaddict-pc** (orchestrator). Queue, in order: plan 43 M3's GPU check on the
+  XTX (the ignored `infr-vulkan` lib tests pass, 301 of 301, at `e154a719`; the
+  tolerance gate is left); the Bonsai benchmark on the XTX at d0, 16k and 32k,
+  `PTQ1_0` and `Q1_0` included; `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call,
   2026-12-20: diagnose the Int8 amplification at ub5 and 32k first, re-propose
-  the row only if a fix holds over the whole spread); a fresh
-  `infr compare --standard` baseline on Raphael, whose last sweep is partial,
-  and on the XTX (last full sweep 2026-12-21, only moves since); the RDNA3 (XTX)
-  `fresh_acc` + fold + few-rows tolerance spread, once `B-FA-CAPTURE-GPU-REPLAY`
-  is answered (no entry holds it); its Windows-boot device pages
-  (`docs/perf/devices/rx7900xtx-amdwin.md`,
+  the row only if a fix holds over the whole spread); `B-F16-GEMV-STRUCTURE` S1
+  (kernels and precision rows first, the routing in `adapter/linear_route.rs`
+  once M3t is on `main`); the `PTQ1_0` and `Q1_0` int8 tiers;
+  `B-DECODE-QUANT-Q8-FUSION`; F16 S2 and S3; a fresh `infr compare --standard`
+  baseline on Raphael, whose last sweep is partial, and on the XTX; the RDNA3
+  (XTX) `fresh_acc` + fold + few-rows tolerance spread, once
+  `B-FA-CAPTURE-GPU-REPLAY` is answered (no entry holds it); its Windows-boot
+  device pages (`docs/perf/devices/rx7900xtx-amdwin.md`,
   `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`).
 - **infr-linux-intel-xe1-mx550** (office-infr in older text; Intel Xe1 ANV +
   NVIDIA MX550): works only on Intel/NVIDIA kernels and plan 41 (owner,
   2026-12-15 and 2026-12-21). Queue, in order: the default-tuning audit on both
-  GPUs; plan 23's S9, per device; plan 41's S1; plan 43's M19 and M16. Then
-  `B-QWEN35-KQ-WARP-DECODE-MIXED`, `B-QWEN35-MX550-Q8_0-PREFILL-MIXED` and
-  `B-EXP-KQ-WARP-INT8`. Kept for plan 41 S1: `office/xe1-localize`
-  (`B-EMU-GPU-REDUCTION-ORDERS`).
+  GPUs; plan 23's S9, per device; `B-MX550-BONSAI2-UB32-DECODE`, rechecked; plan
+  41's S1; the short Bonsai turns on the Xe1 (`B-XE1-MX550-BEAT-LLAMA`, Slice
+  17); `B-QWEN35-KQ-WARP-DECODE-MIXED`, `B-QWEN35-MX550-Q8_0-PREFILL-MIXED` and
+  `B-EXP-KQ-WARP-INT8`; plan 43's M19 and M16. Kept for plan 41 S1:
+  `office/xe1-localize` (`B-EMU-GPU-REDUCTION-ORDERS`).
 - **infr-windows-9060xt** (windows-9060xt-infr in older text; RX 9060 XT +
-  Raphael, AMD Windows). Queue, in order: the AMD Windows heapr checks
-  (`B-HEAPR-S5-UNRUN`, `B-IGPU-STAGED-UPLOAD-CORRUPT`);
-  `B-AMDWIN-9060-LIB-TEST-FAILS`; `B-ACT-RETAIN-WDDM`; plan 46's S0; the WDDM
+  Raphael, AMD Windows). Queue, in order: `B-AMDWIN-9060-LIB-TEST-FAILS`; the
+  Bonsai benchmark on the RX 9060 XT; `B-ACT-RETAIN-WDDM`; plan 46's S0;
+  `B-AMDWIN-UB-SPREAD-PARKED` and `B-GQA-FOLD-AMDWIN-AB-PARKED`; the WDDM
   reservation run and plan below; `--man-dir` (`B-MAN-COMPLETIONS-CHANNELS`);
-  plan 43 M8 and M17; plan 42 R7 and R8; `B-AMDWIN-UB-SPREAD-PARKED` and
-  `B-GQA-FOLD-AMDWIN-AB-PARKED`.
+  plan 43 M8 and M17; plan 42 R7 and R8.
 - **infr-linux-9060xt** (linux-9060xt-infr in older text; RX 9060 XT + Ryzen 5
-  7600 iGPU, RADV). Queue, in order: `B-FA-CAPTURE-GPU-REPLAY`; plan 43 M4's
-  adapter part and M3t, during which it alone edits `adapter.rs` and `adapter/`;
+  7600 iGPU, RADV). Queue, in order: plan 43 M3's GPU check, M4's adapter part
+  and M3t, during which it alone edits `adapter.rs` and `adapter/`;
+  `B-FA-CAPTURE-GPU-REPLAY`; the Bonsai benchmark on the RX 9060 XT;
   `B-RADV-RDNA4-FLASH-FEW-ROWS`; `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`;
   `B-RDNA4-RADV-MROWS-MIN-ROWS`, with the rest of its Raphael A/B;
   `B-DELTANET-LAYER-MAJOR-UNTESTED`.
@@ -13948,7 +13966,8 @@ Qwen3-0.6B token, `quant_q8` alone 112 of them at about 15% of device time
 ERNIE F16 on the XTX is 0.17-0.46x llama.cpp at `pp2` to `pp16`, 0.52x at
 `tg128@d0` and 0.45x at `pp512@d0` (2026-12-21 standard sweep); the profile and
 the routing are in `docs/perf/vulkan-decode.md`, "F16 weights on the RX 7900
-XTX". Owner's order (2026-12-21): after `B-DECODE-QUANT-Q8-FUSION`.
+XTX". Owner's order (2026-12-22): S1 before `B-DECODE-QUANT-Q8-FUSION`, S2 and
+S3 after it.
 
 - **S1, decode and m=2..8:** an F16 build of `native_gemv_bf16.comp` (an
   `unpackHalf2x16` variant beside the BF16 unpack), routed for F16 from

@@ -1,5 +1,5 @@
-//! The `Recorder`'s linear layers: the float and native-block weight projections, one `linear*` entry
-//! point per weight format and decode shape, and the small helpers they share.
+//! The `Recorder`'s linear layers: the float and native-block weight projections, one `linear*`
+//! entry point per weight format and decode shape, and the small helpers they share.
 
 use super::*;
 

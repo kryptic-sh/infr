@@ -4240,12 +4240,53 @@ position read that execute. Such a plan would decode correctly there, without a
 rebuild per token. Before lifting the refusal for those graphs, check that
 nothing else in the static walk reads a baked position.
 
+### B-XE1-UNSCORED-CASES — gate cases the integrated Xe1 (ANV) has not scored (2026-12-22)
+
+**Kind:** coverage gap on a switched card. **Blocked on:** a full sweep of both
+switched cards, which is due and prunes this list; some cases also need more
+host memory than that laptop has free. A skipped case leaves its test green and
+is named on a `NOT SCORED: ` line (`docs/testing/gpu-tolerance.md`, "Running
+it").
+
+- `lfm3-f16` (`gpu_seam_tolerance_lfm3`): skipped, needing about 11.0 GB of host
+  memory with 5.6 GB available.
+- `exl3_qwen3` (`gpu_seam_tolerance_exl3_qwen3`): passed its rows; the emulated
+  verdict is owed, the emulation having refused every prompt before its fix.
+- `ernie-21b-moe`
+  (`gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only`, which then
+  scores `qwen3-0.6b` neither) and `qwen3-30b-moe`
+  (`gpu_seam_tolerance_precision_router_is_not_mixed`): not downloaded, and
+  neither can fit in the laptop's 15 GiB of host memory.
+- Deep cases, as last recorded 2026-12-14: `gpu_deep_tolerance_gemma3`,
+  `gpu_deep_tolerance_qwen3` and `gpu_deep_tolerance_qwen35` all skipped for
+  host memory (`docs/testing/gpu-tolerance.md`, "At depth").
+
 ### B-SMALL-CARD-COVERAGE — what the GPU tests skip on a 2 GB card (2026-11-30)
 
-**Kind:** coverage gap. On the MX550 the tests that need Qwen3-1.7B or LFM3-1.7B
-resident skip on `placement_room::resident_floor` (the weights, the upload
+**Kind:** coverage gap. The MX550 is a switched card: a case its gate skips
+leaves the test green and is named on a `NOT SCORED: ` line
+(`docs/testing/gpu-tolerance.md`, "Running it"). A full sweep of both switched
+cards is due, and prunes this list of the gate's cases not scored there:
+
+- `lfm3-q4`: fits, having opened and run; the run was stopped inside it, so no
+  verdict yet.
+- `lfm3-f16`: not reached. Expected to be skipped for lack of room, unconfirmed.
+- `exl3_qwen3`: passed its rows; the emulated verdict is owed, the emulation
+  having refused every prompt before its fix.
+- `ernie-21b-moe` (in the MoE decode switch check, which then scores
+  `qwen3-0.6b` neither) and `qwen3-30b-moe` (the precision router check): not
+  downloaded, and neither can fit on the 2 GB card.
+- Deep, as last recorded 2026-12-14: `gpu_deep_tolerance_qwen3` skipped
+  (`docs/testing/gpu-tolerance.md`, "At depth"). The other deep passes recorded
+  then were judged by the rows: neither switched card has a deep emulated sweep
+  (`B-PLAN23-S9-SWITCH-OVER`).
+
+The list and figures that follow are of 2026-11-30, and the list needs a
+re-check, its Qwen3-1.7B tests included: the gate's `lfm3-q4` case has since
+opened and run there. On the MX550 the tests that need Qwen3-1.7B or LFM3-1.7B
+resident skipped on `placement_room::resident_floor` (the weights, the upload
 staging, `POST_KV_DEVICE_RESERVE` and `RESIDENT_LOAD_ALLOWANCE`, beside the
-run's own backend; both models need 1.64 GB there, against an `alloc_room` of
+run's own backend; both models needed 1.64 GB there, against an `alloc_room` of
 1.36 GB read on a probe backend beside `cpu_backend`'s reader and 1.55 GB on one
 opened alone; see the reconciliation below):
 `gpu_seam_dense_stream_matches_resident_and_cpu`,
@@ -4253,7 +4294,7 @@ opened alone; see the reconciliation below):
 `gpu_seam_dense_stream_prefill_matches_resident`,
 `gpu_seam_dense_stream_prefill_layer_major_matches_chunk_major`, the Qwen3-1.7B
 half of `gpu_seam_dense_stream_holding_every_block_replays`,
-`gpu_seam_lfm3_decode_replays_from_one_recording`, `gpu_seam_tolerance_lfm3` and
+`gpu_seam_lfm3_decode_replays_from_one_recording` and
 `gpu_seam_resident_upload_releases_mapped_pages`. Their streamed legs are the
 case a small card exists for, and they skip with the resident leg they compare
 with. A streamed leg is held to the CPU reference instead
@@ -9125,10 +9166,9 @@ Open, each a sweep of the device and then its `SWITCHED_DEVICES` entry:
 - Every other card, Arc Alchemist and the other pre-Turing NVIDIA cards
   included, and every other architecture and driver: no sweep.
 
-On the two switched devices, `gpu_seam_tolerance_bonsai_q1_0`,
-`gpu_seam_tolerance_exl3_qwen3` and `gpu_seam_tolerance_lfm3` have not been
-audited at default tuning (their models were not cached), so their gate can fail
-there on a cell nobody entered. Audit them and fix or enter what they report.
+On the two switched devices some cases still have no verdict at default tuning
+(`B-XE1-UNSCORED-CASES`, `B-SMALL-CARD-COVERAGE`), so their gate can fail there
+on a cell nobody entered. Audit them and fix or enter what they report.
 `gpu_seam_tolerance_exl3_qwen3` still owes a GPU run, on both switched cards
 first, confirming that the emulated reference now builds the native graphs
 (`GraphShape::native_exl3`): a run with no prompt emulated and scored fails. The

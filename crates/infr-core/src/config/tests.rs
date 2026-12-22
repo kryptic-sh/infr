@@ -958,6 +958,8 @@ fn no_infr_env_reads_outside_the_config_layer() {
         "INFR_TEST_PAGER_TRACE",
         "INFR_TEST_QWEN2",
         "INFR_TEST_PLAT_MEMORY_JOB_CHILD",
+        // infr-llama's `not_scored` sink test marks the child it runs itself in.
+        "INFR_TEST_NOT_SCORED_CHILD",
     ];
 
     let Some(crates) = repo_crates_dir() else {

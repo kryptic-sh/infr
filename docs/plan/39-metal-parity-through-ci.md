@@ -201,15 +201,15 @@ and it is built.
     reads its own. Precision stays `None` until S8.
   - `check_cached` (`tolerance/gate.rs`) hard-codes `ForcedOn::Vulkan` today; it
     takes `on`. `tests/support/forced.rs` gets Metal's counterpart of
-    `resident_device_for`. The Vulkan-only parts each get a decision:
-    `check_cached`'s `greedy()` calls `SeamModel::greedy_tail_vulkan`, so Metal
-    gets a greedy-tail arm or the greedy rows are skipped as `not_exercised`
-    (the slice names which, and a skip is red on a filtered run);
-    `forced_ctx_vulkan`'s context probe and `checked_device` (host-room and
-    resident-VRAM checks on a Vulkan device) get a Metal counterpart reading the
-    runner's working-set figure (`docs/backends/metal.md`), or a `not_exercised`
-    skip; `settle` only formats a verdict and needs no change. The kernel list
-    comes from S1's dispatched names, where Vulkan's `forced_run_vulkan` reads
+    `placement`. The Vulkan-only parts each get a decision: `check_cached`'s
+    `greedy()` calls `SeamModel::greedy_tail_vulkan`, so Metal gets a
+    greedy-tail arm or the greedy rows are skipped as `not_exercised` (the slice
+    names which, and a skip is red on a filtered run); `forced_ctx_vulkan`'s
+    context probe and `placement` (host-room and resident-VRAM checks on a
+    Vulkan device) get a Metal counterpart reading the runner's working-set
+    figure (`docs/backends/metal.md`), or a `not_exercised` skip; `settle` only
+    formats a verdict and needs no change. The kernel list comes from S1's
+    dispatched names, where Vulkan's `forced_run_vulkan` reads
     `built_kernel_names()`, which lists kernels built, not dispatched.
   - Run lists `metal` (the Float row) and `metal-kv-q8` (the KvQ8 row); no Int8
     rows. Of S2's models, only Qwen3-0.6B has a KvQ8 row (`TABLE` and

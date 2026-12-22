@@ -894,6 +894,9 @@ style limits should be adhered to." So on a switched card, in either mode:
   listed in `not_exercised` beside that one failure, which is not a bound
   failure. A run with a scored prompt lists an excused refusal in
   `not_exercised` only.
+- A pass covers the cases that ran. A case skipped for want of room, a device or
+  its model leaves its test green and is named on a `NOT SCORED: ` line
+  ("Running it").
 - The shadow gate has no counterpart of the row's `topk_cos_min`,
   `logit_dev_max` and `rank_max`: on a switched card nothing bounds them.
 - Harness faults (a row that cannot be scored, a non-finite logit, a table row
@@ -1524,8 +1527,13 @@ The MX550's `bonsai2` miss is `gpu-ub32` prompt 2 decode: KL 9.2740e-3 at
 position 183 over 5.9000e-3, mean 3.6126e-4 over 3.4000e-4. The emulated check
 passed there (KL 4.1856e-3 against 1.0000e-2).
 
-`bonsai_q1_0`, `exl3_qwen3` and `lfm3` were skipped on both cards, their models
-not being cached, and are still owed.
+Beside the table, at the same commit: `bonsai_q1_0` was scored and passed on
+both cards. `exl3_qwen3` passed its rows on both, but its emulated check refused
+every prompt (a defect in the emulated graph, fixed since), so that verdict is
+owed. `lfm3-q4` was scored on the Xe1; on the MX550 the run was stopped inside
+it, with no verdict. `lfm3-f16` was skipped on the Xe1 for memory and not
+reached on the MX550. What each card has not scored is in `docs/backlog.md`
+(`B-XE1-UNSCORED-CASES`, `B-SMALL-CARD-COVERAGE`).
 
 ### linux-9060xt: RX 9060 XT RADV (2026-12-12)
 
@@ -1638,10 +1646,9 @@ The two non-shadow test failures of the run:
   not the known drop-lag refusal. The test gated on `forced::device_for` (host
   room only) rather than the resident check. Fixed: it and every other
   `gpu_tolerance.rs` test that runs a resident forced Vulkan run now gate on
-  `forced::resident_device_for` (`crates/infr-llama/tests/support/forced.rs`),
-  so on a device without room for a resident run they skip with a printed
-  `skip:` line. Re-run on the RX 9060 XT on 2026-12-12, the router test skipped
-  with
+  `forced::placement` (`crates/infr-llama/tests/support/forced.rs`), so on a
+  device without room for a resident run they skip with a printed `skip:` line.
+  Re-run on the RX 9060 XT on 2026-12-12, the router test skipped with
   `skip: qwen3-30b-moe needs up to 19.23 GB of device memory; the device can still allocate 16.75 GB, on Vulkan0 (AMD Radeon RX 9060 XT (RADV GFX1200))`;
   the nextest summary was `1 test run: 1 passed, 56 skipped`. The planted-bug
   demonstrations' device gate changed too: on discrete cards they now also check
@@ -4292,6 +4299,30 @@ INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --test gpu_tolerance 
   --run-ignored all --test-threads 1 --no-capture -E 'test(gpu_seam_tolerance)'
 ```
 
+A skip is not a failure: a test that skipped a case still passes, so **a pass
+covers the scored cases only**, on a switched card as on any other. When a
+`gpu_seam_tolerance_*` or `gpu_deep_tolerance_*` test ends, also by a later
+case's panic, it prints one line per case it did not score:
+
+```text
+NOT SCORED: <case> on <device>: <why>
+```
+
+The line names the device where the device is the reason, and leaves it out
+otherwise: a model that is not downloaded, no Vulkan device, a run YaRN leaves
+out, or a case judged only beside another that was skipped. Look for them before
+calling a card's gate green. The pipe hides the run's own exit status, so read
+the test summary too:
+
+```text
+INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --test gpu_tolerance \
+  --run-ignored all --test-threads 1 --no-capture -E 'test(gpu_seam_tolerance)' 2>&1 \
+  | grep -E 'NOT SCORED: |Summary|FAIL'
+```
+
+Keep `--no-capture`: without it nextest hides what a passing test printed. A
+watchdog stop or a crashed process prints no such line, and fails the test.
+
 Every test ends as a pass, a fail or a printed `skip:` line, never a hang:
 
 - it skips without its model (and fails instead under
@@ -4968,8 +4999,9 @@ report-only mode). With `INFR_ROPE_SCALING=yarn` (and `INFR_ROPE_SCALE`,
 gate make the runs of float compute on a float KV cache only
 (`gate::runs_under_rope`): the Float class (`gpu-float`, `gpu-float-ub32`,
 `gpu-float-static`) and the FloatNoCoopmat class (`gpu-float-nocoopmat*`). Every
-other run is skipped, one `skip:` line each: the Int8 runs (`gpu`, `gpu-ub32`,
-on a quantized model) and the KV-Q8 run (`gpu-kv-q8-float`).
+other run is skipped, one `skip:` line and one `NOT SCORED: ` line ("Running
+it") each: the Int8 runs (`gpu`, `gpu-ub32`, on a quantized model) and the KV-Q8
+run (`gpu-kv-q8-float`).
 
 On the regular gate, `gate::check_cached` switches to `GateMode::Emulated`: each
 float run is held directly to the plan 23 S7 shadow bound against its emulated
@@ -5292,11 +5324,11 @@ conditions they were taken under:
 
 **Memory.** The CPU reference holds the model and its KV cache at depth in host
 memory, and so does a run on an integrated device. Before anything runs,
-`forced::deep_device_for` prices both (the model at `UNIFIED_RESIDENT_FACTOR`
-per file byte and an upper bound on the KV cache: every layer at full attention,
-f32 rows of the wider head), the logit rows of both runs, and the margin
-`hostroom` keeps free for the machine's other sessions, and skips the case,
-saying why, when the host does not have it, on a discrete device too
+`forced::deep_placement` prices both (the model at `UNIFIED_RESIDENT_FACTOR` per
+file byte and an upper bound on the KV cache: every layer at full attention, f32
+rows of the wider head), the logit rows of both runs, and the margin `hostroom`
+keeps free for the machine's other sessions, and skips the case, saying why,
+when the host does not have it, on a discrete device too
 (`the_deep_host_check_refuses_a_host_without_the_room` holds the check to that).
 The device gets a check too, also before the reference. For each run,
 `SeamModel::forced_ctx_vulkan` loads the model on the device and sizes the run's

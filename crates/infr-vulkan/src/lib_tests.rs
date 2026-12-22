@@ -2077,7 +2077,10 @@ fn config_vram_limit_caps_the_budget_and_the_guard() {
     let free = build(None);
     let real = free.vram();
     assert_eq!(real.limited_from, None);
-    let used = real.total - real.available;
+    // The limit applies to the driver's own reading. On a Windows discrete card `vram()` also counts
+    // the space above the `memory.wddm_budget_pct` ceiling as used.
+    let driver = free.driver_vram();
+    let used = driver.total - driver.available;
     assert!(
         free.check_vram_budget(GIB).is_ok(),
         "the device must have 1 GiB to spare for this test: {real:?}"

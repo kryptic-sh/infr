@@ -10,8 +10,8 @@ impl<'a> Recorder<'a> {
     /// math. The KV cache holds ONE row per token (key_length = kv_lora_rank + qk_rope_dim wide).
     ///
     /// The kernel's `sq`/`sv` shared arrays are fixed-size; the caller must have checked the dims
-    /// against `adapter::MLA_MAX_KEY_LEN` / `adapter::MLA_MAX_KV_LORA_RANK` (the `Op::Mla` arm of
-    /// `lower_op` does) — a wider latent overruns shared memory here with no diagnostic.
+    /// against `MLA_MAX_KEY_LEN` / `MLA_MAX_KV_LORA_RANK` in `adapter/lower/attention.rs` (the
+    /// `Op::Mla` arm there does) — a wider latent overruns shared memory here with no diagnostic.
     #[allow(clippy::too_many_arguments)]
     pub fn mla(
         &self,
@@ -454,7 +454,7 @@ impl<'a> Recorder<'a> {
     /// `-DKV_BDA` twin of [`Self::attn_kv`] (#74 slice 1): reads the K/V cache by 64-bit device
     /// address (`k_addr`/`v_addr`, kv_addr.glsl) instead of the bound SSBOs at slots 1/2. Bit-
     /// identical to the bound build (proven by kv_addr_parity.rs); production forks here from
-    /// adapter.rs when both KV buffers report a `device_addr` (attn_kv stays dual-arm: the
+    /// adapter/lower/attention.rs when both KV buffers report a `device_addr` (attn_kv stays dual-arm: the
     /// quantized-KV-prefill scalar read off the Activations dequant scratch has none → bound). Push
     /// grows by k_lo/k_hi/v_lo/v_hi (uvec2 splits, avoiding 8-byte push alignment).
     ///
@@ -1035,7 +1035,7 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// Non-coopmat shared-memory fma flash-attention prefill (`attn_nc_fa.comp`, adapter.rs
+    /// Non-coopmat shared-memory fma flash-attention prefill (`attn_nc_fa.comp`, adapter/lower/attention.rs
     /// `nc_fa_ok` — the Intel Arc tier): fused tile QK^T → online softmax → PV, one workgroup per
     /// (BM-row query tile, head), no subgroup ops, no pinned subgroup size, no scratch buffers.
     /// Handles causal + sliding-window masks, ring KV caches (position → row via the `cap` push

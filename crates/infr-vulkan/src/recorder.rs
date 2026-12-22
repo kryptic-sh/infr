@@ -1740,7 +1740,7 @@ impl<'a> Recorder<'a> {
     // dst (store) / bound-at-read-slot src (dequant) is exactly what still orders the store→(later)
     // read barrier — the write-side analog of the slice-1 inert read bind. `n_buf`/`n_out` are
     // UNCHANGED from the bound sibling (the KV binding stays in the reads|writes split); only the push
-    // grows by the addr uvec2 (lo/hi). Production forks here from adapter.rs when the KV buffer exposes
+    // grows by the addr uvec2 (lo/hi). Production forks here from adapter/lower/attention.rs when the KV buffer exposes
     // a device address; bit-identical to the bound dispatch (store_f16 stays dual-arm — its f32-cast
     // dequant read writes a non-KV Activations scratch that has none → bound).
 

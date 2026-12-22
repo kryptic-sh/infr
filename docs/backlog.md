@@ -184,6 +184,17 @@ blocks the queue; delete each once answered):
    kernels that are not tuned yet.
 7. **`B-PR-AUDIT-2026-11-26` item 10:** edit the released 0.4.0 changelog's MTP
    claims?
+8. **The top-word check where the reference itself is undecided.** Gemma-3-1b's
+   mixed decode on the MX550 misses the emulated reference's top word at five
+   rows, by up to 0.976 nats against a 0.25 margin. At four of them the GPU
+   picks the plain CPU's word and the emulated run differs; the emulated runs,
+   which differ only in summation order, also disagree with each other at all
+   five. Options: (a) keep the check and list such cells as known defects per
+   card; (b) give a mixed decode after an Int8 prefill the wider 1.50 margin;
+   (c) skip a miss only at rows where the emulated runs disagree on the top word
+   by more than the margin. Recommended: (a) now, and (c) once the count of rows
+   it would skip is known and a planted fault still fails. (b) loosens every
+   row.
 
 ### B-ACT-RETAIN-WDDM — keeping more activation memory may speed up prefill under WDDM (2026-12-22)
 

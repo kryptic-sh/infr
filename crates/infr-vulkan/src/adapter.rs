@@ -676,10 +676,10 @@ fn sm_buf(
 }
 
 /// Per-execute Dynamic-attention shared state: ONE attn_live prologue + ONE pm/pl/pacc split
-/// scratch set per distinct (nh, hd, chunk, n_chunks, window, gqa) attention shape (see `lower_op`'s
-/// `dyn_args`). Uniform models (qwen3) have exactly one; gemma alternates SWA/global layers (and
-/// gemma4-12b alternates hd 256/512), so the contexts live in a small Vec looked up by key —
-/// same-key layers share one prologue dispatch and one scratch set.
+/// scratch set per distinct (nh, hd, chunk, n_chunks, window, gqa) attention shape (see
+/// `LowerCtx::dyn_args`). Uniform models (qwen3) have exactly one; gemma alternates SWA/global
+/// layers (and gemma4-12b alternates hd 256/512), so the contexts live in a small Vec looked up by
+/// key — same-key layers share one prologue dispatch and one scratch set.
 struct DynAttnCtx {
     nh: usize,
     chunk: usize,
@@ -785,66 +785,95 @@ fn may_be_ring_cache(graph: &Graph, cache: TensorId) -> bool {
     })
 }
 
+/// What one `lower_op` call works on besides the op itself: the arms share it.
+struct LowerCtx<'a, 'r> {
+    be_: &'a VulkanBackend,
+    graph: &'a Graph,
+    op_idx: usize,
+    rec: &'a Recorder<'r>,
+    scratch: &'a [Option<Box<dyn Buffer>>],
+    bindings: &'a Bindings<'a>,
+    fused_kv_write: &'a HashMap<usize, (TensorId, usize)>,
+    fused_add: &'a HashMap<usize, (TensorId, TensorId)>,
+    mode: &'a RopeMode<'a>,
+    /// The forward's live depth, for a ladder-valued `attn_split.decode_gqa_heads` on the replay
+    /// lowering (`RopeMode::Dynamic`); the static attention arm reads its own from the op.
+    live_kv_len: usize,
+    transient: &'a mut Vec<Box<dyn Buffer>>,
+    /// Per-execute Dynamic-attention contexts: the prologue args AND the pm/pl/pacc split scratch,
+    /// shared by every attention op of the same shape (layers are serialized by dataflow, so one
+    /// set per shape suffices; per-layer sets cost 28x the VRAM and added run-to-run placement
+    /// variance). A uniform model (qwen3) holds one entry; gemma's SWA/global alternation (and
+    /// gemma4-12b's hd 256/512) holds a few.
+    dyn_args: &'a mut Vec<DynAttnCtx>,
+    pool: &'a mut ScratchPool,
+    /// Quantized-activation memo: `Some((x, m, in_f, pool))` when the pooled `{pool}_*` scratch
+    /// (`mmvr` for the multi-row mmv, `mmv` for the m=1 int8 decode GEMV, `mmq` for the int8
+    /// coopmat GEMM, `mmq_nc` for the non-coopmat tier's dp4a GEMMs, whose `mmq_*` scratch is
+    /// padded to whole 64-row tiles) already holds `quant_q8(x)` for that shape. Consecutive same-x
+    /// Linears (fused-QKV offset GEMVs, gate+up, separate q/k/v GEMMs) then skip the requant —
+    /// which not only drops the repeated quant dispatches but removes the WAR hazard (quant
+    /// rewrites qa → barrier against the previous reader) that would otherwise serialize the
+    /// sibling Linears. `take()`n at the top of every `lower_op` call: ONLY the branches that fill
+    /// a pool restore it, so any other op in between (which may rewrite `x` — e.g. next layer's
+    /// RmsNorm into the same scratch id) invalidates the memo by construction, and the pool tag
+    /// keeps one branch from trusting the other's scratch.
+    mmv_memo: &'a mut Option<(TensorId, usize, usize, &'static str)>,
+    /// Dense layer streaming (see `pager::DensePagerSession`): `Some(arena_addr)` when this op is
+    /// an `Op::Linear` whose weight is a streamed block — `arena_addr` is the resident slot's arena
+    /// base BYTE address. The pool arena is a `bufferDeviceAddress` buffer read purely by 64-bit
+    /// pointer (NOT a bound SSBO), so the ~4 GiB `maxStorageBufferRange` cap is gone entirely (no
+    /// descriptor binds it). A quantised op takes the resident routing (`quant_linear`) with the
+    /// slot address in place of the resident weight's, skipping the few tiers whose kernel binds
+    /// the weight buffer — the arena-addressed kernels are the ONLY ones a >4 GiB pool ever
+    /// dispatches, which is what makes dropping the caps safe. `w_off` (a fused-QKV slice offset,
+    /// usually 0) rides on top as a within-slot element offset. The ring→arena copy hazard is
+    /// ordered explicitly by `arena_stream_barrier` at the staging site
+    /// (`DensePagerSession::stage`, which argues why a hit needs none) — the SAME barrier covers
+    /// the prefill dispatch. Every other op — and every non-streamed model — passes `None` (zero
+    /// change). Only the `Op::Linear` arm reads it; the seam's placement admits only
+    /// `linear::dense_stream_supported` dtypes, and a streamed weight never takes the
+    /// fused-residual peephole (filtered by `unfuse_streamed_adds` before the loop, on both paths).
+    /// An F16/F32 weight runs `float_linear` — the resident float dispatch — at the slot address.
+    wsub: Option<u64>,
+    /// Resident replacements for promoted paged expert banks, or `None` (see `resolve`).
+    aliases: Option<&'a crate::pager::WeightAliases>,
+}
+
+impl<'a> LowerCtx<'a, '_> {
+    /// [`resolve`] bound to this context's tensors. It copies the shared borrows out rather than
+    /// borrowing the context, so a resolved buffer stays usable while an arm mutates the pool,
+    /// the transients or the other mutable state.
+    fn resolver(&self) -> impl Fn(TensorId) -> Result<&'a dyn Buffer> + Copy + 'a {
+        let (scratch, bindings, aliases) = (self.scratch, self.bindings, self.aliases);
+        move |id| resolve(scratch, bindings, aliases, id)
+    }
+}
+
 /// Lower ONE graph op into the recorder. Shared by the static (`execute_static`) and record-once
 /// (`record_decode_replay`) paths — only the three pos-dependent ops branch on `mode`.
-#[allow(clippy::too_many_arguments)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-fn lower_op(
-    be_: &VulkanBackend,
-    graph: &Graph,
-    op_idx: usize,
-    op: &Op,
-    rec: &Recorder<'_>,
-    scratch: &[Option<Box<dyn Buffer>>],
-    bindings: &Bindings,
-    fused_kv_write: &HashMap<usize, (TensorId, usize)>,
-    fused_add: &HashMap<usize, (TensorId, TensorId)>,
-    mode: &RopeMode,
-    // The forward's live depth, for a ladder-valued `attn_split.decode_gqa_heads` on the replay
-    // lowering (`RopeMode::Dynamic`); the static attention arm reads its own from the op.
-    live_kv_len: usize,
-    transient: &mut Vec<Box<dyn Buffer>>,
-    // Per-execute Dynamic-attention contexts: the prologue args AND the pm/pl/pacc split scratch,
-    // shared by every attention op of the same shape (layers are serialized by dataflow, so one
-    // set per shape suffices; per-layer sets cost 28x the VRAM and added run-to-run placement
-    // variance). A uniform model (qwen3) holds one entry; gemma's SWA/global alternation (and
-    // gemma4-12b's hd 256/512) holds a few.
-    dyn_args: &mut Vec<DynAttnCtx>,
-    pool: &mut ScratchPool,
-    // Quantized-activation memo: `Some((x, m, in_f, pool))` when the pooled `{pool}_*` scratch
-    // (`mmvr` for the multi-row mmv, `mmv` for the m=1 int8 decode GEMV, `mmq` for the int8
-    // coopmat GEMM, `mmq_nc` for the non-coopmat tier's dp4a GEMMs, whose `mmq_*` scratch is
-    // padded to whole 64-row tiles) already holds `quant_q8(x)` for that shape. Consecutive same-x
-    // Linears (fused-QKV offset GEMVs, gate+up, separate q/k/v GEMMs) then skip the requant —
-    // which not only drops the repeated quant dispatches but removes the WAR hazard (quant
-    // rewrites qa → barrier against the previous reader) that would otherwise serialize the
-    // sibling Linears. `take()`n at the top of every call: ONLY the branches that fill a pool
-    // restore it, so any other op in between (which may rewrite `x` — e.g. next layer's RmsNorm
-    // into the same scratch id) invalidates the memo by construction, and the pool tag keeps one
-    // branch from trusting the other's scratch.
-    mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
-    // Dense layer streaming (see `pager::DensePagerSession`): `Some(arena_addr)` when this op is an
-    // `Op::Linear` whose weight is a streamed block — `arena_addr` is the resident slot's arena base
-    // BYTE address. The pool arena is a `bufferDeviceAddress` buffer read purely by 64-bit pointer
-    // (NOT a bound SSBO), so the ~4 GiB `maxStorageBufferRange` cap is gone entirely (no descriptor
-    // binds it). A quantised op takes the resident routing (`quant_linear`) with the slot address
-    // in place of the resident weight's, skipping the few tiers whose kernel binds the weight
-    // buffer — the arena-addressed kernels are the ONLY ones a >4 GiB pool ever dispatches, which
-    // is what makes dropping the caps safe. `w_off` (a fused-QKV slice offset, usually 0) rides on
-    // top as a within-slot element offset. The ring→arena copy hazard is
-    // ordered explicitly by `arena_stream_barrier` at the staging site (`DensePagerSession::stage`,
-    // which argues why a hit needs none) — the SAME barrier covers the prefill dispatch. Every
-    // other op — and every non-streamed model — passes `None` (zero change). Only the
-    // `Op::Linear` arm reads it; the seam's placement admits only `linear::dense_stream_supported`
-    // dtypes, and a streamed weight never takes the fused-residual peephole (filtered by
-    // `unfuse_streamed_adds` before the loop, on both paths). An F16/F32 weight runs
-    // `float_linear` — the resident float dispatch — at the slot address.
-    wsub: Option<u64>,
-    // Resident replacements for promoted paged expert banks, or `None` (see `resolve`).
-    aliases: Option<&crate::pager::WeightAliases>,
-) -> Result<()> {
+fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+    let r = cx.resolver();
+    let LowerCtx {
+        be_,
+        graph,
+        op_idx,
+        rec,
+        fused_kv_write,
+        fused_add,
+        mode,
+        live_kv_len,
+        transient,
+        dyn_args,
+        pool,
+        mmv_memo,
+        wsub,
+        // `r` holds the tensor sources.
+        ..
+    } = cx;
+    // Taken before any arm runs; see `LowerCtx::mmv_memo`.
     let memo_prev = mmv_memo.take();
-    let r = |id: TensorId| resolve(scratch, bindings, aliases, id);
     match op {
         Op::RmsNorm {
             x,
@@ -972,8 +1001,8 @@ fn lower_op(
                 );
             }
             // Dense layer streaming: the weight lives in a `bufferDeviceAddress` arena pool (see
-            // the `wsub` param doc). The op reads the arena by 64-bit address (`arena_addr`), with
-            // the op's own `w_off` (a fused-qkv slice offset, usually 0) riding on top as a
+            // the `LowerCtx::wsub` doc). The op reads the arena by 64-bit address (`arena_addr`),
+            // with the op's own `w_off` (a fused-qkv slice offset, usually 0) riding on top as a
             // within-slot element offset. Every shape takes the kernel the resident path would pick
             // (arena-addressed), and ONLY arena-addressed kernels, never an unconverted SSBO one,
             // which is what lets the seam drop the pool caps.

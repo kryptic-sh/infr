@@ -722,7 +722,7 @@ pub(super) struct QuantWeight<'a> {
 ///  • a tiled GEMM it cannot take (a weight past the u32 addressing cap) keeps the per-row GEMV,
 ///    where the resident Linear fails loudly.
 ///
-/// The quantised-activation memo (`mmv_memo`, see `lower_op`) holds `quant_q8(x)` only, keyed by
+/// The quantised-activation memo (see `LowerCtx::mmv_memo`) holds `quant_q8(x)` only, keyed by
 /// the activation tensor and shape, so it is independent of the weight and of where it lives.
 /// Staging a streamed weight between two Linears that share `x` records a copy into the arena
 /// and nothing that writes the pooled quant scratch, and a segment cut or ring rotation in

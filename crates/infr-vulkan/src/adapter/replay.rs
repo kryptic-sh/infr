@@ -342,23 +342,25 @@ fn record_decode_replay(
                 continue;
             }
             lower_op(
-                be_,
-                graph,
-                op_idx,
+                LowerCtx {
+                    be_,
+                    graph,
+                    op_idx,
+                    rec: &rec,
+                    scratch: &scratch,
+                    bindings,
+                    fused_kv_write: &fused_kv_write,
+                    fused_add: &fused_add,
+                    mode: &mode,
+                    live_kv_len: record_kv_len,
+                    transient: &mut transient,
+                    dyn_args: &mut dyn_args,
+                    pool: &mut pool,
+                    mmv_memo: &mut mmv_memo,
+                    wsub,
+                    aliases,
+                },
                 op,
-                &rec,
-                &scratch,
-                bindings,
-                &fused_kv_write,
-                &fused_add,
-                &mode,
-                record_kv_len,
-                &mut transient,
-                &mut dyn_args,
-                &mut pool,
-                &mut mmv_memo,
-                wsub,
-                aliases,
             )?;
         }
         be_.precision_end();

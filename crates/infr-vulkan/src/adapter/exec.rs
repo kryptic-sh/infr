@@ -610,7 +610,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         // `PagedStream` rotation the MoE path uses — the CPU's memcpys for later layers overlap
         // the GPU's execution of already-submitted segments), then lowers through the ORDINARY
         // Linear arm with the pool arena + slot element base substituted for the placeholder
-        // (see `lower_op`'s `wsub` param). No readbacks anywhere: layer order is deterministic,
+        // (see `LowerCtx::wsub`). No readbacks anywhere: layer order is deterministic,
         // so every miss is known the moment the op is reached.
         if be_.dense_paged() {
             if let Op::Linear { weight, .. } = op {
@@ -630,23 +630,25 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
                         Err(e) => return Err(abort_segment(be_, rec.take(), e)),
                     };
                     if let Err(e) = lower_op(
-                        be_,
-                        graph,
-                        op_idx,
+                        LowerCtx {
+                            be_,
+                            graph,
+                            op_idx,
+                            rec: rec.as_ref().expect("segment always Some between ops"),
+                            scratch: &scratch,
+                            bindings,
+                            fused_kv_write: &fused_kv_write,
+                            fused_add: &fused_add,
+                            mode: &mode,
+                            live_kv_len,
+                            transient: &mut transient,
+                            dyn_args: &mut dyn_args,
+                            pool: &mut pool,
+                            mmv_memo: &mut mmv_memo,
+                            wsub: Some(arena_addr),
+                            aliases,
+                        },
                         op,
-                        rec.as_ref().expect("segment always Some between ops"),
-                        &scratch,
-                        bindings,
-                        &fused_kv_write,
-                        &fused_add,
-                        &mode,
-                        live_kv_len,
-                        &mut transient,
-                        &mut dyn_args,
-                        &mut pool,
-                        &mut mmv_memo,
-                        Some(arena_addr),
-                        aliases,
                     ) {
                         return Err(abort_segment(be_, rec.take(), e));
                     }
@@ -655,23 +657,25 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
             }
         }
         if let Err(e) = lower_op(
-            be_,
-            graph,
-            op_idx,
+            LowerCtx {
+                be_,
+                graph,
+                op_idx,
+                rec: rec.as_ref().expect("segment always Some between ops"),
+                scratch: &scratch,
+                bindings,
+                fused_kv_write: &fused_kv_write,
+                fused_add: &fused_add,
+                mode: &mode,
+                live_kv_len,
+                transient: &mut transient,
+                dyn_args: &mut dyn_args,
+                pool: &mut pool,
+                mmv_memo: &mut mmv_memo,
+                wsub: None,
+                aliases,
+            },
             op,
-            rec.as_ref().expect("segment always Some between ops"),
-            &scratch,
-            bindings,
-            &fused_kv_write,
-            &fused_add,
-            &mode,
-            live_kv_len,
-            &mut transient,
-            &mut dyn_args,
-            &mut pool,
-            &mut mmv_memo,
-            None,
-            aliases,
         ) {
             return Err(abort_segment(be_, rec.take(), e));
         }

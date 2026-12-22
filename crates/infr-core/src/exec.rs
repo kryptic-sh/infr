@@ -32,9 +32,10 @@
 //!   unused `loc` on cpu) — and either way every one of the ~240 `vals`/`dev`/`loc` accesses in
 //!   the per-op bodies would be rewritten. Behavior-neutral in principle, a rewrite in fact.
 //! * **The per-op bodies / a per-op trait method.** The `match Op::` arm sets are parallel, but the
-//!   arms need wildly different ambient state (vulkan's `lower_op` threads 15 extra parameters —
-//!   recorder, scratch, pool, dyn-attn contexts, mmv memo, streamed-weight substitution). A 27-method trait would move ~10k lines for no line
-//!   saved and would have to carry every backend's ambient state in its `Self`.
+//!   arms need wildly different ambient state (vulkan's `LowerCtx` carries the recorder, scratch,
+//!   pool, dyn-attn contexts, mmv memo, streamed-weight substitution). A trait with a method per op
+//!   would move every body for no line saved and would have to carry every backend's ambient state
+//!   in its `Self`.
 //! * **Vulkan's walk.** It is a RECORDER, not an interpreter: no host values, no residency
 //!   transitions, and its loop carries five device concerns between ops (submit splitter, shutdown
 //!   poll, paged-MoE hand-off, dense-streaming stage, an E2B peephole that MUTATES the skip set

@@ -3,7 +3,7 @@
 use super::{DefectMatch, DeviceScope, KnownDefect};
 
 /// The NVIDIA MX550's PCI device id, which its rows of the Vulkan tuning table match.
-const MX550_ID: u32 = 0x1f9f;
+pub(in crate::tolerance) const MX550_ID: u32 = 0x1f9f;
 
 /// RDNA4 RADV (RX 9060 XT) with the shipped configuration: f16 coopmat and the packed int8 dot.
 const RDNA4_RADV: DeviceScope = DeviceScope::Targeted {
@@ -1193,6 +1193,30 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                native_gemm_mmq_q4k_streamed/q5k/q6k_streamed and \
                native_mmv_mrow_q5k_m4_res/q5k_o4_m4/q8_0_m16/q8_0_o4_m4 \
                across the 32-row chunk and its tail chunk",
+    },
+    // ── qwen35-mx550-mixed-prefill: Qwen3.5-0.8B gpu prefill on the NVIDIA MX550.
+    KnownDefect {
+        id: "qwen35-0.8b-gpu-int8-prefill-mixed-mx550",
+        backlog: "qwen35-mx550-mixed-prefill",
+        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+            integrated: None,
+            device_id: Some(MX550_ID),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "Qwen3.5-0.8B gpu prefill on NVIDIA MX550 mixes F32 native_q8_0 with Int8/b32 \
+               native_gemm_mmq_q4k_streamed/q5k/q6k_streamed on prompts 1 and 2",
     },
     // ── mrow-tail-mixed-phase: the same tail on the NVIDIA MX550.
     KnownDefect {

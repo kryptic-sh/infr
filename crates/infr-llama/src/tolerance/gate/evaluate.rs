@@ -9,6 +9,7 @@ use crate::seam::{EmulationRefused, ForcedLogits, ForcedOn};
 use crate::tolerance::known_defects::RunEnv;
 use crate::tolerance::order_floor::OrderFloor;
 use crate::tolerance::shadow::{ShadowRunOutcome, ShadowVerdict};
+use crate::tolerance::switch_over;
 use crate::tolerance::{
     Check, Entry, FIRST_ROWS, MIN_TOP1_SCORED, PathClass, RouteScore, RunScore,
 };
@@ -149,8 +150,10 @@ pub enum EmulatedOutcome {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GateMode {
     /// Hold each run to its `TABLE` / `DEEP_TABLE` row; when [`Comparison::emulated`] is set,
-    /// evaluate and log the shadow whole-model gate beside the rows without failing the evaluation
-    /// on shadow failures.
+    /// evaluate and log the shadow whole-model gate beside the rows. On a device switched over
+    /// ([`switch_over::SWITCHED_DEVICES`]) an unexpected shadow failure of a run whose known
+    /// defects are checked fails the evaluation too; on every other device, and for deep cases,
+    /// shadow failures are only logged.
     #[default]
     TableWithShadow,
     /// Gate each run against its emulated CPU reference using the shadow gate's data-type bounds
@@ -270,7 +273,8 @@ pub struct Evaluation {
     /// vacuous, a table row that does not fit the run).
     pub failures: Vec<String>,
     /// The part of `failures` that is a model's row compared with a bound: a metric past its
-    /// limit, or an expert selection off the reference's. Nothing else is in it.
+    /// limit, or an expert selection off the reference's; and, where the shadow gate binds
+    /// ([`GateMode`]), a shadow bound, mixed-phase or routing failure. Nothing else is in it.
     pub bound_failures: Vec<String>,
     /// What the evaluation could not exercise on this model or device, described: a pass says
     /// nothing about these.
@@ -396,6 +400,16 @@ pub(super) fn evaluate_on(
             let (shadow, check_known) = evaluator.finish_shadow(&o.name, state);
             if evaluator.gates_on_emulation() {
                 evaluator.bind_shadow(&o.name, state, &shadow, check_known);
+            }
+            if evaluator.table_binds()
+                && check_known
+                && state.run_env.as_ref().is_some_and(switch_over::is_switched)
+            {
+                switch_over::bind(
+                    &shadow.known_defects,
+                    &mut evaluator.findings.failures,
+                    &mut evaluator.findings.bound_failures,
+                );
             }
             o.shadow = Some(shadow);
         }

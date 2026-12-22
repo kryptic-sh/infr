@@ -922,8 +922,7 @@ fn office_mx550_env() -> RunEnv {
 /// The cells the office machine's two GPUs actually reported (docs/testing/gpu-tolerance.md,
 /// "Shadow sweeps by device", office-infr, 2026-12-12), replayed through the real table.
 /// Every cell must match its entry: a ceiling below the measurement, a mistyped scope string
-/// or a missing entry fails here, where the table-with-shadow gate mode would only log an
-/// `UNEXPECTED:` line.
+/// or a missing entry fails here, without a GPU run.
 /// The MX550 prompt 2 `first` `kl_max` cell was dropped after the Int8 floor re-judge
 /// (`docs/testing/gpu-tolerance.md`, "The per-row `kl_max` floor"): the floor passes it.
 /// The Xe1 prompt 1 decode `kl_max` cell was dropped too (`docs/testing/gpu-tolerance.md`,
@@ -1005,21 +1004,32 @@ fn failing(failures: Vec<ShadowFailure>) -> ShadowVerdict {
     }
 }
 
-/// The Qwen3.5-0.8B `gemv.kq_warp` mixed decode on the office machine's two GPUs, replayed
-/// through the real table: every `gpu` cell matches its entry and no applicable entry goes
-/// stale. The `gpu-ub32` cells are replayed by
+/// The Qwen3.5-0.8B mixed phases on the office machine's two GPUs, replayed through the real
+/// table: the `gemv.kq_warp` mixed decode on both, and on the MX550 the mixed prefill of prompts
+/// 1 and 2 too. Every `gpu` cell matches its entry and no applicable entry goes stale. The
+/// `gpu-ub32` cells are replayed by
 /// `the_ub32_tail_mixed_prefill_is_accounted_for_on_the_office_machine`.
 #[test]
-fn the_qwen35_kq_warp_mixed_decode_is_accounted_for_on_the_office_machine() {
+fn the_qwen35_mixed_phases_are_accounted_for_on_the_office_machine() {
     let mixed = || failing(vec![mixed_failure("decode", F32_INT8)]);
-    for env in [office_xe1_env(), office_mx550_env()] {
-        accounted_verdicts(
-            "Qwen3.5-0.8B-Q4_K_M.gguf",
-            "gpu",
-            &env,
-            &[(0, mixed()), (1, mixed()), (2, mixed())],
-        );
-    }
+    let both = || {
+        failing(vec![
+            mixed_failure("prefill", F32_INT8),
+            mixed_failure("decode", F32_INT8),
+        ])
+    };
+    accounted_verdicts(
+        "Qwen3.5-0.8B-Q4_K_M.gguf",
+        "gpu",
+        &office_xe1_env(),
+        &[(0, mixed()), (1, mixed()), (2, mixed())],
+    );
+    accounted_verdicts(
+        "Qwen3.5-0.8B-Q4_K_M.gguf",
+        "gpu",
+        &office_mx550_env(),
+        &[(0, mixed()), (1, both()), (2, both())],
+    );
 }
 
 /// The `gpu-ub32` prompt 1 prefill mix on the office machine's two GPUs: the tail chunk's F32
@@ -1271,7 +1281,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
             );
         }
     }
-    assert_eq!(checked, 21, "every office-infr entry must be checked");
+    assert_eq!(checked, 22, "every office-infr entry must be checked");
 }
 
 /// Replays `verdicts` of one `(model, config)` run through the real table and asserts every
@@ -1700,7 +1710,8 @@ fn the_synthetic_f16_tail_conflict_follows_the_float_coopmat_setting() {
 
 /// The RX 9060 XT entries are keyed to RDNA4 RADV. Dropping `arch`, `driver` or `coopmat`
 /// from one scope would excuse the same cells on a device whose runs this table does not
-/// replay, where the live gate only logs an unexpected line.
+/// replay: the live gate would take them as known there, and neither log them as unexpected nor,
+/// on a switched device, fail on them.
 #[test]
 fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
     let env = |coopmat, i8_dot, float_coopmat, arch, driver: &str| RunEnv {

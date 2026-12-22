@@ -20,7 +20,7 @@ use infr_testkit::gguf::TempGguf;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const FP: &str = "test-fingerprint";
+pub const FP: &str = "test-fingerprint";
 
 /// A private cache root for one test, removed when dropped.
 pub struct Root(pub PathBuf);
@@ -40,7 +40,7 @@ impl Drop for Root {
 }
 
 /// A cache at `root` and the lines it logs.
-fn open(root: &Root, fp: &str, mode: Mode) -> (RefCache, Arc<Mutex<Vec<String>>>) {
+pub fn open(root: &Root, fp: &str, mode: Mode) -> (RefCache, Arc<Mutex<Vec<String>>>) {
     let lines = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&lines);
     let cache = RefCache::open_with(&root.0, fp, mode, Limits::DEFAULT, move |l| {

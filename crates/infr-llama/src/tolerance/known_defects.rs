@@ -212,6 +212,7 @@ pub struct KnownDefect {
 mod defects;
 pub use defects::KNOWN_DEFECTS;
 mod validate;
+pub(super) use defects::MX550_ID;
 pub use validate::{open_backlog_ids, validate_table};
 
 /// A shadow failure or `NotEmulated` refusal accounted for by an entry in [`KNOWN_DEFECTS`].

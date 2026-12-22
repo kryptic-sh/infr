@@ -30,9 +30,9 @@ impl Verdict {
     }
 
     /// The part of [`Verdict::failures`] that is a comparison with a bound: a metric of a run past
-    /// its row's limit (or past the emulated shadow bound under [`GateMode::Emulated`]), a mixed
-    /// phase under emulated gating, an expert selection off the reference's, or a greedy token off
-    /// the reference's.
+    /// its row's limit (or past the emulated shadow bound where the shadow gate binds,
+    /// [`GateMode`]), a mixed phase where it binds, an expert selection off the reference's, or a
+    /// greedy token off the reference's.
     pub fn bound_failures(&self) -> Vec<String> {
         let mut f = self.forced.bound_failures.clone();
         f.extend(self.greedy.bound_failures.iter().cloned());
@@ -75,6 +75,7 @@ impl Verdict {
 
     /// Unexpected shadow failures across every run of this verdict (failures and `NotEmulated`
     /// refusals not accounted for by any applicable entry in `KNOWN_DEFECTS`).
+    /// [`Verdict::failures`] holds them only where the shadow gate binds ([`GateMode`]).
     pub fn unexpected_shadow_failures(&self) -> Vec<String> {
         self.forced
             .runs

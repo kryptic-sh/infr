@@ -1400,6 +1400,10 @@ fn nothing_on_the_reference_path_names_an_excluded_module() {
             &[
                 "use crate::tolerance::known_defects::RunEnv;",
                 "use crate::tolerance::order_floor::OrderFloor;",
+                "use crate::tolerance::switch_over;",
+                "&& state.run_env.as_ref().is_some_and(switch_over::is_switched)",
+                "switch_over::bind(",
+                "&shadow.known_defects,",
                 "&& (!shadow.known_defects.unexpected_not_emulated.is_empty()",
                 "|| shadow.known_defects.matched_known.is_empty())",
                 "&shadow.known_defects.unexpected_bound_failures",
@@ -1419,7 +1423,11 @@ fn nothing_on_the_reference_path_names_an_excluded_module() {
         ),
         (
             "tolerance.rs",
-            &["pub mod known_defects;", "pub mod order_floor;"],
+            &[
+                "pub mod known_defects;",
+                "pub mod order_floor;",
+                "pub mod switch_over;",
+            ],
         ),
         (
             "tolerance/shadow.rs",

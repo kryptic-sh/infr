@@ -111,7 +111,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [The wide Q8 rmsnorm fusion changes `y` bits below `rmsnorm.wide_min_dim`](rmsnorm-q8-wide-sum-order.md)
 - [The shader scan cannot tell an f32 kernel from data movement](shader-scan-fma-blind.md)
 - [Shadow-gate findings: the entries and runs still owed](shadow-gate-findings.md)
-- [Make UNEXPECTED shadow verdicts binding in `forced::settle`](shadow-gate-switch-over.md)
+- [Make the shadow gate binding on the remaining devices](shadow-gate-switch-over.md)
 - [Compute a CPU reference on one machine and share it with the others](share-cpu-references.md)
 - [Int8 on prompts of up to 16 tokens costs Gemma-3 its first tokens' accuracy](short-prompt-int8-accuracy.md)
 - [No tolerance row exercises an 8–23-row prefill at depth](short-suffix-tolerance-depth.md)

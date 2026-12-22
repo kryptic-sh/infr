@@ -3754,9 +3754,9 @@ speed with int8 Linears.
 
 On the MX550, Qwen3.5-0.8B prefill mixes F32 `native_q8_0` with Int8/b32
 `gemm_mmq` on prompts 1 and 2, for `gpu` and `gpu-ub32`, with
-`gemv.kq_warp_act = f32` (the default, so this is what ships). It is log-only
-under `TableWithShadow`. Only the `ub32` prefill-mixed `-mx550` entry covers
-part of it; `gpu` has no entry. Evidence: `gpu_seam_tolerance_qwen35` with
+`gemv.kq_warp_act = f32` (the default, so this is what ships). Both
+configurations are held as known defects by their `qwen35-0.8b` prefill-mixed
+`-mx550` entries. Evidence: `gpu_seam_tolerance_qwen35` with
 `INFR_TOL_REFCACHE=on` on the office-infr machine's MX550 (`Vulkan1`, NVIDIA
 proprietary), 2026-12-21, passed its table and printed for `gpu` prompt 1
 `FAIL: prefill [Int8]: mixed Linear data types (F32 Int8/b32; kernels: native_q8_0=F32, native_gemm_mmq_q4k_streamed=Int8/b32, native_gemm_mmq_q5k=Int8/b32, native_gemm_mmq_q6k_streamed=Int8/b32)`,
@@ -3765,7 +3765,7 @@ the `exp_native_gemv_kq_warp_*` kernels, apart from the `exp_` rename and
 comment-only edits.
 
 Open: diagnose why the `q8_0` tensors take the F32 `native_q8_0` GEMV in
-prefill, then route them int8 or add the entry.
+prefill, then route them int8 or accept the mix.
 
 ### B-FLOAT-TILE-32-PARKED — the float prefill tile's five new formats are written, not finished (2026-12-22)
 
@@ -9271,40 +9271,42 @@ these cells stay advisory `UNEXPECTED` lines.
 prompts mixes the F16-operand LM-head GEMM with the int8 `_m16` builds
 (`ernie-0.3b-q4`, `qwen3-0.6b`, `lfm3-q4`, `qwen35-0.8b` prompt 0 on the XTX).
 
-### B-PLAN23-S9-SWITCH-OVER — make UNEXPECTED shadow verdicts binding in `forced::settle` (2026-12-13)
+### B-PLAN23-S9-SWITCH-OVER — make the shadow gate binding on the remaining devices (2026-12-13)
 
-**Tag:** tolerance · gate · plan 23 S9 · **Assigned:** office-infr · **Blocked
-on:** every machine's default-tuning sweep having its `UNEXPECTED` cells fixed
-or entered as known defects (cells from forced overrides, such as
-`gemm.float_coopmat=true` on RADV, do not count)
+**Tag:** tolerance · gate · plan 23 S9 · **Blocked on:** per device, its
+default-tuning sweep having its `UNEXPECTED` cells fixed or entered as known
+defects (cells from forced overrides, such as `gemm.float_coopmat=true` on RADV,
+do not count)
 
-Under `GateMode::TableWithShadow` the shadow verdicts are advisory:
-`forced::settle` (`crates/infr-llama/tests/support/forced.rs`) fails on harness,
-bound and stale known-defect failures only, and an `UNEXPECTED` line is logged,
-not failed. So a cell the `TABLE` row itself allows leaves the run green: the
-office-infr S7 sweeps printed `UNEXPECTED:` cells while nextest reported the
-test `ok`, and a known-defect entry with too low a ceiling or too narrow a scope
-is invisible (a too-wide scope is caught only when that device runs the gate).
-The replay and scope tests in `tolerance::known_defects::tests` cover the
-office-infr entries; the gap remains for every other `(model, config)` an entry
-does not cover. The switch-over makes the unexpected shadow failures fail the
-test.
+The shadow gate binds only on the devices in
+`tolerance::switch_over::SWITCHED_DEVICES` (an integrated Intel Xe1 under ANV
+and the NVIDIA MX550, both without 16x16x16 f16 cooperative matrices). On every
+other device an `UNEXPECTED` line is logged and the run stays green, so a cell
+the `TABLE` row allows, or a known-defect entry with too low a ceiling or too
+narrow a scope, goes unseen there.
 
-Work: fail `settle` on `gate::Verdict::unexpected_shadow_failures` (it exists
-already and is not read by `settle`), and carry them into the run outcome so
-`infr tune check` sees them too (`gate::evaluate_with` adds them to `failures`
-only under `GateMode::Emulated`); add a test that an `UNEXPECTED` verdict fails
-the test (and that a matched known defect does not); update plan 23 S9,
-`docs/testing/gpu-tolerance.md` (the `TableWithShadow` paragraph and the
-known-defects section) and the CHANGELOG. Do it once the blocker holds, or the
-first run on a machine goes red on cells nobody entered.
+Open, each a sweep of the device and then its `SWITCHED_DEVICES` entry:
 
-Known limit to carry into it: the bound is `SHADOW_KL_MULTIPLE` x the emulated
-offset, so a bias smaller than the emulation's own offset at a prompt passes
-there (LFM3-F16 prompts 1 and 2 `first` on the RX 9060 XT: prompt 1's offset
-`1.8629e-4` lifts the bound to `4.6573e-4`, while prompt 0 fails). The floor
-does not change this, and it does not hide the bias where the offset is small
-(`docs/plan/23-tolerance-by-data-type.md`, S9).
+- RDNA2 and RDNA3 under RADV (Raphael, RX 7900 XTX): also blocked on
+  `B-INT8-FLOOR-GPU-SPREAD`, and their unentered ERNIE-Q4 (Raphael), LFM3-Q4 and
+  Qwen3.5 cells (`B-PLAN23-S7-FINDINGS`).
+- RDNA4 under RADV (RX 9060 XT): the full rerun `B-PLAN23-S7-FINDINGS` owes.
+- AMD Windows (RX 9060 XT, Raphael, RX 7900 XTX): a sweep on the current tree;
+  the XTX has no shadow run there (`B-PLAN23-S7-FINDINGS`).
+- Every other card, Arc Alchemist and the other pre-Turing NVIDIA cards
+  included, and every other architecture and driver: no sweep.
+
+On the two switched devices, `bonsai-1.7b-q1_0`, `exl3-qwen3-0.6b-3.0bpw`,
+`lfm3-q4` and `lfm3-f16` have not been audited at default tuning, so their gate
+can fail there on a cell nobody entered. Audit them and fix or enter what they
+report.
+
+Known limit to carry into each switch: the bound is `SHADOW_KL_MULTIPLE` x the
+emulated offset, so a bias smaller than the emulation's own offset at a prompt
+passes there (LFM3-F16 prompts 1 and 2 `first` on the RX 9060 XT: prompt 1's
+offset `1.8629e-4` lifts the bound to `4.6573e-4`, while prompt 0 fails). The
+floor does not change this, and it does not hide the bias where the offset is
+small (`docs/plan/23-tolerance-by-data-type.md`, S9).
 
 ### B-MX550-VRAM-RESERVES — the 32 MiB reserve row was removed after a deep fill; the reserve is unsized (2026-12-11, updated 2026-12-16)
 

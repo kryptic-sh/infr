@@ -79,6 +79,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The GPU tolerance gate's shadow check now binds on an integrated Intel Xe1
+  (Mesa ANV) and on the NVIDIA MX550 (proprietary driver), both without 16x16x16
+  f16 cooperative matrices (plan 23 S9).** There `infr tune check` and the
+  `gpu_seam_tolerance_*` tests fail on a shadow failure, emulation refusal or
+  vacuous shadow check that no known-defect entry explains; on every other card
+  it is still only logged, as it is for deep cases.
+  `infr_llama::tolerance::switch_over` lists the devices, and the Qwen3.5-0.8B
+  `gpu` prefill mix on the MX550 is entered as a known defect.
 - **The crates.io metadata is complete, and the packaging metadata comes from
   Cargo.** `[workspace.package]` sets `authors` (`mxaddict`) and `homepage`
   (`https://www.kryptic.sh/projects/infr/`), which every crate now inherits, so

@@ -36,6 +36,12 @@ pub(crate) const EXCLUDED: &[(&str, &str)] = &[
         "the shadow gate's per-row kl_max floor is a function of runs already computed; the \
          emulated orders it compares are chosen and computed elsewhere",
     ),
+    (
+        "infr-llama/src/tolerance/switch_over.rs",
+        "the switched devices only judge finished runs (held by the test \
+         `switching_a_card_changes_no_reference_the_evaluation_computes`); hashing the list would \
+         turn every machine's cache cold each time a device is switched",
+    ),
 ];
 
 /// Whether `rel` (a `<crate>/src/...` path) is one of [`EXCLUDED`] or under one.

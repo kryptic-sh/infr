@@ -519,8 +519,9 @@ fn the_amd_windows_cells_are_all_accounted_for() {
 
 /// The AMD Windows entries are keyed to their own hardware: the arch, the driver and both
 /// capability classes pin them. Widening one scope — to `Any`, or by dropping a field — would
-/// excuse the same defect on a device whose cells nobody replayed, where the live gate only logs
-/// an unexpected line. Each entry must apply to its own device and to none of the foreign ones.
+/// excuse the same defect on a device whose cells nobody replayed: the live gate would take it as
+/// known there, and neither log it as unexpected nor, on a switched device, fail on it. Each
+/// entry must apply to its own device and to none of the foreign ones.
 #[test]
 fn the_amd_windows_entries_stay_scoped_to_their_devices() {
     let env = |arch, has_f16_coopmat, has_i8_dot, driver: &str| RunEnv {

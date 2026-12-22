@@ -63,7 +63,7 @@ const fn coopmat_driver(driver: &'static str) -> DeviceScope {
 }
 
 /// The PCI device id of the NVIDIA MX550, the one card the `nvidia-mx550-*` tuning rows match.
-const MX550_DEVICE_ID: u32 = 0x1f9f;
+pub(in crate::tolerance) const MX550_DEVICE_ID: u32 = 0x1f9f;
 
 /// An integrated Xe1 under Mesa ANV: the office-infr cells were measured on one, and the
 /// `intel-xe-lp-anv-integrated-*` tuning rows name that class, not a discrete card of the bucket.
@@ -1246,6 +1246,20 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                native_gemm_mmq_q4k_streamed/q5k/q6k_streamed and \
                native_mmv_mrow_q5k_m4_res/q5k_o4_m4/q8_0_m16/q8_0_o4_m4 \
                across the 32-row chunk and its tail chunk",
+    },
+    // ── B-QWEN35-MX550-Q8_0-PREFILL-MIXED: Qwen3.5-0.8B gpu prefill on the NVIDIA MX550.
+    KnownDefect {
+        id: "qwen35-0.8b-gpu-int8-prefill-mixed-mx550",
+        backlog: "B-QWEN35-MX550-Q8_0-PREFILL-MIXED",
+        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
+        config: "gpu",
+        scope: MX550,
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "Qwen3.5-0.8B gpu prefill on NVIDIA MX550 mixes F32 native_q8_0 with Int8/b32 \
+               native_gemm_mmq_q4k_streamed/q5k/q6k_streamed on prompts 1 and 2",
     },
     // ── B-MROW-MAX-OUT-F-TAIL-MIXED: the same tail on the NVIDIA MX550.
     KnownDefect {

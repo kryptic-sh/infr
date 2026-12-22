@@ -14,6 +14,7 @@ use super::offsets::OffsetPhase;
 use super::oracle::{Emulated, Oracle, Query, RefCache};
 use super::order_floor::OrderFloor;
 use super::shadow::{self, ShadowClass, ShadowRunOutcome, ShadowVerdict};
+use super::switch_over;
 use super::table::{lookup_in, DEEP_TABLE};
 use super::{
     lookup, Check, Entry, PathClass, RouteScore, RunScore, FIRST_ROWS, MIN_TOP1_SCORED, TABLE,
@@ -1101,8 +1102,10 @@ pub enum EmulatedOutcome {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GateMode {
     /// Hold each run to its `TABLE` / `DEEP_TABLE` row; when [`Comparison::emulated`] is set,
-    /// evaluate and log plan 23 S7's shadow whole-model gate beside the rows without failing the
-    /// evaluation on shadow failures (switch-over is plan 23 S9).
+    /// evaluate and log plan 23 S7's shadow whole-model gate beside the rows. On a device
+    /// switched over ([`switch_over::SWITCHED_DEVICES`], plan 23 S9) an unexpected shadow failure
+    /// of a run whose known defects are checked fails the evaluation too; on every other device,
+    /// and for deep cases, shadow failures are only logged.
     #[default]
     TableWithShadow,
     /// Gate each run against its emulated CPU reference using plan 23 S7's data-type bounds
@@ -1218,7 +1221,8 @@ pub struct Evaluation {
     /// vacuous, a table row that does not fit the run).
     pub failures: Vec<String>,
     /// The part of `failures` that is a model's row compared with a bound: a metric past its
-    /// limit, or an expert selection off the reference's. Nothing else is in it.
+    /// limit, or an expert selection off the reference's; and, where the shadow gate binds
+    /// ([`GateMode`]), a shadow bound, mixed-phase or routing failure. Nothing else is in it.
     pub bound_failures: Vec<String>,
     /// What the evaluation could not exercise on this model or device, described: a pass says
     /// nothing about these.
@@ -1494,6 +1498,12 @@ pub fn evaluate_with_emulation(
             if let Some(lines) = shadow.format_known_defect_lines(&format!("{key} {}", o.name)) {
                 log(Event::Values(&lines));
             }
+            if gate_mode == GateMode::TableWithShadow
+                && check_known
+                && run_env[ri].as_ref().is_some_and(switch_over::is_switched)
+            {
+                switch_over::bind(&shadow.known_defects, &mut failures, &mut bound_failures);
+            }
             if gate_mode == GateMode::Emulated {
                 let deep_skipped = reference.case.tail.is_some() && !reference.case.deep_emulate;
                 if shadow.emulated_prompts == 0 {
@@ -1686,9 +1696,9 @@ impl Verdict {
     }
 
     /// The part of [`Verdict::failures`] that is a comparison with a bound: a metric of a run
-    /// past its row's limit (or past plan 23 S7's emulated shadow bound under [`GateMode::Emulated`]),
-    /// a mixed phase under emulated gating, an expert selection off the reference's, or a greedy
-    /// token off the reference's.
+    /// past its row's limit (or past plan 23 S7's emulated shadow bound where the shadow gate
+    /// binds, [`GateMode`]), a mixed phase where it binds, an expert selection off the
+    /// reference's, or a greedy token off the reference's.
     pub fn bound_failures(&self) -> Vec<String> {
         let mut f = self.forced.bound_failures.clone();
         f.extend(self.greedy.bound_failures.iter().cloned());
@@ -1731,6 +1741,7 @@ impl Verdict {
 
     /// Unexpected plan 23 S7/S8 shadow failures across every run of this verdict (failures and
     /// `NotEmulated` refusals not accounted for by any applicable entry in `KNOWN_DEFECTS`).
+    /// [`Verdict::failures`] holds them only where the shadow gate binds ([`GateMode`]).
     pub fn unexpected_shadow_failures(&self) -> Vec<String> {
         self.forced
             .runs

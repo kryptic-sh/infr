@@ -217,6 +217,7 @@ pub struct KnownDefect {
 
 mod defects;
 pub use defects::KNOWN_DEFECTS;
+pub(super) use defects::MX550_DEVICE_ID;
 
 /// A shadow failure or `NotEmulated` refusal accounted for by an entry in [`KNOWN_DEFECTS`].
 #[derive(Clone, Debug, PartialEq, Eq)]

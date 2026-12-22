@@ -795,12 +795,12 @@ Real-data check (RX 9060 XT, RDNA4 RADV, LFM3-F16, `gemm.float_coopmat=true`
 forced with the coopmat GEMMs confirmed dispatched, on the S9 floor slice): the
 floor does not hide the coopmat accumulate bias. Every `first` and prefill row
 has `lifted=0 saved=0`; prompt 0 `first` fails `UNEXPECTED` (the shadow verdict,
-advisory under `TableWithShadow`) `kl_max` `1.9181e-4` over a row limit of
-`1.0e-4` (floor `5.3089e-5`) and `kl_mean` `1.0126e-4` over `2.3032e-5`, and
-prefill reports `UNEXPECTED` mixed. Known limit, the bound's and not the
-floor's: on prompts 1 and 2 `first` the bias passes `kl_max` because the
-emulated offset there is about as large as the GPU's distance (prompt 1: offset
-`1.8629e-4` lifts the bound to `4.6573e-4`), so a bias smaller than the
+advisory under `TableWithShadow` on this card) `kl_max` `1.9181e-4` over a row
+limit of `1.0e-4` (floor `5.3089e-5`) and `kl_mean` `1.0126e-4` over
+`2.3032e-5`, and prefill reports `UNEXPECTED` mixed. Known limit, the bound's
+and not the floor's: on prompts 1 and 2 `first` the bias passes `kl_max` because
+the emulated offset there is about as large as the GPU's distance (prompt 1:
+offset `1.8629e-4` lifts the bound to `4.6573e-4`), so a bias smaller than the
 emulation's own offset at a prompt is not seen there; it is seen at prompt 0.
 
 Cost. The orders are part of each emulated run's cache key (`Forward` keeps its
@@ -836,11 +836,19 @@ anti-vacuity). Structured results live on `RunOutcome::shadow`
 Two gate modes (`gate::GateMode`) control whether shadow failures affect the
 test verdict:
 
-- `GateMode::TableWithShadow` (normal runs, until plan 23 S9): evaluates and
-  logs every shadow check beside today's `TABLE` rows without failing
-  `Evaluation::failures`. Real shadow failures and `NotEmulated` gaps on RX 7900
-  XTX and Raphael iGPU under RADV, and on the Intel Xe1 (ANV) and NVIDIA MX550,
-  are recorded in "Shadow sweeps by device" below.
+- `GateMode::TableWithShadow` (normal runs): evaluates and logs every shadow
+  check beside today's `TABLE` rows. On a device switched over (plan 23 S9,
+  `tolerance::switch_over::SWITCHED_DEVICES`: an integrated Intel Xe1 under Mesa
+  ANV, and the NVIDIA MX550 by its device id under the proprietary driver, both
+  without 16x16x16 f16 cooperative matrices; every other card, Arc Alchemist and
+  other pre-Turing NVIDIA cards among them, stays advisory until swept) the
+  shadow gate binds too: an unexpected shadow failure, `NotEmulated` refusal or
+  `MIN_TOP1_SCORED` vacuity of a run whose known defects are checked joins
+  `Evaluation::failures`, so the tolerance tests and `infr tune check` both fail
+  on it. On every other device, and for deep cases, shadow failures are only
+  logged. Real shadow failures and `NotEmulated` gaps on RX 7900 XTX and Raphael
+  iGPU under RADV, and on the Intel Xe1 (ANV) and NVIDIA MX550, are recorded in
+  "Shadow sweeps by device" below.
 - `GateMode::Emulated` (selected automatically by `gate::check_cached` when
   `rope.scaling != RopeScaling::File`, i.e., opt-in YaRN): holds the run
   directly to the S7 shadow gate instead of `TABLE` rows. Any unexpected KL,
@@ -879,10 +887,10 @@ unknown), and a narrow `DefectMatch` predicate naming its open `docs/backlog.md`
   `NotEmulated` refusal contains the exact `reason_contains` substring (never
   broken `inconsistent` or `untagged` precision reports).
 
-Under `GateMode::TableWithShadow` the shadow verdicts are advisory:
-`forced::settle` fails on harness, bound and stale known-defect failures only,
-and an `UNEXPECTED` line is logged, not failed. It becomes binding at the plan
-23 S9 switch-over, a later slice.
+Under `GateMode::TableWithShadow`, `forced::settle` fails on harness, bound and
+stale known-defect failures on every device. An `UNEXPECTED` shadow line fails
+it only on a switched device (above), where the line is among those failures;
+elsewhere, and for deep cases, it is logged, not failed.
 
 Every run's `ShadowRunOutcome::known_defects` (`KnownDefectReport`) partitions
 shadow findings into `matched_known` (logged as `known, <backlog> (<id>)`),
@@ -4634,41 +4642,44 @@ warm; an edit to any hashed crate starts a new generation cold. The fingerprint
 covers what computes the reference, so the sources that only judge a finished
 run are out of the hash: `EXCLUDED` in
 `crates/infr-llama/src/tolerance/oracle/fingerprint.rs` lists them, each with
-its reason (today `tolerance/known_defects/` and `tolerance/order_floor.rs`),
-and editing one keeps the generation warm. Every other file under `src/` of
-those crates is hashed, a new one included, and a source in doubt stays in.
-Three tests hold the list. Each entry must exist under
-`infr-llama/src/tolerance/` and be a `.rs` file or a directory. Every `impl` in
-an excluded file must be for a type the excluded files declare. And the guard
-reads every non-excluded `.rs` file under `crates/infr-llama/src` (no other
-crate) and fails when a line outside line comments and in-file test modules
-holds an excluded module's name as a whole identifier, in a path, a grouped or
-multi-line import, a field or a variable. Only a `#[cfg(test)]` module
-(`mod name { .. }` at column 0, or `mod name;`) is skipped; a `#[cfg(test)]` on
-one item, and code after a test module, is read. The three files that judge runs
-(`tolerance/mod.rs`, `gate.rs`, `shadow.rs`) pin each such line verbatim, as a
-multiset. The guard cannot tell a verdict use from a reference use of an item
-already imported, nor see a glob or `pub use` re-export, a name a macro builds
-by token pasting, or another crate's use; it does not recognise block comments,
-raw strings or strings spanning lines. The reference takes no decision from the
-GPU backends: the dtype tables it reads (`NATIVE_DENSE_DTYPES` and
-`EMBED_GATHER_DTYPES`, which pick the on-device embedding gather or the host
-embed) are in `infr-core`, which is hashed, and the `embed_gather_host_parity`
-test of `infr-cpu` holds the gather and the host embed bit-identical for every
-dtype in the second. The reads of `infr-vulkan` that remain are in the backlog.
-A build with no fingerprint (no sibling sources) refuses to open the cache. The
-reference case is the model file loaded again under the shipped defaults
-(`forced::reference_case`), as `infr tune check` loads its own, so the key does
-not split by device or mode. The one setting that reaches it is the rope: a run
-with `INFR_ROPE_SCALING`, `INFR_ROPE_SCALE` and `INFR_ROPE_YARN_ORIG_CTX` loads
-the model under test and the reference with the same `rope.*` settings (it is
-model math, not GPU configuration; `forced::env_rope`), so a run-time YaRN
-(`docs/config.md`, `[rope]`) is scored against a reference with the same YaRN.
-The `rope.*` paths are among the engine configuration paths of the key, so a
-scaled reference is never served to an unscaled run, nor the reverse; with the
-variables unset the load is the shipped defaults, as before (the key's text now
-names the `rope.*` paths at their defaults, so the entries stored before this
-change miss once).
+its reason (today `tolerance/known_defects/`, `tolerance/order_floor.rs` and
+`tolerance/switch_over.rs`), and editing one keeps the generation warm. Every
+other file under `src/` of those crates is hashed, a new one included, and a
+source in doubt stays in. Three tests hold every entry. Each entry must exist
+under `infr-llama/src/tolerance/` and be a `.rs` file or a directory. Every
+`impl` in an excluded file must be for a type the excluded files declare. And
+the guard reads every non-excluded `.rs` file under `crates/infr-llama/src` (no
+other crate) and fails when a line outside line comments and in-file test
+modules holds an excluded module's name as a whole identifier, in a path, a
+grouped or multi-line import, a field or a variable. Only a `#[cfg(test)]`
+module (`mod name { .. }` at column 0, or `mod name;`) is skipped; a
+`#[cfg(test)]` on one item, and code after a test module, is read. The three
+files that judge runs (`tolerance/mod.rs`, `gate.rs`, `shadow.rs`) pin each such
+line verbatim, as a multiset. The guard cannot tell a verdict use from a
+reference use of an item already imported, nor see a glob or `pub use`
+re-export, a name a macro builds by token pasting, or another crate's use; it
+does not recognise block comments, raw strings or strings spanning lines. For
+`switch_over.rs`,
+`switching_a_card_changes_no_reference_the_evaluation_computes` covers the
+verdict-or-reference question, on the synthetic model's `gpu` run. The reference
+takes no decision from the GPU backends: the dtype tables it reads
+(`NATIVE_DENSE_DTYPES` and `EMBED_GATHER_DTYPES`, which pick the on-device
+embedding gather or the host embed) are in `infr-core`, which is hashed, and the
+`embed_gather_host_parity` test of `infr-cpu` holds the gather and the host
+embed bit-identical for every dtype in the second. The reads of `infr-vulkan`
+that remain are in the backlog. A build with no fingerprint (no sibling sources)
+refuses to open the cache. The reference case is the model file loaded again
+under the shipped defaults (`forced::reference_case`), as `infr tune check`
+loads its own, so the key does not split by device or mode. The one setting that
+reaches it is the rope: a run with `INFR_ROPE_SCALING`, `INFR_ROPE_SCALE` and
+`INFR_ROPE_YARN_ORIG_CTX` loads the model under test and the reference with the
+same `rope.*` settings (it is model math, not GPU configuration;
+`forced::env_rope`), so a run-time YaRN (`docs/config.md`, `[rope]`) is scored
+against a reference with the same YaRN. The `rope.*` paths are among the engine
+configuration paths of the key, so a scaled reference is never served to an
+unscaled run, nor the reverse; with the variables unset the load is the shipped
+defaults, as before (the key's text now names the `rope.*` paths at their
+defaults, so the entries stored before this change miss once).
 
 Excluding a source keeps the generation warm. Measured on `Vulkan0` at
 `f71a9130` (2026-12-13): a full-gate run after a comment line was added to
@@ -5487,7 +5498,9 @@ model the shipped kernels (held to its Int8 row) and the same with every
 int8-activation kernel off (its Float row, the check that can see a small
 error), at both prefill chunk heights and on the static decode, plus whatever
 other rows the model has; then the greedy check on the configurations it covers.
-The prompts, the number of decode steps and the limits are the tests'.
+The prompts, the number of decode steps and the limits are the tests'. On a
+device switched over (`tolerance::switch_over`) an unexpected shadow failure
+fails the check too, as it fails the tests.
 
 **What is under test** is the device under the configuration the invocation
 resolves: the tuning table's rows for the device, the tuning file, `INFR_TUNE`,

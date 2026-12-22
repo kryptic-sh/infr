@@ -13,6 +13,14 @@
 #[cfg(test)]
 extern crate self as infr_llama;
 
+// The synthetic Hugging Face checkouts the unit and integration tests share, mounted once.
+#[cfg(test)]
+#[path = "../tests/support/exl3_dir.rs"]
+mod exl3_dir;
+#[cfg(test)]
+#[path = "../tests/support/hf_dir.rs"]
+mod hf_dir;
+
 pub mod arch;
 pub mod chat;
 mod config;

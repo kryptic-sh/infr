@@ -424,11 +424,15 @@ router, gate/up and down inputs each as declared, each KV store's source before
 the cache's quantizer, and each attention op's Q, K, V, scores and probabilities
 as its kernel declared them (below). The run is built to the GPU run's graph
 shape (`ForcedLogits::shape`: `combined_gu`, whether the run fused qwen35's
-silu-gated RMSNorm into `Op::GatedRmsNorm` (`gated_rmsnorm`), and the prefill
+silu-gated RMSNorm into `Op::GatedRmsNorm` (`gated_rmsnorm`), whether it built
+an EXL3 model's linears between their rotations (`native_exl3`), and the prefill
 chunk height), since the report's ops are indexed in the GPU's graphs, and a
 graph, op or part of an op the report did not file is refused when it executes.
-A run whose ops declared two precisions in one forward, a dispatch that is
-inconsistent or untagged, and FP8 are refused whole.
+A native EXL3 run is emulated over the dense rotated weight (`W_hat`, the f16
+values the trellis kernels decode) between `Op::Hadamard` rotations in f32
+(`Exl3Weights::RotatedF16`); the CPU has no trellis kernel. A run whose ops
+declared two precisions in one forward, a dispatch that is inconsistent or
+untagged, and FP8 are refused whole.
 
 **Forced routing: refused, and the refusal stands (2026-12-07).** The CPU
 computes a routed-expert FFN's router logits even when the selection is supplied
@@ -950,11 +954,10 @@ held in `RunOutcome::emulated` as `EmulatedOutcome::NotEmulated`: no report
 (Metal), a report `Emulation::from_report` refuses (an op declaring two
 precisions in one forward, FP8), a deep case, or an op the table refuses when
 the CPU reaches it (`EmulationRefused`, which the CPU backend records and the
-run returns as that type — for example EXL3 where Vulkan `Native` builds a
-Hadamard-rotated graph and the CPU reference builds `DenseF32`). The emulated
-run goes through the reference cache like any other (`Oracle::run_emulated`),
-its key holding a digest of the table (`Emulation::fingerprint`, sorted entries
-as text, whose graph ids hash through `DefaultHasher`, which std does not keep
+run returns as that type — a CPU graph other than the GPU's). The emulated run
+goes through the reference cache like any other (`Oracle::run_emulated`), its
+key holding a digest of the table (`Emulation::fingerprint`, sorted entries as
+text, whose graph ids hash through `DefaultHasher`, which std does not keep
 stable across Rust releases: a toolchain change only misses the cache cold) and
 the graph shape, and nothing the plain reference's keys hold changing, so
 another table or shape misses and the plain entries are not touched; it has its
@@ -1285,6 +1288,9 @@ plan 23 S8's known-defects list and follow-up kernel/emulation fixes):
      dequantized `Op::Linear`, no `Op::Hadamard`), so their graph op indices
      diverge. Emulating EXL3 runs needs graph-shape parity (or an EXL3 emulation
      mode) before S9 switches EXL3 off `TABLE`.
+   - **Fixed (2026-12-22):** `GraphShape::native_exl3` now makes the emulated
+     reference build the GPU's rotated graph, and the `exl3-qwen3-*`
+     `-graph-mismatch` entries were removed (confirmation on a GPU pending).
 
 4. **P3 (mixed prefill, new finding) — `bonsai-1.7b-q1_0` (`gpu`, `gpu-ub32`,
    `gpu-float-static`, all 3 prompts) on `Vulkan0` (RX 7900 XTX):**
@@ -1363,7 +1369,7 @@ New on these devices:
   above for EXL3). **Fixed (2026-12-19):** `GraphShape::gated_rmsnorm` now makes
   the emulated reference build the GPU's fused `Op::GatedRmsNorm` graph, and the
   qwen35 and Bonsai-2 `-graph-mismatch-` entries were removed (confirmation on a
-  GPU pending).
+  GPU pending). **Fixed (2026-12-22):** EXL3's too (item 3 above).
 - **`qwen35` `Int8` decode mixes F32 and Int8 on both (2026-12-20):**
   `gpu_seam_tolerance_qwen35` on `main` at `c6d83d49`, `INFR_TOL_REFCACHE=on`,
   Xe1 (`Vulkan0`, Mesa ANV 26.3.1) and MX550 (`Vulkan1`, NVIDIA 620.85.02). The

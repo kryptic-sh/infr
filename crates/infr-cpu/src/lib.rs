@@ -358,6 +358,10 @@ pub struct CpuBackend {
     /// [`Self::reference_emulating`] to whether the emulated GPU run fused the silu-gated
     /// RMSNorm, so the runner emits `Op::GatedRmsNorm` where that run did.
     gated_rmsnorm: bool,
+    /// Pinned by [`Self::reference_emulating`] to whether the emulated GPU run built the native
+    /// EXL3 graph: [`Backend::capabilities`] then reports
+    /// [`infr_core::Exl3Weights::RotatedF16`].
+    native_exl3: bool,
     /// The last refusal an emulated run made ([`Self::emulation_refusal`]).
     emulation_refusal: Mutex<Option<String>>,
     /// The phase [`Backend::op_phase`] last set, which the emulation's table is keyed by:
@@ -446,6 +450,7 @@ impl CpuBackend {
             emulation: None,
             combined_gu: false,
             gated_rmsnorm: false,
+            native_exl3: false,
             emulation_refusal: Mutex::default(),
             decode_phase: std::sync::atomic::AtomicBool::new(false),
             emulated_forwards: Mutex::default(),
@@ -507,19 +512,23 @@ impl CpuBackend {
     /// [`Self::reference_with`] computing what a GPU run declared it computed: each op's
     /// activations, weights and KV store sources rounded as `emulation` says
     /// ([`emulation::Emulation`]). `combined_gu` is the emulated GPU's
-    /// [`Capabilities::combined_gu`] and `gated_rmsnorm` whether that run fused the silu-gated
-    /// RMSNorm ([`Capabilities::gated_rmsnorm`]), which this backend reports so the runner builds
-    /// the graphs that GPU ran. A graph op the table has no entry for makes `execute` fail.
+    /// [`Capabilities::combined_gu`], `gated_rmsnorm` whether that run fused the silu-gated
+    /// RMSNorm ([`Capabilities::gated_rmsnorm`]) and `native_exl3` whether it built an EXL3
+    /// model's linears between their rotations ([`infr_core::Exl3Weights::rotates`]), which this
+    /// backend reports so the runner builds the graphs that GPU ran. A graph op the table has no
+    /// entry for makes `execute` fail.
     pub fn reference_emulating(
         cfg: Arc<Config>,
         emulation: Arc<emulation::Emulation>,
         combined_gu: bool,
         gated_rmsnorm: bool,
+        native_exl3: bool,
     ) -> Self {
         Self {
             emulation: Some(emulation),
             combined_gu,
             gated_rmsnorm,
+            native_exl3,
             ..Self::reference_with(cfg)
         }
     }
@@ -1573,8 +1582,11 @@ impl Backend for CpuBackend {
             graph_input_inplace: true,
             // The reference mode the tolerance gate scores against takes the full weight
             // unrounded; an emulated reference computes what a GPU run declared, and that run
-            // holds the F16 weight, so it takes the F16 one.
-            exl3: if self.cfg.kernels.cpu.reference && self.emulation.is_none() {
+            // holds the F16 weight, so it takes the F16 one: the full weight, or where the run
+            // built the native graph, the rotated one inside that graph.
+            exl3: if self.native_exl3 {
+                infr_core::Exl3Weights::RotatedF16
+            } else if self.cfg.kernels.cpu.reference && self.emulation.is_none() {
                 infr_core::Exl3Weights::DenseF32
             } else {
                 infr_core::Exl3Weights::DenseF16

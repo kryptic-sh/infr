@@ -33,10 +33,53 @@ fn synthetic_deep(scaled: bool) -> forced::Case {
     case
 }
 
+/// A planted known defect of the EXL3 rows' `gpu` run, excusing the refusal a test plants. Its
+/// own, so that the test does not depend on what the live table holds.
+const PLANTED_REFUSAL: infr_llama::tolerance::known_defects::KnownDefect = {
+    use infr_llama::tolerance::known_defects::{DefectMatch, DeviceScope, KnownDefect};
+    KnownDefect {
+        id: "planted-refusal",
+        backlog: "B-PLANTED",
+        model: "exl3-qwen3-0.6b-3.0bpw",
+        config: "gpu",
+        scope: DeviceScope::Any,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "the CPU built another graph than the GPU ran",
+        },
+        note: "planted",
+    }
+};
+
 /// One evaluation of `test`'s `gpu` run on the CPU against `reference`, held to `table`, under
 /// `(emulated, gate_mode)`, as `card`: `adjust` edits each forced run after the card's facts are
 /// set. The verdict, with no greedy half, and the log.
 fn evaluate_as(
+    card: Card,
+    table: &str,
+    reference: &forced::Reference,
+    test: &forced::Case,
+    mode: (bool, infr_llama::tolerance::gate::GateMode),
+    adjust: impl FnMut(usize, &mut infr_llama::seam::ForcedLogits),
+    emulation: impl FnMut(
+        &infr_core::precision::PrecisionReport,
+    ) -> Result<infr_cpu::emulation::Emulation, infr_cpu::emulation::Refusal>,
+) -> (infr_llama::tolerance::gate::Verdict, String) {
+    evaluate_against(
+        infr_llama::tolerance::known_defects::KNOWN_DEFECTS,
+        card,
+        table,
+        reference,
+        test,
+        mode,
+        adjust,
+        emulation,
+    )
+}
+
+/// [`evaluate_as`] with `defects` in place of the known-defect table.
+#[allow(clippy::too_many_arguments)]
+fn evaluate_against(
+    defects: &[infr_llama::tolerance::known_defects::KnownDefect],
     card: Card,
     table: &str,
     reference: &forced::Reference,
@@ -58,7 +101,8 @@ fn evaluate_as(
         gate_mode,
     };
     let mut log = String::new();
-    let forced = gate::evaluate_with_emulation(
+    let forced = gate::evaluate_against(
+        defects,
         &cmp,
         &[("gpu", Float)],
         |_, _, _, _| {},
@@ -217,8 +261,8 @@ fn a_run_with_no_precision_report_fails_a_switched_card() {
     }
 }
 
-/// The one refusal a known defect of the EXL3 rows accounts for, and the same refusal under a
-/// model that has no such entry. The entry excuses a prompt, never a run nothing scored.
+/// The one refusal a planted known defect of the EXL3 rows accounts for, and the same refusal
+/// under a model that has no such entry. The entry excuses a prompt, never a run nothing scored.
 #[test]
 fn a_switched_card_passes_a_refusal_only_when_known_and_another_prompt_is_scored() {
     use infr_core::precision::Phase;
@@ -231,7 +275,8 @@ fn a_switched_card_passes_a_refusal_only_when_known_and_another_prompt_is_scored
         // The first `refuse` prompts' emulated runs are refused, the rest made.
         let run = |card, table, refuse: usize| {
             let mut asked = 0;
-            evaluate_as(
+            evaluate_against(
+                &[PLANTED_REFUSAL],
                 card,
                 table,
                 &reference,

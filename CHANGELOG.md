@@ -58,6 +58,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `gated_rmsnorm` field.** The emulated CPU reference reports it as
   `Capabilities::gated_rmsnorm`, so it builds the fused `Op::GatedRmsNorm` graph
   where the GPU run it emulates did.
+- **`infr_cpu::CpuBackend::reference_emulating` takes a fifth argument,
+  `native_exl3: bool`, `infr_llama::seam::GraphShape` gains a public
+  `native_exl3` field, and `infr_core::Exl3Weights` gains a `RotatedF16`
+  variant.** The emulated CPU reference of a native EXL3 run builds that run's
+  graphs, each linear but the LM head between its `Op::Hadamard` rotations, over
+  the dense rotated weight. Before, it built dense linears and every such run
+  was refused as not emulated.
 - **`infr_core::precision::PhaseMath` gains public `forwards` and
   `graph_forwards` fields, and `PhaseMath::conflicts` /
   `PrecisionReport::conflicts` now hold only an op that declared two precisions
@@ -213,6 +220,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   cache held a non-finite V row.** The masked re-sum of the rows-batched pass 1
   (`attn_partial_mrows.comp`) is now `precise`, so the shared builds add it in
   the same order as the one-head build.
+- **The tolerance gate and `infr tune check` no longer refuse the emulated
+  reference of a native EXL3 GPU run** ("the CPU built another graph than the
+  GPU ran"). The `exl3-qwen3-*-graph-mismatch` known-defect entries that excused
+  the refusal are gone.
 - **`/v1/completions` answers `prompt: []` with "prompt is required", and reads
   `n`, `best_of` and the legacy `logprobs` count as whole numbers.** The empty
   array used to answer "batched prompts are not supported". `"n": 1.0` is `1`,

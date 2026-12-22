@@ -831,17 +831,38 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
     );
 
     // Metal (`precision: None` -> `check_known_defects = false`) skips Vulkan defect staleness.
-    let metal = ShadowRunOutcome::finalize_for(
-        "exl3-qwen3-0.6b-3.0bpw",
-        "gpu",
-        None,
-        vec![(
-            0,
-            ShadowVerdict::NotEmulated("the run reported no precision".into()),
-        )],
-        true,
-        false,
+    // The entry is planted: no live one applies to a run with no device facts.
+    let planted = KnownDefect {
+        id: "planted-any-device",
+        backlog: "B-PLANTED",
+        model: "synthetic-f32",
+        config: "gpu",
+        scope: DeviceScope::Any,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "planted",
+    };
+    let finalize = |check| {
+        ShadowRunOutcome::finalize_against(
+            &[planted],
+            "synthetic-f32",
+            "gpu",
+            None,
+            vec![(
+                0,
+                ShadowVerdict::NotEmulated("the run reported no precision".into()),
+            )],
+            true,
+            check,
+        )
+    };
+    assert_eq!(
+        finalize(true).known_defects.stale_defects.len(),
+        1,
+        "checked, the planted entry is stale: the assertions below can fail"
     );
+    let metal = finalize(false);
     assert!(
         metal.known_defects.stale_defects.is_empty(),
         "Metal precision: None must skip Vulkan defect staleness: {:?}",

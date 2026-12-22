@@ -10,7 +10,7 @@
 //! not exercised come back in an [`Evaluation`].
 
 use super::greedy::{greedy, GreedyOutcome};
-use super::known_defects::RunEnv;
+use super::known_defects::{KnownDefect, RunEnv, KNOWN_DEFECTS};
 use super::offsets::OffsetPhase;
 use super::oracle::{Emulated, Oracle, Query, RefCache};
 use super::order_floor::OrderFloor;
@@ -1342,6 +1342,29 @@ pub fn evaluate_with(
 pub fn evaluate_with_emulation(
     cmp: &Comparison,
     runs: &[(&str, PathClass)],
+    seen: impl FnMut(usize, &str, &ForcedLogits, Option<&Scored>),
+    adjust_run: impl FnMut(usize, &str, &mut ForcedLogits),
+    table_builder: impl FnMut(&PrecisionReport) -> Result<Emulation, Refusal>,
+    log: Log,
+) -> Result<Evaluation> {
+    evaluate_against(
+        KNOWN_DEFECTS,
+        cmp,
+        runs,
+        seen,
+        adjust_run,
+        table_builder,
+        log,
+    )
+}
+
+/// [`evaluate_with_emulation`] with `defects` in place of the known-defect table, so that a test
+/// can plant its own entries.
+#[doc(hidden)]
+pub fn evaluate_against(
+    defects: &[KnownDefect],
+    cmp: &Comparison,
+    runs: &[(&str, PathClass)],
     mut seen: impl FnMut(usize, &str, &ForcedLogits, Option<&Scored>),
     mut adjust_run: impl FnMut(usize, &str, &mut ForcedLogits),
     mut table_builder: impl FnMut(&PrecisionReport) -> Result<Emulation, Refusal>,
@@ -1562,7 +1585,8 @@ pub fn evaluate_with_emulation(
         // (`KNOWN_DEFECTS` entries are calibrated and staleness-checked on the short-prompt
         // suite, so deep cases keep it off even when their emulated runs are made).
         let check_known = saw_precision[ri] && reference.case.tail.is_none();
-        let shadow = ShadowRunOutcome::finalize_for(
+        let shadow = ShadowRunOutcome::finalize_against(
+            defects,
             table,
             &o.name,
             run_env[ri].as_ref(),

@@ -9290,17 +9290,17 @@ On the two switched devices, `gpu_seam_tolerance_bonsai_q1_0`,
 `gpu_seam_tolerance_exl3_qwen3` and `gpu_seam_tolerance_lfm3` have not been
 audited at default tuning (their models were not cached), so their gate can fail
 there on a cell nobody entered. Audit them and fix or enter what they report.
-`gpu_seam_tolerance_exl3_qwen3` fails on both switched cards until the EXL3
-graph mismatch is fixed (its own slice, next): the `exl3-qwen3-*-graph-mismatch`
-entries account for every prompt's refusal, and a run with no prompt emulated
-and scored fails all the same. The deep cases (`gpu_deep_tolerance_*`) have no
-shadow sweep there either, and check no known defects: a deep defect needs a
-depth-scoped entry, which the table cannot express yet. The `gpu` decode mixing
-Linear data types on gemma-3-1b and Qwen3.5-0.8B is a known short-prompt defect
-on both cards, so `gpu_deep_tolerance_gemma3` and `gpu_deep_tolerance_qwen35`
-are expected to fail there if the same kernels run at depth. Each unexpected
-cell is fixed or entered, and an entry for a deep run has to be scoped to depth,
-because the short-prompt entries excuse nothing there. The `gpu_planted_*` and
+`gpu_seam_tolerance_exl3_qwen3` still owes a GPU run, on both switched cards
+first, confirming that the emulated reference now builds the native graphs
+(`GraphShape::native_exl3`): a run with no prompt emulated and scored fails. The
+deep cases (`gpu_deep_tolerance_*`) have no shadow sweep there either, and check
+no known defects: a deep defect needs a depth-scoped entry, which the table
+cannot express yet. The `gpu` decode mixing Linear data types on gemma-3-1b and
+Qwen3.5-0.8B is a known short-prompt defect on both cards, so
+`gpu_deep_tolerance_gemma3` and `gpu_deep_tolerance_qwen35` are expected to fail
+there if the same kernels run at depth. Each unexpected cell is fixed or
+entered, and an entry for a deep run has to be scoped to depth, because the
+short-prompt entries excuse nothing there. The `gpu_planted_*` and
 `gpu_seam_tolerance_goes_red_on_a_scaled_weight` tests are owed a run on both,
 to show the shadow gate catches what the rows did.
 

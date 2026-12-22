@@ -47,6 +47,10 @@ pub struct RunEnv {
     pub arch: Option<&'static str>,
     /// Optional Vulkan driver id (`DeviceFacts::driver`, e.g. `"MESA_RADV"`, `"AMD_PROPRIETARY"`).
     pub driver: Option<String>,
+    /// Optional PCI device id (`DeviceFacts::device_id`).
+    pub device_id: Option<u32>,
+    /// Optional integrated (`true`) or discrete (`false`) GPU (`DeviceFacts::integrated`).
+    pub integrated: Option<bool>,
 }
 
 impl RunEnv {
@@ -60,6 +64,8 @@ impl RunEnv {
             has_i8_dot: true,
             arch: None,
             driver: None,
+            device_id: None,
+            integrated: None,
         }
     }
 
@@ -73,6 +79,8 @@ impl RunEnv {
             has_i8_dot: true,
             arch: None,
             driver: None,
+            device_id: None,
+            integrated: None,
         }
     }
 
@@ -86,6 +94,8 @@ impl RunEnv {
             has_i8_dot: g.i8_dot,
             arch: g.device_arch,
             driver: g.device_driver.clone(),
+            device_id: g.device_id,
+            integrated: g.device_integrated,
         }
     }
 }
@@ -102,9 +112,10 @@ pub enum DeviceScope {
     CoopmatOnly,
     /// Applies only on devices without f16 cooperative matrices (e.g. Raphael iGPU / Xe1 / MX550).
     NoCoopmatOnly,
-    /// Narrow scope on specific capability, architecture, and/or driver facts so defects tied to
-    /// one hardware unit or driver's default tuning are strictly staleness-checked on the devices
-    /// that exhibit them without false-failing unrelated devices.
+    /// Narrow scope on specific capability, architecture, driver, device id and/or
+    /// integrated-or-discrete facts so defects tied to one hardware unit or driver's default tuning
+    /// are strictly staleness-checked on the devices that exhibit them without false-failing
+    /// unrelated devices. A field that is `Some` does not match a run whose fact is unknown.
     Targeted {
         coopmat: Option<bool>,
         i8_dot: Option<bool>,
@@ -120,6 +131,12 @@ pub enum DeviceScope {
         coopmat_fresh_acc: Option<bool>,
         arch: Option<&'static str>,
         driver: Option<&'static str>,
+        /// The PCI device id ([`RunEnv::device_id`]), for an entry held to the card
+        /// it was measured on.
+        device_id: Option<u32>,
+        /// Integrated or discrete ([`RunEnv::integrated`]), for an entry held to the kind
+        /// of part it was measured on.
+        integrated: Option<bool>,
     },
 }
 
@@ -138,6 +155,8 @@ impl DeviceScope {
                 coopmat_fresh_acc,
                 arch,
                 driver,
+                device_id,
+                integrated,
             } => {
                 coopmat.is_none_or(|want| env.has_f16_coopmat == want)
                     && i8_dot.is_none_or(|want| env.has_i8_dot == want)
@@ -146,6 +165,8 @@ impl DeviceScope {
                     && coopmat_fresh_acc.is_none_or(|want| env.coopmat_fresh_acc == want)
                     && arch.is_none_or(|want| env.arch == Some(want))
                     && driver.is_none_or(|want| env.driver.as_deref() == Some(want))
+                    && device_id.is_none_or(|want| env.device_id == Some(want))
+                    && integrated.is_none_or(|want| env.integrated == Some(want))
             }
         }
     }

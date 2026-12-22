@@ -8,6 +8,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **Known-defect scoping sees the PCI device id and whether the GPU is
+  integrated.** `infr_llama::seam::ForcedLogits` gains
+  `pub device_id: Option<u32>` and `pub device_integrated: Option<bool>`,
+  `infr_llama::tolerance::known_defects::RunEnv` gains
+  `pub device_id: Option<u32>` and `pub integrated: Option<bool>`, and
+  `DeviceScope::Targeted` gains `device_id` and `integrated`, each an `Option`.
+  Code that builds these by field, or matches `Targeted` without `..`, needs the
+  new fields. The entries measured on the MX550 and on the integrated Xe1 now
+  apply only to those, so a discrete Xe1 or another `NvidiaPreTuring` card no
+  longer reports them stale.
 - **Replaced `DiffusionGemmaCpuSession`, `DiffusionGemmaVulkanSession` and
   `DiffusionGemmaMetalSession` (`infr_llama::seam::model`) with one generic
   `DiffusionGemmaSession<B>`.**

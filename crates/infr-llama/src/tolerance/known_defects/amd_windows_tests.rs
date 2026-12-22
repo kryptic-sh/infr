@@ -89,6 +89,8 @@ fn amd_windows_device(arch: &'static str, has_f16_coopmat: bool) -> RunEnv {
         has_i8_dot: true,
         arch: Some(arch),
         driver: Some("AMD_PROPRIETARY".into()),
+        device_id: None,
+        integrated: None,
     }
 }
 
@@ -529,6 +531,8 @@ fn the_amd_windows_entries_stay_scoped_to_their_devices() {
         has_i8_dot,
         arch: Some(arch),
         driver: Some(driver.into()),
+        device_id: None,
+        integrated: None,
     };
     let foreign = [
         ("RDNA3 XTX RADV", env("AmdRdna3", true, true, "MESA_RADV")),

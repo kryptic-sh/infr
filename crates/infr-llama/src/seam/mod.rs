@@ -7196,6 +7196,12 @@ pub struct ForcedLogits {
     /// The Vulkan driver identifier (`DeviceFacts::driver`, e.g. `"MESA_RADV"`,
     /// `"AMD_PROPRIETARY"`); `None` on the CPU or when the driver reports none.
     pub device_driver: Option<String>,
+    /// The PCI device id (`DeviceFacts::device_id`), which tells cards of one architecture bucket
+    /// apart; `None` on the CPU or backends without a tuning device table.
+    pub device_id: Option<u32>,
+    /// Whether the GPU is integrated (`DeviceFacts::integrated`); `None` on the CPU or backends
+    /// without a tuning device table.
+    pub device_integrated: Option<bool>,
     /// What the backend's own routers selected at every position the run fed, whether or not
     /// the run was forced along another run's selection; `None` for a model with no
     /// router-selected expert layer.
@@ -7409,6 +7415,8 @@ pub(crate) fn forced_run(
         coopmat_fresh_acc: false,
         device_arch: None,
         device_driver: None,
+        device_id: None,
+        device_integrated: None,
         routing,
         chunk_starts,
         precision: None,
@@ -7542,6 +7550,8 @@ pub(crate) fn forced_run_vulkan(
     out.coopmat_fresh_acc = tuned_flag("gemm.coopmat_fresh_acc")?;
     out.device_arch = Some(vk.tuning_report().device.arch);
     out.device_driver = vk.tuning_report().device.driver.clone();
+    out.device_id = Some(vk.tuning_report().device.device_id);
+    out.device_integrated = Some(vk.tuning_report().device.integrated);
     out.precision = Some(vk.precision());
     Ok(out)
 }

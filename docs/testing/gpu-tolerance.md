@@ -2282,6 +2282,79 @@ cannot separate: the within-block P.V chain (the step the twin bounds, so the
 leading one), the score accumulate (also a per-block chain, over the head dim,
 unchanged), the f16 rounding of P, and exp.
 
+### `attn_flash.fresh_acc` at 16k on Qwen3-1.7B: a loss is not resolved from the split-count spread (2026-12-22)
+
+With the policy split count, `attn_flash.fresh_acc=true` reads further from the
+CPU reference than `false` on Qwen3-1.7B at every depth tried around 16k. Two
+measurements on the RX 9060 XT (RADV, Mesa 26.3.1) say the option is not shown
+to be the cause.
+
+**The kernel, on a real layer's inputs.** Q, K and V of one layer, captured on
+the CPU at depth 16384, replayed through `attn_flash_sg` and `attn_flash_sg_fa`
+against an f64 reference (64 rows, `kv_len` 16448; mean signed error and its z,
+then the mean absolute error):
+
+| Model      | Layer | plain              | `_fa`             | abs, plain | abs, `_fa` |
+| ---------- | ----- | ------------------ | ----------------- | ---------- | ---------- |
+| Qwen3-0.6B | 2     | -1.79e-8 (z -1.7)  | +5.7e-9 (z +0.6)  | 2.268e-6   | 2.267e-6   |
+| Qwen3-0.6B | 14    | -1.70e-7 (z -2.4)  | +3.4e-9 (z +0.1)  | 1.591e-5   | 1.590e-5   |
+| Qwen3-0.6B | 26    | -2.33e-6 (z -17.4) | -4.62e-7 (z -3.6) | 2.715e-5   | 2.698e-5   |
+| Qwen3-1.7B | 2     | -3.00e-8 (z -2.0)  | +2.0e-9 (z +0.1)  | 2.882e-6   | 2.881e-6   |
+| Qwen3-1.7B | 14    | -2.68e-7 (z -1.7)  | +3.9e-8 (z +0.3)  | 3.442e-5   | 3.442e-5   |
+| Qwen3-1.7B | 26    | -4.79e-6 (z -12.1) | -3.77e-7 (z -1.0) | 8.413e-5   | 8.386e-5   |
+
+The twin reads nearer zero in every captured layer, and the absolute error is
+essentially unchanged (at most 0.6% lower). The plain build's bias is only about
+1 to 9% of that absolute error.
+
+**The model's output, against the split-count spread.** A split count changes
+the order of the rounding. In the twin, whose residual shows no trend with the
+count, the spread over counts is a noise baseline. In the plain build the count
+also changes the bias (about fourfold from 8 splits to 2), so its spread may
+include some of the effect under test. Qwen3-1.7B `gpu-float`,
+`attn_flash.splits` 0 (the policy) and 2 to 8, both arms, one prompt per depth,
+128 prefill and 32 decode positions, `INFR_TOL_REFCACHE=on`. Each cell is the
+mean over the eight counts and their standard deviation:
+
+| Depth | Phase   | `false`           | `true`            | `true` worse in | policy count alone |
+| ----- | ------- | ----------------- | ----------------- | --------------- | ------------------ |
+| 15360 | prefill | 2.09e-6 +- 5.0e-7 | 2.59e-6 +- 6.9e-7 | 5 of 8          | 2.03e-6 -> 3.10e-6 |
+| 16384 | prefill | 2.84e-6 +- 4.4e-7 | 2.67e-6 +- 2.1e-7 | 3 of 8          | 2.86e-6 -> 3.15e-6 |
+| 17408 | prefill | 3.04e-6 +- 1.1e-6 | 3.10e-6 +- 8.7e-7 | 5 of 8          | 1.68e-6 -> 3.35e-6 |
+| 15360 | decode  | 2.09e-6 +- 5.5e-7 | 1.74e-6 +- 4.2e-7 | 3 of 8          | 1.38e-6 -> 1.67e-6 |
+| 16384 | decode  | 5.04e-6 +- 2.7e-6 | 7.64e-6 +- 3.3e-6 | 6 of 8          | 2.34e-6 -> 5.77e-6 |
+| 17408 | decode  | 1.61e-6 +- 6.4e-7 | 1.60e-6 +- 6.6e-7 | 3 of 8          | 1.27e-6 -> 2.37e-6 |
+
+- The option is worse in 13 of the 24 prefill pairs and 12 of the 24 decode
+  pairs. The mean change is +1.3e-7 (standard error 2.1e-7) in prefill and
+  +7.5e-7 (5.8e-7) in decode.
+- Two split counts of the same arm differ by 5.7e-7 (median) in prefill and
+  7.9e-7 in decode, up to 3.6e-6 and 1.1e-5. The policy count's differences are
+  of that size.
+- The plain build's bias doubles as the split count halves
+  (`attn_flash_few_rows_bias_by_split_count`, synthetic inputs). Its KL over 8,
+  4 and 2 splits reads 2.35e-6, 2.69e-6, 2.82e-6 in prefill and 2.87e-6,
+  3.06e-6, 4.84e-6 in decode (mean of the depths). That is the direction the
+  bias predicts, but the depths disagree (prefill falls at 15360; decode's rise
+  is depth 16384 alone) and the counts between do not follow it (prefill 3.20e-6
+  at 7, 2.38e-6 at 3). Whether the bias reaches the output is not resolved.
+- The top-1 token agrees with the reference at every position of every run.
+
+**What this does not show.** It does not prove the effect zero. Two standard
+errors leave room for +5.6e-7 in prefill, a fifth of the level, and +1.9e-6 in
+decode, two thirds of it. Those errors treat the 24 pairs as independent, which
+they are not: the eight counts of a depth share one prompt, and clustered by
+depth the decode error is 9.3e-7. With the policy count, the shipped setting,
+the option is worse in all six cells, each by an amount the split counts also
+produce. Decode at 16384 is unresolved: +2.6e-6 (standard error 1.6e-6), half
+the plain level, worse in 6 of 8. One position (16461) is the largest term in 15
+of its 16 runs, with 45 to 81% of the total there, so more prompts, not more
+split counts, would settle it. One card, one model at output level; Qwen3-0.6B
+was not put through the same comparison.
+
+On this model and depth, a difference in mean KL from one prompt and one split
+count that is no larger than the spread above does not rank two builds.
+
 ### The flash emulation cases on the RX 9060 XT under AMD Windows (2026-12-22)
 
 RX 9060 XT (`Vulkan0`), AMD Windows driver 26.11.2, `f7b7ea65` with the change

@@ -33,8 +33,7 @@ item; a lower tier does not wait for every item above it.
 1. **Unblock:** plan 43 M3's GPU checks, M4's adapter part and M3t (all kernel
    routing work edits those files); the default-tuning audit, then plan 23's S9
    and plan 41's S0b, S0c and S1.
-2. **Accuracy:** `B-FA-CAPTURE-GPU-REPLAY`; `B-AMDWIN-9060-LIB-TEST-FAILS`;
-   `B-MX550-BONSAI2-UB32-DECODE`.
+2. **Accuracy:** `B-AMDWIN-9060-LIB-TEST-FAILS`; `B-MX550-BONSAI2-UB32-DECODE`.
 3. **Biggest speed gaps:** Bonsai against the fork on the discrete AMD cards,
    which no page has (`B-BONSAI-GPU-OPT`); `B-RADV-RDNA3-FLASH-FEW-ROWS`;
    `B-F16-GEMV-STRUCTURE` S1; the full float kernel lineup for GPUs without fast
@@ -80,9 +79,10 @@ are in `AGENTS.md`.
   plan 10's S3, the width mechanism, which edits no adapter file and so does not
   wait for M3t; `B-DECODE-QUANT-Q8-FUSION`; F16 S2 and S3; a fresh
   `infr compare --standard` baseline on Raphael, whose last sweep is partial,
-  and on the XTX; the RDNA3 (XTX) `fresh_acc` + fold + few-rows tolerance
-  spread, once `B-FA-CAPTURE-GPU-REPLAY` is answered (no entry holds it); its
-  Windows-boot device pages (`docs/perf/devices/rx7900xtx-amdwin.md`,
+  and on the XTX; the RDNA3 (XTX) `fresh_acc` + fold + few-rows tolerance spread
+  (no entry holds it; what is left of the RDNA4 question it waited on is in
+  `B-FLASH-FRESH-ACC-RDNA4-ROW`); its Windows-boot device pages
+  (`docs/perf/devices/rx7900xtx-amdwin.md`,
   `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`) and, under the same
   boot, `B-IGPU-STAGED-UPLOAD-CORRUPT`'s before and after heapr check.
 - **infr-linux-intel-xe1-mx550** (office-infr in older text; Intel Xe1 ANV +
@@ -107,11 +107,11 @@ are in `AGENTS.md`.
 - **infr-linux-9060xt** (linux-9060xt-infr in older text; RX 9060 XT + Ryzen 5
   7600 iGPU, RADV). Queue, in order: plan 43 M3's GPU check, M4's adapter part
   and M3t, during which it alone edits `adapter.rs` and `adapter/` (but for
-  `linear_route.rs`, mxaddict-pc's); `B-FA-CAPTURE-GPU-REPLAY`; the Bonsai
-  benchmark on the RX 9060 XT; once M3t is on `main`, plan 16's S1 and the
-  routing of the float kernels; `B-RADV-RDNA4-FLASH-FEW-ROWS`;
-  `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`; `B-RDNA4-RADV-MROWS-MIN-ROWS`, with
-  the rest of its Raphael A/B; `B-DELTANET-LAYER-MAJOR-UNTESTED`.
+  `linear_route.rs`, mxaddict-pc's); the Bonsai benchmark on the RX 9060 XT;
+  once M3t is on `main`, plan 16's S1 and the routing of the float kernels;
+  `B-RADV-RDNA4-FLASH-FEW-ROWS`; `B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS`;
+  `B-RDNA4-RADV-MROWS-MIN-ROWS`, with the rest of its Raphael A/B;
+  `B-DELTANET-LAYER-MAJOR-UNTESTED`; `B-FLASH-FRESH-ACC-RDNA4-ROW`.
 
 **Parked branches on `origin`.** Each is named in its own entry; grep the
 backlog for the name. `rdna4-linux/flash-few-rows`, `rdna4-linux/fa-capture`,
@@ -538,31 +538,30 @@ rows and leaves out 5.
 **Next (owner's call, 2026-12-20):** diagnose the Int8 amplification at ub5 and
 32k first; re-propose the row only if a fix holds over the whole spread.
 
-### B-FA-CAPTURE-GPU-REPLAY — the flash prefill capture harness is built, its GPU replay never ran (2026-12-15)
+### B-FLASH-FRESH-ACC-RDNA4-ROW — `attn_flash.fresh_acc` has no speed measurement, so no row turns it on (2026-12-22)
 
-**Parked:** `rdna4-linux/fa-capture` (`7bd25b37`, rebased onto `3bdc1019` on
-2026-12-22 and not built since; before the rebase, as `d6f9f483`, 4 review
-rounds, the last clean, and full gate 2958/2958). It asks why
-`attn_flash.fresh_acc` moves Qwen3-1.7B away from the CPU reference around 16k
-(worse at d15360, d16384 and d17408) while Qwen3-0.6B moves closer. The
-`fresh_acc` rows stay held until that is answered.
+The twins' accuracy was held in question because Qwen3-1.7B read further from
+the CPU reference around 16k with them on. The kernel half is answered: in the
+captured layers they lower the bias. At model level no loss is resolved from the
+spread across split counts, and one is not excluded, least of all in decode at
+d16384 (`docs/testing/gpu-tolerance.md`, "`attn_flash.fresh_acc` at 16k on
+Qwen3-1.7B").
 
-`crates/infr-llama/tests/facap_capture.rs` captures a real layer's Q, K and V at
-depth through an op tap behind infr-cpu's `facap` feature (enabled only by
-infr-llama's dev-dependency).
-`crates/infr-vulkan/src/attn_flash_capture_tests.rs`
-(`facap_flash_prefill_error_on_real_attention_inputs`) replays a capture through
-the plain and `_fa` flash prefill against an f64 reference, per head. Knobs:
-`INFR_FACAP_MODEL`, `INFR_FACAP_DEPTH`, `INFR_FACAP_LAYER`, `INFR_FACAP_ROWS`,
-`INFR_FACAP_RECAPTURE`; the default rows are 5, 16 and 64. The CPU captures for
-both models (d16384, layer 14, a 64-row chunk at kv_len 16448, 67,633,192 bytes
-each) are made on that branch with
-`INFR_FACAP_MODEL=<model> INFR_FACAP_DEPTH=16384 INFR_FACAP_LAYER=14 cargo nextest run -p infr-llama --release --test facap_capture --run-ignored all --no-capture`,
-once per model.
+**Left, for an RDNA4 RADV row:**
 
-**Left:** run the GPU replay for both models and compare the plain and `_fa`
-per-head signed mean error; run the per-position KL (`INFR_TOL_ROWS`) for 1.7B
-at d16384, row against default; then decide whether the harness lands as a test.
+- the throughput of the twins against the plain builds under `gatr perf` (none
+  is recorded; `docs/kernel-tuning.md`, `attn_flash.fresh_acc`), pp512 at d0,
+  d16384 and d32768 on Qwen3 0.6B, 1.7B and 8B;
+- Qwen3-1.7B decode at d16384 over several prompts, both arms: one position of
+  the one prompt used carries most of that cell;
+- the tolerance gate with the row on.
+
+**Considered and declined: landing the capture harness.** It copies a real
+layer's Q, K and V out of the CPU backend and replays them through the flash
+prefill. It adds a feature and an attention capture to `infr-cpu`'s op tap and
+five settings, its GPU test asserts only that it ran, and
+`attn_flash_few_rows_tests` already gates the twins' bias on synthetic inputs.
+The branch `rdna4-linux/fa-capture` keeps it, on a tree from before plan 43 M3.
 
 ### B-MROWS-UB4-DEEP-DECODE-SENSITIVITY — the AMD Windows mrows row waits on its ubatch spread, judged by rule (c) (2026-12-14)
 

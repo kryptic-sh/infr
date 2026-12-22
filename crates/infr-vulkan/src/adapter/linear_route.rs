@@ -167,8 +167,8 @@ where
     Ok(())
 }
 
-/// The arms of the non-coopmat tiled prefill GEMM tier (see the NON-COOPMAT doc in `lower_op`'s
-/// `Op::Linear` arm): dp4a mmq for integer-coded weights, the fma warptile for float, and the fp32
+/// The arms of the non-coopmat tiled prefill GEMM tier (see the NON-COOPMAT comment in
+/// `quant_linear`): dp4a mmq for integer-coded weights, the fma warptile for float, and the fp32
 /// K-quant tile for the K-quants on a device whose int8 dot is emulated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NcGemm {

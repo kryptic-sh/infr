@@ -2,6 +2,7 @@
 
 use super::*;
 
+pub(super) mod linear;
 pub(super) mod misc;
 pub(super) mod moe;
 pub(super) mod norm_rope;

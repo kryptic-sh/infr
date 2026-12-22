@@ -59,11 +59,25 @@ and not 32 (GCN) runs everything through the `wave64.glsl` emulation.
   only 4, 8 or 16 wide: a tile that does not fit falls to the next one by the
   existing limit checks, and the smallest must fit the Vulkan minimum (16 KiB,
   128 invocations).
-- **Built, but off until tested (owner, 2026-12-22).** A new width lands behind
-  its setting and becomes a device's default only once it was run on that kind
-  of hardware, by us or by a user. A device refused today stays refused by
-  default; the refusal names the setting that tries its width, marked untested,
-  so its owner can report back (S14, S15).
+- **The default is the width that matches the hardware (owner, 2026-12-22)**,
+  once that width is ready: 64 on wave64-only AMD (GCN), 32 on RDNA and NVIDIA,
+  16 on Intel, and the device's own width where it has one. It is a derived
+  default in `families.rs`, from the vendor, the architecture and the reported
+  range, not a row per card. S16 sets it, kernel by kernel.
+- **Ready** means every kernel at that width passed its accuracy checks on a
+  real GPU running that width, ours or a user's. 8, 16, 32 and 64 can be checked
+  here, so they become defaults without waiting for each card. Width 4 and the
+  route without subgroups on hardware that needs it stay opt-in until someone
+  runs them: the refusal names the setting to try (S14, S15).
+- **A measurement beats the match.** Where another width is faster on a card, a
+  row in `table.toml` sets it, as for any parameter. On the Xe1, which we can
+  measure, a kernel moves from 32 to 16 with its A/B at both ends of the context
+  range; one that loses keeps 32 by a row.
+- **Support first, then tuning (owner, 2026-12-22).** These slices make every
+  width correct. After that, changing a kernel family's subgroup width or
+  workgroup size on a card is a tuning change only: a parameter per family,
+  tried with `INFR_TUNE` or a tuning file and kept as a row, with no shader edit
+  and no rebuild.
 - **New kernels are born with it:** plan 16's float kernels use S3's mechanism.
 
 ## 0. Constraints from the toolchain
@@ -354,17 +368,24 @@ Each is green on Linux and Windows CI and needs no macOS verification.
 | S12 | Class 5b in batches, as Intel or NVIDIA numbers ask for it                                                                                                                                      | parity; perf guard                                                                                                          |
 
 **S14: devices only 4, 8 or 16 wide.** Once S6, S7 and S11 are in,
-`caps::subgroup_mode` accepts them under an opt-in width setting beside
-`force_wave64`, which also forces a narrower width on a device that has it.
-Checks: the whole tolerance gate on the Xe1 forced to 8 and to 16, and a CPU
-test that every kernel a model can reach resolves to a build on a fixture of
-each width.
+`caps::subgroup_mode` accepts them: 8 and 16 by default once S16's condition
+holds, with a line at start that the card's class is untested, and 4 under an
+opt-in width setting. That setting, beside `force_wave64`, also forces a
+narrower width on a device that has it. Checks: the whole tolerance gate on the
+Xe1 forced to 8 and to 16, and a CPU test that every kernel a model can reach
+resolves to a build on a fixture of each width.
 
 **S15: no usable subgroup.** A route of kernels without subgroup operations
 (class 5, plus shared-memory reductions for what has none) for width 1, for a
 device without subgroup size control and for one without the arithmetic
-operations. Checks: the tolerance gate with the operations masked off. Opt-in,
-as S14.
+operations. Checks: the tolerance gate with the operations masked off. Opt-in
+until a device that needs it has run it.
+
+**S16: defaults that match the hardware**, by the rule in "Every subgroup
+width". Checks: a test over the device fixtures that names the width each kernel
+family resolves to; the tolerance gate on each of our GPUs whose default moves;
+the A/B on the Xe1. RDNA and NVIDIA already run 32, so their fixtures must not
+change.
 
 Class 4 gets no slice: its tile shapes stay builds, and the host's choice among
 them becomes a variant parameter in the table (S1, S10).

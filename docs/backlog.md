@@ -40,8 +40,9 @@ item; a lower tier does not wait for every item above it.
    `B-F16-GEMV-STRUCTURE` S1; the full float kernel lineup for GPUs without fast
    int8 (plan 16, S1 and S3 to S6: full coverage, no benchmark here, then the RX
    580's owner tests it; owner, 2026-12-22), and every subgroup width (plan 10,
-   S3 first, since plan 16's kernels build on it; each off until tested on real
-   hardware; owner, 2026-12-22); the `PTQ1_0` and `Q1_0` int8 tiers
+   S3 first, since plan 16's kernels build on it; the width that matches the
+   hardware becomes the default once it has passed its accuracy checks on a GPU
+   running it; owner, 2026-12-22); the `PTQ1_0` and `Q1_0` int8 tiers
    (`B-BONSAI-GPU-OPT`, Slice E); the short Bonsai turns on the Xe1
    (`B-XE1-MX550-BEAT-LLAMA`, Slice 17).
 4. **Smaller or unproven gains:** `B-ACT-RETAIN-WDDM`; plan 46's S0;

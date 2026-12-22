@@ -424,9 +424,14 @@ past these limits.
 - **Functions:** a long function is split at its steps, whatever the size of its
   file. A match over `Op` with arms that share state gets a context struct
   first.
-- **Shaders:** a `.comp` kernel that grows variants by `#ifdef` until a reader
-  cannot follow one build is split into its own kernels, with the shared code in
-  a `<topic>.glsl` include.
+- **Shaders:** variants of one kernel share one body, built with defines
+  (`-DINT8`), never as copied files: copies drift, and a fix lands in one and
+  not the other. An experimental variant does too, with its own `exp_` names and
+  its own `.glsl` include for what only it uses. A change aimed at one variant
+  shows that every other build of that body compiles to the same SPIR-V, or
+  passes that build's accuracy checks. A body is split only once a reader cannot
+  follow one build through its `#ifdef`s, with the shared code moved into a
+  `<topic>.glsl` include, not duplicated.
 - **New code lands in the module it belongs to.** A change that would push a
   file past these limits, or add a new responsibility to it, puts the new code
   in a module of its own; a reviewer sends it back like any other nit.

@@ -36,6 +36,8 @@ pub(crate) use choose::{
 use exec::*;
 pub(crate) use exec::{decode_replay_ready, execute, execute_chain, MAX_INFLIGHT};
 use linear_route::*;
+#[cfg(test)]
+use lower::norm_rope::QK_NORM_ROPE_MAX_HD;
 use paged_moe::*;
 use replay::*;
 
@@ -755,12 +757,6 @@ pub(crate) const MLA_MAX_KEY_LEN: u32 = 576;
 /// MIRRORS `#define MLA_MAX_KV_LORA_RANK` in `shaders/mla.comp`; see [`MLA_MAX_KEY_LEN`].
 pub(crate) const MLA_MAX_KV_LORA_RANK: u32 = 512;
 
-/// Capacity of the `shared float xs[]` head buffer in `qk_norm_rope.comp` and
-/// `qk_norm_rope_interleaved.comp`. MIRRORS their `#define QK_NORM_ROPE_MAX_HD`; the
-/// `Op::QkNormRope` arm of [`lower_op`] refuses a wider head, and `qk_norm_rope_bound_matches_host`
-/// fails if the two drift.
-pub(crate) const QK_NORM_ROPE_MAX_HD: u32 = 512;
-
 /// Widest head the scalar `attn_kv.comp` family serves: its `q_sh` shared array, and the
 /// `acc` dims its 64 threads each own. MIRRORS its `#define ATTN_KV_MAX_HD`; the `Op::Attention`
 /// arm of [`lower_op`] refuses a wider head on the compressed-segment route, and
@@ -775,16 +771,6 @@ const DN_MAX_KD: usize = 128;
 /// The f16 coopmat fragment K extent `deltanet_prep.comp` steps the key head by — the chunked-
 /// split path needs `head_k` to be a whole number of them. MIRRORS its `#define DN_PREP_KSTEP`.
 const DN_PREP_KSTEP: usize = 16;
-
-/// Can `cache` be a sliding-window RING — fewer rows than positions, written at `pos % rows`? The
-/// runner ring-sizes only caches a sliding-window attention reads (`kv_ring_wanted`), so a cache
-/// no `AttnMask::SlidingWindow` `Op::Attention` reads is always full-context.
-fn may_be_ring_cache(graph: &Graph, cache: TensorId) -> bool {
-    graph.ops.iter().any(|op| {
-        matches!(op, Op::Attention { k_cache, v_cache, mask: AttnMask::SlidingWindow(_), .. }
-            if *k_cache == cache || *v_cache == cache)
-    })
-}
 
 /// What one `lower_op` call works on besides the op itself: the arms share it.
 struct LowerCtx<'a, 'r> {
@@ -870,6 +856,17 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::Softcap { .. } => return lower::misc::softcap(cx, op),
         Op::EmbedGather { .. } => return lower::misc::embed_gather(cx, op),
         Op::GatherI32 { .. } => return lower::misc::gather_i32(cx, op),
+        Op::RmsNorm { .. } => return lower::norm_rope::rmsnorm(cx, op),
+        Op::RmsNormAdd { .. } => return lower::norm_rope::rmsnorm_add(cx, op),
+        Op::LayerNorm { .. } => return lower::norm_rope::layernorm(cx, op),
+        Op::Softmax { .. } => return lower::norm_rope::softmax(cx, op),
+        Op::QkNormRope { .. } => return lower::norm_rope::qk_norm_rope(cx, op),
+        Op::Rope { .. } => return lower::norm_rope::rope(cx, op),
+        Op::QkNorm { .. } => return lower::norm_rope::qk_norm(cx, op),
+        Op::GatedRmsNorm { .. } => return lower::norm_rope::gated_rmsnorm(cx, op),
+        Op::HyperConnectMix { .. } => return lower::norm_rope::hyper_connect_mix(cx, op),
+        Op::HyperConnectPre { .. } => return lower::norm_rope::hyper_connect_pre(cx, op),
+        Op::HyperConnectPost { .. } => return lower::norm_rope::hyper_connect_post(cx, op),
         _ => {}
     }
     let r = cx.resolver();
@@ -878,7 +875,6 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         graph,
         op_idx,
         rec,
-        fused_kv_write,
         fused_add,
         mode,
         live_kv_len,
@@ -890,76 +886,6 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         ..
     } = cx;
     match op {
-        Op::RmsNorm {
-            x,
-            weight,
-            dst,
-            rows,
-            dim,
-            eps,
-        } => {
-            rec.rmsnorm(
-                r(*x)?,
-                r(*weight)?,
-                r(*dst)?,
-                *rows as usize,
-                *dim as usize,
-                *eps,
-            );
-        }
-        Op::RmsNormAdd {
-            x,
-            weight,
-            dst,
-            rows,
-            dim,
-            eps,
-        } => {
-            rec.rmsnorm_add(
-                r(*x)?,
-                r(*weight)?,
-                r(*dst)?,
-                *rows as usize,
-                *dim as usize,
-                *eps,
-            );
-        }
-        // Mean-centred LayerNorm (deepseek32's `indexer_k_norm`) — the family's one non-RMS norm.
-        Op::LayerNorm {
-            x,
-            weight,
-            bias,
-            dst,
-            rows,
-            dim,
-            eps,
-        } => {
-            rec.layernorm(
-                r(*x)?,
-                r(*weight)?,
-                r(*bias)?,
-                r(*dst)?,
-                *rows as usize,
-                *dim as usize,
-                *eps,
-            );
-        }
-        // Row-wise softmax over `dim` columns (diffusion-gemma's in-graph self-conditioning — see
-        // docs/models/diffusion-gemma.md's Phase-B and the reference's `dg_canvas_embed`). `scale_buf`
-        // (Some only on the DiffusionGemma denoise SC path — see its doc in `infr_core::graph`)
-        // reads the scale from a device buffer instead of the push-constant `scale` field, so this
-        // cached/replayed plan can vary the softmax temperature every step without rebuilding.
-        Op::Softmax {
-            x,
-            dst,
-            rows,
-            dim,
-            scale,
-            scale_buf,
-        } => match scale_buf {
-            Some(sb) => rec.softmax_dyn(r(*x)?, r(*sb)?, r(*dst)?, *rows as usize, *dim as usize),
-            None => rec.softmax(r(*x)?, r(*dst)?, *rows as usize, *dim as usize, *scale),
-        },
         // `dst = x · Wᵀ` — dispatch by weight dtype AND row count. Decode (m=1) uses the native
         // GEMV (or f16 GEMV). Prefill (m>1) with a native-quant weight uses the TILED coopmat GEMM
         // `matmul_native` (decode each weight element ONCE, reuse across the 64-row tile) instead
@@ -1416,380 +1342,6 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                         None => rec.store_f16_dyn(s, *params, c, n, cap_rows),
                     },
                 },
-            }
-        }
-        // Fused per-head RMSNorm + RoPE. KV-write fusion (see `infr_core::fusion::plan_kv_write`):
-        // a QkNormRope whose dst feeds an immediately-following WriteKv is redirected to write the
-        // KV cache directly at row `pos` (its WriteKv is skipped). Static uses the pos push
-        // constant + `out_base=pos`; Dynamic uses `qk_norm_rope_dyn` (pos from `params`,
-        // `out_base_mul` 1 for the cache write, 0 for Q).
-        Op::QkNormRope {
-            x,
-            weight,
-            positions,
-            dst,
-            rows,
-            n_head,
-            head_dim,
-            rope_dim,
-            theta,
-            eps,
-            freq_factors,
-            x_stride,
-            ..
-        } => {
-            // `fused` carries the WRITE ROW (already `pos % cap_rows` for an SWA ring cache — see
-            // `infr_core::fusion::plan_kv_write`); `kcap` is the fused cache's row capacity for the
-            // DYNAMIC path, where the row must be derived from the live params pos in-kernel (the
-            // ring modulo rides the same params channel as the pos itself — never a baked
-            // constant).
-            // The strided (interleaved q+gate) kernels have no frequency-factor build and the ff
-            // builds read `x` densely, so the pair has no kernel at all — refuse rather than read
-            // the wrong rows.
-            if *x_stride > 0 && freq_factors.is_some() {
-                return Err(be(
-                    "vulkan adapter: Op::QkNormRope with both x_stride and freq_factors has no \
-                     kernel — the strided builds take no frequency factors",
-                ));
-            }
-            // `qk_norm_rope.comp` stages one head in `shared float xs[QK_NORM_ROPE_MAX_HD]`.
-            if *head_dim > QK_NORM_ROPE_MAX_HD {
-                return Err(be(format!(
-                    "vulkan adapter: Op::QkNormRope head_dim {head_dim} exceeds the kernel's \
-                     {QK_NORM_ROPE_MAX_HD}-element shared head buffer"
-                )));
-            }
-            let (out_buf, fused, kcap) = if let Some(&(cache, pos)) = fused_kv_write.get(&op_idx) {
-                let row = (*n_head as usize) * (*head_dim as usize);
-                (r(cache)?, Some(pos), graph.desc(cache).numel() / row.max(1))
-            } else {
-                (r(*dst)?, None, 0)
-            };
-            // #74: fork to the BDA path ONLY when the fused K write lands in the KV cache (which
-            // exposes a device address); the un-fused Q-scratch write (Activations, no address) stays
-            // on the bound build. `out_buf` stays bound at its write slot in the `_at` method for the
-            // store→read barrier. Bit-identical to the bound dispatch.
-            let y_addr = out_buf.device_addr();
-            // The per-pair frequencies, the CPU reference's table (bit-identical angles).
-            let rf = be_.rope_freq_table(*theta, *rope_dim as usize)?;
-            match mode {
-                RopeMode::Static(rope_pos) => {
-                    let ff = match freq_factors {
-                        Some(f) => Some(r(*f)?),
-                        None => None,
-                    };
-                    if *x_stride > 0 && ff.is_none() {
-                        // Interleaved q+g buffer: read query with stride, skip CopyStrided per head.
-                        match y_addr {
-                            Some(a) => rec.qk_norm_rope_interleaved_at(
-                                r(*x)?,
-                                r(*weight)?,
-                                out_buf,
-                                a,
-                                *rows as usize,
-                                *n_head as usize,
-                                *head_dim as usize,
-                                *rope_dim as usize,
-                                *theta,
-                                &*rf,
-                                rope_pos[&positions.0],
-                                fused.unwrap_or(0),
-                                *eps,
-                                *x_stride as usize,
-                            ),
-                            None => rec.qk_norm_rope_interleaved(
-                                r(*x)?,
-                                r(*weight)?,
-                                out_buf,
-                                *rows as usize,
-                                *n_head as usize,
-                                *head_dim as usize,
-                                *rope_dim as usize,
-                                *theta,
-                                &*rf,
-                                rope_pos[&positions.0],
-                                fused.unwrap_or(0),
-                                *eps,
-                                *x_stride as usize,
-                            ),
-                        }
-                    } else {
-                        match y_addr {
-                            Some(a) => rec.qk_norm_rope_at(
-                                r(*x)?,
-                                r(*weight)?,
-                                out_buf,
-                                a,
-                                *rows as usize,
-                                *n_head as usize,
-                                *head_dim as usize,
-                                *rope_dim as usize,
-                                *theta,
-                                &*rf,
-                                rope_pos[&positions.0],
-                                fused.unwrap_or(0),
-                                *eps,
-                                ff,
-                            ),
-                            None => rec.qk_norm_rope(
-                                r(*x)?,
-                                r(*weight)?,
-                                out_buf,
-                                *rows as usize,
-                                *n_head as usize,
-                                *head_dim as usize,
-                                *rope_dim as usize,
-                                *theta,
-                                &*rf,
-                                rope_pos[&positions.0],
-                                fused.unwrap_or(0),
-                                *eps,
-                                ff,
-                            ),
-                        }
-                    } // x_stride > 0
-                }
-                RopeMode::Dynamic(params) => {
-                    // gemma4 proportional RoPE (full-attention layers): the ff divisors bind via
-                    // the `qk_norm_rope_dyn_ff` variant — pos still comes from `params`.
-                    let ff = match freq_factors {
-                        Some(f) => Some(r(*f)?),
-                        None => None,
-                    };
-                    // `out_base_mul` is the 0/1 multiplier the shader scales by pos (then internally
-                    // by nheads*hd): 1 → write cache row pos, 0 → write row 0 of the Q scratch.
-                    let out_base_mul = usize::from(fused.is_some());
-                    if *x_stride > 0 && ff.is_none() {
-                        // The interleaved `_dyn` build writes row `pos` with no ring modulo (the
-                        // plain build takes `kcap`), so a replayed fused K write into a ring cache
-                        // would land past the ring once pos outran its rows.
-                        if let Some(&(cache, _)) = fused_kv_write.get(&op_idx) {
-                            if may_be_ring_cache(graph, cache) {
-                                return Err(be(
-                                    "vulkan adapter: record-once Op::QkNormRope with x_stride \
-                                     cannot write a sliding-window ring KV cache — the \
-                                     interleaved dyn kernel has no ring row mapping",
-                                ));
-                            }
-                        }
-                        match y_addr {
-                            Some(a) => rec.qk_norm_rope_interleaved_dyn_at(
-                                r(*x)?,
-                                r(*weight)?,
-                                *params,
-                                out_buf,
-                                a,
-                                *rows as usize,
-                                *n_head as usize,
-                                *head_dim as usize,
-                                *rope_dim as usize,
-                                *theta,
-                                &*rf,
-                                out_base_mul,
-                                *eps,
-                                *x_stride as usize,
-                            ),
-                            None => rec.qk_norm_rope_interleaved_dyn(
-                                r(*x)?,
-                                r(*weight)?,
-                                *params,
-                                out_buf,
-                                *rows as usize,
-                                *n_head as usize,
-                                *head_dim as usize,
-                                *rope_dim as usize,
-                                *theta,
-                                &*rf,
-                                out_base_mul,
-                                *eps,
-                                *x_stride as usize,
-                            ),
-                        }
-                    } else {
-                        let kc = if out_base_mul > 0 { kcap } else { 0 };
-                        match y_addr {
-                            Some(a) => rec.qk_norm_rope_dyn_at(
-                                r(*x)?,
-                                r(*weight)?,
-                                *params,
-                                ff,
-                                out_buf,
-                                a,
-                                *rows as usize,
-                                *n_head as usize,
-                                *head_dim as usize,
-                                *rope_dim as usize,
-                                *theta,
-                                &*rf,
-                                out_base_mul,
-                                *eps,
-                                kc,
-                            ),
-                            None => rec.qk_norm_rope_dyn(
-                                r(*x)?,
-                                r(*weight)?,
-                                *params,
-                                ff,
-                                out_buf,
-                                *rows as usize,
-                                *n_head as usize,
-                                *head_dim as usize,
-                                *rope_dim as usize,
-                                *theta,
-                                &*rf,
-                                out_base_mul,
-                                *eps,
-                                kc,
-                            ),
-                        }
-                    } // x_stride > 0
-                }
-            }
-        }
-        // Standalone RoPE (llama: no q/k-norm; INTERLEAVED pairs — llama.cpp's ROPE_TYPE_NORM).
-        // An f16 dst takes the same fused shapes as QkNormRope: the kv_write peephole redirects
-        // the K write into the cache, and Dynamic mode replays via `rope_f16_dyn` (pos from
-        // `params`). The legacy f32 in-place form stays static-only. Every form has a
-        // freq_factors build (`rope_ff` / `rope_f16_ff` / `rope_f16_dyn_ff` and their BDA twins).
-        Op::Rope {
-            x,
-            positions,
-            dst,
-            rows,
-            n_head,
-            head_dim,
-            rope_dim,
-            theta,
-            freq_factors,
-            neox,
-            backward,
-            ..
-        } => {
-            let f16_out = matches!(graph.desc(*dst).dtype, infr_core::DType::F16);
-            // NEOX (deepseek32's indexer): only the static f32 builds carry `-DNEOX`.
-            // Dropping it silently would rotate the wrong element pairs — fluent nonsense, no
-            // error — so refuse instead.
-            if *neox && (f16_out || !matches!(mode, RopeMode::Static(_))) {
-                return Err(be(
-                    "vulkan adapter: standalone NEOX Rope unsupported on this path (f16-out / \
-                     record-once decode have no -DNEOX kernel build)",
-                ));
-            }
-            // Same for BACKWARD (deepseek4's attention-output de-rope, `Op::Rope::backward`):
-            // only the static f32 NORM builds carry `-DBACKWARD`. A dropped sign is the same class
-            // of silent-wrong-numbers as a dropped pairing, so refuse.
-            if *backward && (f16_out || *neox || !matches!(mode, RopeMode::Static(_))) {
-                return Err(be(
-                    "vulkan adapter: backward (de-)Rope unsupported on this path (f16-out / NEOX / \
-                     record-once decode have no -DBACKWARD kernel build)",
-                ));
-            }
-            let ff = freq_factors.map(r).transpose()?;
-            let (out_buf, fused) = if let Some(&(cache, pos)) = fused_kv_write.get(&op_idx) {
-                (r(cache)?, Some(pos))
-            } else {
-                (r(*dst)?, None)
-            };
-            // #74: fork to the BDA path when the fused K write lands in the KV cache (device address
-            // present); the un-fused Q-scratch write stays bound. `out_buf` stays bound at its write
-            // slot in the `_at` method for the store→read barrier.
-            let y_addr = out_buf.device_addr();
-            // The per-pair frequencies, the CPU reference's table (bit-identical angles).
-            let rf = be_.rope_freq_table(*theta, *rope_dim as usize)?;
-            match mode {
-                RopeMode::Static(rope_pos) => {
-                    if f16_out {
-                        match y_addr {
-                            Some(a) => rec.rope_f16_at(
-                                r(*x)?,
-                                out_buf,
-                                a,
-                                *rows as usize,
-                                *n_head as usize,
-                                *head_dim as usize,
-                                *rope_dim as usize,
-                                *theta,
-                                &*rf,
-                                rope_pos[&positions.0],
-                                fused.unwrap_or(0),
-                                ff,
-                            ),
-                            None => rec.rope_f16(
-                                r(*x)?,
-                                out_buf,
-                                *rows as usize,
-                                *n_head as usize,
-                                *head_dim as usize,
-                                *rope_dim as usize,
-                                *theta,
-                                &*rf,
-                                rope_pos[&positions.0],
-                                fused.unwrap_or(0),
-                                ff,
-                            ),
-                        }
-                    } else {
-                        rec.rope(
-                            r(*x)?,
-                            r(*dst)?,
-                            *rows as usize,
-                            *n_head as usize,
-                            *head_dim as usize,
-                            *rope_dim as usize,
-                            *theta,
-                            &*rf,
-                            rope_pos[&positions.0],
-                            ff,
-                            *neox,
-                            *backward,
-                        );
-                    }
-                }
-                RopeMode::Dynamic(params) => {
-                    if !f16_out {
-                        return Err(be(
-                            "vulkan adapter: dynamic decode f32 in-place Rope unsupported",
-                        ));
-                    }
-                    // `rope_f16_dyn` writes row `pos` with no ring modulo, so a replayed fused K
-                    // write into a ring cache would land past the ring once pos outran its rows.
-                    if let Some(&(cache, _)) = fused_kv_write.get(&op_idx) {
-                        if may_be_ring_cache(graph, cache) {
-                            return Err(be("vulkan adapter: record-once Op::Rope cannot write a \
-                                 sliding-window ring KV cache — rope_f16_dyn has no ring row \
-                                 mapping"));
-                        }
-                    }
-                    match y_addr {
-                        Some(a) => rec.rope_f16_dyn_at(
-                            r(*x)?,
-                            *params,
-                            out_buf,
-                            a,
-                            *rows as usize,
-                            *n_head as usize,
-                            *head_dim as usize,
-                            *rope_dim as usize,
-                            *theta,
-                            &*rf,
-                            usize::from(fused.is_some()),
-                            ff,
-                        ),
-                        None => rec.rope_f16_dyn(
-                            r(*x)?,
-                            *params,
-                            out_buf,
-                            *rows as usize,
-                            *n_head as usize,
-                            *head_dim as usize,
-                            *rope_dim as usize,
-                            *theta,
-                            &*rf,
-                            usize::from(fused.is_some()),
-                            ff,
-                        ),
-                    }
-                }
             }
         }
         // GQA scaled-dot-product attention over the f16 KV cache. Dynamic mode (decode, rows==1,
@@ -2867,59 +2419,6 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                     }
                 }
             }
-        }
-        // Per-head RMSNorm == rmsnorm over rows*n_head rows of head_dim (gemma4's weightless
-        // V-norm passes a ones weight → out = x/rms; llama4's post-rope weightless Q/K L2-norm
-        // runs in-place on the f16 rope scratch — `x`'s dtype picks the f16 or f32 kernel, `w`
-        // (the ones-vector weight) stays f32 either way). `weight: None` (deepseek4's Q norm) is
-        // the genuinely weightless build with no `w` binding at all.
-        Op::QkNorm {
-            x,
-            weight,
-            dst,
-            rows,
-            n_head,
-            head_dim,
-            eps,
-            ..
-        } => {
-            let (rows_n, dim) = ((*rows * *n_head) as usize, *head_dim as usize);
-            let f16 = matches!(graph.desc(*x).dtype, infr_core::DType::F16);
-            match (weight, f16) {
-                (Some(w), true) => rec.rmsnorm_f16(r(*x)?, r(*w)?, r(*dst)?, rows_n, dim, *eps),
-                (Some(w), false) => rec.rmsnorm(r(*x)?, r(*w)?, r(*dst)?, rows_n, dim, *eps),
-                (None, false) => rec.rmsnorm_nw(r(*x)?, r(*dst)?, rows_n, dim, *eps),
-                // No -DNO_WEIGHT -DF16IO build: deepseek4's weightless Q norm runs on the f32
-                // wq_b output, and a variant nothing dispatches is a variant nothing tests.
-                (None, true) => {
-                    return Err(be(
-                        "vulkan adapter: Op::QkNorm { weight: None } over an f16 x has no kernel \
-                         — the weightless per-head RMSNorm is built f32-only (rmsnorm_nw)",
-                    ));
-                }
-            }
-        }
-        // Fused per-head RMSNorm + SiLU gate multiply (qwen35 DeltaNet z-gate) — one dispatch
-        // instead of QkNorm→GatedAct's two, removing the read-after-write barrier between them.
-        Op::GatedRmsNorm {
-            x,
-            weight,
-            gate,
-            dst,
-            rows,
-            n_head,
-            head_dim,
-            eps,
-        } => {
-            rec.rmsnorm_gate(
-                r(*x)?,
-                r(*weight)?,
-                r(*gate)?,
-                r(*dst)?,
-                (*rows * *n_head) as usize,
-                *head_dim as usize,
-                *eps,
-            );
         }
         // Qwen3-Next SSM: depthwise causal conv + SiLU (rolling conv `state` mutated in place).
         Op::Conv1dSilu {
@@ -4318,73 +3817,6 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
             }
             rec.topk_mask(r(*idx)?, r(*dst)?, *rows, *kv_len, *top_k);
         }
-        Op::HyperConnectMix {
-            mixes,
-            scale,
-            base,
-            pre,
-            gates,
-            rows,
-            hc,
-            eps,
-            n_iter,
-        } => {
-            hyper_check_hc(*hc, "vulkan Op::HyperConnectMix")?;
-            if *n_iter < 1 {
-                return Err(be(format!(
-                    "vulkan Op::HyperConnectMix: n_iter {n_iter} — Sinkhorn runs at least one \
-                     normalisation over src"
-                )));
-            }
-            let g = match gates {
-                Some(infr_core::graph::HyperGates { post, comb }) => Some((r(*post)?, r(*comb)?)),
-                None => None,
-            };
-            rec.hyper_mix(
-                r(*mixes)?,
-                r(*scale)?,
-                r(*base)?,
-                r(*pre)?,
-                g,
-                *rows,
-                *hc,
-                *eps,
-                *n_iter,
-            );
-        }
-        Op::HyperConnectPre {
-            x,
-            weights,
-            dst,
-            rows,
-            hc,
-            n_embd,
-        } => {
-            hyper_check_hc(*hc, "vulkan Op::HyperConnectPre")?;
-            rec.hyper_pre(r(*x)?, r(*weights)?, r(*dst)?, *rows, *hc, *n_embd);
-        }
-        Op::HyperConnectPost {
-            x,
-            residual,
-            post,
-            comb,
-            dst,
-            rows,
-            hc,
-            n_embd,
-        } => {
-            hyper_check_hc(*hc, "vulkan Op::HyperConnectPost")?;
-            rec.hyper_post(
-                r(*x)?,
-                r(*residual)?,
-                r(*post)?,
-                r(*comb)?,
-                r(*dst)?,
-                *rows,
-                *hc,
-                *n_embd,
-            );
-        }
         Op::CompressPool {
             values,
             scores,
@@ -4458,22 +3890,18 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         | Op::GatedActFused { .. }
         | Op::Softcap { .. }
         | Op::EmbedGather { .. }
-        | Op::GatherI32 { .. } => unreachable!(),
-    }
-    Ok(())
-}
-
-/// Refuse a stream count wider than the fixed-size private array `hyper_mix.comp` holds a token's
-/// mixing matrix in. The kernel cannot bounds-check itself — an out-of-range private-array write
-/// is undefined — so the refusal has to happen here, before the dispatch.
-fn hyper_check_hc(hc: u32, what: &str) -> Result<()> {
-    let max = infr_core::graph::HYPER_CONNECT_MAX_MULT;
-    if hc < 1 || hc > max {
-        return Err(be(format!(
-            "{what}: hc_mult {hc} outside the supported 1..={max} (every shipped DeepSeek V4 \
-             config uses 4; hyper_mix.comp holds a token's whole hc*hc matrix in a private array \
-             of HC_MAX*HC_MAX floats)"
-        )));
+        | Op::GatherI32 { .. }
+        | Op::RmsNorm { .. }
+        | Op::RmsNormAdd { .. }
+        | Op::LayerNorm { .. }
+        | Op::Softmax { .. }
+        | Op::QkNormRope { .. }
+        | Op::Rope { .. }
+        | Op::QkNorm { .. }
+        | Op::GatedRmsNorm { .. }
+        | Op::HyperConnectMix { .. }
+        | Op::HyperConnectPre { .. }
+        | Op::HyperConnectPost { .. } => unreachable!(),
     }
     Ok(())
 }

@@ -1119,6 +1119,7 @@ fn every_f16_rounding_kv_read_is_declared() {
         let code = line.split("//").next().unwrap_or("");
         let head = code
             .strip_prefix("    pub(crate) fn ")
+            .or_else(|| code.strip_prefix("    pub(super) fn "))
             .or_else(|| code.strip_prefix("    pub fn "))
             .or_else(|| code.strip_prefix("    fn "));
         if let Some(h) = head {
@@ -1209,6 +1210,7 @@ fn every_recorder_dispatch_is_marked() {
             let code = line.split("//").next().unwrap_or("");
             let head = code
                 .strip_prefix("    pub(crate) fn ")
+                .or_else(|| code.strip_prefix("    pub(super) fn "))
                 .or_else(|| code.strip_prefix("    pub fn "))
                 .or_else(|| code.strip_prefix("    fn "));
             if let Some(h) = head {

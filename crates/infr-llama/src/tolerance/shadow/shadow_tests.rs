@@ -1030,25 +1030,42 @@ fn linears_report(prefill: &[Act], decode: &[Act], extra: &[DispatchTag]) -> Pre
     PrecisionReport::from_tags(&tags, &[], &[])
 }
 
+/// Every [`MathClass`], finest first.
+const MATH_CLASSES: [MathClass; 5] = [
+    MathClass::F32,
+    MathClass::F16Operand,
+    MathClass::Bf16Operand,
+    MathClass::Int8,
+    MathClass::Fp8,
+];
+
 #[test]
 fn the_class_of_a_compute_type_never_gets_finer_as_the_type_gets_coarser() {
-    let math = [
-        MathClass::F32,
-        MathClass::F16Operand,
-        MathClass::Bf16Operand,
-        MathClass::Int8,
-        MathClass::Fp8,
-    ];
     // With `shadow_floors_cover_every_class_and_phase`, this is what makes the finest type of a
     // mix the one with the strictest bound on every metric.
     for kv_quant in [false, true] {
-        for pair in math.windows(2) {
+        for pair in MATH_CLASSES.windows(2) {
             assert!(
                 ShadowClass::from_math_and_kv(pair[0], kv_quant)
                     <= ShadowClass::from_math_and_kv(pair[1], kv_quant),
                 "{pair:?} kv_quant={kv_quant}"
             );
         }
+    }
+}
+
+/// The premise of [`ShadowClass::phase_takes_order_floor`] asking nothing of a mix's own types.
+#[test]
+fn every_class_finer_than_one_that_takes_the_order_floor_takes_it_too() {
+    for kv_quant in [false, true] {
+        let takes: Vec<bool> = MATH_CLASSES
+            .iter()
+            .map(|&m| ShadowClass::from_math_and_kv(m, kv_quant).takes_order_floor(kv_quant))
+            .collect();
+        assert!(
+            takes.windows(2).all(|pair| pair[0] || !pair[1]),
+            "kv_quant={kv_quant}: {takes:?}"
+        );
     }
 }
 
@@ -1543,6 +1560,21 @@ fn a_routing_line_names_both_margins_only_when_they_differ() {
     let one = linears_report(&[int8], &[int8], &[]);
     let log = routing_verdict(&one, 9, 0..20, 10).format_lines("gpu prompt 0");
     assert!(log.contains("near=1.2500e-1, widest="), "{log}");
+
+    // The failure of a counted flip names the margins the same way.
+    let failure = "routing: the router selects other experts at position/layer (reference margin) \
+                   9/0 (8.000e-2), each over";
+    assert_eq!(
+        routing_verdict(&split, 9, 0..20, 10).reasons(),
+        [format!(
+            "{failure} its position's near tie (2.5000e-2 before position 10, 1.2500e-1 from it)"
+        )]
+    );
+    let f32_only = linears_report(&[Act::F32], &[Act::F32], &[]);
+    assert_eq!(
+        routing_verdict(&f32_only, 9, 0..20, 10).reasons(),
+        [format!("{failure} the 2.500e-2 near tie")]
+    );
 }
 
 /// The split is a position, not a row index: a run whose rows start at position 5 changes margins
@@ -1612,4 +1644,12 @@ fn a_routing_failure_measures_the_widest_flip_that_was_counted() {
         })
         .collect();
     assert_eq!(measured, [0.0625]);
+}
+
+#[test]
+#[should_panic(expected = "the report names one routing margin")]
+fn a_routing_score_with_two_margins_has_no_one_line_report() {
+    let report = linears_report(&[Act::F32, int8_act()], &[int8_act()], &[]);
+    let positions: Vec<usize> = (0..20).collect();
+    let _ = route_score(&report, 4, &positions, 10).report();
 }

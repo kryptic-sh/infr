@@ -504,9 +504,8 @@ name or model name:
   count as types present. The mix is not a failure: it is printed once per
   prompt and phase with its types and kernels (the owner's decision, 2026-12-22:
   "allow a mix that's accurate enough"). The offset still scales the bound, and
-  the order floor applies only when every type present takes it and so does the
-  class the phase would be judged in unmixed (a decode's includes the prefill's,
-  so an `FP8` or quantized-KV class it inherits still takes no floor).
+  the order floor applies to a mixed phase exactly when it would unmixed, by the
+  class it would be judged in then (a decode's includes the prefill's).
 - On routed-expert models the routing near-tie share is per phase, split where
   the logit rows' decode starts (`shadow::route_score`). The positions of a
   phase that mixes take the strictest share among that phase's own types. The
@@ -752,9 +751,8 @@ prompt 2 (3 rows) on llama32-1b.
 The floor depends on the emulated runs alone, never the GPU run, so a GPU defect
 cannot raise its own limit; it only raises a row's limit, never lowers the
 bound. `kl_mean`, top-1 and routing are not changed, and a mixed phase takes the
-floor only when every type in it does and so does the class it would be judged
-in unmixed. A known defect's `max_measured` is held to the largest KL among the
-failing rows.
+floor exactly when it would unmixed. A known defect's `max_measured` is held to
+the largest KL among the failing rows.
 
 Recorded 2026-12-13, as each machine re-judged its Int8 `kl_max` known-defect
 entries once the Int8 floor landed:

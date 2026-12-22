@@ -9174,11 +9174,11 @@ on a cell nobody entered. Audit them and fix or enter what they report.
 `gpu_seam_tolerance_exl3_qwen3` owes a run on both switched cards (Xe1, MX550),
 then on the RX 7900 XTX. On the switched cards a run with no prompt emulated and
 scored fails; on the XTX read the shadow verdicts, which are only logged there.
-The deep cases (`gpu_deep_tolerance_*`) have no shadow sweep there either, and
-check no known defects: a deep defect needs a depth-scoped entry, which the
-table cannot express yet. Each unexpected cell is fixed or entered, and an entry
-for a deep run has to be scoped to depth, because the short-prompt entries
-excuse nothing there. The `gpu_planted_*` and
+The deep cases (`gpu_deep_tolerance_*`) have no shadow sweep on the switched
+cards, and check no known defects: a deep defect needs a depth-scoped entry,
+which the table cannot express yet. Each unexpected cell is fixed or entered,
+and an entry for a deep run has to be scoped to depth, because the short-prompt
+entries excuse nothing there. The `gpu_planted_*` and
 `gpu_seam_tolerance_goes_red_on_a_scaled_weight` tests are owed a run on both,
 to show the shadow gate catches what the rows did.
 

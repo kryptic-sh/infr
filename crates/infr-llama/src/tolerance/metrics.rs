@@ -790,19 +790,20 @@ impl RouteScore {
         )]
     }
 
-    /// One line for a test log.
+    /// One line for a test log, for a score with one margin.
+    ///
+    /// # Panics
+    ///
+    /// On a score with two margins, whose line would name only the first.
     pub fn report(&self) -> String {
-        let near = match self.later {
-            Some(_) => format!("near tie of its position ({})", self.margins()),
-            None => format!("{:.3e} near tie", self.near_tie),
-        };
+        assert!(self.later.is_none(), "the report names one routing margin");
         format!(
-            "  routing        {} of {} selections differ ({} over the {}, the widest \
+            "  routing        {} of {} selections differ ({} over the {:.3e} near tie, the widest \
              at {:.3e}); {} of the reference's clear it, its narrowest at {:.3e}\n",
             self.flips.len(),
             self.calls,
             self.misses.len(),
-            near,
+            self.near_tie,
             self.widest_flip(),
             self.scored,
             self.narrowest,

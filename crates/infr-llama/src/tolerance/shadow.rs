@@ -172,16 +172,14 @@ impl ShadowClass {
 
     /// [`takes_order_floor`](Self::takes_order_floor) for `phase` of `report`.
     ///
-    /// The floor raises a row's limit, so a mix must not win one. A phase that mixes takes it
-    /// only when the class of every type of its own Linears does and so does the class it would
-    /// be judged in unmixed: a decode's own types say nothing of an `FP8` or quantized-KV class
-    /// it inherits from the prefill, nor a prefill's Linears of its attention's.
+    /// The floor raises a row's limit, so a mix must not win one: a phase that mixes takes it
+    /// exactly when it would unmixed, by the class it would be judged in then. No type of the mix
+    /// refuses it in that case, since each is that class or a finer one and every class finer
+    /// than one that takes the floor takes it too.
     pub fn phase_takes_order_floor(report: &PrecisionReport, phase: OffsetPhase) -> bool {
         let (_, kv_quant) = Self::compute_and_kv(report, phase);
-        let takes = |compute| Self::from_math_and_kv(compute, kv_quant).takes_order_floor(kv_quant);
-        let own = own_math(report, phase);
-        takes(Self::unmixed_compute(report, phase))
-            && (!own.mixed() || own.linear.iter().all(|m| takes(m.class())))
+        Self::from_math_and_kv(Self::unmixed_compute(report, phase), kv_quant)
+            .takes_order_floor(kv_quant)
     }
 
     /// Whether any phase of `report` [takes the order floor](Self::phase_takes_order_floor): when

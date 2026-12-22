@@ -3753,6 +3753,34 @@ comment-only edits.
 Open: diagnose why the `q8_0` tensors take the F32 `native_q8_0` GEMV in
 prefill, then route them int8 or add the entry.
 
+### B-RDNA4-RADV-QWEN3-PREFILL-MIXED — Qwen3-0.6B prefill mixes data types on the RX 9060 XT, only logged today (2026-12-22)
+
+`gpu_seam_tolerance_qwen3` on the RX 9060 XT (RADV, Mesa 26.3.1, default tuning)
+logs four `UNEXPECTED` shadow verdicts, "mixed Linear data types", all in the
+prefill of `Qwen3-0.6B-Q4_K_M.gguf`:
+
+- `gpu` and `gpu-ub32`, prompt 0 (12 tokens): the F16-operand
+  `native_gemm_warp_q6k_n128_ag_bm16_fa` beside the Int8/b32
+  `native_mmv_mrow_q4k_m16` and `native_mmv_mrow_q6k_m16`. The XTX shows the
+  same pattern (`B-INT8-FLOOR-GPU-SPREAD`, its last paragraph).
+- `gpu-ub32`, prompt 1: F32 `native_q4k_rm2_reg` and `native_q4k_rm2_reg_res`,
+  F16-operand `native_gemm_warp_q4k_sk_ag_fa`, `native_gemm_warp_q6k_n128_ag_fa`
+  and `native_gemm_warp_q6k_sk_ag_fa`, and Int8/b32 `native_mmv_mrow_q6k_m4_res`
+  and `native_mmv_mrow_q6k_o4_m4`.
+- `gpu-float-ub32`, prompt 1: F32 `native_q4k_rm2_reg`,
+  `native_q4k_rm2_reg_res`, `native_q6k`, `native_q6k_res` and `native_q6k_rm2`
+  beside the same three F16-operand GEMMs.
+
+The lines are identical at `72848e70` and `d74f845f`, before and after plan 43
+M4. The test passes its bounds; under `GateMode::TableWithShadow` these lines do
+not fail it. On prompt 1 the mix probably comes from the short last chunk, as in
+`B-PRECISION-MIXED`; that was not traced here.
+
+To do, before RDNA4 RADV is switched (`B-PLAN23-S9-SWITCH-OVER`), since an
+unscored phase then fails: route each phase to one data type, or enter each cell
+as a known defect. The card's other models have mixed phases too
+(`docs/testing/gpu-tolerance.md`, "Mixed phases, by model").
+
 ### B-EXP-KQ-WARP-INT8 — make the experimental int8 `kq_warp` GEMV worth turning on (2026-12-22)
 
 `gemv.kq_warp_act = exp_int8` (the `exp_native_gemv_kq_warp_i8_*` and

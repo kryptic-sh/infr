@@ -230,11 +230,10 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   runner's stable through the file.
 - **Checks and what runs them.** The `linux` job's `rust-checks` runs `audit`
   (`cargo audit`) and `machete` (`cargo machete`) at the actions' default
-  versions, and `cron.yml`'s `deny` runs `kryptic-sh/actions/cargo-deny` at
-  `0.19.7`, the version `deny.toml`'s gates were written against (the action's
-  own default is newer); `rust-checks`' own `deny` is off in `ci.yml`. All
-  install a prebuilt binary. A dependency that only a macro's expansion names
-  (`infr-prof-rt`, through `#[infr_prof::instrument]`) is listed under
+  versions, and `cron.yml`'s `deny` runs `kryptic-sh/actions/cargo-deny` at the
+  action's default version too; `rust-checks`' own `deny` is off in `ci.yml`.
+  All install a prebuilt binary. A dependency that only a macro's expansion
+  names (`infr-prof-rt`, through `#[infr_prof::instrument]`) is listed under
   `[package.metadata.cargo-machete]` in its manifest with the reason.
 - **`ci-verdict` is the run's one verdict.** It needs every check job of
   `ci.yml` (`linux`, `windows`, `macos` and `dist`'s legs are in), runs

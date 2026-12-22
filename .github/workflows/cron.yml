@@ -48,13 +48,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Pinned: `deny.toml`'s gates were written and verified against this
-      # version, and cargo-deny changes what its checks mean between minors, so
-      # the action's own default version is not used. The action installs a
-      # prebuilt binary and runs `cargo deny --all-features check`.
+      # Runs the cargo-deny version the pinned action commit below defaults to,
+      # not a version pinned here, so it changes when that commit is bumped. The
+      # action installs a prebuilt binary and runs
+      # `cargo deny --all-features check`.
       - uses: kryptic-sh/actions/cargo-deny@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
-        with:
-          version: 0.19.7
 
   # Miri: the undefined-behaviour interpreter, over the one part of this tree it
   # can actually reach.

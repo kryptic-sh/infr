@@ -18,6 +18,9 @@ db-urls = ["https://github.com/RustSec/advisory-db"]
 # wrong response. Nothing in `Cargo.lock` is yanked today, so this is green on
 # arrival.
 yanked = "deny"
+# Keeps transitive `unmaintained` crates gated, as the header promises: since
+# cargo-deny 0.22 the default only covers direct dependencies of the workspace.
+unmaintained = "all"
 # Each entry is a advisory with NO safe upgrade available — both are
 # `unmaintained`, not vulnerabilities, and both arrive through a dependency we
 # do not choose. Anything else, including a new advisory against either crate,

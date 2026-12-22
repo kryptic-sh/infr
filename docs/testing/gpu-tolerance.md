@@ -11,6 +11,11 @@ one place, `infr_llama::tolerance::table::TABLE`
 
 ## The comparison
 
+**Which limits bind.** A run is held to its model's `TABLE` or `DEEP_TABLE` row,
+except on a switched card (`tolerance::switch_over`), where the emulated
+reference's shadow gate replaces the row ("The emulated reference", "Two gate
+modes").
+
 **Teacher forcing.** The CPU reference backend (`kernels.cpu.reference`:
 quantized weights decoded to f32 and dotted in f32, no int8 activations) runs a
 prompt greedily for `N_DECODE` tokens. The backend under test is then fed the
@@ -455,8 +460,9 @@ other formats' whole-model distances show), are in
 `docs/internals/cpu-activations.md`, "The emulated reference of production".
 
 **In the gate** (plan 23 S3d and S7). `gate::check_cached` (so the
-`gpu_seam_tolerance_*` tests and `infr tune check`) sets `Comparison::emulated`,
-and for each GPU run it makes the emulated reference of that run's own report
+`gpu_seam_tolerance_*` tests and `infr tune check`) sets `Comparison::emulated`
+(on a switched card the emulated runs are made whatever it says), and for each
+GPU run it makes the emulated reference of that run's own report
 (`Reference::emulated_outcome`), forced along the same tokens, routing and KV
 format pair as the f32 reference and built to the run's graph shape. It scores
 two pairs: the GPU against the emulated reference
@@ -833,22 +839,43 @@ share margin `route_near_tie_share / n_experts` (also held to `MIN_TOP1_SCORED`
 anti-vacuity). Structured results live on `RunOutcome::shadow`
 (`Option<ShadowRunOutcome>`).
 
-Two gate modes (`gate::GateMode`) control whether shadow failures affect the
-test verdict:
+Two gate modes (`gate::GateMode`) and the card control whether shadow failures
+affect the test verdict.
 
-- `GateMode::TableWithShadow` (normal runs): evaluates and logs every shadow
-  check beside today's `TABLE` rows. On a device switched over (plan 23 S9,
-  `tolerance::switch_over::SWITCHED_DEVICES`: an integrated Intel Xe1 under Mesa
-  ANV, and the NVIDIA MX550 by its device id under the proprietary driver, both
-  without 16x16x16 f16 cooperative matrices; every other card, Arc Alchemist and
-  other pre-Turing NVIDIA cards among them, stays advisory until swept) the
-  shadow gate binds too: an unexpected shadow failure, `NotEmulated` refusal or
-  `MIN_TOP1_SCORED` vacuity of a run whose known defects are checked joins
-  `Evaluation::failures`, so the tolerance tests and `infr tune check` both fail
-  on it. On every other device, and for deep cases, shadow failures are only
+**Switched cards** (plan 23 S9, `tolerance::switch_over::SWITCHED_DEVICES`): an
+integrated Intel Xe1 under Mesa ANV, and the NVIDIA MX550 by its device id under
+the proprietary driver, both without 16x16x16 f16 cooperative matrices. Every
+other card, Arc Alchemist and other pre-Turing NVIDIA cards among them, is
+unswitched until swept. The owner's decision (2026-12-22): "On a card that has
+switched to the new checks, the old limits should stop counting, only the new
+style limits should be adhered to." So on a switched card, in either mode:
+
+- No limit of `TABLE` or `DEEP_TABLE` fails a run: not the KL, logit, cosine,
+  rank and top-1 limits of any phase, not the routing near-tie misses, not the
+  vacuity counts at the row's margins. All are measured and logged as elsewhere,
+  and marked as not binding (the log, `RunOutcome::row_binds`, `Check::binding`,
+  `infr tune check`'s text and JSON). `row_binds` and `binding` are also `false`
+  under `GateMode::Emulated` on every card: a limit that cannot fail the run is
+  never marked as binding.
+- The shadow gate holds every run, deep cases included, also for a comparison
+  that asked for no emulated run.
+- What it cannot score fails unless a known-defect entry accounts for it: a
+  refused emulation, a mixed phase, a run with no precision report, a run that
+  reached no emulated verdict, a vacuous phase. Deep cases check no known
+  defects, so there every one of these fails.
+- The shadow gate has no counterpart of the row's `topk_cos_min`,
+  `logit_dev_max` and `rank_max`: on a switched card nothing bounds them.
+- Harness faults (a row that cannot be scored, a non-finite logit, a table row
+  that does not fit the run, a reference's prefill rows against the case) and
+  the whole greedy check, its token rule included, bind as on every card.
+
+On an unswitched card:
+
+- `GateMode::TableWithShadow` (normal runs): holds the run to its row, and
+  evaluates and logs every shadow check beside it; shadow failures are only
   logged. Real shadow failures and `NotEmulated` gaps on RX 7900 XTX and Raphael
-  iGPU under RADV, and on the Intel Xe1 (ANV) and NVIDIA MX550, are recorded in
-  "Shadow sweeps by device" below.
+  iGPU under RADV, and, from before they switched, on the Intel Xe1 (ANV) and
+  NVIDIA MX550, are recorded in "Shadow sweeps by device" below.
 - `GateMode::Emulated` (selected automatically by `gate::check_cached` when
   `rope.scaling != RopeScaling::File`, i.e., opt-in YaRN): holds the run
   directly to the S7 shadow gate instead of `TABLE` rows. Any unexpected KL,
@@ -889,8 +916,8 @@ unknown), and a narrow `DefectMatch` predicate naming its open `docs/backlog.md`
 
 Under `GateMode::TableWithShadow`, `forced::settle` fails on harness, bound and
 stale known-defect failures on every device. An `UNEXPECTED` shadow line fails
-it only on a switched device (above), where the line is among those failures;
-elsewhere, and for deep cases, it is logged, not failed.
+it only on a switched card (above), where the line is among those failures;
+elsewhere it is logged, not failed.
 
 Every run's `ShadowRunOutcome::known_defects` (`KnownDefectReport`) partitions
 shadow findings into `matched_known` (logged as `known, <backlog> (<id>)`),
@@ -909,26 +936,28 @@ Any failure of the emulated run that is not an `EmulatedOutcome::NotEmulated`
 refusal still fails the evaluation, `gate::check_cached` and `infr tune check`
 (exit status 1, nothing scored): a cache I/O error, a `verify` or canary
 mismatch on an emulated entry, a defect in the CPU run, or a run that cannot be
-scored. A run the emulation cannot reproduce keeps today's rows (in
-`TableWithShadow`) and logs
-`no emulated reference, the f32 reference's rows above stand alone: <why>`, held
-in `RunOutcome::emulated` as `EmulatedOutcome::NotEmulated`: no report (Metal),
-a report `Emulation::from_report` refuses (an op declaring two precisions in one
-forward, FP8), a deep case, or an op the table refuses when the CPU reaches it
-(`EmulationRefused`, which the CPU backend records and the run returns as that
-type — for example EXL3 where Vulkan `Native` builds a Hadamard-rotated graph
-and the CPU reference builds `DenseF32`). The emulated run goes through the
-reference cache like any other (`Oracle::run_emulated`), its key holding a
-digest of the table (`Emulation::fingerprint`, sorted entries as text, whose
-graph ids hash through `DefaultHasher`, which std does not keep stable across
-Rust releases: a toolchain change only misses the cache cold) and the graph
-shape, and nothing the plain reference's keys hold changing, so another table or
-shape misses and the plain entries are not touched; it has its own first-served
-canary. With the cache on, the first run pays one extra CPU reference run per
-configuration and prompt, and the cache gains one entry per prompt,
-configuration and table (tables differ by device and driver, so they are not
-shared across them). An entry holds every scored position's logits, positions
-times vocabulary times four bytes, against the cache's size cap
+scored. A run the emulation cannot reproduce keeps its row (in
+`TableWithShadow`, on an unswitched card; a switched card fails it, above) and
+logs `no emulated reference, the f32 reference's rows above stand alone: <why>`
+(on a switched card,
+`no emulated reference, and the f32 reference's rows above do not bind on this card: <why>`),
+held in `RunOutcome::emulated` as `EmulatedOutcome::NotEmulated`: no report
+(Metal), a report `Emulation::from_report` refuses (an op declaring two
+precisions in one forward, FP8), a deep case, or an op the table refuses when
+the CPU reaches it (`EmulationRefused`, which the CPU backend records and the
+run returns as that type — for example EXL3 where Vulkan `Native` builds a
+Hadamard-rotated graph and the CPU reference builds `DenseF32`). The emulated
+run goes through the reference cache like any other (`Oracle::run_emulated`),
+its key holding a digest of the table (`Emulation::fingerprint`, sorted entries
+as text, whose graph ids hash through `DefaultHasher`, which std does not keep
+stable across Rust releases: a toolchain change only misses the cache cold) and
+the graph shape, and nothing the plain reference's keys hold changing, so
+another table or shape misses and the plain entries are not touched; it has its
+own first-served canary. With the cache on, the first run pays one extra CPU
+reference run per configuration and prompt, and the cache gains one entry per
+prompt, configuration and table (tables differ by device and driver, so they are
+not shared across them). An entry holds every scored position's logits,
+positions times vocabulary times four bytes, against the cache's size cap
 (`Limits::DEFAULT`, evicting the least recently used past it, and entries unused
 for three days): a full gate's entries do not fit (more than twice the cap;
 "Measured: the S9 order floor overflows the size cap", below). Without a cache
@@ -1425,6 +1454,29 @@ without a factor.
 | gemma3-1b     | gpu      | p0     | decode | 2.973e-2 → 2.312e-2            | 2.275e-3 → 3.423e-3           | 0.985439 → 0.989099         |
 | gemma3-1b     | gpu      | p1     | decode | 6.726e-2 → 8.697e-2            | 8.504e-3 → 1.083e-2           | 0.955629 → 0.966636         |
 | gemma3-1b     | gpu      | p2     | decode | 3.478e-3 → 7.534e-3            | 6.659e-4 → 6.015e-4           | 0.999172 → 0.995531         |
+
+### office-infr: the switched cards' default-tuning audit
+
+At `9471140f`, default tuning, `INFR_TEST_REQUIRE_MODELS` not set, on the Intel
+Xe1 (Mesa ANV) and the NVIDIA MX550 (proprietary driver). The rows still bound
+beside the emulated checks there. No check on either card was unexpected, and no
+known-defect entry stale.
+
+| `gpu_seam_tolerance_*` | Emulated checks passed, per card | Xe1  | MX550                        |
+| ---------------------- | -------------------------------- | ---- | ---------------------------- |
+| `bonsai2`              | 18                               | pass | failed its `TABLE` row alone |
+| `bonsai2_pq2_0`        | 18                               | pass | pass                         |
+| `bonsai2_ptq1_0`       | 9                                | pass | pass                         |
+| `synthetic_f16`        | 9                                | pass | pass                         |
+| `synthetic_f32`        | 9                                | pass | pass                         |
+| `synthetic_moe`        | 6                                | pass | pass                         |
+
+The MX550's `bonsai2` miss is `gpu-ub32` prompt 2 decode: KL 9.2740e-3 at
+position 183 over 5.9000e-3, mean 3.6126e-4 over 3.4000e-4. The emulated check
+passed there (KL 4.1856e-3 against 1.0000e-2).
+
+`bonsai_q1_0`, `exl3_qwen3` and `lfm3` were skipped on both cards, their models
+not being cached, and are still owed.
 
 ### linux-9060xt: RX 9060 XT RADV (2026-12-12)
 
@@ -3188,6 +3240,11 @@ left behind, which the chain itself never hands back.
   MoE), which this rule cannot tell from a wrong token. Its three generations
   are still compared with each other.
 
+  This rule binds on every card, switched ones included: it is a rule on chosen
+  tokens with no counterpart in the shadow gate. Its margin still comes from the
+  `TABLE` row, so it needs a home of its own before `TABLE` can be deleted
+  (`docs/backlog.md`, `B-PLAN23-S9-SWITCH-OVER`).
+
 **What it does not see:**
 
 - **A chained step's logits.** The chain is seen through its tokens and through
@@ -3460,8 +3517,10 @@ in the same process, with nothing global (`crates/infr-llama/tests/planted/`).
   in every graph that does not start at position 0, so each row loses its own
   key (decode and every prefill chunk after the first; the first chunk starts at
   0 and is untouched); (c) the model's `rms_eps` is multiplied by 10 (Qwen3:
-  1e-5 for 1e-6); (f) one layer's attention residual add is not emitted; (l)
-  every full-attention layer's causal mask is narrowed to a sliding window
+  1e-5 for 1e-6); (f) one layer's attention residual add is not emitted, which
+  changes the graph (`Bug::changes_graph`: the clean model's emulated run cannot
+  build it, so the emulated gate must refuse it); (l) every full-attention
+  layer's causal mask is narrowed to a sliding window
   (`Planted::FullAttentionWindow`), which only a prompt longer than the window
   can show, so it is demonstrated against the deep case alone ("At depth"). (a)
   and (b) depend on the position a graph was built at, so their graphs opt out
@@ -3503,12 +3562,19 @@ differ from the clean run in the decode part of every prompt and configuration:
 its decode rows, and on a routed-expert model the experts its own routers
 selected at those positions (the bug reached decode). Where the gate must catch
 the bug, the run must fail it with a failure that names a metric, a non-finite
-logit or the routing at a prompt. Where a miss is on record ((c), (d) and (d1)
-in Int8 and in gemma-3's Float smoke row, (d1) in every other row, (d) in the
-synthetic MoE's), the ratio is printed and nothing more is asserted, so a
-tighter table later cannot break the test. Each bug and run prints a `PLANTED`
-line with its verdict and its worst ratio over the steady phases (from position
-2 on).
+logit or the routing at a prompt. A refused emulation is none of these
+(`catch::catches`): nothing compared the run, so the demonstration fails and
+says so. The exception is a bug that changes the graph, (f): dropping the
+residual add changes the op list and so the graph's identity
+(`precision::graph_id`), which the clean model's emulated run does not build. On
+a run whose row does not bind (`RunOutcome::row_binds`, a switched card) the
+refusal fails the gate and is the expected outcome, printed `verdict=refused`;
+should such a run not be refused, a comparison must catch it like any other
+(`catch::Catch::judge`). Where a miss is on record ((c), (d) and (d1) in Int8
+and in gemma-3's Float smoke row, (d1) in every other row, (d) in the synthetic
+MoE's), the ratio is printed and nothing more is asserted, so a tighter table
+later cannot break the test. Each bug and run prints a `PLANTED` line with its
+verdict and its worst ratio over the steady phases (from position 2 on).
 
 CI runs the CPU demonstration and clippy with the feature in the `linux` job
 (`.github/workflows/ci.yml`); the GPU ones need a GPU and run by hand.
@@ -3761,26 +3827,26 @@ failed on the production decode path (run by hand).
 ## The table
 
 `TABLE` has one row per (model, class) the tests run, each with a `steady` and a
-`first` bound; its doc comment carries the provenance and the margins: KL max
-and mean times 2, the cosine's distance from 1 times 2, the logit deviation
-times 1.5, the rank at twice the worst plus one, the near-tie margin at 1.5
-times the widest legitimate top-1 miss (at least 0.25 nats in Float, 1 nat in
-Int8 and KvQ8), each from the worst legitimate value over every device and
-configuration measured. A routed-expert model's row is set from runs forced
-along the reference's routing, and carries a routing near tie
-(`Entry::route_near_tie`) at 1.5 times the widest reference margin at which a
-legitimate run's own router selected other experts. The worst legitimate KL of a
-row (from position 2 on) moves a long way between the paths measured — the RX
-7900 XTX native, its wave64 path, its generic tuning (rows off) and the
-integrated GPU: within about 4x for most rows, but 9x to 22x for gemma-3's Float
-and Int8 rows and LFM3's Float and Int8 rows, and 83x for Qwen3.5's Float row
-(whose integrated-GPU figure scores one prefill row per chunk); across the four
-setups measured 2026-11-29, Qwen3-1.7B's Int8 row spreads 9.3x (the 7900 XTX
-without coopmat against the Intel iGPU) and its Float row about 7x. A row's
-bound is its worst path's, so it is loose for the paths far below that. The
-margin of 2 on top is headroom for a device or driver not measured here, kept
-small because the planted bugs sit only 3 to 4.5 times above the Float tolerance
-(6.4x on KL and 9.2x on mean KL above the legitimate worst).
+`first` bound (on a switched card they bind nothing, "Two gate modes"); its doc
+comment carries the provenance and the margins: KL max and mean times 2, the
+cosine's distance from 1 times 2, the logit deviation times 1.5, the rank at
+twice the worst plus one, the near-tie margin at 1.5 times the widest legitimate
+top-1 miss (at least 0.25 nats in Float, 1 nat in Int8 and KvQ8), each from the
+worst legitimate value over every device and configuration measured. A
+routed-expert model's row is set from runs forced along the reference's routing,
+and carries a routing near tie (`Entry::route_near_tie`) at 1.5 times the widest
+reference margin at which a legitimate run's own router selected other experts.
+The worst legitimate KL of a row (from position 2 on) moves a long way between
+the paths measured — the RX 7900 XTX native, its wave64 path, its generic tuning
+(rows off) and the integrated GPU: within about 4x for most rows, but 9x to 22x
+for gemma-3's Float and Int8 rows and LFM3's Float and Int8 rows, and 83x for
+Qwen3.5's Float row (whose integrated-GPU figure scores one prefill row per
+chunk); across the four setups measured 2026-11-29, Qwen3-1.7B's Int8 row
+spreads 9.3x (the 7900 XTX without coopmat against the Intel iGPU) and its Float
+row about 7x. A row's bound is its worst path's, so it is loose for the paths
+far below that. The margin of 2 on top is headroom for a device or driver not
+measured here, kept small because the planted bugs sit only 3 to 4.5 times above
+the Float tolerance (6.4x on KL and 9.2x on mean KL above the legitimate worst).
 
 **Both sides of each gap, on Qwen3-0.6B** (from the first measurement, on
 Windows; the committed demonstrations above agree with it), from position 2 on,
@@ -4321,9 +4387,10 @@ three prompts in `measure_gpu_tolerance`, and overrides the depth of
 `gpu_deep_tolerance_*` (`forced::gate_deep`, which defaults to `DEEP_DEPTH`,
 16384), while `INFR_TOL_DEEP_EMULATE=1` opts `forced::gate_deep` into running
 the emulated CPU reference and S7/S9 shadow + order-floor verdict on deep cases
-("At depth" below). `INFR_TOL_OWN_ROUTING=1` leaves the Vulkan runs on their own
-routers' selections, the comparison as it was before the routing was forced: a
-distance that goes away without it was a routing difference, one that stays is
+(a switched card runs it without being asked; "At depth" below).
+`INFR_TOL_OWN_ROUTING=1` leaves the Vulkan runs on their own routers'
+selections, the comparison as it was before the routing was forced: a distance
+that goes away without it was a routing difference, one that stays is
 arithmetic. One configuration is for diagnosis only (`DIAGNOSIS_CONFIGS`): no
 gate scores it, and `measure_gpu_tolerance` runs it only when `INFR_TOL_ONLY`
 names it. `gpu-no-dp4a-kq` is the shipped configuration without the dp4a K-quant
@@ -4865,13 +4932,13 @@ reference models f16/bf16 operand rounding under YaRN's attention gain, its
 offset automatically absorbs the gain's natural precision amplification without
 weakening the check against real kernel bugs. Runs without a precision report
 (Metal, `precision: None`) and deep cases without `INFR_TOL_DEEP_EMULATE=1`
-(which skip emulation by default) record `NotEmulated` in `not_exercised` while
-still running the harness checks (and greedy checks on non-deep runs); on Vulkan
-regular runs and deep cases with `INFR_TOL_DEEP_EMULATE=1`, an inconsistent or
-untagged precision report or a run with zero emulated prompts fails the verdict.
-Without the `INFR_ROPE_*` variables every run uses `GateMode::TableWithShadow`
-as normal. `measure_gpu_tolerance` gates nothing and keeps printing every
-configuration.
+(which skip emulation by default) on an unswitched card record `NotEmulated` in
+`not_exercised` while still running the harness checks (and greedy checks on
+non-deep runs); on Vulkan regular runs and deep cases with
+`INFR_TOL_DEEP_EMULATE=1`, an inconsistent or untagged precision report or a run
+with zero emulated prompts fails the verdict. Without the `INFR_ROPE_*`
+variables every run uses `GateMode::TableWithShadow` as normal.
+`measure_gpu_tolerance` gates nothing and keeps printing every configuration.
 
 Verified gated on `Vulkan0` (AMD Radeon RX 7900 XTX, RADV NAVI31, Mesa
 `26.3.1-arch1.3`, `INFR_TOL_REFCACHE=on`) with
@@ -5086,6 +5153,11 @@ held to `MIN_TOP1_SCORED` as above. No greedy check runs at depth (the verdict
 lists that as not exercised): the chained and replayed decode are compared with
 the per-token path bit for bit, which does not depend on the depth.
 
+**On a switched card** (`tolerance::switch_over`) no `DEEP_TABLE` limit fails a
+deep run: each run is emulated, without `INFR_TOL_DEEP_EMULATE`, and held to the
+shadow gate ("Two gate modes"). Deep cases check no known defects, so every
+shadow failure, refusal or vacuous check fails there.
+
 **Runs and rows.** `gate::deep_runs_for` reads a model's runs off its rows in
 `DEEP_TABLE` (`crates/infr-llama/src/tolerance/table.rs`), fewer than the
 gate's: the shipped kernels (`gpu`), and the int8-free ones at both chunk
@@ -5218,15 +5290,19 @@ token count) overrides the deep prompt's depth in both `gpu_deep_tolerance_*`
 hosts whose memory cannot hold 16K; no rows hold any depth but 16384). In
 `forced::gate_deep` the override runs the deep gate (`gate::check_cached`,
 scored against `DEEP_TABLE`'s 16K rows, with the reference cache) at that depth
-— skipping emulated shadow runs by default and always skipping the greedy check
-as at 16K — printing a note that the rows were measured at 16384, without
-changing the default depth or any row. Set `INFR_TOL_DEEP_EMULATE=1` (or `true`;
-unset, `0`, or `false` keeps the default; any other value fails before touching
-a model or GPU) to opt `forced::gate_deep` into running each configuration's
-emulated CPU reference and S7/S9 shadow + order-floor verdict on the deep tail
-and decode rows (cached through `INFR_TOL_REFCACHE` as on short prompts;
-`KNOWN_DEFECTS` matching and staleness stay off on deep cases, because its
-entries are calibrated and staleness-checked on the short-prompt suite).
+— skipping emulated shadow runs by default on an unswitched card and always
+skipping the greedy check as at 16K — printing a note that the rows were
+measured at 16384, without changing the default depth or any row. Set
+`INFR_TOL_DEEP_EMULATE=1` (or `true`; unset, `0`, or `false` keeps the default;
+any other value fails before touching a model or GPU) to opt `forced::gate_deep`
+into running each configuration's emulated CPU reference and S7/S9 shadow +
+order-floor verdict on the deep tail and decode rows (cached through
+`INFR_TOL_REFCACHE` as on short prompts; `KNOWN_DEFECTS` matching and staleness
+stay off on deep cases, because its entries are calibrated and staleness-checked
+on the short-prompt suite). A switched card makes these runs whatever the
+variable says and is held to them instead of the `DEEP_TABLE` rows ("Two gate
+modes"). The host-memory check prices what they add: each summation order's
+logit rows of the tail and the decode steps, held together until scored.
 `measure_gpu_tolerance` (`forced::measure`) goes through the reference cache
 (`INFR_TOL_REFCACHE`) at every depth too: both its main CPU reference and each
 configuration's `reference_kv` CPU reference (`gpu-kv-*`) are served and stored
@@ -5255,7 +5331,9 @@ may not add an exceedance the default does not have, however small, nor make the
 default's worse. The change's report lists every check that moved, with both
 arms' worst values, so the trade-offs it makes inside the bounds are visible.
 The bounds themselves do not change, and a default route that is already over a
-bound at some height is a defect of its own, in `docs/backlog.md`.
+bound at some height is a defect of its own, in `docs/backlog.md`. On a switched
+card (`tolerance::switch_over`) the shadow gate's bounds judge the change, not
+the row's.
 
 **The AMD Windows mrows row at ub4 (2026-12-14).** Moved here on 2026-12-15 from
 `B-MROWS-UB4-DEEP-DECODE-SENSITIVITY` in `docs/backlog.md`, which keeps the
@@ -5499,8 +5577,10 @@ int8-activation kernel off (its Float row, the check that can see a small
 error), at both prefill chunk heights and on the static decode, plus whatever
 other rows the model has; then the greedy check on the configurations it covers.
 The prompts, the number of decode steps and the limits are the tests'. On a
-device switched over (`tolerance::switch_over`) an unexpected shadow failure
-fails the check too, as it fails the tests.
+switched card (`tolerance::switch_over`), and under YaRN, the shadow gate
+replaces the rows, as in the tests: each row limit is printed with its measured
+value and marked `not binding` (`"binding": false` in `--json`), and the verdict
+is the shadow gate's, the greedy check's and the harness's.
 
 **What is under test** is the device under the configuration the invocation
 resolves: the tuning table's rows for the device, the tuning file, `INFR_TUNE`,

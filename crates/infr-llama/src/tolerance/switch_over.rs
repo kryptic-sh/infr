@@ -1,8 +1,11 @@
-//! Plan 23 S9, per device: the devices on which the shadow gate binds under
-//! [`super::gate::GateMode::TableWithShadow`].
+//! Plan 23 S9, per device: the devices on which the shadow gate replaces the tolerance rows.
 //!
-//! On a listed device a shadow failure that no [`super::known_defects::KNOWN_DEFECTS`] entry
-//! explains fails the evaluation, beside the `TABLE` row. Everywhere else it is only logged.
+//! On a listed device no limit of `TABLE` or `DEEP_TABLE` fails a run: they are measured, logged
+//! and marked as not binding. The shadow gate alone holds the run, under either
+//! [`super::gate::GateMode`], and what it cannot score fails unless a
+//! [`super::known_defects::KNOWN_DEFECTS`] entry accounts for it (the owner's decision of
+//! 2026-12-22). Harness faults and the greedy check bind as everywhere. Every other device is
+//! held to its rows, its shadow failures only logged.
 //!
 //! The cooperative-matrix class is part of a device's key, beside architecture and driver: the
 //! sweeps that switched these devices ran without the matrices, and a run with them takes other
@@ -11,13 +14,14 @@
 //! Alchemist, which shares the bucket; the NVIDIA one takes the MX550's device id, not another
 //! pre-Turing card. Every other card stays advisory until it is swept.
 
-use super::known_defects::{DeviceScope, KnownDefectReport, RunEnv, MX550_DEVICE_ID};
+use super::known_defects::{DeviceScope, RunEnv, MX550_DEVICE_ID};
+use super::shadow::{ShadowRunOutcome, ShadowVerdict};
 
 /// The devices switched over, each keyed as a known-defect scope is.
 ///
-/// Being listed means that `gate::evaluate_with` fails a run on the device for every unexpected
-/// shadow failure, so the `gpu_seam_tolerance_*` tests and `infr tune check` both do. Deep cases,
-/// which check no known defects, stay advisory.
+/// Being listed means that `gate::evaluate_with` holds a run on the device to the shadow gate
+/// instead of its row, so the `gpu_seam_tolerance_*` and `gpu_deep_tolerance_*` tests and
+/// `infr tune check` all do.
 ///
 /// A device is added only once a sweep of it at default tuning leaves no unexpected cell: each
 /// one fixed, or entered in `KNOWN_DEFECTS`. An entry covers every card of its key, not only the
@@ -54,32 +58,93 @@ const fn device(
     }
 }
 
-/// Whether the shadow gate binds on a run executed in `env`.
+/// Whether the shadow gate replaces the tolerance rows on a run executed in `env`.
 pub fn is_switched(env: &RunEnv) -> bool {
     SWITCHED_DEVICES.iter().any(|d| d.matches(env))
 }
 
-/// Carry `report`'s unexpected shadow failures into an evaluation's lists, each message once:
-/// the bound, mixed-phase and routing ones into both, and the rest (unexpected `NotEmulated`
-/// refusals and vacuity failures) into `failures` alone, since they compare nothing with a bound.
+/// The line marking `what`, a limit of a tolerance row, as not binding on a switched device.
+pub(super) fn not_binding(what: &str) -> String {
+    format!("not binding on this card (tolerance row): {what}\n")
+}
+
+/// What follows a logged block of values on a `switched` device: that the row's limits do not
+/// bind, and each limit in `over` that the values are past. Empty on every other device.
+pub(super) fn row_note(switched: bool, over: &[String]) -> String {
+    if !switched {
+        return String::new();
+    }
+    let mut out = "  the tolerance row's limits do not bind on this card\n".to_string();
+    for v in over {
+        out.push_str("  ");
+        out.push_str(&not_binding(v));
+    }
+    out
+}
+
+/// Carry what the shadow gate made of the run `run` of a switched device into an evaluation's
+/// lists, each message once: bound, mixed-phase and routing failures into both, `NotEmulated`
+/// prompts and vacuity failures into `failures` alone, since they compare nothing with a bound.
+/// With `known_checked` a failure that a known-defect entry accounts for is in neither, and a
+/// prompt left unemulated by one is `not_exercised`; without it every failure binds. A run the
+/// gate gave no verdict on at any prompt fails.
 pub(super) fn bind(
-    report: &KnownDefectReport,
+    run: &str,
+    shadow: &ShadowRunOutcome,
+    known_checked: bool,
     failures: &mut Vec<String>,
     bound_failures: &mut Vec<String>,
+    not_exercised: &mut Vec<String>,
 ) {
-    for f in &report.unexpected_failures {
+    let refused: Vec<(usize, &str, String)> = shadow
+        .prompts
+        .iter()
+        .filter_map(|(pi, v)| match v {
+            ShadowVerdict::NotEmulated(why) => Some((
+                *pi,
+                why.as_str(),
+                format!("{run} prompt {pi} shadow: not emulated ({why})"),
+            )),
+            _ => None,
+        })
+        .collect();
+    let (unexpected, bounds) = if known_checked {
+        let known = &shadow.known_defects;
+        (
+            known.unexpected_failures.clone(),
+            &known.unexpected_bound_failures,
+        )
+    } else {
+        let mut all: Vec<String> = refused.iter().map(|(_, _, msg)| msg.clone()).collect();
+        all.extend(shadow.failures.iter().cloned());
+        (all, &shadow.bound_failures)
+    };
+    for f in &unexpected {
         if failures.contains(f) {
             continue;
         }
-        if report.unexpected_bound_failures.contains(f) {
+        if bounds.contains(f) {
             bound_failures.push(f.clone());
         }
         failures.push(f.clone());
+    }
+    for (pi, why, msg) in &refused {
+        if !unexpected.contains(msg) {
+            not_exercised.push(format!(
+                "{run} prompt {pi}: not emulated, accounted for by a known defect ({why})"
+            ));
+        }
+    }
+    if shadow.prompts.is_empty() {
+        failures.push(format!(
+            "{run}: the emulated gate reached no prompt, so nothing holds this run"
+        ));
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::known_defects::KnownDefectReport;
     use super::*;
 
     fn env(arch: &'static str, driver: &str, device_id: u32, integrated: bool) -> RunEnv {
@@ -92,13 +157,21 @@ mod tests {
         }
     }
 
+    /// A run's outcome with `prompts` and no failure of its own.
+    fn outcome(prompts: Vec<(usize, ShadowVerdict)>) -> ShadowRunOutcome {
+        let mut shadow = ShadowRunOutcome::finalize("gpu", Vec::new(), false);
+        shadow.prompts = prompts;
+        shadow
+    }
+
     #[test]
     fn bind_holds_bounds_in_both_lists_and_each_message_once() {
         let bound = "gpu prompt 0 shadow: prefill over its bound".to_string();
-        let refusal = "gpu prompt 1 shadow: not emulated".to_string();
+        let refusal = "gpu prompt 1 shadow: not emulated (refused)".to_string();
         let vacuity = "gpu shadow decode: vacuous".to_string();
         let fresh = "gpu shadow prefill: vacuous".to_string();
-        let report = KnownDefectReport {
+        let mut shadow = outcome(vec![(1, ShadowVerdict::NotEmulated("refused".into()))]);
+        shadow.known_defects = KnownDefectReport {
             unexpected_bound_failures: vec![bound.clone()],
             unexpected_not_emulated: vec![refusal.clone()],
             unexpected_failures: vec![
@@ -112,9 +185,47 @@ mod tests {
         // One vacuity message is already in the evaluation's list.
         let mut failures = vec![vacuity.clone()];
         let mut bound_failures = Vec::new();
-        bind(&report, &mut failures, &mut bound_failures);
+        let mut not_exercised = Vec::new();
+        bind(
+            "gpu",
+            &shadow,
+            true,
+            &mut failures,
+            &mut bound_failures,
+            &mut not_exercised,
+        );
         assert_eq!(failures, [vacuity, bound.clone(), refusal, fresh]);
         assert_eq!(bound_failures, [bound]);
+        assert!(not_exercised.is_empty(), "{not_exercised:?}");
+    }
+
+    #[test]
+    fn bind_fails_every_unscored_prompt_no_known_defect_accounts_for() {
+        let refused = || vec![(2, ShadowVerdict::NotEmulated("refused".into()))];
+        let run = |shadow: &ShadowRunOutcome, known_checked: bool| {
+            let (mut failures, mut bounds, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
+            bind(
+                "gpu",
+                shadow,
+                known_checked,
+                &mut failures,
+                &mut bounds,
+                &mut skipped,
+            );
+            assert!(bounds.is_empty(), "{bounds:?}");
+            (failures, skipped)
+        };
+        // Unchecked (no report, or a deep case): the refusal itself fails.
+        let (failures, skipped) = run(&outcome(refused()), false);
+        assert_eq!(failures, ["gpu prompt 2 shadow: not emulated (refused)"]);
+        assert!(skipped.is_empty(), "{skipped:?}");
+        // Accounted for: the report holds nothing unexpected.
+        let (failures, skipped) = run(&outcome(refused()), true);
+        assert!(failures.is_empty(), "{failures:?}");
+        assert_eq!(skipped.len(), 1, "{skipped:?}");
+        // No verdict at any prompt.
+        let (failures, _) = run(&outcome(Vec::new()), false);
+        assert_eq!(failures.len(), 1, "{failures:?}");
     }
 
     #[test]

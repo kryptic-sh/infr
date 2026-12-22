@@ -414,9 +414,11 @@ enum TuneCmd {
     /// stdout carries the table, or with `--json` one document: `against`, `model`, `row`,
     /// `file`, `device`, `tune_hash`, `pass`, `runs` (each `config`, `class`, `overridden` and
     /// `checks`: `phase`, `metric`, `measured`, `limit` (`at_most` | `at_least`), `bound`,
-    /// `pass`), `greedy` (the same shape), `failures` (every crossed limit, described) and
-    /// `not_exercised` (what a pass does not cover on this device and model). Progress goes to
-    /// stderr (`RUST_LOG=debug` adds every prompt's values).
+    /// `pass`, `binding`), `greedy` (the same shape), `failures` (every crossed limit, described)
+    /// and `not_exercised` (what a pass does not cover on this device and model). A check that is
+    /// not `binding` is shown only: where the emulated gate decides (a device switched over to
+    /// it, or a model run under YaRN) the row's limits do not decide the verdict. Progress goes
+    /// to stderr (`RUST_LOG=debug` adds every prompt's values).
     ///
     /// Exit status: 0 within tolerance, 3 outside it, 1 when the check could not run, 2 on a
     /// usage error; 101 is a panic, a bug in infr.

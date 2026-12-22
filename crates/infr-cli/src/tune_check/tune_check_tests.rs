@@ -379,6 +379,32 @@ fn tune_check_report_says_pass_and_fail() {
     assert_eq!(j["failures"].as_array().map(Vec::len), Some(1));
 }
 
+/// A limit that does not bind is marked so in the text and the JSON, and does not decide the
+/// verdict.
+#[test]
+fn tune_check_report_marks_a_limit_that_does_not_bind() {
+    let mut r = report(3.0e-3, Vec::new());
+    for (_, c) in &mut r.runs[0].checks {
+        c.binding = false;
+    }
+    let text = r.text();
+    let line = |metric: &str| {
+        text.lines()
+            .find(|l| l.contains(metric))
+            .unwrap_or_else(|| panic!("no {metric} line: {text}"))
+    };
+    assert!(line("kl_max").ends_with("over (not binding)"), "{text}");
+    assert!(line("top1_scored").ends_with("ok (not binding)"), "{text}");
+    // The greedy check's rule binds.
+    assert!(line("token_misses").ends_with(" ok"), "{text}");
+    assert!(text.ends_with("verdict:  PASS\n"), "{text}");
+    let j = r.json();
+    assert_eq!(j["runs"][0]["checks"][0]["pass"], false);
+    assert_eq!(j["runs"][0]["checks"][0]["binding"], false);
+    assert_eq!(j["greedy"][0]["checks"][0]["binding"], true);
+    assert_eq!(j["pass"], true);
+}
+
 /// The report says how the row was found and what the file says of itself, which settings a
 /// configuration ran without, and what the verdict does not cover, in the text (the last
 /// beside the verdict) and in the JSON.

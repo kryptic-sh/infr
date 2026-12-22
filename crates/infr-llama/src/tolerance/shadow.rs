@@ -611,6 +611,7 @@ pub fn evaluate_prompt(
             measured,
             limit: Limit::AtMost(limit),
             pass: measured.is_finite() && measured <= limit,
+            binding: true,
         };
         // Only the classes that take the floor get it; the others are held to the bound alone.
         let row = judge_kl_max(

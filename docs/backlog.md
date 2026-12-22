@@ -1204,34 +1204,24 @@ row. What to build, in the order the evidence points:
 
 ### B-MX550-BONSAI2-UB32-DECODE — Bonsai-2 Q2_0's `gpu-ub32` decode is past its old row on the MX550 and the RX 7900 XTX under RADV (2026-12-09, updated 2026-12-22)
 
-**Tag:** vulkan · accuracy · tolerance · **Blocked on:** plan 23 S7/S9 (emulated
-reference for qwen35 / DeltaNet); diagnosed
+**Tag:** vulkan · accuracy · tolerance · **Blocked on:** a run on the MX550, and
+the switch of the RX 7900 XTX
 
-`gpu_seam_tolerance_bonsai2` (`Ternary-Bonsai-2-2B-Q2_0.gguf`, prism-ml) fails
-on the MX550 (Vulkan1, NVIDIA 620.85.02) in one configuration, `gpu-ub32` prompt
-2 decode: KL 9.2740e-3 at position 183 against 5.9000e-3, and mean KL 3.6126e-4
-against 3.4000e-4. Every other configuration and prompt passes there, and the
-whole gate passes on the Xe1 (Vulkan0, Mesa ANV), as do the PQ2_0 and PTQ1_0
-gates on both devices. It fails with the same figures to every digit on
-`17cf6224` and on `3c7658c2` (the faster `hadamard.comp`), so it predates that
-change, which is bit-identical. The rows were set from the RX 7900 XTX and the
-Raphael iGPU under AMD's Windows driver only (`9dd0e102`, the comment on the
-Bonsai-2-2B rows in `tolerance/table.rs`): those two AMD devices ran with
-`mmv_mw.q2_warp=off` (the default on AMD), and neither NVIDIA nor `cpuprod` was
-in the measured set. Command:
-`INFR_DEV=Vulkan1 INFR_TOL_REFCACHE=on INFR_TEST_REQUIRE_MODELS=1 cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored only --test-threads 1 -E 'test(=gpu_seam_tolerance_bonsai2)'`.
+`gpu_seam_tolerance_bonsai2` (`Ternary-Bonsai-2-2B-Q2_0.gguf`, prism-ml) is past
+its `TABLE` row in one cell, `gpu-ub32` prompt 2 decode, on both cards, and
+passes the emulated check there on both. The MX550's figures are in
+`docs/testing/gpu-tolerance.md`, "office-infr: the switched cards'
+default-tuning audit"; on the RX 7900 XTX (RADV, Mesa 26.3.2, `d74f845f`) KL is
+8.3623e-3 at position 183, and 3.5490e-3 against the emulated reference, bound
+1.0000e-2. The row was set under AMD's Windows driver only; it is not widened,
+and `nvidia-mx550-mmv-q2-warp` stays (owner, 2026-12-22).
 
-Recorded in `docs/testing/gpu-tolerance.md`, "The table".
+Left:
 
-The RX 7900 XTX under RADV (Mesa 26.3.2) fails in the same cell: KL 8.3623e-3 at
-position 183 (`d74f845f`, 2026-12-22). Both cards pass it against the emulated
-reference, bound 1.0000e-2: 4.1856e-3 on the MX550 (`9471140f`), 3.5490e-3 on
-the RX 7900 XTX.
-
-**Resolution (owner, 2026-12-22):** the old row stops binding on a card once it
-is switched over (plan 23, S9). The row is not widened and
-`nvidia-mx550-mmv-q2-warp` stays. Left: that slice for the MX550, and the switch
-of the RX 7900 XTX. The test stays red until then.
+- MX550: the row no longer binds there (plan 23 S9). Owed is the test green on
+  the card with that rule in the tree.
+- RX 7900 XTX: the test stays red until that card is switched
+  (B-PLAN23-S9-SWITCH-OVER).
 
 ### B-METAL-SHADER-REVIEW — first read of the Metal KV writers, indexer, norms and DeltaNet (2026-12-09)
 
@@ -9271,14 +9261,14 @@ these cells stay advisory `UNEXPECTED` lines.
 prompts mixes the F16-operand LM-head GEMM with the int8 `_m16` builds
 (`ernie-0.3b-q4`, `qwen3-0.6b`, `lfm3-q4`, `qwen35-0.8b` prompt 0 on the XTX).
 
-### B-PLAN23-S9-SWITCH-OVER — make the shadow gate binding on the remaining devices (2026-12-13)
+### B-PLAN23-S9-SWITCH-OVER — switch the remaining devices to the shadow gate (2026-12-13)
 
 **Tag:** tolerance · gate · plan 23 S9 · **Blocked on:** per device, its
 default-tuning sweep having its `UNEXPECTED` cells fixed or entered as known
 defects (cells from forced overrides, such as `gemm.float_coopmat=true` on RADV,
 do not count)
 
-The shadow gate binds only on the devices in
+The shadow gate replaces the rows only on the devices in
 `tolerance::switch_over::SWITCHED_DEVICES` (an integrated Intel Xe1 under ANV
 and the NVIDIA MX550, both without 16x16x16 f16 cooperative matrices). On every
 other device an `UNEXPECTED` line is logged and the run stays green, so a cell
@@ -9296,10 +9286,23 @@ Open, each a sweep of the device and then its `SWITCHED_DEVICES` entry:
 - Every other card, Arc Alchemist and the other pre-Turing NVIDIA cards
   included, and every other architecture and driver: no sweep.
 
-On the two switched devices, `bonsai-1.7b-q1_0`, `exl3-qwen3-0.6b-3.0bpw`,
-`lfm3-q4` and `lfm3-f16` have not been audited at default tuning, so their gate
-can fail there on a cell nobody entered. Audit them and fix or enter what they
-report.
+On the two switched devices, `gpu_seam_tolerance_bonsai_q1_0`,
+`gpu_seam_tolerance_exl3_qwen3` and `gpu_seam_tolerance_lfm3` have not been
+audited at default tuning (their models were not cached), so their gate can fail
+there on a cell nobody entered. Audit them and fix or enter what they report.
+The deep cases (`gpu_deep_tolerance_*`) have no shadow sweep there either, and
+check no known defects: a deep defect needs a depth-scoped entry, which the
+table cannot express yet. The `gpu` decode mixing Linear data types on
+gemma-3-1b and Qwen3.5-0.8B is a known short-prompt defect on both cards, so
+`gpu_deep_tolerance_gemma3` and `gpu_deep_tolerance_qwen35` are expected to fail
+there if the same kernels run at depth. Each unexpected cell is fixed or
+entered, and an entry for a deep run has to be scoped to depth, because the
+short-prompt entries excuse nothing there. The `gpu_planted_*` and
+`gpu_seam_tolerance_goes_red_on_a_scaled_weight` tests are owed a run on both,
+to show the shadow gate catches what the rows did.
+
+Before `TABLE` can be deleted, the greedy check's token rule needs a near-tie
+margin of its own: it binds on every device and still reads the row's.
 
 Known limit to carry into each switch: the bound is `SHADOW_KL_MULTIPLE` x the
 emulated offset, so a bias smaller than the emulation's own offset at a prompt

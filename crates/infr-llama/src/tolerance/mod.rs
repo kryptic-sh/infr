@@ -13,7 +13,7 @@
 //! [`metrics`] has the distances, [`table`] the bounds, and [`gate`] and [`greedy`] the
 //! evaluation that holds a model to them: what the GPU tolerance tests and `infr tune check` run.
 //! [`oracle`] keeps the CPU reference those tests score against in an on-disk cache.
-//! [`switch_over`] names the devices on which the shadow gate binds.
+//! [`switch_over`] names the devices on which the shadow gate replaces the rows.
 
 pub mod gate;
 pub mod greedy;

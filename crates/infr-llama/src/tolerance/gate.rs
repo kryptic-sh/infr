@@ -1,6 +1,7 @@
 //! The gate's evaluation: the CPU reference's greedy run on the gate's prompts, the same tokens
 //! forced through another backend in each named configuration, the two scored row by row, and
-//! every limit of the model's tolerance rows that a run crossed.
+//! every limit of the model's tolerance rows that a run crossed. On a switched device
+//! ([`super::switch_over::SWITCHED_DEVICES`]) the shadow gate's bounds take the rows' place.
 //!
 //! This is the one evaluation: the `gpu_seam_tolerance_*` tests and `infr tune check` both call
 //! [`evaluate_with`] (and [`super::greedy::greedy`]), so a model is held to its rows the same way
@@ -140,7 +141,9 @@ pub struct Case {
     pub tail: Option<usize>,
     /// Whether a deep case (`tail.is_some()`) also runs its emulated CPU reference and S7/S9
     /// shadow gate (`false` by default: each configuration's emulated runs cost as much as the
-    /// deep reference itself). Ignored when `tail` is `None`.
+    /// deep reference itself). A switched device
+    /// ([`switch_over::SWITCHED_DEVICES`]) makes them whatever this says. Ignored when `tail` is
+    /// `None`.
     pub deep_emulate: bool,
 }
 
@@ -888,7 +891,21 @@ impl<'a> Reference<'a> {
         kv: Option<(&str, &str)>,
         table: impl FnOnce(&PrecisionReport) -> Result<Emulation, Refusal>,
     ) -> Result<EmulatedOutcome> {
-        if self.case.tail.is_some() && !self.case.deep_emulate {
+        self.outcome_with(self.case.deep_emulate, r, reference_run, g, kv, table)
+    }
+
+    /// [`emulated_outcome_with`](Self::emulated_outcome_with), a deep case's emulated run made
+    /// when `deep`: whether it is made is the caller's to say, what it computes is not.
+    fn outcome_with(
+        &self,
+        deep: bool,
+        r: &ForcedLogits,
+        reference_run: &ForcedLogits,
+        g: &ForcedLogits,
+        kv: Option<(&str, &str)>,
+        table: impl FnOnce(&PrecisionReport) -> Result<Emulation, Refusal>,
+    ) -> Result<EmulatedOutcome> {
+        if self.case.tail.is_some() && !deep {
             return Ok(EmulatedOutcome::NotEmulated(
                 "a deep case's emulated run is not made: it costs as much as the deep reference \
                  itself, per configuration (set INFR_TOL_DEEP_EMULATE=1 to opt in)"
@@ -932,7 +949,26 @@ impl<'a> Reference<'a> {
         table: impl FnOnce(&PrecisionReport) -> Result<Emulation, Refusal>,
         log: Log,
     ) -> Result<(EmulatedOutcome, ShadowVerdict)> {
-        let outcome = self.emulated_outcome_with(r, reference_run, g, kv, table)?;
+        let deep = self.case.deep_emulate;
+        self.emulate_logged(deep, label, r, reference_run, g, kv, f32_scored, table, log)
+    }
+
+    /// [`emulate_and_log`](Self::emulate_and_log), a deep case's emulated run made when `deep`
+    /// rather than as [`Case::deep_emulate`] says.
+    #[allow(clippy::too_many_arguments)]
+    fn emulate_logged(
+        &self,
+        deep: bool,
+        label: &str,
+        r: &ForcedLogits,
+        reference_run: &ForcedLogits,
+        g: &ForcedLogits,
+        kv: Option<(&str, &str)>,
+        f32_scored: &Scored,
+        table: impl FnOnce(&PrecisionReport) -> Result<Emulation, Refusal>,
+        log: Log,
+    ) -> Result<(EmulatedOutcome, ShadowVerdict)> {
+        let outcome = self.outcome_with(deep, r, reference_run, g, kv, table)?;
         let shadow_verdict = match (&outcome, &g.precision) {
             (
                 EmulatedOutcome::Scored {
@@ -948,7 +984,10 @@ impl<'a> Reference<'a> {
                 ShadowVerdict::NotEmulated("the run reported no precision".into())
             }
         };
-        log(Event::Values(&emulated_lines(label, f32_scored, &outcome)));
+        let switched = switch_over::is_switched(&RunEnv::from_forced(g));
+        log(Event::Values(&emulated_lines(
+            label, switched, f32_scored, &outcome,
+        )));
         log(Event::Values(&shadow_verdict.format_lines(label)));
         Ok((outcome, shadow_verdict))
     }
@@ -1102,16 +1141,22 @@ pub enum EmulatedOutcome {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GateMode {
     /// Hold each run to its `TABLE` / `DEEP_TABLE` row; when [`Comparison::emulated`] is set,
-    /// evaluate and log plan 23 S7's shadow whole-model gate beside the rows. On a device
-    /// switched over ([`switch_over::SWITCHED_DEVICES`], plan 23 S9) an unexpected shadow failure
-    /// of a run whose known defects are checked fails the evaluation too; on every other device,
-    /// and for deep cases, shadow failures are only logged.
+    /// evaluate and log plan 23 S7's shadow whole-model gate beside the rows, whose failures are
+    /// only logged.
+    ///
+    /// On a device switched over ([`switch_over::SWITCHED_DEVICES`], plan 23 S9) the shadow gate
+    /// replaces the rows, whatever [`Comparison::emulated`] says: each run is emulated, deep
+    /// cases included, no limit of its row fails it, and what the shadow gate finds wrong or
+    /// cannot score fails it unless a known-defect entry accounts for it. Deep cases check no
+    /// known defects.
     #[default]
     TableWithShadow,
     /// Gate each run against its emulated CPU reference using plan 23 S7's data-type bounds
     /// (used under opt-in YaRN, whose attention gain is not in `TABLE`). Non-YaRN `TABLE` row
     /// bounds do not fail the verdict; S7 shadow failures, mixed phases, vacuous emulated checks,
-    /// and missing emulation when a precision report is present do.
+    /// and missing emulation when a precision report is present do. On a switched device
+    /// ([`switch_over::SWITCHED_DEVICES`]) every prompt that is not emulated fails, with or
+    /// without a report, unless a known-defect entry accounts for it.
     Emulated,
 }
 
@@ -1123,6 +1168,10 @@ pub struct RunOutcome {
     pub class: PathClass,
     /// That row.
     pub entry: &'static Entry,
+    /// Whether the row's limits can fail the run: `false` under [`GateMode::Emulated`], and on a
+    /// device switched over ([`switch_over::SWITCHED_DEVICES`]); the shadow gate replaces them
+    /// in both.
+    pub row_binds: bool,
     /// The settings of the configuration under test that the run's own edit wrote over, so that
     /// what ran is not what was set ([`overridden`]).
     pub overridden: Vec<Overridden>,
@@ -1139,11 +1188,12 @@ pub struct RunOutcome {
     /// What the run's dispatches computed in, per phase, merged over every prompt
     /// (`docs/testing/gpu-tolerance.md`, "The precision report"); `None` for a run on the CPU.
     pub precision: Option<PrecisionReport>,
-    /// With [`Comparison::emulated`] (or [`GateMode::Emulated`]), each scored prompt's index and
-    /// what the emulated reference came to beside the f32 reference's rows.
+    /// With [`Comparison::emulated`] (or [`GateMode::Emulated`], or on a switched device), each
+    /// scored prompt's index and what the emulated reference came to beside the f32 reference's
+    /// rows.
     pub emulated: Vec<(usize, EmulatedOutcome)>,
-    /// With [`Comparison::emulated`] (or [`GateMode::Emulated`]), the plan 23 S7 shadow
-    /// whole-model gate outcome across the run's prompts.
+    /// With [`Comparison::emulated`] (or [`GateMode::Emulated`], or on a switched device), the
+    /// plan 23 S7 shadow whole-model gate outcome across the run's prompts.
     pub shadow: Option<ShadowRunOutcome>,
 }
 
@@ -1152,8 +1202,10 @@ impl RunOutcome {
     /// with the worst value over the prompts: per phase (`first`, `prefill`, `decode`) the
     /// row's [`super::Tolerance::checks`], then for the two steady phases the count of positions
     /// above the near-tie margin (where the phase scored any), then a routed-expert model's
-    /// routing. A check here fails exactly when [`evaluate_with`] recorded a failure for it; a
-    /// row that could not be scored is a failure with no line here.
+    /// routing. Each carries [`RunOutcome::row_binds`] as [`Check::binding`]. A
+    /// binding check here fails exactly when [`evaluate_with`] recorded a failure for it; a check
+    /// that does not bind is a measurement, and no failure is recorded for it. A row that
+    /// could not be scored is a failure with no line here.
     ///
     /// # Panics
     ///
@@ -1207,6 +1259,9 @@ impl RunOutcome {
                 Check::at_least("route_scored", r.scored as f64, MIN_TOP1_SCORED as f64),
             ));
         }
+        for (_, c) in &mut out {
+            c.binding = self.row_binds;
+        }
         out
     }
 }
@@ -1222,7 +1277,8 @@ pub struct Evaluation {
     pub failures: Vec<String>,
     /// The part of `failures` that is a model's row compared with a bound: a metric past its
     /// limit, or an expert selection off the reference's; and, where the shadow gate binds
-    /// ([`GateMode`]), a shadow bound, mixed-phase or routing failure. Nothing else is in it.
+    /// ([`GateMode`]), a shadow bound, mixed-phase or routing failure, which on a switched
+    /// device replaces the row's. Nothing else is in it.
     pub bound_failures: Vec<String>,
     /// What the evaluation could not exercise on this model or device, described: a pass says
     /// nothing about these.
@@ -1242,7 +1298,8 @@ pub struct Comparison<'a> {
     pub on: ForcedOn,
     /// Score each run against the CPU reference emulating the run's own precision report and
     /// evaluate plan 23 S7's shadow gate ([`RunOutcome::emulated`], [`RunOutcome::shadow`]).
-    /// Forced on whenever `gate_mode` is [`GateMode::Emulated`].
+    /// Forced on whenever `gate_mode` is [`GateMode::Emulated`], and on a switched device
+    /// ([`switch_over::SWITCHED_DEVICES`]).
     pub emulated: bool,
     /// Whether `TABLE` / `DEEP_TABLE` rows or S7's emulated gate decides the verdict.
     pub gate_mode: GateMode,
@@ -1254,7 +1311,9 @@ pub struct Comparison<'a> {
 /// after each run: the score is `None` when a row could not be scored, which is then a failure
 /// naming it.
 ///
-/// Per prompt, the first [`FIRST_ROWS`] positions must be within the entry's `first` bound, and
+/// Where the row binds ([`RunOutcome::row_binds`]; on a switched device the shadow gate decides
+/// instead, [`GateMode`]), per prompt, the first [`FIRST_ROWS`] positions must be within the
+/// entry's `first` bound, and
 /// the batched prefill's other rows and the decode rows each within its `steady` bound; over a
 /// case, each of those two phases must score at least [`MIN_TOP1_SCORED`] positions above the
 /// near-tie margin.
@@ -1307,6 +1366,8 @@ pub fn evaluate_with_emulation(
     // backend's device/capability environment for plan 23 S8 known-defect scoping.
     let mut shadow_prompts: Vec<Vec<(usize, ShadowVerdict)>> = vec![Vec::new(); runs.len()];
     let mut saw_precision = vec![false; runs.len()];
+    // Whether the run is on a switched device.
+    let mut switched_run = vec![false; runs.len()];
     let mut run_env: Vec<Option<RunEnv>> = vec![None; runs.len()];
     let mut last_not_emulated: Vec<Option<String>> = vec![None; runs.len()];
     for &(name, class) in runs {
@@ -1314,6 +1375,7 @@ pub fn evaluate_with_emulation(
             name: name.to_string(),
             class,
             entry: entry(reference.case.rows(), table, class)?,
+            row_binds: gate_mode == GateMode::TableWithShadow,
             overridden: overridden(gpu_config(name)?, test.model.engine_config()),
             prompts: Vec::new(),
             prefill: None,
@@ -1342,6 +1404,10 @@ pub fn evaluate_with_emulation(
             };
             let mut g = forced_with(&test.model, on, edit, reference.case.head(ids), r)?;
             adjust_run(pi, name, &mut g);
+            // Read off the run's device facts, which a run without a precision report has too.
+            switched_run[ri] |= switch_over::is_switched(&RunEnv::from_forced(&g));
+            let switched = switched_run[ri];
+            outcomes[ri].row_binds &= !switched;
             if let Some(line) = tail_without_boundary(name, pi, &g) {
                 not_exercised.push(line);
             }
@@ -1366,11 +1432,12 @@ pub fn evaluate_with_emulation(
                             anyhow!("{name} prompt {pi} routing: the reference read back none")
                         })?;
                     log(Event::Values(&format!(
-                        "{key} {name} ({class:?}) prompt {pi} ({} tokens):\n{}",
+                        "{key} {name} ({class:?}) prompt {pi} ({} tokens):\n{}{}",
                         ids.len(),
-                        rs.report()
+                        rs.report(),
+                        switch_over::row_note(switched, &rs.violations())
                     )));
-                    if gate_mode == GateMode::TableWithShadow {
+                    if gate_mode == GateMode::TableWithShadow && !switched {
                         for v in rs.violations() {
                             let f = format!("{name} prompt {pi} routing: {v}");
                             bound_failures.push(f.clone());
@@ -1409,17 +1476,18 @@ pub fn evaluate_with_emulation(
                 if ps.positions == 0 {
                     continue;
                 }
+                let tol = if phase == "first" {
+                    &entry.first
+                } else {
+                    &entry.steady
+                };
                 log(Event::Values(&format!(
-                    "{key} {name} ({class:?}) prompt {pi} ({} tokens), {phase}:\n{}",
+                    "{key} {name} ({class:?}) prompt {pi} ({} tokens), {phase}:\n{}{}",
                     ids.len(),
-                    ps.report()
+                    ps.report(),
+                    switch_over::row_note(switched, &tol.violations(ps))
                 )));
-                if gate_mode == GateMode::TableWithShadow {
-                    let tol = if phase == "first" {
-                        &entry.first
-                    } else {
-                        &entry.steady
-                    };
+                if gate_mode == GateMode::TableWithShadow && !switched {
                     for v in tol.violations(ps) {
                         let f = format!("{name} prompt {pi} {phase}: {v}");
                         bound_failures.push(f.clone());
@@ -1427,12 +1495,13 @@ pub fn evaluate_with_emulation(
                     }
                 }
             }
-            if run_emulated {
+            if run_emulated || switched {
                 let label = format!(
                     "{key} {name} ({class:?}) prompt {pi} ({} tokens)",
                     ids.len()
                 );
-                let (outcome, shadow_verdict) = reference.emulate_and_log(
+                let (outcome, shadow_verdict) = reference.emulate_logged(
+                    reference.case.deep_emulate || switched,
                     &label,
                     r,
                     &reference_run,
@@ -1442,7 +1511,9 @@ pub fn evaluate_with_emulation(
                     &mut table_builder,
                     &mut *log,
                 )?;
-                if gate_mode == GateMode::Emulated {
+                // A switched device's refusals are bound after the prompts, with the known
+                // defects that may account for them.
+                if gate_mode == GateMode::Emulated && !switched {
                     if let EmulatedOutcome::NotEmulated(why) = &outcome {
                         last_not_emulated[ri] = Some(why.clone());
                         if let Some(report) = &g.precision {
@@ -1480,75 +1551,90 @@ pub fn evaluate_with_emulation(
             o.prompts.push(Some(s));
         }
     }
-    if run_emulated {
-        for (ri, o) in outcomes.iter_mut().enumerate() {
-            // Known-defect matching and staleness apply only when the run reported precision (so
-            // Metal `precision: None` skips Vulkan defects cleanly) and is not a deep case
-            // (`KNOWN_DEFECTS` entries are calibrated and staleness-checked on the short-prompt
-            // suite, so deep cases keep it off even when `Case::deep_emulate` is enabled).
-            let check_known = saw_precision[ri] && reference.case.tail.is_none();
-            let shadow = ShadowRunOutcome::finalize_for(
-                table,
-                &o.name,
-                run_env[ri].as_ref(),
-                std::mem::take(&mut shadow_prompts[ri]),
-                reference.case.batched_prefill,
-                check_known,
-            );
-            if let Some(lines) = shadow.format_known_defect_lines(&format!("{key} {}", o.name)) {
-                log(Event::Values(&lines));
-            }
-            if gate_mode == GateMode::TableWithShadow
-                && check_known
-                && run_env[ri].as_ref().is_some_and(switch_over::is_switched)
-            {
-                switch_over::bind(&shadow.known_defects, &mut failures, &mut bound_failures);
-            }
-            if gate_mode == GateMode::Emulated {
-                let deep_skipped = reference.case.tail.is_some() && !reference.case.deep_emulate;
-                if shadow.emulated_prompts == 0 {
-                    if saw_precision[ri]
-                        && !deep_skipped
-                        && (!shadow.known_defects.unexpected_not_emulated.is_empty()
-                            || shadow.known_defects.matched_known.is_empty())
-                    {
-                        let why = last_not_emulated[ri]
-                            .as_deref()
-                            .unwrap_or("no emulated score produced");
-                        failures.push(format!(
-                            "{}: no prompt could be emulated under emulated gating ({why})",
-                            o.name
-                        ));
-                    }
-                } else {
-                    let bound = if check_known {
-                        &shadow.known_defects.unexpected_bound_failures
-                    } else {
-                        &shadow.bound_failures
-                    };
-                    for f in bound {
-                        bound_failures.push(f.clone());
-                        failures.push(f.clone());
-                    }
-                    for f in &shadow.vacuity_failures {
-                        failures.push(f.clone());
-                    }
-                }
-                for s in &shadow.known_defects.stale_defects {
-                    failures.push(s.summary());
-                }
-            }
-            o.shadow = Some(shadow);
+    for (ri, o) in outcomes.iter_mut().enumerate() {
+        let switched = switched_run[ri];
+        if !run_emulated && !switched {
+            continue;
         }
+        // Known-defect matching and staleness apply only when the run reported precision (so
+        // Metal `precision: None` skips Vulkan defects cleanly) and is not a deep case
+        // (`KNOWN_DEFECTS` entries are calibrated and staleness-checked on the short-prompt
+        // suite, so deep cases keep it off even when their emulated runs are made).
+        let check_known = saw_precision[ri] && reference.case.tail.is_none();
+        let shadow = ShadowRunOutcome::finalize_for(
+            table,
+            &o.name,
+            run_env[ri].as_ref(),
+            std::mem::take(&mut shadow_prompts[ri]),
+            reference.case.batched_prefill,
+            check_known,
+        );
+        if let Some(lines) = shadow.format_known_defect_lines(&format!("{key} {}", o.name)) {
+            log(Event::Values(&lines));
+        }
+        if switched {
+            switch_over::bind(
+                &o.name,
+                &shadow,
+                check_known,
+                &mut failures,
+                &mut bound_failures,
+                &mut not_exercised,
+            );
+        } else if gate_mode == GateMode::Emulated {
+            let deep_skipped = reference.case.tail.is_some() && !reference.case.deep_emulate;
+            if shadow.emulated_prompts == 0 {
+                if saw_precision[ri]
+                    && !deep_skipped
+                    && (!shadow.known_defects.unexpected_not_emulated.is_empty()
+                        || shadow.known_defects.matched_known.is_empty())
+                {
+                    let why = last_not_emulated[ri]
+                        .as_deref()
+                        .unwrap_or("no emulated score produced");
+                    failures.push(format!(
+                        "{}: no prompt could be emulated under emulated gating ({why})",
+                        o.name
+                    ));
+                }
+            } else {
+                let bound = if check_known {
+                    &shadow.known_defects.unexpected_bound_failures
+                } else {
+                    &shadow.bound_failures
+                };
+                for f in bound {
+                    bound_failures.push(f.clone());
+                    failures.push(f.clone());
+                }
+                for f in &shadow.vacuity_failures {
+                    failures.push(f.clone());
+                }
+            }
+        }
+        if gate_mode == GateMode::Emulated {
+            for s in &shadow.known_defects.stale_defects {
+                failures.push(s.summary());
+            }
+        }
+        o.shadow = Some(shadow);
     }
     if gate_mode == GateMode::TableWithShadow {
         for o in &outcomes {
             if let Some(rs) = o.routing.as_ref().filter(|rs| rs.scored < MIN_TOP1_SCORED) {
-                failures.push(format!(
+                let f = format!(
                     "{} routing: only {} of {} selections clear the {:.3e} near tie (at least \
                      {MIN_TOP1_SCORED} needed, or the routing check is vacuous)",
                     o.name, rs.scored, rs.calls, rs.near_tie
-                ));
+                );
+                if o.row_binds {
+                    failures.push(f);
+                } else {
+                    log(Event::Values(&format!(
+                        "{key} {}",
+                        switch_over::not_binding(&f)
+                    )));
+                }
             }
         }
         for o in &outcomes {
@@ -1556,11 +1642,19 @@ pub fn evaluate_with_emulation(
                 // No score: every prompt's row of this run failed to score, each a failure above.
                 let Some(ps) = ps else { continue };
                 if ps.top1_scored < MIN_TOP1_SCORED {
-                    failures.push(format!(
+                    let f = format!(
                         "{} {phase}: only {} of {} positions clear the {}-nat near-tie margin \
                          (at least {MIN_TOP1_SCORED} needed, or the top-1 check is vacuous)",
                         o.name, ps.top1_scored, ps.positions, ps.near_tie
-                    ));
+                    );
+                    if o.row_binds {
+                        failures.push(f);
+                    } else {
+                        log(Event::Values(&format!(
+                            "{key} {}",
+                            switch_over::not_binding(&f)
+                        )));
+                    }
                 }
             }
         }
@@ -1602,14 +1696,21 @@ fn classify_emulated_error(e: anyhow::Error) -> Result<EmulatedOutcome> {
 /// The lines logging `outcome`, the emulated reference's distance from the GPU run, beside
 /// `f32_scored`, the f32 reference's, under `label`: per phase the worst and the mean of the KL
 /// divergence and of the logit deviation, both references' side by side.
-fn emulated_lines(label: &str, f32_scored: &Scored, outcome: &EmulatedOutcome) -> String {
+fn emulated_lines(
+    label: &str,
+    switched: bool,
+    f32_scored: &Scored,
+    outcome: &EmulatedOutcome,
+) -> String {
     let scored = match outcome {
         EmulatedOutcome::Scored { scored, .. } => scored,
         EmulatedOutcome::NotEmulated(why) => {
-            return format!(
-                "{label}: no emulated reference, the f32 reference's rows above stand alone: \
-                 {why}\n"
-            )
+            let rows = if switched {
+                "and the f32 reference's rows above do not bind on this card"
+            } else {
+                "the f32 reference's rows above stand alone"
+            };
+            return format!("{label}: no emulated reference, {rows}: {why}\n");
         }
     };
     let mut out = String::new();
@@ -1697,8 +1798,10 @@ impl Verdict {
 
     /// The part of [`Verdict::failures`] that is a comparison with a bound: a metric of a run
     /// past its row's limit (or past plan 23 S7's emulated shadow bound where the shadow gate
-    /// binds, [`GateMode`]), a mixed phase where it binds, an expert selection off the
-    /// reference's, or a greedy token off the reference's.
+    /// binds, [`GateMode`], which on a switched device replaces the row's), a mixed phase where
+    /// it binds, an expert selection off the reference's, or a greedy token off the reference's.
+    /// The greedy token rule binds on every device: it is a rule on chosen tokens with no
+    /// counterpart in the shadow gate, and it takes its margin from the `TABLE` row.
     pub fn bound_failures(&self) -> Vec<String> {
         let mut f = self.forced.bound_failures.clone();
         f.extend(self.greedy.bound_failures.iter().cloned());
@@ -1753,7 +1856,8 @@ impl Verdict {
 }
 
 /// The gate: on every prompt, each of `runs` on the Vulkan device of `test`'s engine
-/// configuration must be within the tolerance table's entry for (`table`, its class) of the CPU
+/// configuration must (on a device not switched over, [`switch_over::SWITCHED_DEVICES`]) be
+/// within the tolerance table's entry for (`table`, its class) of the CPU
 /// reference of `reference` ([`evaluate_with`]), the reference's prefill rows must be what the
 /// case says of its model ([`Reference::check_prefill`]), and the greedy check ([`greedy`]) must
 /// hold the chained and the replayed decode, which no forced run exercises, to the per-token

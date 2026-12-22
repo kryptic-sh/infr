@@ -2081,7 +2081,7 @@ impl<'a> Recorder<'a> {
     /// `rows`: widens the SAME dispatch to `rows` independent tokens — `ids`/`wts`/`y` become
     /// `[rows, n_used, ...]` flat (the shader splits its flat `slot_global` index back into
     /// `row`/`slot` using `n_used`, so no push-constant change is needed here). `rows == 1` is the
-    /// original decode call. This is the MoE small-m fast path (see `Op::MoeFfn` in adapter.rs):
+    /// original decode call. This is the MoE small-m fast path (see `Op::MoeFfn` in adapter/lower/moe.rs):
     /// for a handful of prefill tokens it dispatches per-ACTIVE-expert GEMVs over only the routed
     /// rows, instead of the batched path's whole-expert-bank streaming GEMM.
     #[allow(clippy::too_many_arguments)]

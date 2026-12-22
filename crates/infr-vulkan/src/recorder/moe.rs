@@ -396,7 +396,7 @@ impl<'a> Recorder<'a> {
     /// Weighted accumulate of all selected experts' down outputs into hidden:
     /// `hidden[row*ne+i] += Σ_slot wts[row*n_used+slot] * down[(row*n_used+slot)*ne + i]`. Folds the
     /// per-expert axpys into one op. `rows` widens this to independent tokens via grid.y (the MoE
-    /// small-m fast path — see `Op::MoeFfn` in adapter.rs); `rows == 1` is the original decode call.
+    /// small-m fast path — see `Op::MoeFfn` in adapter/lower/moe.rs); `rows == 1` is the original decode call.
     /// `prescaled` (llama4's weight-before-FFN): `wts` was already folded into the gate/up
     /// activations upstream (`moe_weight_scale`) — sum `down` unweighted instead of multiplying by
     /// `wts` again.

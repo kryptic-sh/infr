@@ -1707,7 +1707,7 @@ impl<'a> Recorder<'a> {
     /// superset of row tiles, just with more early-exiting empty ones) but launches `n_used`× the
     /// necessary workgroups — caught during the diffusion-gemma perf campaign (slice 5): DG's
     /// caller was passing `n_pairs` (n_used=8 → 8× the row-tile grid) alongside qwen3moe's caller,
-    /// which had the same bug. Fixed at both call sites in `adapter.rs`'s `Op::MoeFfn` lowering.
+    /// which had the same bug. Fixed at both call sites in `adapter/lower/moe.rs`'s `Op::MoeFfn` lowering.
     ///
     /// `n_used`: NOT read by the shader — used HERE only to pick the row TILE size (BM). The
     /// default kernel tiles M in BM=64 chunks; at small rows-per-expert (Qwen3.6-MoE's 256-expert

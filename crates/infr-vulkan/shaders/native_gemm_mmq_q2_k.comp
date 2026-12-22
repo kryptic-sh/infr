@@ -10,7 +10,7 @@
 // kernel self-computes Σx over exactly the 16 elements it needs, directly from the ALREADY-
 // STAGED packed int8 activation codes in `As[]` (the same values the dp4a dot below reads) —
 // no extra buffer, no extra global read, just 16 sign-extending adds per row per sub-block. This
-// is why Q2_K binds NO `sact` at all (`gate_needs_sact`/`down_needs_sact` in adapter.rs
+// is why Q2_K binds NO `sact` at all (`gate_needs_sact`/`down_needs_sact` in adapter/lower/moe.rs
 // deliberately exclude it) despite being min-carrying — a case with no precedent in
 // Q4_K/Q5_K/Q5_1 (whose sub-block width always matches the activation's 32-block exactly). Scale
 // granularity otherwise mirrors native_gemm_mmq_q6k's BLK=16 sub-block loop (blk32 = sub>>1

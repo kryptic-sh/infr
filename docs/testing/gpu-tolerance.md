@@ -1541,9 +1541,7 @@ The two non-shadow test failures of the run:
 **Bonsai-2 2B on the RX 9060 XT (RDNA4 RADV), run at `fa312854`.** The three
 GGUFs the sweep above skipped (`Q2_0`, `PQ2_0`, `PTQ1_0`) were cached and run
 with default tuning and with `gemm.coopmat_fresh_acc=true`; both arms report the
-same 45 unexpected shadow cells (logs `~/infr-logs/s7/shadow4-default.log` and
-`shadow4-freshacc.log` on the linux-9060xt machine, not in the repo). All 45 are
-`NotEmulated`, now known defects
+same 45 unexpected shadow cells. All 45 are `NotEmulated`, now known defects
 (`bonsai2-2b-<q2_0|pq2_0|ptq1_0>-<config>-graph-mismatch-rdna4` and
 `...-tail-conflict-rdna4`, scoped to RDNA4 RADV like the `qwen35-0.8b` ones,
 `the_rx_9060_xt_cells_are_all_accounted_for` replays them):
@@ -2142,12 +2140,14 @@ weights through `native_gemm_bf16` (k ≤ 32) and `native_gemm_warp_bf16_n128` (
 were also exact f16 values, so whether bf16 is converted to f16 first is not
 distinguished by that probe (the harness converts, as for RDNA3).
 
-**The probe** lives outside the repository, on the linux-9060xt machine, in
-`~/.cache/infr-coopmat-diag/`: `rdna4_dump.rs` (wired into `kernel_precision.rs`
-through a `#[path]` mod line beside `mod moe_mmq;` while probing, not kept),
-`read.py`, the `out/*.json` dumps, and the fit scripts, `rdna4d.py` with
-`rdna4b.py` and `rdna4.py` being the final model and the reference transcription
-of the rule above.
+**The probe** was a temporary ignored test in infr-vulkan, not kept: it ran
+`gemm_proj` and the BF16 GEMMs at m = 64, n = 128 on crafted operands of the
+form `sig × 2^e` (`sig` 1 to 63, so exact in f16 and bf16, with every product
+exact in f32, so only the accumulate can round) and dumped the outputs, which
+were fitted offline. The exponents span −10..10 for the sparse-position and
+single-product experiments, −4..4 for the K = 16 pairs, accumulator-then-pair,
+all-positive and all-negative ones, and −7..6 for the full k = 32, 64 and 512
+ones.
 
 **Harness run on the RX 9060 XT (RADV GFX1200, Mesa 26.3.1, `AmdRdna4`):**
 
@@ -2174,12 +2174,11 @@ prefill accumulates P.V in the same unit, so its output is biased low too,
 one-signed and growing with the keys of a split. Measured by
 `attn_flash_few_rows_matches_per_row_route_on_noisy_inputs`
 (`crates/infr-vulkan/src/attn_flash_few_rows_tests.rs`) on the RX 9060 XT (RADV
-GFX1200, Mesa 26.3.1, `INFR_DEV=Vulkan0`, release build; full output in
-`~/.cache/infr-flash-few-logs/bias-test-r3.log` on the linux-9060xt machine, not
-in the repo): noisy inputs, one independent stream per case, 2 to 7 query rows
-over 8269 and 16449 keys, hd 128, 16/8 and 32/8 heads, three seeds. The pooled z
-of `flash - per-row`, per build over its own cases (the sg and fold builds see
-the same inputs, so they are not pooled together):
+GFX1200, Mesa 26.3.1, `INFR_DEV=Vulkan0`, release build): noisy inputs, one
+independent stream per case, 2 to 7 query rows over 8269 and 16449 keys, hd 128,
+16/8 and 32/8 heads, three seeds. The pooled z of `flash - per-row`, per build
+over its own cases (the sg and fold builds see the same inputs, so they are not
+pooled together):
 
 | Build                      | Cases | Pooled z | Max \|z\| | Mean error against f64 |
 | -------------------------- | ----- | -------- | --------- | ---------------------- |
@@ -2277,23 +2276,22 @@ unchanged), the f16 rounding of P, and exp.
 Moved here on 2026-12-15 from `perf/devices/rx9060xt-radv.md` (the 2026-12-13
 A/B of `gemm.coopmat_fresh_acc`, whose speed table stays there).
 
-**Accuracy**, all on this card, logs on the linux-9060xt machine, not in the
-repo.
+**Accuracy**, all on this card.
 
 - S7 shadow gate at `fa312854`, 26 tests per arm, default tuning against
   `INFR_TUNE=gemm.coopmat_fresh_acc=true` standing in for the row
-  (`~/infr-logs/s7/shadow-default.log`, `shadow-freshacc.log`). In both arms
-  four failures were missing models (`bonsai2`, `bonsai2_pq2_0`,
+  (`INFR_DEV=Vulkan0 INFR_TEST_REQUIRE_MODELS=1 cargo nextest run -p infr-llama --release --locked --test gpu_tolerance --run-ignored only --test-threads 1 --no-capture --no-fail-fast -E 'test(gpu_seam_tolerance)'`).
+  In both arms four failures were missing models (`bonsai2`, `bonsai2_pq2_0`,
   `bonsai2_ptq1_0`, `exl3_qwen3`, not in the HF cache then); the fifth was
   `gpu_seam_tolerance_qwen3_1_7b` in the default arm (the row miss below) and
   `gpu_seam_tolerance_lfm3` in the fresh-acc arm, which panicked on the three
   stale known-defect entries after lfm3-q4, so lfm3-f16 never ran there.
-- The four models were then pulled and rerun in both arms
-  (`shadow4-default.log`, `shadow4-freshacc.log`, `summary4.txt`): the three
-  Bonsai2 tests pass in both, `exl3_qwen3` fails in both on
-  `exl3-qwen3-gpu-ub32-tail-conflict`, an entry stale under the default tuning
-  too and not this row's, and the shadow verdicts of the two arms are identical
-  (45 `UNEXPECTED` in each, the same cells, from the Bonsai2 and ub32
+- The four models were then pulled and rerun in both arms (the same command
+  filtered to those four tests, with `INFR_EXL3_DUMP_MODEL` naming the EXL3
+  model directory): the three Bonsai2 tests pass in both, `exl3_qwen3` fails in
+  both on `exl3-qwen3-gpu-ub32-tail-conflict`, an entry stale under the default
+  tuning too and not this row's, and the shadow verdicts of the two arms are
+  identical (45 `UNEXPECTED` in each, the same cells, from the Bonsai2 and ub32
   conflicted-ops cells; the Bonsai2 op-4 refusal, "the emulated GPU run filed no
   Linear at Prefill op 4", is not this card's: `docs/backlog.md`
   `B-MX550-BONSAI2-UB32-DECODE` records it for `gpu_seam_tolerance_bonsai2` from
@@ -2321,8 +2319,8 @@ repo.
   ANV), and the worst first mean, 3.452e-6 (RX 7900 XTX), set it. The tolerance
   row is unchanged.
 - Run on the row's tree (`ad503675` plus this slice's diff, no `INFR_TUNE`,
-  `gpu_seam_tolerance_lfm3` and `gpu_seam_tolerance_qwen3_1_7b`,
-  `~/infr-logs/s7/shadow-row.log`, `summary-row.txt`):
+  `gpu_seam_tolerance_lfm3` and `gpu_seam_tolerance_qwen3_1_7b`, the same
+  environment and `cargo nextest` flags as the gate above):
   `Summary [3556.729s] 2 tests run: 2 passed (2 slow), 58 skipped`, 0
   `UNEXPECTED`, 0 `STALE`. lfm3-f16: 9 of 9 shadow cells PASS (`gpu`,
   `gpu-ub32`, `gpu-float-static`, 3 prompts each). lfm3-q4: prompt 0 first
@@ -5208,27 +5206,25 @@ of the `gpu-float` run, against the Float `DEEP_TABLE` row for Qwen3-0.6B (worst
 | 6   | 4.92e-5 / 4.03e-6 @16347 | 1.19e-4 / 6.04e-6 @16347 | 1.22e-4 / 8.67e-6 @16476     | 9.63e-5 / 8.32e-6 @16461 |
 | 7   | 3.93e-5 / 4.35e-6 @16392 | 4.70e-5 / 3.76e-6 @16347 | 5.20e-5 / 4.45e-6 @16459     | 8.36e-5 / 5.19e-6 @16476 |
 
-Sources, the machine's own logs in `~/.cache/infr-mrows-logs/` (not in the
-repository): the row arm is `sweep-ub3-B-1.log`, `sweep-ub4-B-2.log`,
-`sweep-ub5-B-1.log`, `sweep-ub6-B-1.log` and `sweep-ub7-B-1.log`; the off arm is
-the same names with `-A-`. The first ub 4 pair is `measure-B.log` (row) and
-`measure-A.log` (off), which also ran the `gpu` (Int8) configuration. Every cell
-above was read off those logs' `TOL` lines on 2026-12-14, and the reference
-times off their `time ... reference` lines.
+The ub 4 pair ran first, row then off, with `INFR_TOL_ONLY=gpu,gpu-float`, which
+adds the `gpu` (Int8) configuration. The `gpu-float` runs followed: ub 3 (row,
+off), ub 5 (off, row), ub 6 (row, off), ub 7 (off, row) and a repeat of ub 4
+(row, off), which is the table's ub 4 row. Every cell above was read off the
+runs' `TOL` lines on 2026-12-14, and the reference times off their
+`time ... reference` lines.
 
 - **One cell is over its row:** ub 4 with the row, decode, worst KL 2.06e-4
   against 2.0e-4. Every other KL cell, and every mean (the highest is 1.12e-5
   against 1.4e-5), is inside.
 - **Two other measures are close to the Float row too:** the same ub 4 cell's
-  minimum cosine is 0.999807 against 0.9998 (`sweep-ub4-B-2.log`), and ub 5 with
-  the row, decode, has a worst logit deviation of 2.4220e-3 against 2.5e-3
-  (`sweep-ub5-B-1.log`; 1.8056e-3 without the row, `sweep-ub5-A-1.log`).
+  minimum cosine is 0.999807 against 0.9998, and ub 5 with the row, decode, has
+  a worst logit deviation of 2.4220e-3 against 2.5e-3 (1.8056e-3 without the
+  row).
 - **The `gpu` (Int8) configuration at ub 4 is nowhere near its row:** decode
-  worst KL 1.0326e-3 with the row (`measure-B.log`) and 1.1213e-3 without it
-  (`measure-A.log`), against the Int8 row's 4.0e-2.
-- **The ub 4 pair was run twice** (the first pair in `measure-A.log` and
-  `measure-B.log`, a repeat in `sweep-ub4-A-2.log` and `sweep-ub4-B-2.log`): all
-  eight KL values and the four positions are bit-identical. A given binary and
+  worst KL 1.0326e-3 with the row and 1.1213e-3 without it, against the Int8
+  row's 4.0e-2.
+- **The ub 4 pair was run twice** (the first pair and the repeat): all eight KL
+  values and the four positions are bit-identical. A given binary and
   configuration is deterministic, so the 2.06e-4 is that route's own result at
   that chunk height, not run-to-run noise.
 - **What the data shows, and what it leaves open.** With the row, decode worst
@@ -5244,22 +5240,21 @@ times off their `time ... reference` lines.
 
 **The kernel tests, in `crates/infr-vulkan/src/attn_mrows_tests.rs` (ignored,
 `INFR_DEV=Vulkan0`).** Figures below are from the final run of both tests, one
-`gatr job` on `Vulkan0` (`final4.log`,
-`Summary [73.453s] 2 tests run: 2 passed`; after the switch to `rngr`'s
-`SplitMix64` it reproduces every result line of `final3.log` byte for byte, only
-the two `finished in` timings differ), and the three red runs (`red-scale.log`,
-`red-mask.log`, `red-chunk.log`), all in the same log directory.
+`gatr job` on `Vulkan0` (`Summary [73.453s] 2 tests run: 2 passed`; after the
+switch to `rngr`'s `SplitMix64` it reproduces every result line of the run
+before it byte for byte, only the two `finished in` timings differ), and from
+the three red runs of `attn_partial_mrows_matches_per_row_route_on_noisy_inputs`
+(scale, mask, dropped chunk).
 
 - `attn_partial_mrows_small_rows_deep_matches_host_reference`: 3, 4, 8 and 11
   rows over 8192 and 8269 keys, three routes against an f64 reference with
   planted dominant keys (72 printed route-cases); worst error
   3.0131522654741616e-6 on all three routes, under per-case bounds of
-  3.529484474792418e-4 to 4.394232071204823e-3 (`final3.log`). Red, at rows=3,
-  kv=8192, 16/8/128 over a bound of 2.98958740950012e-3 (the bound before the
-  `exp` slack, below), with the reference perturbed: the mask one position long,
-  max error 1.1788124492176535e0 (`red1-mask.log`); the scale 1% off,
-  1.570868559500731e-1 (`red1-scale.log`); the head mapping `h % nkv`,
-  3.262865520198078e0 (`red1-headmap.log`); each restored after.
+  3.529484474792418e-4 to 4.394232071204823e-3. Red, at rows=3, kv=8192,
+  16/8/128 over a bound of 2.98958740950012e-3 (the bound before the `exp`
+  slack, below), with the reference perturbed: the mask one position long, max
+  error 1.1788124492176535e0; the scale 1% off, 1.570868559500731e-1; the head
+  mapping `h % nkv`, 3.262865520198078e0; each restored after.
 - `attn_partial_mrows_matches_per_row_route_on_noisy_inputs`, the tighter check:
   `attn_partial_mrows_c256_bda` against `attn_partial_bda` on the same noisy
   inputs (rows 3 to 7, 8269 and 16449 keys, three seeds, hd 128 with 16/8 and
@@ -5268,34 +5263,32 @@ the two `finished in` timings differ), and the three red runs (`red-scale.log`,
   route's summation depth, chunk plus combine plus the `exp` and division slack
   (`EXP_ULPS`, which includes `DIV_ULPS`), over the weighted sum of `|v|`, and
   the first-order effect of the score's own rounding error). Verdict: green. The
-  largest `|d|` is 6.822e-3 of its bound (`final3.log`), the largest ulp
-  distance on outputs above 0.25 is 20, and the largest per-case `|z|` of the
-  signed mean of mrows minus per-row is 2.80 (the assertion is 4); pooled over
-  the 90 cases that z is +1.44. Both routes share the inputs and
-  `attn_combine.comp`, so a bias they share cancels in that difference, and that
-  asserted mean test is the check that the rows-batched kernel is no more biased
-  than the per-row route.
+  largest `|d|` is 6.822e-3 of its bound, the largest ulp distance on outputs
+  above 0.25 is 20, and the largest per-case `|z|` of the signed mean of mrows
+  minus per-row is 2.80 (the assertion is 4); pooled over the 90 cases that z is
+  +1.44. Both routes share the inputs and `attn_combine.comp`, so a bias they
+  share cancels in that difference, and that asserted mean test is the check
+  that the rows-batched kernel is no more biased than the per-row route.
 - **Observation, not asserted:** each route's signed mean error against the f64
   reference, pooled over the 90 cases by inverse variance: mrows -3.748e-9 +-
   1.1e-9, per-row -5.808e-9 +- 9.9e-10 (both negative, each a few standard
   errors from zero, about 0.03 to 0.05 of an f32 ulp at 1). A small bias against
   f64 is legitimate (Vulkan allows `exp` an error of `3 + 2|x|` ULP), so no
-  assertion rests on it. The per-case values are in `final3.log`.
+  assertion rests on it. The test prints the per-case values.
 - Red cases of that test, failing at rows=3, kv=8269, 16/8/128, seed 1: the
   per-row output times `1 + 2^-10` standing in for mrows, `|d|` 7.121 times its
-  bound (z +670.03, `red-scale.log`); the mrows mask one key too long, 4.773
-  times (`red-mask.log`); one 256-key chunk dropped from mrows, 150.8 times
-  (`red-chunk.log`); each restored after. The `red-*.log` runs (the pair test)
-  ran with `EXP_ULPS` at 43, so today's bound (46) is slightly looser: the
-  rows=3 kv=8269 16/8/128 seed=1 `max |d|/bound` was 2.070e-3 in `final.log`
-  (43) and is 2.064e-3 in `final3.log`, 0.29% looser, which scales the reds'
-  ratios down by that much (the mask 4.773 to 4.759). The `red1-*.log` runs (the
-  first test) ran with no `exp` slack, over a bound of 2.98958740950012e-3
-  against today's 3.0389418851295017e-3 (`final3.log`, rows=3 kv=8192 16/8/128),
-  1.7% looser. Against today's bounds every red still fails by at least 4.7
-  times its bound (the smallest is the pair mask, 4.759). The check does not
-  claim to see an error under about `2^-11` relative in one element, or a bias
-  under a few standard errors of the rounding noise.
+  bound (z +670.03); the mrows mask one key too long, 4.773 times; one 256-key
+  chunk dropped from mrows, 150.8 times; each restored after. The pair test's
+  red runs ran with `EXP_ULPS` at 43, so today's bound (46) is slightly looser:
+  the rows=3 kv=8269 16/8/128 seed=1 `max |d|/bound` was 2.070e-3 in a green run
+  at 43 and is 2.064e-3 in the final run, 0.29% looser, which scales the reds'
+  ratios down by that much (the mask 4.773 to 4.759). The first test's red runs
+  ran with no `exp` slack, over a bound of 2.98958740950012e-3 against today's
+  3.0389418851295017e-3 (rows=3 kv=8192 16/8/128), 1.7% looser. Against today's
+  bounds every red still fails by at least 4.7 times its bound (the smallest is
+  the pair mask, 4.759). The check does not claim to see an error under about
+  `2^-11` relative in one element, or a bias under a few standard errors of the
+  rounding noise.
 - This test says the kernel's output matches the per-row route within rounding
   and its difference from it is not biased; it does not explain why the
   model-level decode KL at ub 4 with the row is the highest in the sweep. The

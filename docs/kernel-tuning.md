@@ -1156,23 +1156,37 @@ RDNA4 K-quant default and contain the bias in the kernel instead, by
 `gemm.coopmat_fresh_acc` (row `radv-rdna4-coopmat-fresh-acc`, RDNA4 under RADV
 only, below); no K-quant default moves to OFF or KQ. The default is `true` and
 no row sets `gemm.quant_coopmat`. The tables and kernels are below, in "The
-K-quant three-arm measurement in full"; the per-run figures are in
-`speed-results.txt`. `INFR_TUNE=gemm.quant_coopmat=false` switches it for a run.
+K-quant three-arm measurement in full"; the per-run figures are there too.
+`INFR_TUNE=gemm.quant_coopmat=false` switches it for a run.
 
 **The K-quant three-arm measurement in full (2026-12-13).** Recorded when
 RDNA4's accumulate bias was measured on the K-quant GEMMs (the speed table is
 the one above). RX 9060 XT, RADV, Mesa 26.3.1. Arms: ON (the default: coopmat
 K-quant GEMMs), OFF (`gemm.quant_coopmat=false`: the int8 dp4a mmq GEMMs) and KQ
 (`gemm.quant_coopmat=false,gemm.kq_fma=true`: the fp32 K-quant tile). Accuracy
-is `acc-table3.txt`, from the tolerance run at tree `7a6f2047` plus a local diff
-(`29ebf381d23b`), release build; speed is `speed-results.txt`, a release build
-of `5fec828b` (`cargo build --release -p infr-cli`), `infr bench`, ABBA
+is from `measure_gpu_tolerance` (`INFR_DEV=Vulkan0`, `INFR_TOL_REFCACHE=on`,
+`INFR_TOL_MODELS=lfm3-q4,qwen3-1.7b-q6k`, one run per arm) at tree `7a6f2047`
+plus a local diff (`29ebf381d23b`), release build; speed is a release build of
+`5fec828b` (`cargo build --release -p infr-cli`), `infr bench`, ABBA
 `ON OFF KQ KQ OFF ON`, the script launched inside one
 `gatr perf --what "quant_coopmat 3-arm speed A/B"` call (the kernel lists ran
 inside it too), `-r 3` at depth 0 and `-r 2` at depth, the warm-up kept, load
-0.05 to 0.94; the dispatched kernels are `kernels.txt` (`INFR_PROF_OPS=1`). The
-logs are on the linux-9060xt machine in `~/infr-logs/qcm/` (not in the
-repository).
+0.05 to 0.94; each run waited up to 10 minutes for the 1-minute load to fall
+below 1.0. The dispatched kernels come from `infr bench <model> -p P -n 0 -r 1`
+at P = 512 and 12 in each arm (`INFR_PROF_OPS=1`, `INFR_PROF_OP_SHAPES=1`).
+
+Prefill t/s of each arm's two runs, in run order, each the `-r` mean:
+
+| Model, cell             | ON t/s           | OFF t/s          | KQ t/s           |
+| ----------------------- | ---------------- | ---------------- | ---------------- |
+| LFM3 pp512              | 8524.62, 8565.47 | 4205.28, 5334.72 | 2705.92, 2982.93 |
+| LFM3 pp2048             | 8753.96, 9028.85 | 5736.40, 5702.55 | 3012.18, 3006.11 |
+| LFM3 pp512@d16384       | 7292.12, 7242.83 | 4822.50, 4806.89 | 2707.06, 2707.80 |
+| LFM3 pp512@d32768       | 6305.64, 6271.75 | 4356.39, 4357.46 | 2553.92, 2560.30 |
+| Qwen3-Q6_K pp512        | 5988.13, 5918.35 | 3658.76, 4418.23 | 2411.98, 2596.67 |
+| Qwen3-Q6_K pp2048       | 6429.03, 6629.55 | 5444.86, 5436.34 | 2975.41, 2972.12 |
+| Qwen3-Q6_K pp512@d16384 | 4137.45, 4133.03 | 3493.42, 3496.10 | 2264.23, 2262.66 |
+| Qwen3-Q6_K pp512@d32768 | 2953.00, 2950.62 | 2597.44, 2599.85 | 1849.99, 1848.56 |
 
 GPU vs the f32 reference, config `gpu`, kl_max (the `first` phase is the first
 position; the other columns are the prefill phase). Prompts p0 to p2 are the
@@ -1204,15 +1218,15 @@ position: lfm3-q4 first p0 5.6931e-5 and p1 3.2739e-4 against OFF 5.1837e-8 and
 against 2.5450e-7 and 2.3594e-7. `gpu-float-nocoopmat` is the arms' common
 floor.
 
-Kernels (`kernels.txt`): ON runs `native_gemm_warp_q4k_n128_ag`,
-`native_gemm_warp_q6k_n128_ag` and the `_sk_ag` tiles; OFF runs
-`native_gemm_dp4a_q4k` and `native_gemm_dp4a_q6k` at 512 tokens; KQ runs
-`native_gemm_kq_fma_q4k_t128`, `_q6k_t128` and the `t64` tiles. At 12 tokens
-both OFF and KQ run int8 throughout: `mmvr_streamed` (the int8 multi-row GEMV)
-on the big weights and `native_gemm_mmq_q4k_streamed` and
-`native_gemm_mmq_q6k_streamed` on the small ones. The `mmvr_streamed` rows are
-absent from `kernels.txt` because its grep (`gemm|mmq|kq|gemv|linear|native`)
-does not match that label. ON runs `native_gemm_warp_q4k_sk_ag` and `q6k_sk_ag`.
+Kernels: ON runs `native_gemm_warp_q4k_n128_ag`, `native_gemm_warp_q6k_n128_ag`
+and the `_sk_ag` tiles; OFF runs `native_gemm_dp4a_q4k` and
+`native_gemm_dp4a_q6k` at 512 tokens; KQ runs `native_gemm_kq_fma_q4k_t128`,
+`_q6k_t128` and the `t64` tiles. At 12 tokens both OFF and KQ run int8
+throughout: `mmvr_streamed` (the int8 multi-row GEMV) on the big weights and
+`native_gemm_mmq_q4k_streamed` and `native_gemm_mmq_q6k_streamed` on the small
+ones. The `mmvr_streamed` rows are absent from that kernel list because its grep
+(`gemm|mmq|kq|gemv|linear|native`, case-insensitive) does not match that label.
+ON runs `native_gemm_warp_q4k_sk_ag` and `q6k_sk_ag`.
 
 Reading: at p1 and p2 of config `gpu`, KQ is 68x to 1095x closer to the
 reference than ON in the first-position cells (lfm3-q4 p1 3.2739e-4 over
@@ -1241,10 +1255,9 @@ first 1.2685e-3 to 2.3594e-7 and prefill 2.1710e-3 to 2.7096e-7; p1 and p2
 unchanged from the old KQ arm, and every gpu-ref line is identical to the
 `mmv_mrow.enabled=false` run. The 12-token kernel list shows only
 `native_gemm_kq_fma_q4k` and `q6k` tiles and `splitk_reduce`, with no
-`mmvr_streamed` and no `mmq`. The logs (`acc-kqB.log`, `kernels12B.txt`) are on
-the linux-9060xt machine, not in the repo. Cost, from the profiler at 12 tokens
-(one rep, `INFR_PROF_OPS`, not a measurement): device time 11.0 to 68.6 ms for
-LFM3 and 12.1 to 68.0 ms for Qwen3, about 6x.
+`mmvr_streamed` and no `mmq`. Cost, from the profiler at 12 tokens (one rep,
+`INFR_PROF_OPS`, not a measurement): device time 11.0 to 68.6 ms for LFM3 and
+12.1 to 68.0 ms for Qwen3, about 6x.
 
 `gemm.coopmat_fresh_acc` (default `false`; the row
 `radv-rdna4-coopmat-fresh-acc` sets it `true` on RDNA4 under RADV) selects the
@@ -1273,21 +1286,18 @@ tiles (split-K included; 32 under `BK32`) and 32 for the wide ones (64 under
 accumulator fragments twice) and one f32 add per fragment per tile. No build
 uses the bm128 row tile; its accumulator set would be expected not to fit
 alongside the second one. On the RX 9060 XT (RADV, release build,
-`RADV_DEBUG=shaderstats,nocache`, pipeline and shader caches off; logs in
-`~/infr-logs/qcm/`) every built twin compiles without spills: the ignored test
-`every_fresh_acc_twin_builds` created all 51 `_fa` pipelines
-(`fa-every-nocache.log`) and its 52 stat blocks (every twin plus one 12-VGPR
-helper) show no spilled VGPRs or SGPRs and no scratch. VGPR counts (count x
-VGPRs): 1 x 12, 4 x 72, 10 x 96, 10 x 120, 14 x 144, 2 x 168, 10 x 192, 1 x 240;
-the one 240-VGPR shader costs occupancy, does not spill, and is unattributed to
-a twin because the stats do not name shaders. Real prefills (pp512 and pp2048 on
-LFM3-F16, ERNIE-0.3B-F16, LFM3-Q4_K_M and Qwen3-1.7B-Q6_K, 26 to 50 blocks per
-run, `spill-*.log`) and the `gemm_warp.direct_a` runs (`spill2-direct-q4.log`,
-`spill2-direct-q6.log`) also show no spills, with a highest VGPR count of 192.
-At p2048 with the parameter off and on (`spill2-q4-fafalse.log` and
-`spill2-q4-fatrue.log`, `spill2-f16-fafalse.log` and `spill2-f16-fatrue.log`)
-the LFM3-Q4_K_M histograms are identical, and in LFM3-F16 one shader goes from
-120 to 168 VGPRs. The per-kernel harness takes the matching order for each twin
+`RADV_DEBUG=shaderstats,nocache`, pipeline and shader caches off) every built
+twin compiles without spills: the ignored test `every_fresh_acc_twin_builds`
+created all 51 `_fa` pipelines and its 52 stat blocks (every twin plus one
+12-VGPR helper) show no spilled VGPRs or SGPRs and no scratch. VGPR counts
+(count x VGPRs): 1 x 12, 4 x 72, 10 x 96, 10 x 120, 14 x 144, 2 x 168, 10 x 192,
+1 x 240; the one 240-VGPR shader costs occupancy, does not spill, and is
+unattributed to a twin because the stats do not name shaders. Real prefills
+(pp512 and pp2048 on LFM3-F16, ERNIE-0.3B-F16, LFM3-Q4_K_M and Qwen3-1.7B-Q6_K,
+26 to 50 blocks per run) and the `gemm_warp.direct_a` runs also show no spills,
+with a highest VGPR count of 192. At p2048 with the parameter off and on the
+LFM3-Q4_K_M histograms are identical, and in LFM3-F16 one shader goes from 120
+to 168 VGPRs. The per-kernel harness takes the matching order for each twin
 (`kernel_precision`,
 `infr_core::emulate::order::Order::CoopmatRdna4 { fresh_bk }`), and
 `INFR_TUNE=gemm.coopmat_fresh_acc=true` switches it for a run.
@@ -1328,11 +1338,12 @@ zero-mean noise averages out, no longer explains the XTX result: the XTX fails
 and its unit is zero-mean.
 
 The run length below is a **model, not a measurement**: the fitted rule
-(`rdna4d.py`) over f16-rounded `N(0,1)` activations times `0.02 N(0,1)` weights,
-K = 4096, N = 4096 outputs, rng seed 7, from
-`~/.cache/infr-coopmat-diag/runlen.py` on the linux-9060xt machine; the fma row
-is a sequential f32 round-to-nearest loop on the same data. Mean and RMS of the
-error in u·Σ|t|:
+(`CoopmatUnit::Rdna4`) over f16-rounded `N(0,1)` activations times `0.02 N(0,1)`
+weights, K = 4096, N = 4096 outputs, numpy `default_rng(7)` (the K = 4096 set is
+drawn after a K = 2048 one from the same generator), each run of the length
+below starting from a zero accumulator and the runs' results summed in f32; the
+fma row is a sequential f32 round-to-nearest loop on the same data. Mean and RMS
+of the error in u·Σ|t|:
 
 | Run length     | Mean  | RMS  |
 | -------------- | ----- | ---- |
@@ -1363,36 +1374,33 @@ at `9d93d266`):
 Register budget, on the RX 9060 XT (Vulkan0, RADV, Mesa 26.3.1, release build of
 the tree that added the twins, `INFR_NO_PIPELINE_CACHE=1`,
 `MESA_SHADER_CACHE_DISABLE=true`, `RADV_DEBUG=shaderstats,nocache`; blocks are
-counted by the `*** SHADER STATS ***` header; logs in `~/infr-logs/qcm/` on the
-linux-9060xt machine):
+counted by the `*** SHADER STATS ***` header):
 
-- **Every twin** (`fa-every-nocache.log`): the ignored test
-  `adapter::tests::every_fresh_acc_twin_builds` creates the pipeline of every
-  `_fa` build (the generated `FRESH_ACC_STEMS`, so the plain and wide BN=256
-  tiles, the bm16 and bm32 row tiles, the bk32 tiles and the BF16 twins too):
-  `51 pipelines created`, `1 test run: 1 passed`. 52 stat blocks, every twin
-  plus one 12-VGPR helper; 49 distinct driver pipeline hashes, against 48
-  distinct SPIR-V binaries plus the helper. No spilled VGPRs, no spilled SGPRs,
-  no scratch. VGPR histogram, count x VGPRs: 1 x 12, 4 x 72, 10 x 96, 10 x 120,
-  14 x 144, 2 x 168, 10 x 192, 1 x 240. One shader reaches 240 VGPRs, which
-  costs occupancy but does not spill; the stats do not name shaders, so the 240
-  is unattributed to a twin. An earlier run without `nocache` printed 41 blocks,
-  because RADV's in-memory cache skipped repeats. So every built `_fa` twin
-  compiles without spills on RDNA4 RADV.
-- **Real prefills** (the `spill-*.log` files, `RADV_DEBUG=shaderstats` without
-  `nocache`, pp512 and pp2048 on LFM3-F16, ERNIE-0.3B-F16, LFM3-Q4_K_M and
-  Qwen3-1.7B-Q6_K, eight logs): 26 to 50 stat blocks per run, no spills, no
-  scratch, and a highest VGPR count of 192 in all eight. The `_fa` kernels that
-  ran were `gemm_proj_fa`, `gemm_proj_warp_fa`, `native_gemm_warp_f16_sk_fa`,
-  `native_gemm_warp_{q4k,q6k}_n128_ag_fa` and `_sk_ag_fa`.
-- **`gemm_warp.direct_a=true`** (`spill2-direct-q4.log`, `spill2-direct-q6.log`;
-  fresh on, p512, LFM3-Q4_K_M and Qwen3-1.7B-Q6_K): 48 and 29 blocks, no spills,
-  no scratch. The `_fa` kernels it added were
-  `native_gemm_warp_{q4k,q6k}_n128_direct_fa` and
+- **Every twin**: the ignored test `adapter::tests::every_fresh_acc_twin_builds`
+  creates the pipeline of every `_fa` build (the generated `FRESH_ACC_STEMS`, so
+  the plain and wide BN=256 tiles, the bm16 and bm32 row tiles, the bk32 tiles
+  and the BF16 twins too): `51 pipelines created`, `1 test run: 1 passed`. 52
+  stat blocks, every twin plus one 12-VGPR helper; 49 distinct driver pipeline
+  hashes, against 48 distinct SPIR-V binaries plus the helper. No spilled VGPRs,
+  no spilled SGPRs, no scratch. VGPR histogram, count x VGPRs: 1 x 12, 4 x 72,
+  10 x 96, 10 x 120, 14 x 144, 2 x 168, 10 x 192, 1 x 240. One shader reaches
+  240 VGPRs, which costs occupancy but does not spill; the stats do not name
+  shaders, so the 240 is unattributed to a twin. An earlier run without
+  `nocache` printed 41 blocks, because RADV's in-memory cache skipped repeats.
+  So every built `_fa` twin compiles without spills on RDNA4 RADV.
+- **Real prefills** (`RADV_DEBUG=shaderstats` without `nocache`,
+  `INFR_TUNE=gemm.coopmat_fresh_acc=true,gemm.float_coopmat=true`,
+  `infr bench <model> -p P -n 0 -r 1` at P = 512 and 2048 on LFM3-F16,
+  ERNIE-0.3B-F16, LFM3-Q4_K_M and Qwen3-1.7B-Q6_K, eight runs): 26 to 50 stat
+  blocks per run, no spills, no scratch, and a highest VGPR count of 192 in all
+  eight. The `_fa` kernels that ran were `gemm_proj_fa`, `gemm_proj_warp_fa`,
+  `native_gemm_warp_f16_sk_fa`, `native_gemm_warp_{q4k,q6k}_n128_ag_fa` and
+  `_sk_ag_fa`.
+- **`gemm_warp.direct_a=true`** (fresh on, p512, LFM3-Q4_K_M and
+  Qwen3-1.7B-Q6_K): 48 and 29 blocks, no spills, no scratch. The `_fa` kernels
+  it added were `native_gemm_warp_{q4k,q6k}_n128_direct_fa` and
   `native_gemm_warp_{q4k,q6k}_sk_fa`.
-- **Fresh off against on**, p2048, `gemm.float_coopmat=true`
-  (`spill2-q4-fafalse.log` against `spill2-q4-fatrue.log`, and
-  `spill2-f16-fafalse.log` against `spill2-f16-fatrue.log`): LFM3-Q4_K_M has 51
+- **Fresh off against on**, p2048, `gemm.float_coopmat=true`: LFM3-Q4_K_M has 51
   blocks in both and identical histograms (13 x 12, 16 x 24, 4 x 48, 3 x 60, 1 x
   72, 2 x 84, 4 x 96, 5 x 120, 1 x 144, 2 x 192); LFM3-F16 has 40 blocks in both
   and one shader moves from 120 to 168 VGPRs (off 2 x 120 and 1 x 168, on 1 x

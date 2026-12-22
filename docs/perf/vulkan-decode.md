@@ -203,12 +203,12 @@ What the two runs say:
   K and V bytes, so `4@4` starts at 128 MiB, which Qwen3-8B's 134 MB layer (8 kv
   heads x 128 x 32768 x 2 x 2 bytes) reaches at d32768 and its 67 MB layer at
   d16384 does not. A profile with `INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1`
-  (`infr bench <Qwen3-8B> --dev Vulkan0 -p 0 -n 8 -d D -r 1`, one run each, in
-  `dgqa2.sh`) shows the ladder running `attn_decode_g2_dynac` at d16384 and
+  (`infr bench <Qwen3-8B> --dev Vulkan0 -p 0 -n 8 -d D -r 1`, one run each)
+  shows the ladder running `attn_decode_g2_dynac` at d16384 and
   `attn_decode_g4_dynac` at d32768. On Qwen3-1.7B, whose two query heads per kv
   head clamp every step to `2`, it runs what `2` runs:
-  `INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1 ... -p 0 -n 16 -d D -r 1` (`probe3.sh`,
-  11:18 to 11:23) put `1` on `attn_decode_dynac` and `2` and `4` on
+  `INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1 ... -p 0 -n 16 -d D -r 1` (11:18 to
+  11:23) put `1` on `attn_decode_dynac` and `2` and `4` on
   `attn_decode_g2_dynac` at d4096 and d16384; on Qwen3-8B it put `1` on
   `attn_decode_dynac`, `2` on `attn_decode_g2_dynac` and `4` on
   `attn_decode_g4_dynac` at both depths.
@@ -224,7 +224,7 @@ What the two runs say:
   B-RX9060XT-GQA-LADDER-OTHER-RDNA4).
 
 Accuracy of `2@0;4@4`, at `b183f3de` on Vulkan0, under `agent-lock job`, with
-the reference cache on (`INFR_TOL_REFCACHE=on`), from `~/infr-logs/dgqa-acc/`:
+the reference cache on (`INFR_TOL_REFCACHE=on`):
 
 - `attn_decode_gqa_heads_are_bit_identical` passed
   (`INFR_DEV=Vulkan0 cargo test --release -p infr-vulkan --test attn_decode_parity attn_decode_gqa_heads_are_bit_identical -- --ignored`):
@@ -272,9 +272,7 @@ cannot be put down to the driver alone.
 No run here was profiled, so the kernels each arm took are inferred from the
 setting, not confirmed. The Mesa 25.3.5 measurements are in `CHANGELOG.md`
 (`radv-rdna4-flash-bm32` under 0.4.0, the other two under 0.5.0) and, for the
-flash rows, [`vulkan-long-context.md`](vulkan-long-context.md). Raw record:
-`~/infr-logs/remeasure/rows-results.txt` on this box, from
-`~/infr-logs/remeasure/rows.sh`.
+flash rows, [`vulkan-long-context.md`](vulkan-long-context.md).
 
 **Decode logits on device, `8915c110` against `abdda370` (2026-12-07).** Moved
 here on 2026-12-15 from `perf/devices/rx9060xt-radv.md` (the RX 9060 XT under

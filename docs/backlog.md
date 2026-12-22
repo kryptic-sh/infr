@@ -470,9 +470,13 @@ depth 16384, `INFR_TOL_UBATCH=5` with the row on gave a prefill `kl_max` of
 2.241e-4, over the `DEEP_TABLE` Float bound of 2.0e-4
 (`crates/infr-llama/src/tolerance/table.rs`). Ub5 is the case that dispatches
 `attn_flash_own_fold_bm16`: the KERNELS line of that run's tolerance log lists
-`attn_flash_own_fold_bm16` and `attn_flash_sg`. The evidence is this machine's,
-not the repo's: `~/.cache/infr-flash-few-logs/sweep-ub5-B.log` on the
-linux-9060xt machine. The row does not ship while it is over.
+`attn_flash_own_fold_bm16` and `attn_flash_sg`. The run, on linux-9060xt
+(`Vulkan0`, RX 9060 XT, RADV):
+`INFR_DEV=Vulkan0 INFR_TOL_MODELS=qwen3-0.6b INFR_TOL_DEPTH=16384 INFR_TOL_ONLY=gpu-float INFR_TOL_ROWS=1 INFR_TOL_UBATCH=5 cargo nextest run -p infr-llama --release --locked --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(=measure_gpu_tolerance)'`
+under `gatr job`. The command sets no tuning: the tree it ran on carried the row
+`radv-rdna4-flash-few-rows` as its default (the row is parked on
+`rdna4-linux/flash-few-rows`), and that tree's sha was not recorded. The row
+does not ship while it is over.
 
 **Owner's decision (rule "(c)").** A small-chunk route change passes if, for
 each gated `DEEP_TABLE` cell, its worst result over a ub2 to ub7 spread is no
@@ -489,8 +493,9 @@ bound. The route switch was confirmed per cell: the row runs
 runs `attn_flash_sg_fa`, and the default ubatch is bit-identical. Perf, reported
 then: pp2 to pp4 1.4 to 3.5x, pp8 1.05 to 1.37x, pp512 flat.
 
-**32k, half done.** Only the row arm at ub8 ran (log
-`~/.cache/infr-flash-few-logs/spread2-d32768-ub8-B.log` on linux-9060xt). Its
+**32k, half done.** Only the row arm at ub8 ran, on linux-9060xt, with
+`attn_flash.fresh_acc` on (its default is `false`; the flash kernel was
+`attn_flash_own_fold_bm16_fa`), so the matching default arm needs it on too. Its
 prefill is over the Qwen3-0.6B Float `DEEP_TABLE` row: `kl_max` 5.6264e-4 (bound
 2.0e-4), `kl_mean` 1.6393e-5 (1.4e-5), `cos_min` 0.999556 (0.9998), `dev_max`
 5.4611e-3 (2.5e-3), rank 1, top1 127/128. Its decode is inside (KL 5.83e-5, dev
@@ -551,10 +556,11 @@ infr-llama's dev-dependency).
 (`facap_flash_prefill_error_on_real_attention_inputs`) replays a capture through
 the plain and `_fa` flash prefill against an f64 reference, per head. Knobs:
 `INFR_FACAP_MODEL`, `INFR_FACAP_DEPTH`, `INFR_FACAP_LAYER`, `INFR_FACAP_ROWS`,
-`INFR_FACAP_RECAPTURE`; the default rows are 5, 16 and 64. CPU captures of both
-models at d16384, layer 14, a 64-row chunk at kv_len 16448, exist on
-linux-9060xt (`~/.cache/infr-facap/`, 67,633,192 bytes each) and are cheap to
-regenerate anywhere.
+`INFR_FACAP_RECAPTURE`; the default rows are 5, 16 and 64. The CPU captures for
+both models (d16384, layer 14, a 64-row chunk at kv_len 16448, 67,633,192 bytes
+each) are made on that branch with
+`INFR_FACAP_MODEL=<model> INFR_FACAP_DEPTH=16384 INFR_FACAP_LAYER=14 cargo nextest run -p infr-llama --release --test facap_capture --run-ignored all --no-capture`,
+once per model.
 
 **Left:** run the GPU replay for both models and compare the plain and `_fa`
 per-head signed mean error; run the per-position KL (`INFR_TOL_ROWS`) for 1.7B
@@ -1393,22 +1399,22 @@ and decode throughput was not measured.
    `gemm.float_coopmat=true` (`fa312854`, arm B), LFM3-F16 prompt 0: first
    GPU-vs-f32 kl_max 1.38e-4, emulated-vs-f32 offset 1.68e-5 (GPU-vs-f32 8.2x
    the offset), GPU-vs-emulated 1.92e-4; prefill GPU-vs-f32 kl_max 2.8058e-5
-   against an offset of 6.7531e-6 (4.2x). The GPU-vs-f32 figures are in
-   `~/infr-logs/fa/acc-B.log` (`measure_gpu_tolerance`), the emulated offsets
-   and GPU-vs-emulated values in `~/infr-logs/arm0/shadow-B.log` (the arm 0
-   shadow run, summarised in `arm0/table-gpu.txt`), both on the linux-9060xt
-   machine, not in the repo. F16 weights are exact and the activations are
-   declared F16 (`om::f16_operand`), and the per-kernel harness checks
-   accumulation only. Hypotheses, none tested: K-order or tile-boundary effects
-   at a 12-token prompt; the staging rounding mode (RTE against the
-   emulation's); an undeclared conversion. With `gemm.coopmat_fresh_acc` on top
-   (arm C) LFM3-F16 first stays 2.00e-4 against B's 1.91e-4
-   (`~/infr-logs/fa/acc-table.txt` on the linux-9060xt machine, not in the repo;
-   kl_max, the maximum over the three prompts, which is the p1 cell, whereas the
-   figures above are prompt 0 of arm B), so the excess is not the floor bias,
-   and the RX 7900 XTX (RDNA3) shows it too ("Also on RDNA3", above). The F16
-   and BF16 cells need no row for this on RDNA4 RADV:
-   `radv-rdna4-float-coopmat-off` keeps them on the fma GEMM.
+   against an offset of 6.7531e-6 (4.2x). The GPU-vs-f32 figures are from
+   `measure_gpu_tolerance` (`INFR_TOL_REFCACHE=on`), the emulated offsets and
+   GPU-vs-emulated values from the shadow run of `gpu_seam_tolerance_lfm3`, both
+   on `Vulkan0` with `INFR_TUNE=gemm.float_coopmat=true` at `fa312854`. F16
+   weights are exact and the activations are declared F16 (`om::f16_operand`),
+   and the per-kernel harness checks accumulation only. Hypotheses, none tested:
+   K-order or tile-boundary effects at a 12-token prompt; the staging rounding
+   mode (RTE against the emulation's); an undeclared conversion. With
+   `gemm.coopmat_fresh_acc` on top (arm C) LFM3-F16 first stays 2.00e-4 against
+   B's 1.91e-4 (`measure_gpu_tolerance` with
+   `INFR_TUNE=gemm.float_coopmat=true,gemm.coopmat_fresh_acc=true`; kl_max, the
+   maximum over the three prompts, which is the p1 cell, whereas the figures
+   above are prompt 0 of arm B), so the excess is not the floor bias, and the RX
+   7900 XTX (RDNA3) shows it too ("Also on RDNA3", above). The F16 and BF16
+   cells need no row for this on RDNA4 RADV: `radv-rdna4-float-coopmat-off`
+   keeps them on the fma GEMM.
 
    Still to do: flip `radv-rdna3-float-coopmat-off`,
    `radv-rdna4-float-coopmat-off` and `amd-proprietary-rdna4-float-coopmat-off`
@@ -1500,11 +1506,11 @@ over `KV_BLOCK` keys, one f32 add per block, the per-block correction and exp,
 the combine, doubled for `l`, plus the flash and per-row score terms and the
 per-row pass's weight-sum error). It is a worst case over the signs of the
 products and it is wide: 4.4e-4 to 1.24e-3 in the pinned `_fa` cells and 4.5e-4
-to 6.5e-4 in the pooled policy cells (`fa-r5.log`), against measured `_fa`
-values of 5e-8 to 5.6e-7. It grows with depth mostly through the per-row route's
-worst-case weight error (`route_weight_err`) and the score terms, not through
-the twin's own depth. It does not resolve the residual, and the plain bias
-(1.5e-6 to 4.4e-5) passes it too.
+to 6.5e-4 in the pooled policy cells, against measured `_fa` values of 5e-8 to
+5.6e-7. It grows with depth mostly through the per-row route's worst-case weight
+error (`route_weight_err`) and the score terms, not through the twin's own
+depth. It does not resolve the residual, and the plain bias (1.5e-6 to 4.4e-5)
+passes it too.
 
 What catches what. On RDNA4, a broken twin is red through `bias_gate`: the
 twin's mean error against f64 must read below the plain build's (the plain
@@ -4549,8 +4555,7 @@ RADV), and the measurement gives no reason for a row turning it on. RX 9060 XT
 `INFR_I8_COOPMAT=1 INFR_TUNE=gemm_i8cm_kq.enabled=true` (B's log reads "int8
 coopmat: accumulator fragment layout verified on this driver as gfx12 blocked");
 order A B B A A B B A, each run started once the junction was below 50 °C (46–49
-°C at each start), 1-min load 0.09–0.62, no other job (linux-9060xt-infr,
-`~/infr-logs/i8cm-abba2`):
+°C at each start), 1-min load 0.09–0.62, no other job (linux-9060xt-infr):
 
 | Variant     | pp2048 t/s, the four runs      | Mean   |
 | ----------- | ------------------------------ | ------ |
@@ -4566,11 +4571,10 @@ stays off. The tolerance gate is not what holds it back: B-RDNA4-UNMEASURED's
 builds") passed 13 of 14, the one failure a VRAM-budget refusal unrelated to the
 tier. What would decide it: an A/B at pinned clocks, or many more pairs.
 
-The earlier pp512 `-r 3` ABBA on the same build (`~/infr-logs/i8cm-abba`) is
-superseded. It read sclk at only 1302–1519 MHz after each run, at a 1-min load
-of 0.86–0.94, so it cannot separate clock ramping from the tier (see
-`docs/perf/benchmarking.md`); in it B was slower in all four pairs, by about 7%
-on average (A 6878.8, B 6380.2 t/s).
+The earlier pp512 `-r 3` ABBA on the same build is superseded. It read sclk at
+only 1302–1519 MHz after each run, at a 1-min load of 0.86–0.94, so it cannot
+separate clock ramping from the tier (see `docs/perf/benchmarking.md`); in it B
+was slower in all four pairs, by about 7% on average (A 6878.8, B 6380.2 t/s).
 
 ### B-AMDWIN-Q4K-GEMV — the float Q4_K decode GEMV runs far below bandwidth under the AMD Windows driver, on RDNA3 and RDNA4 alike (2026-11-29)
 
@@ -4614,11 +4618,10 @@ To do, in order:
    at `main` `5ac0d13f` (the honest bench is `f895c2ed`), device "AMD Radeon RX
    9060 XT (RADV GFX1200)", Mesa 25.3.5, 3 runs back to back with no other job,
    1-min load 0.72–0.89 and junction 48–59 °C at the runs' starts
-   (linux-9060xt-infr, `~/infr-logs/gemv-honest`). Means of 3 in GB/s, with the
-   range where the runs spread by more than 3 GB/s; `-` is a column with no
-   build for that dtype. `bw_scan` (2048 MiB, the same card and driver, 3 runs
-   on 2026-11-29 at a 1-min load of 4.68, `~/infr-logs/ubench/Vulkan0`) peaked
-   at 308.2, 313.3 and 304.4 GB/s, 308.6 on average.
+   (linux-9060xt-infr). Means of 3 in GB/s, with the range where the runs spread
+   by more than 3 GB/s; `-` is a column with no build for that dtype. `bw_scan`
+   (2048 MiB, the same card and driver, 3 runs on 2026-11-29 at a 1-min load of
+   4.68) peaked at 308.2, 313.3 and 304.4 GB/s, 308.6 on average.
 
    | Shape   | tree          | RM2 | RM4 | SG2           | SG4 | SG8 | `reg` | `sg` | `dbuf`        | `wg128` | int8          |
    | ------- | ------------- | --- | --- | ------------- | --- | --- | ----- | ---- | ------------- | ------- | ------------- |

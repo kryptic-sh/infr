@@ -124,10 +124,7 @@ strategies, not one placement: infr's automatic expert paging against
    from `infr compare --sweep` (`pp512@d0`, `tg128@d0`, `tg64@d4k`, `pp4@d4k`),
    everything else from `infr compare --ctx 16384,32768`. The ratio is the one
    `infr compare` printed (two decimals); `load@16k` and `load@32k` are
-   `pp16k@d0` and `pp32k@d0`. Raw files (not in the repository):
-   `~/infr-logs/sweep/` on this machine: `sweep.txt` (the shallow rows),
-   `deep-<model>-Q4_K_M.txt` (the depth rows, one per model), `meta.txt` (shas,
-   times and loads), `run.sh` (the exact commands).
+   `pp16k@d0` and `pp32k@d0`.
    - infr: release at `b97fc69c`.
    - llama.cpp: `db11654` (`ref/llama.cpp/build-vulkan/bin/llama-bench`, Vulkan,
      static); build type not recorded.
@@ -162,11 +159,9 @@ strategies, not one placement: infr's automatic expert paging against
    | Everything done (no load) | 21:06:16 |     - |     - |      - |
 
 2. **2026-12-14, `pp512@d16k` and `pp512@d32k`, v0.8.0, Qwen3-0.6B, Qwen3-1.7B
-   and Qwen3-8B.** Raw JSON, `.err` logs and `load.txt` (not in the repository):
-   `~/.cache/infr-deep-pp512/v080/` on this machine (script
-   `~/.cache/infr-deep-pp512/v080.sh`). Ratios are the mean infr over the mean
-   llama.cpp of the two rounds' `avg_ts`, at three decimals, from the kept raw
-   output; the table's means are those round averages to one decimal.
+   and Qwen3-8B.** Ratios are the mean infr over the mean llama.cpp of the two
+   rounds' `avg_ts`, at three decimals; the table's means are those round
+   averages to one decimal.
    - infr: release build of v0.8.0 (`435af2cb`), exported with `git archive` and
      built outside the checkout, default tuning, no config.
    - llama.cpp: `ref/llama.cpp` at `db11654` (2026-11-29), Vulkan build
@@ -179,21 +174,21 @@ strategies, not one placement: infr's automatic expert paging against
      `INFR_DEV=Vulkan0 infr bench <gguf> -p 512 -n 0 -d D -r 3 --ctx 34000 --json`
      and
      `llama-bench -m <gguf> -p 512 -n 0 -d D -r 3 -ngl 99 -dev Vulkan0 -o json`,
-     all in one command:
-     `gatr perf --what "pp512 d16k/d32k on v0.8.0, ABBA vs llama.cpp" --expires 60 -- ~/.cache/infr-deep-pp512/v080.sh`.
+     all inside one
+     `gatr perf --what "pp512 d16k/d32k on v0.8.0, ABBA vs llama.cpp" --expires 60`
+     call, models in the order 0.6B, 1.7B, 8B and d16384 before d32768.
    - Arm order: infr, llama.cpp, llama.cpp, infr (ABBA) in each cell; round 1 is
      the first run of each tool, round 2 the second. Reps: `-r 3`.
    - Ubatch: no `-ub` passed to either tool; infr's JSON reports `ubatch` 1024,
      llama-bench's reports `n_ubatch` 512 and `n_batch` 2048.
    - Load: the script waits for the 1-minute load to fall below 1.0 before each
-     run; the load at the start of each run was 0.22 to 0.81 (`load.txt`; the
-     5-minute load fell from 1.95 to 0.70 over the window). The first run
-     started at 14:20:14 (`load.txt`) and the last output, the 8B d32768 round 2
-     `infr` JSON, was written at 14:29:34 (file mtime). Times are +08:00.
-   - `Qwen3-8B` d32768, infr: both `infr-8B-d32768-1.err` and
-     `infr-8B-d32768-2.err` log `submit splitter ARMED` (1009 ms over 793
-     dispatches at 14:25:41 and 1008 ms at 14:28:16); no other `.err` file has
-     the line.
+     run; the load at the start of each run was 0.22 to 0.81 (the 5-minute load
+     fell from 1.95 to 0.70 over the window). The first run started at 14:20:14
+     and the last output, the 8B d32768 round 2 `infr` run, was written at
+     14:29:34. Times are +08:00.
+   - `Qwen3-8B` d32768, infr: the stderr of both rounds logs
+     `submit splitter ARMED` (1009 ms over 793 dispatches at 14:25:41 and 1008
+     ms at 14:28:16); no other run's stderr has the line.
 
    `t/s` is each round's `avg_ts`, rounds 1 and 2 (the infr and llama.cpp means
    are the means of the two round averages):
@@ -221,16 +216,14 @@ strategies, not one placement: infr's automatic expert paging against
    § **Qwen3-0.6B pp512@d32768: no ratio.** llama.cpp's round 1 averaged 3482.72
    t/s and round 2 4330.57, a difference larger than the spread inside either
    round; an earlier run the same day, outside this window, read an average of
-   3099.34 (`~/.cache/infr-deep-pp512/llama-0.6B-d32768.json`).
+   3099.34.
 
 3. **2026-12-13, Qwen3-30B-A3B offload, 16 GB card.** The model (18.55 GB,
-   `Q4_K_M`, `unsloth/Qwen3-30B-A3B-GGUF`) does not fit the 16 GB card. Raw
-   files (not in the repository): `~/infr-logs/sweep/moe.sh`, `moe.txt` and
-   `moe-infr.err` (infr's placement log) on this machine.
+   `Q4_K_M`, `unsloth/Qwen3-30B-A3B-GGUF`) does not fit the 16 GB card.
    - infr: the default automatic expert paging
      (`infr --config <empty.toml> bench <model> <shape> -r 3`,
-     `INFR_DEV=Vulkan0`); tree not recorded for this run (Run 1's sweep, in the
-     same directory, was at `b97fc69c`). Its log says "MoE placement: the device
+     `INFR_DEV=Vulkan0`); tree not recorded for this run (Run 1's sweep, the
+     same day, was at `b97fc69c`). infr's stderr says "MoE placement: the device
      stayed short for ... ms (16.75 GB allocatable); paging every expert layer"
      (1008 ms to 1012 ms across the runs) and "MoE pager: 48/48 expert layers
      PAGED". The VRAM expert budget it logs is 10.95 GB (`ctx=528`, the `pp512`
@@ -388,9 +381,11 @@ Verdict: `min_rows = 2` wins on the 0.6B and 1.7B and loses on the 8B at pp2
   file, `-r 3` at d0 and `-r 2` at depth. A is the default tuning, C is
   `INFR_TUNE=gemm.float_coopmat=true,gemm.coopmat_fresh_acc=true`; K-quant
   dtypes ignore `gemm.float_coopmat`, so C against A on them is this parameter
-  alone. B and D are other arms of the same script and are not tabled.
-- Arm order: A B C D D C B A, as one `gatr perf` command
-  (`~/infr-logs/fa/speed.sh` on the linux-9060xt machine, not in the repo).
+  alone. B (`gemm.float_coopmat=true`) and D
+  (`gemm.quant_coopmat=false,gemm.kq_fma=true`) are other arms of the same run
+  and are not tabled.
+- Arm order: A B C D D C B A, as one `gatr perf` command; each run waited up to
+  10 minutes for the 1-minute load to fall below 1.0.
 - Load: 1-minute load at the start of every run at most 0.97, 2026-12-13.
 
 Prefill t/s per run in run order, A against C:
@@ -455,12 +450,12 @@ Verdict: prefill falls to 0.52x to 0.76x with OFF; backs the row
   `N` = 128 at d0 and 64 at depth, the default `llama-bench` workload, the
   warm-up rep kept.
 - Arm order: three rounds per cell, `2 auto 2@0;4@4`, `2@0;4@4 auto 2` and
-  `auto 2@0;4@4 2`. Script: `~/infr-logs/remeasure/dgqa2.sh`, 2026-12-07 14:54
-  to 16:09 +08:00, under `agent-lock perf`.
-- Load: the script's start line reads load 17.70, taken before `agent-lock perf`
-  had drained the other jobs; every run line carries its own load, read after
-  the script waited for it to fall below 1.0, VRAM in use below 1 GiB, the
-  junction below 50 °C and the CPU Tctl below 60 °C.
+  `auto 2@0;4@4 2`. Run 2026-12-07 14:54 to 16:09 +08:00, under
+  `agent-lock perf`.
+- Load: the 1-minute load was 17.70 when the script started, before
+  `agent-lock perf` had drained the other jobs; every run line carries its own
+  load, read after the script waited for it to fall below 1.0, VRAM in use below
+  1 GiB, the junction below 50 °C and the CPU Tctl below 60 °C.
 - Each figure is one run's `avg_ts`, in run order; "rep range" is the lowest to
   highest of all the runs' reps; the ratio is the arm's mean over `2`'s mean;
   the junction and Tctl columns are the card's and the CPU's, at the start and
@@ -503,8 +498,8 @@ Qwen3-1.7B tg64 d4096 by 0.8%.
 - Arm order: two rounds per cell, the second in reverse arm order (Qwen3-1.7B:
   `1 2 auto` then `auto 2 1`; Qwen3-8B: `1 2 4 auto` then `auto 4 2 1`); `4` is
   not run on Qwen3-1.7B, which has two query heads per kv head and takes the `2`
-  build for `4`. Script: `~/infr-logs/remeasure/step2.sh`, the `dgqa` part,
-  2026-12-07 11:24 to 14:41 +08:00.
+  build for `4`. One run from 2026-12-07 11:24 to 14:41 +08:00 made this A/B and
+  the Raphael iGPU's `attn_nc_fa.gqa_heads` and `attn_flash.min_rows` ones.
 
 | Cell                   | Arm    | t/s per run     |   mean |   vs 2 | rep range        | load at start | junction start → end (°C) | Tctl start → end (°C) |
 | ---------------------- | ------ | --------------- | -----: | -----: | ---------------- | ------------- | ------------------------- | --------------------- |
@@ -556,8 +551,7 @@ there; the figures the row `radv-rx9060xt-decode-gqa-ladder` was chosen from.
 - Load: before every run the script waited for the 1-minute load below 1.0, VRAM
   in use below 1 GiB and the junction below 50 °C; load 0.07 to 0.98 and
   junction 47 to 49 °C at the starts, 49 to 89 °C at the ends (82 to 89 °C after
-  the d32768 runs). Raw record: `~/infr-logs/remeasure/rows-results.txt` from
-  `~/infr-logs/remeasure/rows.sh`.
+  the d32768 runs).
 - Each figure is one run's mean over its reps (`avg_ts`), in run order.
 
 | Model      | Depth | `false` t/s, per run        | mean    | `true` t/s, per run         | mean    | true/false |

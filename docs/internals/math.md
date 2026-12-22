@@ -1226,17 +1226,16 @@ where it was recorded as "2026-12-08: CPU math against std (`816ad00a`)"; a CPU
 measurement is not about the card.
 
 Release build of `816ad00a`, 3 runs under `gatr perf`, each run the last of a
-round in one script (`~/infr-logs/mathbench/bench.sh`) that also ran GPU
-benchmarks. Before every run the script waited for the 1-minute load below 1.0,
+round that first ran the GPU `math.glsl` benchmark on `Vulkan0`, then on
+`Vulkan1`. Before every run the script waited for the 1-minute load below 1.0,
 the RX 9060 XT junction below 50 C and the CPU Tctl below 60 C; that check ran
 before the run, and in round 1 the cpu run built after the check, before its
-timed test (one `Compiling` line, 5.86 s, in `cpu-r1.log`). Linux 7.3.7-arch1-1.
-All 3 runs exited 0 and passed (`1 passed`).
+timed test (one `Compiling` line, 5.86 s). Linux 7.3.7-arch1-1. All 3 runs
+exited 0 and passed (`1 passed`).
 
-Per-run 1-minute load, at the start and end of the run (from
-`~/infr-logs/mathbench/summary.txt`): round 1 0.97 and 1.69, round 2 0.79 and
-0.79, round 3 0.63 and 0.63. The round 1 end-load of 1.69 is likely that run's
-own rebuild (the load average is not read inside the test).
+Per-run 1-minute load, at the start and end of the run: round 1 0.97 and 1.69,
+round 2 0.79 and 0.79, round 3 0.63 and 0.63. The round 1 end-load of 1.69 is
+likely that run's own rebuild (the load average is not read inside the test).
 
 `infr_core::math` against std on this machine's CPU, an AMD Ryzen 5 7600 (6
 cores, one thread), Linux 7.3.7, compiled-in features

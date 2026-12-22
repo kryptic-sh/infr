@@ -721,10 +721,10 @@ Ryzen 5 7600, 6 threads, kernel 7.3.7, `Qwen3-0.6B` `Q4_K_M`, llama.cpp
 `db11654` (`-ngl 0 -dev none -t 6 -p 0 -n 64 -d D -r 3`), `infr`
 `--config <empty> bench --ngl 0 -t 6 -p 0 -n 64 -d D -r 3`.
 
-**Method.** The whole script ran as
-`gatr perf --what "B108 fix ABBA: ..." --expires 420 -- ~/.cache/infr-b108/abba.sh`.
-Before each run the script waits for load below 1.0 and `Tctl` (the `k10temp`
-sensor, `hwmon5`) below 60 C. Both binaries were built with
+**Method.** The whole A/B was one
+`gatr perf --what "B108 fix ABBA: ..." --expires 420` call; before each bench
+run its script waited for load below 1.0 and `Tctl` (the `k10temp` sensor,
+`hwmon5`) below 60 C. Both binaries were built with
 `cargo build --release --locked -p infr-cli`, A from a `git archive` export of
 `dd186a6b` and B in the worktree at `cc021d6f`, both with the tracked
 `.cargo/config.toml` (`target-cpu=native`). Load never fell below 0.84 in this
@@ -778,29 +778,31 @@ decode at d32768, and prefill at d16384 / d32768.
 
 The two llama.cpp runs at d16384 in the baseline before the change disagreed by
 23% (10.90 and 8.39 t/s, reps 10.90 / 10.91 / 10.90 against 8.39 / 8.38 / 8.39,
-loads 0.88 and 0.93; `~/infr-logs/b108/baseline-results.txt`). The llama.cpp
-d16384 pair here (12.18, 11.53) against 10.90 and 8.39 in the earlier baseline
-suggests 8.39 was the outlier, unexplained. Raw lines:
-`~/infr-logs/b108/abba-results.txt` (`== start 2026-12-08T21:15:18` block).
+loads 0.88 and 0.93). The llama.cpp d16384 pair here (12.18, 11.53) against
+10.90 and 8.39 in the earlier baseline suggests 8.39 was the outlier,
+unexplained.
 
 ### Profile after the fix, and one task per KV head (2026-12-09)
 
 Recorded 2026-12-09: a profile of the fix as landed (`807302e1`), and the parked
 branch `rdna4-linux/b108-gqa-share` (`cc35e2a4`, on `3972a660`, one attention
-task per KV head) measured against its parent, with the same scripts under
-`~/.cache/infr-b108/` and llama-bench `db11654` as the A/B above.
+task per KV head) measured against its parent, with the same load and `Tctl`
+waits and llama-bench `db11654` as the A/B above.
 
 **Where the time is (profile of `807302e1`, 2026-12-09).** samply, decode window
 self time over all threads (the last 4.0 s / 1.0 s of a tg32 run, against runs
 of about 4.1 s / 1.08 s), Ryzen 5 7600, 6 threads, `Qwen3-0.6B` (16 heads, 8 KV
 heads, head_dim 128, 28 layers): at d16384 `dot_n_f16_scalar` (QK) 42.4%,
 `axpy_f16_scalar` (PV) 33.3%, the attend body 11.3%, the pool's `worker_loop`
-3.1%, the weight GEMV 3.9%; at d4096 28.0%, 29.1%, 10.0%, 10.5% and 13.4%.
-Profiles: `~/infr-logs/b108/samply-807-d{4096,16384}.json.gz`, local to the 9060
-XT box.
+3.1%, the weight GEMV 3.9%; at d4096 28.0%, 29.1%, 10.0%, 10.5% and 13.4%. Each
+profile is `samply record --save-only --unstable-presymbolicate` around
+`infr --config <empty> bench <model> --ngl 0 -t 6 -p 0 -n 32 -d D -r 1`.
 
-ABBA under `gatr perf` (`~/.cache/infr-b108/abba2.sh`: A = `3972a660`, B =
-`cc35e2a4`, llama-bench `db11654` between, `-r 3`), avg t/s per run:
+ABBA under `gatr perf` (A = `3972a660`, B = `cc35e2a4`, llama-bench `db11654`
+between; per cell `A B llama llama B A`, tg64 is `-p 0 -n 64` and pp512
+`-p 512 -n 0`, `-r 3` at d0 and d4096, `-r 2` at d16384 and `-r 1` planned at
+d32768, each run waiting for the 1-minute load below 1.0 and `Tctl` below 60 C),
+avg t/s per run:
 
 | cell        | A 1    | A 2    | B 1    | B 2    | llama.cpp         |
 | ----------- | ------ | ------ | ------ | ------ | ----------------- |

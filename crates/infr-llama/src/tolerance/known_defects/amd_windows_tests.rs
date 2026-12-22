@@ -23,7 +23,7 @@ enum Atom {
 }
 
 /// The refusal `exl3-qwen3-0.6b-3.0bpw` printed on every `gpu-ub32` prompt on the RX 9060 XT under
-/// RADV (linux-9060xt-infr's `shadow4-default.log`, not in the repo). The cell replays it as the
+/// RADV (linux-9060xt-infr, `fa312854`, default tuning). The cell replays it as the
 /// AMD Windows device's refusal, assuming the graph hash is the same under that driver; the
 /// matcher only reads the "another graph" text.
 const EXL3_NO_LINEAR: &str = "the table refuses the run: cpu backend: the emulated GPU run filed \

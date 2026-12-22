@@ -282,13 +282,12 @@ less one; "the 2026-12-13 section" is its Run 1 and Run 3.
 Its two rounds differ by more than the spread inside either: round 1's samples
 are 3363.01, 3397.08 and 3688.08 t/s (average 3482.72), round 2's are 4270.22,
 4315.21 and 4406.29 (average 4330.57). An earlier run the same day, outside this
-window, read 3073.28, 3105.64 and 3119.11 (average 3099.34;
-`~/.cache/infr-deep-pp512/llama-0.6B-d32768.json`). infr was steady across both
-rounds (4088.58 and 4088.54). The cause of the llama.cpp spread is not
-diagnosed, so no infr lead or trail is claimed for this cell. As a bound only:
-against the faster llama.cpp round (4330.57) infr's mean is 0.944x; against the
-slower round (3482.72) it would read 1.174x, which is why the cell is not
-summarised by a ratio.
+window, read 3073.28, 3105.64 and 3119.11 (average 3099.34). infr was steady
+across both rounds (4088.58 and 4088.54). The cause of the llama.cpp spread is
+not diagnosed, so no infr lead or trail is claimed for this cell. As a bound
+only: against the faster llama.cpp round (4330.57) infr's mean is 0.944x;
+against the slower round (3482.72) it would read 1.174x, which is why the cell
+is not summarised by a ratio.
 
 Reading the other cells:
 
@@ -304,17 +303,16 @@ Reading the other cells:
   rounds agree within 3.1% of the larger value at the cells with a ratio (0.6B
   at 16k, 7433.87 and 7205.77, is the widest), with spread inside a round up to
   6.1% of the larger value (0.6B at 16k round 2, 7474.12 to 7019.47).
-- **The 8B d32768 infr cell ran with split submits.** Both
-  `infr-8B-d32768-1.err` and `infr-8B-d32768-2.err` log `submit splitter ARMED`:
-  round 1 "a forward kept the GPU busy 1009 ms over 793 dispatches (past the
-  1000 ms danger threshold), so forwards now split every 196 dispatches for the
-  rest of this process" (14:25:41), round 2 the same with 1008 ms (14:28:16).
-  The splitter is infr's default behaviour and it arms within the process, so
-  the timed reps of that cell probably ran with split submits (which rep it
-  armed on is not recorded in the logs). No other `.err` file has the line (all
-  24 were searched), so no other cell ran split. It bears on the 0.902x figure;
-  whether it costs throughput was not measured here (no run with
-  `INFR_SUBMIT_DISPATCHES=0`).
+- **The 8B d32768 infr cell ran with split submits.** The stderr of both infr
+  rounds logs `submit splitter ARMED`: round 1 "a forward kept the GPU busy 1009
+  ms over 793 dispatches (past the 1000 ms danger threshold), so forwards now
+  split every 196 dispatches for the rest of this process" (14:25:41), round 2
+  the same with 1008 ms (14:28:16). The splitter is infr's default behaviour and
+  it arms within the process, so the timed reps of that cell probably ran with
+  split submits (which rep it armed on is not recorded in the logs). No other
+  run's stderr has the line (all 24 were searched), so no other cell ran split.
+  It bears on the 0.902x figure; whether it costs throughput was not measured
+  here (no run with `INFR_SUBMIT_DISPATCHES=0`).
 - Two rounds per tool, one device, one driver, one load level: the ratios carry
   the spread of those runs and are not a sweep. The 2026-12-13 sweep below is at
   another infr tree (`b97fc69c`) and does not carry these cells.
@@ -613,9 +611,10 @@ Moved here on 2026-12-15 from `perf/devices/rx9060xt-radv.md`.
 
 Mesa RADV 25.3.5, `main` at `07f85355`, recorded 2026-11-30, Qwen3-1.7B Q4_K_M,
 pp512 at d8192, Vulkan0, default config (the 64-row tile;
-`prof_pp512_d8192.run1.log`); the bm32 figure is the A/B that landed the row
-(release at `14549709`; between runs the junction read 63 to 85 °C at d8192,
-below the card's 91 °C limit, which the d32768 runs reached).
+`INFR_PROF_OPS=1 infr bench <model> -p 512 -n 0 -d 8192 -r 1`, one run, 1-minute
+load 0.36); the bm32 figure is the A/B that landed the row (release at
+`14549709`; between runs the junction read 63 to 85 °C at d8192, below the
+card's 91 °C limit, which the d32768 runs reached).
 
 | Metric                         | Value                                                    |
 | ------------------------------ | -------------------------------------------------------- |
@@ -1050,19 +1049,18 @@ RADV iGPU now takes the default 8-row floor.
 `perf/devices/raphael-radv-ddr5-5600-32gb.md`; the A/Bs stay there.
 
 Two tuning decisions on this iGPU (Vulkan1 on the RX 9060 XT box), both from one
-script run on 2026-12-07 (`~/infr-logs/remeasure/step2.sh`, the `ncfa` and
-`minrows` parts, between 11:24 and 14:41 +08:00). Decisions: the row
+run on 2026-12-07 between 11:24 and 14:41 +08:00. Decisions: the row
 `radv-igpu-flash-min-rows` (`attn_flash.min_rows` = 24 on every RADV iGPU) was
 deleted (`d09859d6`), so the default 8-row floor applies; `attn_nc_fa.gqa_heads`
 gets no row.
 
 The ranges do not overlap at either shape. A profile of Qwen3-1.7B pp16 at d8192
-(`INFR_PROF_OPS=1`, `-r 1`, `probe2.sh`) confirmed the dispatches: `24` ran
-`attn_partial_mrows_c256_bda` and `attn_combine` (12 each), `8` ran
-`attn_nc_fa_hd128_g2` (12). The row's own evidence (2026-12-03, `7a706517`, one
-pair per shape, before `attn_nc_fa`'s two-head build) read the other way, pp8
-14.7 → 10.6 and pp16 31.6 → 24.4 t/s for 8 against 24, and no longer holds. The
-9950X3D iGPU gives the same answer
+(`INFR_PROF_OPS=1`, `--dev Vulkan1 -p 16 -n 0 -d 8192 -r 1`) confirmed the
+dispatches: `24` ran `attn_partial_mrows_c256_bda` and `attn_combine` (12 each),
+`8` ran `attn_nc_fa_hd128_g2` (12). The row's own evidence (2026-12-03,
+`7a706517`, one pair per shape, before `attn_nc_fa`'s two-head build) read the
+other way, pp8 14.7 → 10.6 and pp16 31.6 → 24.4 t/s for 8 against 24, and no
+longer holds. The 9950X3D iGPU gives the same answer
 ([`devices/raphael-radv-ddr5-6000-64gb.md`](devices/raphael-radv-ddr5-6000-64gb.md)).
 The decision follows the two iGPUs measured: 8 wins on both, so the row is gone
 and the default stands for every RADV iGPU.
@@ -1070,9 +1068,9 @@ and the default stands for every RADV iGPU.
 Flat: every cell is within 0.8% of `1` except Qwen3-1.7B pp512 d0, where `2`
 reads −2.0% from one slow run (203.93 t/s, against 211.35 in its other round)
 and its rep range (203.83 to 211.44) overlaps `1`'s (210.92 to 212.59). Qwen3-8B
-does not move (−0.5% to +0.4%). Dispatches (`probe2.sh` and `probe3.sh`,
-`INFR_PROF_OPS=1`, `-p 512 -n 0 -d 0 -r 1`): `1` runs `attn_nc_fa_hd128`, `2`
-and (on Qwen3-0.6B) `4` run `attn_nc_fa_hd128_g2`, and on Qwen3-8B `4` runs
+does not move (−0.5% to +0.4%). Dispatches (`INFR_PROF_OPS=1`,
+`--dev Vulkan1 -p 512 -n 0 -d 0 -r 1`): `1` runs `attn_nc_fa_hd128`, `2` and (on
+Qwen3-0.6B) `4` run `attn_nc_fa_hd128_g2`, and on Qwen3-8B `4` runs
 `attn_nc_fa_hd128_g4` (73 dispatches). The default `2` stays, since `1`, `2` and
 `4` are level here, and no row is added; `4` stays behind `attn_nc_fa.gqa_heads`
 under the keep-a-correct-kernel rule.

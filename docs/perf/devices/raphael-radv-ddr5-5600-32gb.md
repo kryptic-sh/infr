@@ -84,9 +84,10 @@ no run on this iGPU. Run 1's `infr/llama` column is the source's
   at d0 and d4096; every arm was pinned with `INFR_TUNE` (default `2`, the `_g2`
   build; `1` is `attn_nc_fa_hd128`, `4` the `_g4` build).
 - Arm order: two rounds per cell, the second in reverse arm order (Qwen3-1.7B:
-  `1 2` then `2 1`; Qwen3-8B: `1 2 4` then `4 2 1`), under `agent-lock perf`;
-  script `~/infr-logs/remeasure/step2.sh`, the `ncfa` part, 2026-12-07 11:24 to
-  14:41 +08:00.
+  `1 2` then `2 1`; Qwen3-8B: `1 2 4` then `4 2 1`), under `agent-lock perf`.
+  One run from 2026-12-07 11:24 to 14:41 +08:00 made this A/B, the
+  `attn_flash.min_rows` one below and the RX 9060 XT's
+  `attn_split.decode_gqa_heads` one.
 - Load: before every run the script waited for the 1-minute load below 1.0, VRAM
   in use below 1 GiB (read from the RX 9060 XT), the RX 9060 XT's junction below
   50 °C and the CPU Tctl below 60 °C; the junction column is the idle discrete
@@ -113,7 +114,7 @@ Verdict: flat, every cell within 0.8% of `1` bar one slow run; backs the default
 ### 2026-12-07: `attn_flash.min_rows`, `24` against `8`
 
 - Tree, device, driver, models, `INFR_TUNE` form and load rules as in the A/B
-  above; script `~/infr-logs/remeasure/step2.sh`, the `minrows` part.
+  above, and part of the same run.
 - Command: `-p P -n 0 -d 8192 -r 3` at P = 8 and 16 on Qwen3-1.7B; `24` is what
   the deleted row `radv-igpu-flash-min-rows` set, `8` the default.
 - Arm order: three alternated pairs per shape, `24 8`, `8 24`, `24 8`, with the

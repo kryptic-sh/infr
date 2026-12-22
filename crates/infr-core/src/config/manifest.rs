@@ -393,6 +393,11 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
          (infr-vulkan/src/wddm_probe.rs).",
     ),
     (
+        "INFR_WDDM_PROBE_RESERVE_FILL",
+        "test/dev knob: non-zero makes the ignored WDDM budget probe hold a reservation during \
+         its over-budget step (infr-vulkan/src/wddm_probe.rs).",
+    ),
+    (
         "INFR_MATH_BENCH_CPU_ELEMENTS",
         "test/dev knob: the ignored CPU math benchmark's inputs per case \
          (infr-core/tests/math_bench.rs).",

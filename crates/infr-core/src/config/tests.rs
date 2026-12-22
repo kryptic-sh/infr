@@ -873,8 +873,9 @@ fn scan_file_for_keys(path: &Path, out: &mut Vec<String>) {
 ///   placement probe's size, rounds and scratch directory (`infr-vulkan/src/uma_probe.rs`): knobs
 ///   of a test run by hand, never a runtime setting.
 /// * `INFR_WDDM_PROBE_MIB` / `INFR_WDDM_PROBE_STEP_MIB` / `INFR_WDDM_PROBE_HOLD_S` /
-///   `INFR_WDDM_PROBE_WAIT_S` — the ignored WDDM budget probe's load, step, steady interval and
-///   notification window (`infr-vulkan/src/wddm_probe.rs`): knobs of a test run by hand.
+///   `INFR_WDDM_PROBE_WAIT_S` / `INFR_WDDM_PROBE_RESERVE_FILL` — the ignored WDDM budget probe's
+///   load, step, steady interval, notification window and over-budget reservation
+///   (`infr-vulkan/src/wddm_probe.rs`): knobs of a test run by hand.
 ///
 /// `RAYON_NUM_THREADS` is not an `INFR_*` knob and is not in scope: `infr-cli` still PUBLISHES it,
 /// because rayon's global pool has no other input.
@@ -900,6 +901,7 @@ fn no_infr_env_reads_outside_the_config_layer() {
         "INFR_WDDM_PROBE_STEP_MIB",
         "INFR_WDDM_PROBE_HOLD_S",
         "INFR_WDDM_PROBE_WAIT_S",
+        "INFR_WDDM_PROBE_RESERVE_FILL",
         "INFR_MATH_BENCH_CPU_ELEMENTS",
         "INFR_MATH_BENCH_CPU_REPS",
         "INFR_ACC_MODEL",

@@ -18,8 +18,9 @@
 //! 3. `load`: what does the budget do as a model-sized load arrives, and while it is held? Device-
 //!    local buffers in steps, a snapshot after each, then the allocation held for the steady
 //!    interval to see whether the budget contracts and whether that follows our usage or time.
-//!    The budget-change notification is registered from here to the end of step 5, and every fire
-//!    is counted, per step, and logged with a snapshot.
+//!    The budget-change notification is registered from here to the end of step 5 (of step 6 with
+//!    `INFR_WDDM_PROBE_RESERVE_FILL`), and every fire is counted, per step, and logged with a
+//!    snapshot.
 //! 4. `reserve`: does `SetVideoMemoryReservation` for the local group raise the budget or stop
 //!    a contraction? First the working set, then `AvailableForReservation`, each held for the
 //!    steady interval, then set back to 0 (also when the test panics).
@@ -32,6 +33,9 @@
 //!    heap's size, which Vulkan does not allow passing, or a refused allocation; the probe says
 //!    which), and the same work is timed again. The NON_LOCAL usage delta between the two is the
 //!    demotion signal. The checksum is checked against the host's, as `uma_probe.rs` does.
+//!    With `INFR_WDDM_PROBE_RESERVE_FILL`, does a reservation held here stop the contraction?
+//!    `AvailableForReservation` of the local group is reserved just before the allocations, held
+//!    until the re-timed work is done, then set back to 0 (also when the test panics).
 //! 7. Everything is freed and a final snapshot taken.
 //!
 //! The load and over-budget allocations are raw `vkAllocateMemory` buffers filled with
@@ -42,8 +46,9 @@
 //! `DEFAULT_LOAD_MIB_*` constants, capped by [`LOAD_HEAP_SHARE`] of the heap),
 //! `INFR_WDDM_PROBE_STEP_MIB` a load step (`DEFAULT_STEP_MIB`), `INFR_WDDM_PROBE_HOLD_S` the
 //! steady interval in seconds (`DEFAULT_HOLD_S`; 0 skips it), `INFR_WDDM_PROBE_WAIT_S` the
-//! notification window in seconds (`DEFAULT_WAIT_S`; 0 skips it). Run on the device `INFR_DEV`
-//! names:
+//! notification window in seconds (`DEFAULT_WAIT_S`; 0 skips it),
+//! `INFR_WDDM_PROBE_RESERVE_FILL` non-zero to reserve during step 6 (off when unset or 0). Run on
+//! the device `INFR_DEV` names:
 //!
 //!   INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --lib wddm_probe -- --ignored --nocapture
 // Wrapped in its own `#[cfg(test)]` module, like every in-crate test, so the bare-print guard
@@ -87,7 +92,8 @@ mod tests {
     /// What `vkCmdFillBuffer` writes into every filler.
     const FILL_WORD: u32 = 0xA5A5_A5A5;
     /// The steps whose budget-change notifications are counted separately.
-    const NOTIFY_STEPS: [&str; 4] = ["load", "hold", "reserve", "window"];
+    /// The last one is counted only with `INFR_WDDM_PROBE_RESERVE_FILL`.
+    const NOTIFY_STEPS: [&str; 5] = ["load", "hold", "reserve", "window", "over-budget"];
 
     /// `value`, the variable `key` as read, as a number; `default` when it is unset. The caller
     /// reads it with the name spelled out, so the config layer's env-read guard sees it.
@@ -443,6 +449,36 @@ mod tests {
             self.snapshot(label);
         }
 
+        /// `SetVideoMemoryReservation` for the local group, its outcome logged under `label`.
+        fn reserve_local(&self, label: &str, bytes: u64) -> std::result::Result<(), String> {
+            let outcome = self.adapter.set_reservation(Segment::Local, bytes);
+            match &outcome {
+                Ok(()) => self.log(format_args!(
+                    "{label}: SetVideoMemoryReservation(LOCAL, {} MiB) succeeded",
+                    mib(bytes)
+                )),
+                Err(e) => self.log(format_args!("{label}: {e}")),
+            }
+            outcome
+        }
+
+        /// Unregister the notification and log its fires over the first `steps` of
+        /// [`NOTIFY_STEPS`].
+        fn unregister(&mut self, steps: usize) {
+            self.event = None;
+            let total: u32 = self.fires.iter().sum();
+            self.log(format_args!(
+                "budget-change notification unregistered: it fired {total} times ({})",
+                NOTIFY_STEPS
+                    .iter()
+                    .zip(self.fires)
+                    .take(steps)
+                    .map(|(s, n)| format!("{s} {n}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+
         /// Hold still for `secs`, with a snapshot every [`SNAPSHOT_EVERY`] and one more at the
         /// end.
         fn dwell(&mut self, label: &str, secs: u64) {
@@ -554,6 +590,11 @@ mod tests {
             DEFAULT_STEP_MIB,
         ) * MIB;
         assert!(step > 0, "INFR_WDDM_PROBE_STEP_MIB must be above 0");
+        let reserve_fill = number(
+            "INFR_WDDM_PROBE_RESERVE_FILL",
+            std::env::var("INFR_WDDM_PROBE_RESERVE_FILL"),
+            0,
+        ) != 0;
         let load = number(
             "INFR_WDDM_PROBE_MIB",
             std::env::var("INFR_WDDM_PROBE_MIB"),
@@ -614,13 +655,8 @@ mod tests {
         p.step = "reserve";
         let _reservation = ReservationGuard(p.adapter.clone());
         let reserve = |p: &mut Probe, label: &str, bytes: u64| {
-            match p.adapter.set_reservation(Segment::Local, bytes) {
-                Ok(()) => p.log(format_args!(
-                    "{label}: SetVideoMemoryReservation(LOCAL, {} MiB) succeeded",
-                    mib(bytes)
-                )),
-                Err(e) => p.log(format_args!("{label}: {e}")),
-            }
+            // A refusal is this step's reading: it is logged and the step carries on.
+            let _ = p.reserve_local(label, bytes);
             p.poll(label);
             p.snapshot(label);
             p.dwell(label, hold);
@@ -648,17 +684,9 @@ mod tests {
             }
         }
         p.snapshot("window (end)");
-        p.event = None;
-        let total: u32 = p.fires.iter().sum();
-        p.log(format_args!(
-            "budget-change notification unregistered: it fired {total} times ({})",
-            NOTIFY_STEPS
-                .iter()
-                .zip(p.fires)
-                .map(|(s, n)| format!("{s} {n}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
+        if !reserve_fill {
+            p.unregister(NOTIFY_STEPS.len() - 1);
+        }
 
         // 6. Does going past DXGI's budget silently demote memory? The load's buffers are the
         // oldest memory; the checksum buffer predates them.
@@ -694,6 +722,29 @@ mod tests {
         let (fill_before, read_before) = times(&p, "before");
         p.snapshot("over-budget before");
         let usage_before = (p.dxgi(Segment::Local), p.dxgi(Segment::NonLocal));
+        let fill_reservation = reserve_fill.then(|| {
+            p.step = "over-budget";
+            // What fired during the untimed and `before` work is logged ahead of the reservation.
+            p.poll("over-budget before");
+            let guard = ReservationGuard(p.adapter.clone());
+            let m = p.dxgi(Segment::Local);
+            let bytes = m.available_for_reservation;
+            // Without the reservation the run would not answer the knob's question.
+            let numbers = format!(
+                "{bytes} bytes (Budget {} MiB, CurrentUsage {} MiB)",
+                mib(m.budget),
+                mib(m.current_usage)
+            );
+            assert!(
+                bytes > 0,
+                "over-budget: nothing to reserve, AvailableForReservation is {numbers}"
+            );
+            p.reserve_local("over-budget", bytes)
+                .unwrap_or_else(|e| panic!("over-budget: reserving {numbers} failed: {e}"));
+            p.poll("over-budget reserved");
+            p.snapshot("over-budget reserved");
+            guard
+        });
         let mut over: Vec<Filler> = Vec::new();
         let exit = loop {
             let m = p.dxgi(Segment::Local);
@@ -711,8 +762,11 @@ mod tests {
                 }
                 Err(e) => break Exit::Refused(e),
             }
+            p.poll("over-budget fill");
             p.snapshot("over-budget fill");
         };
+        // Every `break` above skips the loop's own poll.
+        p.poll("over-budget fill stopped");
         p.snapshot("over-budget after");
         let (fill_after, read_after) = times(&p, "after");
         let over_set: Vec<&Filler> = over.iter().collect();
@@ -772,6 +826,17 @@ mod tests {
             ra * 1e3,
             ra / rb
         ));
+        if let Some(guard) = fill_reservation {
+            p.poll("over-budget reserved work done");
+            p.adapter
+                .set_reservation(Segment::Local, 0)
+                .unwrap_or_else(|e| panic!("{e}"));
+            drop(guard);
+            p.log("over-budget: reservation set back to 0");
+            p.poll("over-budget reservation back to 0");
+            p.snapshot("over-budget reservation back to 0");
+            p.unregister(NOTIFY_STEPS.len());
+        }
 
         // 7. Free everything.
         drop(over);

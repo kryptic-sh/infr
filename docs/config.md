@@ -962,17 +962,17 @@ appears in the tree without an entry in `KEYS`, `NOT_MIGRATED` or `NOT_KNOBS`.
 The table below gives examples of the groups, not every key; `NOT_MIGRATED` is
 the authority:
 
-| Group                                 | Keys (see `NOT_MIGRATED` for the full list)                                                           |
-| ------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| llama.cpp fixtures                    | `INFR_LLAMA_DIFFUSION_CLI`, `INFR_LLAMA_FIXTURE_OUT`, `INFR_LLAMA_DEBUG`                              |
-| EXL3 oracle fixtures                  | `INFR_EXL3_DUMP`, `INFR_EXL3_DUMP_MODEL`, `INFR_EXL3_TENSOR_DUMP`                                     |
-| UMA placement probe                   | `INFR_UMA_PROBE_MIB`, `INFR_UMA_PROBE_ROUNDS`, `INFR_UMA_PROBE_DIR`                                   |
-| WDDM budget probe                     | `INFR_WDDM_PROBE_MIB`, `INFR_WDDM_PROBE_STEP_MIB`, `INFR_WDDM_PROBE_HOLD_S`, `INFR_WDDM_PROBE_WAIT_S` |
-| CPU math benchmark                    | `INFR_MATH_BENCH_CPU_ELEMENTS`, `INFR_MATH_BENCH_CPU_REPS`                                            |
-| int8 and activation-quant accuracy    | `INFR_ACC_*`, `INFR_AQ_*`                                                                             |
-| Golden blessing, model-specific tests | `INFR_BLESS`, `INFR_OP_HASH_BLESS`, `INFR_DSV4_*`, `INFR_L4_*`                                        |
-| Metal probes                          | `INFR_METAL_MOE_ROWS`, `INFR_METAL_MOE_REPS`                                                          |
-| Tolerance, precision and probe runs   | `INFR_TOL_*`, `INFR_PRECISION_MODELS`, `INFR_PROBE_*`, `INFR_REFCACHE_*`                              |
+| Group                                 | Keys (see `NOT_MIGRATED` for the full list)                                                                                           |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| llama.cpp fixtures                    | `INFR_LLAMA_DIFFUSION_CLI`, `INFR_LLAMA_FIXTURE_OUT`, `INFR_LLAMA_DEBUG`                                                              |
+| EXL3 oracle fixtures                  | `INFR_EXL3_DUMP`, `INFR_EXL3_DUMP_MODEL`, `INFR_EXL3_TENSOR_DUMP`                                                                     |
+| UMA placement probe                   | `INFR_UMA_PROBE_MIB`, `INFR_UMA_PROBE_ROUNDS`, `INFR_UMA_PROBE_DIR`                                                                   |
+| WDDM budget probe                     | `INFR_WDDM_PROBE_MIB`, `INFR_WDDM_PROBE_STEP_MIB`, `INFR_WDDM_PROBE_HOLD_S`, `INFR_WDDM_PROBE_WAIT_S`, `INFR_WDDM_PROBE_RESERVE_FILL` |
+| CPU math benchmark                    | `INFR_MATH_BENCH_CPU_ELEMENTS`, `INFR_MATH_BENCH_CPU_REPS`                                                                            |
+| int8 and activation-quant accuracy    | `INFR_ACC_*`, `INFR_AQ_*`                                                                                                             |
+| Golden blessing, model-specific tests | `INFR_BLESS`, `INFR_OP_HASH_BLESS`, `INFR_DSV4_*`, `INFR_L4_*`                                                                        |
+| Metal probes                          | `INFR_METAL_MOE_ROWS`, `INFR_METAL_MOE_REPS`                                                                                          |
+| Tolerance, precision and probe runs   | `INFR_TOL_*`, `INFR_PRECISION_MODELS`, `INFR_PROBE_*`, `INFR_REFCACHE_*`                                                              |
 
 `INFR_TEST_GGUF` (points `infr-gguf`'s tests at a `.gguf` on disk) and
 `INFR_TEST_MODEL` (overrides the HF-cache lookup for the model-backed tests) are

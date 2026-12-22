@@ -9025,11 +9025,18 @@ completions plus man page tarball. What is open:
   through `clap_mangen::generate_to`; `--man` keeps printing the root page.
   Tests: a subcommand's flag (`--max-new`) is in `infr-run.1`, and every page
   `infr.1` refers to exists. windows-9060xt has this slice.
-- **Install every page.** Blocked on a `kryptic-sh/actions` release that teaches
-  `aur-bin`, `alpine-apk` and `brew-tap` to install all of `--man-dir`'s pages
-  (the dotfiles session gives the tag). Then repin the actions, switch the
-  metadata over, and have `publish-github-release` put the whole directory in
-  the completions plus man page tarball.
+- **Install every page**, once `--man-dir` exists. `kryptic-sh/actions` v0.9.0
+  (`501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79`) does it: `man = "dir"` in
+  `[package.metadata.kryptic]` runs `infr --man-dir <DIR>` and installs every
+  page, and empty output fails the package build. v0.8.x refuses that value, so
+  every `kryptic-sh/actions` pin (`ci.yml`, `cron.yml`, `metal.yml`) moves in
+  the same commit as the metadata, or before. Then have `publish-github-release`
+  put the whole directory in the completions plus man page tarball.
+- **Watch for,** from the repos that did this first (`kryptic-sh/krypt`
+  `d353f8d`, `kryptic-sh/gatr` `219db6b`): act on the flags before config, logs
+  or the GPU; `clap_complete` lists hidden subcommands where `clap_mangen` does
+  not, so filter them; an ASCII banner in `long_about` garbles the page; assert
+  that no two subcommands share a page name.
 - **`.deb` and `.rpm` do not exist** (B78). When they are added, their `assets`
   include the completions and the man pages.
 - **Alpine does not exist,** and is blocked by B78's musl point.

@@ -24,15 +24,28 @@ pub enum Order {
         vec: usize,
         split2: bool,
     },
-    /// `native_gemv_bf16.comp`: 64 lanes, each taking chunks of 8 elements added in
-    /// `DOT8_CHUNK_ORDER`, two chunks 512 elements apart per step (`acc += dot(A) + dot(B)`)
-    /// while a second exists and one otherwise, the lanes then summed by [`adjacent_tree`]. The
-    /// chunk and lane orders are what RADV's compiler produces, not what the source writes.
-    /// `linear_bf16.comp` and `native_mrow_bf16` sum the four products of a vec4 component in one chain per step
-    /// (`wA0*xA0 + wA1*xA1 + wB0*xB0 + wB1*xB1`), which this model stands for only at one chunk per
-    /// lane, as at k = 512 (every case of them is there), and as a floor, not bit for bit: the
-    /// order test runs `native_bf16` alone. A case of theirs at k >= 1024 needs a class of its own.
+    /// The one-row loop of `native_gemv_bf16.comp` (BF16 and F16 builds) over a 4-byte-aligned
+    /// weight: 64 lanes, each taking chunks of 8 elements added in `DOT8_CHUNK_ORDER`, two
+    /// chunks 512 elements apart per step (`acc += dot(A) + dot(B)`) while a second exists and
+    /// one otherwise, the lanes then summed by [`adjacent_tree`]. The chunk and lane orders are
+    /// what RADV's compiler produces, not what the source writes. `linear_bf16.comp` and
+    /// `native_mrow_bf16` sum in [`Order::Dot8Rows`]' shape, which this stands for only at one
+    /// chunk per lane, as at k = 512 (every case of theirs is there), and as a floor, not bit for
+    /// bit: the order test runs `native_bf16` alone. The F16 multi-row builds are held to it at
+    /// one chunk per lane too.
     Dot8,
+    /// The multi-row loop of `native_gemv_bf16.comp` over a 4-byte-aligned weight: the lanes and
+    /// steps of [`Order::Dot8`], but a step sums each vec4 component across both of its chunks
+    /// (`wA0*xA0 + wA1*xA1 + wB0*xB0 + wB1*xB1`) and then adds the four components once,
+    /// `(x + y) + (z + w)`, both as the source writes them. The harness holds that loop to this
+    /// only where a lane has a second chunk (`k > DOT8_LANES * DOT8_CHUNK`); up to there no sum
+    /// crosses chunks and it takes [`Order::Dot8`]. A compiler may reassociate both sums and
+    /// RADV's does, so this is a floor of the right class, not a bit-for-bit model;
+    /// `measure_reduction_orders` reports how far a device is from it.
+    Dot8Rows,
+    /// The odd-offset loop of `native_gemv_bf16.comp`, one row or several: the lanes of
+    /// [`Order::Dot8`], one chunk a step (`acc += dot(chunk)`), each chunk in its order.
+    Dot8Odd,
     /// One f32 FMA accumulator per K slice in element order (`native_gemm_kq_fma.comp`), with the
     /// `splits` slice partials then added in f32 first to last (`splitk_reduce.comp`). `splits = 1`
     /// is the direct tile. Needs the operands, not pre-rounded products, so it is summed by
@@ -69,6 +82,13 @@ pub fn halving_tree(mut red: Vec<f32>) -> f32 {
     red[0]
 }
 
+/// The lanes of a `native_gemv_bf16.comp` workgroup (its `local_size_x`).
+pub const DOT8_LANES: usize = 64;
+
+/// The elements of one of its chunks: the two `vec4` activations and the `uvec4` of weights a
+/// lane takes at once.
+pub const DOT8_CHUNK: usize = 8;
+
 /// The order the elements of one `Dot8` chunk are added in, from the first to the last: the
 /// source writes `((p0 + p4) + (p1 + p5)) + ((p2 + p6) + (p3 + p7))`, but GLSL lets a compiler
 /// reassociate a sum that is not `precise`, and RADV's turns it into this chain (measured on both
@@ -76,7 +96,7 @@ pub fn halving_tree(mut red: Vec<f32>) -> f32 {
 /// one does). It is the order the floor of every `Dot8` case uses, on any device: the floor needs
 /// the right class statistically, not this driver's exact choice. `measure_reduction_orders`
 /// re-checks it on whatever device it runs on, and prints where it differs.
-const DOT8_CHUNK_ORDER: [usize; 8] = [3, 7, 2, 6, 5, 1, 0, 4];
+const DOT8_CHUNK_ORDER: [usize; DOT8_CHUNK] = [3, 7, 2, 6, 5, 1, 0, 4];
 
 /// The sum over lane values `v` as a subgroup add on RADV combines them: neighbours first, then
 /// pairs of pairs (`v[i] += v[i + stride]` for `stride = 1, 2, 4 ..`), measured by the same
@@ -117,26 +137,36 @@ pub fn sum_in_order(order: Order, terms: &[f32]) -> f32 {
             };
             halving_tree((0..lanes).map(lane_value).collect())
         }
-        Order::Dot8 => {
-            const LANES: usize = 64;
-            let chunks = terms.len() / 8;
+        Order::Dot8 | Order::Dot8Rows | Order::Dot8Odd => {
+            let chunks = terms.len() / DOT8_CHUNK;
             let dot = |c: usize| {
-                let p = &terms[c * 8..c * 8 + 8];
+                let p = &terms[c * DOT8_CHUNK..(c + 1) * DOT8_CHUNK];
                 DOT8_CHUNK_ORDER.iter().fold(0.0f32, |acc, &e| acc + p[e])
             };
-            let lanes: Vec<f32> = (0..LANES)
+            // One step of the multi-row loop over the chunk `c` and, where it has one, the
+            // chunk 512 elements on.
+            let rows_step = |c: usize, pair: Option<usize>| {
+                let component = |i: usize| {
+                    let at = |c: usize| c * DOT8_CHUNK + i;
+                    let first = terms[at(c)] + terms[at(c) + 4];
+                    pair.map_or(first, |d| first + terms[at(d)] + terms[at(d) + 4])
+                };
+                (component(0) + component(1)) + (component(2) + component(3))
+            };
+            let lanes: Vec<f32> = (0..DOT8_LANES)
                 .map(|t| {
-                    let mut acc = 0.0f32;
-                    let mut c = t;
-                    while c < chunks {
-                        acc += if c + LANES < chunks {
-                            dot(c) + dot(c + LANES)
-                        } else {
-                            dot(c)
-                        };
-                        c += 2 * LANES;
+                    if order == Order::Dot8Odd {
+                        return (t..chunks)
+                            .step_by(DOT8_LANES)
+                            .fold(0.0, |acc, c| acc + dot(c));
                     }
-                    acc
+                    (t..chunks).step_by(2 * DOT8_LANES).fold(0.0, |acc, c| {
+                        let pair = Some(c + DOT8_LANES).filter(|&d| d < chunks);
+                        acc + match order {
+                            Order::Dot8Rows => rows_step(c, pair),
+                            _ => pair.map_or_else(|| dot(c), |d| dot(c) + dot(d)),
+                        }
+                    })
                 })
                 .collect();
             adjacent_tree(lanes)
@@ -904,6 +934,47 @@ pub fn row_sum(order: RowSum, p: &[f32]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2^24, above which f32 steps by 2, so a 1 added to it alone is lost.
+    const BIG: f32 = 16_777_216.0;
+
+    /// `len` zero terms with `set` written in.
+    fn sparse(len: usize, set: &[(usize, f32)]) -> Vec<f32> {
+        let mut terms = vec![0.0; len];
+        for &(at, v) in set {
+            terms[at] = v;
+        }
+        terms
+    }
+
+    /// Lane 0's four chunks (64 chunks of 8 apart) hold `BIG`, 1, 1 and 1. Paired steps add
+    /// the last two ones to each other first; single steps lose each one in turn.
+    #[test]
+    fn the_odd_offset_loop_adds_one_chunk_a_step() {
+        let terms = sparse(2048, &[(0, BIG), (512, 1.0), (1024, 1.0), (1536, 1.0)]);
+        assert_eq!(sum_in_order(Order::Dot8, &terms), BIG + 2.0);
+        assert_eq!(sum_in_order(Order::Dot8Odd, &terms), BIG);
+    }
+
+    /// The second chunk of a step holds two ones in one component: the multi-row loop adds each
+    /// to `BIG` alone and loses both, where the one-row loop adds them to each other first.
+    #[test]
+    fn the_multi_row_step_sums_each_component_across_both_chunks() {
+        let terms = sparse(1024, &[(0, BIG), (512, 1.0), (516, 1.0)]);
+        assert_eq!(sum_in_order(Order::Dot8, &terms), BIG + 2.0);
+        assert_eq!(sum_in_order(Order::Dot8Odd, &terms), BIG + 2.0);
+        assert_eq!(sum_in_order(Order::Dot8Rows, &terms), BIG);
+    }
+
+    /// One chunk of `BIG` and three ones: the multi-row step adds `(x + y) + (z + w)`, losing
+    /// the first 1 and keeping the other pair; the one-row chunk adds in `DOT8_CHUNK_ORDER`,
+    /// all three ones before `BIG`, a tie that rounds up.
+    #[test]
+    fn the_multi_row_step_adds_its_components_in_pairs() {
+        let terms = sparse(512, &[(0, BIG), (1, 1.0), (2, 1.0), (3, 1.0)]);
+        assert_eq!(sum_in_order(Order::Dot8Rows, &terms), BIG + 2.0);
+        assert_eq!(sum_in_order(Order::Dot8, &terms), BIG + 4.0);
+    }
 
     /// RDNA3's WMMA accumulate on hand-worked pairs, each value derived from the rule in
     /// [`coopmat_rdna3_step`]'s doc. With `p0 = ±1` (exponent sum 0) and `p1 = ±1.5·2^-24` (sum

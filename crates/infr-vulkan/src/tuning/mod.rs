@@ -543,6 +543,9 @@ pub(crate) struct Tuning {
     /// (`native_f16_coopvec{,_res}`, requires `caps.f16 && caps.coopvec_f16_f32`,
     /// `in_f % 32 == 0 && out_f % 16 == 0`, and 64-byte BDA alignment).
     pub gemv_coopvec: bool,
+    /// `gemv.f16_rows`: output rows per workgroup of the F16 builds of `native_gemv_bf16.comp`
+    /// (1, 2 or 4). Model runs do not select those builds yet.
+    pub gemv_f16_rows: u32,
     /// `gemv_rm.*`: the multi-output-row decode GEMV.
     pub gemv_rm_enabled: bool,
     pub gemv_rm_rows: u32,

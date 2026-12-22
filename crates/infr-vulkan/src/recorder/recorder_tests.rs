@@ -7708,6 +7708,33 @@ fn chunked_dense_gemv_matches_unchunked() {
     }
 }
 
+/// The F16 builds take their grid from `gemv.f16_rows`, in the chunked dispatch too: each chunk
+/// launches its own rows over the four a workgroup owns, rounded up, and a tail that is not a
+/// whole number of workgroups is still written.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn chunked_f16_gemv_matches_unchunked() {
+    let be = be_with(|cfg| cfg.tune.pin("gemv.f16_rows", "4"));
+    let dtype = infr_core::DType::F16;
+    let ((), grids) = crate::recorder::capture_test_grids(|| {
+        // Chunks are whole numbers of `BDA_CHUNK_ROW_ALIGN` rows: 64, 64, 64 and a tail of 11.
+        assert_chunk_parity(&be, dtype, 1, 512, 203, 64, 4096);
+        assert_chunk_parity(&be, dtype, 3, 512, 256, 64, 8192);
+    });
+    let grid = |groups: u32| ("native_f16_rm4", [groups, 1, 1]);
+    // Each leg dispatches unchunked, then chunked.
+    let mut want = vec![
+        grid(51),
+        grid(16),
+        grid(16),
+        grid(16),
+        grid(3),
+        grid(3 * 64),
+    ];
+    want.extend([grid(16); 3 * 4]);
+    assert_eq!(grids, want);
+}
+
 /// B44: `moe_topk`'s softmax weight branch must shift by the max unbiased logit over the WHOLE
 /// selection, not over the first pick.
 ///

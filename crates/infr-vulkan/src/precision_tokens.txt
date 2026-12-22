@@ -1335,6 +1335,15 @@ native_bf16_dot_res
   2 ctor bf16vec4
   4 type bf16vec4
 
+native_f16
+native_f16_res
+native_f16_rm2
+native_f16_rm2_res
+native_f16_rm4
+native_f16_rm4_res
+  4 call unpackHalf2x16
+  1 const MAX_SG=8u
+
 native_f16_coopvec
 native_f16_coopvec_res
 native_idm_f16_coopvec
@@ -2775,6 +2784,13 @@ native_mrow_bf16_dot
   1 const MR=8u
   2 ctor bf16vec4
   12 type bf16vec4
+
+native_mrow_f16
+native_mrow_f16_rm2
+native_mrow_f16_rm4
+  20 call unpackHalf2x16
+  1 const MAX_SG=8u
+  1 const MR=8u
 
 native_mrow_iq4nl
 native_mrow_iq4xs

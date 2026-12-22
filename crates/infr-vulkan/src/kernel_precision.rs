@@ -59,7 +59,8 @@
 //! **The MoE router, the accumulate across experts and the int8 quantizers** (S5h) are the
 //! families of [`moe`], **the expert GEMMs** [`moe_mmq`]'s; **the EXL3 trellis dequant, its
 //! decode GEMV and the Hadamard transforms**, with the prefill GEMM's S10 measurement, are
-//! [`exl3`]'s; **the convolutions and the DeltaNet recurrence** are [`recurrent`]'s. They drive
+//! [`exl3`]'s; **the convolutions and the DeltaNet recurrence** are [`recurrent`]'s; **the F16
+//! builds of the BF16 GEMV**, which no model run selects yet, [`f16_gemv`]'s. They drive
 //! the recorder directly ([`direct`]), so each stage is judged on the inputs it reads, and record
 //! precision tags under an open op, held to the table.
 
@@ -92,6 +93,7 @@ pub(crate) mod attention;
 mod direct;
 mod elementwise;
 mod exl3;
+mod f16_gemv;
 mod int8;
 mod moe;
 mod moe_mmq;
@@ -527,7 +529,8 @@ impl CoopmatUnit {
 /// `splits` is the split-K count the device takes for the case (`split_k_splits` for
 /// `native_gemm_warp_f16_sk`, or [`KqFmaCase::splits`] for `native_gemm_kq_fma_*`), read only by
 /// the split-K tiles. A stem with no entry panics, so a case for a new kernel cannot run with a
-/// guessed class.
+/// guessed class. The F16 builds of `native_gemv_bf16.comp` are not listed: their order depends
+/// on the case's weight offset and row length as well as the stem, so [`f16_gemv`] picks it.
 fn order_of(stem: &str, unit: CoopmatUnit, splits: usize) -> Order {
     let lane_tree = |lanes, vec, split2| Order::LaneTree { lanes, vec, split2 };
     // A fresh-accumulator twin is its plain tile with each k-tile accumulated from zero
@@ -1563,7 +1566,8 @@ fn order_classes() -> [(&'static str, &'static str, Case, &'static [usize]); 11]
 /// then the S5h kernels' host floors bit for bit, in each candidate model of their order (the
 /// MoE accumulates, [`moe::measure_moe_orders`]; the expert GEMMs,
 /// [`moe_mmq::measure_mmq_orders`]; the EXL3 trellis GEMV and the Hadamard kernels,
-/// [`exl3::measure_exl3_orders`]; the convolutions and DeltaNet,
+/// [`exl3::measure_exl3_orders`]; the F16 builds of the BF16 GEMV,
+/// [`f16_gemv::measure_f16_orders`]; the convolutions and DeltaNet,
 /// [`recurrent::measure_recurrent_orders`]).
 ///
 /// What it asserts: the inputs made most sums round (so a match says something), and every class
@@ -1636,6 +1640,7 @@ fn measure_reduction_orders() {
     moe::measure_moe_orders();
     moe_mmq::measure_mmq_orders();
     exl3::measure_exl3_orders();
+    f16_gemv::measure_f16_orders();
     recurrent::measure_recurrent_orders();
 }
 
@@ -1855,6 +1860,7 @@ fn the_table_and_the_harness_name_the_same_cases() {
             .chain(&moe::CASE_IDS)
             .chain(&moe_mmq::CASE_IDS)
             .chain(&exl3::CASE_IDS)
+            .chain(&f16_gemv::CASE_IDS)
             .chain(&recurrent::CASE_IDS)
     };
     for row in TABLE {

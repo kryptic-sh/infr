@@ -1310,6 +1310,34 @@ fn main() {
             "native_bf16_sgrot_res",
             &["-DUSE_SGROT", "-DUSE_RES"],
         ),
+        // F16 builds of the same body; `_rm<n>` owns n output rows per workgroup
+        // (`gemv.f16_rows`).
+        ("native_gemv_bf16", "native_f16", &["-DFMT_F16"]),
+        (
+            "native_gemv_bf16",
+            "native_f16_res",
+            &["-DFMT_F16", "-DUSE_RES"],
+        ),
+        (
+            "native_gemv_bf16",
+            "native_f16_rm2",
+            &["-DFMT_F16", "-DNR=2"],
+        ),
+        (
+            "native_gemv_bf16",
+            "native_f16_rm2_res",
+            &["-DFMT_F16", "-DNR=2", "-DUSE_RES"],
+        ),
+        (
+            "native_gemv_bf16",
+            "native_f16_rm4",
+            &["-DFMT_F16", "-DNR=4"],
+        ),
+        (
+            "native_gemv_bf16",
+            "native_f16_rm4_res",
+            &["-DFMT_F16", "-DNR=4", "-DUSE_RES"],
+        ),
         (
             "native_gemv",
             "native_iq2xxs",
@@ -1598,6 +1626,21 @@ fn main() {
             "native_gemv_bf16",
             "native_mrow_bf16_sgrot",
             &["-DMROW", "-DUSE_SGROT"],
+        ),
+        (
+            "native_gemv_bf16",
+            "native_mrow_f16",
+            &["-DMROW", "-DFMT_F16"],
+        ),
+        (
+            "native_gemv_bf16",
+            "native_mrow_f16_rm2",
+            &["-DMROW", "-DFMT_F16", "-DNR=2"],
+        ),
+        (
+            "native_gemv_bf16",
+            "native_mrow_f16_rm4",
+            &["-DMROW", "-DFMT_F16", "-DNR=4"],
         ),
         ("native_gemv_mrow", "native_mrow_q4_0", &["-DFMT_Q4_0"]),
         ("native_gemv_mrow", "native_mrow_q4_1", &["-DFMT_Q4_1"]),

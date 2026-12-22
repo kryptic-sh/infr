@@ -132,6 +132,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **F16 builds of the BF16 decode/multi-row GEMV** (`native_f16`,
+  `native_f16_res`, `native_mrow_f16`, and `_rm2` / `_rm4` widths of each), with
+  the Vulkan tuning parameter `gemv.f16_rows` (`1`, `2` or `4`, default `1`) for
+  the output rows one workgroup owns. No model run selects them yet, so F16
+  models decode as before.
+
 - **`gemv.kq_warp_act` (`f32` or `exp_int8`, default `f32`) selects the
   activation format of the 1-warp Q4_K/Q6_K decode GEMV; `exp_int8` is
   experimental.** `exp_int8` runs the `exp_native_gemv_kq_warp_i8_*` builds of

@@ -214,6 +214,47 @@ pub(crate) fn native_mrow_bf16_spv(variant: Bf16GemvVariant) -> (&'static str, &
     }
 }
 
+/// `(name, words)` of the build output `$name`, parsed once.
+macro_rules! named_spv {
+    ($name:literal) => {{
+        static S: OnceLock<Vec<u32>> = OnceLock::new();
+        let s = S
+            .get_or_init(|| spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"))))
+            .as_slice();
+        ($name, s)
+    }};
+}
+
+/// SPIR-V (kernel-cache name + words) for the F16 builds of `native_gemv_bf16.comp`, one-row and
+/// fused residual, with `per_wg` output rows per workgroup (`gemv.f16_rows`).
+///
+/// Kept out of [`native_streamed_build_spv`], which answers "is there a native GEMV for this
+/// dtype": the adapter sends float weights to `float_linear`, and nothing there selects these yet.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn native_f16_build_spv(per_wg: u32, res: bool) -> (&'static str, &'static [u32]) {
+    match (per_wg, res) {
+        (1, false) => named_spv!("native_f16"),
+        (1, true) => named_spv!("native_f16_res"),
+        (2, false) => named_spv!("native_f16_rm2"),
+        (2, true) => named_spv!("native_f16_rm2_res"),
+        (4, false) => named_spv!("native_f16_rm4"),
+        (4, true) => named_spv!("native_f16_rm4_res"),
+        _ => unreachable!("`gemv.f16_rows` admits only the built widths, not {per_wg}"),
+    }
+}
+
+/// The multi-row (`-DMROW`, `2 <= m <= 8`) twin of [`native_f16_build_spv`], and kept out of
+/// [`native_mrow_spv`] for the same reason.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn native_mrow_f16_spv(per_wg: u32) -> (&'static str, &'static [u32]) {
+    match per_wg {
+        1 => named_spv!("native_mrow_f16"),
+        2 => named_spv!("native_mrow_f16_rm2"),
+        4 => named_spv!("native_mrow_f16_rm4"),
+        _ => unreachable!("`gemv.f16_rows` admits only the built widths, not {per_wg}"),
+    }
+}
+
 /// The dense layer-streaming decode GEMV (kernel-cache name + SPIR-V): reads the weight from a
 /// `bufferDeviceAddress` arena pool by 64-bit address (native_weight_addr.glsl) instead of a bound
 /// SSBO — the ONLY weight build for this family (the bound-SSBO resident build died with the eager

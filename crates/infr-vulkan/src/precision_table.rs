@@ -707,7 +707,7 @@ pub(crate) static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
-            Stem::Prefix("native_f16_"),
+            Stem::Prefix("native_f16_coopvec"),
             Stem::Exact("native_idm_f16_coopvec"),
         ],
         unit: Some(ComputeUnit::CoopVec),
@@ -754,6 +754,25 @@ pub(crate) static TABLE: &[Row] = &[
         router: true,
         case: None,
         reason: pending!("S5d", "the non-vec4 f32 GEMV builds (unaligned or non-multiple-of-4 in_f, or INFR_NO_F32_V4), no S5d case reaches them"),
+    },
+    Row {
+        stems: &[
+            Stem::Exact("native_f16"),
+            Stem::Exact("native_f16_res"),
+            Stem::Exact("native_f16_rm2"),
+            Stem::Exact("native_f16_rm2_res"),
+            Stem::Exact("native_f16_rm4"),
+            Stem::Exact("native_f16_rm4_res"),
+            Stem::Exact("native_mrow_f16"),
+            Stem::Exact("native_mrow_f16_rm2"),
+            Stem::Exact("native_mrow_f16_rm4"),
+        ],
+        unit: Some(ComputeUnit::Fma),
+        allowed: &[F32_LINEAR],
+        narrow: &[],
+        router: false,
+        case: Some("f16_gemv"),
+        reason: None,
     },
     Row {
         stems: &[

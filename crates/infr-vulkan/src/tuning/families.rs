@@ -502,6 +502,20 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.gemv_coopvec = v.flag(),
     },
     Param {
+        family: "gemv",
+        name: "f16_rows",
+        kind: Kind::Variant,
+        ty: Ty::Choice(&["1", "2", "4"]),
+        axis: Axis::None,
+        doc: "output rows per workgroup of the F16 builds of the BF16 decode/mrow GEMV \
+              (native_f16{,_rm2,_rm4}{,_res}, native_mrow_f16*). Model runs do not select \
+              these builds yet, so this changes nothing there",
+        rule: "1",
+        default: |_, _| Value::Text("1".to_string()),
+        get: |t, _| Value::Text(t.gemv_f16_rows.to_string()),
+        set: |t, _, v| t.gemv_f16_rows = v.text().parse().expect("a choice of gemv.f16_rows"),
+    },
+    Param {
         family: "gemv_rm",
         name: "enabled",
         kind: Kind::Variant,

@@ -7172,6 +7172,30 @@ the three S5h data-type workarounds, each from the case named.
   typical decode row) it loses 0.14 to 0.41 of the output past the outlier's own
   term at outliers 1500 and 10000 (0.025 to 0.043 at 100), `measure_moe_float`.
 
+## F16 GEMV per-kernel cases
+
+The F16 builds of `native_gemv_bf16.comp` have their own family, `f16_gemv`
+(`src/kernel_precision/f16_gemv.rs`), driving the recorder. Recorded 2026-12-22,
+when the builds landed, on the Raphael iGPU (RADV RAPHAEL_MENDOCINO,
+`vulkan-radeon` 1:26.3.2-1), with `INFR_DEV=Vulkan1` and
+`cargo nextest run -p infr-vulkan --run-ignored all --test-threads 1`:
+
+- `f16_gemv_matches_its_emulation`: 54 cases pass, worst ratio to the bound
+  0.0111, worst RMS over its floor 1.115.
+- `measure_reduction_orders`, every width alike: the class each case is held to
+  equals the kernel bit for bit at k = 512 and 4096, except the multi-row loop
+  over an even weight offset at k = 4096. There a step sums two chunks,
+  `Order::Dot8Rows` writes it in the source's order, and no class matches (304
+  of 1024 outputs differ from `Dot8Rows`, 484 from `Dot8`, 633 from `Dot8Odd`).
+- At one chunk per lane (k <= 512) the multi-row loop is held to `Order::Dot8`,
+  as `native_mrow_bf16` is: nothing is summed across chunks, and the kernel
+  equals `Dot8` bit for bit, `Dot8Rows` differing in 421 of 1024 outputs.
+
+The mismatch at k = 4096 is acceptable because a floor needs only the class of
+the order: the same lanes, the same chunks paired the same way. A case's RMS is
+judged against `bound::RMS_MULTIPLE` times its floor's, which leaves room for
+the order a compiler picks inside a step.
+
 ## Data-type offset report (plan 23 S6)
 
 Independent of any GPU or driver, `infr_llama::tolerance::offsets` measures the

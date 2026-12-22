@@ -268,6 +268,10 @@ act_recycle_mb = 64
 # (native_bf16_sgrot*; requires caps.subgroup_rotate).
 # Default: false.
 # "gemv.subgroup_rotate" = false
+# Output rows per workgroup of the F16 builds of the BF16 decode/mrow GEMV
+# (native_f16*, native_mrow_f16*): "1", "2" or "4". Model runs do not select
+# these builds yet, so this changes nothing there. Default: "1".
+# "gemv.f16_rows" = "1"
 # Opt-in VK_NV_cooperative_vector F16 decode (m=1) GEMV (native_f16_coopvec{,_res},
 # M=16/K=32; requires caps.f16 && caps.coopvec_f16_f32, in_f % 32 == 0 &&
 # out_f % 16 == 0, and 64-byte BDA alignment). Activations are rounded to f16,

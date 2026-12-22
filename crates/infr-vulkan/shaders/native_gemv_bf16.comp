@@ -1,10 +1,11 @@
 #version 460
-// Coalesced uvec4 (16-byte = 8 BF16 elements per load) BF16 GEMV y = x·Wᵀ (+ optional residual).
+// Coalesced uvec4 (16-byte = 8 elements per load) BF16 / F16 GEMV y = x·Wᵀ (+ optional residual).
 // Replaces the generic native_gemv/native_gemv_mrow builds for DType::Bf16 (which decoded 32-elem
 // sub-blocks with a 64-byte per-lane stride and shared-tree reduction). Here adjacent lanes read
 // contiguous 16-byte uvec4 weight quads (1024 contiguous bytes per 64-thread step, 100% coalesced)
-// and vec4 activations, unpack each u32 pair in two bit ops (low: <<16, high: &0xFFFF0000), and
-// reduce via wave-size-agnostic subgroupAdd + one shared combine across subgroups.
+// and vec4 activations, unpack each u32 pair (BF16 in two bit ops, low: <<16, high: &0xFFFF0000;
+// F16 with unpackHalf2x16, which needs no shaderFloat16), accumulate in f32, and reduce via
+// wave-size-agnostic subgroupAdd + one shared combine across subgroups.
 //
 // Build variants (compiled by build.rs):
 //   * default                     : native_bf16            (decode / per-row GEMV)
@@ -16,6 +17,11 @@
 //   * -DUSE_SGROT                 : native_bf16_sgrot      (subgroupRotate butterfly reduction)
 //   * -DUSE_SGROT -DUSE_RES       : native_bf16_sgrot_res  (subgroupRotate + residual)
 //   * -DUSE_SGROT -DMROW          : native_mrow_bf16_sgrot (subgroupRotate multi-row)
+//   * -DFMT_F16                   : native_f16             (F16 weights)
+//   * -DFMT_F16 -DUSE_RES         : native_f16_res
+//   * -DFMT_F16 -DMROW            : native_mrow_f16
+//   * ... -DNR=<n>                : the three F16 builds with `_rm<n>`, NR output rows per
+//                                   workgroup over one set of activation loads (`gemv.f16_rows`)
 #extension GL_KHR_shader_subgroup_basic : require
 #ifdef USE_SGROT
 #extension GL_KHR_shader_subgroup_rotate : require
@@ -30,6 +36,24 @@
 #extension GL_EXT_control_flow_attributes : require
 #ifndef USE_SGROT
 #include "wave64.glsl"
+#endif
+#if defined(FMT_F16) && (defined(USE_BF16_DOT) || defined(USE_SGROT))
+#error "FMT_F16 has no USE_BF16_DOT or USE_SGROT build"
+#endif
+#if defined(NR) && !defined(FMT_F16)
+#error "NR has builds for FMT_F16 only"
+#endif
+
+// Without NR a workgroup owns one output row and these name its only accumulator and weight row;
+// with it they index the NR of them, inside the loop FOR_OUT opens.
+#ifdef NR
+#define FOR_OUT [[unroll]] for (uint j = 0u; j < NR; j++)
+#define OUT_ROW_ADDR row_addrs[j]
+#define OUT_ACC accs[j]
+#else
+#define FOR_OUT
+#define OUT_ROW_ADDR row_addr
+#define OUT_ACC acc
 #endif
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
@@ -61,12 +85,12 @@ float dot_bf16_8_native(bf16vec4 w0, bf16vec4 w1, vec4 x0, vec4 x1) {
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ArenaW4 { uint v[4]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ArenaW1 { uint v[]; };
 
-uvec4 load_bf16_8_aligned(uint64_t row_addr, uint k) {
+uvec4 load_8_aligned(uint64_t row_addr, uint k) {
     ArenaW4 p = ArenaW4(row_addr + uint64_t(k << 1u));
     return uvec4(p.v[0], p.v[1], p.v[2], p.v[3]);
 }
 
-uvec4 load_bf16_8_odd(uint64_t row_addr, uint k) {
+uvec4 load_8_odd(uint64_t row_addr, uint k) {
     uint64_t base4 = (row_addr - 2ul) + uint64_t(k << 1u);
     ArenaW4 p = ArenaW4(base4);
     uvec4 a = uvec4(p.v[0], p.v[1], p.v[2], p.v[3]);
@@ -79,19 +103,17 @@ uvec4 load_bf16_8_odd(uint64_t row_addr, uint k) {
     );
 }
 
-float dot_bf16_8(uvec4 w, vec4 x0, vec4 x1) {
-    vec4 w0 = vec4(
-        uintBitsToFloat(w.x << 16u),
-        uintBitsToFloat(w.x & 0xFFFF0000u),
-        uintBitsToFloat(w.y << 16u),
-        uintBitsToFloat(w.y & 0xFFFF0000u)
-    );
-    vec4 w1 = vec4(
-        uintBitsToFloat(w.z << 16u),
-        uintBitsToFloat(w.z & 0xFFFF0000u),
-        uintBitsToFloat(w.w << 16u),
-        uintBitsToFloat(w.w & 0xFFFF0000u)
-    );
+// Four weights from two words, the low half of each word first.
+#ifdef FMT_F16
+#define UNPACK4(a, b) vec4(unpackHalf2x16(a), unpackHalf2x16(b))
+#else
+#define UNPACK4(a, b) vec4(uintBitsToFloat((a) << 16u), uintBitsToFloat((a) & 0xFFFF0000u), \
+                           uintBitsToFloat((b) << 16u), uintBitsToFloat((b) & 0xFFFF0000u))
+#endif
+
+float dot_8(uvec4 w, vec4 x0, vec4 x1) {
+    vec4 w0 = UNPACK4(w.x, w.y);
+    vec4 w1 = UNPACK4(w.z, w.w);
     vec4 a = w0 * x0 + w1 * x1;
     return (a.x + a.y) + (a.z + a.w);
 }
@@ -113,18 +135,44 @@ float subgroup_sum(float v) {
 
 const uint MR = 8u;
 const uint MAX_SG = 8u; // 64 threads / min 8-wide subgroup
+#ifdef NR
+// Accumulator and shared-sum slot of activation row `r`, for the output row of the FOR_OUT loop.
+#define ACC_OF(r) (j * MR + (r))
+shared float part[NR * MR * MAX_SG];
+#else
+#define ACC_OF(r) r
 shared float part[MR * MAX_SG];
+#endif
 
 void main() {
     uint o = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+#ifdef NR
+    uint o0 = o * NR;
+    if (o0 >= pc.out_f) { return; }
+#else
     if (o >= pc.out_f) { return; }
+#endif
     uint t = gl_LocalInvocationID.x;
     uint64_t w_addr = (uint64_t(pc.arena_hi) << 32) | uint64_t(pc.arena_lo);
+#ifdef NR
+    // A last workgroup short of NR output rows reads its last row again and does not store it.
+    uint64_t row_addrs[NR];
+    FOR_OUT {
+        uint oj = min(o0 + j, pc.out_f - 1u);
+        row_addrs[j] = w_addr + (uint64_t(pc.w_base) + uint64_t(oj) * uint64_t(pc.in_f)) * 2ul;
+    }
+#else
     uint64_t row_addr = w_addr + (uint64_t(pc.w_base) + uint64_t(o) * uint64_t(pc.in_f)) * 2ul;
+#endif
     uint in_f4 = pc.in_f >> 2u;
 
+#ifdef NR
+    float acc[NR * MR];
+    [[unroll]] for (uint a = 0u; a < NR * MR; a++) { acc[a] = 0.0; }
+#else
     float acc[MR];
     [[unroll]] for (uint r = 0u; r < MR; r++) { acc[r] = 0.0; }
+#endif
 
     if ((pc.w_base & 1u) == 0u) {
         uint k = t * 8u;
@@ -145,23 +193,21 @@ void main() {
                 }
             }
 #else
-            uvec4 wA = load_bf16_8_aligned(row_addr, k);
-            uvec4 wB = load_bf16_8_aligned(row_addr, k + 512u);
-            vec4 wA0 = vec4(uintBitsToFloat(wA.x << 16u), uintBitsToFloat(wA.x & 0xFFFF0000u),
-                            uintBitsToFloat(wA.y << 16u), uintBitsToFloat(wA.y & 0xFFFF0000u));
-            vec4 wA1 = vec4(uintBitsToFloat(wA.z << 16u), uintBitsToFloat(wA.z & 0xFFFF0000u),
-                            uintBitsToFloat(wA.w << 16u), uintBitsToFloat(wA.w & 0xFFFF0000u));
-            vec4 wB0 = vec4(uintBitsToFloat(wB.x << 16u), uintBitsToFloat(wB.x & 0xFFFF0000u),
-                            uintBitsToFloat(wB.y << 16u), uintBitsToFloat(wB.y & 0xFFFF0000u));
-            vec4 wB1 = vec4(uintBitsToFloat(wB.z << 16u), uintBitsToFloat(wB.z & 0xFFFF0000u),
-                            uintBitsToFloat(wB.w << 16u), uintBitsToFloat(wB.w & 0xFFFF0000u));
-            uint k4 = k >> 2u;
-            [[unroll]] for (uint r = 0u; r < MR; r++) {
-                if (r < pc.rows) {
-                    uint b = r * in_f4 + k4;
-                    vec4 a = wA0 * x4[b] + wA1 * x4[b + 1u]
-                           + wB0 * x4[b + 128u] + wB1 * x4[b + 129u];
-                    acc[r] += (a.x + a.y) + (a.z + a.w);
+            FOR_OUT {
+                uvec4 wA = load_8_aligned(OUT_ROW_ADDR, k);
+                uvec4 wB = load_8_aligned(OUT_ROW_ADDR, k + 512u);
+                vec4 wA0 = UNPACK4(wA.x, wA.y);
+                vec4 wA1 = UNPACK4(wA.z, wA.w);
+                vec4 wB0 = UNPACK4(wB.x, wB.y);
+                vec4 wB1 = UNPACK4(wB.z, wB.w);
+                uint k4 = k >> 2u;
+                [[unroll]] for (uint r = 0u; r < MR; r++) {
+                    if (r < pc.rows) {
+                        uint b = r * in_f4 + k4;
+                        vec4 a = wA0 * x4[b] + wA1 * x4[b + 1u]
+                               + wB0 * x4[b + 128u] + wB1 * x4[b + 129u];
+                        acc[ACC_OF(r)] += (a.x + a.y) + (a.z + a.w);
+                    }
                 }
             }
 #endif
@@ -179,17 +225,17 @@ void main() {
                 }
             }
 #else
-            uvec4 w = load_bf16_8_aligned(row_addr, k);
-            vec4 w0 = vec4(uintBitsToFloat(w.x << 16u), uintBitsToFloat(w.x & 0xFFFF0000u),
-                           uintBitsToFloat(w.y << 16u), uintBitsToFloat(w.y & 0xFFFF0000u));
-            vec4 w1 = vec4(uintBitsToFloat(w.z << 16u), uintBitsToFloat(w.z & 0xFFFF0000u),
-                           uintBitsToFloat(w.w << 16u), uintBitsToFloat(w.w & 0xFFFF0000u));
-            uint k4 = k >> 2u;
-            [[unroll]] for (uint r = 0u; r < MR; r++) {
-                if (r < pc.rows) {
-                    uint b = r * in_f4 + k4;
-                    vec4 a = w0 * x4[b] + w1 * x4[b + 1u];
-                    acc[r] += (a.x + a.y) + (a.z + a.w);
+            FOR_OUT {
+                uvec4 w = load_8_aligned(OUT_ROW_ADDR, k);
+                vec4 w0 = UNPACK4(w.x, w.y);
+                vec4 w1 = UNPACK4(w.z, w.w);
+                uint k4 = k >> 2u;
+                [[unroll]] for (uint r = 0u; r < MR; r++) {
+                    if (r < pc.rows) {
+                        uint b = r * in_f4 + k4;
+                        vec4 a = w0 * x4[b] + w1 * x4[b + 1u];
+                        acc[ACC_OF(r)] += (a.x + a.y) + (a.z + a.w);
+                    }
                 }
             }
 #endif
@@ -208,31 +254,44 @@ void main() {
                 }
             }
 #else
-            uvec4 w = load_bf16_8_odd(row_addr, k);
-            vec4 w0 = vec4(
-                uintBitsToFloat(w.x << 16u),
-                uintBitsToFloat(w.x & 0xFFFF0000u),
-                uintBitsToFloat(w.y << 16u),
-                uintBitsToFloat(w.y & 0xFFFF0000u)
-            );
-            vec4 w1 = vec4(
-                uintBitsToFloat(w.z << 16u),
-                uintBitsToFloat(w.z & 0xFFFF0000u),
-                uintBitsToFloat(w.w << 16u),
-                uintBitsToFloat(w.w & 0xFFFF0000u)
-            );
-            uint k4 = k >> 2u;
-            [[unroll]] for (uint r = 0u; r < MR; r++) {
-                if (r < pc.rows) {
-                    uint b = r * in_f4 + k4;
-                    vec4 a = w0 * x4[b] + w1 * x4[b + 1u];
-                    acc[r] += (a.x + a.y) + (a.z + a.w);
+            FOR_OUT {
+                uvec4 w = load_8_odd(OUT_ROW_ADDR, k);
+                vec4 w0 = UNPACK4(w.x, w.y);
+                vec4 w1 = UNPACK4(w.z, w.w);
+                uint k4 = k >> 2u;
+                [[unroll]] for (uint r = 0u; r < MR; r++) {
+                    if (r < pc.rows) {
+                        uint b = r * in_f4 + k4;
+                        vec4 a = w0 * x4[b] + w1 * x4[b + 1u];
+                        acc[ACC_OF(r)] += (a.x + a.y) + (a.z + a.w);
+                    }
                 }
             }
 #endif
         }
     }
 
+#ifdef NR
+    FOR_OUT {
+        [[unroll]] for (uint r = 0u; r < MR; r++) {
+            if (r < pc.rows) {
+                float sg = subgroup_sum(acc[ACC_OF(r)]);
+                if (subgroupElect()) { part[ACC_OF(r) * MAX_SG + gl_SubgroupID] = sg; }
+            }
+        }
+    }
+    barrier();
+    if (t < NR * pc.rows) {
+        uint r = t % pc.rows;
+        uint col = o0 + t / pc.rows;
+        if (col < pc.out_f) {
+            uint a = (t / pc.rows) * MR + r;
+            float tot = 0.0;
+            for (uint s = 0u; s < gl_NumSubgroups; s++) { tot += part[a * MAX_SG + s]; }
+            y_buf[r * pc.out_f + col] = tot;
+        }
+    }
+#else
     [[unroll]] for (uint r = 0u; r < MR; r++) {
         if (r < pc.rows) {
             float sg = subgroup_sum(acc[r]);
@@ -245,25 +304,50 @@ void main() {
         for (uint s = 0u; s < gl_NumSubgroups; s++) { tot += part[t * MAX_SG + s]; }
         y_buf[t * pc.out_f + o] = tot;
     }
+#endif
 }
 
 #else
 
 const uint MAX_SG = 8u; // 64 threads / min 8-wide subgroup
+#ifdef NR
+shared float part[NR * MAX_SG];
+#else
 shared float part[MAX_SG];
+#endif
 
 void main() {
     uint unit = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+#ifdef NR
+    uint groups = (pc.out_f + NR - 1u) / NR;
+    if (unit >= pc.rows * groups) { return; }
+    uint o0 = (unit % groups) * NR;
+    uint r = unit / groups;
+#else
     if (unit >= pc.rows * pc.out_f) { return; }
     uint o = unit % pc.out_f;
     uint r = unit / pc.out_f;
+#endif
     uint t = gl_LocalInvocationID.x;
 
     uint64_t w_addr = (uint64_t(pc.arena_hi) << 32) | uint64_t(pc.arena_lo);
+#ifdef NR
+    uint64_t row_addrs[NR];
+    FOR_OUT {
+        uint oj = min(o0 + j, pc.out_f - 1u);
+        row_addrs[j] = w_addr + (uint64_t(pc.w_base) + uint64_t(oj) * uint64_t(pc.in_f)) * 2ul;
+    }
+#else
     uint64_t row_addr = w_addr + (uint64_t(pc.w_base) + uint64_t(o) * uint64_t(pc.in_f)) * 2ul;
+#endif
     uint xbase4 = r * (pc.in_f >> 2u);
 
+#ifdef NR
+    float accs[NR];
+    FOR_OUT { accs[j] = 0.0; }
+#else
     float acc = 0.0;
+#endif
     if ((pc.w_base & 1u) == 0u) {
         uint k = t * 8u;
         for (; k + 512u < pc.in_f; k += 1024u) {
@@ -278,9 +362,11 @@ void main() {
             acc += dot_bf16_8_native(pA.v[0], pA.v[1], xA0, xA1)
                  + dot_bf16_8_native(pB.v[0], pB.v[1], xB0, xB1);
 #else
-            uvec4 wA = load_bf16_8_aligned(row_addr, k);
-            uvec4 wB = load_bf16_8_aligned(row_addr, k + 512u);
-            acc += dot_bf16_8(wA, xA0, xA1) + dot_bf16_8(wB, xB0, xB1);
+            FOR_OUT {
+                uvec4 wA = load_8_aligned(OUT_ROW_ADDR, k);
+                uvec4 wB = load_8_aligned(OUT_ROW_ADDR, k + 512u);
+                OUT_ACC += dot_8(wA, xA0, xA1) + dot_8(wB, xB0, xB1);
+            }
 #endif
         }
         if (k < pc.in_f) {
@@ -289,8 +375,10 @@ void main() {
             ArenaW8Bf16Aligned pA = ArenaW8Bf16Aligned(row_addr + uint64_t(k << 1u));
             acc += dot_bf16_8_native(pA.v[0], pA.v[1], x4[xkA], x4[xkA + 1u]);
 #else
-            uvec4 wA = load_bf16_8_aligned(row_addr, k);
-            acc += dot_bf16_8(wA, x4[xkA], x4[xkA + 1u]);
+            FOR_OUT {
+                uvec4 wA = load_8_aligned(OUT_ROW_ADDR, k);
+                OUT_ACC += dot_8(wA, x4[xkA], x4[xkA + 1u]);
+            }
 #endif
         }
     } else {
@@ -300,12 +388,31 @@ void main() {
             ArenaW8Bf16Odd pA = ArenaW8Bf16Odd(row_addr + uint64_t(k << 1u));
             acc += dot_bf16_8_native(pA.v[0], pA.v[1], x4[xkA], x4[xkA + 1u]);
 #else
-            uvec4 wA = load_bf16_8_odd(row_addr, k);
-            acc += dot_bf16_8(wA, x4[xkA], x4[xkA + 1u]);
+            FOR_OUT {
+                uvec4 wA = load_8_odd(OUT_ROW_ADDR, k);
+                OUT_ACC += dot_8(wA, x4[xkA], x4[xkA + 1u]);
+            }
 #endif
         }
     }
 
+#ifdef NR
+    FOR_OUT {
+        float sg = subgroup_sum(accs[j]);
+        if (subgroupElect()) { part[j * MAX_SG + gl_SubgroupID] = sg; }
+    }
+    barrier();
+    if (t < NR && o0 + t < pc.out_f) {
+        float tot = 0.0;
+        for (uint s = 0u; s < gl_NumSubgroups; s++) { tot += part[t * MAX_SG + s]; }
+        uint dst = r * pc.out_f + o0 + t;
+#ifdef USE_RES
+        y_buf[dst] = r_buf[dst] + tot;
+#else
+        y_buf[dst] = tot;
+#endif
+    }
+#else
     float sg = subgroup_sum(acc);
     if (subgroupElect()) { part[gl_SubgroupID] = sg; }
     barrier();
@@ -318,6 +425,7 @@ void main() {
         y_buf[unit] = tot;
 #endif
     }
+#endif
 }
 
 #endif

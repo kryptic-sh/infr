@@ -75,15 +75,15 @@ are in `AGENTS.md`.
   and `Q1_0` included; plan 41's S0c on both GPUs, then S1 once S0b is on
   `main`; `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call, 2026-12-20: diagnose
   the Int8 amplification at ub5 and 32k first, re-propose the row only if a fix
-  holds over the whole spread); `B-F16-GEMV-STRUCTURE` S1 (kernels and precision
-  rows first, then the routing in `adapter/linear_route.rs`, which this machine
-  edits from now on); plan 10's S3, the width mechanism, which edits no adapter
-  file and so does not wait for M3t; the `PTQ1_0` and `Q1_0` int8 tiers;
-  `B-DECODE-QUANT-Q8-FUSION`; F16 S2 and S3; a fresh `infr compare --standard`
-  baseline on Raphael, whose last sweep is partial, and on the XTX; the RDNA3
-  (XTX) `fresh_acc` + fold + few-rows tolerance spread, once
-  `B-FA-CAPTURE-GPU-REPLAY` is answered (no entry holds it); its Windows-boot
-  device pages (`docs/perf/devices/rx7900xtx-amdwin.md`,
+  holds over the whole spread); `B-F16-GEMV-STRUCTURE` S1 (what is left is the
+  routing in `adapter/linear_route.rs`, which this machine edits from now on);
+  plan 10's S3, the width mechanism, which edits no adapter file and so does not
+  wait for M3t; the `PTQ1_0` and `Q1_0` int8 tiers; `B-DECODE-QUANT-Q8-FUSION`;
+  F16 S2 and S3; a fresh `infr compare --standard` baseline on Raphael, whose
+  last sweep is partial, and on the XTX; the RDNA3 (XTX) `fresh_acc` + fold +
+  few-rows tolerance spread, once `B-FA-CAPTURE-GPU-REPLAY` is answered (no
+  entry holds it); its Windows-boot device pages
+  (`docs/perf/devices/rx7900xtx-amdwin.md`,
   `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`) and, under the same
   boot, `B-IGPU-STAGED-UPLOAD-CORRUPT`'s before and after heapr check.
 - **infr-linux-intel-xe1-mx550** (office-infr in older text; Intel Xe1 ANV +
@@ -14013,12 +14013,25 @@ the routing are in `docs/perf/vulkan-decode.md`, "F16 weights on the RX 7900
 XTX". Owner's order (2026-12-22): S1 before `B-DECODE-QUANT-Q8-FUSION`, S2 and
 S3 after it.
 
-- **S1, decode and m=2..8:** an F16 build of `native_gemv_bf16.comp` (an
-  `unpackHalf2x16` variant beside the BF16 unpack), routed for F16 from
-  `float_linear` at m=1 (plain and `_res`) and m=2..8 (`MROW`); precision rows
-  for the new stems (`linear_f16` is pinned as `lane_tree(64,1)`); outputs per
-  workgroup as a tuning parameter. Math stays f32, so the order changes and the
-  F16 models' tolerance rows (ERNIE, LFM3) must hold.
+- **S1, routing (decode and m=2..8):** the F16 builds of `native_gemv_bf16.comp`
+  (`native_f16*`, `native_mrow_f16*`, widths from `gemv.f16_rows`) exist and
+  nothing in a model run selects them. Route F16 from `float_linear` to
+  `linear_native_at`, `linear_add_native_at` (m=1) and `linear_native_mrow_at`
+  (m=2..8). The route must keep the old kernels where `in_f` is not a multiple
+  of 32, which the recorder refuses. It must also pin these pipelines, BF16's
+  included, to 8 lanes or more (32 always works on the native path), or take
+  plan 10 S3's width mechanism: `native_gemv_bf16.comp` sizes `part` by `MAX_SG`
+  for subgroups of 8 lanes or more, so a device that offers 4 to 32 and picks 4
+  would overrun it. The BF16 cases then need a rerun. Math stays f32 but the sum
+  order changes, so the F16 models' tolerance rows (ERNIE, LFM3) must hold. Then
+  measure `gemv.f16_rows` 1, 2 and 4; no speed is claimed yet. Owed before that:
+  the `f16_gemv_matches_its_emulation` and `chunked_f16_gemv_matches_unchunked`
+  GPU tests on the XTX.
+- **Order model, low priority, does not block the routing:** model RADV's order
+  for the two-chunk multi-row step (k > 512), which `Order::Dot8Rows` does not
+  match bit for bit (`docs/testing/gpu-tolerance.md`, "F16 GEMV per-kernel
+  cases"). First guess to try, untested: one chain over both chunks in
+  `DOT8_CHUNK_ORDER`'s element order.
 - **S2, m=9..16:** an `MR=16` band, its crossover against the FMA tile measured
   on the XTX.
 - **S3, large prefill:** win `pp512` back without the coopmat accuracy loss the

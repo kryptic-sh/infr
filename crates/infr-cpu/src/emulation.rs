@@ -10,7 +10,11 @@
 //! parts and a lone router; a min-carrying weight's term against the quantizer's stored block
 //! sum ([`MinSum::Stored`], added by the Linear and MoE arms); and the rounding of a KV store's
 //! source; and an attention op's Q, K and V (rounded to f16 where the kernel reads them so), its
-//! scores, its probabilities and its online softmax ([`AttnEmu`]).
+//! scores, its probabilities and its online softmax ([`AttnEmu`]). A dense int8 Linear whose
+//! kernels all declared one order ([`ReduceOrder`]) computes its sum in that order, from the
+//! quantizer's codes and the weight's, in the default [`SumOrder`] only.
+
+mod int8_arm;
 
 pub use crate::attn_emu::AttnEmu;
 use crate::linear_tap::{uses_q8_32, ActSim};
@@ -502,9 +506,14 @@ pub struct Emulation {
     /// Each Linear's, and each part of a routed-expert FFN's, emulation.
     linears: HashMap<(EntryKey, Part), LinearEmu>,
     /// The orders the GPU's kernels of each op and part were declared to sum in, ascending, for
-    /// those that declared one. The emulation does not evaluate them: they are what a cache of
-    /// its runs keys by ([`Self::fingerprint`]).
+    /// those that declared one.
     orders: HashMap<(EntryKey, Part), Vec<ReduceOrder>>,
+    /// The order each dense Linear the emulation computes as its kernels do is computed in: one
+    /// every kernel that did its arithmetic declared ([`int8_arm::declared_by_all`]).
+    computed: HashMap<EntryKey, ReduceOrder>,
+    /// The order every dense Linear of a uniform table computes in:
+    /// [`Self::with_uniform_order`].
+    uniform_order: Option<ReduceOrder>,
     /// Each KV store's source rounding.
     kv_source: HashMap<EntryKey, Round>,
     /// Every op the report filed.
@@ -592,6 +601,9 @@ impl Emulation {
         }
         match op.role {
             OpRole::Linear | OpRole::Router => {
+                if let Some(order) = int8_arm::declared_by_all(op) {
+                    self.computed.insert(key, order);
+                }
                 for &(part, precision, _) in &op.math {
                     let l = LinearEmu::from_precision(precision).map_err(unsupported)?;
                     if op.name != "Linear" && l.weight != Round::None {
@@ -663,12 +675,13 @@ impl Emulation {
                 .map(|(&k, v)| format!("kv {} {v:?}", key_text(k, None))),
         );
         // A line only where an order was filed, so a table with none keeps the text it had before
-        // the orders existed.
-        lines.extend(
-            self.orders
-                .iter()
-                .map(|(&(k, part), v)| format!("order {} {v:?}", key_text(k, Some(part)))),
-        );
+        // the orders existed. It says whether the emulation computes in the order, which the
+        // orders filed do not: a kernel of the part may have declared none.
+        lines.extend(self.orders.iter().map(|(&(k, part), v)| {
+            let computed = part == Part::Whole && self.computed.contains_key(&k);
+            let computed = if computed { " computed" } else { "" };
+            format!("order {} {v:?}{computed}", key_text(k, Some(part)))
+        }));
         lines.extend(self.known.iter().map(|k| format!("known {k:?}")));
         lines.extend(self.graph_forwards.iter().map(|((phase, graph), f)| {
             format!(
@@ -686,6 +699,9 @@ impl Emulation {
         if let Some((parts, kv)) = &self.uniform {
             lines.extend(parts.iter().map(|(p, v)| format!("uniform {p:?} {v:?}")));
             lines.push(format!("uniform kv {kv:?}"));
+        }
+        if let Some(o) = &self.uniform_order {
+            lines.push(format!("uniform order {o:?} computed"));
         }
         if let Some(a) = &self.uniform_attention {
             lines.push(format!("uniform attention {a:?}"));
@@ -872,6 +888,31 @@ impl Emulation {
             sum_order: order,
             ..self
         }
+    }
+
+    /// A uniform table with every dense Linear computed in `order`, as a table made from a
+    /// report computes those whose kernels declared one: each must then take int8 activations
+    /// over a weight the int8 arm reads, or its execution is refused.
+    pub fn with_uniform_order(self, order: ReduceOrder) -> Emulation {
+        Emulation {
+            uniform_order: Some(order),
+            ..self
+        }
+    }
+
+    /// Whether any Linear is computed in a declared order, in the default [`SumOrder`].
+    pub fn computes_declared_orders(&self) -> bool {
+        !self.computed.is_empty() || self.uniform_order.is_some()
+    }
+
+    /// This table with every Linear on the f32 dot of its decoded activations, whatever order
+    /// was declared: what the shadow gate's order floor takes its sum orders over. Its
+    /// fingerprint differs from that of the table it came from wherever that one computed in an
+    /// order.
+    pub fn without_declared_orders(mut self) -> Emulation {
+        self.computed.clear();
+        self.uniform_order = None;
+        self
     }
 
     /// The order the emulated Linears sum in.

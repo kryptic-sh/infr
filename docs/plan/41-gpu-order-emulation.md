@@ -4,8 +4,8 @@
 recommendations). The plan itself is the owner's decision of 2026-12-20, option
 (c) of `docs/backlog.md` `B-INT8-FLOOR-GPU-SPREAD`; it builds what
 `B-EMU-GPU-REDUCTION-ORDERS` describes. S0a and S0b are done, S0c's kernel list
-is recorded and its baseline sweep on Raphael is owed, and S1's kernel side is
-in the tree.
+is recorded and its baseline sweep on Raphael is owed, and S1's kernel side and
+the emulation's int8 arm are in the tree.
 
 ## Why
 
@@ -21,11 +21,16 @@ which also records that transcribing only the GPU's Linear arithmetic did not
 close the gap, and concludes that the ops outside the int8 Linears flip int8
 codes downstream. So the reference has to reproduce the GPU's orders for every
 op of the phase, not for the Linears alone. That transcription's form of the
-int8 block term is not recorded, and RDNA3's is not known, so the conclusion
-needs re-checking once it is.
+int8 block term is not recorded, and RDNA3's was not known then, so the
+conclusion is owed a re-check.
 
 The owner's order: accuracy first, and fix the reference rather than loosen the
-check. No bound moves in this plan.
+check. The bound rule does not move in this plan: the multiple, the class floors
+and the order floor from the six runs stay. The offset the multiple applies to
+is the distance of the modelled arithmetic from the plain CPU, so its value
+follows the reference, and a cell that passes only because its offset grew is
+reported to the owner, not counted as fixed. The gate's log prints both offsets
+of a declared run for that, to the computed reference and to the f32 `Forward`.
 
 ## Goal and acceptance
 
@@ -161,18 +166,18 @@ A descriptor has two parts:
   `OUTS4` build reduces by `subgroupClusteredAdd(.., 16)` at 16 lanes or more
   and through `part4` on 8-wide subgroups), the order a `subgroupAdd` combines
   in (`adjacent_tree` is RADV's, measured), and the compiler's contraction and
-  reassociation of the inner loop (the `Form` candidates: RADV on RDNA2 fuses
-  every multiply-add of `native_mmv_mrow`'s accumulate, NVIDIA's driver keeps
-  Q4_K's minimum term as written).
+  reassociation of the inner loop (the `Form` candidates: RADV on RDNA2, RDNA3
+  and RDNA4 fuses every multiply-add of `native_mmv_mrow`'s accumulate, NVIDIA's
+  driver keeps Q4_K's minimum term as written).
 
 The backend resolves the driver's part once per device, in `infr-vulkan`, keyed
 like the existing device scopes (architecture bucket, driver, subgroup size;
 `CoopmatUnit::of` is the precedent). For the int8 lanes the rule is
-`int8_reading` (`precision.rs`): RADV on RDNA2, with the whole pinnable subgroup
-range within 32 to 64 and not on the wave64 path, since the `native_mmv_mrow`
-kernels pin no width. RDNA3's reading is owed. A device or kernel with no
-measured row files `None`, and that op keeps today's behaviour: summed in the
-CPU's order. So an unmodelled device loses nothing it has today.
+`int8_reading` (`precision.rs`): RADV on RDNA2, RDNA3 and RDNA4, with the whole
+pinnable subgroup range within 32 to 64 and not on the wave64 path, since the
+`native_mmv_mrow` kernels pin no width. A device or kernel with no measured row
+files `None`, and that op keeps today's behaviour: summed in the CPU's order. So
+an unmodelled device loses nothing it has today.
 
 ### How lane layouts enter
 
@@ -250,10 +255,11 @@ driver's and declared it on RDNA3 too; S1's bit-identity test replaced the first
 with a measured reading and dropped the second. The GPU report test,
 `the_decode_report_of_a_gpu_run_files_the_int8_gemv_orders`
 (`crates/infr-llama/tests/gpu_emulated_reference.rs`), checks a descriptor on
-every `native_mmv_mrow` kernel of ERNIE's decode on RDNA2, and passes on Raphael
-with the measured reading (RADV, Mesa 26.3.2, 2026-12-23); its rerun on the XTX,
-which now declares none, is owed. The slice edits crates in `REFERENCE_CRATES`
-(`infr-core`, `infr-cpu`), so every cached reference misses again.
+every `native_mmv_mrow` kernel of ERNIE's decode on RDNA2, RDNA3 and RDNA4. It
+passes on Raphael and the XTX with their measured readings (RADV, Mesa 26.3.2,
+2026-12-23); its run on the RX 9060 XT, against RDNA4's, is owed. The slice
+edits crates in `REFERENCE_CRATES` (`infr-core`, `infr-cpu`), so every cached
+reference misses again.
 
 **S0c, the kernel inventory.** Run the four binding cells on both devices under
 the three layouts, each in its own mode, and list every kernel each phase
@@ -306,35 +312,19 @@ least:
 
 Every kernel the inventory found is on this list.
 
-**S1.** The kernel side is in the tree; the emulation side is left.
+**S1.** The kernel side and the emulation's int8 arm are in the tree
+(`docs/testing/gpu-tolerance.md`, "The precision report"); the op tap seam is
+left.
 
 The `native_mmv_mrow` builds over Q4_0, Q5_0, Q8_0, Q4_K and Q6_K, the 16-row
 and residual ones included, state their orders, and their per-kernel tests and
 the quantizers' block-sum tests are in
-`crates/infr-vulkan/src/kernel_precision/int8_order.rs`
-(`docs/testing/gpu-tolerance.md`, "The precision report"). The fused-quantizer
+`crates/infr-vulkan/src/kernel_precision/int8_order.rs`. The fused-quantizer
 builds and the other GEMV formats state none and declare none. S0c's list names
 no fused-quantizer build. If a later one does, S1 covers it too, holding its
 block sums to `emulate::quantize`'s `ScaleType::F32` path (unrounded scale and
 sum, element order).
 
-- **The XTX.** RDNA3's reading (`Int8Reading`) is owed: the GEMV test there
-  prints the matching forms, running every build and counting none until it has
-  one.
-- **The block sum's tree.** Under the plain quantizer's f32 scale the f16 `sact`
-  depends on the order, and `emulate::quantize` sums in element order, so the
-  emulation has to take the subgroup add's tree there, driven by the driver's
-  part. `sact` of the two-code build and of a split outlier block, and `slo`,
-  are exact in every order (an f16 scale, within f16's range), so there is
-  nothing to model in them.
-- **The emulation's int8 arm.** Today an emulated int8 Linear is an f32 dot over
-  decoded activations (`LinearEmu::activations`, `decode_int8`). With a modelled
-  descriptor it computes what the kernel computes: the exact integer dot per
-  block from the quantizer's codes (`emulate::quantize`) and the weight's codes,
-  the block term in the descriptor's `Form`, the stored-sum minimum term, the
-  lanes and the tree. Without one it stays as today. A CPU unit test holds the
-  arm to the evaluator on a one-op graph, and shows it differs from the
-  `Forward` arm on inputs where they should.
 - **The op tap seam,** so S1 to S3 each check their ops along a real run: a
   test-only tap on both backends that reads an op's inputs and output by graph
   op index, and a test that compares each modelled op's GPU output with the
@@ -344,11 +334,23 @@ sum, element order).
   for it, so that branch is kept until S1 lands; its deletion is an open owner
   question in `B-EMU-GPU-REDUCTION-ORDERS`, and this plan asks that it wait.
 
-Verification: the per-kernel and block-sum tests green on the XTX and Raphael;
-the tap shows the int8 Linears bit-equal along the four cells' runs; the cells'
-figures re-measured under each layout and recorded (they are not expected to
-pass yet: the diagnosis says the Linears alone do not close the gap, a
-conclusion owed a re-check, "Why"); the CPU proving ground
+Verified on both cards (RADV, Mesa 26.3.2, 2026-12-23): the per-kernel and
+block-sum tests pass with each reading filed, `RAN 38 of 38` on each. RDNA4's
+reading under RADV, S6's part for these GEMVs, is filed too; on the RX 9060 XT
+the per-kernel rerun with it filed and the ERNIE and gemma3 gates are owed.
+
+The cells, re-measured at the default layout, are in
+`docs/testing/gpu-tolerance.md`, "What computing the int8 Linears in the GPU's
+order moved": ERNIE's decode is closer on the XTX; on Raphael it passes only
+because the offset grew, so it is not fixed; gemma3's first row is farther on
+both cards and still fails, unexplained until the op tap shows whether the
+emulated Linear equals the GPU's along the run; and gemma3 prompt 1 decode
+kl_mean on the XTX is newly over its bound (5.1350e-3 over 4.9787e-3).
+
+Verification still owed: the tap shows the int8 Linears bit-equal along the four
+cells' runs; the cells' figures under the other two layouts recorded (they are
+not expected to pass yet: the diagnosis says the Linears alone do not close the
+gap, a conclusion owed a re-check, "Why"); the CPU proving ground
 (`tests/cpu_emulation.rs`) unchanged, since its tables carry no descriptor.
 
 **S2a.** For each built-in the inventory's kernels call (`inversesqrt`, `exp`,
@@ -464,9 +466,17 @@ the NVIDIA MX550 (office-infr). Each machine runs its own slice.
   the six orders, `Forward` 22.5 s among them, summing to 123.8 s on gemma3-1b
   prompt 2, `Pairwise` not timed). A fully modelled phase needs one run (its
   floor is dropped), so S4 lowers the cost where it applies; a phase short of
-  that costs what it does today. Against that: each lane layout is its own table
-  and its own entries; the int8 arm's per-block evaluation may be slower than
-  `Dots::dot` (not measured; S1 times it on one prompt); and every slice that
+  that costs what it does today. Until S4 drops a phase's floor, a run that
+  declares an order (int8 on RADV RDNA2, RDNA3 and RDNA4 today) costs one
+  emulated run more: the six of the floor, and the one computing in the order
+  that the GPU is scored against. Without a floor it costs two, that one and the
+  f32 `Forward` the log's second offset is taken from. Against that: each lane
+  layout is its own table and its own entries; the int8 arm's per-block
+  evaluation is slower than `Dots::dot` on batched prefill (one 2304x2304 Linear
+  at 64 rows, release build, median of 15, on a shared machine at a 1-minute
+  load of 27 to 47, `6250fd53` with the arm added, by a temporary test that is
+  not in the tree: Q4_K 18.6 ms against 10.2 ms, Q8_0 17 to 18 ms against 9.0
+  ms; at one row Q4_K took 0.4 to 0.6 ms against 1.2 ms); and every slice that
   edits a crate in `REFERENCE_CRATES` misses every cached reference cold.
 - **Combinatorial growth.** Models are per stem and per driver part; layouts add
   no models (each layout is other stems), only gate runs and cache entries.

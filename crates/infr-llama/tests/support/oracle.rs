@@ -4,6 +4,7 @@
 //! and the canary each catch an entry tampered with behind the checksum.
 
 use super::forced::{self, Case};
+use infr_core::emulate::order::{BlockSum, Form, Int8Order, Lanes, ReduceOrder, Term};
 use infr_core::precision::{
     Acc, Act, DispatchTag, Int8Block, Int8Quant, Int8Variant, MinSum, OpRole, Part, Phase,
     Precision, PrecisionReport, QRound, Round, ScaleType, Weight,
@@ -1100,6 +1101,196 @@ fn verify_fails_on_a_tampered_entry_of_a_non_forward_order() {
     verify(true);
     tamper(&entry);
     verify(false);
+}
+
+/// A uniform int8 table, and the same table computing every Linear in RADV RDNA2's order for
+/// Q4_K weights.
+fn int8_tables() -> (Emulation, Emulation) {
+    let plain = Emulation::uniform(
+        LinearEmu {
+            act: ActEmu::Int8(Int8Quant {
+                block: Int8Block::B32,
+                variant: Int8Variant::Plain,
+                scale: ScaleType::F16,
+                rounding: QRound::TiesEven,
+            }),
+            weight: Round::None,
+            min: MinSum::Stored,
+        },
+        Round::None,
+    );
+    let declared = plain.clone().with_uniform_order(ReduceOrder::Int8Lanes {
+        order: Int8Order {
+            lanes: Lanes::Strided(64),
+            term: Term::ScaledThenMinusMin,
+        },
+        form: Form::MinAfterBothFused,
+        block_sum: BlockSum::SubgroupTree,
+    });
+    (plain, declared)
+}
+
+/// A synthetic llama over Q4_K weights whose logits stay finite and small (every norm's gain
+/// scaled down), for [`int8_tables`].
+fn int8_case(name: &str) -> Case {
+    use infr_testkit::gguf::Fill;
+    let mut model = forced::synthetic_llama(Fill::Quant(infr_core::DType::Q4K));
+    for t in model
+        .tensors
+        .iter_mut()
+        .filter(|t| t.name.ends_with("norm.weight"))
+    {
+        t.fill = Fill::Exact(t.values().iter().map(|v| v * 1.0e-2).collect());
+    }
+    forced::open_file(TempGguf::write(name, &model), true, true)
+}
+
+/// The run a declared table computes is the first emulated reference an oracle serves, so it is
+/// the one the canary recomputes: the entry that decides the verdict. With that entry alone
+/// tampered with behind its checksum, the canary fails.
+#[test]
+fn the_canary_recomputes_the_computed_reference() {
+    let root = Root::new("emulated-declared-canary");
+    let case = int8_case("tolerance-emu-canary");
+    let (cache, _) = open(&root, FP, Mode::On);
+    let near = (0.05, 0.05, 0.05);
+    let (plain_table, declared_table) = int8_tables();
+    let reference = Reference::cached(&case, &cache).unwrap();
+    let r = &reference.runs[1];
+    let cpu = gate::forced(&case.model, ForcedOn::Cpu, |_| {}, r).expect("a forced cpu run");
+    let g = with_a_report(&cpu);
+    let scored = |reference: &Reference<'_>, table: &Emulation| {
+        let r = &reference.runs[1];
+        reference.emulated_scored(r, r, &g, table.clone(), None, near, 0.25)
+    };
+    // The floor's six entries are the ones an undeclared table stores, so the declared table adds
+    // the computed one alone.
+    scored(&reference, &plain_table).expect("the floor's entries");
+    let before = cache.entries();
+    scored(&reference, &declared_table).expect("the computed entry");
+    let added: Vec<_> = cache
+        .entries()
+        .into_iter()
+        .filter(|e| !before.contains(e))
+        .collect();
+    let [computed] = &added[..] else {
+        panic!("not one computed entry: {added:?}");
+    };
+    let name = tamper(computed);
+    let (cache, _) = open(&root, FP, Mode::On);
+    let reference = Reference::cached(&case, &cache).unwrap();
+    let e =
+        scored(&reference, &declared_table).expect_err("the canary let a tampered entry through");
+    let e = format!("{e:#}");
+    assert!(e.contains("canary") && e.contains(&name), "{e}");
+}
+
+/// A table that computes in a declared order is scored against that run, while its floor is the
+/// six f32 orders', bit for bit what the table without the order gives. A table without one
+/// makes the six runs and no seventh. Where no floor is taken, only the scored reference runs, and
+/// beside it the f32 `Forward` where the scored one computes in an order.
+#[test]
+fn a_declared_order_moves_the_scored_reference_and_not_the_floor() {
+    let case = int8_case("tolerance-emu-declared");
+    let near = (0.05, 0.05, 0.05);
+    let (plain_table, declared_table) = int8_tables();
+    // The emulated lookups, computed or served, and the outcome.
+    let scored_with = |table: &Emulation, floored: bool, tag: &str| {
+        let root = Root::new(&format!("emulated-declared-{tag}"));
+        let (cache, lines) = open(&root, FP, Mode::On);
+        let reference = Reference::cached(&case, &cache).unwrap();
+        let r = &reference.runs[1];
+        let cpu = gate::forced(&case.model, ForcedOn::Cpu, |_| {}, r).expect("a forced cpu run");
+        let g = if floored {
+            with_a_report(&cpu)
+        } else {
+            let kv = DispatchTag {
+                phase: Phase::Prefill,
+                role: OpRole::KvWrite,
+                op: "WriteKv",
+                graph: 1,
+                index: 99,
+                part: Part::Whole,
+                prec: None,
+                rounds: None,
+                kv: Some(infr_core::DType::Q8_0),
+                kernel: "write_kv",
+                router_row: false,
+                order: None,
+            };
+            ForcedLogits {
+                precision: Some(PrecisionReport::from_tags(&[kv], &[], &[])),
+                ..cpu
+            }
+        };
+        let outcome = reference
+            .emulated_scored(r, r, &g, table.clone(), None, near, 0.25)
+            .expect("an emulated run");
+        let lookups = lines
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| !l.starts_with("refcache canary") && l.contains("emulated, "))
+            .count();
+        let EmulatedOutcome::Scored {
+            scored,
+            offset,
+            f32_offset,
+            floor,
+            ..
+        } = outcome
+        else {
+            panic!("not emulated");
+        };
+        // The declared table's own run, scored here.
+        let shape = g.shape;
+        let steps = r.positions.len() - r.prefill_rows;
+        let head = case.head(&r.seq[..r.seq.len() - steps]);
+        let q = Query::along(r, head, r.routing.as_ref(), None);
+        let own = reference
+            .oracle()
+            .run_emulated(&q, &emulated_by(table.clone(), shape))
+            .expect("the table's run");
+        let against_gpu = gate::try_score_phases(&own, &g, near.0, near.1, near.2).unwrap();
+        let against_f32 = gate::try_score_phases(r, &own, near.0, near.1, near.2).unwrap();
+        assert_eq!(scored.prefill, against_gpu.prefill, "{tag}");
+        assert_eq!(scored.decode, against_gpu.decode, "{tag}");
+        assert_eq!(offset.prefill, against_f32.prefill, "{tag}");
+        assert_eq!(offset.decode, against_f32.decode, "{tag}");
+        (lookups, scored, offset, f32_offset, floor)
+    };
+    let (plain_runs, plain, plain_offset, none, plain_floor) =
+        scored_with(&plain_table, true, "plain");
+    let (declared_runs, declared, _, f32_offset, declared_floor) =
+        scored_with(&declared_table, true, "declared");
+    // A declared run also has the offset an undeclared one has, to the f32 `Forward`.
+    assert!(none.is_none(), "one reference, one offset");
+    let f32_offset = f32_offset.expect("the f32 Forward's offset");
+    assert_eq!(f32_offset.prefill, plain_offset.prefill);
+    assert_eq!(f32_offset.decode, plain_offset.decode);
+    assert_eq!(plain_runs, SumOrder::ALL.len(), "no seventh run");
+    assert_eq!(declared_runs, SumOrder::ALL.len() + 1);
+    assert_eq!(declared_floor, plain_floor);
+    assert!(
+        declared_floor
+            .phase(OffsetPhase::Decode)
+            .values()
+            .any(|f| f.kl > 0.0 && f.kl.is_finite()),
+        "a floor of zeros or infinities would match any other"
+    );
+    assert_ne!(
+        declared.decode.kl_rows, plain.decode.kl_rows,
+        "both references score the run alike, so the checks above tell them apart nowhere"
+    );
+    let (runs, _, _, f32_offset, floor) = scored_with(&declared_table, false, "unfloored");
+    assert_eq!(
+        runs, 2,
+        "no floor: the scored reference and the f32 Forward"
+    );
+    assert_eq!(f32_offset.map(|o| o.decode), Some(plain_offset.decode));
+    let (runs, ..) = scored_with(&plain_table, false, "unfloored-plain");
+    assert_eq!(runs, 1, "no floor and no order: the scored reference alone");
+    assert!(floor.phase(OffsetPhase::Decode).is_empty());
 }
 
 /// [`forced::synthetic_llama`] as a qwen3 (the arch that takes run-time YaRN): the keys under

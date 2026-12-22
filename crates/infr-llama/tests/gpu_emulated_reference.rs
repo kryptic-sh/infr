@@ -87,7 +87,14 @@ fn max_dev(a: &ForcedLogits, b: &ForcedLogits) -> f32 {
         .fold(0.0, f32::max)
 }
 
-/// `op`'s Linear activations flipped between f32 and f16, wherever it declares them.
+/// `op` without the summing order its kernels declared: an order belongs to their int8
+/// arithmetic, and the emulation refuses one beside other activations.
+fn drop_order(op: &mut OpEntry) {
+    op.orders.clear();
+}
+
+/// `op`'s Linear activations flipped between f32 and f16, wherever it declares them. Its order
+/// is to be dropped first ([`drop_order`]).
 fn flip_act(op: &mut OpEntry) {
     for (_, precision, _) in &mut op.math {
         if let Precision::Linear { act, .. } = precision {
@@ -146,16 +153,22 @@ fn the_emulated_reference_of_a_gpu_run() {
     // One Linear's activations flipped between f32 and f16 moves the output.
     let (graph, index) = a_decode_linear(&report);
     // An op kept forward by forward is emulated from its per-forward entries, so those flip too.
-    let mut flipped = report.clone();
-    flip_act(flipped.decode.ops.get_mut(&(graph, index)).unwrap());
-    flipped
-        .decode
-        .forwards
-        .range_mut((graph, index, 0)..=(graph, index, u32::MAX))
-        .for_each(|(_, op)| flip_act(op));
+    // Held against the same report without the op's order, so that the flip alone differs.
+    let edit_op = |report: &PrecisionReport, edit: fn(&mut OpEntry)| {
+        let mut out = report.clone();
+        edit(out.decode.ops.get_mut(&(graph, index)).unwrap());
+        out.decode
+            .forwards
+            .range_mut((graph, index, 0)..=(graph, index, u32::MAX))
+            .for_each(|(_, op)| edit(op));
+        out
+    };
+    let unordered = edit_op(&report, drop_order);
+    let base = emulated(model, &unordered, &g).unwrap_or_else(|e| panic!("{e:#}"));
+    let flipped = edit_op(&unordered, flip_act);
     let f = emulated(model, &flipped, &g).unwrap_or_else(|e| panic!("{e:#}"));
     assert!(
-        max_dev(&f, &e) > 0.0,
+        max_dev(&f, &base) > 0.0,
         "decode op {index}'s flip moved nothing"
     );
 
@@ -194,11 +207,14 @@ fn the_emulated_reference_of_a_gpu_run() {
         .filter(|(_, op)| op.role == OpRole::Linear && op.name == "Linear")
         .max_by_key(|(&(_, _, forward), _)| forward)
         .expect("a Linear kept forward by forward");
-    let mut flipped = ub32_report.clone();
+    let mut unordered = ub32_report.clone();
+    drop_order(unordered.prefill.forwards.get_mut(&tail).unwrap());
+    let base = emulated(model, &unordered, &ub32).unwrap_or_else(|e| panic!("{e:#}"));
+    let mut flipped = unordered.clone();
     flip_act(flipped.prefill.forwards.get_mut(&tail).unwrap());
     let f = emulated(model, &flipped, &ub32).unwrap_or_else(|e| panic!("{e:#}"));
     assert!(
-        max_dev(&f, &e) > 0.0,
+        max_dev(&f, &base) > 0.0,
         "prefill op {} forward {}'s flip moved nothing",
         tail.1,
         tail.2
@@ -449,7 +465,7 @@ fn the_emulated_three_pass_attention_of_a_gpu_run() {
 }
 
 /// A recorded decode of ERNIE-4.5-0.3B Q4_K_M files the order of every int8 `native_mmv_mrow`
-/// kernel it ran on RDNA2 under RADV, and no order at all on any other device.
+/// kernel it ran on RDNA2, RDNA3 and RDNA4 under RADV, and no order at all on any other device.
 #[test]
 #[ignore = "requires a Vulkan GPU and the cached ERNIE-4.5-0.3B Q4_K_M"]
 fn the_decode_report_of_a_gpu_run_files_the_int8_gemv_orders() {
@@ -461,8 +477,8 @@ fn the_decode_report_of_a_gpu_run_files_the_int8_gemv_orders() {
         .precision
         .as_ref()
         .expect("a Vulkan run reports its precision");
-    let measured =
-        g.device_driver.as_deref() == Some("MESA_RADV") && g.device_arch == Some("AmdRdna2");
+    let measured = g.device_driver.as_deref() == Some("MESA_RADV")
+        && matches!(g.device_arch, Some("AmdRdna2" | "AmdRdna3" | "AmdRdna4"));
     if !measured {
         for phase in [&report.prefill, &report.decode] {
             for op in phase.ops.values().chain(phase.forwards.values()) {

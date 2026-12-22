@@ -39,7 +39,7 @@ use crate::caps::DeviceArch;
 use crate::recorder::FLASH_KV_TILE;
 use crate::tuning::{arch_name, driver_name, DeviceFacts};
 use ash::vk;
-use infr_core::emulate::order::{Form, HalfFused, Int8Order, ReduceOrder, Term};
+use infr_core::emulate::order::{BlockSum, Form, HalfFused, Int8Order, ReduceOrder, Term};
 use infr_core::graph::{Graph, Op};
 use infr_core::precision::{
     graph_id, Acc, Act, DispatchSite, DispatchTag, GraphForwards, Inconsistent, Int8Block,
@@ -495,15 +495,26 @@ fn file(
     }
 }
 
+/// Whether `arch` ([`DeviceFacts::arch`]) is a generation RADV's subgroup tree is measured on
+/// ([`measures_subgroup_tree`]).
+pub(crate) fn subgroup_tree_generation(arch: &str) -> bool {
+    [
+        DeviceArch::AmdRdna2,
+        DeviceArch::AmdRdna3,
+        DeviceArch::AmdRdna4,
+    ]
+    .into_iter()
+    .any(|a| arch == arch_name(a))
+}
+
 /// Whether the tree `device`'s subgroup add combines lanes in is measured
-/// ([`infr_core::emulate::order::adjacent_tree`]): on RDNA2 and RDNA3 under RADV only
+/// ([`infr_core::emulate::order::adjacent_tree`]): on RDNA2, RDNA3 and RDNA4 under RADV only
 /// (`docs/backlog.md`, `B-S5E-LEFT`), and for the int8 lane model only at 32- or 64-wide
 /// subgroups. The `int8_mmv` kernels pin no width, so the whole pinnable range must lie in that.
 /// The wave64 path, which runs virtual 32-lane subgroups, is not measured.
 pub(crate) fn measures_subgroup_tree(device: &DeviceFacts) -> bool {
-    let measured = [DeviceArch::AmdRdna2, DeviceArch::AmdRdna3];
     device.driver.as_deref() == Some(driver_name(vk::DriverId::MESA_RADV).as_str())
-        && measured.into_iter().any(|a| device.arch == arch_name(a))
+        && subgroup_tree_generation(device.arch)
         && !device.wave64
         && device.subgroup_min >= 32
         && device.subgroup_max <= 64
@@ -512,7 +523,7 @@ pub(crate) fn measures_subgroup_tree(device: &DeviceFacts) -> bool {
 /// The driver's part of the int8 `native_mmv_mrow` order: the form each block term is computed
 /// in, which their sources leave to the driver (no sum is `precise`). Measured per generation by
 /// `int8_mmv_reproduces_its_order_bit_for_bit`, which names the form a device computes.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Int8Reading {
     /// The one-scale term of a format with no minimum.
     symmetric: Form,
@@ -520,6 +531,9 @@ pub(crate) struct Int8Reading {
     with_min: Form,
     /// The two-scale term (Q6_K).
     halves: Form,
+    /// The order `quant_q8`'s subgroup add sums a block's stored sum in, measured by
+    /// `quant_q8_block_sums_are_the_subgroup_adds_tree`.
+    pub(crate) block_sum: BlockSum,
 }
 
 /// RADV's reading on RDNA2: every multiply-add of the accumulate fused.
@@ -538,7 +552,24 @@ pub(crate) const RADV_RDNA2: Int8Reading = Int8Reading {
         inner: HalfFused::Second,
         outer_fused: true,
     },
+    block_sum: BlockSum::SubgroupTree,
 };
+
+/// RADV's reading on RDNA3: the forms and the tree of [`RADV_RDNA2`].
+///
+/// Measured on the RX 7900 XTX, under one Mesa version and at the one subgroup width the driver
+/// picked (`docs/testing/gpu-tolerance.md`, "The precision report"). That other RDNA3 parts, other
+/// Mesa versions and the other width compute the same is assumed, not measured; the test says
+/// otherwise where one does not.
+pub(crate) const RADV_RDNA3: Int8Reading = RADV_RDNA2;
+
+/// RADV's reading on RDNA4: the forms and the tree of [`RADV_RDNA2`].
+///
+/// Measured on the RX 9060 XT, under one Mesa version and at the one subgroup width the driver
+/// picked (`docs/testing/gpu-tolerance.md`, "The precision report"). That other RDNA4 parts, other
+/// Mesa versions and the other width compute the same is assumed, not measured; the test says
+/// otherwise where one does not.
+pub(crate) const RADV_RDNA4: Int8Reading = RADV_RDNA2;
 
 impl Int8Reading {
     /// The order a dispatch of a kernel declaring `order` sums in, over a weight with a block
@@ -550,16 +581,28 @@ impl Int8Reading {
             (Term::HalvesThenScale, false) => self.halves,
             _ => return None,
         };
-        Some(ReduceOrder::Int8Lanes { order, form })
+        Some(ReduceOrder::Int8Lanes {
+            order,
+            form,
+            block_sum: self.block_sum,
+        })
     }
 }
 
 /// How `device` computes the int8 `native_mmv_mrow` kernels' block terms, or `None` where that
 /// is not measured: it then declares nothing, so its reports and cache keys say nothing about
-/// the order. RDNA3 under RADV has no reading yet.
+/// the order.
 pub(crate) fn int8_reading(device: &DeviceFacts) -> Option<&'static Int8Reading> {
-    (measures_subgroup_tree(device) && device.arch == arch_name(DeviceArch::AmdRdna2))
-        .then_some(&RADV_RDNA2)
+    if !measures_subgroup_tree(device) {
+        return None;
+    }
+    [
+        (DeviceArch::AmdRdna2, &RADV_RDNA2),
+        (DeviceArch::AmdRdna3, &RADV_RDNA3),
+        (DeviceArch::AmdRdna4, &RADV_RDNA4),
+    ]
+    .into_iter()
+    .find_map(|(arch, reading)| (device.arch == arch_name(arch)).then_some(reading))
 }
 
 /// The data type of the weight each part of a projection op reads, as the graph declares it:

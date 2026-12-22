@@ -3475,9 +3475,7 @@ state an order are held bit for bit by
   the four-output build's 8-wide path (`part4`, when `gl_SubgroupSize < 16`) and
   the two-output build's sum of per-subgroup partials on subgroups narrower than
   32 add in other orders, which no class models.
-- RDNA3 under RADV has no `Int8Reading` for `native_mmv_mrow`, so it declares no
-  int8 order: `int8_mmv_reproduces_its_order_bit_for_bit` there names the
-  matching forms. The int8 GEMMs' forms are unmeasured on every device
+- The int8 GEMMs' forms are unmeasured on every device
   (`measure_reduction_orders`' inputs cannot show a contraction).
 - Not enumerated in `int8::candidates`: the lanes' tree (each floor of the
   tolerance harness keeps RADV's `Lanes`; `int8_order.rs` varies the tree), a
@@ -9159,8 +9157,9 @@ fidelity slice; the S9 per-row floor it follows has landed; owner, 2026-12-12)
 Planned in `docs/plan/41-gpu-order-emulation.md`.
 
 The emulated reference rounds what each kernel declares but sums in the CPU's
-order (`attn_emu.rs`, "Not reproduced"). Reproducing the GPU's orders would make
-the emulation's f16 roundings land with the GPU's.
+order (`attn_emu.rs`, "Not reproduced"), the int8 GEMVs' dense Linears on RADV
+RDNA2, RDNA3 and RDNA4 excepted. Reproducing the GPU's orders would make the
+emulation's f16 roundings land with the GPU's.
 
 The evidence, the Xe1 float `ub32` prefill miss localised per op: recorded in
 `docs/testing/gpu-tolerance.md`, "The Xe1 float `ub32` miss, localised per op".
@@ -9305,11 +9304,18 @@ proves equivalent move the row alone: default 1.8416e-2,
 Transcribing the GPU's Linear arithmetic into the emulation did not close the
 gap (ERNIE decode worst 1.46e-2, gemma3 first 1.48e-2): it comes from the ops
 outside the int8 Linears (attention, norms), whose last bits flip int8 codes
-downstream. **That conclusion needs re-checking once RDNA3's form of the int8
-block term is known:** RADV contracts it on RDNA2
+downstream. **That conclusion is owed a re-check** now that both forms of the
+int8 block term are known: RADV contracts it on RDNA2, RDNA3 and RDNA4
 (`docs/testing/gpu-tolerance.md`, "The precision report"), the form the
 transcription used is not recorded, and an uncontracted one did not reproduce
 such a GPU.
+
+**With the int8 Linears computed in the GPU's order** (plan 41 S1; figures in
+`docs/testing/gpu-tolerance.md`, "What computing the int8 Linears in the GPU's
+order moved"; the figures above are from before it): the ERNIE cell passes on
+the XTX, and on Raphael only because its offset grew; the gemma3 cell fails
+farther out on both, unexplained; and `gemma3-1b` prompt 1 decode [Int8] kl_mean
+on the XTX is now over its bound (5.1350e-3 against 4.9787e-3).
 
 **The fix (owner's call, 2026-12-20):** full GPU-order emulation, planned in
 `docs/plan/41-gpu-order-emulation.md` (`B-EMU-GPU-REDUCTION-ORDERS`), so the

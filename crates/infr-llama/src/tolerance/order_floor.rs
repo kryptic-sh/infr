@@ -7,8 +7,10 @@
 //! f16 rounding downstream, so two valid choices can land a row that far apart. The emulated
 //! reference is run once per [`infr_cpu::emulation::SumOrder`] (accumulation orders, fused for
 //! the first two and unfused for the rest); the floor at row `r` is the largest KL between any
-//! two of those runs at `r`, and a GPU row may sit as far from the (forward-order) emulation as
-//! the farthest pair of valid emulated choices at that row, and no further. Each pair is scored
+//! two of those runs at `r`, and a GPU row may sit as far from the scored emulation as the
+//! farthest pair of valid emulated choices at that row, and no further. Those runs are the f32
+//! dot's orders even where the scored emulation computes in an order the GPU declared, which is
+//! then a run of its own (`emulated_runs`). Each pair is scored
 //! in one direction (the earlier order as the reference), not both. There is no fitted constant,
 //! and the floor reads only the emulated runs, so a GPU defect cannot raise its own limit.
 

@@ -8,10 +8,11 @@
 //! goes to the caller's [`Log`] as an [`Event`], and what was measured, what failed and what was
 //! not exercised come back in an [`Evaluation`].
 
+use super::emulated_runs;
 use super::greedy::{greedy, GreedyOutcome};
 use super::known_defects::RunEnv;
 use super::offsets::OffsetPhase;
-use super::oracle::{Emulated, Oracle, Query, RefCache};
+use super::oracle::{Oracle, Query, RefCache};
 use super::order_floor::OrderFloor;
 use super::shadow::{self, ShadowClass, ShadowRunOutcome, ShadowVerdict};
 use super::table::{lookup_in, DEEP_TABLE};
@@ -23,8 +24,7 @@ use crate::{EngineConfig, SeamModel};
 use anyhow::{anyhow, Context, Result};
 use infr_core::config::tune::split_key;
 use infr_core::precision::{MathClass, PrecisionReport};
-use infr_cpu::emulation::{Emulation, Refusal, SumOrder};
-use std::sync::Arc;
+use infr_cpu::emulation::{Emulation, Refusal};
 
 /// One thing an evaluation reports while it runs.
 #[derive(Clone, Copy, Debug)]
@@ -937,6 +937,7 @@ impl<'a> Reference<'a> {
                 EmulatedOutcome::Scored {
                     scored,
                     offset,
+                    f32_offset: _,
                     floor,
                     routing,
                 },
@@ -957,9 +958,11 @@ impl<'a> Reference<'a> {
     /// `(near_first, near_prefill, near_decode)` and `route_share` is the MoE routing near-tie
     /// multiple of `1 / n_experts`.
     ///
-    /// `emulation` is run in every [`SumOrder`] (each cached under its own key; `emulation`'s own
-    /// order is replaced). The [`Forward`](SumOrder::Forward) run is the one the GPU run is
-    /// scored against. Every pair of orders is scored against each other, and the largest KL of
+    /// `emulation` is run in every [`SumOrder`](infr_cpu::emulation::SumOrder) without its
+    /// declared orders (each cached under its own key; `emulation`'s own sum order is replaced).
+    /// The `Forward` run is the one the GPU run is scored against, unless `emulation` computes in
+    /// a declared order ([`Emulation::computes_declared_orders`]): then that run, made besides
+    /// these, is. Every pair of orders is scored against each other, and the largest KL of
     /// any pair at each row is the outcome's `floor`: how far one valid summation order and product
     /// contraction sits from another there, which the shadow gate allows a GPU row
     /// ([`OrderFloor`]). It costs an emulated reference run per order and prompt on a cold cache,
@@ -967,8 +970,9 @@ impl<'a> Reference<'a> {
     ///
     /// The floor applies to the float classes and to `Int8` on a float KV cache; an `Int8` phase on
     /// a quantized KV cache takes none, as the quantized-KV class does
-    /// ([`ShadowClass::phase_takes_order_floor`]). A GPU run none of whose phases takes it runs
-    /// [`SumOrder::Forward`] alone and has an empty floor.
+    /// ([`ShadowClass::phase_takes_order_floor`]). A GPU run none of whose phases takes it has an
+    /// empty floor and runs the scored reference alone, or, where that computes in a declared
+    /// order, it and the f32 `Forward` run the log's second offset is taken from.
     #[allow(clippy::too_many_arguments)]
     pub fn emulated_scored(
         &self,
@@ -983,37 +987,43 @@ impl<'a> Reference<'a> {
         let steps = r.positions.len() - r.prefill_rows;
         let head = self.case.head(&r.seq[..r.seq.len() - steps]);
         let q = Query::along(r, head, r.routing.as_ref(), kv);
-        // The other orders only feed the floor, which only some classes take: a run with no such
-        // phase computes the `Forward` reference alone, and its floor is empty.
-        let orders: &[SumOrder] = match &g.precision {
-            Some(report) if !ShadowClass::report_takes_order_floor(report) => &SumOrder::ALL[..1],
-            _ => &SumOrder::ALL,
+        // The floor's orders only feed the floor, which only some classes take.
+        let floored = g
+            .precision
+            .as_ref()
+            .is_none_or(ShadowClass::report_takes_order_floor);
+        let runs = match emulated_runs::run(&self.oracle, &q, g.shape, emulation, floored) {
+            Ok(runs) => runs,
+            Err(e) => return classify_emulated_error(e),
         };
-        let mut runs = Vec::with_capacity(orders.len());
-        for &order in orders {
-            let emulated = Emulated {
-                emulation: Arc::new(emulation.clone().with_sum_order(order)),
-                shape: g.shape,
-            };
-            match self.oracle.run_emulated(&q, &emulated) {
-                Ok(run) => runs.push(run),
-                Err(e) => return classify_emulated_error(e),
-            }
-        }
-        let mut pairs = Vec::with_capacity(runs.len() * (runs.len() - 1) / 2);
-        for (i, a) in runs.iter().enumerate() {
-            for (j, b) in runs.iter().enumerate().skip(i + 1) {
+        let mut pairs = Vec::new();
+        for (i, (a_order, a)) in runs.floor.iter().enumerate() {
+            for (b_order, b) in &runs.floor[i + 1..] {
                 let scored = try_score_phases(a, b, near_first, near_prefill, near_decode)
                     .map_err(|e| anyhow!("the emulated summation orders cannot be scored: {e}"))?;
-                pairs.push(((orders[i], orders[j]), scored));
+                pairs.push(((*a_order, *b_order), scored));
             }
         }
         let floor = OrderFloor::from_pairs(pairs.iter().map(|(pair, s)| (*pair, s)));
-        let run = &runs[0];
+        let run = runs.reference();
         let scored = try_score_phases(run, g, near_first, near_prefill, near_decode)
             .map_err(|e| anyhow!("the emulated run cannot be scored: {e}"))?;
         let offset = try_score_phases(reference_run, run, near_first, near_prefill, near_decode)
             .map_err(|e| anyhow!("the emulated reference offset cannot be scored: {e}"))?;
+        let f32_offset = runs
+            .f32_forward_beside_computed()
+            .map(|forward| {
+                try_score_phases(
+                    reference_run,
+                    forward,
+                    near_first,
+                    near_prefill,
+                    near_decode,
+                )
+                .map(Box::new)
+            })
+            .transpose()
+            .map_err(|e| anyhow!("the f32 emulated reference offset cannot be scored: {e}"))?;
         let routing = match (&run.routing, &g.routing) {
             (Some(emu_r), Some(_)) => {
                 anyhow::ensure!(emu_r.n_expert > 0, "emulated routing reported 0 experts");
@@ -1032,6 +1042,7 @@ impl<'a> Reference<'a> {
         Ok(EmulatedOutcome::Scored {
             scored: Box::new(scored),
             offset: Box::new(offset),
+            f32_offset,
             floor: Box::new(floor),
             routing,
         })
@@ -1088,6 +1099,10 @@ pub enum EmulatedOutcome {
     Scored {
         scored: Box<Scored>,
         offset: Box<Scored>,
+        /// Where the scored reference computes in an order the GPU declared, the offset to the
+        /// f32 [`Forward`](infr_cpu::emulation::SumOrder::Forward) run too: what
+        /// [`offset`](Self::Scored::offset) would be with no order declared, for the log.
+        f32_offset: Option<Box<Scored>>,
         /// Each row's largest KL between any two of the emulated summation orders and product
         /// contractions: the shadow gate's `kl_max` floor.
         floor: Box<OrderFloor>,
@@ -1593,8 +1608,13 @@ fn classify_emulated_error(e: anyhow::Error) -> Result<EmulatedOutcome> {
 /// `f32_scored`, the f32 reference's, under `label`: per phase the worst and the mean of the KL
 /// divergence and of the logit deviation, both references' side by side.
 fn emulated_lines(label: &str, f32_scored: &Scored, outcome: &EmulatedOutcome) -> String {
-    let scored = match outcome {
-        EmulatedOutcome::Scored { scored, .. } => scored,
+    let (scored, offsets) = match outcome {
+        EmulatedOutcome::Scored {
+            scored,
+            offset,
+            f32_offset,
+            ..
+        } => (scored, f32_offset.as_ref().map(|plain| (offset, plain))),
         EmulatedOutcome::NotEmulated(why) => {
             return format!(
                 "{label}: no emulated reference, the f32 reference's rows above stand alone: \
@@ -1621,6 +1641,38 @@ fn emulated_lines(label: &str, f32_scored: &Scored, outcome: &EmulatedOutcome) -
                 e.worst.value,
                 f.mean(),
                 e.mean()
+            ));
+        }
+    }
+    if let Some((computed, plain)) = offsets {
+        out.push_str(&offset_lines(label, computed, plain));
+    }
+    out
+}
+
+/// For an emulated reference computing in a declared order, its offset from the f32 reference
+/// beside the offset the f32 `Forward` run has: the shadow bounds are a multiple of the first.
+fn offset_lines(label: &str, computed: &Scored, plain: &Scored) -> String {
+    let mut out = String::new();
+    for ((phase, computed), (_, plain)) in computed.phases().into_iter().zip(plain.phases()) {
+        if computed.positions == 0 {
+            continue;
+        }
+        out.push_str(&format!(
+            "{label}, {phase}: offset from the f32 reference, computed in the declared order \
+             against f32 Forward:\n"
+        ));
+        for (name, c, p) in [
+            ("KL", &computed.kl, &plain.kl),
+            ("logit dev", &computed.logit_dev, &plain.logit_dev),
+        ] {
+            out.push_str(&format!(
+                "  {name:<10} worst declared {:>12.6e} f32 {:>12.6e}  mean declared {:>12.6e} \
+                 f32 {:>12.6e}\n",
+                c.worst.value,
+                p.worst.value,
+                c.mean(),
+                p.mean()
             ));
         }
     }
@@ -1875,6 +1927,47 @@ mod tests {
         assert!(classify_emulated_error(other).is_err());
         let none = relabel_refusal(anyhow!("anything"), None);
         assert!(none.downcast_ref::<EmulationRefused>().is_none());
+    }
+
+    /// The log of a reference computing in a declared order sets both offsets side by side, the
+    /// declared run's first; without one it says nothing of offsets.
+    #[test]
+    fn a_declared_runs_log_gives_the_offset_to_both_references() {
+        // One row of two logits per phase, `test`'s second logit `d` off the reference's; the
+        // logit deviation is taken about each row's mean, so it reads `d / 2`.
+        let scored = |d: f32| {
+            let phase = |positions: &[usize]| {
+                let mut s = RunScore::new(0.05);
+                s.add_rows(&[1.0, 0.0], &[1.0, d], 2, positions).unwrap();
+                s
+            };
+            Scored {
+                first: phase(&[0]),
+                prefill: phase(&[1]),
+                decode: phase(&[2]),
+            }
+        };
+        let outcome = |f32_offset: Option<Box<Scored>>| EmulatedOutcome::Scored {
+            scored: Box::new(scored(0.125)),
+            offset: Box::new(scored(0.25)),
+            f32_offset,
+            floor: Box::default(),
+            routing: None,
+        };
+        let f32_scored = scored(0.5);
+        let plain = emulated_lines("m", &f32_scored, &outcome(None));
+        assert!(!plain.contains("offset"), "{plain}");
+        let both = emulated_lines("m", &f32_scored, &outcome(Some(Box::new(scored(0.0625)))));
+        assert!(both.starts_with(&plain), "{both}");
+        let line = both
+            .split_once("offset from the f32 reference")
+            .and_then(|(_, rest)| rest.lines().find(|l| l.contains("logit dev")))
+            .expect("an offset line");
+        let figures: Vec<f64> = line
+            .split_whitespace()
+            .filter_map(|w| w.parse().ok())
+            .collect();
+        assert_eq!(figures, [0.125, 0.03125, 0.125, 0.03125], "{line}");
     }
 
     /// The run lists are read off the table's rows: every row of a model is the row of one of

@@ -298,15 +298,33 @@ that sum in different orders are not a conflict. It has two parts:
   whose kernel part its row does not state.
 - **The driver's**, measured: the `Form` each block term is computed in, since
   no sum in these shaders is `precise` (`Int8Reading`, `precision.rs`). RADV on
-  RDNA2 fuses every multiply-add of the accumulate: `fma(s·dA, I, acc)` for a
-  format with no minimum, `fma(−m, sA, fma(s·dA, I, acc))` for Q4_K, and
-  `fma(dA, fma(s₁, I₁, s₀·I₀), acc)` for Q6_K's two scales.
+  RDNA2, RDNA3 and RDNA4 fuses every multiply-add of the accumulate:
+  `fma(s·dA, I, acc)` for a format with no minimum,
+  `fma(−m, sA, fma(s·dA, I, acc))` for Q4_K, and
+  `fma(dA, fma(s₁, I₁, s₀·I₀), acc)` for Q6_K's two scales. The reading also
+  carries the order `quant_q8`'s subgroup add sums a block in (`BlockSum`): the
+  plain quantizer's scale is an f32, so its stored `sact` depends on it, and a
+  kernel reads `sact` as the factor of a Q4_K block's minimum. It sits in the
+  int8 order, not on the quantizer's dispatch, because that dispatch carries no
+  precision to file beside, and consecutive Linears of one input share the
+  quantized activations it wrote under the first of them.
 
 Only the int8 `native_mmv_mrow` builds over Q4_0, Q5_0, Q8_0, Q4_K and Q6_K
 declare one, and only on a device with a measured reading (`int8_reading`):
-RDNA2 under RADV, at 32- or 64-wide subgroups, not on the wave64 path. RDNA3 has
-none yet. Every other dispatch and device files none. The emulated reference
-does not evaluate the order yet (plan 41); the per-kernel tests below do.
+RDNA2, RDNA3 and RDNA4 under RADV, at 32- or 64-wide subgroups, not on the
+wave64 path. Every other dispatch and device files none.
+
+**What the emulated reference computes in it** (plan 41 S1,
+`crates/infr-cpu/src/emulation/int8_arm.rs`). A dense Linear whose kernels all
+declared one order is computed as they compute it, by the evaluators the
+per-kernel tests hold the GPU to: the quantizer's codes, scales and block sums
+(summed in the declared `BlockSum`), the weight's codes, the exact integer dot
+of each block, the block term in the declared `Form` with a Q4_K minimum against
+the stored sum, over the declared lanes and tree. A Linear with a kernel that
+declared no order, kernels that declared two, a routed-expert FFN, its router
+and a lone router keep the f32 dot over the decoded activations. So do all the
+floor's runs: the gate computes in the declared orders in one run of its own,
+the one the GPU is scored against ("The per-row `kl_max` floor", below).
 
 **The orders bit for bit** (plan 41 S1,
 `crates/infr-vulkan/src/kernel_precision/int8_order.rs`):
@@ -318,21 +336,28 @@ does not evaluate the order yet (plan 41); the per-kernel tests below do.
   back from that run. Every other enumerated form, lane count and tree must
   differ from the GPU on some output. A failure names the candidates that match
   every output. On a device whose subgroup tree is measured but whose form is
-  not (RDNA3 under RADV), it prints those candidates per build as `UNMEASURED`
-  and counts no build as run, so its last line reads `RAN 0 of` the builds. The
-  Q4_0 and Q5_0 inputs align some blocks' activations and weight codes: with
-  random codes their integer dots are small enough that `s·(dA·I)` and
-  `(s·dA)·I` are the same f32 on every output.
+  not, it prints those candidates per build as `UNMEASURED` and counts no build
+  as run, so its last line reads `RAN 0 of` the builds. The Q4_0 and Q5_0 inputs
+  align some blocks' activations and weight codes: with random codes their
+  integer dots are small enough that `s·(dA·I)` and `(s·dA)·I` are the same f32
+  on every output.
 - `quant_q8_block_sums_are_the_subgroup_adds_tree` holds `sact` to the tree a
   subgroup add combines in, on blocks where element order and a halving tree
-  store another f16. The emulated quantizer sums in element order.
+  store another f16. The emulated quantizer sums in element order, and in the
+  adjacent tree where a declared int8 order says so.
 - `quant_q8_lo_block_sums_equal_the_emulation` holds `sact` and `slo` to the
   emulation. The two-code build's scale is an f16, so its sums are exact and no
   order changes them, except for a block whose scale is past f16's range, which
   `f16_read_ceil` leaves unrounded; the inputs have none.
 
-The first two need a measured subgroup tree (`measures_subgroup_tree`) and print
-`SKIPPED` elsewhere. The GEMV builds pin no subgroup width, so a pass holds at
+The first two need a measured subgroup tree (`measures_subgroup_tree`). A test
+of the two that checked or read nothing skips or fails by what there was to
+measure (`on_nothing_checked`). It prints `SKIPPED` with no device, where
+nothing consumes the output (no accelerated packed int8 dot for the GEMVs;
+neither that nor an int8 cooperative matrix for `quant_q8`), on the wave64 path
+and under any driver whose tree is not modelled. It fails under RADV on a
+generation `measures_subgroup_tree` lists, and on an AMD generation it does not
+list that has the dot. The GEMV builds pin no subgroup width, so a pass holds at
 the width the driver picks, which each line prints from a probe of an unpinned
 pipeline of the same workgroup size.
 
@@ -345,13 +370,43 @@ INFR_DEV=Vulkan1 cargo nextest run -p infr-vulkan --lib --release --locked \
   -E 'test(kernel_precision::int8_order)'
 ```
 
-- GEMVs: `RAN 38 of 38 int8 GEMV builds`. Every build printed 64 lanes and no
-  output differing from the filed order; over every build, the other candidate
-  closest to the GPU differed on 26 outputs at the fewest.
+- GEMVs: `RAN 38 of 38 int8 GEMV builds`. Every build printed a 64-wide subgroup
+  and no output differing from the filed order; over every build, the other
+  candidate closest to the GPU differed on 26 outputs at the fewest.
 - `quant_q8`, pinned to 32 lanes, blocks whose `sact` differs, of 64: element
   order 35, adjacent tree 0, halving tree 32.
 - `quant_q8_lo`, pinned to 32 lanes: all 64 blocks equal the emulation in `sact`
   and `slo`.
+
+**The measured reading: RADV on RDNA3.** RX 7900 XTX, RADV Mesa 26.3.2,
+2026-12-23, the tree of `422446bf`, whose code is that of `6250fd53`, by the
+command above with `INFR_DEV=Vulkan0`:
+
+- GEMVs: every output of all 38 builds matched exactly one candidate, at a
+  64-wide subgroup, and the forms are RDNA2's: `fma(s·dA, I, acc)` for Q4_0,
+  Q5_0 and Q8_0, the minimum taken after with both multiply-adds fused for Q4_K,
+  and the outer and second-half multiply-adds fused for Q6_K.
+- `quant_q8`, pinned to 32 lanes, blocks whose `sact` differs, of 64: element
+  order 35, adjacent tree 0, halving tree 32.
+- `quant_q8_lo`, pinned to 32 lanes: all 64 blocks equal the emulation in `sact`
+  and `slo`.
+
+As for RDNA2, that other RDNA3 parts, other Mesa versions and the other subgroup
+width compute the same is assumed, not measured.
+
+**The measured reading: RADV on RDNA4.** RX 9060 XT, RADV Mesa 26.3.1,
+2026-12-23, main at `59082488` with `AmdRdna4` added to `measures_subgroup_tree`
+alone, at a 64-wide subgroup:
+
+- GEMVs: every output of all 38 builds matched exactly one candidate, and the
+  forms are RDNA2's.
+- `quant_q8`, pinned to 32 lanes, blocks whose `sact` differs, of 64: element
+  order 35, adjacent tree 0, halving tree 32.
+- `quant_q8_lo`: all 64 blocks equal the emulation.
+
+That run was made before the reading was filed: the rerun with it filed, on that
+card, is owed. As for RDNA2, that other RDNA4 parts, other Mesa versions and the
+other subgroup width compute the same is assumed, not measured.
 
 **Why the int8 family's own cases do not see the contraction.**
 `int8_mmv_matches_its_emulation` holds an output to an f64 reference within a
@@ -359,10 +414,10 @@ bound, and its RMS to a multiple of a floor's: it compares no bits, and a fused
 and an unfused sum differ in the last ones. `measure_reduction_orders`' int8
 classes compare bits, but on inputs where every leaf is exact, where a fused and
 an unfused multiply-add give one sum. Those cases' floors are the source's form
-(`Term::form`), which RADV on RDNA2 does not compute for these GEMVs;
-`every_enumerated_int8_form_stays_within_the_multiple_of_the_floor` holds the
-fused forms to the same multiple, and no floor or bound was changed. The other
-int8 kernel families' forms have not been measured on inputs that round.
+(`Term::form`), which RADV on RDNA2, RDNA3 and RDNA4 does not compute for these
+GEMVs; `every_enumerated_int8_form_stays_within_the_multiple_of_the_floor` holds
+the fused forms to the same multiple, and no floor or bound was changed. The
+other int8 kernel families' forms have not been measured on inputs that round.
 
 **The data types** (`infr_core::precision::Math`), by the shaders that compute
 in them:
@@ -495,13 +550,23 @@ sum where the kernel reads it (`MinSum::Stored`, on a format with a minimum per
 times the stored sum less the decoded activations' sum), a routed-expert FFN's
 router, gate/up and down inputs each as declared, each KV store's source before
 the cache's quantizer, and each attention op's Q, K, V, scores and probabilities
-as its kernel declared them (below). The run is built to the GPU run's graph
-shape (`ForcedLogits::shape`: `combined_gu`, whether the run fused qwen35's
-silu-gated RMSNorm into `Op::GatedRmsNorm` (`gated_rmsnorm`), and the prefill
-chunk height), since the report's ops are indexed in the GPU's graphs, and a
-graph, op or part of an op the report did not file is refused when it executes.
-A run whose ops declared two precisions in one forward, a dispatch that is
-inconsistent or untagged, and FP8 are refused whole.
+as its kernel declared them (below). A dense int8 Linear with a declared summing
+order is computed in that order, in the kernel's integer arithmetic ("The
+summing order", above). The f32 reference's distance to that run is what the
+shadow bounds are a multiple of. The rule does not move with a declared order
+(the multiple, the class floors, the floor from the six runs), but the offset is
+the distance of the modelled arithmetic from the plain CPU, so its value follows
+the reference: where a run declares an order (int8 on RADV RDNA2, RDNA3 and
+RDNA4) those bounds can move either way, to no lower than the class floors. A
+cell that passes only because its offset grew is reported to the owner, not
+counted as fixed, and for that the log of a declared run sets both offsets side
+by side: to the run computed in the order and to the f32 `Forward`. The run is
+built to the GPU run's graph shape (`ForcedLogits::shape`: `combined_gu`,
+whether the run fused qwen35's silu-gated RMSNorm into `Op::GatedRmsNorm`
+(`gated_rmsnorm`), and the prefill chunk height), since the report's ops are
+indexed in the GPU's graphs, and a graph, op or part of an op the report did not
+file is refused when it executes. A run whose ops declared two precisions in one
+forward, a dispatch that is inconsistent or untagged, and FP8 are refused whole.
 
 **Forced routing: refused, and the refusal stands (2026-12-07).** The CPU
 computes a routed-expert FFN's router logits even when the selection is supplied
@@ -591,12 +656,14 @@ At an ill-conditioned row the last f32 bits of a Linear output decide an f16
 rounding downstream, so two valid choices land a row that far apart, and one
 emulated order cannot predict where the GPU's will. So the emulated reference is
 run once in each order of `infr_cpu::emulation::SumOrder::ALL`, each cached
-under its own key:
+under its own key and none computing in a declared order
+(`Emulation::without_declared_orders`):
 
-- `Forward`, the CPU's default, which the GPU run is scored against: for a
-  quantized dtype or a table that rounds anything, the reference arm's
-  `Dots::dot` (eight accumulators over K, each product fused into its add); for
-  F32, F16 and BF16 weights under an identity table, the production float arm;
+- `Forward`, the CPU's default, which the GPU run is scored against unless the
+  run declared a summing order: for a quantized dtype or a table that rounds
+  anything, the reference arm's `Dots::dot` (eight accumulators over K, each
+  product fused into its add); for F32, F16 and BF16 weights under an identity
+  table, the production float arm;
 - `Reversed`, the same `Dots::dot` over operands reversed along K;
 - four unfused orders that round each product to f32 before adding it:
   `Pairwise` (aligned balanced trees, smallest block added first), `LaneTree64`
@@ -619,6 +686,13 @@ arm; attention, the norms, the MoE router Linear (`moe_router_emu`), the
 routed-expert Linears and the MLA, DeltaNet and indexer dots keep their own
 sums. That is enough to move f16 roundings downstream.
 
+Where the GPU run declared a summing order, the GPU is scored against a seventh
+run that computes in it, and the offsets, bounds, top-1 and routing are taken
+from that run. The floor is still the spread of the six, so it is what it is
+with no order declared and never spans the distance from the kernel's arithmetic
+to the f32 dot. A run with no floor-taking phase makes the seventh run and, for
+the log's second offset, `Forward`.
+
 **Where the floor falls short: the int8 GEMV's own lane layouts.** On RADV the
 Int8 decode and first-token rows of `ernie-0.3b-q4` and `gemma3-1b` land outside
 both the bound and the floor, and three lane layouts the per-kernel harness
@@ -626,6 +700,35 @@ proves equivalent move the row alone (`B-INT8-FLOOR-GPU-SPREAD`). Two fixes were
 declined on 2026-12-20: widening the floor with a GPU-side spread (rerunning the
 Int8 cell in each valid layout), and keeping these Int8 checks advisory after
 S9. The fix taken is full GPU-order emulation (`B-EMU-GPU-REDUCTION-ORDERS`).
+
+**What computing the int8 Linears in the GPU's order moved** (plan 41 S1, RDNA2
+and RDNA3 under RADV Mesa 26.3.2, 2026-12-23; after is the change that computes
+them; `gpu` and `gpu-ub32` are equal; the XTX is the RX 7900 XTX). Before is
+main at `60907984`: every XTX cell from the full gate there, the Raphael cells
+from its kernel inventory run in the all four-output layout, its default.
+
+| Cell                                | Device  | Before                  | After                   | Bound, before to after                        |
+| ----------------------------------- | ------- | ----------------------- | ----------------------- | --------------------------------------------- |
+| ERNIE prompt 0 decode, kl_max       | XTX     | 1.8416e-2               | 1.2587e-2               | 1.7472e-2 to 3.0332e-2                        |
+| ERNIE prompt 0 decode, kl_max       | Raphael | 1.9320e-2               | 1.8597e-2               | 1.7472e-2 to 1.8631e-2                        |
+| gemma3 prompt 0 first, kl_max, mean | XTX     | 1.3625e-2 and 7.0127e-3 | 2.2326e-2 and 1.1457e-2 | 1.1065e-2 and 6.3370e-3 to 1.0000e-2 and 5e-3 |
+| gemma3 prompt 0 first, kl_max, mean | Raphael | 1.4158e-2 and 7.3347e-3 | 2.1135e-2 and 1.0836e-2 | 1.2146e-2 and 7.2357e-3 to 1.0000e-2 and 5e-3 |
+| gemma3 prompt 1 decode, kl_mean     | XTX     | 5.6900e-3               | 5.1350e-3               | 7.1117e-3 to 4.9787e-3                        |
+
+- ERNIE on the XTX is closer: it is under the old bound too.
+- ERNIE on the Raphael iGPU is closer, but it **passes only because the offset
+  grew**: 1.8597e-2 is over the old bound. It is not fixed.
+- gemma3's first row is farther from the GPU on both cards and still fails, and
+  its bounds shrank while the distance grew. On the XTX, by kl_mean, the
+  computed run is barely closer to the GPU than the f32 reference is (1.1457e-2
+  against 1.1656e-2); what the rest comes from is for the op tap.
+- gemma3 prompt 1 decode on the XTX is closer, and now over a bound that shrank.
+
+This shows that computing the Linears this way did not close the gemma3 cell. It
+does not show that the emulated Linear equals the GPU's along a real run: that
+waits for the op tap (plan 41 S1), so why gemma3's first row moved away is
+unexplained. The RX 9060 XT's ERNIE and gemma3 gates with RDNA4's reading filed
+are owed, beside its per-kernel rerun.
 
 **The Xe1 float `ub32` miss, localised per op** (recorded 2026-12-12, as the
 evidence for reproducing the GPU's reduction orders in the emulated reference;
@@ -886,7 +989,8 @@ table's fingerprint), but `infr-cpu` and `infr-llama` are in the reference
 cache's code fingerprint (`crates/infr-llama/build.rs`, `REFERENCE_CRATES`), so
 this change makes every cached reference a new entry, and a cold cache then
 costs six emulated runs per prompt where it cost one (for a run with a
-float-class or Int8 phase; a run with none computes `Forward` alone). With
+float-class or Int8 phase; a run with none computes `Forward` alone), and one
+more of each where the GPU run declared a summing order: seven, or two. With
 `Int8` in, the whole gate's cold cache pays it too: the `gpu` and `gpu-ub32`
 Int8 configurations of every Q4 model now run five more emulated orders each per
 prompt (the Q4 gemma3-1b prompt-2 figures below are the order of it). Measured
@@ -895,13 +999,14 @@ on one prompt (gemma3-1b, prompt 2): `Forward` 22.5 s, `Reversed` 22.5 s,
 123.8 s. `Pairwise` is the iterative aligned-block form (no allocation); its
 recursive form took 138 s against `Forward`'s 22 s, and the iterative one has
 not been timed. A warm cache reads six entries and scores 15 pairs (for such a
-run). Memory: all six runs' logits are held while the pairs are scored, one run
-being rows x vocab x 4 bytes (about 210 MB at ~200 rows of gemma3's 262k
-vocabulary, so about 1.3 GB for six; computed from that product, not measured).
-Disk: each order is its own refcache entry, so the emulated references take up
-to six times the room they did. The test watchdog (`GATE_TIMEOUT`,
-`DEEP_GATE_TIMEOUT`) does not count the time spent computing CPU reference runs,
-so a cold cache does not trip it.
+run; seven entries where an order is declared). Memory: all six runs' logits are
+held while the pairs are scored, one run being rows x vocab x 4 bytes (about 210
+MB at ~200 rows of gemma3's 262k vocabulary, so about 1.3 GB for six; computed
+from that product, not measured), and one more run's where the GPU run declared
+a summing order. Disk: each order is its own refcache entry, so the emulated
+references take up to six times the room they did, seven where an order is
+declared. The test watchdog (`GATE_TIMEOUT`, `DEEP_GATE_TIMEOUT`) does not count
+the time spent computing CPU reference runs, so a cold cache does not trip it.
 
 Alongside `kl_max`, `kl_mean`, and `PhaseMath::mixed()`, the shadow gate checks
 zero top-1 disagreements above the fixed per-class near-tie margin (with
@@ -990,21 +1095,21 @@ reference cache like any other (`Oracle::run_emulated`), its key holding a
 digest of the table (`Emulation::fingerprint`, sorted entries as text, whose
 graph ids hash through `DefaultHasher`, which std does not keep stable across
 Rust releases: a toolchain change only misses the cache cold; an `order` line
-per op and part that declared a summing order, so a table with none keeps the
-text it had) and the graph shape, and nothing the plain reference's keys hold
-changing, so another table or shape misses and the plain entries are not
-touched; it has its own first-served canary. With the cache on, the first run
-pays one extra CPU reference run per configuration and prompt, and the cache
-gains one entry per prompt, configuration and table (tables differ by device and
-driver, so they are not shared across them). An entry holds every scored
-position's logits, positions times vocabulary times four bytes, against the
-cache's size cap (`Limits::DEFAULT`, evicting the least recently used past it,
-and entries unused for three days): a full gate's entries do not fit (more than
-twice the cap; "Measured: the S9 order floor overflows the size cap", below).
-Without a cache (`infr tune check`, which does not use one) every configuration
-and prompt costs one more CPU run, whose distances `infr tune check` logs at
-debug level only, with the other per-prompt values, and does not put in its
-`--json`.
+per op and part that declared a summing order, marked `computed` where the
+emulation computes in it, so a table with none keeps the text it had) and the
+graph shape, and nothing the plain reference's keys hold changing, so another
+table or shape misses and the plain entries are not touched; it has its own
+first-served canary. With the cache on, the first run pays one extra CPU
+reference run per configuration and prompt, and the cache gains one entry per
+prompt, configuration and table (tables differ by device and driver, so they are
+not shared across them). An entry holds every scored position's logits,
+positions times vocabulary times four bytes, against the cache's size cap
+(`Limits::DEFAULT`, evicting the least recently used past it, and entries unused
+for three days): a full gate's entries do not fit (more than twice the cap;
+"Measured: the S9 order floor overflows the size cap", below). Without a cache
+(`infr tune check`, which does not use one) every configuration and prompt costs
+one more CPU run, whose distances `infr tune check` logs at debug level only,
+with the other per-prompt values, and does not put in its `--json`.
 
 The GPU's distance from the f32 reference and its distance from the emulated
 reference normally differ by a factor of one to three, in either direction (one

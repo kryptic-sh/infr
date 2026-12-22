@@ -5,8 +5,9 @@
 //! that emulation must land closer to the GPU than the same one taking the decoded sum. Q2_K,
 //! whose minimum changes every 16 elements and whose kernels sum the codes, has no term for the
 //! declaration to change: its two emulations must be the same bits, and its distance from the
-//! GPU is printed. The GPU's order of summation is its own, so the comparison is a distance, not
-//! bit identity; S3a's `quant_emulation_parity` holds the quantizer's stored sums themselves.
+//! GPU is printed. The emulation takes the f32 dot, any order the run declared stripped, so the
+//! comparison is a distance, not bit identity; S3a's `quant_emulation_parity` holds the
+//! quantizer's stored sums themselves.
 //!
 //! Run: `INFR_DEV=Vulkan0 cargo test -p infr-llama --test int8_min_sum_parity -- --ignored --nocapture`
 
@@ -142,7 +143,11 @@ fn the_emulated_min_term_follows_the_gpu_kernels() {
             int8_ran += 1;
             assert_eq!(min, MinSum::Stored, "{dt:?} m={m}: {kernel}");
             let emulate = |r: &PrecisionReport| {
-                let e = Emulation::from_report(r).unwrap_or_else(|e| panic!("{e}"));
+                // Both sides on the f32 dot: a summing order the GPU declared is computed with
+                // the stored sum alone, and only the minimum is to differ between them.
+                let e = Emulation::from_report(r)
+                    .unwrap_or_else(|e| panic!("{e}"))
+                    .without_declared_orders();
                 let cpu = CpuBackend::reference_emulating(
                     Arc::new(infr_core::config::Config::default()),
                     Arc::new(e),

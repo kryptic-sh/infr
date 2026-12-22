@@ -1,5 +1,5 @@
 use super::*;
-use infr_core::emulate::order::{Int8Order, Lanes, Term};
+use infr_core::emulate::order::{BlockSum, Int8Order, Lanes, Term};
 use infr_core::precision::{Inconsistent, Int8Act, Math};
 use infr_core::TensorDesc;
 
@@ -60,9 +60,9 @@ pub(super) fn run(
     log.dispatched(kernel, &all, writes.len());
 }
 
-/// The subgroup tree is measured on RDNA2 and RDNA3 under RADV at 32- or 64-wide subgroups, and
-/// the int8 GEMVs' block terms on RDNA2 alone: every other device declares no order, so its
-/// reports and reference cache keys say nothing about it.
+/// The subgroup tree and the int8 GEMVs' block terms are measured on RDNA2, RDNA3 and RDNA4
+/// under RADV at 32- or 64-wide subgroups: every other device declares no order, so its reports and
+/// reference cache keys say nothing about it.
 #[test]
 fn only_measured_devices_declare_int8_orders() {
     use crate::tuning::tests::{fixture, fixtures};
@@ -75,11 +75,11 @@ fn only_measured_devices_declare_int8_orders() {
     };
     assert_eq!(
         measured(measures_subgroup_tree),
-        ["rx7900xtx-radv", "raphael-igpu-radv"]
+        ["rx7900xtx-radv", "rx9060xt-radv", "raphael-igpu-radv"]
     );
     assert_eq!(
         measured(|d| int8_reading(d).is_some()),
-        ["raphael-igpu-radv"]
+        ["rx7900xtx-radv", "rx9060xt-radv", "raphael-igpu-radv"]
     );
     let raphael = fixture("raphael-igpu-radv");
     for (subgroup_min, subgroup_max, wave64) in [
@@ -101,11 +101,16 @@ fn only_measured_devices_declare_int8_orders() {
     let log = PrecisionLog::default();
     log.resolve_orders(&raphael);
     assert_eq!(log.int8_reading(), Some(&RADV_RDNA2));
-    log.resolve_orders(&fixture("rx7900xtx-radv"));
+    log.resolve_orders(&fixture("rx9060xt-amdwin"));
     assert_eq!(log.int8_reading(), None);
+    log.resolve_orders(&fixture("rx9060xt-radv"));
+    assert_eq!(log.int8_reading(), Some(&RADV_RDNA4));
+    log.resolve_orders(&fixture("rx7900xtx-radv"));
+    assert_eq!(log.int8_reading(), Some(&RADV_RDNA3));
 }
 
-/// The form an int8 GEMV files for each format under RADV's RDNA2 reading, at both builds:
+/// The form an int8 GEMV files for each format under RADV's RDNA2, RDNA3 and RDNA4 readings,
+/// at both builds:
 /// only Q4_K's term takes a minimum off, only Q6_K's has two scales, and a format with no order
 /// files none.
 #[test]
@@ -124,10 +129,17 @@ fn each_format_files_its_own_int8_form() {
         (DType::Q5K, None),
         (DType::Q2K, None),
     ] {
-        for outs in [2, 4] {
-            let filed = mmv_mrow_declared(&RADV_RDNA2, dtype, outs)
-                .map(|ReduceOrder::Int8Lanes { form, .. }| form);
-            assert_eq!(filed, form, "{dtype:?} outs={outs}");
+        for (reading, outs) in [RADV_RDNA2, RADV_RDNA3, RADV_RDNA4]
+            .iter()
+            .flat_map(|r| [(r, 2), (r, 4)])
+        {
+            let filed = mmv_mrow_declared(reading, dtype, outs).map(
+                |ReduceOrder::Int8Lanes {
+                     form, block_sum, ..
+                 }| (form, block_sum),
+            );
+            let want = form.map(|form| (form, BlockSum::SubgroupTree));
+            assert_eq!(filed, want, "{dtype:?} outs={outs}");
         }
     }
 }
@@ -147,6 +159,7 @@ fn a_marks_order_is_re_marked_and_filed() {
             term: Term::ScaledThenMinusMin,
         },
         form: Term::ScaledThenMinusMin.form(),
+        block_sum: BlockSum::Elements,
     };
     log.mark_next(Mark::Ordered(int8(Q8_PLAIN), order));
     let mark = log.pending().expect("marked");

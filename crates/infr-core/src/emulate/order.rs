@@ -5,7 +5,8 @@
 //! The harness items its comments name (tests and helpers such as `measure_reduction_orders`) are
 //! in `infr-vulkan`'s test-only `kernel_precision` module.
 
-use super::BLOCK;
+use super::{Quantized, BLOCK};
+use crate::precision::MinSum;
 use crate::tensor::DType;
 use half::f16;
 
@@ -112,6 +113,11 @@ const DOT8_CHUNK_ORDER: [usize; DOT8_CHUNK] = [3, 7, 2, 6, 5, 1, 0, 4];
 /// method (RADV, Mesa 26.3.1). Used as the floor's lane order everywhere; another driver's
 /// subgroup add may differ, which `measure_reduction_orders` reports.
 pub fn adjacent_tree(mut v: Vec<f32>) -> f32 {
+    adjacent_tree_in(&mut v)
+}
+
+/// [`adjacent_tree`] over `v` in place.
+pub(super) fn adjacent_tree_in(v: &mut [f32]) -> f32 {
     let mut stride = 1;
     while stride < v.len() {
         for i in (0..v.len()).step_by(2 * stride) {
@@ -658,13 +664,63 @@ pub struct BlockTerm {
     pub i: [i32; 2],
 }
 
+/// The terms of one output: activation row `q` against the weight row `w`, the minimum taken
+/// against the stored block sum as `min` says, or, for a format with no minimum (`None`), not
+/// taken at all: those kernels have no minimum term, so a stored sum past f16's range (an
+/// infinity) never reaches them.
+pub fn block_terms(
+    q: &Quantized,
+    w: &[WBlock],
+    min: Option<MinSum>,
+) -> Result<Vec<BlockTerm>, String> {
+    let mut out = Vec::with_capacity(w.len());
+    block_terms_into(q, w, min, &mut out)?;
+    Ok(out)
+}
+
+/// [`block_terms`] into `out`, which is emptied first: for a caller that forms many outputs'.
+pub fn block_terms_into(
+    q: &Quantized,
+    w: &[WBlock],
+    min: Option<MinSum>,
+    out: &mut Vec<BlockTerm>,
+) -> Result<(), String> {
+    out.clear();
+    for (b, wb) in w.iter().enumerate() {
+        let codes = &q.codes[b * BLOCK..(b + 1) * BLOCK];
+        let half = |h: usize| -> i32 {
+            (h * 16..(h + 1) * 16)
+                .map(|e| i32::from(codes[e]) * i32::from(wb.q[e]))
+                .sum()
+        };
+        let sa = match (min, q.min_sum(b)) {
+            (None, _) => 0.0,
+            (Some(MinSum::Stored), Some(sa)) => sa,
+            (min, _) => {
+                return Err(format!(
+                    "a weight minimum taken as {min:?}, which no case here models"
+                ))
+            }
+        };
+        out.push(BlockTerm {
+            da: q.dact[b],
+            sa,
+            s: wb.s,
+            m: wb.m,
+            i: [half(0), half(1)],
+        });
+    }
+    Ok(())
+}
+
 /// How a kernel forms a block's term and adds it to its accumulator, transcribed from the shader
 /// (each multiply and add rounded as written, an explicit `fma` rounded once), with one exception
 /// that RADV's measured association forces. `I` is the integer dot of the block (the sum of both
 /// halves' for a one-scale format), `s` its scale, `m` and `sA` the minimum and the stored sum.
 /// The per-kernel floor takes this form ([`Term::form`]); `candidates` lists the others a
 /// conforming driver may take. What a driver computes is measured apart and declared beside the
-/// term ([`ReduceOrder::Int8Lanes`]): RADV on RDNA2 contracts `native_mmv_mrow`'s multiply-adds.
+/// term ([`ReduceOrder::Int8Lanes`]): RADV on RDNA2, RDNA3 and RDNA4 contracts
+/// `native_mmv_mrow`'s multiply-adds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Term {
     /// `acc = (acc + s·dA·I) − m·sA`. The source writes `acc += s·dA·I − m·sA`
@@ -847,6 +903,18 @@ pub struct Int8Order {
     pub term: Term,
 }
 
+/// The order a quantizer's subgroup add sums a block's products in, where its scale is an f32
+/// and the sum therefore rounds ([`super::quantize_summing`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BlockSum {
+    /// Element order: the host's sum, standing for a driver nothing is measured on.
+    #[default]
+    Elements,
+    /// The tree of RADV's `subgroupAdd` over one lane per element ([`adjacent_tree`]):
+    /// `quant_q8` pins 32 lanes to a 32-element block.
+    SubgroupTree,
+}
+
 /// The order one dispatch's kernel sums in, as the backend declares it beside the precision
 /// ([`crate::precision::DispatchTag::order`]): the kernel's own part, fixed by its source, and
 /// the driver's, measured per device generation; a backend declares nothing where it has not
@@ -860,6 +928,9 @@ pub enum ReduceOrder {
         /// How the driver computes that term: which multiply-adds it contracts, and how it
         /// associates them.
         form: Form,
+        /// The order the driver's quantizer sums a block's stored sum in, which the kernel
+        /// reads as the factor of a weight's minimum.
+        block_sum: BlockSum,
     },
 }
 
@@ -869,6 +940,9 @@ pub fn int8_dot_in_order(order: Int8Order, terms: &[BlockTerm]) -> f32 {
     int8_dot_in_form(order.lanes, order.term.form(), terms)
 }
 
+/// The widest [`Lanes::Strided`] whose lane sums [`int8_dot_in_form`] keeps on the stack.
+const MAX_STACK_LANES: usize = 64;
+
 /// The f32 value of one output from its block terms over `lanes`, each term added in `form`.
 pub fn int8_dot_in_form(lanes: Lanes, form: Form, terms: &[BlockTerm]) -> f32 {
     let lane = |blocks: &mut dyn Iterator<Item = &BlockTerm>| {
@@ -876,11 +950,21 @@ pub fn int8_dot_in_form(lanes: Lanes, form: Form, terms: &[BlockTerm]) -> f32 {
     };
     match lanes {
         Lanes::Sequential => lane(&mut terms.iter()),
-        Lanes::Strided(n) => adjacent_tree(
-            (0..n)
-                .map(|l| lane(&mut terms.iter().skip(l).step_by(n)))
-                .collect(),
-        ),
+        Lanes::Strided(n) => {
+            let of_lane = |l| lane(&mut terms.iter().skip(l).step_by(n));
+            // On the stack for the lane counts the kernels have: this runs once per output of
+            // an emulated Linear.
+            let mut on_stack = [0.0f32; MAX_STACK_LANES];
+            match on_stack.get_mut(..n) {
+                Some(sums) => {
+                    for (l, sum) in sums.iter_mut().enumerate() {
+                        *sum = of_lane(l);
+                    }
+                    adjacent_tree_in(sums)
+                }
+                None => adjacent_tree((0..n).map(of_lane).collect()),
+            }
+        }
     }
 }
 

@@ -10,35 +10,39 @@
 //! that matches as well as the filed order means the inputs do not tell the two apart.
 //!
 //! **The quantizers.** `quant_q8` scales by an f32 `amax / 127`, so its products round and its
-//! subgroup add's order shows in the f16 `sact`: the test holds it to the tree a subgroup add
-//! combines in ([`adjacent_tree`]), not to the element order [`emulate::quantize`] sums in, on
-//! blocks where the two store different f16 values. `quant_q8_lo` scales by an f16 (but for a
-//! block whose scale is past f16's range, which `f16_read_ceil` leaves unrounded), which makes
-//! every product and partial sum exact, so its `sact` and `slo` are one value in every order and
-//! are held to the emulation.
+//! subgroup add's order shows in the f16 `sact`: the test holds it to the emulation's quantizer
+//! summing in the tree a subgroup add combines in ([`adjacent_tree`]), not in the element order
+//! [`emulate::quantize`] sums in, on blocks where the two store different f16 values, and, on a
+//! device with a reading ([`int8_reading`]), in the order that reading declares. `quant_q8_lo`
+//! scales by an f16 (but for a block whose scale is past f16's range, which `f16_read_ceil`
+//! leaves unrounded), which makes every product and partial sum exact, so its `sact` and `slo`
+//! are one value in every order and are held to the emulation.
 //!
 //! The tree of a subgroup add is the driver's, so what depends on it runs only on a device whose
 //! tree is measured ([`measures_subgroup_tree`]). The form of a block's term is the driver's too:
 //! on such a device with no reading of it ([`int8_reading`]) the GEMV test declares nothing,
 //! scores the source's form and prints the candidates that match, without counting the build as
-//! run.
+//! run. Where the GEMV test or the `quant_q8` test neither checks nor reads anything,
+//! [`on_nothing_checked`] says whether that is a skip or a failure.
 
 use super::direct::{down, down_f32, open_op, record, up, up_f32, zeros};
 use super::elementwise::{backend, device_of, edited};
-use super::int8::{
-    block_terms, candidates, exact_and_mag, halves, has_min, tensor_bytes, weight_bytes,
-};
+use super::int8::{candidates, exact_and_mag, halves, has_min, tensor_bytes, weight_bytes};
 use super::moe::{block_scale, quant_bufs, stored, Stored};
 use super::{Lcg, X_DECADES};
-use crate::precision::{int8_reading, measures_subgroup_tree, Q8_PLAIN, RADV_RDNA2};
+use crate::precision::{
+    int8_reading, measures_subgroup_tree, subgroup_tree_generation, Q8_PLAIN, RADV_RDNA2,
+};
 use crate::precision_table::{check_tag, row_of, TABLE};
 use crate::recorder::{mmv_mrow_variant, MmvO4};
+use crate::tuning::{driver_name, DeviceFacts};
 use crate::VulkanBackend;
+use ash::vk;
 use half::f16;
 use infr_core::backend::BufferUsage;
 use infr_core::emulate::order::{
-    adjacent_tree, decode, halving_tree, int8_dot_in_form, BlockTerm, Form, Int8Order, Lanes,
-    ReduceOrder, WBlock,
+    adjacent_tree, block_terms, decode, halving_tree, int8_dot_in_form, BlockSum, BlockTerm, Form,
+    Int8Order, Lanes, ReduceOrder, WBlock,
 };
 use infr_core::emulate::{self, Quantized, BLOCK};
 use infr_core::precision::{Int8Quant, Int8Variant, MinSum, Precision, Weight};
@@ -447,7 +451,7 @@ fn run_build(stem: &'static str, b: &Build) -> Result<Result<Ran, String>, Strin
                 .ok_or("no tag was filed")?;
             check_tag(tag)?;
             let (order, form) = match tag.order {
-                Some(ReduceOrder::Int8Lanes { order, form }) if declared => (order, form),
+                Some(ReduceOrder::Int8Lanes { order, form, .. }) if declared => (order, form),
                 None if !declared => (stated(stem), stated(stem).term.form()),
                 other => return Err(format!("the dispatch filed {other:?}")),
             };
@@ -482,11 +486,141 @@ fn run_build(stem: &'static str, b: &Build) -> Result<Result<Ran, String>, Strin
     }))
 }
 
+/// A test of this module that can check or read nothing on a device.
+#[derive(Clone, Copy, Debug)]
+enum OrderTest {
+    /// The GEMVs' orders: their builds take the packed int8 dot.
+    Gemvs,
+    /// `quant_q8`'s block sums: the int8 dot and int8 cooperative-matrix kernels read them.
+    QuantQ8,
+}
+
+/// What [`on_nothing_checked`] reads of a device.
+#[derive(Clone, Copy, Debug)]
+struct Measurable<'a> {
+    /// [`DeviceFacts::arch`].
+    arch: &'a str,
+    /// [`DeviceFacts::driver`].
+    driver: Option<&'a str>,
+    /// [`DeviceFacts::wave64`].
+    wave64: bool,
+    /// The accelerated packed int8 dot.
+    int8_dot: bool,
+    /// The int8 cooperative matrix.
+    int8_coopmat: bool,
+}
+
+/// [`Measurable`] of the device `be` runs on.
+fn measurable(be: &VulkanBackend) -> Measurable<'_> {
+    let facts = &be.tuning_report().device;
+    Measurable {
+        arch: facts.arch,
+        driver: facts.driver.as_deref(),
+        wave64: facts.wave64,
+        int8_dot: be.caps().i8_dot,
+        int8_coopmat: be.caps().i8_coopmat(),
+    }
+}
+
+/// What `test` comes to when it neither checked nor read anything on `device` (`None`: no Vulkan
+/// device): `Ok` with why it is skipped, or `Err` with why it fails, so that a run that measured
+/// nothing where there was something to measure does not read as a pass.
+fn on_nothing_checked(
+    test: OrderTest,
+    device: Option<Measurable>,
+) -> Result<&'static str, &'static str> {
+    let Some(device) = device else {
+        return Ok("no Vulkan device");
+    };
+    let consumed = match test {
+        OrderTest::Gemvs => device.int8_dot,
+        OrderTest::QuantQ8 => device.int8_dot || device.int8_coopmat,
+    };
+    if !consumed {
+        return Ok("nothing on the device consumes the output");
+    }
+    if device.wave64 {
+        return Ok("the wave64 path's subgroup tree is not modelled");
+    }
+    if device.driver == Some(driver_name(vk::DriverId::MESA_RADV).as_str()) {
+        if subgroup_tree_generation(device.arch) {
+            return Err("the device's generation is measured, yet nothing was checked or read");
+        }
+        if device.arch.starts_with("Amd") && device.int8_dot {
+            return Err(
+                "an AMD generation under RADV that `measures_subgroup_tree` does not list: \
+                 nothing was checked or read",
+            );
+        }
+    }
+    Ok("the device's subgroup tree is not modelled")
+}
+
+#[test]
+fn nothing_checked_fails_only_where_there_was_something_to_measure() {
+    use crate::tuning::tests::fixture;
+    use OrderTest::{Gemvs, QuantQ8};
+    let of = |facts: &DeviceFacts, int8_coopmat: bool| {
+        let facts = facts.clone();
+        move |test| {
+            on_nothing_checked(
+                test,
+                Some(Measurable {
+                    arch: facts.arch,
+                    driver: facts.driver.as_deref(),
+                    wave64: facts.wave64,
+                    int8_dot: facts.dot_accelerated,
+                    int8_coopmat,
+                }),
+            )
+        }
+    };
+    let skipped = |got: Result<&str, &str>, why: &str| {
+        assert!(got.is_ok_and(|s| s.contains(why)), "{why}: {got:?}");
+    };
+    let failed = |got: Result<&str, &str>, why: &str| {
+        assert!(got.is_err_and(|s| s.contains(why)), "{why}: {got:?}");
+    };
+    let xtx = fixture("rx7900xtx-radv");
+    for test in [Gemvs, QuantQ8] {
+        skipped(on_nothing_checked(test, None), "no Vulkan device");
+        // A GCN card: no accelerated dot, no int8 cooperative matrix.
+        skipped(of(&fixture("rx580-gcn-radv"), false)(test), "consumes");
+        let wave64 = DeviceFacts {
+            wave64: true,
+            ..xtx.clone()
+        };
+        skipped(of(&wave64, true)(test), "wave64");
+        failed(of(&xtx, true)(test), "generation is measured");
+        let unlisted = DeviceFacts {
+            arch: "AmdRdna1",
+            ..xtx.clone()
+        };
+        failed(of(&unlisted, false)(test), "`measures_subgroup_tree`");
+        for id in ["intel-arc-a770-anv", "mx550-nvidia", "rx9060xt-amdwin"] {
+            let facts = DeviceFacts {
+                dot_accelerated: true,
+                ..fixture(id)
+            };
+            skipped(of(&facts, false)(test), "tree is not modelled");
+        }
+    }
+    // Without the dot, the int8 cooperative matrix still reads the quantizer's sums, and nothing
+    // reads the GEMVs'.
+    let no_dot = DeviceFacts {
+        dot_accelerated: false,
+        ..xtx.clone()
+    };
+    skipped(of(&no_dot, true)(Gemvs), "consumes");
+    failed(of(&no_dot, true)(QuantQ8), "generation is measured");
+}
+
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn int8_mmv_reproduces_its_order_bit_for_bit() {
     let builds = builds();
-    let (mut ran, mut failures) = (0, Vec::new());
+    let (mut ran, mut read, mut failures) = (0, 0, Vec::new());
+    let mut skipped = BTreeSet::new();
     for (&stem, b) in &builds {
         match run_build(stem, b) {
             Ok(Ok(Ran {
@@ -494,6 +628,7 @@ fn int8_mmv_reproduces_its_order_bit_for_bit() {
                 declared: false,
                 device,
             })) => {
+                read += 1;
                 let mut matching = tally.indistinct();
                 if tally.differ == 0 {
                     matching.push("the source's form");
@@ -520,12 +655,22 @@ fn int8_mmv_reproduces_its_order_bit_for_bit() {
                     failures.push(format!("`{stem}`: {why}"));
                 }
             }
-            Ok(Err(why)) => say!("SKIPPED int8 order `{stem}`: {why}"),
+            Ok(Err(why)) => {
+                say!("SKIPPED int8 order `{stem}`: {why}");
+                skipped.insert(why);
+            }
             Err(why) => failures.push(format!("`{stem}`: {why}")),
         }
     }
     say!("RAN {ran} of {} int8 GEMV builds", builds.len());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    if ran + read == 0 {
+        let be = backend(&[]);
+        match on_nothing_checked(OrderTest::Gemvs, be.as_ref().map(measurable)) {
+            Ok(why) => say!("SKIPPED the int8 GEMVs' orders: {why}"),
+            Err(why) => panic!("{why}; the builds skipped for {skipped:?}"),
+        }
+    }
     assert!(
         ran == 0 || ran == builds.len(),
         "only {ran} of {} builds ran",
@@ -535,18 +680,22 @@ fn int8_mmv_reproduces_its_order_bit_for_bit() {
 
 // ─── the quantizers ───────────────────────────────────────────────────────────────────────────
 
-/// A block's `sact` as f16 bits in each order its sum could take: element order (the
-/// emulation's), [`adjacent_tree`] and [`halving_tree`], over the products of the f32 scale.
+/// A block's `sact` as f16 bits in each order its sum could take: element order,
+/// [`adjacent_tree`] (both the emulation's quantizer, [`emulate::quantize_summing`]) and
+/// [`halving_tree`], over the products of the f32 scale.
 fn plain_sums(blk: &[f32]) -> [u16; 3] {
+    let [elements, adjacent] =
+        [BlockSum::Elements, BlockSum::SubgroupTree].map(|sum| sact_in(sum, blk));
     let q = emulate::quantize(Q8_PLAIN, blk).expect("the plain quantizer");
     let d = block_scale(blk, false);
-    let products: Vec<f32> = q.codes.iter().map(|&c| d * f32::from(c)).collect();
-    [
-        q.sum[0],
-        adjacent_tree(products.clone()),
-        halving_tree(products),
-    ]
-    .map(|s| f16::from_f32(s).to_bits())
+    let halving = halving_tree(q.codes.iter().map(|&c| d * f32::from(c)).collect());
+    [elements, adjacent, f16::from_f32(halving).to_bits()]
+}
+
+/// The f16 bits of a block's `sact` as the emulation's quantizer stores it, summed in `sum`.
+fn sact_in(sum: BlockSum, blk: &[f32]) -> u16 {
+    let q = emulate::quantize_summing(Q8_PLAIN, blk, sum).expect("the plain quantizer");
+    f16::from_f32(q.sact[0]).to_bits()
 }
 
 const SUM_NAMES: [&str; 3] = ["element order", "adjacent tree", "halving tree"];
@@ -585,14 +734,19 @@ fn telling_blocks() -> Vec<f32> {
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn quant_q8_block_sums_are_the_subgroup_adds_tree() {
-    let Some(be) = backend(&[]) else {
-        say!("SKIPPED quant_q8's block sums: no Vulkan device");
-        return;
-    };
-    if !measures_subgroup_tree(&be.tuning_report().device) {
-        say!("SKIPPED quant_q8's block sums: the device's subgroup tree is not measured");
+    let be = backend(&[]);
+    let facts = be.as_ref().map(|be| &be.tuning_report().device);
+    if !facts.is_some_and(measures_subgroup_tree) {
+        match on_nothing_checked(OrderTest::QuantQ8, be.as_ref().map(measurable)) {
+            Ok(why) => say!("SKIPPED quant_q8's block sums: {why}"),
+            Err(why) => panic!("quant_q8's block sums: {why}"),
+        }
         return;
     }
+    let be = be.expect("a measured tree is a device's");
+    let device = &be.tuning_report().device;
+    // A device with no reading still has its sums measured against every order.
+    let reading = int8_reading(device);
     let x = telling_blocks();
     let rows = x.len() / SUM_K;
     let bx = up_f32(&be, &x, BufferUsage::Activations);
@@ -605,7 +759,12 @@ fn quant_q8_block_sums_are_the_subgroup_adds_tree() {
     .unwrap();
     let got = stored(&be, &bufs, rows, SUM_K, false);
     let mut differ = [0usize; 3];
+    // Blocks whose stored sum is not the emulation's in the order the device declares.
+    let mut declared = 0;
     for (b, blk) in x.chunks(BLOCK).enumerate() {
+        if let Some(reading) = reading {
+            declared += usize::from(got.sact[b] != sact_in(reading.block_sum, blk));
+        }
         for (d, want) in differ.iter_mut().zip(plain_sums(blk)) {
             *d += usize::from(got.sact[b] != want);
         }
@@ -622,6 +781,7 @@ fn quant_q8_block_sums_are_the_subgroup_adds_tree() {
         note.join(", ")
     );
     let [elements, adjacent, halving] = differ;
+    assert_eq!(declared, 0, "sact is not the declared order's: {note:?}");
     assert_eq!(adjacent, 0, "sact is not the adjacent tree's: {note:?}");
     assert!(
         elements > 0 && halving > 0,

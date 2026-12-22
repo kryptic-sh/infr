@@ -1,5 +1,5 @@
 use super::*;
-use infr_core::emulate::order::{Int8Order, Lanes, Term};
+use infr_core::emulate::order::{BlockSum, Int8Order, Lanes, Term};
 use infr_core::precision::{Acc, DispatchTag, Inconsistent, KvRead, Untagged};
 
 const PLAIN: Int8Quant = Int8Quant {
@@ -707,6 +707,7 @@ fn ordered(index: u32, kernel: &'static str, lanes: Option<usize>) -> DispatchTa
             term: Term::ScaledThenMinusMin,
         },
         form: Term::ScaledThenMinusMin.form(),
+        block_sum: BlockSum::Elements,
     });
     t
 }

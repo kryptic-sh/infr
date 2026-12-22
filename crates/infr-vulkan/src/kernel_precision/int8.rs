@@ -70,8 +70,8 @@ use crate::precision::Q8_PLAIN;
 use crate::precision_table::{row_of, TABLE};
 use half::f16;
 use infr_core::emulate::order::{
-    decode, f16_at, int8_dot_in_form, int8_dot_in_order, BlockTerm, Form, HalfFused, Int8Order,
-    Lanes, Term, WBlock,
+    block_terms, decode, f16_at, int8_dot_in_form, int8_dot_in_order, BlockTerm, Form, HalfFused,
+    Int8Order, Lanes, Term, WBlock,
 };
 use infr_core::emulate::{self, Quantized, BLOCK};
 use infr_core::precision::{Act, Int8Block, Int8Variant, MinSum, Precision, ScaleType, Weight};
@@ -197,44 +197,6 @@ fn quantize_rows(
         .map(|row| emulate::quantize(quant, row).map_err(|e| e.to_string()))
         .collect::<Result<_, _>>()?;
     Ok((rows, min))
-}
-
-/// The terms of one output: activation row `q` against the weight row `w`, the minimum taken
-/// against the stored block sum as `min` says, or, for a format with no minimum (`None`), not
-/// taken at all: those kernels have no minimum term, so a stored sum past f16's range (an
-/// infinity) never reaches them.
-pub(super) fn block_terms(
-    q: &Quantized,
-    w: &[WBlock],
-    min: Option<MinSum>,
-) -> Result<Vec<BlockTerm>, String> {
-    w.iter()
-        .enumerate()
-        .map(|(b, wb)| {
-            let codes = &q.codes[b * BLOCK..(b + 1) * BLOCK];
-            let half = |h: usize| -> i32 {
-                (h * 16..(h + 1) * 16)
-                    .map(|e| i32::from(codes[e]) * i32::from(wb.q[e]))
-                    .sum()
-            };
-            let sa = match (min, q.min_sum(b)) {
-                (None, _) => 0.0,
-                (Some(MinSum::Stored), Some(sa)) => sa,
-                (min, _) => {
-                    return Err(format!(
-                        "a weight minimum taken as {min:?}, which no case here models"
-                    ))
-                }
-            };
-            Ok(BlockTerm {
-                da: q.dact[b],
-                sa,
-                s: wb.s,
-                m: wb.m,
-                i: [half(0), half(1)],
-            })
-        })
-        .collect()
 }
 
 /// The exact value of an output from its terms, and the magnitudes of its leaves summed: each

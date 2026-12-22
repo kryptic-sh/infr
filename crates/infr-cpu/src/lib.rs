@@ -2134,10 +2134,30 @@ impl CpuBackend {
                     // every dtype its table rounds anything for, and for every dtype under a
                     // non-default `SumOrder`.
                     let lemu = linear_emu(op_idx, Part::Whole)?;
+                    let kernel_arm = match emu {
+                        Some((e, phase, id, forward)) => e
+                            .int8_arm(phase, id, forward, op_idx as u32, lemu)
+                            .map_err(min_err(op_idx))?,
+                        None => None,
+                    };
                     let order = emu.map(|(e, ..)| e.sum_order());
                     let reversed = order == Some(emulation::SumOrder::Reversed);
                     // Any other non-default order sums through `SumOrder::explicit_dot`.
                     let explicit = order.filter(|o| o.is_explicit());
+                    if let Some(arm) = kernel_arm {
+                        arm.linear(
+                            self.pool(),
+                            dt,
+                            (wbytes, bpr),
+                            xs,
+                            (m, in_f, out_f),
+                            &mut out,
+                        )
+                        .map_err(min_err(op_idx))?;
+                        tap(&out);
+                        rc.set(&mut vals, dst.0 as usize, out);
+                        continue;
+                    }
                     if reference
                         && (!matches!(dt, DType::F32 | DType::F16 | DType::Bf16)
                             || !lemu.is_identity(dt)

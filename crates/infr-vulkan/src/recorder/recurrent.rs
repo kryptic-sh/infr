@@ -554,7 +554,7 @@ impl<'a> Recorder<'a> {
     /// The token-serial conv dispatch [`Self::conv1d_silu_at`] and [`Self::shortconv`] share;
     /// `kind` picks the shader build.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn conv_seq_at(
+    fn conv_seq_at(
         &self,
         kind: ConvKind,
         qkv: &dyn Buffer,
@@ -616,7 +616,7 @@ impl<'a> Recorder<'a> {
     /// The two-pass batch conv dispatch [`Self::conv1d_silu_batch_at`] and
     /// [`Self::shortconv_batch`] share; `kind` picks the shader builds.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn conv_batch_at(
+    fn conv_batch_at(
         &self,
         kind: ConvKind,
         qkv: &dyn Buffer,

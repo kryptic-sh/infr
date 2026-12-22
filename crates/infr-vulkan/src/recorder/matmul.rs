@@ -565,7 +565,7 @@ impl<'a> Recorder<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn matmul_dp4a_kq_codes(
+    fn matmul_dp4a_kq_codes(
         &self,
         dtype: infr_core::DType,
         codes: [&dyn Buffer; 3],
@@ -1370,7 +1370,7 @@ impl<'a> Recorder<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn matmul_mmq_wide_codes(
+    fn matmul_mmq_wide_codes(
         &self,
         dtype: infr_core::DType,
         tile: crate::gemm::MmqWideTile,
@@ -1449,7 +1449,7 @@ impl<'a> Recorder<'a> {
     /// Returns whether the dispatch was recorded: `false` once the grid is past the device's x
     /// limit, which fails the recording by name.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn kq_fma_slices_at(
+    fn kq_fma_slices_at(
         &self,
         dtype: infr_core::DType,
         bn: usize,

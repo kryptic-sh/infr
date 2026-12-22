@@ -20,6 +20,7 @@ use super::ops::ComputeKernel;
 use super::{as_vk_buf, be, Backing, VkBuffer, VulkanBackend};
 
 mod attention;
+mod choose;
 #[cfg(test)]
 mod chunk_math_tests;
 mod elementwise;
@@ -38,7 +39,7 @@ mod submit;
 mod tests;
 mod work_cut;
 use work_cut::{account_work, WatchStamps};
-mod choose;
+
 #[cfg(test)]
 use choose::gemm_proj_warp;
 use choose::{

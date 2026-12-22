@@ -645,7 +645,7 @@ impl<'a> Recorder<'a> {
     /// The one-row 1-warp K-quant GEMV on `act` activations; `acts` is `[x]` for f32 and
     /// `[qa, dact]` for int8.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn kq_warp_decode(
+    fn kq_warp_decode(
         &self,
         dtype: infr_core::DType,
         act: crate::gemm::KqWarpAct,
@@ -782,7 +782,7 @@ impl<'a> Recorder<'a> {
     /// The multi-row 1-warp K-quant GEMV on `act` activations; `acts` is `[x]` for f32 and
     /// `[qa, dact]` for int8.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn kq_warp_mrow(
+    fn kq_warp_mrow(
         &self,
         dtype: infr_core::DType,
         act: crate::gemm::KqWarpAct,
@@ -1379,7 +1379,7 @@ impl<'a> Recorder<'a> {
     /// rows starting at row `row0` of the quantized activations and of `y`. The kernel indexes both
     /// from their bound offsets.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn linear_mmv_mrow_rows_at(
+    fn linear_mmv_mrow_rows_at(
         &self,
         dtype: infr_core::DType,
         arena_addr: u64,

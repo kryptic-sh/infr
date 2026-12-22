@@ -1256,7 +1256,7 @@ impl<'a> Recorder<'a> {
 
     /// The f32 → f16 cast of [`Self::store_f16`] and [`Self::store_f16_off`], its dispatch marked
     /// as rounding `rounds`.
-    pub(super) fn store_f16_cast(
+    fn store_f16_cast(
         &self,
         src: &dyn Buffer,
         dst: &dyn Buffer,
@@ -1708,7 +1708,7 @@ impl<'a> Recorder<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn attn_kv_split_impl(
+    fn attn_kv_split_impl(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -2579,7 +2579,7 @@ impl<'a> Recorder<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn attn_kv_split_dynac_impl(
+    fn attn_kv_split_dynac_impl(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -2741,7 +2741,7 @@ impl<'a> Recorder<'a> {
     /// and the grid [`Self::attn_live_prologue`] writes for it cannot disagree. It records nothing
     /// itself: [`Self::attn_decode_replay_kernel`] wraps it for the lowering call.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn attn_decode_replay_decision(
+    fn attn_decode_replay_decision(
         &self,
         kv_len: usize,
         nh: usize,
@@ -2781,7 +2781,7 @@ impl<'a> Recorder<'a> {
     /// ([`Self::take_gqa_decisions`]). Only the lowering call records, so each grouped decode op
     /// adds one entry: [`Self::attn_split_replay_gqa_heads`] asks for the decision without it.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn attn_decode_replay_kernel(
+    fn attn_decode_replay_kernel(
         &self,
         kv_len: usize,
         nh: usize,
@@ -2828,7 +2828,7 @@ impl<'a> Recorder<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn attn_kv_split_dyn_inner(
+    fn attn_kv_split_dyn_inner(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,

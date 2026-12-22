@@ -78,7 +78,7 @@ impl<'a> Recorder<'a> {
     /// `end_segment` do); a bare early return would leak these — and it leaks precisely on
     /// device-lost, exactly when those live pools then trip `vkDestroyDevice`. Call once per
     /// recorder.
-    pub(super) fn free_transient(&self) {
+    fn free_transient(&self) {
         let device = &self.be.shared.device;
         // A command buffer this recorder already submitted may still read its descriptor pools
         // and write its profiling timestamps (`query_pool`, shared by every buffer of the
@@ -355,6 +355,36 @@ impl<'a> Recorder<'a> {
         *self.barriers.borrow_mut() += 1;
     }
 
+    /// End recording WITHOUT submitting, returning ONE resubmittable [`RecordedSegment`] — the
+    /// building block of a [`RecordedCmd`]. Only meaningful for a `new_persistent` recorder; the
+    /// descriptor sets bind the (persistent) decode buffers, so replays stay valid as long as those
+    /// buffers live.
+    ///
+    /// A decode recording that must be watchdog-split records several segments back to back
+    /// (`adapter::record_decode_replay`): each continuation recorder opens with [`Self::seed_barrier`]
+    /// and its own segment is a SEPARATE submit at replay time, so no single submit can trip the
+    /// per-submit GPU hang watchdog. A discrete GPU records the whole decode into one segment.
+    pub(crate) fn end_segment(self) -> Result<RecordedSegment> {
+        if let Err(e) = self.settle() {
+            if !self.be.shared.poisoned() {
+                self.free_transient();
+            }
+            return Err(e);
+        }
+        if self.stages {
+            tracing::info!("[prof] barriers emitted = {}", self.barriers.borrow());
+        }
+        if let Err(e) = unsafe { crate::end_for_host(&self.be.shared.device, self.cmd.get()) } {
+            self.free_transient();
+            return Err(be(format!("end cmd: {e}")));
+        }
+        Ok(RecordedSegment {
+            cmd: self.cmd.get(),
+            pools: self.pools.borrow().clone(),
+            desc: self.submit_desc(),
+        })
+    }
+
     /// End recording WITHOUT submitting, returning a single-segment [`RecordedCmd`] the caller can
     /// replay across tokens (skipping per-token re-recording). The one-segment shape is the tuned
     /// fast path taken by every discrete GPU; a device that watchdog-splits its decode builds a
@@ -370,7 +400,7 @@ impl<'a> Recorder<'a> {
     /// Each label's total also feeds the process-wide aggregate (`infr_prof_rt::gpu_add`),
     /// printed once at exit — and merged with the host-side function table when the binary was
     /// ALSO built with `--features profile`.
-    pub(super) fn report_timestamps(&self) {
+    fn report_timestamps(&self) {
         let labels = self.ts_labels.borrow();
         let n = labels.len();
         if n == 0 {
@@ -423,35 +453,5 @@ impl<'a> Recorder<'a> {
             p.add(labels[i], us);
         }
         p.flush();
-    }
-
-    /// End recording WITHOUT submitting, returning ONE resubmittable [`RecordedSegment`] — the
-    /// building block of a [`RecordedCmd`]. Only meaningful for a `new_persistent` recorder; the
-    /// descriptor sets bind the (persistent) decode buffers, so replays stay valid as long as those
-    /// buffers live.
-    ///
-    /// A decode recording that must be watchdog-split records several segments back to back
-    /// (`adapter::record_decode_replay`): each continuation recorder opens with [`Self::seed_barrier`]
-    /// and its own segment is a SEPARATE submit at replay time, so no single submit can trip the
-    /// per-submit GPU hang watchdog. A discrete GPU records the whole decode into one segment.
-    pub(crate) fn end_segment(self) -> Result<RecordedSegment> {
-        if let Err(e) = self.settle() {
-            if !self.be.shared.poisoned() {
-                self.free_transient();
-            }
-            return Err(e);
-        }
-        if self.stages {
-            tracing::info!("[prof] barriers emitted = {}", self.barriers.borrow());
-        }
-        if let Err(e) = unsafe { crate::end_for_host(&self.be.shared.device, self.cmd.get()) } {
-            self.free_transient();
-            return Err(be(format!("end cmd: {e}")));
-        }
-        Ok(RecordedSegment {
-            cmd: self.cmd.get(),
-            pools: self.pools.borrow().clone(),
-            desc: self.submit_desc(),
-        })
     }
 }

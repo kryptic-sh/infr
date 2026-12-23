@@ -310,7 +310,7 @@ mod tests {
 
     impl Fake {
         fn new(cost: impl Fn(usize) -> u64 + 'static) -> Self {
-            Fake {
+            Self {
                 cost: Box::new(cost),
                 timed: true,
                 open: Vec::new(),

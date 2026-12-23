@@ -122,7 +122,7 @@ impl DeviceArch {
     /// An AMD part with RDNA3's matrix unit or a newer one: the generations whose cooperative-matrix
     /// enumeration the proprietary drivers report truthfully ([`coopmat_trust`]).
     pub(crate) fn rdna3_or_newer(self) -> bool {
-        matches!(self, DeviceArch::AmdRdna3 | DeviceArch::AmdRdna4)
+        matches!(self, Self::AmdRdna3 | Self::AmdRdna4)
     }
 }
 

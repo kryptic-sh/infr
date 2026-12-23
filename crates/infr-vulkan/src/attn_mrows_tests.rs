@@ -117,12 +117,12 @@ pub mod tests {
         /// `rows_x`, which moves only the per-row pass.
         fn kernel(self, rows_x: bool) -> &'static str {
             match self {
-                Route::MrowsBound => "attn_partial_mrows_c256",
-                Route::MrowsBda => "attn_partial_mrows_c256_bda",
-                Route::PerRowBda if rows_x => "attn_partial_bda_rx",
-                Route::PerRowBda => "attn_partial_bda",
-                Route::MrowsBoundSg16 => "attn_partial_mrows_c256_sg16",
-                Route::MrowsBdaSg16 => "attn_partial_mrows_c256_bda_sg16",
+                Self::MrowsBound => "attn_partial_mrows_c256",
+                Self::MrowsBda => "attn_partial_mrows_c256_bda",
+                Self::PerRowBda if rows_x => "attn_partial_bda_rx",
+                Self::PerRowBda => "attn_partial_bda",
+                Self::MrowsBoundSg16 => "attn_partial_mrows_c256_sg16",
+                Self::MrowsBdaSg16 => "attn_partial_mrows_c256_bda_sg16",
             }
         }
 
@@ -130,11 +130,10 @@ pub mod tests {
         /// fixed one, and the per-row split-K pass's adaptive one.
         fn chunk(self, kv_len: usize) -> usize {
             match self {
-                Route::PerRowBda => infr_core::tier::adaptive_chunk(kv_len, &ATTN_SPLIT),
-                Route::MrowsBound
-                | Route::MrowsBda
-                | Route::MrowsBoundSg16
-                | Route::MrowsBdaSg16 => ATTN_MROWS_CHUNK,
+                Self::PerRowBda => infr_core::tier::adaptive_chunk(kv_len, &ATTN_SPLIT),
+                Self::MrowsBound | Self::MrowsBda | Self::MrowsBoundSg16 | Self::MrowsBdaSg16 => {
+                    ATTN_MROWS_CHUNK
+                }
             }
         }
     }

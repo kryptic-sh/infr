@@ -235,7 +235,7 @@ fn resolve_only(
                 .filter(|s| std::ptr::eq(s.param, p) && (s.qual.is_none() || s.qual == slot))
             {
                 value = s.value.clone();
-                source = s.label.clone();
+                source.clone_from(&s.label);
             }
             let resolved = |key: &str| {
                 params

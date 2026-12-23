@@ -287,7 +287,7 @@ impl PrecisionLog {
             // No op open, or no phase: listed apart, under the open forward's phase only, so
             // that a dispatch between forwards is never filed in the phase last marked.
             _ if self.on() => {
-                let op = s.op.map(|o| o.name).or(s.other.map(|o| o.name));
+                let op = s.op.map(|o| o.name).or_else(|| s.other.map(|o| o.name));
                 let phase = match op {
                     Some(_) => None,
                     None => s.forward.map(|f| f.key.0),

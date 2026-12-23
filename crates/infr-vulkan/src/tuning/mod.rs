@@ -328,10 +328,10 @@ pub(crate) enum QueueFamily {
 
 impl QueueFamily {
     /// Every value with its spelling, in the order `infr tune list` prints them.
-    pub(crate) const ALL: [(&'static str, QueueFamily); 3] = [
-        ("auto", QueueFamily::Auto),
-        ("compute", QueueFamily::Compute),
-        ("graphics", QueueFamily::Graphics),
+    pub(crate) const ALL: [(&'static str, Self); 3] = [
+        ("auto", Self::Auto),
+        ("compute", Self::Compute),
+        ("graphics", Self::Graphics),
     ];
     /// The spellings alone, for the parameter's declared range.
     pub(crate) const NAMES: &'static [&'static str] = &["auto", "compute", "graphics"];
@@ -363,10 +363,8 @@ pub(crate) enum LogitsDecodeRow {
 
 impl LogitsDecodeRow {
     /// Every value with its spelling, in the order `infr tune list` prints them.
-    pub(crate) const ALL: [(&'static str, LogitsDecodeRow); 2] = [
-        ("auto", LogitsDecodeRow::Auto),
-        ("direct", LogitsDecodeRow::Direct),
-    ];
+    pub(crate) const ALL: [(&'static str, Self); 2] =
+        [("auto", Self::Auto), ("direct", Self::Direct)];
     /// The spellings alone, for the parameter's declared range.
     pub(crate) const NAMES: &'static [&'static str] = &["auto", "direct"];
 
@@ -401,10 +399,10 @@ pub(crate) enum StagingRing {
 
 impl StagingRing {
     /// Every value with its spelling, in the order `infr tune list` prints them.
-    pub(crate) const ALL: [(&'static str, StagingRing); 3] = [
-        ("auto", StagingRing::Auto),
-        ("bar", StagingRing::Bar),
-        ("system", StagingRing::System),
+    pub(crate) const ALL: [(&'static str, Self); 3] = [
+        ("auto", Self::Auto),
+        ("bar", Self::Bar),
+        ("system", Self::System),
     ];
     /// The spellings alone, for the parameter's declared range.
     pub(crate) const NAMES: &'static [&'static str] = &["auto", "bar", "system"];
@@ -437,10 +435,10 @@ pub(crate) enum AttnMrowsMode {
 
 impl AttnMrowsMode {
     /// Every value with its spelling, in the order `infr tune list` prints them.
-    pub(crate) const ALL: [(&'static str, AttnMrowsMode); 3] = [
-        ("auto", AttnMrowsMode::Auto),
-        ("off", AttnMrowsMode::Off),
-        ("force", AttnMrowsMode::Force),
+    pub(crate) const ALL: [(&'static str, Self); 3] = [
+        ("auto", Self::Auto),
+        ("off", Self::Off),
+        ("force", Self::Force),
     ];
     /// The spellings alone, for the parameter's declared range.
     pub(crate) const NAMES: &'static [&'static str] = &["auto", "off", "force"];
@@ -477,11 +475,11 @@ pub(crate) enum DeltaNetPrefill {
 
 impl DeltaNetPrefill {
     /// Every value with its spelling, in the order `infr tune list` prints them.
-    pub(crate) const ALL: [(&'static str, DeltaNetPrefill); 4] = [
-        ("seq", DeltaNetPrefill::Seq),
-        ("chunked_split", DeltaNetPrefill::ChunkedSplit),
-        ("chunked", DeltaNetPrefill::Chunked),
-        ("serial", DeltaNetPrefill::Serial),
+    pub(crate) const ALL: [(&'static str, Self); 4] = [
+        ("seq", Self::Seq),
+        ("chunked_split", Self::ChunkedSplit),
+        ("chunked", Self::Chunked),
+        ("serial", Self::Serial),
     ];
     /// The spellings alone, for the parameter's declared range.
     pub(crate) const NAMES: &'static [&'static str] =

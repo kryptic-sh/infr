@@ -46,7 +46,7 @@ pub enum SegmentCut {
 
 impl SegmentCut {
     /// How many causes there are: the size of `VulkanShared::segment_cuts`.
-    pub(crate) const COUNT: usize = SegmentCut::Work as usize + 1;
+    pub(crate) const COUNT: usize = Self::Work as usize + 1;
 }
 
 /// Which cut, if any, a segment holding `dispatches` dispatches and `work_ns` of estimated work

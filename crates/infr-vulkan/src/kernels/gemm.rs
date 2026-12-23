@@ -239,22 +239,22 @@ impl I8cmTile {
     /// Tokens (output rows) per workgroup.
     pub(crate) fn tokens(self) -> usize {
         match self {
-            I8cmTile::L => 128,
-            I8cmTile::M => 64,
+            Self::L => 128,
+            Self::M => 64,
         }
     }
     /// Weight rows (output columns) per workgroup.
     pub(crate) fn rows(self) -> usize {
         match self {
-            I8cmTile::L => 128,
-            I8cmTile::M => 64,
+            Self::L => 128,
+            Self::M => 64,
         }
     }
     /// 32-element k blocks staged per step; `k / 32` must be a multiple of it.
     pub(crate) fn k_blocks(self) -> usize {
         match self {
-            I8cmTile::L => 2,
-            I8cmTile::M => 4,
+            Self::L => 2,
+            Self::M => 4,
         }
     }
 }
@@ -399,10 +399,10 @@ pub enum MmqWideTile {
 
 impl MmqWideTile {
     /// Every value with its spelling, in the order `infr tune list` prints them.
-    pub(crate) const ALL: [(&'static str, MmqWideTile); 3] = [
-        ("off", MmqWideTile::Off),
-        ("128x64", MmqWideTile::Tile128x64),
-        ("128x128", MmqWideTile::Tile128x128),
+    pub(crate) const ALL: [(&'static str, Self); 3] = [
+        ("off", Self::Off),
+        ("128x64", Self::Tile128x64),
+        ("128x128", Self::Tile128x128),
     ];
     /// The spellings alone, for the parameter's declared range.
     pub(crate) const NAMES: &'static [&'static str] = &["off", "128x64", "128x128"];
@@ -421,16 +421,16 @@ impl MmqWideTile {
 
     pub(crate) const fn bm(self) -> Option<usize> {
         match self {
-            MmqWideTile::Off => None,
-            MmqWideTile::Tile128x64 | MmqWideTile::Tile128x128 => Some(128),
+            Self::Off => None,
+            Self::Tile128x64 | Self::Tile128x128 => Some(128),
         }
     }
 
     pub(crate) const fn bn(self) -> Option<usize> {
         match self {
-            MmqWideTile::Off => None,
-            MmqWideTile::Tile128x64 => Some(64),
-            MmqWideTile::Tile128x128 => Some(128),
+            Self::Off => None,
+            Self::Tile128x64 => Some(64),
+            Self::Tile128x128 => Some(128),
         }
     }
 }

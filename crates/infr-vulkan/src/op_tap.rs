@@ -99,7 +99,7 @@ pub fn start(keep: impl Fn(&Graph, usize) -> bool + Send + Sync + 'static) {
 
 /// Stop tapping and return everything captured since [`start`].
 pub fn take() -> Tapped {
-    STATE.with(|s| s.borrow_mut().take().map(|s| s.tapped).unwrap_or_default())
+    STATE.with(|s| s.borrow_mut().take().map_or_default(|s| s.tapped))
 }
 
 /// The [`start`] in force on this thread, `None` while it is not tapped.
@@ -180,9 +180,9 @@ fn download(be_: &VulkanBackend, buffer: &dyn Buffer, bytes: usize) -> Result<Ar
 
 impl ForwardTap {
     /// The tap of a recording of `graph`, or `None` when no test taps this thread.
-    pub(crate) fn open(graph: &Graph) -> Option<ForwardTap> {
+    pub(crate) fn open(graph: &Graph) -> Option<Self> {
         let (session, keep) = with_state(|s| (s.session, s.keep.clone()))?;
-        Some(ForwardTap {
+        Some(Self {
             session,
             keep,
             graph: Arc::new(graph.clone()),

@@ -194,10 +194,10 @@ impl Family {
     /// [`MATRIX_SPEEDUP`] for matrix units.
     fn speedup(self, dot_accelerated: bool) -> f64 {
         match self {
-            Family::Gemv | Family::FloatTile => 1.0,
-            Family::Int8 if dot_accelerated => INT8_SPEEDUP,
-            Family::Int8 => 1.0,
-            Family::Matrix => MATRIX_SPEEDUP,
+            Self::Gemv | Self::FloatTile => 1.0,
+            Self::Int8 if dot_accelerated => INT8_SPEEDUP,
+            Self::Int8 => 1.0,
+            Self::Matrix => MATRIX_SPEEDUP,
         }
     }
 }
@@ -286,7 +286,7 @@ impl WorkModel {
         dot_accelerated: bool,
         reset_prone: bool,
     ) -> Self {
-        WorkModel {
+        Self {
             budget_ns: u64::from(budget_ms) * 1_000_000,
             max_gain: max_prior_gain(u64::from(budget_ms) * 1_000_000, reset_prone),
             prior_ns_per_flop: 1.0 / f64::from(prior_gflops.max(1)),

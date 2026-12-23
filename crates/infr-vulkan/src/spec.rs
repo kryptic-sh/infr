@@ -57,15 +57,15 @@ pub enum Shape {
 
 impl From<Option<u32>> for Shape {
     fn from(required_sg: Option<u32>) -> Self {
-        required_sg.map_or(Shape::Driver, Shape::Pinned)
+        required_sg.map_or(Self::Driver, Shape::Pinned)
     }
 }
 
 impl Shape {
     pub(crate) fn params(self) -> Option<KernelParams> {
         match self {
-            Shape::Params(p) => Some(p),
-            Shape::Driver | Shape::Pinned(_) => None,
+            Self::Params(p) => Some(p),
+            Self::Driver | Self::Pinned(_) => None,
         }
     }
 
@@ -111,9 +111,9 @@ impl Shape {
     /// is read from its workgroup size as specialized.
     pub(crate) fn pin(self, wave64: bool, spv: &[u32]) -> Option<SubgroupPin> {
         match self {
-            Shape::Driver => subgroup_pin(None, wave64, crate::spirv::local_size(spv)),
-            Shape::Pinned(sg) => subgroup_pin(Some(sg), wave64, crate::spirv::local_size(spv)),
-            Shape::Params(p) => {
+            Self::Driver => subgroup_pin(None, wave64, crate::spirv::local_size(spv)),
+            Self::Pinned(sg) => subgroup_pin(Some(sg), wave64, crate::spirv::local_size(spv)),
+            Self::Params(p) => {
                 let size = if self.emulated(wave64) {
                     WAVE64_WIDTH
                 } else {

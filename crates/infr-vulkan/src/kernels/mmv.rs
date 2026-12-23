@@ -388,11 +388,11 @@ pub enum Q2WarpMode {
 
 impl Q2WarpMode {
     /// Every value with its spelling, in the order `infr tune list` prints them.
-    pub(crate) const ALL: [(&'static str, Q2WarpMode); 4] = [
-        ("off", Q2WarpMode::Off),
-        ("nr2", Q2WarpMode::Nr2),
-        ("k16_nr1", Q2WarpMode::K16Nr1),
-        ("k16_nr2", Q2WarpMode::K16Nr2),
+    pub(crate) const ALL: [(&'static str, Self); 4] = [
+        ("off", Self::Off),
+        ("nr2", Self::Nr2),
+        ("k16_nr1", Self::K16Nr1),
+        ("k16_nr2", Self::K16Nr2),
     ];
     /// The spellings alone, for the parameter's declared range.
     pub(crate) const NAMES: &'static [&'static str] = &["off", "nr2", "k16_nr1", "k16_nr2"];
@@ -412,9 +412,9 @@ impl Q2WarpMode {
     /// Output rows covered by one 32-lane workgroup, or `None` when `Off`.
     pub const fn outputs_per_wg(self) -> Option<usize> {
         match self {
-            Q2WarpMode::Off => None,
-            Q2WarpMode::Nr2 | Q2WarpMode::K16Nr1 => Some(2),
-            Q2WarpMode::K16Nr2 => Some(4),
+            Self::Off => None,
+            Self::Nr2 | Self::K16Nr1 => Some(2),
+            Self::K16Nr2 => Some(4),
         }
     }
 }

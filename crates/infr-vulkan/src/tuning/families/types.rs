@@ -23,11 +23,11 @@ pub enum Kind {
 impl Kind {
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Kind::Host => "host",
-            Kind::Variant => "variant",
-            Kind::Pin => "pin",
-            Kind::Spec => "spec",
-            Kind::Fixed => "fixed",
+            Self::Host => "host",
+            Self::Variant => "variant",
+            Self::Pin => "pin",
+            Self::Spec => "spec",
+            Self::Fixed => "fixed",
         }
     }
 }
@@ -64,12 +64,12 @@ impl Ty {
     /// The declared range in words, for `infr tune list`.
     pub(crate) fn describe(self) -> String {
         match self {
-            Ty::Uint { min, max } => format!("{min}..={}", show_uint(max)),
-            Ty::Bool => "true|false".to_string(),
-            Ty::Set(v) => v.iter().map(u64::to_string).collect::<Vec<_>>().join("|"),
-            Ty::Names(names) => format!("{}|none", names.join("|")),
-            Ty::Choice(words) => words.join("|"),
-            Ty::Schedule(values) => format!(
+            Self::Uint { min, max } => format!("{min}..={}", show_uint(max)),
+            Self::Bool => "true|false".to_string(),
+            Self::Set(v) => v.iter().map(u64::to_string).collect::<Vec<_>>().join("|"),
+            Self::Names(names) => format!("{}|none", names.join("|")),
+            Self::Choice(words) => words.join("|"),
+            Self::Schedule(values) => format!(
                 "auto|{}|<value>@<threshold>[;<value>@<threshold>]",
                 values
                     .iter()
@@ -84,7 +84,7 @@ impl Ty {
     pub(crate) fn parse(self, raw: &str) -> Result<Value, String> {
         let raw = raw.trim();
         match self {
-            Ty::Uint { min, max } => {
+            Self::Uint { min, max } => {
                 let v = if raw.eq_ignore_ascii_case("max") {
                     max
                 } else {
@@ -100,8 +100,8 @@ impl Ty {
                 }
                 Ok(Value::Uint(v))
             }
-            Ty::Bool => parse_bool(raw).map(Value::Bool),
-            Ty::Set(set) => {
+            Self::Bool => parse_bool(raw).map(Value::Bool),
+            Self::Set(set) => {
                 let v = raw
                     .parse::<u64>()
                     .map_err(|_| format!("expected an unsigned integer (got {raw:?})"))?;
@@ -114,21 +114,21 @@ impl Ty {
                     })
                 }
             }
-            Ty::Names(names) => {
+            Self::Names(names) => {
                 if raw == "none" || names.contains(&raw) {
                     Ok(Value::Text(raw.to_string()))
                 } else {
                     Err(format!("must be one of {} (got {raw:?})", self.describe()))
                 }
             }
-            Ty::Choice(words) => {
+            Self::Choice(words) => {
                 if words.contains(&raw) {
                     Ok(Value::Text(raw.to_string()))
                 } else {
                     Err(format!("must be one of {} (got {raw:?})", self.describe()))
                 }
             }
-            Ty::Schedule(values) => {
+            Self::Schedule(values) => {
                 let schedule = Schedule::parse(raw)?;
                 for v in schedule.values() {
                     if !values.contains(&v) {
@@ -146,12 +146,12 @@ impl Ty {
     /// Whether `v` is a value of this type in range (what a resolved value must satisfy).
     pub(crate) fn admits(self, v: &Value) -> bool {
         match (self, v) {
-            (Ty::Uint { min, max }, Value::Uint(x)) => (min..=max).contains(x),
-            (Ty::Set(set), Value::Uint(x)) => set.contains(x),
-            (Ty::Bool, Value::Bool(_)) => true,
-            (Ty::Names(names), Value::Text(s)) => s == "none" || names.contains(&s.as_str()),
-            (Ty::Choice(words), Value::Text(s)) => words.contains(&s.as_str()),
-            (Ty::Schedule(_), Value::Text(s)) => self.parse(s).is_ok(),
+            (Self::Uint { min, max }, Value::Uint(x)) => (min..=max).contains(x),
+            (Self::Set(set), Value::Uint(x)) => set.contains(x),
+            (Self::Bool, Value::Bool(_)) => true,
+            (Self::Names(names), Value::Text(s)) => s == "none" || names.contains(&s.as_str()),
+            (Self::Choice(words), Value::Text(s)) => words.contains(&s.as_str()),
+            (Self::Schedule(_), Value::Text(s)) => self.parse(s).is_ok(),
             _ => false,
         }
     }
@@ -177,19 +177,19 @@ pub enum Value {
 impl Value {
     pub(super) fn uint(&self) -> u64 {
         match self {
-            Value::Uint(v) => *v,
+            Self::Uint(v) => *v,
             other => unreachable!("validated as an integer, got {other:?}"),
         }
     }
     pub(super) fn flag(&self) -> bool {
         match self {
-            Value::Bool(b) => *b,
+            Self::Bool(b) => *b,
             other => unreachable!("validated as a boolean, got {other:?}"),
         }
     }
     pub(super) fn text(&self) -> &str {
         match self {
-            Value::Text(s) => s,
+            Self::Text(s) => s,
             other => unreachable!("validated as text, got {other:?}"),
         }
     }
@@ -204,9 +204,9 @@ impl Value {
 impl std::fmt::Display for Value {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Value::Uint(v) => f.write_str(&show_uint(*v)),
-            Value::Bool(b) => write!(f, "{b}"),
-            Value::Text(s) => f.write_str(s),
+            Self::Uint(v) => f.write_str(&show_uint(*v)),
+            Self::Bool(b) => write!(f, "{b}"),
+            Self::Text(s) => f.write_str(s),
         }
     }
 }
@@ -226,16 +226,16 @@ impl Axis {
     /// The qualifier spellings, in storage order (empty for [`Axis::None`]).
     pub(crate) fn qualifiers(self) -> Vec<&'static str> {
         match self {
-            Axis::None => Vec::new(),
-            Axis::Dtype => MMV_MW_DTYPES.iter().map(|&(n, _)| n).collect(),
-            Axis::MmqDtype => MMQ_DTYPES.iter().map(|&(n, _)| n).collect(),
+            Self::None => Vec::new(),
+            Self::Dtype => MMV_MW_DTYPES.iter().map(|&(n, _)| n).collect(),
+            Self::MmqDtype => MMQ_DTYPES.iter().map(|&(n, _)| n).collect(),
         }
     }
 
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Axis::None => "-",
-            Axis::Dtype | Axis::MmqDtype => "dtype",
+            Self::None => "-",
+            Self::Dtype | Self::MmqDtype => "dtype",
         }
     }
 }

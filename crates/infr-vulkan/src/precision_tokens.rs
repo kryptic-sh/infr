@@ -27,6 +27,7 @@
 
 use crate::precision_table::BUILT_ARGS;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 /// What a stem's source holds, as `(kind, name) -> occurrences`, rendered `kind name`.
 pub type Tokens = BTreeMap<String, usize>;
@@ -177,7 +178,7 @@ fn render(stems: &[(&str, Tokens)]) -> String {
             out += "\n";
         }
         for (token, count) in set {
-            out += &format!("  {count} {token}\n");
+            let _ = writeln!(out, "  {count} {token}");
         }
         out += "\n";
     }

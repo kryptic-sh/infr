@@ -33,12 +33,10 @@ const OUT_F: usize = 22016;
 
 /// `value` (the variable `name`, read by the caller) as a count, else `default`.
 fn knob(name: &str, value: Option<String>, default: usize) -> usize {
-    value
-        .map(|v| {
-            v.parse()
-                .unwrap_or_else(|_| panic!("{name}: not a count: {v}"))
-        })
-        .unwrap_or(default)
+    value.map_or(default, |v| {
+        v.parse()
+            .unwrap_or_else(|_| panic!("{name}: not a count: {v}"))
+    })
 }
 
 #[test]

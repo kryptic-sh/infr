@@ -178,7 +178,7 @@ mod tests {
             let qa = be.alloc(rows * K, BufferUsage::Activations).unwrap();
             let dact = be.alloc(rows * nblk * 2, BufferUsage::Activations).unwrap();
             let sact = be.alloc(rows * nblk * 2, BufferUsage::Activations).unwrap();
-            Fixture {
+            Self {
                 be,
                 xbuf,
                 qa,
@@ -1378,7 +1378,7 @@ mod tests {
         fn new(be: &VulkanBackend, rows: usize, k: usize) -> Self {
             let nblk = k / 32;
             let a = |n: usize| be.alloc(n, BufferUsage::Activations).unwrap();
-            Quantized {
+            Self {
                 qa: a(rows * k),
                 dact: a(rows * nblk * 2),
                 sact: a(rows * nblk * 2),

@@ -2,6 +2,7 @@
 //! the device banner carries.
 
 use super::DeviceFacts;
+use std::fmt::Write as _;
 
 /// One matched table row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,14 +161,15 @@ impl TuningReport {
             self.hash(),
         );
         if self.rows_off {
-            out.push_str(&format!(" off — {ROWS_OFF_NOTE}\n"));
+            let _ = writeln!(out, " off — {ROWS_OFF_NOTE}");
         } else if self.rows.is_empty() {
             out.push_str(" none\n");
         } else {
             out.push('\n');
             for r in &self.rows {
-                out.push_str(&format!(
-                    "  {} [{} row, {}] sets {}\n",
+                let _ = writeln!(
+                    out,
+                    "  {} [{} row, {}] sets {}",
                     r.id,
                     r.level,
                     r.verified,
@@ -176,14 +178,14 @@ impl TuningReport {
                     } else {
                         r.params.join(", ")
                     }
-                ));
+                );
             }
         }
         out.push('\n');
         let w = self.params.iter().map(|p| p.key.len()).max().unwrap_or(0);
         let wv = self.params.iter().map(|p| p.value.len()).max().unwrap_or(0);
         for p in &self.params {
-            out.push_str(&format!("{:<w$}  {:<wv$}  {}\n", p.key, p.value, p.source));
+            let _ = writeln!(out, "{:<w$}  {:<wv$}  {}", p.key, p.value, p.source);
         }
         out
     }
@@ -231,18 +233,19 @@ impl TuningReport {
                         r.params.join(", ")
                     }
                 );
-                out.push_str(&format!("  {},\n", toml_str(&entry)));
+                let _ = writeln!(out, "  {},", toml_str(&entry));
             }
             out.push_str("]\n");
         }
         out.push_str("\n[params]\n");
         for p in &self.params {
-            out.push_str(&format!(
-                "{} = {{ value = {}, source = {} }}\n",
+            let _ = writeln!(
+                out,
+                "{} = {{ value = {}, source = {} }}",
                 toml_str(&p.key),
                 toml_str(&p.value),
                 toml_str(&p.source),
-            ));
+            );
         }
         out
     }
@@ -263,7 +266,7 @@ impl TuningReport {
              prefill).\n\n",
         );
         if self.rows_off {
-            out.push_str(&format!("Note: {ROWS_OFF_NOTE}\n\n"));
+            let _ = writeln!(out, "Note: {ROWS_OFF_NOTE}\n");
         }
         let mut last_family = "";
         for p in self
@@ -273,7 +276,7 @@ impl TuningReport {
         {
             let fam = p.key.split('.').next().unwrap_or("");
             if fam != last_family {
-                out.push_str(&format!("[{fam}]\n"));
+                let _ = writeln!(out, "[{fam}]");
                 last_family = fam;
             }
             let base = p.key.split('@').next().unwrap_or(&p.key);
@@ -285,8 +288,9 @@ impl TuningReport {
                     .find(|q| q.key.split('@').next() == Some(base))
                     .is_some_and(|q| q.key == p.key);
             if first {
-                out.push_str(&format!(
-                    "  {base}  ({}, {}{})\n      {}\n      default: {}\n",
+                let _ = writeln!(
+                    out,
+                    "  {base}  ({}, {}{})\n      {}\n      default: {}",
                     p.kind,
                     p.range,
                     if p.axis == "-" {
@@ -296,9 +300,9 @@ impl TuningReport {
                     },
                     p.doc,
                     p.rule,
-                ));
+                );
             }
-            out.push_str(&format!("      here: {} = {}\n", p.key, p.value));
+            let _ = writeln!(out, "      here: {} = {}", p.key, p.value);
         }
         out
     }

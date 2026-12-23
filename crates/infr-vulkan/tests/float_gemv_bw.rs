@@ -3,6 +3,7 @@
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::DType;
 use infr_vulkan::{Recorder, VulkanBackend};
+use std::fmt::Write as _;
 
 const N_W: usize = 8;
 const REPS: usize = 64;
@@ -58,7 +59,7 @@ fn float_gemv_bw() {
             let g = bench(&be, wbytes, &ws, REPS, |rec, w| {
                 rec.linear_f32(w, x.as_ref(), y.as_ref(), 1, in_f, out_f)
             });
-            line += &format!("  linear_f32 {g:5.0} GB/s |");
+            let _ = write!(line, "  linear_f32 {g:5.0} GB/s |");
             let want = {
                 let rec = be.recorder().unwrap();
                 rec.linear_f32(ws[0].as_ref(), x.as_ref(), y.as_ref(), 1, in_f, out_f);
@@ -92,17 +93,17 @@ fn float_gemv_bw() {
                 let g = bench(&be, wbytes, &ws, REPS, |rec, w| {
                     rec.linear_f32_mo_at(addr(w), x.as_ref(), y.as_ref(), in_f, out_f, lg)
                 });
-                line += &format!("  mo{} {g:4.0}", 1 << lg);
+                let _ = write!(line, "  mo{} {g:4.0}", 1 << lg);
             }
         } else {
             let g = bench(&be, wbytes, &ws, REPS, |rec, w| {
                 rec.linear_native(dt, w, 0, x.as_ref(), y.as_ref(), 1, in_f, out_f)
             });
-            line += &format!("  linear_native {g:5.0} GB/s");
+            let _ = write!(line, "  linear_native {g:5.0} GB/s");
             let g = bench(&be, wbytes, &ws, REPS, |rec, w| {
                 rec.linear_bf16(w, x.as_ref(), y.as_ref(), 1, in_f, out_f)
             });
-            line += &format!("  linear_bf16 {g:5.0} GB/s");
+            let _ = write!(line, "  linear_bf16 {g:5.0} GB/s");
         }
         println!("{line}");
     }

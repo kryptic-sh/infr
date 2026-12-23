@@ -30,6 +30,7 @@ use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::DType;
 use infr_testkit::nan_max;
 use infr_vulkan::{Recorder, VulkanBackend};
+use std::fmt::Write as _;
 
 /// Bytes per block, from the shared decode spec (`infr_core::decode_spec` via
 /// `infr_gguf::block_layout`) — not a hand-kept local table.
@@ -85,11 +86,11 @@ enum Col {
 impl Col {
     fn label(self) -> String {
         match self {
-            Col::Tree => "tree".into(),
-            Col::Rm(r) => format!("RM{r}"),
-            Col::Sg(n) => format!("SG{n}"),
-            Col::Variant(v) => format!("v.{v}"),
-            Col::Int8 => "i8".into(),
+            Self::Tree => "tree".into(),
+            Self::Rm(r) => format!("RM{r}"),
+            Self::Sg(n) => format!("SG{n}"),
+            Self::Variant(v) => format!("v.{v}"),
+            Self::Int8 => "i8".into(),
         }
     }
 
@@ -103,15 +104,15 @@ impl Col {
             _ => return None,
         };
         match (self, dt) {
-            (Col::Tree, _) => Some(format!("native_{f}")),
-            (Col::Rm(r), DType::Q4K | DType::Q6K) => Some(format!("native_{f}_rm{r}")),
-            (Col::Sg(_), DType::Q6K) => Some(format!("native_{f}_sg")),
-            (Col::Variant(v), DType::Q4K) | (Col::Variant(v @ "sg"), DType::Q6K) => {
+            (Self::Tree, _) => Some(format!("native_{f}")),
+            (Self::Rm(r), DType::Q4K | DType::Q6K) => Some(format!("native_{f}_rm{r}")),
+            (Self::Sg(_), DType::Q6K) => Some(format!("native_{f}_sg")),
+            (Self::Variant(v), DType::Q4K) | (Self::Variant(v @ "sg"), DType::Q6K) => {
                 Some(format!("native_{f}_rm2_{v}"))
             }
             // The int8 decode set (`mmv_mw.decode_int8`'s generic default) holds Q4_K and Q6_K
             // of these three; IQ4_XS decodes on the f32 path.
-            (Col::Int8, DType::Q4K | DType::Q6K) => Some(format!("native_mmv_mrow_{f}")),
+            (Self::Int8, DType::Q4K | DType::Q6K) => Some(format!("native_mmv_mrow_{f}")),
             _ => None,
         }
     }
@@ -123,7 +124,7 @@ impl Col {
     /// pipeline is what the library's `sg_gemv` cases check.
     fn runs(self, stem: &str, built: &[&str]) -> bool {
         let gemv: Vec<&str> = match self {
-            Col::Int8 => {
+            Self::Int8 => {
                 if !built.contains(&"quant_q8") {
                     return false;
                 }
@@ -135,7 +136,7 @@ impl Col {
             return false;
         };
         match self {
-            Col::Int8 => name.starts_with(stem),
+            Self::Int8 => name.starts_with(stem),
             _ => name == stem,
         }
     }
@@ -151,10 +152,10 @@ impl Col {
             ("gemv_sg.max_out", "999999".to_string()),
         ];
         let (rm, sg, variant) = match self {
-            Col::Rm(r) => (Some(r), None, "none"),
-            Col::Sg(n) => (None, Some(n), "none"),
-            Col::Variant(v) => (None, None, v),
-            Col::Tree | Col::Int8 => (None, None, "none"),
+            Self::Rm(r) => (Some(r), None, "none"),
+            Self::Sg(n) => (None, Some(n), "none"),
+            Self::Variant(v) => (None, None, v),
+            Self::Tree | Self::Int8 => (None, None, "none"),
         };
         t.push(("gemv_rm.enabled", rm.is_some().to_string()));
         t.push(("gemv_sg.enabled", sg.is_some().to_string()));
@@ -481,21 +482,22 @@ fn decode_gemv_bw() {
         for c in all_cols {
             let gbs = cols.iter().position(|(cc, _)| *cc == c).map(|ci| best[ci]);
             match gbs {
-                Some(g) => line += &format!(" {} {g:4.0}", c.label()),
-                None => line += &format!(" {} -", c.label()),
+                Some(g) => _ = write!(line, " {} {g:4.0}", c.label()),
+                None => _ = write!(line, " {} -", c.label()),
             }
         }
         let top = (1..cols.len())
             .max_by(|&a, &b| best[a].total_cmp(&best[b]))
             .unwrap_or(0);
-        line += &format!(
+        let _ = write!(
+            line,
             "  (best {} vs tree {:+.0}%)  maxrel/err:",
             cols[top].0.label(),
             (best[top] / best[0] - 1.0) * 100.0
         );
         for (ci, m) in maxrel.iter().enumerate() {
             if let Some((mr, err)) = m {
-                line += &format!(" {} {mr:.1e}/{err:.1e}", cols[ci].0.label());
+                let _ = write!(line, " {} {mr:.1e}/{err:.1e}", cols[ci].0.label());
             }
         }
         println!("{line}");

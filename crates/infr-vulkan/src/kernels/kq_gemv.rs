@@ -73,8 +73,8 @@ pub enum KqWarpAct {
 
 impl KqWarpAct {
     /// Every value with its spelling, in the order `infr tune list` prints them.
-    pub(crate) const ALL: [(&'static str, KqWarpAct); 2] =
-        [("f32", KqWarpAct::F32), ("exp_int8", KqWarpAct::ExpInt8)];
+    pub(crate) const ALL: [(&'static str, Self); 2] =
+        [("f32", Self::F32), ("exp_int8", Self::ExpInt8)];
     /// The spellings alone, for the parameter's declared range.
     pub(crate) const NAMES: &'static [&'static str] = &["f32", "exp_int8"];
 

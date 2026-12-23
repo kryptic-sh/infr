@@ -62,15 +62,14 @@ pub enum I8cmLayout {
 
 impl I8cmLayout {
     /// Every layout a GEMM build exists for, in the order the probe tries them.
-    pub(crate) const ALL: [I8cmLayout; 2] =
-        [I8cmLayout::Rdna3Interleaved, I8cmLayout::Gfx12Blocked];
+    pub(crate) const ALL: [Self; 2] = [Self::Rdna3Interleaved, Self::Gfx12Blocked];
 
     /// The `(row, col)` of accumulator component `i` of `lane` under this layout.
     pub(crate) fn element(self, lane: usize, i: usize) -> (usize, usize) {
         let half = lane >> 4;
         let row = match self {
-            I8cmLayout::Rdna3Interleaved => 2 * i + half,
-            I8cmLayout::Gfx12Blocked => 8 * half + i,
+            Self::Rdna3Interleaved => 2 * i + half,
+            Self::Gfx12Blocked => 8 * half + i,
         };
         (row, lane & 15)
     }
@@ -78,8 +77,8 @@ impl I8cmLayout {
     /// A short name for log lines.
     pub(crate) fn name(self) -> &'static str {
         match self {
-            I8cmLayout::Rdna3Interleaved => "RDNA3 interleaved (row = 2*i + (lane>>4))",
-            I8cmLayout::Gfx12Blocked => "gfx12 blocked (row = 8*(lane>>4) + i)",
+            Self::Rdna3Interleaved => "RDNA3 interleaved (row = 2*i + (lane>>4))",
+            Self::Gfx12Blocked => "gfx12 blocked (row = 8*(lane>>4) + i)",
         }
     }
 }

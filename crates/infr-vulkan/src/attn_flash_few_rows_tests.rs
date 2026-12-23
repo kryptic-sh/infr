@@ -202,9 +202,9 @@ mod tests {
     impl Pick {
         fn kind(self) -> Kind {
             match self {
-                Pick::Sg => Kind::Sg,
-                Pick::Fold(..) => Kind::Fold,
-                Pick::Warp(_) => Kind::Warp,
+                Self::Sg => Kind::Sg,
+                Self::Fold(..) => Kind::Fold,
+                Self::Warp(_) => Kind::Warp,
             }
         }
     }
@@ -528,7 +528,7 @@ mod tests {
 
     impl Build {
         fn new(kind: Kind, fresh: bool) -> Self {
-            Build {
+            Self {
                 kind,
                 fresh,
                 be: backend(kind, fresh, &[]),

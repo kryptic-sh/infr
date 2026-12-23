@@ -19,6 +19,7 @@
 //! A row matching `device_id` or `name` is a DEVICE row; any other is a CLASS row.
 
 use super::DeviceFacts;
+use std::fmt::Write as _;
 
 /// Who stands behind a row's values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -315,7 +316,7 @@ pub fn driver_names() -> &'static [String] {
 impl Match {
     /// Whether one device could satisfy both `self` and `other` (each key both name must be
     /// satisfiable at once; a name pattern is assumed to be).
-    pub(crate) fn compatible(&self, other: &Match) -> bool {
+    pub(crate) fn compatible(&self, other: &Self) -> bool {
         fn eq<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool {
             match (a, b) {
                 (Some(a), Some(b)) => a == b,
@@ -500,39 +501,41 @@ impl TableAudit {
         }
         let mut out = String::new();
         if !self.redundant_defaults.is_empty() {
-            out.push_str(&format!(
-                "redundant defaults ({}):\n",
+            let _ = writeln!(
+                out,
+                "redundant defaults ({}):",
                 self.redundant_defaults.len()
-            ));
+            );
             for r in &self.redundant_defaults {
-                out.push_str(&format!(
-                    "  warning: row `{}` sets `{} = {}`, which already matches the resolved value without this entry\n",
+                let _ = writeln!(out, "  warning: row `{}` sets `{} = {}`, which already matches the resolved value without this entry",
                     r.row_id, r.param, r.value
-                ));
+                );
             }
         }
         if !self.default_candidates.is_empty() {
             if !out.is_empty() {
                 out.push('\n');
             }
-            out.push_str(&format!(
-                "default-audit candidates ({}):\n",
+            let _ = writeln!(
+                out,
+                "default-audit candidates ({}):",
                 self.default_candidates.len()
-            ));
+            );
             for c in &self.default_candidates {
                 let tier = if c.spans_integrated_and_discrete {
                     " [cross-tier: integrated + discrete]"
                 } else {
                     ""
                 };
-                out.push_str(&format!(
-                    "  warning: `{} = {}` (default: `{}`) is set by {} rows{tier}:\n    {}\n",
+                let _ = writeln!(
+                    out,
+                    "  warning: `{} = {}` (default: `{}`) is set by {} rows{tier}:\n    {}",
                     c.param,
                     c.value,
                     c.default_value,
                     c.row_ids.len(),
                     c.row_ids.join(", ")
-                ));
+                );
             }
         }
         out
@@ -554,14 +557,13 @@ fn synthetic_facts(m: &Match) -> Vec<DeviceFacts> {
         .arch
         .as_deref()
         .and_then(super::arch_from_name)
-        .map(super::arch_name)
-        .unwrap_or("Other");
+        .map_or("Other", super::arch_name);
     let driver = match m.driver.as_deref() {
         Some("unreported") | None => None,
         Some(d) => Some(d.to_string()),
     };
     let subgroup_min = m.subgroup_min.unwrap_or(32);
-    let subgroup_max = m.subgroup_max.unwrap_or(subgroup_min.max(32));
+    let subgroup_max = m.subgroup_max.unwrap_or_else(|| subgroup_min.max(32));
     let compute_units = m.cu_min.or(m.cu_max).unwrap_or(32);
     let driver_version = m.driver_version_min.or(m.driver_version_max).unwrap_or(0);
     let device_id = m

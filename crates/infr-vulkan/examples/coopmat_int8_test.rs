@@ -23,6 +23,7 @@
 
 use ash::vk;
 use std::ffi::CStr;
+use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 // ── variant table (int8 coopmat configs) ────────────────────────────────────────────────────
@@ -1066,7 +1067,7 @@ fn main() {
                         let v = vals[1 + lane * 16 + i];
                         let r = v / 16;
                         let c = v % 16;
-                        row.push_str(&format!(" i={i}->(r={r},c={c},raw={v})"));
+                        let _ = write!(row, " i={i}->(r={r},c={c},raw={v})");
                     }
                     println!("{row}");
                 }

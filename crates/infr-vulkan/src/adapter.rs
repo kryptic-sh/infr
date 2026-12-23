@@ -192,7 +192,7 @@ fn is_kv_prepass(dt: infr_core::DType) -> bool {
 
 /// `Op::MoeFfn` small-m fast-path threshold: at or below this many rows (tokens in one forward),
 /// use the per-active-expert id-indexed GEMV path instead of the batched whole-bank-streaming GEMM
-/// (see the two paths' docs in `lower::moe::moe_ffn`).
+/// (see the two paths' docs in `lower::moe::moe_ffn` and `lower::moe::small_m`).
 ///
 /// Measured on Qwen3-30B-A3B-Q4_K_M / RDNA3 (7900 XTX), forcing each path via `INFR_MOE_SMALL_M`
 /// (`=64` / `=0`) at `-d 4096` so both sides run the SAME row count (small path t/s vs batched

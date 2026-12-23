@@ -6541,12 +6541,12 @@ in the code:
 
 - **The router's GEMV is never an int8 kernel on Vulkan.** Every site that
   dispatches it (`moe_route`, and the batched and the small-m branches of
-  `moe_ffn`, in the Vulkan adapter's `adapter/lower/moe.rs`, and
-  `execute_paged_moe` in `adapter/paged_moe.rs`) chooses by the router weight's
-  dtype between `Recorder::linear_native` (the SG, RM and plain dequantizing
-  GEMVs, on f32 activations), `linear_f32` and `linear` (f16 weight). None of
-  them goes through `quant_q8` or an int8 tier (`quant_linear`'s), whatever the
-  router's dtype.
+  `moe_ffn`, in the Vulkan adapter's `adapter/lower/moe/` (`batched.rs`,
+  `small_m.rs`), and `execute_paged_moe` in `adapter/paged_moe.rs`) chooses by
+  the router weight's dtype between `Recorder::linear_native` (the SG, RM and
+  plain dequantizing GEMVs, on f32 activations), `linear_f32` and `linear` (f16
+  weight). None of them goes through `quant_q8` or an int8 tier
+  (`quant_linear`'s), whatever the router's dtype.
 - **Both models ship the router as F32** (`ffn_gate_inp.weight`: `[2560, 64]` on
   ERNIE, `[2048, 128]` on Qwen3-30B-A3B, read off the files' headers).
   llama.cpp's quantizer leaves that tensor in whatever type it had

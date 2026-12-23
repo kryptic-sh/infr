@@ -14,7 +14,7 @@ use anyhow::{anyhow, Result as AResult};
 use attention::{emit_attention, AttnLayer, AttnScratch};
 use deltanet::{emit_deltanet, DeltaScratch};
 use dsv4::{emit_dsv4, Dsv4Scratch};
-use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
+use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities};
 use infr_core::graph::{Activation, AttnMask, Graph, HyperGates, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 use infr_core::WeightSource;
@@ -732,20 +732,20 @@ pub(crate) fn generate_dense_backend_bound(
     ple: Option<&PerLayerEmbd>,
     prompt: &[u32],
     max_new: usize,
-    mut on_token: impl FnMut(u32),
+    on_token: impl FnMut(u32),
     state: &mut Option<SeamKv>,
     want_ctx: usize,
     ForwardJob {
         prebound,
-        mut constraint,
+        constraint,
         verify,
         verify_ids,
-        mut logits_out,
+        logits_out,
         mut h_out,
         denoise_req,
         req,
-        mut prefill_logits,
-        mut route,
+        prefill_logits,
+        route,
     }: ForwardJob<'_, '_>,
 ) -> AResult<(Vec<u32>, GenStats)> {
     let c = cfg;
@@ -1523,7 +1523,7 @@ pub(crate) fn generate_dense_backend_bound(
     // golden/parity tests pin INFR_TEMP=0 or leave it unset). Defined BEFORE `build` — the
     // GPU-sampling ops bake the sampler config into the graph.
     let sampler = crate::sampling::Sampler::resolve(req, &ec.sampling);
-    let mut rng = crate::sampling::resolve_seed(req, &ec.sampling);
+    let rng = crate::sampling::resolve_seed(req, &ec.sampling);
     // OpenAI `logprobs`: the row must stay on the host after sampling, so both GPU sampling
     // shortcuts below are off for this request.
     let logprobs = req.and_then(|r| r.sampling().logprobs);
@@ -4027,6 +4027,226 @@ pub(crate) fn generate_dense_backend_bound(
         ));
     }
 
+    drive(Drive {
+        be,
+        c,
+        ec,
+        caps,
+        g,
+        token_embd,
+        ple,
+        prompt,
+        max_new,
+        on_token,
+        start,
+        req,
+        constraint,
+        logits_out,
+        h_out,
+        prefill_logits,
+        route,
+        route_ask,
+        moe_batched_ok,
+        gpu_embed,
+        gpu_ple,
+        hash_ids,
+        gemma,
+        e2b,
+        ne,
+        max_ctx,
+        kv_ring,
+        ring_ubatch,
+        k_fmt,
+        v_fmt,
+        kbufs: &kbufs[..],
+        vbufs: &vbufs[..],
+        cbufs: &cbufs[..],
+        wbufs: &wbufs[..],
+        rf_buf,
+        yff_buf,
+        hidden_buf: hidden_buf.as_ref(),
+        pos_buf: pos_buf.as_ref(),
+        ipl_buf,
+        host_logits,
+        cached,
+        written_end,
+        delta_snapshot_refused,
+        mtp_delta_ckpt,
+        moe_promotion,
+        sampler,
+        rng,
+        penalties,
+        decode_feed,
+        logprobs,
+        gpu_argmax,
+        gpu_sample,
+        build: &build,
+    })
+}
+
+/// What every mixer's emit reads of the graph being built: the model, the batch, the tensors the
+/// mixers share, and the layer being emitted.
+#[derive(Clone, Copy)]
+struct MixerCtx<'a> {
+    c: &'a Config,
+    batch: usize,
+    start_pos: usize,
+    ne: usize,
+    nh: usize,
+    eps: f32,
+    hn: TensorId,
+    sub: TensorId,
+    q: TensorId,
+    q16: TensorId,
+    attn: TensorId,
+    positions: TensorId,
+    yarn_ff: Option<TensorId>,
+    k_cache: &'a [TensorId],
+    v_cache: &'a [TensorId],
+    l: usize,
+    mix_x: TensorId,
+    theta: f32,
+    mask: AttnMask,
+    hadamard: &'a Option<crate::hadamard::HadamardOps>,
+    hfold: &'a dyn Fn(Site) -> bool,
+    lfm_scratch: Option<(TensorId, TensorId, TensorId)>,
+}
+
+/// The graph builder `generate_dense_backend_bound` makes for one call: `batch`, `start_pos`,
+/// `logits_rows`, `denoise`, `gpu_sc`, `dyn_sc_scale`, `h_tap`, `gpu_argmax`, `gpu_sample`,
+/// `copy_logits_to_host`, `use_ids`, `mtp_verify` and the layer `span`.
+type BuildGraph<'a> = dyn Fn(
+        usize,
+        usize,
+        usize,
+        bool,
+        Option<bool>,
+        bool,
+        bool,
+        bool,
+        bool,
+        bool,
+        bool,
+        bool,
+        Option<std::ops::Range<usize>>,
+    ) -> (Graph, DecodeHandles)
+    + 'a;
+
+/// The ordinary prefill and decode of one call (`drive`): the model and the request, what the
+/// session start and the graph builder settled, and the slot it runs in.
+struct Drive<'a, 'r, F> {
+    be: &'a dyn Backend,
+    c: &'a Config,
+    ec: &'a EngineConfig,
+    caps: Capabilities,
+    g: &'a Gguf,
+    token_embd: TokenEmbd<'a>,
+    ple: Option<&'a PerLayerEmbd>,
+    prompt: &'a [u32],
+    max_new: usize,
+    on_token: F,
+    start: usize,
+    req: Option<&'a crate::sampling::RequestCtx>,
+    constraint: Option<&'a mut crate::grammar::Constraint>,
+    logits_out: Option<&'a mut Vec<f32>>,
+    h_out: Option<&'a mut Vec<f32>>,
+    prefill_logits: Option<&'a mut PrefillTap>,
+    route: Option<&'a mut crate::seam::routing::RouteTap<'r>>,
+    route_ask: Option<RouteAsk>,
+    moe_batched_ok: bool,
+    gpu_embed: bool,
+    gpu_ple: bool,
+    hash_ids: bool,
+    gemma: bool,
+    e2b: bool,
+    ne: usize,
+    max_ctx: usize,
+    kv_ring: bool,
+    ring_ubatch: usize,
+    k_fmt: DType,
+    v_fmt: DType,
+    kbufs: &'a [Box<dyn Buffer>],
+    vbufs: &'a [Box<dyn Buffer>],
+    cbufs: &'a [Vec<Box<dyn Buffer>>],
+    wbufs: &'a [Box<dyn Buffer>],
+    rf_buf: &'a Option<(Box<dyn Buffer>, usize)>,
+    yff_buf: &'a Option<(Box<dyn Buffer>, usize)>,
+    hidden_buf: &'a dyn Buffer,
+    pos_buf: &'a dyn Buffer,
+    ipl_buf: &'a Option<Box<dyn Buffer>>,
+    host_logits: &'a super::logits::HostLogits,
+    cached: &'a mut Vec<u32>,
+    written_end: &'a mut usize,
+    delta_snapshot_refused: &'a mut bool,
+    mtp_delta_ckpt: &'a mut Option<super::weights::MtpDeltaCkpt>,
+    moe_promotion: &'a mut Option<crate::seam::MoePromotion>,
+    sampler: crate::sampling::Sampler,
+    rng: u64,
+    penalties: Option<crate::sampling::Penalties>,
+    decode_feed: Option<&'a [u32]>,
+    logprobs: Option<usize>,
+    gpu_argmax: bool,
+    gpu_sample: bool,
+    build: &'a BuildGraph<'a>,
+}
+
+/// Prefill what the slot does not hold yet, then decode.
+fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, GenStats)> {
+    let Drive {
+        be,
+        c,
+        ec,
+        caps,
+        g,
+        token_embd,
+        ple,
+        prompt,
+        max_new,
+        mut on_token,
+        start,
+        req,
+        mut constraint,
+        mut logits_out,
+        mut h_out,
+        mut prefill_logits,
+        mut route,
+        route_ask,
+        moe_batched_ok,
+        gpu_embed,
+        gpu_ple,
+        hash_ids,
+        gemma,
+        e2b,
+        ne,
+        max_ctx,
+        kv_ring,
+        ring_ubatch,
+        k_fmt,
+        v_fmt,
+        kbufs,
+        vbufs,
+        cbufs,
+        wbufs,
+        rf_buf,
+        yff_buf,
+        hidden_buf,
+        pos_buf,
+        ipl_buf,
+        host_logits,
+        cached,
+        written_end,
+        delta_snapshot_refused,
+        mtp_delta_ckpt,
+        moe_promotion,
+        sampler,
+        mut rng,
+        mut penalties,
+        decode_feed,
+        logprobs,
+        gpu_argmax,
+        gpu_sample,
+        build,
+    } = cx;
     // ── drive ───────────────────────────────────────────────────────────────────────
     // The per-call decode IO buffers. These are `be.alloc`s, and on Vulkan an `alloc` zero-fills
     // through a one-shot command buffer — i.e. it RECORDS, so it needs the baton exactly like a
@@ -4483,11 +4703,11 @@ pub(crate) fn generate_dense_backend_bound(
                         c.n_layer,
                         rf_buf,
                         yff_buf,
-                        &kbufs[..],
-                        &vbufs[..],
-                        &cbufs[..],
+                        kbufs,
+                        vbufs,
+                        cbufs,
                         &step_bufs[..],
-                        &wbufs[..],
+                        wbufs,
                     );
                     debug_assert_eq!(
                         pf_h.logits.is_some(),
@@ -4662,14 +4882,8 @@ pub(crate) fn generate_dense_backend_bound(
             g.replay_only = true;
             let plan = be.compile(&g).map_err(|e| anyhow!("{e}"))?;
             let mut b = Bindings::new();
-            bind_step_input(
-                &mut b,
-                &h,
-                gpu_embed,
-                dec_ids_buf.as_ref(),
-                hidden_buf.as_ref(),
-            );
-            b.bind(h.positions, pos_buf.as_ref());
+            bind_step_input(&mut b, &h, gpu_embed, dec_ids_buf.as_ref(), hidden_buf);
+            b.bind(h.positions, pos_buf);
             if let (Some(pid), Some(ib)) = (h.pl_tok_in, &ipl_buf) {
                 b.bind(pid, ib.as_ref());
             }
@@ -4682,11 +4896,11 @@ pub(crate) fn generate_dense_backend_bound(
                 c.n_layer,
                 rf_buf,
                 yff_buf,
-                &kbufs[..],
-                &vbufs[..],
-                &cbufs[..],
+                kbufs,
+                vbufs,
+                cbufs,
                 &[],
-                &wbufs[..],
+                wbufs,
             );
             b.bind(
                 h.logits.expect("decode build has logits"),
@@ -4766,14 +4980,9 @@ pub(crate) fn generate_dense_backend_bound(
         && be.max_decode_chain() >= 2
     {
         let _gp = req.and_then(|r| r.gate_pass());
-        if let Err(e) = super::weights::snapshot_delta(
-            be,
-            c,
-            &kbufs[..],
-            &vbufs[..],
-            mtp_delta_ckpt,
-            decode_start,
-        ) {
+        if let Err(e) =
+            super::weights::snapshot_delta(be, c, kbufs, vbufs, mtp_delta_ckpt, decode_start)
+        {
             super::weights::invalidate_delta(mtp_delta_ckpt);
             *delta_snapshot_refused = true;
             tracing::warn!(
@@ -4841,7 +5050,7 @@ pub(crate) fn generate_dense_backend_bound(
                 let seed = cur[pos];
                 be.upload(dec_ids_buf.as_ref(), bytemuck::cast_slice(&[seed as i32]))
                     .map_err(|e| anyhow!("{e}"))?;
-                be.upload(pos_buf.as_ref(), bytemuck::cast_slice(&[pos as i32]))
+                be.upload(pos_buf, bytemuck::cast_slice(&[pos as i32]))
                     .map_err(|e| anyhow!("{e}"))?;
                 // GPU stochastic sampling: draw this chunk's `n` uniforms from a copy of the SAME
                 // xorshift stream the per-token path consumes (one per frontier token, in order;
@@ -4945,15 +5154,15 @@ pub(crate) fn generate_dense_backend_bound(
             // than allocating a throwaway `Vec<f32>` per token to copy it.
             let row = &token_embd.get()?[tok * ne..tok * ne + ne];
             if embed_scale == 1.0 {
-                be.upload(hidden_buf.as_ref(), bytemuck::cast_slice(row))
+                be.upload(hidden_buf, bytemuck::cast_slice(row))
                     .map_err(|e| anyhow!("{e}"))?;
             } else {
                 let emb: Vec<f32> = row.iter().map(|&x| x * embed_scale).collect();
-                be.upload(hidden_buf.as_ref(), bytemuck::cast_slice(&emb))
+                be.upload(hidden_buf, bytemuck::cast_slice(&emb))
                     .map_err(|e| anyhow!("{e}"))?;
             }
         }
-        be.upload(pos_buf.as_ref(), bytemuck::cast_slice(&[pos as i32]))
+        be.upload(pos_buf, bytemuck::cast_slice(&[pos as i32]))
             .map_err(|e| anyhow!("{e}"))?;
 
         // gemma4 E2B host ipl path: this token's per-layer TOKEN embedding row (gather+dequant
@@ -5030,14 +5239,8 @@ pub(crate) fn generate_dense_backend_bound(
             let plan = be.compile(&g).map_err(|e| anyhow!("{e}"))?;
             let step_bufs = upload_step_i32(be, &h)?;
             let mut b = Bindings::new();
-            bind_step_input(
-                &mut b,
-                &h,
-                gpu_embed,
-                dec_ids_buf.as_ref(),
-                hidden_buf.as_ref(),
-            );
-            b.bind(h.positions, pos_buf.as_ref());
+            bind_step_input(&mut b, &h, gpu_embed, dec_ids_buf.as_ref(), hidden_buf);
+            b.bind(h.positions, pos_buf);
             if let (Some(pid), Some(ib)) = (h.pl_tok_in, &ipl_buf) {
                 b.bind(pid, ib.as_ref());
             }
@@ -5050,11 +5253,11 @@ pub(crate) fn generate_dense_backend_bound(
                 c.n_layer,
                 rf_buf,
                 yff_buf,
-                &kbufs[..],
-                &vbufs[..],
-                &cbufs[..],
+                kbufs,
+                vbufs,
+                cbufs,
                 &step_bufs[..],
-                &wbufs[..],
+                wbufs,
             );
             b.bind(
                 h.logits.expect("decode build has logits"),
@@ -5361,34 +5564,6 @@ pub(crate) fn generate_dense_backend_bound(
         decode_chain_allowed: chain_allowed,
     };
     Ok((out, stats))
-}
-
-/// What every mixer's emit reads of the graph being built: the model, the batch, the tensors the
-/// mixers share, and the layer being emitted.
-#[derive(Clone, Copy)]
-struct MixerCtx<'a> {
-    c: &'a Config,
-    batch: usize,
-    start_pos: usize,
-    ne: usize,
-    nh: usize,
-    eps: f32,
-    hn: TensorId,
-    sub: TensorId,
-    q: TensorId,
-    q16: TensorId,
-    attn: TensorId,
-    positions: TensorId,
-    yarn_ff: Option<TensorId>,
-    k_cache: &'a [TensorId],
-    v_cache: &'a [TensorId],
-    l: usize,
-    mix_x: TensorId,
-    theta: f32,
-    mask: AttnMask,
-    hadamard: &'a Option<crate::hadamard::HadamardOps>,
-    hfold: &'a dyn Fn(Site) -> bool,
-    lfm_scratch: Option<(TensorId, TensorId, TensorId)>,
 }
 
 /// How a generation that ended on an EMPTY constrained step ended, as `(natural_stop,

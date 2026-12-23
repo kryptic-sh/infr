@@ -249,6 +249,10 @@ cargo test --release -p infr-vulkan -p infr-llama -- --include-ignored --test-th
 are much faster with `--release`. `--test-threads 1` keeps the GPU tests from
 contending for one device's memory.
 
+Dev and test builds keep line tables only: a backtrace names files and lines,
+but a debugger shows no variables. For those, build with
+`CARGO_PROFILE_DEV_DEBUG=full` set.
+
 Three ignored `infr-vulkan` library tests open more than one device (`multi.rs`,
 `pipeline.rs` and `adapter/adapter_tests/moe_paged_ep.rs` call
 `VulkanBackend::new_on` per index), so a run with `--include-ignored` touches

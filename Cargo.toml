@@ -136,6 +136,12 @@ redundant_pub_crate = "warn"
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-clippy"))'] }
 
+# Line tables only, in dev and in the test profile that inherits it: every test program links the
+# whole crate, and full debug info is most of its size. Backtraces still name files and lines. For
+# variables in a debugger, build once with `CARGO_PROFILE_DEV_DEBUG=full`.
+[profile.dev]
+debug = "line-tables-only"
+
 # `cargo test` builds dev (-O0); the CPU interpreter, GGUF dequant, and f16 conversions at -O0 are
 # 10-50x slower, which turns the locally-gated model tests (CI skips them — no GGUFs in its cache)
 # into minutes EACH. Optimize just the compute crates in dev; test binaries and the harness stay

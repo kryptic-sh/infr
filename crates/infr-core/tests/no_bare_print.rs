@@ -57,7 +57,7 @@ const REPORT_FILES: &[&str] = &[
 /// no `tracing` subscriber is installed. Exact paths, crate-relative — never a whole crate.
 const HARNESS_FILES: &[&str] = &[
     // The shared TEST harness: every caller of `SweepReport::assert_ok` is a `#[test]`.
-    "infr-testkit/src/lib.rs",
+    "infr-testkit/src/linear.rs",
     // Its settle, whose every caller is a GPU `#[test]`: the line names the figure it waited on.
     "infr-testkit/src/settle.rs",
     // The harness's synthetic-GGUF directory: one line when it falls back to the system temp

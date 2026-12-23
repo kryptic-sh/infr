@@ -4,10 +4,11 @@ use super::*;
 
 // ─── MoE expert-bank paging session (slice 2: wiring into the execution path) ─────────────────
 //
-// The pieces above are the block-agnostic host<->VRAM cache; everything below is the MoE-specific
-// glue: one [`GpuPager`] POOL per (expert role, per-expert byte size) pair, a table mapping a
-// bound weight BUFFER's identity to where its layer's expert bytes live (the mmap'd GGUF or the
-// pool's host tier), and the one persistent staging ring every pool's uploads share.
+// [`GpuPager`] in `pager/mod.rs` is the block-agnostic host<->VRAM cache; this module and
+// `pager/fill.rs` are the MoE-specific glue: one [`GpuPager`] POOL per (expert role, per-expert
+// byte size) pair, a table mapping a bound weight BUFFER's identity to where its layer's expert
+// bytes live (the mmap'd GGUF or the pool's host tier), and the one persistent staging ring every
+// pool's uploads share.
 //
 // Why (role, slot_bytes) pools and not one pager per role: the arena/LUT design requires every
 // block sharing an arena to have the SAME byte size (fixed slot offsets + a word-base LUT), and

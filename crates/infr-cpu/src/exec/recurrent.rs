@@ -1,0 +1,466 @@
+//! DeltaNet and the short and causal convolutions.
+
+use super::*;
+
+/// qwen35's `Op::Conv1dSilu`: [`causal_conv`] over the `[rows, channels]` input `xs`, then SiLU.
+/// Returns the output and leaves `st` holding the trailing `kk-1` rows of `xs`.
+#[allow(clippy::too_many_arguments)]
+fn conv1d_silu(
+    pool: &pool::SpinPool,
+    xs: &[f32],
+    ws: &[f32],
+    st: &mut [f32],
+    out: &mut [f32],
+    rr: usize,
+    cc: usize,
+    kk: usize,
+) {
+    causal_conv(
+        pool,
+        &PlainRows { xs, cc },
+        ws,
+        st,
+        out,
+        rr,
+        cc,
+        kk,
+        &|_, orow| math::silu_slice(orow),
+    );
+}
+
+/// LFM's gated short convolution (`Op::ShortConv`): for each row `t` of `bcx = [B | C | X]`
+/// (`[rows, 3·channels]`), `out[t] = C[t] ⊙ conv(B ⊙ X)[t]`, the conv being [`causal_conv`] with
+/// no activation. `st` holds the trailing `kk-1` rows of `B ⊙ X` and is advanced in place.
+///
+/// `B ⊙ X` is formed as each tap reads it rather than stored: a multiply per tap is cheaper than
+/// a separate pass writing a `[rows, channels]` intermediate, and the products are the same f32
+/// values either way, so the result is bit-identical to building `B ⊙ X` first.
+#[allow(clippy::too_many_arguments)]
+fn short_conv(
+    pool: &pool::SpinPool,
+    bcx: &[f32],
+    ws: &[f32],
+    st: &mut [f32],
+    out: &mut [f32],
+    rr: usize,
+    cc: usize,
+    kk: usize,
+) {
+    causal_conv(
+        pool,
+        &GatedRows { bcx, cc },
+        ws,
+        st,
+        out,
+        rr,
+        cc,
+        kk,
+        &|t, orow| {
+            let c = &bcx[t * 3 * cc + cc..t * 3 * cc + 2 * cc];
+            for (o, &cv) in orow.iter_mut().zip(c) {
+                *o *= cv;
+            }
+        },
+    );
+}
+
+/// The input sequence of a [`causal_conv`], read a row at a time.
+trait ConvRows: Sync {
+    /// `acc[ch] += row_r[ch] * w[ch]` for every channel.
+    fn madd(&self, r: usize, w: &[f32], acc: &mut [f32]);
+    /// `dst[ch] = row_r[ch]` for every channel.
+    fn copy_row(&self, r: usize, dst: &mut [f32]);
+}
+
+/// A `[rows, channels]` input read as is.
+struct PlainRows<'a> {
+    xs: &'a [f32],
+    cc: usize,
+}
+
+impl ConvRows for PlainRows<'_> {
+    fn madd(&self, r: usize, w: &[f32], acc: &mut [f32]) {
+        let x = &self.xs[r * self.cc..(r + 1) * self.cc];
+        for ((a, &xv), &wv) in acc.iter_mut().zip(x).zip(w) {
+            *a += xv * wv;
+        }
+    }
+
+    fn copy_row(&self, r: usize, dst: &mut [f32]) {
+        dst.copy_from_slice(&self.xs[r * self.cc..(r + 1) * self.cc]);
+    }
+}
+
+/// `B ⊙ X` of `[B | C | X]` rows, multiplied as it is read.
+struct GatedRows<'a> {
+    bcx: &'a [f32],
+    cc: usize,
+}
+
+impl GatedRows<'_> {
+    fn bx(&self, r: usize) -> (&[f32], &[f32]) {
+        let row = &self.bcx[r * 3 * self.cc..(r + 1) * 3 * self.cc];
+        (&row[..self.cc], &row[2 * self.cc..])
+    }
+}
+
+impl ConvRows for GatedRows<'_> {
+    fn madd(&self, r: usize, w: &[f32], acc: &mut [f32]) {
+        let (b, x) = self.bx(r);
+        for (((a, &bv), &xv), &wv) in acc.iter_mut().zip(b).zip(x).zip(w) {
+            *a += (bv * xv) * wv;
+        }
+    }
+
+    fn copy_row(&self, r: usize, dst: &mut [f32]) {
+        let (b, x) = self.bx(r);
+        for ((d, &bv), &xv) in dst.iter_mut().zip(b).zip(x) {
+            *d = bv * xv;
+        }
+    }
+}
+
+/// Depthwise causal conv with a fixed per-channel kernel `ws` (`[channels, kk]`) over the virtual
+/// sequence `[st ‖ input]`, where `st` is the rolling history of the last `kk-1` input rows carried
+/// across token batches: `out[t][ch] = Σ_{j<kk} virt[t+j][ch] · ws[ch·kk + j]`, then `post(t, row)`.
+/// Leaves `st` holding the trailing `kk-1` rows of the virtual sequence.
+///
+/// Every output row reads only the virtual sequence, so rows are independent and run across the
+/// pool. Each channel sums its taps from zero in ascending `j`, the order of a serial loop that
+/// shifts the history per token, so the two are bit-identical (the tests hold this against such a
+/// loop). The taps run as whole rows against a transposed kernel so the channel loop vectorizes.
+#[allow(clippy::too_many_arguments)]
+fn causal_conv<R: ConvRows>(
+    pool: &pool::SpinPool,
+    input: &R,
+    ws: &[f32],
+    st: &mut [f32],
+    out: &mut [f32],
+    rr: usize,
+    cc: usize,
+    kk: usize,
+    post: &(dyn Fn(usize, &mut [f32]) + Sync),
+) {
+    let km1 = kk - 1;
+    // `wt[j*cc + ch] = ws[ch*kk + j]`: tap `j` of every channel as one contiguous row.
+    let mut wt = vec![0f32; kk * cc];
+    for ch in 0..cc {
+        for j in 0..kk {
+            wt[j * cc + ch] = ws[ch * kk + j];
+        }
+    }
+    {
+        let hist: &[f32] = st;
+        // Chunk `out` by row (chunk == cc, so the chunk index is the row); grain of 4 matches the
+        // sibling row-parallel ops.
+        pool.for_chunks_mut(out, cc, 4, &|t, orow| {
+            orow.fill(0.0);
+            for (j, wj) in wt.chunks_exact(cc).enumerate() {
+                let i = t + j;
+                if i < km1 {
+                    let h = &hist[i * cc..(i + 1) * cc];
+                    for ((o, &hv), &w) in orow.iter_mut().zip(h).zip(wj) {
+                        *o += hv * w;
+                    }
+                } else {
+                    input.madd(i - km1, wj, orow);
+                }
+            }
+            post(t, orow);
+        });
+    }
+    // New history = the trailing `km1` virtual rows. Ascending `j` reads old rows at `j + rr > j`,
+    // which are not yet overwritten, so the shift runs in place.
+    for j in 0..km1 {
+        let i = rr + j;
+        if i < km1 {
+            st.copy_within(i * cc..(i + 1) * cc, j * cc);
+        } else {
+            input.copy_row(i - km1, &mut st[j * cc..(j + 1) * cc]);
+        }
+    }
+}
+
+/// Parallel DeltaNet scan: ONE pool task per value head. The outer token scan is inherently
+/// sequential (state S carries across tokens), but heads are fully independent — head `h` touches
+/// only its own state slice `st[h*kd*vd..]`, writes only its own output columns, and otherwise
+/// READS shared inputs (`kh_idx = h % nk` is a read index) — so the whole per-head t-scan runs as
+/// one task. Returns `out` [rows, nv*vd]; mutates `st` [nv, kd, vd] in place. Bit-identical to the
+/// old serial nest: per head the float ops (l2 norm, normalize, beta, softplus/decay, S*=decay,
+/// kv=kᵀS, delta, S+=k⊗delta, out=qᵀS) run in the SAME order — heads never interacted, so
+/// cross-head order never mattered, and `pool.for_chunks_mut` is pure scheduling.
+///
+/// Each task scans its head's state slice where it lies. (It used to scan a copy and a serial
+/// gather copied every head back: two copies of the whole state per call, which dominated a
+/// one-row decode call.)
+#[allow(clippy::too_many_arguments)]
+fn deltanet_scan(
+    pool: &pool::SpinPool,
+    qf: &[f32], // [rows, nk*kd]
+    kf: &[f32], // [rows, nk*kd]
+    vf: &[f32], // [rows, nv*vd]
+    bf: &[f32], // [rows, nv]
+    af: &[f32], // [rows, nv]
+    acoef: &[f32],
+    dtb: &[f32],
+    st: &mut [f32], // [nv, kd, vd]
+    rr: usize,
+    nv: usize,
+    nk: usize,
+    kd: usize,
+    vd: usize,
+    eps: f32,
+) -> Vec<f32> {
+    let qscale = 1.0 / (kd as f32).sqrt();
+    let l2 = |slice: &[f32]| -> f32 { (slice.iter().map(|x| x * x).sum::<f32>() + eps).sqrt() };
+    // Per-head outputs, [nv, rows, vd]: each head's rows contiguous, so a task owns one run.
+    let mut out_h = vec![0f32; nv * rr * vd];
+    // One work item per value head: its state slice [kd, vd] and its output run [rows, vd],
+    // disjoint from every other head's, so the pool hands each task exactly one.
+    let mut work: Vec<(&mut [f32], &mut [f32])> = st[..nv * kd * vd]
+        .chunks_mut(kd * vd)
+        .zip(out_h.chunks_mut(rr * vd))
+        .collect();
+    pool.for_chunks_mut(&mut work, 1, 1, &|h, item| {
+        let (sh, oh_all) = &mut item[0];
+        // GQA: q/k heads TILED to nv value heads → v-head h uses q/k head h % nk.
+        let kh_idx = h % nk;
+        // Sequential scan over the rows, carrying this head's state S across tokens.
+        for t in 0..rr {
+            let (qb, vb, bb) = (t * nk * kd, t * nv * vd, t * nv);
+            let mut qh = qf[qb + kh_idx * kd..qb + kh_idx * kd + kd].to_vec();
+            let mut kh = kf[qb + kh_idx * kd..qb + kh_idx * kd + kd].to_vec();
+            let vh = &vf[vb + h * vd..vb + h * vd + vd];
+            let qn = l2(&qh);
+            let kn = l2(&kh);
+            for x in qh.iter_mut() {
+                *x = *x / qn * qscale;
+            }
+            for x in kh.iter_mut() {
+                *x /= kn;
+            }
+            let beta = math::sigmoid(bf[bb + h]);
+            // softplus(a + dt_bias), then g = a_coef * softplus (≤ 0); decay = exp(g).
+            let sp = math::softplus(af[bb + h] + dtb[h]);
+            let decay = math::exp(acoef[h] * sp);
+            for x in sh.iter_mut() {
+                *x *= decay;
+            }
+            // kv = kᵀS  [vd]
+            let mut kv = vec![0f32; vd];
+            for kk in 0..kd {
+                let kkv = kh[kk];
+                let row = &sh[kk * vd..kk * vd + vd];
+                for d in 0..vd {
+                    kv[d] += kkv * row[d];
+                }
+            }
+            // delta = (v - kv)*beta ; S += k ⊗ delta
+            let delta: Vec<f32> = (0..vd).map(|d| (vh[d] - kv[d]) * beta).collect();
+            for kk in 0..kd {
+                let kkv = kh[kk];
+                let row = &mut sh[kk * vd..kk * vd + vd];
+                for d in 0..vd {
+                    row[d] += kkv * delta[d];
+                }
+            }
+            // out = qᵀS  [vd]
+            let oh = &mut oh_all[t * vd..t * vd + vd];
+            for kk in 0..kd {
+                let qv = qh[kk];
+                let row = &sh[kk * vd..kk * vd + vd];
+                for d in 0..vd {
+                    oh[d] += qv * row[d];
+                }
+            }
+        }
+    });
+    drop(work);
+    if rr == 1 {
+        // [nv, 1, vd] is already [1, nv*vd].
+        return out_h;
+    }
+    // Scatter each head's rows into the [rows, nv*vd] layout.
+    let mut out = vec![0f32; rr * nv * vd];
+    for h in 0..nv {
+        for t in 0..rr {
+            let dst = t * nv * vd + h * vd;
+            let src = (h * rr + t) * vd;
+            out[dst..dst + vd].copy_from_slice(&out_h[src..src + vd]);
+        }
+    }
+    out
+}
+
+impl CpuBackend {
+    pub(super) fn op_conv1d_silu(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx {
+            g,
+            bindings,
+            vals,
+            rc,
+            ..
+        } = cx;
+        let weight = self.weight_reader(g, bindings);
+        let Op::Conv1dSilu {
+            x,
+            weight: w,
+            state,
+            dst,
+            rows,
+            channels,
+            kernel,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::Conv1dSilu` here")
+        };
+        let (rr, cc, kk) = (rows as usize, channels as usize, kernel as usize);
+        let ws = weight(w); // [channels, kernel] row-major (per-channel kernel)
+        debug_assert_ne!(x, state, "Conv1dSilu reads its own history as input");
+        // Taken out for the call so the history can be written while `x` is read.
+        let mut st = std::mem::take(&mut vals[state.0 as usize]);
+        let mut out = rc.for_overwrite(rr * cc);
+        let xs = &vals[x.0 as usize]; // [rows, channels]
+        conv1d_silu(self.pool(), xs, &ws, &mut st, &mut out, rr, cc, kk);
+        vals[state.0 as usize] = st;
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
+
+    pub(super) fn op_short_conv(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx {
+            g,
+            bindings,
+            vals,
+            rc,
+            ..
+        } = cx;
+        let weight = self.weight_reader(g, bindings);
+        let Op::ShortConv {
+            bcx,
+            weight: w,
+            state,
+            dst,
+            rows,
+            channels,
+            kernel,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::ShortConv` here")
+        };
+        let (rr, cc, kk) = (rows as usize, channels as usize, kernel as usize);
+        let ws = weight(w); // [channels, kernel]
+        debug_assert_ne!(bcx, state, "ShortConv reads its own history as input");
+        // Taken out for the call so the history can be written while `bcx` is read.
+        let mut st = std::mem::take(&mut vals[state.0 as usize]);
+        let mut out = rc.for_overwrite(rr * cc);
+        short_conv(
+            self.pool(),
+            &vals[bcx.0 as usize],
+            &ws,
+            &mut st,
+            &mut out,
+            rr,
+            cc,
+            kk,
+        );
+        vals[state.0 as usize] = st;
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
+
+    pub(super) fn op_delta_net(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx {
+            g,
+            bindings,
+            vals,
+            rc,
+            ..
+        } = cx;
+        let weight = self.weight_reader(g, bindings);
+        let Op::DeltaNet {
+            q,
+            k,
+            v,
+            b,
+            a,
+            a_coef,
+            dt_bias,
+            state,
+            dst,
+            rows,
+            n_vhead,
+            n_khead,
+            head_k,
+            head_v,
+            eps,
+            src_stride,
+            ..
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::DeltaNet` here")
+        };
+        let (rr, nv, nk, kd, vd) = (
+            rows as usize,
+            n_vhead as usize,
+            n_khead as usize,
+            head_k as usize,
+            head_v as usize,
+        );
+        let qf_raw = vals[q.0 as usize].clone();
+        let src_stride = src_stride as usize;
+        // For strided DeltaNet, q/k/v share one buffer; extract packed arrays. Only
+        // `qf_raw` is read on that path — defer the k/v clones to the non-strided branch
+        // that actually consumes them.
+        let (qf, kf, vf) = if src_stride > 0 {
+            let mut qv = vec![0f32; rr * nk * kd];
+            let mut kv = vec![0f32; rr * nk * kd];
+            let mut vv = vec![0f32; rr * nv * vd];
+            for t in 0..rr {
+                let row = t * src_stride;
+                qv[t * nk * kd..(t + 1) * nk * kd].copy_from_slice(&qf_raw[row..row + nk * kd]);
+                kv[t * nk * kd..(t + 1) * nk * kd]
+                    .copy_from_slice(&qf_raw[row + nk * kd..row + 2 * nk * kd]);
+                vv[t * nv * vd..(t + 1) * nv * vd]
+                    .copy_from_slice(&qf_raw[row + 2 * nk * kd..row + 2 * nk * kd + nv * vd]);
+            }
+            (qv, kv, vv)
+        } else {
+            let kf_raw = vals[k.0 as usize].clone();
+            let vf_raw = vals[v.0 as usize].clone();
+            (qf_raw, kf_raw, vf_raw)
+        };
+        // [rows, nk*kd], [rows, nk*kd], [rows, nv*vd]
+        let bf = vals[b.0 as usize].clone(); // [rows, nv]
+        let af = vals[a.0 as usize].clone();
+        let acoef = weight(a_coef);
+        let dtb = weight(dt_bias);
+        let st = &mut vals[state.0 as usize]; // [nv, kd, vd]
+                                              // The token scan is inherently sequential (state S carries across tokens), but
+                                              // value heads are fully independent — parallelize the per-head t-scan (see
+                                              // `deltanet_scan`). Bit-identical to the old serial nest: same float ops, order.
+        let out = deltanet_scan(
+            self.pool(),
+            &qf,
+            &kf,
+            &vf,
+            &bf,
+            &af,
+            &acoef,
+            &dtb,
+            st,
+            rr,
+            nv,
+            nk,
+            kd,
+            vd,
+            eps,
+        );
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "recurrent_tests.rs"]
+mod tests;

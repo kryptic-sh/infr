@@ -82,10 +82,10 @@ DeepSeek status and what each stage is verified against:
 Fine-tunes on any of these backbones run unchanged. **Ornith-1.0**
 (DeepReinforce.AI agentic-coding) validated 2026-07-09 — the 9B rides `qwen35`
 and the 35B rides `qwen35moe` with no code changes
-(`infr run deepreinforce-ai/Ornith-1.0-9B-GGUF:Q4_K_M "..."`).
-**Ternary-Bonsai** (Prism ML, weights trained to {-1, 0, +1}, `qwen3`) runs from
-the Prism `Q2_0_g64` files read here (the 1.7B and the 8B), which declare YaRN
-rope scaling; infr applies it, as llama.cpp does. They use llama.cpp's **Q2_0**
+(`infr run ornith-ai/Ornith-1.0-9B-GGUF:Q4_K_M "..."`). **Ternary-Bonsai**
+(Prism ML, weights trained to {-1, 0, +1}, `qwen3`) runs from the Prism
+`Q2_0_g64` files read here (the 1.7B and the 8B), which declare YaRN rope
+scaling; infr applies it, as llama.cpp does. They use llama.cpp's **Q2_0**
 weight dtype (2.25 bpw, GGML type 42; native in-shader dequant + dp4a mmq on the
 GPU; numbers in [`docs/perf/results.md`](docs/perf/results.md)). The 4B and the
 TQ2_0 repack (`superkaiii/Ternary-Bonsai-4B-GGUF`) were not read for this.

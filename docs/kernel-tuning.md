@@ -540,9 +540,9 @@ sections above and below. The decision they leave open and what was not verified
 
 **S6 done (PR 121, branch `fix/pr121-q4k-meta`, 2026-11-28).** The fork's packed
 Q4_K header load landed as PR 121 and is the tuning parameter
-`mmv_mrow.q4k_packed_meta`: off by default, on through two table rows for AMD
-RDNA2 integrated GPUs (the AMD Windows driver, measured here, and RADV, the
-contributor's measurement). The output is bit-identical
+`mmv_mrow.q4k_packed_meta`, on by default on every Vulkan device. It was
+measured first on AMD RDNA2 integrated GPUs (the AMD Windows driver, measured
+here, and RADV, the contributor's measurement). The output is bit-identical
 (`packed_metadata_matches_scalar_exact` on both GPUs here, and identical
 tolerance rows on and off); tg128 on both GPUs is in
 [`perf/vulkan-q4k-packed-meta.md`](perf/vulkan-q4k-packed-meta.md). What it left

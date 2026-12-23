@@ -2057,6 +2057,52 @@ pending".
   upstream (architectures, GGUF metadata keys, tokenizer or chat-template
   handling, sampling) and support each one, or record here why not.
 
+### B-BITNET-B158-ACTIVATION — `bitnet-b1.58` runs its FFN with SiLU (2026-12-24)
+
+**Tag:** bitnet · correctness · **Waits for:** the refactor landing
+
+infr treats `bitnet` and `bitnet-b1.58` as one architecture (`is_bitnet` and the
+doc of `BITNET_B158` in `crates/infr-llama/src/arch.rs`) and runs the FFN with
+SiLU (`act` in `crates/infr-llama/src/seam/runner/setup.rs`). The llama.cpp fork
+Microsoft's files are made for uses a gated squared ReLU for `bitnet-b1.58`
+(`build_bitnet_158`, `LLM_FFN_RELU_SQR`), and the model's `config.json` says
+`hidden_act: relu2`.
+
+- **Evidence.** Last-position logits of infr on
+  `microsoft/bitnet-b1.58-2B-4T-gguf` (`i2_s`) on the CPU at 6, 64 and 512
+  tokens, against transformers 5.27.1's BitNet (float32,
+  `microsoft/bitnet-b1.58-2B-4T` at `04c3b9ad`): with SiLU the cosine is -0.478,
+  -0.029 and -0.638. With squared ReLU in a throwaway build infr matches the
+  reference without its 8-bit input rounding at 0.9999973, 0.9999612 and
+  0.9999980, so the rest of the graph is right on the CPU. "The capital of
+  France is" then completes " Paris. Paris is a city". Not run: a GPU.
+- **Other architectures.** Every other one in `arch::ALL` agrees with llama.cpp
+  `d8c5a344f` on the FFN activation, except that `diffusion-gemma` has no file
+  there and is not checked.
+- **What it takes.** An `Activation` variant on CPU, Vulkan and Metal with a
+  decision at every match; the two architectures kept apart; and
+  `cpu_backend/bitnet.rs` moved from an individual's upload to Microsoft's file.
+- **Also open.** With that file's own chat template, which ends the prompt with
+  the end-of-text token, `infr run` replies without regard to the question. Not
+  looked into.
+
+### B-BITNET-INPUT-ROUNDING — BitNet's linear inputs are not rounded to 8 bits (2026-12-24)
+
+**Tag:** bitnet · accuracy defect, to close · **Next:** right after the refactor
+lands
+
+The published model rounds the input of every ternary linear layer to 8 bits per
+token, scaled by that token's largest absolute value (`ActQuant` in
+transformers' `integrations/bitnet.py`), because it was trained that way. infr
+uses float inputs.
+
+- **Evidence.** With the right activation (B-BITNET-B158-ACTIVATION), against
+  the published reference at 6, 64 and 512 tokens: cosine 0.99514, 0.93350 and
+  0.99981, largest logit differences 0.90, 1.47 and 0.56. The top token agrees
+  in all three.
+- **What it takes.** The rounding before each BitNet linear on CPU, Vulkan and
+  Metal, measured for speed as well.
+
 ### B-BITNET-TL2-ID-CLASH — BitNet's `TL2` shares type id 42 with `Q2_0` (2026-12-06)
 
 **Kind:** considered, not fixed. BitNet's ggml (the llama.cpp microsoft/BitNet
@@ -8809,11 +8855,10 @@ percentage — done 2026-11-25"). Left:
 - **The ladder covers single-slot, auto-sized sessions only** (read in code, not
   run). `vulkan_slot_ctx` with more than one slot, or with a percentage, divides
   the fit by the slot count and floors it at `MIN_SESSION_CTX` without
-  `post_load_ctx`: no q8_0 rung, no refusal, and `kv.overflow` is not read
-  before the load, so a slot opens at the minimum whether or not it fits. An
-  explicit token count with N slots does go through the ladder
-  (`fit_explicit_ctx` with `n_slots`), and under `kv.overflow` the forks spill
-  past the one reserve the backend holds
+  `post_load_ctx`: no refusal, and `kv.overflow` is not read before the load, so
+  a slot opens at the minimum whether or not it fits. An explicit token count
+  with N slots does go through the ladder (`fit_explicit_ctx` with `n_slots`),
+  and under `kv.overflow` the forks spill past the one reserve the backend holds
   (`overflow_spills_a_second_slot_past_the_reserve`, RX 7900 XTX).
 - **Some refusals come at the first generation, not at session open.** The
   streaming-floor refusal is before any weight is uploaded (dense placement runs
@@ -8852,12 +8897,13 @@ percentage — done 2026-11-25"). Left:
   generation part of the weights' host tier is touched and visible to the host
   probe, and `host_tier_bytes` still counts all of it (doc of
   `PlacementPins::host_tier_bytes`). Conservative; traced in code, not run.
-- **The spill at the minimum keeps the session's own format.** An auto-sized
-  window below the minimum in both formats spills f16 (`clamp_rung` tries q8_0
-  only for a whole fit), so more of it goes to system RAM than a q8_0 cache
-  would send. Measured 2026-11-25, Qwen3-0.6B at 1188 MiB of room on the RX 7900
-  XTX: 31 MB of the f16 minimum in VRAM, 86 MB in system RAM. Worth deciding
-  together with S3's "more memory can give fewer tokens" (B-PRELOAD-CLAMP).
+- **The spill at the minimum keeps the session's own format.**
+  `seam::post_load_ctx` never lowers the KV format (only a user-set
+  `INFR_KV_TYPE_K/V` or `kv.type_k` / `kv.type_v` makes it q8_0), so an
+  auto-sized window below the minimum spills f16, and more of it goes to system
+  RAM than a q8_0 cache would send. Measured 2026-11-25, Qwen3-0.6B at 1188 MiB
+  of room on the RX 7900 XTX: 31 MB of the f16 minimum in VRAM, 86 MB in system
+  RAM. Worth deciding whether that minimum should be q8_0.
 - **Multi-device sessions and MoE.** The multi-device wrappers (`tp`, `ep`,
   `pipeline`) return `None` from `Backend::memory` (no spill reserve, no room),
   so under `kv.overflow` their KV still fills each device to the guard. MoE

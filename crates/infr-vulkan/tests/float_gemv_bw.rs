@@ -31,6 +31,19 @@ fn bench(
     infr_testkit::bench::gbps(wbytes, best)
 }
 
+/// The largest `|got - want| / (|want| + 1e-3)`, NaN where any output is.
+fn max_rel(got: &[f32], want: &[f32]) -> f32 {
+    got.iter()
+        .zip(want)
+        .map(|(a, b)| (a - b).abs() / (b.abs() + 1e-3))
+        .fold(0f32, infr_testkit::nan_max)
+}
+
+#[test]
+fn a_nan_output_is_the_worst_relative_error() {
+    assert!(max_rel(&[1.0, f32::NAN, 2.0], &[1.0, 1.0, 2.0]).is_nan());
+}
+
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn float_gemv_bw() {
@@ -84,11 +97,7 @@ fn float_gemv_bw() {
                 let mut got = vec![0f32; out_f];
                 be.download(y.as_ref(), bytemuck::cast_slice_mut(&mut got))
                     .unwrap();
-                let maxrel = got
-                    .iter()
-                    .zip(&want)
-                    .map(|(a, b)| (a - b).abs() / (b.abs() + 1e-3))
-                    .fold(0f32, infr_testkit::nan_max);
+                let maxrel = max_rel(&got, &want);
                 assert!(maxrel < 1e-3, "{label} tpo 2^{lg}: maxrel {maxrel}");
                 let g = bench(&be, wbytes, &ws, REPS, |rec, w| {
                     rec.linear_f32_mo_at(addr(w), x.as_ref(), y.as_ref(), in_f, out_f, lg)

@@ -802,6 +802,11 @@ fn main() -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `got` is within the benches' tolerance of `want`. A NaN is not.
+fn within(got: f32, want: f32) -> bool {
+    (got - want).abs() < 1e-2
+}
+
 /// Bench 1: single 16x16x16 tile, one workgroup. Isolates raw epilogue op latency.
 fn run_single_tile(ctx: &VkCtx, failed: &mut bool) -> Result<(), String> {
     // Data: same "baseline" packing as coopmat_int8_test (A row-major, B column-major, small
@@ -859,17 +864,13 @@ fn run_single_tile(ctx: &VkCtx, failed: &mut bool) -> Result<(), String> {
     let c_coopmat2 = as_f32(&out_coopmat2);
     let c_v1 = as_f32(&out_v1);
 
-    let close = |v: &[f32]| {
-        v.iter()
-            .zip(cpu_c.iter())
-            .all(|(gv, rv)| (*gv - *rv).abs() < 1e-2)
-    };
+    let close = |v: &[f32]| v.iter().zip(cpu_c.iter()).all(|(gv, rv)| within(*gv, *rv));
     let correct_coopmat2 = close(&c_coopmat2);
     let correct_v1 = close(&c_v1);
     let agree = c_coopmat2
         .iter()
         .zip(c_v1.iter())
-        .all(|(x, y)| (*x - *y).abs() < 1e-2);
+        .all(|(x, y)| within(*x, *y));
 
     println!(
         "SINGLE-TILE 16x16x16: coopmat2_correct={correct_coopmat2} v1_correct={correct_v1} \
@@ -976,7 +977,7 @@ fn run_full_gemm(ctx: &VkCtx, failed: &mut bool) -> Result<(), String> {
     let agree = c_coopmat2
         .iter()
         .zip(c_v1.iter())
-        .all(|(x, y)| (*x - *y).abs() < 1e-2);
+        .all(|(x, y)| within(*x, *y));
     // CPU spot-check on a deterministic sample of coords (computing all M·N on CPU is ~2 G MACs).
     let mut correct_coopmat2 = true;
     let mut correct_v1 = true;
@@ -989,10 +990,10 @@ fn run_full_gemm(ctx: &VkCtx, failed: &mut bool) -> Result<(), String> {
         while ni < n {
             let want = cpu_full_elem(mi, ni, k);
             let idx = mi * n + ni;
-            if (c_coopmat2[idx] - want).abs() >= 1e-2 {
+            if !within(c_coopmat2[idx], want) {
                 correct_coopmat2 = false;
             }
-            if (c_v1[idx] - want).abs() >= 1e-2 {
+            if !within(c_v1[idx], want) {
                 correct_v1 = false;
             }
             checked += 1;

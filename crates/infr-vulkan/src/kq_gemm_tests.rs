@@ -581,6 +581,33 @@ mod tests {
         }
     }
 
+    /// How much closer to the exact dot the two-code GEMM must come than the one-code one.
+    /// The second code's step is the first's over `QUANT_Q8_LO_DIV` (254), so each element's
+    /// rounding error shrinks by that much; the worst output of each side is a different
+    /// output with its own mix of signs and weight values, so the ratio of the two worsts
+    /// scatters around it (145 to 346 over the formats here). The bound asks for 254 / 2.54:
+    /// a defect that drops the second code, its sum or its scale measures a gain of 1 to 38.
+    const LO_GAIN: f64 = 100.0;
+
+    /// Whether the two-code error `two` fails to come [`LO_GAIN`] times closer to the exact dot than
+    /// the one-code error `one`. A NaN error misses.
+    fn two_codes_miss(one: f64, two: f64) -> bool {
+        one.is_nan() || two.is_nan() || two * LO_GAIN > one
+    }
+
+    /// The largest of `errs`, NaN where any is.
+    fn worst_of(errs: impl Iterator<Item = f64>) -> f64 {
+        errs.fold(0f64, infr_testkit::nan_max64)
+    }
+
+    #[test]
+    fn a_nan_error_is_the_worst_and_a_miss() {
+        assert!(worst_of([0.5, f64::NAN, 0.25].into_iter()).is_nan());
+        assert!(two_codes_miss(f64::NAN, 0.0));
+        assert!(two_codes_miss(1.0, f64::NAN));
+        assert!(!two_codes_miss(1.0, 1.0 / (2.0 * LO_GAIN)));
+    }
+
     /// The two-code activations (`quant_q8.comp`'s `-DLO`, the tuning parameter `gemm.mmq_lo`)
     /// through the non-coopmat tier's GEMMs: the first code's scale is the plain quantizer's
     /// rounded up to a value f16 holds; each plain GEMM pass (the first code, then the second)
@@ -600,13 +627,6 @@ mod tests {
             eprintln!("two_code_gemms_match_the_exact_dot: no int8 dot here — skipped");
             return;
         }
-        /// How much closer to the exact dot the two-code GEMM must come than the one-code one.
-        /// The second code's step is the first's over `QUANT_Q8_LO_DIV` (254), so each element's
-        /// rounding error shrinks by that much; the worst output of each side is a different
-        /// output with its own mix of signs and weight values, so the ratio of the two worsts
-        /// scatters around it (145 to 346 over the formats here). The bound asks for 254 / 2.54:
-        /// a defect that drops the second code, its sum or its scale measures a gain of 1 to 38.
-        const LO_GAIN: f64 = 100.0;
         /// How close each GEMM must come to its own f64 decomposition, over the term sum.
         const DEC_TOL: f64 = 1e-6;
         let x = two_code_rows();
@@ -813,8 +833,7 @@ mod tests {
                     "{dt:?} {kind}: worst error / |term| sum against the exact dot: one code {err_one:e}, two codes {err_two:e}, gain {:.0}; decomposition {worst_dec:e}",
                     err_one / err_two
                 );
-                // A NaN error fails too: it compares false with any bound.
-                if err_one.is_nan() || err_two.is_nan() || err_two * LO_GAIN > err_one {
+                if two_codes_miss(err_one, err_two) {
                     misses.push(format!(
                         "{dt:?} {kind}: two codes {err_two:e} not {LO_GAIN}x closer than one ({err_one:e})"
                     ));
@@ -983,17 +1002,15 @@ mod tests {
         // scale the GEMM reads (65504); against amax / 127 itself they come about 4 times closer
         // than one code, not 10.
         let worst = |got: &[f32]| {
-            (0..N)
-                .map(|o| {
-                    let (mut exact, mut mag) = (0f64, 0f64);
-                    for k in 0..K {
-                        let t = x[k] as f64 * w_host[o * K + k] as f64;
-                        exact += t;
-                        mag += t.abs();
-                    }
-                    (got[o] as f64 - exact).abs() / mag
-                })
-                .fold(0f64, infr_testkit::nan_max64)
+            worst_of((0..N).map(|o| {
+                let (mut exact, mut mag) = (0f64, 0f64);
+                for k in 0..K {
+                    let t = x[k] as f64 * w_host[o * K + k] as f64;
+                    exact += t;
+                    mag += t.abs();
+                }
+                (got[o] as f64 - exact).abs() / mag
+            }))
         };
         let (e1, e2) = (worst(&one[..N]), worst(&two[..N]));
         eprintln!("row 0: worst error / term sum, one code {e1:e}, two codes {e2:e}");

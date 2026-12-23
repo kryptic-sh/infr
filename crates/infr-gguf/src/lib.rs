@@ -132,24 +132,17 @@ impl Gguf {
     /// UNENFORCED INVARIANT: nothing else may write to or truncate the file while this `Mmap` is
     /// live. A file-backed mapping is not immutable memory — another process editing the file
     /// mutates the bytes under the `&[u8]` slices `tensor_bytes` hands out, which is a data race
-    /// on memory Rust believes is frozen, and truncating it turns a resident page into `SIGBUS`.
-    /// The `SAFETY` note in `map_file` is a claim about the environment, not a guarantee this code
-    /// makes.
+    /// on memory Rust believes is frozen. On Unix, truncating it also turns the next touch of a
+    /// lost page into `SIGBUS`; Windows refuses the truncation while the mapping is live. The
+    /// `SAFETY` note in `map_file` says what limits this. [`watch::WeightWatch`] notices a change
+    /// where its callers check it; it prevents none.
     ///
-    /// TODO: hold an exclusive advisory lock on the fd for the mapping's whole lifetime — i.e.
-    /// keep the `File` in the struct, `flock(LOCK_EX | LOCK_NB)` (Windows: `LockFileEx` with
-    /// `LOCKFILE_EXCLUSIVE_LOCK`) at open, and drop it with the mapping — so a concurrent writer
-    /// is refused rather than trusted. Two things to settle before doing it: advisory locks bind
-    /// only cooperating processes (`flock` does not stop a writer that never asks for the lock,
-    /// so this narrows the window rather than closing it), and taking a lock EXCLUSIVE would stop
-    /// two `infr` processes from sharing one model, which is a normal thing to want and the
-    /// reason a shared lock is probably the right call for readers.
-    ///
-    /// Copying the file into an anonymous mapping DOES close the hole, and was tried — it is not
-    /// affordable. Measured on a 16 GiB Qwen3.6-27B with a warm page cache: warm load 1.87 s →
-    /// 10.5 s, and 14 GiB of evictable page cache became 20.2 GiB of anonymous RSS. Weights that
-    /// the kernel could previously reclaim under pressure become swap-only, so a model larger
-    /// than RAM stops being merely slow and starts being unrunnable.
+    /// No prevention is in use. An advisory lock binds only writers that ask for one, and `cp`
+    /// over the file does not. A share mode that leaves out writing would refuse writers, on
+    /// Windows only; the file is opened sharing it. A private anonymous copy does close the hole,
+    /// but it turns evictable page cache into memory the OS can only swap, so a model that nearly
+    /// fills RAM stops being runnable. `docs/internals/disk-streaming.md` has the lock and the
+    /// copy.
     ///
     /// # Shard sets
     /// A model written by llama.cpp's `gguf-split` is N files, each a complete GGUF carrying part

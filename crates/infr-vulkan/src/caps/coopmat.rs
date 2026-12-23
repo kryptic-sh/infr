@@ -21,7 +21,7 @@ use super::*;
 /// unit-testable with synthetic property lists. The caller filters the list through
 /// [`coopmat_shape_trusted`] FIRST, so a shape this driver may not be believed about never reaches
 /// the preference order.
-pub(crate) fn select_coopmat_shape(
+pub fn select_coopmat_shape(
     shapes: impl IntoIterator<Item = (u32, u32, u32)>,
     allow_8x8x16: bool,
 ) -> Option<(u32, u32, u32)> {
@@ -44,7 +44,7 @@ pub(crate) fn select_coopmat_shape(
 /// The probe calls it twice: once with `gemm_cm8 = false` for the tuning facts (`matrix_units`,
 /// which only a 16x16x16 tile sets, so the opt-in cannot move it), then with the resolved
 /// parameter for the tile the device is created with.
-pub(crate) fn select_f16_coopmat_shape(
+pub fn select_f16_coopmat_shape(
     trusted_f16_shapes: impl IntoIterator<Item = (u32, u32, u32)>,
     gemm_cm8: bool,
     usable: bool,
@@ -57,17 +57,17 @@ pub(crate) fn select_f16_coopmat_shape(
 
 /// Extension-added `VkComponentTypeKHR` raw values (ash 0.38 predates these variants, so match by
 /// raw `i32`). All core types are `0..=10`; these are the KHR-standard extension values.
-pub(crate) const CT_E4M3: i32 = 1_000_491_002; // VK_COMPONENT_TYPE_FLOAT8_E4M3_EXT
+pub const CT_E4M3: i32 = 1_000_491_002; // VK_COMPONENT_TYPE_FLOAT8_E4M3_EXT
 #[cfg(test)]
-pub(crate) const CT_E5M2: i32 = 1_000_491_003; // VK_COMPONENT_TYPE_FLOAT8_E5M2_EXT
-pub(crate) const CT_BF16: i32 = 1_000_141_000; // VK_COMPONENT_TYPE_BFLOAT16_KHR
-pub(crate) const CT_E2M1: i32 = 1_000_672_002; // VK_COMPONENT_TYPE_FLOAT4_E2M1_EXT
+pub const CT_E5M2: i32 = 1_000_491_003; // VK_COMPONENT_TYPE_FLOAT8_E5M2_EXT
+pub const CT_BF16: i32 = 1_000_141_000; // VK_COMPONENT_TYPE_BFLOAT16_KHR
+pub const CT_E2M1: i32 = 1_000_672_002; // VK_COMPONENT_TYPE_FLOAT4_E2M1_EXT
 
 /// Pick the 16x16x16 fp8 E4M3 cooperative-matrix tile from trusted `(M, N, K, a_raw, b_raw)`
 /// configs. `native_gemm_f8cm_q8_0.comp` declares `floate4m3_t` A and B operands, so E5M2-only
 /// (or mixed E4M3/E5M2) configs are rejected rather than advertising a tier whose shader would
 /// fail pipeline creation.
-pub(crate) fn select_coopmat_f8_shape(
+pub fn select_coopmat_f8_shape(
     configs: impl IntoIterator<Item = (u32, u32, u32, i32, i32)>,
 ) -> Option<(u32, u32, u32)> {
     select_coopmat_shape(
@@ -86,7 +86,7 @@ pub(crate) fn select_coopmat_f8_shape(
 ///
 /// Prefers [`COOPMAT_TILE_16`] (16x16x16) when advertised; otherwise returns the first trusted
 /// non-zero matching tile (FP4 hardware tiles commonly use wider K, e.g. 16x16x32 or 16x16x64).
-pub(crate) fn select_coopmat_f4_shape(
+pub fn select_coopmat_f4_shape(
     configs: impl IntoIterator<
         Item = (
             u32,
@@ -126,7 +126,7 @@ pub(crate) fn select_coopmat_f4_shape(
 /// One `VkCooperativeVectorPropertiesNV` entry: `(inputType, inputInterpretation,
 /// matrixInterpretation, biasInterpretation, resultType)`. `transpose` is left out: the coopvec
 /// GEMVs multiply untransposed.
-pub(crate) type CoopvecCombo = (
+pub type CoopvecCombo = (
     vk::ComponentTypeKHR,
     vk::ComponentTypeKHR,
     vk::ComponentTypeKHR,
@@ -138,7 +138,7 @@ pub(crate) type CoopvecCombo = (
 /// use: FLOAT16 input interpreted as FLOAT16, a FLOAT16 matrix and a FLOAT32 result
 /// (VUID-RuntimeSpirv-OpCooperativeVectorMatrixMulNV-10089 / -10095). The bias interpretation is
 /// not checked: `coopVecMatMulNV` takes no bias.
-pub(crate) fn coopvec_f16_f32_supported(combos: impl IntoIterator<Item = CoopvecCombo>) -> bool {
+pub fn coopvec_f16_f32_supported(combos: impl IntoIterator<Item = CoopvecCombo>) -> bool {
     use vk::ComponentTypeKHR as Ct;
     combos
         .into_iter()
@@ -158,7 +158,7 @@ pub(crate) fn coopvec_f16_f32_supported(combos: impl IntoIterator<Item = Coopvec
 /// new hardware run with no code. This is the one narrow exception, because capability-first
 /// assumes the device tells the truth and llama.cpp has documented two drivers that do not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CoopmatTrust {
+pub enum CoopmatTrust {
     /// Believe the enumeration — every shape the device listed is usable. Every device except the
     /// two cases below.
     Enumerated,
@@ -196,7 +196,7 @@ pub(crate) enum CoopmatTrust {
 /// believed too. The AMD rule needs a POSITIVE identification of a lying driver, and ash's
 /// `DriverId::default()` is `AMD_PROPRIETARY` — so treating "unreported" as a driver id would
 /// refuse coopmat on every device whose driver skipped the field.
-pub(crate) fn coopmat_trust(p: &DeviceProbe, arch: DeviceArch) -> CoopmatTrust {
+pub fn coopmat_trust(p: &DeviceProbe, arch: DeviceArch) -> CoopmatTrust {
     match p.vendor_id {
         VENDOR_INTEL => {
             let allowed = arch == DeviceArch::IntelXe2
@@ -237,7 +237,7 @@ pub(crate) fn coopmat_trust(p: &DeviceProbe, arch: DeviceArch) -> CoopmatTrust {
 
 /// Whether `shape` may be selected under `trust` — the filter the enumerated shape list goes
 /// through before [`select_coopmat_shape`] applies its preference order.
-pub(crate) fn coopmat_shape_trusted(trust: CoopmatTrust, shape: (u32, u32, u32)) -> bool {
+pub fn coopmat_shape_trusted(trust: CoopmatTrust, shape: (u32, u32, u32)) -> bool {
     match trust {
         CoopmatTrust::Enumerated => true,
         CoopmatTrust::Tile8Only(_) => shape == COOPMAT_TILE_8,

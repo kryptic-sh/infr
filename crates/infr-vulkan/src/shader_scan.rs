@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// What a preprocessed shader multiplies on.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Scan {
+pub struct Scan {
     /// The units the scan can tell apart that the shader uses, each once, in a fixed order. A
     /// kernel of plain multiply-adds, or one with no arithmetic of interest, has none: the scan
     /// cannot tell [`ComputeUnit::Fma`] from [`ComputeUnit::Scalar`] or from no unit at all.
@@ -103,7 +103,7 @@ fn tight(code: &str) -> String {
 
 /// Scans preprocessed text. The directive lines (`#extension`, `#line`, `#version`) are not code:
 /// naming an extension is not a use of it.
-pub(crate) fn scan_text(text: &str) -> Scan {
+pub fn scan_text(text: &str) -> Scan {
     let code = tight(
         &text
             .lines()
@@ -151,7 +151,7 @@ pub(crate) fn scan_text(text: &str) -> Scan {
 
 /// `glslc -E` over `args` (the arguments the build script compiles one stem with, less the output
 /// path), as text.
-pub(crate) fn preprocess(args: &[&str]) -> String {
+pub fn preprocess(args: &[&str]) -> String {
     let out = Command::new(env!("INFR_TEST_GLSLC"))
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(args)
@@ -170,7 +170,7 @@ pub(crate) fn preprocess(args: &[&str]) -> String {
 /// `args` are the arguments the build script compiles the stem with, its source path last, and the
 /// source is read from stdin with the shader directory on the include path, so its `#include`s
 /// resolve as the original's do. For a test that runs an edited copy of a kernel.
-pub(crate) fn compile_source(args: &[&str], source: &str) -> Vec<u32> {
+pub fn compile_source(args: &[&str], source: &str) -> Vec<u32> {
     use std::io::Write;
     let (_, flags) = args
         .split_last()
@@ -201,18 +201,18 @@ pub(crate) fn compile_source(args: &[&str], source: &str) -> Vec<u32> {
 }
 
 /// The scan of one stem's preprocessed source.
-pub(crate) fn scan_args(args: &[&str]) -> Scan {
+pub fn scan_args(args: &[&str]) -> Scan {
     scan_text(&preprocess(args))
 }
 
 /// The scan of every stem of `built`, in its order, over the available threads.
-pub(crate) fn scan_all<'a>(built: &[(&'a str, &[&str])]) -> Vec<(&'a str, Scan)> {
+pub fn scan_all<'a>(built: &[(&'a str, &[&str])]) -> Vec<(&'a str, Scan)> {
     map_all(built, scan_args)
 }
 
 /// `work` over the arguments of every stem of `built`, paired with its stem, in `built`'s order,
 /// over the available threads.
-pub(crate) fn map_all<'a, T: Send>(
+pub fn map_all<'a, T: Send>(
     built: &[(&'a str, &[&str])],
     work: impl Fn(&[&str]) -> T + Sync,
 ) -> Vec<(&'a str, T)> {

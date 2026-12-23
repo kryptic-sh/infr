@@ -27,17 +27,17 @@ use crate::adapter::{ATTN_MAX_CHUNKS, ATTN_SPLIT};
 
 /// The default of `attn_split.decode_min_chunk` on a discrete device in the slow class, the class
 /// PR 105 measured it on (`docs/perf/vulkan-decode-attn-chunk.md`).
-pub(crate) const SLOW_CLASS_DECODE_MIN_CHUNK: usize = 16;
+pub const SLOW_CLASS_DECODE_MIN_CHUNK: usize = 16;
 
 /// The default of `attn_split.decode_min_chunk` everywhere else: the floor of the prefill rows'
 /// policy, which every device's decode ran before PR 105.
-pub(crate) const DECODE_MIN_CHUNK: usize = ATTN_SPLIT.min_chunk;
+pub const DECODE_MIN_CHUNK: usize = ATTN_SPLIT.min_chunk;
 
 /// `attn_decode.comp` stages one chunk's scores per head in `shared float sc[GQA_G * SC_MAX]`
 /// (`SC_MAX = 512u`, keeping LDS at 2.75 KB for 16-wave occupancy on RDNA3 and under 16 KB at
 /// `GQA_G = 4`). Both the static decode policy (`decode_split`) and the replay shaders'
 /// `SELF_CHUNK` ceiling pin here, while prefill split-K keeps `ATTN_PARTIAL_MAX_CHUNK` (1024).
-pub(crate) const ATTN_DECODE_MAX_CHUNK: usize = 512;
+pub const ATTN_DECODE_MAX_CHUNK: usize = 512;
 
 /// Decode's split policy at the floor `min_chunk`: [`ATTN_SPLIT`]'s shape with that floor and
 /// [`ATTN_DECODE_MAX_CHUNK`] as its ceiling.
@@ -51,18 +51,18 @@ fn decode_split(min_chunk: usize) -> AttnSplitCfg {
 
 /// Whether a static attention of `rows` query rows is cut with the decode floor: a decode row,
 /// and an MTP verify batch, whose rows must match the decode rows at the same positions.
-pub(crate) fn uses_decode_floor(rows: usize, mtp_verify: bool) -> bool {
+pub fn uses_decode_floor(rows: usize, mtp_verify: bool) -> bool {
     rows == 1 || mtp_verify
 }
 
 /// The chunk the static path records for `span` keys at the decode floor `min_chunk`.
-pub(crate) fn static_chunk(span: usize, min_chunk: usize) -> usize {
+pub fn static_chunk(span: usize, min_chunk: usize) -> usize {
     tier::adaptive_chunk(span, &decode_split(min_chunk))
 }
 
 /// The floor a record-once replay bakes for a cache of `cap_rows` rows: `min_chunk`, raised only
 /// when the capacity would otherwise need more chunks than the combine can index.
-pub(crate) fn baked_min_chunk(cap_rows: usize, min_chunk: usize) -> usize {
+pub fn baked_min_chunk(cap_rows: usize, min_chunk: usize) -> usize {
     tier::baked_chunk(cap_rows, ATTN_MAX_CHUNKS, min_chunk)
 }
 

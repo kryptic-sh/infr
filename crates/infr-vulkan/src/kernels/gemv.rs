@@ -8,7 +8,7 @@ use super::*;
 /// the tiled GEMM route). Availability + name oracle; the SPIR-V (the sole, arena-addressed weight
 /// build) is loaded via [`native_mrow_spv`].
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_mrow_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
+pub fn native_mrow_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // Delegate to the SPIR-V table the recorder loads, so the gate cannot name a missing build.
     native_mrow_spv(dtype).map(|(name, _)| name)
 }
@@ -19,14 +19,14 @@ pub(crate) fn native_mrow_kernel_name(dtype: infr_core::DType) -> Option<&'stati
 /// `gemv.bf16_dot` (requires `caps.f16 && caps.bf16 && caps.bf16_dot`) takes precedence over
 /// `gemv.subgroup_rotate` (requires `caps.subgroup_rotate`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Bf16GemvVariant {
+pub enum Bf16GemvVariant {
     Default,
     Bf16Dot,
     SubgroupRotate,
 }
 
 /// Select the `native_gemv_bf16.comp` build variant for the device's capabilities and tuning.
-pub(crate) fn bf16_gemv_variant(
+pub fn bf16_gemv_variant(
     caps: &infr_core::backend::Capabilities,
     tuning: &crate::tuning::Tuning,
 ) -> Bf16GemvVariant {
@@ -43,7 +43,7 @@ pub(crate) fn bf16_gemv_variant(
 /// / `native_f16_coopvec_res`) may dispatch for this device, tuning, shape, and BDA alignment. The
 /// device needs `caps.coopvec_f16_f32` (the F16-in / F32-result combination and the memory
 /// model), not just the `coopvec` feature bit.
-pub(crate) fn f16_coopvec_gemv_ok(
+pub fn f16_coopvec_gemv_ok(
     caps: &infr_core::backend::Capabilities,
     tuning: &crate::tuning::Tuning,
     rows: usize,
@@ -65,7 +65,7 @@ pub(crate) fn f16_coopvec_gemv_ok(
 /// SPIR-V (kernel-cache name + words) for `native_gemv_f16_coopvec.comp` (`res = false`) and its
 /// `-DUSE_RES` fused-residual twin (`res = true`).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_f16_coopvec_spv(res: bool) -> (&'static str, &'static [u32]) {
+pub fn native_f16_coopvec_spv(res: bool) -> (&'static str, &'static [u32]) {
     macro_rules! v {
         ($name:literal) => {{
             static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -87,7 +87,7 @@ pub(crate) fn native_f16_coopvec_spv(res: bool) -> (&'static str, &'static [u32]
 /// SPIR-V (kernel-cache name + words) for `native_gemv_bf16.comp`'s opt-in variants
 /// (`Bf16Dot` / `SubgroupRotate`) and default build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_bf16_build_spv(
+pub fn native_bf16_build_spv(
     variant: Bf16GemvVariant,
     res: bool,
 ) -> (&'static str, &'static [u32]) {
@@ -115,7 +115,7 @@ pub(crate) fn native_bf16_build_spv(
 /// SPIR-V (kernel-cache name + words) for `native_gemv_bf16.comp -DMROW`'s opt-in variants
 /// (`Bf16Dot` / `SubgroupRotate`) and default build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_mrow_bf16_spv(variant: Bf16GemvVariant) -> (&'static str, &'static [u32]) {
+pub fn native_mrow_bf16_spv(variant: Bf16GemvVariant) -> (&'static str, &'static [u32]) {
     macro_rules! v {
         ($name:literal) => {{
             static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -151,7 +151,7 @@ macro_rules! named_spv {
 /// Kept out of [`native_streamed_build_spv`], which answers "is there a native GEMV for this
 /// dtype": the adapter sends float weights to `float_linear`, and nothing there selects these yet.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_f16_build_spv(per_wg: u32, res: bool) -> (&'static str, &'static [u32]) {
+pub fn native_f16_build_spv(per_wg: u32, res: bool) -> (&'static str, &'static [u32]) {
     match (per_wg, res) {
         (1, false) => named_spv!("native_f16"),
         (1, true) => named_spv!("native_f16_res"),
@@ -166,7 +166,7 @@ pub(crate) fn native_f16_build_spv(per_wg: u32, res: bool) -> (&'static str, &'s
 /// The multi-row (`-DMROW`, `2 <= m <= 8`) twin of [`native_f16_build_spv`], and kept out of
 /// [`native_mrow_spv`] for the same reason.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_mrow_f16_spv(per_wg: u32) -> (&'static str, &'static [u32]) {
+pub fn native_mrow_f16_spv(per_wg: u32) -> (&'static str, &'static [u32]) {
     match per_wg {
         1 => named_spv!("native_mrow_f16"),
         2 => named_spv!("native_mrow_f16_rm2"),
@@ -186,7 +186,7 @@ pub(crate) fn native_mrow_f16_spv(per_wg: u32) -> (&'static str, &'static [u32])
 /// [`crate::recorder::Recorder::linear_add_native`]), so both arms are load-bearing. `None` for a
 /// dtype without a native GEMV build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_streamed_build_spv(
+pub fn native_streamed_build_spv(
     dtype: infr_core::DType,
     res: bool,
 ) -> Option<(&'static str, &'static [u32])> {
@@ -271,7 +271,7 @@ pub(crate) fn native_streamed_build_spv(
 /// directly with an explicit arena address (`tests/weight_addr_parity.rs`). `None` for a dtype
 /// without an mrow build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_mrow_spv(dtype: infr_core::DType) -> Option<(&'static str, &'static [u32])> {
+pub fn native_mrow_spv(dtype: infr_core::DType) -> Option<(&'static str, &'static [u32])> {
     use infr_core::DType::*;
     macro_rules! v {
         ($name:literal) => {{
@@ -314,7 +314,7 @@ pub(crate) fn native_mrow_spv(dtype: infr_core::DType) -> Option<(&'static str, 
 /// K-quant formats that dominate decode (Q4_K/Q6_K) have RM builds; everything else stays on the
 /// RM=1 path.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_rm_streamed_build_spv(
+pub fn native_rm_streamed_build_spv(
     dtype: infr_core::DType,
     res: bool,
     rm: u32,
@@ -347,7 +347,7 @@ pub(crate) fn native_rm_streamed_build_spv(
 /// Every variant name [`native_rm_v2_streamed_build_spv`] has a build for (for some dtype) —
 /// the values the `gemv.variant` tuning parameter accepts besides `none`.
 /// `gemv_variants_all_have_a_build` holds the two together.
-pub(crate) const GEMV_RM_V2_VARIANTS: &[&str] = &["reg", "sg", "dbuf", "wg128"];
+pub const GEMV_RM_V2_VARIANTS: &[&str] = &["reg", "sg", "dbuf", "wg128"];
 
 /// SPIR-V + kernel name for an experimental RM kernel variant (env-gated, default OFF) — the ONLY
 /// weight build for this family (the bound-SSBO resident build died with the eager
@@ -357,7 +357,7 @@ pub(crate) const GEMV_RM_V2_VARIANTS: &[&str] = &["reg", "sg", "dbuf", "wg128"];
 /// `res = true`, so the residual arm is load-bearing for
 /// [`crate::recorder::Recorder::linear_add_native_at`], not just a parity convenience.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_rm_v2_streamed_build_spv(
+pub fn native_rm_v2_streamed_build_spv(
     variant: &str,
     dtype: infr_core::DType,
     res: bool,
@@ -400,7 +400,7 @@ pub(crate) fn native_rm_v2_streamed_build_spv(
 /// falling to RM, so the residual arm is load-bearing for
 /// [`crate::recorder::Recorder::linear_add_native_at`], not just a parity convenience.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_sg_streamed_build_spv(
+pub fn native_sg_streamed_build_spv(
     dtype: infr_core::DType,
     res: bool,
 ) -> Option<(&'static str, &'static [u32])> {

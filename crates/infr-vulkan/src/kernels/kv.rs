@@ -4,10 +4,7 @@ use super::*;
 
 /// (kernel name, SPIR-V) for the TurboQuant KV quantize of `dt` (`src_f16` = f16 K, else f32 V).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn quant_turbo_kernel(
-    dt: infr_core::DType,
-    src_f16: bool,
-) -> (&'static str, &'static [u32]) {
+pub fn quant_turbo_kernel(dt: infr_core::DType, src_f16: bool) -> (&'static str, &'static [u32]) {
     use infr_core::DType::*;
     match (dt, src_f16) {
         (Turbo2, false) => ("quant_turbo_t2", quant_turbo_t2_spv()),
@@ -22,7 +19,7 @@ pub(crate) fn quant_turbo_kernel(
 
 /// (kernel name, SPIR-V) for the TurboQuant KV dequant→f16 of `dt`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn dequant_turbo_kernel(dt: infr_core::DType) -> (&'static str, &'static [u32]) {
+pub fn dequant_turbo_kernel(dt: infr_core::DType) -> (&'static str, &'static [u32]) {
     use infr_core::DType::*;
     match dt {
         Turbo2 => ("dequant_turbo_t2", dequant_turbo_t2_spv()),
@@ -34,7 +31,7 @@ pub(crate) fn dequant_turbo_kernel(dt: infr_core::DType) -> (&'static str, &'sta
 
 /// (kernel name, SPIR-V) for the dense KV cast-store into `dst_dt` (F32/Bf16), `src_f16` = f16 K.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn store_kv_dense_kernel(
+pub fn store_kv_dense_kernel(
     dst_dt: infr_core::DType,
     src_f16: bool,
 ) -> (&'static str, &'static [u32]) {
@@ -51,10 +48,7 @@ pub(crate) fn store_kv_dense_kernel(
 /// (kernel name, SPIR-V) for the KV quantize kernel of `dt` (`src_f16` = f16 K source, else f32 V).
 /// Distinct names per variant so the recorder's name-keyed pipeline cache never collides.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn quant_kv_kernel(
-    dt: infr_core::DType,
-    src_f16: bool,
-) -> (&'static str, &'static [u32]) {
+pub fn quant_kv_kernel(dt: infr_core::DType, src_f16: bool) -> (&'static str, &'static [u32]) {
     use infr_core::DType::*;
     match (dt, src_f16) {
         (Q4_0, false) => ("quant_kv_q4_0", quant_kv_q4_0_spv()),
@@ -73,7 +67,7 @@ pub(crate) fn quant_kv_kernel(
 
 /// (kernel name, SPIR-V) for the KV dequant→f16 prefix expander of `dt`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn dequant_kv_kernel(dt: infr_core::DType) -> (&'static str, &'static [u32]) {
+pub fn dequant_kv_kernel(dt: infr_core::DType) -> (&'static str, &'static [u32]) {
     use infr_core::DType::*;
     match dt {
         Q4_0 => ("dequant_kv_q4_0", dequant_kv_q4_0_spv()),

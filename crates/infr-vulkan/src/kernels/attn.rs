@@ -17,7 +17,7 @@ use crate::tuning::ladder::{Ladder, Schedule};
 /// workgroup covers BM / `gqa_heads` query rows of each of its heads; `None` for hd > 512, a
 /// `gqa_heads` other than 1, 2 or 4, or a `rows` of 64 without such a build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn attn_nc_fa_spv(
+pub fn attn_nc_fa_spv(
     hd: usize,
     pv_unroll8: bool,
     gqa_heads: usize,
@@ -87,7 +87,7 @@ pub(super) const fn nc_fa_shared_bytes(bm: usize, hd_max: usize) -> usize {
 /// Shared memory, in bytes, of the largest `-DROWS64` `attn_nc_fa` build (hd<=128 and hd<=256, the
 /// only head dims it is built for). A device whose `maxComputeSharedMemorySize` is below it cannot
 /// build them.
-pub(crate) const NC_FA_ROWS64_SHARED_BYTES: u32 = {
+pub const NC_FA_ROWS64_SHARED_BYTES: u32 = {
     let (a, b) = (nc_fa_shared_bytes(64, 128), nc_fa_shared_bytes(64, 256));
     (if a > b { a } else { b }) as u32
 };
@@ -96,7 +96,7 @@ pub(crate) const NC_FA_ROWS64_SHARED_BYTES: u32 = {
 /// a GQA tile (`gqa_heads` after [`attn_gqa_heads`] is 2 or 4) of head dim at most 256 on a device
 /// whose `max_shared` covers [`NC_FA_ROWS64_SHARED_BYTES`], else 32. A one-head 64-row tile would
 /// span two one-head tiles' window bases, and the hd=512 build keeps its 16-row tile.
-pub(crate) fn attn_nc_fa_rows(want: usize, gqa_heads: usize, hd: usize, max_shared: u32) -> usize {
+pub fn attn_nc_fa_rows(want: usize, gqa_heads: usize, hd: usize, max_shared: u32) -> usize {
     if want >= 64 && gqa_heads >= 2 && hd <= 256 && max_shared >= NC_FA_ROWS64_SHARED_BYTES {
         64
     } else {
@@ -108,7 +108,7 @@ pub(crate) fn attn_nc_fa_rows(want: usize, gqa_heads: usize, hd: usize, max_shar
 /// `nkv` kv heads when the parameter asks for `want`: the largest of 4, 2 and 1 that is at most
 /// `want` and divides the heads per kv head, so a workgroup's heads always read one kv head. MHA
 /// (`nh == nkv`) and an odd heads-per-kv count take 1.
-pub(crate) fn attn_gqa_heads(want: usize, nh: usize, nkv: usize) -> usize {
+pub fn attn_gqa_heads(want: usize, nh: usize, nkv: usize) -> usize {
     let hpk = nh.checked_div(nkv).unwrap_or(1).max(1);
     [4, 2]
         .into_iter()
@@ -215,7 +215,7 @@ static ATTN_FLASH_WARP_DEQ_Q5_1_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 /// tile into a 32-wide `KVstg` shmem slab (reused K→V) and `coopMatLoad`s from shmem. `bm32` picks
 /// the small-tile twin.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn attn_flash_partial_stage_spv(bm32: bool) -> (&'static str, &'static [u32]) {
+pub fn attn_flash_partial_stage_spv(bm32: bool) -> (&'static str, &'static [u32]) {
     if bm32 {
         (
             "attn_flash_partial_stage_bm32",
@@ -234,7 +234,7 @@ pub(crate) fn attn_flash_partial_stage_spv(bm32: bool) -> (&'static str, &'stati
 /// GGUF block cache to f16 in the stage (native_decode `dqblk`), skipping the dequant_kv_f16
 /// prepass. `None` for a format without a build. `bm32` picks the small-tile twin.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn attn_flash_partial_deq_spv(
+pub fn attn_flash_partial_deq_spv(
     dt: infr_core::DType,
     bm32: bool,
 ) -> Option<(&'static str, &'static [u32])> {
@@ -288,7 +288,7 @@ pub(crate) fn attn_flash_partial_deq_spv(
 /// Same arithmetic and split boundaries as [`attn_flash_warp_spv`], so the output is
 /// bit-identical; it holds no `Os` slab. `bm` picks the 16-, 32- or 64-row build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn attn_flash_own_spv(bm: u32) -> (&'static str, &'static [u32]) {
+pub fn attn_flash_own_spv(bm: u32) -> (&'static str, &'static [u32]) {
     let (name, spv): (&'static str, &'static [u32]) = match bm {
         16 => (
             "attn_flash_own_bm16",
@@ -309,7 +309,7 @@ pub(crate) fn attn_flash_own_spv(bm: u32) -> (&'static str, &'static [u32]) {
 /// by `attn_flash.gqa_fold`. Same kernel and split layout as [`attn_flash_own_spv`]; `bm` picks
 /// the 16-, 32- or 64-row build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn attn_flash_own_fold_spv(bm: u32) -> (&'static str, &'static [u32]) {
+pub fn attn_flash_own_fold_spv(bm: u32) -> (&'static str, &'static [u32]) {
     let (name, spv): (&'static str, &'static [u32]) = match bm {
         16 => (
             "attn_flash_own_fold_bm16",
@@ -333,7 +333,7 @@ pub(crate) fn attn_flash_own_fold_spv(bm: u32) -> (&'static str, &'static [u32])
 /// in f32), or `None` for a build without one (the staged and dequant-in-flash builds, the
 /// non-warp partials and the hd-general `attn_flash`).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn attn_flash_fresh_acc_spv(plain: &str) -> Option<(&'static str, &'static [u32])> {
+pub fn attn_flash_fresh_acc_spv(plain: &str) -> Option<(&'static str, &'static [u32])> {
     macro_rules! twin {
         ($name:literal) => {{
             static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -364,7 +364,7 @@ pub(crate) fn attn_flash_fresh_acc_spv(plain: &str) -> Option<(&'static str, &'s
 /// Whether the opt-in `VK_NV_cooperative_matrix2` flash partial (`attn_flash_cm2`) may dispatch:
 /// `attn_flash.coopmat2` on a device that passed the coopmat2 gate and has the 16x16x16 f16
 /// cooperative-matrix tier the flash prefill runs on.
-pub(crate) fn flash_coopmat2_ok(
+pub fn flash_coopmat2_ok(
     caps: &infr_core::backend::Capabilities,
     tuning: &crate::tuning::Tuning,
 ) -> bool {
@@ -376,7 +376,7 @@ pub(crate) fn flash_coopmat2_ok(
 /// to the ~2x-slower `attn_flash_partial`. `None` for a format without a build. `bm32` picks the
 /// small-tile twin (small-m deep-kv split tiles / `attn_flash.force_bm32` coverage).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn attn_flash_warp_deq_spv(
+pub fn attn_flash_warp_deq_spv(
     dt: infr_core::DType,
     bm32: bool,
 ) -> Option<(&'static str, &'static [u32])> {
@@ -430,7 +430,7 @@ pub(crate) fn attn_flash_warp_deq_spv(
 /// The shader's own `MLA_SG_WIDTH` define must agree — `mla_sg_width_matches_host` reads it back
 /// out of the shader text and compares, because nothing in the toolchain ties the two together and
 /// a silent disagreement would leave `sgred[]` half-summed (a wrong score, not a crash).
-pub(crate) const MLA_SG_WIDTH: u32 = 32;
+pub const MLA_SG_WIDTH: u32 = 32;
 
 /// Whether `Recorder::mla` takes the subgroup single-pass tier. Two conditions, both explicit:
 ///
@@ -444,10 +444,7 @@ pub(crate) const MLA_SG_WIDTH: u32 = 32;
 /// False on any count degrades to the plain `mla*` builds, which need no subgroup capability
 /// at all. NOT a bit-identical A/B: the tier's online softmax sums the same terms in a different
 /// order.
-pub(crate) fn mla_sg_tier(
-    t: &crate::tuning::Tuning,
-    caps: &infr_core::backend::Capabilities,
-) -> bool {
+pub fn mla_sg_tier(t: &crate::tuning::Tuning, caps: &infr_core::backend::Capabilities) -> bool {
     t.mla_sg_enabled && caps.subgroup_min <= MLA_SG_WIDTH && MLA_SG_WIDTH <= caps.subgroup_max
 }
 
@@ -463,7 +460,7 @@ pub(crate) fn mla_sg_tier(
 /// Returned as a pair, not as eight getters, so a caller cannot pair a name with another build's
 /// SPIR-V.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn mla_kernel(sg: bool, ff: bool, bias: bool) -> (&'static str, &'static [u32]) {
+pub fn mla_kernel(sg: bool, ff: bool, bias: bool) -> (&'static str, &'static [u32]) {
     macro_rules! mla_build {
         ($name:literal, $spv:literal) => {{
             static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -496,7 +493,7 @@ pub(crate) fn mla_kernel(sg: bool, ff: bool, bias: bool) -> (&'static str, &'sta
 /// knob unsettable from a test. Reading it off the recorder's backing `Config` removes both
 /// the memo question and the `getenv`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn attn_hd_spec_disabled(vk: &infr_core::config::VulkanCfg) -> bool {
+pub fn attn_hd_spec_disabled(vk: &infr_core::config::VulkanCfg) -> bool {
     !vk.attn_hd_spec
 }
 
@@ -504,7 +501,7 @@ pub(crate) fn attn_hd_spec_disabled(vk: &infr_core::config::VulkanCfg) -> bool {
 /// workgroup (1, 2 or 4, already narrowed by [`attn_mrows_gqa_heads`]) in the bound or the
 /// device-address (`bda`) form, for a `subgroup` of 16 or 32 lanes (`attn_mrows.subgroup`). `None`
 /// for any other `gqa_heads` or `subgroup`.
-pub(crate) fn attn_mrows_kernel(
+pub fn attn_mrows_kernel(
     gqa_heads: usize,
     bda: bool,
     subgroup: u32,
@@ -564,7 +561,7 @@ pub(crate) fn attn_mrows_kernel(
 /// reduction lanes (`red`) and the V partials of every subgroup but the first (`vsh`), of which a
 /// 64-invocation workgroup has `64 / subgroup - 1`. `attn_mrows_shared_matches_shader` reads the
 /// declarations back out of the shader.
-pub(crate) const fn attn_mrows_shared_bytes(gqa_heads: usize, subgroup: u32) -> u32 {
+pub const fn attn_mrows_shared_bytes(gqa_heads: usize, subgroup: u32) -> u32 {
     const RB: usize = 4;
     const SC: usize = crate::adapter::ATTN_MROWS_CHUNK;
     const WG: usize = 64;
@@ -578,7 +575,7 @@ pub(crate) const fn attn_mrows_shared_bytes(gqa_heads: usize, subgroup: u32) -> 
 /// for a layer of `nh` heads over `nkv` kv heads: [`attn_gqa_heads`]'s narrowing, further
 /// narrowed to the largest count whose `subgroup`-lane build fits `max_shared` bytes of shared
 /// memory.
-pub(crate) fn attn_mrows_gqa_heads(
+pub fn attn_mrows_gqa_heads(
     want: usize,
     nh: usize,
     nkv: usize,
@@ -593,12 +590,12 @@ pub(crate) fn attn_mrows_gqa_heads(
 }
 
 /// Threads per workgroup of every `attn_decode.comp` build (its `local_size_x`).
-pub(crate) const ATTN_DECODE_WG: u32 = 64;
+pub const ATTN_DECODE_WG: u32 = 64;
 
 /// Lanes that share one key's dot product in every `attn_decode.comp` build: the whole subgroup
 /// the pass is pinned to (`requiredSubgroupSize`, which the split-K pass 1 also pins its
 /// `attn_partial` fallback to), reduced by a plain (never clustered) `subgroupAdd`.
-pub(crate) const ATTN_DECODE_DSW: u32 = 32;
+pub const ATTN_DECODE_DSW: u32 = 32;
 
 /// The decode-only split-K pass-1 build for `(hd, swa, dynac)` with `gqa_heads` query heads per
 /// workgroup, or `None` when no member of the family covers the shape (the caller then keeps its
@@ -608,7 +605,7 @@ pub(crate) const ATTN_DECODE_DSW: u32 = 32;
 /// so they are correct on a ring cache and on a full-context one. `hd` must be exactly 128, 256 or
 /// 512 — every other head dim keeps `attn_partial`'s runtime `hd4` loops. `gqa_heads` 2 and 4
 /// (the `-DGQA_G` builds, see [`attn_decode_gqa_heads`]) exist for hd 128 without a window only.
-pub(crate) fn attn_decode_kernel(
+pub fn attn_decode_kernel(
     hd: usize,
     swa: bool,
     dynac: bool,
@@ -646,7 +643,7 @@ pub(crate) fn attn_decode_kernel(
 /// the `-DGQA_G` builds, so every other shape takes 1. `kv_bytes` is the layer's K and V together
 /// ([`decode_kv_bytes`]); `llc_bytes` is `device.llc_bytes`, 0 when it is not known — a fixed
 /// value still forces, but a ladder does not group against a figure that is not there.
-pub(crate) fn attn_decode_gqa_heads(
+pub fn attn_decode_gqa_heads(
     want: &Schedule,
     nh: usize,
     nkv: usize,
@@ -669,19 +666,19 @@ pub(crate) fn attn_decode_gqa_heads(
 /// The G=4 threshold of the built-in decode ladder, in multiples of `device.llc_bytes`. The
 /// 9060 XT's Qwen3-8B measurement is the deepest cell there at four caches' worth of K/V a
 /// layer, and four heads a workgroup wins it (plan 26 S2; `docs/perf/vulkan-long-context.md`).
-pub(crate) const DECODE_GQA_G4_AT_LLC: u64 = 4;
+pub const DECODE_GQA_G4_AT_LLC: u64 = 4;
 
 /// The built-in ladder `attn_split.decode_gqa_heads = auto` runs: one query head a workgroup
 /// while a layer's K and V fit `device.llc_bytes`, two from one cache's worth, four from
 /// [`DECODE_GQA_G4_AT_LLC`]. A device's row can replace it with its own ladder.
-pub(crate) const DECODE_GQA_LADDER: Ladder =
+pub const DECODE_GQA_LADDER: Ladder =
     Ladder::from_steps(&[(0, 1), (1000, 2), (DECODE_GQA_G4_AT_LLC * 1000, 4)]);
 
 /// The bytes a decode layer's K and V caches hold at `kv_len`: both tensors, `nkv * hd` elements
 /// a row at `element` bytes each (2 for f16, 1 for a Q8_0 cache; Q8's scales are ignored). The
 /// Q8 figure is unused until a grouped Q8 build exists: the grouped replay pass returns before
 /// it reaches this, so a Q8 cache never groups.
-pub(crate) fn decode_kv_bytes(kv_len: usize, nkv: usize, hd: usize, element: u8) -> u64 {
+pub fn decode_kv_bytes(kv_len: usize, nkv: usize, hd: usize, element: u8) -> u64 {
     2 * (kv_len as u64) * (nkv as u64) * (hd as u64) * u64::from(element)
 }
 
@@ -689,7 +686,7 @@ pub(crate) fn decode_kv_bytes(kv_len: usize, nkv: usize, hd: usize, element: u8)
 /// when the live depth has moved a layer into another ladder band and the tape must be recorded
 /// again ([`attn_decode_gqa_heads`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DecodeGqa {
+pub struct DecodeGqa {
     pub nh: usize,
     pub nkv: usize,
     pub hd: usize,
@@ -706,10 +703,7 @@ pub(crate) struct DecodeGqa {
 /// decoder (q4_0/q4_1/q5_0/q5_1); iq4_nl (codebook gather) + other prepass dtypes keep the
 /// dequant→f16 path.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn attn_partial_ml_kernel(
-    dt: infr_core::DType,
-    nohd: bool,
-) -> (&'static str, &'static [u32]) {
+pub fn attn_partial_ml_kernel(dt: infr_core::DType, nohd: bool) -> (&'static str, &'static [u32]) {
     use infr_core::DType::*;
     match (dt, nohd) {
         (Q4_0, false) => ("attn_partial_ml_q4_0_bda", attn_partial_ml_q4_0_bda_spv()),

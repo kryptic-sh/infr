@@ -6,7 +6,7 @@ use super::*;
 /// SPIR-V lives in [`embed_gather_spv`]. `None` = format has no
 /// build (grid-table IQ formats) — the runner then keeps the host embed path.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn embed_gather_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
+pub fn embed_gather_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // Delegate to the SPIR-V source of truth so the gate and the loaded shader can never drift
     // (a name-table-only dtype was a mid-inference `expect()` panic; see AUDIT #1).
     embed_gather_spv(dtype).map(|(name, _)| name)
@@ -17,7 +17,7 @@ pub(crate) fn embed_gather_kernel_name(dtype: infr_core::DType) -> Option<&'stat
 /// the sole weight build. Production dispatches it via
 /// [`crate::recorder::Recorder::embed_gather`].
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn embed_gather_spv(dtype: infr_core::DType) -> Option<(&'static str, &'static [u32])> {
+pub fn embed_gather_spv(dtype: infr_core::DType) -> Option<(&'static str, &'static [u32])> {
     use infr_core::DType::*;
     macro_rules! v {
         ($name:literal) => {{

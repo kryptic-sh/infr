@@ -7,7 +7,7 @@ use super::*;
 /// `native_mmv.comp`); the SPIR-V lives in [`native_mmv_spv`]. `None` = format
 /// has no int-dot build (falls back to the dequant `native_gemv`).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_mmv_kernel_name(dtype: infr_core::DType, res: bool) -> Option<&'static str> {
+pub fn native_mmv_kernel_name(dtype: infr_core::DType, res: bool) -> Option<&'static str> {
     // Delegate to the SPIR-V source of truth so the name gate and the loaded shader can never
     // drift apart (a name-table-only dtype was a mid-inference `expect()` panic; see AUDIT #1).
     native_mmv_spv(dtype, res).map(|(name, _)| name)
@@ -19,7 +19,7 @@ pub(crate) fn native_mmv_kernel_name(dtype: infr_core::DType, res: bool) -> Opti
 /// `-DSG=16` twin (`caps.sg_pref == 16`).
 /// `None` for formats/warp counts without a build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_mmv_mw_kernel_name(
+pub fn native_mmv_mw_kernel_name(
     dtype: infr_core::DType,
     res: bool,
     warps: u32,
@@ -33,7 +33,7 @@ pub(crate) fn native_mmv_mw_kernel_name(
 /// `native_mmv_mrow.comp`); the SPIR-V lives in [`native_mmv_mrow_variant_spv`]. `None` = format
 /// has no int-dot build (falls back to the dequant `native_gemv_mrow`).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_mmv_mrow_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
+pub fn native_mmv_mrow_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // The plain (o4=false, m4=false, res=false) build IS this table's entry; delegate to the
     // SPIR-V source of truth so the availability gate can never drift from the shader (AUDIT #1).
     native_mmv_mrow_variant_spv(dtype, false, false, false).map(|(name, _)| name)
@@ -44,7 +44,7 @@ pub(crate) fn native_mmv_mrow_kernel_name(dtype: infr_core::DType) -> Option<&'s
 /// — no OUTS4 twin: the tier is gated to >= 8M-element weights, whose in_f is comfortably >= 2048);
 /// the SPIR-V lives in [`native_mmv_mrow_m16_spv`]. `None` = format not covered (same coverage as
 /// [`native_mmv_mrow_kernel_name`]; those shapes stay on the split-K GEMM tile).
-pub(crate) fn native_mmv_mrow_m16_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
+pub fn native_mmv_mrow_m16_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // Delegate to the SPIR-V source of truth so gate and shader can never drift (AUDIT #1).
     native_mmv_mrow_m16_spv(dtype).map(|(name, _)| name)
 }
@@ -57,7 +57,7 @@ pub(crate) fn native_mmv_mrow_m16_kernel_name(dtype: infr_core::DType) -> Option
 /// ([`crate::recorder::Recorder::linear_add_mmv_at`]) is load-bearing, not just a parity-test
 /// convenience like the plain arm ([`crate::recorder::Recorder::linear_mmv_at`]).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_mmv_spv(
+pub fn native_mmv_spv(
     dtype: infr_core::DType,
     res: bool,
 ) -> Option<(&'static str, &'static [u32])> {
@@ -94,7 +94,7 @@ pub(crate) fn native_mmv_spv(
 /// true` is load-bearing for [`crate::recorder::Recorder::linear_mmv_mrow_at`]'s residual
 /// path, not just a parity-test convenience.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_mmv_mrow_variant_spv(
+pub fn native_mmv_mrow_variant_spv(
     dtype: infr_core::DType,
     o4: bool,
     m4: bool,
@@ -207,10 +207,7 @@ pub(crate) fn native_mmv_mrow_variant_spv(
 /// matrix has no such build (an OUTS4 residual without the narrow specialization). Dots, lane
 /// layout and reduction tree are unchanged, so the output is bit-identical.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_mmv_mrow_q4k_meta_spv(
-    m4: bool,
-    res: bool,
-) -> Option<(&'static str, &'static [u32])> {
+pub fn native_mmv_mrow_q4k_meta_spv(m4: bool, res: bool) -> Option<(&'static str, &'static [u32])> {
     macro_rules! v {
         ($name:literal) => {{
             static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -233,7 +230,7 @@ pub(crate) fn native_mmv_mrow_q4k_meta_spv(
 /// FUSE_QUANT twin of [`native_mmv_mrow_variant_spv`] — kernel-cache name + SPIR-V for the
 /// inline-activation-quantization variants. Q4_K/Q6_K only, m4+res combos only (decode).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_mmv_mrow_variant_fuseq_spv(
+pub fn native_mmv_mrow_variant_fuseq_spv(
     dtype: infr_core::DType,
     o4: bool,
     _m4: bool,
@@ -268,9 +265,7 @@ pub(crate) fn native_mmv_mrow_variant_fuseq_spv(
 /// tier; the sole weight build. Production dispatches it via
 /// [`crate::recorder::Recorder::linear_mmv_mrow`].
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_mmv_mrow_m16_spv(
-    dtype: infr_core::DType,
-) -> Option<(&'static str, &'static [u32])> {
+pub fn native_mmv_mrow_m16_spv(dtype: infr_core::DType) -> Option<(&'static str, &'static [u32])> {
     use infr_core::DType::*;
     macro_rules! v {
         ($name:literal) => {{
@@ -307,7 +302,7 @@ pub(crate) fn native_mmv_mrow_m16_spv(
 /// `(dtype, warps, sg16)` combination the resident table has (see
 /// [`crate::recorder::Recorder::linear_mmv_mw`]).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_mmv_mw_spv(
+pub fn native_mmv_mw_spv(
     dtype: infr_core::DType,
     res: bool,
     warps: u32,
@@ -427,7 +422,7 @@ impl Q2WarpMode {
 /// SPIR-V (kernel-cache name + words) for the 1-warp int8 dp4a `Q2_0` / `PQ2_0` decode GEMV
 /// (`native_mmv_q2_warp.comp`), with or without the fused residual add, for `(dtype, mode)`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_mmv_q2_warp_spv(
+pub fn native_mmv_q2_warp_spv(
     dtype: infr_core::DType,
     mode: Q2WarpMode,
     res: bool,
@@ -461,7 +456,7 @@ pub(crate) fn native_mmv_q2_warp_spv(
 /// [`native_mmv_q2_warp_spv`] (`native_mmv_q2_warp_mrow.comp`), MR=4 input rows per workgroup
 /// sharing each 32-element sub-block's load and unpack, for `(dtype, mode)`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_mmv_q2_warp_mrow_spv(
+pub fn native_mmv_q2_warp_mrow_spv(
     dtype: infr_core::DType,
     mode: Q2WarpMode,
 ) -> Option<(&'static str, &'static [u32])> {

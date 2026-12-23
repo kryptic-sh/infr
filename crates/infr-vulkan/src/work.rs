@@ -60,7 +60,7 @@ use std::sync::Mutex;
 /// corrected to what its submits measure, a submit of [`SUBMIT_BUDGETS`] budgets is that much
 /// real time. This keeps such a submit at the time from which the dispatch-count splitter
 /// treats a forward as dangerous on any device.
-pub(crate) fn default_budget_ms(reset_prone: bool) -> u32 {
+pub fn default_budget_ms(reset_prone: bool) -> u32 {
     let ns = if reset_prone {
         infr_core::SUBMIT_BUDGET_NS
     } else {
@@ -90,7 +90,7 @@ const RESET_PRONE_MARGIN_NS: u64 = WATCHDOG_NS / 4;
 /// gain floor and the priors were exact. On a reset-prone device, where a reset is known to
 /// follow, [`WATCHDOG_NS`] less [`RESET_PRONE_MARGIN_NS`]; on any other, [`WATCHDOG_NS`] itself,
 /// with no margin. [`max_prior_gain`] is derived from it.
-pub(crate) fn floor_submit_ceiling_ns(reset_prone: bool) -> u64 {
+pub fn floor_submit_ceiling_ns(reset_prone: bool) -> u64 {
     if reset_prone {
         WATCHDOG_NS - RESET_PRONE_MARGIN_NS
     } else {
@@ -112,7 +112,7 @@ pub(crate) fn floor_submit_ceiling_ns(reset_prone: bool) -> u64 {
 /// untimed kernels by their priors, which can favour one of them. Without a bound, one such
 /// reading would take a kernel's estimate to nearly nothing for the rest of the process, out of
 /// both the split and the submit cut.
-pub(crate) fn max_prior_gain(budget_ns: u64, reset_prone: bool) -> f64 {
+pub fn max_prior_gain(budget_ns: u64, reset_prone: bool) -> f64 {
     let full_submit = SUBMIT_BUDGETS.saturating_mul(budget_ns).max(1);
     (floor_submit_ceiling_ns(reset_prone) as f64 / full_submit as f64).max(1.0)
 }
@@ -128,13 +128,13 @@ const MAX_PRIOR_SLOWDOWN: f64 = 64.0;
 /// One slow outlier is forgotten after this many more samples. Until a kernel has this many, the
 /// prior stands in for the ones it lacks, so lowering the rate takes this many fast readings in
 /// a row, each within the gain bound, from the first sample on.
-pub(crate) const TIMED_WINDOW: usize = 4;
+pub const TIMED_WINDOW: usize = 4;
 
 /// The ticks from timestamp `start` to timestamp `end` on a queue whose timestamps have
 /// `valid_bits` valid bits (`timestampValidBits`): the counter wraps at two to that power, so
 /// the difference is taken modulo it. Without the mask a pair that straddles a wrap of a
 /// counter narrower than 64 bits reads as nearly 2^64 ticks.
-pub(crate) fn ticks_between(start: u64, end: u64, valid_bits: u32) -> u64 {
+pub fn ticks_between(start: u64, end: u64, valid_bits: u32) -> u64 {
     let mask = if valid_bits >= u64::BITS {
         u64::MAX
     } else {
@@ -152,7 +152,7 @@ const PRIOR_GFLOPS_PER_CU: u32 = 8;
 const PRIOR_UNKNOWN_CU: u32 = 2;
 
 /// `submit.prior_gflops`'s derived default for a device of `compute_units` (0 = unknown).
-pub(crate) fn prior_gflops(compute_units: u32) -> u32 {
+pub fn prior_gflops(compute_units: u32) -> u32 {
     let cu = if compute_units == 0 {
         PRIOR_UNKNOWN_CU
     } else {
@@ -176,7 +176,7 @@ const MATRIX_SPEEDUP: f64 = 16.0;
 
 /// How a kernel family's throughput compares with the prior, the slowest family's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Family {
+pub enum Family {
     /// A GEMV run over several rows: it streams the weight once per row (the prefill fallback
     /// without int8 or matrix kernels).
     Gemv,
@@ -205,7 +205,7 @@ impl Family {
 /// How a dispatch's grid may be cut into ranges, stated by the op that records it. A kernel
 /// whose workgroups depend on each other, or on the grid's size in any other way, is not tagged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Split {
+pub enum Split {
     /// The shader reads only `gl_WorkGroupID`, so any contiguous range of the highest non-unit
     /// dimension runs exactly as in the whole grid. Checked against the SPIR-V
     /// (`ComputeKernel::reads_num_workgroups`) before a split.
@@ -219,21 +219,21 @@ pub(crate) enum Split {
 
 /// What an op says about its next dispatch (`Recorder::work_next`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct WorkTag {
+pub struct WorkTag {
     pub family: Family,
     pub flops: u64,
     pub split: Split,
 }
 
 /// The FLOPs of a GEMM or GEMV over `rows` rows of a `in_f` x `out_f` weight.
-pub(crate) fn gemm_flops(rows: usize, in_f: usize, out_f: usize) -> u64 {
+pub fn gemm_flops(rows: usize, in_f: usize, out_f: usize) -> u64 {
     2 * rows as u64 * in_f as u64 * out_f as u64
 }
 
 /// The estimated work recorded into one segment (one command buffer), by kernel: what
 /// [`WorkModel::calibrate`] sets against the GPU time the segment measured.
 #[derive(Default)]
-pub(crate) struct SegmentWork {
+pub struct SegmentWork {
     /// Each kernel's family and the FLOPs of its tagged dispatches in the segment.
     kernels: Vec<(&'static str, Family, u64)>,
 }
@@ -265,7 +265,7 @@ impl Learned {
 }
 
 /// The per-backend estimator: the budget, the priors, and each kernel's learned time per FLOP.
-pub(crate) struct WorkModel {
+pub struct WorkModel {
     /// `0` = no work bound.
     budget_ns: u64,
     /// [`max_prior_gain`] of the budget and the device class.
@@ -444,7 +444,7 @@ impl WorkModel {
 
 /// The ranges of `extent` workgroups a dispatch cut into `pieces` runs: `(base, count)` pairs,
 /// contiguous, covering every workgroup once, sizes differing by at most one.
-pub(crate) fn ranges(extent: u32, pieces: u32) -> impl Iterator<Item = (u32, u32)> {
+pub fn ranges(extent: u32, pieces: u32) -> impl Iterator<Item = (u32, u32)> {
     let pieces = pieces.clamp(1, extent.max(1));
     let (q, r) = (extent / pieces, extent % pieces);
     (0..pieces).scan(0u32, move |base, i| {

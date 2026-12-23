@@ -6,7 +6,7 @@ use super::*;
 
 /// What a device reports about its subgroups, as [`subgroup_mode`] needs it.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct SubgroupProbe {
+pub struct SubgroupProbe {
     /// `subgroupSizeControl` is enabled: a pipeline can pin `requiredSubgroupSize`.
     pub size_control: bool,
     /// `minSubgroupSize` (0 without size control).
@@ -24,7 +24,7 @@ pub(crate) struct SubgroupProbe {
 
 /// How the kernels' 32-lane subgroup arithmetic is met on a device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SubgroupMode {
+pub enum SubgroupMode {
     /// Kernels that ask for a pinned width get it (32, or 16 for the Intel builds), and
     /// `shaders/wave64.glsl`'s `W64` stays false.
     Native,
@@ -36,22 +36,20 @@ pub(crate) enum SubgroupMode {
 
 /// Subgroup operations every kernel module needs: `wave64.glsl` is included by every kernel that
 /// uses subgroups, and declares its clustered operations whether or not `W64` is live.
-pub(crate) const REQUIRED_SUBGROUP_OPS: vk::SubgroupFeatureFlags =
-    vk::SubgroupFeatureFlags::from_raw(
-        vk::SubgroupFeatureFlags::BASIC.as_raw()
-            | vk::SubgroupFeatureFlags::ARITHMETIC.as_raw()
-            | vk::SubgroupFeatureFlags::CLUSTERED.as_raw(),
-    );
+pub const REQUIRED_SUBGROUP_OPS: vk::SubgroupFeatureFlags = vk::SubgroupFeatureFlags::from_raw(
+    vk::SubgroupFeatureFlags::BASIC.as_raw()
+        | vk::SubgroupFeatureFlags::ARITHMETIC.as_raw()
+        | vk::SubgroupFeatureFlags::CLUSTERED.as_raw(),
+);
 
 /// Subgroup operations `attn_flash_sg` adds to [`REQUIRED_SUBGROUP_OPS`]; a device without them
 /// keeps `attn_flash.sg_rows` off.
-pub(crate) const FLASH_SG_SUBGROUP_OPS: vk::SubgroupFeatureFlags =
-    vk::SubgroupFeatureFlags::from_raw(
-        vk::SubgroupFeatureFlags::SHUFFLE.as_raw() | vk::SubgroupFeatureFlags::VOTE.as_raw(),
-    );
+pub const FLASH_SG_SUBGROUP_OPS: vk::SubgroupFeatureFlags = vk::SubgroupFeatureFlags::from_raw(
+    vk::SubgroupFeatureFlags::SHUFFLE.as_raw() | vk::SubgroupFeatureFlags::VOTE.as_raw(),
+);
 
 /// Whether a device reporting `ops` in compute shaders can run `attn_flash_sg`.
-pub(crate) fn flash_sg_supported(ops: vk::SubgroupFeatureFlags) -> bool {
+pub fn flash_sg_supported(ops: vk::SubgroupFeatureFlags) -> bool {
     ops.contains(FLASH_SG_SUBGROUP_OPS)
 }
 
@@ -61,7 +59,7 @@ pub(crate) fn flash_sg_supported(ops: vk::SubgroupFeatureFlags) -> bool {
 /// the wave64 emulation; anything else (no size control, or a range holding neither) is refused,
 /// as is a device whose compute stage lacks [`REQUIRED_SUBGROUP_OPS`]. `force_wave64` takes the
 /// wave64 path on a device that can pin both widths, and is an error on one that cannot pin 64.
-pub(crate) fn subgroup_mode(p: &SubgroupProbe, force_wave64: bool) -> Result<SubgroupMode, String> {
+pub fn subgroup_mode(p: &SubgroupProbe, force_wave64: bool) -> Result<SubgroupMode, String> {
     let pins_compute = p
         .required_size_stages
         .contains(vk::ShaderStageFlags::COMPUTE);
@@ -99,14 +97,14 @@ pub(crate) fn subgroup_mode(p: &SubgroupProbe, force_wave64: bool) -> Result<Sub
 }
 
 /// Invocations in `wave64_probe.comp`'s one workgroup (its `local_size_x`).
-pub(crate) const WAVE64_PROBE_INVOCATIONS: usize = 32;
+pub const WAVE64_PROBE_INVOCATIONS: usize = 32;
 
 /// Judge `wave64_probe.comp`'s readback: three words per invocation — the number of subgroups, the
 /// lanes in its subgroup, its inclusive-scan rank — which must read `(1, 32, index + 1)` for the
 /// wave64 path's assumptions to hold on this driver: a workgroup of at most 32 invocations is one
 /// subgroup (so `wave64.glsl` may use the plain subgroup operations for it, wherever its lanes sit
 /// in the wave), and the scan runs in invocation order (which `deltanet_gates.comp` reads).
-pub(crate) fn check_wave64_layout(out: &[u32]) -> Result<(), String> {
+pub fn check_wave64_layout(out: &[u32]) -> Result<(), String> {
     if out.len() != WAVE64_PROBE_INVOCATIONS * 3 {
         return Err(format!(
             "the wave64 probe returned {} words, expected {}",

@@ -13,18 +13,18 @@ mod kv;
 mod mmv;
 mod sample;
 
-pub(crate) use attn::*;
-pub(crate) use embed::*;
-pub(crate) use gemm::*;
-pub(crate) use gemv::*;
-pub(crate) use gemv_id::*;
+pub use attn::*;
+pub use embed::*;
+pub use gemm::*;
+pub use gemv::*;
+pub use gemv_id::*;
 pub use kq_gemv::*;
-pub(crate) use kv::*;
+pub use kv::*;
 pub use mmv::*;
 pub use sample::*;
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn spv_words(bytes: &[u8]) -> Vec<u32> {
+pub fn spv_words(bytes: &[u8]) -> Vec<u32> {
     bytes
         .as_chunks::<4>()
         .0

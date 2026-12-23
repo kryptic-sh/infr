@@ -45,7 +45,7 @@ const fn inst_word(word_count: u32, opcode: u32) -> u32 {
 /// there is nothing to do: the module has no 16-bit float type, already declares the capability,
 /// predates SPIR-V 1.4, or is not well-formed enough to patch safely. `None` means "use `spv`
 /// unchanged", so a malformed module still reaches the driver's own validation, not a panic here.
-pub(crate) fn with_rte_f16(spv: &[u32]) -> Option<Vec<u32>> {
+pub fn with_rte_f16(spv: &[u32]) -> Option<Vec<u32>> {
     if spv.len() < HEADER_WORDS || spv[0] != MAGIC || spv[1] < MIN_VERSION {
         return None;
     }
@@ -103,7 +103,7 @@ pub(crate) fn with_rte_f16(spv: &[u32]) -> Option<Vec<u32>> {
 
 /// The workgroup size `spv` declares, at the defaults of any specialization constants it takes it
 /// from: [`local_size_with`] with no constants.
-pub(crate) fn local_size(spv: &[u32]) -> Option<[u32; 3]> {
+pub fn local_size(spv: &[u32]) -> Option<[u32; 3]> {
     local_size_with(spv, &[])
 }
 
@@ -111,7 +111,7 @@ pub(crate) fn local_size(spv: &[u32]) -> Option<[u32; 3]> {
 /// `WorkgroupSize` constant where it declares one, which overrides any `LocalSize` (SPIR-V §2.4),
 /// each component taking its supplied value or else its default; else its literal `LocalSize`
 /// execution mode. `None` when it declares neither, or is not well-formed enough to read.
-pub(crate) fn local_size_with(spv: &[u32], constants: &[(u32, u32)]) -> Option<[u32; 3]> {
+pub fn local_size_with(spv: &[u32], constants: &[(u32, u32)]) -> Option<[u32; 3]> {
     let mut literal = None;
     let mut sized = None;
     let mut composites = HashMap::new();
@@ -157,7 +157,7 @@ pub(crate) fn local_size_with(spv: &[u32], constants: &[(u32, u32)]) -> Option<[
 }
 
 /// The `constant_id` of every specialization constant `spv` declares, once each.
-pub(crate) fn spec_ids(spv: &[u32]) -> BTreeSet<u32> {
+pub fn spec_ids(spv: &[u32]) -> BTreeSet<u32> {
     instructions(spv)
         .into_iter()
         .flatten()
@@ -208,7 +208,7 @@ const BUILT_IN_NUM_WORKGROUPS: u32 = 24;
 /// several `vkCmdDispatchBase` ranges runs every workgroup exactly as one dispatch would (see
 /// `crate::work`). A module too malformed to read answers `true`, the answer that forbids the
 /// split.
-pub(crate) fn reads_num_workgroups(spv: &[u32]) -> bool {
+pub fn reads_num_workgroups(spv: &[u32]) -> bool {
     if spv.len() < HEADER_WORDS || spv[0] != MAGIC {
         return true;
     }

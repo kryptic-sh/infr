@@ -27,7 +27,7 @@ use super::{width, DeviceFacts, Tuning};
 
 /// The resolved set and its report.
 #[derive(Debug)]
-pub(crate) struct Resolved {
+pub struct Resolved {
     pub tuning: Tuning,
     pub report: TuningReport,
 }
@@ -54,11 +54,11 @@ struct Setting {
 }
 
 /// The user's tuning file, read and parsed once by [`read_tuning_file`].
-pub(crate) type TuningFile = (PathBuf, Vec<Row>);
+pub type TuningFile = (PathBuf, Vec<Row>);
 
 /// Read and parse the tuning file `cfg` names, if any: a listing that resolves several devices
 /// reads it once rather than once per device.
-pub(crate) fn read_tuning_file(cfg: &Config) -> Result<Option<TuningFile>, String> {
+pub fn read_tuning_file(cfg: &Config) -> Result<Option<TuningFile>, String> {
     match &cfg.kernels.vulkan.tuning.file {
         Some(path) => Ok(Some((path.clone(), read_file(path)?))),
         None => Ok(None),
@@ -66,13 +66,13 @@ pub(crate) fn read_tuning_file(cfg: &Config) -> Result<Option<TuningFile>, Strin
 }
 
 /// Resolve against the built-in table and the tuning file `cfg` names.
-pub(crate) fn resolve(facts: &DeviceFacts, cfg: &Config) -> Result<Resolved, String> {
+pub fn resolve(facts: &DeviceFacts, cfg: &Config) -> Result<Resolved, String> {
     let file = read_tuning_file(cfg)?;
     resolve_with_file(facts, cfg, file.as_ref())
 }
 
 /// [`resolve`], over a tuning file [`read_tuning_file`] already returned.
-pub(crate) fn resolve_with_file(
+pub fn resolve_with_file(
     facts: &DeviceFacts,
     cfg: &Config,
     file: Option<&TuningFile>,
@@ -83,7 +83,7 @@ pub(crate) fn resolve_with_file(
 
 /// [`resolve_with_file`] without the tuning file's and the config's own warnings: a listing that
 /// resolves several devices gives those once through [`check_file`].
-pub(crate) fn resolve_with_file_quiet(
+pub fn resolve_with_file_quiet(
     facts: &DeviceFacts,
     cfg: &Config,
     file: Option<&TuningFile>,
@@ -99,7 +99,7 @@ pub(crate) fn resolve_with_file_quiet(
 /// The warnings that are a property of the tuning file and the config rather than of one device:
 /// a row conflict in the file, and a `disable` id that names no row. A listing that resolves
 /// several devices runs this once instead of repeating each warning per device.
-pub(crate) fn check_file(cfg: &Config, file: Option<&TuningFile>) {
+pub fn check_file(cfg: &Config, file: Option<&TuningFile>) {
     check_scope(
         cfg,
         table::builtin(),
@@ -132,7 +132,7 @@ fn read_file(path: &Path) -> Result<Vec<Row>, String> {
 }
 
 /// [`resolve`] over explicit rows, for the tests: `builtin` stands in for the compiled-in table.
-pub(crate) fn resolve_with(
+pub fn resolve_with(
     facts: &DeviceFacts,
     cfg: &Config,
     builtin: &[Row],
@@ -288,7 +288,7 @@ fn resolve_only(
 
 /// Validate one written value for `p`: the parameter must not be fixed, and the value must parse
 /// into its type and range.
-pub(crate) fn validate(p: &Param, raw: &str) -> Result<Value, String> {
+pub fn validate(p: &Param, raw: &str) -> Result<Value, String> {
     if p.kind == Kind::Fixed {
         return Err(format!(
             "is fixed: it must equal the literal its shader is compiled with ({})",

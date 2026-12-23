@@ -33,5 +33,5 @@ mod resolution;
 mod width;
 
 use fixtures::{cli_layer, env_cfg, env_layer, file_layer, resolve_fixture, tuning_dir, value_of};
-pub(crate) use fixtures::{fixture, fixture_tuning, fixture_tuning_env, fixtures};
+pub use fixtures::{fixture, fixture_tuning, fixture_tuning_env, fixtures};
 use resolution::{decode_int8_set, rows, DEFAULT_DECODE_INT8, DEFAULT_DECODE_INT8_NO_Q4K};

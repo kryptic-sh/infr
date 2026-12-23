@@ -22,12 +22,12 @@ mod i8_layout;
 mod limits;
 mod subgroup;
 
-pub(crate) use arch::*;
-pub(crate) use coopmat::*;
-pub(crate) use coopmat2::*;
-pub(crate) use i8_layout::*;
-pub(crate) use limits::*;
-pub(crate) use subgroup::*;
+pub use arch::*;
+pub use coopmat::*;
+pub use coopmat2::*;
+pub use i8_layout::*;
+pub use limits::*;
+pub use subgroup::*;
 
 #[cfg(test)]
 use arch::intel_shader_core_count;
@@ -41,7 +41,7 @@ use i8_layout::{FRAG_ELEMS_PER_LANE, FRAG_SUBGROUP};
 /// Whether a Vulkan feature or property struct promoted to core in `core_version` (or defined by
 /// an extension when `has_ext` is true) is legal to chain into `pNext` on a physical device
 /// reporting `api_version`. Chaining a struct the driver does not expose is undefined behaviour.
-pub(crate) fn feature_exposed(api_version: u32, core_version: u32, has_ext: bool) -> bool {
+pub fn feature_exposed(api_version: u32, core_version: u32, has_ext: bool) -> bool {
     api_version >= core_version || has_ext
 }
 
@@ -49,7 +49,7 @@ pub(crate) fn feature_exposed(api_version: u32, core_version: u32, has_ext: bool
 /// `vkGetPhysicalDeviceFeatures2`, `vkGetPhysicalDeviceProperties2`, and `vkCreateDevice` on a
 /// device reporting `api_version` with extension predicate `has_ext`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ChainSupport {
+pub struct ChainSupport {
     pub subgroup_props: bool,
     pub subgroup_size_control: bool,
     pub coopmat: bool,
@@ -133,7 +133,7 @@ impl ChainSupport {
 /// Whether the driver exposes integer dot product at all: core from Vulkan 1.3, otherwise only
 /// where `VK_KHR_shader_integer_dot_product` is listed. One rule for the property query, the
 /// feature query, device creation and [`i8_dot_available`], so they cannot disagree.
-pub(crate) fn integer_dot_exposed(api_version: u32, has_ext: bool) -> bool {
+pub fn integer_dot_exposed(api_version: u32, has_ext: bool) -> bool {
     feature_exposed(api_version, vk::API_VERSION_1_3, has_ext)
 }
 
@@ -144,7 +144,7 @@ pub(crate) fn integer_dot_exposed(api_version: u32, has_ext: bool) -> bool {
 /// GCN/Polaris). Emulated dp4a is slower than native float, so `Capabilities::i8_dot` requires
 /// all three: the dot is exposed ([`integer_dot_exposed`]), the feature bit, and the
 /// hardware-acceleration property.
-pub(crate) fn i8_dot_available(
+pub fn i8_dot_available(
     api_version: u32,
     has_ext: bool,
     feat_enabled: bool,
@@ -177,7 +177,7 @@ fn settle_flag(
 /// ([`select_f16_coopmat_shape`]): `Ok(true)` when it engaged (the tile is [`COOPMAT_TILE_8`]),
 /// `Ok(false)` when it was not asked for. Asked for and not engaged, it is switched off and
 /// `Err` says why, for the tuning report's note and the startup log.
-pub(crate) fn settle_gemm_cm8(
+pub fn settle_gemm_cm8(
     gemm_cm8: &mut bool,
     f16_tile: Option<(u32, u32, u32)>,
 ) -> Result<bool, &'static str> {
@@ -195,7 +195,7 @@ pub(crate) fn settle_gemm_cm8(
 /// rescale skip, operations [`subgroup_mode`] does not require: without them
 /// ([`flash_sg_supported`]), an enabled flag is switched off and `Err` carries the tuning-report
 /// note.
-pub(crate) fn settle_flash_sg_rows(
+pub fn settle_flash_sg_rows(
     flash_sg_rows: &mut bool,
     sg_ops: vk::SubgroupFeatureFlags,
 ) -> Result<bool, &'static str> {
@@ -210,7 +210,7 @@ pub(crate) fn settle_flash_sg_rows(
 /// device's selected f16 cooperative-matrix tile. Requires `has_coopmat2` and the 16x16x16 f16
 /// tile ([`COOPMAT_TILE_16`]); otherwise an enabled flag is switched off and `Err` carries the
 /// tuning-report note.
-pub(crate) fn settle_flash_coopmat2(
+pub fn settle_flash_coopmat2(
     flash_coopmat2: &mut bool,
     has_coopmat2: bool,
     f16_tile: Option<(u32, u32, u32)>,
@@ -226,7 +226,7 @@ pub(crate) fn settle_flash_coopmat2(
 /// device's selected fp8 cooperative-matrix tile. Requires `has_coopmat2` and the 16x16x16 fp8
 /// tile ([`COOPMAT_TILE_16`]); otherwise an enabled flag is switched off and `Err` carries the
 /// tuning-report note.
-pub(crate) fn settle_gemm_f8cm_coopmat2(
+pub fn settle_gemm_f8cm_coopmat2(
     gemm_f8cm_coopmat2: &mut bool,
     has_coopmat2: bool,
     f8_tile: Option<(u32, u32, u32)>,

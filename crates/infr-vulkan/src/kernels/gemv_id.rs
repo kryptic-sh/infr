@@ -8,7 +8,7 @@ use super::*;
 /// build: `moe.coopvec` on a device with `caps.f16 && caps.coopvec_f16_f32`, a K the `K = 32` step covers,
 /// whole 16-row output tiles, and every expert matrix 64-byte aligned (the arena base and the
 /// per-expert byte stride, since each tile's base is `arena + id * stride + o * in_f * 2`).
-pub(crate) fn moe_f16_coopvec_ok(
+pub fn moe_f16_coopvec_ok(
     caps: &infr_core::backend::Capabilities,
     tuning: &crate::tuning::Tuning,
     dtype: infr_core::DType,
@@ -34,12 +34,12 @@ const IDM_F16_COOPVEC_WG: usize = 64;
 
 /// The workgroups `native_idm_f16_coopvec` takes for `rows` tokens of `n_used` experts: one
 /// invocation per 16 output rows of each `(token, slot)` pair, [`IDM_F16_COOPVEC_WG`] a group.
-pub(crate) fn idm_f16_coopvec_groups(rows: usize, n_used: usize, out_f: usize) -> u32 {
+pub fn idm_f16_coopvec_groups(rows: usize, n_used: usize, out_f: usize) -> u32 {
     (rows * n_used * (out_f / 16)).div_ceil(IDM_F16_COOPVEC_WG) as u32
 }
 
 /// SPIR-V (kernel-cache name + words) for `native_gemv_id_f16_coopvec.comp`.
-pub(crate) fn native_idm_f16_coopvec_spv() -> (&'static str, &'static [u32]) {
+pub fn native_idm_f16_coopvec_spv() -> (&'static str, &'static [u32]) {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     let s = S.get_or_init(|| {
         spv_words(include_bytes!(concat!(
@@ -54,7 +54,7 @@ pub(crate) fn native_idm_f16_coopvec_spv() -> (&'static str, &'static [u32]) {
 /// binding. (The old bound-SSBO resident id GEMV is gone; STREAMED / this paged build are the
 /// only weight builds.)
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_id_paged_build_spv(dtype: infr_core::DType) -> Option<&'static [u32]> {
+pub fn native_id_paged_build_spv(dtype: infr_core::DType) -> Option<&'static [u32]> {
     use infr_core::DType::*;
     macro_rules! v {
         ($name:literal) => {{
@@ -105,7 +105,7 @@ pub(crate) fn native_id_paged_build_spv(dtype: infr_core::DType) -> Option<&'sta
 /// LUT-buffer binding. (The old bound-SSBO resident build is gone; STREAMED / this paged build are
 /// the only weight builds.)
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_idm_paged_build_spv(dtype: infr_core::DType) -> Option<&'static [u32]> {
+pub fn native_idm_paged_build_spv(dtype: infr_core::DType) -> Option<&'static [u32]> {
     use infr_core::DType::*;
     macro_rules! v {
         ($name:literal) => {{
@@ -157,9 +157,7 @@ pub(crate) fn native_idm_paged_build_spv(dtype: infr_core::DType) -> Option<&'st
 /// applied on the 64-bit pointer (no LUT); the sole weight build. Dispatched via
 /// [`crate::recorder::Recorder::linear_native_id`].
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_id_build_spv(
-    dtype: infr_core::DType,
-) -> Option<(&'static str, &'static [u32])> {
+pub fn native_id_build_spv(dtype: infr_core::DType) -> Option<(&'static str, &'static [u32])> {
     use infr_core::DType::*;
     macro_rules! v {
         ($name:literal) => {{
@@ -213,9 +211,7 @@ pub(crate) fn native_id_build_spv(
 /// applied on the 64-bit pointer (no LUT); the sole weight build. Production dispatches it via
 /// [`crate::recorder::Recorder::linear_native_id_multi`] (resident MoE decode).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_idm_build_spv(
-    dtype: infr_core::DType,
-) -> Option<(&'static str, &'static [u32])> {
+pub fn native_idm_build_spv(dtype: infr_core::DType) -> Option<(&'static str, &'static [u32])> {
     use infr_core::DType::*;
     macro_rules! v {
         ($name:literal) => {{
@@ -268,7 +264,7 @@ pub(crate) fn native_idm_build_spv(
 /// family. Production dispatches it via [`crate::recorder::Recorder::linear_native_id_multi`]'s
 /// SG routing (m=1 Q5K/Q6K/IQ3S projection band).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_idm_sg_build_spv(
+pub fn native_idm_sg_build_spv(
     dtype: infr_core::DType,
     nr: u32,
     sg16: bool,

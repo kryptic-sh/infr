@@ -5,7 +5,7 @@ pub(super) fn tuning_dir() -> PathBuf {
 }
 
 /// Every fixture device, in file order.
-pub(crate) fn fixtures() -> Vec<(String, DeviceFacts)> {
+pub fn fixtures() -> Vec<(String, DeviceFacts)> {
     let text = std::fs::read_to_string(tuning_dir().join("fixtures.toml")).expect("fixtures.toml");
     let doc: toml::Table = toml::from_str(&text).expect("fixtures.toml parses");
     doc["device"]
@@ -101,7 +101,7 @@ fn every_fixture_has_a_tested_value() {
     }
 }
 
-pub(crate) fn fixture(id: &str) -> DeviceFacts {
+pub fn fixture(id: &str) -> DeviceFacts {
     fixtures()
         .into_iter()
         .find(|(i, _)| i == id)
@@ -115,12 +115,12 @@ pub(super) fn resolve_fixture(id: &str, cfg: &Config) -> Resolved {
 
 /// The resolved set of fixture `id` under the default config — what a backend on that device
 /// runs with. For other modules' tests.
-pub(crate) fn fixture_tuning(id: &str) -> Tuning {
+pub fn fixture_tuning(id: &str) -> Tuning {
     resolve_fixture(id, &Config::default()).tuning
 }
 
 /// [`fixture_tuning`] under an environment layer of `pairs` (`INFR_*` name, value).
-pub(crate) fn fixture_tuning_env(id: &str, pairs: &[(&str, &str)]) -> Tuning {
+pub fn fixture_tuning_env(id: &str, pairs: &[(&str, &str)]) -> Tuning {
     resolve_fixture(id, &env_cfg(pairs)).tuning
 }
 

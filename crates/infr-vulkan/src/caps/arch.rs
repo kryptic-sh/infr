@@ -9,7 +9,7 @@ use super::*;
 /// device by writing one of these down. (`VK_NV_cooperative_matrix2` has its own probe struct,
 /// [`Coopmat2Probe`], because its shape list is not `Copy`.)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct DeviceProbe {
+pub struct DeviceProbe {
     /// `VkPhysicalDeviceProperties::vendorID` — the PCI vendor id (0x1002 AMD, 0x8086 Intel,
     /// 0x10de NVIDIA; see [`VENDOR_AMD`] and friends).
     pub vendor_id: u32,
@@ -74,9 +74,9 @@ pub(crate) struct DeviceProbe {
 
 /// PCI vendor ids (PCI-SIG registry values — fixed outside this codebase, same three llama.cpp
 /// spells out in `ggml-vulkan.cpp`).
-pub(crate) const VENDOR_AMD: u32 = 0x1002;
-pub(crate) const VENDOR_INTEL: u32 = 0x8086;
-pub(crate) const VENDOR_NVIDIA: u32 = 0x10de;
+pub const VENDOR_AMD: u32 = 0x1002;
+pub const VENDOR_INTEL: u32 = 0x8086;
+pub const VENDOR_NVIDIA: u32 = 0x10de;
 
 /// The GPU architecture generation, bucketed by llama.cpp's `get_device_architecture` rule (see
 /// [`device_architecture`] for where infr differs) — from PROBES, never from PCI device ids. Read
@@ -88,7 +88,7 @@ pub(crate) const VENDOR_NVIDIA: u32 = 0x10de;
 /// also sets the mixed-signedness packed-dot bit that identifies RDNA3. A rule meaning "RDNA3 or
 /// newer" names both ([`DeviceArch::rdna3_or_newer`]), so a later bucket cannot fall into "older".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DeviceArch {
+pub enum DeviceArch {
     /// Not identified — every vendor this has no probe for, and any device whose probe extensions
     /// are missing. The neutral bucket: no rule may treat it as evidence of anything.
     Other,
@@ -149,7 +149,7 @@ impl DeviceArch {
 ///   where upstream's flag is the string alone, so such a part can be `AmdRdna3` here and RDNA2
 ///   upstream.
 /// - Upstream's Qualcomm Adreno bucket has no counterpart here: such a part is `Other`.
-pub(crate) fn device_architecture(p: &DeviceProbe) -> DeviceArch {
+pub fn device_architecture(p: &DeviceProbe) -> DeviceArch {
     match p.vendor_id {
         VENDOR_AMD => {
             // All three probes must be present before any AMD part is classified (the function doc
@@ -248,7 +248,7 @@ pub(crate) fn device_architecture(p: &DeviceProbe) -> DeviceArch {
 /// [`intel_shader_core_count`] does not list `0xa721` (it carries only discrete Arc and Panther
 /// Lake Xe3 LPG `0xB080` entries). Positive Intel table hits are unvalidated on hardware and rest
 /// on the transcription and the tests of `caps`.
-pub(crate) fn shader_core_count(p: &DeviceProbe) -> u32 {
+pub fn shader_core_count(p: &DeviceProbe) -> u32 {
     if p.has_nv_sm_builtins && p.sm_count > 0 {
         return p.sm_count;
     }

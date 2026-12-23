@@ -28,7 +28,7 @@ use crate::VulkanBackend;
 /// by [`segment_cut`]: the splitter's two bounds first, so the early cadence can only ever add cuts
 /// to the ones the splitter makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SegmentCut {
+pub enum SegmentCut {
     /// The submit splitter's dispatch cap (`VulkanShared::submit_dispatch_cap`) was reached.
     Watchdog = 0,
     /// The paged forwards' early-submit cadence (`paging.early_submit_dispatches`) was reached.
@@ -52,7 +52,7 @@ impl SegmentCut {
 /// Which cut, if any, a segment holding `dispatches` dispatches and `work_ns` of estimated work
 /// takes under the splitter's `watchdog_cap`, its `work_budget_ns` and the paged `early` cadence
 /// (each `0` = off). Pure, so the precedence is testable without a GPU.
-pub(crate) fn segment_cut(
+pub fn segment_cut(
     dispatches: usize,
     watchdog_cap: usize,
     work_ns: u64,
@@ -72,7 +72,7 @@ pub(crate) fn segment_cut(
 
 /// The bounds one recording closes its segments at (each `0` = off), read once when it starts.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct SegmentLimits {
+pub struct SegmentLimits {
     dispatch_cap: usize,
     /// The estimated work, in ns, one segment may hold.
     pub(crate) work_budget_ns: u64,
@@ -134,11 +134,11 @@ impl SegmentLimits {
 /// chunk) is what made RADV report `Not enough memory for command submission` on the 2-CU
 /// iGPU under the validation layer. Two keeps the pipeline full — the CPU records segment
 /// N+1 while the GPU chews N — at a bounded, constant cost.
-pub(crate) const MAX_INFLIGHT: usize = 2;
+pub const MAX_INFLIGHT: usize = 2;
 
 /// The window of segments submitted and not yet waited, oldest first, held to [`MAX_INFLIGHT`].
 /// Iterating it, or dropping it, goes oldest first.
-pub(crate) struct InFlight<P> {
+pub struct InFlight<P> {
     segments: VecDeque<P>,
 }
 

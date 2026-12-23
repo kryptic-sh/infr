@@ -6,7 +6,7 @@ use crate::tuning::{DeviceFacts, Tuning, MMQ_DTYPES, MMV_MW_DTYPES};
 
 /// How a parameter acts on the kernels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
+pub enum Kind {
     /// A number or word the host uses to choose a dispatch or size a budget: a threshold, a split
     /// count, a band, a queue family, a share of VRAM.
     Host,
@@ -45,7 +45,7 @@ pub fn parse_bool(raw: &str) -> Result<bool, String> {
 
 /// A parameter's type and declared range.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Ty {
+pub enum Ty {
     /// An unsigned integer in `min..=max`. `max` may be spelled `max`.
     Uint { min: u64, max: u64 },
     /// `true`/`false` (also `1`/`0`, `yes`/`no`, `on`/`off`).
@@ -168,7 +168,7 @@ fn show_uint(v: u64) -> String {
 
 /// A parameter value.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Value {
+pub enum Value {
     Uint(u64),
     Bool(bool),
     Text(String),
@@ -213,7 +213,7 @@ impl std::fmt::Display for Value {
 
 /// What a parameter is keyed on beyond the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Axis {
+pub enum Axis {
     /// One value per device.
     None,
     /// One value per quant format of [`MMV_MW_DTYPES`] (`family.param@q4_k`).
@@ -242,11 +242,11 @@ impl Axis {
 
 /// The qualifier index a parameter's accessors take: `None` on an unqualified parameter, the
 /// position in [`Axis::qualifiers`] otherwise.
-pub(crate) type Qual = Option<usize>;
+pub type Qual = Option<usize>;
 
 /// One tunable parameter.
 #[derive(Clone, Copy)]
-pub(crate) struct Param {
+pub struct Param {
     pub family: &'static str,
     pub name: &'static str,
     pub kind: Kind,

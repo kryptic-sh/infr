@@ -29,7 +29,7 @@ use crate::precision_table::BUILT_ARGS;
 use std::collections::BTreeMap;
 
 /// What a stem's source holds, as `(kind, name) -> occurrences`, rendered `kind name`.
-pub(crate) type Tokens = BTreeMap<String, usize>;
+pub type Tokens = BTreeMap<String, usize>;
 
 /// The stored file, relative to the crate.
 const STORED: &str = "src/precision_tokens.txt";
@@ -104,7 +104,7 @@ fn is_narrow(name: &str) -> bool {
 /// Kinds: `type` (a narrow type named), `ctor` (one called, a cast or constructor), `coopmat`
 /// (the element type of a cooperative matrix, any width), `call` (a rounding built-in or
 /// `exact_div`), `qual` (`precise`) and `const` (a top-level integer constant and its value).
-pub(crate) fn tokens(text: &str) -> Tokens {
+pub fn tokens(text: &str) -> Tokens {
     let code = text
         .lines()
         .filter(|l| !l.trim_start().starts_with('#'))

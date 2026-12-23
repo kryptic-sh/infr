@@ -4,7 +4,7 @@
 // Wrapped in its own `#[cfg(test)]` module, like every in-crate test, so the bare-print guard
 // (`infr-core/tests/no_bare_print.rs`) reads its skip notices as test output.
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use crate::ops::{SubgroupPin, WAVE64_SPEC_ID};
     use crate::spec::{
         check_constants_supplied, KernelParams, Shape, EMULATED_WIDTH, ROWS_SPEC_ID, SG_SPEC_ID,
@@ -189,7 +189,7 @@ pub(crate) mod tests {
     /// A backend with `gemv_sg.width` pinned to `width`, on the wave64 path when `force_wave64`,
     /// or `None` where the device refuses that width or path, which is printed. Any other failure
     /// to open panics.
-    pub(crate) fn backend_at_width(width: u32, force_wave64: bool) -> Option<VulkanBackend> {
+    pub fn backend_at_width(width: u32, force_wave64: bool) -> Option<VulkanBackend> {
         let mut cfg = infr_testkit::env_device_config();
         cfg.kernels.vulkan.force_wave64 = force_wave64;
         cfg.kernels

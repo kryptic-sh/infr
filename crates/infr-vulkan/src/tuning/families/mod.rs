@@ -24,14 +24,14 @@ use super::DeviceFacts;
 
 pub use types::parse_bool;
 #[cfg(test)]
-pub(crate) use types::Ty;
-pub(crate) use types::{Axis, Kind, Param, Qual, Value};
+pub use types::Ty;
+pub use types::{Axis, Kind, Param, Qual, Value};
 
 /// The parameters whose default stands for a figure measured on the device rather than one the
 /// facts decide (`device.llc_bytes`, see `crate::llc`). Their default is left out of the tuning
 /// hash ([`super::TuningReport::hash`]), so a measurement's run-to-run noise never makes two
 /// runs on the same card, driver and settings hash apart; a row or setting of them still counts.
-pub(crate) const MEASURED: &[&str] = &["device.llc_bytes"];
+pub const MEASURED: &[&str] = &["device.llc_bytes"];
 
 /// The descriptor lists, in the order their parameters take in [`PARAMS`].
 const GROUPS: &[&[Param]] = &[
@@ -78,15 +78,15 @@ const fn join<const N: usize>(groups: &[&[Param]]) -> [Param; N] {
 }
 
 /// Every parameter. `infr tune list` prints them in this order.
-pub(crate) static PARAMS: &[Param] = &join::<LEN>(GROUPS);
+pub static PARAMS: &[Param] = &join::<LEN>(GROUPS);
 
 /// The parameter named `family.param`, if there is one.
-pub(crate) fn find(key: &str) -> Option<&'static Param> {
+pub fn find(key: &str) -> Option<&'static Param> {
     PARAMS.iter().find(|p| p.key() == key)
 }
 
 /// A setting's key split into its parameter and qualifier index.
-pub(crate) fn lookup(key: &str) -> Result<(&'static Param, Qual), String> {
+pub fn lookup(key: &str) -> Result<(&'static Param, Qual), String> {
     let (name, qual) = infr_core::config::tune::split_key(key);
     let p = find(name).ok_or_else(|| {
         format!("`{name}` is not a tuning parameter (`infr tune list` names every one)")
@@ -112,7 +112,7 @@ pub(crate) fn lookup(key: &str) -> Result<(&'static Param, Qual), String> {
 /// the reason: a 16-wide `device.sg_pref` or `attn_mrows.subgroup` on a device that cannot pin 16
 /// runs at 32 (the rule the backend has always applied, now part of resolution so the report and
 /// its hash show the width in use).
-pub(crate) fn in_use(p: &Param, f: &DeviceFacts, v: &Value) -> Option<(Value, String)> {
+pub fn in_use(p: &Param, f: &DeviceFacts, v: &Value) -> Option<(Value, String)> {
     let is_16_pin = (p.family == "device" && p.name == "sg_pref")
         || (p.family == "attn_mrows" && p.name == "subgroup");
     if is_16_pin && *v == Value::Uint(16) {
@@ -137,12 +137,12 @@ pub(crate) fn in_use(p: &Param, f: &DeviceFacts, v: &Value) -> Option<(Value, St
 }
 
 /// The qualifier spelled for index `q` of `p`'s axis (`None` for an unqualified slot).
-pub(crate) fn qual_name(p: &Param, q: Qual) -> Option<&'static str> {
+pub fn qual_name(p: &Param, q: Qual) -> Option<&'static str> {
     q.map(|i| p.axis.qualifiers()[i])
 }
 
 /// The slots a parameter resolves: one for an unqualified parameter, one per qualifier otherwise.
-pub(crate) fn slots(p: &Param) -> Vec<Qual> {
+pub fn slots(p: &Param) -> Vec<Qual> {
     match p.axis {
         Axis::None => vec![None],
         axis => (0..axis.qualifiers().len()).map(Some).collect(),

@@ -22,7 +22,7 @@ use super::DeviceFacts;
 
 /// Who stands behind a row's values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Verified {
+pub enum Verified {
     /// Measured by the project's maintainers on the hardware the row names.
     Maintainer,
     /// Contributed from hardware the maintainers do not have; logged when in use.
@@ -31,7 +31,7 @@ pub(crate) enum Verified {
 
 /// What a row matches. Every field present must hold.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Match {
+pub struct Match {
     pub vendor: Option<String>,
     pub arch: Option<String>,
     pub driver: Option<String>,
@@ -102,7 +102,7 @@ impl Match {
 
 /// One table row.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Row {
+pub struct Row {
     pub id: String,
     pub matcher: Match,
     pub verified: Verified,
@@ -113,16 +113,15 @@ pub(crate) struct Row {
 }
 
 /// The fields a row's `source` must carry.
-pub(crate) const SOURCE_FIELDS: &[&str] =
-    &["by", "device", "driver", "date", "command", "evidence"];
+pub const SOURCE_FIELDS: &[&str] = &["by", "device", "driver", "date", "command", "evidence"];
 
 /// The built-in table, as compiled in.
-pub(crate) const BUILTIN: &str = include_str!("table.toml");
+pub const BUILTIN: &str = include_str!("table.toml");
 
 /// Parse a table (`label` names it in errors). Structure errors are errors here; whether each
 /// parameter exists and its value is in range is the resolver's call, because a bad value in a
 /// built-in row is dropped with a warning while one in a user file is fatal.
-pub(crate) fn parse(text: &str, label: &str) -> Result<Vec<Row>, String> {
+pub fn parse(text: &str, label: &str) -> Result<Vec<Row>, String> {
     let doc: toml::Table = toml::from_str(text).map_err(|e| format!("{label}: {}", e.message()))?;
     for key in doc.keys() {
         if key != "row" {
@@ -301,7 +300,7 @@ fn parse_match(t: &toml::Table, label: &str) -> Result<Match, String> {
 
 /// Every `VkDriverId` name ash knows (`AMD_PROPRIETARY`, `MESA_RADV`, …), as a row's
 /// `match.driver` and the device facts spell it.
-pub(crate) fn driver_names() -> &'static [String] {
+pub fn driver_names() -> &'static [String] {
     static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     NAMES.get_or_init(|| {
         // The registry numbers driver ids from 1 and has fewer than 64; an id ash does not know
@@ -350,7 +349,7 @@ impl Match {
 /// Pairs of rows that tie — same level (class or device) and the same number of match fields —
 /// that one device could match both of, and that set the same parameter key to different values:
 /// which one wins would be file order, not intent. One line per conflict.
-pub(crate) fn conflicts(rows: &[Row]) -> Vec<String> {
+pub fn conflicts(rows: &[Row]) -> Vec<String> {
     let mut out = Vec::new();
     for (i, a) in rows.iter().enumerate() {
         for b in &rows[i + 1..] {
@@ -377,16 +376,16 @@ pub(crate) fn conflicts(rows: &[Row]) -> Vec<String> {
 }
 
 /// The built-in rows. A parse failure is a build defect the table tests catch, so this panics.
-pub(crate) fn builtin() -> &'static [Row] {
+pub fn builtin() -> &'static [Row] {
     static ROWS: std::sync::OnceLock<Vec<Row>> = std::sync::OnceLock::new();
     ROWS.get_or_init(|| parse(BUILTIN, "built-in tuning table").expect("table.toml parses"))
 }
 
 /// The built-in fixture devices, as compiled in (`fixtures.toml`).
-pub(crate) const BUILTIN_FIXTURES: &str = include_str!("fixtures.toml");
+pub const BUILTIN_FIXTURES: &str = include_str!("fixtures.toml");
 
 /// Parse a fixture table (`[[device]]` rows).
-pub(crate) fn parse_fixtures(text: &str) -> Result<Vec<(String, DeviceFacts)>, String> {
+pub fn parse_fixtures(text: &str) -> Result<Vec<(String, DeviceFacts)>, String> {
     let doc: toml::Table =
         toml::from_str(text).map_err(|e| format!("fixtures: {}", e.message()))?;
     let devices = doc
@@ -454,7 +453,7 @@ pub(crate) fn parse_fixtures(text: &str) -> Result<Vec<(String, DeviceFacts)>, S
 
 /// The built-in fixture devices (`fixtures.toml`). A parse failure is a build defect the table
 /// tests catch, so this panics.
-pub(crate) fn builtin_fixtures() -> &'static [(String, DeviceFacts)] {
+pub fn builtin_fixtures() -> &'static [(String, DeviceFacts)] {
     static FIXTURES: std::sync::OnceLock<Vec<(String, DeviceFacts)>> = std::sync::OnceLock::new();
     FIXTURES.get_or_init(|| parse_fixtures(BUILTIN_FIXTURES).expect("fixtures.toml parses"))
 }
@@ -606,7 +605,7 @@ fn synthetic_facts(m: &Match) -> Vec<DeviceFacts> {
 /// 2. Multi-device default-audit candidates — non-redundant `(param, value)` entries (ignoring
 ///    per-card measured hardware facts such as `device.llc_bytes`) set by two or more distinct
 ///    rows to a value that differs from the generic default.
-pub(crate) fn audit_table(rows: &[Row], fixtures: &[(String, DeviceFacts)]) -> TableAudit {
+pub fn audit_table(rows: &[Row], fixtures: &[(String, DeviceFacts)]) -> TableAudit {
     use std::collections::BTreeMap;
 
     use infr_core::config::Config;

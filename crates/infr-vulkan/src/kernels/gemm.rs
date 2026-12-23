@@ -20,7 +20,7 @@ include!(concat!(env!("OUT_DIR"), "/native_gemm_map.rs"));
 
 /// Whether the opt-in `VK_NV_cooperative_matrix2` epilogue variant of the FP8 cooperative-matrix
 /// Q8_0 prefill GEMM (`native_gemm_f8cm_cm2_q8_0{,_n128}`) may dispatch.
-pub(crate) fn f8cm_coopmat2_ok(
+pub fn f8cm_coopmat2_ok(
     caps: &infr_core::backend::Capabilities,
     tuning: &crate::tuning::Tuning,
 ) -> bool {
@@ -34,7 +34,7 @@ pub(crate) fn f8cm_coopmat2_ok(
 /// `_xp*` EXPERT_GRID twins are also emitted (same gate in build/main.rs) but get their lookup when
 /// the expert router grows an `arena: Option<u64>` arm at integration time.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_mmq_dense_spv(
+pub fn native_gemm_mmq_dense_spv(
     dtype: infr_core::DType,
 ) -> Option<(&'static str, &'static [u32])> {
     macro_rules! spv {
@@ -72,9 +72,7 @@ pub(crate) fn native_gemm_mmq_dense_spv(
 /// adapter's `nc_prefill_gemm`, resident or streamed); [`crate::recorder::Recorder::matmul_fma`]
 /// is the bound-buffer wrapper the parity tests use.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_fma_spv(
-    dtype: infr_core::DType,
-) -> Option<(&'static str, &'static [u32])> {
+pub fn native_gemm_fma_spv(dtype: infr_core::DType) -> Option<(&'static str, &'static [u32])> {
     macro_rules! spv {
         ($name:literal) => {{
             const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
@@ -92,17 +90,17 @@ pub(crate) fn native_gemm_fma_spv(
 }
 /// Output rows per workgroup of the fp32 K-quant prefill GEMM (`native_gemm_kq_fma.comp`'s `BM`):
 /// the grid's row tiles are counted in it.
-pub(crate) const KQ_FMA_BM: usize = 128;
+pub const KQ_FMA_BM: usize = 128;
 /// k elements that GEMM stages per pass (its `BK`).
 pub(super) const KQ_FMA_BK: usize = 32;
 /// That GEMM's tile widths (its `-DBN` builds), narrowest first.
-pub(crate) const KQ_FMA_BN: [usize; 2] = [64, 128];
+pub const KQ_FMA_BN: [usize; 2] = [64, 128];
 
 /// Shared memory, in bytes, a `native_gemm_kq_fma` build of tile width `bn` declares: a `BK`-deep
 /// f32 tile of activations (`BM` wide) and one of dequantized weights (`bn` wide). A device whose
 /// `maxComputeSharedMemorySize` is below it cannot build that pipeline.
 /// `kq_fma_shared_matches_shader` reads the declarations back out of the shader.
-pub(crate) const fn native_gemm_kq_fma_shared_bytes(bn: usize) -> u32 {
+pub const fn native_gemm_kq_fma_shared_bytes(bn: usize) -> u32 {
     (KQ_FMA_BK * (KQ_FMA_BM + bn) * std::mem::size_of::<f32>()) as u32
 }
 
@@ -110,7 +108,7 @@ pub(crate) const fn native_gemm_kq_fma_shared_bytes(bn: usize) -> u32 {
 /// (`native_gemm_kq_fma.comp`), tiled [`KQ_FMA_BM`]` x bn`, weights dequantized in-shader; `None`
 /// for dtypes or tile widths without a build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_kq_fma_spv(
+pub fn native_gemm_kq_fma_spv(
     dtype: infr_core::DType,
     bn: usize,
 ) -> Option<(&'static str, &'static [u32])> {
@@ -134,7 +132,7 @@ pub(crate) fn native_gemm_kq_fma_spv(
 }
 /// Whether `native_gemm_kq_fma` has a build for `dtype` at every tile width; linear.rs's
 /// `kernel_name_gate_matches_spv_source` holds it to [`native_gemm_kq_fma_spv`].
-pub(crate) fn native_gemm_kq_fma_supported(dtype: infr_core::DType) -> bool {
+pub fn native_gemm_kq_fma_supported(dtype: infr_core::DType) -> bool {
     matches!(
         dtype,
         infr_core::DType::Q4_0 | infr_core::DType::Q4K | infr_core::DType::Q6K
@@ -146,7 +144,7 @@ pub(crate) fn native_gemm_kq_fma_supported(dtype: infr_core::DType) -> bool {
 /// [`native_gemm_fma_spv`]);
 /// `None` for any other dtype.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_fma_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
+pub fn native_gemm_fma_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // Delegate to the SPIR-V table the recorder loads, so the gate cannot name a missing build.
     native_gemm_fma_spv(dtype).map(|(name, _)| name)
 }
@@ -176,7 +174,7 @@ macro_rules! i8cm_spv {
 /// gated behind `gemm.i8_coopmat_q8` (see `native_gemm_i8cm_q8_0.comp` for the design doc), in
 /// the build that reads `layout`: `(kernel cache name, spv)`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_i8cm_q8_0_spv(layout: I8cmLayout) -> (&'static str, &'static [u32]) {
+pub fn native_gemm_i8cm_q8_0_spv(layout: I8cmLayout) -> (&'static str, &'static [u32]) {
     i8cm_spv!(layout, "native_gemm_i8cm_q8_0")
 }
 /// `-DSTREAMED` twin of [`native_gemm_i8cm_q8_0_spv`]: the raw Q8_0 weight bytes read through an
@@ -185,9 +183,7 @@ pub(crate) fn native_gemm_i8cm_q8_0_spv(layout: I8cmLayout) -> (&'static str, &'
 /// `native_gemm_i8cm_q8_0_rowscale_streamed.spv` also compiles — same `rb()`/`NW()` seam, only the
 /// activation-scale binding differs — but isn't wired into Rust yet; covered by composition).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_i8cm_q8_0_streamed_spv(
-    layout: I8cmLayout,
-) -> (&'static str, &'static [u32]) {
+pub fn native_gemm_i8cm_q8_0_streamed_spv(layout: I8cmLayout) -> (&'static str, &'static [u32]) {
     match layout {
         I8cmLayout::Rdna3Interleaved => {
             const BYTES: &[u8] = include_bytes!(concat!(
@@ -217,7 +213,7 @@ pub(crate) fn native_gemm_i8cm_q8_0_streamed_spv(
 /// "Idea 2" measurement variant (see `quant_q8_row.comp`), gated behind `INFR_I8_ROW_SCALE=1`.
 /// `sg16` selects the `-DSG=16` twin (`caps.sg_pref == 16`).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn quant_q8_row_build_spv(sg16: bool) -> (&'static str, &'static [u32]) {
+pub fn quant_q8_row_build_spv(sg16: bool) -> (&'static str, &'static [u32]) {
     if sg16 {
         const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quant_q8_row_sg16.spv"));
         static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -232,7 +228,7 @@ pub(crate) fn quant_q8_row_build_spv(sg16: bool) -> (&'static str, &'static [u32
 /// (`native_gemm_i8cm_kq.comp`). The extents MIRROR the `-DTILE_*` defines of the matching
 /// builds in `build/shaders/gemm.rs`; `i8cm_kq_tiles_match_build` fails if they drift.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum I8cmTile {
+pub enum I8cmTile {
     /// 128 tokens x 128 weight rows, two k blocks per stage, 512 threads.
     L,
     /// 64 tokens x 64 weight rows, four k blocks per stage, 128 threads.
@@ -268,7 +264,7 @@ impl I8cmTile {
 /// spv)` for `dtype` at `tile` in the build that reads `layout`, `None` for a dtype it has no
 /// build for.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_i8cm_kq_spv(
+pub fn native_gemm_i8cm_kq_spv(
     dtype: infr_core::DType,
     tile: I8cmTile,
     layout: I8cmLayout,
@@ -312,7 +308,7 @@ pub(crate) fn native_gemm_i8cm_kq_spv(
 /// (`native_gemm_dp4a_kq.comp`). The extents MIRROR the `-DTILE_*` defines of its builds in
 /// `build/shaders/gemm.rs`; `dp4a_kq_tile_matches_build` fails if they drift.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Dp4aKqTile {
+pub struct Dp4aKqTile {
     /// Tokens (output rows) per workgroup.
     pub(crate) tokens: usize,
     /// Weight rows (output columns) per workgroup.
@@ -326,7 +322,7 @@ pub(crate) struct Dp4aKqTile {
 }
 
 /// The one tile every `native_gemm_dp4a_*` build uses.
-pub(crate) const DP4A_KQ_TILE: Dp4aKqTile = Dp4aKqTile {
+pub const DP4A_KQ_TILE: Dp4aKqTile = Dp4aKqTile {
     tokens: 128,
     rows: 64,
     k_blocks: 2,
@@ -337,9 +333,7 @@ pub(crate) const DP4A_KQ_TILE: Dp4aKqTile = Dp4aKqTile {
 /// SPIR-V for the packed-int8-dot K-quant prefill GEMM (`native_gemm_dp4a_kq.comp`):
 /// `(kernel cache name, spv)` for `dtype`, `None` for a dtype it has no build for.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_dp4a_kq_spv(
-    dtype: infr_core::DType,
-) -> Option<(&'static str, &'static [u32])> {
+pub fn native_gemm_dp4a_kq_spv(dtype: infr_core::DType) -> Option<(&'static str, &'static [u32])> {
     macro_rules! spv {
         ($name:literal) => {{
             const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
@@ -359,7 +353,7 @@ pub(crate) fn native_gemm_dp4a_kq_spv(
 /// Shared memory, in bytes, of the dp4a K-quant GEMM's `-DACT_LO` build for `dtype` at
 /// [`DP4A_KQ_TILE`] (`kq_stage.glsl`'s arrays with the second code's): the adapter keeps a device
 /// whose limit is below it on the plain build, run once per code.
-pub(crate) fn dp4a_kq_lo_shared_bytes(dtype: infr_core::DType) -> usize {
+pub fn dp4a_kq_lo_shared_bytes(dtype: infr_core::DType) -> usize {
     let t = DP4A_KQ_TILE;
     let qp = t.k_blocks * 8 + 4;
     let q6k = dtype == infr_core::DType::Q6K;
@@ -374,7 +368,7 @@ pub(crate) fn dp4a_kq_lo_shared_bytes(dtype: infr_core::DType) -> usize {
 
 /// [`native_gemm_dp4a_kq_spv`]'s `-DACT_LO` builds: the same GEMM reading both codes of the
 /// two-code activations (`quant_q8.comp`'s `-DLO`) in one dispatch.
-pub(crate) fn native_gemm_dp4a_kq_lo_spv(
+pub fn native_gemm_dp4a_kq_lo_spv(
     dtype: infr_core::DType,
 ) -> Option<(&'static str, &'static [u32])> {
     macro_rules! spv {
@@ -396,7 +390,7 @@ pub(crate) fn native_gemm_dp4a_kq_lo_spv(
 /// Tile width selection for the wide, low-register non-coopmat dp4a prefill MMQ GEMM
 /// (`gemm.mmq_wide`, `native_gemm_mmq_wide.comp`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum MmqWideTile {
+pub enum MmqWideTile {
     #[default]
     Off,
     Tile128x64,
@@ -445,7 +439,7 @@ impl MmqWideTile {
 /// `(kernel cache name, spv)` for `(dtype, tile, lo)`, or `None` when `tile == Off` or `dtype`
 /// has no wide build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_mmq_wide_spv(
+pub fn native_gemm_mmq_wide_spv(
     dtype: infr_core::DType,
     tile: MmqWideTile,
     lo: bool,
@@ -490,7 +484,7 @@ pub(crate) fn native_gemm_mmq_wide_spv(
 
 /// Shared memory, in bytes, of `native_gemm_mmq_wide.comp` for `(dtype, tile, lo)`. The adapter
 /// checks this against `caps.max_shared_memory_bytes` before routing to the wide tile.
-pub(crate) fn mmq_wide_shared_bytes(dtype: infr_core::DType, tile: MmqWideTile, lo: bool) -> usize {
+pub fn mmq_wide_shared_bytes(dtype: infr_core::DType, tile: MmqWideTile, lo: bool) -> usize {
     let (Some(bm), Some(bn)) = (tile.bm(), tile.bn()) else {
         return 0;
     };
@@ -521,9 +515,7 @@ pub(crate) fn mmq_wide_shared_bytes(dtype: infr_core::DType, tile: MmqWideTile, 
 /// (see `native_gemm_i8cm_q8_0.comp` #ifdef ROW_SCALE), gated behind `INFR_I8_ROW_SCALE=1`, in the
 /// build that reads `layout`: `(kernel cache name, spv)`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_i8cm_q8_0_rowscale_spv(
-    layout: I8cmLayout,
-) -> (&'static str, &'static [u32]) {
+pub fn native_gemm_i8cm_q8_0_rowscale_spv(layout: I8cmLayout) -> (&'static str, &'static [u32]) {
     i8cm_spv!(layout, "native_gemm_i8cm_q8_0_rowscale")
 }
 
@@ -533,7 +525,7 @@ pub(crate) fn native_gemm_i8cm_q8_0_rowscale_spv(
 /// Availability and kernel-cache NAME only — the SPIR-V is loaded via [`native_gemm_spv`]; the
 /// weight is read by 64-bit device address from the arena, so no resident SSBO tile is bound.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_warp_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
+pub fn native_gemm_warp_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     use infr_core::DType::*;
     Some(match dtype {
         Bf16 => "native_gemm_warp_bf16",
@@ -555,7 +547,7 @@ pub(crate) fn native_gemm_warp_kernel_name(dtype: infr_core::DType) -> Option<&'
 /// Kernel-cache NAME for the NARROW-N warptile (BN=128/BK=64) — same math per thread, 2× the workgroups; the
 /// occupancy fix for n=1024/2048 GEMMs. `None` for formats without a warp build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_warp_n128_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
+pub fn native_gemm_warp_n128_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     use infr_core::DType::*;
     Some(match dtype {
         Bf16 => "native_gemm_warp_bf16_n128",
@@ -581,7 +573,7 @@ pub(crate) fn native_gemm_warp_n128_kernel_name(dtype: infr_core::DType) -> Opti
 /// `kernel_sg` caches distinct pipelines. Hot k-quants + Q8_0 only; `None` routes the shape to the
 /// nc_mmq/nc_fma non-coopmat tier (the Arc default).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_warp_cm8_build_spv(
+pub fn native_gemm_warp_cm8_build_spv(
     dtype: infr_core::DType,
 ) -> Option<(&'static str, &'static [u32])> {
     use infr_core::DType::*;
@@ -610,7 +602,7 @@ pub(crate) fn native_gemm_warp_cm8_build_spv(
 /// 2 to 3 workgroups/WGP, which is worth ~1.5x on the 8B prefill shapes (29→44 TF on the o
 /// projection). Name+SPIR-V per tile so `kernel_sg` caches distinct pipelines.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_warp_ag_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
+pub fn native_gemm_warp_ag_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     use infr_core::DType::*;
     Some(match dtype {
         Iq4Nl => "native_gemm_warp_iq4nl_ag",
@@ -628,9 +620,7 @@ pub(crate) fn native_gemm_warp_ag_kernel_name(dtype: infr_core::DType) -> Option
 
 /// NARROW_N (BN=128) + A_GLOBAL.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_warp_n128_ag_kernel_name(
-    dtype: infr_core::DType,
-) -> Option<&'static str> {
+pub fn native_gemm_warp_n128_ag_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     use infr_core::DType::*;
     Some(match dtype {
         Iq4Nl => "native_gemm_warp_iq4nl_n128_ag",
@@ -648,7 +638,7 @@ pub(crate) fn native_gemm_warp_n128_ag_kernel_name(
 
 /// SPLIT_K (NARROW_N tile) + A_GLOBAL.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_warp_sk_ag_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
+pub fn native_gemm_warp_sk_ag_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     use infr_core::DType::*;
     Some(match dtype {
         Iq4Nl => "native_gemm_warp_iq4nl_sk_ag",
@@ -670,9 +660,7 @@ pub(crate) fn native_gemm_warp_sk_ag_kernel_name(dtype: infr_core::DType) -> Opt
 /// `dense_small_m_row_tile_bench` measured a net LOSS there (split-K's own `splits` dimension
 /// already fills the device; see `matmul_native_splitk`'s doc).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_warp_n128_ag_bm32_kernel_name(
-    dtype: infr_core::DType,
-) -> Option<&'static str> {
+pub fn native_gemm_warp_n128_ag_bm32_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     use infr_core::DType::*;
     Some(match dtype {
         Q4K => "native_gemm_warp_q4k_n128_ag_bm32",
@@ -687,9 +675,7 @@ pub(crate) fn native_gemm_warp_n128_ag_bm32_kernel_name(
 /// see the recorder's `DENSE_SMALL_TILE_MAX_M16` doc. Same format coverage as the BM=32 variant
 /// (Q4_K/Q5_K/Q6_K/Q8_0), no sk_ag family.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_warp_n128_ag_bm16_kernel_name(
-    dtype: infr_core::DType,
-) -> Option<&'static str> {
+pub fn native_gemm_warp_n128_ag_bm16_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     use infr_core::DType::*;
     Some(match dtype {
         Q4K => "native_gemm_warp_q4k_n128_ag_bm16",
@@ -704,9 +690,7 @@ pub(crate) fn native_gemm_warp_n128_ag_bm16_kernel_name(
 /// activations read directly, staged to As with f32→f16 cast. Same tile shapes as the n128_ag
 /// family; replaces the store_f16 + n128_ag dispatch pair. Opt-in behind `gemm_warp.direct_a`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_warp_n128_direct_kernel_name(
-    dtype: infr_core::DType,
-) -> Option<&'static str> {
+pub fn native_gemm_warp_n128_direct_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     use infr_core::DType::*;
     Some(match dtype {
         Q4K => "native_gemm_warp_q4k_n128_direct",
@@ -719,7 +703,7 @@ pub(crate) fn native_gemm_warp_n128_direct_kernel_name(
 
 /// A_DIRECT BM=32 variant — see [`native_gemm_warp_n128_direct_kernel_name`].
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_warp_n128_direct_bm32_kernel_name(
+pub fn native_gemm_warp_n128_direct_bm32_kernel_name(
     dtype: infr_core::DType,
 ) -> Option<&'static str> {
     use infr_core::DType::*;
@@ -734,7 +718,7 @@ pub(crate) fn native_gemm_warp_n128_direct_bm32_kernel_name(
 
 /// A_DIRECT BM=16 variant — see [`native_gemm_warp_n128_direct_kernel_name`].
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_warp_n128_direct_bm16_kernel_name(
+pub fn native_gemm_warp_n128_direct_bm16_kernel_name(
     dtype: infr_core::DType,
 ) -> Option<&'static str> {
     use infr_core::DType::*;
@@ -749,7 +733,7 @@ pub(crate) fn native_gemm_warp_n128_direct_bm16_kernel_name(
 
 /// Kernel-cache NAME for the SPLIT-K narrow warptile (NARROW_N + a k-split grid dimension writing partials).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemm_warp_sk_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
+pub fn native_gemm_warp_sk_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     use infr_core::DType::*;
     Some(match dtype {
         // F16 weights are floats, not quants (native_dense_supported is false) — this sk build
@@ -773,7 +757,7 @@ pub(crate) fn native_gemm_warp_sk_kernel_name(dtype: infr_core::DType) -> Option
 /// where the switch is on and the tile has one (the F16, BF16 and K-quant coopmat warp tiles),
 /// otherwise `name` itself. A tile of any other format keeps its plain accumulate with the switch
 /// on.
-pub(crate) fn native_gemm_routed_name(name: &str, fresh_acc: bool) -> &str {
+pub fn native_gemm_routed_name(name: &str, fresh_acc: bool) -> &str {
     if fresh_acc {
         native_gemm_fresh_acc_name(name).unwrap_or(name)
     } else {
@@ -785,9 +769,7 @@ pub(crate) fn native_gemm_routed_name(name: &str, fresh_acc: bool) -> &str {
 /// weight by 64-bit address), for the dtypes that have one: every format whose GEMM reads the
 /// block sum (`infr_core::tensor::MOE_MMQ_SACT_DTYPES`) and the common symmetric ones. The other
 /// symmetric formats run their plain tile once per code.
-pub(crate) fn native_gemm_mmq_lo_spv(
-    dtype: infr_core::DType,
-) -> Option<(&'static str, &'static [u32])> {
+pub fn native_gemm_mmq_lo_spv(dtype: infr_core::DType) -> Option<(&'static str, &'static [u32])> {
     macro_rules! spv {
         ($name:literal) => {{
             const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));

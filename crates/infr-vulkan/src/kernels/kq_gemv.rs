@@ -7,7 +7,7 @@ use super::*;
 /// with or without the fused residual add, at `nr` (4 or 8) rows per workgroup; `None` for dtypes
 /// without a build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemv_kq_fma_spv(
+pub fn native_gemv_kq_fma_spv(
     dtype: infr_core::DType,
     res: bool,
     nr: usize,
@@ -38,7 +38,7 @@ pub(crate) fn native_gemv_kq_fma_spv(
 /// weight-word load, at `nr` (4 or 8) output columns per workgroup; `None` for dtypes without
 /// a build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemv_kq_fma_mrow_spv(
+pub fn native_gemv_kq_fma_mrow_spv(
     dtype: infr_core::DType,
     nr: usize,
 ) -> Option<(&'static str, &'static [u32])> {
@@ -95,7 +95,7 @@ impl KqWarpAct {
 /// (`native_gemv_kq_warp.comp`) on `act` activations, with or without the fused residual add, at
 /// `nr` (2 or 4) rows per workgroup; `None` for dtypes or row counts without a build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemv_kq_warp_spv(
+pub fn native_gemv_kq_warp_spv(
     dtype: infr_core::DType,
     act: KqWarpAct,
     res: bool,
@@ -136,7 +136,7 @@ pub(crate) fn native_gemv_kq_warp_spv(
 /// sharing each superblock's weight-word load, at `nr` (2 or 4) output columns per workgroup;
 /// `None` for dtypes or row counts without a build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn native_gemv_kq_warp_mrow_spv(
+pub fn native_gemv_kq_warp_mrow_spv(
     dtype: infr_core::DType,
     act: KqWarpAct,
     nr: usize,

@@ -8,7 +8,7 @@ use super::*;
 /// (`ops::try_make_compute_kernel`). Vulkan guarantees only a floor for each, so the number the
 /// device reports is the one that decides.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct KernelLimits {
+pub struct KernelLimits {
     /// `maxPushConstantsSize`.
     pub(crate) push_constants: u32,
     /// `maxComputeWorkGroupInvocations`.
@@ -50,7 +50,7 @@ impl KernelLimits {
 /// `shape` pins it to (on the wave64 path that is not the width asked for). A module with no
 /// readable local size passes (no shader here lacks one — `spirv::tests` asserts it — so this
 /// skips nothing real).
-pub(crate) fn check_kernel_workgroup(
+pub fn check_kernel_workgroup(
     name: &str,
     spv: &[u32],
     shape: Shape,
@@ -70,7 +70,7 @@ pub(crate) fn check_kernel_workgroup(
 /// The sizes are fixed by the time the pipeline is built, so a device below them cannot run that
 /// kernel at all; this names the kernel and the limit instead of building a pipeline the spec
 /// forbids.
-pub(crate) fn check_workgroup_size(
+pub fn check_workgroup_size(
     name: &str,
     local: [u32; 3],
     pinned: Option<u32>,
@@ -114,11 +114,7 @@ pub(crate) fn check_workgroup_size(
 /// push block was safe by inspection rather than by check. `vkCreatePipelineLayout` would fail the
 /// VUID anyway, but as a driver error at pipeline-build time naming nothing useful; this names the
 /// kernel and the two numbers.
-pub(crate) fn check_push_constant_size(
-    name: &str,
-    push_size: u32,
-    limit: u32,
-) -> Result<(), String> {
+pub fn check_push_constant_size(name: &str, push_size: u32, limit: u32) -> Result<(), String> {
     if push_size > limit {
         return Err(format!(
             "kernel {name:?} pushes {push_size} bytes of push constants, but this device's \

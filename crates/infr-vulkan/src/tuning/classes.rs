@@ -5,7 +5,7 @@
 
 /// A kernel class (plan §1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ShaderClass {
+pub enum ShaderClass {
     /// Already parameterized by a define or a specialization constant, or width-agnostic.
     C1,
     /// Subgroup width only in local size, strides or per-subgroup arrays.
@@ -23,7 +23,7 @@ pub(crate) enum ShaderClass {
 use ShaderClass::{C5a, C5b, C1, C2, C3, C4};
 
 /// `(source file stem, class)`, sorted by name.
-pub(crate) static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
+pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("add", C5a),
     ("add_bias", C5a),
     ("add_scaled", C5a),

@@ -10,10 +10,10 @@ pub(super) const FRAG_ELEMS_PER_LANE: i32 = 8;
 pub(super) const FRAG_SUBGROUP: i32 = 32;
 /// Header words the layout probe writes before the accumulator components: `[0]` elements per
 /// lane, `[1]` subgroup size.
-pub(crate) const FRAG_PROBE_HEADER: usize = 2;
+pub const FRAG_PROBE_HEADER: usize = 2;
 /// Total i32 words the layout probe's output buffer holds: the header, then every lane's
 /// components, lane-major.
-pub(crate) const FRAG_PROBE_WORDS: usize =
+pub const FRAG_PROBE_WORDS: usize =
     FRAG_PROBE_HEADER + (FRAG_SUBGROUP * FRAG_ELEMS_PER_LANE) as usize;
 
 /// The known-answer inputs for the accumulator-layout probe: `(A row-major, B column-major)`, each
@@ -23,7 +23,7 @@ pub(crate) const FRAG_PROBE_WORDS: usize =
 /// `C[r][c] = 16*r + c + 1` — every element DISTINCT (so a component's value names the element it
 /// holds) and every element NON-ZERO (a component the probe never writes stays at the output
 /// buffer's zero-init and is therefore caught too).
-pub(crate) fn frag_probe_inputs() -> (Vec<i8>, Vec<i8>) {
+pub fn frag_probe_inputs() -> (Vec<i8>, Vec<i8>) {
     let mut a = vec![0i8; 16 * 16];
     let mut b = vec![0i8; 16 * 16];
     for r in 0..16i8 {
@@ -38,7 +38,7 @@ pub(crate) fn frag_probe_inputs() -> (Vec<i8>, Vec<i8>) {
 }
 
 /// The known product the probe must reproduce: `C[row][col]`.
-pub(crate) fn frag_probe_expected(row: usize, col: usize) -> i32 {
+pub fn frag_probe_expected(row: usize, col: usize) -> i32 {
     16 * row as i32 + col as i32 + 1
 }
 
@@ -51,7 +51,7 @@ pub(crate) fn frag_probe_expected(row: usize, col: usize) -> i32 {
 /// build per layout: the default one for [`Self::Rdna3Interleaved`] and the `-DI8CM_GFX12` one for
 /// [`Self::Gfx12Blocked`]. The probe ([`check_i8_coopmat_layout`]) decides which a device gets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum I8cmLayout {
+pub enum I8cmLayout {
     /// `row = 2*i + (lane >> 4)`: the two halves interleave row by row. RDNA3, under RADV and the
     /// AMD proprietary driver.
     Rdna3Interleaved,
@@ -94,7 +94,7 @@ impl I8cmLayout {
 /// IMPLEMENTATION, not across implementations, so a map that matches no layout a GEMM build exists
 /// for refuses the tier with the reason: the alternative is plausible wrong numbers on hardware
 /// nobody here has tested.
-pub(crate) fn check_i8_coopmat_layout(out: &[i32]) -> Result<I8cmLayout, String> {
+pub fn check_i8_coopmat_layout(out: &[i32]) -> Result<I8cmLayout, String> {
     if out.len() < FRAG_PROBE_WORDS {
         return Err(format!(
             "layout probe returned {} words, expected {FRAG_PROBE_WORDS}",

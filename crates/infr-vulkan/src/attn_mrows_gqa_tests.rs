@@ -13,7 +13,7 @@
 //! against the f64 reference). On a device that cannot pin 16 the request resolves to 32, and the
 //! same test then asserts the stock builds ran.
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use crate::attn_mrows_tests::tests::{inputs, upload_f16};
     use crate::recorder::capture_test_grids;
     use crate::VulkanBackend;

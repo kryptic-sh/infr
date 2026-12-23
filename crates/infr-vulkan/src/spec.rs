@@ -8,18 +8,18 @@
 use crate::ops::{subgroup_pin, SubgroupPin, WAVE64_SPEC_ID, WAVE64_WIDTH};
 
 /// `constant_id` of `params.glsl`'s `P_SG`: the subgroup width, which is the workgroup's x size.
-pub(crate) const SG_SPEC_ID: u32 = 1010;
+pub const SG_SPEC_ID: u32 = 1010;
 /// `constant_id` of `params.glsl`'s `P_ROWS`: output rows per workgroup.
-pub(crate) const ROWS_SPEC_ID: u32 = 1014;
+pub const ROWS_SPEC_ID: u32 = 1014;
 
 /// The lanes of the virtual subgroup `wave64.glsl` gives a kernel on the wave64 path: a kernel
 /// specialized to this width there runs that emulation, and any other width runs natively.
-pub(crate) const EMULATED_WIDTH: u32 = 32;
+pub const EMULATED_WIDTH: u32 = 32;
 
 /// The parameters of a kernel whose source takes `params.glsl`. They are part of the kernel
 /// cache's key: one name, one pipeline per value of these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct KernelParams {
+pub struct KernelParams {
     /// The subgroup width, natively (32 on the wave64 path is its emulation).
     pub sg: u32,
     pub rows: u32,
@@ -31,7 +31,7 @@ const MAX_CONSTANTS: usize = 3;
 /// A pipeline's specialization, `(constant_id, value)` pairs, kept with the kernel so its
 /// `DISPATCH_BASE` twin is specialized the same way.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Constants {
+pub struct Constants {
     pairs: [(u32, u32); MAX_CONSTANTS],
     len: usize,
 }
@@ -46,7 +46,7 @@ impl std::ops::Deref for Constants {
 
 /// What a pipeline is created with besides its module and layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Shape {
+pub enum Shape {
     /// A kernel without parameters, at the driver's subgroup width.
     Driver,
     /// A kernel without parameters, pinned to this subgroup width.
@@ -132,10 +132,7 @@ impl Shape {
 /// Refuse a module that declares a specialization constant `constants` does not supply: it would
 /// run at the source's default while the host divides by its own value. `W64` alone may be left
 /// out, its default being the off the host means.
-pub(crate) fn check_constants_supplied(
-    spv: &[u32],
-    constants: &[(u32, u32)],
-) -> Result<(), String> {
+pub fn check_constants_supplied(spv: &[u32], constants: &[(u32, u32)]) -> Result<(), String> {
     for id in crate::spirv::spec_ids(spv) {
         if id != WAVE64_SPEC_ID && !constants.iter().any(|&(c, _)| c == id) {
             return Err(format!(

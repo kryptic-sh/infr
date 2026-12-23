@@ -24,7 +24,7 @@ use std::fmt;
 /// A threshold is stored in thousandths of the consumer's unit, so `2@1.5` is a 1500 threshold and
 /// a decimal threshold round-trips exactly.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Ladder {
+pub struct Ladder {
     steps: Cow<'static, [(u64, u64)]>,
 }
 
@@ -147,7 +147,7 @@ impl fmt::Display for Ladder {
 
 /// A ladder-valued tuning parameter's resolved value.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Schedule {
+pub enum Schedule {
     /// The parameter's built-in ladder, the generic default.
     #[default]
     Auto,

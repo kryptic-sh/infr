@@ -53,7 +53,7 @@ use std::sync::Mutex;
 
 /// What the next dispatch was marked as where its kernel was chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Mark {
+pub enum Mark {
     /// Matrix or attention arithmetic in this precision.
     Math(Precision),
     /// [`Mark::Math`] with the order the kernel sums in, on a device that declares it
@@ -66,7 +66,7 @@ pub(crate) enum Mark {
 }
 
 /// A bound buffer: its handle and the offset it is bound at.
-pub(crate) type BufKey = (u64, u64);
+pub type BufKey = (u64, u64);
 
 /// The op being lowered.
 #[derive(Clone, Copy)]
@@ -132,7 +132,7 @@ struct State {
 
 /// One backend's precision log.
 #[derive(Default)]
-pub(crate) struct PrecisionLog {
+pub struct PrecisionLog {
     on: AtomicBool,
     /// [`int8_reading`] of the backend's device, settled by [`Self::resolve_orders`].
     int8_reading: Mutex<Option<&'static Int8Reading>>,
@@ -503,7 +503,7 @@ fn file(
 
 /// Whether `arch` ([`DeviceFacts::arch`]) is a generation RADV's subgroup tree is measured on
 /// ([`measures_subgroup_tree`]).
-pub(crate) fn subgroup_tree_generation(arch: &str) -> bool {
+pub fn subgroup_tree_generation(arch: &str) -> bool {
     [
         DeviceArch::AmdRdna2,
         DeviceArch::AmdRdna3,
@@ -518,7 +518,7 @@ pub(crate) fn subgroup_tree_generation(arch: &str) -> bool {
 /// (`docs/backlog.md`, `B-S5E-LEFT`), and for the int8 lane model only at 32- or 64-wide
 /// subgroups. The `int8_mmv` kernels pin no width, so the whole pinnable range must lie in that.
 /// The wave64 path, which runs virtual 32-lane subgroups, is not measured.
-pub(crate) fn measures_subgroup_tree(device: &DeviceFacts) -> bool {
+pub fn measures_subgroup_tree(device: &DeviceFacts) -> bool {
     device.driver.as_deref() == Some(driver_name(vk::DriverId::MESA_RADV).as_str())
         && subgroup_tree_generation(device.arch)
         && !device.wave64
@@ -530,7 +530,7 @@ pub(crate) fn measures_subgroup_tree(device: &DeviceFacts) -> bool {
 /// in, which their sources leave to the driver (no sum is `precise`). Measured per generation by
 /// `int8_mmv_reproduces_its_order_bit_for_bit`, which names the form a device computes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Int8Reading {
+pub struct Int8Reading {
     /// The one-scale term of a format with no minimum.
     symmetric: Form,
     /// The one-scale term of a format with a minimum (Q4_K).
@@ -548,7 +548,7 @@ pub(crate) struct Int8Reading {
 /// versions `docs/testing/gpu-tolerance.md` ("The precision report") records for each format. That
 /// other RDNA2 parts, other Mesa versions and the other width compute the same is assumed, not
 /// measured; the test says otherwise where one does not.
-pub(crate) const RADV_RDNA2: Int8Reading = Int8Reading {
+pub const RADV_RDNA2: Int8Reading = Int8Reading {
     // `fma(s·dA, I, acc)`.
     symmetric: Form::MinAfterDotFused,
     // `fma(−m, sA, fma(s·dA, I, acc))`.
@@ -567,7 +567,7 @@ pub(crate) const RADV_RDNA2: Int8Reading = Int8Reading {
 /// picked (`docs/testing/gpu-tolerance.md`, "The precision report"). That other RDNA3 parts, other
 /// Mesa versions and the other width compute the same is assumed, not measured; the test says
 /// otherwise where one does not.
-pub(crate) const RADV_RDNA3: Int8Reading = RADV_RDNA2;
+pub const RADV_RDNA3: Int8Reading = RADV_RDNA2;
 
 /// RADV's reading on RDNA4: the forms and the tree of [`RADV_RDNA2`].
 ///
@@ -575,7 +575,7 @@ pub(crate) const RADV_RDNA3: Int8Reading = RADV_RDNA2;
 /// picked (`docs/testing/gpu-tolerance.md`, "The precision report"). That other RDNA4 parts, other
 /// Mesa versions and the other width compute the same is assumed, not measured; the test says
 /// otherwise where one does not.
-pub(crate) const RADV_RDNA4: Int8Reading = RADV_RDNA2;
+pub const RADV_RDNA4: Int8Reading = RADV_RDNA2;
 
 impl Int8Reading {
     /// The order a dispatch of a kernel declaring `order` sums in, over a weight with a block
@@ -598,7 +598,7 @@ impl Int8Reading {
 /// How `device` computes the int8 `native_mmv_mrow` kernels' block terms, or `None` where that
 /// is not measured: it then declares nothing, so its reports and cache keys say nothing about
 /// the order.
-pub(crate) fn int8_reading(device: &DeviceFacts) -> Option<&'static Int8Reading> {
+pub fn int8_reading(device: &DeviceFacts) -> Option<&'static Int8Reading> {
     if !measures_subgroup_tree(device) {
         return None;
     }
@@ -691,7 +691,7 @@ fn close(s: &mut State) {
 // ─── the precisions the recorder declares ─────────────────────────────────────────────────
 
 /// `quant_q8.comp`'s plain build.
-pub(crate) const Q8_PLAIN: Int8Quant = Int8Quant {
+pub const Q8_PLAIN: Int8Quant = Int8Quant {
     block: Int8Block::B32,
     variant: Int8Variant::Plain,
     scale: ScaleType::F16,
@@ -699,40 +699,40 @@ pub(crate) const Q8_PLAIN: Int8Quant = Int8Quant {
 };
 
 /// `quant_q8.comp -DHI`.
-pub(crate) const Q8_OUTLIER: Int8Quant = Int8Quant {
+pub const Q8_OUTLIER: Int8Quant = Int8Quant {
     variant: Int8Variant::Outlier,
     ..Q8_PLAIN
 };
 
 /// `quant_q8.comp -DLO`.
-pub(crate) const Q8_TWO_CODE: Int8Quant = Int8Quant {
+pub const Q8_TWO_CODE: Int8Quant = Int8Quant {
     variant: Int8Variant::TwoCode,
     ..Q8_PLAIN
 };
 
 /// `quant_q8_row.comp`.
-pub(crate) const Q8_ROW: Int8Quant = Int8Quant {
+pub const Q8_ROW: Int8Quant = Int8Quant {
     block: Int8Block::Row,
     ..Q8_PLAIN
 };
 
 /// The plain quantizer fused into `native_mmv_mrow -DFUSE_QUANT`, whose scales and sums stay
 /// f32.
-pub(crate) const Q8_FUSED: Int8Quant = Int8Quant {
+pub const Q8_FUSED: Int8Quant = Int8Quant {
     scale: ScaleType::F32,
     ..Q8_PLAIN
 };
 
 /// An f32 kernel over native f32 weights (no dequantization or widening): `native_gemv_f32*`,
 /// `native_gemv_f32_mo`, `native_gemm_fma_f32`, `native_gemm_ab_f32`, `e2b_gate`.
-pub(crate) const F32_WEIGHT_LINEAR: Precision = Precision::Linear {
+pub const F32_WEIGHT_LINEAR: Precision = Precision::Linear {
     act: Act::F32,
     weight: Weight::F32,
     acc: Acc::F32,
 };
 
 /// An f32 kernel over weights decoded exactly: the dequantizing GEMVs and the fp32 GEMMs.
-pub(crate) const F32_LINEAR: Precision = Precision::Linear {
+pub const F32_LINEAR: Precision = Precision::Linear {
     act: Act::F32,
     weight: Weight::Widened,
     acc: Acc::F32,
@@ -743,7 +743,7 @@ pub(crate) const F32_LINEAR: Precision = Precision::Linear {
 /// block sum its quantizer stored, so each declares [`MinSum::Stored`] whatever format it runs
 /// on, and a routed-expert FFN's split gate and up GEMMs, whose formats can differ, declare
 /// alike. The row quantizer stores no sum and no kernel reading it has a minimum.
-pub(crate) const fn int8(quant: Int8Quant) -> Precision {
+pub const fn int8(quant: Int8Quant) -> Precision {
     let min = match quant.block {
         Int8Block::B32 => MinSum::Stored,
         Int8Block::Row => MinSum::None,
@@ -759,7 +759,7 @@ pub(crate) const fn int8(quant: Int8Quant) -> Precision {
 }
 
 /// The int8 GEMV that quantizes its own activations ([`Q8_FUSED`]).
-pub(crate) const INT8_FUSED: Precision = Precision::Linear {
+pub const INT8_FUSED: Precision = Precision::Linear {
     act: Act::Int8 {
         quant: Q8_FUSED,
         fused: true,
@@ -772,7 +772,7 @@ pub(crate) const INT8_FUSED: Precision = Precision::Linear {
 
 /// An f16 cooperative-matrix (or cooperative-vector) kernel over a weight of format `dt` staged
 /// as f16.
-pub(crate) fn f16_operand(dt: DType) -> Precision {
+pub fn f16_operand(dt: DType) -> Precision {
     Precision::Linear {
         act: Act::F16,
         weight: Weight::f16_from(dt),
@@ -781,7 +781,7 @@ pub(crate) fn f16_operand(dt: DType) -> Precision {
 }
 
 /// A bf16 kernel over a weight of format `dt` staged as bf16.
-pub(crate) fn bf16_operand(dt: DType) -> Precision {
+pub fn bf16_operand(dt: DType) -> Precision {
     Precision::Linear {
         act: Act::Bf16,
         weight: Weight::bf16_from(dt),
@@ -790,7 +790,7 @@ pub(crate) fn bf16_operand(dt: DType) -> Precision {
 }
 
 /// The FP8 cooperative-matrix GEMM: row-scaled FP8 activations, the Q8_0 weight cast to FP8.
-pub(crate) const FP8: Precision = Precision::Linear {
+pub const FP8: Precision = Precision::Linear {
     act: Act::Fp8,
     weight: Weight::Fp8,
     acc: Acc::F32,
@@ -798,7 +798,7 @@ pub(crate) const FP8: Precision = Precision::Linear {
 
 /// Attention with an f16 Q, K and V read as `k` and `v`, and scores and probabilities in f32
 /// registers: the scalar decode and non-coopmat prefill kernels.
-pub(crate) const fn attn_f32(k: KvRead, v: KvRead) -> Precision {
+pub const fn attn_f32(k: KvRead, v: KvRead) -> Precision {
     Precision::Attention {
         q: Round::F16,
         k,
@@ -812,11 +812,11 @@ pub(crate) const fn attn_f32(k: KvRead, v: KvRead) -> Precision {
 }
 
 /// [`attn_f32`] over K and V as stored.
-pub(crate) const ATTN_F32: Precision = attn_f32(KvRead::Stored, KvRead::Stored);
+pub const ATTN_F32: Precision = attn_f32(KvRead::Stored, KvRead::Stored);
 
 /// Cooperative-matrix flash attention reading K and V as `k` and `v`: f32 scores, f16
 /// probabilities into P·V against each [`FLASH_KV_TILE`]-key block's running max.
-pub(crate) const fn attn_flash(k: KvRead, v: KvRead) -> Precision {
+pub const fn attn_flash(k: KvRead, v: KvRead) -> Precision {
     Precision::Attention {
         q: Round::F16,
         k,
@@ -830,12 +830,12 @@ pub(crate) const fn attn_flash(k: KvRead, v: KvRead) -> Precision {
 }
 
 /// [`attn_flash`] over K and V as stored.
-pub(crate) const ATTN_FLASH: Precision = attn_flash(KvRead::Stored, KvRead::Stored);
+pub const ATTN_FLASH: Precision = attn_flash(KvRead::Stored, KvRead::Stored);
 
 /// The three-pass cooperative-matrix attention: Q scaled and rounded to f16 again by Q·Kᵀ, which
 /// stores f32 scores, and the softmax overwrites them with f16 probabilities. Every dispatch of
 /// the op declares it alike, `attn_pv`'s too, so that the op files one precision.
-pub(crate) const ATTN_THREE_PASS: Precision = Precision::Attention {
+pub const ATTN_THREE_PASS: Precision = Precision::Attention {
     q: Round::F16,
     k: KvRead::Stored,
     v: KvRead::Stored,
@@ -848,7 +848,7 @@ pub(crate) const ATTN_THREE_PASS: Precision = Precision::Attention {
 
 /// [`ATTN_THREE_PASS`] with the scores rounded to f16 as well: the `F16_SCORES` builds of the
 /// three-pass kernels, which take a tile too big to bind at 4 bytes a score.
-pub(crate) const ATTN_THREE_PASS_S16: Precision = Precision::Attention {
+pub const ATTN_THREE_PASS_S16: Precision = Precision::Attention {
     q: Round::F16,
     k: KvRead::Stored,
     v: KvRead::Stored,
@@ -861,7 +861,7 @@ pub(crate) const ATTN_THREE_PASS_S16: Precision = Precision::Attention {
 
 /// Attention over an f32 Q and exactly decoded K and V, all in f32: multi-head latent attention
 /// (`mla.comp`) and the standalone causal kernel (`attn.comp`).
-pub(crate) const ATTN_F32_Q: Precision = Precision::Attention {
+pub const ATTN_F32_Q: Precision = Precision::Attention {
     q: Round::None,
     k: KvRead::Stored,
     v: KvRead::Stored,
@@ -875,7 +875,7 @@ pub(crate) const ATTN_F32_Q: Precision = Precision::Attention {
 /// How an attention kernel reads its K and V when `dt` names the quantized format it decodes
 /// inline and rounds to f16 as the dequantize prepass would store it (`attn_partial`'s
 /// `mlround`, the flash kernels' `-DDEQUANT` staging), or `None` when it reads them as stored.
-pub(crate) fn kv_inline(dt: Option<DType>) -> KvRead {
+pub fn kv_inline(dt: Option<DType>) -> KvRead {
     match dt {
         Some(_) => KvRead::F16Inline,
         None => KvRead::Stored,
@@ -883,7 +883,7 @@ pub(crate) fn kv_inline(dt: Option<DType>) -> KvRead {
 }
 
 /// A KV store of a source rounded to f16 (the roped K) or kept f32 (V) into a cache of `dst`.
-pub(crate) fn kv_store(src_f16: bool, dst: DType) -> Rounds {
+pub fn kv_store(src_f16: bool, dst: DType) -> Rounds {
     Rounds::Kv {
         src: if src_f16 { Round::F16 } else { Round::None },
         dst,

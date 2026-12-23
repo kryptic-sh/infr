@@ -9,7 +9,7 @@ use super::*;
 /// flexible-dimension cooperative matrix for. Field-for-field
 /// `VkCooperativeMatrixFlexibleDimensionsPropertiesNV` minus its `sType`/`pNext`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FlexibleDimension {
+pub struct FlexibleDimension {
     pub m_granularity: u32,
     pub n_granularity: u32,
     pub k_granularity: u32,
@@ -29,7 +29,7 @@ pub(crate) struct FlexibleDimension {
 /// coopmat2 kernel that runs on a device which merely LOOKS capable produces wrong numbers rather
 /// than an error. A query that could not be made leaves its flag false, and the gate refuses.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Coopmat2Probe {
+pub struct Coopmat2Probe {
     /// `VK_NV_cooperative_matrix2` in the device's extension list.
     pub has_ext: bool,
     /// `VkPhysicalDeviceCooperativeMatrix2FeaturesNV`, in declaration order. All false when the
@@ -89,7 +89,7 @@ pub(super) const COOPMAT2_MIN_MAX_DIMENSION: u32 = 512;
 /// here is the refusal path, on lavapipe; no device on this box has ever reached `Ok`, so the
 /// accept side is checked by the unit tests of `caps` and by nothing else. lavapipe is no longer
 /// listed (CPU devices take no `VulkanN` index), so the refusal path is not exercised any more.
-pub(crate) fn check_coopmat2_support(p: &Coopmat2Probe) -> Result<(), String> {
+pub fn check_coopmat2_support(p: &Coopmat2Probe) -> Result<(), String> {
     if !p.has_ext {
         return Err("VK_NV_cooperative_matrix2 is not in this device's extension list".into());
     }

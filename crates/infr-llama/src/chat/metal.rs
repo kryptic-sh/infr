@@ -156,8 +156,11 @@ impl SpecMetalChat {
             let train = self.target.config().n_ctx_train;
             let max_ctx =
                 super::cfg_ctx(self.target.engine_cfg(), train).unwrap_or_else(|| train.min(8192));
-            self.target_session = Some(self.target.metal_session(max_ctx)?);
-            self.draft_session = Some(self.draft.metal_session(max_ctx)?);
+            // Stored together: the guard above reads only one of the two.
+            let target = self.target.metal_session(max_ctx)?;
+            let draft = self.draft.metal_session(max_ctx)?;
+            self.target_session = Some(target);
+            self.draft_session = Some(draft);
         }
         Ok(())
     }

@@ -195,6 +195,14 @@ pub(super) fn bytes_to_f32(bytes: &[u8], dtype: DType) -> Result<Vec<f32>> {
     })
 }
 
+/// The error for a tensor whose bytes do not decode, naming the tensor and its format.
+pub(super) fn undecodable(id: TensorId, dtype: DType, why: impl std::fmt::Display) -> Error {
+    Error::Backend(format!(
+        "metal backend: decoding tensor {} ({dtype:?}): {why}",
+        id.0
+    ))
+}
+
 impl MetalBackend {
     // ---- small device-buffer helpers (StorageModeShared = CPU-visible on Apple Silicon) ----
 
@@ -353,7 +361,7 @@ impl MetalBackend {
             )));
         }
         let bytes = Self::read_tensor(buf, g.desc(id));
-        let f = bytes_to_f32(&bytes, dt)?;
+        let f = bytes_to_f32(&bytes, dt).map_err(|e| undecodable(id, dt, e))?;
         let w = Arc::new(self.f32_buf(&f)?);
         self.weight_cache.lock().unwrap().insert(key, w.clone());
         Ok(w)
@@ -412,7 +420,9 @@ impl MetalBackend {
             return Ok(w);
         }
         let bytes = Self::read_tensor(buf, g.desc(id));
-        let f = infr_gguf::dequant::dequant_factored(g.desc(id).dtype, &bytes)?;
+        let dt = g.desc(id).dtype;
+        let f =
+            infr_gguf::dequant::dequant_factored(dt, &bytes).map_err(|e| undecodable(id, dt, e))?;
         let maxcode = f.codes.iter().copied().max().unwrap_or(0);
         let (kern, codes_bytes): (&'static str, Vec<u8>) = if maxcode < 16 {
             // two codes per byte, low nibble first
@@ -515,5 +525,6 @@ impl MetalBackend {
         let buf = metal_buf(bindings.get(id).expect("metal backend: unbound Weight"));
         let desc = g.desc(id);
         bytes_to_f32(&Self::read_tensor(buf, desc), desc.dtype)
+            .map_err(|e| undecodable(id, desc.dtype, e))
     }
 }

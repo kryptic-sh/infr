@@ -44,7 +44,7 @@ use replay::{dyn_attnvec_kern, replay_fp};
 use replay::{replay_gpu_decode_op_supported, replay_shape};
 pub use replay::{Tape, TapeEntry};
 pub use resident::QuiWeight;
-use resident::{bytes_to_f32, CacheUse, Loc, Resident};
+use resident::{bytes_to_f32, undecodable, CacheUse, Loc, Resident};
 #[cfg(test)]
 use resident::{f32_cache_cause, native_quant_kernel, NATIVE_QUANT_KERNELS};
 use submit::wait_checked;
@@ -445,7 +445,8 @@ impl MetalBackend {
                 Provision::Load => {
                     let buf = metal_buf(bindings.get(id).expect("metal backend: unbound Input"));
                     let bytes = Self::read_tensor(buf, &decl.desc);
-                    r.vals[i] = bytes_to_f32(&bytes, decl.desc.dtype)?;
+                    r.vals[i] = bytes_to_f32(&bytes, decl.desc.dtype)
+                        .map_err(|e| undecodable(id, decl.desc.dtype, e))?;
                 }
                 // A Weight (dequantized at its use site) or an in-place KV Input.
                 Provision::Skip => {}

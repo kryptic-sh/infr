@@ -693,13 +693,16 @@ impl MetalBackend {
             for &e in &idx {
                 // Dequant only this expert's slices, then matvec on the GPU.
                 let (gate, up) = if fused_gate_up {
-                    let full = bytes_to_f32(&Self::read_bytes_range(gbuf, e * gst, gst), gdt)?;
+                    let full = bytes_to_f32(&Self::read_bytes_range(gbuf, e * gst, gst), gdt)
+                        .map_err(|why| undecodable(gate_exps, gdt, why))?;
                     let full = self.gpu_matvec(xr, &full, ne, 2 * nffx)?;
                     (full[..nffx].to_vec(), full[nffx..].to_vec())
                 } else {
                     let ubuf = ubuf.as_ref().expect("split gate/up: up_exps missing");
-                    let gw = bytes_to_f32(&Self::read_bytes_range(gbuf, e * gst, gst), gdt)?;
-                    let uw = bytes_to_f32(&Self::read_bytes_range(ubuf, e * ust, ust), udt)?;
+                    let gw = bytes_to_f32(&Self::read_bytes_range(gbuf, e * gst, gst), gdt)
+                        .map_err(|why| undecodable(gate_exps, gdt, why))?;
+                    let uw = bytes_to_f32(&Self::read_bytes_range(ubuf, e * ust, ust), udt)
+                        .map_err(|why| undecodable(up_exps, udt, why))?;
                     (
                         self.gpu_matvec(xr, &gw, ne, nffx)?,
                         self.gpu_matvec(xr, &uw, ne, nffx)?,
@@ -711,7 +714,8 @@ impl MetalBackend {
                         Some(l) => act_fn(act, gate[i].min(l)) * up[i].clamp(-l, l),
                     })
                     .collect();
-                let dw = bytes_to_f32(&Self::read_bytes_range(dbuf, e * dsz, dsz), ddt)?;
+                let dw = bytes_to_f32(&Self::read_bytes_range(dbuf, e * dsz, dsz), ddt)
+                    .map_err(|why| undecodable(down_exps, ddt, why))?;
                 let mut y = self.gpu_matvec(&actv, &dw, nffx, ne)?;
                 if let Some(ds) = &dscale {
                     let s = ds[e];

@@ -44,7 +44,7 @@ pub fn prof_vram_session_init(buf: &dyn Buffer) {
 /// logged, how many forwards were sampled, and the running maxima. Touched only with `prof.vram`
 /// on.
 #[derive(Default)]
-pub(crate) struct VramCheckpoints {
+pub struct VramCheckpoints {
     /// The first forward has logged (see [`ForwardClock::observe`]).
     pub(crate) forward: AtomicBool,
     /// Forwards sampled so far; a sample's index is its count at the time.
@@ -55,7 +55,7 @@ pub(crate) struct VramCheckpoints {
 
 /// Where a `prof.vram` reading was taken: a named checkpoint, or the `n`th forward sample.
 #[derive(Clone, Copy)]
-pub(crate) enum VramAt {
+pub enum VramAt {
     Checkpoint(&'static str),
     Forward(u64),
 }
@@ -63,8 +63,8 @@ pub(crate) enum VramAt {
 impl std::fmt::Display for VramAt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            VramAt::Checkpoint(at) => write!(f, "'{at}'"),
-            VramAt::Forward(n) => write!(f, "forward {n}"),
+            Self::Checkpoint(at) => write!(f, "'{at}'"),
+            Self::Forward(n) => write!(f, "forward {n}"),
         }
     }
 }
@@ -72,7 +72,7 @@ impl std::fmt::Display for VramAt {
 /// The running maxima of [`VramCheckpoints`], each with where it was reached. A driver without
 /// `VK_EXT_memory_budget` leaves `usage` and `untallied` empty.
 #[derive(Default)]
-pub(crate) struct VramPeaks {
+pub struct VramPeaks {
     pub(crate) usage: Option<(u64, VramAt)>,
     pub(crate) device_used: Option<(u64, VramAt)>,
     /// `usage − device_used`.
@@ -96,7 +96,7 @@ impl VramPeaks {
 
 /// The counts `prof.vram` reads before and after a forward ([`VulkanShared::memory_counts`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct MemoryCounts {
+pub struct MemoryCounts {
     /// Live `VkDeviceMemory` objects.
     pub(crate) objects: u64,
     /// Blocks the pool has opened since it was made, live or not.
@@ -104,10 +104,7 @@ pub(crate) struct MemoryCounts {
 }
 
 /// `run`'s result with `count()` read before and after it: how `prof.vram` brackets a forward.
-pub(crate) fn vram_count_around<R, T>(
-    count: impl Fn() -> T,
-    run: impl FnOnce() -> R,
-) -> (R, (T, T)) {
+pub fn vram_count_around<R, T>(count: impl Fn() -> T, run: impl FnOnce() -> R) -> (R, (T, T)) {
     let before = count();
     let out = run();
     (out, (before, count()))
@@ -117,7 +114,7 @@ pub(crate) fn vram_count_around<R, T>(
 /// object count before and after it, the blocks the pool opened in between, and `empty_kept`, the
 /// bytes of the device-local empty blocks the pool holds after it ([`pool::Pool::empty_bytes`]).
 /// One fixed shape, so two builds' lines can be diffed.
-pub(crate) fn vram_forward_line(
+pub fn vram_forward_line(
     n: u64,
     device: &str,
     (before, after): (MemoryCounts, MemoryCounts),
@@ -143,7 +140,7 @@ pub(crate) fn vram_forward_line(
 /// ([`vram_count_around`], which brackets only the backend's `execute` call).
 /// Counted per call on this device: a multi-device backend calls each rank's `execute` once per
 /// segment of its forward, so there `n` counts segments, not forwards.
-pub(crate) fn vram_sample_forward(s: &VulkanShared, counts: (MemoryCounts, MemoryCounts)) {
+pub fn vram_sample_forward(s: &VulkanShared, counts: (MemoryCounts, MemoryCounts)) {
     let n = s.vram_checkpoints.forwards.fetch_add(1, Ordering::Relaxed) + 1;
     tracing::info!(
         "{}",
@@ -171,7 +168,7 @@ pub(crate) fn vram_sample_forward(s: &VulkanShared, counts: (MemoryCounts, Memor
 /// beside it so the largest of those can be told apart. `end` adds the running maxima over every
 /// checkpoint and forward sample. With the pool's breakdown on, further lines break the live
 /// memory down by memory type and allocation kind ([`vram_breakdown_lines`]).
-pub(crate) fn vram_checkpoint(s: &VulkanShared, at: &'static str, end: bool) {
+pub fn vram_checkpoint(s: &VulkanShared, at: &'static str, end: bool) {
     const MIB: f64 = (1u64 << 20) as f64;
     let mib = |b: u64| b as f64 / MIB;
     let heaps = CountedHeaps::read(s);
@@ -307,7 +304,7 @@ fn mem_kind_order_and_name(kind: pool::MemKind) -> ((u8, u8), String) {
 /// listed inside them by location. Then the sum over the memory types on the `counted` heaps
 /// beside the driver's `usage` of them, and the shared blocks and the tally's own blocks beside
 /// the bytes of every block the heap itself holds.
-pub(crate) fn vram_breakdown_lines(
+pub fn vram_breakdown_lines(
     b: &pool::Breakdown,
     types: &[(vk::MemoryPropertyFlags, usize)],
     counted: &[bool],

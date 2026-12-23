@@ -32,10 +32,7 @@ use select::*;
 /// the quantized kernels, and `computeFullSubgroups` for the `REQUIRE_FULL_SUBGROUPS` flag every
 /// subgroup-pinned pipeline is created with (`ops::try_make_compute_kernel`). A device without one
 /// is refused here, naming the feature, rather than failing `create_device` or pipeline creation.
-pub(crate) fn check_required_features(
-    shader_int8: bool,
-    compute_full_subgroups: bool,
-) -> Result<()> {
+pub fn check_required_features(shader_int8: bool, compute_full_subgroups: bool) -> Result<()> {
     for (have, name) in [
         (shader_int8, "shaderInt8"),
         (compute_full_subgroups, "computeFullSubgroups"),
@@ -53,7 +50,7 @@ pub(crate) fn check_required_features(
 /// Why a device is refused for lacking the device-address path: below Vulkan 1.1 the pool cannot
 /// chain `VkMemoryAllocateFlagsInfo` (core in 1.1) into its allocations, whatever the feature
 /// says; from 1.1 up it is the `bufferDeviceAddress` feature that is missing.
-pub(crate) fn device_address_refusal(name: &str, api_version: u32) -> String {
+pub fn device_address_refusal(name: &str, api_version: u32) -> String {
     let (major, minor, patch) = (
         vk::api_version_major(api_version),
         vk::api_version_minor(api_version),

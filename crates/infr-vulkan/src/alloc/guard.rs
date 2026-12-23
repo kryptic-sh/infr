@@ -8,7 +8,7 @@ use super::*;
 /// buffer is its own allocation, so the count grows with layers times slots. `live` is the exact
 /// count the heap holds (`VulkanBackend::device_memory_allocations`); the numbers and the message
 /// are the only part of the check infr keeps.
-pub(crate) fn admit_memory_allocation(live: u64, limit: u64) -> Result<()> {
+pub fn admit_memory_allocation(live: u64, limit: u64) -> Result<()> {
     if live < limit {
         return Ok(());
     }

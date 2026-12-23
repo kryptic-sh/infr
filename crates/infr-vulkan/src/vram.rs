@@ -7,10 +7,10 @@ mod checkpoint;
 mod heaps;
 mod reclaim;
 
-pub(crate) use ceiling::*;
+pub use ceiling::*;
 pub use checkpoint::*;
 pub use heaps::*;
-pub(crate) use reclaim::*;
+pub use reclaim::*;
 
 /// Device memory snapshot from [`VulkanBackend::vram`]. `available` is live free bytes when
 /// `live` is true (VK_EXT_memory_budget present), otherwise it equals `total` (best-effort).
@@ -118,22 +118,22 @@ impl VramInfo {
     /// the free figure only ever drops. A limit at or above `total` leaves `total`, `available`
     /// and `limited_from` unchanged while still recording `configured_limit`; `None` returns the
     /// snapshot unchanged with `configured_limit: None`.
-    pub(crate) fn capped(self, limit: Option<SizeSpec>) -> VramInfo {
+    pub(crate) fn capped(self, limit: Option<SizeSpec>) -> Self {
         let Some(spec) = limit else {
-            return VramInfo {
+            return Self {
                 configured_limit: None,
                 ..self
             };
         };
         let configured = spec.resolve(self.total);
         if configured >= self.total {
-            return VramInfo {
+            return Self {
                 configured_limit: Some(configured),
                 ..self
             };
         }
         let used = self.total.saturating_sub(self.available);
-        VramInfo {
+        Self {
             total: configured,
             available: configured.saturating_sub(used),
             limited_from: Some(self.total),
@@ -155,7 +155,7 @@ impl VramInfo {
 /// Refuse a `kernels.vulkan.max_vram` of zero bytes, from any layer (the environment layer
 /// already refuses it with its own message): a limit of nothing is never meant, and it would turn
 /// every allocation into a refusal rather than switching the limit off.
-pub(crate) fn check_max_vram(limit: Option<SizeSpec>) -> Result<()> {
+pub fn check_max_vram(limit: Option<SizeSpec>) -> Result<()> {
     match limit {
         Some(SizeSpec::Bytes(0)) => Err(be(
             "kernels.vulkan.max_vram is 0 bytes: a limit must leave the device some memory \
@@ -169,7 +169,7 @@ pub(crate) fn check_max_vram(limit: Option<SizeSpec>) -> Result<()> {
 /// The bytes `limit` (`kernels.vulkan.max_vram`, a percentage of `total`) leaves a device whose
 /// guard counts `total` bytes: `None` when there is no limit or it is at or above `total`, where it
 /// changes nothing. A limit never raises a figure.
-pub(crate) fn vram_cap(limit: Option<SizeSpec>, total: u64) -> Option<u64> {
+pub fn vram_cap(limit: Option<SizeSpec>, total: u64) -> Option<u64> {
     let cap = limit?.resolve(total);
     (cap < total).then_some(cap)
 }
@@ -178,7 +178,7 @@ pub(crate) fn vram_cap(limit: Option<SizeSpec>, total: u64) -> Option<u64> {
 /// digit. A fixed `{:.2} GiB` printed "0.00 GiB requested" for anything under ~5 MiB — a guard
 /// error that reads as nonsense exactly when it fires on a small allocation (the last straw on a
 /// budget the big tensors already filled).
-pub(crate) fn fmt_bytes(b: u64) -> String {
+pub fn fmt_bytes(b: u64) -> String {
     const KIB: u64 = 1 << 10;
     const MIB: u64 = 1 << 20;
     const GIB: u64 = 1 << 30;

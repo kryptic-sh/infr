@@ -21,14 +21,14 @@ const ARENA_OVERFLOW_BLOCK: u64 = 64 * 1024 * 1024;
 /// object rather than getting their own `VkMemoryRequirements`, so this is a fixed constant rather
 /// than a probed one — 256 comfortably covers every access width a weight-reading shader uses (the
 /// widest today is a 16-byte vec4 load) with headroom to spare for future wider kernels.
-pub(crate) const BDA_WEIGHT_ALIGN: u64 = 256;
+pub const BDA_WEIGHT_ALIGN: u64 = 256;
 
 /// Minimum size for a resident-BDA arena block (see [`VulkanBackend::bda_weight_alloc`]). Blocks
 /// are opened ON DEMAND — one per call that outgrows the current block's remainder — so without a
 /// floor a run of small tensors would each pay for a separate dedicated `vkAllocateMemory`. Reuses
 /// [`ARENA_OVERFLOW_BLOCK`]'s size: the same "big enough to amortize, small enough not to waste"
 /// reasoning applies unchanged.
-pub(crate) const BDA_BLOCK_MIN: u64 = ARENA_OVERFLOW_BLOCK;
+pub const BDA_BLOCK_MIN: u64 = ARENA_OVERFLOW_BLOCK;
 
 /// Upper bound on ONE resident-BDA addressing unit's byte size (see [`BdaWeightArena`]'s addressing
 /// invariant). The 64-bit promotion protects the arena/expert BASE, but a tensor's (or a per-expert
@@ -48,7 +48,7 @@ const BDA_ADDRESSING_UNIT_MAX: u64 = 1 << 32;
 /// `VulkanBackend::bda_weight_arena`'s doc for why: `buf` holds an `Arc<VulkanShared>` clone, so
 /// that would form a reference cycle and leak the whole device, exactly the bug
 /// `backend_drop_frees_device_after_moe_pager` guards against for `moe_pager`/`dense_pager`).
-pub(crate) struct BdaBlockHandle {
+pub struct BdaBlockHandle {
     /// The whole block's buffer: a `force_dedicated`, `device_address` allocation
     /// (`Backing::Pooled`), built by `make_buf_ex` exactly like `alloc_arena_bda`'s paged-MoE arena.
     pub(crate) buf: VkBuffer,
@@ -61,7 +61,7 @@ pub(crate) struct BdaBlockHandle {
 /// from `BdaBlockHandle` so the cursor can be mutated (behind `VulkanBackend::bda_weight_arena`'s
 /// `Mutex`) while sub-tensors hold their own `Arc` clone of the handle without needing `&mut`
 /// through it.
-pub(crate) struct BdaArenaBlock {
+pub struct BdaArenaBlock {
     handle: Arc<BdaBlockHandle>,
     /// This block's total capacity in bytes (`<= max_mem_alloc_size`).
     pub(crate) size: u64,
@@ -87,7 +87,7 @@ pub(crate) struct BdaArenaBlock {
 /// < 4 Gi elements and < 4 GiB bytes; enforced today by model reality, revisit for >4 GiB single
 /// tensors.
 #[derive(Default)]
-pub(crate) struct BdaWeightArena {
+pub struct BdaWeightArena {
     pub(crate) blocks: Vec<BdaArenaBlock>,
 }
 

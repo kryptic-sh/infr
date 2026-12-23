@@ -29,6 +29,7 @@
 use ash::vk;
 use infr_core::error::{backend as be, Error, Result};
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -52,7 +53,7 @@ pub const MIN_GPU_WAIT_TIMEOUT_MS: u64 = 5_000;
 
 /// The configured bound, checked: unset is [`DEFAULT_GPU_WAIT_TIMEOUT_MS`], `0` waits forever,
 /// and anything else must be at least [`MIN_GPU_WAIT_TIMEOUT_MS`].
-pub(crate) fn checked_timeout_ms(configured: Option<u64>) -> std::result::Result<u64, String> {
+pub fn checked_timeout_ms(configured: Option<u64>) -> std::result::Result<u64, String> {
     match configured {
         None => Ok(DEFAULT_GPU_WAIT_TIMEOUT_MS),
         Some(ms) if ms == 0 || ms >= MIN_GPU_WAIT_TIMEOUT_MS => Ok(ms),
@@ -66,7 +67,7 @@ pub(crate) fn checked_timeout_ms(configured: Option<u64>) -> std::result::Result
 
 /// The wait state one device owns: its bound, its poison, the fence queue-idle waits reuse, and
 /// the `VK_EXT_device_fault` loader when the device offers it.
-pub(crate) struct GpuWait {
+pub struct GpuWait {
     /// The bound in nanoseconds; `u64::MAX` = wait forever (`device.gpu_wait_timeout_ms = 0`).
     /// Fixed at creation except by the unit tests' hook (`VulkanShared::set_gpu_wait_timeout_ms`).
     timeout_ns: AtomicU64,
@@ -171,7 +172,7 @@ fn timeout_ns(timeout_ms: u64) -> u64 {
 /// What a wait was waiting on, for the error: the submit's dispatch count and its first and last
 /// kernel. Built only when a wait fails.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct SubmitDesc {
+pub struct SubmitDesc {
     /// Dispatches in the submit (or in every submit the wait covers).
     pub(crate) dispatches: usize,
     /// The first kernel recorded into it, `None` when it holds no dispatch.
@@ -329,19 +330,15 @@ impl VulkanShared {
         what: &dyn Fn() -> String,
     ) -> Result<()> {
         self.live()?;
-        let guard = match self.gpu_wait.idle_fence.lock() {
-            Ok(g) => g,
-            // A panic between a submit and the fence's reset (in a wait, say) poisoned the lock:
-            // the fence may still be in flight or signalled, so it cannot be reused.
-            Err(_) => {
-                return Err(self.poison_with(
-                    "a panic interrupted an earlier GPU wait and left its fence in an unknown \
-                     state"
-                        .to_string(),
-                    None,
-                    false,
-                ))
-            }
+        // A panic between a submit and the fence's reset (in a wait, say) poisoned the lock: the
+        // fence may still be in flight or signalled, so it cannot be reused.
+        let Ok(guard) = self.gpu_wait.idle_fence.lock() else {
+            return Err(self.poison_with(
+                "a panic interrupted an earlier GPU wait and left its fence in an unknown state"
+                    .to_string(),
+                None,
+                false,
+            ));
         };
         let fence = *guard;
         let submitted = if submits.is_empty() {
@@ -472,7 +469,8 @@ impl VulkanShared {
                 Ok(false) => "not signalled".to_string(),
                 Err(e) => e.to_string(),
             };
-            msg.push_str(&format!("; fence status now: {state}"));
+            // Writing into a `String` cannot fail.
+            let _ = write!(msg, "; fence status now: {state}");
         }
         let lost = lost
             || matches!(
@@ -556,31 +554,32 @@ fn format_fault_info(
 ) -> String {
     let desc = info
         .description_as_c_str()
-        .map(|c| c.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|c| c.to_string_lossy().into_owned());
     let mut out = format!("VK_EXT_device_fault: \"{desc}\"");
     for a in &addrs[..(addr_count as usize).min(addrs.len())] {
-        out.push_str(&format!(
+        // Writing into a `String` cannot fail.
+        let _ = write!(
+            out,
             ", {:?} at {:#x} (precision {:#x})",
             a.address_type, a.reported_address, a.address_precision
-        ));
+        );
     }
     for v in &vendors[..(vendor_count as usize).min(vendors.len())] {
         let d = v
             .description_as_c_str()
-            .map(|c| c.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        out.push_str(&format!(
+            .map_or_default(|c| c.to_string_lossy().into_owned());
+        let _ = write!(
+            out,
             ", vendor \"{d}\" code {:#x} data {:#x}",
             v.vendor_fault_code, v.vendor_fault_data
-        ));
+        );
     }
     out
 }
 
 /// Probe `VK_EXT_device_fault`'s `deviceFault` feature. `true` = the extension is offered and the
 /// feature supported, so creation may enable both.
-pub(crate) fn device_fault_supported(
+pub fn device_fault_supported(
     instance: &ash::Instance,
     physical_device: vk::PhysicalDevice,
     has_ext: &dyn Fn(&std::ffi::CStr) -> bool,

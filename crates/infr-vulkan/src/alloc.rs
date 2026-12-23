@@ -6,14 +6,14 @@ mod bda_arena;
 mod guard;
 mod mapped;
 
-pub(crate) use bda_arena::*;
+pub use bda_arena::*;
 pub use guard::*;
 
 /// The generic default of the two `memory.*` VRAM reserves (`memory.guard_headroom_mib` and
 /// `memory.post_kv_reserve_mib`), in bytes: what [`VramInfo::default`] carries and what each of
 /// those parameters resolves to where no row or override sizes it. A device's table row can set
 /// either lower (or higher) from what it measured there.
-pub(crate) const GENERIC_RESERVE: u64 = 256 * 1024 * 1024;
+pub const GENERIC_RESERVE: u64 = 256 * 1024 * 1024;
 
 /// The generic default of `memory.weight_overhead_bp`, in parts per ten thousand (2%): what
 /// [`VramInfo::default`] carries and what the parameter resolves to where no row or override sizes
@@ -24,7 +24,7 @@ pub const GENERIC_WEIGHT_OVERHEAD_BP: u32 = 200;
 /// smaller one is sub-allocated from one of the pool's shared blocks. KV cache buffers are
 /// dedicated whatever their size (see `make_alloc`), and activation buffers from
 /// `memory.act_pool_max_mib`, whose default this is ([`pool::dedicates`]).
-pub(crate) const DEDICATED_MIN: u64 = 32 * 1024 * 1024;
+pub const DEDICATED_MIN: u64 = 32 * 1024 * 1024;
 
 /// Byte span a device-local `vkCmdFillBuffer` must cover to fully zero-init (calloc contract) a
 /// buffer whose LOGICAL size is `logical_size`. `vkCmdFillBuffer` requires a 4-byte-multiple size,
@@ -34,7 +34,7 @@ pub(crate) const DEDICATED_MIN: u64 = 32 * 1024 * 1024;
 /// `alloc_kv_host`), so the rounded fill stays in-bounds (`dstOffset + size <= buffer size`).
 /// Identity for any 4-aligned size — every current tensor is 4-aligned, so the fill is byte-for-
 /// byte what it was before this rounding existed.
-pub(crate) fn fill_span(logical_size: usize) -> u64 {
+pub fn fill_span(logical_size: usize) -> u64 {
     (logical_size as u64).next_multiple_of(4)
 }
 

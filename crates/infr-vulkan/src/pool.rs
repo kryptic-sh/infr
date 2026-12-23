@@ -79,24 +79,24 @@ use crate::{DEDICATED_MIN, VRAM_GUARD_MIN_ALLOC};
 /// block whole and the policy keeps a type's last block for the whole session, so a small heap
 /// (2 GiB on a laptop GPU) must not lose a fixed 256 MiB to the few MiB of small buffers a model
 /// keeps in it. It is the smallest block gpu-allocator would open.
-pub(crate) const MIN_DEVICE_BLOCK: u64 = 4 << 20;
+pub const MIN_DEVICE_BLOCK: u64 = 4 << 20;
 
 /// The most a shared block of a device-local memory type grows to: the fixed size gpu-allocator
 /// used before block sizes were requestable, so a type that fills keeps the large blocks that
 /// waste the fewest `VkDeviceMemory` objects.
-pub(crate) const MAX_DEVICE_BLOCK: u64 = 256 << 20;
+pub const MAX_DEVICE_BLOCK: u64 = 256 << 20;
 
 /// The first shared block of a host-visible memory type, for the same reason as
 /// [`MIN_DEVICE_BLOCK`].
-pub(crate) const MIN_HOST_BLOCK: u64 = 4 << 20;
+pub const MIN_HOST_BLOCK: u64 = 4 << 20;
 
 /// The most a shared block of a host-visible memory type grows to: gpu-allocator's former fixed
 /// size for one.
-pub(crate) const MAX_HOST_BLOCK: u64 = 64 << 20;
+pub const MAX_HOST_BLOCK: u64 = 64 << 20;
 
 /// The block sizes the pool opens at the default `memory.block_min_mib` and
 /// `memory.block_max_mib`, which `heapr_vulkan`'s own default also is.
-pub(crate) fn allocation_sizes() -> AllocationSizes {
+pub fn allocation_sizes() -> AllocationSizes {
     AllocationSizes {
         device_min: MIN_DEVICE_BLOCK,
         device_max: MAX_DEVICE_BLOCK,
@@ -110,7 +110,7 @@ pub(crate) fn allocation_sizes() -> AllocationSizes {
 /// type's heap, keeping a type's last block. The rule [`BlockPolicy`] follows at its defaults,
 /// which its tests hold it to.
 #[cfg(test)]
-pub(crate) fn block_policy(
+pub fn block_policy(
     props: &vk::PhysicalDeviceMemoryProperties,
     max_allocation_size: u64,
 ) -> VkPolicy {
@@ -122,7 +122,7 @@ pub(crate) fn block_policy(
 /// device-local type that is not host-visible keeps (`memory.retain_mib`), and the size below
 /// which an activation is pooled (`memory.act_pool_max_mib`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BlockSizing {
+pub struct BlockSizing {
     /// The first shared block of a type that is not host-visible, in bytes.
     pub(crate) device_min: u64,
     /// The largest shared block of such a type, in bytes.
@@ -146,7 +146,7 @@ impl BlockSizing {
     /// only its last block) whatever `memory.retain_mib` says.
     pub(crate) fn from_tuning(tuning: &crate::tuning::Tuning, live_budget: bool) -> Self {
         let mib = |v: u32| u64::from(v) << 20;
-        BlockSizing {
+        Self {
             device_min: mib(tuning.block_min_mib),
             device_max: mib(tuning.block_max_mib),
             retain_bytes: if live_budget {
@@ -174,7 +174,7 @@ impl Default for BlockSizing {
     /// type keeps only its last block), and `act_pool_max_bytes` at [`DEDICATED_MIN`].
     fn default() -> Self {
         let sizes = allocation_sizes();
-        BlockSizing {
+        Self {
             device_min: sizes.device_min,
             device_max: sizes.device_max,
             retain_bytes: 0,
@@ -188,7 +188,7 @@ impl Default for BlockSizing {
 /// applies to that are device-local: device-local and not host-visible, so a ReBAR window or a
 /// unified-memory host-visible type keeps only its last block.
 #[derive(Debug, Clone)]
-pub(crate) struct BlockPolicy {
+pub struct BlockPolicy {
     inner: VkPolicy,
     /// Bit `t` is set when memory type `t` may keep emptied blocks: device-local and not
     /// host-visible (a device has at most 32 types).
@@ -218,7 +218,7 @@ impl BlockPolicy {
         max_allocation_size: u64,
         sizing: BlockSizing,
     ) -> Self {
-        BlockPolicy {
+        Self {
             inner: VkPolicy::new(props, max_allocation_size).with_sizes(sizing.sizes()),
             retaining: retaining_mask(props),
             retain_bytes: sizing.retain_bytes,
@@ -319,7 +319,7 @@ fn opening<T, E>(
 /// What admitting a device-local allocation commits on a device whose live budget counts
 /// the pool's blocks whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Commit {
+pub enum Commit {
     /// An allocation of its own (dedicated, a block of its own, or the unified-memory spill), or
     /// any allocation on a device without a live budget: the bytes it asks for.
     Own(u64),
@@ -333,9 +333,9 @@ impl Commit {
     /// The bytes this takes from the budget.
     pub(crate) fn bytes(self) -> u64 {
         match self {
-            Commit::Own(bytes) => bytes,
-            Commit::InOpenBlock => 0,
-            Commit::NewBlock { block, .. } => block,
+            Self::Own(bytes) => bytes,
+            Self::InOpenBlock => 0,
+            Self::NewBlock { block, .. } => block,
         }
     }
 
@@ -354,7 +354,7 @@ impl Commit {
 /// The guard's decision: whether an allocation committing `commit` is admitted, `reading` giving
 /// the budget's (used, budget) bytes. A commitment the guard lets through unasked
 /// ([`Commit::checked`]) is admitted without a reading, so it costs no driver query.
-pub(crate) fn admits(commit: Commit, reading: impl FnOnce() -> (u64, u64)) -> bool {
+pub fn admits(commit: Commit, reading: impl FnOnce() -> (u64, u64)) -> bool {
     match commit.checked() {
         None => true,
         Some(want) => {
@@ -366,7 +366,7 @@ pub(crate) fn admits(commit: Commit, reading: impl FnOnce() -> (u64, u64)) -> bo
 
 /// Whether `want` more bytes fit a budget of which `used` is already taken: the comparison the
 /// guard and the VRAM-first KV placement share.
-pub(crate) fn fits_budget(used: u64, want: u64, budget: u64) -> bool {
+pub fn fits_budget(used: u64, want: u64, budget: u64) -> bool {
     used.saturating_add(want) <= budget
 }
 
@@ -396,7 +396,7 @@ fn charged(plan: &heapr::Commit, size: u64, live: bool) -> Commit {
 /// What a buffer the backend allocates from the pool is for, which decides the size from which it
 /// gets a dedicated `VkDeviceMemory` ([`dedicates`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PoolUse {
+pub enum PoolUse {
     /// Dedicated whatever its size: a KV cache buffer, a weight or paged-MoE arena block, and
     /// whatever else asks for it (`make_buf_ex`'s `force_dedicated`).
     Dedicated,
@@ -410,7 +410,7 @@ pub(crate) enum PoolUse {
 /// block, at `tuning`'s `memory.act_pool_max_mib`. The pool's policy opens a shared block at least
 /// the size of a pooled request of [`DEDICATED_MIN`] or more ([`BlockPolicy`]), and the guard
 /// charges it as any shared request ([`charged`]).
-pub(crate) fn dedicates(pool_use: PoolUse, size: u64, tuning: &crate::tuning::Tuning) -> bool {
+pub fn dedicates(pool_use: PoolUse, size: u64, tuning: &crate::tuning::Tuning) -> bool {
     match pool_use {
         PoolUse::Dedicated => true,
         PoolUse::Activations => size >= u64::from(tuning.act_pool_max_mib) << 20,
@@ -425,7 +425,7 @@ struct Fitting(Arc<AtomicBool>);
 impl Fitting {
     fn set(flag: &Arc<AtomicBool>) -> Self {
         flag.store(true, Ordering::Relaxed);
-        Fitting(Arc::clone(flag))
+        Self(Arc::clone(flag))
     }
 }
 
@@ -481,7 +481,7 @@ fn allocate_fitted<A: heapr::HeapBackend, T, E>(
 /// A failed allocation attempt, and whether giving the held activation buffers back and trying
 /// again ([`try_after_release`]) can change the answer.
 #[derive(Debug)]
-pub(crate) struct Failed {
+pub struct Failed {
     pub(crate) error: Error,
     retry: bool,
 }
@@ -489,7 +489,7 @@ pub(crate) struct Failed {
 impl From<Error> for Failed {
     /// An error that freeing memory may cure: the guard's refusal, the driver's out of memory.
     fn from(error: Error) -> Self {
-        Failed { error, retry: true }
+        Self { error, retry: true }
     }
 }
 
@@ -499,7 +499,7 @@ impl From<HeapErr<VkErr, Error>> for Failed {
             HeapErr::Refused(error) => error.into(),
             // The request is bigger than the heap its memory type is in: freeing memory cannot
             // make the heap bigger, so nothing a retry does differs from the first attempt.
-            HeapErr::Backend(VkErr::HeapTooSmall) => Failed {
+            HeapErr::Backend(VkErr::HeapTooSmall) => Self {
                 error: be(format!("heapr_vulkan::allocate: {}", VkErr::HeapTooSmall)),
                 retry: false,
             },
@@ -510,7 +510,7 @@ impl From<HeapErr<VkErr, Error>> for Failed {
 
 /// `once`, and once more if it failed in a way a retry can cure and `release` gave memory back
 /// (`release` returns the bytes it freed).
-pub(crate) fn try_after_release<T>(
+pub fn try_after_release<T>(
     mut once: impl FnMut() -> std::result::Result<T, Failed>,
     release: impl FnOnce() -> u64,
 ) -> Result<T> {
@@ -523,7 +523,7 @@ pub(crate) fn try_after_release<T>(
 /// What a live allocation is, for the `prof.vram` breakdown by memory type
 /// ([`Pool::breakdown`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MemKind {
+pub enum MemKind {
     /// A sub-allocation in one of a memory type's shared blocks, at the location it asked for.
     Sub(Location),
     /// An allocation with a block of its own: a dedicated one, or one larger than its memory
@@ -544,16 +544,16 @@ impl MemKind {
     /// Whether an allocation of this kind has a `VkDeviceMemory` of its own, which the heap counts
     /// whole among its blocks: every kind but a range of a shared block.
     pub(crate) fn own_block(self) -> bool {
-        !matches!(self, MemKind::Sub(_))
+        !matches!(self, Self::Sub(_))
     }
 }
 
 /// Bytes in one memory type, of one kind: a single live allocation in [`Pool`]'s record of them,
 /// or the sum of every allocation of that type and kind in a [`Breakdown`].
-pub(crate) type Live = (usize, MemKind, u64);
+pub type Live = (usize, MemKind, u64);
 
 /// The live memory a `prof.vram` checkpoint breaks down, read at one instant.
-pub(crate) struct Breakdown {
+pub struct Breakdown {
     /// Live bytes by memory type and kind, each pair once.
     pub(crate) live: Vec<Live>,
     /// Each memory type's open shared blocks' bytes, by type index.
@@ -574,7 +574,7 @@ struct PoolInner {
 /// A [`heapr::Heap`] of Vulkan memory behind one lock: the only way to allocate from it or free to
 /// it. Must be dropped before the device it allocates from is destroyed, once the GPU is done with
 /// every block (a hung device leaks it instead: `VulkanShared`'s `Drop`).
-pub(crate) struct Pool {
+pub struct Pool {
     inner: Mutex<PoolInner>,
     /// Each memory type's property flags, by index: what [`Pool::memory_flags`] answers without
     /// the lock.
@@ -621,7 +621,7 @@ impl Pool {
         // SAFETY: the caller's contract is `VkBackend::new`'s, with the device-address feature
         // enabled (`VulkanShared::new` requires it of the device).
         let backend = unsafe { VkBackend::new(device, props, true) };
-        Pool {
+        Self {
             inner: Mutex::new(PoolInner {
                 heap: ManuallyDrop::new(Heap::new(
                     backend,

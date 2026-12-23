@@ -63,9 +63,9 @@ pub enum Role {
 impl Role {
     pub(super) fn name(self) -> &'static str {
         match self {
-            Role::Gate => "gate",
-            Role::Up => "up",
-            Role::Down => "down",
+            Self::Gate => "gate",
+            Self::Up => "up",
+            Self::Down => "down",
         }
     }
 }

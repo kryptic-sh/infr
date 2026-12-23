@@ -10,14 +10,14 @@ use super::*;
 /// above `ceiling` while the staging ring is live — clamping `before` down to `ceiling` makes the
 /// transient `-128 MiB` dip on `drop(ring)` look like an immediate fake rise equal to
 /// `raw_budget - ceiling`, exiting [`wait_for_reclaim`] before `i915` reclaims the freed pages.
-pub(crate) fn uncapped_vram_avail(s: &VulkanShared) -> u64 {
+pub fn uncapped_vram_avail(s: &VulkanShared) -> u64 {
     vram_info_with_limit(s, false, None).available
 }
 
 /// Polling cadence and cap for [`wait_for_reclaim`]: 2 ms per step, 100 ms cap.
-pub(crate) const RECLAIM_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(2);
+pub const RECLAIM_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(2);
 
-pub(crate) const RECLAIM_POLL_MAX_STEPS: usize = 50;
+pub const RECLAIM_POLL_MAX_STEPS: usize = 50;
 
 /// Wait until the driver's live `VK_EXT_memory_budget` availability reflects at least
 /// fifteen-sixteenths of `counted_ring_bytes` freed since `before`, polling every
@@ -35,7 +35,7 @@ pub(crate) const RECLAIM_POLL_MAX_STEPS: usize = 50;
 /// `heapUsage` and `heapBudget` at +0 ms and returns the freed `shmem` pages to `MemAvailable`
 /// ~2 ms later; RADV / `amdgpu` TTM reclaim returns freed BOs asynchronously) settle before the
 /// post-load context fit reads the room.
-pub(crate) fn wait_for_reclaim(
+pub fn wait_for_reclaim(
     before: u64,
     counted_ring_bytes: u64,
     mut read_avail: impl FnMut() -> u64,

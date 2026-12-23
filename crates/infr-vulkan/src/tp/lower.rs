@@ -375,12 +375,12 @@ fn shard_of(state: &HashMap<TensorId, Shard>, t: TensorId) -> Shard {
 /// Divide the `n_head` field of a per-head op (QkNorm / QkNormRope / Rope / GatedRmsNorm) by the
 /// world — the shared "shard a head-parallel op" rewrite.
 fn shard_n_head(op: &mut Op, w: u32, i: usize) -> Result<()> {
-    let nh = match op {
-        Op::QkNorm { n_head, .. }
-        | Op::QkNormRope { n_head, .. }
-        | Op::Rope { n_head, .. }
-        | Op::GatedRmsNorm { n_head, .. } => n_head,
-        _ => return Err(be(format!("tp: op {i}: shard_n_head on a non-head op"))),
+    let (Op::QkNorm { n_head: nh, .. }
+    | Op::QkNormRope { n_head: nh, .. }
+    | Op::Rope { n_head: nh, .. }
+    | Op::GatedRmsNorm { n_head: nh, .. }) = op
+    else {
+        return Err(be(format!("tp: op {i}: shard_n_head on a non-head op")));
     };
     *nh = shard_dim(*nh, w, i, "n_head")?;
     Ok(())

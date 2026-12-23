@@ -227,7 +227,7 @@ impl TensorParallelBackend {
                 Some(b) => Self::weight_role(b),
                 None => TpRole::Replicated,
             },
-            |tid| bindings.get(tid).map(Self::is_kv).unwrap_or(false),
+            |tid| bindings.get(tid).is_some_and(Self::is_kv),
         )?;
 
         // ── compile each segment per rank ────────────────────────────────────────────────────

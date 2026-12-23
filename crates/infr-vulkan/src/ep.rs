@@ -77,7 +77,7 @@ pub struct EpBuffer {
 impl EpBuffer {
     /// Wrap one REPLICA per rank: every `bufs[r]` holds the whole tensor.
     pub fn wrap(bufs: Vec<Box<dyn Buffer>>) -> Box<dyn Buffer> {
-        Box::new(EpBuffer {
+        Box::new(Self {
             bufs,
             sharded: false,
         })
@@ -86,7 +86,7 @@ impl EpBuffer {
     /// Wrap one expert-bank BAND per rank: `bufs[r]` holds rank `r`'s experts, and together they
     /// are the whole bank.
     pub fn shard(bufs: Vec<Box<dyn Buffer>>) -> Box<dyn Buffer> {
-        Box::new(EpBuffer {
+        Box::new(Self {
             bufs,
             sharded: true,
         })

@@ -78,14 +78,14 @@ impl FillMemory {
     /// The first byte, and the whole extent in bytes.
     pub(super) fn extent(&self) -> Result<(*mut u8, usize)> {
         match self {
-            FillMemory::Gpu(b) => {
+            Self::Gpu(b) => {
                 let p = as_vk_buf(b.as_ref())?
                     .mapped_ptr()
                     .ok_or_else(|| be("moe pager: fill staging buffer is not mapped"))?;
                 Ok((p, b.len_bytes()))
             }
             #[cfg(test)]
-            FillMemory::Host(v) => Ok((std::cell::UnsafeCell::raw_get(v.as_ptr()), v.len())),
+            Self::Host(v) => Ok((std::cell::UnsafeCell::raw_get(v.as_ptr()), v.len())),
         }
     }
 }

@@ -96,7 +96,7 @@ fn wait_for_rise(
 ///
 /// Items of one size are kept oldest first, so taking one (the newest) and evicting one (the
 /// oldest) are both at the ends of its queue, and `order` finds the oldest of all sizes.
-pub(crate) struct Recycler<T> {
+pub struct Recycler<T> {
     /// The most bytes held at once; `0` holds nothing.
     budget: u64,
     held: u64,
@@ -110,7 +110,7 @@ pub(crate) struct Recycler<T> {
 
 impl<T> Recycler<T> {
     pub(crate) fn new(budget: u64) -> Self {
-        Recycler {
+        Self {
             budget,
             held: 0,
             clock: 0,
@@ -198,7 +198,7 @@ impl<T> Recycler<T> {
 
 /// A dropped `Activations` buffer in a shared block, kept with its allocation. The size it
 /// serves is the cache's key, not stored here.
-pub(crate) struct HeldBuf {
+pub struct HeldBuf {
     buffer: vk::Buffer,
     alloc: Allocation,
     /// Where the allocation is in host memory (`Backing::Pooled`'s pointer), kept with it.
@@ -214,7 +214,7 @@ impl HeldBuf {
         mapped: Option<*mut u8>,
         mem_size: u64,
     ) -> Self {
-        HeldBuf {
+        Self {
             buffer,
             alloc,
             mapped,

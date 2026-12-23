@@ -68,8 +68,8 @@ pub enum P2pHandleType {
 impl P2pHandleType {
     fn vk(self) -> vk::ExternalMemoryHandleTypeFlags {
         match self {
-            P2pHandleType::DmaBuf => vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
-            P2pHandleType::OpaqueFd => vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD,
+            Self::DmaBuf => vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
+            Self::OpaqueFd => vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD,
         }
     }
 }

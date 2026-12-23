@@ -15,7 +15,7 @@ use super::*;
 /// [`VulkanBackend::alloc_kv_host`], [`kv_vram_bytes`], and the ctx-clamp ladder's spill rung.
 ///
 /// Read off the backend's `Config`, not the process environment.
-pub(crate) fn kv_overflow_enabled(cfg: &infr_core::config::Config) -> bool {
+pub fn kv_overflow_enabled(cfg: &infr_core::config::Config) -> bool {
     cfg.kv.overflow
 }
 
@@ -60,7 +60,7 @@ pub fn kv_overflow_no_budget_warning(
 /// skeleton every spill class shares). The spill clause is Vulkan-specific twice over: the host
 /// bytes are ordinary host-visible memory (not page-locked) and attention reaches them
 /// by DEVICE ADDRESS, which is the fact that makes off-device KV work at all here.
-pub(crate) const KV_SPILL: SpillNouns<'static> = SpillNouns {
+pub const KV_SPILL: SpillNouns<'static> = SpillNouns {
     env: "INFR_KV_OVERFLOW",
     noun: "KV buffers",
     resident_note: "no PCIe KV reads.",

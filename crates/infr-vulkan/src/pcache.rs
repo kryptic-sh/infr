@@ -71,7 +71,7 @@ fn cache_key(props: &vk::PhysicalDeviceProperties) -> Vec<u8> {
 
 /// Handle for one device's persisted pipeline cache: the shared on-disk cache plus Vulkan's
 /// mid-run save debounce. `None`-able at the call sites (config-disabled or no writable cache dir).
-pub(crate) struct PcachePersist {
+pub struct PcachePersist {
     cache: KernelCache,
     last_save: Mutex<Instant>,
 }

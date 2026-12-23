@@ -31,7 +31,7 @@ pub(super) fn enumerate_coopmat_configs(
     let coopmat_configs: Vec<CoopmatConfig> = if has_coop_ext_feat {
         let cm = ash::khr::cooperative_matrix::Instance::new(entry, instance);
         unsafe { cm.get_physical_device_cooperative_matrix_properties(physical_device) }
-            .map(|v| {
+            .map_or_default(|v| {
                 v.iter()
                     .filter(|p| p.scope == vk::ScopeKHR::SUBGROUP)
                     .map(|p| {
@@ -48,7 +48,6 @@ pub(super) fn enumerate_coopmat_configs(
                     })
                     .collect()
             })
-            .unwrap_or_default()
     } else {
         Vec::new()
     };

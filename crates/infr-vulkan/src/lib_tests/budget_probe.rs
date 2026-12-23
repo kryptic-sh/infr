@@ -30,7 +30,7 @@ struct FakeHeap {
 
 impl FakeHeap {
     fn new(shape: BudgetShape, size: u64, others: u64) -> Self {
-        FakeHeap {
+        Self {
             shape,
             size,
             others: others.into(),

@@ -42,7 +42,7 @@ pub struct I8cmKqCounts {
 
 /// What [`VulkanBackend::note_i8cm_kq`] counts.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum I8cmKqEvent {
+pub enum I8cmKqEvent {
     LargeTile,
     MediumTile,
     QuantPass,
@@ -61,7 +61,7 @@ pub struct LinearTierCounts {
 
 /// What [`VulkanBackend::note_linear_tier`] counts.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum LinearTierEvent {
+pub enum LinearTierEvent {
     MrowInt8,
     MrowDequant,
     Dp4aKq,

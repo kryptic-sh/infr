@@ -7,7 +7,7 @@ use super::*;
 /// discrete slow-class device, with `device.submit_dispatches` unset — and splits at all. Any cap
 /// a person or a tuning row chose applies to every forward. Pure, so the rule is testable without
 /// a GPU.
-pub(crate) fn prefill_only_seed(
+pub fn prefill_only_seed(
     submit_dispatches: Option<usize>,
     initial_cap_is_derived: bool,
     integrated: bool,
@@ -25,12 +25,7 @@ pub(crate) fn prefill_only_seed(
 /// `infr_core::SUBMIT_DANGER_NS`; a splitting device only ever tightens. By default a discrete
 /// GPU outside the slow class starts never-split, and integrated and slow-class devices start with
 /// the cap `infr_core::initial_submit_dispatch_cap` gives them.
-pub(crate) fn next_submit_cap(
-    cur: usize,
-    busy_ns: u64,
-    dispatches: usize,
-    disabled: bool,
-) -> usize {
+pub fn next_submit_cap(cur: usize, busy_ns: u64, dispatches: usize, disabled: bool) -> usize {
     if disabled {
         return 0;
     }
@@ -86,7 +81,7 @@ pub struct SegmentCuts {
 ///
 /// A segment without timestamps (a queue family that writes none) makes the whole forward fall
 /// back to its wall time: over-counting can only split more, which is the safe direction.
-pub(crate) struct ForwardClock {
+pub struct ForwardClock {
     wall: std::time::Instant,
     pub(crate) gpu_ns: u64,
     untimed: u64,

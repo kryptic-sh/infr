@@ -21,7 +21,7 @@ use super::*;
 /// `&dyn Buffer` exposes no type name, so the error reports what it CAN see (the logical extent and
 /// whether the buffer carries a device address) plus the impls it plausibly was.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn as_vk_buf(b: &dyn Buffer) -> Result<&VkBuffer> {
+pub fn as_vk_buf(b: &dyn Buffer) -> Result<&VkBuffer> {
     b.as_any().downcast_ref::<VkBuffer>().ok_or_else(|| {
         be(format!(
             "vulkan: buffer was not allocated by this VulkanBackend ({} bytes, device_addr={}) — \
@@ -50,7 +50,7 @@ pub(crate) fn as_vk_buf(b: &dyn Buffer) -> Result<&VkBuffer> {
 ///
 /// `op`/`role` only shape the message (`upload`'s wording, which predates this helper, is the
 /// template): "upload: 64 bytes into a 32-byte buffer".
-pub(crate) fn check_extent(op: &str, role: &str, bytes: usize, size: usize) -> Result<()> {
+pub fn check_extent(op: &str, role: &str, bytes: usize, size: usize) -> Result<()> {
     if bytes > size {
         return Err(be(format!(
             "{op}: {bytes} bytes {role} a {size}-byte buffer"
@@ -98,11 +98,11 @@ pub(crate) fn check_copy_ranges(
 /// handle. Taking the MINIMUM keeps it conservative if a process ever opens two devices with
 /// different limits (a multi-GPU run) — a bind that fits the smallest device's limit fits every
 /// device's.
-pub(crate) static MAX_STORAGE_BUFFER_RANGE: AtomicU32 = AtomicU32::new(u32::MAX);
+pub static MAX_STORAGE_BUFFER_RANGE: AtomicU32 = AtomicU32::new(u32::MAX);
 
 /// See [`MAX_STORAGE_BUFFER_RANGE`]. `u32::MAX` before any device has been opened, i.e. the check
 /// it feeds is inert until a real limit has been reported.
-pub(crate) fn max_storage_buffer_range() -> u32 {
+pub fn max_storage_buffer_range() -> u32 {
     MAX_STORAGE_BUFFER_RANGE.load(Ordering::Relaxed)
 }
 
@@ -120,7 +120,7 @@ thread_local! {
 /// infallible bind helpers sound; arena sub-tensors check their own range in `Recorder::vkb`.
 /// Staging and readback buffers are not held to it: the large ones (the pager ring) are only ever
 /// copy sources.
-pub(crate) fn check_bindable_size(bytes: usize) -> Result<()> {
+pub fn check_bindable_size(bytes: usize) -> Result<()> {
     let limit = max_storage_buffer_range() as u64;
     #[cfg(test)]
     let limit = TEST_BIND_MAX_BYTES.with(|l| l.get()).unwrap_or(limit);
@@ -139,7 +139,7 @@ pub(crate) fn check_bindable_size(bytes: usize) -> Result<()> {
 /// What a dedicated mapped allocation ([`VulkanBackend::alloc_vram_mapped`]) is for, which decides
 /// whether it counts against the device-local tally and what the `prof.vram` breakdown calls it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MappedUse {
+pub enum MappedUse {
     /// Counted like any other device allocation: charged to `device_used`, and admitted by the
     /// guard where the caller asks for it.
     Device,
@@ -151,7 +151,7 @@ pub(crate) enum MappedUse {
 }
 
 /// How a `VkBuffer`'s device memory is owned.
-pub(crate) enum Backing {
+pub enum Backing {
     /// A pool allocation (a shared range, a personal block or a dedicated one), freed back to the
     /// pool on drop (transient buffers, host-visible staging/readback), and where it is in host
     /// memory when its type is [`host_mappable`]. The pointer is read once, at allocation, from the
@@ -212,7 +212,7 @@ pub(crate) enum Backing {
     External { memory: vk::DeviceMemory },
 }
 
-pub(crate) struct VkBuffer {
+pub struct VkBuffer {
     pub(crate) shared: Arc<VulkanShared>,
     pub(crate) buffer: vk::Buffer,
     pub(crate) backing: Backing,
@@ -398,7 +398,7 @@ impl Buffer for VkBuffer {
 
 /// Buffer usage flags for every device buffer (must match across the arena probe and all
 /// allocations so their memory-type bits / alignment agree).
-pub(crate) const BUFFER_USAGE: vk::BufferUsageFlags = vk::BufferUsageFlags::from_raw(
+pub const BUFFER_USAGE: vk::BufferUsageFlags = vk::BufferUsageFlags::from_raw(
     vk::BufferUsageFlags::STORAGE_BUFFER.as_raw()
         | vk::BufferUsageFlags::TRANSFER_SRC.as_raw()
         | vk::BufferUsageFlags::TRANSFER_DST.as_raw()
@@ -413,7 +413,7 @@ pub(crate) const BUFFER_USAGE: vk::BufferUsageFlags = vk::BufferUsageFlags::from
 /// ([`VkBuffer::mapped_ptr`] and its callers) relies on this: a host-accessed allocation on any
 /// other type is refused ([`check_host_mappable`]), and a device-local one is filled and read
 /// through a staging copy instead of its mapping.
-pub(crate) fn host_mappable(flags: vk::MemoryPropertyFlags) -> bool {
+pub fn host_mappable(flags: vk::MemoryPropertyFlags) -> bool {
     flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT)
 }
 

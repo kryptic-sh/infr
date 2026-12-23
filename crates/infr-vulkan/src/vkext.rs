@@ -22,23 +22,23 @@ use std::ptr;
 use ash::vk;
 
 /// `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_BFLOAT16_FEATURES_KHR` (vulkan_core.h).
-pub(crate) const ST_SHADER_BFLOAT16_FEATURES_KHR: i32 = 1_000_141_000;
+pub const ST_SHADER_BFLOAT16_FEATURES_KHR: i32 = 1_000_141_000;
 /// `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_ROTATE_FEATURES_KHR` / core 1.4
 /// (vulkan_core.h).
-pub(crate) const ST_SHADER_SUBGROUP_ROTATE_FEATURES_KHR: i32 = 1_000_416_000;
+pub const ST_SHADER_SUBGROUP_ROTATE_FEATURES_KHR: i32 = 1_000_416_000;
 /// `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_VECTOR_FEATURES_NV` (vulkan_core.h).
-pub(crate) const ST_COOPERATIVE_VECTOR_FEATURES_NV: i32 = 1_000_491_000;
+pub const ST_COOPERATIVE_VECTOR_FEATURES_NV: i32 = 1_000_491_000;
 /// `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT` (vulkan_core.h).
-pub(crate) const ST_SHADER_FLOAT8_FEATURES_EXT: i32 = 1_000_567_000;
+pub const ST_SHADER_FLOAT8_FEATURES_EXT: i32 = 1_000_567_000;
 /// `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_2_FEATURES_NV` (vulkan_core.h).
-pub(crate) const ST_COOPMAT2_FEATURES_NV: i32 = 1_000_593_000;
+pub const ST_COOPMAT2_FEATURES_NV: i32 = 1_000_593_000;
 /// `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OCP_MICROSCALING_TYPES_FEATURES_EXT` (vulkan_core.h).
-pub(crate) const ST_SHADER_OCP_MICROSCALING_FEATURES_EXT: i32 = 1_000_672_000;
+pub const ST_SHADER_OCP_MICROSCALING_FEATURES_EXT: i32 = 1_000_672_000;
 
 /// `VkPhysicalDeviceShaderBfloat16FeaturesKHR`.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(crate) struct ShaderBfloat16Features {
+pub struct ShaderBfloat16Features {
     s_type: vk::StructureType,
     p_next: *mut c_void,
     pub shader_bfloat16_type: vk::Bool32,
@@ -49,7 +49,7 @@ pub(crate) struct ShaderBfloat16Features {
 /// `VkPhysicalDeviceShaderFloat8FeaturesEXT`.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(crate) struct ShaderFloat8Features {
+pub struct ShaderFloat8Features {
     s_type: vk::StructureType,
     p_next: *mut c_void,
     pub shader_float8: vk::Bool32,
@@ -59,7 +59,7 @@ pub(crate) struct ShaderFloat8Features {
 /// `VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT`.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(crate) struct ShaderOcpMicroscalingFeatures {
+pub struct ShaderOcpMicroscalingFeatures {
     s_type: vk::StructureType,
     p_next: *mut c_void,
     pub shader_float4: vk::Bool32,
@@ -71,7 +71,7 @@ pub(crate) struct ShaderOcpMicroscalingFeatures {
 /// `VkPhysicalDeviceCooperativeVectorFeaturesNV`.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(crate) struct CooperativeVectorFeaturesNv {
+pub struct CooperativeVectorFeaturesNv {
     s_type: vk::StructureType,
     p_next: *mut c_void,
     pub cooperative_vector: vk::Bool32,
@@ -81,7 +81,7 @@ pub(crate) struct CooperativeVectorFeaturesNv {
 /// `VkPhysicalDeviceShaderSubgroupRotateFeaturesKHR` (core in Vulkan 1.4).
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(crate) struct ShaderSubgroupRotateFeatures {
+pub struct ShaderSubgroupRotateFeatures {
     s_type: vk::StructureType,
     p_next: *mut c_void,
     pub shader_subgroup_rotate: vk::Bool32,
@@ -91,7 +91,7 @@ pub(crate) struct ShaderSubgroupRotateFeatures {
 /// `VkPhysicalDeviceCooperativeMatrix2FeaturesNV`.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(crate) struct Coopmat2FeaturesNv {
+pub struct Coopmat2FeaturesNv {
     s_type: vk::StructureType,
     pub(crate) p_next: *mut c_void,
     pub workgroup_scope: vk::Bool32,
@@ -181,7 +181,7 @@ impl Default for Coopmat2FeaturesNv {
 /// call. Every field is false when the matching extension is absent — the query is not even issued
 /// then (chaining a struct the driver does not know is undefined behaviour).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct PostAshFeatures {
+pub struct PostAshFeatures {
     /// `shaderBFloat16Type` — bf16 as a scalar/vector shader type.
     pub bf16_type: bool,
     /// `shaderBFloat16DotProduct` — hardware bf16 dot-product instruction support.
@@ -208,7 +208,7 @@ pub(crate) struct PostAshFeatures {
 /// `physical_device` must belong to `instance`. The `want_*` flags MUST be the result of an
 /// extension-presence check: chaining a struct an implementation does not recognise is undefined
 /// behaviour, not a graceful no-op.
-pub(crate) unsafe fn query_post_ash_features(
+pub unsafe fn query_post_ash_features(
     instance: &ash::Instance,
     physical_device: vk::PhysicalDevice,
     want_bf16: bool,
@@ -346,7 +346,7 @@ impl Coopmat2FeaturesNv {
 /// A `#[repr(C)]` Vulkan feature struct this module defines: it owns an `sType` set at construction
 /// and a `pNext` slot the chaining helper writes. Implemented by naming the FIELD (no offset
 /// arithmetic), so the chain cannot go wrong if a struct's layout ever changes.
-pub(crate) trait RawFeatureStruct: Sized {
+pub trait RawFeatureStruct: Sized {
     fn p_next_slot(&mut self) -> &mut *mut c_void;
 }
 
@@ -393,7 +393,7 @@ impl RawFeatureStruct for Coopmat2FeaturesNv {
 /// # Safety
 /// `raw` must outlive the `vkCreateDevice` call that reads `ci`, and the extension defining it must
 /// be in `ci`'s enabled-extension list.
-pub(crate) unsafe fn chain_into_device_ci<T: RawFeatureStruct>(
+pub unsafe fn chain_into_device_ci<T: RawFeatureStruct>(
     ci: &mut vk::DeviceCreateInfo<'_>,
     raw: &mut T,
 ) {

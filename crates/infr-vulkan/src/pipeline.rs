@@ -71,7 +71,7 @@ pub struct PipelineBuffer {
 impl PipelineBuffer {
     /// A single-device buffer (weights/KV/logits).
     pub fn single(device: usize, buf: Box<dyn Buffer>) -> Box<dyn Buffer> {
-        Box::new(PipelineBuffer {
+        Box::new(Self {
             device: Some(device),
             bufs: vec![buf],
         })

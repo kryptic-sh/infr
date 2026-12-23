@@ -618,8 +618,8 @@ struct Tally {
 }
 
 impl Tally {
-    fn of<'a>(live: impl IntoIterator<Item = &'a Held>) -> Tally {
-        let mut t = Tally::default();
+    fn of<'a>(live: impl IntoIterator<Item = &'a Held>) -> Self {
+        let mut t = Self::default();
         for held in live {
             match held {
                 Held::Pooled(buf) => {
@@ -658,12 +658,12 @@ struct Start {
 }
 
 impl Start {
-    fn of(be: &VulkanBackend) -> Start {
+    fn of(be: &VulkanBackend) -> Self {
         let (blocks, used_bytes) = be
             .shared
             .pool
             .inspect(|heap| (heap.backend().live_total(), heap.stats().used_bytes));
-        Start {
+        Self {
             blocks,
             used_bytes,
             outside_pool: be
@@ -1648,7 +1648,7 @@ impl<'a> Room<'a> {
         be: &'a VulkanBackend,
         window: std::ops::Range<u64>,
         step: &str,
-    ) -> Option<(crate::VkBuffer, Room<'a>)> {
+    ) -> Option<(crate::VkBuffer, Self)> {
         let aim = window.start + (window.end - window.start) / 2;
         let mut before = Vec::new();
         // Each missed filler's predicted leftover, the room read right after it, and the

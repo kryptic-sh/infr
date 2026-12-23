@@ -27,7 +27,7 @@ use super::*;
 /// slower there (`docs/perf/vulkan-uma-memory.md`); RADV's read bandwidth per heap is not measured.
 /// It is only on a DISCRETE card that the non-device-local heap means "across PCIe", which is why
 /// this is probed for UMA parts alone.
-pub(crate) fn probe_uma_overflow_type(mp: &vk::PhysicalDeviceMemoryProperties) -> Option<u32> {
+pub fn probe_uma_overflow_type(mp: &vk::PhysicalDeviceMemoryProperties) -> Option<u32> {
     (0..mp.memory_type_count).find(|&i| {
         let t = mp.memory_types[i as usize];
         let heap = mp.memory_heaps[t.heap_index as usize];
@@ -43,17 +43,17 @@ pub(crate) fn probe_uma_overflow_type(mp: &vk::PhysicalDeviceMemoryProperties) -
 /// the large page GPU MMUs map big allocations with. The probes measure each class separately
 /// ([`KV_COST_PROBES`]), so a driver that maps large allocations with large pages does not have
 /// that step charged to every small buffer.
-pub(crate) const KV_LARGE_FROM: u64 = 2 * 1024 * 1024;
+pub const KV_LARGE_FROM: u64 = 2 * 1024 * 1024;
 
 /// A probe size that is an exact multiple of every page up to its own size, so what a driver
 /// commits past it is a cost per allocation, or a page coarser than it.
-pub(crate) const KV_PROBE_EXACT: u64 = 64 * 1024;
+pub const KV_PROBE_EXACT: u64 = 64 * 1024;
 
 /// A probe size a word past half of [`KV_PROBE_EXACT`]: a driver commits less than
 /// [`KV_PROBE_EXACT`] for it only with a page of a quarter of that or less, past whose multiple it
 /// then sits a word, so the step its class must take covers that page; [`kv_alloc_cost_from`] can
 /// split the classes just past it.
-pub(crate) const KV_PROBE_MID: u64 = KV_PROBE_EXACT / 2 + 4;
+pub const KV_PROBE_MID: u64 = KV_PROBE_EXACT / 2 + 4;
 
 /// The dedicated allocations [`probe_kv_alloc_cost`] measures: a word (the placeholder's size),
 /// [`KV_PROBE_MID`], [`KV_PROBE_EXACT`] and a word past it, and a word past [`KV_LARGE_FROM`].
@@ -62,7 +62,7 @@ pub(crate) const KV_PROBE_MID: u64 = KV_PROBE_EXACT / 2 + 4;
 /// (a probe a word past `DEDICATED_MIN` cost about 80 MiB of reported room on the integrated GPU
 /// here). A driver that rounds only allocations larger than the largest probe further is not
 /// seen; sizes between probes are priced by the step their class measured.
-pub(crate) const KV_COST_PROBES: [u64; 5] = [
+pub const KV_COST_PROBES: [u64; 5] = [
     4,
     KV_PROBE_MID,
     KV_PROBE_EXACT,
@@ -77,7 +77,7 @@ const KV_COST_PROBE_ROUNDS: usize = 3;
 /// ([`dedicated_commit`]): one [`KV_PROBE_EXACT`]. The driver commits the same for each round of
 /// one size, so rounds that differ saw something else land in the usage between their readings;
 /// when any of them was not, the attempt's figure is off by no more than this.
-pub(crate) const KV_COST_PROBE_SPREAD: u64 = KV_PROBE_EXACT;
+pub const KV_COST_PROBE_SPREAD: u64 = KV_PROBE_EXACT;
 
 /// Attempts [`dedicated_commit`] makes before it calls a probe size unmeasured.
 const KV_COST_PROBE_ATTEMPTS: usize = 3;
@@ -87,18 +87,18 @@ const KV_COST_PROBE_ATTEMPTS: usize = 3;
 /// memory a driver sets up for a heap. A round past it saw something other than the probe's
 /// allocation in the process-wide usage, and every round of an attempt can see the same, so
 /// agreement alone does not rule it out.
-pub(crate) const KV_COST_PROBE_MAX_OVER: u64 = 64 << 20;
+pub const KV_COST_PROBE_MAX_OVER: u64 = 64 << 20;
 
 /// The small-class step [`kv_alloc_cost_from`] assumes where it measured none (no
 /// `VK_EXT_memory_budget`, a heap usage that does not move, or probes the device refused):
 /// D3D12's default resource placement alignment, taken as a plausible driver granule. A guess, not
 /// a figure measured on any device here.
-pub(crate) const KV_SMALL_STEP_UNMEASURED: u64 = 64 * 1024;
+pub const KV_SMALL_STEP_UNMEASURED: u64 = 64 * 1024;
 
 /// The large-class step [`kv_alloc_cost_from`] assumes where it measured none: the large page
 /// itself ([`KV_LARGE_FROM`]), the most a driver mapping large allocations with large pages
 /// would round one up by. A guess, not a figure measured on any device here.
-pub(crate) const KV_LARGE_STEP_UNMEASURED: u64 = KV_LARGE_FROM;
+pub const KV_LARGE_STEP_UNMEASURED: u64 = KV_LARGE_FROM;
 
 /// What the driver commits for a dedicated allocation of `buffer`'s memory requirements `req`,
 /// measured as the process heap usage it adds, made in the first device-local type the buffer
@@ -166,7 +166,7 @@ fn dedicated_commit(
 /// `rounds` to the usage, says the driver commits: the largest round, when every round lies within
 /// [`KV_COST_PROBE_MAX_OVER`] past `size` and they agree within [`KV_COST_PROBE_SPREAD`];
 /// otherwise `None`, for the next attempt.
-pub(crate) fn probe_attempt_commit(rounds: &[u64], size: u64) -> Option<u64> {
+pub fn probe_attempt_commit(rounds: &[u64], size: u64) -> Option<u64> {
     let (lo, hi) = (*rounds.iter().min()?, *rounds.iter().max()?);
     (hi <= size.saturating_add(KV_COST_PROBE_MAX_OVER) && hi - lo <= KV_COST_PROBE_SPREAD)
         .then_some(hi)
@@ -175,7 +175,7 @@ pub(crate) fn probe_attempt_commit(rounds: &[u64], size: u64) -> Option<u64> {
 /// The smallest power of two, at least `floor`, that rounds `size` up to at least `committed`
 /// bytes: the step an estimate must round `size` by so that it is never below what a dedicated
 /// allocation of it was measured to commit.
-pub(crate) fn rounding_that_covers(size: u64, floor: u64, committed: u64) -> u64 {
+pub fn rounding_that_covers(size: u64, floor: u64, committed: u64) -> u64 {
     let mut step = floor.max(1).next_power_of_two();
     while size.next_multiple_of(step) < committed {
         step *= 2;
@@ -186,7 +186,7 @@ pub(crate) fn rounding_that_covers(size: u64, floor: u64, committed: u64) -> u64
 /// One measured probe of [`KV_COST_PROBES`]: its size, its memory-requirements alignment, and
 /// what a dedicated allocation of it committed (`None` when that could not be measured).
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct KvProbe {
+pub struct KvProbe {
     pub(crate) size: u64,
     pub(crate) alignment: u64,
     pub(crate) committed: Option<u64>,
@@ -210,7 +210,7 @@ pub(crate) struct KvProbe {
 /// shrink as the size grows. Each class's step is the smallest power of two, at least the class's
 /// memory-requirements alignment, that prices every measured probe of the class, overhead added,
 /// at no less than it committed; a class with no measured probe takes its unmeasured guess.
-pub(crate) fn kv_alloc_cost_from(probes: &[KvProbe]) -> (KvAllocCost, bool) {
+pub fn kv_alloc_cost_from(probes: &[KvProbe]) -> (KvAllocCost, bool) {
     let measured = || probes.iter().filter_map(|p| Some((p.size, p.committed?)));
     let overhead = measured()
         .map(|(size, c)| c.saturating_sub(size))
@@ -271,7 +271,7 @@ pub(crate) fn kv_alloc_cost_from(probes: &[KvProbe]) -> (KvAllocCost, bool) {
 /// freed pages lower the live budget for a while, and a probe run between two budget reads of one
 /// sizing decision (as running it on first use did) moved a run on the integrated GPU from an
 /// f16 to a q8_0 cache at the same limit. Logged at debug level.
-pub(crate) fn probe_kv_alloc_cost(s: &VulkanShared) -> (KvAllocCost, bool) {
+pub fn probe_kv_alloc_cost(s: &VulkanShared) -> (KvAllocCost, bool) {
     let probes: Vec<KvProbe> = KV_COST_PROBES
         .iter()
         .filter_map(|&size| {
@@ -355,7 +355,7 @@ type PfnGetCoopmatFlexibleDimensionsNv = unsafe extern "system" fn(
 /// there. What has been run here is the extension-absent path and lavapipe's extension-present
 /// path — never a successful one. lavapipe is no longer listed (CPU devices take no `VulkanN`
 /// index), so the extension-present path is not exercised any more.
-pub(crate) fn probe_coopmat2(
+pub fn probe_coopmat2(
     entry: &ash::Entry,
     instance: &ash::Instance,
     physical_device: vk::PhysicalDevice,
@@ -491,7 +491,7 @@ type PfnGetCooperativeVectorPropertiesNv = unsafe extern "system" fn(
 ///
 /// NOT VALIDATED on a device that advertises the extension: none on this machine does, so only
 /// the extension-absent return has run here.
-pub(crate) fn probe_coopvec_combos(
+pub fn probe_coopvec_combos(
     entry: &ash::Entry,
     instance: &ash::Instance,
     physical_device: vk::PhysicalDevice,
@@ -556,7 +556,7 @@ pub(crate) fn probe_coopvec_combos(
 /// changes what a listing resolves: no row that sets `device.llc_bytes` matches on the subgroup
 /// range (`llc::tests::rows_giving_the_figure_match_only_on_listed_facts` holds that), no row can
 /// match on the other two, and the figure's default reads no fact.
-pub(crate) fn listing_facts(
+pub fn listing_facts(
     instance: &ash::Instance,
     physical_device: vk::PhysicalDevice,
     props: &vk::PhysicalDeviceProperties,
@@ -599,7 +599,7 @@ pub(crate) fn listing_facts(
 /// not know is undefined behaviour (same rule as the `VK_AMD_shader_core_properties` guard in
 /// `new`), and a driver that ignores a struct leaves it at ash's `Default`, which for
 /// `DriverId` is `AMD_PROPRIETARY` and NOT a safe "unknown" — hence `driver_id_reported`.
-pub(crate) fn probe_device_facts(
+pub fn probe_device_facts(
     instance: &ash::Instance,
     physical_device: vk::PhysicalDevice,
     base: &vk::PhysicalDeviceProperties,

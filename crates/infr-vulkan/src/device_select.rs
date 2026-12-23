@@ -16,7 +16,7 @@ use super::*;
 ///
 /// The range check is [`resolve_snapshot_index`]'s, against the snapshot the request resolves
 /// through.
-pub(crate) fn resolve_infr_dev_index(spec: Option<&str>) -> Result<Option<usize>> {
+pub fn resolve_infr_dev_index(spec: Option<&str>) -> Result<Option<usize>> {
     // Which specs name a Vulkan device at all is `vulkan_dev_spec`'s to say, shared with the
     // test kit's skip policy.
     let (Some(spec), Some(s)) = (spec, infr_core::config::vulkan_dev_spec(spec)) else {
@@ -34,7 +34,7 @@ pub(crate) fn resolve_infr_dev_index(spec: Option<&str>) -> Result<Option<usize>
 
 /// What the selection rules know about one enumerated physical device.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct DeviceId {
+pub struct DeviceId {
     pub(crate) kind: vk::PhysicalDeviceType,
     pub(crate) uuid: Option<[u8; vk::UUID_SIZE]>,
     pub(crate) name: String,
@@ -72,14 +72,14 @@ pub(crate) struct DeviceId {
 /// `vkEnumerateDeviceExtensionProperties`, the `vkGetPhysicalDevice*` queries,
 /// `vkGetInstanceProcAddr` and `vkCreateDevice`) need none, so sharing it takes no lock. The
 /// instance has no debug messenger or surface, whose destruction would need one.
-pub(crate) struct SharedVk {
+pub struct SharedVk {
     pub(crate) entry: ash::Entry,
     pub(crate) instance: ash::Instance,
 }
 
 /// The process's [`SharedVk`], created on first use. A failure (no loader, no driver) is not kept:
 /// the next call tries again, which costs no instance lifetime since none was created.
-pub(crate) fn shared_vk() -> Result<&'static SharedVk> {
+pub fn shared_vk() -> Result<&'static SharedVk> {
     static SHARED: OnceLock<SharedVk> = OnceLock::new();
     static CREATING: Mutex<()> = Mutex::new(());
     init_once(&SHARED, &CREATING, create_shared_vk)
@@ -88,7 +88,7 @@ pub(crate) fn shared_vk() -> Result<&'static SharedVk> {
 /// The value in `cell`, `create`d when there is none yet, at most once per success however many
 /// threads ask at once: `creating` serialises the creators, and a creator that finds the cell
 /// filled after taking it returns that value. An `Err` leaves the cell empty.
-pub(crate) fn init_once<'a, T>(
+pub fn init_once<'a, T>(
     cell: &'a OnceLock<T>,
     creating: &Mutex<()>,
     create: impl FnOnce() -> Result<T>,
@@ -109,7 +109,7 @@ pub(crate) fn init_once<'a, T>(
 
 /// Load the Vulkan loader and create the shared instance (see [`SharedVk`] for what it is created
 /// with). The error texts are the ones the bench harness recognises as "no Vulkan here".
-pub(crate) fn create_shared_vk() -> Result<SharedVk> {
+pub fn create_shared_vk() -> Result<SharedVk> {
     let entry = unsafe { ash::Entry::load() }.map_err(|e| be(format!("ash::Entry::load: {e}")))?;
     let app_info = vk::ApplicationInfo::default()
         .application_name(c"infr")
@@ -132,17 +132,14 @@ pub(crate) fn create_shared_vk() -> Result<SharedVk> {
 /// can change mid-process when a driver stops listing its GPU, after which every index past it
 /// would name the next device in line. Resolving every index through this one list keeps
 /// `Vulkan0` and `Vulkan1` two devices for the whole run, or makes the gone one an error.
-pub(crate) fn device_snapshot_cell() -> &'static OnceLock<Vec<DeviceId>> {
+pub fn device_snapshot_cell() -> &'static OnceLock<Vec<DeviceId>> {
     static SNAPSHOT: OnceLock<Vec<DeviceId>> = OnceLock::new();
     &SNAPSHOT
 }
 
 /// The snapshot in `cell`, taking `ids` as it when there is none yet. An empty listing is not
 /// taken, so a process that looked before its GPU was there is not left without one.
-pub(crate) fn device_snapshot<'a>(
-    cell: &'a OnceLock<Vec<DeviceId>>,
-    ids: &[DeviceId],
-) -> &'a [DeviceId] {
+pub fn device_snapshot<'a>(cell: &'a OnceLock<Vec<DeviceId>>, ids: &[DeviceId]) -> &'a [DeviceId] {
     match cell.get() {
         Some(snap) => snap,
         None if ids.is_empty() => &[],
@@ -206,7 +203,7 @@ fn resolve_snapshot_index(
 /// The request `req` (`Some(N)` = `VulkanN`, `None` = the discrete default) resolved through the
 /// snapshot: `(N, position in ids)`. The default is the snapshot's first discrete GPU, else its
 /// first device, so it too stays on the device it named first.
-pub(crate) fn resolve_device(
+pub fn resolve_device(
     req: Option<usize>,
     snap: &[DeviceId],
     ids: &[DeviceId],
@@ -231,7 +228,7 @@ pub(crate) fn resolve_device(
 /// Every snapshot index still present in `ids`, as `(N, position in ids)`, in index order: what a
 /// listing reports once a snapshot exists. A device that has dropped out is left out and its index
 /// stays taken, so the indices shown are the ones `--dev` and `new_on` bind.
-pub(crate) fn snapshot_positions(snap: &[DeviceId], ids: &[DeviceId]) -> Vec<(usize, usize)> {
+pub fn snapshot_positions(snap: &[DeviceId], ids: &[DeviceId]) -> Vec<(usize, usize)> {
     (0..snap.len())
         .filter_map(|i| {
             resolve_snapshot_index(i, snap, ids, "")
@@ -245,7 +242,7 @@ pub(crate) fn snapshot_positions(snap: &[DeviceId], ids: &[DeviceId]) -> Vec<(us
 /// of family that was taken, so [`QueueOutcome::reason`] cannot describe another one than the
 /// family printed beside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum QueueOutcome {
+pub enum QueueOutcome {
     /// A COMPUTE-only family that writes timestamps, as `auto` or `compute` asked.
     ComputeOnly,
     /// The setting is `graphics`, and the universal family was taken.
@@ -273,12 +270,8 @@ impl QueueOutcome {
     /// rather than a COMPUTE-only one.
     pub(crate) fn takes_universal(self) -> bool {
         match self {
-            QueueOutcome::GraphicsAsked
-            | QueueOutcome::NoComputeFamily
-            | QueueOutcome::NoTimestamps => true,
-            QueueOutcome::ComputeOnly
-            | QueueOutcome::NoUniversalFamily
-            | QueueOutcome::OnlyUntimed => false,
+            Self::GraphicsAsked | Self::NoComputeFamily | Self::NoTimestamps => true,
+            Self::ComputeOnly | Self::NoUniversalFamily | Self::OnlyUntimed => false,
         }
     }
 
@@ -291,19 +284,19 @@ impl QueueOutcome {
             "a compute-only family"
         };
         match self {
-            QueueOutcome::ComputeOnly => format!("{family} that writes timestamps"),
-            QueueOutcome::GraphicsAsked => format!("{family}, as set"),
-            QueueOutcome::NoUniversalFamily => {
+            Self::ComputeOnly => format!("{family} that writes timestamps"),
+            Self::GraphicsAsked => format!("{family}, as set"),
+            Self::NoUniversalFamily => {
                 format!("{family}: this device has no universal family to take as set")
             }
-            QueueOutcome::NoComputeFamily => {
+            Self::NoComputeFamily => {
                 format!("{family}: this device has no compute-only family")
             }
-            QueueOutcome::NoTimestamps => format!(
+            Self::NoTimestamps => format!(
                 "{family}: no compute-only family writes timestamps (timestampValidBits 0), \
                  which {QUEUE_TIMESTAMP_READERS} need"
             ),
-            QueueOutcome::OnlyUntimed => format!(
+            Self::OnlyUntimed => format!(
                 "{family} that writes no timestamps (timestampValidBits 0), which \
                  {QUEUE_TIMESTAMP_READERS} need: no family of this device that can compute \
                  writes them"
@@ -316,17 +309,15 @@ impl QueueOutcome {
     /// `graphics` never warns, whichever family it ends on.
     pub(crate) fn warns(self, setting: tuning::QueueFamily) -> bool {
         match self {
-            QueueOutcome::ComputeOnly
-            | QueueOutcome::GraphicsAsked
-            | QueueOutcome::NoUniversalFamily => false,
-            QueueOutcome::NoTimestamps | QueueOutcome::OnlyUntimed => true,
-            QueueOutcome::NoComputeFamily => setting == tuning::QueueFamily::Compute,
+            Self::ComputeOnly | Self::GraphicsAsked | Self::NoUniversalFamily => false,
+            Self::NoTimestamps | Self::OnlyUntimed => true,
+            Self::NoComputeFamily => setting == tuning::QueueFamily::Compute,
         }
     }
 }
 
 /// Human-readable Vulkan device class for the enumeration listing.
-pub(crate) fn device_type_str(t: vk::PhysicalDeviceType) -> &'static str {
+pub fn device_type_str(t: vk::PhysicalDeviceType) -> &'static str {
     match t {
         vk::PhysicalDeviceType::DISCRETE_GPU => "discrete",
         vk::PhysicalDeviceType::INTEGRATED_GPU => "integrated",
@@ -352,7 +343,7 @@ fn device_uuid(instance: &ash::Instance, pd: vk::PhysicalDevice) -> Option<[u8; 
 }
 
 /// The indices of `uuids` to keep: the first entry for each UUID, and every entry without one.
-pub(crate) fn distinct_devices(uuids: &[Option<[u8; vk::UUID_SIZE]>]) -> Vec<usize> {
+pub fn distinct_devices(uuids: &[Option<[u8; vk::UUID_SIZE]>]) -> Vec<usize> {
     let mut seen = Vec::new();
     (0..uuids.len())
         .filter(|&i| match uuids[i] {
@@ -370,7 +361,7 @@ pub(crate) fn distinct_devices(uuids: &[Option<[u8; vk::UUID_SIZE]>]) -> Vec<usi
 /// ([`distinct_devices`]), in enumeration order, without the CPU devices (llvmpipe, lavapipe).
 /// The backend refuses those anyway, and listing them gave a CPU rasterizer an index that a
 /// vanished GPU's request could fall onto. llama.cpp leaves them out too.
-pub(crate) fn listed_devices(raw: &[DeviceId]) -> Vec<usize> {
+pub fn listed_devices(raw: &[DeviceId]) -> Vec<usize> {
     let gpus: Vec<usize> = (0..raw.len())
         .filter(|&i| raw[i].kind != vk::PhysicalDeviceType::CPU)
         .collect();

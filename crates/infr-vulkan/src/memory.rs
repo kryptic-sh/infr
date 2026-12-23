@@ -64,7 +64,7 @@ impl DeviceMemory for VulkanBackend {
     /// policy reads (plan 14 Q) — including when the pager no longer holds it, so a stale entry
     /// cannot be asked for on every safe point.
     fn promote_paged_moe_layer(&self, layer: usize, buf_ids: &[usize]) -> Result<()> {
-        VulkanBackend::promote_moe_layer(self, buf_ids)?;
+        Self::promote_moe_layer(self, buf_ids)?;
         let mut table = self.moe_paged_layers.lock().unwrap();
         if let Some(entry) = table.get_mut(layer) {
             if entry.0 == buf_ids {

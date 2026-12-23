@@ -139,7 +139,7 @@ pub fn staging_ring_bytes(buf: &dyn Buffer) -> Option<u64> {
 
 /// Refuse a host-accessed allocation in memory with `flags` that [`host_mappable`] rejects.
 /// `what` names the allocation and, where it is known, its memory type.
-pub(crate) fn check_host_mappable(what: &str, flags: vk::MemoryPropertyFlags) -> Result<()> {
+pub fn check_host_mappable(what: &str, flags: vk::MemoryPropertyFlags) -> Result<()> {
     if host_mappable(flags) {
         return Ok(());
     }
@@ -163,7 +163,7 @@ pub(crate) fn check_host_mappable(what: &str, flags: vk::MemoryPropertyFlags) ->
 /// # Safety
 ///
 /// `cmd` must be in the recording state, from a pool of `device`'s queue family.
-pub(crate) unsafe fn end_for_host(
+pub unsafe fn end_for_host(
     device: &ash::Device,
     cmd: vk::CommandBuffer,
 ) -> ash::prelude::VkResult<()> {
@@ -190,7 +190,7 @@ pub(crate) unsafe fn end_for_host(
 /// cannot saturate the link (measured ~8.8 GB/s single-threaded on a 7900 XTX / PCIe 4.0 x16).
 /// Splitting the copy across cores lets several write-combine streams be in flight at once. Small
 /// buffers copy inline — below the threshold the rayon fork/join costs more than it saves.
-pub(crate) fn copy_to_mapped(src: &[u8], dst: *mut u8) {
+pub fn copy_to_mapped(src: &[u8], dst: *mut u8) {
     /// Below this, a plain memcpy beats paying for fork/join.
     const PAR_MIN: usize = 4 * 1024 * 1024;
     /// Chunk per task: big enough to amortize scheduling, small enough to spread over cores.
@@ -221,7 +221,7 @@ pub(crate) fn copy_to_mapped(src: &[u8], dst: *mut u8) {
 /// memcpy'ing into slot N+1 — the copy engine and the CPU overlap instead of taking turns. A slot
 /// is only waited on when it is reused (its fence), never after every tensor. That overlap is the
 /// whole point: it hides the PCIe crossing behind a full-speed system-RAM memcpy.
-pub(crate) struct StagingRing {
+pub struct StagingRing {
     /// Fixed-size host-visible staging slots (`RING_SLOTS` × `RING_SLOT_BYTES`).
     pub(crate) bufs: Vec<VkBuffer>,
     pub(crate) cmds: Vec<vk::CommandBuffer>,
@@ -232,14 +232,14 @@ pub(crate) struct StagingRing {
 }
 
 /// Staging-ring geometry: enough slots to keep the copy engine fed while the host fills the next.
-pub(crate) const RING_SLOTS: usize = 4;
+pub const RING_SLOTS: usize = 4;
 
-pub(crate) const RING_SLOT_BYTES: usize = 32 * 1024 * 1024;
+pub const RING_SLOT_BYTES: usize = 32 * 1024 * 1024;
 
 /// Where the weight-load staging ring's slots are allocated, as `memory.staging_ring` resolves for
 /// a device ([`resolve_ring_placement`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RingPlacement {
+pub enum RingPlacement {
     /// `Location::CpuToGpu`: the device-local host-visible heap (the BAR) where the slots
     /// fit it, else system memory.
     Bar,
@@ -255,7 +255,7 @@ pub(crate) enum RingPlacement {
 /// the staging heap's budget and the device has such a type, so a device without one keeps the BAR
 /// ring it loads with today; `System` is taken as asked, and the load fails naming the setting
 /// where there is no type.
-pub(crate) fn resolve_ring_placement(
+pub fn resolve_ring_placement(
     setting: tuning::StagingRing,
     lowers_budget: bool,
     has_system_type: bool,
@@ -273,10 +273,7 @@ pub(crate) fn resolve_ring_placement(
 /// types (they need `deviceCoherentMemory`, which the backend does not enable). The first type
 /// without `HOST_CACHED` is preferred, the write-combined one the CPU fills fastest; a device that
 /// offers only a cached type gets that one. `type_bits` is what a storage buffer accepts.
-pub(crate) fn system_ring_type(
-    mp: &vk::PhysicalDeviceMemoryProperties,
-    type_bits: u32,
-) -> Option<u32> {
+pub fn system_ring_type(mp: &vk::PhysicalDeviceMemoryProperties, type_bits: u32) -> Option<u32> {
     use vk::MemoryPropertyFlags as F;
     let amd = F::DEVICE_COHERENT_AMD | F::DEVICE_UNCACHED_AMD;
     let pick = |avoid: F| {
@@ -325,7 +322,7 @@ pub struct WeightLoadCost {
 /// schedule's first block holds it. A request bigger than the fallback's heap too is refused as
 /// too big for it, and nothing is allocated or counted. Returns `0` when no
 /// `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` type exists.
-pub(crate) fn staging_vram_cap_from(
+pub fn staging_vram_cap_from(
     unified_memory: bool,
     types: &[(vk::MemoryPropertyFlags, u64)],
 ) -> u64 {
@@ -343,7 +340,7 @@ pub(crate) fn staging_vram_cap_from(
 
 /// How many bytes of a `bytes`-sized `BufferUsage::Staging` (`Location::CpuToGpu`)
 /// allocation count against [`VulkanBackend::vram`] given its BAR / staging capacity `cap`.
-pub(crate) fn staging_vram_bytes_from(cap: u64, bytes: u64) -> u64 {
+pub fn staging_vram_bytes_from(cap: u64, bytes: u64) -> u64 {
     if bytes <= cap {
         bytes
     } else {
@@ -354,7 +351,7 @@ pub(crate) fn staging_vram_bytes_from(cap: u64, bytes: u64) -> u64 {
 /// Counted VRAM bytes of the weight-load ring at `placement` given a BAR / staging capacity `cap`:
 /// what its geometry takes of `cap` in the BAR; in system memory none on a discrete device, but
 /// the whole ring on a unified-memory one (`unified`), where the guard counts every heap.
-pub(crate) fn weight_ring_counted_bytes(placement: RingPlacement, cap: u64, unified: bool) -> u64 {
+pub fn weight_ring_counted_bytes(placement: RingPlacement, cap: u64, unified: bool) -> u64 {
     match placement {
         RingPlacement::System if !unified => 0,
         RingPlacement::System => RING_SLOTS as u64 * RING_SLOT_BYTES as u64,
@@ -366,7 +363,7 @@ pub(crate) fn weight_ring_counted_bytes(placement: RingPlacement, cap: u64, unif
 
 /// Counted VRAM bytes of a multi-slot staging ring (`slots` separate `slot_bytes` `CpuToGpu`
 /// buffers, as `make_staging_ring` allocates) given a BAR / staging capacity `cap`.
-pub(crate) fn staging_ring_vram_bytes_from(cap: u64, slots: u64, slot_bytes: u64) -> u64 {
+pub fn staging_ring_vram_bytes_from(cap: u64, slots: u64, slot_bytes: u64) -> u64 {
     if slot_bytes == 0 {
         return 0;
     }
@@ -384,7 +381,7 @@ pub(crate) fn staging_ring_vram_bytes_from(cap: u64, slots: u64, slot_bytes: u64
 /// the card's own main VRAM heap (`size >= largest_local`, i.e. ReBAR — desktop VRAM usage always
 /// puts `heapBudget < heap.size` there without double-charging the ring), or when the reading has
 /// no heap for it (a device without the extension).
-pub(crate) fn staging_heap_budget_below_size_from(
+pub fn staging_heap_budget_below_size_from(
     mp: &vk::PhysicalDeviceMemoryProperties,
     reading: &[(u64, u64)],
     ceiling: impl Fn(usize) -> Option<u64>,
@@ -423,7 +420,7 @@ pub(crate) fn staging_heap_budget_below_size_from(
 /// guard holds its readings at (`memory.wddm_budget_pct` on Windows) are left out on purpose: under
 /// WDDM they put every device-local heap's budget below its size whatever the driver does, which
 /// says nothing about the ring. A staging type in the card's own heap (ReBAR) is never this case.
-pub(crate) fn staging_heap_lowers_budget_from(
+pub fn staging_heap_lowers_budget_from(
     mp: &vk::PhysicalDeviceMemoryProperties,
     reading: &[(u64, u64)],
 ) -> bool {

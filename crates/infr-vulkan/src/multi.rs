@@ -22,7 +22,7 @@ use crate::{be, VulkanBackend};
 ///
 /// `ends` are the segments' exclusive end op indices in ascending order (the last one is
 /// `graph.ops.len()`); `who` names the wrapper and the knob that selected it, for the message.
-pub(crate) fn refuse_scratch_across_cuts(graph: &Graph, ends: &[usize], who: &str) -> Result<()> {
+pub fn refuse_scratch_across_cuts(graph: &Graph, ends: &[usize], who: &str) -> Result<()> {
     // Last writing op of each tensor written in an EARLIER segment than the current one.
     let mut earlier: HashMap<TensorId, usize> = HashMap::new();
     let mut lo = 0usize;
@@ -36,11 +36,7 @@ pub(crate) fn refuse_scratch_across_cuts(graph: &Graph, ends: &[usize], who: &st
                     continue;
                 }
                 if let Some(&w) = earlier.get(&t) {
-                    let label = decl
-                        .label
-                        .as_deref()
-                        .map(|l| format!(" ({l})"))
-                        .unwrap_or_default();
+                    let label = decl.label.as_deref().map_or_default(|l| format!(" ({l})"));
                     return Err(be(format!(
                         "{who}: op {i} ({}) reads scratch tensor {}{label}, which op {w} wrote \
                          before a cut that does not carry it — each side of the cut runs as its \
@@ -65,7 +61,7 @@ pub(crate) fn refuse_scratch_across_cuts(graph: &Graph, ends: &[usize], who: &st
 /// bindings), those ops, only the outputs they write, on the static per-execute path, and marked
 /// a part of a routed forward when `graph` runs routed experts (`Graph::part_of_routed`), so a
 /// segment without an expert layer makes the model's per-model choices as the others do.
-pub(crate) fn segment(graph: &Graph, ops: std::ops::Range<usize>) -> Graph {
+pub fn segment(graph: &Graph, ops: std::ops::Range<usize>) -> Graph {
     let mut sub = graph.clone();
     sub.ops = graph.ops[ops].to_vec();
     let written: std::collections::HashSet<TensorId> =
@@ -86,7 +82,7 @@ pub(crate) fn segment(graph: &Graph, ops: std::ops::Range<usize>) -> Graph {
 /// must size its prefill chunk for the integrated one (whose hang watchdog the smaller chunk
 /// exists for), whichever of them is rank 0. Everything else is rank 0's, the per-device kernel
 /// choices being each rank's own at compile.
-pub(crate) fn conservative_capabilities(ranks: &[VulkanBackend]) -> Capabilities {
+pub fn conservative_capabilities(ranks: &[VulkanBackend]) -> Capabilities {
     merge_conservative(ranks.iter().map(|b| b.capabilities()))
 }
 

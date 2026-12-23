@@ -40,7 +40,7 @@ pub struct TpBuffer {
 impl TpBuffer {
     /// A replicated buffer (identical on every rank).
     pub fn replica(bufs: Vec<Box<dyn Buffer>>) -> Box<dyn Buffer> {
-        Box::new(TpBuffer {
+        Box::new(Self {
             kind: TpKind::Replica,
             bufs,
         })
@@ -48,7 +48,7 @@ impl TpBuffer {
 
     /// A per-rank sliced weight with the given device role.
     pub fn weight(role: TpRole, bufs: Vec<Box<dyn Buffer>>) -> Box<dyn Buffer> {
-        Box::new(TpBuffer {
+        Box::new(Self {
             kind: TpKind::Weight(role),
             bufs,
         })

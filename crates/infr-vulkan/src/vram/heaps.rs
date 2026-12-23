@@ -13,7 +13,7 @@ pub fn heap_readings_of(buf: &dyn Buffer) -> Option<Vec<(u64, bool, u64, u64)>> 
 }
 
 /// Each heap's `(size, device-local, heapBudget, heapUsage)`, `0` and `0` without the extension.
-pub(crate) fn heap_readings_from(s: &VulkanShared) -> Vec<(u64, bool, u64, u64)> {
+pub fn heap_readings_from(s: &VulkanShared) -> Vec<(u64, bool, u64, u64)> {
     let (mp, reading) = memory_reading(s);
     (0..mp.memory_heap_count as usize)
         .map(|i| {
@@ -31,7 +31,7 @@ pub(crate) fn heap_readings_from(s: &VulkanShared) -> Vec<(u64, bool, u64, u64)>
 
 /// What this process has allocated on every heap, as `VK_EXT_memory_budget` reports it, or `None`
 /// on a device without the extension (`has_mem_budget`), whose usage figures are not filled in.
-pub(crate) fn process_heap_usage(s: &VulkanShared) -> Option<u64> {
+pub fn process_heap_usage(s: &VulkanShared) -> Option<u64> {
     if !s.has_mem_budget {
         return None;
     }
@@ -41,9 +41,7 @@ pub(crate) fn process_heap_usage(s: &VulkanShared) -> Option<u64> {
 /// The device's memory properties and, from the same query, one `VK_EXT_memory_budget` reading:
 /// `(heapBudget, heapUsage)` for each heap, in heap order. The reading is empty on a device
 /// without the extension (`has_mem_budget`).
-pub(crate) fn memory_reading(
-    s: &VulkanShared,
-) -> (vk::PhysicalDeviceMemoryProperties, Vec<(u64, u64)>) {
+pub fn memory_reading(s: &VulkanShared) -> (vk::PhysicalDeviceMemoryProperties, Vec<(u64, u64)>) {
     let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
     let mut props2 = vk::PhysicalDeviceMemoryProperties2::default();
     if s.has_mem_budget {
@@ -73,13 +71,13 @@ pub(super) fn heap_reading(s: &VulkanShared) -> Vec<(u64, u64)> {
 }
 
 /// Heap `i`'s ceiling ([`VulkanShared::budget_ceiling`]), if this device has one.
-pub(crate) fn heap_ceiling(s: &VulkanShared, i: usize) -> Option<u64> {
+pub fn heap_ceiling(s: &VulkanShared, i: usize) -> Option<u64> {
     s.budget_ceiling.get()?.as_ref()?.ceilings().get(i).copied()
 }
 
 /// The budget one heap's reading gives the guard: `heapBudget` held at or below `ceiling` (see
 /// [`VulkanShared::budget_ceiling`]). What the free figure and every price derived from it read.
-pub(crate) fn heap_budget(budget: u64, ceiling: Option<u64>) -> u64 {
+pub fn heap_budget(budget: u64, ceiling: Option<u64>) -> u64 {
     budget.min(ceiling.unwrap_or(u64::MAX))
 }
 
@@ -88,7 +86,7 @@ pub(crate) fn heap_budget(budget: u64, ceiling: Option<u64>) -> u64 {
 /// a ceiling on what the process may hold, not free bytes; the clamp to the heap size keeps a
 /// driver that reports usage past the heap (RADV on an APU, once something has oversubscribed the
 /// synthetic split) from handing back a bogus figure.
-pub(crate) fn heap_free(budget: u64, usage: u64, size: u64, ceiling: Option<u64>) -> u64 {
+pub fn heap_free(budget: u64, usage: u64, size: u64, ceiling: Option<u64>) -> u64 {
     heap_budget(budget, ceiling).saturating_sub(usage).min(size)
 }
 
@@ -97,7 +95,7 @@ pub(crate) fn heap_free(budget: u64, usage: u64, size: u64, ceiling: Option<u64>
 /// a device-local heap another process has filled reads as full here too; otherwise the heap size
 /// minus this process's tracked device-local bytes (`device_used`; UMA-spilled bytes never touch
 /// `device_used`, so they are correctly excluded).
-pub(crate) fn device_local_room(s: &VulkanShared) -> u64 {
+pub fn device_local_room(s: &VulkanShared) -> u64 {
     let (mp, reading) = memory_reading(s);
     let (mut size, mut avail) = (0u64, 0u64);
     let heaps = &mp.memory_heaps[..mp.memory_heap_count as usize];
@@ -118,7 +116,7 @@ pub(crate) fn device_local_room(s: &VulkanShared) -> u64 {
 
 /// One Vulkan memory heap's size, device-local flag, and optional `(budget, usage)` reading.
 #[derive(Clone, Copy)]
-pub(crate) struct HeapSnapshot {
+pub struct HeapSnapshot {
     pub(crate) size: u64,
     pub(crate) device_local: bool,
     pub(crate) reading: Option<(u64, u64)>,
@@ -128,7 +126,7 @@ pub(crate) struct HeapSnapshot {
 /// heaps alone on a discrete card (see [`vram_info`]). Every reading that has to agree with the
 /// guard (`vram_info_from`'s sums, [`VulkanShared::release_recycled`]'s wait) selects heaps
 /// through it.
-pub(crate) fn heap_counted(uma: bool, device_local: bool) -> bool {
+pub fn heap_counted(uma: bool, device_local: bool) -> bool {
     uma || device_local
 }
 
@@ -141,7 +139,7 @@ pub(crate) fn heap_counted(uma: bool, device_local: bool) -> bool {
 ///   small `max_vram` sees real driver usage instead of treating the WDDM headroom as
 ///   already-used VRAM; `available` is then clamped to the `memory.wddm_budget_pct` physical
 ///   ceiling when `apply_ceiling` is true.
-pub(crate) fn vram_info_from(
+pub fn vram_info_from(
     heaps: &[HeapSnapshot],
     live: bool,
     uma: bool,
@@ -229,7 +227,7 @@ pub(crate) fn vram_info_from(
 ///
 /// `apply_ceiling` selects the device's budget ceiling ([`VulkanShared::budget_ceiling`]), as every
 /// admission and sizing decision does; without it the snapshot is the driver's reading as it is.
-pub(crate) fn vram_info(s: &VulkanShared, apply_ceiling: bool) -> VramInfo {
+pub fn vram_info(s: &VulkanShared, apply_ceiling: bool) -> VramInfo {
     vram_info_with_limit(s, apply_ceiling, s.max_vram)
 }
 
@@ -281,7 +279,7 @@ pub(super) fn vram_info_with_limit(
 /// heap on unified memory), read once: their memory properties, whether a heap is counted, their
 /// total size and the driver's raw `VK_EXT_memory_budget` `(budget, usage)` summed over them
 /// (`None` without the extension).
-pub(crate) struct CountedHeaps {
+pub struct CountedHeaps {
     pub(crate) mp: vk::PhysicalDeviceMemoryProperties,
     pub(crate) counted: Vec<bool>,
     pub(crate) total: u64,
@@ -306,7 +304,7 @@ impl CountedHeaps {
                 .filter(on)
                 .fold((0, 0), |(b, u), h| (b + reading[h].0, u + reading[h].1))
         });
-        CountedHeaps {
+        Self {
             mp,
             counted,
             total,

@@ -194,7 +194,7 @@ pub(crate) struct QuiWeight {
 }
 
 #[cfg(test)]
-#[path = "exec_tests.rs"]
+#[path = "exec/exec_tests.rs"]
 mod tests;
 
 /// Where a tensor's current value lives. GPU ops keep their results on the device and only pay a
@@ -220,7 +220,7 @@ struct Resident {
     posbuf: Option<MtlBuffer>,
     /// Linear→Add residual fusion (see [`fusion_cfg`]): Linear op index → (residual tensor, final
     /// dst). The absorbed `Add`s are in the walk's skip set, which lives with the walk (`run_graph`'s
-    /// local, handed to `infr_core::exec::run_ops`) rather than here — only `run_op` reads `fused`.
+    /// local, handed to `infr_core::exec::run_ops`) rather than here — only the `Linear` arm reads `fused`.
     fused: std::collections::HashMap<usize, (TensorId, TensorId)>,
     /// GPU-counter sampling state (`prof.metal_device_time=counters`): the timestamp sample buffer, the
     /// next free sample slot, the (op name, start-sample) log for this batch, and the op the
@@ -273,7 +273,7 @@ struct RunCtx<'a, 'b> {
 /// This backend's hook into the shared op walk ([`infr_core::exec::run_ops`]): the ambient state
 /// [`MetalBackend::run_op`] needs, plus the per-op profiling and the seal-the-encoder-before-
 /// unwinding cleanup that used to sit in `run_graph`'s two loops. One method over the whole `&Op` —
-/// the `match Op::` and every Metal decision inside it stay in `run_op`.
+/// the `match Op::` and every Metal decision inside it stay under `run_op`.
 ///
 /// `PROF` is a CONST parameter, not a field: `run_graph` picks the instantiation once from
 /// `profiling_enabled()` and `run_ops` monomorphizes, so the profiling half is compiled out of the

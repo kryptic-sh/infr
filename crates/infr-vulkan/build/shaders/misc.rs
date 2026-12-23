@@ -166,10 +166,10 @@ pub(super) const PROBES: &[Entry] = &[
     // Known-answer probe for the int8 coopmat accumulator fragment layout the i8cm GEMMs read
     // their `csub[i]` elements with — dispatched at init when such a tier could run; the
     // readback picks the GEMM build, and the tier is REFUSED when it is a layout no build
-    // reads (see caps.rs `check_i8_coopmat_layout`).
+    // reads (see caps/i8_layout.rs `check_i8_coopmat_layout`).
     ("coopmat_i8_layout", "coopmat_i8_layout", &[]),
     // Known-answer probe for the wave64 path's one-subgroup-per-small-workgroup assumption —
     // dispatched at init on a device that takes that path, which is REFUSED when it fails
-    // (see caps.rs `check_wave64_layout`).
+    // (see caps/subgroup.rs `check_wave64_layout`).
     ("wave64_probe", "wave64_probe", &[]),
 ];

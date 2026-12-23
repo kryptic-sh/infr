@@ -2357,7 +2357,7 @@ and `bonsai-1.7b-q1_0-gpu-float-static-prefill-mixed` (3 prompts each), and
 
 The `RunEnv` strings these devices report, read from the code (the runs do not
 print them): `arch` is `AmdRdna4` on the 9060 XT (`device_architecture` in
-`crates/infr-vulkan/src/caps.rs` checks `VK_EXT_shader_float8` first) and
+`crates/infr-vulkan/src/caps/arch.rs` checks `VK_EXT_shader_float8` first) and
 `AmdRdna2` on Raphael (no float8, no mixed-signedness dot), `driver` is
 `AMD_PROPRIETARY` (`tuning::driver_name`, the `DriverId` enumerant). Live f16
 coopmat: yes on `Vulkan0` (`coopmat_trust` believes the proprietary driver on

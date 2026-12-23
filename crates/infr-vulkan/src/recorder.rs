@@ -32,6 +32,8 @@ mod bda_chunk;
 mod binding;
 mod checks;
 mod choose;
+mod choose_expert;
+mod choose_prefill;
 #[cfg(test)]
 mod chunk_math_tests;
 mod construct;
@@ -98,20 +100,24 @@ use stamps::intern_label;
 
 #[cfg(test)]
 use choose::gemm_proj_warp;
-use choose::{
-    expert_stride_bytes, f32_mo_tpo_log2, flash_kernel, gemm_proj_kernel, gemm_warp_tile_choice,
-    gemm_warp_use_wide_off, kq_warp_math, moe_mmq_desc, moe_mmq_tile_choice, native_id_sg_choice,
-    native_rm_choice, native_sg_choice, nonfa_pv_warp, nonfa_qk_warp,
-};
-pub(crate) use choose::{
-    flash_bm, flash_fold_plan, flash_reg_br, flash_warp_on, kq_fma_gemv_rows, mmv_mrow_declared,
-    mmv_mrow_fuseq_variant, mmv_mrow_variant, moe_mmq_hi_ok, MmvO4,
-};
 #[cfg(test)]
-pub(crate) use choose::{
-    flash_fold_tile_shared_bytes, flash_kernel_name, flash_own_tile_shared_bytes,
-    flash_reg_tile_shared_bytes, flash_routed_build, flash_tile_shared_bytes, mmv_mrow_order,
+pub(crate) use choose::mmv_mrow_order;
+use choose::{
+    f32_mo_tpo_log2, gemm_proj_kernel, gemm_warp_tile_choice, gemm_warp_use_wide_off, kq_warp_math,
+    native_id_sg_choice, native_rm_choice, native_sg_choice,
 };
+pub(crate) use choose::{
+    kq_fma_gemv_rows, mmv_mrow_declared, mmv_mrow_fuseq_variant, mmv_mrow_variant, MmvO4,
+};
+pub(crate) use choose_expert::moe_mmq_hi_ok;
+use choose_expert::{expert_stride_bytes, moe_mmq_desc, moe_mmq_tile_choice};
+pub(crate) use choose_prefill::{flash_bm, flash_fold_plan, flash_reg_br, flash_warp_on};
+#[cfg(test)]
+pub(crate) use choose_prefill::{
+    flash_fold_tile_shared_bytes, flash_kernel_name, flash_own_tile_shared_bytes,
+    flash_reg_tile_shared_bytes, flash_routed_build, flash_tile_shared_bytes,
+};
+use choose_prefill::{flash_kernel, nonfa_pv_warp, nonfa_qk_warp};
 
 /// Coopmat prefill shmem-staging mode for `attention_prefill_flash` (Levers 2 & 5,
 /// kv-decode-perf-levers). `Off` = the default direct coopMatLoad from the bound descriptor.

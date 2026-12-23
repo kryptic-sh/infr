@@ -1502,6 +1502,15 @@ fn every_recorder_dispatch_is_marked() {
              build, tile or row count): they record nothing",
         ),
         (
+            "recorder/choose_expert.rs",
+            "the expert GEMM choosers (the tile, the stride and the kernel table): they record \
+             nothing",
+        ),
+        (
+            "recorder/choose_prefill.rs",
+            "the prefill attention choosers (builds and shared-memory tiles): they record nothing",
+        ),
+        (
             "recorder/submit.rs",
             "closing and submitting a recording (finish, replay recording, the global and seed \
              barriers, timestamps): it records barriers and timestamps, and no marked dispatch",

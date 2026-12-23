@@ -314,9 +314,9 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   396,361,728 bytes over the load of Qwen3-0.6B, the floor (396,061,696) plus
   300,032 of the driver's own, while its `heapBudget` rose 983,040, so the room
   fell by 395,378,688, less than the floor. `weight_commit_over_floor_by_model`
-  (`crates/infr-llama/src/seam/model/vram_limit_tests.rs`, ignored) prints that
-  commitment over the floor per cached model, in parts per ten thousand of the
-  floor, to size a device's row from the models it runs.
+  (`crates/infr-llama/src/seam/model/vram_limit_tests/load_checks.rs`, ignored)
+  prints that commitment over the floor per cached model, in parts per ten
+  thousand of the floor, to size a device's row from the models it runs.
 
   Measured on the NVIDIA MX550 (Vulkan1, driver 620.85.02), three runs,
   byte-identical, with `weight_commit_over_floor_by_model`: the device-local

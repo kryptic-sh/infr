@@ -10,7 +10,7 @@
 
 #[cfg(test)]
 mod tests {
-    use super::super::vram_limit_tests::tests::{
+    use super::super::vram_limit_tests::harness::{
         in_use, limited_cfg, limited_cfg_with, qwen3_06b, reader,
     };
     use infr_core::backend::Backend;

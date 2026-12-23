@@ -1,6 +1,123 @@
-//! The extension-list phase of device init, and the tuning parameters settled after it.
+//! The extension phases of device init: what the device lists, the names enabled, and the tuning
+//! parameters settled after that.
 
 use super::*;
+
+/// Which of the extensions init may enable the device lists, the feature bits ash has no struct
+/// for, and whether it lists the external-semaphore fd ops.
+pub(super) fn probe_extensions(
+    instance: &ash::Instance,
+    physical_device: vk::PhysicalDevice,
+    has_ext: &dyn Fn(&CStr) -> bool,
+    chain: crate::caps::ChainSupport,
+    push_desc: bool,
+) -> (ExtPresence, crate::vkext::PostAshFeatures, bool) {
+    let has_coop_matrix_ext = chain.coopmat;
+    let has_16bit_storage_ext = has_ext(c"VK_KHR_16bit_storage");
+    let has_8bit_storage_ext = has_ext(c"VK_KHR_8bit_storage");
+    let has_sgsize_ext = has_ext(c"VK_EXT_subgroup_size_control");
+    let has_f16_int8_ext = has_ext(c"VK_KHR_shader_float16_int8");
+    let has_memmodel_ext = has_ext(c"VK_KHR_vulkan_memory_model");
+    let has_bda_ext = has_ext(c"VK_KHR_buffer_device_address");
+    let has_timeline_ext = has_ext(c"VK_KHR_timeline_semaphore");
+    let has_host_reset_ext = has_ext(c"VK_EXT_host_query_reset");
+    // Packed i8 (int8) dot (dp4a) — the decode i8 `mmv` accumulate. Promoted to core in Vulkan
+    // 1.3, so the extension string is needed only below it (`caps::integer_dot_exposed`); gated
+    // on hardware acceleration (`integerDotProduct4x8BitPackedSignedAccelerated`) in the capability
+    // phase, so emulated paths stay on float.
+    let has_i8_dot_ext = has_ext(c"VK_KHR_shader_integer_dot_product");
+    // f8 (== fp8, E4M3/E5M2) storage/convert support. ash 0.38 has no constant for the ext, so
+    // match the raw name. Absent on RDNA3 → caps.f8 false.
+    let has_f8_ext = has_ext(c"VK_EXT_shader_float8");
+    // OCP microscaling types (FP4 E2M1, Blackwell / CDNA4+). ash 0.38 predates this ext.
+    let has_ocp_ext = has_ext(c"VK_EXT_shader_ocp_microscaling_types");
+    // bf16 (bfloat16) storage/convert/dot. ash 0.38 has no constant for the ext → match the
+    // raw name. Absent on RDNA3 → caps.bf16 / caps.bf16_dot false; present on RDNA4/Navi44.
+    let has_bf16_ext = has_ext(c"VK_KHR_shader_bfloat16");
+    // Hardware cooperative-vector GEMV (`VK_NV_cooperative_vector`, Ada/Blackwell).
+    let has_coopvec_ext = has_ext(c"VK_NV_cooperative_vector");
+    // Hardware subgroup rotate (`VK_KHR_shader_subgroup_rotate`, promoted to Vulkan 1.4 core).
+    // Because this backend creates a Vulkan 1.3 instance, the extension string is still
+    // required when enabling the feature struct on the logical device.
+    let has_subgroup_rotate_ext = has_ext(c"VK_KHR_shader_subgroup_rotate");
+    // …and their FEATURE bits, which ash 0.38 also has no struct for (see `vkext`). Skipped
+    // individually (leaving their fields false) unless the matching extension is advertised:
+    // chaining a struct a driver does not know is UB.
+    let post_ash = unsafe {
+        crate::vkext::query_post_ash_features(
+            instance,
+            physical_device,
+            has_bf16_ext,
+            has_f8_ext,
+            has_ocp_ext,
+            has_coopvec_ext,
+            has_subgroup_rotate_ext,
+        )
+    };
+    let has_subgroup_ext = has_ext(c"VK_KHR_shader_subgroup_extended_types");
+    let has_mem_budget = has_ext(c"VK_EXT_memory_budget");
+    // External-memory (host-LESS cross-device P2P): export a buffer's memory as an fd on one
+    // device and import it on another so device B reads/writes device A's physical bytes over
+    // PCIe with no host bounce (see `p2p.rs`). `VK_KHR_external_memory` is core in Vulkan 1.1
+    // (this backend targets 1.3), so the `VkExternalMemoryBufferCreateInfo` /
+    // `VkExportMemoryAllocateInfo` / `VkImportMemoryFdInfoKHR` structs need no extension enable —
+    // only the fd op extension (`vkGetMemoryFdKHR`/`vkGetMemoryFdPropertiesKHR`) and, for the
+    // dma-buf handle type (the cross-GPU-portable one on Linux), `VK_EXT_external_memory_dma_buf`.
+    // Both are GATED: a device lacking them simply reports no P2P support (`caps`, in `init.rs`),
+    // the default single-device path is untouched, and no P2P handle type is offered.
+    let has_ext_mem_fd = has_ext(c"VK_KHR_external_memory_fd");
+    let has_ext_mem_dma_buf = has_ext(c"VK_EXT_external_memory_dma_buf");
+    // Host-pointer import, for the unified-memory placement probe (`uma_probe.rs`) alone: no
+    // production path imports host memory, so only a test build enables it.
+    let has_ext_mem_host = cfg!(test) && has_ext(c"VK_EXT_external_memory_host");
+    // External SEMAPHORE fd — the tensor-parallel all-reduce orders a peer's cross-device read
+    // after this device's GPU-side signal with NO host round-trip: export a timeline semaphore as
+    // an fd here, import it on the peer, signal a value on this device's submit and wait it on the
+    // peer's (see `tp_sem.rs`). `VK_KHR_external_semaphore` is core in Vulkan 1.1, so only the fd
+    // op extension needs enabling; the timeline-semaphore feature (core 1.2) is probed by
+    // `probe_features` and enabled on the device. GATED:
+    // a device lacking either reports no support and the all-reduce falls back to the host fence.
+    // `VK_EXT_external_semaphore_fd` uses OPAQUE_FD (same-driver cross-device, which the dGPU+iGPU
+    // pair here both being RADV satisfies).
+    let has_ext_sem_fd = has_ext(c"VK_KHR_external_semaphore_fd");
+    // Lets every dispatch bind its buffers with one `cmd_push_descriptor_set` recorded
+    // straight into the command buffer instead of `alloc_set` (pool allocate) +
+    // `update_descriptor_sets` (a separate driver call) + `cmd_bind_descriptor_sets` per op —
+    // measured as a real per-forward host-side cost at small-m shapes (many-op graphs where
+    // GPU busy time is small, so the fixed per-dispatch descriptor churn is a bigger fraction
+    // of wall time). Near-universally supported (desktop RADV/NVIDIA/Intel); the pooled path
+    // stays as a fallback for drivers that lack it (e.g. some portability/MoltenVK builds).
+    // `kernels.vulkan.push_desc = false` (`INFR_PUSH_DESC=0`) forces the pooled-classic
+    // fallback even when the extension exists — lets a RADV dev box exercise the code path a
+    // driver WITHOUT push descriptors takes (field report: teardown validation findings on
+    // Intel Arc/ANV that RADV runs never reproduce because the classic pools are never created
+    // here). Test/diagnosis knob only.
+    let has_push_descriptor = has_ext(c"VK_KHR_push_descriptor") && push_desc;
+    let present = ExtPresence {
+        has_16bit_storage_ext,
+        has_8bit_storage_ext,
+        has_sgsize_ext,
+        has_f16_int8_ext,
+        has_memmodel_ext,
+        has_bda_ext,
+        has_timeline_ext,
+        has_host_reset_ext,
+        has_i8_dot_ext,
+        has_subgroup_ext,
+        has_mem_budget,
+        has_ext_mem_fd,
+        has_ext_mem_dma_buf,
+        has_ext_mem_host,
+        has_push_descriptor,
+        has_f8_ext,
+        has_ocp_ext,
+        has_bf16_ext,
+        has_coopvec_ext,
+        has_subgroup_rotate_ext,
+        has_coop_matrix_ext,
+    };
+    (present, post_ash, has_ext_sem_fd)
+}
 
 /// The extension names to enable, only available ones, and whether `VK_EXT_device_fault` is one.
 pub(super) fn device_extensions(

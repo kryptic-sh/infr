@@ -702,6 +702,8 @@ fn an_over_long_stop_sequence_is_a_400_naming_stop() {
     for bad in [
         serde_json::json!(format!("{longest}x")),
         serde_json::json!(["END", format!("{longest}x")]),
+        // Under the limit in characters, over it in bytes.
+        serde_json::json!("é".repeat(STOP_SEQUENCE_MAX_BYTES / 2 + 1)),
     ] {
         assert_eq!(parse(bad).unwrap_err().param, "stop");
     }

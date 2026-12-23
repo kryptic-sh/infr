@@ -81,7 +81,6 @@ pub(super) fn execute_paged_moe<'a>(
     rec: &mut Option<Recorder<'a>>,
     ps: &mut PagedStream,
 ) -> Result<()> {
-    use crate::pager::buffer_identity;
     let Op::MoeFfn {
         x,
         router_x,
@@ -208,110 +207,42 @@ pub(super) fn execute_paged_moe<'a>(
         )?;
     }
 
-    let gate_buf = r(*gate_exps)?;
-    let up_buf = r(*up_exps)?;
-    let down_buf = r(*down_exps)?;
-    let (gate_id, up_id, down_id) = (
-        buffer_identity(gate_buf),
-        buffer_identity(up_buf),
-        buffer_identity(down_buf),
-    );
-
-    // ── Residency: pick the staging strategy (see the fn doc), ending with every needed expert
-    // resident-at-execution and a frozen per-role LUT window in the session tape.
-    let touch_all = rows * n_used >= 3 * n_expert;
-    // Layer-LOCAL ids to stage; empty = residency already guaranteed (all-resident inline path).
-    let mut stage_ids: Vec<u32> = Vec::new();
-    // Whether this layer fills its experts no token has routed to (see below), and its roles'
-    // tensors (a fused gate_up bank has no Up source).
-    let mut fill = false;
-    let roles: &[usize] = if *fused_gate_up {
-        &[gate_id, down_id]
-    } else {
-        &[gate_id, up_id, down_id]
+    let cx = PagedFfn {
+        be_,
+        scratch,
+        bindings,
+        x,
+        gate_exps,
+        up_exps,
+        down_exps,
+        dst,
+        down_scale,
+        fused_gate_up,
+        weight_before,
+        act,
+        swiglu_clamp,
+        gdt,
+        udt,
+        ddt,
+        ne,
+        n_expert,
+        n_used,
+        nff,
+        gu_width,
+        rows,
+        n_slots,
+        ids_key,
+        wts,
     };
-    if touch_all {
-        stage_ids = (0..n_expert as u32).collect();
-    } else {
-        let inline_ok = {
-            let guard = be_.moe_pager().lock().unwrap();
-            let sess = guard
-                .as_ref()
-                .expect("execute_static only reaches here when be_.moe_paged() is true");
-            sess.all_resident(gate_id, n_expert)
-                // Fused gate_up: `up_exps` is the SAME handle as `gate_exps` (never separately
-                // read, per `Op::MoeFfn`'s doc) and the bank was registered once under
-                // `Role::Gate` — there is no Up source to check or touch.
-                && (*fused_gate_up || sess.all_resident(up_id, n_expert))
-                && sess.all_resident(down_id, n_expert)
-        };
-        if inline_ok {
-            let mut guard = be_.moe_pager().lock().unwrap();
-            let sess = guard.as_mut().expect("checked above");
-            sess.touch_all_hits(gate_id, n_expert)?;
-            if !*fused_gate_up {
-                sess.touch_all_hits(up_id, n_expert)?;
-            }
-            sess.touch_all_hits(down_id, n_expert)?;
-        } else {
-            // Fill the layer's other absent experts so that it becomes wholly resident and takes
-            // the inline arm above — but only where every role's pool has a slot for every expert
-            // registered in it: then a fill never evicts, now or later. With any pool short of
-            // that, the layer stays on this arm as before, so a budget that cannot hold the model
-            // never fills. What the background reader has ready (any layer's) is admitted HERE:
-            // one recorded copy per expert from the reader's staging buffer, into the segment
-            // `sync_stream` is about to submit and wait for, so the staging slots are free again
-            // once that wait returns. The forward copies no bytes itself.
-            {
-                let mut guard = be_.moe_pager().lock().unwrap();
-                let sess = guard.as_mut().expect("checked above");
-                fill = sess.fills_layer(roles);
-                if fill {
-                    sess.stage_ready_fills(rec.as_ref().expect("segment always Some between ops"))?;
-                }
-            }
-            // Split: the router's routing is host-unknown and some routed expert may be absent —
-            // block once, read the ids off the mapped Staging buffer, stage exactly the routed
-            // set into the fresh ambient segment (which then stays open for the layers after).
-            sync_stream(be_, rec, ps)?;
-            let mut id_bytes = vec![0u8; n_slots * 4];
-            be_.download(pool[&ids_key].as_ref(), &mut id_bytes)
-                .map_err(|e| be(e.to_string()))?;
-            stage_ids = bytemuck::cast_slice(&id_bytes).to_vec();
-        }
-    }
-    // WAR: order every arena read recorded so far (this layer's prior roles, or an earlier
-    // layer's dispatch still in the ambient segment — a raw pointer deref, invisible to the buffer
-    // hazard tracker) before this op's staging copies below, which may overwrite a slot that read
-    // still targets. One call covers all three roles' copy loops (`stage_and_window` batches many
-    // misses per role); harmless when `stage_ids` is empty (the inline all-resident path records
-    // no copies at all).
-    rec.as_ref()
-        .expect("segment always Some between ops")
-        .arena_stream_barrier();
-    let gate_w = stage_and_window(be_, rec, ps, gate_id, &stage_ids, n_expert, touch_all)?;
-    let up_w = if *fused_gate_up {
-        gate_w // never dispatched (no Up GEMV on the fused shape) — placeholder
-    } else {
-        stage_and_window(be_, rec, ps, up_id, &stage_ids, n_expert, touch_all)?
-    };
-    let down_w = stage_and_window(be_, rec, ps, down_id, &stage_ids, n_expert, touch_all)?;
-    if fill {
-        // Ask the reader for this layer's absent experts, now that its routed ones are staged.
-        // The reads run off this thread, and a later readback layer admits them — in this
-        // forward or a later one.
-        let mut guard = be_.moe_pager().lock().unwrap();
-        let sess = guard.as_mut().expect("checked above");
-        sess.request_fills(be_, roles)?;
-    }
-    // RAW: order every ring→arena copy this op just staged (gate/up/down, TRANSFER writes
-    // invisible to the buffer hazard tracker) before the first dispatch below that reads the
-    // arena by pointer — covers both the batched `matmul_mmq_experts_paged` arm and the small-m
-    // `linear_native_id_multi_paged` arm, whichever this op takes.
-    rec.as_ref()
-        .expect("segment always Some between ops")
-        .arena_stream_barrier();
-
+    let at = stage_paged_experts(&cx, pool, rec, ps)?;
+    let ExpertWindows {
+        gate_id,
+        up_id,
+        down_id,
+        gate_w,
+        up_w,
+        down_w,
+    } = at;
     // ── BATCHED arm (rows > threshold, Scout's chunked prefill): the same GPU-resident
     // bucket count/scan/scatter → dp4a mmq expert-GEMM pipeline as the resident batched arm
     // (`lower::moe::moe_ffn`), with the GEMMs reading the pager arena through the frozen
@@ -708,4 +639,183 @@ pub(super) fn execute_paged_moe<'a>(
         ),
     }
     Ok(()) // recorded inline — the ambient segment stays open
+}
+
+/// What the phases of one paged MoE FFN share: the op's operands and shape, and the pooled router
+/// outputs.
+struct PagedFfn<'a, 'c> {
+    be_: &'a VulkanBackend,
+    scratch: &'c [Option<Box<dyn Buffer>>],
+    bindings: &'c Bindings<'c>,
+    x: &'c TensorId,
+    gate_exps: &'c TensorId,
+    up_exps: &'c TensorId,
+    down_exps: &'c TensorId,
+    dst: &'c TensorId,
+    down_scale: &'c Option<TensorId>,
+    fused_gate_up: &'c bool,
+    weight_before: &'c bool,
+    act: &'c Activation,
+    swiglu_clamp: &'c Option<f32>,
+    gdt: infr_core::DType,
+    udt: infr_core::DType,
+    ddt: infr_core::DType,
+    ne: usize,
+    n_expert: usize,
+    n_used: usize,
+    nff: usize,
+    gu_width: usize,
+    rows: usize,
+    n_slots: usize,
+    ids_key: (&'static str, usize),
+    wts: (&'static str, usize),
+}
+
+/// Where each role's experts are for this layer's dispatches: the role's bank (`buffer_identity`)
+/// and the word base of its frozen LUT window in the session tape.
+struct ExpertWindows {
+    gate_id: usize,
+    up_id: usize,
+    down_id: usize,
+    gate_w: u32,
+    up_w: u32,
+    down_w: u32,
+}
+
+/// Make every expert the dispatches of this layer read resident, staging the absent ones into the
+/// stream, and freeze the per-role LUT windows (see [`execute_paged_moe`]).
+fn stage_paged_experts<'a>(
+    cx: &PagedFfn<'a, '_>,
+    pool: &ScratchPool,
+    rec: &mut Option<Recorder<'a>>,
+    ps: &mut PagedStream,
+) -> Result<ExpertWindows> {
+    use crate::pager::buffer_identity;
+    let &PagedFfn {
+        be_,
+        scratch,
+        bindings,
+        gate_exps,
+        up_exps,
+        down_exps,
+        fused_gate_up,
+        n_expert,
+        n_used,
+        rows,
+        n_slots,
+        ids_key,
+        ..
+    } = cx;
+    let r = |id: TensorId| resolve(scratch, bindings, None, id);
+    let gate_buf = r(*gate_exps)?;
+    let up_buf = r(*up_exps)?;
+    let down_buf = r(*down_exps)?;
+    let (gate_id, up_id, down_id) = (
+        buffer_identity(gate_buf),
+        buffer_identity(up_buf),
+        buffer_identity(down_buf),
+    );
+
+    // ── Residency: pick the staging strategy (see the fn doc), ending with every needed expert
+    // resident-at-execution and a frozen per-role LUT window in the session tape.
+    let touch_all = rows * n_used >= 3 * n_expert;
+    // Layer-LOCAL ids to stage; empty = residency already guaranteed (all-resident inline path).
+    let mut stage_ids: Vec<u32> = Vec::new();
+    // Whether this layer fills its experts no token has routed to (see below), and its roles'
+    // tensors (a fused gate_up bank has no Up source).
+    let mut fill = false;
+    let roles: &[usize] = if *fused_gate_up {
+        &[gate_id, down_id]
+    } else {
+        &[gate_id, up_id, down_id]
+    };
+    if touch_all {
+        stage_ids = (0..n_expert as u32).collect();
+    } else {
+        let inline_ok = {
+            let guard = be_.moe_pager().lock().unwrap();
+            let sess = guard
+                .as_ref()
+                .expect("execute_static only reaches here when be_.moe_paged() is true");
+            sess.all_resident(gate_id, n_expert)
+                // Fused gate_up: `up_exps` is the SAME handle as `gate_exps` (never separately
+                // read, per `Op::MoeFfn`'s doc) and the bank was registered once under
+                // `Role::Gate` — there is no Up source to check or touch.
+                && (*fused_gate_up || sess.all_resident(up_id, n_expert))
+                && sess.all_resident(down_id, n_expert)
+        };
+        if inline_ok {
+            let mut guard = be_.moe_pager().lock().unwrap();
+            let sess = guard.as_mut().expect("checked above");
+            sess.touch_all_hits(gate_id, n_expert)?;
+            if !*fused_gate_up {
+                sess.touch_all_hits(up_id, n_expert)?;
+            }
+            sess.touch_all_hits(down_id, n_expert)?;
+        } else {
+            // Fill the layer's other absent experts so that it becomes wholly resident and takes
+            // the inline arm above — but only where every role's pool has a slot for every expert
+            // registered in it: then a fill never evicts, now or later. With any pool short of
+            // that, the layer stays on this arm as before, so a budget that cannot hold the model
+            // never fills. What the background reader has ready (any layer's) is admitted HERE:
+            // one recorded copy per expert from the reader's staging buffer, into the segment
+            // `sync_stream` is about to submit and wait for, so the staging slots are free again
+            // once that wait returns. The forward copies no bytes itself.
+            {
+                let mut guard = be_.moe_pager().lock().unwrap();
+                let sess = guard.as_mut().expect("checked above");
+                fill = sess.fills_layer(roles);
+                if fill {
+                    sess.stage_ready_fills(rec.as_ref().expect("segment always Some between ops"))?;
+                }
+            }
+            // Split: the router's routing is host-unknown and some routed expert may be absent —
+            // block once, read the ids off the mapped Staging buffer, stage exactly the routed
+            // set into the fresh ambient segment (which then stays open for the layers after).
+            sync_stream(be_, rec, ps)?;
+            let mut id_bytes = vec![0u8; n_slots * 4];
+            be_.download(pool[&ids_key].as_ref(), &mut id_bytes)
+                .map_err(|e| be(e.to_string()))?;
+            stage_ids = bytemuck::cast_slice(&id_bytes).to_vec();
+        }
+    }
+    // WAR: order every arena read recorded so far (this layer's prior roles, or an earlier
+    // layer's dispatch still in the ambient segment — a raw pointer deref, invisible to the buffer
+    // hazard tracker) before this op's staging copies below, which may overwrite a slot that read
+    // still targets. One call covers all three roles' copy loops (`stage_and_window` batches many
+    // misses per role); harmless when `stage_ids` is empty (the inline all-resident path records
+    // no copies at all).
+    rec.as_ref()
+        .expect("segment always Some between ops")
+        .arena_stream_barrier();
+    let gate_w = stage_and_window(be_, rec, ps, gate_id, &stage_ids, n_expert, touch_all)?;
+    let up_w = if *fused_gate_up {
+        gate_w // never dispatched (no Up GEMV on the fused shape) — placeholder
+    } else {
+        stage_and_window(be_, rec, ps, up_id, &stage_ids, n_expert, touch_all)?
+    };
+    let down_w = stage_and_window(be_, rec, ps, down_id, &stage_ids, n_expert, touch_all)?;
+    if fill {
+        // Ask the reader for this layer's absent experts, now that its routed ones are staged.
+        // The reads run off this thread, and a later readback layer admits them — in this
+        // forward or a later one.
+        let mut guard = be_.moe_pager().lock().unwrap();
+        let sess = guard.as_mut().expect("checked above");
+        sess.request_fills(be_, roles)?;
+    }
+    // RAW: order every ring→arena copy this op just staged (gate/up/down, TRANSFER writes
+    // invisible to the buffer hazard tracker) before the first dispatch below that reads the
+    // arena by pointer — covers both the batched `matmul_mmq_experts_paged` arm and the small-m
+    // `linear_native_id_multi_paged` arm, whichever this op takes.
+    rec.as_ref()
+        .expect("segment always Some between ops")
+        .arena_stream_barrier();
+    Ok(ExpertWindows {
+        gate_id,
+        up_id,
+        down_id,
+        gate_w,
+        up_w,
+        down_w,
+    })
 }

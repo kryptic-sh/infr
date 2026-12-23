@@ -4,6 +4,7 @@ use super::prefill::{batched_prefill, PrefillCtx};
 use super::{
     bind_layer_io, empty_step_outcome, replay_mirror_bypassed, replay_plan_covers_every_step,
     resident_after_gen, seed_step_uniform, upload_step_i32, DecodeHandles, GatedPlan, PrefillTap,
+    SessionBufs,
 };
 use crate::seam::routing::{RouteAsk, RouteBufs};
 use crate::seam::{e2b_ipl_rows, kv_forces_static, TokenEmbd};
@@ -67,16 +68,7 @@ pub(super) struct Drive<'a, 'r, F> {
     pub(super) ring_ubatch: usize,
     pub(super) k_fmt: DType,
     pub(super) v_fmt: DType,
-    pub(super) kbufs: &'a [Box<dyn Buffer>],
-    pub(super) vbufs: &'a [Box<dyn Buffer>],
-    pub(super) cbufs: &'a [Vec<Box<dyn Buffer>>],
-    pub(super) wbufs: &'a [Box<dyn Buffer>],
-    pub(super) rf_buf: &'a Option<(Box<dyn Buffer>, usize)>,
-    pub(super) yff_buf: &'a Option<(Box<dyn Buffer>, usize)>,
-    pub(super) hidden_buf: &'a dyn Buffer,
-    pub(super) pos_buf: &'a dyn Buffer,
-    pub(super) ipl_buf: &'a Option<Box<dyn Buffer>>,
-    pub(super) host_logits: &'a crate::seam::logits::HostLogits,
+    pub(super) bufs: SessionBufs<'a>,
     pub(super) cached: &'a mut Vec<u32>,
     pub(super) written_end: &'a mut usize,
     pub(super) delta_snapshot_refused: &'a mut bool,
@@ -125,16 +117,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         ring_ubatch,
         k_fmt,
         v_fmt,
-        kbufs,
-        vbufs,
-        cbufs,
-        wbufs,
-        rf_buf,
-        yff_buf,
-        hidden_buf,
-        pos_buf,
-        ipl_buf,
-        host_logits,
+        bufs,
         cached,
         written_end,
         delta_snapshot_refused,
@@ -149,6 +132,15 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         gpu_sample,
         build,
     } = cx;
+    let SessionBufs {
+        kbufs,
+        vbufs,
+        hidden_buf,
+        pos_buf,
+        ipl_buf,
+        host_logits,
+        ..
+    } = bufs;
     // ── drive ───────────────────────────────────────────────────────────────────────
     // The per-call decode IO buffers. These are `be.alloc`s, and on Vulkan an `alloc` zero-fills
     // through a one-shot command buffer — i.e. it RECORDS, so it needs the baton exactly like a
@@ -258,12 +250,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         embed_scale,
         kv_ring,
         ring_ubatch,
-        kbufs,
-        vbufs,
-        cbufs,
-        wbufs,
-        rf_buf,
-        yff_buf,
+        bufs,
         written_end: &mut *written_end,
         prompt_t: &mut prompt_t,
         build,
@@ -388,18 +375,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
             if let Some(bufs) = &dec_route {
                 bufs.bind(&mut b, &h.route);
             }
-            bind_layer_io(
-                &mut b,
-                &h,
-                c.n_layer,
-                rf_buf,
-                yff_buf,
-                kbufs,
-                vbufs,
-                cbufs,
-                &[],
-                wbufs,
-            );
+            bind_layer_io(&mut b, &h, c.n_layer, &bufs, &[]);
             b.bind(
                 h.logits.expect("decode build has logits"),
                 host_logits.target(),
@@ -745,18 +721,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
             if let Some(bufs) = &dec_route {
                 bufs.bind(&mut b, &h.route);
             }
-            bind_layer_io(
-                &mut b,
-                &h,
-                c.n_layer,
-                rf_buf,
-                yff_buf,
-                kbufs,
-                vbufs,
-                cbufs,
-                &step_bufs[..],
-                wbufs,
-            );
+            bind_layer_io(&mut b, &h, c.n_layer, &bufs, &step_bufs[..]);
             b.bind(
                 h.logits.expect("decode build has logits"),
                 host_logits.target(),

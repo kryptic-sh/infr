@@ -35,7 +35,7 @@ pub(crate) fn vec_dot_iq4nl_32_batch<const CAP: bool>(
 }
 
 /// Expand one weight row's IQ4_NL codebook values into a flat `[nb*32]` SIGNED-i8 buffer ONCE per
-/// row (mirrors [`q4_0_expand_codes`], but the nibble is a `pshufb` lookup into `KVALUES_IQ4NL`
+/// row (mirrors `q4_0_expand_codes`, but the nibble is a `pshufb` lookup into `KVALUES_IQ4NL`
 /// rather than the raw 0..15 code — the same expansion IQ4_XS's batch kernel does). Block stride 18,
 /// `qs` at byte 2; `flat[b*32 + j]` = weight j of block b (j 0..15 = lo nibbles, 16..31 = hi).
 #[cfg(target_arch = "x86_64")] // only the x86 SIMD kernels call this — dead code on aarch64

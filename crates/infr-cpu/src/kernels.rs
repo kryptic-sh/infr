@@ -269,8 +269,9 @@ pub(crate) fn gated_act_row(
     }
 }
 
-// The one-row kernels and `vec_dot_q6k_batch` carry `#[inline]` because their callers are in
-// other modules: without it they are not inlined across codegen units.
+// The Q2_K to Q6_K, Q8_0 and IQ4_XS one-row dispatchers, their scalar and AVX2 tiers, and
+// `vec_dot_q6k_batch` carry `#[inline]` because their callers are in other modules: without it
+// they are not inlined across codegen units.
 mod block32;
 mod dots;
 mod fp4;

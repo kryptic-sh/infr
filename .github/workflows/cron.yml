@@ -60,7 +60,7 @@ jobs:
   # ## Why only `pool::` and `hostpager::`
   #
   # `infr-cpu` holds most of the workspace's unsafe, but the bulk of it is x86
-  # SIMD in `kernels.rs`, which miri cannot execute. The FFI crates are outside
+  # SIMD in `kernels/`, which miri cannot execute. The FFI crates are outside
   # its reach entirely and always will be: `infr-vulkan` dlopens `libvulkan`,
   # `infr-metal` talks to the Apple GPU, `infr-gguf` maps a file, `infr-hub`
   # takes an `flock`.

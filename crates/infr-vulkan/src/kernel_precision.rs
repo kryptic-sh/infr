@@ -91,7 +91,7 @@ use infr_core::tensor::{DType, TensorDesc};
 use infr_testkit::bound::{self, Score};
 use std::sync::Arc;
 
-pub(crate) mod attention;
+pub mod attention;
 mod direct;
 mod elementwise;
 mod exl3;
@@ -113,7 +113,7 @@ use float_linear::{
     cases, expected_stem, family_of, fresh_acc_twin, judge, run_family, score_run, Case, FRESH_ACC,
     FRESH_ACC_KEY, KQ_FMA, NO_KQ_FMA,
 };
-pub(crate) use floor::CoopmatUnit;
+pub use floor::CoopmatUnit;
 use floor::{host_floor, host_floor_n, order_of, FRESH_ACC_BK, FRESH_ACC_SUFFIX};
 use kq_fma::{kq_fma_cases, kq_fma_inputs, score_kq_fma_run, KqFmaCase};
 use operands::{inputs, pack_weight, Inputs, Lcg, W_DECADES, X_DECADES};

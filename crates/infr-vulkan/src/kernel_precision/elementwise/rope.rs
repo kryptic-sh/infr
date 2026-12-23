@@ -20,34 +20,31 @@ pub(super) enum RopeKind {
 impl RopeKind {
     pub(super) fn stems(self) -> &'static [&'static str] {
         match self {
-            RopeKind::Norm => &["rope"],
-            RopeKind::Neox => &["rope_neox"],
-            RopeKind::Back => &["rope_back"],
-            RopeKind::Ff => &["rope_ff"],
-            RopeKind::FfNeox => &["rope_ff_neox"],
-            RopeKind::FfBack => &["rope_ff_back"],
-            RopeKind::F16 => &["rope_f16"],
-            RopeKind::F16Ff => &["rope_f16_ff"],
+            Self::Norm => &["rope"],
+            Self::Neox => &["rope_neox"],
+            Self::Back => &["rope_back"],
+            Self::Ff => &["rope_ff"],
+            Self::FfNeox => &["rope_ff_neox"],
+            Self::FfBack => &["rope_ff_back"],
+            Self::F16 => &["rope_f16"],
+            Self::F16Ff => &["rope_f16_ff"],
         }
     }
 
     pub(super) fn ff(self) -> bool {
-        matches!(
-            self,
-            RopeKind::Ff | RopeKind::FfNeox | RopeKind::FfBack | RopeKind::F16Ff
-        )
+        matches!(self, Self::Ff | Self::FfNeox | Self::FfBack | Self::F16Ff)
     }
 
     fn neox(self) -> bool {
-        matches!(self, RopeKind::Neox | RopeKind::FfNeox)
+        matches!(self, Self::Neox | Self::FfNeox)
     }
 
     fn back(self) -> bool {
-        matches!(self, RopeKind::Back | RopeKind::FfBack)
+        matches!(self, Self::Back | Self::FfBack)
     }
 
     pub(super) fn f16(self) -> bool {
-        matches!(self, RopeKind::F16 | RopeKind::F16Ff)
+        matches!(self, Self::F16 | Self::F16Ff)
     }
 }
 

@@ -6,7 +6,7 @@ use super::*;
 /// The cooperative-matrix unit of the device that ran a case, which decides the floor of a coopmat
 /// tile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CoopmatUnit {
+pub enum CoopmatUnit {
     /// RDNA3's WMMA (the device's architecture bucket is `AmdRdna3`): its accumulate is
     /// [`coopmat_rdna3_dot`]. Fitted on the RX 7900 XTX under RADV only. Keyed on the
     /// architecture, not the driver, on the assumption that the rounding is the WMMA
@@ -26,11 +26,11 @@ impl CoopmatUnit {
     /// The unit of a device whose architecture bucket is named `arch` (`DeviceFacts::arch`).
     pub(crate) fn of(arch: &str) -> Self {
         if arch == crate::tuning::arch_name(crate::caps::DeviceArch::AmdRdna3) {
-            CoopmatUnit::Rdna3
+            Self::Rdna3
         } else if arch == crate::tuning::arch_name(crate::caps::DeviceArch::AmdRdna4) {
-            CoopmatUnit::Rdna4
+            Self::Rdna4
         } else {
-            CoopmatUnit::Unmodelled
+            Self::Unmodelled
         }
     }
 }

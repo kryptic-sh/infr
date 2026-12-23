@@ -38,11 +38,11 @@ mod row;
 mod table;
 
 #[cfg(test)]
-pub(crate) use checks::check_tag;
+pub use checks::check_tag;
 #[cfg(test)]
 use checks::{check, check_tag_in, rule_violations, scan_disagreements, unit_admits};
-pub(crate) use row::{ComputeUnit, Row, Stem, Store};
-pub(crate) use table::TABLE;
+pub use row::{ComputeUnit, Row, Stem, Store};
+pub use table::TABLE;
 #[cfg(test)]
 use table::{int8_lanes, BF16_OPERAND};
 
@@ -54,7 +54,7 @@ include!(concat!(env!("OUT_DIR"), "/built_stems.rs"));
 // `BUILT_ARGS`, from the same file, lists each stem with the `glslc` arguments it is built with.
 
 /// The row of `table` that covers `kernel`, or why there is not exactly one.
-pub(crate) fn row_of<'a>(table: &'a [Row], kernel: &str) -> Result<&'a Row, String> {
+pub fn row_of<'a>(table: &'a [Row], kernel: &str) -> Result<&'a Row, String> {
     let mut hits = table.iter().filter(|r| r.matches(kernel));
     match (hits.next(), hits.next()) {
         (Some(row), None) => Ok(row),
@@ -65,7 +65,7 @@ pub(crate) fn row_of<'a>(table: &'a [Row], kernel: &str) -> Result<&'a Row, Stri
 
 /// Whether `kernel`'s row in [`TABLE`] marks it a router row whose allowed descriptors are
 /// strictly f32 activations with f32 weights (plan 23 S5i, conditions 1 and 2).
-pub(crate) fn is_f32_router_kernel(kernel: &str) -> bool {
+pub fn is_f32_router_kernel(kernel: &str) -> bool {
     row_of(TABLE, kernel).is_ok_and(Row::is_f32_router)
 }
 

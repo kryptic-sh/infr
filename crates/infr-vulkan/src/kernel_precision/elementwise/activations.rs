@@ -24,24 +24,24 @@ pub(super) enum ActKind {
 impl ActKind {
     pub(super) fn stems(self) -> &'static [&'static str] {
         match self {
-            ActKind::Silu | ActKind::SiluClamped => &["silu_mul"],
-            ActKind::Gelu => &["gelu_mul"],
-            ActKind::Sigmoid => &["mul_sigmoid"],
-            ActKind::SiluFused => &["silu_mul_fused"],
-            ActKind::GeluFused => &["gelu_mul_fused"],
+            Self::Silu | Self::SiluClamped => &["silu_mul"],
+            Self::Gelu => &["gelu_mul"],
+            Self::Sigmoid => &["mul_sigmoid"],
+            Self::SiluFused => &["silu_mul_fused"],
+            Self::GeluFused => &["gelu_mul_fused"],
         }
     }
 
     pub(super) fn act(self) -> Activation {
         match self {
-            ActKind::Silu | ActKind::SiluClamped | ActKind::SiluFused => Activation::Silu,
-            ActKind::Gelu | ActKind::GeluFused => Activation::Gelu,
-            ActKind::Sigmoid => Activation::Sigmoid,
+            Self::Silu | Self::SiluClamped | Self::SiluFused => Activation::Silu,
+            Self::Gelu | Self::GeluFused => Activation::Gelu,
+            Self::Sigmoid => Activation::Sigmoid,
         }
     }
 
     pub(super) fn clamp(self) -> Option<f32> {
-        (self == ActKind::SiluClamped).then_some(ACT_CLAMP)
+        (self == Self::SiluClamped).then_some(ACT_CLAMP)
     }
 }
 

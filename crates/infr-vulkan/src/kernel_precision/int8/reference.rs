@@ -58,7 +58,7 @@ pub(super) fn quantize_rows(
 
 /// The exact value of an output from its terms, and the magnitudes of its leaves summed: each
 /// scaled half of a two-scale format, each scaled block otherwise, and each minimum term.
-pub(crate) fn exact_and_mag(terms: &[BlockTerm], two_scales: bool) -> (f64, f64) {
+pub fn exact_and_mag(terms: &[BlockTerm], two_scales: bool) -> (f64, f64) {
     let (mut want, mut mag) = (0f64, 0f64);
     for t in terms {
         let p = |h: usize| f64::from(t.da) * f64::from(t.s[h]) * f64::from(t.i[h]);
@@ -89,7 +89,7 @@ pub(super) fn bound_k(leaves: usize) -> usize {
 /// A case's reference and floor: each output's exact value and leaf magnitude, the host f32 value
 /// in `order`, the host values in every enumerated form of its term ([`candidates`], the adopted
 /// one first), and the bound's `k`.
-pub(crate) struct Evaluated {
+pub struct Evaluated {
     pub(crate) want: Vec<f64>,
     pub(crate) mag: Vec<f64>,
     pub(crate) host: Vec<f32>,
@@ -112,7 +112,7 @@ impl Evaluated {
 
 /// [`Evaluated`] for activations `x` (`m × k`) against the decoded weight `w` (`n` rows of `k`)
 /// of `dtype`, under the dispatch's descriptor `prec`.
-pub(crate) fn evaluate(
+pub fn evaluate(
     prec: &Precision,
     order: Int8Order,
     dtype: DType,

@@ -17,13 +17,13 @@ enum Plumb {
 impl Plumb {
     fn stems(self) -> &'static [&'static str] {
         match self {
-            Plumb::Add => &["add"],
-            Plumb::AddBias => &["add_bias"],
-            Plumb::MulVec => &["mul_vec"],
-            Plumb::Scale => &["scale"],
-            Plumb::EmbedF16 => &["embed_gather_f16"],
-            Plumb::EmbedBf16 => &["embed_gather_bf16"],
-            Plumb::CopyStrided => &["copy_strided"],
+            Self::Add => &["add"],
+            Self::AddBias => &["add_bias"],
+            Self::MulVec => &["mul_vec"],
+            Self::Scale => &["scale"],
+            Self::EmbedF16 => &["embed_gather_f16"],
+            Self::EmbedBf16 => &["embed_gather_bf16"],
+            Self::CopyStrided => &["copy_strided"],
         }
     }
 }

@@ -7,23 +7,23 @@ use super::*;
 /// first-token activation in the thousands among values of a few units. Real massive activations
 /// sit in a few fixed channels of a model; a dump of one is owed to the S10 evidence
 /// (`B-S5H-LEFT`), not to these cases, which need only blocks that split and blocks that do not.
-pub(crate) const OUTLIER: f32 = 1500.0;
+pub const OUTLIER: f32 = 1500.0;
 
 /// The outlier magnitudes the S10 measurements sweep, since [`OUTLIER`] is invented: from one past
 /// the split threshold of the values beside it to one well past any figure seen.
-pub(crate) const OUTLIER_SWEEP: [f32; 3] = [100.0, OUTLIER, 10_000.0];
+pub const OUTLIER_SWEEP: [f32; 3] = [100.0, OUTLIER, 10_000.0];
 
 /// The magnitude of block 6's two equal maxima in [`outlier_rows`].
 pub(super) const TIED_MAX: f32 = 4.0;
 
 /// The largest of the ordinary activations [`outlier_rows`] draws (two decades under it).
-pub(crate) const ORDINARY_MAX: f32 = 5.0;
+pub const ORDINARY_MAX: f32 = 5.0;
 
 /// Activations of `rows` rows of `k`: values spread over two decades under [`ORDINARY_MAX`], and
 /// in rows 0 and 1 the planted blocks the MoE module doc lists (block 0 to 3: one activation of
 /// `magnitude`, alternating in sign; 4: one ten times the rest; 5: one of `magnitude` alone in a
 /// zero block; 6: two equal maxima; 7: all zero).
-pub(crate) fn outlier_rows(rows: usize, k: usize, seed: u64, magnitude: f32) -> Vec<f32> {
+pub fn outlier_rows(rows: usize, k: usize, seed: u64, magnitude: f32) -> Vec<f32> {
     // Every planted outlier splits its block: it is past the quantizer's ratio to the largest
     // value beside it.
     assert!(magnitude > crate::recorder::QUANT_Q8_HI_RATIO * ORDINARY_MAX);
@@ -55,7 +55,7 @@ pub(crate) fn outlier_rows(rows: usize, k: usize, seed: u64, magnitude: f32) -> 
 
 /// What a quantizer run stored, per row: the codes, the f16 scale bits, the f16 sums and the
 /// remainders (`[rem, lane]` per block).
-pub(crate) struct Stored {
+pub struct Stored {
     pub(crate) codes: Vec<i8>,
     pub(crate) dact: Vec<u16>,
     pub(crate) sact: Vec<u16>,
@@ -63,7 +63,7 @@ pub(crate) struct Stored {
 }
 
 /// Download `n` rows of `k` from the quantizer's buffers.
-pub(crate) fn stored(
+pub fn stored(
     be: &VulkanBackend,
     bufs: &[Box<dyn Buffer>; 4],
     n: usize,
@@ -93,7 +93,7 @@ pub(crate) fn stored(
 
 /// The quantizer's buffers for `rows` rows of `k` (padded past them, as the expert GEMMs read a
 /// whole row tile): codes, scales, sums and remainders.
-pub(crate) fn quant_bufs(be: &VulkanBackend, rows: usize, k: usize) -> [Box<dyn Buffer>; 4] {
+pub fn quant_bufs(be: &VulkanBackend, rows: usize, k: usize) -> [Box<dyn Buffer>; 4] {
     let (pad, nblk) = (rows.div_ceil(64) * 64 + 64, k / BLOCK);
     [
         zeros(be, pad * k),
@@ -105,7 +105,7 @@ pub(crate) fn quant_bufs(be: &VulkanBackend, rows: usize, k: usize) -> [Box<dyn 
 
 /// The f32 scale a block of `v` is quantized with, before it is stored: `amax / 127`, or for an
 /// outlier block that splits, the rest's, rounded up to an f16 (`quant_q8.comp`).
-pub(crate) fn block_scale(v: &[f32], hi: bool) -> f32 {
+pub fn block_scale(v: &[f32], hi: bool) -> f32 {
     let amax = v.iter().fold(0f32, |a, x| a.max(x.abs()));
     if hi {
         let top = v.iter().position(|x| x.abs() == amax).unwrap_or(0);

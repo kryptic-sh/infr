@@ -4,7 +4,7 @@ use super::*;
 
 /// One family of build output stems.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Stem {
+pub enum Stem {
     /// This stem alone.
     Exact(&'static str),
     /// Every stem that starts with this text.
@@ -14,8 +14,8 @@ pub(crate) enum Stem {
 impl Stem {
     pub(super) fn matches(self, stem: &str) -> bool {
         match self {
-            Stem::Exact(name) => stem == name,
-            Stem::Prefix(prefix) => stem.starts_with(prefix),
+            Self::Exact(name) => stem == name,
+            Self::Prefix(prefix) => stem.starts_with(prefix),
         }
     }
 }
@@ -24,7 +24,7 @@ impl Stem {
 /// own (a norm, an activation, a quantizer, a reduce) are [`ComputeUnit::Scalar`]; a kernel that
 /// only moves or indexes data has no unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ComputeUnit {
+pub enum ComputeUnit {
     /// Floating-point cooperative matrices (`coopMatMulAdd` over f16 or bf16).
     Coopmat,
     /// Integer cooperative matrices (int8 operands, int32 accumulators).
@@ -45,7 +45,7 @@ pub(crate) enum ComputeUnit {
 
 /// A narrower-than-f32 type a kernel writes: the stores whose rounding is part of its precision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Store {
+pub enum Store {
     F16,
     Bf16,
     /// int8 codes, with the f16 scales they carry where the format has them.
@@ -55,7 +55,7 @@ pub(crate) enum Store {
 
 /// One kernel family and what is claimed about it.
 #[derive(Debug)]
-pub(crate) struct Row {
+pub struct Row {
     /// The build output stems this row covers.
     pub stems: &'static [Stem],
     /// What its multiplies run on, or `None` for a kernel that only moves or indexes data.

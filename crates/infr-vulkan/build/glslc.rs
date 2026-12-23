@@ -10,7 +10,7 @@ use std::sync::Mutex;
 /// The arguments `glslc` compiles one build with, less its output path: the fixed flags, the
 /// include directory, the build's defines and its source. The kernel-to-precision test replays
 /// them under `-E` (see `BUILT_ARGS`), so it preprocesses what is compiled.
-pub(crate) fn glslc_args(out: &Path, src_stem: &str, defines: &[String]) -> Vec<OsString> {
+pub fn glslc_args(out: &Path, src_stem: &str, defines: &[String]) -> Vec<OsString> {
     let mut args: Vec<OsString> = GLSLC_FLAGS.iter().map(OsString::from).collect();
     let mut include = OsString::from("-I");
     include.push(out);
@@ -71,11 +71,11 @@ enum GlslcError {
 }
 
 /// A [`crate::shaders::Entry`] with owned parts, so that a twin can add to them.
-pub(crate) type Build = (String, String, Vec<String>);
+pub type Build = (String, String, Vec<String>);
 
 /// Compile every `(source stem, output stem, defines)` build to `{out}/{output stem}.spv`, the
 /// [`CANARIES`] first, and return the message to stop the build with if any compile fails.
-pub(crate) fn compile_shaders(glslc: &Path, out: &Path, builds: &[Build]) -> Result<(), String> {
+pub fn compile_shaders(glslc: &Path, out: &Path, builds: &[Build]) -> Result<(), String> {
     for (src_stem, _, _) in builds {
         println!("cargo:rerun-if-changed=shaders/{src_stem}.comp");
     }
@@ -227,7 +227,7 @@ fn glslc_display(glslc: &Path) -> String {
 /// Windows setup. Falling back to `VULKAN_SDK` covers that without changing which `glslc` wins
 /// when one is already on `PATH`. (`Bin` is the Windows SDK's spelling, `bin` the Linux and macOS
 /// SDKs'; Windows paths are case-insensitive, so trying both is right everywhere.)
-pub(crate) fn glslc_path() -> PathBuf {
+pub fn glslc_path() -> PathBuf {
     println!("cargo:rerun-if-env-changed=VULKAN_SDK");
     let exe = format!("glslc{}", std::env::consts::EXE_SUFFIX);
     let on_path = std::env::var_os("PATH")

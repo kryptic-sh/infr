@@ -462,15 +462,15 @@ fn run_elementwise_family(id: &str) {
             }) => {
                 let (note, fail) = others.unzip();
                 let v = verdict(&s, rms)
-                    .and(sums.map_or(Ok(()), |r| r.verdict()))
-                    .and(fail.flatten().map_or(Ok(()), Err));
+                    .and_then(|()| sums.map_or(Ok(()), |r| r.verdict()))
+                    .and_then(|()| fail.flatten().map_or(Ok(()), Err));
                 say!(
                     "{id} {:<44} {stem:<18} {} {}{}{}",
                     case.label,
                     if v.is_ok() { "PASS" } else { "FAIL" },
                     shown(&s, rms),
-                    sums.map(|r| format!("; {r}")).unwrap_or_default(),
-                    note.map(|n| format!("; {n}")).unwrap_or_default()
+                    sums.map_or_default(|r| format!("; {r}")),
+                    note.map_or_default(|n| format!("; {n}"))
                 );
                 worst = worst.max(s.worst_ratio);
                 if rms {

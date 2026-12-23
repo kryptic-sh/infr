@@ -355,7 +355,7 @@ fn a_nan_output_is_the_furthest_from_the_exact_sum() {
 /// same sum: the forms it matches say how the device associates the term's adds, not whether it
 /// contracts. What it asserts: the inputs made most sums round, and every class ran or was
 /// printed as skipped with why.
-pub(crate) fn measure_int8_orders() {
+pub fn measure_int8_orders() {
     let classes = int8_order_classes();
     let (mut ran, mut skipped) = (0, 0);
     for (class, case, ks) in classes {

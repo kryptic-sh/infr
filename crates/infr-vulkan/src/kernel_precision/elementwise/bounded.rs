@@ -18,7 +18,7 @@ pub(super) const SPEC_SINCOS_ABS: f64 = 1.0 / 2048.0;
 
 /// The spacing of f32 at `x`: the ulp the spec's allowances are counted in. Below f32's least
 /// normal it is the subnormal spacing; no case's values reach there.
-pub(crate) fn ulp32(x: f64) -> f64 {
+pub fn ulp32(x: f64) -> f64 {
     let x = x.abs();
     if x < f64::from(f32::MIN_POSITIVE) {
         return f64::from(f32::MIN_POSITIVE) * f64::from(f32::EPSILON);
@@ -30,7 +30,7 @@ pub(crate) fn ulp32(x: f64) -> f64 {
 /// A step of a kernel's formula: its value over the exact operands, in f64, and how far the
 /// kernel's f32 result of it may lie from that value under the spec's allowances.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Bounded {
+pub struct Bounded {
     pub(crate) v: f64,
     pub(crate) e: f64,
 }

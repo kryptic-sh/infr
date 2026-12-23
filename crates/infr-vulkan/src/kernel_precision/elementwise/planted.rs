@@ -212,7 +212,7 @@ pub(super) fn source_of(stem: &str) -> (&'static [&'static str], String) {
 
 /// `stem`'s shader with each `(from, to)` edit made where `from` occurs exactly once, compiled
 /// with the build's arguments for the stem.
-pub(crate) fn edited(stem: &str, edits: &[(&str, &str)]) -> Vec<u32> {
+pub fn edited(stem: &str, edits: &[(&str, &str)]) -> Vec<u32> {
     let (args, mut text) = source_of(stem);
     for (from, to) in edits {
         assert_eq!(

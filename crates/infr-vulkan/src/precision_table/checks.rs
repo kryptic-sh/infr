@@ -212,7 +212,7 @@ pub(super) fn check_tag_in(
 /// [`check_tag_in`] over [`TABLE`]; the per-op GPU harness (S5d) holds every tag a run recorded
 /// to it.
 #[cfg(test)]
-pub(crate) fn check_tag(tag: &infr_core::precision::DispatchTag) -> Result<(), String> {
+pub fn check_tag(tag: &infr_core::precision::DispatchTag) -> Result<(), String> {
     check_tag_in(TABLE, tag)
 }
 

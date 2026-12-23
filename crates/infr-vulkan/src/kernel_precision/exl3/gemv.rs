@@ -81,9 +81,9 @@ pub(super) const PLANE_SUMS: [(&str, PlaneSum); 3] = [
 impl PlaneSum {
     fn add(self, p: &[f32]) -> f32 {
         match self {
-            PlaneSum::InOrder => p.iter().fold(0f32, |acc, &v| acc + v),
-            PlaneSum::Reversed => p.iter().rev().fold(0f32, |acc, &v| acc + v),
-            PlaneSum::Paired => {
+            Self::InOrder => p.iter().fold(0f32, |acc, &v| acc + v),
+            Self::Reversed => p.iter().rev().fold(0f32, |acc, &v| acc + v),
+            Self::Paired => {
                 let mut v = p.to_vec();
                 while v.len() > 1 {
                     v = v.chunks(2).map(|c| c.iter().sum()).collect();

@@ -11,10 +11,10 @@ mod norm;
 mod sample;
 
 /// (source stem, output stem, extra glslc defines)
-pub(crate) type Entry = (&'static str, &'static str, &'static [&'static str]);
+pub type Entry = (&'static str, &'static str, &'static [&'static str]);
 
 /// Every base build; `main` derives the twin variants from these.
-pub(crate) fn builds() -> Vec<Entry> {
+pub fn builds() -> Vec<Entry> {
     [
         misc::SPEC_PROBE,
         gemm::PROJ,

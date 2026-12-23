@@ -125,7 +125,7 @@ use reference::{
     attention_reference, mla_reference, mla_scale, narrow_step, reference_row, roundings,
     Roundings, RowRef, RowSpec,
 };
-pub(crate) use run::check_online_attention;
+pub use run::check_online_attention;
 use run::{
     case_inputs, expected_stem, reference_and_floor, run_attention, run_attention_family, run_case,
     unreachable_reason, AttnRun, CaseInputs,

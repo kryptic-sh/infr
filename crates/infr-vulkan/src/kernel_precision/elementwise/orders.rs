@@ -69,7 +69,7 @@ struct OrderClass<'a> {
 /// add of it), so the forms a sum matches say in what order the device adds the squares
 /// (`rmsnorm_wide`'s `dot(v, v)`), not whether it contracts. What it asserts: most sums round, so
 /// a match says something.
-pub(crate) fn measure_elementwise_orders() {
+pub fn measure_elementwise_orders() {
     let Some(be) = backend(&[]) else {
         say!("SKIPPED the elementwise orders: no Vulkan device");
         return;

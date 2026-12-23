@@ -301,7 +301,7 @@ pub(super) fn judge_router(
         match check_selection(&sel, &ok, s) {
             Ok(x) => exempt += x,
             Err(why) => {
-                fail.get_or_insert(format!("token {t}: {why}"));
+                fail.get_or_insert_with(|| format!("token {t}: {why}"));
             }
         }
         want.extend(weights(c, l, s));

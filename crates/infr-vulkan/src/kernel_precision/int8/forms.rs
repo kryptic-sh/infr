@@ -155,7 +155,7 @@ const FMA_HALVES_FORMS: [(&str, Form); 4] = [
 /// which reassociations are among them), by name, the adopted one ([`Term::form`]) first. The
 /// lanes are not varied: a subgroup add's order is the driver's too, and the floor keeps RADV's
 /// ([`Lanes`], `B-S5E-LEFT`).
-pub(crate) fn candidates(term: Term, min: bool) -> &'static [(&'static str, Form)] {
+pub fn candidates(term: Term, min: bool) -> &'static [(&'static str, Form)] {
     let forms: &[(&str, Form)] = match (term, min) {
         (Term::ScaledThenMinusMin, true) => &MIN_FORMS,
         (Term::ScaledThenMinusMin, false) => &SCALED_FORMS,
@@ -172,7 +172,7 @@ pub(crate) fn candidates(term: Term, min: bool) -> &'static [(&'static str, Form
 /// The order of the int8 kernel `stem`, from its shader: the GEMVs' from the precision table's
 /// [`Row::orders`](crate::precision_table::Row::orders), the GEMMs' from here. A stem with no
 /// entry panics, so a case for a new kernel cannot run with a guessed class.
-pub(crate) fn int8_order_of(stem: &str) -> Int8Order {
+pub fn int8_order_of(stem: &str) -> Int8Order {
     if stem.starts_with("native_mmv_mrow_") {
         let stated = row_of(TABLE, stem).ok().and_then(|row| row.order_of(stem));
         let Some(order) = stated else {

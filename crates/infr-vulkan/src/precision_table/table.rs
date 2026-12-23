@@ -56,7 +56,7 @@ const FLASH_INLINE: &[Precision] = &[attn_flash(KvRead::F16Inline, KvRead::F16In
 const ATTN_INLINE: &[Precision] = &[attn_f32(KvRead::F16Inline, KvRead::F16Inline)];
 
 /// Every built kernel family. A stem matches exactly one row.
-pub(crate) static TABLE: &[Row] = &[
+pub static TABLE: &[Row] = &[
     Row {
         stems: &[
             Stem::Exact("attn_qk"),

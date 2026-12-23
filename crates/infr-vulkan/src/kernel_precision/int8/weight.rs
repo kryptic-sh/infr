@@ -3,12 +3,12 @@
 use super::*;
 
 /// Whether a 32-element block of `dtype` carries a scale per 16-element half.
-pub(crate) fn halves(dtype: DType) -> bool {
+pub fn halves(dtype: DType) -> bool {
     dtype == DType::Q6K
 }
 
 /// Whether a block of `dtype` carries a minimum.
-pub(crate) fn has_min(dtype: DType) -> bool {
+pub fn has_min(dtype: DType) -> bool {
     dtype == DType::Q4K
 }
 
@@ -27,7 +27,7 @@ fn scale_offsets(dtype: DType) -> &'static [usize] {
 
 /// A valid weight of `elems` elements of `dtype`: [`infr_testkit::synth_weight`]'s, its f16 scales
 /// spread over [`W_SCALE_DECADES`] block by block.
-pub(crate) fn weight_bytes(dtype: DType, elems: usize, seed: u32) -> Vec<u8> {
+pub fn weight_bytes(dtype: DType, elems: usize, seed: u32) -> Vec<u8> {
     let mut w = infr_testkit::synth_weight(dtype, elems, seed);
     let (_, bpb) = infr_gguf::block_layout(dtype);
     let mut rng = Lcg::new(u64::from(seed) ^ 0x5ca1e);
@@ -47,7 +47,7 @@ const WEIGHT_TAIL: usize = 16;
 
 /// The weight tensor's bytes as uploaded: `prefix` (the weights ahead of the case's, `w_off`
 /// elements) then `rows`, zero-padded to whole words plus [`WEIGHT_TAIL`].
-pub(crate) fn tensor_bytes(prefix: &[u8], rows: &[u8]) -> Vec<u8> {
+pub fn tensor_bytes(prefix: &[u8], rows: &[u8]) -> Vec<u8> {
     let mut v = [prefix, rows].concat();
     v.resize(v.len().next_multiple_of(4) + WEIGHT_TAIL, 0);
     v

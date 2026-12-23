@@ -326,7 +326,7 @@ fn score_run(
 /// and to the floor of its shape, as the `attn_online` cases are. For the tests that drive the
 /// kernel through `VulkanBackend::attention` and `Recorder::attention` to check its grid: this is
 /// their value check.
-pub(crate) fn check_online_attention(
+pub fn check_online_attention(
     q: &[f32],
     k: &[f32],
     v: &[f32],

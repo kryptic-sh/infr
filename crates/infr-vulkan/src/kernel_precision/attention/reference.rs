@@ -92,7 +92,7 @@ pub(super) struct RowRef {
 }
 
 impl RowRef {
-    fn extend(&mut self, other: RowRef) {
+    fn extend(&mut self, other: Self) {
         self.want.extend(other.want);
         self.mag.extend(other.mag);
         self.bound.extend(other.bound);

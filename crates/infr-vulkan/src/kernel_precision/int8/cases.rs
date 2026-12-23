@@ -6,7 +6,7 @@ use super::*;
 /// build below [`MMV_O4_MAX_IN_F`] inputs and the two-output one from there on every device (the
 /// integrated default takes the four-output build at every width), Q4_K's packed-header twin, the
 /// separate quantizer and no fp32 K-quant GEMV ahead of the int8 tier.
-pub(crate) const MMV_TUNE: &[(&str, &str)] = &[
+pub const MMV_TUNE: &[(&str, &str)] = &[
     ("mmv_mw.decode_int8", "true"),
     ("mmv_mrow.prefill_int8", "true"),
     ("mmv_mw.min_elems", "0"),
@@ -25,7 +25,7 @@ pub(crate) const MMV_TUNE: &[(&str, &str)] = &[
 pub(super) const MMV_O4_MAX_IN_F: usize = 2048;
 
 /// Output columns of the GEMV cases: odd, so the last workgroup of either build has a tail.
-pub(crate) const MMV_N: usize = 129;
+pub const MMV_N: usize = 129;
 
 /// Pinned for the dense `mmq` family: the 64×64 tile for every row count, one code per activation.
 pub(super) const MMQ_TUNE: &[(&str, &str)] = &[
@@ -107,7 +107,7 @@ impl Int8Case {
 
 /// The GEMV stem a case of `dtype` over `k` inputs and `m` rows dispatches under [`MMV_TUNE`]:
 /// the four-output build below [`MMV_O4_MAX_IN_F`], the row-capped `_m4` build up to 4 rows.
-pub(crate) fn mmv_stem(dtype: DType, k: usize, m: usize) -> &'static str {
+pub fn mmv_stem(dtype: DType, k: usize, m: usize) -> &'static str {
     match (dtype, k < MMV_O4_MAX_IN_F, m <= 4) {
         (DType::Q4_0, true, true) => "native_mmv_mrow_q4_0_o4_m4",
         (DType::Q4_0, true, false) => "native_mmv_mrow_q4_0_o4",

@@ -26,13 +26,13 @@ pub(super) enum NormKind {
 impl NormKind {
     pub(super) fn stems(self) -> &'static [&'static str] {
         match self {
-            NormKind::Rms => &["rmsnorm"],
-            NormKind::RmsWide => &["rmsnorm_wide"],
-            NormKind::RmsAdd => &["rmsnorm_add"],
-            NormKind::RmsNoWeight => &["rmsnorm_nw"],
-            NormKind::RmsGate => &["rmsnorm_gate"],
-            NormKind::RmsF16 => &["rmsnorm_f16"],
-            NormKind::Layer => &["layernorm"],
+            Self::Rms => &["rmsnorm"],
+            Self::RmsWide => &["rmsnorm_wide"],
+            Self::RmsAdd => &["rmsnorm_add"],
+            Self::RmsNoWeight => &["rmsnorm_nw"],
+            Self::RmsGate => &["rmsnorm_gate"],
+            Self::RmsF16 => &["rmsnorm_f16"],
+            Self::Layer => &["layernorm"],
         }
     }
 
@@ -41,7 +41,7 @@ impl NormKind {
     /// output error is its gate's `exp`, not the reduction's
     /// (`the_rms_is_judged_only_where_a_conforming_exp_stays_under_it`).
     pub(super) fn judges_rms(self) -> bool {
-        !matches!(self, NormKind::RmsF16 | NormKind::RmsGate)
+        !matches!(self, Self::RmsF16 | Self::RmsGate)
     }
 }
 
@@ -289,7 +289,7 @@ impl Squares {
     /// The elements one thread step takes.
     fn width(self) -> usize {
         match self {
-            Squares::Dot { .. } | Squares::DotFromSs { .. } => 4,
+            Self::Dot { .. } | Self::DotFromSs { .. } => 4,
             _ => 1,
         }
     }
@@ -297,10 +297,10 @@ impl Squares {
     /// `ss` plus the squares of `v` (one element, or one `vec4`), as this form adds them.
     pub(super) fn add(self, ss: f32, v: &[f32]) -> f32 {
         match self {
-            Squares::Written => ss + v[0] * v[0],
-            Squares::Fused => v[0].mul_add(v[0], ss),
-            Squares::Dot { order, fused } => ss + dot4(v, order, fused),
-            Squares::DotFromSs { order, fused } => {
+            Self::Written => ss + v[0] * v[0],
+            Self::Fused => v[0].mul_add(v[0], ss),
+            Self::Dot { order, fused } => ss + dot4(v, order, fused),
+            Self::DotFromSs { order, fused } => {
                 let idx: [usize; 4] = match order {
                     DotOrder::InOrder => [0, 1, 2, 3],
                     DotOrder::Reversed => [3, 2, 1, 0],
@@ -429,7 +429,7 @@ pub(super) fn square_sum(row: &[f32], threads: usize, squares: Squares) -> f32 {
 }
 
 /// SiLU as the shaders write it: `g / (1 + exp(-g))`.
-pub(crate) fn silu(g: Bounded) -> Bounded {
+pub fn silu(g: Bounded) -> Bounded {
     g.div(Bounded::exact(1.0).add(g.neg().exp()))
 }
 
@@ -438,7 +438,7 @@ pub(super) fn silu_f32(g: f32, exp32: fn(f32) -> f32) -> f32 {
 }
 
 /// The host's own `exp`, which the floors take.
-pub(crate) fn host_exp(x: f32) -> f32 {
+pub fn host_exp(x: f32) -> f32 {
     x.exp()
 }
 
@@ -450,7 +450,7 @@ fn spec_exp(x: f32, sign: f64) -> f32 {
     (v + sign * ulps * ulp32(v)) as f32
 }
 
-pub(crate) fn spec_exp_high(x: f32) -> f32 {
+pub fn spec_exp_high(x: f32) -> f32 {
     spec_exp(x, 1.0)
 }
 

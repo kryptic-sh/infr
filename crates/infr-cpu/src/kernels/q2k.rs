@@ -391,7 +391,10 @@ pub(super) unsafe fn vec_dot_q2k_batch_vnni(row: &[u8], q8s: &[Q8], in_f: usize,
 /// (`q2_flat[b*256 + is*16 + l]`, mirroring `q8b`), plus per-16 sub-block `scale`/`min` and the
 /// `d`/`dmin` super-block scales. Traversal order matches `dequant_block(DType::Q2K)` exactly.
 #[cfg(target_arch = "x86_64")]
-#[allow(clippy::type_complexity)]
+#[expect(
+    clippy::type_complexity,
+    reason = "the decoded row's five arrays, which each caller unpacks by name"
+)]
 fn q2k_decode_row(row: &[u8], nb: usize) -> (Vec<f32>, Vec<f32>, Vec<i32>, Vec<i32>, Vec<u8>) {
     let mut d_arr = vec![0f32; nb];
     let mut dmin_arr = vec![0f32; nb];

@@ -138,7 +138,10 @@ fn short_conv_bit_identical_to_composition() {
 // Naive serial reference: a byte-for-byte copy of the ORIGINAL DeltaNet scan nest (loop order
 // `for t { for h }`). The parallel `deltanet_scan` (loop order `for h (parallel) { for t }`)
 // must reproduce both `out` and the mutated state EXACTLY.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the serial reference takes the arguments of `deltanet_scan` but the pool, so the two are called alike"
+)]
 fn deltanet_scan_ref(
     qf: &[f32],
     kf: &[f32],

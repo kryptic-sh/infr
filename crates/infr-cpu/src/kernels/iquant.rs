@@ -148,6 +148,10 @@ pub(super) fn iq2xxs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) 
             let aux1 = u32::from_le_bytes(qs[off + 4..off + 8].try_into().unwrap());
             let db = d * (0.5 + (aux1 >> 28) as f32) * 0.25;
             let aux0_bytes = aux0.to_le_bytes();
+            #[expect(
+                clippy::needless_range_loop,
+                reason = "`l` also numbers the group and picks its sign bits out of `aux1`"
+            )]
             for l in 0..4usize {
                 let g = ib32 * 4 + l; // group index within block (0..32)
                 let grid_idx = aux0_bytes[l] as usize; // 8-bit → IQ2XXS_GRID[256]
@@ -554,6 +558,10 @@ pub(super) fn iq2xs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
         let d = rdf16(&blk[IQ2XS_D..IQ2XS_D + 2]);
         let qs_raw = &blk[2..66]; // 64 bytes: 32 u16 LE grid-idx + 7-bit sign-idx entries
         let scales = &blk[66..IQ2XS_BYTES]; // 8 bytes: two 4-bit scales per sub-block
+        #[expect(
+            clippy::needless_range_loop,
+            reason = "`ib32` also places the sub-block in `qs_raw`, `weights` and `dls`"
+        )]
         for ib32 in 0..8usize {
             let sc = scales[ib32];
             let db0 = d * (0.5 + (sc & 0xf) as f32) * 0.25;
@@ -681,9 +689,9 @@ pub(super) fn iq3s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
         let mut signs_off = 0usize;
         let mut qh_off = 0usize;
         // 4 pairs → each pair is two 32-element groups (db1 from low nibble, db2 from high).
-        for pair in 0..4usize {
-            let db1 = d * (1.0 + 2.0 * (scales[pair] & 0xf) as f32);
-            let db2 = d * (1.0 + 2.0 * (scales[pair] >> 4) as f32);
+        for &scale in &scales[..4] {
+            let db1 = d * (1.0 + 2.0 * (scale & 0xf) as f32);
+            let db2 = d * (1.0 + 2.0 * (scale >> 4) as f32);
             for (qh_byte, db) in [(qh[qh_off], db1), (qh[qh_off + 1], db2)] {
                 for l in 0..4usize {
                     let g1_idx = qs[qs_off + 2 * l] as usize

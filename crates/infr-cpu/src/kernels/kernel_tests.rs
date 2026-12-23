@@ -255,8 +255,8 @@ fn build_iq1m_rand(nb: usize, d: f32, mut seed: u64) -> Vec<u8> {
     for b in 0..nb {
         let blk = &mut w[b * 56..b * 56 + 56];
         // qs[32]: random grid low bytes.
-        for j in 0..32usize {
-            blk[j] = (lcg(&mut seed) >> 33) as u8;
+        for q in &mut blk[..32] {
+            *q = (lcg(&mut seed) >> 33) as u8;
         }
         // qh[16]: random — low 3 bits = grid high, bit3/bit7 = delta signs, bits4-6 = grid high.
         for j in 0..16usize {

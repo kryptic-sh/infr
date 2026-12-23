@@ -76,6 +76,10 @@ fn dots32<const N: usize>(w: &[i8], a: [&[i8]; N]) -> [[i32; 8]; N] {
     let mut out = [[0i32; 8]; N];
     for q in 0..2 {
         let mut acc = [[vdupq_n_s32(0); 4]; N];
+        #[expect(
+            clippy::needless_range_loop,
+            reason = "`j` is the sub-block: it places the loads as well as the accumulators"
+        )]
         for j in 0..4 {
             let off = (4 * q + j) * 32;
             let (w0, w1) = (ld_s8(w, off), ld_s8(w, off + 16));
@@ -101,6 +105,10 @@ fn dots16<const N: usize>(w: &[i8], a: [&[i8]; N]) -> [[i32; 16]; N] {
     let mut out = [[0i32; 16]; N];
     for q in 0..4 {
         let mut acc = [[vdupq_n_s32(0); 4]; N];
+        #[expect(
+            clippy::needless_range_loop,
+            reason = "`j` is the sub-block: it places the loads as well as the accumulators"
+        )]
         for j in 0..4 {
             let off = (4 * q + j) * 16;
             let wv = ld_s8(w, off);
@@ -364,6 +372,10 @@ pub(super) fn vec_dot_q8_0(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
         let blocks = q8_0_blocks(row, b);
         let a = act(q8, b);
         let mut acc = [vdupq_n_s32(0); 8];
+        #[expect(
+            clippy::needless_range_loop,
+            reason = "`s` is the sub-block: it places the loads as well as the accumulator"
+        )]
         for s in 0..8 {
             let at = s * Q8_0_BYTES + 2;
             let w0 = vreinterpretq_s8_u8(ld_u8(blocks, at));

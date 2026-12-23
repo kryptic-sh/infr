@@ -196,7 +196,10 @@ impl<'a> HiBatch<'a> {
 
     /// `acc[l]` becomes [`vec_dot_hi`] of hot row `k` (an index into [`Self::hot`]) against
     /// weight row `o0 + l`, for `l < n`, from the chunk `tab` [`Self::fill`] filled for those rows.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the hot row, the weight rows and their stride, the range of them, the filled table and the result"
+    )]
     fn eval(
         &self,
         k: usize,

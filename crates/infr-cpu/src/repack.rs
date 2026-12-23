@@ -33,7 +33,13 @@ pub type RepackCacheState = (HashMap<PackKey, Arc<Q4kPack>>, usize);
 /// the same key meanwhile. Re-checking under the lock means only the first insertion counts the
 /// bytes (against `budget`) and only one entry lands — the loser returns the winner's pack and drops
 /// its own build. Byte accounting happens ONLY on a genuine insert.
-#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(
+        dead_code,
+        reason = "only x86-64 code uses it in the library; the tests use it everywhere"
+    )
+)]
 pub fn cache_insert_if_absent<P>(
     state: &mut (HashMap<PackKey, Arc<P>>, usize),
     key: PackKey,
@@ -72,7 +78,10 @@ pub fn cache_insert_if_absent<P>(
 /// the GEMM can `loadu` them straight into vectors. Cacheable: building this is the per-call
 /// repack cost the (layer, expert) cache eliminates (ggml pays it once at load via its
 /// `block_q4_Kx8` buffers; we pay it once per cached expert).
-#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    expect(dead_code, reason = "only the x86-64 packed GEMM packs weights")
+)]
 #[derive(Default)]
 pub struct Q4kPackGroup {
     ilv: Vec<u8>, // [nb * 2048]
@@ -88,7 +97,10 @@ pub struct Q4kPackGroup {
 
 /// A whole Q4_K weight bank (e.g. one MoE expert's fused gate_up) packed as full 8-row groups —
 /// `out_f % 8` tail rows are NOT packed (callers run them through the per-row kernel).
-#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    expect(dead_code, reason = "only the x86-64 packed GEMM packs weights")
+)]
 pub struct Q4kPack {
     pub(crate) groups: Vec<Q4kPackGroup>,
     pub(crate) nb: usize,
@@ -96,7 +108,10 @@ pub struct Q4kPack {
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Q4kPack {
-    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_arch = "x86_64"),
+        expect(dead_code, reason = "only the x86-64 packed GEMM packs weights")
+    )]
     pub(crate) fn bytes(&self) -> usize {
         self.groups
             .iter()
@@ -322,8 +337,6 @@ impl<'a> GemmOut<'a> {
 /// The bytes one packed 8-row group of `nb` super-blocks holds ([`Q4kPackGroup`] for Q4_K and
 /// Q5_K, [`Q6kPackGroup`] for Q6_K): what a GEMM task keeps in cache per group while its token
 /// blocks pass over it.
-// Only the x86 packed GEMM reads it outside the tests.
-#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub fn packed_group_bytes(dt: DType, nb: usize) -> usize {
     match dt {
         // ilv, sc16 and msc, then d and dmin.
@@ -341,11 +354,23 @@ pub fn packed_group_bytes(dt: DType, nb: usize) -> usize {
 /// 0.98-1.01, m=3 0.91-0.94, m=4 0.74-0.79. Q4_K (0.79 at m=1) and Q5_K (0.75 at m=1, with
 /// its fifth bit expanded in AVX2) win at every count.
 // The packed GEMM, whose routes read it, is x86-64 only.
-#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(
+        dead_code,
+        reason = "only x86-64 code uses it in the library; the tests use it everywhere"
+    )
+)]
 pub const Q6K_PACKED_MIN_TOKENS: usize = 3;
 
 /// [`Q6K_PACKED_MIN_TOKENS`] by dtype: the packed GEMM's break-even token count (1 = always).
-#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(
+        dead_code,
+        reason = "only x86-64 code uses it in the library; the tests use it everywhere"
+    )
+)]
 pub fn packed_min_tokens(dt: DType) -> usize {
     match dt {
         DType::Q6K => Q6K_PACKED_MIN_TOKENS,
@@ -558,7 +583,10 @@ pub unsafe fn q4k_pack_and_gemm_group(
 /// [`Q4kPackGroup`]'s Q6_K sibling: 16 sub-blocks of 16 (2 qwords each) instead of 8×32, int8
 /// scales instead of the 6-bit sc/min pairs, and no min term — the `-32` offset rides the
 /// activation `bsums16` at GEMM time (split as `-16·bsum` per pair lane, integer-exact).
-#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    expect(dead_code, reason = "only the x86-64 packed GEMM packs weights")
+)]
 #[derive(Default)]
 pub struct Q6kPackGroup {
     ilv: Vec<u8>, // [nb * 2048]: [st 0..16][qw 0..2][row-interleaved 64 B], codes BIASED (q+32)
@@ -696,7 +724,10 @@ thread_local! {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the format, the weight rows, the groups and their super-blocks, the activations and their token blocks, the output and the token tile"
+)]
 pub unsafe fn pack_and_gemm_groups<'w>(
     dt: DType,
     rows: &dyn Fn(usize) -> [&'w [u8]; 8],

@@ -49,7 +49,10 @@ fn task_keys(threads: usize, n: usize, rows: usize, n_head: usize, head_dim: usi
 /// every row; an entry at or past its row's `his[t]` is never computed and reads 0. The result is
 /// built in `buf`'s storage, so a caller that hands back the previous op's score buffer (the
 /// executor's `Recycler`) does not map a fresh `rows × keys` allocation per op.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pool and the buffer to reuse, the queries, weights and keys, the head count and width, the scale and each row's key bound"
+)]
 pub fn score<const CAPPED: bool>(
     pool: &SpinPool,
     buf: Vec<f32>,
@@ -106,6 +109,10 @@ pub fn score<const CAPPED: bool>(
                             }
                         }
                     }
+                    #[expect(
+                        clippy::needless_range_loop,
+                        reason = "`h` picks the query head `qh(h)` as well as its weight"
+                    )]
                     for h in blocked..nh {
                         let d: [f32; KEYS] = dots.dot_n(qh(h), ks);
                         for (a, d) in acc.iter_mut().zip(d) {
@@ -118,6 +125,10 @@ pub fn score<const CAPPED: bool>(
                 } else {
                     for i in 0..m {
                         let mut a = 0f32;
+                        #[expect(
+                            clippy::needless_range_loop,
+                            reason = "`h` picks the query head `qh(h)` as well as its weight"
+                        )]
                         for h in 0..nh {
                             a += (w[h] * scale) * dots.dot(qh(h), key(i)).max(0.0);
                         }

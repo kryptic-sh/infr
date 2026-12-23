@@ -189,22 +189,20 @@ impl CpuBackend {
     }
 
     /// Record one `Op::Linear` for the test tap (`linear_tap`): the `rows` of its activation
-    /// `xs` (`m × in_f`), its output `out` (`m × out_f`), and each row recomputed exactly from the
-    /// weight rows `wbytes` (`bpr` bytes each, stored as `dt`).
-    #[allow(clippy::too_many_arguments)]
-    fn tap_linear(
-        &self,
-        op_idx: usize,
-        dt: DType,
-        wbytes: &[u8],
-        bpr: usize,
-        xs: &[f32],
-        out: &[f32],
-        m: usize,
-        in_f: usize,
-        out_f: usize,
-        rows: &[usize],
-    ) {
+    /// `l.xs` (`m × in_f`), its output `out` (`m × out_f`), and each row recomputed exactly from
+    /// the weight rows `l.wbytes` (`l.bpr` bytes each, stored as `l.dt`).
+    fn tap_linear(&self, l: &LinearArgs<'_>, out: &[f32], rows: &[usize]) {
+        let LinearArgs {
+            dt,
+            wbytes,
+            bpr,
+            xs,
+            m,
+            in_f,
+            out_f,
+            op_idx,
+            ..
+        } = *l;
         // Each row three ways: as it is, and after a round trip through each production
         // activation quantizer.
         let sim = |block| linear_tap::ActSim {
@@ -493,7 +491,7 @@ impl CpuBackend {
         let tap_rows = linear_tap::wanted(m);
         let tap = |out: &[f32]| {
             if let Some(rows) = &tap_rows {
-                self.tap_linear(op_idx, dt, wbytes, bpr, xs, out, m, in_f, out_f, rows);
+                self.tap_linear(&args, out, rows);
             }
         };
         // REFERENCE mode (see `CpuBackend::reference`): decode the weight row to f32 and

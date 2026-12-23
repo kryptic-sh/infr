@@ -4,7 +4,10 @@ use super::*;
 
 /// qwen35's `Op::Conv1dSilu`: [`causal_conv`] over the `[rows, channels]` input `xs`, then SiLU.
 /// Returns the output and leaves `st` holding the trailing `kk-1` rows of `xs`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pool, the input rows, weights, state and output, and the rows, channels and taps"
+)]
 fn conv1d_silu(
     pool: &pool::SpinPool,
     xs: &[f32],
@@ -35,7 +38,10 @@ fn conv1d_silu(
 /// `B ⊙ X` is formed as each tap reads it rather than stored: a multiply per tap is cheaper than
 /// a separate pass writing a `[rows, channels]` intermediate, and the products are the same f32
 /// values either way, so the result is bit-identical to building `B ⊙ X` first.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pool, the input rows, weights, state and output, and the rows, channels and taps"
+)]
 fn short_conv(
     pool: &pool::SpinPool,
     bcx: &[f32],
@@ -129,7 +135,10 @@ impl ConvRows for GatedRows<'_> {
 /// pool. Each channel sums its taps from zero in ascending `j`, the order of a serial loop that
 /// shifts the history per token, so the two are bit-identical (the tests hold this against such a
 /// loop). The taps run as whole rows against a transposed kernel so the channel loop vectorizes.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pool, the input rows, weights, state and output, the rows, channels and taps, and the per-row epilogue"
+)]
 fn causal_conv<R: ConvRows>(
     pool: &pool::SpinPool,
     input: &R,
@@ -193,7 +202,10 @@ fn causal_conv<R: ConvRows>(
 /// Each task scans its head's state slice where it lies. (It used to scan a copy and a serial
 /// gather copied every head back: two copies of the whole state per call, which dominated a
 /// one-row decode call.)
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pool, the q, k, v, b and a rows, two coefficient vectors, the state, five shape counts and eps"
+)]
 fn deltanet_scan(
     pool: &pool::SpinPool,
     qf: &[f32], // [rows, nk*kd]

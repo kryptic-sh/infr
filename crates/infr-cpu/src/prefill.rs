@@ -99,7 +99,13 @@ pub struct Shape {
 impl Shape {
     /// A decode-once per-row route's shape (`for_decoded_rows_mut`): `rows` rows of
     /// `dec_bytes` decoded bytes each, over `m` tokens of `token_bytes`.
-    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_arch = "x86_64"),
+        allow(
+            dead_code,
+            reason = "only x86-64 code uses it in the library; the tests use it everywhere"
+        )
+    )]
     pub(crate) fn decode_once(rows: usize, dec_bytes: usize, token_bytes: usize, m: usize) -> Self {
         Self {
             units: rows,
@@ -119,7 +125,13 @@ pub enum Kernel {
     /// The packed GEMM: units packed once per task and shared by a tile of tokens.
     Packed,
     /// A per-row kernel that decodes its rows once per task and span (`for_decoded_rows_mut`).
-    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_arch = "x86_64"),
+        allow(
+            dead_code,
+            reason = "only x86-64 code uses it in the library; the tests use it everywhere"
+        )
+    )]
     DecodeOnce,
     /// A per-row batch kernel that decodes its row again on every call: the fixed schedule.
     Fixed,
@@ -248,13 +260,25 @@ impl Tiling {
 
 impl Blocks {
     /// The tasks a weight of `n_units` units splits into.
-    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_arch = "x86_64"),
+        allow(
+            dead_code,
+            reason = "only x86-64 code uses it in the library; the tests use it everywhere"
+        )
+    )]
     pub(crate) fn tasks(&self, n_units: usize) -> usize {
         n_units.div_ceil(self.units)
     }
 
     /// The units of task `task` of a weight of `n_units` units.
-    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_arch = "x86_64"),
+        allow(
+            dead_code,
+            reason = "only x86-64 code uses it in the library; the tests use it everywhere"
+        )
+    )]
     pub(crate) fn task_units(&self, task: usize, n_units: usize) -> Range<usize> {
         let start = task.saturating_mul(self.units).min(n_units);
         start..start.saturating_add(self.units).min(n_units)

@@ -27,15 +27,24 @@ use infr_core::tensor::DType;
 pub enum ExpertRoute {
     /// The packed AVX-512 VNNI GEMM, each 8-row group packed per call (Q4_K and Q5_K, and Q6_K
     /// at its packed threshold): blocked like the dense packed GEMM.
-    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_arch = "x86_64"),
+        expect(dead_code, reason = "only x86-64 chooses a route other than `Fixed`")
+    )]
     Packed,
     /// The packed GEMM on a resident [`Q4kPack`] (a fused Q4_K gate/up bank): its groups are
     /// held as they are.
-    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_arch = "x86_64"),
+        expect(dead_code, reason = "only x86-64 chooses a route other than `Fixed`")
+    )]
     PackedCached,
     /// The decode-once per-row kernels of this format (`kernels::rows`): rows decoded once a
     /// task and held.
-    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_arch = "x86_64"),
+        expect(dead_code, reason = "only x86-64 chooses a route other than `Fixed`")
+    )]
     DecodeOnce(DType),
     /// A kernel that decodes again on every call (the AVX-512 Q4_K and VNNI 32-block 8-row tiles,
     /// the per-row Q5_K kernel, the 256-element Q8_0 kernel at AVX-512 and the 32-element one,
@@ -47,7 +56,13 @@ pub enum ExpertRoute {
 /// The [`ExpertRoute`] of a `dt` bank of `in_f` inputs on `kind` activations, for a bucket of
 /// `count` tokens, with a resident pack (`has_pack`) or not: the same choices
 /// [`expert_gemm_range`]'s kernels make for the bank's 8-row groups.
-#[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    expect(
+        unused_variables,
+        reason = "off x86-64 the answer is `Fixed` whatever the arguments"
+    )
+)]
 fn expert_route<const CAPPED: bool>(
     dt: DType,
     kind: ActsKind,
@@ -135,7 +150,10 @@ fn decoded_row_bytes<const CAPPED: bool>(dt: DType, in_f: usize) -> usize {
 /// numbers of `tile`, the packed GEMM's token tile for the bank. A [`ExpertRoute::Fixed`] bucket
 /// gets [`ExpertBlocking::NONE`], and so does every bucket unless `on`
 /// (`kernels.cpu.moe_blocking`).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the cache sizes, the bank's dtype, activation kind, width and token bytes, each expert's token count and pack, the blocking switch and the token tile"
+)]
 pub fn stage_blocking<const CAPPED: bool>(
     tiling: &Tiling,
     dt: DType,
@@ -247,7 +265,10 @@ fn decode_once_rows<'w, K: crate::kernels::rows::RowDots>(
 /// unblocked), and the rows past the last full group on the per-row kernel (`dot_col`) as
 /// unblocked; the decode-once route runs every row through [`decode_once_rows`].
 #[cfg(target_arch = "x86_64")]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the route, the bank's bytes, dtype and shape, the activations, pack, blocking and tile, the output rows and buffer, and the tail rows' kernel"
+)]
 fn super_blocked<const CAPPED: bool>(
     route: ExpertRoute,
     wbytes: &[u8],
@@ -382,8 +403,17 @@ pub fn with_block_scratch<R>(n: usize, f: impl FnOnce(&mut [f32]) -> R) -> R {
 /// call's, whose per-token result does not depend on which tokens share the call, so the
 /// blocking changes no bits. The packed routes run `tile` tokens a pass over a group, which
 /// changes no bits either.
-#[allow(clippy::too_many_arguments)]
-#[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the bank's bytes, dtype and shape, the activations, pack, blocking and tile, and the output rows and buffer"
+)]
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    expect(
+        unused_variables,
+        reason = "the packed and decode-once routes that read these are x86-64 only"
+    )
+)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn expert_gemm_range<const CAPPED: bool>(
     wbytes: &[u8],

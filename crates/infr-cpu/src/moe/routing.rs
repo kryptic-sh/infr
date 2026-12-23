@@ -15,7 +15,10 @@ use infr_core::tensor::DType;
 /// `[prof-moe]` stage times start at stage A and leave the router out.
 /// `Op::MoeFfn` and `Op::MoeRoute` both route on these, so the two cannot select differently.
 /// `tile` is the packed GEMM's token tile for the router weight, where it takes that route.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pool, the router weight's bytes, dtype and width, the expert count, the inputs and their min corrections, the row count, the int8 switch and the token tile"
+)]
 pub fn router_logits<const CAPPED: bool>(
     pool: &SpinPool,
     rbytes: &[u8],
@@ -144,6 +147,10 @@ pub fn selection_scores(
         let ng_used = n_expert_groups_used as usize;
         // Compute per-group score: sum of top-2 within each group.
         let mut gscores = vec![f32::NEG_INFINITY; ng];
+        #[expect(
+            clippy::needless_range_loop,
+            reason = "`g` also places the group's experts in `sel_probs`"
+        )]
         for g in 0..ng {
             let base = g * n_exp_per_group;
             let mut best = [f32::NEG_INFINITY; 2];

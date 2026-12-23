@@ -7,7 +7,6 @@
 //! norm weights are dequant-cached; the model writes (KV / conv / recurrent state, per-step IO) use
 //! small owned buffers. It exists to (a) run every model without a GPU and (b) serve as the oracle
 //! the GPU backends are validated against.
-#![allow(clippy::needless_range_loop)]
 
 mod attn_emu;
 mod attn_kv;
@@ -168,7 +167,10 @@ pub struct CpuBackend {
     /// its `block_q4_Kx8` repack once at LOAD; this pays it once per (expert, session) instead
     /// of once per CALL. Byte-budgeted (`kernels.cpu.repack_mib`, default 4096 MiB): over budget,
     /// packs are built transient and not inserted. The `usize` is the current cached-bytes total.
-    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_arch = "x86_64"),
+        expect(dead_code, reason = "only the x86-64 VNNI route fills the cache")
+    )]
     repack_cache: Mutex<RepackCacheState>,
     /// Persistent spin-pool for the op interpreter's parallel loops (see `pool.rs`, threadpool
     /// restructure phase 2). Built on first use so backends constructed for tests/tiny work
@@ -473,7 +475,13 @@ impl CpuBackend {
 
     /// The repack cache's byte budget (`kernels.cpu.repack_mib`, MiB → bytes), read by
     /// [`Self::q4k_pack_for`].
-    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_arch = "x86_64"),
+        allow(
+            dead_code,
+            reason = "only the x86-64 pack cache reads the budget in the library; a test reads it everywhere"
+        )
+    )]
     pub(crate) fn repack_budget_bytes(&self) -> usize {
         self.cfg.kernels.cpu.repack_mib * 1024 * 1024
     }

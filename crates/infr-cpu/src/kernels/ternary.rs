@@ -232,6 +232,10 @@ fn vec_dot_i8_blocks_q8x32<const QK: usize>(
     let (nb, subs) = (in_f / QK, QK / 32);
     for (q8, o) in q8s.iter().zip(out.iter_mut()) {
         let mut sumf = 0f32;
+        #[expect(
+            clippy::needless_range_loop,
+            reason = "`b` also numbers the block's sub-blocks in the activation"
+        )]
         for b in 0..nb {
             let mut sumi = 0f32;
             for sub in 0..subs {
@@ -427,6 +431,10 @@ pub(super) unsafe fn vec_dot_q2_0_batch_avx2<const QK: usize>(
     let (flat, d_arr) = q2_0_expand_codes::<QK>(row, nb);
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
+        #[expect(
+            clippy::needless_range_loop,
+            reason = "`b` also numbers the block's sub-blocks in the activation"
+        )]
         for b in 0..nb {
             let d = d_arr[b];
             for sub in 0..subs {
@@ -472,6 +480,10 @@ pub(super) unsafe fn vec_dot_q2_0_batch_vnni<const QK: usize>(
     let (flat, d_arr) = q2_0_expand_codes::<QK>(row, nb);
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
+        #[expect(
+            clippy::needless_range_loop,
+            reason = "`b` also numbers the block's sub-blocks in the activation"
+        )]
         for b in 0..nb {
             let d = d_arr[b];
             for pair in 0..subs / 2 {

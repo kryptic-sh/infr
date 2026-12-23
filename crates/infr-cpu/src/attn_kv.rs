@@ -146,7 +146,10 @@ impl CompRows {
 ///
 /// An f16 or f32 cache converts row by row; any other dtype converts its prefix up to the last
 /// kept row, as [`kv_prefix_f32`] does for the raw cache, the slots then naming every row.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pool and recycler, the cache's bytes, dtype and row width, the key bias, the query rows and their position, and the segment"
+)]
 pub fn comp_rows(
     pool: &SpinPool,
     rc: &mut Recycler,

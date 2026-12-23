@@ -515,6 +515,10 @@ impl CpuBackend {
                     for i in 0..hd {
                         orow[b + i] = xr[b + i] * s * ws[i];
                     }
+                    #[expect(
+                        clippy::needless_range_loop,
+                        reason = "`p` also picks the second element of the rotated pair, `p + hf`"
+                    )]
                     for p in 0..hf {
                         let (i0, i1) = (p, p + hf);
                         let (c, sn) = cs[p];

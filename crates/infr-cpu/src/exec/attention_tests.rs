@@ -195,7 +195,6 @@ enum KvShare {
 
 /// One `Op::Attention` of `rows` query rows at `pos` over caches of `kdt` and `vdt` holding
 /// `cap_rows` rows (the ring a sliding window recycles when that is below the keys read).
-#[allow(clippy::too_many_arguments)]
 fn run_attention_kv(
     be: &CpuBackend,
     (rows, pos): (usize, usize),
@@ -285,7 +284,10 @@ fn run_attention_kv(
 fn attention_reads_kv_in_place_bitwise_like_the_widened_copy() {
     use DType::{F16, F32, Q8_0};
     // (rows, pos), (n_head, n_kv, head_dim), (K dtype, V dtype), ring rows, window
-    #[allow(clippy::type_complexity)]
+    #[expect(
+        clippy::type_complexity,
+        reason = "one literal table of cases, its columns named above"
+    )]
     let cases: Vec<(
         (usize, usize),
         (usize, usize, usize),

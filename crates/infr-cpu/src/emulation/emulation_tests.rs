@@ -1437,6 +1437,10 @@ fn min_term_against_the_kernel(dt: DType, w: &[u8], in_f: usize) -> (f64, f64) {
         let [d, dmin] = infr_gguf::dequant::factor_block(dt, blk, &mut codes, &mut scm);
         for (run, sm) in scm.chunks(2).enumerate() {
             let scale = f64::from(d.to_f32() * f32::from(sm[0]));
+            #[expect(
+                clippy::needless_range_loop,
+                reason = "`e` also places the element in the whole row"
+            )]
             for e in run * 16..run * 16 + 16 {
                 let i = b * qpb + e;
                 let a = f64::from(q.dact[i / 32]) * f64::from(q.codes[i]);

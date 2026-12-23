@@ -14,10 +14,10 @@ fn build_q2k_wc(nb: usize, d: f32, seed: u64) -> Vec<u8> {
     let mut s = seed;
     for b in 0..nb {
         let blk = &mut w[b * 84..b * 84 + 84];
-        for is in 0..16usize {
+        for scale_min in &mut blk[..16] {
             let scale = 2 + 2 * ((lcg(&mut s) >> 40) % 2); // {2, 4}
             let minv = scale * 3 / 2; // {3, 6} = 1.5·scale → zero-mean weight
-            blk[is] = (scale | (minv << 4)) as u8;
+            *scale_min = (scale | (minv << 4)) as u8;
         }
         // qs[16..80] stays random → codes 0..3.
         put_f16(&mut blk[80..82], d); // d

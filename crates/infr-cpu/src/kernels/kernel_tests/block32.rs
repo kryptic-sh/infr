@@ -339,6 +339,10 @@ fn q5_1_codes_over_15(w: &[u8], nb: usize) -> usize {
         let blk = &w[k * 24..k * 24 + 24];
         let qh = u32::from_le_bytes(blk[4..8].try_into().unwrap());
         let qs = &blk[8..24];
+        #[expect(
+            clippy::needless_range_loop,
+            reason = "`j` is also the element's bit position in `qh`"
+        )]
         for j in 0..16 {
             let xh0 = ((qh >> j) << 4) & 0x10;
             let xh1 = (qh >> (j + 12)) & 0x10;

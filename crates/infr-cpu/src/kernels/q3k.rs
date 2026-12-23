@@ -227,7 +227,6 @@ pub(super) unsafe fn vec_dot_q3k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f
 /// the per-16 signed `(sc6−32)` scale and the super-block `d`. Traversal (and the `m` bit-plane
 /// advance — once per `_j`, 8 planes total) matches `dequant_block(DType::Q3K)` exactly.
 #[cfg(target_arch = "x86_64")]
-#[allow(clippy::type_complexity)]
 fn q3k_decode_row(row: &[u8], nb: usize) -> (Vec<f32>, Vec<i32>, Vec<u8>) {
     let mut d_arr = vec![0f32; nb];
     let mut sc_arr = vec![0i32; nb * 16];

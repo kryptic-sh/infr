@@ -257,22 +257,8 @@ pub async fn completions_handler(
     params.tenant = request_tenant(&state.cfg, &headers);
 
     let entry = state.route(&req.model);
-    // `logit_bias` ids depend on the model, so they are checked only once it is known — the same
-    // check the chat route makes, and for the same reason: the ids are the model's vocabulary.
-    if let (false, Some(engine)) = (params.logit_bias.is_empty(), &entry.engine) {
-        if let Err(e) = params.check_vocab(engine.vocab_size()) {
-            return param_error(Some(e.param), e.message);
-        }
-    }
-    if params.logprobs {
-        if let Some(engine) = &entry.engine {
-            if !engine.supports_logprobs() {
-                return param_error(
-                    Some("logprobs"),
-                    "logprobs: returning log probabilities is not supported by this backend".into(),
-                );
-            }
-        }
+    if let Err(e) = check_against_model(&params, &entry) {
+        return param_error(Some(e.param), e.message);
     }
     let ctx = ReqCtx {
         id: next_req_id(),

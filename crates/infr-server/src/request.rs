@@ -622,6 +622,27 @@ fn parse_repeat_last_n(v: Option<&serde_json::Value>) -> Result<Option<usize>, P
     })
 }
 
+/// The checks that need the routed model, one rule for both generation routes: whether its
+/// backend reports log probabilities, then whether `logit_bias` names ids in its vocabulary. With
+/// no engine (a headless state) they pass, and the request is answered `500` further on.
+pub fn check_against_model(params: &GenParams, entry: &ModelEntry) -> Result<(), ParamError> {
+    let Some(engine) = &entry.engine else {
+        return Ok(());
+    };
+    if params.logprobs && !engine.supports_logprobs() {
+        return Err(ParamError {
+            param: "logprobs",
+            message: "logprobs: returning log probabilities is not supported by this backend"
+                .into(),
+        });
+    }
+    // Asked only of a request that carries a bias.
+    if !params.logit_bias.is_empty() {
+        params.check_vocab(engine.vocab_size())?;
+    }
+    Ok(())
+}
+
 /// An integer count field (`n`, `top_logprobs`, `repeat_last_n`): absent or `null` is `None`,
 /// and a whole number is that integer — `1.0` reads as `1`, as OpenAI's own validation reads it.
 /// Anything else is a 400 naming `param`, where typing the field as an integer made it a

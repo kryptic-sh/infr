@@ -97,8 +97,8 @@ use limits::{clamp_max_tokens, max_body_bytes, max_reply_tokens, request_timeout
 use limits::{DEFAULT_MAX_REPLY_TOKENS, MAX_SSE_KEEPALIVE};
 use oai::{dto_to_engine, make_id, tool_call_id, unix_ts, CHAT_INPUT};
 use request::{
-    minus_one_is_unset, tool_choice_str, validate_tool_choice, validate_tools, whole_number,
-    whole_or_absent, MAX_TOP_LOGPROBS,
+    check_against_model, minus_one_is_unset, tool_choice_str, validate_tool_choice, validate_tools,
+    whole_number, whole_or_absent, MAX_TOP_LOGPROBS,
 };
 use runner::{prepare_bounded, run_streamed, run_unary, ReqCtx, RequestDeadline};
 pub use state::AppState;

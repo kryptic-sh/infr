@@ -794,3 +794,19 @@ fn whole_number_floats_read_as_integers_here_too() {
         (Some(7), Some(5), Some(40))
     );
 }
+
+/// A request wrong in both of the ways that depend on the model is refused for the same one on
+/// both routes.
+#[tokio::test]
+async fn both_routes_refuse_logprobs_before_logit_bias() {
+    let wrong = r#""logprobs":true,"logit_bias":{"1000":1}"#;
+    let (status, text) = post(&format!(r#"{{"model":"m","prompt":"hi",{wrong}}}"#)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let chat = format!(r#"{{"model":"m","messages":[{{"role":"user","content":"hi"}}],{wrong}}}"#);
+    let resp = crate::tests::post_chat(router(), &chat).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let chat = crate::tests::body_json(resp).await;
+    assert_eq!(chat["error"]["param"], "logprobs");
+    let text: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(text["error"]["param"], "logprobs");
+}

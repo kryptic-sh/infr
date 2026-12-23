@@ -28,22 +28,8 @@ pub async fn chat_completions_handler(
     // The response `model` field echoes the entry ACTUALLY served, not the raw request string, so a
     // client that omitted/mis-named the model sees which one answered.
     let entry = state.route(&req.model);
-    if params.logprobs {
-        if let Some(engine) = &entry.engine {
-            if !engine.supports_logprobs() {
-                return param_error(
-                    Some("logprobs"),
-                    "logprobs: returning log probabilities is not supported by this backend".into(),
-                );
-            }
-        }
-    }
-    // `logit_bias` ids depend on the model, so they are checked only once it is known, and only
-    // when there are any. No engine (a headless state) answers 500 further on, whatever the ids.
-    if let (false, Some(engine)) = (params.logit_bias.is_empty(), &entry.engine) {
-        if let Err(e) = params.check_vocab(engine.vocab_size()) {
-            return param_error(Some(e.param), e.message);
-        }
+    if let Err(e) = check_against_model(&params, &entry) {
+        return param_error(Some(e.param), e.message);
     }
     let model_id = entry.id.to_string();
     let ctx = ReqCtx {

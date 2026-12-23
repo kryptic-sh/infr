@@ -283,6 +283,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`/v1/completions` names `logprobs` in the `400` for a request whose
+  `logprobs` and `logit_bias` are both at fault**, as the chat route does; it
+  named `logit_bias`.
 - **On Windows no program can open a model's weight files for writing while infr
   has them open**, so a tool that rewrites a model in place is refused until
   infr lets go. Renaming a new file over one, as `infr pull` does, still works.

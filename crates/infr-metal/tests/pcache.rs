@@ -115,11 +115,11 @@ fn ms(d: Duration) -> f64 {
 ///
 /// This is half the point of the test. Nobody on this project can run Metal, so the only durable
 /// record of what the pipeline cache buys is what the macOS CI log says — which is why the job
-/// passes `--nocapture`. The split matters more than the totals: The archive caches the BACK end (AIR → GPU
-/// ISA, one compile per PSO) and cannot cache the FRONT end (MSL → AIR over the whole source),
-/// because `MTLLibrary` has no serialize API. If the front end is what dominates a warm launch,
-/// then the next lever is a build-time `.metallib`, not anything about this cache — and the log
-/// should say so rather than leave the next person to re-derive it.
+/// passes `--nocapture`. The split matters more than the totals: the archive caches the BACK end
+/// (AIR → GPU ISA, one compile per PSO) and cannot cache the FRONT end (MSL → AIR over the whole
+/// source), because `MTLLibrary` has no serialize API. If the front end is what dominates a warm
+/// launch, then the next lever is a build-time `.metallib`, not anything about this cache — and
+/// the log should say so rather than leave the next person to re-derive it.
 fn report(blob: &std::path::Path, cold: &PipelineCacheStats, warm: &PipelineCacheStats) {
     let blob_kib = std::fs::metadata(blob).map_or(0, |m| m.len()) as f64 / 1024.0;
     let row = |label: &str, c: String, w: String| eprintln!("│ {label:<30} {c:>14} {w:>14}");
@@ -428,8 +428,9 @@ fn pipelines_round_trip_through_the_persisted_binary_archive() {
         &junk_out,
     );
 
-    // ── 5. TURNED OFF. No archive object, no file touched, identical results — plain pipeline creation,
-    //      and therefore the REFERENCE every archive-backed pipeline is measured against.
+    // ── 5. TURNED OFF. No archive object, no file touched, identical results — plain pipeline
+    //      creation, and therefore the REFERENCE every archive-backed pipeline is measured
+    //      against.
     let before = std::fs::read(&blob).unwrap();
     let mut off = Config::default();
     off.kernels.metal.pipeline_cache = false;

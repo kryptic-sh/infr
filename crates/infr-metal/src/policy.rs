@@ -1,5 +1,6 @@
-//! The pure selection and refusal logic the executor calls, free of Metal types so it also builds and is tested
-//! off macOS: `tests/policy.rs` includes this file by path, which is how a Linux run checks it.
+//! The pure selection and refusal logic the executor calls, free of Metal types so it also builds
+//! and is tested off macOS: `tests/policy.rs` includes this file by path, which is how a Linux run
+//! checks it.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

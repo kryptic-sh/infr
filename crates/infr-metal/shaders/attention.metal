@@ -344,8 +344,8 @@ ATTNSPLIT_KERNEL(attnsplit32_f16kv, half, 32u, 128u)
 // identical split-KV structure (NSG simdgroups per (query, head), merged through threadgroup
 // memory) — see ATTNSPLIT_KERNEL's doc for the shape rationale.
 // UNVERIFIED: ported from the Vulkan `attn_partial.comp` canvas branch (`attn_kv_split`'s
-// `canvas_lo` push field, `adapter/lower/attention/record.rs`) — Metal is Phase D's blind backend
-// for this mask, never run on hardware; CPU + Vulkan remain the validated references.
+// `canvas_lo` push field, `adapter/lower/attention/record.rs`) without a Mac: the
+// `attention_canvas_*` parity tests are what compares it with the CPU reference.
 #define ATTNSPLIT_CANVAS_KERNEL(NAME, KVT, NSG, MAXHD)                                             \
 kernel void NAME(device const float* q   [[buffer(0)]],                                           \
                  device const KVT*   k   [[buffer(1)]],                                           \

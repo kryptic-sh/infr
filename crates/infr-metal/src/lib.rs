@@ -12,14 +12,15 @@
 //! To avoid a CPU↔GPU round-trip per op, graph tensors stay *resident on the device*: a per-forward
 //! executor (`exec::Resident`) tracks whether each tensor's current value is on the host or the
 //! device, encodes consecutive GPU ops into a single command buffer (Metal hazard-tracks the
-//! barriers), and only syncs to the host at a host-side op or the final write-back. Quantized
-//! `Op::Linear` weights are kept in the compact factored form (`dequant_factored`: bit-packed
-//! 4/6/8-bit codes + one i16 `(sc, m)` per 16 elems + one f16 `(d, dmin)` per quant block) and
-//! decoded inline by the `linear_quik*` kernels, so the kernels stay format-agnostic and never blow
-//! a quant weight up to f32. `INFR_PROF_OPS=1` prints a per-op / GPU-wall breakdown on drop;
-//! `=2` isolates per-op GPU wall by flushing after each op (distorts totals); `=3` samples
-//! stage-boundary GPU timestamps per op inside ONE command buffer — true in-context per-op GPU
-//! time (the decode tape is disabled so every token's ops are walked and attributed).
+//! barriers), and only syncs to the host at a host-side op or the final write-back. A quantized
+//! `Op::Linear` weight whose format has a native kernel (`exec`'s `NATIVE_QUANT_KERNELS`) is read
+//! from the bound GGUF blocks as they are; any other is kept in a compact factored form
+//! (`dequant_factored`) that the `linear_quik*` kernels decode inline. Neither blows a quant weight
+//! up to f32. `prof.ops` (`INFR_PROF_OPS`) prints a per-op / GPU-wall breakdown on drop;
+//! `prof.metal_device_time=flush` isolates per-op GPU wall by flushing after each op (distorts
+//! totals), and `=counters` samples stage-boundary GPU timestamps per op inside ONE command
+//! buffer, the in-context per-op GPU time (the decode tape is disabled so every token's ops are
+//! walked and attributed).
 //!
 //! Not bit-for-bit identical to the CPU everywhere: quantized `Op::Linear` reconstructs the exact
 //! `dequant` value but dots in f32, whereas the CPU path quantizes the *activation* to Q8 and uses
@@ -140,16 +141,13 @@ pub struct MetalBackend {
     /// Dequantized-weight cache: bound weight buffer → device f32 buffer. Weights are bound the
     /// same every step, so a quantized weight is dequantized once and reused.
     ///
-    /// Keyed on the buffer's IDENTITY, not its address (see [`idcache`]): this used to be a
-    /// `HashMap<contents() as usize, _>`, and a released `MTLBuffer`'s `contents()` pointer comes
-    /// straight back out of Metal's allocator for the next allocation — so any backend that saw a
-    /// weight buffer freed and a DIFFERENT weight land on its address was served the first
-    /// weight's dequant. Silently wrong weights, no error anywhere.
+    /// Keyed on the buffer's IDENTITY, not its address (see [`idcache`]): a released
+    /// `MTLBuffer`'s `contents()` pointer comes straight back out of Metal's allocator for the next
+    /// allocation, so an address key would serve one weight's dequant for another, silently.
     weight_cache: std::sync::Mutex<IdCache<std::sync::Arc<MtlBuffer>>>,
-    /// Native-quant weight cache (same keying and lifetime as `weight_cache`): a quantized weight
-    /// kept in its compact factored form — bit-packed 4/6/8-bit codes + i16 (sc, m) per 16 elems +
-    /// f16 (d, dmin) per quant block — that the `linear_quik*` kernels decode inline. ~6-8 bpw vs
-    /// f32's 32, and reconstructs the exact same value.
+    /// Quantized-weight cache (same keying and lifetime as `weight_cache`): what a `Linear` kernel
+    /// binds for a quantized weight (see `exec::QuiWeight`), the bound buffer itself where the
+    /// format has a native kernel and its factored form otherwise.
     qui_cache: std::sync::Mutex<IdCache<std::sync::Arc<exec::QuiWeight>>>,
     /// Active weight-load progress bar (see [`Backend::weight_progress`]): every
     /// `BufferUsage::Weights`/`HostWeights` allocation advances it (the funnel lives in `alloc`,
@@ -251,7 +249,8 @@ impl MetalBackend {
                     .find(|cs| cs.name() == "timestamp");
                 if set.is_none() {
                     tracing::warn!(
-                        "[infr-metal] PROFILE=3: no timestamp counter set — falling back"
+                        "[infr-metal] prof.metal_device_time=counters: no timestamp counter set \
+                         — falling back"
                     );
                 }
                 set
@@ -273,9 +272,7 @@ impl MetalBackend {
             weight_cache: std::sync::Mutex::new(IdCache::default()),
             qui_cache: std::sync::Mutex::new(IdCache::default()),
             weight_pb: std::sync::Arc::new(std::sync::Mutex::new(None)),
-            // The one cross-backend knob (`prof.ops` / `INFR_PROF_OPS`). This backend used to
-            // answer only to `INFR_METAL_PROFILE`, so the cross-backend profiling command line
-            // silently did nothing here.
+            // The cross-backend knob, so that one profiling command line works on every backend.
             profiling: cfg.prof.ops,
             flush_per_op: cfg.prof.metal_flush_per_op(),
             counter_set,
@@ -550,12 +547,8 @@ impl Backend for MetalBackend {
         infr_core::graph::check_norm_weights_f32(graph)
             .map_err(|e| be(format!("metal backend: {e}")))?;
         // Invalidate any recorded decode-replay tape: it belongs to the PREVIOUSLY compiled
-        // plan. Its fingerprint used to hash bound-buffer addresses, which COLLIDED across
-        // independent compile+execute calls once the allocator reused a freed buffer's address,
-        // replaying a structurally-stale tape (observed: the MTP head forward, which recompiles a
-        // decode-shaped graph every draft step with fresh IO buffers, intermittently got a
-        // garbage/zeroed replay of an earlier forward); it hashes allocation uids now, and
-        // clearing here still keeps a tape from outliving its plan. The seam's decode
+        // plan. Its fingerprint hashes allocation uids, so another graph's buffers cannot match it,
+        // and clearing here keeps a tape from outliving its plan. The seam's decode
         // loop — the ONLY intended replay user — compiles its plan ONCE and executes it per
         // token, so its tape survives and still replays; anything that recompiles gets a clean
         // slate and records afresh.

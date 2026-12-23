@@ -378,7 +378,8 @@ impl MetalBackend {
         // gated on its pipeline cap — a capped device (CI paravirtual) keeps the per-token path.
         // Counter profiling is per-op analysis: the tape would replay decode tokens without
         // walking ops (only the RECORDED token would ever be attributed — every per-token op
-        // reading would silently be a sample of one), so it is disabled under PROFILE=3.
+        // reading would silently be a sample of one), so `prof.metal_device_time=counters`
+        // disables it.
         if self.replay_capable(g, bindings) {
             let fp = replay_fp(g, bindings);
             if let Some(tape) = self.replay.lock().unwrap().as_ref() {

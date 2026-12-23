@@ -2,15 +2,12 @@
 //!
 //! The Metal backend memoizes work derived from a bound weight buffer's *contents* — the f32
 //! dequant ([`MetalBackend::weight_cache`](crate::MetalBackend)) and the compact factored form
-//! ([`qui_cache`](crate::MetalBackend)). Both used to be keyed on
-//! `MTLBuffer::contents()`, a raw address.
+//! ([`qui_cache`](crate::MetalBackend)).
 //!
 //! **An address is not an identity.** Releasing an `MTLBuffer` returns its pages to Metal's
 //! allocator and a later `newBuffer` hands the same `contents()` pointer back for entirely
 //! different bytes, so an address-keyed entry is served for a weight it was never computed from —
-//! silently wrong weights, no error anywhere. (This backend has already been bitten by exactly that
-//! recycling: see the `Backend::compile` note about the decode-replay tape's
-//! bound-buffer-address fingerprint colliding across the MTP head's per-draft-step recompiles.)
+//! silently wrong weights, no error anywhere.
 //!
 //! So every allocation is stamped with a [`next_buffer_uid`] serial that is process-unique and
 //! never reused, and a cache hit is served only when the stored uid matches the bound buffer's.

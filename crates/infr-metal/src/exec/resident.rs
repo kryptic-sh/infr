@@ -311,7 +311,8 @@ impl MetalBackend {
         Ok(())
     }
 
-    /// Fetch a dequantized weight as a device f32 buffer, cached by bound-buffer address.
+    /// Fetch a dequantized weight as a device f32 buffer, cached by the bound buffer's identity
+    /// (`BufId`), not its address.
     ///
     /// GUARDED against silent OOM corruption: this cache stores the weight at 4 bytes/element,
     /// ballooning a quant tensor 4-8x. A Linear reaches it only for an F16/BF16/F32 weight whose
@@ -377,13 +378,12 @@ impl MetalBackend {
         Ok(buf)
     }
 
-    /// Build (or fetch from cache) a quantized weight in on-device form. Q4_K and Q6_K — the
-    /// formats real checkpoints ship — have NATIVE kernels that decode the raw GGUF block bytes,
-    /// so the bound weight buffer is used as-is: no host repack, no extra residency, and the
-    /// weight stream stays at the format's true size (~4.5 / ~6.6 bpw vs the factored form's
-    /// ~6.1 / ~8.1). Everything else goes through the factored form (`dequant_factored`), codes
-    /// bit-packed to the narrowest width the format's max code fits. Decode GEMV is bound on the
-    /// weight byte stream, so every bit shaved here is throughput.
+    /// Build (or fetch from cache) a quantized weight in on-device form. A format with a native
+    /// kernel (`NATIVE_QUANT_KERNELS`) binds the weight buffer as it is, its raw GGUF blocks: no
+    /// host repack, no extra residency, and the weight stream stays at the format's true size.
+    /// Every other one goes through the factored form (`dequant_factored`), codes bit-packed to
+    /// the narrowest width the format's max code fits. Decode GEMV is bound on the weight byte
+    /// stream, so every bit shaved here is throughput.
     pub(super) fn weight_qui(
         &self,
         id: TensorId,
@@ -400,11 +400,11 @@ impl MetalBackend {
         if let Some(w) = self.qui_cache.lock().unwrap().get(key) {
             return Ok(w.clone());
         }
-        // INFR_METAL_KQUANT_NATIVE=0 routes the non-Q4_K/Q6_K K-quants (Q5_K/Q2_K/Q3_K) back
-        // through the factored quik path (A/B + escape hatch). Q5_K reuses Q4_K's cheap 6-bit scale
-        // extraction; Q2_K is affine (per-16 4-bit scale+min) and Q3_K is signed (per-16 6-bit
-        // aux-shuffled scale + hmask high bit) — all decode the raw GGUF block so the narrower
-        // stream (2.5 / 3.44 bpw) is what the decode GEMV is bound on, no host repack.
+        // `kernels.metal.kquant_native` off routes the K-quants that `NATIVE_QUANT_KERNELS` gates
+        // on it back through the factored quik path (A/B + escape hatch). Q5_K reuses Q4_K's cheap
+        // 6-bit scale extraction; Q2_K is affine (per-16 4-bit scale+min) and Q3_K is signed
+        // (per-16 6-bit aux-shuffled scale + hmask high bit) — all decode the raw GGUF block so the
+        // narrower stream (2.5 / 3.44 bpw) is what the decode GEMV is bound on, no host repack.
         let kq_native = self.metal().kquant_native;
         let native_kern = native_quant_kernel(g.desc(id).dtype, kq_native);
         if let Some(kern) = native_kern {

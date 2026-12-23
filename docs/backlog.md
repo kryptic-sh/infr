@@ -10634,8 +10634,8 @@ were open" (item 6).
   multiply the MLA score scale instead of running an `Op::AttnTemp` dispatch,
   saving one dispatch per layer per token. Not measured.
 - **Tensor parallelism refuses `Op::AttnTemp`** through the catch-all arm of
-  `TensorParallelBackend`'s lowering in `infr-vulkan/src/tp.rs`. The op is a
-  per-row scale, so a sharded input only needs its `n` divided by the world. A
+  `TensorParallelBackend`'s lowering in `infr-vulkan/src/tp/lower.rs`. The op is
+  a per-row scale, so a sharded input only needs its `n` divided by the world. A
   Mistral-Large-3 run under `INFR_TENSOR_PARALLEL` is refused before any
   lowering, as it was before this slice, by `dense_multi_gpu_guard` (it is MoE);
   a dense `deepseek2` file with a temperature (none is known) would now be
@@ -13683,7 +13683,7 @@ Every `intel-xe-lp-anv-integrated-*` row in
 `crates/infr-vulkan/src/tuning/table.toml` matches
 `{ vendor = "intel", arch = "IntelXe1", driver = "INTEL_OPEN_SOURCE_MESA", integrated = true }`,
 while each cites evidence from one device, the RPL-U iGPU at PCI `0xa721` (this
-laptop's i7-1355U; its EU count is not recorded in the repo). `caps.rs`
+laptop's i7-1355U; its EU count is not recorded in the repo). `caps/arch.rs`
 `device_architecture` returns `IntelXe1` for any Intel device with
 `subgroup_min == 8` and an accelerated packed dot, so by that rule (inferred,
 not checked against real probes) Tiger Lake, Alder Lake (including Alder Lake-N)

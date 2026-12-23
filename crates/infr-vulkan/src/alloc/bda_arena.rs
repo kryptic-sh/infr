@@ -197,7 +197,7 @@ impl VulkanBackend {
 
     /// Test-support hook: sub-allocate a resident-BDA weight tensor via `Self::bda_weight_alloc`
     /// directly — the same "construct the arena alloc directly" approach
-    /// `resident_bda_weight_arena_roundtrip` (this module's own `#[cfg(test)]`) uses, exposed as
+    /// `resident_bda_weight_arena_roundtrip` (in `lib_tests/buffer.rs`) uses, exposed as
     /// `pub` so an external `tests/*.rs` integration binary (which only links the crate's public
     /// API, never its private items) can build a buffer whose `device_addr()` reports `Some` and
     /// drive dispatch routing on it. Boxed as `Box<dyn Buffer>` since `VkBuffer` itself is

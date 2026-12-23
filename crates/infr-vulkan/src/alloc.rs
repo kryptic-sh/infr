@@ -508,9 +508,10 @@ impl VulkanBackend {
             }
             return Ok(buf);
         }
-        // KV cache: part of the u64/BDA migration (issue #74). The `*_bda` attention kernels and
-        // the KV stores address these buffers by `own_addr`; a dispatch that does not still binds
-        // them through `vkb`. Unlike `Weights`, this is deliberately NOT an arena sub-allocation:
+        // KV cache (issue #74): these buffers carry `own_addr`. Most kernels that store, read or
+        // dequantize KV go by it, binding the buffer only for barrier tracking; the TurboQuant
+        // pair, the f16-to-f16 copy and builds with no `_bda` twin (`attn_kv_sinks`) go by the
+        // binding. Unlike `Weights`, this is deliberately NOT an arena sub-allocation:
         // each `kbufs[l]`/`vbufs[l]` (and its fork/checkpoint/MTP-draft twins) stays its OWN
         // buffer object via the ordinary `make_buf_ex` path — the per-layer/per-side structure is
         // unchanged, it just gains `SHADER_DEVICE_ADDRESS` usage + an `own_addr`.

@@ -52,7 +52,7 @@ pub(super) fn coopmat_gemm(
         // fp8 (E4M3) cooperative-matrix (WMMA) prefill GEMM — Q8_0 only
         // (crates/infr-vulkan/shaders/native_gemm_f8cm_q8_0.comp). `caps.f8_coopmat` is
         // hardware enumeration only (RDNA4/Navi44 confirmed, see `coopmat_f8` in
-        // init/capabilities.rs); this dispatch ALSO requires `gemm_f8cm.enabled = true`
+        // init/coopmat.rs); this dispatch ALSO requires `gemm_f8cm.enabled = true`
         // (default off) because — unlike `i8cm_ok` below — this kernel hasn't been run/measured
         // on real fp8-coopmat hardware at all yet (this dev box has none), so the opt-in stays
         // until an RDNA4 pass validates correctness. Checked AHEAD of `i8cm_ok`: both are
@@ -84,7 +84,7 @@ pub(super) fn coopmat_gemm(
         // `native_gemm_warp_bf16` (the f16-operand path below) already uses; only the
         // coopmat A/B operand type differs, so it should match that kernel's speed while
         // keeping bf16's full exponent range. `caps.bf16_coopmat` is hardware enumeration only
-        // (RDNA4/Navi44 confirmed, see `coopmat_bf16` in init/capabilities.rs); this dispatch
+        // (RDNA4/Navi44 confirmed, see `coopmat_bf16` in init/coopmat.rs); this dispatch
         // ALSO requires `gemm_bf16cm.enabled = true` (default off) because this variant hasn't
         // been run/measured on real bf16-coopmat hardware at all yet (this dev box has none),
         // so the opt-in stays until an RDNA4 pass validates correctness. Default behavior

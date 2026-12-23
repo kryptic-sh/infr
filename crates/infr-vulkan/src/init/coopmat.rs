@@ -186,17 +186,16 @@ pub(super) fn select_coopmat_sub_tiers(
     // (GL_EXT_bfloat16), so the tier needs the extension AND `shaderBFloat16CooperativeMatrix`
     // enabled on the device, not just a bf16 config in the enumeration.
     .filter(|_| has_bf16_ext && post_ash.bf16_coopmat);
-    // i8 coopmat: configs with SINT8 A AND B operands and a SINT32 result, 16x16x16 only (the
-    // shape every int8 coopmat shader here uses) — same discipline as `coopmat_f16`'s shape
-    // selection in `probe_support`. DETECTION ONLY (see the `coopmat_i8` doc comment on
-    // `Capabilities`): the
+    // i8 coopmat: configs with SINT8 A AND B operands and a SINT32 result, 16x16x16 only (the shape
+    // every int8 coopmat shader here uses) — same discipline as `coopmat_f16`'s shape selection in
+    // `probe_support`. DETECTION ONLY (see the `coopmat_i8` doc comment on `Capabilities`): the
     // standalone `coopmat_int8_test` harness confirmed this exact config (SINT8xSINT8->SINT32,
-    // subgroup-pinned 32, A RowMajor/B ColumnMajor) dispatches correctly on this driver, but
-    // int8 coopmat hung an OLDER Mesa (commit ad82a77) despite enumerating fine there too — so
-    // detection alone does NOT make this capability a safe default; the adapter requires
-    // `gemm.i8_coopmat_q8` in addition to `caps.i8_coopmat()`, AND that the accumulator-layout
-    // known-answer probe recognised this driver's layout (`verify_i8_coopmat_layout`), before
-    // ever dispatching the kernel.
+    // subgroup-pinned 32, A RowMajor/B ColumnMajor) dispatches correctly on this driver, but int8
+    // coopmat hung an OLDER Mesa (commit ad82a77) despite enumerating fine there too — so detection
+    // alone does NOT make this capability a safe default; the adapter requires `gemm.i8_coopmat_q8`
+    // in addition to `caps.i8_coopmat()`, AND that the accumulator-layout known-answer probe
+    // recognised this driver's layout (`verify_i8_coopmat_layout`), before ever dispatching the
+    // kernel.
     let i8c = vk::ComponentTypeKHR::SINT8;
     let i32c = vk::ComponentTypeKHR::SINT32;
     let coopmat_i8 = crate::caps::select_coopmat_shape(

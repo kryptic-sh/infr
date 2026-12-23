@@ -3,9 +3,8 @@
 **Status:** in progress; D1 to D3 decided by the owner 2026-12-21 (the
 recommendations). The plan itself is the owner's decision of 2026-12-20, option
 (c) of `docs/backlog.md` `B-INT8-FLOOR-GPU-SPREAD`; it builds what
-`B-EMU-GPU-REDUCTION-ORDERS` describes. S0a and S0b are done, S0c's kernel list
-is recorded and its baseline sweep on Raphael is owed, and S1's kernel side, the
-emulation's int8 arm and the op tap are in the tree.
+`B-EMU-GPU-REDUCTION-ORDERS` describes. S0a to S0c are done, and S1's kernel
+side, the emulation's int8 arm and the op tap are in the tree.
 
 ## Why
 

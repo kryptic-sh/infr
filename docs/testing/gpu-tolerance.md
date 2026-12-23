@@ -778,6 +778,21 @@ This shows that computing the Linears this way did not close the gemma3 cell.
 The emulated Linear does equal the GPU's along gemma3's run on the XTX ("The op
 tap"), so why the first row moved away is unexplained.
 
+**The Raphael baseline** (plan 41 S0c, all of `gpu_seam_tolerance_*` at
+`60907984`, RADV Mesa 26.3.2, 2026-12-23, default tuning): 26 of 26 pass.
+`bonsai2` passed in a rerun; its first run hit the watchdog under other builds'
+load. The shadow gate, which only reports there, has these cells over their
+limits, besides phases it marks as mixed data types (ERNIE, LFM3 and Qwen3.5
+prefills):
+
+| Cell                                 | Config            | Measured  | Limit     |
+| ------------------------------------ | ----------------- | --------- | --------- |
+| ERNIE prompt 0 decode, kl_max        | `gpu`, `gpu-ub32` | 1.9320e-2 | 1.7472e-2 |
+| gemma3 prompt 0 first, kl_max        | `gpu`, `gpu-ub32` | 1.4158e-2 | 1.2146e-2 |
+| gemma3 prompt 0 first, kl_mean       | `gpu`, `gpu-ub32` | 7.3347e-3 | 7.2357e-3 |
+| Qwen3-0.6B prompt 2 decode, kl_max   | `gpu-ub32`        | 1.4136e-2 | 1.3984e-2 |
+| Qwen3.5-0.8B prompt 1 decode, kl_max | `gpu`             | 1.0597e-2 | 1.0000e-2 |
+
 **The Xe1 float `ub32` miss, localised per op** (recorded 2026-12-12, as the
 evidence for reproducing the GPU's reduction orders in the emulated reference;
 the former `B-XE1-UB32-FLOAT-PREFILL`, fixed by the S9 floor): gemma3-1b

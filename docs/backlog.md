@@ -31,7 +31,7 @@ then the biggest speed gaps, then cleanup. A free machine takes its highest
 item; a lower tier does not wait for every item above it.
 
 1. **Unblock:** plan 23's S9 (`intel/tolerance-stack`: the Intel laptop's full
-   accuracy runs are left); then plan 41's S0c and S1.
+   accuracy runs are left); then plan 41's S1.
 2. **Accuracy:** `B-MX550-BONSAI2-UB32-DECODE`.
 3. **Biggest speed gaps:** Bonsai against the fork (`B-BONSAI-GPU-OPT`);
    `B-RADV-RDNA3-FLASH-FEW-ROWS`; `B-F16-GEMV-STRUCTURE` S1; the full float
@@ -67,11 +67,11 @@ checked on infr-linux-intel-xe1-mx550, 64 on any of the AMD GPUs.
 under `docs/perf/devices/` is edited only by its own machine. Rules for sessions
 are in `AGENTS.md`.
 
-- **mxaddict-pc** (orchestrator). Queue, in order: plan 41's S0c on both GPUs,
-  then S1; `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call, 2026-12-20: diagnose
-  the Int8 amplification at ub5 and 32k first, re-propose the row only if a fix
-  holds over the whole spread); `B-F16-GEMV-STRUCTURE` S1 (what is left is the
-  routing in `adapter/linear_route.rs`, which this machine edits from now on);
+- **mxaddict-pc** (orchestrator). Queue, in order: plan 41's S1;
+  `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call, 2026-12-20: diagnose the Int8
+  amplification at ub5 and 32k first, re-propose the row only if a fix holds
+  over the whole spread); `B-F16-GEMV-STRUCTURE` S1 (what is left is the routing
+  in `adapter/linear_route.rs`, which this machine edits from now on);
   `B-DECODE-QUANT-Q8-FUSION`; F16 S2 and S3; a fresh `infr compare --standard`
   baseline on Raphael, whose last sweep is partial, and on the XTX; the RDNA3
   (XTX) `fresh_acc` + fold + few-rows tolerance spread (no entry holds it; what

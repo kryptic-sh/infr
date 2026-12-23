@@ -9,7 +9,7 @@
 //! architecture.
 //!
 //! Per-backend [`ChatModel`] impls live one file per backend (module split): `vulkan` (dense +
-//! qwen35 on the Vulkan seam), `metal` (macOS-only dense + speculative), `cpu` (the CPU/Metal
+//! qwen35 on the Vulkan seam), `metal` (macOS-only dense + speculative), `cpu` (the CPU
 //! reference dense path), `diffusion` (diffusion-gemma). This module keeps the agnostic core:
 //! the trait and the shared REPL. The OpenAI-shaped renderer is in `renderer`.
 

@@ -971,13 +971,14 @@ assumption would have done. Item 7 is still open (backlog).
    NBSP-before-punctuation battery (e.g. `"a \u{00A0}. b"` → llama.cpp
    `[64, 207, 1202, 13, 270]`, broken `infr` `[64, 30683, 13, 270]`).
 
-   **`deepseek-coder` and `deepseek-v3` have no token-id coverage.** Both GGUFs
-   in the local HF cache are `deepseek-llm`, so neither of those lists was
-   exercised against real ids. They are structurally identical (same
-   `build_multi_split_seq`) and byte-identical to the reference, and their chunk
-   boundaries are pinned by the unit test — but that is not the same as having
-   been checked against llama.cpp. Re-open this for either list if a matching
-   GGUF appears.
+   **The `deepseek-v3` list is checked against ids too**, on DeepSeek V4's
+   vocabulary: `tokenizer.ggml.pre == "joyai-llm"` splits with the same list,
+   and `deepseek_v4_tokenizes_as_llama_cpp` compares `infr`'s ids with
+   `llama-tokenize`'s. **`deepseek-coder` has no token-id coverage**: no GGUF of
+   that pre-type was available. It is structurally identical (same
+   `build_multi_split_seq`) and byte-identical to the reference, and its chunk
+   boundaries are pinned by the unit test, which is not the same as having been
+   checked against llama.cpp. Re-open this if a matching GGUF appears.
 
 4. **Shared-expert width when `n_shared_experts > 1`** — ✓ RESOLVED on V2-Lite
    (2 shared experts): see § Stage 1.

@@ -144,18 +144,12 @@ impl std::error::Error for UnsupportedSampling {}
 /// EVERYTHING one in-flight sequence owns that is not its KV cache: its sampling config, its abort
 /// latch, its turn on the GPU, and (for `infr bench`) the ids its decode feeds.
 ///
-/// **This used to be a `thread_local!`** (a `RequestSampling` installed by an RAII `RequestScope`),
-/// which was only sound because one generation owned one thread: `infr serve` serialised ALL
-/// generation behind a single mutex. The moment N sequences make progress concurrently that
-/// invariant dies — a thread-local is per-THREAD, not per-SEQUENCE, so every sequence would read
-/// whichever config was installed last. Request A's temperature would silently apply to request B.
+/// It is per sequence and not a `thread_local!`: several sequences make progress at once, and a
+/// thread-local is per THREAD, so one request's temperature would apply to another's.
 ///
-/// So the state is now EXPLICIT and per-sequence: the scheduler hands each in-flight sequence its
-/// own `RequestCtx`, threaded into `generate_dense_backend` as `ForwardJob::req` and read
-/// nowhere else. `None` (`infr run`, a `bench` run that feeds no decode — a text workload, or a
-/// prefill alone — and every golden) means "inherit the process default", i.e. byte-for-byte the
-/// pre-existing behavior — there is no thread-local left on any
-/// path a decode step can reach.
+/// The scheduler hands each in-flight sequence its own `RequestCtx`, threaded into
+/// `generate_dense_backend` as `ForwardJob::req` and read nowhere else. `None` (`infr run`, a `bench` run that feeds no decode — a text workload, or a
+/// prefill alone — and every golden) means "inherit the process default".
 ///
 /// Shared across threads by `&`: `abort` is an atomic and `gate` is an `Arc`, so the server's
 /// `on_piece` callback can latch a stop-sequence hit on the same `&RequestCtx` the decode loop is

@@ -1,8 +1,7 @@
 //! Finding the model files the unit tests load.
 
 /// Locate the Qwen3-0.6B Q4_K_M GGUF in the HF Hub cache (or `INFR_TEST_MODEL`) for the model-backed
-/// unit tests; `None` → the test self-skips. We use the shared HF cache everywhere now (no bespoke
-/// local model dir).
+/// unit tests; `None` → the test self-skips.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn test_qwen3_06b() -> Option<std::path::PathBuf> {
     if let Ok(p) = std::env::var("INFR_TEST_MODEL") {

@@ -247,7 +247,7 @@ impl<'a> Reference<'a> {
         }
     }
 
-    /// [`emulated_outcome_with`](Self::emulated_outcome_with), its outcome and plan 23 S7 shadow
+    /// [`emulated_outcome_with`](Self::emulated_outcome_with), its outcome and shadow
     /// gate verdict logged under `label` beside `f32_scored`, the f32 reference's score of the
     /// same run: what [`evaluate_with`] does for each run under [`Comparison::emulated`] or
     /// [`GateMode::Emulated`].

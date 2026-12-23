@@ -1,4 +1,4 @@
-//! The emulated reference's runs for one GPU run: the six summation orders the S9 floor takes the
+//! The emulated reference's runs for one GPU run: the summation orders the order floor takes the
 //! spread of, and the run the GPU is scored against.
 //!
 //! The six are the f32 dot's orders, whatever the GPU declared. The scored reference is the

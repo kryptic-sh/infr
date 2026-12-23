@@ -1,4 +1,4 @@
-//! Plan 23 S9: the shadow gate's per-row `kl_max` floor, from the spread of the emulated
+//! The shadow gate's per-row `kl_max` floor, from the spread of the emulated
 //! reference's summation orders and product contractions.
 //!
 //! A GPU accumulates each Linear's dot over K in an order of its own, and its compiler may or may

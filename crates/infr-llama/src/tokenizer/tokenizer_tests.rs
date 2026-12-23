@@ -23,7 +23,7 @@ fn pre_chunks(patterns: &[&str], text: &str) -> Vec<String> {
 /// These constants are transcribed from llama.cpp's `src/llama-vocab.cpp`, and a wrong
 /// character inside a class does not fail to compile, does not error and does not crash — it
 /// silently moves a chunk boundary, which silently changes token ids, which silently changes
-/// the model's output. Two such slips shipped (`docs/backlog.md` B43), and the `deepseek-llm`
+/// the model's output. Two such slips shipped once, and the `deepseek-llm`
 /// table below has rows that go red under each of them:
 ///
 /// * The Hebrew rows catch `DEEPSEEK_LLM_PRE_RES[2]` opening its quote range with `\u{0027}`

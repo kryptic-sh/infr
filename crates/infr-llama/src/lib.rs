@@ -1,11 +1,7 @@
-//! Minimal autoregressive **Llama** inference for GGUF models, for fast GPU bring-up.
-//!
-//! Strategy (bring-up): the heavy linear projections run on the GPU (`infr-vulkan` eager
-//! `linear`, weights uploaded once); the cheap ops (embedding gather, RMSNorm, RoPE, GQA
-//! attention, SwiGLU, residual, sampling) run on the host. No KV cache yet — each step does a
-//! full-prefix forward (fine for a tiny model). Validated on SmolLM2-135M.
-//!
-//! TODO(next): move host ops to GPU; add a KV cache; fold into the `Model`/`Backend` seams.
+//! Running GGUF language models on infr's backends: a loaded model ([`SeamModel`]) and its graph
+//! on the CPU, Vulkan and Metal backends ([`seam`]), sampling and grammar constraints
+//! ([`sampling`], [`grammar`]), chat turns ([`chat`], [`parallel`]) and the gate that holds a GPU
+//! run to the CPU reference ([`tolerance`]).
 
 // The shared V4 test fixture (`tests/dsv4_fixture`) names this crate by its public name; unit
 // tests include it too (`seam::dsv4_emit`'s session tests), so the name must resolve in here.
@@ -46,11 +42,11 @@ pub use config::{trained_context, Config, MoeConfig};
 /// The ENGINE configuration ([`infr_core::config::Config`]), re-exported under a name that cannot
 /// be confused with this crate's own MODEL [`Config`] (the GGUF-derived architecture description).
 ///
-/// Since the config migration, every `INFR_*` knob this crate used to read out of the process
-/// environment — `kv.*`, `spec.*`, `sampling.*`, `multi.*`, `device.ubatch*`, `paging.cache`, and
-/// the seam's `prof.*` diagnostics — is read from a value of this type, owned by [`SeamModel`] and
-/// by each [`seam::model::DenseSession`] and BORROWED at every read site (no globals, no
-/// per-token clone). Two models in one process can hold different configurations.
+/// Every setting this crate takes (`kv.*`, `spec.*`, `sampling.*`, `multi.*`, `device.ubatch*`,
+/// `paging.cache`, the seam's `prof.*` diagnostics and the rest) is read from a value of this
+/// type, owned by [`SeamModel`] and by each [`seam::model::DenseSession`] and BORROWED at every
+/// read site (no globals, no per-token clone), so two models in one process can hold different
+/// configurations.
 pub use infr_core::config::Config as EngineConfig;
 mod weights;
 mod yarn;
@@ -88,8 +84,8 @@ impl std::fmt::Display for ContextOverflow {
 
 impl std::error::Error for ContextOverflow {}
 
-/// Per-turn generation timing — backend-agnostic (shared by the CPU runner and the GPU
-/// `ChatTurn` path). `prompt_secs` = prefill (time to first token), `decode_secs` = generation.
+/// Per-turn generation timing, the same on every backend. `prompt_secs` = prefill (time to first
+/// token), `decode_secs` = generation.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GenStats {
     /// Prompt tokens PREFILLED by this call. On a KV prefix-cache hit that is only the un-cached

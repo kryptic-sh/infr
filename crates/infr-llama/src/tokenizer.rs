@@ -486,9 +486,11 @@ fn spm_merge_order(a: (f64, u32, u32), b: (f64, u32, u32)) -> std::cmp::Ordering
 /// Q4_K_M GGUF (`tokenizer.ggml.pre == "deepseek-llm"`, so the six-regex list), agreeing exactly on
 /// every text of a battery covering digits, CJK, Hangul, Greek, Hebrew, Arabic, Devanagari,
 /// punctuation runs, mixed scripts, emoji, CRLF and non-ASCII whitespace. The comparison has teeth:
-/// re-breaking `DEEPSEEK_LLM_PRE_RES[2]` made it disagree with llama.cpp. `deepseek-coder` and
-/// `deepseek-v3` are structurally identical but were NOT checked against ids — no GGUF with either
-/// pre-type was available. [`build_tokenizer`]'s tests pin all three at the boundary level.
+/// re-breaking `DEEPSEEK_LLM_PRE_RES[2]` made it disagree with llama.cpp. The `deepseek-v3` list
+/// is checked the same way on DeepSeek V4's vocabulary (`joyai-llm`, the same list) by
+/// `deepseek_v4_tokenizes_as_llama_cpp`. `deepseek-coder`'s is structurally identical but was NOT
+/// checked against ids: no GGUF of that pre-type was available.
+/// `deepseek_pre_split_boundaries_match_the_reference_lists` pins all three at the boundary level.
 fn build_multi_split_seq(patterns: &[&str]) -> Result<PreSequence> {
     let mut parts: Vec<PreTokenizerWrapper> = patterns
         .iter()

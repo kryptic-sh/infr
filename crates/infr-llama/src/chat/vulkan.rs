@@ -1,16 +1,14 @@
-//! Vulkan-backed [`ChatModel`]: [`DenseSeamChat`] (dense/MoE — and, since the phase-3 cutover,
-//! qwen35 too — on the Vulkan agnostic seam with a persistent KV session).
+//! Vulkan-backed [`ChatModel`]: [`DenseSeamChat`] (dense/MoE and qwen35 on the Vulkan agnostic
+//! seam with a persistent KV session).
 
 use super::ChatModel;
 use crate::{GenStats, SeamModel};
 use anyhow::Result;
 
-/// Dense/MoE on the VULKAN agnostic seam with a persistent KV session (`INFR_SEAM=1` for
-/// `infr run`): weights upload once, and every turn prefills only the token suffix that differs
+/// Dense/MoE on the VULKAN agnostic seam with a persistent KV session: weights upload once, and every turn prefills only the token suffix that differs
 /// from the previous turn — the session keeps the materialized tokens and diffs against them.
 ///
-/// This is the default `infr run`/`infr serve` path for EVERY arch including qwen35 (Phase 3
-/// cutover — see the matching comment at both CLI call sites), so it's also where MTP mode
+/// This is the default `infr run`/`infr serve` path for EVERY arch including qwen35, so it's also where MTP mode
 /// (issue #33, `docs/models/mtp.md`) lives: the `mtp` gate (`crate::mtp::MtpGate`) loads the head
 /// lazily on the first [`generate`](ChatModel::generate) call when MTP is on (opt-in `INFR_MTP=1`,
 /// and only for a qwen35 GGUF that actually ships an MTP head — `Config::n_layer_nextn`'s doc).

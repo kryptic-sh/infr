@@ -7,10 +7,10 @@ use crate::{GenStats, SeamModel};
 use anyhow::Result;
 use infr_core::backend::Backend;
 
-/// diffusion-gemma (Phase 3/D — block text-diffusion, see `docs/models/diffusion-gemma.md` and
+/// diffusion-gemma (block text-diffusion, see `docs/models/diffusion-gemma.md` and
 /// `crate::diffusion`): the entropy-bound decode loop over a persistent session, Vulkan by
-/// default, or the CPU/Metal reference backends under `INFR_DEV=cpu|metal` (Phase D added the
-/// Metal DG session — macOS only; the CLI refuses the Metal backend on other targets before it
+/// default, or the CPU/Metal reference backends under `INFR_DEV=cpu|metal` (the Metal session is
+/// macOS only; the CLI refuses the Metal backend on other targets before it
 /// loads a model). The session is opened lazily on the first turn (its KV cache is sized once the
 /// model's `n_ctx_train`/`INFR_CTX` is known) and stays open across turns: multi-turn REPL
 /// re-sends the WHOLE running token stream as the "prefix" each turn, and the session's own
@@ -39,7 +39,7 @@ impl DiffusionGemmaChat<infr_vulkan::VulkanBackend> {
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl DiffusionGemmaChat<infr_cpu::CpuBackend> {
-    /// Reference CPU session (`INFR_CPU=1`).
+    /// Reference CPU session (`INFR_DEV=cpu`).
     pub fn new_cpu(model: SeamModel) -> Self {
         Self {
             model,
@@ -53,7 +53,7 @@ impl DiffusionGemmaChat<infr_cpu::CpuBackend> {
 #[cfg(target_os = "macos")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl DiffusionGemmaChat<infr_metal::MetalBackend> {
-    /// Reference Metal session (`INFR_DEV=metal`, Phase D), macOS only.
+    /// Reference Metal session (`INFR_DEV=metal`), macOS only.
     pub fn new_metal(model: SeamModel) -> Self {
         Self {
             model,
@@ -137,18 +137,13 @@ impl<B: Backend> ChatModel for DiffusionGemmaChat<B> {
         })
     }
 
-    /// `_req` is ACCEPTED AND IGNORED, which is exactly what this backend did before the
-    /// per-sequence conversion too — and is therefore not a regression, but it IS a gap.
-    ///
-    /// DiffusionGemma does not sample in the autoregressive decode loop at all: its tokens come out
-    /// of the block-diffusion denoise (`crate::diffusion::diffusion_generate`, `dg_eb_sample`),
-    /// which has its OWN sampler and never consults `Sampler::resolve`. So the old thread-local
-    /// never reached it either — a `temperature`/`seed`/`stop` on a DG serve request was already a
-    /// no-op. Wiring per-request sampling (and the stop-sequence abort latch) into the denoise loop
-    /// is a separate piece of work; it is reported, not silently papered over. The fields a client
-    /// relies on to shape the reply (`logit_bias`, `min_p`, `logprobs` and an active penalty) are
-    /// refused instead ([`crate::sampling::UnsupportedSampling`]):
-    /// generating without them is not a reply the request asked for.
+    /// Of `req`, the seed is used and the abort latch and cancel flag stop the decode between
+    /// blocks and denoise steps. Its `temp`, `top_k` and `top_p` are ignored, a gap: the tokens
+    /// come out of the block-diffusion denoise (`crate::diffusion::diffusion_generate`), which has
+    /// its own sampler and never consults `Sampler::resolve`. The fields a client relies on to
+    /// shape the reply (`logit_bias`, `min_p`, `logprobs` and an active penalty) are refused
+    /// ([`crate::sampling::UnsupportedSampling`]): generating without them is not a reply the
+    /// request asked for.
     fn generate(
         &mut self,
         prompt: &str,
@@ -211,14 +206,8 @@ impl<B: Backend> DiffusionGemmaChat<B> {
         let eos_ids = cfg.eos_ids.clone();
         let eb = crate::diffusion::EbConfig::from_config(cfg);
         // Seed determinism (see `crate::diffusion::diffusion_generate`'s doc): the reference
-        // reseeds its RNG from a fixed value every block, so a fixed `sampling.seed` (INFR_SEED;
-        // default 42 HERE — a two-defaults knob, both kept at their own site — matching the
-        // oracle's `-s 42`) makes every turn reproducible.
-        // The REQUEST's seed wins when it carries one. `GenParams.seed` is an accepted field that
-        // `request_sampling` copies into `RequestSampling`, but this path used to read only the
-        // process config, so two serve requests with different seeds produced identical output
-        // (backlog B21). Falling back to `INFR_SEED`, then to 42 — a two-defaults knob, kept
-        // at its own site, matching the oracle's `-s 42`.
+        // reseeds its RNG from a fixed value every block, so a fixed seed makes a turn
+        // reproducible. [`resolve_seed`] has the precedence.
         let seed: u64 = resolve_seed(
             req.and_then(|r| r.sampling().seed),
             self.model.engine_cfg().sampling.seed,
@@ -396,13 +385,12 @@ fn plan_turn(
 /// Which RNG seed a DiffusionGemma turn runs with: the REQUEST's if it carries one, else the
 /// process config's (`INFR_SEED`), else 42.
 ///
-/// Split out because the precedence is the whole of backlog B21's sampling half and the function
-/// around it cannot be tested — `generate_impl` needs a loaded DiffusionGemma model. The bug was
-/// that only the middle term was ever read, so two serve requests with different `seed` values
-/// produced identical output.
+/// Split out so the precedence can be tested: `generate_impl` needs a loaded DiffusionGemma model.
+/// Reading only the process seed would give two serve requests with different `seed` values the
+/// same output.
 ///
-/// The 42 is a two-defaults knob kept at its own site, and matches the reference CLI's
-/// `-s 42`; DiffusionGemma reseeds per block, so a fixed seed makes a turn reproducible.
+/// The fallback is kept at this site, not shared with the autoregressive paths' wall-clock one,
+/// and matches the reference CLI's default; DiffusionGemma reseeds per block, so a fixed seed makes a turn reproducible.
 fn resolve_seed(req_seed: Option<u64>, cfg_seed: Option<u64>) -> u64 {
     req_seed.or(cfg_seed).unwrap_or(42)
 }
@@ -413,7 +401,7 @@ mod tests {
         ensure_session_slot, max_prompt, plan_turn, resolve_seed, TurnPlan, SESSION_MARGIN,
     };
 
-    /// B82: a turn's session is sized to the turn but never past the trained context, and its
+    /// A turn's session is sized to the turn but never past the trained context, and its
     /// reply budget is trimmed to the whole blocks that still fit — so the prompt bound serve
     /// checks before queueing is the only refusal, and the overflow quotes that bound.
     #[test]
@@ -456,7 +444,7 @@ mod tests {
     #[test]
     fn plan_turn_refuses_small_trained_context_without_underflow_or_zero_blocks() {
         let canvas = 256;
-        // 1. n_ctx_train < SESSION_MARGIN used to underflow `n_ctx_train - SESSION_MARGIN`.
+        // 1. n_ctx_train < SESSION_MARGIN must not underflow `n_ctx_train - SESSION_MARGIN`.
         let err = plan_turn(0, 16, canvas, 8_192, SESSION_MARGIN - 1)
             .expect_err("context smaller than SESSION_MARGIN must return Err");
         assert_eq!(
@@ -468,7 +456,7 @@ mod tests {
             }
         );
 
-        // 2. SESSION_MARGIN <= n_ctx_train < canvas + SESSION_MARGIN used to plan 0 blocks.
+        // 2. SESSION_MARGIN <= n_ctx_train < canvas + SESSION_MARGIN must not plan 0 blocks.
         let err = plan_turn(0, 16, canvas, 8_192, canvas + SESSION_MARGIN - 1)
             .expect_err("context smaller than canvas + SESSION_MARGIN must return Err");
         assert_eq!(
@@ -528,7 +516,7 @@ mod tests {
         assert_eq!(max_ctx, 8_192);
     }
 
-    /// B21: a per-request seed must beat the process config, which used to be the only thing read.
+    /// A per-request seed must beat the process config.
     #[test]
     fn the_request_seed_wins_over_the_process_seed() {
         assert_eq!(resolve_seed(Some(7), Some(99)), 7, "request wins");

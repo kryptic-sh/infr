@@ -39,14 +39,13 @@ impl Default for Sampler {
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Sampler {
-    /// The process-default sampler, read from the resolved [`infr_core::config::SamplingCfg`] — the seam paths'
-    /// sampling config.
+    /// The process-default sampler, read from the resolved [`infr_core::config::SamplingCfg`]:
+    /// the seam paths' sampling config.
     ///
-    /// Was `Sampler::from_env()` until the config migration. Its doc CONTRACT is
-    /// unchanged and is what `SamplingCfg::default()` now carries: nothing set ⇒ `temp: 0.0` ⇒
+    /// The defaults are `SamplingCfg::default()`'s: nothing set means `temp: 0.0`, which is
     /// GREEDY, so library callers and the golden/parity tests stay deterministic; the CLI sets
     /// chat-appropriate defaults for run/serve through the config's CLI layer instead of the
-    /// environment. `top_k: 20` / `top_p: 0.95` are inert under greedy and unchanged.
+    /// environment. Its `top_k` and `top_p` are inert under greedy.
     pub fn from_cfg(cfg: &infr_core::config::SamplingCfg) -> Self {
         Self {
             temp: cfg.temp,
@@ -60,7 +59,7 @@ impl Sampler {
     /// The sampler the decode loop actually runs: ONE sequence's EXPLICIT overrides (its
     /// [`RequestCtx`], carried by the scheduler's slot) layered over [`from_cfg`](Self::from_cfg).
     /// `req: None` (`infr run`, most of `bench`, most tests) IS `from_cfg(cfg)` — the precedence
-    /// (`RequestCtx` > `Config`) is byte-for-byte what it was over `from_env()`.
+    /// is `RequestCtx` > `Config`.
     pub fn resolve(req: Option<&RequestCtx>, cfg: &infr_core::config::SamplingCfg) -> Self {
         let mut s = Self::from_cfg(cfg);
         if let Some(r) = req.map(RequestCtx::sampling) {

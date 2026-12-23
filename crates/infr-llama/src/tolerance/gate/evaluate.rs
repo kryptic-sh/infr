@@ -55,7 +55,7 @@ pub fn try_score(
 }
 
 /// [`try_score`] with independent near-tie thresholds for `first`, `prefill`, and `decode`:
-/// needed by the shadow gate (plan 23 S7), where a run's prefill and decode phases may compute in
+/// needed by the shadow gate, where a run's prefill and decode phases may compute in
 /// different data types with different near-tie exemptions.
 pub fn try_score_phases(
     reference: &ForcedLogits,
@@ -148,13 +148,13 @@ pub enum EmulatedOutcome {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GateMode {
     /// Hold each run to its `TABLE` / `DEEP_TABLE` row; when [`Comparison::emulated`] is set,
-    /// evaluate and log plan 23 S7's shadow whole-model gate beside the rows without failing the
-    /// evaluation on shadow failures (switch-over is plan 23 S9).
+    /// evaluate and log the shadow whole-model gate beside the rows without failing the
+    /// evaluation on shadow failures.
     #[default]
     TableWithShadow,
-    /// Gate each run against its emulated CPU reference using plan 23 S7's data-type bounds
+    /// Gate each run against its emulated CPU reference using the shadow gate's data-type bounds
     /// (used under opt-in YaRN, whose attention gain is not in `TABLE`). Non-YaRN `TABLE` row
-    /// bounds do not fail the verdict; S7 shadow failures, mixed phases, vacuous emulated checks,
+    /// bounds do not fail the verdict; shadow failures, mixed phases, vacuous emulated checks,
     /// and missing emulation when a precision report is present do.
     Emulated,
 }
@@ -188,7 +188,7 @@ pub struct RunOutcome {
     /// With [`Comparison::emulated`] (or [`GateMode::Emulated`]), each scored prompt's index and
     /// what the emulated reference came to beside the f32 reference's rows.
     pub emulated: Vec<(usize, EmulatedOutcome)>,
-    /// With [`Comparison::emulated`] (or [`GateMode::Emulated`]), the plan 23 S7 shadow
+    /// With [`Comparison::emulated`] (or [`GateMode::Emulated`]), the shadow
     /// whole-model gate outcome across the run's prompts.
     pub shadow: Option<ShadowRunOutcome>,
 }
@@ -288,10 +288,10 @@ pub struct Comparison<'a> {
     pub test: &'a Case,
     pub on: ForcedOn,
     /// Score each run against the CPU reference emulating the run's own precision report and
-    /// evaluate plan 23 S7's shadow gate ([`RunOutcome::emulated`], [`RunOutcome::shadow`]).
+    /// evaluate the shadow gate ([`RunOutcome::emulated`], [`RunOutcome::shadow`]).
     /// Forced on whenever `gate_mode` is [`GateMode::Emulated`].
     pub emulated: bool,
-    /// Whether `TABLE` / `DEEP_TABLE` rows or S7's emulated gate decides the verdict.
+    /// Whether `TABLE` / `DEEP_TABLE` rows or the emulated gate decides the verdict.
     pub gate_mode: GateMode,
 }
 
@@ -408,7 +408,7 @@ struct RunState {
     shadow_prompts: Vec<(usize, ShadowVerdict)>,
     /// Whether any prompt reported precision.
     saw_precision: bool,
-    /// The backend's device and capability environment, for plan 23 S8 known-defect scoping.
+    /// The backend's device and capability environment, for known-defect scoping.
     run_env: Option<RunEnv>,
     /// Under emulated gating, why the latest prompt that was not emulated was not.
     last_not_emulated: Option<String>,

@@ -152,22 +152,21 @@ pub struct SeamKv {
     /// `p` only while nothing at or past `p + rows` has been written, and qwen35's recurrent state
     /// has consumed exactly this many tokens, so it matches `cached` only when the two are equal.
     pub(super) written_end: usize,
-    /// Phase-A perf: DiffusionGemma canvas-denoise plan + staging buffers, `None` for every
+    /// DiffusionGemma canvas-denoise plan + staging buffers, `None` for every
     /// non-diffusion-gemma caller (never populated). Reset to `None` whenever the (cc, p) key
     /// changes (see `DenoiseCache`).
     pub(super) denoise_cache: Option<DenoiseCache>,
-    /// Phase-A perf: DiffusionGemma self-conditioning MLP weights, dequantized lazily on the first
+    /// DiffusionGemma self-conditioning MLP weights, dequantized lazily on the first
     /// denoise call with self-conditioning ON. `Arc` so `fork()` shares it with forked conversation
     /// slots for free (a pure function of the model, not per-conversation state).
     pub(super) self_cond_w: Option<std::sync::Arc<SelfCondWeights>>,
-    /// Phase-B/D perf: the in-graph SC soft-embedding weight (`token_embd` dequantized + transposed
+    /// The in-graph SC soft-embedding weight (`token_embd` dequantized + transposed
     /// to f16 `[n_embd, n_vocab]`, ~1.4 GB — see the reference's `dg_ensure_sc_embT` and
     /// `build_sc_embt`), built lazily on the FIRST Vulkan/Metal denoise call with SC on. `None` for
     /// CPU (it never sets it) and for every non-diffusion-gemma caller. `Arc` so `fork()`
     /// shares it with forked conversation slots for free — mirrors `self_cond_w`.
     pub(super) sc_embt: Option<std::sync::Arc<dyn Buffer>>,
-    /// Perf (Vulkan only — see docs/models/diffusion-gemma.md's Phase-B "sc round-trip" elimination):
-    /// ping-pong pair of persistent `[cc*vocab]` device buffers backing the denoise loop's canvas
+    /// Vulkan only (`docs/models/diffusion-gemma.md`): a ping-pong pair of persistent `[cc*vocab]` device buffers backing the denoise loop's canvas
     /// logits, so the previous step's raw output is already GPU-resident for this step's
     /// self-conditioning softmax input — no host download+reupload. Kept across `denoise_cache`
     /// rebuilds (block boundaries, the sc off→on plan-shape transition) and reallocated only when
@@ -389,8 +388,7 @@ impl SeamKv {
         let cbufs = alloc_dsv4_comp_bufs(be, cfg, self.max_ctx, self.k_fmt)?;
         // A fork is only usable if its buffers have the SAME geometry as the slot it forked from,
         // and the source's own sizes are right here — so check them instead of trusting two call
-        // sites to derive the same width. They did not: the MLA row width was missing from this
-        // one, which allocated a third of what the kernels index (docs/backlog.md B41).
+        // sites to derive the same width.
         for l in 0..cfg.n_layer {
             let comp = |bufs: &[Box<dyn Buffer>]| -> Vec<usize> {
                 bufs.iter().map(|b| b.len_bytes()).collect()
@@ -533,7 +531,7 @@ impl SeamKv {
         for l in 0..cfg.n_layer {
             // One prefix position is `k_row`/`v_row` elements per side — MLA's compressed row is
             // three times `n_kv * head_dim` wide and has no V side at all, so both widths come
-            // from the shared `crate::seam::kv_row_elems` (docs/backlog.md B41).
+            // from the shared `crate::seam::kv_row_elems`.
             // The backend owns its cache layout (Vulkan's Q8_0 is planar — its scales do not sit
             // in a byte prefix), so it does the copy; `rows_l * row` is the side's capacity.
             let (k_row, v_row) = crate::seam::kv_row_elems(cfg, l);

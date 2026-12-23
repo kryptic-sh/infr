@@ -85,7 +85,7 @@ pub fn runs_for(table: &str) -> Option<Vec<(&'static str, PathClass)>> {
 /// [`PathClass::Int8`], the q8 KV cache in [`PathClass::KvQ8`]) past rows calibrated without it,
 /// so running those would score a calibration mismatch, not a defect. A class added later is left
 /// out until someone decides it belongs here. The classes that do run are gated against the
-/// emulated CPU reference via plan 23 S7's data-type bounds ([`GateMode::Emulated`]).
+/// emulated CPU reference via the shadow gate's data-type bounds ([`GateMode::Emulated`]).
 ///
 /// [`GateMode::Emulated`]: super::GateMode::Emulated
 const KEPT_UNDER_YARN: [PathClass; 2] = [Float, FloatNoCoopmat];
@@ -100,7 +100,7 @@ pub struct RopeRuns<'a> {
 }
 
 /// The runs of `runs` the gate makes under `rope`. With the file's own rope every run stays and
-/// is held to its rows (with S7 running in shadow beside them). Under an opt-in YaRN only the
+/// is held to its rows (with the shadow gate running beside them). Under an opt-in YaRN only the
 /// classes of `KEPT_UNDER_YARN` stay, the rest are named in [`RopeRuns::skipped`], and the ones
 /// that stay are gated against the emulated CPU reference ([`GateMode::Emulated`]).
 ///

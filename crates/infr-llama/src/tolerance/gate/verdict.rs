@@ -25,7 +25,7 @@ impl Verdict {
     }
 
     /// The part of [`Verdict::failures`] that is a comparison with a bound: a metric of a run
-    /// past its row's limit (or past plan 23 S7's emulated shadow bound under [`GateMode::Emulated`]),
+    /// past its row's limit (or past the emulated shadow bound under [`GateMode::Emulated`]),
     /// a mixed phase under emulated gating, an expert selection off the reference's, or a greedy
     /// token off the reference's.
     pub fn bound_failures(&self) -> Vec<String> {
@@ -57,7 +57,7 @@ impl Verdict {
         n
     }
 
-    /// Stale plan 23 S8 known-defect entries across every run of this verdict (entries applicable
+    /// Stale known-defect entries across every run of this verdict (entries applicable
     /// to `(model, config, env)` whose run no longer mixed or no longer failed).
     pub fn stale_known_defects(&self) -> Vec<String> {
         self.forced
@@ -68,7 +68,7 @@ impl Verdict {
             .collect()
     }
 
-    /// Unexpected plan 23 S7/S8 shadow failures across every run of this verdict (failures and
+    /// Unexpected shadow failures across every run of this verdict (failures and
     /// `NotEmulated` refusals not accounted for by any applicable entry in `KNOWN_DEFECTS`).
     pub fn unexpected_shadow_failures(&self) -> Vec<String> {
         self.forced

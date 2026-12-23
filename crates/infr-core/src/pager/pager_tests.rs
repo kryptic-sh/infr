@@ -1,16 +1,13 @@
 use super::*;
 
-/// The ring clamp's boundaries, pinning the pre-hoist inline expression
-/// `(budget / 8).clamp(256 MiB, 2048 MiB)` — the seam subtracts this from the pager budget
-/// before splitting arena shares, so a moved edge silently re-sizes every MoE arena — plus the
-/// override's fall-through rule.
+/// The ring clamp's boundaries, pinning `(budget / 8).clamp(256 MiB, 2048 MiB)` — the seam
+/// subtracts this from the pager budget before splitting arena shares, so a moved edge silently
+/// re-sizes every MoE arena — plus the override's fall-through rule.
 ///
-/// Driven through [`ring_bytes`] itself, over resolved [`SizeSpec`] values. It used to go
-/// through a `&str` façade (`ring_bytes_from`) so the sweep could avoid the process
-/// environment, which the value-taking function already allows; the SPELLINGS it exercised
-/// (`1g`, `512m`, a bare byte count, and the unparseable `banana` / `1GiB`) are
-/// `crate::parse_size`'s grammar and are pinned by `parse_size_grammar` and by
-/// `config`'s `mib_and_size_string_spellings` — everything unparseable arrives here as `None`.
+/// Driven through [`ring_bytes`] itself, over resolved [`SizeSpec`] values, so the sweep needs no
+/// process environment. The spellings (`1g`, `512m`, a bare byte count, and the unparseable
+/// `banana` / `1GiB`) are `crate::parse_size`'s grammar and are pinned by `parse_size_grammar` and
+/// by `config`'s `mib_and_size_string_spellings` — everything unparseable arrives here as `None`.
 #[test]
 fn ring_bytes_clamp_boundaries_and_override_grammar() {
     const MIB: u64 = 1024 * 1024;
@@ -50,10 +47,9 @@ fn ring_bytes_clamp_boundaries_and_override_grammar() {
     );
 }
 
-/// The override as the read sites now take it: a `paging.ring` field off the backend's
-/// `Config`, already through the shared size grammar. `None` (unset) falls through to the
-/// budget fraction; a value the grammar rejects never reaches the field, it is an error from
-/// the env layer.
+/// The override as the read sites take it: a `paging.ring` field off the backend's `Config`,
+/// already through the shared size grammar. `None` (unset) falls through to the budget fraction; a
+/// value the grammar rejects never reaches the field, it is an error from the env layer.
 #[test]
 fn ring_bytes_takes_the_override_from_the_config() {
     use crate::config::Config;
@@ -276,10 +272,9 @@ fn batch_larger_than_cache_fails_loudly() {
 #[test]
 #[should_panic(expected = "n_slots must be at least 1")]
 fn zero_slot_pager_is_rejected_at_construction() {
-    // A 0-slot pager used to build fine and then die on the FIRST touch, inside `take_slot`,
-    // with `expect("index from position()")` — a message about a `VecDeque` index that says
-    // nothing about the actual mistake (a paging budget that couldn't buy a single slot). The
-    // guard must fire in the constructor, at the mistake.
+    // An unguarded 0-slot pager would build fine and then die on the FIRST touch, inside
+    // `take_slot`, with a message that says nothing about the actual mistake (a paging budget that
+    // couldn't buy a single slot). The guard must fire in the constructor, at the mistake.
     let _ = Pager::new(0);
 }
 

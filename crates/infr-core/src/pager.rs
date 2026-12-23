@@ -144,8 +144,8 @@ struct Slot {
     id: BlockId,
     /// The [`Pager::begin_batch`] epoch of the block's last touch. Eviction skips blocks touched
     /// in the CURRENT batch — the explicit form of the within-batch safety invariant (MRU ordering
-    /// used to carry it implicitly; the scan-resistant [`Pager::touch_cold`] path inserts at the
-    /// COLD end, so it needs the epoch guard instead).
+    /// cannot carry it alone: the scan-resistant [`Pager::touch_cold`] path inserts at the COLD
+    /// end, so it needs the epoch guard).
     epoch: u64,
     /// Outstanding pins, for a block a caller is READING right now ([`Pager::resolve_and_pin`]).
     /// A pinned block is never an eviction victim — the fallible path skips it, and the infallible
@@ -195,8 +195,8 @@ pub struct Pager {
     trace: Option<Box<trace::Recorder>>,
 }
 
-/// Where a miss inserts into the LRU order — the two policies this pager already had, named so a
-/// caller can pick one at the call site instead of through three near-identical entry points.
+/// Where a miss inserts into the LRU order, named so a caller can pick a policy at the call site
+/// instead of through near-identical entry points.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Insert {
     /// Most-recently-used end: recency (`touch`). Right when reuse follows use.
@@ -223,11 +223,10 @@ impl Pager {
     /// violating the within-batch safety invariant above for any batch wider than one block —
     /// precisely the coherent-but-wrong failure this module refuses elsewhere (see `take_slot`'s
     /// batch-overflow assert). The contract quoted above already makes the FLOOR the caller's job,
-    /// so a 0 here is a caller bug that must surface at the mistake. The one in-tree caller
-    /// (`infr-vulkan`'s `validate_pager_dims`) already rejects a 0-slot budget with a clean `Err`
-    /// before constructing anything, so this can only fire for a NEW caller that skipped that step
-    /// — never on a shipping path. `new` also runs once per pool at model load, so a check here
-    /// costs nothing measurable.
+    /// so a 0 here is a caller bug that must surface at the mistake. The in-tree callers reject a
+    /// 0-slot budget with a clean `Err` before constructing anything, so this can only fire for a
+    /// NEW caller that skipped that step — never on a shipping path. `new` also runs once per pool
+    /// at model load, so a check here costs nothing measurable.
     pub fn new(n_slots: usize) -> Self {
         assert!(
             n_slots >= 1,
@@ -558,7 +557,7 @@ impl Pager {
     /// # Panics
     /// On a grouped pager ([`Self::group_by`]): a member of a touched group ranks by its group's
     /// node, and no caller needs a demotion to override that, so it is refused rather than given
-    /// a meaning nothing checks. The host-arena pools, the one caller, never group.
+    /// a meaning nothing checks. The host-arena pools, which demote, never group.
     pub fn demote(&mut self, id: BlockId) -> Option<u32> {
         let slot = self.demote_untraced(id);
         self.record(Call::Demote(id), Outcome::Slot(slot));
@@ -608,12 +607,12 @@ impl Pager {
     /// pre-ensuring all `n_expert` experts, layer 0..n cyclically): hits keep their LRU position
     /// (no MRU promotion) and misses insert at the COLD end. Under plain LRU a cyclic sweep
     /// larger than the cache is the pathological worst case — every block evicted exactly before
-    /// its next use, 0% steady-state reuse (measured on Scout pp512: 768/768 blocks re-uploaded
-    /// per rep). Cold insertion makes the sweep churn a single victim region instead and
-    /// converges to a stable resident prefix of ~`n_slots` blocks — near the offline-optimal
-    /// hit count for a repeated sweep — while recency-driven [`Self::touch`] users (decode's
-    /// routed-only path) keep their hot set at the MRU end, out of the sweep's victim zone.
-    /// Within-batch safety comes from the batch epoch (see [`Self::begin_batch`]), NOT ordering.
+    /// its next use, 0% steady-state reuse. Cold insertion makes the sweep churn a single victim
+    /// region instead and converges to a stable resident prefix of ~`n_slots` blocks — near the
+    /// offline-optimal hit count for a repeated sweep — while recency-driven [`Self::touch`] users
+    /// (decode's routed-only path) keep their hot set at the MRU end, out of the sweep's victim
+    /// zone. Within-batch safety comes from the batch epoch (see [`Self::begin_batch`]), NOT
+    /// ordering.
     pub fn touch_cold(&mut self, id: BlockId) -> Resolution {
         let r = self.touch_cold_untraced(id);
         self.record(Call::TouchCold(id), Outcome::Resolved(r));
@@ -677,10 +676,9 @@ impl Pager {
             // `n_slots` clear the batch's width. NOT reachable on a default configuration: the
             // MoE seam floors every pool at `min(n_expert, n_blocks)` slots (a batch is one
             // (layer, role) resolution, at most `n_expert` distinct experts) and the dense
-            // streaming path opens a fresh batch around each single `schedule` call, so both
-            // shipping callers satisfy the floor by construction — reaching this means an
-            // explicit `INFR_CACHE` too small for one dispatch, or a new caller that skipped
-            // the floor.
+            // streaming path opens a fresh batch around each single `schedule` call, so the
+            // shipping callers satisfy the floor by construction — reaching this means an explicit
+            // `INFR_CACHE` too small for one dispatch, or a new caller that skipped the floor.
             assert!(
                 !batches,
                 "pager: a single dispatch batch touched more distinct blocks than the \
@@ -713,9 +711,9 @@ impl Pager {
 /// to [256 MiB, 2 GiB].
 ///
 /// Bigger halves = fewer pipeline rotations, and each rotation stalls the CPU on the other half's
-/// fence — measured on Scout pp512 (miss-heavy steady state, ~22 GB staged/rep): 256 MiB →
-/// 224 t/s, 1 GiB → 324, 2 GiB → 404, flat beyond. The budget fraction keeps small explicit
-/// `INFR_CACHE` runs from spending most of their grant on staging instead of arena slots.
+/// fence, so a miss-heavy steady state gets faster as the ring grows, until it levels off. The
+/// budget fraction keeps small explicit `INFR_CACHE` runs from spending most of their grant on
+/// staging instead of arena slots.
 ///
 /// Pure budget arithmetic — no device types — so the seam's placement math can price the ring
 /// without reaching into a backend crate, and a second paging backend gets the same policy rather

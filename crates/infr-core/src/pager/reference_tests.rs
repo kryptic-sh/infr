@@ -138,8 +138,8 @@ struct Case {
     steps: usize,
 }
 
-/// How often the run reached the cases the refactor had to get right, so a run that never
-/// reaches one fails instead of passing vacuously.
+/// How often the run reached the cases the pager has to get right, so a run that never reaches one
+/// fails instead of passing vacuously.
 #[derive(Debug, Default)]
 struct Reached {
     group_touches: u64,
@@ -353,12 +353,12 @@ fn run(case: Case, seed: u64, reached: &mut Reached) {
     p.check_state();
 }
 
-/// The refactored pager against the old one on long random call sequences over every public
-/// mutating call: small and large pools, no groups and groups of power-of-two and other
-/// lengths (grouped from the start and part-way through), batches of every width up to wider
-/// than the pool (refused admissions), the legacy path that never opens a batch, and pins held
-/// across batches. Every outcome and counter is compared after every call, and `slot_of` of
-/// every id and `group_is_resident` of every group along the way.
+/// The pager against the old one on long random call sequences over every public mutating call:
+/// small and large pools, no groups and groups of power-of-two and other lengths (grouped from the
+/// start and part-way through), batches of every width up to wider than the pool (refused
+/// admissions), the legacy path that never opens a batch, and pins held across batches. Every
+/// outcome and counter is compared after every call, and `slot_of` of every id and
+/// `group_is_resident` of every group along the way.
 #[test]
 fn matches_the_reference_on_random_calls() {
     let mut cases = Vec::new();

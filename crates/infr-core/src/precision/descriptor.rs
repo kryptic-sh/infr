@@ -115,7 +115,7 @@ impl std::fmt::Display for MathClass {
     }
 }
 
-// ─── the per-op precision descriptor (plan 23 S2) ──────────────────────────────────────────
+// ─── the per-op precision descriptor ───────────────────────────────────────────────────────
 
 /// How a value was rounded on its way into a kernel's arithmetic, or on its way out to memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

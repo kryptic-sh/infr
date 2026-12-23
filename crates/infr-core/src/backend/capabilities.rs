@@ -12,8 +12,8 @@ pub const COOPMAT_TILE_16: (u32, u32, u32) = (16, 16, 16);
 /// (opt-in via the Vulkan tuning parameter `gemm.cm8`; see the Vulkan backend's shape selection).
 pub const COOPMAT_TILE_8: (u32, u32, u32) = (8, 8, 16);
 
-/// How a backend takes an EXL3 weight (plan 31 S7d): the dense weight the runner dequantizes it to
-/// at load, the packed trellis it runs natively, or no way at all.
+/// How a backend takes an EXL3 weight: the dense weight the runner dequantizes it to at load, the
+/// packed trellis it runs natively, or no way at all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Exl3Weights {
     /// The backend has no way to run an EXL3 weight, and the load is refused before an upload.
@@ -22,7 +22,7 @@ pub enum Exl3Weights {
     /// A dense F16 weight, the precision ExLlamaV3's own reconstructed weight has.
     DenseF16,
     /// [`Self::DenseF16`] for a weight stored at its real width only: a GPU backend, whose native
-    /// path (plan 31 S7d) will not pad, refuses a model whose widths ExLlamaV3 padded to 128.
+    /// path will not pad, refuses a model whose widths ExLlamaV3 padded to 128.
     DenseF16Unpadded,
     /// A dense F32 weight: the full `W` unrounded, which a reference mode scores against.
     DenseF32,
@@ -30,7 +30,7 @@ pub enum Exl3Weights {
     /// `Hadamard` (forward, `suh`), `Linear` on the trellis in the rotated basis, `Hadamard`
     /// (inverse, `svh` over the Hadamard block width), the backend running the middle op by a trellis GEMV for one row and
     /// by a dequantized `W_hat` for the f16 GEMM otherwise. Like [`Self::DenseF16Unpadded`] it
-    /// takes no padded width. The LM head stays dense F16 (plan 31 S7d-3).
+    /// takes no padded width. The LM head stays dense F16.
     Native,
 }
 
@@ -73,8 +73,7 @@ pub struct Capabilities {
     /// (Intel Arc XMX — only honored when the Vulkan tuning parameter `gemm.cm8` is on, since
     /// only the `native_gemm_warp` `_cm8` builds exist at that shape). `None` = no usable f16
     /// coopmat (route to the non-coopmat tiers). Call sites that mean "the full 16x16x16 kernel
-    /// set is live" use the [`f16_coopmat`](Self::f16_coopmat) accessor, which is EXACTLY the
-    /// pre-shape-table boolean.
+    /// set is live" use the [`f16_coopmat`](Self::f16_coopmat) accessor.
     pub coopmat_f16: Option<(u32, u32, u32)>,
     /// f8 (== fp8, E4M3/E5M2) storage/convert support (`VK_EXT_shader_float8`-class). infr has no
     /// scalar f8 math path today; this exists for symmetry / future use. False on RDNA3.
@@ -101,15 +100,15 @@ pub struct Capabilities {
     /// The (M,N,K) tile the cooperative-matrix unit accepts for SINT8×SINT8→SINT32 components
     /// (enumerated from the device's coopmat config list, same discipline as `coopmat_f16`; only
     /// [`COOPMAT_TILE_16`] is ever selected — the shape every int8 coopmat shader is hardcoded to).
-    /// DETECTION ONLY — Some on this RX 7900 XTX (Mesa 26.1.4), but int8 coopmat previously HUNG
-    /// the GPU on an older Mesa (commit ad82a77; the standalone `coopmat_int8_test` harness
-    /// confirmed the fix). The kernel is therefore an ADDITIONAL opt-in gate on top of this: the
-    /// adapter only dispatches it when the Vulkan tuning parameter `gemm.i8_coopmat_q8` is also on
-    /// (default off) — see the adapter's `Op::Linear` GEMM branch. The Vulkan backend adds a third
-    /// gate the other tiers have no equivalent of: the kernel reads its accumulator elements at a
-    /// (row,col) mapping the cooperative-matrix spec fixes per IMPLEMENTATION, so that mapping is
-    /// read back from a known-answer product on the actual device, and the tier is armed only when
-    /// it is one a kernel build exists for (`VulkanBackend::verify_i8_coopmat_layout`).
+    /// DETECTION ONLY: a driver that advertises int8 coopmat may still hang the GPU on it (the
+    /// standalone `coopmat_int8_test` harness checks a device), so the kernel has an ADDITIONAL
+    /// opt-in gate on top of this: the adapter only dispatches it when the Vulkan tuning parameter
+    /// `gemm.i8_coopmat_q8` is also on (default off) — see the adapter's `Op::Linear` GEMM branch.
+    /// The Vulkan backend adds a gate the other tiers have no equivalent of: the kernel reads its
+    /// accumulator elements at a (row,col) mapping the cooperative-matrix spec fixes per
+    /// IMPLEMENTATION, so that mapping is read back from a known-answer product on the actual
+    /// device, and the tier is armed only when it is one a kernel build exists for
+    /// (`VulkanBackend::verify_i8_coopmat_layout`).
     pub coopmat_i8: Option<(u32, u32, u32)>,
     /// bf16 (bfloat16) scalar storage/convert support (`VK_KHR_shader_bfloat16`-class). Distinct
     /// from `f16` (IEEE half): same 16 bits but 8 exponent / 7 mantissa. False on RDNA3.
@@ -216,14 +215,14 @@ pub struct Capabilities {
     pub gpu_sample: bool,
     /// The backend executes [`crate::Op::Argmax`] with `rows > 1` (per-row greedy argmax over
     /// `[rows, n]` logits — the MTP speculative-verify accept reads back m 4-byte ids instead of
-    /// the m×vocab logits, issue #31). Every backend handles `rows == 1` (the decode loop);
-    /// backends whose kernel is single-row-only (Metal) leave this false and the runner keeps
-    /// the host-logits accept path there.
+    /// the m×vocab logits). Every backend handles `rows == 1` (the decode loop); backends whose
+    /// kernel is single-row-only (Metal) leave this false and the runner keeps the host-logits
+    /// accept path there.
     pub argmax_rows: bool,
     /// The backend executes [`crate::Op::ArgmaxProb`] (fused single-row argmax + softmax top-1
-    /// probability — the MTP draft-loop accept, issue #33 follow-up: only 8 bytes read back
-    /// instead of the `[vocab]` logits + host argmax/softmax scan). Backends without the kernel
-    /// leave this false and the MTP driver keeps the host-logits `top1_softmax` path.
+    /// probability — the MTP draft-loop accept: only 8 bytes read back instead of the `[vocab]`
+    /// logits + host argmax/softmax scan). Backends without the kernel leave this false and the MTP
+    /// driver keeps the host-logits `top1_softmax` path.
     pub argmax_prob: bool,
     /// The backend executes [`crate::Op::GatedRmsNorm`] (fused per-head RMSNorm + SiLU gate
     /// multiply — qwen35's DeltaNet z-gate, one dispatch instead of `QkNorm`→`GatedAct`'s two).
@@ -258,10 +257,9 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
-    /// The full 16x16x16 f16 coopmat kernel set is live (`coopmat_f16 == COOPMAT_TILE_16`) —
-    /// byte-for-byte the boolean every pre-shape-table gate keyed on. All existing coopmat
-    /// shaders (GEMM warptiles, flash attention, deltanet_prep) are built ONLY at this shape,
-    /// so they must stay dark when the device's tile is 8x8x16.
+    /// The full 16x16x16 f16 coopmat kernel set is live (`coopmat_f16 == COOPMAT_TILE_16`). All
+    /// existing coopmat shaders (GEMM warptiles, flash attention, deltanet_prep) are built ONLY at
+    /// this shape, so they must stay dark when the device's tile is 8x8x16.
     pub fn f16_coopmat(&self) -> bool {
         self.coopmat_f16 == Some(COOPMAT_TILE_16)
     }

@@ -229,13 +229,13 @@ fn bindings_vec_backed_get_matches_old_map_semantics() {
     // Sparse, out-of-order binds (as a real graph does — handles aren't bound in id order).
     binds.bind(TensorId(5), &a).bind(TensorId(2), &b);
     // Bound ids resolve to the exact buffer; the gap (ids 0,1,3,4) and any id past the
-    // high-water mark are None — identical to the old HashMap miss.
+    // high-water mark are None, as a map miss is.
     assert_eq!(binds.get(TensorId(5)).unwrap().len_bytes(), 4);
     assert_eq!(binds.get(TensorId(2)).unwrap().len_bytes(), 8);
     assert!(binds.get(TensorId(0)).is_none());
     assert!(binds.get(TensorId(3)).is_none());
     assert!(binds.get(TensorId(99)).is_none());
-    // Re-binding an id overwrites (identical to the old HashMap::insert semantics).
+    // Re-binding an id overwrites (as HashMap::insert does).
     binds.bind(TensorId(5), &c);
     assert_eq!(binds.get(TensorId(5)).unwrap().len_bytes(), 16);
 }

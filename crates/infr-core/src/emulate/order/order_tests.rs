@@ -99,8 +99,8 @@ fn the_fused_lane_block_order_keeps_what_the_product_rounds_away() {
     assert_eq!(dot_in_order(order(true), &x, &w), 1.0 / 16_777_216.0);
 }
 
-/// Lane 0's four chunks (64 chunks of 8 apart) hold `BIG`, 1, 1 and 1. Paired steps add
-/// the last two ones to each other first; single steps lose each one in turn.
+/// Lane 0's four chunks (`DOT8_LANES` chunks of `DOT8_CHUNK` apart) hold `BIG`, 1, 1 and 1. Paired
+/// steps add the last two ones to each other first; single steps lose each one in turn.
 #[test]
 fn the_odd_offset_loop_adds_one_chunk_a_step() {
     let terms = sparse(2048, &[(0, BIG), (512, 1.0), (1024, 1.0), (1536, 1.0)]);

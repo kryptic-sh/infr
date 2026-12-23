@@ -47,14 +47,15 @@ pub enum Order {
     /// reports which of the two a device runs.
     LaneBlocks { lanes: usize, fused: bool },
     /// The one-row loop of `native_gemv_bf16.comp` (BF16 and F16 builds) over a 4-byte-aligned
-    /// weight: 64 lanes, each taking chunks of 8 elements added in `DOT8_CHUNK_ORDER`, two
-    /// chunks 512 elements apart per step (`acc += dot(A) + dot(B)`) while a second exists and
-    /// one otherwise, the lanes then summed by [`adjacent_tree`]. The chunk and lane orders are
-    /// what RADV's compiler produces, not what the source writes. `native_gemv_bf16_anyk.comp` and
-    /// `native_mrow_bf16` sum in [`Order::Dot8Rows`]' shape, which this stands for only at one
-    /// chunk per lane, as at k = 512 (every case of theirs is there), and as a floor, not bit for
-    /// bit: the order test runs `native_bf16` alone. The F16 multi-row builds are held to it at
-    /// one chunk per lane too.
+    /// weight: [`DOT8_LANES`] lanes, each taking chunks of [`DOT8_CHUNK`] elements added in
+    /// `DOT8_CHUNK_ORDER`, two chunks `DOT8_LANES * DOT8_CHUNK` elements apart per step
+    /// (`acc += dot(A) + dot(B)`) while a second exists and one otherwise, the lanes then summed by
+    /// [`adjacent_tree`]. The chunk and lane orders are what RADV's compiler produces, not what the
+    /// source writes. `native_gemv_bf16_anyk.comp` and `native_mrow_bf16` sum in
+    /// [`Order::Dot8Rows`]' shape, which this stands for only at one chunk per lane
+    /// (`k <= DOT8_LANES * DOT8_CHUNK`, where every case of theirs is), and as a floor, not bit for
+    /// bit: the order test runs `native_bf16` alone. The F16 multi-row builds are held to it at one
+    /// chunk per lane too.
     Dot8,
     /// The multi-row loop of `native_gemv_bf16.comp` over a 4-byte-aligned weight: the lanes and
     /// steps of [`Order::Dot8`], but a step sums each vec4 component across both of its chunks
@@ -171,7 +172,7 @@ pub fn sum_in_order(order: Order, terms: &[f32]) -> f32 {
                 DOT8_CHUNK_ORDER.iter().fold(0.0f32, |acc, &e| acc + p[e])
             };
             // One step of the multi-row loop over the chunk `c` and, where it has one, the
-            // chunk 512 elements on.
+            // chunk `DOT8_LANES` chunks on.
             let rows_step = |c: usize, pair: Option<usize>| {
                 let component = |i: usize| {
                     let at = |c: usize| c * DOT8_CHUNK + i;

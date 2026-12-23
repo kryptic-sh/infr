@@ -7,10 +7,9 @@
 /// `Backend::submit_dispatch_cap`'s job), but a single dispatch is indivisible, so its own
 /// runtime has to stay well inside the budget on its own.
 ///
-/// It is NOT the watchdog bound. It used to be sold as one, and that was measured WRONG on the
-/// surveyed 2-CU RDNA2 part (Ryzen 9 9950X3D / RAPHAEL_MENDOCINO), where a Qwen3-8B Q4_K_M
-/// prefill chunk is one command buffer of 757 dispatches and 684 barriers, and its GPU time is
-/// nearly FLAT in the row count:
+/// It is NOT the watchdog bound: on the surveyed 2-CU RDNA2 part (Ryzen 9 9950X3D /
+/// RAPHAEL_MENDOCINO) a Qwen3-8B Q4_K_M prefill chunk is one command buffer of 757 dispatches and
+/// 684 barriers, and its GPU time is nearly FLAT in the row count:
 ///
 ///   rows |   8    |  16    |  32    |  64    | 128
 ///   ─────┼────────┼────────┼────────┼────────┼───────

@@ -1,5 +1,6 @@
 //! The adapter's `Op::Linear` routes: the non-coopmat tier a device takes (`NcTier`), the
-//! quantized and float linear lowerings built on it, and the int8 activation helpers they share.
+//! quantized and float linear lowerings built on it, the int8 activation helpers they share, and
+//! the route an `Op::DeltaNet` takes.
 
 use super::*;
 

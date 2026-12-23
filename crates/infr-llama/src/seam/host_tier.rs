@@ -2,9 +2,6 @@
 
 use super::*;
 
-/// The CPU seam weight binder, hoisted so the CPU runner and every CPU `verify_*` entry share one
-/// copy: map an mmap slice zero-copy; alloc+upload owned bytes (the combined gate+up concat — never
-/// produced for CPU since `combined_gu` is false there, but stays correct if it ever is).
 /// Build the CPU backend's host weight cache, or `None` to keep the zero-copy mmap path.
 ///
 /// # When this turns itself on

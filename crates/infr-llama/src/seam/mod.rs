@@ -615,11 +615,6 @@ pub(crate) fn generate_dense_metal_session(
     )
 }
 
-/// Backend-generic dense decode runner. Builds the agnostic decode [`Graph`] per token and runs it
-/// on `be` (CPU reference or Vulkan). `bind_weight` turns each native-dtype GGUF tensor into a
-/// backend buffer: the CPU maps it zero-copy from the mmap; the GPU pads + uploads it to VRAM. This
-/// is the single forward both backends share — running it on Vulkan and diffing the CPU oracle is
-/// the end-to-end dense parity check.
 /// Weight bytes handed to a binder: a zero-copy mmap slice (the normal case), or an owned
 /// concatenation (the combined gate+up upload — only produced when `Capabilities::combined_gu`).
 pub(crate) enum WBytes {

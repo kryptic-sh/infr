@@ -250,6 +250,94 @@ fn template_controlled_widths_are_bounded() {
     );
 }
 
+/// A precision the formatter cannot take is refused with an error, in every conversion that
+/// reads one.
+#[test]
+fn a_format_precision_past_the_formatter_is_refused() {
+    // Far past the bound, and one past it.
+    for over in [70_000, FORMAT_PRECISION_MAX + 1] {
+        assert_precision_refused(over);
+    }
+    // The bound itself renders. `g` asks the formatter for the most digits past the precision,
+    // on a value just large enough to stay in fixed notation.
+    let max = FORMAT_PRECISION_MAX;
+    for src in [
+        format!("{{{{ '%.{max}f'|format(1.5) }}}}"),
+        format!("{{{{ '%.{max}e'|format(1.5) }}}}"),
+        format!("{{{{ '%.{max}g'|format(0.0001) }}}}"),
+        format!("{{{{ '{{:.{max}}}'.format(0.0001) }}}}"),
+    ] {
+        render(&src).unwrap_or_else(|e| panic!("{src}: {e:#}"));
+    }
+}
+
+fn assert_precision_refused(over: usize) {
+    for src in [
+        format!("{{{{ '%.{over}f'|format(1.5) }}}}"),
+        format!("{{{{ '%.{over}e'|format(1.5) }}}}"),
+        format!("{{{{ '%.{over}g'|format(0.0001) }}}}"),
+        format!("{{{{ '{{:.{over}f}}'.format(1.5) }}}}"),
+        format!("{{{{ '{{:.{over}E}}'.format(1.5) }}}}"),
+        format!("{{{{ '{{:.{over}g}}'.format(0.0001) }}}}"),
+        format!("{{{{ '{{:.{over}}}'.format(1.5) }}}}"),
+        // An integer read as a float takes the precision too.
+        format!("{{{{ '{{:.{over}f}}'.format(1) }}}}"),
+        // A float takes it whatever the type letter, where it is not converted to a string first.
+        format!("{{{{ '%(a)f %(a).{over}s'|format(a=1.5) }}}}"),
+        // A key of a map passed as the argument.
+        format!("{{{{ '%(a).{over}s'|format({{'a': 1.5}}) }}}}"),
+        // What a lookup yields is judged by the type letter.
+        format!("{{{{ '{{0[0]:.{over}f}}'.format([1.5]) }}}}"),
+    ] {
+        let err = render(&src).expect_err(&src);
+        assert_eq!(
+            err.kind(),
+            minijinja::ErrorKind::InvalidOperation,
+            "{src}: {err:#}"
+        );
+        assert!(err.to_string().contains("precision"), "{src}: {err:#}");
+    }
+}
+
+/// Digits after a `.` that are not the precision of a number are not held to its bound.
+#[test]
+fn only_the_precision_of_a_number_is_bounded() {
+    let over = FORMAT_PRECISION_MAX + 1;
+    for (src, want) in [
+        ("{{ '0.123456 %d'|format(1) }}".to_owned(), "0.123456 1"),
+        (
+            "{{ 'pi is 3.141592, {}'.format(1) }}".to_owned(),
+            "pi is 3.141592, 1",
+        ),
+        (format!("{{{{ '%.{over}s'|format('ab') }}}}"), "ab"),
+        (format!("{{{{ '{{:.{over}}}'.format('ab') }}}}"), "ab"),
+        (
+            format!("{{{{ '{{0[0]:.{over}s}}'.format(['ab']) }}}}"),
+            "ab",
+        ),
+        (
+            format!("{{{{ '%(a).{over}s'|format({{'a': 'ab'}}) }}}}"),
+            "ab",
+        ),
+    ] {
+        assert_eq!(render(&src).unwrap(), want, "{src}");
+    }
+}
+
+/// A format string the parsers do not read goes unchecked, and the formatter's panic on it is an
+/// error of the render.
+#[test]
+fn an_unread_format_string_past_the_precision_bound_is_an_error() {
+    let over = FORMAT_PRECISION_MAX + 4;
+    for src in [
+        format!("{{{{ '{{0[}}]:.{over}f}}'.format({{'}}': 1.5}}) }}}}"),
+        format!("{{{{ '%(a(b).{over}f'|format({{'a(b': 1.5}}) }}}}"),
+    ] {
+        let err = render(&src).expect_err(&src);
+        assert!(err.to_string().contains("panicked"), "{src}: {err:#}");
+    }
+}
+
 /// An assistant's replayed tool call keeps its id in the template context, so a template that
 /// pairs calls with results by id sees both halves. The probe is the id check Mistral's
 /// template runs, which `raise_exception`s on a missing or malformed id.

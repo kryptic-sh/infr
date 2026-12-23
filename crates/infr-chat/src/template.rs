@@ -93,6 +93,13 @@ pub const TEMPLATE_WIDTH_MAX: usize = 1024;
 /// much padding is harmless, and no legitimate format string's numbers add up to more.
 pub const FORMAT_NUMBER_MAX: usize = 1 << 20;
 
+/// Largest precision a conversion of a format string may ask of an argument other than a string,
+/// which a precision only cuts.
+///
+/// minijinja hands a precision to Rust's formatter, which panics past `u16::MAX`, and its `g`
+/// conversion asks that formatter for up to three digits more than the precision.
+pub const FORMAT_PRECISION_MAX: usize = u16::MAX as usize - 3;
+
 /// Build a minijinja `Environment` with the full infr jinja surface (pycompat, `raise_exception`,
 /// `strftime_now`, `tojson` as llama.cpp writes it, transformers' `generation` tag), a
 /// [`CHAT_TEMPLATE_FUEL`] execution bound, and the given chat template compiled under `"chat"`.
@@ -120,6 +127,7 @@ fn build_env(template: &str) -> Result<minijinja::Environment<'static>, minijinj
         if let ("format", Some(fmt)) = (method, value.as_str()) {
             check_format("str.format", fmt)?;
             let args = crate::pyformat::str_format_args(fmt, args)?;
+            crate::pyformat::check_str_format_precisions(fmt, &args)?;
             return minijinja_contrib::pycompat::unknown_method_callback(
                 state, value, method, &args,
             );
@@ -198,6 +206,7 @@ fn build_env(template: &str) -> Result<minijinja::Environment<'static>, minijinj
             let text = fmt.as_str().unwrap_or_default();
             check_format("format", text)?;
             let args = minijinja::value::Rest(crate::pyformat::printf_args(text, &args)?);
+            crate::pyformat::check_printf_precisions(text, &args)?;
             minijinja::filters::format(state, &fmt, args)
         },
     );
@@ -260,13 +269,13 @@ pub fn check_width(what: &str, width: usize) -> Result<(), minijinja::Error> {
     check_bound(what, width, TEMPLATE_WIDTH_MAX)
 }
 
-/// Refuse a format string whose numbers add up to more than [`FORMAT_NUMBER_MAX`] before the
+/// Refuse a format string whose numbers add up to more than [`FORMAT_NUMBER_MAX`], before the
 /// formatter pads or rounds to any of them.
 fn check_format(what: &str, fmt: &str) -> Result<(), minijinja::Error> {
     check_bound(what, digit_run_total(fmt), FORMAT_NUMBER_MAX)
 }
 
-fn check_bound(what: &str, n: usize, limit: usize) -> Result<(), minijinja::Error> {
+pub fn check_bound(what: &str, n: usize, limit: usize) -> Result<(), minijinja::Error> {
     if n <= limit {
         return Ok(());
     }

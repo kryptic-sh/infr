@@ -7,11 +7,14 @@
 //! only ever meets such a field is replaced by its [`py_str`] first; one that meets a field with a
 //! spec, an attribute or an index lookup, or a conversion is left to minijinja, as is everything
 //! when the format string is not one these parsers understand.
+//!
+//! The same parsers find the precision of each field, which [`FORMAT_PRECISION_MAX`] bounds.
 
 use minijinja::value::{Kwargs, ValueKind};
 use minijinja::{Error, ErrorKind, Value};
 
 use crate::pystr::py_str;
+use crate::template::{check_bound, FORMAT_PRECISION_MAX};
 
 /// Which argument a field reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,11 +34,15 @@ enum FieldUse {
     Other,
 }
 
-/// Each field of a `str.format` string: the argument it reads and how.
-type Fields = Vec<(Arg, FieldUse)>;
+/// The precision a `str.format` spec asks for, and its type letter if it names one.
+type Precision = Option<(usize, Option<char>)>;
 
-/// Each conversion of a printf-style string: the argument it reads and its type character.
-type Conversions = Vec<(Arg, char)>;
+/// Each field of a `str.format` string: the argument it reads, how, and to what precision.
+type Fields = Vec<(Arg, FieldUse, Precision)>;
+
+/// Each conversion of a printf-style string: the argument it reads, its type character and its
+/// precision.
+type Conversions = Vec<(Arg, char, Option<usize>)>;
 
 /// The arguments of `fmt.format(*args, **kwargs)` with each argument that only meets `str()`
 /// fields replaced by its [`py_str`]. Refuses, as Python does, a non-empty spec on none, a list
@@ -44,7 +51,7 @@ pub fn str_format_args(fmt: &str, args: &[Value]) -> Result<Vec<Value>, Error> {
     let Some(fields) = str_format_fields(fmt) else {
         return Ok(args.to_vec());
     };
-    for (arg, used) in &fields {
+    for (arg, used, _) in &fields {
         if *used != FieldUse::Spec {
             continue;
         }
@@ -61,8 +68,8 @@ pub fn str_format_args(fmt: &str, args: &[Value]) -> Result<Vec<Value>, Error> {
         }
     }
     convert(args, |arg| {
-        let mut uses = fields.iter().filter(|(a, _)| a == arg).peekable();
-        uses.peek().is_some() && uses.all(|(_, u)| *u == FieldUse::Str)
+        let mut uses = fields.iter().filter(|(a, ..)| a == arg).peekable();
+        uses.peek().is_some() && uses.all(|(_, u, _)| *u == FieldUse::Str)
     })
 }
 
@@ -77,7 +84,7 @@ pub fn printf_args(fmt: &str, args: &[Value]) -> Result<Vec<Value>, Error> {
         return Ok(args.to_vec());
     };
     let has_kwargs = args.last().is_some_and(Value::is_kwargs);
-    let keyed = convs.iter().any(|(a, _)| matches!(a, Arg::Name(_)));
+    let keyed = convs.iter().any(|(a, ..)| matches!(a, Arg::Name(_)));
     if has_kwargs && args.len() > 1 {
         // Jinja2's `do_format` raises "can't handle positional and keyword arguments".
         return Err(Error::new(
@@ -89,7 +96,7 @@ pub fn printf_args(fmt: &str, args: &[Value]) -> Result<Vec<Value>, Error> {
         // `'%s' % kwargs`: the one conversion formats the whole mapping.
         return Ok(vec![Value::from(py_str(&args[0])?)]);
     }
-    if has_kwargs != keyed || (keyed && convs.iter().any(|(a, _)| matches!(a, Arg::Pos(_)))) {
+    if has_kwargs != keyed || (keyed && convs.iter().any(|(a, ..)| matches!(a, Arg::Pos(_)))) {
         // A mapping read by position, or keys with no mapping: Python's answer depends on the
         // argument's own type, so it is left to minijinja.
         return Ok(args.to_vec());
@@ -105,9 +112,70 @@ pub fn printf_args(fmt: &str, args: &[Value]) -> Result<Vec<Value>, Error> {
         ));
     }
     convert(args, |arg| {
-        let mut uses = convs.iter().filter(|(a, _)| a == arg).peekable();
-        uses.peek().is_some() && uses.all(|(_, ty)| *ty == 's')
+        let mut uses = convs.iter().filter(|(a, ..)| a == arg).peekable();
+        uses.peek().is_some() && uses.all(|(_, ty, _)| *ty == 's')
     })
+}
+
+/// Refuse a precision past [`FORMAT_PRECISION_MAX`] in the `str.format` string `fmt`, whose
+/// converted arguments are `args`. See [`check_precision`]. A string [`str_format_fields`] does
+/// not parse goes unchecked: the formatter's panic comes back as an error of the render.
+pub fn check_str_format_precisions(fmt: &str, args: &[Value]) -> Result<(), Error> {
+    for (arg, used, precision) in str_format_fields(fmt).unwrap_or_default() {
+        let Some((precision, ty)) = precision else {
+            continue;
+        };
+        // What a lookup or a conversion yields is not known here.
+        let value = match used {
+            FieldUse::Other => None,
+            _ => lookup(args, &arg)?,
+        };
+        check_precision("str.format", precision, value, ty)?;
+    }
+    Ok(())
+}
+
+/// [`check_str_format_precisions`] for a printf-style string.
+pub fn check_printf_precisions(fmt: &str, args: &[Value]) -> Result<(), Error> {
+    for (arg, ty, precision) in printf_conversions(fmt).unwrap_or_default() {
+        let Some(precision) = precision else {
+            continue;
+        };
+        // The formatter reads a key from the first argument, a map passed as such or the keyword
+        // arguments.
+        let value = match &arg {
+            Arg::Name(name) => match args.first().filter(|v| v.kind() == ValueKind::Map) {
+                Some(map) => Some(map.get_attr(name)?).filter(|v| !v.is_undefined()),
+                None => None,
+            },
+            Arg::Pos(_) => lookup(args, &arg)?,
+        };
+        check_precision("format", precision, value, Some(ty))?;
+    }
+    Ok(())
+}
+
+/// Refuse a precision past [`FORMAT_PRECISION_MAX`] for a number, which the formatter writes to
+/// that many digits; anything else it cuts to them. Where the argument is not known, only the type
+/// `s` passes.
+fn check_precision(
+    what: &str,
+    precision: usize,
+    value: Option<Value>,
+    ty: Option<char>,
+) -> Result<(), Error> {
+    let cut = match value {
+        Some(value) => !matches!(value.kind(), ValueKind::Number | ValueKind::Bool),
+        None => ty == Some('s'),
+    };
+    if cut {
+        return Ok(());
+    }
+    check_bound(
+        &format!("{what} precision"),
+        precision,
+        FORMAT_PRECISION_MAX,
+    )
 }
 
 /// The argument `arg` names, if the call has it.
@@ -198,7 +266,10 @@ fn str_format_fields(fmt: &str) -> Option<Fields> {
                     _ if rest.starts_with(':') => FieldUse::Spec,
                     _ => FieldUse::Other,
                 };
-                fields.push((arg, used));
+                let precision = rest
+                    .rsplit_once(':')
+                    .and_then(|(_, spec)| spec_precision(spec));
+                fields.push((arg, used, precision));
             }
             _ => {}
         }
@@ -206,9 +277,19 @@ fn str_format_fields(fmt: &str) -> Option<Fields> {
     (!(auto && manual)).then_some(fields)
 }
 
-/// Every conversion of a printf-style string, as the argument it reads and its type character;
-/// `None` for one this does not parse (a `*` width or precision, an unclosed or nested key, a
-/// string ending inside a conversion). `%%` is a literal `%`.
+/// The precision of a `str.format` spec: the digits after a `.`, at its end or before the type
+/// letter.
+fn spec_precision(spec: &str) -> Precision {
+    let ty = spec.chars().next_back().filter(char::is_ascii_alphabetic);
+    let body = &spec[..spec.len() - ty.map_or(0, char::len_utf8)];
+    let head = body.trim_end_matches(|c: char| c.is_ascii_digit());
+    let digits = &body[head.len()..];
+    (head.ends_with('.') && !digits.is_empty()).then(|| (digits.parse().unwrap_or(usize::MAX), ty))
+}
+
+/// Every conversion of a printf-style string, as the argument it reads, its type character and its
+/// precision; `None` for one this does not parse (a `*` width or precision, an unclosed or nested
+/// key, a string ending inside a conversion). `%%` is a literal `%`.
 fn printf_conversions(fmt: &str) -> Option<Conversions> {
     let mut convs = Vec::new();
     let mut next_pos = 0;
@@ -231,8 +312,15 @@ fn printf_conversions(fmt: &str) -> Option<Conversions> {
         }
         while chars.next_if(|c| "#0- +".contains(*c)).is_some() {}
         while chars.next_if(char::is_ascii_digit).is_some() {}
+        let mut precision = None;
         if chars.next_if_eq(&'.').is_some() {
-            while chars.next_if(char::is_ascii_digit).is_some() {}
+            let mut digits = String::new();
+            while let Some(digit) = chars.next_if(char::is_ascii_digit) {
+                digits.push(digit);
+            }
+            if !digits.is_empty() {
+                precision = Some(digits.parse().unwrap_or(usize::MAX));
+            }
         }
         while chars.next_if(|c| "hlL".contains(*c)).is_some() {}
         match chars.next()? {
@@ -246,7 +334,7 @@ fn printf_conversions(fmt: &str) -> Option<Conversions> {
                         Arg::Pos(next_pos - 1)
                     }
                 };
-                convs.push((arg, ty));
+                convs.push((arg, ty, precision));
             }
         }
     }
@@ -266,15 +354,31 @@ mod tests {
         let name = |n: &str| Arg::Name(n.to_owned());
         let cases: &[(&str, Option<Fields>)] = &[
             ("x", Some(vec![])),
-            ("{{}} {}", Some(vec![(pos(0), Str)])),
-            ("{} {}", Some(vec![(pos(0), Str), (pos(1), Str)])),
-            ("{0}-{0:}", Some(vec![(pos(0), Str), (pos(0), Str)])),
-            ("{a}", Some(vec![(name("a"), Str)])),
-            ("{a.b}", Some(vec![(name("a"), Other)])),
-            ("{0.b}", Some(vec![(pos(0), Other)])),
-            ("{0[k]}", Some(vec![(pos(0), Other)])),
-            ("{!r}", Some(vec![(pos(0), Other)])),
-            ("{:>8}", Some(vec![(pos(0), Spec)])),
+            ("{{}} {}", Some(vec![(pos(0), Str, None)])),
+            (
+                "{} {}",
+                Some(vec![(pos(0), Str, None), (pos(1), Str, None)]),
+            ),
+            (
+                "{0}-{0:}",
+                Some(vec![(pos(0), Str, None), (pos(0), Str, None)]),
+            ),
+            ("{a}", Some(vec![(name("a"), Str, None)])),
+            ("{a.b}", Some(vec![(name("a"), Other, None)])),
+            ("{0.b}", Some(vec![(pos(0), Other, None)])),
+            ("{0[k]}", Some(vec![(pos(0), Other, None)])),
+            ("{!r}", Some(vec![(pos(0), Other, None)])),
+            ("{:>8}", Some(vec![(pos(0), Spec, None)])),
+            ("{:.3}", Some(vec![(pos(0), Spec, Some((3, None)))])),
+            (
+                "{:.>8.2f}",
+                Some(vec![(pos(0), Spec, Some((2, Some('f'))))]),
+            ),
+            ("{:.>8}", Some(vec![(pos(0), Spec, None)])),
+            (
+                "{0.b:.4s}",
+                Some(vec![(pos(0), Other, Some((4, Some('s'))))]),
+            ),
             ("{0:{1}}", None),
             ("{} {0}", None),
             ("a}b", None),
@@ -289,14 +393,20 @@ mod tests {
     fn printf_conversions_are_read_as_python_reads_them() {
         let pos = |i| Arg::Pos(i);
         let cases: &[(&str, Option<Conversions>)] = &[
-            ("100%% %s", Some(vec![(pos(0), 's')])),
-            ("%s %d", Some(vec![(pos(0), 's'), (pos(1), 'd')])),
-            ("%-5.2s|%05.1f", Some(vec![(pos(0), 's'), (pos(1), 'f')])),
+            ("100%% %s", Some(vec![(pos(0), 's', None)])),
+            (
+                "%s %d",
+                Some(vec![(pos(0), 's', None), (pos(1), 'd', None)]),
+            ),
+            (
+                "%-5.2s|%05.1f",
+                Some(vec![(pos(0), 's', Some(2)), (pos(1), 'f', Some(1))]),
+            ),
             (
                 "%(a)s %(b)r",
                 Some(vec![
-                    (Arg::Name("a".into()), 's'),
-                    (Arg::Name("b".into()), 'r'),
+                    (Arg::Name("a".into()), 's', None),
+                    (Arg::Name("b".into()), 'r', None),
                 ]),
             ),
             ("%*d", None),

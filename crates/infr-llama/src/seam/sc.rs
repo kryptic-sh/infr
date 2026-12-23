@@ -36,16 +36,16 @@ pub(super) struct DenoiseCache {
     /// Metal `sc` path (`plan_sc && !dyn_sc`). Vulkan's `dyn_sc` path reads `SeamKv::sc_ping`
     /// directly instead (no per-plan buffer, no host premultiply) — see the denoise call site.
     pub(super) sc_logits_buf: Option<Box<dyn Buffer>>,
-    /// The sampler's plan for this canvas length, built by the first step that asks for the
-    /// reduced outcome ([`DenoiseReq::u`]).
-    pub(super) eb: Option<EbPlan>,
 }
 
-/// The one-op graph of [`Op::EbSample`] over `[rows, vocab]` canvas logits, compiled once and run
-/// on each step's freshly written logits, after that step's forward.
+/// The one-op graph of [`Op::EbSample`] over `[rows, vocab]` canvas logits, run on each step's
+/// freshly written logits after that step's forward. It depends on the canvas length and the
+/// model's vocabulary only, so a session keeps it (`SeamKv::eb_plan`) across the canvas plan's
+/// rebuilds.
 pub(super) struct EbPlan {
     plan: Box<dyn Plan>,
-    rows: usize,
+    /// The canvas length the plan was compiled for.
+    pub(super) rows: usize,
     x: TensorId,
     draws: TensorId,
     argmax: TensorId,

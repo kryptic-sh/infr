@@ -39,11 +39,11 @@ impl Default for Sampler {
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Sampler {
-    /// The process-default sampler, read from the resolved [`infr_core::config::SamplingCfg`]:
-    /// the seam paths' sampling config.
+    /// The process-default sampler, read from the resolved [`infr_core::config::SamplingCfg`]: the
+    /// seam paths' sampling config.
     ///
-    /// The defaults are `SamplingCfg::default()`'s: nothing set means `temp: 0.0`, which is
-    /// GREEDY, so library callers and the golden/parity tests stay deterministic; the CLI sets
+    /// The defaults are `SamplingCfg::default()`'s: nothing set means `temp: 0.0`, which is GREEDY,
+    /// so library callers and the golden/parity tests stay deterministic; the CLI sets
     /// chat-appropriate defaults for run/serve through the config's CLI layer instead of the
     /// environment. Its `top_k` and `top_p` are inert under greedy.
     pub fn from_cfg(cfg: &infr_core::config::SamplingCfg) -> Self {
@@ -58,8 +58,8 @@ impl Sampler {
 
     /// The sampler the decode loop actually runs: ONE sequence's EXPLICIT overrides (its
     /// [`RequestCtx`], carried by the scheduler's slot) layered over [`from_cfg`](Self::from_cfg).
-    /// `req: None` (`infr run`, most of `bench`, most tests) IS `from_cfg(cfg)` — the precedence
-    /// is `RequestCtx` > `Config`.
+    /// `req: None` (`infr run`, most of `bench`, most tests) IS `from_cfg(cfg)` — the precedence is
+    /// `RequestCtx` > `Config`.
     pub fn resolve(req: Option<&RequestCtx>, cfg: &infr_core::config::SamplingCfg) -> Self {
         let mut s = Self::from_cfg(cfg);
         if let Some(r) = req.map(RequestCtx::sampling) {
@@ -260,18 +260,15 @@ fn truncated_softmax(
             return (idx, probs);
         }
 
-        // What is NOT load-bearing is materializing an order over the whole vocab. This used to
-        // build a `BinaryHeap<HeapItem>` of every entry — 128256 × 16B = 2.0 MiB allocated and
-        // heapified per token — and then pop ~18 of them. Now: one bounded partial selection.
+        // An order over the whole vocab is not needed, so this is one bounded partial selection
+        // rather than a heap of every entry allocated per token.
         //
         // Ordering is descending by logit with ties broken by ASCENDING INDEX. `total_cmp` gives a
         // total order over floats (so `-inf` masked logits sort last, never into the nucleus), and
-        // the index tiebreak makes the result fully DETERMINISTIC — the old heap popped
-        // equal-keyed items in whatever order heapification happened to leave them, and
-        // `select_nth_unstable_by`/`sort_unstable_by` are unstable too, so without it two tokens
-        // with bit-identical logits could swap places between runs or rustc versions. Tied entries
-        // carry identical probabilities, so this changes `probs`/`cum`/the cutoff not at all; it
-        // only pins WHICH of two indistinguishable ids comes back.
+        // the index tiebreak makes the result fully DETERMINISTIC: `select_nth_unstable_by` and
+        // `sort_unstable_by` are unstable, so without it two tokens with bit-identical logits could
+        // swap places between runs or rustc versions. Tied entries carry identical probabilities,
+        // so this only pins WHICH of two indistinguishable ids comes back.
         let cmp = |a: &usize, b: &usize| logits[*b].total_cmp(&logits[*a]).then_with(|| a.cmp(b));
         let mut order: Vec<usize> = (0..n).collect();
         let mut k = NUCLEUS_PROBE_K.min(n); // clamp: n may be smaller than the probe

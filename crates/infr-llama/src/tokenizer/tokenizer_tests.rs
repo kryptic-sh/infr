@@ -20,11 +20,10 @@ fn pre_chunks(patterns: &[&str], text: &str) -> Vec<String> {
 
 /// The three DeepSeek pre-tokenizer regex lists, pinned by the chunk boundaries they produce.
 ///
-/// These constants are transcribed from llama.cpp's `src/llama-vocab.cpp`, and a wrong
-/// character inside a class does not fail to compile, does not error and does not crash — it
-/// silently moves a chunk boundary, which silently changes token ids, which silently changes
-/// the model's output. Two such slips shipped once, and the `deepseek-llm`
-/// table below has rows that go red under each of them:
+/// These constants are transcribed from llama.cpp's `src/llama-vocab.cpp`, and a wrong character
+/// inside a class does not fail to compile, does not error and does not crash — it silently moves a
+/// chunk boundary, which silently changes token ids, which silently changes the model's output. The
+/// `deepseek-llm` table below has rows that go red under each of these two slips:
 ///
 /// * The Hebrew rows catch `DEEPSEEK_LLM_PRE_RES[2]` opening its quote range with `\u{0027}`
 ///   instead of `\u{2018}`. That runs the class from U+0027 to U+201F — most of the BMP,

@@ -93,8 +93,8 @@ mod tests {
         fn compile(&self, graph: &Graph) -> infr_core::Result<Box<dyn Plan>> {
             self.graphs.lock().unwrap().push(graph.clone());
             if self.replay && graph.replay_only {
-                // CpuBackend rejects `replay_only` graphs on execute; this test only executes
-                // a single pos=0 step where the baked position matches the live position.
+                // CpuBackend rejects `replay_only` graphs on execute; this test only executes a
+                // single pos=0 step where the baked position matches the live position.
                 let mut g = graph.clone();
                 g.replay_only = false;
                 self.inner.compile(&g)
@@ -230,8 +230,8 @@ mod tests {
 
     struct RunOut {
         ids: Vec<u32>,
-        /// First frontier step's logits captured via `logits_out` (populated on host-sampled
-        /// runs, directly from `read_copied` when staged or `read` when direct).
+        /// First frontier step's logits captured via `logits_out` (populated on host-sampled runs,
+        /// directly from `read_copied` when staged or `read` when direct).
         first_row: Option<Vec<f32>>,
         /// Last step's logits read directly via `HostLogits::read_copied` BEFORE `read()`
         /// (populated on staged host-sampled runs).
@@ -565,8 +565,8 @@ mod tests {
     }
 
     /// Pure unit test (no GPU): the decode graph appends a trailing `Op::Copy` from the LM head's
-    /// output into a host-visible Output tensor when staged and host-sampled (on both the
-    /// per-token and record-once decode replay paths), omits it when direct, GPU-sampled, or on a
+    /// output into a host-visible Output tensor when staged and host-sampled (on both the per-token
+    /// and record-once decode replay paths), omits it when direct, GPU-sampled, or on a
     /// non-frontier prompt-feed step, and produces bit-identical tokens and logits with zero
     /// standalone copies on host-sampled steps.
     #[test]

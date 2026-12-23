@@ -197,8 +197,8 @@ fn clamped_sweeps() -> Option<Vec<Result<ClampedRun, RunErr>>> {
 
 /// A default context clamped to a limited device loads, generates, keeps a usable context and
 /// allocates exactly the KV bytes the fit priced it at, each buffer at what the backend's
-/// `kv_alloc_cost` says it commits (an estimate whose clamp could only be checked
-/// as arithmetic on a device the cached models fit whole).
+/// `kv_alloc_cost` says it commits (an estimate whose clamp could only be checked as arithmetic on
+/// a device the cached models fit whole).
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn clamped_default_ctx_allocates_its_estimate() {

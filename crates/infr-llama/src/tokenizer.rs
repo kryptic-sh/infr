@@ -85,10 +85,8 @@ fn parse_merges(arr: &[MetaValue]) -> Result<Vec<(String, String)>> {
 /// the ORDER (added before specials) is load-bearing: a string appearing in both lists must end up
 /// special, and the later call wins.
 ///
-/// This is the single copy of a policy that used to be written out verbatim in both
-/// [`build_tokenizer`] and [`build_spm_tokenizer`]. The two copies were already drifting in their
-/// comments about which type meant what, and any new token_type the GGUF spec grows would have had
-/// to be added twice — with the SPM family (which loads llama/gemma) the easy one to miss.
+/// The one copy of this policy for [`build_tokenizer`] and [`build_spm_tokenizer`], so that a new
+/// `token_type` of the GGUF spec is added once, the SPM family (which loads llama/gemma) included.
 fn register_token_types(md: &Metadata, toks: &[String], tok: &mut Tokenizer) -> Result<()> {
     let Some(types) = crate::md_u64_arr(md, "tokenizer.ggml.token_type")? else {
         return Ok(());
@@ -469,7 +467,7 @@ fn single_split_byte_level(tok: &mut Tokenizer, re: &str) -> Result<()> {
 /// corrupt or hand-edited `tokenizer.ggml.scores` — makes the `unwrap_or(Equal)` comparator
 /// non-transitive (NaN is "equal" to everything, but the things it ties with are not equal to each
 /// other), and Rust's sort DETECTS that and panics with "user-provided comparison function does not
-/// correctly implement a total order". So a bad score used to abort model load inside the sort with
+/// correctly implement a total order". So a bad score would abort model load inside the sort with
 /// an error about our comparator instead of about the file. `total_cmp` is a genuine total order
 /// over every f64 including NaN, so the sort completes and the corrupt entry merely ranks
 /// consistently (NaN sorts to one end) rather than taking the process down.
@@ -481,13 +479,13 @@ fn spm_merge_order(a: (f64, u32, u32), b: (f64, u32, u32)) -> std::cmp::Ordering
 /// approach — see docs/models/deepseek.md §0.2). Each regex splits the output of the previous one in
 /// order, followed by `ByteLevel`; mirrors llama.cpp's `unicode_regex_split` pipeline.
 ///
-/// That N successive `Isolated` splits reproduce llama.cpp's sequential `unicode_regex_split` is
-/// no longer an assumption: it was checked against `llama-tokenize` token ids on the V2-Lite-Chat
+/// That N successive `Isolated` splits reproduce llama.cpp's sequential `unicode_regex_split` is no
+/// longer an assumption: it was checked against `llama-tokenize` token ids on the V2-Lite-Chat
 /// Q4_K_M GGUF (`tokenizer.ggml.pre == "deepseek-llm"`, so the six-regex list), agreeing exactly on
 /// every text of a battery covering digits, CJK, Hangul, Greek, Hebrew, Arabic, Devanagari,
 /// punctuation runs, mixed scripts, emoji, CRLF and non-ASCII whitespace. The comparison has teeth:
-/// re-breaking `DEEPSEEK_LLM_PRE_RES[2]` made it disagree with llama.cpp. The `deepseek-v3` list
-/// is checked the same way on DeepSeek V4's vocabulary (`joyai-llm`, the same list) by
+/// re-breaking `DEEPSEEK_LLM_PRE_RES[2]` made it disagree with llama.cpp. The `deepseek-v3` list is
+/// checked the same way on DeepSeek V4's vocabulary (`joyai-llm`, the same list) by
 /// `deepseek_v4_tokenizes_as_llama_cpp`. `deepseek-coder`'s is structurally identical but was NOT
 /// checked against ids: no GGUF of that pre-type was available.
 /// `deepseek_pre_split_boundaries_match_the_reference_lists` pins all three at the boundary level.
@@ -512,8 +510,8 @@ fn build_multi_split_seq(patterns: &[&str]) -> Result<PreSequence> {
 
 /// Merge list for the greedy BPE. gemma4 ships explicit `merges` ("left right", ▁ for spaces);
 /// llama/gemma3 don't, so reconstruct them from the token scores the same way HF's SpmConverter
-/// builds `LlamaTokenizerFast` (the GGUF scores are negative merge RANKS, not unigram log-probs —
-/// a Unigram model would maximize their sum and wrongly split common words). For every piece, each
+/// builds `LlamaTokenizerFast` (the GGUF scores are negative merge RANKS, not unigram log-probs — a
+/// Unigram model would maximize their sum and wrongly split common words). For every piece, each
 /// split into two existing pieces is a candidate merge, globally ordered by the merged piece's
 /// score (descending = earliest), ties broken by piece ids; greedy BPE over these reproduces SPM.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -560,10 +558,10 @@ fn spm_merges(
     )
 }
 
-/// Build a SentencePiece tokenizer from a GGUF's embedded vocab (`tokenizer.ggml.model` `llama`
-/// or `gemma4`): a byte-fallback BPE model, not a Unigram lattice. gemma4 ships explicit merges;
-/// llama/gemma3 get merges reconstructed from the token scores. `<0xXX>` pieces serve as the
-/// byte fallback, found by their vocab strings; the control / unknown / user-defined token types
+/// Build a SentencePiece tokenizer from a GGUF's embedded vocab (`tokenizer.ggml.model` `llama` or
+/// `gemma4`): a byte-fallback BPE model, not a Unigram lattice. gemma4 ships explicit merges;
+/// llama/gemma3 get merges reconstructed from the token scores. `<0xXX>` pieces serve as the byte
+/// fallback, found by their vocab strings; the control / unknown / user-defined token types
 /// register through [`register_token_types`]. The Metaspace replacement (▁) maps spaces;
 /// `add_space_prefix` controls the leading dummy space.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

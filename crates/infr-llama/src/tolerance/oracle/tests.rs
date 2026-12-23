@@ -1355,15 +1355,15 @@ fn an_excluded_file_adds_behaviour_only_to_types_it_declares() {
 
 /// What the guard on the reference path can and cannot see: it reads every `.rs` file under
 /// `infr-llama/src` that `EXCLUDED` does not name and that no `#[cfg(test)]` module declaration
-/// names (`test_only`; nothing in another crate), and fails when a production line of one holds
-/// an excluded module's name as a whole identifier, anywhere on the line outside a comment: a
-/// path, a grouped or multi-line import, a `mod`, a field, a variable.
-/// The files that judge runs (`tolerance.rs`, `shadow.rs`, `shadow/verdict.rs` and those of
-/// `gate/`) pin every line that does, verbatim. So a new use from the oracle, the seam, the graph
-/// or any other file goes red, and so does a new line in a pinned file, until someone reads it and
-/// either moves the module back into the hash or updates the pin. Within a file read, only line
-/// comments and in-file test modules are skipped (`production_lines`); a `#[cfg(test)]` on a
-/// single item, and everything after a test module, is read.
+/// names (`test_only`; nothing in another crate), and fails when a production line of one holds an
+/// excluded module's name as a whole identifier, anywhere on the line outside a comment: a path, a
+/// grouped or multi-line import, a `mod`, a field, a variable. The files that judge runs
+/// (`tolerance.rs`, `shadow.rs`, `shadow/verdict.rs` and those of `gate/`) pin every line that
+/// does, verbatim. So a new use from the oracle, the seam, the graph or any other file goes red,
+/// and so does a new line in a pinned file, until someone reads it and either moves the module back
+/// into the hash or updates the pin. Within a file read, only line comments and in-file test
+/// modules are skipped (`production_lines`); a `#[cfg(test)]` on a single item, and everything
+/// after a test module, is read.
 ///
 /// It cannot tell, inside a pinned file, a verdict use from a reference use of an item already
 /// imported (`RunEnv`, `OrderFloor`); it cannot see a use through a glob import or a `pub use`

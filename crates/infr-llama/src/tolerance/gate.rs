@@ -135,9 +135,9 @@ pub struct Case {
     /// ([`PrefillHead::From`]) and its decode rows, against the deep rows ([`DEEP_TABLE`]), and
     /// no greedy check runs. `None`: every prefill row, against [`TABLE`].
     pub tail: Option<usize>,
-    /// Whether a deep case (`tail.is_some()`) also runs its emulated CPU reference and
-    /// shadow gate (`false` by default: each configuration's emulated runs cost as much as the
-    /// deep reference itself). Ignored when `tail` is `None`.
+    /// Whether a deep case (`tail.is_some()`) also runs its emulated CPU reference and shadow gate
+    /// (`false` by default: each configuration's emulated runs cost as much as the deep reference
+    /// itself). Ignored when `tail` is `None`.
     pub deep_emulate: bool,
 }
 

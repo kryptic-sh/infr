@@ -1,7 +1,7 @@
-//! Running GGUF language models on infr's backends: a loaded model ([`SeamModel`]) and its graph
-//! on the CPU, Vulkan and Metal backends ([`seam`]), sampling and grammar constraints
-//! ([`sampling`], [`grammar`]), chat turns ([`chat`], [`parallel`]) and the gate that holds a GPU
-//! run to the CPU reference ([`tolerance`]).
+//! Running GGUF language models on infr's backends: a loaded model ([`SeamModel`]) and its graph on
+//! the CPU, Vulkan and Metal backends ([`seam`]), sampling and grammar constraints ([`sampling`],
+//! [`grammar`]), chat turns ([`chat`], [`parallel`]) and the gate that holds a GPU run to the CPU
+//! reference ([`tolerance`]).
 
 // The shared V4 test fixture (`tests/dsv4_fixture`) names this crate by its public name; unit
 // tests include it too (`seam::dsv4_emit`'s session tests), so the name must resolve in here.
@@ -43,9 +43,9 @@ pub use config::{trained_context, Config, MoeConfig};
 /// be confused with this crate's own MODEL [`Config`] (the GGUF-derived architecture description).
 ///
 /// Every setting this crate takes (`kv.*`, `spec.*`, `sampling.*`, `multi.*`, `device.ubatch*`,
-/// `paging.cache`, the seam's `prof.*` diagnostics and the rest) is read from a value of this
-/// type, owned by [`SeamModel`] and by each [`seam::model::DenseSession`] and BORROWED at every
-/// read site (no globals, no per-token clone), so two models in one process can hold different
+/// `paging.cache`, the seam's `prof.*` diagnostics and the rest) is read from a value of this type,
+/// owned by [`SeamModel`] and by each [`seam::model::DenseSession`] and BORROWED at every read site
+/// (no globals, no per-token clone), so two models in one process can hold different
 /// configurations.
 pub use infr_core::config::Config as EngineConfig;
 mod weights;

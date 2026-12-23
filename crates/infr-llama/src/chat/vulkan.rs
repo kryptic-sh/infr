@@ -1,21 +1,22 @@
-//! Vulkan-backed [`ChatModel`]: [`DenseSeamChat`] (dense/MoE and qwen35 on the Vulkan agnostic
-//! seam with a persistent KV session).
+//! Vulkan-backed [`ChatModel`]: [`DenseSeamChat`] (dense/MoE and qwen35 on the Vulkan agnostic seam
+//! with a persistent KV session).
 
 use super::ChatModel;
 use crate::{GenStats, SeamModel};
 use anyhow::Result;
 
-/// Dense/MoE on the VULKAN agnostic seam with a persistent KV session: weights upload once, and every turn prefills only the token suffix that differs
-/// from the previous turn — the session keeps the materialized tokens and diffs against them.
+/// Dense/MoE on the VULKAN agnostic seam with a persistent KV session: weights upload once, and
+/// every turn prefills only the token suffix that differs from the previous turn — the session
+/// keeps the materialized tokens and diffs against them.
 ///
-/// This is the default `infr run`/`infr serve` path for EVERY arch including qwen35, so it's also where MTP mode
-/// (issue #33, `docs/models/mtp.md`) lives: the `mtp` gate (`crate::mtp::MtpGate`) loads the head
-/// lazily on the first [`generate`](ChatModel::generate) call when MTP is on (opt-in `INFR_MTP=1`,
-/// and only for a qwen35 GGUF that actually ships an MTP head — `Config::n_layer_nextn`'s doc).
-/// `INFR_MTP` unset/`0`, or a GGUF without an MTP head: the gate always says no, and `generate`
-/// takes the EXACT same `session` path it always has — zero risk to non-MTP models/GGUFs.
-/// Vulkan needs no backend gate here (`DenseSeamChat` IS always Vulkan); the CPU and Metal sessions
-/// ask their own gates, see `docs/models/mtp.md`.
+/// This is the default `infr run`/`infr serve` path for EVERY arch including qwen35, so it's also
+/// where MTP mode (issue #33, `docs/models/mtp.md`) lives: the `mtp` gate (`crate::mtp::MtpGate`)
+/// loads the head lazily on the first [`generate`](ChatModel::generate) call when MTP is on (opt-in
+/// `INFR_MTP=1`, and only for a qwen35 GGUF that actually ships an MTP head —
+/// `Config::n_layer_nextn`'s doc). `INFR_MTP` unset/`0`, or a GGUF without an MTP head: the gate
+/// always says no, and `generate` takes the EXACT same `session` path it always has — zero risk to
+/// non-MTP models/GGUFs. Vulkan needs no backend gate here (`DenseSeamChat` IS always Vulkan); the
+/// CPU and Metal sessions ask their own gates, see `docs/models/mtp.md`.
 pub struct DenseSeamChat {
     model: SeamModel,
     session: Option<crate::seam::model::DenseVulkanSession>,

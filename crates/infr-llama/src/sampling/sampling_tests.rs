@@ -174,9 +174,8 @@ fn scfg() -> infr_core::config::SamplingCfg {
     infr_core::config::SamplingCfg::default()
 }
 
-/// `Sampler::from_cfg`'s doc contract, pinned as a value: nothing set ⇒ GREEDY. This is what
-/// keeps the goldens and every library caller deterministic; it used to be spelled
-/// "`INFR_TEMP` unset".
+/// `Sampler::from_cfg`'s doc contract, pinned as a value: nothing set ⇒ GREEDY. This is what keeps
+/// the goldens and every library caller deterministic.
 #[test]
 fn default_sampling_cfg_is_greedy() {
     let s = Sampler::from_cfg(&scfg());
@@ -241,17 +240,14 @@ fn seed_comes_off_the_config() {
     assert_ne!(seed_rng(&scfg()), 0);
 }
 
-/// **The regression test for the thread-local.**
+/// **Sampling state is per sequence, not per thread.**
 ///
-/// `RequestSampling` used to live in a `thread_local!` installed by an RAII `RequestScope`. That
-/// is per-THREAD, not per-SEQUENCE, so the instant ONE thread steps several sequences — exactly
-/// what a batched/interleaved scheduler does — every sequence reads whichever config was
-/// installed last. Request A's temperature would silently apply to request B, and no existing
-/// test would have caught it.
+/// A thread-local config is per-THREAD, so the instant ONE thread steps several sequences (what a
+/// batched/interleaved scheduler does) every sequence reads whichever config was installed last,
+/// and request A's temperature silently applies to request B.
 ///
-/// So: interleave two sequences' sampling reads ON ONE THREAD (the batched-step shape) and
-/// demand each still sees its own config. Under the old design this test fails; under explicit
-/// per-sequence state it cannot.
+/// So: interleave two sequences' sampling reads ON ONE THREAD (the batched-step shape) and demand
+/// each still sees its own config.
 #[test]
 fn one_thread_stepping_two_sequences_keeps_their_sampling_separate() {
     let a = RequestCtx::new(cfg(0.0, 42));
@@ -917,7 +913,7 @@ fn empty_support_behaves_the_same_in_both_draw_paths() {
     });
 
     if cfg!(debug_assertions) {
-        // Debug: all three are loud. The greedy arm is the one that used to pass silently.
+        // Debug: all three are loud. The greedy arm is the one that could pass silently.
         assert!(greedy.is_err(), "greedy arm must assert on an empty row");
         assert!(sampled.is_err(), "sampled arm must assert on an empty row");
         assert!(from_dist.is_err(), "empty distribution must assert");

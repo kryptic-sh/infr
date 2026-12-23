@@ -4,9 +4,9 @@ use super::ChatModel;
 use crate::{GenStats, SeamModel};
 use anyhow::Result;
 
-/// CPU reference backend (`INFR_DEV=cpu`) for dense/MoE: the agnostic compute-graph forward, no GPU.
-/// Stateless full-prefill each turn (no cross-turn KV yet), but the shared `Chat` feeds the FULL
-/// rendered history in every turn, so multi-turn context works.
+/// CPU reference backend (`INFR_DEV=cpu`) for dense/MoE: the agnostic compute-graph forward, no
+/// GPU. Stateless full-prefill each turn (no cross-turn KV yet), but the shared `Chat` feeds the
+/// FULL rendered history in every turn, so multi-turn context works.
 pub struct CpuDenseChat {
     model: SeamModel,
 }

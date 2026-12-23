@@ -99,8 +99,8 @@ pub struct RopeRuns<'a> {
     pub skipped: Vec<&'a str>,
 }
 
-/// The runs of `runs` the gate makes under `rope`. With the file's own rope every run stays and
-/// is held to its rows (with the shadow gate running beside them). Under an opt-in YaRN only the
+/// The runs of `runs` the gate makes under `rope`. With the file's own rope every run stays and is
+/// held to its rows (with the shadow gate running beside them). Under an opt-in YaRN only the
 /// classes of `KEPT_UNDER_YARN` stay, the rest are named in [`RopeRuns::skipped`], and the ones
 /// that stay are gated against the emulated CPU reference ([`GateMode::Emulated`]).
 ///

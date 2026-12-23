@@ -1,5 +1,5 @@
-//! The shadow gate's per-row `kl_max` floor, from the spread of the emulated
-//! reference's summation orders and product contractions.
+//! The shadow gate's per-row `kl_max` floor, from the spread of the emulated reference's summation
+//! orders and product contractions.
 //!
 //! A GPU accumulates each Linear's dot over K in an order of its own, and its compiler may or may
 //! not contract each multiply-add into an FMA: both are freedoms a valid kernel has, on the same

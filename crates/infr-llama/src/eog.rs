@@ -139,13 +139,13 @@ mod eog_tests {
         md
     }
 
-    /// The stop set follows llama.cpp's end-of-generation rules (`llama_vocab::impl::load`):
-    /// its whole text list rather than three names, the GGUF's own `eot` / `eom` ids, and its two
-    /// exceptions. A Gemma `<end_of_turn>` or a Phi-3 `<|end|>` under a different declared EOS
-    /// used to be no stop at all.
+    /// The stop set follows llama.cpp's end-of-generation rules (`llama_vocab::impl::load`): its
+    /// whole text list rather than three names, the GGUF's own `eot` / `eom` ids, and its two
+    /// exceptions. A Gemma `<end_of_turn>` or a Phi-3 `<|end|>` under a different declared EOS is a
+    /// stop too.
     #[test]
     fn eog_ids_follow_the_reference_rules() {
-        // Gemma-3 / Phi-3 / Llama-3.1 terminators — none of them in the old three-name list.
+        // Gemma-3 / Phi-3 / Llama-3.1 terminators — each under its own name.
         let tok = vocab(&["a", "<end_of_turn>", "<|end|>", "<|eom_id|>", "b"]);
         assert_eq!(
             sorted(eog_ids(&tok, &typed(5, &[1, 2, 3]), 5).unwrap()),

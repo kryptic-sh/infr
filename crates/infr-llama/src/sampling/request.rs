@@ -148,8 +148,9 @@ impl std::error::Error for UnsupportedSampling {}
 /// thread-local is per THREAD, so one request's temperature would apply to another's.
 ///
 /// The scheduler hands each in-flight sequence its own `RequestCtx`, threaded into
-/// `generate_dense_backend` as `ForwardJob::req` and read nowhere else. `None` (`infr run`, a `bench` run that feeds no decode — a text workload, or a
-/// prefill alone — and every golden) means "inherit the process default".
+/// `generate_dense_backend` as `ForwardJob::req` and read nowhere else. `None` (`infr run`, a
+/// `bench` run that feeds no decode — a text workload, or a prefill alone — and every golden) means
+/// "inherit the process default".
 ///
 /// Shared across threads by `&`: `abort` is an atomic and `gate` is an `Arc`, so the server's
 /// `on_piece` callback can latch a stop-sequence hit on the same `&RequestCtx` the decode loop is

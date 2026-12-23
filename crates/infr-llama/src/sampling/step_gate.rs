@@ -80,8 +80,8 @@ pub struct GatePass<'a>(&'a StepGate);
 
 impl Drop for GatePass<'_> {
     fn drop(&mut self) {
-        // Poisoning: another sequence panicked mid-step. Advance anyway — refusing to would hang
-        // every remaining client on a queue that can never drain.
+        // A drop must not panic, so a poisoned lock is taken as it is: advancing keeps the queue
+        // draining. A sequence that panics mid-step drops its pass while unwinding.
         let mut g = match self.0.inner.lock() {
             Ok(g) => g,
             Err(e) => e.into_inner(),

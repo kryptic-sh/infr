@@ -1,7 +1,7 @@
 //! The emulated reference's runs for one GPU run: the summation orders the order floor takes the
 //! spread of, and the run the GPU is scored against.
 //!
-//! The six are the f32 dot's orders, whatever the GPU declared. The scored reference is the
+//! The floor's orders are the f32 dot's, whatever the GPU declared. The scored reference is the
 //! first of them ([`SumOrder::Forward`]), unless the table computes Linears in an order the GPU
 //! declared: then it is a run of its own that does, outside the floor, so a pair of the floor
 //! never spans the distance between the kernel's arithmetic and the f32 dot.

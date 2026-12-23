@@ -9,9 +9,9 @@
 //! architecture.
 //!
 //! Per-backend [`ChatModel`] impls live one file per backend (module split): `vulkan` (dense +
-//! qwen35 on the Vulkan seam), `metal` (macOS-only dense + speculative), `cpu` (the CPU
-//! reference dense path), `diffusion` (diffusion-gemma). This module keeps the agnostic core:
-//! the trait and the shared REPL. The OpenAI-shaped renderer is in `renderer`.
+//! qwen35 on the Vulkan seam), `metal` (macOS-only dense + speculative), `cpu` (the CPU reference
+//! dense path), `diffusion` (diffusion-gemma). This module keeps the agnostic core: the trait and
+//! the shared REPL. The OpenAI-shaped renderer is in `renderer`.
 
 use crate::GenStats;
 use anyhow::{anyhow, Result};
@@ -211,9 +211,8 @@ pub(crate) fn reset_session<B, X>(session: &mut Option<crate::seam::model::Dense
 /// to different VRAM-fit constructors); Metal resolves it through [`cfg_ctx`]. `None` = no
 /// override.
 ///
-/// Takes the borrowed engine config each chat already owns through its [`crate::SeamModel`] —
-/// this used to read the `INFR_CTX` variable from the process environment, where an unparseable
-/// value fell through to `None`; the env LAYER now drops it just the same.
+/// Takes the borrowed engine config each chat already owns through its [`crate::SeamModel`]; the
+/// env layer drops an unparseable value.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn cfg_ctx_spec(cfg: &crate::EngineConfig) -> Option<infr_core::SizeSpec> {
     cfg.device.ctx
@@ -221,8 +220,7 @@ pub(crate) fn cfg_ctx_spec(cfg: &crate::EngineConfig) -> Option<infr_core::SizeS
 
 /// [`cfg_ctx_spec`] resolved to a token count: a percentage resolves against the model's TRAINED
 /// context, since these paths have no VRAM-fit calc to take a fraction of. `None` = no override —
-/// the caller supplies its own default. Shared by the Metal chat and the diffusion-gemma chat,
-/// whose own copy of the resolve this replaced.
+/// the caller supplies its own default. Shared by the Metal chat and the diffusion-gemma chat.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn cfg_ctx(cfg: &crate::EngineConfig, n_ctx_train: usize) -> Option<usize> {
     cfg_ctx_spec(cfg).map(|s| s.resolve(n_ctx_train as u64) as usize)
@@ -472,9 +470,8 @@ mod tests {
     }
 
     /// A mock whose FIRST `generate` fails and whose later ones succeed — proves a failed generate
-    /// does not orphan the just-pushed user turn (finding: a `generate` `Err` used to propagate
-    /// with the user turn still in `history`, so the next `turn` pushed a 2nd consecutive user
-    /// message and corrupted the conversation).
+    /// does not orphan the just-pushed user turn (with the user turn left in `history`, the next
+    /// `turn` would push a second consecutive user message and corrupt the conversation).
     struct FlakyModel {
         rendered: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
         fail_next: std::cell::Cell<bool>,

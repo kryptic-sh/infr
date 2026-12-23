@@ -8,14 +8,14 @@ use anyhow::Result;
 use infr_core::backend::Backend;
 
 /// diffusion-gemma (block text-diffusion, see `docs/models/diffusion-gemma.md` and
-/// `crate::diffusion`): the entropy-bound decode loop over a persistent session, Vulkan by
-/// default, or the CPU/Metal reference backends under `INFR_DEV=cpu|metal` (the Metal session is
-/// macOS only; the CLI refuses the Metal backend on other targets before it
-/// loads a model). The session is opened lazily on the first turn (its KV cache is sized once the
-/// model's `n_ctx_train`/`INFR_CTX` is known) and stays open across turns: multi-turn REPL
-/// re-sends the WHOLE running token stream as the "prefix" each turn, and the session's own
-/// prefix-diff prefill (see `DiffusionGemmaSession::prefill`'s doc) re-sends only the un-cached
-/// suffix, exactly like every other seam session on this crate.
+/// `crate::diffusion`): the entropy-bound decode loop over a persistent session, Vulkan by default,
+/// or the CPU/Metal reference backends under `INFR_DEV=cpu|metal` (the Metal session is macOS only;
+/// the CLI refuses the Metal backend on other targets before it loads a model). The session is
+/// opened lazily on the first turn (its KV cache is sized once the model's `n_ctx_train`/`INFR_CTX`
+/// is known) and stays open across turns: multi-turn REPL re-sends the WHOLE running token stream
+/// as the "prefix" each turn, and the session's own prefix-diff prefill (see
+/// `DiffusionGemmaSession::prefill`'s doc) re-sends only the un-cached suffix, exactly like every
+/// other seam session on this crate.
 pub struct DiffusionGemmaChat<B> {
     model: SeamModel,
     /// Opens the backend's session at a KV size (the constructor picked the backend).
@@ -168,18 +168,15 @@ impl<B: Backend> ChatModel for DiffusionGemmaChat<B> {
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<B: Backend> DiffusionGemmaChat<B> {
-    /// Shared body of [`ChatModel::generate`]/[`ChatModel::generate_with_step_hook`] — `on_step:
-    /// None` (the plain `generate` path) is byte-identical to the pre-hook implementation: the
-    /// hook is only ever read inside [`crate::diffusion::diffusion_generate`]'s step loop, and a
-    /// `None` there is a single `if let` check with no other side effect.
+    /// Shared body of [`ChatModel::generate`]/[`ChatModel::generate_with_step_hook`]. `on_step` is
+    /// only read inside [`crate::diffusion::diffusion_generate`]'s step loop, so `None` (the plain
+    /// `generate` path) has no side effect.
     ///
     /// Streams each block's COMMITTED text through `on_piece` as soon as that block finishes
-    /// (`diffusion_generate`'s `on_block`), rather than detokenizing the whole reply once
-    /// `diffusion_generate` returns — this is what lets `INFR_DIFFUSION_VISUAL` print a finished
-    /// block permanently while the next one is still denoising. The emitted BYTES are unchanged
-    /// either way: `on_block` fires with exactly the same tokens, in the same order, that used to
-    /// be detokenized in one pass over `result.tokens` afterward — only the timing/chunking of
-    /// `on_piece` calls changes, never the concatenated text.
+    /// (`diffusion_generate`'s `on_block`), rather than detokenizing the whole reply at the end:
+    /// this is what lets `INFR_DIFFUSION_VISUAL` print a finished block permanently while the next
+    /// one is still denoising. The chunks concatenate to the same text as one detokenizing pass
+    /// over `result.tokens`.
     fn generate_impl(
         &mut self,
         prompt: &str,
@@ -389,8 +386,9 @@ fn plan_turn(
 /// Reading only the process seed would give two serve requests with different `seed` values the
 /// same output.
 ///
-/// The fallback is kept at this site, not shared with the autoregressive paths' wall-clock one,
-/// and matches the reference CLI's default; DiffusionGemma reseeds per block, so a fixed seed makes a turn reproducible.
+/// The fallback is kept at this site, not shared with the autoregressive paths' wall-clock one, and
+/// matches the `-s 42` of our oracle command; DiffusionGemma reseeds per block, so a fixed seed
+/// makes a turn reproducible.
 fn resolve_seed(req_seed: Option<u64>, cfg_seed: Option<u64>) -> u64 {
     req_seed.or(cfg_seed).unwrap_or(42)
 }
@@ -401,9 +399,9 @@ mod tests {
         ensure_session_slot, max_prompt, plan_turn, resolve_seed, TurnPlan, SESSION_MARGIN,
     };
 
-    /// A turn's session is sized to the turn but never past the trained context, and its
-    /// reply budget is trimmed to the whole blocks that still fit — so the prompt bound serve
-    /// checks before queueing is the only refusal, and the overflow quotes that bound.
+    /// A turn's session is sized to the turn but never past the trained context, and its reply
+    /// budget is trimmed to the whole blocks that still fit — so the prompt bound serve checks
+    /// before queueing is the only refusal, and the overflow quotes that bound.
     #[test]
     fn a_turn_is_trimmed_to_the_trained_context_and_refused_only_past_the_prompt_bound() {
         let (train, canvas, start) = (32_768, 256, 8_192);

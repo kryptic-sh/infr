@@ -68,8 +68,8 @@ pub(super) fn encode_routing(out: &mut Vec<u8>, r: &Routing) {
     out.extend(r.scores.iter().flat_map(|x| x.to_bits().to_le_bytes()));
 }
 
-/// [`encode`]'s inverse. An error for bytes it did not write (a short field, a length past the
-/// end, anything left over) and for a run whose rows do not fit its positions and sequence.
+/// [`encode`]'s inverse. An error for bytes it did not write (a short field, a length past the end,
+/// anything left over) and for a run whose rows do not fit its positions and sequence.
 pub(super) fn decode(b: &[u8]) -> Result<ForcedLogits> {
     let mut r = Reader(b);
     let vocab = r.usize()?;
@@ -111,8 +111,8 @@ pub(super) fn decode(b: &[u8]) -> Result<ForcedLogits> {
         t => bail!("ubatch tag {t}"),
     };
     ensure!(r.0.is_empty(), "{} bytes past the end", r.0.len());
-    // What the gate slices a run by: a row per position, the prefill's rows among them, a token
-    // fed for every decode step, and every position inside the sequence.
+    // What the gate slices a run by: a row per position, the prefill's rows among them, a token fed
+    // for every decode step, and every position inside the sequence.
     ensure!(
         positions.len().checked_mul(vocab) == Some(logits.len())
             && positions

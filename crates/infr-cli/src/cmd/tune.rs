@@ -84,7 +84,7 @@ pub fn ensure_vulkan_backend(cfg: &Config) -> anyhow::Result<()> {
 /// create.
 pub fn tune_backend(cfg: &Arc<Config>) -> anyhow::Result<infr_vulkan::VulkanBackend> {
     ensure_vulkan_backend(cfg)?;
-    infr_vulkan::VulkanBackend::new_with(Arc::clone(cfg)).map_err(|e| anyhow!("{e}"))
+    infr_vulkan::VulkanBackend::new_with(Arc::clone(cfg)).context("opening the Vulkan device")
 }
 
 /// Human-readable byte size for `infr tune show`'s memory line (matches `infr-vulkan`'s

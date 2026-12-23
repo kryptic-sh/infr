@@ -234,7 +234,8 @@ pub fn cmd_multi(
 
     // Enumerate the device pool once: for validation, round-robin assignment of specs that omit a
     // device, and the routing table's device names.
-    let devices = infr_vulkan::VulkanBackend::enumerate_devices(cfg).map_err(|e| anyhow!("{e}"))?;
+    let devices =
+        infr_vulkan::VulkanBackend::enumerate_devices(cfg).context("listing the Vulkan devices")?;
     if devices.is_empty() {
         anyhow::bail!("no Vulkan physical devices found (see `infr devices`)");
     }

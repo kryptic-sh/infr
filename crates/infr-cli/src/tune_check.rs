@@ -2,7 +2,7 @@
 //! device, from the shipped binary (`docs/testing/gpu-tolerance.md`, "The command").
 
 use super::{ensure_vulkan_backend, resolve, tune_backend};
-use anyhow::anyhow;
+use anyhow::{anyhow, Context};
 use infr_core::config::Config;
 use infr_core::precision::{PhaseMath, PrecisionReport};
 use infr_llama::tolerance::gate::{self, Event, FileIdentity, Overridden};
@@ -359,7 +359,7 @@ pub fn run(model: &str, json: bool, cfg: &Arc<Config>) -> anyhow::Result<()> {
         let be = tune_backend(cfg)?;
         let report = be.tuning_report();
         let index = infr_vulkan::VulkanBackend::enumerate_devices(cfg)
-            .map_err(|e| anyhow!("{e}"))?
+            .context("listing the Vulkan devices")?
             .into_iter()
             .find(|d| d.is_default_pick)
             .map_or_default(|d| format!("Vulkan{} ", d.index));

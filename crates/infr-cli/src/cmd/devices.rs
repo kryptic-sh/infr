@@ -6,7 +6,8 @@ use crate::*;
 /// pick, and report external-memory extensions so the multi-GPU campaign can see the P2P surface,
 /// and each device's last-level cache figure as far as it is known without opening the device.
 pub fn cmd_devices(cfg: &Config) -> anyhow::Result<()> {
-    let devs = infr_vulkan::VulkanBackend::enumerate_devices(cfg).map_err(|e| anyhow!("{e}"))?;
+    let devs =
+        infr_vulkan::VulkanBackend::enumerate_devices(cfg).context("listing the Vulkan devices")?;
     if devs.is_empty() {
         // print-ok: program OUTPUT — the `infr devices` / `infr resolve` listing users pipe.
         println!("no Vulkan GPU found (CPU devices such as llvmpipe are not listed)");

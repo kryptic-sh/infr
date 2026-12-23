@@ -126,3 +126,14 @@ impl Drop for ScratchDir {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+/// A command's error keeps the hub's own, so what caused it is not reduced to a line of text.
+#[test]
+fn a_refused_model_reference_keeps_its_source() {
+    // A repo id the hub refuses before any request.
+    let err = cmd_pull("org/re po", &Config::default()).expect_err("not a repo id");
+    assert!(
+        err.chain().any(|cause| cause.is::<infr_core::Error>()),
+        "{err:?}"
+    );
+}

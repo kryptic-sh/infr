@@ -510,7 +510,7 @@ fn resolve(model: &str, cfg: &Config) -> anyhow::Result<(PathBuf, Option<PathBuf
         // non-`.gguf` file that happens to exist) instead of a bare parse error dressed as a
         // network pull.
         match infr_hub::ModelRef::parse(model) {
-            Ok(r) => infr_hub::ensure(&r, cfg).map_err(|e| anyhow!("{e}"))?,
+            Ok(r) => infr_hub::ensure(&r, cfg).with_context(|| format!("resolving `{model}`"))?,
             Err(e) if p.exists() => {
                 anyhow::bail!(
                     "`{model}` exists but is not a `.gguf` file — pass a path to a `.gguf`, or an \
@@ -537,10 +537,11 @@ fn resolve(model: &str, cfg: &Config) -> anyhow::Result<(PathBuf, Option<PathBuf
 }
 
 fn cmd_pull(model: &str, cfg: &Config) -> anyhow::Result<()> {
-    let r = infr_hub::ModelRef::parse(model).map_err(|e| anyhow!("{e}"))?;
+    let r = infr_hub::ModelRef::parse(model)
+        .with_context(|| format!("invalid model reference `{model}`"))?;
     // `pull` checks HF for the repo's latest commit and updates a stale cache (run/serve stay
     // cache-first via `ensure`). Offline → falls back to the cached copy.
-    let path = infr_hub::ensure_latest(&r, cfg).map_err(|e| anyhow!("{e}"))?;
+    let path = infr_hub::ensure_latest(&r, cfg).with_context(|| format!("pulling `{model}`"))?;
     // print-ok: program OUTPUT — the `infr devices` / `infr resolve` listing users pipe.
     println!("{}", path.display());
     Ok(())

@@ -696,12 +696,81 @@ fn park(state: &State, file: &str, beat: &mut dyn FnMut()) {
     }
 }
 
+/// What [`serve`] reads off one connection.
+struct Request {
+    method: String,
+    path: String,
+    range: Option<(u64, Option<u64>)>,
+    if_range: Option<String>,
+}
+
+/// What the hub holds under the name a request asked for.
+struct Asked {
+    file: String,
+    body: Vec<u8>,
+    advertised_sha: String,
+    etag: String,
+}
+
 /// One request/response, then close (`Connection: close`) — keep-alive would add nothing here.
 fn serve(state: &State, stream: TcpStream) {
+    let Some(Request {
+        method,
+        path,
+        range,
+        if_range,
+    }) = read_request(state, &stream)
+    else {
+        return;
+    };
+    if answer_by_path(state, &stream, &method, &path) {
+        return;
+    }
+    let Some(asked) = lookup_file(state, &stream, &method, &path) else {
+        return;
+    };
+    let (span, unsatisfiable) = honoured_span(
+        state,
+        range,
+        if_range.as_deref(),
+        &asked.etag,
+        asked.body.len(),
+    );
+    let advertise = state.advertise_ranges.load(Ordering::Relaxed);
+    if method == "GET" {
+        record_served(state, &asked.file, range, span.is_some());
+    }
+    if send_refusal(
+        state,
+        &stream,
+        method == "GET" && span.is_some(),
+        unsatisfiable,
+        asked.body.len(),
+        &asked.etag,
+    ) {
+        return;
+    }
+    let (head, slice) = response_head(state, &method, &asked, span, advertise);
+    let mut out = &stream;
+    if out.write_all(head.as_bytes()).is_err() {
+        return;
+    }
+    if method == "HEAD" {
+        let _ = out.flush();
+        let _ = stream.shutdown(Shutdown::Both);
+        return;
+    }
+
+    send_body(state, &stream, &asked.file, slice);
+}
+
+/// The request line and the two headers the download path sends, counting the request as soon as
+/// its first line is in. `None` for a connection that sends nothing.
+fn read_request(state: &State, stream: &TcpStream) -> Option<Request> {
     let mut reader = BufReader::new(stream.try_clone().expect("clone test hub stream"));
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
-        return; // the drop-time wakeup connection
+        return None; // the drop-time wakeup connection
     }
     let mut parts = request_line.split_whitespace();
     let (method, path) = (
@@ -730,16 +799,27 @@ fn serve(state: &State, stream: TcpStream) {
         }
     }
 
-    let info = state.model_info.lock().unwrap().get(&path).cloned();
+    Some(Request {
+        method,
+        path,
+        range,
+        if_range,
+    })
+}
+
+/// Answers the requests that the path alone decides — model info and a moved repo — and says
+/// whether this was one.
+fn answer_by_path(state: &State, mut stream: &TcpStream, method: &str, path: &str) -> bool {
+    let info = state.model_info.lock().unwrap().get(path).cloned();
     if let Some(body) = info {
         let _ = write!(
-            &stream,
+            stream,
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
              Connection: close\r\n\r\n{body}",
             body.len()
         );
         let _ = stream.shutdown(Shutdown::Both);
-        return;
+        return true;
     }
     let moved = state.moved.lock().unwrap().iter().find_map(|(from, to)| {
         path.strip_prefix(from.as_str())
@@ -750,13 +830,19 @@ fn serve(state: &State, stream: TcpStream) {
             state.heads.fetch_add(1, Ordering::SeqCst);
         }
         let _ = write!(
-            &stream,
+            stream,
             "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\n\
              Connection: close\r\n\r\n"
         );
         let _ = stream.shutdown(Shutdown::Both);
-        return;
+        return true;
     }
+    false
+}
+
+/// The file `path` names, unless the request is answered without it: a `HEAD` told to fail, a
+/// missing file or the redirect to the CDN.
+fn lookup_file(state: &State, mut stream: &TcpStream, method: &str, path: &str) -> Option<Asked> {
     let file = path
         .rsplit("/resolve/main/")
         .next()
@@ -777,45 +863,59 @@ fn serve(state: &State, stream: TcpStream) {
     let head_fails = method == "HEAD" && take_one(&state.failing_heads);
     if head_fails {
         let _ = write!(
-            &stream,
+            stream,
             "HTTP/1.1 {} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             state.head_status.load(Ordering::SeqCst)
         );
         let _ = stream.shutdown(Shutdown::Both);
-        return;
+        return None;
     }
     let Some((body, advertised_sha, etag)) = entry else {
         let _ = write!(
-            &stream,
+            stream,
             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         );
         let _ = stream.shutdown(Shutdown::Both);
-        return;
+        return None;
     };
 
     let cdn = state.cdn.lock().unwrap().clone();
     if let Some(cdn) = cdn.filter(|_| !path.starts_with("/cdn/") && !advertised_sha.is_empty()) {
         let _ = write!(
-            &stream,
+            stream,
             "HTTP/1.1 302 Found\r\nLocation: {cdn}/cdn{path}\r\nX-Linked-Etag: \"{advertised_sha}\"\r\n\
              X-Linked-Size: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             body.len()
         );
         let _ = stream.shutdown(Shutdown::Both);
-        return;
+        return None;
     }
 
+    Some(Asked {
+        file,
+        body,
+        advertised_sha,
+        etag,
+    })
+}
+
+/// The span of a `len`-byte body the request is served, `None` for the whole of it, and whether
+/// the request is for a range that cannot be satisfied.
+fn honoured_span(
+    state: &State,
+    range: Option<(u64, Option<u64>)>,
+    if_range: Option<&str>,
+    etag: &str,
+    len: usize,
+) -> (Option<(usize, usize)>, bool) {
     // A stale `If-Range` means the object moved on: ignore the Range and send the whole body, which
     // is what stops a resume splicing new bytes onto an old prefix. A hub told to `refuse_ranges`
     // does the same to every request, however fresh the validator.
     let ranges_ok = !state.refuse_ranges.load(Ordering::Relaxed);
-    let honour = ranges_ok && if_range.as_deref().is_none_or(|v| v == etag);
-    let advertise = state.advertise_ranges.load(Ordering::Relaxed);
+    let honour = ranges_ok && if_range.is_none_or(|v| v == etag);
     let span = match range {
-        Some((first, last)) if honour && (first as usize) < body.len() => {
-            let last = last
-                .unwrap_or(body.len() as u64 - 1)
-                .min(body.len() as u64 - 1) as usize;
+        Some((first, last)) if honour && (first as usize) < len => {
+            let last = last.unwrap_or(len as u64 - 1).min(len as u64 - 1) as usize;
             let last = match state.range_cap.load(Ordering::SeqCst) {
                 0 => last,
                 cap => last.min(first as usize + cap - 1),
@@ -826,43 +926,70 @@ fn serve(state: &State, stream: TcpStream) {
     };
     // An honoured range that starts at or past the end — a resume of a partial that is already
     // whole — is answered the way RFC 9110 §15.5.17 says: 416, with the total in `*/N` form.
-    let unsatisfiable = span.is_none()
-        && matches!(range, Some((first, _)) if honour && first as usize >= body.len());
-    if method == "GET" {
-        state
-            .served
-            .lock()
-            .unwrap()
-            .entry(file.clone())
-            .or_default()
-            .push(Served {
-                range,
-                honoured: span.is_some(),
-            });
-    }
-    let unavailable = method == "GET"
-        && span.is_some()
+    let unsatisfiable =
+        span.is_none() && matches!(range, Some((first, _)) if honour && first as usize >= len);
+    (span, unsatisfiable)
+}
+
+/// Notes one GET body of `file` as asked for.
+fn record_served(state: &State, file: &str, range: Option<(u64, Option<u64>)>, honoured: bool) {
+    state
+        .served
+        .lock()
+        .unwrap()
+        .entry(file.to_string())
+        .or_default()
+        .push(Served { range, honoured });
+}
+
+/// Sends the `503` or `416` this request is due, if either, and says whether one went out.
+/// `ranged_get` is a GET whose range is honoured: each one counts towards the `503`.
+fn send_refusal(
+    state: &State,
+    mut stream: &TcpStream,
+    ranged_get: bool,
+    unsatisfiable: bool,
+    len: usize,
+    etag: &str,
+) -> bool {
+    let unavailable = ranged_get
         && state.ranged_gets.fetch_add(1, Ordering::SeqCst)
             == state.unavailable_at.load(Ordering::SeqCst);
     if unavailable {
         let _ = write!(
-            &stream,
+            stream,
             "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         );
         let _ = stream.shutdown(Shutdown::Both);
-        return;
+        return true;
     }
     if unsatisfiable {
         let _ = write!(
-            &stream,
+            stream,
             "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{}\r\n\
              Content-Length: 0\r\nETag: {etag}\r\nConnection: close\r\n\r\n",
-            body.len()
+            len
         );
         let _ = stream.shutdown(Shutdown::Both);
-        return;
+        return true;
     }
+    false
+}
 
+/// The status line and headers of a file's answer, and the bytes of its body they announce.
+fn response_head<'a>(
+    state: &State,
+    method: &str,
+    asked: &'a Asked,
+    span: Option<(usize, usize)>,
+    advertise: bool,
+) -> (String, &'a [u8]) {
+    let Asked {
+        file,
+        body,
+        advertised_sha,
+        etag,
+    } = asked;
     let fault = *state.range_fault.lock().unwrap();
     let span = span.map(|(first, last)| match fault {
         RangeFault::SkewStart => ((first + 1).min(last), last),
@@ -870,7 +997,7 @@ fn serve(state: &State, stream: TcpStream) {
     });
     let slice = match span {
         Some((first, last)) => &body[first..=last],
-        None => &body[..],
+        None => body,
     };
     let mut head = String::new();
     head.push_str(match span {
@@ -886,7 +1013,7 @@ fn serve(state: &State, stream: TcpStream) {
             head.push_str(&format!("Content-Range: bytes {first}-{last}/{total}\r\n"));
         }
     }
-    let length = match state.head_length.lock().unwrap().get(&file) {
+    let length = match state.head_length.lock().unwrap().get(file) {
         Some(lie) if method == "HEAD" => *lie,
         _ => slice.len() as u64,
     };
@@ -902,21 +1029,18 @@ fn serve(state: &State, stream: TcpStream) {
         head.push_str("Accept-Ranges: bytes\r\n");
     }
     head.push_str("Connection: close\r\n\r\n");
-    let mut out = &stream;
-    if out.write_all(head.as_bytes()).is_err() {
-        return;
-    }
-    if method == "HEAD" {
-        let _ = out.flush();
-        let _ = stream.shutdown(Shutdown::Both);
-        return;
-    }
+    (head, slice)
+}
 
+/// Sends a GET's body through everything that counts it, cuts it, holds it at its gate or slows
+/// it, then closes.
+fn send_body(state: &State, stream: &TcpStream, file: &str, slice: &[u8]) {
+    let mut out = stream;
     // Past the cut point the body is truncated and the connection dropped, which is what an
     // interrupted transfer looks like to the client: fewer bytes than `Content-Length` promised.
     {
         let mut per = state.per_file.lock().unwrap();
-        let e = per.entry(file.clone()).or_insert((0, 0));
+        let e = per.entry(file.to_string()).or_insert((0, 0));
         e.0 += 1;
         e.1 = e.1.max(e.0);
     }
@@ -949,7 +1073,7 @@ fn serve(state: &State, stream: TcpStream) {
     // A byte of the payload at a time, never the last one: the chunk stays incomplete until the gate
     // opens, but the client's read keeps returning.
     let mut sent = 0;
-    park(state, &file, &mut || {
+    park(state, file, &mut || {
         if sent + 1 < slice.len() && out.write_all(&slice[sent..=sent]).is_ok() {
             let _ = out.flush();
             sent += 1;
@@ -960,10 +1084,10 @@ fn serve(state: &State, stream: TcpStream) {
         .per_file
         .lock()
         .unwrap()
-        .entry(file.clone())
+        .entry(file.to_string())
         .or_default()
         .0 -= 1;
-    let slowed = state.slowed.lock().unwrap().get(&file).cloned();
+    let slowed = state.slowed.lock().unwrap().get(file).cloned();
     if let Some(slowed) = slowed {
         let _turn = slowed.turn.lock().unwrap();
         std::thread::sleep(slowed.delay);

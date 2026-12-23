@@ -46,6 +46,10 @@ pub(super) struct DeviceSupport {
 }
 
 /// Cooperative-matrix shapes, driver trust, device properties, tuning and the capability masks.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "reads the whole of what the earlier init phases found"
+)]
 pub(super) fn probe_support(
     entry: &ash::Entry,
     instance: &ash::Instance,

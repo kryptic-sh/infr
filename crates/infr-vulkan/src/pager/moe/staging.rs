@@ -106,7 +106,6 @@ impl MoePagerSession {
     /// `scan` selects the residency policy: `true` = the touch-all full-set sweep (batched
     /// prefill) → scan-resistant cold-end insertion; `false` = classic LRU (decode's routed-only
     /// readback path). See `infr_core::pager::Pager::touch_cold`.
-    #[allow(clippy::too_many_arguments)]
     pub fn stage_role(
         &mut self,
         rec: &crate::recorder::Recorder<'_>,

@@ -12,6 +12,10 @@ pub(super) struct SubmitBudget {
 }
 
 /// Print the device banner and its notes, and settle the submit budget on the way.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the banner prints what the earlier phases found, one value each"
+)]
 pub(super) fn announce_device(
     cfg: &Config,
     instance: &ash::Instance,

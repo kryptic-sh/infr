@@ -287,7 +287,10 @@ impl Drop for FillReader {
 /// reader thread, waiting for a read in progress, and then frees its staging memory — so drop it
 /// once the session's lock is released.
 #[must_use = "dropping it waits for the reader; drop it outside the session's lock"]
-pub struct StoppedFillReader(pub(super) Option<FillReader>);
+pub struct StoppedFillReader(
+    #[expect(dead_code, reason = "held only for its drop, which joins the reader")]
+    pub(super)  Option<FillReader>,
+);
 
 /// [`MoePagerSession`]'s background filling — see [`MoePagerSession::request_fills`].
 #[derive(Default)]

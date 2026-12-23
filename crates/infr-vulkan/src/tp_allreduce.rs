@@ -296,7 +296,10 @@ impl AllReduce {
 
         // ── per-rank scratches (hold each peer's partial before the sum) ───────────────────────
         let mut scratch: Vec<Vec<Option<Box<dyn Buffer>>>> = Vec::with_capacity(w);
-        #[allow(clippy::needless_range_loop)] // r indexes ranks AND builds the r-th scratch row
+        #[expect(
+            clippy::needless_range_loop,
+            reason = "r indexes ranks and names the row"
+        )]
         for r in 0..w {
             let mut row = Vec::with_capacity(w);
             for p in 0..w {
@@ -403,8 +406,6 @@ impl AllReduce {
             // ── GATHER (no host wait): each rank acquires + copies every peer's export → its scratch,
             //    its submit WAITING GPU-side on the peer's semaphore ≥ v (so it can't read a partial
             //    before it is published). ─────────────────────────────────────────────────────────
-            #[allow(clippy::needless_range_loop)]
-            // r indexes ranks, imported[r]/scratch[r]/import_sems[r]
             for r in 0..w {
                 let mut copies: Vec<(&dyn Buffer, &dyn Buffer, usize)> = Vec::with_capacity(w - 1);
                 let mut waits: Vec<(&TpImportSemaphore, u64)> = Vec::with_capacity(w - 1);
@@ -466,8 +467,6 @@ impl AllReduce {
         }
         // ── gather: each rank ACQUIRES every peer's exported buffer from QUEUE_FAMILY_EXTERNAL then
         //    reads it into a local scratch. (Reads only — race-free after publish.) ───────────────
-        #[allow(clippy::needless_range_loop)]
-        // r indexes ranks, imported[r] and scratch[r] together
         for r in 0..w {
             for p in 0..w {
                 if p == r {
@@ -493,7 +492,6 @@ impl AllReduce {
             ranks[p].download(bufs[p].as_ref(), &mut host[p])?;
         }
         // ── fan each producer's bytes out to every other rank's scratch ────────────────────────
-        #[allow(clippy::needless_range_loop)] // r indexes ranks AND scratch[r] together
         for r in 0..w {
             for p in 0..w {
                 if p == r {

@@ -601,7 +601,7 @@ enum Held {
     /// A dedicated block in a memory type the backend chose (`alloc_host_mapped`).
     Mapped(VkBuffer),
     /// A P2P export, which holds a `Backing::External` buffer.
-    External(crate::P2pExport),
+    External(#[expect(dead_code, reason = "held only to keep its memory alive")] crate::P2pExport),
 }
 
 /// What the script's live buffers account for, counted from the buffers themselves and not

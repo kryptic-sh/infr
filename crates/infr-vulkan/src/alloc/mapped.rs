@@ -23,6 +23,10 @@ impl VulkanBackend {
     /// The block carries the `DEVICE_ADDRESS` allocate flag either way, as every block of the pool
     /// does (`Pool::new`), so binding such a buffer never violates
     /// VUID-VkMemoryAllocateInfo-flags-03331.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is one independent fact of the allocation, settled by the caller"
+    )]
     pub(crate) fn alloc_vram_mapped(
         &self,
         buffer: vk::Buffer,

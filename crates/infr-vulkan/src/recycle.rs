@@ -120,6 +120,7 @@ impl<T> Recycler<T> {
     }
 
     /// Whether anything can be held at all.
+    #[cfg(test)]
     pub(crate) fn enabled(&self) -> bool {
         self.budget > 0
     }

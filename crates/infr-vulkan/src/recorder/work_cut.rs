@@ -256,8 +256,8 @@ impl<'a> Recorder<'a> {
     /// cut can go on with its next range. The fresh buffer opens with [`Self::seed_barrier`],
     /// which orders it after everything submitted (hazard tracking does not cross a command
     /// buffer), and counts as a new segment: its own timestamps, dispatch count and estimated
-    /// work. At most `MAX_FLUSHED` submitted buffers stay unwaited; the oldest is waited past
-    /// that. Counted as a [`crate::SegmentCut::Work`] cut.
+    /// work. The submitted buffers stay unwaited in an `InFlight` window, held to `MAX_INFLIGHT`;
+    /// the oldest is waited past that. Counted as a [`crate::SegmentCut::Work`] cut.
     ///
     /// The fresh buffer is opened BEFORE the old one is submitted, so on every error the recorder
     /// still holds a command buffer that is recording: the ops that follow keep recording into it
@@ -269,8 +269,6 @@ impl<'a> Recorder<'a> {
         buffers: &[vk::DescriptorBufferInfo],
         push: &[u8],
     ) -> Result<()> {
-        /// Submitted-but-unwaited buffers one recorder keeps, as `execute_static`'s own window.
-        const MAX_FLUSHED: usize = 2;
         let shared = &self.be.shared;
         let device = &shared.device;
         shared.live()?;
@@ -352,7 +350,7 @@ impl<'a> Recorder<'a> {
             .set(self.flushed_dispatches.get() + desc.dispatches);
         // The descriptor pools stay with the recorder (later ranges allocate from them too) and
         // are freed only after every flushed buffer has been waited for.
-        self.flushed.borrow_mut().push_back(PendingSegment {
+        let oldest = self.flushed.borrow_mut().push(PendingSegment {
             drained_gpu_ns: None,
             shared: std::sync::Arc::clone(shared),
             fence: Some(fence),
@@ -383,12 +381,7 @@ impl<'a> Recorder<'a> {
         }
         // The range about to be recorded is this segment's first dispatch.
         self.dispatches.set(1);
-        let oldest = {
-            let mut flushed = self.flushed.borrow_mut();
-            (flushed.len() > MAX_FLUSHED)
-                .then(|| flushed.pop_front())
-                .flatten()
-        };
+        // Waited last, with the fresh buffer whole and `flushed` not borrowed.
         match oldest {
             Some(old) => old.wait(),
             None => Ok(()),
@@ -422,7 +415,7 @@ impl<'a> Recorder<'a> {
     /// first; the first failure is returned once all have been tried.
     pub(super) fn drain_flushed(&self) -> Result<()> {
         let mut first = Ok(());
-        let flushed: Vec<_> = self.flushed.borrow_mut().drain(..).collect();
+        let flushed = std::mem::take(&mut *self.flushed.borrow_mut());
         for seg in flushed {
             let r = seg.wait();
             if first.is_ok() {

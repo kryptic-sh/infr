@@ -50,53 +50,6 @@ pub(crate) fn next_submit_cap(
     }
 }
 
-/// Why a forward closed the open segment and submitted it before its recording ended — without
-/// waiting, except for [`SegmentCut::Drain`], which waits for the queue. `Watchdog`, `Work` and
-/// `Early` are the cuts of the adapter's `execute_static` at an op boundary, checked in that order
-/// by [`segment_cut`]: the splitter's two bounds first, so the early cadence can only ever add cuts
-/// to the ones the splitter makes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SegmentCut {
-    /// The submit splitter's dispatch cap (`VulkanShared::submit_dispatch_cap`) was reached.
-    Watchdog = 0,
-    /// The paged forwards' early-submit cadence (`paging.early_submit`) was reached.
-    Early = 1,
-    /// A paged forward's staging ring half was full (the adapter's `rotate_stream`), mid-op.
-    Rotation = 2,
-    /// A paged MoE layer that was not wholly resident read its router ids back
-    /// (the adapter's `sync_stream`), submitting the open segment and draining the queue.
-    Drain = 3,
-    /// The work recorded into the segment reached the work bound (`submit.budget_ms`, see
-    /// `crate::work`).
-    Work = 4,
-}
-
-impl SegmentCut {
-    /// How many causes there are: the size of `VulkanShared::segment_cuts`.
-    pub(crate) const COUNT: usize = SegmentCut::Work as usize + 1;
-}
-
-/// Which cut, if any, a segment holding `dispatches` dispatches and `work_ns` of estimated work
-/// takes under the splitter's `watchdog_cap`, its `work_budget_ns` and the paged `early` cadence
-/// (each `0` = off). Pure, so the precedence is testable without a GPU.
-pub(crate) fn segment_cut(
-    dispatches: usize,
-    watchdog_cap: usize,
-    work_ns: u64,
-    work_budget_ns: u64,
-    early: usize,
-) -> Option<SegmentCut> {
-    if watchdog_cap > 0 && dispatches >= watchdog_cap {
-        Some(SegmentCut::Watchdog)
-    } else if work_budget_ns > 0 && work_ns >= work_budget_ns {
-        Some(SegmentCut::Work)
-    } else if early > 0 && dispatches >= early {
-        Some(SegmentCut::Early)
-    } else {
-        None
-    }
-}
-
 /// One backend's counts of the segments its forwards closed and submitted before their recording
 /// ended, by cause, from [`VulkanBackend::segment_cuts`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

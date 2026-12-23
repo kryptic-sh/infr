@@ -274,13 +274,13 @@ fn record_decode_replay(
     // Watchdog splitter (mirrors `execute_static`): the GPU hang watchdog is armed per SUBMIT, so
     // recording the whole decode into ONE command buffer makes it one indivisible watchdog job —
     // fine on a discrete GPU (tens of ms) and fatal on a slow integrated one, where a big-model
-    // decode step in a single submit exceeds the ~2 s TDR budget and hard-lasts the device. `cap`
+    // decode step in a single submit exceeds the ~2 s TDR budget and hard-lasts the device. The cap
     // (0 = unlimited, the discrete default) bounds the dispatches per segment; each segment becomes
     // a SEPARATE submit at replay (`RecordedCmd::replay`) so the watchdog sees several short jobs
     // instead of one long one. This preserves the `_dyn`/params/ring decode semantics exactly — the
     // identical dispatch stream is just distributed across command buffers, with a seeded global
     // barrier at each continuation segment's head carrying the cross-segment ordering.
-    let cap = be_.decode_submit_cap();
+    let limits = SegmentLimits::decode_recording(be_);
     let mut segments: Vec<crate::recorder::RecordedSegment> = Vec::new();
     let mut rec = be_.recorder_persistent()?;
     let mut tap = ForwardTap::open(graph);
@@ -316,9 +316,9 @@ fn record_decode_replay(
             // transient scratch whose ordering is per-recorder): once the current segment reaches the
             // cap, close it and open a fresh persistent recorder. Its leading `seed_barrier` seeds the
             // cross-segment RAW/WAR ordering that per-recorder hazard tracking (which starts empty)
-            // can't otherwise see — every layer reads the residual stream a prior segment wrote. cap ==
+            // can't otherwise see — every layer reads the residual stream a prior segment wrote. A cap of
             // 0 (discrete) never trips this — ONE segment, byte-identical to the record-once fast path.
-            if cap > 0 && rec.dispatches() >= cap {
+            if limits.cut(rec.dispatches(), rec.work_ns(), 0).is_some() {
                 let fresh = be_.recorder_persistent()?;
                 fresh.seed_barrier();
                 let old = std::mem::replace(&mut rec, fresh);
@@ -425,7 +425,7 @@ fn record_decode_replay(
         }
     };
     // Close the final segment (holds the trailing `id_log`) and assemble the recording. A discrete
-    // GPU (cap == 0) never split, so `segments` is exactly this one — a single-segment `RecordedCmd`
+    // GPU (a cap of 0) never split, so `segments` is exactly this one — a single-segment `RecordedCmd`
     // that replays in one submit, unchanged.
     gqa.extend(rec.take_gqa_decisions());
     match rec.end_segment() {

@@ -172,7 +172,7 @@ impl<'a> Recorder<'a> {
             watch: RefCell::new(WatchStamps::default()),
             seg_work: RefCell::new(crate::work::SegmentWork::default()),
             failed: RefCell::new(None),
-            flushed: RefCell::new(std::collections::VecDeque::new()),
+            flushed: RefCell::default(),
             flushed_dispatches: std::cell::Cell::new(0),
             math_on: backend.precision_log().on(),
         })

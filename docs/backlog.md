@@ -6556,12 +6556,12 @@ at that point:
    exactly (`g.internal(...)`, each `batch * <width>`), plus what the Vulkan
    adapter's `pooled(...)` sites allocate. Fitting it per arch found three
    misses in one afternoon (MoE expert scratch, qwen35's DeltaNet mixer,
-   qwen35's double-width `qg`/`gate_a` pair) — each caught by the new warning,
-   none by a test. The fix is to SUM the graph's `Internal` tensors instead of
-   modelling them, which needs the graph buildable for a shape before the KV
-   cache exists; today `BuildCx` is filled after the cold init, from the KV
-   formats and window it settled. The pooled attention/MoE terms would still
-   need the adapter's tier predicate (the old option 1).
+   qwen35's double-width `qg`) — each caught by the new warning, none by a test.
+   The fix is to SUM the graph's `Internal` tensors instead of modelling them,
+   which needs the graph buildable for a shape before the KV cache exists; today
+   `BuildCx` is filled after the cold init, from the KV formats and window it
+   settled. The pooled attention/MoE terms would still need the adapter's tier
+   predicate (the old option 1).
    - **Another miss, 2026-12-08:** Qwen3.5-0.8B Q4_K_M on the RX 9060 XT (RADV,
      Mesa 26.3.1), main `40a9d669`, `infr bench -p 2048 -n 0` (ctx 2064,
      prefill_chunk 1024) warned `activation reserve too low`: `activation_peak`
@@ -6569,8 +6569,16 @@ at that point:
      despite `ACT_RESERVE_PAD`). A gpu-allocator 0.28 branch with the activation
      recycler (`152d34ba`, on no branch now) showed the same peak and reserve,
      weak evidence that the allocator is not the cause. As with the earlier
-     misses, the warning was the only thing that caught it. Whether the
-     shortfall holds under heapr (`heapr_vulkan`, the pool now) is unmeasured.
+     misses, the warning was the only thing that caught it. It holds under heapr
+     (`heapr_vulkan`, the pool now): the same command on 2026-12-23 on the same
+     card under Windows (driver 26.12.1), without the unread `gate_a` tensor,
+     peaked at 647 MiB against 568 MiB reserved, 14% short. This pair of figures
+     cannot be compared with the 2026-12-08 one: the score tile has been priced
+     at 4 bytes a score since `bf49abc7` (2 before). Dropping `gate_a` took 8
+     MiB off the peak and 12 off the reserve, because the pad applies to the
+     term. The measured table on `ACT_RESERVE_PAD` predates the 4-byte scores,
+     so re-measure it when the reserve is next fitted. The integrated Raphael,
+     at prefill_chunk 128, stayed inside it (64 of 72 MiB).
 2. **The chunk rung is still chosen pre-load, against the light weight
    estimate.** The re-clamp can LOWER it (`repin_ubatch_lower`) when that buys
    context, but placement's resident-vs-stream decision itself is unchanged and

@@ -171,7 +171,6 @@ pub(super) fn declare_scratch(
     // there, with a stride. Unused (but harmlessly allocated) on every other arch, exactly like
     // the E2B scratch above.
     let qg = g.internal(f32d(batch * max_qrow * 2));
-    let _gate_a = g.internal(f32d(batch * max_qrow));
 
     let dn = declare_delta(g, c, batch);
     // LFM3 scratch, declared only for LFM3: the short convolution's B | C | X in-projection and

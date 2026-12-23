@@ -53,8 +53,8 @@ use tracing::{debug, info, warn};
 /// `progress` owns the bar's line. Several of these run at once (one per shard), so the bar joins a
 /// group rather than addressing the terminal itself — see [`infr_core::progress::group`]. There is
 /// ONE bar per file however many connections carry it: a ranged download's chunk workers all
-/// advance the same line, because "which slice of shard 3 is at 40%" is not a thing anyone wants
-/// eight lines of.
+/// advance the same line, because how far each slice of a shard has got is not a thing anyone wants
+/// a line each for.
 ///
 /// `claim` is this file's place in the pull's allowance of simultaneous connections
 /// ([`ConnBudget`]). A file of more than one chunk is fetched as ranges whenever the server serves
@@ -171,7 +171,7 @@ pub struct Object<'a> {
     pub(crate) size: Option<u64>,
 }
 
-/// The three on-disk names one download can leave behind, all derived from [`temp_stem`]: the
+/// The on-disk names one download can leave behind, all derived from [`temp_stem`]: the
 /// single-stream partial, its `If-Range` validator, and the ranged partial (whose `.plan` sidecar
 /// hangs off it in [`crate::parts`]).
 ///
@@ -185,9 +185,9 @@ struct Temps {
 /// Hash the assembled temp file, gate it on the advertised sha256, and — only then — commit it as
 /// the content-addressed blob.
 ///
-/// This is the same last line of defence it has always been, and it is deliberately the ONE place
-/// that decides: whether the bytes arrived on one connection or on eight, whether they were resumed
-/// or not, they become a blob here or not at all.
+/// This is the last line of defence, and it is deliberately the ONE place that decides: whether the
+/// bytes arrived on one connection or on eight, whether they were resumed or not, they become a
+/// blob here or not at all.
 fn commit(
     obj: &Object,
     temps: &Temps,
@@ -197,9 +197,9 @@ fn commit(
     progress: &MultiProgress,
 ) -> Result<(PathBuf, String, u64)> {
     let label = obj.label;
-    // Hash the COMPLETE file ONCE at the end. The old code folded the on-disk prefix into the digest
-    // on every resume (O(K·size) over K flaky-link retries); since the whole body is sha-verified
-    // here anyway, a single final pass is equivalent and cheaper.
+    // Hash the COMPLETE file ONCE at the end, not while streaming: a resume would then have to fold
+    // the on-disk prefix into the digest again, and over retries on a flaky link that rereads it
+    // every time.
     let mut hasher = Sha256::new();
     let size = hash_file(tmp, &mut hasher)?;
     let hex = finalize_hex(hasher);
@@ -339,9 +339,9 @@ fn fetch_ranged(
 }
 
 /// The single-stream download: one connection, appending, resumed from the temp file's own length.
-/// Unchanged by ranged parallelism on purpose — it is what every server that will not range, every
-/// capped side file, every object below the split threshold, every stream partial and
-/// `hub.pull_jobs` of 0 or 1 still get.
+/// Kept apart from ranged parallelism on purpose: it is what every server that will not range,
+/// every capped side file, every object below the split threshold, every stream partial and
+/// `hub.pull_jobs` of 0 or 1 get.
 fn fetch_stream(
     obj: &Object,
     temps: &Temps,
@@ -555,9 +555,8 @@ fn check_resume(resp: &Response, have: u64) -> std::result::Result<(), String> {
 
 /// Build the resume request directives: the `Range` value and an optional `If-Range` value. Returns
 /// `None` when there is nothing on disk to resume (`have == 0`). `If-Range` is omitted when no
-/// validator was stored (a partial from before this feature): the server may then splice, which
-/// only the end-of-download sha256 check catches, so [`fetch_stream`] resumes that way only for a
-/// file that has a digest.
+/// validator was stored: the server may then splice, which only the end-of-download sha256 check
+/// catches, so [`fetch_stream`] resumes that way only for a file that has a digest.
 fn resume_headers(have: u64, validator: Option<&str>) -> Option<(String, Option<String>)> {
     if have == 0 {
         return None;
@@ -604,12 +603,12 @@ impl From<std::io::Error> for StreamError {
 /// single final pass over the completed file (see [`download_to_blob`]), not here.
 ///
 /// `cap` (when set) bounds the file's FINAL size — `written` seeds the counter with the bytes a
-/// resume already has on disk, so a cap can't be walked past one resumed chunk at a time. The
-/// check is per read, BEFORE the buffer is written, so at most one 64 KiB chunk beyond the limit
-/// is ever touched and nothing over-long reaches the disk. Doing this here rather than after
-/// `stream_into` returns is the whole point: a hostile or broken endpoint answering an unverified
-/// request with an endless body must be cut off mid-transfer, not measured once it has already
-/// filled the user's cache.
+/// resume already has on disk, so a cap can't be walked past one resumed chunk at a time. The check
+/// is per read, BEFORE the buffer is written, so at most one buffer beyond the limit is ever
+/// touched and nothing over-long reaches the disk. Doing this here rather than after `stream_into`
+/// returns is the whole point: a hostile or broken endpoint answering an unverified request with an
+/// endless body must be cut off mid-transfer, not measured once it has already filled the user's
+/// cache.
 fn stream_into(
     mut resp: Response,
     file: &mut fs::File,
@@ -620,8 +619,8 @@ fn stream_into(
     let mut total = written;
     let mut buf = [0u8; 1 << 16];
     loop {
-        // Polled once per 64 KiB iteration, the same cadence GPU submit paths use, so a Ctrl-C
-        // during a multi-GB body is bounded by one read rather than waiting for the whole stream.
+        // Polled once per read, so a Ctrl-C during a multi-GB body is bounded by one read rather
+        // than waiting for the whole stream.
         if shutdown_requested() {
             return Err(StreamError::Aborted);
         }

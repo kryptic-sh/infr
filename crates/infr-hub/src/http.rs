@@ -1,8 +1,7 @@
 //! The process-wide `reqwest` clients every hub request goes through, and the HF bearer token.
 //!
-//! The shared clients are each built once (a `Client` owns a connection pool + TLS config;
-//! building one per request means a fresh TLS handshake per shard — 40 of them for a 40-shard
-//! model).
+//! The shared clients are each built once (a `Client` owns a connection pool + TLS config; building
+//! one per request means a fresh TLS handshake per shard).
 //!
 //! The timeout split is deliberate and is the part a later reader is most likely to "fix" wrongly.
 //! These are `reqwest::blocking` clients, whose `timeout` is not a whole-request deadline: it
@@ -52,8 +51,8 @@ pub fn download_client() -> Result<&'static Client> {
 
 /// The download client for a body with NO digest: it follows a redirect only to the origin the
 /// request started at. A body that carries no `X-Linked-Etag` sha256 is unverifiable, so the one
-/// thing standing between it and an arbitrary host is where it came from; [`crate::pull`]'s
-/// `head_lfs_sha` enforces the same rule on the HEAD, and this makes it hold on the GET too, even
+/// thing standing between it and an arbitrary host is where it came from; `head_lfs_sha` in
+/// [`crate::head`] enforces the same rule on the HEAD, and this makes it hold on the GET too, even
 /// when the HEAD failed transiently or never ran. A file WITH a digest keeps [`download_client`],
 /// since Hugging Face answers an LFS file with a redirect to its CDN.
 ///
@@ -161,12 +160,12 @@ fn usable_token(raw: Option<String>) -> Option<String> {
 
 /// The pull's whole allowance of simultaneous body transfers, handed out one permit per connection.
 ///
-/// There are now TWO things that want to open connections — several FILES of a model at once
-/// ([`crate::fetch::fetch_all`]) and several RANGES of one file ([`crate::ranged`]) — and they must
-/// not multiply. One budget shared by both is what makes the total bound `hub.pull_jobs` rather
-/// than `pull_jobs × pull_jobs`: a 236-shard repo starts every permit on a file of its own, a
-/// single-file repo spends them all on ranges of that file, and permits a finished file gives back
-/// go to whichever files are still running.
+/// Both several FILES of a model at once ([`crate::fetch::fetch_all`]) and several RANGES of one
+/// file ([`crate::ranged`]) open connections, and they must not multiply. One budget shared by them
+/// is what makes the total bound `hub.pull_jobs` rather than `pull_jobs × pull_jobs`: a repo with
+/// more shards than that starts every permit on a file of its own, a single-file repo spends them
+/// all on ranges of that file, and permits a finished file gives back go to whichever files are
+/// still running.
 ///
 /// Spare permits are handed out two ways. A file starting a ranged download takes a SHARE of what
 /// is spare ([`Claim::take_share`]): files that start together divide it between them instead of

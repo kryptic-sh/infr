@@ -1,12 +1,12 @@
 //! A local stand-in for huggingface.co, so the download path can be tested against real sockets.
 //!
-//! Resume, the sha256 gate and the concurrency bound are all properties of what goes over the
-//! wire — a fake at the `reqwest` level would test the fake. This serves the two routes the hub
-//! actually uses (`HEAD`/`GET /<repo>/resolve/main/<file>`, and `GET /api/models/<repo>` once a
-//! test has registered one with [`TestHub::model_info`]) on `127.0.0.1`, and records what it
-//! saw: how many bodies were in flight at once, and which byte offset each `Range` resumed from.
+//! Resume, the sha256 gate and the concurrency bound are all properties of what goes over the wire
+//! — a fake at the `reqwest` level would test the fake. This serves the routes the hub actually
+//! uses (`HEAD`/`GET /<repo>/resolve/main/<file>`, and `GET /api/models/<repo>` once a test has
+//! registered one with [`TestHub::model_info`]) on `127.0.0.1`, and records what it saw: how many
+//! bodies were in flight at once, and which byte offset each `Range` resumed from.
 //!
-//! A body is held for [`BODY_DELAY`] before a byte of it is written. Without that pause a 40 KB
+//! A body is held for [`BODY_DELAY`] before a byte of it is written. Without that pause a small
 //! file over loopback completes inside one scheduler slice and every request looks sequential no
 //! matter how many workers are running — which is the observation the bound test rests on. Holding
 //! it BEFORE the write, rather than dribbling the body out afterwards, is what keeps the count
@@ -308,8 +308,7 @@ impl TestHub {
     ///
     /// Same length on purpose: a re-upload that changed the size would be caught by the size check
     /// alone, and the case worth testing is the one where every number still lines up and only the
-    /// bytes differ. Resuming across it is precisely the splice that produced a corrupt blob and a
-    /// day of "the quant is broken" (memory `verify-gguf-downloads`).
+    /// bytes differ. Resuming across it is precisely the splice that produces a corrupt blob.
     pub(crate) fn reupload(&self, name: &str) {
         let mut files = self.state.files.lock().unwrap();
         let entry = files.get_mut(name).expect("unknown file");
@@ -1058,15 +1057,14 @@ fn send_body(state: &State, stream: &TcpStream, file: &str, slice: &[u8]) {
     // over-count with a real race behind it: between `flush` and the decrement this thread can be
     // preempted, and in that window the client has already read the body, dropped its permit and
     // started the next request, which the server accepts and counts. The peak then reads one above
-    // the budget while the budget was never exceeded. (Observed as a
-    // `the_bound_covers_files_and_ranges_together` failure on a two-core CI runner, peak 5 against
-    // a bound of 4.)
+    // the budget while the budget was never exceeded, which fails a bound test on a starved runner.
     //
     // The counted window is therefore a subset of the interval the client holds its permit for,
     // rather than a superset — it excludes the write tail. That cannot hide a real violation here:
-    // the delay is 25 ms and a test body is 32 KiB onto a loopback socket, so genuinely concurrent
-    // requests overlap inside the sleep, not in the microseconds after it. That argument bounds the
-    // peak from ABOVE only: a test that needs a peak to be REACHED holds the file instead.
+    // the delay is [`BODY_DELAY`] and a test body is small and goes onto a loopback socket, so
+    // genuinely concurrent requests overlap inside the sleep, not in the microseconds after it.
+    // That argument bounds the peak from ABOVE only: a test that needs a peak to be REACHED holds
+    // the file instead.
     let now = state.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
     state.peak.fetch_max(now, Ordering::SeqCst);
     std::thread::sleep(BODY_DELAY);

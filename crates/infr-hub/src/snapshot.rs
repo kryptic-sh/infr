@@ -105,10 +105,10 @@ pub fn names_blob(link: &Path, target: &str) -> bool {
 ///
 /// `snapshots/<commit>/<file>` is two levels down from the repo dir → `../../blobs/<hex>`; every
 /// extra directory in `rel` (`snapshots/<commit>/UD-Q4_K_XL/<file>`) adds one more `..`. Hardcoding
-/// `../../` — as this used to — silently produces a DANGLING link for a subdirectory GGUF, which
-/// reads as "not cached" and re-downloads multiple GB on every run. The link must also stay valid
-/// when the whole hub dir is moved, and stay byte-identical to what `huggingface_hub` / llama.cpp
-/// would write, since the two share this cache (see the module header).
+/// `../../` would silently produce a DANGLING link for a subdirectory GGUF, which reads as "not
+/// cached" and re-downloads multiple GB on every run. The link must also stay valid when the whole
+/// hub dir is moved, and stay byte-identical to what `huggingface_hub` / llama.cpp would write,
+/// since the two share this cache (see [`crate::store`]'s header).
 pub fn blob_link_target(rel: &str, hex: &str) -> String {
     // Depth of the link BELOW the repo dir = 2 (`snapshots/<commit>`) + directories inside `rel`.
     let dirs = Path::new(rel).components().count().saturating_sub(1);

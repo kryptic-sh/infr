@@ -84,13 +84,13 @@ pub fn finalize_hex(hasher: Sha256) -> String {
 /// plus a short digest of the FULL original.
 ///
 /// The digest is what makes it INJECTIVE, and that is the point. `sanitise` alone maps `/` to `_`,
-/// so `UD-Q4_K_XL/m.gguf` and `UD-Q4_K_XL_m.gguf` — both plausible in one repo now that
-/// subdirectory `rfilename`s are supported — collide on the same `.dl-` partial and the same
-/// `.lock`. The `flock` serialises them so there is no interleaved write, but the SECOND download
-/// then "resumes" onto the first file's partial bytes. That splice is caught by the final sha256
-/// only for an LFS file; a non-LFS file has no advertised sha256 and its verification is skipped
-/// entirely, so the corrupt splice would be committed as a blob. The readable prefix is kept so a
-/// leftover partial in `blobs/` is still identifiable by eye.
+/// so `UD-Q4_K_XL/m.gguf` and `UD-Q4_K_XL_m.gguf` — both plausible in one repo with subdirectory
+/// `rfilename`s — collide on the same `.dl-` partial and the same `.lock`. The `flock` serialises
+/// them so there is no interleaved write, but the SECOND download then "resumes" onto the first
+/// file's partial bytes. That splice is caught by the final sha256 only for an LFS file; a non-LFS
+/// file has no advertised sha256 and its verification is skipped entirely, so the corrupt splice
+/// would be committed as a blob. The readable prefix is kept so a leftover partial in `blobs/` is
+/// still identifiable by eye.
 pub fn temp_stem(label: &str) -> String {
     let digest = Sha256::digest(label.as_bytes());
     let short: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
@@ -98,8 +98,8 @@ pub fn temp_stem(label: &str) -> String {
 }
 
 /// `label`'s partial download, named relative to the blobs dir. The `.meta` validator and the
-/// `.lock` hang off it, so this is the ONE place the three names are derived from — and it is what
-/// a test plants a half-finished download at.
+/// `.lock` hang off it, so this is the ONE place those names are derived from — and it is what a
+/// test plants a half-finished download at.
 pub fn partial_name(label: &str) -> String {
     format!(".dl-{}", temp_stem(label))
 }

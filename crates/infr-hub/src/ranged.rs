@@ -3,14 +3,12 @@
 //!
 //! The reason this exists is the same measurement that motivated fetching several shards at once —
 //! a single connection to the HF CDN, not the link, is what caps a download — except that a model
-//! shipped as one file (`unsloth/DeepSeek-V3.2-GGUF`'s 161 GB `UD-TQ1_0`) has no shards to spread
-//! over connections. So the FILE is spread instead: worker `k` asks for `Range: bytes=A-B` and
-//! `pwrite`s the reply at offset `A`, and the assembled file is byte-identical to what one stream
-//! would have written.
+//! shipped as one very large file has no shards to spread over connections. So the FILE is spread
+//! instead: worker `k` asks for `Range: bytes=A-B` and `pwrite`s the reply at offset `A`, and the
+//! assembled file is byte-identical to what one stream would have written.
 //!
-//! Three things are load-bearing, and all three are about not producing a plausible-sized file
-//! assembled from two different uploads — the failure that once read as "this quant is broken" for
-//! a day (memory `verify-gguf-downloads`):
+//! The rules below exist so that no plausible-sized file is ever assembled from two different
+//! uploads, which reads as a broken quant rather than as a broken download:
 //!
 //!   * **Identity is checked before a resumed byte is written.** The sidecar records HF's LFS
 //!     sha256 for the object it belongs to, and a run that finds a different one throws the partial
@@ -43,9 +41,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tracing::{debug, warn};
 
-/// Why a ranged download stopped, split by what the caller must DO about it — the three outcomes
-/// need three different treatments of the bytes already on disk, and collapsing them is how a
-/// partial from a since-replaced upload gets continued.
+/// Why a ranged download stopped, split by what the caller must DO about it — each outcome needs
+/// its own treatment of the bytes already on disk, and collapsing them is how a partial from a
+/// since-replaced upload gets continued.
 pub enum RangedError {
     /// The object is not the one this partial belongs to (a re-upload, or a resize). The caller
     /// must DISCARD the partial and start over — continuing it is the splice.
@@ -210,8 +208,8 @@ fn reconcile(
         // No oid on one side or both, so the oids cannot be compared: fall back to the opaque
         // validator, which is weaker (an edge that reports a different one costs a restart) but is
         // all there is. Skipping it when only ONE side lacks an oid — a partial planned while the
-        // HEAD worked, resumed in a run where it reports none — left the resume with no identity
-        // check, and that run's missing oid means no sha256 gate at the end either.
+        // HEAD worked, resumed in a run where it reports none — would leave the resume with no
+        // identity check, and that run's missing oid means no sha256 gate at the end either.
         _ => match (plan.validator.as_deref(), probe.validator.as_deref()) {
             (Some(had), Some(now)) if had != now => {
                 return Err(format!("the validator changed ({had} → {now})"));
@@ -610,10 +608,11 @@ fn read_cell(
         Transient { why, cell }
     };
     while left > 0 {
-        // Between chunks is not often enough: a chunk is 64 MiB, so a worker that only checked
-        // there would keep pulling for tens of seconds after a Ctrl-C. Abandoning mid-chunk costs
-        // nothing — the bytes already written are at their absolute offsets and stay, the chunk
-        // just never gets marked done, so a resume re-fetches this one chunk and no more.
+        // Between chunks is not often enough: a chunk is [`parts::CHUNK_BYTES`], so a worker that
+        // only checked there would keep pulling for tens of seconds after a Ctrl-C. Abandoning
+        // mid-chunk costs nothing — the bytes already written are at their absolute offsets and
+        // stay, the chunk just never gets marked done, so a resume re-fetches this one chunk and no
+        // more.
         if shutdown_requested() {
             return Err(Permanent(RangedError::Fatal(Error::Aborted)));
         }

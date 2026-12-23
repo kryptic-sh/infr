@@ -24,22 +24,20 @@ use infr_core::error::{Error, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The grid's chunk size in production: 64 MiB.
+/// The grid's chunk size in production.
 ///
 /// It trades two costs against each other. While several workers share a file each chunk is one
 /// HTTP request — and against HF each is a redirect from `huggingface.co` to the CDN as well (a
-/// file on one connection asks for all its chunks at once instead) — so a smaller chunk spends
-/// more of the transfer on request setup: a 161 GB object at 64 MiB is ~2 570 requests, which at
-/// ~100 ms of setup spread over eight connections is tens of seconds against a transfer measured
-/// in tens of minutes. A larger chunk costs the other way: an interrupted download loses the
-/// in-flight chunks, so the worst case thrown away is `pull_jobs × CHUNK_BYTES` — half a gigabyte
-/// at eight connections, seconds of re-transfer, and bounded no matter how large the object is.
+/// file on one connection asks for all its chunks at once instead) — so a smaller chunk spends more
+/// of the transfer on request setup, which on a very large object split finely adds up to a
+/// noticeable part of the transfer. A larger chunk costs the other way: an interrupted download
+/// loses the in-flight chunks, so the worst case thrown away is `pull_jobs × CHUNK_BYTES`, seconds
+/// of re-transfer, and bounded no matter how large the object is.
 ///
 /// It is ALSO the threshold for splitting at all, and deliberately the same number rather than a
 /// second constant: an object of one chunk or less has exactly one cell in its grid, so it is
 /// fetched by one request on one connection with no sidecar involved. That is what keeps every
-/// small file — a `generation_config.json`, a 20 MB tokenizer, a tiny GGUF — on precisely the path
-/// it used before ranges existed.
+/// small file — a `generation_config.json`, a tokenizer, a tiny GGUF — to a single request.
 pub const CHUNK_BYTES: u64 = 64 << 20;
 
 /// The chunk size a FRESH plan is built with. Tests use a small grid so that a fan-out over many

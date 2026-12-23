@@ -573,8 +573,8 @@ fn resolve_hf_missing() {
 }
 
 /// unsloth's Dynamic quants live in a per-quant SUBDIRECTORY
-/// (`UD-Q4_K_XL/Qwen3-30B-A3B-UD-Q4_K_XL.gguf`). Such a GGUF must read as cached — a
-/// non-recursive snapshot listing made it invisible, so `infr run` re-downloaded ~18 GB every
+/// (`UD-Q4_K_XL/Qwen3-30B-A3B-UD-Q4_K_XL.gguf`). Such a GGUF must read as cached — a non-recursive
+/// snapshot listing would make it invisible, and `infr run` would download it again every
 /// invocation. Reading THROUGH the returned symlink also pins the `..` depth of its target: a
 /// hardcoded `../../blobs/<sha>` one directory too shallow dangles and this read fails.
 #[test]

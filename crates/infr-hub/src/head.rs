@@ -27,13 +27,12 @@ pub fn resolve_url(origin: &str, repo: &str, filename: &str) -> String {
 /// Redirects are handled by hand (the client follows none) because the sha header is on
 /// huggingface.co's own `302` to the CDN, not the CDN's final `200`: a redirect CARRYING the digest
 /// is that hop and is the answer. A redirect WITHOUT it is something else — HF answers `307` to the
-/// new path for a renamed or moved repo — and reading it as "not LFS" is what let such a pull
-/// download a multi-GB model with no sha256 gate. So a same-host one is followed (up to
-/// [`MAX_HEAD_REDIRECTS`]), keeping the token exactly as the download client's redirect policy
-/// does for a same-host hop, and an off-host one, which no HF file needs, is refused. The download
-/// of a file without a digest holds to the same rule
-/// ([`crate::http::same_host_download_client`]), so a HEAD that failed without an answer does not
-/// let the GET go off-host.
+/// new path for a renamed or moved repo — and reading it as "not LFS" would download a multi-GB
+/// model with no sha256 gate. So a same-host one is followed (up to [`MAX_HEAD_REDIRECTS`]),
+/// keeping the token exactly as the download client's redirect policy does for a same-host hop, and
+/// an off-host one, which no HF file needs, is refused. The download of a file without a digest
+/// holds to the same rule ([`crate::http::same_host_download_client`]), so a HEAD that failed
+/// without an answer does not let the GET go off-host.
 fn head_lfs_sha(
     origin: &str,
     repo: &str,
@@ -56,8 +55,8 @@ fn head_lfs_sha(
             unanswered: true,
         })?;
         // Only an answer about the file itself says whether it has a digest. An error status
-        // carries no `X-Linked-Etag` either, and reading that as "not LFS" is what dropped the
-        // sha256 gate.
+        // carries no `X-Linked-Etag` either, and reading that as "not LFS" would drop the sha256
+        // gate.
         let status = resp.status();
         if !(status.is_success() || status.is_redirection()) {
             let transient = status.is_server_error()

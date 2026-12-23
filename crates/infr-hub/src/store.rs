@@ -23,8 +23,8 @@ use std::{
 
 /// The `-NNNNN-of-MMMMM.gguf` expansion lives in [`infr_core::gguf_split`], not here: the GGUF
 /// loader follows the same convention to find a model's other shards at open, and two parsers are
-/// two conventions that can disagree about which files a model is. Re-exported at its old path so
-/// the download side (`pull.rs`) names it where it uses it.
+/// two conventions that can disagree about which files a model is. Re-exported so that the download
+/// side names it through the store.
 pub use infr_core::gguf_split::shard_set;
 
 /// Default quant when an `hf:` ref gives only `org/repo` (matches llama.cpp's `-hf`).
@@ -59,10 +59,10 @@ impl Store {
     ///
     /// **Agreeing matters more than being conventional.** The layout is not infr's to choose: the
     /// `models--org--repo/snapshots/<commit>/<file>` tree is `huggingface_hub`'s, llama.cpp reads
-    /// the same one, and a user who ran `hf download` must not have to fetch the same 30 GB again.
-    /// So this deliberately does NOT use each platform's native cache directory —
-    /// `huggingface_hub` reads `$XDG_CACHE_HOME` and falls back to `~/.cache` on Windows and macOS
-    /// too, with no `%LOCALAPPDATA%` or `~/Library/Caches` arm (verified against
+    /// the same one, and a user who ran `hf download` must not have to fetch the same model again.
+    /// So this deliberately does NOT use each platform's native cache directory — `huggingface_hub`
+    /// reads `$XDG_CACHE_HOME` and falls back to `~/.cache` on Windows and macOS too, with no
+    /// `%LOCALAPPDATA%` or `~/Library/Caches` arm (verified against
     /// `huggingface_hub/constants.py`).
     ///
     /// A cache an older infr left in the OS-native location is still honoured when the standard
@@ -92,11 +92,11 @@ impl Store {
     /// Redirect to a cache an OLDER infr wrote to the OS-native directory, but only while the
     /// standard location does not exist.
     ///
-    /// Before this agreed with `huggingface_hub`, the fallback was `dirs::cache_dir()` — the same
-    /// path on Linux, but `~/Library/Caches` on macOS and `%LOCALAPPDATA%` on Windows. Switching
-    /// without looking would leave those models on disk, unseen, and re-download them. The
-    /// redirect is one-way and conditional, so a fresh install and anyone already on the standard
-    /// path are unaffected, and it disappears by itself once the standard directory exists.
+    /// An older infr fell back to `dirs::cache_dir()` — the same path on Linux, but
+    /// `~/Library/Caches` on macOS and `%LOCALAPPDATA%` on Windows. Using the standard location
+    /// without looking would leave those models on disk, unseen, and re-download them. The redirect
+    /// is one-way and conditional, so a fresh install and anyone already on the standard path are
+    /// unaffected, and it disappears by itself once the standard directory exists.
     fn legacy_hub_dir(standard: PathBuf, named_by_env: bool) -> PathBuf {
         let Some(legacy) =
             legacy_redirect(&standard, named_by_env, infr_plat::paths::os_cache_home())
@@ -264,11 +264,11 @@ const MAX_SNAPSHOT_DEPTH: usize = 3;
 
 /// Every `.gguf` in `snap`, named RELATIVE to the snapshot root (`UD-Q4_K_XL/model.gguf`).
 ///
-/// Snapshot-relative — not bare basenames — because these names are fed to [`pick_gguf`], which must
-/// return exactly what the download path's `pick_gguf` selected from the HF API's `rfilename`s, and
-/// they are re-joined onto `snap` to test for existence. A NON-recursive listing here was the bug
-/// that made a subdirectory GGUF invisible to the cache check, so `infr run` re-downloaded multiple
-/// GB on every single invocation.
+/// Snapshot-relative — not bare basenames — because these names are fed to [`pick_gguf`], which
+/// must return exactly what the download path's `pick_gguf` selected from the HF API's
+/// `rfilename`s, and they are re-joined onto `snap` to test for existence. The listing is
+/// recursive: one that was not would leave a subdirectory GGUF invisible to the cache check, and
+/// `infr run` would download it again on every invocation.
 fn snapshot_ggufs(snap: &Path) -> Vec<String> {
     let mut out = Vec::new();
     collect_ggufs(snap, "", 0, &mut out);
@@ -316,7 +316,7 @@ enum Match {
 }
 
 /// Pick the best `.gguf` from `names` for selector `sel` (quant or filename; `None` → default
-/// quant). Shared by the download path ([`crate::pull`], with `allow_fallback = true`) and the
+/// quant). Shared by the download path ([`crate::listing`], with `allow_fallback = true`) and the
 /// cache-hit path ([`Store::resolve_repo`], with `allow_fallback = false`).
 ///
 /// Exact match wins; else a loose (substring) match; else — only for the *default* quant (no
@@ -402,11 +402,10 @@ fn is_float_master(name: &str) -> bool {
 /// and must never satisfy a `Q2_0` selector. A token starts after `-`/`_`/`.` (or the name start) and
 /// ends before `-`/`.` (or the stem end) — `_` does not end it, since quant names embed it (`Q4_K_M`).
 ///
-/// An explicit `*.gguf` selector matches either the full `rfilename` OR its final path component, so
-/// `org/repo:Qwen3-30B-UD-Q4_K_XL.gguf` still selects the API's
+/// An explicit `*.gguf` selector matches either the full `rfilename` OR its final path component,
+/// so `org/repo:Qwen3-30B-UD-Q4_K_XL.gguf` still selects the API's
 /// `UD-Q4_K_XL/Qwen3-30B-UD-Q4_K_XL.gguf` — a user reading the repo's file list types the name they
-/// see, not the directory it lives in, and before this an explicit filename could never match a
-/// subdirectory GGUF at all.
+/// see, not the directory it lives in.
 fn gguf_match(fname: &str, sel: &str) -> Match {
     if sel.to_lowercase().ends_with(".gguf") {
         return if fname.eq_ignore_ascii_case(sel)

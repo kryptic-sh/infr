@@ -41,9 +41,9 @@ impl Target<'_> {
 /// [`COMPANIONS`], and only THEN point `refs/main` at the commit. Returns the first shard's link.
 ///
 /// The order is the point. `refs/main` is what [`Store::resolve_repo`] tries first, so writing it
-/// before the snapshot is complete — as this used to — leaves an interrupted pull advertising a
-/// commit whose files are not there. It is written atomically for the same reason: a torn write
-/// would name a commit that does not exist at all.
+/// before the snapshot is complete would leave an interrupted pull advertising a commit whose files
+/// are not there. It is written atomically for the same reason: a torn write would name a commit
+/// that does not exist at all.
 ///
 /// [`Store::resolve_repo`]: crate::store::Store::resolve_repo
 pub fn populate_snapshot(
@@ -146,32 +146,31 @@ pub fn fetch_and_link(
 ///
 /// One HTTPS connection to the HF CDN — not the link — is what caps a download (see
 /// [`infr_core::config::HubCfg::pull_jobs`] for the measurement), and there are two ways to spend
-/// more of them: on several FILES at once, and on several RANGES of one file
-/// ([`crate::ranged`]). `jobs` bounds the two TOGETHER, through one [`ConnBudget`] shared by
-/// everything this pull starts — the alternative, a bound per axis, multiplies into `jobs × jobs`
-/// sockets on a repo whose shard count is the publisher's choice (`DeepSeek-V3.2-REAP` ships 236).
+/// more of them: on several FILES at once, and on several RANGES of one file ([`crate::ranged`]).
+/// `jobs` bounds the two TOGETHER, through one [`ConnBudget`] shared by everything this pull starts
+/// — the alternative, a bound per axis, multiplies into `jobs × jobs` sockets on a repo whose shard
+/// count is the publisher's choice, and some ship hundreds.
 ///
 /// How the allowance divides is decided by the work rather than by a setting. Each file worker
 /// holds one permit for its lifetime, so `min(files, jobs)` of them run. Every file of more than
 /// one chunk is fetched as ranges (when the server serves them), starting on its worker's
 /// connection plus its share of what is spare: a single-file repo's file takes every permit, files
-/// that start together split the spare ones between them ([`crate::http::Claim`]), and a 236-shard
-/// repo has nothing spare, so each file starts on one connection. A worker that runs out of files
-/// returns its permit, and the downloads still going take it at their next chunk boundary — so the
-/// last file of a shard set ends up on the whole allowance, as long as it still has that many
-/// unclaimed chunks (a worker is only started for a chunk nobody has claimed). Range workers only
-/// ever TRY to take a permit, so they can never keep a file worker waiting.
+/// that start together split the spare ones between them ([`crate::http::Claim`]), and a repo with
+/// more shards than `jobs` has nothing spare, so each file starts on one connection. A worker that
+/// runs out of files returns its permit, and the downloads still going take it at their next chunk
+/// boundary — so the last file of a shard set ends up on the whole allowance, as long as it still
+/// has that many unclaimed chunks (a worker is only started for a chunk nobody has claimed). Range
+/// workers only ever TRY to take a permit, so they can never keep a file worker waiting.
 ///
 /// The work queue is one shared cursor, so each file is handed to exactly one worker and the order
 /// is still shard 1 first. A failure sets `stop`, which keeps the other workers from CLAIMING more
 /// files (an in-flight transfer is not interruptible and runs to its own end) — without it, a
-/// missing shard 1 would be followed by cheerfully downloading the other 200 GB. That matches the
-/// sequential loop this replaced, which stopped at the first `?`.
+/// missing shard 1 would be followed by cheerfully downloading the rest of a model that cannot
+/// load.
 ///
 /// `jobs = 0` and `jobs = 1` both mean strictly one connection, one file at a time: a fresh
-/// download is one request with no probe, which is the pre-concurrency behaviour and stays
-/// available for a metered link. A ranged partial already on disk is finished as ranges on that
-/// connection (see `HubCfg::pull_jobs`).
+/// download is one request with no probe, which is there for a metered link. A ranged partial
+/// already on disk is finished as ranges on that connection (see `HubCfg::pull_jobs`).
 pub fn fetch_all(
     target: &Target<'_>,
     files: &[String],
@@ -276,10 +275,10 @@ const COMPANIONS: &[&str] = &["generation_config.json"];
 /// broken proxy answering with a multi-GB body writes all of it into the user's HF cache before
 /// anyone notices, and the failure is disk exhaustion, not a bad config.
 ///
-/// 1 MiB is chosen as generous-but-finite. The real files are under 2 KB (a handful of sampling
-/// keys), so this is ~500x headroom — no plausible companion is ever refused — while bounding the
-/// worst case to a single megabyte of wasted I/O that is then deleted. The cap deliberately does
-/// NOT apply to the model blob path: a GGUF is legitimately multi-GB and is sha256-verified.
+/// The value is generous-but-finite. The real files are a handful of sampling keys, orders of
+/// magnitude under it — no plausible companion is ever refused — while the worst case is that much
+/// wasted I/O, which is then deleted. The cap deliberately does NOT apply to the model blob path: a
+/// GGUF is legitimately multi-GB and is sha256-verified.
 pub const MAX_COMPANION_BYTES: u64 = 1 << 20;
 
 /// Download any [`COMPANIONS`] the repo lists into the `target`'s snapshot (the GGUF's, so they sit
@@ -296,10 +295,10 @@ pub const MAX_COMPANION_BYTES: u64 = 1 << 20;
 /// NON-LFS companion has no `X-Linked-Etag` and therefore stays unverified — that is expected and
 /// fine, and [`MAX_COMPANION_BYTES`] is what keeps that case bounded.
 ///
-/// Both new failure modes stay inside the non-fatal contract: a sha mismatch or an over-cap body
-/// is a `debug!` and a skipped companion, never a failed model pull.
+/// A sha mismatch or an over-cap body stays inside the non-fatal contract: it is a `debug!` and a
+/// skipped companion, never a failed model pull.
 ///
-/// Deliberately NOT part of the [`fetch_all`] fan-out: this is one sub-2-KB file, so a connection
+/// Deliberately NOT part of the [`fetch_all`] fan-out: this is one small file, so a connection
 /// spent on it buys nothing, and it runs after the shards precisely so it cannot take a slot from
 /// them.
 ///
@@ -339,8 +338,8 @@ pub fn fetch_companions(target: &Target<'_>, siblings: &[String], progress: &Mul
                 None
             }
         };
-        // No connection budget: a companion is a sub-2-KB file and splitting it across ranges
-        // would be more requests than bytes.
+        // No connection budget: a companion is a small file and splitting it across ranges would be
+        // more requests than bytes.
         let none = ConnBudget::new(0);
         let dl = download_to_blob(
             &url,

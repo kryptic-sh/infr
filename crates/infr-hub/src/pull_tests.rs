@@ -262,13 +262,13 @@ fn concurrency_never_exceeds_the_bound() {
 
     let peak = hub.peak_concurrent_bodies();
     assert!(peak <= 3, "peak {peak} bodies in flight, bound was 3");
-    // …and it really did overlap, or "never exceeded 3" would also be true of the sequential
-    // loop this replaced and the assertion above would prove nothing.
+    // …and it really did overlap, or "never exceeded 3" would also be true of a sequential loop and
+    // the assertion above would prove nothing.
     assert!(peak >= 2, "peak {peak}: nothing ran concurrently at all");
 }
 
-/// `jobs = 1` is the pre-concurrency path and must stay strictly sequential — the setting a
-/// metered link or a fussy proxy reaches for.
+/// `jobs = 1` must be strictly sequential — the setting a metered link or a fussy proxy reaches
+/// for.
 #[test]
 fn one_job_is_sequential() {
     let hub = TestHub::start();
@@ -288,9 +288,9 @@ fn one_job_is_sequential() {
 /// the "small files are not split at all" rule, whose threshold is the chunk size itself
 /// ([`crate::parts::CHUNK_BYTES`]) so that there is one number rather than two.
 ///
-/// The assertion is on the CONNECTION count, not the worker count, and that is deliberate:
-/// `min(files, jobs)` spawning one worker is today's reason, but an extra worker that finds the
-/// queue empty would be harmless, whereas a second connection would not.
+/// The assertion is on the CONNECTION count, not the worker count, and that is deliberate: one
+/// worker is spawned because `min(files, jobs)` is one, but an extra worker that finds the queue
+/// empty would be harmless, whereas a second connection would not.
 #[test]
 fn a_small_file_is_not_split() {
     let hub = TestHub::start();
@@ -337,10 +337,10 @@ fn resume_works_under_concurrency() {
 }
 
 /// A partial whose object CHANGED upstream is thrown away, not continued. The stored `If-Range`
-/// validator no longer matches, so the server answers `200` with the whole body and the prefix
-/// is truncated instead of being spliced onto. That splice — old head, new tail, plausible
-/// size — is what read as "this quant is broken" for a day (memory `verify-gguf-downloads`),
-/// and it is undetectable in the bytes: only restarting, or the sha256 gate, catches it.
+/// validator no longer matches, so the server answers `200` with the whole body and the prefix is
+/// truncated instead of being spliced onto. That splice — old head, new tail, plausible size —
+/// reads as a broken quant rather than a broken download, and it is undetectable in the bytes: only
+/// restarting, or the sha256 gate, catches it.
 #[test]
 fn a_stale_partial_is_restarted_not_spliced() {
     let hub = TestHub::start();
@@ -366,10 +366,9 @@ fn a_stale_partial_is_restarted_not_spliced() {
     assert!(blobs.join(hub.sha(stale)).exists());
 }
 
-/// A body that does not hash to the advertised LFS oid is REFUSED and never linked — the
-/// regression that cost a day of "the quant is broken" debugging when a resumed download
-/// spliced two different uploads (memory `verify-gguf-downloads`). Concurrency must not have
-/// weakened it.
+/// A body that does not hash to the advertised LFS oid is REFUSED and never linked, with several
+/// files in flight as with one: it is the last check between a download spliced from two uploads
+/// and the model directory.
 #[test]
 fn a_mismatched_sha_is_refused_and_unlinked() {
     let hub = TestHub::start();
@@ -756,9 +755,9 @@ fn a_short_blob_is_downloaded_again() {
     assert_eq!(hub.served_bodies(f).len(), 1, "the blob was not re-fetched");
 }
 
-/// Two processes linking the same snapshot entry at once (two auto-pulls of one model) both
-/// succeed and leave a link to the blob — the step used to remove-then-create, so the slower
-/// one failed on the entry the faster one had just made.
+/// Two processes linking the same snapshot entry at once (two auto-pulls of one model) both succeed
+/// and leave a link to the blob — a remove-then-create step would fail the slower one on the entry
+/// the faster one had just made.
 #[test]
 fn concurrent_links_of_one_file_all_succeed() {
     let cache = TempRepo::new();
@@ -1099,9 +1098,9 @@ fn the_plan_survives_a_changed_job_count() {
     assert_eq!(plan.chunks(), 10);
 }
 
-/// The object is REPLACED between two runs, at the same length. Continuing the partial would
-/// splice half of one upload onto half of another at exactly the right size — the failure that
-/// read as "this quant is broken" for a day (memory `verify-gguf-downloads`).
+/// The object is REPLACED between two runs, at the same length. Continuing the partial would splice
+/// half of one upload onto half of another at exactly the right size, which reads as a broken quant
+/// rather than a broken download.
 ///
 /// The partial must be thrown away and every cell fetched again, and the blob must be the NEW
 /// object. Asserting on the request log is what makes this test able to fail: a spliced result
@@ -1379,8 +1378,8 @@ fn the_bound_covers_files_and_ranges_together() {
     }
 }
 
-/// ONE file spends the WHOLE allowance on itself — the case this slice exists for, since a
-/// 161 GB single-file model has no shards to spread over connections.
+/// ONE file spends the WHOLE allowance on itself, since a single-file model has no shards to spread
+/// over connections.
 #[test]
 fn one_big_file_uses_the_whole_budget() {
     let hub = TestHub::start();
@@ -1529,11 +1528,11 @@ fn wait_linked(hub: &TestHub, cache: &TempRepo, file: &str, stall: Duration) -> 
 /// the permit the small file gave back.
 ///
 /// Each step waits on the hub's gate rather than on timing. Left to the clock, the large file's
-/// three workers did exist but on a starved runner never sat in the hub's counted window at
-/// the same moment, and the peak read 2. One ordering is still the scheduler's: the small
-/// file's worker drops its permit only after its link is renamed into place and logged, so the
-/// released workers can reach their boundary first. They then park again on two connections,
-/// and the test releases them again until the third shows up or the deadline passes.
+/// workers can all exist on a starved runner and still never sit in the hub's counted window at the
+/// same moment, so the peak reads short. One ordering is still the scheduler's: the small file's
+/// worker drops its permit only after its link is renamed into place and logged, so the released
+/// workers can reach their boundary first. They then park again on two connections, and the test
+/// releases them again until the third shows up or the deadline passes.
 #[test]
 fn a_finished_file_hands_over_its_connection() {
     use crate::testhttp::GATE_DEADLINE;
@@ -1726,8 +1725,8 @@ fn a_slow_first_file_still_hands_over_its_connections() {
     use crate::testhttp::GATE_DEADLINE;
     // One body at a time, so the file takes `bodies x SLOW_BODY` whatever its fan-out.
     const SLOW_BODY: Duration = Duration::from_millis(400);
-    // How far past the deadline the whole file must run, so scheduling noise cannot bring it
-    // back under the wall-clock bound the old wait had.
+    // How far past the deadline the whole file must run, so scheduling noise cannot bring it back
+    // under a bound on the total time.
     const OVER_DEADLINE: Duration = Duration::from_secs(3);
     // A body takes at most this fraction of the deadline: the file is slow because it has many
     // bodies, not because any one of them is stuck.
@@ -1800,9 +1799,9 @@ fn share_the_spare_connections(slow_first: Option<Duration>) {
     assert_all_landed(&hub, &cache, &files);
 }
 
-/// `hub.pull_jobs` of 0 and 1 keep their promise with several files too, now that a file with
-/// nothing spare is otherwise fetched as ranges: one GET per file, unranged, and no HEAD beyond
-/// each file's LFS one.
+/// `hub.pull_jobs` of 0 and 1 keep their promise with several files too, though a file with nothing
+/// spare is otherwise fetched as ranges: one GET per file, unranged, and no HEAD beyond each file's
+/// LFS one.
 #[test]
 fn one_job_is_one_request_per_file() {
     for jobs in [0, 1] {
@@ -1827,8 +1826,8 @@ fn one_job_is_one_request_per_file() {
     }
 }
 
-/// A server that does not do ranges still gets one stream per file when there are more files
-/// than connections — the case that used to stream without asking, and now probes first.
+/// A server that does not do ranges still gets one stream per file when there are more files than
+/// connections: each of them probes, is refused, and streams.
 #[test]
 fn a_range_refusing_server_streams_every_file() {
     let hub = TestHub::start();

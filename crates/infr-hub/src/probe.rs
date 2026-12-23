@@ -20,7 +20,7 @@ pub struct Probe {
 /// advertise `Accept-Ranges: bytes`, one that will not say how long the object is, an error status,
 /// or a digestless object whose server sends no strong `If-Range` validator (without either a
 /// sha256 or a validator, chunk GETs could splice two same-size uploads undetected). The object is
-/// then downloaded as a single stream exactly as it was before ranges existed.
+/// then downloaded as a single stream.
 ///
 /// A digestless object (`obj.oid.is_none()`) probes through [`same_host_download_client`] (with
 /// [`METADATA_TIMEOUT`]) rather than [`api_client`], so an off-host redirect is refused at the
@@ -28,8 +28,8 @@ pub struct Probe {
 ///
 /// A `HEAD` rather than a one-byte ranged `GET` because it costs no body at all — a server that
 /// declines the range would answer a ranged `GET` with the WHOLE object, and the client abandoning
-/// that response has still made the origin start sending 161 GB down a socket it is about to close.
-/// The cost of asking this way is that `Accept-Ranges` is an advertisement rather than a
+/// that response has still made the origin start sending the whole model down a socket it is about
+/// to close. The cost of asking this way is that `Accept-Ranges` is an advertisement rather than a
 /// demonstration; the demonstration is every range request, each of which must come back `206`
 /// starting at the byte it asked for, and a server that advertised ranges and then declines one
 /// falls back to the single stream from there.
@@ -82,8 +82,8 @@ pub fn probe(obj: &Object) -> Result<Option<Probe>> {
     Ok(Some(Probe { total, validator }))
 }
 
-/// Largest object a ranged download will plan — orders of magnitude above the largest single file
-/// this repo has pulled (161 GB), and small enough that its plan is a modest table.
+/// Largest object a ranged download will plan — orders of magnitude above any single model file,
+/// and small enough that its plan is a modest table.
 ///
 /// The total comes from a server's `Content-Length` and sizes the plan's per-cell table up front,
 /// so an unchecked one near `u64::MAX` is an allocation that aborts the process before a byte is

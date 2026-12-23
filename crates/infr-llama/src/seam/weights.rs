@@ -37,8 +37,9 @@ pub(super) enum FfnW {
         /// `Op::MoeFfn::expert_ids` consumes.
         ///
         /// Mutually exclusive with `exp_probs_b` — `deepseek4.cpp` creates exactly one of them per
-        /// layer, and they occupy the SAME slot of the upload order (see `wload`'s `c.deepseek4`
-        /// arm and the matching `wpush`). `None` on every other arch and on a bias-routed V4 layer.
+        /// layer, and they occupy the SAME slot of the upload order (see `upload_moe`'s
+        /// `c.deepseek4` block and `declare_moe`). `None` on every other arch and on a bias-routed
+        /// V4 layer.
         tid2eid: Option<TensorId>,
     },
     /// diffusion-gemma's per-layer dual FFN: a dense GeGLU branch (the "shared expert") ∥ a

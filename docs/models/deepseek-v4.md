@@ -988,9 +988,9 @@ Recorded 2026-08-12, when the first real V4 GGUF was opened:
 `ggml-org/DeepSeek-V4-Flash-0731-GGUF:Q2_K_S`, 43 layers, 1328 tensors. Every
 tensor name and every shape `dsv4_model`'s formulas derive, evaluated at the
 real file's hyperparameters, matches the file exactly: no missing tensor, no
-extra tensor, no shape mismatch. `Config::from_gguf` and `wload`'s `is_dsv4` arm
-both run clean and the model reaches the designed compressed-layer refusal. The
-formulas that were only inferred and are now MEASURED: `attn_output_a` =
+extra tensor, no shape mismatch. `Config::from_gguf` and `upload_dsv4` both run
+clean and the model reaches the designed compressed-layer refusal. The formulas
+that were only inferred and are now MEASURED: `attn_output_a` =
 `[n_head·key_length/o_groups, o_lora_rank·o_groups]`, `attn_output_b` =
 `[o_groups·o_lora_rank, n_embd]`, `hc_*_fn` =
 `[hc_mult·n_embd, (2+hc_mult)·hc_mult]` with a `[3]` scale, the compressor's

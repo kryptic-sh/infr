@@ -55,7 +55,7 @@ pub(super) fn refuse_dsv4_shapes(c: &Config, nh: usize) -> AResult<()> {
         }
         // Hash-routed layers: `Op::GatherI32` reads the token's row of `ffn_gate_tid2eid` and
         // `Op::MoeFfn::expert_ids` runs those experts. Its `[n_used, vocab]` shape is pinned in
-        // `wshape.rs` during `wload`; a hash-routed dense layer never enters the MoE `wload` arm,
+        // `wshape.rs` during `wload`; a hash-routed dense layer never enters `upload_moe`,
         // so refuse it here.
         for l in (0..c.n_layer).filter(|&l| c.is_hash_moe_layer(l)) {
             if !c.is_moe_layer(l) {

@@ -192,7 +192,7 @@ pub(super) fn upload_mtp_head_bufs(
     cfg: &crate::Config,
     head: &MtpHeadWeights,
 ) -> Result<WBufs> {
-    let _ = be; // kept for symmetry with seam's wload closures; binder itself owns `be`
+    let _ = be; // kept for symmetry with the seam's `LoadCtx`; binder itself owns `be`
     let mut bufs = Vec::with_capacity(16);
     let mut specs = Vec::with_capacity(16);
     let mut push = |t: &MtpTensor| -> Result<()> {

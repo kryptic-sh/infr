@@ -222,6 +222,40 @@ fn set_run_scale(scm: &mut [i16], b16: usize, sc: i16, m: i16) {
     scm[2 * b16 + 1] = m;
 }
 
+/// Split the 16 bytes of a Q4_0/Q4_1 block into its 32 codes: low nibbles first, then high.
+#[inline(always)]
+fn unpack_q4_nibbles(qs: &[u8], codes: &mut [u8]) {
+    for j in 0..16 {
+        codes[j] = qs[j] & 0x0F;
+        codes[j + 16] = qs[j] >> 4;
+    }
+}
+
+/// Join the 16 bytes of a Q5_0/Q5_1 block with `qh`, which holds each code's fifth bit, into
+/// its 32 codes.
+#[inline(always)]
+fn unpack_q5_codes(qh: u32, qs: &[u8], codes: &mut [u8]) {
+    for j in 0..16 {
+        let xh0 = ((qh >> j) << 4) & 0x10;
+        let xh1 = (qh >> (j + 12)) & 0x10;
+        codes[j] = ((qs[j] as u32 & 0x0F) | xh0) as u8;
+        codes[j + 16] = ((qs[j] as u32 >> 4) | xh1) as u8;
+    }
+}
+
+/// Write the scales of group `j` of a Q4_K/Q5_K block: its two 32-element sub-blocks, two
+/// 16-element runs each.
+#[inline(always)]
+fn set_k4_scales(scales: &[u8], j: usize, scm: &mut [i16]) {
+    let (sc1, m1) = k4(2 * j, scales);
+    let (sc2, m2) = k4(2 * j + 1, scales);
+    let b16 = j * 4;
+    set_run_scale(scm, b16, sc1 as i16, -(m1 as i16));
+    set_run_scale(scm, b16 + 1, sc1 as i16, -(m1 as i16));
+    set_run_scale(scm, b16 + 2, sc2 as i16, -(m2 as i16));
+    set_run_scale(scm, b16 + 3, sc2 as i16, -(m2 as i16));
+}
+
 /// Q4_0: y = d*(q4 - 8), q4 ∈ 0..15
 ///
 /// ```text
@@ -234,10 +268,7 @@ fn factor_q4_0(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] 
     set_run_scale(scm, 0, 1, -8);
     set_run_scale(scm, 1, 1, -8);
     let qs = &blk[2..18];
-    for j in 0..16 {
-        codes[j] = qs[j] & 0x0F;
-        codes[j + 16] = qs[j] >> 4;
-    }
+    unpack_q4_nibbles(qs, codes);
     [d, d]
 }
 
@@ -254,10 +285,7 @@ fn factor_q4_1(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] 
     set_run_scale(scm, 0, 1, 1);
     set_run_scale(scm, 1, 1, 1);
     let qs = &blk[4..20];
-    for j in 0..16 {
-        codes[j] = qs[j] & 0x0F;
-        codes[j + 16] = qs[j] >> 4;
-    }
+    unpack_q4_nibbles(qs, codes);
     [d, m]
 }
 
@@ -274,12 +302,7 @@ fn factor_q5_0(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] 
     set_run_scale(scm, 1, 1, -16);
     let qh = u32::from_le_bytes(blk[2..6].try_into().unwrap());
     let qs = &blk[6..22];
-    for j in 0..16 {
-        let xh0 = ((qh >> j) << 4) & 0x10;
-        let xh1 = (qh >> (j + 12)) & 0x10;
-        codes[j] = ((qs[j] as u32 & 0x0F) | xh0) as u8;
-        codes[j + 16] = ((qs[j] as u32 >> 4) | xh1) as u8;
-    }
+    unpack_q5_codes(qh, qs, codes);
     [d, d]
 }
 
@@ -297,12 +320,7 @@ fn factor_q5_1(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] 
     set_run_scale(scm, 1, 1, 1);
     let qh = u32::from_le_bytes(blk[4..8].try_into().unwrap());
     let qs = &blk[8..24];
-    for j in 0..16 {
-        let xh0 = ((qh >> j) << 4) & 0x10;
-        let xh1 = (qh >> (j + 12)) & 0x10;
-        codes[j] = ((qs[j] as u32 & 0x0F) | xh0) as u8;
-        codes[j + 16] = ((qs[j] as u32 >> 4) | xh1) as u8;
-    }
+    unpack_q5_codes(qh, qs, codes);
     [d, m]
 }
 
@@ -424,13 +442,7 @@ fn factor_q4_k(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] 
     let scales = &blk[4..16];
     let qs = &blk[16..144];
     for j in 0..4 {
-        let (sc1, m1) = k4(2 * j, scales);
-        let (sc2, m2) = k4(2 * j + 1, scales);
-        let b16 = j * 4;
-        set_run_scale(scm, b16, sc1 as i16, -(m1 as i16));
-        set_run_scale(scm, b16 + 1, sc1 as i16, -(m1 as i16));
-        set_run_scale(scm, b16 + 2, sc2 as i16, -(m2 as i16));
-        set_run_scale(scm, b16 + 3, sc2 as i16, -(m2 as i16));
+        set_k4_scales(scales, j, scm);
         for l in 0..32 {
             let v = qs[j * 32 + l];
             codes[j * 64 + l] = v & 0xF;
@@ -449,13 +461,7 @@ fn factor_q5_k(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] 
     let qs = &blk[48..176];
     let (mut u1, mut u2) = (1u8, 2u8);
     for j in 0..4 {
-        let (sc1, m1) = k4(2 * j, scales);
-        let (sc2, m2) = k4(2 * j + 1, scales);
-        let b16 = j * 4;
-        set_run_scale(scm, b16, sc1 as i16, -(m1 as i16));
-        set_run_scale(scm, b16 + 1, sc1 as i16, -(m1 as i16));
-        set_run_scale(scm, b16 + 2, sc2 as i16, -(m2 as i16));
-        set_run_scale(scm, b16 + 3, sc2 as i16, -(m2 as i16));
+        set_k4_scales(scales, j, scm);
         for l in 0..32 {
             let v = qs[j * 32 + l];
             codes[j * 64 + l] = (v & 0xF) + if qh[l] & u1 != 0 { 16 } else { 0 };
@@ -612,9 +618,31 @@ fn apply_signs(out: &mut [f32], grid: u64, signs: u8, sign_off: usize, n: usize,
     }
 }
 
+/// The IQ1 offset added to every grid value of a group of 8, negated when the block's sign bit
+/// for that group is set.
+#[inline]
+fn iq1_delta(negative: bool) -> f32 {
+    if negative {
+        -IQ1S_DELTA
+    } else {
+        IQ1S_DELTA
+    }
+}
+
+/// IQ1 grid expansion: decode the 8 signed bytes of `grid`, offset each by `delta`, scale by
+/// `dl`, and write into `out[..8]`.
+#[inline]
+fn apply_delta(out: &mut [f32], grid: u64, delta: f32, dl: f32) {
+    for j in 0..8 {
+        let gv = ((grid >> (8 * j)) & 0xFF) as i8 as f32;
+        out[j] = dl * (gv + delta);
+    }
+}
+
 /// The `Q2_0` codec on `qk`-element blocks (`[half d][u8 qs[qk / 4]]`): `Q2_0` (Bonsai's ternary
-/// format) is `qk = 64` (18 B), Prism ML's `PQ2_0` is `qk = 128` (34 B). 2 bits per element, packed sequentially:
-/// `q = (qs[j / 4] >> ((j % 4) * 2)) & 3` in `0..=3`, and `y = (q - 1) * d`, so `{-d, 0, +d, +2d}`.
+/// format) is `qk = 64` (18 B), Prism ML's `PQ2_0` is `qk = 128` (34 B). 2 bits per element,
+/// packed sequentially: `q = (qs[j / 4] >> ((j % 4) * 2)) & 3` in `0..=3`, and `y = (q - 1) * d`,
+/// so `{-d, 0, +d, +2d}`.
 ///
 /// Ref: llama.cpp dequantize_row_q2_0 (ggml-quants.c) and the Prism fork's
 /// dequantize_row_pq2_0 (ggml-quants.c).
@@ -634,8 +662,8 @@ fn dequant_q2_0_codec(bytes: &[u8], qk: usize) -> Vec<f32> {
 }
 
 /// The `Q1_0` codec on `qk`-element blocks (`[half d][u8 qs[qk / 8]]`): `Q1_0` is `qk = 128`
-/// (18 B; upstream llama.cpp), Prism ML's `PQ1_0` is `qk = 64` (10 B). One sign bit per element, LSB first:
-/// `y = d` when `(qs[j / 8] >> (j % 8)) & 1` is set, else `-d`.
+/// (18 B; upstream llama.cpp), Prism ML's `PQ1_0` is `qk = 64` (10 B). One sign bit per element,
+/// LSB first: `y = d` when `(qs[j / 8] >> (j % 8)) & 1` is set, else `-d`.
 ///
 /// Ref: llama.cpp dequantize_row_q1_0, the Prism fork's dequantize_row_pq1_0.
 fn dequant_q1_0_codec(bytes: &[u8], qk: usize) -> Vec<f32> {
@@ -1000,39 +1028,25 @@ fn dequant_iq3_s(bytes: &[u8]) -> Vec<f32> {
         for pair in 0..4usize {
             let db1 = d * (1.0 + 2.0 * (scales[pair] & 0xf) as f32);
             let db2 = d * (1.0 + 2.0 * (scales[pair] >> 4) as f32);
-            // first group of 32 elements (using qh[qh_off], db1)
-            let qh0 = qh_arr[qh_off];
-            for l in 0..4usize {
-                let g1_idx = qs_arr[qs_off + 2 * l] as usize
-                    | (((qh0 as u32).wrapping_shl((8 - 2 * l) as u32)) & 256) as usize;
-                let g2_idx = qs_arr[qs_off + 2 * l + 1] as usize
-                    | (((qh0 as u32).wrapping_shl((7 - 2 * l) as u32)) & 256) as usize;
-                let g1 = IQ3S_GRID[g1_idx];
-                let g2 = IQ3S_GRID[g2_idx];
-                let sb = signs_arr[signs_off + l];
-                apply_signs(&mut out[base + outoff..], g1 as u64, sb, 0, 4, db1);
-                apply_signs(&mut out[base + outoff + 4..], g2 as u64, sb, 4, 4, db1);
-                outoff += 8;
-            }
-            qs_off += 8;
-            signs_off += 4;
-            // second group of 32 elements (using qh[qh_off+1], db2)
-            let qh1 = qh_arr[qh_off + 1];
-            for l in 0..4usize {
-                let g1_idx = qs_arr[qs_off + 2 * l] as usize
-                    | (((qh1 as u32).wrapping_shl((8 - 2 * l) as u32)) & 256) as usize;
-                let g2_idx = qs_arr[qs_off + 2 * l + 1] as usize
-                    | (((qh1 as u32).wrapping_shl((7 - 2 * l) as u32)) & 256) as usize;
-                let g1 = IQ3S_GRID[g1_idx];
-                let g2 = IQ3S_GRID[g2_idx];
-                let sb = signs_arr[signs_off + l];
-                apply_signs(&mut out[base + outoff..], g1 as u64, sb, 0, 4, db2);
-                apply_signs(&mut out[base + outoff + 4..], g2 as u64, sb, 4, 4, db2);
-                outoff += 8;
+            // two groups of 32 elements: qh[qh_off] with db1, then qh[qh_off + 1] with db2
+            for (half, db) in [db1, db2].into_iter().enumerate() {
+                let qh = qh_arr[qh_off + half];
+                for l in 0..4usize {
+                    let g1_idx = qs_arr[qs_off + 2 * l] as usize
+                        | (((qh as u32).wrapping_shl((8 - 2 * l) as u32)) & 256) as usize;
+                    let g2_idx = qs_arr[qs_off + 2 * l + 1] as usize
+                        | (((qh as u32).wrapping_shl((7 - 2 * l) as u32)) & 256) as usize;
+                    let g1 = IQ3S_GRID[g1_idx];
+                    let g2 = IQ3S_GRID[g2_idx];
+                    let sb = signs_arr[signs_off + l];
+                    apply_signs(&mut out[base + outoff..], g1 as u64, sb, 0, 4, db);
+                    apply_signs(&mut out[base + outoff + 4..], g2 as u64, sb, 4, 4, db);
+                    outoff += 8;
+                }
+                qs_off += 8;
+                signs_off += 4;
             }
             qh_off += 2;
-            qs_off += 8;
-            signs_off += 4;
         }
     }
     out
@@ -1064,18 +1078,11 @@ fn dequant_iq1_s(bytes: &[u8]) -> Vec<f32> {
         for ib in 0..8usize {
             let qh = u16::from_le_bytes(qh_raw[2 * ib..2 * ib + 2].try_into().unwrap());
             let dl = d * (2.0 * ((qh >> 12) & 7) as f32 + 1.0);
-            let delta = if qh & 0x8000 != 0 {
-                -IQ1S_DELTA
-            } else {
-                IQ1S_DELTA
-            };
+            let delta = iq1_delta(qh & 0x8000 != 0);
             for l in 0..4usize {
                 let grid_idx = qs[qs_off + l] as usize | (((qh >> (3 * l)) & 7) as usize) << 8;
                 let grid_u64 = IQ1S_GRID[grid_idx];
-                for j in 0..8usize {
-                    let gv = ((grid_u64 >> (8 * j)) & 0xFF) as i8 as f32;
-                    out[base + outoff + j] = dl * (gv + delta);
-                }
+                apply_delta(&mut out[base + outoff..], grid_u64, delta, dl);
                 outoff += 8;
             }
             qs_off += 4;
@@ -1136,42 +1143,16 @@ fn dequant_iq1_m(bytes: &[u8]) -> Vec<f32> {
                 qs_arr[qs_off + 3] as usize | (((qh1 as usize) << 4) & 0x700),
             ];
             let delta = [
-                if qh0 & 0x08 != 0 {
-                    -IQ1S_DELTA
-                } else {
-                    IQ1S_DELTA
-                },
-                if qh0 & 0x80 != 0 {
-                    -IQ1S_DELTA
-                } else {
-                    IQ1S_DELTA
-                },
-                if qh1 & 0x08 != 0 {
-                    -IQ1S_DELTA
-                } else {
-                    IQ1S_DELTA
-                },
-                if qh1 & 0x80 != 0 {
-                    -IQ1S_DELTA
-                } else {
-                    IQ1S_DELTA
-                },
+                iq1_delta(qh0 & 0x08 != 0),
+                iq1_delta(qh0 & 0x80 != 0),
+                iq1_delta(qh1 & 0x08 != 0),
+                iq1_delta(qh1 & 0x80 != 0),
             ];
             // l=0,1: use dl1; l=2,3: use dl2
-            for l in 0..2usize {
+            for l in 0..4usize {
                 let grid_u64 = IQ1S_GRID[idx[l]];
-                for j in 0..8usize {
-                    let gv = ((grid_u64 >> (8 * j)) & 0xFF) as i8 as f32;
-                    out[base + outoff + j] = dl1 * (gv + delta[l]);
-                }
-                outoff += 8;
-            }
-            for l in 2..4usize {
-                let grid_u64 = IQ1S_GRID[idx[l]];
-                for j in 0..8usize {
-                    let gv = ((grid_u64 >> (8 * j)) & 0xFF) as i8 as f32;
-                    out[base + outoff + j] = dl2 * (gv + delta[l]);
-                }
+                let dl = if l < 2 { dl1 } else { dl2 };
+                apply_delta(&mut out[base + outoff..], grid_u64, delta[l], dl);
                 outoff += 8;
             }
             qs_off += 4;

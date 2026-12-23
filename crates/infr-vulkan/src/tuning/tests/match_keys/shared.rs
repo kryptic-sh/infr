@@ -149,11 +149,10 @@ fn rows_off_drops_the_driver_rows_and_says_so() {
     assert!(r.report.list(None).contains("INFR_TUNE_ROWS"));
 }
 
-/// Slice 1 of `B-TUNABLE-KERNEL-SHAPES`: all 13 newly exposed kernel-shape parameters resolve to
-/// their prior hardcoded defaults on every fixture device, and `INFR_TUNE` overrides round-trip
-/// into `Tuning`.
+/// The kernel-shape parameters resolve to their prior hardcoded defaults on every fixture device,
+/// and `INFR_TUNE` overrides round-trip into `Tuning`.
 #[test]
-fn slice1_kernel_shape_defaults_and_overrides() {
+fn kernel_shape_params_default_to_the_prior_values_and_take_overrides() {
     for (id, _) in fixtures() {
         let t = fixture_tuning(&id);
         assert_eq!(t.gemm_warp_bm32_max_m, 24, "{id}");
@@ -197,9 +196,8 @@ fn slice1_kernel_shape_defaults_and_overrides() {
     assert_eq!(t.split_k_max_splits, 16);
 }
 
-/// Slice 2 of `B-TUNABLE-KERNEL-SHAPES`: the attention / flash / MLA parameters resolve to the
-/// behaviour each site had before they were exposed on every fixture device, and `INFR_TUNE`
-/// overrides round-trip into `Tuning`.
+/// The attention / flash / MLA parameters resolve to the behaviour each site had before they were
+/// exposed on every fixture device, and `INFR_TUNE` overrides round-trip into `Tuning`.
 #[test]
 fn attention_params_default_to_todays_values_and_take_overrides() {
     for (id, _) in fixtures() {
@@ -236,9 +234,8 @@ fn attention_params_default_to_todays_values_and_take_overrides() {
     assert!(!t.mla_sg_enabled);
 }
 
-/// The GEMM / GEMV shape parameters exposed in Slice 3a of `B-TUNABLE-KERNEL-SHAPES` resolve to
-/// the values their sites hardcoded on every fixture device, and `INFR_TUNE` overrides
-/// round-trip into `Tuning`.
+/// The GEMM / GEMV shape parameters resolve to the values their sites hardcoded on every fixture
+/// device, and `INFR_TUNE` overrides round-trip into `Tuning`.
 #[test]
 fn gemm_and_gemv_params_default_to_todays_values_and_take_overrides() {
     for (id, _) in fixtures() {

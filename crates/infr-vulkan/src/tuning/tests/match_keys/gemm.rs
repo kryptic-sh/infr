@@ -281,7 +281,7 @@ fn mmq_lo_is_on_only_on_the_class_its_row_names() {
     );
 }
 
-/// `device.i8_dot` is deleted (plan 10's S13k step (d)): `kernels.vulkan.i8_dot` is the one
+/// `device.i8_dot` is deleted: `kernels.vulkan.i8_dot` is the one
 /// int8-dot switch, a config capability mask like `kernels.vulkan.coopmat` and `.f16`, and the
 /// old tuning name is kept as no alias, deprecated path or fallback. The resolver must refuse it
 /// exactly as it refuses any unknown key, from the environment, a config file's tuning table and

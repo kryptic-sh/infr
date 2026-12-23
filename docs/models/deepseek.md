@@ -161,9 +161,9 @@ is verified against. What is still missing:
    render the rejection message (`config/parse.rs`), and `ALL` currently has
    **no consumer at all**. They are documentation that happens to compile —
    adding to them does not make the arch load.
-2. `infr-llama/src/config/parse.rs`, the `match arch.as_str()` inside
-   `Config::from_gguf` — **this is the load gate**; an unknown arch fails here
-   and nowhere else.
+2. `infr-llama/src/config/parse.rs`, `arch_qk_norm` — **this is the load gate**;
+   an unknown arch fails here and nowhere else, so add its arm to that `match`.
+   A per-arch flag goes in `ArchCtx::new`.
 3. `infr-cli/src/sampling_defaults.rs`, `arch_sampling` — recommended sampling
    defaults (optional; falls back to `(0.6, 20, 0.95)`).
 4. `infr-llama/src/tokenizer.rs`, the `match pre` — see below, this one is

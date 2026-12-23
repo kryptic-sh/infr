@@ -10,7 +10,7 @@ use super::refusals::{
     qkv_projection_biases, refuse_unapplied_rope, refuse_unapplied_weight_scales, RopeReads,
 };
 use super::rope::rope_dimension_count;
-use super::{Config, LLAMA4_ATTN_CHUNK};
+use super::{Config, MoeConfig, LLAMA4_ATTN_CHUNK};
 use crate::yarn::Yarn;
 use crate::{check_per_layer_len, meta_f64, meta_u32, meta_u64, meta_value_kind};
 use anyhow::{bail, Context, Result};
@@ -36,6 +36,57 @@ pub fn trained_context(path: &std::path::Path) -> Result<usize> {
         .unwrap_or("")
         .to_string();
     declared_context_length(&g, &arch)
+}
+
+/// Whether `arch` normalizes Q and K with learned weights ([`Config::qk_norm`]); an
+/// architecture infr does not load is refused here.
+fn arch_qk_norm(arch: &str) -> Result<bool> {
+    Ok(match arch {
+        // llama4 has no LEARNED q/k-norm weights; its weightless per-head L2-norm on Q/K is
+        // applied AFTER rope (see [`Config::kq_l2norm`]), not via the qwen3-style QkNormRope.
+        // bitnet (BitNet b1.58) is the llama skeleton + SubLN (two extra RMSNorms, gated by
+        // [`Config::sub_norm`]) — no learned q/k-norm, like llama/qwen2.
+        crate::arch::LLAMA
+        | crate::arch::LLAMA4
+        | crate::arch::QWEN2
+        | crate::arch::DEEPSEEK
+        | crate::arch::DEEPSEEK2
+        | crate::arch::DEEPSEEK32
+        | crate::arch::DEEPSEEK4
+        | crate::arch::BITNET
+        | crate::arch::BITNET_B158
+        | crate::arch::SMOLLM3
+        | crate::arch::ERNIE4_5
+        | crate::arch::ERNIE4_5_MOE => false,
+        crate::arch::QWEN3
+        | crate::arch::QWEN3_MOE
+        | crate::arch::GEMMA3
+        | crate::arch::GEMMA4
+        | crate::arch::DIFFUSION_GEMMA
+        | crate::arch::LFM3 => true,
+        // qwen35's full-attention layers are qk-normed like qwen3/gemma (see `docs/models/qwen35.md`).
+        // Kept as its own match arm (rather than folded into `arch::TRANSFORMER` above) because
+        // `qwen35` gates a handful of qwen35-only fields; the error message renders both lists so
+        // the supported set can't drift from the match arms above. `QWEN35_MOE` (Qwen3.6 MoE)
+        // shares the exact same attention/qk-norm shape as dense `QWEN35` — only its FFN differs
+        // (see [`Config::moe`] and [`Config::shexp_ff`]).
+        crate::arch::QWEN35 | crate::arch::QWEN35_MOE => true,
+        other => bail!(
+            "infr-llama supports architecture={} (plus {}|{}), got {other:?}",
+            crate::arch::TRANSFORMER.join("|"),
+            crate::arch::QWEN35,
+            crate::arch::QWEN35_MOE,
+        ),
+    })
+}
+
+/// A file's blocks: `total` is `{arch}.block_count`, of which the leading `trunk` blocks are the
+/// model's layers and the trailing `nextn` blocks are NextN ([`Config::n_layer_nextn`]).
+#[derive(Clone, Copy)]
+struct BlockCounts {
+    total: usize,
+    trunk: usize,
+    nextn: usize,
 }
 
 /// What [`Config::from_gguf`]'s readers share: the file, its architecture and the flags the
@@ -165,6 +216,363 @@ impl<'a> ArchCtx<'a> {
             .map(|v| v as f32)
             .with_context(|| format!("{key} missing"))
     }
+
+    /// The trailing NextN blocks split off the trunk, refused on an arch that does not handle
+    /// the split.
+    fn block_counts(&self) -> Result<BlockCounts> {
+        let Self {
+            g,
+            arch,
+            deepseek32,
+            ..
+        } = *self;
+        let mk = |k: &str| self.mk(k);
+        let n_layer_all = meta_u64(g, &mk("block_count"))?.context("block_count")? as usize;
+        // MTP/NextN (Qwen3.5/3.6, issue #33 — see docs/models/mtp.md): `{arch}.nextn_predict_layers`
+        // extra decoder block(s) appended AFTER the trunk — `block_count` INCLUDES them. Ported
+        // from the reference loader's `hparams.n_layer_nextn`
+        // (`llama.cpp/src/models/qwen35.cpp::load_arch_hparams`). The confirmed 4B MTP GGUF sets
+        // `block_count=33`/`nextn_predict_layers=1`: the trunk is 32 layers and `blk.32` is the
+        // MTP head — without this split, the trunk's layer count would include it and the trunk
+        // layer loop (`seam.rs`'s `wload`) would misclassify `blk.32` as a gated-DeltaNet layer
+        // (`(32+1) % full_attn_interval != 0`) and fail on missing `ssm_*` tensors.
+        let n_layer_nextn = meta_u64(g, &mk("nextn_predict_layers"))?.unwrap_or(0) as usize;
+        // The bail exists because a NextN block that is NOT split off the trunk gets fed to the
+        // per-layer loop as if it were an ordinary block, and then either fails on missing tensors
+        // or (worse) misreads the ones it finds. It is not "MTP is unimplemented": qwen35 splits
+        // and USES the block, and `deepseek32` splits and SKIPS it, which is exactly what
+        // `deepseek32.cpp::load_arch_tensors` does with its `i >= n_layer` → `TENSOR_SKIP` arm. So
+        // the arch list here is "arches that handle the split", and an arch missing from it still
+        // fails loudly rather than silently.
+        if n_layer_nextn > 0
+            && arch != crate::arch::QWEN35
+            && arch != crate::arch::QWEN35_MOE
+            && !deepseek32
+        {
+            bail!(
+                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{} (MTP/NextN); got \
+                 nextn_predict_layers={n_layer_nextn} on arch={arch:?}",
+                crate::arch::QWEN35,
+                crate::arch::QWEN35_MOE,
+                crate::arch::DEEPSEEK32,
+            );
+        }
+        // The reference caps qwen35 at a single MTP block (`GGML_ASSERT(hparams.n_layer_nextn ==
+        // 1)` in `graph_mtp`'s ctor) — mirrored here so an unsupported wider value fails loudly
+        // instead of silently misreading the tensor layout. deepseek32 has no such cap: it never
+        // builds an MTP graph, so any count simply means that many trailing blocks are skipped
+        // (`deepseek32.cpp` asserts only `n_layer_nextn < n_layer_all`, which is the next check).
+        if n_layer_nextn > 1 && !deepseek32 {
+            bail!(
+                "qwen35 MTP: nextn_predict_layers={n_layer_nextn} > 1 not supported (the \
+                 reference implementation caps at a single MTP block — see docs/models/mtp.md)",
+            );
+        }
+        if n_layer_nextn >= n_layer_all {
+            bail!(
+                "{arch} NextN: nextn_predict_layers={n_layer_nextn} must be < block_count={n_layer_all}",
+            );
+        }
+        Ok(BlockCounts {
+            total: n_layer_all,
+            trunk: n_layer_all - n_layer_nextn,
+            nextn: n_layer_nextn,
+        })
+    }
+
+    /// The FFN inner widths from `{arch}.feed_forward_length`. An array gives one width per
+    /// block, NextN blocks included. A scalar, or the scratch width of an arch whose files have
+    /// no dense FFN, is one value repeated over the trunk.
+    fn ff_widths(&self, blocks: BlockCounts) -> Result<Vec<usize>> {
+        let Self {
+            g,
+            qwen35_moe,
+            deepseek4,
+            ..
+        } = *self;
+        let mk = |k: &str| self.mk(k);
+        let ff_key = mk("feed_forward_length");
+        Ok(match g.metadata().get(&ff_key) {
+            Some(MetaValue::Arr(arr)) => {
+                // `llama-model.cpp` reads it with `get_key_or_arr(.., n_layer_all)`, which throws
+                // "wrong array length" unless the array has exactly `block_count` entries.
+                check_per_layer_len(&ff_key, arr.len(), blocks.total)?;
+                let mut widths = Vec::with_capacity(arr.len());
+                for (i, v) in arr.iter().enumerate() {
+                    let w = match v {
+                        MetaValue::U64(n) => *n,
+                        MetaValue::I64(n) if *n >= 0 => *n as u64,
+                        MetaValue::I64(n) => {
+                            bail!(
+                                "{ff_key}[{i}] is negative ({n}), expected a non-negative integer"
+                            )
+                        }
+                        other => bail!(
+                            "{ff_key}[{i}] is {}, not a non-negative integer",
+                            meta_value_kind(other)
+                        ),
+                    };
+                    widths.push(w as usize);
+                }
+                widths
+            }
+            Some(_) => {
+                let ff = meta_u64(g, &ff_key)?.expect("key present");
+                vec![ff as usize; blocks.trunk]
+            }
+            None if qwen35_moe => {
+                // qwen35moe (Qwen3.6 MoE, routed-expert FFN on every layer) carries NO top-level
+                // `feed_forward_length` — there's no dense `ffn_*` tensor anywhere in the GGUF, only
+                // the routed bank (`ffn_*_exps`, sized by `expert_feed_forward_length` — parsed into
+                // [`Config::moe`]) and the optional Qwen2-MoE-style shared expert (`ffn_*_shexp`,
+                // sized by `expert_shared_feed_forward_length` — see [`Config::shexp_ff`]).
+                // `n_ff`/`n_ff_layers` only size the shared dense-FFN-SHAPED scratch
+                // (`gbuf`/`ubuf`/`actbuf` in `seam::runner`), which the shared-expert branch reuses
+                // at ITS width; 0 (no scratch needed) if the model has no shared expert either.
+                let shexp =
+                    meta_u64(g, &mk("expert_shared_feed_forward_length"))?.unwrap_or(0) as usize;
+                vec![shexp; blocks.trunk]
+            }
+            None if deepseek4 => {
+                // V4 has no dense FFN on any layer — no dense lead, every layer routed — so its GGUF
+                // need not carry `feed_forward_length` at all, and `load_arch_hparams` never reads one.
+                // As for qwen35moe above, `n_ff`/`n_ff_layers` only size the dense-FFN-SHAPED scratch
+                // the shared-expert branch reuses at ITS width, which for DeepSeek is
+                // `expert_feed_forward_length * expert_shared_count` (see [`Config::shexp_ff`]). Both
+                // keys were required by the V4 reads before this one, so neither fallback here can
+                // fire.
+                let n_ff_exp =
+                    meta_u64(g, &mk("expert_feed_forward_length"))?.unwrap_or(0) as usize;
+                let n_shared = meta_u64(g, &mk("expert_shared_count"))?.unwrap_or(0) as usize;
+                vec![n_ff_exp * n_shared; blocks.trunk]
+            }
+            None => {
+                bail!("{ff_key} missing (and not an array)");
+            }
+        })
+    }
+
+    /// The head dimension of the full-attention layers: the MLA key width on deepseek2,
+    /// otherwise `attention.key_length` or `n_embd / n_head`.
+    fn head_dim(&self, key_length_mla: usize, n_embd: usize, n_head: usize) -> Result<usize> {
+        let Self { g, deepseek2, .. } = *self;
+        let mk = |k: &str| self.mk(k);
+        Ok(if deepseek2 {
+            key_length_mla
+        } else {
+            let key = mk("attention.key_length");
+            match meta_u64(g, &key)? {
+                Some(value) => positive_model_dimension(&key, value)?,
+                // The reference's default (`llama_model::load_hparams`), which truncates: fewer
+                // embedding columns than heads leaves no head dimension at all.
+                None if n_embd < n_head => bail!(
+                    "{} = {n_embd} gives {} = {n_head} heads no head dimension (and {key} is \
+                     absent)",
+                    mk("embedding_length"),
+                    mk("attention.head_count"),
+                ),
+                None => n_embd / n_head,
+            }
+        })
+    }
+
+    /// The norm epsilon, [`Config::rms_eps`]: required on LFM3, defaulted elsewhere.
+    fn rms_eps(&self) -> Result<f32> {
+        let Self {
+            g, lfm3, qwen35, ..
+        } = *self;
+        let mk = |k: &str| self.mk(k);
+        let rms_eps = meta_f64(g, &mk("attention.layer_norm_rms_epsilon"))?.map(|f| f as f32);
+        // `lfm3.cpp::load_arch_hparams` reads the epsilon with a plain `get_key`: required there.
+        if lfm3 && rms_eps.is_none() {
+            bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
+        }
+        // qwen35's old seam (`Cfg::from_gguf`) defaults this to 1e-6, not the generic 1e-5.
+        Ok(rms_eps.unwrap_or(if qwen35 { 1e-6 } else { 1e-5 }))
+    }
+
+    /// `(swa_window, swa_pattern, swa_rope_theta)`, `rope_theta` being the full layers' base.
+    fn sliding_window(&self, n_layer: usize, rope_theta: f32) -> Result<(usize, usize, f32)> {
+        let Self {
+            g,
+            deepseek4,
+            lfm3,
+            gemma,
+            ..
+        } = *self;
+        let mk = |k: &str| self.mk(k);
+        // deepseek4 reads `attention.sliding_window` with a plain `get_key` — its raw attention is
+        // sliding-window on EVERY layer, so the window is not optional decoration there.
+        // LFM3 reads it with a plain `get_key` too: every LFM3 mixes window and full layers.
+        let swa_window = if deepseek4 || lfm3 {
+            self.req_dim("attention.sliding_window")?
+        } else if gemma {
+            meta_u64(g, &mk("attention.sliding_window"))?.unwrap_or(0) as usize
+        } else {
+            0
+        };
+        let swa_pattern = self.swa_pattern(swa_window, n_layer)?;
+        // gemma3's SWA layers rope at a SMALLER base than its full layers, which is what this
+        // field is for. deepseek4's sliding-window layers do not: a ratio-0 layer ropes at the
+        // plain `rope_theta`, and the compressed tiers use `compress_rope_theta` (a separate field)
+        // — so V4 keeps them equal rather than picking up gemma's 10000 fallback.
+        let swa_rope_theta = if lfm3 {
+            // Required, as `lfm3.cpp` reads it with a plain `get_key`.
+            meta_f64(g, &mk("rope.freq_base_swa"))?
+                .with_context(|| format!("{} missing", mk("rope.freq_base_swa")))?
+                as f32
+        } else if swa_window > 0 && !deepseek4 {
+            meta_f64(g, &mk("rope.freq_base_swa"))?
+                .map(|f| f as f32)
+                .unwrap_or(10000.0)
+        } else {
+            rope_theta
+        };
+        Ok((swa_window, swa_pattern, swa_rope_theta))
+    }
+
+    /// `(n_kv, n_kv_swa, shortconv_layers)` from `attention.head_count_kv`.
+    fn kv_layout(
+        &self,
+        blocks: BlockCounts,
+        n_head: usize,
+        full_attn_interval: usize,
+        swa_window: usize,
+        swa_pattern: usize,
+    ) -> Result<(usize, usize, Vec<bool>)> {
+        let Self {
+            g,
+            deepseek2,
+            lfm3,
+            gemma4,
+            qwen35,
+            ..
+        } = *self;
+        let mk = |k: &str| self.mk(k);
+        let kv_key = mk("attention.head_count_kv");
+        let head_key = mk("attention.head_count");
+        Ok(if deepseek2 {
+            // DeepSeek2 MLA: one key head shared by all query heads.
+            (1, 1, Vec::new())
+        } else if lfm3 {
+            // LFM3's `attention.head_count_kv` is a per-layer array whose zeros are the
+            // short-convolution layers (`lfm3.cpp`: `is_recr = n_head_kv(il) == 0`); the
+            // attention layers' shared count is the model's `n_kv`.
+            let (n_kv, shortconv) = lfm3_layer_kinds(g, &kv_key, blocks.trunk, &head_key, n_head)?;
+            (n_kv, n_kv, shortconv)
+        } else if gemma4 {
+            let (full, swa) = gemma4_kv_heads(
+                g,
+                &kv_key,
+                blocks.trunk,
+                |il| periodic_swa_layer(il, swa_window, swa_pattern),
+                &head_key,
+                n_head,
+            )?;
+            (full, swa, Vec::new())
+        } else {
+            let n_kv = kv_head_count(
+                g,
+                &kv_key,
+                blocks.total,
+                // A qwen35 file's trailing NextN entries are not held to the trunk's count: what
+                // a converter writes there is not known from any real file.
+                |il| {
+                    !qwen35
+                        || (il < blocks.trunk
+                            && !qwen35_recurrent_block(il, blocks.trunk, full_attn_interval))
+                },
+                &head_key,
+                n_head,
+            )?;
+            (n_kv, n_kv, Vec::new())
+        })
+    }
+
+    /// [`Config::rope_dim`] of the full-attention layers: `qk_rope_dim` on deepseek2, otherwise
+    /// `rope.dimension_count` held to `head_dim`.
+    fn rope_dim(&self, qk_rope_dim: usize, head_dim: usize) -> Result<usize> {
+        let Self { g, deepseek2, .. } = *self;
+        let mk = |k: &str| self.mk(k);
+        Ok(if deepseek2 {
+            qk_rope_dim
+        } else {
+            let key = mk("rope.dimension_count");
+            rope_dimension_count(
+                &key,
+                meta_u64(g, &key)?.unwrap_or(head_dim as u64),
+                head_dim,
+            )?
+        })
+    }
+
+    /// Refuse a head dimension whose query row, `n_head` wide of it, does not fit 32 bits.
+    fn check_head_rows(&self, n_head: usize, head_dim: usize, head_dim_swa: usize) -> Result<()> {
+        let mk = |k: &str| self.mk(k);
+        let head_key = mk("attention.head_count");
+        // The attention's rows are `heads x head dimension` wide, and the graph's ops carry those
+        // widths as `u32`; the KV rows are no wider, since a KV head count divides the head count.
+        let key_length = if self.deepseek2 {
+            "attention.key_length_mla"
+        } else {
+            "attention.key_length"
+        };
+        for (key, dim) in [
+            (mk(key_length), head_dim),
+            (mk("attention.key_length_swa"), head_dim_swa),
+        ] {
+            let row = n_head.checked_mul(dim).map(u32::try_from);
+            if !matches!(row, Some(Ok(_))) {
+                bail!(
+                    "{head_key} = {n_head} heads of head dimension {dim} ({key}) make a row \
+                     that does not fit 32 bits"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Shared-expert FFN width, [`Config::shexp_ff`]; `moe` is the routed bank's config.
+    fn shared_expert_ff(&self, moe: Option<MoeConfig>) -> Result<usize> {
+        let Self {
+            g,
+            qwen35_moe,
+            ernie4_5_moe,
+            llama4,
+            deepseek,
+            deepseek2,
+            deepseek4,
+            ..
+        } = *self;
+        let mk = |k: &str| self.mk(k);
+        // qwen35moe reads `expert_shared_feed_forward_length`; llama4 has
+        // NO such key — its shared expert is the SAME width as a routed expert
+        // (`models/llama4.cpp`: `n_ff_shexp = n_ff_exp`). DeepSeek's shared expert is
+        // `n_ff_exp * n_expert_shared` wide (llama.cpp fuses `n_expert_shared` experts into one
+        // wider branch — see docs/models/deepseek.md § Stage 1). `0` = no shared expert.
+        // ernie4_5-moe reads `expert_shared_feed_forward_length` as qwen35moe does (optional, 0 = no
+        // shared expert) and sums the branch in with no gate.
+        Ok(if qwen35_moe || ernie4_5_moe {
+            meta_u64(g, &mk("expert_shared_feed_forward_length"))?.unwrap_or(0) as usize
+        } else if llama4 {
+            moe.map(|m| m.n_ff_exp).unwrap_or(0)
+        } else if deepseek || deepseek2 || deepseek4 {
+            let n_shared = meta_u64(g, &mk("expert_shared_count"))?.unwrap_or(0) as usize;
+            moe.map(|m| m.n_ff_exp * n_shared).unwrap_or(0)
+        } else {
+            0
+        })
+    }
+}
+
+/// [`Config::vocab`]: the rows of `token_embd.weight` (GGUF shape `[n_embd, vocab]`), read from
+/// the tensor header, no load.
+fn token_embd_vocab(g: &Gguf) -> Result<usize> {
+    g.tensors()
+        .iter()
+        .find(|t| t.name == "token_embd.weight")
+        .and_then(|t| t.shape.last().copied())
+        .context("token_embd.weight shape")
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -188,49 +596,16 @@ impl Config {
     /// upload. The single source of truth for both the GPU loader (`Llama::load_opt`) and the
     /// CPU-only loader (`SeamModel::load`). `eos_ids` holds only the GGUF `eos` here; chat-end
     /// markers (`<|im_end|>` …) are appended once a tokenizer exists (see `add_chat_eos`).
+    ///
+    /// What stays here are the reads in their order, which decides the first error a bad file
+    /// reports, each a few lines, and the `Config` literal, which takes every result.
     fn from_gguf_file(g: &Gguf) -> Result<Config> {
         let arch = g
             .metadata()
             .str("general.architecture")
             .unwrap_or("")
             .to_string();
-        let qk_norm = match arch.as_str() {
-            // llama4 has no LEARNED q/k-norm weights; its weightless per-head L2-norm on Q/K is
-            // applied AFTER rope (see `kq_l2norm` below), not via the qwen3-style QkNormRope.
-            // bitnet (BitNet b1.58) is the llama skeleton + SubLN (two extra RMSNorms, gated by
-            // `sub_norm` below) — no learned q/k-norm, like llama/qwen2.
-            crate::arch::LLAMA
-            | crate::arch::LLAMA4
-            | crate::arch::QWEN2
-            | crate::arch::DEEPSEEK
-            | crate::arch::DEEPSEEK2
-            | crate::arch::DEEPSEEK32
-            | crate::arch::DEEPSEEK4
-            | crate::arch::BITNET
-            | crate::arch::BITNET_B158
-            | crate::arch::SMOLLM3
-            | crate::arch::ERNIE4_5
-            | crate::arch::ERNIE4_5_MOE => false,
-            crate::arch::QWEN3
-            | crate::arch::QWEN3_MOE
-            | crate::arch::GEMMA3
-            | crate::arch::GEMMA4
-            | crate::arch::DIFFUSION_GEMMA
-            | crate::arch::LFM3 => true,
-            // qwen35's full-attention layers are qk-normed like qwen3/gemma (see `docs/models/qwen35.md`).
-            // Kept as its own match arm (rather than folded into `arch::TRANSFORMER` above) because
-            // `qwen35` gates a handful of qwen35-only fields below it; the error message renders
-            // both lists so the supported set can't drift from the match arms above. `QWEN35_MOE`
-            // (Qwen3.6 MoE) shares the exact same attention/qk-norm shape as dense `QWEN35` — only
-            // its FFN differs (see the `moe`/`shexp_ff` parses below).
-            crate::arch::QWEN35 | crate::arch::QWEN35_MOE => true,
-            other => bail!(
-                "infr-llama supports architecture={} (plus {}|{}), got {other:?}",
-                crate::arch::TRANSFORMER.join("|"),
-                crate::arch::QWEN35,
-                crate::arch::QWEN35_MOE,
-            ),
-        };
+        let qk_norm = arch_qk_norm(&arch)?;
         // Qwen2/2.5 keep the HF rotate-half q/k row order (see the `permute_qk_neox` field doc).
         // Their q/k/v projection biases are found by `qkv_projection_biases` below, as every
         // arch's are.
@@ -291,53 +666,12 @@ impl Config {
         // `hparams.f_norm_eps = 1e-6` for it — a SEPARATE epsilon from `f_norm_rms_eps` (`rms_eps`
         // below), which stays whatever the GGUF declares.
         let norm_eps = if deepseek32 { 1e-6 } else { 0.0 };
-        let n_layer_all = meta_u64(g, &mk("block_count"))?.context("block_count")? as usize;
-        // MTP/NextN (Qwen3.5/3.6, issue #33 — see docs/models/mtp.md): `{arch}.nextn_predict_layers`
-        // extra decoder block(s) appended AFTER the trunk — `block_count` INCLUDES them. Ported
-        // from the reference loader's `hparams.n_layer_nextn`
-        // (`llama.cpp/src/models/qwen35.cpp::load_arch_hparams`). The confirmed 4B MTP GGUF sets
-        // `block_count=33`/`nextn_predict_layers=1`: the trunk is 32 layers and `blk.32` is the
-        // MTP head — without this split, `n_layer` below would include it and the trunk layer
-        // loop (`seam.rs`'s `wload`) would misclassify `blk.32` as a gated-DeltaNet layer
-        // (`(32+1) % full_attn_interval != 0`) and fail on missing `ssm_*` tensors.
-        let n_layer_nextn = meta_u64(g, &mk("nextn_predict_layers"))?.unwrap_or(0) as usize;
-        // The bail exists because a NextN block that is NOT split off the trunk gets fed to the
-        // per-layer loop as if it were an ordinary block, and then either fails on missing tensors
-        // or (worse) misreads the ones it finds. It is not "MTP is unimplemented": qwen35 splits
-        // and USES the block, and `deepseek32` splits and SKIPS it, which is exactly what
-        // `deepseek32.cpp::load_arch_tensors` does with its `i >= n_layer` → `TENSOR_SKIP` arm. So
-        // the arch list here is "arches that handle the split", and an arch missing from it still
-        // fails loudly rather than silently.
-        if n_layer_nextn > 0
-            && arch != crate::arch::QWEN35
-            && arch != crate::arch::QWEN35_MOE
-            && !deepseek32
-        {
-            bail!(
-                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{} (MTP/NextN); got \
-                 nextn_predict_layers={n_layer_nextn} on arch={arch:?}",
-                crate::arch::QWEN35,
-                crate::arch::QWEN35_MOE,
-                crate::arch::DEEPSEEK32,
-            );
-        }
-        // The reference caps qwen35 at a single MTP block (`GGML_ASSERT(hparams.n_layer_nextn ==
-        // 1)` in `graph_mtp`'s ctor) — mirrored here so an unsupported wider value fails loudly
-        // instead of silently misreading the tensor layout. deepseek32 has no such cap: it never
-        // builds an MTP graph, so any count simply means that many trailing blocks are skipped
-        // (`deepseek32.cpp` asserts only `n_layer_nextn < n_layer_all`, which is the next check).
-        if n_layer_nextn > 1 && !deepseek32 {
-            bail!(
-                "qwen35 MTP: nextn_predict_layers={n_layer_nextn} > 1 not supported (the \
-                 reference implementation caps at a single MTP block — see docs/models/mtp.md)",
-            );
-        }
-        if n_layer_nextn >= n_layer_all {
-            bail!(
-                "{arch} NextN: nextn_predict_layers={n_layer_nextn} must be < block_count={n_layer_all}",
-            );
-        }
-        let n_layer = n_layer_all - n_layer_nextn;
+        let blocks = cx.block_counts()?;
+        let BlockCounts {
+            total: n_layer_all,
+            trunk: n_layer,
+            nextn: n_layer_nextn,
+        } = blocks;
         let full_attn_interval = cx.full_attn_interval()?;
         // A layout infr cannot place is refused here, before any per-layer key is read against
         // the periodic layout: a file whose `head_count_kv` zeros follow its own recurrent layers
@@ -357,7 +691,6 @@ impl Config {
         let (o_group_count, o_lora_rank, hc_mult, hc_sinkhorn_iters, hash_layer_count) =
             cx.v4_counts()?;
         let (compress_rope_theta, hc_eps) = cx.v4_floats()?;
-        let req_dim = |k: &str| cx.req_dim(k);
         let compress_ratios = cx.compress_ratios(n_layer)?;
         let (swiglu_clamp_exp, swiglu_clamp_shexp) = cx.swiglu_clamps(n_layer_all, n_layer)?;
         cx.check_v4_keys(expert_gating_func)?;
@@ -366,7 +699,7 @@ impl Config {
         // `deepseek2` and also parses `kv_lora_rank` and the two MLA head lengths, none of which
         // exist in a V4 file. Mandatory, like `deepseek32`'s: there is no lite variant.
         let q_lora_rank = if deepseek4 {
-            req_dim("attention.q_lora_rank")?
+            cx.req_dim("attention.q_lora_rank")?
         } else {
             q_lora_rank
         };
@@ -376,64 +709,7 @@ impl Config {
             &mk("attention.head_count"),
             meta_u64(g, &mk("attention.head_count"))?.context("head_count")?,
         )?;
-        let ff_key = mk("feed_forward_length");
-        let n_ff_layers: Vec<usize> = match g.metadata().get(&ff_key) {
-            Some(MetaValue::Arr(arr)) => {
-                // `llama-model.cpp` reads it with `get_key_or_arr(.., n_layer_all)`, which throws
-                // "wrong array length" unless the array has exactly `block_count` entries.
-                check_per_layer_len(&ff_key, arr.len(), n_layer_all)?;
-                let mut widths = Vec::with_capacity(arr.len());
-                for (i, v) in arr.iter().enumerate() {
-                    let w = match v {
-                        MetaValue::U64(n) => *n,
-                        MetaValue::I64(n) if *n >= 0 => *n as u64,
-                        MetaValue::I64(n) => {
-                            bail!(
-                                "{ff_key}[{i}] is negative ({n}), expected a non-negative integer"
-                            )
-                        }
-                        other => bail!(
-                            "{ff_key}[{i}] is {}, not a non-negative integer",
-                            meta_value_kind(other)
-                        ),
-                    };
-                    widths.push(w as usize);
-                }
-                widths
-            }
-            Some(_) => {
-                let ff = meta_u64(g, &ff_key)?.expect("key present");
-                vec![ff as usize; n_layer]
-            }
-            None if qwen35_moe => {
-                // qwen35moe (Qwen3.6 MoE, routed-expert FFN on every layer) carries NO top-level
-                // `feed_forward_length` — there's no dense `ffn_*` tensor anywhere in the GGUF, only
-                // the routed bank (`ffn_*_exps`, sized by `expert_feed_forward_length` — parsed into
-                // `MoeConfig` below) and the optional Qwen2-MoE-style shared expert (`ffn_*_shexp`,
-                // sized by `expert_shared_feed_forward_length` — see `shexp_ff`). `n_ff`/`n_ff_layers`
-                // only size the shared dense-FFN-SHAPED scratch (`gbuf`/`ubuf`/`actbuf` in
-                // `seam::runner`), which the shared-expert branch reuses at ITS width; 0 (no scratch
-                // needed) if the model has no shared expert either.
-                let shexp =
-                    meta_u64(g, &mk("expert_shared_feed_forward_length"))?.unwrap_or(0) as usize;
-                vec![shexp; n_layer]
-            }
-            None if deepseek4 => {
-                // V4 has no dense FFN on any layer — no dense lead, every layer routed — so its GGUF
-                // need not carry `feed_forward_length` at all, and `load_arch_hparams` never reads one.
-                // As for qwen35moe above, `n_ff`/`n_ff_layers` only size the dense-FFN-SHAPED scratch
-                // the shared-expert branch reuses at ITS width, which for DeepSeek is
-                // `expert_feed_forward_length * expert_shared_count` (see `shexp_ff` below). Both keys
-                // were required in the deepseek4 block above, so neither fallback here can fire.
-                let n_ff_exp =
-                    meta_u64(g, &mk("expert_feed_forward_length"))?.unwrap_or(0) as usize;
-                let n_shared = meta_u64(g, &mk("expert_shared_count"))?.unwrap_or(0) as usize;
-                vec![n_ff_exp * n_shared; n_layer]
-            }
-            None => {
-                bail!("{ff_key} missing (and not an array)");
-            }
-        };
+        let n_ff_layers = cx.ff_widths(blocks)?;
         let n_ff = n_ff_layers.iter().copied().max().unwrap_or(0);
         let moe = cx.moe(
             n_layer,
@@ -443,109 +719,16 @@ impl Config {
             expert_gating_func,
             expert_weights_norm,
         )?;
-        let head_dim = if deepseek2 {
-            key_length_mla
-        } else {
-            let key = mk("attention.key_length");
-            match meta_u64(g, &key)? {
-                Some(value) => positive_model_dimension(&key, value)?,
-                // The reference's default (`llama_model::load_hparams`), which truncates: fewer
-                // embedding columns than heads leaves no head dimension at all.
-                None if n_embd < n_head => bail!(
-                    "{} = {n_embd} gives {} = {n_head} heads no head dimension (and {key} is \
-                     absent)",
-                    mk("embedding_length"),
-                    mk("attention.head_count"),
-                ),
-                None => n_embd / n_head,
-            }
-        };
+        let head_dim = cx.head_dim(key_length_mla, n_embd, n_head)?;
         let rope_theta = meta_f64(g, &mk("rope.freq_base"))?
             .map(|f| f as f32)
             // qwen35's GGUF sets this explicitly (1e7); the fallback only matters if it's absent.
             .unwrap_or(if qwen35 { 1e7 } else { 10000.0 });
-        let rms_eps = meta_f64(g, &mk("attention.layer_norm_rms_epsilon"))?.map(|f| f as f32);
-        // `lfm3.cpp::load_arch_hparams` reads the epsilon with a plain `get_key`: required there.
-        if lfm3 && rms_eps.is_none() {
-            bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
-        }
-        // qwen35's old seam (`Cfg::from_gguf`) defaults this to 1e-6, not the generic 1e-5.
-        let rms_eps = rms_eps.unwrap_or(if qwen35 { 1e-6 } else { 1e-5 });
-        // deepseek4 reads `attention.sliding_window` with a plain `get_key` — its raw attention is
-        // sliding-window on EVERY layer, so the window is not optional decoration there.
-        // LFM3 reads it with a plain `get_key` too: every LFM3 mixes window and full layers.
-        let swa_window = if deepseek4 || lfm3 {
-            req_dim("attention.sliding_window")?
-        } else if gemma {
-            meta_u64(g, &mk("attention.sliding_window"))?.unwrap_or(0) as usize
-        } else {
-            0
-        };
-        let swa_pattern = cx.swa_pattern(swa_window, n_layer)?;
-        // gemma3's SWA layers rope at a SMALLER base than its full layers, which is what this
-        // field is for. deepseek4's sliding-window layers do not: a ratio-0 layer ropes at the
-        // plain `rope_theta`, and the compressed tiers use `compress_rope_theta` (a separate field)
-        // — so V4 keeps them equal rather than picking up gemma's 10000 fallback.
-        let swa_rope_theta = if lfm3 {
-            // Required, as `lfm3.cpp` reads it with a plain `get_key`.
-            meta_f64(g, &mk("rope.freq_base_swa"))?
-                .with_context(|| format!("{} missing", mk("rope.freq_base_swa")))?
-                as f32
-        } else if swa_window > 0 && !deepseek4 {
-            meta_f64(g, &mk("rope.freq_base_swa"))?
-                .map(|f| f as f32)
-                .unwrap_or(10000.0)
-        } else {
-            rope_theta
-        };
-        let kv_key = mk("attention.head_count_kv");
-        let head_key = mk("attention.head_count");
-        let (n_kv, n_kv_swa, shortconv_layers) = if deepseek2 {
-            // DeepSeek2 MLA: one key head shared by all query heads.
-            (1, 1, Vec::new())
-        } else if lfm3 {
-            // LFM3's `attention.head_count_kv` is a per-layer array whose zeros are the
-            // short-convolution layers (`lfm3.cpp`: `is_recr = n_head_kv(il) == 0`); the
-            // attention layers' shared count is the model's `n_kv`.
-            let (n_kv, shortconv) = lfm3_layer_kinds(g, &kv_key, n_layer, &head_key, n_head)?;
-            (n_kv, n_kv, shortconv)
-        } else if gemma4 {
-            let (full, swa) = gemma4_kv_heads(
-                g,
-                &kv_key,
-                n_layer,
-                |il| periodic_swa_layer(il, swa_window, swa_pattern),
-                &head_key,
-                n_head,
-            )?;
-            (full, swa, Vec::new())
-        } else {
-            let n_kv = kv_head_count(
-                g,
-                &kv_key,
-                n_layer_all,
-                // A qwen35 file's trailing NextN entries are not held to the trunk's count: what
-                // a converter writes there is not known from any real file.
-                |il| {
-                    !qwen35
-                        || (il < n_layer
-                            && !qwen35_recurrent_block(il, n_layer, full_attn_interval))
-                },
-                &head_key,
-                n_head,
-            )?;
-            (n_kv, n_kv, Vec::new())
-        };
-        let rope_dim = if deepseek2 {
-            qk_rope_dim
-        } else {
-            let key = mk("rope.dimension_count");
-            rope_dimension_count(
-                &key,
-                meta_u64(g, &key)?.unwrap_or(head_dim as u64),
-                head_dim,
-            )?
-        };
+        let rms_eps = cx.rms_eps()?;
+        let (swa_window, swa_pattern, swa_rope_theta) = cx.sliding_window(n_layer, rope_theta)?;
+        let (n_kv, n_kv_swa, shortconv_layers) =
+            cx.kv_layout(blocks, n_head, full_attn_interval, swa_window, swa_pattern)?;
+        let rope_dim = cx.rope_dim(qk_rope_dim, head_dim)?;
         let (head_dim, rope_dim, head_dim_swa, rope_dim_swa) =
             cx.swa_head_dims(head_dim, rope_dim)?;
         refuse_unapplied_rope(
@@ -564,34 +747,10 @@ impl Config {
             rope_dim,
             rope_theta,
         )?;
-        // The attention's rows are `heads x head dimension` wide, and the graph's ops carry those
-        // widths as `u32`; the KV rows are no wider, since a KV head count divides the head count.
-        let key_length = if deepseek2 {
-            "attention.key_length_mla"
-        } else {
-            "attention.key_length"
-        };
-        for (key, dim) in [
-            (mk(key_length), head_dim),
-            (mk("attention.key_length_swa"), head_dim_swa),
-        ] {
-            let row = n_head.checked_mul(dim).map(u32::try_from);
-            if !matches!(row, Some(Ok(_))) {
-                bail!(
-                    "{head_key} = {n_head} heads of head dimension {dim} ({key}) make a row \
-                     that does not fit 32 bits"
-                );
-            }
-        }
+        cx.check_head_rows(n_head, head_dim, head_dim_swa)?;
         let (final_softcap, n_embd_per_layer, n_layer_kv_from_start) = cx.gemma4_keys(n_layer)?;
         let eos = meta_u32(g, "tokenizer.ggml.eos_token_id")?.unwrap_or(2);
-        // vocab = token_embd rows (GGUF shape `[n_embd, vocab]`) — read from the tensor header, no load.
-        let vocab = g
-            .tensors()
-            .iter()
-            .find(|t| t.name == "token_embd.weight")
-            .and_then(|t| t.shape.last().copied())
-            .context("token_embd.weight shape")?;
+        let vocab = token_embd_vocab(g)?;
         let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) = cx.ssm_dims()?;
         let rope_sections: [u32; 4] = if qwen35 {
             qwen35_rope_sections(g, &arch)?
@@ -615,23 +774,7 @@ impl Config {
         } else {
             0
         };
-        // Shared-expert FFN width. qwen35moe reads `expert_shared_feed_forward_length`; llama4 has
-        // NO such key — its shared expert is the SAME width as a routed expert
-        // (`models/llama4.cpp`: `n_ff_shexp = n_ff_exp`). DeepSeek's shared expert is
-        // `n_ff_exp * n_expert_shared` wide (llama.cpp fuses `n_expert_shared` experts into one
-        // wider branch — see docs/models/deepseek.md § Stage 1). `0` = no shared expert.
-        // ernie4_5-moe reads `expert_shared_feed_forward_length` as qwen35moe does (optional, 0 = no
-        // shared expert) and sums the branch in with no gate.
-        let shexp_ff = if qwen35_moe || ernie4_5_moe {
-            meta_u64(g, &mk("expert_shared_feed_forward_length"))?.unwrap_or(0) as usize
-        } else if llama4 {
-            moe.map(|m| m.n_ff_exp).unwrap_or(0)
-        } else if deepseek || deepseek2 || deepseek4 {
-            let n_shared = meta_u64(g, &mk("expert_shared_count"))?.unwrap_or(0) as usize;
-            moe.map(|m| m.n_ff_exp * n_shared).unwrap_or(0)
-        } else {
-            0
-        };
+        let shexp_ff = cx.shared_expert_ff(moe)?;
         // llama4 shared expert is summed in PLAIN (no per-token gate); qwen35moe gates by sigmoid.
         // DeepSeek's shared expert is also plain-summed (no gate).
         let shexp_gated = qwen35_moe;

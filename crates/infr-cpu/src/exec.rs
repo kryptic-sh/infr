@@ -5,6 +5,7 @@ use super::*;
 mod misc;
 mod norm_rope;
 mod recurrent;
+mod sample;
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl CpuBackend {
@@ -395,6 +396,9 @@ impl CpuBackend {
             Op::Conv1dSilu { .. } => return self.op_conv1d_silu(cx, op).map(|()| true),
             Op::ShortConv { .. } => return self.op_short_conv(cx, op).map(|()| true),
             Op::DeltaNet { .. } => return self.op_delta_net(cx, op).map(|()| true),
+            Op::Sample { .. } => return self.op_sample(cx, op).map(|()| true),
+            Op::Argmax { .. } => return self.op_argmax(cx, op).map(|()| true),
+            Op::ArgmaxProb { .. } => return self.op_argmax_prob(cx, op).map(|()| true),
             _ => {}
         }
         let ExecCtx {
@@ -1488,69 +1492,6 @@ impl CpuBackend {
                     }
                 }
                 vals[idx.0 as usize] = ids;
-            }
-            Op::Sample {
-                x,
-                u,
-                dst,
-                n,
-                top_k,
-                temp,
-                top_p,
-            } => {
-                // Device-side stochastic sampling — see `sample_token` (top_k == 0 = no
-                // truncation; the uniform draw is factored out into the 1-float `u` input).
-                let logits = &vals[x.0 as usize][..n as usize];
-                let uu = vals[u.0 as usize][0];
-                let tok = sample_token(logits, uu, top_k as usize, temp, top_p);
-                rc.set(vals, dst.0 as usize, vec![f32::from_bits(tok)]);
-            }
-            Op::Argmax { x, dst, n, rows } => {
-                // Greedy device-side sampling: strict `>` keeps the lowest index on ties —
-                // identical to the host sampler's argmax (per row). Each id is stored as a
-                // u32 bit-pattern in the f32 slot (the graph's only tensor dtype). rows == 1
-                // is the decode loop; rows > 1 is the MTP verify accept (issue #31).
-                let n = n as usize;
-                let mut out = Vec::with_capacity(rows as usize);
-                for r in 0..rows as usize {
-                    let xs = &vals[x.0 as usize][r * n..(r + 1) * n];
-                    let mut best = f32::NEG_INFINITY;
-                    let mut bi = 0u32;
-                    for (i, &v) in xs.iter().enumerate() {
-                        if v > best {
-                            best = v;
-                            bi = i as u32;
-                        }
-                    }
-                    out.push(f32::from_bits(bi));
-                }
-                rc.set(vals, dst.0 as usize, out);
-            }
-            Op::ArgmaxProb {
-                x,
-                dst_id,
-                dst_prob,
-                n,
-            } => {
-                // Exact reference: this MUST match `infr_llama::mtp::top1_softmax` bit-for-bit
-                // (same strict-`>` argmax scan, then the SAME left-to-right `sum_j
-                // exp(x[j]-max)` accumulation order) — the CPU backend is the golden oracle the
-                // GPU two-stage reduction is checked against (`mtp_head_cpu_vulkan_parity`).
-                let n = n as usize;
-                let xs = &vals[x.0 as usize][0..n];
-                let mut best = f32::NEG_INFINITY;
-                let mut bi = 0u32;
-                for (i, &v) in xs.iter().enumerate() {
-                    if v > best {
-                        best = v;
-                        bi = i as u32;
-                    }
-                }
-                let mut e = xs.to_vec();
-                math::exp_sub_slice(&mut e, best);
-                let z: f32 = e.iter().sum();
-                rc.set(vals, dst_id.0 as usize, vec![f32::from_bits(bi)]);
-                rc.set(vals, dst_prob.0 as usize, vec![1.0 / z]);
             }
             Op::MoeFfn {
                 x,
@@ -2805,7 +2746,10 @@ impl CpuBackend {
             | Op::HyperConnectPost { .. }
             | Op::Conv1dSilu { .. }
             | Op::ShortConv { .. }
-            | Op::DeltaNet { .. } => {
+            | Op::DeltaNet { .. }
+            | Op::Sample { .. }
+            | Op::Argmax { .. }
+            | Op::ArgmaxProb { .. } => {
                 unreachable!("returned above")
             }
         }

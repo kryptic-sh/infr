@@ -128,9 +128,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   coopmat GEMM, the embedding gather) is affected. The decoded values are the
   same by construction; kernel outputs, compared for every such kernel but the
   dense GEMVs' residual (`_res`) builds, were identical before and after on an
-  RX 9060 XT and a Raphael iGPU under AMD Windows 26.11.2, and have not been
-  compared on another driver. On an RX 9060 XT, pp512 rose 3.1x (`PTQ1_0`) to
-  8.2x (`Q1_0`) and tg128 2.4x to 3.7x.
+  RX 9060 XT and a Raphael iGPU under AMD Windows 26.11.2, and on an RX 7900
+  XTX, an RX 9060 XT and a Raphael iGPU under RADV. Intel and NVIDIA have not
+  been compared. On an RX 9060 XT, pp512 rose 3.1x (`PTQ1_0`) to 8.2x (`Q1_0`)
+  and tg128 2.4x to 3.7x.
 - **The crates.io metadata is complete, and the packaging metadata comes from
   Cargo.** `[workspace.package]` sets `authors` (`mxaddict`) and `homepage`
   (`https://www.kryptic.sh/projects/infr/`), which every crate now inherits, so

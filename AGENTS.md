@@ -297,7 +297,8 @@ session that learns another sends it to the orchestrator, which adds it here.
 - Print a command's exit code before filtering its output. A `grep` for results
   hides a failed build, and a pipe returns the last command's status, so
   `if pgrep … | cut …` is always true. A summary script that truncates can cut
-  off the one line that mattered.
+  off the one line that mattered. Two filtered logs compared with `diff` are
+  "identical" when both runs failed: check each side's exit code first.
 - To show that each fix has a test, undo one fix at a time and rerun its test.
   Compare a hash of the tree before and after, so no undo is left behind.
 - For a rule over several inputs (flag, config, device), have the reviewer run

@@ -114,12 +114,8 @@ backlog for the name. `rdna4-linux/flash-few-rows`, `rdna4-linux/fa-capture`,
 `xtx-win/coopmat-neg-zero-parked`, `xtx-win/s6-pq2_0m-kv-parked`. Open outside
 pull requests are under `pr/*`.
 
-**Handed over (2026-12-23), mxaddict-pc is paused.** infr-linux-9060xt takes
-both:
+**Handed over (2026-12-23), mxaddict-pc is paused.** infr-linux-9060xt takes:
 
-- `xtx/dqblk-land`: the Bonsai run decode, reviewed, waiting only for its two
-  Bonsai tolerance gates. What stays owed after it lands is in its own backlog
-  entry.
 - `xtx/int8-amplification` (`9e5c035d`): plan 41 S1's measurement of how far the
   int8 path amplifies small differences. The noise model (per op, forward and
   row), the cumulative and scaled sets and the op tap's exception for a prefill
@@ -2165,15 +2161,19 @@ other sessions.
 - Measure shallow and deep cells (16k and 32k) on Raphael under RADV, raw `t/s`
   beside every ratio.
 
-### B-RUN-DECODE-OTHER-DRIVERS — the run decode is unchecked off AMD Windows (2026-12-22)
+### B-RUN-DECODE-OTHER-DRIVERS — the run decode is not fully checked off AMD Windows (2026-12-22)
 
-Owed on RADV, ANV and NVIDIA:
+Owed on ANV and NVIDIA: the old-against-new kernel output comparison
+(`crates/infr-vulkan/tests/decode_output_dump.rs`, its doc gives the commands)
+and `run_decode_of_every_byte_matches_host_exactly`.
 
-- the old-against-new kernel output comparison,
-  `crates/infr-vulkan/tests/decode_output_dump.rs` (its doc gives the commands);
-- `run_decode_of_every_byte_matches_host_exactly`;
-- `gpu_seam_tolerance_bonsai_q1_0` and `gpu_seam_tolerance_bonsai2_ptq1_0`.
-  `Q1_0`'s RADV row is tight (worst 4.1278e-6 against a bound of 7.1e-6).
+Owed on ANV, NVIDIA, the RX 7900 XTX and Raphael (RADV):
+`gpu_seam_tolerance_bonsai_q1_0` and `gpu_seam_tolerance_bonsai2_ptq1_0`. On the
+RX 7900 XTX the `PTQ1_0` run was stopped in its last greedy prompt, with every
+distance and top-1 check before it within its bound; `Q1_0` did not run.
+
+Owed on the RX 7900 XTX: old against new t/s for both models, at depth too,
+beside the Bonsai fork.
 
 `PQ1_0`, `TQ1_0`, `TQ2_0` and `MXFP4` have no tolerance gate, so the comparison
 is their only check of kernel outputs on other drivers.

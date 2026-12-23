@@ -213,6 +213,15 @@ refuses that driver's f16 cooperative matrix there
 ([`../backends/igpu.md`](../backends/igpu.md)). The residual (`_res`) builds of
 the dense GEMV were not compared.
 
+Under RADV (2026-12-23, `0a37b7bd` against `4a09ec01`) it was also the same for
+66 of 66 cases on the RX 7900 XTX and on a Raphael iGPU (Mesa 26.3.2), and on
+the RX 9060 XT (Mesa 26.3.1), and
+`run_decode_of_every_byte_matches_host_exactly` passes on all three. On the RX
+9060 XT every phase of the `Q1_0` and `PTQ1_0` tolerance gates is within its
+emulated bound, at the strictest type where a phase is mixed: worst `kl_max` 10%
+of the bound for `Q1_0` and 23% for `PTQ1_0`. The `PTQ1_0` run exits red on one
+stale known-defect entry, which predates the change (`B-EMULATION-S3B-GAPS`).
+
 Device time per dispatch before and after, `e179c15e` against that tree plus the
 decode, `infr bench` under `INFR_PROF_OPS=1` (profiled, not a timing),
 `Bonsai-1.7B` `Q1_0` and `Ternary-Bonsai-2-2B` `PTQ1_0`:

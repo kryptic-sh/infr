@@ -102,29 +102,6 @@ Then:
 
 ## Slices, in build order
 
-### M14 — `infr-cpu/src/kernels.rs`, only when it is next worked on
-
-Dot-product kernels by format, each module holding its format's one-row and
-batch variants:
-
-- root `kernels.rs`: the SIMD load helpers, `vec_dot_q8_any`, the activations;
-- `q2k`, `q3k`, `q4k`, `q5k`, `q6k`, `q8_0`, `iq4xs`;
-- `iquant`: iq1s, iq1m, iq2\*, iq3\*;
-- `ternary`: tq1_0, tq2_0, ptq1_0, q1_0, q2_0, and `vec_dot_i8_blocks_q8x32`,
-  the scalar helper only the `q1_0` and `ptq1_0` batch paths call;
-- `block32`: q4_0, q4_1, q5_0, q5_1, q8_0_32, q32_batch8;
-- `fp4`: iq4nl, mxfp4, nvfp4;
-- `dots`: `Dots`, `fma_twin!`, the f16 dots, axpy, narrow.
-
-`hi`, `tier_tests`, `batch_tier_tests`, `neon` and `rows` reach the tier
-functions through `super::`, so those become `pub(super)` with a glob `use`. The
-macros (`fma_twin!`, the `dot_*_body!` family) must stay defined before the
-modules using them. It is the riskiest move here (dense `cfg` arms by
-instruction set) on the least-edited file, so it is not scheduled: the next
-slice that needs to change it does this split first.
-
-It ends by splitting its tests (`kernels/kernel_tests.rs`) along the same seams.
-
 ### Left by the earlier splits
 
 Not scheduled.
@@ -138,7 +115,7 @@ Not scheduled.
 
 ## Build order
 
-M14. This plan is cleanup, behind the accuracy and speed work (owner,
+What is above. This plan is cleanup, behind the accuracy and speed work (owner,
 2026-12-22).
 
 ## Left as they are

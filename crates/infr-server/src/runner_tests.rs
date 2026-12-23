@@ -1,8 +1,8 @@
 use super::*;
 use crate::chat::{non_streaming, streaming};
 use crate::tests::{
-    body_json, cpu_status, deadline_entry, post_chat, router_for, sse_frames, test_ctx, user_msg,
-    EchoGen, FormatProbe, TEST_VOCAB,
+    body_json, capture_log, cpu_status, deadline_entry, logged, post_chat, router_for, sse_frames,
+    test_ctx, user_msg, EchoGen, FormatProbe, TEST_VOCAB,
 };
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
@@ -992,37 +992,6 @@ async fn an_abandoned_wait_for_preparation_is_cancelled() {
     assert_eq!(g.prepares.load(Ordering::Relaxed), 0);
 }
 
-/// Every event's fields, as text. Global rather than per thread, since a streamed generation
-/// logs from a blocking thread; a test tells its own lines apart by what it put in its errors.
-static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-struct Capture;
-
-impl tracing::Subscriber for Capture {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Line(String);
-        impl tracing::field::Visit for Line {
-            fn record_debug(&mut self, field: &tracing::field::Field, v: &dyn std::fmt::Debug) {
-                use std::fmt::Write as _;
-                let _ = write!(self.0, "{}={v:?} ", field.name());
-            }
-        }
-        let mut line = Line(String::new());
-        event.record(&mut line);
-        LOGGED.lock().unwrap().push(line.0);
-    }
-}
-
 /// Fails with a context over a cause, in preparation when `at_prepare`, else in generation.
 struct CausedGen {
     cause: &'static str,
@@ -1077,7 +1046,7 @@ impl ChatGenerator for CausedGen {
 /// outermost message alone.
 #[tokio::test]
 async fn a_failure_is_logged_with_its_causes_and_answered_without_them() {
-    tracing::subscriber::set_global_default(Capture).unwrap();
+    capture_log();
     let chat = r#"{"model":"m","messages":[{"role":"user","content":"hi"}]"#;
     let cases = [
         (
@@ -1121,7 +1090,7 @@ async fn a_failure_is_logged_with_its_causes_and_answered_without_them() {
             reply.contains("outer") && !reply.contains(cause),
             "{route} {cause}: {reply}"
         );
-        let logged = LOGGED.lock().unwrap();
+        let logged = logged();
         assert!(
             logged
                 .iter()

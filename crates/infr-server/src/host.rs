@@ -27,13 +27,10 @@ const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
 const HOST_REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
 /// When the last refusal warning went out, and the refusals since it that had none.
-struct LogThrottle(Mutex<(Option<Instant>, u64)>);
+#[derive(Default)]
+pub struct LogThrottle(Mutex<(Option<Instant>, u64)>);
 
 impl LogThrottle {
-    const fn new() -> Self {
-        Self(Mutex::new((None, 0)))
-    }
-
     /// Record an event at `now`. `Some` when it is to be logged, with the count of those that were
     /// not since the last one that was.
     fn note(&self, now: Instant) -> Option<u64> {
@@ -49,8 +46,6 @@ impl LogThrottle {
     }
 }
 
-static HOST_REFUSALS: LogThrottle = LogThrottle::new();
-
 /// The `Host` check every route but `/health` runs first: DNS-rebinding protection. A layer, like
 /// the bearer check, so a refused request is answered on its headers alone.
 pub async fn host_gate(State(state): State<AppState>, req: Request, next: Next) -> Response {
@@ -62,7 +57,7 @@ pub async fn host_gate(State(state): State<AppState>, req: Request, next: Next) 
     if host_allowed(&state.cfg, state.bind, host) {
         return next.run(req).await;
     }
-    if let Some(unlogged) = HOST_REFUSALS.note(Instant::now()) {
+    if let Some(unlogged) = state.host_refusals.note(Instant::now()) {
         tracing::warn!(
             host = ?host,
             unlogged,
@@ -194,7 +189,7 @@ mod tests {
 
     #[test]
     fn refusals_are_logged_once_per_interval_with_the_count_between() {
-        let log = LogThrottle::new();
+        let log = LogThrottle::default();
         let start = Instant::now();
         let at = |d: Duration| log.note(start + d);
         let short = HOST_REFUSAL_LOG_INTERVAL / 4;
@@ -205,6 +200,26 @@ mod tests {
         assert_eq!(at(HOST_REFUSAL_LOG_INTERVAL + short), None);
         assert_eq!(at(HOST_REFUSAL_LOG_INTERVAL * 3), Some(1));
         assert_eq!(at(HOST_REFUSAL_LOG_INTERVAL * 5), Some(0));
+    }
+
+    #[tokio::test]
+    async fn repeated_refusals_through_the_router_warn_once() {
+        crate::tests::capture_log();
+        let config = Arc::new(cfg(None, Some(&["allowed.example"])));
+        let router = build_router(AppState::headless("m", config));
+        for _ in 0..2 {
+            let request = HttpRequest::get("/v1/models")
+                .header("host", "throttle-probe.example")
+                .body(Body::empty())
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        }
+        let warned = crate::tests::logged()
+            .iter()
+            .filter(|line| line.contains("throttle-probe.example"))
+            .count();
+        assert_eq!(warned, 1);
     }
 
     fn addr(s: &str) -> Option<SocketAddr> {

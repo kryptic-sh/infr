@@ -5,7 +5,7 @@ use std::{net::SocketAddr, sync::Arc, time::Instant};
 use infr_core::config::Config;
 use tokio::sync::Semaphore;
 
-use crate::{ChatGenerator, ServeStats};
+use crate::{host::LogThrottle, ChatGenerator, ServeStats};
 
 /// One hosted model: its wire id, its generator, and its OWN admission semaphore.
 ///
@@ -78,6 +78,8 @@ pub struct AppState {
     /// `None` for a router served some other way, which is then checked only when
     /// `serve.allowed_hosts` is set.
     pub(crate) bind: Option<SocketAddr>,
+    /// The rate limit of `host::host_gate`'s refusal warning.
+    pub(crate) host_refusals: Arc<LogThrottle>,
 }
 
 impl AppState {
@@ -100,6 +102,7 @@ impl AppState {
             stats: Arc::default(),
             started: Instant::now(),
             bind: None,
+            host_refusals: Arc::default(),
         }
     }
 
@@ -126,6 +129,7 @@ impl AppState {
             stats: Arc::default(),
             started: Instant::now(),
             bind: None,
+            host_refusals: Arc::default(),
         }
     }
 
@@ -138,6 +142,7 @@ impl AppState {
             stats: Arc::default(),
             started: Instant::now(),
             bind: None,
+            host_refusals: Arc::default(),
         }
     }
 

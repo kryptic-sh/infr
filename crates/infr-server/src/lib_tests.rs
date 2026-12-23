@@ -973,3 +973,47 @@ async fn the_body_limit_is_configurable() {
     zero.serve.max_body_bytes = 0;
     assert_eq!(max_body_bytes(&zero), 2 << 20);
 }
+
+// --- the log ------------------------------------------------------------
+
+/// Every event's fields, as text. Global rather than per thread, since a streamed generation
+/// logs from a blocking thread; a test tells its own lines apart by what it put in them.
+static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+struct Capture;
+
+impl tracing::Subscriber for Capture {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Line(String);
+        impl tracing::field::Visit for Line {
+            fn record_debug(&mut self, field: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+                use std::fmt::Write as _;
+                let _ = write!(self.0, "{}={v:?} ", field.name());
+            }
+        }
+        let mut line = Line(String::new());
+        event.record(&mut line);
+        LOGGED.lock().unwrap().push(line.0);
+    }
+}
+
+/// Start capturing the process's log, once however many tests ask.
+pub fn capture_log() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| tracing::subscriber::set_global_default(Capture).unwrap());
+}
+
+/// The lines captured so far.
+pub fn logged() -> Vec<String> {
+    LOGGED.lock().unwrap().clone()
+}

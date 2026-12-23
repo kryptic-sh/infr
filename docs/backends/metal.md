@@ -414,15 +414,14 @@ rows==1 short-kv `attnsplit` + hd=256 partial-rope (`freq_base` 1e7) cases the
 MTP head decode exercises (which nothing taped ever reaches).
 `tests/kernel_names.rs` — the missing-kernel tripwire: every kernel name in the
 executor (`exec.rs` and `exec/`) must be a kernel of the MSL library, and every
-kernel of the library must be named by the executor, but for the ones the test
-lists (the cap-check fallback otherwise turns a vanished kernel into silent perf
-loss — it happened once, 3× decode loss with zero errors). It reads the sources
-as text, so it runs on every OS; on macOS it also compiles the library and
-checks that it holds the kernels read from the text.
-`tests/dispatch_overhead.rs`, `tests/gemv_bw.rs` (and `tests/deltanet_bw.rs`,
-`tests/moe_bw.rs`) — evidence probes (ignored), kept so the floors above stay
-reproducible; the default macOS CI job does not run them, and
-`.github/workflows/metal.yml`'s `probes` input does. `tests/device_facts.rs`
+kernel of the library must be named by the executor (the cap-check fallback
+otherwise turns a vanished kernel into silent perf loss — it happened once, 3×
+decode loss with zero errors). It reads the sources as text, so it runs on every
+OS; on macOS it also compiles the library and checks that it holds the kernels
+read from the text. `tests/dispatch_overhead.rs`, `tests/gemv_bw.rs` (and
+`tests/deltanet_bw.rs`, `tests/moe_bw.rs`) — evidence probes (ignored), kept so
+the floors above stay reproducible; the default macOS CI job does not run them,
+and `.github/workflows/metal.yml`'s `probes` input does. `tests/device_facts.rs`
 prints the device's families, memory figures and every cap-checked pipeline's
 `maxTotalThreadsPerThreadgroup` against what the executor needs (`kernel_cap:`
 lines): the answer to which kernels the CI runner takes.

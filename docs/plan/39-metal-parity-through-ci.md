@@ -310,11 +310,9 @@ and it is built.
 
 - **Does:** the replayed `WriteKv` position is not bounds-checked
   (`writekv_dyn_*`; `B-METAL-SHADER-REVIEW`): add the capacity check, testable
-  once S1 makes tapes record on CI. Delete the dead `linear_q4k_mr` and
-  `linear_q6k_mr` kernels (the executor names only the `_mrv` forms). Add
-  `cargo doc` for the Apple target to the `metal-check` job. Move the
-  `native_kern` match (a local in `weight_qui`) into `policy.rs` and build the
-  `weight_buf` refusal message from it (closing
+  once S1 makes tapes record on CI. Add `cargo doc` for the Apple target to the
+  `metal-check` job. Move the `native_kern` match (a local in `weight_qui`) into
+  `policy.rs` and build the `weight_buf` refusal message from it (closing
   `B-METAL-DEQUANT-CACHE-MESSAGE`), since its doc comment still says the IQ2,
   IQ3, TQ and fp4 formats "fall here" though they have native kernels.
 - **Stale text fixed here:** the `MetalCfg` doc in

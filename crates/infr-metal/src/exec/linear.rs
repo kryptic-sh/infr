@@ -71,9 +71,9 @@ pub(super) fn qui_linear_kerns(base: &str) -> Option<QuiLinearKerns> {
 }
 
 /// The multi-row GEMV (`*_mrv`) band of the dense `Linear` m-ladder — the SHAPE half of the
-/// decision, in the shared [`infr_core::tier`] policy. `m = 2..=8` (weight bytes hoisted to
-/// registers and reused across the rows: one DRAM stream per 8 tokens, where the cooperative tile
-/// is latency-bound on its serial k-loop) at any per-layer width, up to the lm_head ceiling: at
+/// decision, in the shared [`infr_core::tier`] policy. `m = 2..=8` (one simdgroup per row pair and
+/// token, whose weight reads coalesce in the caches, where the cooperative tile is latency-bound on
+/// its serial k-loop) at any per-layer width, up to the lm_head ceiling: at
 /// `out_f >= 65536` mrv spawns `out_f/2 * m` simdgroups and loses to the cmm GEMM tile. `m == 1`
 /// keeps the exact-f32 GEMV (decode's precision contract). Which dtypes have an mrv kernel, and
 /// the `INFR_METAL_LMHEAD_MRV` hatch, stay at the `Op::Linear` arm — see the rationale written up
@@ -258,18 +258,16 @@ impl MetalBackend {
                 .is_some_and(|pl| pl.max_total_threads_per_threadgroup() >= 128);
             p.extend_from_slice(&qw.dshift.to_ne_bytes());
             // Multi-row mul_mv GEMV for m = 2..8 K-quant shapes (speculative verify,
-            // short suffix prefills): weight bytes hoisted to registers and reused
-            // across 8 token rows — one DRAM stream per 8 tokens at GEMV-class
-            // bandwidth, where the cooperative tile is latency-bound on its serial
-            // k-loop at these sizes.
+            // short suffix prefills): one simdgroup per row pair and token, scheduled so
+            // that the tokens' weight reads coalesce in the caches, where the cooperative
+            // tile is latency-bound on its serial k-loop at these sizes.
             let mr_kern = match qw.kern {
                 "linear_q4k" => Some("linear_q4k_mrv"),
                 "linear_q6k" => Some("linear_q6k_mrv"),
                 _ => None,
             };
-            // mrv's edge (weight bytes hoisted to registers, reused across the 2..8 rows)
-            // was tuned on the per-layer projections (out_f <= 9216). The tied lm_head is
-            // out_f = 248320 — 27x wider — where mrv spawns out_f/2 * m (~870k) simdgroups
+            // mrv's edge was measured on the per-layer projections (out_f <= 9216). The tied
+            // lm_head is out_f = 248320 — 27x wider — where mrv spawns out_f/2 * m (~870k) simdgroups
             // and loses to the cmm GEMM tile, which streams the weight once at GEMM rate.
             // Measured on qwen3.5-4B-MTP verify (m=7): routing the lm_head to cmm is +8% on
             // the MTP cycle (1.30x -> 1.39x), token-identical to greedy. Gate at 65536 —

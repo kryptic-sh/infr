@@ -115,9 +115,9 @@ pub(super) fn coopmat_gemm(
         // The tiers below that bind the weight buffer run only on a resident weight.
         let bound = |ok: bool| w.buffer.filter(|_| ok);
         if let Some(wb) = bound(cm8_ok) {
-            // 8x8x16 `_cm8` warptile (see the `cm8_ok` doc above). First in the chain:
-            // when it's true, `caps.f16_coopmat()` is false (the shapes are mutually
-            // exclusive), so every 16x16x16 branch below would mis-dispatch — none of
+            // 8x8x16 `_cm8` warptile (see the doc above `let cm8_ok` in quantized.rs).
+            // First in the chain: when it's true, `caps.f16_coopmat()` is false (the shapes are
+            // mutually exclusive), so every 16x16x16 branch below would mis-dispatch — none of
             // their SPIR-V exists at the device's fragment shape.
             rec.matmul_native_cm8(dt, xb, wb, w_off, out, m, in_f, out_f);
         } else if let Some(wb) = bound(f8cm_ok) {

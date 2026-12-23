@@ -126,7 +126,7 @@ pub(in crate::adapter) fn quant_linear(
     // every weight of 2M elements up on a device with an int8 dot) would leave verify fp32 and
     // decode int8-quantized. The int8 bands' own gates (an accelerated dot, a weight size
     // floor, an output width cutoff) likewise say nothing about what decode took.
-    if kq_float_gemv(call, pool, mmv_memo)? {
+    if kq_gemv_route(call, pool, mmv_memo)? {
         return Ok(());
     }
     if q2_warp_route(call, pool, mmv_memo)? {
@@ -255,9 +255,10 @@ pub(in crate::adapter) fn quant_linear(
     Ok(())
 }
 
-/// The fp32 K-quant GEMVs (`gemv.kq_warp`, then `gemv.kq_fma`) of a resident weight; `false`
-/// records nothing.
-fn kq_float_gemv(
+/// The K-quant GEMVs of a resident weight: `gemv.kq_warp`, on fp32 activations or, with
+/// `gemv.kq_warp_act = exp_int8`, on int8 ones, then the fp32 `gemv.kq_fma`. `false` records
+/// nothing.
+fn kq_gemv_route(
     c: QuantCall<'_, '_>,
     pool: &mut ScratchPool,
     mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,

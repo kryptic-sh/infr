@@ -8643,11 +8643,11 @@ that probe and the empirically derived fragment mapping entirely on hardware
 that has it.
 
 **The GATE now exists** (`caps::check_coopmat2_support` over `Coopmat2Probe`,
-probed by `probe_coopmat2` in `probes.rs` and reported as `cm2:` in the device
-banner). It is a transcription of llama.cpp's — all seven coopmat2 feature bits
-plus `bufferDeviceAddress`, then fp16 A/B with fp16 AND fp32 accumulators at
-BOTH 128- and 256-invocation workgroup sizes, then `maxDimension >= 512` — and
-it fails closed on anything it cannot establish.
+probed by `probe_coopmat2` in `probes/facts.rs` and reported as `cm2:` in the
+device banner). It is a transcription of llama.cpp's — all seven coopmat2
+feature bits plus `bufferDeviceAddress`, then fp16 A/B with fp16 AND fp32
+accumulators at BOTH 128- and 256-invocation workgroup sizes, then
+`maxDimension >= 512` — and it fails closed on anything it cannot establish.
 
 What has actually been exercised here: the refusal path on lavapipe, which
 **does** advertise `VK_NV_cooperative_matrix2` on this box (device `Vulkan2`)

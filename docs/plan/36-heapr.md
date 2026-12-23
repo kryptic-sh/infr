@@ -588,13 +588,13 @@ In build order. Every test below is **proposed, not written**.
   export and import, and `uma_probe/tests/import.rs`'s host-pointer import. S5
   moved the spill, the overflow and the system-placed staging ring into heapr
   and changed the sum so they are not counted twice. The KV cost probe in
-  `probes.rs` and `wddm_probe.rs` allocate and free inside the probe, and are in
-  no count. Tests: the existing `Commit` tests ported; a test that the count
-  equals the adapter's live `VkDeviceMemory` after a random script and fails if
-  a free path forgets to decrement; a test that a refusal leaves no half-made
-  block. Shipped rests on a run on Vulkan0 (RX 9060 XT, AMD Windows driver
-  26.11.2): "33 tests run: 33 passed", and each of the five deliberate breaks of
-  the code under test went red.
+  `probes/kv_cost.rs` and `wddm_probe.rs` allocate and free inside the probe,
+  and are in no count. Tests: the existing `Commit` tests ported; a test that
+  the count equals the adapter's live `VkDeviceMemory` after a random script and
+  fails if a free path forgets to decrement; a test that a refusal leaves no
+  half-made block. Shipped rests on a run on Vulkan0 (RX 9060 XT, AMD Windows
+  driver 26.11.2): "33 tests run: 33 passed", and each of the five deliberate
+  breaks of the code under test went red.
 - **S4: block retention and trim, replacing the `Recycler` churn.** The design
   was decided in a design pass on 2026-12-15 and accepted: S4 is four slices,
   S4a to S4d, each with its own check. heapr 0.2.2 adds the one call S4 needed

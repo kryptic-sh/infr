@@ -521,3 +521,91 @@ mod static_walk {
         assert!(static_walk_live_positions(&g).is_err());
     }
 }
+
+mod moe_routing {
+    use super::super::check_moe_routing;
+    use infr_core::graph::{Activation, MoeGating, Op};
+    use infr_core::tensor::TensorId;
+
+    /// A `MoeFfn` routed the way the Metal paths implement, then changed by `edit`.
+    fn moe(edit: impl FnOnce(&mut Op)) -> Op {
+        let t = TensorId(0);
+        let mut op = Op::MoeFfn {
+            x: t,
+            router_x: t,
+            router: t,
+            gate_exps: t,
+            up_exps: t,
+            down_exps: t,
+            down_scale: None,
+            fused_gate_up: false,
+            dst: t,
+            ne: 32,
+            n_expert: 4,
+            n_used: 2,
+            n_ff_exp: 32,
+            scale: 1.0,
+            act: Activation::Silu,
+            gating: MoeGating::Softmax,
+            norm_w: true,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: None,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            swiglu_clamp: None,
+            expert_ids: None,
+        };
+        edit(&mut op);
+        op
+    }
+
+    #[test]
+    fn softmax_top_k_routing_is_accepted() {
+        assert_eq!(check_moe_routing(&moe(|_| {})), Ok(()));
+    }
+
+    #[test]
+    fn a_routing_the_kernels_lack_is_refused_by_name() {
+        let refused = |edit: fn(&mut Op)| check_moe_routing(&moe(edit)).unwrap_err();
+        let gating = refused(|op| {
+            if let Op::MoeFfn { gating, .. } = op {
+                *gating = MoeGating::Sigmoid;
+            }
+        });
+        assert!(gating.contains("only softmax"), "{gating}");
+        let norm = refused(|op| {
+            if let Op::MoeFfn { norm_w, .. } = op {
+                *norm_w = false;
+            }
+        });
+        assert!(norm.contains("only softmax"), "{norm}");
+        let before = refused(|op| {
+            if let Op::MoeFfn { weight_before, .. } = op {
+                *weight_before = true;
+            }
+        });
+        assert!(before.contains("only softmax"), "{before}");
+        let groups = refused(|op| {
+            if let Op::MoeFfn {
+                n_expert_groups, ..
+            } = op
+            {
+                *n_expert_groups = 8;
+            }
+        });
+        assert!(groups.contains("group-limited"), "{groups}");
+        let hash = refused(|op| {
+            if let Op::MoeFfn {
+                expert_ids,
+                exp_probs_b,
+                ..
+            } = op
+            {
+                *expert_ids = Some(TensorId(1));
+                *exp_probs_b = Some(TensorId(2));
+            }
+        });
+        assert!(hash.contains("exp_probs_b"), "{hash}");
+    }
+}

@@ -87,47 +87,25 @@ impl MetalBackend {
             n_ff_exp,
             scale,
             act,
-            gating,
-            norm_w,
-            weight_before,
+            // Checked by `check_moe_routing` below.
+            gating: _,
+            norm_w: _,
+            weight_before: _,
             ep_band: _, // EP is a Vulkan-only path; Metal always runs full-expert
             exp_probs_b,
-            n_expert_groups,
-            n_expert_groups_used,
+            n_expert_groups: _,
+            n_expert_groups_used: _,
             expert_ids,
             swiglu_clamp,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::MoeFfn` here");
         };
-        // The Metal MoE path implements only softmax gating + top-k renorm + output-
-        // weighting. Other routing (llama4's sigmoid/no-renorm/weight-before-FFN, see the `llama4`
-        // arch note; a sigmoid-gated DeepSeek's) is not implemented here, so such a graph fails
-        // the assert below.
-        //
-        // The `exp_probs_b` selection bias is added to the softmax probabilities on both
-        // paths below (ERNIE 4.5 MoE's router). Group-limited routing is not implemented:
-        // sigmoid-gated V3 already fails the gating check above, but softmax + renorm +
-        // `expert_group_count > 1` is a legal deepseek2 config that would otherwise pass it
-        // and then route without the group mask — the wrong experts, silently. Refuse it.
-        assert!(
-            matches!(gating, infr_core::graph::MoeGating::Softmax) && norm_w && !weight_before,
-            "Metal MoeFfn: only softmax + renorm + output-weighting supported (this model's MoE \
-             routing runs on the Vulkan or CPU backend)"
-        );
-        assert!(
-            n_expert_groups <= 1,
-            "Metal MoeFfn: group-limited routing is unimplemented here (expert groups: \
-             {n_expert_groups}, used: {n_expert_groups_used}) — run this model on the CPU \
-             or Vulkan backend",
-        );
-        // DeepSeek V4 hash routing supplies the selection outright, so the SELECTION-only
-        // bias has nothing left to act on — the same exclusion the CPU reference enforces.
-        assert!(
-            expert_ids.is_none() || exp_probs_b.is_none(),
-            "Metal MoeFfn: expert_ids (hash routing) supplies the selection — exp_probs_b \
-             has nothing to select"
-        );
+        // Before anything is encoded: a routing neither path below implements is refused, never
+        // routed wrongly. Sigmoid-gated models (llama4, a DeepSeek V3) and group-limited ones
+        // run on the Vulkan or CPU backend. The `exp_probs_b` selection bias is added to the
+        // softmax probabilities on both paths (ERNIE 4.5 MoE's router).
+        policy::check_moe_routing(op).map_err(Error::Unsupported)?;
         let (ne, n_expert, n_used, nffx) = (
             ne as usize,
             n_expert as usize,
@@ -669,14 +647,15 @@ impl MetalBackend {
                 Some(h) => (0..n_used)
                     .map(|k| {
                         let e = h[row * n_used + k] as usize;
-                        assert!(
-                            e < n_expert,
-                            "metal Op::MoeFfn: hash-routed expert id {e} at (row {row}, \
-                             slot {k}) is past n_expert {n_expert}"
-                        );
-                        e
+                        if e >= n_expert {
+                            return Err(Error::Backend(format!(
+                                "metal Op::MoeFfn: hash-routed expert id {e} at (row {row}, \
+                                 slot {k}) is past n_expert {n_expert}"
+                            )));
+                        }
+                        Ok(e)
                     })
-                    .collect(),
+                    .collect::<Result<_>>()?,
                 None => {
                     // The router bias shifts the SELECTION only (the CPU reference's
                     // `sel_probs`); the weights below use the unbiased `probs`.

@@ -302,6 +302,53 @@ pub fn static_walk_live_positions(
     Ok(positions)
 }
 
+/// Is `op`'s routing one the MoE kernels and the host path implement? `Err` says what is missing.
+///
+/// Both paths select by softmax, renormalize the top-k and weight the expert outputs. A graph
+/// routed any other way would get the wrong experts or weights, so it is refused.
+pub fn check_moe_routing(op: &infr_core::graph::Op) -> Result<(), String> {
+    use infr_core::graph::{MoeGating, Op};
+    let Op::MoeFfn {
+        gating,
+        norm_w,
+        weight_before,
+        exp_probs_b,
+        n_expert_groups,
+        n_expert_groups_used,
+        expert_ids,
+        ..
+    } = *op
+    else {
+        return Ok(());
+    };
+    if !matches!(gating, MoeGating::Softmax) || !norm_w || weight_before {
+        return Err(
+            "Metal MoeFfn: only softmax + renorm + output-weighting supported (this model's MoE \
+             routing runs on the Vulkan or CPU backend)"
+                .into(),
+        );
+    }
+    // Sigmoid-gated DeepSeek V3 fails the gating check, but softmax with expert groups is a
+    // legal deepseek2 config that would otherwise route without the group mask.
+    if n_expert_groups > 1 {
+        return Err(format!(
+            "Metal MoeFfn: group-limited routing is unimplemented here (expert groups: \
+             {n_expert_groups}, used: {n_expert_groups_used}) — run this model on the CPU or \
+             Vulkan backend"
+        ));
+    }
+    // Hash routing supplies the selection outright, so the selection-only bias has nothing to
+    // act on: the same exclusion the CPU reference enforces.
+    if expert_ids.is_some() && exp_probs_b.is_some() {
+        return Err(
+            "Metal MoeFfn: expert_ids (hash routing) supplies the selection — exp_probs_b has \
+             nothing to select"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "policy/policy_tests.rs"]
 mod tests;

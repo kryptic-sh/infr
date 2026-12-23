@@ -4,17 +4,21 @@ use super::*;
 
 mod banner;
 mod capabilities;
+mod coopmat;
 mod device;
 mod extensions;
 mod features;
 mod post_open;
+mod properties;
 
 use banner::*;
 use capabilities::*;
+use coopmat::*;
 use device::*;
 use extensions::*;
 use features::*;
 use post_open::*;
+use properties::*;
 
 /// Device features the kernels rely on with no fallback: `shaderInt8` for the int8 arithmetic in
 /// the quantized kernels, and `computeFullSubgroups` for the `REQUIRE_FULL_SUBGROUPS` flag every

@@ -236,8 +236,6 @@ impl<const CAPPED: bool> RowDots for Q4kRows<CAPPED> {
             "Q4kRows: row decoded for another width"
         );
         check_q8(acts, self.in_f);
-        // SAFETY (every arm): the tier check licenses the tier; `nb` checked the
-        // decoded row and the activation check every field the dot reads.
         if simd::vnni::<CAPPED>() {
             // SAFETY: the check licenses AVX-512BW and VNNI; `dec.nb()` checked the decoded row and
             // `check_q8` every activation field the dot reads. The load widths rest on the
@@ -278,7 +276,6 @@ impl<const CAPPED: bool> RowDots for Q6kRows<CAPPED> {
         self.in_f / Q6K_QK * (4 + 16 + Q6K_QK)
     }
     fn decode(&self, row: &[u8], dec: &mut Q6kDec) {
-        // SAFETY (both arms): the check licenses the tier.
         if simd::vnni::<CAPPED>() {
             // SAFETY: the check licenses AVX-512BW; the kernel cuts the row with checked slicing
             // and sizes `dec` itself.
@@ -297,8 +294,6 @@ impl<const CAPPED: bool> RowDots for Q6kRows<CAPPED> {
             "Q6kRows: row decoded for another width"
         );
         check_q8(acts, self.in_f);
-        // SAFETY (both arms): the tier check licenses the tier; `nb` checked the
-        // decoded row and the activation check every field the dot reads.
         if simd::vnni::<CAPPED>() {
             // SAFETY: the check licenses AVX-512BW and VNNI; `dec.nb()` checked the decoded row and
             // `check_q8` every activation field the dot reads. The load widths rest on the
@@ -343,8 +338,6 @@ impl<const CAPPED: bool> RowDots for Q5_0Rows<CAPPED> {
             "Q5_0Rows: row decoded for another width"
         );
         check_q8x32(acts, self.in_f);
-        // SAFETY (both arms): the tier check licenses the tier; `nb` checked the
-        // decoded row and the activation check every field the dot reads.
         if simd::vnni::<CAPPED>() {
             // SAFETY: the check licenses the VNNI tier; `dec.nb()` checked the decoded row and
             // `check_q8x32` every activation field the dot reads. The load widths rest on the

@@ -51,8 +51,7 @@ impl Host {
     }
 }
 
-/// A per-row batch kernel run over each weight row. SAFETY (the `unsafe` tier kernels): only
-/// called when [`Host::runs_here`] says this CPU has the tier's features.
+/// A per-row batch kernel run over each weight row.
 macro_rules! per_row {
     (safe $f:path) => {
         |w: &[u8], bpr: usize, q8s: &[Q8], in_f: usize, out: &mut [f32]| {
@@ -89,7 +88,7 @@ macro_rules! per_row {
     };
 }
 
-/// A one-row tier kernel; SAFETY as for [`per_row`].
+/// A one-row tier kernel.
 macro_rules! dot {
     ($f:path) => {
         // SAFETY: as for `per_row`.

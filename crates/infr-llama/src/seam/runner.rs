@@ -28,6 +28,7 @@ use infr_gguf::Gguf;
 use mla::{emit_mla, MlaScratch};
 use session_start::{session_start, Start, SwaRing, Turn};
 use shortconv::emit_shortconv;
+use verify::{verify_forward, VerifyCtx};
 use weight_order::{declare_weights, load_weights, DeclareCtx, Declared, LoadCtx, Loaded};
 
 mod attention;
@@ -38,6 +39,7 @@ mod mla;
 mod prefill;
 mod session_start;
 mod shortconv;
+mod verify;
 mod weight_order;
 
 /// Combined gate+up FFN upload decision (one GEMV/GEMM + GatedActFused instead of two Linears +
@@ -768,7 +770,7 @@ pub(crate) fn generate_dense_backend_bound(
         verify,
         verify_ids,
         logits_out,
-        mut h_out,
+        h_out,
         denoise_req,
         req,
         prefill_logits,
@@ -3850,157 +3852,26 @@ pub(crate) fn generate_dense_backend_bound(
     // truncates its committed token list and the next call's prefix diff overwrites the
     // stale KV rows. Dense non-E2B models only (mirrors the batched-prefill guard).
     if let Some(out_logits) = verify {
-        if c.moe.is_some() || ple.is_some() {
-            return Err(anyhow!("speculative verify: dense non-E2B models only"));
-        }
-        let vf_scale = if gemma { (ne as f32).sqrt() } else { 1.0 };
-        let m = prompt.len() - start;
-        let mut vf_hidden: Vec<f32> = Vec::with_capacity(m * ne);
-        let token_embd = token_embd.get()?; // host embed gather → materialize the table
-        for &tok in &prompt[start..] {
-            let base = tok as usize * ne;
-            vf_hidden.extend(token_embd[base..base + ne].iter().map(|&x| x * vf_scale));
-        }
-        let vf_positions: Vec<i32> = (start as i32..(start + m) as i32).collect();
-        let vf_hidden_buf = be
-            .alloc(m * ne * 4, BufferUsage::Staging)
-            .map_err(|e| anyhow!("{e}"))?;
-        let vf_pos_buf = be
-            .alloc(m * 4, BufferUsage::Staging)
-            .map_err(|e| anyhow!("{e}"))?;
-        // Written directly: `m` is the whole history on a full reprefill, and no reserve prices a
-        // device buffer that size. Bounded device-side staging is in the backlog.
-        let vf_logits = super::logits::HostLogits::direct(be, m * c.vocab * 4)?;
-        be.upload(vf_hidden_buf.as_ref(), bytemuck::cast_slice(&vf_hidden))
-            .map_err(|e| anyhow!("{e}"))?;
-        be.upload(vf_pos_buf.as_ref(), bytemuck::cast_slice(&vf_positions))
-            .map_err(|e| anyhow!("{e}"))?;
-        // MTP h-tap (issue #33): VERIFY already runs the LM head on every one of the `m` rows —
-        // exactly the rows the MTP catch-up driver needs `h` for (docs/models/mtp.md's `process()`).
-        // `h_tap` piggybacks on the SAME graph/execute, just an extra Output + download.
-        let want_h = h_out.is_some();
-        // Phase-4 MTP profiling (issue #33, INFR_PROF_STAGES=1): split VERIFY's own wall time into
-        // graph-build / plan-compile / execute / download, and report `m` (the rows actually
-        // reprocessed) + whether this call is a FULL reprefill (`start == 0` with a nonempty
-        // history behind it, i.e. the qwen35 no-rewind fallback fired) vs the cheap incremental
-        // suffix-only path. This is the number the MTP perf pass profiles before touching any
-        // code — see mtp.rs's `generate_mtp_spec_vulkan_timed` doc on the no-rewind cost.
-        let time_verify = ec.prof.stages;
-        let full_reprefill = start == 0 && m > 1;
-        // GPU-resident verify accept (issue #31, task #31): per-row Op::Argmax appended to the
-        // batched forward — m u32 ids read back instead of the m×vocab f32 logits. Host-logits
-        // fallback: grammar constraints (llguidance needs full logits), backends without the
-        // multi-row kernel (Metal), and the A/B escapes (INFR_NO_GPU_ARGMAX covers all device
-        // argmax; INFR_NO_GPU_MTP_ACCEPT narrows to just this path).
-        let gpu_verify_ids = verify_ids.is_some()
-            && constraint.is_none()
-            && caps.argmax_rows
-            && ec.spec.gpu_argmax
-            && ec.spec.gpu_mtp_accept;
-        let t_vbuild0 = std::time::Instant::now();
-        let (vg, vh) = build(
-            m,
+        return verify_forward(VerifyCtx {
+            be,
+            c,
+            ec,
+            caps: &caps,
+            token_embd,
+            ple,
+            prompt,
             start,
-            m,
-            false,
-            None,
-            false,
-            want_h,
-            gpu_verify_ids,
-            false,
-            false, // copy_logits_to_host: verify uses HostLogits::direct
-            false,
-            true, // mtp_verify: this IS the speculative-VERIFY batched forward
-            None, // span: the whole model in one graph
-        );
-        let vbuild_secs = t_vbuild0.elapsed().as_secs_f64();
-        let t_vcompile0 = std::time::Instant::now();
-        let vplan = be.compile(&vg).map_err(|e| anyhow!("{e}"))?;
-        let vcompile_secs = t_vcompile0.elapsed().as_secs_f64();
-        let vf_h_buf = if want_h {
-            Some(
-                be.alloc(m * ne * 4, BufferUsage::Readback)
-                    .map_err(|e| anyhow!("{e}"))?,
-            )
-        } else {
-            None
-        };
-        let step_bufs = upload_step_i32(be, &vh)?;
-        let mut vb = Bindings::new();
-        vb.bind(vh.hidden, vf_hidden_buf.as_ref());
-        vb.bind(vh.positions, vf_pos_buf.as_ref());
-        bind_layer_io(&mut vb, &vh, c.n_layer, &bufs, &step_bufs[..]);
-        vb.bind(
-            vh.logits.expect("verify build has logits"),
-            vf_logits.target(),
-        );
-        // The m-slot id output (gpu_verify_ids builds only) — 4 bytes/row readback.
-        let vf_ids_buf = if gpu_verify_ids {
-            Some(
-                be.alloc(m * 4, BufferUsage::Readback)
-                    .map_err(|e| anyhow!("{e}"))?,
-            )
-        } else {
-            None
-        };
-        if let (Some(tid), Some(ib)) = (vh.tok_id, &vf_ids_buf) {
-            vb.bind(tid, ib.as_ref());
-        }
-        if let (Some(ho), Some(hb)) = (vh.h_out, &vf_h_buf) {
-            vb.bind(ho, hb.as_ref());
-        }
-        let t0 = std::time::Instant::now();
-        *written_end = (*written_end).max(start + m);
-        be.execute(vplan.as_ref(), &vb)
-            .map_err(|e| anyhow!("{e}"))?;
-        let vexec_secs = t0.elapsed().as_secs_f64();
-        let t_vdl0 = std::time::Instant::now();
-        if let (Some(out_ids), Some(ib)) = (verify_ids, &vf_ids_buf) {
-            // GPU accept path: m u32 ids down, the m×vocab logits stay in VRAM (`out_logits`
-            // deliberately left EMPTY — the caller keys the fallback off that).
-            out_ids.resize(m, 0);
-            be.download(ib.as_ref(), bytemuck::cast_slice_mut(out_ids))
-                .map_err(|e| anyhow!("{e}"))?;
-        } else {
-            out_logits.resize(m * c.vocab, 0.0);
-            vf_logits.read(be, out_logits)?;
-        }
-        if let (Some(out), Some(hb)) = (h_out.take(), &vf_h_buf) {
-            out.resize(m * ne, 0.0);
-            be.download(hb.as_ref(), bytemuck::cast_slice_mut(out))
-                .map_err(|e| anyhow!("{e}"))?;
-        }
-        let vdl_secs = t_vdl0.elapsed().as_secs_f64();
-        if time_verify {
-            tracing::info!(
-                "[mtp verify] m={m} start={start} full_reprefill={full_reprefill} \
-                 build={:.1}ms compile={:.1}ms exec={:.1}ms dl={:.1}ms total={:.1}ms",
-                vbuild_secs * 1e3,
-                vcompile_secs * 1e3,
-                vexec_secs * 1e3,
-                vdl_secs * 1e3,
-                (vbuild_secs + vcompile_secs + vexec_secs + vdl_secs) * 1e3,
-            );
-        }
-        // `cached` held `prompt[..start]` (or nothing, for qwen35 — see the clear after the
-        // truncate above); either way it now holds the whole prompt.
-        cached.clear();
-        cached.extend_from_slice(prompt);
-        return Ok((
-            Vec::new(),
-            GenStats {
-                n_prompt: m,
-                prompt_secs: t0.elapsed().as_secs_f64(),
-                n_gen: 0,
-                decode_secs: 0.0,
-                n_cached: 0,
-                ctx_full: false,
-                natural_stop: false,
-                grammar_stuck: false,
-                n_chained: 0,
-                decode_chain_allowed: None,
-            },
-        ));
+            gemma,
+            ne,
+            constraint,
+            out_logits,
+            verify_ids,
+            h_out,
+            bufs,
+            cached,
+            written_end,
+            build: &build,
+        });
     }
 
     drive(Drive {

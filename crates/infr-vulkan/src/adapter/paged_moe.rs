@@ -64,18 +64,16 @@ fn rotate_stream<'a>(
     rec: &mut Option<Recorder<'a>>,
     ps: &mut PagedStream,
 ) -> Result<()> {
-    let seg = submit_nowait(be_, rec.take().expect("segment always Some between ops"))?;
-    be_.note_segment_cut(crate::SegmentCut::Rotation);
-    ps.pending[ps.half] = Some(seg);
-    ps.half ^= 1;
-    ps.cursor = 0;
-    if let Some(prev) = ps.pending[ps.half].take() {
-        prev.wait()?;
-    }
-    let fresh = be_.recorder()?;
-    fresh.seed_barrier();
-    *rec = Some(fresh);
-    Ok(())
+    close_and_continue(be_, rec, |seg| {
+        be_.note_segment_cut(crate::SegmentCut::Rotation);
+        ps.pending[ps.half] = Some(seg);
+        ps.half ^= 1;
+        ps.cursor = 0;
+        if let Some(prev) = ps.pending[ps.half].take() {
+            prev.wait()?;
+        }
+        Ok(())
+    })
 }
 
 /// Blocking submit of the ambient segment + full stream drain — the ONE

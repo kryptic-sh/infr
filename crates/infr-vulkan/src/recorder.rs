@@ -285,7 +285,7 @@ pub struct Recorder<'a> {
     /// Command buffers this recorder already submitted itself, oldest first: a dispatch cut into
     /// ranges puts each range in its own submit ([`Self::rollover`]). Finishing the recorder waits
     /// for them before anything that could free what they use.
-    flushed: RefCell<std::collections::VecDeque<PendingSegment>>,
+    flushed: RefCell<crate::segmenter::InFlight<PendingSegment>>,
     /// Dispatches in every command buffer this recorder submitted itself, whether still in
     /// `flushed` or already waited for.
     flushed_dispatches: std::cell::Cell<usize>,

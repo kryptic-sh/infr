@@ -6,6 +6,7 @@
 use crate::linear::native_dense_supported;
 use crate::op_tap::ForwardTap;
 use crate::recorder::{Recorder, FLASH_KV_TILE, NONFA_KV_TILE, STORAGE_OFFSET_ALIGN};
+use crate::segmenter::{InFlight, SegmentLimits};
 use crate::{be, VulkanBackend};
 use infr_core::backend::{Bindings, Buffer, BufferUsage, Plan};
 use infr_core::error::{Error, Result};
@@ -35,7 +36,7 @@ pub(crate) use choose::{
 };
 #[cfg(test)]
 use exec::*;
-pub(crate) use exec::{decode_replay_ready, execute, execute_chain, MAX_INFLIGHT};
+pub(crate) use exec::{decode_replay_ready, execute, execute_chain};
 use linear_route::*;
 #[cfg(test)]
 use lower::attention::ATTN_KV_MAX_HD;
@@ -889,6 +890,24 @@ fn submit_nowait(
         forget_staged(be_, serial);
         be(e.to_string())
     })
+}
+
+/// Close the open segment and go on recording: [`submit_nowait`] it, hand it to `settle` (which
+/// keeps it and waits for whatever older work it must), then open a fresh recorder seeded to
+/// follow everything submitted. Hazard tracking is per-recorder and starts empty, so ordering
+/// across segments (every layer reads the residual stream the previous segment wrote) is
+/// invisible to it and MUST be seeded explicitly. `rec` is left empty on an error.
+fn close_and_continue<'a>(
+    be_: &'a VulkanBackend,
+    rec: &mut Option<Recorder<'a>>,
+    settle: impl FnOnce(crate::recorder::PendingSegment) -> Result<()>,
+) -> Result<()> {
+    let seg = submit_nowait(be_, rec.take().expect("segment always Some between ops"))?;
+    settle(seg)?;
+    let fresh = be_.recorder()?;
+    fresh.seed_barrier();
+    *rec = Some(fresh);
+    Ok(())
 }
 
 /// The decode replay's one fusion beyond `plan_fusions`: an f32 `Op::Linear` of at most four rows

@@ -328,8 +328,9 @@ shape what a bench can share:
   cannot protect m=1 GEMV benches, `quant_q8` or any untagged kernel.
 - A raw `Recorder` range-cuts one heavy tagged dispatch (`record_dispatch` in
   `recorder/work_cut.rs`, when not persistent and splitting is enabled) but
-  never closes a submit between ops. `segment_cut` is called from the adapter's
-  `execute_static` and from the runner (`infr_vulkan::bench::run`).
+  never closes a submit between ops. The cut decision (`SegmentLimits::cut`) is
+  taken by the adapter's `execute_static` and decode recording, and by the
+  runner (`infr_vulkan::bench::run`).
 - `submit_cap_from_measurement` clamps to at least `MIN_CAP` (16), which is
   wrong for a bench whose dispatches take 60 ms or more.
 
@@ -367,9 +368,10 @@ ratchet front-end; benchmarks get a thin measured-time front-end. Two
 independent reviews (a survey of every GPU benchmark and a review of production
 dispatch handling, on `main` at `cbc06bf3`) reached this: the survey recommends
 (d) on (a), and the production review recommends sharing the pure decision core
-and does not recommend making `execute_static` itself reusable. The runner
-shares `segment_cut`, `MAX_INFLIGHT` and the budget lookup; no `Segmenter` type
-exists (`docs/backlog.md`, B-DISPATCH-SEGMENTER-EXTRACT).
+and does not recommend making `execute_static` itself reusable. What is shared
+is in `crates/infr-vulkan/src/segmenter.rs`: the bounds and the cut decision
+(`SegmentLimits`) and the window of unwaited segments (`InFlight`). The
+estimate, the ratchet and per-segment GPU time stay where they were.
 
 ## Validating Vulkan work
 

@@ -23,8 +23,8 @@
 //! only ever trails it. The probe also assumes steady clocks, so a caller warms up first: a probe
 //! taken on a GPU still ramping reads ops as slower or faster than the segments that follow.
 //!
-//! What it shares with production: the cut decision (`crate::segment_cut`), the in-flight window
-//! (`MAX_INFLIGHT`), and the budget lookup (`submit.budget_ms` through
+//! What it shares with production: the segmenter's cut decision (`SegmentLimits::cut`) and
+//! in-flight window (`InFlight`), and the budget lookup (`submit.budget_ms` through
 //! `VulkanBackend::work_cut_budget_ns`, capped by [`infr_core::SUBMIT_BUDGET_NS`]). What it does
 //! not share is the front-end: a forward estimates a segment's work before it is timed and
 //! calibrates the estimate afterwards; a bench knows its op, so it measures one and cuts by that.
@@ -36,14 +36,15 @@
 //! The reps count comes from the caller (`infr_testkit::bench::reps_for` sizes it in tests; this
 //! crate cannot depend on the testkit).
 
-use std::collections::VecDeque;
 use std::time::Instant;
 
 use infr_core::error::Result;
 
-use crate::adapter::MAX_INFLIGHT;
 use crate::recorder::Recorder;
-use crate::{be, segment_cut, VulkanBackend};
+#[cfg(test)]
+use crate::segmenter::MAX_INFLIGHT;
+use crate::segmenter::{InFlight, SegmentLimits};
+use crate::{be, VulkanBackend};
 
 /// The most ops the probe times together.
 const PROBE_OPS: usize = 8;
@@ -98,17 +99,6 @@ impl BenchReport {
     }
 }
 
-/// The GPU time a bench segment may hold on `be`, in ns: its `submit.budget_ms` (the forwards'
-/// lookup, which a disabled splitter turns into 0), and never more than
-/// [`infr_core::SUBMIT_BUDGET_NS`]; a bench has no estimate to be trusted with the larger budget a
-/// fast device gets, and it is never unbounded.
-fn budget_ns(be: &VulkanBackend) -> u64 {
-    match be.work_cut_budget_ns() {
-        0 => infr_core::SUBMIT_BUDGET_NS,
-        ns => ns.min(infr_core::SUBMIT_BUDGET_NS),
-    }
-}
-
 /// Records `ops` ops, op `k` through `record(&recorder, k)`, in segments cut by the largest per-op
 /// segment average measured so far (first a probe: `record` called for op 0, then for a few more,
 /// each probe on a recorder of its own and outside the report, so `record` may be called for a `k`
@@ -138,7 +128,7 @@ pub fn run(
             open: None,
         },
         ops,
-        budget_ns(be),
+        be.work_cut_budget_ns(),
     )
 }
 
@@ -157,7 +147,11 @@ trait Segments {
     fn wait(&mut self, pending: Self::Pending) -> Result<Option<u64>>;
 }
 
-fn run_with<S: Segments>(s: &mut S, ops: usize, budget_ns: u64) -> Result<BenchReport> {
+/// [`run`] over any [`Segments`], under the forwards' work bound `work_cut_budget_ns`, which
+/// [`SegmentLimits::bench`] makes the bench's own.
+fn run_with<S: Segments>(s: &mut S, ops: usize, work_cut_budget_ns: u64) -> Result<BenchReport> {
+    let limits = SegmentLimits::bench(work_cut_budget_ns);
+    let budget_ns = limits.work_budget_ns;
     let mut report = BenchReport {
         ops,
         dispatches: 0,
@@ -187,13 +181,13 @@ fn run_with<S: Segments>(s: &mut S, ops: usize, budget_ns: u64) -> Result<BenchR
 
     let start = Instant::now();
     // Each closed segment with the ops it holds, which its measured time is divided by.
-    let mut inflight: VecDeque<(S::Pending, u64)> = VecDeque::new();
+    let mut inflight: InFlight<(S::Pending, u64)> = InFlight::default();
     let mut in_segment = 0u64;
     for k in 0..ops {
         // Cut before the op that would take the segment to the budget; a segment's first op
         // always goes in, so an op over budget by itself still makes progress.
         let next_ns = (in_segment + 1) * report.op_ns;
-        if in_segment > 0 && segment_cut(0, 0, next_ns, budget_ns, 0).is_some() {
+        if in_segment > 0 && limits.cut(0, next_ns, 0).is_some() {
             close(s, &mut inflight, in_segment, &mut report)?;
             in_segment = 0;
         }
@@ -201,26 +195,24 @@ fn run_with<S: Segments>(s: &mut S, ops: usize, budget_ns: u64) -> Result<BenchR
         in_segment += 1;
     }
     close(s, &mut inflight, in_segment, &mut report)?;
-    while let Some((old, ops)) = inflight.pop_front() {
+    for (old, ops) in inflight {
         retire(s, old, ops, &mut report)?;
     }
     report.host_ns = start.elapsed().as_nanos() as u64;
     Ok(report)
 }
 
-/// Submits the open segment, which holds `ops` ops, and retires the oldest in flight past
-/// `MAX_INFLIGHT`.
+/// Submits the open segment, which holds `ops` ops, and retires the oldest in flight past the
+/// window's bound.
 fn close<S: Segments>(
     s: &mut S,
-    inflight: &mut VecDeque<(S::Pending, u64)>,
+    inflight: &mut InFlight<(S::Pending, u64)>,
     ops: u64,
     report: &mut BenchReport,
 ) -> Result<()> {
     let (pending, dispatches) = s.close()?;
     report.dispatches += dispatches;
-    inflight.push_back((pending, ops));
-    while inflight.len() > MAX_INFLIGHT {
-        let (old, old_ops) = inflight.pop_front().expect("len > MAX_INFLIGHT");
+    if let Some((old, old_ops)) = inflight.push((pending, ops)) {
         retire(s, old, old_ops, report)?;
     }
     Ok(())

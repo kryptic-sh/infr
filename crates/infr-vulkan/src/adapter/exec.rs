@@ -342,14 +342,6 @@ pub(crate) fn execute_chain(
     Ok(Some(ids))
 }
 
-/// In-flight segments allowed at once. Each one pins a command buffer plus its descriptor
-/// pools until the GPU is done reading them, and the devices that split are exactly the
-/// memory-tight ones — letting every segment of a forward pile up (6+ on a Qwen3-8B prefill
-/// chunk) is what made RADV report `Not enough memory for command submission` on the 2-CU
-/// iGPU under the validation layer. Two keeps the pipeline full — the CPU records segment
-/// N+1 while the GPU chews N — at a bounded, constant cost. Shared with [`crate::bench`].
-pub(crate) const MAX_INFLIGHT: usize = 2;
-
 /// Per-execute static recording: allocate `Internal` scratch fresh, record every op via `lower_op`,
 /// submit + wait. Used for prefill batches, every decode the replay cannot serve, and a decode it
 /// could serve but is kept off (the `no_replay` knob, a paged MoE model). The first two lower in
@@ -456,23 +448,18 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     // The GPU hang watchdog is armed per SUBMIT, so recording the whole forward into ONE command
     // buffer makes the whole forward one indivisible watchdog job. That is fine on a discrete GPU
     // (tens of ms) and fatal on a slow integrated one, where a Qwen3-8B prefill chunk is ~2.05 s
-    // of GPU against a device that kills a job at ~2.06 s. `cap` (0 = unlimited, the discrete
-    // default) bounds the dispatches per command buffer; segments are submitted WITHOUT waiting
-    // and run back-to-back on the queue, so the GPU sees the same uninterrupted stream of work —
-    // only the watchdog's view changes, from one long job to several short ones.
+    // of GPU against a device that kills a job at ~2.06 s. The dispatch cap (0 = unlimited, the
+    // discrete default) bounds the dispatches per command buffer; segments are submitted WITHOUT
+    // waiting and run back-to-back on the queue, so the GPU sees the same uninterrupted stream of
+    // work — only the watchdog's view changes, from one long job to several short ones.
     let single_token = graph
         .ops
         .iter()
         .all(|op| !matches!(op, Op::Linear { m, .. } if *m > 1));
-    let cap = if single_token {
-        be_.decode_submit_cap()
-    } else {
-        be_.submit_dispatch_cap()
-    };
-    // The splitter's second bound: the estimated GPU time recorded into the segment
+    // The splitter's second bound is the estimated GPU time recorded into the segment
     // (`crate::work`). Only multi-row GEMMs and GEMVs carry an estimate, so a single-token
     // forward never reaches it.
-    let work_budget = be_.work_cut_budget_ns();
+    let limits = SegmentLimits::forward(be_, single_token);
     // Paged forwards only: see `EarlySubmit`. It reuses the splitter's submit-and-continue
     // below, so its segments are pipelined, windowed and timed exactly like the watchdog's, and
     // `crate::segment_cut` checks the watchdog cap first, so it only ever adds cuts.
@@ -490,8 +477,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     // the GPU is still reading, so they must outlive every buffer they reference — `transient`,
     // `pool` and the scratch arena all live to the end of this function, and the drain below
     // happens before any of them drop.
-    let mut segments: std::collections::VecDeque<crate::recorder::PendingSegment> =
-        std::collections::VecDeque::new();
+    let mut segments: InFlight<crate::recorder::PendingSegment> = InFlight::default();
     // Graph order with the fused-away indices elided — the shared walk definition
     // (`infr_core::exec::live_ops`). Only the WALK is shared: everything between ops below (the
     // submit splitter, the shutdown poll, the paged-MoE hand-off, the dense-streaming stage) is
@@ -537,36 +523,23 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         // share transient scratch, and the hazard tracking that orders them is per-recorder.
         // Crossing the cap, or the paged early-submit cadence, therefore closes the segment at the
         // next op boundary.
-        let cut = rec.as_ref().and_then(|r| {
-            crate::segment_cut(
-                r.dispatches(),
-                cap,
-                r.work_ns(),
-                work_budget,
-                early.threshold(r.serial()),
-            )
-        });
+        let cut = rec
+            .as_ref()
+            .and_then(|r| limits.cut(r.dispatches(), r.work_ns(), early.threshold(r.serial())));
         if let Some(cut) = cut {
             be_.note_segment_cut(cut);
-            let seg = submit_nowait(be_, rec.take().expect("segment always Some between ops"))?;
-            submitted_dispatches += seg.dispatches();
-            segments.push_back(seg);
-            // Retire the oldest in-flight segment once the window is full. Queue execution is
-            // FIFO, so by the time we are recording segment N+2 the GPU has almost always already
-            // finished N — in steady state this fence is already signaled and the wait is free.
-            while segments.len() > MAX_INFLIGHT {
-                let old = segments.pop_front().expect("len > MAX_INFLIGHT >= 0");
-                old.wait()?;
-            }
-            let fresh = be_.recorder()?;
-            // Hazard tracking is per-recorder and starts empty, so cross-segment RAW/WAR ordering
-            // (every layer reads the residual stream the previous segment wrote) is invisible to
-            // it and MUST be seeded explicitly. `vkCmdPipelineBarrier`'s scope spans submission
-            // order on the queue, so this one barrier orders the whole segment after everything
-            // already submitted.
-            fresh.seed_barrier();
-            early.cut(fresh.serial());
-            rec = Some(fresh);
+            close_and_continue(be_, &mut rec, |seg| {
+                submitted_dispatches += seg.dispatches();
+                if let Some(old) = segments.push(seg) {
+                    old.wait()?;
+                }
+                Ok(())
+            })?;
+            early.cut(
+                rec.as_ref()
+                    .expect("segment always Some between ops")
+                    .serial(),
+            );
         }
         // Every error exit below goes through `abort_segment`: the segment being recorded has no
         // `Drop`, so a bare `?` here would leak its descriptor pools.

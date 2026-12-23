@@ -14437,34 +14437,22 @@ timeouts are unknown (`B-DISPATCH-SEAM-UNKNOWNS`), so the budget has nothing to
 be checked against here. **What would settle it:** a Metal bench that reports
 per-segment GPU time through the driver, run on a Mac.
 
-### B-DISPATCH-SEGMENTER-EXTRACT — the shared `Segmenter` core was decided and not built (2026-12-08)
+### B-DISPATCH-SEGMENTER-EXTRACT — `execute_static` is not split yet (2026-12-08)
 
-**Tag:** vulkan · dispatch · **Kind:** decided, not done
+**Tag:** vulkan · dispatch · **Kind:** decided, partly done
 
-The dispatch-seam decision (owner, 2026-12-09, `docs/perf/benchmarking.md`, "The
-runner's design choice") was one shared `Segmenter` core: the budget, the cut
-decision (`segment_cut`, `submit_cap_from_measurement`, `SUBMIT_BUDGET_NS`, the
-`WorkModel` math), per-segment GPU time, and a "close and continue" step in the
-style of `Recorder::rollover`. No `Segmenter` type exists: the bench runner
-shares `segment_cut`, `MAX_INFLIGHT` and the budget lookup only. Settle B226's
-lower-only `calibrate` decision and `B-SUBMIT-CAP-RATCHET-ONE-WAY` first, since
-a shared core carries their behaviour into benchmarks.
+The shared segmenter core exists (`crates/infr-vulkan/src/segmenter.rs`: the
+bounds and the cut decision in `SegmentLimits`, the unwaited window in
+`InFlight`, with `close_and_continue` in the adapter); its module doc says which
+cutting path shares what. What is left is `execute_static` itself
+(`adapter/exec.rs`), one loop mixing the shutdown poll, the cut,
+`lower_e2b_gate`, paged streaming and abort. The production review did not
+recommend making `execute_static` itself reusable, so this is a split for
+reading, not a shared API.
 
-Notes for the extraction, from a static reading at `cbc06bf3` (not measured):
-
-- `execute_static` is about 385 lines (in `adapter/exec.rs`): one loop mixing
-  the shutdown poll, the cut decision, submit-and-continue, `lower_e2b_gate`,
-  paged streaming and abort.
-- The cut logic exists in four places: `execute_static`, `Recorder::rollover`,
-  `rotate_stream` and `record_decode_replay`. `segment_cut` is already a pure
-  seam, and a `Segmenter` (budgets plus a "close and continue" helper) is
-  cleanly extractable; the production review did not recommend making
-  `execute_static` itself reusable.
-- Hard parts: per-recorder hazard tracking (why `seed_barrier` is mandatory),
-  pager state keyed by recorder serial, transient buffers outliving pending
-  segments, `ForwardClock` diffing backend-wide atomics (contamination by
-  parallel forwards is inferred, unconfirmed), and decode replay using a
-  different mechanism.
+Hard parts: per-recorder hazard tracking (why `seed_barrier` is mandatory),
+pager state keyed by recorder serial, and transient buffers outliving pending
+segments.
 
 ### B-DISPATCH-SEAM-UNKNOWNS — dispatch-seam questions that were never measured (2026-12-08)
 

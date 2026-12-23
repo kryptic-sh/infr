@@ -304,7 +304,9 @@ impl<'a> Recorder<'a> {
             seg_query_pool: self.seg_query_pool.get(),
             watch: std::mem::take(&mut *self.watch.borrow_mut()),
             work: std::mem::take(&mut *self.seg_work.borrow_mut()),
-            earlier: self.flushed.borrow_mut().drain(..).collect(),
+            earlier: std::mem::take(&mut *self.flushed.borrow_mut())
+                .into_iter()
+                .collect(),
             earlier_dispatches,
             desc,
             recent: self.be.shared.note_segment_submitted(desc),

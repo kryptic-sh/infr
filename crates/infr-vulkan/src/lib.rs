@@ -56,6 +56,7 @@ mod recycle;
 mod residency;
 #[cfg(test)]
 mod run_decode_tests;
+mod segmenter;
 #[cfg(test)]
 mod shader_scan;
 mod shared;
@@ -111,6 +112,7 @@ use init::*;
 use kv_spill::*;
 use pacing::*;
 use probes::*;
+use segmenter::*;
 use shared::*;
 use staging::*;
 use telemetry::*;

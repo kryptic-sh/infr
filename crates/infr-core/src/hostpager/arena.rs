@@ -3,8 +3,9 @@
 use crate::error::{Error, Result};
 
 /// Owned, never-resized slot storage, addressed through a raw pointer so that per-slot references
-/// never alias (see the module doc's soundness rules). Zero-initialized, matching the calloc
-/// contract every backend allocation in this workspace follows.
+/// never alias (the soundness rules are in [`hostpager`](crate::hostpager)'s module doc).
+/// Zero-initialized, matching the calloc contract every backend allocation in this workspace
+/// follows.
 pub(super) struct Arena {
     ptr: *mut u8,
     pub(super) total: usize,
@@ -17,7 +18,8 @@ pub(super) struct Arena {
 // itself. Sharing it across threads is therefore as safe as the accessors' callers make it.
 unsafe impl Send for Arena {}
 
-// SAFETY: as for `Send` above: a shared `Arena` exposes nothing but its `unsafe` accessors.
+// SAFETY: as for `Send` above: a shared `Arena` exposes its size, which never changes, and its
+// `unsafe` accessors.
 unsafe impl Sync for Arena {}
 
 impl Arena {

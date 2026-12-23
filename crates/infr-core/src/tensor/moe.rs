@@ -7,8 +7,8 @@ use super::DType;
 /// (which decides whether the seam builds a batched `Op::MoeFfn` node at all) both ask
 /// [`moe_mmq_ok`], so a format added here reaches both: a mismatch would silently fall back to
 /// the per-token path, or compile a graph the adapter rejects at record time. The kernels are
-/// still named per format in `infr-vulkan`, whose `moe_mmq_drift_test` checks that each listed
-/// format has them.
+/// still named per format in `infr-vulkan`, whose `moe_mmq_table_matches_frozen_names` test checks
+/// that each listed format has its `_xp`, `_xp32`, `_xpg` and `_xpg32` ones.
 ///
 /// DELIBERATE EXCLUSIONS (these fall back to the looped id-GEMV expert path for prefill —
 /// correct, just slower; this doc is the SSOT for why each stays out):
@@ -81,8 +81,9 @@ pub fn moe_mmq_needs_sact(dt: DType) -> bool {
 /// MoE / DiffusionGemma banks ship Q4_K/Q5_0/Q5_1/Q8_0, UD quants mix Q4_K/Q5_K/Q6_K — any mmq
 /// dtype can now end up paged, and a listed-but-unpaged format would silently fall back to the
 /// far slower id-GEMV prefill segment). Kept as a separate list (not an alias) so the paged
-/// builds' existence stays independently assertable; `moe_mmq_drift_test` checks the subset
-/// relationship AND that every member has its `_xpg` kernels.
+/// builds' existence stays independently assertable. In `infr-vulkan`, `moe_mmq_drift_test` checks
+/// the subset relationship, and `moe_mmq_table_matches_frozen_names` that each batched format has
+/// its `_xpg` and `_xpg32` kernels.
 pub const MOE_MMQ_PAGED_DTYPES: &[DType] = &[
     DType::Q4_0,
     DType::Q4_1,

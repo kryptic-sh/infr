@@ -123,8 +123,9 @@ pub struct HostPager {
 }
 
 impl HostPager {
-    /// The residency lock. Poisoned only by a panic of another thread while it held the lock,
-    /// which is a broken pager invariant: nothing here can serve bytes after that.
+    /// The residency lock. Poisoned only by a panic while it was held, on another thread or one
+    /// this thread has caught, which is a broken pager invariant: nothing here can serve bytes
+    /// after that.
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner
             .lock()

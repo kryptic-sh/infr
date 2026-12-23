@@ -48,8 +48,8 @@ pub enum Rejected {
 }
 
 /// The envelope around `payload`: `magic ++ format_version ++ key_len ++ payload_len ++
-/// payload_hash ++ key ++ payload` (see the module doc). An error when the key is longer than
-/// the envelope's key length field can say.
+/// payload_hash ++ key ++ payload` (see [`kernel_cache`](super)'s module doc). An error when the
+/// key is longer than the envelope's key length field can say.
 pub fn seal(magic: [u8; 8], key: &[u8], payload: &[u8]) -> std::io::Result<Vec<u8>> {
     let key_len: u16 = key.len().try_into().map_err(|_| {
         std::io::Error::new(
@@ -135,9 +135,9 @@ pub fn sealed_header(data: &[u8]) -> Option<([u8; 8], u16)> {
 
 /// Write `bytes` to `path` atomically AND durably: a unique temp file beside it (`<path stem>.tmp.
 /// <pid>.<seq>`), then [`infr_plat::persist::commit_file`] (`fsync` → durable replace → directory
-/// `fsync` on Unix / write-through replace on Windows). See the module doc for why plain `write` +
-/// `rename` is not enough. A failed write leaves the previous file untouched and the temp file
-/// removed, never a half-written target.
+/// `fsync` on Unix / write-through replace on Windows). See [`kernel_cache`](super)'s module doc
+/// for why plain `write` + `rename` is not enough. A failed write leaves the previous file
+/// untouched and the temp file removed, never a half-written target.
 pub fn write_sealed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = tmp_path(path);
     let write_and_commit = || -> std::io::Result<()> {

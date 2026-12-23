@@ -30,7 +30,8 @@ pub struct Parsed {
     pub truncated: Option<ParseError>,
 }
 
-/// Whether each call that returns something carried its outcome (see the module doc's `?`).
+/// Whether each call that returns something carried its outcome (the `?` of the format,
+/// in [`trace`](super)'s module doc).
 #[derive(Clone, Copy, PartialEq)]
 enum Recorded {
     Unknown,

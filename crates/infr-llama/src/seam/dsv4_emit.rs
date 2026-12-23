@@ -702,4 +702,5 @@ impl Dsv4Tier {
 mod dsv4_fixture;
 
 #[cfg(test)]
+#[path = "dsv4_emit/dsv4_emit_tests.rs"]
 mod tests;

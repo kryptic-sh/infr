@@ -3,9 +3,13 @@
 //! and its batched prefill against one position per graph (`prefill`). llama.cpp scores the whole
 //! model in `tests/synthetic_deepseek4_llama_cpp.rs`.
 
+#[path = "tests/compressor.rs"]
 mod compressor;
+#[path = "tests/paging.rs"]
 mod paging;
+#[path = "tests/prefill.rs"]
 mod prefill;
+#[path = "tests/session.rs"]
 mod session;
 
 use infr_core::backend::{Backend, Buffer, BufferUsage};

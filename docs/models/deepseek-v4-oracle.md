@@ -24,21 +24,21 @@ the regeneration command. The fixture builder is
 
 ## Slice S7: what the oracle found, and what breaking it showed (2026-11-16)
 
-**Built.** `seam/dsv4_emit/` (split from `dsv4_emit.rs`: `mod.rs` the rope, the
-tiers and the one compressor emit both tiers share; `csa.rs` the CSA layer and
-its indexer; `tests/` the stand-alone and session tests). `Dsv4Tier::compress`
-is the HCA emit generalised: state rows `coff · width` wide, the overlapping
-window gathered by two `Op::GatherRows` (previous reads into slots `[0, 4)` from
-columns `[0, width)`, current reads into `[4, 8)` from `[width, 2·width)`, real
-blocks only, so the plan's dummy entries are cut from each half), `CompressPool`
-at window 8, the norm, the rope of the row's last `rope_dim` dims at any row
-width (`Dsv4Rope::with_head_dim`), one `WriteKv`, the persist. A CSA layer runs
-it for its own cache and for the LID cache off one plan, then the indexer
-(`deepseek-v4.md`, "What a compressed layer computes") and `TopkMask` into the
-segment's bias. `Dsv4Tiers` declares both tiers per graph; the runner calls
-`Dsv4Tiers::emit` at the HCA call site and lost its CSA refusal. The one new
-check there: an indexer key narrower than `rope_dim` is refused by name
-(`Config::from_gguf` already refuses zero indexer dimensions).
+**Built.** `seam/dsv4_emit.rs` and `seam/dsv4_emit/` (`dsv4_emit.rs` the rope,
+the tiers and the one compressor emit both tiers share; `csa.rs` the CSA layer
+and its indexer; `tests/` the stand-alone and session tests).
+`Dsv4Tier::compress` is the HCA emit generalised: state rows `coff · width`
+wide, the overlapping window gathered by two `Op::GatherRows` (previous reads
+into slots `[0, 4)` from columns `[0, width)`, current reads into `[4, 8)` from
+`[width, 2·width)`, real blocks only, so the plan's dummy entries are cut from
+each half), `CompressPool` at window 8, the norm, the rope of the row's last
+`rope_dim` dims at any row width (`Dsv4Rope::with_head_dim`), one `WriteKv`, the
+persist. A CSA layer runs it for its own cache and for the LID cache off one
+plan, then the indexer (`deepseek-v4.md`, "What a compressed layer computes")
+and `TopkMask` into the segment's bias. `Dsv4Tiers` declares both tiers per
+graph; the runner calls `Dsv4Tiers::emit` at the HCA call site and lost its CSA
+refusal. The one new check there: an indexer key narrower than `rope_dim` is
+refused by name (`Config::from_gguf` already refuses zero indexer dimensions).
 `kv_turbo_align_ok` holds TurboQuant to every compressed row.
 
 **Oracle, first run: `mixed` matched, `csa` missed by 3.4e-3 at 131 tokens**

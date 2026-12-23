@@ -1659,6 +1659,15 @@ fn the_last_file_of_a_set_takes_the_whole_budget() {
     for f in &files {
         hub.hold(f);
     }
+    // Released, the lone request would otherwise carry its worker through the grid faster than
+    // a helper thread starts, leaving the helpers too few cells to be on every connection at
+    // once. So the hub stops its reply again, a cell and a half in: the worker passes one
+    // boundary inside the request, where it has to grow, and waits in the next cell while the
+    // helpers start. The pause repeats every cell for as long as no helper has asked for one: a
+    // permit that comes back late is picked up in a later round. The reply stays one, so that at
+    // a later boundary it meets a cell a helper took.
+    let cell = parts::chunk_bytes() as usize;
+    hub.pause_inside(&last, cell * 3 / 2, cell);
 
     let (busy, started, start_peak, linked, grew, pulled) = std::thread::scope(|s| {
         let pull = s.spawn(|| pull_one(&hub, &cache, &files, 3));

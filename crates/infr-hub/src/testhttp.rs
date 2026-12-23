@@ -165,6 +165,14 @@ impl State {
     }
 }
 
+/// The places inside a body where it waits at the gate again: `start` bytes in, then every `step`
+/// bytes after that.
+#[derive(Clone, Copy)]
+struct Pause {
+    start: usize,
+    step: usize,
+}
+
 /// One held file's gate.
 #[derive(Default)]
 struct Hold {
@@ -172,6 +180,8 @@ struct Hold {
     generation: u64,
     /// Bodies parked in the current generation.
     parked: usize,
+    /// Where inside itself a body waits again (see [`TestHub::pause_inside`]).
+    pause: Option<Pause>,
 }
 
 /// A `206` that does not describe the bytes that were asked for — what a broken proxy or mirror
@@ -467,6 +477,19 @@ impl TestHub {
             .lock()
             .unwrap()
             .insert(name.to_string(), Hold::default());
+    }
+
+    /// Make a body of the held file `name` wait at the gate again once `start` bytes of it are sent,
+    /// then every `step` bytes after that, so that a release lets its client read that far and no
+    /// further. It waits only while no other body of the file has been asked for since.
+    ///
+    /// Each of these places must fall inside a cell, not on a boundary between two: a paused body
+    /// stays counted, and at a boundary its client could drop the request.
+    pub(crate) fn pause_inside(&self, name: &str, start: usize, step: usize) {
+        assert!(step > 0, "a pause has to move on");
+        let mut holds = self.state.holds.lock().unwrap();
+        let hold = holds.get_mut(name).expect("only a held file pauses");
+        hold.pause = Some(Pause { start, step });
     }
 
     /// Let the bodies of `name` parked right now go, and say how many that was. Bodies that arrive
@@ -1071,12 +1094,41 @@ fn send_body(state: &State, stream: &TcpStream, file: &str, slice: &[u8]) {
     // A byte of the payload at a time, never the last one: the chunk stays incomplete until the gate
     // opens, but the client's read keeps returning.
     let mut sent = 0;
-    park(state, file, &mut || {
-        if sent + 1 < slice.len() && out.write_all(&slice[sent..=sent]).is_ok() {
+    // What has been asked of the file by now, this body included.
+    let asked = state.bodies_asked(Some(&[file]));
+    let beat = |sent: &mut usize| {
+        let mut out = stream;
+        if *sent + 1 < slice.len() && out.write_all(&slice[*sent..=*sent]).is_ok() {
             let _ = out.flush();
-            sent += 1;
+            *sent += 1;
         }
-    });
+    };
+    park(state, file, &mut || beat(&mut sent));
+    // A paused body stays counted, which cannot over-count while the pause falls inside a cell
+    // and no other body of the file has been asked for since (see `pause_inside`).
+    let mut at = None;
+    loop {
+        // Its own statement, so the lock is not held across the park below.
+        let pause = state.holds.lock().unwrap().get(file).and_then(|h| h.pause);
+        let Some(Pause { start, step }) = pause else {
+            break;
+        };
+        let next = at.map_or(start, |at| at + step);
+        // A body asked since this one can hold the cell this one's client reads next, and a
+        // client that drops its request there would leave a dead body counted at the next pause.
+        if next >= slice.len() || state.bodies_asked(Some(&[file])) != asked {
+            break;
+        }
+        at = Some(next);
+        if sent < next {
+            if out.write_all(&slice[sent..next]).is_err() {
+                break;
+            }
+            let _ = out.flush();
+            sent = next;
+            park(state, file, &mut || beat(&mut sent));
+        }
+    }
     state.in_flight.fetch_sub(1, Ordering::SeqCst);
     state
         .per_file

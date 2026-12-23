@@ -23,13 +23,13 @@ mod buffer;
 mod caps;
 mod device_select;
 pub mod ep;
-mod gemm;
 #[cfg(test)]
 mod gemv_variant_tests;
 mod gpu_wait;
 mod init;
 #[cfg(test)]
 mod kernel_precision;
+mod kernels;
 #[cfg(test)]
 mod kq_gemm_tests;
 mod kv_spill;
@@ -82,6 +82,8 @@ pub use device_select::DeviceInfo;
 pub use ep::{EpBuffer, ExpertParallelBackend};
 pub use gemm::Q2WarpMode;
 pub use gpu_wait::{any_backend_poisoned, DEFAULT_GPU_WAIT_TIMEOUT_MS};
+// Its callers across the crate still say `crate::gemm`.
+use kernels as gemm;
 pub use kv_spill::{
     kv_overflow_no_budget_warning, kv_overflow_vram_cap, kv_spill_armed, kv_stays_in_vram,
     kv_vram_bytes,

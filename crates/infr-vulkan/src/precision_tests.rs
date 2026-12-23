@@ -1162,7 +1162,7 @@ fn every_narrow_store_is_declared() {
 }
 
 /// The shaders that decode a quantized KV cache and round it to f16 before their arithmetic
-/// (in registers, `mlround`, or in their `-DDEQUANT` staging), with the `gemm.rs` builders of
+/// (in registers, `mlround`, or in their `-DDEQUANT` staging), with the `kernels/` builders of
 /// those builds.
 const KV_F16_INLINE: &[(&str, &[&str])] = &[
     ("attn_flash_partial", &["attn_flash_partial_deq_spv"]),

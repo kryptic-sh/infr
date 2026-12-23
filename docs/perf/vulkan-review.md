@@ -36,10 +36,10 @@ A770-class card; the Xe1 iGPU (`docs/perf/devices/xe1-anv.md`) is not it.
 
 ## Open: `attn_nc_fa` has no bm=64 build
 
-`attn_nc_fa_spv` (`gemm.rs`) builds bm=32 for hd<=256 and bm=16 for hd<=512,
-with no bm=64 variant, while the coopmat flash-warp kernel has both. The coopmat
-flash-warp kernel is only built at 16x16x16, so on an 8x8x16-only Arc
-`gemm.cm8=true` reaches the `_cm8` GEMM and attention stays on `nc_fa`. If
+`attn_nc_fa_spv` (`kernels/attn.rs`) builds bm=32 for hd<=256 and bm=16 for
+hd<=512, with no bm=64 variant, while the coopmat flash-warp kernel has both.
+The coopmat flash-warp kernel is only built at 16x16x16, so on an 8x8x16-only
+Arc `gemm.cm8=true` reaches the `_cm8` GEMM and attention stays on `nc_fa`. If
 `gemm.cm8` stays opt-in, a bm=64 `nc_fa` build gated on shared memory (as
 `flash_bm` does for the coopmat kernel) is the lever for Arc prefill attention:
 one shader variant, one `build/shaders/attn.rs` entry, one arm in

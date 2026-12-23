@@ -2644,7 +2644,7 @@ fn resident_bda_id_route_dispatches() {
 /// One expert-grid tile-selection variant to exercise in
 /// `resident_bda_mmq_experts_route_dispatches_streamed`: `n` picks BN (64 vs the 128-wide twin)
 /// and `rows_param`/`n_used` (equal, so `avg_rows == rows_param` — see `matmul_mmq_experts`'s
-/// `avg_rows` calc) picks BM via the `small_tile` threshold (`MOE_EXPERT_SMALL_TILE_AVG_ROWS`).
+/// `avg_rows` calc) picks BM via the `small_tile` threshold (`moe_mmq.bm32_max_avg_rows`).
 struct MmqVariant {
     label: &'static str,
     n: usize,

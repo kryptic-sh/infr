@@ -328,6 +328,9 @@ fn kq_fma_mrow_parity() {
 fn kq_fma_mrow_bw() {
     let be = VulkanBackend::new().unwrap();
     const N_W: usize = 4;
+    // The most rows `linear_native_mrow` takes (the crate's `GEMV_MROW_ROWS`, which the recorder
+    // refuses past); the int8 and kq_fma arms take more.
+    const NATIVE_MROW_ROWS: usize = 8;
     // Verify-shaped (m = drafts+1): the MTP draft window is <= 7 (spec.k default 6); 13/16 probe
     // the second mrow band.
     for (label, dt, in_f, out_f) in [
@@ -382,9 +385,14 @@ fn kq_fma_mrow_bw() {
             });
             // f32-dequant mrow: today's path wherever the int8 gate fails (small weights) —
             // and the exact-but-slow fallback the kq tier must beat, not just the int8 one.
-            let (deq, deq_segs) = time(&|rec, w| {
-                rec.linear_native_mrow(dt, w, 0, x.as_ref(), y.as_ref(), m, in_f, out_f);
-            });
+            let (deq, deq_segs) = if m <= NATIVE_MROW_ROWS {
+                let (gbps, segs) = time(&|rec, w| {
+                    rec.linear_native_mrow(dt, w, 0, x.as_ref(), y.as_ref(), m, in_f, out_f);
+                });
+                (format!("{gbps:5.1}"), segs.to_string())
+            } else {
+                ("    -".to_owned(), "-".to_owned())
+            };
             let (kq, kq_segs) = time(&|rec, w| {
                 rec.linear_kq_fma_mrow(dt, w, 0, x.as_ref(), y.as_ref(), m, in_f, out_f);
             });
@@ -392,10 +400,14 @@ fn kq_fma_mrow_bw() {
             // prefill tier); the adapter falls through to the per-row GEMV past the mrow bands.
             let gemm: Option<f64> = None;
             println!(
-                "{label:8} {dt:?} m={m:<2} [{} MiB]: int8-mrow {int8:5.1}  deq-mrow {deq:5.1}  kq_fma-mrow {kq:5.1} GB/s  kq/int8 {mul:+.0}%{gemm}  segments {int8_segs}/{deq_segs}/{kq_segs} of {REPS} ops",
+                "{label:8} {dt:?} m={m:<2} [{} MiB]: int8-mrow {int8:5.1}  deq-mrow {deq}  \
+                 kq_fma-mrow {kq:5.1} GB/s  kq/int8 {mul:+.0}%{gemm}  \
+                 segments {int8_segs}/{deq_segs}/{kq_segs} of {REPS} ops",
                 wbytes >> 20,
                 mul = (kq / int8 - 1.0) * 100.0,
-                gemm = gemm.map(|g| format!("  kq_fma-gemm {g:5.1} GB/s")).unwrap_or_default(),
+                gemm = gemm
+                    .map(|g| format!("  kq_fma-gemm {g:5.1} GB/s"))
+                    .unwrap_or_default(),
             );
         }
     }

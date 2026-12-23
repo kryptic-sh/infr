@@ -1143,7 +1143,7 @@ fn moe_expert_grid_bound_bench() {
             Some(sact.as_ref()),
             gu_w.as_ref(),
             0,
-            ne, // stride = k (per-expert weight stride, elements)
+            2 * nff * ne, // stride = k·n (per-expert weight stride, elements)
             counts,
             offsets,
             gu_c.as_ref(),
@@ -1163,7 +1163,7 @@ fn moe_expert_grid_bound_bench() {
             None, // Q5_0 is symmetric — no min term
             down_w.as_ref(),
             0,
-            nff, // stride = k
+            ne * nff, // stride = k·n
             counts,
             offsets,
             down_c.as_ref(),
@@ -1174,27 +1174,16 @@ fn moe_expert_grid_bound_bench() {
             n_used,
         );
     });
-    // A BN=128 tile (halving down's 44 N-tiles to 22, matching gate_up's grid granularity) was
-    // probed here at both TN=8 (doubles the per-thread accumulator: 1.3-1.6ms, a clear LOSS vs
-    // baseline's ~1.25-1.37ms — register-pressure/occupancy cost, the exact class-3 risk
-    // docs/perf/playbook.md warns "bigger tiles often lose" for) and TN=4/THREADS=512 (register-neutral:
-    // ~1.3-1.35ms, a wash/marginal loss within noise). Neither improved on the baseline BN=64
-    // tile, so down's lower TFLOPS-vs-gate_up efficiency (measured via INFR_PROF_OPS: ~8.1 vs
-    // ~10.2 TFLOPS at production counts) is a K-depth ceiling (k=nff=704 → only 22 BLK=32
-    // iterations, less loop depth to amortize fixed per-iteration cost), not a tile/occupancy
-    // config bug — reverted both variants per docs/perf/playbook.md's "a measured wash gets reverted"
-    // rule rather than landing a wash.
 }
 
 /// BM=64 vs BM=32 ROW tile at REAL small-rows-per-expert shapes (post routing-fix `be47c91`):
 /// qwen3.6-MoE's 256-expert pool averages ~16 rows/expert at pp512 (`rows·n_used/n_expert`),
 /// qwen3-30B-A3B's 128-expert pool averages ~32. `matmul_mmq_experts` picks BM=32
-/// (`native_gemm_mmq_*_xp32`) below `MOE_EXPERT_SMALL_TILE_AVG_ROWS` and BM=64 (unchanged,
-/// default) at/above it — this bench drives BOTH tiles against the SAME balanced counts
+/// (`native_gemm_mmq_*_xp32`) at or below `moe_mmq.bm32_max_avg_rows` and BM=64 (unchanged,
+/// default) above it — this bench drives BOTH tiles against the SAME balanced counts
 /// distribution per shape (the `n_used` argument only steers the Rust-side tile pick, never read
 /// by the shader, so overriding it to force the "other" tile for comparison doesn't change
-/// correctness, only which kernel variant is dispatched) to find the crossover and confirm the
-/// picked threshold (24) sits on the right side of both production shapes.
+/// correctness, only which kernel variant is dispatched) to find the crossover.
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn moe_expert_row_tile_bench() {
@@ -1272,7 +1261,7 @@ fn moe_expert_row_tile_bench() {
                         Some(sact.as_ref()),
                         gu_w.as_ref(),
                         0,
-                        ne,
+                        2 * nff * ne,
                         counts.as_ref(),
                         offsets.as_ref(),
                         gu_c.as_ref(),
@@ -1300,10 +1289,8 @@ fn moe_expert_row_tile_bench() {
 /// Same crossover question as `moe_expert_row_tile_bench`, but for the DOWN projection (Q5_K,
 /// qwen3.6-MoE's down bank format): k=nff=512 (16 BLK=32 iterations vs gate_up's 64) — fewer K
 /// iterations means the per-workgroup fixed cost (barrier/staging) amortizes over LESS loop depth,
-/// which is exactly the "K-depth ceiling" `moe_expert_grid_bound_bench` flagged for why down runs
-/// at lower TFLOP/s than gate_up already; a smaller BM tile could plausibly make that fixed-cost
-/// ratio worse instead of better, so down needs its own check rather than assuming gate_up's
-/// verdict transfers.
+/// which a smaller BM tile could plausibly make worse instead of better, so down needs its own
+/// check rather than assuming gate_up's verdict transfers.
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn moe_expert_row_tile_bench_down() {
@@ -1383,7 +1370,7 @@ fn moe_expert_row_tile_bench_down() {
                         Some(dsa.as_ref()),
                         down_w.as_ref(),
                         0,
-                        nff,
+                        ne * nff,
                         counts.as_ref(),
                         offsets.as_ref(),
                         down_c.as_ref(),
@@ -1655,29 +1642,14 @@ const COUNTS_36MOE: [u32; 256] = [0, 11, 0, 0, 0, 0, 46, 5, 2, 25, 0, 2, 6, 0, 0
 /// BM=32 vs BM=64 (gate_up AND down) against REAL (heavily skewed) pp512 routing distributions
 /// captured from `infr bench <model> -p 512 -n 0 --ngl 0` with `INFR_MOE_COUNTS_DEBUG=1
 /// INFR_MOE_COUNTS_DUMP=1` (CPU reference, bit-identical top-k to the GPU router) — see
-/// `COUNTS_30B`/`COUNTS_36MOE` above. `moe_expert_row_tile_bench`'s BM=32 vs BM=64 crossover
-/// (`MOE_EXPERT_SMALL_TILE_AVG_ROWS` in recorder.rs) was picked against a MEAN-BALANCED synthetic
+/// `COUNTS_30B`/`COUNTS_36MOE` above. `moe_expert_row_tile_bench` sweeps a MEAN-BALANCED synthetic
 /// distribution; production routing is nowhere near balanced (a couple of hot experts absorb most
-/// of a chunk's rows, most experts get single-digit or zero rows), so this bench re-runs that same
-/// tile question against the REAL shape instead — CONFIRMS the shipped threshold is still right:
-/// BM=32 wins both gate_up and down at qwen3.6-MoE's real avg~16, BM=64 wins down (clearly, ~26%)
-/// at qwen3-30B-A3B's real avg~32.
-///
-/// Two more aggressive levers were tried against this same real-skew data and REJECTED:
-/// - A BM=16 tile: lost to both 32 and 64 in every case (extra per-workgroup fixed cost from
-///   twice the real tiles outweighs the smaller masked-waste bound) — never wired up as a shipped
-///   kernel variant.
-/// - A separate, higher BM=32 threshold for gate_up (deep K, more BLK=32 loop iterations to
-///   amortize fixed cost over) vs down (shallow K): gate_up's BM32-vs-BM64 isolated-dispatch delta
-///   at qwen3-30B-A3B's real avg~32 was NOT a stable win (ranged +4% to -25% across repeated runs
-///   of this same bench — noise-dominated, no clear direction), and an end-to-end interleaved
-///   `infr bench` pp512 A/B with the split threshold wired in showed no measurable difference from
-///   baseline (~3040 t/s either way). Not shipped — the shared threshold is already
-///   near-optimal for both stages at the shapes that matter here.
+/// of a chunk's rows, most experts get single-digit or zero rows), so this bench re-runs the same
+/// tile question against the REAL shape instead.
 ///
 /// `n_used_probe` forces a specific tile (`matmul_mmq_experts`' avg-rows heuristic only steers
 /// kernel selection, never touches counts/offsets/data) into the BM=32 vs BM=64 buckets set by
-/// `MOE_EXPERT_SMALL_TILE_AVG_ROWS`.
+/// `moe_mmq.bm32_max_avg_rows`.
 #[allow(clippy::type_complexity)]
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
@@ -1793,7 +1765,7 @@ fn moe_expert_row_tile_bench_real_skew() {
             .unwrap();
 
         // n_used_probe values chosen so avg_rows=tokens*probe/n_expert lands comfortably under
-        // MOE_EXPERT_SMALL_TILE_AVG_ROWS (BM32 bucket) regardless of the real n_used (probe32 is
+        // moe_mmq.bm32_max_avg_rows (BM32 bucket) regardless of the real n_used (probe32 is
         // NOT the model's real n_used=8 for the 30B case — it's an artificial probe forcing BM32
         // on that distribution for comparison, since its real avg~32 already selects BM64).
         for (tile_label, n_used_probe) in [
@@ -1810,7 +1782,7 @@ fn moe_expert_row_tile_bench_real_skew() {
                         Some(sact.as_ref()),
                         gu_w.as_ref(),
                         0,
-                        ne,
+                        2 * nff * ne,
                         counts.as_ref(),
                         offsets.as_ref(),
                         gu_c.as_ref(),
@@ -1852,7 +1824,7 @@ fn moe_expert_row_tile_bench_real_skew() {
                         sact_d,
                         down_w.as_ref(),
                         0,
-                        nff,
+                        ne * nff,
                         counts.as_ref(),
                         offsets.as_ref(),
                         down_c.as_ref(),

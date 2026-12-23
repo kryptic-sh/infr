@@ -1124,12 +1124,10 @@ impl<'a> Recorder<'a> {
     /// rows are real (the rest are past the expert's segment and their results are discarded at
     /// the store). `rows·n_used/n_expert` (integer division; sum(counts) == rows·n_used == n_pairs
     /// spread evenly is the EXACT mean, not a bound) selects a BM=32 tile
-    /// (`native_gemm_mmq_*_xp32`) at or below `moe_mmq.bm32_max_avg_rows` (default 24), halving the average
-    /// waste — measured via `moe_expert_grid_bound_bench`'s tile sweep (see its doc): BM=32 wins at
-    /// avg~16 (qwen3.6-MoE), BM=64 (unchanged) still wins at avg~32+ (qwen3-30B-A3B, DG) where
-    /// tiles are fuller and the smaller tile's extra per-workgroup fixed cost (barrier/staging,
-    /// amortized over less work) stops paying for itself. Same K-accumulation order either way —
-    /// this is tile GRANULARITY only, so results stay bit-identical to the BM=64 path.
+    /// (`native_gemm_mmq_*_xp32`) at or below `moe_mmq.bm32_max_avg_rows`, halving the tile's rows.
+    /// The smaller tile's fixed cost per workgroup is spread over less work. Same K-accumulation
+    /// order either way — this is tile GRANULARITY only, so results stay bit-identical to the
+    /// BM=64 path.
     #[allow(clippy::too_many_arguments)]
     pub fn matmul_mmq_experts(
         &self,

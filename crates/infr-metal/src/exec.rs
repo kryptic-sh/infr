@@ -292,6 +292,15 @@ fn fusion_cfg() -> infr_core::fusion::FusionCfg<'static> {
     }
 }
 
+/// What [`MetalBackend::run_op`]'s arms share besides the backend and the op: the op's index in
+/// the graph, the graph and its bindings, and the forward's [`Resident`] state.
+struct RunCtx<'a, 'b> {
+    idx: usize,
+    g: &'a infr_core::graph::Graph,
+    bindings: &'a Bindings<'b>,
+    r: &'a mut Resident,
+}
+
 /// This backend's hook into the shared op walk ([`infr_core::exec::run_ops`]): the ambient state
 /// [`MetalBackend::run_op`] needs, plus the per-op profiling and the seal-the-encoder-before-
 /// unwinding cleanup that used to sit in `run_graph`'s two loops. One method over the whole `&Op` —
@@ -313,7 +322,13 @@ impl<const PROF: bool> infr_core::exec::OpDispatch for MetalDispatch<'_, '_, PRO
         if PROF {
             self.r.cur_op = op_name(op);
         }
-        if let Err(e) = self.be.run_op(op, idx, self.g, self.bindings, self.r) {
+        let cx = RunCtx {
+            idx,
+            g: self.g,
+            bindings: self.bindings,
+            r: self.r,
+        };
+        if let Err(e) = self.be.run_op(cx, op) {
             // Seal the open encoder before unwinding — dropping it un-ended is a Metal
             // assertion failure that masks the real error.
             if let Err(flush_err) = self.be.flush(self.r) {
@@ -2040,14 +2055,13 @@ impl MetalBackend {
         Ok(Self::read_f32(&bd, out_f))
     }
 
-    fn run_op(
-        &self,
-        op: &Op,
-        idx: usize,
-        g: &infr_core::graph::Graph,
-        bindings: &Bindings,
-        r: &mut Resident,
-    ) -> Result<()> {
+    fn run_op(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx {
+            idx,
+            g,
+            bindings,
+            r,
+        } = cx;
         match *op {
             Op::RmsNorm {
                 x,

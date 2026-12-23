@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 mod attention;
 mod attention_mla;
+mod float_shapes;
 mod kv_write;
 mod linear;
 mod misc;

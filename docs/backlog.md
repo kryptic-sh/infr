@@ -10272,19 +10272,12 @@ instead of from zero. Left:
   auto-sized context leaves room for it. The refuse rung does not, since the
   decode loop survives its refusal, so an explicit `--ctx` that fills the device
   can still have it refused.
-- **The MTP rollback can leave a half-restored state behind.**
-  `mtp_restore_delta` (in `seam/weights.rs`, called from the MTP loop in
-  `mtp/spec.rs` after a partial accept) copies the snapshot layer by layer and
-  only then truncates `cached` and sets `written_end`. If a copy fails partway,
-  the error propagates with `cached`/`written_end` unchanged and the snapshot
-  still valid, while the live state is part snapshot, part live; a later turn
-  that extends `cached` would take plain reuse on it. The decode loop's resume
-  arm had the same hazard and now clears `cached` and `written_end` before the
-  copy and invalidates the snapshot on failure
-  (`qwen35_failed_resume_is_not_reused_vulkan`). The MTP side was left because
-  its fix is the same reordering plus an invalidate inside `SeamKv`, not a
-  one-line change, and no test injects a failing copy into an MTP run (the
-  resume test's `RefuseKv` wrapper is the pattern to copy).
+- **No test fails a copy during the MTP rollback.** `SeamKv::mtp_restore_delta`
+  (in `seam/session_state.rs`, called from the MTP loop in `mtp/spec.rs` after a
+  partial accept) clears `cached` and `written_end` before the copy and
+  invalidates the snapshot if it fails, but no test injects a failing copy into
+  it. The `RefuseKv` wrapper of `qwen35_failed_resume_is_not_reused_vulkan` is
+  the pattern to copy.
 - **Temperature-0 output can depend on where a chain stopped.** A resumed turn
   re-prefills the previous reply as a batch, where plain reuse had fed it token
   by token; the batched DeltaNet kernels chunk from the dispatch's first row, so
@@ -11259,9 +11252,10 @@ Still not read by any pass, stated as a gap:
   `kernel_names.rs`; the non-ignored host tests in
   `infr-vulkan/tests/ gemm_bench.rs` and `moe_id_gemv_real_dims.rs`; most of
   `tests/synthetic_deepseek2/`; the bodies of the non-ignored `seam_op_parity`
-  tests; `seam/runner/runner_tests/`, the test modules of `seam/weights.rs`, and
-  `recorder/recorder_tests/`; `infr-hub/src/testhttp.rs`; `infr-plat`'s
-  Windows-job native tests; the infr-server tests beyond a grep.
+  tests; `seam/runner/runner_tests/`, the test modules of
+  `seam/session_state.rs`, and `recorder/recorder_tests/`;
+  `infr-hub/src/testhttp.rs`; `infr-plat`'s Windows-job native tests; the
+  infr-server tests beyond a grep.
 - **Vulkan:** `matmul_native_off`, `matmul_native_splitk`, `matmul_native_f16a`,
   `matmul_native_f32a` and `dispatch_gemv_chunked` (what this list named before
   was read on 2026-11-13; see B155).

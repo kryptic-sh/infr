@@ -4,8 +4,7 @@
 // sub-blocks (decode scale ONCE via dqblk, amortized over the sub-block), shared tree-reduce.
 // Per-format decode comes from the shared native_decode.glsl (also used by native_gemm). -DFMT_*
 // selects the format; -DUSE_RES fuses a residual. Build-compiled (build/shaders/mmv.rs) into one .spv
-// per
-// (format, residual) — the STREAMED weight read below is the ONLY weight build (the bound-SSBO
+// per (format, residual) — the STREAMED weight read below is the ONLY weight build (the bound-SSBO
 // resident twin died with the eager `VulkanBackend::linear_native`/`Recorder::linear_native_{sg,rm,
 // rm_v2}` callers that were its sole consumers; see build/main.rs's `keep_resident`).
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;

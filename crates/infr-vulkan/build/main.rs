@@ -12,7 +12,6 @@ fn main() {
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
     codegen::gen_grids(&out);
     codegen::gen_rope_limits(&out);
-    accessors::gen_accessors(&out);
     let builds = shaders::builds();
     // Subgroup-16 twins for the bandwidth-critical decode GEMV/reduction family (Intel R2, see
     // caps.sg_pref): every build of these SOURCES also gets a `<stem>_sg16` variant compiled with
@@ -262,6 +261,7 @@ fn main() {
             }
         })
         .collect();
+    accessors::gen_accessors(&out, &builds);
     let glslc = glslc_path();
     // The compiler the kernel-to-precision test preprocesses with (`glslc -E`), test-only.
     println!("cargo:rustc-env=INFR_TEST_GLSLC={}", glslc.display());

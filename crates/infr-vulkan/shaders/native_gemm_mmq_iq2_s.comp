@@ -12,8 +12,7 @@
 // The 8 KB grid table is staged into `shared` memory once per workgroup (grid_init() from the
 // generated native_grids.glsl — the same per-invocation-scratch fix the grid decode GEMVs
 // needed, see build/codegen.rs::gen_grids); one shared gather serves FOUR staged weight bytes, and
-// each
-// staged word is reused BM times by the dp4a loop — the staging-ALU objection the original mmq
+// each staged word is reused BM times by the dp4a loop — the staging-ALU objection the original mmq
 // exclusion recorded predates that fix (see MOE_MMQ_DTYPES's EXCLUSIONS doc).
 // Block (82 bytes): [half d][u8 qs[32]][u8 signs[32]][u8 qh[8]][u8 scales[8]].
 // Ground-truthed against infr-gguf's dequant.rs IQ2_S reference and native_decode.glsl's

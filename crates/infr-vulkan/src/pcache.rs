@@ -28,8 +28,7 @@
 //!     cache UUID, and the reward for guessing wrong is a driver handed binaries it considers
 //!     valid-ish — undefined behavior, i.e. a hung ring, not an error. Cheap to check, so check it.
 //!   - `SHADER_SET_FINGERPRINT` (FNV-1a over every compiled SPIR-V blob — see build/codegen.rs):
-//!     any
-//!     shader change discards the old file WHOLESALE instead of letting entries for retired
+//!     any shader change discards the old file WHOLESALE instead of letting entries for retired
 //!     pipeline variants accumulate in the blob forever.
 //! - **The API calls**: `vkGetPipelineCacheData` to produce the payload, `vkCreatePipelineCache`
 //!   to consume it (in `init.rs`), and the device-lost verdict on drop.

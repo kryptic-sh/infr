@@ -1,7 +1,7 @@
 //! Metal block-decode parity on the **shared** `infr-testkit` harness (backend-unification
 //! candidate H).
 //!
-//! `tests/parity.rs` already asserts per-format quant `Linear` parity, but it does so through ~60
+//! `tests/parity/` already asserts per-format quant `Linear` parity, but it does so through ~60
 //! hand-written tests over a per-suite family of `synth_q4k`/`synth_q6k`/`synth_mxfp4`/… builders
 //! that each backend's suite independently re-implements. This file gets the same coverage as ONE
 //! sweep, from `infr_core::decode_spec` via `infr_testkit::synth_weight` — so a new quant format is
@@ -30,7 +30,7 @@ use infr_testkit::{sweep_linear_on, weight_quant_cases, LinearCase};
 /// GPU decode sweep is conventionally bounded at (`2e-2`), which is why this carries that figure.
 ///
 /// It is deliberately NOT tighter than that: this sweep's job is COVERAGE (every format × two
-/// m-tiers from one source), and the existing per-format tests in `tests/parity.rs` already hold
+/// m-tiers from one source), and the existing per-format tests in `tests/parity/linear.rs` already hold
 /// Metal to a considerably tighter `1e-3` on the shapes they pick. Tighten this once it has been
 /// measured on a Mac — the author of this slice has Vulkan hardware only, so the number
 /// chosen here is the defensible upper bound rather than a measured one.
@@ -53,7 +53,7 @@ fn metal_linear_all_weight_quants_m1_match_the_host_oracle() {
 ///
 /// The `m >= 16` half-fragment coop-GEMM tier is deliberately NOT swept here: that kernel rounds
 /// BOTH weights and activations to f16 before the dot, so an f32 oracle is the wrong comparand for
-/// it (`tests/parity.rs` handles it by mirroring the rounding into its reference via `half_ops`).
+/// it (`tests/parity/linear.rs` handles it by mirroring the rounding into its reference via `half_ops`).
 /// Teaching the harness that mode is follow-up work.
 #[test]
 #[ignore = "requires a Metal GPU"]

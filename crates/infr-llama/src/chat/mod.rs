@@ -28,8 +28,8 @@ pub use metal::{MetalSeamChat, SpecMetalChat};
 pub use vulkan::DenseSeamChat;
 
 // Chat-template rendering (`render_chat_jinja`, `render_chat_user`) lives in the shared `infr-chat`
-// crate — imported at the top of this module. There is NO fabricated-ChatML fallback: infr supports
-// only models that ship a `tokenizer.chat_template`, so a missing/broken template is a hard error.
+// crate. There is NO fabricated-ChatML fallback: infr supports only models that ship a
+// `tokenizer.chat_template`, so a missing/broken template is a hard error.
 
 /// The error surfaced when a GGUF has no usable chat template (none embedded, or it failed to render).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

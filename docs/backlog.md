@@ -8191,8 +8191,8 @@ work and tracks no question of this kind, so this is not a duplicate of it.
   include `<｜end▁of▁sentence｜>`, which is normally the GGUF's declared
   `tokenizer.ggml.eos_token_id` and so already in `eos_ids`. That description is
   reversed, not just stale: `EOG_TOKEN_TEXTS` itself contains
-  `<｜end▁of▁sentence｜>` (`crates/infr-llama/src/util.rs`), and `add_chat_eos`
-  (`crates/infr-llama/src/util.rs`) now appends the GGUF's `eot` / `eom` ids and
+  `<｜end▁of▁sentence｜>` (`crates/infr-llama/src/eog.rs`), and `add_chat_eos`
+  (`crates/infr-llama/src/eog.rs`) now appends the GGUF's `eot` / `eom` ids and
   the `EOG_TOKEN_TEXTS` entries the vocabulary types as control tokens
   (`eog_ids`). What is still unchecked is whether the chat template of a
   DeepSeek GGUF (V2-Lite, V3, V4) ends turns on a token that none of those

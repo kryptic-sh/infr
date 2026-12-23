@@ -9,9 +9,9 @@ use infr_gguf::Gguf;
 /// and is gathered + dequanted per token at forward time (mirrors llama.cpp, which classifies
 /// input embeddings as CPU-resident: "very little benefit to offloading the input layer"). The
 /// `per_layer_model_proj` / `per_layer_proj_norm` weights are NOT loaded here — they're small
-/// enough to native-upload to VRAM like any other weight (see `wload`/`wpush` in `seam.rs`)
-/// and the projection + RMSNorm now run as GPU graph ops instead of a host GEMV. Shared by the GPU
-/// and CPU loaders.
+/// enough to native-upload to VRAM like any other weight (see `wload`/`wpush` in
+/// `seam/runner/weight_order.rs`) and the projection + RMSNorm now run as GPU graph ops instead of
+/// a host GEMV. Shared by the GPU and CPU loaders.
 pub(crate) struct PerLayerEmbd {
     pub(crate) npl: usize,                       // per-layer embedding width (256)
     pub(crate) n_layer: usize,                   // number of layers (35)

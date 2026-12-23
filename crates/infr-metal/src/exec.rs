@@ -25,6 +25,7 @@ mod arithmetic;
 mod attention;
 mod attention_mla;
 mod data_movement;
+mod embed_kernels;
 mod float_shapes;
 mod kv_write;
 mod linear;
@@ -37,6 +38,7 @@ mod resident;
 mod sample;
 mod submit;
 
+use embed_kernels::metal_embed_gather_kern;
 use replay::{dyn_attnvec_kern, replay_fp};
 #[cfg(test)]
 use replay::{replay_gpu_decode_op_supported, replay_shape};
@@ -150,32 +152,6 @@ impl<const PROF: bool> infr_core::exec::OpDispatch for MetalDispatch<'_, '_, PRO
             }
         }
         Ok(())
-    }
-}
-
-fn metal_embed_gather_kern(dt: DType) -> Option<&'static str> {
-    match dt {
-        DType::F16 => Some("embed_gather_f16"),
-        DType::Bf16 => Some("embed_gather_bf16"),
-        DType::Q8_0 => Some("embed_gather_q8_0"),
-        DType::Q4_0 => Some("embed_gather_q4_0"),
-        DType::Q5_0 => Some("embed_gather_q5_0"),
-        DType::Q4_1 => Some("embed_gather_q4_1"),
-        DType::Q5_1 => Some("embed_gather_q5_1"),
-        DType::Mxfp4 => Some("embed_gather_mxfp4"),
-        DType::Nvfp4 => Some("embed_gather_nvfp4"),
-        DType::Q2_0 => Some("embed_gather_q2_0"),
-        DType::Pq2_0 => Some("embed_gather_pq2_0"),
-        DType::Tq2_0 => Some("embed_gather_tq2_0"),
-        DType::Tq1_0 => Some("embed_gather_tq1_0"),
-        DType::Ptq1_0 => Some("embed_gather_ptq1_0"),
-        DType::Q1_0 => Some("embed_gather_q1_0"),
-        DType::Pq1_0 => Some("embed_gather_pq1_0"),
-        DType::Q4K => Some("embed_gather_q4k"),
-        DType::Q6K => Some("embed_gather_q6k"),
-        DType::Iq4Nl => Some("embed_gather_iq4nl"),
-        DType::Iq4Xs => Some("embed_gather_iq4xs"),
-        _ => None,
     }
 }
 

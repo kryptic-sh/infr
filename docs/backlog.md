@@ -4724,14 +4724,14 @@ verified only where the multi-GPU tests have run on them.
 ### B-PROF-METAL-TAPE — check Metal's replay-tape notice on a Mac (2026-11-29)
 
 **Blocked on:** a Mac. `replay_tape` and `execute_graph_chain` in
-`crates/infr-metal/src/exec.rs` now call `infr_core::prof::note_untimed_replay`
-under `prof.metal_device_time=flush` (through `note_flush_replay`), written
-blind. Check on a Mac that a decode run with `INFR_PROF_OPS=1` and
-`--set prof.metal_device_time=flush` logs the notice once and counts the
-replayed forwards in the exit report. The notice's wording is Vulkan's ("carries
-no timestamps ... not timed; set INFR_SEAM_NO_REPLAY=1 to time them"); on Metal
-the replayed tokens' ops are not timed either, but the recorded token IS
-attributed, so "attributed to one token" would be more exact.
+`crates/infr-metal/src/exec/replay.rs` now call
+`infr_core::prof::note_untimed_replay` under `prof.metal_device_time=flush`
+(through `note_flush_replay`), written blind. Check on a Mac that a decode run
+with `INFR_PROF_OPS=1` and `--set prof.metal_device_time=flush` logs the notice
+once and counts the replayed forwards in the exit report. The notice's wording
+is Vulkan's ("carries no timestamps ... not timed; set INFR_SEAM_NO_REPLAY=1 to
+time them"); on Metal the replayed tokens' ops are not timed either, but the
+recorded token IS attributed, so "attributed to one token" would be more exact.
 `note_untimed_replay` takes only a replay count, no reason, so a Metal wording
 needs a variant in `infr-core`'s `prof` module and `infr-prof-rt`.
 
@@ -13415,8 +13415,8 @@ the work model is inferred from the `.take()`.
 
 **Tag:** metal · dispatch · **Kind:** risk · **Severity:** unknown
 
-`exec.rs`'s `wait_checked` now turns a command buffer that finishes in the Error
-state into an `Err` at every wait. Still open:
+`exec/submit.rs`'s `wait_checked` now turns a command buffer that finishes in
+the Error state into an `Err` at every wait. Still open:
 
 - `integrated: false` for Metal rests on an unverified claim that macOS has no
   compute timeout.
@@ -14543,6 +14543,18 @@ crate still say `gemm::`. Renaming them and dropping the alias has to change
 `rmsnorm_cpu` and `rope_head` in `infr-vulkan`'s
 `recorder/recorder_tests/mod.rs` are called by nothing. The crate-wide
 `#![allow(dead_code)]` in its `lib.rs` hides it. Delete both.
+
+### B-METAL-KERNEL-PREFIXES — the check that every Metal kernel exists skips some families (2026-12-23)
+
+**Tag:** metal · tests
+
+`KERNEL_PREFIXES` in `infr-metal`'s `tests/kernel_names.rs` lists the name
+prefixes the check collects from the executor. No prefix matches the kernels
+starting with `mla_`, `lightning_`, `topk_`, `compress_`, `gather_`, `advance_`,
+`attnsplit`, `hyper_`, `gated_rmsnorm`, `hadamard`, `layernorm`, `mul_vec` or
+`softmax_wide`, so a misspelt one is found only when the op runs. Add them, or
+collect names without a list, and show that a misspelt name of each goes red.
+CI's macOS job runs the test.
 
 ### B-LONG-FUNCTIONS-AFTER-SPLIT — three split-out modules hold a very long function (2026-12-23)
 

@@ -396,18 +396,12 @@ fn kq_fma_mrow_bw() {
             let (kq, kq_segs) = time(&|rec, w| {
                 rec.linear_kq_fma_mrow(dt, w, 0, x.as_ref(), y.as_ref(), m, in_f, out_f);
             });
-            // The tiled K-quant GEMM reference is not re-landed (its shader came with the
-            // prefill tier); the adapter falls through to the per-row GEMV past the mrow bands.
-            let gemm: Option<f64> = None;
             println!(
                 "{label:8} {dt:?} m={m:<2} [{} MiB]: int8-mrow {int8:5.1}  deq-mrow {deq}  \
-                 kq_fma-mrow {kq:5.1} GB/s  kq/int8 {mul:+.0}%{gemm}  \
+                 kq_fma-mrow {kq:5.1} GB/s  kq/int8 {mul:+.0}%  \
                  segments {int8_segs}/{deq_segs}/{kq_segs} of {REPS} ops",
                 wbytes >> 20,
                 mul = (kq / int8 - 1.0) * 100.0,
-                gemm = gemm
-                    .map(|g| format!("  kq_fma-gemm {g:5.1} GB/s"))
-                    .unwrap_or_default(),
             );
         }
     }

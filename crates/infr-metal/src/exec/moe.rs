@@ -13,6 +13,60 @@ fn act_fn(act: infr_core::graph::Activation, g: f32) -> f32 {
     }
 }
 
+/// Rows per chunk of the device path, which bounds the expert scratch.
+const CHUNK: usize = 256;
+
+/// One `Op::MoeFfn` once the refusals have passed, for whichever path takes it.
+#[derive(Clone, Copy)]
+struct MoeArgs {
+    x: TensorId,
+    router_x: TensorId,
+    router: TensorId,
+    gate_exps: TensorId,
+    up_exps: TensorId,
+    down_exps: TensorId,
+    down_scale: Option<TensorId>,
+    fused_gate_up: bool,
+    dst: TensorId,
+    ne: usize,
+    n_expert: usize,
+    n_used: usize,
+    nffx: usize,
+    scale: f32,
+    act: infr_core::graph::Activation,
+    expert_ids: Option<TensorId>,
+    exp_probs_b: Option<TensorId>,
+    swiglu_clamp: Option<f32>,
+}
+
+/// What every chunk of the device path shares.
+struct MoeStages {
+    cap: usize,
+    bx: Arc<MtlBuffer>,
+    bd: Arc<MtlBuffer>,
+    tbl: Arc<MtlBuffer>,
+    gq: Arc<QuiWeight>,
+    uq: Arc<QuiWeight>,
+    dq: Arc<QuiWeight>,
+    gate_t: Arc<MtlBuffer>,
+    up_t: Arc<MtlBuffer>,
+    act_t: Arc<MtlBuffer>,
+    ydown: Arc<MtlBuffer>,
+    ids: Arc<MtlBuffer>,
+    tpe: Arc<MtlBuffer>,
+    act_code: u32,
+    gdt: DType,
+    udt: DType,
+    ddt: DType,
+}
+
+/// The rows one device iteration covers: `cr` of them from `row0`.
+#[derive(Clone, Copy)]
+struct Chunk {
+    row0: usize,
+    cr: usize,
+}
+
 impl MetalBackend {
     pub(super) fn moe_ffn(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
         let RunCtx { g, bindings, r, .. } = cx;
@@ -77,312 +131,507 @@ impl MetalBackend {
             n_used as usize,
             n_ff_exp as usize,
         );
-        // Rows inferred from the bound activation shape (the seam's batched prefill
-        // passes [rows, ne]); each row routes independently.
-        let rows = g.desc(x).numel() / ne;
+        let args = MoeArgs {
+            x,
+            router_x,
+            router,
+            gate_exps,
+            up_exps,
+            down_exps,
+            down_scale,
+            fused_gate_up,
+            dst,
+            ne,
+            n_expert,
+            n_used,
+            nffx,
+            scale,
+            act,
+            expert_ids,
+            exp_probs_b,
+            swiglu_clamp,
+        };
         // Device path for K-quant experts (the shapes real MoE checkpoints ship): router
         // GEMV -> on-device top-k -> expert-BATCHED GEMV stages picking their weight
         // slices from the device expert table, weighted sum via a final reduce. Seven
         // dispatches, no expert bytes or activations on the host. Falls back to the host
         // path below for other dtypes (INFR_METAL_NOMOE forces it); see `moe_ffn_on_device`.
-        let (gdt2, udt2, ddt2) = (
+        if moe_ffn_on_device(op, g, self.metal()) {
+            return self.moe_ffn_device(g, bindings, r, &args);
+        }
+        self.moe_ffn_host(g, bindings, r, &args)
+    }
+
+    /// The path for K-quant expert banks, which keeps expert bytes and activations off the host:
+    /// route on the device, then run the experts chunk by chunk.
+    fn moe_ffn_device(
+        &self,
+        g: &infr_core::graph::Graph,
+        bindings: &Bindings,
+        r: &mut Resident,
+        args: &MoeArgs,
+    ) -> Result<()> {
+        let MoeArgs {
+            x,
+            gate_exps,
+            up_exps,
+            down_exps,
+            dst,
+            ne,
+            n_expert,
+            n_used,
+            nffx,
+            act,
+            ..
+        } = *args;
+        // Rows inferred from the bound activation shape (the seam's batched prefill
+        // passes [rows, ne]); each row routes independently.
+        let rows = g.desc(x).numel() / ne;
+        let (gdt, udt, ddt) = (
             g.desc(gate_exps).dtype,
             g.desc(up_exps).dtype,
             g.desc(down_exps).dtype,
         );
-        if moe_ffn_on_device(op, g, self.metal()) {
-            let bx = self.ensure_device(r, x)?;
-            let bd = self.dev_dst(r, dst, rows * ne)?;
-            // Router logits for ALL rows (one GEMV-per-(row, expert) dispatch over the
-            // dequant-cached router weight), then per-row top-k into the [rows, 32]
-            // expert table (idx in slots 0..16, f32 weights in 16..32).
-            let rw = self.weight_buf(router, CacheUse::NonLinear, g, bindings)?;
-            let logits = self.scratch_buf(rows * n_expert, 0)?;
-            let pso = self.pipelines.get("linear_f32")?;
-            let mut p = (rows as u32).to_ne_bytes().to_vec();
-            p.extend_from_slice(&(ne as u32).to_ne_bytes());
-            p.extend_from_slice(&(n_expert as u32).to_ne_bytes());
-            self.encode_tg_w(
-                r,
-                &pso,
-                &[bx.as_ref(), rw.as_ref(), logits.as_ref()],
-                1 << 2,
-                &p,
-                rows * n_expert * 32,
-                32,
-            );
-            let tbl = self.scratch_buf(rows * 32, 1)?;
-            // Hash routing: the pre-gathered `[rows, n_used]` ids replace the kernel's
-            // top-k. Absent, `logits` is rebound as a harmless placeholder the kernel
-            // never reads (`hash == 0`) — Metal needs every declared buffer bound.
-            let hb = match expert_ids {
-                Some(hid) => self.ensure_device(r, hid)?,
-                None => logits.clone(),
+        let bx = self.ensure_device(r, x)?;
+        let bd = self.dev_dst(r, dst, rows * ne)?;
+        let tbl = self.moe_top_k(g, bindings, r, args, &bx, rows)?;
+        // Expert FFN, batched over (chunk rows x selected experts) — one dispatch per
+        // stage per chunk; chunking bounds the expert scratch (a full 8k-row prefill
+        // would need ~0.5 GB of it).
+        let gq = self.weight_qui(gate_exps, g, bindings)?;
+        let uq = self.weight_qui(up_exps, g, bindings)?;
+        let dq = self.weight_qui(down_exps, g, bindings)?;
+        let cap = rows.min(CHUNK);
+        let gate_t = self.scratch_buf(cap * n_used * nffx, 2)?;
+        let up_t = self.scratch_buf(cap * n_used * nffx, 3)?;
+        let act_t = self.scratch_buf(cap * n_used * nffx, 4)?;
+        let ydown = self.scratch_buf(cap * n_used * ne, 5)?;
+        let act_code: u32 = match act {
+            infr_core::graph::Activation::Silu => 0,
+            infr_core::graph::Activation::Gelu => 1,
+            infr_core::graph::Activation::Sigmoid => 2,
+        };
+        // Expert-grouped GEMM for prefill-width rows (the llama.cpp mul_mm_id
+        // shape): group the chunk's (token, slot) pairs by expert on-device, then
+        // run the cooperative-GEMM tile per expert over its token group — MMA
+        // compute instead of one GEMV per pair. Small row counts (decode) take
+        // `moe_chunk_gemv`'s GEMV stages.
+        let grouped = rows >= 16 && ne % 64 == 0 && nffx % 64 == 0 && n_expert <= 1024 && {
+            let kn = if gdt == DType::Q4K {
+                "linear_q4k_cmm_id"
+            } else {
+                "linear_q6k_cmm_id"
             };
-            // The router bias, or the same harmless placeholder (`has_bias == 0`).
-            let bb = match exp_probs_b {
-                Some(epb) => self.weight_buf(epb, CacheUse::NonLinear, g, bindings)?,
-                None => logits.clone(),
-            };
-            let pso = self.pipelines.get("moe_topk")?;
-            let mut p = (n_expert as u32).to_ne_bytes().to_vec();
-            p.extend_from_slice(&(n_used as u32).to_ne_bytes());
-            p.extend_from_slice(&scale.to_ne_bytes());
-            p.extend_from_slice(&u32::from(expert_ids.is_some()).to_ne_bytes());
-            p.extend_from_slice(&u32::from(exp_probs_b.is_some()).to_ne_bytes());
-            self.encode_tg_w(
-                r,
-                &pso,
-                &[logits.as_ref(), hb.as_ref(), bb.as_ref(), tbl.as_ref()],
-                1 << 3,
-                &p,
-                rows * 32,
-                32,
-            );
-            // Expert FFN, batched over (chunk rows x selected experts) — one dispatch per
-            // stage per chunk; chunking bounds the expert scratch (a full 8k-row prefill
-            // would need ~0.5 GB of it).
-            let gq = self.weight_qui(gate_exps, g, bindings)?;
-            let uq = self.weight_qui(up_exps, g, bindings)?;
-            let dq = self.weight_qui(down_exps, g, bindings)?;
-            const CHUNK: usize = 256;
-            let chunk = rows.min(CHUNK);
-            let gate_t = self.scratch_buf(chunk * n_used * nffx, 2)?;
-            let up_t = self.scratch_buf(chunk * n_used * nffx, 3)?;
-            let act_t = self.scratch_buf(chunk * n_used * nffx, 4)?;
-            let ydown = self.scratch_buf(chunk * n_used * ne, 5)?;
-            let act_code: u32 = match act {
-                infr_core::graph::Activation::Silu => 0,
-                infr_core::graph::Activation::Gelu => 1,
-                infr_core::graph::Activation::Sigmoid => 2,
-            };
-            let pack = |in_f: usize, out_f: usize, row0: usize| -> Vec<u8> {
-                let mut p = 1u32.to_ne_bytes().to_vec();
-                p.extend_from_slice(&(in_f as u32).to_ne_bytes());
-                p.extend_from_slice(&(out_f as u32).to_ne_bytes());
-                p.extend_from_slice(&0u32.to_ne_bytes()); // dshift (native kernels)
-                p.extend_from_slice(&(n_used as u32).to_ne_bytes());
-                p.extend_from_slice(&(row0 as u32).to_ne_bytes());
-                p
-            };
-            // Expert-grouped GEMM for prefill-width rows (the llama.cpp mul_mm_id
-            // shape): group the chunk's (token, slot) pairs by expert on-device, then
-            // run the cooperative-GEMM tile per expert over its token group — MMA
-            // compute instead of one GEMV per pair. Small row counts (decode) keep the
-            // GEMV stages below.
-            let grouped = rows >= 16 && ne % 64 == 0 && nffx % 64 == 0 && n_expert <= 1024 && {
-                let kn = if gdt2 == DType::Q4K {
-                    "linear_q4k_cmm_id"
-                } else {
-                    "linear_q6k_cmm_id"
-                };
-                self.pipelines
-                    .get(kn)
-                    .map(|pl| pl.max_total_threads_per_threadgroup() >= 128)
-                    .unwrap_or(false)
-            };
-            let ids = self.scratch_buf(n_expert * rows.min(CHUNK), 6)?;
-            let tpe = self.scratch_buf(n_expert, 7)?;
-            let cmm_id = |dt: DType, scale: bool| -> &'static str {
-                match (dt, scale) {
-                    (DType::Q4K, false) => "linear_q4k_cmm_id",
-                    (DType::Q4K, true) => "linear_q4k_cmm_id_w",
-                    (DType::Q6K, false) => "linear_q6k_cmm_id",
-                    _ => "linear_q6k_cmm_id_w",
-                }
-            };
-            for row0 in (0..rows).step_by(CHUNK) {
-                let cr = (rows - row0).min(CHUNK);
-                if grouped {
-                    let cap = rows.min(CHUNK);
-                    // map: one thread per expert scans the chunk's routing table
-                    let pso = self.pipelines.get("moe_map")?;
-                    let mut p = (n_expert as u32).to_ne_bytes().to_vec();
-                    p.extend_from_slice(&(n_used as u32).to_ne_bytes());
-                    p.extend_from_slice(&(cr as u32).to_ne_bytes());
-                    p.extend_from_slice(&(row0 as u32).to_ne_bytes());
-                    p.extend_from_slice(&(cap as u32).to_ne_bytes());
-                    self.encode_tg(
-                        r,
-                        &pso,
-                        &[tbl.as_ref(), ids.as_ref(), tpe.as_ref()],
-                        &p,
-                        n_expert,
-                        n_expert,
-                    );
-                    let ntt = cr.div_ceil(32);
-                    let idpack = |in_f: usize, out_f: usize| -> Vec<u8> {
-                        let mut p = (in_f as u32).to_ne_bytes().to_vec();
-                        p.extend_from_slice(&(out_f as u32).to_ne_bytes());
-                        p.extend_from_slice(&(n_used as u32).to_ne_bytes());
-                        p.extend_from_slice(&(cap as u32).to_ne_bytes());
-                        p.extend_from_slice(&(row0 as u32).to_ne_bytes());
-                        p.extend_from_slice(&(ntt as u32).to_ne_bytes());
-                        p
-                    };
-                    let gemm = |me: &Self,
-                                r: &mut Resident,
-                                kern: &'static str,
-                                xb: &MtlBuffer,
-                                q: &QuiWeight,
-                                db: &MtlBuffer,
-                                in_f: usize,
-                                out_f: usize|
-                     -> Result<()> {
-                        let pso = me.pipelines.get(kern)?;
-                        me.encode_tg(
-                            r,
-                            &pso,
-                            &[
-                                xb,
-                                &q.codes,
-                                &q.scm,
-                                &q.dd,
-                                db,
-                                ids.as_ref(),
-                                tpe.as_ref(),
-                                tbl.as_ref(),
-                            ],
-                            &idpack(in_f, out_f),
-                            n_expert * ntt * (out_f / 64) * 128,
-                            128,
-                        );
-                        Ok(())
-                    };
-                    gemm(
-                        self,
-                        r,
-                        cmm_id(gdt2, false),
-                        bx.as_ref(),
-                        &gq,
-                        gate_t.as_ref(),
-                        ne,
-                        nffx,
-                    )?;
-                    gemm(
-                        self,
-                        r,
-                        cmm_id(udt2, false),
-                        bx.as_ref(),
-                        &uq,
-                        up_t.as_ref(),
-                        ne,
-                        nffx,
-                    )?;
-                    let pso = self.pipelines.get("gatedact_f32")?;
-                    let mut p = ((cr * n_used) as u32).to_ne_bytes().to_vec();
-                    p.extend_from_slice(&(nffx as u32).to_ne_bytes());
-                    p.extend_from_slice(&act_code.to_ne_bytes());
-                    // up_off + up_stride/gate_stride/gate_block_width — all 0 (packed):
-                    // the shader reads the full GatedActParams, so every dispatch site
-                    // must push all of it or the tail fields read garbage.
-                    p.extend_from_slice(&[0u8; 16]);
-                    p.extend_from_slice(&u32::from(swiglu_clamp.is_some()).to_ne_bytes());
-                    p.extend_from_slice(&swiglu_clamp.unwrap_or(0.0).to_ne_bytes());
-                    self.encode(
-                        r,
-                        &pso,
-                        &[gate_t.as_ref(), up_t.as_ref(), act_t.as_ref()],
-                        &p,
-                        cr * n_used * nffx,
-                    );
-                    gemm(
-                        self,
-                        r,
-                        cmm_id(ddt2, true),
-                        act_t.as_ref(),
-                        &dq,
-                        ydown.as_ref(),
-                        nffx,
-                        ne,
-                    )?;
-                    let pso = self.pipelines.get("moe_reduce")?;
-                    let mut p = (ne as u32).to_ne_bytes().to_vec();
-                    p.extend_from_slice(&(n_used as u32).to_ne_bytes());
-                    p.extend_from_slice(&(cr as u32).to_ne_bytes());
-                    p.extend_from_slice(&(row0 as u32).to_ne_bytes());
-                    self.encode(r, &pso, &[ydown.as_ref(), bd.as_ref()], &p, cr * ne);
-                    continue;
-                }
-                let pso = self.pipelines.get(moe_expert_kerns(gdt2).unwrap().0)?;
-                self.encode_tg_w(
-                    r,
-                    &pso,
-                    &[
-                        bx.as_ref(),
-                        &gq.codes,
-                        &gq.scm,
-                        &gq.dd,
-                        gate_t.as_ref(),
-                        tbl.as_ref(),
-                    ],
-                    1 << 4,
-                    &pack(ne, nffx, row0),
-                    cr * n_used * (nffx / 2) * 32,
-                    32,
-                );
-                let pso = self.pipelines.get(moe_expert_kerns(udt2).unwrap().0)?;
-                self.encode_tg_w(
-                    r,
-                    &pso,
-                    &[
-                        bx.as_ref(),
-                        &uq.codes,
-                        &uq.scm,
-                        &uq.dd,
-                        up_t.as_ref(),
-                        tbl.as_ref(),
-                    ],
-                    1 << 4,
-                    &pack(ne, nffx, row0),
-                    cr * n_used * (nffx / 2) * 32,
-                    32,
-                );
-                let pso = self.pipelines.get("gatedact_f32")?;
-                let mut p = ((cr * n_used) as u32).to_ne_bytes().to_vec();
-                p.extend_from_slice(&(nffx as u32).to_ne_bytes());
-                p.extend_from_slice(&act_code.to_ne_bytes());
-                // up_off + up_stride/gate_stride/gate_block_width — all 0 (packed): the
-                // shader reads the full GatedActParams, so every dispatch site must push
-                // all of it or the tail fields read garbage.
-                p.extend_from_slice(&[0u8; 16]);
-                p.extend_from_slice(&u32::from(swiglu_clamp.is_some()).to_ne_bytes());
-                p.extend_from_slice(&swiglu_clamp.unwrap_or(0.0).to_ne_bytes());
-                self.encode_w(
-                    r,
-                    &pso,
-                    &[gate_t.as_ref(), up_t.as_ref(), act_t.as_ref()],
-                    1 << 2,
-                    &p,
-                    cr * n_used * nffx,
-                );
-                let pso = self.pipelines.get(moe_expert_kerns(ddt2).unwrap().1)?;
-                self.encode_tg_w(
-                    r,
-                    &pso,
-                    &[
-                        act_t.as_ref(),
-                        &dq.codes,
-                        &dq.scm,
-                        &dq.dd,
-                        ydown.as_ref(),
-                        tbl.as_ref(),
-                    ],
-                    1 << 4,
-                    &pack(nffx, ne, row0),
-                    cr * n_used * (ne / 2) * 32,
-                    32,
-                );
-                let pso = self.pipelines.get("moe_reduce")?;
-                let mut p = (ne as u32).to_ne_bytes().to_vec();
-                p.extend_from_slice(&(n_used as u32).to_ne_bytes());
-                p.extend_from_slice(&(cr as u32).to_ne_bytes());
-                p.extend_from_slice(&(row0 as u32).to_ne_bytes());
-                self.encode_w(r, &pso, &[ydown.as_ref(), bd.as_ref()], 1 << 1, &p, cr * ne);
+            self.pipelines
+                .get(kn)
+                .map(|pl| pl.max_total_threads_per_threadgroup() >= 128)
+                .unwrap_or(false)
+        };
+        let ids = self.scratch_buf(n_expert * cap, 6)?;
+        let tpe = self.scratch_buf(n_expert, 7)?;
+        let stages = MoeStages {
+            cap,
+            bx,
+            bd,
+            tbl,
+            gq,
+            uq,
+            dq,
+            gate_t,
+            up_t,
+            act_t,
+            ydown,
+            ids,
+            tpe,
+            act_code,
+            gdt,
+            udt,
+            ddt,
+        };
+        for row0 in (0..rows).step_by(CHUNK) {
+            let cr = (rows - row0).min(CHUNK);
+            let chunk = Chunk { row0, cr };
+            if grouped {
+                self.moe_chunk_grouped(r, args, &stages, chunk)?;
+            } else {
+                self.moe_chunk_gemv(r, args, &stages, chunk)?;
             }
-            r.loc[dst.0 as usize] = Loc::Device;
-            return Ok(());
         }
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    /// Router logits for every row, then each row's selected experts and weights; returns that table.
+    fn moe_top_k(
+        &self,
+        g: &infr_core::graph::Graph,
+        bindings: &Bindings,
+        r: &mut Resident,
+        args: &MoeArgs,
+        bx: &Arc<MtlBuffer>,
+        rows: usize,
+    ) -> Result<Arc<MtlBuffer>> {
+        let MoeArgs {
+            router,
+            ne,
+            n_expert,
+            n_used,
+            scale,
+            expert_ids,
+            exp_probs_b,
+            ..
+        } = *args;
+        // Router logits for ALL rows (one GEMV-per-(row, expert) dispatch over the
+        // dequant-cached router weight), then per-row top-k into the [rows, 32]
+        // expert table (idx in slots 0..16, f32 weights in 16..32).
+        let rw = self.weight_buf(router, CacheUse::NonLinear, g, bindings)?;
+        let logits = self.scratch_buf(rows * n_expert, 0)?;
+        let pso = self.pipelines.get("linear_f32")?;
+        let mut p = (rows as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(ne as u32).to_ne_bytes());
+        p.extend_from_slice(&(n_expert as u32).to_ne_bytes());
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[bx.as_ref(), rw.as_ref(), logits.as_ref()],
+            1 << 2,
+            &p,
+            rows * n_expert * 32,
+            32,
+        );
+        let tbl = self.scratch_buf(rows * 32, 1)?;
+        // Hash routing: the pre-gathered `[rows, n_used]` ids replace the kernel's
+        // top-k. Absent, `logits` is rebound as a harmless placeholder the kernel
+        // never reads (`hash == 0`) — Metal needs every declared buffer bound.
+        let hb = match expert_ids {
+            Some(hid) => self.ensure_device(r, hid)?,
+            None => logits.clone(),
+        };
+        // The router bias, or the same harmless placeholder (`has_bias == 0`).
+        let bb = match exp_probs_b {
+            Some(epb) => self.weight_buf(epb, CacheUse::NonLinear, g, bindings)?,
+            None => logits.clone(),
+        };
+        let pso = self.pipelines.get("moe_topk")?;
+        let mut p = (n_expert as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(n_used as u32).to_ne_bytes());
+        p.extend_from_slice(&scale.to_ne_bytes());
+        p.extend_from_slice(&u32::from(expert_ids.is_some()).to_ne_bytes());
+        p.extend_from_slice(&u32::from(exp_probs_b.is_some()).to_ne_bytes());
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[logits.as_ref(), hb.as_ref(), bb.as_ref(), tbl.as_ref()],
+            1 << 3,
+            &p,
+            rows * 32,
+            32,
+        );
+        Ok(tbl)
+    }
+
+    /// One chunk through the expert-grouped cooperative GEMMs.
+    fn moe_chunk_grouped(
+        &self,
+        r: &mut Resident,
+        args: &MoeArgs,
+        stages: &MoeStages,
+        chunk: Chunk,
+    ) -> Result<()> {
+        let MoeArgs {
+            ne,
+            n_expert,
+            n_used,
+            nffx,
+            swiglu_clamp,
+            ..
+        } = *args;
+        let MoeStages {
+            ref bx,
+            ref bd,
+            ref tbl,
+            ref gq,
+            ref uq,
+            ref dq,
+            ref gate_t,
+            ref up_t,
+            ref act_t,
+            ref ydown,
+            ref ids,
+            ref tpe,
+            cap,
+            act_code,
+            gdt,
+            udt,
+            ddt,
+        } = *stages;
+        let Chunk { row0, cr } = chunk;
+        let cmm_id = |dt: DType, scale: bool| -> &'static str {
+            match (dt, scale) {
+                (DType::Q4K, false) => "linear_q4k_cmm_id",
+                (DType::Q4K, true) => "linear_q4k_cmm_id_w",
+                (DType::Q6K, false) => "linear_q6k_cmm_id",
+                _ => "linear_q6k_cmm_id_w",
+            }
+        };
+        // map: one thread per expert scans the chunk's routing table
+        let pso = self.pipelines.get("moe_map")?;
+        let mut p = (n_expert as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(n_used as u32).to_ne_bytes());
+        p.extend_from_slice(&(cr as u32).to_ne_bytes());
+        p.extend_from_slice(&(row0 as u32).to_ne_bytes());
+        p.extend_from_slice(&(cap as u32).to_ne_bytes());
+        self.encode_tg(
+            r,
+            &pso,
+            &[tbl.as_ref(), ids.as_ref(), tpe.as_ref()],
+            &p,
+            n_expert,
+            n_expert,
+        );
+        let ntt = cr.div_ceil(32);
+        let idpack = |in_f: usize, out_f: usize| -> Vec<u8> {
+            let mut p = (in_f as u32).to_ne_bytes().to_vec();
+            p.extend_from_slice(&(out_f as u32).to_ne_bytes());
+            p.extend_from_slice(&(n_used as u32).to_ne_bytes());
+            p.extend_from_slice(&(cap as u32).to_ne_bytes());
+            p.extend_from_slice(&(row0 as u32).to_ne_bytes());
+            p.extend_from_slice(&(ntt as u32).to_ne_bytes());
+            p
+        };
+        let gemm = |me: &Self,
+                    r: &mut Resident,
+                    kern: &'static str,
+                    xb: &MtlBuffer,
+                    q: &QuiWeight,
+                    db: &MtlBuffer,
+                    in_f: usize,
+                    out_f: usize|
+         -> Result<()> {
+            let pso = me.pipelines.get(kern)?;
+            me.encode_tg(
+                r,
+                &pso,
+                &[
+                    xb,
+                    &q.codes,
+                    &q.scm,
+                    &q.dd,
+                    db,
+                    ids.as_ref(),
+                    tpe.as_ref(),
+                    tbl.as_ref(),
+                ],
+                &idpack(in_f, out_f),
+                n_expert * ntt * (out_f / 64) * 128,
+                128,
+            );
+            Ok(())
+        };
+        gemm(
+            self,
+            r,
+            cmm_id(gdt, false),
+            bx.as_ref(),
+            gq,
+            gate_t.as_ref(),
+            ne,
+            nffx,
+        )?;
+        gemm(
+            self,
+            r,
+            cmm_id(udt, false),
+            bx.as_ref(),
+            uq,
+            up_t.as_ref(),
+            ne,
+            nffx,
+        )?;
+        let pso = self.pipelines.get("gatedact_f32")?;
+        let mut p = ((cr * n_used) as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(nffx as u32).to_ne_bytes());
+        p.extend_from_slice(&act_code.to_ne_bytes());
+        // up_off + up_stride/gate_stride/gate_block_width — all 0 (packed):
+        // the shader reads the full GatedActParams, so every dispatch site
+        // must push all of it or the tail fields read garbage.
+        p.extend_from_slice(&[0u8; 16]);
+        p.extend_from_slice(&u32::from(swiglu_clamp.is_some()).to_ne_bytes());
+        p.extend_from_slice(&swiglu_clamp.unwrap_or(0.0).to_ne_bytes());
+        self.encode(
+            r,
+            &pso,
+            &[gate_t.as_ref(), up_t.as_ref(), act_t.as_ref()],
+            &p,
+            cr * n_used * nffx,
+        );
+        gemm(
+            self,
+            r,
+            cmm_id(ddt, true),
+            act_t.as_ref(),
+            dq,
+            ydown.as_ref(),
+            nffx,
+            ne,
+        )?;
+        let pso = self.pipelines.get("moe_reduce")?;
+        let mut p = (ne as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(n_used as u32).to_ne_bytes());
+        p.extend_from_slice(&(cr as u32).to_ne_bytes());
+        p.extend_from_slice(&(row0 as u32).to_ne_bytes());
+        self.encode(r, &pso, &[ydown.as_ref(), bd.as_ref()], &p, cr * ne);
+        Ok(())
+    }
+
+    /// One chunk through the expert-batched GEMVs.
+    fn moe_chunk_gemv(
+        &self,
+        r: &mut Resident,
+        args: &MoeArgs,
+        stages: &MoeStages,
+        chunk: Chunk,
+    ) -> Result<()> {
+        let MoeArgs {
+            ne,
+            n_used,
+            nffx,
+            swiglu_clamp,
+            ..
+        } = *args;
+        let MoeStages {
+            ref bx,
+            ref bd,
+            ref tbl,
+            ref gq,
+            ref uq,
+            ref dq,
+            ref gate_t,
+            ref up_t,
+            ref act_t,
+            ref ydown,
+            act_code,
+            gdt,
+            udt,
+            ddt,
+            ..
+        } = *stages;
+        let Chunk { row0, cr } = chunk;
+        let pack = |in_f: usize, out_f: usize| -> Vec<u8> {
+            let mut p = 1u32.to_ne_bytes().to_vec();
+            p.extend_from_slice(&(in_f as u32).to_ne_bytes());
+            p.extend_from_slice(&(out_f as u32).to_ne_bytes());
+            p.extend_from_slice(&0u32.to_ne_bytes()); // dshift (native kernels)
+            p.extend_from_slice(&(n_used as u32).to_ne_bytes());
+            p.extend_from_slice(&(row0 as u32).to_ne_bytes());
+            p
+        };
+        let pso = self.pipelines.get(moe_expert_kerns(gdt).unwrap().0)?;
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[
+                bx.as_ref(),
+                &gq.codes,
+                &gq.scm,
+                &gq.dd,
+                gate_t.as_ref(),
+                tbl.as_ref(),
+            ],
+            1 << 4,
+            &pack(ne, nffx),
+            cr * n_used * (nffx / 2) * 32,
+            32,
+        );
+        let pso = self.pipelines.get(moe_expert_kerns(udt).unwrap().0)?;
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[
+                bx.as_ref(),
+                &uq.codes,
+                &uq.scm,
+                &uq.dd,
+                up_t.as_ref(),
+                tbl.as_ref(),
+            ],
+            1 << 4,
+            &pack(ne, nffx),
+            cr * n_used * (nffx / 2) * 32,
+            32,
+        );
+        let pso = self.pipelines.get("gatedact_f32")?;
+        let mut p = ((cr * n_used) as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(nffx as u32).to_ne_bytes());
+        p.extend_from_slice(&act_code.to_ne_bytes());
+        // up_off + up_stride/gate_stride/gate_block_width — all 0 (packed): the
+        // shader reads the full GatedActParams, so every dispatch site must push
+        // all of it or the tail fields read garbage.
+        p.extend_from_slice(&[0u8; 16]);
+        p.extend_from_slice(&u32::from(swiglu_clamp.is_some()).to_ne_bytes());
+        p.extend_from_slice(&swiglu_clamp.unwrap_or(0.0).to_ne_bytes());
+        self.encode_w(
+            r,
+            &pso,
+            &[gate_t.as_ref(), up_t.as_ref(), act_t.as_ref()],
+            1 << 2,
+            &p,
+            cr * n_used * nffx,
+        );
+        let pso = self.pipelines.get(moe_expert_kerns(ddt).unwrap().1)?;
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[
+                act_t.as_ref(),
+                &dq.codes,
+                &dq.scm,
+                &dq.dd,
+                ydown.as_ref(),
+                tbl.as_ref(),
+            ],
+            1 << 4,
+            &pack(nffx, ne),
+            cr * n_used * (ne / 2) * 32,
+            32,
+        );
+        let pso = self.pipelines.get("moe_reduce")?;
+        let mut p = (ne as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(n_used as u32).to_ne_bytes());
+        p.extend_from_slice(&(cr as u32).to_ne_bytes());
+        p.extend_from_slice(&(row0 as u32).to_ne_bytes());
+        self.encode_w(r, &pso, &[ydown.as_ref(), bd.as_ref()], 1 << 1, &p, cr * ne);
+        Ok(())
+    }
+
+    /// Route on the host, then run each selected expert's matvecs on the GPU, row by row.
+    fn moe_ffn_host(
+        &self,
+        g: &infr_core::graph::Graph,
+        bindings: &Bindings,
+        r: &mut Resident,
+        args: &MoeArgs,
+    ) -> Result<()> {
+        let MoeArgs {
+            x,
+            router_x,
+            router,
+            gate_exps,
+            up_exps,
+            down_exps,
+            down_scale,
+            fused_gate_up,
+            dst,
+            ne,
+            n_expert,
+            n_used,
+            nffx,
+            scale,
+            act,
+            expert_ids,
+            exp_probs_b,
+            swiglu_clamp,
+        } = *args;
         self.ensure_host(r, g, x)?;
         self.ensure_host(r, g, router_x)?;
         let xs = r.vals[x.0 as usize].clone();

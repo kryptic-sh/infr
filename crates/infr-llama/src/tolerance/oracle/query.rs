@@ -17,7 +17,7 @@ pub enum Pick<'a> {
     Along(&'a [u32]),
 }
 
-/// The emulated CPU reference of a GPU run (plan 23): the table built from that run's precision
+/// The emulated CPU reference of a GPU run: the table built from that run's precision
 /// report and the graph shape the run had, which the reference has to build for the table to
 /// describe its ops. A run through it is a different run than the plain reference's, so its
 /// cache key says so.

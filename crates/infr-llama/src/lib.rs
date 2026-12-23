@@ -50,7 +50,7 @@ pub use config::{trained_context, Config, MoeConfig};
 /// Since the config migration, every `INFR_*` knob this crate used to read out of the process
 /// environment — `kv.*`, `spec.*`, `sampling.*`, `multi.*`, `device.ubatch*`, `paging.cache`, and
 /// the seam's `prof.*` diagnostics — is read from a value of this type, owned by [`SeamModel`] and
-/// by each [`seam::model::DenseSession`] and BORROWED at every read site (R4/R6: no globals, no
+/// by each [`seam::model::DenseSession`] and BORROWED at every read site (no globals, no
 /// per-token clone). Two models in one process can hold different configurations.
 pub use infr_core::config::Config as EngineConfig;
 mod weights;

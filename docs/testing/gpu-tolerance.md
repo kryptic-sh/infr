@@ -5329,9 +5329,10 @@ one item, and code after a test module, is read. The files that judge runs
 (`tolerance/mod.rs`, `shadow.rs`, `shadow/verdict.rs` and those of `gate/`) pin
 each such line verbatim, as a multiset. The guard cannot tell a verdict use from
 a reference use of an item already imported, nor see a glob or `pub use`
-re-export, a name a macro builds by token pasting, or another crate's use; it
-does not recognise block comments, raw strings or strings spanning lines. The
-reference takes no decision from the GPU backends: the dtype tables it reads
+re-export, a child module that takes an item through its parent's private `use`,
+a name a macro builds by token pasting, or another crate's use; it does not
+recognise block comments, raw strings or strings spanning lines. The reference
+takes no decision from the GPU backends: the dtype tables it reads
 (`NATIVE_DENSE_DTYPES` and `EMBED_GATHER_DTYPES`, which pick the on-device
 embedding gather or the host embed) are in `infr-core`, which is hashed, and the
 `embed_gather_host_parity` test of `infr-cpu` holds the gather and the host

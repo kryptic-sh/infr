@@ -87,8 +87,8 @@ impl ShadowClass {
     /// classes' does. The class mapping is not changed (`Int8` stays `Int8` on a quantized KV
     /// cache, with its own bounds), but such a phase takes no floor: a quantized KV cache's codes
     /// flip on rounding boundaries, which is why `Kv8` takes none. `FP8` is reserved and has no
-    /// emulation to take the orders of. Plan 23 S9 and `docs/testing/gpu-tolerance.md` have the
-    /// evidence and the measurements.
+    /// emulation to take the orders of. `docs/testing/gpu-tolerance.md` has the evidence and the
+    /// measurements.
     pub const fn takes_order_floor(self, kv_quant: bool) -> bool {
         match self {
             ShadowClass::F32 | ShadowClass::F16Operand | ShadowClass::Bf16Operand => true,

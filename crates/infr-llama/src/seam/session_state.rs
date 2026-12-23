@@ -199,9 +199,9 @@ pub(crate) struct SeamKv {
     /// The decode loop's prefill-boundary snapshot failed once on this slot (no room for a second
     /// copy of the state), so it is not attempted again.
     pub(super) delta_snapshot_refused: bool,
-    /// Plan 14 Q's safe-point MoE promotion state, `None` when the policy is disarmed (unified
-    /// memory, no live budget, an explicit `paging.cache`) or no expert layer is paged. Built at
-    /// the session's cold init; a fork copies it, because promotion is a property of the shared
+    /// The safe-point MoE promotion state, `None` when the policy is disarmed (unified memory, no
+    /// live budget, an explicit `paging.cache`) or no expert layer is paged. Built at the
+    /// session's cold init; a fork copies it, because promotion is a property of the shared
     /// backend the slots run on.
     pub(super) moe_promotion: Option<super::MoePromotion>,
 }

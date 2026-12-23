@@ -1,5 +1,5 @@
-//! Plan 23 S6: generated offset report per model, prompt (short and 16K), phase and data type,
-//! with its inputs recorded and checked against per-data-type budgets.
+//! Generated offset report per model, prompt (short and 16K), phase and data type, with its
+//! inputs recorded and checked against per-data-type budgets.
 //!
 //! Each canonical [`DataTypeProfile`] runs through the emulated CPU reference
 //! ([`infr_cpu::CpuBackend::reference_emulating`]) along the f32 CPU reference's greedy tokens
@@ -11,11 +11,11 @@
 //!
 //! Budgets ([`BUDGETS`]) are keyed solely by `(DataTypeProfile, OffsetPhase)` — never by model,
 //! device, or depth. Both short prompts and 16K deep prompts are held to the exact same budget,
-//! so error that grows past budget at depth fails. Metrics budgeted follow Plan 23's design:
-//! `kl_max`, `kl_mean` (split at [`FIRST_ROWS`](super::table::FIRST_ROWS) into `first`,
-//! `prefill`, `decode`), top-1 agreement past a fixed per-profile near-tie exemption, and MoE
-//! routing flips past a fixed multiple of the uniform expert share (`1 / n_experts`). Logit
-//! deviation, top-k cosine, and rank are intentionally not budgeted here.
+//! so error that grows past budget at depth fails. The metrics budgeted are `kl_max`, `kl_mean`
+//! (split at [`FIRST_ROWS`](super::table::FIRST_ROWS) into `first`, `prefill`, `decode`), top-1
+//! agreement past a fixed per-profile near-tie exemption, and MoE routing flips past a fixed
+//! multiple of the uniform expert share (`1 / n_experts`). Logit deviation, top-k cosine, and
+//! rank are intentionally not budgeted here.
 
 use super::gate::{Case, FileIdentity};
 pub use infr_cpu::emulation::DataTypeProfile;
@@ -29,10 +29,6 @@ mod verify;
 pub use budgets::{budget, OffsetBudget, BUDGETS};
 pub use inputs::{live_inputs, live_profile_inputs, profile_fingerprint, prompts_digest};
 pub use measure::{build_report, measure_case};
-
-// What only the tests take from here, through `use super::*`.
-#[cfg(test)]
-use std::collections::BTreeSet;
 
 /// Checked-in generated offset report (`crates/infr-llama/src/tolerance/offsets.toml`).
 pub const CHECKED_IN_OFFSETS_TOML: &str = include_str!("offsets.toml");
@@ -244,6 +240,7 @@ fn normalize_zero(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
     fn budgets_cover_every_profile_and_phase_uniquely() {

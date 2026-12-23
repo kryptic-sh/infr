@@ -500,8 +500,8 @@ near-zero-probability experts.
 ### What stage 2 had to add (landed)
 
 - **MLA in the IR**, as its own `Op::Mla` rather than asymmetric K/V dims on
-  `Op::Attention`. This touches KV-cache sizing (`seam/kv_size.rs`,
-  `seam/weights.rs`, `seam/runner/` all compute `layer_n_kv * layer_head_dim`)
+  `Op::Attention`. This touches KV-cache sizing (`kv_row_elems` in
+  `seam/kv_size.rs`, which the session and `seam/runner/` size their rows from)
   and every attention kernel on CPU, Vulkan and Metal. It was the single biggest
   item in the plan, and was prototyped on CPU alone first.
 - `MoeFfn` gains an `exp_probs_b` input and group-routing fields; the Vulkan

@@ -203,7 +203,7 @@ pub(crate) fn reset_session<B, X>(session: &mut Option<crate::seam::model::Dense
 ///
 /// Takes the borrowed engine config each chat already owns through its [`crate::SeamModel`] —
 /// this used to read the `INFR_CTX` variable from the process environment, where an unparseable
-/// value fell through to `None`; the env LAYER now drops it just the same (R5).
+/// value fell through to `None`; the env LAYER now drops it just the same.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn cfg_ctx_spec(cfg: &crate::EngineConfig) -> Option<infr_core::SizeSpec> {
     cfg.device.ctx
@@ -531,7 +531,7 @@ mod tests {
     }
 
     /// `device.ctx` (`INFR_CTX`) reaches the session-backed chats off the `Config` their
-    /// `SeamModel` carries — never `std::env::var` (R7). Both halves of the knob: the raw
+    /// `SeamModel` carries — never `std::env::var`. Both halves of the knob: the raw
     /// `SizeSpec` the Vulkan chat routes on, and the token count Metal/diffusion resolve.
     #[test]
     fn ctx_override_comes_from_the_config() {

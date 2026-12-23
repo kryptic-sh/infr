@@ -66,7 +66,7 @@ pub const SHADOW_FLOORS: &[ShadowFloor] = &[
     f(F16Operand, First, 1.0e-4, 2.0e-5, 0.25, 0.25),
     f(F16Operand, Prefill, 1.0e-4, 2.0e-5, 0.25, 0.25),
     f(F16Operand, Decode, 1.0e-4, 2.0e-5, 0.25, 0.25),
-    // BF16-operand: 7-bit mantissa tier (scaled from S6's bf16-operand budgets).
+    // BF16-operand: 7-bit mantissa tier (scaled from the bf16-operand offset budgets).
     f(Bf16Operand, First, 1.0e-3, 2.0e-4, 1.00, 0.50),
     f(Bf16Operand, Prefill, 1.0e-3, 2.0e-4, 1.00, 0.50),
     f(Bf16Operand, Decode, 1.0e-3, 2.0e-4, 1.00, 0.50),

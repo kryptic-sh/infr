@@ -2,7 +2,13 @@
 //! writers and every cleanup rule. What needs a model (a key that misses on each input, a hit at
 //! another path, the canary, verify) is in `tests/support/oracle.rs`.
 
+use super::cleanup::{is_hex, remove_generation_if_bare_with};
+use super::weights_key::{hash_file, side_file_lines};
 use super::*;
+use crate::seam::Routing;
+use infr_core::kernel_cache::FORMAT_VERSION;
+use infr_gguf::Gguf;
+use std::sync::Arc;
 
 const FP: &str = "fingerprint-a";
 const HOUR: Duration = Duration::from_secs(3600);
@@ -1280,10 +1286,10 @@ fn an_excluded_file_adds_behaviour_only_to_types_it_declares() {
 ///
 /// It cannot tell, inside a pinned file, a verdict use from a reference use of an item already
 /// imported (`RunEnv`, `OrderFloor`); it cannot see a use through a glob import or a `pub use`
-/// re-export that names an item and not the module, nor a name a macro builds (by token pasting;
-/// the text of a macro body is read like any other line); it does not recognise block comments,
-/// raw strings or strings spanning lines; and it does not see another crate's use. Those stay a
-/// reviewer's read.
+/// re-export that names an item and not the module, nor a child module that takes an item through
+/// its parent's private `use`, nor a name a macro builds (by token pasting; the text of a macro
+/// body is read like any other line); it does not recognise block comments, raw strings or strings
+/// spanning lines; and it does not see another crate's use. Those stay a reviewer's read.
 #[test]
 fn nothing_on_the_reference_path_names_an_excluded_module() {
     /// The non-excluded files that name an excluded module, with the lines that do: all of them

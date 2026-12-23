@@ -30,7 +30,7 @@ pub struct OaiRenderer {
     tools: crate::grammar::ToolConstrainer,
     /// The engine configuration this renderer was opened with — `infr-chat`'s renderer reads
     /// `sampling.think` / `debug.chat` off it. Held as the `Arc` the caller resolved in
-    /// `main()`, borrowed at the render site (R6).
+    /// `main()`, borrowed at the render site.
     ecfg: std::sync::Arc<crate::EngineConfig>,
 }
 

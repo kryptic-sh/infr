@@ -1,12 +1,11 @@
-//! Plan 23 S7: shadow whole-model gate holding a GPU run to its emulated CPU reference by the
-//! data type the run actually computed in (from its [`PrecisionReport`]), never by configuration
-//! or model name.
+//! Shadow whole-model gate holding a GPU run to its emulated CPU reference by the data type the
+//! run actually computed in (from its [`PrecisionReport`]), never by configuration or model name.
 //!
 //! # Bounds
 //!
 //! For each phase (`first`, `prefill`, `decode`) of an emulated GPU run, the gate classifies the
 //! run into a [`ShadowClass`] from its [`PrecisionReport`] alone (`F32`, `F16-operand`,
-//! `BF16-operand`, `KV8`, `Int8`, `FP8`). The per-phase KL bounds follow Plan 23's rule —
+//! `BF16-operand`, `KV8`, `Int8`, `FP8`). The per-phase KL bounds follow one rule —
 //! **emulated noise floor times a fixed multiple**, clamped below by a device- and
 //! model-independent per-class floor ([`SHADOW_FLOORS`]):
 //!
@@ -29,14 +28,14 @@
 //! its natural rounding noise; under opt-in YaRN the offset automatically absorbs YaRN's
 //! attention gain.
 //!
-//! Metrics judged match Plan 23's design and S6:
+//! Metrics judged are those the offset budgets ([`super::offsets`]) hold, plus unmixed phases:
 //! - `kl_max` and `kl_mean` per phase (`first`, `prefill`, `decode`),
 //! - zero top-1 disagreements above a fixed per-class near-tie exemption (in nats), with
 //!   [`MIN_TOP1_SCORED`] anti-vacuity across the run's emulated prompts on `prefill` and `decode`,
 //! - on routed-expert (MoE) models, zero routing flips past a fixed multiple of the uniform
 //!   expert share (`1 / n_experts`), with [`MIN_TOP1_SCORED`] anti-vacuity, and
-//! - unmixed phases (`PhaseMath::mixed()` must be `false`, honoring plan 23 S5i's declared
-//!   f32-router exemption).
+//! - unmixed phases (`PhaseMath::mixed()` must be `false`, honoring the declared f32-router
+//!   exemption).
 
 use super::gate::Scored;
 use super::known_defects::{self, KnownDefectReport, RunEnv};
@@ -54,16 +53,6 @@ mod verdict;
 pub use bounds::{floor, ShadowBound, ShadowFloor, SHADOW_FLOORS, SHADOW_KL_MULTIPLE};
 pub use class::ShadowClass;
 pub use verdict::{ShadowFailure, ShadowPhaseResult, ShadowVerdict};
-
-// What only the tests take from here, through `use super::*`.
-#[cfg(test)]
-use super::metrics::RunScore;
-#[cfg(test)]
-use infr_core::DType;
-#[cfg(test)]
-use OffsetPhase::{Decode, First, Prefill};
-#[cfg(test)]
-use ShadowClass::{F16Operand, Int8, Kv8, F32};
 
 /// Evaluate one emulated prompt against the shadow gate.
 ///
@@ -299,8 +288,8 @@ pub fn evaluate_prompt(
 /// Aggregated top-1 counts across all emulated prompts of one run for a single phase.
 ///
 /// Summed directly rather than via [`RunScore::merge`](super::metrics::RunScore::merge) because
-/// short and long prompts of one run
-/// may legitimately execute in different [`ShadowClass`]es with different `near_tie` margins.
+/// short and long prompts of one run may legitimately execute in different [`ShadowClass`]es with
+/// different `near_tie` margins.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShadowPhaseTotals {
     pub positions: usize,
@@ -355,9 +344,9 @@ pub struct ShadowRunOutcome {
     pub vacuity_failures: Vec<String>,
     /// All raw shadow failures (`bound_failures` + `vacuity_failures`).
     pub failures: Vec<String>,
-    /// Plan 23 S8 known-defect classification (`matched_known`, `unexpected_failures`,
-    /// `stale_defects`). Empty when known-defect evaluation was skipped (e.g., Metal
-    /// `precision: None` or deep cases).
+    /// Known-defect classification (`matched_known`, `unexpected_failures`, `stale_defects`).
+    /// Empty when known-defect evaluation was skipped (e.g., Metal `precision: None` or deep
+    /// cases).
     pub known_defects: KnownDefectReport,
     /// Overall run-level status.
     pub status: ShadowRunStatus,
@@ -503,8 +492,8 @@ impl ShadowRunOutcome {
         }
     }
 
-    /// Format plan 23 S8 known-defect matches, unexpected shadow failures, and stale known
-    /// defects for structured run logs (`None` when all three lists are empty).
+    /// Format the known-defect matches, unexpected shadow failures, and stale known defects for
+    /// structured run logs (`None` when all three lists are empty).
     pub fn format_known_defect_lines(&self, label: &str) -> Option<String> {
         let kd = &self.known_defects;
         if kd.matched_known.is_empty()

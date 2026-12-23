@@ -221,12 +221,11 @@ fn explicit_ctx_short_of_the_room_after_the_weights_is_refused() {
     retry_if_moved("the windows beside the weights", run).unwrap_or_else(|e| panic!("{e}"));
 }
 
-/// The ladder's order under the default `kv.overflow` (B62, plan 13 S3) on a device whose room
-/// holds Qwen3-0.6B's trained window in neither cache format ([`B12_ROOM`]): the auto-sized
-/// window is clamped to what fits in VRAM before the load and runs at that, with its cache
-/// allocated whole in device memory. Before S3 the fit before the load kept the trained
-/// window under `kv.overflow` (dense placement was then decided for it) and left the re-clamp
-/// after the load to cut it.
+/// The ladder's order under the default `kv.overflow` (B62) on a device whose room holds
+/// Qwen3-0.6B's trained window in neither cache format ([`B12_ROOM`]): the auto-sized window is
+/// clamped to what fits in VRAM before the load and runs at that, with its cache allocated whole
+/// in device memory. The fit before the load used to keep the trained window under `kv.overflow`
+/// (dense placement was then decided for it) and leave the re-clamp after the load to cut it.
 ///
 /// The backend placed none of the cache in system RAM, on either kind of device: on a discrete
 /// one a window the ladder serves whole is allocated as without the flag (B13's few KB a buffer
@@ -1191,9 +1190,9 @@ const SPILL_BESIDE_TIER_HOST: u64 = 8 << 30;
 /// (half of a drop in available memory comes off the spare).
 const SPILL_BESIDE_TIER_ARENA: u64 = 512 * MIB;
 
-/// Plan 15 R0: a session whose weights stream with the whole cache in system RAM
-/// (`kv.overflow`) prices the spill before the weights' automatic host tier, so a spill that
-/// fits what the host can spare loads beside an arena sized from what it leaves. Qwen3-1.7B,
+/// A session whose weights stream with the whole cache in system RAM (`kv.overflow`) prices the
+/// spill before the weights' automatic host tier, so a spill that fits what the host can spare
+/// loads beside an arena sized from what it leaves. Qwen3-1.7B,
 /// as [`overflow_streams_weights_beside_a_wholly_spilled_cache`] runs it, at the window whose
 /// spill leaves [`SPILL_BESIDE_TIER_ARENA`] of the spare, where sizing the arena first takes the
 /// spill's room and refuses the load. The host's memory is made small by running the test

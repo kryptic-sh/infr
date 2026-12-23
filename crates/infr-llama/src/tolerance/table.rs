@@ -166,10 +166,10 @@ use PathClass::{Float, FloatNoCoopmat, Int8, KvQ8};
 ///
 /// **Ternary-Bonsai-2-2B's rows, 2026-12-06**, from `measure_gpu_tolerance` at the prompts' own
 /// ends, native lanes, tuning rows on, every configuration of the three classes, on Windows, AMD
-/// proprietary driver 2.0.353, `main` at `9dd0e102` with `Op::Hadamard` (`docs/models/bonsai.md`,
-/// S2b): `Vulkan0` RX 7900 XTX at its defaults and with `INFR_NO_COOPMAT=1`, and `Vulkan1` the
-/// integrated GPU (RDNA2). The comment above each row says which device and configuration set each
-/// worst value.
+/// proprietary driver 2.0.353, `main` at `9dd0e102` with `Op::Hadamard`
+/// (`docs/models/bonsai.md`): `Vulkan0` RX 7900 XTX at its defaults and with
+/// `INFR_NO_COOPMAT=1`, and `Vulkan1` the integrated GPU (RDNA2). The comment above each row says
+/// which device and configuration set each worst value.
 ///
 /// **How each value was set**, separately for the first rows and for the rest, from the worst
 /// legitimate value over every device, configuration, prompt and phase: KL max and mean times 2;
@@ -500,13 +500,13 @@ pub const TABLE: &[Entry] = &[
         t(6.7e-4, 5.9e-5, 0.9992, 3.9e-3, 0.25, 1),
         t(6.7e-4, 5.9e-5, 0.9992, 3.9e-3, 0.25, 1),
     ),
-    // `turboderp/Qwen3-0.6B-exl3` at 3.0 bpw (plan 31 S7a: `model.safetensors` sha256
+    // `turboderp/Qwen3-0.6B-exl3` at 3.0 bpw (`model.safetensors` sha256
     // `9c0159c6...`), a directory model (`forced::DIR_MODELS`) scored against the CPU reference
     // in its f32-weight mode (`Exl3Weights::DenseF32`). One row holds both Vulkan routes, since
     // the table keys rows by model and class: the native path (the packed trellis, `exl3_mmv`
-    // at decode, `exl3_dequant` and the f16 GEMM at prefill, plan 31 S7d-3, what the gate runs)
-    // and the dense fallback (`exl3.native` off, the F16 weights of the host dequant, plan 31
-    // S7d-1, not a gate run). From `measure_gpu_tolerance` on 2026-12-08, Linux 7.3.7-arch1-1,
+    // at decode, `exl3_dequant` and the f16 GEMM at prefill; what the gate runs)
+    // and the dense fallback (`exl3.native` off, the F16 weights of the host dequant; not a gate
+    // run). From `measure_gpu_tolerance` on 2026-12-08, Linux 7.3.7-arch1-1,
     // native lanes, tuning rows on, at the prompts' own ends, the eight configurations of
     // `GPU_CONFIGS` with the f16 KV cache scored against the reference: native on `Vulkan0` (Intel
     // Raptor Lake-U, Xe-LP, Mesa ANV) and on `Vulkan1` (NVIDIA MX550, proprietary driver), dense
@@ -523,7 +523,7 @@ pub const TABLE: &[Entry] = &[
     // Xe1: KL 9.6648e-6, mean 5.1762e-6, deviation 1.1359e-3; native at most KL 9.3e-7 and
     // deviation 2.7e-4) take the steady KL and cosine bounds: no row holds the first rows tighter
     // than the rest, and their cosine prints as 1.000000, a distance under the log's resolution.
-    // The dense run re-measured on this tree reproduces the S7d-1 values to every digit.
+    // The dense run re-measured on this tree reproduces its first measurement to every digit.
     //
     // **Prefill GEMM class of the measuring devices.** The Xe1 and the MX550 ran
     // `native_gemm_fma_f16` on the scratch `W_hat` (an fma GEMM, f32 activations: neither reports

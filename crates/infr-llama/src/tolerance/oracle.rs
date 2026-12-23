@@ -66,20 +66,6 @@ use codec::{decode, encode, encode_routing, same_bits};
 pub use query::{Emulated, Pick, Query};
 use weights_key::weights_lines;
 
-// What only the tests take from here, through `use super::*`.
-#[cfg(test)]
-use crate::seam::Routing;
-#[cfg(test)]
-use cleanup::{is_hex, remove_generation_if_bare_with};
-#[cfg(test)]
-use infr_core::kernel_cache::FORMAT_VERSION;
-#[cfg(test)]
-use infr_gguf::Gguf;
-#[cfg(test)]
-use std::sync::Arc;
-#[cfg(test)]
-use weights_key::{hash_file, side_file_lines};
-
 /// The code fingerprint `build.rs` computed for this build, or `None` when it had no sources to
 /// hash.
 pub fn fingerprint() -> Option<&'static str> {

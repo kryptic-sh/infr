@@ -42,9 +42,9 @@ pub(super) enum ChainVerdict {
 /// Judge `t`, a production generation asked for `asked` tokens at `spec.decode_chain = chain`
 /// whose first `kept` the per-token path also generates, by how many it took from chained
 /// submits, for a model that chains when `model_chains`
-/// ([`Case::chains`](crate::tolerance::gate::Case::chains)). Whether the run could
-/// chain is [`GreedyTail::chain_allowed`], the bound the run's own backend set, not a fresh
-/// backend's: a backend tightens it as it measures its forwards.
+/// ([`Case::chains`](crate::tolerance::gate::Case::chains)). Whether the run could chain is
+/// [`GreedyTail::chain_allowed`], the bound the run's own backend set, not a fresh backend's: a
+/// backend tightens it as it measures its forwards.
 pub(super) fn chain_verdict(
     t: &GreedyTail,
     model_chains: bool,

@@ -1,10 +1,13 @@
+use super::ShadowClass::{F16Operand, Int8, Kv8, F32};
 use super::*;
 use crate::seam::Routing;
-use crate::tolerance::metrics::RowScore;
+use crate::tolerance::metrics::{RowScore, RunScore};
+use crate::tolerance::offsets::OffsetPhase::{Decode, First, Prefill};
 use infr_core::precision::{
     Acc, Act, DispatchTag, Int8Block, Int8Quant, Int8Variant, MinSum, OpRole, Part, Phase,
     Precision, QRound, ScaleType, Weight,
 };
+use infr_core::DType;
 use infr_cpu::emulation::SumOrder;
 
 fn linear_tag(phase: Phase, index: u32, act: Act, kernel: &'static str) -> DispatchTag {
@@ -170,7 +173,7 @@ fn shadow_class_follows_precision_report_not_config_name() {
     assert_eq!(ShadowClass::for_phase(&kv8_rep, Prefill), Kv8);
     assert_eq!(ShadowClass::for_phase(&kv8_rep, Decode), Kv8);
 
-    // Int8 prefill + F32 exempt router (plan 23 S5i): Int8 and NOT mixed.
+    // Int8 prefill + F32 exempt router: Int8 and NOT mixed.
     let router_tag = DispatchTag {
         phase: Phase::Prefill,
         role: OpRole::Router,

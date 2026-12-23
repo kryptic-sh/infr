@@ -702,18 +702,19 @@ ub32 on the same device) to find the first layer that moves.
 ### B-REFCACHE-FINGERPRINT-CHURN — a gate-table bound edit still opens a cold reference-cache generation, and the S9 floor's working set overflows its cap (2026-12-13)
 
 - **Bound edits still churn the fingerprint.** `table.rs` stays in the hash:
-  `FIRST_ROWS` splits scored rows into phases (the gate, `offsets.rs`) and
+  `FIRST_ROWS` splits scored rows into phases (the gate, `offsets/`) and
   `MIN_TOP1_SCORED` is a verdict check; neither builds a query, but both are
-  imported by the files that do (`gate/`, `offsets.rs`), and the bound rows
-  share the file. Editing a bound in `TABLE` or `DEEP_TABLE` therefore still
-  opens a cold generation; splitting the two constants out of the rows would let
-  the rows join `fingerprint::EXCLUDED`.
-- **`shadow.rs` may be able to leave the hash.** It picks which summation orders
-  the gate computes (`ShadowClass::report_takes_order_floor`); that cannot make
-  an entry stale, because each order is keyed through `Emulation::fingerprint`'s
-  `sum_order` line, so it is a candidate to leave once someone has read it end
-  to end. `metrics.rs`, also verdict-side, stays in under "when in doubt, stay
-  in" and has not been read for exclusion.
+  imported by the files that do (`gate/`, `offsets/`), and the bound rows share
+  the file. Editing a bound in `TABLE` or `DEEP_TABLE` therefore still opens a
+  cold generation; splitting the two constants out of the rows would let the
+  rows join `fingerprint::EXCLUDED`.
+- **`shadow.rs` and `shadow/` may be able to leave the hash.** They pick which
+  summation orders the gate computes (`ShadowClass::report_takes_order_floor`);
+  that cannot make an entry stale, because each order is keyed through
+  `Emulation::fingerprint`'s `sum_order` line, so they are candidates to leave
+  once someone has read them end to end. `metrics.rs` and `metrics/`, also
+  verdict-side, stay in under "when in doubt, stay in" and have not been read
+  for exclusion.
 - **The cap overflows.** The S9 floor's working set is at least 952 entries,
   54.43 GB across `Vulkan0` and `Vulkan1`, against `Limits::DEFAULT.size_cap` of
   16 GB, so a warm run gets no cross-run hits; the table and the analysis are in
@@ -11448,12 +11449,12 @@ where the template writes one. `SeamModel::encode` calls
 the `bos_token` variable, so a chat prompt starts with a BOS exactly when the
 template writes one, for every model. Raw `/v1/completions` follows
 `tokenizer.ggml.add_bos_token` (`OaiRenderer::with_bos`,
-`crates/infr-llama/src/chat/mod.rs`). `infr bench --workload text` tokenizes
-through `SeamModel::bench_text`, which calls `encode`, so it gets no BOS
-whatever `add_bos_token` says. llama.cpp prepends the BOS whenever the file sets
-`add_bos_token`. There is no ERNIE-specific rule in either engine; for ERNIE
-4.5, infr matching the reference on the chat route is a consequence of that
-general policy, not of a check.
+`crates/infr-llama/src/chat/renderer.rs`). `infr bench --workload text`
+tokenizes through `SeamModel::bench_text`, which calls `encode`, so it gets no
+BOS whatever `add_bos_token` says. llama.cpp prepends the BOS whenever the file
+sets `add_bos_token`. There is no ERNIE-specific rule in either engine; for
+ERNIE 4.5, infr matching the reference on the chat route is a consequence of
+that general policy, not of a check.
 
 **The open question is the general policy on the chat route:** a model whose
 template omits `{{ bos_token }}` and whose reference relies on the tokenizer
@@ -14073,7 +14074,7 @@ B170, B187, B104, B137, B140, `B-TOK-MMBERT-STRIP`, `B-STREAM-TAIL-LEFTOVERS`,
    `chat_request_array_content_deserializes_and_flattens` pins `"hello world"`).
    llama.cpp joins with `\n`; HF hands the parts array to the template. Join
    with `\n`, or record infr's rule in `docs/server.md`.
-4. **A missing EOS id defaults to 2** (`chat/mod.rs` `open_with_tokenizer`,
+4. **A missing EOS id defaults to 2** (`chat/renderer.rs` `open_with_tokenizer`,
    `config/parse.rs`: `eos_token_id")?.unwrap_or(2)`). On a byte-level BPE
    vocabulary id 2 is an ordinary token (`#` in Qwen-style ones), which then
    joins the stop set. llama.cpp defaults by tokenizer model (2 for SPM, 11 for
@@ -14249,10 +14250,10 @@ completions and the REPL encode and decode, compared with
 (2026-12-04) and the HF tokenizers source. B104 and B166 covered parts before.
 `tokenizer.rs` changed with B104's own slice (`ef428f58`, `0173717d`) and again
 on 2026-11-16 (`2c41814f`, `f2531c4a`); the logprob and `/v1/completions` code
-in `chat/mod.rs` (`token_bytes`, `byte_level_bytes`, `with_bos`) landed after
-every earlier tokenizer entry and had not been reviewed, and `hf/tokenizer.rs`
-gained the HF-directory path; upstream added the `glm5`, `inkling2`,
-`domyn-edge` and `qwen4` pre-types and
+in `chat/renderer.rs` (`token_bytes`, `byte_level_bytes`, `with_bos`) landed
+after every earlier tokenizer entry and had not been reviewed, and
+`hf/tokenizer.rs` gained the HF-directory path; upstream added the `glm5`,
+`inkling2`, `domyn-edge` and `qwen4` pre-types and
 `tokenizer.ggml.metaspace.prepend_scheme`. Findings were confirmed by reading
 the code around each site; the logprob count was read twice, independently, from
 the cached Gemma 3 1B GGUF's metadata with a stdlib script. Nothing was built or

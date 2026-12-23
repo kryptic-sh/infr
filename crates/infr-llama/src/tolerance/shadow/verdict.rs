@@ -8,8 +8,8 @@ use infr_core::precision::Math;
 use std::fmt::Write as _;
 
 /// Structured failure atom emitted by [`evaluate_prompt`](super::evaluate_prompt) so
-/// [`known_defects`](crate::tolerance::known_defects) matches
-/// exact mixing signatures and bounded numeric failures without parsing log strings.
+/// [`known_defects`](crate::tolerance::known_defects) matches exact mixing signatures and bounded
+/// numeric failures without parsing log strings.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ShadowFailure {
     /// Emulated offset itself was non-finite or negative (never excused by a known defect).

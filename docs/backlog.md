@@ -12344,8 +12344,9 @@ is `docs/internals/disk-streaming.md` §9.
   remove it. Only matters while blocks are first placed.
 - **A session whose cache holds every block still reserves the layer-major
   activation** (`stream_layer_major_bytes` / `layer_major_act_bytes` in
-  `seam/stream_fit.rs`, `seam/placement.rs`, `ctx * n_embd * 4` bytes), which
-  can keep a borderline budget from holding every block. Not measured.
+  `seam/stream_fit.rs`, `seam/placement/layer_major.rs`, `ctx * n_embd * 4`
+  bytes), which can keep a borderline budget from holding every block. Not
+  measured.
 - **Not verified:** a slot placed past 4 GiB of an arena (no test allocates
   one); an f16 or f32 model larger than VRAM under AUTO placement (the f32
   pricing fix is unit-tested only); an f16 `w_off` (refused, as resident); the

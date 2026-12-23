@@ -168,12 +168,7 @@ pub(super) fn dense_shape_dims(
 }
 
 /// Look up the `(in_f, out_f)` dimensions of a dense weight `name` from the GGUF tensor directory.
-pub(super) fn dense_weight_dims(
-    g: &Gguf,
-    cfg: &Config,
-    name: &str,
-    numel: usize,
-) -> Option<(usize, usize)> {
+fn dense_weight_dims(g: &Gguf, cfg: &Config, name: &str, numel: usize) -> Option<(usize, usize)> {
     let info = g.tensors().iter().find(|t| t.name == name)?;
     dense_shape_dims(cfg, name, info.dtype, &info.shape, numel)
 }
@@ -202,7 +197,7 @@ pub(super) fn check_bda_dense_chunk_cap(
 /// Every backend gets the SAME `Arc<Config>`: per-device configs are explicitly out of scope for
 /// the config campaign, and today's multi-GPU paths all read one process environment, so one
 /// shared handle reproduces that exactly.
-pub(super) fn open_vulkan_devices(
+fn open_vulkan_devices(
     devices: &[usize],
     ec: &EngineConfig,
 ) -> AResult<Vec<infr_vulkan::VulkanBackend>> {
@@ -220,7 +215,7 @@ pub(super) fn open_vulkan_devices(
 /// dense-attention Qwen3/Llama/Gemma only, rejecting MoE / qwen35 DeltaNet / gemma-E2B /
 /// diffusion-gemma with a clear per-flag message (`label` = the env var). Expert parallelism has
 /// its own guard (it REQUIRES MoE).
-pub(super) fn dense_multi_gpu_guard(cfg: &Config, label: &str) -> AResult<()> {
+fn dense_multi_gpu_guard(cfg: &Config, label: &str) -> AResult<()> {
     if cfg.moe.is_some() {
         return Err(anyhow!(
             "{label} supports dense models only; this is an MoE model — use INFR_EXPERT_PARALLEL"

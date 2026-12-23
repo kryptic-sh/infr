@@ -13,7 +13,7 @@ mod placement;
 mod stream_fit;
 
 /// An `EngineConfig` with these KV sides named (`None` leaves a side unset).
-pub(super) fn kv_ec(k: Option<DType>, v: Option<DType>) -> EngineConfig {
+fn kv_ec(k: Option<DType>, v: Option<DType>) -> EngineConfig {
     EngineConfig {
         kv: infr_core::config::KvCfg {
             type_k: k,
@@ -27,7 +27,7 @@ pub(super) fn kv_ec(k: Option<DType>, v: Option<DType>) -> EngineConfig {
 }
 
 /// A one-format-per-layer dense model whose rows are `n_kv * head_dim` wide.
-pub(super) fn kv_geometry(n_kv: usize, head_dim: usize) -> Config {
+fn kv_geometry(n_kv: usize, head_dim: usize) -> Config {
     Config {
         n_layer: 2,
         n_embd: 256,
@@ -47,11 +47,11 @@ pub(super) fn kv_geometry(n_kv: usize, head_dim: usize) -> Config {
 // live free ~23.94 GiB on an idle desktop).
 
 /// RX 7900 XTX, 24 GB.
-pub(super) const XTX_TOTAL: u64 = 25_753_026_560;
+const XTX_TOTAL: u64 = 25_753_026_560;
 
 /// Live FREE bytes on an idle XTX (~23.94 GiB) — the raw `VramInfo::available` figure, which is
 /// NOT the budget: see [`xtx_room`].
-pub(super) const XTX_FREE: u64 = 25_701_257_216;
+const XTX_FREE: u64 = 25_701_257_216;
 
 /// A softmax MoE shape for the placement tests: `n_expert` experts of `n_ff_exp` width, `n_used`
 /// per token.
@@ -70,7 +70,7 @@ pub(super) fn test_moe(n_expert: usize, n_used: usize, n_ff_exp: usize) -> crate
 }
 
 /// That box's VRAM snapshot at an arbitrary free figure, as the backend would report it.
-pub(super) fn xtx(available: u64) -> infr_vulkan::VramInfo {
+fn xtx(available: u64) -> infr_vulkan::VramInfo {
     infr_vulkan::VramInfo {
         total: XTX_TOTAL,
         available,
@@ -84,12 +84,12 @@ pub(super) fn xtx(available: u64) -> infr_vulkan::VramInfo {
 /// What [`VramInfo::alloc_room`] yields for [`xtx`] at [`XTX_FREE`]: live free minus the guard
 /// headroom the snapshot carries. Anything a fit or placement decision plans past this the VRAM
 /// guard will refuse, so this — not the raw free figure — is the budget.
-pub(super) fn xtx_room() -> u64 {
+fn xtx_room() -> u64 {
     xtx(XTX_FREE).alloc_room()
 }
 
 /// gemma-3-12b-it-Q4_K_M — the reported case. Geometry from the GGUF metadata.
-pub(super) fn gemma3_12b() -> Config {
+fn gemma3_12b() -> Config {
     Config {
         n_layer: 48,
         n_head: 16,
@@ -107,12 +107,12 @@ pub(super) fn gemma3_12b() -> Config {
 }
 
 /// `weights::weight_footprint` of that GGUF.
-pub(super) const GEMMA3_12B_WEIGHTS: u64 = 7_292_694_912;
+const GEMMA3_12B_WEIGHTS: u64 = 7_292_694_912;
 
 /// A plain dense model with NO sliding window and head_dim 128 — the flash tier, so
 /// `dense_act_reserve_at`'s score-tile term is zero and the KV grows strictly linearly.
 /// Qwen3-14B's geometry.
-pub(super) fn qwen3_14b() -> Config {
+fn qwen3_14b() -> Config {
     Config {
         n_layer: 40,
         n_head: 40,
@@ -128,7 +128,7 @@ pub(super) fn qwen3_14b() -> Config {
 /// A `Backend` that reports nothing but a name and a live allocation budget — enough to drive
 /// [`super::reclamp_ctx_to_live_room`], which touches no other method. `room: None` stands in
 /// for the CPU/Metal backends, which have no budget to report.
-pub(super) struct RoomOnly {
+struct RoomOnly {
     room: Option<u64>,
     /// What it reports for `Backend::post_kv_reserve`; `None` falls back to the seam's
     /// generic default, as a backend without a live device does.
@@ -148,7 +148,7 @@ pub(super) struct RoomOnly {
 
 /// What a [`RoomOnly`] holds that nothing uses: an `estimate` it reports, and the `returned`
 /// bytes of room its release gives, which a driver can make more than the estimate.
-pub(super) struct Held {
+struct Held {
     estimate: u64,
     returned: u64,
     released: std::sync::atomic::AtomicBool,

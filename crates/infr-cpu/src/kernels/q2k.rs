@@ -10,7 +10,7 @@ use super::*;
 /// avx512bw → avx2 → scalar.
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q2k<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_q2k<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % Q2K_QK,
         0,
@@ -432,12 +432,7 @@ fn q2k_decode_row(row: &[u8], nb: usize) -> (Vec<f32>, Vec<f32>, Vec<i32>, Vec<i
 /// single-token kernel. The weight row is decoded ONCE; per-token work is the integer dot only.
 /// Dispatches VNNI → avx512bw → avx2 → scalar.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q2k_batch<const CAPPED: bool>(
-    row: &[u8],
-    q8s: &[Q8],
-    in_f: usize,
-    out: &mut [f32],
-) {
+pub fn vec_dot_q2k_batch<const CAPPED: bool>(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % Q2K_QK,
         0,

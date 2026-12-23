@@ -26,18 +26,18 @@ pub enum Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refusal::Conflicted(ops) => write!(
+            Self::Conflicted(ops) => write!(
                 f,
                 "{} conflicted ops in one forward (multiple precisions or a router precision \
                  violation), first {:?}",
                 ops.len(),
                 ops.first()
             ),
-            Refusal::Inconsistent(n) => {
+            Self::Inconsistent(n) => {
                 write!(f, "{n} dispatches disagree with what wrote their inputs")
             }
-            Refusal::Untagged(ops) => write!(f, "ops ran untagged kernels: {ops:?}"),
-            Refusal::Unsupported {
+            Self::Untagged(ops) => write!(f, "ops ran untagged kernels: {ops:?}"),
+            Self::Unsupported {
                 phase,
                 graph,
                 index,

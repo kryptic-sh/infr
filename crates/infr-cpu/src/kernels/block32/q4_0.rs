@@ -7,7 +7,7 @@ use super::*;
 /// `Σy·x = d_w·(Σcode·x − 8·Σx) ≈ d_w·d8·(Σcode·q8 − 8·bsum)`. Q4_0 is [`vec_dot_q5_0_32_batch`]
 /// without the 5th (`qh`) bit and with offset 8 not 16; block stride is 18 bytes not 22.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q4_0_32_batch<const CAPPED: bool>(
+pub fn vec_dot_q4_0_32_batch<const CAPPED: bool>(
     row: &[u8],
     q8s: &[Q8x32],
     in_f: usize,

@@ -8,7 +8,7 @@ use super::*;
 /// instead of re-summing q8 values per row.
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q4k<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_q4k<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % Q4K_QK,
         0,
@@ -442,12 +442,7 @@ pub(super) unsafe fn vec_dot_q4k_dec_vnni(dec: &rows::Q4kDec, q8s: &[Q8], out: &
 /// Batch Q4_K dot: `out[r] = vec_dot_q4k(row, &q8s[r], in_f)` for all r, bit-identical to
 /// the single-token kernel. The weight row is decoded ONCE; per-token work is the integer dot only.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q4k_batch<const CAPPED: bool>(
-    row: &[u8],
-    q8s: &[Q8],
-    in_f: usize,
-    out: &mut [f32],
-) {
+pub fn vec_dot_q4k_batch<const CAPPED: bool>(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % Q4K_QK,
         0,
@@ -706,7 +701,7 @@ pub(super) unsafe fn vec_dot_q4k_batch2_vnni(
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q4k_batch2<const CAPPED: bool>(
+pub fn vec_dot_q4k_batch2<const CAPPED: bool>(
     row_a: &[u8],
     row_b: &[u8],
     q8s: &[Q8],
@@ -859,7 +854,7 @@ pub(super) unsafe fn vec_dot_q4k_batch8_avx512bw(
 /// against all 8 weight rows — 8× activation reuse over single-row, 4× over 2-row. Falls back to
 /// 8× `vec_dot_q4k_batch` on older CPUs.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q4k_batch8<const CAPPED: bool>(
+pub fn vec_dot_q4k_batch8<const CAPPED: bool>(
     rows: [&[u8]; 8],
     q8s: &[Q8],
     in_f: usize,

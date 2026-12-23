@@ -34,13 +34,13 @@
 //! tier's code a dispatcher actually ran.
 
 #[cfg(any(test, target_arch = "x86_64", target_arch = "aarch64"))]
-pub(crate) use infr_core::simd::SimdTier;
+pub use infr_core::simd::SimdTier;
 
 /// Whether a graph must run the interpreter's `CAPPED = true` compilation: a ceiling below the
 /// CPU's widest tier is in force (or, in test builds, this thread runs at a tier of its own).
 /// Read once per graph, not per dispatch.
 #[inline]
-pub(crate) fn capped() -> bool {
+pub fn capped() -> bool {
     #[cfg(test)]
     if testing::overridden() {
         return true;
@@ -70,7 +70,7 @@ fn at_least(t: SimdTier) -> bool {
 /// May this call run AVX2 code?
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
-pub(crate) fn avx2<const CAPPED: bool>() -> bool {
+pub fn avx2<const CAPPED: bool>() -> bool {
     if CAPPED {
         at_least(SimdTier::Avx2)
     } else {
@@ -97,7 +97,7 @@ fn has_vnni_features(avx2: bool, f: bool, dq: bool, vl: bool, bw: bool, vnni: bo
 /// May this call run AVX-512 (F, DQ, VL, BW, with AVX2) code?
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
-pub(crate) fn avx512<const CAPPED: bool>() -> bool {
+pub fn avx512<const CAPPED: bool>() -> bool {
     if CAPPED {
         at_least(SimdTier::Avx512)
     } else {
@@ -114,7 +114,7 @@ pub(crate) fn avx512<const CAPPED: bool>() -> bool {
 /// May this call run AVX-512 VNNI code (on top of AVX-512 F, DQ, VL, BW and AVX2)?
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
-pub(crate) fn vnni<const CAPPED: bool>() -> bool {
+pub fn vnni<const CAPPED: bool>() -> bool {
     if CAPPED {
         at_least(SimdTier::Avx512Vnni)
     } else {
@@ -135,7 +135,7 @@ pub(crate) fn vnni<const CAPPED: bool>() -> bool {
 /// standard library's cached feature test.
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
-pub(crate) fn dotprod<const CAPPED: bool>() -> bool {
+pub fn dotprod<const CAPPED: bool>() -> bool {
     if CAPPED {
         at_least(SimdTier::Dotprod)
     } else {
@@ -179,7 +179,7 @@ fn fma_cpu() -> bool {
 }
 
 #[cfg(test)]
-pub(crate) use testing::with_tier;
+pub use testing::with_tier;
 
 #[cfg(test)]
 mod testing {
@@ -210,7 +210,7 @@ mod testing {
     /// Run `f` on this thread at `tier` (which the CPU must support), and return its result with
     /// the widest tier any check allowed meanwhile: `None` when every dispatcher took its scalar
     /// path. Other threads, the pool's included, keep the process-wide tier.
-    pub(crate) fn with_tier<R>(tier: SimdTier, f: impl FnOnce() -> R) -> (R, Option<SimdTier>) {
+    pub fn with_tier<R>(tier: SimdTier, f: impl FnOnce() -> R) -> (R, Option<SimdTier>) {
         assert!(tier.supported(), "{tier:?}: this CPU cannot run it");
         let outer = (OVERRIDE.replace(Some(tier)), WIDEST.replace(None));
         let r = f();

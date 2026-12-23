@@ -77,7 +77,7 @@ pub(in crate::kernels) unsafe fn vec_dot_q8_0_32_batch_vnni(
 /// serves a Q8_0 weight whose `in_f` is a multiple of 32 but not of 256, in a dense Linear or a
 /// routed-expert part, which the 256-element activation's batch kernels cannot take.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q8_0_32_batch<const CAPPED: bool>(
+pub fn vec_dot_q8_0_32_batch<const CAPPED: bool>(
     row: &[u8],
     q8s: &[Q8x32],
     in_f: usize,

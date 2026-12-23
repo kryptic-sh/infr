@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 impl Emulation {
     /// The emulation of the GPU run `report` describes, or why it cannot be one.
-    pub fn from_report(report: &PrecisionReport) -> Result<Emulation, Refusal> {
+    pub fn from_report(report: &PrecisionReport) -> Result<Self, Refusal> {
         let conflicts: Vec<_> = report.conflicts().collect();
         if !conflicts.is_empty() {
             return Err(Refusal::Conflicted(conflicts));
@@ -22,7 +22,7 @@ impl Emulation {
         if !untagged.is_empty() {
             return Err(Refusal::Untagged(untagged));
         }
-        let mut e = Emulation::default();
+        let mut e = Self::default();
         for phase in [Phase::Prefill, Phase::Decode] {
             let p = report.phase(phase);
             for &(graph, index) in p.ops.keys() {

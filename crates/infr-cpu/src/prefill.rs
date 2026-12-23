@@ -69,7 +69,7 @@ const TASKS_PER_THREAD: usize = 8;
 /// What a prefill Linear's blocking is sized from: one compute thread's cache share, the thread
 /// count, and any sizes `kernels.cpu.prefill_*` forces. Built once per compute pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Tiling {
+pub struct Tiling {
     share: ThreadShare,
     threads: usize,
     rows: Option<usize>,
@@ -79,7 +79,7 @@ pub(crate) struct Tiling {
 
 /// One Linear route's sizes, in the units its kernel takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Shape {
+pub struct Shape {
     /// Weight units the Linear has (rows, or 8-row groups).
     pub(crate) units: usize,
     /// Weight rows per unit.
@@ -101,7 +101,7 @@ impl Shape {
     /// `dec_bytes` decoded bytes each, over `m` tokens of `token_bytes`.
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     pub(crate) fn decode_once(rows: usize, dec_bytes: usize, token_bytes: usize, m: usize) -> Self {
-        Shape {
+        Self {
             units: rows,
             unit_rows: 1,
             unit_bytes: dec_bytes,
@@ -115,7 +115,7 @@ impl Shape {
 
 /// The kinds of kernel a Linear route runs, by how they treat a unit (see the module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Kernel {
+pub enum Kernel {
     /// The packed GEMM: units packed once per task and shared by a tile of tokens.
     Packed,
     /// A per-row kernel that decodes its rows once per task and span (`for_decoded_rows_mut`).
@@ -127,7 +127,7 @@ pub(crate) enum Kernel {
 
 /// The blocking of one prefill Linear (see the module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Blocks {
+pub struct Blocks {
     /// Weight units one task holds.
     pub(crate) units: usize,
     /// Tokens a task runs over its units at a time.
@@ -140,7 +140,7 @@ impl Tiling {
     /// The tiling for a pool of `threads` threads whose each gets `share` of the caches, with
     /// `cfg`'s forced sizes.
     pub(crate) fn new(share: ThreadShare, threads: usize, cfg: &CpuCfg) -> Self {
-        Tiling {
+        Self {
             share,
             threads: threads.max(1),
             rows: cfg.prefill_rows,
@@ -272,20 +272,20 @@ impl Blocks {
 }
 
 /// `r` cut into consecutive ranges of `step` (the last one shorter).
-pub(crate) fn ranges(r: Range<usize>, step: usize) -> impl Iterator<Item = Range<usize>> {
+pub fn ranges(r: Range<usize>, step: usize) -> impl Iterator<Item = Range<usize>> {
     let end = r.end;
     r.step_by(step.max(1))
         .map(move |a| a..a.saturating_add(step).min(end))
 }
 
 /// What [`for_blocks_mut`] runs per unit and token block: `f(unit, tokens, out)`.
-pub(crate) type BlockFn<'a> = dyn Fn(usize, Range<usize>, &mut [f32]) + Sync + 'a;
+pub type BlockFn<'a> = dyn Fn(usize, Range<usize>, &mut [f32]) + Sync + 'a;
 
 /// Run `f(unit, tokens, out)` over every unit and token of an o-major prefill output `out_t`
 /// (`out_t[(unit * unit_rows + i) * m + r]` for row `i` of `unit`, token `r`), in `b`'s
 /// blocking: `out` is the unit's `unit_rows * m` values, of which `f` writes the `tokens`
 /// columns. Each value is written by exactly one call.
-pub(crate) fn for_blocks_mut(
+pub fn for_blocks_mut(
     pool: &SpinPool,
     out_t: &mut [f32],
     m: usize,
@@ -312,7 +312,7 @@ pub(crate) fn for_blocks_mut(
 /// is written by exactly one `k.dot` call, whose per-token result does not depend on the call's
 /// other tokens ([`RowDots`]), so every blocking gives the same bits.
 #[cfg(target_arch = "x86_64")]
-pub(crate) fn for_decoded_rows_mut<'w, K: RowDots>(
+pub fn for_decoded_rows_mut<'w, K: RowDots>(
     pool: &SpinPool,
     tiling: &Tiling,
     dt: DType,
@@ -343,7 +343,7 @@ pub(crate) fn for_decoded_rows_mut<'w, K: RowDots>(
 /// [`for_decoded_rows_mut`] runs one per task and span; the MoE expert GEMMs
 /// (`moe::expert_gemm_range`) one per run of held rows.
 #[cfg(target_arch = "x86_64")]
-pub(crate) fn decoded_rows_run<'w, K: RowDots>(
+pub fn decoded_rows_run<'w, K: RowDots>(
     k: &K,
     row: &dyn Fn(usize) -> &'w [u8],
     o0: usize,

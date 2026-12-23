@@ -24,7 +24,7 @@ use infr_core::tensor::DType;
 /// rows while blocks of the bucket's tokens pass over them (the dense prefill's blocking,
 /// [`crate::prefill`]). [`expert_route`] picks it; the unblocked kernels make the same choices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum ExpertRoute {
+pub enum ExpertRoute {
     /// The packed AVX-512 VNNI GEMM, each 8-row group packed per call (Q4_K and Q5_K, and Q6_K
     /// at its packed threshold): blocked like the dense packed GEMM.
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
@@ -96,7 +96,7 @@ fn expert_route<const CAPPED: bool>(
 /// `tokens` tokens runs unblocked, every token in one call. The dense prefill's span level is not
 /// applied: a bucket holds at most one chunk's tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ExpertBlocking {
+pub struct ExpertBlocking {
     /// Tokens a task runs over its held rows at a time.
     pub(crate) tokens: usize,
     /// Weight rows a task holds while the token blocks pass.
@@ -105,7 +105,7 @@ pub(crate) struct ExpertBlocking {
 
 impl ExpertBlocking {
     /// No blocking: every token in one call.
-    pub(crate) const NONE: Self = ExpertBlocking {
+    pub(crate) const NONE: Self = Self {
         tokens: usize::MAX,
         held_rows: usize::MAX,
     };
@@ -136,7 +136,7 @@ fn decoded_row_bytes<const CAPPED: bool>(dt: DType, in_f: usize) -> usize {
 /// gets [`ExpertBlocking::NONE`], and so does every bucket unless `on`
 /// (`kernels.cpu.moe_blocking`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn stage_blocking<const CAPPED: bool>(
+pub fn stage_blocking<const CAPPED: bool>(
     tiling: &Tiling,
     dt: DType,
     kind: ActsKind,
@@ -337,11 +337,7 @@ const GEMM_TASK_ROWS: usize = 64;
 /// time grows with its bucket's tokens and the pool claims tasks in list order, so a hot
 /// expert's chunks start early instead of running last (longest processing time first). Every
 /// output is written by exactly one task, so the order changes no value.
-pub(crate) fn gemm_tasks(
-    counts: &[usize],
-    out_f: usize,
-    largest_first: bool,
-) -> Vec<(u32, u32, u32)> {
+pub fn gemm_tasks(counts: &[usize], out_f: usize, largest_first: bool) -> Vec<(u32, u32, u32)> {
     let mut order: Vec<usize> = (0..counts.len()).collect();
     if largest_first {
         order.sort_by_key(|&b| std::cmp::Reverse(counts[b]));
@@ -364,7 +360,7 @@ thread_local! {
 /// unspecified (`f` must write what it reads): a task that computes a block only to scatter it
 /// elsewhere needs no allocation of its own. Debug builds fill it with NaN first, so a read of
 /// an element `f` never wrote shows up in the results.
-pub(crate) fn with_block_scratch<R>(n: usize, f: impl FnOnce(&mut [f32]) -> R) -> R {
+pub fn with_block_scratch<R>(n: usize, f: impl FnOnce(&mut [f32]) -> R) -> R {
     BLOCK_SCRATCH.with_borrow_mut(|v| {
         v.resize(n, 0.0);
         if cfg!(debug_assertions) {
@@ -389,7 +385,7 @@ pub(crate) fn with_block_scratch<R>(n: usize, f: impl FnOnce(&mut [f32]) -> R) -
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn expert_gemm_range<const CAPPED: bool>(
+pub fn expert_gemm_range<const CAPPED: bool>(
     wbytes: &[u8],
     dt: DType,
     in_f: usize,

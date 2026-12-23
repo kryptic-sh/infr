@@ -4,7 +4,7 @@ use super::*;
 
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q8_0<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_q8_0<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % 256,
         0,
@@ -293,7 +293,7 @@ pub(super) unsafe fn vec_dot_q8_0_dec_avx512bw(dec: &rows::Q8_0Dec, q8s: &[Q8], 
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q8_0_batch<const CAPPED: bool>(
+pub fn vec_dot_q8_0_batch<const CAPPED: bool>(
     row: &[u8],
     q8s: &[Q8],
     in_f: usize,

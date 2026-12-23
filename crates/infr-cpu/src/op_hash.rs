@@ -33,6 +33,7 @@
 use infr_core::error::{Error, Result};
 use infr_core::graph::{Graph, Op, TensorKind};
 use infr_core::tensor::TensorId;
+use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -46,7 +47,7 @@ static NEXT_BACKEND: AtomicU64 = AtomicU64::new(0);
 
 /// A backend's tap identity: its ordinal (taken on first use) and its graph counter.
 #[derive(Default)]
-pub(crate) struct TapCounter {
+pub struct TapCounter {
     backend: std::sync::OnceLock<u64>,
     graphs: AtomicU64,
 }
@@ -63,7 +64,7 @@ impl TapCounter {
 
 /// One `execute`'s tap. Built only when the knob is set, so an untapped run never formats a
 /// label.
-pub(crate) struct OpHashTap {
+pub struct OpHashTap {
     path: PathBuf,
     lines: String,
     backend: u64,
@@ -71,7 +72,7 @@ pub(crate) struct OpHashTap {
 }
 
 /// `(elements, FNV-1a of the bits)` of an f32 slice — the working-store half of a tap hash.
-pub(crate) fn hash_f32(v: &[f32]) -> (usize, u64) {
+pub fn hash_f32(v: &[f32]) -> (usize, u64) {
     (
         v.len(),
         infr_core::kernel_cache::fnv1a(bytemuck::cast_slice(v)),
@@ -110,10 +111,12 @@ impl OpHashTap {
                 continue;
             }
             let (n, h) = hash(id);
-            self.lines.push_str(&format!(
-                "b{} g{} op{op_idx} {tag} t{} n={n} {h:016x} {label}\n",
+            writeln!(
+                self.lines,
+                "b{} g{} op{op_idx} {tag} t{} n={n} {h:016x} {label}",
                 self.backend, self.graph, id.0
-            ));
+            )
+            .expect("String write");
         }
     }
 

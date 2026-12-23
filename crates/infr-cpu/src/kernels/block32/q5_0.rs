@@ -6,7 +6,7 @@ use super::*;
 /// bits from `qs` + 1 high bit from `qh`, per `dequant_block`'s Q5_0 case) — so
 /// `Σy·x = d_w·(Σcode·x − 16·Σx) ≈ d_w·d8·(Σcode·q8 − 16·bsum)`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q5_0_32_batch<const CAPPED: bool>(
+pub fn vec_dot_q5_0_32_batch<const CAPPED: bool>(
     row: &[u8],
     q8s: &[Q8x32],
     in_f: usize,

@@ -25,7 +25,7 @@ fn hyper_check_hc(hc: usize, what: &str) {
 /// Named for the axis each normalisation REDUCES over, which is the opposite of what llama.cpp's
 /// `norm_cols`/`norm_rows` lambdas are called there.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn hyper_sinkhorn(m: &mut [f32], hc: usize, eps: f32, n_iter: u32) {
+pub fn hyper_sinkhorn(m: &mut [f32], hc: usize, eps: f32, n_iter: u32) {
     // Softmax over dst — a contiguous run of `hc` per src column — then the post-softmax eps.
     for src in 0..hc {
         let col = &mut m[src * hc..][..hc];

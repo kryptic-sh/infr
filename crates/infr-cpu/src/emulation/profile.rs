@@ -48,22 +48,22 @@ pub enum DataTypeProfile {
 
 impl DataTypeProfile {
     /// Every canonical profile, in stable report order.
-    pub const ALL: [DataTypeProfile; 5] = [
-        DataTypeProfile::F32,
-        DataTypeProfile::F16Operand,
-        DataTypeProfile::Bf16Operand,
-        DataTypeProfile::Int8,
-        DataTypeProfile::Kv8,
+    pub const ALL: [Self; 5] = [
+        Self::F32,
+        Self::F16Operand,
+        Self::Bf16Operand,
+        Self::Int8,
+        Self::Kv8,
     ];
 
     /// The profile's stable kebab-case name, as written in generated offset reports.
     pub const fn name(self) -> &'static str {
         match self {
-            DataTypeProfile::F32 => "f32",
-            DataTypeProfile::F16Operand => "f16-operand",
-            DataTypeProfile::Bf16Operand => "bf16-operand",
-            DataTypeProfile::Int8 => "int8",
-            DataTypeProfile::Kv8 => "kv8",
+            Self::F32 => "f32",
+            Self::F16Operand => "f16-operand",
+            Self::Bf16Operand => "bf16-operand",
+            Self::Int8 => "int8",
+            Self::Kv8 => "kv8",
         }
     }
 
@@ -76,11 +76,8 @@ impl DataTypeProfile {
     /// f16 KV cache.
     pub const fn kv_dtype(self) -> Option<(DType, DType)> {
         match self {
-            DataTypeProfile::Kv8 => Some((DType::Q8_0, DType::Q8_0)),
-            DataTypeProfile::F32
-            | DataTypeProfile::F16Operand
-            | DataTypeProfile::Bf16Operand
-            | DataTypeProfile::Int8 => None,
+            Self::Kv8 => Some((DType::Q8_0, DType::Q8_0)),
+            Self::F32 | Self::F16Operand | Self::Bf16Operand | Self::Int8 => None,
         }
     }
 
@@ -88,11 +85,8 @@ impl DataTypeProfile {
     /// f16 KV cache.
     pub const fn kv_names(self) -> Option<(&'static str, &'static str)> {
         match self {
-            DataTypeProfile::Kv8 => Some(("q8_0", "q8_0")),
-            DataTypeProfile::F32
-            | DataTypeProfile::F16Operand
-            | DataTypeProfile::Bf16Operand
-            | DataTypeProfile::Int8 => None,
+            Self::Kv8 => Some(("q8_0", "q8_0")),
+            Self::F32 | Self::F16Operand | Self::Bf16Operand | Self::Int8 => None,
         }
     }
 
@@ -137,20 +131,16 @@ impl DataTypeProfile {
             ..AttnEmu::F32
         };
         match self {
-            DataTypeProfile::F32 => Emulation::uniform_by_part(|_| LinearEmu::F32, Round::None)
+            Self::F32 => Emulation::uniform_by_part(|_| LinearEmu::F32, Round::None)
                 .with_attention(AttnEmu::F32),
-            DataTypeProfile::F16Operand => {
-                Emulation::uniform_by_part(round_linear(Round::F16), Round::None)
-                    .with_attention(attn_f16_op)
-            }
-            DataTypeProfile::Bf16Operand => {
-                Emulation::uniform_by_part(round_linear(Round::Bf16), Round::None)
-                    .with_attention(attn_q_f16)
-            }
-            DataTypeProfile::Int8 => {
+            Self::F16Operand => Emulation::uniform_by_part(round_linear(Round::F16), Round::None)
+                .with_attention(attn_f16_op),
+            Self::Bf16Operand => Emulation::uniform_by_part(round_linear(Round::Bf16), Round::None)
+                .with_attention(attn_q_f16),
+            Self::Int8 => {
                 Emulation::uniform_by_part(int8_linear, Round::None).with_attention(attn_q_f16)
             }
-            DataTypeProfile::Kv8 => {
+            Self::Kv8 => {
                 Emulation::uniform_by_part(|_| LinearEmu::F32, Round::F16).with_attention(attn_kv8)
             }
         }

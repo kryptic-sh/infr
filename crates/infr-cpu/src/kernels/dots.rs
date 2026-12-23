@@ -32,7 +32,7 @@ macro_rules! fma_twin {
             ($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? $body:block
     ) => {
         $(#[$attr])*
-        pub(crate) fn $scalar $(<$(const $g: usize),*>)? ($($arg: $ty),*) $(-> $ret)? $body
+        pub fn $scalar $(<$(const $g: usize),*>)? ($($arg: $ty),*) $(-> $ret)? $body
 
         #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
         #[target_feature(enable = "avx2,fma,f16c")]
@@ -48,7 +48,7 @@ pub(crate) use fma_twin;
 /// Its one field is private and only [`Dots::resolve`] sets it, after checking the CPU, so a
 /// `Dots` that selects the FMA code proves the CPU can run it.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Dots {
+pub struct Dots {
     #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
     fma: bool,
 }
@@ -267,7 +267,7 @@ unsafe fn widen8_f16c(b: &[u8; 16]) -> [f32; 8] {
 /// with one conversion; `half`'s per-element `to_f32` is not merged into one by the compiler, and
 /// made the native dot three times slower than the baseline build's FMA tier.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn dot_f16_scalar(w: &[u8], x: &[f32]) -> f32 {
+pub fn dot_f16_scalar(w: &[u8], x: &[f32]) -> f32 {
     dot_f16_body!(w, x, widen8_f16)
 }
 
@@ -318,7 +318,7 @@ macro_rules! dot_n_f16_body {
 // per-call leaf, too small to probe (see docs/perf/playbook.md)
 #[cfg_attr(feature = "profile", infr_prof::skip)]
 #[inline]
-pub(crate) fn dot_n_f16_scalar<const N: usize>(a: &[f32], bs: [&[u8]; N]) -> [f32; N] {
+pub fn dot_n_f16_scalar<const N: usize>(a: &[f32], bs: [&[u8]; N]) -> [f32; N] {
     dot_n_f16_body!(a, bs, N, widen8_f16)
 }
 
@@ -357,7 +357,7 @@ macro_rules! axpy_f16_body {
 
 /// [`Dots::axpy_f16`]'s definition.
 #[inline]
-pub(crate) fn axpy_f16_scalar(o: &mut [f32], v: &[u8], s: f32) {
+pub fn axpy_f16_scalar(o: &mut [f32], v: &[u8], s: f32) {
     axpy_f16_body!(o, v, s, widen8_f16)
 }
 
@@ -372,7 +372,7 @@ pub(super) unsafe fn axpy_f16_fma(o: &mut [f32], v: &[u8], s: f32) {
 /// time where the build has F16C. Exhaustively equal to `half`'s software conversion on every
 /// finite and infinite input; for a NaN see `f16_store_tests`.
 #[inline]
-pub(crate) fn f16_from_f32_scalar(dst: &mut [u16], src: &[f32]) {
+pub fn f16_from_f32_scalar(dst: &mut [u16], src: &[f32]) {
     assert_eq!(dst.len(), src.len(), "f16_from_f32: lengths differ");
     #[cfg(all(target_arch = "x86_64", target_feature = "f16c"))]
     {

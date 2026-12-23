@@ -17,7 +17,7 @@ use super::*;
 use crate::simd;
 
 /// A per-row kernel split into its decode and its per-token dots (see the module doc).
-pub(crate) trait RowDots: Sync {
+pub trait RowDots: Sync {
     /// The activation one token's dot reads.
     type Act: Sync;
     /// One decoded weight row. Each row a task holds has one of its own.
@@ -42,7 +42,7 @@ pub(crate) trait RowDots: Sync {
 /// A Q8_0 row decoded by `q8_0_decode`: each 32-block's scale (`dw`) and its i8 codes as bytes,
 /// contiguous (`qw`).
 #[derive(Default)]
-pub(crate) struct Q8_0Dec {
+pub struct Q8_0Dec {
     pub(super) dw: Vec<f32>,
     pub(super) qw: Vec<u8>,
 }
@@ -63,7 +63,7 @@ impl Q8_0Dec {
 /// A Q4_K row decoded by `q4k_decode_row`: per super-block `d`, `dmin`, the eight sub-block
 /// scales and mins, and the nibbles expanded to a byte each (`q4`, 256 a super-block).
 #[derive(Default)]
-pub(crate) struct Q4kDec {
+pub struct Q4kDec {
     pub(super) d: Vec<f32>,
     pub(super) dmin: Vec<f32>,
     pub(super) sc: Vec<[u32; 8]>,
@@ -89,7 +89,7 @@ impl Q4kDec {
 /// A Q6_K row decoded by `q6k_decode_avx2` or `q6k_decode_vnni` (the same bytes): per super-block
 /// `d`, the sixteen sub-block scales, and the 6-bit codes (`q6`, 256 a super-block).
 #[derive(Default)]
-pub(crate) struct Q6kDec {
+pub struct Q6kDec {
     pub(super) d: Vec<f32>,
     pub(super) scales: Vec<i8>,
     pub(super) q6: Vec<u8>,
@@ -110,7 +110,7 @@ impl Q6kDec {
 /// A Q5_0 row decoded by `q5_0_expand_codes`: each 32-block's scale (`d`) and its 5-bit codes, a
 /// byte each (`codes`).
 #[derive(Default)]
-pub(crate) struct Q5_0Dec {
+pub struct Q5_0Dec {
     pub(super) codes: Vec<u8>,
     pub(super) d: Vec<f32>,
 }
@@ -158,7 +158,7 @@ fn no_tier() -> ! {
 }
 
 /// [`vec_dot_q8_0_batch`] split (see the module doc); `in_f` a multiple of 256.
-pub(crate) struct Q8_0Rows<const CAPPED: bool> {
+pub struct Q8_0Rows<const CAPPED: bool> {
     in_f: usize,
 }
 
@@ -201,7 +201,7 @@ impl<const CAPPED: bool> RowDots for Q8_0Rows<CAPPED> {
 }
 
 /// [`vec_dot_q4k_batch`] split (see the module doc); `in_f` a multiple of 256.
-pub(crate) struct Q4kRows<const CAPPED: bool> {
+pub struct Q4kRows<const CAPPED: bool> {
     in_f: usize,
 }
 
@@ -251,7 +251,7 @@ impl<const CAPPED: bool> RowDots for Q4kRows<CAPPED> {
 }
 
 /// [`vec_dot_q6k_batch`] split (see the module doc); `in_f` a multiple of 256.
-pub(crate) struct Q6kRows<const CAPPED: bool> {
+pub struct Q6kRows<const CAPPED: bool> {
     in_f: usize,
 }
 
@@ -301,7 +301,7 @@ impl<const CAPPED: bool> RowDots for Q6kRows<CAPPED> {
 }
 
 /// [`vec_dot_q5_0_32_batch`] split (see the module doc); `in_f` a multiple of 32.
-pub(crate) struct Q5_0Rows<const CAPPED: bool> {
+pub struct Q5_0Rows<const CAPPED: bool> {
     in_f: usize,
 }
 

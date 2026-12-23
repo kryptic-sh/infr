@@ -14,7 +14,7 @@
 /// so there the split works as a general two-scale quantizer (`docs/internals/cpu-activations.md`). A
 /// block with nothing to split is quantized as it always was, to the same bits.
 #[derive(Clone)]
-pub(crate) struct Q8 {
+pub struct Q8 {
     pub(crate) qs: Vec<i8>,
     pub(crate) d: Vec<f32>,
     /// Sub-block sums: `bsums[b*8+s]` = Σ `qs[b*256 + s*32 .. +32]` as i32.
@@ -49,7 +49,7 @@ impl Q8 {
 /// One sparse part of a split block ([`Q8::hi`]): the one-block activation whose codes are
 /// [`Self::codes`] at their indices and zero everywhere else, on the scale [`Self::d`].
 #[derive(Clone, Debug)]
-pub(crate) struct HiPart {
+pub struct HiPart {
     /// The 256-element block it adds to.
     pub(crate) b: usize,
     /// Its scale.
@@ -79,7 +79,7 @@ impl HiPart {
 }
 
 /// The most elements of a 256-element block that can move to the sparse part ([`Q8::hi`]).
-pub(crate) const HI_KEEP: usize = 2;
+pub const HI_KEEP: usize = 2;
 
 /// An element moves to the sparse part only when its magnitude exceeds this many times the
 /// largest magnitude outside the block's top [`HI_KEEP`]. A power of two, so the test multiplies
@@ -88,13 +88,13 @@ pub(crate) const HI_KEEP: usize = 2;
 /// percent of their rows, by model), which is where the split's prefill cost is (each split
 /// block is a second one-block dot per weight row); half of it costs far more, and four times it
 /// misses ERNIE-4.5's first token.
-pub(crate) const HI_RATIO: f32 = 16.0;
+pub const HI_RATIO: f32 = 16.0;
 
 /// The most sparse parts one block can take. Each part takes its largest element to within f32
 /// rounding and leaves at most half its scale, `1/254` of its largest, of every other one; parts
 /// continue while a remainder still exceeds the rest of the block and the f32 resolution of the
 /// block maximum. Two parts settle [`HI_KEEP`] elements; the third is for rounding.
-pub(crate) const HI_LEVELS: usize = 3;
+pub const HI_LEVELS: usize = 3;
 
 /// The largest magnitude in `blk`; NaN is passed over.
 #[inline]
@@ -193,7 +193,7 @@ fn from_codes(qs: Vec<i8>, d: Vec<f32>) -> Q8 {
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn quantize_q8(x: &[f32]) -> Q8 {
+pub fn quantize_q8(x: &[f32]) -> Q8 {
     let nb = x.len() / 256;
     let mut qs = vec![0i8; nb * 256];
     let mut d = vec![0f32; nb];
@@ -254,7 +254,7 @@ pub(crate) fn quantize_q8(x: &[f32]) -> Q8 {
 
 /// The activation a `Q8` stands for: each element's dense code times its block scale, plus its
 /// codes in every sparse part times theirs, summed in [`Q8::hi`]'s order.
-pub(crate) fn dequantize_q8(q8: &Q8) -> Vec<f32> {
+pub fn dequantize_q8(q8: &Q8) -> Vec<f32> {
     let mut x: Vec<f32> = q8
         .qs
         .iter()
@@ -277,7 +277,7 @@ pub(crate) fn dequantize_q8(q8: &Q8) -> Vec<f32> {
 #[target_feature(enable = "avx2")]
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) unsafe fn hadd_i32_ymm(v: std::arch::x86_64::__m256i) -> i32 {
+pub unsafe fn hadd_i32_ymm(v: std::arch::x86_64::__m256i) -> i32 {
     use std::arch::x86_64::*;
     let h1 = _mm256_hadd_epi32(v, v);
     let h2 = _mm256_hadd_epi32(h1, h1);
@@ -291,7 +291,7 @@ pub(crate) unsafe fn hadd_i32_ymm(v: std::arch::x86_64::__m256i) -> i32 {
 #[target_feature(enable = "avx2")]
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) unsafe fn hadd_i32_xmm(v: std::arch::x86_64::__m128i) -> i32 {
+pub unsafe fn hadd_i32_xmm(v: std::arch::x86_64::__m128i) -> i32 {
     use std::arch::x86_64::*;
     let h = _mm_hadd_epi32(v, v); // [a+b, c+d, a+b, c+d]
     let hh = _mm_hadd_epi32(h, h); // [a+b+c+d, ...]
@@ -302,7 +302,7 @@ pub(crate) unsafe fn hadd_i32_xmm(v: std::arch::x86_64::__m128i) -> i32 {
 /// 256-superblock grouping). `bsum` is `Σqs` per block — Q5_0's constant `-16` offset needs `Σx`,
 /// which `d[b] * bsum[b]` approximates the same way `Q8::bsums` does for the K-quant min term.
 #[derive(Clone)]
-pub(crate) struct Q8x32 {
+pub struct Q8x32 {
     pub(crate) qs: Vec<i8>,
     pub(crate) d: Vec<f32>,
     pub(crate) bsum: Vec<i32>,
@@ -316,7 +316,7 @@ impl Q8x32 {
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn quantize_q8_32(x: &[f32]) -> Q8x32 {
+pub fn quantize_q8_32(x: &[f32]) -> Q8x32 {
     let nb = x.len() / 32;
     let mut qs = vec![0i8; nb * 32];
     let mut d = vec![0f32; nb];

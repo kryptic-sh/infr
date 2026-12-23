@@ -109,7 +109,7 @@ impl Shared {
     }
 }
 
-pub(crate) struct SpinPool {
+pub struct SpinPool {
     shared: Arc<Shared>,
     handles: Vec<std::thread::JoinHandle<()>>,
     /// The placement every worker took and the caller takes during [`SpinPool::place_caller`]:
@@ -285,7 +285,7 @@ impl SpinPool {
                     .expect("spin-pool: spawn failed")
             })
             .collect();
-        SpinPool {
+        Self {
             shared,
             handles,
             placement,
@@ -528,7 +528,7 @@ fn warn_placement_once(e: &std::io::Error) {
 
 /// The caller's placement from [`SpinPool::place_caller`]; dropping it clears the placement on
 /// the thread that drops it, so it is not `Send`.
-pub(crate) struct CallerPlacement {
+pub struct CallerPlacement {
     _not_send: std::marker::PhantomData<*const ()>,
 }
 
@@ -543,13 +543,13 @@ impl Drop for CallerPlacement {
 /// Raw base pointer that may cross thread boundaries; safety is argued at each use site
 /// (disjoint index ranges per task). Accessed via [`SendPtr::get`], NOT the field — edition-2021
 /// closures capture individual FIELDS, and a captured bare `*mut T` loses these unsafe impls.
-pub(crate) struct SendPtr<T>(*mut T);
+pub struct SendPtr<T>(*mut T);
 unsafe impl<T> Send for SendPtr<T> {}
 unsafe impl<T> Sync for SendPtr<T> {}
 // not instrumented: per-task pointer accessors in the dispatch hot loop, too small to probe
 impl<T> SendPtr<T> {
     pub(crate) fn new(p: *mut T) -> Self {
-        SendPtr(p)
+        Self(p)
     }
     pub(crate) fn get(&self) -> *mut T {
         self.0

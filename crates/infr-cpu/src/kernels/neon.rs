@@ -175,7 +175,7 @@ impl Q4kScales {
     #[inline]
     fn of(blk: &[u8]) -> Self {
         let scales = &blk[4..16];
-        Q4kScales {
+        Self {
             d: rdf16(&blk[Q4K_D..Q4K_D + 2]),
             dmin: rdf16(&blk[Q4K_MIN..Q4K_MIN + 2]),
             sc: std::array::from_fn(|s| k4(s, scales).0 as i32),

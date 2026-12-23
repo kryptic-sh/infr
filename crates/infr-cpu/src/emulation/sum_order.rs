@@ -65,7 +65,7 @@ const STRIDES: usize = 8;
 impl SumOrder {
     /// Every order, [`Self::Forward`] first: the set the shadow gate's per-row floor takes the
     /// spread of.
-    pub const ALL: [SumOrder; 6] = [
+    pub const ALL: [Self; 6] = [
         Self::Forward,
         Self::Reversed,
         Self::Pairwise,

@@ -35,7 +35,7 @@ const SPAN: usize = 256;
 ///
 /// Like [`Dots::dot`] it runs the FMA compilation `dots` selects: the same expression, so the
 /// same bits.
-pub(crate) fn dequant_dot_rows(
+pub fn dequant_dot_rows(
     dots: Dots,
     row: &[u8],
     dt: DType,
@@ -55,7 +55,7 @@ pub(crate) fn dequant_dot_rows(
 
 /// [`dequant_dot_rows`] without its FMA tier, for `kernels::tier_tests`' benchmark.
 #[cfg(test)]
-pub(crate) fn with_scalar_dot(
+pub fn with_scalar_dot(
     row: &[u8],
     dt: DType,
     xin: &[f32],

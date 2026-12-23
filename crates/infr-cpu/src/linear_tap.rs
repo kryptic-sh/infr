@@ -78,7 +78,7 @@ pub struct ActSim {
 impl ActSim {
     /// The production CPU's activation quantizer for weights whose format has a super-block
     /// (`quant::quantize_q8`): one scale per `block` elements, and the outlier split.
-    pub const CPU_Q8: ActSim = ActSim {
+    pub const CPU_Q8: Self = Self {
         block: 256,
         keep: crate::quant::HI_KEEP,
         ratio: crate::quant::HI_RATIO as u32,
@@ -90,7 +90,7 @@ impl ActSim {
 
     /// The production CPU's activation quantizer for the formats with 32-element blocks
     /// (`quant::quantize_q8_32`, [`uses_q8_32`]): one scale per `block` elements, no split.
-    pub const CPU_Q8_32: ActSim = ActSim {
+    pub const CPU_Q8_32: Self = Self {
         block: 32,
         keep: 0,
         ratio: 0,
@@ -216,7 +216,7 @@ pub fn start(rows: &[usize]) {
 
 /// Stop recording and return every op recorded since [`start`], in execution order.
 pub fn take() -> Vec<TappedLinear> {
-    TAP.with(|t| t.borrow_mut().take().map(|(_, v)| v).unwrap_or_default())
+    TAP.with(|t| t.borrow_mut().take().map_or_else(Vec::new, |(_, v)| v))
 }
 
 /// Whether production quantizes this weight's activations to 32-element blocks (`Q8x32`) rather

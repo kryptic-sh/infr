@@ -34,7 +34,7 @@ pub(super) fn q3k_scales(scales_raw: &[u8]) -> [i16; 16] {
 /// Dispatches avx512bw → avx2 → scalar.
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q3k<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_q3k<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % Q3K_QK,
         0,
@@ -460,12 +460,7 @@ pub(super) unsafe fn vec_dot_q3k_batch_vnni(row: &[u8], q8s: &[Q8], in_f: usize,
 /// single-token kernel. The weight row is decoded ONCE; per-token work is the integer dot only.
 /// Dispatches VNNI → avx512bw → avx2 → scalar.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q3k_batch<const CAPPED: bool>(
-    row: &[u8],
-    q8s: &[Q8],
-    in_f: usize,
-    out: &mut [f32],
-) {
+pub fn vec_dot_q3k_batch<const CAPPED: bool>(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % Q3K_QK,
         0,

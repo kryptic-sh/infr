@@ -10,6 +10,7 @@ authors.workspace = true
 homepage.workspace = true
 
 [lints]
+workspace = true
 
 [features]
 # Host instrumentation: turns every `#[cfg_attr(feature = "profile", infr_prof::instrument)]` live

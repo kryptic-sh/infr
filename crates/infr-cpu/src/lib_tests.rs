@@ -249,7 +249,7 @@ fn reference_mode_is_a_config_field() {
     assert!(CpuBackend::reference().cfg.kernels.cpu.reference);
 }
 
-pub(crate) fn f32_bytes(v: &[f32]) -> Vec<u8> {
+pub fn f32_bytes(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 

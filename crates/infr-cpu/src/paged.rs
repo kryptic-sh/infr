@@ -255,7 +255,7 @@ pub fn plan_pools(budget_bytes: usize, weights: &[Pageable]) -> Vec<PoolPlan> {
             } if key.experts => (n_used.min(n_expert), n_expert),
             _ => (1, 1),
         };
-        let c = classes.entry(key).or_insert(Class {
+        let c = classes.entry(key).or_insert_with(|| Class {
             key,
             n_blocks: 0,
             share,

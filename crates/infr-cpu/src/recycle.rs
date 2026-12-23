@@ -32,7 +32,7 @@ const MAX_IDLE_BYTES: usize = 256 * 1024 * 1024;
 
 /// Free list of f32 buffers, owned by one `execute` call.
 #[derive(Default)]
-pub(crate) struct Recycler {
+pub struct Recycler {
     free: Vec<Vec<f32>>,
     idle_bytes: usize,
 }

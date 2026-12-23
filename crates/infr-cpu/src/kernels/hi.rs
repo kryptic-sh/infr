@@ -43,7 +43,7 @@ use infr_gguf::dequant::{k4, rdf16, KVALUES_IQ4NL};
 /// however the dense part was computed; a row with no sparse part adds nothing. Each part's dot is
 /// the one-row kernel's value on the part ([`vec_dot_hi_reference`]), computed from the weight
 /// elements at its codes alone (the module documentation says why the bits are the same).
-pub(crate) fn vec_dot_hi(dt: DType, row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_hi(dt: DType, row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     let bpb = row.len() / (in_f / 256);
     q8.hi.iter().fold(0f32, |s, p| {
         s + part_dot(dt, &row[p.b * bpb..p.b * bpb + bpb], p)
@@ -54,7 +54,7 @@ pub(crate) fn vec_dot_hi(dt: DType, row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// `dt` ([`super::vec_dot_q8_any`], at the tier `CAPPED` selects), summed the same way. The tests
 /// hold the fast path to it bit for bit.
 #[cfg(test)]
-pub(crate) fn vec_dot_hi_reference<const CAPPED: bool>(
+pub fn vec_dot_hi_reference<const CAPPED: bool>(
     dt: DType,
     row: &[u8],
     q8: &Q8,
@@ -83,7 +83,7 @@ const HI_LANES: usize = 8;
 /// once ([`Self::eval`]), each lane the scalar expression [`part_dot`] evaluates. The other
 /// formats (Q8_0, the grid formats) take [`vec_dot_hi`] per value. Callers run a chunk right
 /// after the dense dot of the same weight rows, while their bytes are in cache.
-pub(crate) struct HiBatch<'a> {
+pub struct HiBatch<'a> {
     dt: DType,
     in_f: usize,
     q8s: &'a [Q8],

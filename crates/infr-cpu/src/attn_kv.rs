@@ -14,7 +14,7 @@ use infr_core::DType;
 const KV_WIDEN_CHUNK: usize = 1 << 14;
 
 /// The first `need` elements of a KV cache at its `dt`, as f32.
-pub(crate) fn kv_prefix_f32(
+pub fn kv_prefix_f32(
     pool: &SpinPool,
     rc: &mut Recycler,
     b: &[u8],
@@ -53,7 +53,7 @@ pub(crate) fn kv_prefix_f32(
 
 /// One side (K or V) of an attention's raw KV rows, read by the element offset of a row.
 #[derive(Clone, Copy)]
-pub(crate) enum KvRows<'a> {
+pub enum KvRows<'a> {
     /// f32 rows: the materialized prefix, or an f32 cache borrowed as it is.
     F32(&'a [f32]),
     /// An f16 cache's little-endian bytes, widened inside the dot and the axpy so the prefix is
@@ -120,7 +120,7 @@ impl<'a> KvRows<'a> {
 }
 
 /// What one `Op::Attention` reads of its compressed segment.
-pub(crate) struct CompRows {
+pub struct CompRows {
     /// Per query row: the compressed keys it attends, ascending — every visible key, less those
     /// the segment's bias sets to `-inf`.
     pub(crate) keys: Vec<Vec<u32>>,
@@ -147,7 +147,7 @@ impl CompRows {
 /// An f16 or f32 cache converts row by row; any other dtype converts its prefix up to the last
 /// kept row, as [`kv_prefix_f32`] does for the raw cache, the slots then naming every row.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn comp_rows(
+pub fn comp_rows(
     pool: &SpinPool,
     rc: &mut Recycler,
     b: &[u8],

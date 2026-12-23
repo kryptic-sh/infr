@@ -52,7 +52,7 @@ pub struct AttnEmu {
 
 impl AttnEmu {
     /// The f32 reference: nothing rounded.
-    pub const F32: AttnEmu = AttnEmu {
+    pub const F32: Self = Self {
         q: Round::None,
         k: Round::None,
         v: Round::None,
@@ -69,7 +69,7 @@ impl AttnEmu {
         precision: Precision,
         rounds: &[(Rounds, &str)],
         kv: &[DType],
-    ) -> Result<AttnEmu, String> {
+    ) -> Result<Self, String> {
         let Precision::Attention {
             q,
             k,
@@ -83,7 +83,7 @@ impl AttnEmu {
         else {
             return Err(format!("an attention op declared {precision:?}"));
         };
-        let emu = |k, v| AttnEmu {
+        let emu = |k, v| Self {
             q,
             k,
             v,
@@ -95,7 +95,7 @@ impl AttnEmu {
         if name == "Mla" {
             // `mla.comp` computes in f32 throughout, so anything else is a declaration this
             // emulation was not written for.
-            let all_f32 = AttnEmu::F32;
+            let all_f32 = Self::F32;
             return if emu(Round::None, Round::None) == all_f32
                 && k == KvRead::Stored
                 && v == KvRead::Stored
@@ -250,7 +250,7 @@ impl AttnEmu {
 }
 
 /// What [`AttnEmu::attend`] reads of one `Op::Attention`.
-pub(crate) struct Geometry<'a> {
+pub struct Geometry<'a> {
     /// `[rows, n_head, head_dim]`.
     pub qs: &'a [f32],
     /// The cache rows, `[cache rows, n_kv, head_dim]`.

@@ -10,7 +10,7 @@ use super::*;
 /// the per-sub-block `(ls−32)` scale folds into the SAME i32 integer epilogue Q6_K uses.
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq4xs<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_iq4xs<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % IQ4XS_QK,
         0,
@@ -194,7 +194,7 @@ pub(super) unsafe fn vec_dot_iq4xs_avx512bw(row: &[u8], q8: &Q8, in_f: usize) ->
 /// `pshufb`) is done ONCE into a flat signed-i8 buffer, then reused across all `m` token
 /// activations — amortising the decode the single-token path would repeat per token.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq4xs_batch<const CAPPED: bool>(
+pub fn vec_dot_iq4xs_batch<const CAPPED: bool>(
     row: &[u8],
     q8s: &[Q8],
     in_f: usize,

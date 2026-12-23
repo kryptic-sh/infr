@@ -14,10 +14,10 @@ mod norm_rope;
 mod recurrent;
 mod sample;
 
-pub(crate) use attention::ATTN_QUERY_BLOCK;
-pub(crate) use linear::blk32_batch;
+pub use attention::ATTN_QUERY_BLOCK;
+pub use linear::blk32_batch;
 #[cfg(target_arch = "x86_64")]
-pub(crate) use linear::q8_0_decodes_once;
+pub use linear::q8_0_decodes_once;
 pub use moe::q4k_expert_repack_available;
 pub use sample::eb_sample_rows;
 

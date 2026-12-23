@@ -6,7 +6,7 @@ use crate::kernels::{Q4K_BYTES, Q4K_D, Q4K_MIN, Q5K_BYTES, Q5K_D, Q5K_MIN, Q6K_B
 use crate::pool::SendPtr;
 #[cfg(target_arch = "x86_64")]
 use crate::quant::Q8;
-pub(crate) use infr_core::config::PackedTile;
+pub use infr_core::config::PackedTile;
 use infr_core::tensor::DType;
 #[cfg(target_arch = "x86_64")]
 use infr_gguf::dequant::{k4, rdf16};
@@ -22,10 +22,10 @@ use std::sync::Arc;
 /// allocator and an mmap hand the same address out again afterwards, so an address key returns a
 /// pack built from a different weight of equal length: plausible numbers, no error. See
 /// `CpuBuffer::uid`.
-pub(crate) type PackKey = (u64, usize, usize);
+pub type PackKey = (u64, usize, usize);
 
 /// `(entries keyed by [`PackKey`], total cached bytes)` — see `repack_cache`'s doc.
-pub(crate) type RepackCacheState = (HashMap<PackKey, Arc<Q4kPack>>, usize);
+pub type RepackCacheState = (HashMap<PackKey, Arc<Q4kPack>>, usize);
 
 /// Insert `pack` under `key` if still absent, then return the *resident* `Arc` — the caller holds
 /// the cache lock. This closes the check-then-insert race in `q4k_pack_for`: the lock drops
@@ -34,7 +34,7 @@ pub(crate) type RepackCacheState = (HashMap<PackKey, Arc<Q4kPack>>, usize);
 /// bytes (against `budget`) and only one entry lands — the loser returns the winner's pack and drops
 /// its own build. Byte accounting happens ONLY on a genuine insert.
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
-pub(crate) fn cache_insert_if_absent<P>(
+pub fn cache_insert_if_absent<P>(
     state: &mut (HashMap<PackKey, Arc<P>>, usize),
     key: PackKey,
     pack: Arc<P>,
@@ -74,7 +74,7 @@ pub(crate) fn cache_insert_if_absent<P>(
 /// `block_q4_Kx8` buffers; we pay it once per cached expert).
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 #[derive(Default)]
-pub(crate) struct Q4kPackGroup {
+pub struct Q4kPackGroup {
     ilv: Vec<u8>, // [nb * 2048]
     // Pair-duplicated sub-block scales in dpbusd lane order (lanes 2i, 2i+1 = row i): the GEMM
     // scales each sub-block's 16-lane accumulator with ONE 512-bit mullo and adds vertically,
@@ -89,7 +89,7 @@ pub(crate) struct Q4kPackGroup {
 /// A whole Q4_K weight bank (e.g. one MoE expert's fused gate_up) packed as full 8-row groups —
 /// `out_f % 8` tail rows are NOT packed (callers run them through the per-row kernel).
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
-pub(crate) struct Q4kPack {
+pub struct Q4kPack {
     pub(crate) groups: Vec<Q4kPackGroup>,
     pub(crate) nb: usize,
 }
@@ -111,7 +111,7 @@ impl Q4kPack {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) unsafe fn q4k_pack(wbytes: &[u8], in_f: usize, out_f: usize) -> Q4kPack {
+pub unsafe fn q4k_pack(wbytes: &[u8], in_f: usize, out_f: usize) -> Q4kPack {
     let nb = in_f / 256;
     let bpr = wbytes.len() / out_f;
     let groups = (0..out_f / 8)
@@ -133,12 +133,7 @@ pub(crate) unsafe fn q4k_pack(wbytes: &[u8], in_f: usize, out_f: usize) -> Q4kPa
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) unsafe fn q4k_pack_group_into(
-    pg: &mut Q4kPackGroup,
-    dt: DType,
-    rows: [&[u8]; 8],
-    nb: usize,
-) {
+pub unsafe fn q4k_pack_group_into(pg: &mut Q4kPackGroup, dt: DType, rows: [&[u8]; 8], nb: usize) {
     use std::arch::x86_64::*;
     const PERM: [usize; 8] = [0, 1, 4, 5, 2, 3, 6, 7];
     let mask_lo = _mm256_set1_epi8(0x0F_u8 as i8);
@@ -235,7 +230,7 @@ pub(crate) unsafe fn q4k_pack_group_into(
 /// those copies from racing is the contract on [`Self::store8`].
 #[cfg(target_arch = "x86_64")]
 #[derive(Clone, Copy)]
-pub(crate) struct GemmOut<'a> {
+pub struct GemmOut<'a> {
     ptr: SendPtr<f32>,
     len: usize,
     o_stride: usize,
@@ -329,7 +324,7 @@ impl<'a> GemmOut<'a> {
 /// blocks pass over it.
 // Only the x86 packed GEMM reads it outside the tests.
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
-pub(crate) fn packed_group_bytes(dt: DType, nb: usize) -> usize {
+pub fn packed_group_bytes(dt: DType, nb: usize) -> usize {
     match dt {
         // ilv, sc16 and msc, then d and dmin.
         DType::Q4K | DType::Q5K => nb * (2048 + 4 * (128 + 64) + 4 * (8 + 8)),
@@ -347,11 +342,11 @@ pub(crate) fn packed_group_bytes(dt: DType, nb: usize) -> usize {
 /// its fifth bit expanded in AVX2) win at every count.
 // The packed GEMM, whose routes read it, is x86-64 only.
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
-pub(crate) const Q6K_PACKED_MIN_TOKENS: usize = 3;
+pub const Q6K_PACKED_MIN_TOKENS: usize = 3;
 
 /// [`Q6K_PACKED_MIN_TOKENS`] by dtype: the packed GEMM's break-even token count (1 = always).
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
-pub(crate) fn packed_min_tokens(dt: DType) -> usize {
+pub fn packed_min_tokens(dt: DType) -> usize {
     match dt {
         DType::Q6K => Q6K_PACKED_MIN_TOKENS,
         _ => 1,
@@ -363,7 +358,7 @@ pub(crate) fn packed_min_tokens(dt: DType) -> usize {
 /// width from one to it. Every [`PackedTile`] must fit (checked below, at compile time). Defined
 /// on every arch because the route tests size their token counts past it, so every tile width
 /// also runs a remainder.
-pub(crate) const MAX_TILE_TOKENS: usize = 8;
+pub const MAX_TILE_TOKENS: usize = 8;
 
 // A `PackedTile` wider than `MAX_TILE_TOKENS` fails the build here, rather than reaching
 // `with_width!`'s unreachable arm at run time.
@@ -377,7 +372,7 @@ const _: () = {
 
 /// The packed GEMM's token tile when `kernels.cpu.packed_tile` is unset (`docs/perf/cpu.md`,
 /// "Packed GEMM token tiles"). A wider tile reads a packed group fewer times per token.
-pub(crate) const DEFAULT_PACKED_TILE: PackedTile = PackedTile::T8;
+pub const DEFAULT_PACKED_TILE: PackedTile = PackedTile::T8;
 
 /// Expands `$f::<W>(args)` for the const width `W` equal to the runtime `$w`, 1 to
 /// [`MAX_TILE_TOKENS`]: one arm per width, so raising that bound means adding arms here.
@@ -514,7 +509,7 @@ unsafe fn q4k_gemm_tiles<const T: usize>(
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) unsafe fn q4k_gemm_group_out(
+pub unsafe fn q4k_gemm_group_out(
     pg: &Q4kPackGroup,
     nb: usize,
     q8s: &[Q8],
@@ -545,7 +540,7 @@ thread_local! {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) unsafe fn q4k_pack_and_gemm_group(
+pub unsafe fn q4k_pack_and_gemm_group(
     dt: DType,
     rows: [&[u8]; 8],
     nb: usize,
@@ -565,7 +560,7 @@ pub(crate) unsafe fn q4k_pack_and_gemm_group(
 /// activation `bsums16` at GEMM time (split as `-16·bsum` per pair lane, integer-exact).
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 #[derive(Default)]
-pub(crate) struct Q6kPackGroup {
+pub struct Q6kPackGroup {
     ilv: Vec<u8>, // [nb * 2048]: [st 0..16][qw 0..2][row-interleaved 64 B], codes BIASED (q+32)
     sc16: Vec<i32>, // [nb * 256]: pair-duplicated int8 scales (lanes 2i, 2i+1 = row i)
     d: Vec<f32>,  // [nb * 8], PERM order
@@ -579,7 +574,7 @@ pub(crate) struct Q6kPackGroup {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) unsafe fn q6k_pack_group_into(pg: &mut Q6kPackGroup, rows: [&[u8]; 8], nb: usize) {
+pub unsafe fn q6k_pack_group_into(pg: &mut Q6kPackGroup, rows: [&[u8]; 8], nb: usize) {
     use std::arch::x86_64::*;
     const PERM: [usize; 8] = [0, 1, 4, 5, 2, 3, 6, 7];
     // Every element below is overwritten, so a resize (not a zero fill) is enough.
@@ -660,7 +655,7 @@ thread_local! {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) unsafe fn q6k_pack_and_gemm_group(
+pub unsafe fn q6k_pack_and_gemm_group(
     rows: [&[u8]; 8],
     nb: usize,
     q8s: &[Q8],
@@ -702,7 +697,7 @@ thread_local! {
 #[target_feature(enable = "avx512bw,avx512vnni")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn pack_and_gemm_groups<'w>(
+pub unsafe fn pack_and_gemm_groups<'w>(
     dt: DType,
     rows: &dyn Fn(usize) -> [&'w [u8]; 8],
     groups: std::ops::Range<usize>,
@@ -864,7 +859,7 @@ unsafe fn q6k_gemm_tiles<const T: usize>(
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) unsafe fn q6k_gemm_group_out(
+pub unsafe fn q6k_gemm_group_out(
     pg: &Q6kPackGroup,
     nb: usize,
     q8s: &[Q8],

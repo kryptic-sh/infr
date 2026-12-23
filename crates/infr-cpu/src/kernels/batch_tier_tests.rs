@@ -41,10 +41,10 @@ impl Host {
     /// Whether this CPU can run the pairing's kernels.
     fn runs_here(self) -> bool {
         match self {
-            Host::Scalar => true,
-            Host::Avx2 => is_x86_feature_detected!("avx2"),
-            Host::Avx512bw => is_x86_feature_detected!("avx512bw"),
-            Host::Vnni => {
+            Self::Scalar => true,
+            Self::Avx2 => is_x86_feature_detected!("avx2"),
+            Self::Avx512bw => is_x86_feature_detected!("avx512bw"),
+            Self::Vnni => {
                 is_x86_feature_detected!("avx512bw") && is_x86_feature_detected!("avx512vnni")
             }
         }

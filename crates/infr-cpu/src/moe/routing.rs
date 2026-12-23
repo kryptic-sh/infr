@@ -16,7 +16,7 @@ use infr_core::tensor::DType;
 /// `Op::MoeFfn` and `Op::MoeRoute` both route on these, so the two cannot select differently.
 /// `tile` is the packed GEMM's token tile for the router weight, where it takes that route.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn router_logits<const CAPPED: bool>(
+pub fn router_logits<const CAPPED: bool>(
     pool: &SpinPool,
     rbytes: &[u8],
     rdt: DType,
@@ -81,7 +81,7 @@ pub(crate) fn router_logits<const CAPPED: bool>(
 /// One row's router probabilities: softmax over all experts (qwen3moe/…) or a per-expert
 /// sigmoid (llama4). Both are monotone in the logit, so the top-`n_used` selection is identical
 /// either way (llama4 selects by raw logits — same set).
-pub(crate) fn router_probs(logits: &[f32], gating: MoeGating) -> Vec<f32> {
+pub fn router_probs(logits: &[f32], gating: MoeGating) -> Vec<f32> {
     match gating {
         MoeGating::Softmax => {
             let maxl = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
@@ -118,7 +118,7 @@ pub(crate) fn router_probs(logits: &[f32], gating: MoeGating) -> Vec<f32> {
 
 /// The score each expert of one row is ranked by: its probability, plus the router bias, with
 /// every expert of a group that lost set to negative infinity.
-pub(crate) fn selection_scores(
+pub fn selection_scores(
     probs: &[f32],
     bias: Option<&[f32]>,
     n_expert_groups: u32,
@@ -182,7 +182,7 @@ pub(crate) fn selection_scores(
 
 /// The `n_used` experts with the highest [`selection_scores`], best first; the lower id first on
 /// an equal score (the sort is stable).
-pub(crate) fn top_experts(scores: &[f32], n_used: usize) -> Vec<usize> {
+pub fn top_experts(scores: &[f32], n_used: usize) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..scores.len()).collect();
     idx.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
     idx.truncate(n_used);

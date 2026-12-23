@@ -36,14 +36,14 @@ pub struct LinearEmu {
 
 impl LinearEmu {
     /// The f32 reference: nothing rounded.
-    pub const F32: LinearEmu = LinearEmu {
+    pub const F32: Self = Self {
         act: ActEmu::None,
         weight: Round::None,
         min: MinSum::None,
     };
 
     /// `precision`, a Linear's declared precision, as an emulation.
-    pub(super) fn from_precision(precision: Precision) -> Result<LinearEmu, String> {
+    pub(super) fn from_precision(precision: Precision) -> Result<Self, String> {
         let Precision::Linear { act, weight, .. } = precision else {
             return Err(format!("a Linear declared {precision:?}"));
         };
@@ -68,7 +68,7 @@ impl LinearEmu {
             Weight::F16 { exact: true } | Weight::Bf16 { exact: true } => Round::None,
             Weight::Fp8 => return Err("FP8 weights are not emulated".into()),
         };
-        Ok(LinearEmu { act, weight, min })
+        Ok(Self { act, weight, min })
     }
 
     /// Whether this leaves a Linear on a weight of `dt` exactly as the reference computes it.
@@ -159,7 +159,7 @@ fn has_block_min(dt: DType) -> bool {
 /// activation row, each 32-element block's minimum times that row's correction in `corr`
 /// ([`LinearEmu::min_corrections`]): a dot over the decoded weight multiplies the minimum by the
 /// decoded activations' sum, and the kernel by the sum it read instead.
-pub(crate) fn add_min_term(dt: DType, wrow: &[u8], in_f: usize, corr: &[f32], out: &mut [f32]) {
+pub fn add_min_term(dt: DType, wrow: &[u8], in_f: usize, corr: &[f32], out: &mut [f32]) {
     let mins = block_mins(dt, wrow, in_f);
     assert_eq!(
         mins.len() * emulate::BLOCK,
@@ -173,12 +173,7 @@ pub(crate) fn add_min_term(dt: DType, wrow: &[u8], in_f: usize, corr: &[f32], ou
 
 /// Rows `p0..p0 + count` of `corr`, [`LinearEmu::min_corrections`] over rows of `in_f`
 /// elements.
-pub(crate) fn corr_rows(
-    corr: &Option<Vec<f32>>,
-    in_f: usize,
-    p0: usize,
-    count: usize,
-) -> Option<&[f32]> {
+pub fn corr_rows(corr: &Option<Vec<f32>>, in_f: usize, p0: usize, count: usize) -> Option<&[f32]> {
     let per = in_f / emulate::BLOCK;
     corr.as_deref().map(|c| &c[p0 * per..(p0 + count) * per])
 }

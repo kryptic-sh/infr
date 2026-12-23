@@ -124,7 +124,7 @@ unsafe fn vec_dot_q32_batch8_ilv_vnni(
 /// 8-row tile dispatcher for the native-32-block dots (Q8_0/Q5_0): the interleaved VNNI kernel
 /// on capable hardware, else 8x the per-row batch kernel.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q32_batch8<const CAPPED: bool>(
+pub fn vec_dot_q32_batch8<const CAPPED: bool>(
     rows: [&[u8]; 8],
     q8s: &[Q8x32],
     in_f: usize,

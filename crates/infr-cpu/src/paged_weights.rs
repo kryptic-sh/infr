@@ -194,7 +194,7 @@ impl CpuBackend {
 /// victim of its pool — a whole weight, and every expert of a bank paged per expert but those
 /// `keep` names for that bank ([`paged::done_keep`]) — so the reads that follow evict what this
 /// graph was the last to need before anything still live.
-pub(crate) fn demote_paged_reads(g: &Graph, bindings: &Bindings, keep: &HashMap<u64, Vec<usize>>) {
+pub fn demote_paged_reads(g: &Graph, bindings: &Bindings, keep: &HashMap<u64, Vec<usize>>) {
     let mut seen = std::collections::HashSet::new();
     for op in &g.ops {
         for id in op.io().0 {

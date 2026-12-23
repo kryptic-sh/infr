@@ -43,7 +43,7 @@ fn tq2_0_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
 /// scales by `d · q8.d[b]` — a single term per super-block, no min/bsum correction (the weights are
 /// already zero-centred). `in_f` must be a multiple of 256.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_tq2_0(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_tq2_0(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % TQ2_0_QK,
         0,
@@ -69,7 +69,7 @@ pub(crate) fn vec_dot_tq2_0(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// — the amortisation the single-token path can't do. Bit-identical accumulation to `vec_dot_tq2_0`
 /// (same 256-block int dot, same `d·q8.d[b]` f32 epilogue), so batch and single agree to the bit.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_tq2_0_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+pub fn vec_dot_tq2_0_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % TQ2_0_QK,
         0,
@@ -166,7 +166,7 @@ fn tq1_0_expand_row<const QK: usize>(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f
 /// scales by `d · q8.d[b]` — a single term per super-block, no min/bsum correction (the weights are
 /// already zero-centred). `in_f` must be a multiple of 256.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_tq1_0(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_tq1_0(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % TQ1_0_QK,
         0,
@@ -192,7 +192,7 @@ pub(crate) fn vec_dot_tq1_0(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// — the amortisation the single-token path can't do. Bit-identical accumulation to `vec_dot_tq1_0`
 /// (same 256-block int dot, same `d·q8.d[b]` f32 epilogue), so batch and single agree to the bit.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_tq1_0_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+pub fn vec_dot_tq1_0_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % TQ1_0_QK,
         0,
@@ -252,7 +252,7 @@ fn vec_dot_i8_blocks_q8x32<const QK: usize>(
 /// the row expanded ONCE (`tq1_0_expand_row::<128>`, `−1` folded in), then
 /// [`vec_dot_i8_blocks_q8x32`]. `in_f` must be a multiple of 128.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_ptq1_0_batch(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
+pub fn vec_dot_ptq1_0_batch(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % PTQ1_0_QK,
         0,
@@ -304,7 +304,7 @@ fn q1_0_expand_row<const QK: usize>(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f3
 /// `ggml_vec_dot_q1_0_q8_0` pairs it with Q8_0: the row expanded ONCE (`q1_0_expand_row`), then
 /// [`vec_dot_i8_blocks_q8x32`]. `in_f` must be a multiple of `QK`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q1_0_batch<const QK: usize>(
+pub fn vec_dot_q1_0_batch<const QK: usize>(
     row: &[u8],
     q8s: &[Q8x32],
     in_f: usize,
@@ -336,7 +336,7 @@ pub(crate) fn vec_dot_q1_0_batch<const QK: usize>(
 /// stride is `2 + QK / 4` bytes (`[f16 d][u8 qs[QK / 4]]`); code `j` is
 /// `(qs[j/4] >> ((j%4)*2)) & 3`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q2_0_batch<const CAPPED: bool, const QK: usize>(
+pub fn vec_dot_q2_0_batch<const CAPPED: bool, const QK: usize>(
     row: &[u8],
     q8s: &[Q8x32],
     in_f: usize,

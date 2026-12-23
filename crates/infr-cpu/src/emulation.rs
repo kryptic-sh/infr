@@ -97,7 +97,7 @@ impl Emulation {
     /// stay as they are, and nothing else is rounded. The reference this builds computes what
     /// production does up to the order of each dot's sum; the CPU backend files no
     /// precision report of its own, so this table is where its int8 path declares itself.
-    pub fn cpu_production_int8() -> Emulation {
+    pub fn cpu_production_int8() -> Self {
         Self::uniform(
             LinearEmu {
                 act: ActEmu::Candidate {
@@ -113,29 +113,29 @@ impl Emulation {
 
     /// Canonical, device-independent emulation table for a data-type profile
     /// ([`DataTypeProfile`]).
-    pub fn for_profile(profile: DataTypeProfile) -> Emulation {
+    pub fn for_profile(profile: DataTypeProfile) -> Self {
         profile.emulation()
     }
 
     /// One emulation for every Linear (and every part of every routed-expert FFN) and one source
     /// rounding for every KV store, whatever graph or phase they are in.
-    pub fn uniform(linear: LinearEmu, kv_source: Round) -> Emulation {
+    pub fn uniform(linear: LinearEmu, kv_source: Round) -> Self {
         Self::uniform_by_part(|_| linear, kv_source)
     }
 
     /// [`Self::uniform`] with each part's emulation `linear(part)`: a dense Linear is
     /// [`Part::Whole`], and a lone router (`Op::MoeRoute`) takes [`Part::Router`] like a
     /// routed-expert FFN's router.
-    pub fn uniform_by_part(linear: impl Fn(Part) -> LinearEmu, kv_source: Round) -> Emulation {
-        Emulation {
+    pub fn uniform_by_part(linear: impl Fn(Part) -> LinearEmu, kv_source: Round) -> Self {
+        Self {
             uniform: Some((PARTS.iter().map(|&p| (p, linear(p))).collect(), kv_source)),
-            ..Emulation::default()
+            ..Self::default()
         }
     }
 
     /// This table with every emulated Linear's dot summed in `order` ([`SumOrder`]).
-    pub fn with_sum_order(self, order: SumOrder) -> Emulation {
-        Emulation {
+    pub fn with_sum_order(self, order: SumOrder) -> Self {
+        Self {
             sum_order: order,
             ..self
         }
@@ -144,8 +144,8 @@ impl Emulation {
     /// A uniform table with every dense Linear computed in `order`, as a table made from a
     /// report computes those whose kernels declared one: each must then take int8 activations
     /// over a weight the int8 arm reads, or its execution is refused.
-    pub fn with_uniform_order(self, order: ReduceOrder) -> Emulation {
-        Emulation {
+    pub fn with_uniform_order(self, order: ReduceOrder) -> Self {
+        Self {
             uniform_order: Some(order),
             ..self
         }
@@ -160,7 +160,7 @@ impl Emulation {
     /// was declared: what the shadow gate's order floor takes its sum orders over. Its
     /// fingerprint differs from that of the table it came from wherever that one computed in an
     /// order.
-    pub fn without_declared_orders(mut self) -> Emulation {
+    pub fn without_declared_orders(mut self) -> Self {
         self.computed.clear();
         self.uniform_order = None;
         self
@@ -172,8 +172,8 @@ impl Emulation {
     }
 
     /// [`Self::uniform`] and the like, with `attention` emulating every attention op.
-    pub fn with_attention(self, attention: AttnEmu) -> Emulation {
-        Emulation {
+    pub fn with_attention(self, attention: AttnEmu) -> Self {
+        Self {
             uniform_attention: Some(attention),
             ..self
         }

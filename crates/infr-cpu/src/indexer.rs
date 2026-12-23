@@ -12,7 +12,7 @@ use crate::pool::SpinPool;
 /// The indexer's key rows, one `head_dim`-wide row per key, read in place when they are f16 and
 /// widened per task: the cache is read once, by the task that scores those keys.
 #[derive(Clone, Copy)]
-pub(crate) enum Keys<'a> {
+pub enum Keys<'a> {
     F16(&'a [half::f16]),
     F32(&'a [f32]),
 }
@@ -50,7 +50,7 @@ fn task_keys(threads: usize, n: usize, rows: usize, n_head: usize, head_dim: usi
 /// built in `buf`'s storage, so a caller that hands back the previous op's score buffer (the
 /// executor's `Recycler`) does not map a fresh `rows × keys` allocation per op.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn score<const CAPPED: bool>(
+pub fn score<const CAPPED: bool>(
     pool: &SpinPool,
     buf: Vec<f32>,
     q: &[f32],
@@ -141,7 +141,7 @@ pub(crate) fn score<const CAPPED: bool>(
 /// ascending)` orders them. That rank is total, so the result is the one [`select_top_k_scan`]
 /// gives. A NaN has no rank in it, so a row with one is handed to that scan, which defines what
 /// a NaN score does.
-pub(crate) fn select_top_k(sc: &[f32], slots: &mut [f32]) {
+pub fn select_top_k(sc: &[f32], slots: &mut [f32]) {
     if sc.iter().any(|s| s.is_nan()) {
         return select_top_k_scan(sc, slots);
     }
@@ -179,7 +179,7 @@ pub(crate) fn select_top_k(sc: &[f32], slots: &mut [f32]) {
 /// index order, that no later untaken key beats strictly. Ties therefore go to the lower index,
 /// and a NaN score that becomes the running best is never beaten (no comparison with it is true),
 /// so it takes the slot.
-pub(crate) fn select_top_k_scan(sc: &[f32], slots: &mut [f32]) {
+pub fn select_top_k_scan(sc: &[f32], slots: &mut [f32]) {
     let hi = sc.len();
     let n = hi + slots.len();
     let mut taken = vec![false; n];

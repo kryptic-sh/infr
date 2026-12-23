@@ -10,7 +10,7 @@ use super::*;
 /// codebook weight is signed i8 and the activation is int8 → Q8_0's `abs(w)`/`sign(w)·a` maddubs
 /// trick. No `bsum` term (no offset). Dispatches vnni → avx2 → scalar.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq4nl_32_batch<const CAPPED: bool>(
+pub fn vec_dot_iq4nl_32_batch<const CAPPED: bool>(
     row: &[u8],
     q8s: &[Q8x32],
     in_f: usize,
@@ -224,7 +224,7 @@ pub(super) fn vec_dot_iq4nl_32_batch_scalar(
 /// `d·as·Σ(KV[code_i]·qa_i)` form, and the accumulation order — matches IQ4_NL. Dispatches vnni →
 /// avx2 → scalar.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_mxfp4_32_batch<const CAPPED: bool>(
+pub fn vec_dot_mxfp4_32_batch<const CAPPED: bool>(
     row: &[u8],
     q8s: &[Q8x32],
     in_f: usize,
@@ -441,7 +441,7 @@ pub(super) fn vec_dot_mxfp4_32_batch_scalar(
 /// 16-element signed int dot, one f32 multiply, summed over the 4 sub-blocks (no offset/min term).
 /// `in_f` must be a multiple of 64. Dispatches vnni → avx2 → scalar.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_nvfp4_batch<const CAPPED: bool>(
+pub fn vec_dot_nvfp4_batch<const CAPPED: bool>(
     row: &[u8],
     q8s: &[Q8x32],
     in_f: usize,

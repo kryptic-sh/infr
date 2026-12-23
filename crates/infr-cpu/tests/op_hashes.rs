@@ -20,6 +20,7 @@
 //! The ceiling is process-wide, so the cases run one after another in one test.
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use infr_core::backend::{Backend, Bindings, BufferUsage};
@@ -1887,7 +1888,7 @@ fn every_op_gives_its_one_hash_at_every_tier_and_thread_count() {
         }
         pooled_cases += pooled as usize;
         let h = seen.unwrap();
-        table.push_str(&format!("    ({:?}, {h:#018x}),\n", case.name));
+        writeln!(table, "    ({:?}, {h:#018x}),", case.name).expect("String write");
         if !bless {
             match EXPECTED.iter().find(|(n, _)| *n == case.name) {
                 Some(&(_, want)) if want == h => {}

@@ -11,7 +11,7 @@ use super::*;
 /// identical to [`vec_dot_q5_0_32_batch`] (per `dequant_block`'s Q5_1 case). Reuses the same `Q8x32`
 /// activation unchanged; `iprod` is the identical `maddubs/dpbusd` unsigned·signed dot.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q5_1_32_batch<const CAPPED: bool>(
+pub fn vec_dot_q5_1_32_batch<const CAPPED: bool>(
     row: &[u8],
     q8s: &[Q8x32],
     in_f: usize,

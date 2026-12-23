@@ -59,7 +59,7 @@ pub(super) fn iq2s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
 /// and zero-centred. Same per-sub-block→super-block accumulation shape as `vec_dot_iq4xs`, minus the
 /// SIMD dot (the grid gather is inherently scalar). `in_f` must be a multiple of 256.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq2s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_iq2s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % IQ2S_QK,
         0,
@@ -90,7 +90,7 @@ pub(crate) fn vec_dot_iq2s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// token activations — the amortisation the single-token path can't do. Bit-identical accumulation
 /// to `vec_dot_iq2s` (same group order, same f32 epilogue), so batch and single agree to the bit.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq2s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+pub fn vec_dot_iq2s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % IQ2S_QK,
         0,
@@ -178,7 +178,7 @@ pub(super) fn iq2xxs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) 
 /// signed and zero-centred. Same per-group→super-block accumulation shape as `vec_dot_iq2s` (the
 /// grid gather is inherently scalar). `in_f` must be a multiple of 256.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq2xxs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_iq2xxs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % IQ2XXS_QK,
         0,
@@ -209,7 +209,7 @@ pub(crate) fn vec_dot_iq2xxs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// token activations — the amortisation the single-token path can't do. Bit-identical accumulation
 /// to `vec_dot_iq2xxs` (same group order, same f32 epilogue), so batch and single agree to the bit.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq2xxs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+pub fn vec_dot_iq2xxs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % IQ2XXS_QK,
         0,
@@ -299,7 +299,7 @@ pub(super) fn iq1s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>, Ve
 /// folded into the i8 grid. ONE multiply by the super-block activation scale `q8.d[b]` per 256.
 /// `in_f` must be a multiple of 256.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq1s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_iq1s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % IQ1S_QK,
         0,
@@ -332,7 +332,7 @@ pub(crate) fn vec_dot_iq1s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// amortisation the single-token path can't do. Bit-identical accumulation to `vec_dot_iq1s` (same
 /// group order, same `iprod`/`asum` split, same f32 epilogue), so batch and single agree to the bit.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq1s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+pub fn vec_dot_iq1s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % IQ1S_QK,
         0,
@@ -466,7 +466,7 @@ pub(super) fn iq1m_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>, Ve
 /// folded into the i8 grid. ONE multiply by the super-block activation scale `q8.d[b]` per 256.
 /// Bit-identical accumulation to `vec_dot_iq1s`. `in_f` must be a multiple of 256.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq1m(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_iq1m(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % IQ1M_QK,
         0,
@@ -499,7 +499,7 @@ pub(crate) fn vec_dot_iq1m(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// amortisation the single-token path can't do. Bit-identical accumulation to `vec_dot_iq1m` (same
 /// group order, same `iprod`/`asum` split, same f32 epilogue), so batch and single agree to the bit.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq1m_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+pub fn vec_dot_iq1m_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % IQ1M_QK,
         0,
@@ -591,7 +591,7 @@ pub(super) fn iq2xs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
 /// signed and zero-centred. Same per-group→super-block accumulation shape as `vec_dot_iq2s` (the
 /// grid gather is inherently scalar). `in_f` must be a multiple of 256.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq2xs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_iq2xs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % IQ2XS_QK,
         0,
@@ -622,7 +622,7 @@ pub(crate) fn vec_dot_iq2xs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// token activations — the amortisation the single-token path can't do. Bit-identical accumulation
 /// to `vec_dot_iq2xs` (same group order, same f32 epilogue), so batch and single agree to the bit.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq2xs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+pub fn vec_dot_iq2xs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % IQ2XS_QK,
         0,
@@ -729,7 +729,7 @@ pub(super) fn iq3s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
 /// super-block activation scale `q8.d[b]`. No offset/min/bsum term — grid weights are already signed
 /// and zero-centred. Identical accumulation shape to `vec_dot_iq2s`. `in_f` must be a multiple of 256.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq3s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_iq3s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % IQ3S_QK,
         0,
@@ -760,7 +760,7 @@ pub(crate) fn vec_dot_iq3s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// token activations — the amortisation the single-token path can't do. Bit-identical accumulation
 /// to `vec_dot_iq3s` (same group order, same f32 epilogue), so batch and single agree to the bit.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq3s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+pub fn vec_dot_iq3s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % IQ3S_QK,
         0,
@@ -856,7 +856,7 @@ pub(super) fn iq3xxs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) 
 /// super-block activation scale `q8.d[b]`. No offset/min/bsum term — grid weights are already signed
 /// and zero-centred. Identical accumulation shape to `vec_dot_iq3s`. `in_f` must be a multiple of 256.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq3xxs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_iq3xxs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % IQ3XXS_QK,
         0,
@@ -887,7 +887,7 @@ pub(crate) fn vec_dot_iq3xxs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// token activations — the amortisation the single-token path can't do. Bit-identical accumulation
 /// to `vec_dot_iq3xxs` (same group order, same f32 epilogue), so batch and single agree to the bit.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq3xxs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+pub fn vec_dot_iq3xxs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % IQ3XXS_QK,
         0,

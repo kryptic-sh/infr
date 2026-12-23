@@ -4,7 +4,7 @@ use super::*;
 use infr_core::graph::CompSegment;
 
 /// Query rows one `Op::Attention` task runs for one head; see the dispatch there.
-pub(crate) const ATTN_QUERY_BLOCK: usize = 16;
+pub const ATTN_QUERY_BLOCK: usize = 16;
 
 /// Keys one `dot_n` call of [`Attend`] scores: it overlaps their FMA chains, and each value is
 /// bit-identical to a lone `dot`.

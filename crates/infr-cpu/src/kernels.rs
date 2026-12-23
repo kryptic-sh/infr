@@ -66,9 +66,9 @@ const Q5_1_BYTES: usize = block_layout(DType::Q5_1).1;
 const Q5_1_D: usize = scale_offset(DType::Q5_1, ScaleRole::D);
 const Q5_1_MIN: usize = scale_offset(DType::Q5_1, ScaleRole::Min);
 
-pub(crate) const Q8_0_QK: usize = block_layout(DType::Q8_0).0;
-pub(crate) const Q8_0_BYTES: usize = block_layout(DType::Q8_0).1;
-pub(crate) const Q8_0_D: usize = scale_offset(DType::Q8_0, ScaleRole::D);
+pub const Q8_0_QK: usize = block_layout(DType::Q8_0).0;
+pub const Q8_0_BYTES: usize = block_layout(DType::Q8_0).1;
+pub const Q8_0_D: usize = scale_offset(DType::Q8_0, ScaleRole::D);
 
 const Q2K_QK: usize = block_layout(DType::Q2K).0;
 const Q2K_BYTES: usize = block_layout(DType::Q2K).1;
@@ -80,18 +80,18 @@ const Q3K_BYTES: usize = block_layout(DType::Q3K).1;
 const Q3K_D: usize = scale_offset(DType::Q3K, ScaleRole::D);
 
 const Q4K_QK: usize = block_layout(DType::Q4K).0;
-pub(crate) const Q4K_BYTES: usize = block_layout(DType::Q4K).1;
-pub(crate) const Q4K_D: usize = scale_offset(DType::Q4K, ScaleRole::D);
-pub(crate) const Q4K_MIN: usize = scale_offset(DType::Q4K, ScaleRole::Min);
+pub const Q4K_BYTES: usize = block_layout(DType::Q4K).1;
+pub const Q4K_D: usize = scale_offset(DType::Q4K, ScaleRole::D);
+pub const Q4K_MIN: usize = scale_offset(DType::Q4K, ScaleRole::Min);
 
 const Q5K_QK: usize = block_layout(DType::Q5K).0;
-pub(crate) const Q5K_BYTES: usize = block_layout(DType::Q5K).1;
-pub(crate) const Q5K_D: usize = scale_offset(DType::Q5K, ScaleRole::D);
-pub(crate) const Q5K_MIN: usize = scale_offset(DType::Q5K, ScaleRole::Min);
+pub const Q5K_BYTES: usize = block_layout(DType::Q5K).1;
+pub const Q5K_D: usize = scale_offset(DType::Q5K, ScaleRole::D);
+pub const Q5K_MIN: usize = scale_offset(DType::Q5K, ScaleRole::Min);
 
 const Q6K_QK: usize = block_layout(DType::Q6K).0;
-pub(crate) const Q6K_BYTES: usize = block_layout(DType::Q6K).1;
-pub(crate) const Q6K_D: usize = scale_offset(DType::Q6K, ScaleRole::D);
+pub const Q6K_BYTES: usize = block_layout(DType::Q6K).1;
+pub const Q6K_D: usize = scale_offset(DType::Q6K, ScaleRole::D);
 
 const IQ1S_QK: usize = block_layout(DType::Iq1S).0;
 const IQ1S_BYTES: usize = block_layout(DType::Iq1S).1;
@@ -141,16 +141,16 @@ const PTQ1_0_QK: usize = block_layout(DType::Ptq1_0).0;
 const PTQ1_0_BYTES: usize = block_layout(DType::Ptq1_0).1;
 
 // `exec::linear` picks the Q2_0 and Q1_0 codecs' instantiations by these.
-pub(crate) const Q2_0_QK: usize = block_layout(DType::Q2_0).0;
+pub const Q2_0_QK: usize = block_layout(DType::Q2_0).0;
 const Q2_0_BYTES: usize = block_layout(DType::Q2_0).1;
 
-pub(crate) const PQ2_0_QK: usize = block_layout(DType::Pq2_0).0;
+pub const PQ2_0_QK: usize = block_layout(DType::Pq2_0).0;
 const PQ2_0_BYTES: usize = block_layout(DType::Pq2_0).1;
 
-pub(crate) const Q1_0_QK: usize = block_layout(DType::Q1_0).0;
+pub const Q1_0_QK: usize = block_layout(DType::Q1_0).0;
 const Q1_0_BYTES: usize = block_layout(DType::Q1_0).1;
 
-pub(crate) const PQ1_0_QK: usize = block_layout(DType::Pq1_0).0;
+pub const PQ1_0_QK: usize = block_layout(DType::Pq1_0).0;
 const PQ1_0_BYTES: usize = block_layout(DType::Pq1_0).1;
 
 const MXFP4_QK: usize = block_layout(DType::Mxfp4).0;
@@ -329,7 +329,7 @@ fn assert_q8_batch_bounds(op: &str, q8s: &[Q8], nb: usize, need_bsums16: bool, o
 
 /// The one-row kernel of every weight dtype whose activations production quantizes to [`Q8`]:
 /// `Σ weight·x` over the dense codes alone. [`vec_dot_hi`] is the sparse part's share.
-pub(crate) fn vec_dot_q8_any<const CAPPED: bool>(
+pub fn vec_dot_q8_any<const CAPPED: bool>(
     dt: infr_core::tensor::DType,
     row: &[u8],
     q8: &Q8,
@@ -360,7 +360,7 @@ pub(crate) fn vec_dot_q8_any<const CAPPED: bool>(
 /// The gated-FFN activation, applied in place to every gate value of `xs`: SiLU, GELU's tanh
 /// form (`gelu_pytorch_tanh`: `0.5 g (1 + tanh(√(2/π)·(g + 0.044715 g³)))`) or sigmoid, through
 /// `infr_core::math`'s slice functions.
-pub(crate) fn act_slice(act: Activation, xs: &mut [f32]) {
+pub fn act_slice(act: Activation, xs: &mut [f32]) {
     match act {
         Activation::Silu => math::silu_slice(xs),
         Activation::Gelu => math::gelu_tanh_slice(xs),
@@ -375,7 +375,7 @@ pub(crate) fn act_slice(act: Activation, xs: &mut [f32]) {
 /// whole row, and each result is multiplied by its (clamped) up: per element the same binary32
 /// operations as the scalar expression, so the same bits.
 #[inline]
-pub(crate) fn gated_act_row(
+pub fn gated_act_row(
     act: Activation,
     clamp: Option<f32>,
     out: &mut [f32],
@@ -422,23 +422,23 @@ mod q5k;
 mod q6k;
 mod q8_0;
 #[cfg(target_arch = "x86_64")]
-pub(crate) mod rows;
+pub mod rows;
 mod ternary;
-pub(crate) use block32::*;
-pub(crate) use dots::*;
-pub(crate) use fp4::*;
+pub use block32::*;
+pub use dots::*;
+pub use fp4::*;
 #[cfg(test)]
-pub(crate) use hi::vec_dot_hi_reference;
-pub(crate) use hi::{vec_dot_hi, HiBatch};
-pub(crate) use iq4xs::*;
-pub(crate) use iquant::*;
-pub(crate) use q2k::*;
-pub(crate) use q3k::*;
-pub(crate) use q4k::*;
-pub(crate) use q5k::*;
-pub(crate) use q6k::*;
-pub(crate) use q8_0::*;
-pub(crate) use ternary::*;
+pub use hi::vec_dot_hi_reference;
+pub use hi::{vec_dot_hi, HiBatch};
+pub use iq4xs::*;
+pub use iquant::*;
+pub use q2k::*;
+pub use q3k::*;
+pub use q4k::*;
+pub use q5k::*;
+pub use q6k::*;
+pub use q8_0::*;
+pub use ternary::*;
 
 #[cfg(all(test, target_arch = "x86_64"))]
 mod batch_tier_tests;

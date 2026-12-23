@@ -19,14 +19,14 @@ const DECODE_ROWS_MAX: usize = 128;
 
 /// A prefill batch kernel on the native-32-block activation ([`Q8x32`]): `kernel(row, q8s, in_f,
 /// out)` writes `out[r]` for each `q8s[r]`.
-pub(crate) type Blk32Batch = fn(&[u8], &[Q8x32], usize, &mut [f32]);
+pub type Blk32Batch = fn(&[u8], &[Q8x32], usize, &mut [f32]);
 
 /// The [`Q8x32`]-activation batch kernel an `Op::Linear` of `dt` over `in_f` inputs takes, at one
 /// row and at several, or `None` when it takes the 256-superblock [`Q8`] or a float route: the
 /// native-32-block formats (64-block for Q2_0, PQ1_0 and NVFP4, 128-block for PQ2_0, PTQ1_0 and
 /// Q1_0, whose blocks span several activation blocks) on an `in_f` of whole blocks, and Q8_0 where
 /// [`q8_0_needs_blk32`].
-pub(crate) fn blk32_batch<const CAPPED: bool>(dt: DType, in_f: usize) -> Option<Blk32Batch> {
+pub fn blk32_batch<const CAPPED: bool>(dt: DType, in_f: usize) -> Option<Blk32Batch> {
     // Whole weight blocks of `dt`: each kernel below drops a partial one.
     let whole = in_f.is_multiple_of(block_layout(dt).0);
     Some(match dt {
@@ -133,7 +133,7 @@ fn per_row_blocks(
 /// more. At AVX-512 it lost at both prompt sizes on a Ryzen 5 7600, so it keeps the batch
 /// kernel's fixed schedule there. The figures are in `docs/perf/cpu.md`.
 #[cfg(target_arch = "x86_64")]
-pub(crate) fn q8_0_decodes_once<const CAPPED: bool>() -> bool {
+pub fn q8_0_decodes_once<const CAPPED: bool>() -> bool {
     !simd::avx512::<CAPPED>()
 }
 

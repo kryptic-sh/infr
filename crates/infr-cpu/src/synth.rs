@@ -4,7 +4,7 @@ use infr_core::tensor::DType;
 
 /// Every weight format whose activations take the 256-element quantizer (`quantize_q8`), and
 /// so can meet a sparse part (`Q8::hi`).
-pub(crate) const Q8_DTYPES: [DType; 16] = [
+pub const Q8_DTYPES: [DType; 16] = [
     DType::Q4K,
     DType::Q6K,
     DType::Q8_0,
@@ -26,7 +26,7 @@ pub(crate) const Q8_DTYPES: [DType; 16] = [
 /// `rows` weight rows of `in_f` in format `dt`: LCG payloads (every code pattern), each
 /// block's scales the format's own magnitudes times `scales[k]`, `k` cycling through the
 /// list block by block (`(b * 5 + b / 7) % len`) so neighbouring blocks differ.
-pub(crate) fn synth_weights(
+pub fn synth_weights(
     dt: DType,
     rows: usize,
     in_f: usize,
@@ -54,7 +54,7 @@ pub(crate) fn synth_weights(
 /// and opposite in one 8-element group; two far apart, whose second needs a second part; one
 /// so large that its scale times an f16 maximum overflows. `in_f` is a multiple of 256 of
 /// at least 512.
-pub(crate) fn spike_patterns(in_f: usize) -> Vec<Vec<(usize, f32)>> {
+pub fn spike_patterns(in_f: usize) -> Vec<Vec<(usize, f32)>> {
     let last = in_f - 256;
     vec![
         vec![(5, 400.0)],
@@ -78,7 +78,7 @@ pub(crate) fn spike_patterns(in_f: usize) -> Vec<Vec<(usize, f32)>> {
 
 /// Activation row `r` of `in_f`: ordinary values of magnitude under 1.6 with
 /// [`spike_patterns`]' pattern `r % len` placed over them.
-pub(crate) fn spiky_row(r: usize, in_f: usize) -> Vec<f32> {
+pub fn spiky_row(r: usize, in_f: usize) -> Vec<f32> {
     let pats = spike_patterns(in_f);
     let mut x: Vec<f32> = (0..in_f)
         .map(|i| (((i * 29 + r * 13) % 97) as f32 - 48.0) / 31.0)
@@ -90,13 +90,7 @@ pub(crate) fn spiky_row(r: usize, in_f: usize) -> Vec<f32> {
 }
 /// Deterministic quant weight bytes with every block's f16 scale(s) at `d_offs` set to small
 /// finite values (random bits there would be NaN/inf half the time).
-pub(crate) fn det_quant_rows(
-    rows: usize,
-    nb: usize,
-    blk: usize,
-    d_offs: &[usize],
-    seed: u64,
-) -> Vec<u8> {
+pub fn det_quant_rows(rows: usize, nb: usize, blk: usize, d_offs: &[usize], seed: u64) -> Vec<u8> {
     let mut rng = rngr::XorShift64::new(seed.wrapping_mul(rngr::GOLDEN_GAMMA) | 1);
     let mut w: Vec<u8> = (0..rows * nb * blk).map(|_| rng.next_u64() as u8).collect();
     for (k, b) in w.chunks_mut(blk).enumerate() {

@@ -5,7 +5,7 @@ use super::*;
 /// Hands out a process-unique [`CpuBuffer::uid`]. Monotonic and never reused, which is the whole
 /// point: an address IS reused (a freed buffer's allocation, or a fresh mmap landing where the
 /// previous model's was), so a cache keyed on one can hand back another weight's data.
-pub(crate) fn next_buffer_uid() -> u64 {
+pub fn next_buffer_uid() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
@@ -24,7 +24,7 @@ pub struct CpuBuffer {
     pub(crate) store: CpuStore,
 }
 
-pub(crate) enum CpuStore {
+pub enum CpuStore {
     /// Locked through [`lock_bytes`], never `lock().unwrap()`.
     Owned(Mutex<Vec<u8>>),
     Mapped(TensorBytes),
@@ -47,7 +47,7 @@ pub(crate) enum CpuStore {
 
 /// A uniform read view over any storage (a `MutexGuard` for owned, the slice for mapped, a pin for
 /// paged); all deref to `[u8]`.
-pub(crate) enum CpuRead<'a> {
+pub enum CpuRead<'a> {
     Owned(std::sync::MutexGuard<'a, Vec<u8>>),
     Mapped(&'a TensorBytes),
     /// Holds the block resident for as long as the view lives.
@@ -55,7 +55,7 @@ pub(crate) enum CpuRead<'a> {
 }
 
 /// One expert bank as `Op::MoeFfn` reads it: expert `e`'s bytes through [`Bank::expert`].
-pub(crate) enum Bank<'a> {
+pub enum Bank<'a> {
     /// Held as one view — mapped, owned, or paged whole — of `n_expert` slices `stride` bytes
     /// apart.
     Whole { bytes: CpuRead<'a>, stride: usize },
@@ -166,7 +166,7 @@ impl Buffer for CpuBuffer {
     }
 }
 
-pub(crate) fn cpu_buf(b: &dyn Buffer) -> &CpuBuffer {
+pub fn cpu_buf(b: &dyn Buffer) -> &CpuBuffer {
     b.as_any()
         .downcast_ref::<CpuBuffer>()
         .expect("cpu backend: buffer is not a CpuBuffer (mixed backends?)")
@@ -176,7 +176,7 @@ pub(crate) fn cpu_buf(b: &dyn Buffer) -> &CpuBuffer {
 /// keeps `held` locked while it locks those. The second lock would deadlock on the first, with no
 /// message: an owned buffer is a `std` mutex, which is not reentrant. Mapped and paged buffers
 /// take no lock, so they are not compared.
-pub(crate) fn check_relock(
+pub fn check_relock(
     op: &str,
     held: (&str, &dyn Buffer),
     others: &[(&str, Option<&dyn Buffer>)],
@@ -205,11 +205,7 @@ pub(crate) fn check_relock(
 ///
 /// # Panics
 /// Naming the op and both operands, when two of them are the same owned buffer.
-pub(crate) fn refuse_relock(
-    op: &str,
-    held: (&str, &dyn Buffer),
-    others: &[(&str, Option<&dyn Buffer>)],
-) {
+pub fn refuse_relock(op: &str, held: (&str, &dyn Buffer), others: &[(&str, Option<&dyn Buffer>)]) {
     if let Err(msg) = check_relock(op, held, others) {
         panic!("{msg}");
     }

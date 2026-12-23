@@ -34,7 +34,7 @@ fn two_scales(form: Form) -> bool {
 
 /// One int8 Linear's arithmetic: its kernels' declared order and the quantizer ahead of them.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Int8Arm {
+pub struct Int8Arm {
     lanes: Lanes,
     form: Form,
     block_sum: BlockSum,
@@ -45,7 +45,7 @@ pub(crate) struct Int8Arm {
 impl Int8Arm {
     /// The arm of a Linear emulated as `linear` whose kernels declared `order`, or why they do not
     /// go together: the modelled kernels read the plain quantizer's f16 scales and sums.
-    pub(super) fn new(order: ReduceOrder, linear: LinearEmu) -> Result<Int8Arm, String> {
+    pub(super) fn new(order: ReduceOrder, linear: LinearEmu) -> Result<Self, String> {
         let ReduceOrder::Int8Lanes {
             order,
             form,
@@ -62,7 +62,7 @@ impl Int8Arm {
         {
             return Err(format!("an int8 order over the {quant:?} quantizer"));
         }
-        Ok(Int8Arm {
+        Ok(Self {
             lanes: order.lanes,
             form,
             block_sum,

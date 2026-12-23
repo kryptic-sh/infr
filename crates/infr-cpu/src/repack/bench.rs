@@ -22,6 +22,7 @@
 #[cfg(test)]
 use super::*;
 use crate::quant::{quantize_q8, Q8};
+use std::fmt::Write as _;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
@@ -79,7 +80,7 @@ impl Case {
                 quantize_q8(&x)
             })
             .collect();
-        Case {
+        Self {
             q6,
             nb,
             q4k,
@@ -229,10 +230,10 @@ fn packed_gemm_time_by_reduction_length() {
         "fmt", "nb", "group KiB", "+tile KiB"
     );
     for t in TILES {
-        head += &format!(" {:>8}", format!("tile {t}"));
+        write!(head, " {:>8}", format!("tile {t}")).expect("String write");
     }
     for t in &TILES[1..] {
-        head += &format!(" {:>7}", format!("{t}/{}", TILES[0]));
+        write!(head, " {:>7}", format!("{t}/{}", TILES[0])).expect("String write");
     }
     println!("{PREFIX} {head}");
     for (c, case) in cases.iter().enumerate() {
@@ -253,10 +254,10 @@ fn packed_gemm_time_by_reduction_length() {
             with_tile as f64 / 1024.0,
         );
         for m in &med {
-            line += &format!(" {m:>8.3}");
+            write!(line, " {m:>8.3}").expect("String write");
         }
         for m in &med[1..] {
-            line += &format!(" {:>7.3}", m / med[0]);
+            write!(line, " {:>7.3}", m / med[0]).expect("String write");
         }
         println!("{PREFIX} {line}");
     }

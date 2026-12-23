@@ -418,7 +418,7 @@ fn first_token_spikes_keep_the_rest_of_their_block() {
             spikes
                 .iter()
                 .find(|s| s.0 == i)
-                .map_or(uniform(0x5eed, i) * 0.5, |s| s.1)
+                .map_or_else(|| uniform(0x5eed, i) * 0.5, |s| s.1)
         })
         .collect();
     let rows: Vec<Vec<f32>> = std::iter::once(row0.clone())

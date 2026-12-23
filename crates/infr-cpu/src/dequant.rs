@@ -6,7 +6,7 @@ use crate::kernels::{Q8_0_BYTES, Q8_0_D, Q8_0_QK};
 /// Reinterpret raw buffer bytes as `f32` values per `dtype` (dequantizing quant/f16/bf16, widening
 /// integer position tensors). The universal "read a tensor's value on the host".
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn bytes_to_f32(bytes: &[u8], dtype: DType) -> Vec<f32> {
+pub fn bytes_to_f32(bytes: &[u8], dtype: DType) -> Vec<f32> {
     // Decoded per element, never cast: a weight slice of the GGUF mapping is only as aligned as the
     // file's `general.alignment`, which may be below 4.
     match dtype {
@@ -31,7 +31,7 @@ pub(crate) fn bytes_to_f32(bytes: &[u8], dtype: DType) -> Vec<f32> {
 /// backend's minimum size: a block format holds nothing in it, and the decode would refuse it as
 /// a partial block. A plain dtype reads it as whole elements, which the write-back of an empty
 /// input copies out again.
-pub(crate) fn tensor_slice<'a>(buf: &'a [u8], desc: &infr_core::tensor::TensorDesc) -> &'a [u8] {
+pub fn tensor_slice<'a>(buf: &'a [u8], desc: &infr_core::tensor::TensorDesc) -> &'a [u8] {
     if desc.numel() == 0 && desc.dtype.dense_bytes(0).is_none() {
         &[]
     } else {
@@ -42,7 +42,7 @@ pub(crate) fn tensor_slice<'a>(buf: &'a [u8], desc: &infr_core::tensor::TensorDe
 /// An F32 weight row as `f32`s: borrowed in place when it is 4-aligned (the hot path — every
 /// real GGUF's alignment is a multiple of 4), copied through [`bytes_to_f32`] when the file's
 /// `general.alignment` left it misaligned, where a cast would panic.
-pub(crate) fn f32_row(row: &[u8]) -> std::borrow::Cow<'_, [f32]> {
+pub fn f32_row(row: &[u8]) -> std::borrow::Cow<'_, [f32]> {
     match bytemuck::try_cast_slice(row) {
         Ok(w) => std::borrow::Cow::Borrowed(w),
         Err(_) => std::borrow::Cow::Owned(bytes_to_f32(row, DType::F32)),
@@ -57,7 +57,7 @@ pub(crate) fn f32_row(row: &[u8]) -> std::borrow::Cow<'_, [f32]> {
 /// the cost of a decode step. Every dtype `WriteKv` can produce is covered; anything else is read
 /// as plain f32.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn dequant_cache_prefix(b: &[u8], dtype: DType, need: usize) -> Vec<f32> {
+pub fn dequant_cache_prefix(b: &[u8], dtype: DType, need: usize) -> Vec<f32> {
     match dtype {
         DType::F16 => bytemuck::cast_slice::<u8, u16>(b)[..need]
             .iter()
@@ -77,7 +77,7 @@ pub(crate) fn dequant_cache_prefix(b: &[u8], dtype: DType, need: usize) -> Vec<f
 
 /// Dequantize the first `need` elements of a Q8_0-block buffer (34 B / 32 elems, y = d*q).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn dequant_prefix_q8_0(bytes: &[u8], need: usize) -> Vec<f32> {
+pub fn dequant_prefix_q8_0(bytes: &[u8], need: usize) -> Vec<f32> {
     let mut out = Vec::with_capacity(need);
     for b in 0..need.div_ceil(Q8_0_QK) {
         let off = b * Q8_0_BYTES + Q8_0_D;

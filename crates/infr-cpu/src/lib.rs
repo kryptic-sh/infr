@@ -28,6 +28,7 @@ pub mod turbo;
 mod dequant_row;
 pub mod emulation;
 mod exec;
+pub use exec::q4k_expert_repack_available;
 mod kernels;
 mod moe;
 mod quant;
@@ -906,26 +907,6 @@ impl CpuBackend {
         false
     }
 
-    /// Note a staged `Op::MoeFfn` GEMM task's [`moe::expert_gemm_range`] result: the route it
-    /// ran cache blocked on, or [`moe::ExpertRoute::Fixed`] where it did not.
-    #[inline]
-    fn note_expert_task(&self, route: moe::ExpertRoute) {
-        if route == moe::ExpertRoute::Fixed {
-            return;
-        }
-        self.moe_blocked_tasks
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        #[cfg(test)]
-        {
-            *self
-                .moe_blocked_routes
-                .lock()
-                .unwrap()
-                .entry(route)
-                .or_default() += 1;
-        }
-    }
-
     /// Wrap a zero-copy GGUF mmap view as a read-only weight buffer (no allocation, no `memcpy`).
     pub fn map_weight(&self, bytes: TensorBytes) -> Box<dyn Buffer> {
         Box::new(CpuBuffer::mapped_buf(bytes))
@@ -1245,23 +1226,6 @@ pub(crate) fn f32_row(row: &[u8]) -> std::borrow::Cow<'_, [f32]> {
     match bytemuck::try_cast_slice(row) {
         Ok(w) => std::borrow::Cow::Borrowed(w),
         Err(_) => std::borrow::Cow::Owned(bytes_to_f32(row, DType::F32)),
-    }
-}
-
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-/// Whether this CPU takes the fused Q4_K expert path whose packs fill the repack cache
-/// (`kernels.cpu.repack_mb`): the VNNI GEMM, which needs the AVX-512 VNNI tier (under the
-/// `kernels.cpu.max_tier` ceiling the backends built so far set). A model with a fused Q4_K
-/// gate_up bank can then hold up to that budget in packs on top of its weights, which the seam
-/// prices when it sizes a host weight arena.
-pub fn q4k_expert_repack_available() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        simd::vnni::<true>()
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        false
     }
 }
 

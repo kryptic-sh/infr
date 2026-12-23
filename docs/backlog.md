@@ -7147,25 +7147,31 @@ Also still true, and by construction: a block is the finest granularity
 available. `denoise_block` runs a whole canvas to completion, so a cancelled DG
 turn stops at a block boundary, not immediately.
 
-### B30 — the GGUF weight mmap trusts the file, and cannot enforce it
+### B30 — the GGUF weight mmap trusts the file, and cannot enforce it on Unix
 
-**Tag:** PR#90 · **Open, windows-9060xt:** Windows can refuse the writer. Opened
-without `FILE_SHARE_WRITE`, a file can't be opened for writing while the handle
-lives (not the mapping: handle and mapping need one owning type that
-`TensorBytes` shares). Measured on NTFS 2026-12-23: `std::fs::rename` over such
-a file still works, so `infr pull` does. A writer's mapping whose handle is
-already closed is untested. Unix can only detect.
-
-`Gguf::open` maps the model file and hands out `&[u8]` slices into it for the
-mapping's whole life. Nothing stops another process writing or truncating that
-file: a write mutates memory Rust believes is frozen, and a truncation turns a
-resident page into `SIGBUS` on next touch. That invariant is stated on `open`
-and remains **UNENFORCED** — `infr_gguf::watch::WeightWatch` notices the breach,
-it does not prevent it. Statting the HELD DESCRIPTOR rather than the path is the
-load-bearing choice and `a_rename_into_place_is_not_a_change` pins it:
-`infr pull` renames into place, which leaves a live mapping on the old inode
+**Tag:** PR#90 · **Open on Unix.** `Gguf::open` maps the model file and hands
+out `&[u8]` slices into it for the mapping's whole life. On Unix nothing stops
+another process writing or truncating that file: a write mutates memory Rust
+believes is frozen, and a truncation turns a resident page into `SIGBUS` on next
+touch. That invariant is stated on `open` and remains **UNENFORCED** there, as
+`memmap2`'s contract has it — `infr_gguf::watch::WeightWatch` notices the
+breach, it does not prevent it. Statting the HELD DESCRIPTOR rather than the
+path is the load-bearing choice and `a_rename_into_place_is_not_a_change` pins
+it: `infr pull` renames into place, which leaves a live mapping on the old inode
 perfectly intact, so a path-stat would cry wolf on the one file-replacing
 operation infr itself performs.
+
+On Windows the handle behind each mapping leaves out write sharing, so no
+program can open the file for writing while it lives, and a writable mapping
+made before infr's open refuses that open, its handles closed or not (on NTFS;
+other filesystems are not checked). One limit there:
+
+- Replacing a model in use takes the fallback of `commit_file`
+  (`crates/infr-plat/src/persist.rs`): the plain move is refused, so it renames
+  and then reopens the new file for writing to flush it. A process that maps the
+  new file between the two, as a second infr loading it does, makes that reopen
+  fail, and `infr pull` then reports a failure although the new file is in
+  place. A load that meets the writing handle is refused.
 
 **Known boundaries of the detection, none worth closing on current evidence:**
 
@@ -7187,11 +7193,6 @@ operation infr itself performs.
   inodes — a missed detection, never a false one. Closing it means exposing a
   `WeightWatch` built from the loaded model (e.g. a `SeamModel` method) and
   threading it through each of those paths in `infr-cli`.
-- **The Windows side of the shared descriptors has only run in CI.** Every
-  reader handle is `infr_plat::fileio::reopen_for_reads` of the mapped
-  descriptor (`ReOpenFile` on Windows, a file object of its own per handle).
-  Whether NTFS shows another handle a writer's mtime change before that writer
-  closes its handle is unknown.
 - **mtime resolution is coarser than it looks.** In the 2026-11-25 red runs a
   file written, renamed over the original and stamped within a few milliseconds
   on this box's filesystem carried the SAME mtime as the file it replaced, so a

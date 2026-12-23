@@ -22,7 +22,8 @@
 //! `IO_FANOUT` positioned reads (see `read_pieces`). This is what puts the tier's reader on
 //! even footing with the mapping it replaces, whose faults the kernel already issues in parallel.
 //!
-//! The file can also change under a live run. A mapping makes that a `SIGBUS` or silently
+//! The file can also change under a live run, where nothing holds its writers off (Unix; the
+//! loader's open keeps them out on Windows). A mapping makes that a `SIGBUS` or silently
 //! different bytes; explicit reads make it detectable. So the reader is built from the very
 //! descriptors the mapping was made from ([`ShardHandle`]), never by re-opening the path, and every
 //! [`BlockIo::read_block`] re-`fstat`s each shard it touched against the [`FileStamp`] taken when

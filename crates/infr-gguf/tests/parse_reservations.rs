@@ -92,13 +92,15 @@ fn push_gguf_str(buf: &mut Vec<u8>, s: &str) {
     buf.extend_from_slice(s.as_bytes());
 }
 
-fn write_padded_temp(header: &[u8]) -> tempfile::NamedTempFile {
+/// The fixture with no handle left open on it: Windows refuses to open a model that somebody
+/// still holds open for writing.
+fn write_padded_temp(header: &[u8]) -> tempfile::TempPath {
     let mut f =
         infr_plat::test_support::retry_denied(tempfile::NamedTempFile::new).expect("tempfile");
     f.write_all(header).expect("write header");
     f.flush().expect("flush");
     f.as_file().set_len(FILE_LEN).expect("set_len");
-    f
+    f.into_temp_path()
 }
 
 /// Every up-front `with_capacity` driven by a GGUF header count (`tensor_count`, `kv_count`, or
@@ -153,9 +155,9 @@ fn header_counts_do_not_amplify_reservations() {
     let arr_file = write_padded_temp(&arr_hdr);
 
     for (label, path, elem0_offset) in [
-        ("huge tensor_count", tensor_file.path(), tensor_hdr.len()),
-        ("huge kv_count", kv_file.path(), kv_hdr.len()),
-        ("large string array", arr_file.path(), arr_hdr.len()),
+        ("huge tensor_count", &*tensor_file, tensor_hdr.len()),
+        ("huge kv_count", &*kv_file, kv_hdr.len()),
+        ("large string array", &*arr_file, arr_hdr.len()),
     ] {
         let (res, peak) = measure_peak(|| Gguf::open(path).map(|_| ()));
         let Err(Error::Malformed { what: msg, .. }) = res else {

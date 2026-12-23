@@ -16,6 +16,7 @@ pub mod exl3;
 mod file;
 mod hf;
 mod layout;
+mod mapping;
 mod reader;
 pub use hf::layout as hf_layout;
 pub use hf::Exl3Weight;
@@ -131,20 +132,24 @@ impl Gguf {
     ///
     /// The file is memory-mapped; no tensor bytes are copied into RAM.
     ///
-    /// UNENFORCED INVARIANT: nothing else may write to or truncate the file while this `Mmap` is
-    /// live. A file-backed mapping is not immutable memory — another process editing the file
-    /// mutates the bytes under the `&[u8]` slices `tensor_bytes` hands out, which is a data race
-    /// on memory Rust believes is frozen. On Unix, truncating it also turns the next touch of a
-    /// lost page into `SIGBUS`; Windows refuses the truncation while the mapping is live. The
-    /// `SAFETY` note in `map_file` says what limits this. [`watch::WeightWatch`] notices a change
-    /// where its callers check it; it prevents none.
+    /// Nothing else may write to or truncate the file while its mapping is live. A file-backed
+    /// mapping is not immutable memory — another process editing the file mutates the bytes under
+    /// the `&[u8]` slices `tensor_bytes` hands out, which is a data race on memory Rust believes
+    /// is frozen.
     ///
-    /// No prevention is in use. An advisory lock binds only writers that ask for one, and `cp`
-    /// over the file does not. A share mode that leaves out writing would refuse writers, on
-    /// Windows only; the file is opened sharing it. A private anonymous copy does close the hole,
-    /// but it turns evictable page cache into memory the OS can only swap, so a model that nearly
-    /// fills RAM stops being runnable. `docs/internals/disk-streaming.md` has the lock and the
-    /// copy.
+    /// On Windows each file is opened without write sharing: no program can open it for writing
+    /// while the model, a [`TensorBytes`] of it or a [`watch::WeightWatch::for_model`] watch of it
+    /// lives, and the open fails while a program already has it open so. It fails over a writable
+    /// mapping too, one whose handles are closed included (on NTFS; other filesystems are not
+    /// checked). Renaming a new file over it still works.
+    ///
+    /// UNENFORCED INVARIANT on Unix: nothing holds a writer off, and a truncation also turns the
+    /// next touch of a lost page into `SIGBUS`. The `SAFETY` note in `map_file` says what limits
+    /// this. [`watch::WeightWatch`] notices a change where its callers check it; it prevents none.
+    /// An advisory lock binds only writers that ask for one, and `cp` over the file does not. A
+    /// private anonymous copy does close the hole, but it turns evictable page cache into memory
+    /// the OS can only swap, so a model that nearly fills RAM stops being runnable.
+    /// `docs/internals/disk-streaming.md` has the lock and the copy.
     ///
     /// # Shard sets
     /// A model written by llama.cpp's `gguf-split` is N files, each a complete GGUF carrying part

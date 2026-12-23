@@ -274,6 +274,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **On Windows no program can open a model's weight files for writing while infr
+  has them open**, so a tool that rewrites a model in place is refused until
+  infr lets go. Renaming a new file over one, as `infr pull` does, still works.
+  A file another program already holds open or mapped for writing, or does not
+  share for reading, now fails to load, and the error says so and names it.
+  Linux and macOS behave as before.
 - **A model that fails to load names the file once, and its message no longer
   starts with `loader: `.** The name stands in front, except that
   `unsupported: ` precedes it and a failed read of a streamed weight names the

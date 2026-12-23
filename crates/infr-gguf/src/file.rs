@@ -5,6 +5,7 @@ use crate::{
     layout::{
         block_layout, check_tensor_layout, checked_numel, checked_tensor_nbytes, ggml_type_to_dtype,
     },
+    mapping::open_weights,
     reader::{gguf_type_name, Reader, RESERVE_MAX_ENTRIES},
     Error, Gguf, Result, ShardParts,
 };
@@ -42,19 +43,21 @@ const MAX_TENSOR_DIMS: usize = 4;
 /// Open, stamp and map one model file whole, read-only: the step every file a [`Gguf`] is built
 /// from goes through, whatever its format (a GGUF, or a shard of a safetensors directory).
 ///
-/// UNENFORCED INVARIANT: the file is not modified while the returned `Mmap` is live — see
+/// The file must not be modified while the returned `Mmap` is live. On Windows the open
+/// ([`open_weights`]) holds writers off; on Unix the invariant is UNENFORCED — see
 /// [`Gguf::open`].
 pub fn map_file(path: &Path) -> Result<(File, FileStamp, Mmap)> {
-    let file = File::open(path).map_err(Error::io(path))?;
+    let file = open_weights(path).map_err(Error::io(path))?;
     // Stamped BEFORE mapping, so any write that lands after it — including one between here
     // and the map — moves the stamp and is caught by whoever checks it later.
     let stamp = FileStamp::of(&file).map_err(Error::io(path))?;
-    // SAFETY: NOT guaranteed. `Mmap::map` requires that the file is not modified while it is
-    // mapped. On Unix no code can hold another process to that. Windows can refuse writers
-    // through the share mode of the open, which this one does not ask for. A write changes
-    // bytes under the `&[u8]`s handed out from the mapping, which is undefined behaviour (in
-    // practice, wrong output). On Unix a truncation can also fault the process with `SIGBUS`
-    // when it touches a lost page; Windows refuses to truncate a file while it is mapped. What
+    // SAFETY: `Mmap::map` requires that the file is not modified while it is mapped. On Windows
+    // `open_weights` shares no writing, so no handle can write or truncate the file while the
+    // mapping lives, and a writable mapping made earlier refuses the open even with its handles
+    // closed (on NTFS; other filesystems are not checked). On Unix it is NOT guaranteed: no code
+    // can hold another process to it. A write there changes bytes under the `&[u8]`s handed out
+    // from the mapping, which is undefined behaviour (in practice, wrong output), and a
+    // truncation can also fault the process with `SIGBUS` when it touches a lost page. What
     // limits it: `infr pull` renames a finished download into place, which leaves a mapping on
     // the old file, and `watch::WeightWatch` reports a changed length or modification time where
     // its callers check it. That is best-effort detection, not prevention.

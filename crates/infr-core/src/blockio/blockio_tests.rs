@@ -126,8 +126,9 @@ fn reading_past_the_end_errors() {
     );
 }
 
-/// A file opened and stamped the way `infr_gguf::Gguf::open` opens each file it maps, so a
-/// test can hand [`FileBlockIo::from_handles`] the same thing the loader does.
+/// A file opened and stamped as `infr_gguf::Gguf::open` does each file it maps, so a test can
+/// hand [`FileBlockIo::from_handles`] what the loader does. Unlike the loader's, this open holds
+/// no writer off on Windows, so a test can rewrite the file under it.
 struct Mapped {
     file: File,
     path: std::path::PathBuf,

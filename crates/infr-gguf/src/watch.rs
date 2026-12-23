@@ -1,19 +1,19 @@
 //! Detects a weight file changing underneath a live mapping.
 //!
 //! [`Gguf::open`](crate::Gguf::open) maps the model and hands out `&[u8]` slices into it for the
-//! mapping's whole life, on an invariant it does not enforce: nothing may write to or truncate that
-//! file while the mapping lives. An in-place write mutates memory Rust believes is frozen; on Unix
-//! a truncation turns the next touch of a lost page into `SIGBUS`, and Windows refuses it. On Unix
-//! neither is preventable from inside this process — an advisory lock binds only writers that ask
-//! for one, and the realistic writer (`cp new.gguf live.gguf`, which opens the destination
-//! `O_TRUNC`) asks for nothing. Windows can refuse writers through the share mode of the open,
-//! which the mapping's open does not ask for.
+//! mapping's whole life: nothing may write to or truncate that file while the mapping lives. An
+//! in-place write mutates memory Rust believes is frozen, and a truncation turns the next touch of
+//! a lost page into `SIGBUS`. Windows refuses both, since the mapping's open shares no writing. On
+//! Unix neither is preventable from inside this process — an advisory lock binds only writers that
+//! ask for one, and the realistic writer (`cp new.gguf live.gguf`, which opens the destination
+//! `O_TRUNC`) asks for nothing.
 //!
-//! So this does not prevent. It NOTICES, and turns a corrupted mapping from silent wrong output
-//! into a named error at the next check. Callers choose where to check: reads between two checks,
-//! those of work already running included, go on over the changed bytes. That is the whole claim —
-//! see `docs/backlog.md` B30 for what the detection misses, and `docs/internals/disk-streaming.md`
-//! §1.2 and §3.5 for why the lock and the copy were each rejected.
+//! So on Unix this does not prevent. It NOTICES, and turns a corrupted mapping from silent wrong
+//! output into a named error at the next check. Callers choose where to check: reads between two
+//! checks, those of work already running included, go on over the changed bytes. That is the whole
+//! claim — see `docs/backlog.md` B30 for what the detection misses, and
+//! `docs/internals/disk-streaming.md` §1.2 and §3.5 for why the lock and the copy were each
+//! rejected.
 //!
 //! **It watches an inode, not a name.** [`WeightWatch::check`] re-`fstat`s a held descriptor
 //! rather than re-`stat`ing the path, and the distinction is the design:
@@ -81,6 +81,9 @@ impl WeightWatch {
     /// took when it mapped them ([`crate::Gguf::shard_handles`]). So this watches exactly the
     /// files the mapping reads, a `gguf-split` set whole, and a change that landed between the
     /// load and this call already shows on the first [`Self::check`].
+    ///
+    /// On Windows its duplicates of those descriptors share the model's open, so the watch alone
+    /// keeps writers out of the files, after `model` is dropped too.
     ///
     /// # Errors
     /// [`Error::Io`] when one of the model's descriptors cannot be duplicated.

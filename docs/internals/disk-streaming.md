@@ -275,12 +275,10 @@ pub struct BlockExtent { pub offset: u64, pub len: usize }
 pub struct BlockDesc { pub id: BlockId, pub extents: Vec<BlockExtent>, pub nbytes: usize }
 ```
 
-`TensorInfo` already carries `offset`/`nbytes` and `Gguf` knows
-`data_region_start`, so the extents are derivable — but `Gguf` keeps only the
-`Mmap`, not the path or the `File` (`Gguf::open` drops the descriptor). So
-`infr-gguf` must **gain** a retained path (or `File`) plus an accessor returning
-`(absolute_offset, len)` for a named tensor. Single file only: `Gguf::open` maps
-one file, and sharded-GGUF support is deferred (§7).
+`TensorInfo` carries `offset`/`nbytes`, and `Gguf::tensor_file_range` returns
+`(absolute_offset, len)` for a named tensor, the files of a `gguf-split` set
+addressed end to end. `Gguf` keeps each file's `Mmap`, the `File` it was made
+from and its path, which `Gguf::shard_handles` hands to a second reader.
 
 **Blocks that cannot be re-read from the file.** The seam rewrites some tensors
 at load — the qwen2 NEOX q/k row permute, the BitNet `I2S` → f16 dequant — and
@@ -413,12 +411,14 @@ what we also hold in our arena, which on a model far larger than RAM halves
 effective DRAM. `posix_fadvise(DONTNEED)` / `F_NOCACHE` is the phase-5 lever,
 gated on the phase-0 counters.
 
-**The file can change under us.** `Gguf::open` documents this as an unenforced
-invariant and `infr_gguf::watch::WeightWatch` only detects it at CLI/request
-checkpoints (backlog B30). Runtime re-reading makes it worse than it is with a
-mapping: a truncate gives short reads and a rewrite gives silently different
-bytes mid-generation. Handling: `FileBlockIo` records `(len, mtime)` from the
-descriptor the model was mapped from and, after **every block read**,
+**The file can change under us.** On Windows the handle behind a mapping leaves
+out write sharing, so no program can open the file for writing while the model
+holds it. On Unix nothing prevents it: `Gguf::open` documents an unenforced
+invariant and `infr_gguf::watch::WeightWatch` only detects a change at
+CLI/request checkpoints (backlog B30). Runtime re-reading makes it worse than it
+is with a mapping: a truncate gives short reads and a rewrite gives silently
+different bytes mid-generation. Handling: `FileBlockIo` records `(len, mtime)`
+from the descriptor the model was mapped from and, after **every block read**,
 re-`fstat`s each shard that read touched (`FileStamp`, once per shard per read
 in the usual case: a piece repeating the previous piece's shard is not checked
 again), failing the read by name on a change. That is one syscall per shard per

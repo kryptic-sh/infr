@@ -50,7 +50,7 @@ fn push_gguf_str(buf: &mut Vec<u8>, s: &str) {
 /// Build a minimal valid GGUF v3 file in memory: 2 metadata KVs
 /// (`test.block_count` = UINT32 30, `general.architecture` = STRING "diffusion-gemma")
 /// and 1 tensor (`tensor0`, F32, shape [4], 16 bytes of zeros).
-fn build_fixture() -> Vec<u8> {
+pub fn build_fixture() -> Vec<u8> {
     let mut b: Vec<u8> = Vec::new();
 
     // header
@@ -89,12 +89,71 @@ fn build_fixture() -> Vec<u8> {
 
 // ── helper: write fixture to a named temp file ────────────────────────────
 
-fn write_temp_gguf(bytes: &[u8]) -> tempfile::NamedTempFile {
+/// A fixture file with no handle left open on it, deleted on drop. Windows refuses to open a model
+/// that somebody still holds open for writing.
+pub struct TempFile(tempfile::TempPath);
+
+impl TempFile {
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+pub fn write_temp_gguf(bytes: &[u8]) -> TempFile {
     let mut f =
         infr_plat::test_support::retry_denied(tempfile::NamedTempFile::new).expect("tempfile");
     f.write_all(bytes).expect("write fixture");
     f.flush().expect("flush");
-    f
+    TempFile(f.into_temp_path())
+}
+
+/// Closing the helper's handle keeps the delete on drop, of a file that has been mapped too.
+#[test]
+fn a_fixture_file_is_deleted_on_drop() {
+    let path;
+    {
+        let tmp = write_temp_gguf(&build_fixture());
+        let _gguf = Gguf::open(tmp.path()).expect("open fixture");
+        path = tmp.path().to_path_buf();
+        assert!(path.exists());
+    }
+    assert!(!path.exists(), "{} was left behind", path.display());
+}
+
+/// Move `path`'s modification time well clear of the original and change nothing else: a test
+/// writes fast enough to land in the same mtime tick on a coarse filesystem. Windows is asked for
+/// the right to set attributes alone, which the share mode of a mapped model does not refuse.
+fn bump_mtime(path: &Path) {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+        options.access_mode(FILE_WRITE_ATTRIBUTES);
+    }
+    #[cfg(not(windows))]
+    options.write(true);
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    options
+        .open(path)
+        .expect("open to set the time")
+        .set_times(std::fs::FileTimes::new().set_modified(later))
+        .expect("bump mtime");
+}
+
+/// Windows refuses a new writer of a model that is open (`ERROR_SHARING_VIOLATION`), a truncation
+/// included.
+#[cfg(windows)]
+pub fn assert_writer_refused(path: &Path) {
+    let e = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .expect_err("a writer of an open model must be refused");
+    assert_eq!(
+        e.raw_os_error(),
+        Some(crate::mapping::ERROR_SHARING_VIOLATION),
+        "{e}"
+    );
 }
 
 // ── offline fixture test ──────────────────────────────────────────────────
@@ -1286,7 +1345,7 @@ fn write_shard_set(shards: &[Vec<u8>]) -> (tempfile::TempDir, Vec<std::path::Pat
 }
 
 /// The ordinary two-shard set: `a`/`b` in shard 1, `c` in shard 2, all with distinct values.
-fn two_shard_fixture() -> (tempfile::TempDir, Vec<std::path::PathBuf>) {
+pub fn two_shard_fixture() -> (tempfile::TempDir, Vec<std::path::PathBuf>) {
     write_shard_set(&[
         build_split_shard(0, 2, 3, &[("a", &[1.0, 2.0, 3.0, 4.0]), ("b", &[5.0, 6.0])]),
         build_split_shard(1, 2, 3, &[("c", &[7.0, 8.0, 9.0])]),
@@ -1458,7 +1517,7 @@ fn the_reader_and_the_watch_follow_the_mapping_through_a_rename() {
 /// The errors Windows answers a rename over an open or mapped file with: access denied (which
 /// std reports as `PermissionDenied`), a sharing violation, or a user-mapped section.
 fn is_windows_refusal(e: &std::io::Error) -> bool {
-    const ERROR_SHARING_VIOLATION: i32 = 32;
+    use crate::mapping::ERROR_SHARING_VIOLATION;
     const ERROR_USER_MAPPED_FILE: i32 = 1224;
     e.kind() == std::io::ErrorKind::PermissionDenied
         || matches!(
@@ -1493,24 +1552,27 @@ fn opening_a_later_shard_loads_the_whole_model() {
 }
 
 /// A watch built from the model compares against the stamp the MAPPING took, so a shard
-/// rewritten in place between the load and the watch is reported on the first check. A watch
-/// that stamped the file afresh would record the rewritten file as the baseline and vouch for
-/// a mapping that is already serving other bytes.
+/// changed between the load and the watch is reported on the first check. A watch that stamped
+/// the file afresh would record the changed file as the baseline and vouch for a mapping that
+/// may already be serving other bytes. Windows refuses to rewrite an open model, so there the
+/// change is the modification time alone.
 #[test]
 fn the_watch_compares_against_the_mapping_s_stamp() {
     let (_dir, paths) = two_shard_fixture();
     let gguf = Gguf::open(&paths[0]).expect("open shard 1");
 
-    let other = build_split_shard(1, 2, 3, &[("c", &[70.0, 80.0, 90.0])]);
-    let f = std::fs::OpenOptions::new()
-        .write(true)
-        .open(&paths[1])
-        .unwrap();
-    (&f).write_all(&other).unwrap();
-    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-    f.set_times(std::fs::FileTimes::new().set_modified(later))
-        .unwrap();
-    drop(f);
+    #[cfg(windows)]
+    assert_writer_refused(&paths[1]);
+    #[cfg(not(windows))]
+    {
+        let other = build_split_shard(1, 2, 3, &[("c", &[70.0, 80.0, 90.0])]);
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&paths[1])
+            .unwrap();
+        (&f).write_all(&other).unwrap();
+    }
+    bump_mtime(&paths[1]);
 
     let watch = crate::watch::WeightWatch::for_model(&gguf).expect("watch the set");
     let err = watch
@@ -1524,14 +1586,24 @@ fn the_watch_compares_against_the_mapping_s_stamp() {
 }
 
 /// The weight watch covers every shard of a split model, not only the one the user named: a
-/// truncated shard 2 is reported even when the watch was opened by shard 1's path.
+/// changed shard 2 is reported even when the watch was opened by shard 1's path. The change is a
+/// truncation, which Windows refuses while the watch holds the file; there it is the modification
+/// time.
 #[test]
 fn the_weight_watch_covers_every_shard() {
     let (_dir, paths) = two_shard_fixture();
     let watch = crate::watch::WeightWatch::open_model(&paths[0]).expect("watch the set");
     watch.check().expect("an untouched set is clean");
 
+    #[cfg(windows)]
+    {
+        // The model `open_model` mapped is gone: the watch alone refuses the writer.
+        assert_writer_refused(&paths[1]);
+        bump_mtime(&paths[1]);
+    }
+    #[cfg(not(windows))]
     let len = std::fs::metadata(&paths[1]).unwrap().len();
+    #[cfg(not(windows))]
     std::fs::OpenOptions::new()
         .write(true)
         .open(&paths[1])
@@ -1541,12 +1613,18 @@ fn the_weight_watch_covers_every_shard() {
 
     let err = watch
         .check()
-        .expect_err("a truncated shard 2 must be reported");
+        .expect_err("a changed shard 2 must be reported");
     let msg = err.to_string();
     assert!(
         msg.contains("00002-of-00002"),
         "the error must name shard 2: {msg}"
     );
+    #[cfg(windows)]
+    assert!(
+        msg.contains("modification time moved, size unchanged"),
+        "{msg}"
+    );
+    #[cfg(not(windows))]
     assert!(msg.contains(&format!("{len} -> {}", len / 2)), "{msg}");
 }
 

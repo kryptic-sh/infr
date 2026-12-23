@@ -188,6 +188,18 @@ fn a_single_file_directory_loads_under_gguf_names() {
     assert_eq!(g.shard_handles().len(), 1);
 }
 
+#[cfg(windows)]
+#[test]
+fn every_weight_file_of_a_directory_refuses_a_writer() {
+    let d = sharded();
+    let g = Gguf::open(d.path()).unwrap();
+    let handles = g.shard_handles();
+    assert_eq!(handles.len(), 2);
+    for h in handles {
+        crate::tests::assert_writer_refused(h.path);
+    }
+}
+
 #[test]
 fn a_tied_head_is_left_out_as_transformers_ignores_it() {
     let d = single(true);

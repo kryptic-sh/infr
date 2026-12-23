@@ -473,6 +473,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Speculative decoding on Metal no longer panics on the request after one whose
   draft session failed to open.
+- A safetensors tensor shape is limited to 8 dimensions, as GGUF tensors are
+  limited in theirs.
 - A split GGUF model drops each later shard's metadata once its position is
   checked, so the metadata held while loading no longer grows with the number of
   shards.

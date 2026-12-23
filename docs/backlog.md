@@ -14249,10 +14249,6 @@ A review of `crates/infr-gguf` (2026-12-21, read only, nothing run) found no
 real bug; the parser bounds counts, offsets, alignment, layout and block sizes,
 and its block table matches ggml and the Prism fork. Left open:
 
-- **Hardening: the Hugging Face path does not cap tensor dimensions.**
-  `safetensors::parse_entry` and `hf::open_dir` accept any rank; the GGUF path
-  refuses more than `MAX_TENSOR_DIMS`. Nothing downstream was found to assume 4
-  or fewer.
 - **Diagnostics:** a big-endian GGUF fails the version check in `read_header` as
   "GGUF version 50331648"; gguf.cpp checks `(version & 0xFFFF) == 0` and names
   the endianness mismatch.

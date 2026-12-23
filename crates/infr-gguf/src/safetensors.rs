@@ -16,6 +16,11 @@ use serde_json::Value;
 /// length from making us parse (or allocate for) gigabytes of JSON.
 pub const MAX_HEADER_LEN: u64 = 100_000_000;
 
+/// Upper bound on a tensor's number of dimensions. The format sets none; this leaves headroom over
+/// the convolution weights of vision towers, which have the highest rank among the models infr
+/// loads.
+const MAX_TENSOR_DIMS: usize = 8;
+
 /// The key holding the file's free-form string metadata rather than a tensor.
 const METADATA_KEY: &str = "__metadata__";
 
@@ -179,10 +184,17 @@ fn parse_entry(name: String, entry: Value) -> Result<StTensor> {
         .and_then(Value::as_str)
         .ok_or_else(|| bad("missing or non-string dtype"))?;
     let (dtype, elem) = dtype_of(dtype_name, &name)?;
-    let shape = fields
+    let dims = fields
         .get("shape")
         .and_then(Value::as_array)
-        .ok_or_else(|| bad("missing or non-array shape"))?
+        .ok_or_else(|| bad("missing or non-array shape"))?;
+    if dims.len() > MAX_TENSOR_DIMS {
+        return Err(bad(&format!(
+            "shape has {} dimensions (max {MAX_TENSOR_DIMS})",
+            dims.len()
+        )));
+    }
+    let shape = dims
         .iter()
         .map(|d| {
             d.as_u64()
@@ -343,6 +355,22 @@ pub mod tests {
             ));
             assert!(e.contains("overflows"), "{shape}: {e}");
         }
+    }
+
+    #[test]
+    fn a_shape_with_more_dimensions_than_the_limit_is_refused() {
+        let entry = |n: usize| {
+            let shape = vec!["1"; n].join(",");
+            file(
+                &format!(r#"{{"t":{{"dtype":"F32","shape":[{shape}],"data_offsets":[0,4]}}}}"#),
+                &[0; 4],
+            )
+        };
+        let h = parse_header(&entry(MAX_TENSOR_DIMS)).unwrap();
+        assert_eq!(h.tensors[0].shape.len(), MAX_TENSOR_DIMS);
+        let e = err(&entry(MAX_TENSOR_DIMS + 1));
+        let want = format!("{} dimensions (max {MAX_TENSOR_DIMS})", MAX_TENSOR_DIMS + 1);
+        assert!(e.contains(&want), "{e}");
     }
 
     #[test]

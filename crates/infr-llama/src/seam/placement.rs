@@ -85,16 +85,16 @@ pub(crate) fn dense_act_reserve_at(cfg: &Config, want_ctx: usize, ubatch: usize)
     // `dn_*` internals the runner's graph declares, all f32 and all `batch`-wide, so the two lists
     // can be read side by side: qkv + conv out (conv channels each), z (d_inner), q + k (key dim
     // each), v + out (value dim each), beta + alpha (one per v-head).
-    // Plus its attention out-gate pair (`qg` + `gate_a`), which every arch declares but only this
-    // one makes big: qwen35 interleaves q and gate in one projection, so `qg` is DOUBLE the q
-    // width and the umbrella's n_embd term no longer covers the three of them.
+    // Plus its attention's `qg`, which every arch declares but only this one reads: qwen35
+    // interleaves q and gate in one projection, so `qg` is DOUBLE the q width and the
+    // umbrella's n_embd term does not cover it.
     let deltanet = if cfg.qwen35 {
         4 * (2 * cfg.q35_conv_channels()
             + cfg.ssm_d_inner
             + 2 * cfg.q35_num_k_heads() * cfg.q35_head_k_dim()
             + 2 * cfg.q35_num_v_heads() * cfg.q35_head_v_dim()
             + 2 * cfg.q35_num_v_heads())
-            + 12 * cfg.n_head * cfg.max_head_dim()
+            + 8 * cfg.n_head * cfg.max_head_dim()
     } else {
         0
     };

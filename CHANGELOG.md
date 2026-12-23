@@ -414,6 +414,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Every graph allocated a query-wide f32 tensor that nothing read.** It is
+  gone, which frees 8 MiB for Qwen3.5-0.8B at 1024-row prefill chunks, and
+  qwen35's activation reserve no longer counts it, which can change an
+  auto-sized context.
 - **The Metal backend produced wrong results for runs of several rows, such as
   prefill, through an F16, BF16 or F32 weight of some row widths.** The
   cooperative `linear_*_cmm` kernels need a width that is a multiple of 32 and

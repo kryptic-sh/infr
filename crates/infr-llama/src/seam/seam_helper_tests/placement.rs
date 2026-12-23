@@ -502,6 +502,32 @@ fn act_reserve_caps_the_score_tile_at_one_binding() {
     assert_eq!(shallow, pad(rows * (per_row + 4 * 16 * 32_768)) + row);
 }
 
+/// qwen35 adds to the reserve its DeltaNet scratch and the attention's `qg`, an f32 q and an f32
+/// gate per head; with no SSM dims only `qg` is left.
+#[test]
+fn act_reserve_prices_qg_for_qwen35() {
+    let bare = Config {
+        n_head: 16,
+        head_dim: 256,
+        n_embd: 2048,
+        n_ff: 12288,
+        vocab: 32_000,
+        ..Default::default()
+    };
+    let qwen35 = Config {
+        qwen35: true,
+        ..bare.clone()
+    };
+    let (ctx, ubatch) = (4096usize, 1024usize);
+    let rows: u64 = 1024;
+    let qg = rows * 2 * 16 * 256 * 4;
+    assert_eq!(
+        super::dense_act_reserve_at(&qwen35, ctx, ubatch)
+            - super::dense_act_reserve_at(&bare, ctx, ubatch),
+        qg * super::ACT_RESERVE_PAD.0 / super::ACT_RESERVE_PAD.1
+    );
+}
+
 /// The ladder is ONE list. Both readers — `vulkan_moe_binder`'s residency /
 /// streaming sweeps and `kv_fit_ctx_for` — call [`super::ubatch_candidates`], so a rung added
 /// or removed cannot reach one and miss the other. This pins its shape, including the two

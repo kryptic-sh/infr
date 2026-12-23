@@ -254,15 +254,16 @@ had desktop interference: over the five clean rounds it lost 0.65% at pp512, B
 lower in all five, and gained 4.9% at pp2048.
 
 **So Q8_0 takes the decode-once route below AVX-512 only** (`q8_0_decodes_once`
-in `crates/infr-cpu/src/lib.rs`). At AVX2 it lost 0.65% at pp512 on the i7-1355U
-and gained 4.9% at pp2048 there, and 3.9% and 6.5% on the 9950X3D held to AVX2.
-By plan 21's rule (a gain and no loss) that was first declined, then accepted by
-the owner (2026-11-30): the small loss is on short prompts, and deep prefill,
-where it gains, is where speed matters more. At AVX-512 it lost at both sizes on
-the 7600, so there Llama runs `main`'s kernels and schedule, with the same bits,
-through the refactored `Q8_0Rows::batch` (which adds the activation length
-checks); the 9950X3D's default-tier Llama row above describes the decode-once
-build, not the shipped one. The AVX-512 question is `backlog.md` § B236.
+in `crates/infr-cpu/src/exec/linear.rs`). At AVX2 it lost 0.65% at pp512 on the
+i7-1355U and gained 4.9% at pp2048 there, and 3.9% and 6.5% on the 9950X3D held
+to AVX2. By plan 21's rule (a gain and no loss) that was first declined, then
+accepted by the owner (2026-11-30): the small loss is on short prompts, and deep
+prefill, where it gains, is where speed matters more. At AVX-512 it lost at both
+sizes on the 7600, so there Llama runs `main`'s kernels and schedule, with the
+same bits, through the refactored `Q8_0Rows::batch` (which adds the activation
+length checks); the 9950X3D's default-tier Llama row above describes the
+decode-once build, not the shipped one. The AVX-512 question is `backlog.md` §
+B236.
 
 ## The span at long prompts, and cache counters (2026-11-30)
 

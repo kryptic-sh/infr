@@ -3,7 +3,7 @@
 //! Every backend runs the same *shape* around its per-op bodies — provision a working slot for each
 //! [`TensorId`], walk `plan.graph.ops` in order eliding the fusion-skipped indices, then copy the
 //! handles the caller reads back to their bound buffers. That structure was re-derived once per
-//! backend (cpu `infr-cpu/src/lib.rs`, metal `Resident`/`run_graph`,
+//! backend (cpu `infr-cpu/src/exec.rs`, metal `Resident`/`run_graph`,
 //! vulkan `execute_static`/`record_decode_replay`), and the pieces that MUST agree between them — which
 //! [`TensorKind`]s are materialized, which are mutated in place, which are written back, and what
 //! "the ops the executor actually dispatches" means — were three independent copies of the same

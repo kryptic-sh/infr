@@ -295,7 +295,7 @@ fn resident_run_need(path: &std::path::Path, ctx: usize) -> u64 {
     };
     let act = placement_room::dense_act_reserve_at(&shape, ctx, ctx);
     if cfg.moe.is_some() {
-        // Mirrors `moe_expert_budget` + `moe_resident_load_held` (seam/mod.rs): they charge the
+        // Mirrors `moe_expert_budget` + `moe_resident_load_held` (seam/moe_fit.rs): they charge the
         // 2% pre-load weight/driver overhead, upload staging and `POST_KV_DEVICE_RESERVE` beside
         // the weights and the cache, so a change to what they charge means revisiting this.
         return placement_room::with_preload_weight_overhead(weights)

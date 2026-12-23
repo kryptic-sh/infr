@@ -278,7 +278,7 @@ impl<'a> Recorder<'a> {
         // The ring-cache condition is the subtle one: `attn_partial` maps position j to cache row
         // `j % (cap/(nkv*hd))` whenever `cap` is nonzero, and the NON-`SWA` builds assume the
         // identity. `window == 0` already implies a full-context (non-ring) cache — only
-        // sliding-window layers are allocated as rings (`seam::mod`'s `window + ubatch` sizing) —
+        // sliding-window layers are allocated as rings (`seam::kv_size`'s `window + ubatch` sizing) —
         // but the row bound is checked rather than inferred, since a wrong answer here is silent
         // garbage rather than a crash. `window > 0` needs no such check: those builds carry the
         // modulo, which is the identity when the cache happens to be full-context.

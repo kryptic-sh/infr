@@ -50,7 +50,8 @@ impl Arena {
     }
 
     /// Address of `slot`'s first byte. The exclusivity argument belongs at the site that forms a
-    /// `&mut` from it, which is the one place that can make it (see [`HostPager::pin`](super::HostPager::pin)'s fill).
+    /// `&mut` from it, which is the one place that can make it (see
+    /// [`HostPager::pin`](super::HostPager::pin)'s fill).
     ///
     /// # Safety
     /// `slot` must be one of the arena's slots and `len <= slot_bytes`.

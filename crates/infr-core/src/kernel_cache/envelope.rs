@@ -154,10 +154,10 @@ pub fn write_sealed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A UNIQUE temp path for one [`KernelCache::store`](super::KernelCache::store): `<path>.tmp.<pid>.<seq>`. The per-process
-/// [`SAVE_SEQ`] makes two concurrent saves in one process write DISTINCT files, so neither clobbers
-/// the other's in-flight bytes before its own rename. A free fn so the tests can assert distinct
-/// names without an instance.
+/// A UNIQUE temp path for one [`KernelCache::store`](super::KernelCache::store):
+/// `<path>.tmp.<pid>.<seq>`. The per-process [`SAVE_SEQ`] makes two concurrent saves in one process
+/// write DISTINCT files, so neither clobbers the other's in-flight bytes before its own rename. A
+/// free fn so the tests can assert distinct names without an instance.
 pub(super) fn tmp_path(path: &Path) -> PathBuf {
     path.with_extension(format!(
         "tmp.{}.{}",

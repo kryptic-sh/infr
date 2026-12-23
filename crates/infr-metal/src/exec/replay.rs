@@ -462,8 +462,10 @@ impl MetalBackend {
             return Ok(None);
         }
 
-        // Allocated before any step runs, so the only way out after one has run is with its id.
+        // Got before any step runs: once one has, the ids come back unless a command buffer
+        // fails, which is an error.
         let result = new_shared_buffer(&self.device, n * std::mem::size_of::<u32>())?;
+        let advance = self.pipelines.get("advance_position_i32")?;
         let fp = replay_fp(g, bindings);
         let mut ids = Vec::with_capacity(n);
         let tape_ready = self
@@ -496,7 +498,6 @@ impl MetalBackend {
         if remaining == 0 {
             return Ok(Some(ids));
         }
-        let advance = self.pipelines.get("advance_position_i32")?;
         // Compared again under the lock that is held while the tape runs: another thread's
         // `compile` on this backend, which does not take `access`, may have dropped it since.
         let guard = self.replay.lock().unwrap();

@@ -26,7 +26,11 @@
 //! u32 arithmetic — but proving that on hardware needs an arena larger than 4 GiB.
 //!
 //! Runs on any Vulkan device (select it with `INFR_DEV`); the route each case expects follows the
-//! device's capabilities (f16 coopmat, shaderFloat16), and assumes the default kernel config.
+//! device's capabilities (f16 coopmat, shaderFloat16) and its `gemm.float_coopmat` and
+//! `gemm.coopmat_fresh_acc`, which table rows set per card. It assumes the default kernel config
+//! otherwise (`kernels.vulkan.gemm_warp` among it). The prefill also runs with the two pinned to
+//! the plain float coopmat route (on, and off), which keeps those kernels covered on every card
+//! that has them.
 //!
 //! Run: `cargo test -p infr-vulkan --release --test dense_float_stream_parity -- --ignored --nocapture`
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
@@ -70,16 +74,19 @@ impl Case {
         let caps = be.capabilities();
         // `float_linear`'s GEMM gate.
         let gemm = self.m > 1 && self.out_f.is_multiple_of(64) && self.in_f.is_multiple_of(32);
+        // Off, an f16 Linear sees a device without coopmat. F32 has no coopmat GEMM to switch.
         match self.dt {
-            DType::F16 if gemm && caps.f16_coopmat() => {
+            DType::F16 if gemm && caps.f16_coopmat() && flag(be, "gemm.float_coopmat") => {
                 // The split-K warptile where the planner splits (and its 64-wide k stage fits),
-                // else `gemm_proj`. Assumes the default `kernels.vulkan.gemm_warp`.
-                if be.split_k_splits(self.m, self.in_f, self.out_f) > 1
-                    && self.in_f.is_multiple_of(64)
-                {
-                    "native_gemm_warp_f16_sk"
-                } else {
-                    "gemm_proj"
+                // else `gemm_proj`, either in its fresh-accumulator twin where that is on.
+                // Assumes the default `kernels.vulkan.gemm_warp`.
+                let split = be.split_k_splits(self.m, self.in_f, self.out_f) > 1
+                    && self.in_f.is_multiple_of(64);
+                match (split, flag(be, "gemm.coopmat_fresh_acc")) {
+                    (true, false) => "native_gemm_warp_f16_sk",
+                    (true, true) => "native_gemm_warp_f16_sk_fa",
+                    (false, false) => "gemm_proj",
+                    (false, true) => "gemm_proj_fa",
                 }
             }
             DType::F16 | DType::F32 if gemm => {
@@ -98,6 +105,32 @@ impl Case {
             other => panic!("not a float case: {other:?}"),
         }
     }
+}
+
+/// The boolean tuning parameter `key` as `be` resolved it.
+fn flag(be: &VulkanBackend, key: &str) -> bool {
+    let report = be.tuning_report();
+    let param = report
+        .params
+        .iter()
+        .find(|p| p.key == key)
+        .unwrap_or_else(|| panic!("no {key} in the tuning report"));
+    param.value.parse().expect("a boolean parameter")
+}
+
+/// Whether `kernel` is a coopmat GEMM, which rounds the activations to f16 for the matrix cores.
+/// Every other kernel here accumulates f32 over the exact activations and weight values.
+fn rounds_activations(kernel: &str) -> bool {
+    matches!(
+        kernel,
+        "gemm_proj" | "gemm_proj_fa" | "native_gemm_warp_f16_sk" | "native_gemm_warp_f16_sk_fa"
+    )
+}
+
+/// A backend on the test environment's device with `tune` pinned.
+fn backend(tune: &[(&str, &str)]) -> Result<VulkanBackend, impl std::fmt::Display> {
+    let cfg = infr_testkit::gpu_env::env_config_with_tune(tune);
+    VulkanBackend::new_with(Arc::new(cfg))
 }
 
 /// The `linear_f32r` build the f32 GEMV dispatches for `rows` x `in_f` on `be`.
@@ -213,8 +246,10 @@ fn rel_err(got: &[f32], want: &[f32]) -> f64 {
     worst / rms
 }
 
-fn check(c: &Case) {
-    let be = VulkanBackend::new().expect("Vulkan device");
+fn check(c: &Case, tune: &[(&str, &str)]) {
+    let be = backend(tune)
+        .map_err(|e| e.to_string())
+        .expect("Vulkan device");
     let label = c.label();
     let (blocks, vals): (Vec<_>, Vec<_>) = (0..BLOCKS).map(|b| weight(c, b)).unzip();
     let x = infr_testkit::gen_f32(c.m * c.in_f, 11);
@@ -266,10 +301,18 @@ fn check(c: &Case) {
     let ws: Vec<&dyn Buffer> = resident_bufs.iter().map(|w| w.as_ref()).collect();
     let resident = run(&be, c, &ws, &x);
 
-    // The coopmat GEMMs round the activations to f16 for the matrix cores; the GEMVs, the fma
-    // warptile and every f32 path accumulate f32 over the exact weight values.
-    let half_activations = c.dt == DType::F16 && c.m > 1;
-    let tol = if half_activations { 5e-3 } else { 1e-5 };
+    // A route that does not round the activations differs from the host only by f32 accumulation
+    // error over the case's depth, which the tighter bound holds; the deep F16 case comes closest.
+    let tol = if rounds_activations(want_kernel) {
+        5e-3
+    } else {
+        1e-5
+    };
+    let errs: Vec<f64> = (0..BLOCKS)
+        .map(|b| rel_err(&streamed[b], &oracle[b]))
+        .collect();
+    let worst = errs.iter().copied().fold(0f64, infr_testkit::nan_max64);
+    println!("{label}: `{want_kernel}`, worst block {worst:.2e} of the RMS, bound {tol:.0e}");
     for b in 0..BLOCKS {
         let (s, r) = (&streamed[b], &resident[b]);
         assert!(
@@ -284,7 +327,7 @@ fn check(c: &Case) {
             mismatch, None,
             "{label}: block {b} streamed differs from resident at element {mismatch:?}"
         );
-        let err = rel_err(s, &oracle[b]);
+        let err = errs[b];
         println!("{label}: block {b} is {err:.2e} of the RMS from the oracle");
         assert!(
             err < tol,
@@ -317,12 +360,14 @@ fn streamed_float_decode_matches_resident() {
             skip_rows: 32,
         },
     ] {
-        check(&c);
+        check(&c, &[]);
     }
 }
 
-/// Prefill: on a coopmat device the f16 coopmat GEMM, the f16 split-K warptile (a deep k and a
-/// narrow n) and the row-tiled f32 GEMV; without coopmat the fma warptile for both dtypes.
+/// Prefill on the device's own setting: on a coopmat device with `gemm.float_coopmat` on, the f16
+/// coopmat GEMM, the f16 split-K warptile (a deep k and a narrow n) and the row-tiled f32 GEMV;
+/// with it off, the f16 fma warptile and the same f32 GEMV; without coopmat the fma warptile for
+/// both dtypes.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn streamed_float_prefill_matches_resident() {
@@ -330,6 +375,33 @@ fn streamed_float_prefill_matches_resident() {
         eprintln!("skip: no Vulkan device");
         return;
     };
+    prefill(be, &[]);
+}
+
+/// [`streamed_float_prefill_matches_resident`] on the plain float coopmat route whatever the
+/// card's own settings: `gemm.float_coopmat` pinned on and `gemm.coopmat_fresh_acc` off.
+#[test]
+#[ignore = "requires a Vulkan GPU with f16 cooperative matrix"]
+fn streamed_float_prefill_matches_resident_with_float_coopmat() {
+    let tune = [
+        ("gemm.float_coopmat", "true"),
+        ("gemm.coopmat_fresh_acc", "false"),
+    ];
+    let Some(be) = infr_testkit::gpu_or_skip(backend(&tune)) else {
+        eprintln!("skip: no Vulkan device");
+        return;
+    };
+    if !be.capabilities().f16_coopmat() {
+        infr_testkit::note_skip(
+            &"NOT RUN streamed_float_prefill_matches_resident_with_float_coopmat: no f16 \
+              cooperative matrix is available",
+        );
+        return;
+    }
+    prefill(be, &tune);
+}
+
+fn prefill(be: VulkanBackend, tune: &[(&str, &str)]) {
     // The deep case below is the split-K one on a coopmat device; if the planner stopped splitting
     // it, the case would quietly cover `gemm_proj` twice.
     if be.capabilities().f16_coopmat() {
@@ -362,6 +434,6 @@ fn streamed_float_prefill_matches_resident() {
             skip_rows: 64,
         },
     ] {
-        check(&c);
+        check(&c, tune);
     }
 }

@@ -126,7 +126,8 @@ adds:
   `gpu_seam_dense_stream_prefill_matches_resident`,
   `gpu_seam_dense_stream_host_tier_matches_resident`,
   `streamed_float_decode_matches_resident`,
-  `streamed_float_prefill_matches_resident` and
+  `streamed_float_prefill_matches_resident`,
+  `streamed_float_prefill_matches_resident_with_float_coopmat` and
   `streamed_quant_takes_the_resident_kernels`, plus one real paged run (an MoE
   model larger than the card, and a dense model streamed by `INFR_VRAM_LIMIT`)
   on each device it ran on.

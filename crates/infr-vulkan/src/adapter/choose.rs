@@ -577,9 +577,9 @@ pub(super) fn mmv_decode_enabled(vk: &infr_core::config::VulkanCfg) -> bool {
 /// **Q4_0 +66.9%** (139.1 → 232.1), **Q5_0 +64.0%** (130.7 → 214.4), **Q5_1 +42.2%** (145.3 →
 /// 206.6), **Q4_1 +32.9%** (152.2 → 202.3), **Q8_0 +28.8%** (127.5 → 164.2), **IQ4_NL +20.7%**
 /// (132.2 → 159.5). All six now also default to on at decode (`mmv_mw.decode_int8` defaults to
-/// `true` for all 12 formats; see `tuning/families.rs`), while keeping the two policies separate
-/// so per-device rows or user overrides can still disable a format at decode without losing its
-/// ordinary-prefill win here.
+/// `true` for all 12 formats; see `tuning/families/gemv.rs`), while keeping the two policies
+/// separate so per-device rows or user overrides can still disable a format at decode without
+/// losing its ordinary-prefill win here.
 ///
 /// Q3_K's accuracy was ISOLATED before this default shipped, not assumed: an earlier attempt to
 /// flip Q3_K default-on tied decode AND mrow together (the pre-split policy) and broke
@@ -912,10 +912,10 @@ pub(super) fn moe_decode_float(be_: &VulkanBackend, graph: &Graph) -> bool {
 /// weight-unpack ALU. `mmv_mw.decode_int8`'s generic default is on for all 12 `Axis::Dtype`
 /// formats (`q4_k`, `q6_k`, `q2_k`, `q3_k`, `q5_k`, `q8_0`, `q4_0`, `q5_0`, `q4_1`, `q5_1`,
 /// `iq4_nl`, `q2_0`) after cross-tier measurements on RX 7900 XTX, Raphael iGPU, Intel Xe1, and
-/// NVIDIA MX550 showed decode wins across the board (`tuning/families.rs`). Table rows override
-/// the default per device class: `radv-rdna4-q4k-decode-float` turns Q4_K off on RDNA4 under
-/// RADV, where the float GEMV is the faster one (`tuning/table.toml`). The measurements behind
-/// each choice are in the CHANGELOG and `docs/perf/results.md`.
+/// NVIDIA MX550 showed decode wins across the board (`tuning/families/gemv.rs`). Table rows
+/// override the default per device class: `radv-rdna4-q4k-decode-float` turns Q4_K off on RDNA4
+/// under RADV, where the float GEMV is the faster one (`tuning/table.toml`). The measurements
+/// behind each choice are in the CHANGELOG and `docs/perf/results.md`.
 ///
 /// Why rows=1 of the verify kernel and not `native_mmv_mw.comp`: two int8 kernels that quantize
 /// the same activations and dot the same integers still differ when their cross-sub-block

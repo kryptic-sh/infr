@@ -313,7 +313,7 @@ The shadow gate skips Metal (`precision: None`), so it cannot be the check.
   attention that reads pq2_0m directly instead of the `dequant_kv_f16` prepass
   (the fork's `flash_attn_dequant.glsl` is the reference for the idea). The new
   variant is a tuning parameter in `crates/infr-vulkan/src/tuning/`
-  (`families.rs`, `table.toml`, the fixtures, `docs/config.md`,
+  (`families/`, `table.toml`, the fixtures, `docs/config.md`,
   `docs/kernel-tuning.md`, `infr.example.toml`), off where it does not win, per
   `AGENTS.md`.
 - **Verified by:** the S2 shadow cases pass with the variant on, and an A/B

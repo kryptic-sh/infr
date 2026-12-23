@@ -125,9 +125,6 @@ By decision, with the reason:
 - `infr-core/src/iquant_grids.rs`: lookup tables from llama.cpp.
 - `infr-core/src/graph/op.rs`: above the split threshold on purpose. `Op` is one
   enum with its `kind` and `io`, and stays whole.
-- `infr-vulkan/src/tuning/families.rs`: one `PARAMS` list. Splitting it is not a
-  move, since it needs a compile-time rebuild of the list; left as one list, and
-  the owner may revisit.
 - `infr-llama/src/tolerance/known_defects/defects.rs` and
   `infr-vulkan/src/precision_table.rs`: declarative tables.
 - `infr-vulkan/shaders/native_decode.glsl`: one block per format, and a build

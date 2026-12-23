@@ -1,5 +1,5 @@
-//! The row-match-key and per-family parameter tests, one module per tuning family (the family
-//! names in `families.rs`); `shared` holds the tests that span families.
+//! The row-match-key and per-family parameter tests, one module per tuning family (a
+//! parameter's `family`); `shared` holds the tests that span families.
 
 use super::*;
 

@@ -114,6 +114,20 @@ backlog for the name. `rdna4-linux/flash-few-rows`, `rdna4-linux/fa-capture`,
 `xtx-win/coopmat-neg-zero-parked`, `xtx-win/s6-pq2_0m-kv-parked`. Open outside
 pull requests are under `pr/*`.
 
+**Handed over (2026-12-23), mxaddict-pc is paused.** infr-linux-9060xt takes
+both:
+
+- `xtx/dqblk-land`: the Bonsai run decode, reviewed, waiting only for its two
+  Bonsai tolerance gates. What stays owed after it lands is in its own backlog
+  entry.
+- `xtx/int8-amplification` (`9e5c035d`): plan 41 S1's measurement of how far the
+  int8 path amplifies small differences. The noise model (per op, forward and
+  row), the cumulative and scaled sets and the op tap's exception for a prefill
+  GEMM without a declared order are written; none of it has run. Left: the
+  crates' checks, `gpu_int8_amplification`, `gpu_op_tap`, a red run for each new
+  assertion, then the doc figures (the ones there come from the earlier noise
+  model), and another review.
+
 **The exl3 `gpu-ub32` tail conflict** (`B-EMULATION-S3B-GAPS`) has one
 `exl3-qwen3-gpu-ub32-tail-conflict-*` known-defect entry per f16 coopmat device
 class, none for RDNA4 RADV. When a class's exl3 run

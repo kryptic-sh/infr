@@ -90,8 +90,9 @@ pub(super) fn probe_extensions(
     // `VkExportMemoryAllocateInfo` / `VkImportMemoryFdInfoKHR` structs need no extension enable —
     // only the fd op extension (`vkGetMemoryFdKHR`/`vkGetMemoryFdPropertiesKHR`) and, for the
     // dma-buf handle type (the cross-GPU-portable one on Linux), `VK_EXT_external_memory_dma_buf`.
-    // Both are GATED: a device lacking them simply reports no P2P support (`caps`, in `init.rs`),
-    // the default single-device path is untouched, and no P2P handle type is offered.
+    // Both are GATED: a device lacking them simply reports no P2P support
+    // (`VulkanBackend::p2p_supported`, in `p2p.rs`), the default single-device path is untouched,
+    // and no P2P handle type is offered.
     let has_ext_mem_fd = has_ext(c"VK_KHR_external_memory_fd");
     let has_ext_mem_dma_buf = has_ext(c"VK_EXT_external_memory_dma_buf");
     // Host-pointer import, for the unified-memory placement probe (`uma_probe.rs`) alone: no
@@ -271,7 +272,7 @@ pub(super) fn device_extensions(
         ext_ptrs.push(c"VK_KHR_shader_subgroup_rotate".as_ptr());
     }
     // External-memory fd ops + dma-buf handle type for the cross-device P2P transport (gated — see
-    // the probe in `features.rs`). `VK_KHR_external_memory` itself is core in 1.1 and needs no
+    // `probe_extensions`). `VK_KHR_external_memory` itself is core in 1.1 and needs no
     // enable.
     if has_ext_mem_fd {
         ext_ptrs.push(c"VK_KHR_external_memory_fd".as_ptr());

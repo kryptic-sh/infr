@@ -259,8 +259,8 @@ impl VulkanBackend {
             &features,
             &tiers,
         )?;
-        // Register the device so any Err below (subgroup-32/env guards, allocator build) destroys
-        // it instead of leaking it — see `DeviceCleanup` above.
+        // Register the device so any Err below (the command pool, `GpuWait`) destroys it instead
+        // of leaking it — see `DeviceCleanup`.
         cleanup.device = Some(device.clone());
 
         let queue = unsafe { device.get_device_queue(queue_family_index, 0) };

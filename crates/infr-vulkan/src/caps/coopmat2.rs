@@ -25,9 +25,9 @@ pub(crate) struct FlexibleDimension {
 /// Everything `VK_NV_cooperative_matrix2` reports about a device, as probed. Every field is a
 /// direct copy of a query result; the policy is [`check_coopmat2_support`] alone.
 ///
-/// The `*_reported` flag matters more here than anywhere else in this file, because a coopmat2
-/// kernel that runs on a device which merely LOOKS capable produces wrong numbers rather than an
-/// error. A query that could not be made leaves its flag false, and the gate refuses.
+/// The `*_reported` flag matters even more here than [`DeviceProbe::driver_id_reported`], as a
+/// coopmat2 kernel that runs on a device which merely LOOKS capable produces wrong numbers rather
+/// than an error. A query that could not be made leaves its flag false, and the gate refuses.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Coopmat2Probe {
     /// `VK_NV_cooperative_matrix2` in the device's extension list.
@@ -87,7 +87,7 @@ pub(super) const COOPMAT2_MIN_MAX_DIMENSION: u32 = 512;
 /// **NEVER EXERCISED ON QUALIFYING HARDWARE.** This machine has an RX 7900 XTX (RADV, which does not
 /// advertise the extension) and a lavapipe software device (which does). What has actually been run
 /// here is the refusal path, on lavapipe; no device on this box has ever reached `Ok`, so the
-/// accept side is checked by the unit tests below and by nothing else. lavapipe is no longer
+/// accept side is checked by the unit tests of `caps` and by nothing else. lavapipe is no longer
 /// listed (CPU devices take no `VulkanN` index), so the refusal path is not exercised any more.
 pub(crate) fn check_coopmat2_support(p: &Coopmat2Probe) -> Result<(), String> {
     if !p.has_ext {

@@ -412,8 +412,8 @@ fn kv_buffers_commit_no_more_than_their_price() {
 /// `vbufs[l]`, their `fork()`/MTP-checkpoint/MTP-draft twins all route through as of this
 /// slice) must report `Some(device_addr)`. `kbufs` itself is `pub(super)` inside
 /// `infr_llama::seam` (invisible to any integration test), so this exercises the mechanism
-/// those call sites share rather than a live model session — exactly the "allocator seam
-/// only, zero behavioral change" scope of this slice (no kernel reads this address yet).
+/// those call sites share rather than a live model session. Which kernels go by the address is
+/// said in `make_alloc`'s `KvCache` arm.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn kv_cache_buffer_reports_device_addr() {

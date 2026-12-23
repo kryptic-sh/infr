@@ -223,8 +223,7 @@ pub fn take() -> Vec<TappedLinear> {
 /// than 256-element ones: read off the CPU's `Op::Linear` dispatch (`blk32_batch`), which
 /// one-row and several-row ops share, so it cannot drift from it.
 pub fn uses_q8_32(dt: DType, in_f: usize) -> bool {
-    let q8_0_blk32 = dt == DType::Q8_0 && !in_f.is_multiple_of(256);
-    crate::blk32_batch::<false>(dt, in_f, q8_0_blk32).is_some()
+    crate::blk32_batch::<false>(dt, in_f).is_some()
 }
 
 /// The rows the tap wants from an op of `m` rows, or `None` when the tap is off.

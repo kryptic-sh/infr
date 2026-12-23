@@ -474,7 +474,7 @@ fn q8_0_dispatch_sub256_in_f_1152() {
         let xs: Vec<Vec<f32>> = (0..m).map(|r| det_x(in_f, 300 + r as u64)).collect();
         let q8s: Vec<Q8x32> = xs.iter().map(|x| quantize_q8_32(x)).collect();
 
-        // m>1 batch entry: the arm the dispatch's `else if q8_0_blk32` branch calls.
+        // m>1 batch entry: the kernel `blk32_batch` gives `Op::Linear` for such an `in_f`.
         let mut got_batch = vec![0f32; m];
         vec_dot_q8_0_32_batch::<false>(&w, &q8s, in_f, &mut got_batch);
 

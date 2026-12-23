@@ -303,9 +303,43 @@ conclusion owed a re-check, "Why"); the CPU proving ground
 `tanh` through `safe_tanh`, and `/` at the divisors the norms and `silu_mul`
 use), compare RADV's results with correctly rounded host results over the inputs
 those ops reach, exhaustively where the input space is one f32 (a unary
-function, or `/` by a fixed divisor), on both devices. The figures go to
-`docs/internals/math.md`, "On the GPU". This settles whether D1's cheapest
-option (model the function as correctly rounded) is exact on RADV.
+function, or `/` by a fixed divisor). The figures are in
+`docs/internals/math.md`, "On the GPU".
+
+Measured on RDNA4 and RDNA2 under RADV (Mesa 26.3.1, 2026-12-23), with the same
+totals on both; the RX 7900 XTX is owed. D1's cheapest option, modelling a
+built-in as correctly rounded, is refuted for these built-ins on RDNA4 and RDNA2
+under RADV. What holds on every input run:
+
+- `a / b` is `a * (1.0 / b)` with the driver's reciprocal (sampled pairs, and
+  `x / d` at every fixed divisor measured). With the correctly rounded
+  reciprocal it fails in general (five of the six classes of pairs).
+- `exp(x)` is `exp2(x * log2(e))` with the driver's `exp2` (every binary32 but
+  the NaNs).
+- `log(x)` is `log2(x) * ln(2)` with the driver's `log2` (every binary32 in [1,
+  2]).
+- `safe_tanh(x)` is `(exp(x) - exp(-x)) / (exp(x) + exp(-x))` on [+0, 10] (the
+  negative arguments are owed).
+- `x / d` is `x *` the correctly rounded `1 / d` for `d` in 64, 80, 128, 256,
+  512, 640, 1024, 1152, 1280, 2048, 2304, 2560, 2816, 4096, 4608, 5120, 5376,
+  8192 and 50 (every mantissa of `x`, four binades), and not for the other fixed
+  divisors measured.
+
+**The next step of S2a** (the orchestrating session's decision; it waits for the
+int8 amplification result): measure whether each primitive's offsets from
+correct rounding repeat across binades, and whether RDNA2 and RDNA4 agree bit
+for bit; then a table per primitive could model them. Two limits on such a
+table:
+
+- One goes into the repository only with the owner's OK: at 2 bits an entry one
+  binade is about 2 MB, `sqrt` and `inversesqrt` need two, and `exp2` is not
+  periodic in the mantissa, so its table may have another shape.
+- A table read from the GPU at test time follows the GPU's error by
+  construction, so it needs its own limit against the correctly rounded value,
+  or a wrong built-in would pass.
+
+For each built-in the owner gets three figures: its error, its share of the gap,
+and what a precise version in the kernel costs.
 
 **S2b.** The norms. The CPU's `Op::RmsNorm` arm sums the squares sequentially
 and takes `1.0 / (ss + eps).sqrt()`; `rmsnorm.comp` sums strided per thread, by
@@ -456,8 +490,9 @@ builds, on the output column
   `docs/internals/math.md`). An op that calls one is bit-identical only if the
   emulation computes the function as the driver does.
   - (a) Model each driver's function from S2a's exhaustive measurement, where
-    the input space allows it. Exact, no speed cost; a table per driver, and a
-    binary `/` with a varying divisor cannot be tabulated.
+    the input space allows it. Exact, no speed cost; a table per driver. S2a
+    measured a binary `/` as a multiply by the driver's reciprocal, so the
+    reciprocal is what would be tabulated.
   - (b) Use a correctly rounded version in those shaders, as `exact_div` is in
     the quantizers and RoPE's divide. Exact on every driver, removes the
     per-driver table; costs speed in the norms, the activations and the softmax,
@@ -468,6 +503,9 @@ builds, on the output column
     floor.
   - **Decided:** S2a first, then (a) where it is exact, and (b) for an op only
     if S4's cells still fail on it.
+  - **S2a's result** (RDNA4 and RDNA2 under RADV; RDNA3 owed): no built-in it
+    measured is correctly rounded, so none is modelled that way; which are a
+    formula of another built-in, and the next step, are in S2a above.
 - **D2, the floor on a fully modelled phase.**
   - (a) A phase drops the six-order floor only when every kernel the inventory
     lists for it is modelled on the device, built-ins included under D1; every

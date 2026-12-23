@@ -16,6 +16,8 @@ mod attn_mrows_gqa_tests;
 mod attn_mrows_tests;
 pub mod bench;
 mod buffer;
+#[cfg(test)]
+mod builtin_accuracy_tests;
 mod cached_kernels;
 mod caps;
 mod compute_kernel;

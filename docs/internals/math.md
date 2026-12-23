@@ -795,6 +795,201 @@ so a device that does not fails with the differing block printed.
 - **The NVFP4 scale decode** builds its power of two with `ldexp`, exact for an
   integer exponent, and multiplies by `0.125`, also exact.
 
+### The built-ins against correctly rounded results
+
+What `/`, `sqrt`, `inversesqrt`, `exp`, `log` and `tanh` through
+`safe_tanh.glsl` return, against the correctly rounded result, over the
+arguments the kernels reach. It decides whether the emulated reference can model
+a built-in as correctly rounded, or as some other simple form. It is a test
+(`infr-vulkan`'s `builtin_accuracy_tests`), ignored like every GPU test, and
+changes no kernel. Run it on one device at a time, in release, with its output:
+
+```text
+INFR_DEV=Vulkan0 gatr job --what "built-in accuracy" -- \
+  cargo nextest run -p infr-vulkan --release --lib --run-ignored all \
+  -E 'test(builtin_accuracy)' --test-threads 1 --no-capture
+```
+
+The probe shader (`builtin_accuracy_tests/probe.comp`) is compiled by the test
+with the flags `silu_mul` is built with, so no build of infr holds it. Every
+measured expression and every GPU candidate is a pipeline of its own, so that
+none changes how another compiles: two in one shader would share a product or a
+quotient, and RADV does not fuse one that has two uses. A candidate that differs
+from the measured expression only by the sign of a zero is counted apart and is
+not dropped: it prints as equal in value on every input.
+
+| Measured                   | Arguments                                                                            | Where they come from                                                                  |
+| -------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+| `exp`                      | every binary32 but the NaNs                                                          | `exp(-g)` of SiLU and the gates takes any activation; the softmax's `exp(s - m)`      |
+| `log`                      | every binary32 in [1, 2]                                                             | DeltaNet's `log(1.0 + exp(-abs(z)))`                                                  |
+| `sqrt`, `inversesqrt`      | every positive finite binary32                                                       | the norms' and DeltaNet's sums of squares plus an epsilon                             |
+| `safe_tanh`                | every binary32 in [-10, 10]                                                          | the clamp hands `tanh` nothing else                                                   |
+| `x / d`, `d` fixed         | every mantissa of `x`, at four exponents and signs                                   | `float(dim)` of the norms at the models' widths, `softcap`'s caps                     |
+| `1.0 / x`                  | the same numerators                                                                  | the softmax's and DeltaNet's reciprocals                                              |
+| `a / b`, both free         | seeded samples: random, next to a midpoint, exact, near a power of two, 1 + e shapes | the sigmoid and softmax denominators, `q / norm`                                      |
+| composites of one argument | every binary32 with a magnitude in [2^-12, 2^7)                                      | SiLU, sigmoid, softplus, the GELU gate, softcap                                       |
+| composites of several      | seeded samples                                                                       | `mul_sigmoid`, the norm scale, DeltaNet's norms, `exp(x * scale - m)`, `1 / sqrt(hd)` |
+
+For each, per device, it prints the driver and its version, the inputs run, the
+share bit-equal to the correctly rounded result, the worst error in ulp, the
+worst absolute error and the worst share of the bound, each with its input, the
+share bit-equal among the inputs whose correctly rounded result is not exactly
+0, ±1 or ±inf, the histogram of the signed ulp error, and which candidates equal
+the GPU on every input: correctly rounded, `a * rcp(b)`, a square root as
+`x * inversesqrt(x)`, `inversesqrt` rounded twice, `exp` as `exp2(x * log2(e))`,
+`log` as `log2(x) * ln(2)` and three `exp` forms of `tanh`. The candidates are
+guesses from arithmetic, not read from a compiler's lowering. A GPU candidate
+keeps the built-in inside it apart, so that the driver cannot rewrite it into
+the instruction under test, and one is no longer run once it has missed in both
+the normal and the subnormal class. Inputs where the argument or the result is
+subnormal are counted apart. A composite is also computed with every step kept
+apart by a volatile round trip, so that a fold or a fused multiply-add shows as
+a difference. Each bare built-in also runs as a scalar at every subgroup
+position and as a `vec4` component; of the divisions only `x / float(640)` and
+`1.0 / x` do, not `a / b` with both free nor the other divisors.
+
+The norm scale's epsilon is the model's: the GGUF states it, and where it does
+not, `infr-llama` takes 1e-5, or 1e-6 for qwen35. So it is measured with 1e-5 at
+every width and with 1e-6 at 128, 256, 640, 1024 and 2560. DeltaNet's kernels
+are pushed 1e-6.
+
+It asserts that every input ran and was written, that a result planted one step
+off is reported, and that a bare built-in stays within Vulkan's bound outside
+the subnormals: `/` 2.5 ulp, `inversesqrt` 2 ulp, `exp` 3 + 2|x| ulp, `log`
+2^-21 absolute on [1, 2], `sqrt` 6.5 ulp (inherited from `1.0 / inversesqrt`).
+The `exp` figure grows without limit, so the test adds rules of its own for the
+two ends of binary32. Where the exact value is `2^128` or more, +inf, the
+largest finite value and a finite result the ulp figure reaches from the exact
+value pass. A result from 0 to the smallest normal passes where the ulp figure
+reaches below the smallest normal, since a driver may flush what it allows
+there, and nothing else does where the correctly rounded value is 0. Vulkan
+gives `tanh` no figure near zero, so its 2^-14 absolute limit is the test's own.
+The composites' errors and every count of bit-equal results are printed, not
+asserted: drivers differ.
+
+The references are Rust's `/` and `sqrt` (IEEE 754), `infr_core::math`'s `exp`,
+`ln` and `tanh`, and for `1 / sqrt(x)` the `f64` quotient rounded to binary32,
+which a CPU test shows correct on every input
+(`builtin_accuracy_tests/host.rs`).
+
+Left out: `log` past 2 (`moe_topk`'s softplus gating, `attn_temp`,
+`dg_eb_sample`); `exp2`, `roundEven`, `ldexp` and `fma`; arguments that are
+uniform across a dispatch and could be computed on the scalar unit; pinned
+subgroup widths (the probe runs at the width the driver picks); composites
+outside the listed ranges; the multiply that follows a gate or a norm scale
+(`* up`, `* w`); the softmax's `scale` and `m`, read from a buffer here where
+the kernels have them as uniform values; DeltaNet's `qscale` at head widths
+other than 128; the division by a root kept in shared memory
+(`deltanet_prep.comp`, `deltanet_chunked.comp`), so that
+`qscale / sqrt(s + eps)` as written is `deltanet_norm.comp`'s form alone; and
+every built-in outside these kernels.
+
+#### Results (2026-12-23, RADV, Mesa 26.3.1)
+
+Run on the RX 9060 XT (RDNA4) and on the Raphael iGPU of a Ryzen 5 7600 (RDNA2).
+The two sets of logs, with the device's name, the times and the job wrapper's
+lines taken out, are line for line the same, so every total below holds for
+both; the test does not compare the two devices' results with each other bit for
+bit. The nine tests passed on each and took 170 s on the RX 9060 XT and 210 s on
+the iGPU (the sum of their `finished in` times). The position builds logged a
+subgroup of 64 on each; no other build logged one. The RX 7900 XTX (RDNA3) is
+owed.
+
+The bare built-ins, for normal arguments and results. "Bit-equal" is equal to
+the correctly rounded result; "share" is the worst error over the bound the test
+holds.
+
+| Built-in      | Inputs run             | Normal        | Bit-equal        | Worst error            | Share  | Equals the GPU on every input run                         |
+| ------------- | ---------------------- | ------------- | ---------------- | ---------------------- | ------ | --------------------------------------------------------- |
+| `exp`         | 4,278,190,082          | 4,259,232,413 | 97.28% (1)       | 64.22 ulp              | 0.5901 | the driver's `exp2(x * log2(e))`                          |
+| `log`         | 8,388,609              | 8,388,609     | 70.05%           | 1.81 ulp               | 0.1443 | the driver's `log2(x) * ln(2)`                            |
+| `sqrt`        | 2,139,095,039          | 2,130,706,431 | 84.89%           | 0.92 ulp               | 0.1421 | none of those tried                                       |
+| `inversesqrt` | 2,139,095,039          | 2,130,706,431 | 88.96%           | 0.86 ulp               | 0.4318 | none of those tried                                       |
+| `safe_tanh`   | 2,185,232,386          | 2,168,455,170 | 2.04%            | 16,777,216 ulp (below) | 0.0031 | `(exp(x) - exp(-x)) / (exp(x) + exp(-x))` on [+0, 10] (2) |
+| `x / d`       | 33,554,432 per divisor | all           | by divisor       | 1.47 ulp               | 0.5867 | `x *` the driver's `1.0 / d`, at all 33 divisors          |
+| `1.0 / x`     | 33,554,432             | all           | 89.30%           | 0.88 ulp               | 0.3527 | none tried beside correct rounding                        |
+| `a / b`       | 4,194,304 per class    | all           | 49.81% to 82.86% | 1.93 ulp               | 0.7726 | `a *` the driver's `1.0 / b`, in all six classes          |
+
+(1) Over all normal inputs, those whose correctly rounded result is exactly 0,
+±1 or ±infinity among them. The share without them is owed until the next run of
+the test.
+
+(2) The formula first differs at -0 and, among the subnormal inputs, at -1e-45,
+both times by the zero's sign alone (the GPU returns -0), and [+0, 10] runs
+first. It was not run past those inputs, so the negative arguments are owed
+until the next run, as is the same formula with the argument's sign copied onto
+its result.
+
+`safe_tanh`'s ulp figure is a small argument: at 1.49e-8 the GPU returns 0. In
+absolute terms its worst error over the normal inputs is 1.91e-7.
+
+Where the argument or the result is subnormal, counted apart and held to no
+bound:
+
+| Built-in      | Inputs     | Bit-equal  | What the GPU returns at the worst input |
+| ------------- | ---------- | ---------- | --------------------------------------- |
+| `exp`         | 18,957,669 | 16,777,216 | 0 for a subnormal result (flushed)      |
+| `sqrt`        | 8,388,608  | 1          | 0 for a subnormal argument (flushed)    |
+| `inversesqrt` | 8,388,608  | 1          | +inf for a subnormal argument (flushed) |
+| `safe_tanh`   | 16,777,216 | 0          | 0, at the smallest normal too           |
+
+`exp2(x * log2(e))` equals `exp` there as well. No result depended on its
+position: 0 scalar and 0 `vec4`-component results differed, over 64 rotations,
+for `exp`, `sqrt`, `inversesqrt` and `safe_tanh` (2,006 values each), `log`
+(1,003), and `x / float(640)` and `1.0 / x` (4,009 each), and each first scalar
+result equals the main run's.
+
+`x / d` by divisor (every mantissa of `x` in four binades):
+
+| Divisor                                                                       | Bit-equal        | `x *` correctly rounded `1 / d` equals the GPU |
+| ----------------------------------------------------------------------------- | ---------------- | ---------------------------------------------- |
+| 64, 128, 256, 512, 1024, 2048, 4096, 8192                                     | 100% (exact)     | yes                                            |
+| 80, 640, 1152, 1280, 2304, 2560, 2816, 4608, 5120, 5376, and the softcap 50   | 64.77% to 88.89% | yes                                            |
+| 96, 192, 384, 768, 896, 960, 1536, 1792, 3072, 3584, 3840, 6144, 7168, and 30 | 25.00% to 26.79% | no                                             |
+
+The whole expressions, against the same built-ins computed one step at a time,
+and against the result with every step correctly rounded. The sampled ones ran
+4,194,304 inputs (the attention scale 4,096), the others 318,767,104.
+
+| Expression                                        | Equals one step at a time on every input | Bit-equal to correct rounding (normal) | Worst steps from it (normal) |
+| ------------------------------------------------- | ---------------------------------------- | -------------------------------------- | ---------------------------- |
+| SiLU, `x / (1.0 + exp(-x))`                       | yes                                      | 64.33%                                 | 61,778,902                   |
+| sigmoid, `1.0 / (1.0 + exp(-x))`                  | yes                                      | 76.77%                                 | 64                           |
+| `mul_sigmoid`, `a / (1.0 + exp(-g))`              | yes                                      | 63.05%                                 | 183,576,191                  |
+| softcap, `cap * safe_tanh(x / cap)`, cap 30 only  | yes                                      | 10.76%                                 | 39,846                       |
+| softplus, `max(x, 0.0) + log(1.0 + exp(-abs(x)))` | no                                       | 77.00%                                 | 8,388,607                    |
+| GELU gate                                         | no                                       | 70.33%                                 | 1,758,075,260                |
+| DeltaNet `1.0 / sqrt(s + eps)`                    | no                                       | 71.96%                                 | 2                            |
+| DeltaNet `qscale / sqrt(s + eps)`                 | no                                       | 63.46%                                 | 2                            |
+| DeltaNet `q / sqrt(s + eps) * qscale`             | no                                       | 69.18%                                 | 3                            |
+| softmax `exp(x * scale - m)`                      | no                                       | 29.60%                                 | 511                          |
+| attention scale, `1.0 / sqrt(float(hd))`          | no                                       | 75.15%                                 | 1                            |
+| norm scale, 1e-5, widths that are powers of two   | yes                                      | 87.12% to 90.11%                       | 1                            |
+| norm scale, 1e-5, every other width               | no                                       | 73.03% to 80.33%                       | 2                            |
+| norm scale, 1e-6, widths 128, 256 and 1024        | yes                                      | 89.26% to 89.78%                       | 1                            |
+| norm scale, 1e-6, widths 640 and 2560             | no                                       | 79.40% and 80.17%                      | 2                            |
+
+The large step counts come from results near zero, where a step is tiny: SiLU
+returns -0 where -1.03e-36 is correct, and the GELU gate 3.07e-7 where -1.54e-7
+is. The worst absolute errors of those two are 1.9e-6 (SiLU) and 9.5e-7 (GELU
+gate).
+
+What this shows: none of these built-ins is correctly rounded over its domain
+under this driver on either architecture, so the emulation cannot model one that
+way. `exp`, `log` and a two-argument `/` are each another built-in (`exp2`,
+`log2`, the reciprocal) and one multiply; for those three the primitive is what
+is left to model. `safe_tanh` is a formula of the driver's `exp` and its `/` on
+the non-negative arguments run, the negative ones being owed, so modelling it
+needs the reciprocal modelled too, and `sqrt` and `inversesqrt` matched no
+candidate. The driver's `exp2` is not a correctly rounded one: `exp` differs
+from the correctly rounded `exp2` of `x * log2(e)`, with the product rounded and
+with it kept in f64. Nor is its reciprocal: `a *` the correctly rounded `1 / b`
+fails in general, in five of the six classes of sampled pairs (it held on every
+pair only for a divisor near a power of two). Several whole expressions differ
+from the same built-ins taken one step at a time, so modelling the built-ins
+alone does not give those; whether the driver fuses or rewrites them is not
+shown by this test.
+
 ### The angle reduction does not use `fma`
 
 Vulkan lets `fma` round like a multiply then an add (its precision table

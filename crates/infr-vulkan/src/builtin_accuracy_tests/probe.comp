@@ -1,0 +1,70 @@
+#version 460
+// Test-only probe of the driver's GLSL built-ins (`builtin_accuracy_tests.rs`, which compiles it
+// at run time: nothing here is built into the crate). The test writes the `PROBE_*` lines it needs
+// after the `#version` line:
+//   PROBE_WORDS        words per input
+//   PROBE_BODY         the statement that writes them: one expression to a build
+//   PROBE_F(v)         the built-in under test, for the position build (PROBE_POSITIONS)
+//   PROBE_FROM_BUFFERS the inputs a, b, c are read from buffers, not generated from `pc.base`
+#extension GL_KHR_shader_subgroup_basic : require
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC { uint n; uint base; uint ip; float fp; uint rot; } pc;
+
+#if defined(PROBE_POSITIONS)
+layout(binding = 0) readonly buffer AB { float ain[]; };
+layout(binding = 1) buffer YB { uint y[]; };
+#elif defined(PROBE_FROM_BUFFERS)
+layout(binding = 0) readonly buffer AB { float ain[]; };
+layout(binding = 1) readonly buffer BB { float bin[]; };
+layout(binding = 2) readonly buffer CB { float cin[]; };
+layout(binding = 3) volatile buffer YB { uint y[]; };
+#else
+layout(binding = 0) volatile buffer YB { uint y[]; };
+#endif
+
+#include "safe_tanh.glsl"
+
+// A stored word is the result's bits XOR this NaN, so a word nothing wrote (the buffer is zeroed)
+// is not mistaken for a result.
+#define PROBE_PUT(word, v) y[word] = floatBitsToUint(v) ^ PROBE_KEY
+
+#ifdef PROBE_POSITIONS
+// Invocation i takes the input at (i + rot) % n as a scalar, and the four from there as a vec4, so
+// that over the rotations every input visits every lane and every component.
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) { return; }
+    uint k = (i + pc.rot) % pc.n;
+    float s = ain[k];
+    vec4 v = vec4(ain[k], ain[(k + 1u) % pc.n], ain[(k + 2u) % pc.n], ain[(k + 3u) % pc.n]);
+    float rs = PROBE_F(s);
+    vec4 rv = PROBE_F(v);
+    PROBE_PUT(i * 6u, rs);
+    for (uint c = 0u; c < 4u; c++) { PROBE_PUT(i * 6u + 1u + c, rv[c]); }
+    y[i * 6u + 5u] = gl_SubgroupSize;
+}
+#else
+// The word after all the results that is this invocation's own.
+#define PROBE_SLOT (pc.n * PROBE_WORDS + gl_GlobalInvocationID.x)
+
+// `v` after a round trip through a volatile buffer: the compiler cannot fold or fuse the
+// operation that made it with the one that uses it.
+float probe_opaque(float v) {
+    y[PROBE_SLOT] = floatBitsToUint(v);
+    return uintBitsToFloat(y[PROBE_SLOT]);
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) { return; }
+#ifdef PROBE_FROM_BUFFERS
+    float a = ain[i];
+    float b = bin[i];
+    float c = cin[i];
+#else
+    float a = uintBitsToFloat(pc.base + i);
+#endif
+    PROBE_BODY
+}
+#endif

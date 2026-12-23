@@ -605,8 +605,8 @@ pub(crate) fn kv_fit_ctx_in_budget(
 
 /// The (K, V) cache formats a session on `backend` allocates for `ec`'s KV settings, short of the
 /// MLA rule [`kv_session_fmts`] adds. The runner's choice and every footprint estimate
-/// ([`kv_fit_fmts`], [`cpu_kv_bytes`]) go through this one ladder, so a format the runner gates
-/// out is priced as the format it falls back to rather than as the one that was asked for.
+/// ([`kv_fit_fmts`], [`cpu_kv_bytes`](super::host_tier::cpu_kv_bytes)) go through this one ladder,
+/// so a format the runner gates out is priced as the format it falls back to rather than as the one that was asked for.
 ///
 /// Each side takes its requested format when `backend` reads it and the model's rows fit it:
 /// - turbo2/3/4 need whole 128-element WHT groups in every cache row ([`kv_turbo_align_ok`]);

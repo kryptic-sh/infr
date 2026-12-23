@@ -2,8 +2,9 @@
 
 use super::*;
 
-/// **Drift guard.** Every VRAM budget in `seam/mod.rs` — the residency predicate, the
-/// streaming budget, the MoE expert budget — must be taken against the ALLOCATOR's ceiling
+/// **Drift guard.** Every VRAM budget in `seam/stream_fit.rs` and `seam/moe_fit.rs` — the
+/// residency predicate, the streaming budget, the MoE expert budget — must be taken against the
+/// ALLOCATOR's ceiling
 /// (`VramInfo::alloc_room` = free minus the guard headroom the snapshot carries), never the raw
 /// free figure. The placement sweeps used to compare against `vram.available`, so they could
 /// declare a model resident, or hand a pager an arena, past anything `check_vram_budget` will

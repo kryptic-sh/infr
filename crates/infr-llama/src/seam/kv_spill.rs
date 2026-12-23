@@ -11,7 +11,8 @@ pub(crate) struct KvSpillReserve {
     /// The layer-major prefill's residual stream, where placement prices one
     /// ([`layer_major_act_bytes`]).
     pub(crate) layer_major: u64,
-    /// The snapshot's `memory.post_kv_reserve_mib` (the generic [`POST_KV_DEVICE_RESERVE`] where
+    /// The snapshot's `memory.post_kv_reserve_mib` (the generic
+    /// [`POST_KV_DEVICE_RESERVE`](super::placement::POST_KV_DEVICE_RESERVE) where
     /// there is no live snapshot to read it from).
     pub(crate) driver: u64,
     /// The user's extra margin (`kv.overflow_reserve_mb`, [`infr_core::budget::reserve_bytes`]).
@@ -435,7 +436,8 @@ pub(crate) struct LiveCtx {
 /// (481 MiB), +2.43% on gemma-3-12b and +1.16% on Qwen3-14B Q4_K_M). At THIS point none of that
 /// has to be modelled: the weights, the tails and the driver's memory so far are all allocated,
 /// and the staging freed, so the live budget query prices them exactly. What remains predicted is
-/// the activation reserve ([`dense_act_reserve_at`]) and [`POST_KV_DEVICE_RESERVE`].
+/// the activation reserve ([`dense_act_reserve_at`]) and
+/// [`POST_KV_DEVICE_RESERVE`](super::placement::POST_KV_DEVICE_RESERVE).
 ///
 /// **Only ever shrinks**, only a context the SESSION chose, and never below the minimum
 /// ([`post_load_ctx`] has the rule): a window that would fall below it is spilled at the minimum

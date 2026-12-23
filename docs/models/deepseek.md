@@ -500,7 +500,7 @@ near-zero-probability experts.
 ### What stage 2 had to add (landed)
 
 - **MLA in the IR**, as its own `Op::Mla` rather than asymmetric K/V dims on
-  `Op::Attention`. This touches KV-cache sizing (`seam/mod.rs`,
+  `Op::Attention`. This touches KV-cache sizing (`seam/kv_size.rs`,
   `seam/weights.rs`, `runner.rs` all compute `layer_n_kv * layer_head_dim`) and
   every attention kernel on CPU, Vulkan and Metal. It was the single biggest
   item in the plan, and was prototyped on CPU alone first.

@@ -34,7 +34,7 @@ The residency machinery is already block-agnostic and already has two policies:
   (`DenseSource`, `DensePoolSpec`).
 - The **source of bytes** was zero-copy GGUF mmap views for both:
   `DenseSource::segments` was `Vec<Arc<dyn AsRef<[u8]> + Send + Sync>>`, built
-  in the Vulkan binder (`infr-llama/src/seam/mod.rs`) by calling
+  in the Vulkan binder (`infr-llama/src/seam/binders/moe.rs`) by calling
   `Gguf::tensor_bytes_arc` once per component tensor. Phase 3 replaced that
   field with `DenseBytes`, and `ExpertSource::bytes` with `ExpertBytes`, whose
   second arm reads the host tier instead (§3.7).
@@ -290,7 +290,7 @@ address (a float slot is aligned like a resident weight,
 `dense_stream_slot_align`). So since 2026-11-15 an f16 or f32 checkpoint streams
 like a quantised one. Both exclusions are conditions on the tier planner, not
 afterthoughts: the eligibility predicate moves out of the Vulkan-only
-`dense_plan` block in `seam/mod.rs` and next to `fuse_gu_decision` /
+`dense_plan` block in `seam/binders/moe.rs` and next to `fuse_gu_decision` /
 `fuse_qkv_decision`, where the other shared enumeration rules live, so CPU and
 Metal planning read the same predicate.
 
@@ -946,9 +946,9 @@ Superseded, kept so they are not re-argued:
    §4.1's probe.
 2. ~~Sharded GGUF is out of scope for v1.~~ Shipped:
    `infr_core::blockio::FileBlockIo::from_handles` serves a `gguf-split` set,
-   and `cpu_paged_store` / `vulkan_host_tier` in `infr-llama/src/seam/mod.rs`
-   build it from `Gguf::shard_handles()` — the descriptors the model was mapped
-   from, never its paths.
+   and `cpu_paged_store` / `vulkan_host_tier` in
+   `infr-llama/src/seam/host_tier.rs` build it from `Gguf::shard_handles()` —
+   the descriptors the model was mapped from, never its paths.
 3. ~~Windows host-memory probe.~~ Shipped: `infr_core::hostmem` delegates to
    `infr_plat::mem::available`, which has Linux (cgroup-clamped), macOS
    (`host_statistics64`) and Windows (Job-Object-clamped) arms; CI runs all

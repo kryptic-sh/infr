@@ -849,9 +849,9 @@ fn submitted_command_buffers_end_with_the_host_read_dependency() {
     )));
     // (file under `src/`, enclosing function, why a raw end is right there)
     let allowed: &[(&str, &str, &str)] = &[
-        ("lib.rs", "end_for_host", "the helper itself"),
+        ("staging.rs", "end_for_host", "the helper itself"),
         (
-            "lib.rs",
+            "staging.rs",
             "upload_staged_ring",
             "host-to-device weight copies; the host reads nothing back",
         ),

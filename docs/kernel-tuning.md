@@ -717,7 +717,7 @@ on the MX550, driver 620.85.02, release build of 7ec7fa86.
   1886.9 MiB. Highest usage was 1525.8 MiB at forward 16. These reconcile with
   the error: the guard's "already in use" is the device-local total minus the
   free figure the driver's budget reports (`budget_snapshot_of` in
-  `crates/infr-vulkan/src/lib.rs`), so a fall in the budget counts as use. The
+  `crates/infr-vulkan/src/alloc.rs`), so a fall in the budget counts as use. The
   2294.0 MiB is both device-local heaps summed (the 2.00 GiB VRAM heap plus the
   246 MiB BAR heap), and 2294.0 − 1886.9 + 1525.8 ≈ 1932.9 MiB ≈ 1.89 GiB.
 - With `INFR_TUNE=memory.post_kv_reserve_mib=256`, the same two cells are

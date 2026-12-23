@@ -2202,7 +2202,7 @@ same 45 unexpected shadow cells. All 45 are `NotEmulated`, now known defects
   the GPU ran", every prompt of every config except that `gpu-ub32` and
   `gpu-float-ub32` prompt 1 report the conflict below instead. Vulkan sets
   `Capabilities::gated_rmsnorm` true unconditionally
-  (`crates/infr-vulkan/src/lib.rs`, except the TP wrapper in `tp.rs`) and emits
+  (`crates/infr-vulkan/src/init.rs`, except the TP wrapper in `tp.rs`) and emits
   `Op::GatedRmsNorm`; the CPU sets it false (`crates/infr-cpu/src/lib.rs`) and
   emits `Op::QkNorm` + `Op::GatedAct`, so it is device-independent. Evidence off
   this device: `B-MX550-BONSAI2-UB32-DECODE` quotes the op-4 refusal for the

@@ -1,0 +1,417 @@
+//! `VkBuffer`, the backend's buffer and what backs it.
+
+use super::*;
+
+/// Downcast `&dyn Buffer` → `&VkBuffer`, CHECKED.
+///
+/// This used to be an `unsafe fn` that reinterpreted the trait object's data pointer
+/// (`b as *const dyn Buffer as *const () as *const VkBuffer`) with no type check at all, its
+/// "must only be called with buffers returned by `VulkanBackend::alloc`" contract enforced purely
+/// by convention at ~30 call sites. The `Buffer` trait carries `as_any`, so the check is one
+/// `TypeId` comparison — and there are now several other `Buffer` impls a `&dyn Buffer` can
+/// legitimately be (`TpBuffer`, `EpBuffer`, `PipelineBuffer`, `infr-cpu`'s `CpuBuffer`,
+/// `infr-metal`'s `MetalBuffer`). `infr multi` hosts several backends in ONE process and the MTP
+/// draft path can mix them, so a mis-routed buffer is no longer a hypothetical: unchecked, it reads
+/// a foreign struct's first fields as a `vk::Buffer` handle plus offsets and hands them to the
+/// driver — undiagnosable memory corruption or a device loss, arbitrarily far from the routing bug.
+/// Checked, it is an ordinary backend error naming the operation.
+///
+/// Hot path: this runs per dispatch, so the success path must stay a `TypeId` compare and nothing
+/// else — the message is built in the failure branch only (`ok_or_else`), never formatted eagerly.
+/// `&dyn Buffer` exposes no type name, so the error reports what it CAN see (the logical extent and
+/// whether the buffer carries a device address) plus the impls it plausibly was.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn as_vk_buf(b: &dyn Buffer) -> Result<&VkBuffer> {
+    b.as_any().downcast_ref::<VkBuffer>().ok_or_else(|| {
+        be(format!(
+            "vulkan: buffer was not allocated by this VulkanBackend ({} bytes, device_addr={}) — \
+             it is some other `Buffer` impl (a TpBuffer/EpBuffer/PipelineBuffer wrapper, or another \
+             backend's buffer entirely). Unwrap it to the underlying VkBuffer before handing it to \
+             a Vulkan op.",
+            b.len_bytes(),
+            if b.device_addr().is_some() {
+                "yes"
+            } else {
+                "no"
+            },
+        ))
+    })
+}
+
+/// Bounds-check ONE side of a device transfer: `bytes` must fit inside a buffer's LOGICAL extent
+/// ([`VkBuffer::size`] — what the caller asked for, and what [`Buffer::len_bytes`] reports).
+///
+/// `size`, NOT the underlying `vk::Buffer`'s extent, is the right bound. A resident-BDA sub-tensor
+/// (`Backing::BdaSub`) shares one big arena `vk::Buffer` with its neighbours and lives at
+/// `sub_offset` inside it, so the whole-object extent would happily "validate" a transfer that runs
+/// straight over the next sub-tensor. Every transfer path already folds `sub_offset` into its copy
+/// region and then moves exactly `bytes`, so `bytes <= size` is precisely the condition that keeps
+/// the touched range `[sub_offset, sub_offset + bytes)` inside this tensor's own slice of the block.
+///
+/// `op`/`role` only shape the message (`upload`'s wording, which predates this helper, is the
+/// template): "upload: 64 bytes into a 32-byte buffer".
+pub(crate) fn check_extent(op: &str, role: &str, bytes: usize, size: usize) -> Result<()> {
+    if bytes > size {
+        return Err(be(format!(
+            "{op}: {bytes} bytes {role} a {size}-byte buffer"
+        )));
+    }
+    Ok(())
+}
+
+// ── descriptor range ceiling (process-global) ─────────────────────────────────
+
+/// The SMALLEST `maxStorageBufferRange` any device opened in this process reported — the real
+/// ceiling on one descriptor binding's reach, which used to be assumed at 4 GiB and checked only in
+/// debug builds.
+///
+/// Process-global because its consumer is `Recorder::vkb`, the single choke point every descriptor
+/// binding goes through, which is reached from ~360 expression positions that hold no backend
+/// handle. Taking the MINIMUM keeps it conservative if a process ever opens two devices with
+/// different limits (a multi-GPU run) — a bind that fits the smallest device's limit fits every
+/// device's.
+pub(crate) static MAX_STORAGE_BUFFER_RANGE: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// See [`MAX_STORAGE_BUFFER_RANGE`]. `u32::MAX` before any device has been opened, i.e. the check
+/// it feeds is inert until a real limit has been reported.
+pub(crate) fn max_storage_buffer_range() -> u32 {
+    MAX_STORAGE_BUFFER_RANGE.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Per-test-thread stand-in for [`max_storage_buffer_range`] at buffer creation, so a test can
+    /// reach [`check_bindable_size`] with buffers this machine can allocate without lowering the
+    /// process-wide limit under the tests running beside it.
+    pub(crate) static TEST_BIND_LIMIT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Activation and KV-cache buffers are bound `WHOLE_SIZE` (a KV cache as the store→read barrier's
+/// inert descriptor), and a whole binding's effective range is the buffer's size, which must fit
+/// `maxStorageBufferRange`. Refusing it here, where a `Result` exists, keeps the recorder's
+/// infallible bind helpers sound; arena sub-tensors check their own range in `Recorder::vkb`.
+/// Staging and readback buffers are not held to it: the large ones (the pager ring) are only ever
+/// copy sources.
+pub(crate) fn check_bindable_size(bytes: usize) -> Result<()> {
+    let limit = max_storage_buffer_range() as u64;
+    #[cfg(test)]
+    let limit = TEST_BIND_LIMIT.with(|l| l.get()).unwrap_or(limit);
+    let span = fill_span(bytes);
+    if span > limit {
+        return Err(be(format!(
+            "a {span}-byte buffer exceeds this device's maxStorageBufferRange ({limit} bytes), the \
+             most one descriptor binding may span"
+        )));
+    }
+    Ok(())
+}
+
+// ── VkBuffer ──────────────────────────────────────────────────────────────────
+
+/// What a dedicated mapped allocation ([`VulkanBackend::alloc_vram_mapped`]) is for, which decides
+/// whether it counts against the device-local tally and what the `prof.vram` breakdown calls it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MappedUse {
+    /// Counted like any other device allocation: charged to `device_used`, and admitted by the
+    /// guard where the caller asks for it.
+    Device,
+    /// The unified-memory overflow spill or a `kv.overflow` host KV buffer: off the device-local
+    /// heap, not charged.
+    Spill,
+    /// An upload staging slot the backend placed in system memory itself, not charged.
+    HostStaging,
+}
+
+/// How a `VkBuffer`'s device memory is owned.
+pub(crate) enum Backing {
+    /// A pool allocation (a shared range, a personal block or a dedicated one), freed back to the
+    /// pool on drop (transient buffers, host-visible staging/readback), and where it is in host
+    /// memory when its type is [`host_mappable`]. The pointer is read once, at allocation, from the
+    /// pool's mapping of the allocation's whole block. A block is unmapped only when it is
+    /// destroyed, which happens only after its last allocation is freed, and this buffer owns its
+    /// allocation until `drop` frees it (or a recycler holds it with this pointer), so the pointer
+    /// is valid exactly as long as the buffer, and nothing needs the pool's lock to read it.
+    Pooled(ManuallyDrop<Allocation>, Option<*mut u8>),
+    /// A dedicated block of the pool's heap in a memory type the backend chose itself
+    /// ([`VulkanBackend::alloc_vram_mapped`], [`MappedUse`]), persistently mapped: the
+    /// unified-memory overflow spill (`spilled: true`, see `probe_uma_overflow_type`), a host KV
+    /// buffer, or an upload staging slot in system memory. `upload` memcpys straight through
+    /// `ptr`, the heap's mapping of the block, which is unmapped only when the block is destroyed:
+    /// when `drop` frees the allocation back to the pool, so the pointer is valid exactly as long
+    /// as the buffer.
+    Vram {
+        alloc: ManuallyDrop<Allocation>,
+        ptr: *mut u8,
+        /// True when this is a UNIFIED-MEMORY SPILL (see `probe_uma_overflow_type`): the memory came
+        /// from the non-device-local overflow heap, so it is NOT charged to `device_used` (the
+        /// budget guard's device-local tally) — leaving the spill decision to ask "is the
+        /// DEVICE-LOCAL heap full?" without the answer being polluted by the bytes it already
+        /// spilled elsewhere. A `false` (device-local mapped) buffer is charged to `device_used`
+        /// like any other GpuOnly allocation.
+        spilled: bool,
+    },
+    /// A logical BYTE RANGE of a [`BdaWeightArena`] block's single big `vk::Buffer` (resident weight
+    /// sub-tensors — see [`VulkanBackend::bda_weight_alloc`]). Unlike every other
+    /// variant, `VkBuffer::buffer` here is NOT this handle's own object: it is the block's buffer,
+    /// shared byte-for-byte with every other sub-tensor carved from the same block, and with the
+    /// block's own keepalive copy. The `Arc` is what keeps the block (and therefore its memory and
+    /// buffer handle) alive for as long as any sub-tensor referencing it is alive; dropping this
+    /// variant frees NOTHING — no `destroy_buffer`, no memory free — that happens exactly once, when
+    /// the last `Arc<BdaBlockHandle>` clone (the arena's own, or the last live sub-tensor's) drops
+    /// and `BdaBlockHandle::buf`'s ordinary `VkBuffer::drop` runs.
+    ///
+    /// Descriptor binds of a sub-tensor (`recorder::Recorder::vkb`) are legal as long as they carry
+    /// this tensor's own `(sub_offset, range)`, never `(0, WHOLE_SIZE)` — the latter describes the
+    /// whole shared block, not the tensor. A big matmul weight is instead read through its 64-bit
+    /// `device_addr()` by a `-DSTREAMED` shader twin, required once the range would exceed
+    /// `maxStorageBufferRange`/4 GiB and preferred for the big matmul families regardless.
+    BdaSub(Arc<BdaBlockHandle>),
+    /// A DEDICATED `VkDeviceMemory` allocated with an EXTERNAL handle type (dma-buf / opaque-fd) —
+    /// the cross-device P2P path (see `p2p.rs`). Two flavours share this variant. On the EXPORT
+    /// side (device A) the memory is allocated with `VkExportMemoryAllocateInfo` and its fd handed
+    /// out by `vkGetMemoryFdKHR`; this buffer keeps the underlying pages alive for device B. On the
+    /// IMPORT side (device B) the memory is allocated with `VkImportMemoryFdInfoKHR`, ALIASING
+    /// device A's physical bytes — reads/writes here go straight to A's memory over PCIe, no host
+    /// copy.
+    ///
+    /// Never host-mapped (`mapped_ptr` = `None`, so `upload`/`download` use the staging path).
+    /// Freed with a plain `vkFreeMemory` on drop (no unmap). Deliberately OUTSIDE the VRAM budget
+    /// accounting: this is a gated probe/transport capability, not wired into any model path, and
+    /// the import side aliases memory already owned by the exporting backend.
+    ///
+    /// It is still a live `VkDeviceMemory`, so it counts in `raw_memory_allocations` from the moment
+    /// it is made to its drop.
+    External { memory: vk::DeviceMemory },
+}
+
+pub(crate) struct VkBuffer {
+    pub(crate) shared: Arc<VulkanShared>,
+    pub(crate) buffer: vk::Buffer,
+    pub(crate) backing: Backing,
+    /// Logical buffer size (what the caller asked for and what `upload`/`fill_buf` touch).
+    pub(crate) size: usize,
+    /// Device-memory bytes actually committed for this buffer (`requirements.size`, i.e. `size`
+    /// rounded up for alignment). Charged to / released from the VRAM budget guard's accounting
+    /// by [`Backing::Vram`], whose dedicated block is exactly this size.
+    pub(crate) mem_size: u64,
+    pub(crate) location: Location,
+    /// Byte offset of this tensor's logical range within `buffer` — `0` for every buffer except a
+    /// resident-BDA weight sub-tensor (`Backing::BdaSub`, see [`BdaWeightArena`]), where several
+    /// `VkBuffer` handles share ONE big `vk::Buffer` (the arena block) and this field is what tells
+    /// them apart. Every upload/download/fill site that touches `buffer` at a byte offset must add
+    /// this in, and [`Buffer::device_addr`] is `block_base_addr + sub_offset`.
+    pub(crate) sub_offset: usize,
+    /// `vkGetBufferDeviceAddress(buffer)` for a buffer that owns ITS OWN `SHADER_DEVICE_ADDRESS`
+    /// buffer object (unlike `Backing::BdaSub`, which shares an arena block's handle and derives
+    /// its address from the block's `base_addr + sub_offset` instead). Populated by `make_buf_ex`/
+    /// `alloc_vram_mapped` whenever they were asked for a device address — today that's the
+    /// resident-BDA/paged-MoE arena blocks themselves (`Backing::Pooled`/`Backing::Vram`) and
+    /// `BufferUsage::KvCache` allocations (see [`Buffer::device_addr`]). `None` for every buffer
+    /// that never requested one.
+    pub(crate) own_addr: Option<u64>,
+    /// This buffer's charge against [`VulkanShared::act_live`] — its logical size when it was
+    /// allocated as [`BufferUsage::Activations`], and `0` for every other usage (weights, KV,
+    /// staging, readback), which the activation high-water mark deliberately does not count.
+    /// Set by `make_alloc`, released by this buffer's `Drop`.
+    pub(crate) act_bytes: u64,
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl VkBuffer {
+    /// This buffer as the precision log keys it: its handle and the offset a dispatch binds it at
+    /// (`Recorder::vkb`'s: the sub-tensor's offset for a resident-BDA weight, else 0).
+    pub(crate) fn precision_key(&self) -> precision::BufKey {
+        let offset = match &self.backing {
+            Backing::BdaSub(_) => self.sub_offset as u64,
+            _ => 0,
+        };
+        (vk::Handle::as_raw(self.buffer), offset)
+    }
+
+    /// Persistently-mapped host pointer for host-visible buffers — pooled host-visible allocations
+    /// AND [`Backing::Vram`] weights (device-local VRAM the host can write through, via ReBAR).
+    /// `None` for plain device-local or arena buffers, which are filled via a staging copy.
+    /// Every "can I just memcpy into this?" decision (`upload`, `fill_buf`) keys off this.
+    ///
+    /// The pool maps every host-visible block, including a device-local one a `GpuOnly`
+    /// buffer lands in; a mapping on a type [`host_mappable`] rejects is not handed out, so such a
+    /// buffer takes the staging path. The other backings are refused at allocation on such a type.
+    pub(crate) fn mapped_ptr(&self) -> Option<*mut u8> {
+        match &self.backing {
+            // Recorded at allocation (see `Backing::Pooled`), so no pool lock on the host paths.
+            Backing::Pooled(_, mapped) => *mapped,
+            Backing::Vram { ptr, .. } => Some(*ptr),
+            // Defensive, not currently reachable: `bda_weight_alloc`'s blocks are plain `GpuOnly`
+            // dedicated allocations (never host-mapped), so `buf.mapped_ptr()` is `None` today. If a
+            // future block ever WERE host-visible, offsetting by `sub_offset` here is what keeps
+            // every "can I just memcpy?" call site (`upload`/`fill_buf`) correct without change.
+            Backing::BdaSub(block) => block
+                .buf
+                .mapped_ptr()
+                .map(|p| unsafe { p.add(self.sub_offset) }),
+            // External P2P memory is never host-mapped — reads/writes route through the staging
+            // copy path (device A owns the pages; device B aliases them over PCIe).
+            Backing::External { .. } => None,
+        }
+    }
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl Drop for VkBuffer {
+    fn drop(&mut self) {
+        // A later buffer may reuse the handle: it must not inherit this one's last rounding.
+        self.shared.precision.forget(self.precision_key());
+        // Release this buffer's share of the live-activation tally (see `VulkanShared::act_live`).
+        // `act_peak` is a high-water mark and deliberately never comes back down.
+        if self.act_bytes > 0 {
+            self.shared
+                .act_live
+                .fetch_sub(self.act_bytes, Ordering::Relaxed);
+        }
+        // Work that never completed may still be reading or writing this memory: leak it rather
+        // than free it under the GPU (see `gpu_wait`).
+        if self.shared.poisoned() {
+            return;
+        }
+        // An `Activations` buffer in a shared block may be kept for the next forward instead (see
+        // `recycle.rs`); then its buffer object and allocation are the cache's, not freed here.
+        if self.act_bytes > 0 && self.location == Location::GpuOnly {
+            if let Backing::Pooled(alloc, mapped) = &mut self.backing {
+                if !alloc.is_dedicated() {
+                    // SAFETY: taken once, and this returns without touching `backing` again, as
+                    // the `Pooled` arm below takes it once as well.
+                    let alloc = unsafe { ManuallyDrop::take(alloc) };
+                    let held = recycle::HeldBuf::new(self.buffer, alloc, *mapped, self.mem_size);
+                    self.shared.hold_activations(self.size, held);
+                    return;
+                }
+            }
+        }
+        unsafe {
+            match &mut self.backing {
+                Backing::Pooled(alloc, _) => {
+                    let alloc = ManuallyDrop::take(alloc);
+                    self.shared.free_pooled(alloc, self.location);
+                }
+                // A dedicated block from `alloc_vram_mapped` (`MappedUse`): the UMA overflow
+                // spill, a host KV buffer and a system-memory upload staging slot are all
+                // `spilled: true`, off the device-local heap and never counted there. Only
+                // `MappedUse::Device` (`spilled: false`: a counted mapped buffer, such as the
+                // staging ring on unified memory) is charged to `device_used` at allocation, so
+                // balance that same charge here. The heap unmaps and frees the block.
+                Backing::Vram { alloc, spilled, .. } => {
+                    if !*spilled {
+                        self.shared
+                            .device_used
+                            .fetch_sub(self.mem_size, Ordering::Relaxed);
+                    }
+                    self.shared.pool.free(ManuallyDrop::take(alloc));
+                }
+                // Shares the block's `vk::Buffer` handle byte-for-byte with every other sub-tensor
+                // and the block's own keepalive copy — this handle owns NEITHER the buffer object
+                // NOR its memory, only an `Arc` clone. Dropping the `Arc` (below, implicitly, when
+                // `self.backing` itself drops) is the whole of this handle's cleanup; the actual
+                // `destroy_buffer`/memory-free happens once, inside `BdaBlockHandle::buf`'s own
+                // `VkBuffer::drop`, when the last clone goes away.
+                Backing::BdaSub(_) => {}
+                // A dedicated external-memory allocation (P2P export or import). Never host-mapped,
+                // so no unmap — just free the memory. On the export side this releases device A's
+                // pages once no importer still references the underlying dma-buf/fd (each side owns
+                // an independent `VkDeviceMemory` over the same pages, freed independently).
+                Backing::External { memory } => {
+                    self.shared.device.free_memory(*memory, None);
+                    self.shared
+                        .raw_memory_allocations
+                        .fetch_sub(1, Ordering::Relaxed);
+                }
+            }
+            // Every OTHER variant owns `self.buffer` outright and must destroy it here. A `BdaSub`
+            // handle's `buffer` is an alias of the block's — destroying it here would destroy the
+            // block out from under every other sub-tensor still referencing it (and double-free when
+            // the block's own `VkBuffer` later drops), so it is the one variant that skips this.
+            if !matches!(self.backing, Backing::BdaSub(_)) {
+                self.shared.device.destroy_buffer(self.buffer, None);
+            }
+        }
+    }
+}
+
+unsafe impl Send for VkBuffer {}
+
+unsafe impl Sync for VkBuffer {}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl Buffer for VkBuffer {
+    fn len_bytes(&self) -> usize {
+        self.size
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn device_addr(&self) -> Option<u64> {
+        if let Some(addr) = self.own_addr {
+            return Some(addr);
+        }
+        match &self.backing {
+            Backing::BdaSub(block) => Some(block.base_addr + self.sub_offset as u64),
+            _ => None,
+        }
+    }
+}
+
+/// Buffer usage flags for every device buffer (must match across the arena probe and all
+/// allocations so their memory-type bits / alignment agree).
+pub(crate) const BUFFER_USAGE: vk::BufferUsageFlags = vk::BufferUsageFlags::from_raw(
+    vk::BufferUsageFlags::STORAGE_BUFFER.as_raw()
+        | vk::BufferUsageFlags::TRANSFER_SRC.as_raw()
+        | vk::BufferUsageFlags::TRANSFER_DST.as_raw()
+        // Any buffer may serve as vkCmdDispatchIndirect args (the split-K replay prologue writes
+        // the partial pass's workgroup count GPU-side).
+        | vk::BufferUsageFlags::INDIRECT_BUFFER.as_raw(),
+);
+
+/// Whether the host may read and write memory of a type with `flags` through a persistent mapping.
+/// Nothing in this backend calls `vkFlushMappedMemoryRanges` or `vkInvalidateMappedMemoryRanges`,
+/// so the type must be host-coherent as well as host-visible. Every mapped access
+/// ([`VkBuffer::mapped_ptr`] and its callers) relies on this: a host-accessed allocation on any
+/// other type is refused ([`check_host_mappable`]), and a device-local one is filled and read
+/// through a staging copy instead of its mapping.
+pub(crate) fn host_mappable(flags: vk::MemoryPropertyFlags) -> bool {
+    flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT)
+}
+
+/// Whether `buf` is a Vulkan buffer the host reads through a mapping of device-local memory:
+/// `Some(true)` there, `Some(false)` for any other buffer this backend allocated, `None` for one
+/// it did not. Read from the memory type the buffer was actually placed in, so it holds whatever
+/// the allocator chose. A kernel writes device-local memory at device speed; a host-visible type
+/// that is not device-local is system memory on the far side of the bus, where a kernel's
+/// scattered writes cost far more than one bulk copy. A `Readback` buffer reads `Some(true)` on
+/// the Intel Xe1 iGPU, and `Some(false)` on the Raphael iGPU under RADV; a discrete card's goes to
+/// host-cached system memory, resizable BAR or not, because the allocator prefers a host-cached
+/// type for it.
+pub fn mapped_device_local(buf: &dyn Buffer) -> Option<bool> {
+    let vk_buf = buf.as_any().downcast_ref::<VkBuffer>()?;
+    let device_local = match &vk_buf.backing {
+        Backing::Pooled(a, _) => vk_buf
+            .shared
+            .pool
+            .memory_flags(a)
+            .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL),
+        Backing::Vram { spilled, .. } => !spilled,
+        Backing::BdaSub(_) | Backing::External { .. } => false,
+    };
+    Some(device_local && vk_buf.mapped_ptr().is_some())
+}
+
+/// Whether the `logits.decode_row` tuning of `vk` has the LM head write a session's decode logits
+/// row straight to its host buffer (`direct`), whatever memory that buffer landed in.
+pub fn decode_logits_direct(vk: &VulkanBackend) -> bool {
+    vk.tuning().logits_decode_row == tuning::LogitsDecodeRow::Direct
+}
+
+/// [`decode_logits_direct`] for the device that owns `buf`; `None` for a buffer this backend did
+/// not allocate.
+pub fn decode_logits_direct_for(buf: &dyn Buffer) -> Option<bool> {
+    let vk_buf = buf.as_any().downcast_ref::<VkBuffer>()?;
+    Some(vk_buf.shared.tuning.logits_decode_row == tuning::LogitsDecodeRow::Direct)
+}

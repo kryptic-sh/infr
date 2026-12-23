@@ -820,7 +820,7 @@ pub(crate) struct Tuning {
     /// (`VulkanBackend::pick_queue_family`).
     pub queue_family: QueueFamily,
     /// `memory.wddm_budget_pct`: the percentage of each device-local heap a Windows discrete
-    /// device's memory budget is held at (`ceiling_kind` in `lib.rs`); 100 is no cap.
+    /// device's memory budget is held at (`ceiling_kind` in `vram.rs`); 100 is no cap.
     pub wddm_budget_pct: u32,
     /// `memory.guard_headroom_mib`: the headroom, in MiB, below the true heap that the allocation
     /// guard and the KV-first placement share (`VramInfo::guard_headroom`).

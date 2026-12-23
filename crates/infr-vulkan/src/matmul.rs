@@ -1,7 +1,7 @@
-//! Naive f32 matrix multiplication via a WGSL compute shader compiled to SPIR-V at runtime.
+//! Naive f32 matrix multiplication via a GLSL compute shader compiled to SPIR-V at build time.
 //!
-//! Shader strategy: GLSL source → SPIR-V at build time (glslc, see build/), cached via
-//! `OnceLock`). No native `glslangValidator`/`shaderc` dependency.
+//! Shader strategy: GLSL source → SPIR-V at build time (glslc, see build/), its words cached in a
+//! `OnceLock`. No runtime `glslangValidator`/`shaderc` dependency.
 //!
 //! Kernel: C[M,N] = A[M,K] × B[K,N].  One invocation per output element; workgroup 16×16×1.
 //! Push constants carry M, N, K as `u32` (12 bytes total).
@@ -140,7 +140,7 @@ impl VulkanBackend {
     /// ONE-SHOT bench/test helper (only callers are `examples/smoke.rs` and `test_matmul_f32`): it
     /// rebuilds every Vulkan object per call and is NOT on any production path — hence `#[doc(hidden)]`.
     ///
-    /// Compiles the WGSL shader to SPIR-V once (cached), then:
+    /// Decodes the built SPIR-V once (cached), then:
     /// 1. Creates a compute pipeline + descriptor set for this call.
     /// 2. Uploads A and B to device-local storage buffers (via staging).
     /// 3. Dispatches with `ceil(m/16) × ceil(n/16) × 1` workgroups.

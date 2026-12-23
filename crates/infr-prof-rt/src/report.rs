@@ -36,11 +36,11 @@ pub fn device_report_note(armed: bool, has_rows: bool, untimed: u64) -> Option<S
 /// PUSHED here at startup by whoever owns the `Config` (`infr-cli`'s `main`, beside
 /// `publish_thread_count`). `None`/empty = no JSON, stderr report only.
 ///
-/// It is report state on this crate's existing process-global reporter, not a `Config` bridge
-/// (R4): the report runs from a C `atexit` hook — `extern "C" fn report_at_exit()` — which has no
-/// receiver, no arguments and no config to borrow, and `infr-prof-rt` cannot depend on `infr-core`
-/// to fetch one (the dependency runs the other way). `PROFILING_SUPPRESSED` in the `device`
-/// module exists for the same reason.
+/// It is report state on this crate's existing process-global reporter, not a `Config` bridge: the
+/// report runs from a C `atexit` hook — `extern "C" fn report_at_exit()` — which has no receiver,
+/// no arguments and no config to borrow, and `infr-prof-rt` cannot depend on `infr-core` to fetch
+/// one (the dependency runs the other way). `PROFILING_SUPPRESSED` in the `device` module exists
+/// for the same reason.
 pub static PROFILE_OUT: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// Install the resolved `prof.out`. Call once at startup, before the process can exit.

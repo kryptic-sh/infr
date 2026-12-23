@@ -26,10 +26,6 @@
 //! (`INFR_PROF_OPS`, via `prof.per_op()`), not build-gated — in a default build
 //! with the knob set, the exit report contains only the device section; in a
 //! `--features profile` build it merges with the host function table in one report.
-//!
-//! Vulkan fed this alone until U3. metal and the cpu backend each accumulated and printed
-//! their own totals and appeared nowhere in the exit report or the JSON — so "correlate the host
-//! function table against device op time" was accidentally a vulkan-only capability.
 
 mod device;
 mod report;

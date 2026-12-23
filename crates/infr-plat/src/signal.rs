@@ -177,8 +177,9 @@ static LATCH: std::sync::OnceLock<fn(i32) -> bool> = std::sync::OnceLock::new();
 const SECOND_SIGNAL_MSG: &[u8] = b"\ninfr: second signal - exiting NOW without draining the GPU. \
     If a submit was in flight, the device may stay wedged until reboot.\n";
 
-/// The installed handler. **Async-signal-safe by construction**: one relaxed atomic load, one
-/// indirect call into the caller's latch, and — only for a second signal — `write` and `_exit`.
+/// The installed handler. **Async-signal-safe by construction**: one atomic load (`OnceLock::get`,
+/// an acquire), one indirect call into the caller's latch, and — only for a second signal — `write`
+/// and `_exit`.
 #[cfg(unix)]
 extern "C" fn trampoline(signo: libc::c_int) {
     if let Some(latch) = LATCH.get() {

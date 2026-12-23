@@ -7,14 +7,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 /// Hard cap on distinct instrumented call sites. Sites past the cap are counted but not timed
-/// (reported as `[dropped]`). 8192 * 24 B = 192 KiB per thread — cheap for a profiling build.
+/// (reported as `[dropped]`). Every thread holds a [`Slot`] for each, so this also sets the size of
+/// a thread's table.
 pub const MAX_SITES: usize = 8192;
 
-/// Enter count for span sites whose id landed at or past [`MAX_SITES`] (never timed, no
-/// per-thread slot). Surfaced by [`collect`] as one count-only `[dropped]` aggregate row so
-/// over-cap activity is visible instead of vanishing silently. A real `fetch_add` (not the
-/// single-writer store used for slots) since any thread may hit it — but it is the cold path
-/// (only reached once a build has >8192 distinct instrumented sites), so the cost is irrelevant.
+/// Enter count for span sites whose id landed at or past [`MAX_SITES`] (never timed, no per-thread
+/// slot). Surfaced by [`collect`] as one count-only `[dropped]` aggregate row so over-cap activity
+/// is visible instead of vanishing silently. A real `fetch_add` (not the single-writer store used
+/// for slots) since any thread may hit it — but it is the cold path (only reached once a build has
+/// more than [`MAX_SITES`] distinct instrumented sites), so the cost is irrelevant.
 pub static DROPPED: AtomicU64 = AtomicU64::new(0);
 
 /// One static per instrumented `fn`, created by the `#[infr_prof::instrument]` expansion.
@@ -111,17 +112,17 @@ struct ThreadProf {
 
 impl ThreadProf {
     fn new() -> Self {
-        // Register this thread's 192 KiB table in the global vec and NEVER deregister it. This
-        // is intentional: rayon/spin workers park (they never unwind their TLS), so the exit
-        // reporter must still be able to read a parked worker's table — a `Weak` that dropped
-        // when the thread parked would lose that data. The `tables` vec therefore grows by one
-        // Arc per thread that ever runs instrumented code and is retained for the process
-        // lifetime. That is bounded here: this engine uses fixed-size rayon pools plus the main
-        // thread, so the count is small and constant. CAVEAT: a workload that spawns unbounded
+        // Register this thread's table ([`MAX_SITES`] [`Slot`]s) in the global vec and NEVER
+        // deregister it. This is intentional: rayon/spin workers park (they never unwind their
+        // TLS), so the exit reporter must still be able to read a parked worker's table — a `Weak`
+        // that dropped when the thread parked would lose that data. The `tables` vec therefore
+        // grows by one Arc per thread that ever runs instrumented code and is retained for the
+        // process lifetime. That is bounded here: this engine uses fixed-size rayon pools plus the
+        // main thread, so the count is small and constant. CAVEAT: a workload that spawns unbounded
         // *transient* threads would grow this vec without bound (and lengthen the reporter's
         // per-thread scan). If that ever becomes a real pattern, switch `tables` to hold
-        // `Weak<AccumTable>` and prune upgrades that fail in `collect` — accepting that a
-        // transient thread's data is lost once it fully exits.
+        // `Weak<AccumTable>` and prune upgrades that fail in `collect` — accepting that a transient
+        // thread's data is lost once it fully exits.
         let table = Arc::new(AccumTable::new());
         global()
             .tables

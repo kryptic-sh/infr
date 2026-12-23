@@ -20,9 +20,9 @@
 //! so where the platforms genuinely differ, the difference is in the API or in the doc comment
 //! rather than sanded off:
 //!
-//! - [`mem::available`] is clamped by the cgroup limit on Linux, unclamped on Windows, and
-//!   absent on macOS — [`mem::Available`] reports which, because sizing an arena from an
-//!   unclamped figure inside a container is an OOM kill.
+//! - [`mem::available`] is clamped by the cgroup limit on Linux and by the Job Object limit on
+//!   Windows, and is host-wide on macOS — [`mem::Available`] reports which, because sizing an
+//!   arena from an unclamped figure inside a container is an OOM kill.
 //! - [`lock::FileLock`] is advisory on Unix and mandatory on Windows. It promises the weaker of
 //!   the two.
 //! - [`localtime::strftime_local`] writes `%Z` as the C library names the zone, which is not the

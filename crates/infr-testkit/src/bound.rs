@@ -1,6 +1,6 @@
-//! The per-kernel accuracy bound of plan 23 S5: a GPU kernel's output against an f64 reference
-//! over the same operands, held to a rounding-error bound derived from the kernel's own sum, not
-//! to a tolerance chosen to make a run pass.
+//! The per-kernel accuracy bound: a GPU kernel's output against an f64 reference over the same
+//! operands, held to a rounding-error bound derived from the kernel's own sum, not to a tolerance
+//! chosen to make a run pass.
 //!
 //! Two checks, both on `err = |got - want|` and `mag = Σ|t_i|`, the sum of the magnitudes of the
 //! terms of the dot product:

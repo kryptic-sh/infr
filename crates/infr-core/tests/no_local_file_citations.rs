@@ -123,7 +123,7 @@ const EXEMPTIONS: &[Exemption] = &[
         "made-up path a test derives temp file names from",
     ),
     exempt(
-        "crates/infr-prof-rt/src/lib.rs",
+        "crates/infr-prof-rt/src/lib_tests.rs",
         "/tmp/infr-profile.json",
         "value a test sets and reads back; no file is written",
     ),

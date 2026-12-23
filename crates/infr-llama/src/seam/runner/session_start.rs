@@ -121,3 +121,136 @@ pub(super) fn session_start(turn: Turn<'_>) -> Start {
         Start::Reuse(common_prefix_len(cached, prompt).min(prompt.len().saturating_sub(1)))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A slot whose caches are not rings.
+    fn flat() -> SwaRing {
+        SwaRing {
+            max_ctx: 1000,
+            window: 100,
+            rows: Vec::new(),
+        }
+    }
+
+    fn turn<'a>(cached: &'a [u32], prompt: &'a [u32], ring: &'a SwaRing) -> Turn<'a> {
+        Turn {
+            cached,
+            prompt,
+            denoise: false,
+            unrewindable: false,
+            written_end: cached.len(),
+            snapshot: None,
+            ring,
+        }
+    }
+
+    fn recurrent<'a>(cached: &'a [u32], prompt: &'a [u32], ring: &'a SwaRing) -> Turn<'a> {
+        Turn {
+            unrewindable: true,
+            ..turn(cached, prompt, ring)
+        }
+    }
+
+    #[test]
+    fn a_denoise_call_keeps_every_cached_row() {
+        let ring = flat();
+        let t = Turn {
+            denoise: true,
+            unrewindable: true,
+            ..turn(&[1, 2, 3], &[], &ring)
+        };
+        assert_eq!(session_start(t), Start::Reuse(3));
+    }
+
+    #[test]
+    fn a_kv_model_reuses_the_common_prefix_short_of_the_last_prompt_token() {
+        let ring = flat();
+        let start = |cached: &[u32], prompt: &[u32]| session_start(turn(cached, prompt, &ring));
+        assert_eq!(start(&[1, 2, 3], &[1, 2, 9]), Start::Reuse(2));
+        assert_eq!(start(&[1, 2, 3], &[1, 2, 3]), Start::Reuse(2));
+        assert_eq!(start(&[1, 2], &[1, 2, 3, 4]), Start::Reuse(2));
+        assert_eq!(start(&[], &[1, 2]), Start::Reuse(0));
+    }
+
+    #[test]
+    fn a_recurrent_state_is_reused_only_by_a_prompt_that_extends_it() {
+        let ring = flat();
+        let start =
+            |cached: &[u32], prompt: &[u32]| session_start(recurrent(cached, prompt, &ring));
+        assert_eq!(start(&[1, 2], &[1, 2, 3]), Start::Reuse(2));
+        assert_eq!(start(&[1, 2], &[1, 2]), Start::Reset);
+        assert_eq!(start(&[1, 2], &[1, 9, 3]), Start::Reset);
+        assert_eq!(start(&[], &[1, 2]), Start::Reset);
+    }
+
+    #[test]
+    fn a_recurrent_state_that_ran_past_the_cached_tokens_is_not_reused() {
+        let ring = flat();
+        let t = Turn {
+            written_end: 3,
+            ..recurrent(&[1, 2], &[1, 2, 3], &ring)
+        };
+        assert_eq!(session_start(t), Start::Reset);
+    }
+
+    #[test]
+    fn the_snapshot_serves_a_prompt_that_starts_with_the_tokens_it_consumed() {
+        let ring = flat();
+        let with = |snapshot: usize, cached: &[u32], prompt: &[u32]| {
+            session_start(Turn {
+                snapshot: Some(snapshot),
+                ..recurrent(cached, prompt, &ring)
+            })
+        };
+        // An identical resend, and a prompt that diverges after the snapshot.
+        assert_eq!(with(2, &[1, 2, 3], &[1, 2, 3]), Start::Resume(2));
+        assert_eq!(with(2, &[1, 2, 3], &[1, 2, 9]), Start::Resume(2));
+        // Diverging before it, holding nothing, or covering the whole prompt, it does not.
+        assert_eq!(with(2, &[1, 2, 3], &[1, 9, 3]), Start::Reset);
+        assert_eq!(with(0, &[1, 2, 3], &[1, 2, 3]), Start::Reset);
+        assert_eq!(with(3, &[1, 2, 3], &[1, 2, 3]), Start::Reset);
+        // A plain extension wins over the snapshot.
+        assert_eq!(with(1, &[1, 2], &[1, 2, 3]), Start::Reuse(2));
+    }
+
+    #[test]
+    fn the_snapshot_is_refused_where_the_ring_has_recycled_its_window() {
+        let ring = SwaRing {
+            rows: vec![200],
+            ..flat()
+        };
+        let tokens: Vec<u32> = (0..300).collect();
+        let at = |written_end: usize| {
+            session_start(Turn {
+                snapshot: Some(150),
+                written_end,
+                ..recurrent(&tokens[..160], &tokens, &ring)
+            })
+        };
+        // Position 150 attends from 50; a ring of 200 rows still holds it up to a high-water
+        // mark of 250.
+        assert_eq!(at(250), Start::Resume(150));
+        assert_eq!(at(251), Start::Reset);
+    }
+
+    #[test]
+    fn a_ring_keeps_a_rewind_only_while_its_shortest_ring_holds_the_window() {
+        let ring = SwaRing {
+            rows: vec![400, 200],
+            ..flat()
+        };
+        assert!(ring.keeps(400, 500));
+        assert!(!ring.keeps(399, 500));
+        assert!(ring.keeps(0, 500));
+        assert!(flat().keeps(1, 900));
+        // A layer with a row for every position never wraps.
+        let whole = SwaRing {
+            rows: vec![1000],
+            ..flat()
+        };
+        assert!(whole.keeps(1, 900));
+    }
+}

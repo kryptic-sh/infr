@@ -202,7 +202,7 @@ fn int8(quant: Int8Quant) -> Precision {
     }
 }
 
-/// Each precision files under the data type the S1 report used for its kernels.
+/// Each precision files under the data type of the arithmetic its kernels run.
 #[test]
 fn a_precision_files_under_its_data_type() {
     let outlier = Int8Quant {
@@ -684,14 +684,13 @@ const F32_WEIGHT: Precision = Precision::Linear {
     acc: Acc::F32,
 };
 
-/// Plan 23 S5i: a part is filed as the exempt router only when all three hold — its
-/// precision-table row marks it the router, its kernel allows only f32 activations with f32
-/// weights, and its `OpRole` is `OpRole::Router`. An int8-expert phase with such an f32
-/// router is not mixed; an f32 dense Linear over an F32-stored weight (even on the exact
-/// same router-marked kernel), and a router over one on a non-router kernel, are not routers
-/// but are exempt as F32-stored Linears; a router over a widened weight still mixes; a router
-/// declared int8 (or non-f32) conflicts; and `MoeFfn`'s `OpEntry::role` stays `Linear`
-/// regardless of tag arrival order.
+/// A part is filed as the exempt router only when its precision-table row marks it the router, its
+/// kernel allows only f32 activations with f32 weights, and its `OpRole` is `OpRole::Router`. An
+/// int8-expert phase with such an f32 router is not mixed; an f32 dense Linear over an F32-stored
+/// weight (even on the exact same router-marked kernel), and a router over one on a non-router
+/// kernel, are not routers but are exempt as F32-stored Linears; a router over a widened weight
+/// still mixes; a router declared int8 (or non-f32) conflicts; and `MoeFfn`'s `OpEntry::role` stays
+/// `Linear` regardless of tag arrival order.
 #[test]
 fn router_exemption_requires_all_three_conditions_and_non_f32_router_conflicts() {
     let mk = |index, role, op, part, prec, kernel, router_row| DispatchTag {
@@ -903,10 +902,10 @@ fn linear_tag(phase: Phase, prec: Precision, kernel: &'static str) -> DispatchTa
     }
 }
 
-/// The owner's decision of 2026-12-20: a Linear whose weight the file stores F32 (Bonsai-2's
-/// `ssm_alpha` / `ssm_beta`, which have no int8 form) computed in f32 beside int8 Linears does
-/// not mix the phase. It is kept out of `linear` and the mixed kernel list, counts toward the
-/// effective class, and its op keeps its F32 precision for the emulation.
+/// A Linear whose weight the file stores F32 (Bonsai-2's `ssm_alpha` / `ssm_beta`, which have no
+/// int8 form) computed in f32 beside int8 Linears does not mix the phase. It is kept out of
+/// `linear` and the mixed kernel list, counts toward the effective class, and its op keeps its F32
+/// precision for the emulation.
 #[test]
 fn an_f32_stored_linear_beside_int8_linears_does_not_mix_the_phase() {
     let int8 = tag(Phase::Prefill, OpRole::Linear, Some(B32), "mmq");

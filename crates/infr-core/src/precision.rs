@@ -17,7 +17,7 @@
 //! kernels declared two precisions in one forward
 //! ([`PrecisionReport::conflicts`](crate::precision::PrecisionReport::conflicts)).
 //! The report changes no verdict: it says what a run computed in, so that bounds can follow the
-//! data type (plan 23).
+//! data type.
 
 use crate::emulate::order::ReduceOrder;
 use crate::DType;
@@ -151,8 +151,8 @@ pub struct PhaseMath {
     /// toward [`PhaseMath::effective`] and are left out of [`PhaseMath::linear`],
     /// [`PhaseMath::kernels`] and [`PhaseMath::mixed`].
     pub f32_weight: Vec<&'static str>,
-    /// The data types the phase's router-exempt dispatches computed in (strictly `Math::F32`,
-    /// where all three plan 23 S5i conditions held), finest first.
+    /// The data types the phase's router-exempt dispatches ([`DispatchTag::is_router_exempt`])
+    /// computed in (strictly `Math::F32`), finest first.
     pub router: Vec<Math>,
     /// The data types its attention dispatches computed in, finest first.
     pub attention: Vec<Math>,
@@ -212,9 +212,8 @@ impl PhaseMath {
 
     /// The phase's non-exempt Linears computed in more than one class: int8 beside float, f16
     /// operands beside f32. Int8 dispatches with different activation quantizers are one class.
-    /// An f32 router is exempt only when all three plan 23 S5i conditions hold
-    /// ([`DispatchTag::is_router_exempt`]), and a Linear over a weight stored F32 computed in f32
-    /// is exempt ([`DispatchTag::is_f32_weight_exempt`]).
+    /// An f32 router is exempt only where [`DispatchTag::is_router_exempt`] holds, and a Linear
+    /// over a weight stored F32 computed in f32 is exempt ([`DispatchTag::is_f32_weight_exempt`]).
     pub fn mixed(&self) -> bool {
         let mut classes = self.linear.iter().map(|m| m.class());
         classes

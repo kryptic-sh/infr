@@ -34,10 +34,9 @@ pub struct DispatchTag {
     pub kv: Option<DType>,
     pub kernel: &'static str,
     /// `true` when the backend's precision table marks `kernel`'s row as a router row whose
-    /// allowed descriptors are strictly f32 activations with f32 weights (plan 23 S5i). A
-    /// dispatch is exempt from [`PhaseMath::mixed`] only when this is `true`, `role` is
-    /// [`OpRole::Router`], and `prec` is f32 activations with f32 weights
-    /// ([`Precision::is_f32_linear`]).
+    /// allowed descriptors are strictly f32 activations with f32 weights. A dispatch is exempt from
+    /// [`PhaseMath::mixed`] only when this is `true`, `role` is [`OpRole::Router`], and `prec` is
+    /// f32 activations with f32 weights ([`Precision::is_f32_linear`]).
     pub router_row: bool,
 }
 
@@ -47,10 +46,10 @@ impl DispatchTag {
         self.prec.map(Precision::math)
     }
 
-    /// Whether this dispatch is exempt from [`PhaseMath::mixed`] as a declared f32 router: all
-    /// three conditions hold — its precision-table row marks it the router (allowing only f32
-    /// activations with f32 weights), its declared precision is f32 activations with f32 weights,
-    /// and its [`OpRole`] is [`OpRole::Router`].
+    /// Whether this dispatch is exempt from [`PhaseMath::mixed`] as a declared f32 router: its
+    /// precision-table row marks it the router (allowing only f32 activations with f32 weights),
+    /// its declared precision is f32 activations with f32 weights, and its [`OpRole`] is
+    /// [`OpRole::Router`].
     pub fn is_router_exempt(&self) -> bool {
         self.router_row
             && self.role == OpRole::Router

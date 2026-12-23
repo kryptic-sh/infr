@@ -269,7 +269,7 @@ pub enum BlockSum {
 /// The order one dispatch's kernel sums in, as the backend declares it beside the precision
 /// ([`crate::precision::DispatchTag::order`]): the kernel's own part, fixed by its source, and
 /// the driver's, measured per device generation; a backend declares nothing where it has not
-/// measured the driver's. One variant per reduction shape that is declared today.
+/// measured the driver's. A reduction shape has a variant here only where a backend declares it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ReduceOrder {
     /// The int8 kernels' block terms over their lanes ([`int8_dot_in_form`]).

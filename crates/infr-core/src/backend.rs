@@ -49,10 +49,8 @@ pub enum BufferUsage {
     /// checkpoints/MTP-draft twins) — and, on qwen35, the DeltaNet conv/S recurrent-state buffers
     /// that repurpose the same slots. Distinct from `Activations` ONLY so a backend can opt these
     /// specific long-lived buffers into a 64-bit device address (see `Buffer::device_addr`)
-    /// without handing one to every scratch/partial/logits `Activations` allocation too. Slice 0
-    /// of the KV/u64 migration (issue #74): allocation-only, no kernel reads this address yet — a
-    /// backend that doesn't distinguish it (CPU, Metal today) may simply treat it like
-    /// `Activations`.
+    /// without handing one to every scratch/partial/logits `Activations` allocation too. A backend
+    /// without device addresses (CPU, Metal) treats it like `Activations`.
     KvCache,
     /// Host→device staging (host-visible, mapped): `upload` is a direct memcpy.
     Staging,
@@ -65,11 +63,11 @@ pub enum BufferUsage {
     HostWeights,
 }
 
-/// Opaque device-memory handle owned by a backend.
 /// RAII scope for a weight-load progress display (see [`Backend::weight_progress`]). Purely a
 /// lifetime marker: constructing it starts the display, dropping it finishes/clears it.
 pub trait ProgressScope: Send {}
 
+/// Opaque device-memory handle owned by a backend.
 pub trait Buffer: Send + Sync {
     /// The LOGICAL extent of the tensor this buffer holds — the byte count the model asked for —
     /// NOT a per-device shard of it. A multi-device wrapper that splits one logical buffer across
@@ -77,9 +75,8 @@ pub trait Buffer: Send + Sync {
     /// per-rank buffers and shard byte counts at its own `alloc`/`copy_buffer` boundary, exactly
     /// once. The rule exists because backend-agnostic callers mix the two sources: `SeamKv`'s MTP
     /// checkpoint sizes an alloc from `len_bytes()` while `seed_from` derives its copy length from
-    /// the model config. When `len_bytes()` returned the per-rank size, the first double-sharded
-    /// (`full/W²` buffers) and the second did not shard at all (a `W`-fold overrun) — both only
-    /// caught because Vulkan's `check_extent` bounds-checks every transfer.
+    /// the model config. Were `len_bytes()` the per-rank size, the first would double-shard
+    /// (`full/W²` buffers) and the second would not shard at all (a `W`-fold overrun).
     fn len_bytes(&self) -> usize;
     /// Downcast hook so a backend can recover its concrete buffer type from a `&dyn Buffer`
     /// bound by the model (every buffer a backend sees was allocated by itself).
@@ -107,10 +104,10 @@ pub trait Plan: Send + Sync {
     fn as_any(&self) -> &dyn std::any::Any;
 }
 
-/// The trivial [`Plan`] both current backends share: it just carries a clone of the [`Graph`] — the
-/// CPU interpreter and the Vulkan adapter each re-walk the ops every `execute`, so "compiling" is
-/// only storing the graph. A backend's `compile` returns [`GraphPlan::boxed`]; its `execute` recovers
-/// the graph via `plan.as_any().downcast_ref::<GraphPlan>()`. (Was duplicated as `CpuPlan`/`VkPlan`.)
+/// The trivial [`Plan`]: it just carries a clone of the [`Graph`], for a backend that re-walks the
+/// ops every `execute` (CPU, Metal), so "compiling" is only storing the graph. Such a backend's
+/// `compile` returns [`GraphPlan::boxed`]; its `execute` recovers the graph via
+/// `plan.as_any().downcast_ref::<GraphPlan>()`.
 pub struct GraphPlan {
     pub graph: crate::graph::Graph,
 }
@@ -137,8 +134,8 @@ impl Plan for GraphPlan {
 ///
 /// Backed by a `Vec` indexed by `TensorId.0` (a DENSE `u32` handle into one graph's tensor list),
 /// not a `HashMap` — `bind`/`get` are then hash-free O(1), which matters because decode rebinds
-/// every step. `bind`/`get` semantics are identical to the old map: `get` on an unbound (or
-/// never-grown-to) id returns `None`, and re-binding an id overwrites.
+/// every step. `bind`/`get` behave as a map's: `get` on an unbound (or never-grown-to) id returns
+/// `None`, and re-binding an id overwrites.
 #[derive(Default)]
 pub struct Bindings<'a> {
     /// `slots[id.0] = Some(buf)` for a bound handle, `None` for unbound. Grows on demand to the
@@ -415,9 +412,7 @@ pub trait Backend: Send + Sync {
 /// owns. Each rank made its OWN placement decision against its OWN card's budget, so each prints
 /// its own banner — the wrapper has nothing to add and nothing to merge.
 ///
-/// A three-line loop, but it was the three-line loop written three times (`TensorParallelBackend`,
-/// `ExpertParallelBackend`, `PipelineBackend`), which is how the report gained a fourth spelling
-/// while the body it forwards to had two.
+/// One helper, so that every wrapper forwards the report the same way.
 pub fn kv_overflow_report_each<B: Backend>(backends: &[B]) {
     for b in backends {
         b.kv_overflow_report();

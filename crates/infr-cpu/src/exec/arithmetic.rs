@@ -1,6 +1,5 @@
-//! The ops that compute their output from their inputs by arithmetic: the gated activations,
-//! adds, scales, multiplies, the Hadamard transform, the softcap, attention's temperature and its
-//! per-head gate.
+//! The ops that compute their output from their inputs by arithmetic: each works on values or
+//! rows independently, with no weight matrix and no cache.
 
 use super::*;
 
@@ -87,7 +86,7 @@ impl CpuBackend {
                  forms only (llama.cpp clamps in its LLM_FFN_SILU arm); got {act:?}"
         );
         // Combined [rows, 2*nff] gate|up buffer: gate half first, up half second. Rows
-        // are independent — spin-pool over rows, bit-identical to the serial version.
+        // are independent, so they fan out over the spin-pool.
         let (rows, nff) = (rows as usize, nff as usize);
         let gus = &vals[gu.0 as usize];
         let mut out = rc.for_overwrite(rows * nff);
@@ -111,9 +110,8 @@ impl CpuBackend {
             unreachable!("`exec_op` sends only `Op::Add` here")
         };
         let n = n as usize;
-        // Elementwise with no cross-element dependency — chunked spin-pool, bit-
-        // identical. (The oldest form CLONED the whole `a` vector, then added serially:
-        // a ~0.7 MB memcpy + a one-thread loop per Add while 31 threads slept.)
+        // Elementwise with no cross-element dependency, so it fans out over the
+        // spin-pool in chunks.
         let av = &vals[a.0 as usize];
         let bv = &vals[b.0 as usize];
         let mut out = rc.for_overwrite(n);
@@ -150,7 +148,7 @@ impl CpuBackend {
         let (rows, n) = (rows as usize, n as usize);
         let xs = &vals[x.0 as usize];
         let bv = weight(bias); // bias is a bound weight, not an activation
-                               // Rows independent — spin-pool over rows, bit-identical (no whole-input clone).
+                               // Rows independent — spin-pool over rows.
         let mut out = rc.zeroed(rows * n);
         self.pool().for_chunks_mut(&mut out, n, 1, &|r, orow| {
             for (c, o) in orow.iter_mut().enumerate() {
@@ -168,7 +166,7 @@ impl CpuBackend {
         };
         let n = n as usize;
         let xs = &vals[x.0 as usize];
-        // Elementwise — chunked spin-pool, bit-identical (no whole-input clone).
+        // Elementwise — chunked spin-pool.
         let mut out = rc.zeroed(n);
         self.pool().for_chunks_mut(&mut out, 4096, 4, &|c, oc| {
             let base = c * 4096;
@@ -205,7 +203,7 @@ impl CpuBackend {
         let (rows, n) = (rows as usize, n as usize);
         let xs = &vals[x.0 as usize];
         let vv = weight(vecid); // vec is a bound weight, not an activation
-                                // Rows independent — spin-pool over rows, bit-identical (no whole-input clone).
+                                // Rows independent — spin-pool over rows.
         let mut out = rc.zeroed(rows * n);
         self.pool().for_chunks_mut(&mut out, n, 1, &|r, orow| {
             for (c, o) in orow.iter_mut().enumerate() {

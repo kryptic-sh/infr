@@ -23,9 +23,8 @@ impl CpuBackend {
         else {
             unreachable!("`exec_op` sends only `Op::EmbedGather` here")
         };
-        // Dequantize the selected rows straight from the raw (mmap'd) table bytes —
-        // identical math to the load-time dequant that used to build the host f32
-        // table, so outputs are bit-equal to the old host-embed path.
+        // Dequantize only the selected rows, straight from the raw (mmap'd) table
+        // bytes: no f32 copy of the whole table is built.
         op_tap::record(op_tap::TappedOp::EmbedGather {
             rows,
             table: g.desc(table).dtype,

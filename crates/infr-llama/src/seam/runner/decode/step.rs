@@ -24,7 +24,7 @@ pub(super) fn run_step(
     cx: &DecodeCx<'_, '_>,
     st: &mut DecodeState<'_>,
     ro: &GatedPlan<'_, Replay<'_>>,
-    mut route: Option<&mut RouteTap<'_>>,
+    route: Option<&mut RouteTap<'_>>,
     pos: usize,
 ) -> AResult<Ran> {
     let DecodeCx {
@@ -210,7 +210,7 @@ pub(super) fn run_step(
     // excluded from `last_written` — the fix for the `max_new==0` frontier and the
     // constrained-break unfed-forced-token cache-corruption cases.
     st.last_written = Some(pos);
-    if let (Some(bufs), Some(tap)) = (&dec_route, route.as_deref_mut()) {
+    if let (Some(bufs), Some(tap)) = (&dec_route, route) {
         bufs.download(be, tap, pos)?;
     }
     if prof_dec && pos + 1 >= prompt.len() {

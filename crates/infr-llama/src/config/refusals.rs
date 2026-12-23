@@ -1,0 +1,393 @@
+//! What a file may carry that llama.cpp applies and infr does not, refused by name.
+
+use super::qwen35::{imrope_unrotated_pair, qwen35_rope_sections};
+use crate::{meta_f64, meta_u64, meta_value_kind};
+use anyhow::{bail, Result};
+use infr_core::loader::MetaValue;
+use infr_core::WeightSource;
+use infr_gguf::Gguf;
+
+/// `build_qkv` (`llama-graph.cpp`): the separate or fused q/k/v projections, each through
+/// `build_lora_mm` with its `.scale`.
+const QKV_SCALES: [&str; 4] = ["attn_q", "attn_k", "attn_v", "attn_qkv"];
+
+const FFN_SCALES: [&str; 3] = ["ffn_up", "ffn_gate", "ffn_down"];
+
+const EXPS_SCALES: [&str; 3] = ["ffn_up_exps", "ffn_gate_exps", "ffn_down_exps"];
+
+const SHEXP_SCALES: [&str; 3] = ["ffn_up_shexp", "ffn_gate_shexp", "ffn_down_shexp"];
+
+/// The per-tensor `.scale` weights llama.cpp APPLIES for `arch` on the path infr runs — the
+/// projections (named as in `blk.N.<projection>.scale`) plus `output` for the LM head.
+///
+/// llama.cpp's loader creates an optional `.scale` beside EVERY projection generically (the
+/// "generic pass" in `llama_model::load_tensors`), but a scale only takes effect where the arch's
+/// builder hands it to `build_lora_mm`/`build_lora_mm_id`, `build_attn` (its `wo_s`), `build_ffn`
+/// or `build_moe_ffn`; everywhere else the builder passes NULL and the scale is loaded and
+/// ignored. Each row transcribes one builder in `src/models/`. NextN/MTP heads (`nextn.eh_proj`,
+/// `nextn.shared_head_head`) are left out of every row: they only feed the draft head, never the
+/// output infr verifies.
+fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
+    use crate::arch;
+    let mut v: Vec<&'static str> = Vec::new();
+    let mut add = |names: &[&'static str]| v.extend_from_slice(names);
+    match arch {
+        // `llama_model_llama::graph`: build_qkv, build_attn(wo_s), build_ffn(up/gate/down_s),
+        // build_moe_ffn(*_exps_s), output_s.
+        arch::LLAMA => {
+            add(&QKV_SCALES);
+            add(&["attn_output", "output"]);
+            add(&FFN_SCALES);
+            add(&EXPS_SCALES);
+        }
+        // `llama_model_llama4::graph`, `llama_model_qwen2::graph`, `llama_model_gemma3::graph`,
+        // `llama_model_deepseek::graph`, `llama_model_smollm3::graph`, `llama_model_ernie4_5::graph`,
+        // `llama_model_ernie4_5_moe::graph`: build_qkv, build_attn(wo_s), output_s; every FFN
+        // scale NULL (ernie4_5-moe calls the `build_moe_ffn` overload without `*_exps_s`).
+        arch::LLAMA4
+        | arch::QWEN2
+        | arch::GEMMA3
+        | arch::DEEPSEEK
+        | arch::SMOLLM3
+        | arch::ERNIE4_5
+        | arch::ERNIE4_5_MOE => {
+            add(&QKV_SCALES);
+            add(&["attn_output", "output"]);
+        }
+        // `llama_model_qwen3::graph`: build_qkv, build_attn(wo_s), build_ffn(up/gate/down_s), output_s.
+        arch::QWEN3 => {
+            add(&QKV_SCALES);
+            add(&["attn_output", "output"]);
+            add(&FFN_SCALES);
+        }
+        // `llama_model_qwen3moe::graph`: build_qkv, build_attn(wo_s), build_moe_ffn(*_exps_s), output_s.
+        arch::QWEN3_MOE => {
+            add(&QKV_SCALES);
+            add(&["attn_output", "output"]);
+            add(&EXPS_SCALES);
+        }
+        // `llama_model_gemma4::graph` (diffusion-gemma shares its backbone; the checkout has no
+        // builder of its own): q/k/v/o through build_lora_mm/build_attn, the dense build_ffn, the
+        // MoE's build_moe_ffn(*_exps_s), output_s. Its router-input `ffn_gate_inp.scale` is a
+        // ggml_mul on the router input, applied by infr, so not listed.
+        arch::GEMMA4 | arch::DIFFUSION_GEMMA => {
+            add(&["attn_q", "attn_k", "attn_v", "attn_output", "output"]);
+            add(&FFN_SCALES);
+            add(&EXPS_SCALES);
+        }
+        // `llama_model_bitnet::graph` (`bitnet-b1.58` is the same arch under another name): build_qkv, wo_s, build_ffn(up/gate_s), the ffn_down build_lora_mm;
+        // its LM head takes no scale.
+        arch::BITNET | arch::BITNET_B158 => {
+            add(&QKV_SCALES);
+            add(&["attn_output"]);
+            add(&FFN_SCALES);
+        }
+        // `llama_model_deepseek2::graph`: build_attn(wo_s) and output_s only — the MLA projections
+        // and both FFN shapes take no scale.
+        arch::DEEPSEEK2 => add(&["attn_output", "output"]),
+        // `llama_model_deepseek32::graph`: build_attn(wo_s), the dense build_ffn, build_moe_ffn
+        // (*_exps_s), the shared expert's build_ffn(*_shexp_s), output_s.
+        arch::DEEPSEEK32 => {
+            add(&["attn_output", "output"]);
+            add(&FFN_SCALES);
+            add(&EXPS_SCALES);
+            add(&SHEXP_SCALES);
+        }
+        // `llama_model_qwen35::graph` / `llama_model_qwen35moe::graph`: the DeltaNet in-proj (`attn_qkv`), its z gate
+        // (`attn_gate`), `ssm_alpha`/`ssm_beta`/`ssm_out`, the gated attention's q/k/v/o, output_s,
+        // and the dense FFN (qwen35) or routed + shared experts (qwen35moe).
+        arch::QWEN35 | arch::QWEN35_MOE => {
+            add(&["attn_qkv", "attn_gate", "ssm_alpha", "ssm_beta", "ssm_out"]);
+            add(&["attn_q", "attn_k", "attn_v", "attn_output", "output"]);
+            if arch == arch::QWEN35 {
+                add(&FFN_SCALES);
+            } else {
+                add(&EXPS_SCALES);
+                add(&SHEXP_SCALES);
+            }
+        }
+        // `llama_model_deepseek4::graph` applies none (its only scale use is the NextN head), and
+        // an arch without a row is one infr does not load.
+        _ => {}
+    }
+    v
+}
+
+/// Refuse a file carrying a per-tensor `.scale` weight scale that llama.cpp applies for this
+/// arch and infr does not (see [`applied_weight_scales`] for which ones apply where). The
+/// converter writes them for NVFP4 (ModelOpt) checkpoints whose second-level scale is not 1.
+/// infr applies only the two the dual-FFN gemma4 block consumes (`dual_moe`): the router input
+/// scale `ffn_gate_inp.scale` and the per-expert `ffn_down_exps.scale`. A scale the reference
+/// IGNORES for this arch loads exactly as it always did — ignoring it is what the reference does.
+///
+/// `.input_scale` (an activation-quantization scale) is never refused: llama.cpp loads it but no
+/// graph reads it.
+pub(super) fn refuse_unapplied_weight_scales(g: &Gguf, arch: &str, dual_moe: bool) -> Result<()> {
+    let reference = applied_weight_scales(arch);
+    let projection = |name: &str| -> Option<String> {
+        let stem = name.strip_suffix(".scale")?;
+        if stem == "output" {
+            return Some(stem.to_string());
+        }
+        let (layer, proj) = stem.strip_prefix("blk.")?.split_once('.')?;
+        layer.parse::<usize>().ok()?;
+        Some(proj.to_string())
+    };
+    let infr_applies = |proj: &str| dual_moe && matches!(proj, "ffn_gate_inp" | "ffn_down_exps");
+    let unapplied: Vec<&str> = g
+        .tensors()
+        .iter()
+        .map(|t| t.name.as_str())
+        .filter(|name| {
+            projection(name).is_some_and(|p| reference.contains(&p.as_str()) && !infr_applies(&p))
+        })
+        .collect();
+    if let Some(first) = unapplied.first() {
+        bail!(
+            "{first}: this {arch} model carries per-tensor weight scales ({} `.scale` tensors) \
+             that llama.cpp multiplies into their matmuls and infr does not apply — it would run \
+             with those weights off by their scale",
+            unapplied.len()
+        );
+    }
+    Ok(())
+}
+
+/// The archs whose llama.cpp builder loads q/k/v through `create_tensor_qkv` and projects them
+/// through `build_qkv` on the attention path infr runs for them: the loader takes
+/// `attn_q.bias` / `attn_k.bias` / `attn_v.bias` as optional, and `build_qkv` adds each one the
+/// file carries, whatever the arch. Qwen2/2.5 are the files that ship them.
+const QKV_BIAS_ARCHS: [&str; 10] = [
+    crate::arch::LLAMA,
+    crate::arch::LLAMA4,
+    crate::arch::QWEN2,
+    crate::arch::QWEN3,
+    crate::arch::QWEN3_MOE,
+    crate::arch::GEMMA3,
+    crate::arch::DEEPSEEK,
+    crate::arch::SMOLLM3,
+    crate::arch::ERNIE4_5,
+    crate::arch::ERNIE4_5_MOE,
+];
+
+/// Whether this file's attention layers carry q/k/v projection biases that infr must add
+/// (`Config::qkv_bias`). For a [`QKV_BIAS_ARCHS`] arch that is decided by the tensors, as the
+/// reference decides it: all three on every layer turns the bias path on, none leaves it off, and
+/// anything in between — which the reference would apply bias by bias and layer by layer, and
+/// infr's single flag cannot — is refused naming the first missing tensor. qwen35/qwen35moe also
+/// build through `build_qkv`, but infr's gated-Q attention takes no bias, so a file carrying one
+/// is refused. The other archs' builders never load these tensors, so they are left unread as the
+/// reference leaves them.
+pub(super) fn qkv_projection_biases(g: &Gguf, arch: &str, n_layer: usize) -> Result<bool> {
+    const BIASES: [&str; 3] = ["attn_q.bias", "attn_k.bias", "attn_v.bias"];
+    let names: std::collections::HashSet<&str> =
+        g.tensors().iter().map(|t| t.name.as_str()).collect();
+    let wanted = (0..n_layer).flat_map(|l| BIASES.map(|b| format!("blk.{l}.{b}")));
+    let (present, missing): (Vec<String>, Vec<String>) =
+        wanted.partition(|n| names.contains(n.as_str()));
+    if present.is_empty() {
+        return Ok(false);
+    }
+    if !QKV_BIAS_ARCHS.contains(&arch) {
+        if matches!(arch, crate::arch::QWEN35 | crate::arch::QWEN35_MOE) {
+            bail!(
+                "{}: this {arch} model carries attention projection biases, which llama.cpp \
+                 adds and infr's {arch} attention does not",
+                present[0]
+            );
+        }
+        return Ok(false);
+    }
+    if let Some(first) = missing.first() {
+        bail!(
+            "{first} is missing while {} is present: infr adds q/k/v projection biases only when \
+             every layer carries all three ({} of {} found)",
+            present[0],
+            present.len(),
+            present.len() + missing.len()
+        );
+    }
+    Ok(true)
+}
+
+/// What `Config::from_gguf` reads of the rope for this file, for [`refuse_unapplied_rope`].
+pub(super) struct RopeReads {
+    pub(super) deepseek2: bool,
+    pub(super) deepseek4: bool,
+    pub(super) gemma4: bool,
+    pub(super) qwen35: bool,
+    /// The file declares YaRN on an arch that applies it on the generic path (`Yarn::declared`).
+    pub(super) yarn: bool,
+    /// The file declares `linear` scaling on an arch that applies it (`gemma3_linear_factor`).
+    pub(super) linear: bool,
+    /// The attention head width, which the YaRN score gain assumes the rope covers.
+    pub(super) head_dim: usize,
+    /// infr reads `rope.freq_base_swa` (`Config::swa_rope_theta`).
+    pub(super) swa_base: bool,
+}
+
+/// Refuse a file whose rope differs from plain RoPE in a way llama.cpp applies and infr does not
+/// for this arch (backlog `B-ROPE-SCALING`): running it would drift from the reference at every
+/// position, silently. What llama.cpp reads, and so what is checked here:
+///
+/// - **A scaling type and factor** (`load_hparams`): an absent `rope.scaling.type` is `linear`;
+///   an absent or zero factor (`rope.scaling.factor`, else the older `rope.scale_linear`) is no
+///   scaling, as is a factor of 1 and the type `none`. Anything else scales. infr applies it on
+///   deepseek2 / deepseek32 and qwen2 / qwen3 / qwen3moe for `yarn` (the qwen archs through
+///   `Yarn::declared`, whose rope must cover the whole head) and on deepseek4 (whose branch above
+///   checks the type itself) and for `linear` on gemma3 (`gemma3_linear_factor`: its global
+///   layers), and nowhere else: `linear` on any other arch and `yarn` on any other arch are
+///   refused.
+/// - **`longrope`**, and the LongRoPE factor tensors `rope_factors_long` / `rope_factors_short`
+///   (`get_rope_factors` hands them to `ggml_rope_ext`), on any arch. A type llama.cpp does not
+///   know is refused too, as llama.cpp asserts on one.
+/// - **`rope.scaling.attn_factor`** other than 1, which multiplies every rope's cos and sin
+///   (`cparams.yarn_attn_factor`). The deepseek2 path and the generic YaRN path apply it;
+///   deepseek4's reference does not read it.
+/// - **`rope.dimension_count_swa`** other than the rope dimension: `get_rope_params` ropes the
+///   sliding-window layers over it, and infr reads it only for gemma4.
+/// - **`rope.freq_base_swa`** other than `rope.freq_base` on an arch whose llama.cpp loader reads
+///   it (gemma3, gemma4, lfm3, llama4: the chunked layers' base) where infr does not
+///   (`Config::swa_rope_theta` reads it for lfm3 and for gemma's sliding-window files).
+/// - **qwen35 / qwen35moe `rope.dimension_sections`** that leave a rotary pair to the fourth
+///   stream: llama.cpp ropes them as interleaved M-RoPE with the text positions `(p, p, p, 0)`,
+///   so such a pair is never rotated, where infr rotates every pair (see
+///   [`imrope_unrotated_pair`]). The key itself is required and holds integers, as llama.cpp
+///   reads it ([`qwen35_rope_sections`]).
+/// - **A `rope.scaling.type` that is not a string**: llama.cpp's typed `get_key` throws on it.
+///
+/// `rope_freqs.weight` is applied wherever llama.cpp applies it (`Config::rope_freq_factors`), and
+/// the keys only other archs' loaders read (`rope.scaling.alpha`, the `yarn_*` keys) cannot change
+/// these archs' math.
+pub(super) fn refuse_unapplied_rope(
+    g: &Gguf,
+    arch: &str,
+    reads: RopeReads,
+    rope_dim: usize,
+    rope_theta: f32,
+) -> Result<()> {
+    let RopeReads {
+        deepseek2,
+        deepseek4,
+        gemma4,
+        qwen35,
+        yarn,
+        linear,
+        head_dim,
+        swa_base,
+    } = reads;
+    let mk = |k: &str| format!("{arch}.{k}");
+    let type_key = mk("rope.scaling.type");
+    if let Some(v) = g.metadata().get(&type_key).filter(|v| v.as_str().is_none()) {
+        bail!(
+            "{type_key} is {}, not a string: llama.cpp refuses a mistyped key",
+            meta_value_kind(v)
+        );
+    }
+    if let Some(t) = g.tensors().iter().find(|t| {
+        t.name.starts_with("rope_factors_long") || t.name.starts_with("rope_factors_short")
+    }) {
+        bail!(
+            "{}: this {arch} model carries LongRoPE factors (`rope_factors_long` / \
+             `rope_factors_short`), which llama.cpp applies to every rope and infr does not yet \
+             (backlog B-ROPE-SCALING)",
+            t.name
+        );
+    }
+    if !deepseek4 {
+        let declared = g.metadata().get(&type_key).and_then(MetaValue::as_str);
+        let ty = declared.unwrap_or("linear");
+        if !matches!(ty, "none" | "linear" | "yarn" | "longrope") {
+            bail!(
+                "{type_key} = {ty:?} is not a rope scaling type llama.cpp knows (none, linear, \
+                 yarn, longrope)"
+            );
+        }
+        if ty == "longrope" {
+            bail!(
+                "{arch}: the file declares rope scaling \"longrope\", which infr does not apply \
+                 (backlog B-ROPE-SCALING)"
+            );
+        }
+        let factor = match meta_f64(g, &mk("rope.scaling.factor"))? {
+            Some(f) => Some(f),
+            None => meta_f64(g, &mk("rope.scale_linear"))?,
+        }
+        .filter(|&f| ty != "none" && f != 0.0 && f != 1.0);
+        let applied = (deepseek2 && ty == "yarn") || yarn || linear;
+        if let Some(factor) = factor.filter(|_| !applied) {
+            bail!(
+                "{arch}: the file declares rope scaling {ty:?} with factor {factor}, which infr \
+                 does not apply to this arch yet (backlog B-ROPE-SCALING); on plain RoPE its \
+                 output would drift from llama.cpp's, so it is refused"
+            );
+        }
+    }
+    let ext_key = mk("rope.scaling.yarn_ext_factor");
+    if let Some(v) = meta_f64(g, &ext_key)?.filter(|&v| linear && v > 0.0) {
+        bail!(
+            "{ext_key} = {v} on a {arch} model with `linear` scaling: llama.cpp then ramps the \
+             angles and scales their magnitude as YaRN does, which infr applies only to a \
+             `yarn` file (backlog B-ROPE-SCALING)"
+        );
+    }
+    let yarn_attn_key = mk("rope.scaling.yarn_attn_factor");
+    if let Some(v) = meta_f64(g, &yarn_attn_key)?.filter(|&v| linear && v != 1.0) {
+        bail!(
+            "{yarn_attn_key} = {v} on a {arch} model with `linear` scaling: llama.cpp scales \
+             every rope's cos and sin by it even without a ramp, which infr applies only to a \
+             `yarn` file (backlog B-ROPE-SCALING)"
+        );
+    }
+    if yarn && rope_dim != head_dim {
+        bail!(
+            "{arch}: the file declares YaRN with a rope of {rope_dim} dims over heads of \
+             {head_dim}; infr applies YaRN's magnitude through the attention score, which is \
+             exact only when the rope covers the whole head (backlog B-ROPE-SCALING)"
+        );
+    }
+    let attn_key = mk("rope.scaling.attn_factor");
+    if let Some(v) =
+        meta_f64(g, &attn_key)?.filter(|&v| v != 1.0 && !deepseek2 && !deepseek4 && !yarn)
+    {
+        bail!(
+            "{attn_key} = {v}: llama.cpp scales every rope's cos and sin by it, which infr does \
+             not apply to {arch} yet (backlog B-ROPE-SCALING)"
+        );
+    }
+    let swa_key = mk("rope.dimension_count_swa");
+    if let Some(v) = meta_u64(g, &swa_key)?.filter(|&v| !gemma4 && v != rope_dim as u64) {
+        bail!(
+            "{swa_key} = {v} differs from the rope dimension {rope_dim}: llama.cpp ropes the \
+             sliding-window layers over it, and infr reads it only for gemma4 (backlog \
+             B-ROPE-SCALING)"
+        );
+    }
+    let reference_reads_swa_base = matches!(
+        arch,
+        crate::arch::GEMMA3 | crate::arch::GEMMA4 | crate::arch::LFM3 | crate::arch::LLAMA4
+    );
+    let base_key = mk("rope.freq_base_swa");
+    if let Some(v) = meta_f64(g, &base_key)?
+        .filter(|&v| reference_reads_swa_base && !swa_base && v as f32 != rope_theta)
+    {
+        bail!(
+            "{base_key} = {v} differs from {} = {rope_theta}: llama.cpp ropes this {arch} \
+             model's sliding-window or chunked layers at that base, and infr does not read it \
+             (backlog B-ROPE-SCALING)",
+            mk("rope.freq_base")
+        );
+    }
+    if qwen35 {
+        let sections = qwen35_rope_sections(g, arch)?;
+        if let Some(pair) = imrope_unrotated_pair(sections, rope_dim / 2) {
+            bail!(
+                "{} = {sections:?} leaves rotary pair {pair} of {} to the fourth M-RoPE stream, \
+                 which llama.cpp never rotates for text and infr does (backlog B-ROPE-SCALING)",
+                mk("rope.dimension_sections"),
+                rope_dim / 2
+            );
+        }
+    }
+    Ok(())
+}

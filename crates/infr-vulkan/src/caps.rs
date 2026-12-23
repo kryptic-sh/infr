@@ -1,6 +1,6 @@
 //! Capability DECISIONS — the pure half of hardware detection.
 //!
-//! `lib.rs` PROBES the device (extension strings, feature bits, property structs, cooperative-matrix
+//! `init.rs` PROBES the device (extension strings, feature bits, property structs, cooperative-matrix
 //! enumeration); everything in here decides what to DO with those answers. The split is deliberate
 //! and load-bearing: this box has one RX 7900 XTX (RDNA3, RADV) and no NVIDIA, Intel or Apple part,
 //! so a decision that only exists inside the probe can never be exercised for those vendors. As

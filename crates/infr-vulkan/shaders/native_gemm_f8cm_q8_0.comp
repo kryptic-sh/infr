@@ -2,7 +2,7 @@
 // fp8 (E4M3) cooperative-matrix (WMMA) prefill GEMM for Q8_0 weights — gated opt-in behind
 // gemm_f8cm.enabled=true + caps.f8_coopmat (see the adapter's `f8cm_ok`). RDNA4 (Navi 44 / RX 9060
 // XT) natively enumerates E4M3×E4M3 -> FLOAT32 cooperative-matrix configs at 16x16x16 (component
-// raw E4M3=1000491002, see lib.rs `CT_E4M3` / `has_f8_coopmat`). This kernel targets that config.
+// raw E4M3=1000491002, see caps.rs `CT_E4M3`, init.rs `coopmat_f8`). This kernel targets that config.
 //
 // LARGE WARPTILE (this revision): structurally the SAME 256-thread/8-warp warptile as the tuned
 // f16 GEMM (`native_gemm_warp.comp`) — BM=64 × BN=256, warp WM=32×WN=64, register-blocked

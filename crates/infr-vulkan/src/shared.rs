@@ -1,0 +1,395 @@
+//! `VulkanShared`, the device state a backend and its buffers share.
+
+use super::*;
+
+// ── shared GPU state ──────────────────────────────────────────────────────────
+
+/// A kernel's place in the cache: by name, then by its parameters where it takes
+/// `params.glsl`'s (`None` for every other kernel).
+pub(crate) type KernelCache =
+    HashMap<&'static str, HashMap<Option<crate::spec::KernelParams>, crate::ops::ComputeKernel>>;
+
+pub(crate) struct VulkanShared {
+    // NOTE: field declaration order matters for drop.
+    // Rust drops struct fields in *declaration order*.  We keep `pool`
+    // in a `ManuallyDrop` so we can drop it explicitly before calling
+    // `destroy_device` in the `Drop` impl.
+    /// The process's shared instance ([`SharedVk`]), which outlives every backend: `Drop` destroys
+    /// only the device.
+    pub(crate) instance: &'static ash::Instance,
+    pub(crate) physical_device: vk::PhysicalDevice,
+    pub(crate) device: ash::Device,
+    pub(crate) queue: vk::Queue,
+    pub(crate) queue_family_index: u32,
+    /// The command pool every recorder and one-shot submission allocates from. Every use copies
+    /// the handle out and drops the guard in the same statement, so this lock serialises nothing:
+    /// Vulkan's external synchronisation of the pool (allocate, record, free) rests on callers not
+    /// driving one backend from two threads at once — under `infr serve` that is the per-step GPU
+    /// baton (`StepGate`).
+    pub(crate) cmd_pool: Mutex<vk::CommandPool>,
+    /// The heap of device memory (see `pool`), the only way to reach it, which tells the VRAM guard
+    /// whether a pooled buffer opens a block or lands in one already open. Must be dropped before
+    /// the device is destroyed.
+    pub(crate) pool: ManuallyDrop<pool::Pool>,
+    pub(crate) caps: Capabilities,
+    /// VK_EXT_memory_budget enabled → `vram()` can report live free bytes (else total only).
+    pub(crate) has_mem_budget: bool,
+    /// The per-heap ceilings every budget reading is held at ([`heap_free`]), set when the backend
+    /// is built ([`probe_budget_ceiling`] or [`wddm_discrete_budget_ceiling`]): `None` where the
+    /// driver's free figure drops reliably with this process's allocations, which is the reading
+    /// used as it is; else each heap's capped budget. Covers Mesa ANV on a unified-memory iGPU
+    /// (whose budget grows with unwritten allocations until pages are touched) and Windows WDDM
+    /// discrete cards (whose `heapBudget` starts near 97% of physical VRAM when idle and can
+    /// contract under heavy allocation; capped at `memory.wddm_budget_pct`). Unset during
+    /// construction, where the readings are used as they are.
+    pub(crate) budget_ceiling: OnceLock<Option<BudgetCeiling>>,
+    /// `kernels.vulkan.vram_limit`, copied off the backend's `Config` at construction: the cap
+    /// [`vram_info`] puts on every snapshot (see [`VramInfo::capped`]).
+    pub(crate) vram_limit: Option<SizeSpec>,
+    /// `maxMemoryAllocationSize` — the largest single `vkAllocateMemory` this device accepts
+    /// (`VkPhysicalDeviceMaintenance3Properties`, ~4 GiB on RADV). The weight arena
+    /// (`reserve_weights`) splits its up-front reservation into blocks no larger than this, since a
+    /// single alloc of a whole multi-GiB model is impossible. Falls back to a conservative 1 GiB
+    /// (the Vulkan-guaranteed floor) if the device reports 0.
+    pub(crate) max_mem_alloc_size: u64,
+    /// [`Backend::kv_alloc_cost`], with whether any of it was measured: probed when the backend is
+    /// built ([`probe_kv_alloc_cost`]), which needs the rest of this struct to exist first.
+    pub(crate) kv_alloc_cost: OnceLock<(KvAllocCost, bool)>,
+    /// `maxMemoryAllocationCount`: how many `VkDeviceMemory` objects may exist at once. Every KV
+    /// cache buffer is one, so a KV allocation that would pass it is refused by name
+    /// ([`admit_memory_allocation`]) instead of failing inside the driver.
+    pub(crate) max_memory_allocations: u64,
+    /// Live `VkDeviceMemory` objects this backend allocated itself rather than through the pool:
+    /// every [`Backing::External`] (a P2P export or import, `p2p.rs`, and `uma_probe.rs`'s
+    /// host-pointer import), each counted where it is made and balanced in `VkBuffer::drop`. The
+    /// backend's mapped placements (`alloc_vram_mapped`) are heap blocks, so they are not here.
+    pub(crate) raw_memory_allocations: AtomicU64,
+    /// `maxPushConstantsSize` and the compute workgroup limits — every kernel's push block and
+    /// `LocalSize` are checked against THESE rather than against the floors Vulkan merely
+    /// guarantees (see `ops::try_make_compute_kernel`, which refuses an oversize kernel by name
+    /// instead of building a pipeline the spec forbids).
+    pub(crate) kernel_limits: crate::caps::KernelLimits,
+    /// Declare round-to-nearest-even for 16-bit floats on every kernel that has an f16 type (see
+    /// [`spirv::with_rte_f16`]). Set once, during construction and before any such kernel is built,
+    /// and only where the driver was OBSERVED to round an f32→f16 conversion some other way — see
+    /// [`VulkanBackend::arm_f16_rounding`].
+    pub(crate) rte_f16: AtomicBool,
+    /// The wave64 path ([`crate::caps::SubgroupMode::Wave64`]): a wave64-only device (GCN), or one
+    /// forced onto it by `kernels.vulkan.force_wave64`. Every pipeline pins subgroup 64 and sets
+    /// `shaders/wave64.glsl`'s `W64`, which gives the wave32 kernels 32-lane virtual subgroups.
+    pub(crate) wave64: bool,
+    /// No matrix units and no fast int8 dot: seeds the submit splitter even on a discrete GPU.
+    pub(crate) slow_device: bool,
+    /// Set once the int8 coopmat accumulator-layout known-answer probe has run on this device:
+    /// `Some(layout)` = this driver lays the fragment out in a layout an int8 coopmat GEMM build
+    /// reads, `None` = the probe refused. UNSET when the probe was never run, which is every run
+    /// that could not dispatch an int8 coopmat GEMM, so the probe's init cost is only paid by a
+    /// run that could use one. Read through [`VulkanBackend::i8cm_layout`], where unset means "not
+    /// usable".
+    pub(crate) i8cm_layout: OnceLock<Option<crate::caps::I8cmLayout>>,
+    /// `VK_KHR_push_descriptor` loader, when the device supports it — every dispatch's
+    /// descriptor binding then records via `cmd_push_descriptor_set` (recorder.rs
+    /// `bind_descriptors`) instead of a pooled `alloc_set` + `update_descriptor_sets` +
+    /// `cmd_bind_descriptor_sets` per op. `None` falls back to the pooled path.
+    pub(crate) push_descriptor: Option<ash::khr::push_descriptor::Device>,
+    /// `VK_KHR_external_memory_fd` loader (`vkGetMemoryFdKHR` / `vkGetMemoryFdPropertiesKHR`), when
+    /// the device enabled it. `Some` is the gate for the host-less cross-device P2P transport (a
+    /// buffer's memory exported as an fd on one backend and imported on another — see `p2p.rs`).
+    /// `None` on any device/driver without the extension, in which case no P2P path is offered and
+    /// the default single-device behaviour is unchanged.
+    pub(crate) external_memory_fd: Option<ash::khr::external_memory_fd::Device>,
+    /// True when this device enabled `VK_EXT_external_memory_dma_buf`, so the P2P export/import may
+    /// use the dma-buf handle type (the cross-GPU-portable one on Linux) in addition to opaque-fd.
+    pub(crate) has_dma_buf: bool,
+    /// True when this device enabled `VK_EXT_external_memory_host`, which only a test build asks
+    /// for (the host-pointer import `uma_probe.rs` measures).
+    #[cfg(test)]
+    pub(crate) external_memory_host: bool,
+    /// The device's `VkPhysicalDeviceDriverProperties::driverID`, `None` when the device does not
+    /// report one. A P2P import is refused unless both devices report the same driver
+    /// (`p2p::import_same_driver`).
+    pub(crate) driver_id: Option<vk::DriverId>,
+    /// `VK_KHR_external_semaphore_fd` loader — exports/imports a semaphore fd so a tensor-parallel
+    /// all-reduce can order a peer's read after this device's GPU-side signal with no host round-trip
+    /// (`AllReduceMode::P2pSemaphore`). `None` = the all-reduce uses the host fence (`queue_wait_idle`)
+    /// instead. `Some` whenever the device enabled the extension, in which case the semaphore-ordered
+    /// all-reduce path is LIVE (see `external_semaphore_supported`); a device that can't import a
+    /// cross-device semaphore falls back to the host fence.
+    pub(crate) external_semaphore_fd: Option<ash::khr::external_semaphore_fd::Device>,
+    /// Generic cache of compute kernels by name and parameters (see `ops.rs`).
+    pub(crate) kernels: Mutex<KernelCache>,
+    /// `DISPATCH_BASE` twins of kernels whose dispatches the work bound cut into ranges, by
+    /// kernel name and parameters (see `VulkanBackend::dispatch_base_pipeline`).
+    pub(crate) base_pipelines:
+        Mutex<HashMap<(&'static str, Option<crate::spec::KernelParams>), vk::Pipeline>>,
+    /// The work bound on one dispatch and one submit (`crate::work`).
+    pub(crate) work: crate::work::WorkModel,
+    /// Device pipeline cache, seeded from disk at init and persisted back (see `pcache.rs`) so
+    /// pipeline creation after the first-ever launch reuses cached driver binaries. Null when
+    /// creation failed (caching is then simply off — Vulkan accepts a null cache everywhere).
+    pub(crate) pipeline_cache: vk::PipelineCache,
+    /// Disk persistence for `pipeline_cache`; `None` = INFR_NO_PIPELINE_CACHE or no cache dir.
+    pub(crate) pcache: Option<crate::pcache::PcachePersist>,
+    /// Active weight-load progress bar (see [`VulkanBackend::weight_progress`]). Every
+    /// `BufferUsage::Weights` allocation advances it, so no model loader can forget to tick it.
+    pub(crate) weight_pb: Mutex<Option<indicatif::ProgressBar>>,
+    /// Cumulative device-local bytes THIS backend has committed (pooled/dedicated allocations +
+    /// weight-arena blocks). The VRAM budget guard's fallback accounting when
+    /// VK_EXT_memory_budget is absent — the live per-heap budget is preferred when present
+    /// (it also sees other processes' VRAM).
+    pub(crate) device_used: AtomicU64,
+    /// Concurrently-live [`BufferUsage::Activations`] bytes, and the high-water mark that figure
+    /// has reached since this backend was built ([`VulkanBackend::activation_peak`]).
+    ///
+    /// The seam's activation reserve is a PREDICTION of `act_peak`, and nothing else in the tree
+    /// observes the predicted quantity — so a reserve could be wrong by a factor and only show up
+    /// as a mid-prefill allocation failure on some unrelated model. These two counters are what
+    /// make the prediction checkable: the runner compares them against what it reserved when a
+    /// generation ends. Charged in `make_alloc` (the single funnel every `Activations` allocation
+    /// takes) and released in `VkBuffer::drop` via its `act_bytes`.
+    pub(crate) act_live: AtomicU64,
+    pub(crate) act_peak: AtomicU64,
+    /// Dropped `Activations` buffers kept allocated for the next forward to take back
+    /// (`recycle.rs`), sized by `kernels.vulkan.act_recycle_mb`. A held buffer is not live
+    /// (`act_live` does not count it) and is still allocated, so `device_used` and the pool's
+    /// blocks do. Never locked while the pool's lock is held.
+    pub(crate) act_recycler: Mutex<recycle::Recycler<recycle::HeldBuf>>,
+    /// What `act_recycler` holds, in bytes of allocation: read without its lock.
+    pub(crate) act_held: AtomicU64,
+    /// The `prof.vram` checkpoints' state ([`vram_checkpoint`]).
+    pub(crate) vram_checkpoints: VramCheckpoints,
+    /// Record-once decode recordings made since this backend was built
+    /// ([`VulkanBackend::decode_recordings`]).
+    pub(crate) decode_recordings: AtomicU64,
+    /// What each dispatch computed in, once a caller asks for it
+    /// ([`VulkanBackend::record_precision`]).
+    pub(crate) precision: precision::PrecisionLog,
+    /// Countdown to a forced dense placement-epoch move
+    /// ([`VulkanBackend::force_dense_epoch_move_after`]); `0` = none pending.
+    pub(crate) dense_epoch_move_in: AtomicU64,
+    /// What the int8 coopmat K-quant prefill GEMM has recorded ([`VulkanBackend::i8cm_kq_counts`]).
+    pub(crate) i8cm_kq_counts: [AtomicU64; 3],
+    /// What the multi-row GEMVs and the dp4a K-quant GEMM have recorded
+    /// ([`VulkanBackend::linear_tier_counts`]).
+    pub(crate) linear_tier_counts: [AtomicU64; 3],
+    /// The adapter's `execute_static` calls ([`VulkanBackend::static_executes`]).
+    pub(crate) static_executes: AtomicU64,
+    /// Arena barriers recorded around pager staging copies ([`VulkanBackend::arena_barriers`]).
+    pub(crate) arena_barriers: AtomicU64,
+    /// SUBMIT SPLITTER: the most dispatches `execute_static` will record into one command buffer
+    /// before submitting it and opening the next (`0` = unlimited, never split).
+    ///
+    /// The GPU hang watchdog is armed per SUBMIT, so a forward pass recorded as one command buffer
+    /// is one indivisible watchdog job. On a 2-CU integrated part that job is ~2.05 s of real GPU
+    /// work and the device kills it at ~2.06 s — a margin so thin it was a coin flip, which is the
+    /// `ring gfx_0.0.0 timeout` -> `VK_ERROR_DEVICE_LOST` this exists to prevent. Splitting the
+    /// SAME work across N command buffers divides the per-job duration by N without removing any
+    /// work: the segments still run back-to-back on the queue (`finish_nowait`, no host sync), the
+    /// watchdog just gets N short jobs to watch instead of one long one.
+    ///
+    /// Seeded from `infr_core::initial_submit_dispatch_cap` (a cap for integrated and slow
+    /// discrete devices, unlimited on every other discrete one — a dGPU forward is tens of ms and
+    /// must not pay for barriers it does not need; the slow-discrete seed protects prefill only,
+    /// see `split_prefill_only` and `decode_submit_cap`) and then RE-TUNED from measurement after
+    /// every forward (`infr_core::submit_cap_from_measurement`), so the bound tracks whatever the
+    /// device actually is rather than a table of magic numbers.
+    pub(crate) submit_dispatch_cap: AtomicUsize,
+    /// Cap is only a `slow_device` seed: decode ignores it until a measured forward tightens it.
+    pub(crate) split_prefill_only: AtomicBool,
+    /// `device.submit_dispatches = 0` (`INFR_SUBMIT_DISPATCHES=0`) was configured: the splitter
+    /// is OFF for the life of the backend, and `observe_forward` never arms it. The variable's
+    /// documented meaning ("0 = never split — the kill switch if this ever misjudges a device");
+    /// before this flag a configured 0 only seeded the cap and the first slow forward re-armed it.
+    pub(crate) submit_split_disabled: bool,
+    /// Nanoseconds per timestamp tick for the per-SEGMENT GPU timing every non-persistent
+    /// [`Recorder`] writes (a timestamp before its first command and after its last), or `None`
+    /// when the compute queue family reports no timestamp bits. See [`ForwardClock`].
+    pub(crate) segment_ts_period: Option<f32>,
+    /// The queue family's `timestampValidBits`: a timestamp counts modulo two to this power, so
+    /// an interval is the difference of two stamps under that mask (`work::ticks_between`).
+    pub(crate) segment_ts_bits: u32,
+    /// `hostQueryReset` is enabled: query pools are reset from the host at creation, so a
+    /// timestamp whose command buffer never ran reads as unavailable rather than undefined.
+    pub(crate) host_query_reset: bool,
+    /// Sum of every completed segment's GPU interval (ns), added by `Recorder::finish` and
+    /// `PendingSegment::wait`. [`ForwardClock`] diffs it around a forward.
+    pub(crate) segment_gpu_ns: AtomicU64,
+    /// Completed segments that carried no GPU interval (no timestamp support). A forward with any
+    /// such segment is judged by its wall time instead — see [`ForwardClock::observe`].
+    pub(crate) untimed_segments: AtomicU64,
+    /// Segments a forward closed and submitted before its recording ended, by cause — see
+    /// [`SegmentCuts`].
+    pub(crate) segment_cuts: [AtomicU64; SegmentCut::COUNT],
+    /// Dispatches the work bound recorded as several ranges ([`VulkanBackend::work_splits`]).
+    pub(crate) work_splits: AtomicU64,
+    /// The ranges those dispatches were recorded as ([`VulkanBackend::work_split_ranges`]).
+    pub(crate) work_split_ranges: AtomicU64,
+    /// The dispatch count of the last forward fed to `VulkanBackend::observe_forward`.
+    pub(crate) last_forward_dispatches: AtomicU64,
+    /// Estimated GPU time of every dispatch the work bound has counted, ns: what a forward's
+    /// report sets beside its measured GPU time ([`ForwardClock`]).
+    pub(crate) work_estimated_ns: AtomicU64,
+    /// The per-device kernel parameters, resolved once at creation (`tuning::resolve`). Every
+    /// kernel choice reads its field here; nothing looks a parameter up by name.
+    pub(crate) tuning: tuning::Tuning,
+    /// Where each of [`Self::tuning`]'s values came from, for `infr tune show`.
+    pub(crate) tuning_report: tuning::TuningReport,
+    /// The directory the last-level cache figure is kept in (`crate::llc`): the infr cache
+    /// directory, `None` when `kernels.vulkan.pipeline_cache_disk` is off or there is none.
+    pub(crate) llc_store: Option<std::path::PathBuf>,
+    /// `device.llc_bytes` as settled on first read ([`VulkanBackend::llc`]): a setting or row, a
+    /// kept measurement, or a sweep run then. Unset until something reads it, so an open costs
+    /// nothing for a figure no decision reads yet.
+    pub(crate) llc: OnceLock<llc::LlcFigure>,
+    /// UNIFIED-MEMORY parts only (`None` on every discrete GPU): the host-visible memory type on
+    /// the non-device-local heap that `GpuOnly` allocations SPILL into once the device-local heap
+    /// is full. See [`probe_uma_overflow_type`] for why counting that heap in the budget is not
+    /// enough on its own — the bytes have to be able to land there too.
+    pub(crate) uma_overflow_type: Option<u32>,
+    /// The host-visible memory type on a NON-device-local heap, probed on EVERY device (unlike
+    /// `uma_overflow_type`, which is UMA-only). On a discrete card this heap is system RAM across
+    /// PCIe. `None` if the device exposes no such type. Used ONLY by the opt-in
+    /// `INFR_KV_OVERFLOW` path to place the KV cache in system RAM (read by attention over PCIe
+    /// via its device address — the KV read seam is 100% `bufferDeviceAddress`, so the bytes may
+    /// live off-device with no shader change). See [`Self::alloc_kv_host`].
+    pub(crate) host_overflow_type: Option<u32>,
+    /// VRAM-first KV-overflow placement tally (`INFR_KV_OVERFLOW`): how many `BufferUsage::KvCache`
+    /// buffers landed in device-local VRAM vs spilled to system RAM, and their byte totals. Purely
+    /// for the one-shot placement banner (`kv_overflow_report`) so the user sees the resident/spilled
+    /// split; the actual budgeting is `device_used` alone. All 0 when the flag is off. The
+    /// bookkeeping (and the cumulative-cap gate) is the shared [`SpillTally`].
+    pub(crate) kv_spill: SpillTally,
+    /// The device memory `INFR_KV_OVERFLOW`'s VRAM-first placement leaves free below the guard's
+    /// budget: a KV buffer goes to device memory only when at least this much is left after it
+    /// ([`kv_stays_in_vram`]). Set by the runner before it allocates a session's cache
+    /// (`Backend::set_kv_spill_reserve`); `0` until then.
+    pub(crate) kv_spill_reserve: AtomicU64,
+    /// Reused staging ring for weight uploads (see [`StagingRing`]). Built lazily on
+    /// the first staged weight upload of a load and torn down with the weight scope.
+    pub(crate) staging_ring: Mutex<Option<StagingRing>>,
+    /// Where the weight-load staging ring lives on this device, resolved on first use
+    /// ([`VulkanBackend::weight_ring_placement`]) so the price a fit reads and the ring the load
+    /// allocates are one answer even if the driver's budget reading moves between them.
+    pub(crate) ring_placement: OnceLock<RingPlacement>,
+    /// The bound on every host wait for GPU work, and the poisoned state a failed wait leaves
+    /// (see `gpu_wait`).
+    pub(crate) gpu_wait: gpu_wait::GpuWait,
+}
+
+// ash Instances/Devices/handles are Send+Sync per the Vulkan spec when
+// accessed through our Mutexes.
+unsafe impl Send for VulkanShared {}
+
+unsafe impl Sync for VulkanShared {}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl VulkanShared {
+    /// Live `VkDeviceMemory` objects: every block the pool's heap holds (shared, personal and
+    /// dedicated, the backend's mapped placements from `alloc_vram_mapped` among them) plus those
+    /// this backend allocated itself, which are a P2P export or import (`p2p.rs`,
+    /// `Backing::External`) and the UMA probe's imported host memory. Takes the
+    /// pool's lock to sum the adapter's per-type counters, so it is for `prof.vram`, tests and the
+    /// KV allocation-count check (`admit_memory_allocation`, once per KV buffer), not for every
+    /// allocation. [`VulkanBackend::device_memory_allocations`] is this count.
+    pub(crate) fn memory_objects(&self) -> u64 {
+        self.pool.blocks() + self.raw_memory_allocations.load(Ordering::Relaxed)
+    }
+
+    /// What `prof.vram` reads around a forward: [`VulkanShared::memory_objects`] and the blocks
+    /// the pool has opened so far ([`pool::Pool::opens`]).
+    pub(crate) fn memory_counts(&self) -> MemoryCounts {
+        MemoryCounts {
+            objects: self.memory_objects(),
+            opens: self.pool.opens(),
+        }
+    }
+
+    /// Debounced disk save of the pipeline cache — call after a NEW pipeline lands so long-lived
+    /// processes (serve) persist without waiting for a clean Drop.
+    pub(crate) fn persist_pipeline_cache(&self) {
+        if let Some(pc) = &self.pcache {
+            pc.maybe_save(&self.device, self.pipeline_cache);
+        }
+    }
+
+    /// Free an allocation of a buffer in `location`, and balance what `make_buf_ex` charged for
+    /// it: the budget guard's fallback tally.
+    pub(crate) fn free_pooled(&self, alloc: Allocation, location: Location) {
+        if location == Location::GpuOnly {
+            self.device_used.fetch_sub(alloc.size(), Ordering::Relaxed);
+        }
+        self.pool.free(alloc);
+    }
+
+    /// [`Backend::kv_alloc_cost`] and whether any of it was measured, probing if it has not been
+    /// yet ([`probe_kv_alloc_cost`]; the backend's construction does it first).
+    pub(crate) fn kv_alloc_cost(&self) -> (KvAllocCost, bool) {
+        *self.kv_alloc_cost.get_or_init(|| probe_kv_alloc_cost(self))
+    }
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl Drop for VulkanShared {
+    fn drop(&mut self) {
+        // Also the pipeline cache's TRIPWIRE verdict (see `pcache.rs`): a lost device, or work
+        // that never completed, poisons the backend (`gpu_wait`), and that is sticky — so this
+        // one bounded drain doubles as "did this run hang the GPU?", with no flag to thread
+        // through every submit site.
+        let hung = self
+            .wait_queue_idle(&|| "the device's outstanding work at teardown".to_string())
+            .is_err();
+        if hung {
+            // Something the GPU may still be running references the device's objects, and
+            // destroying an object in use is undefined behaviour unless the device is lost. Only
+            // the pipeline-cache verdict runs (it touches no device object when it discards);
+            // the device, its allocator and everything else are leaked to the process exit.
+            if let Some(pc) = &self.pcache {
+                pc.finish(&self.device, self.pipeline_cache, true);
+            }
+            return;
+        }
+        // The held activation buffers go back to the allocator while the device and the allocator
+        // are both still alive.
+        self.drain_recycled();
+        unsafe {
+            self.gpu_wait.destroy(&self.device);
+            {
+                let map = self
+                    .base_pipelines
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for p in map.values() {
+                    self.device.destroy_pipeline(*p, None);
+                }
+            }
+            {
+                let map = self
+                    .kernels
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for k in map.values().flat_map(HashMap::values) {
+                    crate::ops::destroy_compute_kernel(&self.device, k);
+                }
+            }
+            // Persist the pipeline cache (final save — the debounced mid-run saves may have
+            // missed the tail) and destroy it. On a LOST device this discards the file instead of
+            // saving it, and either way it disarms this process's tripwire marker.
+            if let Some(pc) = &self.pcache {
+                pc.finish(&self.device, self.pipeline_cache, false);
+            }
+            self.device
+                .destroy_pipeline_cache(self.pipeline_cache, None);
+            // Destroy command pool.
+            let pool = *self
+                .cmd_pool
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.device.destroy_command_pool(pool, None);
+            // Drop the allocator *before* destroying the device.
+            ManuallyDrop::drop(&mut self.pool);
+            // The device is the last object this backend owns. The instance is the process's
+            // (`SharedVk`) and stays: it is never destroyed, so it outlives this device.
+            self.device.destroy_device(None);
+        }
+    }
+}

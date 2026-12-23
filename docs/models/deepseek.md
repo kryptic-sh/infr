@@ -86,11 +86,14 @@ model small enough to develop against.**
 | 3     | `deepseek32` | **none — V3.2 is 671B**                          | no                   |
 | 4     | `deepseek4`  | V4-Flash Q2_K_S (98.6 GB), paged from disk       | yes, CPU only        |
 
-GGUFs for the stage-1/2 models exist (TheBloke, mradermacher, legraphista).
-Stages 3 and 4 can only ever be exercised through the disk pager at 80+ GB, at a
-few tokens/sec, with no CPU oracle that finishes in reasonable time. **So stages
-1–2 must leave behind MLA and MoE-routing pieces that are independently tested,
-because from stage 3 on there is no cheap way to find a bug.**
+No model source infr's tests may use publishes a GGUF of `deepseek-moe-16b-chat`
+or `DeepSeek-V2-Lite-Chat`, so their tests take one converted from
+`deepseek-ai`'s safetensors, named by `INFR_TEST_DEEPSEEK` or
+`INFR_TEST_DEEPSEEK2`. Stages 3 and 4 can only ever be exercised through the
+disk pager at 80+ GB, at a few tokens/sec, with no CPU oracle that finishes in
+reasonable time. **So stages 1–2 must leave behind MLA and MoE-routing pieces
+that are independently tested, because from stage 3 on there is no cheap way to
+find a bug.**
 
 `deepseek2-ocr` is out of scope; it is a vision model that reuses the arch id.
 
@@ -313,9 +316,10 @@ experts → add shared expert. All of this exists.
   behind a GPU. Use the **strict** form for the 7B dense model and the **loose**
   form (top-5 overlap + `cosine > 0.5`) for MoE-16B, for the same reason
   `gpu_seam_matches_cpu_qwen35moe` does: routing near-ties legitimately flip.
-  **Not written.** The first two exist and run against
-  `mradermacher/deepseek-moe-16b-chat-GGUF` (the dense 7B declares `llama`, so
-  the "strict form for the 7B" half no longer applies); this one is still owed.
+  **Not written.** The first two exist and run against the
+  `deepseek-moe-16b-chat` GGUF `INFR_TEST_DEEPSEEK` names (the dense 7B declares
+  `llama`, so the "strict form for the 7B" half no longer applies); this one is
+  still owed.
 
 **No CI golden.** The `cpu-goldens` job downloads two ~1B GGUFs; the smallest
 DeepSeek is 7B. Commit `273f8d4` already removed qwen35 from that job because an

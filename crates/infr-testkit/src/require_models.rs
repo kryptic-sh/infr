@@ -77,7 +77,7 @@ impl RequireModels {
 }
 
 fn absent(what: &str, fails: bool) -> Result<String, String> {
-    let line = format!("{what} is not cached");
+    let line = format!("{what} is missing");
     if fails {
         Err(format!("{line}, and INFR_TEST_REQUIRE_MODELS requires it"))
     } else {
@@ -169,7 +169,7 @@ mod tests {
     fn a_missing_optional_model_skips_by_name_unless_all_asks_for_it() {
         let without =
             |policy: RequireModels| policy.without_optional("a::test", "org/repo", "m.gguf");
-        let line = "a::test: optional model org/repo/m.gguf is not cached";
+        let line = "a::test: optional model org/repo/m.gguf is missing";
         assert_eq!(without(RequireModels::Unset), Ok(line.to_string()));
         assert_eq!(without(RequireModels::Required), Ok(line.to_string()));
         assert_eq!(
@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn a_missing_required_model_skips_only_with_the_variable_unset() {
-        let line = "a model is not cached";
+        let line = "a model is missing";
         let without = |policy: RequireModels| policy.without_required("a model");
         let fails = Err(format!("{line}, and INFR_TEST_REQUIRE_MODELS requires it"));
         assert_eq!(without(RequireModels::Unset), Ok(line.to_string()));

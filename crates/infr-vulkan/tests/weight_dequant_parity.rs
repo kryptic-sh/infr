@@ -24,33 +24,19 @@ use std::path::PathBuf;
 /// structure; this is the chunk the rows are batched into.
 const COLS_PER_DISPATCH: usize = 128;
 
-/// Locate a GGUF in the HF cache (`infr_plat::paths::hf_hub_cache`, the same root `infr` uses).
-/// `repo` is the HF id with `/` → `--`. Not `infr_hub::Store`: that would pull reqwest's TLS stack
-/// into this crate's dev-dependencies, whose C build cannot cross-compile to macOS from Linux.
-fn find_gguf(repo: &str, file: &str) -> Option<PathBuf> {
-    let snapshots = infr_plat::paths::hf_hub_cache()?
-        .join(format!("models--{repo}"))
-        .join("snapshots");
-    std::fs::read_dir(snapshots).ok()?.find_map(|e| {
-        let f = e.ok()?.path().join(file);
-        f.exists().then_some(f)
-    })
-}
+/// The model as a skip or failure line names it: the variable to set and how to make the file.
+const DEEPSEEK_V2_LITE: &str = "DeepSeek-V2-Lite-Chat (set INFR_TEST_DEEPSEEK2 to a Q4_K_M GGUF \
+    made with llama.cpp's convert_hf_to_gguf.py and llama-quantize from the safetensors of \
+    deepseek-ai/DeepSeek-V2-Lite-Chat)";
 
 fn deepseek_v2_lite() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("INFR_TEST_DEEPSEEK2") {
-        return Some(PathBuf::from(p));
-    }
-    find_gguf(
-        "JenniSD--DeepSeek-V2-Lite-Chat-Q4_K_M-GGUF",
-        "deepseek-v2-lite-chat-q4_k_m.gguf",
-    )
+    std::env::var_os("INFR_TEST_DEEPSEEK2").map(PathBuf::from)
 }
 
-/// Open the model, or `None` with a printed `skip:` line when the GGUF is not in the cache (every
-/// test here self-skips).
+/// Open the model, or `None` with a printed `skip:` line when `INFR_TEST_DEEPSEEK2` is unset
+/// (every test here self-skips).
 fn open_model() -> Option<Gguf> {
-    let path = infr_testkit::required_model(deepseek_v2_lite(), "DeepSeek-V2-Lite-Chat")?;
+    let path = infr_testkit::required_model(deepseek_v2_lite(), DEEPSEEK_V2_LITE)?;
     Some(Gguf::open(&path).expect("open gguf"))
 }
 
@@ -180,7 +166,7 @@ impl Diff {
 }
 
 #[test]
-#[ignore = "requires a Vulkan GPU and the DeepSeek-V2-Lite GGUF in the HF cache"]
+#[ignore = "requires a Vulkan GPU and INFR_TEST_DEEPSEEK2 (DeepSeek-V2-Lite GGUF)"]
 fn q4k_weight_dequant_matches_host_on_deepseek_v2_lite() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
         eprintln!("skip: no Vulkan device");
@@ -231,7 +217,7 @@ fn probe_ids(vocab: usize, n: usize) -> Vec<i32> {
 /// family uses, while the CPU backend host-dequantizes that table — so the two must agree
 /// bit-for-bit on every gathered row.
 #[test]
-#[ignore = "requires a Vulkan GPU and the DeepSeek-V2-Lite GGUF in the HF cache"]
+#[ignore = "requires a Vulkan GPU and INFR_TEST_DEEPSEEK2 (DeepSeek-V2-Lite GGUF)"]
 fn embed_gather_matches_host_dequant_on_deepseek_v2_lite() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
         eprintln!("skip: no Vulkan device");
@@ -338,7 +324,7 @@ fn rmsnorm_f64(x: &[f32], w: &[f32], dim: usize, eps: f32) -> Vec<f32> {
 /// onto the `-DWIDE` twin (decode) and everything else onto the 256-thread build (prefill), and a
 /// reduction bug could live in either.
 #[test]
-#[ignore = "requires a Vulkan GPU and the DeepSeek-V2-Lite GGUF in the HF cache"]
+#[ignore = "requires a Vulkan GPU and INFR_TEST_DEEPSEEK2 (DeepSeek-V2-Lite GGUF)"]
 fn rmsnorm_matches_f64_reference_on_deepseek_v2_lite_layer0() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
         eprintln!("skip: no Vulkan device");
@@ -465,7 +451,7 @@ fn err_stats(got: &[f32], want: &[f32]) -> (f64, f64) {
 /// `quant_q8` prepass reduces the ACTIVATIONS to per-32-block int8 before the matmul. The
 /// f32-activation GEMV decodes the same weights and keeps the activations in f32.
 #[test]
-#[ignore = "requires a Vulkan GPU and the DeepSeek-V2-Lite GGUF in the HF cache"]
+#[ignore = "requires a Vulkan GPU and INFR_TEST_DEEPSEEK2 (DeepSeek-V2-Lite GGUF)"]
 fn layer0_kv_a_mqa_error_is_the_int8_activation_prepass() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
         eprintln!("skip: no Vulkan device");

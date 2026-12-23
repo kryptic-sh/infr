@@ -4866,9 +4866,9 @@ passes under `1` because it runs only tests whose required models it downloads.
 - Any other value, `0` and the empty string among them, is refused.
 
 A skip for an optional model prints
-`skip: <test>: optional model <repo>/<file> is not cached`. Some tests that did
-not run at all print `skip: NOT RUN <test>: <reason>`, so search a log for
-`skip`, not for `NOT RUN`. nextest hides a passing test's output, so a run needs
+`skip: <test>: optional model <repo>/<file> is missing`. Some tests that did not
+run at all print `skip: NOT RUN <test>: <reason>`, so search a log for `skip`,
+not for `NOT RUN`. nextest hides a passing test's output, so a run needs
 `--success-output immediate` or `--no-capture` for these lines to be seen.
 
 Some tests take their model from a variable that has no default, and skip
@@ -4876,8 +4876,9 @@ without it whatever `INFR_TEST_REQUIRE_MODELS` says: the llama.cpp dump
 comparisons (`INFR_LLAMA_DUMP_MODEL`, `cpu_backend/llama_dump.rs`),
 `int8_prefill_accuracy_against_the_cpu_reference` (`INFR_ACC_MODEL`) and
 `infr-gguf`'s `real_model_if_path_set` (`INFR_TEST_GGUF`), which prints no line.
-The EXL3 tests of `infr-gguf` also take theirs from a variable without a
-default, but do fail under `1`.
+The EXL3 tests of `infr-gguf`, and the DeepSeek V1 and V2-Lite tests
+(`INFR_TEST_DEEPSEEK`, `INFR_TEST_DEEPSEEK2`; backlog B-DEEPSEEK-TEST-FILES),
+also take theirs from a variable without a default, but do fail under `1`.
 
 **One unreproduced failure of
 `gpu_seam_tolerance_prefill_head_leaves_decode_unchanged` on `Vulkan1`**, in a

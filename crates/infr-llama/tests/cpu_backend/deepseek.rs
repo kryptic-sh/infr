@@ -4,33 +4,29 @@ use super::*;
 
 // ─── DeepSeek V1 ────────────────────────────────────────────────────────────────
 
-/// Locate a DeepSeek-LLM-7B-Chat GGUF in the HF cache. The smallest V1 model (7B,
-/// ~4 GB Q4_K_M). `None` ⇒ tests self-skip.
-fn deepseek_v1_7b() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("INFR_TEST_DEEPSEEK") {
-        return Some(PathBuf::from(p));
-    }
-    // `unsloth/DeepSeek-LLM-7B-Chat-GGUF` does not exist (the HF API 401s on it), so this
-    // helper could only ever return `None` and every V1 test self-skipped forever.
-    //
-    // The replacement is the MoE-16B, not a dense 7B: `LLM_ARCH_DEEPSEEK` is really the MoE
-    // variant. Dense DeepSeek-LLM-7B IS architecturally Llama, and every GGUF of it declares
-    // `general.architecture = "llama"` — TheBloke's does, so it loads and generates fine while
-    // testing none of the `deepseek` path. This file carries the arch string, 64 experts, 2
-    // shared and 1 dense-lead layer, so it also exercises the `n_expert_shared > 1` shared-expert
-    // width that docs/models/deepseek.md § "Questions that were open", item 4 settled on V2-Lite.
-    find_gguf(
-        "mradermacher--deepseek-moe-16b-chat-GGUF",
-        "deepseek-moe-16b-chat.Q4_K_M.gguf",
-    )
+/// The V1 model as a skip or failure line names it: the variable to set and how to make the file.
+const DEEPSEEK_V1: &str = "DeepSeek-MoE-16B-Chat (set INFR_TEST_DEEPSEEK to a Q4_K_M GGUF made \
+    with llama.cpp's convert_hf_to_gguf.py and llama-quantize from the safetensors of \
+    deepseek-ai/deepseek-moe-16b-chat)";
+
+/// The DeepSeek V1 GGUF `INFR_TEST_DEEPSEEK` names. `None` ⇒ tests self-skip.
+///
+/// It is the MoE-16B, not the smaller dense 7B: `LLM_ARCH_DEEPSEEK` is really the MoE variant.
+/// Dense DeepSeek-LLM-7B IS architecturally Llama, and a GGUF of it declares
+/// `general.architecture = "llama"`, so it loads and generates fine while testing none of the
+/// `deepseek` path. The MoE-16B carries the arch string, 64 experts, 2 shared and 1 dense-lead
+/// layer, so it also exercises the `n_expert_shared > 1` shared-expert width that
+/// docs/models/deepseek.md § "Questions that were open", item 4 settled on V2-Lite.
+fn deepseek_v1() -> Option<PathBuf> {
+    std::env::var_os("INFR_TEST_DEEPSEEK").map(PathBuf::from)
 }
 
 /// Config-only: open the GGUF and assert every deepseek gate boolean, plus that
 /// other arches' gates are false. No model load needed.
 #[test]
-#[ignore = "needs DeepSeek-LLM-7B-Chat in the HF cache"]
+#[ignore = "needs INFR_TEST_DEEPSEEK: a DeepSeek-MoE-16B-Chat GGUF"]
 fn cpu_deepseek_config() {
-    let path = need_model!(deepseek_v1_7b(), "DeepSeek-LLM-7B-Chat");
+    let path = need_model!(deepseek_v1(), DEEPSEEK_V1);
     let g = infr_gguf::Gguf::open(&path).expect("open GGUF");
     let cfg = infr_llama::Config::from_gguf(&g).expect("parse config");
     assert_eq!(
@@ -70,9 +66,9 @@ fn cpu_deepseek_config() {
 /// Greedy top-1 token after "The capital of France is" — validates the full
 /// forward pass (attention + MoE + output) produces a non-empty response.
 #[test]
-#[ignore = "needs DeepSeek-LLM-7B-Chat in the HF cache"]
+#[ignore = "needs INFR_TEST_DEEPSEEK: a DeepSeek-MoE-16B-Chat GGUF"]
 fn cpu_deepseek_prefill_paris() {
-    let path = need_model!(deepseek_v1_7b(), "DeepSeek-LLM-7B-Chat");
+    let path = need_model!(deepseek_v1(), DEEPSEEK_V1);
     let mut _tlk = test_serial_lock();
     let model = model_default(&path);
     let output = cpu_gen(&model, "The capital of France is", 8);
@@ -82,32 +78,24 @@ fn cpu_deepseek_prefill_paris() {
 
 // ── DeepSeek V2-Lite ───────────────────────────────────────────────────────────
 
-/// Look up `INFR_TEST_DEEPSEEK2` env var, else the modern absorbed-layout HF repo. The
-/// mradermacher V2-Lite file is the LEGACY pre-absorbed layout (`attn_kv_b`, no `attn_k_b`),
-/// which infr's MLA path does not target — so prefer a file converted after the absorbed
-/// `wk_b`/`wv_b` tensors became the default.
+/// The V2-Lite model as a skip or failure line names it, like [`DEEPSEEK_V1`].
+const DEEPSEEK_V2_LITE: &str = "DeepSeek-V2-Lite-Chat (set INFR_TEST_DEEPSEEK2 to a Q4_K_M GGUF \
+    made with llama.cpp's convert_hf_to_gguf.py and llama-quantize from the safetensors of \
+    deepseek-ai/DeepSeek-V2-Lite-Chat)";
+
+/// The DeepSeek V2-Lite GGUF `INFR_TEST_DEEPSEEK2` names. It must have the absorbed layout
+/// (`attn_k_b`): infr's MLA path does not target the older `attn_kv_b` one, so convert with a
+/// llama.cpp that writes the split `wk_b`/`wv_b` tensors.
 fn deepseek_v2_lite() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("INFR_TEST_DEEPSEEK2") {
-        return Some(PathBuf::from(p));
-    }
-    find_gguf(
-        "JenniSD--DeepSeek-V2-Lite-Chat-Q4_K_M-GGUF",
-        "deepseek-v2-lite-chat-q4_k_m.gguf",
-    )
-    .or_else(|| {
-        find_gguf(
-            "mradermacher--DeepSeek-V2-Lite-Chat-GGUF",
-            "DeepSeek-V2-Lite-Chat.Q4_K_M.gguf",
-        )
-    })
+    std::env::var_os("INFR_TEST_DEEPSEEK2").map(PathBuf::from)
 }
 
 /// Config-only: open the GGUF and assert every deepseek2 gate boolean, plus
 /// that other arches' gates are false. No model load needed.
 #[test]
-#[ignore = "needs DeepSeek-V2-Lite-Chat in the HF cache"]
+#[ignore = "needs INFR_TEST_DEEPSEEK2: a DeepSeek-V2-Lite-Chat GGUF"]
 fn cpu_deepseek2_config() {
-    let path = need_model!(deepseek_v2_lite(), "DeepSeek-V2-Lite-Chat");
+    let path = need_model!(deepseek_v2_lite(), DEEPSEEK_V2_LITE);
     let g = infr_gguf::Gguf::open(&path).expect("open GGUF");
     let cfg = infr_llama::Config::from_gguf(&g).expect("parse config");
     assert_eq!(
@@ -168,9 +156,9 @@ fn cpu_deepseek2_config() {
 /// removed it prints `" Paris."` — llama.cpp's own greedy continuation of the
 /// same prompt at pin 030ebb5, token for token, EOS included.
 #[test]
-#[ignore = "needs DeepSeek-V2-Lite-Chat in the HF cache"]
+#[ignore = "needs INFR_TEST_DEEPSEEK2: a DeepSeek-V2-Lite-Chat GGUF"]
 fn cpu_deepseek2_prefill_paris() {
-    let path = need_model!(deepseek_v2_lite(), "DeepSeek-V2-Lite-Chat");
+    let path = need_model!(deepseek_v2_lite(), DEEPSEEK_V2_LITE);
     let mut _tlk = test_serial_lock();
     let model = model_default(&path);
     let output = cpu_gen(&model, "The capital of France is", 8);
@@ -185,9 +173,9 @@ fn cpu_deepseek2_prefill_paris() {
 /// qwen3moe precedent). Blessed from the coherent post-fix output — `INFR_BLESS=1` prints the
 /// text for a human coherence check before locking; the hash pins the exact generated stream.
 #[test]
-#[ignore = "needs DeepSeek-V2-Lite-Chat in the HF cache"]
+#[ignore = "needs INFR_TEST_DEEPSEEK2: a DeepSeek-V2-Lite-Chat GGUF"]
 fn cpu_deepseek2_golden() {
-    let path = need_model!(deepseek_v2_lite(), "DeepSeek-V2-Lite-Chat");
+    let path = need_model!(deepseek_v2_lite(), DEEPSEEK_V2_LITE);
     let mut _tlk = test_serial_lock();
     let model = model_default(&path);
     check_golden(
@@ -205,9 +193,9 @@ fn cpu_deepseek2_golden() {
 /// Full CPU prefill on V2-Lite: all logits must be finite. Faster than a
 /// generation test and catches NaN/Inf in MLA attention or MoE routing.
 #[test]
-#[ignore = "needs DeepSeek-V2-Lite-Chat in the HF cache"]
+#[ignore = "needs INFR_TEST_DEEPSEEK2: a DeepSeek-V2-Lite-Chat GGUF"]
 fn cpu_deepseek2_prefill_finite() {
-    let path = need_model!(deepseek_v2_lite(), "DeepSeek-V2-Lite-Chat");
+    let path = need_model!(deepseek_v2_lite(), DEEPSEEK_V2_LITE);
     let mut _tlk = test_serial_lock();
     let model = model_default(&path);
     let cfg = model.config();
@@ -244,7 +232,7 @@ fn cpu_deepseek2_prefill_finite() {
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_deepseek2() {
-    let path = need_model!(deepseek_v2_lite(), "DeepSeek-V2-Lite-Chat");
+    let path = need_model!(deepseek_v2_lite(), DEEPSEEK_V2_LITE);
     need_resident_room!(path, "DeepSeek-V2-Lite-Chat");
     let mut _tlk = test_serial_lock();
     let model = model_default(&path);

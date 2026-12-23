@@ -5,6 +5,7 @@ use super::*;
 /// `Σ weight·x` for one Q6_K row (210 bytes / 256 elems). Dispatches to the best SIMD path
 /// available at runtime (avx512bw → avx2 → scalar). Weight value is `d·sc·(q6−32)` over 16
 /// sub-blocks of 16 (int8 scales).
+#[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q6k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(in_f % 256, 0, "vec_dot_q6k: in_f must be a multiple of 256");
@@ -28,6 +29,7 @@ pub(crate) fn vec_dot_q6k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> 
 
 /// Scalar fallback for `vec_dot_q6k`; also used on non-x86 targets.
 /// Accumulates `Σ q6·q8` and `Σ q8` per 16-element sub-block, then applies int8 scales.
+#[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn vec_dot_q6k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     let nb = in_f / 256;
@@ -77,6 +79,7 @@ pub(super) fn vec_dot_q6k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// parallel `maddubs(1_u8, q8_i8)` sum so no per-element loop is needed.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
+#[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) unsafe fn vec_dot_q6k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
@@ -659,6 +662,7 @@ pub(super) unsafe fn vec_dot_q6k_dec_vnni(dec: &rows::Q6kDec, q8s: &[Q8], out: &
     }
 }
 
+#[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q6k_batch<const CAP: bool>(
     row: &[u8],

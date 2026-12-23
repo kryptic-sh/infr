@@ -8,6 +8,7 @@ use super::*;
 /// (avx512bw → avx2 → scalar). Same signed-weight × int8-activation regime as Q6_K, but the weight
 /// is a codebook lookup (Q8_0's `abs/sign` maddubs trick) rather than the `q6−32` linear offset, and
 /// the per-sub-block `(ls−32)` scale folds into the SAME i32 integer epilogue Q6_K uses.
+#[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq4xs<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
@@ -40,6 +41,7 @@ pub(super) fn iq4xs_ls_minus_32(scales_h: u16, scales_l: &[u8], ib: usize) -> i3
 /// Scalar fallback for `vec_dot_iq4xs`; also used on non-x86 targets. Accumulates a signed integer
 /// dot per 32-element sub-block, weights the dots by the integer `(ls−32)` scale in an i32 epilogue
 /// (order-free, exact — see `vec_dot_q6k_scalar`), then ONE f32 multiply per super-block.
+#[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn vec_dot_iq4xs_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     let nb = in_f / 256;
@@ -77,6 +79,7 @@ pub(super) fn vec_dot_iq4xs_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// same i32 `(ls−32)`-weighted epilogue as the scalar path → bit-identical (integer dot, order-free).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
+#[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) unsafe fn vec_dot_iq4xs_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;

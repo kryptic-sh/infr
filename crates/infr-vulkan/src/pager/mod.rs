@@ -519,25 +519,12 @@ impl GpuPager {
             Resolution::Hit { slot } => Ok((slot, 0)),
             Resolution::Miss { slot, evicted } => {
                 let slot_bytes = self.slot_bytes;
-                let fits = |total: usize| {
-                    if total > slot_bytes {
-                        return Err(be(format!(
-                            "dense pager: block {id} holds {total} bytes, more than the pool's \
-                             {slot_bytes}-byte slot"
-                        )));
-                    }
-                    Ok(())
-                };
                 // All-or-nothing, as in `touch_staged`: a block whose bytes cannot be produced is
                 // taken back out rather than left resident over its slot's previous occupant.
                 let total = self.fill_or_roll_back(id, evicted, || {
-                    if ring_off + slot_bytes > ring.len_bytes() {
-                        return Err(be(format!(
-                            "pager ring overrun: slot at {ring_off} + {slot_bytes} > {} bytes",
-                            ring.len_bytes()
-                        )));
-                    }
-                    let base = as_vk_buf(ring)?
+                    let ring = as_vk_buf(ring)?;
+                    let fits = |n: usize| check_ring_region(ring.size, ring_off, n, slot_bytes);
+                    let base = ring
                         .mapped_ptr()
                         .ok_or_else(|| be("pager staging ring is not persistently mapped"))?;
                     Ok(match bytes {
@@ -547,7 +534,11 @@ impl GpuPager {
                             let mut off = ring_off;
                             for s in segments {
                                 let seg = expert_bytes(s);
-                                par_copy_to_mapped(seg, unsafe { base.add(off) });
+                                // SAFETY: the segments add up to `total`, which `fits` placed
+                                // inside the ring's mapping at `ring_off`, a region that is this
+                                // call's until the recording that reads it completes (the ring
+                                // contract in this function's doc, which the caller keeps).
+                                unsafe { par_copy_to_mapped(seg, base.add(off)) };
                                 off += seg.len();
                             }
                             total
@@ -571,11 +562,11 @@ impl GpuPager {
                             // cost `docs/perf/results.md` measured the pin-then-memcpy shape
                             // paying.
                             //
-                            // SAFETY: `[ring_off, ring_off + n)` is this caller's own region of
-                            // the persistently-mapped ring — reserved by the cursor before this
-                            // call, and not reused until the recording that reads it completes
-                            // (the fn's ring contract). No other thread can hold a reference to
-                            // it.
+                            // SAFETY: `fits` placed `[ring_off, ring_off + n)` inside the
+                            // persistently-mapped ring. It is this caller's own region, reserved
+                            // by its cursor before this call and not reused until the recording
+                            // that reads it completes (the fn's ring contract), which nothing
+                            // here checks.
                             let dst =
                                 unsafe { std::slice::from_raw_parts_mut(base.add(ring_off), n) };
                             host.fill(id, dst)?;
@@ -663,17 +654,50 @@ impl GpuPager {
 /// below that) — chunked `copy_nonoverlapping` across the rayon pool recovers most of the
 /// PCIe/DRAM headroom. 4 MiB chunks: big enough for streaming stores, small enough to spread a
 /// 14-18 MB expert across several workers.
-fn par_copy_to_mapped(src: &[u8], dst: *mut u8) {
+///
+/// # Safety
+///
+/// `dst` is valid for writes of `src.len()` bytes that do not overlap `src`, and nothing else
+/// reads or writes them until this returns.
+unsafe fn par_copy_to_mapped(src: &[u8], dst: *mut u8) {
     use rayon::prelude::*;
     const CHUNK: usize = 4 << 20;
     if src.len() <= CHUNK {
+        // SAFETY: this function's contract.
         unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst, src.len()) };
         return;
     }
     let dst_addr = dst as usize; // Send-able; each chunk writes a disjoint range
+                                 // SAFETY: this function's contract; each chunk writes its own range of `dst`.
     src.par_chunks(CHUNK).enumerate().for_each(|(i, c)| unsafe {
         std::ptr::copy_nonoverlapping(c.as_ptr(), (dst_addr + i * CHUNK) as *mut u8, c.len());
     });
+}
+
+/// Refuse a staged block of `bytes` at `ring_off` that is over its pool's slot stride, or whose
+/// slot's region runs past a ring of `ring_len` bytes: the copy into the mapping is unchecked, so
+/// this is its bound.
+fn check_ring_region(
+    ring_len: usize,
+    ring_off: usize,
+    bytes: usize,
+    slot_bytes: usize,
+) -> Result<()> {
+    if bytes > slot_bytes {
+        return Err(be(format!(
+            "dense pager: a {bytes}-byte block exceeds the pool's slot stride ({slot_bytes})"
+        )));
+    }
+    if ring_off
+        .checked_add(slot_bytes)
+        .is_none_or(|end| end > ring_len)
+    {
+        return Err(be(format!(
+            "dense pager: the {slot_bytes}-byte slot region at {ring_off} does not fit the \
+             {ring_len}-byte staging ring"
+        )));
+    }
+    Ok(())
 }
 
 /// Copy one block's bytes into the front of its ring region — the miss half of
@@ -687,7 +711,8 @@ fn copy_block(src: &[u8], dst: &mut [u8]) -> Result<()> {
             src.len()
         ))
     })?;
-    par_copy_to_mapped(src, dst.as_mut_ptr());
+    // SAFETY: `dst` is an exclusive slice of `src.len()` bytes.
+    unsafe { par_copy_to_mapped(src, dst.as_mut_ptr()) };
     Ok(())
 }
 

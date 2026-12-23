@@ -772,7 +772,7 @@ fn a_staged_block_past_its_slot_or_the_ring_is_refused() {
         ])
     };
     let rec = be.recorder().unwrap();
-    for (ring_off, bytes, why) in [(0, slot + 4, "slot"), (slot + 32, 16, "ring overrun")] {
+    for (ring_off, bytes, why) in [(0, slot + 4, "slot"), (slot + 32, 16, "staging ring")] {
         let e = pager
             .schedule_staged(&rec, ring.as_ref(), ring_off, 0, &block(bytes), None)
             .expect_err("staged")
@@ -784,4 +784,19 @@ fn a_staged_block_past_its_slot_or_the_ring_is_refused() {
         .schedule_staged(&rec, ring.as_ref(), slot, 0, &block(slot), None)
         .expect("a block that fills the last region");
     rec.finish().unwrap();
+}
+
+/// A staged block stays inside its slot's stride, and its slot's region inside the ring.
+#[test]
+fn the_ring_region_check_wants_the_whole_slot_inside_the_ring() {
+    assert!(check_ring_region(100, 36, 64, 64).is_ok());
+    let over = check_ring_region(100, 0, 65, 64).unwrap_err().to_string();
+    assert!(over.contains("slot stride"), "{over}");
+    // A short block still needs its slot's whole region.
+    for (off, bytes) in [(37, 64), (37, 16), (usize::MAX, 64)] {
+        let past = check_ring_region(100, off, bytes, 64)
+            .unwrap_err()
+            .to_string();
+        assert!(past.contains("staging ring"), "{past}");
+    }
 }

@@ -42,6 +42,10 @@ use crate::{Config, GenStats, SeamModel};
 use anyhow::{anyhow, Result};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
+/// Why locking the slot pool cannot fail: the lock is held for slot bookkeeping only, never across
+/// generation or a GPU submit, so no panic unwinds while it is held.
+const POOL_UNPOISONED: &str = "nothing that can panic runs under the slot pool lock";
+
 /// Pure continuation-slot selection (the "this conversation continuing" case of [`checkout`], and
 /// the twin of `seam::model::SlotPool::pick`'s first arm). Given `(slot_idx, prefix_score,
 /// cached_len)` for each candidate free slot and the `prompt_len`, pick the qualifying slot with
@@ -182,7 +186,7 @@ fn seed_unlocked<'a>(
     };
     drop(p);
     let r = seed(&mut res.dst, &res.src);
-    let mut p = pool.lock().expect("pool poisoned");
+    let mut p = pool.lock().expect(POOL_UNPOISONED);
     p.slots[best].kv = res.src.take();
     p.slots[best].busy = false;
     p.slots[target].kv = res.dst.take();
@@ -375,7 +379,7 @@ impl ParallelSeam {
     }
 
     pub fn n_slots(&self) -> usize {
-        self.pool.lock().expect("pool poisoned").slots.len()
+        self.pool.lock().expect(POOL_UNPOISONED).slots.len()
     }
 
     pub fn max_ctx(&self) -> usize {
@@ -442,13 +446,13 @@ impl ParallelSeam {
         /// Seeding shorter prefixes than this isn't worth the copy submit.
         const MIN_SEED: usize = 16;
         let cfg: &Config = self.model.config();
-        let mut p = self.pool.lock().expect("pool poisoned");
+        let mut p = self.pool.lock().expect(POOL_UNPOISONED);
         loop {
             let free: Vec<usize> = (0..p.slots.len()).filter(|&i| !p.slots[i].busy).collect();
             if free.is_empty() {
                 // Every slot is generating. The server's admission semaphore normally prevents this
                 // (it bounds in-flight requests to n_slots), so this is the belt-and-braces path.
-                p = self.freed.wait(p).expect("pool poisoned");
+                p = self.freed.wait(p).expect(POOL_UNPOISONED);
                 continue;
             }
             let tenant = req.tenant();
@@ -478,7 +482,7 @@ impl ParallelSeam {
                         let empty = p.slots[i].kv.as_ref().is_none_or(|k| k.cached_len() == 0);
                         (!empty, p.slots[i].tick)
                     })
-                    .expect("free is non-empty"),
+                    .expect("an empty free list waits above"),
             };
             // Before anything is seeded into it or prefilled over it: a slot another tenant filled
             // gives up its tokens now, so no later step (a failed seed, the runner's own prefix
@@ -509,7 +513,9 @@ impl ParallelSeam {
                         let r;
                         (p, r) =
                             seed_unlocked(&self.pool, &self.freed, p, best, target, |dst, src| {
-                                let src = src.as_ref().expect("scored slot is Some");
+                                let src = src
+                                    .as_ref()
+                                    .expect("only a slot holding a KV scores above zero");
                                 let _gp = req.gate_pass();
                                 match dst.as_mut() {
                                     Some(dst) => dst.seed_from(&self.vk, cfg, src, best_s),

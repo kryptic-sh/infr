@@ -494,7 +494,7 @@ pub(crate) fn dense_stream_pool_slots(pools: &[(DType, usize, usize)], budget: u
 /// The largest slot stride among a set of dense pools — what `DensePagerSession::new` floors each
 /// of its ring's two halves at, so the ring a fit and the placement budget price must be
 /// `max(ring_bytes, 2 * max_slot)` ([`pager_ring_bytes`]). The dense analogue of
-/// [`moe_max_slot`]; 0 with no pools.
+/// [`moe_max_slot`](super::moe_fit::moe_max_slot); 0 with no pools.
 pub(crate) fn dense_stream_max_slot(pools: &[(DType, usize, usize)]) -> u64 {
     pools
         .iter()

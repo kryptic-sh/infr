@@ -483,8 +483,8 @@ pub(super) fn execute_paged_moe<'a>(
     // tape window (`matmul_mmq_experts_paged`) instead of a resident bank — recorded INLINE
     // into the ambient segment. Every ROUTED expert is resident-at-execution (the staging above
     // covers all `n_expert` on the touch-all path, or exactly the readback's routed set — up to
-    // `n_expert` distinct simultaneously, which the pager budget floor in `seam::mod` guarantees
-    // fits); buckets with count 0 never read the window. Gated on the exact dtype set that has
+    // `n_expert` distinct simultaneously, which the pager budget floor in `seam::moe_fit`
+    // guarantees fits); buckets with count 0 never read the window. Gated on the exact dtype set that has
     // `_xpg` kernel builds (`infr_core::tensor::MOE_MMQ_PAGED_DTYPES` — the FULL
     // `MOE_MMQ_DTYPES` set, mirror checked by `moe_mmq_drift_test`) + activation + dp4a
     // support, with `moe.int8_experts` on, at widths the GEMMs' column tile divides

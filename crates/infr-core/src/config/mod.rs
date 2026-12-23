@@ -72,8 +72,8 @@ cfg_struct! {
         /// value: `INFR_UBATCH=0` (a malformed number is an error in the env layer) yields NO
         /// chunk height (the value site is `.filter(|&v| v > 0)`) yet still counts as "the user
         /// pinned a height", which is what the seam's dense placement sweeps read to skip
-        /// themselves (`is_err()` at `seam/mod.rs`'s three sweep gates). Collapsing the two onto
-        /// one `Option` would silently re-enable the sweep for `-u 0`, a shipped CLI spelling (R1).
+        /// themselves (`is_err()` at `seam/binders/moe.rs`'s three sweep gates). Collapsing the
+        /// two onto one `Option` would silently re-enable the sweep for `-u 0`, a shipped CLI spelling (R1).
         ubatch_specified: bool = false,
         /// `INFR_UBATCH_PARALLEL`: prefill chunk for a sequence sharing the GPU (`serve -np N`).
         ubatch_parallel: usize = 256,

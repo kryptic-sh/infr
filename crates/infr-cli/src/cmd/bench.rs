@@ -196,15 +196,7 @@ pub fn cmd_bench(
     Ok(())
 }
 
-/// The MTP-spec-decode measurement `infr bench` reports alongside the baseline tg rate (issue #33,
-/// phase 4) — for models whose GGUF ships an MTP head. Runs
-/// [`infr_llama::mtp::generate_mtp_spec_vulkan_timed`] on a synthetic text prompt sized to match
-/// `-p`/`-d` (the same "repeat a fixed sentence to ~N tokens" convention `dg_bench_run` uses —
-/// the MTP driver takes a rendered PROMPT, not raw token ids, unlike `bench_vulkan`'s dummy-id
-/// arm), once per rep (no persistent MTP session yet — `docs/models/mtp.md`'s "No cross-turn reuse"
-/// limit: `generate_mtp_spec_vulkan`'s per-call fresh trunk+head — so each rep re-pays the full weight
-/// upload; keep `-r` small for this arm), and aggregates the per-cycle draft/verify/catchup wall
-/// time into phase shares + the accept rate (alpha) via [`infr_llama::mtp::MtpTiming`].
+/// What [`bench_mtp_tg`] measured.
 struct MtpBenchStats {
     n_gen: usize,
     ts: f64,
@@ -217,13 +209,22 @@ struct MtpBenchStats {
 /// The one sentence (~10 tokens/rep) every MTP measurement decodes from, on BOTH engines
 /// ([`bench_mtp_tg`] for infr, `ModelBench::MTP_PROMPT` → llama-cli `-no-cnv` for the oracle) —
 /// α is content-sensitive, so cross-engine mtp ratios are only meaningful on shared
-/// un-templated content.
+/// un-templated content. [`dg_bench_run`] builds its synthetic prompt from it too.
 pub const MTP_SENTENCE: &str = "The quick brown fox jumps over the lazy dog. ";
 
 /// The workload a bench reports for a decode of [`MTP_SENTENCE`] repeated: the MTP segment of a
 /// result line, and a diffusion-gemma bench ([`dg_bench_run`]).
 const SENTENCE_WORKLOAD: &str = "sentence";
 
+/// The MTP-spec-decode measurement `infr bench` reports alongside the baseline tg rate (issue #33,
+/// phase 4) — for models whose GGUF ships an MTP head. Runs
+/// [`infr_llama::mtp::generate_mtp_spec_vulkan_timed`] on a synthetic text prompt sized to match
+/// `-p`/`-d` (the same "repeat a fixed sentence to ~N tokens" convention `dg_bench_run` follows —
+/// the MTP driver takes a rendered PROMPT, not raw token ids, unlike `bench_vulkan`'s dummy-id
+/// arm), once per rep (no persistent MTP session yet — `docs/models/mtp.md`'s "No cross-turn reuse"
+/// limit: `generate_mtp_spec_vulkan`'s per-call fresh trunk+head — so each rep re-pays the full weight
+/// upload; keep `-r` small for this arm), and aggregates the per-cycle draft/verify/catchup wall
+/// time into phase shares + the accept rate (alpha) via [`infr_llama::mtp::MtpTiming`].
 fn bench_mtp_tg(
     model: &infr_llama::SeamModel,
     n_prompt: usize,

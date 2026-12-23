@@ -139,8 +139,7 @@ pub fn dg_bench_run(
     let full_ids = match prompt_ids {
         Some(ids) => ids,
         None => {
-            let long_text =
-                "The quick brown fox jumps over the lazy dog. ".repeat((depth + p_eff) / 4 + 8);
+            let long_text = MTP_SENTENCE.repeat((depth + p_eff) / 4 + 8);
             model.encode(&long_text)?
         }
     };

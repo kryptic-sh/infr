@@ -6,16 +6,16 @@ use crate::tuning::ladder::{Ladder, Schedule};
 
 /// SPIR-V for the non-coopmat shared-memory fma flash-attention prefill (the "nc_fa" tier, see
 /// `attn_nc_fa.comp`): fused QK^T → online softmax → PV for devices without a usable f16 coopmat
-/// (adapter/lower/attention/route.rs `nc_fa_ok`). One build per head-dim ceiling, each in two P·V loop
-/// shapes: `pv_unroll8` (`attn_nc_fa.pv_unroll8`) takes the loop unrolled `PV_UNROLL` keys at a
-/// time, else the `-DPV_FULL_UNROLL` twin whose plain loop the driver may unroll whole. `gqa_heads`
-/// is the heads of one kv group a workgroup takes (`attn_nc_fa.gqa_heads`, already narrowed by
-/// [`attn_gqa_heads`]): 1 is the one-head build, 2 and 4 the `-DGQA_G` `_g2`/`_g4` twins. `rows` is
-/// the row tile (`attn_nc_fa.rows`, already narrowed by [`attn_nc_fa_rows`]): 64 takes the
-/// `-DROWS64` `_r64` twin of a GQA build of hd <= 256, which only exists there. Returns the
-/// smallest head build that fits `hd` as `(kernel_cache_name, spv, BM row tile)`, where a workgroup
-/// covers BM / `gqa_heads` query rows of each of its heads; `None` for hd > 512, a `gqa_heads`
-/// other than 1, 2 or 4, or a `rows` of 64 without such a build.
+/// (adapter/lower/attention/route.rs `nc_fa_ok`). One build per head-dim ceiling, each in two P·V
+/// loop shapes: `pv_unroll8` (`attn_nc_fa.pv_unroll8`) takes the loop unrolled `PV_UNROLL` keys at
+/// a time, else the `-DPV_FULL_UNROLL` twin whose plain loop the driver may unroll whole.
+/// `gqa_heads` is the heads of one kv group a workgroup takes (`attn_nc_fa.gqa_heads`, already
+/// narrowed by [`attn_gqa_heads`]): 1 is the one-head build, 2 and 4 the `-DGQA_G` `_g2`/`_g4`
+/// twins. `rows` is the row tile (`attn_nc_fa.rows`, already narrowed by [`attn_nc_fa_rows`]): 64
+/// takes the `-DROWS64` `_r64` twin of a GQA build of hd <= 256, which only exists there. Returns
+/// the smallest head build that fits `hd` as `(kernel_cache_name, spv, BM row tile)`, where a
+/// workgroup covers BM / `gqa_heads` query rows of each of its heads; `None` for hd > 512, a
+/// `gqa_heads` other than 1, 2 or 4, or a `rows` of 64 without such a build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_nc_fa_spv(
     hd: usize,

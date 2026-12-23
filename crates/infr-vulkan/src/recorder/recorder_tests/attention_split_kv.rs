@@ -1,0 +1,511 @@
+//! Split-KV decode attention, the rows-batched pass included.
+
+use super::*;
+
+fn run_attn_kv_split(kv_len: usize, nh: usize, nkv: usize, hd: usize, scale: f32, win: usize) {
+    let be = VulkanBackend::new().unwrap();
+    let _ = be.llc();
+    let chunk = 512usize;
+    let n_chunks = kv_len.div_ceil(chunk);
+    let pos_offset = kv_len - 1; // decode: one new token at the end
+    let gen = |n: usize, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
+            .collect()
+    };
+    let q = r16(&gen(nh * hd, 1));
+    let k = r16(&gen(kv_len * nkv * hd, 2));
+    let v = r16(&gen(kv_len * nkv * hd, 3));
+    let bq = upf16(&be, &q);
+    let bk = upf16(&be, &k);
+    let bv = upf16(&be, &v);
+    let bo = be.alloc(nh * hd * 4, BufferUsage::Readback).unwrap();
+    let pm = be
+        .alloc(nh * n_chunks * 4, BufferUsage::Activations)
+        .unwrap();
+    let pl = be
+        .alloc(nh * n_chunks * 4, BufferUsage::Activations)
+        .unwrap();
+    let pacc = be
+        .alloc(nh * n_chunks * hd * 4, BufferUsage::Activations)
+        .unwrap();
+    let rec = be.recorder().unwrap();
+    rec.attn_kv_split(
+        bq.as_ref(),
+        bk.as_ref(),
+        bv.as_ref(),
+        bo.as_ref(),
+        pm.as_ref(),
+        pl.as_ref(),
+        pacc.as_ref(),
+        1,          // rows (decode shape)
+        kv_len - 1, // pos of the single query row
+        kv_len,
+        nh,
+        nkv,
+        hd,
+        chunk,
+        n_chunks,
+        scale,
+        win,
+        None,  // canvas_lo: causal decode, not DiffusionGemma canvas
+        false, // k f16
+        false, // v f16
+        0,     // cap (unused for f16)
+        false, // batched: decode shape stays on the per-row grid
+    );
+    rec.finish().unwrap();
+    let mut bytes = vec![0u8; nh * hd * 4];
+    be.download(bo.as_ref(), &mut bytes).unwrap();
+    let got: &[f32] = bytemuck::cast_slice(&bytes);
+    let want = attn_kv_cpu(&q, &k, &v, 1, nh, nkv, hd, pos_offset, win, scale);
+    let err = got
+        .iter()
+        .zip(&want)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, infr_testkit::nan_max);
+    println!("attn_kv_split kv_len={kv_len} n_chunks={n_chunks} win={win} max_err={err:e}");
+    assert!(err < 5e-3, "split mismatch: {err}");
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_attn_kv_split_dynac(
+    kv_len: usize,
+    cap: usize,
+    nh: usize,
+    nkv: usize,
+    hd: usize,
+    scale: f32,
+    win: usize,
+) {
+    let be = VulkanBackend::new().unwrap();
+    // Settle the cache figure before recording (the ladder reads it; the sweep must not run
+    // with the recording open).
+    let _ = be.llc();
+    let chunk = cap.div_ceil(1024).max(64);
+    let n_chunks = cap.div_ceil(chunk);
+    let pos_offset = kv_len - 1;
+    let gen = |n: usize, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
+            .collect()
+    };
+    let q = r16(&gen(nh * hd, 1));
+    let k = r16(&gen(kv_len * nkv * hd, 2));
+    let v = r16(&gen(kv_len * nkv * hd, 3));
+    let bq = upf16(&be, &q);
+    let bk = upf16(&be, &k);
+    let bv = upf16(&be, &v);
+    let bo = be.alloc(nh * hd * 4, BufferUsage::Readback).unwrap();
+    let pm = be
+        .alloc(nh * n_chunks * 4, BufferUsage::Activations)
+        .unwrap();
+    let pl = be
+        .alloc(nh * n_chunks * 4, BufferUsage::Activations)
+        .unwrap();
+    let pacc = be
+        .alloc(nh * n_chunks * hd * 4, BufferUsage::Activations)
+        .unwrap();
+    let params = be.alloc(8, BufferUsage::Activations).unwrap();
+    be.upload(
+        params.as_ref(),
+        bytemuck::cast_slice(&[pos_offset as u32, kv_len as u32]),
+    )
+    .unwrap();
+    let args = be.alloc(16, BufferUsage::Activations).unwrap();
+    let rec = be.recorder().unwrap();
+    let gqa = rec.attn_split_replay_gqa_heads(kv_len, nh, nkv, hd, chunk, win, false, false);
+    rec.attn_live_prologue(params.as_ref(), args.as_ref(), nh / gqa, chunk, win);
+    rec.attn_kv_split_dynac(
+        bq.as_ref(),
+        bk.as_ref(),
+        bv.as_ref(),
+        bo.as_ref(),
+        pm.as_ref(),
+        pl.as_ref(),
+        pacc.as_ref(),
+        params.as_ref(),
+        args.as_ref(),
+        kv_len,
+        nh,
+        nkv,
+        hd,
+        chunk,
+        n_chunks,
+        scale,
+        win,
+        false, // f16 KV cache
+        0,     // cap (unused for f16)
+    );
+    rec.finish().unwrap();
+    let mut bytes = vec![0u8; nh * hd * 4];
+    be.download(bo.as_ref(), &mut bytes).unwrap();
+    let got: &[f32] = bytemuck::cast_slice(&bytes);
+    let want = attn_kv_cpu(&q, &k, &v, 1, nh, nkv, hd, pos_offset, win, scale);
+    let err = got
+        .iter()
+        .zip(&want)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, infr_testkit::nan_max);
+    println!(
+        "attn_kv_split_dynac kv={kv_len} cap={cap} n_chunks={n_chunks} win={win} max_err={err:e}"
+    );
+    assert!(err < 5e-3, "dynac split mismatch: {err}");
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn attn_kv_split_dynac_matches_cpu() {
+    run_attn_kv_split_dynac(20, 68, 16, 8, 128, 0.0, 0); // shallow: 1 live chunk, tiny cap
+    run_attn_kv_split_dynac(600, 8065, 9, 3, 64, 0.0, 0); // wide bake, few live
+    run_attn_kv_split_dynac(8000, 8065, 16, 8, 128, 0.0, 0); // deep: 32 live chunks
+    run_attn_kv_split_dynac(130, 40960, 4, 2, 128, 0.0, 0); // huge cap (chunk floor rises)
+                                                            // gemma-family replay shapes: SWA windows (span-chunked grid) + explicit scale.
+    run_attn_kv_split_dynac(2050, 8065, 16, 8, 256, 0.0, 512); // gemma3 SWA deep (window << kv)
+    run_attn_kv_split_dynac(300, 8065, 16, 8, 256, 0.0, 512); // SWA shallow (kv < window)
+    run_attn_kv_split_dynac(700, 8065, 16, 8, 256, 0.0, 640); // window not chunk-aligned
+    run_attn_kv_split_dynac(4000, 8065, 8, 2, 512, 1.0, 1024); // gemma4 hd=512, scale=1.0, SWA
+    run_attn_kv_split_dynac(900, 8065, 8, 4, 256, 1.0, 0); // gemma4 full-attn (scale only)
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn attn_kv_split_matches_cpu() {
+    run_attn_kv_split(600, 9, 3, 64, 0.0, 0); // 2 chunks
+    run_attn_kv_split(2050, 9, 3, 64, 0.0, 0); // 5 chunks, partial last
+    run_attn_kv_split(8000, 4, 2, 32, 0.0, 0); // 16 chunks
+    run_attn_kv_split(830, 16, 2, 256, 0.0, 0); // qwen35 full-attn decode (hd=256 general path)
+    run_attn_kv_split(2050, 16, 8, 256, 0.0, 0); // gemma SWA-shape decode (hd=256, GQA 16:8)
+    run_attn_kv_split(2050, 16, 8, 256, 0.0, 512); // SWA window (chunks below lo → empty)
+    run_attn_kv_split(4000, 8, 2, 512, 1.0, 1024); // gemma4 hd=512, scale=1.0, SWA
+}
+
+/// The rows-batched split-K pass (`attn_partial_mrows_c256`, `attn_mrows.mode`)
+/// sums one V stream into four rows' accumulators, so a key one row masks (past its causal
+/// end, or below its window base) is still read for it with p = 0. A non-finite V there must
+/// leave that row finite, as it leaves the host reference. Planted: `+inf` and NaN rows of V
+/// inside the groups' spans; every row whose reference is finite must match it. Checks the
+/// batched kernel ran.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn attn_kv_split_mrows_masked_nonfinite_v() {
+    mrows_masked_nonfinite_v(1, 4, 32);
+}
+
+/// [`attn_kv_split_mrows_masked_nonfinite_v`] on the 16-lane builds (`attn_mrows.subgroup` 16),
+/// whose masked-key re-sum is its own code: one-, two- and four-head builds. Skipped, and
+/// said so, where the device cannot pin 16 (it then runs the 32-lane builds).
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn attn_kv_split_mrows_sg16_masked_nonfinite_v() {
+    mrows_masked_nonfinite_v(1, 4, 16);
+    mrows_masked_nonfinite_v(2, 4, 16);
+    mrows_masked_nonfinite_v(4, 8, 16);
+}
+
+/// [`attn_kv_split_mrows_masked_nonfinite_v`] on the `-DGQA_G` builds (`attn_mrows.gqa_heads`
+/// 2 over four heads and 4 over eight, two kv heads each): each head's masked-key re-sum
+/// must read its own row's causal end and window base, and the shared build must have run.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn attn_kv_split_mrows_gqa_masked_nonfinite_v() {
+    mrows_masked_nonfinite_v(2, 4, 32);
+    mrows_masked_nonfinite_v(4, 8, 32);
+}
+
+/// The body of the three tests above: the batched pass on a backend with
+/// `attn_mrows.gqa_heads` = `gqa_heads` over `nh` heads and two kv heads, against the host
+/// reference, and the build that name selects must have run.
+fn mrows_masked_nonfinite_v(gqa_heads: usize, nh: usize, subgroup: u32) {
+    let gqa = gqa_heads.to_string();
+    let sg = subgroup.to_string();
+    let be = be_with(|cfg| {
+        cfg.tune.pin("attn_mrows.gqa_heads", &gqa);
+        cfg.tune.pin("attn_mrows.subgroup", &sg);
+    });
+    assert_eq!(be.tuning().attn_mrows_gqa_heads, gqa_heads);
+    if be.tuning().attn_mrows_subgroup != subgroup {
+        println!("skipped: this device cannot pin subgroup {subgroup}");
+        return;
+    }
+    // A device whose shared memory cannot hold the build runs the narrower one: say so.
+    let max_shared = be.max_shared_memory_bytes();
+    let taken = crate::gemm::attn_mrows_gqa_heads(gqa_heads, nh, 2, max_shared, subgroup);
+    if crate::gemm::attn_mrows_shared_bytes(gqa_heads, subgroup) > max_shared {
+        assert!(taken < gqa_heads, "narrowing ignored {max_shared} bytes");
+        println!("skipped: gqa_heads {gqa_heads} needs more than {max_shared} shared bytes");
+        return;
+    }
+    assert_eq!(taken, gqa_heads);
+    let (rows, kv_len, nkv, hd, chunk) = (8usize, 600usize, 2usize, 128usize, 256);
+    let n_chunks = kv_len.div_ceil(chunk);
+    let pos = kv_len - rows;
+    let rw = nkv * hd;
+    for window in [0usize, 64] {
+        // Causal: masked for rows 0-1 of group 0 and row 4 of group 1, live for the rest.
+        // Windowed: one below row 5's window base, live for row 4 only.
+        let mut plants = vec![(pos + 2, f32::NAN), (pos + 5, f32::INFINITY)];
+        if window > 0 {
+            plants.push((pos + 5 - window, f32::NAN));
+        }
+        for &(p, x) in &plants {
+            let (q, k, mut v) = nc_fa_inputs((rows, kv_len, nh, nkv, hd, 0, 0.0, None));
+            plant_row(&mut v, rw, p, x);
+            let want = attn_kv_cpu(&q, &k, &v, rows, nh, nkv, hd, pos, window, 0.0);
+            let bq = upf16(&be, &q);
+            let bk = upf16(&be, &k);
+            let bv = upf16(&be, &v);
+            let o = be.alloc(rows * nh * hd * 4, BufferUsage::Readback).unwrap();
+            let pm = be
+                .alloc(rows * nh * n_chunks * 4, BufferUsage::Activations)
+                .unwrap();
+            let pl = be
+                .alloc(rows * nh * n_chunks * 4, BufferUsage::Activations)
+                .unwrap();
+            let pacc = be
+                .alloc(rows * nh * n_chunks * hd * 4, BufferUsage::Activations)
+                .unwrap();
+            let rec = be.recorder().unwrap();
+            rec.attn_kv_split(
+                bq.as_ref(),
+                bk.as_ref(),
+                bv.as_ref(),
+                o.as_ref(),
+                pm.as_ref(),
+                pl.as_ref(),
+                pacc.as_ref(),
+                rows,
+                pos,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                chunk,
+                n_chunks,
+                0.0,
+                window,
+                None,
+                false,
+                false,
+                0,
+                true,
+            );
+            rec.finish().unwrap();
+            let mut bytes = vec![0u8; rows * nh * hd * 4];
+            be.download(o.as_ref(), &mut bytes).unwrap();
+            let got: &[f32] = bytemuck::cast_slice(&bytes);
+            let label = format!(
+                "attn_partial_mrows_c256 sg={subgroup} gqa_heads={gqa_heads} nh={nh} window={window} \
+                 planted={p}"
+            );
+            let (compared, poisoned) =
+                finite_rows_match(&label, got, &want, hd, nh, 5e-3, |_| false);
+            println!("{label}: {compared} slices match, {poisoned} poisoned");
+            assert!(compared > 0 && poisoned > 0, "{label}: nothing planted");
+        }
+    }
+    let name = format!(
+        "attn_partial_mrows_c256{}{}",
+        if gqa_heads == 1 {
+            String::new()
+        } else {
+            format!("_g{gqa_heads}")
+        },
+        if subgroup == 16 { "_sg16" } else { "" }
+    );
+    let built = be
+        .shared
+        .kernels
+        .lock()
+        .unwrap()
+        .contains_key(name.as_str());
+    assert!(built, "{name} never ran");
+}
+
+/// Plan 27 S6 (`attn_split.rows_x`): the `-DROWS_X` row-major pass-1 grid
+/// `(rows * group, n_chunks, nkv)` must be bit-identical (`to_bits()`) to the default grid on
+/// both bound and BDA paths across shallow, deep, GQA (`group = 2, 4, 8`), causal, windowed,
+/// and masked-nonfinite-V shapes, while leaving `rows == 1` decode untouched.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn attn_partial_rows_x_matches_bitwise() {
+    let be_off = be_with(|cfg| {
+        cfg.tune.pin("attn_split.rows_x", "false");
+    });
+    let be_on = be_with(|cfg| {
+        cfg.tune.pin("attn_split.rows_x", "true");
+    });
+    assert!(!be_off.tuning().attn_split_rows_x);
+    assert!(be_on.tuning().attn_split_rows_x);
+
+    let run_one = |be: &VulkanBackend,
+                   q: &[f32],
+                   k: &[f32],
+                   v: &[f32],
+                   rows: usize,
+                   pos: usize,
+                   kv_len: usize,
+                   nh: usize,
+                   nkv: usize,
+                   hd: usize,
+                   chunk: usize,
+                   n_chunks: usize,
+                   window: usize,
+                   bda: bool|
+     -> Vec<f32> {
+        let bq = upf16(be, q);
+        let bk = if bda { upf16_kv(be, k) } else { upf16(be, k) };
+        let bv = if bda { upf16_kv(be, v) } else { upf16(be, v) };
+        let o = be.alloc(rows * nh * hd * 4, BufferUsage::Readback).unwrap();
+        let pm = be
+            .alloc(rows * nh * n_chunks * 4, BufferUsage::Activations)
+            .unwrap();
+        let pl = be
+            .alloc(rows * nh * n_chunks * 4, BufferUsage::Activations)
+            .unwrap();
+        let pacc = be
+            .alloc(rows * nh * n_chunks * hd * 4, BufferUsage::Activations)
+            .unwrap();
+        let rec = be.recorder().unwrap();
+        if bda {
+            let ka = bk.device_addr().expect("KvCache has BDA");
+            let va = bv.device_addr().expect("KvCache has BDA");
+            rec.attn_kv_split_at(
+                bq.as_ref(),
+                bk.as_ref(),
+                bv.as_ref(),
+                ka,
+                va,
+                o.as_ref(),
+                pm.as_ref(),
+                pl.as_ref(),
+                pacc.as_ref(),
+                rows,
+                pos,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                chunk,
+                n_chunks,
+                0.0,
+                window,
+                None,
+                false,
+                false,
+                0,
+                false,
+                None,
+            );
+        } else {
+            rec.attn_kv_split(
+                bq.as_ref(),
+                bk.as_ref(),
+                bv.as_ref(),
+                o.as_ref(),
+                pm.as_ref(),
+                pl.as_ref(),
+                pacc.as_ref(),
+                rows,
+                pos,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                chunk,
+                n_chunks,
+                0.0,
+                window,
+                None,
+                false,
+                false,
+                0,
+                false,
+            );
+        }
+        rec.finish().unwrap();
+        let mut bytes = vec![0u8; rows * nh * hd * 4];
+        be.download(o.as_ref(), &mut bytes).unwrap();
+        bytemuck::cast_slice(&bytes).to_vec()
+    };
+
+    // (rows, kv_len, nh, nkv, hd, window, masked_v_plant)
+    type Case = (
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        Option<(usize, f32)>,
+    );
+    let cases: &[Case] = &[
+        // Shallow causal across GQA group = 2, 4, 8
+        (2, 128, 8, 4, 128, 0, None),
+        (4, 256, 16, 4, 128, 0, None),
+        (3, 192, 16, 2, 128, 0, None),
+        // Deep causal (multi-chunk)
+        (4, 4096, 16, 4, 128, 0, None),
+        (2, 4096, 16, 2, 128, 0, None),
+        // Windowed (SWA)
+        (4, 600, 16, 4, 128, 64, None),
+        // Masked non-finite V (causal and windowed)
+        (4, 512, 8, 4, 128, 0, Some((510, f32::NAN))),
+        (4, 512, 16, 2, 128, 64, Some((512 - 4 - 64, f32::INFINITY))),
+        // Decode (rows == 1): must stay untouched and bit-identical
+        (1, 512, 16, 4, 128, 0, None),
+    ];
+
+    for &(rows, kv_len, nh, nkv, hd, window, plant) in cases {
+        let pos = kv_len - rows;
+        let swa_base = if window > 0 && pos + 1 > window {
+            pos + 1 - window
+        } else {
+            0
+        };
+        let span = kv_len - swa_base;
+        let chunk = crate::attn_chunk::static_chunk(span, crate::adapter::ATTN_SPLIT.min_chunk);
+        let n_chunks = span.div_ceil(chunk);
+        let (q, k, mut v) = nc_fa_inputs((rows, kv_len, nh, nkv, hd, 0, 0.0, None));
+        if let Some((p, x)) = plant {
+            plant_row(&mut v, nkv * hd, p, x);
+        }
+        for bda in [false, true] {
+            let off = run_one(
+                &be_off, &q, &k, &v, rows, pos, kv_len, nh, nkv, hd, chunk, n_chunks, window, bda,
+            );
+            let on = run_one(
+                &be_on, &q, &k, &v, rows, pos, kv_len, nh, nkv, hd, chunk, n_chunks, window, bda,
+            );
+            assert_eq!(off.len(), on.len());
+            for (i, (&a, &b)) in off.iter().zip(on.iter()).enumerate() {
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
+                    "rows_x mismatch at rows={rows} kv_len={kv_len} nh={nh} nkv={nkv} \
+                     window={window} bda={bda} plant={plant:?} elem={i}: off={a} ({:#x}) vs \
+                     on={b} ({:#x})",
+                    a.to_bits(),
+                    b.to_bits(),
+                );
+            }
+        }
+    }
+
+    // Verify the `_rx` kernels actually dispatched on `be_on` and never on `be_off`.
+    let on_kernels = be_on.shared.kernels.lock().unwrap();
+    assert!(
+        on_kernels.contains_key("attn_partial_rx"),
+        "attn_partial_rx never ran on rows_x=true"
+    );
+    assert!(
+        on_kernels.contains_key("attn_partial_bda_rx"),
+        "attn_partial_bda_rx never ran on rows_x=true"
+    );
+    let off_kernels = be_off.shared.kernels.lock().unwrap();
+    assert!(
+        !off_kernels.contains_key("attn_partial_rx")
+            && !off_kernels.contains_key("attn_partial_bda_rx"),
+        "rows_x kernel ran with attn_split.rows_x=false"
+    );
+}

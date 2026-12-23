@@ -3439,8 +3439,8 @@ got worse. `recorder::tests::splitk_reduce_builds_match_their_host_sums` held
 the plain and compensated reduce builds each to a host emulation of its own sum,
 bit for bit. In S10 those two parity tests were replaced by
 `kernel_precision::kq_fma_gemm_matches_its_emulation`, and the reduce test
-became `recorder::tests::splitk_reduce_matches_its_host_sum`. None of these ran
-in the GPU gate before 2026-11-27: its filter did not select
+became `recorder::tests::matmul::splitk_reduce_matches_its_host_sum`. None of
+these ran in the GPU gate before 2026-11-27: its filter did not select
 `binary(nc_gemm_parity)` (it does now: "Running it" below).
 
 **On the Ryzen integrated GPU under the AMD Windows driver, 2026-11-27**
@@ -5125,10 +5125,10 @@ Float row's of the time, 6.4e-3 worst KL):
   products rounded to f16: 6.6e-5. gemma's failing value comes through the
   `_sk_ag` builds with `splitk_reduce`, `q5_0_n128` and `q8_0_n128_ag`, which
   were not modelled. In the gate on this device
-  `recorder::tests::matmul_native_splitk_f16_matches_cpu` (a split-K build
-  within its own 5e-2 absolute bound) and `gemm::tests::warp_gemm_matches_cpu`
-  (the generic `gemm_warp` kernel, not a native-block one) pass; neither bounds
-  rounding.
+  `recorder::tests::matmul::matmul_native_splitk_f16_matches_cpu` (a split-K
+  build within its own 5e-2 absolute bound) and
+  `gemm::tests::warp_gemm_matches_cpu` (the generic `gemm_warp` kernel, not a
+  native-block one) pass; neither bounds rounding.
 - _The value moves with the summation **[ran, one reordering]**._
   `INFR_TUNE=split_k.fixed_grid=0` turns split-K off (the `n128_ag` builds run
   in place of `sk_ag` and `splitk_reduce`): position 13 measures 4.18e-3 and

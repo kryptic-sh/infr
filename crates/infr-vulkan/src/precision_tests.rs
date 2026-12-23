@@ -908,9 +908,9 @@ fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict()
 }
 
 /// The recorder's code, each file with its path under `src/`: `recorder.rs`, whose test modules
-/// live in `_tests` files, then every file of the `recorder/` submodules that holds code (not the
-/// `_tests` files), so a dispatch added in one of them is read by the scans below as one in
-/// `recorder.rs` is. Every method head in them parses through [`method_head`].
+/// live in `_tests` files and directories, then every file of the `recorder/` submodules that
+/// holds code (not the `_tests` ones), so a dispatch added in one of them is read by the scans
+/// below as one in `recorder.rs` is. Every method head in them parses through [`method_head`].
 fn recorder_source_files() -> Vec<(String, String)> {
     let mut all = vec![(
         "recorder.rs".to_string(),

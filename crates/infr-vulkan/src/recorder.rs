@@ -45,7 +45,7 @@ mod recurrent;
 mod sample;
 mod submit;
 #[cfg(test)]
-#[path = "recorder/recorder_tests.rs"]
+#[path = "recorder/recorder_tests/mod.rs"]
 mod tests;
 mod work_cut;
 use work_cut::{account_work, WatchStamps};

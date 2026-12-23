@@ -448,7 +448,7 @@ device gained from them at 512 rows:
   136 GFLOP/s over live keys, 24% of the estimated peak).
 - RX 9060 XT (RDNA4, RADV, Mesa 25.3.5), where `nc_fa` would run on RDNA4
   without its coopmat path, as evidence only:
-  `INFR_DEV=Vulkan0 INFR_TUNE=attn_nc_fa.gqa_heads=G cargo test -p infr-vulkan --release --lib -- --ignored --exact recorder::tests::attention_prefill_nc_fa_bench --nocapture`,
+  `INFR_DEV=Vulkan0 INFR_TUNE=attn_nc_fa.gqa_heads=G cargo test -p infr-vulkan --release --lib -- --ignored --exact recorder::tests::attention_nc_fa::attention_prefill_nc_fa_bench --nocapture`,
   6 rounds per value in rotating order (1 2 4, 4 1 2, 2 4 1, twice), each
   round's cell the median of 5 dispatches (3 at d32768). Medians of the six
   rounds, ms, G = 1 / 2 / 4, range over the rounds in brackets: Qwen3-1.7B shape

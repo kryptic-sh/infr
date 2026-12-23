@@ -120,7 +120,7 @@ for the variant, not for a struct.
 - **Expert count headroom** — the Vulkan `moe_topk.comp` supports up to 1024
   experts; V3/V4's 256 fit.
 - **Expert paging** — `infr-core/src/pager.rs` + `hostpager.rs` +
-  `infr-vulkan/src/pager.rs`, keyed `(layer, role, expert_id)`.
+  `infr-vulkan/src/pager/`, keyed `(layer, role, expert_id)`.
 - **Partial RoPE** — `Op::Rope` rotates the first `rope_dim` of each head and
   passes the rest through, which is exactly DeepSeek's decoupled rope shape.
 - **Per-layer heterogeneity** — `Config::layer_head_dim`, `layer_n_kv`,

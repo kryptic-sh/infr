@@ -181,84 +181,7 @@ impl VulkanBackend {
         // null-pipeline bail-out, which used to abandon whatever had been built so far.
         let mut tr = Transients::new(&self.shared);
 
-        // ── shader module ──────────────────────────────────────────────────────
-        let shader_module = unsafe {
-            device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(spv), None)
-        }
-        .map_err(|e| be(format!("create_shader_module: {e}")))?;
-        tr.shader_module = shader_module;
-
-        // ── descriptor set layout (3 storage buffers: A, B, C) ────────────────
-        let ds_bindings = [
-            vk::DescriptorSetLayoutBinding::default()
-                .binding(0)
-                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                .descriptor_count(1)
-                .stage_flags(vk::ShaderStageFlags::COMPUTE),
-            vk::DescriptorSetLayoutBinding::default()
-                .binding(1)
-                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                .descriptor_count(1)
-                .stage_flags(vk::ShaderStageFlags::COMPUTE),
-            vk::DescriptorSetLayoutBinding::default()
-                .binding(2)
-                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                .descriptor_count(1)
-                .stage_flags(vk::ShaderStageFlags::COMPUTE),
-        ];
-        let ds_layout = unsafe {
-            device.create_descriptor_set_layout(
-                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&ds_bindings),
-                None,
-            )
-        }
-        .map_err(|e| be(format!("create_descriptor_set_layout: {e}")))?;
-        tr.ds_layout = ds_layout;
-
-        // ── pipeline layout (push constants: M, N, K as u32 = 12 bytes) ───────
-        let push_range = vk::PushConstantRange::default()
-            .stage_flags(vk::ShaderStageFlags::COMPUTE)
-            .offset(0)
-            .size(12); // 3 × u32
-        let pipeline_layout = unsafe {
-            device.create_pipeline_layout(
-                &vk::PipelineLayoutCreateInfo::default()
-                    .set_layouts(std::slice::from_ref(&ds_layout))
-                    .push_constant_ranges(std::slice::from_ref(&push_range)),
-                None,
-            )
-        }
-        .map_err(|e| be(format!("create_pipeline_layout: {e}")))?;
-        tr.pipeline_layout = pipeline_layout;
-
-        // ── compute pipeline ───────────────────────────────────────────────────
-        let entry_name = c"main";
-        let stage = vk::PipelineShaderStageCreateInfo::default()
-            .stage(vk::ShaderStageFlags::COMPUTE)
-            .module(shader_module)
-            .name(entry_name);
-        let pipeline = unsafe {
-            device
-                .create_compute_pipelines(
-                    self.shared.pipeline_cache, // disk-persisted device cache (see pcache.rs)
-                    &[vk::ComputePipelineCreateInfo::default()
-                        .stage(stage)
-                        .layout(pipeline_layout)],
-                    None,
-                )
-                .map_err(|(_, e)| be(format!("create_compute_pipelines: {e}")))?[0]
-        };
-        tr.pipeline = pipeline;
-        // A driver can return VK_SUCCESS with a VK_NULL_HANDLE pipeline (some ICDs use this to
-        // signal a per-pipeline compile failure inside an otherwise-successful batch call). Using
-        // that handle in a later vkCmdBindPipeline/vkCmdDispatch is how the segfault manifested —
-        // check here and fail with a clear error instead of dereferencing garbage downstream.
-        if pipeline == vk::Pipeline::null() {
-            return Err(be(
-                "create_compute_pipelines: driver returned VK_SUCCESS with a null pipeline handle \
-                 (matmul_f32)",
-            ));
-        }
+        let (ds_layout, pipeline_layout, pipeline) = self.matmul_pipeline(&mut tr, spv)?;
 
         // ── descriptor pool + set ──────────────────────────────────────────────
         let pool_sizes = [vk::DescriptorPoolSize {
@@ -422,6 +345,97 @@ impl VulkanBackend {
         drop((buf_a, buf_b, buf_c));
 
         Ok(c)
+    }
+
+    /// The shader module, layouts and pipeline of one [`Self::matmul_f32`] call, each registered
+    /// in `tr` as it is created.
+    fn matmul_pipeline(
+        &self,
+        tr: &mut Transients<'_>,
+        spv: &[u32],
+    ) -> Result<(vk::DescriptorSetLayout, vk::PipelineLayout, vk::Pipeline)> {
+        let device = &self.shared.device;
+
+        // ── shader module ──────────────────────────────────────────────────────
+        let shader_module = unsafe {
+            device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(spv), None)
+        }
+        .map_err(|e| be(format!("create_shader_module: {e}")))?;
+        tr.shader_module = shader_module;
+
+        // ── descriptor set layout (3 storage buffers: A, B, C) ────────────────
+        let ds_bindings = [
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(0)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::COMPUTE),
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(1)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::COMPUTE),
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(2)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::COMPUTE),
+        ];
+        let ds_layout = unsafe {
+            device.create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&ds_bindings),
+                None,
+            )
+        }
+        .map_err(|e| be(format!("create_descriptor_set_layout: {e}")))?;
+        tr.ds_layout = ds_layout;
+
+        // ── pipeline layout (push constants: M, N, K as u32 = 12 bytes) ───────
+        let push_range = vk::PushConstantRange::default()
+            .stage_flags(vk::ShaderStageFlags::COMPUTE)
+            .offset(0)
+            .size(12); // 3 × u32
+        let pipeline_layout = unsafe {
+            device.create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default()
+                    .set_layouts(std::slice::from_ref(&ds_layout))
+                    .push_constant_ranges(std::slice::from_ref(&push_range)),
+                None,
+            )
+        }
+        .map_err(|e| be(format!("create_pipeline_layout: {e}")))?;
+        tr.pipeline_layout = pipeline_layout;
+
+        // ── compute pipeline ───────────────────────────────────────────────────
+        let entry_name = c"main";
+        let stage = vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::COMPUTE)
+            .module(shader_module)
+            .name(entry_name);
+        let pipeline = unsafe {
+            device
+                .create_compute_pipelines(
+                    self.shared.pipeline_cache, // disk-persisted device cache (see pcache.rs)
+                    &[vk::ComputePipelineCreateInfo::default()
+                        .stage(stage)
+                        .layout(pipeline_layout)],
+                    None,
+                )
+                .map_err(|(_, e)| be(format!("create_compute_pipelines: {e}")))?[0]
+        };
+        tr.pipeline = pipeline;
+        // A driver can return VK_SUCCESS with a VK_NULL_HANDLE pipeline (some ICDs use this to
+        // signal a per-pipeline compile failure inside an otherwise-successful batch call). Using
+        // that handle in a later vkCmdBindPipeline/vkCmdDispatch is how the segfault manifested —
+        // check here and fail with a clear error instead of dereferencing garbage downstream.
+        if pipeline == vk::Pipeline::null() {
+            return Err(be(
+                "create_compute_pipelines: driver returned VK_SUCCESS with a null pipeline handle \
+                 (matmul_f32)",
+            ));
+        }
+
+        Ok((ds_layout, pipeline_layout, pipeline))
     }
 }
 

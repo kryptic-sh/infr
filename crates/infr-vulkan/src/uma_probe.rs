@@ -658,25 +658,24 @@ mod tests {
         );
     }
 
-    #[test]
-    #[ignore = "requires a Vulkan GPU (memory placement probe)"]
-    fn uma_placement_probe() {
-        let largest_slice = SHAPES
-            .iter()
-            .map(|&(_, in_f, out_f, dt)| in_f * out_f / 256 * infr_gguf::block_layout(dt).1)
-            .max()
-            .unwrap();
-        assert!(
-            MIN_ARM >= largest_slice && MIN_ARM >= (ROUND_TRIPS - 1) * MIB + ROUND_TRIP,
-            "MIN_ARM ({MIN_ARM}) must cover the largest GEMV slice ({largest_slice}) and the last              round trip's window"
-        );
-        let cfg = infr_testkit::env_device_config();
-        let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))
-        else {
-            return;
-        };
-        let caps = be.capabilities();
-        let sh = Arc::clone(&be.shared);
+    // ── the device ────────────────────────────────────────────────────────────────────────────
+
+    /// The device's memory, as the arms are placed by it: its properties, the type each placement
+    /// found and the import's alignment.
+    #[derive(Clone, Copy)]
+    struct MemoryFacts {
+        mp: vk::PhysicalDeviceMemoryProperties,
+        dl_mapped: Option<u32>,
+        host_uncached: Option<u32>,
+        host_cached: Option<u32>,
+        weights_ty: Option<u32>,
+        ring_ty: Option<u32>,
+        align: Option<usize>,
+    }
+
+    /// Read the device's memory and print what it offers.
+    fn survey_memory(be: &VulkanBackend, caps: &infr_core::backend::Capabilities) -> MemoryFacts {
+        let sh = &be.shared;
         let mp = unsafe {
             sh.instance
                 .get_physical_device_memory_properties(sh.physical_device)
@@ -705,7 +704,7 @@ mod tests {
             println!("  {}", describe(&mp, t));
         }
 
-        let bits = buffer_type_bits(&sh);
+        let bits = buffer_type_bits(sh);
         use vk::MemoryPropertyFlags as F;
         let dl_mapped = find_type(
             &mp,
@@ -755,20 +754,30 @@ mod tests {
             weights_ty.map_or("none".into(), |t| describe(&mp, t)),
             ring_ty.map_or("none".into(), |t| describe(&mp, t)),
         );
-        let align = import_alignment(&sh);
+        let align = import_alignment(sh);
         println!("VK_EXT_external_memory_host: {align:?} (minImportedHostPointerAlignment)");
+        MemoryFacts {
+            mp,
+            dl_mapped,
+            host_uncached,
+            host_cached,
+            weights_ty,
+            ring_ty,
+            align,
+        }
+    }
 
+    // ── settings ──────────────────────────────────────────────────────────────────────────────
+
+    /// The size of an arm in bytes and the number of timed rounds.
+    fn read_settings(be: &VulkanBackend, integrated: bool) -> (usize, usize) {
         // Two arms hold `bytes` of the device-local heap at once beside the staging ring, three
         // where Resizable BAR puts the direct arm there too, so a discrete card's default is
         // capped at a quarter of the free device-local memory; a small card would otherwise
         // refuse the second arm.
         let room_mib = (be.vram().available / 4) as usize / MIB;
         let bytes = positive_count("INFR_UMA_PROBE_MIB", std::env::var("INFR_UMA_PROBE_MIB"))
-            .unwrap_or(if caps.integrated {
-                512
-            } else {
-                1024.min(room_mib)
-            })
+            .unwrap_or(if integrated { 512 } else { 1024.min(room_mib) })
             * MIB;
         assert!(
             bytes >= MIN_ARM,
@@ -782,19 +791,30 @@ mod tests {
             std::env::var("INFR_UMA_PROBE_ROUNDS"),
         )
         .unwrap_or(5);
-        let words = content(bytes);
-        let src: &[u8] = bytemuck::cast_slice(&words);
-        println!(
-            "{} MiB per arm, {rounds} timed rounds after one warm-up round",
-            bytes / MIB
-        );
+        (bytes, rounds)
+    }
 
-        // Declared before the arms, so on a panic the file arm's mapping is released before its
-        // file is removed.
-        let mut scratch = None;
-        let mut arms: Vec<Arm> = Vec::new();
-        let mut skipped: Vec<String> = Vec::new();
+    // ── building the arms ─────────────────────────────────────────────────────────────────────
 
+    /// The arms in the device's own memory and in host-visible system memory, each filled once
+    /// with `src`: that fill is the arm's creation.
+    fn add_device_arms<'b>(
+        be: &'b VulkanBackend,
+        facts: &MemoryFacts,
+        src: &[u8],
+        arms: &mut Vec<Arm<'b>>,
+        skipped: &mut Vec<String>,
+    ) {
+        let MemoryFacts {
+            mp,
+            dl_mapped,
+            host_uncached,
+            host_cached,
+            weights_ty,
+            ring_ty,
+            ..
+        } = *facts;
+        let bytes = src.len();
         // staged: today's load path.
         let w = be.alloc_uninit(bytes, BufferUsage::Weights).unwrap();
         let mem = format!(
@@ -840,7 +860,7 @@ mod tests {
                         MIN_ARM / MIB
                     )))
                 } else {
-                    mapped(&be, n, ty)
+                    mapped(be, n, ty)
                 };
                 match made {
                     Ok(b) => {
@@ -859,7 +879,7 @@ mod tests {
             ("system/uncached", host_uncached),
             ("system/cached", host_cached),
         ] {
-            match ty.map(|t| (t, mapped(&be, bytes, t))) {
+            match ty.map(|t| (t, mapped(be, bytes, t))) {
                 Some((t, Ok(b))) => {
                     arms.push(Arm::new(name, describe(&mp, t), Store::Mapped(b), bytes))
                 }
@@ -869,16 +889,26 @@ mod tests {
         }
         // Fill every non-import arm once: its creation's fill.
         for arm in arms.iter_mut() {
-            let t = arm.refill(&be, &src[..arm.bytes]).unwrap();
+            let t = arm.refill(be, &src[..arm.bytes]).unwrap();
             arm.fill.push(t);
         }
+    }
 
+    /// One arm per memory type an anonymous allocation holding `src` can be imported into.
+    fn add_anon_import_arms<'b>(
+        be: &'b VulkanBackend,
+        facts: &MemoryFacts,
+        src: &[u8],
+        arms: &mut Vec<Arm<'b>>,
+        skipped: &mut Vec<String>,
+    ) {
+        let MemoryFacts { mp, align, .. } = *facts;
+        let bytes = src.len();
         // import_anon: one arm per memory type the host pointer may be imported into.
         let host_alloc = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
-        let foreign = vk::ExternalMemoryHandleTypeFlags::HOST_MAPPED_FOREIGN_MEMORY_EXT;
         if let Some(align) = align {
             let probe = AlignedBytes::zeroed(align, align);
-            match import_types(&be, &probe, host_alloc) {
+            match import_types(be, &probe, host_alloc) {
                 Ok(types) => {
                     println!("import_anon: importable types {types:#b}");
                     for ty in (0..mp.memory_type_count).filter(|t| types & (1 << t) != 0) {
@@ -894,7 +924,7 @@ mod tests {
                         host.as_mut_slice().copy_from_slice(src);
                         let fill = t.elapsed().as_secs_f64();
                         let t = Instant::now();
-                        match import(&be, host, host_alloc, ty) {
+                        match import(be, host, host_alloc, ty) {
                             Ok(i) => {
                                 let imp = t.elapsed().as_secs_f64();
                                 let mut arm = Arm::new(
@@ -920,158 +950,196 @@ mod tests {
         } else {
             skipped.push("import_*: VK_EXT_external_memory_host not offered".into());
         }
+    }
 
+    /// The arm that imports a file mapping of `src`: read-only where a trial read passes, else
+    /// copy-on-write. Returns the file's guard, which must outlive the arm; `None` when the
+    /// device has no host import, and then no file is written.
+    fn add_file_import_arm<'b>(
+        be: &'b VulkanBackend,
+        facts: &MemoryFacts,
+        src: &[u8],
+        arms: &mut Vec<Arm<'b>>,
+        skipped: &mut Vec<String>,
+    ) -> Option<ScratchFile> {
+        let MemoryFacts { mp, align, .. } = *facts;
+        let bytes = src.len();
+        let host_alloc = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
+        let foreign = vk::ExternalMemoryHandleTypeFlags::HOST_MAPPED_FOREIGN_MEMORY_EXT;
         // import_file: the bytes in a file, mapped, imported without a copy.
-        if let Some(align) = align {
-            let (dir, made_dir) = match std::env::var_os("INFR_UMA_PROBE_DIR") {
-                Some(d) => (std::path::PathBuf::from(d), false),
-                None => {
-                    let home = std::env::var_os("USERPROFILE")
-                        .or_else(|| std::env::var_os("HOME"))
-                        .expect("a home directory");
-                    let d = std::path::Path::new(&home)
-                        .join(".cache")
-                        .join(format!("infr-uma-probe-{}", std::process::id()));
-                    std::fs::create_dir_all(&d).expect("scratch directory");
-                    (d, true)
+        let align = align?;
+        let (dir, made_dir) = match std::env::var_os("INFR_UMA_PROBE_DIR") {
+            Some(d) => (std::path::PathBuf::from(d), false),
+            None => {
+                let home = std::env::var_os("USERPROFILE")
+                    .or_else(|| std::env::var_os("HOME"))
+                    .expect("a home directory");
+                let d = std::path::Path::new(&home)
+                    .join(".cache")
+                    .join(format!("infr-uma-probe-{}", std::process::id()));
+                std::fs::create_dir_all(&d).expect("scratch directory");
+                (d, true)
+            }
+        };
+        let file = dir.join("weights.bin");
+        std::fs::write(&file, src).expect("write the file arm's bytes");
+        let guard = ScratchFile {
+            dir,
+            file: file.clone(),
+            made_dir,
+        };
+        let len = bytes / align * align;
+        let f = std::fs::File::open(&file).expect("open the file arm's bytes");
+        let ro = unsafe { memmap2::MmapOptions::new().len(len).map(&f) }.expect("map");
+        let mut why = Vec::new();
+        let mut done = false;
+        for (hname, handle) in [("host_allocation", host_alloc), ("foreign", foreign)] {
+            let types = match import_types(be, &ro, handle) {
+                Ok(t) => t,
+                Err(e) => {
+                    why.push(format!("read-only map, {hname}: {e}"));
+                    continue;
                 }
             };
-            let file = dir.join("weights.bin");
-            std::fs::write(&file, src).expect("write the file arm's bytes");
-            let guard = ScratchFile {
-                dir,
-                file: file.clone(),
-                made_dir,
+            let Some(ty) = (0..mp.memory_type_count).find(|&t| {
+                types & (1 << t) != 0
+                    && !mp.memory_types[t as usize]
+                        .property_flags
+                        .intersects(AMD_BITS)
+            }) else {
+                why.push(format!(
+                    "read-only map, {hname}: no importable type in {types:#b}"
+                ));
+                continue;
             };
-            let len = bytes / align * align;
-            let f = std::fs::File::open(&file).expect("open the file arm's bytes");
-            let ro = unsafe { memmap2::MmapOptions::new().len(len).map(&f) }.expect("map");
-            let mut why = Vec::new();
-            let mut done = false;
-            for (hname, handle) in [("host_allocation", host_alloc), ("foreign", foreign)] {
-                let types = match import_types(&be, &ro, handle) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        why.push(format!("read-only map, {hname}: {e}"));
-                        continue;
-                    }
-                };
-                let Some(ty) = (0..mp.memory_type_count).find(|&t| {
+            if let Err(e) = read_only_import_reads(&f, len, handle, ty) {
+                why.push(format!("read-only map, {hname}: {e}"));
+                continue;
+            }
+            let t = Instant::now();
+            let fresh = unsafe { memmap2::MmapOptions::new().len(len).map(&f) }.expect("map");
+            match import(be, fresh, handle, ty) {
+                Ok(i) => {
+                    let imp = t.elapsed().as_secs_f64();
+                    let mut arm = Arm::new(
+                        "system/import_file",
+                        format!("{} (read-only map, {hname})", describe(&mp, ty)),
+                        Store::ImportFileRo(i),
+                        len,
+                    );
+                    arm.fill.push(imp);
+                    arm.fill_note = format!("map+import {:.1} ms, no copy", imp * 1e3);
+                    arms.push(arm);
+                    done = true;
+                    break;
+                }
+                Err((_, e)) => why.push(format!("read-only map, {hname}: {e}")),
+            }
+        }
+        if !done {
+            // A copy-on-write private mapping: writable pages the driver may pin, still
+            // backed by the file until written.
+            let t = Instant::now();
+            let cow =
+                unsafe { memmap2::MmapOptions::new().len(len).map_copy(&f) }.expect("map_copy");
+            let types = import_types(be, &cow, host_alloc);
+            let ty = types.as_ref().ok().and_then(|&types| {
+                (0..mp.memory_type_count).find(|&t| {
                     types & (1 << t) != 0
                         && !mp.memory_types[t as usize]
                             .property_flags
                             .intersects(AMD_BITS)
-                }) else {
-                    why.push(format!(
-                        "read-only map, {hname}: no importable type in {types:#b}"
-                    ));
-                    continue;
-                };
-                if let Err(e) = read_only_import_reads(&f, len, handle, ty) {
-                    why.push(format!("read-only map, {hname}: {e}"));
-                    continue;
-                }
-                let t = Instant::now();
-                let fresh = unsafe { memmap2::MmapOptions::new().len(len).map(&f) }.expect("map");
-                match import(&be, fresh, handle, ty) {
+                })
+            });
+            match (types, ty) {
+                (Ok(_), Some(ty)) => match import(be, cow, host_alloc, ty) {
                     Ok(i) => {
                         let imp = t.elapsed().as_secs_f64();
                         let mut arm = Arm::new(
                             "system/import_file",
-                            format!("{} (read-only map, {hname})", describe(&mp, ty)),
-                            Store::ImportFileRo(i),
+                            format!("{} (copy-on-write map)", describe(&mp, ty)),
+                            Store::ImportFileCow(i),
                             len,
                         );
                         arm.fill.push(imp);
                         arm.fill_note = format!("map+import {:.1} ms, no copy", imp * 1e3);
                         arms.push(arm);
                         done = true;
-                        break;
                     }
-                    Err((_, e)) => why.push(format!("read-only map, {hname}: {e}")),
-                }
+                    Err((_, e)) => why.push(format!("copy-on-write map: {e}")),
+                },
+                (Ok(types), None) => why.push(format!(
+                    "copy-on-write map: no importable type in {types:#b}"
+                )),
+                (Err(e), _) => why.push(format!("copy-on-write map: {e}")),
             }
-            if !done {
-                // A copy-on-write private mapping: writable pages the driver may pin, still
-                // backed by the file until written.
-                let t = Instant::now();
-                let cow =
-                    unsafe { memmap2::MmapOptions::new().len(len).map_copy(&f) }.expect("map_copy");
-                let types = import_types(&be, &cow, host_alloc);
-                let ty = types.as_ref().ok().and_then(|&types| {
-                    (0..mp.memory_type_count).find(|&t| {
-                        types & (1 << t) != 0
-                            && !mp.memory_types[t as usize]
-                                .property_flags
-                                .intersects(AMD_BITS)
-                    })
-                });
-                match (types, ty) {
-                    (Ok(_), Some(ty)) => match import(&be, cow, host_alloc, ty) {
-                        Ok(i) => {
-                            let imp = t.elapsed().as_secs_f64();
-                            let mut arm = Arm::new(
-                                "system/import_file",
-                                format!("{} (copy-on-write map)", describe(&mp, ty)),
-                                Store::ImportFileCow(i),
-                                len,
-                            );
-                            arm.fill.push(imp);
-                            arm.fill_note = format!("map+import {:.1} ms, no copy", imp * 1e3);
-                            arms.push(arm);
-                            done = true;
-                        }
-                        Err((_, e)) => why.push(format!("copy-on-write map: {e}")),
-                    },
-                    (Ok(types), None) => why.push(format!(
-                        "copy-on-write map: no importable type in {types:#b}"
-                    )),
-                    (Err(e), _) => why.push(format!("copy-on-write map: {e}")),
-                }
-            }
-            if !done {
-                skipped.push(format!("import_file: {}", why.join("; ")));
-            } else if !why.is_empty() {
-                println!("import_file: earlier attempts failed: {}", why.join("; "));
-            }
-            scratch = Some(guard);
         }
+        if !done {
+            skipped.push(format!("import_file: {}", why.join("; ")));
+        } else if !why.is_empty() {
+            println!("import_file: earlier attempts failed: {}", why.join("; "));
+        }
+        Some(guard)
+    }
 
-        for s in &skipped {
+    fn print_arms(arms: &[Arm], skipped: &[String]) {
+        for s in skipped {
             println!("skipped {s}");
         }
-        for a in &arms {
+        for a in arms {
             println!("arm {:<16} {} MiB  {}", a.name, a.bytes / MIB, a.mem);
         }
+    }
 
-        // The checksum read's workgroup count: the fastest on the first arm.
-        let out = be
-            .alloc(
-                SCAN_GROUPS[SCAN_GROUPS.len() - 1] * 256 * 16,
-                BufferUsage::Activations,
-            )
-            .unwrap();
-        // Every submit reads at least `bytes`: a smaller arm is read several times over, so the
-        // submit's fixed cost weighs the same on every arm.
-        let scan = |arm: &Arm, groups: usize| -> (f64, Vec<[u32; 4]>) {
+    // ── the checksum read ─────────────────────────────────────────────────────────────────────
+
+    /// The checksum read of an arm, and the output buffer it writes.
+    struct ChecksumRead<'b> {
+        be: &'b VulkanBackend,
+        out: Box<dyn Buffer>,
+        /// An arm's full size: every submit reads at least this much.
+        bytes: usize,
+    }
+
+    impl<'b> ChecksumRead<'b> {
+        fn new(be: &'b VulkanBackend, bytes: usize) -> Self {
+            let out = be
+                .alloc(
+                    SCAN_GROUPS[SCAN_GROUPS.len() - 1] * 256 * 16,
+                    BufferUsage::Activations,
+                )
+                .unwrap();
+            ChecksumRead { be, out, bytes }
+        }
+
+        /// One timed submit at `groups` workgroups: the GB/s and the checksums it read back.
+        /// Every submit reads at least `bytes`: a smaller arm is read several times over, so the
+        /// submit's fixed cost weighs the same on every arm.
+        fn scan(&self, arm: &Arm, groups: usize) -> (f64, Vec<[u32; 4]>) {
             let n_vec4 = arm.bytes / 16;
-            let passes = bytes.div_ceil(arm.bytes);
+            let passes = self.bytes.div_ceil(arm.bytes);
             let t = Instant::now();
-            let rec = be.recorder().unwrap();
+            let rec = self.be.recorder().unwrap();
             for _ in 0..passes {
-                rec.bw_check_at(arm.store.buf(), out.as_ref(), n_vec4, groups);
+                rec.bw_check_at(arm.store.buf(), self.out.as_ref(), n_vec4, groups);
             }
             rec.finish().unwrap();
             let secs = t.elapsed().as_secs_f64();
             let mut got = vec![[0u32; 4]; groups * 256];
-            be.download(out.as_ref(), bytemuck::cast_slice_mut(&mut got))
+            self.be
+                .download(self.out.as_ref(), bytemuck::cast_slice_mut(&mut got))
                 .unwrap();
             ((passes * arm.bytes) as f64 / secs / 1e9, got)
-        };
+        }
+    }
+
+    /// The checksum read's workgroup count: the fastest on the first arm.
+    fn choose_scan_groups(reader: &ChecksumRead, arms: &[Arm]) -> usize {
+        let ChecksumRead { be, ref out, bytes } = *reader;
         let mut best = (0.0, SCAN_GROUPS[0]);
         for g in SCAN_GROUPS {
-            scan(&arms[0], g);
-            let (gbs, _) = scan(&arms[0], g);
+            reader.scan(&arms[0], g);
+            let (gbs, _) = reader.scan(&arms[0], g);
             println!("  first arm: checksum read at {g} workgroups: {gbs:.1} GB/s");
             if gbs > best.0 {
                 best = (gbs, g);
@@ -1093,52 +1161,91 @@ mod tests {
                 bytes as f64 / t.elapsed().as_secs_f64() / 1e9
             );
         }
+        groups
+    }
+
+    /// The host's checksum for every arm size, over the same words the arms hold.
+    fn expected_checksums(
+        words: &[u32],
+        arms: &[Arm],
+        groups: usize,
+    ) -> std::collections::HashMap<usize, Vec<[u32; 4]>> {
         let mut expected: std::collections::HashMap<usize, Vec<[u32; 4]>> = Default::default();
-        for a in &arms {
+        for a in arms {
             expected
                 .entry(a.bytes)
-                .or_insert_with(|| Recorder::bw_check_expected(&words, a.bytes / 16, groups));
+                .or_insert_with(|| Recorder::bw_check_expected(words, a.bytes / 16, groups));
+        }
+        expected
+    }
+
+    // ── the GEMV ──────────────────────────────────────────────────────────────────────────────
+
+    /// The decode GEMV's buffers and the kernels it is timed on.
+    struct Gemv<'b> {
+        be: &'b VulkanBackend,
+        /// The int8 path's quantized activation and its per-32-block scales.
+        q8: [Box<dyn Buffer>; 3],
+        y: Box<dyn Buffer>,
+        x: Box<dyn Buffer>,
+        /// (index into [`SHAPES`], whether it takes the int8 path).
+        kerns: Vec<(usize, bool)>,
+        /// An arm's full size: every timed submit reads at least this much.
+        bytes: usize,
+    }
+
+    impl<'b> Gemv<'b> {
+        fn new(be: &'b VulkanBackend, i8_dot: bool, bytes: usize) -> Self {
+            let xs: Vec<f32> = (0..12288)
+                .map(|i| ((i % 61) as f32 - 30.0) * 0.01)
+                .collect();
+            let x = be.alloc(xs.len() * 4, BufferUsage::Activations).unwrap();
+            be.upload(x.as_ref(), bytemuck::cast_slice(&xs)).unwrap();
+            let y = be.alloc(12288 * 4, BufferUsage::Activations).unwrap();
+            let q8 = [12288, 12288 / 32 * 2, 12288 / 32 * 2]
+                .map(|n| be.alloc(n, BufferUsage::Activations).unwrap());
+            // Every GEMV a decode takes on these shapes: the f32 dequant GEMV
+            // (`linear_native_routed_at`, the routing a resident weight takes) and, on a device
+            // with the int8 dot, `quant_q8` + `linear_mmv_mrow_at` at rows=1, which a model's
+            // decode takes there.
+            let kerns: Vec<(usize, bool)> = (0..SHAPES.len())
+                .map(|s| (s, false))
+                .chain((0..SHAPES.len()).filter(|_| i8_dot).map(|s| (s, true)))
+                .collect();
+            Gemv {
+                be,
+                q8,
+                y,
+                x,
+                kerns,
+                bytes,
+            }
         }
 
-        // The decode GEMV, rotated through every slice of the arm.
-        let xs: Vec<f32> = (0..12288)
-            .map(|i| ((i % 61) as f32 - 30.0) * 0.01)
-            .collect();
-        let x = be.alloc(xs.len() * 4, BufferUsage::Activations).unwrap();
-        be.upload(x.as_ref(), bytemuck::cast_slice(&xs)).unwrap();
-        let y = be.alloc(12288 * 4, BufferUsage::Activations).unwrap();
-        // The int8 path's quantized activation and its per-32-block scales.
-        let q8 = [12288, 12288 / 32 * 2, 12288 / 32 * 2]
-            .map(|n| be.alloc(n, BufferUsage::Activations).unwrap());
-        // Every GEMV a decode takes on these shapes: the f32 dequant GEMV
-        // (`linear_native_routed_at`, the routing a resident weight takes) and, on a device with
-        // the int8 dot, `quant_q8` + `linear_mmv_mrow_at` at rows=1, which a model's decode takes
-        // there.
-        let kerns: Vec<(usize, bool)> = (0..SHAPES.len())
-            .map(|s| (s, false))
-            .chain((0..SHAPES.len()).filter(|_| caps.i8_dot).map(|s| (s, true)))
-            .collect();
-        let label = |k: usize| {
-            let (s, int8) = kerns[k];
+        fn label(&self, k: usize) -> String {
+            let (s, int8) = self.kerns[k];
             format!("{} {}", SHAPES[s].0, if int8 { "int8" } else { "f32" })
-        };
-        let wbytes = |k: usize| {
-            let (_, in_f, out_f, dt) = SHAPES[kerns[k].0];
+        }
+
+        fn wbytes(&self, k: usize) -> usize {
+            let (_, in_f, out_f, dt) = SHAPES[self.kerns[k].0];
             in_f * out_f / 256 * infr_gguf::block_layout(dt).1
-        };
-        // The activation's quantization, once per submit on the int8 path.
-        let prologue = |rec: &crate::Recorder<'_>, k: usize| {
-            let (s, int8) = kerns[k];
+        }
+
+        /// The activation's quantization, once per submit on the int8 path.
+        fn prologue(&self, rec: &crate::Recorder<'_>, k: usize) {
+            let (s, int8) = self.kerns[k];
             if int8 {
-                let [qa, dact, sact] = q8.each_ref().map(|q| q.as_ref());
-                rec.quant_q8(x.as_ref(), qa, dact, sact, 1, SHAPES[s].1);
+                let [qa, dact, sact] = self.q8.each_ref().map(|q| q.as_ref());
+                rec.quant_q8(self.x.as_ref(), qa, dact, sact, 1, SHAPES[s].1);
             }
-        };
-        let record = |rec: &crate::Recorder<'_>, k: usize, addr: u64| {
-            let (s, int8) = kerns[k];
+        }
+
+        fn record(&self, rec: &crate::Recorder<'_>, k: usize, addr: u64) {
+            let (s, int8) = self.kerns[k];
             let (_, in_f, out_f, dt) = SHAPES[s];
             if int8 {
-                let [qa, dact, sact] = q8.each_ref().map(|q| q.as_ref());
+                let [qa, dact, sact] = self.q8.each_ref().map(|q| q.as_ref());
                 rec.linear_mmv_mrow_at(
                     dt,
                     addr,
@@ -1147,72 +1254,96 @@ mod tests {
                     dact,
                     sact,
                     None,
-                    y.as_ref(),
+                    self.y.as_ref(),
                     1,
                     in_f,
                     out_f,
                 );
             } else {
-                rec.linear_native_routed_at(dt, addr, 0, x.as_ref(), y.as_ref(), 1, in_f, out_f);
+                rec.linear_native_routed_at(
+                    dt,
+                    addr,
+                    0,
+                    self.x.as_ref(),
+                    self.y.as_ref(),
+                    1,
+                    in_f,
+                    out_f,
+                );
             }
-        };
-        let gemv_once = |arm: &Arm, k: usize, slice: usize| -> Vec<f32> {
-            let out_f = SHAPES[kerns[k].0].2;
-            let addr = arm.store.buf().device_addr().unwrap() + (slice * wbytes(k)) as u64;
-            be.upload(y.as_ref(), bytemuck::cast_slice(&vec![f32::NAN; out_f]))
+        }
+
+        /// The output of kernel `k` on one slice of the arm, `y` poisoned with NaN before.
+        fn once(&self, arm: &Arm, k: usize, slice: usize) -> Vec<f32> {
+            let out_f = SHAPES[self.kerns[k].0].2;
+            let addr = arm.store.buf().device_addr().unwrap() + (slice * self.wbytes(k)) as u64;
+            self.be
+                .upload(
+                    self.y.as_ref(),
+                    bytemuck::cast_slice(&vec![f32::NAN; out_f]),
+                )
                 .unwrap();
-            let rec = be.recorder().unwrap();
-            prologue(&rec, k);
-            record(&rec, k, addr);
+            let rec = self.be.recorder().unwrap();
+            self.prologue(&rec, k);
+            self.record(&rec, k, addr);
             rec.finish().unwrap();
             let mut o = vec![0f32; out_f];
-            be.download(y.as_ref(), bytemuck::cast_slice_mut(&mut o))
+            self.be
+                .download(self.y.as_ref(), bytemuck::cast_slice_mut(&mut o))
                 .unwrap();
             o
-        };
-        let gemv_time = |arm: &Arm, k: usize| -> f64 {
+        }
+
+        /// Microseconds per GEMV of kernel `k` on the arm, in one timed submit.
+        fn time(&self, arm: &Arm, k: usize) -> f64 {
             let base = arm.store.buf().device_addr().unwrap();
-            let slices = arm.bytes / wbytes(k);
+            let slices = arm.bytes / self.wbytes(k);
             // As many GEMVs per submit on every arm, cycling through a smaller arm's slices.
-            let reps = (bytes / wbytes(k)).max(slices);
+            let reps = (self.bytes / self.wbytes(k)).max(slices);
             let t = Instant::now();
-            let rec = be.recorder().unwrap();
-            prologue(&rec, k);
+            let rec = self.be.recorder().unwrap();
+            self.prologue(&rec, k);
             for r in 0..reps {
-                record(&rec, k, base + ((r % slices) * wbytes(k)) as u64);
+                self.record(&rec, k, base + ((r % slices) * self.wbytes(k)) as u64);
             }
             rec.finish().unwrap();
             t.elapsed().as_secs_f64() * 1e6 / reps as f64
-        };
+        }
+    }
 
-        // GEMV integrity, once per arm: the first and last slice against the first arm's.
-        for k in 0..kerns.len() {
-            let before = be.built_kernel_names();
-            gemv_once(&arms[0], k, 0);
-            let built: Vec<_> = be
+    // ── checks and rounds ─────────────────────────────────────────────────────────────────────
+
+    /// GEMV integrity, once per arm: the first and last slice against the first arm's. Also
+    /// prints which kernels each shape built, and gives every arm its GEMV slots.
+    fn check_gemvs(gemv: &Gemv, arms: &mut [Arm]) {
+        for k in 0..gemv.kerns.len() {
+            let before = gemv.be.built_kernel_names();
+            gemv.once(&arms[0], k, 0);
+            let built: Vec<_> = gemv
+                .be
                 .built_kernel_names()
                 .into_iter()
                 .filter(|n| !before.contains(n))
                 .collect();
             if built.is_empty() {
-                println!("  {}: kernels an earlier shape built", label(k));
+                println!("  {}: kernels an earlier shape built", gemv.label(k));
             } else {
-                println!("  {}: kernels {built:?}", label(k));
+                println!("  {}: kernels {built:?}", gemv.label(k));
             }
         }
         for ai in 0..arms.len() {
-            arms[ai].gemv_us = vec![Vec::new(); kerns.len()];
-            arms[ai].gemv_ok = vec![String::new(); kerns.len()];
-            for k in 0..kerns.len() {
-                let last = arms[ai].bytes / wbytes(k) - 1;
+            arms[ai].gemv_us = vec![Vec::new(); gemv.kerns.len()];
+            arms[ai].gemv_ok = vec![String::new(); gemv.kerns.len()];
+            for k in 0..gemv.kerns.len() {
+                let last = arms[ai].bytes / gemv.wbytes(k) - 1;
                 let mut verdict = if ai == 0 {
                     "the reference (its reads are checked by the checksum)".to_string()
                 } else {
                     "bit-identical".to_string()
                 };
                 for slice in [0, last] {
-                    let want = gemv_once(&arms[0], k, slice);
-                    let got = gemv_once(&arms[ai], k, slice);
+                    let want = gemv.once(&arms[0], k, slice);
+                    let got = gemv.once(&arms[ai], k, slice);
                     let nonfinite = got.iter().filter(|v| !v.is_finite()).count();
                     let diff = want
                         .iter()
@@ -1229,18 +1360,28 @@ mod tests {
                 arms[ai].gemv_ok[k] = verdict;
             }
         }
+    }
 
-        // Interleaved rounds; round 0 warms up and is not recorded.
+    /// Interleaved rounds over the arms; round 0 warms up and is not recorded.
+    fn run_rounds(
+        arms: &mut [Arm],
+        reader: &ChecksumRead,
+        gemv: &Gemv,
+        src: &[u8],
+        rounds: usize,
+        groups: usize,
+        expected: &std::collections::HashMap<usize, Vec<[u32; 4]>>,
+    ) {
         for round in 0..=rounds {
             let n = arms.len();
             for k in 0..n {
                 let ai = (k + round) % n;
                 if round > 0 {
-                    if let Some(t) = arms[ai].refill(&be, &src[..arms[ai].bytes]) {
+                    if let Some(t) = arms[ai].refill(reader.be, &src[..arms[ai].bytes]) {
                         arms[ai].fill.push(t);
                     }
                 }
-                let (gbs, got) = scan(&arms[ai], groups);
+                let (gbs, got) = reader.scan(&arms[ai], groups);
                 let bad = got != expected[&arms[ai].bytes];
                 if bad {
                     let first = got
@@ -1252,7 +1393,9 @@ mod tests {
                         arms[ai].name
                     );
                 }
-                let us: Vec<f64> = (0..kerns.len()).map(|k| gemv_time(&arms[ai], k)).collect();
+                let us: Vec<f64> = (0..gemv.kerns.len())
+                    .map(|k| gemv.time(&arms[ai], k))
+                    .collect();
                 if round > 0 {
                     let arm = &mut arms[ai];
                     arm.scan_gbs.push(gbs);
@@ -1263,11 +1406,16 @@ mod tests {
                 }
             }
         }
+    }
 
-        // B-IGPU-STAGED-UPLOAD-CORRUPT's reproduction: one buffer, uploaded through the one-shot
-        // `Backend::upload` path (its own dedicated `CpuToGpu` staging, outside a weight-load
-        // scope) and downloaded again, with different bytes each time. Reported, not asserted:
-        // it is a known defect of today's path, which none of the arms above replaces yet.
+    // ── the report ────────────────────────────────────────────────────────────────────────────
+
+    /// B-IGPU-STAGED-UPLOAD-CORRUPT's reproduction: one buffer, uploaded through the one-shot
+    /// `Backend::upload` path (its own dedicated `CpuToGpu` staging, outside a weight-load
+    /// scope) and downloaded again, with different bytes each time. Reported, not asserted: it
+    /// is a known defect of today's path, which none of the arms replaces yet. Returns the
+    /// buffer, so it is freed after the arms, as the other probe buffers are.
+    fn one_shot_round_trips(be: &VulkanBackend, src: &[u8]) -> Box<dyn Buffer> {
         let rt = be.alloc(ROUND_TRIP, BufferUsage::Activations).unwrap();
         let mut back = vec![0u8; ROUND_TRIP];
         let rt_bad = (0..ROUND_TRIPS)
@@ -1282,9 +1430,12 @@ mod tests {
             "one-shot upload round trip ({} MiB): {rt_bad} of {ROUND_TRIPS} came back wrong",
             ROUND_TRIP / MIB
         );
+        rt
+    }
 
+    fn print_results(arms: &[Arm], gemv: &Gemv, rounds: usize) {
         println!("\nresults (median over {rounds} rounds, spread = (max - min) / median):");
-        for a in &arms {
+        for a in arms {
             let fills: Vec<f64> = a.fill.iter().map(|t| a.bytes as f64 / t / 1e9).collect();
             let (fill, fill_sp) = stats(&fills);
             let (scan_med, scan_sp) = stats(&a.scan_gbs);
@@ -1307,19 +1458,71 @@ mod tests {
                     format!("BAD {}/{}", a.scan_bad, a.scan_gbs.len())
                 },
             );
-            for k in 0..kerns.len() {
+            for k in 0..gemv.kerns.len() {
                 let (us, sp) = stats(&a.gemv_us[k]);
                 println!(
                     "    {:<27} {:8.1} us {:6.1} GB/s (spread {:.0}%, {} slices) {}",
-                    label(k),
+                    gemv.label(k),
                     us,
-                    wbytes(k) as f64 / us / 1e3,
+                    gemv.wbytes(k) as f64 / us / 1e3,
                     sp * 100.0,
-                    a.bytes / wbytes(k),
+                    a.bytes / gemv.wbytes(k),
                     a.gemv_ok[k]
                 );
             }
         }
+    }
+
+    // ── the probe ─────────────────────────────────────────────────────────────────────────────
+
+    #[test]
+    #[ignore = "requires a Vulkan GPU (memory placement probe)"]
+    fn uma_placement_probe() {
+        let largest_slice = SHAPES
+            .iter()
+            .map(|&(_, in_f, out_f, dt)| in_f * out_f / 256 * infr_gguf::block_layout(dt).1)
+            .max()
+            .unwrap();
+        assert!(
+            MIN_ARM >= largest_slice && MIN_ARM >= (ROUND_TRIPS - 1) * MIB + ROUND_TRIP,
+            "MIN_ARM ({MIN_ARM}) must cover the largest GEMV slice ({largest_slice}) and the last              round trip's window"
+        );
+        let cfg = infr_testkit::env_device_config();
+        let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))
+        else {
+            return;
+        };
+        let caps = be.capabilities();
+        let facts = survey_memory(&be, &caps);
+        let (bytes, rounds) = read_settings(&be, caps.integrated);
+        let words = content(bytes);
+        let src: &[u8] = bytemuck::cast_slice(&words);
+        println!(
+            "{} MiB per arm, {rounds} timed rounds after one warm-up round",
+            bytes / MIB
+        );
+
+        // Declared before the arms, so on a panic the file arm's mapping is released before its
+        // file is removed.
+        let scratch;
+        let mut arms: Vec<Arm> = Vec::new();
+        let mut skipped: Vec<String> = Vec::new();
+        add_device_arms(&be, &facts, src, &mut arms, &mut skipped);
+        add_anon_import_arms(&be, &facts, src, &mut arms, &mut skipped);
+        scratch = add_file_import_arm(&be, &facts, src, &mut arms, &mut skipped);
+        print_arms(&arms, &skipped);
+
+        let reader = ChecksumRead::new(&be, bytes);
+        let groups = choose_scan_groups(&reader, &arms);
+        let expected = expected_checksums(&words, &arms, groups);
+
+        // The decode GEMV, rotated through every slice of the arm.
+        let gemv = Gemv::new(&be, caps.i8_dot, bytes);
+        check_gemvs(&gemv, &mut arms);
+        run_rounds(&mut arms, &reader, &gemv, src, rounds, groups, &expected);
+        let _round_trip = one_shot_round_trips(&be, src);
+        print_results(&arms, &gemv, rounds);
+
         let corrupt: Vec<String> = arms
             .iter()
             .filter(|a| a.scan_bad > 0 || a.gemv_ok.iter().any(|v| v.starts_with("MISMATCH")))

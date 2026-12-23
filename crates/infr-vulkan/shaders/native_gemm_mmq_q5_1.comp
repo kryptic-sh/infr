@@ -40,7 +40,7 @@ layout(push_constant) uniform PC {
 } pc;
 #elif defined(STREAMED)
 // -DSTREAMED (resident-BDA): the stacked weight tensor lives in a resident BDA arena at the 64-bit
-// base passed as arena_lo/arena_hi — same rb() pointer read as PAGED but with NO LUT and NO slot
+// base passed as arena_lo/arena_hi — same wb_rb() pointer read as PAGED but with NO LUT and NO slot
 // stride (the base already points at THIS tensor). Under EXPERT_GRID, pc.m is the per-expert
 // BYTE stride applied on the pointer; pc.w_base keeps only the small within-bank element offset.
 // Additive: non-STREAMED builds are byte-identical.
@@ -59,7 +59,7 @@ layout(binding = 3) readonly buffer WB { uint nw[]; };          // stacked Q5_1 
 #ifdef PAGED
 // PAGED (implies EXPERT_GRID): `nw` is a GpuPager arena of uniform slots; see
 // native_gemm_mmq_q2_k.comp's PAGED doc (word base not slot index, pc.w_base = layer_base, pc.m
-// unused, rb() chokepoint).
+// unused, wb_rb() chokepoint).
 layout(binding = 4) readonly buffer LUT { uint lut[]; };
 layout(binding = 5) readonly buffer CNT { uint counts[]; };
 layout(binding = 6) readonly buffer OFF { uint offsets[]; };
@@ -101,29 +101,31 @@ shared float Bmm[BN];
 
 #if defined(PAGED) || defined(STREAMED)
 // Arena read via 64-bit device address (see native_weight_addr.glsl): `w_addr` (set in main) is
-// this expert's slot byte base; rb() reads a byte through it. The LUT stores the SLOT INDEX,
+// this expert's slot byte base; wb_rb() reads a byte through it. The LUT stores the SLOT INDEX,
 // scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
 #include "native_weight_addr.glsl"
-uint rb(uint byte) { return (arena_word(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
+#define NW(i) arena_word(i)
 #else
-uint rb(uint byte) { return (nw[byte >> 2] >> ((byte & 3u) * 8u)) & 0xFFu; }
+#define NW(i) nw[i]
 #endif
-uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
+#include "wb_rb.glsl"
+#include "wb_ru16.glsl"
 uint ru32(uint byte) {
-    return rb(byte) | (rb(byte + 1u) << 8u) | (rb(byte + 2u) << 16u) | (rb(byte + 3u) << 24u);
+    return wb_rb(byte) | (wb_rb(byte + 1u) << 8u)
+        | (wb_rb(byte + 2u) << 16u) | (wb_rb(byte + 3u) << 24u);
 }
-float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
+#include "wb_f16.glsl"
 // Q5_1 element `j` (0..31) of the block at byte offset `bd`: 4-bit nibble (qs, 16 bytes at bd+8 —
 // `d`+`m` push the qh/qs fields 2 bytes later than Q5_0) plus the 5th bit from `qh` (the 32-bit
 // field at bd+4) — same bit layout as native_decode.glsl's FMT_Q5_0/FMT_Q5_1.
 uint q5elem(uint bd, uint qh, uint j) {
     if (j < 16u) {
         uint xh0 = ((qh >> j) << 4u) & 0x10u;
-        return (rb(bd + 8u + j) & 0xFu) | xh0;
+        return (wb_rb(bd + 8u + j) & 0xFu) | xh0;
     }
     uint jj = j - 16u;
     uint xh1 = (qh >> (jj + 12u)) & 0x10u;
-    return (rb(bd + 8u + jj) >> 4u) | xh1;
+    return (wb_rb(bd + 8u + jj) >> 4u) | xh1;
 }
 
 void main() {
@@ -188,8 +190,8 @@ void main() {
         for (uint cc = li; cc < BN; cc += THREADS) {
             uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
             uint bd = (gelem / 32u) * 24u;
-            Bdl[cc] = f16tof32(ru16(bd));
-            Bmm[cc] = f16tof32(ru16(bd + 2u));
+            Bdl[cc] = wb_f16tof32(wb_ru16(bd));
+            Bmm[cc] = wb_f16tof32(wb_ru16(bd + 2u));
         }
         // stage weights: BN cols × WPB words — unpack nibble+highbit, NO centering (q ∈ 0..31
         // stored directly; the min term is folded via `sact` below, not baked into the packed

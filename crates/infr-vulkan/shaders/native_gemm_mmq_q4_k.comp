@@ -47,7 +47,7 @@ layout(push_constant) uniform PC {
 } pc;
 #elif defined(STREAMED)
 // -DSTREAMED (resident-BDA): the stacked weight tensor lives in a resident BDA arena at the 64-bit
-// base passed as arena_lo/arena_hi — same rb() pointer read as PAGED but with NO LUT and NO slot
+// base passed as arena_lo/arena_hi — same wb_rb() pointer read as PAGED but with NO LUT and NO slot
 // stride (the base already points at THIS tensor). Under EXPERT_GRID, pc.m is the per-expert
 // BYTE stride applied on the pointer; pc.w_base keeps only the small within-bank element offset.
 // Additive: non-STREAMED builds are byte-identical.
@@ -68,7 +68,7 @@ layout(binding = 3) readonly buffer WB { uint nw[]; };          // stacked Q4_K 
 #ifdef PAGED
 // PAGED (implies EXPERT_GRID): `nw` is a GpuPager arena of uniform slots; see
 // native_gemm_mmq_q2_k.comp's PAGED doc (word base not slot index, pc.w_base = layer_base, pc.m
-// unused, rb() chokepoint).
+// unused, wb_rb() chokepoint).
 layout(binding = 4) readonly buffer LUT { uint lut[]; };
 layout(binding = 5) readonly buffer CNT { uint counts[]; };
 layout(binding = 6) readonly buffer OFF { uint offsets[]; };
@@ -109,35 +109,25 @@ shared float Bmm[BN];
 
 #if defined(PAGED) || defined(STREAMED)
 // Arena read via 64-bit device address (see native_weight_addr.glsl): `w_addr` (set in main) is
-// this expert's slot byte base; rb() reads a byte through it. The LUT stores the SLOT INDEX,
+// this expert's slot byte base; wb_rb() reads a byte through it. The LUT stores the SLOT INDEX,
 // scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
 #include "native_weight_addr.glsl"
-uint rb(uint byte) { return (arena_word(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
+#define NW(i) arena_word(i)
 #else
-uint rb(uint byte) { return (nw[byte >> 2] >> ((byte & 3u) * 8u)) & 0xFFu; }
+#define NW(i) nw[i]
 #endif
-uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
-float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
+#include "wb_rb.glsl"
+#include "wb_ru16.glsl"
+#include "wb_f16.glsl"
 // Four consecutive weight words starting at word `wi` (one 128-bit load where the path allows it).
 #if defined(PAGED) || defined(STREAMED)
 uvec4 w4(uint wi) { return arena_word4(wi); }
 #else
 uvec4 w4(uint wi) { return uvec4(nw[wi], nw[wi + 1u], nw[wi + 2u], nw[wi + 3u]); }
 #endif
-// k4() over a Q4_K block's 12 scale bytes already in registers (header words 1..3).
-uint sbyte(uvec3 sw, uint i) { return (sw[i >> 2u] >> ((i & 3u) * 8u)) & 0xFFu; }
-uvec2 k4r(uint i, uvec3 sw) {
-    if (i < 4u) { return uvec2(sbyte(sw, i) & 63u, sbyte(sw, i + 4u) & 63u); }
-    uint sc = (sbyte(sw, i + 4u) & 0xFu) | ((sbyte(sw, i - 4u) >> 6u) << 4u);
-    uint mn = (sbyte(sw, i + 4u) >> 4u) | ((sbyte(sw, i) >> 6u) << 4u);
-    return uvec2(sc, mn);
-}
-uvec2 k4(uint i, uint sb) {
-    if (i < 4u) { return uvec2(rb(sb + i) & 63u, rb(sb + i + 4u) & 63u); }
-    uint sc = (rb(sb + i + 4u) & 0xFu) | ((rb(sb + i - 4u) >> 6u) << 4u);
-    uint mn = (rb(sb + i + 4u) >> 4u) | ((rb(sb + i) >> 6u) << 4u);
-    return uvec2(sc, mn);
-}
+// wb_k4() over a Q4_K block's 12 scale bytes already in registers (header words 1..3).
+#include "wb_k4r.glsl"
+#include "wb_k4.glsl"
 
 void main() {
 #ifdef STREAMED
@@ -271,9 +261,9 @@ void main() {
         [[unroll]] for (uint u = 0u; u < NH; u++) {
             uint cc = li + u * THREADS;
             if (cc < BN) {
-                uvec2 km = k4r(rsub[u], rh[u].yzw);
-                Bdl[cc] = f16tof32(rh[u].x) * float(km.x);
-                Bmm[cc] = f16tof32(rh[u].x >> 16u) * float(km.y);
+                uvec2 km = wb_k4r(rsub[u], rh[u].yzw);
+                Bdl[cc] = wb_f16tof32(rh[u].x) * float(km.x);
+                Bmm[cc] = wb_f16tof32(rh[u].x >> 16u) * float(km.y);
             }
         }
         [[unroll]] for (uint u = 0u; u < NB; u++) {

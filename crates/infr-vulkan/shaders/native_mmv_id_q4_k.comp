@@ -28,16 +28,12 @@ shared float red[64];
 // Weight-byte read chokepoint — this file carries its own Q4_K dp4a decode (not
 // native_decode.glsl), so it declares the arena seam locally like the native_mmv family.
 #include "native_weight_addr.glsl"
-uint rb(uint byte) { return (arena_word(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
-uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
-float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
+#define NW(i) arena_word(i)
+#include "wb_rb.glsl"
+#include "wb_ru16.glsl"
+#include "wb_f16.glsl"
 // Q4_K 6-bit scale/min for sub-block i from the 12-byte scales field at sb.
-uvec2 k4(uint i, uint sb) {
-    if (i < 4u) { return uvec2(rb(sb + i) & 63u, rb(sb + i + 4u) & 63u); }
-    uint sc = (rb(sb + i + 4u) & 0xFu) | ((rb(sb + i - 4u) >> 6u) << 4u);
-    uint mn = (rb(sb + i + 4u) >> 4u) | ((rb(sb + i) >> 6u) << 4u);
-    return uvec2(sc, mn);
-}
+#include "wb_k4.glsl"
 
 void main() {
     // Flat-index recovery for a possibly-2-D dispatch grid — see linear_f16.comp's main() for why.
@@ -59,9 +55,9 @@ void main() {
         uint gelem = wbase + s * 32u;
         uint bd = (gelem / 256u) * 144u; // Q4_K super-block byte base
         uint sub = (gelem / 32u) & 7u;   // sub-block 0..7 within the super-block
-        float d = f16tof32(ru16(bd));
-        float dmin = f16tof32(ru16(bd + 2u));
-        uvec2 km = k4(sub, bd + 4u);
+        float d = wb_f16tof32(wb_ru16(bd));
+        float dmin = wb_f16tof32(wb_ru16(bd + 2u));
+        uvec2 km = wb_k4(sub, bd + 4u);
         float dl = d * float(km.x);
         float mm = dmin * float(km.y);
         uint qbase = bd + 16u + (sub >> 1u) * 32u;
@@ -71,7 +67,7 @@ void main() {
         for (uint j = 0u; j < 8u; j++) {
             uint qp = 0u;
             for (uint b = 0u; b < 4u; b++) {
-                uint qbyte = rb(qbase + j * 4u + b);
+                uint qbyte = wb_rb(qbase + j * 4u + b);
                 uint val = lo ? (qbyte & 0xFu) : (qbyte >> 4u);
                 qp |= val << (b * 8u);
             }

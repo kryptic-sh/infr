@@ -50,7 +50,7 @@ layout(push_constant) uniform PC {
 } pc;
 #elif defined(STREAMED)
 // -DSTREAMED (resident-BDA): the stacked weight tensor lives in a resident BDA arena at the 64-bit
-// base passed as arena_lo/arena_hi — same rb() pointer read as PAGED but with NO LUT and NO slot
+// base passed as arena_lo/arena_hi — same wb_rb() pointer read as PAGED but with NO LUT and NO slot
 // stride (the base already points at THIS tensor). Under EXPERT_GRID, pc.m is the per-expert
 // BYTE stride applied on the pointer; pc.w_base keeps only the small within-bank element offset.
 // Additive: non-STREAMED builds are byte-identical.
@@ -73,7 +73,7 @@ layout(binding = 2) readonly buffer WB { uint nw[]; };          // stacked Q2_K 
 // multiply, so no arena size overflows it — the u32 element-space multiply this replaces wrapped
 // past ~100 Scout-sized slots). pc.w_base is repurposed as the layer's GLOBAL id base (global id =
 // layer_base + local expert id) and pc.arena_lo/hi + pc.slot_bytes carry the arena address; pc.m is
-// unused. The slot base is resolved once in main and read at the single rb() chokepoint below.
+// unused. The slot base is resolved once in main and read at the single wb_rb() chokepoint below.
 layout(binding = 3) readonly buffer LUT { uint lut[]; };
 layout(binding = 4) readonly buffer CNT { uint counts[]; };
 layout(binding = 5) readonly buffer OFF { uint offsets[]; };
@@ -98,15 +98,16 @@ shared float Bmm[BN];
 
 #if defined(PAGED) || defined(STREAMED)
 // Arena read via 64-bit device address (see native_weight_addr.glsl): `w_addr` (set in main) is
-// this expert's slot byte base; rb() reads a byte through it. The LUT stores the SLOT INDEX,
+// this expert's slot byte base; wb_rb() reads a byte through it. The LUT stores the SLOT INDEX,
 // scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
 #include "native_weight_addr.glsl"
-uint rb(uint byte) { return (arena_word(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
+#define NW(i) arena_word(i)
 #else
-uint rb(uint byte) { return (nw[byte >> 2] >> ((byte & 3u) * 8u)) & 0xFFu; }
+#define NW(i) nw[i]
 #endif
-uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
-float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
+#include "wb_rb.glsl"
+#include "wb_ru16.glsl"
+#include "wb_f16.glsl"
 int sgn8(uint b) { return int(b << 24u) >> 24; }
 
 void main() {
@@ -174,9 +175,9 @@ void main() {
             uint gstart = wbase + (wgCol + cc) * pc.k + sub * BLK;
             uint bd = (gstart / 256u) * 84u;
             uint si = (gstart >> 4u) & 15u;
-            uint scb = rb(bd + si);
-            float d = f16tof32(ru16(bd + 80u));
-            float dmin = f16tof32(ru16(bd + 82u));
+            uint scb = wb_rb(bd + si);
+            float d = wb_f16tof32(wb_ru16(bd + 80u));
+            float dmin = wb_f16tof32(wb_ru16(bd + 82u));
             Bdl[cc] = d * float(scb & 0xFu);
             Bmm[cc] = dmin * float(scb >> 4u);
         }
@@ -193,7 +194,7 @@ void main() {
             uint shift = 2u * ((si & 7u) >> 1u);
             uint packed = 0u;
             [[unroll]] for (uint b = 0u; b < 4u; b++) {
-                uint byte = rb(qs_base + p * 4u + b);
+                uint byte = wb_rb(qs_base + p * 4u + b);
                 uint val = (byte >> shift) & 3u;
                 packed |= val << (b * 8u);
             }

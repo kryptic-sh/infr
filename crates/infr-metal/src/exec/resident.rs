@@ -1,0 +1,473 @@
+//! The forward's resident state: where each tensor's value lives, the device buffers it is held
+//! in, and the cached forms of the bound weights.
+
+use super::*;
+
+/// Every quantization with a native Metal Linear kernel that reads the raw GGUF blocks, as
+/// `(dtype, kernel, needs kernels.metal.kquant_native)`. `weight_qui` picks its kernel from here and
+/// the working-set refusal in `weight_buf` lists its formats from here, so neither can drift.
+pub(super) const NATIVE_QUANT_KERNELS: &[(DType, &str, bool)] = &[
+    (DType::Q4K, "linear_q4k", false),
+    (DType::Q5K, "linear_q5k", true),
+    (DType::Q2K, "linear_q2k", true),
+    (DType::Q3K, "linear_q3k", true),
+    (DType::Q6K, "linear_q6k", false),
+    (DType::Q8_0, "linear_q8_0", false),
+    (DType::Q5_0, "linear_q5_0", false),
+    (DType::Q4_0, "linear_q4_0", false),
+    (DType::Q5_1, "linear_q5_1", false),
+    (DType::Q4_1, "linear_q4_1", false),
+    (DType::Mxfp4, "linear_mxfp4", false),
+    (DType::Nvfp4, "linear_nvfp4", false),
+    (DType::Q2_0, "linear_q2_0", false),
+    (DType::Pq2_0, "linear_pq2_0", false),
+    (DType::Tq2_0, "linear_tq2_0", false),
+    (DType::Tq1_0, "linear_tq1_0", false),
+    (DType::Ptq1_0, "linear_ptq1_0", false),
+    (DType::Q1_0, "linear_q1_0", false),
+    (DType::Pq1_0, "linear_pq1_0", false),
+    (DType::Iq4Xs, "linear_iq4xs", false),
+    (DType::Iq4Nl, "linear_iq4nl", false),
+    (DType::Iq2Xxs, "linear_iq2xxs", false),
+    (DType::Iq3Xxs, "linear_iq3xxs", false),
+    (DType::Iq3S, "linear_iq3s", false),
+    (DType::Iq2S, "linear_iq2s", false),
+    (DType::Iq2Xs, "linear_iq2xs", false),
+    (DType::Iq1S, "linear_iq1s", false),
+    (DType::Iq1M, "linear_iq1m", false),
+];
+
+/// The native kernel for `dt`, or `None` when it has none (or its switch, `kquant_native`, is off).
+pub(super) fn native_quant_kernel(dt: DType, kquant_native: bool) -> Option<&'static str> {
+    NATIVE_QUANT_KERNELS
+        .iter()
+        .find(|&&(d, _, gated)| d == dt && (kquant_native || !gated))
+        .map(|&(_, kern, _)| kern)
+}
+
+/// What a `weight_buf` caller reads the f32 copy for, which decides what its refusal can truthfully
+/// say about the cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CacheUse {
+    /// A `Linear` weight that took the dequant-to-f32 fallback instead of a native kernel.
+    LinearFallback,
+    /// Any other op's weight (norm scale, bias, router, conv, Mla `wk_b`/`wv_b`, ...): those ops
+    /// read f32 whatever the dtype, and no switch changes that.
+    NonLinear,
+}
+
+/// Why `weight_buf` would hold a `dt` tensor at f32, and the natively supported quantizations as
+/// context. Pure, so the wording is testable; the working-set check itself needs a device.
+pub(super) fn f32_cache_cause(dt: DType, usage: CacheUse, m: &MetalCfg) -> String {
+    let gated = |dt: DType| {
+        NATIVE_QUANT_KERNELS
+            .iter()
+            .any(|&(d, _, gated)| d == dt && gated)
+    };
+    let float_switch = match dt {
+        DType::F16 => Some(("f16_native", m.f16_native)),
+        DType::Bf16 => Some(("bf16_native", m.bf16_native)),
+        DType::F32 => Some(("f32_native", m.f32_native)),
+        _ => None,
+    };
+    let cause = match (usage, float_switch) {
+        (CacheUse::NonLinear, _) => format!(
+            "this {dt:?} tensor belongs to an op that reads its weights at f32; there is no \
+             native path for it"
+        ),
+        (CacheUse::LinearFallback, Some((key, false))) => format!(
+            "the native {dt:?} Linear kernel is switched off (kernels.metal.{key}=false), so \
+             its weights are cached at f32"
+        ),
+        (CacheUse::LinearFallback, _) if !m.kquant_native && gated(dt) => format!(
+            "{dt:?} has a native Metal kernel only with kernels.metal.kquant_native on, and it \
+             is off, so its weights are cached at f32"
+        ),
+        (CacheUse::LinearFallback, Some((_, true))) => {
+            format!("a native {dt:?} Linear kernel exists, but this weight took the f32 fallback")
+        }
+        (CacheUse::LinearFallback, None) if native_quant_kernel(dt, true).is_some() => {
+            format!("a native {dt:?} kernel exists, but this weight took the f32 fallback")
+        }
+        (CacheUse::LinearFallback, None) => {
+            format!("{dt:?} has no native Metal kernel, so its weights are cached at f32")
+        }
+    };
+    let native: Vec<String> = NATIVE_QUANT_KERNELS
+        .iter()
+        .filter(|&&(_, _, gated)| m.kquant_native || !gated)
+        .map(|&(d, _, _)| format!("{d:?}"))
+        .collect();
+    let mut advice = format!("Natively supported quantizations: {}.", native.join(" / "));
+    if !m.kquant_native {
+        let off: Vec<String> = NATIVE_QUANT_KERNELS
+            .iter()
+            .filter(|&&(_, _, gated)| gated)
+            .map(|&(d, _, _)| format!("{d:?}"))
+            .collect();
+        advice.push_str(&format!(
+            " {} are also native with kernels.metal.kquant_native on.",
+            off.join(" / ")
+        ));
+    }
+    format!("{cause}. {advice}")
+}
+
+/// A quantized weight in the compact FACTORED device form (`infr_gguf::dequant::Factored`):
+/// bit-packed codes (4/6/8-bit, chosen by the format's max code), one `(sc, m)` i16 pair per
+/// 16-element block, and one `(d, dmin)` f16 pair per `dblk` elements, so
+/// `weight = (d*sc)*code + (dmin*m)` — bit-for-bit the `dequant` reference (same f32 multiplies).
+/// Q4_K lands at ~6.1 bpw resident and Q6_K at ~8.1, vs 32 for a dequant-to-f32 weight; decode
+/// GEMV is bound on exactly this stream.
+pub(crate) struct QuiWeight {
+    pub(super) codes: MtlBuffer,
+    pub(super) scm: MtlBuffer,
+    pub(super) dd: MtlBuffer,
+    /// Kernel matching the code packing: `linear_quik4`/`linear_quik6`/`linear_quik8`.
+    pub(super) kern: &'static str,
+    /// log2(elements per `(d, dmin)` pair): 5 for legacy 32-element blocks, 8 for K-quants.
+    pub(super) dshift: u32,
+}
+
+/// Where a tensor's current value lives. GPU ops keep their results on the device and only pay a
+/// CPU↔GPU round-trip when a host-side op (or the final write-back) actually needs the bytes.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Loc {
+    Host,
+    Device,
+}
+
+/// Per-forward execution state: the host mirror (`vals`), a device buffer per tensor (`dev`), where
+/// each tensor currently lives (`loc`), and the open command buffer that batches consecutive GPU ops
+/// so they share a single commit + wait instead of one per op. When `tape` is armed, every encoded
+/// dispatch is also recorded for decode replay (see [`Tape`]), and `posbuf` carries the bound
+/// positions buffer the dynamic-pos kernels read.
+pub(super) struct Resident {
+    pub(super) vals: Vec<Vec<f32>>,
+    pub(super) dev: Vec<Option<Arc<MtlBuffer>>>,
+    pub(super) loc: Vec<Loc>,
+    pub(super) cb: Option<CommandBuffer>,
+    pub(super) enc: Option<ComputeCommandEncoder>,
+    pub(super) tape: Option<Vec<TapeEntry>>,
+    pub(super) posbuf: Option<MtlBuffer>,
+    /// Linear→Add residual fusion (see [`fusion_cfg`]): Linear op index → (residual tensor, final
+    /// dst). The absorbed `Add`s are in the walk's skip set, which lives with the walk (`run_graph`'s
+    /// local, handed to `infr_core::exec::run_ops`) rather than here — only the `Linear` arm reads `fused`.
+    pub(super) fused: std::collections::HashMap<usize, (TensorId, TensorId)>,
+    /// GPU-counter sampling state (`prof.metal_device_time=counters`): the timestamp sample buffer, the
+    /// next free sample slot, the (op name, start-sample) log for this batch, and the op the
+    /// walk is currently encoding (sub-dispatches attribute to their parent op).
+    pub(super) csb: Option<metal::CounterSampleBuffer>,
+    pub(super) csb_idx: u64,
+    pub(super) op_samples: Vec<(&'static str, u64)>,
+    pub(super) cur_op: &'static str,
+    /// Host-read override of the graph's baked position (see `run_graph`): the seam's replay
+    /// loop re-executes one compiled decode graph (baked pos=0) and only rewrites the bound
+    /// positions buffer, so on any decode-shaped graph the position-consuming ops (Attention,
+    /// WriteKv) must take the CURRENT position — the tape path reads it on the GPU; this covers
+    /// every graph the tape can't (MoE, gemma shapes, hd without a dyn instantiation).
+    pub(super) dynpos: Option<u32>,
+}
+
+/// Reinterpret raw buffer bytes as `f32` per `dtype` (dequantizing quant/f16/bf16, widening integer
+/// tensors). The host-side "read a tensor's value", matching `infr-cpu`'s `bytes_to_f32`.
+pub(super) fn bytes_to_f32(bytes: &[u8], dtype: DType) -> Vec<f32> {
+    // Decoded per element, never cast: a weight slice of the GGUF mapping is only as aligned as the
+    // file's `general.alignment`, which may be below 4.
+    match dtype {
+        DType::I32 => bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| i32::from_le_bytes(c) as f32)
+            .collect(),
+        DType::U32 => bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| u32::from_le_bytes(c) as f32)
+            .collect(),
+        // F32 / F16 / Bf16 / quants: the shared host dequant.
+        other => dequant_block(other, bytes).expect("metal backend: host dequant"),
+    }
+}
+
+impl MetalBackend {
+    // ---- small device-buffer helpers (StorageModeShared = CPU-visible on Apple Silicon) ----
+
+    /// A device buffer initialized from an f32 host slice.
+    pub(super) fn f32_buf(&self, data: &[f32]) -> Result<MtlBuffer> {
+        let buf = new_shared_buffer(&self.device, data.len().max(1) * 4)?;
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), buf.contents() as *mut f32, data.len());
+        }
+        Ok(buf)
+    }
+
+    /// A zeroed device buffer of `n` f32s.
+    pub(super) fn zeros_buf(&self, n: usize) -> Result<MtlBuffer> {
+        let bytes = n
+            .max(1)
+            .checked_mul(4)
+            .ok_or_else(|| crate::be(format!("zeros_buf: {n} f32s overflows usize bytes")))?;
+        let buf = new_shared_buffer(&self.device, bytes)?;
+        // MTLBuffer contents are not guaranteed zeroed by Metal; fulfill the zero-init contract.
+        unsafe { std::ptr::write_bytes(buf.contents() as *mut u8, 0u8, bytes) };
+        Ok(buf)
+    }
+
+    /// A reusable op-scratch buffer of at least `n` f32s (see `MetalBackend::scratch`): the tag's
+    /// pooled buffer, replaced by a larger one when it is too small. Keyed on the tag alone, not
+    /// the size, so a size that changes per call (the KV dequant prepass grows with `kv_len`)
+    /// reuses one buffer instead of pooling one per size for the backend's life. Contents are
+    /// whatever the last user left: every caller overwrites the elements it reads.
+    pub(super) fn scratch_buf(&self, n: usize, tag: u8) -> Result<Arc<MtlBuffer>> {
+        let mut pool = self.scratch.lock().unwrap();
+        let have = pool.get(&tag).map(|(cap, _)| *cap);
+        let max = self.device.max_buffer_length() as usize / 4;
+        if let Some(cap) = policy::scratch_capacity(have, n, max) {
+            pool.insert(tag, (cap, Arc::new(self.zeros_buf(cap)?)));
+        }
+        Ok(pool[&tag].1.clone())
+    }
+
+    /// Read `n` f32s out of a device buffer.
+    pub(super) fn read_f32(buf: &MtlBuffer, n: usize) -> Vec<f32> {
+        let mut out = vec![0f32; n];
+        unsafe {
+            std::ptr::copy_nonoverlapping(buf.contents() as *const f32, out.as_mut_ptr(), n);
+        }
+        out
+    }
+
+    /// Ensure a tensor's value is a device buffer (uploading from the host mirror if needed), and
+    /// return it. Tensors already produced on-device are returned as-is — no round-trip.
+    pub(super) fn ensure_device(&self, r: &mut Resident, id: TensorId) -> Result<Arc<MtlBuffer>> {
+        let i = id.0 as usize;
+        if r.dev[i].is_none() || r.loc[i] == Loc::Host {
+            r.dev[i] = Some(Arc::new(self.f32_buf(&r.vals[i])?));
+            r.loc[i] = Loc::Device;
+        }
+        Ok(r.dev[i].clone().unwrap())
+    }
+
+    /// Get (or allocate) the persistent device output buffer for a tensor, sized for `n` f32s.
+    pub(super) fn dev_dst(
+        &self,
+        r: &mut Resident,
+        id: TensorId,
+        n: usize,
+    ) -> Result<Arc<MtlBuffer>> {
+        let i = id.0 as usize;
+        let big_enough = matches!(&r.dev[i], Some(b) if b.length() as usize >= n * 4);
+        if !big_enough {
+            r.dev[i] = Some(Arc::new(self.zeros_buf(n)?));
+        }
+        Ok(r.dev[i].clone().unwrap())
+    }
+
+    /// Ensure a tensor's value is in the host mirror `vals`, flushing the batch and downloading from
+    /// the device if the latest value lives there. This is the only place a GPU→host stall happens.
+    pub(super) fn ensure_host(
+        &self,
+        r: &mut Resident,
+        g: &infr_core::graph::Graph,
+        id: TensorId,
+    ) -> Result<()> {
+        let i = id.0 as usize;
+        if r.loc[i] == Loc::Device {
+            self.flush(r)?;
+            let n = g.desc(id).numel();
+            r.vals[i] = Self::read_f32(r.dev[i].as_ref().unwrap(), n);
+            r.loc[i] = Loc::Host;
+        }
+        Ok(())
+    }
+
+    /// Fetch a dequantized weight as a device f32 buffer, cached by bound-buffer address.
+    ///
+    /// GUARDED against silent OOM corruption: this cache stores the weight at 4 bytes/element,
+    /// ballooning a quant tensor 4-8x. A Linear reaches it only for an F16/BF16/F32 weight whose
+    /// native float kernel is switched off (`kernels.metal.{f16,bf16,f32}_native`; quantized
+    /// Linear weights go through `weight_qui`, which falls back to the compact factored form).
+    /// The non-Linear weights (norm scales, biases, ...) always come here. That can push a model
+    /// that FITS in its stored form past the GPU working set, and Metal shared-storage
+    /// allocation doesn't fail there: it silently corrupts under pressure (observed: a 4B
+    /// IQ4_XS ballooned to 16 GB on a 12.9 GB working set and generated garbage with no error).
+    /// Exceeding the budget is now a hard error naming the cause (`usage`).
+    pub(super) fn weight_buf(
+        &self,
+        id: TensorId,
+        usage: CacheUse,
+        g: &infr_core::graph::Graph,
+        bindings: &Bindings,
+    ) -> Result<Arc<MtlBuffer>> {
+        let buf = metal_buf(bindings.get(id).expect("metal backend: unbound Weight"));
+        // Key on the UNDERLYING MTLBuffer, not the wrapper: the runner rebuilds its bindings map
+        // per prefill graph, so wrapper addresses change every forward and a wrapper-keyed cache
+        // re-repacks each one — hundreds of ms per forward on a factored-format checkpoint. The
+        // MTLBuffer lives as long as the uploaded weight, so it is stable across forwards.
+        //
+        // But its `contents()` POINTER is only the slot, never the identity — Metal re-hands a
+        // released buffer's address to the next allocation, and this cache does not retain the
+        // weight it dequantized from, so nothing keeps that address occupied. `buf.id()` carries
+        // the allocation's uid alongside, and a hit is served only when it matches; see `idcache`.
+        let key = buf.id();
+        if let Some(w) = self.weight_cache.lock().unwrap().get(key) {
+            return Ok(w.clone());
+        }
+        let dt = g.desc(id).dtype;
+        let want = (g.desc(id).numel() * 4) as u64;
+        let used = self.device.current_allocated_size();
+        let budget = self.device.recommended_max_working_set_size();
+        if budget > 0 && used + want > budget {
+            let cause = f32_cache_cause(dt, usage, self.metal());
+            return Err(Error::Backend(format!(
+                "dequant-cached f32 weight would exceed the GPU working set: \
+                 {:.2} GiB allocated + {:.2} GiB for this {dt:?} tensor > {:.2} GiB budget. \
+                 {cause} The total no longer fits, and proceeding would corrupt silently. \
+                 Use a smaller quantization or run this checkpoint on the CPU backend \
+                 (INFR_DEV=cpu).",
+                used as f64 / (1u64 << 30) as f64,
+                want as f64 / (1u64 << 30) as f64,
+                budget as f64 / (1u64 << 30) as f64,
+            )));
+        }
+        let bytes = Self::read_bytes(buf);
+        let f = bytes_to_f32(&bytes, dt);
+        let w = Arc::new(self.f32_buf(&f)?);
+        self.weight_cache.lock().unwrap().insert(key, w.clone());
+        Ok(w)
+    }
+
+    /// A device buffer initialized from a raw byte slice.
+    fn bytes_buf(&self, data: &[u8]) -> Result<MtlBuffer> {
+        let buf = new_shared_buffer(&self.device, data.len().max(1))?;
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), buf.contents() as *mut u8, data.len());
+        }
+        Ok(buf)
+    }
+
+    /// Build (or fetch from cache) a quantized weight in on-device form. Q4_K and Q6_K — the
+    /// formats real checkpoints ship — have NATIVE kernels that decode the raw GGUF block bytes,
+    /// so the bound weight buffer is used as-is: no host repack, no extra residency, and the
+    /// weight stream stays at the format's true size (~4.5 / ~6.6 bpw vs the factored form's
+    /// ~6.1 / ~8.1). Everything else goes through the factored form (`dequant_factored`), codes
+    /// bit-packed to the narrowest width the format's max code fits. Decode GEMV is bound on the
+    /// weight byte stream, so every bit shaved here is throughput.
+    pub(super) fn weight_qui(
+        &self,
+        id: TensorId,
+        g: &infr_core::graph::Graph,
+        bindings: &Bindings,
+    ) -> Result<Arc<QuiWeight>> {
+        let buf = metal_buf(bindings.get(id).expect("metal backend: unbound Weight"));
+        // Identity of the underlying buffer — see `weight_buf` for why neither the wrapper address
+        // nor the MTLBuffer's `contents()` pointer will do. (The native-kernel arm below happens to
+        // retain the weight's MTLBuffer in `QuiWeight::codes`, which pins its address for as long
+        // as the entry lives; the factored `linear_quik*` arm copies the bytes out and retains
+        // nothing, so that arm has the same exposure as `weight_buf`.)
+        let key = buf.id();
+        if let Some(w) = self.qui_cache.lock().unwrap().get(key) {
+            return Ok(w.clone());
+        }
+        // INFR_METAL_NO_KQUANT_NATIVE routes the non-Q4_K/Q6_K K-quants (Q5_K/Q2_K/Q3_K) back
+        // through the factored quik path (A/B + escape hatch). Q5_K reuses Q4_K's cheap 6-bit scale
+        // extraction; Q2_K is affine (per-16 4-bit scale+min) and Q3_K is signed (per-16 6-bit
+        // aux-shuffled scale + hmask high bit) — all decode the raw GGUF block so the narrower
+        // stream (2.5 / 3.44 bpw) is what the decode GEMV is bound on, no host repack.
+        let kq_native = self.metal().kquant_native;
+        let native_kern = native_quant_kernel(g.desc(id).dtype, kq_native);
+        if let Some(kern) = native_kern {
+            // The kernel never reads scm/dd for native formats; bind tiny dummies.
+            let w = Arc::new(QuiWeight {
+                codes: buf.raw.clone(),
+                scm: self.zeros_buf(1)?,
+                dd: self.zeros_buf(1)?,
+                kern,
+                dshift: 0,
+            });
+            self.qui_cache.lock().unwrap().insert(key, w.clone());
+            return Ok(w);
+        }
+        let bytes = Self::read_bytes(buf);
+        let f = infr_gguf::dequant::dequant_factored(g.desc(id).dtype, &bytes)
+            .expect("infr-metal: dequant_factored on an unsupported (non-affine) dtype");
+        let maxcode = f.codes.iter().copied().max().unwrap_or(0);
+        let (kern, codes_bytes): (&'static str, Vec<u8>) = if maxcode < 16 {
+            // two codes per byte, low nibble first
+            (
+                "linear_quik4",
+                f.codes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|p| p[0] | (p[1] << 4))
+                    .collect(),
+            )
+        } else if maxcode < 64 {
+            // four codes per three bytes, LSB-first 6-bit stream
+            (
+                "linear_quik6",
+                f.codes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|c| {
+                        [
+                            c[0] | (c[1] << 6),
+                            (c[1] >> 2) | (c[2] << 4),
+                            (c[2] >> 4) | (c[3] << 2),
+                        ]
+                    })
+                    .collect(),
+            )
+        } else {
+            ("linear_quik8", f.codes)
+        };
+        let w = Arc::new(QuiWeight {
+            codes: self.bytes_buf(&codes_bytes)?,
+            scm: self.bytes_buf(bytemuck::cast_slice(&f.scm))?,
+            dd: self.bytes_buf(bytemuck::cast_slice(
+                &f.dd.iter().map(|h| h.to_bits()).collect::<Vec<u16>>(),
+            ))?,
+            kern,
+            dshift: f.dblk.trailing_zeros(),
+        });
+        self.qui_cache.lock().unwrap().insert(key, w.clone());
+        Ok(w)
+    }
+
+    pub(super) fn read_bytes(buf: &crate::MetalBuffer) -> Vec<u8> {
+        let mut v = vec![0u8; buf.len];
+        unsafe {
+            std::ptr::copy_nonoverlapping(buf.raw.contents() as *const u8, v.as_mut_ptr(), v.len());
+        }
+        v
+    }
+
+    /// Read `len` bytes at `off` from a buffer's (unified-memory) contents.
+    pub(super) fn read_bytes_range(buf: &crate::MetalBuffer, off: usize, len: usize) -> Vec<u8> {
+        let mut v = vec![0u8; len];
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                (buf.raw.contents() as *const u8).add(off),
+                v.as_mut_ptr(),
+                len,
+            );
+        }
+        v
+    }
+
+    /// Dequantize a bound weight to host f32 (small weights: norm/conv/router-adjacent gains).
+    pub(super) fn weight_host(
+        &self,
+        id: TensorId,
+        g: &infr_core::graph::Graph,
+        bindings: &Bindings,
+    ) -> Vec<f32> {
+        let buf = metal_buf(bindings.get(id).expect("metal backend: unbound Weight"));
+        bytes_to_f32(&Self::read_bytes(buf), g.desc(id).dtype)
+    }
+}

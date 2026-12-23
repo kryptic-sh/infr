@@ -535,6 +535,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr serve` accepts a whole-number float (`5.0`) for `top_k`, `seed`,
   `max_tokens` and `max_completion_tokens`**, on both generation routes, as it
   did for `n`. It answered `400`.
+- **`infr run` across several GPUs (`INFR_PIPELINE`, `INFR_TENSOR_PARALLEL`,
+  `INFR_EXPERT_PARALLEL`) did not notice a model file that changed while the
+  model was loaded.** The reply was printed as if nothing had happened. It is an
+  error now, as in the other modes of `infr run`.
 - **Every graph allocated a query-wide f32 tensor that nothing read.** It is
   gone, which frees 8 MiB for Qwen3.5-0.8B at 1024-row prefill chunks, and
   qwen35's activation reserve no longer counts it, which can change an

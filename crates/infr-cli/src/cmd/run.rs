@@ -146,7 +146,9 @@ pub(crate) fn cmd_run(
         let cfg = apply_model_sampling_defaults(cfg, specified, &gguf);
         let loaded = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg)?;
         let rendered = loaded.render_chat(msg)?;
-        let out = loaded.generate_dense_vulkan_pipeline(&devices, &rendered, max_new)?;
+        let out = checked_one_shot(&watch, || {
+            loaded.generate_dense_vulkan_pipeline(&devices, &rendered, max_new)
+        })?;
         // print-ok: program OUTPUT — the one-shot generated text, the point of the command.
         println!("{out}");
         return Ok(());
@@ -170,7 +172,9 @@ pub(crate) fn cmd_run(
         let cfg = apply_model_sampling_defaults(cfg, specified, &gguf);
         let loaded = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg)?;
         let rendered = loaded.render_chat(msg)?;
-        let out = loaded.generate_dense_vulkan_tp(&devices, &rendered, max_new)?;
+        let out = checked_one_shot(&watch, || {
+            loaded.generate_dense_vulkan_tp(&devices, &rendered, max_new)
+        })?;
         // print-ok: program OUTPUT — the one-shot generated text, the point of the command.
         println!("{out}");
         return Ok(());
@@ -195,7 +199,9 @@ pub(crate) fn cmd_run(
         let cfg = apply_model_sampling_defaults(cfg, specified, &gguf);
         let loaded = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg)?;
         let rendered = loaded.render_chat(msg)?;
-        let out = loaded.generate_moe_vulkan_ep(&devices, &rendered, max_new)?;
+        let out = checked_one_shot(&watch, || {
+            loaded.generate_moe_vulkan_ep(&devices, &rendered, max_new)
+        })?;
         // print-ok: program OUTPUT — the one-shot generated text, the point of the command.
         println!("{out}");
         return Ok(());
@@ -277,6 +283,19 @@ pub(crate) fn cmd_run(
         }
     }
     Ok(())
+}
+
+/// Run a one-shot generation between two checks of the weight files, as [`run_chat_turn`] does
+/// around a turn: its output is returned only if both pass, so a reply that may have been read out
+/// of a mapping that no longer matches its file is an error and is never printed.
+fn checked_one_shot<T>(
+    watch: &infr_llama::WeightWatch,
+    generate: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    watch.check()?;
+    let out = generate()?;
+    watch.check()?;
+    Ok(out)
 }
 
 /// `read_line` that gives up when a signal has latched the shutdown.
@@ -622,3 +641,7 @@ fn render_dim_line(items: &[(char, bool)]) -> String {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod tests;

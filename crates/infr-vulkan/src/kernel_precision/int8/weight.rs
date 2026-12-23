@@ -1,0 +1,54 @@
+//! The weights of the int8 cases: what a block of each format carries, and its uploaded bytes.
+
+use super::*;
+
+/// Whether a 32-element block of `dtype` carries a scale per 16-element half.
+pub(crate) fn halves(dtype: DType) -> bool {
+    dtype == DType::Q6K
+}
+
+/// Whether a block of `dtype` carries a minimum.
+pub(crate) fn has_min(dtype: DType) -> bool {
+    dtype == DType::Q4K
+}
+
+/// The decades the weights' block scales span.
+const W_SCALE_DECADES: f32 = 2.0;
+
+/// The byte offsets of the f16 scales (and the minimum's) in a block of `dtype`.
+fn scale_offsets(dtype: DType) -> &'static [usize] {
+    match dtype {
+        DType::Q8_0 | DType::Q4_0 | DType::Q5_0 | DType::Q2_0 | DType::Pq2_0 => &[0],
+        DType::Q4K => &[0, 2],
+        DType::Q6K => &[208],
+        other => panic!("no int8 case over {other:?} weights"),
+    }
+}
+
+/// A valid weight of `elems` elements of `dtype`: [`infr_testkit::synth_weight`]'s, its f16 scales
+/// spread over [`W_SCALE_DECADES`] block by block.
+pub(crate) fn weight_bytes(dtype: DType, elems: usize, seed: u32) -> Vec<u8> {
+    let mut w = infr_testkit::synth_weight(dtype, elems, seed);
+    let (_, bpb) = infr_gguf::block_layout(dtype);
+    let mut rng = Lcg::new(u64::from(seed) ^ 0x5ca1e);
+    for blk in w.chunks_mut(bpb) {
+        for &at in scale_offsets(dtype) {
+            let v = f16_at(blk, at) * rng.value(true, W_SCALE_DECADES);
+            blk[at..at + 2].copy_from_slice(&f16::from_f32(v).to_le_bytes());
+        }
+    }
+    w
+}
+
+/// The bytes the kernels may read past a weight's last block: their wide loads take whole
+/// 16-byte words from the word the block starts in, so a block ending inside a word reads the
+/// rest of it and the next.
+const WEIGHT_TAIL: usize = 16;
+
+/// The weight tensor's bytes as uploaded: `prefix` (the weights ahead of the case's, `w_off`
+/// elements) then `rows`, zero-padded to whole words plus [`WEIGHT_TAIL`].
+pub(crate) fn tensor_bytes(prefix: &[u8], rows: &[u8]) -> Vec<u8> {
+    let mut v = [prefix, rows].concat();
+    v.resize(v.len().next_multiple_of(4) + WEIGHT_TAIL, 0);
+    v
+}

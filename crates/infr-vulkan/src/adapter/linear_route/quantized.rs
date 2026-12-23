@@ -255,9 +255,10 @@ pub(in crate::adapter) fn quant_linear(
     Ok(())
 }
 
-/// The K-quant GEMVs of a resident weight: `gemv.kq_warp`, on fp32 activations or, with
-/// `gemv.kq_warp_act = exp_int8`, on int8 ones, then the fp32 `gemv.kq_fma`. `false` records
-/// nothing.
+/// The K-quant GEMVs: `gemv.kq_warp`, on fp32 activations or, with `gemv.kq_warp_act = exp_int8`,
+/// on int8 ones, then the fp32 `gemv.kq_fma`. `false` records nothing. Each reads the weight at
+/// `QuantWeight::addr`, so a streamed one takes them too: skipping it would decode it on int8
+/// while its resident twin runs fp32.
 fn kq_gemv_route(
     c: QuantCall<'_, '_>,
     pool: &mut ScratchPool,
@@ -279,74 +280,72 @@ fn kq_gemv_route(
         memo_prev,
         ..
     } = c;
-    if let Some(wb) = w.buffer {
-        if let Some((mode, act)) = kq_warp_gemv(be_, graph, dt, m, in_f, out_f, w_off) {
-            let decode = mode == KqFma::Decode;
-            match act {
-                crate::gemm::KqWarpAct::F32 if decode => {
-                    rec.linear_kq_warp(dt, wb, w_off, xb, None, y, in_f, out_f);
-                }
-                crate::gemm::KqWarpAct::F32 => {
-                    rec.linear_kq_warp_mrow(dt, wb, w_off, xb, y, m, in_f, out_f);
-                }
-                crate::gemm::KqWarpAct::ExpInt8 => {
-                    let (tags, memo_tag) = if decode {
-                        (Q8_TAGS_DECODE, "mmv")
-                    } else {
-                        (Q8_TAGS_VERIFY, "mmvr")
-                    };
-                    // Same x already quantized by the Linear before it? Reuse it (`mmv_memo`).
-                    let q8 = quant_q8_pooled(
-                        rec,
-                        pool,
-                        be_,
-                        xb,
+    if let Some((mode, act)) = kq_warp_gemv(be_, graph, dt, m, in_f, out_f, w_off) {
+        let decode = mode == KqFma::Decode;
+        match act {
+            crate::gemm::KqWarpAct::F32 if decode => {
+                rec.linear_kq_warp_at(dt, w.addr, w_off, xb, None, y, in_f, out_f);
+            }
+            crate::gemm::KqWarpAct::F32 => {
+                rec.linear_kq_warp_mrow_at(dt, w.addr, w_off, xb, y, m, in_f, out_f);
+            }
+            crate::gemm::KqWarpAct::ExpInt8 => {
+                let (tags, memo_tag) = if decode {
+                    (Q8_TAGS_DECODE, "mmv")
+                } else {
+                    (Q8_TAGS_VERIFY, "mmvr")
+                };
+                // Same x already quantized by the Linear before it? Reuse it (`mmv_memo`).
+                let q8 = quant_q8_pooled(
+                    rec,
+                    pool,
+                    be_,
+                    xb,
+                    m,
+                    in_f,
+                    tags,
+                    memo_prev == Some((*x, m, in_f, memo_tag)),
+                )?;
+                *mmv_memo = Some((*x, m, in_f, memo_tag));
+                if decode {
+                    rec.linear_exp_kq_warp_i8_at(
+                        dt,
+                        w.addr,
+                        w_off,
+                        pool[&q8.qa].as_ref(),
+                        pool[&q8.dact].as_ref(),
+                        None,
+                        y,
+                        in_f,
+                        out_f,
+                    );
+                } else {
+                    rec.linear_exp_kq_warp_mrow_i8_at(
+                        dt,
+                        w.addr,
+                        w_off,
+                        pool[&q8.qa].as_ref(),
+                        pool[&q8.dact].as_ref(),
+                        y,
                         m,
                         in_f,
-                        tags,
-                        memo_prev == Some((*x, m, in_f, memo_tag)),
-                    )?;
-                    *mmv_memo = Some((*x, m, in_f, memo_tag));
-                    if decode {
-                        rec.linear_exp_kq_warp_i8(
-                            dt,
-                            wb,
-                            w_off,
-                            pool[&q8.qa].as_ref(),
-                            pool[&q8.dact].as_ref(),
-                            None,
-                            y,
-                            in_f,
-                            out_f,
-                        );
-                    } else {
-                        rec.linear_exp_kq_warp_mrow_i8(
-                            dt,
-                            wb,
-                            w_off,
-                            pool[&q8.qa].as_ref(),
-                            pool[&q8.dact].as_ref(),
-                            y,
-                            m,
-                            in_f,
-                            out_f,
-                        );
-                    }
+                        out_f,
+                    );
                 }
             }
+        }
+        return Ok(true);
+    }
+    match kq_fma_gemv(be_, graph, dt, m, in_f, out_f, w_off) {
+        Some(KqFma::Decode) => {
+            rec.linear_kq_fma_at(dt, w.addr, w_off, xb, None, y, in_f, out_f);
             return Ok(true);
         }
-        match kq_fma_gemv(be_, graph, dt, m, in_f, out_f, w_off) {
-            Some(KqFma::Decode) => {
-                rec.linear_kq_fma(dt, wb, w_off, xb, None, y, in_f, out_f);
-                return Ok(true);
-            }
-            Some(KqFma::Verify) => {
-                rec.linear_kq_fma_mrow(dt, wb, w_off, xb, y, m, in_f, out_f);
-                return Ok(true);
-            }
-            None => {}
+        Some(KqFma::Verify) => {
+            rec.linear_kq_fma_mrow_at(dt, w.addr, w_off, xb, y, m, in_f, out_f);
+            return Ok(true);
         }
+        None => {}
     }
     Ok(false)
 }

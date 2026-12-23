@@ -3967,10 +3967,6 @@ first, then two directions.
   speed: a faster-DRAM device, or the batched multi-row verify GEMV. Measure the
   per-call time against the DRAM plateau first, as `docs/perf/vulkan-decode.md`
   does for the Xe1 and the MX550.
-- **Streamed weights.** `prefill_is_f32_only`'s `exp_int8` check cannot see a
-  weight's residency, so a streamed weight declines the f32 K-quant tile on an
-  MTP-verify graph (the safe side). The caller must pass residency down before
-  `exp_int8` loses its prefix.
 
 ### B-MROW-MAX-OUT-F-TAIL-MIXED — ERNIE-0.3B's 3-row tail takes an F32 LM head (2026-12-21)
 
@@ -8363,9 +8359,7 @@ which says how "no slower" is shown and what each driver gave). Open:
   which hides several percent there.
 
 By default the route reaches this kernel in routed-expert Q6_K models on the RX
-7900 XTX, RX 9060 XT and Raphael (`mmv_mw.moe_float` is on), only for streamed
-weights in such models on the MX550 and Xe1, and only for streamed weights on
-the RX 580.
+7900 XTX, RX 9060 XT and Raphael (`mmv_mw.moe_float` is on).
 
 A dense Q6_K model runs another decode GEMV, not this kernel. With one,
 `infr bench -p 0` reaches it with `INFR_TUNE=mmv_mw.decode_int8@q6_k=false` on
@@ -12839,11 +12833,6 @@ reviewer, none was run.
 - **`attn_combine.comp` changed on every device with no timing.** PR 105's
   rewrite (shared arrays, an extra barrier, batched loads) is ungated. The sum
   order reads unchanged and the goldens pass; no old-against-new timing exists.
-- **Streamed weights never take the kq_fma kernels.** The dispatch in
-  `quant_linear` needs `w.buffer`, and the streamed arm passes none, so on a
-  `gemv.kq_fma` device a paged model decodes on the int8 or dequant route while
-  its resident twin runs fp32. `quant_linear`'s doc lists its exceptions and
-  omits this one. Inherited from PR 107.
 - **GPU skips: what the helper does not cover.** Every test that opened a Vulkan
   backend or listed the devices and returned on an error now goes through
   `infr_testkit::gpu_or_skip_noted` or `gpu_devices_or_skip_noted`

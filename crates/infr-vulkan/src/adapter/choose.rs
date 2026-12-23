@@ -650,7 +650,7 @@ pub(super) fn mrow_int8_dtype_ok(
     }
 }
 
-/// Which fp32 K-quant GEMV a resident `Linear` takes ([`kq_fma_choice`]).
+/// Which fp32 K-quant GEMV a `Linear` takes ([`kq_fma_choice`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum KqFma {
     /// One row: `Recorder::linear_kq_fma`.
@@ -660,9 +660,9 @@ pub(super) enum KqFma {
     Verify,
 }
 
-/// Whether a resident `Linear` of `m` rows takes an fp32 K-quant GEMV instead of the int8 path,
-/// and which one. `on` is the tuning parameter `gemv.kq_fma`; `breaches` says the weight is past
-/// the u32 addressing cap (`recorder::bda_weight_breaches`).
+/// Whether a `Linear` of `m` rows takes an fp32 K-quant GEMV instead of the int8 path, and which
+/// one. `on` is the tuning parameter `gemv.kq_fma`; `breaches` says the weight is past the u32
+/// addressing cap (`recorder::bda_weight_breaches`).
 ///
 /// Decode and MTP verify are decided HERE, together, because a verify row must score its position
 /// as the decode step would (`Graph::mtp_verify`): every shape whose decode row takes the fp32
@@ -742,7 +742,7 @@ pub(super) fn kq_warp_act_for(
     }
 }
 
-/// Whether a resident `Linear` of `m` rows takes the 1-warp K-quant GEMV
+/// Whether a `Linear` of `m` rows takes the 1-warp K-quant GEMV
 /// (`native_gemv_kq_warp.comp` / `native_gemv_kq_warp_mrow.comp`) on `act` activations, and which
 /// one. Shares the exact decode+MTP-verify symmetry contract with [`kq_fma_choice`], and one `act`
 /// serves both so the two streams cannot split between f32 and int8.

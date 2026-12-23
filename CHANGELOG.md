@@ -266,6 +266,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A failed decode setup leaked a Vulkan command recorder.** A decode on the
   non-replayed path that could not set up its live parameters now frees the
   recorder it had opened.
+- **A streamed model decodes on the same fp32 K-quant kernels as a resident
+  one.** With `gemv.kq_warp` or `gemv.kq_fma` on (the NVIDIA MX550 and
+  integrated Intel Xe1 rows turn both on, and `gemv.kq_fma` defaults on where
+  the int8 dot is not accelerated), a streamed `Q4_K` or `Q6_K` weight skipped
+  them, so its decode rows and MTP verify batches ran another GEMV than the
+  resident model's: an int8 one, less accurate, where the device takes it, else
+  the dequantising one. A streamed model's output changes on those devices.
 - **`attn_mrows.gqa_heads` 2 and 4 could differ from 1 in the last bit where the
   cache held a non-finite V row.** The masked re-sum of the rows-batched pass 1
   (`attn_partial_mrows.comp`) is now `precise`, so the shared builds add it in

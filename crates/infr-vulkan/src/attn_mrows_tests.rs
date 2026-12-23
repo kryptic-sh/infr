@@ -608,12 +608,94 @@ pub mod tests {
         mean / se
     }
 
-    /// The inverse-variance weighted mean of several [`bias`] values and its standard error.
-    pub fn pool(biases: &[(f64, f64)]) -> (f64, f64) {
-        let w: Vec<f64> = biases.iter().map(|(_, se)| 1.0 / (se * se)).collect();
-        let total: f64 = w.iter().sum();
-        let mean = biases.iter().zip(&w).map(|((m, _), w)| m * w).sum::<f64>() / total;
-        (mean, (1.0 / total).sqrt())
+    /// One case's name and its [`bias`].
+    pub type Case = (String, (f64, f64));
+
+    /// What the [`bias`] values handed to [`pool`] were measured against.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Against {
+        /// The f64 host reference, which no f32 output equals in every group.
+        Reference,
+        /// The per-row pass, whose outputs a case may match bit for bit.
+        PerRow,
+    }
+
+    /// The inverse-variance weighted mean of the cases' [`bias`] values and its standard error.
+    ///
+    /// A case with a zero mean and a zero standard error against [`Against::PerRow`] is exact
+    /// agreement, as [`z_score`] reads it: it is printed and left out, since its weight would be
+    /// infinite. Where every case agrees exactly, both figures are zero.
+    ///
+    /// # Errors
+    ///
+    /// Names `what` and each case that cannot be weighted: any other standard error that is not a
+    /// positive finite number, or a mean that is not finite. Taking such a case as exact would let
+    /// it decide the pooled mean whatever the others say. No cases at all is an error too.
+    pub fn pool(what: &str, against: Against, cases: &[Case]) -> Result<(f64, f64), String> {
+        if cases.is_empty() {
+            return Err(format!("{what}: no case to pool"));
+        }
+        let (mut total, mut sum, mut refused) = (0.0, 0.0, Vec::new());
+        for (case, (mean, se)) in cases {
+            let (mean, se) = (*mean, *se);
+            if against == Against::PerRow && mean == 0.0 && se == 0.0 {
+                println!("{what}, {case}: agrees exactly, left out of the pooled figure");
+            } else if mean.is_finite() && se.is_finite() && se > 0.0 {
+                let w = 1.0 / (se * se);
+                total += w;
+                sum += mean * w;
+            } else {
+                refused.push(format!(
+                    "{what}, {case}: cannot pool a mean of {mean:e} with a standard error of {se:e}"
+                ));
+            }
+        }
+        if !refused.is_empty() {
+            return Err(refused.join("\n"));
+        }
+        if total == 0.0 {
+            return Ok((0.0, 0.0));
+        }
+        Ok((sum / total, (1.0 / total).sqrt()))
+    }
+
+    fn cases(biases: &[(f64, f64)]) -> Vec<Case> {
+        biases
+            .iter()
+            .enumerate()
+            .map(|(i, &b)| (format!("case {i}"), b))
+            .collect()
+    }
+
+    #[test]
+    fn pooled_values_are_weighted_by_their_inverse_variance() {
+        let (mean, se) = pool("x", Against::Reference, &cases(&[(1.0, 1.0), (4.0, 2.0)])).unwrap();
+        assert!((mean - 1.6).abs() < 1e-12, "{mean}");
+        assert!((se - 0.8f64.sqrt()).abs() < 1e-12, "{se}");
+    }
+
+    #[test]
+    fn a_case_that_matches_the_per_row_pass_exactly_is_left_out_of_the_pool() {
+        let exact_and_one = cases(&[(0.0, 0.0), (5.0, 1.0)]);
+        assert_eq!(pool("x", Against::PerRow, &exact_and_one), Ok((5.0, 1.0)));
+        assert_eq!(
+            pool("x", Against::PerRow, &cases(&[(0.0, 0.0)])),
+            Ok((0.0, 0.0))
+        );
+    }
+
+    #[test]
+    fn a_case_with_no_standard_error_is_refused_by_name() {
+        for (against, bad) in [
+            (Against::Reference, (0.0, 0.0)),
+            (Against::Reference, (1.0, 0.0)),
+            (Against::PerRow, (1.0, 0.0)),
+            (Against::PerRow, (f64::NAN, f64::NAN)),
+        ] {
+            let e = pool("sg kv 512", against, &cases(&[(5.0, 1.0), bad])).unwrap_err();
+            assert!(e.starts_with("sg kv 512, case 1: cannot pool"), "{e}");
+        }
+        assert!(pool("x", Against::PerRow, &[]).is_err());
     }
 
     /// Rows-batched split-K attention against the per-row split-K pass, on noisy inputs with
@@ -667,7 +749,7 @@ pub mod tests {
             max_ulp: u64,
             z_d_worst: f64,
             z_d_sum: f64,
-            errs_p: Vec<(f64, f64)>,
+            errs_p: Vec<Case>,
         }
         let mut pairs: [Pair; 2] = Default::default();
         let mut errs_m = Vec::new();
@@ -689,7 +771,7 @@ pub mod tests {
                                 .collect()
                         };
                         let b_m = bias(&err(&got_m), hd);
-                        errs_m.push(b_m);
+                        errs_m.push((tag.clone(), b_m));
                         for ((be_p, name), pair) in per_row.iter().zip(&mut pairs) {
                             let (got_p, dispatched) =
                                 run_route(be_p, p, (&q, &k, &v), rows, kv_len, nh, nkv, hd);
@@ -729,12 +811,13 @@ pub mod tests {
                             pair.max_ratio = pair.max_ratio.max(ratio);
                             pair.z_d_worst = pair.z_d_worst.max(z_d.abs());
                             pair.z_d_sum += z_d;
-                            pair.errs_p.push(b_p);
+                            pair.errs_p.push((tag.clone(), b_p));
                         }
                     }
                 }
             }
         }
+        let mut failures = Vec::new();
         for ((_, name), pair) in per_row.iter().zip(&pairs) {
             println!(
                 "{name}, worst over every case: max |d|/bound {:.3e}, max ulp distance {} \
@@ -743,16 +826,20 @@ pub mod tests {
             );
             let cases = errs_m.len();
             let z_d = pair.z_d_sum / (cases as f64).sqrt();
-            let (pm, pp) = (pool(&errs_m), pool(&pair.errs_p));
-            println!(
-                "{name}, pooled over {cases} cases: z(mrows - per-row) {z_d:+.2}; mean error \
-                 against f64: mrows {:+.3e} +- {:.1e}, per-row {:+.3e} +- {:.1e}",
-                pm.0, pm.1, pp.0, pp.1
-            );
-            assert!(
-                z_d.abs() <= BIAS_SIGMAS,
-                "mrows differs from {name} by a bias: pooled z {z_d:+.2}"
-            );
+            println!("{name}, pooled over {cases} cases: z(mrows - per-row) {z_d:+.2}");
+            if z_d.is_nan() || z_d.abs() > BIAS_SIGMAS {
+                failures.push(format!(
+                    "mrows differs from {name} by a bias: pooled z {z_d:+.2}"
+                ));
+            }
+            for (route, errs) in [("mrows", &errs_m), ("per-row", &pair.errs_p)] {
+                let what = format!("{name} sg{subgroup}, {route} against f64");
+                match pool(&what, Against::Reference, errs) {
+                    Ok((m, se)) => println!("{what}: mean error {m:+.3e} +- {se:.1e}"),
+                    Err(e) => failures.push(e),
+                }
+            }
         }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

@@ -119,8 +119,8 @@
 mod tests {
     use crate::attn_mrows_tests::tests::{
         assert_pass1, bias, gamma, inputs, noisy_inputs, pool, reference, route_weight_err,
-        run_route, ulp_distance, upload_f16, z_score, Reference, Route, BIAS_SIGMAS, EXP_BASE_ULPS,
-        EXP_ULPS, PAIR_SEEDS, ULP_FLOOR,
+        run_route, ulp_distance, upload_f16, z_score, Against, Case, Reference, Route, BIAS_SIGMAS,
+        EXP_BASE_ULPS, EXP_ULPS, PAIR_SEEDS, ULP_FLOOR,
     };
     use crate::kernel_precision::CoopmatUnit;
     use crate::recorder::{
@@ -716,8 +716,8 @@ mod tests {
         z_sum: f64,
         z_worst: f64,
         cases: f64,
-        errs_flash: Vec<(f64, f64)>,
-        errs_diff: Vec<(f64, f64)>,
+        errs_flash: Vec<Case>,
+        errs_diff: Vec<Case>,
         term_sum: f64,
         biased: Vec<String>,
     }
@@ -792,7 +792,7 @@ mod tests {
         let (mut max_ref, mut max_pair, mut max_ulp) = (0f64, 0f64, 0u64);
         // Per (build, depth), and the per-row pass per depth.
         let mut stats: BTreeMap<(usize, usize), DepthStats> = BTreeMap::new();
-        let mut per_row: BTreeMap<usize, Vec<(f64, f64)>> = BTreeMap::new();
+        let mut per_row: BTreeMap<usize, Vec<Case>> = BTreeMap::new();
         for &(nh, nkv, hd) in SHAPES {
             for &rows in ROWS {
                 for &kv_len in KV_LENS {
@@ -801,7 +801,7 @@ mod tests {
                         let (tag, want, got_p, b_p) = (&c.tag, &c.want, &c.got_p, c.b_p);
                         let xs = (&c.x.0[..], &c.x.1[..], &c.x.2[..]);
                         let got_p64: Vec<f64> = got_p.iter().map(|&x| f64::from(x)).collect();
-                        per_row.entry(kv_len).or_default().push(b_p);
+                        per_row.entry(kv_len).or_default().push((tag.clone(), b_p));
                         let mut sg_out: [Option<Vec<f32>>; 2] = [None, None];
                         for (b, build) in builds.iter().enumerate() {
                             let be = &build.be;
@@ -905,8 +905,9 @@ mod tests {
                             max_pair = max_pair.max(ratio_pair);
                             st.z_worst = st.z_worst.max(z_d.abs());
                             (st.z_sum, st.cases) = (st.z_sum + z_d, st.cases + 1.0);
-                            st.errs_flash.push(b_f);
-                            st.errs_diff.push(b_d);
+                            let case = format!("{} {tag}", run.kernel);
+                            st.errs_flash.push((case.clone(), b_f));
+                            st.errs_diff.push((case, b_d));
                             st.term_sum += t_case;
                         }
                     }
@@ -919,16 +920,18 @@ mod tests {
         );
         assert!(warp_identical > 0, "no warp case ran");
         println!("Warp: bit-identical to Sg on all {warp_identical} cases it ran, plain and _fa");
-        for (kv_len, errs) in &per_row {
-            let (m, se) = pool(errs);
-            println!(
-                "per-row pass, kv {kv_len}, pooled over {} cases: mean error against f64 \
-                 {m:+.3e} +- {se:.1e} (z {:+.2})",
-                errs.len(),
-                m / se
-            );
-        }
         let mut failures = Vec::new();
+        for (kv_len, errs) in &per_row {
+            let what = format!("per-row pass, kv {kv_len}, against f64");
+            match pool(&what, Against::Reference, errs) {
+                Ok((m, se)) => println!(
+                    "{what}, pooled over {} cases: mean error {m:+.3e} +- {se:.1e} (z {:+.2})",
+                    errs.len(),
+                    m / se
+                ),
+                Err(e) => failures.push(e),
+            }
+        }
         let mut asserted = 0usize;
         for (&(b, kv_len), st) in &stats {
             let build = &builds[b];
@@ -938,7 +941,34 @@ mod tests {
                 build.label()
             );
             let z_pooled = st.z_sum / st.cases.sqrt();
-            let (pf, pd) = (pool(&st.errs_flash), pool(&st.errs_diff));
+            if build.fresh && !st.biased.is_empty() {
+                failures.push(format!(
+                    "{}, kv {kv_len}: {} of {} cases are biased against the per-row pass:\n{}",
+                    build.label(),
+                    st.biased.len(),
+                    st.cases,
+                    st.biased.join("\n")
+                ));
+            }
+            let what = format!("{}, kv {kv_len}", build.label());
+            let (pf, pd) = match (
+                pool(
+                    &format!("{what}, flash against f64"),
+                    Against::Reference,
+                    &st.errs_flash,
+                ),
+                pool(
+                    &format!("{what}, flash - per-row"),
+                    Against::PerRow,
+                    &st.errs_diff,
+                ),
+            ) {
+                (Ok(pf), Ok(pd)) => (pf, pd),
+                (pf, pd) => {
+                    failures.extend([pf, pd].into_iter().filter_map(Result::err));
+                    continue;
+                }
+            };
             let term = st.term_sum / st.cases;
             println!(
                 "{}, kv {kv_len}, pooled over {} cases: z(flash - per-row) {z_pooled:+.2} \
@@ -961,15 +991,6 @@ mod tests {
             if !build.fresh {
                 continue;
             }
-            if !st.biased.is_empty() {
-                failures.push(format!(
-                    "{}, kv {kv_len}: {} of {} cases are biased against the per-row pass:\n{}",
-                    build.label(),
-                    st.biased.len(),
-                    st.cases,
-                    st.biased.join("\n")
-                ));
-            }
             if pd.0.abs() > term + BIAS_SIGMAS * pd.1 {
                 failures.push(format!(
                     "{}, kv {kv_len}: |mean(flash - per-row)| {:.3e} is past the accumulate term \
@@ -982,7 +1003,14 @@ mod tests {
             // The twin restarts the accumulator each block, so where the plain build's bias is
             // resolved the twin must read below it ([`bias_gate`]).
             let plain = &stats[&(b - builds.len() / 2, kv_len)];
-            let pp = pool(&plain.errs_flash);
+            let what = format!("{what}, the plain build against f64");
+            let pp = match pool(&what, Against::Reference, &plain.errs_flash) {
+                Ok(pp) => pp,
+                Err(e) => {
+                    failures.push(e);
+                    continue;
+                }
+            };
             match bias_gate(pp, pf) {
                 GateOutcome::Pass(m) => {
                     asserted += 1;
@@ -1022,12 +1050,14 @@ mod tests {
         // unseen: every `_fa` cell must have taken the asserted branch.
         if rounds_one_way(&builds[0].be) {
             let fresh_cells = stats.keys().filter(|(b, _)| builds[*b].fresh).count();
-            assert_eq!(
-                asserted, fresh_cells,
-                "the plain bias was expected on this architecture (CoopmatUnit::Rdna4) and was \
-                 absent in some cell: the driver may not lower to the modelled WMMA accumulate. \
-                 This is not a twin failure; the gate was not asserted there"
-            );
+            if asserted != fresh_cells {
+                failures.push(format!(
+                    "the plain bias was expected on this architecture (CoopmatUnit::Rdna4) and \
+                     was absent in some cell ({asserted} of {fresh_cells} asserted): the driver \
+                     may not lower to the modelled WMMA accumulate. This is not a twin failure; \
+                     the gate was not asserted there"
+                ));
+            }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
@@ -1040,8 +1070,8 @@ mod tests {
     struct SplitCell {
         z_sum: f64,
         cases: f64,
-        errs_flash: Vec<(f64, f64)>,
-        errs_diff: Vec<(f64, f64)>,
+        errs_flash: Vec<Case>,
+        errs_diff: Vec<Case>,
         term_sum: f64,
         ksplit: usize,
     }
@@ -1075,14 +1105,17 @@ mod tests {
             return;
         }
         let mut cells: BTreeMap<(bool, usize, usize), SplitCell> = BTreeMap::new();
-        let mut per_row: BTreeMap<usize, Vec<(f64, f64)>> = BTreeMap::new();
+        let mut per_row: BTreeMap<usize, Vec<Case>> = BTreeMap::new();
         for &(nh, nkv, hd) in SHAPES {
             for &rows in ROWS {
                 for &kv_len in KV_LENS {
                     for &seed in PAIR_SEEDS {
                         let c = noisy_case(&sg[0].2, (rows, kv_len, nh, nkv, hd), seed);
                         let xs = (&c.x.0[..], &c.x.1[..], &c.x.2[..]);
-                        per_row.entry(kv_len).or_default().push(c.b_p);
+                        per_row
+                            .entry(kv_len)
+                            .or_default()
+                            .push((c.tag.clone(), c.b_p));
                         let got_p64: Vec<f64> = c.got_p.iter().map(|&x| f64::from(x)).collect();
                         for (fresh, pinned, be) in &sg {
                             let run = run_flash(be, xs, rows, kv_len, nh, nkv, hd);
@@ -1118,9 +1151,10 @@ mod tests {
                                 .or_default();
                             cell.z_sum += z_score(b_d);
                             cell.cases += 1.0;
+                            let case = format!("{} {}", run.kernel, c.tag);
                             cell.errs_flash
-                                .push(bias(&signed_err(&run.out, &c.want.o), hd));
-                            cell.errs_diff.push(b_d);
+                                .push((case.clone(), bias(&signed_err(&run.out, &c.want.o), hd)));
+                            cell.errs_diff.push((case, b_d));
                             cell.term_sum += signed_mean_term(&run, &c.want, kv_len, true);
                             cell.ksplit = run.ksplit;
                         }
@@ -1129,19 +1163,41 @@ mod tests {
             }
         }
         assert!(!cells.is_empty(), "no case ran");
-        for (kv_len, errs) in &per_row {
-            let (m, se) = pool(errs);
-            println!(
-                "per-row pass, kv {kv_len}, {} cases: mean error against f64 {m:+.3e} +- {se:.1e} \
-                 (z {:+.2})",
-                errs.len(),
-                m / se
-            );
-        }
         let mut failures = Vec::new();
+        for (kv_len, errs) in &per_row {
+            let what = format!("per-row pass, kv {kv_len}, against f64");
+            match pool(&what, Against::Reference, errs) {
+                Ok((m, se)) => println!(
+                    "{what}, {} cases: mean error {m:+.3e} +- {se:.1e} (z {:+.2})",
+                    errs.len(),
+                    m / se
+                ),
+                Err(e) => failures.push(e),
+            }
+        }
         for ((fresh, kv_len, splits), cell) in &cells {
-            let (m, se) = pool(&cell.errs_flash);
-            let (d, d_se) = pool(&cell.errs_diff);
+            let what = format!(
+                "sg{} kv {kv_len} splits {splits}",
+                if *fresh { "_fa" } else { "" }
+            );
+            let ((m, se), (d, d_se)) = match (
+                pool(
+                    &format!("{what}, flash against f64"),
+                    Against::Reference,
+                    &cell.errs_flash,
+                ),
+                pool(
+                    &format!("{what}, flash - per-row"),
+                    Against::PerRow,
+                    &cell.errs_diff,
+                ),
+            ) {
+                (Ok(f), Ok(d)) => (f, d),
+                (f, d) => {
+                    failures.extend([f, d].into_iter().filter_map(Result::err));
+                    continue;
+                }
+            };
             let term = cell.term_sum / cell.cases;
             println!(
                 "sg{} kv {kv_len} splits {splits} (ksplit {}), {} cases: z(flash - per-row) \

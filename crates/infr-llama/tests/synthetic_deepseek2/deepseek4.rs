@@ -880,8 +880,8 @@ fn synthetic_deepseek4_rope_scaling_keys_are_read() {
 /// **Every tier generates on the CPU, and a CSA layer whose indexer cannot rope is refused by
 /// name.** The canonical fixture (ratios 0, 4, 128, 4, 0) generates; `synthetic_deepseek4_llama_cpp.rs`
 /// scores every tier against llama.cpp. An indexer head narrower than the rope tail every head of
-/// a compressed layer rotates would otherwise reach a rope that asserts, so it is refused at the
-/// graph build, naming the first ratio-4 layer.
+/// a compressed layer rotates would otherwise reach a rope that asserts, so the file is refused at
+/// load, naming both keys.
 #[test]
 fn synthetic_deepseek4_csa_layer_generates_unless_its_indexer_cannot_rope() {
     dsv4_generates("ds4-csa", &deepseek4_model());
@@ -900,9 +900,8 @@ fn synthetic_deepseek4_csa_layer_generates_unless_its_indexer_cannot_rope() {
     assert_eq!(
         err,
         format!(
-            "arch=deepseek4 (DeepSeek V4) layer 1 has compress_ratio 4, but the lightning \
-             indexer's attention.indexer.key_length {} is narrower than rope.dimension_count {}, \
-             the tail every head of a compressed layer ropes.",
+            "deepseek4.attention.indexer.key_length = {} is narrower than \
+             deepseek4.rope.dimension_count = {}",
             d.rope_dim / 2,
             d.rope_dim
         )

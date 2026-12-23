@@ -524,6 +524,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A host paging arena that cannot be allocated is an error.** It aborted the
   process.
 - A very large `--max-new` no longer overflows a one-shot reply.
+- **A DeepSeek V3.2 or V4 file's `attention.indexer.key_length` is checked at
+  load**: it must be even and fit the rope width, and the error names both keys.
 - **The MTP draft head refuses a token id with no embedding row** instead of
   stopping the program.
 - **A damaged or unreadable model file is reported where its header is only

@@ -315,6 +315,38 @@ impl ArchCtx<'_> {
         Ok((indexer_n_head, indexer_head_size, indexer_top_k))
     }
 
+    /// Hold the lightning indexer's key width to what its heads carry: even, the indexer cache
+    /// being read as packed pairs, and wide enough for the rope. V3.2's indexer head is
+    /// `[rope | nope]` with a non-rotary part; V4's ropes its `rope_dim` tail, on the layers that
+    /// compress by 4, the ones that run the indexer.
+    pub(super) fn check_indexer_width(
+        &self,
+        indexer_head_size: usize,
+        rope_dim: usize,
+        compress_ratios: &[usize],
+    ) -> Result<()> {
+        let Self {
+            deepseek32,
+            deepseek4,
+            ..
+        } = *self;
+        if !deepseek32 && !deepseek4 {
+            return Ok(());
+        }
+        let key = self.mk("attention.indexer.key_length");
+        let rope_key = self.mk("rope.dimension_count");
+        if !indexer_head_size.is_multiple_of(2) {
+            bail!("{key} = {indexer_head_size} must be even");
+        }
+        if deepseek32 && indexer_head_size <= rope_dim {
+            bail!("{key} = {indexer_head_size} must exceed {rope_key} = {rope_dim}");
+        }
+        if deepseek4 && compress_ratios.contains(&4) && indexer_head_size < rope_dim {
+            bail!("{key} = {indexer_head_size} is narrower than {rope_key} = {rope_dim}");
+        }
+        Ok(())
+    }
+
     /// `{arch}.{k}` as one value per layer, or `None` when the file omits it.
     fn clamp_arr(&self, k: &str, n_layer_all: usize, n_layer: usize) -> Result<Option<Vec<f32>>> {
         let g = self.g;

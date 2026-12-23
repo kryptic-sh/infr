@@ -777,6 +777,7 @@ impl Config {
             rope_dim,
             rope_theta,
         )?;
+        cx.check_indexer_width(indexer_head_size, rope_dim, &compress_ratios)?;
         cx.check_head_rows(n_head, head_dim, head_dim_swa)?;
         let (final_softcap, n_embd_per_layer, n_layer_kv_from_start) = cx.gemma4_keys(n_layer)?;
         let eos = meta_u32(g, "tokenizer.ggml.eos_token_id")?.unwrap_or(2);

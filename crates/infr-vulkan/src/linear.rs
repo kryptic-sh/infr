@@ -32,7 +32,7 @@ use super::VulkanBackend;
 pub fn native_id_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // Delegate to the SPIR-V source of truth so the recorder's `is_some()` gate and its
     // `native_id_build_spv().expect()` load can never disagree — a name-table-only dtype used to be
-    // a mid-inference panic (see AUDIT #1). The name is `build_spv`'s first tuple field.
+    // a mid-inference panic. The name is `build_spv`'s first tuple field.
     crate::kernels::native_id_build_spv(dtype).map(|(name, _)| name)
 }
 
@@ -40,7 +40,7 @@ pub fn native_id_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_idm_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // Delegate to the SPIR-V source of truth so the gate and the loaded shader can never drift
-    // (see AUDIT #1 and [`native_id_kernel_name`]).
+    // (see [`native_id_kernel_name`]).
     crate::kernels::native_idm_build_spv(dtype).map(|(name, _)| name)
 }
 
@@ -391,7 +391,7 @@ mod tests {
         // Derive the iteration set from `NATIVE_DENSE_DTYPES` (the SINGLE SOURCE behind
         // `native_dense_supported`) plus the two float-bank forms — a newly dense-supported dtype is
         // now covered here automatically, it can't escape the guard by being absent from a
-        // hand-written list (AUDIT #7).
+        // hand-written list.
         let all = NATIVE_DENSE_DTYPES
             .iter()
             .copied()
@@ -437,8 +437,8 @@ mod tests {
                 // return None), correctly excluded from native_dense_dtypes.
                 | Iq4Xs | Tq1_0 | Tq2_0 | Ptq1_0 | Q2_0 | Pq2_0 | Q1_0 | Pq1_0 | Mxfp4 | Nvfp4
                 // Exl3 (ExLlamaV3 trellis tiles): the runner dequantizes it to a dense f16 weight
-                // on the host at load (plan 31 S7d-1), so it never reaches Vulkan as Exl3 and no
-                // gate takes it until the trellis kernels land (S7d-2).
+                // on the host at load, so it never reaches Vulkan as Exl3 and no
+                // gate takes it until the trellis kernels land.
                 | I2S | Exl3 | Turbo2 | Turbo3 | Turbo4 => {}
             }
         }
@@ -446,7 +446,7 @@ mod tests {
         assert_eq!(ALL_DTYPES.len(), 38);
     }
 
-    /// AUDIT #1 drift guard: for EVERY `DType`, each `*_kernel_name` gate the recorder tests with
+    /// Drift guard: for EVERY `DType`, each `*_kernel_name` gate the recorder tests with
     /// `is_some()` returns EXACTLY the name its `*_build_spv` twin loads with `expect()`. The
     /// delegation makes this true by construction; the test pins it so a future edit that re-forks
     /// the tables (or a paged twin that goes out of sync) fails in CI, not mid-inference. Pure

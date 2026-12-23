@@ -208,9 +208,8 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   live and of the per-row f32 GEMV where it is not. Default: off on every
   device. Where int8 arms run, only those Linears move to f32, and gemma-3
   measured further from the CPU reference with that mix than all-int8; where
-  none run, the plain tile passes the S7 whole-model shadow gate but still
-  reopens gemma-3's pre-plan-23 `FloatNoCoopmat` `TABLE` row until S9 retires
-  `TABLE`; the per-row GEMV meets that row
+  none run, the plain tile passes the whole-model shadow gate but still reopens
+  gemma-3's `FloatNoCoopmat` `TABLE` row; the per-row GEMV meets that row
   ([`testing/gpu-tolerance.md`](testing/gpu-tolerance.md), "Mixing f32 and int8
   prefill Linears" and "The fp32 K-quant prefill GEMM in the float runs"). Set,
   it still leaves a shape to the kernels it ran without it when the device's

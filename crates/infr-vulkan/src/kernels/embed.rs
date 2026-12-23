@@ -8,7 +8,7 @@ use super::*;
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn embed_gather_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // Delegate to the SPIR-V source of truth so the gate and the loaded shader can never drift
-    // (a name-table-only dtype was a mid-inference `expect()` panic; see AUDIT #1).
+    // (a name-table-only dtype was a mid-inference `expect()` panic).
     embed_gather_spv(dtype).map(|(name, _)| name)
 }
 

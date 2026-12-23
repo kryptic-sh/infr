@@ -1,15 +1,15 @@
-//! B7 slices 3a/3b — BITWISE parity of the decode-only split-K pass 1 family (`attn_decode.comp`)
+//! BITWISE parity of the decode-only split-K pass 1 family (`attn_decode.comp`)
 //! with the general `attn_partial` builds it specializes.
 //!
 //! Every member of the family is `attn_partial_bda`'s matching arm with the other arms deleted:
-//! `attn_decode` is the hd=128 f16 causal arm (slice 3a, 120 → 96 VGPRs and 5120 → 3072 B LDS), and
-//! slice 3b adds `-DSWA -DRING` (sliding-window layers and the ring cache they allocate) and
+//! `attn_decode` is the hd=128 f16 causal arm (120 → 96 VGPRs and 5120 → 3072 B LDS), and
+//! the family adds `-DSWA -DRING` (sliding-window layers and the ring cache they allocate) and
 //! `-DDHD4=64/128` (hd 256 / 512) as further build-time specializations — all twelve measured at
 //! the same 96 VGPRs / 3072 B LDS, zero spills.
 //!
 //! Nothing about the arithmetic changes — same key→lane mapping, same software pipeline, same PLAIN
 //! `subgroupAdd` — so the output must be identical to the LAST BIT, and this file asserts exactly
-//! that: `f32::to_bits()`, no tolerance. Bit-identity is what makes the slices safe to ship without
+//! that: `f32::to_bits()`, no tolerance. Bit-identity is what makes them safe to ship without
 //! re-blessing a single golden.
 //!
 //! The failure mode being guarded is SILENT: a wrong ring row, a dropped key or a mis-derived
@@ -83,8 +83,8 @@ struct Shape {
 }
 
 const SHAPES: &[Shape] = &[
-    // ── hd 128, full causal (slice 3a's table, unchanged) ────────────────────────────────────
-    // The B7 decode shape, scaled down: GQA g=8, four full chunks.
+    // ── hd 128, full causal ────────────────────────────────────
+    // The decode shape, scaled down: GQA g=8, four full chunks.
     Shape {
         kv_len: 2048,
         nh: 32,
@@ -248,7 +248,7 @@ const SHAPES: &[Shape] = &[
         cap_elems: false,
         label: "hd128 gqa2 kv16416 c64 past-16k",
     },
-    // ── hd 128, sliding window (slice 3b, `-DSWA -DRING`) ────────────────────────────────────
+    // ── hd 128, sliding window (`-DSWA -DRING`) ────────────────────────────────────
     // THE ring case: a 1024-row ring four wraps deep. Every attended position j in
     // [kv_len-512, kv_len) maps to row j % 1024, and three quarters of the cache's rows hold data
     // that must NOT be read. Getting this wrong is silent garbage, so it is the shape the

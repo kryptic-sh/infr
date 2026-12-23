@@ -474,7 +474,7 @@ fn w_base_composes_with_arena_offset() {
     println!("ok: w_base composes with a non-zero arena offset");
 }
 
-// ─── int8 dp4a (MMV) family — slice A2 ─────────────────────────────────────────────────────────
+// ─── int8 dp4a (MMV) family ─────────────────────────────────────────────────────────
 // Same resident-vs-streamed bitwise contract as the dequant GEMVs above, with one extra input
 // stage: the activation is pre-quantized ONCE by quant_q8 (qa/dact/sact) and both legs read the
 // SAME quantized buffers, so any difference is the weight path, never the activation path.
@@ -758,7 +758,7 @@ fn mmv_mw_matches_resident() {
     }
 }
 
-// ─── tiled dp4a expert GEMM (MMQ) family — slice A3 ────────────────────────────────────────────
+// ─── tiled dp4a expert GEMM (MMQ) family ────────────────────────────────────────────
 // Dense (non-EXPERT_GRID) parity per dtype. The `_xp*` EXPERT_GRID streamed twins are covered by
 // composition: streamed-xp differs from resident-xp ONLY in the wb_rb() weight source (proven here
 // per dtype) and from streamed-dense ONLY in the EXPERT_GRID row/stride logic (proven by the
@@ -846,7 +846,7 @@ fn mmq_dense_matches_resident() {
     }
 }
 
-// ─── id-indexed resident expert family — slice A4 ──────────────────────────────────────────────
+// ─── id-indexed resident expert family ──────────────────────────────────────────────
 // The load-bearing difference from the earlier sections: the STREAMED build REPURPOSES `stride`
 // as the per-expert BYTE stride applied on the 64-bit pointer (`w_addr = arena + u64(ids[slot]) *
 // u64(stride_bytes)`), replacing the resident u32 element-space multiply that wraps past 2^32
@@ -1117,7 +1117,7 @@ fn mmv_id_q4k_matches_resident() {
     println!("ok: mmv_id_q4k");
 }
 
-// ─── float-weight linear family — slice A4 ─────────────────────────────────────────────────────
+// ─── float-weight linear family ─────────────────────────────────────────────────────
 // These kernels read TYPED weight arrays (float16_t / float / vec4), so their STREAMED arms use
 // typed buffer_references instead of the uint-word NW() seam — parity across each type proves the
 // typed pointer reads decode identically to the bound-SSBO loads.
@@ -1243,7 +1243,7 @@ fn fma_gemm_matches_resident() {
     }
 }
 
-// ─── token-embedding gather family — slice A5 ──────────────────────────────────────────────────
+// ─── token-embedding gather family ──────────────────────────────────────────────────
 // Op::EmbedGather's signature (table + ids -> dst, gathering NON-CONTIGUOUS rows rather than
 // computing a dot product) doesn't fit run_case's weight/x/y shape, so this is a bespoke runner —
 // same resident-vs-streamed-at-two-offsets double-leg shape as run_case, mirroring the id-family
@@ -1480,7 +1480,7 @@ fn gather_i32_zeroes_an_out_of_range_id() {
 }
 
 // ─── model-specific float-weight kernels — qwen35 conv1d + gemma4 E2B ─────────────────────────
-// Same typed buffer_reference seam as the float-weight linear family (slice A4); these are
+// Same typed buffer_reference seam as the float-weight linear family; these are
 // per-model fused kernels rather than a generic GEMV shape (conv1d_silu needs a bespoke runner
 // for its stateful third input; e2b_gate fits `run_case_offset_invariant`).
 
@@ -1690,7 +1690,7 @@ fn e2b_gate_offset_invariant() {
     println!("ok: {}", c.name);
 }
 
-// ─── coopmat projection GEMM (native_gemm_f16 / native_gemm_warp_f16) — this slice ───
+// ─── coopmat projection GEMM (native_gemm_f16 / native_gemm_warp_f16) ───
 // f16 weight parity: proves the resident/streamed seam for the (sole) production arm.
 
 #[test]
@@ -1763,7 +1763,7 @@ fn gemm_proj_matches_resident() {
     println!("ok: {}", c.name);
 }
 
-// ─── int8-coopmat Q8_0 prefill GEMM (native_gemm_i8cm_q8_0) — this slice ───────────────────────
+// ─── int8-coopmat Q8_0 prefill GEMM (native_gemm_i8cm_q8_0) ───────────────────────
 // Measurement kernel, gated behind `gemm.i8_coopmat_q8` + `caps.i8_coopmat()` (16x16x16 int8 WMMA —
 // DETECTION ONLY at the Capabilities level, per its doc). The opt-in alone is a no-op on
 // hardware/driver that doesn't detect the config: the adapter never routes here, so dispatching the
@@ -1863,7 +1863,7 @@ fn i8cm_matches_resident() {
     println!("ok: {}", c.name);
 }
 
-// ─── load-time Q8_0->E4M3 repack (repack_q8_to_f8) — this slice ───────────────────────────────
+// ─── load-time Q8_0->E4M3 repack (repack_q8_to_f8) ───────────────────────────────
 // Not a GEMV/GEMM: the kernel's whole job IS the output, so parity here means the two OUTPUT byte
 // buffers (resident-read repack vs streamed-read repack) must be byte-identical — there is no
 // separate "real answer" to check either against, only that both legs decode the SAME Q8_0 source
@@ -1940,11 +1940,11 @@ fn repack_matches_resident() {
     println!("ok: repack_q8_to_f8 streamed");
 }
 
-// ─── fused-residual family (this slice): native/mmv/mmv_mrow `-DUSE_RES` streamed twins ───────
+// ─── fused-residual family: native/mmv/mmv_mrow `-DUSE_RES` streamed twins ───────
 // The decode Linear+Add fusion (`linear_add_native` / `linear_add_mmv` / `linear_mmv_mrow` with
 // `Some(residual)`) dispatches resident weights today — the fused-add peephole filters streamed
-// weights OUT before this path is ever reached (the adapter's `unfuse_streamed_adds`). This slice
-// adds the matching `_res_streamed` SPIR-V + Rust plumbing so the resident-BDA endgame (deleting
+// weights OUT before this path is ever reached (the adapter's `unfuse_streamed_adds`). The tests here
+// cover the matching `_res_streamed` SPIR-V + Rust plumbing, so the resident-BDA endgame (deleting
 // every bound-SSBO weight path) has a residual twin ready when that filter is eventually lifted.
 // Same bitwise contract as the rest of this file (offset 0 AND a non-zero offset with a garbage
 // prefix), with a non-trivial MIXED-SIGN residual buffer so a dropped or zeroed residual add shows
@@ -2481,7 +2481,7 @@ fn resident_bda_bound_subrange_bind() {
     println!("ok: resident-BDA sub-range descriptor bind (rmsnorm gamma at non-zero offset)");
 }
 
-// ─── resident-BDA routing proof — MoE expert-grid path (slice A6b-3) ──────────────────────────
+// ─── resident-BDA routing proof — MoE expert-grid path ──────────────────────────
 // Same intent as `resident_bda_linear_route_dispatches_streamed` above, extended to the MoE
 // expert-grid families: proves `linear_native_id_multi`/`linear_mmv_id_multi_q4k`/
 // `matmul_mmq_experts` fork to their `_streamed` twins when the weight is arena-allocated. Each
@@ -2664,7 +2664,7 @@ struct MmqVariant {
     rows_param: usize,
 }
 
-// ─── resident-BDA routing proof — batched MoE expert GEMM (slice A6b-3) ───────────────────────
+// ─── resident-BDA routing proof — batched MoE expert GEMM ───────────────────────
 // `matmul_mmq_experts`'s EXPERT_GRID tile selection picks one of four kernels
 // (`_xp`/`_xp32`/`_xp128`/`_xp32w`); all four get exercised below (n_expert=4, n_used=n_expert so
 // `avg_rows` reads directly as `rows_param`) to prove the resident→streamed fork holds across the

@@ -1,4 +1,4 @@
-//! The four per-route int8 switches of plan 10's S13k — `gemm.mmq`, `mmv_mrow.enabled`,
+//! The four per-route int8 switches — `gemm.mmq`, `mmv_mrow.enabled`,
 //! `moe.int8_experts` and `mmv_decode.enabled` — on a real device: a route's default pipeline is
 //! exactly the one it builds with the parameter spelled out as `true`, and each switch off takes
 //! that route's kernels away (the fallback the parameter's doc names).

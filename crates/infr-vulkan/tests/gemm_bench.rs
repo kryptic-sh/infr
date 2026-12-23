@@ -1010,7 +1010,7 @@ fn decode_attn_variants_bench() {
     });
 }
 
-/// DiffusionGemma slice 6: probe how much of `matmul_mmq_experts`'s cost at DG's shapes is
+/// DiffusionGemma: probe how much of `matmul_mmq_experts`'s cost at DG's shapes is
 /// GENUINE compute vs the fixed worst-case grid (`rows` bound = canvas tokens = 256, so
 /// `gx = ceil(rows/64)*(n/64)` is the SAME regardless of the real per-expert counts — early-exit
 /// workgroups are supposed to be nearly free per docs/perf/playbook.md's class-4 precedent). Varies ONLY

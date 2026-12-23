@@ -1,4 +1,4 @@
-// DiffusionGemma perf slice 3 (docs/models/diffusion-gemma.md): validates the fused GPU entropy-bound
+// DiffusionGemma (docs/models/diffusion-gemma.md): validates the fused GPU entropy-bound
 // sampler reduction (`dg_eb_sample.comp`, `Op::EbSample`'s lowering) against a host reference
 // that's a straight port of `infr_core::sampling::eb_sample_row` — same math, same
 // iteration order — so a divergence here means the GPU kernel, not the host sampler, is wrong.
@@ -196,7 +196,7 @@ fn dg_eb_sample_matches_host_reference() {
     run_case(&be, 5, 1000, 1.0, 1);
     run_case(&be, 3, 777, 0.5, 2);
     run_case(&be, 8, 2049, 2.0, 3);
-    // Production-scale shape: diffusiongemma's real canvas/vocab (262144) — the case this slice
+    // Production-scale shape: diffusiongemma's real canvas/vocab (262144) — the case the kernel
     // exists for. Peaked logits (see `peaked_logits`'s doc) — this sampler's real operating
     // regime — keep the CDF crossing well-conditioned at this width. Fewer rows to keep it fast.
     run_case_peaked(&be, 4, 262144, 1.3, 4);

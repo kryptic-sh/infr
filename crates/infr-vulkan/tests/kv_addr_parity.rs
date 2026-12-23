@@ -329,7 +329,7 @@ fn kv_isa_probe() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
-// #74 slice 2 — flash-decoding split-K (`attn_partial`) bound-vs-pointer parity.
+// #74 — flash-decoding split-K (`attn_partial`) bound-vs-pointer parity.
 //
 // The split-K partial pass (`attn_kv_split`) reads K/V as `f16vec4` (or planar-Q8 words). The
 // `-DKV_BDA` twin (`attn_kv_split_at`) must read BIT-IDENTICALLY through `k_addr`/`v_addr`: the
@@ -872,7 +872,7 @@ fn attn_partial_isa_probe() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
-// #74 slice 3 — KV STORE kernels (write the DEST cache by device address) and DEQUANT READERS
+// #74 — KV STORE kernels (write the DEST cache by device address) and DEQUANT READERS
 // (read the SOURCE cache by device address) bound-vs-pointer + offset-invariance.
 //
 // The store/dequant `-DKV_BDA` twins must produce BYTE-IDENTICAL cache/output bytes to the bound
@@ -941,8 +941,8 @@ fn store_legs(
     (leg(0, false), leg(0, true), leg(OFF, true))
 }
 
-// ── Slice-5 BDA-only kernels ──────────────────────────────────────────────────────────────────
-// store_q8/quant_kv/store_kv_dense/dequant_q8_f16/dequant_kv_f16 went BDA-only in slice 5 (the bound
+// ── BDA-only kernels ─────────────────────────────────────────────────────────────────────────
+// store_q8/quant_kv/store_kv_dense/dequant_q8_f16/dequant_kv_f16 went BDA-only (the bound
 // twin AND the explicit-address `_at` method were deleted; the base method now reads the KV cache's
 // own `device_addr()`). With no explicit-address entry point the parity test can't park data behind a
 // byte prefix and pass base+prefix; instead it proves BASE-INVARIANCE: the SAME store/read run into

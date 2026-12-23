@@ -6,8 +6,8 @@
 //! with a zero min.
 //!
 //! Q4_0, Q8_0, Q4_K and Q6_K through the int8 coopmat GEMM's RDNA3 builds, and Q4_K and Q6_K
-//! through the packed-int8-dot one, are held to their bound by `kernel_precision`'s int8 cases
-//! (plan 23 S5e); here those formats keep only what those cases do not check: the two tiles
+//! through the packed-int8-dot one, are held to their bound by `kernel_precision`'s int8 cases;
+//! here those formats keep only what those cases do not check: the two tiles
 //! agreeing bit for bit, and no store past the last real row. A device taking the RDNA4
 //! (`_gfx12`) builds, which those cases skip, keeps the decomposition for every format.
 //!

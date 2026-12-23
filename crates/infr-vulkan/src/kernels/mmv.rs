@@ -9,7 +9,7 @@ use super::*;
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_mmv_kernel_name(dtype: infr_core::DType, res: bool) -> Option<&'static str> {
     // Delegate to the SPIR-V source of truth so the name gate and the loaded shader can never
-    // drift apart (a name-table-only dtype was a mid-inference `expect()` panic; see AUDIT #1).
+    // drift apart (a name-table-only dtype was a mid-inference `expect()` panic).
     native_mmv_spv(dtype, res).map(|(name, _)| name)
 }
 
@@ -25,7 +25,7 @@ pub fn native_mmv_mw_kernel_name(
     warps: u32,
     sg16: bool,
 ) -> Option<&'static str> {
-    // Delegate to the SPIR-V source of truth so gate and shader can never drift (AUDIT #1).
+    // Delegate to the SPIR-V source of truth so gate and shader can never drift.
     native_mmv_mw_spv(dtype, res, warps, sg16).map(|(name, _)| name)
 }
 
@@ -35,7 +35,7 @@ pub fn native_mmv_mw_kernel_name(
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_mmv_mrow_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // The plain (o4=false, m4=false, res=false) build IS this table's entry; delegate to the
-    // SPIR-V source of truth so the availability gate can never drift from the shader (AUDIT #1).
+    // SPIR-V source of truth so the availability gate can never drift from the shader.
     native_mmv_mrow_variant_spv(dtype, false, false, false).map(|(name, _)| name)
 }
 
@@ -45,7 +45,7 @@ pub fn native_mmv_mrow_kernel_name(dtype: infr_core::DType) -> Option<&'static s
 /// the SPIR-V lives in [`native_mmv_mrow_m16_spv`]. `None` = format not covered (same coverage as
 /// [`native_mmv_mrow_kernel_name`]; those shapes stay on the split-K GEMM tile).
 pub fn native_mmv_mrow_m16_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
-    // Delegate to the SPIR-V source of truth so gate and shader can never drift (AUDIT #1).
+    // Delegate to the SPIR-V source of truth so gate and shader can never drift.
     native_mmv_mrow_m16_spv(dtype).map(|(name, _)| name)
 }
 

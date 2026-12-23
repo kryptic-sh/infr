@@ -1,6 +1,6 @@
 //! Host-reference parity for the LEGACY 32-block int8 dp4a GEMV arms — Q5_0, Q4_1, Q5_1, IQ4_NL
 //! (`native_mmv_mrow.comp`'s `FMT_Q5_0`/`FMT_Q4_1`/… `wdec`s). Q8_0 and Q4_0 are held to their
-//! bound by `kernel_precision`'s `int8_mmv` cases (plan 23 S5e), at both block parities. The one
+//! bound by `kernel_precision`'s `int8_mmv` cases, at both block parities. The one
 //! Q8_0 test here, `mmv_mrow_chunked_rows_match_host_reference_and_separate_calls`, covers the
 //! chunked row ranges of `Recorder::linear_mmv_mrow_chunked_at`, not the weight decode.
 //!

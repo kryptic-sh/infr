@@ -89,7 +89,7 @@ fn every_fixture_has_a_tested_value() {
         bad.is_empty(),
         "fixtures without `tested = \"maintainer\" | \"contributor\" | \"no\"`: {bad:?}"
     );
-    // The untested classes plan 20 §3.3 names move to the reference values.
+    // The untested classes move to the reference values.
     for id in [
         "unknown",
         "intel-arc-a770-anv",

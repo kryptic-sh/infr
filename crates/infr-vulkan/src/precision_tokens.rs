@@ -1,5 +1,5 @@
 //! The precision-bearing tokens of each built kernel's source, stored as text and checked against
-//! a recomputation (plan 23, S5c), test-only.
+//! a recomputation, test-only.
 //!
 //! Each stem's source is preprocessed by `glslc -E` under the flags it is built with (see
 //! [`crate::shader_scan`]), so a macro, an `#if` arm or an `#include` that changes a type is seen

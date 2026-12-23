@@ -1,5 +1,5 @@
-//! The GPU int8 activation quantizers against their host emulation (`infr_core::emulate`, plan
-//! 23 S3a): `quant_q8` (plain, outlier `-DHI`, two-code `-DLO`) and `quant_q8_row`, on rows built
+//! The GPU int8 activation quantizers against their host emulation (`infr_core::emulate`):
+//! `quant_q8` (plain, outlier `-DHI`, two-code `-DLO`) and `quant_q8_row`, on rows built
 //! to reach every branch: ties at half a step, an all-zero block, an outlier past the ratio and
 //! one exactly at it, two lanes tied for the largest, a lone nonzero element, a scale f16 stores
 //! as a subnormal and one it flushes to zero, a split whose scale `f16_read_ceil` puts on the

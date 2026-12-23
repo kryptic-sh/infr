@@ -1,5 +1,5 @@
 //! Timing for the final-logit tail kernels (softcap, two-stage argmax). Their accuracy is the
-//! per-kernel harness's (`kernel_precision`'s `softcap` and `argmax` families, plan 23 S5g).
+//! per-kernel harness's (`kernel_precision`'s `softcap` and `argmax` families).
 //! Run: cargo test -p infr-vulkan --release --test logits_tail -- --ignored --nocapture
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_vulkan::VulkanBackend;

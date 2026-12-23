@@ -939,7 +939,7 @@ fn check_f32_weight_on_a_standalone_route(ops: &RouterOps) {
     assert_eq!(flagged, vec![("route_on_q4k", Some(DType::Q4K))], "{r}");
 }
 
-/// Plan 23 S5i through `PrecisionLog` + real `precision_table::TABLE` stems:
+/// Through `PrecisionLog` + real `precision_table::TABLE` stems:
 /// - An int8-expert phase (`Op::MoeFfn` experts + `Op::MoeRoute` / `Part::Router`) with an
 ///   f32 router (`native_gemv_f32_v4`, `native_gemv_f32_mo`) is NOT mixed.
 /// - A dense f32 `Op::Linear` running the exact same `native_gemv_f32_v4` kernel in an int8 phase

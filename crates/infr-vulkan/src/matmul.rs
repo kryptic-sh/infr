@@ -21,7 +21,7 @@ static MATMUL_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn matmul_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_ab_f32.spv"));
-    // Reuse the shared byte→word decode instead of re-inlining it (AUDIT #6).
+    // Reuse the shared byte→word decode instead of re-inlining it.
     MATMUL_SPV.get_or_init(|| crate::kernels::spv_words(BYTES))
 }
 
@@ -29,7 +29,7 @@ fn matmul_spv() -> &'static [u32] {
 
 const WG: u32 = 16;
 
-/// Checked shape arithmetic for [`VulkanBackend::matmul_f32`] (AUDIT #4). Returns
+/// Checked shape arithmetic for [`VulkanBackend::matmul_f32`]. Returns
 /// `(mk, kn, mn4, m32, n32, k32)` — the A/B element counts, the C byte length, and the u32 push /
 /// grid dims — or an `Err` for any `usize` product overflow or `usize→u32` truncation, so a large-
 /// but-plausible shape fails loudly instead of wrapping into an undersized alloc or a truncated
@@ -161,7 +161,7 @@ impl VulkanBackend {
         k: usize,
         n: usize,
     ) -> Result<Vec<f32>> {
-        // Checked shape arithmetic (AUDIT #4): a large-but-plausible shape must Err, not wrap
+        // Checked shape arithmetic: a large-but-plausible shape must Err, not wrap
         // silently into an undersized alloc / truncated grid. `mn4` is the C byte length.
         let (mk, kn, mn4, m32, n32, k32) = checked_matmul_shape(m, k, n)?;
         assert_eq!(a.len(), mk, "A must have m×k = {mk} elements");
@@ -210,7 +210,7 @@ impl VulkanBackend {
         let desc_set = self.matmul_descriptor_set(&mut tr, ds_layout, [vk_a, vk_b, vk_c])?;
 
         // ── push constant bytes (M, N, K as little-endian u32) ────────────────
-        // to_le_bytes matches the GPU-side little-endian u32 contract (AUDIT #5).
+        // to_le_bytes matches the GPU-side little-endian u32 contract.
         let push_bytes: [u8; 12] = {
             let mut b = [0u8; 12];
             b[0..4].copy_from_slice(&m32.to_le_bytes());
@@ -477,7 +477,7 @@ impl VulkanBackend {
 mod tests {
     use super::checked_matmul_shape;
 
-    /// AUDIT #4: valid shapes resolve; overflowing products and u32-truncating dims Err instead of
+    /// Valid shapes resolve; overflowing products and u32-truncating dims Err instead of
     /// wrapping silently. Pure arithmetic — no GPU.
     #[test]
     fn checked_matmul_shape_guards_overflow() {

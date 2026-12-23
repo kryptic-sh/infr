@@ -1,4 +1,4 @@
-//! Multi-GPU Slice 0 — foundation gates + the interconnect decision spike.
+//! Multi-GPU foundation gates + the interconnect decision spike.
 //!
 //! Two tests, both hardware-gated (need ≥2 Vulkan devices; skip cleanly otherwise):
 //!
@@ -217,7 +217,7 @@ fn interconnect_probe() {
     eprintln!("\n[interconnect] done — see numbers above for the tensor/expert-parallel decision");
 }
 
-/// Slice-1 baseline numbers this P2P slice is measured against (Slice-0 `interconnect_probe`,
+/// The host-bounce baseline the P2P path is measured against (`interconnect_probe`,
 /// RX 7900 XTX ↔ 9950X3D iGPU): effective host-bounce cross-device throughput and per-hop latency.
 const HOST_BOUNCE_GBS: f64 = 3.82;
 const HOST_BOUNCE_HOP_US: f64 = 33.0;
@@ -389,7 +389,7 @@ fn p2p_external_memory_probe() {
         );
     }
     eprintln!(
-        "  baseline (Slice 0, host-bounce): {HOST_BOUNCE_GBS:.2} GB/s effective, \
+        "  baseline (host-bounce): {HOST_BOUNCE_GBS:.2} GB/s effective, \
          ~{HOST_BOUNCE_HOP_US:.0} µs/hop"
     );
 

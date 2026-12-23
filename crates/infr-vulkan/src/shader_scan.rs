@@ -1,5 +1,5 @@
-//! A scan of the GLSL each built kernel is compiled from, for what it multiplies on (plan 23
-//! S5b), test-only.
+//! A scan of the GLSL each built kernel is compiled from, for what it multiplies on,
+//! test-only.
 //!
 //! The source is preprocessed by `glslc -E` with the flags the build script compiles that stem with
 //! (`BUILT_ARGS`, from `glslc_args` there), so the defines, `#if` arithmetic, macros and

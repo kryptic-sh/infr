@@ -147,14 +147,14 @@ const ATTN_FLASH_PARTIAL_DEQ_Q5_1_BM32_SPV_BYTES: &[u8] = include_bytes!(concat!
     env!("OUT_DIR"),
     "/attn_flash_partial_deq_q5_1_bm32.spv"
 ));
-// Plan 27 S1: loop-carried O, rescale through a per-subgroup scratch (no Os slab).
+// Loop-carried O, rescale through a per-subgroup scratch (no Os slab).
 const ATTN_FLASH_OWN_SPV_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own.spv"));
 const ATTN_FLASH_OWN_BM32_SPV_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own_bm32.spv"));
 const ATTN_FLASH_OWN_BM16_SPV_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own_bm16.spv"));
-// Plan 27 S5: the GQA fold (a tile row is a (token, query head) pair) over the accumulator-O
+// The GQA fold (a tile row is a (token, query head) pair) over the accumulator-O
 // build; off by default behind `attn_flash.gqa_fold`.
 const ATTN_FLASH_OWN_FOLD_SPV_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own_fold.spv"));
@@ -284,7 +284,7 @@ pub fn attn_flash_partial_deq_spv(
     };
     Some((name, spv))
 }
-/// Plan 27 S1: the warp flash partial with O in loop-carried accumulators (`attn_flash.row_own`).
+/// The warp flash partial with O in loop-carried accumulators (`attn_flash.row_own`).
 /// Same arithmetic and split boundaries as [`attn_flash_warp_spv`], so the output is
 /// bit-identical; it holds no `Os` slab. `bm` picks the 16-, 32- or 64-row build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -305,7 +305,7 @@ pub fn attn_flash_own_spv(bm: u32) -> (&'static str, &'static [u32]) {
     };
     (name, spv)
 }
-/// Plan 27 S5: the GQA-folded flash prefill (a tile row is a (token, query head) pair), selected
+/// The GQA-folded flash prefill (a tile row is a (token, query head) pair), selected
 /// by `attn_flash.gqa_fold`. Same kernel and split layout as [`attn_flash_own_spv`]; `bm` picks
 /// the 16-, 32- or 64-row build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -665,7 +665,7 @@ pub fn attn_decode_gqa_heads(
 
 /// The G=4 threshold of the built-in decode ladder, in multiples of `device.llc_bytes`. The
 /// 9060 XT's Qwen3-8B measurement is the deepest cell there at four caches' worth of K/V a
-/// layer, and four heads a workgroup wins it (plan 26 S2; `docs/perf/vulkan-long-context.md`).
+/// layer, and four heads a workgroup wins it (`docs/perf/vulkan-long-context.md`).
 pub const DECODE_GQA_G4_AT_LLC: u64 = 4;
 
 /// The built-in ladder `attn_split.decode_gqa_heads = auto` runs: one query head a workgroup

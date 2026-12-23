@@ -1,4 +1,4 @@
-//! PROBE (docs/backlog.md B7, slice 1) — LDS-staged **K-tile** decode attention pass 1.
+//! PROBE (docs/backlog.md, B7) — LDS-staged **K-tile** decode attention pass 1.
 //!
 //! `attn_partial.comp` gives each 32-lane wave ONE key and reduces that key's 128-dim dot with a
 //! cross-lane `subgroupAdd`; that reduction ALU scales with keys x heads and is 59% of decode GPU
@@ -137,7 +137,7 @@ fn shapes(integrated: bool) -> Vec<Shape> {
         ];
     }
     vec![
-        // The B7 decode shape, scaled down: GQA g=8, several full chunks.
+        // The decode shape, scaled down: GQA g=8, several full chunks.
         Shape {
             kv_len: 2048,
             nh: 32,

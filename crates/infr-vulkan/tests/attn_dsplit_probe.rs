@@ -1,9 +1,9 @@
-//! PROBE (docs/backlog.md B7, slice 2) — decode attention pass 1 at a PARAMETERIZED subgroup
+//! PROBE (docs/backlog.md, B7) — decode attention pass 1 at a PARAMETERIZED subgroup
 //! reduction width.
 //!
 //! `attn_partial.comp`'s hd==128 QK loop has all 32 lanes of a wave cooperate on ONE key's 128-dim
 //! dot, reduced by a full `subgroupAdd`: reduction width 32, exactly one key in flight per wave.
-//! Slice 1's LDS K-tile probe was the opposite extreme (width 1, a whole dot per thread, no
+//! The LDS K-tile probe (`attn_ktile_probe.rs`) was the opposite extreme (width 1, a whole dot per thread, no
 //! cross-lane op) and lost 2.7x. llama.cpp runs this shape (hsk=hsv=128, n_rows=1, f16 KV) on RDNA3
 //! at width 8 — `get_fa_tuning_params_scalar`'s `d_split = min(min(subgroup_size, 8), D_lsb/4)`.
 //! `attn_partial_dsplit.comp` makes the width a build-time constant so the middle ground neither
@@ -99,7 +99,7 @@ fn shapes(integrated: bool) -> Vec<Shape> {
         ];
     }
     vec![
-        // The B7 decode shape, scaled down: GQA g=8, several full chunks.
+        // The decode shape, scaled down: GQA g=8, several full chunks.
         Shape {
             kv_len: 2048,
             nh: 32,

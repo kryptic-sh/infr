@@ -48,7 +48,7 @@ const ROWS: &[usize] = &[SMALL_M, SMALL_M + 1, SMALL_M + 2, 31, 32, 33, 64, 65];
 /// precision bound. The arm rounds both GEMMs' activations to int8 per 32-element block, which
 /// the f32 reference does not, so its output sits a few percent of the RMS off; the precision of
 /// each stage is held by the per-kernel harness instead (`kernel_precision`'s `moe_router`,
-/// `moe_quant`, `moe_mmq` and `moe_accumulate` families, plan 23 S5h).
+/// `moe_quant`, `moe_mmq` and `moe_accumulate` families).
 const MAX_REL: f64 = 0.15;
 
 /// The bound for a shape the expert GEMMs' column tile does not divide: the small-m arm must have

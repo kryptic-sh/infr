@@ -871,7 +871,7 @@ fn kq_fma_shared_matches_shader() {
     }
 }
 
-/// B7 slice 3a — the decode specialization's reduction must be a PLAIN subgroup reduce, never
+/// The decode specialization's reduction must be a PLAIN subgroup reduce, never
 /// a clustered one. `attn_partial_dsplit.comp` (the width probe) spells the same width-32
 /// reduction as `subgroupClusteredAdd(., 32)`, and glslang emits `ClusteredReduce` for it;
 /// ACO then builds a different reduction tree and the output drifts ~1e-6 from

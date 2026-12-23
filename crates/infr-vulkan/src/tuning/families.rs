@@ -2,7 +2,7 @@
 //! default as a function of the device's facts, and how it reaches the typed
 //! [`Tuning`](super::Tuning) struct.
 //!
-//! S1 of `docs/plan/10-tunable-kernels.md`: every value here is a runtime choice that existed
+//! `docs/plan/10-tunable-kernels.md`: every value here began as a runtime choice that existed
 //! before the table did, migrated VERBATIM — the generic defaults in the submodules reproduce
 //! exactly what the code chose before, on every device. Moving a default is a later, separate step.
 

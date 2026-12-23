@@ -60,7 +60,7 @@ impl Instrumenter {
                 ::infr_prof_rt::Site::new(::core::module_path!(), #name);
             let __infr_prof_guard = ::infr_prof_rt::enter(&__INFR_PROF_SITE);
         }})
-        .expect("infr-prof: prelude parse");
+        .expect("infr-prof: the prelude is fixed tokens around a string literal, so it parses");
         block.stmts.splice(0..0, prelude.stmts);
     }
 }

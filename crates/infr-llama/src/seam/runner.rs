@@ -9,7 +9,7 @@ use super::weights::{
     LayerHcW, LayerW, MixerW, MlaW, MoeSharedW, SeamKv, SeamWeights, SessionStable, ShortConvW,
 };
 use super::ForwardJob;
-use super::{common_prefix_len, e2b_ipl_rows, kv_forces_static, BindWeight, WBytes};
+use super::{e2b_ipl_rows, kv_forces_static, BindWeight, WBytes};
 use crate::hadamard::Site;
 use crate::seam::TokenEmbd;
 use crate::{Config, EngineConfig, GenStats, PerLayerEmbd};
@@ -19,6 +19,9 @@ use infr_core::graph::{Activation, AttnMask, Graph, HyperGates, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 use infr_core::WeightSource;
 use infr_gguf::Gguf;
+use session_start::{session_start, Start, SwaRing, Turn};
+
+mod session_start;
 
 /// Combined gate+up FFN upload decision (one GEMV/GEMM + GatedActFused instead of two Linears +
 /// GatedAct). Requires the backend to opt in (`Capabilities::combined_gu` — Vulkan; the CPU keeps
@@ -2033,65 +2036,27 @@ pub(crate) fn generate_dense_backend_bound(
     // caller — so `start`/`cached` are left untouched: the `if denoise_req.is_some()` guard just
     // below makes both a no-op). `P` for the denoise graph is this, NOT `start`.
     let denoise_p = cached.len();
-    // Prefix reuse: KV rows 0..start are already materialized for `cached`'s shared prefix —
-    // prefill only the suffix. Always leave ≥1 prompt token to process so the first generated
-    // token samples from fresh logits.
-    //
-    // A recurrent layer's state (qwen35's gated DeltaNet, LFM's short convolution) is an
-    // APPEND-ONLY summary, not a per-position cache — it can't rewind to an arbitrary shared prefix
-    // the way a real KV cache can, and neither can a DeepSeek V4 compressor's ring and block cache
-    // (`Config::has_unrewindable_state` has why). So a turn reuses it ONLY when `prompt` exactly
-    // EXTENDS `cached` (mirrors the old seam's `SeamState` rule); anything else (divergent prompt,
-    // identical resend, first-ever call) zero-resets that state and re-prefills from scratch.
-    // Dense/attention models keep the generic longest-common-prefix diff.
-    //
-    // SWA ring rewind guard: a ring layer RETAINS only its last `rows_l` positions — rows for
-    // positions older than `high_water - rows_l` were recycled by newer writes. Re-prefilling from
-    // `start` attends positions `[start - window, start)` on window layers, so a rewind deeper than
-    // the ring's retained tail would read recycled rows. The high-water mark is `written_end`, not
-    // `cached.len()`: an aborted prefill, a chained decode that stopped early, or an earlier longer
-    // turn wrote positions `cached` no longer records.
-    let ring_keeps = |start: usize, high_water: usize| -> bool {
-        !kv_ring
-            || start == 0
-            || (0..c.n_layer)
-                .filter(|&l| c.is_swa_layer(l))
-                .map(|l| {
-                    crate::seam::kv_rows_at(c, l, max_ctx, true, ring_ubatch, be.kv_row_align())
-                })
-                .filter(|&rows_l| rows_l < max_ctx) // a never-wrapping layer can't lose positions
-                .all(|rows_l| {
-                    start.saturating_sub(c.swa_window) >= high_water.saturating_sub(rows_l)
-                })
+    // The rings' geometry, for the rewind guard (`SwaRing::keeps`).
+    let ring = SwaRing {
+        max_ctx,
+        window: c.swa_window,
+        rows: (0..c.n_layer)
+            .filter(|&l| kv_ring && c.is_swa_layer(l))
+            .map(|l| crate::seam::kv_rows_at(c, l, max_ctx, true, ring_ubatch, be.kv_row_align()))
+            .collect(),
     };
-    let start = if denoise_req.is_some() {
-        // No-op: a denoise call never touches `cached` (it isn't part of the prompt/generation
-        // token stream) — `cached.truncate(start)` below is then a truncate-to-current-length.
-        cached.len()
-    } else if c.has_unrewindable_state() {
-        let pfx = common_prefix_len(cached, prompt);
-        // An EMPTY `cached` never reuses: the buffers can still hold a warmup generation's or a
-        // pre-`SeamKv::reset` conversation's state, which `cached` no longer describes. Nor does
-        // a state that has consumed more tokens than `cached` records (`written_end`): a chained
-        // decode that stopped early ran its remaining steps on the device anyway.
-        // Whenever plain reuse is out — a state that ran past `cached`, an identical resend, or a
-        // prompt that diverges after the snapshot point — the snapshot the decode loop took at a
-        // prefill boundary, `resume` tokens in, still applies if the new prompt starts with those
-        // tokens: restore it and prefill from there. It describes `cached[..resume]` for as long
-        // as it stays valid, since every turn that keeps it either extends `cached` or resumes
-        // from it, and a zeroed state invalidates it.
-        // The ring check runs here, against the high-water mark the restore below resets: once
-        // restored, `written_end` no longer says how far past the snapshot the ring was written.
-        let resume = super::weights::delta_snapshot_len(mtp_delta_ckpt)
-            .filter(|&p| p > 0 && p <= pfx && p < prompt.len())
-            .filter(|&p| ring_keeps(p, *written_end));
-        if !cached.is_empty()
-            && pfx == cached.len()
-            && pfx < prompt.len()
-            && *written_end == cached.len()
-        {
-            pfx
-        } else if let Some(p) = resume {
+    let turn = Turn {
+        cached,
+        prompt,
+        denoise: denoise_req.is_some(),
+        unrewindable: c.has_unrewindable_state(),
+        written_end: *written_end,
+        snapshot: super::weights::delta_snapshot_len(mtp_delta_ckpt),
+        ring: &ring,
+    };
+    let start = match session_start(turn) {
+        Start::Reuse(start) => start,
+        Start::Resume(p) => {
             let _gp = req.and_then(|r| r.gate_pass());
             // The slot describes nothing while the copy runs: a copy that fails after some layers
             // were restored leaves the state half snapshot, half live. With `cached` empty the next
@@ -2109,7 +2074,8 @@ pub(crate) fn generate_dense_backend_bound(
             *cached = kept;
             *written_end = p;
             p
-        } else {
+        }
+        Start::Reset => {
             // Non-extending prompt (divergent / identical resend / first-ever call / empty
             // `cached`): the append-only recurrent state can't rewind to an arbitrary prefix, so
             // zero every recurrent layer's state and re-prefill from scratch. ALWAYS zero — a
@@ -2123,19 +2089,14 @@ pub(crate) fn generate_dense_backend_bound(
             zero_unrewindable_state(be, c, max_ctx, k_fmt, &kbufs[..], &vbufs[..], &cbufs[..])?;
             0
         }
-    } else {
-        // `saturating_sub(1)` guards the empty-prompt underflow defensively; the early guard
-        // above already rejects an empty non-denoise prompt, so for any real call this is the
-        // plain `prompt.len() - 1` (leave ≥1 prompt token to sample the first logits from).
-        common_prefix_len(cached, prompt).min(prompt.len().saturating_sub(1))
     };
-    // A rewind the SWA ring cannot serve (see `ring_keeps`) falls back to a full re-prefill
+    // A rewind the SWA ring cannot serve (see `SwaRing::keeps`) falls back to a full re-prefill
     // (start = 0 — correctness over reuse; the full cache never hits this). Even a turn that
     // extends `cached` is checked. The recurrent-state arm above should never get here: it only
-    // reuses a state whose `written_end` equals `cached.len()`, and then `ring_keeps` holds
+    // reuses a state whose `written_end` equals `cached.len()`, and then `SwaRing::keeps` holds
     // whenever `start` came from a ring that `cached` itself wrote. Should it ever, the state it
     // kept has consumed `start` tokens, so it is zeroed with the rest rather than read from 0.
-    let start = if ring_keeps(start, *written_end) {
+    let start = if ring.keeps(start, *written_end) {
         start
     } else {
         debug_assert!(

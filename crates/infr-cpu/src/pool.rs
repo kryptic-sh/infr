@@ -44,8 +44,8 @@ struct Shared {
     /// panics of the same job are dropped (see [`Shared::record_panic`]).
     payload: Mutex<Option<Box<dyn Any + Send>>>,
     shutdown: AtomicBool,
-    /// Ceiling for the adaptive spin budget (constant `SpinPool::spin_limit` since phase 3 removed
-    /// the last rayon section from the interpreter; kept a field for future per-graph tuning).
+    /// Ceiling for the adaptive spin budget: constant at `SpinPool::spin_limit`, also across the
+    /// interpreter's rayon section (`Op::EbSample`); kept a field for future per-graph tuning.
     budget_cap: AtomicU32,
     /// Per-worker "I am parked" flags — see the park handshake in `worker_loop`.
     sleeping: Vec<AtomicBool>,

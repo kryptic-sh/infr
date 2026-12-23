@@ -193,7 +193,10 @@ impl<'a> Recorder<'a> {
         self.fail(e);
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the kernel, what it binds and pushes, and the grid's three dimensions"
+    )]
     pub(super) fn dispatch3(
         &self,
         k: ComputeKernel,

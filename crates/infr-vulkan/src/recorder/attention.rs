@@ -7,7 +7,10 @@ use super::*;
 impl<'a> Recorder<'a> {
     /// Cached attention: q `[q_len,nh,hd]` (abs positions `pos_offset..`) over the K/V cache
     /// `[kv_len,nkv,hd]`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn attn_kv(
         &self,
         q: &dyn Buffer,
@@ -66,7 +69,10 @@ impl<'a> Recorder<'a> {
     /// f16 KV, bound, static — no Q8/BDA/params twins, so the adapter must have already refused
     /// those shapes. Doing it that way (rather than adding SINKS to every tier) keeps the sinks
     /// arithmetic in ONE kernel; deepseek4's wiring slice can widen it if the perf demands.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn attn_kv_sinks(
         &self,
         q: &dyn Buffer,
@@ -120,7 +126,10 @@ impl<'a> Recorder<'a> {
     /// -DBIAS build, `Op::Attention::key_bias`): `bias[q_len, kv_len]` f32 binds at slot 3 (output
     /// last at 4), added to each key's scaled score before the softmax max — deepseek4 CSA's top-k
     /// mask. Same f16-KV-only, static, bound restriction as [`Self::attn_kv_sinks`].
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn attn_kv_bias(
         &self,
         q: &dyn Buffer,
@@ -172,7 +181,10 @@ impl<'a> Recorder<'a> {
     /// (`attn_kv.comp`'s `-DSINKS -DBIAS` build) — DeepSeek V4's CSA layers, which carry
     /// `attn_sinks` AND the lightning indexer's top-k mask on the SAME attention. `sinks[nh]` binds
     /// at slot 3, `bias[q_len, kv_len]` at slot 4, output last at 5.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn attn_kv_sinks_bias(
         &self,
         q: &dyn Buffer,
@@ -233,7 +245,10 @@ impl<'a> Recorder<'a> {
     ///
     /// Same f16-KV-only, static, bound restriction as [`Self::attn_kv_sinks`]; the raw-side
     /// bias of [`Self::attn_kv_bias`] has no `-DCOMP` twin.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn attn_kv_comp(
         &self,
         q: &dyn Buffer,
@@ -304,7 +319,10 @@ impl<'a> Recorder<'a> {
     /// class fixed for the MoE pager in 843a759). `k_addr`/`v_addr` need not equal
     /// `kc`/`vc`.device_addr(): the parity test parks the SAME cache behind a non-zero prefix and
     /// passes base+prefix, while binding the prefixed buffer for the hazard edge.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn attn_kv_at(
         &self,
         q: &dyn Buffer,
@@ -361,7 +379,10 @@ impl<'a> Recorder<'a> {
     }
 
     /// Causal GQA over the KV cache (q_len==1), pos_offset from `params`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn attn_kv_dyn(
         &self,
         q: &dyn Buffer,
@@ -418,7 +439,10 @@ impl<'a> Recorder<'a> {
     /// persistent across the replay, so their addresses are stable — baked into the recorded push
     /// constants, replay-safe. `kc`/`vc` stay bound at slots 1/2 as inert descriptors purely for the
     /// hazard edge (see [`Self::attn_kv_at`]). Push grows by k_lo/k_hi/v_lo/v_hi.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn attn_kv_dyn_at(
         &self,
         q: &dyn Buffer,
@@ -477,6 +501,10 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn attention(
         &self,
         q: &dyn Buffer,
@@ -509,7 +537,10 @@ impl<'a> Recorder<'a> {
     /// Position-dependent attention temperature over `rows` rows of `n` (`Op::AttnTemp`); in
     /// place allowed (`x` may equal `y`). Refuses an element count past the shader's `uint`
     /// index rather than truncating it.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn attn_temp(
         &self,
         x: &dyn Buffer,

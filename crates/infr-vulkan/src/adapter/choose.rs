@@ -259,6 +259,10 @@ pub(super) fn flash_kv_bda(t: &crate::tuning::Tuning, stage: crate::recorder::Fl
 /// Whether static attention takes the non-coopmat flash tier (`attn_nc_fa`): the coopmat tier's
 /// row floor ([`small_m_deep_covers`]) with its own `attn_nc_fa.min_head_rows`, since this
 /// kernel's tiles fill a GPU differently, plus the shapes it has builds for.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of this routing decision"
+)]
 pub(super) fn nc_fa_admits(
     rows: usize,
     nkv: usize,
@@ -309,6 +313,10 @@ pub const ATTN_SPLIT: infr_core::tier::AttnSplitCfg = infr_core::tier::AttnSplit
 /// covers at most [`ATTN_MAX_CHUNKS`] chunks, so a longer span is left to the per-row split-K grid,
 /// whose chunk grows to its own bound; past that bound too, every tier declines and the scalar
 /// kernel runs. An MTP-verify batch [`keeps_decode_split`] names is never admitted, in any mode.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of this routing decision"
+)]
 pub(super) fn batched_attn_ok(
     rows: usize,
     nkv: usize,
@@ -746,7 +754,10 @@ pub(super) fn kq_warp_act_for(
 /// (`native_gemv_kq_warp.comp` / `native_gemv_kq_warp_mrow.comp`) on `act` activations, and which
 /// one. Shares the exact decode+MTP-verify symmetry contract with [`kq_fma_choice`], and one `act`
 /// serves both so the two streams cannot split between f32 and int8.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of this routing decision"
+)]
 pub(super) fn kq_warp_choice(
     on: bool,
     nr: usize,
@@ -815,7 +826,10 @@ pub(super) enum Q2Warp {
 /// Whether a `Linear` of `m` rows takes the 1-warp int8 dp4a `Q2_0`/`PQ2_0` GEMV
 /// (`native_mmv_q2_warp.comp` / `native_mmv_q2_warp_mrow.comp`), and which arm. One predicate
 /// gates both decode and MTP-verify so the two streams stay bit-identical row for row.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of this routing decision"
+)]
 pub(super) fn q2_warp_choice(
     caps: &infr_core::backend::Capabilities,
     vk: &infr_core::config::VulkanCfg,

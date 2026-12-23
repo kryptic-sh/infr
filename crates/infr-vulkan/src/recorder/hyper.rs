@@ -8,7 +8,10 @@ impl<'a> Recorder<'a> {
     /// thread per token computes `pre`, and — when `gates` is `Some((post, comb))` — `post` plus
     /// the Sinkhorn-normalised `hc x hc` mixing matrix. `mix_dim` is `(2 + hc)*hc` with gates and
     /// `hc` without (`build_hc_head`'s narrower `mixes`).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn hyper_mix(
         &self,
         mixes: &dyn Buffer,
@@ -84,7 +87,10 @@ impl<'a> Recorder<'a> {
     /// DeepSeek V4 hyper-connection stream re-expansion (`hyper_post.comp`,
     /// `Op::HyperConnectPost`): `dst[t, d, i] = x[t,i]*post[t,d] + Σ_src res[t,src,i]*comb[t,
     /// d + hc*src]`, one thread per output element.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn hyper_post(
         &self,
         x: &dyn Buffer,

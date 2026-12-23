@@ -915,7 +915,11 @@ fn close_and_continue<'a>(
 /// caller skips that next op. The replay recording and `execute_static`'s replay-mode walk both
 /// call it, so a decode lowers this pair alike whichever of them runs it. `e2b_gate` binds a
 /// resident weight, so a `streamed` one keeps the plain Linear.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the replay holds these in locals and the static walk in fields of \
+              `StaticLowering`: no struct both could pass"
+)]
 fn lower_e2b_gate(
     graph: &Graph,
     op_idx: usize,

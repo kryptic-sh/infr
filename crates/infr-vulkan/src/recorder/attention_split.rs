@@ -29,7 +29,10 @@ impl<'a> Recorder<'a> {
     /// Parallelizes attention across `nh*n_chunks` workgroups so it stays fast at long context.
     /// Bound-SSBO K/V reads (bindings 1/2). See [`Self::attn_kv_split_at`] for the #74-slice-2
     /// pointer-read twin.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn attn_kv_split(
         &self,
         q: &dyn Buffer,
@@ -67,7 +70,10 @@ impl<'a> Recorder<'a> {
     /// `vc` stay BOUND at 1/2 as INERT descriptors the `-DKV_BDA` shader never reads — solely so
     /// `Recorder::sync`'s hazard tracker still orders this read after the KV store's write (a BDA read
     /// is invisible to the descriptor tracker). The combine pass (pass 2) reads no KV and is unchanged.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn attn_kv_split_at(
         &self,
         q: &dyn Buffer,
@@ -127,7 +133,10 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     fn attn_kv_split_impl(
         &self,
         q: &dyn Buffer,

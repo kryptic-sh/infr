@@ -231,7 +231,6 @@ fn attention_prefill_flash_rescale_skip_matches_cpu() {
 
 /// [`run_attn_prefill_flash`], with the rescale plants of
 /// `attention_prefill_flash_rescale_skip_matches_cpu` when `plant` is set.
-#[allow(clippy::too_many_arguments)]
 fn run_attn_prefill_flash_with(
     be: &VulkanBackend,
     q_len: usize,
@@ -699,7 +698,10 @@ fn attention_prefill_flash_takes_any_score_scale() {
 }
 
 /// Run one `attention_prefill_flash` and return the raw f32 output bytes (for BITWISE compares).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one run's inputs, shape and build, which the tests vary one at a time"
+)]
 fn run_flash_bytes(
     be: &VulkanBackend,
     bq: &dyn Buffer,
@@ -721,7 +723,10 @@ fn run_flash_bytes(
 
 /// [`run_flash_bytes`] with the partials scratch sized for `splits` (the GQA fold raises the
 /// count past the unfolded ceiling of 8).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one run's inputs, shape and build, which the tests vary one at a time"
+)]
 fn run_flash_bytes_with_splits(
     be: &VulkanBackend,
     bq: &dyn Buffer,
@@ -747,7 +752,10 @@ type FlashPartials = (Vec<f32>, Vec<f32>, Vec<f32>);
 
 /// [`run_flash_bytes`], and with `keep` the partials too. `dims` is
 /// `(q_len, kv_len, nh, nkv, hd, pos_offset)`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one run's inputs, shape and build, which the tests vary one at a time"
+)]
 fn run_flash_parts(
     be: &VulkanBackend,
     bq: &dyn Buffer,
@@ -761,7 +769,10 @@ fn run_flash_parts(
     run_flash_parts_with_splits(be, bq, bk, bv, dims, stage, kv_addr, keep, 8)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one run's inputs, shape and build, which the tests vary one at a time"
+)]
 fn run_flash_parts_with_splits(
     be: &VulkanBackend,
     bq: &dyn Buffer,
@@ -777,7 +788,10 @@ fn run_flash_parts_with_splits(
 }
 
 /// [`run_flash_parts_with_splits`] at the score scale `scale` (`0.0` = the kernel's `1/√hd`).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one run's inputs, shape and build, which the tests vary one at a time"
+)]
 fn run_flash_parts_scaled(
     be: &VulkanBackend,
     bq: &dyn Buffer,
@@ -1553,7 +1567,10 @@ fn attn_flash_warp_dequant_parity() {
 }
 
 /// Run one `attention_prefill_flash_reg` and return the raw f32 output bytes (BITWISE compares).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one run's inputs, shape and build, which the tests vary one at a time"
+)]
 fn run_flash_reg_bytes(
     be: &VulkanBackend,
     bq: &dyn Buffer,
@@ -1573,7 +1590,10 @@ fn run_flash_reg_bytes(
 }
 
 /// [`run_flash_reg_bytes`] with the row tile forced to `br` when given.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one run's inputs, shape and build, which the tests vary one at a time"
+)]
 fn run_flash_reg_bytes_br(
     be: &VulkanBackend,
     bq: &dyn Buffer,
@@ -1664,7 +1684,6 @@ fn attn_flash_coopmat_bda_parity() {
     // config, `attn_flash.sg_rows` pinned off so the bound build is the BDA one's twin. These
     // used to be four `EnvGuard` cases over ONE backend; the tiers are now
     // resolved at construction, so a case IS a backend (R7 — no env, no serialization).
-    #[allow(clippy::type_complexity)]
     let cases: Vec<(VulkanBackend, &str)> = vec![
         (
             be_with(|v| v.tune.pin("attn_flash.sg_rows", "false")),
@@ -1708,7 +1727,10 @@ fn attn_flash_coopmat_bda_parity() {
         let padrows = kv_len + 128;
         // Buffers belong to the backend that allocated them, so each case makes its own set
         // from the SAME synthetic bytes.
-        #[allow(clippy::type_complexity)]
+        #[expect(
+            clippy::type_complexity,
+            reason = "Q, K, V and the caches' addresses, a tuple only this closure returns"
+        )]
         let mk = |be: &VulkanBackend| -> (
             Box<dyn Buffer>,
             Box<dyn Buffer>,
@@ -1882,7 +1904,6 @@ fn attention_prefill_flash_masked_nonfinite_v() {
     // (the build the case covers on a device with 64 KB of shared memory, backend, head
     // dim, path). Every tile, BDA, staged, dequant and register-O build is forced through
     // the knobs rather than left to the device's tuning.
-    #[allow(clippy::type_complexity)]
     let cases: Vec<(&str, VulkanBackend, usize, Path)> = vec![
         ("attn_flash", be("1", false, true), 64, flash(off, false)),
         (

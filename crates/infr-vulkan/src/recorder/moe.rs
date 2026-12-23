@@ -21,7 +21,10 @@ impl<'a> Recorder<'a> {
     ///
     /// Refuses `n_expert` above `MOE_TOPK_MAX_EXPERTS` rather than dispatching a shader that would
     /// run off its routing scratch.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what sizes the grid"
+    )]
     pub fn moe_topk(
         &self,
         logits: &dyn Buffer,
@@ -209,7 +212,10 @@ impl<'a> Recorder<'a> {
     /// is a free multiply here vs. a separate post-GEMM pass, and `moe_scatter_reduce` needs no
     /// changes at all (it just sums already-scaled weights). Equivalent to the per-token path's
     /// `moe_accumulate_scaled` since the scale is linear in the down output.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn moe_bucket_scatter(
         &self,
         tok_ids: &dyn Buffer,
@@ -255,7 +261,10 @@ impl<'a> Recorder<'a> {
     /// Fused gather+quant for the batched MoE pipeline: quantize `n_slots` BUCKET rows (each
     /// reading its source token row via `bucket_rows`) straight into the packed expert-grouped
     /// layout — one dispatch replaces the per-expert gather and per-expert quant stages.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn quant_q8_gather(
         &self,
         a: &dyn Buffer,
@@ -274,7 +283,10 @@ impl<'a> Recorder<'a> {
     /// above the rest carries its remainder and lane there (`[n_slots, k_dim/32]` `vec2`, 8 bytes
     /// a block, written for such blocks only) and is marked by the sign bit of its `dact`, which
     /// therefore only [`Self::matmul_mmq_experts_with`] can read. `None` is the plain build.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn quant_q8_gather_with(
         &self,
         a: &dyn Buffer,
@@ -364,7 +376,10 @@ impl<'a> Recorder<'a> {
     /// dst is written directly (no zero + per-expert accumulate passes). `prescaled` (llama4's
     /// weight-before-FFN): `bucket_wts` was already folded into the packed activations upstream
     /// (`moe_weight_scale`) — sum `y_all` unweighted instead of multiplying by `bucket_wts` again.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn moe_scatter_reduce(
         &self,
         y_all: &dyn Buffer,
@@ -409,7 +424,10 @@ impl<'a> Recorder<'a> {
     /// original decode call. `prescaled` (llama4's weight-before-FFN): `wts` was already folded
     /// into the gate/up activations upstream (`moe_weight_scale`) — sum `down` unweighted instead
     /// of multiplying by `wts` again.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what sizes the grid"
+    )]
     pub fn moe_accumulate(
         &self,
         down: &dyn Buffer,
@@ -472,7 +490,6 @@ impl<'a> Recorder<'a> {
     /// `total = rows*n` elements — `gate` is a length-`rows` buffer (one raw pre-sigmoid logit per
     /// row), broadcast across each row's `n` columns (the row-broadcast twin of `mul_vec`'s
     /// column broadcast). See `Op::MoeSharedExpertAdd`'s doc.
-    #[allow(clippy::too_many_arguments)]
     pub fn moe_shared_expert_add(
         &self,
         moe: &dyn Buffer,
@@ -512,7 +529,10 @@ impl<'a> Recorder<'a> {
     /// `ffn_down_exps.scale`). `ids` is the same expert-id buffer `moe_topk` filled. `rows` widens
     /// this to independent tokens via grid.y (the MoE small-m fast path); `rows == 1` is the
     /// original per-token call.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what sizes the grid"
+    )]
     pub fn moe_accumulate_scaled(
         &self,
         down: &dyn Buffer,

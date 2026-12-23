@@ -37,7 +37,10 @@ impl<'a> Recorder<'a> {
     /// The smaller tile's fixed cost per workgroup is spread over less work. Same K-accumulation
     /// order either way — this is tile GRANULARITY only, so results stay bit-identical to the
     /// BM=64 path.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "bindings, push constants, what picks the kernel and the grid, and the stage label"
+    )]
     pub fn matmul_mmq_experts(
         &self,
         dtype: infr_core::DType,
@@ -68,7 +71,10 @@ impl<'a> Recorder<'a> {
     /// carries the split mark adds its remainder times the weight element at its lane. Q4_K and
     /// Q6_K only (`moe_mmq_hi_ok`); the tile is picked as the plain GEMM's is. `None` is the
     /// plain GEMM.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "bindings, push constants, what picks the kernel and the grid, and the stage label"
+    )]
     pub fn matmul_mmq_experts_with(
         &self,
         dtype: infr_core::DType,
@@ -197,7 +203,10 @@ impl<'a> Recorder<'a> {
     /// `Some` only for the min-carrying dtypes (Q4_K/Q5_K/Q5_1/Q4_1 — the rest are
     /// symmetric-or-self-summed, same `MOE_MMQ_SACT_DTYPES` split the resident twin uses). Tile
     /// selection (BM=64 vs 32) matches the resident twin.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "bindings, push constants, what picks the kernel and the grid, and the stage label"
+    )]
     pub fn matmul_mmq_experts_paged(
         &self,
         dtype: infr_core::DType,

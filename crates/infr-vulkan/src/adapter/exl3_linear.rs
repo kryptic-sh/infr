@@ -214,26 +214,26 @@ pub(super) fn provision_scratch(be_: &VulkanBackend, graph: &Graph) -> Result<()
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn exl3_linear(
-    be_: &VulkanBackend,
-    graph: &Graph,
-    weight: &dyn Buffer,
-    w_off: usize,
-    x: &TensorId,
-    xb: &dyn Buffer,
-    y: &dyn Buffer,
-    dst: &TensorId,
-    m: usize,
-    in_f: usize,
-    out_f: usize,
-    rec: &Recorder<'_>,
+    call: LinearCall<'_, '_, &dyn Buffer>,
     pool: &mut ScratchPool,
     transient: &mut Vec<Box<dyn Buffer>>,
-    memo_prev: Option<(TensorId, usize, usize, &'static str)>,
     mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
     rotated: Option<RotatedBufs<'_>>,
 ) -> Result<()> {
+    let LinearCall {
+        be_,
+        graph,
+        w: weight,
+        w_off,
+        xb,
+        y,
+        m,
+        in_f,
+        out_f,
+        rec,
+        ..
+    } = call;
     if w_off != 0 {
         return Err(be(
             "vulkan adapter: Linear w_off on an EXL3 weight (no fused EXL3 groups)",
@@ -281,22 +281,13 @@ pub(super) fn exl3_linear(
     // The GEMM reads the scratch by address: say so, so the dequantizer orders before it and after it.
     rec.read_by_address(what);
     float_linear(
-        be_,
-        graph,
-        infr_core::DType::F16,
-        addr,
-        0,
-        x,
-        xb,
-        y,
-        dst,
-        m,
-        in_f,
-        out_f,
-        rec,
+        LinearCall {
+            dt: infr_core::DType::F16,
+            w_off: 0,
+            ..call.with_weight(addr)
+        },
         pool,
         transient,
-        memo_prev,
         mmv_memo,
         be_.tuning().exl3_prefill_coopmat,
     )

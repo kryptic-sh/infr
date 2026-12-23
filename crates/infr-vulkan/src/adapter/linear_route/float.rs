@@ -5,7 +5,7 @@ use super::nc_tier::{gemm_route_caps, nc_gemm_choice, NcTier};
 use super::tiled::with_padded_dst;
 use super::*;
 
-/// `Op::Linear` on an F16 or F32 weight whose bytes start at `w_addr`: a resident weight's own
+/// `Op::Linear` on an F16 or F32 weight whose bytes start at `call.w`: a resident weight's own
 /// BDA address, or the arena slot a dense-streaming pool staged it into. Both callers go through
 /// here, so a streamed float weight runs exactly the kernels its resident twin would, in the same
 /// routing. Every kernel here takes its weight's base as a 64-bit address — which is why the slot
@@ -32,27 +32,28 @@ use super::*;
 /// `native_gemm_f16` and `native_gemv_f16_anyk_noext` read the weight as u32 words (4-byte
 /// `buffer_reference_align`), which an odd-element shift breaks — an alignment rule every route
 /// would have to carry, with nothing to test it.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::adapter) fn float_linear(
-    be_: &VulkanBackend,
-    graph: &Graph,
-    dt: infr_core::DType,
-    w_addr: u64,
-    w_off: usize,
-    x: &TensorId,
-    xb: &dyn Buffer,
-    y: &dyn Buffer,
-    dst: &TensorId,
-    m: usize,
-    in_f: usize,
-    out_f: usize,
-    rec: &Recorder<'_>,
+    call: LinearCall<'_, '_, u64>,
     pool: &mut ScratchPool,
     transient: &mut Vec<Box<dyn Buffer>>,
-    memo_prev: Option<(TensorId, usize, usize, &'static str)>,
     mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
     coopmat: bool,
 ) -> Result<()> {
+    let LinearCall {
+        be_,
+        graph,
+        dt,
+        w: w_addr,
+        w_off,
+        xb,
+        y,
+        dst,
+        m,
+        in_f,
+        out_f,
+        rec,
+        ..
+    } = call;
     let is_f16 = match dt {
         infr_core::DType::F16 => true,
         infr_core::DType::F32 => false,
@@ -135,10 +136,7 @@ pub(in crate::adapter) fn float_linear(
             Ok(())
         })
     } else if let Some(kind) = nc {
-        nc_prefill_gemm(
-            be_, graph, kind, dt, w_addr, w_off, x, xb, y, dst, m, in_f, out_f, rec, pool,
-            transient, memo_prev, mmv_memo,
-        )
+        nc_prefill_gemm(call, kind, pool, transient, mmv_memo)
     } else if !is_f16 {
         // Full-precision projection weight (gemma4 E2B per-layer inp_gate/proj, DeepSeek V4's
         // grouped output projection, an all-f32 checkpoint): the f16 GEMV would read the f32 bytes

@@ -13,7 +13,10 @@ fn kq_weight_addr(w: &dyn Buffer) -> u64 {
 impl<'a> Recorder<'a> {
     /// Decode (m=1) K-quant GEMV on f32 activations (`native_gemv_kq_fma.comp`): `y = x·Wᵀ`, or
     /// `y = residual + x·Wᵀ` with `residual`. Q4_K/Q6_K, `in_f % 256 == 0`, `w_base % 256 == 0`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_kq_fma(
         &self,
         dtype: infr_core::DType,
@@ -31,7 +34,10 @@ impl<'a> Recorder<'a> {
 
     /// [`Self::linear_kq_fma`] on a weight at the 64-bit address `arena_addr`: a resident
     /// weight's BDA, or a streamed slot's.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_kq_fma_at(
         &self,
         dtype: infr_core::DType,
@@ -59,7 +65,10 @@ impl<'a> Recorder<'a> {
     }
 
     /// [`Self::linear_kq_fma`] at an explicit `nr` (4 or 8) rows per workgroup.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_kq_fma_nr(
         &self,
         dtype: infr_core::DType,
@@ -77,7 +86,10 @@ impl<'a> Recorder<'a> {
     }
 
     /// [`Self::linear_kq_fma_nr`] on a weight at the 64-bit address `arena_addr`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     fn linear_kq_fma_nr_at(
         &self,
         dtype: infr_core::DType,
@@ -121,7 +133,10 @@ impl<'a> Recorder<'a> {
     /// [`Self::linear_kq_fma`]. Per-row float op order matches the m=1 kernel exactly
     /// (bit-identical row-for-row — see the shader header). No fused-residual build: nothing
     /// fuses above m=1. Q4_K/Q6_K, `in_f % 256 == 0`, `w_base % 256 == 0`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_kq_fma_mrow(
         &self,
         dtype: infr_core::DType,
@@ -138,7 +153,10 @@ impl<'a> Recorder<'a> {
     }
 
     /// [`Self::linear_kq_fma_mrow`] on a weight at the 64-bit address `arena_addr`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_kq_fma_mrow_at(
         &self,
         dtype: infr_core::DType,
@@ -155,7 +173,10 @@ impl<'a> Recorder<'a> {
     }
 
     /// [`Self::linear_kq_fma_mrow`] at an explicit `nr` (4 or 8) output columns per workgroup.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_kq_fma_mrow_nr(
         &self,
         dtype: infr_core::DType,
@@ -173,7 +194,10 @@ impl<'a> Recorder<'a> {
     }
 
     /// [`Self::linear_kq_fma_mrow_nr`] on a weight at the 64-bit address `arena_addr`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     fn linear_kq_fma_mrow_nr_at(
         &self,
         dtype: infr_core::DType,
@@ -224,7 +248,10 @@ impl<'a> Recorder<'a> {
     /// 1-warp (32-lane) decode (m=1) K-quant GEMV on f32 activations (`native_gemv_kq_warp.comp`):
     /// `y = x·Wᵀ`, or `y = residual + x·Wᵀ` with `residual`. Q4_K/Q6_K, `in_f % 256 == 0`,
     /// `w_base % 256 == 0`. Uses `gemv.kq_warp_rows` (2 or 4) output rows per workgroup.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_kq_warp(
         &self,
         dtype: infr_core::DType,
@@ -242,7 +269,10 @@ impl<'a> Recorder<'a> {
 
     /// [`Self::linear_kq_warp`] on a weight at the 64-bit address `arena_addr`: a resident
     /// weight's BDA, or a streamed slot's.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_kq_warp_at(
         &self,
         dtype: infr_core::DType,
@@ -269,7 +299,10 @@ impl<'a> Recorder<'a> {
     }
 
     /// [`Self::linear_kq_warp`] at an explicit `nr` (2 or 4) rows per workgroup.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_kq_warp_nr(
         &self,
         dtype: infr_core::DType,
@@ -298,7 +331,10 @@ impl<'a> Recorder<'a> {
 
     /// [`Self::linear_kq_warp`] on quant_q8's int8 activations (`qa`, `dact`; `sact` is not read):
     /// the same lane geometry with dp4a, `gemv.kq_warp_act = exp_int8`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_exp_kq_warp_i8(
         &self,
         dtype: infr_core::DType,
@@ -316,7 +352,10 @@ impl<'a> Recorder<'a> {
     }
 
     /// [`Self::linear_exp_kq_warp_i8`] on a weight at the 64-bit address `arena_addr`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_exp_kq_warp_i8_at(
         &self,
         dtype: infr_core::DType,
@@ -344,7 +383,10 @@ impl<'a> Recorder<'a> {
     }
 
     /// [`Self::linear_exp_kq_warp_i8`] at an explicit `nr` (2 or 4) rows per workgroup.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_exp_kq_warp_i8_nr(
         &self,
         dtype: infr_core::DType,
@@ -374,7 +416,10 @@ impl<'a> Recorder<'a> {
 
     /// The one-row 1-warp K-quant GEMV on `act` activations; `acts` is `[x]` for f32 and
     /// `[qa, dact]` for int8.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     fn kq_warp_decode(
         &self,
         dtype: infr_core::DType,
@@ -415,7 +460,10 @@ impl<'a> Recorder<'a> {
     /// weight-word load, over the weight at the 64-bit address `arena_addr`. Bit-identical
     /// row-for-row to [`Self::linear_kq_warp`] at the same `nr`. Q4_K/Q6_K, `in_f % 256 == 0`,
     /// `w_base % 256 == 0`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_kq_warp_mrow_at(
         &self,
         dtype: infr_core::DType,
@@ -442,7 +490,10 @@ impl<'a> Recorder<'a> {
     }
 
     /// [`Self::linear_kq_warp_mrow_at`] at an explicit `nr` (2 or 4) output columns per workgroup.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_kq_warp_mrow_nr(
         &self,
         dtype: infr_core::DType,
@@ -471,7 +522,10 @@ impl<'a> Recorder<'a> {
 
     /// [`Self::linear_kq_warp_mrow_at`] on quant_q8's int8 activations of `rows` rows (`qa`,
     /// `dact`), bit-identical row for row to [`Self::linear_exp_kq_warp_i8`] at the same `nr`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_exp_kq_warp_mrow_i8_at(
         &self,
         dtype: infr_core::DType,
@@ -500,7 +554,10 @@ impl<'a> Recorder<'a> {
 
     /// [`Self::linear_exp_kq_warp_mrow_i8_at`] at an explicit `nr` (2 or 4) output columns per
     /// workgroup.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_exp_kq_warp_mrow_i8_nr(
         &self,
         dtype: infr_core::DType,
@@ -530,7 +587,10 @@ impl<'a> Recorder<'a> {
 
     /// The multi-row 1-warp K-quant GEMV on `act` activations; `acts` is `[x]` for f32 and
     /// `[qa, dact]` for int8.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     fn kq_warp_mrow(
         &self,
         dtype: infr_core::DType,

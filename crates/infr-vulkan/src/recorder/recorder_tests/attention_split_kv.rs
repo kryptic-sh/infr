@@ -68,7 +68,6 @@ fn run_attn_kv_split(kv_len: usize, nh: usize, nkv: usize, hd: usize, scale: f32
     assert!(err < 5e-3, "split mismatch: {err}");
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_attn_kv_split_dynac(
     kv_len: usize,
     cap: usize,

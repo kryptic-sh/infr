@@ -6,33 +6,35 @@ use super::*;
 
 /// Record one tiled non-coopmat prefill GEMM (`kind`: dp4a mmq, fma warptile or fp32 K-quant
 /// tile) reading the weight at the 64-bit address
-/// `w_addr` (a resident weight's BDA, or a streamed slot's arena base) plus element offset `w_off`.
+/// `call.w` (a resident weight's BDA, or a streamed slot's arena base) plus element offset `w_off`.
 /// Same padded-dst dance as every tiled tier (`with_padded_dst`): the GEMM writes ceil(m/64)*64
 /// rows. The caller has already checked the grid and `bda_weight_breaches` (refusing the op on the
 /// resident path, keeping the GEMV on the streamed one). The dp4a arm quantizes `x` into the
 /// pooled `mmq_*` scratch unless `memo_prev` says that scratch already holds it (the
 /// `mmv_memo` protocol of `lower_op`), and records that it does.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn nc_prefill_gemm(
-    be_: &VulkanBackend,
-    graph: &Graph,
+    call: LinearCall<'_, '_, u64>,
     kind: NcGemm,
-    dt: infr_core::DType,
-    w_addr: u64,
-    w_off: usize,
-    x: &TensorId,
-    xb: &dyn Buffer,
-    y: &dyn Buffer,
-    dst: &TensorId,
-    m: usize,
-    in_f: usize,
-    out_f: usize,
-    rec: &Recorder<'_>,
     pool: &mut ScratchPool,
     transient: &mut Vec<Box<dyn Buffer>>,
-    memo_prev: Option<(TensorId, usize, usize, &'static str)>,
     mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
 ) -> Result<()> {
+    let LinearCall {
+        be_,
+        graph,
+        dt,
+        w: w_addr,
+        w_off,
+        x,
+        xb,
+        y,
+        dst,
+        m,
+        in_f,
+        out_f,
+        rec,
+        memo_prev,
+    } = call;
     with_padded_dst(be_, graph, rec, dst, y, m, out_f, transient, |out| {
         match kind {
             NcGemm::Mmq => {
@@ -272,7 +274,10 @@ pub(in crate::adapter) fn dp4a_kq_ok(
 /// to 128 (`PQ2_0`) or 64 (all other formats), `out_f % bn == 0`, `w_off` aligned to 256
 /// (`Q4_K`/`Q6_K`), 128 (`PQ2_0`), 64 (`Q2_0`), or 32 (`Q5_0`/`Q8_0`), a compiled build for
 /// `(dt, tile, lo)`, and shared memory within the device's `max_shared_bytes`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of this routing decision"
+)]
 pub(in crate::adapter) fn mmq_wide_ok(
     t: &crate::tuning::Tuning,
     max_shared_bytes: usize,

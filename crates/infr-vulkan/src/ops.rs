@@ -257,6 +257,10 @@ impl VulkanBackend {
 
     /// Causal GQA attention (online softmax). q `[t, nh, hd]`, k/v `[t, nkv, hd]` → `[t, nh, hd]`.
     /// Requires `hd <= 128`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the host operands and the four dimensions that shape them"
+    )]
     pub fn attention(
         &self,
         q: &[f32],
@@ -289,7 +293,10 @@ pub mod tests {
     /// `pos0 + p`, the first `rd` lanes rotated (interleaved NORM pairs, or NEOX split halves), the
     /// angle divided by `ff[pair]` when given and its sine negated for the backward build, and
     /// lanes `rd..hd` passed through.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one test case's inputs and shape, each read on its own"
+    )]
     pub fn host_rope(
         x: &[f32],
         t: usize,

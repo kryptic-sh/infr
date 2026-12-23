@@ -21,7 +21,10 @@ impl<'a> Recorder<'a> {
     /// Specialization asserted below (the kernel handles nothing else — `attn_kv_split_at`
     /// remains the general path): `hd == 128`, `rows == 1`, f16 K/V by device address, causal,
     /// `window == 0`, no canvas, no Q8, no ring cache, `chunk <= 512`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn attn_kv_split_ktile_at(
         &self,
         q: &dyn Buffer,
@@ -136,7 +139,10 @@ impl<'a> Recorder<'a> {
     /// Specialization asserted below (identical to the k-tile probe's): `hd == 128`, `rows == 1`,
     /// f16 K/V by device address, causal, `window == 0`, no canvas, no Q8, no ring cache,
     /// `chunk <= 512`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn attn_kv_split_dsplit_at(
         &self,
         q: &dyn Buffer,

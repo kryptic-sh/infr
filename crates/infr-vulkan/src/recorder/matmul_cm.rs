@@ -9,7 +9,10 @@ impl<'a> Recorder<'a> {
     /// non-coopmat tier's K-quant arm: `c[m, n] = qa·Wᵀ` with `qa`/`dact`/`sact` from
     /// [`Self::quant_q8`] and the weight read by its 64-bit device address `w_addr` from element
     /// `w_base`. Writes only the `m` real rows of `c`; the shape contract is asserted here.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub(crate) fn matmul_dp4a_kq(
         &self,
         dtype: infr_core::DType,
@@ -29,7 +32,10 @@ impl<'a> Recorder<'a> {
     /// [`Self::matmul_dp4a_kq`] on the two-code activations (`quant_q8_lo`): `lo` is the second
     /// code and its sum (`[qlo, slo]`), dotted in the same dispatch against the same staged weight
     /// blocks (`-DACT_LO`).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub(crate) fn matmul_dp4a_kq_lo(
         &self,
         dtype: infr_core::DType,
@@ -45,7 +51,10 @@ impl<'a> Recorder<'a> {
         self.matmul_dp4a_kq_codes(dtype, codes, Some(lo), w_addr, w_base, c, m, k, n);
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     fn matmul_dp4a_kq_codes(
         &self,
         dtype: infr_core::DType,
@@ -101,7 +110,10 @@ impl<'a> Recorder<'a> {
     /// accumulator-layout probe has recognised this device's layout
     /// (`VulkanBackend::i8cm_kq_ready`), which picks the build; the shape contract is asserted
     /// here.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub(crate) fn matmul_i8cm_kq(
         &self,
         dtype: infr_core::DType,
@@ -176,7 +188,10 @@ impl<'a> Recorder<'a> {
     /// meaningful whatever the fragment layout is. `qa`/`dact` from `quant_q8`. `c` is
     /// `ceil(m/64)*64` rows (same padding convention as `matmul_native_off`). Requires `n%16==0`,
     /// `k%32==0`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn matmul_i8cm_q8_0(
         &self,
         qa: &dyn Buffer,
@@ -219,7 +234,10 @@ impl<'a> Recorder<'a> {
     /// (not `pub(crate)`) because its sole caller is the `weight_addr_parity` INTEGRATION test,
     /// which links the crate externally.
     #[cfg(any(test, feature = "parity"))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn matmul_i8cm_q8_0_at(
         &self,
         qa: &dyn Buffer,
@@ -259,7 +277,10 @@ impl<'a> Recorder<'a> {
     /// (whole-K, from `quant_q8_row`) instead of per-32-block — coarser precision, but lets the
     /// shader pull the activation scale out of its per-block sum. Gated by `INFR_I8_ROW_SCALE=1`
     /// (see `native_gemm_i8cm_q8_0.comp` #ifdef ROW_SCALE).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn matmul_i8cm_q8_0_rowscale(
         &self,
         qa: &dyn Buffer,
@@ -309,7 +330,10 @@ impl<'a> Recorder<'a> {
     /// `matmul_native_off`'s self-contained wide/narrow pick; the caller (the adapter's `f8cm_ok`)
     /// already checked shape eligibility for one of these before calling in. Requires `k%32==0`
     /// (wide) or `k%64==0` (narrow). Correctness UNVALIDATED on hardware without fp8 coopmat.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn matmul_f8cm_q8_0(
         &self,
         qa: &dyn Buffer,
@@ -378,7 +402,10 @@ impl<'a> Recorder<'a> {
     /// calling in. Requires `k%32==0` (wide) or `k%64==0` (narrow). No A_GLOBAL variant (mirrors
     /// `native_gemm_warp_bf16`, which also has none). Correctness UNVALIDATED on hardware without
     /// bf16 coopmat.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn matmul_bf16cm(
         &self,
         a: &dyn Buffer,
@@ -435,7 +462,10 @@ impl<'a> Recorder<'a> {
     /// push-const layout). `c` is `ceil(m/64)*64` rows, same convention as `matmul_f8cm_q8_0`.
     /// Gated by `gemm_f8cm.enabled=true` + `INFR_F8_PREPACK=1`. Correctness UNVALIDATED on hardware
     /// without fp8 coopmat.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn matmul_f8cm_q8_0_prepacked(
         &self,
         qa: &dyn Buffer,
@@ -522,7 +552,6 @@ impl<'a> Recorder<'a> {
     /// because its sole caller is the `weight_addr_parity` INTEGRATION test, which links the crate
     /// externally.
     #[cfg(any(test, feature = "parity"))]
-    #[allow(clippy::too_many_arguments)]
     pub fn repack_q8_to_f8_at(
         &self,
         arena_addr: u64,

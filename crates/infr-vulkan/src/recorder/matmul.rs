@@ -67,6 +67,10 @@ impl<'a> Recorder<'a> {
     /// Native-block projection GEMM `c = a · Wᵀ` for prefill: raw GGUF blocks dequantized in-shader
     /// during coopmat tiled staging (decode-once per weight element, reused across the 64-row tile).
     /// `c` is allocated `ceil(m/64)*64` rows. Requires `n%64==0`, `k%32==0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn matmul_native(
         &self,
         dtype: infr_core::DType,
@@ -86,7 +90,10 @@ impl<'a> Recorder<'a> {
     /// Native-block tiled coopmat GEMM reading the weight from element offset `w_base` — lets one
     /// stacked MoE expert tensor serve all experts (`w_base = expert_id * out_f * in_f`), so each
     /// expert weight is decoded ONCE and reused across the 64-row tile (vs the per-row GEMV re-read).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn matmul_native_off(
         &self,
         dtype: infr_core::DType,
@@ -193,7 +200,10 @@ impl<'a> Recorder<'a> {
     /// shape is 8x8x16 (`caps.f16_coopmat_8x8()` — never true on RADV), n%128==0, k%64==0, and
     /// the `_cm8` SPIR-V exists for `dtype`. No wide/split-K/A_GLOBAL variants yet — this is the
     /// minimal plumbing-proof tier; widen after the first A770/B580 A/B reports.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn matmul_native_cm8(
         &self,
         dtype: infr_core::DType,
@@ -236,7 +246,10 @@ impl<'a> Recorder<'a> {
     /// n%128==0 and that the _ag SPIR-V exists for `dtype`
     /// (`native_gemm_warp_ag_kernel_name(dtype).is_some()`). Numerics are bit-identical to the f32
     /// path: the staging loop rounded A to f16 anyway, and the MMA order is unchanged.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn matmul_native_f16a(
         &self,
         dtype: infr_core::DType,
@@ -330,7 +343,10 @@ impl<'a> Recorder<'a> {
     /// (`native_gemm_warp_n128_direct_kernel_name(dtype).is_some()`). Numerics: the f32→f16 cast
     /// is the same rounding the old `store_f16` pass did, so the GEMM is bit-identical to the
     /// store_f16 + n128_ag path.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn matmul_native_f32a(
         &self,
         dtype: infr_core::DType,
@@ -399,7 +415,10 @@ impl<'a> Recorder<'a> {
     /// part with the plain tile). Requires n%128==0, k%64==0; caller sizes `partials` to
     /// `splits · ceil(m/64)·64 · n · 4` bytes. `a_is_f16`: A is the caller's f16 cast-copy
     /// (padded rows) and the A_GLOBAL tile is used — see [`matmul_native_f16a`](Self::matmul_native_f16a).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn matmul_native_splitk(
         &self,
         dtype: infr_core::DType,

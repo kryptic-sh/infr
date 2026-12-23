@@ -118,6 +118,10 @@ impl<'a> Recorder<'a> {
     /// row (`layernorm.comp`, `Op::LayerNorm`) — deepseek32's `indexer_k_norm`, the only non-RMS
     /// norm in the family. One workgroup per row, like [`Self::rmsnorm`], but two cooperative
     /// reductions instead of one (the mean has to land before the variance sum can start).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn layernorm(
         &self,
         x: &dyn Buffer,
@@ -180,7 +184,10 @@ impl<'a> Recorder<'a> {
     /// (`rows*dim` flat, indexed identically — see `Op::GatedRmsNorm`'s doc). Removes the
     /// read-after-write barrier a separate `rmsnorm`→`silu_mul` pair would need (GatedAct reading
     /// QkNorm's freshly-written output).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn rmsnorm_gate(
         &self,
         x: &dyn Buffer,

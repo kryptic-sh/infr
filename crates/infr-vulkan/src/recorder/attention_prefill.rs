@@ -42,7 +42,10 @@ impl<'a> Recorder<'a> {
     /// softmax overwrites each row's scores with its f16 P), or f16 under `f16_scores` (half the
     /// scratch, f16 scores as the tier stored them before the f32 ones). `pos_offset` is the
     /// absolute position of query row 0 (for causal masking).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn attention_prefill_nonfa(
         &self,
         q: &dyn Buffer,
@@ -273,7 +276,10 @@ impl<'a> Recorder<'a> {
     /// `scale` multiplies the raw Q·K score; `0.0` takes the kernel's own `1/√hd`, the arithmetic
     /// every caller before the parameter ran (the convention of the other attention kernels'
     /// `scale` push constant).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn attention_prefill_flash(
         &self,
         q: &dyn Buffer,
@@ -612,7 +618,10 @@ impl<'a> Recorder<'a> {
     /// `kernels::attn_gqa_heads`), bit-identical to the one-head tiles, and `attn_nc_fa.rows = 64`
     /// doubles a GQA tile's rows where `kernels::attn_nc_fa_rows` allows it, bit-identical to 32
     /// (for finite inputs).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn attention_prefill_nc_fa(
         &self,
         q: &dyn Buffer,
@@ -674,7 +683,10 @@ impl<'a> Recorder<'a> {
     /// FlashAttention-2 register-O prefill (Br=128, per-thread register accumulator → no \[Br\]\[HD\]
     /// shared O; 2× the query tile of the shared-Os flash → fewer q-tiles). hd MUST be 128 and the
     /// caller MUST allocate q/attn/po to mpad128 = ceil(n/128)*128 rows. Split-K → partials → combine.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn attention_prefill_flash_reg(
         &self,
         q: &dyn Buffer,
@@ -705,7 +717,10 @@ impl<'a> Recorder<'a> {
 
     /// [`Self::attention_prefill_flash_reg`] with the row tile `br` (128 or 64) given, so a test
     /// can run the BR=64 build on a device whose shared memory would pick 128.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub(crate) fn attention_prefill_flash_reg_br(
         &self,
         q: &dyn Buffer,

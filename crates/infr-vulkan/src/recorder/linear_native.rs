@@ -27,7 +27,10 @@ impl<'a> Recorder<'a> {
     /// SAME precedence by hand, calling each streamed twin at the exact point its resident
     /// counterpart would fire — the build tables are 1:1 mirrored (see `kernels/gemv.rs`), so
     /// every branch reachable here has a streamed kernel to route to.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_native(
         &self,
         dtype: infr_core::DType,
@@ -48,7 +51,10 @@ impl<'a> Recorder<'a> {
     /// [`Self::linear_native`] for a weight read by 64-bit address `arena_addr` alone (a resident
     /// weight's BDA, or a streamed slot's arena base): the same SG → RM-v2 → RM → plain precedence,
     /// so a streamed weight takes the GEMV its resident twin would.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_native_routed_at(
         &self,
         dtype: infr_core::DType,
@@ -121,7 +127,10 @@ impl<'a> Recorder<'a> {
     /// ring→arena copy vs pointer-read hazard is ordered explicitly by
     /// [`Self::arena_stream_barrier`] around the copy at the staging site (the pointer read is
     /// invisible to the buffer hazard tracker).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_native_at(
         &self,
         dtype: infr_core::DType,
@@ -235,7 +244,10 @@ impl<'a> Recorder<'a> {
     /// and the plain GEMV re-streams the weight per row. Same push layout as the GEMV; `w_off`
     /// (fused-QKV slices) rides `w_base`. Caller gates on
     /// `crate::kernels::native_mrow_kernel_name`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_native_mrow(
         &self,
         dtype: infr_core::DType,
@@ -258,7 +270,10 @@ impl<'a> Recorder<'a> {
     /// [`Self::linear_native_at`] — binding 0 (the resident build's weight SSBO) takes a
     /// small FILLER (`x`) since the arena is never bound as a descriptor. The adapter's
     /// `quant_linear` dispatches it for resident and streamed weights alike.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_native_mrow_at(
         &self,
         dtype: infr_core::DType,
@@ -298,7 +313,10 @@ impl<'a> Recorder<'a> {
     /// (`native_gemv_sg.comp`, slice A1 build-variant: see
     /// `crate::kernels::native_sg_streamed_build_spv`). `m=1` decode only (matches the resident SG
     /// route's own gate); `nr` ∈ {2,4,8}. Dispatched through [`Self::linear_native_routed_at`].
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_native_sg_at(
         &self,
         dtype: infr_core::DType,
@@ -356,7 +374,10 @@ impl<'a> Recorder<'a> {
     /// build-variant: see `crate::kernels::native_rm_streamed_build_spv`). `m=1` decode only
     /// (matches the resident RM route's own gate); `rm` ∈ {2,4}. Dispatched through
     /// [`Self::linear_native_routed_at`].
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_native_rm_at(
         &self,
         dtype: infr_core::DType,
@@ -412,7 +433,10 @@ impl<'a> Recorder<'a> {
     /// build-variant: see `crate::kernels::native_rm_v2_streamed_build_spv`). `m=1` decode only,
     /// `RM=2` fixed (all current variant builds). Dispatched through
     /// [`Self::linear_native_routed_at`] when a GEMV variant is configured.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_native_rm_v2_at(
         &self,
         variant: &str,
@@ -465,7 +489,10 @@ impl<'a> Recorder<'a> {
     }
 
     /// Native-block dequant GEMV with fused residual add: `y = residual + x·Wᵀ`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_add_native(
         &self,
         dtype: infr_core::DType,
@@ -493,7 +520,10 @@ impl<'a> Recorder<'a> {
     /// native GEMV is not used for stacked experts). Reached through [`Self::linear_add_native`]
     /// for a resident weight; a streamed weight never takes the fused Linear+Add yet (the adapter's
     /// `execute_static` unfuses it).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_add_native_at(
         &self,
         dtype: infr_core::DType,
@@ -566,7 +596,10 @@ impl<'a> Recorder<'a> {
 
     /// Id-indexed native-block GEMV `y = x · W[ids[slot]]ᵀ` from a stacked expert tensor (element
     /// stride per expert). Lets GPU-resident MoE decode pick the expert from a GPU buffer.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_native_id(
         &self,
         dtype: infr_core::DType,
@@ -609,7 +642,10 @@ impl<'a> Recorder<'a> {
     /// adapter/lower/moe/small_m.rs): for a handful of prefill tokens it dispatches
     /// per-ACTIVE-expert GEMVs over only the routed rows, instead of the batched path's
     /// whole-expert-bank streaming GEMM.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_native_id_multi(
         &self,
         dtype: infr_core::DType,
@@ -650,7 +686,10 @@ impl<'a> Recorder<'a> {
     /// — the u32 element-space `ids*stride` multiply this replaces wraps past 2^32 elements.
     /// Binding 0 (the resident weight SSBO) takes a small FILLER (`x`). [`Self::linear_native_id`]
     /// forks here when its weight buffer is arena-allocated (`w.device_addr()`).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_native_id_at(
         &self,
         dtype: infr_core::DType,
@@ -693,7 +732,10 @@ impl<'a> Recorder<'a> {
     /// decode, Q6_K/Q5_K/IQ3_S projection band) so a parity test comparing the two at the same
     /// shape lands on the same kernel. [`Self::linear_native_id_multi`] forks here when its weight
     /// buffer is arena-allocated (`w.device_addr()`).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_native_id_multi_at(
         &self,
         dtype: infr_core::DType,
@@ -768,7 +810,10 @@ impl<'a> Recorder<'a> {
     /// build (Q6_K/Q5_K only, gated off; see `native_id_sg_choice`'s doc — a paged model never
     /// reaches that gate today since MoE auto-fit picks the pager only on overflow, but this
     /// keeps the two builds from silently diverging if that changes).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_native_id_paged(
         &self,
         dtype: infr_core::DType,
@@ -828,7 +873,10 @@ impl<'a> Recorder<'a> {
     /// slot_bytes`), for the decode/small-m all-`n_used`-experts-in-one-dispatch path. Always the
     /// tree kernel (see
     /// [`Self::linear_native_id_paged`]'s doc for why the SG fast path is skipped).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_native_id_multi_paged(
         &self,
         dtype: infr_core::DType,

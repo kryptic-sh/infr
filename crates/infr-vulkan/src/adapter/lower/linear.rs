@@ -55,6 +55,22 @@ pub(in crate::adapter) fn linear(
     }
     let (w, xb, y) = (r(*weight)?, r(*x)?, r(*dst)?);
     let dt = graph.desc(*weight).dtype;
+    let call = LinearCall {
+        be_,
+        graph,
+        dt,
+        w: (),
+        w_off,
+        x,
+        xb,
+        y,
+        dst,
+        m,
+        in_f,
+        out_f,
+        rec,
+        memo_prev,
+    };
     // An EXL3 trellis weight is resident and never streamed: the rotations around it are
     // graph ops, so this is the product in the rotated basis alone.
     if dt == infr_core::DType::Exl3 {
@@ -72,10 +88,7 @@ pub(in crate::adapter) fn linear(
             }),
             _ => None,
         };
-        return exl3_linear::exl3_linear(
-            be_, graph, w, w_off, x, xb, y, dst, m, in_f, out_f, rec, pool, transient, memo_prev,
-            mmv_memo, rotated,
-        );
+        return exl3_linear::exl3_linear(call.with_weight(w), pool, transient, mmv_memo, rotated);
     }
     // Dense layer streaming: the weight lives in a `bufferDeviceAddress` arena pool (see
     // the `LowerCtx::wsub` doc). The op reads the arena by 64-bit address (`arena_addr`),
@@ -88,8 +101,11 @@ pub(in crate::adapter) fn linear(
         // of the resident buffer's: the same kernels, the same routing, the same bytes.
         if matches!(dt, infr_core::DType::F16 | infr_core::DType::F32) {
             return float_linear(
-                be_, graph, dt, arena_addr, w_off, x, xb, y, dst, m, in_f, out_f, rec, pool,
-                transient, memo_prev, mmv_memo, true,
+                call.with_weight(arena_addr),
+                pool,
+                transient,
+                mmv_memo,
+                true,
             );
         }
         // Placement admits only `dense_stream_supported` dtypes, and everything past the
@@ -100,25 +116,12 @@ pub(in crate::adapter) fn linear(
         }
         // The resident routing, reading the slot by address (see `quant_linear`).
         return quant_linear(
-            be_,
-            graph,
-            dt,
-            QuantWeight {
+            call.with_weight(QuantWeight {
                 addr: arena_addr,
                 buffer: None,
-            },
-            w_off,
-            x,
-            xb,
-            y,
-            dst,
-            m,
-            in_f,
-            out_f,
-            rec,
+            }),
             pool,
             transient,
-            memo_prev,
             mmv_memo,
         );
     }
@@ -159,34 +162,18 @@ pub(in crate::adapter) fn linear(
         let w_addr = w
             .device_addr()
             .expect("resident-BDA weight: float Linear requires a u64 BDA address");
-        return float_linear(
-            be_, graph, dt, w_addr, w_off, x, xb, y, dst, m, in_f, out_f, rec, pool, transient,
-            memo_prev, mmv_memo, true,
-        );
+        return float_linear(call.with_weight(w_addr), pool, transient, mmv_memo, true);
     }
     let w_addr = w
         .device_addr()
         .ok_or_else(|| be("vulkan adapter: a quantised Linear weight without a device address"))?;
     quant_linear(
-        be_,
-        graph,
-        dt,
-        QuantWeight {
+        call.with_weight(QuantWeight {
             addr: w_addr,
             buffer: Some(w),
-        },
-        w_off,
-        x,
-        xb,
-        y,
-        dst,
-        m,
-        in_f,
-        out_f,
-        rec,
+        }),
         pool,
         transient,
-        memo_prev,
         mmv_memo,
     )?;
     Ok(())

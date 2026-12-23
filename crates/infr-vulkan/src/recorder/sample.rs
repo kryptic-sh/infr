@@ -115,7 +115,10 @@ impl<'a> Recorder<'a> {
     /// logits → token id in `out_id[0]`, with the uniform draw read from the 1-float `u` BUFFER
     /// (record-once replayable — the host rewrites 4 bytes per token). Two-stage (see
     /// sample_topk.comp); `cand` = 2*256*top_k f32 scratch. Requires `2 <= top_k <= SAMPLE_KMAX`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn sample_topk(
         &self,
         logits: &dyn Buffer,
@@ -164,7 +167,10 @@ impl<'a> Recorder<'a> {
     /// the same ring geometry `id_log` keys its ring on, so ONE recording replays correctly whether
     /// the caller drives it singly (`execute`) or chained (`execute_chain`, N replays/submission),
     /// consuming the host RNG stream in lockstep with the per-token host sampler either way.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn sample_topk_chain(
         &self,
         logits: &dyn Buffer,
@@ -222,6 +228,10 @@ impl<'a> Recorder<'a> {
     /// GPU stochastic sampling over `n` logits → token id in `out_id[0]`: temperature + top-k +
     /// top-p (nucleus) via a radix N-ary select, inverse-CDF sampled with the host-drawn uniform `u`.
     /// Requires `2 ≤ top_k ≤ SAMPLE_KMAX`. Only the token reads back — the vocab logits stay in VRAM.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn sample(
         &self,
         logits: &dyn Buffer,
@@ -252,7 +262,10 @@ impl<'a> Recorder<'a> {
     /// row. `u` is `rows` host-drawn uniform `[0,1)` floats (the CDF-inversion target draw).
     /// Writes `argmax_out`/`entropy_out`/`sampled_out` (each `[rows]`) — only those tiny arrays
     /// need to leave the GPU, not the `[rows, dim]` logits themselves. See `dg_eb_sample.comp`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what sizes the grid"
+    )]
     pub fn dg_eb_sample(
         &self,
         logits: &dyn Buffer,

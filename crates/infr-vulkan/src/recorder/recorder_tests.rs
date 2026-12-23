@@ -160,7 +160,10 @@ fn upf16(be: &VulkanBackend, v: &[f32]) -> Box<dyn Buffer> {
 
 // Reference attention. `window`>0 = sliding-window lower bound (gemma SWA); `scale_in`>0 overrides
 // the default 1/√hd (gemma4 = 1.0). Matches attn_kv.comp and attn_softmax.comp semantics.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one test case's inputs and shape, each read on its own"
+)]
 fn attn_kv_cpu(
     q: &[f32],
     k: &[f32],
@@ -222,7 +225,10 @@ fn upf32(be: &VulkanBackend, v: &[f32]) -> Box<dyn Buffer> {
 }
 
 /// CPU reference for fused per-head QK-norm (RMSNorm over hd) + NEOX RoPE (optional freq_factors).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one test case's inputs and shape, each read on its own"
+)]
 fn qk_norm_rope_cpu(
     x: &[f32],
     nw: &[f32],
@@ -293,7 +299,10 @@ fn assert_nonfa_score_kernels(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one run's inputs, shape and build, which the tests vary one at a time"
+)]
 fn run_attn_prefill_nonfa(
     be: &VulkanBackend,
     q_len: usize,

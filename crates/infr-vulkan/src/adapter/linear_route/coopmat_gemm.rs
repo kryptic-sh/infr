@@ -140,7 +140,7 @@ pub(super) fn coopmat_gemm(
             // LDS to Bs-only → ~1.5x on the 8B prefill shapes (o proj 29→44 TF). Pool pad
             // rows may hold stale garbage; GEMM rows are independent, and dst pad rows are
             // never read.
-            native_warp_gemm(be_, dt, w.addr, w_off, xb, out, m, in_f, out_f, rec, pool)?;
+            native_warp_gemm(c, out, pool)?;
         }
         Ok(())
     })
@@ -395,23 +395,23 @@ fn mmq_q4k_gemm(c: QuantCall<'_, '_>, out: &dyn Buffer, pool: &mut ScratchPool) 
 }
 
 /// The coopmat-warp prefill GEMM tile selection of `quant_linear`'s coopmat tier: the A_GLOBAL
-/// f16-A cast, the narrow-n split-K (`split_k_plan`), or the direct tile — reading the weight from
-/// `w_addr` (the resident weight's BDA, or the streamed pool-arena base). Callers pass the padded
+/// f16-A cast, the narrow-n split-K (`split_k_plan`), or the direct tile — reading the weight by
+/// address (the resident weight's BDA, or the streamed pool-arena base). Callers pass the padded
 /// `out` (see `with_padded_dst`).
-#[allow(clippy::too_many_arguments)]
-fn native_warp_gemm(
-    be_: &VulkanBackend,
-    dt: infr_core::DType,
-    w_addr: u64,
-    w_off: usize,
-    xb: &dyn Buffer,
-    out: &dyn Buffer,
-    m: usize,
-    in_f: usize,
-    out_f: usize,
-    rec: &Recorder<'_>,
-    pool: &mut ScratchPool,
-) -> Result<()> {
+fn native_warp_gemm(c: QuantCall<'_, '_>, out: &dyn Buffer, pool: &mut ScratchPool) -> Result<()> {
+    let QuantCall {
+        be_,
+        dt,
+        w,
+        w_off,
+        xb,
+        m,
+        in_f,
+        out_f,
+        rec,
+        ..
+    } = c;
+    let w_addr = w.addr;
     // A_GLOBAL: convert A to f16 ONCE (a cheap cast-copy — the warp kernels rounded A to f16 in
     // their staging loop anyway, so numerics are identical) and let the warptiles coopMatLoad it
     // straight from global. Dropping the As stage shrinks LDS to Bs-only → higher occupancy.

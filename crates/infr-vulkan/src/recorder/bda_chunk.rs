@@ -320,7 +320,10 @@ impl<'a> Recorder<'a> {
     /// `[filler, x, y]`. `grid(chunk_n)` gives the workgroup count for a `chunk_n`-row chunk at ONE
     /// input row. `push` carries `in_f` (`[4..8]`) unchanged; this overwrites `rows` (`[0..4]` →
     /// 1), `out_f` (`[8..12]`), `w_base` (`[12..16]`) and the arena base (`[16..24]`).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the kernel, the operands and shape that each chunk re-binds and re-pushes, and the grid"
+    )]
     pub(super) fn dispatch_gemv_chunked(
         &self,
         k: ComputeKernel,

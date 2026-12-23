@@ -12,7 +12,10 @@ impl<'a> Recorder<'a> {
     /// The kernel's `sq`/`sv` shared arrays are fixed-size; the caller must have checked the dims
     /// against `MLA_MAX_KEY_LEN` / `MLA_MAX_KV_LORA_RANK` in `adapter/lower/attention_mla.rs` (the
     /// `Op::Mla` arm there does) — a wider latent overruns shared memory here with no diagnostic.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn mla(
         &self,
         q: &dyn Buffer,
@@ -130,7 +133,10 @@ impl<'a> Recorder<'a> {
     /// `scores` is caller-provided scratch of at least `rows * kv_len` f32s; the kernel fills it
     /// (phase 1) and reads it back (phase 2), so it must not alias anything else live. It is
     /// counted as a written binding alongside `dst` so the hazard tracker barriers it.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn lightning_indexer(
         &self,
         q: &dyn Buffer,
@@ -182,7 +188,10 @@ impl<'a> Recorder<'a> {
     /// i32 index, `n` columns from `src_col`, into the grouped destination rows the op's doc
     /// defines. One thread per output element. `n_src` is the source's logical row count; an index
     /// at or past it, or a negative one, writes `fill`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn gather_rows(
         &self,
         src: &dyn Buffer,

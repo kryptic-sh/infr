@@ -12,7 +12,10 @@ impl<'a> Recorder<'a> {
     /// as a filler (the weight is read by its 64-bit address from the push constants), `dst` at 2.
     /// Returns whether the dispatch was recorded: `false` once the grid is past the device's x
     /// limit, which fails the recording by name.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     fn kq_fma_slices_at(
         &self,
         dtype: infr_core::DType,
@@ -68,7 +71,10 @@ impl<'a> Recorder<'a> {
     /// Arena-addressed body of [`Self::matmul_kq_fma`]: the direct tile, one dispatch, no
     /// partials. The streamed twin has no separate entry because the adapter always has the
     /// weight's 64-bit address here (resident BDA or pool arena slot).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn matmul_kq_fma_at(
         &self,
         dtype: infr_core::DType,
@@ -89,7 +95,10 @@ impl<'a> Recorder<'a> {
     /// slices ride one dispatch (the slice index is the top of the workgroup id), so they stay
     /// co-resident and overlap; a grid that underfills the device therefore still fills it.
     /// Requires `k % (256*splits)` so every slice stays K-block aligned, and `splits > 1`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn matmul_kq_fma_splitk_at(
         &self,
         dtype: infr_core::DType,
@@ -135,7 +144,10 @@ impl<'a> Recorder<'a> {
     /// slot's arena base). The vacated binding-1 slot takes a FILLER (`a`). The production entry:
     /// the adapter's `nc_prefill_gemm` calls it for the non-coopmat tier's `NcGemm::Fma` arm,
     /// resident and streamed alike.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn matmul_fma_at(
         &self,
         dtype: infr_core::DType,
@@ -187,7 +199,10 @@ impl<'a> Recorder<'a> {
     /// caller: the adapter's non-coopmat tier (`NcGemm::Fma`, `!caps.f16_coopmat`) calls
     /// [`Self::matmul_fma_at`] with the address itself. Kept for the parity tests that hold a
     /// weight buffer rather than an address.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn matmul_fma(
         &self,
         dtype: infr_core::DType,
@@ -208,7 +223,10 @@ impl<'a> Recorder<'a> {
     /// fp32 K-quant prefill GEMM for GPUs without fast int8 dot (`native_gemm_kq_fma.comp`):
     /// `c = a·W[w_base]ᵀ`, Q4_K/Q6_K/Q4_0 weights dequantized in-shader, `c` padded to
     /// `ceil(m/64)*64` rows. Requires `n % bn == 0` and `k % 256 == 0`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn matmul_kq_fma(
         &self,
         dtype: infr_core::DType,
@@ -229,7 +247,10 @@ impl<'a> Recorder<'a> {
 
     /// [`Self::matmul_kq_fma`] over `splits` k slices with a reduce pass — see
     /// [`Self::matmul_kq_fma_splitk_at`] for the shape requirements and the reason it exists.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn matmul_kq_fma_splitk(
         &self,
         dtype: infr_core::DType,

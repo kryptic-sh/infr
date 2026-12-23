@@ -214,7 +214,10 @@ impl Recorder<'_> {
     /// write `splits` planes of `out_f` f32 into `partials` (at least `splits * out_f * 4`
     /// bytes), which `splitk_reduce` sums into `y`; with 1 `y` is written directly and `partials`
     /// is not touched. Takes `exl3_mmv.warps` strips per workgroup.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn exl3_mmv(
         &self,
         trellis: &dyn Buffer,
@@ -240,7 +243,10 @@ impl Recorder<'_> {
     }
 
     /// [`Self::exl3_mmv`] at an explicit `warps` (1, 2 or 4) strips per workgroup.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn exl3_mmv_warps(
         &self,
         trellis: &dyn Buffer,
@@ -311,7 +317,10 @@ impl Recorder<'_> {
     /// `splits * out_f * 4` bytes, written whatever `splits` is) and rotates each 128-block of
     /// the sum back. `suh` holds `in_f` values and `svh` (with the `1 / 128` folded in) `out_f`;
     /// `dst` may be `partials`. Takes `exl3_mmv.warps` strips per workgroup.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn exl3_mmv_rotated(
         &self,
         trellis: &dyn Buffer,
@@ -341,7 +350,10 @@ impl Recorder<'_> {
     }
 
     /// [`Self::exl3_mmv_rotated`] at an explicit `warps` (1, 2 or 4) strips per workgroup.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn exl3_mmv_rotated_warps(
         &self,
         trellis: &dyn Buffer,

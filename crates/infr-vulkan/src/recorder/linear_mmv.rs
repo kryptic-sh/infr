@@ -11,7 +11,10 @@ impl<'a> Recorder<'a> {
     /// small FILLER (`qa`) since the arena is never bound as a descriptor. The adapter's
     /// `quant_linear` dispatches it (the opt-in m=1 int8 decode GEMV) for resident and streamed
     /// weights alike.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_mmv_at(
         &self,
         dtype: infr_core::DType,
@@ -60,7 +63,10 @@ impl<'a> Recorder<'a> {
     /// `rows > 8` m16 tier). Binding count grows 5→6 when `Some`, same shape as
     /// [`Self::linear_mmv_mrow`]'s res arm — the arena address still rides the FILLER'd binding 0,
     /// residual inserted right before the trailing `y` write.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_mmv_mrow_at(
         &self,
         dtype: infr_core::DType,
@@ -87,7 +93,10 @@ impl<'a> Recorder<'a> {
     /// The chunks write disjoint row ranges of `y` and read disjoint ranges of `qa`, `dact` and
     /// `sact`, so all but the first run with barriers suppressed ([`Self::suppress_sync`]); the
     /// next unsuppressed dispatch fences the batch.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel and the grid"
+    )]
     pub fn linear_mmv_mrow_chunked_at(
         &self,
         dtype: infr_core::DType,
@@ -121,7 +130,10 @@ impl<'a> Recorder<'a> {
     /// One chunk of [`Self::linear_mmv_mrow_chunked_at`]: [`Self::linear_mmv_mrow_at`] over `rows`
     /// rows starting at row `row0` of the quantized activations and of `y`. The kernel indexes both
     /// from their bound offsets.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     fn linear_mmv_mrow_rows_at(
         &self,
         dtype: infr_core::DType,
@@ -195,7 +207,10 @@ impl<'a> Recorder<'a> {
     /// `y = x·Wᵀ`, or `y = residual + x·Wᵀ` with `residual`. Uses `mmv_mw.q2_warp` (`nr2`,
     /// `k16_nr1`, or `k16_nr2`). Requires `in_f` and `w_base` aligned to the format's block size
     /// (`64` for `Q2_0`, `128` for `PQ2_0`).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_mmv_q2_warp_at(
         &self,
         dtype: infr_core::DType,
@@ -215,7 +230,10 @@ impl<'a> Recorder<'a> {
     }
 
     /// [`Self::linear_mmv_q2_warp_at`] at an explicit [`crate::kernels::Q2WarpMode`].
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_mmv_q2_warp_mode_at(
         &self,
         dtype: infr_core::DType,
@@ -265,7 +283,10 @@ impl<'a> Recorder<'a> {
     /// (`native_mmv_q2_warp_mrow.comp`): `y = x·Wᵀ` for `rows` input rows, MR=4 input rows per
     /// workgroup sharing each 32-element sub-block's load and unpack. Bit-identical row-for-row to
     /// [`Self::linear_mmv_q2_warp_at`] at the same `(dtype, Q2WarpMode)`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_mmv_q2_warp_mrow_at(
         &self,
         dtype: infr_core::DType,
@@ -285,7 +306,10 @@ impl<'a> Recorder<'a> {
     }
 
     /// [`Self::linear_mmv_q2_warp_mrow_at`] at an explicit [`crate::kernels::Q2WarpMode`].
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_mmv_q2_warp_mrow_mode_at(
         &self,
         dtype: infr_core::DType,
@@ -354,7 +378,10 @@ impl<'a> Recorder<'a> {
     ///
     /// Returns [`infr_core::Error::Backend`] if no SPIR-V build exists for
     /// `(dtype, residual.is_some(), warps, self.sg16())`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_mmv_mw_at(
         &self,
         dtype: infr_core::DType,
@@ -417,7 +444,10 @@ impl<'a> Recorder<'a> {
     /// `mmv_row1_bit_identical` proves and MTP token-identity needs. `residual`: fused
     /// `y = residual + x·Wᵀ` (only legal at `rows == 1`, the decode Linear+Add fusion — asserted)
     /// or `None` for the plain `y = x·Wᵀ` write used at every `rows`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_mmv_mrow(
         &self,
         dtype: infr_core::DType,
@@ -444,7 +474,10 @@ impl<'a> Recorder<'a> {
     /// quantizes per 32-block inline, saving the separate `quant_q8` dispatch. Same push layout
     /// and BDA weight convention, but bindings are reduced (no qa/dact/sact buffers).
     /// Opt-in behind `mmv_mw.fuse_quant`; Q4_K/Q6_K only.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_mmv_mrow_fuseq(
         &self,
         dtype: infr_core::DType,
@@ -465,7 +498,10 @@ impl<'a> Recorder<'a> {
 
     /// [`Self::linear_mmv_mrow_fuseq`] for a weight read by 64-bit address `arena_addr` alone (a
     /// resident weight's BDA, or a streamed slot's arena base).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_mmv_mrow_fuseq_at(
         &self,
         dtype: infr_core::DType,
@@ -515,7 +551,10 @@ impl<'a> Recorder<'a> {
     /// (qa/dact/sact). NUM_ROWS=2 — one workgroup per 2 consecutive outputs (`ceil(out_f/2)`
     /// grid), the activation block read once for both. `w_base` = element offset (fused-QKV
     /// slices). Caller gates on `crate::kernels::native_mmv_kernel_name`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_mmv(
         &self,
         dtype: infr_core::DType,
@@ -536,7 +575,10 @@ impl<'a> Recorder<'a> {
 
     /// Int8 dp4a decode GEMV with fused residual add: `y = residual + x·Wᵀ` (see
     /// [`Self::linear_mmv`]).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_add_mmv(
         &self,
         dtype: infr_core::DType,
@@ -562,7 +604,10 @@ impl<'a> Recorder<'a> {
     /// the plain arm's 5), and `arena_lo`/`arena_hi` are appended LAST to the push block. Reached
     /// through [`Self::linear_add_mmv`] for a resident weight; a streamed weight never takes the
     /// fused Linear+Add yet (the adapter's `execute_static` unfuses it).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_add_mmv_at(
         &self,
         dtype: infr_core::DType,
@@ -609,7 +654,10 @@ impl<'a> Recorder<'a> {
     ///
     /// Returns [`infr_core::Error::Backend`] if `w` has no BDA device address or no SPIR-V build
     /// exists for `(dtype, residual.is_some(), warps, self.sg16())`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn linear_mmv_mw(
         &self,
         dtype: infr_core::DType,
@@ -635,7 +683,10 @@ impl<'a> Recorder<'a> {
     /// Multi-slot id-indexed Q4_K dp4a (mmq) GEMV: like `linear_native_id_multi` but using hardware
     /// int8 dot-product against pre-quantized activations (`qa`/`dact`/`sact` from `quant_q8`, shared
     /// across slots). Q4_K weights only. `y` is [n_used, out_f].
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn linear_mmv_id_multi_q4k(
         &self,
         w: &dyn Buffer,
@@ -672,7 +723,10 @@ impl<'a> Recorder<'a> {
     /// as [`Self::linear_native_id_at`]; binding 0 takes a small FILLER (`qa`).
     /// [`Self::linear_mmv_id_multi_q4k`] forks here when its weight buffer is arena-allocated
     /// (`w.device_addr()`).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn linear_mmv_id_multi_q4k_at(
         &self,
         arena_addr: u64,

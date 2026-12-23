@@ -56,7 +56,6 @@ impl<'a> Recorder<'a> {
 
     /// `-DKV_BDA` twin of [`Self::store_f16_off`]: writes the f16 cache at `dst_addr`. `dst` stays
     /// bound at slot 1 as the inert write descriptor keeping the store→read barrier.
-    #[allow(clippy::too_many_arguments)]
     pub fn store_f16_off_at(
         &self,
         src: &dyn Buffer,
@@ -123,7 +122,10 @@ impl<'a> Recorder<'a> {
     /// selects the f16-source variant (the un-fused roped K staging); f32 otherwise (the V
     /// projection). `n`/`off`/`src_off` are block-aligned (KV row width is a multiple of 32);
     /// `src_off` > 0 only for the second half of a write crossing an SWA ring cache's wrap.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn store_q8(
         &self,
         src: &dyn Buffer,

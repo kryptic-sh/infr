@@ -8,6 +8,10 @@ use super::*;
 /// `dst` is written direct, while a non-Internal `dst` (e.g. the lm_head
 /// `logits` Output) gets a padded temp the `record` closure fills, then a copy of the `m` real
 /// rows back into `y`. Extracted so the three tiers stay byte-identical.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "where the padded scratch and the copy back go, the destination and its shape, and the dispatch to record"
+)]
 pub(super) fn with_padded_dst<F>(
     be_: &VulkanBackend,
     graph: &Graph,

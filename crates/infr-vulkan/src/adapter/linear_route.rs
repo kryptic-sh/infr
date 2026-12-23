@@ -16,6 +16,64 @@ mod quantized;
 mod recurrent;
 mod tiled;
 
+/// One `Op::Linear` as its lowering unpacked it: what the op names and where it records. `w` is the
+/// weight in the form the callee reads it.
+#[derive(Clone, Copy)]
+pub(super) struct LinearCall<'a, 'r, W> {
+    pub(super) be_: &'a VulkanBackend,
+    pub(super) graph: &'a Graph,
+    pub(super) dt: infr_core::DType,
+    pub(super) w: W,
+    pub(super) w_off: usize,
+    pub(super) x: &'a TensorId,
+    pub(super) xb: &'a dyn Buffer,
+    pub(super) y: &'a dyn Buffer,
+    pub(super) dst: &'a TensorId,
+    pub(super) m: usize,
+    pub(super) in_f: usize,
+    pub(super) out_f: usize,
+    pub(super) rec: &'a Recorder<'r>,
+    pub(super) memo_prev: Option<(TensorId, usize, usize, &'static str)>,
+}
+
+impl<'a, 'r, W> LinearCall<'a, 'r, W> {
+    /// The same call, reading the weight as `w`.
+    pub(super) fn with_weight<V>(self, w: V) -> LinearCall<'a, 'r, V> {
+        let LinearCall {
+            be_,
+            graph,
+            dt,
+            w_off,
+            x,
+            xb,
+            y,
+            dst,
+            m,
+            in_f,
+            out_f,
+            rec,
+            memo_prev,
+            w: _,
+        } = self;
+        LinearCall {
+            be_,
+            graph,
+            dt,
+            w,
+            w_off,
+            x,
+            xb,
+            y,
+            dst,
+            m,
+            in_f,
+            out_f,
+            rec,
+            memo_prev,
+        }
+    }
+}
+
 pub(super) use float::float_linear;
 pub(super) use q8::{quant_q8_pooled, Q8_TAGS_DECODE};
 pub(super) use quantized::{quant_linear, QuantWeight};

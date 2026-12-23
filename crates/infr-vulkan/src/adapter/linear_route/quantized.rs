@@ -21,25 +21,8 @@ pub(in crate::adapter) struct QuantWeight<'a> {
     pub(in crate::adapter) buffer: Option<&'a dyn Buffer>,
 }
 
-/// One [`quant_linear`] call: what the op names and where it records. The route functions take it
-/// whole and each reads the parts it needs.
-#[derive(Clone, Copy)]
-pub(super) struct QuantCall<'a, 'r> {
-    pub(super) be_: &'a VulkanBackend,
-    pub(super) graph: &'a Graph,
-    pub(super) dt: infr_core::DType,
-    pub(super) w: QuantWeight<'a>,
-    pub(super) w_off: usize,
-    pub(super) x: &'a TensorId,
-    pub(super) xb: &'a dyn Buffer,
-    pub(super) y: &'a dyn Buffer,
-    pub(super) dst: &'a TensorId,
-    pub(super) m: usize,
-    pub(super) in_f: usize,
-    pub(super) out_f: usize,
-    pub(super) rec: &'a Recorder<'r>,
-    pub(super) memo_prev: Option<(TensorId, usize, usize, &'static str)>,
-}
+/// One [`quant_linear`] call. The route functions take it whole and each reads the parts it needs.
+pub(super) type QuantCall<'a, 'r> = LinearCall<'a, 'r, QuantWeight<'a>>;
 
 /// `Op::Linear` on a native quantised weight (`native_dense_supported`, plus any dtype the
 /// non-coopmat fma tier reads), resident or streamed: the one routing both take, so a streamed
@@ -47,7 +30,7 @@ pub(super) struct QuantCall<'a, 'r> {
 /// only the weight's address differs. Not reached for F16/F32 (`float_linear`) or a fused
 /// Linear+Add.
 ///
-/// Where a streamed weight (`w.buffer` is `None`) cannot follow the resident route:
+/// Where a streamed weight (`call.w.buffer` is `None`) cannot follow the resident route:
 ///  • the tiers whose kernel binds the weight buffer — every one of them opt-in: the `_cm8`
 ///    warptile, the fp8, bf16 and int8 Q8_0 coopmat GEMMs (the last has an arena-addressed build,
 ///    compiled for its parity test only) — are skipped, and the Linear takes the next tier down
@@ -63,42 +46,26 @@ pub(super) struct QuantCall<'a, 'r> {
 /// and nothing that writes the pooled quant scratch, and a segment cut or ring rotation in
 /// between keeps that scratch (the pool lives for the whole forward) and orders the new
 /// segment after the old with a seeded barrier.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::adapter) fn quant_linear(
-    be_: &VulkanBackend,
-    graph: &Graph,
-    dt: infr_core::DType,
-    w: QuantWeight<'_>,
-    w_off: usize,
-    x: &TensorId,
-    xb: &dyn Buffer,
-    y: &dyn Buffer,
-    dst: &TensorId,
-    m: usize,
-    in_f: usize,
-    out_f: usize,
-    rec: &Recorder<'_>,
+    call: QuantCall<'_, '_>,
     pool: &mut ScratchPool,
     transient: &mut Vec<Box<dyn Buffer>>,
-    memo_prev: Option<(TensorId, usize, usize, &'static str)>,
     mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
 ) -> Result<()> {
-    let call = QuantCall {
+    let QuantCall {
         be_,
         graph,
         dt,
         w,
         w_off,
-        x,
         xb,
         y,
-        dst,
         m,
         in_f,
         out_f,
         rec,
-        memo_prev,
-    };
+        ..
+    } = call;
     // Prefill (m>1): a TILED GEMM writes ceil(m/64)*64 rows DIRECTLY into `y` (Internal
     // buffers are row-padded to 64 up front, so no temp/copy). Needs n%64==0, k%32==0.
     //  • Q4_K → mmq (dp4a int8): quantize activations once, integer matmul on the raw
@@ -240,10 +207,7 @@ pub(in crate::adapter) fn quant_linear(
     } else if let Some(kind) = nc {
         // Non-coopmat prefill GEMM tier (see the NON-COOPMAT doc above), reading the weight by
         // address.
-        nc_prefill_gemm(
-            be_, graph, kind, dt, w.addr, w_off, x, xb, y, dst, m, in_f, out_f, rec, pool,
-            transient, memo_prev, mmv_memo,
-        )?;
+        nc_prefill_gemm(call.with_weight(w.addr), kind, pool, transient, mmv_memo)?;
     } else if native_dense_supported(dt) {
         per_row_gemv(call, pool, mmv_memo)?;
     } else {

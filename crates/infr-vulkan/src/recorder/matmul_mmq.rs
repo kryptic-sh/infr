@@ -7,7 +7,10 @@ impl<'a> Recorder<'a> {
     /// Tiled Q4_K dp4a (mmq) GEMM for a stacked expert: `c = qa·W[w_base]ᵀ` using hardware int8
     /// dot-product (activations pre-quantized via `quant_q8`). `c` is `ceil(m/64)*64` rows. Faster
     /// than the coopmat-f16 `matmul_native` for u4 weights (the dense path's default for u4).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn matmul_mmq_q4k(
         &self,
         qa: &dyn Buffer,
@@ -57,7 +60,10 @@ impl<'a> Recorder<'a> {
     /// `matmul_native` for u6 weights. Requires `n%64`, and `k%256` so every weight row starts on a
     /// Q6_K superblock (the shader addresses rows by whole 210-byte blocks); `assert_native_k`
     /// enforces only `k%32`, which every Q6_K tensor's `k%256` satisfies.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn matmul_mmq_q6k(
         &self,
         qa: &dyn Buffer,
@@ -98,7 +104,10 @@ impl<'a> Recorder<'a> {
     /// dtype's `-DACT_LO` tile (`crate::kernels::native_gemm_mmq_lo_spv`), which dots both codes
     /// against each staged weight tile and adds the second code's term after the first's. `lo` is
     /// `[qa, dact, sact, qlo, slo]`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn matmul_mmq_lo_at(
         &self,
         dtype: infr_core::DType,
@@ -140,7 +149,10 @@ impl<'a> Recorder<'a> {
     /// production caller: the adapter's `nc_prefill_gemm` (the resident non-coopmat tier and the
     /// streamed route alike) calls `matmul_mmq_at` with the address itself. Kept for the parity
     /// tests that hold a weight buffer rather than an address.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn matmul_mmq(
         &self,
         dtype: infr_core::DType,
@@ -173,7 +185,10 @@ impl<'a> Recorder<'a> {
     /// Q2_K self-computes its narrower Σx in-shader). Same arena-by-address convention as
     /// [`Self::linear_native_at`]: the weight SSBO slot takes a small FILLER (`qa`), since the
     /// arena is never bound as a descriptor.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn matmul_mmq_at(
         &self,
         dtype: infr_core::DType,
@@ -195,7 +210,11 @@ impl<'a> Recorder<'a> {
     /// [`Self::matmul_mmq_at`] on codes the quantizer `quant` wrote, which its tag declares: the
     /// plain quantizer's, or one code of the two-code activations, which `gemm.mmq_lo`'s two-pass
     /// arm reads one pass at a time.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, what picks the kernel, and the \
+                  quantizer its precision tag declares"
+    )]
     pub(crate) fn matmul_mmq_quant_at(
         &self,
         dtype: infr_core::DType,
@@ -239,7 +258,10 @@ impl<'a> Recorder<'a> {
     /// `c[m, n] = qa·W[w_base]ᵀ` with `tile` in `{Tile128x64, Tile128x128}` and weights read by
     /// 64-bit BDA address `arena_addr`. Writes only the `m` real rows of `c`; activation reads
     /// clamp to `m - 1` so 64-row-padded `mmq_*` scratch stays in bounds.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub(crate) fn matmul_mmq_wide_at(
         &self,
         dtype: infr_core::DType,
@@ -270,7 +292,10 @@ impl<'a> Recorder<'a> {
 
     /// [`Self::matmul_mmq_wide_at`] on two-code activations (`quant_q8_lo`, `-DACT_LO`): `lo` is
     /// `[qa, dact, sact, qlo, slo]`, dotted in one dispatch against each staged weight tile.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub(crate) fn matmul_mmq_wide_lo_at(
         &self,
         dtype: infr_core::DType,
@@ -298,7 +323,10 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     fn matmul_mmq_wide_codes(
         &self,
         dtype: infr_core::DType,

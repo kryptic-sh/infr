@@ -8,7 +8,10 @@ impl<'a> Recorder<'a> {
     /// Gated-DeltaNet recurrence, one token (qwen35 SSM). The persistent `state` buffer
     /// `[nv*kd*vd]` is updated in place; `out` is `[nv*vd]`. One workgroup per value head; the
     /// `nk` q/k heads are tiled up to `nv`. See shaders/deltanet.comp.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn deltanet(
         &self,
         q: &dyn Buffer,
@@ -63,7 +66,10 @@ impl<'a> Recorder<'a> {
 
     /// Strided DeltaNet: q/k/v read from same source buffer at offsets 0, nk*kd, 2*nk*kd.
     /// Env-gated via INFR_DELTA_STRIDED=1. Push constants 32B (adds src_stride to standard).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn deltanet_strided(
         &self,
         q: &dyn Buffer, // all three are the same convout buffer when strided
@@ -128,7 +134,10 @@ impl<'a> Recorder<'a> {
     /// measurably beats the sequential kernel down to rows=2 (rows==1 decode keeps the sequential
     /// kernel; see the call site in adapter/lower/recurrent.rs for why). See
     /// shaders/deltanet_chunked.comp.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn deltanet_chunked(
         &self,
         q: &dyn Buffer,
@@ -193,7 +202,10 @@ impl<'a> Recorder<'a> {
     /// monolithic `deltanet_chunked` duplicated that shared work per column block (~37% of it).
     /// Scratch (caller-alloc'd, alloc_uninit-safe — every read slot is written by prep/gates):
     /// kn/qn [rows·nk·kd] f32, dk/dq [nchunk·nk·C·C] f32, betag/gg [nchunk·nv·C] f32, C=32.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn deltanet_chunked_split(
         &self,
         q: &dyn Buffer,
@@ -331,7 +343,10 @@ impl<'a> Recorder<'a> {
     /// Scratch (caller-alloc'd, alloc_uninit-safe — every read slot is written by norm/gates):
     /// kn/qn `[rows·nk·kd]` f32, bet/dec `[rows·nv]` f32. No dk/dq — the D/Dq chunk dot matrices
     /// exist only for the chunked triangular solve, which this path does not perform.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn deltanet_seq_split(
         &self,
         q: &dyn Buffer,
@@ -446,6 +461,10 @@ impl<'a> Recorder<'a> {
     /// `state` `[(kconv-1)*cc]` is updated in place; `out` is `[cc]`. See shaders/conv1d_silu.comp.
     /// Resident-BDA route: `w.device_addr()` `Some` forks to the `-DSTREAMED` twin (the only
     /// weight build — see [`Self::conv1d_silu_at`]'s doc).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn conv1d_silu(
         &self,
         qkv: &dyn Buffer,
@@ -470,6 +489,10 @@ impl<'a> Recorder<'a> {
     /// Resident-BDA route: `w.device_addr()` `Some` forks pass 1 to the `-DSTREAMED` twin (the
     /// only weight build — see [`Self::conv1d_silu_batch_at`]'s doc); pass 2 never reads the
     /// weight, so it is unaffected.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn conv1d_silu_batch(
         &self,
         qkv: &dyn Buffer,
@@ -491,6 +514,10 @@ impl<'a> Recorder<'a> {
     /// Binding 1 (the old resident build's weight SSBO) takes a harmless FILLER (`qkv`).
     /// Production routes here through [`Self::conv1d_silu`] (the weight's own BDA address);
     /// parity tests call it directly with an explicit arena address.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn conv1d_silu_at(
         &self,
         qkv: &dyn Buffer,
@@ -508,6 +535,10 @@ impl<'a> Recorder<'a> {
     /// `[rows, 3*cc]` B | C | X in-projection, `out` `[rows, cc]` is C ⊙ conv(B ⊙ X), and the
     /// history `state` `[(kconv-1)*cc]` (of B ⊙ X) is updated in place. The `-DSHORTCONV` build of
     /// `shaders/conv1d_silu.comp`, weight read through its BDA address like [`Self::conv1d_silu`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn shortconv(
         &self,
         bcx: &dyn Buffer,
@@ -535,6 +566,10 @@ impl<'a> Recorder<'a> {
 
     /// [`Self::shortconv`] for `rows ≥ kconv-1`: every output in parallel, then the history
     /// rebuilt from the last `kconv-1` rows — the [`Self::conv1d_silu_batch`] two-pass shape.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn shortconv_batch(
         &self,
         bcx: &dyn Buffer,
@@ -562,7 +597,10 @@ impl<'a> Recorder<'a> {
 
     /// The token-serial conv dispatch [`Self::conv1d_silu_at`] and [`Self::shortconv`] share;
     /// `kind` picks the shader build.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     fn conv_seq_at(
         &self,
         kind: ConvKind,
@@ -610,6 +648,10 @@ impl<'a> Recorder<'a> {
     /// share it. Binding 1 takes a harmless FILLER (`qkv`). Production routes here through
     /// [`Self::conv1d_silu_batch`] (the weight's own BDA address); parity tests call it directly
     /// with an explicit arena address.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn conv1d_silu_batch_at(
         &self,
         qkv: &dyn Buffer,
@@ -625,7 +667,10 @@ impl<'a> Recorder<'a> {
 
     /// The two-pass batch conv dispatch [`Self::conv1d_silu_batch_at`] and
     /// [`Self::shortconv_batch`] share; `kind` picks the shader builds.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     fn conv_batch_at(
         &self,
         kind: ConvKind,

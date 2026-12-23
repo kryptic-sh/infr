@@ -353,7 +353,10 @@ impl<'a> Recorder<'a> {
     /// Arena-addressed body of [`Self::linear_add`] (fused-residual f16 GEMV,
     /// `native_gemv_f16_anyk_res.comp`). Production routes here through [`Self::linear_add`] (the
     /// weight's own BDA address); parity tests call it directly with an explicit arena address.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn linear_add_at(
         &self,
         arena_addr: u64,
@@ -424,7 +427,10 @@ impl<'a> Recorder<'a> {
     }
 
     /// `y = residual + x·Wᵀ` (fused residual add). `residual` and `y` may be the same buffer.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn linear_add(
         &self,
         w: &dyn Buffer,

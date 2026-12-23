@@ -340,7 +340,10 @@ fn rope_recorder_matches_host() {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one run's inputs, shape and build, which the tests vary one at a time"
+)]
 fn run_qk_norm_rope(
     rows: usize,
     nheads: usize,

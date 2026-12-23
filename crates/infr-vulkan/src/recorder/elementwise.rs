@@ -12,6 +12,10 @@ impl<'a> Recorder<'a> {
     /// shared-memory tree, in a different order from the f32 GEMV's reduction.
     /// Resident-BDA route: `w.device_addr()` `Some` forks to the `-DSTREAMED` twin (the only
     /// weight build — see [`Self::e2b_gate_at`]'s doc).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn e2b_gate(
         &self,
         w: &dyn Buffer,
@@ -35,6 +39,10 @@ impl<'a> Recorder<'a> {
     /// resident build's weight SSBO) takes a harmless FILLER (`x`). Production routes here
     /// through [`Self::e2b_gate`] (the weight's own BDA address); parity tests call it directly
     /// with an explicit arena address.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn e2b_gate_at(
         &self,
         arena_addr: u64,
@@ -159,7 +167,10 @@ impl<'a> Recorder<'a> {
     /// scale`. One workgroup per row; per-format decode from native_decode.glsl. Caller gates on
     /// `crate::kernels::embed_gather_kernel_name`. Refuses a table that needs the 64-bit row fold
     /// (see `embed_gather_folds`) but whose row stride is not word-aligned.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn embed_gather(
         &self,
         dtype: infr_core::DType,
@@ -221,7 +232,10 @@ impl<'a> Recorder<'a> {
     /// `.comp` PC doc).
     /// `n_rows` is the table's row count: an id at or past it gathers a zero row instead of
     /// reading past the arena.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn embed_gather_at(
         &self,
         dtype: infr_core::DType,
@@ -435,7 +449,10 @@ impl<'a> Recorder<'a> {
     /// words, `dst[dst_off + r*dst_stride + ..nw] = src[src_off + r*src_stride + ..nw]` (all in
     /// words). Replaces the per-row copy-command loop for Op::CopyStrided — at rows=512 that was
     /// 512 vkCmdCopyBuffer + hazard checks per split op, dwarfing the bytes moved.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn copy_strided(
         &self,
         src: &dyn Buffer,
@@ -470,6 +487,10 @@ impl<'a> Recorder<'a> {
     /// Elementwise sigmoid gate: `y[i] = a[i] * sigmoid(b[i])` (Qwen3-Next attention output gate).
     /// `gate_stride_elements`, `gate_row_width`, `gate_block_width`: interleaved gate buffer params.
     /// All zero = flat gate read.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn mul_sigmoid(
         &self,
         a: &dyn Buffer,
@@ -529,6 +550,10 @@ impl<'a> Recorder<'a> {
     /// (gemma4 per-layer-embd gate: `gelu(inp_gate·hidden) * inp_per_layer[il]`).
     /// `up_stride_bytes` is the per-row byte stride when reading from a wider row-major tensor;
     /// 0 means rows are tightly packed. `row_width` is the element count per row.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn gelu_mul_off(
         &self,
         gate: &dyn Buffer,
@@ -607,7 +632,10 @@ impl<'a> Recorder<'a> {
 
     /// [`Self::quant_q8`], on the outlier quantizer when `hres` (`[m, k/32]` `vec2`) is given:
     /// see [`Self::quant_q8_gather_with`].
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn quant_q8_with(
         &self,
         a: &dyn Buffer,
@@ -655,7 +683,10 @@ impl<'a> Recorder<'a> {
     /// its scale and sum; `qlo` \[m,k\] the second code, in steps of
     /// `dact / QUANT_Q8_LO_DIV`; `slo` (\[m, k/32\], f32) what `sact` and the second code
     /// leave of each block's sum, in units of that same step (`dact / QUANT_Q8_LO_DIV`).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn quant_q8_lo(
         &self,
         a: &dyn Buffer,
@@ -804,7 +835,10 @@ impl<'a> Recorder<'a> {
     /// Prism's block Walsh-Hadamard transform over `rows` rows of `n` (`Op::Hadamard`, whose
     /// geometry `infr_core::graph::check_hadamard` has checked); in place allowed (`x` may equal
     /// `y`). Refuses an element count past the shader's `uint` index rather than truncating it.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn hadamard(
         &self,
         x: &dyn Buffer,

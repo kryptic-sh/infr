@@ -6,7 +6,10 @@ use super::*;
 impl<'a> Recorder<'a> {
     /// `-DKV_BDA` twin of [`Self::qk_norm_rope`]: writes the fused K cache at `y_addr`. `y` stays
     /// bound at its (last) write slot (inert) for the store→read barrier.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn qk_norm_rope_at(
         &self,
         x: &dyn Buffer,
@@ -81,7 +84,10 @@ impl<'a> Recorder<'a> {
 
     /// `-DKV_BDA` twin of [`Self::qk_norm_rope_interleaved`]: writes the fused K cache at `y_addr`.
     /// `y` stays bound at slot 2 (inert) for the store→read barrier.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn qk_norm_rope_interleaved_at(
         &self,
         qg: &dyn Buffer,
@@ -130,7 +136,10 @@ impl<'a> Recorder<'a> {
 
     /// `-DKV_BDA` twin of [`Self::qk_norm_rope_dyn`]: writes the fused K cache at `y_addr` (pos from
     /// `params`). `y` stays bound at its (last) write slot (inert) for the store→read barrier.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn qk_norm_rope_dyn_at(
         &self,
         x: &dyn Buffer,
@@ -210,7 +219,10 @@ impl<'a> Recorder<'a> {
 
     /// `-DKV_BDA` twin of [`Self::qk_norm_rope_interleaved_dyn`]: writes the fused K cache at
     /// `y_addr` (pos from `params`). `y` stays bound at slot 3 (inert) for the store→read barrier.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn qk_norm_rope_interleaved_dyn_at(
         &self,
         qg: &dyn Buffer,
@@ -270,7 +282,10 @@ impl<'a> Recorder<'a> {
 
     /// Qwen3 QK-norm + RoPE over `x[rows, nheads, hd]` → `y` at rows `out_base..`. `nw` is the
     /// per-head \[hd\] norm weight. (q: out_base=0; k: out_base=pos so it lands in the cache.)
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn qk_norm_rope(
         &self,
         x: &dyn Buffer,
@@ -345,6 +360,10 @@ impl<'a> Recorder<'a> {
     /// Fused QkNormRope reading from an INTERLEAVED q+g buffer (stride = nh*2*hd per row,
     /// query for head h at offset h*2*hd). Eliminates per-head CopyStrided dispatches for
     /// qwen35 attention layers (768 dispatches on 27B, 204 on 4B).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn qk_norm_rope_interleaved(
         &self,
         qg: &dyn Buffer, // interleaved q+g [rows, nh*2*hd]
@@ -392,7 +411,10 @@ impl<'a> Recorder<'a> {
 
     /// Fused QkNormRope reading from interleaved buffer, Dynamic/record-once variant.
     /// Same as qk_norm_rope_interleaved but with USE_PARAMS: pos from SSBO for decode replay.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn qk_norm_rope_interleaved_dyn(
         &self,
         qg: &dyn Buffer,
@@ -449,7 +471,10 @@ impl<'a> Recorder<'a> {
 
     /// QK-norm + RoPE, pos from `params`. `out_base_mul` = 0 for Q (write to a temp), 1 for K (write
     /// to the cache at row pos).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn qk_norm_rope_dyn(
         &self,
         x: &dyn Buffer,

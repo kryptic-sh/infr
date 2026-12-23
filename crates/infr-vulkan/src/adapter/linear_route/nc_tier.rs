@@ -108,7 +108,10 @@ pub(in crate::adapter) fn gemm_route_caps(
 /// `gemm.mmq` off the tier keeps `NcGemm::KqFma` and `NcGemm::Fma` but never offers
 /// `NcGemm::Mmq`, so a quantised weight falls to the fp32 K-quant tile where it covers the shape
 /// and to the scalar GEMV where it does not.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of this routing decision"
+)]
 pub(in crate::adapter) fn nc_gemm_choice(
     t: NcTier<'_>,
     graph: &Graph,

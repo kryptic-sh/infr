@@ -7,7 +7,10 @@ use super::*;
 impl<'a> Recorder<'a> {
     /// Split-K decode attention, kv_len from `params`. `chunk`/`n_chunks` stay push constants (they
     /// define the dispatch structure; the caller re-records when they change).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn attn_kv_split_dyn(
         &self,
         q: &dyn Buffer,
@@ -34,7 +37,10 @@ impl<'a> Recorder<'a> {
     /// `-DKV_BDA` twin of [`Self::attn_kv_split_dyn`] (#74 slice 2): the plain record-once
     /// split-K partial pass reading K/V by 64-bit device address. Bit-identical to the bound build;
     /// `kc`/`vc` stay bound at slots 1/2 as inert descriptors for the store→read hazard edge.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn attn_kv_split_dyn_at(
         &self,
         q: &dyn Buffer,
@@ -108,7 +114,10 @@ impl<'a> Recorder<'a> {
     /// shallow, no re-record deep). The combine
     /// loops the prologue's live count. `n_chunks` is only the pm/pl/pacc scratch STRIDE/capacity
     /// (cap.div_ceil(chunk), ≤1024).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn attn_kv_split_dynac(
         &self,
         q: &dyn Buffer,
@@ -142,7 +151,10 @@ impl<'a> Recorder<'a> {
     /// `kc`/`vc` stay bound at slots 1/2 as inert descriptors purely for the store→read hazard edge.
     /// Bit-identical to the bound build. The caches persist across replay, so their addresses are
     /// stable in the baked push.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn attn_kv_split_dynac_at(
         &self,
         q: &dyn Buffer,
@@ -191,7 +203,10 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     fn attn_kv_split_dynac_impl(
         &self,
         q: &dyn Buffer,
@@ -362,7 +377,10 @@ impl<'a> Recorder<'a> {
     /// place that decision is made, so the kernel [`Self::attn_kv_split_dynac_impl`] records
     /// and the grid [`Self::attn_live_prologue`] writes for it cannot disagree. It records nothing
     /// itself: [`Self::attn_decode_replay_kernel`] wraps it for the lowering call.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is one input of the decode-kernel decision"
+    )]
     fn attn_decode_replay_decision(
         &self,
         kv_len: usize,
@@ -402,7 +420,10 @@ impl<'a> Recorder<'a> {
     /// [`Self::attn_decode_replay_decision`], recording the group decision this decode tape keeps
     /// ([`Self::take_gqa_decisions`]). Only the lowering call records, so each grouped decode op
     /// adds one entry: [`Self::attn_split_replay_gqa_heads`] asks for the decision without it.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is one input of the decode-kernel decision"
+    )]
     fn attn_decode_replay_kernel(
         &self,
         kv_len: usize,
@@ -433,7 +454,10 @@ impl<'a> Recorder<'a> {
     /// `attn_split.decode_gqa_heads` builds serve it): the prologue recorded for those passes
     /// ([`Self::attn_live_prologue`]) gets `nh` divided by it. `q8` is a Q8_0 KV cache, `bda`
     /// whether the pass reads K/V by device address ([`Self::attn_kv_split_dynac_at`]).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is one input of the decode-kernel decision"
+    )]
     pub fn attn_split_replay_gqa_heads(
         &self,
         kv_len: usize,
@@ -449,7 +473,10 @@ impl<'a> Recorder<'a> {
             .map_or(1, |(_, _, gqa)| gqa)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     fn attn_kv_split_dyn_inner(
         &self,
         q: &dyn Buffer,

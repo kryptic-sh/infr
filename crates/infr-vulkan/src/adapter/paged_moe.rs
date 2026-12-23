@@ -69,7 +69,10 @@ fn pooled_usage(
 /// arena+window hop with `out_f = 2*nff` and the activation splits gate|up per row exactly like
 /// the resident fused arms. `rows`/`n_used` are general (not hardcoded to llama4's rows=1/
 /// n_used=1).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "`execute_static`'s state, borrowed field by field: the pool, recorder and stream mutably"
+)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn execute_paged_moe<'a>(
     be_: &'a VulkanBackend,

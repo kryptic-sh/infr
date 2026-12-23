@@ -88,7 +88,10 @@ pub fn hash_spv(spv: &[u32]) -> u64 {
 /// whether a device can honour a tier must be able to answer "no" (a driver that returns a null
 /// pipeline for an unsupported coopmat config is exactly the case being probed for).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the pipeline's creation"
+)]
 pub fn try_make_compute_kernel(
     device: &ash::Device,
     pcache: vk::PipelineCache,

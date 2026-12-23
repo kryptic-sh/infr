@@ -21,7 +21,10 @@ pub(in crate::adapter) struct Q8Act {
 
 /// Get-or-alloc the three `quant_q8` outputs for `m` rows of `in_f` and, unless `reuse` says the
 /// same `x` was already quantized into them, record the quantize.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the recording and pool to quantize with, then one activation's shape and scratch tags"
+)]
 pub(in crate::adapter) fn quant_q8_pooled(
     rec: &Recorder<'_>,
     pool: &mut ScratchPool,

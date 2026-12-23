@@ -6,7 +6,10 @@ use super::*;
 impl<'a> Recorder<'a> {
     /// RoPE in place is allowed (`x` and `y` may be the same buffer). `pos_offset` shifts the
     /// absolute position of the first row (for cached decode).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
     pub fn rope(
         &self,
         x: &dyn Buffer,
@@ -92,7 +95,10 @@ impl<'a> Recorder<'a> {
     /// K cache write via the kv_write peephole). `freq_factors` (`rope_dim/2` per-pair angle
     /// divisors — the llama3 `rope_freqs.weight`) selects the `rope_f16_ff` build and binds
     /// before `y`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn rope_f16(
         &self,
         x: &dyn Buffer,
@@ -150,7 +156,10 @@ impl<'a> Recorder<'a> {
     /// Record-once variant of [`Self::rope_f16`]: pos from `params`; `out_base_mul` is the 0/1
     /// multiplier the shader scales by pos (1 -> write cache row pos, 0 -> row 0 of the Q scratch).
     /// `freq_factors` binds after `params` (the `rope_f16_dyn_ff` build).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn rope_f16_dyn(
         &self,
         x: &dyn Buffer,
@@ -221,7 +230,10 @@ impl<'a> Recorder<'a> {
 
     /// `-DKV_BDA` twin of [`Self::rope_f16`]: writes the f16 K cache at `y_addr`. `y` stays bound
     /// at its (last) slot (inert) for the store→read barrier.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn rope_f16_at(
         &self,
         x: &dyn Buffer,
@@ -282,7 +294,10 @@ impl<'a> Recorder<'a> {
 
     /// `-DKV_BDA` twin of [`Self::rope_f16_dyn`]: writes the f16 K cache at `y_addr` (pos from
     /// `params`). `y` stays bound at its (last) slot (inert) for the store→read barrier.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn rope_f16_dyn_at(
         &self,
         x: &dyn Buffer,

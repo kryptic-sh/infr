@@ -18,7 +18,10 @@ fn softplus(z: f32) -> f32 {
     z.max(0.0) + (-z.abs()).exp().ln_1p()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the operands of the recurrence it transcribes"
+)]
 fn seq_delta(
     q: &[f32],
     k: &[f32],
@@ -80,7 +83,10 @@ fn seq_delta(
     out
 }
 
-#[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the operands of the recurrence it transcribes"
+)]
 fn chunk_delta(
     q: &[f32],
     k: &[f32],

@@ -47,7 +47,10 @@ fn synth_q2(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
     out
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per input the case varies"
+)]
 fn run_config(
     be: &VulkanBackend,
     dt: DType,

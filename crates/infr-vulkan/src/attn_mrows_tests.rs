@@ -190,7 +190,10 @@ pub mod tests {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per input the case varies"
+    )]
     pub fn run_route(
         be: &VulkanBackend,
         route: Route,
@@ -489,7 +492,6 @@ pub mod tests {
     }
 
     /// Row `i` attends to keys `0..=pos + i`; q head `h` reads kv head `h / (nh / nkv)`.
-    #[allow(clippy::too_many_arguments)]
     pub fn reference(
         (q, k, v): (&[f32], &[f32], &[f32]),
         rows: usize,

@@ -104,7 +104,10 @@ type DispatchStr<'f> = dyn Fn(&infr_vulkan::Recorder, u64, &Buf, &Buf) + 'f;
 
 /// Runs one kernel family through resident + both streamed legs. `dispatch_res` records the
 /// resident dispatch; `dispatch_str` records the streamed one against a given device address.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per input the case varies"
+)]
 fn run_case(
     be: &VulkanBackend,
     name: String,
@@ -215,7 +218,6 @@ struct OffsetCase {
 /// weight bytes parked behind a garbage-filled prefix at a non-zero offset — and returns both
 /// output-bit vectors. Mirrors [`run_case`]'s streamed legs exactly (same synth weight/x, same
 /// non-zero-offset construction); it just drops the resident leg `run_case` also captures.
-#[allow(clippy::too_many_arguments)]
 fn run_case_offset_invariant(
     be: &VulkanBackend,
     name: String,
@@ -509,7 +511,10 @@ fn quantize_x(be: &VulkanBackend, rows: usize, in_f: usize) -> QAct {
 }
 
 /// Resident + both streamed legs for an int8-dp4a kernel; returns the three output-bit vectors.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per input the case varies"
+)]
 fn run_mmv_case(
     be: &VulkanBackend,
     name: String,
@@ -569,7 +574,10 @@ fn run_mmv_case(
 /// `linear_mmv`/`linear_mmv_mrow` cases — both are BDA wrappers whose "resident" arm was already
 /// just a `device_addr()` fork onto the SAME streamed kernel (see those fns' doc), making the old
 /// resident-vs-streamed compare vacuous; this asserts the thing that was never actually checked.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per input the case varies"
+)]
 fn run_mmv_case_offset_invariant(
     be: &VulkanBackend,
     name: String,

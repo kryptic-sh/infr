@@ -5,7 +5,10 @@ use infr_core::DType;
 use infr_vulkan::{Recorder, VulkanBackend};
 use std::collections::BTreeSet;
 
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "this program uses part of the shared bench support"
+)]
 mod bench_support;
 
 fn weights(in_f: usize, out_f: usize, base: usize, seed: u32) -> Vec<u8> {
@@ -80,7 +83,10 @@ impl Inputs {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per input the case varies"
+    )]
     fn record(
         &self,
         rec: &Recorder,
@@ -106,7 +112,10 @@ impl Inputs {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per input the case varies"
+    )]
     fn run(
         &self,
         be: &VulkanBackend,
@@ -157,7 +166,10 @@ fn expected_kernel(rows: usize, res: bool, m4: bool, o4: bool, packed: bool) -> 
 /// The kernel a run added, which is the only evidence about that run's selection:
 /// [`VulkanBackend::built_kernel_names`] accumulates over the backend's life, so a name an earlier
 /// case built would let a silent fallback here pass.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per input the case varies"
+)]
 fn check_selection(
     be: &VulkanBackend,
     before: &[&'static str],

@@ -280,7 +280,10 @@ fn run_case(be: &VulkanBackend, s: &Shape, cfgs: &[(u32, &str)]) -> (Vec<f32>, V
 
 /// The shipped split-K decode path (`attn_partial_bda` + `attn_combine`), f16 K/V by device
 /// address, full causal, no window/canvas/Q8/ring — the exact configuration `attn_ktile` targets.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the buffers and shape of the reference dispatch it records"
+)]
 fn reference(
     rec: &Recorder,
     q: &dyn Buffer,

@@ -78,7 +78,10 @@ enum ExpectTile {
     M,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per input the case varies"
+)]
 fn run_case(
     be: &VulkanBackend,
     dt: DType,

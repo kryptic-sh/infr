@@ -398,9 +398,11 @@ fn compile_glsl(src: &str, tag: &str) -> Result<Vec<u32>, String> {
 // ── Vulkan context ───────────────────────────────────────────────────────────────────────────
 
 struct VkCtx {
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "held, never read: it outlives the handles made from it"
+    )]
     entry: ash::Entry,
-    #[allow(dead_code)]
     instance: ash::Instance,
     physical_device: vk::PhysicalDevice,
     device: ash::Device,
@@ -1041,7 +1043,10 @@ fn as_f32(bytes: &[u8]) -> Vec<f32> {
 /// # Safety
 /// `ctx` must hold a live, idle device, and `spv` a shader that stays within `inputs` and an
 /// output of `out_bytes`, with `push` as its whole push block.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the bindings, grid and timing of one bench"
+)]
 unsafe fn run_bench(
     ctx: &VkCtx,
     spv: &[u32],

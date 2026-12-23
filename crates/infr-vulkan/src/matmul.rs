@@ -34,7 +34,6 @@ const WG: u32 = 16;
 /// grid dims — or an `Err` for any `usize` product overflow or `usize→u32` truncation, so a large-
 /// but-plausible shape fails loudly instead of wrapping into an undersized alloc or a truncated
 /// dispatch grid. Pure (no device), so it is unit-testable without a GPU.
-#[allow(clippy::type_complexity)]
 fn checked_matmul_shape(
     m: usize,
     k: usize,

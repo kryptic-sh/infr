@@ -1103,7 +1103,7 @@ fn moe_expert_grid_bound_bench() {
 
     // `gemm` takes (rec, bound, counts, offsets) — the caller supplies the distribution buffers
     // so this closure only knows the GEMM shape (gate_up vs down), not any specific distribution.
-    #[allow(clippy::type_complexity)]
+    #[expect(clippy::type_complexity, reason = "a closure type local to this bench")]
     let run =
         |label: &str, gemm: &dyn Fn(&infr_vulkan::Recorder, usize, &dyn Buffer, &dyn Buffer)| {
             for (dist_name, counts_v) in [("balanced", &balanced), ("skewed", &skewed)] {
@@ -1650,7 +1650,7 @@ const COUNTS_36MOE: [u32; 256] = [0, 11, 0, 0, 0, 0, 46, 5, 2, 25, 0, 2, 6, 0, 0
 /// `n_used_probe` forces a specific tile (`matmul_mmq_experts`' avg-rows heuristic only steers
 /// kernel selection, never touches counts/offsets/data) into the BM=32 vs BM=64 buckets set by
 /// `moe_mmq.bm32_max_avg_rows`.
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity, reason = "a closure type local to this bench")]
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn moe_expert_row_tile_bench_real_skew() {

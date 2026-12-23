@@ -346,9 +346,15 @@ fn compile_glsl(src: &str, tag: &str) -> Result<Vec<u32>, String> {
 // ── Vulkan context (own instance/device, mirrors production's feature-enable discipline) ──────
 
 struct VkCtx {
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "held, never read: it outlives the handles made from it"
+    )]
     entry: ash::Entry,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "held, never read: it outlives the handles made from it"
+    )]
     instance: ash::Instance,
     device: ash::Device,
     queue: vk::Queue,

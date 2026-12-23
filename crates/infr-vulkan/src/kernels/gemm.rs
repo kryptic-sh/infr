@@ -936,6 +936,10 @@ impl VulkanBackend {
         Ok(t.elapsed().as_secs_f64() / iters as f64)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the kernel, the two operands, the shape and the grid"
+    )]
     fn run_gemm(
         &self,
         kern: crate::ops::ComputeKernel,

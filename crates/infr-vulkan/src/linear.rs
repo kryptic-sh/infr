@@ -641,7 +641,6 @@ mod tests {
     /// kernel-pipeline path the same way the old eager-runner tests did — and returns the second
     /// run's downloaded `y`. `w` must already be a `BufferUsage::Weights` allocation (resident-BDA,
     /// `device_addr()` is `Some`) — the ONLY shape production ever hands these entry points.
-    #[allow(clippy::too_many_arguments)]
     fn run_linear(
         be: &VulkanBackend,
         w: &dyn Buffer,

@@ -62,7 +62,6 @@ fn quant_act(x: &[f32]) -> Vec<f32> {
     out
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_config(
     be: &VulkanBackend,
     // `Some((slots, expect_evict))` = paged through a GpuPager with that many arena slots

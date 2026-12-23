@@ -21,7 +21,10 @@ fn hash_tracks_the_values() {
 #[test]
 fn fixture_snapshots() {
     let dir = tuning_dir().join("snapshots");
-    let update = std::env::var_os("INFR_TUNING_SNAPSHOT_UPDATE").is_some();
+    let update = infr_testkit::switch(
+        "INFR_TUNING_SNAPSHOT_UPDATE",
+        std::env::var_os("INFR_TUNING_SNAPSHOT_UPDATE"),
+    ) == Some(true);
     let mut failed = Vec::new();
     for (id, _) in fixtures() {
         let got = resolve_fixture(&id, &Config::default())

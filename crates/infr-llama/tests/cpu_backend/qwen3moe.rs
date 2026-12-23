@@ -21,7 +21,7 @@ fn gpu_seam_golden_qwen3moe() {
         .generate_dense_vulkan(&rendered, 8)
         .expect("vulkan seam gen");
     let h = fnv1a(&out);
-    if std::env::var("INFR_BLESS").is_ok() {
+    if infr_testkit::switch("INFR_BLESS", std::env::var_os("INFR_BLESS")) == Some(true) {
         println!("qwen3moe seam golden: 0x{h:016x}  // {out:?}");
     } else {
         // Refreshed post-e38becc: the Q6_K mmq nibble-map fix corrected this model's batched

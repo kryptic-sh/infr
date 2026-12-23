@@ -545,10 +545,10 @@ pub(super) const MROW16_BAND: usize = 1;
 /// GEMV; the mmv kernels stay reachable for A/B + future re-tuning. (The m≥3 mrow PREFILL mmv is
 /// UNAFFECTED — it still wins: E2B pp4@d4096 loses 5.3% under `INFR_MMV=0`.)
 ///
-/// The two knobs are DIFFERENT grammars and interact here — `INFR_MMV_DECODE` is `presence`
-/// (`mmv_decode`, default `false`), `INFR_MMV` is its config key `mmv` (default `true`), and the
-/// site is `mmv_decode && mmv`. The tuning parameter `mmv_decode.enabled` is a third, independent
-/// AND at the call sites (default `true`, so both config keys on is exactly what ran before it).
+/// The two knobs interact here: `INFR_MMV_DECODE` (`mmv_decode`) is off by default, `INFR_MMV`
+/// (`mmv`) on, and the site is `mmv_decode && mmv`. The tuning parameter `mmv_decode.enabled` is a
+/// third, independent AND at the call sites (default `true`, so both config keys on is exactly what
+/// ran before it).
 pub(super) fn mmv_decode_enabled(vk: &infr_core::config::VulkanCfg) -> bool {
     vk.mmv_decode && vk.mmv
 }

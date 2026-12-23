@@ -382,7 +382,11 @@ fn q2k_bank(elems: usize, salt: u64) -> Vec<u8> {
             machine"]
 fn dsv4_cpu_moe_prefill_bench() {
     use infr_core::graph::{Activation, MoeGating};
-    if std::env::var_os("INFR_DSV4_MOE_BENCH").is_none() {
+    if infr_testkit::switch(
+        "INFR_DSV4_MOE_BENCH",
+        std::env::var_os("INFR_DSV4_MOE_BENCH"),
+    ) != Some(true)
+    {
         eprintln!("INFR_DSV4_MOE_BENCH is not set: skipping the expert-layer bench");
         return;
     }

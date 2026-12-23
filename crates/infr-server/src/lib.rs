@@ -922,11 +922,10 @@ pub(crate) fn check_prefix_cache_partition(cfg: &Config) -> anyhow::Result<()> {
 /// The configured API keys, empty when `serve.api_keys` is unset, empty or holds only empty
 /// entries — auth disabled.
 ///
-/// Dropping the empty entries is load-bearing and is NOT the `is_ok()` presence grammar every other
-/// knob uses: `INFR_API_KEYS=` means "no auth", not "auth with the empty key". The env layer
-/// already maps an empty value to `Some(None)`; the filter is kept here as well so a config FILE
-/// saying `api_keys = [""]` means the same thing, and so an empty entry among real keys never
-/// matches an empty bearer token.
+/// Dropping the empty entries is load-bearing: `INFR_API_KEYS=` means "no auth", not "auth with the
+/// empty key". The env layer already maps an empty value to `Some(None)`; the filter is kept here
+/// as well so a config FILE saying `api_keys = [""]` means the same thing, and so an empty entry
+/// among real keys never matches an empty bearer token.
 fn configured_api_keys(cfg: &Config) -> Vec<&str> {
     cfg.serve
         .api_keys

@@ -590,11 +590,10 @@ mod tests {
             DEFAULT_STEP_MIB,
         ) * MIB;
         assert!(step > 0, "INFR_WDDM_PROBE_STEP_MIB must be above 0");
-        let reserve_fill = number(
+        let reserve_fill = infr_testkit::switch(
             "INFR_WDDM_PROBE_RESERVE_FILL",
-            std::env::var("INFR_WDDM_PROBE_RESERVE_FILL"),
-            0,
-        ) != 0;
+            std::env::var_os("INFR_WDDM_PROBE_RESERVE_FILL"),
+        ) == Some(true);
         let load = number(
             "INFR_WDDM_PROBE_MIB",
             std::env::var("INFR_WDDM_PROBE_MIB"),

@@ -284,7 +284,7 @@ mod tests {
             "only {with_tokens} stems have a token: the extractor reads nothing"
         );
         let path = stored_path();
-        if std::env::var(UPDATE).is_ok_and(|v| v == "1") {
+        if infr_testkit::switch(UPDATE, std::env::var_os(UPDATE)) == Some(true) {
             std::fs::write(&path, render(&now)).expect("write the stored tokens");
             return;
         }

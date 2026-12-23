@@ -98,7 +98,7 @@ fn default_config_matches_documented_defaults() {
     // The periodic throughput line is ON by default (it is a log line, not a policy) and reports
     // every 5 s — but only for intervals in which something happened.
     assert_eq!(d.serve.stats_interval_secs, 5);
-    // `INFR_MTP` is the exact string "1"; unset ⇒ off, and the three MTP hatches default on.
+    // MTP is off unless asked for, and the three MTP hatches default on.
     assert!(!d.spec.mtp);
     assert!(d.spec.mtp_ckpt && d.spec.mtp_reprime && d.spec.mtp_draft_chain);
     assert_eq!(d.spec.k, 6);
@@ -227,7 +227,7 @@ fn malformed_toml_is_an_error() {
 fn bad_value_is_an_error_not_a_silent_default() {
     let mut checked = 0;
     for key in KEYS {
-        // Only the value-carrying grammars can HAVE a bad value; a presence knob accepts anything.
+        // Only the value-carrying grammars can HAVE a bad value; any other knob accepts anything.
         if !matches!(
             key.grammar,
             Grammar::Int | Grammar::Float | Grammar::Size | Grammar::Mib | Grammar::DeviceList
@@ -419,83 +419,125 @@ fn device_lists_reach_their_fields() {
 
 // ── Polarity ─────────────────────────────────────────────────────────────────
 
-/// The `budget::flag_from` truth table, for EVERY `Grammar::Flag` knob in the manifest.
-///
-/// Unset leaves the field at its default; `""` and `"0"` explicitly set it to `false` (so they
-/// can turn off a flag enabled by a lower layer), while `"1"` and `"yes"` set it to `true`. This
-/// catches any `Grammar::Flag` entry wired through `presence()` instead of `flag()`, and any
-/// default that moved.
+/// Every boolean variable reads one grammar. A key is boolean when `--set` takes `true` and
+/// `false` for it and no other word, so a new one cannot read a grammar of its own.
 #[test]
-fn flag_knobs_have_the_right_polarity() {
-    /// Config paths of `Grammar::Flag` keys whose default is off. Every other one is on.
-    const DEFAULT_OFF_FLAGS: &[&str] = &["paging.dram_bypass", "serve.prefix_cache_per_key"];
-
-    let defaults = Config::default();
-    let mut checked = 0;
+fn every_boolean_variable_reads_one_grammar() {
+    let sets = |path: &str, value: &str| {
+        cli::parse_reporting(&ConfigOverrides {
+            sets: vec![format!("{path}={value}")],
+            ..Default::default()
+        })
+        .is_ok()
+    };
+    let off = ["", "0", "false", "off", "no", "FALSE", "Off", "No"];
+    let on = ["1", "true", "on", "yes", "TRUE", "On", "Yes"];
+    // The boolean keys that are off unless something turns them on. `paging.layer_major` is
+    // unset (the placement decides); every other boolean key is on.
+    const OFF_BY_DEFAULT: &[&str] = &[
+        "sampling.ignore_eos",
+        "kv.inline_decode",
+        "paging.dram_bypass",
+        "paging.stats",
+        "kernels.vulkan.f8_prepack",
+        "kernels.vulkan.i8_row_scale",
+        "kernels.vulkan.force_wave64",
+        "kernels.vulkan.mmv_decode",
+        "kernels.vulkan.delta_strided",
+        "kernels.metal.lmhead_mrv",
+        "spec.mtp",
+        "spec.debug",
+        "prof.ops",
+        "prof.op_shapes",
+        "prof.stages",
+        "prof.vram",
+        "prof.diffusion_trace",
+        "prof.metal_debug",
+        "debug.bda_chunk",
+        "debug.coopmat",
+        "debug.wide_dispatch",
+        "debug.chat",
+        "debug.moe_counts",
+        "debug.moe_counts_dump",
+        "debug.poison_uninit",
+        "debug.full_barrier",
+        "serve.prefix_cache_per_key",
+    ];
+    let mut off_seen = 0;
+    let mut switches = 0;
     for key in KEYS {
-        if key.grammar != Grammar::Flag {
+        let boolean = sets(key.path, "true") && sets(key.path, "false") && !sets(key.path, "maybe");
+        assert_eq!(key.grammar == Grammar::Switch, boolean, "{}", key.env);
+        if !boolean {
             continue;
         }
-        let unset = if DEFAULT_OFF_FLAGS.contains(&key.path) {
-            "false"
+        switches += 1;
+        let shipped = Config::default();
+        if key.path == "paging.layer_major" {
+            assert_eq!(shipped.paging.layer_major, None, "{}", key.path);
         } else {
-            "true"
-        };
-        assert_eq!(
-            defaults.path_value(key.path).as_deref(),
-            Some(unset),
-            "{} unset must leave `{}` at {unset}",
-            key.env,
-            key.path
-        );
-        for (value, want) in [
-            ("", "false"),
-            ("0", "false"),
-            ("1", "true"),
-            ("yes", "true"),
-        ] {
-            let layer = env_layer(&[(key.env, value)]);
-            assert!(
-                layer.is_path_set(key.path),
-                "{}={value:?} must mark `{}` as specified so it can override lower layers",
-                key.env,
-                key.path
-            );
-            let cfg = Config::load_from_layers(&[layer]);
+            let default_off = OFF_BY_DEFAULT.contains(&key.path);
+            off_seen += usize::from(default_off);
+            let want = (!default_off).to_string();
+            assert_eq!(shipped.path_value(key.path), Some(want), "{}", key.path);
+        }
+        for (want, words) in [("false", &off[..]), ("true", &on[..])] {
+            // The file says the opposite, so a word that sets nothing shows.
+            let opposite = if want == "true" { "false" } else { "true" };
+            let file = format!("{} = {opposite}\n", key.path);
+            let under = Config::load_from_layers(&[file_layer(&file)]);
             assert_eq!(
-                cfg.path_value(key.path).as_deref(),
-                Some(want),
-                "{}={value:?} must set `{}` to {want}",
-                key.env,
-                key.path
+                under.path_value(key.path).as_deref(),
+                Some(opposite),
+                "{file}"
+            );
+            for word in words {
+                let cfg =
+                    Config::load_from_layers(&[file_layer(&file), env_layer(&[(key.env, word)])]);
+                let got = cfg.path_value(key.path);
+                assert_eq!(got.as_deref(), Some(want), "{}={word:?}", key.env);
+                let set = format!("{}={word}", key.path);
+                let cfg = Config::load_from_layers(&[file_layer(&file), cli_layer(&[&set])]);
+                // An empty `--set` unsets the one optional boolean instead.
+                if word.is_empty() && key.path == "paging.layer_major" {
+                    assert_eq!(cfg.paging.layer_major, None, "--set {set}");
+                } else {
+                    assert_eq!(
+                        cfg.path_value(key.path).as_deref(),
+                        Some(want),
+                        "--set {set}"
+                    );
+                }
+            }
+        }
+        for word in ["2", "00", "nope", " 1", "enabled"] {
+            let err = try_env_layer(&[(key.env, word)])
+                .expect_err("an unknown word must be refused")
+                .to_string();
+            assert!(
+                err.contains(key.env) && err.contains(crate::budget::SWITCH_WORDS),
+                "{}={word:?}: {err}",
+                key.env
             );
         }
-        checked += 1;
     }
-    assert!(checked > 0, "the sweep must have visited some keys");
+    assert_eq!(
+        off_seen,
+        OFF_BY_DEFAULT.len(),
+        "a listed key is not a boolean key"
+    );
+    let flagged = KEYS.iter().filter(|k| k.grammar == Grammar::Switch).count();
+    assert!(
+        switches > 0 && switches == flagged,
+        "{switches} of {flagged}"
+    );
 }
 
-/// Grammars that are NOT plain presence, spelled out because getting any of them wrong
+/// The grammars of keys that are not boolean, spelled out because getting any of them wrong
 /// is invisible to the goldens.
 #[test]
-fn non_presence_grammars_are_preserved() {
-    // `budget::flag_from`: empty and "0" are OFF here, unlike every `is_ok()` knob.
-    for (value, want) in [("", false), ("0", false), ("1", true), ("yes", true)] {
-        let cfg = Config::load_from_layers(&[env_layer(&[("INFR_KV_OVERFLOW", value)])]);
-        assert_eq!(cfg.kv.overflow, want, "INFR_KV_OVERFLOW={value:?}");
-    }
-    // `INFR_MTP=true` does nothing today — only "1" enables it.
-    assert!(
-        Config::load_from_layers(&[env_layer(&[("INFR_MTP", "1")])])
-            .spec
-            .mtp
-    );
-    assert!(
-        !Config::load_from_layers(&[env_layer(&[("INFR_MTP", "true")])])
-            .spec
-            .mtp
-    );
-    // `INFR_API_KEYS=` (empty) means NO auth — the opposite of the presence grammar — and an
+fn non_boolean_grammars_are_preserved() {
+    // `INFR_API_KEYS=` (empty) means NO auth, and an
     // empty entry among keys is dropped, not a key that matches an empty token.
     let keys = |layer: PartialConfig| Config::load_from_layers(&[layer]).serve.api_keys;
     assert_eq!(keys(env_layer(&[("INFR_API_KEYS", "")])), None);
@@ -512,7 +554,7 @@ fn non_presence_grammars_are_preserved() {
         keys(file_layer("[serve]\napi_keys = [\"a\", \"b\"]\n")),
         Some(vec!["a".to_string(), "b".to_string()])
     );
-    // The partition switch is off unless set, and `0` is off like every `Flag` key.
+    // The partition switch is off unless set, and `0` is off.
     let per_key = |layer: PartialConfig| {
         Config::load_from_layers(&[layer])
             .serve

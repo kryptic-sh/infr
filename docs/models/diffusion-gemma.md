@@ -178,15 +178,16 @@ block — a small opt-in port of the oracle's `--diffusion-visual` UX (see
 is CLI presentation only, so it is a plain clap flag rather than a `Config`
 field; the `INFR_DIFFUSION_VISUAL` spelling still works as the flag's env
 fallback. Only active on a TTY stdout (piped/redirected output is left alone);
-`--diffusion-visual=force` bypasses the TTY check for scripted verification. Per
-step it decodes the block's current canvas fresh (a throwaway tokenizer, ≤
-`canvas_length` tokens, no GPU work), prints already-accepted runs as normal
-text and still-renoising positions (this sampler has no literal mask token — see
-`crate::diffusion`'s module doc) as a dim `·` placeholder, and redraws a
-fixed-size scratch region in place (cursor-up + erase) so the terminal never
-scrolls mid-block. The region is erased right before the finished reply prints,
-so the ordinary transcript stays clean; the hook is a no-op with the flag unset
-(byte-identical decode loop, zero GPU cost).
+`--diffusion-visual=force` bypasses the TTY check for scripted verification. The
+flag and its variable take `1` or `force`; any other value is refused, and an
+empty one is off. Per step it decodes the block's current canvas fresh (a
+throwaway tokenizer, ≤ `canvas_length` tokens, no GPU work), prints
+already-accepted runs as normal text and still-renoising positions (this sampler
+has no literal mask token — see `crate::diffusion`'s module doc) as a dim `·`
+placeholder, and redraws a fixed-size scratch region in place (cursor-up +
+erase) so the terminal never scrolls mid-block. The region is erased right
+before the finished reply prints, so the ordinary transcript stays clean; the
+hook is a no-op with the flag unset (byte-identical decode loop, zero GPU cost).
 
 ```bash
 infr run <dg-gguf> --diffusion-visual

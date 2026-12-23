@@ -14,7 +14,7 @@
 //! - [`kv_fmt_bytes`] — the EXACT allocation size of a KV buffer of `elems` elements, and
 //!   [`kv_bytes_per_elem`] — the same thing as a fractional per-element rate, which is what the
 //!   context-fit ESTIMATES divide by. The two must agree; a test pins them against each other.
-//! - [`flag_from`] / [`mib_bytes`] / [`reserve_bytes`] — the grammars and accessors the spill
+//! - [`parse_switch`] / [`mib_bytes`] / [`reserve_bytes`] — the grammars and accessors the spill
 //!   knobs share (`empty`/`0` = off; a MiB count → bytes; the KV spill's extra reserve). The VALUES
 //!   come from the backend's [`Config`](crate::config::Config); nothing here reads the environment
 //!   (R3).
@@ -119,14 +119,20 @@ pub fn kv_bytes_per_elem(dt: DType) -> f64 {
 
 // ── grammars + accessors shared by the spill knobs ───────────────────────────
 
-/// The boolean-flag grammar every overflow knob uses, over an explicit value: `Some(v)` with `v`
-/// neither empty nor `"0"` ⇒ on; unset ⇒ off. (The config layer leaves an unset
-/// `INFR_KV_OVERFLOW` to the field's own default, which is on.)
-/// NOT the same as the `is_ok()` presence grammar, where an empty
-/// value is ON — `config::env`'s `flag` reader calls this so the difference survives the
-/// migration; the read sites take the resolved `bool` off their backend's `Config`.
-pub fn flag_from(raw: Option<&str>) -> bool {
-    raw.is_some_and(|v| !v.is_empty() && v != "0")
+/// The words a boolean `INFR_*` variable takes, for the message that refuses another.
+pub const SWITCH_WORDS: &str = "1, true, on or yes, or 0, false, off, no or empty";
+
+/// The one grammar of every boolean `INFR_*` variable, ASCII case ignored: empty, `0`, `false`,
+/// `off` and `no` are off; `1`, `true`, `on` and `yes` are on. `None` for anything else.
+pub fn parse_switch(raw: &str) -> Option<bool> {
+    let is = |words: &[&str]| words.iter().any(|w| raw.eq_ignore_ascii_case(w));
+    if is(&["", "0", "false", "off", "no"]) {
+        Some(false)
+    } else if is(&["1", "true", "on", "yes"]) {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 /// A MiB-valued knob's CONFIG field in bytes. (`Some(0)` stays `Some(0)` — the diagnostic caps use
@@ -401,30 +407,12 @@ mod tests {
         }
     }
 
-    /// `empty`/`0`/unset = off; anything else = on — over explicit values via [`flag_from`], so
-    /// no test in this binary has to touch the process environment.
+    /// An unset `INFR_KV_OVERFLOW` leaves the shipped default, on; the config layer's words
+    /// move it.
     #[test]
-    fn flag_grammar() {
-        assert!(!flag_from(None));
-        for (raw, want) in [
-            ("", false),
-            ("0", false),
-            ("1", true),
-            ("00", true), // only the exact string "0" is off — matches the shipped grammar
-            ("true", true),
-            ("no", true),
-        ] {
-            assert_eq!(flag_from(Some(raw)), want, "raw={raw:?}");
-        }
-    }
-
-    /// The same grammar as the CONFIG layer resolves it: `config::env`'s `flag` reader is
-    /// `flag_from`, so a `Config` built from these spellings carries exactly the booleans above —
-    /// which is what the spill sites now read.
-    #[test]
-    fn kv_overflow_config_field_follows_the_flag_grammar() {
+    fn kv_overflow_config_field_follows_the_switch_grammar() {
         use crate::config::Config;
-        for (raw, want) in [("", false), ("0", false), ("1", true), ("true", true)] {
+        for (raw, want) in [("", false), ("off", false), ("1", true), ("true", true)] {
             let key = "INFR_KV_OVERFLOW";
             let layer =
                 crate::config::env::parse(&|k| (k == key).then(|| raw.to_string())).expect(key);

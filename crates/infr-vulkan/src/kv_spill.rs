@@ -9,13 +9,12 @@ use super::*;
 /// so off-device bytes need no shader change). So a context whose KV overflows VRAM by a modest
 /// amount keeps most layers resident and pays PCIe only on the spilled tail; a context that
 /// overflows entirely spills entirely (slice-1 whole-host as the limiting case).
-/// `INFR_KV_OVERFLOW=1` (config `kv.overflow`). Default ON (`INFR_KV_OVERFLOW=0` or empty = off =
-/// VRAM-only); a cache that fits VRAM is placed exactly as without it, and the flag spills only
-/// where [`kv_spill_armed`] allows. See [`VulkanBackend::alloc_kv_host`], [`kv_vram_bytes`], and
-/// the ctx-clamp ladder's spill rung.
+/// `INFR_KV_OVERFLOW=1` (config `kv.overflow`). Default ON (off = VRAM-only: `INFR_KV_OVERFLOW=0`
+/// or any other off word of [`infr_core::budget::parse_switch`]); a cache that fits VRAM is placed
+/// exactly as without it, and the flag spills only where [`kv_spill_armed`] allows. See
+/// [`VulkanBackend::alloc_kv_host`], [`kv_vram_bytes`], and the ctx-clamp ladder's spill rung.
 ///
-/// Read off the backend's `Config`, not the process environment; `budget::flag_from`'s grammar
-/// (empty and `"0"` are OFF, unlike every `is_ok()` knob) is preserved by the config layer.
+/// Read off the backend's `Config`, not the process environment.
 pub(crate) fn kv_overflow_enabled(cfg: &infr_core::config::Config) -> bool {
     cfg.kv.overflow
 }

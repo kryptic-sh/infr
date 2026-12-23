@@ -223,3 +223,17 @@ fn no_sampling_opts() -> SamplingOpts {
         think: false,
     }
 }
+
+#[test]
+fn diffusion_visual_takes_one_or_force_and_refuses_another_word() {
+    let parse = |value: &str| {
+        Cli::try_parse_from(["infr", "run", "m", &format!("--diffusion-visual={value}")])
+    };
+    for value in ["", "1", "force"] {
+        assert!(parse(value).is_ok(), "{value:?}");
+    }
+    for value in ["0", "true", "yes", "Force"] {
+        let err = parse(value).err().expect("refused").to_string();
+        assert!(err.contains("expected `1` or `force`"), "{value:?}: {err}");
+    }
+}

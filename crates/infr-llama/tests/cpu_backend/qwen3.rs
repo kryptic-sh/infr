@@ -209,7 +209,7 @@ fn cpu_golden_qwen3_quant(quant: &str) {
         .iter()
         .find(|r| r.0 == quant)
         .unwrap_or_else(|| panic!("no golden row {quant}"));
-    let bless = std::env::var("INFR_BLESS").is_ok();
+    let bless = infr_testkit::switch("INFR_BLESS", std::env::var_os("INFR_BLESS")) == Some(true);
     let prompt = "The capital of France is";
     // A row whose file is not cached is skipped, not failed, unless `INFR_TEST_REQUIRE_MODELS`
     // asks for it; the required row is what CI enforces.

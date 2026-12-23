@@ -80,7 +80,7 @@ fn cpu_llama4_scout_greedy() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(24);
     let mut ids = model.encode(&prompt).expect("encode");
-    let bos = std::env::var_os("INFR_L4_BOS").is_none_or(|v| !v.is_empty() && v != "0");
+    let bos = infr_testkit::switch("INFR_L4_BOS", std::env::var_os("INFR_L4_BOS")) != Some(false);
     if bos {
         // llama.cpp adds BOS by default; Scout's BOS is `<|begin_of_text|>` (200000).
         ids.insert(0, 200000);

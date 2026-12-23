@@ -466,7 +466,11 @@ fn synthetic_model_generates_deterministic_offset_report_within_budgets() {
 #[test]
 #[ignore = "generator: set INFR_UPDATE_OFFSETS=1 with cached models on disk"]
 fn generate_tolerance_offsets() {
-    if std::env::var("INFR_UPDATE_OFFSETS").as_deref() != Ok("1") {
+    if infr_testkit::switch(
+        "INFR_UPDATE_OFFSETS",
+        std::env::var_os("INFR_UPDATE_OFFSETS"),
+    ) != Some(true)
+    {
         eprintln!(
             "skip: set INFR_UPDATE_OFFSETS=1 to regenerate \
              crates/infr-llama/src/tolerance/offsets.toml"

@@ -5889,13 +5889,13 @@ hosts whose memory cannot hold 16K; no rows hold any depth but 16384). In
 scored against `DEEP_TABLE`'s 16K rows, with the reference cache) at that depth
 — skipping emulated shadow runs by default and always skipping the greedy check
 as at 16K — printing a note that the rows were measured at 16384, without
-changing the default depth or any row. Set `INFR_TOL_DEEP_EMULATE=1` (or `true`;
-unset, `0`, or `false` keeps the default; any other value fails before touching
-a model or GPU) to opt `forced::gate_deep` into running each configuration's
-emulated CPU reference and S7/S9 shadow + order-floor verdict on the deep tail
-and decode rows (cached through `INFR_TOL_REFCACHE` as on short prompts;
-`KNOWN_DEFECTS` matching and staleness stay off on deep cases, because its
-entries are calibrated and staleness-checked on the short-prompt suite).
+changing the default depth or any row. Set `INFR_TOL_DEEP_EMULATE=1` (a boolean
+variable: unset keeps the default, and a word it does not take fails before
+touching a model or GPU) to opt `forced::gate_deep` into running each
+configuration's emulated CPU reference and S7/S9 shadow + order-floor verdict on
+the deep tail and decode rows (cached through `INFR_TOL_REFCACHE` as on short
+prompts; `KNOWN_DEFECTS` matching and staleness stay off on deep cases, because
+its entries are calibrated and staleness-checked on the short-prompt suite).
 `measure_gpu_tolerance` (`forced::measure`) goes through the reference cache
 (`INFR_TOL_REFCACHE`) at every depth too: both its main CPU reference and each
 configuration's `reference_kv` CPU reference (`gpu-kv-*`) are served and stored

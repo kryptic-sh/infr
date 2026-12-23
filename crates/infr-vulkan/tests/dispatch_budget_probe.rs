@@ -68,7 +68,8 @@ fn probe_heavy_dispatch_duration() {
     let mut g = Graph::new();
     let wi = g.weight(TensorDesc::new(vec![OUT_F, IN_F], DT));
     let xi = g.input(TensorDesc::new(vec![part, IN_F], DType::F32));
-    let chain = std::env::var_os("INFR_PROBE_CHAIN").is_some();
+    let chain = infr_testkit::switch("INFR_PROBE_CHAIN", std::env::var_os("INFR_PROBE_CHAIN"))
+        == Some(true);
     let mut outs = Vec::new();
     for i in 0..pieces {
         // Chained: every piece writes the same output, so the recorder orders each after the

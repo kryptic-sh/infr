@@ -297,7 +297,8 @@ fn sim32() -> ActSim {
 fn per_position_against_the_reference() {
     let keys = models_from_env();
     assert!(!keys.is_empty(), "set INFR_AQ_MODELS");
-    let detail = std::env::var_os("INFR_AQ_DETAIL").is_some();
+    let detail =
+        infr_testkit::switch("INFR_AQ_DETAIL", std::env::var_os("INFR_AQ_DETAIL")) == Some(true);
     let mut tapped = false;
     for key in &keys {
         let model = load(&find_model(key), false);

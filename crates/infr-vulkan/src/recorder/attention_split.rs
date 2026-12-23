@@ -422,13 +422,13 @@ impl<'a> Recorder<'a> {
             pos,
         } = call;
         // B7 slice 3a — DECODE-ONLY pass 1 (`attn_decode.comp`). Same chunk policy, same pm/pl/pacc
-        // layout, same 60-byte BDA push, same 6 bindings, so this is a kernel swap; pass 2 below is
-        // untouched. The grid is attn_partial's unless a `-DGQA_G` build takes several heads per
-        // workgroup (`gqa` below), which divides its head count. It is `attn_partial_bda`'s hd=128
-        // f16 inner loop with every other arm deleted, which is worth 120 → 96 VGPRs and 4.75 →
-        // 2.75 KB LDS (occupancy 12 → 16 waves/SIMD). The reduction is the same plain
-        // `subgroupAdd`, so the output is BIT-identical — `tests/attn_decode_parity.rs` asserts
-        // that on raw bits.
+        // layout, same 60-byte BDA push, same 6 bindings, so this is a kernel swap; pass 2
+        // (`attn_split_combine`) is untouched. The grid is attn_partial's unless a `-DGQA_G` build
+        // takes several heads per workgroup (`gqa` below), which divides its head count. It is
+        // `attn_partial_bda`'s hd=128 f16 inner loop with every other arm deleted, which is worth
+        // 120 → 96 VGPRs and 4.75 → 2.75 KB LDS (occupancy 12 → 16 waves/SIMD). The reduction is
+        // the same plain `subgroupAdd`, so the output is BIT-identical —
+        // `tests/attn_decode_parity.rs` asserts that on raw bits.
         //
         // Every condition below is an arm no member of the specialized family has. Two axes ARE
         // covered (slice 3b): the head dim, via the `hd` argument to `attn_decode_kernel` (128 /
@@ -459,7 +459,7 @@ impl<'a> Recorder<'a> {
             // unaffected by NO_HD_SPEC either way.
             && (hd == 128 || !crate::kernels::attn_hd_spec_disabled(self.vk()));
         // Query heads per workgroup: the `-DGQA_G` builds take several heads of one kv head, so
-        // the grid below has nh/gqa workgroups per chunk.
+        // the caller's grid has nh/gqa workgroups per chunk.
         let gqa = if decode_only {
             let schedule = &self.tuning().attn_decode_gqa_heads;
             let size =

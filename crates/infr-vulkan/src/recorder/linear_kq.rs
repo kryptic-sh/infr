@@ -1,5 +1,5 @@
-//! The `Recorder`'s K-quant fp32 linear layers: the fma and 1-warp GEMVs and their multi-row
-//! forms.
+//! The `Recorder`'s K-quant linear layers: the fp32 fma and 1-warp GEMVs, the experimental
+//! int8-activation warp GEMVs, and their multi-row forms.
 
 use super::*;
 

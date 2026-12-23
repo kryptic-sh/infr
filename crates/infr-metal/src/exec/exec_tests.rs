@@ -131,7 +131,14 @@ fn replay_gpu_decode_op_eligibility() {
     let uniform = g.input(TensorDesc::new(vec![64], DType::F32));
     let ids = g.input(TensorDesc::new(vec![2], DType::I32));
     let q4k = g.weight(TensorDesc::new(vec![8, 256], DType::Q4K));
-    let q5k = g.weight(TensorDesc::new(vec![8, 256], DType::Q5K));
+    // A quantization with a `Linear` kernel and, so far, no gather kernel.
+    let ungathered = NATIVE_QUANT_KERNELS
+        .iter()
+        .map(|&(dt, ..)| dt)
+        .find(|&dt| metal_embed_gather_kern(dt).is_none())
+        .expect("every natively read quantization has a gather kernel; pick another refused dtype");
+    let [q2k, q3k, q5k, ungathered] = [DType::Q2K, DType::Q3K, DType::Q5K, ungathered]
+        .map(|dt| g.weight(TensorDesc::new(vec![8, 256], dt)));
     let token = g.output(TensorDesc::new(vec![1], DType::F32));
     let gathered = g.output(TensorDesc::new(vec![2, 256], DType::F32));
 
@@ -202,20 +209,22 @@ fn replay_gpu_decode_op_eligibility() {
         ),
         Some(false),
     );
-    assert_eq!(
-        replay_gpu_decode_op_supported(
-            &Op::EmbedGather {
-                ids,
-                table: q5k,
-                dst: gathered,
-                rows: 1,
-                ne: 256,
-                scale: 1.0,
-            },
-            &g,
-        ),
-        Some(false),
-    );
+    for (table, taped) in [(q2k, true), (q3k, true), (q5k, true), (ungathered, false)] {
+        let gather = Op::EmbedGather {
+            ids,
+            table,
+            dst: gathered,
+            rows: 1,
+            ne: 256,
+            scale: 1.0,
+        };
+        assert_eq!(
+            replay_gpu_decode_op_supported(&gather, &g),
+            Some(taped),
+            "{:?}",
+            g.desc(table).dtype
+        );
+    }
 }
 
 #[test]

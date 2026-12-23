@@ -1,7 +1,9 @@
-//! The executor's pure selection logic (`src/policy.rs`, `src/exec/float_shapes.rs`,
-//! `src/exec/moe_grouped.rs`), built here on every target: the crate itself compiles only on
-//! macOS, and this is how a run off macOS tests what it decides.
+//! The executor's pure selection logic (`src/policy.rs`, `src/exec/embed_kernels.rs`,
+//! `src/exec/float_shapes.rs`, `src/exec/moe_grouped.rs`), built here on every target: the crate
+//! itself compiles only on macOS, and this is how a run off macOS tests what it decides.
 
+#[path = "../src/exec/embed_kernels.rs"]
+mod embed_kernels;
 #[path = "../src/exec/float_shapes.rs"]
 mod float_shapes;
 #[path = "../src/exec/moe_grouped.rs"]
@@ -10,7 +12,23 @@ mod moe_grouped;
 mod policy;
 
 use infr_core::config::MetalCfg;
-use infr_core::tensor::DType;
+use infr_core::tensor::{DType, EMBED_GATHER_DTYPES};
+
+/// The runner feeds token ids for every format on the shared list, so a format without a kernel
+/// fails at the first token.
+#[test]
+fn every_embed_gather_format_has_a_kernel_in_the_library() {
+    let library = include_str!("../shaders/embed_gather.metal");
+    for &dt in EMBED_GATHER_DTYPES {
+        let name = embed_kernels::metal_embed_gather_kern(dt)
+            .unwrap_or_else(|| panic!("no Metal embed gather kernel for {dt:?}"));
+        assert!(
+            library.contains(&format!("EMBED_GATHER_KERNEL({name},"))
+                || library.contains(&format!("kernel void {name}(")),
+            "{name} is not in embed_gather.metal"
+        );
+    }
+}
 
 /// Three different kernels, so that each of the route's dispatches has its own to fail on.
 fn mixed_cmm_id_kernels() -> [&'static str; 3] {

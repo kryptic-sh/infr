@@ -37,10 +37,10 @@ records what the runner allows.
 
 - **Defaults.** A GPU kernel that replaces a host fallback lands ON by default
   once it passes parity. It lands OFF by default only when it replaces another
-  GPU kernel, and the switch stays so users can try it. This puts on: S3's new
-  gather kernels (they replace a refusal), S10 (it replaces a refusal), S11 to
-  S15, S17 and S18, and in S16 the `RmsNormAdd` half (it replaces a host loop).
-  It puts OFF by default S16's plain-`Rope` half, which replaces the static
+  GPU kernel, and the switch stays so users can try it. This puts on: the Q2_K,
+  Q3_K and Q5_K gather kernels and S10 (each replaces a refusal), S11 to S15,
+  S17 and S18, and in S16 the `RmsNormAdd` half (it replaces a host loop). It
+  puts OFF by default S16's plain-`Rope` half, which replaces the static
   `rope_f32` GPU dispatch with a taped one; its switch stays for users to try.
 - **Whole-model check.** It runs on every push to `main`, in `ci.yml`'s macOS
   job.
@@ -239,30 +239,20 @@ and it is built.
 - **Verified by:** red proof above; the leg then runs on every `main` push in
   `ci.yml`'s macOS job (owner decision). Closes `B-METAL-WHOLE-MODEL-CI`.
 
-### S3 — per-op coverage, and the Q2_K, Q3_K, Q5_K embed fix
+### S3 — per-op coverage
 
-- **Does:** `metal_embed_gather_kern` (`exec.rs`) has no entry for Q2_K, Q3_K or
-  Q5_K, though `infr_core::tensor::EMBED_GATHER_DTYPES` lists them, so
-  `Op::EmbedGather` returns `Error::Unsupported` for such a `token_embd` at the
-  first token. Add `embed_gather_q2k`, `_q3k` and `_q5k` to
-  `shaders/embed_gather.metal`, reusing the `DEC16_*` decoders in
-  `linear_decode.metal`. Add a test that sweeps every dtype in
-  `EMBED_GATHER_DTYPES` using `infr_testkit::synth_weight` (it covers every
-  dtype in `EMBED_GATHER_DTYPES`; the existing `embed_gather_matches_cpu` covers
-  7 of the 20 formats `metal_embed_gather_kern` names). The sweep covers
-  `EMBED_GATHER_DTYPES` plus every dtype `metal_embed_gather_kern` names, since
-  MXFP4, NVFP4, TQ2_0 and TQ1_0 are not on the list. It builds F16 and BF16 with
-  `f16_bytes` and `bf16_bytes`, not `synth_weight`, since random bits include
-  NaN and infinity. Add parity tests for the ops with none: Softmax (the wide
-  and the host paths), Hadamard, MulVec, CopyStrided, TopkMask and RmsNormAdd.
-- **Verified by:** red first: the sweep fails on the three dtypes. Route
-  assertions on the new kernels. Note the wide softmax kernel falls back to the
-  host below its thread need; the runner's caps say which runs
+- **Does:** add a test that sweeps every dtype in
+  `infr_core::tensor::EMBED_GATHER_DTYPES` plus every dtype
+  `metal_embed_gather_kern` names beyond it (MXFP4, NVFP4, TQ2_0, TQ1_0) on the
+  GPU, using `infr_testkit::synth_weight`. It builds F16 and BF16 with
+  `f16_bytes` and `bf16_bytes`, since random bits include NaN and infinity. Add
+  parity tests for the ops with none: Softmax (the wide and the host paths),
+  Hadamard, MulVec, CopyStrided, TopkMask and RmsNormAdd.
+- **Verified by:** route assertions on the kernels. The wide softmax kernel
+  falls back to the host below its thread need; the runner's caps say which runs
   (`softmax_wide_f32` is within them).
-- **Stale text fixed here:** the `docs/backends/metal.md` claim of "94 GPU
-  parity tests ... every op" (the CI run executed 211), and the comment above
-  `combined_gu: true` in `lib.rs`, which calls the fused gate/up form
-  Vulkan-only two lines before turning it on.
+- **Stale text fixed here:** the `docs/backends/metal.md` claim that the parity
+  tests cover every op.
 
 ### S4 — command-buffer status
 

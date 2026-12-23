@@ -2,7 +2,7 @@
 
 use infr_core::tensor::DType;
 
-pub(super) fn metal_embed_gather_kern(dt: DType) -> Option<&'static str> {
+pub fn metal_embed_gather_kern(dt: DType) -> Option<&'static str> {
     match dt {
         DType::F16 => Some("embed_gather_f16"),
         DType::Bf16 => Some("embed_gather_bf16"),
@@ -20,7 +20,10 @@ pub(super) fn metal_embed_gather_kern(dt: DType) -> Option<&'static str> {
         DType::Ptq1_0 => Some("embed_gather_ptq1_0"),
         DType::Q1_0 => Some("embed_gather_q1_0"),
         DType::Pq1_0 => Some("embed_gather_pq1_0"),
+        DType::Q2K => Some("embed_gather_q2k"),
+        DType::Q3K => Some("embed_gather_q3k"),
         DType::Q4K => Some("embed_gather_q4k"),
+        DType::Q5K => Some("embed_gather_q5k"),
         DType::Q6K => Some("embed_gather_q6k"),
         DType::Iq4Nl => Some("embed_gather_iq4nl"),
         DType::Iq4Xs => Some("embed_gather_iq4xs"),

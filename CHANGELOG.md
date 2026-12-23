@@ -488,6 +488,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   overflowing the stack.
 - **A chat template whose format string asks for more digits of precision than
   the formatter takes is refused with an error**, where it used to panic.
+- **Metal runs a model with a Q2_K, Q3_K or Q5_K token embedding.** It had no
+  gather kernel for them and failed as unsupported at the first token.
 - **Metal refuses a mixture-of-experts routing it does not implement** (sigmoid
   gating, expert groups) with an error. It panicked while commands were still
   being encoded, which can abort the process.

@@ -43,7 +43,10 @@ kernel void NAME(device const uchar*  codes [[buffer(0)]],                      
     }                                                                                            \
 }
 
+EMBED_GATHER_KERNEL(embed_gather_q2k, DEC16_Q2K)
+EMBED_GATHER_KERNEL(embed_gather_q3k, DEC16_Q3K)
 EMBED_GATHER_KERNEL(embed_gather_q4k, DEC16_Q4K)
+EMBED_GATHER_KERNEL(embed_gather_q5k, DEC16_Q5K)
 EMBED_GATHER_KERNEL(embed_gather_q6k, DEC16_Q6K)
 EMBED_GATHER_KERNEL(embed_gather_q8_0, DEC16_Q8_0)
 EMBED_GATHER_KERNEL(embed_gather_q4_0, DEC16_Q4_0)

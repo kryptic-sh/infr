@@ -2,6 +2,7 @@
 
 use super::quant_synth::{quantize_q8_0, synth_iq4xs, synth_q4k, synth_q5_0, synth_q6k};
 use super::*;
+use infr_testkit::synth_weight;
 
 // ============================================================================
 // GPU-resident decode path: Op::Argmax / Op::Sample / Op::EmbedGather.
@@ -253,13 +254,15 @@ fn sample_f32_vocab_split_clamps_large_top_k() {
 // embed_gather_*: dst[r, :] = dequant(table[ids[r], :]) * scale, gathering the
 // resident quantized token_embd row on-device (the SAME DEC16_* decode the
 // linear kernels use) instead of a host dequant + upload. Covers both kernel
-// families — the DEC16 quant macro (Q4_K/Q6_K/Q5_0/Q8_0/IQ4_XS) and the
+// families — the DEC16 quant macro (the K-quants, Q5_0, Q8_0, IQ4_XS) and the
 // plain-widen f16/bf16 kernels — plus multi-row gather and a non-unit embed
 // scale (Gemma's sqrt(n_embd)).
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn embed_gather_matches_cpu() {
-    let (vocab, ne) = (8usize, 256usize); // ne % 32 == 0, whole K-quant blocks
+    // Whole K-quant blocks, and wide enough that each lane of the kernel's block loop takes more
+    // than one step: a wrong step or output offset would pass at one.
+    let (vocab, ne) = (8usize, 1024usize);
     let ids: Vec<i32> = vec![5, 0, 7, 3]; // gather these rows (out of order, repeats none)
     let rows = ids.len();
     let check = |dt: DType, bytes: Vec<u8>, scale: f32, tol: f32, tag: &str| {
@@ -301,6 +304,13 @@ fn embed_gather_matches_cpu() {
         "q4k scaled",
     );
     check(DType::Q6K, synth_q6k(vocab * ne, 34), 1.0, 1e-3, "q6k");
+    for (dt, tag) in [
+        (DType::Q2K, "q2k"),
+        (DType::Q3K, "q3k"),
+        (DType::Q5K, "q5k"),
+    ] {
+        check(dt, synth_weight(dt, vocab * ne, 36), 1.0, 1e-3, tag);
+    }
     check(
         DType::Iq4Xs,
         synth_iq4xs(vocab * ne, 35),

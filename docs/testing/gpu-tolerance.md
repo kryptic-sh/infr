@@ -620,9 +620,8 @@ Reading, a guess and not a proof: consistent with f32 accumulation-order noise
 quantized by the f16 stores; the six-order floor spans it at row 115. No native
 math function measurably adds error at layers 0 and 1. Two emulated orders
 `1.375e-6` apart did not span the effect; six (accumulation order and product
-contraction) do (`docs/plan/23-tolerance-by-data-type.md`, S9). The probe code
-is on `origin/office/xe1-localize` (`62183715` op taps and swap, `efce0b74`
-seven orders), diagnosis only.
+contraction) do (`docs/plan/23-tolerance-by-data-type.md`, S9). The probe was
+never on `main` and was diagnosis only.
 
 The floor applies to the float classes and to `Int8` on a float KV cache: a
 phase whose shadow class is `F32`, `F16-operand` or `BF16-operand`, or is `Int8`
@@ -1340,10 +1339,10 @@ plan 23 S8's known-defects list and follow-up kernel/emulation fixes):
      position 105) and 6.6628e-6 in decode (`gpu`, prompt 2, position 194)
      against a bound of 5.0000e-5; worst `kl_mean` is 9.2676e-7 against
      1.0000e-5. Every scored top-1 matched. Measured on the EXL3 fix
-     (`606b48a6`, before it was rebased), before mixed phases were scored; no
-     phase of this run mixes, so that rule changes nothing in it. The run used
-     `INFR_TOL_REFCACHE=on` (the default): 18 references were read from the
-     cache and 43 computed and stored.
+     ("fix(tolerance): emulate the native EXL3 graph") before it was rebased,
+     before mixed phases were scored; no phase of this run mixes, so that rule
+     changes nothing in it. The run used `INFR_TOL_REFCACHE=on` (the default):
+     18 references were read from the cache and 43 computed and stored.
 
 4. **P3 (mixed prefill, new finding) — `bonsai-1.7b-q1_0` (`gpu`, `gpu-ub32`,
    `gpu-float-static`, all 3 prompts) on `Vulkan0` (RX 7900 XTX):**
@@ -1516,6 +1515,63 @@ without a factor.
 | gemma3-1b     | gpu      | p0     | decode | 2.973e-2 → 2.312e-2            | 2.275e-3 → 3.423e-3           | 0.985439 → 0.989099         |
 | gemma3-1b     | gpu      | p1     | decode | 6.726e-2 → 8.697e-2            | 8.504e-3 → 1.083e-2           | 0.955629 → 0.966636         |
 | gemma3-1b     | gpu      | p2     | decode | 3.478e-3 → 7.534e-3            | 6.659e-4 → 6.015e-4           | 0.999172 → 0.995531         |
+
+#### gemma3-1b mixed decode: the top-1 misses (2026-12-23)
+
+`gpu_seam_tolerance_gemma3` on gemma-3-1b-it-Q4_K_M at `a3567af7`, MX550 (NVIDIA
+620.85.02) and Xe1 (Mesa ANV 26.3.1). Decode, after an Int8 prefill, mixes
+`native_gemv_kq_warp_q4k` and `_q6k` (F32) with `native_mmv_mrow_q5_0_o4_m4` and
+`_q8_0_o4_m4` (Int8/b32), so its top-1 near-tie margin is 0.25 nats. The GPU is
+scored against run 0 of six emulated CPU references, which differ in
+accumulation order and product contraction. Both cards miss, each the same in
+`gpu` and `gpu-ub32`. "Plain CPU" is the CPU reference without emulation; leads
+are in nats.
+
+**MX550.** Top-1 against run 0 agrees on 25 of 29 scored rows on prompt 1 and 31
+of 32 on prompt 2. The table counts the other five emulated runs that pick the
+plain CPU's token, and gives the largest own lead among the emulated runs that
+disagree with run 0's token:
+
+| Position | Plain CPU token, lead | Run 0 token, lead | Other runs with plain's | Largest dissenting lead |
+| -------- | --------------------- | ----------------- | ----------------------- | ----------------------- |
+| 46       | 6083, 0.668           | 1944, 0.976       | 3 of 5                  | 0.421                   |
+| 49       | 3875, 0.441           | 63937, 0.531      | 4 of 5                  | 0.507                   |
+| 50       | 607, 0.103            | 236764, 0.333     | 3 of 5                  | 0.132                   |
+| 62       | 2173, 0.186           | 2173, 0.506       | 1 of 5                  | 0.412                   |
+| 179      | 562, 1.185            | 107, 0.461        | 2 of 5                  | 1.080                   |
+
+At 46, 49, 50 and 179 the GPU picks the plain CPU's token. At 62 the plain CPU
+and run 0 agree on 2173 and the GPU differs from both. The six emulated runs
+disagree among themselves at all five positions. Over the decode rows the GPU is
+nearer the plain CPU than run 0 is. `kl_max` against the plain CPU: prompt 1,
+GPU 8.6970e-2 (both configs), run 0 3.8756e-1; prompt 2, GPU 7.5344e-3 (`gpu`)
+and 3.9693e-3 (`gpu-ub32`), run 0 3.1249e-1. The GPU's top-1 differs from the
+plain CPU's in 2 of 32 rows on prompt 1 (54 and 62) and none on prompt 2.
+
+**Xe1: unexplained.** Top-1 against run 0 agrees on 27 of 28 scored rows on
+prompt 1. At position 49 the plain CPU picks 3875 by 0.441, run 0 3875 by 0.567,
+runs 1, 4 and 5 3875 by 0.328, 0.389 and 0.463, and runs 2 and 3 63937 by 0.093
+and 0.148. The GPU ranks 3875 second there; its own top token was not recorded.
+Runs 2 and 3 also leave 3875, for 63937, so order can move this row; whether it
+did here is not known. The GPU's top-1 differs from the plain CPU's in 3 of 32
+rows, and its mean KL from the plain CPU is 7.76e-3, against run 0's 1.51e-3 and
+runs 2 and 3's 8.51e-3 and 7.18e-3. Prefill is close (`kl_max` 1.43e-4 from run
+0).
+
+These figures bear on option (c) of the owner question "The top-word check where
+the reference itself is undecided" (`docs/backlog.md`, `B-HANDOFF`): skip a miss
+only at rows where the emulated runs disagree on the top word by more than the
+margin. That reads two ways:
+
+- Each other emulated run scored against run 0, as the gate scores the GPU, so a
+  miss is run 0's lead. At 0.25 nats, run 1 misses at 46, 49, 50 and 62 on the
+  MX550, two of the five others miss at 179, and on the Xe1 runs 2 and 3 miss at
+  49 by 0.567. Every filed row would be skipped.
+- The dissenting run's own lead. This would skip 46, 49, 62 and 179 on the MX550
+  but not 50 (0.132), and not 49 on the Xe1 (0.148), so prompt 1's decode would
+  still fail on both cards.
+
+They do not close the cells.
 
 ### office-infr: the switched cards' default-tuning audit
 

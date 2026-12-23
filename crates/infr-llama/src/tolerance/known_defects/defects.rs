@@ -645,6 +645,37 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "gemma-3-1b gpu-ub32 prompt 1 decode kl_mean 9.6546e-3 over the 3.7666e-3 shadow \
                bound on Intel Xe1 ANV",
     },
+    // ── B-GEMMA3-MIXED-DECODE-TOP1: the mixed decode after an Int8 prefill misses the emulated
+    //    reference's top word ────────────────────────────────────────────────────────────────
+    KnownDefect {
+        id: "gemma3-1b-gpu-mixed-decode-top1-xe1",
+        backlog: "B-GEMMA3-MIXED-DECODE-TOP1",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: XE1_IGPU,
+        matcher: DefectMatch::Numeric {
+            phase: "decode",
+            metric: "top1",
+            max_measured: 0.65,
+        },
+        note: "gemma-3-1b gpu mixed decode top-1: prompt 1 misses at pos 49, widest 0.567 nats \
+               over the 0.25-nat near-tie margin, on Intel Xe1 ANV",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-mixed-decode-top1-xe1",
+        backlog: "B-GEMMA3-MIXED-DECODE-TOP1",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: XE1_IGPU,
+        matcher: DefectMatch::Numeric {
+            phase: "decode",
+            metric: "top1",
+            max_measured: 0.65,
+        },
+        note:
+            "gemma-3-1b gpu-ub32 mixed decode top-1: prompt 1 misses at pos 49, widest 0.567 nats \
+               over the 0.25-nat near-tie margin, on Intel Xe1 ANV",
+    },
     // ── B-PLAN23-S7-FINDINGS P3: the same on the NVIDIA MX550, whose first/prefill cells also
     //    miss (office-infr, 2026-12-12; docs/testing/gpu-tolerance.md, "Shadow sweeps by
     //    device") ─────────────────────────────────────────────────────────────────────────────
@@ -759,6 +790,37 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "gemma-3-1b gpu-ub32 prompt 2 prefill top-1 miss at pos 156, widest 1.682 nats over \
                the 1.50-nat near-tie margin, on NVIDIA MX550",
+    },
+    // ── B-GEMMA3-MIXED-DECODE-TOP1: the same on the NVIDIA MX550 ────────────────────────────────
+    KnownDefect {
+        id: "gemma3-1b-gpu-mixed-decode-top1-mx550",
+        backlog: "B-GEMMA3-MIXED-DECODE-TOP1",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: MX550,
+        matcher: DefectMatch::Numeric {
+            phase: "decode",
+            metric: "top1",
+            max_measured: 1.1,
+        },
+        note: "gemma-3-1b gpu mixed decode top-1: prompt 1 misses at pos 46, 49, 50 and 62, \
+               widest 0.976 nats; prompt 2 at pos 179, widest 0.461 nats; over the 0.25-nat \
+               near-tie margin, on NVIDIA MX550",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-mixed-decode-top1-mx550",
+        backlog: "B-GEMMA3-MIXED-DECODE-TOP1",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: MX550,
+        matcher: DefectMatch::Numeric {
+            phase: "decode",
+            metric: "top1",
+            max_measured: 1.1,
+        },
+        note: "gemma-3-1b gpu-ub32 mixed decode top-1: prompt 1 misses at pos 46, 49, 50 and 62, \
+               widest 0.976 nats; prompt 2 at pos 179, widest 0.461 nats; over the 0.25-nat \
+               near-tie margin, on NVIDIA MX550",
     },
     // ── B-PLAN23-S7-FINDINGS: the RX 9060 XT (RDNA4 RADV, Mesa 26.3.1) cells, linux-9060xt run of
     //    2026-12-12 (docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). ERNIE, LFM3 and

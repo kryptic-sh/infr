@@ -92,8 +92,7 @@ are in `AGENTS.md`.
   which stops `TABLE` binding on a switched card (`intel/tolerance-stack`; what
   is left is its GPU runs); the short Bonsai turns on the Xe1
   (`B-XE1-MX550-BEAT-LLAMA`, Slice 17); `B-EXP-KQ-WARP-INT8`; plan 43's M19 and
-  M16. Kept for plan 41 S1: `office/xe1-localize`
-  (`B-EMU-GPU-REDUCTION-ORDERS`).
+  M16.
 - **infr-windows-9060xt** (windows-9060xt-infr in older text; RX 9060 XT +
   Raphael, AMD Windows). Queue, in order: the Bonsai slices in the order
   `B-BONSAI-GPU-OPT` gives (int8 tiers and warp builds); the parked
@@ -1308,6 +1307,27 @@ Raphael iGPU), which the 2026-12-13 runs answered.
   per-row order floor, which has landed on `main` (`66199bc8`): one rerun
   covering the new S8 entries and the floor is still owed (orchestrator's
   decision, 2026-12-12).
+
+### B-GEMMA3-MIXED-DECODE-TOP1 — gemma-3-1b's mixed decode misses the emulated top word on the MX550 and the Xe1 (2026-12-23)
+
+`gpu_seam_tolerance_gemma3` at `a3567af7`, decode top-1, the same in `gpu` and
+`gpu-ub32`: on the MX550, prompt 1 at positions 46, 49, 50 and 62 and prompt 2
+at 179; on the Xe1, prompt 1 at 49. Xe1: unexplained. Figures:
+`docs/testing/gpu-tolerance.md`, "gemma3-1b mixed decode: the top-1 misses
+(2026-12-23)".
+
+Four `gemma3-1b-*-mixed-decode-top1-*` entries in `KNOWN_DEFECTS` hold the
+misses. They bind no prompt, position or count, so another decode top-1 miss
+under the ceiling in the same config also matches (the KL checks still apply).
+
+**What closes it:** these two cards' measured order for the int8
+`native_mmv_mrow` kernels and the float `native_gemv_kq_warp` kernels, which is
+missing (plan 41 S5 and S6). With the emulation computing in those orders, the
+entries come out, or the remaining miss is a kernel fault to find.
+
+**Also owed:** `gpu_planted_gemma3` (feature `mutations`) stops at its clean
+control on the MX550 without these entries, so it is to be run on both cards
+with them in place.
 
 ### B-LFM3-F16-COOPMAT-PREFILL-FIRST — LFM3 first-position KL far past the emulated offset on F16-operand prefill (2026-12-12)
 

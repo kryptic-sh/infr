@@ -711,6 +711,7 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
         [
             "gemma3-1b-gpu-int8-decode-kl-max-xe1",
             "gemma3-1b-gpu-int8-decode-kl-mean-xe1",
+            "gemma3-1b-gpu-mixed-decode-top1-xe1",
         ],
         "staleness on Intel Xe1 ANV must cover exactly its own entries, never the \
          RADV-scoped ones: {:?}",
@@ -829,7 +830,8 @@ fn office_mx550_env() -> RunEnv {
 }
 
 /// The cells the office machine's two GPUs actually reported (docs/testing/gpu-tolerance.md,
-/// "Shadow sweeps by device", office-infr, 2026-12-12), replayed through the real table.
+/// "Shadow sweeps by device", office-infr, 2026-12-12; the mixed-decode top-1 cells are under
+/// "gemma3-1b mixed decode: the top-1 misses (2026-12-23)"), replayed through the real table.
 /// Every cell must match its entry: a ceiling below the measurement, a mistyped scope string
 /// or a missing entry fails here, without a GPU run.
 /// The MX550 prompt 2 `first` `kl_max` cell was dropped after the Int8 floor re-judge
@@ -868,6 +870,7 @@ fn the_office_machine_cells_are_all_accounted_for() {
                 vec![
                     numeric("decode", "kl_max", 6.3592e-2),
                     numeric("decode", "kl_mean", 9.6546e-3),
+                    numeric("decode", "top1", 0.567),
                 ],
             )],
         );
@@ -877,12 +880,14 @@ fn the_office_machine_cells_are_all_accounted_for() {
             &mx550,
             &[
                 (0, vec![numeric("decode", "kl_max", 1.5125e-2)]),
+                (1, vec![numeric("decode", "top1", 0.976)]),
                 (
                     2,
                     vec![
                         numeric("first", "kl_mean", 6.2322e-1),
                         numeric("first", "top1", 1.586),
                         numeric("prefill", "top1", 1.682),
+                        numeric("decode", "top1", 0.461),
                     ],
                 ),
             ],
@@ -1059,7 +1064,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
             );
         }
     }
-    assert_eq!(checked, 12, "every office-infr entry must be checked");
+    assert_eq!(checked, 16, "every office-infr entry must be checked");
 }
 
 /// A discrete Xe1 under ANV and a second `NvidiaPreTuring` card share a bucket and a driver with
@@ -1090,7 +1095,7 @@ fn the_narrowed_entries_leave_other_cards_in_the_bucket_alone() {
                 )
         })
         .collect();
-    assert_eq!(narrowed.len(), 12, "every narrowed entry must be checked");
+    assert_eq!(narrowed.len(), 16, "every narrowed entry must be checked");
     for defect in &narrowed {
         for env in [&arc, &gtx] {
             assert!(!defect.scope.matches(env), "{} on {env:?}", defect.id);

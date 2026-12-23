@@ -333,10 +333,7 @@ before S1 starts.
   test-only tap on both backends that reads an op's inputs and output by graph
   op index, and a test that compares each modelled op's GPU output with the
   emulation on the GPU's own inputs, bit for bit. It is written fresh against
-  the current recorder. The Xe1 localisation's probe (`62183715` on
-  `origin/office/xe1-localize`) did the same for diagnosis and is the reference
-  for it, so that branch is kept until S1 lands; its deletion is an open owner
-  question in `B-EMU-GPU-REDUCTION-ORDERS`, and this plan asks that it wait.
+  the current recorder.
 
 Verification: the per-kernel and block-sum tests green on the XTX and Raphael;
 the tap shows the int8 Linears bit-equal along the four cells' runs; the cells'

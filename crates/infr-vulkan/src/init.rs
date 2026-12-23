@@ -9,6 +9,7 @@ mod coopmat;
 mod device;
 mod extensions;
 mod features;
+mod pipeline_cache;
 mod post_open;
 mod properties;
 mod select;
@@ -20,6 +21,7 @@ use coopmat::*;
 use device::*;
 use extensions::*;
 use features::*;
+use pipeline_cache::*;
 use post_open::*;
 use properties::*;
 use select::*;
@@ -129,9 +131,10 @@ impl VulkanBackend {
             .map_err(|e| be(e.to_string()))
     }
 
-    /// The constructor behind every other. It stays long: the phases are functions of their own,
-    /// and what is left takes their results apart and fills [`Capabilities`] and the shared state
-    /// from nearly all of them, which no step with few inputs separates.
+    /// The constructor behind every other. It stays long: the phases and the larger steps are
+    /// functions of their own, and what is left calls them in order, takes their results apart,
+    /// makes the small objects the backend holds and fills the backend's literal from nearly all
+    /// of that, which no step with few inputs separates from what feeds it.
     fn new_selected(explicit_index: Option<usize>, cfg: Arc<Config>) -> Result<Self> {
         // Apple: the Vulkan backend is DELIBERATELY unsupported (the only Vulkan on Apple is
         // MoltenVK, which lacks features this backend depends on — e.g. `bufferDeviceAddress` for
@@ -300,24 +303,8 @@ impl VulkanBackend {
         // The held-buffer cache's budget, in bytes (`recycle.rs`).
         let act_recycle_bytes = vkcfg.act_recycle_mib.saturating_mul(1 << 20);
 
-        // ── on-disk pipeline cache (see `pcache.rs`) ───────────────────────────
-        cleanup.pcache = crate::pcache::PcachePersist::new(&props, vkcfg.pipeline_cache_disk);
-        let initial = cleanup
-            .pcache
-            .as_ref()
-            .and_then(|p| p.load())
-            .unwrap_or_default();
-        let mut pc_info = vk::PipelineCacheCreateInfo::default();
-        if !initial.is_empty() {
-            pc_info = pc_info.initial_data(&initial);
-        }
-        // A corrupt-but-well-enveloped blob can still fail creation: retry empty, never fatal.
-        let pipeline_cache = unsafe { device.create_pipeline_cache(&pc_info, None) }
-            .or_else(|_| unsafe {
-                device.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None)
-            })
-            .unwrap_or(vk::PipelineCache::null());
-        cleanup.pipeline_cache = pipeline_cache;
+        let pipeline_cache =
+            create_pipeline_cache(&device, &props, vkcfg.pipeline_cache_disk, &mut cleanup);
 
         // Built before `device` moves into `VulkanShared` below.
         let push_descriptor =

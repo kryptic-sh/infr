@@ -14550,7 +14550,7 @@ crate still say `gemm::`. Renaming them and dropping the alias has to change
 
 `KERNEL_PREFIXES` in `infr-metal`'s `tests/kernel_names.rs` lists the name
 prefixes the check collects from the executor. No prefix matches the kernels
-starting with `mla_`, `lightning_`, `topk_`, `compress_`, `gather_`, `advance_`,
+starting with `lightning_`, `topk_`, `compress_`, `gather_`, `advance_`,
 `attnsplit`, `hyper_`, `gated_rmsnorm`, `hadamard`, `layernorm`, `mul_vec` or
 `softmax_wide`, so a misspelt one is found only when the op runs. Add them, or
 collect names without a list, and show that a misspelt name of each goes red.

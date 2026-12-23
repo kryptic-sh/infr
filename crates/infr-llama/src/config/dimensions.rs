@@ -1,0 +1,119 @@
+//! The readers of a model's dimensions and KV head counts, with their refusals.
+
+use crate::check_per_layer_len;
+use anyhow::{bail, Context, Result};
+use infr_core::loader::MetaValue;
+use infr_core::WeightSource;
+
+/// A model dimension (a head count, a head dimension, a width) from `key`: positive, and within
+/// 32 bits, since the graph's ops carry their dimensions as `u32` and a wider value would
+/// truncate there (a 2^32 head count to 0).
+pub(super) fn positive_model_dimension(key: &str, value: u64) -> Result<usize> {
+    let Ok(value) = u32::try_from(value) else {
+        bail!("{key} = {value} does not fit 32 bits");
+    };
+    if value == 0 {
+        bail!("{key} must be positive");
+    }
+    Ok(value as usize)
+}
+
+/// The KV head count `value` read from `entry` (the key, with the layer for a per-layer array),
+/// held to the query head count `n_head` that `head_key` names. Every backend's attention maps
+/// query head `h` to KV head `h / (n_head / n_kv)`: a count above the query head count divides by
+/// zero there, and one that does not divide it reads K and V heads past the cache. So a count that
+/// is zero, too wide for [`positive_model_dimension`], or that does not divide the query head
+/// count, is refused by name.
+pub(super) fn kv_heads_count(
+    entry: &str,
+    value: u64,
+    head_key: &str,
+    n_head: usize,
+) -> Result<usize> {
+    let n_kv = positive_model_dimension(entry, value)?;
+    if !n_head.is_multiple_of(n_kv) {
+        bail!("{entry} = {n_kv} does not divide {head_key} = {n_head}");
+    }
+    Ok(n_kv)
+}
+
+/// [`kv_heads_count`] for a metadata `value`: a negative integer is refused as not positive, and
+/// any other value that is not an unsigned integer as not being `wrong_type`.
+pub(super) fn kv_heads_dimension(
+    entry: &str,
+    value: &MetaValue,
+    wrong_type: &str,
+    head_key: &str,
+    n_head: usize,
+) -> Result<usize> {
+    let value = match value {
+        MetaValue::I64(v) if *v < 0 => bail!("{entry} must be positive"),
+        v => v
+            .as_u64()
+            .with_context(|| format!("{entry} must be {wrong_type}"))?,
+    };
+    kv_heads_count(entry, value, head_key, n_head)
+}
+
+/// What `{arch}.attention.head_count_kv` (`key`) holds, read the way the reference's generic
+/// loader reads it (`llama_model::load_hparams`: `get_key_or_arr` over `n_layer` entries,
+/// defaulting to the query head count `n_head` that `head_key` names).
+pub(super) enum KvHeadsKey<'a> {
+    /// Every layer's count: the scalar, or `n_head` when the key is absent.
+    Uniform(usize),
+    /// One entry per layer, its length checked, each entry still to be read with
+    /// [`kv_heads_dimension`] by the caller, which knows which layers it builds.
+    PerLayer(&'a [MetaValue]),
+}
+
+pub(super) fn read_kv_heads_key<'a>(
+    g: &'a dyn WeightSource,
+    key: &str,
+    n_layer: usize,
+    head_key: &str,
+    n_head: usize,
+) -> Result<KvHeadsKey<'a>> {
+    let Some(value) = g.metadata().get(key) else {
+        return Ok(KvHeadsKey::Uniform(n_head));
+    };
+    let MetaValue::Arr(values) = value else {
+        let wrong_type = "an integer or per-layer array";
+        return kv_heads_dimension(key, value, wrong_type, head_key, n_head)
+            .map(KvHeadsKey::Uniform);
+    };
+    check_per_layer_len(key, values.len(), n_layer)?;
+    Ok(KvHeadsKey::PerLayer(values))
+}
+
+/// The model's KV head count from `{arch}.attention.head_count_kv` (`key`, see
+/// [`read_kv_heads_key`]) over `n_layer_all` blocks.
+///
+/// infr builds every attention layer with one count, so an array is accepted when the blocks
+/// `attention(il)` names agree on one count. The other blocks' entries are not read here: a
+/// Qwen3.5 file writes 0 for its recurrent layers. That is wider than the reference accepts (its
+/// qwen35 graph shapes K and V by block 0's entry), never narrower.
+pub(super) fn kv_head_count(
+    g: &dyn WeightSource,
+    key: &str,
+    n_layer_all: usize,
+    attention: impl Fn(usize) -> bool,
+    head_key: &str,
+    n_head: usize,
+) -> Result<usize> {
+    let values = match read_kv_heads_key(g, key, n_layer_all, head_key, n_head)? {
+        KvHeadsKey::Uniform(heads) => return Ok(heads),
+        KvHeadsKey::PerLayer(values) => values,
+    };
+    let mut count = None;
+    for (layer, value) in values.iter().enumerate().filter(|&(il, _)| attention(il)) {
+        let entry = format!("{key}[{layer}]");
+        let heads = kv_heads_dimension(&entry, value, "an integer", head_key, n_head)?;
+        match count {
+            Some(first) if first != heads => {
+                bail!("{key}: attention layers with {first} and {heads} KV heads are not supported")
+            }
+            _ => count = Some(heads),
+        }
+    }
+    count.with_context(|| format!("{key}: no attention layer"))
+}

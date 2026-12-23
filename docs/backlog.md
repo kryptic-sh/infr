@@ -13981,10 +13981,10 @@ B170, B187, B104, B137, B140, `B-TOK-MMBERT-STRIP`, `B-STREAM-TAIL-LEFTOVERS`,
    llama.cpp joins with `\n`; HF hands the parts array to the template. Join
    with `\n`, or record infr's rule in `docs/server.md`.
 4. **A missing EOS id defaults to 2** (`chat/mod.rs` `open_with_tokenizer`,
-   `config.rs`: `eos_token_id")?.unwrap_or(2)`). On a byte-level BPE vocabulary
-   id 2 is an ordinary token (`#` in Qwen-style ones), which then joins the stop
-   set. llama.cpp defaults by tokenizer model (2 for SPM, 11 for gpt2). Fix: the
-   same per-model default, or no EOS.
+   `config/parse.rs`: `eos_token_id")?.unwrap_or(2)`). On a byte-level BPE
+   vocabulary id 2 is an ordinary token (`#` in Qwen-style ones), which then
+   joins the stop set. llama.cpp defaults by tokenizer model (2 for SPM, 11 for
+   gpt2). Fix: the same per-model default, or no EOS.
 5. **No in-tree test runs llama.cpp's vocab fixtures**
    (`models/ggml-vocab-*.gguf.inp/.out`); the matches `docs/server.md` cites
    were one-off. `deepseek_v4_tokenizes_as_llama_cpp` is ignored and skips

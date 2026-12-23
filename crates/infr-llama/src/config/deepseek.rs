@@ -1,7 +1,8 @@
 //! The DeepSeek family's reader: MLA, the MoE router keys, the lightning indexer and V4.
 
+use super::dimensions::positive_model_dimension;
 use super::rope::even_rope_dimension;
-use super::{positive_model_dimension, ArchCtx, Config};
+use super::{ArchCtx, Config};
 use crate::yarn::{yarn_freq_divisors, YARN_EXT_FACTOR};
 use crate::{meta_bool, meta_f32_per_layer, meta_f64, meta_u32, meta_u64, meta_u8};
 use anyhow::{bail, Context, Result};

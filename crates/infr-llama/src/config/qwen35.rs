@@ -1,6 +1,7 @@
 //! The qwen35 reader: the gated-DeltaNet layer layout and the sectioned RoPE.
 
-use super::{positive_model_dimension, ArchCtx, Config};
+use super::dimensions::positive_model_dimension;
+use super::{ArchCtx, Config};
 use crate::{check_per_layer_len, meta_u64};
 use anyhow::{bail, Context, Result};
 use infr_core::loader::MetaValue;

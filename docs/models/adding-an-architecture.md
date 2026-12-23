@@ -51,12 +51,12 @@ example of this shape.
   to `ALL`. Neither list gates loading — `TRANSFORMER` is read once to render
   the rejection message and `ALL` has no consumer — so keep them honest for the
   next reader, but do not expect either to make the arch work.
-- `Config::from_gguf` in `crates/infr-llama/src/config.rs` — an unrecognised
-  arch bails out of the `qk_norm` match at the top of that function, so add the
-  arm there first, then the per-arch booleans below it (the existing `llama4` /
-  `gemma4` / `qwen35_moe` flags are the pattern to copy). Metadata keys are
-  namespaced by the arch string itself (`{arch}.block_count`), which the local
-  `mk` closure already handles.
+- `Config::from_gguf` in `crates/infr-llama/src/config/parse.rs` — an
+  unrecognised arch bails out of the `qk_norm` match at the top of that
+  function, so add the arm there first, then the per-arch booleans below it (the
+  existing `llama4` / `gemma4` / `qwen35_moe` flags are the pattern to copy).
+  Metadata keys are namespaced by the arch string itself (`{arch}.block_count`),
+  which the local `mk` closure already handles.
 
 **Recorded 2026-11-26 (`ea6d43f4`), behaviour, not a bug: what llama.cpp does
 with a KV head count that does not divide the head count.** llama.cpp does not

@@ -1,5 +1,11 @@
 use super::*;
 
+use super::dimensions::{kv_heads_dimension, positive_model_dimension};
+use crate::yarn::Yarn;
+use anyhow::Result;
+use infr_core::config::RopeCfg;
+use infr_core::loader::MetaValue;
+use infr_gguf::Gguf;
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 
 #[path = "config_tests/deepseek.rs"]

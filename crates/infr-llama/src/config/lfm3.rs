@@ -1,6 +1,7 @@
 //! The LFM3 reader: short-convolution layers, sandwich norms and the window pattern.
 
-use super::{kv_heads_count, ArchCtx, Config};
+use super::dimensions::kv_heads_count;
+use super::{ArchCtx, Config};
 use crate::meta_bool;
 use anyhow::{bail, Context, Result};
 use infr_core::loader::MetaValue;

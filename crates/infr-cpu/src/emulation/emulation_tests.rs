@@ -1399,6 +1399,20 @@ fn int8_min(min: MinSum) -> LinearEmu {
     }
 }
 
+#[test]
+#[should_panic(expected = "bytes, not")]
+fn a_min_term_over_a_cut_weight_row_is_refused() {
+    let (qpb, bpb) = infr_core::decode_spec::block_layout(DType::Q4K);
+    add_min_term(DType::Q4K, &vec![0; bpb - 1], qpb, &[0.0; 8], &mut [0.0]);
+}
+
+#[test]
+#[should_panic(expected = "bytes, not")]
+fn a_min_term_over_an_overlong_weight_row_is_refused() {
+    let (qpb, bpb) = infr_core::decode_spec::block_layout(DType::Q4K);
+    add_min_term(DType::Q4K, &vec![0; bpb * 2], qpb, &[0.0; 8], &mut [0.0]);
+}
+
 /// `w`, one weight row of `in_f` elements in the min-carrying format `dt`, dotted against
 /// GPU int8 activations by the emulation, against the kernel's sum taken in f64 from the
 /// format's factored parts: per 16-element run `(d·sc)·Σ code·(dact·qa)`, plus each block's

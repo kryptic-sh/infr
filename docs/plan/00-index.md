@@ -91,6 +91,7 @@ fixed CPU reference to judge tuned values against.
 | 43    | [Large files into modules](43-large-file-splits.md)                      | two long functions, in review                                                                   |
 | 44    | [Self-describing benchmark runs](44-self-describing-runs.md)             | planned 2026-12-21; lands after plan 40's S2, before its S3 and S4                              |
 | 46    | [One planned arena for a pass's working buffers](46-activation-arena.md) | approved 2026-12-22; S0 (the estimate) next, on windows-9060xt; the rest waits for its decision |
+| 47    | [All of infr under the shared rules](47-shared-rules.md)                 | approved 2026-12-23, in progress; lands with the first refactor batch                           |
 
 ## Notes on the model phases
 

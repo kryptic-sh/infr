@@ -1,0 +1,129 @@
+//! The device limits a kernel's workgroup and push constants are held to.
+
+use super::*;
+
+// ── device limits ────────────────────────────────────────────────────────────────────────────────
+
+/// The device limits every kernel is checked against before its pipeline is built
+/// (`ops::try_make_compute_kernel`). Vulkan guarantees only a floor for each, so the number the
+/// device reports is the one that decides.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct KernelLimits {
+    /// `maxPushConstantsSize`.
+    pub(crate) push_constants: u32,
+    /// `maxComputeWorkGroupInvocations`.
+    pub(crate) workgroup_invocations: u32,
+    /// `maxComputeWorkGroupSize`.
+    pub(crate) workgroup_size: [u32; 3],
+    /// `maxComputeWorkGroupCount[0]`: the widest grid a dispatch may name in x. Read by the
+    /// batched-MoE expert GEMMs, whose grid cannot be split (`Recorder::expert_grid_x_or_refuse`);
+    /// `Recorder::dispatch_wide` still splits at the guaranteed minimum.
+    pub(crate) workgroup_count_x: u32,
+    /// `maxComputeWorkgroupSubgroups`: a pipeline that pins a width runs at most this many
+    /// subgroups a workgroup. 0 where the driver reports none (which without subgroup size
+    /// control is where nothing is pinned); no value can be true there, so nothing is checked
+    /// against it.
+    pub(crate) workgroup_subgroups: u32,
+}
+
+impl KernelLimits {
+    pub(crate) fn of(limits: &ash::vk::PhysicalDeviceLimits, workgroup_subgroups: u32) -> Self {
+        Self {
+            push_constants: limits.max_push_constants_size,
+            workgroup_invocations: limits.max_compute_work_group_invocations,
+            workgroup_size: limits.max_compute_work_group_size,
+            workgroup_count_x: limits.max_compute_work_group_count[0],
+            workgroup_subgroups,
+        }
+    }
+
+    /// Whether the pipeline `shape` makes of `spv` passes [`check_kernel_workgroup`] on this
+    /// device. A caller choosing between a wide kernel and a narrower drop-in asks THIS, with the
+    /// shape and `wave64` the build will be given, so the choice and the pipeline-build refusal
+    /// cannot disagree.
+    pub(crate) fn admits(&self, spv: &[u32], shape: Shape, wave64: bool) -> bool {
+        check_kernel_workgroup("", spv, shape, wave64, self).is_ok()
+    }
+}
+
+/// [`check_workgroup_size`] over the workgroup `spv` runs as `shape` specializes it, at the width
+/// `shape` pins it to (on the wave64 path that is not the width asked for). A module with no
+/// readable local size passes (no shader here lacks one — `spirv::tests` asserts it — so this
+/// skips nothing real).
+pub(crate) fn check_kernel_workgroup(
+    name: &str,
+    spv: &[u32],
+    shape: Shape,
+    wave64: bool,
+    limits: &KernelLimits,
+) -> Result<(), String> {
+    let pinned = shape.pin(wave64, spv).map(|p| p.size);
+    match crate::spirv::local_size_with(spv, &shape.constants(wave64, spv)) {
+        Some(local) => check_workgroup_size(name, local, pinned, limits),
+        None => Ok(()),
+    }
+}
+
+/// Refuse a kernel whose workgroup (its SPIR-V `LocalSize`) exceeds this device's
+/// `maxComputeWorkGroupSize` in any dimension or `maxComputeWorkGroupInvocations` in total, or
+/// one `pinned` to a subgroup width that exceeds that width times `maxComputeWorkgroupSubgroups`.
+/// The sizes are fixed by the time the pipeline is built, so a device below them cannot run that
+/// kernel at all; this names the kernel and the limit instead of building a pipeline the spec
+/// forbids.
+pub(crate) fn check_workgroup_size(
+    name: &str,
+    local: [u32; 3],
+    pinned: Option<u32>,
+    limits: &KernelLimits,
+) -> Result<(), String> {
+    for (axis, (have, max)) in ["x", "y", "z"]
+        .iter()
+        .zip(local.iter().zip(limits.workgroup_size))
+    {
+        if *have > max {
+            return Err(format!(
+                "kernel {name:?} has local_size_{axis} = {have}, but this device's \
+                 maxComputeWorkGroupSize[{axis}] is {max}"
+            ));
+        }
+    }
+    let total: u64 = local.iter().map(|&d| u64::from(d)).product();
+    if total > u64::from(limits.workgroup_invocations) {
+        return Err(format!(
+            "kernel {name:?} has {total} invocations per workgroup, but this device's \
+             maxComputeWorkGroupInvocations is {}",
+            limits.workgroup_invocations
+        ));
+    }
+    if let Some(width) = pinned.filter(|_| limits.workgroup_subgroups > 0) {
+        let max = u64::from(width) * u64::from(limits.workgroup_subgroups);
+        if total > max {
+            return Err(format!(
+                "kernel {name:?} has {total} invocations per workgroup pinned to {width} lanes, \
+                 but this device's maxComputeWorkgroupSubgroups is {} ({max} invocations)",
+                limits.workgroup_subgroups
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a kernel whose push-constant block does not fit this device's `maxPushConstantsSize`.
+///
+/// Vulkan only guarantees 128 bytes and nothing here queried the real number before, so every
+/// push block was safe by inspection rather than by check. `vkCreatePipelineLayout` would fail the
+/// VUID anyway, but as a driver error at pipeline-build time naming nothing useful; this names the
+/// kernel and the two numbers.
+pub(crate) fn check_push_constant_size(
+    name: &str,
+    push_size: u32,
+    limit: u32,
+) -> Result<(), String> {
+    if push_size > limit {
+        return Err(format!(
+            "kernel {name:?} pushes {push_size} bytes of push constants, but this device's \
+             maxPushConstantsSize is {limit}"
+        ));
+    }
+    Ok(())
+}

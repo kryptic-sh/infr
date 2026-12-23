@@ -1480,7 +1480,7 @@ Recorded 2026-08-11, when the cooperative-matrix driver rules landed
 
 The capability-first design has exactly one vendor-keyed exception, landed as
 `caps::coopmat_trust` + `caps::device_architecture`
-(`crates/infr-vulkan/src/caps.rs`), applied by device init
+(`crates/infr-vulkan/src/caps/coopmat.rs`), applied by device init
 (`crates/infr-vulkan/src/init/capabilities.rs`) as a FILTER over the enumerated
 coopmat shape list. Both rules are transcriptions of llama.cpp's
 `ggml_vk_khr_cooperative_matrix_support` / `get_device_architecture` (read at

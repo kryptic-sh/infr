@@ -1,13 +1,13 @@
 // DiffusionGemma perf slice 3 (docs/models/diffusion-gemma.md): validates the fused GPU entropy-bound
 // sampler reduction (`dg_eb_sample.comp`, `Op::EbSample`'s lowering) against a host reference
-// that's a straight port of `diffusion.rs::denoise_block`'s `per_pos` closure — same math, same
+// that's a straight port of `infr_core::sampling::eb_sample_row` — same math, same
 // iteration order — so a divergence here means the GPU kernel, not the host sampler, is wrong.
 use infr_core::backend::{Backend, Bindings, BufferUsage};
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::{DType, TensorDesc};
 use infr_vulkan::VulkanBackend;
 
-/// Host reference: EXACTLY `diffusion.rs::denoise_block`'s `per_pos` closure (argmax over
+/// Host reference: `infr_core::sampling::eb_sample_row`'s steps with std's `exp`/`ln` (argmax over
 /// `raw*temp_inv`, softmax entropy, forward-CDF multinomial draw against `u`).
 fn host_reduce(row: &[f32], temp_inv: f32, u: f32) -> (u32, f32, u32) {
     let vocab = row.len();

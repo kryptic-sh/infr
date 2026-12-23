@@ -126,6 +126,20 @@ struct DecodeReplay {
     _transient: Vec<Box<dyn Buffer>>,
 }
 
+/// Whether `graph` is a forward. The one-op `Op::EbSample` graph is not: it reduces what a forward
+/// left behind. So it ends no pager forward, feeds the submit splitter nothing and is not counted
+/// by the VRAM log.
+fn is_forward(graph: &Graph) -> bool {
+    !matches!(graph.ops.as_slice(), [Op::EbSample { .. }])
+}
+
+/// [`is_forward`] of a compiled plan's graph; a plan of another backend counts as a forward.
+pub(crate) fn plan_is_forward(plan: &dyn Plan) -> bool {
+    plan.as_any()
+        .downcast_ref::<VkDecodePlan>()
+        .is_none_or(|p| is_forward(&p.graph))
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn compile(be_: &VulkanBackend, graph: &Graph) -> Result<Box<dyn Plan>> {
     infr_core::graph::check_norm_weights_f32(graph)

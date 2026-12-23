@@ -406,18 +406,14 @@ fn releasing_a_free_fill_slot_panics_in_debug() {
     reader.release([1]);
 }
 
-/// A recording discarded after background fills were admitted into it takes them back
-/// (`forget_unsubmitted`) and frees their staging slots, which the reader needs for anything
-/// more; the layer then fills again and becomes wholly resident.
-#[test]
-#[ignore = "requires a Vulkan GPU"]
-fn a_discarded_recording_frees_its_fill_slots() {
-    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
-        return; // no GPU — self-skip
-    };
-    let (stride, n_expert, buf_id) = (256usize, 4usize, 1usize);
+const FILL_EXPERTS: usize = 4;
+
+/// A one-layer session of [`FILL_EXPERTS`] mapped experts in a pool that holds all of them, with
+/// expert 0 staged and the others absent.
+fn one_resident_expert(be: &VulkanBackend, buf_id: usize) -> MoePagerSession {
+    let (stride, n_expert) = (256usize, FILL_EXPERTS);
     let mut sess = MoePagerSession::new(
-        &be,
+        be,
         MoePagerLayout {
             n_blocks: n_expert,
             pools: vec![MoePoolSpec {
@@ -448,6 +444,80 @@ fn a_discarded_recording_frees_its_fill_slots() {
     sess.stage_role(&rec, 0, &mut cursor, buf_id, &[0], false)
         .unwrap();
     rec.finish().unwrap();
+    sess
+}
+
+/// A background reader started by a paged forward keeps running through the sampler graph that
+/// follows it: that graph is not a forward, so it must not end one on the pager, which stops a
+/// reader the ended forward asked nothing of.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn the_sampler_graph_leaves_the_fill_reader_running() {
+    use infr_core::backend::{Backend, Bindings, BufferUsage};
+    use infr_core::graph::{Graph, Op};
+    use infr_core::tensor::{DType, TensorDesc};
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let buf_id = 1usize;
+    let mut sess = one_resident_expert(&be, buf_id);
+    // The first request only notes the demand count; the second starts the reader.
+    sess.request_fills(&be, &[buf_id]).unwrap();
+    sess.request_fills(&be, &[buf_id]).unwrap();
+    // The end of the forward that asked: its request keeps the reader.
+    drop(sess.end_forward());
+    assert!(sess.fill_reader_active(), "the reader never started");
+    *be.moe_pager().lock().unwrap() = Some(sess);
+
+    let mut g = Graph::new();
+    let f32d = |n| TensorDesc::new(vec![n], DType::F32);
+    let x = g.input(f32d(4));
+    let draws = g.input(f32d(2));
+    let [argmax, entropy, sampled] = [(); 3].map(|()| g.output(f32d(1)));
+    g.push(Op::EbSample {
+        x,
+        draws,
+        dst_argmax: argmax,
+        dst_entropy: entropy,
+        dst_sampled: sampled,
+        rows: 1,
+        n: 4,
+    });
+    let buf = |bytes: usize| be.alloc(bytes, BufferUsage::Staging).unwrap();
+    let (xb, db) = (buf(16), buf(8));
+    let outs = [argmax, entropy, sampled].map(|id| (id, buf(4)));
+    let mut binds = Bindings::new();
+    binds.bind(x, xb.as_ref());
+    binds.bind(draws, db.as_ref());
+    for (id, b) in &outs {
+        binds.bind(*id, b.as_ref());
+    }
+    let plan = be.compile(&g).unwrap();
+    be.execute(plan.as_ref(), &binds).unwrap();
+
+    let sess = be
+        .moe_pager()
+        .lock()
+        .unwrap()
+        .take()
+        .expect("installed above");
+    assert!(
+        sess.fill_reader_active(),
+        "the sampler graph ended a pager forward and stopped the reader"
+    );
+}
+
+/// A recording discarded after background fills were admitted into it takes them back
+/// (`forget_unsubmitted`) and frees their staging slots, which the reader needs for anything
+/// more; the layer then fills again and becomes wholly resident.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_discarded_recording_frees_its_fill_slots() {
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let (n_expert, buf_id) = (FILL_EXPERTS, 1usize);
+    let mut sess = one_resident_expert(&be, buf_id);
     // The first request only notes the demand count; the second asks for the rest.
     sess.request_fills(&be, &[buf_id]).unwrap();
     sess.request_fills(&be, &[buf_id]).unwrap();

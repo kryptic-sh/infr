@@ -1,12 +1,12 @@
 #version 460
 // DiffusionGemma entropy-bound sampler reduction (perf slice 3, docs/models/diffusion-gemma.md): fuses
-// `diffusion.rs::denoise_block`'s per-canvas-row host closure (`per_pos`) into ONE GPU pass per
+// the per-canvas-row reduction of `infr_core::sampling::eb_sample_row` into ONE GPU pass per
 // row, so the driver downloads `[rows]`-sized argmax/entropy/sampled arrays instead of the raw
 // `[rows, dim]` logits (dim = vocab, ~262144 — a >10000x smaller readback). One workgroup (256
 // threads) per canvas row; three passes over that row's `dim` logits, all VRAM-resident (never
 // crossing to host between passes) — cheap relative to the PCIe download it replaces.
 //
-// Mirrors the host closure EXACTLY (same math, same order), just spread across three passes
+// Mirrors `eb_sample_row` (same math, same order), just spread across three passes
 // because a single row (up to 262144 f32 = 1 MB) can't fit shared memory for a one-pass scan:
 //   1. argmax over z = raw*temp_inv (temp_inv > 0 never flips the argmax vs raw, but this keeps
 //      the value comparable across the module) — strict `>` keeps the LOWEST index on ties,

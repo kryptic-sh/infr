@@ -227,3 +227,82 @@ fn a_deepseek4_indexer_width_must_be_even_and_carry_the_rope_width() {
         refused(tag, &deepseek4(&[(INDEXER, Meta::U32(width))]), needle);
     }
 }
+
+#[test]
+fn a_file_whose_indexer_rows_pass_32_bits_is_refused() {
+    let model = deepseek32(&[
+        ("attention.indexer.head_count", Meta::U32(1 << 20)),
+        (INDEXER, Meta::U32(1 << 20)),
+    ]);
+    refused("bounds-ds32-rows", &model, "does not fit 32 bits");
+}
+
+/// Widths of one family's largest model each must pass, and each product refuses on its own.
+#[test]
+fn every_size_product_is_held_to_32_bits() {
+    let real = [
+        // Llama 3.1 405B.
+        Config {
+            vocab: 128_256,
+            n_embd: 16_384,
+            n_head: 128,
+            head_dim: 128,
+            n_layer: 126,
+            ..Default::default()
+        },
+        // Gemma 3n: the widest vocabulary, with per-layer embeddings.
+        Config {
+            vocab: 262_400,
+            n_embd: 2048,
+            n_embd_per_layer: 256,
+            n_layer: 35,
+            attn_out_gate: true,
+            n_head: 8,
+            head_dim: 256,
+            ..Default::default()
+        },
+        // DeepSeek V3.2 and V4.
+        Config {
+            vocab: 129_280,
+            n_embd: 7168,
+            n_head: 128,
+            v_head_dim: 128,
+            kv_lora_rank: 512,
+            qk_rope_dim: 64,
+            indexer_n_head: 64,
+            indexer_head_size: 128,
+            o_group_count: 8,
+            o_lora_rank: 1024,
+            hc_mult: 4,
+            ..Default::default()
+        },
+    ];
+    for cfg in &real {
+        super::super::dimensions::check_size_products("real", cfg).expect("a real model");
+    }
+    let big = 1 << 20;
+    let past: [fn(&mut Config, usize); 10] = [
+        |c, big| (c.attn_out_gate, c.n_head, c.head_dim) = (true, big, big),
+        |c, big| (c.n_head, c.v_head_dim) = (big, big),
+        |c, big| (c.indexer_n_head, c.indexer_head_size) = (big, big),
+        |c, big| (c.o_group_count, c.o_lora_rank) = (big, big),
+        |c, big| (c.hc_mult, c.n_embd) = (big, big),
+        |c, big| c.hc_mult = big,
+        |c, big| (c.vocab, c.n_embd) = (big, big),
+        |c, big| (c.vocab, c.canvas_length) = (big, big),
+        |c, big| (c.n_embd_per_layer, c.n_layer) = (big, big),
+        |c, big| (c.shortconv_l_cache, c.n_embd) = (big, big),
+    ];
+    for (i, set) in past.iter().enumerate() {
+        let mut cfg = Config::default();
+        set(&mut cfg, big);
+        let why = super::super::dimensions::check_size_products("past", &cfg);
+        assert!(why.is_err(), "product {i}");
+    }
+    let cfg = Config {
+        kv_lora_rank: u32::MAX as usize,
+        qk_rope_dim: 2,
+        ..Default::default()
+    };
+    assert!(super::super::dimensions::check_size_products("past", &cfg).is_err());
+}

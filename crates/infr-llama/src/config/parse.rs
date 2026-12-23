@@ -2,7 +2,8 @@
 //! share.
 
 use super::dimensions::{
-    held_count, kv_head_count, largest_tensor_dimension, model_number, positive_model_dimension,
+    check_size_products, held_count, kv_head_count, largest_tensor_dimension, model_number,
+    positive_model_dimension,
 };
 use super::ernie::ernie4_5_moe_tensors;
 use super::gemma::{gemma3_linear_factor, gemma4_kv_heads, periodic_swa_layer};
@@ -933,6 +934,7 @@ impl Config {
             #[cfg(feature = "mutations")]
             planted: None,
         };
+        check_size_products(&arch, &cfg)?;
         if ernie4_5_moe {
             ernie4_5_moe_tensors(g, &cfg)?;
         }

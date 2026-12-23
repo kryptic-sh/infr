@@ -1,5 +1,6 @@
 //! The readers of a model's dimensions and KV head counts, with their refusals.
 
+use super::Config;
 use crate::check_per_layer_len;
 use anyhow::{bail, Context, Result};
 use infr_core::loader::MetaValue;
@@ -44,6 +45,40 @@ pub(super) fn largest_tensor_dimension(g: &dyn WeightSource) -> usize {
         .flat_map(|t| t.shape.iter().copied())
         .max()
         .unwrap_or(0)
+}
+
+/// Refuse a model whose graph would size a tensor by more than 32 bits: the ops carry their sizes
+/// as `u32`. Each entry is a product the graph takes of the model's own widths; the query rows
+/// (`heads x head dimension`) are held where the head dimensions are read.
+pub(super) fn check_size_products(arch: &str, c: &Config) -> Result<()> {
+    let gate_heads = if c.attn_out_gate { 2 * c.n_head } else { 0 };
+    let heads = "attention.head_count";
+    let embd = "embedding_length";
+    let vocab = "vocabulary";
+    let hc = "hyper_connection.count";
+    #[rustfmt::skip]
+    let products = [
+        ("gated attention.head_count", gate_heads, "attention.key_length", c.head_dim),
+        (heads, c.n_head, "attention.value_length_mla", c.v_head_dim),
+        ("attention.indexer.head_count", c.indexer_n_head,
+         "attention.indexer.key_length", c.indexer_head_size),
+        ("attention.output_group_count", c.o_group_count,
+         "attention.output_lora_rank", c.o_lora_rank),
+        (hc, c.hc_mult, embd, c.n_embd),
+        (hc, c.hc_mult, "hyper_connection.count + 2", c.hc_mult + 2),
+        (vocab, c.vocab, embd, c.n_embd),
+        (vocab, c.vocab, "diffusion.canvas_length", c.canvas_length),
+        ("embedding_length_per_layer_input", c.n_embd_per_layer, "block_count", c.n_layer),
+        ("short convolution history", c.shortconv_l_cache.saturating_sub(1), embd, c.n_embd),
+        ("attention.kv_lora_rank + rope.dimension_count", c.kv_lora_rank + c.qk_rope_dim,
+         "one row", 1),
+    ];
+    for (a_name, a, b_name, b) in products {
+        if !matches!(a.checked_mul(b).map(u32::try_from), Some(Ok(_))) {
+            bail!("{arch}: {a_name} = {a} times {b_name} = {b} does not fit 32 bits");
+        }
+    }
+    Ok(())
 }
 
 /// The KV head count `value` read from `entry` (the key, with the layer for a per-layer array),

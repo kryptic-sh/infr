@@ -524,6 +524,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A host paging arena that cannot be allocated is an error.** It aborted the
   process.
 - A very large `--max-new` no longer overflows a one-shot reply.
+- **A model whose widths make a tensor size past 32 bits is refused at load**,
+  naming both widths.
 - **A DeepSeek V3.2 or V4 file's `attention.indexer.key_length` is checked at
   load**: it must be even and fit the rope width, and the error names both keys.
 - **The MTP draft head refuses a token id with no embedding row** instead of

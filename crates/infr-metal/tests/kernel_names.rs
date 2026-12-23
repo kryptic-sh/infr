@@ -336,9 +336,16 @@ fn every_executor_file_yields_a_kernel_name() {
 #[ignore = "requires a Metal GPU"]
 fn every_dispatchable_kernel_exists_in_the_library() {
     // The executor's own unit tests dispatch kernels too (`exec/exec_tests.rs`), so they are
-    // scraped with it.
-    let src = [exec_src(), include_str!("../src/exec/exec_tests.rs")].concat();
-    let names = kernel_names(&src);
+    // scraped with it. Each file is scraped on its own, so a stray quote in one cannot shift the
+    // pairing in the files after it.
+    let mut names: Vec<String> = exec_files()
+        .iter()
+        .map(|(_, text)| text.as_str())
+        .chain([include_str!("../src/exec/exec_tests.rs")])
+        .flat_map(kernel_names)
+        .collect();
+    names.sort();
+    names.dedup();
     assert!(
         names.len() > 40,
         "kernel-name scrape looks broken: only {} names found",

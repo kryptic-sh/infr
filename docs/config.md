@@ -106,6 +106,9 @@ height", as `--ubatch 0` is. The device lists, `INFR_SUBMIT_DISPATCHES`,
 (see [Vulkan kernel tuning](kernel-tuning.md)) are strict the same way. A
 free-string, path or KV dtype value is read as given.
 
+A set `INFR_*` variable that infr does not know, a misspelt or removed one, is
+named in a warning at startup and otherwise ignored.
+
 ### Boolean variables
 
 Every boolean variable reads one grammar, ASCII case ignored. Unset leaves the

@@ -167,7 +167,7 @@ Rules that exist because we got burned:
 
 ## Archiving sweeps
 
-`scripts/perf-sweep.sh <models...>` (with `INFR_METAL=1` on macOS) runs the
+`scripts/perf-sweep.sh <models...>` (with `--metal` first on macOS) runs the
 sweep and archives the matrix under `target/perf/<utc>-<sha>.txt` — keep the
 model list fixed so every commit's ratios are a diff away, and paste the matrix
 into the PR when a slice lands.

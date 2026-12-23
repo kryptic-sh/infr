@@ -1240,6 +1240,39 @@ pub fn announce_file_diagnostics(file_layer: &PartialConfig, path: &Path) -> Opt
     ))
 }
 
+/// Warn, once per process, about each set `INFR_*` variable that nothing reads: a misspelt or
+/// removed one would otherwise change nothing without a word.
+fn warn_unknown_env() {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        for name in unknown_env_names(std::env::vars_os().map(|(name, _)| name)) {
+            let message = format!("{name} is not a setting infr knows; it is ignored");
+            if tracing::dispatcher::has_been_set() {
+                tracing::warn!("{message}");
+            } else {
+                // print-ok: a test or gate run installs no subscriber, and must still say it
+                eprintln!("warning: {message}");
+            }
+        }
+    });
+}
+
+/// The `INFR_*` names among `set` that are neither a config key's variable nor a test, probe or
+/// build variable, sorted.
+fn unknown_env_names(set: impl Iterator<Item = std::ffi::OsString>) -> Vec<String> {
+    let known = |name: &str| {
+        name.contains("_TEST_")
+            || manifest::KEYS.iter().any(|key| key.env == name)
+            || manifest::NOT_MIGRATED.iter().any(|(env, _)| *env == name)
+    };
+    let mut unknown: Vec<String> = set
+        .filter_map(|name| name.into_string().ok())
+        .filter(|name| name.starts_with("INFR_") && !known(name))
+        .collect();
+    unknown.sort_unstable();
+    unknown
+}
+
 /// The four layer parsers. Each returns a [`PartialConfig`] — never a resolved `Config` — so the
 /// fold, not the parser, decides precedence.
 pub struct ConfigLayer;
@@ -1260,6 +1293,7 @@ impl ConfigLayer {
     /// This thin wrapper is the only impure entry point; [`env::parse`] takes an injected reader,
     /// so tests drive it with a `HashMap` and never touch the process environment.
     pub fn env() -> Result<PartialConfig, ConfigError> {
+        warn_unknown_env();
         env::parse(&|k| std::env::var(k).ok())
     }
 

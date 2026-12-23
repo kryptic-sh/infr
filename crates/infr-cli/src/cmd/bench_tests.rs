@@ -1,3 +1,4 @@
+use super::report::{bench_json_line, placement_note, spread_note};
 use super::*;
 
 #[test]

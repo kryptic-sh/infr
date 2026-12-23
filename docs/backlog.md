@@ -14482,12 +14482,13 @@ S3 after it.
 
 ### B-BENCH-DG-METAL-LATE-REFUSAL — `infr bench` refuses Metal off macOS only at run time (2026-12-21)
 
-`infr bench`'s diffusion-gemma arm in `crates/infr-cli/src/cmd/bench.rs` still
-compiles a Metal arm on every target and refuses it at run time, the shape plan
-42 R2 removed from `build_chat_model` (which now refuses through `ChatBackend`
-before any model file opens). The work: refuse Metal at backend selection there
-too, with a test that a missing GGUF gets the Metal message, not a file-open
-error. Found in the R2 review; not run.
+`infr bench`'s diffusion-gemma arm in
+`crates/infr-cli/src/cmd/bench/diffusion.rs` still compiles a Metal arm on every
+target and refuses it at run time, the shape plan 42 R2 removed from
+`build_chat_model` (which now refuses through `ChatBackend` before any model
+file opens). The work: refuse Metal at backend selection there too, with a test
+that a missing GGUF gets the Metal message, not a file-open error. Found in the
+R2 review; not run.
 
 ### B-DELTANET-LAYER-MAJOR-UNTESTED — streamed qwen35 prefill runs layer-major with no test (2026-12-21)
 

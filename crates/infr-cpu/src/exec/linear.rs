@@ -1,0 +1,783 @@
+//! `Op::Linear` and the GEMM routes it chooses between.
+
+use super::*;
+
+/// Weight rows one task of [`CpuBackend::add_hi`] takes on an o-major output.
+const HI_ROWS: usize = 64;
+
+/// Fewest weight rows a single-token `Op::Linear` task claims: a row's dot is well under a
+/// microsecond, so fewer would make the shared task cursor the bottleneck.
+const DECODE_ROWS_MIN: usize = 16;
+
+/// Most weight rows a single-token `Op::Linear` task claims. Measured on Qwen3-1.7B Q4_K_M
+/// decode at 16 threads (9950X3D): a fixed 16 rows per task lost to a fixed 128, a fixed 256 or
+/// 512 lost to 128 again (too few tasks to balance), and per-shape sizing capped here matched
+/// or beat the fixed 128 on both Qwen3 and LFM3 (CHANGELOG).
+const DECODE_ROWS_MAX: usize = 128;
+
+/// A prefill batch kernel on the native-32-block activation ([`Q8x32`]): `kernel(row, q8s, in_f,
+/// out)` writes `out[r]` for each `q8s[r]`.
+pub(crate) type Blk32Batch = fn(&[u8], &[Q8x32], usize, &mut [f32]);
+
+/// The [`Q8x32`]-activation batch kernel an `Op::Linear` of `dt` over `in_f` inputs takes, at one
+/// row and at several, or `None` when it takes the 256-superblock [`Q8`] or a float route: the
+/// native-32-block formats (64-block for Q2_0, PQ1_0 and NVFP4, 128-block for PQ2_0, PTQ1_0 and
+/// Q1_0, whose blocks span several activation blocks) on an `in_f` of whole blocks, and Q8_0 when
+/// `q8_0_blk32` says its `in_f` is not a multiple of 256.
+pub(crate) fn blk32_batch<const CAP: bool>(
+    dt: DType,
+    in_f: usize,
+    q8_0_blk32: bool,
+) -> Option<Blk32Batch> {
+    let (blk32, blk64, blk128) = (
+        in_f.is_multiple_of(32),
+        in_f.is_multiple_of(64),
+        in_f.is_multiple_of(128),
+    );
+    Some(match dt {
+        DType::Q8_0 if q8_0_blk32 => vec_dot_q8_0_32_batch::<CAP>,
+        DType::Q5_0 if blk32 => vec_dot_q5_0_32_batch::<CAP>,
+        DType::Q5_1 if blk32 => vec_dot_q5_1_32_batch::<CAP>,
+        DType::Q4_0 if blk32 => vec_dot_q4_0_32_batch::<CAP>,
+        DType::Q4_1 if blk32 => vec_dot_q4_1_32_batch::<CAP>,
+        DType::Iq4Nl if blk32 => vec_dot_iq4nl_32_batch::<CAP>,
+        DType::Mxfp4 if blk32 => vec_dot_mxfp4_32_batch::<CAP>,
+        DType::Q2_0 if blk64 => vec_dot_q2_0_batch::<CAP, 64>,
+        DType::Pq2_0 if blk128 => vec_dot_q2_0_batch::<CAP, 128>,
+        DType::Ptq1_0 if blk128 => vec_dot_ptq1_0_batch,
+        DType::Q1_0 if blk128 => vec_dot_q1_0_batch::<128>,
+        DType::Pq1_0 if blk64 => vec_dot_q1_0_batch::<64>,
+        DType::Nvfp4 if blk64 => vec_dot_nvfp4_batch::<CAP>,
+        _ => return None,
+    })
+}
+
+/// Whether Q8_0 prefill takes the decode-once route ([`CpuBackend::linear_rows`]) at this tier:
+/// below AVX-512 only. On Llama-3.2-1B at AVX2 it trades a small loss on short prompts for a
+/// larger gain on long ones, which the owner accepted, since deep prefill is where speed matters
+/// more. At AVX-512 it lost at both prompt sizes on a Ryzen 5 7600, so it keeps the batch
+/// kernel's fixed schedule there. The figures are in `docs/perf/cpu.md`.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn q8_0_decodes_once<const CAP: bool>() -> bool {
+    !simd::avx512::<CAP>()
+}
+
+/// Whether a prefill `Op::Linear` of `m` tokens over this weight runs on
+/// [`CpuBackend::linear_packed`]: Q4_K, Q5_K or Q6_K with at least one full 8-row group, at
+/// least [`repack::packed_min_tokens`] tokens, at the AVX-512 VNNI tier.
+#[cfg(target_arch = "x86_64")]
+fn linear_packed_ok<const CAP: bool>(dt: DType, in_f: usize, out_f: usize, m: usize) -> bool {
+    matches!(dt, DType::Q4K | DType::Q5K | DType::Q6K)
+        && out_f >= 8
+        && in_f.is_multiple_of(256)
+        && m >= repack::packed_min_tokens(dt)
+        && simd::vnni::<CAP>()
+}
+
+/// The packed GEMM is x86_64-only, so off it no Linear takes that route.
+#[cfg(not(target_arch = "x86_64"))]
+const fn linear_packed_ok<const CAP: bool>(
+    _dt: DType,
+    _in_f: usize,
+    _out_f: usize,
+    _m: usize,
+) -> bool {
+    false
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl CpuBackend {
+    /// Add each activation row's sparse part ([`Q8::hi`], [`vec_dot_hi`]) into a prefill
+    /// `Op::Linear`'s o-major output `out` (`out[o * m + r]`) over the weight rows `wbytes`
+    /// (`bpr` bytes each). Each value becomes `dense + vec_dot_hi(..)`, the one-row route's
+    /// expression ([`HiBatch`] computes the same bits for many weight rows at once); rows with
+    /// no sparse part are not touched, and when no row has one nothing runs. (The packed GEMM's
+    /// row-major output takes its parts in [`Self::linear_packed`].)
+    fn add_hi(
+        &self,
+        dt: DType,
+        wbytes: &[u8],
+        bpr: usize,
+        in_f: usize,
+        q8s: &[Q8],
+        out: &mut [f32],
+    ) {
+        let Some(hb) = HiBatch::new(dt, in_f, q8s) else {
+            return;
+        };
+        // Each task owns a run of whole weight rows' columns.
+        let m = q8s.len();
+        self.pool()
+            .for_chunks_mut(out, HI_ROWS * m, 1, &|c, block| {
+                hb.add_o_major(wbytes, bpr, c * HI_ROWS, block.len() / m, block, m);
+            });
+    }
+
+    /// Record one `Op::Linear` for the test tap (`linear_tap`): the `rows` of its activation
+    /// `xs` (`m × in_f`), its output `out` (`m × out_f`), and each row recomputed exactly from the
+    /// weight rows `wbytes` (`bpr` bytes each, stored as `dt`).
+    #[allow(clippy::too_many_arguments)]
+    fn tap_linear(
+        &self,
+        op_idx: usize,
+        dt: DType,
+        wbytes: &[u8],
+        bpr: usize,
+        xs: &[f32],
+        out: &[f32],
+        m: usize,
+        in_f: usize,
+        out_f: usize,
+        rows: &[usize],
+    ) {
+        // Each row three ways: as it is, and after a round trip through each production
+        // activation quantizer.
+        let sim = |block| linear_tap::ActSim {
+            block,
+            keep: 0,
+            ratio: 0,
+            qmax: 127,
+            split: false,
+            sub: 0,
+            emax: 0,
+        };
+        let variants: Vec<[Vec<f32>; 3]> = rows
+            .iter()
+            .map(|&r| {
+                let x = &xs[r * in_f..r * in_f + in_f];
+                [
+                    x.to_vec(),
+                    quant::dequantize_q8(&quantize_q8(x)),
+                    sim(32).round_trip(x),
+                ]
+            })
+            .collect();
+        let exact: Vec<Vec<[f64; 3]>> = self.pool().collect(out_f, &|o| {
+            let w = bytes_to_f32(&wbytes[o * bpr..o * bpr + bpr], dt);
+            let dot = |x: &[f32]| w.iter().zip(x).map(|(&a, &b)| a as f64 * b as f64).sum();
+            variants
+                .iter()
+                .map(|v| [dot(&v[0]), dot(&v[1]), dot(&v[2])])
+                .collect()
+        });
+        let rows = rows
+            .iter()
+            .enumerate()
+            .map(|(k, &r)| linear_tap::TappedRow {
+                row: r,
+                x: xs[r * in_f..r * in_f + in_f].to_vec(),
+                out: out[r * out_f..r * out_f + out_f].to_vec(),
+                exact: exact.iter().map(|e| e[k][0]).collect(),
+                exact_q256: exact.iter().map(|e| e[k][1]).collect(),
+                exact_q32: exact.iter().map(|e| e[k][2]).collect(),
+            })
+            .collect();
+        linear_tap::record(linear_tap::TappedLinear {
+            op_idx,
+            dtype: dt,
+            m,
+            in_f,
+            out_f,
+            rows,
+        });
+    }
+
+    /// Prefill `Op::Linear` on the packed VNNI GEMM (see [`linear_packed_ok`]): `out` is the
+    /// row-major `[m, out_f]` result, written in full. Each task packs its 8-row groups into its
+    /// thread's scratch groups and runs the GEMM over the tokens in [`prefill`]'s blocking: the
+    /// pack costs one pass over the groups' weights, which the tokens of a span share, and
+    /// nothing is held past the call. The
+    /// `out_f % 8` tail rows take the per-row batch kernels. Every kernel here is bit-identical
+    /// to the single-token one, so the result does not depend on the route. Rows with a sparse
+    /// activation part ([`Q8::hi`]) get it added as every route adds it (`dense +
+    /// vec_dot_hi(..)`, through [`HiBatch`]).
+    #[cfg(target_arch = "x86_64")]
+    fn linear_packed<const CAP: bool>(
+        &self,
+        dt: DType,
+        wbytes: &[u8],
+        in_f: usize,
+        out_f: usize,
+        q8s: &[Q8],
+        out: &mut [f32],
+    ) {
+        let m = q8s.len();
+        assert_eq!(out.len(), m * out_f);
+        let (nb, bpr, groups) = (in_f / 256, wbytes.len() / out_f, out_f / 8);
+        let gout = repack::GemmOut::row_major(out, out_f);
+        let tile = self.packed_tile();
+        let b = self.tiling().blocks_for(
+            "packed GEMM",
+            dt,
+            prefill::Shape {
+                units: groups,
+                unit_rows: 8,
+                unit_bytes: repack::packed_group_bytes(dt, nb),
+                token_bytes: q8s[0].bytes(),
+                tile: tile.tokens(),
+                kernel: prefill::Kernel::Packed,
+                m,
+            },
+        );
+        let rows = |g: usize| -> [&[u8]; 8] {
+            std::array::from_fn(|i| &wbytes[(8 * g + i) * bpr..(8 * g + i + 1) * bpr])
+        };
+        for span in b.spans(m) {
+            let (q8span, sout) = (&q8s[span.clone()], gout.tokens_from(span.start));
+            // The sparse activation parts ([`HiBatch`]): each GEMM task adds them to its own
+            // groups' results while it holds those weight rows, so they read no weight memory
+            // again.
+            let hb = HiBatch::new(dt, in_f, q8span);
+            self.pool().run(b.tasks(groups), &|task| {
+                let gs = b.task_units(task, groups);
+                // SAFETY: `linear_packed_ok` checked AVX-512BW + VNNI; each task writes only its
+                // own groups' rows `8 * gs.start..8 * gs.end` of `out`, which outlives the `run`.
+                unsafe {
+                    repack::pack_and_gemm_groups(
+                        dt,
+                        &rows,
+                        gs.clone(),
+                        nb,
+                        q8span,
+                        b.token_blocks(0..span.len()),
+                        sout,
+                        tile,
+                    )
+                };
+                if let Some(hb) = &hb {
+                    // One allocation per task (`chunk_len` i32s: 16 per distinct element and
+                    // block); the thread-local scratch (`moe::with_block_scratch`) holds f32s, so
+                    // is not reused.
+                    let mut tab = vec![0i32; hb.chunk_len()];
+                    for g in gs {
+                        hb.for_group(wbytes, bpr, 8 * g, 8, &mut tab, |r, acc| {
+                            // SAFETY: as the GEMM's stores: this task's group, rows `8g..8g + 8`.
+                            unsafe { sout.add8(8 * g, r, acc) }
+                        });
+                    }
+                }
+            });
+        }
+        let tail = out_f - 8 * groups;
+        if tail > 0 {
+            let mut cols = vec![0f32; tail * m];
+            self.pool().for_chunks_mut(&mut cols, m, 1, &|i, col| {
+                let o = 8 * groups + i;
+                let row = &wbytes[o * bpr..(o + 1) * bpr];
+                match dt {
+                    DType::Q4K => vec_dot_q4k_batch::<CAP>(row, q8s, in_f, col),
+                    DType::Q5K => vec_dot_q5k_batch::<CAP>(row, q8s, in_f, col),
+                    _ => vec_dot_q6k_batch::<CAP>(row, q8s, in_f, col),
+                }
+            });
+            if let Some(hb) = &HiBatch::new(dt, in_f, q8s) {
+                hb.add_o_major(wbytes, bpr, 8 * groups, tail, &mut cols, m);
+            }
+            for (i, col) in cols.chunks(m).enumerate() {
+                for (r, &v) in col.iter().enumerate() {
+                    out[r * out_f + 8 * groups + i] = v;
+                }
+            }
+        }
+    }
+
+    /// Prefill per-row `Op::Linear` on the decode-once kernels ([`kernels::rows`]) where `dt` has
+    /// one at this tier and it pays: Q4_K and Q6_K (and Q8_0 where [`q8_0_decodes_once`] says so,
+    /// below AVX-512) on `q8s` (the 256-element activation, empty when the route took
+    /// the 32-element one), Q5_0 on `q8s32`. Writes every value of the o-major `out_t` in
+    /// [`prefill::for_decoded_rows_mut`]'s blocking and returns true; returns false, writing
+    /// nothing, where there is no such kernel, and the caller runs the batch kernels.
+    #[cfg(target_arch = "x86_64")]
+    fn linear_rows<'w, const CAP: bool>(
+        &self,
+        dt: DType,
+        in_f: usize,
+        q8s: &[Q8],
+        q8s32: &[Q8x32],
+        row: &(dyn Fn(usize) -> &'w [u8] + Sync),
+        out_t: &mut [f32],
+    ) -> bool {
+        use kernels::rows::{Q4kRows, Q5_0Rows, Q6kRows, Q8_0Rows, RowDots};
+        fn go<'w, K: RowDots>(
+            be: &CpuBackend,
+            dt: DType,
+            k: Option<K>,
+            row: &(dyn Fn(usize) -> &'w [u8] + Sync),
+            acts: &[K::Act],
+            out_t: &mut [f32],
+        ) -> bool {
+            let Some(k) = k else { return false };
+            prefill::for_decoded_rows_mut(be.pool(), be.tiling(), dt, &k, row, acts, out_t);
+            #[cfg(test)]
+            be.decoded_linears
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            true
+        }
+        match dt {
+            DType::Q8_0 if !q8s.is_empty() && q8_0_decodes_once::<CAP>() => {
+                go(self, dt, Q8_0Rows::<CAP>::new(in_f), row, q8s, out_t)
+            }
+            DType::Q4K if !q8s.is_empty() => {
+                go(self, dt, Q4kRows::<CAP>::new(in_f), row, q8s, out_t)
+            }
+            DType::Q6K if !q8s.is_empty() => {
+                go(self, dt, Q6kRows::<CAP>::new(in_f), row, q8s, out_t)
+            }
+            DType::Q5_0 if !q8s32.is_empty() => {
+                go(self, dt, Q5_0Rows::<CAP>::new(in_f), row, q8s32, out_t)
+            }
+            _ => false,
+        }
+    }
+
+    /// Off x86-64 there are no decode-once kernels: every per-row route runs the batch kernels.
+    #[cfg(not(target_arch = "x86_64"))]
+    fn linear_rows<'w, const CAP: bool>(
+        &self,
+        _dt: DType,
+        _in_f: usize,
+        _q8s: &[Q8],
+        _q8s32: &[Q8x32],
+        _row: &(dyn Fn(usize) -> &'w [u8] + Sync),
+        _out_t: &mut [f32],
+    ) -> bool {
+        false
+    }
+}
+
+impl CpuBackend {
+    pub(super) fn op_linear<const CAP: bool>(&self, cx: ExecCtx<'_>, op: &Op) -> Result<bool> {
+        let ExecCtx {
+            g,
+            bindings,
+            vals,
+            rc,
+            dots,
+            emu,
+            op_idx,
+            reference,
+            ..
+        } = cx;
+        let linear_emu = self.linear_emu_reader(emu);
+        let emu_err = self.emu_err_mapper();
+        let min_err = |op_idx: usize| self.min_err_mapper(op_idx);
+        let Op::Linear {
+            x,
+            weight: w,
+            dst,
+            m,
+            in_f,
+            out_f,
+            w_off,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::Linear` here")
+        };
+        let (m, in_f, out_f) = (m as usize, in_f as usize, out_f as usize);
+        let xs = &vals[x.0 as usize];
+        // Stream the (row-major [out_f, in_f]) weight one row at a time straight from the
+        // mmap, dequantizing inside the dot — no full f32 materialization. GGUF rows are
+        // block-aligned, so each row is an equal `bytes/out_f` slice. Output rows are
+        // independent → fan out over the 32 cores with rayon.
+        let buf = bindings.get(w).expect("cpu backend: unbound Weight");
+        let bytes = cpu_buf(buf).read();
+        let dt = g.desc(w).dtype;
+        // `w_off` (elements, row-aligned) selects a projection's rows inside a
+        // CONCATENATED weight (fused QKV): total rows = declared numel / in_f.
+        let total_rows = g.desc(w).numel() / in_f;
+        let bpr = bytes.len() / total_rows; // bytes per weight row
+        let row0 = w_off as usize / in_f;
+        let wbytes: &[u8] = &bytes[row0 * bpr..(row0 + out_f) * bpr];
+        let mut out = rc.for_overwrite(m * out_f);
+        // The test tap (`linear_tap`): the rows it wants, `None` when it is off.
+        let tap_rows = linear_tap::wanted(m);
+        let tap = |out: &[f32]| {
+            if let Some(rows) = &tap_rows {
+                self.tap_linear(op_idx, dt, wbytes, bpr, xs, out, m, in_f, out_f, rows);
+            }
+        };
+        // REFERENCE mode (see `CpuBackend::reference`): decode the weight row to f32 and
+        // take a plain f32 dot, so the ONLY error is the weight's own quantization —
+        // the int8-activation kernels below carry ~4e-3 relative error, which flips
+        // greedy tokens at Q2_K. The float dtypes already take an exact dot, so they
+        // stay on their (identical, faster) production arms.
+        // An emulated reference (`CpuBackend::reference_emulating`) takes this arm for
+        // every dtype its table rounds anything for, and for every dtype under a
+        // non-default `SumOrder`.
+        let lemu = linear_emu(op_idx, Part::Whole)?;
+        let kernel_arm = match emu {
+            Some((e, phase, id, forward)) => e
+                .int8_arm(phase, id, forward, op_idx as u32, lemu)
+                .map_err(min_err(op_idx))?,
+            None => None,
+        };
+        let order = emu.map(|(e, ..)| e.sum_order());
+        let reversed = order == Some(emulation::SumOrder::Reversed);
+        // Any other non-default order sums through `SumOrder::explicit_dot`.
+        let explicit = order.filter(|o| o.is_explicit());
+        if let Some(arm) = kernel_arm {
+            arm.linear(
+                self.pool(),
+                dt,
+                (wbytes, bpr),
+                xs,
+                (m, in_f, out_f),
+                &mut out,
+            )
+            .map_err(min_err(op_idx))?;
+            tap(&out);
+            rc.set(vals, dst.0 as usize, out);
+            return Ok(false);
+        }
+        if reference
+            && (!matches!(dt, DType::F32 | DType::F16 | DType::Bf16)
+                || !lemu.is_identity(dt)
+                || reversed
+                || explicit.is_some())
+        {
+            let emu_xs = lemu.activations(dt, in_f, xs).map_err(emu_err)?;
+            let xd: &[f32] = emu_xs.as_deref().unwrap_or(xs);
+            // `SumOrder::Reversed`: the same dot over both operands reversed along K.
+            let xd_rev: Option<Vec<f32>> = reversed.then(|| {
+                xd.chunks_exact(in_f)
+                    .flat_map(|x| x.iter().rev().copied())
+                    .collect()
+            });
+            let xd: &[f32] = xd_rev.as_deref().unwrap_or(xd);
+            let min_corr = lemu
+                .min_corrections(dt, in_f, xs)
+                .map_err(min_err(op_idx))?;
+            let mut out_t = rc.zeroed(out_f * m);
+            self.pool().for_chunks_mut(&mut out_t, m, 8, &|o, chunk| {
+                let row = &wbytes[o * bpr..o * bpr + bpr];
+                let mut wf = bytes_to_f32(row, dt);
+                lemu.round_weights(&mut wf);
+                if reversed {
+                    wf.reverse();
+                }
+                for r in 0..m {
+                    let xr = &xd[r * in_f..r * in_f + in_f];
+                    chunk[r] = match explicit {
+                        Some(o) => o.explicit_dot(&wf, xr).expect("an explicit order"),
+                        None => dots.dot(&wf, xr),
+                    };
+                }
+                if let Some(c) = &min_corr {
+                    emulation::add_min_term(dt, row, in_f, c, chunk);
+                }
+            });
+            self.pool().for_chunks_mut(&mut out, out_f, 1, &|r, orow| {
+                for (o, dst) in orow.iter_mut().enumerate() {
+                    *dst = out_t[o * m + r];
+                }
+            });
+            rc.give(out_t);
+            tap(&out);
+            rc.set(vals, dst.0 as usize, out);
+            return Ok(false);
+        }
+        // One token (decode) is the hot path. Dispatch on the weight dtype to the fastest
+        // per-row kernel: integer Q8×Q4_K/Q6_K dots (quantize the activation once), direct
+        // f16/bf16/f32 dots, else fall back to dequant-to-f32 + dot. All fan out over rows.
+        if m == 1 {
+            let xrow = &xs[..in_f];
+            // Q8_0 is a NATIVE 32-block weight, so its `in_f` can be a multiple of 32
+            // but not 256 (e.g. gemma3-1b's 1152-dim projections). The 256-superblock
+            // Q8 activation path silently drops the sub-256 tail, so route those to the
+            // native 32-block Q8x32 kernel instead. Every other quant routed through Q8
+            // has a 256-element weight block, so its `in_f` is always 256-aligned.
+            let q8_0_blk32 = dt == DType::Q8_0 && !in_f.is_multiple_of(256);
+            let q8 = (matches!(
+                dt,
+                DType::Q4K
+                    | DType::Q6K
+                    | DType::Q8_0
+                    | DType::Q5K
+                    | DType::Iq4Xs
+                    | DType::Iq2S
+                    | DType::Iq2Xs
+                    | DType::Iq2Xxs
+                    | DType::Iq1S
+                    | DType::Iq1M
+                    | DType::Iq3S
+                    | DType::Iq3Xxs
+                    | DType::Q2K
+                    | DType::Q3K
+                    | DType::Tq2_0
+                    | DType::Tq1_0
+            ) && !q8_0_blk32)
+                .then(|| quantize_q8(xrow));
+            // The native-32-block formats (and sub-256 Q8_0) use the 32-element int8
+            // activation (Q8x32), not the 256-superblock Q8; quantize the single
+            // activation row once. Each of them runs the SAME batch kernel prefill
+            // runs ([`blk32_batch`], so the same whole-block guard), on a one-row
+            // batch, so a row's result does not depend on how many rows share its
+            // `Op::Linear`.
+            let blk32 = blk32_batch::<CAP>(dt, in_f, q8_0_blk32);
+            let q8_32: Option<[Q8x32; 1]> = blk32.is_some().then(|| [quantize_q8_32(xrow)]);
+            // Rows per claimed task: enough tasks for every thread to take two,
+            // but no smaller than `DECODE_ROWS_MIN` (per-row claims would be all
+            // cursor contention) nor larger than `DECODE_ROWS_MAX`.
+            let grain =
+                (out_f / (2 * self.pool().threads())).clamp(DECODE_ROWS_MIN, DECODE_ROWS_MAX);
+            self.pool().for_chunks_mut(&mut out, 1, grain, &|o, dst_o| {
+                let row = &wbytes[o * bpr..o * bpr + bpr];
+                // The int8 kernels on the 256-element activation: the dense dot,
+                // plus the sparse part's for a row that has one (`vec_dot_hi`).
+                if let Some(q) = q8.as_ref() {
+                    let dense = vec_dot_q8_any::<CAP>(dt, row, q, in_f);
+                    dst_o[0] = if q.hi.is_empty() {
+                        dense
+                    } else {
+                        dense + vec_dot_hi(dt, row, q, in_f)
+                    };
+                    return;
+                }
+                if let (Some(kernel), Some(q)) = (blk32, q8_32.as_ref()) {
+                    kernel(row, q, in_f, dst_o);
+                    return;
+                }
+                dst_o[0] = match dt {
+                    DType::F32 => dots.dot(&f32_row(row), xrow),
+                    DType::F16 => dots.dot_f16(row, xrow),
+                    DType::Bf16 => dots.dot_bf16(row, xrow),
+                    _ => dots.dot(&bytes_to_f32(row, dt), xrow),
+                };
+            });
+        } else {
+            // PREFILL (m > 1): parallelize over output rows (one weight row per task).
+            // For quant types, use the batched dot kernels: the weight row is decoded
+            // ONCE per output row (inside the batch fn), then the integer dot is
+            // repeated across all m token activations — amortising the expensive
+            // nibble/bit unpacking that the single-token path was redoing m times.
+            //
+            // Layout: out[r * out_f + o].  We accumulate into a transposed buffer
+            // out_t[o * m + r] (contiguous in o-major order) so each parallel chunk
+            // owns a contiguous slice of m floats, then scatter into out at the end.
+            // Parallel: at m=256 canvas rows this collect was ~0.7 ms of SERIAL work
+            // per Linear (31 threads idle) — rows are independent, order preserved by
+            // the indexed collect, bit-identical.
+            // Q8_0 is a native 32-block weight: a sub-256 `in_f` (e.g. gemma3-1b's
+            // 1152-dim projections) must take the 32-block Q8x32 path below, not the
+            // 256-superblock Q8 batch kernel (which drops the sub-256 tail). Skip
+            // building the wasteful 256-block activation in that case.
+            let q8_0_blk32 = dt == DType::Q8_0 && !in_f.is_multiple_of(256);
+            let q8s: Vec<Q8> = if !q8_0_blk32
+                && matches!(
+                    dt,
+                    DType::Q4K
+                        | DType::Q6K
+                        | DType::Q8_0
+                        | DType::Q5K
+                        | DType::Iq4Xs
+                        | DType::Iq2S
+                        | DType::Iq2Xs
+                        | DType::Iq2Xxs
+                        | DType::Iq1S
+                        | DType::Iq1M
+                        | DType::Iq3S
+                        | DType::Iq3Xxs
+                        | DType::Q2K
+                        | DType::Q3K
+                        | DType::Tq2_0
+                        | DType::Tq1_0
+                ) {
+                self.pool()
+                    .collect(m, &|r| quantize_q8(&xs[r * in_f..r * in_f + in_f]))
+            } else {
+                Vec::new()
+            };
+            // AVX-512 VNNI: Q4_K, Q5_K and Q6_K run the packed 8-row GEMM straight
+            // into the row-major output, with no o-major temp to transpose after.
+            let packed = linear_packed_ok::<CAP>(dt, in_f, out_f, m);
+            #[cfg(test)]
+            let packed = packed && !self.per_row_only.load(std::sync::atomic::Ordering::Relaxed);
+            if packed {
+                #[cfg(target_arch = "x86_64")]
+                self.linear_packed::<CAP>(dt, wbytes, in_f, out_f, &q8s, &mut out);
+                #[cfg(not(target_arch = "x86_64"))]
+                unreachable!("linear_packed_ok is false off x86_64");
+            } else {
+                let mut out_t = rc.zeroed(out_f * m);
+                let tiling = self.tiling();
+                // One weight row per unit: the per-row batch kernels' blocking.
+                let per_row = |token_bytes: usize| {
+                    tiling.blocks_for(
+                        "per-row batch",
+                        dt,
+                        prefill::Shape {
+                            units: out_f,
+                            unit_rows: 1,
+                            unit_bytes: bpr,
+                            token_bytes,
+                            tile: 1,
+                            kernel: prefill::Kernel::Fixed,
+                            m,
+                        },
+                    )
+                };
+                let row = |o: usize| &wbytes[o * bpr..o * bpr + bpr];
+                // For Q4_K, use 8-row tiling: each unit is 8 consecutive output rows,
+                // and the kernel loads the Q8 activation zmm ONCE per (block,
+                // nibble-pair), reusing it across all 8 weight rows. This is 4× less
+                // activation traffic than the 2-row path and 8× less than the
+                // single-row path. Remainder rows (out_f % 8) fall through to the
+                // 2-row tile then the 1-row batch.
+                // The 8- and 2-row Q4_K tiles share the activation loads across
+                // their rows only at AVX-512; below it they are the per-row batch
+                // kernel per row, so Q4_K takes the per-row route below instead: the
+                // decode-once kernels at AVX2, the batch kernel at the scalar tier
+                // and off x86-64.
+                #[cfg(target_arch = "x86_64")]
+                let q4k_tiles = dt == DType::Q4K && simd::avx512::<CAP>();
+                #[cfg(not(target_arch = "x86_64"))]
+                let q4k_tiles = false;
+                if q4k_tiles && out_f >= 8 {
+                    let groups8 = out_f / 8;
+                    let rem = out_f % 8;
+                    let (g8_t, rest_t) = out_t.split_at_mut(groups8 * 8 * m);
+                    let b8 = tiling.blocks_for(
+                        "Q4_K 8-row tile",
+                        dt,
+                        prefill::Shape {
+                            units: groups8,
+                            unit_rows: 8,
+                            unit_bytes: 8 * bpr,
+                            token_bytes: q8s[0].bytes(),
+                            tile: 1,
+                            kernel: prefill::Kernel::Fixed,
+                            m,
+                        },
+                    );
+                    prefill::for_blocks_mut(self.pool(), g8_t, m, 8, b8, &|g, t, dc| {
+                        let o = g * 8;
+                        let mut outs = dc.chunks_mut(m).map(|c| &mut c[t.clone()]);
+                        let outs: [&mut [f32]; 8] =
+                            std::array::from_fn(|_| outs.next().expect("8 rows"));
+                        vec_dot_q4k_batch8::<CAP>(
+                            std::array::from_fn(|i| row(o + i)),
+                            &q8s[t.clone()],
+                            in_f,
+                            outs,
+                        );
+                    });
+                    // Remainder: up to 7 rows → 2-row pairs, then at most 1 odd tail.
+                    let pairs_rem = rem / 2;
+                    let (g2_t, odd_t) = rest_t.split_at_mut(pairs_rem * 2 * m);
+                    if pairs_rem > 0 {
+                        self.pool().for_chunks_mut(g2_t, 2 * m, 1, &|pair, dc| {
+                            let o = groups8 * 8 + pair * 2;
+                            let (chunk_a, chunk_b) = dc.split_at_mut(m);
+                            vec_dot_q4k_batch2::<CAP>(
+                                row(o),
+                                row(o + 1),
+                                &q8s,
+                                in_f,
+                                chunk_a,
+                                chunk_b,
+                            );
+                        });
+                    }
+                    if rem % 2 != 0 {
+                        vec_dot_q4k_batch::<CAP>(row(out_f - 1), &q8s, in_f, odd_t);
+                    }
+                } else if q4k_tiles && out_f >= 2 {
+                    // Small out_f < 8: fall back to 2-row tile.
+                    let pairs = out_f / 2;
+                    let (even_t, odd_t) = out_t.split_at_mut(pairs * 2 * m);
+                    self.pool().for_chunks_mut(even_t, 2 * m, 1, &|pair, dc| {
+                        let o = pair * 2;
+                        let (chunk_a, chunk_b) = dc.split_at_mut(m);
+                        vec_dot_q4k_batch2::<CAP>(row(o), row(o + 1), &q8s, in_f, chunk_a, chunk_b);
+                    });
+                    if out_f % 2 != 0 {
+                        vec_dot_q4k_batch::<CAP>(row(out_f - 1), &q8s, in_f, odd_t);
+                    }
+                } else if let Some(kernel) = blk32_batch::<CAP>(dt, in_f, q8_0_blk32) {
+                    // The native-32-block weights, and Q8_0 with a sub-256 `in_f`
+                    // (whose tail the 256-superblock kernel would drop), on the
+                    // Q8x32 activation.
+                    let q8s32: Vec<Q8x32> = self
+                        .pool()
+                        .collect(m, &|r| quantize_q8_32(&xs[r * in_f..r * in_f + in_f]));
+                    if !self.linear_rows::<CAP>(dt, in_f, &[], &q8s32, &row, &mut out_t) {
+                        let b = per_row(q8s32[0].bytes());
+                        prefill::for_blocks_mut(self.pool(), &mut out_t, m, 1, b, &|o, t, c| {
+                            kernel(row(o), &q8s32[t.clone()], in_f, &mut c[t]);
+                        });
+                    }
+                } else if !self.linear_rows::<CAP>(dt, in_f, &q8s, &[], &row, &mut out_t) {
+                    let token_bytes = q8s.first().map_or(4 * in_f, Q8::bytes);
+                    let b = per_row(token_bytes);
+                    prefill::for_blocks_mut(self.pool(), &mut out_t, m, 1, b, &|o, t, c| {
+                        let (row, chunk) = (row(o), &mut c[t.clone()]);
+                        // Only the int8 arms take `q`: the float ones run on `xs`, and
+                        // `q8s` is empty for them.
+                        let q = || &q8s[t.clone()];
+                        let x = |r: usize| &xs[r * in_f..r * in_f + in_f];
+                        match dt {
+                            DType::Q4K => vec_dot_q4k_batch::<CAP>(row, q(), in_f, chunk),
+                            DType::Q6K => vec_dot_q6k_batch::<CAP>(row, q(), in_f, chunk),
+                            DType::Q8_0 => vec_dot_q8_0_batch::<CAP>(row, q(), in_f, chunk),
+                            DType::Q5K => vec_dot_q5k_batch::<CAP>(row, q(), in_f, chunk),
+                            DType::Q2K => vec_dot_q2k_batch::<CAP>(row, q(), in_f, chunk),
+                            DType::Q3K => vec_dot_q3k_batch::<CAP>(row, q(), in_f, chunk),
+                            DType::Iq4Xs => vec_dot_iq4xs_batch::<CAP>(row, q(), in_f, chunk),
+                            DType::Iq2S => vec_dot_iq2s_batch(row, q(), in_f, chunk),
+                            DType::Iq2Xs => vec_dot_iq2xs_batch(row, q(), in_f, chunk),
+                            DType::Iq2Xxs => vec_dot_iq2xxs_batch(row, q(), in_f, chunk),
+                            DType::Iq1S => vec_dot_iq1s_batch(row, q(), in_f, chunk),
+                            DType::Iq1M => vec_dot_iq1m_batch(row, q(), in_f, chunk),
+                            DType::Iq3S => vec_dot_iq3s_batch(row, q(), in_f, chunk),
+                            DType::Iq3Xxs => vec_dot_iq3xxs_batch(row, q(), in_f, chunk),
+                            DType::Tq2_0 => vec_dot_tq2_0_batch(row, q(), in_f, chunk),
+                            DType::Tq1_0 => vec_dot_tq1_0_batch(row, q(), in_f, chunk),
+                            DType::F32 => {
+                                let w32 = f32_row(row);
+                                for (dst, r) in chunk.iter_mut().zip(t.clone()) {
+                                    *dst = dots.dot(&w32, x(r));
+                                }
+                            }
+                            DType::F16 => {
+                                for (dst, r) in chunk.iter_mut().zip(t.clone()) {
+                                    *dst = dots.dot_f16(row, x(r));
+                                }
+                            }
+                            DType::Bf16 => {
+                                for (dst, r) in chunk.iter_mut().zip(t.clone()) {
+                                    *dst = dots.dot_bf16(row, x(r));
+                                }
+                            }
+                            _ => {
+                                // Dequant the weight row once per token block.
+                                let wf = bytes_to_f32(row, dt);
+                                for (dst, r) in chunk.iter_mut().zip(t.clone()) {
+                                    *dst = dots.dot(&wf, x(r));
+                                }
+                            }
+                        }
+                    });
+                }
+                // The sparse activation parts (empty `q8s` on the 32-block and float
+                // routes, so nothing runs there).
+                self.add_hi(dt, wbytes, bpr, in_f, &q8s, &mut out_t);
+                // Transpose out_t[o * m + r] → out[r * out_f + o], parallel over the m output
+                // rows (each gathers its out_f values from the o-major temp). The serial
+                // version was ~20% of the matvec at large out_f × m.
+                self.pool().for_chunks_mut(&mut out, out_f, 1, &|r, orow| {
+                    for (o, dst) in orow.iter_mut().enumerate() {
+                        *dst = out_t[o * m + r];
+                    }
+                });
+                rc.give(out_t);
+            }
+        }
+        tap(&out);
+        rc.set(vals, dst.0 as usize, out);
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+#[path = "linear_tests.rs"]
+mod tests;

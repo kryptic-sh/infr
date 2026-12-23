@@ -111,6 +111,8 @@ pub(crate) fn moe_mmq_hi_ok(dtype: infr_core::DType) -> bool {
 }
 
 /// The single dtype→kernel table (see [`MoeMmqDesc`]). `None` for any dtype outside the mmq set.
+///
+/// Past 250 lines and left whole: one declarative row a dtype, with no step to cut at.
 pub(super) fn moe_mmq_desc(dtype: infr_core::DType) -> Option<MoeMmqDesc> {
     use crate::kernels as g;
     use infr_core::DType as D;

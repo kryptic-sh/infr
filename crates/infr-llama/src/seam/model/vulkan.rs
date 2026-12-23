@@ -1,5 +1,6 @@
 //! [`SeamModel`] on the Vulkan backend: the persistent session, generation and bench.
 
+use super::reply::ReplyStream;
 use super::*;
 
 /// Open a Vulkan backend on physical device `dev`: `Some(idx)` pins `VulkanN`
@@ -301,11 +302,10 @@ impl SeamModel {
         max_new: usize,
         constraint: Option<&mut crate::grammar::Constraint>,
         req: Option<&crate::sampling::RequestCtx>,
-        mut on_piece: impl FnMut(&str),
+        on_piece: impl FnMut(&str),
     ) -> Result<crate::GenStats> {
         let prompt_tokens: Vec<u32> = self.encode(prompt)?;
-        let mut acc: Vec<u32> = Vec::new();
-        let mut printed = crate::StreamOffsets::default();
+        let mut reply = ReplyStream::new(&self.tokenizer, on_piece);
         let slot = session.pool.pick(
             &session.be,
             &self.cfg,
@@ -327,7 +327,7 @@ impl SeamModel {
             self.per_layer_embd.as_ref(),
             &prompt_tokens,
             budget,
-            |id| stream_token(&self.tokenizer, &mut acc, &mut printed, id, &mut on_piece),
+            |id| reply.push(id),
             &mut session.pool.slots[slot],
             max_ctx,
             constraint,
@@ -340,13 +340,7 @@ impl SeamModel {
         // later turn would cap `max_new` against a window that was never allocated.
         session.refresh_max_ctx(slot);
         let (_generated, mut stats) = res?;
-        finish_stream(
-            &self.tokenizer,
-            &acc,
-            &mut printed,
-            tail_flush(req),
-            &mut on_piece,
-        );
+        reply.finish(req);
         let effective_budget = reply_budget(max_new, session.max_ctx, prompt_tokens.len());
         stats.ctx_full = crate::ran_out_of_context(max_new, effective_budget, &stats);
         Ok(stats)

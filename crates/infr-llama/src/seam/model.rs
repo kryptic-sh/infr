@@ -1,5 +1,7 @@
-//! The GPU-free `SeamModel` for the CPU reference backend (no Vulkan/VRAM; weights streamed
-//! from the GGUF mmap at forward time). Split out of `lib.rs` (no logic change).
+//! [`SeamModel`]: the loaded model, without weights on any device, and what its backends share.
+//! Each backend's sessions and generations are in the module named for it (`cpu`, `vulkan`,
+//! `metal`, `multi_gpu`); `ctx_fit` sizes the Vulkan context, `forced` holds the raw-logit entry
+//! points, `spec` speculative decoding.
 use crate::*;
 use anyhow::{anyhow, Result};
 use infr_chat::{render_chat_jinja, render_chat_user};
@@ -18,6 +20,7 @@ mod forced;
 #[cfg(target_os = "macos")]
 mod metal;
 mod multi_gpu;
+mod reply;
 mod spec;
 mod vulkan;
 pub use bench::{BenchWorkload, BENCH_TEXT_BUILTIN};

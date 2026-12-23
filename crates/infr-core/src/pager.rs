@@ -327,12 +327,19 @@ impl Pager {
     }
 
     /// Take a pin on the block in slot `s`.
+    ///
+    /// # Panics
+    /// If the block's pin count is full: wrapped to zero it would let a pinned block be evicted.
     fn pin(&mut self, s: u32) {
         let slot = &mut self.slots[s as usize];
         if slot.pins == 0 {
             self.pinned += 1;
         }
-        slot.pins += 1;
+        let id = slot.id;
+        slot.pins = slot
+            .pins
+            .checked_add(1)
+            .unwrap_or_else(|| panic!("pager: the pin count of block {id} overflowed"));
     }
 
     /// The least-recently-used resident block's slot among those not protected: by the batch
@@ -427,6 +434,9 @@ impl Pager {
     ///
     /// On a `Miss` the caller must fill the slot before reading it; on a `Hit` it is already valid.
     /// Either way the block comes back pinned exactly once.
+    ///
+    /// # Panics
+    /// If the block's pin count is full.
     pub fn resolve_and_pin(&mut self, id: BlockId, insert: Insert) -> Option<Resolution> {
         let r = self.resolve_and_pin_untraced(id, insert);
         self.record(
@@ -464,6 +474,9 @@ impl Pager {
     /// Counting it would inflate the hit rate by exactly one hit per access, which makes a
     /// thrashing cache report ~50% and a perfect one report 100%: the two become indistinguishable
     /// where it matters. Returns `None` if `id` is not resident.
+    ///
+    /// # Panics
+    /// If the block's pin count is full.
     pub fn repin(&mut self, id: BlockId) -> Option<u32> {
         let slot = self.repin_untraced(id);
         self.record(Call::Repin(id), Outcome::Slot(slot));
@@ -481,6 +494,9 @@ impl Pager {
     /// The hit-only probe a tier above this one uses to decide between "copy from here" and "go to
     /// the tier below". A hit counts as a hit; a miss counts as nothing, because no residency
     /// decision was made.
+    ///
+    /// # Panics
+    /// If the block's pin count is full.
     pub fn pin_if_resident(&mut self, id: BlockId) -> Option<u32> {
         let slot = self.pin_if_resident_untraced(id);
         self.record(Call::PinIfResident(id), Outcome::Slot(slot));

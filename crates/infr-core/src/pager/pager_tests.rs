@@ -585,3 +585,13 @@ fn hit_rate_reports_sane_values() {
     p.touch(1);
     assert!((p.stats().hit_rate() - 0.5).abs() < 1e-9);
 }
+
+/// A pin count that wrapped to zero would let a pinned block be evicted.
+#[test]
+#[should_panic(expected = "pin count of block 1 overflowed")]
+fn a_full_pin_count_panics_rather_than_wraps() {
+    let mut p = Pager::new(1);
+    p.resolve_and_pin(1, Insert::Mru).expect("a free slot");
+    p.slots[0].pins = u32::MAX;
+    p.repin(1);
+}

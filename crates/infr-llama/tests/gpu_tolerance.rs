@@ -137,30 +137,15 @@ fn settle_fails_on_bound_and_harness_failures() {
     );
 }
 
-/// Plan 23 S7: in [`gate::GateMode::TableWithShadow`], shadow gate failures (such as a mixed
-/// phase) are recorded on [`gate::RunOutcome::shadow`] and logged without failing the existing
-/// `TABLE` verdict. Under [`gate::GateMode::Emulated`] (opt-in YaRN), the shadow gate holds the
-/// verdict: an in-bound emulated run passes even when its f32 distance exceeds the non-YaRN
-/// `TABLE` row, while an over-bound emulated run, a mixed phase, or an unemulatable run that
-/// reported precision fails; a Metal-like run (`precision: None`) is gracefully marked
-/// `not_exercised`.
-#[test]
-fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
-    use infr_core::precision::{
-        Acc, Act, DispatchTag, OpRole, Part, Phase, Precision, PrecisionReport, Round, Untagged,
-        Weight,
-    };
-    use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu};
-    use infr_llama::tolerance::gate::{self, Comparison, GateMode};
-    use infr_llama::tolerance::shadow::ShadowRunStatus;
-
-    let clean = forced::open_case("synthetic-f32").expect("synthetic model");
-    let scaled = forced::open_case_scaled("synthetic-f32", Some((RED_TENSOR, RED_SCALE)))
-        .expect("synthetic model");
-    let reference = forced::reference(&clean);
-    let runs = [("gpu", Float)];
-
-    let tag = |phase: Phase, index: u32, act: Act, kernel: &'static str| DispatchTag {
+/// A stand-in dispatch of a Linear whose activations are `act`, as a backend would tag it.
+fn linear_tag(
+    phase: infr_core::precision::Phase,
+    index: u32,
+    act: infr_core::precision::Act,
+    kernel: &'static str,
+) -> infr_core::precision::DispatchTag {
+    use infr_core::precision::{Acc, DispatchTag, OpRole, Part, Precision, Weight};
+    DispatchTag {
         phase,
         role: OpRole::Linear,
         op: "Linear",
@@ -177,35 +162,72 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
         kernel,
         router_row: false,
         order: None,
-    };
+    }
+}
 
-    let clean_f32_report = PrecisionReport::from_tags(
+/// The report of a run whose prefill and decode Linears both compute in f32.
+fn f32_report() -> infr_core::precision::PrecisionReport {
+    use infr_core::precision::{Act, Phase, PrecisionReport};
+    PrecisionReport::from_tags(
         &[
-            tag(Phase::Prefill, 0, Act::F32, "native_gemm_fma"),
-            tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+            linear_tag(Phase::Prefill, 0, Act::F32, "native_gemm_fma"),
+            linear_tag(Phase::Decode, 0, Act::F32, "native_q4k"),
         ],
         &[],
         &[],
-    );
-    let mixed_report = PrecisionReport::from_tags(
+    )
+}
+
+/// The report of a run whose prefill mixes f32 and f16 Linears.
+fn mixed_linear_report() -> infr_core::precision::PrecisionReport {
+    use infr_core::precision::{Act, Phase, PrecisionReport};
+    PrecisionReport::from_tags(
         &[
-            tag(Phase::Prefill, 0, Act::F32, "native_q4k"),
-            tag(Phase::Prefill, 1, Act::F16, "native_gemm_warp_q4k"),
-            tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+            linear_tag(Phase::Prefill, 0, Act::F32, "native_q4k"),
+            linear_tag(Phase::Prefill, 1, Act::F16, "native_gemm_warp_q4k"),
+            linear_tag(Phase::Decode, 0, Act::F32, "native_q4k"),
         ],
         &[],
         &[],
-    );
-    let f32_emu = || {
-        Ok(Emulation::uniform(
-            LinearEmu {
-                act: ActEmu::None,
-                weight: Round::None,
-                min: infr_core::precision::MinSum::None,
-            },
-            Round::None,
-        ))
-    };
+    )
+}
+
+/// An emulation that rounds nothing: the f32 reference itself.
+fn f32_emulation() -> Result<infr_cpu::emulation::Emulation, infr_cpu::emulation::Refusal> {
+    use infr_core::precision::Round;
+    use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu};
+    Ok(Emulation::uniform(
+        LinearEmu {
+            act: ActEmu::None,
+            weight: Round::None,
+            min: infr_core::precision::MinSum::None,
+        },
+        Round::None,
+    ))
+}
+
+/// Plan 23 S7: in [`gate::GateMode::TableWithShadow`], shadow gate failures (such as a mixed
+/// phase) are recorded on [`gate::RunOutcome::shadow`] and logged without failing the existing
+/// `TABLE` verdict. Under [`gate::GateMode::Emulated`] (opt-in YaRN), the shadow gate holds the
+/// verdict: an in-bound emulated run passes even when its f32 distance exceeds the non-YaRN
+/// `TABLE` row, while an over-bound emulated run, a mixed phase, or an unemulatable run that
+/// reported precision fails; a Metal-like run (`precision: None`) is gracefully marked
+/// `not_exercised`.
+#[test]
+fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
+    use infr_core::precision::{Act, OpRole, Phase, PrecisionReport, Round, Untagged};
+    use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu};
+    use infr_llama::tolerance::gate::{self, Comparison, GateMode};
+    use infr_llama::tolerance::shadow::ShadowRunStatus;
+
+    let clean = forced::open_case("synthetic-f32").expect("synthetic model");
+    let scaled = forced::open_case_scaled("synthetic-f32", Some((RED_TENSOR, RED_SCALE)))
+        .expect("synthetic model");
+    let reference = forced::reference(&clean);
+    let runs = [("gpu", Float)];
+
+    let clean_f32_report = f32_report();
+    let mixed_report = mixed_linear_report();
 
     // 1. TableWithShadow: a mixed phase fails the shadow verdict (`ShadowRunStatus::Fail`) and
     //    logs `shadow: FAIL`, without failing the TABLE evaluation.
@@ -224,7 +246,7 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
         &runs,
         |_, _, _, _| {},
         |_, _, g| g.precision = Some(mixed_report.clone()),
-        |_| f32_emu(),
+        |_| f32_emulation(),
         &mut |ev| shadow_log.push_str(&ev.to_string()),
     )
     .expect("shadow evaluation ran");
@@ -257,8 +279,8 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
     };
     let bf16_report = PrecisionReport::from_tags(
         &[
-            tag(Phase::Prefill, 0, Act::Bf16, "native_gemm_warp_bf16"),
-            tag(Phase::Decode, 0, Act::Bf16, "native_gemv_bf16"),
+            linear_tag(Phase::Prefill, 0, Act::Bf16, "native_gemm_warp_bf16"),
+            linear_tag(Phase::Decode, 0, Act::Bf16, "native_gemv_bf16"),
         ],
         &[],
         &[],
@@ -349,7 +371,7 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
         &runs,
         |_, _, _, _| {},
         |_, _, g| g.precision = Some(clean_f32_report.clone()),
-        |_| f32_emu(),
+        |_| f32_emulation(),
         &mut |_| {},
     )
     .expect("emulated gating ran");
@@ -372,7 +394,7 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
         &runs,
         |_, _, _, _| {},
         |_, _, g| g.precision = Some(mixed_report.clone()),
-        |_| f32_emu(),
+        |_| f32_emulation(),
         &mut |_| {},
     )
     .expect("emulated gating ran");
@@ -433,9 +455,9 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
     //        and records the conflicted prompt in `not_exercised`.
     let conflicted_report = PrecisionReport::from_tags(
         &[
-            tag(Phase::Prefill, 0, Act::F32, "native_q4k"),
-            tag(Phase::Prefill, 0, Act::F16, "native_gemm_warp_q4k"),
-            tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+            linear_tag(Phase::Prefill, 0, Act::F32, "native_q4k"),
+            linear_tag(Phase::Prefill, 0, Act::F16, "native_gemm_warp_q4k"),
+            linear_tag(Phase::Decode, 0, Act::F32, "native_q4k"),
         ],
         &[],
         &[],
@@ -456,7 +478,7 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
             if rep.conflicts().next().is_some() {
                 Emulation::from_report(rep)
             } else {
-                f32_emu()
+                f32_emulation()
             }
         },
         &mut |_| {},
@@ -480,8 +502,8 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
     //        are emulated and pass.
     let untagged_report = PrecisionReport::from_tags(
         &[
-            tag(Phase::Prefill, 0, Act::F32, "native_gemm_fma"),
-            tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+            linear_tag(Phase::Prefill, 0, Act::F32, "native_gemm_fma"),
+            linear_tag(Phase::Decode, 0, Act::F32, "native_q4k"),
         ],
         &[Untagged {
             phase: Phase::Prefill,
@@ -506,7 +528,7 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
             if rep.untagged().next().is_some() {
                 Emulation::from_report(rep)
             } else {
-                f32_emu()
+                f32_emulation()
             }
         },
         &mut |_| {},
@@ -536,10 +558,8 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
 ///   stale.
 #[test]
 fn known_defects_excuse_matched_entries_and_fail_when_stale() {
-    use infr_core::precision::{
-        Acc, Act, DispatchTag, OpRole, Part, Phase, Precision, PrecisionReport, Round, Weight,
-    };
-    use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu};
+    use infr_core::precision::{Act, Phase, PrecisionReport};
+    use infr_cpu::emulation::Emulation;
     use infr_llama::tolerance::gate::{self, Comparison, GateMode, Verdict};
     use infr_llama::tolerance::shadow::ShadowRunStatus;
 
@@ -547,51 +567,16 @@ fn known_defects_excuse_matched_entries_and_fail_when_stale() {
     let reference = forced::reference(&clean);
     let runs = [("gpu-ub32", Float)];
 
-    let tag = |phase: Phase, index: u32, act: Act, kernel: &'static str| DispatchTag {
-        phase,
-        role: OpRole::Linear,
-        op: "Linear",
-        graph: 1,
-        index,
-        part: Part::Whole,
-        prec: Some(Precision::Linear {
-            act,
-            weight: Weight::Widened,
-            acc: Acc::F32,
-        }),
-        rounds: None,
-        kv: None,
-        kernel,
-        router_row: false,
-        order: None,
-    };
-    let clean_report = PrecisionReport::from_tags(
-        &[
-            tag(Phase::Prefill, 0, Act::F32, "native_gemm_fma"),
-            tag(Phase::Decode, 0, Act::F32, "native_q4k"),
-        ],
-        &[],
-        &[],
-    );
+    let clean_report = f32_report();
     let conflicted_report = PrecisionReport::from_tags(
         &[
-            tag(Phase::Prefill, 0, Act::F32, "native_q4k"),
-            tag(Phase::Prefill, 0, Act::F16, "native_gemm_warp_f16"),
-            tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+            linear_tag(Phase::Prefill, 0, Act::F32, "native_q4k"),
+            linear_tag(Phase::Prefill, 0, Act::F16, "native_gemm_warp_f16"),
+            linear_tag(Phase::Decode, 0, Act::F32, "native_q4k"),
         ],
         &[],
         &[],
     );
-    let f32_emu = || {
-        Ok(Emulation::uniform(
-            LinearEmu {
-                act: ActEmu::None,
-                weight: Round::None,
-                min: infr_core::precision::MinSum::None,
-            },
-            Round::None,
-        ))
-    };
 
     // 1. Coopmat run with prompt 1 conflicted -> matches `synthetic-f16-gpu-ub32-tail-conflict`.
     let cmp_emu = Comparison {
@@ -621,7 +606,7 @@ fn known_defects_excuse_matched_entries_and_fail_when_stale() {
             if rep.conflicts().next().is_some() {
                 Emulation::from_report(rep)
             } else {
-                f32_emu()
+                f32_emulation()
             }
         },
         &mut |ev| matched_log.push_str(&ev.to_string()),
@@ -662,7 +647,7 @@ fn known_defects_excuse_matched_entries_and_fail_when_stale() {
             g.float_coopmat = true;
             g.precision = Some(clean_report.clone());
         },
-        |_| f32_emu(),
+        |_| f32_emulation(),
         &mut |ev| stale_log.push_str(&ev.to_string()),
     )
     .expect("stale emulated evaluation ran");
@@ -689,7 +674,7 @@ fn known_defects_excuse_matched_entries_and_fail_when_stale() {
             g.float_coopmat = true;
             g.precision = Some(clean_report.clone());
         },
-        |_| f32_emu(),
+        |_| f32_emulation(),
         &mut |_| {},
     )
     .expect("stale shadow evaluation ran");
@@ -712,7 +697,7 @@ fn known_defects_excuse_matched_entries_and_fail_when_stale() {
             g.f16_coopmat = false;
             g.precision = Some(clean_report.clone());
         },
-        |_| f32_emu(),
+        |_| f32_emulation(),
         &mut |_| {},
     )
     .expect("no-coopmat evaluation ran");
@@ -942,10 +927,7 @@ fn gate_deep_reads_infr_tol_deep_emulate_from_the_environment() {
 /// under `GateMode::Emulated` still surfaces shadow bound/mixed failures instead of dropping them.
 #[test]
 fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
-    use infr_core::precision::{
-        Acc, Act, DispatchTag, OpRole, Part, Phase, Precision, PrecisionReport, Round, Weight,
-    };
-    use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu};
+    use infr_cpu::emulation::Emulation;
     use infr_llama::tolerance::gate::{self, Comparison, GateMode};
     use infr_llama::tolerance::shadow::ShadowRunStatus;
 
@@ -985,51 +967,8 @@ fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
         runs[0].0
     );
 
-    let tag = |phase: Phase, index: u32, act: Act, kernel: &'static str| DispatchTag {
-        phase,
-        role: OpRole::Linear,
-        op: "Linear",
-        graph: 1,
-        index,
-        part: Part::Whole,
-        prec: Some(Precision::Linear {
-            act,
-            weight: Weight::Widened,
-            acc: Acc::F32,
-        }),
-        rounds: None,
-        kv: None,
-        kernel,
-        router_row: false,
-        order: None,
-    };
-    let clean_f32_report = PrecisionReport::from_tags(
-        &[
-            tag(Phase::Prefill, 0, Act::F32, "native_gemm_fma"),
-            tag(Phase::Decode, 0, Act::F32, "native_q4k"),
-        ],
-        &[],
-        &[],
-    );
-    let mixed_report = PrecisionReport::from_tags(
-        &[
-            tag(Phase::Prefill, 0, Act::F32, "native_q4k"),
-            tag(Phase::Prefill, 1, Act::F16, "native_gemm_warp_q4k"),
-            tag(Phase::Decode, 0, Act::F32, "native_q4k"),
-        ],
-        &[],
-        &[],
-    );
-    let f32_emu = || {
-        Ok(Emulation::uniform(
-            LinearEmu {
-                act: ActEmu::None,
-                weight: Round::None,
-                min: infr_core::precision::MinSum::None,
-            },
-            Round::None,
-        ))
-    };
+    let clean_f32_report = f32_report();
+    let mixed_report = mixed_linear_report();
 
     // 1. TableWithShadow on a deep case with deep_emulate=true: runs emulation and logs shadow
     //    verdict (Pass on clean f32), with known-defect matching kept off (so the applicable
@@ -1052,7 +991,7 @@ fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
             device(g);
             g.precision = Some(clean_f32_report.clone());
         },
-        |_| f32_emu(),
+        |_| f32_emulation(),
         &mut |ev| log_shadow.push_str(&ev.to_string()),
     )
     .expect("deep TableWithShadow evaluation");
@@ -1082,7 +1021,7 @@ fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
             device(g);
             g.precision = Some(mixed_report.clone());
         },
-        |_| f32_emu(),
+        |_| f32_emulation(),
         &mut |_| {},
     )
     .expect("deep Emulated evaluation");

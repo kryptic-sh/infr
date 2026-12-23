@@ -246,6 +246,29 @@ pub(super) fn lower_tp_graph(
         }
     }
 
+    let promoted_boundary =
+        resize_sharded_decls(&mut lowered, &state, &boundary_set, w, &weight_role, &is_kv)?;
+    let segments = segment_specs(&lowered, cuts, n_ops)?;
+    let reduce_spec = boundary_reduce_spec(&lowered, boundary_order)?;
+
+    Ok(LoweredTp {
+        lowered,
+        segments,
+        promoted_boundary,
+        reduce_spec,
+    })
+}
+
+/// Shrink the decls of the sharded scratch, weight and KV tensors to one rank's share, and promote
+/// each internal boundary to `Input`; returns the promoted ones.
+fn resize_sharded_decls(
+    lowered: &mut Graph,
+    state: &HashMap<TensorId, Shard>,
+    boundary_set: &HashSet<TensorId>,
+    w: usize,
+    weight_role: &impl Fn(TensorId) -> TpRole,
+    is_kv: &impl Fn(TensorId) -> bool,
+) -> Result<Vec<TensorId>> {
     // ── resize sharded scratch + weight + KV decls, promote Internal boundaries to Input ─────
     // A sharded scratch tensor's buffer is `numel/W` (the rank's feature slice); a column/row
     // weight's bound buffer is `numel/W` (the rank's weight slice); a per-rank KV shard's bound
@@ -294,7 +317,16 @@ pub(super) fn lower_tp_graph(
             decl.desc = TensorDesc::new(vec![n / w], decl.desc.dtype);
         }
     }
+    Ok(promoted_boundary)
+}
 
+/// Each segment's end index and the boundary to all-reduce after it, with a cut after every op
+/// in `cuts`.
+fn segment_specs(
+    lowered: &Graph,
+    cuts: Vec<usize>,
+    n_ops: usize,
+) -> Result<Vec<(usize, Option<TensorId>)>> {
     // ── build segments (cut AFTER every row-parallel Linear, including a trailing one) ───────
     let mut segments: Vec<(usize, Option<TensorId>)> = Vec::with_capacity(cuts.len() + 1);
     for &c in &cuts {
@@ -308,8 +340,15 @@ pub(super) fn lower_tp_graph(
         segments.push((n_ops, None));
     }
     let bounds: Vec<usize> = segments.iter().map(|&(hi, _)| hi).collect();
-    crate::multi::refuse_scratch_across_cuts(&lowered, &bounds, "INFR_TENSOR_PARALLEL")?;
+    crate::multi::refuse_scratch_across_cuts(lowered, &bounds, "INFR_TENSOR_PARALLEL")?;
+    Ok(segments)
+}
 
+/// The one `(bytes, dtype)` every boundary in `boundary_order` shares, or `None` without one.
+fn boundary_reduce_spec(
+    lowered: &Graph,
+    boundary_order: Vec<TensorId>,
+) -> Result<Option<(usize, DType)>> {
     // ── validate uniform boundary byte size AND dtype across all reduced boundaries ──────────
     let reduce_spec = if boundary_order.is_empty() {
         None
@@ -325,13 +364,7 @@ pub(super) fn lower_tp_graph(
         let reduce_dtype = crate::tp_allreduce::uniform_boundary_dtype(&dtypes)?;
         Some((reduce_bytes, reduce_dtype))
     };
-
-    Ok(LoweredTp {
-        lowered,
-        segments,
-        promoted_boundary,
-        reduce_spec,
-    })
+    Ok(reduce_spec)
 }
 
 /// The shard state of a tensor (defaults to Rep for a tensor no op has written yet).

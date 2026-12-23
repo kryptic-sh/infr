@@ -27,9 +27,14 @@ pub fn write_field(h: &mut Sha256, tag: &str, bytes: &[u8]) {
 /// `tolerance` module, and to the few places that name it.
 pub const EXCLUDED: &[(&str, &str)] = &[
     (
+        "infr-llama/src/tolerance/known_defects.rs",
+        "the known-defect matching classifies a finished run's failures; the reference path \
+         never reads it",
+    ),
+    (
         "infr-llama/src/tolerance/known_defects",
-        "the KNOWN_DEFECTS table and its matching classify a finished run's failures; the \
-         reference path never reads them",
+        "the KNOWN_DEFECTS table and its tests sit under the matching; the reference path never \
+         reads them",
     ),
     (
         "infr-llama/src/tolerance/order_floor.rs",

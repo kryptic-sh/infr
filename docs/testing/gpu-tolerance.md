@@ -1199,14 +1199,14 @@ test verdict:
   than crashing.
 
 **Known defects and staleness enforcement** (plan 23 S8,
-`crates/infr-llama/src/tolerance/known_defects/mod.rs`; the table is
-`defects.rs` beside it). `KNOWN_DEFECTS` lists observed shadow failures and
-`NotEmulated` gaps keyed by exact `TABLE` model name, exact `GPU_CONFIGS`
-configuration name, device/capability scope (`DeviceScope`: `Any`,
-`CoopmatOnly`, `NoCoopmatOnly`, or `Targeted` on capability/architecture/driver
-facts and the resolved `gemm.float_coopmat`, `gemm.quant_coopmat` and
-`gemm.coopmat_fresh_acc` tuning values from `RunEnv`), and a narrow
-`DefectMatch` predicate naming its open `docs/backlog.md` `### B-…` heading:
+`crates/infr-llama/src/tolerance/known_defects.rs`; the table is `defects.rs`
+beside it). `KNOWN_DEFECTS` lists observed shadow failures and `NotEmulated`
+gaps keyed by exact `TABLE` model name, exact `GPU_CONFIGS` configuration name,
+device/capability scope (`DeviceScope`: `Any`, `CoopmatOnly`, `NoCoopmatOnly`,
+or `Targeted` on capability/architecture/driver facts and the resolved
+`gemm.float_coopmat`, `gemm.quant_coopmat` and `gemm.coopmat_fresh_acc` tuning
+values from `RunEnv`), and a narrow `DefectMatch` predicate naming its open
+`docs/backlog.md` `### B-…` heading:
 
 - `DefectMatch::MixedPhase { phase, linear_math }` matches only when `phase`
   (`"prefill"` or `"decode"`) is mixed **and** its sorted canonical
@@ -5315,25 +5315,25 @@ warm; an edit to any hashed crate starts a new generation cold. The fingerprint
 covers what computes the reference, so the sources that only judge a finished
 run are out of the hash: `EXCLUDED` in
 `crates/infr-llama/src/tolerance/oracle/fingerprint.rs` lists them, each with
-its reason (today `tolerance/known_defects/` and `tolerance/order_floor.rs`),
-and editing one keeps the generation warm. Every other file under `src/` of
-those crates is hashed, a new one included, and a source in doubt stays in.
-Three tests hold the list. Each entry must exist under
-`infr-llama/src/tolerance/` and be a `.rs` file or a directory. Every `impl` in
-an excluded file must be for a type the excluded files declare. And the guard
-reads every non-excluded `.rs` file under `crates/infr-llama/src` (no other
-crate) and fails when a line outside line comments and in-file test modules
-holds an excluded module's name as a whole identifier, in a path, a grouped or
-multi-line import, a field or a variable. Only a `#[cfg(test)]` module
-(`mod name { .. }` at column 0, or `mod name;`) is skipped; a `#[cfg(test)]` on
-one item, and code after a test module, is read. The files that judge runs
-(`tolerance.rs`, `shadow.rs`, `shadow/verdict.rs` and those of `gate/`) pin each
-such line verbatim, as a multiset. The guard cannot tell a verdict use from a
-reference use of an item already imported, nor see a glob or `pub use`
-re-export, a child module that takes an item through its parent's private `use`,
-a name a macro builds by token pasting, or another crate's use; it does not
-recognise block comments, raw strings or strings spanning lines. The reference
-takes no decision from the GPU backends: the dtype tables it reads
+its reason (today `tolerance/known_defects.rs` with `tolerance/known_defects/`,
+and `tolerance/order_floor.rs`), and editing one keeps the generation warm.
+Every other file under `src/` of those crates is hashed, a new one included, and
+a source in doubt stays in. Three tests hold the list. Each entry must exist
+under `infr-llama/src/tolerance/` and be a `.rs` file or a directory. Every
+`impl` in an excluded file must be for a type the excluded files declare. And
+the guard reads every non-excluded `.rs` file under `crates/infr-llama/src` (no
+other crate) and fails when a line outside line comments and in-file test
+modules holds an excluded module's name as a whole identifier, in a path, a
+grouped or multi-line import, a field or a variable. Only a `#[cfg(test)]`
+module (`mod name { .. }` at column 0, or `mod name;`) is skipped; a
+`#[cfg(test)]` on one item, and code after a test module, is read. The files
+that judge runs (`tolerance.rs`, `shadow.rs`, `shadow/verdict.rs` and those of
+`gate/`) pin each such line verbatim, as a multiset. The guard cannot tell a
+verdict use from a reference use of an item already imported, nor see a glob or
+`pub use` re-export, a child module that takes an item through its parent's
+private `use`, a name a macro builds by token pasting, or another crate's use;
+it does not recognise block comments, raw strings or strings spanning lines. The
+reference takes no decision from the GPU backends: the dtype tables it reads
 (`NATIVE_DENSE_DTYPES` and `EMBED_GATHER_DTYPES`, which pick the on-device
 embedding gather or the host embed) are in `infr-core`, which is hashed, and the
 `embed_gather_host_parity` test of `infr-cpu` holds the gather and the host

@@ -7,7 +7,7 @@
 
 use super::ladder::Schedule;
 use super::width;
-use super::{DeviceFacts, Tuning, MMQ_DTYPES, MMV_MW_DTYPES};
+use super::{DeviceFacts, Tuning, MMQ_DTYPES, MMV_MW_DTYPES, Q2_DTYPES};
 
 /// How a parameter acts on the kernels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +225,12 @@ pub(crate) enum Axis {
     Dtype,
     /// One value per quant format of [`MMQ_DTYPES`] (`gemm.mmq_lo@q2_0`).
     MmqDtype,
+    /// One value per quant format of [`Q2_DTYPES`] (`gemm.q2_warp@q2_0`).
+    Q2Dtype,
+    /// A plain value and one per quant format of [`Q2_DTYPES`]
+    /// (`gemm.coopmat_fresh_acc@q2_0`). A format nothing names follows the plain value, as an
+    /// unqualified setting applies to every slot; every other format reads the plain one.
+    PlainAndQ2Dtype,
 }
 
 impl Axis {
@@ -234,13 +240,14 @@ impl Axis {
             Axis::None => Vec::new(),
             Axis::Dtype => MMV_MW_DTYPES.iter().map(|&(n, _)| n).collect(),
             Axis::MmqDtype => MMQ_DTYPES.iter().map(|&(n, _)| n).collect(),
+            Axis::Q2Dtype | Axis::PlainAndQ2Dtype => Q2_DTYPES.iter().map(|&(n, _)| n).collect(),
         }
     }
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Axis::None => "-",
-            Axis::Dtype | Axis::MmqDtype => "dtype",
+            Axis::Dtype | Axis::MmqDtype | Axis::Q2Dtype | Axis::PlainAndQ2Dtype => "dtype",
         }
     }
 }
@@ -2344,20 +2351,43 @@ pub(crate) static PARAMS: &[Param] = &[
         name: "coopmat_fresh_acc",
         kind: Kind::Variant,
         ty: Ty::Bool,
-        axis: Axis::None,
+        axis: Axis::PlainAndQ2Dtype,
         doc: "the fresh-accumulator twins (`_fa`) of the cooperative-matrix f16 prefill GEMMs \
-              float and K-quant weights take (gemm_proj, gemm_proj_warp, \
-              native_gemm_warp_f16_sk, native_gemm_warp_bf16* and the Q2_K to Q6_K \
-              native_gemm_warp_* tiles): each BK k-tile accumulates into zeroed accumulators that \
-              are then added into the running ones in f32, so the matrix unit's accumulate runs \
-              over BK elements of K at a time and not over the whole K range. It bounds the \
-              one-signed bias RDNA4's WMMA accumulate grows with that run length, at the cost of a \
-              second accumulator set and one f32 add per fragment per tile. Other formats keep \
-              the plain accumulate",
+              float, K-quant, Q2_0 and PQ2_0 weights take (gemm_proj, gemm_proj_warp, \
+              native_gemm_warp_f16_sk, native_gemm_warp_bf16*, the Q2_K to Q6_K \
+              native_gemm_warp_* tiles and, under gemm.q2_warp, the Q2_0 and PQ2_0 ones): each BK \
+              k-tile accumulates into zeroed accumulators that are then added into the running \
+              ones in f32, so the matrix unit's accumulate runs over BK elements of K at a time \
+              and not over the whole K range. It bounds the one-signed bias RDNA4's WMMA \
+              accumulate grows with that run length, at the cost of a second accumulator set and \
+              one f32 add per fragment per tile. @q2_0 and @pq2_0 set those formats alone; unset, \
+              they follow the plain value. Other formats keep the plain accumulate",
         rule: "false",
         default: |_, _| Value::Bool(false),
-        get: |t, _| Value::Bool(t.gemm_coopmat_fresh_acc),
-        set: |t, _, v| t.gemm_coopmat_fresh_acc = v.flag(),
+        get: |t, q| {
+            Value::Bool(q.map_or(t.gemm_coopmat_fresh_acc, |i| t.gemm_coopmat_fresh_acc_q2[i]))
+        },
+        set: |t, q, v| match q {
+            None => t.gemm_coopmat_fresh_acc = v.flag(),
+            Some(i) => t.gemm_coopmat_fresh_acc_q2[i] = v.flag(),
+        },
+    },
+    Param {
+        family: "gemm",
+        name: "q2_warp",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::Q2Dtype,
+        doc: "per weight format (@q2_0, @pq2_0), the warp-tile cooperative-matrix prefill GEMMs \
+              (native_gemm_warp_q2_0_* / native_gemm_warp_pq2_0_*: A_GLOBAL, narrow and split-K); \
+              off keeps the 64x64 native_gemm_q2_0 / native_gemm_pq2_0 tile. It does nothing for \
+              the shapes the int8 coopmat tier takes where that is on (gemm_i8cm_kq.enabled), \
+              and by default prefill chunks of 2 to 16 rows take the int8 multi-row GEMV \
+              (mmv_mrow.max_m), so the GEMM starts at 17 rows",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, q| Value::Bool(t.gemm_q2_warp[q.expect("qualified")]),
+        set: |t, q, v| t.gemm_q2_warp[q.expect("qualified")] = v.flag(),
     },
     Param {
         family: "gemm",
@@ -2741,10 +2771,14 @@ pub(crate) fn qual_name(p: &Param, q: Qual) -> Option<&'static str> {
     q.map(|i| p.axis.qualifiers()[i])
 }
 
-/// The slots a parameter resolves: one for an unqualified parameter, one per qualifier otherwise.
+/// The slots a parameter resolves: one for an unqualified parameter, the plain one and then one
+/// per qualifier for [`Axis::PlainAndQ2Dtype`], one per qualifier otherwise.
 pub(crate) fn slots(p: &Param) -> Vec<Qual> {
     match p.axis {
         Axis::None => vec![None],
+        Axis::PlainAndQ2Dtype => std::iter::once(None)
+            .chain((0..p.axis.qualifiers().len()).map(Some))
+            .collect(),
         axis => (0..axis.qualifiers().len()).map(Some).collect(),
     }
 }

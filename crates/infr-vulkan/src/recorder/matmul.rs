@@ -154,7 +154,8 @@ impl<'a> Recorder<'a> {
             (Some(_), infr_core::DType::Q8_0) => "native_gemm_warp_q8_0_n128",
             _ => crate::linear::native_gemm_kernel_name(dtype),
         };
-        let name = crate::gemm::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
+        let fresh_acc = self.tuning().gemm_coopmat_fresh_acc_for(dtype);
+        let name = crate::gemm::native_gemm_routed_name(name, fresh_acc);
         self.label_gemm(name, m, k, n);
         // The weight is read by its 64-bit address (`w_addr`): the SAME tile the name pick chose,
         // arena base appended to the push, `a` bound as the binding-1 filler (the kernel reads the
@@ -294,7 +295,8 @@ impl<'a> Recorder<'a> {
                 64,
             )
         };
-        let name = crate::gemm::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
+        let fresh_acc = self.tuning().gemm_coopmat_fresh_acc_for(dtype);
+        let name = crate::gemm::native_gemm_routed_name(name, fresh_acc);
         self.label_gemm(name, m, k, n);
         // Weight read by its 64-bit address (`w_addr`): the picked A_GLOBAL tile, arena base
         // appended to the push, `a16` doubles as the binding-1 filler.
@@ -363,7 +365,8 @@ impl<'a> Recorder<'a> {
                 64,
             )
         };
-        let name = crate::gemm::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
+        let fresh_acc = self.tuning().gemm_coopmat_fresh_acc_for(dtype);
+        let name = crate::gemm::native_gemm_routed_name(name, fresh_acc);
         self.label_gemm(name, m, k, n);
         let (kname, kspv) = crate::gemm::native_gemm_spv(name);
         let push_size: u32 = 24;
@@ -430,7 +433,8 @@ impl<'a> Recorder<'a> {
         } else {
             crate::gemm::native_gemm_warp_sk_kernel_name(dtype).expect("split-k name")
         };
-        let name = crate::gemm::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
+        let fresh_acc = self.tuning().gemm_coopmat_fresh_acc_for(dtype);
+        let name = crate::gemm::native_gemm_routed_name(name, fresh_acc);
         self.label_gemm(name, m, k, n);
         // Weight read by its 64-bit address (`w_addr`): the picked split-K tile, arena base
         // appended AFTER the splits/mpad fields, `a` doubles as the binding-1 filler.

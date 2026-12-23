@@ -264,8 +264,9 @@ fn gemm_and_gemv_params_default_to_todays_values_and_take_overrides() {
         );
         // No row moves it: the default keeps every device's routing.
         assert!(t.gemm_quant_coopmat, "{id}");
-        // Only RDNA4 under RADV runs the fresh-accumulator twins
-        // (`radv-rdna4-coopmat-fresh-acc`); the AMD Windows driver on the same card is unmeasured.
+        // Only RDNA4 under RADV sets the plain value (`radv-rdna4-coopmat-fresh-acc`). The AMD
+        // Windows driver on the same card sets `@q2_0` alone (`amd-proprietary-rdna4-q2-warp`),
+        // and is unmeasured with it on for K-quant and float weights.
         assert_eq!(t.gemm_coopmat_fresh_acc, id == "rx9060xt-radv", "{id}");
         for &(_, dt) in super::MMV_MW_DTYPES {
             assert!(t.mmv_prefill_int8(dt), "{id} {dt:?}");

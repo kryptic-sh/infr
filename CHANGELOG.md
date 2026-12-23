@@ -195,6 +195,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Warp-tile cooperative-matrix prefill GEMMs for `Q2_0` and `PQ2_0`**, behind
+  the Vulkan tuning parameter `gemm.q2_warp@<format>` (`q2_0`, `pq2_0`; default
+  `false`): the narrow, split-K and wide `native_gemm_warp` tiles and their
+  fresh-accumulator twins, in place of the 64x64 `native_gemm_q2_0` /
+  `native_gemm_pq2_0` tile. Without split-K the plain-accumulate tiles sum in
+  that tile's order, and an ignored GPU test holds them to its bits; the
+  fresh-accumulator twins round differently. The row
+  `amd-proprietary-rdna4-q2-warp` turns them on with fresh accumulators for
+  `Q2_0` on RDNA4 under the AMD Windows driver, where Bonsai 8B `Q2_0` prefill
+  goes from 942 to 2383 t/s at 512 tokens (RX 9060 XT) and from 627 to 1044 t/s
+  at depth 16384. Fresh accumulators were chosen for a 20 to 37 times smaller
+  kernel error, with the bias down by about as much (18 to 35 times), and a
+  clearly closer 8B at a real prompt length, while on the 2-2B the differences
+  are at 1e-6 in both directions.
+- **`gemm.coopmat_fresh_acc` takes the qualifiers `@q2_0` and `@pq2_0`**, which
+  set it for those weight formats alone. A format nothing names follows the
+  plain value. `infr tune show` and `tune list` print a line per qualifier, and
+  the device's tuning hash changes.
 - **The dense subgroup decode GEMV (Q6_K projections) has its own subgroup
   width, `gemv_sg.width` (`8`, `16`, `32`, `64`).** One shader serves every
   width: the width and `gemv_sg.rows` are specialization constants, and the

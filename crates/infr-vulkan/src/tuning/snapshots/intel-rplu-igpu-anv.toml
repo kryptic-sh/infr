@@ -1,6 +1,6 @@
 device = "Intel(R) Graphics (RPL-U) (IntelXe1, INTEL_OPEN_SOURCE_MESA, integrated)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=true device_id=0xa721 cu=0 subgroup=8-32 driver_version=0x6803001"
-hash = "cdce8d64"
+hash = "d1f4de6c"
 rows = [
   "intel-xe-lp-anv-integrated-mmq-lo [class row, maintainer] sets gemm.mmq_lo",
   "intel-xe-lp-anv-integrated-mmq-lo-q2-off [class row, maintainer] sets gemm.mmq_lo@pq2_0, gemm.mmq_lo@q2_0",
@@ -183,6 +183,10 @@ rows = [
 "gemm.float_coopmat" = { value = "true", source = "default" }
 "gemm.quant_coopmat" = { value = "true", source = "default" }
 "gemm.coopmat_fresh_acc" = { value = "false", source = "default" }
+"gemm.coopmat_fresh_acc@q2_0" = { value = "false", source = "default" }
+"gemm.coopmat_fresh_acc@pq2_0" = { value = "false", source = "default" }
+"gemm.q2_warp@q2_0" = { value = "false", source = "default" }
+"gemm.q2_warp@pq2_0" = { value = "false", source = "default" }
 "gemm.cm8" = { value = "false", source = "default" }
 "gemm.mmq_lo@q4_k" = { value = "true", source = "row intel-xe-lp-anv-integrated-mmq-lo" }
 "gemm.mmq_lo@q6_k" = { value = "true", source = "row intel-xe-lp-anv-integrated-mmq-lo" }

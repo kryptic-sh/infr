@@ -1,12 +1,13 @@
 device = "AMD Radeon RX 9060 XT (AmdRdna4, AMD_PROPRIETARY)"
 match = "vendor=amd arch=AmdRdna4 driver=AMD_PROPRIETARY integrated=false device_id=0x7590 cu=32 subgroup=32-64 driver_version=0x8001a0"
-hash = "73c3f52d"
+hash = "75660eb6"
 rows = [
   "amd-proprietary-split-k [class row, maintainer] sets split_k.scale_by_cu",
   "amd-proprietary-i8cm-kq [class row, maintainer] sets gemm_i8cm_kq.enabled",
   "amd-proprietary-rdna4-i8cm-kq-off [class row, maintainer] sets gemm_i8cm_kq.enabled",
   "amd-proprietary-rdna4-wddm-budget-90 [class row, maintainer] sets memory.wddm_budget_pct",
   "amd-proprietary-rdna4-float-coopmat-off [class row, maintainer] sets gemm.float_coopmat",
+  "amd-proprietary-rdna4-q2-warp [class row, maintainer] sets gemm.coopmat_fresh_acc@q2_0, gemm.q2_warp@q2_0",
   "amd-proprietary-rx9060xt-llc [device row, maintainer] sets device.llc_bytes",
 ]
 
@@ -176,6 +177,10 @@ rows = [
 "gemm.float_coopmat" = { value = "false", source = "row amd-proprietary-rdna4-float-coopmat-off" }
 "gemm.quant_coopmat" = { value = "true", source = "default" }
 "gemm.coopmat_fresh_acc" = { value = "false", source = "default" }
+"gemm.coopmat_fresh_acc@q2_0" = { value = "true", source = "row amd-proprietary-rdna4-q2-warp" }
+"gemm.coopmat_fresh_acc@pq2_0" = { value = "false", source = "default" }
+"gemm.q2_warp@q2_0" = { value = "true", source = "row amd-proprietary-rdna4-q2-warp" }
+"gemm.q2_warp@pq2_0" = { value = "false", source = "default" }
 "gemm.cm8" = { value = "false", source = "default" }
 "gemm.mmq_lo@q4_k" = { value = "false", source = "default" }
 "gemm.mmq_lo@q6_k" = { value = "false", source = "default" }

@@ -196,6 +196,13 @@ pub(crate) const MMQ_DTYPES: &[(&str, infr_core::DType)] = {
     ]
 };
 
+/// The quant formats `gemm.q2_warp` is qualified by, and `gemm.coopmat_fresh_acc` can be set for
+/// on their own (`gemm.q2_warp@q2_0`), in their storage order.
+pub(crate) const Q2_DTYPES: &[(&str, infr_core::DType)] = {
+    use infr_core::DType::*;
+    &[("q2_0", Q2_0), ("pq2_0", Pq2_0)]
+};
+
 /// The most split-K partials the coopmat attention prefill can take: the adapter sizes the
 /// `attn_pv` (`nonfa_pv`) partials scratch and the unfolded flash (`flash_po`/`pm`/`pl`) scratch
 /// for this many, and the `attn_flash.*` / `attn_pv.*` split counts are bounded by it. The
@@ -759,9 +766,15 @@ pub(crate) struct Tuning {
     /// Linears; off, they take the non-coopmat tier.
     pub gemm_quant_coopmat: bool,
     /// `gemm.coopmat_fresh_acc`: the `_fa` twins of the cooperative-matrix f16 prefill GEMMs
-    /// float and K-quant weights take, which accumulate each k-tile from zero and add the tile
-    /// into the running accumulators in f32.
+    /// float, K-quant, Q2_0 and PQ2_0 weights take, which accumulate each k-tile from zero and
+    /// add the tile into the running accumulators in f32. This is the plain value; a weight
+    /// format reads it through [`Tuning::gemm_coopmat_fresh_acc_for`].
     pub gemm_coopmat_fresh_acc: bool,
+    /// `gemm.coopmat_fresh_acc@<format>`, one per [`Q2_DTYPES`] entry.
+    pub gemm_coopmat_fresh_acc_q2: [bool; Q2_DTYPES.len()],
+    /// `gemm.q2_warp@<format>`, one per [`Q2_DTYPES`] entry: the warp-tile cooperative-matrix
+    /// prefill GEMMs for that format's weights, in place of its 64x64 tile.
+    pub gemm_q2_warp: [bool; Q2_DTYPES.len()],
     /// `gemm.cm8`: the 8x8x16 f16 cooperative-matrix tile, and with it the `native_gemm_warp`
     /// `_cm8` prefill GEMM, on a device whose only usable f16 tile it is (Intel Arc / ANV XMX).
     /// The device probe reads it to pick the f16 tile, so the adapter sees it as
@@ -886,6 +899,25 @@ impl Tuning {
             .iter()
             .position(|&(_, d)| d == dt)
             .is_some_and(|i| self.mmv_mrow_prefill_int8[i])
+    }
+
+    /// `gemm.coopmat_fresh_acc` for a weight of format `dt`: its own value for a
+    /// [`Q2_DTYPES`] format, the plain one for every other.
+    pub fn gemm_coopmat_fresh_acc_for(&self, dt: infr_core::DType) -> bool {
+        Q2_DTYPES
+            .iter()
+            .position(|&(_, d)| d == dt)
+            .map_or(self.gemm_coopmat_fresh_acc, |i| {
+                self.gemm_coopmat_fresh_acc_q2[i]
+            })
+    }
+
+    /// `gemm.q2_warp` for `dt`; `false` for a format the parameter has no qualifier for.
+    pub fn gemm_q2_warp(&self, dt: infr_core::DType) -> bool {
+        Q2_DTYPES
+            .iter()
+            .position(|&(_, d)| d == dt)
+            .is_some_and(|i| self.gemm_q2_warp[i])
     }
 
     /// `gemm.mmq_lo` for `dt`: whether the non-coopmat tier's int8 prefill GEMMs run on two int8

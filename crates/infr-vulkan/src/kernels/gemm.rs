@@ -622,8 +622,18 @@ pub(crate) fn native_gemm_warp_ag_kernel_name(dtype: infr_core::DType) -> Option
         Q5K => "native_gemm_warp_q5k_ag",
         Q6K => "native_gemm_warp_q6k_ag",
         Q8_0 => "native_gemm_warp_q8_0_ag",
+        Q2_0 => "native_gemm_warp_q2_0_ag",
+        Pq2_0 => "native_gemm_warp_pq2_0_ag",
         _ => return None,
     })
+}
+
+/// Whether the A_GLOBAL warp tiles may take a `dtype` weight: Q2_0 and PQ2_0 only under
+/// `gemm.q2_warp` for their format, every other format always. Those two have no other warp
+/// build (their names are absent from the plain, narrow and non-A_GLOBAL split-K functions), so
+/// this is the one place that switches them.
+pub(crate) fn native_gemm_warp_on(t: &crate::tuning::Tuning, dtype: infr_core::DType) -> bool {
+    !matches!(dtype, infr_core::DType::Q2_0 | infr_core::DType::Pq2_0) || t.gemm_q2_warp(dtype)
 }
 
 /// NARROW_N (BN=128) + A_GLOBAL.
@@ -642,6 +652,8 @@ pub(crate) fn native_gemm_warp_n128_ag_kernel_name(
         Q5K => "native_gemm_warp_q5k_n128_ag",
         Q6K => "native_gemm_warp_q6k_n128_ag",
         Q8_0 => "native_gemm_warp_q8_0_n128_ag",
+        Q2_0 => "native_gemm_warp_q2_0_n128_ag",
+        Pq2_0 => "native_gemm_warp_pq2_0_n128_ag",
         _ => return None,
     })
 }
@@ -660,6 +672,8 @@ pub(crate) fn native_gemm_warp_sk_ag_kernel_name(dtype: infr_core::DType) -> Opt
         Q5K => "native_gemm_warp_q5k_sk_ag",
         Q6K => "native_gemm_warp_q6k_sk_ag",
         Q8_0 => "native_gemm_warp_q8_0_sk_ag",
+        Q2_0 => "native_gemm_warp_q2_0_sk_ag",
+        Pq2_0 => "native_gemm_warp_pq2_0_sk_ag",
         _ => return None,
     })
 }
@@ -770,9 +784,9 @@ pub(crate) fn native_gemm_warp_sk_kernel_name(dtype: infr_core::DType) -> Option
 }
 
 /// The dense-GEMM tile `name` as `gemm.coopmat_fresh_acc` (`fresh_acc`) routes it: its `_fa` twin
-/// where the switch is on and the tile has one (the F16, BF16 and K-quant coopmat warp tiles),
-/// otherwise `name` itself. A tile of any other format keeps its plain accumulate with the switch
-/// on.
+/// where the switch is on and the tile has one (the F16, BF16, K-quant, Q2_0 and PQ2_0 coopmat
+/// warp tiles), otherwise `name` itself. A tile of any other format keeps its plain accumulate
+/// with the switch on.
 pub(crate) fn native_gemm_routed_name(name: &str, fresh_acc: bool) -> &str {
     if fresh_acc {
         native_gemm_fresh_acc_name(name).unwrap_or(name)

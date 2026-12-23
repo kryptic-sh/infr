@@ -833,6 +833,45 @@ pub(super) const WARP: &[Entry] = &[
         "native_gemm_warp_bf16cm_n128",
         &["-DFMT_BF16", "-DBF16CM", "-DNARROW_N"],
     ),
+    // Q2_0 and PQ2_0 (`gemm.q2_warp`): the A_GLOBAL tiles only. Their weights' rows are whole
+    // 64-element blocks or more, so the adapter always takes the f16 A path, and the f32-A plain,
+    // narrow and split-K tiles would be unreachable.
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q2_0_ag",
+        &["-DFMT_Q2_0", "-DA_GLOBAL"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q2_0_n128_ag",
+        &["-DFMT_Q2_0", "-DNARROW_N", "-DA_GLOBAL"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q2_0_sk_ag",
+        &["-DFMT_Q2_0", "-DNARROW_N", "-DSPLIT_K", "-DA_GLOBAL"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_pq2_0_ag",
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DA_GLOBAL"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_pq2_0_n128_ag",
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DNARROW_N", "-DA_GLOBAL"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_pq2_0_sk_ag",
+        &[
+            "-DFMT_Q2_0",
+            "-DQ2_0_QK=128u",
+            "-DNARROW_N",
+            "-DSPLIT_K",
+            "-DA_GLOBAL",
+        ],
+    ),
     ("native_gemm_warp", "native_gemm_warp_q3k", &["-DFMT_Q3K"]),
     (
         "native_gemm_warp",

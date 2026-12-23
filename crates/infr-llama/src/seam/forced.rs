@@ -66,9 +66,10 @@ pub struct ForcedLogits {
     /// quantized-weight prefill Linears take the cooperative-matrix GEMMs where the device has
     /// them. `false` on the CPU.
     pub quant_coopmat: bool,
-    /// The backend's resolved `gemm.coopmat_fresh_acc` tuning value, whichever level set it (a
-    /// device row such as `radv-rdna4-coopmat-fresh-acc`, the config, or `INFR_TUNE`): the f16
-    /// coopmat GEMMs accumulate each BK tile in fresh accumulators. `false` on the CPU.
+    /// The backend's resolved `gemm.coopmat_fresh_acc` tuning value for this model's weights
+    /// ([`fresh_acc_key`]), whichever level set it (a device row such as
+    /// `radv-rdna4-coopmat-fresh-acc`, the config, or `INFR_TUNE`): the f16 coopmat GEMMs
+    /// accumulate each BK tile in fresh accumulators. `false` on the CPU.
     pub coopmat_fresh_acc: bool,
     /// The GPU architecture bucket (`DeviceFacts::arch`, e.g. `"AmdRdna3"`, `"AmdRdna2"`); `None`
     /// on the CPU or backends without a tuning device table.
@@ -383,6 +384,40 @@ impl std::fmt::Display for EmulationRefused {
 
 impl std::error::Error for EmulationRefused {}
 
+/// The report key of `gemm.coopmat_fresh_acc` for a model with weights of `dtypes`: the
+/// qualified one where it has Q2_0 or PQ2_0 weights, which a row can set on their own, else the
+/// plain one every other format reads. One value stands for the whole model: a model that mixes
+/// Q2_0 or PQ2_0 with other formats reports the value of its first Q2_0 or PQ2_0 tensor's
+/// format, whatever the others resolve to. It is the setting, not what ran: under RDNA4 RADV's
+/// plain `true` a Q2 model reports `true` with `gemm.q2_warp` off, where its 64x64 tile has no
+/// fresh-accumulator twin.
+fn fresh_acc_key(mut dtypes: impl Iterator<Item = DType>) -> &'static str {
+    dtypes
+        .find_map(|d| match d {
+            DType::Q2_0 => Some("gemm.coopmat_fresh_acc@q2_0"),
+            DType::Pq2_0 => Some("gemm.coopmat_fresh_acc@pq2_0"),
+            _ => None,
+        })
+        .unwrap_or("gemm.coopmat_fresh_acc")
+}
+
+#[cfg(test)]
+mod fresh_acc_key_tests {
+    use super::*;
+
+    #[test]
+    fn a_q2_model_reports_its_formats_value_and_every_other_the_plain_one() {
+        let key = |d: &[DType]| fresh_acc_key(d.iter().copied());
+        assert_eq!(
+            key(&[DType::F32, DType::Q2_0]),
+            "gemm.coopmat_fresh_acc@q2_0"
+        );
+        assert_eq!(key(&[DType::Pq2_0]), "gemm.coopmat_fresh_acc@pq2_0");
+        assert_eq!(key(&[DType::F32, DType::Q4K]), "gemm.coopmat_fresh_acc");
+        assert_eq!(key(&[]), "gemm.coopmat_fresh_acc");
+    }
+}
+
 /// [`forced_run`] on a fresh Vulkan backend for `ec`'s device.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn forced_run_vulkan(
@@ -419,7 +454,7 @@ pub(crate) fn forced_run_vulkan(
     };
     out.float_coopmat = tuned_flag("gemm.float_coopmat")?;
     out.quant_coopmat = tuned_flag("gemm.quant_coopmat")?;
-    out.coopmat_fresh_acc = tuned_flag("gemm.coopmat_fresh_acc")?;
+    out.coopmat_fresh_acc = tuned_flag(fresh_acc_key(g.tensors().iter().map(|t| t.dtype)))?;
     out.device_arch = Some(vk.tuning_report().device.arch);
     out.device_driver = vk.tuning_report().device.driver.clone();
     out.precision = Some(vk.precision());

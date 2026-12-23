@@ -48,14 +48,14 @@ fn the_fresh_acc_stem_list_is_every_built_twin() {
     }
 }
 
-/// `gemm.coopmat_fresh_acc` routes each dense warp tile of an F16, BF16 or K-quant weight to
-/// its built `_fa` twin and every other format's tile to itself, and off routes every tile to
-/// itself.
+/// `gemm.coopmat_fresh_acc` routes each dense warp tile of an F16, BF16, K-quant, Q2_0 or
+/// PQ2_0 weight to its built `_fa` twin and every other format's tile to itself, and off routes
+/// every tile to itself.
 #[test]
-fn fresh_acc_routes_the_float_and_k_quant_warp_tiles_to_their_twins() {
+fn fresh_acc_routes_the_warp_tiles_to_their_twins() {
     use infr_core::DType::*;
     let mut twinned = 0;
-    for dtype in [F16, Bf16, Q2K, Q3K, Q4K, Q5K, Q6K] {
+    for dtype in [F16, Bf16, Q2K, Q3K, Q4K, Q5K, Q6K, Q2_0, Pq2_0] {
         for name in warp_tile_names(dtype) {
             assert_eq!(native_gemm_routed_name(name, false), name);
             let twin = native_gemm_routed_name(name, true);

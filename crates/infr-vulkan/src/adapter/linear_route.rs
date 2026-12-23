@@ -82,7 +82,10 @@ fn native_warp_gemm(
         && out_f.is_multiple_of(128)
         && k64
         && crate::gemm::native_gemm_warp_n128_direct_kernel_name(dt).is_some();
+    // Q2_0 and PQ2_0 take these tiles only under `gemm.q2_warp`, and have no tile but these:
+    // without `use_ag` they end in `matmul_native_off`'s 64x64 tile.
     let use_ag = !use_direct
+        && crate::gemm::native_gemm_warp_on(be_.tuning(), dt)
         && out_f.is_multiple_of(128)
         && k64
         && crate::gemm::native_gemm_warp_ag_kernel_name(dt).is_some()
@@ -96,7 +99,12 @@ fn native_warp_gemm(
         None
     };
     let splits = be_.split_k_splits(m, in_f, out_f);
-    if splits > 1 && k64 && crate::gemm::native_gemm_warp_sk_kernel_name(dt).is_some() {
+    // The split-K tile the recorder takes for this A: the f16 one, else the f32 one.
+    let split_tile = match a16 {
+        Some(_) => crate::gemm::native_gemm_warp_sk_ag_kernel_name(dt),
+        None => crate::gemm::native_gemm_warp_sk_kernel_name(dt),
+    };
+    if splits > 1 && k64 && split_tile.is_some() {
         let mpad = m.div_ceil(64) * 64;
         let pk = pooled(pool, be_, "splitk_part", splits * mpad * out_f * 4)?;
         let a: &dyn Buffer = match &a16 {

@@ -1,6 +1,6 @@
 device = "Unknown GPU (Other, driver unreported)"
 match = "vendor=other arch=Other driver=unreported integrated=false device_id=0x0001 cu=0 subgroup=32-32 driver_version=0x0"
-hash = "22ad85e5"
+hash = "be525c41"
 rows = []
 
 [params]
@@ -169,6 +169,10 @@ rows = []
 "gemm.float_coopmat" = { value = "true", source = "default" }
 "gemm.quant_coopmat" = { value = "true", source = "default" }
 "gemm.coopmat_fresh_acc" = { value = "false", source = "default" }
+"gemm.coopmat_fresh_acc@q2_0" = { value = "false", source = "default" }
+"gemm.coopmat_fresh_acc@pq2_0" = { value = "false", source = "default" }
+"gemm.q2_warp@q2_0" = { value = "false", source = "default" }
+"gemm.q2_warp@pq2_0" = { value = "false", source = "default" }
 "gemm.cm8" = { value = "false", source = "default" }
 "gemm.mmq_lo@q4_k" = { value = "false", source = "default" }
 "gemm.mmq_lo@q6_k" = { value = "false", source = "default" }

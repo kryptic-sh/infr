@@ -100,6 +100,7 @@ mod int8;
 mod int8_order;
 mod moe;
 mod moe_mmq;
+mod q2_gemm;
 mod recurrent;
 mod sg_gemv;
 
@@ -107,11 +108,12 @@ mod sg_gemv;
 const N: usize = 128;
 
 /// The case ids the table's rows may name for the kernels this harness runs.
-const CASE_IDS: [&str; 4] = [
+const CASE_IDS: [&str; 5] = [
     "float_gemv",
     "float_gemm_fma",
     "float_gemm_coopmat",
     "kq_fma_gemm",
+    "q2_gemm_coopmat",
 ];
 
 /// `gemv.kq_fma`: on, the one-row f32 and bf16 Linears take their fp32 decode kernels
@@ -554,6 +556,11 @@ fn order_of(stem: &str, unit: CoopmatUnit, splits: usize) -> Order {
         s if s.starts_with("native_gemm_kq_fma_") => Order::SequentialFma { splits },
         "gemm_proj" | "native_gemm_warp_bf16_n128" => coopmat(1),
         "native_gemm_warp_f16_sk" => coopmat(splits),
+        s if s.starts_with("native_gemm_warp_q2_0_")
+            || s.starts_with("native_gemm_warp_pq2_0_") =>
+        {
+            coopmat(if s.contains("_sk") { splits } else { 1 })
+        }
         "linear_f16" => lane_tree(64, 1, false),
         "linear_f32r_v4" | "linear_f32r_mrow4_v4" | "linear_f32r_mrow8_v4" => {
             lane_tree(64, 4, false)
@@ -575,6 +582,12 @@ const FRESH_ACC_BK: &[(&str, usize)] = &[
     ("gemm_proj", 32),
     ("native_gemm_warp_bf16_n128", 64),
     ("native_gemm_warp_f16_sk", SPLIT_K_TILE_BK),
+    ("native_gemm_warp_q2_0_n128_ag", 64),
+    ("native_gemm_warp_q2_0_sk_ag", SPLIT_K_TILE_BK),
+    ("native_gemm_warp_q2_0_ag", 32),
+    ("native_gemm_warp_pq2_0_n128_ag", 64),
+    ("native_gemm_warp_pq2_0_sk_ag", SPLIT_K_TILE_BK),
+    ("native_gemm_warp_pq2_0_ag", 32),
 ];
 
 /// The K of one fresh-accumulator run of the plain tile `stem`; a tile with no entry panics, so a
@@ -2339,8 +2352,8 @@ fn a_fresh_accumulator_twin_takes_its_plain_tiles_order_in_runs_of_its_bk() {
     for &(stem, bk) in FRESH_ACC_BK {
         let twin = format!("{stem}{FRESH_ACC_SUFFIX}");
         for device_splits in [1, 8] {
-            // Only the split-K tile reads the device's split count.
-            let splits = if stem.ends_with("_sk") {
+            // Only the split-K tiles read the device's split count.
+            let splits = if stem.contains("_sk") {
                 device_splits
             } else {
                 1

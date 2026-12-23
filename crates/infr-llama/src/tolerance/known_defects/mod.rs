@@ -39,7 +39,9 @@ pub struct RunEnv {
     /// Whether the backend's resolved `gemm.coopmat_fresh_acc` tuning value was on: the f16
     /// coopmat GEMMs accumulate each BK tile from zero and add it in f32
     /// (`radv-rdna4-coopmat-fresh-acc` turns it on for RDNA4 RADV). A run that overrides the row
-    /// off shows here; it is not implied by the device.
+    /// off shows here; it is not implied by the device. For a model with Q2_0 or PQ2_0 weights
+    /// it is that format's value (`@q2_0` / `@pq2_0`), otherwise the plain one
+    /// ([`ForcedLogits::coopmat_fresh_acc`]).
     pub coopmat_fresh_acc: bool,
     /// Whether the backend ran with packed int8 dot products (`Capabilities::i8_dot`).
     pub has_i8_dot: bool,

@@ -177,6 +177,112 @@ fn qualifiers_are_per_slot() {
     assert!(!r.tuning.mmv_decode_int8(infr_core::DType::Q5K));
 }
 
+/// `gemm.coopmat_fresh_acc@q2_0` and `@pq2_0` follow the plain value until one is named: the
+/// RDNA4 RADV row's plain `true` reaches them, the RDNA4 AMD Windows row names `@q2_0` alone,
+/// and every other fixture leaves all of them off.
+#[test]
+fn coopmat_fresh_acc_formats_follow_the_plain_value() {
+    use infr_core::DType::{Pq2_0, Q2_0, Q4K};
+    for (id, facts) in fixtures() {
+        let r = resolve_with(&facts, &Config::default(), table::builtin(), None).unwrap();
+        let (radv, amdwin) = (id == "rx9060xt-radv", id == "rx9060xt-amdwin");
+        let plain = (
+            radv.to_string(),
+            if radv {
+                "row radv-rdna4-coopmat-fresh-acc"
+            } else {
+                "default"
+            }
+            .to_string(),
+        );
+        let q2_0 = if amdwin {
+            (
+                "true".to_string(),
+                "row amd-proprietary-rdna4-q2-warp".to_string(),
+            )
+        } else {
+            plain.clone()
+        };
+        assert_eq!(value_of(&r, "gemm.coopmat_fresh_acc"), plain, "{id}");
+        assert_eq!(value_of(&r, "gemm.coopmat_fresh_acc@q2_0"), q2_0, "{id}");
+        assert_eq!(value_of(&r, "gemm.coopmat_fresh_acc@pq2_0"), plain, "{id}");
+        assert_eq!(
+            r.tuning.gemm_coopmat_fresh_acc_for(Q2_0),
+            radv || amdwin,
+            "{id}"
+        );
+        for dt in [Pq2_0, Q4K] {
+            assert_eq!(r.tuning.gemm_coopmat_fresh_acc_for(dt), radv, "{id} {dt:?}");
+        }
+    }
+}
+
+/// The row `amd-proprietary-rdna4-q2-warp` gives Q2_0 the warp tiles and their fresh
+/// accumulators on RDNA4 under the AMD proprietary driver, and leaves PQ2_0, which is
+/// unmeasured, and every other device on the 64x64 tile. A user's plain `false` turns it off.
+#[test]
+fn q2_warp_is_on_for_q2_0_on_rdna4_under_amd_proprietary_alone() {
+    use infr_core::DType::{Pq2_0, Q2_0, Q4K};
+    for (id, facts) in fixtures() {
+        let r = resolve_with(&facts, &Config::default(), table::builtin(), None).unwrap();
+        let on = id == "rx9060xt-amdwin";
+        assert_eq!(r.tuning.gemm_q2_warp(Q2_0), on, "{id}");
+        assert!(!r.tuning.gemm_q2_warp(Pq2_0), "{id}");
+        assert!(!r.tuning.gemm_q2_warp(Q4K), "{id}");
+    }
+    let off = env_cfg(&[("INFR_TUNE", "gemm.q2_warp=false")]);
+    let r = resolve_with(&fixture("rx9060xt-amdwin"), &off, table::builtin(), None).unwrap();
+    assert!(!r.tuning.gemm_q2_warp(Q2_0));
+}
+
+/// A named format wins over the plain value at its level and over a lower level's plain value,
+/// in both directions, and leaves every other format on the plain one. A higher level's plain
+/// value still overrides a lower level's named one, as for every qualified parameter.
+#[test]
+fn coopmat_fresh_acc_named_formats_win_over_the_plain_value() {
+    use infr_core::DType::{Pq2_0, Q2_0, Q4K};
+    let resolved = |fixture_id: &str, tune: &str| {
+        let cfg = env_cfg(&[("INFR_TUNE", tune)]);
+        resolve_with(&fixture(fixture_id), &cfg, table::builtin(), None).unwrap()
+    };
+    let fresh = |r: &Resolved| [Q2_0, Pq2_0, Q4K].map(|d| r.tuning.gemm_coopmat_fresh_acc_for(d));
+
+    let r = resolved(
+        "unknown",
+        "gemm.coopmat_fresh_acc@q2_0=true,gemm.coopmat_fresh_acc=false",
+    );
+    assert_eq!(fresh(&r), [true, false, false]);
+    assert_eq!(
+        value_of(&r, "gemm.coopmat_fresh_acc@q2_0"),
+        (
+            "true".into(),
+            "env INFR_TUNE (gemm.coopmat_fresh_acc@q2_0)".into()
+        )
+    );
+    assert_eq!(
+        value_of(&r, "gemm.coopmat_fresh_acc@pq2_0"),
+        (
+            "false".into(),
+            "env INFR_TUNE (gemm.coopmat_fresh_acc)".into()
+        )
+    );
+    let r = resolved(
+        "unknown",
+        "gemm.coopmat_fresh_acc@pq2_0=false,gemm.coopmat_fresh_acc=true",
+    );
+    assert_eq!(fresh(&r), [true, false, true]);
+    // Over the row's plain `true`.
+    let r = resolved("rx9060xt-radv", "gemm.coopmat_fresh_acc@q2_0=false");
+    assert_eq!(fresh(&r), [false, true, true]);
+
+    let cfg = Config::load_from_layers(&[
+        file_layer("[kernels.vulkan.tune]\n\"gemm.coopmat_fresh_acc@q2_0\" = false\n"),
+        env_layer(&[("INFR_TUNE", "gemm.coopmat_fresh_acc=true")]),
+    ]);
+    let r = resolve_with(&fixture("unknown"), &cfg, &[], None).unwrap();
+    assert_eq!(fresh(&r), [true, true, true]);
+}
+
 /// The generic `mmv_mw.decode_int8` default set: all 14 `MMV_MW_DTYPES` formats, in order.
 pub(super) const DEFAULT_DECODE_INT8: &[infr_core::DType] = {
     use infr_core::DType::*;

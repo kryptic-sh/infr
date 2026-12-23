@@ -1408,10 +1408,16 @@ and decode throughput was not measured.
    `Tolerance::violations`, and rows are keyed by table and class, not tuning),
    so an A/B of the switch goes through `measure_gpu_tolerance`.
 2. **Win the speed back with the bias contained.** `gemm.coopmat_fresh_acc` is
-   on by default only through the row `radv-rdna4-coopmat-fresh-acc` (RDNA4
-   RADV, K-quants; `docs/kernel-tuning.md`, `gemm.coopmat_fresh_acc`; accuracy
-   runs in `docs/testing/gpu-tolerance.md`, "The fresh-accumulator row on the RX
-   9060 XT, accuracy runs").
+   on by default only through the rows `radv-rdna4-coopmat-fresh-acc` (RDNA4
+   RADV, the plain value; accuracy runs in `docs/testing/gpu-tolerance.md`, "The
+   fresh-accumulator row on the RX 9060 XT, accuracy runs") and
+   `amd-proprietary-rdna4-q2-warp` (RDNA4 AMD Windows, `@q2_0` alone;
+   `docs/kernel-tuning.md`, `gemm.coopmat_fresh_acc`).
+
+   **AMD Windows is unmeasured with it on for K-quant and float weights:** their
+   coopmat tiles carry the same floor bias on RDNA4 under that driver
+   (`B-RDNA4-COOPMAT-ACCUM`), and no accuracy or speed run there has set the
+   plain `gemm.coopmat_fresh_acc=true`.
 
    **LFM3-F16 under float coopmat stays open, unexplained.** RX 9060 XT RADV,
    `gemm.float_coopmat=true` (`fa312854`, arm B), LFM3-F16 prompt 0: first
@@ -2114,16 +2120,20 @@ other sessions.
     ([what infr gained](perf/devices/rx9060xt-amdwin.md)). It runs the float
     `native_ptq1_0`, 28 us a dispatch (profiled) where `Q2_0`'s int8 kernel
     takes 19. `Q1_0` runs the same way. Slice E below.
-  - **Prefill, `Q2_0` / `PQ2_0`:** 0.37 to 0.64 from pp512 up. The plain
-    `native_gemm_*` tile is 79% (2-2B) to 89% (1.7B) of pp512's device time;
-    `native_gemm_warp.comp` has no Bonsai build. At d16k it is only 55% on 2-2B,
-    so the warp tile alone cannot close that cell.
+  - **Prefill, `Q2_0` / `PQ2_0`:** 0.37 to 0.64 from pp512 up with the 64x64
+    `native_gemm_*` tile. The row `amd-proprietary-rdna4-q2-warp` now gives
+    `Q2_0` the warp tiles; re-measure the ratios against the fork. Open for it:
+    the tolerance-gate run with the row, the device page entry, and a
+    plain-accumulate warp arm of the 2-2B accuracy table
+    (`docs/kernel-tuning.md`, `gemm.coopmat_fresh_acc`). `PQ2_0` stays on the
+    64x64 tile until its speed (with and without fresh accumulators) is
+    measured.
   - **`Q1_0`, everything:** pp512 616 / 9479 (0.065), pp2 13.0 / 520 (0.025),
     tg128 114 / 340 (0.334) on 1.7B, all measured before the run decode
     (`dqblk`): re-measure against the fork. With it, `pp512@d16k` is 0.693 of
     the fork ([A/B](perf/devices/rx9060xt-amdwin.md)).
-  - **Order:** Slice E for `PTQ1_0`; Slice E for `Q1_0` / `PQ1_0`; warp builds
-    for `Q2_0` / `PQ2_0`; warp builds for `PTQ1_0`, then `Q1_0` / `PQ1_0`.
+  - **Order:** Slice E for `PTQ1_0`; Slice E for `Q1_0` / `PQ1_0`; the `Q2_0` /
+    `PQ2_0` items above; warp builds for `PTQ1_0`, then `Q1_0` / `PQ1_0`.
 - **Gaps on the RX 7900 XTX (RADV, `6101a09f` against fork `ba8becb`,
   [`devices/rx7900xtx-radv.md`](perf/devices/rx7900xtx-radv.md), run 6).** Its
   `PTQ1_0` and `Q1_0` figures predate the run decode. The same order as above

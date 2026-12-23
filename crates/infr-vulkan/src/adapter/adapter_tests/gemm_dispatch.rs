@@ -384,6 +384,92 @@ fn every_fresh_acc_twin_builds() {
     );
 }
 
+/// The prefill GEMM pipelines one `[64, 256]` by `[256, 256]` Linear of `dt` (Q2_0 or PQ2_0)
+/// weights dispatches with `gemm.q2_warp` and `gemm.coopmat_fresh_acc` pinned as given; `None`
+/// where no coopmat device is available.
+fn q2_gemm_dispatches(dt: DType, q2_warp: bool, fresh_acc: bool) -> Option<Vec<&'static str>> {
+    let (m, in_f, out_f) = (64usize, 256usize, 256usize);
+    let mut cfg = crate::test_config();
+    let tune = &mut cfg.kernels.vulkan.tune;
+    tune.pin("gemm.q2_warp", if q2_warp { "true" } else { "false" });
+    tune.pin(
+        "gemm.coopmat_fresh_acc",
+        if fresh_acc { "true" } else { "false" },
+    );
+    tune.pin("gemm.quant_coopmat", "true");
+    tune.pin("gemm_warp.wide_tile", "false");
+    // Where a table row turns the int8 coopmat tier on, it takes this shape first.
+    tune.pin("gemm_i8cm_kq.enabled", "false");
+    let be_ = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))?;
+    if !be_.caps().f16_coopmat() {
+        eprintln!("skip: this device has no f16 cooperative matrix");
+        return None;
+    }
+    let qk = if dt == DType::Pq2_0 { 128 } else { 64 };
+    // One f16 scale, then 2-bit codes: which kernel runs is read, not what it computes.
+    let mut wb = Vec::new();
+    for block in 0..out_f * in_f / qk {
+        wb.extend_from_slice(&half::f16::from_f32(0.01).to_le_bytes());
+        wb.extend((0..qk / 4).map(|i| ((i * 37 + block * 11) % 256) as u8));
+    }
+    let x: Vec<f32> = (0..m * in_f)
+        .map(|i| ((i % 89) as f32 - 44.0) * 0.013)
+        .collect();
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let wi = g.weight(TensorDesc::new(vec![out_f, in_f], dt));
+    let yi = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x: xi,
+        weight: wi,
+        dst: yi,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    let (_, grids) = crate::recorder::capture_test_grids(|| {
+        infr_testkit::run_graph(
+            &be_,
+            &g,
+            &[(xi, infr_testkit::f32_bytes(&x)), (wi, wb)],
+            yi,
+            m * out_f,
+        )
+    });
+    Some(
+        grids
+            .iter()
+            .map(|&(k, _)| k)
+            .filter(|k| k.starts_with("native_gemm"))
+            .collect(),
+    )
+}
+
+/// `gemm.q2_warp` reaches the dispatch: with it off a Q2_0 and a PQ2_0 prefill Linear dispatch
+/// their 64x64 `native_gemm_*` tile, with or without the fresh accumulators, which that tile has
+/// no twin for; with it on they dispatch the warp tile, its `_fa` twin under
+/// `gemm.coopmat_fresh_acc`.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU with f16 cooperative matrix"]
+fn q2_warp_switch_flips_the_dispatched_q2_gemm() {
+    for (dt, fmt) in [(DType::Q2_0, "q2_0"), (DType::Pq2_0, "pq2_0")] {
+        for fresh_acc in [false, true] {
+            let Some(off) = q2_gemm_dispatches(dt, false, fresh_acc) else {
+                return;
+            };
+            assert_eq!(off, [format!("native_gemm_{fmt}")], "{dt:?} {fresh_acc}");
+            let on = q2_gemm_dispatches(dt, true, fresh_acc).expect("same device");
+            let twin = if fresh_acc { "_fa" } else { "" };
+            assert_eq!(
+                on,
+                [format!("native_gemm_warp_{fmt}_n128_ag{twin}")],
+                "{dt:?} {fresh_acc}"
+            );
+        }
+    }
+}
+
 /// The fp32 K-quant tile's bound against the host, as a fraction of the output RMS.
 const KQ_FMA_BOUND: f64 = 1e-4;
 

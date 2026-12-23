@@ -54,8 +54,8 @@ fn main() {
                 gfx12.push("-DI8CM_GFX12".to_string());
                 out.push((base.0.clone(), format!("{}_gfx12", base.1), gfx12));
             }
-            // Fresh-accumulator twin of the coopmat f16 GEMMs float and K-quant weights take
-            // (`-DFRESH_ACC`, suffix `_fa`, picked by `gemm.coopmat_fresh_acc` through
+            // Fresh-accumulator twin of the coopmat f16 GEMMs float, K-quant, Q2_0 and PQ2_0
+            // weights take (`-DFRESH_ACC`, suffix `_fa`, picked by `gemm.coopmat_fresh_acc` through
             // `native_gemm_fresh_acc_name` / the `gemm_proj*_fa` getters): each BK k-tile
             // accumulates from zero and is added into the running accumulators in f32. The default
             // builds stay byte-identical. `_cm8` and `_bf16cm` (resident-only, opt-in tiles) get
@@ -68,6 +68,8 @@ fn main() {
                 "-DFMT_Q4K",
                 "-DFMT_Q5K",
                 "-DFMT_Q6K",
+                // PQ2_0 builds name it too, with `-DQ2_0_QK=128u`.
+                "-DFMT_Q2_0",
             ];
             let fresh_acc = match *src_stem {
                 "gemm_proj" | "gemm_proj_warp" => true,

@@ -1274,19 +1274,77 @@ for Qwen3 with the change. The same figure without it is not on record
 (`B-KQ-FMA-12TOK-COST`).
 
 `gemm.coopmat_fresh_acc` (default `false`; the row
-`radv-rdna4-coopmat-fresh-acc` sets it `true` on RDNA4 under RADV) selects the
-fresh-accumulator twins (suffix `_fa`) of the cooperative-matrix f16 prefill
-GEMMs that float and K-quant weights take: `gemm_proj` and `gemm_proj_warp`, the
-`native_gemm_warp` F16 split-K and BF16 tiles, and the Q2_K, Q3_K, Q4_K, Q5_K
-and Q6_K tiles of every variant (plain, narrow, A_GLOBAL, split-K, direct and
-the bm32 and bm16 row tiles). Tiles of the other formats (Q4_0, Q5_0, Q5_1, Q8_0
-and the i-quants), the opt-in `_cm8` and `_bf16cm` tiles and the int8 and fp8
-coopmat tiers have no twin and keep their accumulate with the switch on. In a
-twin each BK k-tile multiply-accumulates into zero-initialised tile
+`radv-rdna4-coopmat-fresh-acc` sets it `true` on RDNA4 under RADV, and
+`amd-proprietary-rdna4-q2-warp` sets `@q2_0` under the AMD Windows driver)
+selects the fresh-accumulator twins (suffix `_fa`) of the cooperative-matrix f16
+prefill GEMMs that float, K-quant, `Q2_0` and `PQ2_0` weights take: `gemm_proj`
+and `gemm_proj_warp`, the `native_gemm_warp` F16 split-K and BF16 tiles, the
+Q2_K, Q3_K, Q4_K, Q5_K and Q6_K tiles of every variant (plain, narrow, A_GLOBAL,
+split-K, direct and the bm32 and bm16 row tiles), and the `Q2_0` and `PQ2_0`
+warp tiles of `gemm.q2_warp`. Tiles of the other formats (Q4_0, Q5_0, Q5_1, Q8_0
+and the i-quants), the 64x64 `native_gemm_q2_0` / `native_gemm_pq2_0` tile, the
+opt-in `_cm8` and `_bf16cm` tiles and the int8 and fp8 coopmat tiers have no
+twin and keep their accumulate with the switch on.
+
+`gemm.coopmat_fresh_acc@q2_0` and `@pq2_0` set those two formats alone. A format
+nothing names follows the plain value, so the RADV row's `true` reaches them. A
+named format wins over the plain value of the same level and of a lower one; a
+higher level's plain value overrides a lower level's named one, as for every
+qualified parameter.
+
+In a twin each BK k-tile multiply-accumulates into zero-initialised tile
 accumulators, and after the tile's k loop they are added into the running
 accumulators with an elementwise f32 add (round to nearest even); split-K
 applies it within each split. Everything else about the kernel is the same, and
 a default build is byte-identical to what it was before the variant existed.
+
+`Q2_0` accuracy by arm, measured 2026-12-23 with `measure_gpu_tolerance` on
+Ternary-Bonsai-8B `Q2_0_g64`, RX 9060 XT, AMD Windows driver 26.11.2, a
+1089-token prompt, 128 prefill and 32 decode rows, each figure the distance from
+the CPU reference. The arms are the 64x64 tile, the warp tile (`gemm.q2_warp`),
+the warp tile with fresh accumulators (what the row selects) and the int8
+cooperative-matrix GEMM (i8cm):
+
+| Figure                  | 64x64 tile | warp    | warp fresh | i8cm    |
+| ----------------------- | ---------- | ------- | ---------- | ------- |
+| prefill KL max          | 3.70e-5    | 3.70e-5 | 1.08e-5    | 1.54e-2 |
+| prefill KL mean         | 9.28e-7    | 8.05e-7 | 4.58e-7    | 2.76e-4 |
+| decode KL max           | 1.25e-3    | 3.93e-4 | 9.55e-4    | 1.31e-3 |
+| decode KL mean          | 9.87e-5    | 6.52e-5 | 8.34e-5    | 2.47e-4 |
+| all-float decode KL max | 3.90e-6    | 3.14e-6 | 1.93e-6    | not run |
+| all-float decode mean   | 6.17e-7    | 5.63e-7 | 4.45e-7    | not run |
+
+Top-1 is equal in every arm. The default decode row cannot rank the arms: its
+error is the int8 GEMV's, 116 to 187 times the all-float decode's on the means
+and 125 to 495 times on the maxima, over 32 rows of one prompt. The prefill
+rows, and the all-float decode, which reads the cache the prefill wrote, are
+what this kernel controls.
+
+The same on Ternary-Bonsai-2-2B `Q2_0` (`PQ2_0` gave the same figures), the
+64x64 tile against the warp tile with fresh accumulators, by prompt length in
+tokens. At 12 tokens the int8 multi-row GEMV runs the prefill, not the GEMM:
+
+| Figure                       | 12 tokens | 34 tokens | 180 tokens |
+| ---------------------------- | --------- | --------- | ---------- |
+| prefill KL max, 64x64 tile   | 1.107e-4  | 5.20e-7   | 1.57e-6    |
+| prefill KL max, warp fresh   | 1.107e-4  | 3.43e-6   | 1.98e-6    |
+| prefill KL mean, 64x64 tile  | 4.111e-5  | 1.45e-7   | 2.18e-7    |
+| prefill KL mean, warp fresh  | 4.112e-5  | 2.30e-7   | 2.29e-7    |
+| all-float decode mean, 64x64 | 1.36e-8   | 3.26e-8   | 1.19e-7    |
+| all-float decode mean, fresh | 1.68e-8   | 3.04e-8   | 7.77e-8    |
+
+A warp arm with the plain accumulate has not been measured on the 2-2B. Fresh
+accumulators were chosen for a 20 to 37 times smaller kernel error, with the
+bias down by about as much (18 to 35 times), and a clearly closer 8B at a real
+prompt length, while on the 2-2B the differences are at 1e-6 in both directions.
+
+The kernel figures are those of `q2_gemm_coopmat_matches_its_emulation` on the
+RX 9060 XT, AMD Windows driver 26.11.2, run with the prototype of this change on
+`75d7209b`: `Q2_0` and `PQ2_0`, 64 rows by 128 columns, `K` 4096 and 12288, no
+split-K, in units of u·Σ|t|. RMS goes from 9.47 to 16.91 on the 64x64 tile to
+0.45 to 0.48 on the warp tile with fresh accumulators, and the mean from -13.57
+to -7.10 to -0.39 to -0.38. What is left is still mostly one-signed: the mean is
+most of the RMS.
 
 Why: RDNA4's WMMA accumulate floors every term toward minus infinity relative to
 the accumulator's exponent (`B-RDNA4-COOPMAT-ACCUM`), and the bias grows with
@@ -1301,7 +1359,8 @@ accumulator fragments twice) and one f32 add per fragment per tile. No build
 uses the bm128 row tile; its accumulator set would be expected not to fit
 alongside the second one. On the RX 9060 XT (RADV, release build,
 `RADV_DEBUG=shaderstats,nocache`, pipeline and shader caches off) every built
-twin compiles without spills: the ignored test `every_fresh_acc_twin_builds`
+twin of that date compiles without spills (the `Q2_0` and `PQ2_0` twins are
+newer and were not in the run): the ignored test `every_fresh_acc_twin_builds`
 created all 51 `_fa` pipelines and its 52 stat blocks (every twin plus one
 12-VGPR helper) show no spilled VGPRs or SGPRs and no scratch. VGPR counts
 (count x VGPRs): 1 x 12, 4 x 72, 10 x 96, 10 x 120, 14 x 144, 2 x 168, 10 x 192,
@@ -1534,6 +1593,30 @@ one format. Ordinary prefill does not read it.
 one-row int8 decode GEMV (`0` removes the floor; `max` disables it). Default:
 `0` (promoted cross-tier win across integrated Intel Xe1 under Mesa ANV, NVIDIA
 MX550, Raphael iGPU under Mesa RADV, and RX 7900 XTX under Mesa RADV).
+
+`gemm.q2_warp@<format>` (`q2_0`, `pq2_0`; default `false`) gives that format's
+prefill the `native_gemm_warp` tiles in place of the 64x64 `native_gemm_q2_0` /
+`native_gemm_pq2_0` tile; unqualified, it sets both. The row
+`amd-proprietary-rdna4-q2-warp` sets `@q2_0`, with
+`gemm.coopmat_fresh_acc@q2_0`, on RDNA4 under the AMD Windows driver (figures in
+the row's evidence); `PQ2_0` is unmeasured and keeps the 64x64 tile. The tiles
+are `_n128_ag` (A converted to f16 once, 128 columns a workgroup), `_sk_ag`
+where the split-K window takes the shape, `_ag` under `gemm_warp.wide_tile`, and
+their `_fa` twins under `gemm.coopmat_fresh_acc`. It needs
+`kernels.vulkan.gemm_warp` (on by default), a `K` that is a multiple of 64 and
+an output width that is a multiple of 128; other shapes keep the 64x64 tile.
+Without split-K the plain-accumulate warp tile sums K in one sequential run, as
+the 64x64 tile does, and the ignored test
+`q2_warp_tiles_match_the_plain_tile_at_prefill_shapes` holds the two to the same
+bits; a split-K run sums its slices apart, and a `_fa` twin its BK tiles, so
+neither has those bits. `INFR_TUNE=gemm.q2_warp=true|false` switches both
+formats for a run.
+
+The warp tiles are not reached everywhere the parameter is on. Where the int8
+coopmat tier is on (`gemm_i8cm_kq.enabled`), it takes the shapes it has a tile
+for ahead of them, so `gemm.q2_warp` does nothing there. And by default a
+prefill chunk of 2 to 16 rows takes the int8 multi-row GEMV (`mmv_mrow.max_m`),
+so the GEMM starts at 17 rows.
 
 `mmv_mw.q2_warp` selects the 1-warp (32-lane) int8 dp4a `Q2_0` / `PQ2_0` decode
 GEMV (`native_mmv_q2_warp`) and its bit-identical multi-row MTP-verify twin

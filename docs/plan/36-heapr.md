@@ -135,7 +135,7 @@ does not query `VkMemoryDedicatedRequirements`. Location is `GpuOnly`,
 | Per-call upload and download staging                | `CpuToGpu` / `GpuToCpu` | Transient, sized to the data, freed on drop.                                                                                                                                                                                                                            | by size                       | no               |
 | `Readback`, `Staging` and `HostWeights` buffers     | `GpuToCpu` / `CpuToGpu` | Persistently mapped. `HostWeights` is host RAM for streamed weights.                                                                                                                                                                                                    | by size                       | no               |
 | Pager LUT and tape                                  | `CpuToGpu`              | `alloc_uninit(.., Staging)` in `pager.rs`.                                                                                                                                                                                                                              | no                            | no               |
-| `llc.rs` sweep buffers                              | `GpuOnly`               | Probe code.                                                                                                                                                                                                                                                             | no                            | no               |
+| `llc/sweep.rs` sweep buffers                        | `GpuOnly`               | Probe code.                                                                                                                                                                                                                                                             | no                            | no               |
 
 **What gpu-allocator 0.28.0 does that infr depends on** (read in
 `src/vulkan/mod.rs`; S2 copies each exactly):
@@ -496,7 +496,7 @@ In build order. Every test below is **proposed, not written**.
   _Scope also includes:_ a heapr-owned `Location` (`GpuOnly`, `CpuToGpu`,
   `GpuToCpu`) replaces `gpu_allocator::MemoryLocation` everywhere in infr. A
   grep of `crates` finds it in six files, all in `crates/infr-vulkan/src`:
-  `lib.rs` (including `VkBuffer.location`), `pool.rs`, `llc.rs`, `p2p.rs`,
+  `lib.rs` (including `VkBuffer.location`), `pool.rs`, `llc/sweep.rs`, `p2p.rs`,
   `recycle.rs` and `uma_probe.rs`; the grep is rerun when S2 starts.
   gpu-allocator stayed only as a dev-dependency of the differential test during
   S2 (since removed completely along with `pool/differential_tests.rs`);

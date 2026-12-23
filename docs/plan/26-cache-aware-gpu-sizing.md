@@ -140,27 +140,27 @@ corner.
   product pages (read 2026-12-02, cited in each row). The CU count keeps them
   off the RX 7900 XT and RX 9060, which share the PCI ids with smaller caches.
   No other row: the Raphael iGPU, the Intel Xe1 and the MX550 take the sweep.
-- **The sweep** (`crates/infr-vulkan/src/llc.rs`). `bw_check.comp`'s `-DSWEEP`
-  build (`bw_sweep`) reads a buffer a given number of passes in one dispatch,
-  each pass starting one workgroup further in so no compute unit finds its own
-  words in its private cache. Sizes run from 64 KiB to 1 GiB, capped by fixed
-  limits (a fifth of the largest device-local heap, `maxStorageBufferRange`,
-  `maxMemoryAllocationSize`) and by a quarter of the device memory free to the
-  process (after `kernels.vulkan.max_vram`), which moves with load (leaving 20%
-  idle headroom on `<= 4 GiB` discrete GPUs so `live` clears `fixed` and caches
-  to disk); four to a doubling; each is read once to warm, then three times for
-  at least 256 MiB each, timed by the segment timestamps on a queue family that
-  writes them, the fastest counting; a queue without timestamps falls back to
-  the wall time from before recording through the submit and wait, which
-  includes the recording and the submit's fixed cost and so reads the small
-  sizes low. Its buffers are plain device buffers, not activations, so they
-  leave the activation high-water mark alone, and a buffer that is not in
-  device-local memory refuses the sweep (0 for that process). The knee
-  (`llc::knee`) takes the memory rate as the median of the top octave, the last
-  size reading at least 1.5 times that as the end of the last cache level, that
-  level's rate as the best within two octaves below it (so a faster L2 under an
-  Infinity Cache does not count), and the effective size as where the rate
-  crosses halfway between the two, interpolated on log size.
+- **The sweep** (`crates/infr-vulkan/src/llc/sweep.rs`). `bw_check.comp`'s
+  `-DSWEEP` build (`bw_sweep`) reads a buffer a given number of passes in one
+  dispatch, each pass starting one workgroup further in so no compute unit finds
+  its own words in its private cache. Sizes run from 64 KiB to 1 GiB, capped by
+  fixed limits (a fifth of the largest device-local heap,
+  `maxStorageBufferRange`, `maxMemoryAllocationSize`) and by a quarter of the
+  device memory free to the process (after `kernels.vulkan.max_vram`), which
+  moves with load (leaving 20% idle headroom on `<= 4 GiB` discrete GPUs so
+  `live` clears `fixed` and caches to disk); four to a doubling; each is read
+  once to warm, then three times for at least 256 MiB each, timed by the segment
+  timestamps on a queue family that writes them, the fastest counting; a queue
+  without timestamps falls back to the wall time from before recording through
+  the submit and wait, which includes the recording and the submit's fixed cost
+  and so reads the small sizes low. Its buffers are plain device buffers, not
+  activations, so they leave the activation high-water mark alone, and a buffer
+  that is not in device-local memory refuses the sweep (0 for that process). The
+  knee (`llc::knee`) takes the memory rate as the median of the top octave, the
+  last size reading at least 1.5 times that as the end of the last cache level,
+  that level's rate as the best within two octaves below it (so a faster L2
+  under an Infinity Cache does not count), and the effective size as where the
+  rate crosses halfway between the two, interpolated on log size.
 - **Where it is kept.** Beside the pipeline cache, in the infr cache directory:
   `vk-llc-<vendor>-<device>-<name-hash>.bin` (the name hash keeps two cards that
   share a PCI id, the RX 7900 XT and XTX at 0x744c, in separate files), sealed

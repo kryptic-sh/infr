@@ -9624,6 +9624,36 @@ alternated against a build where the rule is a fixed small slack, with both
 tools' raw t/s; if the buffer-sized rule loses, price the overshoot as a
 constant instead.
 
+### B-MX550-STREAMED-FP32-DEPTH — the fp32 decode of a streamed model is unmeasured past 4k (2026-12-23)
+
+A streamed `Q4_K`/`Q6_K` model now decodes on `gemv.kq_warp`, not the int8 GEMV
+("give streamed weights the fp32 GEMVs", 2026-12-23). On the MX550 Qwen3-1.7B
+Q4_K_M with every block held (`INFR_CACHE=1g`) went from 66.2 to 64.7 t/s at
+`tg128@d0`, accepted for the accuracy, and did not lose at `tg64@d4096`
+(`docs/perf/devices/mx550.md`). Open, for the speed round: the same A/B at depth
+16384 and 32768, where the card has room, and where the 2% comes from.
+
+### B-MOE-BM32-CROSSOVER — `moe_mmq.bm32_max_avg_rows` needs its crossover measured again (2026-12-23)
+
+The benches that placed the crossover between the 32- and 64-row expert tiles
+(`moe_expert_grid_bound_bench`, `moe_expert_row_tile_bench_real_skew` in
+`crates/infr-vulkan/tests/gemm_bench.rs`) passed the row width as the stride
+between experts, so experts shared weights and a small, cached bank was read.
+They pass the real stride now. Real model runs still support the small tile at
+about 16 rows an expert (`docs/kernel-tuning.md`). Open: run both benches on the
+RX 7900 XTX and an integrated GPU, compare the tiles between 16 and 32 rows, and
+move the default of 24 if they say so.
+
+### B-VULKAN-BLOCK-ALIGN-DEBUG-ONLY — some GEMV and GEMM entries check block alignment in debug only (2026-12-23)
+
+`debug_assert`s on `in_f`, `w_base` and, for one, the weight address guard the
+Q2_0 warp entries (`recorder/linear_mmv.rs`), the `kq_fma` and `kq_warp` entries
+and `linear_f32_mo_at` (`recorder/linear.rs`), and `kq_fma_slices_at`
+(`recorder/matmul.rs`). By reading, a violation in release reads the wrong
+blocks or drops the end of a row, silently. The adapter's predicates check the
+same conditions first, so no route is known to break one. To do: make them
+release checks like `assert_native_k`, each with a test that goes red.
+
 ## Whole-codebase correctness review 2026-08-30
 
 ### Decision — a deadline that fires during prefill returns HTTP 500

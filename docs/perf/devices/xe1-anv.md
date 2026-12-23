@@ -178,6 +178,27 @@ under "Dated sweeps and A/Bs", not the summary table.
 
 ## Dated sweeps and A/Bs
 
+### 2026-12-23: streamed K-quant decode on the fp32 GEMVs
+
+- **Setup:** 2026-12-23, release builds of the refactor branch without and with
+  "give streamed weights the fp32 GEMVs" (streamed `Q4_K` and `Q6_K` weights
+  take `gemv.kq_warp` and `gemv.kq_fma`, as resident ones do; before, the int8
+  GEMV), `cmp` verified distinct, `Vulkan0` (Intel RPL-U iGPU), Mesa ANV 26.3.1;
+  unsloth `Qwen3-1.7B-Q4_K_M.gguf`, f16 KV, default `llama-bench` workload;
+  `INFR_DEV=Vulkan0 INFR_CACHE=<cache> infr bench <model> -p 0 -n N -d D -r 3 --ctx 8192`;
+  a `500m` cache evicts and re-uploads, `1g` holds every block; order
+  `old new new old` per cell, 2 runs per arm, under `gatr perf`, 1-minute load
+  `0.86` at the start of the sweep of both cards, `0.49` at the end; no
+  llama.cpp involved.
+
+| Model        | Quant  | Cache  | Cell         | old runs t/s | new runs t/s |
+| ------------ | ------ | ------ | ------------ | ------------ | ------------ |
+| `Qwen3-1.7B` | Q4_K_M | `500m` | `tg32@d0`    | 4.4 / 4.4    | 4.4 / 4.4    |
+| `Qwen3-1.7B` | Q4_K_M | `1g`   | `tg128@d0`   | 12.1 / 12.1  | 12.1 / 12.1  |
+| `Qwen3-1.7B` | Q4_K_M | `1g`   | `tg64@d4096` | 9.3 / 9.3    | 9.3 / 9.3    |
+
+**Verdict:** no difference in any cell.
+
 ### 2026-12-21: `mmv_mrow.untiled_int8` `false` against `true`
 
 - **Setup:** 2026-12-21, 04:21:35 to 06:22:00 +08:00 (both cards, `Vulkan0`

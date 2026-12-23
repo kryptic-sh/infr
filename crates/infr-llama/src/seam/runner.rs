@@ -6,9 +6,10 @@
 //! This file settles what one call runs with, sets up the session and holds the graph builder. Its
 //! modules: `session_start` (where a turn starts in its slot), `weight_order` (the weight upload
 //! and the handles declared over it), `attention`, `deltanet`, `shortconv`, `mla` and `dsv4` (each
-//! mixer's ops), `prefill` (the batched prefill) and `decode` (the decode loop around it).
-use super::routing::{emit_route, RouteAsk, RouteHandles};
-use super::weights::{FfnW, HcTriple, MixerW, MoeSharedW, SeamKv, SeamWeights, SessionStable};
+//! mixer's ops), `ffn` (a layer's FFN), `verify` and `denoise` (the two one-forward calls),
+//! `prefill` (the batched prefill) and `decode` (the decode loop around it).
+use super::routing::{RouteAsk, RouteHandles};
+use super::weights::{HcTriple, MixerW, SeamKv, SeamWeights, SessionStable};
 use super::BindWeight;
 use super::ForwardJob;
 use crate::hadamard::Site;
@@ -20,6 +21,7 @@ use decode::{drive, Drive};
 use deltanet::{emit_deltanet, DeltaScratch};
 use denoise::{denoise_forward, DenoiseCtx};
 use dsv4::{emit_dsv4, Dsv4Scratch};
+use ffn::{emit_ffn, FfnCtx};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, DeviceMemory};
 use infr_core::graph::{Activation, AttnMask, Graph, HyperGates, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
@@ -36,6 +38,7 @@ mod decode;
 mod deltanet;
 mod denoise;
 mod dsv4;
+mod ffn;
 mod mla;
 mod prefill;
 mod session_start;
@@ -2707,454 +2710,27 @@ pub(crate) fn generate_dense_backend_bound(
                     eps,
                 });
             }
-            // Prism `prism.hadamard`: the FFN's folded projections read their inputs transformed.
-            let ffn_x = match &hadamard {
-                Some(h) if hfold(Site::FfnIn) => h.forward(&mut g, hn, batch, ne),
-                _ => hn,
+            let ffn = FfnCtx {
+                lw,
+                nff_l,
+                act,
+                hidden,
+                gubuf,
+                gbuf,
+                ubuf,
+                actbuf,
+                d_out,
+                router_tmp,
+                moe_in,
+                moe_out,
+                shexp_gate,
+                router_ones,
+                tok_ids,
+                route_ask,
+                clamp_exp,
+                clamp_shexp,
             };
-            let down_x = |g: &mut Graph| match &hadamard {
-                Some(h) if hfold(Site::FfnDown) => h.forward(g, actbuf, batch, nff_l),
-                _ => actbuf,
-            };
-            match lw.ffn {
-                FfnW::DenseFused { wgu, wdown } => {
-                    g.push(Op::Linear {
-                        x: ffn_x,
-                        weight: wgu,
-                        dst: gubuf,
-                        m: batch as u32,
-                        in_f: ne as u32,
-                        out_f: (2 * nff_l) as u32,
-                        w_off: 0,
-                    });
-                    g.push(Op::GatedActFused {
-                        gu: gubuf,
-                        dst: actbuf,
-                        rows: batch as u32,
-                        nff: nff_l as u32,
-                        act,
-                        swiglu_clamp: None,
-                    });
-                    // bitnet SubLN: RMSNorm the FFN intermediate (`actbuf`, width `nff_l`) BEFORE
-                    // the down projection — matches llama.cpp `build_bitnet`'s `ffn_sub_norm`.
-                    if let Some(fsn) = lw.ffn_sub_norm {
-                        g.push(Op::RmsNorm {
-                            x: actbuf,
-                            weight: fsn,
-                            dst: actbuf,
-                            rows: batch as u32,
-                            dim: nff_l as u32,
-                            eps,
-                        });
-                    }
-                    let down_in = down_x(&mut g);
-                    g.push(Op::Linear {
-                        x: down_in,
-                        weight: wdown,
-                        dst: sub,
-                        m: batch as u32,
-                        in_f: nff_l as u32,
-                        out_f: ne as u32,
-                        w_off: 0,
-                    });
-                }
-                FfnW::Dense { wgate, wup, wdown } => {
-                    lin(&mut g, ffn_x, wgate, gbuf, batch, ne, nff_l);
-                    lin(&mut g, ffn_x, wup, ubuf, batch, ne, nff_l);
-                    g.push(Op::GatedAct {
-                        gate: gbuf,
-                        up: ubuf,
-                        dst: actbuf,
-                        rows: batch as u32,
-                        nff: nff_l as u32,
-                        act,
-                        up_off: 0,
-                        up_stride: 0,
-                        gate_stride: 0,
-                        gate_block_width: 0,
-                        swiglu_clamp: None,
-                    });
-                    // bitnet SubLN: RMSNorm the FFN intermediate BEFORE the down projection (see the
-                    // `FfnW::DenseFused` arm above; same `ffn_sub_norm` from llama.cpp `build_bitnet`).
-                    if let Some(fsn) = lw.ffn_sub_norm {
-                        g.push(Op::RmsNorm {
-                            x: actbuf,
-                            weight: fsn,
-                            dst: actbuf,
-                            rows: batch as u32,
-                            dim: nff_l as u32,
-                            eps,
-                        });
-                    }
-                    let down_in = down_x(&mut g);
-                    lin(&mut g, down_in, wdown, sub, batch, nff_l, ne);
-                }
-                FfnW::Moe {
-                    router,
-                    gate_exps,
-                    up_exps,
-                    down_exps,
-                    exp_probs_b,
-                    tid2eid,
-                    shexp,
-                } => {
-                    let mc = c.moe.expect("moe layer without MoeConfig");
-                    // With a shared expert, the routed branch lands in `moe_out` and
-                    // `Op::MoeSharedExpertAdd` combines it into `sub` below; with none (qwen3moe)
-                    // it writes `sub` directly, unchanged from before this arm grew a `shexp` field.
-                    let moe_dst = if shexp.is_some() { moe_out } else { sub };
-                    // DeepSeek V4 hash routing: this layer's experts are the token's row of
-                    // `ffn_gate_tid2eid`, not the router's top-k. `Op::GatherI32` reads that row
-                    // out of the I32 table by TOKEN ID — llama.cpp's
-                    // `ggml_get_rows(layer.ffn_gate_tid2eid, inp_tokens)` — into the
-                    // `[batch, n_used]` selection `Op::MoeFfn::expert_ids` consumes. `exp_probs_b`
-                    // is `None` on such a layer by construction (the file carries one tensor or the
-                    // other), which is also what the op requires: a bias only ranks a selection
-                    // nothing is ranking here.
-                    let expert_ids = tid2eid.map(|table| {
-                        let ids = tok_ids.expect(
-                            "a hash-routed layer declares the token-id input (hash_gather)",
-                        );
-                        let sel = g.internal(TensorDesc::new(vec![batch, mc.n_used], DType::I32));
-                        g.push(Op::GatherI32 {
-                            ids,
-                            table,
-                            dst: sel,
-                            rows: batch as u32,
-                            ne: mc.n_used as u32,
-                        });
-                        sel
-                    });
-                    // The teacher-forced harness (`RouteTap`): read the router's own selection
-                    // back and, on a forced run, take the reference's in its place. A selection
-                    // that is supplied leaves the bias and the groups nothing to rank, which is
-                    // also what the op requires then.
-                    let forced = match (route_ask, expert_ids) {
-                        (Some(ask), None) => emit_route(
-                            &mut g,
-                            ask,
-                            &mut route_h,
-                            l,
-                            batch,
-                            ne,
-                            &mc,
-                            hn,
-                            router,
-                            exp_probs_b,
-                        ),
-                        _ => None,
-                    };
-                    let (expert_ids, exp_probs_b, groups) = match forced {
-                        Some(ids) => (Some(ids), None, (0, 0)),
-                        None => (
-                            expert_ids,
-                            exp_probs_b,
-                            (mc.n_expert_groups, mc.n_expert_groups_used),
-                        ),
-                    };
-                    g.push(Op::MoeFfn {
-                        x: hn,
-                        router_x: hn, // qwen3moe/qwen35moe: router reads the SAME normed input as the experts
-                        router,
-                        gate_exps,
-                        up_exps,
-                        down_exps,
-                        down_scale: None,
-                        fused_gate_up: false,
-                        dst: moe_dst,
-                        ne: ne as u32,
-                        n_expert: mc.n_expert as u32,
-                        n_used: mc.n_used as u32,
-                        n_ff_exp: mc.n_ff_exp as u32,
-                        scale: mc.scale,
-                        act, // qwen3moe/qwen35moe/llama4: SwiGLU (act == Silu)
-                        gating: mc.gating,
-                        norm_w: mc.norm_w,
-                        weight_before: mc.weight_before,
-                        ep_band: None, // set per-rank by ExpertParallelBackend's lowering
-                        exp_probs_b,
-                        n_expert_groups: groups.0,
-                        n_expert_groups_used: groups.1,
-                        swiglu_clamp: clamp_exp,
-                        // `Some` on a DeepSeek V4 hash-routed layer (see the gather above) and on
-                        // a teacher-forced run's supplied selection; `None` everywhere else, which
-                        // is the router's own top-k.
-                        expert_ids,
-                    });
-                    if let Some(MoeSharedW {
-                        gate_inp,
-                        wgate,
-                        wup,
-                        wdown,
-                    }) = shexp
-                    {
-                        // Shared expert (qwen35moe / llama4): a dense SwiGLU FFN on the SAME input
-                        // (`hn`) as the routed bank, summed with the routed output. Width is
-                        // `shexp_ff` — NOT `nff_l` (llama4's dense `feed_forward_length` is WIDER
-                        // than a shared expert; qwen35moe's `nff_l` happens to equal `shexp_ff`).
-                        // `fuse_gu` is always false here (no dense `ffn_gate.weight` to fuse), so
-                        // `gbuf`/`ubuf`/`actbuf` are the plain scratch (sized to `n_ff >= shexp_ff`),
-                        // exactly like `FfnW::Dense` above.
-                        let sff = c.shexp_ff as u32;
-                        // qwen35moe only: per-token sigmoid gate logit (`Op::Linear` out_f=1).
-                        // llama4's shared expert has no gate — it's summed in plain (`Op::Add`).
-                        if let Some(gi) = gate_inp {
-                            g.push(Op::Linear {
-                                x: hn,
-                                weight: gi,
-                                dst: shexp_gate,
-                                m: batch as u32,
-                                in_f: ne as u32,
-                                out_f: 1,
-                                w_off: 0,
-                            });
-                        }
-                        g.push(Op::Linear {
-                            x: hn,
-                            weight: wgate,
-                            dst: gbuf,
-                            m: batch as u32,
-                            in_f: ne as u32,
-                            out_f: sff,
-                            w_off: 0,
-                        });
-                        g.push(Op::Linear {
-                            x: hn,
-                            weight: wup,
-                            dst: ubuf,
-                            m: batch as u32,
-                            in_f: ne as u32,
-                            out_f: sff,
-                            w_off: 0,
-                        });
-                        g.push(Op::GatedAct {
-                            gate: gbuf,
-                            up: ubuf,
-                            dst: actbuf,
-                            rows: batch as u32,
-                            nff: sff,
-                            act,
-                            up_off: 0,
-                            up_stride: 0,
-                            gate_stride: 0,
-                            gate_block_width: 0,
-                            swiglu_clamp: clamp_shexp,
-                        });
-                        g.push(Op::Linear {
-                            x: actbuf,
-                            weight: wdown,
-                            dst: d_out,
-                            m: batch as u32,
-                            in_f: sff,
-                            out_f: ne as u32,
-                            w_off: 0,
-                        });
-                        if gate_inp.is_some() {
-                            // qwen35moe: `moe_out + sigmoid(gate) · shexp`.
-                            g.push(Op::MoeSharedExpertAdd {
-                                moe: moe_out,
-                                shexp: d_out,
-                                gate: shexp_gate,
-                                dst: sub,
-                                rows: batch as u32,
-                                n: ne as u32,
-                            });
-                        } else {
-                            // llama4: `moe_out + shexp` (plain sum, no gate).
-                            g.push(Op::Add {
-                                a: moe_out,
-                                b: d_out,
-                                dst: sub,
-                                n: (batch * ne) as u32,
-                            });
-                        }
-                    }
-                }
-                FfnW::DiffusionMoe {
-                    d_gate,
-                    d_up,
-                    fused_gu,
-                    d_down,
-                    d_post_norm,
-                    m_pre_norm,
-                    router,
-                    router_scale,
-                    gate_up_exps,
-                    down_exps,
-                    down_scale,
-                    m_post_norm,
-                } => {
-                    let mc = c.moe.expect("diffusion-gemma layer without MoeConfig");
-                    // Dense branch (the "shared expert"): GELU-par gate/up/down on `hn` (already
-                    // ffn_norm(attn_out) from above), then its own post-norm. `act` is Gelu here —
-                    // gemma implies it (see the `act` computation above). `fused_gu`: one wide
-                    // [ne -> 2*nff] GEMM + `GatedActFused` instead of two n_ff=2112 GEMMs that
-                    // clear no warp-tile gate on their own (see `fuse_gu`'s definition comment).
-                    if fused_gu {
-                        g.push(Op::Linear {
-                            x: hn,
-                            weight: d_gate,
-                            dst: gubuf,
-                            m: batch as u32,
-                            in_f: ne as u32,
-                            out_f: (2 * nff_l) as u32,
-                            w_off: 0,
-                        });
-                        g.push(Op::GatedActFused {
-                            gu: gubuf,
-                            dst: actbuf,
-                            rows: batch as u32,
-                            nff: nff_l as u32,
-                            act,
-                            swiglu_clamp: None,
-                        });
-                    } else {
-                        g.push(Op::Linear {
-                            x: hn,
-                            weight: d_gate,
-                            dst: gbuf,
-                            m: batch as u32,
-                            in_f: ne as u32,
-                            out_f: nff_l as u32,
-                            w_off: 0,
-                        });
-                        g.push(Op::Linear {
-                            x: hn,
-                            weight: d_up,
-                            dst: ubuf,
-                            m: batch as u32,
-                            in_f: ne as u32,
-                            out_f: nff_l as u32,
-                            w_off: 0,
-                        });
-                        g.push(Op::GatedAct {
-                            gate: gbuf,
-                            up: ubuf,
-                            dst: actbuf,
-                            rows: batch as u32,
-                            nff: nff_l as u32,
-                            act,
-                            up_off: 0,
-                            up_stride: 0,
-                            gate_stride: 0,
-                            gate_block_width: 0,
-                            swiglu_clamp: None,
-                        });
-                    }
-                    g.push(Op::Linear {
-                        x: actbuf,
-                        weight: d_down,
-                        dst: d_out,
-                        m: batch as u32,
-                        in_f: nff_l as u32,
-                        out_f: ne as u32,
-                        w_off: 0,
-                    });
-                    g.push(Op::RmsNorm {
-                        x: d_out,
-                        weight: d_post_norm,
-                        dst: d_out,
-                        rows: batch as u32,
-                        dim: ne as u32,
-                        eps,
-                    });
-                    // Router's OWN input: rmsnorm_noscale(attn_out) · 1/√ne · ffn_gate_inp.scale —
-                    // reads the UNNORMED post-attention residual `hidden`, NOT `hn` (neither FFN
-                    // branch's normed input). `router_ones` is the weightless full-width RMSNorm
-                    // (see its upload next to `v_ones`).
-                    let ones = router_ones.expect("diffusion-gemma layer without router_ones");
-                    g.push(Op::RmsNorm {
-                        x: hidden,
-                        weight: ones,
-                        dst: router_tmp,
-                        rows: batch as u32,
-                        dim: ne as u32,
-                        eps,
-                    });
-                    g.push(Op::Scale {
-                        x: router_tmp,
-                        dst: router_tmp,
-                        s: 1.0 / (ne as f32).sqrt(),
-                        n: (batch * ne) as u32,
-                    });
-                    g.push(Op::MulVec {
-                        x: router_tmp,
-                        vec: router_scale,
-                        dst: router_tmp,
-                        rows: batch as u32,
-                        n: ne as u32,
-                    });
-                    // MoE branch input: pre_ffw_norm_2(attn_out) — also reads `hidden`, a THIRD
-                    // independent normalization of the same residual.
-                    g.push(Op::RmsNorm {
-                        x: hidden,
-                        weight: m_pre_norm,
-                        dst: moe_in,
-                        rows: batch as u32,
-                        dim: ne as u32,
-                        eps,
-                    });
-                    // The router's own top-k, unless a teacher-forced run supplies the selection
-                    // (`RouteTap`).
-                    let forced = route_ask.and_then(|ask| {
-                        emit_route(
-                            &mut g,
-                            ask,
-                            &mut route_h,
-                            l,
-                            batch,
-                            ne,
-                            &mc,
-                            router_tmp,
-                            router,
-                            None,
-                        )
-                    });
-                    g.push(Op::MoeFfn {
-                        x: moe_in,
-                        router_x: router_tmp,
-                        router,
-                        gate_exps: gate_up_exps,
-                        up_exps: gate_up_exps, // fused: same handle as gate_exps, never read
-                        down_exps,
-                        down_scale: Some(down_scale),
-                        fused_gate_up: true,
-                        dst: moe_out,
-                        ne: ne as u32,
-                        n_expert: mc.n_expert as u32,
-                        n_used: mc.n_used as u32,
-                        n_ff_exp: mc.n_ff_exp as u32,
-                        scale: mc.scale,
-                        act,
-                        gating: mc.gating,
-                        norm_w: mc.norm_w,
-                        weight_before: mc.weight_before,
-                        ep_band: None, // diffusion-gemma is not an EP arch (Vulkan single-device)
-                        exp_probs_b: None,
-                        n_expert_groups: 0,
-                        n_expert_groups_used: 0,
-                        swiglu_clamp: None,
-                        expert_ids: forced,
-                    });
-                    g.push(Op::RmsNorm {
-                        x: moe_out,
-                        weight: m_post_norm,
-                        dst: moe_out,
-                        rows: batch as u32,
-                        dim: ne as u32,
-                        eps,
-                    });
-                    // out = post_ffw_norm(dense + moe) + attn_out — the sum lands in `sub`; the
-                    // shared `post_ffw_norm` (`lw.post_ffw`, generic below) and residual add are
-                    // the SAME code every gemma layer already runs.
-                    g.push(Op::Add {
-                        a: d_out,
-                        b: moe_out,
-                        dst: sub,
-                        n: (batch * ne) as u32,
-                    });
-                }
-            }
+            emit_ffn(&mut g, &cx, &ffn, &lin, &mut route_h);
             if let Some(pf) = lw.post_ffw {
                 g.push(Op::RmsNorm {
                     x: sub,

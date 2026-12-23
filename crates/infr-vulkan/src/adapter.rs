@@ -25,6 +25,7 @@ mod exl3_linear;
 mod linear_route;
 mod lower;
 mod paged_moe;
+mod paged_stream;
 mod replay;
 #[cfg(test)]
 #[path = "adapter/adapter_tests/mod.rs"]
@@ -47,6 +48,7 @@ use lower::norm_rope::QK_NORM_ROPE_MAX_HD;
 #[cfg(test)]
 use lower::recurrent::{DN_MAX_KD, DN_PREP_KSTEP};
 use paged_moe::*;
+use paged_stream::*;
 use replay::*;
 
 /// Vulkan-specific compiled plan. Carries the cloned graph (like the old `GraphPlan`) plus, for an

@@ -1836,8 +1836,8 @@ Measured with `INFR_TOL_REFCACHE=on` under Mesa RADV `26.3.1-arch1.3` on
 (`bonsai-1.7b-q1_0`, `exl3-qwen3-0.6b-3.0bpw`, `gemma3-1b`, `qwen3-0.6b`,
 `qwen3-1.7b`, `synthetic-f16`, `synthetic-f32`, `synthetic-moe`), using S7's
 `SHADOW_KL_MULTIPLE = 2.5` and `SHADOW_FLOORS`
-(`crates/infr-llama/src/tolerance/shadow.rs`). Every clean unmixed float run
-(`F32` and `F16-operand`) passed on both GPUs (including `qwen3-0.6b`
+(`crates/infr-llama/src/tolerance/shadow/bounds.rs`). Every clean unmixed float
+run (`F32` and `F16-operand`) passed on both GPUs (including `qwen3-0.6b`
 `gpu-float-ub32` prompt 2 on `Vulkan0`, which still misses today's `TABLE` row
 under `B-TOL-QWEN3-UB32-XTX` at `8.7249e-5 > 8.5e-5` but passes S7 cleanly at
 `kl_max = 3.545e-5` vs `bound = 1.026e-4`). Unmixed `qwen3-1.7b` `Int8` (`gpu`,

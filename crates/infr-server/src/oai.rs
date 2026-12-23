@@ -22,12 +22,14 @@ pub struct ChatMessageDto {
 // Response DTOs — /v1/models
 // ---------------------------------------------------------------------------
 
+/// The body of `GET /v1/models`.
 #[derive(Debug, Serialize)]
 pub struct ModelsResponse {
     pub object: &'static str,
     pub data: Vec<ModelCard>,
 }
 
+/// One hosted model in a [`ModelsResponse`].
 #[derive(Debug, Serialize)]
 pub struct ModelCard {
     pub id: String,
@@ -39,6 +41,7 @@ pub struct ModelCard {
 // Response DTOs — /v1/chat/completions  (non-streaming)
 // ---------------------------------------------------------------------------
 
+/// A non-streaming `/v1/chat/completions` reply.
 #[derive(Debug, Serialize)]
 pub struct ChatCompletionResponse {
     pub id: String,
@@ -49,6 +52,7 @@ pub struct ChatCompletionResponse {
     pub usage: UsageInfo,
 }
 
+/// The one choice of a [`ChatCompletionResponse`].
 #[derive(Debug, Serialize)]
 pub struct CompletionChoice {
     pub index: u32,
@@ -58,6 +62,7 @@ pub struct CompletionChoice {
     pub finish_reason: String,
 }
 
+/// The reply's message.
 #[derive(Debug, Serialize)]
 pub struct AssistantMessage {
     pub role: &'static str,
@@ -78,12 +83,14 @@ pub struct OAIToolCall {
     pub function: OAIFunction,
 }
 
+/// The function a tool call names, with its arguments as a JSON string.
 #[derive(Debug, Clone, Serialize)]
 pub struct OAIFunction {
     pub name: String,
     pub arguments: String,
 }
 
+/// OpenAI's `usage` block: the request's token counts.
 #[derive(Debug, Serialize)]
 pub struct UsageInfo {
     pub prompt_tokens: u32,
@@ -92,6 +99,7 @@ pub struct UsageInfo {
     pub prompt_tokens_details: PromptTokensDetails,
 }
 
+/// How much of the prompt was served from a KV prefix cache.
 #[derive(Debug, Serialize)]
 pub struct PromptTokensDetails {
     pub cached_tokens: u32,
@@ -118,6 +126,7 @@ impl UsageInfo {
 // Response DTOs — /v1/chat/completions  (streaming chunks)
 // ---------------------------------------------------------------------------
 
+/// One `chat.completion.chunk` of a streamed reply.
 #[derive(Debug, Serialize)]
 pub struct ChatCompletionChunk {
     pub id: String,
@@ -130,6 +139,7 @@ pub struct ChatCompletionChunk {
     pub usage: Option<UsageInfo>,
 }
 
+/// The one choice of a [`ChatCompletionChunk`].
 #[derive(Debug, Serialize)]
 pub struct ChunkChoice {
     pub index: u32,

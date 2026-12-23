@@ -188,6 +188,7 @@ impl ResponseFormat {
 /// object. `null` deserializes as an absent field.
 #[derive(Debug, Clone)]
 pub enum LogitBiasArg {
+    /// The object's entries in order, a repeated key kept.
     Entries(Vec<(String, serde_json::Value)>),
     /// Not an object; the JSON type it was, for the `400`.
     NotAnObject(&'static str),

@@ -19,6 +19,7 @@ pub enum Finish {
 }
 
 impl Finish {
+    /// The spelling `finish_reason` carries on the wire.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Stop => "stop",

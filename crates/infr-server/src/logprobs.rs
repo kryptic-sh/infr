@@ -26,6 +26,7 @@ pub struct ChatTokenLogprob {
     pub top_logprobs: Vec<ChatTokenLogprobAlt>,
 }
 
+/// One alternative in [`ChatTokenLogprob::top_logprobs`].
 #[derive(Debug, Clone, Serialize)]
 pub struct ChatTokenLogprobAlt {
     pub id: u32,
@@ -100,6 +101,7 @@ pub struct TokenText {
 }
 
 impl LogprobStops {
+    /// Cuts at any of `stops`; empty strings are ignored.
     pub fn new(stops: Vec<String>) -> Self {
         Self {
             stops: StopMatcher::new(stops),

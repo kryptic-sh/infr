@@ -26,6 +26,7 @@ pub struct StopMatcher {
 }
 
 impl StopMatcher {
+    /// Matches any of `stops`; empty strings are ignored.
     pub fn new(stops: Vec<String>) -> Self {
         Self {
             stops: stops.into_iter().filter(|s| !s.is_empty()).collect(),
@@ -34,6 +35,7 @@ impl StopMatcher {
         }
     }
 
+    /// Is there any stop sequence to match?
     pub fn is_active(&self) -> bool {
         !self.stops.is_empty()
     }

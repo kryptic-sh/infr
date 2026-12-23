@@ -28,7 +28,7 @@ mod paged_moe;
 mod paged_stream;
 mod replay;
 #[cfg(test)]
-#[path = "adapter/adapter_tests/mod.rs"]
+#[path = "adapter/adapter_tests.rs"]
 mod tests;
 
 use choose::*;

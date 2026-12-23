@@ -66,7 +66,7 @@ mod sample;
 mod stamps;
 mod submit;
 #[cfg(test)]
-#[path = "recorder/recorder_tests/mod.rs"]
+#[path = "recorder/recorder_tests.rs"]
 mod tests;
 mod work_cut;
 use work_cut::{account_work, WatchStamps};

@@ -4,18 +4,32 @@
 use super::*;
 use infr_core::{backend::BufferUsage, Backend};
 
+// A file a `#[path]` loads looks for its modules beside itself, so each names its own.
+#[path = "recorder_tests/attention_flash.rs"]
 mod attention_flash;
+#[path = "recorder_tests/attention_kv.rs"]
 mod attention_kv;
+#[path = "recorder_tests/attention_nc_fa.rs"]
 mod attention_nc_fa;
+#[path = "recorder_tests/attention_nonfa.rs"]
 mod attention_nonfa;
+#[path = "recorder_tests/attention_split_kv.rs"]
 mod attention_split_kv;
+#[path = "recorder_tests/embed.rs"]
 mod embed;
+#[path = "recorder_tests/grids.rs"]
 mod grids;
+#[path = "recorder_tests/linear.rs"]
 mod linear;
+#[path = "recorder_tests/matmul.rs"]
 mod matmul;
+#[path = "recorder_tests/mla.rs"]
 mod mla;
+#[path = "recorder_tests/moe.rs"]
 mod moe;
+#[path = "recorder_tests/norm_rope.rs"]
 mod norm_rope;
+#[path = "recorder_tests/shader_consts.rs"]
 mod shader_consts;
 
 thread_local! {

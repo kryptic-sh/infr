@@ -493,6 +493,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   being encoded, which can abort the process.
 - **Metal returns an error for a strided `QkNorm`, `Rope` or `DeltaNet` input
   and for a softmax scale buffer**, which no Metal kernel reads; they panicked.
+- **A chained Metal decode no longer replays another graph's recorded tape**
+  when two threads share one backend.
 - **`infr pull` names a bad shard index once.** A refused
   `model.safetensors.index.json` was reported as its path followed by its file
   name again.

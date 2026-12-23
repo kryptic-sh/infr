@@ -494,8 +494,13 @@ impl MetalBackend {
             return Ok(Some(ids));
         }
         let advance = self.pipelines.get("advance_position_i32")?;
+        // Compared again under the lock that is held while the tape runs: another thread's
+        // `execute` or `compile` on this backend may have replaced or dropped it since.
         let guard = self.replay.lock().unwrap();
-        let tape = guard.as_ref().expect("chain checked recorded tape");
+        let Some(tape) = guard.as_ref().filter(|t| t.fp == fp) else {
+            // A decline is only free before a step has run (see above).
+            return Ok((!ids.is_empty()).then_some(ids));
+        };
         objc::rc::autoreleasepool(|| {
             let cb = self.queue.new_command_buffer();
             for i in 0..remaining {

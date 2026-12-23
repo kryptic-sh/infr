@@ -1319,7 +1319,7 @@ fn an_excluded_file_adds_behaviour_only_to_types_it_declares() {
 /// names (`test_only`; nothing in another crate), and fails when a production line of one holds
 /// an excluded module's name as a whole identifier, anywhere on the line outside a comment: a
 /// path, a grouped or multi-line import, a `mod`, a field, a variable.
-/// The files that judge runs (`tolerance/mod.rs`, `shadow.rs`, `shadow/verdict.rs` and those of
+/// The files that judge runs (`tolerance.rs`, `shadow.rs`, `shadow/verdict.rs` and those of
 /// `gate/`) pin every line that does, verbatim. So a new use from the oracle, the seam, the graph
 /// or any other file goes red, and so does a new line in a pinned file, until someone reads it and
 /// either moves the module back into the hash or updates the pin. Within a file read, only line
@@ -1360,7 +1360,7 @@ fn nothing_on_the_reference_path_names_an_excluded_module() {
             ],
         ),
         (
-            "tolerance/mod.rs",
+            "tolerance.rs",
             &["pub mod known_defects;", "pub mod order_floor;"],
         ),
         (

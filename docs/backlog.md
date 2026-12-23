@@ -9224,12 +9224,11 @@ seam has landed without touching it, so the analysis is recorded here.
 
 The `#[cfg(target_os = "macos")]` sites — most of the remaining ones in the tree
 — do not mean "spell this differently here". They mean "the Metal backend exists
-here": conditional re-exports in `infr-llama/src/chat/mod.rs`, a
-`metal_chat_model` constructor, and errors like `chat/cpu.rs`'s _"the Metal
-backend is only available on macOS"_. The consequence is that on a Mac the
-"Metal unavailable" path cannot be compiled at all, and everywhere else the
-"available" path cannot — each arm is built by exactly one runner and neither by
-both.
+here": conditional re-exports in `infr-llama/src/chat.rs`, a `metal_chat_model`
+constructor, and errors like `chat/cpu.rs`'s _"the Metal backend is only
+available on macOS"_. The consequence is that on a Mac the "Metal unavailable"
+path cannot be compiled at all, and everywhere else the "available" path cannot
+— each arm is built by exactly one runner and neither by both.
 
 Two facts settle the design, both verified by experiment rather than recalled:
 

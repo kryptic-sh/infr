@@ -5327,9 +5327,9 @@ holds an excluded module's name as a whole identifier, in a path, a grouped or
 multi-line import, a field or a variable. Only a `#[cfg(test)]` module
 (`mod name { .. }` at column 0, or `mod name;`) is skipped; a `#[cfg(test)]` on
 one item, and code after a test module, is read. The files that judge runs
-(`tolerance/mod.rs`, `shadow.rs`, `shadow/verdict.rs` and those of `gate/`) pin
-each such line verbatim, as a multiset. The guard cannot tell a verdict use from
-a reference use of an item already imported, nor see a glob or `pub use`
+(`tolerance.rs`, `shadow.rs`, `shadow/verdict.rs` and those of `gate/`) pin each
+such line verbatim, as a multiset. The guard cannot tell a verdict use from a
+reference use of an item already imported, nor see a glob or `pub use`
 re-export, a child module that takes an item through its parent's private `use`,
 a name a macro builds by token pasting, or another crate's use; it does not
 recognise block comments, raw strings or strings spanning lines. The reference

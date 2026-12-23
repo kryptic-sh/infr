@@ -189,5 +189,5 @@ pub fn argmax(row: &[f32]) -> u32 {
 }
 
 #[cfg(test)]
-#[path = "gate_tests.rs"]
+#[path = "gate/gate_tests.rs"]
 mod tests;

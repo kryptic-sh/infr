@@ -181,8 +181,8 @@ order is in `infr_hub::Store::discover` (`crates/infr-hub/src/store.rs`).
 `--dev` infr binds the first **discrete** GPU; on a desktop with an APU that is
 the add-in card, not the integrated graphics. On macOS the Metal GPU is selected
 with `--dev metal` (or `INFR_DEV=metal`); the CLI accepts `VulkanN`, `metal` and
-`cpu` (`crates/infr-cli/src/main.rs`). To use the iGPU (Windows shown; on Linux
-and macOS set the variable with `export INFR_DEV=Vulkan1`):
+`cpu` (`crates/infr-cli/src/backend.rs`). To use the iGPU (Windows shown; on
+Linux and macOS set the variable with `export INFR_DEV=Vulkan1`):
 
 ```powershell
 infr devices

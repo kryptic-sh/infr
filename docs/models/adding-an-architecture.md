@@ -108,7 +108,8 @@ out of the GGUF. When they do:
   end-of-turn marker is not in it and not the GGUF's declared `eos_token_id`
   will ramble.
 - recommended sampling defaults go in the `arch_sampling` family table in
-  `crates/infr-cli/src/main.rs` (optional — it falls back to a generic triple).
+  `crates/infr-cli/src/sampling_defaults.rs` (optional — it falls back to a
+  generic triple).
 
 ## 7. Verify against the oracle
 

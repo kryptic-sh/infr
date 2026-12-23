@@ -164,8 +164,8 @@ is verified against. What is still missing:
 2. `infr-llama/src/config.rs`, the `match arch.as_str()` inside
    `Config::from_gguf` — **this is the load gate**; an unknown arch fails here
    and nowhere else.
-3. `infr-cli/src/main.rs`, `arch_sampling` — recommended sampling defaults
-   (optional; falls back to `(0.6, 20, 0.95)`).
+3. `infr-cli/src/sampling_defaults.rs`, `arch_sampling` — recommended sampling
+   defaults (optional; falls back to `(0.6, 20, 0.95)`).
 4. `infr-llama/src/tokenizer.rs`, the `match pre` — see below, this one is
    required for DeepSeek.
 

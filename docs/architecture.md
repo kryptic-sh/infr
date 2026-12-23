@@ -106,6 +106,24 @@ live in `crates/infr-core/src/graph/op.rs` (`Op`) and
 `crates/infr-core/src/backend.rs` (`Backend::compile` / `execute` /
 `execute_chain`) — read those, not a paraphrase.
 
+Considered around this seam and declined (2026-12-21):
+
+- **Moving serve's request handling out of the CLI crate** (`SeamGenerator`,
+  `run_prepared`, the forced-tool fallback, the constraint retry, the logprob
+  resolution, in `infr-cli/src/cmd/serve/`). In `infr-server` it would make the
+  server crate depend on `infr-llama` and the GPU crates, which its crate doc
+  rules out; in `infr-llama` it would make that crate depend on `infr-server`,
+  where `ChatGenerator` lives.
+- **Removing `OpDispatch` / `run_ops`** (`infr-core/src/exec.rs`), which has one
+  production implementation, Metal's. It costs little; its module doc says why
+  it is there.
+- **Moving `Backend`'s paging predicates into `DeviceMemory`.** It churns the
+  adapter and risks the decode replay, and enforces nothing new.
+- **DiffusionGemma's CPU and Metal sessions running `Op::EbSample`.** They
+  download the full logits for self-conditioning anyway, so the op would load
+  them into the executor again on every step. They reduce on the host with the
+  op's own row loop, `infr_cpu::eb_sample_rows`.
+
 ---
 
 ## Crate layout

@@ -4,8 +4,7 @@
 sit in files that should be broken up); what is left is below. The standing rule
 is `AGENTS.md`'s "File size"; this plan is the work for the files already past
 its limits. The owner put this work, with the accuracy and performance work,
-ahead of new model support (2026-12-21). Behaviour changes that some splits need
-first are plan 42's; "Build order and sequencing with plan 42" orders the two.
+ahead of new model support (2026-12-21).
 
 ## Why
 
@@ -212,7 +211,7 @@ Not scheduled.
 - `infr-vulkan/src/recorder.rs` (2,156 lines) and `infr-metal/src/exec.rs`
   (1,866) are still past the file-size limit; no seam is chosen yet.
 
-## Build order and sequencing with plan 42
+## Build order
 
 M16, M5, M8, M14, then M20 (after plan 39's S3). This plan is cleanup, behind
 the accuracy and speed work (owner, 2026-12-22).
@@ -220,7 +219,6 @@ the accuracy and speed work (owner, 2026-12-22).
 Constraints:
 
 - M16 before plan 41's S4 and plan 39's `check_cached` change.
-- M5 before R9, which edits the runner's denoise branch.
 - M20 after plan 39's S3.
 
 ## Left as they are

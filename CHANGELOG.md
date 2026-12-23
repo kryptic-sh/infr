@@ -97,9 +97,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   over a non-F32 weight as inconsistent with that weight's type, so the
   F32-stored exemption cannot be claimed over a quantized weight.
   `infr tune check --json` prints it as each inconsistent dispatch's `weight`.
+- **`infr_core::backend::Backend` no longer has the ten device-memory methods.**
+  They are on the new `DeviceMemory` trait, reached through a required
+  `Backend::memory() -> Option<&dyn DeviceMemory>`; a backend without device
+  memory returns `None`. `device_alloc_room` is now `alloc_room` and
+  `device_reclaimable` is `reclaimable`; `release_reclaimable`, `live_budget`,
+  `post_kv_reserve`, `activation_peak`, `kv_spill_armed`,
+  `set_kv_spill_reserve`, `moe_paged_layers` and `promote_paged_moe_layer` keep
+  their names. `alloc_room`, `reclaimable`, `post_kv_reserve` and
+  `activation_peak` return `u64` instead of `Option<u64>`, and no method has a
+  default.
+- **`infr_core::graph::Op` has a new variant, `EbSample`, and
+  `Backend::eb_sample_reduce` is removed.** The op is the per-row argmax,
+  entropy and draw that DiffusionGemma's denoise loop takes of its canvas
+  logits; every backend runs it through `compile` and `execute`.
 
 ### Changed
 
+- **Log targets follow the modules the code moved to.** A `tracing` target is
+  the module path, so a `RUST_LOG` filter naming a full path may need its new
+  one (`infr_server::stats`, `infr::cmd::serve`); a filter on a crate name
+  matches as before.
 - **On the wave64 path (a wave64-only device, or `kernels.vulkan.force_wave64`)
   the dense subgroup decode GEMV now runs natively at 64 lanes** instead of the
   `wave64.glsl` emulation; `gemv_sg.width=32` keeps the emulation. Its output

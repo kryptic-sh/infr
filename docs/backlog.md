@@ -3853,12 +3853,12 @@ kernels they cover are listed in plan 23's S5h row. Left:
 - **No case yet:** the paged expert GEMMs (`native_gemm_mmq_*_xpg*`), the float
   expert GEMVs (`native_id_*`, the small-m arm), `native_mmv_id_q4k`,
   `add_scaled_id` (a weighted MoE expert accumulate), the bucket sort
-  (`moe_bucket_*`), `moe_ep_band_remap`, `moe_sample`, `moe_shared_expert_add`,
-  the two-code and row-scale quantizers (`quant_q8_lo`, `quant_q8_row*`), and
-  the chunked and sequence-split DeltaNet kernels (`deltanet_chunked`,
-  `deltanet_prep`, `deltanet_gates*`, `deltanet_scan`, `deltanet_norm`,
-  `deltanet_seq`, `deltanet_strided`). `deltanet_prep` also declares no
-  precision (`B-PRECISION-UNDECLARED`).
+  (`moe_bucket_*`), `moe_ep_band_remap`, `moe_shared_expert_add`, the two-code
+  and row-scale quantizers (`quant_q8_lo`, `quant_q8_row*`), and the chunked and
+  sequence-split DeltaNet kernels (`deltanet_chunked`, `deltanet_prep`,
+  `deltanet_gates*`, `deltanet_scan`, `deltanet_norm`, `deltanet_seq`,
+  `deltanet_strided`). `deltanet_prep` also declares no precision
+  (`B-PRECISION-UNDECLARED`).
 - **The outlier inputs are invented.** The cases and the S10 measurements plant
   single activations of 100, 1500 and 10000 (`OUTLIER`, `OUTLIER_SWEEP` in
   `kernel_precision/moe/quantizers.rs`) at random lanes. Real massive
@@ -9998,11 +9998,10 @@ or is a mass migration out of proportion to the defect:
   subgroup reduce would be wrong on a 16-lane device without
   `requiredSubgroupSize = 32`) and the `l` reduce is only within-tolerance
   rather than byte-identical.
-- **`qk_norm_rope` vs `_interleaved`, `sample_topk` vs `moe_sample`** look
-  duplicated but differ in push-constant and binding layouts (`kcap` + the SWA
-  ring modulo; two-stage `PASS1` / `PASS2` / `CHAIN` with a buffer-sourced `u`
-  vs single-stage with `u` in the push constant). Folding them means reconciling
-  those structs and the `build/shaders/` compile list, for a DRY gain.
+- **`qk_norm_rope` vs `_interleaved`** look duplicated but differ in
+  push-constant and binding layouts (`kcap` + the SWA ring modulo). Folding them
+  means reconciling those structs and the `build/shaders/` compile list, for a
+  DRY gain.
 
 Re-read 2026-11-12: none is a clear pure win; each needs GPU byte-identity runs.
 The audit's `partial_cmp(..).unwrap()` theme is closed — the last production
@@ -12439,9 +12438,8 @@ shader bodies.
 Checked and found right: empty and all-`-inf` rows, a `-inf` token is never
 drawn while a finite one exists, the top-p `>=` comparison, request parameter
 ranges, and no sampler plan is cached across requests. Not read: MTP and
-Diffusion-Gemma sampling, `moe_sample.comp` and the argmax shaders, the
-recorder's sampling dispatch, CLI flag validation, and the tokenizer beyond the
-streaming detokenizer.
+Diffusion-Gemma sampling, the argmax shaders, the recorder's sampling dispatch,
+CLI flag validation, and the tokenizer beyond the streaming detokenizer.
 
 ### B196 — `linux-arm-check` runs `check`, not `clippy` (2026-11-16)
 
@@ -14334,9 +14332,8 @@ tier; `token_logprob` sums in f64 and clamps NaN or -inf; the GPU gate's
 selection, tie overflow and CDF match the host's order; all -inf or NaN rows
 neither panic nor return a NaN id.
 
-**Not read:** MTP sampling (`seam/model/spec.rs`), `moe_sample.comp`,
-`dg_eb_sample.comp`, `argmax_prob.comp`, `/v1/completions` beyond its field
-list.
+**Not read:** MTP sampling (`seam/model/spec.rs`), `dg_eb_sample.comp`,
+`argmax_prob.comp`, `/v1/completions` beyond its field list.
 
 ## Tokenization review 2026-12-07
 

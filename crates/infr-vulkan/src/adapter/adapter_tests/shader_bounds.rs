@@ -288,12 +288,6 @@ fn sample_kmax_matches_host() {
         "SAMPLE_KMAX",
         &["#define KMAX SAMPLE_KMAX", "shared float gval[KMAX];"],
     );
-    sized_by_the_generated_limit(
-        "moe_sample.comp",
-        include_str!("../../../shaders/moe_sample.comp"),
-        "SAMPLE_KMAX",
-        &["#define KMAX SAMPLE_KMAX", "shared float gval[KMAX];"],
-    );
 }
 
 /// The recorder limits no shader is built with: each is what these declarations hold.

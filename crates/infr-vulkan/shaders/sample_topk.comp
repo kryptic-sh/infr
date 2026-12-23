@@ -3,8 +3,8 @@
 // drawing from the same distribution as the host `sample_logits` (this shader's `exp` is not the
 // host's `math::exp`, so a `u` near a CDF boundary can land on a neighbouring token: a seed need
 // not reproduce the host's tokens). Two stages so the vocab scan
-// parallelizes across the GPU (the single-workgroup `moe_sample` re-reads all n logits 9 times on
-// 1 of 48 WGPs — fine for n = n_expert, ruinous for n = 262k; same lesson as argmax.comp):
+// parallelizes across the GPU (a single workgroup would re-read all n logits 9 times on 1 of 48
+// WGPs, which is ruinous for n = 262k; same lesson as argmax.comp):
 //   stage 1 (no define): 256 workgroups; each radix-selects the top-k of its contiguous slice and
 //     writes k (val, idx) candidate pairs — vals at cand[w*k+j], u32 index bit-patterns at
 //     cand[256*k + w*k+j]; short/empty slices pad with -1e30. The union of per-slice top-k
@@ -148,12 +148,11 @@ void main() {
     // Phase B: gather the TRUE top-k of the range. Keys STRICTLY above the threshold all fit
     // (`ngt` of them, the threshold being the k-th largest key), and the remaining `need` slots
     // take keys EQUAL to it — Phase A's last level counted those (`bucket[sh_sel]`) and how many
-    // are needed (`krem`). A single "gather >= threshold, cap at k" pass let more than k equal keys
-    // race for the slots in atomic order and evict a strictly greater value (moe_sample.comp
-    // reserves the slots the same way). When the ties fit, the gathered set is fixed whatever the
-    // atomic order, in the same one pass as before; only when they overflow does a second walk
-    // take the LOWEST indices, block by block in index order, so the kept set never depends on
-    // scheduling either. A range of at most k values keeps all of them.
+    // are needed (`krem`). A single "gather >= threshold, cap at k" pass would let more than k
+    // equal keys race for the slots in atomic order and evict a strictly greater value. When the
+    // ties fit, the gathered set is fixed whatever the atomic order, in one pass; only when they
+    // overflow does a second walk take the LOWEST indices, block by block in index order, so the
+    // kept set never depends on scheduling either. A range of at most k values keeps all of them.
     bool all_fit = hi <= lo + k; // (a trailing stage-1 slice may start past `pc.n`: hi < lo)
     uint need = krem;
     uint ngt = k - need;

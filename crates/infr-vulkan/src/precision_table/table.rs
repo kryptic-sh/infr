@@ -1597,7 +1597,6 @@ pub(crate) static TABLE: &[Row] = &[
         stems: &[
             Stem::Prefix("moe_bucket_"),
             Stem::Exact("moe_ep_band_remap"),
-            Stem::Exact("moe_sample"),
             Stem::Exact("moe_shared_expert_add"),
         ],
         unit: Some(ComputeUnit::Scalar),
@@ -1606,7 +1605,7 @@ pub(crate) static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the batched arm's bucket sort, the expert-parallel band remap, diffusion-gemma's expert sampler and the shared expert's gated add (B-S5H-LEFT)"),
+        reason: Some("no per-kernel case yet: the batched arm's bucket sort, the expert-parallel band remap and the shared expert's gated add (B-S5H-LEFT)"),
     },
     Row {
         stems: &[

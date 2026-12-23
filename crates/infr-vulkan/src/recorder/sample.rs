@@ -225,38 +225,6 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// GPU stochastic sampling over `n` logits → token id in `out_id[0]`: temperature + top-k +
-    /// top-p (nucleus) via a radix N-ary select, inverse-CDF sampled with the host-drawn uniform `u`.
-    /// Requires `2 ≤ top_k ≤ SAMPLE_KMAX`. Only the token reads back — the vocab logits stay in VRAM.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one argument per binding and push constant"
-    )]
-    pub fn sample(
-        &self,
-        logits: &dyn Buffer,
-        out_id: &dyn Buffer,
-        n: usize,
-        top_k: usize,
-        temp: f32,
-        top_p: f32,
-        u: f32,
-    ) {
-        debug_assert!(top_k >= 2);
-        assert_shared_limit("sample", "top_k", top_k, SAMPLE_KMAX);
-        let k = self
-            .be
-            .kernel("moe_sample", crate::kernels::moe_sample_spv(), 2, 20);
-        let mut push = [0u8; 20];
-        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
-        push[4..8].copy_from_slice(&(top_k as u32).to_ne_bytes());
-        push[8..12].copy_from_slice(&temp.to_ne_bytes());
-        push[12..16].copy_from_slice(&top_p.to_ne_bytes());
-        push[16..20].copy_from_slice(&u.to_ne_bytes());
-        self.neutral();
-        self.dispatch(k, &[Self::vkb(logits), Self::vkb(out_id)], 1, &push, 1);
-    }
-
     /// DiffusionGemma perf slice 3 (docs/models/diffusion-gemma.md): fused per-canvas-row entropy-bound
     /// sampler reduction — argmax/entropy/CDF-sample over `[rows, dim]` logits, one workgroup per
     /// row. `u` is `rows` host-drawn uniform `[0,1)` floats (the CDF-inversion target draw).

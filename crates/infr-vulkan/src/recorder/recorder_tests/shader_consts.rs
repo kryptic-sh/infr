@@ -118,11 +118,6 @@ fn entries_refuse_a_dispatch_past_a_shared_array() {
             }),
         ),
         (
-            "sample",
-            past("sample", "top_k", top_k),
-            Box::new(|| rec.sample(a, b, 64, top_k, 1.0, 1.0, 0.5)),
-        ),
-        (
             "sample_topk",
             past("sample_topk", "top_k", top_k),
             Box::new(|| rec.sample_topk(a, b, a, b, 64, top_k, 1.0, 1.0)),

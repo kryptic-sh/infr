@@ -203,8 +203,6 @@ const ACCESSORS: &[Accessor] = &[
     profiled("argmax_prob_part"),
     // SPIR-V for the fused argmax+top1-prob reduce pass (256 partials → token id + top1 probability).
     profiled("argmax_prob"),
-    // SPIR-V for GPU stochastic sampling (radix top-k + temp + top-p → token id).
-    profiled("moe_sample"),
     // SPIR-V for the DiffusionGemma entropy-bound sampler reduction (perf slice 3): per-canvas-row
     // argmax/entropy/CDF-sample over `[rows, vocab]` logits — see `shaders/dg_eb_sample.comp`.
     profiled("dg_eb_sample"),

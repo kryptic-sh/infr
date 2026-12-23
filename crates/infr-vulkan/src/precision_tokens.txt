@@ -52,7 +52,6 @@ moe_bucket_scan
 moe_bucket_scatter
 moe_bucket_scatter_scaled
 moe_ep_band_remap
-moe_sample
 moe_scatter_reduce
 moe_shared_expert_add
 moe_topk

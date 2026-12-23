@@ -1,14 +1,18 @@
 //! The arena's storage: the slot bytes, reached only through raw pointers.
 
 use crate::error::{Error, Result};
+use std::alloc::Layout;
+use std::ptr::NonNull;
 
 /// Owned, never-resized slot storage, addressed through a raw pointer so that per-slot references
 /// never alias (the soundness rules are in [`hostpager`](crate::hostpager)'s module doc).
 /// Zero-initialized, matching the calloc contract every backend allocation in this workspace
 /// follows.
 pub(super) struct Arena {
-    ptr: *mut u8,
-    pub(super) total: usize,
+    /// The allocation, or a dangling pointer when `layout` is empty (a stream-only tier).
+    ptr: NonNull<u8>,
+    /// What `ptr` was allocated with.
+    layout: Layout,
     slot_bytes: usize,
 }
 
@@ -29,22 +33,35 @@ impl Arena {
                 "host pager: {n_slots}-slot x {slot_bytes}-byte arena overflows usize"
             ))
         })?;
-        if total > isize::MAX as usize || std::alloc::Layout::from_size_align(total, 1).is_err() {
-            return Err(Error::backend(format!(
+        let layout = Layout::from_size_align(total, 1).map_err(|_| {
+            Error::backend(format!(
                 "host pager: {n_slots}-slot x {slot_bytes}-byte arena ({total} bytes) exceeds \
                  maximum allocation size"
-            )));
-        }
-        let buf = vec![0u8; total].into_boxed_slice();
-        // Leak the box and keep only the pointer: holding both a `Box` and a raw pointer would
-        // mean every access aliases the box's own reference, which is exactly the aliasing this
-        // arena has to avoid. `Drop` reconstitutes it.
-        let ptr = Box::into_raw(buf) as *mut u8;
+            ))
+        })?;
+        let ptr = if total == 0 {
+            NonNull::dangling()
+        } else {
+            // Zeroed by the allocator, which leaves the pages of a large request untouched, and
+            // null rather than an abort when there is no memory for it.
+            // SAFETY: the layout's size is not zero.
+            NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) }).ok_or_else(|| {
+                Error::backend(format!(
+                    "host pager: cannot allocate the {n_slots}-slot x {slot_bytes}-byte arena \
+                     ({total} bytes)"
+                ))
+            })?
+        };
         Ok(Self {
             ptr,
-            total,
+            layout,
             slot_bytes,
         })
+    }
+
+    /// The arena's size in bytes.
+    pub(super) fn total(&self) -> usize {
+        self.layout.size()
     }
 
     fn offset(&self, slot: u32) -> usize {
@@ -59,9 +76,9 @@ impl Arena {
     /// `slot` must be one of the arena's slots and `len <= slot_bytes`.
     pub(super) unsafe fn slot_ptr(&self, slot: u32, len: usize) -> *mut u8 {
         debug_assert!(len <= self.slot_bytes);
-        debug_assert!(self.offset(slot) + len <= self.total);
+        debug_assert!(self.offset(slot) + len <= self.total());
         // SAFETY: the caller names a slot of this arena, so the offset is within its allocation.
-        unsafe { self.ptr.add(self.offset(slot)) }
+        unsafe { self.ptr.as_ptr().add(self.offset(slot)) }
     }
 
     /// # Safety
@@ -70,20 +87,18 @@ impl Arena {
     /// holds a pin on it or it holds the residency lock.
     pub(super) unsafe fn slot_ref(&self, slot: u32, len: usize) -> &[u8] {
         debug_assert!(len <= self.slot_bytes);
-        debug_assert!(self.offset(slot) + len <= self.total);
+        debug_assert!(self.offset(slot) + len <= self.total());
         // SAFETY: in bounds and free of writers, both by this function's contract.
-        std::slice::from_raw_parts(self.ptr.add(self.offset(slot)), len)
+        std::slice::from_raw_parts(self.ptr.as_ptr().add(self.offset(slot)), len)
     }
 }
 
 impl Drop for Arena {
     fn drop(&mut self) {
-        // SAFETY: `ptr` came from `Box::into_raw` of a `[u8]` of exactly `total` bytes, and no
-        // `Pin` can outlive the `HostPager` that owns this arena (their lifetimes are tied).
-        unsafe {
-            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                self.ptr, self.total,
-            )));
+        if self.layout.size() > 0 {
+            // SAFETY: `ptr` came from `alloc_zeroed` with this `layout`, and no `Pin` can outlive
+            // the `HostPager` that owns this arena (their lifetimes are tied).
+            unsafe { std::alloc::dealloc(self.ptr.as_ptr(), self.layout) }
         }
     }
 }

@@ -739,6 +739,19 @@ fn new_rejects_overflowing_arena_size_and_slot_counts_past_u32_max() {
     }
 }
 
+/// An arena the allocator cannot give is the constructor's error, not an abort of the process. The
+/// size is a pebibyte, more than an allocator can give.
+#[test]
+#[cfg(target_pointer_width = "64")]
+#[cfg_attr(miri, ignore = "Miri stops at a request past its own memory limit")]
+fn an_arena_no_machine_can_hold_is_an_error() {
+    let io = Arc::new(FakeIo::new());
+    let Err(err) = HostPager::new(1 << 20, 1 << 30, io) else {
+        panic!("a pebibyte arena must return Err")
+    };
+    assert!(err.to_string().contains("cannot allocate"), "{err}");
+}
+
 #[test]
 fn plan_slots_handles_huge_class_products_without_overflow() {
     let classes = [(usize::MAX / 2, 8), (1024, 4)];

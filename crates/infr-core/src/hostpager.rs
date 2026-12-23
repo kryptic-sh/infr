@@ -312,7 +312,7 @@ impl HostPager {
 
     /// Bytes this tier's arena occupies.
     pub fn arena_bytes(&self) -> usize {
-        self.arena.total
+        self.arena.total()
     }
 
     /// One slot's byte stride — every block in this pager is at most this large.

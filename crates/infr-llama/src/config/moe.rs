@@ -256,7 +256,7 @@ impl ArchCtx<'_> {
                 _ => 4,       // chunked branch → default no_rope_layer_step
             };
             // `use_kq_norm = type != LLM_TYPE_17B_128E` (i.e. n_expert != 128).
-            let l2 = moe.map(|m| m.n_expert != 128).unwrap_or(true);
+            let l2 = moe.is_none_or(|m| m.n_expert != 128);
             (step, no_rope, l2)
         } else if smollm3 {
             (0, SMOLLM3_NO_ROPE_STEP, false)

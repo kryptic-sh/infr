@@ -32,7 +32,7 @@ pub struct MtpTiming {
 impl MtpTiming {
     /// Fold another run's counters in (bench averages several reps — see `infr-cli`'s
     /// `bench_mtp_tg`).
-    pub fn add(&mut self, other: &MtpTiming) {
+    pub fn add(&mut self, other: &Self) {
         self.draft_secs += other.draft_secs;
         self.verify_secs += other.verify_secs;
         self.catchup_secs += other.catchup_secs;
@@ -515,7 +515,7 @@ fn reprime(cx: &SpecCx<'_>, run: &mut SpecRun) -> Result<()> {
     // replacing the one-step-stale predicting-hidden the common-path handoff left. (On
     // the non-reprime path `next_tok`'s own hidden isn't computed until the next verify, so
     // the stale handoff stands there — see the `pending_h` comment in [`run_cycle`].)
-    run.pending_h = rh.clone();
+    run.pending_h.clone_from(&rh);
     run.leading = Some(Leading { h: rh, pred });
     if let Some(st) = run.trunk_state.as_mut() {
         st.mtp_snapshot_delta(be, cfg)?;
@@ -713,7 +713,10 @@ fn run_cycle(
 /// `Op::ArgmaxProb`) — the ratio/residual test needs each row's FULL truncated distribution, not
 /// just an argmax id — so it downloads the full `[vocab]` logits row on every draft step AND every
 /// verify row instead of 4 bytes each. Correctness over speed: the greedy path stays the fast one.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the backend, its binder and the request's own inputs, one per caller argument"
+)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn generate_mtp_spec_core(
     be: &dyn Backend,

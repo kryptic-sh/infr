@@ -190,7 +190,7 @@ pub struct GrammarRejected {
 impl GrammarRejected {
     /// A rejection blamed on the request's `tools`.
     fn tools(message: impl Into<String>) -> anyhow::Error {
-        GrammarRejected {
+        Self {
             message: message.into(),
             in_tools: true,
         }
@@ -689,7 +689,7 @@ pub(crate) mod tests_support {
 
     /// A byte-level tokenizer of one token per byte: enough for llguidance to build a trie and a
     /// JSON grammar over, with no model file.
-    pub(crate) fn byte_tokenizer() -> Tokenizer {
+    pub fn byte_tokenizer() -> Tokenizer {
         use tokenizers::decoders::byte_level::ByteLevel as ByteLevelDecoder;
         use tokenizers::models::bpe::BPE;
         use tokenizers::pre_tokenizers::byte_level::ByteLevel;

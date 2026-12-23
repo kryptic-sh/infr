@@ -6,7 +6,7 @@ use infr_core::WeightSource;
 use infr_gguf::Gguf;
 
 // Re-export from infr_gguf::dequant so existing callers inside infr-llama resolve via `crate::`.
-pub(crate) use infr_gguf::dequant::dequant_block;
+pub use infr_gguf::dequant::dequant_block;
 
 // Test-only re-exports: transformer.rs `gpu_affine_tests` use these via `use crate::*;`.
 
@@ -16,7 +16,7 @@ pub(crate) use infr_gguf::dequant::dequant_block;
 /// and SSM recurrence math (qwen35), the `Q35_CPU=1` oracle, and serves as the f32 source we
 /// convert into f16/bf16/quant GPU weights. Survives even with full GPU format coverage.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn load_tensor_dequant(g: &Gguf, name: &str) -> Result<(Vec<f32>, Vec<usize>)> {
+pub fn load_tensor_dequant(g: &Gguf, name: &str) -> Result<(Vec<f32>, Vec<usize>)> {
     let info = g
         .tensors()
         .iter()

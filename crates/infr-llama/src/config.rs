@@ -12,24 +12,24 @@ mod qwen35;
 mod refusals;
 mod rope;
 
-pub(crate) use deepseek::yarn_mscale_ratio;
+pub use deepseek::yarn_mscale_ratio;
 use gemma::periodic_swa_layer;
 pub use moe::MoeConfig;
 pub use parse::trained_context;
 use parse::ArchCtx;
 #[cfg(test)]
-pub(crate) use qwen35::qwen35_text_sections;
+pub use qwen35::qwen35_text_sections;
 
 /// llama4's attention chunk: the `n_swa` its rope layers attend within and the
 /// `n_attn_temp_floor_scale` of its NoPE temperature — both hardcoded in
 /// `llama_model_llama4::load_arch_hparams` (`llama.cpp/src/models/llama4.cpp`), not read from the
 /// file. See [`Config::faithful_ctx_limit`].
-pub(crate) const LLAMA4_ATTN_CHUNK: usize = 8192;
+pub const LLAMA4_ATTN_CHUNK: usize = 8192;
 
 /// smollm3's `n_no_rope_layer_step`: hardcoded in `llama_model_smollm3::load_arch_hparams`
 /// (`llama.cpp/src/models/smollm3.cpp`), not read from the file, so it lives here rather than in
 /// the metadata parse. See [`Config::no_rope_step`].
-pub(crate) const SMOLLM3_NO_ROPE_STEP: usize = 4;
+pub const SMOLLM3_NO_ROPE_STEP: usize = 4;
 
 /// `Default` is an ALL-ZERO placeholder, not a runnable model: [`Config::from_gguf`] is the only
 /// source of a real one. It exists so a test can name the two or three fields the arithmetic it is

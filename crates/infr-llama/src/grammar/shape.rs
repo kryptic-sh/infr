@@ -273,7 +273,7 @@ pub(super) fn check_shape(schema: &Value) -> Result<(), GrammarRejected> {
     let mut err = None;
     each_schema_object(schema, &mut |obj, _| {
         if let Some(k) = malformed(obj) {
-            err.get_or_insert(format!("`{k}` holds the wrong kind of value"));
+            err.get_or_insert_with(|| format!("`{k}` holds the wrong kind of value"));
         }
     });
     if let Some(message) = err {
@@ -291,20 +291,24 @@ pub(super) fn check_shape(schema: &Value) -> Result<(), GrammarRejected> {
     each_schema_object(schema, &mut |obj, is_root| {
         if let Some((uri, unknown)) = dialect {
             if let Some(k) = unknown.iter().find(|k| obj.contains_key(**k)) {
-                err.get_or_insert(format!("`{k}` is not part of the schema's dialect, {uri}"));
+                err.get_or_insert_with(|| {
+                    format!("`{k}` is not part of the schema's dialect, {uri}")
+                });
             }
         }
         for k in IDENTITY_KEYWORDS {
             let Some(v) = obj.get(k) else { continue };
             let pinned = k == "$schema" && is_root && dialect.is_some();
             if !pinned {
-                err.get_or_insert(if k == "$schema" {
-                    format!(
-                        "`$schema` {v} is not supported: only draft-06, draft-07, 2019-09 or \
+                err.get_or_insert_with(|| {
+                    if k == "$schema" {
+                        format!(
+                            "`$schema` {v} is not supported: only draft-06, draft-07, 2019-09 or \
                          2020-12, at the root"
-                    )
-                } else {
-                    format!("`{k}` is not supported: only local `#/…` references are")
+                        )
+                    } else {
+                        format!("`{k}` is not supported: only local `#/…` references are")
+                    }
                 });
             }
         }
@@ -320,10 +324,12 @@ pub(super) fn check_shape(schema: &Value) -> Result<(), GrammarRejected> {
                 .and_then(|p| schema.pointer(p))
                 .is_some_and(|t| positions.contains(&(t as *const Value)));
             if !resolved {
-                err.get_or_insert(format!(
-                    "`$ref` {target} is not supported: only local `#/…` references to a \
+                err.get_or_insert_with(|| {
+                    format!(
+                        "`$ref` {target} is not supported: only local `#/…` references to a \
                      subschema in the same schema are"
-                ));
+                    )
+                });
             }
         }
     });

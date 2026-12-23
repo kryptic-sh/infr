@@ -112,7 +112,7 @@ pub(super) fn rope_sections_from(key: &str, v: Option<&MetaValue>) -> Result<[u3
 /// stream), as the real qwen35 files' `[11, 11, 10, 0]` does at 32: test fixtures give their
 /// qwen35 models these.
 #[cfg(test)]
-pub(crate) fn qwen35_text_sections(pairs: usize) -> [u32; 4] {
+pub fn qwen35_text_sections(pairs: usize) -> [u32; 4] {
     let p = pairs as u32;
     [p.div_ceil(3), (p + 1) / 3, p / 3, 0]
 }

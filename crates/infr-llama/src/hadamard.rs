@@ -35,7 +35,7 @@ const AXIS: &str = "input-last-dimension";
 /// Where in a layer a folded weight reads its input. Weights that read the same activation are
 /// one site: the graph transforms that activation once, so their folding must agree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Site {
+pub enum Site {
     /// The mixer's input projections: `attn_q`, `attn_k`, `attn_v`, `attn_qkv`, `attn_gate`.
     MixerIn = 0,
     /// The mixer's output projection: `attn_output`, or a DeltaNet layer's `ssm_out`.
@@ -70,7 +70,7 @@ fn layer_weight(name: &str) -> Option<(usize, &str)> {
 /// gated delta net produces its value heads tiled (`[hd, nk, rep]`, `rep` the value heads per key
 /// head, the head dimension innermost), the fold used them grouped (`[hd, rep, nk]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct GdnPerm {
+pub struct GdnPerm {
     pub hd: usize,
     pub nk: usize,
     pub rep: usize,
@@ -478,7 +478,7 @@ impl PrismHadamard {
 /// One graph's handles for the transform: the scaled sign vectors (weights), and the scratch
 /// activation a forward transform writes.
 #[derive(Clone, Debug)]
-pub(crate) struct HadamardOps {
+pub struct HadamardOps {
     pub block: usize,
     /// The scaled sign vector per input width, in [`PrismHadamard::widths`] order.
     pub signs: Vec<(usize, TensorId)>,
@@ -578,7 +578,7 @@ impl HadamardOps {
 /// `-1` when `r & c` has odd parity, else `1` (symmetric). The dense matrix the reference
 /// multiplies by, which the tests hold the butterfly to.
 #[cfg(test)]
-pub(crate) fn sylvester_pm1(n: usize) -> Vec<f32> {
+pub fn sylvester_pm1(n: usize) -> Vec<f32> {
     (0..n * n)
         .map(|i| {
             if ((i / n) & (i % n)).count_ones() % 2 == 1 {
@@ -594,7 +594,7 @@ pub(crate) fn sylvester_pm1(n: usize) -> Vec<f32> {
 /// butterfly form of multiplying each block by [`sylvester_pm1`]`(block) / √block`. What the tests
 /// fold weights with, written apart from the backends' `Op::Hadamard` kernels.
 #[cfg(test)]
-pub(crate) fn fwht_blocks(x: &mut [f32], block: usize) {
+pub fn fwht_blocks(x: &mut [f32], block: usize) {
     assert!(block.is_power_of_two() && x.len().is_multiple_of(block));
     let scale = 1.0 / (block as f32).sqrt();
     for b in x.chunks_exact_mut(block) {
@@ -616,7 +616,7 @@ pub(crate) fn fwht_blocks(x: &mut [f32], block: usize) {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use super::*;
 
     /// The dense product of each `block`-wide block of `x` with `H± / √block`.

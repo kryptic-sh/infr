@@ -55,7 +55,7 @@ impl Planted {
     /// replayed at other positions would run without it: such graphs opt out of the replayed
     /// decode, and every decode step is built at its own position.
     fn position_baked(self) -> bool {
-        matches!(self, Planted::RopeQueryAhead | Planted::MaskDropsLastKey)
+        matches!(self, Self::RopeQueryAhead | Self::MaskDropsLastKey)
     }
 }
 

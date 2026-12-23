@@ -42,7 +42,7 @@ impl WeightFootprint {
 /// `shortconv.conv` kernel, `.bias` or norm weight, deepseek2's quantised `attn_k_b`/`attn_v_b`),
 /// and those still count at their file size here — small tensors; see `docs/backlog.md` B193.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn tensor_resident_bytes(dtype: infr_core::DType, numel: usize, nbytes: usize) -> u64 {
+pub fn tensor_resident_bytes(dtype: infr_core::DType, numel: usize, nbytes: usize) -> u64 {
     if matches!(dtype, infr_core::DType::I2S | infr_core::DType::Exl3) {
         (numel * 2) as u64 // dequantized to f16
     } else {
@@ -51,7 +51,7 @@ pub(crate) fn tensor_resident_bytes(dtype: infr_core::DType, numel: usize, nbyte
 }
 
 /// What `mode`'s dense EXL3 weights cost over the F16 [`tensor_resident_bytes`] prices them at.
-pub(crate) fn exl3_extra_bytes(g: &Gguf, mode: infr_core::Exl3Weights) -> u64 {
+pub fn exl3_extra_bytes(g: &Gguf, mode: infr_core::Exl3Weights) -> u64 {
     let Some(elem) = mode.element_bytes() else {
         return 0;
     };
@@ -66,7 +66,7 @@ pub(crate) fn exl3_extra_bytes(g: &Gguf, mode: infr_core::Exl3Weights) -> u64 {
 /// its trellis would need a `W_hat` scratch as large as the dense head at every multi-row
 /// dispatch, and chunking it by output columns takes a kernel that reads a column range of the
 /// trellis (plan 31 S7d-3).
-pub(crate) const EXL3_DENSE_HEAD: &str = "output.weight";
+pub const EXL3_DENSE_HEAD: &str = "output.weight";
 
 /// Whether `t` stays a packed trellis in `mode`: an EXL3 linear other than the LM head in
 /// [`infr_core::Exl3Weights::Native`] mode.
@@ -81,7 +81,7 @@ fn is_native_trellis(t: &TensorInfo, mode: infr_core::Exl3Weights) -> bool {
 /// its packed bytes (padded to u32) and its two rotation sign vectors (`suh`, `in` values, and
 /// `svh`, `out` values, f32). The one place native weights are priced; the footprint and the
 /// pre-load fit's upload units both read it.
-pub(crate) fn upload_units(t: &TensorInfo, mode: infr_core::Exl3Weights) -> Vec<u64> {
+pub fn upload_units(t: &TensorInfo, mode: infr_core::Exl3Weights) -> Vec<u64> {
     if is_native_trellis(t, mode) {
         let mut units = vec![((t.nbytes + 3) & !3) as u64];
         units.extend(t.shape.iter().map(|&n| n as u64 * 4));
@@ -98,7 +98,7 @@ pub(crate) fn upload_units(t: &TensorInfo, mode: infr_core::Exl3Weights) -> Vec<
 /// The one `W_hat` scratch (F16, the dequantized weight) the native path shares between every
 /// multi-row trellis linear: the largest of them, a maximum and not a sum. 0 outside
 /// [`infr_core::Exl3Weights::Native`] mode or with no trellis linear among `tensors`.
-pub(crate) fn exl3_scratch_bytes<'a>(
+pub fn exl3_scratch_bytes<'a>(
     tensors: impl IntoIterator<Item = &'a TensorInfo>,
     mode: infr_core::Exl3Weights,
 ) -> u64 {

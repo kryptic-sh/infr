@@ -247,9 +247,11 @@ pub(super) fn check_schema(schema: &Value) -> Result<bool, GrammarRejected> {
             for key in ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"] {
                 if let Some(v) = obj.get(key).and_then(Value::as_f64) {
                     if v.abs() > INTEGER_BOUND_MAX_MAGNITUDE {
-                        err.get_or_insert(format!(
+                        err.get_or_insert_with(|| {
+                            format!(
                             "integer bound {key} {v} is beyond what the grammar engine can hold"
-                        ));
+                        )
+                        });
                     }
                 }
             }
@@ -260,13 +262,15 @@ pub(super) fn check_schema(schema: &Value) -> Result<bool, GrammarRejected> {
         // A value llguidance cannot read as a decimal is its own clean error.
         let Some(d) = decimal(m) else { return };
         if !matchable(d) {
-            err.get_or_insert(format!(
-                "multipleOf {m} is finer than the grammar engine can enforce"
-            ));
+            err.get_or_insert_with(|| {
+                format!("multipleOf {m} is finer than the grammar engine can enforce")
+            });
         } else if d.0 > MAX_STEP_COEFFICIENT {
-            err.get_or_insert(format!(
+            err.get_or_insert_with(|| {
+                format!(
                 "multipleOf {m} is too fine or too large a step for the grammar engine to enforce"
-            ));
+            )
+            });
         } else if !steps.iter().any(|&(_, e)| e == d) {
             steps.push((m, d));
         }

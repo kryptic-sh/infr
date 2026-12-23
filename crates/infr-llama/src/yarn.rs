@@ -20,12 +20,12 @@ use infr_gguf::Gguf;
 
 /// The ramp corners `llama_hparams` starts from (`yarn_beta_fast` / `yarn_beta_slow`,
 /// `src/llama-hparams.h`), which a file overrides with `rope.scaling.yarn_beta_fast` / `_slow`.
-pub(crate) const YARN_BETA_FAST: f32 = 32.0;
-pub(crate) const YARN_BETA_SLOW: f32 = 1.0;
+pub const YARN_BETA_FAST: f32 = 32.0;
+pub const YARN_BETA_SLOW: f32 = 1.0;
 
 /// The `ext_factor` `llama-context.cpp` resolves for a `"yarn"` type when no
 /// `rope.scaling.yarn_ext_factor` is given: the full ramp.
-pub(crate) const YARN_EXT_FACTOR: f32 = 1.0;
+pub const YARN_EXT_FACTOR: f32 = 1.0;
 
 /// The archs whose files may declare YaRN on the generic path (`Config::yarn_rope_divisors`,
 /// `Config::yarn_score_gain_for`): every layer ropes the whole head with one base, which is what
@@ -47,13 +47,13 @@ const OPT_IN_ARCHS: [&str; 4] = [
 ];
 
 /// Whether `arch` takes run-time YaRN.
-pub(crate) fn opt_in_supported(arch: &str) -> bool {
+pub fn opt_in_supported(arch: &str) -> bool {
     OPT_IN_ARCHS.contains(&arch)
 }
 
 /// What a YaRN file declares, and what llama.cpp resolves it to.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Yarn {
+pub struct Yarn {
     /// `rope.scaling.factor`, else `rope.scale_linear`.
     pub factor: f32,
     /// `rope.scaling.original_context_length`, else the trained context (`n_ctx_orig_yarn`).
@@ -76,7 +76,7 @@ impl Yarn {
     ///
     /// `rope.scaling.yarn_attn_factor` is not read: with a non-zero `ext_factor`,
     /// `llama_model::get_yarn_attn_factor` returns its own value instead of that key's.
-    pub(crate) fn declared(g: &Gguf, arch: &str, n_ctx_train: usize) -> Result<Option<Yarn>> {
+    pub(crate) fn declared(g: &Gguf, arch: &str, n_ctx_train: usize) -> Result<Option<Self>> {
         if !GENERIC_ARCHS.contains(&arch) {
             return Ok(None);
         }
@@ -108,7 +108,7 @@ impl Yarn {
     /// the original context (`rope.scaling.original_context_length`, else `n_ctx_train`), the
     /// extrapolation mix, `rope.scaling.attn_factor` and the two ramp corners. Whether the file
     /// declares YaRN does not matter here; the callers decide that.
-    fn with_file_knobs(g: &Gguf, arch: &str, factor: f32, n_ctx_train: usize) -> Result<Yarn> {
+    fn with_file_knobs(g: &Gguf, arch: &str, factor: f32, n_ctx_train: usize) -> Result<Self> {
         let mk = |k: &str| format!("{arch}.{k}");
         // A negative `ext_factor` is llama.cpp's "not set", which a `"yarn"` type resolves to 1.
         let ext_factor = meta_f64(g, &mk("rope.scaling.yarn_ext_factor"))?
@@ -121,7 +121,7 @@ impl Yarn {
         let beta = |key: &str, default: f32| -> Result<f32> {
             Ok(meta_f64(g, &mk(key))?.map_or(default, |b| b as f32))
         };
-        Ok(Yarn {
+        Ok(Self {
             factor,
             orig_ctx,
             attn_factor,
@@ -149,7 +149,7 @@ impl Yarn {
         n_ctx_train: usize,
         factor: f32,
         orig_ctx: Option<usize>,
-    ) -> Result<Yarn, String> {
+    ) -> Result<Self, String> {
         if !opt_in_supported(arch) {
             return Err(format!(
                 "rope.scaling = yarn: not applied to {arch} models (supported: {})",
@@ -237,7 +237,7 @@ impl Yarn {
 /// Each caller says where it goes for its arch: the MLA runner applies it separately
 /// (`Config::mla_rope_magnitude`), the generic path folds it into the attention score
 /// ([`Yarn::score_gain`]).
-pub(crate) fn yarn_freq_divisors(
+pub fn yarn_freq_divisors(
     n_rot: usize,
     base: f32,
     n_ctx_orig: usize,

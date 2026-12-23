@@ -238,8 +238,7 @@ impl ArchCtx<'_> {
             let pattern = arr
                 .iter()
                 .position(|v| matches!(v, MetaValue::Bool(false)))
-                .map(|i| i + 1)
-                .unwrap_or(6);
+                .map_or(6, |i| i + 1);
             check_swa_pattern_periodic(
                 &mk("attention.sliding_window_pattern"),
                 arr,

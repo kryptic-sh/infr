@@ -434,9 +434,7 @@ impl<'a> ArchCtx<'a> {
                 .with_context(|| format!("{} missing", mk("rope.freq_base_swa")))?
                 as f32
         } else if swa_window > 0 && !deepseek4 {
-            meta_f64(g, &mk("rope.freq_base_swa"))?
-                .map(|f| f as f32)
-                .unwrap_or(10000.0)
+            meta_f64(g, &mk("rope.freq_base_swa"))?.map_or(10000.0, |f| f as f32)
         } else {
             rope_theta
         };
@@ -573,7 +571,7 @@ impl<'a> ArchCtx<'a> {
         Ok(if qwen35_moe || ernie4_5_moe {
             self.opt_number("expert_shared_feed_forward_length")?
         } else if llama4 {
-            moe.map(|m| m.n_ff_exp).unwrap_or(0)
+            moe.map_or(0, |m| m.n_ff_exp)
         } else if deepseek || deepseek2 || deepseek4 {
             self.shared_experts_width(moe.map_or(0, |m| m.n_ff_exp))?
         } else {
@@ -603,14 +601,14 @@ fn token_embd_vocab(g: &Gguf) -> Result<usize> {
 impl Config {
     /// [`Config::from_gguf_with_rope`] with `rope.scaling = file`: the file's own rope, as every
     /// model loaded before run-time scaling existed.
-    pub fn from_gguf(g: &Gguf) -> Result<Config> {
+    pub fn from_gguf(g: &Gguf) -> Result<Self> {
         Self::from_gguf_with_rope(g, &RopeCfg::default())
     }
 
     /// [`Config::from_gguf`] with the run-time rope scaling `rope` asks for
     /// (`Config::apply_rope_opt_in`). The loader's entry point: every model an engine
     /// configuration loads goes through here.
-    pub fn from_gguf_with_rope(g: &Gguf, rope: &RopeCfg) -> Result<Config> {
+    pub fn from_gguf_with_rope(g: &Gguf, rope: &RopeCfg) -> Result<Self> {
         let mut cfg = Self::from_gguf_file(g)?;
         cfg.apply_rope_opt_in(g, rope)?;
         Ok(cfg)
@@ -623,7 +621,7 @@ impl Config {
     ///
     /// What stays here are the reads in their order, which decides the first error a bad file
     /// reports, each a few lines, and the `Config` literal, which takes every result.
-    fn from_gguf_file(g: &Gguf) -> Result<Config> {
+    fn from_gguf_file(g: &Gguf) -> Result<Self> {
         let arch = g
             .metadata()
             .str("general.architecture")
@@ -748,9 +746,7 @@ impl Config {
         )?;
         let head_dim = cx.head_dim(key_length_mla, n_embd, n_head)?;
         let rope_theta = meta_f64(g, &mk("rope.freq_base"))?
-            .map(|f| f as f32)
-            // qwen35's GGUF sets this explicitly (1e7); the fallback only matters if it's absent.
-            .unwrap_or(if qwen35 { 1e7 } else { 10000.0 });
+            .map_or(if qwen35 { 1e7 } else { 10000.0 }, |f| f as f32);
         let rms_eps = cx.rms_eps()?;
         let (swa_window, swa_pattern, swa_rope_theta) = cx.sliding_window(n_layer, rope_theta)?;
         let (n_kv, n_kv_swa, shortconv_layers) =
@@ -827,7 +823,7 @@ impl Config {
         // See `Config::faithful_ctx_limit`.
         let ctx_limit = (llama4 && no_rope_step > 0).then_some(LLAMA4_ATTN_CHUNK - 1);
         let (attn_temp_scale, attn_temp_floor_scale) = cx.attn_temperature()?;
-        let cfg = Config {
+        let cfg = Self {
             n_layer,
             n_head,
             n_kv,

@@ -132,7 +132,10 @@ impl<'a> MtpHeadSession<'a> {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is a separate input of a session, from a different owner"
+    )]
     pub(super) fn build(
         be: &'a dyn Backend,
         bind_weight: &BindWeightFn,

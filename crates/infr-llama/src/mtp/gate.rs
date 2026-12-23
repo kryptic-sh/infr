@@ -6,7 +6,7 @@ use anyhow::Result;
 
 /// Whether replies run MTP, decided on the first ask and kept, with the loaded head. A load that
 /// failed counts as asked: its error is returned once and later asks say no.
-pub(crate) struct MtpGate<H = MtpHeadWeights> {
+pub struct MtpGate<H = MtpHeadWeights> {
     head: Option<H>,
     checked: bool,
 }

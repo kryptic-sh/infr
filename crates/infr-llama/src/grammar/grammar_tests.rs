@@ -1506,9 +1506,7 @@ fn real_reply_is_grammar_valid_and_complete_when_it_stops(name: &str) {
     assert!(verdict.is_some(), "grammar-invalid output: {out:?}");
     if stats.natural_stop {
         assert_eq!(verdict, Some(true), "stopped incomplete: {out:?}");
-        let declared = tools
-            .map(infr_chat::ToolSchemas::from_tools)
-            .unwrap_or_default();
+        let declared = tools.map_or_default(infr_chat::ToolSchemas::from_tools);
         let (_, calls) = infr_chat::parse_hermes_tool_calls(&out, &declared);
         if calls.is_empty() {
             let v: Value =

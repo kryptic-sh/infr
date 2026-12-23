@@ -18,7 +18,7 @@ use infr_core::WeightSource;
 /// other than 1, where it is the multiplier itself and the ratio is exactly 1. `deepseek32` has no
 /// such case, so there a multiplier other than 1 leaves a ratio, in the rope magnitude
 /// ([`mla_rope_mscale`]) and in the MLA score scale the runner derives from it both.
-pub(crate) fn yarn_mscale_ratio(deepseek32: bool, factor: f32, log_mul: f32) -> f32 {
+pub fn yarn_mscale_ratio(deepseek32: bool, factor: f32, log_mul: f32) -> f32 {
     let get_mscale = |m: f32| {
         if factor <= 1.0 {
             1.0

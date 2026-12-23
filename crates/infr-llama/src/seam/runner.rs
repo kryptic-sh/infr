@@ -195,6 +195,22 @@ fn resident_after_gen(cur: &[u32], last_written: Option<usize>) -> Vec<u32> {
     }
 }
 
+/// The slot's buffers an execution binds: the KV caches, the weights and rope divisors, and the
+/// per-step IO. Every field is a shared borrow of the slot (`SeamKv`), taken once per call.
+#[derive(Clone, Copy)]
+pub(super) struct SessionBufs<'a> {
+    pub(super) kbufs: &'a [Box<dyn Buffer>],
+    pub(super) vbufs: &'a [Box<dyn Buffer>],
+    pub(super) cbufs: &'a [Vec<Box<dyn Buffer>>],
+    pub(super) wbufs: &'a [Box<dyn Buffer>],
+    pub(super) rf_buf: &'a Option<(Box<dyn Buffer>, usize)>,
+    pub(super) yff_buf: &'a Option<(Box<dyn Buffer>, usize)>,
+    pub(super) hidden_buf: &'a dyn Buffer,
+    pub(super) pos_buf: &'a dyn Buffer,
+    pub(super) ipl_buf: &'a Option<Box<dyn Buffer>>,
+    pub(super) host_logits: &'a super::logits::HostLogits,
+}
+
 /// Bind the per-layer IO + weights shared by EVERY decode/prefill/verify/denoise execution: the
 /// `rope_freqs` Input (when present), each layer's K/V cache pair and V4 compressed-tier buffers,
 /// the graph's per-step i32 inputs (`step_bufs`, from [`upload_step_i32`]), and the flat weight
@@ -202,19 +218,22 @@ fn resident_after_gen(cur: &[u32], last_written: Option<usize>) -> Vec<u32> {
 /// per-token, prefill chunks) can never drift — a forgotten bind here (e.g. `rope_freqs`) is a live
 /// unbound-Input panic at execute. The caller still binds the per-site pieces (hidden/tok_ids,
 /// positions, logits, sampling/h-tap/ipl/SC handles).
-#[allow(clippy::type_complexity)]
 fn bind_layer_io<'a>(
     b: &mut Bindings<'a>,
     h: &DecodeHandles,
     n_layer: usize,
-    rf_buf: &'a Option<(Box<dyn Buffer>, usize)>,
-    yff_buf: &'a Option<(Box<dyn Buffer>, usize)>,
-    kbufs: &'a [Box<dyn Buffer>],
-    vbufs: &'a [Box<dyn Buffer>],
-    cbufs: &'a [Vec<Box<dyn Buffer>>],
+    bufs: &SessionBufs<'a>,
     step_bufs: &'a [Box<dyn Buffer>],
-    wbufs: &'a [Box<dyn Buffer>],
 ) {
+    let SessionBufs {
+        kbufs,
+        vbufs,
+        cbufs,
+        wbufs,
+        rf_buf,
+        yff_buf,
+        ..
+    } = *bufs;
     if let (Some(rid), Some((rb, _))) = (h.rope_freqs, rf_buf) {
         b.bind(rid, rb.as_ref());
     }
@@ -1369,6 +1388,18 @@ pub(crate) fn generate_dense_backend_bound(
         layer_has_epb,
     } = weights.as_ref();
     let max_ctx = *max_ctx;
+    let bufs = SessionBufs {
+        kbufs: &kbufs[..],
+        vbufs: &vbufs[..],
+        cbufs: &cbufs[..],
+        wbufs: &wbufs[..],
+        rf_buf,
+        yff_buf,
+        hidden_buf: hidden_buf.as_ref(),
+        pos_buf: pos_buf.as_ref(),
+        ipl_buf,
+        host_logits,
+    };
     // When cold init shrank the window below what the caller asked for — either against the live
     // free memory reported once the weights were resident (`reclamp_ctx_to_live_room`) or to the
     // model's faithful-context cap — trim the reply budget to the room actually allocated, just as
@@ -3693,18 +3724,7 @@ pub(crate) fn generate_dense_backend_bound(
         let mut db = Bindings::new();
         db.bind(dcache.dh.hidden, dcache.hidden_buf.as_ref());
         db.bind(dcache.dh.positions, dcache.pos_buf.as_ref());
-        bind_layer_io(
-            &mut db,
-            &dcache.dh,
-            c.n_layer,
-            rf_buf,
-            yff_buf,
-            &kbufs[..],
-            &vbufs[..],
-            &cbufs[..],
-            &step_bufs[..],
-            &wbufs[..],
-        );
+        bind_layer_io(&mut db, &dcache.dh, c.n_layer, &bufs, &step_bufs[..]);
         if plan_sc {
             if dyn_sc {
                 // Vulkan perf: the SC input is the OTHER ping slot (this call's write target is
@@ -3909,18 +3929,7 @@ pub(crate) fn generate_dense_backend_bound(
         let mut vb = Bindings::new();
         vb.bind(vh.hidden, vf_hidden_buf.as_ref());
         vb.bind(vh.positions, vf_pos_buf.as_ref());
-        bind_layer_io(
-            &mut vb,
-            &vh,
-            c.n_layer,
-            rf_buf,
-            yff_buf,
-            &kbufs[..],
-            &vbufs[..],
-            &cbufs[..],
-            &step_bufs[..],
-            &wbufs[..],
-        );
+        bind_layer_io(&mut vb, &vh, c.n_layer, &bufs, &step_bufs[..]);
         vb.bind(
             vh.logits.expect("verify build has logits"),
             vf_logits.target(),
@@ -4025,16 +4034,7 @@ pub(crate) fn generate_dense_backend_bound(
         ring_ubatch,
         k_fmt,
         v_fmt,
-        kbufs: &kbufs[..],
-        vbufs: &vbufs[..],
-        cbufs: &cbufs[..],
-        wbufs: &wbufs[..],
-        rf_buf,
-        yff_buf,
-        hidden_buf: hidden_buf.as_ref(),
-        pos_buf: pos_buf.as_ref(),
-        ipl_buf,
-        host_logits,
+        bufs,
         cached,
         written_end,
         delta_snapshot_refused,

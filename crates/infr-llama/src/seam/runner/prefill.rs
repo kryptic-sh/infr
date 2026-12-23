@@ -1,7 +1,7 @@
 //! The batched prefill: the un-cached suffix in chunks, chunk-major or layer-major, up to the last
 //! prompt token, which the decode loop feeds.
 use super::decode::BuildGraph;
-use super::{bind_layer_io, upload_step_i32, PrefillTap};
+use super::{bind_layer_io, upload_step_i32, PrefillTap, SessionBufs};
 use crate::seam::routing::RouteBufs;
 use crate::seam::{e2b_ipl_rows, TokenEmbd};
 use crate::{Config, EngineConfig, PerLayerEmbd};
@@ -33,12 +33,7 @@ pub(super) struct PrefillCtx<'a, 'r> {
     pub(super) embed_scale: f32,
     pub(super) kv_ring: bool,
     pub(super) ring_ubatch: usize,
-    pub(super) kbufs: &'a [Box<dyn Buffer>],
-    pub(super) vbufs: &'a [Box<dyn Buffer>],
-    pub(super) cbufs: &'a [Vec<Box<dyn Buffer>>],
-    pub(super) wbufs: &'a [Box<dyn Buffer>],
-    pub(super) rf_buf: &'a Option<(Box<dyn Buffer>, usize)>,
-    pub(super) yff_buf: &'a Option<(Box<dyn Buffer>, usize)>,
+    pub(super) bufs: SessionBufs<'a>,
     pub(super) written_end: &'a mut usize,
     pub(super) prompt_t: &'a mut std::time::Duration,
     pub(super) build: &'a BuildGraph<'a>,
@@ -69,16 +64,12 @@ pub(super) fn batched_prefill(cx: PrefillCtx<'_, '_>) -> AResult<usize> {
         embed_scale,
         kv_ring,
         ring_ubatch,
-        kbufs,
-        vbufs,
-        cbufs,
-        wbufs,
-        rf_buf,
-        yff_buf,
+        bufs,
         written_end,
         prompt_t,
         build,
     } = cx;
+    let wbufs = bufs.wbufs;
     // ── batched prefill (dense + adapter-covered MoE; non-E2B models only) ────────────────────
     // Process all-but-the-last prompt tokens in a single graph execution: each Op::Linear runs
     // m=(N-1) activations against every weight row in parallel (O(out_f) rayon tasks, N-1 dots
@@ -443,18 +434,7 @@ pub(super) fn batched_prefill(cx: PrefillCtx<'_, '_>) -> AResult<usize> {
                     // gemma4's proportional-RoPE divisors + the K/V caches + the weights
                     // (`bind_layer_io`): without the `rope_freqs` bind the batched graph has a live
                     // unbound Input and panics.
-                    bind_layer_io(
-                        &mut pf_b,
-                        &pf_h,
-                        c.n_layer,
-                        rf_buf,
-                        yff_buf,
-                        kbufs,
-                        vbufs,
-                        cbufs,
-                        &step_bufs[..],
-                        wbufs,
-                    );
+                    bind_layer_io(&mut pf_b, &pf_h, c.n_layer, &bufs, &step_bufs[..]);
                     debug_assert_eq!(
                         pf_h.logits.is_some(),
                         head_rows > 0,

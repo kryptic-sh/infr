@@ -213,6 +213,8 @@ impl MetalBackend {
         Ok(())
     }
 
+    /// `Op::DeltaNet` on the device where a kernel instantiation fits, else the host scan. Kept
+    /// whole: the two share every operand, so neither half has few inputs.
     pub(super) fn deltanet(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
         let RunCtx { g, bindings, r, .. } = cx;
         let Op::DeltaNet {

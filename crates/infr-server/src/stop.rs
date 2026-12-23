@@ -7,7 +7,7 @@
 /// Incremental stop-sequence matcher over the DECODED text stream.
 ///
 /// The hard part is that a stop string need not align with token boundaries: `"\n\n"` may arrive as
-/// `"\n"` + `"\n"`, and `"END"` as `"E"` + `"ND"`. Two rules make that work:
+/// `"\n"` + `"\n"`, and `"END"` as `"E"` + `"ND"`. These rules make that work:
 ///
 /// 1. **Match on the accumulated tail**, not on the individual piece — so a split stop still fires.
 /// 2. **Hold back** the longest suffix of the emitted text that is a PREFIX of some stop string.

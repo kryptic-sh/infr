@@ -27,10 +27,9 @@ impl RequestDeadline {
 /// Everything about one in-flight request that is not its messages: identity (the log's `req` and
 /// the wire's `chatcmpl-…`), the reply framing, the deadline policy, and the shared counters.
 ///
-/// It exists because [`streaming`](crate::chat::streaming) and
-/// [`non_streaming`](crate::chat::non_streaming) took nine positional arguments and the
-/// instrumentation wanted three more — at which point the next `String` inserted in the wrong slot
-/// is a bug the compiler cannot see.
+/// It exists so that [`streaming`](crate::chat::streaming) and
+/// [`non_streaming`](crate::chat::non_streaming) take these by name: as positional arguments, one
+/// `String` in the wrong slot is a bug the compiler cannot see.
 #[derive(Clone)]
 pub struct ReqCtx {
     /// Log-only, monotonic. See [`next_req_id`].

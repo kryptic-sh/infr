@@ -723,7 +723,7 @@ pub fn tool_choice_str(v: &serde_json::Value) -> Result<Option<String>, ParamErr
     }
 }
 
-/// The three `tool_choice` values that are POLICIES rather than tool names.
+/// The `tool_choice` values that are POLICIES rather than tool names.
 const TOOL_CHOICE_POLICIES: [&str; 3] = ["auto", "none", "required"];
 
 /// The request's `tools`, if any, are an array of function tools each with a string

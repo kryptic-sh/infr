@@ -358,7 +358,7 @@ pub fn log_request_done(req_id: u64, model: &str, stream: bool, rec: &ReqRecord)
 
 /// One request's arrival, as its start line reports it.
 pub struct RequestStart<'a> {
-    /// The route that generates; two exist and the log line names which.
+    /// The route that generates, which the log line names.
     pub(super) route: &'a str,
     pub(super) model: &'a str,
     pub(super) messages: usize,

@@ -21,7 +21,7 @@ use crate::{auth_gate, AppState, GeneratorStatus, ReqRecord};
 /// The media type of the text exposition format.
 const CONTENT_TYPE_TEXT: &str = "text/plain; version=0.0.4; charset=utf-8";
 
-/// The never-drained half of [`crate::ServeStats`]. Fed from the same two fold points the periodic
+/// The never-drained half of [`crate::ServeStats`]. Fed from the same fold points the periodic
 /// line is, so the log and `/metrics` cannot disagree about what counted as a request.
 ///
 /// Token counts arrive only at completion, from the generator's authoritative

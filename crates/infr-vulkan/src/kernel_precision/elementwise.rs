@@ -48,18 +48,18 @@
 //! arithmetic: a driver may contract `ss + v·v` or an output's final multiply-add into an fma, and
 //! adds `rmsnorm_wide`'s `dot(v, v)` in an order GLSL leaves to it (RADV's is not the in-order
 //! one). So each RMS-judged norm also checks that the other forms the harness enumerates
-//! ([`norm_forms`]: those contractions and `dot` orders, not every reassociation GLSL allows nor
-//! the lanes' tree, `B-S5G-LEFT`) keep their host RMS within `RMS_MULTIPLE` times the adopted
-//! floor's ([`super::moe::conforming_floors`]), as S5h's cases do. `mag` is the output's own
-//! magnitude for the multiplicative ops, and the magnitude of its terms where it cancels
-//! (layernorm's `x − mean`, an add). The host's `1/sqrt` is not the GPU's, so the floor holds the
-//! class, not the bits. Where the output passes through `exp` (the gated norm's SiLU, every
-//! softmax output) a conforming driver's `exp` alone can move the RMS past that multiple, so those
-//! cases are held by the bound alone, as is every narrow store and every op that does not reduce
-//! ([`the_rms_is_judged_only_where_a_conforming_exp_stays_under_it`] measures which); the
-//! softmax's reduction is still checked, by its row sums (below). Before a floor is used the host
-//! evaluation must itself sit inside the bound, so a derivation that is too tight fails there, on
-//! the host, rather than on a device.
+//! ([`norm_forms`](norms::norm_forms): those contractions and `dot` orders, not every
+//! reassociation GLSL allows nor the lanes' tree, `B-S5G-LEFT`) keep their host RMS within
+//! `RMS_MULTIPLE` times the adopted floor's ([`super::moe::conforming_floors`]), as S5h's cases
+//! do. `mag` is the output's own magnitude for the multiplicative ops, and the magnitude of its
+//! terms where it cancels (layernorm's `x − mean`, an add). The host's `1/sqrt` is not the GPU's,
+//! so the floor holds the class, not the bits. Where the output passes through `exp` (the gated
+//! norm's SiLU, every softmax output) a conforming driver's `exp` alone can move the RMS past that
+//! multiple, so those cases are held by the bound alone, as is every narrow store and every op
+//! that does not reduce (`the_rms_is_judged_only_where_a_conforming_exp_stays_under_it` measures
+//! which); the softmax's reduction is still checked, by its row sums (below). Before a floor is
+//! used the host evaluation must itself sit inside the bound, so a derivation that is too tight
+//! fails there, on the host, rather than on a device.
 //!
 //! **The softmax's row sums.** Each softmax output is `e'_i · inv` rounded, `inv` the driver's
 //! `1.0 / tot'` and `tot'` its sum of the same `e'_i`, so a row's outputs added in f64 are
@@ -91,15 +91,15 @@
 //! **Planted faults.** Precision faults are edited copies of the shaders, compiled by `glslc`
 //! from the build's own arguments ([`crate::shader_scan::compile_source`]) and run beside the
 //! built kernel: an f16 sum of squares in `rmsnorm`
-//! ([`a_planted_f16_sum_of_squares_exceeds_the_bound`]), and in the softmax a scale cut to f16's
-//! mantissa and an f16 row sum ([`a_planted_narrow_softmax_exceeds_the_bound`]). `inversesqrt`
+//! (`a_planted_f16_sum_of_squares_exceeds_the_bound`), and in the softmax a scale cut to f16's
+//! mantissa and an f16 row sum (`a_planted_narrow_softmax_exceeds_the_bound`). `inversesqrt`
 //! replaced by `1/sqrt` is a measurement, not a gate
-//! ([`a_planted_rsqrt_as_one_over_sqrt_is_measured`] says why). The semantic faults run the real
+//! (`a_planted_rsqrt_as_one_over_sqrt_is_measured` says why). The semantic faults run the real
 //! kernels and score them against a reference the fault would have to match: a wrong norm
 //! epsilon, a dropped rope divisor, a dropped softmax scale, a wrong softcap, GELU for SiLU, and
 //! the highest index on an argmax tie.
 //!
-//! **The rope workaround.** [`measure_rope_native_sincos`] runs edited copies of `rope.comp`
+//! **The rope workaround.** `measure_rope_native_sincos` runs edited copies of `rope.comp`
 //! with the `sin`, `cos` and `/` built-ins in place of `rope_angle.glsl`'s double-float sine and
 //! cosine and `exact_div`, over small, large and near-maximum positions, and prints each one's
 //! worst error against the spec's bound for its own formula and against [`ROPE_SINCOS_ABS`]: plan
@@ -155,7 +155,7 @@ pub(super) const CASE_IDS: [&str; 7] = [
     "plumbing",
 ];
 
-/// `safe_tanh.glsl`'s clamp, which [`the_softcap_clamp_is_the_shaders`] reads back.
+/// `safe_tanh.glsl`'s clamp, which `the_softcap_clamp_is_the_shaders` reads back.
 const SAFE_TANH_MAX_ARG: f32 = 10.0;
 
 /// The lanes of the subgroups every reducing kernel here pins (`kernel_sg(.., 32)`).

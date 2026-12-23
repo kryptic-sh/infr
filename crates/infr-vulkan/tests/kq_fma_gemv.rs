@@ -575,8 +575,8 @@ fn kq_fma_verify_rows_match_decode_rows() {
 /// `Linear` each take their fp32 decode kernel; off, none of those kernels is built and the
 /// kernels the device was tuned with before them run instead. The K-quant side agrees with the
 /// host reference; how near the f32 and bf16 kernels are to the exact sum is `kernel_precision`'s
-/// (src/kernel_precision.rs, case `float_gemv`, which runs both with `gemv.kq_fma` on), so this
-/// test only runs them and checks which kernels were built.
+/// (src/kernel_precision/float_linear.rs, case `float_gemv`, which runs both with `gemv.kq_fma`
+/// on), so this test only runs them and checks which kernels were built.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn kq_fma_parameter_selects_the_decode_gemvs() {
@@ -640,7 +640,8 @@ fn kq_fma_parameter_selects_the_decode_gemvs() {
 /// GPU parity for the 1-warp fp32 K-quant decode GEMV (`native_gemv_kq_warp.comp`) and its
 /// bit-identical multi-row MTP-verify twin (`native_gemv_kq_warp_mrow.comp`):
 /// 1. `linear_kq_warp_nr` matches the host f64 dequant reference for Q4_K and Q6_K, NR = 2 and 4,
-///    res = false and true, across multiple shapes (including odd `out_f` tails and nonzero `w_base`).
+///    res = false and true, across multiple shapes (including odd `out_f` tails and nonzero
+///    `w_base`).
 /// 2. `linear_kq_warp_mrow_nr` (rows = 2, 4, 7) is 100% bit-identical row-for-row to
 ///    `linear_kq_warp_nr` for both Q4_K and Q6_K and both NR = 2 and NR = 4.
 /// 3. Through the adapter, `gemv.kq_warp=true` selects `native_gemv_kq_warp` (decode) and

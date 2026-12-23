@@ -93,7 +93,7 @@ pub(super) fn run_linear(op: &LinearRun, x: &[f32], w_bytes: &[u8]) -> Option<Ru
 /// Build the backend config for [`run_linear_with`]: mask cooperative matrices and int8 dot as
 /// requested, pin the plain float-coopmat route (`gemm.float_coopmat = true`, and
 /// `gemm.coopmat_fresh_acc = false` when the test environment does not set it, matching
-/// [`fresh_acc_of`]) before `op.tune` whenever `!op.no_coopmat` so device rows such as
+/// `fresh_acc_of`) before `op.tune` whenever `!op.no_coopmat` so device rows such as
 /// `radv-rdna3-float-coopmat-off`, `radv-rdna4-float-coopmat-off`,
 /// `amd-proprietary-rdna4-float-coopmat-off` and `radv-rdna4-coopmat-fresh-acc` do not route
 /// coopmat cases away from their expected kernel, then apply `op.tune` so explicit case pins

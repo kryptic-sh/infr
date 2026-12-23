@@ -446,7 +446,7 @@ selects it. If it ever stops being experimental and a row selects it, S5 on that
 device targets kernels the emulation does not cover. Closing it takes an
 `int8_order_of` entry read from `exp_native_gemv_kq_warp_i8.glsl` (the per-lane
 dp4a dots, the fma chain over a lane's four blocks, then the `subgroupAdd`
-across lanes) and a per-kernel case in `kernel_precision/int8.rs`.
+across lanes) and a per-kernel case in `kernel_precision/int8/cases.rs`.
 
 **S6.** Per device class: re-take the inventory, run `measure_reduction_orders`
 and the per-kernel bit-identity tests, fill the driver's part for that device,

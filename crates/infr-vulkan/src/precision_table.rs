@@ -11,7 +11,7 @@
 //! name carry), the compute unit those kernels multiply on, the [`Precision`] descriptors a
 //! dispatch of them may declare, the orders their stems sum in ([`Row::orders`]), and the narrow
 //! stores they make. Each row has exactly one of a harness case (the test that holds the kernel
-//! near its emulation) and a reason there is none yet. [`every_built_kernel_has_a_row`] keeps the
+//! near its emulation) and a reason there is none yet. `every_built_kernel_has_a_row` keeps the
 //! table complete: a kernel added to the build list fails it until it has a row.
 //!
 //! The stems come from the build script's own list (`BUILT_STEMS`), not from a scan of `OUT_DIR`,
@@ -20,7 +20,7 @@
 //!
 //! A broad [`Stem::Prefix`] (`add`, `mla`, `native_q4k`) absorbs any new kernel that shares it, so
 //! the new kernel inherits that row's unit and descriptors without anyone looking at it. Nothing
-//! here catches a wrong unit on such a kernel; [`every_rows_compute_unit_is_the_scans`] does.
+//! here catches a wrong unit on such a kernel; `every_rows_compute_unit_is_the_scans` does.
 
 use crate::precision::{
     attn_f32, attn_flash, int8, ATTN_F32, ATTN_F32_Q, ATTN_FLASH, ATTN_THREE_PASS,

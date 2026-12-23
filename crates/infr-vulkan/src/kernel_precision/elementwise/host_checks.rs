@@ -219,11 +219,11 @@ fn host_rms(stem: &str, host: &[f32], want: &[Bounded], mag: &[f64]) -> f64 {
     score(row, host, want, mag, None).rms_ratio
 }
 
-/// Every RMS-judged norm case's enumerated forms ([`norm_forms`]) keep their host RMS within
-/// `RMS_MULTIPLE` times the adopted floor's on the case's own inputs
-/// ([`super::super::moe::conforming_floors`], which `norm_matches_its_emulation` also applies). Each
-/// form's moved outputs are printed: a form can equal the floor on a shape (`rmsnorm_nw` at 128
-/// wide gives each of its 256 threads at most one square, which an fma of it onto zero rounds as
+/// Every RMS-judged norm case's enumerated forms ([`norm_forms`](super::norms::norm_forms)) keep
+/// their host RMS within `RMS_MULTIPLE` times the adopted floor's on the case's own inputs
+/// ([`super::super::moe::conforming_floors`], which `norm_matches_its_emulation` also applies).
+/// Each form's moved outputs are printed: a form can equal the floor on a shape (`rmsnorm_nw` at
+/// 128 wide gives each of its 256 threads at most one square, which an fma of it onto zero rounds as
 /// the product does), so the test asserts only that the forms move outputs somewhere. Red if an
 /// enumerated form, which a conforming driver may take, would fail the RMS against the floor
 /// while correct.
@@ -260,7 +260,7 @@ fn every_enumerated_norm_form_stays_within_the_multiple_of_the_floor() {
 
 /// The RMS check is kept only where the output's error is the reduction's. For each norm and
 /// softmax case, the host evaluation's RMS with the host's `exp`, and with an `exp` off by the
-/// spec's whole allowance in one direction ([`spec_exp`], the worst bias a conforming driver may
+/// spec's whole allowance in one direction (`spec_exp`, the worst bias a conforming driver may
 /// have): where the second exceeds [`bound::RMS_MULTIPLE`] times the first, a conforming device
 /// with no other error could fail the RMS, so the case is exp-dominated and must be judged by the
 /// bound alone. Red if a case judged by its RMS is exp-dominated, or one held by the bound alone

@@ -109,7 +109,8 @@ pub(super) use reference::{evaluate, exact_and_mag};
 pub(super) use weight::{halves, has_min, tensor_bytes, weight_bytes};
 
 /// What [`score_run`] found: the score against the adopted floor, the floor's order, and the
-/// enumerated forms' check ([`Evaluated::conforming`]): its note and its failure, if any.
+/// enumerated forms' check ([`Evaluated::conforming`](reference::Evaluated::conforming)): its
+/// note and its failure, if any.
 struct Scored {
     score: Score,
     order: Int8Order,
@@ -680,11 +681,12 @@ fn the_host_models_pass_the_bound_and_the_planted_faults_on_the_host_do_not() {
 }
 
 /// Every int8 case's enumerated forms ([`candidates`]) keep their host RMS within `RMS_MULTIPLE`
-/// times the adopted floor's on the case's own inputs ([`Evaluated::conforming`], which the GPU
-/// families also apply). Each form's moved outputs are printed, and the forms must move outputs
-/// somewhere, so the ratios measure something. Red if an enumerated form, which a conforming
-/// driver may take (the MX550's driver keeps Q4_K's minimum term as written), would fail the RMS
-/// against the floor while correct.
+/// times the adopted floor's on the case's own inputs
+/// ([`Evaluated::conforming`](reference::Evaluated::conforming), which the GPU families also
+/// apply). Each form's moved outputs are printed, and the forms must move outputs somewhere, so
+/// the ratios measure something. Red if an enumerated form, which a conforming driver may take
+/// (the MX550's driver keeps Q4_K's minimum term as written), would fail the RMS against the floor
+/// while correct.
 #[test]
 fn every_enumerated_int8_form_stays_within_the_multiple_of_the_floor() {
     let prec = crate::precision::int8(Q8_PLAIN);

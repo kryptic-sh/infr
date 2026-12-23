@@ -1545,14 +1545,14 @@ gain is claimed, and its cost (3 more f32 adds per O fragment per block, and the
 VGPR, occupancy and spill check) is only worth paying if the data say the
 accumulator floors dominate. The cheapest discriminator is on the CPU, with no
 kernel: the existing per-kernel harness model (`coopmat_rdna4_dot` in
-`infr_core::emulate::order`, `CoopmatUnit::Rdna4` in `kernel_precision.rs`) can
-predict the `_fa` P.V residual on these exact inputs. If it reproduces about
--1.5e-7 to -4e-7, the P.V side is confirmed and the score side is not needed; if
-it falls well short, look at the score accumulate, the f16 rounding of P and
-exp. That is the next step, not built in this slice. Two more, cheaper than a
-kernel family: P carried as an f16 hi/lo split for the P.V MMA (a coopmat A
-operand must be f16) separates the f16 rounding of P, and an f32-exp variant
-separates exp.
+`infr_core::emulate::order`, `CoopmatUnit::Rdna4` in
+`kernel_precision/floor.rs`) can predict the `_fa` P.V residual on these exact
+inputs. If it reproduces about -1.5e-7 to -4e-7, the P.V side is confirmed and
+the score side is not needed; if it falls well short, look at the score
+accumulate, the f16 rounding of P and exp. That is the next step, not built in
+this slice. Two more, cheaper than a kernel family: P carried as an f16 hi/lo
+split for the P.V MMA (a coopmat A operand must be f16) separates the f16
+rounding of P, and an f32-exp variant separates exp.
 
 **What the gate can and cannot say.** The `_fa` builds are asserted per (build,
 depth) to satisfy `|mean(flash - per-row)| <= T + 4 standard errors`, with `T`
@@ -1607,14 +1607,14 @@ have no twin (the warp shader's STAGE arm has no `FRESH_ACC` code), and
 8-step chain, left plain) is biased the same way but only shows where V
 correlates with the score, which the noisy inputs do not exercise; a test with
 correlated V is owed before the score side is called clean. The per-kernel
-harness has no case for a `_fa` flash build (`kernel_precision/attention.rs`
-pins `attn_flash.fresh_acc` off, and the precision table lists the twins under
-"no per-kernel case yet"), so their accumulation order is not modelled.
-`attention_prefill_flash_masked_nonfinite_v` covers the warp, bm32, BDA and sg
-builds, plain and `_fa`, but not the `attn_flash_own*` or GQA-fold builds, plain
-or `_fa` (its closures pin `attn_flash.row_own` and `attn_flash.gqa_fold` off):
-the `_fa` masked-V arm of those builds runs only in their bit-identity and
-tolerance tests.
+harness has no case for a `_fa` flash build
+(`kernel_precision/attention/cases.rs` pins `attn_flash.fresh_acc` off, and the
+precision table lists the twins under "no per-kernel case yet"), so their
+accumulation order is not modelled. `attention_prefill_flash_masked_nonfinite_v`
+covers the warp, bm32, BDA and sg builds, plain and `_fa`, but not the
+`attn_flash_own*` or GQA-fold builds, plain or `_fa` (its closures pin
+`attn_flash.row_own` and `attn_flash.gqa_fold` off): the `_fa` masked-V arm of
+those builds runs only in their bit-identity and tolerance tests.
 
 ### B-ATTN-MROWS-NOISY-SEED-REUSE — `noisy_inputs` seeds every case from the seed alone, so the pairwise test's cases are correlated (2026-12-14)
 
@@ -3346,8 +3346,8 @@ decides with plan 23 whether it should.
   - **Per op, on a real run's inputs, not measured.** S5f holds the kernels it
     covers (`B-S5F-LEFT` lists the rest) to an f64 reference of the same
     descriptor on synthetic inputs
-    (`crates/infr-vulkan/src/kernel_precision/attention.rs`); the emulation
-    itself is held to no GPU op's output.
+    (`crates/infr-vulkan/src/kernel_precision/attention/reference.rs`); the
+    emulation itself is held to no GPU op's output.
   - **Not run:** the Raphael iGPU (`Vulkan1`) and any other device for the
     whole-model attention figures, the `attn_nc_fa` path (declared f32, no block
     width: its tiles are not emulated), split-K decode attention, a quantized KV
@@ -3436,12 +3436,12 @@ whether any is needed.
 
 **Owner's direction (2026-12-09): removal is the default.** For each workaround:
 remove it when its kernel passes its own plan 23 bound without it (the
-per-kernel case in `kernel_precision.rs`, or the S7 whole-model shadow gate for
+per-kernel case in `kernel_precision`, or the S7 whole-model shadow gate for
 what no case reaches), and show the speed with an A/B under `gatr perf` at
 shallow and deep cells. Keep one only where the kernel fails its own bound
 without it, and record why there. A kernel whose output really is narrower than
-its row declares is reclassified in `precision_table.rs`, not given a wider
-bound.
+its row declares is reclassified in `precision_table/table.rs`, not given a
+wider bound.
 
 The "own bound" rule judges arithmetic workarounds (a compensated sum, a forced
 accumulator, a duplicated reduction), not ones that change a declared data type
@@ -3567,10 +3567,10 @@ The RMS table behind the heading's "4 to 12 times" and the fit are in
 
 ### B-S5E-LEFT — what plan 23 S5e leaves (2026-12-09)
 
-S5e's int8 cases (`kernel_precision/int8.rs`) cover Q4_0, Q8_0, Q4_K and Q6_K
-through the plain quantizer. The rows in `precision_table.rs` that still carry a
-`reason` name what has no case (the `native_mmv_mrow` builds among them that
-state an order are held bit for bit by
+S5e's int8 cases (`kernel_precision/int8/cases.rs`) cover Q4_0, Q8_0, Q4_K and
+Q6_K through the plain quantizer. The rows in `precision_table/table.rs` that
+still carry a `reason` name what has no case (the `native_mmv_mrow` builds among
+them that state an order are held bit for bit by
 `int8_mmv_reproduces_its_order_bit_for_bit`, but not by the tolerance harness):
 
 - Formats: the GEMV's Q4_1, Q5_0, Q5_1, IQ4_NL, IQ4_XS, Q2_0, Q2_K, Q3_K and
@@ -3651,7 +3651,7 @@ state an order are held bit for bit by
 
 ### B-S5F-LEFT — what plan 23 S5f leaves (2026-12-09)
 
-S5f's attention cases (`kernel_precision/attention.rs`) cover `attn_kv`,
+S5f's attention cases (`kernel_precision/attention/cases.rs`) cover `attn_kv`,
 `attn_partial` and `attn_combine` (decode), `attn_partial_mrows_c256` and
 `attn_partial_mrows_c256_sg16` with `attn_combine` (`attn_mrows`),
 `attn_flash_own` and `attn_flash_warp` (their `_bm32` builds where shared memory
@@ -3659,7 +3659,7 @@ does not hold the 64-row tile) with `attn_flash_combine` (prefill on a coopmat
 device), `attn_nc_fa_hd128_g2` and `attn_nc_fa_hd256_g2`, `mla_sg` and `mla`,
 and `attention` (`attn.comp`, reached only through `Recorder::attention`), all
 over f16 K and V caches with no sinks, bias, soft cap or compressed segment. The
-rows in `precision_table.rs` that name `B-S5F-LEFT` have no case:
+rows in `precision_table/table.rs` that name `B-S5F-LEFT` have no case:
 
 - The three-pass attention (`attn_qk*`, `attn_softmax`, `attn_pv*`,
   `attn_pv_reduce`), which the XTX takes for head dim 256 prefill: its scores
@@ -3743,8 +3743,8 @@ rows in `precision_table.rs` that name `B-S5F-LEFT` have no case:
 
 ### B-S5G-LEFT — what plan 23 S5g leaves (2026-12-09)
 
-The rows in `precision_table.rs` that name `B-S5G-LEFT` have no case, and the
-cases have these gaps:
+The rows in `precision_table/table.rs` that name `B-S5G-LEFT` have no case, and
+the cases have these gaps:
 
 - The fused per-head norm and rope (`qk_norm_rope*`,
   `qk_norm_rope_interleaved*`), the record-once and device-address f16 rope
@@ -3827,10 +3827,11 @@ kernels they cover are listed in plan 23's S5h row. Left:
   precision (`B-PRECISION-UNDECLARED`).
 - **The outlier inputs are invented.** The cases and the S10 measurements plant
   single activations of 100, 1500 and 10000 (`OUTLIER`, `OUTLIER_SWEEP` in
-  `kernel_precision/moe.rs`) at random lanes. Real massive activations sit in a
-  few fixed channels of a model; a dump of one (Qwen3-30B-A3B's first rows, a
-  Qwen3 EXL3 layer at position 0) is owed to the S10 evidence, so the offsets
-  can be read on the activations that motivated each workaround.
+  `kernel_precision/moe/quantizers.rs`) at random lanes. Real massive
+  activations sit in a few fixed channels of a model; a dump of one
+  (Qwen3-30B-A3B's first rows, a Qwen3 EXL3 layer at position 0) is owed to the
+  S10 evidence, so the offsets can be read on the activations that motivated
+  each workaround.
 - **DeltaNet's bound is loose at depth.** The per-step bound carries each state
   element's whole error into the next token's dot products, so it grows about
   twofold a token on these inputs where the real error does not; the cases stay
@@ -3851,8 +3852,8 @@ kernels they cover are listed in plan 23's S5h row. Left:
 
 ### B-PRECISION-UNDECLARED — dispatches whose precision tag does not say what they compute (2026-12-09)
 
-Found building plan 23 S5a's kernel table (`precision_table.rs`) and confirmed
-by its reviewer against the shaders and the recorder:
+Found building plan 23 S5a's kernel table (`precision_table/table.rs`) and
+confirmed by its reviewer against the shaders and the recorder:
 
 - `deltanet_prep` runs an f16 `coopMatMulAdd` (`knf`, `qnf` are `float16_t`
   shared-memory mirrors), but its dispatch declares it `neutral()`, so the
@@ -3869,22 +3870,22 @@ Each is a report defect, not a wrong result: the precision report and the
 emulated reference (`Emulation::from_report`) under-describe these phases.
 `deltanet_prep` is the one that matters for the emulation, since it is an f16
 operand the reference does not round. Fix: declare each at its dispatch with the
-descriptor its row in `precision_table.rs` gives; S5b's tag-against-row check
-will then hold them. DeltaNet is in the gate today: the Ternary-Bonsai-2 rows in
-`tolerance/table.rs` are `qwen35`-architecture models. Not checked: whether the
-others run in any gate row.
+descriptor its row in `precision_table/table.rs` gives; S5b's tag-against-row
+check will then hold them. DeltaNet is in the gate today: the Ternary-Bonsai-2
+rows in `tolerance/table.rs` are `qwen35`-architecture models. Not checked:
+whether the others run in any gate row.
 
 ### B-SCAN-FMA-SCALAR-BLIND — the shader scan cannot tell an f32 kernel from data movement (2026-12-09)
 
 Plan 23 S5b's scan (`shader_scan.rs`) reads only the matrix units (coopmat,
 cooperative vectors, the bf16 dot, dp4a) from each stem's `glslc -E` output. A
-kernel whose `precision_table.rs` row says `Fma`, `Scalar` or no unit scans the
-same, so a row that calls an f32 multiply-add kernel data movement (or the
-reverse) passes S5b. That matters because `unit_admits` lets an `Fma` row allow
-f32 descriptors while `Scalar` and none allow nothing, and `check_tag` accepts a
-`None` descriptor on all three. S5d's per-kernel harness holds the f32 rows
-numerically, and S5c's stored tokens see a narrow type appear; neither checks
-that a "no unit" kernel really does no arithmetic. Options: classify
+kernel whose `precision_table/table.rs` row says `Fma`, `Scalar` or no unit
+scans the same, so a row that calls an f32 multiply-add kernel data movement (or
+the reverse) passes S5b. That matters because `unit_admits` lets an `Fma` row
+allow f32 descriptors while `Scalar` and none allow nothing, and `check_tag`
+accepts a `None` descriptor on all three. S5d's per-kernel harness holds the f32
+rows numerically, and S5c's stored tokens see a narrow type appear; neither
+checks that a "no unit" kernel really does no arithmetic. Options: classify
 multiply-accumulate in the scan (a heuristic over `fma(`, `*` and `+=` in loops,
 noisy), or leave it to the harness and the reviewer. Not decided.
 
@@ -8986,10 +8987,10 @@ class.
   `moe_decode_float_switch_config` (unit-tested on `intel-rplu-igpu-anv`,
   `mx550-nvidia`, `rx9060xt-radv`, and `rx7900xtx-radv`). Passed on both Intel
   Xe1 ANV (`Vulkan0`) and NVIDIA MX550 (`Vulkan1`).
-- `kernel_precision::linear_run_config` pins `gemm.float_coopmat=true` (and
-  `gemm.coopmat_fresh_acc=false` when not set in the environment, before
-  `op.tune` so `FRESH_ACC` still overrides it) whenever `!op.no_coopmat`,
-  covering `float_gemm_coopmat_matches_its_emulation`,
+- `linear_run_config` (`kernel_precision/runner.rs`) pins
+  `gemm.float_coopmat=true` (and `gemm.coopmat_fresh_acc=false` when not set in
+  the environment, before `op.tune` so `FRESH_ACC` still overrides it) whenever
+  `!op.no_coopmat`, covering `float_gemm_coopmat_matches_its_emulation`,
   `exl3::measure_exl3_prefill_coopmat`, `measure_reduction_orders`, and
   `a_planted_round_to_nearest_model_disagrees_with_a_modelled_coopmat_unit`
   (unit-tested on `rx7900xtx-radv`, `rx9060xt-radv`, and `rx9060xt-amdwin`).
@@ -9380,14 +9381,14 @@ answer).
 Start with the f32 float GEMV family (`native_gemv`: `native_q4k`, `native_q6k`,
 `native_q5_0`, `native_q8_0`, declared `F32_LINEAR`), which gemma3-1b's float
 prefill runs. Nothing models it today: it has no precision case and no `Order`
-class (`precision_table.rs`, `pending!("S5d", …)`), and the `Order` models that
-exist are private, test-only floor models in `infr-vulkan`'s `kernel_precision`,
-which the CPU emulation (`infr-cpu`) cannot call. The work is: model its order
-(64 lanes, each taking the 32-element sub-blocks strided by 64 into one
-accumulator, each sub-block's 32 terms summed in order before it is added, then
-a fixed 64-lane shared-memory halving tree), measure it bit for bit on each
-driver the way `measure_reduction_orders` does, and move the model where the
-emulation can use it. The tree is fixed by the source; only the inner loop's
+class (`precision_table/table.rs`, `pending!("S5d", …)`), and the `Order` models
+that exist are private, test-only floor models in `infr-vulkan`'s
+`kernel_precision`, which the CPU emulation (`infr-cpu`) cannot call. The work
+is: model its order (64 lanes, each taking the 32-element sub-blocks strided by
+64 into one accumulator, each sub-block's 32 terms summed in order before it is
+added, then a fixed 64-lane shared-memory halving tree), measure it bit for bit
+on each driver the way `measure_reduction_orders` does, and move the model where
+the emulation can use it. The tree is fixed by the source; only the inner loop's
 association and fma contraction are the compiler's, so a per-driver variant is
 needed only for those.
 

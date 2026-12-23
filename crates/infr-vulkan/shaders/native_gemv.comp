@@ -6,7 +6,7 @@
 // selects the format; -DUSE_RES fuses a residual. Build-compiled (build/shaders/mmv.rs) into one .spv
 // per (format, residual) — the STREAMED weight read below is the ONLY weight build (the bound-SSBO
 // resident twin died with the eager `VulkanBackend::linear_native`/`Recorder::linear_native_{sg,rm,
-// rm_v2}` callers that were its sole consumers; see build/main.rs's `keep_resident`).
+// rm_v2}` callers that were its sole consumers; see build/main.rs's `mechanism_b_resident`).
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 // w_base: element offset into the weight grid (for stacked MoE experts: expert_id * out_f * in_f).

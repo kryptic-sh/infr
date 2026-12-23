@@ -27,7 +27,7 @@
 //! range: `BOUND_FACTOR·γ(n)·Σ|w·x|` for its `n` products ([`Bounded::sum`]), plus, after the
 //! folded rotation, each activation's own error through `suh` and the butterflies. The floor is the
 //! shader's order (four lanes per column each `fma`-ing their rows tile by tile, then
-//! `((l0 + l1) + l2) + l3`) with the `fma` kept fused, [`MMV_FLOOR`]; the other candidates of
+//! `((l0 + l1) + l2) + l3`) with the `fma` kept fused, `MMV_FLOOR`; the other candidates of
 //! [`MMV_ORDERS`] (each accumulator's `fma` fused or not, and the lane sum reassociated two ways)
 //! are checked to stay within the RMS multiple of it.
 //!

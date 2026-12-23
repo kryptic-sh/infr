@@ -15,9 +15,9 @@
 //! dtypes (Q4_K/Q5_K/Q4_1/Q5_1 via the f16 `sact` Σx term, Q2_K via its self-computed one) keep
 //! the coarser tolerance the other mmq parity tests carry; symmetric dtypes decompose exactly.
 //! The fma GEMMs' accuracy is not checked here: it is `kernel_precision`'s (case
-//! `float_gemm_fma`, in src/kernel_precision.rs), against a bound derived from the kernel's sum.
-//! This file keeps their determinism and that an element offset into the weight (`w_base`) gives
-//! the plain route's output bit for bit.
+//! `float_gemm_fma`, in src/kernel_precision/float_linear.rs), against a bound derived from the
+//! kernel's sum. This file keeps their determinism and that an element offset into the weight
+//! (`w_base`) gives the plain route's output bit for bit.
 //!
 //! Run: `cargo test -p infr-vulkan --release --test nc_gemm_parity -- --ignored --nocapture`
 use infr_core::backend::{Backend, Buffer, BufferUsage};
@@ -366,8 +366,9 @@ fn run_mmq(be: &VulkanBackend, dt: DType) {
 /// One fma-warp float GEMM, the weight starting `w_base` elements into its buffer. Three identical
 /// dispatches must agree bit for bit, and the padded row range must cover the whole write. Returns
 /// the output, so a caller can hold the element-offset route to the plain one. How near the output
-/// is to the exact sum is `kernel_precision`'s (src/kernel_precision.rs, case `float_gemm_fma`),
-/// which holds `native_gemm_fma_*` to a bound derived from the kernel's own sum.
+/// is to the exact sum is `kernel_precision`'s (src/kernel_precision/float_linear.rs, case
+/// `float_gemm_fma`), which holds `native_gemm_fma_*` to a bound derived from the kernel's own
+/// sum.
 fn run_fma(be: &VulkanBackend, dt: DType, w_base: usize) -> Vec<f32> {
     let label = format!("{dt:?} fma-warp (w_base={w_base})");
     let mut rng = Rng(rngr::Lcg64::new(0xfab ^ dt as u64));

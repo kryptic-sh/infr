@@ -39,7 +39,7 @@ impl NormKind {
     /// Whether the case's RMS is judged against its floor: not for the f16 store (held by the
     /// bound alone, as every narrow store in the harness), and not for the gated norm, whose
     /// output error is its gate's `exp`, not the reduction's
-    /// ([`the_rms_is_judged_only_where_a_conforming_exp_stays_under_it`]).
+    /// (`the_rms_is_judged_only_where_a_conforming_exp_stays_under_it`).
     pub(super) fn judges_rms(self) -> bool {
         !matches!(self, NormKind::RmsF16 | NormKind::RmsGate)
     }

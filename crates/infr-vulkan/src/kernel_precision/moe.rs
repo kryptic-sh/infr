@@ -31,7 +31,7 @@
 //!
 //! **The accumulate** kernels add `n_used` products in slot order, then the residual. The bound
 //! is the same per-step evaluation; the floor is a host f32 evaluation in that order with each
-//! `acc += w · d` fused ([`ACC_FLOOR`]), and the RMS is judged, since nothing transcendental is
+//! `acc += w · d` fused (`ACC_FLOOR`), and the RMS is judged, since nothing transcendental is
 //! involved. Fusing is RADV's choice, not the spec's, so each case also checks that the written
 //! order keeps its RMS within `RMS_MULTIPLE` times the floor's ([`conforming_floors`]).
 //! `moe_weight_scale` is one multiply per output, held by the bound alone.

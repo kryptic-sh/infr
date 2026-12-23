@@ -84,7 +84,7 @@ pub(super) fn attn_order_of(stem: &str, case: &AttnCase, chunk: Option<usize>) -
             combine: Combine::None,
             norm: Norm::Div,
         },
-        // Latent attention's score and projection orders are its own ([`mla_floor_head`]); the
+        // Latent attention's score and projection orders are its own ([`mla_floor`]); the
         // softmax is one batch of `MLA_SG_BATCH` keys at a time, or the row at once.
         "mla_sg" => AttnOrder {
             qk: QkOrder::Sequential,

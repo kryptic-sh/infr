@@ -107,11 +107,9 @@ fn is_raw_timed_submit(text: &str) -> bool {
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
+    let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    for entry in entries {
+        let path = entry.expect("a directory entry").path();
         if path.is_dir() {
             rust_files(&path, out);
         } else if path.extension().is_some_and(|ext| ext == "rs") {
@@ -144,6 +142,12 @@ fn scan(root: &Path) -> (Vec<(String, String)>, usize) {
         }
     }
     (found, files.len())
+}
+
+#[test]
+#[should_panic(expected = "no-such-directory")]
+fn a_directory_that_cannot_be_read_is_not_skipped() {
+    rust_files(Path::new("no-such-directory"), &mut Vec::new());
 }
 
 #[test]

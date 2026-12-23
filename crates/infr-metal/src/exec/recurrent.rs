@@ -231,18 +231,12 @@ impl MetalBackend {
             head_k,
             head_v,
             eps,
-            src_stride,
+            src_stride: _,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::DeltaNet` here");
         };
-        // Strided q/k/v from a shared conv_out buffer is the INFR_DELTA_STRIDED experimental
-        // decode path (Vulkan-only); the runner always emits src_stride == 0 for the Metal
-        // graph (separate packed q/k/v buffers via CopyStrided).
-        assert_eq!(
-            src_stride, 0,
-            "Metal DeltaNet: strided q/k/v not supported (runner emits packed buffers)"
-        );
+        policy::check_implemented_fields(op).map_err(Error::Unsupported)?;
         let (rr, nv, nk, kd, vd) = (
             rows as usize,
             n_vhead as usize,

@@ -349,6 +349,29 @@ pub fn check_moe_routing(op: &infr_core::graph::Op) -> Result<(), String> {
     Ok(())
 }
 
+/// The op fields the Vulkan or CPU backend reads and no Metal kernel does: strided inputs and
+/// the softmax's scale buffer. The runner does not set them on a Metal graph, and ignoring one
+/// would give wrong values, so it is refused.
+pub fn check_implemented_fields(op: &infr_core::graph::Op) -> Result<(), String> {
+    use infr_core::graph::Op;
+    let why = match *op {
+        Op::QkNorm { x_stride, .. } if x_stride != 0 => {
+            "Metal QkNorm: x_stride is not supported (the runner emits packed rows)"
+        }
+        Op::Rope { x_stride, .. } if x_stride != 0 => {
+            "Metal Rope: x_stride is not supported (the runner emits packed rows)"
+        }
+        Op::DeltaNet { src_stride, .. } if src_stride != 0 => {
+            "Metal DeltaNet: src_stride is not supported (the runner emits packed q/k/v buffers)"
+        }
+        Op::Softmax {
+            scale_buf: Some(_), ..
+        } => "Metal Softmax: scale_buf is Vulkan-only, unimplemented here",
+        _ => return Ok(()),
+    };
+    Err(why.into())
+}
+
 #[cfg(test)]
 #[path = "policy/policy_tests.rs"]
 mod tests;

@@ -491,6 +491,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Metal refuses a mixture-of-experts routing it does not implement** (sigmoid
   gating, expert groups) with an error. It panicked while commands were still
   being encoded, which can abort the process.
+- **Metal returns an error for a strided `QkNorm`, `Rope` or `DeltaNet` input
+  and for a softmax scale buffer**, which no Metal kernel reads; they panicked.
 - **`infr pull` names a bad shard index once.** A refused
   `model.safetensors.index.json` was reported as its path followed by its file
   name again.

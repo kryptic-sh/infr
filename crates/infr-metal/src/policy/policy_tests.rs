@@ -609,3 +609,93 @@ mod moe_routing {
         assert!(hash.contains("exp_probs_b"), "{hash}");
     }
 }
+
+mod implemented_fields {
+    use super::super::check_implemented_fields;
+    use infr_core::graph::Op;
+    use infr_core::tensor::TensorId;
+
+    const T: TensorId = TensorId(0);
+
+    fn qk_norm(x_stride: u32) -> Op {
+        Op::QkNorm {
+            x: T,
+            weight: None,
+            dst: T,
+            rows: 1,
+            n_head: 1,
+            head_dim: 32,
+            eps: 1e-6,
+            x_stride,
+        }
+    }
+
+    fn rope(x_stride: u32) -> Op {
+        Op::Rope {
+            x: T,
+            positions: T,
+            dst: T,
+            rows: 1,
+            n_head: 1,
+            head_dim: 32,
+            rope_dim: 32,
+            theta: 1e4,
+            freq_factors: None,
+            x_stride,
+            neox: false,
+            backward: false,
+        }
+    }
+
+    fn delta_net(src_stride: u32) -> Op {
+        Op::DeltaNet {
+            q: T,
+            k: T,
+            v: T,
+            b: T,
+            a: T,
+            a_coef: T,
+            dt_bias: T,
+            state: T,
+            dst: T,
+            rows: 1,
+            n_vhead: 1,
+            n_khead: 1,
+            head_k: 32,
+            head_v: 32,
+            eps: 1e-6,
+            src_stride,
+        }
+    }
+
+    fn softmax(scale_buf: Option<TensorId>) -> Op {
+        Op::Softmax {
+            x: T,
+            dst: T,
+            rows: 1,
+            dim: 4,
+            scale: 1.0,
+            scale_buf,
+        }
+    }
+
+    #[test]
+    fn packed_rows_and_a_constant_scale_are_accepted() {
+        for op in [qk_norm(0), rope(0), delta_net(0), softmax(None)] {
+            assert_eq!(check_implemented_fields(&op), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_field_no_kernel_reads_is_refused_by_name() {
+        for (op, name) in [
+            (qk_norm(64), "x_stride"),
+            (rope(64), "x_stride"),
+            (delta_net(64), "src_stride"),
+            (softmax(Some(T)), "scale_buf"),
+        ] {
+            let why = check_implemented_fields(&op).unwrap_err();
+            assert!(why.contains(name), "{why}");
+        }
+    }
+}

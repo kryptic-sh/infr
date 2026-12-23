@@ -181,19 +181,12 @@ impl MetalBackend {
             rows,
             dim,
             scale,
-            scale_buf,
+            scale_buf: _,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::Softmax` here");
         };
-        // Perf (DiffusionGemma denoise, Vulkan-only — see `Op::Softmax::scale_buf`'s
-        // doc): Metal's denoise call site never sets this (left on the pre-existing host
-        // premultiply path), so this can't fire today. Not implemented here; fail loudly
-        // instead of silently ignoring a scale a future caller expected to take effect.
-        assert!(
-            scale_buf.is_none(),
-            "Metal Op::Softmax: scale_buf is Vulkan-only, unimplemented here"
-        );
+        policy::check_implemented_fields(op).map_err(Error::Unsupported)?;
         let (rows, dim) = (rows as usize, dim as usize);
         // Gate on the wide kernel's threadgroup cap (see `softmax_tier`); fall back to a
         // per-row host scalar softmax — bit-for-bit the `softmax_wide_f32` math (max over
@@ -256,18 +249,13 @@ impl MetalBackend {
             n_head,
             head_dim,
             eps,
-            x_stride,
+            x_stride: _,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::QkNorm` here");
         };
-        // Strided QkNorm reads (qwen35 q+g interleave) are wired only into QkNormRope; the
-        // runner always emits packed rows for the standalone QkNorm (llama4 L2-norm, gemma4
-        // V-norm, DeltaNet ssm_norm split path).
-        assert_eq!(
-            x_stride, 0,
-            "Metal QkNorm: strided x not supported (runner emits packed)"
-        );
+        // Strided reads (the qwen35 q+g interleave) are wired only into QkNormRope.
+        policy::check_implemented_fields(op).map_err(Error::Unsupported)?;
         let (rows, nh, hd) = (rows as usize, n_head as usize, head_dim as usize);
         let bx = self.ensure_device(r, x)?;
         let bd = self.dev_dst(r, dst, rows * nh * hd)?;
@@ -359,19 +347,15 @@ impl MetalBackend {
             rope_dim,
             theta,
             freq_factors,
-            x_stride,
+            x_stride: _,
             neox,
             backward,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::Rope` here");
         };
-        // The runner only strides the fused QkNormRope (qwen35 q+g interleave); the plain
-        // llama-family Rope always reads packed rows.
-        assert_eq!(
-            x_stride, 0,
-            "Metal Rope: strided x not supported (runner emits packed)"
-        );
+        // The runner only strides the fused QkNormRope; the llama-family Rope reads packed rows.
+        policy::check_implemented_fields(op).map_err(Error::Unsupported)?;
         let (rows, nh, hd) = (rows as usize, n_head as usize, head_dim as usize);
         let bx = self.ensure_device(r, x)?;
         let bpos = self.ensure_device(r, positions)?;

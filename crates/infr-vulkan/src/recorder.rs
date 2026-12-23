@@ -32,6 +32,7 @@ mod checks;
 mod choose;
 #[cfg(test)]
 mod chunk_math_tests;
+mod construct;
 mod dispatch;
 mod elementwise;
 mod exl3;
@@ -41,6 +42,7 @@ mod hazard;
 mod linear;
 mod linear_mmv;
 mod linear_native;
+mod marks;
 mod matmul;
 mod matmul_cm;
 mod moe;
@@ -48,6 +50,7 @@ mod norm_rope;
 mod op_tap;
 mod recurrent;
 mod sample;
+mod stamps;
 mod submit;
 #[cfg(test)]
 #[path = "recorder/recorder_tests/mod.rs"]
@@ -67,6 +70,7 @@ use checks::{assert_native_k, expert_grid_x, nc_gemm_groups};
 pub(crate) use checks::{kq_fma_grid_x, row_chunks};
 #[cfg(test)]
 pub(crate) use dispatch::{capture_test_grids, note_test_grid, TestGrids};
+use stamps::intern_label;
 
 #[cfg(test)]
 use choose::gemm_proj_warp;
@@ -284,39 +288,6 @@ pub struct Recorder<'a> {
     math_on: bool,
 }
 
-/// Intern a profiling shape label, leaking each DISTINCT string at most ONCE and handing back the
-/// same `&'static str` for every later occurrence.
-///
-/// WHY AN INTERNER AND NOT `Box::leak`. The timestamp-label plumbing wants a `&'static str`, and
-/// the obvious way to satisfy that from a `format!` is `Box::leak`. But the shape itemizers that
-/// build these labels ([`Recorder::label_gemv`] / [`Recorder::label_gemm`]) run at RECORD time,
-/// not at graph-build time: `execute_static` re-walks `for op in &graph.ops` and re-records every
-/// dispatch on EVERY execute. A per-call `Box::leak` therefore leaked one small string per op per
-/// forward pass — on a ~400-op graph at 50 tok/s that is ~20k leaked strings a second, on the
-/// order of tens of MB per minute, growing without bound for as long as the profile runs. The
-/// `next_label.get().is_none()` guard did not help: it only skips labels that an explicit
-/// `label_next` already claimed, it is not a shape registry.
-///
-/// The set of DISTINCT shape strings a model produces is tiny and fixed — a few dozen, one per
-/// (kernel, m, k, n) combination in the graph — so interning turns an unbounded per-token leak
-/// into a bounded one-time cost, while keeping the `&'static str` the label plumbing needs.
-///
-/// The `Mutex` is fine here: this function is only ever reached under INFR_PROF_OP_SHAPES. The
-/// non-profiling path never calls it, never formats a string, and never touches this lock —
-/// callers check `self.op_shapes` first. A poisoned lock is recovered rather than propagated: a
-/// panic elsewhere must not turn profiling into a second, unrelated crash.
-fn intern_label(s: String) -> &'static str {
-    static INTERN: std::sync::LazyLock<std::sync::Mutex<HashSet<&'static str>>> =
-        std::sync::LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
-    let mut set = INTERN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(&hit) = set.get(s.as_str()) {
-        return hit;
-    }
-    let leaked: &'static str = Box::leak(s.into_boxed_str());
-    set.insert(leaked);
-    leaked
-}
-
 /// K/V rows per tile the flash prefill kernels load (their BN): they read K up to `kv_len`
 /// rounded up to this (V past `kv_len` they stage as zeros instead).
 pub(crate) const FLASH_KV_TILE: usize = 64;
@@ -337,181 +308,8 @@ pub(crate) const NONFA_KV_TILE: usize = 256;
 // safe only when every row is a whole number of such chunks.
 const _: () = assert!(NONFA_KV_TILE.is_multiple_of(256));
 
-/// Source of [`Recorder::serial`].
-static NEXT_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
-    pub(crate) fn new(backend: &'a VulkanBackend) -> Result<Self> {
-        Self::new_inner(backend, false)
-    }
-
-    /// A recorder whose command buffer is resubmittable (no ONE_TIME_SUBMIT). `finish_record` returns
-    /// a [`RecordedCmd`] the caller can replay instead of re-recording. Profiling is disabled on this
-    /// path (the recorder is gone after recording, so per-replay timestamps can't be reported).
-    pub(crate) fn new_persistent(backend: &'a VulkanBackend) -> Result<Self> {
-        Self::new_inner(backend, true)
-    }
-
-    fn new_inner(backend: &'a VulkanBackend, persistent: bool) -> Result<Self> {
-        // A poisoned backend records nothing (see `gpu_wait`).
-        backend.shared.live()?;
-        // Nothing recorded here may run before a weight upload still being copied in.
-        backend.shared.settle_staging_ring()?;
-        let device = &backend.shared.device;
-        let cmd_pool = *backend.shared.cmd_pool.lock().unwrap();
-        let cmd = unsafe {
-            device.allocate_command_buffers(
-                &vk::CommandBufferAllocateInfo::default()
-                    .command_pool(cmd_pool)
-                    .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(1),
-            )
-        }
-        .map_err(|e| be(format!("alloc cmd buffer: {e}")))?[0];
-        // Clean up any Vulkan handles already created if a later fallible step returns `Err`
-        // (avoids VUID-vkDestroyDevice-device-05137 on partial-init failure).
-        struct InitGuard<'b> {
-            shared: &'b crate::VulkanShared,
-            cmd: vk::CommandBuffer,
-            pools: Vec<vk::DescriptorPool>,
-            query_pool: vk::QueryPool,
-            armed: bool,
-        }
-        impl Drop for InitGuard<'_> {
-            fn drop(&mut self) {
-                if !self.armed {
-                    return;
-                }
-                let device = &self.shared.device;
-                unsafe {
-                    if self.query_pool != vk::QueryPool::null() {
-                        device.destroy_query_pool(self.query_pool, None);
-                    }
-                    for p in self.pools.drain(..) {
-                        device.destroy_descriptor_pool(p, None);
-                    }
-                    let cmd_pool = *self
-                        .shared
-                        .cmd_pool
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    device.free_command_buffers(cmd_pool, &[self.cmd]);
-                }
-            }
-        }
-        let mut init_guard = InitGuard {
-            shared: &backend.shared,
-            cmd,
-            pools: Vec::new(),
-            query_pool: vk::QueryPool::null(),
-            armed: true,
-        };
-        let begin_flags = if persistent {
-            // SIMULTANEOUS_USE: the chained decode submits the SAME recorded command buffer n
-            // times in one vkQueueSubmit (see RecordedCmd::replay_n) — the buffer must be legal
-            // in the pending state more than once.
-            vk::CommandBufferUsageFlags::SIMULTANEOUS_USE
-        } else {
-            vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT
-        };
-        unsafe {
-            device.begin_command_buffer(
-                cmd,
-                &vk::CommandBufferBeginInfo::default().flags(begin_flags),
-            )
-        }
-        .map_err(|e| be(format!("begin cmd buffer: {e}")))?;
-
-        // Big pool: one descriptor set per recorded op. Push descriptors record every binding into
-        // the command buffer and never allocate a set, so that path creates no pool at all.
-        if backend.shared.push_descriptor.is_none() {
-            init_guard.pools.push(Self::new_desc_pool(device)?);
-        }
-
-        // Per-DISPATCH stamps (auto-labels): a batched prefill chunk can record tens of
-        // thousands of dispatches; 64k × 8 B = 512 KiB of query pool, profiling runs only.
-        // Overflow is counted (`ts_dropped`) and reported, never UB.
-        const MAX_TS: u32 = Recorder::<'_>::MAX_TS;
-        // No per-op profiling on the persistent (replayed) path — the recorder is dropped after
-        // recording, so it can't report timestamps for replays.
-        // `profiling_suppressed` is the non-env suppression path (see `infr_prof_rt`): benches /
-        // warmups toggle it around untimed work instead of mutating the `INFR_PROF_OPS` env var.
-        let profcfg = &backend.cfg().prof;
-        let dbgcfg = &backend.cfg().debug;
-        let (bda_chunk_elem_cap, bda_chunk_byte_cap) =
-            bda_chunk_caps(&backend.cfg().kernels.vulkan);
-        let prof_ops = infr_core::prof::enabled(profcfg) && !persistent;
-        let op_shapes = prof_ops && profcfg.op_shapes;
-        let query_pool = if prof_ops {
-            let qp = unsafe {
-                device.create_query_pool(
-                    &vk::QueryPoolCreateInfo::default()
-                        .query_type(vk::QueryType::TIMESTAMP)
-                        .query_count(MAX_TS),
-                    None,
-                )
-            }
-            .map_err(|e| be(format!("create query pool: {e}")))?;
-            init_guard.query_pool = qp;
-            Self::reset_queries(backend, cmd, qp, MAX_TS);
-            qp
-        } else {
-            vk::QueryPool::null()
-        };
-        // BOTTOM_OF_PIPE on both stamps: a timestamp is written once every PREVIOUSLY SUBMITTED
-        // command has finished that stage, so stamp 0 lands when this segment can actually start
-        // (after the segment queued ahead of it), not while that one is still running — the
-        // per-segment intervals then tile the queue instead of overlapping.
-        let seg_query_pool = if persistent {
-            vk::QueryPool::null()
-        } else {
-            Self::open_segment_stamps(backend, cmd)
-        };
-        let pools = std::mem::take(&mut init_guard.pools);
-        init_guard.armed = false;
-
-        Ok(Self {
-            be: backend,
-            cmd: std::cell::Cell::new(cmd),
-            pools: std::cell::RefCell::new(pools),
-            dirty_writes: RefCell::new(HashSet::new()),
-            dirty_reads: RefCell::new(HashSet::new()),
-            dirty_transfer: std::cell::Cell::new(false),
-            barriers: RefCell::new(0),
-            indirect_pending: std::cell::Cell::new(false),
-            no_barrier: dbgcfg.no_barrier,
-            full_barrier: dbgcfg.full_barrier,
-            stages: profcfg.stages,
-            prof_ops,
-            op_shapes,
-            query_pool,
-            seg_query_pool: std::cell::Cell::new(seg_query_pool),
-            ts_labels: RefCell::new(Vec::new()),
-            ts_dropped: std::cell::Cell::new(0),
-            gqa: RefCell::new(Vec::new()),
-            next_label: std::cell::Cell::new(None),
-            persistent,
-            t0: std::time::Instant::now(),
-            suppress: std::cell::Cell::new(false),
-            dispatches: std::cell::Cell::new(0),
-            first_op: std::cell::Cell::new(None),
-            last_op: std::cell::Cell::new(None),
-            prev_last_op: std::cell::Cell::new(None),
-            bda_chunk_elem_cap,
-            bda_chunk_byte_cap,
-            serial: NEXT_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            work_next: std::cell::Cell::new(None),
-            work_ns: std::cell::Cell::new(0),
-            watch: RefCell::new(WatchStamps::default()),
-            seg_work: RefCell::new(crate::work::SegmentWork::default()),
-            failed: RefCell::new(None),
-            flushed: RefCell::new(std::collections::VecDeque::new()),
-            flushed_dispatches: std::cell::Cell::new(0),
-            math_on: backend.precision_log().on(),
-        })
-    }
-
     /// Process-unique id of this recording. Unlike the command buffer handle, never reused, so
     /// state noted against a recording (the weight pagers' staged placements) can be matched to
     /// the one that is later discarded rather than to an earlier, submitted one.
@@ -537,207 +335,6 @@ impl<'a> Recorder<'a> {
     /// tape keeps them so it can re-record when the live depth changes a band.
     pub(crate) fn take_gqa_decisions(&self) -> Vec<crate::gemm::DecodeGqa> {
         self.gqa.borrow_mut().drain(..).collect()
-    }
-
-    /// Reset a new query pool's first `n` queries: from the host when `hostQueryReset` is enabled,
-    /// so a timestamp the GPU never writes (its command buffer discarded by a watchdog reset)
-    /// reads as reliably unavailable — a query never reset is in an undefined state, and the
-    /// in-command-buffer reset would be discarded with the rest. In the command buffer otherwise.
-    /// A segment's two-stamp pool with its opening stamp written into `cmd`, or null when the queue
-    /// writes no timestamps or the pool cannot be created (untimed is a supported state: the
-    /// forward falls back to wall time, so a failed create degrades instead of failing).
-    fn open_segment_stamps(backend: &VulkanBackend, cmd: vk::CommandBuffer) -> vk::QueryPool {
-        if backend.shared.segment_ts_period.is_none() {
-            return vk::QueryPool::null();
-        }
-        let device = &backend.shared.device;
-        match unsafe {
-            device.create_query_pool(
-                &vk::QueryPoolCreateInfo::default()
-                    .query_type(vk::QueryType::TIMESTAMP)
-                    .query_count(2),
-                None,
-            )
-        } {
-            Ok(qp) => {
-                Self::reset_queries(backend, cmd, qp, 2);
-                unsafe {
-                    device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, qp, 0);
-                }
-                qp
-            }
-            Err(_) => vk::QueryPool::null(),
-        }
-    }
-
-    fn reset_queries(backend: &VulkanBackend, cmd: vk::CommandBuffer, qp: vk::QueryPool, n: u32) {
-        let device = &backend.shared.device;
-        unsafe {
-            if backend.shared.host_query_reset {
-                device.reset_query_pool(qp, 0, n);
-            } else {
-                device.cmd_reset_query_pool(cmd, qp, 0, n);
-            }
-        }
-    }
-
-    /// Dispatches recorded into this command buffer so far — the submit splitter's trigger.
-    pub fn dispatches(&self) -> usize {
-        self.dispatches.get()
-    }
-
-    /// Dispatches recorded through this recorder in all: the open command buffer's and those of
-    /// every buffer it already submitted itself (a dispatch cut into ranges, `work_cut`). What a
-    /// forward reports for the recorder it finishes with a blocking [`Self::finish`];
-    /// `PendingSegment::dispatches` is the same total for one finished without waiting.
-    pub fn total_dispatches(&self) -> usize {
-        self.dispatches.get() + self.flushed_dispatches.get()
-    }
-
-    /// This command buffer as a failed wait names it.
-    fn submit_desc(&self) -> SubmitDesc {
-        SubmitDesc {
-            dispatches: self.dispatches.get(),
-            first: self.first_op.get(),
-            last: self.last_op.get(),
-        }
-    }
-
-    /// The next dispatch computes in `p` (the precision report, `crate::precision`). Each dispatch of
-    /// matrix or attention arithmetic is preceded by it where its kernel is chosen; the mark is
-    /// taken by the one dispatch after it.
-    pub(crate) fn math(&self, p: Precision) {
-        if self.math_on {
-            self.be
-                .precision_log()
-                .mark_next(crate::precision::Mark::Math(p));
-        }
-    }
-
-    /// [`Self::math`], also declaring the order the kernel sums in: what `order` makes of the
-    /// device's measured reading ([`crate::precision::int8_reading`]). `order` is not called
-    /// while recording is off or on a device with no reading.
-    pub(crate) fn math_in(
-        &self,
-        p: Precision,
-        order: impl FnOnce(&Int8Reading) -> Option<ReduceOrder>,
-    ) {
-        if self.math_on {
-            let log = self.be.precision_log();
-            let order = log.int8_reading().and_then(order);
-            log.mark_next(match order {
-                Some(o) => crate::precision::Mark::Ordered(p, o),
-                None => crate::precision::Mark::Math(p),
-            });
-        }
-    }
-
-    /// The next dispatch does no matrix or attention arithmetic of its own but rounds what it
-    /// writes as `r` (an activation quantize, an f16 store, a KV store or dequantize): the
-    /// precision log holds the dispatches that read it to their declared precision.
-    pub(crate) fn rounds(&self, r: Rounds) {
-        if self.math_on {
-            self.be
-                .precision_log()
-                .mark_next(crate::precision::Mark::Rounds(r));
-        }
-    }
-
-    /// The open op's later dispatches lower `part` of it (a routed-expert FFN's router or expert
-    /// GEMMs), until the op closes.
-    pub(crate) fn op_part(&self, part: Part) {
-        if self.math_on {
-            self.be.precision_log().set_part(part);
-        }
-    }
-
-    /// The next dispatch does no matrix or attention arithmetic of its own and rounds nothing (a
-    /// reduce or combine, plumbing): [`Self::math`]'s counterpart, so a dispatch with no mark
-    /// shows as untagged in the precision report.
-    pub(crate) fn neutral(&self) {
-        if self.math_on {
-            self.be
-                .precision_log()
-                .mark_next(crate::precision::Mark::Neutral);
-        }
-    }
-
-    /// Override the label of the NEXT dispatch's timestamp (INFR_PROF_OPS). Consumed once — a
-    /// pre-set override wins over the automatic kernel-name label AND over the shape itemizers
-    /// below. No-op without prof_ops.
-    pub fn label_next(&self, label: &'static str) {
-        if self.prof_ops {
-            self.next_label.set(Some(label));
-        }
-    }
-
-    /// Shape-itemize the next GEMV-class dispatch: with INFR_PROF_OP_SHAPES set (on top of
-    /// INFR_PROF_OPS), its label becomes `kind:mM:in_fxout_f` (e.g. `mmvr:m4:1536x24576`) instead of
-    /// the bare kernel name, splitting the bucket per route and per projection shape. This is
-    /// what made the E2B pp4 63%-GEMV attribution actionable (llama.cpp's perf logger itemizes
-    /// per shape; a flat bucket didn't). A pending `label_next` override wins. Profiling-only:
-    /// without `op_shapes` this does nothing at all — no format, no lock, no allocation.
-    fn label_gemv(&self, kind: &'static str, rows: usize, in_f: usize, out_f: usize) {
-        if self.op_shapes && self.next_label.get().is_none() {
-            let s = intern_label(format!("{kind}:m{rows}:{in_f}x{out_f}"));
-            self.next_label.set(Some(s));
-        }
-    }
-
-    /// Shape-itemize the next GEMM-class dispatch (`kernel:mM:kxn` under INFR_PROF_OP_SHAPES —
-    /// same rationale as [`label_gemv`](Self::label_gemv)). Profiling-only; zero work when
-    /// `op_shapes` is off.
-    fn label_gemm(&self, kernel: &'static str, m: usize, k: usize, n: usize) {
-        if self.op_shapes && self.next_label.get().is_none() {
-            let s = intern_label(format!("{kernel}:m{m}:{k}x{n}"));
-            self.next_label.set(Some(s));
-        }
-    }
-
-    /// Query-pool capacity (timestamps per recorder). Stamps past `MAX_TS - 1` (one slot is
-    /// reserved for the closing timestamp in `finish`) are dropped and counted.
-    const MAX_TS: u32 = 65536;
-
-    /// Record a profiling timestamp (BOTTOM_OF_PIPE) tagged with an op label, if INFR_PROF_OPS.
-    /// Called automatically at the dispatch chokepoints with the kernel name — op methods no
-    /// longer stamp by hand (use [`label_next`](Self::label_next) to override a too-generic
-    /// kernel name).
-    fn stamp(&self, label: &'static str, buffers: &[vk::DescriptorBufferInfo], n_out: usize) {
-        // Every dispatch funnels through here, so this is also where the recorder counts them —
-        // the submit splitter (`Recorder::dispatches`) needs the count whether or not INFR_PROF_OPS
-        // is on — and where the precision log files them, with the buffers they bind.
-        self.dispatches.set(self.dispatches.get() + 1);
-        if self.math_on {
-            let mut keys = [(0u64, 0u64); MAX_DISPATCH_BINDINGS];
-            for (k, b) in keys.iter_mut().zip(buffers) {
-                *k = (vk::Handle::as_raw(b.buffer), b.offset);
-            }
-            self.be
-                .precision_log()
-                .dispatched(label, &keys[..buffers.len()], n_out);
-        }
-        if self.first_op.get().is_none() {
-            self.first_op.set(Some(label));
-        }
-        self.prev_last_op.set(self.last_op.replace(Some(label)));
-        if !self.prof_ops {
-            return;
-        }
-        let label = self.next_label.take().unwrap_or(label);
-        let idx = self.ts_labels.borrow().len() as u32;
-        if idx >= Self::MAX_TS - 1 {
-            self.ts_dropped.set(self.ts_dropped.get() + 1);
-            return;
-        }
-        unsafe {
-            self.be.shared.device.cmd_write_timestamp(
-                self.cmd.get(),
-                vk::PipelineStageFlags::BOTTOM_OF_PIPE,
-                self.query_pool,
-                idx,
-            );
-        }
-        self.ts_labels.borrow_mut().push(label);
     }
 
     /// Pinned subgroup size for the decode GEMV/reduction family (`caps.sg_pref`: 16 on Intel,
@@ -781,19 +378,6 @@ impl<'a> Recorder<'a> {
 
     /// Largest `top_k` the GPU stochastic sampler handles; above this the caller samples on the host.
     pub const SAMPLE_KMAX: usize = crate::gemm::SAMPLE_KMAX;
-}
-
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-impl VulkanBackend {
-    /// Start recording a single-submit forward.
-    pub fn recorder(&self) -> Result<Recorder<'_>> {
-        Recorder::new(self)
-    }
-
-    /// Start recording a resubmittable forward — `finish_record` returns a [`RecordedCmd`] to replay.
-    pub fn recorder_persistent(&self) -> Result<Recorder<'_>> {
-        Recorder::new_persistent(self)
-    }
 }
 
 /// One resubmittable command buffer of a [`RecordedCmd`] (from [`Recorder::end_segment`]). Owns

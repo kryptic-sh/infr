@@ -1,6 +1,6 @@
 use super::*;
 
-// Naive serial reference: a byte-for-byte copy of the ORIGINAL shift-register conv loop. The
+// Naive serial reference: a shift-register conv loop, one token at a time. The
 // parallel `conv1d_silu` must reproduce both `out` and the rebuilt `state` exactly.
 fn conv1d_silu_ref(
     xs: &[f32],
@@ -142,7 +142,7 @@ fn short_conv_bit_identical_to_composition() {
     }
 }
 
-// Naive serial reference: a byte-for-byte copy of the ORIGINAL DeltaNet scan nest (loop order
+// Naive serial reference: the DeltaNet scan as one serial nest (loop order
 // `for t { for h }`). The parallel `deltanet_scan` (loop order `for h (parallel) { for t }`)
 // must reproduce both `out` and the mutated state EXACTLY.
 #[expect(

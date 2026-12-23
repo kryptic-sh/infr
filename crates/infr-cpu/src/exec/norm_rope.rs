@@ -20,7 +20,7 @@ fn hyper_check_hc(hc: usize, what: &str) -> Result<()> {
 /// Transcribed from `deepseek4.cpp`'s `build_hc_sinkhorn`: softmax over `dst`, `+ eps` on every
 /// element, then ONE normalisation over `src` followed by `n_iter - 1` (over-`dst`, over-`src`)
 /// rounds. The asymmetry is the reference's (its loop starts at `i = 1`), and the `+ eps` on each
-/// sum before it divides is the second and third of the three eps sites — see
+/// sum before it divides is the other eps sites — see
 /// `Op::HyperConnectMix`'s doc. Both reductions run their axis ASCENDING, `ggml_sum_rows`' order.
 ///
 /// Named for the axis each normalisation REDUCES over, which is the opposite of what llama.cpp's
@@ -94,8 +94,8 @@ impl CpuBackend {
         let (rows, dim) = (rows as usize, dim as usize);
         let xs = &vals[x.0 as usize];
         let ws = weight(w);
-        // Rows are independent (no cross-row reduction) — spin-pool over rows, same
-        // per-row math and order as before (bit-identical, just distributed).
+        // Rows are independent (no cross-row reduction) — spin-pool over rows, so the pool's
+        // size changes no bit.
         let mut out = rc.for_overwrite(rows * dim);
         self.pool().for_chunks_mut(&mut out, dim, 4, &|r, orow| {
             let xrow = &xs[r * dim..r * dim + dim];
@@ -497,7 +497,7 @@ impl CpuBackend {
         // Parallel over the m rows. The frequencies depend only on the op's shape
         // (computed once per op); within a row the RoPE angles depend only on the
         // position (not the head), so precompute (cos,sin) per rope index ONCE per row
-        // and reuse across all heads — the sin/cos were the bulk and were redone nh×.
+        // and reuse across all heads: the sin/cos are the bulk of the work.
         let freqs = self.rope_freqs(theta, rd);
         self.pool()
             .for_chunks_mut(&mut out, nh * hd, 1, &|r, orow| {

@@ -96,7 +96,7 @@ impl CpuBackend {
     /// The expert banks of one `Op::MoeFfn`, ready to read for the experts in `routed`.
     ///
     /// A bank paged per expert gets exactly those experts pinned, and nothing else read; any other
-    /// bank is read whole, as before. The pins of every bank go out in one wave on
+    /// bank is read whole. The pins of every bank go out in one wave on
     /// [`infr_core::blockio::IO_FANOUT`] threads of their own, so a decode step's misses — a few
     /// experts in each of three banks — are read concurrently rather than one after another. Not
     /// on the compute pool: a run held to one compute thread (`-t 1`) would otherwise read one

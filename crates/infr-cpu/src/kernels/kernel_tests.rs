@@ -337,23 +337,16 @@ fn build_q3k_rand(nb: usize, d: f32, seed: u64) -> Vec<u8> {
 
 // ── Op::Linear dispatch: awkward-in_f coverage for EVERY weight quant dtype ───────────────
 //
-// The Q8_0 bug lived in the `Op::Linear` DISPATCH (exec/linear.rs), not in a kernel: the executor
-// picked the 256-superblock `quantize_q8` activation for a NATIVE 32-block Q8_0 weight, and
-// `quantize_q8`/`vec_dot_q8_0`'s `nb = in_f/256` then silently dropped the sub-256 tail
-// (gemma3-1b's `in_f = 1152 = 4.5×256` → summed only 1024/1152 ≈ 89%). The kernel-direct
-// tests cannot see a *routing* mistake — only driving the real graph executor can. This
-// test builds a small `Op::Linear` graph per dtype and runs it through the actual
-// `CpuBackend::execute` path at a format-valid but non-256 (or non-super-block) `in_f`, for
-// BOTH the m==1 (single-row) and m>1 (batch) dispatch arms, and checks the output against the
-// full-precision `dequant_block`·f32-activation reference. The only error source is the lossy
-// int8 activation quant, so the tolerance is 2e-2 of the output's dynamic range — a ~11%
-// truncation shifts every output far past that.
-//
-// Confirmed to catch the class: on the pre-fix code, Q8_0 @ in_f=1152 routes to
-// `quantize_q8` + `vec_dot_q8_0` (256-block), which sum `floor(1152/256)*256 = 1024` elements
-// — every output deviates ~11% (≫ the 2e-2 bound) so the test fails. (In debug it also trips
-// the `in_f % 256` assert now on `vec_dot_q8_0`.) Post-fix it routes to the 32-block
-// `vec_dot_q8_0_32_batch` and passes.
+// A *routing* mistake is one the kernel-direct tests cannot see: a dispatch in `exec/linear.rs`
+// that picks the 256-superblock `quantize_q8` activation for a NATIVE 32-block Q8_0 weight makes
+// `vec_dot_q8_0`'s `nb = in_f/256` silently drop the sub-256 tail (gemma3-1b's `in_f = 1152 =
+// 4.5×256` sums only 1024 of 1152 elements). Only driving the real graph executor can show that.
+// This test builds a small `Op::Linear` graph per dtype and runs it through the actual
+// `CpuBackend::execute` path at a format-valid but non-256 (or non-super-block) `in_f`, for BOTH
+// the m==1 (single-row) and m>1 (batch) dispatch arms, and checks the output against the
+// full-precision `dequant_block`·f32-activation reference. The only error source is the lossy int8
+// activation quant, so the tolerance is 2e-2 of the output's dynamic range: a truncated tail shifts
+// every output far past that.
 #[test]
 fn op_linear_dispatch_awkward_in_f_all_quants() {
     use crate::CpuBackend;
@@ -677,7 +670,7 @@ fn x86_simd_vec_dot_kernels_reject_short_slices_in_release() {
     let has_avx512 = crate::simd::avx512::<false>();
     let has_vnni = crate::simd::vnni::<false>();
 
-    // 256-super-block Q8_0 (2 kernels: avx2, avx512bw) — test both short q8.qs and short row.
+    // 256-super-block Q8_0 (avx2, avx512bw) — test both short q8.qs and short row.
     let in_f_256 = 256usize;
     let q8_full = quantize_q8(&det_x(in_f_256, 701));
     let mut q8_short = q8_full.clone();
@@ -738,7 +731,7 @@ fn x86_simd_vec_dot_kernels_reject_short_slices_in_release() {
         );
     }
 
-    // Native 32/64-block batch kernels (17 kernels across 8 families).
+    // Native 32/64-block batch kernels.
     let in_f_128 = 128usize; // multiple of 32, 64, and 128
     let q32_full = quantize_q8_32(&det_x(in_f_128, 703));
     let mut q32_short = q32_full.clone();

@@ -134,7 +134,7 @@ fn q4k_groups(w: &[u8], bpr: usize, q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     }
 }
 
-/// One pairing: a dtype, the host whose dispatch it is, the batch form, and the two kernels.
+/// One pairing: a dtype, the host whose dispatch it is, the batch form, and its kernels.
 type Pairing = (DType, Host, &'static str, Dot, Batch);
 
 /// Every one-row/batch pairing a host dispatches, by dtype: what `vec_dot_X` and

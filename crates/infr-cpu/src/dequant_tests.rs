@@ -1,7 +1,7 @@
 use super::*;
 use infr_core::tensor::TensorDesc;
 
-/// B133: with `general.alignment` below 4 an F32 or I32 tensor can start at an address that is
+/// With `general.alignment` below 4 an F32 or I32 tensor can start at an address that is
 /// not 4-aligned; reading it must decode, not panic in a cast.
 #[test]
 fn misaligned_tensor_bytes_decode() {

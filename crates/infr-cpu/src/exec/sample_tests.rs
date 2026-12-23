@@ -3,7 +3,7 @@ use infr_core::backend::{Backend, Bindings, BufferUsage};
 use infr_core::graph::Graph;
 use infr_core::tensor::{DType, TensorDesc};
 
-// #1: `sample_token` must not panic when top_k == 0 (the "disable top-k" sentinel) and must
+// `sample_token` must not panic when top_k == 0 (the "disable top-k" sentinel) and must
 // return a valid in-range token. Regression for the `select_nth_unstable_by(k - 1)` underflow.
 #[test]
 fn sample_top_k_zero_no_panic() {
@@ -59,7 +59,7 @@ fn sample_token_survives_nan_logits() {
     }
 }
 
-// #1: top_k == 0 (no truncation) and top_k == len must agree — both consider every logit.
+// top_k == 0 (no truncation) and top_k == len must agree — both consider every logit.
 #[test]
 fn sample_top_k_zero_equals_full_k() {
     let logits = [1.0f32, 5.0, 2.0, 4.0, 3.0, 0.5];
@@ -70,7 +70,7 @@ fn sample_top_k_zero_equals_full_k() {
     }
 }
 
-// #1: a normal top_k >= 1 still truncates and returns a valid token (path unchanged).
+// a normal top_k >= 1 still truncates and returns a valid token.
 #[test]
 fn sample_top_k_truncates() {
     let logits = [0.0f32, 9.0, 1.0, 8.0, 2.0];
@@ -79,9 +79,9 @@ fn sample_top_k_truncates() {
     assert_eq!(tok, 1);
 }
 
-/// DiffusionGemma's host reduction of one canvas row as `denoise_block` wrote it before
-/// `Op::EbSample` existed, kept word for word (less its per-thread scratch) as the reference.
-fn old_eb_reduce(row: &[f32], temp_inv: f32, u: f32) -> (u32, f32, u32) {
+/// The reference: DiffusionGemma's reduction of one canvas row written out on the host, giving
+/// the row's argmax, its entropy and the token drawn at `u`.
+fn host_eb_reduce(row: &[f32], temp_inv: f32, u: f32) -> (u32, f32, u32) {
     let vocab = row.len();
     let mut escratch = vec![0f32; vocab];
     let mut m = f32::NEG_INFINITY;
@@ -120,10 +120,10 @@ fn old_eb_reduce(row: &[f32], temp_inv: f32, u: f32) -> (u32, f32, u32) {
     (amax, h, sampled)
 }
 
-/// `Op::EbSample` gives, bit for bit, what DiffusionGemma's old host reduction gave each row:
+/// `Op::EbSample` gives, bit for bit, what [`host_eb_reduce`] gives each row:
 /// random rows, a flat one, a tied one and one with an extreme value, over more rows than one.
 #[test]
-fn eb_sample_matches_the_old_host_reduction_bit_for_bit() {
+fn eb_sample_matches_a_host_reduction_bit_for_bit() {
     let (rows, n) = (7usize, 2049usize);
     let mut rng = rngr::XorShift64::new(rngr::GOLDEN_GAMMA);
     let mut logits: Vec<f32> = (0..rows * n).map(|_| rng.next_f32() * 16.0 - 8.0).collect();
@@ -180,7 +180,7 @@ fn eb_sample_matches_the_old_host_reduction_bit_for_bit() {
 
     for r in 0..rows {
         let row = &logits[r * n..(r + 1) * n];
-        let (amax, h, pick) = old_eb_reduce(row, temp_inv, draws[r]);
+        let (amax, h, pick) = host_eb_reduce(row, temp_inv, draws[r]);
         assert_eq!(
             (argmax[r], entropy[r], sampled[r]),
             (amax, h.to_bits(), pick),

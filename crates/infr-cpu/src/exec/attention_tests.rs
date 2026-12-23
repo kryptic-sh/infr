@@ -134,7 +134,7 @@ fn run_attention(be: CpuBackend, threads: usize, rows: usize, pos: usize) -> Vec
 }
 
 /// Blocked prefill attention gives the bits of one (row, head) pair per task, the
-/// decomposition it replaced, on one thread and on several: a whole number of blocks plus a
+/// unblocked decomposition, on one thread and on several: a whole number of blocks plus a
 /// partial last one, from position 0 and from a later position.
 #[test]
 fn attention_blocks_match_one_pair_per_task_bitwise() {
@@ -277,7 +277,7 @@ fn run_attention_kv(
 }
 
 /// An f16 or f32 KV cache read in place gives the bits of the same cache widened to f32 first,
-/// the path it replaced: decode at lengths off the 4-key and 8-lane strides, prefill, GQA
+/// the other path: decode at lengths off the 4-key and 8-lane strides, prefill, GQA
 /// groups of 1, 2 and 4, head sizes with and without a sub-8 tail, a sliding-window ring, and
 /// K and V of different dtypes (one side in place, the other materialized).
 #[test]

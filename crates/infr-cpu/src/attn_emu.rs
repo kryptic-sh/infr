@@ -1,4 +1,4 @@
-//! The emulated reference's attention (plan 23 S3c2): the roundings a GPU attention kernel
+//! The emulated reference's attention: the roundings a GPU attention kernel
 //! declared (`infr_core::precision::Precision::Attention`), applied to the CPU's `Op::Attention`.
 //!
 //! Q, K and V are rounded where the arms in `exec/` read them ([`AttnEmu::round`]). A kernel

@@ -1,20 +1,17 @@
 //! Reuse of the op interpreter's large f32 buffers within one `execute`.
 //!
-//! Every op used to build its output in a fresh `vec![0f32; n]` and drop the tensor it replaced.
-//! A buffer that large is mapped fresh by the system allocator and handed back when dropped, so
-//! each op paid a page fault per 4 KiB page on first touch: on Windows, a warm pp512 forward of a
-//! dense 3B model spent close to a third of its time faulting (measured with the per-op profile:
-//! `GatedAct` 5.6 ms → 1.3 ms, `Add` 1.0 → 0.4 ms once buffers were reused). The graph rewrites
-//! the same tensors every layer, so the buffer a replaced tensor frees is the right size for the
-//! next layer's: recycling them turns those faults into a reuse.
+//! A large buffer is mapped fresh by the system allocator and handed back when dropped, so an op
+//! that allocated its output anew would pay a page fault per page on first touch, a large share of
+//! a dense forward on Windows. The graph rewrites the same tensors every layer, so the buffer a
+//! replaced tensor frees is the right size for the next layer's: recycling them turns those faults
+//! into a reuse.
 //!
-//! Scheduling only: what an op computes is unchanged, so results are bit-identical. Buffers
-//! below [`MIN_RECYCLE_BYTES`] are left to the allocator (its small-block caches already reuse
-//! them). What this can hold beyond the old code's memory, and no more: up to
-//! [`MAX_IDLE_BYTES`] of idle buffers, and spare capacity inside live tensors of less than
-//! `MAX_FIT_RATIO - 1` times each one's size (a buffer is handed out only to a request at least
-//! `1 / MAX_FIT_RATIO` of its capacity, and a tensor never shrinks it). Everything is freed when
-//! `execute` returns.
+//! Scheduling only: what an op computes is unchanged, so results are bit-identical. Buffers below
+//! [`MIN_RECYCLE_BYTES`] are left to the allocator (its small-block caches already reuse them).
+//! What this can hold beyond the live tensors, and no more: up to [`MAX_IDLE_BYTES`] of idle
+//! buffers, and spare capacity inside live tensors of less than `MAX_FIT_RATIO - 1` times each
+//! one's size (a buffer is handed out only to a request at least `1 / MAX_FIT_RATIO` of its
+//! capacity, and a tensor never shrinks it). Everything is freed when `execute` returns.
 
 /// Smallest buffer worth recycling, in bytes. Below this the system heap serves blocks from its
 /// own caches without a fresh mapping.
@@ -25,9 +22,8 @@ const MIN_RECYCLE_BYTES: usize = 64 * 1024;
 /// hold to `MAX_FIT_RATIO - 1` times its own size.
 const MAX_FIT_RATIO: usize = 2;
 
-/// Cap on the bytes held idle in the pool; a buffer given back beyond it is dropped. The peak a
-/// warm pp512 forward reached, measured: SmolLM3-3B 26 MiB, Qwen3-30B-A3B 85 MiB,
-/// ERNIE-4.5-21B-A3B 166 MiB.
+/// Cap on the bytes held idle in the pool; a buffer given back beyond it is dropped. It is above
+/// what a warm prefill of a large MoE holds idle.
 const MAX_IDLE_BYTES: usize = 256 * 1024 * 1024;
 
 /// Free list of f32 buffers, owned by one `execute` call.

@@ -733,7 +733,7 @@ fn fingerprint_of(tags: &[DispatchTag]) -> String {
 }
 
 /// The order is part of a table's identity where one was filed, and a report that filed none
-/// keys as it did before the orders existed.
+/// keys as if there were no orders.
 #[test]
 fn an_ops_declared_order_keys_the_cache_and_none_adds_nothing() {
     let other = ordered(1, "b", Some(64));
@@ -969,9 +969,9 @@ fn a_part_of_an_op_the_report_did_not_file_is_refused() {
 }
 
 /// The sum order is part of a table's identity, but the default order adds nothing to its
-/// fingerprint: the table's own key is what it was before the order existed.
+/// fingerprint: the table's key is its own, with no order in it.
 #[test]
-fn the_reversed_sum_order_has_its_own_fingerprint_and_forward_keeps_the_old_one() {
+fn the_reversed_sum_order_has_its_own_fingerprint_and_forward_adds_none() {
     let plain = Emulation::uniform(LinearEmu::F32, Round::None);
     assert_eq!(
         plain.fingerprint(),
@@ -1038,8 +1038,7 @@ fn the_explicit_sum_orders_all_sum_the_products_and_differ_from_each_other() {
     assert!(SumOrder::Reversed.explicit_dot(&a, &b).is_none());
 }
 
-/// Every order has its own fingerprint, and the default one keeps the fingerprint the table
-/// had before orders existed.
+/// Every order has its own fingerprint, and the default one adds nothing to the table's.
 #[test]
 fn every_sum_order_has_its_own_fingerprint_and_forward_adds_none() {
     let plain = Emulation::uniform(LinearEmu::F32, Round::None);

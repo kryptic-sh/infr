@@ -2,9 +2,11 @@
 //! split across the pool by KEYS so that a single decode row uses every core, and keeping each
 //! row's best `top_k` by a partial selection.
 //!
-//! Both reproduce what the op computed before they existed bit for bit: each score is the same
-//! sequence of floating-point operations (the head sum in ascending head order over `dot`'s
-//! value), and the selection keeps the same keys in the same order, ties to the lower index.
+//! Both give the same bits as plain loops: each score is the sequence of floating-point operations
+//! of one key and one row at a time, the head sum in ascending head order over `dot`'s value
+//! (`score_is_the_definition_bit_for_bit`), and the selection keeps the keys a scan keeps, in its
+//! order, ties to the lower index (`select_top_k_matches_the_scan`,
+//! `select_top_k_nan_rows_take_the_scan`).
 
 use crate::kernels::Dots;
 use crate::pool::SpinPool;

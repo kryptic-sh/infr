@@ -173,7 +173,7 @@ fn bf16_dot_matches_reference() {
         .iter()
         .map(|&v| f32::from_bits((v.to_bits() >> 16) << 16))
         .collect();
-    // dot_bf16 now uses the same 8-accumulator chunked structure as `dot`, so on the same
+    // dot_bf16 has the same 8-accumulator chunked structure as `dot`, so on the same
     // bf16-rounded weights it is bit-identical to `dot` — not merely close.
     assert_eq!(
         Dots::resolve::<false>().dot_bf16(&wbytes, &x).to_bits(),
@@ -182,9 +182,8 @@ fn bf16_dot_matches_reference() {
     );
 }
 
-// #1: dot_bf16 must reproduce an explicit 8-accumulator reference (the new structure) and
-// that reduction order must differ from the old single serial accumulator on this vector —
-// documenting that the bf16 result changed bit-for-bit (a legitimate float reorder).
+// dot_bf16 must reproduce an explicit 8-accumulator reference, on a vector where that order and
+// a single serial accumulator give different bits, so that the match says which order ran.
 #[test]
 fn bf16_dot_is_8_accumulator_reorder() {
     let n = 2050; // many chunks + a tail so lane grouping actually reorders the sum
@@ -213,7 +212,7 @@ fn bf16_dot_is_8_accumulator_reorder() {
         want = wref[i].mul_add(x[i], want);
     }
 
-    // Old serial single-accumulator reference (what dot_bf16 used to compute).
+    // Serial single-accumulator sum of the same terms.
     let mut serial = 0f32;
     for i in 0..n {
         serial = wref[i].mul_add(x[i], serial);
@@ -227,6 +226,6 @@ fn bf16_dot_is_8_accumulator_reorder() {
     assert_ne!(
         want.to_bits(),
         serial.to_bits(),
-        "8-accumulator reorder must differ from the old serial chain (bf16 golden shifts)",
+        "the vector must tell the 8-accumulator order from a serial chain",
     );
 }

@@ -79,7 +79,7 @@ fn q4k_pack_gemm_bit_identical_to_scalar() {
     }
 }
 
-// #2: the 256-block debug_assert fires when in_f is not a multiple of 256 (debug builds).
+// The 256-block debug_assert fires when in_f is not a multiple of 256 (debug builds).
 #[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "must be a multiple of 256")]
@@ -89,7 +89,7 @@ fn q4k_non_multiple_of_256_debug_asserts() {
     let _ = vec_dot_q4k::<false>(&w, &q8, 200); // 200 % 256 != 0
 }
 
-// #4: q4k_decode_row reproduces the inline scalar decode bit-for-bit on a sample row.
+// q4k_decode_row reproduces the inline scalar decode bit-for-bit on a sample row.
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn q4k_decode_row_matches_scalar_decode() {

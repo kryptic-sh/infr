@@ -7,9 +7,8 @@ thread_local! {
 use super::*;
 use infr_core::tensor::TensorDesc;
 
-// #2: `cached_weight` keys on (buffer uid, dtype). Same key returns the CACHED value (even if
-// the bytes changed — proves it dedups); a key differing in uid or dtype MISSES and dequants
-// fresh.
+// `cached_weight` keys on (buffer uid, dtype). Same key returns the CACHED value (even if the bytes
+// changed — proves it dedups); a key differing in uid or dtype MISSES and dequants fresh.
 #[test]
 fn cached_weight_keys_on_uid_and_dtype() {
     let be = CpuBackend::new();
@@ -51,11 +50,10 @@ fn cached_weight_keys_on_uid_and_dtype() {
     );
 }
 
-/// `kernels.cpu.repack_mib` is the Q4_K/Q6_K repack caches' byte budget, in MiB, and BOTH
-/// caches take it off the same field of the backend's own `Config` — no environment, so two
-/// backends in one process can carry different budgets. The shipped default is still 4096 MiB;
-/// what the number then DOES (insert vs. build-transient) is `repack::cache_insert_if_absent`'s
-/// own test.
+/// `kernels.cpu.repack_mib` is the Q4_K/Q6_K repack caches' byte budget, in MiB, and each cache
+/// takes it off the same field of the backend's own `Config` — no environment, so backends in one
+/// process can carry different budgets. What the number then DOES (insert vs. build-transient) is
+/// `repack::cache_insert_if_absent`'s own test.
 #[test]
 fn repack_budget_comes_off_the_config() {
     assert_eq!(Config::default().kernels.cpu.repack_mib, 4096);

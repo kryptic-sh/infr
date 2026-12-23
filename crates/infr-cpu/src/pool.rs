@@ -1,15 +1,15 @@
-//! Persistent spin-pool for the CPU op interpreter (threadpool restructure phase 2).
+//! Persistent spin-pool for the CPU op interpreter.
 //!
-//! Rayon's fork-join costs a wake/steal/sleep cycle per parallel op; between the ~400 ops of one
-//! DiffusionGemma denoise graph that latency (and the deque/epoch plumbing measured at ~6% of
-//! thread-time) is pure overhead. This pool keeps `N-1` workers alive across the whole graph:
-//! a job is handed off by bumping a generation counter the workers spin on (~1µs handoff while
-//! hot), tasks are claimed dynamically with a `fetch_add` cursor (straggler-proof), and workers
-//! park after a short spin budget so an idle pool costs nothing (the host self-conditioning gap
-//! between denoise steps, rayon-side MoeFfn work, and plain idle all put them to sleep).
+//! Rayon's fork-join costs a wake/steal/sleep cycle per parallel op; across the many small ops of a
+//! denoise graph that latency (and the deque/epoch plumbing) is pure overhead. This pool keeps
+//! `N-1` workers alive across the whole graph: a job is handed off by bumping a generation counter
+//! the workers spin on (a short handoff while hot), tasks are claimed dynamically with a
+//! `fetch_add` cursor (straggler-proof), and workers park after a short spin budget so an idle pool
+//! costs nothing (the host self-conditioning gap between denoise steps, rayon-side MoeFfn work, and
+//! plain idle all put them to sleep).
 //!
-//! Scheduling only — every converted call site runs the exact same per-row math in the same
-//! order as its rayon predecessor, so outputs are bit-identical.
+//! Scheduling only — every call site runs the exact same per-row math in the same order as through
+//! rayon, so outputs are bit-identical.
 //!
 //! Clearing `kernels.cpu.spinpool` routes `run` through rayon instead
 //! (A/B + escape hatch).
@@ -128,19 +128,17 @@ pub struct SpinPool {
     /// CEILING for the adaptive per-worker spin budget, and the caller-side wait loop's
     /// yield threshold — `kernels.cpu.max_spins`, read ONCE at construction.
     ///
-    /// Two measured failure modes bound the budget: too LONG and the spinning workers' SMT
-    /// siblings throttle the op loop's SERIAL bookkeeping between pool ops (per-op profile:
-    /// RmsNorm/Add more than DOUBLED; DG exec 2.87 → 3.18s at a fixed 32k). Too SHORT and dense
-    /// prefill pays a worker wake per op (qwen3 pp512 404 → 356 t/s at a fixed 1k). The adaptive
-    /// budget collapses after a park and regrows on jobs arriving mid-spin, so the ceiling can be
-    /// generous.
+    /// Both directions bound the budget: too LONG and the spinning workers' SMT siblings throttle
+    /// the op loop's SERIAL bookkeeping between pool ops; too SHORT and dense prefill pays a worker
+    /// wake per op. The adaptive budget collapses after a park and regrows on jobs arriving
+    /// mid-spin, so the ceiling can be generous.
     ///
     /// A FIELD, not a `OnceLock` memo: the value comes off the backend's `Config`, so a per-call
     /// read would be a `getenv`-shaped cost on the wait loop and a memo would pin the first pool's
     /// value process-wide.
     spin_limit: u32,
     /// Serializes `run` — the pool holds ONE job; concurrent dispatch is a caller bug
-    /// (converted call sites are all reached from the single-threaded `execute` op loop).
+    /// (call sites are all reached from the single-threaded `execute` op loop).
     in_run: AtomicBool,
 }
 
@@ -153,11 +151,10 @@ fn worker_loop(me: usize, shared: Arc<Shared>) {
     let mut seen = 0usize;
     // ADAPTIVE spin budget, per worker: spinning is only worth its SMT-sibling tax (it throttles
     // the op loop's serial sections running on the paired hyperthread) when the next job arrives
-    // before the budget runs out. Jobs arriving mid-spin → inter-op gaps are short (dense
-    // prefill) → grow toward `SpinPool::spin_limit`. Having to park → gaps are long (decode's serial
-    // stretches, MoE's rayon section) → collapse to a near-immediate park. Measured: fixed
-    // budgets force a 3-way tradeoff (qwen3 pp 416 vs tg 44 vs DG 2.87s — each best at a
-    // DIFFERENT value); the gap history picks the right regime per phase automatically.
+    // before the budget runs out. Jobs arriving mid-spin → inter-op gaps are short (dense prefill)
+    // → grow toward `SpinPool::spin_limit`. Having to park → gaps are long (decode's serial
+    // stretches, MoE's rayon section) → collapse to a near-immediate park. No fixed budget suits
+    // every phase; the gap history picks the right one for each.
     const MIN_SPIN: u32 = 256;
     let mut budget = MIN_SPIN;
     loop {
@@ -327,8 +324,8 @@ impl SpinPool {
 
     /// Give the calling thread the pool's placement until the returned guard drops, which clears
     /// it again; `None` when the pool has no placement or the thread already has one of its own
-    /// (an outer call's, or someone else's: that one stays in force). Two system calls here and
-    /// one at the drop: the placement itself was worked out when the pool was built.
+    /// (an outer call's, or someone else's: that one stays in force). Only system calls here and
+    /// at the drop: the placement itself was worked out when the pool was built.
     pub(crate) fn place_caller(&self) -> Option<CallerPlacement> {
         let p = self.placement.as_ref()?;
         // `then`, not `then_some`: a guard built eagerly and discarded would clear the thread's
@@ -419,7 +416,7 @@ impl SpinPool {
         // `worker_loop`), while `in_run` is what makes the pool single-job. Releasing first opens a
         // window in which another caller's `compare_exchange` succeeds, its task panics and sets
         // the flag, and THIS caller's swap then consumes it: we would panic for their failure and
-        // they would return normally with incomplete task state (backlog B25).
+        // they would return normally with incomplete task state.
         //
         // Reading it while still holding `in_run` closes that window — no second job can have
         // started, so the flag can only be ours. The store must still happen before the unwind,
@@ -531,11 +528,11 @@ impl SpinPool {
     }
 }
 
-/// Put the calling thread on the pool's placement, so the pool's threads stay off each other's
-/// SMT siblings while the OS still places them. Left to the OS, Windows put the spin pool's
-/// threads on SMT siblings of each other, which cost dense prefill a large share of its rate (see
-/// the CHANGELOG). Returns whether the placement was applied (`false` when the thread already
-/// had one). A failure only costs speed, so it is reported once per process and not again.
+/// Put the calling thread on the pool's placement, so the pool's threads stay off each other's SMT
+/// siblings while the OS still places them. Left to the OS, Windows put the spin pool's threads on
+/// SMT siblings of each other, which cost dense prefill a large share of its rate. Returns whether
+/// the placement was applied (`false` when the thread already had one). A failure only costs speed,
+/// so it is reported once per process and not again.
 fn apply_or_warn(p: &infr_plat::cpu::Placement) -> bool {
     match infr_plat::cpu::apply_placement(p) {
         Ok(applied) => applied,
@@ -650,7 +647,7 @@ mod tests {
         }
     }
 
-    /// B25's observable consequence: after a panicking job the pool must still be a POOL.
+    /// After a panicking job the pool must still be a POOL.
     ///
     /// The race itself — a second caller slipping into the window between `in_run.store(false)` and
     /// the `panicked` swap — is not deterministically reproducible without pausing a thread
@@ -770,11 +767,9 @@ mod tests {
         assert_eq!(acc.load(Ordering::Relaxed), 200 * 32);
     }
 
-    /// `kernels.cpu.max_spins` reaches the two places it is used — the workers' adaptive-budget
-    /// ceiling and the caller-side wait loop's yield threshold — from the `CpuCfg` the pool was
-    /// built with, and the SHIPPED default is still `1 << 15`. This used to be a process-wide
-    /// `OnceLock` memo of the knob's env spelling, so a second pool could not see a different value
-    /// at all; two pools with different budgets in one test is what could not be written before.
+    /// `kernels.cpu.max_spins` reaches each place it is used — the workers' adaptive-budget ceiling
+    /// and the caller-side wait loop's yield threshold — from the `CpuCfg` the pool was built with,
+    /// so pools with different budgets can live in one process; unset, it is the shipped default.
     #[test]
     fn spin_budget_comes_off_the_config_per_pool() {
         assert_eq!(CpuCfg::default().max_spins, 1 << 15);

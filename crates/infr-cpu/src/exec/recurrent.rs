@@ -182,14 +182,13 @@ fn causal_conv<R: ConvRows>(
 /// sequential (state S carries across tokens), but heads are fully independent — head `h` touches
 /// only its own state slice `st[h*kd*vd..]`, writes only its own output columns, and otherwise
 /// READS shared inputs (`kh_idx = h % nk` is a read index) — so the whole per-head t-scan runs as
-/// one task. Returns `out` [rows, nv*vd]; mutates `st` [nv, kd, vd] in place. Bit-identical to the
-/// old serial nest: per head the float ops (l2 norm, normalize, beta, softplus/decay, S*=decay,
-/// kv=kᵀS, delta, S+=k⊗delta, out=qᵀS) run in the SAME order — heads never interacted, so
-/// cross-head order never mattered, and `pool.for_chunks_mut` is pure scheduling.
+/// one task. Returns `out` [rows, nv*vd]; mutates `st` [nv, kd, vd] in place. Per head the float
+/// ops (l2 norm, normalize, beta, softplus/decay, S*=decay, kv=kᵀS, delta, S+=k⊗delta, out=qᵀS) run
+/// in the order of a serial nest, and heads never interact, so cross-head order does not matter and
+/// `pool.for_chunks_mut` is pure scheduling.
 ///
-/// Each task scans its head's state slice where it lies. (It used to scan a copy and a serial
-/// gather copied every head back: two copies of the whole state per call, which dominated a
-/// one-row decode call.)
+/// Each task scans its head's state slice where it lies: a copy, gathered back afterwards, would
+/// move the whole state twice a call and dominate a one-row decode call.
 #[expect(
     clippy::too_many_arguments,
     reason = "the pool, the q, k, v, b and a rows, two coefficient vectors, the state, five shape counts and eps"
@@ -440,10 +439,10 @@ impl CpuBackend {
         let af = vals[a.0 as usize].clone();
         let acoef = weight(a_coef);
         let dtb = weight(dt_bias);
-        let st = &mut vals[state.0 as usize]; // [nv, kd, vd]
-                                              // The token scan is inherently sequential (state S carries across tokens), but
-                                              // value heads are fully independent — parallelize the per-head t-scan (see
-                                              // `deltanet_scan`). Bit-identical to the old serial nest: same float ops, order.
+        // [nv, kd, vd]
+        let st = &mut vals[state.0 as usize];
+        // The token scan is inherently sequential (state S carries across tokens), but value heads
+        // are fully independent: the per-head t-scan runs in parallel (see `deltanet_scan`).
         let out = deltanet_scan(
             self.pool(),
             &qf,

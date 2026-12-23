@@ -406,8 +406,7 @@ fn reference_prefill_linear_matches_one_row_linear_bitwise_for_every_dtype() {
 /// own scale. Every 256-block weight dtype, as row 0 of a prefill beside ordinary rows and alone:
 /// each output's error must be what quantizing the REST of each block at its own scale gives — a
 /// statistical bound, six standard deviations of `Σ w·δ` with `δ` uniform over half a step,
-/// plus the f32 arithmetic's share. The unsplit quantizer misses it (measured with `infr_cpu`'s
-/// `HI_RATIO` set beyond reach: the first dtype checked fails, an error 29 times the bound), which
+/// plus the f32 arithmetic's share. The unsplit quantizer misses it, which
 /// [`reference`]'s worst-case bound cannot show: its f32 term scales with the spikes.
 #[test]
 fn first_token_spikes_keep_the_rest_of_their_block() {

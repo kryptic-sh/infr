@@ -172,10 +172,9 @@ pub struct CpuBackend {
         expect(dead_code, reason = "only the x86-64 VNNI route fills the cache")
     )]
     repack_cache: Mutex<RepackCacheState>,
-    /// Persistent spin-pool for the op interpreter's parallel loops (see `pool.rs`, threadpool
-    /// restructure phase 2). Built on first use so backends constructed for tests/tiny work
-    /// never spawn threads; `execute` builds it up front only for a graph with an `Op::Linear`,
-    /// to place the dispatching thread for the walk.
+    /// Persistent spin-pool for the op interpreter's parallel loops (see `pool.rs`). Built on first
+    /// use so backends constructed for tests/tiny work never spawn threads; `execute` builds it up
+    /// front only for a graph with an `Op::Linear`, to place the dispatching thread for the walk.
     pool: std::sync::OnceLock<pool::SpinPool>,
     /// The prefill `Op::Linear` cache blocking ([`prefill::Tiling`]) for `pool`'s threads, worked
     /// out with the pool and dropped with it.
@@ -186,17 +185,15 @@ pub struct CpuBackend {
     /// `debug.moe_counts{,_dump}` and `debug.cpu_op_hash`.
     ///
     /// Every construction site inside this repo goes through [`CpuBackend::new_with`] (the seam
-    /// threads its `Arc<Config>` into them). [`CpuBackend::new`] survives as the ENV-SOURCED twin
-    /// for a library caller that has no config of its own: ONE
-    /// [`infr_core::config::Config::load_from_env`] per backend, in place of the scattered
-    /// per-read `std::env::var` calls it replaced. It is not a bridge to be deleted — it is the
-    /// documented no-argument constructor.
+    /// threads its `Arc<Config>` into them). [`CpuBackend::new`] is the documented no-argument
+    /// constructor for a library caller that has no config of its own: ONE
+    /// [`infr_core::config::Config::load_from_env`] per backend.
     cfg: Arc<Config>,
     /// Query rows one `Op::Attention` task runs for one head: [`ATTN_QUERY_BLOCK`]. A field so a
-    /// test can set 1, the one-pair-per-task decomposition the blocking replaced.
+    /// test can set 1, the unblocked one-pair-per-task decomposition.
     attn_query_block: usize,
     /// Whether `Op::Attention` reads an f16 or f32 KV cache in place when it can. A field so a
-    /// test can switch it off and get the prefix materialized to f32, the path it replaced.
+    /// test can switch it off and get the prefix materialized to f32, the other path.
     attn_kv_in_place: bool,
     /// This backend's identity for the per-op hash tap (`debug.cpu_op_hash`, [`op_hash`]): its
     /// backend ordinal and the number of the next graph it records.
@@ -247,9 +244,8 @@ pub struct CpuBackend {
     moe_blocked_routes: Mutex<HashMap<moe::ExpertRoute, usize>>,
 }
 
-/// `default()` is `new()` — the env-sourced bridge, NOT `Config::default()`. Keeping them the same
-/// value is what makes this behaviour-preserving: `CpuBackend` used to derive `Default`
-/// and `new()` was `default()`, and every knob was read from the environment further down.
+/// `default()` is `new()`, which reads its config from the environment, NOT from
+/// `Config::default()`: every way to build a backend with no config reads the same knobs.
 impl Default for CpuBackend {
     fn default() -> Self {
         Self::new()
@@ -271,14 +267,13 @@ impl CpuBackend {
         Self::new_with(Arc::new(Self::config_from_env()))
     }
 
-    /// A backend that reads its knobs from `cfg`. This is the constructor the campaign is heading
-    /// for: no environment, and two backends with different configurations can coexist in one
-    /// test, with ONE exception: `kernels.cpu.max_tier` is a process-wide debug switch. Every
-    /// construction applies it ([`infr_core::simd::set_max`]; unset = no ceiling, the widest
-    /// tier the CPU has; a ceiling above the CPU's widest runs the widest, and so does another
-    /// architecture's tier, with a warning), so the backend built last decides the SIMD tier of
-    /// every kernel and math slice for every backend in the process. Only speed is at stake:
-    /// every tier gives the same bits.
+    /// A backend that reads its knobs from `cfg`: no environment, so backends with different
+    /// configurations can coexist in one test, with ONE exception: `kernels.cpu.max_tier` is a
+    /// process-wide debug switch. Every construction applies it ([`infr_core::simd::set_max`];
+    /// unset = no ceiling, the widest tier the CPU has; a ceiling above the CPU's widest runs the
+    /// widest, and so does another architecture's tier, with a warning), so the backend built last
+    /// decides the SIMD tier of every kernel and math slice for every backend in the process. Only
+    /// speed is at stake: every tier gives the same bits.
     pub fn new_with(cfg: Arc<Config>) -> Self {
         if let Some(t) = cfg.kernels.cpu.max_tier.filter(|t| !t.native()) {
             tracing::warn!(
@@ -325,16 +320,15 @@ impl CpuBackend {
     /// greedy tokens at Q2_K, and at Q4_K it can still flip a near tie, which is why a GPU-vs-CPU
     /// token comparison must use THIS mode as its oracle rather than the production kernels (see
     /// `gpu_seam_matches_cpu_qwen3_q2k`): the GPU's f32 dequant GEMV is ~1e-7 against the host
-    /// decode, so the int8 CPU leg was the drifting one.
+    /// decode, so an int8 CPU leg is the one that drifts.
     ///
     /// Reference mode is for oracles and triage only — it is far slower and it is NOT what the
     /// CPU goldens pin (`cpu_golden_qwen3` = the production int8 path).
     ///
-    /// The mode is the `kernels.cpu.reference` config field and this is the shorthand for
-    /// setting it — `new()`'s configuration with that one field flipped, so an oracle run still
-    /// honours the same `kernels.cpu.*` knobs the production backend does. It has no env key and
-    /// never had one: the caller chooses the mode, which is the shape the rest of the campaign
-    /// converges on.
+    /// The mode is the `kernels.cpu.reference` config field and this is the shorthand for setting
+    /// it — `new()`'s configuration with that one field flipped, so an oracle run still honours the
+    /// same `kernels.cpu.*` knobs the production backend does. It has no env key: the caller
+    /// chooses the mode.
     ///
     /// # Panics
     ///
@@ -415,10 +409,9 @@ impl CpuBackend {
     }
 
     /// Drop the spin pool and its threads; the next [`Backend::execute`] that needs one builds a
-    /// new one. For a caller that keeps this backend between generations for its caches but not
-    /// its threads: measured on 2026-11-15, a pool kept across ERNIE-4.5-21B-A3B requests
-    /// prefilled about 10% slower than one built per request (docs/backlog.md, B179). An idle
-    /// backend then holds no threads either.
+    /// new one. For a caller that keeps this backend between generations for its caches but not its
+    /// threads: a pool kept across requests can prefill slower than one built per request, and an
+    /// idle backend then holds no threads either.
     pub fn release_pool(&mut self) {
         self.pool = std::sync::OnceLock::new();
         self.tiling = std::sync::OnceLock::new();

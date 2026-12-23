@@ -9,7 +9,7 @@
 //! `nb` super-blocks and [`TOKENS`] tokens, at every [`PackedTile`] width. Each tile reads the
 //! whole group again, so once the group and a tile's activations outgrow L1d the group comes
 //! from L2 every tile: the rise in time per super-block per token as `nb` grows is what splitting
-//! the reduction to an L1-sized chunk could win back (plan 21, S4), and the widths' ratios show
+//! the reduction to an L1-sized chunk could win back, and the widths' ratios show
 //! what each format and `nb` gains from a wider tile ([`DEFAULT_PACKED_TILE`]).
 //! [`every_tile_width_gives_the_single_token_bits`] shows every width gives the same bits.
 //!

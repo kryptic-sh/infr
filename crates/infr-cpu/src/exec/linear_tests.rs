@@ -130,7 +130,7 @@ fn run_linear_on(
 
 /// Every `Op::Linear` route that adds a sparse activation part (one row; the batch kernels,
 /// tiles and packed GEMM with their row-major and o-major adds) gives, on every element, the
-/// one-row dense kernel plus the sparse part dotted the way it was before the fast sparse dot
+/// one-row dense kernel plus the sparse part dotted by the reference sparse dot
 /// (`vec_dot_hi_reference`), for every format that takes `Q8` activations, at 1, 2, 5 and 19
 /// rows, on rows of every spike pattern (`synth::spike_patterns`) and some with none.
 #[test]
@@ -273,20 +273,19 @@ fn decodes_once(dt: DType, in_f: usize, out_f: usize, m: usize, per_row: bool) -
 }
 
 /// The prefill `Op::Linear` gives the same bits under every cache blocking
-/// (`kernels.cpu.prefill_*`, [`prefill`]) as under the fixed one it replaced (a task per eight
-/// rows, every token in one block, one span), on every route: the packed GEMM where the host
-/// has AVX-512 VNNI, and on every host the per-row int8 kernels on both activation layouts
-/// (Q8_0 also at a sub-256 `in_f`), the 8-row Q4_K kernel, the per-row Q5_K and Q6_K kernels (a
-/// host with the packed GEMM is pinned off it with `per_row_only`), the float dots, and the
-/// Q6_K count below its packed threshold. Where the host has them, the decode-once kernels
-/// (`kernels::rows`: Q5_0, Q6_K, and Q8_0 and Q4_K below AVX-512) take their formats, and the
-/// test checks each weight took the route it should. The blockings include odd sizes, one token
-/// and one row at a time, blocks that do not divide the token count, sizes far past the shape
-/// (which once wrapped the task arithmetic and left output rows unwritten), and the automatic
-/// one. On the packed dtypes every blocking also runs at every packed token tile
-/// (`kernels.cpu.packed_tile`, unset and each width), against the fixed blocking at the
-/// narrowest. Activations carry sparse parts, and the weight has a row tail past its last
-/// full group.
+/// (`kernels.cpu.prefill_*`, [`prefill`]) as under a fixed one (a task per eight rows, every token
+/// in one block, one span), on every route: the packed GEMM where the host has AVX-512 VNNI, and on
+/// every host the per-row int8 kernels on both activation layouts (Q8_0 also at a sub-256 `in_f`),
+/// the 8-row Q4_K kernel, the per-row Q5_K and Q6_K kernels (a host with the packed GEMM is pinned
+/// off it with `per_row_only`), the float dots, and the Q6_K count below its packed threshold.
+/// Where the host has them, the decode-once kernels (`kernels::rows`: Q5_0, Q6_K, and Q8_0 and Q4_K
+/// below AVX-512) take their formats, and the test checks each weight took the route it should. The
+/// blockings include odd sizes, one token and one row at a time, blocks that do not divide the
+/// token count, sizes far past the shape (which would wrap the task arithmetic and leave output
+/// rows unwritten without the caps), and the automatic one. On the packed dtypes every blocking
+/// also runs at every packed token tile (`kernels.cpu.packed_tile`, unset and each width), against
+/// the fixed blocking at the narrowest. Activations carry sparse parts, and the weight has a row
+/// tail past its last full group.
 #[test]
 fn linear_prefill_is_bit_identical_under_every_blocking() {
     use crate::synth::{spiky_row, synth_weights, Q8_DTYPES};

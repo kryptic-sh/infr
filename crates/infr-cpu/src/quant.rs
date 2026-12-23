@@ -12,7 +12,7 @@
 /// such rows into every projection (its massive-activation dimensions, whose keys and values feed
 /// every later token); the inputs of the FFN down projections carry them all through a sequence,
 /// so there the split works as a general two-scale quantizer (`docs/internals/cpu-activations.md`). A
-/// block with nothing to split is quantized as it always was, to the same bits.
+/// block with nothing to split gets the bits of the quantizer without the split.
 #[derive(Clone)]
 pub struct Q8 {
     pub(crate) qs: Vec<i8>,
@@ -24,9 +24,9 @@ pub struct Q8 {
     /// Mirrors llama.cpp's `block_q8_K.bsums`.
     pub(crate) bsums: Vec<i32>,
     /// Per-16-element sub-block sums (`bsums16[b*16+s]` = Σ `qs[b*256 + s*16 .. +16]`) — Q6_K's
-    /// `-32` offset correction is per 16-element scale group. Precomputed here for the same
-    /// reason as `bsums`: `vec_dot_q6k_batch` used to re-derive these sums with SIMD for EVERY
-    /// weight row (262k redundant recomputes per lm_head GEMM — ~22% of a DG denoise step).
+    /// `-32` offset correction is per 16-element scale group. Precomputed here for the same reason
+    /// as `bsums`: the Q6_K kernels would otherwise re-derive these sums with SIMD for EVERY weight
+    /// row, a large share of a big GEMM.
     pub(crate) bsums16: Vec<i32>,
     /// The sparse part, in block order: each [`HiPart`] adds a few codes on a scale of their own
     /// to one block. A block can have up to [`HI_LEVELS`] parts, each holding what the ones before
@@ -63,9 +63,8 @@ impl HiPart {
         &self.at[..self.len as usize]
     }
 
-    /// The part as the one-block `Q8` it stands for (256 codes, its scale, its sub-block sums):
-    /// what the sparse part was before it was stored compactly, which the one-row kernels dot
-    /// in the reference the fast sparse dot is tested against.
+    /// The part as the one-block `Q8` it stands for (256 codes, its scale, its sub-block sums): the
+    /// form the one-row kernels dot in the reference the fast sparse dot is tested against.
     #[cfg(test)]
     pub(crate) fn to_q8(&self) -> Q8 {
         let mut qs = vec![0i8; 256];
@@ -79,13 +78,12 @@ impl HiPart {
 /// The most elements of a 256-element block that can move to the sparse part ([`Q8::hi`]).
 pub const HI_KEEP: usize = 2;
 
-/// An element moves to the sparse part only when its magnitude exceeds this many times the
-/// largest magnitude outside the block's top [`HI_KEEP`]. A power of two, so the test multiplies
-/// exactly. Measured in `docs/internals/cpu-activations.md`: at this ratio the first token's rows split in
-/// every projection, and FFN-down inputs split all through a sequence (a few to a few tens of
-/// percent of their rows, by model), which is where the split's prefill cost is (each split
-/// block is a second one-block dot per weight row); half of it costs far more, and four times it
-/// misses ERNIE-4.5's first token.
+/// An element moves to the sparse part only when its magnitude exceeds this many times the largest
+/// magnitude outside the block's top [`HI_KEEP`]. A power of two, so the test multiplies exactly.
+/// At this ratio (`docs/internals/cpu-activations.md`) the first token's rows split in every
+/// projection, and FFN-down inputs split all through a sequence, which is where the split's prefill
+/// cost is (each split block is a second one-block dot per weight row); a lower ratio costs far
+/// more, and a much higher one misses a model's first token.
 pub const HI_RATIO: f32 = 16.0;
 
 /// The most sparse parts one block can take. Each part takes its largest element to within f32
@@ -349,7 +347,7 @@ pub fn quantize_q8_32(x: &[f32]) -> Q8x32 {
 mod tests {
     use super::*;
 
-    /// The quantizer before the split, kept here for the microbenchmark below to time against.
+    /// The quantizer without the split, kept here for the microbenchmark below to time against.
     fn quantize_q8_unsplit(x: &[f32]) -> Q8 {
         let nb = x.len() / 256;
         let mut qs = vec![0i8; nb * 256];
@@ -410,16 +408,19 @@ mod tests {
         assert!(cannot_split(m, s), "an ordinary block was not cleared");
     }
 
-    /// An ordinary row: no block splits, and the quantizer gives the codes it gave before the
-    /// split existed.
+    /// An ordinary row: no block splits, and the quantizer gives the codes of the one without the
+    /// split.
     #[test]
-    fn an_ordinary_row_quantizes_as_before() {
+    fn an_ordinary_row_quantizes_as_without_the_split() {
         let x: Vec<f32> = (0..2048)
             .map(|i| ((i * 37 % 101) as f32 - 50.0) / 7.0)
             .collect();
-        let (new, old) = (quantize_q8(&x), quantize_q8_unsplit(&x));
-        assert!(new.hi.is_empty());
-        assert_eq!((new.qs, new.d, new.bsums16), (old.qs, old.d, old.bsums16));
+        let (split, unsplit) = (quantize_q8(&x), quantize_q8_unsplit(&x));
+        assert!(split.hi.is_empty());
+        assert_eq!(
+            (split.qs, split.d, split.bsums16),
+            (unsplit.qs, unsplit.d, unsplit.bsums16)
+        );
     }
 
     /// Tiny subnormal inputs whose `amax / 127.0` underflows to `0.0` or makes `1.0 / d` overflow
@@ -465,7 +466,7 @@ mod tests {
         }
     }
 
-    /// Microbenchmark: ns per activation row for the quantizer before and after the split on
+    /// Microbenchmark: ns per activation row for the quantizer without and with the split on
     /// ordinary rows, and for a Q4_K one-row dot over 2048 inputs against an ordinary row and
     /// against a first-token row (two blocks split). Prints; asserts only that it timed.
     ///

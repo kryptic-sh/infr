@@ -295,7 +295,7 @@ mod tests {
         }
     }
 
-    // #3: `q5_1_block` now `.min(31)`s each 5-bit code like its q4_0/q4_1/q5_0 siblings. This is
+    // `q5_1_block` clamps each 5-bit code to 31, as its q4_0/q4_1/q5_0 siblings clamp theirs. That is
     // byte-identical for real blocks (the max element lands exactly on index 31, never 32), and a
     // synthetic overflow saturates to 31 rather than wrapping to the catastrophic (bit-set, low-
     // nibble-zero) encoding that decodes to 16.

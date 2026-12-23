@@ -453,16 +453,14 @@ fn q5_1_32_matches_dequant_reference() {
     }
 }
 
-/// Regression: Q8_0 is a NATIVE 32-block weight, so a tensor's `in_f` can be a multiple of 32
-/// but NOT 256 (gemma3-1b's attention projections are 1152 = 36×32 = 4.5×256). The `Op::Linear`
-/// dispatch used to route Q8_0 through the 256-superblock `quantize_q8` path, whose
-/// `nb = in_f/256` truncates to `floor(1152/256)*256 = 1024` elements — silently dropping the
-/// last 128 (~11%) of every dot. The fix routes such tensors to the native 32-block
-/// `vec_dot_q8_0_32_batch` (the kernel the dispatch now invokes for both the m==1 single-row
-/// slice and the m>1 batch). The dispatch method lives on the graph executor and is awkward to
-/// drive from a unit test, so this exercises the routed kernel directly at in_f=1152, plus a
-/// 256-aligned case to confirm the fast path is unchanged, and asserts the sub-256 tail the old
-/// path dropped is numerically significant (so the bug was real, not cosmetic).
+/// Q8_0 is a NATIVE 32-block weight, so a tensor's `in_f` can be a multiple of 32 but NOT 256
+/// (gemma3-1b's attention projections are 1152 = 36×32 = 4.5×256). The 256-superblock `quantize_q8`
+/// path takes `nb = in_f/256`, which truncates to `floor(1152/256)*256 = 1024` elements and
+/// silently drops the last 128 of every dot, so `Op::Linear` sends such tensors to the native
+/// 32-block `vec_dot_q8_0_32_batch` (both the m==1 single-row slice and the m>1 batch). The
+/// dispatch method lives on the graph executor and is awkward to drive from a unit test, so this
+/// exercises the routed kernel directly at in_f=1152, plus a 256-aligned case, and asserts that the
+/// sub-256 tail is numerically significant.
 #[test]
 fn q8_0_dispatch_sub256_in_f_1152() {
     for &in_f in &[1152usize, 256usize] {
@@ -502,9 +500,9 @@ fn q8_0_dispatch_sub256_in_f_1152() {
             );
         }
 
-        // Prove the old truncation mattered: at in_f=1152 a dot over only the first 1024
-        // elements (what the 256-block `nb = in_f/256` path summed) differs from the full dot
-        // by far more than the 1e-3 tolerance above.
+        // The truncation would matter: at in_f=1152 a dot over only the first 1024 elements (what
+        // the 256-block `nb = in_f/256` sums) differs from the full dot by far more than the 1e-3
+        // tolerance above.
         if in_f == 1152 {
             let x = &xs[0];
             let full = dot_scalar(&wref, x);

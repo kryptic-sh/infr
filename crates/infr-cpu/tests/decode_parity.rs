@@ -61,7 +61,7 @@ fn reference_backend() -> infr_cpu::CpuBackend {
 /// The one exception is Q8_0, whose weight codes are already int8: nothing about it is tighter on
 /// the CPU path (the activation quant dominates), so it takes the same bound.
 ///
-/// Measured worst case over the 24 formats of the time (before PQ2_0) at both `m=1` and `m=2`:
+/// Measured worst case at both `m=1` and `m=2`, PQ2_0 not among the formats measured:
 /// `7.6e-3` (Q2_K), i.e. this bound carries ~2.6x headroom — enough that a different host/opt-level
 /// cannot flake it, tight enough that a mis-decoded format (which lands at O(1) relative) cannot
 /// hide under it.
@@ -81,7 +81,7 @@ fn cpu_linear_all_weight_quants_match_the_host_oracle() {
 
 /// The same sweep at `m=1` — the DECODE shape, which routes through the single-row `vec_dot_*`
 /// kernels rather than the `*_batch` ones. A format whose batched and single-row decoders disagree
-/// (the bug class that broke Q5_K MTP token identity on Vulkan) shows up as one of these failing.
+/// shows up as one of these failing.
 #[test]
 fn cpu_linear_all_weight_quants_match_the_host_oracle_at_m1() {
     let be = infr_cpu::CpuBackend::new();

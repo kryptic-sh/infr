@@ -402,13 +402,11 @@ fn moe_reads_only_the_routed_experts_of_a_bank_paged_per_expert() {
 /// expert pool of 40% of all expert blocks. Each chunk after the first must find the experts the
 /// pool kept resident.
 ///
-/// Measured with these counters (230 slots of 576 expert blocks, 576 pins a chunk): with
-/// every expert inserted most-recently-used, as before `paged::expert_insert` existed, the four
-/// chunks hit `[0, 0, 0, 0]` and read 2277 blocks — least-recently-used evicts, layer after layer,
-/// exactly the experts the next chunk asks for first. With the sweep inserted at the cold end they
-/// hit `[0, 137, 134, 134]` and read 1872. The kept set is smaller than the pool because each op
-/// holds a floor's worth of pins, which the cold end has to walk past. Decode-shaped ops still
-/// insert by recency (the next test).
+/// With every expert inserted most-recently-used, least-recently-used evicts, layer after layer,
+/// exactly the experts the next chunk asks for first, and no chunk hits; so a sweep's experts go in
+/// at the cold end. The kept set is smaller than the pool because each op holds a floor's worth of
+/// pins, which the cold end has to walk past. Decode-shaped ops still insert by recency (the next
+/// test).
 #[test]
 fn a_prefill_sweep_keeps_its_resident_set() {
     let (n_expert, n_used, layers) = (32usize, 4usize, 6usize);
@@ -494,16 +492,14 @@ fn prefill_hints(last: bool) -> WeightReuse {
 }
 
 /// **A layer-major prefill reads each expert it routes to once, with a pool of one layer's
-/// experts.** Six layers of top-4-of-32 routing, eight chunks of eight rows: one chunk routes to
-/// part of a layer's experts, the eight together to nearly all of them. With the pool at the
-/// expert floor (one layer's experts, a sixth of all blocks), layer-major with the prefill's hints
-/// (`Again`, `Done` on a layer's last chunk) reads exactly as many blocks as with a pool that
-/// holds every block, where nothing is read twice — and computes the chunk-major outputs bit for
-/// bit. The same order with the ordinary forward's insert policy (`Sweep`: a sweep's chunk goes to
-/// the cold end) reads experts again within a layer, since a chunk's misses evict the experts the
-/// chunk before brought in; chunk-major reads most of the model once per chunk. Measured
-/// 2026-11-17, of 576 blocks: a pool of every block reads 546 (the blocks routed to); one layer's
-/// pool reads 546 layer-major, 889 layer-major with sweep hints and 2177 chunk-major.
+/// experts.** Layers of top-4-of-32 routing over several small chunks: one chunk routes to part of
+/// a layer's experts, all of them together to nearly all. With the pool at the expert floor (one
+/// layer's experts), layer-major with the prefill's hints (`Again`, `Done` on a layer's last chunk)
+/// reads exactly as many blocks as with a pool that holds every block, where nothing is read twice
+/// — and computes the chunk-major outputs bit for bit. The same order with the ordinary forward's
+/// insert policy (`Sweep`: a sweep's chunk goes to the cold end) reads experts again within a
+/// layer, since a chunk's misses evict the experts the chunk before brought in; chunk-major reads
+/// most of the model once per chunk.
 #[test]
 fn layer_major_chunks_read_each_routed_expert_once() {
     let moe = Moe {
@@ -568,15 +564,14 @@ fn layer_major_chunks_read_each_routed_expert_once() {
     }
 }
 
-/// **A layer-major prefill lets each finished layer go first.** The last chunk of a layer runs
-/// with [`WeightReuse::Done`], which moves the layer's experts to the cold end, so the next
-/// layer's misses evict a layer this prefill no longer needs before anything older. With a pool
-/// of two layers' experts, a second prefill of the same prompt then still finds the experts of
-/// the first layer (kept, since every later layer's misses took the layer just finished) and of
-/// the last one: it reads fewer blocks than when every chunk is hinted `Again`, which leaves plain
-/// recency to evict the oldest layer each time and so leaves only the last two layers resident,
-/// both evicted again by the time a second prefill could use them. Measured 2026-11-17: 546 reads
-/// each first prefill, then 354 with demotion against 546 without.
+/// **A layer-major prefill lets each finished layer go first.** The last chunk of a layer runs with
+/// [`WeightReuse::Done`], which moves the layer's experts to the cold end, so the next layer's
+/// misses evict a layer this prefill does not need again before anything older. With a pool of two
+/// layers' experts, a second prefill of the same prompt then still finds the experts of the first
+/// layer (kept, since every later layer's misses took the layer just finished) and of the last one:
+/// it reads fewer blocks than when every chunk is hinted `Again`, which leaves plain recency to
+/// evict the oldest layer each time and so leaves only the last two layers resident, both evicted
+/// again by the time a second prefill could use them.
 #[test]
 fn a_finished_layer_is_evicted_before_older_residents() {
     let moe = Moe {
@@ -751,11 +746,11 @@ fn only_moe_ffn_may_read_a_bank_paged_per_expert() {
     assert!(err.to_string().contains("Op::MoeFfn"), "{err}");
 }
 
-/// **A panic inside a kernel the pool runs fails the forward promptly, and the backend computes
-/// the next one correctly.** A bank held whole read at twice its expert stride slices past the
-/// bank's end inside the gate GEMM's tasks — the fault that once left a test process idle until it
-/// was killed. The forward must fail with that slice's own message, and the same backend, banks and
-/// pool must then compute what they computed before the fault.
+/// **A panic inside a kernel the pool runs fails the forward promptly, and the backend computes the
+/// next one correctly.** A bank held whole read at twice its expert stride slices past the bank's
+/// end inside the gate GEMM's tasks, a fault that must not leave the process idle: the forward must
+/// fail with that slice's own message, and the same backend, banks and pool must then compute what
+/// they computed before the fault.
 #[test]
 fn a_kernel_panic_fails_the_forward_and_the_next_one_computes() {
     super::watchdog::within(|| {
@@ -796,7 +791,7 @@ fn a_kernel_panic_fails_the_forward_and_the_next_one_computes() {
 
 /// One owned buffer bound to two banks of one `Op::MoeFfn` is refused by name. The op holds every
 /// bank's lock at once, so the second lock on the same mutex would hang the forward with no
-/// message — the shape of the one hang the 2026-11-16 investigation reproduced.
+/// message.
 #[test]
 fn moe_ffn_refuses_one_owned_buffer_bound_to_two_banks() {
     super::watchdog::within(|| {

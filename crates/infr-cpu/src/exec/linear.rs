@@ -11,10 +11,9 @@ const HI_ROWS: usize = 64;
 /// microsecond, so fewer would make the shared task cursor the bottleneck.
 const DECODE_ROWS_MIN: usize = 16;
 
-/// Most weight rows a single-token `Op::Linear` task claims. Measured on Qwen3-1.7B Q4_K_M
-/// decode at 16 threads (9950X3D): a fixed 16 rows per task lost to a fixed 128, a fixed 256 or
-/// 512 lost to 128 again (too few tasks to balance), and per-shape sizing capped here matched
-/// or beat the fixed 128 on both Qwen3 and LFM3 (CHANGELOG).
+/// Most weight rows a single-token `Op::Linear` task claims: fewer make the tasks contend for the
+/// shared cursor, and many more leave too few tasks to balance. Sizing by shape up to this cap does
+/// at least as well as a fixed size.
 const DECODE_ROWS_MAX: usize = 128;
 
 /// A prefill batch kernel on the native-32-block activation ([`Q8x32`]): `kernel(row, q8s, in_f,
@@ -203,7 +202,7 @@ impl CpuBackend {
             op_idx,
             ..
         } = *l;
-        // Each row three ways: as it is, and after a round trip through each production
+        // Each row as it is, and after a round trip through each production
         // activation quantizer.
         let sim = |block| linear_tap::ActSim {
             block,
@@ -309,7 +308,8 @@ impl CpuBackend {
             self.pool().run(b.tasks(groups), &|task| {
                 let gs = b.task_units(task, groups);
                 // SAFETY: the `assert!` at the top of this function checked AVX-512BW + VNNI; each
-                // task writes only its own groups' rows `8 * gs.start..8 * gs.end` of `out`, which outlives the `run`.
+                // task writes only its own groups' rows `8 * gs.start..8 * gs.end` of `out`, which
+                // outlives the `run`.
                 unsafe {
                     repack::pack_and_gemm_groups(
                         dt,
@@ -688,7 +688,7 @@ impl CpuBackend {
         // For quant types, use the batched dot kernels: the weight row is decoded
         // ONCE per output row (inside the batch fn), then the integer dot is
         // repeated across all m token activations — amortising the expensive
-        // nibble/bit unpacking that the single-token path was redoing m times.
+        // nibble/bit unpacking that the single-token path would redo m times.
         //
         // Layout: out[r * out_f + o].  We accumulate into a transposed buffer
         // out_t[o * m + r] (contiguous in o-major order) so each parallel chunk

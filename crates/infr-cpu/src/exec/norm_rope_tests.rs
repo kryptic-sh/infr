@@ -62,8 +62,8 @@ fn strided_head_op(rope: bool) -> (Graph, Vec<(TensorId, Vec<u8>)>, TensorId) {
     (g, bound, dst)
 }
 
-/// B128: `QkNorm` and `Rope` read packed rows only; a strided `x` used to be read as packed
-/// without a word. Metal asserts the same.
+/// `QkNorm` and `Rope` read packed rows only, so a strided `x` is refused rather than read as
+/// packed. Metal asserts the same.
 #[test]
 #[should_panic(expected = "strided x")]
 fn strided_qk_norm_is_refused() {

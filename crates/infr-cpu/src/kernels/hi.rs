@@ -50,7 +50,7 @@ pub fn vec_dot_hi(dt: DType, row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     })
 }
 
-/// [`vec_dot_hi`] as it was defined: each part made whole and dotted by the one-row kernel of
+/// [`vec_dot_hi`] by its definition: each part made whole and dotted by the one-row kernel of
 /// `dt` ([`super::vec_dot_q8_any`], at the tier `CAPPED` selects), summed the same way. The tests
 /// hold the fast path to it bit for bit.
 #[cfg(test)]
@@ -643,7 +643,7 @@ mod tests {
                     t.elapsed().as_nanos() as f64 / (reps * rows) as f64
                 };
                 let fast = time(&|r| vec_dot_hi(dt, r, &q8, in_f));
-                let old = time(&|r| vec_dot_hi_reference::<false>(dt, r, &q8, in_f));
+                let one_row = time(&|r| vec_dot_hi_reference::<false>(dt, r, &q8, in_f));
                 for o in 0..rows {
                     let r = &w[o * bpr..(o + 1) * bpr];
                     assert_eq!(
@@ -652,12 +652,12 @@ mod tests {
                     );
                 }
                 println!(
-                    "{:<8} {name:<11} ({} parts): fast {fast:>7.1} ns, one-row kernels {old:>7.1} \
+                    "{:<8} {name:<11} ({} parts): fast {fast:>7.1} ns, one-row kernels {one_row:>7.1} \
                      ns per weight row",
                     format!("{dt:?}"),
                     q8.hi.len()
                 );
-                assert!(fast > 0.0 && old > 0.0);
+                assert!(fast > 0.0 && one_row > 0.0);
             }
         }
     }

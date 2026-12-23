@@ -1,13 +1,13 @@
 //! f32 dot of a quantized weight row against f32 activations, bit-identical to
 //! `dot(&bytes_to_f32(row, dt), x)` but without materializing the dequantized row.
 //!
-//! The f32-activation expert GEMM (`ExpertActs::Raw`: banks with no int8 kernel, such as Q2_K
-//! and Q3_K, and every bank in reference mode; single-row MoE calls took it for every format
-//! until one row moved onto the int8 kernels) used to dequantize each weight row through `bytes_to_f32`: a decode into the factored form
-//! (three allocations) and a second expansion pass into a fourth, per row, per routed expert, per
-//! token — the dominant cost of a CPU MoE decode. Every affine quant (the formats with a
-//! factored form) now decodes here a span at a time on the stack to the same bits (see
-//! [`decode_span`] for which formats share `bytes_to_f32`'s own decode and which have
+//! The f32-activation expert GEMM (`ExpertActs::Raw`: banks with no int8 kernel, such as Q2_K and
+//! Q3_K, and every bank in reference mode) dots every routed expert's rows for every token, and
+//! decoding each row through `bytes_to_f32` there would cost a decode into the factored form and a
+//! second expansion pass, each with its own allocations: the dominant cost of a CPU MoE decode.
+//! Every affine quant (the formats with a factored form) instead decodes here a span at a time on
+//! the stack to the same bits (see [`decode_span`] for which formats share `bytes_to_f32`'s own
+//! decode and which have
 //! hand-written copies), and the dot keeps [`Dots::dot`]'s lane order.
 use crate::bytes_to_f32;
 use crate::kernels::{
@@ -133,11 +133,10 @@ fma_twin! {
 /// Q4_K, Q5_K, Q6_K and Q8_0 — the formats MoE expert banks actually ship in — decode through the
 /// hand-written per-format functions below, which write f32 straight from the block bytes. The
 /// other affine formats go through `infr_gguf::dequant::{factor_block, expand_factored}`, the
-/// decode `bytes_to_f32` itself uses, so they match by construction. The four hand-written
-/// decoders DUPLICATE `factor_block`'s bit layouts: routing them through it too was measured
-/// at about half the decode speed on ERNIE-4.5-21B-A3B even with the
-/// shared decode inlined and monomorphised per format (see `docs/backlog.md`). The tests hold
-/// each against `bytes_to_f32` bit for bit.
+/// decode `bytes_to_f32` itself uses, so they match by construction. The hand-written decoders
+/// DUPLICATE `factor_block`'s bit layouts: routing them through it too decodes far slower, even
+/// with the shared decode inlined and monomorphised per format. The tests hold each against
+/// `bytes_to_f32` bit for bit.
 fn decode_span(span: &[u8], dt: DType, out: &mut [f32]) {
     macro_rules! hand {
         ($f:ident, $d:ident) => {{

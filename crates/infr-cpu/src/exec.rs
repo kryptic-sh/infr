@@ -103,11 +103,12 @@ impl CpuBackend {
         }
 
         // The knobs this interpreter loop consults, read ONCE off the backend's config: the loop
-        // below runs them per op (`reference`) or per MoeFfn op (`moe_counts`), so a resolve per
-        // iteration would be a cost the env reads never had either.
-        // The shared predicate (`INFR_PROF_OPS` or `INFR_PROF_OPS`, ANDed with warmup suppression) —
-        // this backend used to read `prof.prof_ops` alone, so a bench that suppressed profiling
-        // around its untimed warmup still got that forward in the table.
+        // below runs them per op (`reference`) or per MoeFfn op (`moe_counts`), so resolving them
+        // per iteration would be needless work.
+        //
+        // `prof_ops` is the shared predicate (`INFR_PROF_OPS`, ANDed with warmup suppression), so a
+        // bench that suppresses profiling around its untimed warmup keeps that forward out of the
+        // table.
         let prof_ops = infr_core::prof::enabled(&self.cfg.prof);
         let reference = self.cfg.kernels.cpu.reference;
         // The emulated reference's table, read at this graph's phase and id; a graph whose ops
@@ -149,8 +150,8 @@ impl CpuBackend {
         // buffer's uid ([`paged::done_keep`]).
         let mut kept_experts: HashMap<u64, Vec<usize>> = HashMap::new();
         // The per-op hash tap: `None` unless `debug.cpu_op_hash` is set. An op's writes are
-        // recorded at the top of the NEXT iteration (and after the loop for the last op), so an
-        // arm that `continue`s out of the match is still covered.
+        // recorded at the top of the NEXT iteration (and after the loop for the last op), which
+        // keeps the hashing out of the op's timed stretch.
         let mut hash_tap = self
             .cfg
             .debug
@@ -178,9 +179,9 @@ impl CpuBackend {
                 tap.record(g, op_idx, op, false, |id| tap_hash(&vals, id));
             }
             // Make every PAGED weight this op reads resident, and hold it resident for the op's
-            // whole body. This is the one fallible point in the interpreter, which is exactly why
-            // it is here and not inside `CpuBuffer::read`: that returns a view, not a `Result`, so
-            // an I/O failure there could only panic. The guards drop at the end of the iteration.
+            // whole body. It is here and not inside `CpuBuffer::read` because that returns a view,
+            // not a `Result`: a failure to page a weight in has to surface before it. The guards
+            // drop at the end of the iteration.
             // Empty (and free) for a model with no paged weights, which is every model until
             // `paging.dram` is set.
             let _pins = self.pin_op_weights(op, g, bindings)?;

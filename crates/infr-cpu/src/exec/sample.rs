@@ -109,10 +109,10 @@ impl CpuBackend {
         let Op::Argmax { x, dst, n, rows } = *op else {
             unreachable!("`exec_op` sends only `Op::Argmax` here")
         };
-        // Greedy device-side sampling: strict `>` keeps the lowest index on ties —
-        // identical to the host sampler's argmax (per row). Each id is stored as a
-        // u32 bit-pattern in the f32 slot (the graph's only tensor dtype). rows == 1
-        // is the decode loop; rows > 1 is the MTP verify accept (issue #31).
+        // Greedy device-side sampling: strict `>` keeps the lowest index on ties — identical to the
+        // host sampler's argmax (per row). Each id is stored as a u32 bit-pattern in the f32 slot
+        // (the graph's only tensor dtype). rows == 1 is the decode loop; rows > 1 is the MTP verify
+        // accept.
         let n = n as usize;
         let mut out = Vec::with_capacity(rows as usize);
         for r in 0..rows as usize {

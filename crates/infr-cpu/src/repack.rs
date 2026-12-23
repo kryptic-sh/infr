@@ -87,8 +87,8 @@ pub struct Q4kPackGroup {
     ilv: Vec<u8>, // [nb * 2048]
     // Pair-duplicated sub-block scales in dpbusd lane order (lanes 2i, 2i+1 = row i): the GEMM
     // scales each sub-block's 16-lane accumulator with ONE 512-bit mullo and adds vertically,
-    // deferring the pair-merge to once per SUPER-block (the hadd then lands in PERM order
-    // exactly as before). [nb * 8 subs * 16 lanes].
+    // deferring the pair-merge to once per SUPER-block (the hadd then lands in PERM order).
+    // [nb * 8 subs * 16 lanes].
     sc16: Vec<i32>,
     msc: Vec<i32>,  // [nb * 8 subs * 8 lanes], PERM order
     d: Vec<f32>,    // [nb * 8 lanes], PERM order
@@ -362,12 +362,9 @@ pub fn packed_group_bytes(dt: DType, nb: usize) -> usize {
     }
 }
 
-/// Fewest tokens for which the packed GEMM beats the per-row batch kernels, per dtype: below
-/// it, packing an 8-row group costs more than it saves. Measured single-threaded on a Ryzen 9
-/// 9950X3D (AVX-512 VNNI), 4096-in × 2048-row weights, packed time over the per-row batch
-/// kernels' (`vec_dot_q*k_batch`) time, best of 5, three runs: Q6_K m=1 1.02-1.04, m=2
-/// 0.98-1.01, m=3 0.91-0.94, m=4 0.74-0.79. Q4_K (0.79 at m=1) and Q5_K (0.75 at m=1, with
-/// its fifth bit expanded in AVX2) win at every count.
+/// Fewest tokens for which the packed GEMM beats the per-row batch kernels, per dtype: below it,
+/// packing an 8-row group costs more than it saves. Q6_K wins only from a few tokens on; Q4_K and
+/// Q5_K (its fifth bit expanded in AVX2) win at every count.
 // The packed GEMM, whose routes read it, is x86-64 only.
 #[cfg_attr(
     not(target_arch = "x86_64"),
@@ -451,9 +448,9 @@ unsafe fn q4k_gemm_tile<const T: usize>(
     q8s: [&Q8; T],
 ) -> [[f32; 8]; T] {
     use std::arch::x86_64::*;
-    // Raw-pointer inner loops: slice-range indexing here was ~7% of ALL CPU as bounds checks
-    // (samply leaf `index.rs`). The offsets are validated once instead — pack layout by
-    // construction of `q4k_pack_group_into`, activation layout by `quantize_q8`.
+    // Raw-pointer inner loops: slice-range indexing here costs bounds checks in the hottest loop.
+    // The offsets are validated once instead — pack layout by construction of
+    // `q4k_pack_group_into`, activation layout by `quantize_q8`.
     assert!(pg.ilv.len() >= nb * 2048 && pg.sc16.len() >= nb * 128 && pg.msc.len() >= nb * 64);
     assert!(pg.d.len() >= nb * 8 && pg.dmin.len() >= nb * 8);
     for q8 in &q8s {
@@ -570,8 +567,8 @@ pub unsafe fn q4k_gemm_group_out(
 
 thread_local! {
     /// Each pool thread's scratch group for [`q4k_pack_and_gemm_group`]: packing per call into a
-    /// reused group keeps the per-call repack free of allocations (this kernel used to allocate a
-    /// few dozen buffers per 8-row group, contending on the process heap from every thread).
+    /// reused group keeps the per-call repack free of allocations, which would contend on the
+    /// process heap from every thread.
     #[cfg(target_arch = "x86_64")]
     static Q4K_GROUP_SCRATCH: std::cell::RefCell<Q4kPackGroup> = std::cell::RefCell::default();
 }
@@ -966,9 +963,9 @@ mod tests {
         assert_eq!(packed_group_bytes(DType::Q6K, nb), held);
     }
 
-    // #4: `cache_insert_if_absent` closes the check-then-insert race — the re-check under the lock
-    // must (a) insert + count bytes exactly once for a fresh key, (b) NOT re-count or overwrite when
-    // the key is already resident (the race loser gets the winner's Arc), and (c) respect the budget.
+    // `cache_insert_if_absent` closes the check-then-insert race — the re-check under the lock must
+    // (a) insert + count bytes exactly once for a fresh key, (b) NOT re-count or overwrite when the
+    // key is already resident (the race loser gets the winner's Arc), and (c) respect the budget.
     #[test]
     fn cache_insert_if_absent_is_idempotent_and_budgeted() {
         let mut state: (HashMap<PackKey, Arc<u32>>, usize) = (HashMap::new(), 0);

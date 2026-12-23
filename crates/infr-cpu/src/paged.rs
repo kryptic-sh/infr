@@ -135,11 +135,11 @@ impl PagedExperts {
 ///   likeliest to be used again; a cold-end insert would keep the first experts ever loaded for
 ///   good and stream every other one through a single slot.
 /// - **A prefill chunk that routes to half or more of a bank: [`Insert::Cold`].** Such a chunk
-///   reads nearly every expert of every layer in layer order, the cyclic sweep plan 06 describes
-///   for dense weights, and recency is the pathological order for it: with a pool smaller than
-///   all experts, each layer evicts the experts the next chunk will need first, and the chunk
-///   also flushes the decode working set. At the cold end the resident set stays put, hits on it
-///   do not move it, and the chunk's misses stream through the coldest slots.
+///   reads nearly every expert of every layer in layer order, a cyclic sweep, and recency is the
+///   pathological order for it: with a pool smaller than all experts, each layer evicts the experts
+///   the next chunk will need first, and the chunk also flushes the decode working set. At the cold
+///   end the resident set stays put, hits on it do not move it, and the chunk's misses stream
+///   through the coldest slots.
 ///
 /// - **Any op of a graph whose weights are read again next ([`WeightReuse::Again`] or
 ///   [`WeightReuse::Done`]): [`Insert::Mru`].** A layer-major prefill runs one layer for every
@@ -148,7 +148,7 @@ impl PagedExperts {
 ///   chunk. At the hot end the victims are older layers' experts, which that layer's last chunk
 ///   demoted ([`PagedWeights::demote_experts`]).
 ///
-/// Measured with `a_prefill_sweep_keeps_its_resident_set` (synthetic, counters): see its doc.
+/// `a_prefill_sweep_keeps_its_resident_set` holds this.
 pub fn expert_insert(routed: usize, n_expert: usize, reuse: WeightReuse) -> Insert {
     if reuse != WeightReuse::Sweep {
         Insert::Mru
@@ -450,7 +450,7 @@ impl PagedWeights {
     /// [`Insert::Cold`] is the policy: a forward pass visits weights in a fixed order and returns
     /// to the first only after touching every other, so the block just used is the one whose next
     /// use is furthest away. Recency is the pathological choice for that shape — it is what the OS
-    /// page cache does, and what `docs/perf/results.md` measured collapsing.
+    /// page cache does, and it collapses under it.
     pub fn pin(&self, id: PagedId) -> Result<Pin<'_>> {
         self.pin_as(id, Insert::Cold)
     }

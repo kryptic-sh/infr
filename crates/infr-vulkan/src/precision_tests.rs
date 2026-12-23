@@ -1513,8 +1513,8 @@ fn every_recorder_dispatch_is_marked() {
         ),
         (
             "recorder.rs",
-            "the core: the struct, its constructor and the dispatch helpers in `HELPERS`, which \
-             the scan skips; every op that marks a dispatch lives in a family module",
+            "the core: the struct, its small accessors and the shared constants; every op that \
+             marks a dispatch lives in a family module",
         ),
         (
             "recorder/bda_chunk.rs",
@@ -1530,12 +1530,22 @@ fn every_recorder_dispatch_is_marked() {
             "the dispatch sites' checks and grid counts (free functions): they record nothing",
         ),
         (
+            "recorder/construct.rs",
+            "opening a recorder and its query pools: no dispatch",
+        ),
+        (
             "recorder/dispatch.rs",
             "the dispatch helpers in `HELPERS`, which the scan skips",
         ),
         (
             "recorder/hazard.rs",
             "hazard tracking and barriers: no dispatch",
+        ),
+        ("recorder/marks.rs", "the marks themselves: no dispatch"),
+        (
+            "recorder/stamps.rs",
+            "the dispatch count, the labels and `stamp`, one of the `HELPERS` the scan skips: \
+             no marked dispatch",
         ),
     ];
     let silent: Vec<_> = per_file

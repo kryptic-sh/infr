@@ -293,8 +293,9 @@ impl CpuBackend {
             }
         };
         // Write the new row(s) straight into the persistent KV buffer — only `rows` rows
-        // touched, not the whole `max_ctx`-sized cache. The cache dtype (f16 to match the
-        // GPU and halve memory, or f32) is read from the graph; cast on write.
+        // touched, not the whole `max_ctx`-sized cache. The cache's dtype, read from the
+        // graph, picks how a row is stored: cast to f16 or bf16, quantized to Q8_0, a
+        // TurboQuant or a `kvquant` format, and otherwise copied as f32.
         let buf = bindings.get(cache).expect("cpu backend: unbound KV cache");
         let mut d = cpu_buf(buf).owned();
         // SWA ring cache: position p lands at row p % cap_rows — the ring only ever
@@ -426,8 +427,8 @@ impl CpuBackend {
             };
             &q_rounded
         };
-        // K/V live in their persistent buffers (f32); borrow them — attention reads only
-        // the first `kv_len` rows, never the whole `max_ctx` cache.
+        // K and V live in their persistent buffers, each in its cache's dtype; attention
+        // reads at most `kv_len` rows of them, never the whole `max_ctx` cache.
         let kbuf = bindings.get(k_cache).expect("cpu backend: unbound k_cache");
         let vbuf = bindings.get(v_cache).expect("cpu backend: unbound v_cache");
         // `k_cache` and `v_cache` stay locked while `comp.cache` and `sinks` are read
@@ -452,7 +453,7 @@ impl CpuBackend {
         // the seam runner's ring sizing) and position j lives at row j % cap_rows.
         // The ring only ever recycles rows whose positions the sliding-window mask
         // (`lo`) already excludes, so the mapping is exact; on a full-context cache
-        // kv_len <= cap_rows and everything below is the old identity indexing.
+        // kv_len <= cap_rows and position j is row j.
         let cap_rows = g.desc(k_cache).numel() / (nkv * hd).max(1);
         let need = kv_len.min(cap_rows) * nkv * hd;
         let (k_in_place, v_in_place) = self.kv_in_place(g, k_cache, v_cache, kbuf, vbuf, attn);
@@ -665,8 +666,9 @@ impl CpuBackend {
                 for ti in blk * qblk..t1 {
                     assert!(ti < rows && h < nh, "attention task outside the output");
                     // SAFETY: `(ti, h)` with `ti < rows` and `h < nh` (both asserted) is
-                    // in bounds of `out` (asserted length), and each pair belongs to exactly one task,
-                    // so no two tasks touch the same slice; `out` outlives the `run`.
+                    // in bounds of `out` (asserted length), and each pair belongs to exactly
+                    // one task, so no two tasks touch the same slice; `out` outlives the
+                    // `run`.
                     let ob_slice = unsafe {
                         std::slice::from_raw_parts_mut(outp.get().add((ti * nh + h) * hd), hd)
                     };

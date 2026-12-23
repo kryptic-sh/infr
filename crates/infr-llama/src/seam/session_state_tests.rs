@@ -230,12 +230,15 @@ fn seeded_kv_prefix_decodes_like_its_source_vulkan() {
     );
 }
 
-/// Delegating `CpuBackend` wrapper that fails `copy_kv_prefix` on the Nth call (1-based),
-/// simulating a mid-layer GPU copy failure after earlier layers were already overwritten.
+/// Delegating `CpuBackend` wrapper that fails `copy_kv_prefix` or `copy_buffer` on the Nth call
+/// of its kind (1-based, 0 for never), simulating a mid-layer GPU copy failure after earlier
+/// layers were already overwritten.
 struct FailingKvCopyBackend {
     inner: infr_cpu::CpuBackend,
     fail_on_call: usize,
     calls: std::sync::atomic::AtomicUsize,
+    fail_on_buffer_copy: usize,
+    buffer_copies: std::sync::atomic::AtomicUsize,
 }
 
 impl FailingKvCopyBackend {
@@ -244,6 +247,8 @@ impl FailingKvCopyBackend {
             inner: infr_cpu::CpuBackend::new(),
             fail_on_call,
             calls: std::sync::atomic::AtomicUsize::new(0),
+            fail_on_buffer_copy: 0,
+            buffer_copies: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -279,6 +284,23 @@ impl Backend for FailingKvCopyBackend {
     }
     fn sync(&self) -> infr_core::Result<()> {
         self.inner.sync()
+    }
+    fn copy_buffer(
+        &self,
+        src: &dyn Buffer,
+        dst: &dyn Buffer,
+        bytes: usize,
+    ) -> infr_core::Result<()> {
+        let n = self
+            .buffer_copies
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        if n == self.fail_on_buffer_copy {
+            return Err(infr_core::Error::backend(format!(
+                "injected copy_buffer failure on call {n}"
+            )));
+        }
+        self.inner.copy_buffer(src, dst, bytes)
     }
     fn copy_kv_prefix(
         &self,
@@ -379,6 +401,103 @@ fn two_layer_llama(tag: &str) -> (infr_testkit::gguf::TempGguf, infr_gguf::Gguf,
     (tmp, g, cfg)
 }
 
+/// A slot of `cfg`'s model that has generated from a four-token prompt on `be`.
+fn populated_slot(
+    be: &FailingKvCopyBackend,
+    g: &infr_gguf::Gguf,
+    cfg: &crate::Config,
+) -> crate::seam::SeamKv {
+    let ec = crate::EngineConfig::default();
+    let embd = std::sync::OnceLock::new();
+    let mut slot = None;
+    crate::seam::generate_dense_backend(
+        be,
+        &crate::seam::cpu_upload_bind(&be.inner),
+        g,
+        cfg,
+        &ec,
+        crate::seam::TokenEmbd::new(&embd, g, cfg),
+        None,
+        &[1, 2, 3, 4],
+        1,
+        |_| {},
+        &mut slot,
+        32,
+        crate::seam::ForwardJob::default(),
+    )
+    .expect("populate the slot");
+    slot.expect("slot initialized")
+}
+
+/// A rollback copy that fails after layer 0 landed leaves the recurrent state half restored, so
+/// `SeamKv::mtp_restore_delta` must advertise no tokens and drop the snapshot it came from.
+#[test]
+fn a_failed_rollback_copy_advertises_no_recurrent_state() {
+    let (_tmp, g, mut cfg) = two_layer_llama("mtp-rollback-copy-err");
+    let mut be = FailingKvCopyBackend::new(0);
+    let mut slot = populated_slot(&be, &g, &cfg);
+
+    // Both layers as LFM short convolutions, with state buffers of that size.
+    cfg.shortconv_layers = vec![true, true];
+    cfg.shortconv_l_cache = 2;
+    let state = |be: &FailingKvCopyBackend, bytes: usize| {
+        be.alloc(bytes, BufferUsage::KvCache).expect("state buffer")
+    };
+    let (k_elems, v_elems) = cfg.recurrent_state_elems(0).expect("a recurrent layer");
+    let (k_bytes, v_bytes) = (k_elems * 4, v_elems * 4);
+    slot.kbufs = vec![state(&be, k_bytes), state(&be, k_bytes)];
+    slot.vbufs = vec![state(&be, v_bytes), state(&be, v_bytes)];
+    let fill = |be: &FailingKvCopyBackend, slot: &crate::seam::SeamKv, byte: u8| {
+        for buf in slot.kbufs.iter().chain(&slot.vbufs) {
+            be.upload(buf.as_ref(), &vec![byte; buf.len_bytes()])
+                .expect("fill the state");
+        }
+    };
+
+    fill(&be, &slot, 1);
+    slot.cached = vec![1, 2, 3, 4];
+    slot.written_end = 4;
+    slot.mtp_snapshot_delta(&be, &cfg).expect("snapshot");
+    fill(&be, &slot, 2);
+    slot.cached = vec![1, 2, 3, 4, 5, 6];
+    slot.written_end = 6;
+
+    // The restore copies layer 0 K and V, then fails on layer 1 K.
+    let before = be.buffer_copies.load(std::sync::atomic::Ordering::SeqCst);
+    be.fail_on_buffer_copy = before + 3;
+    let err = slot
+        .mtp_restore_delta(&be)
+        .expect_err("the third copy must fail");
+    assert!(
+        format!("{err:#}").contains("injected copy_buffer failure"),
+        "{err:#}"
+    );
+    let first_byte = |buf: &dyn Buffer| {
+        let mut out = vec![0; buf.len_bytes()];
+        be.download(buf, &mut out).expect("read the state");
+        out[0]
+    };
+    assert_eq!(
+        (
+            first_byte(slot.kbufs[0].as_ref()),
+            first_byte(slot.kbufs[1].as_ref())
+        ),
+        (1, 2),
+        "layer 0 was restored and layer 1 was not"
+    );
+    assert!(slot.cached.is_empty(), "cached is {:?}", slot.cached);
+    assert_eq!(slot.written_end, 0);
+
+    // The snapshot is gone: a second rollback copies nothing and claims nothing.
+    let copies = be.buffer_copies.load(std::sync::atomic::Ordering::SeqCst);
+    slot.mtp_restore_delta(&be).expect("nothing to restore");
+    assert_eq!(
+        be.buffer_copies.load(std::sync::atomic::Ordering::SeqCst),
+        copies
+    );
+    assert!(slot.cached.is_empty(), "cached is {:?}", slot.cached);
+}
+
 /// If `SeamKv::seed_from` fails after copying layer 0 (e.g. on layer 1), layer 0's KV rows
 /// have already been overwritten, so `dst` must be left cleanly empty (`cached.is_empty()` and
 /// `written_end == 0`) rather than advertising its old pre-seed tokens on fallback.
@@ -388,26 +507,7 @@ fn seed_from_clears_dst_state_on_mid_layer_copy_error() {
     // Fail on the 3rd `copy_kv_prefix` call: layer 0 K (call 1) + layer 0 V (call 2) succeed,
     // then layer 1 K (call 3) fails after layer 0 was overwritten.
     let be = FailingKvCopyBackend::new(3);
-    let ec = crate::EngineConfig::default();
-    let embd = std::sync::OnceLock::new();
-    let mut src_slot = None;
-    crate::seam::generate_dense_backend(
-        &be,
-        &crate::seam::cpu_upload_bind(&be.inner),
-        &g,
-        &cfg,
-        &ec,
-        crate::seam::TokenEmbd::new(&embd, &g, &cfg),
-        None,
-        &[1, 2, 3, 4],
-        1,
-        |_| {},
-        &mut src_slot,
-        32,
-        crate::seam::ForwardJob::default(),
-    )
-    .expect("populate src slot");
-    let src = src_slot.expect("src initialized");
+    let src = populated_slot(&be, &g, &cfg);
     assert!(src.cached.len() >= 3);
 
     let mut dst = src.fork(&be, &cfg).expect("fork dst slot");

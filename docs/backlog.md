@@ -10272,12 +10272,6 @@ instead of from zero. Left:
   auto-sized context leaves room for it. The refuse rung does not, since the
   decode loop survives its refusal, so an explicit `--ctx` that fills the device
   can still have it refused.
-- **No test fails a copy during the MTP rollback.** `SeamKv::mtp_restore_delta`
-  (in `seam/session_state.rs`, called from the MTP loop in `mtp/spec.rs` after a
-  partial accept) clears `cached` and `written_end` before the copy and
-  invalidates the snapshot if it fails, but no test injects a failing copy into
-  it. The `RefuseKv` wrapper of `qwen35_failed_resume_is_not_reused_vulkan` is
-  the pattern to copy.
 - **Temperature-0 output can depend on where a chain stopped.** A resumed turn
   re-prefills the previous reply as a batch, where plain reuse had fed it token
   by token; the batched DeltaNet kernels chunk from the dispatch's first row, so

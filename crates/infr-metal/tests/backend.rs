@@ -4,7 +4,9 @@
 //! `cargo test -p infr-metal -- --include-ignored`.
 #![cfg(target_os = "macos")]
 
-use infr_core::backend::{Backend, BufferUsage};
+use infr_core::backend::{Backend, Bindings, BufferUsage};
+use infr_core::graph::{Graph, Op};
+use infr_core::tensor::{DType, TensorDesc};
 use infr_metal::MetalBackend;
 
 #[test]
@@ -48,5 +50,40 @@ fn an_impossible_allocation_is_an_error_naming_its_size() {
             Err(e) => e.to_string(),
         };
         assert!(err.contains(&bytes.to_string()), "{what}: {err}");
+    }
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn a_buffer_of_another_metal_backend_is_refused() {
+    let mine = MetalBackend::new().expect("open metal backend");
+    let theirs = MetalBackend::new().expect("open metal backend");
+    let foreign = theirs.alloc(16, BufferUsage::Activations).expect("alloc");
+    let own = mine.alloc(16, BufferUsage::Activations).expect("alloc");
+
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![4], DType::F32));
+    let y = g.output(TensorDesc::new(vec![4], DType::F32));
+    g.push(Op::Add {
+        a: x,
+        b: x,
+        dst: y,
+        n: 4,
+    });
+    let plan = mine.compile(&g).expect("compile");
+    let mut bindings = Bindings::new();
+    bindings.bind(x, foreign.as_ref()).bind(y, own.as_ref());
+
+    for (what, res) in [
+        ("upload", mine.upload(foreign.as_ref(), &[0; 16])),
+        ("download", mine.download(foreign.as_ref(), &mut [0; 16])),
+        ("execute", mine.execute(plan.as_ref(), &bindings)),
+        (
+            "execute_chain",
+            mine.execute_chain(plan.as_ref(), &bindings, 2).map(|_| ()),
+        ),
+    ] {
+        let err = res.expect_err(what).to_string();
+        assert!(err.contains("another MetalBackend"), "{what}: {err}");
     }
 }

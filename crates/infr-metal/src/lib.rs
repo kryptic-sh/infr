@@ -32,6 +32,7 @@ use infr_core::backend::{Backend, Bindings, BufferUsage, Capabilities, GraphPlan
 use infr_core::config::{Config, MetalCfg};
 use infr_core::error::Result;
 use infr_core::graph::Graph;
+use infr_core::tensor::TensorId;
 use metal::{Buffer as MtlBuffer, CommandQueue, Device};
 
 mod exec;
@@ -44,6 +45,7 @@ mod route;
 mod shaders;
 
 use idcache::{BufId, IdCache};
+use policy::BackendId;
 pub use shaders::{msl_source, PipelineCacheStats};
 
 /// Terse local shorthand for the shared backend-error constructor.
@@ -62,6 +64,8 @@ pub struct MetalBuffer {
     /// [`qui_cache`](MetalBackend::qui_cache)) must therefore compare uids, not pointers — see
     /// [`idcache`].
     uid: u64,
+    /// The backend that allocated it, the only one that takes it (see `MetalBackend::own_buf`).
+    owner: BackendId,
 }
 
 impl MetalBuffer {
@@ -123,6 +127,8 @@ impl Drop for ProfileSuppression<'_> {
 }
 
 pub struct MetalBackend {
+    /// This backend's identity, stamped on every buffer it allocates.
+    id: BackendId,
     device: Device,
     queue: CommandQueue,
     pipelines: shaders::Pipelines,
@@ -254,6 +260,7 @@ impl MetalBackend {
         let queue = device.new_command_queue();
         let pipelines = shaders::Pipelines::build(&device, &cfg)?;
         Ok(Self {
+            id: BackendId::fresh(),
             device,
             queue,
             pipelines,
@@ -280,6 +287,30 @@ impl MetalBackend {
     /// pipeline warmup and depth materialization do not contaminate measured forwards.
     pub fn suppress_profiling(&self) -> impl Drop + '_ {
         self.profile_gate.suppress()
+    }
+
+    /// `b` as a buffer of this backend, or an error for one of any other.
+    fn own_buf<'a>(&self, b: &'a dyn infr_core::backend::Buffer) -> Result<&'a MetalBuffer> {
+        let buf = b
+            .as_any()
+            .downcast_ref::<MetalBuffer>()
+            .ok_or_else(|| be("metal backend: the buffer is not a Metal buffer"))?;
+        self.id.check_owns(buf.owner).map_err(be)?;
+        Ok(buf)
+    }
+
+    /// Refuses `bindings` that hold a buffer this backend did not allocate for a tensor of
+    /// `plan`'s graph, before anything reads one.
+    fn check_bindings(&self, plan: &dyn Plan, bindings: &Bindings) -> Result<()> {
+        let Some(p) = plan.as_any().downcast_ref::<GraphPlan>() else {
+            return Ok(());
+        };
+        for i in 0..p.graph.tensors.len() {
+            if let Some(b) = bindings.get(TensorId(i as u32)) {
+                self.own_buf(b)?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn profiling_enabled(&self) -> bool {
@@ -435,6 +466,7 @@ impl Backend for MetalBackend {
             raw,
             len,
             uid: idcache::next_buffer_uid(),
+            owner: self.id,
         }))
     }
 
@@ -456,11 +488,12 @@ impl Backend for MetalBackend {
             raw,
             len,
             uid: idcache::next_buffer_uid(),
+            owner: self.id,
         }))
     }
 
     fn upload(&self, dst: &dyn infr_core::backend::Buffer, src: &[u8]) -> Result<()> {
-        let b = metal_buf(dst);
+        let b = self.own_buf(dst)?;
         if src.len() > b.len {
             return Err(be(format!("upload: src {} > buffer {}", src.len(), b.len)));
         }
@@ -473,7 +506,7 @@ impl Backend for MetalBackend {
     }
 
     fn download(&self, src: &dyn infr_core::backend::Buffer, dst: &mut [u8]) -> Result<()> {
-        let b = metal_buf(src);
+        let b = self.own_buf(src)?;
         if dst.len() > b.len {
             return Err(be(format!(
                 "download: dst {} > buffer {}",
@@ -511,6 +544,7 @@ impl Backend for MetalBackend {
     }
 
     fn execute(&self, plan: &dyn Plan, bindings: &Bindings) -> Result<()> {
+        self.check_bindings(plan, bindings)?;
         self.execute_graph(plan, bindings)
     }
 
@@ -520,6 +554,7 @@ impl Backend for MetalBackend {
         bindings: &Bindings,
         n: usize,
     ) -> Result<Option<Vec<u32>>> {
+        self.check_bindings(plan, bindings)?;
         self.execute_graph_chain(plan, bindings, n)
     }
 
@@ -528,7 +563,7 @@ impl Backend for MetalBackend {
     /// device's pipeline limits decide it) or walks it statically with every position taken
     /// from the bound positions buffer (`policy::static_walk_live_positions`).
     fn decode_replay_ready(&self, plan: &dyn Plan, bindings: &Bindings) -> bool {
-        self.plan_replays(plan, bindings)
+        self.check_bindings(plan, bindings).is_ok() && self.plan_replays(plan, bindings)
     }
 
     fn sync(&self) -> Result<()> {
@@ -571,10 +606,12 @@ fn new_shared_buffer(device: &metal::DeviceRef, len: usize) -> Result<MtlBuffer>
     Ok(unsafe { MtlBuffer::from_ptr(raw) })
 }
 
+/// A bound buffer as the executor reads it; `MetalBackend::check_bindings` has refused any other
+/// kind at the entry point.
 fn metal_buf(b: &dyn infr_core::backend::Buffer) -> &MetalBuffer {
     b.as_any()
         .downcast_ref::<MetalBuffer>()
-        .expect("metal backend: buffer is not a MetalBuffer (mixed backends?)")
+        .expect("metal backend: a bound buffer passed `check_bindings`")
 }
 
 #[cfg(test)]

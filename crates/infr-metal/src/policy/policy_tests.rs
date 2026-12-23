@@ -699,3 +699,15 @@ mod implemented_fields {
         }
     }
 }
+
+mod buffer_owner {
+    use super::super::BackendId;
+
+    #[test]
+    fn a_backend_takes_its_own_buffers_and_refuses_anothers() {
+        let (mine, theirs) = (BackendId::fresh(), BackendId::fresh());
+        assert_eq!(mine.check_owns(mine), Ok(()));
+        let why = mine.check_owns(theirs).unwrap_err();
+        assert!(why.contains("another MetalBackend"), "{why}");
+    }
+}

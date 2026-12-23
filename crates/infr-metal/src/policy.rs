@@ -1,6 +1,8 @@
 //! The pure selection and refusal logic the executor calls, free of Metal types so it also builds and is tested
 //! off macOS: `tests/policy.rs` includes this file by path, which is how a Linux run checks it.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 /// The key entries per lane (`KPL`) the DeltaNet kernels are instantiated for, in the order of
 /// the executor's per-variant kernel name lists. The 32 lanes of a simdgroup split a key head, so
 /// a head runs only on the instantiation whose `KPL * 32` is exactly its width.
@@ -370,6 +372,27 @@ pub fn check_implemented_fields(op: &infr_core::graph::Op) -> Result<(), String>
         _ => return Ok(()),
     };
     Err(why.into())
+}
+
+/// The identity of one `MetalBackend`, which every buffer it allocates carries. A backend answers
+/// for its own buffers only, so it refuses any other's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackendId(u64);
+
+impl BackendId {
+    /// An identity no other backend of this process has.
+    pub fn fresh() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Refuses a buffer that `owner` allocated, when that is not this backend.
+    pub fn check_owns(self, owner: Self) -> Result<(), String> {
+        if self == owner {
+            return Ok(());
+        }
+        Err("metal backend: the buffer belongs to another MetalBackend".into())
+    }
 }
 
 #[cfg(test)]

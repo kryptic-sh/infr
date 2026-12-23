@@ -6,7 +6,7 @@
 //!
 //! This file settles what one call runs with and sets up the session. Its modules: `build` (the
 //! graph builder), `scratch` (its scratch tensors), `layer` (one layer of the stack),
-//! `session_start` (where a turn starts in its slot), `weight_order` (the weight upload and the
+//! `session_init` (the cold init), `session_start` (where a turn starts in its slot), `weight_order` (the weight upload and the
 //! handles declared over it), `attention`, `deltanet`, `shortconv`, `mla` and `dsv4` (each
 //! mixer's ops), `prologue` and `tail` (before and after the layer stack), `ffn` (a layer's FFN),
 //! `verify` and `denoise` (the two one-forward calls),
@@ -22,14 +22,14 @@ use anyhow::{anyhow, Result as AResult};
 use build::BuildCx;
 use decode::{drive, Drive};
 use denoise::{denoise_forward, DenoiseCtx};
-use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, DeviceMemory};
+use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
 use infr_core::graph::{Activation, AttnMask};
 use infr_core::tensor::{DType, TensorId};
 use infr_core::WeightSource;
 use infr_gguf::Gguf;
+use session_init::{init_session, session_stable, InitCtx};
 use session_start::{session_start, Start, SwaRing, Turn};
 use verify::{verify_forward, VerifyCtx};
-use weight_order::{load_weights, LoadCtx, Loaded};
 
 mod attention;
 mod build;
@@ -43,6 +43,7 @@ mod mla;
 mod prefill;
 mod prologue;
 mod scratch;
+mod session_init;
 mod session_start;
 mod shortconv;
 mod tail;
@@ -266,202 +267,6 @@ fn bind_layer_io<'a>(
     for (i, wid) in h.weights.iter().enumerate() {
         b.bind(*wid, wbufs[i].as_ref());
     }
-}
-
-/// Compute the [`SessionStable`] derivations — the per-layer tensor scans + real `load_tensor_dequant`s
-/// that are pure in `(backend caps, gguf, config, env)`. Run ONCE at cold session init (the result
-/// is stashed in `SeamKv` and reused via `Arc` on warm calls / forks) instead of every request.
-fn session_stable(
-    be: &dyn Backend,
-    g: &Gguf,
-    c: &Config,
-    ec: &EngineConfig,
-) -> AResult<SessionStable> {
-    // Capabilities are a per-backend invariant; query ONCE (each call clones an owned struct with a
-    // heap `String name`) and read fields off the cached copy — this function otherwise queried the
-    // backend 8× per build.
-    let caps = be.capabilities();
-    // Per-layer presence of an explicit V projection. gemma4 full-attention layers omit it (V = the
-    // raw K projection); every layer of every other model has one.
-    let has_wv: Vec<bool> = (0..c.n_layer)
-        .map(|l| {
-            g.tensors()
-                .iter()
-                .any(|t| t.name == format!("blk.{l}.attn_v.weight"))
-        })
-        .collect();
-    // gemma4 KV sharing: a layer past `n_layer_kv_from_start` reads an earlier layer's cache, and
-    // llama.cpp's `gemma4.cpp` loads its `attn_k`/`attn_k_norm` with `TENSOR_NOT_REQUIRED`
-    // (`attn_v` is optional on every layer, covered by `has_wv`). A layer that owns its KV always
-    // loads them, so a file missing one is still refused by name in `wload`.
-    let loads_kv_tensor = |l: usize, role: &str| {
-        c.has_own_kv(l)
-            || g.tensors()
-                .iter()
-                .any(|t| t.name == format!("blk.{l}.{role}"))
-    };
-    let has_wk: Vec<bool> = (0..c.n_layer)
-        .map(|l| loads_kv_tensor(l, "attn_k.weight"))
-        .collect();
-    let has_k_norm: Vec<bool> = (0..c.n_layer)
-        .map(|l| loads_kv_tensor(l, "attn_k_norm.weight"))
-        .collect();
-    // gemma4 per-layer output scale (`layer_output_scale.weight`, a single scalar multiplying the
-    // layer output before the next layer). Read host-side; applied as an `Op::Scale`. diffusion-
-    // gemma ships TWO per-layer scalars (encoder for the prompt, decoder for the canvas); Phase 1
-    // is the encoder-only causal prefill, so it reads `enc_layer_output_scale` — the decoder
-    // scalar is unused until the canvas denoise graph (Phase 2+).
-    let out_scale_name = if c.diffusion_gemma {
-        "enc_layer_output_scale"
-    } else {
-        "layer_output_scale"
-    };
-    let load_layer_scale = |role: &str| -> AResult<Vec<Option<f32>>> {
-        (0..c.n_layer)
-            .map(|l| {
-                let name = format!("blk.{l}.{role}.weight");
-                let Some(t) = g.tensors().iter().find(|t| t.name == name) else {
-                    return Ok(None);
-                };
-                super::wshape::check_weight_shape(c, &name, &t.shape)?;
-                let (v, _) = crate::load_tensor_dequant(g, &name)?;
-                Ok(v.first().copied())
-            })
-            .collect()
-    };
-    let out_scale = load_layer_scale(out_scale_name)?;
-    // diffusion-gemma's DECODER per-layer scalar (`layer_output_scale`, the canvas-denoise twin
-    // of `out_scale`'s encoder-named array above) — read unconditionally alongside it (both are
-    // tiny [1]-tensors, negligible host cost) so the denoise graph (`build_graph`'s `denoise` flag)
-    // can select it without re-deriving the name. `None`/empty for every non-diffusion-gemma model
-    // (never read there).
-    let dec_out_scale = load_layer_scale("layer_output_scale")?;
-    // Per-pair rope frequency divisors (`rope_freqs.weight`, `[rope_dim/2]`) on the archs whose
-    // reference applies them (`Config::rope_freq_factors`): gemma4's proportional RoPE on its
-    // full-attention layers, and llama/llama4's llama3 long-context factors on every rope layer;
-    // or the YaRN ramp of a qwen2 / qwen3 / qwen3moe file declaring it, or of any model taking
-    // run-time YaRN, smollm3 included (`Config::yarn_rope_divisors`), or gemma3's
-    // `linear` factor (`Config::linear_rope_divisors`).
-    // Bound as a per-step f32 Input.
-    let rope_freqs: Option<Vec<f32>> =
-        if c.rope_freq_factors && g.tensors().iter().any(|t| t.name == "rope_freqs.weight") {
-            let (v, _) = crate::load_tensor_dequant(g, "rope_freqs.weight")?;
-            // Every rope kernel reads `ff[p]` for each of the `rope_dim/2` pairs, so a shorter
-            // tensor would be read past its end; llama.cpp's loader pins the same `{n_rot/2}`
-            // shape. gemma4 sizes its tensor by the full-attention head instead, which the
-            // QkNormRope path indexes on its own terms.
-            if !c.gemma4 && v.len() != c.rope_dim / 2 {
-                return Err(anyhow!(
-                    "rope_freqs.weight has {} elements; rope.dimension_count {} needs {}",
-                    v.len(),
-                    c.rope_dim,
-                    c.rope_dim / 2
-                ));
-            }
-            Some(v)
-        } else {
-            // The generic archs' YaRN ramp rides the same Input: those files carry no
-            // `rope_freqs.weight`, and llama.cpp's rope divides by the ramp the same way.
-            // gemma3's `linear` scaling rides it too: one uniform divisor, bound on its global
-            // layers only (`Config::layer_linear_rope`).
-            c.yarn_rope_divisors().or_else(|| c.linear_rope_divisors())
-        };
-    // DeepSeek V2+ YaRN per-pair frequency divisors (`qk_rope_dim/2` floats): the full
-    // long-context ramp of `freq_scale = 1/factor` toward 1.0 below `corr_dim`, activated by
-    // `rope.scaling.type == "yarn"` in the GGUF. Ported from llama.cpp's `ggml_rope_yarn`
-    // (ggml/src/ggml-cpu/ops.cpp) with `yarn_ext_factor = 1.0` (llama-context.cpp) — the FULL
-    // ramp applies at EVERY context length, not just past `n_ctx_train`. The ramp's `n_ctx_orig`
-    // is `rope.scaling.original_context_length` (4096 for V2-Lite) — NOT `n_ctx_train`, which
-    // this GGUF inflates to 163840. Bound as a per-step f32 Input exactly like `rope_freqs`.
-    // `None` = plain rope (non-yarn models).
-    let yarn_ff: Option<Vec<f32>> = if c.rope_scaling_yarn && c.qk_rope_dim > 0 {
-        // The two ramp corners are `beta_fast`/`beta_slow` (`ggml_rope_yarn_corr_dims`), at
-        // llama.cpp's defaults whatever the GGUF declares (see `Config::rope_yarn_beta_fast`).
-        Some(crate::yarn::yarn_freq_divisors(
-            c.qk_rope_dim,
-            c.rope_theta,
-            c.rope_scaling_orig_ctx,
-            c.rope_scaling_factor,
-            crate::yarn::YARN_EXT_FACTOR,
-            c.rope_yarn_beta_fast,
-            c.rope_yarn_beta_slow,
-        ))
-    } else if c.deepseek4 && (0..c.n_layer).any(|l| c.layer_compress_ratio(l) != 0) {
-        // DeepSeek V4 has no `qk_rope_dim`; the same Input carries the divisors of every rope on
-        // its COMPRESSED layers (`Config::dsv4_compressed_rope_divisors`). Ratio-0 layers rope
-        // plain and never read it.
-        c.dsv4_compressed_rope_divisors()
-    } else {
-        None
-    };
-    // Combined gate+up FFN weights (one GEMV/GEMM + GatedActFused instead of two Linears +
-    // GatedAct: one dispatch per layer fewer on the decode hot loop).
-    // Requires the backend to opt in (Vulkan; the CPU keeps zero-copy separate tensors) AND every
-    // dense layer's gate/up to share a dtype (the concat is one [2*nff, ne] tensor). The decision
-    // is global so the upload order and `build_graph`'s handle declarations always agree. NOT gated
-    // on `c.moe.is_none()`: a pure MoE arch (qwen3moe) has no `ffn_gate.weight`/`ffn_up.weight`
-    // tensors at all, so the `.all()` below is false for it regardless; diffusion-gemma DOES carry
-    // both (its dense "shared expert" branch, separate from the MoE bank) and its dense n_ff=2112
-    // out_f clears neither warp-tile gate on its own (%256 nor %128) so it fell to the slower mmq
-    // path — fused out_f=2*2112=4224 clears %128. See `FfnW::DiffusionMoe::fused_gu`. Each native
-    // EXL3 linear has its own `suh` and `svh`, so gate and up (and q, k and v) cannot share one
-    // weight upload.
-    let native_exl3 = caps.exl3 == infr_core::Exl3Weights::Native && !g.exl3_weights().is_empty();
-    let fuse_gu = fuse_gu_decision(caps.combined_gu, g, c) && !native_exl3;
-    // Combined QKV: one [qrow+2·kvrow, ne] weight → prefill runs ONE wide GEMM (the separate
-    // q/k/v GEMMs are narrow-n and underfill a big GPU — the pp512 sweep's dominant cost), and
-    // decode keeps three offset GEMVs into the same buffer (`Op::Linear.w_off`), so its dispatch
-    // count is unchanged. Needs every layer to own all three projections in ONE native-supported
-    // dtype (gemma4's V-less full layers keep the split form), uniform dims (the offsets are
-    // baked once), and a backend that opted into combined weights.
-    // NOTE: llama.cpp's Q4_K_M etc. bump attn_v to Q6_K on alternating layers, so mixed-precision
-    // GGUFs (e.g. Qwen3-8B Q4_K_M: v = 18×Q4K + 18×Q6K) fail the uniform-dtype gate and keep the
-    // split form. INFR_NO_QKV_FUSE forces the split form for A/B (default unset = fuse; the split
-    // form is bit-identical — same dots, same fixed-order sums).
-    let fuse_qkv = fuse_qkv_decision(caps.combined_gu, g, c, ec);
-    // Batched-prefill eligibility for MoE: every layer's expert banks must have a dp4a-mmq kernel
-    // (`MOE_MMQ_DTYPES`) — see the decode_start call site's comment for the full rationale.
-    // Scanned over the layers that actually HOLD expert banks (`Config::is_moe_layer`), not every
-    // layer: DeepSeek's leading `n_layer_dense_lead` blocks (and llama4's non-interleaved ones)
-    // ship a plain `ffn_gate/up/down` and no `_exps` tensor at all, so an unfiltered scan looked
-    // up a name that does not exist, read `None`, and disqualified the whole model — which is what
-    // made every DeepSeek prefill run one token per submit (see the CHANGELOG entry for the
-    // before/after prefill throughput that fixing it bought).
-    let moe_mmq_ok = |d: Option<DType>| d.is_some_and(infr_core::tensor::moe_mmq_ok);
-    let moe_batched_ok = c.moe.is_some() && {
-        let dt = |n: String| g.tensors().iter().find(|t| t.name == n).map(|t| t.dtype);
-        let moe_layers = || (0..c.n_layer).filter(|&l| c.is_moe_layer(l));
-        // `all` over an EMPTY iterator is `true`, and this filter can be empty on a file whose
-        // metadata disagrees with itself — `leading_dense_block_count >= block_count`, or an
-        // interleave step past the last layer. That would enable batched expert prefill for a model
-        // carrying no expert banks, so require at least one MoE layer to have been scanned. The
-        // pre-filter `(0..n_layer)` scan could not be vacuous; this one can.
-        moe_layers().next().is_some()
-            && if c.dual_moe() {
-                moe_layers().all(|l| {
-                    moe_mmq_ok(dt(format!("blk.{l}.ffn_gate_up_exps.weight")))
-                        && moe_mmq_ok(dt(format!("blk.{l}.ffn_down_exps.weight")))
-                })
-            } else {
-                moe_layers().all(|l| {
-                    moe_mmq_ok(dt(format!("blk.{l}.ffn_gate_exps.weight")))
-                        && moe_mmq_ok(dt(format!("blk.{l}.ffn_up_exps.weight")))
-                        && moe_mmq_ok(dt(format!("blk.{l}.ffn_down_exps.weight")))
-                })
-            }
-    };
-    Ok(SessionStable {
-        has_wv,
-        has_wk,
-        has_k_norm,
-        out_scale,
-        dec_out_scale,
-        rope_freqs,
-        yarn_ff,
-        fuse_gu,
-        fuse_qkv,
-        moe_batched_ok,
-    })
 }
 
 /// Handles into one freshly-built decode graph that the driver re-binds each step.
@@ -848,7 +653,7 @@ pub(crate) fn generate_dense_backend_bound(
         (None, None) => std::sync::Arc::new(session_stable(be, g, c, ec)?),
     };
     // Local views into the session-stable derivations (the code below reads these under their
-    // original names; `rope_freqs` is read directly as `stable.rope_freqs` at its two sites).
+    // original names; `rope_freqs` is read directly as `stable.rope_freqs`, in `session_init`).
     let has_wv = &stable.has_wv;
     let has_wk = &stable.has_wk;
     let has_k_norm = &stable.has_k_norm;
@@ -942,397 +747,27 @@ pub(crate) fn generate_dense_backend_bound(
     // ── one-time session init: weights, KV cache, per-step IO (skipped when `state` is warm) ──
     let mut cold_reclamped = false;
     if state.is_none() {
-        // Every backend call below (alloc, upload) records into the shared Vulkan command pool, so
-        // it must hold the GPU baton like any other step — see `StepGate`'s "correctness" note.
-        // `infr serve` pre-forks its slots at startup, so a REQUEST never lands here; this is the
-        // lazy `infr run` / CPU / Metal path, plus that startup fork itself.
-        let _gp = req.and_then(|r| r.gate_pass());
-        // Weight-load progress: opened HERE — the single weight-upload funnel every runner path
-        // (CPU/Vulkan/Metal × one-shot/session/bench/serve) goes through — so no entry point can
-        // load without it. The ticking lives in each backend's `alloc` (Weights/HostWeights);
-        // backends without a display return a no-op scope. Closed right after the last weight
-        // upload, before the context fit: on Vulkan closing it drains and frees the upload
-        // staging ring, which the fit must not count as held.
-        let weight_pb = prebound.is_none().then(|| {
-            let fp = crate::weights::weight_footprint_for(g, be.capabilities().exl3);
-            let extra = crate::weights::exl3_extra_bytes(g, be.capabilities().exl3);
-            be.weight_progress(Some(fp.dense + fp.expert + extra))
-        });
-        // `None` when `prebound` carries this backend's weights from an earlier call: nothing is
-        // loaded or bound, and the `SeamWeights` below is that call's.
-        let fresh = if prebound.is_some() {
-            None
-        } else {
-            let cx = LoadCtx {
-                be,
-                bind_weight,
-                g,
-                c,
-                has_wv,
-                has_wk,
-                has_k_norm,
-                fuse_qkv,
-                fuse_gu,
-                gpu_embed,
-                untied_lm,
-                gpu_ple,
-            };
-            Some(load_weights(&cx)?)
-        };
-        // The weight-upload staging ring's bytes on this session's device, for the test that
-        // the fit reads the room with the ring freed.
-        #[cfg(test)]
-        let ring_bytes = || {
-            fresh
-                .as_ref()
-                .map(|f| &f.wbufs)
-                .or(prebound.map(|p| &p.weights.wbufs))
-                .and_then(|w| w.first())
-                .and_then(|b| infr_vulkan::staging_ring_bytes(b.as_ref()))
-        };
-        #[cfg(test)]
-        let ring_at_load_end = ring_bytes();
-        // Every weight is uploaded: end the load scope, which on Vulkan waits for the staging
-        // ring's last copies and frees the ring. Nothing below uploads through it (the KV cache
-        // is filled on the device, and the step buffers are host-mapped), and a paged or streamed
-        // model's pager has its own upload ring, which the weights already hold.
-        drop(weight_pb);
-        #[cfg(test)]
-        let staging_ring = ring_at_load_end.zip(ring_bytes());
-
-        // What the load left, read before anything gives memory back (the re-clamp's spill rung
-        // and the KV placement both can), so the load's span, from the open to here, has no
-        // release in it: the heap readings and the room beside the reclaimable estimate, for the
-        // tests that compare the fit with what the load took.
-        #[cfg(test)]
-        let heaps_after_load = fresh
-            .as_ref()
-            .map(|f| &f.wbufs)
-            .or(prebound.map(|p| &p.weights.wbufs))
-            .and_then(|w| w.first())
-            .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()));
-        #[cfg(test)]
-        let (room_after_load, reclaimable_after_load) = (
-            be.memory().map(|memory| memory.alloc_room()),
-            be.memory().map(|memory| memory.reclaimable()),
-        );
-        // ── re-decide the context against what the device says is LEFT ───────────────────────
-        // Every weight this session will hold is resident by now — including the arena block tails
-        // past the floor the pre-load fit priced, and the driver's own memory — and the upload
-        // staging is freed, so the budget query here is a MEASUREMENT of the room the session's
-        // own buffers get, where the clamp that sized `want_ctx` could only estimate.
-        // Shrinks only, and never a context the user pinned. See `reclamp_ctx_to_live_room`. It
-        // may also switch an f16 cache that would leave less than a usable window to q8_0, which
-        // nothing has been sized in yet: both formats ring alike, so `kv_ring` above still holds.
-        let live = crate::seam::reclamp_ctx_to_live_room(be, c, ec, want_ctx, k_fmt, v_fmt)?;
-        (k_fmt, v_fmt) = (live.k_fmt, live.v_fmt);
-        cold_reclamped = live.ctx < want_ctx;
-        let want_ctx = live.ctx;
-        // A model infr only matches the reference over a bounded context gets no larger cache.
-        // Sessions arrive already capped (`SeamModel::session_ctx`); this is the one-shot paths'
-        // cap (they size `prompt + max_new + 1`). The load already warned.
-        let want_ctx = c
-            .faithful_ctx_limit()
-            .map_or(want_ctx, |limit| want_ctx.min(limit));
-        // Every backend's session sizing passes here, before this session's KV cache exists and
-        // before anything rotates (an MTP draft head allocates its own cache earlier): refuse a
-        // window whose RoPE angles would leave the range every backend computes them in.
-        refuse_rope_past_angle_limit(
-            want_ctx,
-            stable
-                .rope_freqs
-                .iter()
-                .chain(&stable.yarn_ff)
-                .flatten()
-                .copied(),
-        )?;
-
-        // ── persistent KV cache buffers, sized per-layer (gemma4 SWA layers are narrower) and
-        //    per-side (K and V pick their dtype independently) ────────────────────────────────
-        // qwen35 DeltaNet layers have NO KV cache: `kbufs[l]`/`vbufs[l]` instead hold that layer's
-        // conv-history state (`[(d_conv-1), conv_channels]` f32) and DeltaNet recurrent state
-        // (`[n_vhead, head_k, head_v]` f32) — fixed-size (NOT `want_ctx`-scaled) and always f32
-        // regardless of the session's chosen KV dtype (see `MixerW::DeltaNet` / the `build_graph`).
-        // DeepSeek2 MLA layers have ONE k_cache (key_length = kv_lora_rank + qk_rope_dim wide) per
-        // token; V is an aliased prefix view — no separate v_cache.
-        let ubatch = crate::seam::ubatch_rows(ec);
-        // Every KV-class allocation this init makes, which the guard sees whole: the K/V pairs,
-        // which lead the list and are what the loop below allocates, then a V4 compressed layer's
-        // block caches and rings, one entry each.
-        let guarded: Vec<(usize, usize)> = crate::seam::kv_init_allocs(
+        let init = InitCtx {
+            be,
+            bind_weight,
+            g,
             c,
-            want_ctx,
-            kv_ring,
-            ubatch,
-            be.kv_row_align(),
-            k_fmt,
-            v_fmt,
-        )
-        .collect();
-        let kv_sizes = &guarded[..c.n_layer];
-        let memory = be.memory();
-        let spill = memory.is_some_and(|memory| memory.kv_spill_armed());
-        // Where the cache may spill, the placement gives back what the backend holds that nothing
-        // uses before it sends a buffer to system RAM, and the room it then sees is not the
-        // estimate (`DeviceMemory::release_reclaimable`). `placement_room` gives it back first, so
-        // the room read is the one the split is priced from and the placement decides on, and no
-        // release falls between the two readings `kv_committed` is taken over.
-        let readings = memory.map(|memory| crate::seam::placement_room(memory, spill));
-        // The guard's room plus what the backend gives back before it refuses a KV buffer
-        // (`DeviceMemory::reclaimable`): what `refuse_unallocatable_kv` may refuse against
-        // without refusing a run the guard's release-and-retry admits, and the first of the two
-        // readings `kv_committed` is taken over.
-        let placement_room = readings.map(|(room, reclaimable)| room.saturating_add(reclaimable));
-        // The heap readings beside `readings`, taken after the release, where the KV span starts.
-        #[cfg(test)]
-        let heaps_before_kv = fresh
-            .as_ref()
-            .map(|f| &f.wbufs)
-            .or(prebound.map(|p| &p.weights.wbufs))
-            .and_then(|w| w.first())
-            .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()));
-        crate::seam::refuse_unallocatable_kv(
             ec,
-            spill,
-            &guarded,
-            placement_room,
+            req,
+            prebound,
+            stable: &stable,
             want_ctx,
             k_fmt,
             v_fmt,
-            "after the weights",
-            || {
-                let budget = placement_room?.saturating_sub(memory?.post_kv_reserve());
-                crate::seam::kv_fit_ctx_in_budget(
-                    c,
-                    ec,
-                    budget,
-                    &[ubatch],
-                    crate::seam::KvAlign::of(be),
-                    k_fmt,
-                    v_fmt,
-                )
-            },
-        )?;
-        // `prof.vram`: the device as the context fit left it, before this session's KV cache. On a
-        // fresh load the fit follows the last weight upload and the freeing of its staging ring,
-        // and allocates nothing, so this is also the device right after the weight load. Reached
-        // through a weight buffer, as the seam holds the backend only as `&dyn Backend`; a backend
-        // other than single-device Vulkan logs nothing.
-        if ec.prof.vram {
-            let weights = fresh.as_ref().map(|f| &f.wbufs);
-            let any = weights
-                .or(prebound.map(|p| &p.weights.wbufs))
-                .and_then(|w| w.first());
-            if let Some(buf) = any {
-                infr_vulkan::prof_vram_checkpoint(
-                    buf.as_ref(),
-                    "after the weight load and context fit, before the KV cache",
-                );
-            }
-        }
-        // `kv.overflow` (where it can spill): a KV buffer that would take the memory the rest of
-        // the run is priced to need after the cache goes to system RAM instead, so no later
-        // allocation is refused for want of it — the one figure the spill was priced with
-        // (`kv_spill_split`). A cache the ladder spilled is allocated under it. One it served
-        // whole was fitted as without the flag, so its own buffers are allocated with no reserve,
-        // as without the flag. Everything allocated after it (a fork, a recurrent-state snapshot,
-        // the next slot's cold init) is held to the reserve, which `restore` puts back however
-        // this allocation exits.
-        struct RestoreReserve<'a>(&'a dyn DeviceMemory, u64);
-        impl Drop for RestoreReserve<'_> {
-            fn drop(&mut self) {
-                self.0.set_kv_spill_reserve(self.1);
-            }
-        }
-        let restore = memory.filter(|_| spill).map(|memory| {
-            let reserve = crate::seam::kv_spill_reserve(
-                c,
-                ec,
-                want_ctx,
-                ubatch,
-                be.dense_paged(),
-                memory.post_kv_reserve(),
-            );
-            memory.set_kv_spill_reserve(if live.spilled { reserve } else { 0 });
-            RestoreReserve(memory, reserve)
-        });
-        let mut kbufs: Vec<Box<dyn Buffer>> = Vec::new();
-        let mut vbufs: Vec<Box<dyn Buffer>> = Vec::new();
-        for &(k_bytes, v_bytes) in kv_sizes {
-            kbufs.push(
-                be.alloc(k_bytes, BufferUsage::KvCache)
-                    .map_err(|e| anyhow!("{e}"))?,
-            );
-            vbufs.push(
-                be.alloc(v_bytes, BufferUsage::KvCache)
-                    .map_err(|e| anyhow!("{e}"))?,
-            );
-        }
-        let cbufs = super::weights::alloc_dsv4_comp_bufs(be, c, want_ctx, k_fmt)?;
-        drop(restore);
-        // The heap readings behind the KV allocation, beside `heaps_before_kv`: the process's
-        // own usage, which another process on the device cannot move.
-        #[cfg(test)]
-        let heaps_after_kv = kbufs
-            .first()
-            .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()));
-        // What the allocations above took from the device's budget, as the device reports it: the
-        // buffers themselves plus whatever the driver committed around them (on Vulkan each
-        // buffer's own allocation, rounded up by the driver). A budget figure, so on a
-        // unified-memory device it also moves with other processes' allocations: not this
-        // process's own commitment, which `heaps_after_kv` (usage) is. One driver query, made
-        // only when the debug line below is on or a test reads the figure.
-        let kv_committed = (cfg!(test) || tracing::enabled!(tracing::Level::DEBUG))
-            .then(|| placement_room.zip(memory.map(crate::seam::room_with_reclaimable)))
-            .flatten()
-            .map(|(before, after)| before.saturating_sub(after));
-        // What the buffers just allocated hold, beside the estimate the context was fitted with.
-        // The two differ by the recurrent-state snapshot, which a slot allocates on first use, and
-        // by what the device commits for each buffer past its size (`KvAlign::commit`).
-        tracing::debug!(
-            want_ctx,
-            kv_committed_bytes = kv_committed,
-            kv_alloc_cost = ?be.kv_alloc_cost(),
-            kv_alloc_bytes = kbufs
-                .iter()
-                .chain(&vbufs)
-                .chain(cbufs.iter().flatten())
-                .map(|b| b.len_bytes())
-                .sum::<usize>(),
-            kv_snapshot_bytes = (0..c.n_layer)
-                .filter_map(|l| crate::seam::kv_recurrent_alloc_bytes(c, l))
-                .map(|(k, v)| k + v)
-                .sum::<usize>(),
-            kv_estimate_bytes = crate::seam::kv_bytes_estimate_fmt(
-                c,
-                want_ctx,
-                kv_ring,
-                ubatch,
-                crate::seam::KvAlign::of(be),
-                k_fmt,
-                v_fmt
-            ),
-            "KV cache allocated"
-        );
-        // VRAM-first KV overflow (`INFR_KV_OVERFLOW`): now that every per-layer/per-side KV buffer
-        // is placed, let the backend log the resident-vs-spilled split once. No-op with the flag off.
-        be.kv_overflow_report();
-
-        // ── per-step IO buffers ────────────────────────────────────────────────────────
-        let hidden_buf = be
-            .alloc(ne * 4, BufferUsage::Staging)
-            .map_err(|e| anyhow!("{e}"))?;
-        let pos_buf = be
-            .alloc(4, BufferUsage::Staging)
-            .map_err(|e| anyhow!("{e}"))?;
-        let weights = match fresh {
-            Some(Loaded {
-                wbufs,
-                wspecs,
-                layer_has_epb,
-            }) => {
-                let rf_buf = match &stable.rope_freqs {
-                    Some(rf) => {
-                        let b = be
-                            .alloc(rf.len() * 4, BufferUsage::Staging)
-                            .map_err(|e| anyhow!("{e}"))?;
-                        be.upload(b.as_ref(), bytemuck::cast_slice(rf))
-                            .map_err(|e| anyhow!("{e}"))?;
-                        Some((b, rf.len()))
-                    }
-                    None => None,
-                };
-                let yff_buf = match &stable.yarn_ff {
-                    Some(yff) => {
-                        let b = be
-                            .alloc(yff.len() * 4, BufferUsage::Staging)
-                            .map_err(|e| anyhow!("{e}"))?;
-                        be.upload(b.as_ref(), bytemuck::cast_slice(yff))
-                            .map_err(|e| anyhow!("{e}"))?;
-                        Some((b, yff.len()))
-                    }
-                    None => None,
-                };
-                std::sync::Arc::new(SeamWeights {
-                    wbufs,
-                    wspecs,
-                    rf_buf,
-                    yff_buf,
-                    layer_has_epb,
-                })
-            }
-            None => std::sync::Arc::clone(
-                &prebound
-                    .expect("no fresh weights without prebound ones")
-                    .weights,
-            ),
-        };
-        // gemma4 E2B per-(token,layer) input vector `[n_layer*npl]`, recomputed + re-uploaded each step.
-        // (Host path only — `gpu_ple` gathers it on-device from the resident table.)
-        let ipl_buf = if e2b && !gpu_ple {
-            Some(
-                be.alloc(c.n_layer * npl * 4, BufferUsage::Staging)
-                    .map_err(|e| anyhow!("{e}"))?,
-            )
-        } else {
-            None
-        };
-        // Its device buffer, where it has one, is priced in the activation reserve
-        // (`dense_act_reserve_at`'s `logits_row_bytes` term).
-        let logits = super::logits::HostLogits::session_row(be, c.vocab * 4)?;
-        // `prof.vram`: the device once a fresh load's session init is done — its weights, KV
-        // cache and step buffers allocated. Through a weight buffer, as the checkpoint above.
-        if ec.prof.vram && prebound.is_none() {
-            if let Some(buf) = weights.wbufs.first() {
-                infr_vulkan::prof_vram_session_init(buf.as_ref());
-            }
-        }
-        *state = Some(SeamKv {
-            weights,
-            stable: std::sync::Arc::clone(&stable),
-            kbufs,
-            vbufs,
-            cbufs,
-            k_fmt,
-            v_fmt,
-            hidden_buf,
-            pos_buf,
-            ipl_buf,
-            logits,
-            max_ctx: want_ctx,
-            #[cfg(test)]
-            kv_committed,
-            #[cfg(test)]
-            room_after_weights: readings.map(|(room, _)| room),
-            #[cfg(test)]
-            reclaimable_after_weights: readings.map(|(_, reclaimable)| reclaimable),
-            #[cfg(test)]
-            staging_ring,
-            #[cfg(test)]
-            room_after_load,
-            #[cfg(test)]
-            reclaimable_after_load,
-            #[cfg(test)]
-            heaps_after_load,
-            #[cfg(test)]
-            heaps_before_kv,
-            #[cfg(test)]
-            heaps_after_kv,
             kv_ring,
-            ubatch,
-            cached: Vec::new(),
-            written_end: 0,
-            delta_snapshot_refused: false,
-            denoise_cache: None,
-            self_cond_w: None,
-            sc_embt: None,
-            sc_ping: None,
-            sc_ping_write: 0,
-            sc_temp_inv_buf: None,
-            eb_plan: None,
-            mtp_delta_ckpt: None,
-            moe_promotion: crate::seam::MoePromotion::load(be, ec),
-        });
+            ne,
+            npl,
+            e2b,
+            gpu_embed,
+            untied_lm,
+            gpu_ple,
+        };
+        (cold_reclamped, k_fmt, v_fmt) = init_session(&init, state)?;
     }
     let SeamKv {
         weights,

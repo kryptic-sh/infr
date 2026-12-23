@@ -218,13 +218,8 @@ impl<'a> TokenEmbd<'a> {
             crate::quant::load_tensor_dequant(self.gguf, "token_embd.weight").map_err(|e| {
                 anyhow!("token_embd.weight: dequant failed (corrupt/truncated GGUF?): {e}")
             })?;
-        // Race-safe cache fill: another thread may have won the init; `set` drops ours if so, then
-        // `get` returns whichever value stuck (get_or_init semantics without a fallible init).
-        let _ = self.cell.set(v);
-        Ok(self
-            .cell
-            .get()
-            .expect("cell was just set or already initialized"))
+        // Another thread may have filled the cache meanwhile; its table is then the one kept.
+        Ok(self.cell.get_or_init(|| v))
     }
 }
 

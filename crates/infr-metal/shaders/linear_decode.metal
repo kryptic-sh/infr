@@ -258,7 +258,7 @@ inline void decode16_q5k(device const uchar* codes, uint bi, thread float* wk) {
 // q2 is read from qs in the dequant reference's `n x shift x half` traversal, so for the 16-block
 // counter `sub` (== `is`): n=sub/8, j=(sub/2)%4 -> shift=2j, half=sub&1 selecting which 16 of the
 // 32-byte qs quarter (qoff=n*32). value = d*scale*q2 - dmin*min — bit-exact vs dequant_block /
-// vec_dot_q2k_scalar (crates/infr-cpu/src/kernels.rs).
+// vec_dot_q2k_scalar (crates/infr-cpu/src/kernels/q2k.rs).
 inline void decode16_q2k(device const uchar* codes, uint bi, thread float* wk) {
     device const uchar* blk = codes + (ulong)(bi >> 4) * 84ul;
     uint sub = bi & 15u;
@@ -338,7 +338,8 @@ inline void decode16_q3k(device const uchar* codes, uint bi, thread float* wk) {
 // NATIVE Q4_1 block (20 B / 32 elems): [f16 d][f16 m][16 B nibbles] — the AFFINE sibling of Q4_0.
 // value = d * q + m (q in 0..15, NO -8 offset; a per-block f16 `m` min replaces it). Element e < 16
 // is the low nibble of qs[e], e >= 16 the high nibble of qs[e-16]; block stride 20, qs at byte 4.
-// Bit-for-bit dequantize_row_q4_1 / vec_dot_q4_1_32_batch_scalar (crates/infr-cpu/src/kernels.rs).
+// Bit-for-bit dequantize_row_q4_1 / vec_dot_q4_1_32_batch_scalar
+// (crates/infr-cpu/src/kernels/block32.rs).
 #define DEC16_Q4_1(wk)                                                                            \
     device const uchar* blk = codes + (ulong)(bi >> 1) * 20ul;                                    \
     device const ushort* b16 = (device const ushort*)blk;                                         \
@@ -780,7 +781,8 @@ constant uint kpow3_tq1[6] = {1u, 3u, 9u, 27u, 81u, 243u};
 // NATIVE Q5_1 block (24 B / 32 elems): [f16 d][f16 m][4 B qh][16 B nibbles] — the AFFINE sibling
 // of Q5_0. value = d * q + m (q in 0..31, NO -16 offset; a per-block f16 `m` min replaces it). The
 // 5th bit is assembled from qh EXACTLY as Q5_0 (block stride 24, qh at byte 4, qs at byte 8).
-// Bit-for-bit dequantize_row_q5_1 / vec_dot_q5_1_32_batch_scalar (crates/infr-cpu/src/kernels.rs).
+// Bit-for-bit dequantize_row_q5_1 / vec_dot_q5_1_32_batch_scalar
+// (crates/infr-cpu/src/kernels/block32.rs).
 #define DEC16_Q5_1(wk)                                                                            \
     device const uchar* blk = codes + (ulong)(bi >> 1) * 24ul;                                    \
     float d = (float)as_type<half>((ushort)(blk[0] | ((ushort)blk[1] << 8)));                     \

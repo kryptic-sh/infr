@@ -23,7 +23,7 @@ use std::arch::x86_64::{
 
 /// Load the 32 bytes starting at ELEMENT offset `off` of `s` into a ymm register.
 ///
-/// WHY THIS EXISTS. Every wide load in this file used to be written inline as
+/// WHY THIS EXISTS. Every wide load in these kernels used to be written inline as
 /// `_mm256_loadu_si256(s[off..].as_ptr() as *const __m256i)`, and the runtime dispatchers above
 /// them carry the comment "pointer bounds checked by slice indexing". Only half of that is true.
 /// The feature half is real — the `crate::simd` tier check gates the call. The bounds half is FALSE:
@@ -50,8 +50,8 @@ use std::arch::x86_64::{
 ///
 /// `off` counts ELEMENTS of `T`, exactly matching the index that was already written at the call
 /// site, so no call site had to change its arithmetic. The width check is done in bytes because
-/// the bases in this file are not all `&[u8]`: activations are `&[i8]` and Q6_K's per-16 sub-block
-/// sums are `&[i32]`, where 32 bytes is 32 elements and 8 elements respectively.
+/// the bases in these kernels are not all `&[u8]`: activations are `&[i8]` and Q6_K's per-16
+/// sub-block sums are `&[i32]`, where 32 bytes is 32 elements and 8 elements respectively.
 ///
 /// `#[inline]` rather than `#[inline(always)]`: rustc rejects `#[inline(always)]` on a
 /// `#[target_feature]` function outright (rust-lang/rust#145574), and `#[target_feature]` is the
@@ -113,8 +113,8 @@ unsafe fn load512<T>(s: &[T], off: usize) -> __m512i {
 ///
 /// Several call sites read a fixed-size codebook (`KVALUES_IQ4NL` / `KVALUES_MXFP4`, both
 /// `[i8; 16]`) where the bound is trivially exact; they go through the helper anyway so the
-/// invariant is uniform across every wide load in this file and a future codebook resize cannot
-/// quietly widen the read.
+/// invariant is uniform across every wide load in these kernels and a future codebook resize
+/// cannot quietly widen the read.
 ///
 /// # Safety
 /// `sse2` must be available. It is part of the x86_64 baseline, and every caller is additionally
@@ -269,38 +269,38 @@ pub(crate) fn gated_act_row(
     }
 }
 
-mod dots;
-pub(crate) use dots::*;
-mod q2k;
-pub(crate) use q2k::*;
-mod q3k;
-pub(crate) use q3k::*;
-mod q4k;
-pub(crate) use q4k::*;
-mod q5k;
-pub(crate) use q5k::*;
-mod q6k;
-pub(crate) use q6k::*;
-mod q8_0;
-pub(crate) use q8_0::*;
-mod iq4xs;
-pub(crate) use iq4xs::*;
-mod iquant;
-pub(crate) use iquant::*;
-mod ternary;
-pub(crate) use ternary::*;
 mod block32;
-pub(crate) use block32::*;
+mod dots;
 mod fp4;
-pub(crate) use fp4::*;
 mod hi;
+mod iq4xs;
+mod iquant;
 #[cfg(target_arch = "aarch64")]
 mod neon;
+mod q2k;
+mod q3k;
+mod q4k;
+mod q5k;
+mod q6k;
+mod q8_0;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod rows;
+mod ternary;
+pub(crate) use block32::*;
+pub(crate) use dots::*;
+pub(crate) use fp4::*;
 #[cfg(test)]
 pub(crate) use hi::vec_dot_hi_reference;
 pub(crate) use hi::{vec_dot_hi, HiBatch};
+pub(crate) use iq4xs::*;
+pub(crate) use iquant::*;
+pub(crate) use q2k::*;
+pub(crate) use q3k::*;
+pub(crate) use q4k::*;
+pub(crate) use q5k::*;
+pub(crate) use q6k::*;
+pub(crate) use q8_0::*;
+pub(crate) use ternary::*;
 
 #[cfg(all(test, target_arch = "x86_64"))]
 mod batch_tier_tests;

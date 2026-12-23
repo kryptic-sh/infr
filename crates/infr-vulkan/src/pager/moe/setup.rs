@@ -226,7 +226,7 @@ impl MoePagerSession {
     }
 
     /// Whether the pager still serves a layer: `false` once every registered layer has been
-    /// promoted, which is when the session has nothing left to do (plan 14, slice D).
+    /// promoted, which is when the session has nothing left to do.
     pub fn has_paged_layers(&self) -> bool {
         !self.regs.sources.is_empty()
     }

@@ -1,6 +1,6 @@
 //! Host-LESS cross-device buffer sharing over Vulkan external memory (the multi-GPU P2P slice).
 //!
-//! The host-bounce baseline (Slice 0, `tests/interconnect_probe.rs`) moves a tensor between two
+//! The host-bounce baseline (`tests/interconnect_probe.rs`) moves a tensor between two
 //! physical GPUs as `device A → host RAM → device B`: two DDR round-trips over PCIe. This module
 //! removes the bounce. It allocates a buffer's backing `VkDeviceMemory` on device **A** with an
 //! EXTERNAL handle type (dma-buf, or opaque-fd), exports that memory as a POSIX fd

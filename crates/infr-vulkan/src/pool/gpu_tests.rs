@@ -535,7 +535,7 @@ fn each_kind_of_allocation_adds_a_block_of_its_own_kind() {
     let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
     let live = || be.shared.pool.inspect(|heap| heap.backend().live_total());
     // Memory this backend allocated outside the heap: read rather than assumed zero, as its
-    // construction could allocate some (it does not since S5, the UMA probe's host import
+    // construction could allocate some (it does not: the UMA probe's host import
     // being test-only).
     let outside = || {
         be.shared

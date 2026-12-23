@@ -122,7 +122,7 @@ fn merge_conservative(mut caps: impl Iterator<Item = Capabilities>) -> Capabilit
     }
     c.default_ubatch = any_explicit.then_some(min_ubatch);
     // Rank 0's dense EXL3 mode is for one device: sharding a dense EXL3 weight across ranks is
-    // untested, and these wrappers refused EXL3 before S7d-1, so they still do (the refusal
+    // untested, so these wrappers refuse it (the refusal
     // names the wrapper's backend, `seam::exl3::weight_mode`).
     c.exl3 = infr_core::Exl3Weights::Refused;
     c

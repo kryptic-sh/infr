@@ -392,9 +392,9 @@ pub(super) fn capabilities(tiers: &Tiers, support: &DeviceSupport, has_int8: boo
         // `Internal` handles get backend scratch — see `alloc_scratch`), so an op writing a
         // bound `Input` writes the caller's memory and the next execute sees it.
         graph_input_inplace: true,
-        // An EXL3 weight stays packed and runs on the trellis kernels (plan 31 S7d-3), or,
+        // An EXL3 weight stays packed and runs on the trellis kernels or,
         // with `exl3.native` off, is dequantized on the host at load and uploaded as dense
-        // F16 (plan 31 S7d-1).
+        // F16.
         exl3: if tuned.exl3_native {
             infr_core::Exl3Weights::Native
         } else {

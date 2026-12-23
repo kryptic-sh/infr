@@ -218,7 +218,7 @@ pub struct VulkanBackend {
     /// grown when a graph needs more and otherwise reused. Owned by the backend handle, not
     /// `VulkanShared`, for the reason `bda_weight_arena` gives.
     exl3_scratch: Mutex<Option<std::sync::Arc<dyn Buffer>>>,
-    /// Resident replacements for paged MoE expert banks (plan 14, slices A/P): a paged
+    /// Resident replacements for paged MoE expert banks: a paged
     /// placeholder's identity -> the owned `Weights` buffer that now holds its layer's bytes (see
     /// `pager::WeightAliases` and [`Self::promote_moe_layer`]). Empty for every run that never
     /// promotes a layer: [`Self::weight_aliases`] takes one uncontended read lock per forward and
@@ -230,7 +230,7 @@ pub struct VulkanBackend {
     /// `shared` (declared last) or the backend leaks the device.
     weight_aliases: std::sync::RwLock<crate::pager::WeightAliases>,
     /// The expert layers still served by `moe_pager`, in layer order: `(placeholder identities,
-    /// resident bytes)` per layer (plan 14 Q). Recorded by the seam's weight-load closure
+    /// resident bytes)` per layer. Recorded by the seam's weight-load closure
     /// ([`Self::note_paged_layer`]) beside `register_paged_expert`, and removed by a successful
     /// [`Self::promote_moe_layer`], so the safe-point policy's "next un-promoted layer" is the
     /// first entry — a small map read, never a scan of the tensor set. Empty whenever nothing is

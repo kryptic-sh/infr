@@ -33,7 +33,7 @@ impl DeviceMemory for VulkanBackend {
     }
 
     /// `VK_EXT_memory_budget` present: the free figure the guard reads is live, so the delta the
-    /// safe-point MoE promotion policy measures is meaningful (plan 14 Q).
+    /// safe-point MoE promotion policy measures is meaningful.
     fn live_budget(&self) -> bool {
         self.shared.has_mem_budget
     }
@@ -61,7 +61,7 @@ impl DeviceMemory for VulkanBackend {
     }
 
     /// [`VulkanBackend::promote_moe_layer`], after which the layer leaves the live paged set the
-    /// policy reads (plan 14 Q) — including when the pager no longer holds it, so a stale entry
+    /// policy reads — including when the pager no longer holds it, so a stale entry
     /// cannot be asked for on every safe point.
     fn promote_paged_moe_layer(&self, layer: usize, buf_ids: &[usize]) -> Result<()> {
         Self::promote_moe_layer(self, buf_ids)?;

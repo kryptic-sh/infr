@@ -11,7 +11,7 @@ mod stats;
 pub use registry::WeightAliases;
 pub(super) use registry::{commit_promotion, Registrations};
 
-// ─── MoE expert-bank paging session (slice 2: wiring into the execution path) ─────────────────
+// ─── MoE expert-bank paging session: wiring into the execution path ─────────────────
 //
 // [`GpuPager`] in `pager/mod.rs` is the block-agnostic host<->VRAM cache; this module and
 // `pager/fill.rs` are the MoE-specific glue: one [`GpuPager`] POOL per (expert role, per-expert

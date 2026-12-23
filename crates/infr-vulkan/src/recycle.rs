@@ -283,7 +283,7 @@ impl VulkanShared {
     /// dedicated) the release destroyed in the memory types of the heaps the guard counts. Every
     /// caller decides on a budget reading taken next, and a driver can go on counting a freed
     /// block against its budget for a while after `vkFreeMemory`, even once its `heapUsage` has
-    /// dropped (plan 36, S4b). The headroom is summed over the heaps the guard counts, which on
+    /// dropped. The headroom is summed over the heaps the guard counts, which on
     /// unified memory is every heap: the guard judges the retried allocation on that sum, and a
     /// heap can lose budget as another loses usage, so a device-local reading alone would end the
     /// wait while the guard still sees nothing. The destroyed bytes are taken over the same heaps,

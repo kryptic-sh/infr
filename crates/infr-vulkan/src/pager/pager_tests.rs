@@ -560,7 +560,7 @@ fn a_discarded_recording_frees_its_fill_slots() {
     assert_eq!(sess.fill_slots_held(), 0);
 }
 
-// ─── Promotion of one paged layer (plan 14, slices A/P) ───────────────────────────────────
+// ─── Promotion of one paged layer ───────────────────────────────────
 
 /// A device-free stand-in for a resident expert bank: the promotion's bookkeeping never reads
 /// a byte, only holds the buffer.
@@ -712,7 +712,7 @@ fn a_complete_promotion_aliases_every_role_then_unregisters() {
     assert!(regs.layer_banks(&ids).is_empty());
 }
 
-/// An alias install is a versioned event (plan 14, slice D): a decode recording carries the
+/// An alias install is a versioned event: a decode recording carries the
 /// revision it was made at, and only the current revision is replayable. Exact values, because
 /// the comparison is what keeps a tape from replaying buffers an install replaced.
 #[test]

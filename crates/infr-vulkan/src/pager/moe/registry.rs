@@ -75,7 +75,7 @@ impl Registrations {
     }
 }
 
-/// Resident replacements for paged expert banks (plan 14, slice A): the identity (see
+/// Resident replacements for paged expert banks: the identity (see
 /// [`buffer_identity`]) of the placeholder buffer one paged `_exps` tensor was bound to -> the
 /// resident `BufferUsage::Weights` buffer that now holds that tensor's bytes. The adapter consults
 /// it whenever it resolves a bound tensor, so the resident arm reads the promoted bank instead of

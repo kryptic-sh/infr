@@ -20,8 +20,8 @@ impl VulkanBackend {
 
     /// Record one paged layer's role tensor identity, beside
     /// [`Self::register_paged_expert`] in the seam's weight-load closure: `layer`'s layer index,
-    /// the placeholder's `buffer_identity`, and the resident bytes promoting that role bank takes
-    /// (plan 14 Q). [`Self::paged_moe_layers`] reads it back in layer order, so the promotion
+    /// the placeholder's `buffer_identity`, and the resident bytes promoting that role bank takes.
+    /// [`Self::paged_moe_layers`] reads it back in layer order, so the promotion
     /// policy asks for its next layer without scanning the tensor set.
     pub fn note_paged_layer(&self, layer: usize, buf_id: usize, bank_bytes: u64) {
         let mut table = self.moe_paged_layers.lock().unwrap();
@@ -76,7 +76,7 @@ impl VulkanBackend {
             .register(role, buf_id, source, n_expert)
     }
 
-    /// Promote ONE paged MoE layer into resident VRAM (plan 14, slice P): upload each of the
+    /// Promote ONE paged MoE layer into resident VRAM: upload each of the
     /// layer's role banks into an owned `BufferUsage::Weights` buffer, alias the layer's
     /// placeholder buffers to them (see `pager::WeightAliases`) so the adapter's resident
     /// `MoeFfn` arm reads them, and then unregister the layer from the pager — all roles
@@ -135,14 +135,14 @@ impl VulkanBackend {
             sess.commit_promotion(&mut aliases, buf_ids, resident)?;
         }
         // The last paged layer committed: the session has nothing left to serve, so drop it and
-        // let the adapter's decode replay come back (plan 14, slice D). The aliases stay — they are
+        // let the adapter's decode replay come back. The aliases stay — they are
         // now the only way those layers resolve.
         self.retire_pager();
         Ok(())
     }
 
-    /// Drop the paged-MoE session once every layer it registered has been promoted (plan 14, slice
-    /// D), so [`Backend::moe_paged`] answers false and the record-once decode replay returns.
+    /// Drop the paged-MoE session once every layer it registered has been promoted,
+    /// so [`Backend::moe_paged`] answers false and the record-once decode replay returns.
     ///
     /// A no-op while any layer is still paged, and no-op-safe when no session is installed. If the
     /// fill reader cannot be stopped — an in-flight recording still reads its staging memory —

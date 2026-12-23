@@ -407,12 +407,12 @@ fn kv_buffers_commit_no_more_than_their_price() {
     }
 }
 
-/// Slice 0 of the KV-cache u64/BDA migration (issue #74): pure allocator-seam enablement — a
+/// The KV-cache u64/BDA migration's allocator seam (issue #74): a
 /// `BufferUsage::KvCache` allocation (the exact usage class `infr-llama`'s `kbufs[l]`/
-/// `vbufs[l]`, their `fork()`/MTP-checkpoint/MTP-draft twins all route through as of this
-/// slice) must report `Some(device_addr)`. `kbufs` itself is `pub(super)` inside
-/// `infr_llama::seam` (invisible to any integration test), so this exercises the mechanism
-/// those call sites share rather than a live model session. Which kernels go by the address is
+/// `vbufs[l]`, their `fork()`/MTP-checkpoint/MTP-draft twins all route through) must report
+/// `Some(device_addr)`. `kbufs` itself is `pub(super)` inside `infr_llama::seam` (invisible to any
+/// integration test), so this exercises the mechanism those call sites share rather than a live
+/// model session. Which kernels go by the address is
 /// said in `make_alloc`'s `KvCache` arm.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]

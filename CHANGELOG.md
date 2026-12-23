@@ -289,7 +289,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   A file another program already holds open or mapped for writing, or does not
   share for reading, now fails to load, and the error says so and names it.
   Linux and macOS behave as before.
-
 - **`infr serve` warns about refused `Host` headers at most once a minute**,
   with the count of those it did not log (`unlogged`).
 - **A `stop` sequence sent to `infr serve` is limited to 4096 bytes.** A longer
@@ -497,7 +496,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   4-byte words, or past a `u32`, an embedding row that is not a multiple of 32
   elements and of its dtype's block, and, on a native-block GEMV, GEMM or expert
   dispatch, a row width that is not a nonzero multiple of 32.
-
 - **`infr serve`'s log line for a failed or refused request names the causes of
   the error**, not only its outermost message. The reply is unchanged.
 - **`infr serve` accepts a whole-number float (`5.0`) for `top_k`, `seed`,

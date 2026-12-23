@@ -415,8 +415,8 @@ fn emit_diffusion_moe(
     };
     let mc = c.moe.expect("diffusion-gemma layer without MoeConfig");
     // Dense branch (the "shared expert"): GELU-par gate/up/down on `hn` (already
-    // ffn_norm(attn_out) from above), then its own post-norm. `act` is Gelu here —
-    // gemma implies it (see the `act` computation above). `fused_gu`: one wide
+    // ffn_norm(attn_out) from `emit_layer`), then its own post-norm. `act` is Gelu here —
+    // gemma implies it (see where `generate_dense_backend_bound` picks `act`). `fused_gu`: one wide
     // [ne -> 2*nff] GEMM + `GatedActFused` instead of two n_ff=2112 GEMMs that
     // clear no warp-tile gate on their own (see `fuse_gu`'s definition comment).
     if fused_gu {
@@ -562,7 +562,7 @@ fn emit_diffusion_moe(
         eps,
     });
     // out = post_ffw_norm(dense + moe) + attn_out — the sum lands in `sub`; the
-    // shared `post_ffw_norm` (`lw.post_ffw`, generic below) and residual add are
+    // shared `post_ffw_norm` (`lw.post_ffw`, generic in `layer`) and residual add are
     // the SAME code every gemma layer already runs.
     g.push(Op::Add {
         a: d_out,

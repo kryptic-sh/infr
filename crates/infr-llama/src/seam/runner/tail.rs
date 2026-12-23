@@ -131,7 +131,7 @@ pub(super) fn emit_lm_head(
     } = *cx;
     let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
     // LM-head tail — skipped entirely for headless builds (`logits_rows == 0`, the batched
-    // prefill chunks: see `logits`' declaration above).
+    // prefill chunks: see `logits`' declaration in `build_graph`).
     if let Some(logits) = logits {
         g.push(Op::RmsNorm {
             x: hidden,

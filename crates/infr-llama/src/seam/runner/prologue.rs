@@ -107,7 +107,7 @@ pub(super) fn emit_prologue(g: &mut Graph, cx: &PrologueCtx<'_>) -> Option<Tenso
     }
 
     // gemma4 E2B prologue: compute the full per-(token,layer) input vector `per_layer_inp`
-    // ([batch, n_layer*npl]) that the layer loop below consumes, on the GPU — matches
+    // ([batch, n_layer*npl]) that the layer loop consumes, on the GPU — matches
     // llama.cpp's split (host: gather+dequant the per-layer token embedding row; GPU: the
     // model_proj GEMV + RMSNorm + combine). `hidden` here is already the scaled token
     // embedding (`emb = token_embd[tok] * embed_scale`), so it IS the `emb` the host version
@@ -161,7 +161,7 @@ pub(super) fn emit_prologue(g: &mut Graph, cx: &PrologueCtx<'_>) -> Option<Tenso
     // `dg_canvas_embed` in diffusion-gemma.cpp — see docs/models/diffusion-gemma.md's Phase-B).
     // `hidden` at this point holds ONLY the raw scaled canvas embedding
     // (`embed(tok)·√n_embd`, no SC add, no norm — the host caller uploads exactly that
-    // instead of the Phase-A fully-baked residual). Runs BEFORE the layer loop below, which
+    // instead of the Phase-A fully-baked residual). Runs BEFORE the layer loop, which
     // reads/mutates `hidden` in place exactly as every other caller's — no change needed
     // there.
     if let (Some(sc_on), true) = (gpu_sc, prologue) {

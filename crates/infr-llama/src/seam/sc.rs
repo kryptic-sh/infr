@@ -18,7 +18,7 @@ pub(super) struct DenoiseCache {
     pub(super) cc: usize,
     pub(super) p: usize,
     /// Phase-B/D perf: whether this plan bakes the in-graph SC subgraph (`gpu_sc: Some(true)` — see
-    /// `build`'s doc). Always `false` on CPU (its graph never varies with SC). A DIFFERENT
+    /// `build_graph`'s doc). Always `false` on CPU (its graph never varies with SC). A DIFFERENT
     /// graph shape from the no-SC plan (extra ops + an extra weight/input), so it's part of the
     /// cache key: step 0 (no SC) and steps 1+ (SC on) hit two separate cached plans instead of one
     /// runtime-gated plan — see docs/models/diffusion-gemma.md's Phase-B "two-plan" note.
@@ -180,10 +180,10 @@ pub(super) fn ensure_sc_ping(
 /// reference's second on-device transposed-embedding
 /// weight (`sc_embT`, ~1.4 GB). CPU keeps this host path (this function). Phase-B moved the
 /// Vulkan denoise path's SC block IN-GRAPH instead (a `sc_embT` device weight + `Op::Softmax` +
-/// `Op::Linear`/`Op::GatedAct` — see the SC subgraph in `build` and `build_sc_embt` below) since
-/// the host matvec here was ~85% of every Vulkan denoise step's wall time (see
-/// `INFR_PROF_STAGES`'s breakdown); Phase-D widened the same in-graph path to Metal (see
-/// `gpu_sc`'s call site below — Metal's Softmax/Linear ops already cover this shape and dtype).
+/// `Op::Linear`/`Op::GatedAct` — see the SC subgraph in `build_graph` and `build_sc_embt` below)
+/// since the host matvec here was ~85% of every Vulkan denoise step's wall time (see
+/// `INFR_PROF_STAGES`'s breakdown); Phase-D widened the same in-graph path to Metal (see `gpu_sc`'s
+/// call site below — Metal's Softmax/Linear ops already cover this shape and dtype).
 ///
 /// Phase-A perf: `scw` is the ONE-TIME dequant of the four self-cond tensors (see
 /// `SeamKv::self_cond_w`) — this used to re-dequantize all four on EVERY call.

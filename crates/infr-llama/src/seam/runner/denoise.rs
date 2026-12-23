@@ -1,5 +1,5 @@
 //! The DiffusionGemma canvas-denoise forward over the session's prefilled prompt KV.
-use super::build::{BuildArgs, BuildGraph};
+use super::build::{build_graph, BuildArgs, BuildCx};
 use super::{bind_layer_io, upload_step_i32, validate_token_ids, SessionBufs};
 use crate::seam::sc::{
     build_sc_embt, diffusion_self_cond, DenoiseCache, DenoiseReq, EbPlan, SelfCondWeights,
@@ -32,7 +32,7 @@ pub(super) struct DenoiseCtx<'a, 'r> {
     pub(super) sc_ping_write: &'a mut usize,
     pub(super) sc_temp_inv_buf: &'a mut Option<Box<dyn Buffer>>,
     pub(super) eb_plan: &'a mut Option<EbPlan>,
-    pub(super) build: &'a BuildGraph<'a>,
+    pub(super) build: &'a BuildCx<'a>,
 }
 
 /// Run one canvas-denoise forward; it generates nothing (the result goes out through the request).
@@ -99,7 +99,7 @@ pub(super) fn denoise_forward(cx: DenoiseCtx<'_, '_>) -> AResult<(Vec<u32>, GenS
     // output is ALREADY resident in one of the pair (it's the very buffer that call
     // downloaded from), so this call's self-conditioning softmax reads it directly instead of
     // the host premultiplying and reuploading the whole `[cc, vocab]` array — see `sc_ping`'s
-    // doc and `dyn_sc_scale`'s doc on `build`. Metal keeps the original host-premultiply path
+    // doc and `dyn_sc_scale`'s doc on `build_graph`. Metal keeps the original host-premultiply path
     // (unverified hardware, out of scope here); CPU never reaches `plan_sc` at all.
     let use_ping = be.name() == "vulkan";
     let dyn_sc = plan_sc && use_ping;
@@ -146,7 +146,7 @@ pub(super) fn denoise_forward(cx: DenoiseCtx<'_, '_>) -> AResult<(Vec<u32>, GenS
     // `embed_scale` is always √n_embd — computed locally (the "── drive ──" section of
     // `decode.rs` defines its own copy for the ordinary decode loop, unreached by this early
     // return). On the gpu_sc path this is ALL of `hidden_host` — the SC add + weightless norm
-    // run IN-GRAPH instead (see `build`'s SC subgraph); on CPU
+    // run IN-GRAPH instead (see `build_graph`'s SC subgraph); on CPU
     // it's completed below exactly as Phase A.
     let embed_scale = if gemma { (ne as f32).sqrt() } else { 1.0 };
     let mut hidden_host: Vec<f32> = Vec::with_capacity(cc * ne);
@@ -177,7 +177,7 @@ pub(super) fn denoise_forward(cx: DenoiseCtx<'_, '_>) -> AResult<(Vec<u32>, GenS
                 // Premultiply by temp_inv on the HOST (one pass over cc*vocab floats,
                 // threaded) so the in-graph `Op::Softmax`'s `scale` stays a CONSTANT 1.0
                 // across steps whose temp_inv legitimately changes — see `sc_logits_in`'s doc
-                // in `build`. Metal only now: Vulkan's `dyn_sc` path skips this entirely (the
+                // in `build_graph`. Metal only now: Vulkan's `dyn_sc` path skips this entirely (the
                 // previous step's RAW logits are already GPU-resident in `sc_ping` and the
                 // scale rides `sc_temp_inv_buf` instead — see the bind section below).
                 use rayon::prelude::*;
@@ -228,7 +228,7 @@ pub(super) fn denoise_forward(cx: DenoiseCtx<'_, '_>) -> AResult<(Vec<u32>, GenS
     }
     if !gpu_sc {
         // Phase-A host weightless canvas-embed norm (CPU only now — the gpu_sc path applies
-        // this IN-GRAPH for both the sc-on and no-sc plans, see `build`).
+        // this IN-GRAPH for both the sc-on and no-sc plans, see `build_graph`).
         for row in hidden_host.chunks_mut(ne) {
             let ms: f32 = row.iter().map(|&x| x * x).sum::<f32>() / ne as f32;
             let inv = 1.0 / (ms + c.rms_eps).sqrt();
@@ -241,8 +241,8 @@ pub(super) fn denoise_forward(cx: DenoiseCtx<'_, '_>) -> AResult<(Vec<u32>, GenS
     let dn_positions: Vec<i32> = (p as i32..(p + cc) as i32).collect();
 
     // Phase-A/B perf: cache the compiled plan + its staging buffers across denoise() calls,
-    // keyed by (cc, p, sc) — see `DenoiseCache`'s doc. A hit skips `build`+`compile`+N `alloc`s
-    // entirely; a miss (first call, a block boundary, a resized canvas, or an SC on/off
+    // keyed by (cc, p, sc) — see `DenoiseCache`'s doc. A hit skips `build_graph`+`compile`+N
+    // `alloc`s entirely; a miss (first call, a block boundary, a resized canvas, or an SC on/off
     // transition on the gpu_sc path) rebuilds once and the NEXT call on this key hits.
     let t_build0 = std::time::Instant::now();
     let stale = match denoise_cache {
@@ -251,22 +251,25 @@ pub(super) fn denoise_forward(cx: DenoiseCtx<'_, '_>) -> AResult<(Vec<u32>, GenS
     };
     if stale {
         // 2/3/4. Per-layer forward: the decoder-scalar / Canvas-mask denoise variant of
-        // `build`; 5. logits over ALL C rows (logits_rows = cc).
-        let (dg, dh) = build(BuildArgs {
-            batch: cc,
-            start_pos: p,
-            logits_rows: cc,
-            denoise: true,
-            gpu_sc: if gpu_sc { Some(plan_sc) } else { None },
-            dyn_sc_scale: dyn_sc,
-            h_tap: false,               // MTP h-tap: diffusion-gemma denoise never taps
-            gpu_argmax: false, // gpu_argmax: denoise samples via the EB reducer, not Op::Argmax
-            gpu_sample: false, // gpu_sample: same
-            copy_logits_to_host: false, // copy_logits_to_host: denoise binds sc_ping or direct Readback directly
-            use_ids: false,             // use_ids: the canvas rows are soft-embeds, not token ids
-            mtp_verify: false,          // mtp_verify: DG denoise is never an MTP-verify batch
-            span: None,                 // span: the whole model in one graph
-        });
+        // `build_graph`; 5. logits over ALL C rows (logits_rows = cc).
+        let (dg, dh) = build_graph(
+            build,
+            BuildArgs {
+                batch: cc,
+                start_pos: p,
+                logits_rows: cc,
+                denoise: true,
+                gpu_sc: if gpu_sc { Some(plan_sc) } else { None },
+                dyn_sc_scale: dyn_sc,
+                h_tap: false,      // MTP h-tap: diffusion-gemma denoise never taps
+                gpu_argmax: false, // gpu_argmax: denoise samples via the EB reducer, not Op::Argmax
+                gpu_sample: false, // gpu_sample: same
+                copy_logits_to_host: false, // copy_logits_to_host: denoise binds sc_ping or direct Readback directly
+                use_ids: false, // use_ids: the canvas rows are soft-embeds, not token ids
+                mtp_verify: false, // mtp_verify: DG denoise is never an MTP-verify batch
+                span: None,     // span: the whole model in one graph
+            },
+        );
         let plan = be.compile(&dg).map_err(|e| anyhow!("{e}"))?;
         let hidden_buf = be
             .alloc(cc * ne * 4, BufferUsage::Staging)

@@ -1,6 +1,6 @@
 //! The batched prefill: the un-cached suffix in chunks, chunk-major or layer-major, up to the last
 //! prompt token, which the decode loop feeds.
-use super::build::{BuildArgs, BuildGraph};
+use super::build::{build_graph, BuildArgs, BuildCx};
 use super::{bind_layer_io, upload_step_i32, PrefillTap, SessionBufs};
 use crate::seam::routing::RouteBufs;
 use crate::seam::{e2b_ipl_rows, TokenEmbd};
@@ -36,7 +36,7 @@ pub(super) struct PrefillCtx<'a, 'r> {
     pub(super) bufs: SessionBufs<'a>,
     pub(super) written_end: &'a mut usize,
     pub(super) prompt_t: &'a mut std::time::Duration,
-    pub(super) build: &'a BuildGraph<'a>,
+    pub(super) build: &'a BuildCx<'a>,
 }
 
 /// Prefill the un-cached suffix, all but its last token, in chunks, and return the position the
@@ -313,8 +313,8 @@ pub(super) fn batched_prefill(cx: PrefillCtx<'_, '_>) -> AResult<usize> {
                         be.upload(pos.as_ref(), bytemuck::cast_slice(&pf_positions))
                             .map_err(|e| anyhow!("{e}"))?;
                         // gemma4 E2B: the chunk's per-layer TOKEN embedding rows (gather+dequant only
-                        // — the model_proj GEMV/RMSNorm/combine run as GPU graph ops in the `build`
-                        // prologue).
+                        // — the model_proj GEMV/RMSNorm/combine run as GPU graph ops in the
+                        // `build_graph` prologue).
                         let ipl = if let (Some(ple), false) = (ple, gpu_ple) {
                             let rows = e2b_ipl_rows(g, ple, &prompt[cstart..cend])?;
                             let b = be
@@ -371,23 +371,26 @@ pub(super) fn batched_prefill(cx: PrefillCtx<'_, '_>) -> AResult<usize> {
                     {
                         tap.chunk_starts.push(cstart);
                     }
-                    let (mut pf_g, pf_h) = build(BuildArgs {
-                        batch: ch.m,
-                        start_pos: cstart,
-                        logits_rows: head_rows,
-                        denoise: false,
-                        gpu_sc: None,
-                        dyn_sc_scale: false,
-                        h_tap: false,
-                        gpu_argmax: false,
-                        gpu_sample: false,
-                        copy_logits_to_host: false, // copy_logits_to_host: prefill tap uses HostLogits::direct
-                        // The token-id input + in-graph gather belong to the span that STARTS the
-                        // stack; a later span reads the residual stream that one left behind.
-                        use_ids: gpu_embed && span.start == 0,
-                        mtp_verify: false, // mtp_verify: ordinary chunked prefill, not MTP verify
-                        span: Some(span.clone()),
-                    });
+                    let (mut pf_g, pf_h) = build_graph(
+                        build,
+                        BuildArgs {
+                            batch: ch.m,
+                            start_pos: cstart,
+                            logits_rows: head_rows,
+                            denoise: false,
+                            gpu_sc: None,
+                            dyn_sc_scale: false,
+                            h_tap: false,
+                            gpu_argmax: false,
+                            gpu_sample: false,
+                            copy_logits_to_host: false, // copy_logits_to_host: prefill tap uses HostLogits::direct
+                            // The token-id input + in-graph gather belong to the span that STARTS the
+                            // stack; a later span reads the residual stream that one left behind.
+                            use_ids: gpu_embed && span.start == 0,
+                            mtp_verify: false, // mtp_verify: ordinary chunked prefill, not MTP verify
+                            span: Some(span.clone()),
+                        },
+                    );
                     // Layer-major: the next chunk of this segment reads this span's weights again, and
                     // after the segment's last chunk nothing in this prefill does. A weight cache keeps
                     // them for the one and lets them go first after the other (`WeightReuse`).

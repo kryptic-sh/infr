@@ -9,7 +9,7 @@ use infr_core::{
 /// Cap on up-front `with_capacity` reservations driven by header counts (KV pairs, tensor info
 /// entries, metadata arrays).
 ///
-/// Decoded Rust entries (`MetaValue`, map buckets, tensor-info tuples) are tens of bytes each,
+/// Decoded Rust entries (`MetaValue`, map buckets, `RawTensor`s) are tens of bytes each,
 /// whereas an encoded entry can be as small as one byte, so clamping a reservation only by the
 /// file's remaining byte length still lets a crafted count on a real-sized file request tens of
 /// GiB before parsing anything and abort on OOM. Real headers hold at most a few thousand entries

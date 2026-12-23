@@ -82,6 +82,21 @@ pub(super) fn map_file(path: &Path) -> Result<(File, FileStamp, Mmap)> {
     Ok((file, stamp, mmap))
 }
 
+/// The counts a GGUF header declares.
+struct Header {
+    tensor_count: u64,
+    kv_count: u64,
+}
+
+/// One tensor info entry as the file states it.
+struct RawTensor {
+    name: String,
+    shape: Vec<usize>,
+    ggml_type: u32,
+    /// Relative to the data region.
+    offset: u64,
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Gguf {
     /// Map and parse ONE GGUF file: its metadata, its own tensor index (offsets still relative to
@@ -96,190 +111,21 @@ impl Gguf {
             let buf: &[u8] = &mmap;
             let mut r = Reader::new(buf);
 
-            // ── header ────────────────────────────────────────────────────────
-            let magic = r.read_u32()?;
-            if magic != GGUF_MAGIC {
-                return Err(Error::Loader(format!(
-                    "not a GGUF file (magic 0x{magic:08X}, expected 0x{GGUF_MAGIC:08X})"
-                )));
-            }
-
-            let version = r.read_u32()?;
-            if version != 2 && version != 3 {
-                return Err(Error::Loader(format!(
-                    "unsupported GGUF version {version} (supported: 2, 3)"
-                )));
-            }
-
-            let tensor_count = r.read_u64()?;
-            if tensor_count > i64::MAX as u64 {
-                return Err(Error::Loader(format!(
-                    "GGUF: negative or oversized tensor_count {tensor_count} (exceeds i64::MAX)"
-                )));
-            }
-            let kv_count = r.read_u64()?;
-            if kv_count > i64::MAX as u64 {
-                return Err(Error::Loader(format!(
-                    "GGUF: negative or oversized kv_count {kv_count} (exceeds i64::MAX)"
-                )));
-            }
-
-            // ── metadata KV pairs ─────────────────────────────────────────────
-            // Cap the up-front reservation so a bogus `kv_count` on a large file cannot force a
-            // huge allocation before parsing fails.
-            let mut kv: HashMap<String, MetaValue> =
-                HashMap::with_capacity(kv_count.min(RESERVE_CAP as u64) as usize);
-            for i in 0..kv_count {
-                let key = r.read_gguf_str()?;
-                if kv.contains_key(&key) {
-                    return Err(Error::Loader(format!(
-                        "GGUF: duplicate metadata key '{key}' (KV pair {i})"
-                    )));
-                }
-                let vtype = r.read_u32()?;
-                if key == "general.alignment" && vtype != 4 {
-                    return Err(Error::Loader(format!(
-                        "GGUF: key 'general.alignment' must be of type UINT32, got {} \
-                         (type {vtype})",
-                        gguf_type_name(vtype)
-                    )));
-                }
-                let val = r.read_meta_value(vtype)?;
-                kv.insert(key, val);
-            }
-            let metadata = Metadata { kv };
-
-            // alignment from metadata, defaulting to GGUF_DEFAULT_ALIGNMENT (32).
-            // Reject non-positive / non-power-of-two: `general.alignment == 0` would make
-            // `pos.div_ceil(alignment)` panic with a div-by-zero, and GGUF requires a
-            // power-of-two alignment.
-            let alignment = metadata
-                .u64("general.alignment")
-                .unwrap_or(DEFAULT_ALIGNMENT as u64) as usize;
-            if alignment == 0 || !alignment.is_power_of_two() {
-                return Err(Error::Loader(format!(
-                    "GGUF: invalid general.alignment {alignment} (must be a positive power of two)"
-                )));
-            }
-            // …and bound it from ABOVE too. Even as a `UINT32`, a power of two like `1 << 31`
-            // (2 GiB) passes the lower-bound checks while overflowing `div_ceil * alignment` on
-            // 32-bit targets or pushing `data_region_start` gigabytes past the header. Real GGUF
-            // files use 32; the cap leaves orders of magnitude of headroom over any plausible
-            // producer while keeping the rounded offset safely bounded.
-            if alignment > MAX_ALIGNMENT {
-                return Err(Error::Loader(format!(
-                    "GGUF: invalid general.alignment {alignment} (exceeds the {MAX_ALIGNMENT}-byte cap)"
-                )));
-            }
-
-            // ── tensor info entries ───────────────────────────────────────────
-            // Collect raw fields first (name, shape, ggml_type, offset); then
-            // convert after parsing so errors are reported before we consume the
-            // remaining header bytes.
-            let mut raw: Vec<(String, Vec<usize>, u32, u64)> =
-                Vec::with_capacity(tensor_count.min(RESERVE_CAP as u64) as usize);
-            for _ in 0..tensor_count {
-                let name = r.read_gguf_str()?;
-                let n_dims = r.read_u32()? as usize;
-                if n_dims > MAX_TENSOR_DIMS {
-                    return Err(Error::Loader(format!(
-                        "GGUF: tensor '{name}' declares {n_dims} dimensions (max {MAX_TENSOR_DIMS})"
-                    )));
-                }
-                let mut shape = Vec::with_capacity(n_dims.min(r.remaining()));
-                for dim_idx in 0..n_dims {
-                    let d = r.read_u64()?;
-                    if d > i64::MAX as u64 {
-                        return Err(Error::Loader(format!(
-                            "GGUF: tensor '{name}' dim[{dim_idx}] = {d} exceeds i64::MAX"
-                        )));
-                    }
-                    let d = usize::try_from(d).map_err(|_| {
-                        Error::Loader(format!(
-                            "GGUF: tensor '{name}' dim[{dim_idx}] = {d} overflows usize"
-                        ))
-                    })?;
-                    shape.push(d);
-                }
-                let ggml_type = r.read_u32()?;
-                let offset = r.read_u64()?;
-                raw.push((name, shape, ggml_type, offset));
-            }
+            let Header {
+                tensor_count,
+                kv_count,
+            } = read_header(&mut r)?;
+            let metadata = read_metadata(&mut r, kv_count)?;
+            let alignment = alignment_of(&metadata)?;
+            let raw = read_tensor_entries(&mut r, tensor_count)?;
 
             // ── data region: align cursor position to `alignment` ─────────────
             let data_region_start = r.pos.div_ceil(alignment) * alignment;
 
             // ── convert raw tensor entries to TensorInfo ─────────────────────
             let mut tensors: Vec<TensorInfo> = Vec::with_capacity(raw.len());
-            for (name, shape, ggml_type, offset) in raw {
-                let dtype = ggml_type_to_dtype(&name, ggml_type)?;
-                // GGUF places every tensor on an `alignment` boundary, and llama.cpp refuses a file
-                // that does not. That is all this guarantees: `general.alignment` may be any power
-                // of two, 1 and 2 included, so a reader still cannot assume a tensor's bytes are
-                // aligned for its element type.
-                if !offset.is_multiple_of(alignment as u64) {
-                    return Err(Error::Loader(format!(
-                        "GGUF: tensor '{name}' offset {offset} is not a multiple of the \
-                         {alignment}-byte alignment"
-                    )));
-                }
-                // `checked_mul`: a crafted shape must error, not overflow the product.
-                let numel: usize = shape
-                    .iter()
-                    .try_fold(1usize, |acc, &d| acc.checked_mul(d))
-                    .ok_or_else(|| {
-                        Error::Loader(format!(
-                            "GGUF: tensor '{name}' shape {shape:?} overflows usize"
-                        ))
-                    })?;
-                // A quantised tensor's ROWS must be a whole number of blocks: llama.cpp checks
-                // `ne[0] % blck_size == 0` at load, and so do we. A row width that is not a whole
-                // number of blocks makes every row after the first start mid-block, even when the
-                // total element count divides (2 rows of 192 for a 128-element block), and the
-                // dequant route would decode it wrong rather than refuse. The row check implies a
-                // whole-block element count, so there is no separate numel check. A file that
-                // breaks it (say Q4_K with numel = 100, i.e. 0 whole 256-element blocks) sizes the
-                // tensor at FEWER bytes than the data it describes; `resolve`'s file-size bounds
-                // check then passes trivially on that short-or-empty range and dequant/upload code
-                // proceeds to address elements the slice does not cover. This is the load-time
-                // place to catch it: the tensor's name and shape are still in hand, so the error
-                // can say WHICH tensor is malformed instead of surfacing later as an unexplained
-                // out-of-range panic (or worse, plausible-looking garbage) deep in a backend.
-                if dtype == DType::I2S {
-                    // i2_s interleaves its 2-bit codes across whole groups (see
-                    // `dequant::I2S_GROUP_ELEMS`) and carries a single trailing f32 scale; a tail
-                    // group would address codes past the packed bytes.
-                    if !numel.is_multiple_of(dequant::I2S_GROUP_ELEMS) {
-                        return Err(Error::Loader(format!(
-                            "GGUF: tensor '{name}' shape {shape:?} has {numel} elements, not a \
-                             multiple of {} (i2_s packs codes in interleaved groups)",
-                            dequant::I2S_GROUP_ELEMS
-                        )));
-                    }
-                } else {
-                    let (block_elems, _) = block_layout(dtype);
-                    // A shapeless tensor is one element, as `check_tensor_layout` reads it.
-                    let ne0 = shape.first().copied().unwrap_or(1);
-                    if !ne0.is_multiple_of(block_elems) {
-                        return Err(Error::Loader(format!(
-                            "GGUF: tensor '{name}' ({dtype:?}) shape {shape:?} has rows of {ne0} \
-                             elements, not a whole number of blocks ({block_elems} elements per \
-                             block)"
-                        )));
-                    }
-                }
-                let nbytes = checked_tensor_nbytes(dtype, numel).ok_or_else(|| {
-                    Error::Loader(format!(
-                        "GGUF: tensor '{name}' shape {shape:?} byte size overflows usize"
-                    ))
-                })?;
-                tensors.push(TensorInfo {
-                    name,
-                    shape,
-                    dtype,
-                    offset,
-                    nbytes,
-                });
+            for entry in raw {
+                tensors.push(tensor_info(entry, alignment)?);
             }
 
             check_tensor_layout(&tensors, alignment, data_region_start, buf.len())?;
@@ -297,4 +143,229 @@ impl Gguf {
             path: path.to_path_buf(),
         })
     }
+}
+
+/// Read the header: the magic and the version, checked, then the tensor and KV pair counts.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+fn read_header(r: &mut Reader<'_>) -> Result<Header> {
+    let magic = r.read_u32()?;
+    if magic != GGUF_MAGIC {
+        return Err(Error::Loader(format!(
+            "not a GGUF file (magic 0x{magic:08X}, expected 0x{GGUF_MAGIC:08X})"
+        )));
+    }
+
+    let version = r.read_u32()?;
+    if version != 2 && version != 3 {
+        return Err(Error::Loader(format!(
+            "unsupported GGUF version {version} (supported: 2, 3)"
+        )));
+    }
+
+    let tensor_count = r.read_u64()?;
+    if tensor_count > i64::MAX as u64 {
+        return Err(Error::Loader(format!(
+            "GGUF: negative or oversized tensor_count {tensor_count} (exceeds i64::MAX)"
+        )));
+    }
+    let kv_count = r.read_u64()?;
+    if kv_count > i64::MAX as u64 {
+        return Err(Error::Loader(format!(
+            "GGUF: negative or oversized kv_count {kv_count} (exceeds i64::MAX)"
+        )));
+    }
+
+    Ok(Header {
+        tensor_count,
+        kv_count,
+    })
+}
+
+/// Read the `kv_count` metadata KV pairs.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+fn read_metadata(r: &mut Reader<'_>, kv_count: u64) -> Result<Metadata> {
+    // Cap the up-front reservation so a bogus `kv_count` on a large file cannot force a
+    // huge allocation before parsing fails.
+    let mut kv: HashMap<String, MetaValue> =
+        HashMap::with_capacity(kv_count.min(RESERVE_CAP as u64) as usize);
+    for i in 0..kv_count {
+        let key = r.read_gguf_str()?;
+        if kv.contains_key(&key) {
+            return Err(Error::Loader(format!(
+                "GGUF: duplicate metadata key '{key}' (KV pair {i})"
+            )));
+        }
+        let vtype = r.read_u32()?;
+        if key == "general.alignment" && vtype != 4 {
+            return Err(Error::Loader(format!(
+                "GGUF: key 'general.alignment' must be of type UINT32, got {} \
+                 (type {vtype})",
+                gguf_type_name(vtype)
+            )));
+        }
+        let val = r.read_meta_value(vtype)?;
+        kv.insert(key, val);
+    }
+    Ok(Metadata { kv })
+}
+
+/// The data region's alignment, checked.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+fn alignment_of(metadata: &Metadata) -> Result<usize> {
+    // alignment from metadata, defaulting to GGUF_DEFAULT_ALIGNMENT (32).
+    // Reject non-positive / non-power-of-two: `general.alignment == 0` would make
+    // `pos.div_ceil(alignment)` panic with a div-by-zero, and GGUF requires a
+    // power-of-two alignment.
+    let alignment = metadata
+        .u64("general.alignment")
+        .unwrap_or(DEFAULT_ALIGNMENT as u64) as usize;
+    if alignment == 0 || !alignment.is_power_of_two() {
+        return Err(Error::Loader(format!(
+            "GGUF: invalid general.alignment {alignment} (must be a positive power of two)"
+        )));
+    }
+    // …and bound it from ABOVE too. Even as a `UINT32`, a power of two like `1 << 31`
+    // (2 GiB) passes the lower-bound checks while overflowing `div_ceil * alignment` on
+    // 32-bit targets or pushing `data_region_start` gigabytes past the header. Real GGUF
+    // files use 32; the cap leaves orders of magnitude of headroom over any plausible
+    // producer while keeping the rounded offset safely bounded.
+    if alignment > MAX_ALIGNMENT {
+        return Err(Error::Loader(format!(
+            "GGUF: invalid general.alignment {alignment} (exceeds the {MAX_ALIGNMENT}-byte cap)"
+        )));
+    }
+    Ok(alignment)
+}
+
+/// Read one tensor info entry.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+fn read_tensor_entry(r: &mut Reader<'_>) -> Result<RawTensor> {
+    let name = r.read_gguf_str()?;
+    let n_dims = r.read_u32()? as usize;
+    if n_dims > MAX_TENSOR_DIMS {
+        return Err(Error::Loader(format!(
+            "GGUF: tensor '{name}' declares {n_dims} dimensions (max {MAX_TENSOR_DIMS})"
+        )));
+    }
+    let mut shape = Vec::with_capacity(n_dims.min(r.remaining()));
+    for dim_idx in 0..n_dims {
+        let d = r.read_u64()?;
+        if d > i64::MAX as u64 {
+            return Err(Error::Loader(format!(
+                "GGUF: tensor '{name}' dim[{dim_idx}] = {d} exceeds i64::MAX"
+            )));
+        }
+        let d = usize::try_from(d).map_err(|_| {
+            Error::Loader(format!(
+                "GGUF: tensor '{name}' dim[{dim_idx}] = {d} overflows usize"
+            ))
+        })?;
+        shape.push(d);
+    }
+    let ggml_type = r.read_u32()?;
+    let offset = r.read_u64()?;
+    Ok(RawTensor {
+        name,
+        shape,
+        ggml_type,
+        offset,
+    })
+}
+
+/// Read the `tensor_count` tensor info entries.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+fn read_tensor_entries(r: &mut Reader<'_>, tensor_count: u64) -> Result<Vec<RawTensor>> {
+    // The entries are returned unconverted: the caller converts them once all are read, so a
+    // malformed entry list is refused ahead of any one entry's type or size.
+    let mut raw = Vec::with_capacity(tensor_count.min(RESERVE_CAP as u64) as usize);
+    for _ in 0..tensor_count {
+        raw.push(read_tensor_entry(r)?);
+    }
+    Ok(raw)
+}
+
+/// Size one entry's tensor and check where it is placed.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+fn tensor_info(entry: RawTensor, alignment: usize) -> Result<TensorInfo> {
+    let RawTensor {
+        name,
+        shape,
+        ggml_type,
+        offset,
+    } = entry;
+    let dtype = ggml_type_to_dtype(&name, ggml_type)?;
+    // GGUF places every tensor on an `alignment` boundary, and llama.cpp refuses a file
+    // that does not. That is all this guarantees: `general.alignment` may be any power
+    // of two, 1 and 2 included, so a reader still cannot assume a tensor's bytes are
+    // aligned for its element type.
+    if !offset.is_multiple_of(alignment as u64) {
+        return Err(Error::Loader(format!(
+            "GGUF: tensor '{name}' offset {offset} is not a multiple of the \
+             {alignment}-byte alignment"
+        )));
+    }
+    // `checked_mul`: a crafted shape must error, not overflow the product.
+    let numel: usize = shape
+        .iter()
+        .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+        .ok_or_else(|| {
+            Error::Loader(format!(
+                "GGUF: tensor '{name}' shape {shape:?} overflows usize"
+            ))
+        })?;
+    check_whole_blocks(&name, &shape, dtype, numel)?;
+    let nbytes = checked_tensor_nbytes(dtype, numel).ok_or_else(|| {
+        Error::Loader(format!(
+            "GGUF: tensor '{name}' shape {shape:?} byte size overflows usize"
+        ))
+    })?;
+    Ok(TensorInfo {
+        name,
+        shape,
+        dtype,
+        offset,
+        nbytes,
+    })
+}
+
+/// Refuse a tensor whose elements do not fill its format's blocks or groups.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+fn check_whole_blocks(name: &str, shape: &[usize], dtype: DType, numel: usize) -> Result<()> {
+    // A quantised tensor's ROWS must be a whole number of blocks: llama.cpp checks
+    // `ne[0] % blck_size == 0` at load, and so do we. A row width that is not a whole
+    // number of blocks makes every row after the first start mid-block, even when the
+    // total element count divides (2 rows of 192 for a 128-element block), and the
+    // dequant route would decode it wrong rather than refuse. The row check implies a
+    // whole-block element count, so there is no separate numel check. A file that
+    // breaks it (say Q4_K with numel = 100, i.e. 0 whole 256-element blocks) sizes the
+    // tensor at FEWER bytes than the data it describes; `resolve`'s file-size bounds
+    // check then passes trivially on that short-or-empty range and dequant/upload code
+    // proceeds to address elements the slice does not cover. This is the load-time
+    // place to catch it: the tensor's name and shape are still in hand, so the error
+    // can say WHICH tensor is malformed instead of surfacing later as an unexplained
+    // out-of-range panic (or worse, plausible-looking garbage) deep in a backend.
+    if dtype == DType::I2S {
+        // i2_s interleaves its 2-bit codes across whole groups (see
+        // `dequant::I2S_GROUP_ELEMS`) and carries a single trailing f32 scale; a tail
+        // group would address codes past the packed bytes.
+        if !numel.is_multiple_of(dequant::I2S_GROUP_ELEMS) {
+            return Err(Error::Loader(format!(
+                "GGUF: tensor '{name}' shape {shape:?} has {numel} elements, not a \
+                 multiple of {} (i2_s packs codes in interleaved groups)",
+                dequant::I2S_GROUP_ELEMS
+            )));
+        }
+    } else {
+        let (block_elems, _) = block_layout(dtype);
+        // A shapeless tensor is one element, as `check_tensor_layout` reads it.
+        let ne0 = shape.first().copied().unwrap_or(1);
+        if !ne0.is_multiple_of(block_elems) {
+            return Err(Error::Loader(format!(
+                "GGUF: tensor '{name}' ({dtype:?}) shape {shape:?} has rows of {ne0} \
+                 elements, not a whole number of blocks ({block_elems} elements per \
+                 block)"
+            )));
+        }
+    }
+    Ok(())
 }

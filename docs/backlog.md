@@ -11564,10 +11564,10 @@ final build, 16 threads:
   and gate/up Linears each redo on the same input (`quantize_q8` measured 1.27
   us per 2048-element row, so at most a fraction of a millisecond per token).
 - **A fresh process's first forward pays the mmap page-in**: Windows gets no
-  `WillNeed` hint (the `madvise` in `Gguf::map_and_parse` is `cfg(unix)`);
-  whether `PrefetchVirtualMemory` maps pages in or only reads them into the
-  standby list (the file is already cached on a re-run, so the second would not
-  help) was not tested.
+  `WillNeed` hint (the `madvise` in `map_file` is `cfg(unix)`); whether
+  `PrefetchVirtualMemory` maps pages in or only reads them into the standby list
+  (the file is already cached on a re-run, so the second would not help) was not
+  tested.
 - **Thread placement is Windows only.** The spin pool's threads select CPU sets
   naming one logical processor per allowed core
   (`infr_plat::cpu::spread_placement`) when they fit one per core. Linux and
@@ -14103,9 +14103,9 @@ and its block table matches ggml and the Prism fork. Left open:
   `safetensors::parse_entry` and `hf::open_dir` accept any rank; the GGUF path
   refuses more than `MAX_TENSOR_DIMS`. Nothing downstream was found to assume 4
   or fewer.
-- **Diagnostics:** a big-endian GGUF fails the version check in
-  `Gguf::map_and_parse` as "unsupported GGUF version 50331648"; gguf.cpp checks
-  `(version & 0xFFFF) == 0` and names the endianness mismatch.
+- **Diagnostics:** a big-endian GGUF fails the version check in `read_header` as
+  "unsupported GGUF version 50331648"; gguf.cpp checks `(version & 0xFFFF) == 0`
+  and names the endianness mismatch.
 - **Decision: invalid UTF-8 in a metadata string refuses the file**
   (`Reader::read_gguf_str`), where gguf.cpp accepts it. Keep refusing, or decode
   lossily outside the architecture and tensor names; either way the doc comment

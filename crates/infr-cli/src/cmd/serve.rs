@@ -203,11 +203,11 @@ fn parse_model_spec(spec: &str) -> anyhow::Result<(&str, Option<usize>)> {
 }
 
 /// `infr multi` — host several models at once, each pinned to a physical GPU, on ONE OpenAI server
-/// routed by model name. Data-parallel multi-device serving (Slice 1 of the multi-GPU campaign):
-/// each model is a self-contained concurrent-slot [`infr_llama::parallel::ParallelSeam`] on its OWN backend/device
-/// (`new_on`), so nothing crosses devices; the server dispatches a request to the generator for the
-/// model it names. Graceful shutdown drains EVERY device (the server aborts all in-flight requests,
-/// then each generator — and its backend — drops as `serve_multi` returns).
+/// routed by model name. Data-parallel multi-device serving: each model is a self-contained
+/// concurrent-slot [`infr_llama::parallel::ParallelSeam`] on its OWN backend/device (`new_on`), so
+/// nothing crosses devices; the server dispatches a request to the generator for the model it
+/// names. Graceful shutdown drains EVERY device (the server aborts all in-flight requests, then
+/// each generator — and its backend — drops as `serve_multi` returns).
 pub fn cmd_multi(
     specs: &[String],
     addr: &str,

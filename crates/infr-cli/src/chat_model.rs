@@ -37,7 +37,7 @@ pub fn build_chat_model(
 ) -> anyhow::Result<Box<dyn infr_llama::chat::ChatModel + Send>> {
     let backend = chat_backend(selected_backend(cfg)?)?;
     if is_dg {
-        // diffusion-gemma (Phase 3/D, docs/models/diffusion-gemma.md): the entropy-bound block-diffusion
+        // diffusion-gemma (docs/models/diffusion-gemma.md): the entropy-bound block-diffusion
         // loop over a persistent session — Vulkan by default, CPU under INFR_DEV=cpu, Metal under
         // INFR_DEV=metal (macOS only; `chat_backend` refuses it on other targets).
         tracing::info!(

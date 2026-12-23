@@ -70,7 +70,7 @@ pub fn device_opts(dev: Option<&str>) -> DeviceOpts {
     }
 }
 
-// ── finding 3: local `.gguf` FILE vs HF ref classifier ──────────────────────────────────────
+// ── local `.gguf` FILE vs HF ref classifier ──────────────────────────────────────
 #[test]
 fn is_local_gguf_requires_an_existing_gguf_file() {
     // Unique scratch dir (no tempfile dep); cleaned at the end.

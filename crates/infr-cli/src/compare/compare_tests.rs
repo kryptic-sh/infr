@@ -12,7 +12,7 @@ fn compare_translates_llama_metal_device_for_infr() {
     assert_eq!(compare_infr_dev("cpu"), "cpu");
 }
 
-// ── finding 4: NaN-safe sweep ranking ───────────────────────────────────────────────────────
+// ── NaN-safe sweep ranking ───────────────────────────────────────────────────────
 #[test]
 fn nan_safe_ratio_cmp_does_not_panic_and_sinks_nan() {
     use std::cmp::Ordering;

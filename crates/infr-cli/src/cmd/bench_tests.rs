@@ -140,7 +140,7 @@ fn bench_json_line_parses_and_leads_with_avg_ts() {
     assert!(v[0]["expert_layers"].is_null());
 }
 
-/// `--workload` names one of three workloads and nothing else, and a file is read when the
+/// `--workload` names a known workload and nothing else, and a file is read when the
 /// flag is parsed, so a bad one fails before a model loads.
 #[test]
 fn bench_workload_flag_parses_its_three_forms() {

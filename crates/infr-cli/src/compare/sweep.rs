@@ -71,7 +71,7 @@ pub fn cmd_compare_sweep(
                 continue;
             }
         };
-        // diffusion-gemma (Phase 4/E): entirely different measurement shape (no upstream
+        // diffusion-gemma: entirely different measurement shape (no upstream
         // llama-bench support — see `ModelBench::is_dg`'s doc comment), so it prints its own two
         // rows and skips the standard pp/tg/mtp metrics below entirely.
         if mb.is_dg {
@@ -119,14 +119,14 @@ pub fn cmd_compare_sweep(
                 &mut rows,
             );
         }
-        // mtp column (issue #33, phase 4): infr-vs-llama at the SAME tg128 shape above, but with
+        // mtp column: infr-vs-llama at the SAME tg128 shape above, but with
         // both tools' MTP spec decode on — MTP-capable models only (the cell costs one llama-cli
         // run + one infr mtp run; every other model prints a blank row instantly, keeping the
-        // sweep's runtime dominated by the 4 metrics above, not this column).
+        // sweep's runtime dominated by the metrics above, not this column).
         let metric_label = "mtp128".to_string();
-        // MTP is PARKED (`infr_llama::mtp::mtp_enabled`'s doc) — the column stays in the table shape
-        // (a blank row, same as any model without a head) so the sweep archive's columns keep lining
-        // up with older archives, but neither engine is measured.
+        // MTP is PARKED (`infr_llama::mtp::mtp_enabled`'s doc) — the column stays in the table
+        // shape (a blank row, same as any model without a head) so the sweep archive's columns keep
+        // lining up with older archives, but neither engine is measured.
         if should_compare_mtp(mb.has_mtp_head()) {
             let iv = mb.infr_mtp(&["-p", "0", "-n", "128"]);
             let lv = mb.llama_cli_mtp(128);
@@ -168,11 +168,11 @@ pub fn cmd_compare_sweep(
 /// feed the ranked summary.
 ///
 /// The row's LAYOUT is the point of this helper. The sweep's output is diffed against archived runs
-/// (`docs/`-committed sweep tables), so the column widths and the three fallbacks — `ERR` when
+/// (`docs/`-committed sweep tables), so the column widths and the fallbacks — `ERR` when
 /// infr's run failed, `NA` when llama-bench produced nothing, `-` for a ratio that has no two
 /// finite numbers to divide — are a stable format, not a cosmetic choice (the digits follow
 /// [`fmt_ts`] and [`fmt_ratio`]). `cmd_compare_sweep` wrote this block out twice (once for the
-/// four standard metrics, once for the `mtp128` column) and the two copies could drift a space
+/// standard metrics, once for the `mtp128` column) and the two copies could drift a space
 /// apart without any test noticing; they are one copy now.
 ///
 /// Only rows where BOTH sides produced a positive number are pushed to `rows`: the summary ranks by

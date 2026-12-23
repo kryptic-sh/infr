@@ -3,12 +3,12 @@
 use super::report::workload_note;
 use super::*;
 
-/// Aggregated result of one diffusion-gemma decode measurement (Phase 4/E,
-/// `docs/models/diffusion-gemma.md`): the same numbers `cmd_bench_diffusion_gemma` prints, factored out of
-/// [`dg_bench_run`] so the compare arm (`ModelBench::dg_infr`) can read them directly instead of
-/// scraping this command's own stdout. `pp_ts`/`gen_ts`/`parallel_ts`/`steps` are already averaged
-/// over `reps`; `last_np`/`last_ng` are the LAST rep's actual prompt/gen token counts (matches
-/// every other bench arm's "label from the last rep" convention).
+/// Aggregated result of one diffusion-gemma decode measurement (`docs/models/diffusion-gemma.md`):
+/// the same numbers `cmd_bench_diffusion_gemma` prints, factored out of [`dg_bench_run`] so the
+/// compare arm (`ModelBench::dg_infr`) can read them directly instead of scraping this command's
+/// own stdout. `pp_ts`/`gen_ts`/`parallel_ts`/`steps` are already averaged over `reps`;
+/// `last_np`/`last_ng` are the LAST rep's actual prompt/gen token counts (matches every other bench
+/// arm's "label from the last rep" convention).
 pub struct DgBenchResult {
     pp_ts: f64,
     /// n_gen / decode_secs — end-to-end, THIS run's own step count. NOT apples-to-apples across
@@ -24,27 +24,27 @@ pub struct DgBenchResult {
     last_ng: usize,
 }
 
-/// Core diffusion-gemma decode loop (Phase 4, `docs/models/diffusion-gemma.md`): drives
-/// `crate::diffusion::diffusion_generate` directly over a persistent
-/// `DiffusionGemmaSession` — the SAME primitive
-/// `DiffusionGemmaChat::generate` (run/serve) uses — rather than going through the generic
-/// `ChatModel::generate`, because bench needs the step/block counts `GenStats` alone doesn't carry.
-/// Used by BOTH `cmd_bench_diffusion_gemma` (prints the result) and `ModelBench::dg_infr` (Phase
-/// 4/E, the `compare`/`compare --sweep` DG arm — reads the result directly instead of shelling out
-/// to `infr bench` and parsing its printed text, which is what every OTHER arch's compare arm does
-/// via `infr bench --json`; DG's bench has no `--json` support for the per-step fields).
+/// Core diffusion-gemma decode loop (`docs/models/diffusion-gemma.md`): drives
+/// `crate::diffusion::diffusion_generate` directly over a persistent `DiffusionGemmaSession` — the
+/// SAME primitive `DiffusionGemmaChat::generate` (run/serve) uses — rather than going through the
+/// generic `ChatModel::generate`, because bench needs the step/block counts `GenStats` alone
+/// doesn't carry. Used by BOTH `cmd_bench_diffusion_gemma` (prints the result) and
+/// `ModelBench::dg_infr` (the `compare`/`compare --sweep` DG arm — reads the result directly
+/// instead of shelling out to `infr bench` and parsing its printed text, which is what every OTHER
+/// arch's compare arm does via `infr bench --json`; DG's bench has no `--json` support for the
+/// per-step fields).
 ///
 /// `-p P`/`-d D` behave like every other bench arm: `D` extra prompt tokens are prefilled UNTIMED
 /// first, then `P` more (an exact-prefix extension of the same real-text token sequence — see the
-/// in-body comment on why NOT the AR arms' random dummy ids) through the SAME session — its
-/// reuse forwards only the new `P` suffix, so `prompt_secs` times exactly that, matching the
-/// `-d`/`-p` split every other arch's bench reports. `-n N` then times the block-diffusion decode of
-/// N tokens (`ceil(N / canvas_length)` whole canvas blocks — a `-n 64` request still denoises a
-/// full `canvas_length`-token canvas per step, so besides the naive "committed tokens / decode
-/// secs" rate this also reports the oracle's own "in-step parallel" rate
-/// (`canvas_length * steps / decode_secs`, see the reference runs captured in
-/// `docs/models/diffusion-gemma.md`) — the number that actually reflects how much forward-pass work ran.
-/// `-n 0` measures prefill only (pp, like every other arch's `-n 0`).
+/// in-body comment on why NOT the AR arms' random dummy ids) through the SAME session — its reuse
+/// forwards only the new `P` suffix, so `prompt_secs` times exactly that, matching the `-d`/`-p`
+/// split every other arch's bench reports. `-n N` then times the block-diffusion decode of N tokens
+/// (`ceil(N / canvas_length)` whole canvas blocks — a `-n 64` request still denoises a full
+/// `canvas_length`-token canvas per step, so besides the naive "committed tokens / decode secs"
+/// rate this also reports the oracle's own "in-step parallel" rate (`canvas_length * steps /
+/// decode_secs`, see the reference runs captured in `docs/models/diffusion-gemma.md`) — the number
+/// that actually reflects how much forward-pass work ran. `-n 0` measures prefill only (pp, like
+/// every other arch's `-n 0`).
 ///
 /// `--pg` has no diffusion-shaped meaning (a denoise block isn't an ingest-then-reply AR turn) —
 /// `cmd_bench_diffusion_gemma` errors clearly on it rather than silently mis-measuring; this
@@ -71,7 +71,7 @@ pub fn dg_bench_run(
     // `prompt_ids` binding below for why this is templated, not raw-encoded.
     prompt_text: Option<&str>,
     cpu: bool,
-    // Phase D: the Metal DG session (macOS only — see the `one_rep!` dispatch below). `cpu` wins
+    // The Metal DG session (macOS only — see the `one_rep!` dispatch below). `cpu` wins
     // if both are set (matches `cmd_run`/`cmd_serve`'s precedence).
     metal: bool,
     ecfg: &Arc<Config>,
@@ -107,10 +107,10 @@ pub fn dg_bench_run(
     // does NOT pass). So the oracle's ~23-step convergence is measured on a rendered
     // `<start_of_turn>user ... <start_of_turn>model` turn, never on the bare sentence. Encoding the
     // bare sentence here (as this used to) fed our side a badly out-of-distribution prompt for an
-    // instruction-tuned model: entropy never settled — `INFR_PROF_DIFFUSION_TRACE=1` showed it oscillating
-    // (not monotonically falling) with acceptance stuck near 1/256 for dozens of steps — so infr
-    // rode the full step cap on EVERY block while the fork, decoding the SAME text but templated,
-    // converged normally. Render the identical single-user-turn template `cmd_run`/
+    // instruction-tuned model: entropy never settled — `INFR_PROF_DIFFUSION_TRACE=1` showed it
+    // oscillating (not monotonically falling) with acceptance stuck near 1/256 for dozens of steps
+    // — so infr rode the full step cap on EVERY block while the fork, decoding the SAME text but
+    // templated, converged normally. Render the identical single-user-turn template `cmd_run`/
     // `DiffusionGemmaChat` already use for a real chat reply, so both tools decode the model's
     // actual instruction-tuned input shape instead of two different prompts that merely share text.
     let prompt_ids = prompt_text
@@ -212,7 +212,7 @@ pub fn dg_bench_run(
         if cpu {
             one_rep!(model.diffusion_gemma_cpu_session(max_ctx));
         } else if metal {
-            // Phase D: Metal DG session, macOS only — the non-macOS build still compiles this
+            // Metal DG session, macOS only — the non-macOS build still compiles this
             // arm (errors clearly at runtime instead), matching every other INFR_METAL arm.
             #[cfg(target_os = "macos")]
             {
@@ -239,7 +239,7 @@ pub fn dg_bench_run(
     })
 }
 
-/// diffusion-gemma bench (Phase 4, `docs/models/diffusion-gemma.md`): llama-bench has no diffusion mode
+/// diffusion-gemma bench (`docs/models/diffusion-gemma.md`): llama-bench has no diffusion mode
 /// (no llama.cpp comparison possible via `llama-bench` — this is infr-only reporting; `infr
 /// compare`'s DG arm instead shells `llama-diffusion-cli` from the fork directly, see
 /// `ModelBench::llama_diffusion`), so this drives [`dg_bench_run`] and formats its result. See

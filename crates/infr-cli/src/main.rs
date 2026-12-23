@@ -37,15 +37,15 @@ use sampling_defaults::apply_model_sampling_defaults;
 ///
 /// The latch is [`infr_core::shutdown::request_shutdown`]: the first signal does nothing but a
 /// lock-free compare-exchange, and the engine's poll sites see it at their next submit boundary,
-/// drain the GPU work already in flight, unwind, and let the backend's `Drop` destroy the device.
-/// A second signal is the user saying they have given up waiting, and `infr-plat` honours it
+/// drain the GPU work already in flight, unwind, and let the backend's `Drop` destroy the device. A
+/// second signal is the user saying they have given up waiting, and `infr-plat` honours it
 /// immediately. Passing the latch in is what keeps `infr-plat` a leaf crate — see its docs for the
 /// async-signal-safety contract this function is relying on.
 ///
-/// Chosen over `tokio::signal` (which is in the tree via tokio's `full` feature) because three of
-/// the four subcommands — `run`, `bench`, `compare` — are plain synchronous code with no runtime to
-/// hang a signal future off, and `serve` builds its runtime only after the model is loaded (uploads
-/// = submits: a signal during LOAD must already be safe).
+/// Chosen over `tokio::signal` (which is in the tree via tokio's `full` feature) because most
+/// subcommands, `run`, `bench` and `compare` among them, are plain synchronous code with no runtime
+/// to hang a signal future off, and `serve` builds its runtime only after the model is loaded
+/// (uploads = submits: a signal during LOAD must already be safe).
 fn install_signal_handlers() {
     // SAFETY: `request_shutdown` is async-signal-safe: one compare-exchange on a lock-free atomic.
     // Its `debug_assert` cannot fire, since a handler passes the signal it was installed for, which
@@ -128,8 +128,8 @@ fn run() -> anyhow::Result<()> {
 
     let cli = Cli::parse();
 
-    // Packaging helpers (hidden): emit completions / man page and exit. The man page includes
-    // every subcommand and flag straight from the clap definitions, so it can't drift.
+    // Packaging helpers (hidden): emit completions / man page and exit. The man page is rendered
+    // from the root clap command: its flags and the list of subcommands, not theirs.
     if let Some(shell) = cli.completions {
         use clap::CommandFactory;
         shell.generate(&mut Cli::command());
@@ -149,8 +149,7 @@ fn run() -> anyhow::Result<()> {
     };
 
     // THE configuration, resolved exactly once: defaults < config file < `INFR_*` < flags/`--set`.
-    // It is a VALUE, threaded into the commands as an `Arc` — there is deliberately no global
-    // (R4).
+    // It is a VALUE, threaded into the commands as an `Arc` — there is deliberately no global.
     let overrides = ConfigOverrides {
         config_path: cli.config.clone(),
         sets: cli.set.clone(),
@@ -367,7 +366,7 @@ use std::path::{Path, PathBuf};
 /// "nobody said anything", and the difference decides whether the model's recommended sampling
 /// applies).
 ///
-/// Re-derives the three layers through their PURE halves (re-reading the config file, which is why
+/// Re-derives the layers through their PURE halves (re-reading the config file, which is why
 /// this is not on any hot path), so nothing is printed twice: `Config::load` already emitted the
 /// file's unknown-key warnings, the diagnostics announcement and any `--set`-shadowed-by-a-flag
 /// warning.

@@ -3,7 +3,7 @@
 use super::*;
 
 impl ModelBench {
-    /// infr's side of the DG compare arm (Phase 4/E): drives [`dg_bench_run`] — the SAME core
+    /// infr's side of the DG compare arm: drives [`dg_bench_run`] — the SAME core
     /// `cmd_bench_diffusion_gemma` uses — in-process, at a fixed `-n <n_gen>` decode with a
     /// minimal 1-token prompt and no extra depth (this arm measures decode throughput only, not
     /// a coding-agent-shaped prefill scenario). `cpu` follows `ngl == 0`, matching every other
@@ -69,11 +69,12 @@ impl ModelBench {
         format!("llama-diffusion-cli{}", std::env::consts::EXE_SUFFIX)
     }
 
-    /// Resolve `llama-diffusion-cli`'s binary path (Phase 4/E compare arm) — precedence, in order:
+    /// Resolve `llama-diffusion-cli`'s binary path (compare arm) — precedence, in order:
     ///   1. `INFR_LLAMA_DIFFUSION_CLI` env var (explicit override, e.g. a custom build location).
     ///   2. `llama-diffusion-cli` on `PATH` (a manual PATH walk — no extra `which` dependency for
     ///      one binary lookup).
-    ///   3. [`fork_diffusion_cli_path`](Self::fork_diffusion_cli_path) — the reference fork's build.
+    ///   3. [`fork_diffusion_cli_path`](Self::fork_diffusion_cli_path) — the reference fork's
+    ///      build.
     ///
     /// CAVEAT: mainline llama.cpp already ships a generic `llama-diffusion-cli` (LLaDA/Dream
     /// support), so tier 2 can resolve to a REAL binary that nonetheless doesn't know
@@ -110,11 +111,11 @@ impl ModelBench {
         Self::fork_diffusion_cli_path(cpu)
     }
 
-    /// Shell `llama-diffusion-cli` (see [`llama_diffusion_cli_path`](Self::llama_diffusion_cli_path)
-    /// for the resolution precedence) at a fixed `-n <n_gen>` decode and parse its own
-    /// throughput/in-step-parallel/step-count numbers straight out of combined stdout+stderr (this
-    /// binary has no `-o json` mode). `-ngl 999 -dev <dev>` for the GPU compare, `-ngl 0` for CPU —
-    /// mirrors [`Self::llama`]'s handling.
+    /// Shell `llama-diffusion-cli` (see
+    /// [`llama_diffusion_cli_path`](Self::llama_diffusion_cli_path) for the resolution precedence)
+    /// at a fixed `-n <n_gen>` decode and parse its own throughput/in-step-parallel/step-count
+    /// numbers straight out of combined stdout+stderr (this binary has no `-o json` mode). `-ngl
+    /// 999 -dev <dev>` for the GPU compare, `-ngl 0` for CPU — mirrors [`Self::llama`]'s handling.
     ///
     /// FALLBACK: if the resolved binary loads but rejects the model with "unknown model
     /// architecture" (the tier-2 PATH caveat documented on `llama_diffusion_cli_path` — a mainline
@@ -199,8 +200,8 @@ impl ModelBench {
     }
 }
 
-/// llama.cpp's `llama-diffusion-cli` (the fork's DG oracle, Phase 4/E) prints its summary as two
-/// plain-text lines (no `-o json` mode on this binary), e.g.:
+/// llama.cpp's `llama-diffusion-cli` (the fork's DG oracle) prints its summary as two plain-text
+/// lines (no `-o json` mode on this binary), e.g.:
 ///   `total time: 39559.95ms, time per step: 1582.40ms (25 steps over 1 blocks, entropy-bound)`
 ///   `throughput: 6.5 tok/s (256 tok in 39559.95ms), in-step parallel 162 tok/s (256-tok canvas x 25.0 steps/block)`
 /// `e2e_ts` ("throughput:") and `step_ts` ("in-step parallel ... tok/s") both come off the SECOND
@@ -252,12 +253,12 @@ pub(super) fn parse_llama_diffusion_cli_output(output: &str) -> Option<DgLlamaRe
     })
 }
 
-/// diffusion-gemma's fixed decode length for the compare arm (Phase 4/E) — mirrors the oracle
-/// invocation quoted in `docs/models/diffusion-gemma.md` (`-n 256`), so numbers seen here line up with
-/// numbers already captured there.
+/// diffusion-gemma's fixed decode length for the compare arm — mirrors the oracle invocation quoted
+/// in `docs/models/diffusion-gemma.md` (`-n 256`), so numbers seen here line up with numbers
+/// already captured there.
 const DG_N_GEN: usize = 256;
 
-/// diffusion-gemma's compare arm (Phase 4/E, `docs/models/diffusion-gemma.md`): shared by
+/// diffusion-gemma's compare arm (`docs/models/diffusion-gemma.md`): shared by
 /// `cmd_compare`/`cmd_compare_sweep` at the point their old hard bail on `arch=diffusion-gemma`
 /// used to sit (`ModelBench::new` no longer bails — see `is_dg`'s doc comment). Runs BOTH tools'
 /// DG decode once at a fixed `-n 256` and returns the raw measurements; callers format their own

@@ -111,8 +111,8 @@ pub fn cmd_run(
     // Stamped next to the mapping it guards; every generation below, one-shot or a chat turn, is
     // checked before and after.
     let watch = infr_llama::WeightWatch::open_model(&gguf)?;
-    // diffusion-gemma (block text-diffusion, Phase 3 — docs/models/diffusion-gemma.md): a cheap arch peek
-    // (no full SeamModel load) so the default token budget below and the ChatModel selection further
+    // diffusion-gemma (block text-diffusion, docs/models/diffusion-gemma.md): a cheap arch peek (no
+    // full SeamModel load) so the default token budget below and the ChatModel selection further
     // down can both branch on it. -n/max_new drives `blocks = ceil(n_predict / canvas_length)`
     // (256-token canvas) rather than autoregressive tokens, so the AR default of 2048 would run 8
     // whole blocks for a "Hi" reply; 1024 (4 blocks) is the same order of magnitude as a normal
@@ -122,7 +122,7 @@ pub fn cmd_run(
     // answers (lists/stories); override with `--max-new` / `sampling.max_new` / INFR_MAX_NEW.
     //
     // The knob has TWO defaults on this path — 2048 autoregressive, 1024 for diffusion-gemma — and
-    // `SamplingCfg::default()` can only carry one, so the fallback stays HERE (R5) and `specified`
+    // `SamplingCfg::default()` can only carry one, so the fallback stays HERE and `specified`
     // decides which side to take. That is exactly what the transitional env bridge used to encode
     // by publishing `INFR_MAX_NEW` only when a layer had named it.
     let max_new = if specified.is_path_set("sampling.max_new") {

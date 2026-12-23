@@ -1,6 +1,6 @@
-//! The pure half of `infr compare --standard` (plan 40): the shape cells, their canonical
-//! labels, the standard set's plan, number formatting, and the refusals a cell gets before any
-//! process starts. Nothing here runs a model or touches a file except [`load_1min`].
+//! The pure half of `infr compare --standard`: the shape cells, their canonical labels, the
+//! standard set's plan, number formatting, and the refusals a cell gets before any process starts.
+//! Nothing here runs a model or touches a file except [`load_1min`].
 
 use anyhow::Context;
 
@@ -147,7 +147,7 @@ const SHORT_BATCH: [usize; 4] = [2, 4, 8, 16];
 /// The tool-result sizes appended to a deep context.
 const TOOL_RESULT: [usize; 2] = [512, 4096];
 
-/// Plan 40's standard cells for the depths `depths` (`--ctx`), reply length `gen` (`--gen`) and
+/// The standard cells for the depths `depths` (`--ctx`), reply length `gen` (`--gen`) and
 /// full turns `turns` (`--turn`), in the order they run, each cell once:
 ///
 /// - shallow: [`SHALLOW_PP`], [`SHALLOW_TG`] and the [`SHORT_BATCH`] sizes, at depth 0;

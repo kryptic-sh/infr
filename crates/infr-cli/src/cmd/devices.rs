@@ -3,7 +3,7 @@
 use crate::*;
 
 /// `infr devices` — enumerate the Vulkan physical devices (index/name/type/VRAM), mark the default
-/// pick, and report external-memory extensions so the multi-GPU campaign can see the P2P surface,
+/// pick, and report external-memory extensions so that a multi-GPU setup can see its P2P surface,
 /// and each device's last-level cache figure as far as it is known without opening the device.
 pub fn cmd_devices(cfg: &Config) -> anyhow::Result<()> {
     let devs =

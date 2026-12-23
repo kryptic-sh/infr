@@ -24,15 +24,14 @@ fn parse_llama_cli_gen_rate(output: &str) -> Option<f64> {
 }
 
 impl ModelBench {
-    /// Whether this model's GGUF ships an MTP head (issue #33, phase 4) — gates the extra
-    /// `mtp`/`MTP DECODE` measurements in `cmd_compare`/`cmd_compare_sweep` so non-MTP models pay
-    /// nothing extra.
+    /// Whether this model's GGUF ships an MTP head — gates the extra `mtp`/`MTP DECODE`
+    /// measurements in `cmd_compare`/`cmd_compare_sweep` so non-MTP models pay nothing extra.
     pub(super) fn has_mtp_head(&self) -> bool {
         infr_llama::mtp::has_mtp_head(&self.gguf_path)
     }
 
     /// Run `infr bench` and read the `mtp_ts` field `bench_mtp_tg`'s JSON output adds for
-    /// MTP-capable models (issue #33, phase 4) — `args` should include `-n <N>` matching the
+    /// MTP-capable models — `args` should include `-n <N>` matching the
     /// baseline `infr` call this is compared against (the sweep's/compare's tg128 shape).
     pub(super) fn infr_mtp(&self, args: &[&str]) -> anyhow::Result<f64> {
         self.infr_json(args)?[0]["mtp_ts"]
@@ -49,10 +48,10 @@ impl ModelBench {
     /// regime) manufactured ~0.05-0.08 of phantom ratio gap in the sweep's mtp128 row.
     const MTP_PROMPT: &str = MTP_SENTENCE;
 
-    /// `llama-cli` sits alongside `llama-bench` in the same install (`/usr/sbin` on this box) —
-    /// derive its path from `--llama-bench` instead of adding a second CLI flag: replace the
-    /// binary name when `llama_bench` names it explicitly, else assume it's on `PATH` like the
-    /// `llama-bench` default is.
+    /// `llama-cli` sits alongside `llama-bench` in the same install; derive its path from
+    /// `--llama-bench` instead of adding a second CLI flag: replace the binary name when
+    /// `llama_bench` names it explicitly, else assume it's on `PATH` like the `llama-bench` default
+    /// is.
     pub(super) fn llama_cli_path(&self) -> PathBuf {
         let bench = Path::new(&self.llama_bench);
         match bench.file_name().and_then(|name| name.to_str()) {
@@ -63,10 +62,10 @@ impl ModelBench {
         }
     }
 
-    /// Shell `llama-cli` directly with MTP spec decode on (`llama-bench` has no spec-decode mode
-    /// at all — issue #33's phase 4 context) and parse the LAST `Generation: X t/s` line from its
-    /// combined stdout+stderr (robust to which stream a given llama.cpp build writes the perf
-    /// summary to). `-r` reps average, matching every other measurement this tool prints.
+    /// Shell `llama-cli` directly with MTP spec decode on (`llama-bench` has no spec-decode mode at
+    /// all) and parse the LAST `Generation: X t/s` line from its combined stdout+stderr (robust to
+    /// which stream a given llama.cpp build writes the perf summary to). `-r` reps average,
+    /// matching every other measurement this tool prints.
     pub(super) fn llama_cli_mtp(&self, n_gen: usize) -> Option<f64> {
         use std::process::Command;
         let cli = self.llama_cli_path();

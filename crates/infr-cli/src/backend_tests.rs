@@ -1,7 +1,7 @@
 use super::*;
 use crate::tests::{device_opts, resolve_cfg};
 
-// ── finding 1: unified backend decision (resolve_backend / selected_backend) ────────────────
+// ── unified backend decision (resolve_backend / selected_backend) ────────────────
 
 /// Build a `BackendEnv` from an `INFR_DEV` value, for pure decision tests (no process env).
 fn env(dev: Option<&str>) -> BackendEnv {

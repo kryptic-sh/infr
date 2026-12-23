@@ -25,7 +25,7 @@ fn arch_sampling(arch: &str) -> (f32, usize, f32) {
         // and names no top_k; the 21B-A3B MoE GGUF declares the same in `general.sampling.*`.
         ERNIE4_5 | ERNIE4_5_MOE => (0.8, 0, 0.8),
         // DeepSeek: neutral chat default. The family publishes no per-arch recommendation, so all
-        // four arch strings stay on the same neutral values rather than on invented ones; a file
+        // of its arch strings stay on the same neutral values rather than on invented ones; a file
         // that declares its own (`general.sampling.*`, or a `generation_config.json` sibling)
         // overrides them in `model_sampling_defaults`.
         DEEPSEEK | DEEPSEEK2 | DEEPSEEK32 | DEEPSEEK4 => (0.6, 20, 0.95),

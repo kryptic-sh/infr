@@ -10,7 +10,7 @@ const DG_VISUAL_ROWS: usize = 16;
 
 /// Default/fallback column cap per rendered line (item-truncated — see [`DiffusionVisual::cols`]),
 /// same conservative-width rationale as [`DG_VISUAL_ROWS`]. A parseable `$COLUMNS` narrower than
-/// this clamps `cols` down further (audit finding 2: without that clamp, a narrower real terminal
+/// this clamps `cols` down further (without that clamp, a narrower real terminal
 /// WRAPS a `DG_VISUAL_COLS`-wide line, so the region occupies more than `DG_VISUAL_ROWS` actual
 /// terminal rows and the fixed cursor-up math in `step`/`end` desyncs — frames smear into each
 /// other instead of overwriting cleanly).
@@ -19,11 +19,11 @@ const DG_VISUAL_COLS: usize = 120;
 /// `INFR_DIFFUSION_VISUAL` live denoise canvas view for `infr run` (diffusion-gemma only — see
 /// `docs/models/diffusion-gemma.md`, ports the UX idea of the oracle's `--diffusion-visual` without
 /// depending on it): per step, decode the block's CURRENT canvas fresh with a throwaway tokenizer
-/// ([`infr_llama::chat::OaiRenderer::decode_ids`] — cheap, ≤ canvas_len tokens, no GPU work), render accepted
-/// (committed) runs as normal text and not-yet-accepted (still renoising — this sampler has no
-/// literal mask token, see `crate::diffusion`'s module doc) runs as a dim `·` placeholder, and
-/// redraw a fixed-height region in place (cursor-up + erase, DEC synchronized-update framing) so
-/// the terminal never scrolls mid-block.
+/// ([`infr_llama::chat::OaiRenderer::decode_ids`] — cheap, ≤ canvas_len tokens, no GPU work),
+/// render accepted (committed) runs as normal text and not-yet-accepted (still renoising — this
+/// sampler has no literal mask token, see `crate::diffusion`'s module doc) runs as a dim `·`
+/// placeholder, and redraw a fixed-height region in place (cursor-up + erase, DEC
+/// synchronized-update framing) so the terminal never scrolls mid-block.
 ///
 /// The region is reserved LAZILY (the first `step` call after construction, or after the previous
 /// region was erased by `end`) and erased every time a block finishes (`run_chat_turn`'s
@@ -41,7 +41,7 @@ pub(super) struct DiffusionVisual {
     /// clear — `run_chat_turn` calls `end` unconditionally on every `on_piece` and once more as a
     /// post-turn safety net).
     active: bool,
-    /// Column cap for one rendered line, in DISPLAY ITEMS (audit finding 1: never raw chars/bytes
+    /// Column cap for one rendered line, in DISPLAY ITEMS (never raw chars/bytes
     /// of a pre-rendered ANSI string) — `min(DG_VISUAL_COLS, $COLUMNS - 1)` when `COLUMNS` parses
     /// to something usable, else `DG_VISUAL_COLS`. Best-effort: infr has no ioctl-based terminal
     /// size probe, and `$COLUMNS` is a shell-maintained convention, not guaranteed exported to a
@@ -56,7 +56,7 @@ impl DiffusionVisual {
     /// `mode` is `infr run --diffusion-visual`'s value. This is a CLI PRESENTATION knob, not a
     /// `Config` field: nothing below `main` can observe it, and it steers a terminal
     /// drawing routine rather than the forward. The `INFR_DIFFUSION_VISUAL` spelling survives as
-    /// clap's `env` fallback for the flag, so scripts that set it keep working (R2) and the value
+    /// clap's `env` fallback for the flag, so scripts that set it keep working and the value
     /// still enters through the flag layer, not a `std::env::var` in the middle of `cmd_run`.
     pub(super) fn new(gguf: &Path, mode: &str, cfg: &Arc<Config>) -> anyhow::Result<Option<Self>> {
         let force = mode == "force";
@@ -103,10 +103,10 @@ impl DiffusionVisual {
             self.begin();
         }
         // One flat (display_char, is_dim) sequence: accepted runs decode to real text, sanitized
-        // per audit finding 3 (`\r` dropped — never jumps the cursor mid-line; `\t` -> a single
+        // (`\r` dropped — never jumps the cursor mid-line; `\t` -> a single
         // space, never a literal tab); not-yet-accepted runs render as a dim `·` placeholder.
         // Kept as tagged chars, NOT pre-rendered ANSI text, so the truncation/line-splitting below
-        // always operates on DISPLAY items and never raw escape bytes (audit finding 1).
+        // always operates on DISPLAY items and never raw escape bytes.
         let mut items: Vec<(char, bool)> = Vec::new();
         let mut i = 0;
         while i < view.canvas.len() {
@@ -135,10 +135,10 @@ impl DiffusionVisual {
             }
         }
 
-        // Split into display lines on '\n' only (audit finding 3's other half — a literal '\n' in
-        // decoded text is the sole line-break signal), each capped at `self.cols` ITEMS (audit
-        // findings 1/2), then rendered with dim runs balanced one `\x1b[2m`/`\x1b[0m` pair at a
-        // time (`render_dim_line`) — never a bare escape fragment, never a leaked dim mode.
+        // Split into display lines on '\n' only (a literal '\n' in decoded text is the sole
+        // line-break signal), each capped at `self.cols` ITEMS, then rendered with dim runs
+        // balanced one `\x1b[2m`/`\x1b[0m` pair at a time (`render_dim_line`) — never a bare escape
+        // fragment, never a leaked dim mode.
         let mut lines: Vec<Vec<(char, bool)>> = vec![Vec::new()];
         for &(c, dim) in &items {
             if c == '\n' {
@@ -202,7 +202,8 @@ impl DiffusionVisual {
         }
         frame.push_str("\r\x1b[J\x1b[?25h"); // erase from cursor to end of screen, show cursor
                                              // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and takes no
-                                             // lock (see `infr_plat::signal::install_handlers`); `tracing` allocates and locks.
+                                             // lock (see `infr_plat::signal::install_handlers`);
+                                             // `tracing` allocates and locks.
         print!("{frame}");
         std::io::stdout().flush().ok();
         self.prev_rows = 0;
@@ -211,12 +212,12 @@ impl DiffusionVisual {
 }
 
 /// Render one line's `(display_char, is_dim)` items, wrapping each maximal DIM RUN in exactly one
-/// `\x1b[2m`/`\x1b[0m` pair — the fix for audit finding 1: the old code truncated a pre-rendered
-/// `"\x1b[2m·\x1b[0m"` string by raw `char` count, which could cut an escape sequence in half
-/// (printing a literal `[2m` fragment) and/or drop the trailing reset, leaking dim mode into
-/// whatever printed next. Operating on tagged items instead of ANSI bytes makes that class of bug
-/// unrepresentable: every emitted `\x1b[2m` here is always paired with an `\x1b[0m` on the same
-/// line, and truncation (by the caller, before this runs) only ever drops whole items.
+/// `\x1b[2m`/`\x1b[0m` pair. Cutting a pre-rendered `"\x1b[2m·\x1b[0m"` string by raw `char` count
+/// could split an escape sequence (printing a literal `[2m` fragment) or drop the trailing reset,
+/// leaking dim mode into whatever printed next. Operating on tagged items instead of ANSI bytes
+/// makes that class of bug unrepresentable: every emitted `\x1b[2m` here is paired with an
+/// `\x1b[0m` on the same line, and truncation (by the caller, before this runs) only ever drops
+/// whole items.
 fn render_dim_line(items: &[(char, bool)]) -> String {
     let mut out = String::new();
     let mut i = 0;

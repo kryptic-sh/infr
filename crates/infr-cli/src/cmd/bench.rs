@@ -86,7 +86,7 @@ pub fn cmd_bench(
     // Stamped before the model loads and checked before any arm reports, so the timed window is
     // covered end to end. Each sub-bench arm below stamps its own for the same reason.
     let watch = infr_llama::WeightWatch::open_model(&gguf)?;
-    // diffusion-gemma (Phase 4/D, docs/models/diffusion-gemma.md): llama-bench has no diffusion mode, so
+    // diffusion-gemma (docs/models/diffusion-gemma.md): llama-bench has no diffusion mode, so
     // `infr bench` measures infr's OWN decode shape (block prefill + canvas denoise, see
     // `cmd_bench_diffusion_gemma`'s doc) instead of routing through the AR pp/tg arms below.
     if infr_llama::diffusion::is_diffusion_gemma(&gguf) {
@@ -163,13 +163,12 @@ pub fn cmd_bench(
     } else {
         format!("pp{n_prompt}")
     };
-    // MTP arm (issue #33, phase 4 — perf-bottleneck visibility): a model that ships an MTP head
-    // gets its self-speculative decode measured ADDITIONALLY alongside the baseline tg above (not
-    // instead — `36 t/s vs 100 t/s baseline` is the whole point of this pass being visible in one
-    // run). Only when there's a decode length to measure (`-n > 0`) and no `--pg` (that's a
-    // combined ingest+reply shape the MTP arm doesn't have an equivalent for). Models without a
-    // head take the exact path above unchanged — `mtp` stays `None`, `print_bench_avg_mtp` falls
-    // straight through to the pre-existing `print_bench_avg` line.
+    // MTP arm: a model that ships an MTP head gets its self-speculative decode measured
+    // ADDITIONALLY alongside the baseline tg above (not instead: seeing the two side by side in one
+    // run is the point). Only when there's a decode length to measure (`-n > 0`) and no `--pg`
+    // (that's a combined ingest+reply shape the MTP arm doesn't have an equivalent for). Models
+    // without a head take the exact path above unchanged — `mtp` stays `None`,
+    // `print_bench_avg_mtp` falls straight through to the pre-existing `print_bench_avg` line.
     let mtp = if infr_llama::mtp::mtp_enabled()
         && pg.is_none()
         && n_gen > 0
@@ -216,15 +215,15 @@ pub const MTP_SENTENCE: &str = "The quick brown fox jumps over the lazy dog. ";
 /// result line, and a diffusion-gemma bench ([`dg_bench_run`]).
 const SENTENCE_WORKLOAD: &str = "sentence";
 
-/// The MTP-spec-decode measurement `infr bench` reports alongside the baseline tg rate (issue #33,
-/// phase 4) — for models whose GGUF ships an MTP head. Runs
-/// [`infr_llama::mtp::generate_mtp_spec_vulkan_timed`] on a synthetic text prompt sized to match
-/// `-p`/`-d` (the same "repeat a fixed sentence to ~N tokens" convention `dg_bench_run` follows —
-/// the MTP driver takes a rendered PROMPT, not raw token ids, unlike `bench_vulkan`'s dummy-id
-/// arm), once per rep (no persistent MTP session yet — `docs/models/mtp.md`'s "No cross-turn reuse"
-/// limit: `generate_mtp_spec_vulkan`'s per-call fresh trunk+head — so each rep re-pays the full weight
-/// upload; keep `-r` small for this arm), and aggregates the per-cycle draft/verify/catchup wall
-/// time into phase shares + the accept rate (alpha) via [`infr_llama::mtp::MtpTiming`].
+/// The MTP-spec-decode measurement `infr bench` reports alongside the baseline tg rate — for models
+/// whose GGUF ships an MTP head. Runs [`infr_llama::mtp::generate_mtp_spec_vulkan_timed`] on a
+/// synthetic text prompt sized to match `-p`/`-d` (the same "repeat a fixed sentence to ~N tokens"
+/// convention `dg_bench_run` follows — the MTP driver takes a rendered PROMPT, not raw token ids,
+/// unlike `bench_vulkan`'s dummy-id arm), once per rep (no persistent MTP session yet —
+/// `docs/models/mtp.md`'s "No cross-turn reuse" limit: `generate_mtp_spec_vulkan`'s per-call fresh
+/// trunk+head — so each rep re-pays the full weight upload; keep `-r` small for this arm), and
+/// aggregates the per-cycle draft/verify/catchup wall time into phase shares + the accept rate
+/// (alpha) via [`infr_llama::mtp::MtpTiming`].
 fn bench_mtp_tg(
     model: &infr_llama::SeamModel,
     n_prompt: usize,
@@ -411,10 +410,10 @@ fn cmd_bench_metal(
         } else {
             format!("pp{n_prompt}")
         };
-        // MTP arm (issue #33/#39): twin of the Vulkan path's arm — a model shipping an MTP head
-        // gets its self-speculative Metal decode (accept rate + phase split) measured alongside the
-        // baseline tg above. `bench_mtp_tg` reads the resolved backend (Metal here, via INFR_DEV) to
-        // route onto the Metal timed driver. Models without a head keep `mtp = None` → byte-identical.
+        // MTP arm: twin of the Vulkan path's arm — a model shipping an MTP head gets its
+        // self-speculative Metal decode (accept rate + phase split) measured alongside the baseline
+        // tg above. `bench_mtp_tg` reads the resolved backend (Metal here, via INFR_DEV) to route
+        // onto the Metal timed driver. Models without a head keep `mtp = None` → byte-identical.
         let mtp = if infr_llama::mtp::mtp_enabled()
             && pg.is_none()
             && n_gen > 0

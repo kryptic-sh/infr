@@ -45,7 +45,7 @@ pub struct Cli {
     pub(super) man: bool,
 }
 
-/// Shells `--completions` can generate for: clap_complete's five core shells plus nushell
+/// Shells `--completions` can generate for: clap_complete's own shells plus nushell
 /// (separate generator crate). Mirrors gpur's packaging-helper flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum CompletionShell {

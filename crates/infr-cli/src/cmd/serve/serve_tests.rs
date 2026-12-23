@@ -144,7 +144,7 @@ fn gen_stats(
     }
 }
 
-/// B82: a reply the engine cut short because the context filled up is `length`, even though
+/// A reply the engine cut short because the context filled up is `length`, even though
 /// it generated fewer tokens than the request's budget. EOS before the budget is still `stop`,
 /// and a stop sequence wins over both.
 #[test]
@@ -174,7 +174,7 @@ fn a_reply_cut_by_the_context_finishes_as_length() {
     assert_eq!(finish_reason(false, &eos_at_budget, 2048), Finish::Stop);
 }
 
-/// B83: `prompt_tokens` is the whole prompt — the prefilled suffix plus the cached prefix — and
+/// `prompt_tokens` is the whole prompt — the prefilled suffix plus the cached prefix — and
 /// the cached part is reported on its own.
 #[test]
 fn the_outcome_counts_the_whole_prompt() {
@@ -185,7 +185,7 @@ fn the_outcome_counts_the_whole_prompt() {
     );
 }
 
-/// B86: the engine's context overflow reaches the server as its typed error (which it answers
+/// The engine's context overflow reaches the server as its typed error (which it answers
 /// `400 context_length_exceeded`), also through added context; any other error is left alone.
 #[test]
 fn a_context_overflow_becomes_the_servers_typed_error() {
@@ -266,7 +266,7 @@ impl infr_llama::chat::ChatModel for PanicOnceChat {
     }
 }
 
-/// B84: one panicking generation must not take every later request down with it. The next
+/// One panicking generation must not take every later request down with it. The next
 /// lock recovers the model, drops its KV session once, and generation works again.
 #[test]
 fn a_panicked_generation_does_not_poison_the_served_model() {

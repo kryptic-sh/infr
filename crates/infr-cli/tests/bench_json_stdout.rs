@@ -1,6 +1,5 @@
-//! End-to-end subprocess check for `B-BENCH-JSON-STDOUT-TEST`: `infr bench --json` must write
-//! pure, parseable JSON to `stdout` with no leaked banners, progress lines, or diagnostics
-//! (everything else belongs on `stderr`).
+//! End-to-end subprocess check: `infr bench --json` must write pure, parseable JSON to `stdout`
+//! with no leaked banners, progress lines, or diagnostics (everything else belongs on `stderr`).
 
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 use std::path::{Path, PathBuf};

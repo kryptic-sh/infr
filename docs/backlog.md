@@ -9333,14 +9333,13 @@ completions plus man page tarball. What is open:
 
 - **The man page is incomplete.** `infr --man` renders `clap_mangen::Man` on the
   root command only, so v0.9.1's `infr.1` lists `infr-run(1)`, `infr-serve(1)`
-  and the rest without their flags, and those pages do not exist. The comment
-  above it in `crates/infr-cli/src/main.rs` ("The man page includes every
-  subcommand and flag") is wrong. Decided (owner, relayed by the dotfiles
-  session, 2026-12-22): one page per subcommand. Add `--man-dir <DIR>`, which
-  writes `infr.1` and `infr-<sub>[-<sub>].1` for every visible subcommand
-  through `clap_mangen::generate_to`; `--man` keeps printing the root page.
-  Tests: a subcommand's flag (`--max-new`) is in `infr-run.1`, and every page
-  `infr.1` refers to exists. windows-9060xt has this slice.
+  and the rest without their flags, and those pages do not exist. Decided
+  (owner, relayed by the dotfiles session, 2026-12-22): one page per subcommand.
+  Add `--man-dir <DIR>`, which writes `infr.1` and `infr-<sub>[-<sub>].1` for
+  every visible subcommand through `clap_mangen::generate_to`; `--man` keeps
+  printing the root page. Tests: a subcommand's flag (`--max-new`) is in
+  `infr-run.1`, and every page `infr.1` refers to exists. windows-9060xt has
+  this slice.
 - **Install every page**, once `--man-dir` exists. `kryptic-sh/actions` v0.9.0
   (`501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79`) does it: `man = "dir"` in
   `[package.metadata.kryptic]` runs `infr --man-dir <DIR>` and installs every

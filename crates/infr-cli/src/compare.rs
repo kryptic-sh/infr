@@ -56,15 +56,15 @@ const BENCH_STDERR_LINES: usize = 5;
 struct ModelBench {
     exe: PathBuf,
     model: String,
-    /// The resolved local GGUF path — `llama-cli`'s MTP arm (issue #33, phase 4) shells the
-    /// binary directly (no `llama-bench` JSON plumbing for spec decode: `llama-bench` doesn't run
-    /// spec at all), so it needs a real `-m <path>` regardless of whether `model` was an `-hf` ref.
+    /// The resolved local GGUF path — `llama-cli`'s MTP arm shells the binary directly (no
+    /// `llama-bench` JSON plumbing for spec decode: `llama-bench` doesn't run spec at all), so it
+    /// needs a real `-m <path>` regardless of whether `model` was an `-hf` ref.
     gguf_path: PathBuf,
     /// Sidecar tokenizer.json beside the GGUF, if any — DG's compare arm (`dg_infr`) loads the
     /// model in-process (`dg_bench_run`) rather than shelling out, so it needs this the same way
     /// `cmd_bench`/`cmd_run` do (see `resolve`'s doc comment).
     tok_path: Option<PathBuf>,
-    /// arch=diffusion-gemma (Phase 4/E, `docs/models/diffusion-gemma.md`): gates the DG rows in
+    /// arch=diffusion-gemma (`docs/models/diffusion-gemma.md`): gates the DG rows in
     /// `cmd_compare`/`cmd_compare_sweep` — no upstream-merged `llama-bench` support exists for
     /// this arch, so it takes a completely different pair of measurement paths (`dg_infr` +
     /// `llama_diffusion`) instead of the standard `infr`/`llama` pp/tg arms.
@@ -108,7 +108,7 @@ impl ModelBench {
         // gets the matching `-hf`/`--hf-file` (or `-m` for a local path). Pull once up front so
         // `--offline` holds.
         let (resolved, tok_path) = resolve(model, &cfg)?;
-        // diffusion-gemma (Phase 4/E, docs/models/diffusion-gemma.md): the arch's PR isn't merged into
+        // diffusion-gemma (docs/models/diffusion-gemma.md): the arch's PR isn't merged into
         // mainline llama.cpp, so `llama-bench` can't run it — but the reference fork at
         // `~/Projects/mxaddict/llama.cpp-dg` builds `llama-diffusion-cli`, which IS a usable
         // oracle (see `ModelBench::llama_diffusion`/`llama_diffusion_cli_path`). `is_dg` routes
@@ -294,9 +294,9 @@ fn print_compare_row(label: String, i: anyhow::Result<f64>, l: Option<f64>) {
     println!("{label:<17} | {is:>10} | {ls:>10} | {ratio:>8}");
 }
 
-/// Compare infr vs llama.cpp on coding-agent-shaped workloads. Shells out to `infr bench` (this same
-/// binary) and `llama-bench` with matching flags, so both run the SAME model + GPU under one driver.
-/// Scenarios (the target workload — see memory infr-optimization-priority):
+/// Compare infr vs llama.cpp on coding-agent-shaped workloads. Shells out to `infr bench` (this
+/// same binary) and `llama-bench` with matching flags, so both run the SAME model + GPU under one
+/// driver. Scenarios (the target workload, a coding agent):
 ///   • CONTEXT LOAD — cold prefill of a repo/file dump (pp at each ctx size)
 ///   • REPLY @depth — decode a `gen`-token reply with a session already in context (tg @ depth)
 ///   • SESSION TURN — ingest P then generate G at session depth (pg, the realistic per-turn unit)
@@ -359,7 +359,7 @@ pub fn cmd_compare(
         println!("{:-<18}+{:-<12}+{:-<12}+{:-<10}", "", "", "", "");
     };
 
-    // diffusion-gemma (Phase 4/E): entirely different measurement shape (no upstream llama-bench
+    // diffusion-gemma: entirely different measurement shape (no upstream llama-bench
     // support for this arch — see `ModelBench::is_dg`'s doc comment), so it skips every AR
     // scenario below (CONTEXT LOAD / REPLY @depth / MTP / SHORT TURN / TURN all assume a
     // prefill-then-decode AR turn shape DG doesn't have) and returns after its own two rows.
@@ -407,12 +407,9 @@ pub fn cmd_compare(
         );
     }
 
-    // MTP DECODE (issue #33, phase 4 — perf-bottleneck visibility for the self-speculative decode
-    // path, currently NET NEGATIVE at 36 t/s vs a ~100 t/s baseline): four numbers — infr/llama at
-    // baseline tg, infr/llama with MTP on — plus each tool's own mtp/base speedup, so the gap AND
-    // its shape (is infr's speculation slower to begin with, or is its baseline just slower) are
-    // both visible in one section. Absent entirely when MTP is disabled
-    // (`infr_llama::mtp::mtp_enabled()`) or for a GGUF with no `nextn.*` head.
+    // MTP DECODE: the self-speculative decode path against llama.cpp's. It prints infr/llama at
+    // baseline tg and with MTP on, plus each tool's own mtp/base speedup, so a gap shows whether
+    // infr's speculation or its baseline is the slower one.
     if should_compare_mtp(mb.has_mtp_head()) {
         hdr("MTP DECODE"); // self-speculative decode: baseline tg vs MTP-spec tg, both tools
         const N: usize = 128;
@@ -422,7 +419,8 @@ pub fn cmd_compare(
         let llama_base = llama_b(0, N, &["-p", "0", "-n", &ns]);
         let llama_mtp = mb.llama_cli_mtp(N);
         // Each tool's own speedup (mtp/base) — NOT an infr-vs-llama ratio, so computed here rather
-        // than through `row`'s ratio column (which is always infr/llama at one shape).
+        // than through `print_compare_row`'s ratio column (which is always infr/llama at one
+        // shape).
         let infr_speedup = match (infr_base.as_ref(), infr_mtp.as_ref()) {
             (Ok(&b), Ok(&m)) if b > 0.0 => Some(m / b),
             _ => None,

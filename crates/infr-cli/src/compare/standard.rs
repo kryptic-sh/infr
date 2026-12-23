@@ -1,4 +1,4 @@
-//! `infr compare --standard`: plan 40's benchmark set, run on both tools in ABBA order, printed
+//! `infr compare --standard`: the standard benchmark set, run on both tools in ABBA order, printed
 //! as a `Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama` table and, with `--json`,
 //! as one JSON object. A device page's table adds a final `Run` column keyed to its `Runs` list
 //! (`docs/perf/README.md`), which is filled in when the output is pasted.
@@ -559,7 +559,7 @@ fn run_model(
     run
 }
 
-/// `infr compare --standard <models...>`: plan 40's set on every model, both tools alternating
+/// `infr compare --standard <models...>`: the standard set on every model, both tools alternating
 /// in ABBA order, one markdown row per cell as it finishes (or one JSON object at the end).
 pub fn cmd_compare_standard(
     models: &[String],

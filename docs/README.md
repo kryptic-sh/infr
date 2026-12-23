@@ -27,7 +27,8 @@ one), `backends/` (the Metal and integrated-GPU pages), `perf/` (measurements,
 benchmarking and the per-device pages), `internals/` (machinery shared across
 backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
 (phases still to build) and, at the top level, `setup.md`, `architecture.md`,
-`config.md`, `kernel-tuning.md` and `server.md` (user-facing reference).
+`config.md`, `kernel-tuning.md`, `server.md` (user-facing reference) and
+`sponsoring.md`.
 
 ## Getting started
 
@@ -118,3 +119,8 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
   grouped by track, in build order within each.
 - [backlog.md](backlog.md): open work only: what was raised and not done, with
   the reason, plus decisions waiting on the owner.
+
+## Sponsoring
+
+- [sponsoring.md](sponsoring.md): the hardware the project lacks, what each
+  piece unblocks, and how to sponsor.

@@ -341,6 +341,16 @@ The full index is [`docs/README.md`](docs/README.md). By area:
   activations, math, the platform seam).
 - **Plans and backlog:** [`docs/plan/`](docs/plan/00-index.md) and
   [`docs/backlog.md`](docs/backlog.md).
+- **Sponsoring:** [`docs/sponsoring.md`](docs/sponsoring.md) (the hardware the
+  project lacks).
+
+## Sponsoring
+
+Two things are blocked on hardware the project lacks: Metal performance work
+needs a Mac, and NVIDIA kernel tuning needs a card with more than the 2 GB of
+the one here. [`docs/sponsoring.md`](docs/sponsoring.md) says what each piece
+unblocks; you can help through
+[GitHub Sponsors](https://github.com/sponsors/mxaddict).
 
 ## Acknowledgments
 

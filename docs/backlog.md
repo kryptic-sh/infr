@@ -14499,18 +14499,6 @@ of copies; it is a pure move, to land apart from any behaviour change.
 crate still say `gemm::`. Renaming them and dropping the alias has to change
 `precision_tests.rs` too, which scans the sources for the text `crate::gemm::`.
 
-### B-METAL-KERNEL-PREFIXES — the check that every Metal kernel exists skips some families (2026-12-23)
-
-**Tag:** metal · tests
-
-`KERNEL_PREFIXES` in `infr-metal`'s `tests/kernel_names.rs` lists the name
-prefixes the check collects from the executor. No prefix matches the kernels
-starting with `lightning_`, `topk_`, `compress_`, `gather_`, `advance_`,
-`attnsplit`, `hyper_`, `gated_rmsnorm`, `hadamard`, `layernorm`, `mul_vec` or
-`softmax_wide`, so a misspelt one is found only when the op runs. Add them, or
-collect names without a list, and show that a misspelt name of each goes red.
-CI's macOS job runs the test.
-
 ### B-MMV-HOST-REF-METRIC — `mmv_mw_q2k_q3k_match_host_reference` fails on a cancelling sum (2026-12-23)
 
 **Tag:** vulkan · tests · **Kind:** decided (owner, 2026-12-23), not done

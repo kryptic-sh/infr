@@ -43,7 +43,7 @@ const OUTPUT_CRATES: &[&str] = &["infr-cli"];
 /// crate-relative — never a whole crate.
 const REPORT_FILES: &[&str] = &[
     // The `profile` feature / `INFR_PROF_OPS` exit report. Runs from a C `atexit` hook.
-    "infr-prof-rt/src/lib.rs",
+    "infr-prof-rt/src/report.rs",
     // `OpProf::flush`'s per-op table, which feeds the report above.
     "infr-core/src/prof.rs",
     // infr-metal's `prof.stages` table and its pipeline-cache summary line.

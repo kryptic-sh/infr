@@ -535,6 +535,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr serve` accepts a whole-number float (`5.0`) for `top_k`, `seed`,
   `max_tokens` and `max_completion_tokens`**, on both generation routes, as it
   did for `n`. It answered `400`.
+- **`infr tune check`, and the diffusion-gemma arm of `infr compare`, did not
+  notice a model file that changed while it was loaded,** so a verdict or a
+  figure could come from bytes that no longer matched the file. Both report an
+  error now.
 - **Some errors of `infr` were reported without their cause:** a failed turn in
   the `infr run` REPL and a model that did not resolve in `infr compare --sweep`
   now print it.

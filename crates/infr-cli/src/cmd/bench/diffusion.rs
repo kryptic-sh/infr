@@ -77,6 +77,9 @@ pub fn dg_bench_run(
     ecfg: &Arc<Config>,
 ) -> anyhow::Result<DgBenchResult> {
     use infr_llama::diffusion::{diffusion_generate, EbConfig};
+    // Stamped before the model loads and checked before any figure is returned, so both callers
+    // report only what was measured against an unchanged file.
+    let watch = infr_llama::WeightWatch::open_model(gguf)?;
     let model = infr_llama::SeamModel::load_with(gguf, tok, ecfg.clone())?;
     let cfg = model.config();
     let canvas_len = cfg.canvas_length.max(1);
@@ -225,6 +228,7 @@ pub fn dg_bench_run(
         }
     }
 
+    watch.check()?;
     let avg = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
     Ok(DgBenchResult {
         pp_ts: avg(&pps),
@@ -264,13 +268,9 @@ pub(super) fn cmd_bench_diffusion_gemma(
              AR turn); use separate -p/-n instead — `infr bench <model> -p P -n N`"
         );
     }
-    let watch = infr_llama::WeightWatch::open_model(gguf)?;
     let r = dg_bench_run(
         gguf, tok, n_prompt, n_gen, depth, reps, None, cpu, metal, cfg,
     )?;
-    // Numbers measured against a mapping whose file moved under it are not numbers. Checked
-    // before REPORTING rather than before running, so the whole timed window is covered.
-    watch.check()?;
     let tag = if cpu {
         " [cpu]"
     } else if metal {

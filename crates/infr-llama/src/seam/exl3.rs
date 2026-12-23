@@ -416,7 +416,8 @@ mod tests {
             assert!(
                 why.contains("blk.0.ffn_down.weight")
                     && why.contains("[256, 128]")
-                    && why.contains("[192, 128]"),
+                    && why.contains("[192, 128]")
+                    && why.contains("CPU backend"),
                 "{why}"
             );
             let exact = [("blk.0.attn_q.weight", [128, 128], Ok([128, 128]))].into_iter();
@@ -449,7 +450,7 @@ mod tests {
             let why = refuse_unrotated(Exl3Weights::Native, [bad].into_iter())
                 .expect_err("an unrotated weight must be refused")
                 .to_string();
-            assert!(why.contains(bad), "{why}");
+            assert!(why.contains(bad) && why.contains("exl3.native"), "{why}");
             assert!(refuse_unrotated(Exl3Weights::DenseF16, [bad].into_iter()).is_ok());
         }
         assert!(takes_trellis(Exl3Weights::Native, "blk.0.attn_q.weight"));

@@ -14570,24 +14570,90 @@ a forward, and the CPU session never runs that graph, so `check_forwards_run`
 would refuse the run ("GPU n, emulated 0"). **To do:** leave the sampler graph
 out of the forward count, as the VRAM log does, then add the case.
 
-### B-MRV-ROW0-XE1 — the 8-row Q4_K verify kernel rounds row 0 differently from decode on the Xe1 (2026-12-24)
+### B-MRV-ROW0-XE1 — on the Xe1 the 8-row Q4_K verify kernel is compiled at another subgroup width than decode (2026-12-24)
 
-**Tag:** vulkan · accuracy · intel
+**Tag:** vulkan · accuracy · intel · **Waits for:** the refactor on `main`, then
+a check on the four AMD devices
 
 `packed_metadata_matches_scalar_exact` (`tests/mmv_q4k_meta.rs`) fails on the
-Xe1 (ANV) and passes on the MX550, in its leg with `mmv_o4` off and `mmv_m4` on:
-row 0 of a run of 5 or 8 rows (`native_mmv_mrow_q4k`) differs in the last bit of
-some outputs from the same row in a run of up to 4 (`_m4`). The test stops at
-the first width; with the assert replaced by a print, all of 2048, 2560, 2816,
-6144 and 11008 differed, and 256 and 1536 did not.
+Xe1 (ANV): with `mmv_o4` off and `mmv_m4` on, row 0 of 5 or 8 rows
+(`native_mmv_mrow_q4k`) differs in the last bit from the same row in a run of up
+to 4 (`_m4`). The MX550 passes.
 
-An integrated GPU takes the four-output build by default and passes. A discrete
-one runs these two kernels by default from width 2048 up (`o4_max_in_f`), so an
-Arc card on ANV may have the mismatch in its default path. Untested.
+- **Cause:** `linear_mmv_mrow_rows_at` and `linear_mmv_mrow_fuseq_at` build
+  their pipelines with `be.kernel`, so the driver picks the width. ANV fails to
+  allocate registers for the 8-row build at SIMD16 and compiles it at SIMD8,
+  while `_m4` stays at SIMD16; the partial sums are added in another order.
+- **Shown by:** `INTEL_DEBUG=cs`, and the test passing with both call sites on
+  `kernel_sg(.., self.sgp())`.
+- **Fix to make:** that pin for the builds of up to 8 rows. The test exempts
+  more rows, and on the Xe1 the pin makes `_m16` 20 to 29% slower.
+- **Cost at up to 8 rows** (Q4_K, 1536 and 2048 wide, 1024 outputs, two runs
+  under `gatr perf`): Xe1 8-row two-output build -3% to +18% time, all others
+  level; MX550 level. An integrated GPU does not take that build by default.
+- **Unchecked:** the 8-row builds of the other formats, the fused-quant call
+  site, AMD (where the pin may change the width, and so the sums that
+  `int8_mmv_reproduces_its_order_bit_for_bit` measures), and an Arc card, which
+  takes the two-output builds by default from 2048 wide.
 
-**To do:** run the test on an Arc card; find what ANV evaluates in another order
-between the two builds. The exact bits are the test's claim, because verify must
-pick the token decode would: don't loosen it.
+The exact bits are the test's claim, because verify must pick the token decode
+would: don't loosen it.
+
+### B-UNPINNED-SUBGROUP-WIDTH — kernels that add across lanes at a width the driver picks (2026-12-24)
+
+**Tag:** vulkan · accuracy
+
+A pipeline built with `be.kernel` names no subgroup width. A driver may then
+compile two builds of one shader at different widths, as ANV does in
+`B-MRV-ROW0-XE1`, and a floating-point `subgroupAdd` rounds differently. Read
+from every `be.kernel` call in `recorder/` and the shaders' subgroup built-ins;
+nothing was run.
+
+- **Matters, two builds must agree bit for bit:** `native_mmv_mrow.comp`, called
+  from `linear_mmv_mrow_rows_at` and `linear_mmv_mrow_fuseq_at`. Its header
+  promises the "same subgroupAdd width", and `mmv_row1_bit_identical` and
+  `mmv_q4k_meta` test the bits. The first compares 1 row with 3, so it never
+  reaches the 8-row builds.
+- **Last bits can move between drivers, no promise found between builds:**
+  `native_gemv_mrow.comp` (`linear_native_mrow_at`; one build per format, and
+  decode uses another kernel), `native_gemv_id.comp` and
+  `native_gemv_id_multi.comp` (`linear_native_id_at`,
+  `linear_native_id_multi_at` and their `_paged` twins, which are separate
+  builds), `native_gemv_rm_v2.comp` (`linear_native_rm_v2_at` and
+  `linear_add_native_at`, opt-in), `native_gemv_bf16.comp` and
+  `native_gemv_bf16_anyk.comp` (`linear_native_at`, `linear_bf16_at`).
+- **Cannot matter:** `moe_topk.comp` takes only a minimum and a maximum. The
+  scalar `mla` builds and every other unpinned kernel use no subgroup
+  arithmetic.
+
+**To do:** pin the first group (above); compare all its row counts and formats
+in `mmv_row1_bit_identical`; decide whether a paged expert build must match its
+resident one bit for bit; and add a host test that fails when a shader with a
+floating-point `subgroupAdd` is built without a width and is not on a list with
+its reason.
+
+### B-XE1-MROW-TWO-OUTPUTS — on the Xe1 the four-output int8 GEMV is slower than the two-output one (2026-12-24)
+
+**Tag:** vulkan · perf · intel · **Waits for:** the speed round
+
+`mmv_mrow.o4_all_widths` is on by default on an integrated GPU, from
+measurements on the Raphael iGPU. On the Xe1 (Mesa ANV 26.3.1) the four-output
+layout is the slower one at every row count run. Q4_K, kernel level,
+prequantized activations, 1024 outputs, median of 6 alternated samples under
+`gatr perf`:
+
+| Rows | 1536 wide, four / two outputs | 2048 wide, four / two outputs |
+| ---- | ----------------------------- | ----------------------------- |
+| 1    | 433 / 352 us                  | 498 / 378 us                  |
+| 2    | 516 / 393 us                  | 601 / 471 us                  |
+| 4    | 663 / 494 us                  | 785 / 521 us                  |
+| 8    | 959 / 619 us                  | 999 / 669 us                  |
+
+Single-row Q4_K decode takes `gemv.kq_warp` there, so a gain is expected only in
+short turns of 2 to 8 rows. **To do:** the same for the other formats, a
+model-level A/B (`o4_all_widths=false` with `o4_max_in_f=0`), then the tolerance
+rows, since the layout changes the order of the sums
+(`docs/plan/41-gpu-order-emulation.md`). Only then a device row.
 
 ### B-IQ1-GEMV-SLOW-MX550 — the Iq1S and Iq1M expert kernels are over the real-dims test's time limit on the MX550 (2026-12-24)
 

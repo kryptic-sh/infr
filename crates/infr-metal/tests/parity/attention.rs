@@ -1,0 +1,1251 @@
+//! Attention, its masks and head ops.
+
+use super::quant_synth::quantize_q8_0;
+use super::*;
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_gqa_causal_parity() {
+    let (rows, kv_len, nh, nkv, hd, pos) = (3usize, 6usize, 8usize, 2usize, 64usize, 0usize);
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: infr_core::graph::AttnMask::Causal,
+        pos: pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let bound = vec![
+        (q, f32_bytes(&rand_f32(rows * nh * hd, 41))),
+        (kc, f16_bytes(&rand_f32(kv_len * nkv * hd, 42))),
+        (vc, f16_bytes(&rand_f32(kv_len * nkv * hd, 43))),
+    ];
+    assert_parity(&g, &bound, dst, rows * nh * hd, 1e-4);
+}
+
+// rows==1 decode at hd=256 with a SHORT kv_len (< 128): rows*n_head < 128 so it's not a wide
+// launch, and kv_len < 128 so neither the vec nor split32 tier applies (split32 is hd<=128
+// only) — it routes to the 8-way `attnsplit_f16kv`. Every other hd=256 decode in the engine is
+// TAPED (attnvec_dyn_hd256), so this attnsplit path is otherwise unexercised; the MTP head's
+// per-draft-step decode is the one real caller (kv_len grows 1,2,3,… as the head accumulates
+// its own KV), and it diverged there from kv_len 3 on. GQA (nkv=4) like the qwen35 head.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_decode_hd256_short_kv_parity() {
+    for kv_len in [1usize, 2, 3, 5, 8] {
+        let (rows, nh, nkv, hd) = (1usize, 16usize, 4usize, 256usize);
+        let pos = kv_len - 1;
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+        let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: infr_core::graph::AttnMask::Causal,
+            pos: pos as u32,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        let bound = vec![
+            (q, f32_bytes(&rand_f32(rows * nh * hd, 71 + kv_len as u64))),
+            (
+                kc,
+                f16_bytes(&rand_f32(kv_len * nkv * hd, 72 + kv_len as u64)),
+            ),
+            (
+                vc,
+                f16_bytes(&rand_f32(kv_len * nkv * hd, 73 + kv_len as u64)),
+            ),
+        ];
+        assert_parity(&g, &bound, dst, rows * nh * hd, 1e-4);
+    }
+}
+
+// Wide launch, short context (rows*n_head >= 128, kv_len < 128): routes to the lean unsplit
+// kernel (`attention_*`), which the small-shape tests above never reach at this width.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_prefill_wide_parity() {
+    let (rows, kv_len, nh, nkv, hd, pos) = (17usize, 24usize, 8usize, 2usize, 64usize, 7usize);
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: infr_core::graph::AttnMask::Causal,
+        pos: pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let bound = vec![
+        (q, f32_bytes(&rand_f32(rows * nh * hd, 61))),
+        (kc, f16_bytes(&rand_f32(kv_len * nkv * hd, 62))),
+        (vc, f16_bytes(&rand_f32(kv_len * nkv * hd, 63))),
+    ];
+    assert_parity(&g, &bound, dst, rows * nh * hd, 1e-4);
+}
+
+// Wide launch, long f16 context: routes to the cooperative flash kernel (`attnflash2_f16kv`).
+// Q and P round to f16 in that path (accumulation stays f32), hence the wider tolerance than the
+// exact-f32 attention kernels. kv_len is a multiple of its 8-row KV block, so its tail-block reads
+// stay inside these exact-sized test buffers and the host's read-fit gate lets it run.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_flash_matches_reference() {
+    let (rows, kv_len, nh, nkv, hd, pos) = (17usize, 136usize, 8usize, 2usize, 64usize, 119usize);
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: infr_core::graph::AttnMask::Causal,
+        pos: pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let bound = vec![
+        (q, f32_bytes(&rand_f32(rows * nh * hd, 71))),
+        (kc, f16_bytes(&rand_f32(kv_len * nkv * hd, 72))),
+        (vc, f16_bytes(&rand_f32(kv_len * nkv * hd, 73))),
+    ];
+    assert_parity(&g, &bound, dst, rows * nh * hd, 5e-3);
+}
+
+// Same flash shape at hd = 72 (% 8 but not % 32): routes to the single-simdgroup flash kernel
+// (`attnflash_f16kv`), which the hd % 32 == 0 tests above no longer reach (those take the
+// cooperative `attnflash2_f16kv`). That kernel loads 16-row KV blocks, so at kv_len 136 it reads
+// to row 143: the cache holds those rows (as a runtime cache sized for a longer context does),
+// or the host's read-fit gate would route this shape to a clamped kernel instead.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_flash_hd72_matches_reference() {
+    let (rows, kv_len, nh, nkv, hd, pos) = (17usize, 136usize, 8usize, 2usize, 72usize, 119usize);
+    let cache_rows = kv_len.next_multiple_of(16);
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    let kc = g.input(TensorDesc::new(vec![cache_rows, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![cache_rows, nkv, hd], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: infr_core::graph::AttnMask::Causal,
+        pos: pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let bound = vec![
+        (q, f32_bytes(&rand_f32(rows * nh * hd, 171))),
+        (kc, f16_bytes(&rand_f32(cache_rows * nkv * hd, 172))),
+        (vc, f16_bytes(&rand_f32(cache_rows * nkv * hd, 173))),
+    ];
+    assert_parity(&g, &bound, dst, rows * nh * hd, 5e-3);
+}
+
+// The cooperative flash kernel (`attnflash2_f16kv`) at the real model head size (hd = 128), with
+// a partial final query tile (rows = 17) and a KV length that lands mid-block (the kernel's
+// causal-skip keeps tail reads within 7 rows of the limit).
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_flash2_hd128_matches_reference() {
+    let (rows, kv_len, nh, nkv, hd, pos) = (17usize, 136usize, 8usize, 2usize, 128usize, 119usize);
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: infr_core::graph::AttnMask::Causal,
+        pos: pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let bound = vec![
+        (q, f32_bytes(&rand_f32(rows * nh * hd, 181))),
+        (kc, f16_bytes(&rand_f32(kv_len * nkv * hd, 182))),
+        (vc, f16_bytes(&rand_f32(kv_len * nkv * hd, 183))),
+    ];
+    assert_parity(&g, &bound, dst, rows * nh * hd, 5e-3);
+}
+
+fn attention_flash2_four_row_prefill_match(
+    kv_len: usize,
+    mask: infr_core::graph::AttnMask,
+    pos: usize,
+    seed: u64,
+) {
+    let (rows, nh, nkv, hd) = (4usize, 16usize, 8usize, 128usize);
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask,
+        pos: pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let bound = vec![
+        (q, f32_bytes(&rand_f32(rows * nh * hd, seed))),
+        (kc, f16_bytes(&rand_f32(kv_len * nkv * hd, seed + 1))),
+        (vc, f16_bytes(&rand_f32(kv_len * nkv * hd, seed + 2))),
+    ];
+    assert_parity(&g, &bound, dst, rows * nh * hd, 5e-3);
+}
+
+// Four-row deep prefill reuses each K/V tile across the query rows through cooperative flash.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_flash2_four_row_prefill_matches_reference() {
+    // Causal prefill: rows=4, nh=16, hd=128. kv_len=136 crosses the first C128 chunk
+    // and has a non-aligned 8-position tail.
+    attention_flash2_four_row_prefill_match(136, infr_core::graph::AttnMask::Causal, 131, 601);
+
+    // Sliding-window masking should clip the same prefill window with its lower bound still in
+    // the first C128 chunk.
+    let kv_len = 136usize;
+    let win = 64usize;
+    let pos = 131usize;
+    let lo = pos.saturating_sub(win - 1);
+    assert!(lo < 128, "lower bound must sit in the first C128 chunk");
+    attention_flash2_four_row_prefill_match(
+        kv_len,
+        infr_core::graph::AttnMask::SlidingWindow(win),
+        pos,
+        602,
+    );
+}
+
+// hd=256 (gemma): the cooperative flash instantiation with 8 O fragments per simdgroup.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_flash2_hd256_matches_reference() {
+    let (rows, kv_len, nh, nkv, hd, pos) = (17usize, 136usize, 8usize, 2usize, 256usize, 119usize);
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: infr_core::graph::AttnMask::SlidingWindow(64),
+        pos: pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let bound = vec![
+        (q, f32_bytes(&rand_f32(rows * nh * hd, 401))),
+        (kc, f16_bytes(&rand_f32(kv_len * nkv * hd, 402))),
+        (vc, f16_bytes(&rand_f32(kv_len * nkv * hd, 403))),
+    ];
+    assert_parity(&g, &bound, dst, rows * nh * hd, 5e-3);
+}
+
+// hd=256 decode (gemma): the NSG=16 vector flash instantiation, sliding window active (gemma's
+// local layers decode with window clipping — the shape the sweep found on the split fallback).
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_vec_hd256_sliding_window_parity() {
+    let (rows, kv_len, nh, nkv, hd, pos) = (1usize, 200usize, 4usize, 1usize, 256usize, 199usize);
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: infr_core::graph::AttnMask::SlidingWindow(96),
+        pos: pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let bound = vec![
+        (q, f32_bytes(&rand_f32(rows * nh * hd, 404))),
+        (kc, f16_bytes(&rand_f32(kv_len * nkv * hd, 405))),
+        (vc, f16_bytes(&rand_f32(kv_len * nkv * hd, 406))),
+    ];
+    assert_parity(&g, &bound, dst, rows * nh * hd, 1e-4);
+}
+
+// Sliding-window masking through the cooperative flash kernel: the analytic per-row window
+// lower bound must match the CPU reference (whole leading KV blocks fall below some rows'
+// windows but not others').
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_flash2_sliding_window_parity() {
+    let (rows, kv_len, nh, nkv, hd, pos) = (17usize, 136usize, 8usize, 2usize, 128usize, 119usize);
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: infr_core::graph::AttnMask::SlidingWindow(64),
+        pos: pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let bound = vec![
+        (q, f32_bytes(&rand_f32(rows * nh * hd, 191))),
+        (kc, f16_bytes(&rand_f32(kv_len * nkv * hd, 192))),
+        (vc, f16_bytes(&rand_f32(kv_len * nkv * hd, 193))),
+    ];
+    assert_parity(&g, &bound, dst, rows * nh * hd, 5e-3);
+}
+
+// ── B-MASKED-V-NAN, the flash prefill kernels ─────────────────────────────────────────────────
+// A flash kernel's P*V step multiplies every key of its KV block by P, and a key the causal, window
+// or kv_len mask removes carries P = 0. Where such a key is dead for the WHOLE query tile — past
+// its newest key, or below its window floor — the reference never reads its V, so `0 * inf` /
+// `0 * NaN` turning every row of the tile non-finite is a defect the kernels now avoid by staging
+// a zero V for those keys (`flash_v_frag` in attention.metal; the V staging loop of
+// `attnflash2_q8kv_t`). A key dead for only PART of a tile (the causal diagonal: masked for the
+// earlier rows, live for the later ones) still multiplies its V, as on Vulkan — closing that needs
+// a per-row select in the P*V step — so only keys dead for every row are planted here.
+
+/// One masked-V case: a single `Op::Attention` over a `dt` KV cache holding `cache_rows` rows, plus
+/// the key positions dead for every query row.
+struct MaskedVCase {
+    /// What the case covers, for assertion messages.
+    what: &'static str,
+    /// The prefill flash pipeline this shape must route to.
+    kernel: &'static str,
+    /// A sibling kernel the routing must not pick, or the case stops covering `kernel`.
+    not_kernel: &'static str,
+    rows: usize,
+    kv_len: usize,
+    nh: usize,
+    nkv: usize,
+    hd: usize,
+    pos: usize,
+    mask: AttnMask,
+    dt: DType,
+    cache_rows: usize,
+    dead: Vec<usize>,
+    seed: u64,
+}
+
+impl MaskedVCase {
+    fn cache_elems(&self) -> usize {
+        self.cache_rows * self.nkv * self.hd
+    }
+
+    /// The bound V cache: random finite values, with every element of each `dead` row set to `plant`
+    /// (f16) or every 32-element block scale of it set to `plant` (q8_0, the non-finite scale a
+    /// quantized cache can hold).
+    fn v_cache(&self, plant: f32) -> Vec<u8> {
+        let row = self.nkv * self.hd;
+        let mut v = rand_f32(self.cache_elems(), self.seed + 2);
+        if self.dt == DType::F16 {
+            for &j in &self.dead {
+                v[j * row..(j + 1) * row].fill(plant);
+            }
+            return f16_bytes(&v);
+        }
+        assert_eq!(self.dt, DType::Q8_0);
+        assert_eq!(row % 32, 0, "q8_0 blocks never straddle a row");
+        let mut b = quantize_q8_0(&v);
+        for &j in &self.dead {
+            for blk in 0..row / 32 {
+                let off = (j * (row / 32) + blk) * 34;
+                b[off..off + 2].copy_from_slice(&half::f16::from_f32(plant).to_le_bytes());
+            }
+        }
+        b
+    }
+
+    /// The graph, its bound inputs (`dst` is the `[rows, n_head, head_dim]` output) and a V cache
+    /// whose `dead` rows hold `plant`.
+    fn graph(&self, plant: f32) -> (Graph, TensorId, Vec<(TensorId, Vec<u8>)>) {
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(
+            vec![self.rows, self.nh, self.hd],
+            DType::F32,
+        ));
+        let kc = g.input(TensorDesc::new(
+            vec![self.cache_rows, self.nkv, self.hd],
+            self.dt,
+        ));
+        let vc = g.input(TensorDesc::new(
+            vec![self.cache_rows, self.nkv, self.hd],
+            self.dt,
+        ));
+        let dst = g.output(TensorDesc::new(
+            vec![self.rows, self.nh, self.hd],
+            DType::F32,
+        ));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: self.rows as u32,
+            kv_len: self.kv_len as u32,
+            n_head: self.nh as u32,
+            n_kv: self.nkv as u32,
+            head_dim: self.hd as u32,
+            scale: 1.0 / (self.hd as f32).sqrt(),
+            mask: self.mask,
+            pos: self.pos as u32,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        let k = if self.dt == DType::F16 {
+            f16_bytes(&rand_f32(self.cache_elems(), self.seed + 1))
+        } else {
+            quantize_q8_0(&rand_f32(self.cache_elems(), self.seed + 1))
+        };
+        let bound = vec![
+            (
+                q,
+                f32_bytes(&rand_f32(self.rows * self.nh * self.hd, self.seed)),
+            ),
+            (kc, k),
+            (vc, self.v_cache(plant)),
+        ];
+        (g, dst, bound)
+    }
+
+    fn run_on(&self, be: &dyn Backend, plant: f32) -> Vec<f32> {
+        let (g, dst, bound) = self.graph(plant);
+        run(be, &g, &bound, dst, self.rows * self.nh * self.hd)
+    }
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_prefill_flash_masked_nonfinite_v() {
+    let cases = [
+        // Single-simdgroup flash (hd 72 has no cooperative instantiation): its 16-row V blocks
+        // run past the newest key into the cache's padded rows.
+        MaskedVCase {
+            what: "attnflash_f16kv hd72 causal",
+            kernel: "attnflash_f16kv",
+            not_kernel: "attnflash2_f16kv_hd128",
+            rows: 17,
+            kv_len: 136,
+            nh: 8,
+            nkv: 2,
+            hd: 72,
+            pos: 119,
+            mask: AttnMask::Causal,
+            dt: DType::F16,
+            cache_rows: 144,
+            dead: (136..144).collect(),
+            seed: 601,
+        },
+        // The same kernel's window floor: its first block starts at `lo_min & ~15`, so keys below
+        // every row's window are read (and must not be multiplied).
+        MaskedVCase {
+            what: "attnflash_f16kv hd72 window 30",
+            kernel: "attnflash_f16kv",
+            not_kernel: "attnflash2_f16kv_hd128",
+            rows: 17,
+            kv_len: 136,
+            nh: 8,
+            nkv: 2,
+            hd: 72,
+            pos: 119,
+            mask: AttnMask::SlidingWindow(30),
+            dt: DType::F16,
+            cache_rows: 144,
+            dead: (80..90).chain(136..144).collect(),
+            seed: 602,
+        },
+        // Cooperative flash at hd 128, kv_len off an 8-row block boundary: the last 8-key V
+        // fragment of the final tile reads keys past every row's causal end.
+        MaskedVCase {
+            what: "attnflash2_f16kv_hd128 causal",
+            kernel: "attnflash2_f16kv_hd128",
+            not_kernel: "attnflash_f16kv",
+            rows: 17,
+            kv_len: 134,
+            nh: 8,
+            nkv: 2,
+            hd: 128,
+            pos: 117,
+            mask: AttnMask::Causal,
+            dt: DType::F16,
+            cache_rows: 144,
+            dead: (134..136).collect(),
+            seed: 603,
+        },
+        // Cooperative flash, whole 64-key blocks below the window floor of every row.
+        MaskedVCase {
+            what: "attnflash2_f16kv_hd128 window 30",
+            kernel: "attnflash2_f16kv_hd128",
+            not_kernel: "attnflash_f16kv",
+            rows: 17,
+            kv_len: 134,
+            nh: 8,
+            nkv: 2,
+            hd: 128,
+            pos: 117,
+            mask: AttnMask::SlidingWindow(30),
+            dt: DType::F16,
+            cache_rows: 144,
+            dead: (64..88).chain(134..136).collect(),
+            seed: 604,
+        },
+        // The C=128 four-row prefill build (a 128-key block over 4 queries).
+        MaskedVCase {
+            what: "attnflash2_c128_f16kv_hd128 causal",
+            kernel: "attnflash2_c128_f16kv_hd128",
+            not_kernel: "attnflash2_f16kv_hd128",
+            rows: 4,
+            kv_len: 70,
+            nh: 16,
+            nkv: 8,
+            hd: 128,
+            pos: 66,
+            mask: AttnMask::Causal,
+            dt: DType::F16,
+            cache_rows: 80,
+            dead: (70..72).collect(),
+            seed: 605,
+        },
+        // The q8_0 cooperative flash: its V tile is dequantized into shared memory, so a dead key
+        // is a zero staged instead of a decoded inf/NaN block scale.
+        MaskedVCase {
+            what: "attnflash2_q8kv_hd128 causal",
+            kernel: "attnflash2_q8kv_hd128",
+            not_kernel: "attnvec_q8kv_hd128",
+            rows: 17,
+            kv_len: 140,
+            nh: 8,
+            nkv: 2,
+            hd: 128,
+            pos: 117,
+            mask: AttnMask::Causal,
+            dt: DType::Q8_0,
+            cache_rows: 144,
+            dead: (134..140).collect(),
+            seed: 606,
+        },
+    ];
+    for c in &cases {
+        assert!(!c.dead.is_empty(), "{}: nothing planted", c.what);
+        assert!(
+            c.dead.iter().all(|&j| j < c.cache_rows),
+            "{}: a dead key is past the bound cache",
+            c.what
+        );
+        let mtl = MetalBackend::new().expect("metal backend");
+        for plant in [f32::INFINITY, f32::NAN] {
+            let got = c.run_on(&mtl, plant);
+            let served = mtl.pipeline_cache_stats().served;
+            assert!(
+                served.contains_key(c.kernel),
+                "{}: routing built {served:?}, expected {}",
+                c.what,
+                c.kernel
+            );
+            assert!(
+                !served.contains_key(c.not_kernel),
+                "{}: routing also built {}",
+                c.what,
+                c.not_kernel
+            );
+            for (i, x) in got.iter().enumerate() {
+                assert!(
+                    x.is_finite(),
+                    "{}: planted {plant}, elem {i} = {x} — a key no row can read multiplied its V \
+                     by P = 0",
+                    c.what
+                );
+            }
+            // The reference never reads the dead keys, so it is the same output the kernel owes.
+            let want = c.run_on(&CpuBackend::new(), plant);
+            for (i, (w, m)) in want.iter().zip(&got).enumerate() {
+                let err = (w - m).abs() / w.abs().max(1.0);
+                assert!(
+                    err <= 5e-3,
+                    "{}: planted {plant}, elem {i}: cpu={w} metal={m} rel_err={err} > 5e-3",
+                    c.what
+                );
+            }
+        }
+        // With finite values there instead — what every existing flash test feeds — changing them
+        // must not move a single output bit: a dead key reaches no live row, which is the property
+        // that keeps this change live-row neutral.
+        let a = c.run_on(&mtl, 0.5);
+        let b = c.run_on(&mtl, -0.25);
+        for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+            // `to_bits` alone would call two NaNs identical; the phase above already requires a
+            // finite result, and this keeps this assertion honest on its own.
+            assert!(
+                x.is_finite() && y.is_finite(),
+                "{}: elem {i} is not finite ({x} vs {y})",
+                c.what
+            );
+            assert_eq!(
+                x.to_bits(),
+                y.to_bits(),
+                "{}: elem {i} moved when the dead V rows' finite values changed ({x} vs {y})",
+                c.what
+            );
+        }
+    }
+}
+
+// Long-context decode shape (rows=1, kv_len >= 128, hd=128): routes to the VECTOR flash kernel
+// (`attnvec_f16kv_hd128`) — 32 simdgroups, 32 KV positions per simdgroup step, log2 merge. The
+// kv_len=200 tail lands mid-block, exercising the clamped+masked tail rows.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_long_context_split32_parity() {
+    let (rows, kv_len, nh, nkv, hd, pos) = (1usize, 200usize, 8usize, 2usize, 128usize, 199usize);
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: infr_core::graph::AttnMask::Causal,
+        pos: pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let bound = vec![
+        (q, f32_bytes(&rand_f32(rows * nh * hd, 51))),
+        (kc, f16_bytes(&rand_f32(kv_len * nkv * hd, 52))),
+        (vc, f16_bytes(&rand_f32(kv_len * nkv * hd, 53))),
+    ];
+    assert_parity(&g, &bound, dst, rows * nh * hd, 1e-4);
+}
+
+// The 32-way split-KV kernel (`attnsplit32_*`) retained for head sizes without a vec-kernel
+// instantiation (hd=96 here): same long-context decode shape as above.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_long_context_split32_hd96_parity() {
+    let (rows, kv_len, nh, nkv, hd, pos) = (1usize, 200usize, 8usize, 2usize, 96usize, 199usize);
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: infr_core::graph::AttnMask::Causal,
+        pos: pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let bound = vec![
+        (q, f32_bytes(&rand_f32(rows * nh * hd, 201))),
+        (kc, f16_bytes(&rand_f32(kv_len * nkv * hd, 202))),
+        (vc, f16_bytes(&rand_f32(kv_len * nkv * hd, 203))),
+    ];
+    assert_parity(&g, &bound, dst, rows * nh * hd, 1e-4);
+}
+
+// Sliding-window decode at depth through the vector flash kernel: whole leading KV blocks fall
+// below the window (the kernel's block-skip), and the window edge lands mid-block.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_vec_sliding_window_parity() {
+    let (rows, kv_len, nh, nkv, hd, pos, win) = (
+        1usize, 300usize, 8usize, 2usize, 64usize, 299usize, 100usize,
+    );
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: infr_core::graph::AttnMask::SlidingWindow(win),
+        pos: pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let bound = vec![
+        (q, f32_bytes(&rand_f32(rows * nh * hd, 211))),
+        (kc, f16_bytes(&rand_f32(kv_len * nkv * hd, 212))),
+        (vc, f16_bytes(&rand_f32(kv_len * nkv * hd, 213))),
+    ];
+    assert_parity(&g, &bound, dst, rows * nh * hd, 1e-4);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_sliding_window_parity() {
+    let (rows, kv_len, nh, nkv, hd, pos, win) =
+        (4usize, 10usize, 4usize, 4usize, 64usize, 2usize, 3usize);
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: infr_core::graph::AttnMask::SlidingWindow(win),
+        pos: pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let bound = vec![
+        (q, f32_bytes(&rand_f32(rows * nh * hd, 44))),
+        (kc, f16_bytes(&rand_f32(kv_len * nkv * hd, 45))),
+        (vc, f16_bytes(&rand_f32(kv_len * nkv * hd, 46))),
+    ];
+    assert_parity(&g, &bound, dst, rows * nh * hd, 1e-4);
+}
+
+/// LFM3's per-head sigmoid output gate at the 1.7B model's head shape.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn head_gate_parity() {
+    let (rows, nh, hd) = (5usize, 16usize, 128usize);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![rows * nh * hd], DType::F32));
+    let gate = g.input(TensorDesc::new(vec![rows * nh], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![rows * nh * hd], DType::F32));
+    g.push(Op::HeadGate {
+        x,
+        gate,
+        dst,
+        rows: rows as u32,
+        n_head: nh as u32,
+        head_dim: hd as u32,
+    });
+    let bound = vec![
+        (x, f32_bytes(&rand_f32(rows * nh * hd, 93))),
+        (gate, f32_bytes(&rand_f32(rows * nh, 94))),
+    ];
+    assert_parity(&g, &bound, dst, rows * nh * hd, 1e-5);
+}
+
+/// `Op::AttnTemp` against an f64 reference of `llm_graph_input_attn_temp`'s factor (not against
+/// the CPU), out of place and in place, on every shared case. The device logarithm is MSL's
+/// `log`, a few f32 ulps from the reference's f64 one.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attn_temp_matches_the_reference_factor() {
+    let be = MetalBackend::new().expect("metal");
+    for case in infr_testkit::attn_temp_cases() {
+        infr_testkit::check_attn_temp(&be, case, f64::ln, 4e-6);
+    }
+}
+
+// ---- DiffusionGemma canvas denoise (Phase D — docs/models/diffusion-gemma.md, `AttnMask::Canvas`) ----
+// Metal's blind implementation (attention_canvas*/attention_canvas32* in attention.metal, see
+// exec/attention.rs's `canvas_lo` routing) checked against the CPU reference — the SAME numeric-parity
+// contract every other attention tier in this file gets. Unlike a bare "doesn't return
+// Unsupported" smoke test, this actually exercises the fixed-`[lo, kv_len)`-for-every-row math on
+// real hardware whenever one is present (still `#[ignore]`d off CI, like every other GPU test
+// here). `lo` here is an arbitrary fixed split (not derived from a real prompt/SWA-window pair) —
+// the mask doesn't care, it's just a row-independent bound.
+
+// hd=128: routes to the NSG=32 kernel (attention_canvas32_f16kv — hd <= 128 and the device's
+// threadgroup cap fits 1024 threads).
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_canvas_split32_matches_reference() {
+    let (rows, kv_len, nh, nkv, hd, lo) = (32usize, 136usize, 8usize, 2usize, 128usize, 40usize);
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: infr_core::graph::AttnMask::Canvas { lo },
+        // `pos` is unused by Canvas (every row's bound is `[lo, kv_len)` regardless of position)
+        // — 0 here matches how the denoise call site sizes it (see `Op::Attention`'s doc).
+        pos: 0,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let bound = vec![
+        (q, f32_bytes(&rand_f32(rows * nh * hd, 501))),
+        (kc, f16_bytes(&rand_f32(kv_len * nkv * hd, 502))),
+        (vc, f16_bytes(&rand_f32(kv_len * nkv * hd, 503))),
+    ];
+    assert_parity(&g, &bound, dst, rows * nh * hd, 5e-3);
+}
+
+// hd=256 (gemma-shaped): hd > 128 excludes the NSG=32 kernel — routes to attention_canvas_f16kv
+// (NSG=8, MAXHD=256) instead.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_canvas_split8_hd256_matches_reference() {
+    let (rows, kv_len, nh, nkv, hd, lo) = (17usize, 200usize, 4usize, 1usize, 256usize, 60usize);
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: infr_core::graph::AttnMask::Canvas { lo },
+        pos: 0,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let bound = vec![
+        (q, f32_bytes(&rand_f32(rows * nh * hd, 511))),
+        (kc, f16_bytes(&rand_f32(kv_len * nkv * hd, 512))),
+        (vc, f16_bytes(&rand_f32(kv_len * nkv * hd, 513))),
+    ];
+    assert_parity(&g, &bound, dst, rows * nh * hd, 5e-3);
+}
+
+/// `Op::Attention { sinks }` — deepseek4's `attn_sinks`. Two regimes: a DOMINANT sink (which
+/// suppresses every real key, so an implementation that left the sink out of the denominator would
+/// return the sink-free output) and a NEGLIGIBLE one (which must leave the output alone). The
+/// sink-free run is taken on the same graph shape so the comparison isolates the sink.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_sinks_parity() {
+    let (rows, nh, nkv, hd) = (4usize, 4usize, 2usize, 64usize);
+    let kv_len = rows;
+    let n_out = rows * nh * hd;
+    let scale = 1.0 / (hd as f32).sqrt();
+    let qi = rand_f32(n_out, 4244);
+    let ki = rand_f32(kv_len * nkv * hd, 4245);
+    let vi = rand_f32(kv_len * nkv * hd, 4246);
+
+    let build = |with_sinks: bool| {
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F32));
+        let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F32));
+        let sk = g.weight(TensorDesc::new(vec![nh], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale,
+            mask: infr_core::graph::AttnMask::Causal,
+            pos: 0,
+            sinks: with_sinks.then_some(sk),
+            key_bias: None,
+            comp: None,
+        });
+        (g, q, kc, vc, sk, dst)
+    };
+    let bind = |q, kc, vc, sk, sinks: Option<&[f32]>| {
+        let mut b = vec![
+            (q, f32_bytes(&qi)),
+            (kc, f32_bytes(&ki)),
+            (vc, f32_bytes(&vi)),
+        ];
+        if let Some(s) = sinks {
+            b.push((sk, f32_bytes(s)));
+        }
+        b
+    };
+
+    let dominant = vec![18.0f32; nh];
+    let negligible = vec![-18.0f32; nh];
+    for sinks in [&dominant, &negligible] {
+        let (g, q, kc, vc, sk, dst) = build(true);
+        assert_parity(&g, &bind(q, kc, vc, sk, Some(sinks)), dst, n_out, 1e-4);
+    }
+
+    // The dominant sink must actually change the answer, or the test above compares two runs that
+    // both ignored it.
+    let mtl_be = MetalBackend::new().expect("metal backend");
+    let (gs, q, kc, vc, sk, dst) = build(true);
+    let with = run(
+        &mtl_be,
+        &gs,
+        &bind(q, kc, vc, sk, Some(&dominant)),
+        dst,
+        n_out,
+    );
+    let (gn, q, kc, vc, sk, dst) = build(false);
+    let without = run(&mtl_be, &gn, &bind(q, kc, vc, sk, None), dst, n_out);
+    let gap = with
+        .iter()
+        .zip(&without)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, infr_testkit::nan_max);
+    assert!(
+        gap > 0.05,
+        "metal: a sink 18 above every score changed nothing (gap={gap:e}) — it never reached the \
+         denominator"
+    );
+}
+
+/// `Op::Attention { key_bias }` — DeepSeek V4 CSA's top-k score mask, alone AND combined with
+/// `sinks` on the SAME op (CSA's actual shape, and the one a two-kernel design would silently get
+/// wrong — see `attention_key_bias_matches_f64_reference_and_combines_with_sinks` in
+/// `infr-llama`'s `seam_op_parity.rs`, which pins the semantics against an f64 reference; this one
+/// only asks whether Metal reproduces the CPU oracle). A `-inf` row on one key must reproduce the
+/// same output as dropping that key from the cache outright, matching `key_bias`'s doc.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_key_bias_parity() {
+    let (rows, nh, nkv, hd) = (4usize, 4usize, 2usize, 64usize);
+    let kv_len = rows;
+    let n_out = rows * nh * hd;
+    let scale = 1.0 / (hd as f32).sqrt();
+    let qi = rand_f32(n_out, 5244);
+    let ki = rand_f32(kv_len * nkv * hd, 5245);
+    let vi = rand_f32(kv_len * nkv * hd, 5246);
+    // Distinct per-(row, key) bias, moderate magnitude — enough to move the answer without
+    // overflowing anything.
+    let bias = rand_f32(rows * kv_len, 5247)
+        .iter()
+        .map(|v| v * 6.0)
+        .collect::<Vec<f32>>();
+    let sinks = vec![3.0f32, -3.0, 1.5, -1.5];
+
+    let build = |with_bias: bool, with_sinks: bool| {
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F32));
+        let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F32));
+        let kb = with_bias.then(|| g.input(TensorDesc::new(vec![rows, kv_len], DType::F32)));
+        let sk = g.weight(TensorDesc::new(vec![nh], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale,
+            mask: infr_core::graph::AttnMask::Causal,
+            pos: 0,
+            sinks: with_sinks.then_some(sk),
+            key_bias: kb,
+            comp: None,
+        });
+        (g, q, kc, vc, kb, sk, dst)
+    };
+    let bind = |q, kc, vc, kb: Option<TensorId>, sk, with_sinks: bool| {
+        let mut b = vec![
+            (q, f32_bytes(&qi)),
+            (kc, f32_bytes(&ki)),
+            (vc, f32_bytes(&vi)),
+        ];
+        if let Some(id) = kb {
+            b.push((id, f32_bytes(&bias)));
+        }
+        if with_sinks {
+            b.push((sk, f32_bytes(&sinks)));
+        }
+        b
+    };
+
+    for (with_bias, with_sinks) in [(true, false), (false, true), (true, true)] {
+        let (g, q, kc, vc, kb, sk, dst) = build(with_bias, with_sinks);
+        assert_parity(&g, &bind(q, kc, vc, kb, sk, with_sinks), dst, n_out, 1e-4);
+    }
+
+    // The bias must actually change the answer — otherwise the parity check above compares two
+    // runs that both ignored it.
+    let mtl_be = MetalBackend::new().expect("metal backend");
+    let (gb, q, kc, vc, kb, sk, dst) = build(true, false);
+    let with_bias = run(&mtl_be, &gb, &bind(q, kc, vc, kb, sk, false), dst, n_out);
+    let (gn, q, kc, vc, kb, sk, dst) = build(false, false);
+    let without_bias = run(&mtl_be, &gn, &bind(q, kc, vc, kb, sk, false), dst, n_out);
+    let gap = with_bias
+        .iter()
+        .zip(&without_bias)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, infr_testkit::nan_max);
+    assert!(
+        gap > 0.05,
+        "metal: key_bias changed nothing (gap={gap:e}) — it never reached the score"
+    );
+}
+
+/// A `-inf` bias row is equivalent to the masked key not being in the cache at all — same
+/// equivalence `attention_key_bias_removes_the_masked_keys` checks on CPU/Vulkan, here against the
+/// CPU oracle instead of an f64 reference. Single query row placed at the last position of its own
+/// cache (`pos = kv_len - 1`), so ordinary `Causal` attends the whole cache.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_key_bias_removes_the_masked_keys_parity() {
+    let (nh, nkv, hd) = (4usize, 2usize, 32usize);
+    let scale = 1.0 / (hd as f32).sqrt();
+    // Key 1 — the one the mask removes — is scaled up so it dominates the softmax.
+    let keys: Vec<Vec<f32>> = (0..3)
+        .map(|j| {
+            let s = if j == 1 { 4.0 } else { 1.0 };
+            rand_f32(nkv * hd, 6250 + j as u64)
+                .iter()
+                .map(|v| v * s)
+                .collect()
+        })
+        .collect();
+    let vals: Vec<Vec<f32>> = (0..3)
+        .map(|j| rand_f32(nkv * hd, 6260 + j as u64))
+        .collect();
+    let qv = rand_f32(nh * hd, 6270);
+
+    let run_case = |be: &dyn Backend,
+                    cache_keys: &[Vec<f32>],
+                    cache_vals: &[Vec<f32>],
+                    bias: Option<&[f32]>|
+     -> Vec<f32> {
+        let kv_len = cache_keys.len();
+        let n_out = nh * hd;
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![nh, hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F32));
+        let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F32));
+        let kb = bias.map(|_| g.input(TensorDesc::new(vec![kv_len], DType::F32)));
+        let dst = g.output(TensorDesc::new(vec![nh, hd], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: 1,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale,
+            mask: infr_core::graph::AttnMask::Causal,
+            pos: (kv_len - 1) as u32,
+            sinks: None,
+            key_bias: kb,
+            comp: None,
+        });
+        let mut b = vec![
+            (q, f32_bytes(&qv)),
+            (kc, f32_bytes(&cache_keys.concat())),
+            (vc, f32_bytes(&cache_vals.concat())),
+        ];
+        if let (Some(id), Some(bv)) = (kb, bias) {
+            b.push((id, f32_bytes(bv)));
+        }
+        run(be, &g, &b, dst, n_out)
+    };
+
+    let ninf = f32::NEG_INFINITY;
+    let mtl_be = MetalBackend::new().expect("metal backend");
+
+    // Every key in turn, and `masked_j == 0` is the one this backend can actually fail. Metal's
+    // attention is the ONLINE formulation — a running max seeded at `-INFINITY` — so an all-`-inf`
+    // prefix makes `exp(m - mnew)` compute `exp(-inf - -inf)`, i.e. NaN, poisoning the row's
+    // accumulators even after a selected key arrives. The CPU arm takes the row max in a separate
+    // pass and Vulkan seeds its per-tile max at a finite `-3.0e38`, so neither can reproduce it;
+    // this test is the only place it is observable.
+    for masked_j in 0..3usize {
+        let bias3: Vec<f32> = (0..3)
+            .map(|j| if j == masked_j { ninf } else { 0.0 })
+            .collect();
+        let kept: Vec<usize> = (0..3).filter(|&j| j != masked_j).collect();
+        let kept_keys: Vec<Vec<f32>> = kept.iter().map(|&j| keys[j].clone()).collect();
+        let kept_vals: Vec<Vec<f32>> = kept.iter().map(|&j| vals[j].clone()).collect();
+
+        let masked = run_case(&mtl_be, &keys, &vals, Some(&bias3));
+        assert!(
+            masked.iter().all(|v| v.is_finite()),
+            "metal: masking key {masked_j} produced a non-finite output — the running-max softmax \
+             hit `exp(-inf - -inf)` on an all-masked prefix\n  got={masked:?}"
+        );
+        let subset = run_case(&mtl_be, &kept_keys, &kept_vals, None);
+        assert_close(
+            &subset,
+            &masked,
+            1e-4,
+            &format!("metal key_bias masked-vs-subset (j={masked_j})"),
+        );
+
+        let unmasked = run_case(&mtl_be, &keys, &vals, None);
+        let gap = masked
+            .iter()
+            .zip(&unmasked)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, infr_testkit::nan_max);
+        assert!(
+            gap > 0.05,
+            "metal: masking key {masked_j} changed nothing — key_bias is not reaching the kernel \
+             (gap={gap:e})"
+        );
+    }
+}

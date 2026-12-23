@@ -1,0 +1,1417 @@
+//! `Linear` over float, block-quant and K-quant weights.
+
+use super::quant_synth::{
+    quantize_q4_0, quantize_q8_0, synth_mxfp4, synth_nvfp4, synth_q1_0_codec, synth_q2_0_codec,
+    synth_q4_1, synth_q4k, synth_q5_0, synth_q5_1, synth_q5k, synth_q6k, synth_tq1_0_codec,
+    synth_tq2_0,
+};
+use super::*;
+
+// naive reference matmul: dst[r,o] = sum_i x[r,i] * w[o,i]   (w row-major [out_f, in_f])
+fn ref_linear(x: &[f32], w: &[f32], m: usize, in_f: usize, out_f: usize) -> Vec<f32> {
+    let mut out = vec![0f32; m * out_f];
+    for r in 0..m {
+        for o in 0..out_f {
+            let mut acc = 0f32;
+            for i in 0..in_f {
+                acc += x[r * in_f + i] * w[o * in_f + i];
+            }
+            out[r * out_f + o] = acc;
+        }
+    }
+    out
+}
+
+// Linear (m=1, K-quant) immediately followed by a residual Add: the backend's peephole fuses the
+// pair into `linear_*_add` (one dispatch, Add's dst written directly). Compare against the CPU
+// reference running the UNFUSED pair — the fusion must be invisible.
+pub(super) fn check_linear_add_fusion(dtype: DType, wbytes: Vec<u8>, in_f: usize, out_f: usize) {
+    let xs = rand_f32(in_f, 91);
+    let res = rand_f32(out_f, 92);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![1, in_f], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![out_f, in_f], dtype));
+    let rt = g.input(TensorDesc::new(vec![out_f], DType::F32));
+    let mid = g.internal(TensorDesc::new(vec![1, out_f], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![out_f], DType::F32));
+    g.push(Op::Linear {
+        x,
+        weight: w,
+        dst: mid,
+        m: 1,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    g.push(Op::Add {
+        a: mid,
+        b: rt,
+        dst,
+        n: out_f as u32,
+    });
+    let bound = vec![
+        (x, f32_bytes(&xs)),
+        (w, wbytes.clone()),
+        (rt, f32_bytes(&res)),
+    ];
+    // Reference: dequant the SAME bytes + f32 matmul + add (the CPU backend Q8-quantizes the
+    // activation for quant Linear, so it is not the oracle here — same as the other quant tests).
+    let wref = infr_gguf::dequant::dequant_block(dtype, &wbytes).unwrap();
+    let mut reference = ref_linear(&xs, &wref, 1, in_f, out_f);
+    for (o, r) in reference.iter_mut().zip(res.iter()) {
+        *o += r;
+    }
+    let mtl = run(
+        &MetalBackend::new().expect("metal backend"),
+        &g,
+        &bound,
+        dst,
+        out_f,
+    );
+    assert_close(&reference, &mtl, 1e-3, "linear+add fusion");
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_q4k_parity() {
+    let (in_f, out_f) = (512usize, 384usize);
+    check_linear_add_fusion(DType::Q4K, synth_q4k(out_f * in_f, 93), in_f, out_f);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_q8_0_parity() {
+    let (in_f, out_f) = (512usize, 384usize);
+    let wf = rand_f32(out_f * in_f, 95);
+    check_linear_add_fusion(DType::Q8_0, quantize_q8_0(&wf), in_f, out_f);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_q6k_parity() {
+    let (in_f, out_f) = (512usize, 384usize);
+    check_linear_add_fusion(DType::Q6K, synth_q6k(out_f * in_f, 94), in_f, out_f);
+}
+
+// Shared quant-Linear parity check: Metal dequants `wbytes` (via infr_gguf) and matmuls; compare to
+// a reference that dequants the SAME bytes and matmuls — isolates Metal's quant-weight path.
+pub(super) fn check_quant_linear_parity(
+    dtype: DType,
+    wbytes: Vec<u8>,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+) {
+    check_quant_linear_parity_tol(dtype, wbytes, m, in_f, out_f, 1e-3);
+}
+
+pub(super) fn check_quant_linear_parity_tol(
+    dtype: DType,
+    wbytes: Vec<u8>,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    tol: f32,
+) {
+    check_quant_linear_parity_impl(dtype, wbytes, m, in_f, out_f, tol, false);
+}
+
+pub(super) fn check_quant_linear_parity_impl(
+    dtype: DType,
+    wbytes: Vec<u8>,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    tol: f32,
+    half_ops: bool,
+) {
+    use infr_gguf::dequant::dequant_block;
+    let mut xs = rand_f32(m * in_f, 24);
+    let mut wref = dequant_block(dtype, &wbytes).unwrap();
+    // Half-fragment GEMM path (m >= 16): the kernel rounds weights and activations to f16, so
+    // the reference mirrors that rounding — the comparison then checks the kernel, not f16.
+    if half_ops {
+        for v in xs.iter_mut().chain(wref.iter_mut()) {
+            *v = half::f16::from_f32(*v).to_f32();
+        }
+    }
+    let reference = ref_linear(&xs, &wref, m, in_f, out_f);
+
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![out_f, in_f], dtype));
+    let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x,
+        weight: w,
+        dst,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    let bound = vec![(x, f32_bytes(&xs)), (w, wbytes)];
+    let mtl = run(
+        &MetalBackend::new().expect("metal backend"),
+        &g,
+        &bound,
+        dst,
+        m * out_f,
+    );
+    for (i, (r, mm)) in reference.iter().zip(mtl.iter()).enumerate() {
+        let err = (r - mm).abs() / r.abs().max(1.0);
+        assert!(
+            err <= tol,
+            "{dtype:?} elem {i}: ref={r} metal={mm} err={err} > {tol}"
+        );
+    }
+}
+
+// Fused-QKV slices: several Linear ops share ONE concatenated [Σslices, in_f] weight, each
+// reading its rows at `w_off` (the runner's combined-QKV shape — `Op::Linear.w_off`). Every
+// slice must match a reference matmul over the dequant of just that slice's rows; the
+// non-zero offsets exercise the byte-offset binds into the codes/scm/dd streams.
+pub(super) fn check_linear_woff(
+    dtype: DType,
+    wbytes: Vec<u8>,
+    m: usize,
+    in_f: usize,
+    slices: &[usize],
+    half_ops: bool,
+    tol: f32,
+) {
+    use infr_gguf::dequant::dequant_block;
+    let rows_total: usize = slices.iter().sum();
+    let mut xs = rand_f32(m * in_f, 34);
+    let mut wref = dequant_block(dtype, &wbytes).unwrap();
+    if half_ops {
+        for v in xs.iter_mut().chain(wref.iter_mut()) {
+            *v = half::f16::from_f32(*v).to_f32();
+        }
+    }
+    let be = MetalBackend::new().expect("metal backend");
+    let mut row0 = 0usize;
+    for &out_f in slices {
+        let wslice = &wref[row0 * in_f..(row0 + out_f) * in_f];
+        let reference = ref_linear(&xs, wslice, m, in_f, out_f);
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![rows_total, in_f], dtype));
+        let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+        g.push(Op::Linear {
+            x,
+            weight: w,
+            dst,
+            m: m as u32,
+            in_f: in_f as u32,
+            out_f: out_f as u32,
+            w_off: (row0 * in_f) as u32,
+        });
+        let bound = vec![(x, f32_bytes(&xs)), (w, wbytes.clone())];
+        let mtl = run(&be, &g, &bound, dst, m * out_f);
+        for (i, (r, mm)) in reference.iter().zip(mtl.iter()).enumerate() {
+            let err = (r - mm).abs() / r.abs().max(1.0);
+            assert!(
+                err <= tol,
+                "{dtype:?} slice@{row0} elem {i}: ref={r} metal={mm} err={err} > {tol}"
+            );
+        }
+        row0 += out_f;
+    }
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_q8_0_gemv() {
+    let (in_f, slices) = (256usize, [128usize, 64, 64]);
+    let wf = rand_f32(256 * in_f, 35);
+    check_linear_woff(
+        DType::Q8_0,
+        quantize_q8_0(&wf),
+        1,
+        in_f,
+        &slices,
+        false,
+        1e-3,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_f16_gemv() {
+    let (in_f, slices) = (256usize, [128usize, 64, 64]);
+    let wf = rand_f32(256 * in_f, 350);
+    check_linear_woff(DType::F16, f16_bytes(&wf), 1, in_f, &slices, false, 1e-3);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_f32_gemv() {
+    let (in_f, slices) = (256usize, [128usize, 64, 64]);
+    let wf = rand_f32(256 * in_f, 353);
+    check_linear_woff(DType::F32, f32_bytes(&wf), 1, in_f, &slices, false, 1e-3);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_f32_cmm() {
+    let (in_f, slices) = (256usize, [128usize, 64, 64]);
+    let wf = rand_f32(256 * in_f, 358);
+    check_linear_woff(DType::F32, f32_bytes(&wf), 40, in_f, &slices, false, 1e-3);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_f32_rt() {
+    let (in_f, slices) = (256usize, [128usize, 64, 64]);
+    let wf = rand_f32(256 * in_f, 359);
+    check_linear_woff(DType::F32, f32_bytes(&wf), 4, in_f, &slices, false, 1e-3);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_f32_cmm_small() {
+    let (in_f, slices) = (256usize, [128usize, 64, 64]);
+    let wf = rand_f32(256 * in_f, 360);
+    check_linear_woff(DType::F32, f32_bytes(&wf), 8, in_f, &slices, false, 1e-3);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_bf16_gemv() {
+    let (in_f, slices) = (256usize, [128usize, 64, 64]);
+    let wf = rand_f32(256 * in_f, 354);
+    check_linear_woff(DType::Bf16, bf16_bytes(&wf), 1, in_f, &slices, false, 1e-3);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_bf16_rt() {
+    let (in_f, slices) = (256usize, [128usize, 64, 64]);
+    let wf = rand_f32(256 * in_f, 355);
+    check_linear_woff(DType::Bf16, bf16_bytes(&wf), 4, in_f, &slices, false, 1e-3);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_bf16_cmm_small() {
+    let (in_f, slices) = (256usize, [128usize, 64, 64]);
+    let wf = rand_f32(256 * in_f, 361);
+    check_linear_woff(DType::Bf16, bf16_bytes(&wf), 6, in_f, &slices, false, 1e-3);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_bf16_rt_multirow() {
+    let (in_f, slices) = (256usize, [96usize, 80, 80]);
+    let wf = rand_f32(256 * in_f, 356);
+    check_linear_woff(DType::Bf16, bf16_bytes(&wf), 32, in_f, &slices, false, 1e-3);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_bf16_cmm() {
+    let (in_f, slices) = (256usize, [128usize, 64, 64]);
+    let wf = rand_f32(256 * in_f, 357);
+    check_linear_woff(DType::Bf16, bf16_bytes(&wf), 40, in_f, &slices, false, 1e-3);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_bf16_cmm_preserves_wide_finite_weights() {
+    let (m, in_f, out_f) = (16usize, 32usize, 64usize);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![out_f, in_f], DType::Bf16));
+    let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x,
+        weight: w,
+        dst,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    let bound = vec![
+        (x, f32_bytes(&vec![2.0f32.powi(-14); m * in_f])),
+        (w, bf16_bytes(&vec![65536.0; out_f * in_f])),
+    ];
+    assert_parity(&g, &bound, dst, m * out_f, 1e-3);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_f16_rt() {
+    let (in_f, slices) = (256usize, [128usize, 64, 64]);
+    let wf = rand_f32(256 * in_f, 352);
+    check_linear_woff(DType::F16, f16_bytes(&wf), 4, in_f, &slices, false, 1e-3);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_f16_cmm_small() {
+    let (in_f, slices) = (256usize, [128usize, 64, 64]);
+    let wf = rand_f32(256 * in_f, 362);
+    check_linear_woff(DType::F16, f16_bytes(&wf), 8, in_f, &slices, false, 1e-3);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_f16_cmm() {
+    let (in_f, slices) = (256usize, [128usize, 64, 64]);
+    let wf = rand_f32(256 * in_f, 351);
+    check_linear_woff(DType::F16, f16_bytes(&wf), 40, in_f, &slices, false, 1e-3);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_q8_0_coop_gemm() {
+    let (in_f, slices) = (256usize, [128usize, 64, 64]);
+    let wf = rand_f32(256 * in_f, 36);
+    check_linear_woff(
+        DType::Q8_0,
+        quantize_q8_0(&wf),
+        40,
+        in_f,
+        &slices,
+        true,
+        1e-3,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_q4k_gemv() {
+    let (in_f, slices) = (256usize, [128usize, 64, 64]);
+    check_linear_woff(
+        DType::Q4K,
+        synth_q4k(256 * in_f, 37),
+        1,
+        in_f,
+        &slices,
+        false,
+        1e-3,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_q4k_coop_gemm() {
+    let (in_f, slices) = (256usize, [128usize, 64, 64]);
+    check_linear_woff(
+        DType::Q4K,
+        synth_q4k(256 * in_f, 38),
+        40,
+        in_f,
+        &slices,
+        true,
+        1e-3,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_q5k_coop_gemm() {
+    let (in_f, slices) = (256usize, [128usize, 64, 64]);
+    check_linear_woff(
+        DType::Q5K,
+        synth_q5k(256 * in_f, 124),
+        40,
+        in_f,
+        &slices,
+        true,
+        1e-3,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_q6k_gemv() {
+    let (in_f, slices) = (256usize, [128usize, 64, 64]);
+    check_linear_woff(
+        DType::Q6K,
+        synth_q6k(256 * in_f, 39),
+        1,
+        in_f,
+        &slices,
+        false,
+        1e-3,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_f32_parity() {
+    let (m, in_f, out_f) = (3usize, 512usize, 200usize);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![out_f, in_f], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x,
+        weight: w,
+        dst,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    let bound = vec![
+        (x, f32_bytes(&rand_f32(m * in_f, 20))),
+        (w, f32_bytes(&rand_f32(out_f * in_f, 21))),
+    ];
+    assert_parity(&g, &bound, dst, m * out_f, 1e-3);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_f16_parity() {
+    let (m, in_f, out_f) = (2usize, 256usize, 128usize);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![out_f, in_f], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x,
+        weight: w,
+        dst,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    let bound = vec![
+        (x, f32_bytes(&rand_f32(m * in_f, 22))),
+        (w, f16_bytes(&rand_f32(out_f * in_f, 23))),
+    ];
+    assert_parity(&g, &bound, dst, m * out_f, 1e-3);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_bf16_parity() {
+    let (m, in_f, out_f) = (2usize, 256usize, 128usize);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![out_f, in_f], DType::Bf16));
+    let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x,
+        weight: w,
+        dst,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    let bound = vec![
+        (x, f32_bytes(&rand_f32(m * in_f, 231))),
+        (w, bf16_bytes(&rand_f32(out_f * in_f, 232))),
+    ];
+    assert_parity(&g, &bound, dst, m * out_f, 1e-3);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_f16_cmm_parity() {
+    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
+    let wf = rand_f32(out_f * in_f, 230);
+    check_quant_linear_parity_impl(DType::F16, f16_bytes(&wf), m, in_f, out_f, 1e-3, false);
+}
+
+// Quantized Linear: Metal dequants the weight to f32 (via infr_gguf) and matmuls. Compare to a
+// reference that dequants the SAME bytes and matmuls — isolates Metal's quant-weight path.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q8_0_matches_dequant_reference() {
+    use infr_gguf::dequant::dequant_block;
+    let (m, in_f, out_f) = (2usize, 256usize, 96usize);
+    let xs = rand_f32(m * in_f, 24);
+    let wf = rand_f32(out_f * in_f, 25);
+    let wbytes = quantize_q8_0(&wf);
+    let wref = dequant_block(DType::Q8_0, &wbytes).unwrap();
+    let reference = ref_linear(&xs, &wref, m, in_f, out_f);
+
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![out_f, in_f], DType::Q8_0));
+    let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x,
+        weight: w,
+        dst,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    let bound = vec![(x, f32_bytes(&xs)), (w, wbytes)];
+    let mtl = run(
+        &MetalBackend::new().expect("metal backend"),
+        &g,
+        &bound,
+        dst,
+        m * out_f,
+    );
+    for (i, (r, mm)) in reference.iter().zip(mtl.iter()).enumerate() {
+        let err = (r - mm).abs() / r.abs().max(1.0);
+        assert!(err <= 1e-3, "elem {i}: ref={r} metal={mm} err={err}");
+    }
+}
+
+// Native Q5_0: GEMV (four rows per simdgroup, out_f=94 exercises clamped tail rows), HGEMM,
+// coop-GEMM, and the Linear+Add fusion — the gemma-family dominant weight format.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q5_0_gemv_matches_dequant_reference() {
+    let (m, in_f, out_f) = (1usize, 256usize, 94usize);
+    check_quant_linear_parity(DType::Q5_0, synth_q5_0(out_f * in_f, 98), m, in_f, out_f);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q5_0_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 256usize, 96usize);
+    check_quant_linear_parity_impl(
+        DType::Q5_0,
+        synth_q5_0(out_f * in_f, 99),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q5_0_coop_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
+    check_quant_linear_parity_impl(
+        DType::Q5_0,
+        synth_q5_0(out_f * in_f, 100),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_q5_0_parity() {
+    let (in_f, out_f) = (512usize, 384usize);
+    check_linear_add_fusion(DType::Q5_0, synth_q5_0(out_f * in_f, 101), in_f, out_f);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q4_0_gemv_matches_dequant_reference() {
+    let (m, in_f, out_f) = (1usize, 256usize, 94usize);
+    let wf = rand_f32(out_f * in_f, 102);
+    check_quant_linear_parity(DType::Q4_0, quantize_q4_0(&wf), m, in_f, out_f);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q4_0_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 256usize, 96usize);
+    let wf = rand_f32(out_f * in_f, 103);
+    check_quant_linear_parity_impl(DType::Q4_0, quantize_q4_0(&wf), m, in_f, out_f, 1e-3, true);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q4_0_coop_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
+    let wf = rand_f32(out_f * in_f, 104);
+    check_quant_linear_parity_impl(DType::Q4_0, quantize_q4_0(&wf), m, in_f, out_f, 1e-3, true);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_q4_0_parity() {
+    let (in_f, out_f) = (512usize, 384usize);
+    let wf = rand_f32(out_f * in_f, 105);
+    check_linear_add_fusion(DType::Q4_0, quantize_q4_0(&wf), in_f, out_f);
+}
+
+// Native Q4_1: AFFINE sibling of Q4_0 (value = d*q + m). GEMV (four rows per simdgroup, out_f=94
+// exercises clamped tail rows), HGEMM, coop-GEMM, and the Linear+Add fusion. Reference is the CPU
+// dequant of the SAME 20-byte blocks, so real Metal CI validates the DEC16_Q4_1 / linear_q4_1_body
+// decode against dequantize_row_q4_1 numerically.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q4_1_gemv_matches_dequant_reference() {
+    let (m, in_f, out_f) = (1usize, 256usize, 94usize);
+    check_quant_linear_parity(DType::Q4_1, synth_q4_1(out_f * in_f, 110), m, in_f, out_f);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q4_1_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 256usize, 96usize);
+    check_quant_linear_parity_impl(
+        DType::Q4_1,
+        synth_q4_1(out_f * in_f, 111),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q4_1_coop_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
+    check_quant_linear_parity_impl(
+        DType::Q4_1,
+        synth_q4_1(out_f * in_f, 112),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_q4_1_parity() {
+    let (in_f, out_f) = (512usize, 384usize);
+    check_linear_add_fusion(DType::Q4_1, synth_q4_1(out_f * in_f, 113), in_f, out_f);
+}
+
+// Native Q5_1: AFFINE sibling of Q5_0 (value = d*q + m, 5-bit code). Same coverage set — GEMV,
+// HGEMM, coop-GEMM, Linear+Add fusion — validating DEC16_Q5_1 / linear_q5_1_body against
+// dequantize_row_q5_1 on real Metal CI.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q5_1_gemv_matches_dequant_reference() {
+    let (m, in_f, out_f) = (1usize, 256usize, 94usize);
+    check_quant_linear_parity(DType::Q5_1, synth_q5_1(out_f * in_f, 114), m, in_f, out_f);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q5_1_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 256usize, 96usize);
+    check_quant_linear_parity_impl(
+        DType::Q5_1,
+        synth_q5_1(out_f * in_f, 115),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q5_1_coop_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
+    check_quant_linear_parity_impl(
+        DType::Q5_1,
+        synth_q5_1(out_f * in_f, 116),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_q5_1_parity() {
+    let (in_f, out_f) = (512usize, 384usize);
+    check_linear_add_fusion(DType::Q5_1, synth_q5_1(out_f * in_f, 117), in_f, out_f);
+}
+
+// Native MXFP4: E8M0 shared-exponent 4-bit codebook (17 B / 32-elem blocks), the codebook sibling
+// of NVFP4. Same coverage set as the other native codebook quants — GEMV (out_f=94 clamps tail
+// rows), half-fragment GEMM, coop-GEMM, Linear+Add fusion — validating DEC16_MXFP4 against
+// dequantize_row_mxfp4 on real Metal CI (reference dequants the SAME bytes).
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_mxfp4_gemv_matches_dequant_reference() {
+    let (m, in_f, out_f) = (1usize, 256usize, 94usize);
+    check_quant_linear_parity(DType::Mxfp4, synth_mxfp4(out_f * in_f, 130), m, in_f, out_f);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_mxfp4_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 256usize, 96usize);
+    check_quant_linear_parity_impl(
+        DType::Mxfp4,
+        synth_mxfp4(out_f * in_f, 131),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_mxfp4_coop_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
+    check_quant_linear_parity_impl(
+        DType::Mxfp4,
+        synth_mxfp4(out_f * in_f, 132),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_mxfp4_parity() {
+    let (in_f, out_f) = (512usize, 384usize);
+    check_linear_add_fusion(DType::Mxfp4, synth_mxfp4(out_f * in_f, 133), in_f, out_f);
+}
+
+// Native NVFP4: four UE4M3 per-16-element sub-block scales sharing MXFP4's codebook (36 B / 64-elem
+// blocks). in_f must be a multiple of 64 (one 64-elem block). Same coverage set — GEMV, GEMM,
+// coop-GEMM, Linear+Add fusion — validating DEC16_NVFP4 against dequantize_row_nvfp4 on real Metal.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_nvfp4_gemv_matches_dequant_reference() {
+    let (m, in_f, out_f) = (1usize, 256usize, 94usize);
+    check_quant_linear_parity(DType::Nvfp4, synth_nvfp4(out_f * in_f, 134), m, in_f, out_f);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_nvfp4_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 256usize, 96usize);
+    check_quant_linear_parity_impl(
+        DType::Nvfp4,
+        synth_nvfp4(out_f * in_f, 135),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_nvfp4_coop_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
+    check_quant_linear_parity_impl(
+        DType::Nvfp4,
+        synth_nvfp4(out_f * in_f, 136),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_nvfp4_parity() {
+    let (in_f, out_f) = (512usize, 384usize);
+    check_linear_add_fusion(DType::Nvfp4, synth_nvfp4(out_f * in_f, 137), in_f, out_f);
+}
+
+// Native Q2_0: Bonsai ternary (18 B / 64-elem blocks), value = d*(q - 1). 64-elem block so in_f is
+// a multiple of 64. Same coverage set — GEMV (out_f=94 clamps tail rows), half-fragment GEMM,
+// coop-GEMM, Linear+Add fusion — validating DEC16_Q2_0 against dequantize_row_q2_0 on real Metal CI
+// (reference dequants the SAME 18-byte blocks).
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q2_0_gemv_matches_dequant_reference() {
+    let (m, in_f, out_f) = (1usize, 128usize, 94usize);
+    check_quant_linear_parity(
+        DType::Q2_0,
+        synth_q2_0_codec(64, out_f * in_f, 140),
+        m,
+        in_f,
+        out_f,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q2_0_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 128usize, 96usize);
+    check_quant_linear_parity_impl(
+        DType::Q2_0,
+        synth_q2_0_codec(64, out_f * in_f, 141),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q2_0_coop_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (40usize, 320usize, 128usize);
+    check_quant_linear_parity_impl(
+        DType::Q2_0,
+        synth_q2_0_codec(64, out_f * in_f, 142),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_q2_0_parity() {
+    let (in_f, out_f) = (320usize, 384usize);
+    check_linear_add_fusion(
+        DType::Q2_0,
+        synth_q2_0_codec(64, out_f * in_f, 143),
+        in_f,
+        out_f,
+    );
+}
+
+// Native PQ2_0: Q2_0's codec on 128-element blocks (34 B), value = d*(q - 1). 128-elem block so
+// in_f is a multiple of 128. The same coverage set as Q2_0, validating DEC16_PQ2_0 against
+// dequantize_row_pq2_0 (the reference dequants the SAME 34-byte blocks).
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_pq2_0_gemv_matches_dequant_reference() {
+    let (m, in_f, out_f) = (1usize, 256usize, 94usize);
+    check_quant_linear_parity(
+        DType::Pq2_0,
+        synth_q2_0_codec(128, out_f * in_f, 150),
+        m,
+        in_f,
+        out_f,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_pq2_0_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 256usize, 96usize);
+    check_quant_linear_parity_impl(
+        DType::Pq2_0,
+        synth_q2_0_codec(128, out_f * in_f, 151),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_pq2_0_coop_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (40usize, 384usize, 128usize);
+    check_quant_linear_parity_impl(
+        DType::Pq2_0,
+        synth_q2_0_codec(128, out_f * in_f, 152),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_pq2_0_parity() {
+    let (in_f, out_f) = (384usize, 384usize);
+    check_linear_add_fusion(
+        DType::Pq2_0,
+        synth_q2_0_codec(128, out_f * in_f, 153),
+        in_f,
+        out_f,
+    );
+}
+
+// Native TQ2_0: ternary 2-bit (66 B / 256-elem blocks), value = d*(q - 1). 256-elem block so in_f
+// is a multiple of 256. Same coverage set validating DEC16_TQ2_0 against dequantize_row_tq2_0.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_tq2_0_gemv_matches_dequant_reference() {
+    let (m, in_f, out_f) = (1usize, 256usize, 94usize);
+    check_quant_linear_parity(DType::Tq2_0, synth_tq2_0(out_f * in_f, 144), m, in_f, out_f);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_tq2_0_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 256usize, 96usize);
+    check_quant_linear_parity_impl(
+        DType::Tq2_0,
+        synth_tq2_0(out_f * in_f, 145),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_tq2_0_coop_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (40usize, 512usize, 128usize);
+    check_quant_linear_parity_impl(
+        DType::Tq2_0,
+        synth_tq2_0(out_f * in_f, 146),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_tq2_0_parity() {
+    let (in_f, out_f) = (512usize, 384usize);
+    check_linear_add_fusion(DType::Tq2_0, synth_tq2_0(out_f * in_f, 147), in_f, out_f);
+}
+
+// Native TQ1_0: ternary base-3, 5 digits per byte (54 B / 256-elem blocks), value = d*(digit - 1).
+// 256-elem block so in_f is a multiple of 256. The fiddliest decode — the base-3 element→byte
+// mapping (three segments qs[0..32]/qs[32..48]/qh[0..4]) is validated against dequantize_row_tq1_0
+// bit-for-bit on real Metal CI. Same coverage set: GEMV, GEMM, coop-GEMM, Linear+Add fusion.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_tq1_0_gemv_matches_dequant_reference() {
+    let (m, in_f, out_f) = (1usize, 256usize, 94usize);
+    check_quant_linear_parity(
+        DType::Tq1_0,
+        synth_tq1_0_codec(256, out_f * in_f, 148),
+        m,
+        in_f,
+        out_f,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_tq1_0_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 256usize, 96usize);
+    check_quant_linear_parity_impl(
+        DType::Tq1_0,
+        synth_tq1_0_codec(256, out_f * in_f, 149),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_tq1_0_coop_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (40usize, 512usize, 128usize);
+    check_quant_linear_parity_impl(
+        DType::Tq1_0,
+        synth_tq1_0_codec(256, out_f * in_f, 150),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_tq1_0_parity() {
+    let (in_f, out_f) = (512usize, 384usize);
+    check_linear_add_fusion(
+        DType::Tq1_0,
+        synth_tq1_0_codec(256, out_f * in_f, 151),
+        in_f,
+        out_f,
+    );
+}
+
+// PTQ1_0 (Prism ML): TQ1_0's codec on 128-element blocks (28 B), through the same DEC16 decode
+// with the block size as its parameter. in_f is whole 128-element blocks and, past the first test,
+// not a multiple of 256, so a decode keyed to TQ1_0's 256 shows. Same coverage set as TQ1_0.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_ptq1_0_gemv_matches_dequant_reference() {
+    let (m, in_f, out_f) = (1usize, 384usize, 94usize);
+    check_quant_linear_parity(
+        DType::Ptq1_0,
+        synth_tq1_0_codec(128, out_f * in_f, 160),
+        m,
+        in_f,
+        out_f,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_ptq1_0_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 384usize, 96usize);
+    check_quant_linear_parity_impl(
+        DType::Ptq1_0,
+        synth_tq1_0_codec(128, out_f * in_f, 161),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_ptq1_0_coop_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (40usize, 640usize, 128usize);
+    check_quant_linear_parity_impl(
+        DType::Ptq1_0,
+        synth_tq1_0_codec(128, out_f * in_f, 162),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_ptq1_0_parity() {
+    let (in_f, out_f) = (640usize, 384usize);
+    check_linear_add_fusion(
+        DType::Ptq1_0,
+        synth_tq1_0_codec(128, out_f * in_f, 163),
+        in_f,
+        out_f,
+    );
+}
+
+// Q1_0 (1-bit signs, 128-element blocks) and Prism ML's PQ1_0 (its codec on 64-element blocks),
+// through one DEC16 decode with the block size as its parameter. in_f is whole blocks and, for
+// PQ1_0, not a multiple of 128, so a decode keyed to Q1_0's 128 shows.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q1_0_gemv_matches_dequant_reference() {
+    let (m, in_f, out_f) = (1usize, 384usize, 94usize);
+    check_quant_linear_parity(
+        DType::Q1_0,
+        synth_q1_0_codec(128, out_f * in_f, 170),
+        m,
+        in_f,
+        out_f,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q1_0_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 384usize, 96usize);
+    check_quant_linear_parity_impl(
+        DType::Q1_0,
+        synth_q1_0_codec(128, out_f * in_f, 171),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q1_0_coop_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (40usize, 640usize, 128usize);
+    check_quant_linear_parity_impl(
+        DType::Q1_0,
+        synth_q1_0_codec(128, out_f * in_f, 172),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_q1_0_parity() {
+    let (in_f, out_f) = (640usize, 384usize);
+    check_linear_add_fusion(
+        DType::Q1_0,
+        synth_q1_0_codec(128, out_f * in_f, 173),
+        in_f,
+        out_f,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_pq1_0_gemv_matches_dequant_reference() {
+    let (m, in_f, out_f) = (1usize, 320usize, 94usize);
+    check_quant_linear_parity(
+        DType::Pq1_0,
+        synth_q1_0_codec(64, out_f * in_f, 180),
+        m,
+        in_f,
+        out_f,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_pq1_0_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 320usize, 96usize);
+    check_quant_linear_parity_impl(
+        DType::Pq1_0,
+        synth_q1_0_codec(64, out_f * in_f, 181),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_pq1_0_coop_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (40usize, 576usize, 128usize);
+    check_quant_linear_parity_impl(
+        DType::Pq1_0,
+        synth_q1_0_codec(64, out_f * in_f, 182),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_pq1_0_parity() {
+    let (in_f, out_f) = (576usize, 384usize);
+    check_linear_add_fusion(
+        DType::Pq1_0,
+        synth_q1_0_codec(64, out_f * in_f, 183),
+        in_f,
+        out_f,
+    );
+}
+
+// Native Q8_0 half-fragment GEMM (m=18 → the hmm route; out_f % 64 != 0 keeps cmm out).
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q8_0_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 256usize, 96usize);
+    let wf = rand_f32(out_f * in_f, 96);
+    check_quant_linear_parity_impl(DType::Q8_0, quantize_q8_0(&wf), m, in_f, out_f, 1e-3, true);
+}
+
+// Native Q8_0 GEMV (m=1, the mul_mv_q8_0 shape: FOUR rows per simdgroup; out_f=94 exercises the
+// clamped tail rows of a partial 4-row group).
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q8_0_gemv_matches_dequant_reference() {
+    let (m, in_f, out_f) = (1usize, 256usize, 94usize);
+    let wf = rand_f32(out_f * in_f, 97);
+    check_quant_linear_parity(DType::Q8_0, quantize_q8_0(&wf), m, in_f, out_f);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q5k_matches_dequant_reference() {
+    let (m, in_f, out_f) = (2usize, 256usize, 96usize);
+    check_quant_linear_parity(DType::Q5K, synth_q5k(out_f * in_f, 120), m, in_f, out_f);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q5k_gemv_matches_dequant_reference() {
+    let (m, in_f, out_f) = (1usize, 256usize, 96usize);
+    check_quant_linear_parity(DType::Q5K, synth_q5k(out_f * in_f, 121), m, in_f, out_f);
+}
+
+// Native Q5_K: m=4 uses the exact-f32 row tile; m=18 uses the f16 cooperative GEMM route. The
+// fused-QKV test below covers sliced weight offsets separately.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q5k_gemm_matches_dequant_reference() {
+    let (in_f, out_f) = (512usize, 128usize);
+    check_quant_linear_parity_impl(
+        DType::Q5K,
+        synth_q5k(out_f * in_f, 122),
+        4,
+        in_f,
+        out_f,
+        1e-3,
+        false,
+    );
+    check_quant_linear_parity_impl(
+        DType::Q5K,
+        synth_q5k(out_f * in_f, 122),
+        18,
+        in_f,
+        out_f,
+        2.5e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_woff_q5k_gemv() {
+    let (in_f, slices) = (256usize, [128usize, 64, 64]);
+    check_linear_woff(
+        DType::Q5K,
+        synth_q5k(256 * in_f, 123),
+        1,
+        in_f,
+        &slices,
+        false,
+        1e-3,
+    );
+}
+
+// K-quants are the formats real checkpoints actually ship. Exercise the Metal dequant path
+// (`weight_buf` → `dequant_block`) for Q4_K and Q6_K, same dequant-reference comparison as Q8_0.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q4k_matches_dequant_reference() {
+    let (m, in_f, out_f) = (2usize, 256usize, 96usize);
+    check_quant_linear_parity(DType::Q4K, synth_q4k(out_f * in_f, 26), m, in_f, out_f);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q6k_matches_dequant_reference() {
+    let (m, in_f, out_f) = (2usize, 256usize, 96usize);
+    check_quant_linear_parity(DType::Q6K, synth_q6k(out_f * in_f, 27), m, in_f, out_f);
+}
+
+// m = 2..8 K-quants route to the token-parallel multi-row GEMV (`linear_q4k_mrv` /
+// `linear_q6k_mrv`: one simdgroup per (row pair, token) running the single-row mul_mv body, so
+// the m tokens sharing a row pair read its weight blocks together). An odd out_f leaves the last
+// row pair with one live row, whose body re-reads that row rather than the one past the bank end.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q4k_multirow_matches_dequant_reference() {
+    for (m, in_f, out_f) in [(5usize, 512usize, 94usize), (5, 512, 95)] {
+        check_quant_linear_parity(DType::Q4K, synth_q4k(out_f * in_f, 110), m, in_f, out_f);
+    }
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q6k_multirow_matches_dequant_reference() {
+    for (m, in_f, out_f) in [(3usize, 512usize, 96usize), (3, 512, 95)] {
+        check_quant_linear_parity(DType::Q6K, synth_q6k(out_f * in_f, 111), m, in_f, out_f);
+    }
+}
+
+// m=1 routes to the GEMV kernels — decode's path, distinct from the m=2 row-tiled and m>=16 GEMM
+// routes the tests above/below take. The odd out_f covers the one-live-row tail pair.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q4k_gemv_matches_dequant_reference() {
+    for (m, in_f, out_f) in [(1usize, 256usize, 96usize), (1, 256, 95)] {
+        check_quant_linear_parity(DType::Q4K, synth_q4k(out_f * in_f, 30), m, in_f, out_f);
+    }
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q6k_gemv_matches_dequant_reference() {
+    for (m, in_f, out_f) in [(1usize, 256usize, 96usize), (1, 256, 95)] {
+        check_quant_linear_parity(DType::Q6K, synth_q6k(out_f * in_f, 31), m, in_f, out_f);
+    }
+}
+
+// m >= 16 routes to the simdgroup_matrix GEMM kernels (`linear_quik*_mm`); m=18 also covers the
+// partial row tile's scalar fallback (18 = 2 full 8-row tiles + 2 remainder rows).
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q4k_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 256usize, 96usize);
+    // m >= 16 runs the half-fragment GEMM (f16 operands, f32 accumulate — the llama.cpp trade,
+    // well under quantization error); the reference below rounds its operands the same way.
+    check_quant_linear_parity_impl(
+        DType::Q4K,
+        synth_q4k(out_f * in_f, 28),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+// out_f % 64 == 0 routes to the cooperative-tile GEMM (`linear_*_cmm`); m=40 covers one full
+// 32-row tile plus a partial one. Same f16-operand reference as the other GEMM tests.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q4k_coop_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
+    check_quant_linear_parity_impl(
+        DType::Q4K,
+        synth_q4k(out_f * in_f, 32),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q6k_coop_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
+    check_quant_linear_parity_impl(
+        DType::Q6K,
+        synth_q6k(out_f * in_f, 33),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q6k_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 256usize, 96usize);
+    // Half-fragment GEMM path — see the Q4K GEMM test for the f16-operand rationale.
+    check_quant_linear_parity_impl(
+        DType::Q6K,
+        synth_q6k(out_f * in_f, 29),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}

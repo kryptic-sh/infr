@@ -381,7 +381,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
         };
         // If `clamp_default_ctx` already rejected the resident fit and admitted this window via
         // `streamed_preload_fit`, keep that streamed decision instead of letting
-        // `dense_resident_fits` (which omits `POST_KV_DEVICE_RESERVE`) override it back to
+        // `dense_resident_fits` (which omits the post-KV reserve) override it back to
         // resident.
         let forced_stream = dense_stream_fit_pinned();
         // Try-resident-first: a dense model goes FULLY RESIDENT (the exact pre-streaming fast path)

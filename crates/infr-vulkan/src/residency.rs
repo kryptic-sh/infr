@@ -38,8 +38,8 @@ impl VulkanBackend {
     /// then every expert layer is resident whatever the table still holds.
     pub fn paged_moe_layers(&self) -> Vec<infr_core::backend::PagedMoeLayer> {
         // The session is the truth: without it nothing can page. This also covers a promotion
-        // taken through `promote_moe_layer` directly rather than the `Backend` wrapper, which is
-        // what clears the table entry.
+        // taken through `promote_moe_layer` directly rather than
+        // `DeviceMemory::promote_paged_moe_layer`, which is what clears the table entry.
         if self.moe_pager.lock().unwrap().is_none() {
             return Vec::new();
         }

@@ -9755,7 +9755,7 @@ serve load test with `--parallel 4`, aggregate t/s and inter-token latency.
 
 **Tag:** perf · decode · **Verified:** PLAUSIBLE design lead
 
-`RecordedCmd::replay_n` (`crates/infr-vulkan/src/recorder.rs`) does
+`RecordedCmd::replay_n` (`crates/infr-vulkan/src/recorder/recorded.rs`) does
 `queue_submit` then `queue_wait_idle`; the runner then reads the id ring, runs
 the callbacks and uploads before the next submit, so the GPU idles for that
 window every chain (estimated 100–300 µs; 1–3 % of tg). The sampled id and
@@ -13323,7 +13323,7 @@ On a device with dispatch cap 0 (discrete), `max_decode_chain` returns
 `usize::MAX`, and the default chain of 8 steps goes into one `replay_n` submit.
 A step of about 150 ms (slow discrete card, big model, host-spilled KV) makes
 that 1.2 s or more. Once the cap arms (non-zero), `RecordedCmd::max_chain` in
-`recorder.rs` reads the live `submit_dispatch_cap` and gives
+`recorder/recorded.rs` reads the live `submit_dispatch_cap` and gives
 `(cap / dispatches).max(1)`, and `execute_chain` re-checks it, so the chain
 collapses to one step. What stays unbounded is the chain while the cap is still
 0, before any forward has armed it.
@@ -13439,9 +13439,9 @@ the Error state into an `Err` at every wait. Still open:
 - **Dropped work is detected on one kind of submit only.** After a watchdog
   reset AMD's Windows driver signals the fence of work it threw away
   (`internals/dispatch.md` section 0c). The backend catches that by the
-  segment's closing timestamp (`recorder::account_segment`), which exists only
-  on a forward segment from a non-persistent recorder (`Recorder::finish`,
-  `PendingSegment::wait`) on a queue that writes timestamps
+  segment's closing timestamp (`recorder::pending::account_segment`), which
+  exists only on a forward segment from a non-persistent recorder
+  (`Recorder::finish`, `PendingSegment::wait`) on a queue that writes timestamps
   (`segment_ts_period`). NOT checked: `RecordedCmd::replay` and `replay_n`
   (every replayed decode token and the chained decode: persistent recorders
   carry no timestamps), `one_shot` (uploads, downloads through staging, fills,
@@ -14535,14 +14535,6 @@ without slowing the kernels.
 `infr-vulkan`'s `lib.rs` aliases `kernels` as `gemm`, so call sites across the
 crate still say `gemm::`. Renaming them and dropping the alias has to change
 `precision_tests.rs` too, which scans the sources for the text `crate::gemm::`.
-
-### B-RECORDER-TEST-DEAD-HELPERS — two recorder test helpers have no caller (2026-12-23)
-
-**Tag:** cleanup · tests · vulkan
-
-`rmsnorm_cpu` and `rope_head` in `infr-vulkan`'s
-`recorder/recorder_tests/mod.rs` are called by nothing. The crate-wide
-`#![allow(dead_code)]` in its `lib.rs` hides it. Delete both.
 
 ### B-METAL-KERNEL-PREFIXES — the check that every Metal kernel exists skips some families (2026-12-23)
 

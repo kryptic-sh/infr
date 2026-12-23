@@ -132,17 +132,12 @@ Not scheduled.
 - `evaluate_with_emulation` (`infr-llama/src/tolerance/gate/evaluate.rs`) is
   still to be cut at its steps, in a refactor commit of its own, once the parked
   `intel/tolerance-stack` branch, which edits it, has landed.
-- `MoePagerSession` stays one module with its types (`pager/moe.rs`); its role
-  seams (setup and registration, staging, fills, stats) are where a follow-up
-  would cut.
 - `generate_mtp_spec_core` (`mtp/spec.rs`) is still one long function; cutting
   it is a refactor.
 - `generate_dense_backend_bound` (`infr-llama/src/seam/runner.rs`) and `drive`
   (`seam/runner/decode.rs`) are still long functions. What is left in them is
   settling what the call runs with, and ordered set-up and teardown; no seam is
   chosen yet.
-- `infr-vulkan/src/recorder.rs` (2,156 lines) and `infr-metal/src/exec.rs`
-  (1,866) are still past the file-size limit; no seam is chosen yet.
 
 ## Build order
 

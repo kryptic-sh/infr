@@ -17,7 +17,7 @@ pub fn tensor_parallel_devices(ec: &EngineConfig) -> Option<&[usize]> {
 ///
 /// Column-parallel (sliced by output rows): q/k/v/gate/up. Row-parallel (sliced by input columns):
 /// attn_output / ffn_down.
-pub(crate) fn tp_weight_role(name: &str, cfg: &Config) -> Option<(infr_vulkan::TpRole, usize)> {
+pub fn tp_weight_role(name: &str, cfg: &Config) -> Option<(infr_vulkan::TpRole, usize)> {
     let layer = name
         .strip_prefix("blk.")
         .and_then(|r| r.split('.').next())
@@ -43,7 +43,7 @@ pub(crate) fn tp_weight_role(name: &str, cfg: &Config) -> Option<(infr_vulkan::T
 /// its band of the column-sharded projection, and the TP lowering has no sharded `Op::AddBias`
 /// to add the matching band of a replicated bias (it refuses an elementwise op on a sharded
 /// tensor) — so say which model feature is missing rather than fail in the lowering.
-pub(crate) fn tp_bias_guard(cfg: &Config) -> AResult<()> {
+pub fn tp_bias_guard(cfg: &Config) -> AResult<()> {
     if cfg.qkv_bias {
         return Err(anyhow!(
             "INFR_TENSOR_PARALLEL does not support attention q/k/v projection biases \
@@ -204,7 +204,7 @@ fn tensor_parallel_binder<'a>(
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
 )]
-pub(crate) fn generate_dense_vulkan_tp(
+pub fn generate_dense_vulkan_tp(
     devices: &[usize],
     g: &Gguf,
     cfg: &Config,

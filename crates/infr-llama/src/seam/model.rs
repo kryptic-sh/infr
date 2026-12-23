@@ -586,9 +586,10 @@ fn warn_ctx_cap(cfg: &Config, ecfg: &crate::EngineConfig) {
     };
     let lowered = asked.filter(|&(ctx, _)| ctx > limit);
     if asked.is_none() || lowered.is_some() {
-        let what = lowered.map_or("a VRAM-fraction context".to_string(), |(ctx, w)| {
-            format!("{w} {ctx}")
-        });
+        let what = lowered.map_or_else(
+            || "a VRAM-fraction context".to_string(),
+            |(ctx, w)| format!("{w} {ctx}"),
+        );
         tracing::warn!(
             "ctx cap: {what} -> at most {limit} tokens: past that llama4's reference chunks its \
              attention and scales its NoPE layers' queries by a position-dependent temperature, \

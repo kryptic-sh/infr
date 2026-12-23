@@ -69,7 +69,7 @@ pub(super) fn bind_layer_io<'a>(
 }
 
 /// Handles into one freshly-built decode graph that the driver re-binds each step.
-pub(crate) struct DecodeHandles {
+pub struct DecodeHandles {
     pub(super) hidden: TensorId,
     pub(super) positions: TensorId,
     // rope frequency divisors: `rope_freqs.weight` (`Config::rope_freq_factors`) or the generic

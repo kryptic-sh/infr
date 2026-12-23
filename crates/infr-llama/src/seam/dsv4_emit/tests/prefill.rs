@@ -82,7 +82,7 @@ fn open_as(
         ec.paging.layer_major = Some(true);
         ec.paging.layer_major_rows = Some(rows);
     }
-    let order = layer_major.map_or("cm".to_string(), |r| format!("lm{r}"));
+    let order = layer_major.map_or_else(|| "cm".to_string(), |r| format!("lm{r}"));
     Model::open_with(&format!("dsv4-pf-{}-{ubatch}-{order}", layout.name), m, ec)
 }
 
@@ -229,9 +229,10 @@ fn observe_as(
         attention_rows(prompt.len(), chunk, m.cfg.n_layer, layer_major),
         "a {}-token prompt in chunks of {chunk} ({}) ran in other graphs",
         prompt.len(),
-        layer_major.map_or("chunk-major".into(), |s| format!(
-            "layer-major in segments of {s}"
-        )),
+        layer_major.map_or_else(
+            || "chunk-major".into(),
+            |s| format!("layer-major in segments of {s}")
+        ),
     );
     let embedded: Vec<u32> = ops
         .iter()
@@ -686,9 +687,8 @@ fn batched_prefill_cancelled_between_chunks_is_not_reused() {
         .generate(&prompt[..30], 1, &mut s, None)
         .expect("first turn");
     let req = crate::sampling::RequestCtx::new(Default::default()).abort_at_poll(1);
-    let err = match chunked.generate(&prompt, 1, &mut s, Some(&req)) {
-        Ok(_) => panic!("the prefill was not cancelled"),
-        Err(e) => e,
+    let Err(err) = chunked.generate(&prompt, 1, &mut s, Some(&req)) else {
+        panic!("the prefill was not cancelled")
     };
     assert!(
         err.to_string().contains("cancelled during prompt prefill"),
@@ -829,9 +829,8 @@ fn layer_major_prefill_cancelled_between_layers_is_not_reused() {
     // The suffix is positions 30..79 in chunks of 7: 7 chunks a layer.
     let chunks = (prompt.len() - 1 - 30).div_ceil(chunk);
     let req = crate::sampling::RequestCtx::new(Default::default()).abort_at_poll(chunks + 2);
-    let err = match lm.generate(&prompt, 1, &mut s, Some(&req)) {
-        Ok(_) => panic!("the prefill was not cancelled"),
-        Err(e) => e,
+    let Err(err) = lm.generate(&prompt, 1, &mut s, Some(&req)) else {
+        panic!("the prefill was not cancelled")
     };
     assert!(
         err.to_string().contains("cancelled during prompt prefill"),

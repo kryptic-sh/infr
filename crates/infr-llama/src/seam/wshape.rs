@@ -17,7 +17,7 @@ use anyhow::{anyhow, Result as AResult};
 /// with layer 0's head width instead, which on V4 — every layer sliding-window — is
 /// `attention.key_length_swa` when a file declares it. No V4 file does; one that did, with tensors
 /// shaped to match, is refused here by name rather than read at the wrong stride.
-pub(crate) fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
+pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
     let ne = c.n_embd;
     match name {
         "token_embd.weight" | "output.weight" => return Some(vec![ne, c.vocab]),
@@ -273,7 +273,7 @@ fn mla_q_head_dim(c: &Config) -> usize {
 /// it as `[rows, o_lora_rank, o_group_count]` from a file that may store either that or the 2-D
 /// `[rows, o_lora_rank * o_group_count]` (`TENSOR_ALLOW_RESHAPE`), and the two are the same bytes.
 /// The row width is still checked exactly, since that is what the grouped projection strides by.
-pub(crate) fn check_weight_shape(c: &Config, name: &str, shape: &[usize]) -> AResult<()> {
+pub fn check_weight_shape(c: &Config, name: &str, shape: &[usize]) -> AResult<()> {
     let Some(want) = expected_weight_shape(c, name) else {
         return Ok(());
     };

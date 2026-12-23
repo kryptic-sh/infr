@@ -20,7 +20,7 @@ mod mixers;
 mod model_wide;
 #[cfg(test)]
 pub(super) use bytes::permute_neox_rows;
-pub(crate) use bytes::{is_norm_weight, widen_to_f32_bytes};
+pub use bytes::{is_norm_weight, widen_to_f32_bytes};
 use mixers::{
     declare_attn, declare_delta_net, declare_dsv4, declare_hc_triple, declare_mla,
     declare_short_conv, upload_attn_norms_and_output, upload_attn_projections, upload_delta_net,

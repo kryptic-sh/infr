@@ -60,7 +60,7 @@ fn pipeline_binder<'a>(
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
 )]
-pub(crate) fn generate_dense_vulkan_pipeline(
+pub fn generate_dense_vulkan_pipeline(
     devices: &[usize],
     g: &Gguf,
     cfg: &Config,

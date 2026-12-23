@@ -44,7 +44,7 @@ use super::*;
 /// budget, the context-fit math) walks [`ubatch_candidates`] rather than assuming the default
 /// 1024-row chunk — assuming it is what let the KV-format decision and the placement decision
 /// disagree.
-pub(crate) fn dense_act_reserve_at(cfg: &Config, want_ctx: usize, ubatch: usize) -> u64 {
+pub fn dense_act_reserve_at(cfg: &Config, want_ctx: usize, ubatch: usize) -> u64 {
     // Prefill GEMM outputs pad rows to 64 (see the Vulkan adapter's `alloc_scratch`).
     let rows = ubatch.min(want_ctx).max(1).next_multiple_of(64) as u64;
     // Attention pv accumulators: one pool per distinct (n_head, head_dim) shape.
@@ -116,7 +116,7 @@ pub(crate) fn dense_act_reserve_at(cfg: &Config, want_ctx: usize, ubatch: usize)
 /// even where the buffer is mapped device-local memory (the Intel Xe1 iGPU) and the head writes
 /// it directly anyway, which only a live buffer can say; so a one-shot scope
 /// ([`enter_backend_scope`], default pins, a multi-device wrapper) prices a row it places direct.
-pub(crate) fn logits_row_bytes(cfg: &Config) -> u64 {
+pub fn logits_row_bytes(cfg: &Config) -> u64 {
     if with_placement_pins(|p| p.logits_direct) {
         0
     } else {
@@ -127,7 +127,7 @@ pub(crate) fn logits_row_bytes(cfg: &Config) -> u64 {
 /// The decode logits rows of `n_slots` sessions on one backend beyond the first, whose row
 /// [`dense_act_reserve_at`] already prices: each slot holds a row of its own, while the activation
 /// reserve is taken once per backend.
-pub(crate) fn extra_slot_logits_rows(cfg: &Config, n_slots: usize) -> u64 {
+pub fn extra_slot_logits_rows(cfg: &Config, n_slots: usize) -> u64 {
     (n_slots.max(1) as u64 - 1).saturating_mul(logits_row_bytes(cfg))
 }
 
@@ -135,7 +135,7 @@ pub(crate) fn extra_slot_logits_rows(cfg: &Config, n_slots: usize) -> u64 {
 /// activation reserve: [`layer_major_act_bytes`] when the user forced it, else nothing. Unset
 /// means "layer-major iff streaming", and the budgets that add this price a session that does not
 /// stream. Every place that prices a session's reserve adds it, so they agree.
-pub(crate) fn forced_layer_major_bytes(
+pub fn forced_layer_major_bytes(
     cfg: &Config,
     ec: &EngineConfig,
     want_ctx: usize,
@@ -159,7 +159,7 @@ pub(crate) fn forced_layer_major_bytes(
 /// unused — the price of sizing an arena before the prompts arrive.
 ///
 /// Zero when the session prefills chunk-major ([`layer_major_prefill`]).
-pub(crate) fn layer_major_act_bytes(cfg: &Config, want_ctx: usize, ubatch: usize) -> u64 {
+pub fn layer_major_act_bytes(cfg: &Config, want_ctx: usize, ubatch: usize) -> u64 {
     let ctx = want_ctx.max(1);
     let ub = ubatch.clamp(1, ctx);
     ctx.div_ceil(ub) as u64 * ub as u64 * cfg.n_embd as u64 * 4
@@ -181,7 +181,7 @@ pub(crate) fn layer_major_act_bytes(cfg: &Config, want_ctx: usize, ubatch: usize
 /// on this path). Either way it needs a backend that carries a bound `Input` from one execute to the
 /// next, which is what threads the residual stream between two layers' dispatches, and an
 /// architecture whose layer stack can be entered past layer 0 at all (`spannable`).
-pub(crate) fn layer_major_prefill(
+pub fn layer_major_prefill(
     ec: &EngineConfig,
     caps: &infr_core::backend::Capabilities,
     streaming: bool,
@@ -226,7 +226,7 @@ pub(crate) fn layer_major_prefill(
 /// The activation reserve does not follow this per-prompt answer: it is priced for the session
 /// ([`layer_major_act_bytes`]) because the arenas are sized before any prompt arrives, so a prompt
 /// that runs chunk-major leaves it unused rather than short.
-pub(crate) fn layer_major_this_prompt(
+pub fn layer_major_this_prompt(
     ec: &EngineConfig,
     wanted: bool,
     n_chunks: usize,
@@ -263,7 +263,7 @@ pub(crate) fn layer_major_this_prompt(
 /// s against 91.59 s). A small chunk routes to a small part of each bank, so chunk-major re-reads
 /// little per chunk, and what it re-reads it had read seconds before, which the OS file cache
 /// largely still holds; layer-major's reads are all first reads.
-pub(crate) fn host_layer_major(cfg: &Config, first_chunk_rows: usize, shared: bool) -> bool {
+pub fn host_layer_major(cfg: &Config, first_chunk_rows: usize, shared: bool) -> bool {
     cfg.deepseek4 && !shared && first_chunk_rows >= HOST_LAYER_MAJOR_MIN_ROWS
 }
 
@@ -271,18 +271,18 @@ pub(crate) fn host_layer_major(cfg: &Config, first_chunk_rows: usize, shared: bo
 /// heights are 32 rows (slower) and 1024 (faster); nothing between them was run, and this sits
 /// between them so that a sole request keeps the order while V4's long-context shrink
 /// (`dsv4_emit::prefill_chunk_rows`) leaves its first chunk at least this tall.
-pub(crate) const HOST_LAYER_MAJOR_MIN_ROWS: usize = 256;
+pub const HOST_LAYER_MAJOR_MIN_ROWS: usize = 256;
 
 /// What a layer-major prefill may hold between layers for its whole segment of the prompt: the
 /// residual stream (DeepSeek V4's `hc_mult` streams wide) and the chunk's embedded input rows.
 /// Taken out of an automatic CPU arena too small for the weights (`layer_major_carry_bytes`);
 /// `layer_major_segments_carry_one_gib_at_v4_flash_geometry` pins the rows it gives V4-Flash.
-pub(crate) const LAYER_MAJOR_CARRY_BYTES: u64 = 1 << 30;
+pub const LAYER_MAJOR_CARRY_BYTES: u64 = 1 << 30;
 
 /// The bytes one prompt row costs a layer-major prefill between layers: the f32 residual stream
 /// (`hc_mult` streams of `n_embd` on DeepSeek V4, one elsewhere), the embedded input row the first
 /// span reads, and its token id and position.
-pub(crate) fn layer_major_row_bytes(cfg: &Config) -> u64 {
+pub fn layer_major_row_bytes(cfg: &Config) -> u64 {
     let streams = if cfg.deepseek4 { cfg.hc_mult as u64 } else { 1 };
     (streams + 1) * cfg.n_embd as u64 * 4 + 8
 }
@@ -292,7 +292,7 @@ pub(crate) fn layer_major_row_bytes(cfg: &Config) -> u64 {
 /// [`LAYER_MAJOR_CARRY_BYTES`] holds at [`layer_major_row_bytes`]. Every other family carries the
 /// whole prompt, as it always has (its residual is priced for the whole context by
 /// [`layer_major_act_bytes`]).
-pub(crate) fn layer_major_segment_rows(ec: &EngineConfig, cfg: &Config) -> usize {
+pub fn layer_major_segment_rows(ec: &EngineConfig, cfg: &Config) -> usize {
     match ec.paging.layer_major_rows {
         Some(n) => n.max(1),
         None if cfg.deepseek4 => {
@@ -308,7 +308,7 @@ pub(crate) fn layer_major_segment_rows(ec: &EngineConfig, cfg: &Config) -> usize
 /// `max_rows` rows, as ranges of chunk indices; a chunk taller than `max_rows` is a segment alone.
 /// A layer-major prefill runs each segment through every layer before the next segment starts, so
 /// it holds one segment's residual streams at a time and sweeps the weights once per segment.
-pub(crate) fn layer_major_segments(
+pub fn layer_major_segments(
     chunks: &[(usize, usize)],
     max_rows: usize,
 ) -> Vec<std::ops::Range<usize>> {
@@ -332,7 +332,7 @@ pub(crate) fn layer_major_segments(
 /// `u32`, so no device binds more, and the adapter takes another route (split-K, or the 2-byte
 /// tile) where the 4-byte tile would pass it. A device with a smaller range only makes the
 /// reserve an over-estimate.
-pub(crate) const NONFA_TILE_BIND_MAX_BYTES: u64 = u32::MAX as u64;
+pub const NONFA_TILE_BIND_MAX_BYTES: u64 = u32::MAX as u64;
 
 /// Safety pad on [`dense_act_reserve_at`]'s per-row terms, as `(numerator, denominator)`.
 ///
@@ -383,7 +383,7 @@ pub(super) const ACT_RESERVE_PAD: (u64, u64) = (3, 2);
 /// [`enter_model_scope`] / [`PlacementPins::for_model`]) bounds it — an explicit `INFR_UBATCH`
 /// included, since the cap keeps a chunk inside the range the small-m expert path was measured at
 /// rather than tuning throughput.
-pub(crate) fn ubatch_rows(ec: &EngineConfig) -> usize {
+pub fn ubatch_rows(ec: &EngineConfig) -> usize {
     use std::sync::atomic::Ordering::Relaxed;
     with_placement_pins(|p| {
         let rows =
@@ -405,7 +405,7 @@ pub(crate) fn ubatch_rows(ec: &EngineConfig) -> usize {
 /// (`caps.i8_dot`) and the backend's `moe.int8_experts` tuning switch is on (`None` from a backend
 /// without a tuning layer, read as the parameter's default, on). The batched and paged expert
 /// GEMMs are dp4a only, so this is the one fact [`moe_small_m_chunk_cap`] needs.
-pub(crate) fn moe_experts_run_int8(be: &dyn Backend) -> bool {
+pub fn moe_experts_run_int8(be: &dyn Backend) -> bool {
     be.capabilities().i8_dot && be.moe_experts_int8().unwrap_or(true)
 }
 
@@ -417,7 +417,7 @@ pub(crate) fn moe_experts_run_int8(be: &dyn Backend) -> bool {
 /// switch turned off), so its chunks are held to
 /// [`infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS`], the rows that path was measured at. Gate/up
 /// are one GEMM of twice `n_ff_exp` when fused ([`Config::dual_moe`], as the runner emits them).
-pub(crate) fn moe_small_m_chunk_cap(cfg: &Config, moe_experts_int8: bool) -> Option<usize> {
+pub fn moe_small_m_chunk_cap(cfg: &Config, moe_experts_int8: bool) -> Option<usize> {
     let mc = cfg.moe.as_ref()?;
     let gate_up_width = if cfg.dual_moe() {
         2 * mc.n_ff_exp
@@ -432,7 +432,7 @@ pub(crate) fn moe_small_m_chunk_cap(cfg: &Config, moe_experts_int8: bool) -> Opt
 /// Vulkan run of `cfg` whose scope was made without it. A scope serves one model; the cap only ever
 /// lowers. Outside any scope it does nothing: the process-wide [`FALLBACK_PINS`] serve the CPU and
 /// Metal, which this cap is not for, and every Vulkan entry point runs in a scope of its own.
-pub(crate) fn pin_model_chunk_cap(cfg: &Config, be: &dyn Backend) {
+pub fn pin_model_chunk_cap(cfg: &Config, be: &dyn Backend) {
     CURRENT_PINS.with(|c| {
         if let Some(p) = c.borrow().as_ref() {
             pin_moe_chunk_cap(p, cfg, moe_experts_run_int8(be));
@@ -461,7 +461,7 @@ fn lower_moe_chunk_cap(pins: &PlacementPins, cap: usize) {
 /// Did the user PIN a prefill chunk height? The PRESENCE half of `INFR_UBATCH` — the dense
 /// placement sweeps skip themselves when it is true, because the user's height is authoritative.
 /// True even for a value this reader cannot use (`0`, garbage): see [`ubatch_rows`].
-pub(crate) fn user_pinned_ubatch(ec: &EngineConfig) -> bool {
+pub fn user_pinned_ubatch(ec: &EngineConfig) -> bool {
     ec.device.ubatch_specified
 }
 
@@ -472,7 +472,7 @@ pub(crate) fn user_pinned_ubatch(ec: &EngineConfig) -> bool {
 /// — so trading prefill chunk height for residency is strictly the right call.
 ///
 /// 128 is the floor: below it the per-dispatch launch overhead dominates prefill entirely.
-pub(crate) const DENSE_UBATCH_LADDER: [usize; 3] = [512, 256, 128];
+pub const DENSE_UBATCH_LADDER: [usize; 3] = [512, 256, 128];
 
 /// Every prefill chunk height a dense placement decision is allowed to settle on, TALLEST FIRST:
 /// the current/default height ([`ubatch_rows`]) followed by the [`DENSE_UBATCH_LADDER`] rungs
@@ -490,7 +490,7 @@ pub(crate) const DENSE_UBATCH_LADDER: [usize; 3] = [512, 256, 128];
 /// Filtering to heights `< ubatch_rows(ec)` matters on an INTEGRATED GPU, whose default chunk is
 /// already below 512 ([`default_ubatch_rows`]): an unfiltered ladder would let a "shrink" sweep
 /// RAISE the chunk past the watchdog-safe default and trip `VK_ERROR_DEVICE_LOST`.
-pub(crate) fn ubatch_candidates(ec: &EngineConfig) -> Vec<usize> {
+pub fn ubatch_candidates(ec: &EngineConfig) -> Vec<usize> {
     let now = ubatch_rows(ec);
     let mut cands = vec![now];
     if !user_pinned_ubatch(ec) {
@@ -554,7 +554,7 @@ pub(super) fn backend_chunk_scope(be: &dyn Backend, cfg: &Config) -> PlacementSc
 /// `bench`, the goldens, and a `-np 1` server all keep the full [`ubatch_rows`] chunk, so prefill
 /// throughput there is UNCHANGED. INFR_UBATCH_PARALLEL overrides; it only ever SHRINKS the chunk
 /// (the runner takes the `min` with [`ubatch_rows`]).
-pub(crate) fn ubatch_rows_parallel(ec: &EngineConfig) -> usize {
+pub fn ubatch_rows_parallel(ec: &EngineConfig) -> usize {
     ec.device.ubatch_parallel
 }
 
@@ -589,7 +589,7 @@ pub(crate) fn ubatch_rows_parallel(ec: &EngineConfig) -> usize {
 ///
 /// No `Default` outside tests: every set of pins names the backend it is for, so a Vulkan entry
 /// point cannot silently take the discrete chunk on an integrated GPU.
-pub(crate) struct PlacementPins {
+pub struct PlacementPins {
     pub(super) ubatch: std::sync::atomic::AtomicUsize,
     /// The model's prefill chunk cap ([`moe_small_m_chunk_cap`]), `0` for none: [`ubatch_rows`]
     /// answers at most this, whoever set the height, so the prefill loop, the activation reserve,
@@ -733,7 +733,7 @@ fn in_placement_scope() -> bool {
 /// Vulkan entry point that forgot its scope runs an integrated GPU at the discrete chunk, which can
 /// trip the GPU watchdog; this turns that into a failure in debug builds. Asks `be` for its
 /// capabilities only in debug builds, so a release build pays nothing.
-pub(crate) fn debug_assert_pins_for(be: &dyn Backend) {
+pub fn debug_assert_pins_for(be: &dyn Backend) {
     if cfg!(debug_assertions) {
         let (have, want) = (
             with_placement_pins(|p| p.default_ubatch),
@@ -751,7 +751,7 @@ pub(crate) fn debug_assert_pins_for(be: &dyn Backend) {
 
 /// [`debug_assert_pins_for`], and that a [`PlacementScope`] is active at all: the check for the
 /// Vulkan-only paths (placement, a session's generation), which never run on the fallback pins.
-pub(crate) fn debug_assert_scope_for(be: &dyn Backend) {
+pub fn debug_assert_scope_for(be: &dyn Backend) {
     debug_assert!(
         in_placement_scope(),
         "a `{}` placement or session call ran outside any placement scope",
@@ -764,7 +764,7 @@ pub(crate) fn debug_assert_scope_for(be: &dyn Backend) {
 /// session's, or a test that pinned a chunk), checked to be for `be`'s class, else a fresh one
 /// made for `be` ([`PlacementPins::for_caps`]), held for the whole call so every runner step and
 /// the placement before it read the same pins.
-pub(crate) fn enter_backend_scope(be: &dyn Backend) -> Option<PlacementScope> {
+pub fn enter_backend_scope(be: &dyn Backend) -> Option<PlacementScope> {
     if in_placement_scope() {
         debug_assert_pins_for(be);
         None
@@ -778,7 +778,7 @@ pub(crate) fn enter_backend_scope(be: &dyn Backend) -> Option<PlacementScope> {
 /// [`enter_backend_scope`] for a Vulkan run of the model `cfg`: the scope in force (the caller's,
 /// or a fresh one for `be`) gets that model's prefill chunk cap ([`moe_small_m_chunk_cap`]) before
 /// anything reads a chunk height. A scope serves one model; the cap only ever lowers it.
-pub(crate) fn enter_model_scope(be: &dyn Backend, cfg: &Config) -> Option<PlacementScope> {
+pub fn enter_model_scope(be: &dyn Backend, cfg: &Config) -> Option<PlacementScope> {
     let scope = enter_backend_scope(be);
     pin_model_chunk_cap(cfg, be);
     scope
@@ -789,7 +789,7 @@ pub(crate) fn enter_model_scope(be: &dyn Backend, cfg: &Config) -> Option<Placem
 /// default-ctx clamp) enters one around its work so the free-function readers
 /// ([`ubatch_rows`]) resolve against THAT session's pins. Restores the previous
 /// scope on drop (scopes may nest — the clamp runs inside session construction).
-pub(crate) struct PlacementScope {
+pub struct PlacementScope {
     prev: Option<std::sync::Arc<PlacementPins>>,
 }
 
@@ -837,7 +837,7 @@ pub(super) fn repin_ubatch_lower(rows: usize) {
 
 /// Claim the one-shot "activation reserve too low" report for the current session scope: `true`
 /// exactly once, for the first caller that finds the peak above the reserve.
-pub(crate) fn claim_act_over_reserve_report() -> bool {
+pub fn claim_act_over_reserve_report() -> bool {
     with_placement_pins(|p| {
         !p.act_over_reserve_reported
             .swap(true, std::sync::atomic::Ordering::Relaxed)
@@ -858,24 +858,24 @@ pub(super) fn pin_host_tier(tier_bytes: u64, kv_spill_priced: u64) {
 
 /// The system-RAM part of the KV cache placement priced beside the host tier for the current
 /// session (`0` before any placement, or with no priced spill).
-pub(crate) fn kv_spill_priced() -> u64 {
+pub fn kv_spill_priced() -> u64 {
     with_placement_pins(|p| p.kv_spill_priced.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// The host memory the current session's weight-streaming host tier takes, as placement recorded
 /// it (`0` before any placement, or with no tier).
-pub(crate) fn host_tier_bytes() -> u64 {
+pub fn host_tier_bytes() -> u64 {
     with_placement_pins(|p| p.host_tier_bytes.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// Whether `SeamModel::clamp_default_ctx` admitted this session through `streamed_preload_fit`.
-pub(crate) fn dense_stream_fit_pinned() -> bool {
+pub fn dense_stream_fit_pinned() -> bool {
     with_placement_pins(PlacementPins::is_dense_stream_fit)
 }
 
 /// Pin the current session scope to the dense streaming tier (called when `clamp_default_ctx`
 /// fell through from a refused resident fit to `streamed_preload_fit`). Idempotent (`OnceLock`).
-pub(crate) fn pin_dense_stream_fit() {
+pub fn pin_dense_stream_fit() {
     with_placement_pins(|p| {
         let _ = p.dense_stream_fit.set(());
     });
@@ -946,13 +946,13 @@ pub(super) fn settle_vram_reading(
 /// ([`VramInfo::post_kv_reserve`]) through [`DeviceMemory::post_kv_reserve`], which a device's
 /// table row sizes from what its driver was measured to commit after the cache.
 #[cfg(test)]
-pub(crate) const POST_KV_DEVICE_RESERVE: u64 = 256 * 1024 * 1024;
+pub const POST_KV_DEVICE_RESERVE: u64 = 256 * 1024 * 1024;
 
 /// [`DeviceMemory::alloc_room`] plus [`DeviceMemory::reclaimable`]: the room an allocation that
 /// releases before it gives up (the guard's retry, the `kv.overflow` placement) can take, and the
 /// one figure a difference of two room readings is taken over, so a release between them is not
 /// read as memory the device freed.
-pub(crate) fn room_with_reclaimable(memory: &dyn DeviceMemory) -> u64 {
+pub fn room_with_reclaimable(memory: &dyn DeviceMemory) -> u64 {
     memory.alloc_room().saturating_add(memory.reclaimable())
 }
 
@@ -961,7 +961,7 @@ pub(crate) fn room_with_reclaimable(memory: &dyn DeviceMemory) -> u64 {
 /// cache can `spill`. A release returns what the device counts, not the estimate, so one taken
 /// part-way through the placement would leave the price short of the room the placement decides
 /// on; taken first, the placement has nothing left to release.
-pub(crate) fn placement_room(memory: &dyn DeviceMemory, spill: bool) -> (u64, u64) {
+pub fn placement_room(memory: &dyn DeviceMemory, spill: bool) -> (u64, u64) {
     if spill {
         memory.release_reclaimable();
     }
@@ -976,6 +976,6 @@ pub(crate) fn placement_room(memory: &dyn DeviceMemory, spill: bool) -> (u64, u6
 /// is allocated, so the ring and those bytes are never held together: a load that leaves room for
 /// the reserve beside the weights had room for the ring while it uploaded them. Every budget that
 /// holds this back holds the reserve too, directly or inside [`kv_spill_reserve`].
-pub(crate) fn staging_past_reserve(staging: u64, reserve: u64) -> u64 {
+pub fn staging_past_reserve(staging: u64, reserve: u64) -> u64 {
     staging.saturating_sub(reserve)
 }

@@ -9,15 +9,15 @@ mod tp;
 
 pub use ep::expert_parallel_devices;
 #[cfg(test)]
-pub(crate) use ep::expert_parallel_guard;
-pub(crate) use ep::generate_moe_vulkan_ep;
-pub(crate) use moe::vulkan_moe_binder;
-pub(crate) use pipeline::generate_dense_vulkan_pipeline;
+pub use ep::expert_parallel_guard;
+pub use ep::generate_moe_vulkan_ep;
+pub use moe::vulkan_moe_binder;
+pub use pipeline::generate_dense_vulkan_pipeline;
 pub use pipeline::pipeline_devices;
-pub(crate) use tp::generate_dense_vulkan_tp;
+pub use tp::generate_dense_vulkan_tp;
 pub use tp::tensor_parallel_devices;
 #[cfg(test)]
-pub(crate) use tp::{tp_bias_guard, tp_weight_role};
+pub use tp::{tp_bias_guard, tp_weight_role};
 
 /// The CPU seam weight binder, hoisted so the CPU runner and every CPU `verify_*` entry share one
 /// copy: map an mmap slice zero-copy; alloc+upload owned bytes (the combined gate+up concat — never
@@ -282,7 +282,7 @@ pub(super) fn run_dense_oneshot(
 
 /// The Vulkan binder the one-shot verify forwards and MTP Vulkan paths share: check the BDA chunk
 /// cap on dense weights, pad each weight to a 4-byte multiple, and upload it.
-pub(crate) fn vulkan_upload_bind<'a>(
+pub fn vulkan_upload_bind<'a>(
     vk: &'a infr_vulkan::VulkanBackend,
     g: &'a Gguf,
     cfg: &'a Config,

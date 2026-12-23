@@ -132,7 +132,7 @@ pub(super) fn assemble_routing(
 
 /// What the teacher-forced harness asks of the model's router-selected expert layers (see
 /// [`ForwardJob::route`](super::ForwardJob::route)), and what it got back.
-pub(crate) struct RouteTap<'a> {
+pub struct RouteTap<'a> {
     /// The selection every such layer runs on, at every position this call feeds: a reference
     /// run's. `None` leaves each layer on its own router's.
     pub(crate) forced: Option<&'a Routing>,
@@ -143,7 +143,7 @@ pub(crate) struct RouteTap<'a> {
 }
 
 /// The router's own selection at one layer for `rows` consecutive positions from `pos`.
-pub(crate) struct RouteTaken {
+pub struct RouteTaken {
     pub(crate) pos: usize,
     pub(crate) rows: usize,
     pub(crate) layer: usize,
@@ -171,7 +171,7 @@ pub(super) struct RouteHandles {
 
 /// The layers whose experts the router selects, which a [`RouteTap`] covers: every routed layer
 /// but the hash-routed ones (deepseek4), whose selection is the token's table row.
-pub(crate) fn router_selected_layers(c: &Config) -> Vec<usize> {
+pub fn router_selected_layers(c: &Config) -> Vec<usize> {
     (0..c.n_layer)
         .filter(|&l| {
             c.dual_moe() || (c.moe.is_some() && c.is_moe_layer(l) && !c.is_hash_moe_layer(l))
@@ -246,7 +246,7 @@ impl RouteBufs {
         tap: &RouteTap,
     ) -> AResult<Self> {
         let alloc = |n: usize, usage| be.alloc(n * 4, usage).map_err(|e| anyhow!("{e}"));
-        let mut b = RouteBufs {
+        let mut b = Self {
             rows,
             own: Vec::new(),
             scores: Vec::new(),

@@ -13,7 +13,7 @@ use super::*;
     reason = "each argument is a separate input of the run"
 )]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn verify_dense_metal2(
+pub fn verify_dense_metal2(
     mtl: &infr_metal::MetalBackend,
     g: &Gguf,
     cfg: &Config,
@@ -51,7 +51,7 @@ pub(crate) fn verify_dense_metal2(
 /// softcap) logits. Rides the ordinary per-token decode loop (`max_new = 1`, the one generated
 /// token discarded) — MoE-compatible, unlike the batched `verify` path.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn verify_dense_cpu(
+pub fn verify_dense_cpu(
     g: &Gguf,
     cfg: &Config,
     ec: &std::sync::Arc<EngineConfig>,
@@ -88,7 +88,7 @@ pub(crate) fn verify_dense_cpu(
 /// `lm_head(h_row) == logits_row` consistency check the tests pin.
 /// Returns `(logits, h)`, both `[vocab]`/`[n_embd]` for the last prompt token.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn verify_dense_cpu_with_h(
+pub fn verify_dense_cpu_with_h(
     g: &Gguf,
     cfg: &Config,
     ec: &std::sync::Arc<EngineConfig>,
@@ -129,7 +129,7 @@ pub(crate) fn verify_dense_cpu_with_h(
 /// the sampled row). Dense non-MoE models only (mirrors the VERIFY branch's own guard). Returns
 /// `(logits [tokens.len()*vocab], h [tokens.len()*n_embd])`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn verify_rows_cpu_with_h(
+pub fn verify_rows_cpu_with_h(
     g: &Gguf,
     cfg: &Config,
     ec: &std::sync::Arc<EngineConfig>,
@@ -166,7 +166,7 @@ pub(crate) fn verify_rows_cpu_with_h(
 /// [`verify_dense_cpu`]'s Vulkan twin — the same one-shot causal prefill through the production
 /// Vulkan seam, for the CPU/Vulkan cross-backend parity check.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn verify_dense_vulkan(
+pub fn verify_dense_vulkan(
     vk: &infr_vulkan::VulkanBackend,
     g: &Gguf,
     cfg: &Config,
@@ -204,7 +204,7 @@ pub(crate) fn verify_dense_vulkan(
 /// all-positions shape a next-token accuracy comparison against the CPU reference needs. Dense
 /// non-MoE models only, as the VERIFY branch it rides.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn verify_rows_vulkan(
+pub fn verify_rows_vulkan(
     vk: &infr_vulkan::VulkanBackend,
     g: &Gguf,
     cfg: &Config,

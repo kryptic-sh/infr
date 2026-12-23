@@ -263,7 +263,7 @@ impl SeamModel {
 /// token. Backend-agnostic (no `cfg` gate): the macOS spec driver above and `crate::mtp`'s Vulkan
 /// MTP spec driver (issue #33) both call this — one pure acceptance rule for every spec flavor.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn spec_accept(cand: &[u32], verify_argmax: &[u32]) -> (usize, u32) {
+pub fn spec_accept(cand: &[u32], verify_argmax: &[u32]) -> (usize, u32) {
     debug_assert_eq!(verify_argmax.len(), cand.len() + 1);
     let accepted = cand
         .iter()
@@ -298,8 +298,7 @@ pub(crate) fn spec_accept(cand: &[u32], verify_argmax: &[u32]) -> (usize, u32) {
 fn dist_prob(dist: &[(u32, f32)], x: u32) -> f32 {
     dist.iter()
         .find(|&&(id, _)| id == x)
-        .map(|&(_, p)| p)
-        .unwrap_or(0.0)
+        .map_or(0.0, |&(_, p)| p)
 }
 
 /// The rejection-sampling residual `max(p - q, 0)`, renormalized to sum to 1 — the distribution
@@ -327,7 +326,7 @@ pub(super) fn residual_dist(p: &[(u32, f32)], q: &[(u32, f32)]) -> Vec<(u32, f32
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn spec_accept_stochastic(
+pub fn spec_accept_stochastic(
     cand: &[u32],
     q_dists: &[Vec<(u32, f32)>],
     p_dists: &[Vec<(u32, f32)>],

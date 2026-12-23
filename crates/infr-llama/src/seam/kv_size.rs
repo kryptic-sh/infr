@@ -9,12 +9,12 @@ use super::*;
 /// gates something — the runner's format pick, the SWA ring gate, Metal's mixed-format clamp, the
 /// fit estimates — reads it through [`kv_v_fmt`] or this predicate, so the setting is
 /// ignored the same way everywhere rather than half-honoured.
-pub(crate) fn kv_v_follows_k(cfg: &Config) -> bool {
+pub fn kv_v_follows_k(cfg: &Config) -> bool {
     cfg.deepseek4
 }
 
 /// The format the V side takes for `cfg`: `k_fmt` when [`kv_v_follows_k`], else `v_fmt`.
-pub(crate) fn kv_v_fmt(cfg: &Config, k_fmt: DType, v_fmt: DType) -> DType {
+pub fn kv_v_fmt(cfg: &Config, k_fmt: DType, v_fmt: DType) -> DType {
     if kv_v_follows_k(cfg) {
         k_fmt
     } else {
@@ -67,7 +67,7 @@ pub(crate) fn kv_v_fmt(cfg: &Config, k_fmt: DType, v_fmt: DType) -> DType {
 /// The compressed caches (CSA/HCA/LID) and the compressor state rings a ratio-4 / ratio-128 layer
 /// owns are NOT modelled here: they are per-layer (a ratio-0 layer has none), one row per BLOCK
 /// rather than per token, and the rings are fixed-size. [`dsv4_comp_bufs`] owns their geometry.
-pub(crate) fn kv_row_elems(cfg: &Config, l: usize) -> (usize, usize) {
+pub fn kv_row_elems(cfg: &Config, l: usize) -> (usize, usize) {
     if cfg.deepseek2 {
         return (cfg.kv_lora_rank + cfg.qk_rope_dim, cfg.indexer_head_size);
     }
@@ -89,7 +89,7 @@ pub(crate) fn kv_row_elems(cfg: &Config, l: usize) -> (usize, usize) {
 /// cache (`kv_hca`, `kv_csa`, `kv_lid` in `llama_kv_cache_dsv4`) or one half of a compressor's
 /// state ring (`llama_dsv4_comp_state`'s kv or score tensor).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Dsv4CompBuf {
+pub struct Dsv4CompBuf {
     pub(crate) dtype: DType,
     pub(crate) elems: usize,
     /// A state ring (f32, fixed size, reset with the session); `false` for a compressed cache.
@@ -105,7 +105,7 @@ impl Dsv4CompBuf {
 
 /// Buffers per compressor tier in [`dsv4_comp_bufs`]: the compressed cache, then the ring's kv
 /// half, then its score half.
-pub(crate) const DSV4_TIER_BUFS: usize = 3;
+pub const DSV4_TIER_BUFS: usize = 3;
 
 /// Layer `l`'s compressed-tier buffers for a `want_ctx`-token session whose raw cache is `k_fmt`,
 /// in the order the graph declares and the session allocates them; empty for a ratio-0 layer and
@@ -124,12 +124,7 @@ pub(crate) const DSV4_TIER_BUFS: usize = 3;
 ///
 /// An HCA layer (ratio 128) has one tier at `head_dim`. A CSA layer (ratio 4) has two: its own at
 /// `head_dim`, then the lightning indexer's at `indexer_head_size`.
-pub(crate) fn dsv4_comp_bufs(
-    cfg: &Config,
-    l: usize,
-    want_ctx: usize,
-    k_fmt: DType,
-) -> Vec<Dsv4CompBuf> {
+pub fn dsv4_comp_bufs(cfg: &Config, l: usize, want_ctx: usize, k_fmt: DType) -> Vec<Dsv4CompBuf> {
     if !cfg.deepseek4 {
         return Vec::new();
     }
@@ -173,11 +168,11 @@ pub(crate) fn dsv4_comp_bufs(
 /// a graph Input for the side; deepseek4 declares none (its layer's `v_cache` handle is the K
 /// cache's) and leaves the buffer unbound. A zero-size allocation is not portable, so the
 /// placeholder is a handful of elements, sized identically at the allocation and any declaration.
-pub(crate) const KV_PLACEHOLDER_ELEMS: usize = 4;
+pub const KV_PLACEHOLDER_ELEMS: usize = 4;
 
 /// A KV side's element count as DECLARED in the graph: `elems`, or the placeholder when the arch
 /// does not cache that side at all (see [`KV_PLACEHOLDER_ELEMS`]).
-pub(crate) fn kv_side_elems(elems: usize) -> usize {
+pub fn kv_side_elems(elems: usize) -> usize {
     if elems == 0 {
         KV_PLACEHOLDER_ELEMS
     } else {
@@ -195,14 +190,14 @@ const KV_MIN_SIDE_BYTES: usize = 4;
 /// Bytes to ALLOCATE for one KV side holding [`kv_side_elems`]`(elems)` values of `fmt`, floored at
 /// [`KV_MIN_SIDE_BYTES`]. A side the arch really caches is far past that floor at any usable
 /// context; only the placeholder ever meets it.
-pub(crate) fn kv_side_bytes(fmt: DType, elems: usize) -> usize {
+pub fn kv_side_bytes(fmt: DType, elems: usize) -> usize {
     kv_fmt_bytes(fmt, kv_side_elems(elems)).max(KV_MIN_SIDE_BYTES)
 }
 
 /// Layout half of the Q8_0 / block-quant KV gate — every layer's KV row must be whole 32-elem
 /// blocks. Pure geometry: it says the format *fits* the rows, not that this model may use it (an
 /// MLA session is held to f16 by [`mla_kv_fmt`]).
-pub(crate) fn kv_row_align_ok(cfg: &Config) -> bool {
+pub fn kv_row_align_ok(cfg: &Config) -> bool {
     (0..cfg.n_layer).all(|l| {
         let (k, v) = kv_row_elems(cfg, l);
         // A V4 compressed cache takes the raw cache's format, so its rows are held to it too; at
@@ -218,7 +213,7 @@ pub(crate) fn kv_row_align_ok(cfg: &Config) -> bool {
 /// Layout half of the TurboQuant KV gate: every layer's cache row is whole 128-element groups
 /// (a WHT group is a 128-element slice of the row). A V4 compressed cache takes the raw cache's
 /// format, so its rows are held to it too, the LID cache's indexer-wide row among them.
-pub(crate) fn kv_turbo_align_ok(cfg: &Config) -> bool {
+pub fn kv_turbo_align_ok(cfg: &Config) -> bool {
     (0..cfg.n_layer).all(|l| {
         let comp_ok = dsv4_comp_bufs(cfg, l, 1, DType::F32)
             .iter()
@@ -240,7 +235,7 @@ pub(crate) fn kv_turbo_align_ok(cfg: &Config) -> bool {
 /// So on every backend but `cpu`, a deepseek2 session is f16 on both sides. A format the USER named
 /// is REFUSED rather than downgraded behind their back; a format nothing asked for (the ladder's
 /// own default) is forced.
-pub(crate) fn mla_kv_fmt(
+pub fn mla_kv_fmt(
     cfg: &Config,
     backend: &str,
     ec: &EngineConfig,
@@ -285,7 +280,7 @@ pub(crate) fn mla_kv_fmt(
 /// attention reads whole KV blocks finds every row it reads allocated; a shorter `want_ctx` keeps
 /// the rows it asked for, rings included. The extra rows are capacity only (the session's context
 /// stays `want_ctx`).
-pub(crate) fn kv_rows_at(
+pub fn kv_rows_at(
     cfg: &Config,
     l: usize,
     want_ctx: usize,
@@ -322,21 +317,21 @@ pub fn window_ring_rows(
 /// buffer, `commit` (`Backend::kv_alloc_cost`). The footprint estimates take both; the allocation
 /// itself asks for the padded rows and leaves the rest to the allocator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct KvAlign {
+pub struct KvAlign {
     pub(crate) rows: KvRowAlign,
     pub(crate) commit: KvAllocCost,
 }
 
 impl KvAlign {
     /// No rounding at all: the CPU backend's, and what a sizing decision without a backend prices.
-    pub(crate) const NONE: KvAlign = KvAlign {
+    pub(crate) const NONE: Self = Self {
         rows: KvRowAlign::NONE,
         commit: KvAllocCost::IDENTITY,
     };
 
     /// How `be` sizes a KV cache.
-    pub(crate) fn of(be: &(impl Backend + ?Sized)) -> KvAlign {
-        KvAlign {
+    pub(crate) fn of(be: &(impl Backend + ?Sized)) -> Self {
+        Self {
             rows: be.kv_row_align(),
             commit: be.kv_alloc_cost(),
         }
@@ -357,7 +352,7 @@ impl KvAlign {
 /// integrated GPU only, where they match each buffer exactly; the device's free memory still drops
 /// by a few KB a buffer more than that, unexplained and unpriced (docs/backlog.md B13), and a
 /// driver the probe cannot measure is priced by a guess.
-pub(crate) fn kv_bytes_estimate_fmt(
+pub fn kv_bytes_estimate_fmt(
     cfg: &Config,
     want_ctx: usize,
     ring: bool,
@@ -382,7 +377,7 @@ pub(crate) fn kv_bytes_estimate_fmt(
 ///   layer.
 ///
 /// The cold init allocates its K/V pairs from the leading `cfg.n_layer` entries of this list.
-pub(crate) fn kv_init_allocs(
+pub fn kv_init_allocs(
     cfg: &Config,
     want_ctx: usize,
     ring: bool,
@@ -399,7 +394,7 @@ pub(crate) fn kv_init_allocs(
 /// Every `BufferUsage::KvCache` allocation one session slot can make, in the form
 /// [`kv_init_allocs`] gives: those, then the snapshot of each recurrent layer's state
 /// ([`kv_recurrent_alloc_bytes`]), which `snapshot_delta` allocates on first use.
-pub(crate) fn kv_slot_allocs(
+pub fn kv_slot_allocs(
     cfg: &Config,
     want_ctx: usize,
     ring: bool,
@@ -426,7 +421,7 @@ pub(crate) fn kv_slot_allocs(
 ///     through a dequant-the-prefix prepass sized in positions, and their static-only writes
 ///     never learned the ring split — they keep full-context caches, documented scope gate);
 ///   - `kv.ring = false` (`INFR_KV_RING=0`, A/B and escape hatch).
-pub(crate) fn kv_ring_wanted(cfg: &Config, ec: &EngineConfig) -> bool {
+pub fn kv_ring_wanted(cfg: &Config, ec: &EngineConfig) -> bool {
     // Not-supplied = the f16 default = ring-capable; otherwise the requested format must PARSE to
     // f16 or q8 (a name the runner would not recognize either is not ring-capable — the
     // `specified && dtype.is_none()` case). The dtype comes from the ONE shared
@@ -446,7 +441,7 @@ pub(crate) fn kv_ring_wanted(cfg: &Config, ec: &EngineConfig) -> bool {
 /// real prompt, so it is the line between "clamp the default context" and "this model cannot be
 /// served on this device at all" (`SeamModel::clamp_default_ctx`'s refuse rung), and the floor
 /// every derived per-slot / fractional window is held to.
-pub(crate) const MIN_SESSION_CTX: usize = 1024;
+pub const MIN_SESSION_CTX: usize = 1024;
 
 /// Hard ceiling on [`kv_fit_ctx_for`]'s search. Reached only by a model whose KV bytes AND
 /// activation reserve both PLATEAU with context — every attention layer sliding-window (so the
@@ -482,7 +477,7 @@ const CTX_FIT_SEARCH_MAX_TOKENS: usize = 1 << 22;
 /// residency sweep ([`moe_resident_rung`]) walks. One whose banks page is priced by
 /// [`paged_fit_ctx`] instead, at the session's chunk alone: the paged placement never sweeps the
 /// ladder, so pricing every rung here would admit a context the pager's grant cannot host.
-pub(crate) fn kv_fit_ctx_for(
+pub fn kv_fit_ctx_for(
     cfg: &Config,
     ec: &EngineConfig,
     weights: u64,
@@ -510,7 +505,7 @@ pub(crate) fn kv_fit_ctx_for(
 /// it pins a shorter rung only when that rung makes the experts RESIDENT, which the fit's refusal
 /// has ruled out. So a context admitted at a shorter rung would be one the pager's grant cannot
 /// host, and the fit admits it only where placement prices it.
-pub(crate) fn paged_fit_candidates(ec: &EngineConfig) -> Vec<usize> {
+pub fn paged_fit_candidates(ec: &EngineConfig) -> Vec<usize> {
     vec![ubatch_rows(ec)]
 }
 
@@ -519,7 +514,7 @@ pub(crate) fn paged_fit_candidates(ec: &EngineConfig) -> Vec<usize> {
 /// past the reserve and the re-clamp's reserve ([`paged_load_held`]) — and the pager's grant is
 /// priced at the session's chunk ([`paged_fit_candidates`]), so the context this admits is one the
 /// grant hosts.
-pub(crate) fn paged_fit_ctx(
+pub fn paged_fit_ctx(
     cfg: &Config,
     ec: &EngineConfig,
     held: u64,
@@ -577,7 +572,7 @@ pub(super) fn largest_fitting_ctx(fits: impl Fn(usize) -> bool) -> usize {
 /// budget with the real tails and the driver's own memory already netted out, because they have
 /// been allocated, and the upload staging already freed. Same arithmetic either way; only the
 /// confidence in the input differs.
-pub(crate) fn kv_fit_ctx_in_budget(
+pub fn kv_fit_ctx_in_budget(
     cfg: &Config,
     ec: &EngineConfig,
     budget: u64,
@@ -621,7 +616,7 @@ pub(crate) fn kv_fit_ctx_in_budget(
 /// deepseek4's V side follows K ([`kv_v_fmt`]). Metal's q8 and f32 attention reads BOTH sides as
 /// one dtype, so there a mixed pair with either on one side is coupled to f16; the prepass formats
 /// expand each side to its own f16 scratch and compose freely.
-pub(crate) fn kv_ladder_fmts(cfg: &Config, ec: &EngineConfig, backend: &str) -> (DType, DType) {
+pub fn kv_ladder_fmts(cfg: &Config, ec: &EngineConfig, backend: &str) -> (DType, DType) {
     let backend_ok = matches!(backend, "cpu" | "vulkan" | "metal");
     let align_ok = kv_row_align_ok(cfg);
     let blk_ok = backend_ok && align_ok;
@@ -652,11 +647,7 @@ pub(crate) fn kv_ladder_fmts(cfg: &Config, ec: &EngineConfig, backend: &str) -> 
 /// The (K, V) cache formats the runner allocates for a session on `backend`: [`kv_ladder_fmts`],
 /// then the MLA rule ([`mla_kv_fmt`]), which forces f16 on a GPU deepseek2 session and refuses a
 /// non-f16 format the user named there rather than downgrading it.
-pub(crate) fn kv_session_fmts(
-    cfg: &Config,
-    ec: &EngineConfig,
-    backend: &str,
-) -> AResult<(DType, DType)> {
+pub fn kv_session_fmts(cfg: &Config, ec: &EngineConfig, backend: &str) -> AResult<(DType, DType)> {
     let (k, v) = kv_ladder_fmts(cfg, ec, backend);
     mla_kv_fmt(cfg, backend, ec, k, v)
 }
@@ -667,7 +658,7 @@ pub(crate) fn kv_session_fmts(
 /// A request the runner refuses (a non-f16 format named for a GPU deepseek2 session) opens no
 /// session and allocates nothing; the runner reports that refusal itself, before any cache is
 /// allocated, so until then the estimate prices the ladder's pair.
-pub(crate) fn kv_fit_fmts(cfg: &Config, ec: &EngineConfig) -> (DType, DType) {
+pub fn kv_fit_fmts(cfg: &Config, ec: &EngineConfig) -> (DType, DType) {
     let ladder = kv_ladder_fmts(cfg, ec, "vulkan");
     kv_session_fmts(cfg, ec, "vulkan").unwrap_or(ladder)
 }
@@ -677,7 +668,7 @@ pub(crate) fn kv_fit_fmts(cfg: &Config, ec: &EngineConfig) -> (DType, DType) {
 /// experts for room the cache never takes; under-reserving spends the difference and lands in the
 /// alloc-time VRAM guard mid-load, which is a backstop against over-commit, not a placement
 /// decision.
-pub(crate) fn moe_kv_estimate(
+pub fn moe_kv_estimate(
     cfg: &Config,
     ec: &EngineConfig,
     want_ctx: usize,
@@ -694,7 +685,7 @@ pub(crate) fn moe_kv_estimate(
 /// live state ([`kv_layer_alloc_bytes`]) and the one snapshot of it a slot can hold
 /// (`SeamKv::mtp_delta_ckpt`, shared by MTP rollback and the decode loop's prefill-boundary
 /// snapshot) are each this size.
-pub(crate) fn kv_recurrent_alloc_bytes(cfg: &Config, l: usize) -> Option<(usize, usize)> {
+pub fn kv_recurrent_alloc_bytes(cfg: &Config, l: usize) -> Option<(usize, usize)> {
     let f32_bytes = |elems: usize| elems * std::mem::size_of::<f32>();
     cfg.recurrent_state_elems(l)
         .map(|(k_elems, v_elems)| (f32_bytes(k_elems), f32_bytes(v_elems)))
@@ -710,7 +701,7 @@ pub(crate) fn kv_recurrent_alloc_bytes(cfg: &Config, l: usize) -> Option<(usize,
     clippy::too_many_arguments,
     reason = "each argument is an independent term of the memory budget"
 )]
-pub(crate) fn kv_layer_alloc_bytes(
+pub fn kv_layer_alloc_bytes(
     cfg: &Config,
     l: usize,
     want_ctx: usize,
@@ -763,7 +754,7 @@ pub(crate) fn kv_layer_alloc_bytes(
 /// without it, and a slot that never snapshots never allocates it, so counting it here could
 /// refuse a run that would have worked. Nor is the allocator's byte rounding here: the guard
 /// checks a request's memory requirements, which are never below the request.
-pub(crate) fn kv_floor_alloc_bytes(
+pub fn kv_floor_alloc_bytes(
     cfg: &Config,
     ec: &EngineConfig,
     want_ctx: usize,
@@ -792,7 +783,7 @@ pub(crate) fn kv_floor_alloc_bytes(
 /// Layer `l`'s [`dsv4_comp_bufs`] as allocation entries in the `(bytes, bytes)` form the KV guard
 /// reads ([`refuse_unallocatable_kv`]): one `(bytes, 0)` per buffer, since each is its own
 /// allocation.
-pub(crate) fn dsv4_comp_allocs(
+pub fn dsv4_comp_allocs(
     cfg: &Config,
     l: usize,
     want_ctx: usize,
@@ -867,7 +858,7 @@ fn kv_guarded_bytes(
     clippy::too_many_arguments,
     reason = "each argument is an independent input of the refusal and its message"
 )]
-pub(crate) fn refuse_unallocatable_kv(
+pub fn refuse_unallocatable_kv(
     ec: &EngineConfig,
     spill: bool,
     sizes: &[(usize, usize)],

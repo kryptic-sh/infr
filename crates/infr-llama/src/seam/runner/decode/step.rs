@@ -266,7 +266,7 @@ pub(super) fn take_token<F: FnMut(u32)>(
         // is_decode row — the causal prefill's last-token logits — captured before sampling
         // touches `logits` (grammar-constrained steps overwrite it in place below).
         if let Some(out) = st.logits_out.take() {
-            *out = st.logits.clone();
+            out.clone_from(&st.logits);
         }
         // MTP h-tap (see `run_step`'s `want_h`): same row, one op earlier than `logits`.
         if let (Some(out), Some(hb)) = (st.h_out.take(), &ran.h_tap_buf) {

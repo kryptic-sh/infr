@@ -136,7 +136,7 @@ pub struct GraphShape {
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
 )]
-pub(crate) fn forced_run(
+pub fn forced_run(
     be: &dyn Backend,
     bind_weight: &BindWeight,
     g: &Gguf,
@@ -313,7 +313,7 @@ pub(crate) fn forced_run(
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
 )]
-pub(crate) fn forced_run_cpu(
+pub fn forced_run_cpu(
     reference: bool,
     emulated: Option<(std::sync::Arc<infr_cpu::emulation::Emulation>, GraphShape)>,
     g: &Gguf,
@@ -368,7 +368,7 @@ pub(crate) fn forced_run_cpu(
 /// recorded (`refusal`): the runner turns a backend error into its text, so the run's error is
 /// that refusal when its text holds it whole. Any other error stays as it is, even with a
 /// refusal on record: a refusal followed by another failure is the other failure.
-pub(crate) fn relabel_refusal(e: anyhow::Error, refusal: Option<String>) -> anyhow::Error {
+pub fn relabel_refusal(e: anyhow::Error, refusal: Option<String>) -> anyhow::Error {
     match refusal {
         Some(why) if format!("{e:#}").contains(&why) => anyhow::Error::new(EmulationRefused(why)),
         _ => e,
@@ -395,7 +395,7 @@ impl std::error::Error for EmulationRefused {}
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
 )]
-pub(crate) fn forced_run_vulkan(
+pub fn forced_run_vulkan(
     g: &Gguf,
     cfg: &Config,
     ec: &std::sync::Arc<EngineConfig>,
@@ -431,7 +431,8 @@ pub(crate) fn forced_run_vulkan(
     out.quant_coopmat = tuned_flag("gemm.quant_coopmat")?;
     out.coopmat_fresh_acc = tuned_flag("gemm.coopmat_fresh_acc")?;
     out.device_arch = Some(vk.tuning_report().device.arch);
-    out.device_driver = vk.tuning_report().device.driver.clone();
+    out.device_driver
+        .clone_from(&vk.tuning_report().device.driver);
     out.precision = Some(vk.precision());
     Ok(out)
 }
@@ -449,7 +450,7 @@ pub fn forced_want_ctx(prompt_len: usize, n_steps: usize) -> usize {
 /// against the room the uploaded weights leave (`reclamp_ctx_to_live_room`) before the prompt is
 /// read, so this is the context the real run would get, learned for the cost of a model load: a
 /// caller sees that a run would not fit before it spends anything on that run's reference.
-pub(crate) fn forced_ctx_vulkan(
+pub fn forced_ctx_vulkan(
     g: &Gguf,
     cfg: &Config,
     ec: &std::sync::Arc<EngineConfig>,
@@ -548,7 +549,7 @@ pub(super) fn resumed_at_boundary(
 ///
 /// One thing differs from [`generate_dense_vulkan`]: the session is opened with room for that
 /// extra step, a context one row longer than the one-shot call asks for.
-pub(crate) fn greedy_tail_vulkan(
+pub fn greedy_tail_vulkan(
     g: &Gguf,
     cfg: &Config,
     ec: &std::sync::Arc<EngineConfig>,

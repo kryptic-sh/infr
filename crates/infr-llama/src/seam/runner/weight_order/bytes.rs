@@ -275,13 +275,13 @@ const NORM_WEIGHT_STEMS: &[&str] = &[
 
 /// `bytes` of a `dtype` tensor as little-endian f32 bytes. Exact for f16 and bf16, which is what
 /// a norm weight from a safetensors directory is.
-pub(crate) fn widen_to_f32_bytes(dtype: DType, bytes: &[u8]) -> AResult<Vec<u8>> {
+pub fn widen_to_f32_bytes(dtype: DType, bytes: &[u8]) -> AResult<Vec<u8>> {
     let f32v = crate::dequant_block(dtype, bytes).map_err(|e| anyhow!("{e}"))?;
     Ok(f32v.iter().flat_map(|&x| x.to_le_bytes()).collect())
 }
 
 /// Whether `name` is a norm weight in [`NORM_WEIGHT_STEMS`], per-layer (`blk.N.…`) or global.
-pub(crate) fn is_norm_weight(name: &str) -> bool {
+pub fn is_norm_weight(name: &str) -> bool {
     let stem = name
         .strip_prefix("blk.")
         .and_then(|rest| rest.split_once('.'))

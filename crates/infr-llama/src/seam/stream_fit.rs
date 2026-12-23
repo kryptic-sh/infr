@@ -16,7 +16,7 @@ use super::*;
 /// `window + chunk`)? The config/env gate AND f16/q8 on BOTH sides — the same pair of conditions
 /// the runner applies. A low-bit side keeps full-context caches, so pricing it as a ring would
 /// hand out a context the allocation cannot honor.
-pub(crate) fn placement_ring(cfg: &Config, ec: &EngineConfig, k_fmt: DType, v_fmt: DType) -> bool {
+pub fn placement_ring(cfg: &Config, ec: &EngineConfig, k_fmt: DType, v_fmt: DType) -> bool {
     kv_ring_wanted(cfg, ec)
         && matches!(k_fmt, DType::F16 | DType::Q8_0)
         && matches!(kv_v_fmt(cfg, k_fmt, v_fmt), DType::F16 | DType::Q8_0)
@@ -30,7 +30,7 @@ pub(crate) fn placement_ring(cfg: &Config, ec: &EngineConfig, k_fmt: DType, v_fm
     clippy::too_many_arguments,
     reason = "each argument is an independent term of the memory budget"
 )]
-pub(crate) fn dense_resident_need(
+pub fn dense_resident_need(
     cfg: &Config,
     weights: u64,
     want_ctx: usize,
@@ -58,7 +58,7 @@ pub(crate) fn dense_resident_need(
     clippy::too_many_arguments,
     reason = "each argument is an independent term of the memory budget"
 )]
-pub(crate) fn dense_placement_fits(
+pub fn dense_placement_fits(
     cfg: &Config,
     ec: &EngineConfig,
     weights: u64,
@@ -83,7 +83,7 @@ pub(crate) fn dense_placement_fits(
 /// the runner will allocate ([`kv_fit_fmts`]). An explicit side is priced as the user set it, so a
 /// pinned f32 pair cannot be placed
 /// against an f16-sized cache, nor a pinned q8_0 pair refused a tier it fits.
-pub(crate) fn dense_resident_fits(
+pub fn dense_resident_fits(
     cfg: &Config,
     ec: &EngineConfig,
     weights: u64,
@@ -103,7 +103,7 @@ pub(crate) fn dense_resident_fits(
     clippy::too_many_arguments,
     reason = "each argument is an independent term of the memory budget"
 )]
-pub(crate) fn dense_resident_rung(
+pub fn dense_resident_rung(
     cfg: &Config,
     ec: &EngineConfig,
     weights: u64,
@@ -138,7 +138,7 @@ pub(crate) fn dense_resident_rung(
     clippy::too_many_arguments,
     reason = "each argument is an independent term of the memory budget"
 )]
-pub(crate) fn dense_stream_budget_at(
+pub fn dense_stream_budget_at(
     cfg: &Config,
     ec: &EngineConfig,
     resident_weights: u64,
@@ -174,7 +174,7 @@ pub(crate) fn dense_stream_budget_at(
 /// prefills LAYER-MAJOR by default, which holds every chunk's residual stream at once — those
 /// bytes come out of the same VRAM the arenas want, and they are allocated later, so the arena has
 /// to leave room for them (see `layer_major_act_bytes`).
-pub(crate) fn stream_layer_major_bytes(
+pub fn stream_layer_major_bytes(
     cfg: &Config,
     ec: &EngineConfig,
     want_ctx: usize,
@@ -203,7 +203,7 @@ pub(crate) fn stream_layer_major_bytes(
 /// streaming budget prices the same chunk the fit did.
 /// Returns the RAW fit (which may be below [`MIN_SESSION_CTX`] or `0`, the refuse rung's signal);
 /// `None` for a pure recurrent-state arch.
-pub(crate) fn dense_stream_fit_ctx(
+pub fn dense_stream_fit_ctx(
     cfg: &Config,
     ec: &EngineConfig,
     held_weights: u64,
@@ -259,7 +259,7 @@ fn dense_stream_fits_at(
     clippy::too_many_arguments,
     reason = "each argument is an independent term of the memory budget"
 )]
-pub(crate) fn dense_stream_fit_rung(
+pub fn dense_stream_fit_rung(
     cfg: &Config,
     ec: &EngineConfig,
     held_weights: u64,
@@ -290,7 +290,7 @@ pub(crate) fn dense_stream_fit_rung(
     clippy::too_many_arguments,
     reason = "each argument is an independent term of the memory budget"
 )]
-pub(crate) fn pin_streamed_fit_rung(
+pub fn pin_streamed_fit_rung(
     cfg: &Config,
     ec: &EngineConfig,
     held_weights: u64,
@@ -324,7 +324,7 @@ pub(crate) fn pin_streamed_fit_rung(
 /// ([`kv_spill_reserve`]) instead, with [`net_of_preload_weight_overhead`] netted out of the arena
 /// grant so what the arenas leave is the reserve and the cache's buffers land in system RAM
 /// ([`kv_spill_split`] of a room at the reserve).
-pub(crate) fn dense_stream_spill_budget_at(
+pub fn dense_stream_spill_budget_at(
     cfg: &Config,
     ec: &EngineConfig,
     resident_weights: u64,
@@ -352,7 +352,7 @@ pub(crate) fn dense_stream_spill_budget_at(
 /// gate_up concat included — the shared `fuse_*_decision` helpers keep this enumeration and the
 /// runner's upload order from drifting), their shared dtype, and the mmap bytes the arena prices
 /// them with.
-pub(crate) struct DenseStreamGroup {
+pub struct DenseStreamGroup {
     /// Component tensor names in upload order. `comps[0]` is the name `bind_weight` receives for
     /// the group, and the plan's key.
     pub(crate) comps: Vec<String>,
@@ -369,7 +369,7 @@ pub(crate) struct DenseStreamGroup {
 /// load-time rewrites of the mmap (v still uploads raw and streams). `combined_gu` is the device's
 /// fused-gate_up capability (`Capabilities::combined_gu`), which decides the ffn grouping; the
 /// fused qkv decision also reads `ec`.
-pub(crate) fn dense_stream_groups(
+pub fn dense_stream_groups(
     g: &Gguf,
     cfg: &Config,
     ec: &EngineConfig,
@@ -433,7 +433,7 @@ pub(crate) fn dense_stream_groups(
 /// resident arena's placement for the float ones), so every slot base is block-aligned (the
 /// kernels' element-offset weight addressing needs `slot_byte_base` on whole blocks) and the arena
 /// reads as `array<u32>`.
-pub(crate) fn dense_stream_pools(groups: &[DenseStreamGroup]) -> Vec<(DType, usize, usize)> {
+pub fn dense_stream_pools(groups: &[DenseStreamGroup]) -> Vec<(DType, usize, usize)> {
     let mut pools: Vec<(DType, usize, usize)> = Vec::new(); // (dt, stride, n_blocks)
     for grp in groups {
         let stride = infr_vulkan::linear::dense_stream_slot_stride(grp.dtype, grp.raw);
@@ -447,7 +447,7 @@ pub(crate) fn dense_stream_pools(groups: &[DenseStreamGroup]) -> Vec<(DType, usi
 
 /// Every group's `(pool, block_id)`: its slot in `pools` (as [`dense_stream_pools`] assigned over
 /// the same `groups`) and its id within that pool, assigned in layer order per pool.
-pub(crate) fn dense_stream_plan(
+pub fn dense_stream_plan(
     groups: &[DenseStreamGroup],
     pools: &[(DType, usize, usize)],
 ) -> Vec<(usize, u32)> {
@@ -476,7 +476,7 @@ pub(super) fn dense_stream_floor_slots(n_blocks: usize) -> usize {
 
 /// The least arena a set of dense pools can run in: every pool at its
 /// [`dense_stream_floor_slots`], in bytes.
-pub(crate) fn dense_stream_floor(pools: &[(DType, usize, usize)]) -> u64 {
+pub fn dense_stream_floor(pools: &[(DType, usize, usize)]) -> u64 {
     pools
         .iter()
         .map(|&(_, stride, nb)| (dense_stream_floor_slots(nb) * stride) as u64)
@@ -488,7 +488,7 @@ pub(crate) fn dense_stream_floor(pools: &[(DType, usize, usize)]) -> u64 {
 /// proportionally across the remaining headroom `(nb - floor) * stride`. The dense twin of
 /// [`moe_pool_slots`]: guarantees `sum(slots[i] * stride[i]) <= budget` whenever
 /// `budget >= dense_stream_floor(pools)`, even across heterogeneous pool strides.
-pub(crate) fn dense_stream_pool_slots(pools: &[(DType, usize, usize)], budget: u64) -> Vec<usize> {
+pub fn dense_stream_pool_slots(pools: &[(DType, usize, usize)], budget: u64) -> Vec<usize> {
     let floors: Vec<usize> = pools
         .iter()
         .map(|&(_, _, nb)| dense_stream_floor_slots(nb))
@@ -522,7 +522,7 @@ pub(crate) fn dense_stream_pool_slots(pools: &[(DType, usize, usize)], budget: u
 /// of its ring's two halves at, so the ring a fit and the placement budget price must be
 /// `max(ring_bytes, 2 * max_slot)` ([`pager_ring_bytes`]). The dense analogue of
 /// [`moe_max_slot`](super::moe_fit::moe_max_slot); 0 with no pools.
-pub(crate) fn dense_stream_max_slot(pools: &[(DType, usize, usize)]) -> u64 {
+pub fn dense_stream_max_slot(pools: &[(DType, usize, usize)]) -> u64 {
     pools
         .iter()
         .map(|&(_, stride, _)| stride as u64)
@@ -536,7 +536,7 @@ pub(crate) fn dense_stream_max_slot(pools: &[(DType, usize, usize)]) -> u64 {
 /// concatenated ([`runner::fuse_qkv_decision`], [`runner::fuse_gu_decision`]). Not covered: the
 /// tensors the runner widens to f32 by name (B193) count at their file size, and the small
 /// ones-vectors some architectures upload count not at all.
-pub(crate) fn weight_upload_units(
+pub fn weight_upload_units(
     g: &Gguf,
     cfg: &Config,
     ec: &EngineConfig,
@@ -548,7 +548,7 @@ pub(crate) fn weight_upload_units(
 
 /// [`weight_upload_units`] of the tensors whose names `keep` accepts: the units a load that
 /// uploads only those makes, such as the weights a streamed session keeps resident.
-pub(crate) fn weight_upload_units_of(
+pub fn weight_upload_units_of(
     g: &Gguf,
     cfg: &Config,
     ec: &EngineConfig,
@@ -610,7 +610,7 @@ pub(super) fn upload_units_of_tensors(
 /// ([`weight_upload_units`]) can include tensors a run never uploads — `token_embd` when the GPU
 /// embedding gather is off on an untied model, gemma-4 E2B's `per_layer_token_embd` when its
 /// on-device gather is off — which over-counts those, the safe direction for a fit.
-pub(crate) fn weight_arena_floor(units: &[u64], cost: infr_vulkan::WeightLoadCost) -> u64 {
+pub fn weight_arena_floor(units: &[u64], cost: infr_vulkan::WeightLoadCost) -> u64 {
     let (mut whole, mut shared) = (0u64, 0u64);
     for &unit in units {
         let rounded = unit.max(1).next_multiple_of(cost.align);
@@ -625,7 +625,7 @@ pub(crate) fn weight_arena_floor(units: &[u64], cost: infr_vulkan::WeightLoadCos
 
 /// Denominator of `memory.weight_overhead_bp`, the pre-load weight/driver overhead allowance: it is
 /// in parts per ten thousand, so a share below one percent is exact.
-pub(crate) const PRELOAD_WEIGHT_OVERHEAD_DENOM: u64 = 10_000;
+pub const PRELOAD_WEIGHT_OVERHEAD_DENOM: u64 = 10_000;
 
 /// The allowance the load of `bytes` of weight or pager-arena allocations is priced with
 /// beyond them, for both BDA first-fit arena tails past [`weight_arena_floor`] and the Vulkan
@@ -636,7 +636,7 @@ pub(crate) const PRELOAD_WEIGHT_OVERHEAD_DENOM: u64 = 10_000;
 /// keeps small models and models with ample headroom 100% resident while preventing near-ceiling
 /// loads from over-committing resident weights and forcing [`reclamp_ctx_to_live_room`] to clamp
 /// context below what paging could have served.
-pub(crate) fn preload_weight_overhead(bytes: u64, overhead_bp: u32) -> u64 {
+pub fn preload_weight_overhead(bytes: u64, overhead_bp: u32) -> u64 {
     // `overhead_bp` is at most the denominator, so the quotient is at most `bytes`.
     (bytes as u128 * overhead_bp as u128).div_ceil(PRELOAD_WEIGHT_OVERHEAD_DENOM as u128) as u64
 }
@@ -646,14 +646,14 @@ pub(crate) fn preload_weight_overhead(bytes: u64, overhead_bp: u32) -> u64 {
 /// same `overhead_bp`: `net_of_preload_weight_overhead(with_preload_weight_overhead(x)) == x` and
 /// `net_of_preload_weight_overhead(b) >= x` iff `b >= with_preload_weight_overhead(x)` at the
 /// exact byte for every `x, b`.
-pub(crate) fn with_preload_weight_overhead(bytes: u64, overhead_bp: u32) -> u64 {
+pub fn with_preload_weight_overhead(bytes: u64, overhead_bp: u32) -> u64 {
     bytes.saturating_add(preload_weight_overhead(bytes, overhead_bp))
 }
 
 /// The largest allocation `x` whose [`with_preload_weight_overhead`] fits in `budget` bytes: the
 /// exact inverse of [`with_preload_weight_overhead`] for sizing a pager or streaming arena grant
 /// without letting its driver overhead eat into the room reserved for KV and activations.
-pub(crate) fn net_of_preload_weight_overhead(budget: u64, overhead_bp: u32) -> u64 {
+pub fn net_of_preload_weight_overhead(budget: u64, overhead_bp: u32) -> u64 {
     ((budget as u128 * PRELOAD_WEIGHT_OVERHEAD_DENOM as u128)
         / (PRELOAD_WEIGHT_OVERHEAD_DENOM as u128 + overhead_bp as u128)) as u64
 }
@@ -665,7 +665,7 @@ pub(crate) fn net_of_preload_weight_overhead(budget: u64, overhead_bp: u32) -> u
 /// upload staging ring the post-load reserve does not already cover ([`staging_past_reserve`]:
 /// the ring is freed before the re-clamp reads the room). The weights half of what the fit before
 /// the load (`SeamModel::preload_held`) and the spill rung of dense placement hold back.
-pub(crate) fn resident_load_held(
+pub fn resident_load_held(
     vk: &infr_vulkan::VulkanBackend,
     g: &Gguf,
     cfg: &Config,
@@ -730,7 +730,7 @@ pub(super) fn dense_stream_resident_held(
 /// layers through their arena, which is what placement does when the resident footprint does not
 /// fit — so a default context too large for it is still servable. The twin of
 /// [`paged_load_held`].
-pub(crate) fn dense_stream_load_held(
+pub fn dense_stream_load_held(
     vk: &infr_vulkan::VulkanBackend,
     g: &Gguf,
     cfg: &Config,

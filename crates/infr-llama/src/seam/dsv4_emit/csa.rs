@@ -49,7 +49,7 @@ impl Dsv4IndexerScratch {
         );
         let f32d = |n: usize| TensorDesc::new(vec![n.max(1)], DType::F32);
         let nh = c.indexer_n_head;
-        Dsv4IndexerScratch {
+        Self {
             q: g.internal(f32d(tokens * nh * c.indexer_head_size)),
             pack: g.internal(f32d(tokens * nh * c.rope_dim)),
             weights: g.internal(f32d(tokens * nh)),

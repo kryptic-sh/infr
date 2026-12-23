@@ -5,7 +5,7 @@ use super::*;
 /// The device memory a spilled cache leaves free for what the run allocates after it, term by
 /// term ([`kv_spill_reserve_terms`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct KvSpillReserve {
+pub struct KvSpillReserve {
     /// The activation reserve the fit prices ([`dense_act_reserve_at`]).
     pub(crate) activations: u64,
     /// The layer-major prefill's residual stream, where placement prices one
@@ -30,7 +30,7 @@ impl KvSpillReserve {
 /// whose weights stream (`streamed`) or not. The layer-major term is the one placement prices: on
 /// a streamed session unless `paging.layer_major` is off, on a resident one only when it is forced
 /// on.
-pub(crate) fn kv_spill_reserve_terms(
+pub fn kv_spill_reserve_terms(
     cfg: &Config,
     ec: &EngineConfig,
     ctx: usize,
@@ -55,7 +55,7 @@ pub(crate) fn kv_spill_reserve_terms(
 /// ([`kv_spill_reserve_terms`], summed). The one figure placement's spill rung, the re-clamp
 /// after the load and the backend's KV placement (`DeviceMemory::set_kv_spill_reserve`) hold back
 /// for a spill.
-pub(crate) fn kv_spill_reserve(
+pub fn kv_spill_reserve(
     cfg: &Config,
     ec: &EngineConfig,
     ctx: usize,
@@ -70,7 +70,7 @@ pub(crate) fn kv_spill_reserve(
 /// shortest [`ubatch_candidates`] allows. A spilled cache already gave up device memory, and a
 /// shorter chunk shrinks the activations it must leave room for, so it takes the cheapest height
 /// prefill can run at rather than the one placement would pick for a resident cache.
-pub(crate) fn spill_ubatch(ec: &EngineConfig) -> usize {
+pub fn spill_ubatch(ec: &EngineConfig) -> usize {
     if user_pinned_ubatch(ec) {
         ubatch_rows(ec)
     } else {
@@ -84,7 +84,7 @@ pub(crate) fn spill_ubatch(ec: &EngineConfig) -> usize {
 /// How a spilled KV cache divides between device memory and system RAM, in bytes, each buffer at
 /// what the device commits for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct KvSplit {
+pub struct KvSplit {
     pub(crate) vram: u64,
     pub(crate) host: u64,
 }
@@ -108,7 +108,7 @@ pub(crate) struct KvSplit {
     clippy::too_many_arguments,
     reason = "each argument is an independent term of the memory budget"
 )]
-pub(crate) fn kv_spill_split(
+pub fn kv_spill_split(
     cfg: &Config,
     ctx: usize,
     ring: bool,
@@ -137,7 +137,7 @@ pub(crate) fn kv_spill_split(
 
 /// The diagnostic cap `kv.overflow_vram_mib` puts on a spilled cache's device memory
 /// ([`infr_vulkan::kv_overflow_vram_cap`]), which the allocation applies: every split passes it.
-pub(crate) fn kv_spill_cap(ec: &EngineConfig) -> Option<u64> {
+pub fn kv_spill_cap(ec: &EngineConfig) -> Option<u64> {
     infr_vulkan::kv_overflow_vram_cap(ec)
 }
 
@@ -147,7 +147,7 @@ pub(crate) fn kv_spill_cap(ec: &EngineConfig) -> Option<u64> {
 /// when the room was read ("after its weights are resident" for the measured one, the pre-load
 /// estimate's wording before the load), so the refusal before the load is the one the re-clamp
 /// would give after it.
-pub(crate) fn refuse_spill_short_of_reserve(
+pub fn refuse_spill_short_of_reserve(
     ctx: usize,
     ubatch: usize,
     room: u64,
@@ -182,7 +182,7 @@ pub(crate) fn refuse_spill_short_of_reserve(
 /// The device room a load that holds `held_weights` and `held_staging` leaves `n_slots` caches and
 /// the run, on a device with `alloc_room` allocatable: the figure the pre-load spill checks read,
 /// the split ([`spill_split_held`]) and the reserve refusal alike.
-pub(crate) fn spill_room_held(
+pub fn spill_room_held(
     cfg: &Config,
     alloc_room: u64,
     held_weights: u64,
@@ -206,7 +206,7 @@ pub(crate) fn spill_room_held(
     clippy::too_many_arguments,
     reason = "each argument is an independent term of the memory budget"
 )]
-pub(crate) fn spill_split_held(
+pub fn spill_split_held(
     cfg: &Config,
     ec: &EngineConfig,
     ctx: usize,
@@ -243,7 +243,7 @@ pub(crate) fn spill_split_held(
 /// the headroom the repo's host arenas leave ([`infr_core::hostmem::spare_bytes`]), after
 /// `committed`: what the run already holds there that the probe does not see, the weight-streaming
 /// host tier ([`host_tier_bytes`]).
-pub(crate) fn refuse_unhostable_kv(
+pub fn refuse_unhostable_kv(
     ctx: usize,
     split: KvSplit,
     host_free: Option<u64>,
@@ -259,7 +259,7 @@ pub(crate) fn refuse_unhostable_kv(
 /// [`kv_spill_priced`]): those bytes are not checked again on `host_free`, a later reading that
 /// may have moved, only counted as held; what the cache spills beyond them is checked against it.
 /// The priced bytes are not allocated yet when this runs, so the later reading still holds them.
-pub(crate) fn refuse_unpriced_kv(
+pub fn refuse_unpriced_kv(
     ctx: usize,
     split: KvSplit,
     host_free: Option<u64>,
@@ -327,7 +327,7 @@ pub(crate) fn refuse_unpriced_kv(
 /// ([`refuse_unhostable_kv`]). Nothing to check on a backend that does not spill or cannot report
 /// a room. The diagnostic cap is counted from the first fork, where the allocation counts what
 /// `slot` already placed against it too, so under the cap this prices the forks' host part low.
-pub(crate) fn refuse_unhostable_forks(
+pub fn refuse_unhostable_forks(
     be: &dyn Backend,
     cfg: &Config,
     ec: &EngineConfig,
@@ -421,7 +421,7 @@ pub(super) fn refuse_unhostable_forks_with_host(
 /// the cache is spilled (the ladder's `Spill` rung), so the runner holds the spill reserve back
 /// from this cache's own buffers only when it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LiveCtx {
+pub struct LiveCtx {
     pub(crate) ctx: usize,
     pub(crate) k_fmt: DType,
     pub(crate) v_fmt: DType,
@@ -455,7 +455,7 @@ pub(crate) struct LiveCtx {
 ///
 /// May also LOWER the pinned prefill chunk ([`repin_ubatch_lower`]) when a shorter one serves more
 /// context — the same trade the pre-load sweep makes, retaken with the weight bytes known.
-pub(crate) fn reclamp_ctx_to_live_room(
+pub fn reclamp_ctx_to_live_room(
     be: &dyn Backend,
     cfg: &Config,
     ec: &EngineConfig,
@@ -690,7 +690,7 @@ pub(super) fn reclamp_ctx_with_host(
 /// answer of the fit before the load ([`post_load_ctx`]) and of the post-load re-clamp
 /// ([`post_load_ctx`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CtxRung {
+pub enum CtxRung {
     /// Serve this many tokens in the session's formats: the window asked for when it fits or was
     /// set explicitly, else the largest that fits.
     Serve(usize),
@@ -706,7 +706,7 @@ pub(crate) enum CtxRung {
 /// refuses (`resident_spill_refused`). A window served and a spill that passes both checks are
 /// kept: decode re-reads every streamed weight on each token, where a spill costs PCIe in
 /// proportion to depth.
-pub(crate) fn retake_needed(resident: CtxRung, resident_spill_refused: bool) -> bool {
+pub fn retake_needed(resident: CtxRung, resident_spill_refused: bool) -> bool {
     match resident {
         CtxRung::Serve(_) => false,
         CtxRung::Spill(_) => resident_spill_refused,
@@ -718,7 +718,7 @@ pub(crate) fn retake_needed(resident: CtxRung, resident_spill_refused: bool) -> 
 /// spill that passes the room and host checks at that footprint (`retaken_spill_refused` is false),
 /// the binder's "weights streamed, KV spilled" tier. A refusal, or a spill refused at the lighter
 /// footprint too, is not.
-pub(crate) fn adopt_retake(retaken: CtxRung, retaken_spill_refused: bool) -> bool {
+pub fn adopt_retake(retaken: CtxRung, retaken_spill_refused: bool) -> bool {
     match retaken {
         CtxRung::Serve(_) => true,
         CtxRung::Spill(_) => !retaken_spill_refused,
@@ -744,7 +744,7 @@ pub(crate) fn adopt_retake(retaken: CtxRung, retaken_spill_refused: bool) -> boo
 /// spills a session-chosen window only when nothing usable fits VRAM: the clamp comes first.
 /// The two sides agree whenever their fits do, so whatever the fit before the load serves, the
 /// re-clamp keeps for the same room.
-pub(crate) fn post_load_ctx(want: usize, explicit: bool, overflow: bool, fit: usize) -> CtxRung {
+pub fn post_load_ctx(want: usize, explicit: bool, overflow: bool, fit: usize) -> CtxRung {
     if fit >= want {
         return CtxRung::Serve(want);
     }

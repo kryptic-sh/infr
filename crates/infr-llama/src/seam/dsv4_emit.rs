@@ -108,7 +108,7 @@ impl Dsv4Rope {
                 )),
             )
         };
-        Dsv4Rope {
+        Self {
             head_dim: c.head_dim as u32,
             rope_dim: c.rope_dim as u32,
             theta,
@@ -131,7 +131,7 @@ impl Dsv4Rope {
             "Dsv4Rope::with_head_dim: rope_dim ({}) must be even",
             self.rope_dim
         );
-        Dsv4Rope { head_dim, ..self }
+        Self { head_dim, ..self }
     }
 
     /// Rope the tail of each of the `heads` heads of `tokens` rows of `x` in place, at
@@ -255,7 +255,7 @@ impl Dsv4Tiers {
         };
         let hca = tier(DSV4_HCA_RATIO);
         let csa = tier(DSV4_CSA_RATIO);
-        Dsv4Tiers { hca, csa }
+        Self { hca, csa }
     }
 
     /// Emit compressed layer `w`'s half: its compressors, and on a CSA layer the indexer. Returns
@@ -471,7 +471,7 @@ impl Dsv4Tier {
             .collect();
         let indexer = (overlap && plan.n_visible_max > 0)
             .then(|| csa::Dsv4IndexerScratch::new(g, c, tokens, plan.n_visible_max));
-        Dsv4Tier {
+        Self {
             ratio,
             overlap,
             state_rows: state_rows as u32,

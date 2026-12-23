@@ -311,7 +311,7 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
         fresh
             .as_ref()
             .map(|f| &f.wbufs)
-            .or(prebound.map(|p| &p.weights.wbufs))
+            .or_else(|| prebound.map(|p| &p.weights.wbufs))
             .and_then(|w| w.first())
             .and_then(|b| infr_vulkan::staging_ring_bytes(b.as_ref()))
     };
@@ -333,7 +333,7 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
     let heaps_after_load = fresh
         .as_ref()
         .map(|f| &f.wbufs)
-        .or(prebound.map(|p| &p.weights.wbufs))
+        .or_else(|| prebound.map(|p| &p.weights.wbufs))
         .and_then(|w| w.first())
         .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()));
     #[cfg(test)]
@@ -429,7 +429,7 @@ fn alloc_kv(
     let heaps_before_kv = fresh
         .as_ref()
         .map(|f| &f.wbufs)
-        .or(prebound.map(|p| &p.weights.wbufs))
+        .or_else(|| prebound.map(|p| &p.weights.wbufs))
         .and_then(|w| w.first())
         .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()));
     crate::seam::refuse_unallocatable_kv(
@@ -462,7 +462,7 @@ fn alloc_kv(
     if ec.prof.vram {
         let weights = fresh.as_ref().map(|f| &f.wbufs);
         let any = weights
-            .or(prebound.map(|p| &p.weights.wbufs))
+            .or_else(|| prebound.map(|p| &p.weights.wbufs))
             .and_then(|w| w.first());
         if let Some(buf) = any {
             infr_vulkan::prof_vram_checkpoint(

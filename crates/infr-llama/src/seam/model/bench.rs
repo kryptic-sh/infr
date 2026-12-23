@@ -37,8 +37,8 @@ impl BenchWorkload {
     /// which workload produced it.
     pub fn label(&self) -> &str {
         match self {
-            BenchWorkload::LlamaBench => "llama-bench",
-            BenchWorkload::Text { label, .. } => label,
+            Self::LlamaBench => "llama-bench",
+            Self::Text { label, .. } => label,
         }
     }
 
@@ -47,18 +47,16 @@ impl BenchWorkload {
     /// prefills only the suffix after it.
     pub(crate) fn prompt(&self, n: usize, vocab: usize) -> Result<Vec<u32>> {
         match self {
-            BenchWorkload::LlamaBench => Ok(super::bench_prompt_ids(n, vocab)),
-            BenchWorkload::Text { label, ids } => {
-                ids.get(..n).map(<[u32]>::to_vec).ok_or_else(|| {
-                    anyhow!(
+            Self::LlamaBench => Ok(super::bench_prompt_ids(n, vocab)),
+            Self::Text { label, ids } => ids.get(..n).map(<[u32]>::to_vec).ok_or_else(|| {
+                anyhow!(
                     "the bench text ({label}) is {} tokens, fewer than the {n} one prompt of this \
                      run feeds (a warmup, a depth fill, or the timed prompt with the token the \
                      decode starts from); a text is never repeated, so give a longer one or ask \
                      for a shorter prompt or depth",
                     ids.len()
                 )
-                })
-            }
+            }),
         }
     }
 
@@ -74,7 +72,7 @@ impl BenchWorkload {
         vocab: usize,
     ) -> Option<crate::sampling::RequestCtx> {
         match self {
-            BenchWorkload::LlamaBench if n_gen > 0 => {
+            Self::LlamaBench if n_gen > 0 => {
                 let mut ids = super::bench_prompt_ids(prompt_len + n_gen - 1, vocab);
                 let feed = ids.split_off(prompt_len);
                 Some(crate::sampling::RequestCtx::new(Default::default()).with_decode_feed(feed))

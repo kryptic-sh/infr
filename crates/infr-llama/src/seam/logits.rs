@@ -20,7 +20,7 @@ use infr_core::backend::{Backend, Buffer, BufferUsage};
 
 /// A logits output the host may read: the buffer the LM head writes ([`Self::target`]) and the
 /// host-visible buffer [`Self::read`] reads it through.
-pub(crate) struct HostLogits {
+pub struct HostLogits {
     /// The host-visible copy, the only buffer the host reads.
     host: Box<dyn Buffer>,
     /// The device-local buffer the LM head writes when `host` is not device-local memory.
@@ -88,7 +88,7 @@ impl HostLogits {
 
     /// The buffer to bind as the LM head's output.
     pub(crate) fn target(&self) -> &dyn Buffer {
-        self.dev.as_deref().unwrap_or(self.host.as_ref())
+        self.dev.as_deref().unwrap_or_else(|| self.host.as_ref())
     }
 
     /// The host-visible copy destination when the LM head writes a device-local buffer, or `None`
@@ -149,7 +149,7 @@ fn write_direct(host: &dyn Buffer) -> bool {
 /// (`be.copy_buffer`) and in-graph (`Op::Copy`) copies made on this thread, so a test can show
 /// which path ran. Per thread: a generation runs on its caller's.
 #[cfg(test)]
-pub(crate) mod test_hooks {
+pub mod test_hooks {
     use std::cell::Cell;
 
     thread_local! {

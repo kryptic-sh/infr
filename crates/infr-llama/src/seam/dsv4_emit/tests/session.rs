@@ -116,7 +116,7 @@ impl Model {
         let tmp = TempGguf::write(tag, m);
         let g = Gguf::open(tmp.path()).expect("open synthetic GGUF");
         let cfg = Config::from_gguf(&g).expect("synthetic config");
-        Model {
+        Self {
             g,
             cfg,
             embd: std::sync::OnceLock::new(),

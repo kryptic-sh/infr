@@ -19,7 +19,7 @@ mod expert;
 /// pad-and-upload resident binder: placement is decided ONCE per weight upload, both because
 /// only the first load ever calls the binder, and because the tier-3 budget math is only
 /// consistent BEFORE the upload (see the double-count note in `moe_placement`).
-pub(crate) fn vulkan_moe_binder<'a>(
+pub fn vulkan_moe_binder<'a>(
     vk: &'a infr_vulkan::VulkanBackend,
     g: &'a Gguf,
     cfg: &'a Config,

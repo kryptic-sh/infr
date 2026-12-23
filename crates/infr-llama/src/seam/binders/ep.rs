@@ -27,7 +27,7 @@ fn expert_parallel_binder<'a>(
     cfg: &'a Config,
 ) -> Box<BindWeight<'a>> {
     let world = ep.world();
-    let n_expert = cfg.moe.as_ref().map(|m| m.n_expert).unwrap_or(0).max(1);
+    let n_expert = cfg.moe.as_ref().map_or(0, |m| m.n_expert).max(1);
     Box::new(move |name: &str, tb: WBytes, dt: DType, numel: usize| {
         if is_expert_bank(name) {
             // Split the bank by expert. The stacked bank is `n_expert` contiguous per-expert slices
@@ -96,7 +96,7 @@ fn expert_parallel_binder<'a>(
 
 /// The architectures expert parallelism refuses, checked before any device is opened. Returns the
 /// model's routed-expert config, which EP requires.
-pub(crate) fn expert_parallel_guard(cfg: &Config) -> AResult<&crate::MoeConfig> {
+pub fn expert_parallel_guard(cfg: &Config) -> AResult<&crate::MoeConfig> {
     let Some(moe) = cfg.moe.as_ref() else {
         return Err(anyhow!(
             "INFR_EXPERT_PARALLEL needs a routed-expert (MoE) model — this is a dense model (use \
@@ -148,7 +148,7 @@ pub(crate) fn expert_parallel_guard(cfg: &Config) -> AResult<&crate::MoeConfig> 
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
 )]
-pub(crate) fn generate_moe_vulkan_ep(
+pub fn generate_moe_vulkan_ep(
     devices: &[usize],
     g: &Gguf,
     cfg: &Config,

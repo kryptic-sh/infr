@@ -397,8 +397,7 @@ fn qwen35_failed_resume_is_not_reused_vulkan() {
         let msg = failed
             .expect_err("the resume did not fail")
             .downcast::<String>()
-            .map(|m| *m)
-            .unwrap_or_default();
+            .map_or_default(|m| *m);
         assert!(msg.contains("test: device copy failed"), "{msg}");
 
         let mut after = Vec::new();

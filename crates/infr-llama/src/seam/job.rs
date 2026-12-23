@@ -16,7 +16,7 @@ use super::weights::BoundWeights;
 /// invariant in `T`: one shared lifetime would keep the tap mutably borrowed for as long as the
 /// routing lives, and `forced_run` could not read the tap after the call.
 #[derive(Default)]
-pub(crate) struct ForwardJob<'a, 'r> {
+pub struct ForwardJob<'a, 'r> {
     /// What an earlier call on this same backend bound (see [`BoundWeights`]): a cold `state` then
     /// takes those weights and session-stable derivations instead of binding and deriving its
     /// own, and allocates only its KV and IO buffers.

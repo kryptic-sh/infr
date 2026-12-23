@@ -22,12 +22,7 @@ pub(super) const MOE_PROMOTE_RETRY: std::time::Duration = std::time::Duration::f
 /// fit beside the observed activation peak and `slack`, at the exact byte. `layer_banks` is the
 /// resident bytes of each candidate (the backend's still-paged layers, in layer order). `None`
 /// when none fits. Pure, so the boundary is tested on scripted rooms without a GPU.
-pub(crate) fn next_promotable(
-    room: u64,
-    layer_banks: &[u64],
-    act_peak: u64,
-    slack: u64,
-) -> Option<usize> {
+pub fn next_promotable(room: u64, layer_banks: &[u64], act_peak: u64, slack: u64) -> Option<usize> {
     let hold_back = act_peak.saturating_add(slack);
     layer_banks
         .iter()
@@ -51,7 +46,7 @@ pub(super) fn confirm_promotion(
 /// when — the policy is allowed to run. `None` is the disarmed case: unified memory, no live VRAM
 /// budget, an explicit `paging.cache` (which pins paging), or no expert layer paged.
 #[derive(Clone)]
-pub(crate) struct MoePromotion {
+pub struct MoePromotion {
     /// [`room_with_reclaimable`] when the load finished. A promotion budgets the DELTA above this,
     /// read the same way, so a release of held memory in between (which turns reclaimable bytes
     /// into room) is not counted as freed, and it only spends room freed since the load — never
@@ -133,7 +128,7 @@ pub(super) fn plan_promotion(
 /// reps — never inside a forward. The request's step gate is taken around the promotion (the
 /// backend does not serialise executes itself), so a promotion cannot land between another
 /// request's snapshot and its paged-or-resident decision.
-pub(crate) fn promote_moe_expert_layer(
+pub fn promote_moe_expert_layer(
     be: &dyn Backend,
     promotion: &mut Option<MoePromotion>,
     req: Option<&crate::sampling::RequestCtx>,

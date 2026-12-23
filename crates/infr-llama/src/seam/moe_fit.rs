@@ -27,7 +27,7 @@ pub(super) fn exps_layer(name: &str) -> Option<usize> {
 /// whole leaves exactly what the fit held back. `None` when those bytes and the cache do not fit,
 /// which is not a paging decision but a hard error (dense layer streaming does not cover an MoE
 /// model's dense part).
-pub(crate) fn moe_expert_budget(
+pub fn moe_expert_budget(
     vram: &infr_vulkan::VramInfo,
     resident: u64,
     staging: u64,
@@ -52,7 +52,7 @@ pub(crate) fn moe_expert_budget(
 /// that chunk gives ([`moe_kv_estimate`]), and [`dense_act_reserve_at`] plus, when the user forced
 /// layer-major prefill, its whole-prompt residual stream, as
 /// [`dense_placement_fits`](super::stream_fit::dense_placement_fits) prices them.
-pub(crate) fn moe_kv_and_act_at(
+pub fn moe_kv_and_act_at(
     cfg: &Config,
     ec: &EngineConfig,
     want_ctx: usize,
@@ -77,7 +77,7 @@ pub(crate) fn moe_kv_and_act_at(
     clippy::too_many_arguments,
     reason = "each argument is an independent term of the memory budget"
 )]
-pub(crate) fn moe_resident_rung(
+pub fn moe_resident_rung(
     cfg: &Config,
     ec: &EngineConfig,
     resident: u64,
@@ -96,7 +96,7 @@ pub(crate) fn moe_resident_rung(
 /// The pager budget an explicit `paging.cache` (`INFR_CACHE`) sets: an absolute size as given, and
 /// a percentage of the allocator's ceiling ([`VramInfo::alloc_room`](infr_vulkan::VramInfo::alloc_room)),
 /// the room every other budget here is held to, so `100%` is a budget the guard can admit.
-pub(crate) fn paging_cache_budget(spec: infr_core::SizeSpec, vram: &infr_vulkan::VramInfo) -> u64 {
+pub fn paging_cache_budget(spec: infr_core::SizeSpec, vram: &infr_vulkan::VramInfo) -> u64 {
     spec.resolve(vram.alloc_room())
 }
 
@@ -153,7 +153,7 @@ pub(super) fn moe_pool_blocks(
 /// ([`moe_role_of`]) in a paged layer. Placement pages every layer of the model
 /// (`n_paged = cfg.n_layer`), so a bank outside that range stays resident — the fits that price
 /// what a load keeps must count it there.
-pub(crate) fn moe_bank_pages(name: &str, cfg: &Config) -> bool {
+pub fn moe_bank_pages(name: &str, cfg: &Config) -> bool {
     moe_role_of(name).is_some() && exps_layer(name).is_some_and(|l| l < cfg.n_layer)
 }
 
@@ -161,7 +161,7 @@ pub(crate) fn moe_bank_pages(name: &str, cfg: &Config) -> bool {
 /// bench's `experts paged N/M`. Read from the GGUF instead of `cfg.n_layer`, which counts DENSE
 /// layers too on an interleaved model (a dense lead, a `moe_interleave_step`): the pager places
 /// every expert layer together, so a paged run reads `N == M`. `0` for a dense model.
-pub(crate) fn moe_expert_layers(g: &Gguf, cfg: &Config) -> usize {
+pub fn moe_expert_layers(g: &Gguf, cfg: &Config) -> usize {
     if cfg.moe.is_none() {
         return 0;
     }
@@ -181,7 +181,7 @@ pub(crate) fn moe_expert_layers(g: &Gguf, cfg: &Config) -> usize {
 /// every pool (a mixed-dtype role splits into one pool per slot size, and each holds a full bank)
 /// — or `None` when no expert bank can page. A paged placement allocates its arenas before the KV
 /// cache, so a fit for a model whose experts page holds this back beside the resident weights.
-pub(crate) fn moe_page_floor(g: &Gguf, cfg: &Config) -> Option<u64> {
+pub fn moe_page_floor(g: &Gguf, cfg: &Config) -> Option<u64> {
     let n_expert = cfg.moe.as_ref()?.n_expert.max(1) as u64;
     let pools = moe_pool_blocks(g, cfg, cfg.n_layer);
     (!pools.is_empty()).then(|| {
@@ -195,7 +195,7 @@ pub(crate) fn moe_page_floor(g: &Gguf, cfg: &Config) -> Option<u64> {
 /// The per-expert bytes of the largest slot among the pools a pager over every expert layer holds
 /// ([`moe_pool_blocks`]): what `MoePagerSession::new` floors each of its ring's two halves at, so
 /// the ring [`pager_ring_vram_over`] prices must be `max(ring_bytes, 2 * max_slot)`.
-pub(crate) fn moe_max_slot(g: &Gguf, cfg: &Config) -> u64 {
+pub fn moe_max_slot(g: &Gguf, cfg: &Config) -> u64 {
     moe_pool_blocks(g, cfg, cfg.n_layer)
         .iter()
         .map(|&(_, sb, _)| sb as u64)
@@ -279,11 +279,7 @@ pub(super) fn moe_resident_load_held(
 /// slot is `max_slot`: [`infr_core::pager::ring_bytes`] of the grant, but never less than two
 /// slots — `MoePagerSession::new` sizes each fence-rotated half to hold one, so a pool whose slot
 /// exceeds half the configured ring widens it.
-pub(crate) fn pager_ring_bytes(
-    budget: u64,
-    ring: Option<infr_core::SizeSpec>,
-    max_slot: u64,
-) -> u64 {
+pub fn pager_ring_bytes(budget: u64, ring: Option<infr_core::SizeSpec>, max_slot: u64) -> u64 {
     let total = infr_core::pager::ring_bytes(budget, ring) as u64;
     2 * (total / 2).max(max_slot)
 }
@@ -297,7 +293,7 @@ pub(crate) fn pager_ring_bytes(
 /// which is these bytes on a device the guard charges staging once and above them where it charges
 /// twice; the tests that price a fit by hand state the ring the pager allocates with this.
 #[cfg(test)]
-pub(crate) fn pager_ring_over(arena: u64, ring: Option<infr_core::SizeSpec>, max_slot: u64) -> u64 {
+pub fn pager_ring_over(arena: u64, ring: Option<infr_core::SizeSpec>, max_slot: u64) -> u64 {
     let mut held = 0u64;
     loop {
         let next = pager_ring_bytes(arena.saturating_add(held), ring, max_slot);
@@ -325,7 +321,7 @@ pub(super) fn staging_ring_vram_charge(
 /// fits the device's `DEVICE_LOCAL | HOST_VISIBLE` BAR (or any heap on UMA, where
 /// `staging_vram_cap == u64::MAX`), priced by [`staging_ring_vram_charge`]; and `0` when it
 /// exceeds `staging_vram_cap` and the pool falls back to uncounted host RAM.
-pub(crate) fn pager_ring_vram_bytes(
+pub fn pager_ring_vram_bytes(
     budget: u64,
     ring: Option<infr_core::SizeSpec>,
     max_slot: u64,
@@ -364,7 +360,7 @@ pub(crate) fn pager_ring_vram_bytes(
 ///   unpriced fixed point (`pager_ring_over`, test-only): a doubled charge can take the loop past
 ///   that point before the ring crosses, and at a holdback of one unpriced ring a doubled charge
 ///   is not covered.
-pub(crate) fn pager_ring_vram_over(
+pub fn pager_ring_vram_over(
     arena: u64,
     ring: Option<infr_core::SizeSpec>,
     max_slot: u64,
@@ -398,7 +394,7 @@ pub(crate) fn pager_ring_vram_over(
 /// expert bank can page. The fit that uses this prices the experts as streamed through their host
 /// tier, which is what placement does when the banks do not fit — so a default context too large
 /// for the whole footprint is still servable, where pricing every expert resident refused it.
-pub(crate) fn paged_load_held(
+pub fn paged_load_held(
     vk: &infr_vulkan::VulkanBackend,
     g: &Gguf,
     cfg: &Config,

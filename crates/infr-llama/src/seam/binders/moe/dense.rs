@@ -316,7 +316,7 @@ fn dense_stream_budget(
                     .iter()
                     .copied()
                     .find(|&c| covers(budget_at(c)))
-                    .unwrap_or(*cands.last().expect("cands is never empty"));
+                    .unwrap_or_else(|| *cands.last().expect("cands is never empty"));
                 if pick != ub_now {
                     // LOWER, not pin: a default-context fit may have pinned the rung it
                     // admitted the window at (`streamed_preload_fit`), and when the grant here

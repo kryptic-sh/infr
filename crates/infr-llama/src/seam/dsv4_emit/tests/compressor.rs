@@ -47,7 +47,7 @@ impl CompW {
     fn new(width: usize, ratio: usize, seed: u64) -> Self {
         let overlap = ratio == CSA;
         let sw = if overlap { 2 * width } else { width };
-        CompW {
+        Self {
             width,
             ratio,
             overlap,
@@ -78,7 +78,7 @@ struct LayerW {
 
 impl LayerW {
     fn hca() -> Self {
-        LayerW {
+        Self {
             comps: vec![CompW::new(W, HCA, 1)],
             proj: Vec::new(),
             q_b: Vec::new(),
@@ -87,7 +87,7 @@ impl LayerW {
     }
 
     fn csa() -> Self {
-        LayerW {
+        Self {
             comps: vec![CompW::new(W, CSA, 11), CompW::new(WI, CSA, 21)],
             proj: rand_vals(IH * NE, 31, 0.5),
             q_b: rand_vals(IH * WI * QL, 32, 0.5),

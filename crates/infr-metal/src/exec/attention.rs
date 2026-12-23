@@ -274,15 +274,15 @@ impl MetalBackend {
         if canvas_lo.is_some() || r.posbuf.is_some() {
             return Err(Error::Unsupported(
                 "metal attention: sinks/key_bias under AttnMask::Canvas or on a \
-                     decode-replay tape have no kernel (that family is causal/SWA, static)"
+                 decode-replay tape have no kernel (that family is causal/SWA, static)"
                     .into(),
             ));
         }
         if kdt != vdt || !matches!(kdt, DType::F32 | DType::F16) {
             return Err(Error::Unsupported(format!(
                 "metal attention: sinks/key_bias need a coupled f32 or f16 KV cache, \
-                     got K={kdt:?} V={vdt:?} — that kernel family has no quant read and \
-                     skips the dequant prepass"
+                 got K={kdt:?} V={vdt:?} — that kernel family has no quant read and \
+                 skips the dequant prepass"
             )));
         }
         let f16kv = kdt == DType::F16;
@@ -738,7 +738,7 @@ impl MetalBackend {
         } else {
             return Err(Error::Unsupported(format!(
                 "metal attention: canvas split kernel {split_name} doesn't fit this \
-                     device's threadgroup cap"
+                 device's threadgroup cap"
             )));
         };
         let pso = self.pipelines.get(kern)?;

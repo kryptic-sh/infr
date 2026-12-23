@@ -1,3 +1,4 @@
+
 // ---- Linear: dst[m, out_f] = x[m, in_f] · Wᵀ, W row-major [out_f, in_f], pre-dequantized to f32.
 // One SIMD group (32 lanes) per output element: lanes stride the weight row contiguously — so
 // consecutive lanes read consecutive weights (coalesced, full memory bandwidth, vs the strided

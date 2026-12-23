@@ -6494,8 +6494,9 @@ The largest remaining gap to llama.cpp is decode at depth, not prefill.
 Qwen3-30B-A3B Q4_K_M on a 7900 XTX against `llama-bench c629da5` loses at depth
 while `pp512` holds parity; the depth rows are in `perf/vulkan-long-context.md`,
 "Decode at depth, pre-slice-3a (`backlog.md` B7)". (Those are the PRE-slice-3a
-baselines; `INFR_NO_ATTN_DECODE=1` reproduces them.) `attn_partial_bda` is **59%
-of decode GPU time** at d32768 and scales exactly linearly with KV.
+baselines; `INFR_TUNE=attn_decode.enabled=false` reproduces them.)
+`attn_partial_bda` is **59% of decode GPU time** at d32768 and scales exactly
+linearly with KV.
 
 The two declined designs, and what the oracle does instead: recorded in
 `docs/perf/playbook.md`, "Attention at decode depth (`backlog.md` B7)".
@@ -6513,7 +6514,7 @@ Before leaning on that probe again, spend ten minutes on **the unexplained
 making every reduction `subgroupClusteredAdd(., 32u)` nor constant-folding
 `sqrt(float(pc.hd))` reproduces it. Also note `dsplit_bench`'s "SHIPPED
 reference" leg now measures `attn_decode`, so re-run it under
-`INFR_NO_ATTN_DECODE=1` to compare against the old baseline.
+`INFR_TUNE=attn_decode.enabled=false` to compare against the old baseline.
 
 **Still falling back to `attn_partial`** — each would need its own member of the
 `attn_decode` family: planar-Q8 and mainline-inline quant KV (**this is what

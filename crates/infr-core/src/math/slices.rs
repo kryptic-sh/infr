@@ -251,45 +251,66 @@ macro_rules! x86_tier {
         mod $module {
             use super::*;
 
+            /// # Safety
+            /// The CPU has the features of this module's tier.
             #[target_feature(enable = $features)]
             unsafe fn exp(xs: &mut [f32]) {
                 exp_body::<1>(xs)
             }
+            /// # Safety
+            /// The CPU has the features of this module's tier.
             #[target_feature(enable = $features)]
             unsafe fn exp_to(src: &[f32], dst: &mut [f32]) {
                 exp_to_body::<1>(src, dst)
             }
+            /// # Safety
+            /// The CPU has the features of this module's tier.
             #[target_feature(enable = $features)]
             unsafe fn exp_sub(xs: &mut [f32], m: f32) {
                 exp_sub_body::<1>(xs, m)
             }
+            /// # Safety
+            /// The CPU has the features of this module's tier.
             #[target_feature(enable = $features)]
             unsafe fn tanh(xs: &mut [f32]) {
                 tanh_body::<1>(xs)
             }
+            /// # Safety
+            /// The CPU has the features of this module's tier.
             #[target_feature(enable = $features)]
             unsafe fn sigmoid(xs: &mut [f32]) {
                 sigmoid_body::<1>(xs)
             }
+            /// # Safety
+            /// The CPU has the features of this module's tier.
             #[target_feature(enable = $features)]
             unsafe fn silu(xs: &mut [f32]) {
                 silu_body::<1>(xs)
             }
+            /// # Safety
+            /// The CPU has the features of this module's tier.
             #[target_feature(enable = $features)]
             unsafe fn gelu_tanh(xs: &mut [f32]) {
                 gelu_tanh_body::<1>(xs)
             }
 
-            // SAFETY (every entry): `FNS` is handed out only by `slice_fns`, after
-            // `Tier::supported` confirmed the CPU has `$features`.
+            // `FNS` is handed out only by `slice_fns`, after `Tier::supported` confirmed the CPU
+            // has `$features`: that is what each SAFETY comment below means by "supported".
             pub(super) static FNS: SliceFns = SliceFns {
                 tier: $tier,
+                // SAFETY: the tier is supported (above).
                 exp: |xs| unsafe { exp(xs) },
+                // SAFETY: the tier is supported (above).
                 exp_to: |s, d| unsafe { exp_to(s, d) },
+                // SAFETY: the tier is supported (above).
                 exp_sub: |xs, m| unsafe { exp_sub(xs, m) },
+                // SAFETY: the tier is supported (above).
                 tanh: |xs| unsafe { tanh(xs) },
+                // SAFETY: the tier is supported (above).
                 sigmoid: |xs| unsafe { sigmoid(xs) },
+                // SAFETY: the tier is supported (above).
                 silu: |xs| unsafe { silu(xs) },
+                // SAFETY: the tier is supported (above).
                 gelu_tanh: |xs| unsafe { gelu_tanh(xs) },
             };
         }

@@ -105,6 +105,7 @@ struct Arena {
 // `HostPager`'s locking) are what make concurrent use sound — not any property of the pointer
 // itself. Sharing it across threads is therefore as safe as the accessors' callers make it.
 unsafe impl Send for Arena {}
+// SAFETY: as for `Send` above: a shared `Arena` exposes nothing but its `unsafe` accessors.
 unsafe impl Sync for Arena {}
 
 impl Arena {
@@ -136,22 +137,26 @@ impl Arena {
         slot as usize * self.slot_bytes
     }
 
-    /// Address of `slot`'s first byte. Safe on its own — a pointer proves nothing; the exclusivity
-    /// argument belongs at the site that forms a `&mut` from it, which is the one place that can
-    /// make it (see [`HostPager::pin`]'s fill).
-    fn slot_ptr(&self, slot: u32, len: usize) -> *mut u8 {
+    /// Address of `slot`'s first byte. The exclusivity argument belongs at the site that forms a
+    /// `&mut` from it, which is the one place that can make it (see [`HostPager::pin`]'s fill).
+    ///
+    /// # Safety
+    /// `slot` must be one of the arena's slots and `len <= slot_bytes`.
+    unsafe fn slot_ptr(&self, slot: u32, len: usize) -> *mut u8 {
         debug_assert!(len <= self.slot_bytes);
         debug_assert!(self.offset(slot) + len <= self.total);
-        // SAFETY: the offset is within the single allocation this arena owns, per the asserts.
+        // SAFETY: the caller names a slot of this arena, so the offset is within its allocation.
         unsafe { self.ptr.add(self.offset(slot)) }
     }
 
     /// # Safety
-    /// The caller must hold a pin on the block resident in `slot`, and that block must be `Ready`,
-    /// so no writer can be active on this slot; `len <= slot_bytes`.
+    /// `slot` must be one of the arena's slots and `len <= slot_bytes`, and no writer may be active
+    /// on the slot while the returned slice lives: its block is `Ready`, and either the caller
+    /// holds a pin on it or it holds the residency lock.
     unsafe fn slot_ref(&self, slot: u32, len: usize) -> &[u8] {
         debug_assert!(len <= self.slot_bytes);
         debug_assert!(self.offset(slot) + len <= self.total);
+        // SAFETY: in bounds and free of writers, both by this function's contract.
         std::slice::from_raw_parts(self.ptr.add(self.offset(slot)), len)
     }
 }
@@ -531,7 +536,8 @@ impl HostPager {
         // `slot` and pinned it. A pinned block is never an eviction victim, so no other thread can
         // be handed this slot; a thread wanting this same block sees `Loading` and waits instead of
         // reading. That makes this `&mut` the only reference to these bytes for its whole life,
-        // which ends before the state flips to `Ready` below. `len <= slot_bytes` per `register`.
+        // which ends before the state flips to `Ready` below. The pager hands out only slots of
+        // the arena's count, and `len <= slot_bytes` per `register`.
         let dst = unsafe { std::slice::from_raw_parts_mut(self.arena.slot_ptr(slot, len), len) };
         let ns = self.read_below(&desc, dst)?;
         std::mem::forget(claim);

@@ -363,23 +363,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         Some(&*aliases)
     };
 
-    // RoPE position: the static `qk_norm_rope`/`rope` kernels take a scalar `rope_pos`, but the IR
-    // carries a `positions` i32 tensor. Read `positions[0]` (decode rows=1, or the start of a
-    // consecutive-prefill run) up front — `read_pos0` reads host-visible (mapped) positions
-    // directly (the seam always binds Staging there) and only falls back to the syncing
-    // `download` (a one-shot submit + wait) for a device-local buffer.
-    let mut rope_pos: HashMap<u32, usize> = HashMap::new();
-    for op in &graph.ops {
-        let pid = match op {
-            Op::Rope { positions, .. } | Op::QkNormRope { positions, .. } => Some(*positions),
-            _ => None,
-        };
-        if let Some(pid) = pid {
-            if let std::collections::hash_map::Entry::Vacant(e) = rope_pos.entry(pid.0) {
-                e.insert(read_pos0(be_, resolve(&scratch, bindings, None, pid)?)? as usize);
-            }
-        }
-    }
+    let rope_pos = rope_positions(be_, graph, &scratch, bindings)?;
 
     let mut plan = infr_core::fusion::plan_fusions(graph, &fusion_cfg(be_));
     // Dense layer streaming: no streamed Linear keeps its residual Add fused.
@@ -396,53 +380,17 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     // recorder — hold them here so they drop only after `rec.finish()` submits.
     let mut transient: Vec<Box<dyn Buffer>> = Vec::new();
 
-    // `rec` is an `Option` (not a plain binding) because a PAGED `MoeFfn` op may hand the ambient
-    // segment off mid-graph: `execute_paged_moe` records the whole MoE op INLINE into it on the
-    // no-readback paths, and only rotates (pipelined `finish_nowait`, ring-half backpressure) or
-    // blocks (the small-m split's router readback) when residency actually demands it — see
-    // `PagedStream`'s doc. Every non-paged graph (the overwhelming common case) never touches any
-    // of this and records exactly like before — one recorder, one submit.
-    let mut rec = Some(be_.recorder()?);
+    let first = be_.recorder()?;
     let mut tap = ForwardTap::open(graph);
-    // A decode the replay could serve, run here because the `no_replay` knob is set or a pager
-    // forbids replay, takes the replay's own lowering, executed once with `params` set from the
-    // host as the replay's host fallback sets them. The static `rope`/`store`/`attention` builds
-    // are only reassociation-equivalent to the `_dyn` ones, so without this the decode's bits
-    // would depend on which path ran it (a paged MoE model's on its VRAM headroom).
-    let mut live_pos = None;
-    let live_params = match graph_decode_refusal(graph) {
-        None => {
-            // The first positions tensor in graph order, as the replay takes it.
-            let pos = graph
-                .ops
-                .iter()
-                .find_map(|op| match op {
-                    Op::QkNormRope { positions, .. } | Op::Rope { positions, .. } => {
-                        rope_pos.get(&positions.0).copied()
-                    }
-                    _ => None,
-                })
-                .ok_or_else(|| be("vulkan adapter: a replayable decode has no positions tensor"))?
-                as u32;
-            live_pos = Some(pos);
-            let params = be_.alloc(8, BufferUsage::Staging)?;
-            let mut pbytes = [0u8; 8];
-            pbytes[0..4].copy_from_slice(&pos.to_le_bytes());
-            pbytes[4..8].copy_from_slice(&(pos + 1).to_le_bytes());
-            be_.upload(params.as_ref(), &pbytes)?;
-            Some(params)
-        }
-        Some(_) => None,
-    };
-    let live_kv_len = live_pos.map_or(0, kv_len_at);
-    let mode = match &live_params {
-        Some(params) => RopeMode::Dynamic(params.as_ref()),
+    let live = live_decode_params(be_, graph, &rope_pos)?;
+    let live_pos = live.as_ref().map(|&(pos, _)| pos);
+    let mode = match &live {
+        Some((_, params)) => RopeMode::Dynamic(params.as_ref()),
         None => RopeMode::Static(&rope_pos),
     };
     let mut dyn_args: Vec<DynAttnCtx> = Vec::new();
     let mut pool: ScratchPool = HashMap::new();
     let mut mmv_memo: Option<(TensorId, usize, usize, &'static str)> = None;
-    let mut pstream = PagedStream::default();
 
     // ── submit splitter ───────────────────────────────────────────────────────────────────────
     // The GPU hang watchdog is armed per SUBMIT, so recording the whole forward into ONE command
@@ -461,9 +409,10 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     // forward never reaches it.
     let limits = SegmentLimits::forward(be_, single_token);
     // Paged forwards only: see `EarlySubmit`. It reuses the splitter's submit-and-continue
-    // below, so its segments are pipelined, windowed and timed exactly like the watchdog's, and
-    // `crate::segment_cut` checks the watchdog cap first, so it only ever adds cuts.
-    let mut early = EarlySubmit::new(if be_.moe_paged() || be_.dense_paged() {
+    // (`ForwardSegments::cut_if_due`), so its segments are pipelined, windowed and timed exactly
+    // like the watchdog's, and `crate::segment_cut` checks the watchdog cap first, so it only ever
+    // adds cuts.
+    let early = EarlySubmit::new(if be_.moe_paged() || be_.dense_paged() {
         be_.cfg().paging.early_submit
     } else {
         0
@@ -472,16 +421,28 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     // Not a forward ([`is_forward`]): no fill was asked for and one dispatch says nothing about how
     // many fit in a submit, so it neither ends a pager forward nor feeds the splitter.
     let forward = is_forward(graph);
-    let mut submitted_dispatches = 0usize;
-    // Submitted-but-unwaited segments, oldest first. They hold command buffers/descriptor pools
-    // the GPU is still reading, so they must outlive every buffer they reference — `transient`,
-    // `pool` and the scratch arena all live to the end of this function, and the drain below
-    // happens before any of them drop.
-    let mut segments: InFlight<crate::recorder::PendingSegment> = InFlight::default();
+    // Declared after every local the GPU reads: see `ForwardSegments`.
+    let mut segments = ForwardSegments::new(be_, first, limits, early);
+    let mut lowering = StaticLowering {
+        be_,
+        graph,
+        scratch: &scratch,
+        bindings,
+        aliases,
+        fused_kv_write: &fused_kv_write,
+        fused_add: &fused_add,
+        mode: &mode,
+        live_kv_len: live_pos.map_or(0, kv_len_at),
+        tap: &mut tap,
+        transient: &mut transient,
+        dyn_args: &mut dyn_args,
+        pool: &mut pool,
+        mmv_memo: &mut mmv_memo,
+    };
     // Graph order with the fused-away indices elided — the shared walk definition
     // (`infr_core::exec::live_ops`). Only the WALK is shared: everything between ops below (the
     // submit splitter, the shutdown poll, the paged-MoE hand-off, the dense-streaming stage) is
-    // device-specific and stays here, so this path keeps its own loop body rather than an
+    // device-specific and stays with this path, which keeps its own loop body rather than an
     // `OpDispatch`.
     //
     // The op `lower_e2b_gate` folded into the one before it, in a replay-mode walk: `live_ops`
@@ -499,118 +460,282 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         // prefill sit for a whole forward before it took effect, which is exactly the window in
         // which a impatient second signal (or a `timeout` SIGKILL) kills the process mid-submit
         // and wedges the device. Stopping at an op boundary bounds the wait by ONE segment.
-        //
-        // A submitted command buffer CANNOT be cancelled, so this is a "stop recording", never a
-        // "stop waiting". Two halves:
-        //   * the segment being RECORDED right now is not submitted at all — `discard` frees it
-        //     (its dispatches are waste: this forward is being abandoned, and handing the driver
-        //     more work is the last thing we want while trying to stop);
-        //   * everything ALREADY submitted is drained to its fence, exactly as the success path
-        //     does. That is the irreducible part of the wait, and it is why the in-flight window
-        //     (`MAX_INFLIGHT`) is the real latency bound.
         if shutdown_requested() {
-            let partial = rec.take().expect("segment always Some between ops");
-            discard_segment(be_, partial).map_err(|e| be(e.to_string()))?;
-            for seg in segments {
-                seg.wait()?;
-            }
-            pstream.drain()?;
-            // `transient`, `pool`, `dyn_args` and the scratch arena drop AFTER these waits (they
-            // are locals of this fn), so nothing the GPU was reading is freed under it.
+            segments.abandon()?;
             return Err(Error::Aborted);
         }
-        // Split BETWEEN ops, never inside one: a single op can lower to several dispatches that
-        // share transient scratch, and the hazard tracking that orders them is per-recorder.
-        // Crossing the cap, or the paged early-submit cadence, therefore closes the segment at the
-        // next op boundary.
-        let cut = rec
-            .as_ref()
-            .and_then(|r| limits.cut(r.dispatches(), r.work_ns(), early.threshold(r.serial())));
-        if let Some(cut) = cut {
-            be_.note_segment_cut(cut);
-            close_and_continue(be_, &mut rec, |seg| {
-                submitted_dispatches += seg.dispatches();
-                if let Some(old) = segments.push(seg) {
-                    old.wait()?;
-                }
-                Ok(())
-            })?;
-            early.cut(
-                rec.as_ref()
-                    .expect("segment always Some between ops")
-                    .serial(),
-            );
-        }
-        // Every error exit below goes through `abort_segment`: the segment being recorded has no
+        segments.cut_if_due()?;
+        // Every error of an op goes through `abort_segment`: the segment being recorded has no
         // `Drop`, so a bare `?` here would leak its descriptor pools.
-        if live_params.is_some() {
-            let streamed = match op {
-                Op::Linear { weight, .. } => match resolve(&scratch, bindings, aliases, *weight) {
-                    Ok(w) => {
-                        let wid = crate::pager::buffer_identity(w);
-                        be_.dense_pager()
-                            .lock()
-                            .unwrap()
-                            .as_ref()
-                            .is_some_and(|s| s.is_streamed(wid))
-                    }
-                    Err(e) => return Err(abort_segment(be_, rec.take(), e)),
-                },
-                _ => false,
-            };
-            let segment = rec.as_ref().expect("segment always Some between ops");
-            match lower_e2b_gate(
-                graph, op_idx, op, segment, &scratch, bindings, streamed, aliases,
-            ) {
-                Ok(true) => {
-                    if let Some(t) = &tap {
-                        t.skipped(&[op_idx, op_idx + 1], "fused into e2b_gate");
-                    }
-                    fused_away = Some(op_idx + 1);
-                    continue;
-                }
-                Ok(false) => {}
-                Err(e) => return Err(abort_segment(be_, rec.take(), e)),
+        match lowering.record_op(op_idx, op, &mut segments.rec, &mut segments.stream) {
+            Ok(Folded::Nothing) => {}
+            Ok(Folded::NextOp) => fused_away = Some(op_idx + 1),
+            Err(e) => return Err(abort_segment(be_, segments.rec.take(), e)),
+        }
+    }
+    be_.precision_end();
+    for c in dyn_args.drain(..) {
+        transient.extend([c.args, c.pm, c.pl, c.pacc]);
+    }
+    transient.extend(pool.into_values());
+    let (last_serial, submitted_dispatches) = segments.finish()?;
+    if let Some(t) = &tap {
+        t.collect(be_, live_pos)?;
+    }
+    if forward {
+        end_forward(be_, clock, last_serial, submitted_dispatches);
+    }
+    Ok(())
+}
+
+/// The position each `positions` tensor a RoPE op names starts at. The static
+/// `qk_norm_rope`/`rope` kernels take a scalar `rope_pos`, but the IR carries a `positions` i32
+/// tensor. Read `positions[0]` (decode rows=1, or the start of a consecutive-prefill run) up front
+/// — `read_pos0` reads host-visible (mapped) positions directly (the seam always binds Staging
+/// there) and only falls back to the syncing `download` (a one-shot submit + wait) for a
+/// device-local buffer.
+fn rope_positions(
+    be_: &VulkanBackend,
+    graph: &Graph,
+    scratch: &[Option<Box<dyn Buffer>>],
+    bindings: &Bindings,
+) -> Result<HashMap<u32, usize>> {
+    let mut rope_pos: HashMap<u32, usize> = HashMap::new();
+    for op in &graph.ops {
+        let pid = match op {
+            Op::Rope { positions, .. } | Op::QkNormRope { positions, .. } => Some(*positions),
+            _ => None,
+        };
+        if let Some(pid) = pid {
+            if let std::collections::hash_map::Entry::Vacant(e) = rope_pos.entry(pid.0) {
+                e.insert(read_pos0(be_, resolve(scratch, bindings, None, pid)?)? as usize);
             }
         }
-        if let Op::MoeFfn { gate_exps, .. } = op {
-            // Resolved WITHOUT the aliases: both checks below name the buffer the model BOUND
-            // (the placeholder), which is what the pager registers and what the alias map is
-            // keyed by. The resident arm resolves it again, through the aliases, when it lowers.
-            let gbuf = match resolve(&scratch, bindings, None, *gate_exps) {
-                Ok(b) => b,
-                Err(e) => return Err(abort_segment(be_, rec.take(), e)),
-            };
-            let gate_id = crate::pager::buffer_identity(gbuf);
-            // An alias is checked FIRST: a promoted layer's bytes are in the resident buffer, so
-            // the paged arm must never run for it — even in the window between the alias going in
-            // and the layer being unregistered (see `promote_moe_layer`).
-            let aliased = aliases.is_some_and(|a| a.get(gate_id).is_some());
-            let paged = !aliased
-                && be_
-                    .moe_pager()
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .is_some_and(|s| s.is_paged(crate::pager::Role::Gate, gate_id));
-            if paged {
-                if let Some(t) = &tap {
-                    t.skipped(&[op_idx], "a paged MoeFfn");
-                }
-                if let Err(e) = execute_paged_moe(
-                    be_,
-                    graph,
-                    op,
-                    &scratch,
-                    bindings,
-                    &mut pool,
-                    &mut rec,
-                    &mut pstream,
-                ) {
-                    return Err(abort_segment(be_, rec.take(), e));
-                }
-                continue;
+    }
+    Ok(rope_pos)
+}
+
+/// The position and `params` buffer of a decode that takes the replay's own lowering here, `None`
+/// for any other graph. A decode the replay could serve, run by `execute_static` because the
+/// `no_replay` knob is set or a pager forbids replay, is executed once with `params` set from the
+/// host as the replay's host fallback sets them. The static `rope`/`store`/`attention` builds are
+/// only reassociation-equivalent to the `_dyn` ones, so without this the decode's bits would depend
+/// on which path ran it (a paged MoE model's on its VRAM headroom).
+fn live_decode_params(
+    be_: &VulkanBackend,
+    graph: &Graph,
+    rope_pos: &HashMap<u32, usize>,
+) -> Result<Option<(u32, Box<dyn Buffer>)>> {
+    if graph_decode_refusal(graph).is_some() {
+        return Ok(None);
+    }
+    // The first positions tensor in graph order, as the replay takes it.
+    let pos = graph
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            Op::QkNormRope { positions, .. } | Op::Rope { positions, .. } => {
+                rope_pos.get(&positions.0).copied()
             }
+            _ => None,
+        })
+        .ok_or_else(|| be("vulkan adapter: a replayable decode has no positions tensor"))?
+        as u32;
+    let params = be_.alloc(8, BufferUsage::Staging)?;
+    let mut pbytes = [0u8; 8];
+    pbytes[0..4].copy_from_slice(&pos.to_le_bytes());
+    pbytes[4..8].copy_from_slice(&(pos + 1).to_le_bytes());
+    be_.upload(params.as_ref(), &pbytes)?;
+    Ok(Some((pos, params)))
+}
+
+/// The segments of one static forward: the recorder being filled, what cuts it, and what has been
+/// submitted of the forward and not yet waited.
+///
+/// DROP ORDER. A submitted segment holds command buffers and descriptor pools the GPU is still
+/// using, over buffers the forward owns (its transient and pooled scratch, the live `params`, the
+/// `Internal` scratch), and it waits for its fence when dropped. So on every exit this must be
+/// dropped before those buffers: declare it after them (locals drop last-declared first). Its own
+/// fields drop first to last, the window, then the paged stream's segments, then the recorder.
+struct ForwardSegments<'a> {
+    be_: &'a VulkanBackend,
+    /// Submitted-but-unwaited segments of this forward's own cuts, oldest first.
+    window: InFlight<crate::recorder::PendingSegment>,
+    /// The paged paths' staging cursors and the segments their rotations submitted.
+    stream: PagedStream,
+    /// The open recorder. An `Option` because a PAGED `MoeFfn` op may hand the ambient segment off
+    /// mid-graph: `execute_paged_moe` records the whole MoE op INLINE into it on the no-readback
+    /// paths, and only rotates (pipelined `finish_nowait`, ring-half backpressure) or blocks (the
+    /// small-m split's router readback) when residency actually demands it — see `PagedStream`'s
+    /// doc. A non-paged graph (the overwhelming common case) never touches any of this: only
+    /// `Self::cut_if_due` replaces its recorder. `None` once a failed step has consumed it.
+    rec: Option<Recorder<'a>>,
+    limits: SegmentLimits,
+    early: EarlySubmit,
+    /// Dispatches in the segments `Self::cut_if_due` submitted.
+    submitted_dispatches: usize,
+}
+
+impl<'a> ForwardSegments<'a> {
+    fn new(
+        be_: &'a VulkanBackend,
+        first: Recorder<'a>,
+        limits: SegmentLimits,
+        early: EarlySubmit,
+    ) -> Self {
+        Self {
+            be_,
+            window: InFlight::default(),
+            stream: PagedStream::default(),
+            rec: Some(first),
+            limits,
+            early,
+            submitted_dispatches: 0,
+        }
+    }
+
+    /// Close and submit the open segment if a bound says so, and go on in a fresh one.
+    ///
+    /// Split BETWEEN ops, never inside one: a single op can lower to several dispatches that share
+    /// transient scratch, and the hazard tracking that orders them is per-recorder. Crossing the
+    /// cap, or the paged early-submit cadence, therefore closes the segment at the next op
+    /// boundary. A failure leaves no open recorder.
+    fn cut_if_due(&mut self) -> Result<()> {
+        let cut = self.rec.as_ref().and_then(|r| {
+            let early = self.early.threshold(r.serial());
+            self.limits.cut(r.dispatches(), r.work_ns(), early)
+        });
+        let Some(cut) = cut else {
+            return Ok(());
+        };
+        self.be_.note_segment_cut(cut);
+        close_and_continue(self.be_, &mut self.rec, |seg| {
+            self.submitted_dispatches += seg.dispatches();
+            if let Some(old) = self.window.push(seg) {
+                old.wait()?;
+            }
+            Ok(())
+        })?;
+        self.early.cut(
+            self.rec
+                .as_ref()
+                .expect("segment always Some between ops")
+                .serial(),
+        );
+        Ok(())
+    }
+
+    /// Stop the forward on a shutdown request.
+    ///
+    /// A submitted command buffer CANNOT be cancelled, so this is a "stop recording", never a
+    /// "stop waiting". Two halves:
+    ///   * the segment being RECORDED right now is not submitted at all — `discard` frees it
+    ///     (its dispatches are waste: this forward is being abandoned, and handing the driver
+    ///     more work is the last thing we want while trying to stop);
+    ///   * everything ALREADY submitted is drained to its fence, exactly as the success path
+    ///     does. That is the irreducible part of the wait, and it is why the in-flight window
+    ///     (`MAX_INFLIGHT`) is the real latency bound.
+    fn abandon(mut self) -> Result<()> {
+        let partial = self.rec.take().expect("segment always Some between ops");
+        discard_segment(self.be_, partial).map_err(|e| be(e.to_string()))?;
+        for seg in self.window {
+            seg.wait()?;
+        }
+        self.stream.drain()
+    }
+
+    /// Submit the last segment and wait for the whole forward; returns that segment's recording
+    /// serial and the forward's dispatch count.
+    fn finish(mut self) -> Result<(u64, usize)> {
+        let last = self.rec.take().expect("segment always Some at loop end");
+        let dispatches = self.submitted_dispatches + last.total_dispatches();
+        let last_serial = last.serial();
+        submit_wait(self.be_, last)?;
+        // The blocking finish above waited for the last segment's own fence; waiting each
+        // pipelined segment's fence here completes the forward and releases their command buffers
+        // (every buffer they referenced outlives this call: pooled scratch in the forward's
+        // transients, ring/tape/arenas on the session).
+        for seg in self.window {
+            seg.wait()?;
+        }
+        self.stream.drain()?;
+        Ok((last_serial, dispatches))
+    }
+}
+
+/// Whether recording an op also covered the one after it.
+enum Folded {
+    Nothing,
+    /// [`lower_e2b_gate`] folded the next op into this one.
+    NextOp,
+}
+
+/// What `execute_static` lowers each op of its walk against. The buffers it fills are borrowed, so
+/// they stay the forward's own locals (see `ForwardSegments` on why their place matters). `'be` is
+/// the backend's own lifetime, which the recorders share; `'a` is that of the borrowed locals.
+struct StaticLowering<'be, 'a> {
+    be_: &'be VulkanBackend,
+    graph: &'a Graph,
+    scratch: &'a [Option<Box<dyn Buffer>>],
+    bindings: &'a Bindings<'a>,
+    aliases: Option<&'a crate::pager::WeightAliases>,
+    fused_kv_write: &'a HashMap<usize, (TensorId, usize)>,
+    fused_add: &'a HashMap<usize, (TensorId, TensorId)>,
+    mode: &'a RopeMode<'a>,
+    live_kv_len: usize,
+    tap: &'a mut Option<ForwardTap>,
+    transient: &'a mut Vec<Box<dyn Buffer>>,
+    dyn_args: &'a mut Vec<DynAttnCtx>,
+    pool: &'a mut ScratchPool,
+    mmv_memo: &'a mut Option<(TensorId, usize, usize, &'static str)>,
+}
+
+impl<'be> StaticLowering<'be, '_> {
+    /// Record one op into the ambient segment: by the replay's e2b fusion, the paged-MoE path, the
+    /// dense-streaming path or the ordinary `lower_op`. On an error the caller discards whatever
+    /// recorder `rec` still holds.
+    fn record_op(
+        &mut self,
+        op_idx: usize,
+        op: &Op,
+        rec: &mut Option<Recorder<'be>>,
+        stream: &mut PagedStream,
+    ) -> Result<Folded> {
+        let be_ = self.be_;
+        if matches!(self.mode, RopeMode::Dynamic(_)) {
+            let streamed = self.streamed_weight(op)?.is_some();
+            let segment = rec.as_ref().expect("segment always Some between ops");
+            if lower_e2b_gate(
+                self.graph,
+                op_idx,
+                op,
+                segment,
+                self.scratch,
+                self.bindings,
+                streamed,
+                self.aliases,
+            )? {
+                if let Some(t) = &self.tap {
+                    t.skipped(&[op_idx, op_idx + 1], "fused into e2b_gate");
+                }
+                return Ok(Folded::NextOp);
+            }
+        }
+        if self.is_paged_moe(op)? {
+            if let Some(t) = &self.tap {
+                t.skipped(&[op_idx], "a paged MoeFfn");
+            }
+            execute_paged_moe(
+                be_,
+                self.graph,
+                op,
+                self.scratch,
+                self.bindings,
+                self.pool,
+                rec,
+                stream,
+            )?;
+            return Ok(Folded::Nothing);
         }
         // Dense layer streaming: a `Op::Linear` whose weight buffer is a registered streamed
         // block stages its residency (recorded ring→arena copy, pipelined via the same
@@ -620,117 +745,123 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         // (see `LowerCtx::wsub`). No readbacks anywhere: layer order is deterministic,
         // so every miss is known the moment the op is reached.
         if be_.dense_paged() {
-            if let Op::Linear { weight, .. } = op {
-                let wid = match resolve(&scratch, bindings, aliases, *weight) {
-                    Ok(w) => crate::pager::buffer_identity(w),
-                    Err(e) => return Err(abort_segment(be_, rec.take(), e)),
-                };
-                let streamed = be_
-                    .dense_pager()
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .is_some_and(|s| s.is_streamed(wid));
-                if streamed {
-                    if let Some(t) = &tap {
-                        t.skipped(&[op_idx], "a streamed weight");
-                    }
-                    let arena_addr = match stage_dense_linear(be_, &mut rec, &mut pstream, wid) {
-                        Ok(a) => a,
-                        Err(e) => return Err(abort_segment(be_, rec.take(), e)),
-                    };
-                    if let Err(e) = lower_op(
-                        LowerCtx {
-                            be_,
-                            graph,
-                            op_idx,
-                            rec: rec.as_ref().expect("segment always Some between ops"),
-                            scratch: &scratch,
-                            bindings,
-                            fused_kv_write: &fused_kv_write,
-                            fused_add: &fused_add,
-                            mode: &mode,
-                            live_kv_len,
-                            transient: &mut transient,
-                            dyn_args: &mut dyn_args,
-                            pool: &mut pool,
-                            mmv_memo: &mut mmv_memo,
-                            wsub: Some(arena_addr),
-                            aliases,
-                        },
-                        op,
-                    ) {
-                        return Err(abort_segment(be_, rec.take(), e));
-                    }
-                    continue;
+            if let Some(wid) = self.streamed_weight(op)? {
+                if let Some(t) = &self.tap {
+                    t.skipped(&[op_idx], "a streamed weight");
                 }
+                let arena_addr = stage_dense_linear(be_, rec, stream, wid)?;
+                let segment = rec.as_ref().expect("segment always Some between ops");
+                self.lower(op_idx, op, segment, Some(arena_addr))?;
+                return Ok(Folded::Nothing);
             }
         }
         let segment = rec.as_ref().expect("segment always Some between ops");
-        let buffer = |id| resolve(&scratch, bindings, aliases, id);
-        if let Err(e) = crate::op_tap::before(
-            &mut tap,
+        let (scratch, bindings, aliases) = (self.scratch, self.bindings, self.aliases);
+        let buffer = |id| resolve(scratch, bindings, aliases, id);
+        crate::op_tap::before(
+            self.tap,
             be_,
             segment,
             op_idx,
-            &fused_kv_write,
-            &fused_add,
+            self.fused_kv_write,
+            self.fused_add,
             buffer,
-        ) {
-            return Err(abort_segment(be_, rec.take(), e));
+        )?;
+        self.lower(op_idx, op, segment, None)?;
+        if let Some(t) = self.tap {
+            t.after(segment, buffer)?;
         }
-        if let Err(e) = lower_op(
+        Ok(Folded::Nothing)
+    }
+
+    /// The pager identity of `op`'s weight when `op` is a `Linear` whose weight the dense pager
+    /// streams.
+    fn streamed_weight(&self, op: &Op) -> Result<Option<usize>> {
+        let Op::Linear { weight, .. } = op else {
+            return Ok(None);
+        };
+        let weight = resolve(self.scratch, self.bindings, self.aliases, *weight)?;
+        let wid = crate::pager::buffer_identity(weight);
+        let streamed = self
+            .be_
+            .dense_pager()
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|s| s.is_streamed(wid));
+        Ok(streamed.then_some(wid))
+    }
+
+    /// Whether `op` is a `MoeFfn` whose experts are paged.
+    fn is_paged_moe(&self, op: &Op) -> Result<bool> {
+        let Op::MoeFfn { gate_exps, .. } = op else {
+            return Ok(false);
+        };
+        // Resolved WITHOUT the aliases: both checks below name the buffer the model BOUND
+        // (the placeholder), which is what the pager registers and what the alias map is
+        // keyed by. The resident arm resolves it again, through the aliases, when it lowers.
+        let gbuf = resolve(self.scratch, self.bindings, None, *gate_exps)?;
+        let gate_id = crate::pager::buffer_identity(gbuf);
+        // An alias is checked FIRST: a promoted layer's bytes are in the resident buffer, so
+        // the paged arm must never run for it — even in the window between the alias going in
+        // and the layer being unregistered (see `promote_moe_layer`).
+        let aliased = self.aliases.is_some_and(|a| a.get(gate_id).is_some());
+        let paged = !aliased
+            && self
+                .be_
+                .moe_pager()
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|s| s.is_paged(crate::pager::Role::Gate, gate_id));
+        Ok(paged)
+    }
+
+    /// Lower `op` into `rec` with `lower_op`; `wsub` stands in for a streamed weight (see
+    /// `LowerCtx::wsub`).
+    fn lower(
+        &mut self,
+        op_idx: usize,
+        op: &Op,
+        rec: &Recorder<'_>,
+        wsub: Option<u64>,
+    ) -> Result<()> {
+        lower_op(
             LowerCtx {
-                be_,
-                graph,
+                be_: self.be_,
+                graph: self.graph,
                 op_idx,
-                rec: segment,
-                scratch: &scratch,
-                bindings,
-                fused_kv_write: &fused_kv_write,
-                fused_add: &fused_add,
-                mode: &mode,
-                live_kv_len,
-                transient: &mut transient,
-                dyn_args: &mut dyn_args,
-                pool: &mut pool,
-                mmv_memo: &mut mmv_memo,
-                wsub: None,
-                aliases,
+                rec,
+                scratch: self.scratch,
+                bindings: self.bindings,
+                fused_kv_write: self.fused_kv_write,
+                fused_add: self.fused_add,
+                mode: self.mode,
+                live_kv_len: self.live_kv_len,
+                transient: self.transient,
+                dyn_args: self.dyn_args,
+                pool: self.pool,
+                mmv_memo: self.mmv_memo,
+                wsub,
+                aliases: self.aliases,
             },
             op,
-        ) {
-            return Err(abort_segment(be_, rec.take(), e));
-        }
-        if let Some(t) = &mut tap {
-            if let Err(e) = t.after(segment, buffer) {
-                return Err(abort_segment(be_, rec.take(), e));
-            }
-        }
+        )
     }
-    be_.precision_end();
-    for c in dyn_args.drain(..) {
-        transient.extend([c.args, c.pm, c.pl, c.pacc]);
-    }
-    transient.extend(pool.into_values());
-    let last = rec.take().expect("segment always Some at loop end");
-    submitted_dispatches += last.total_dispatches();
-    let last_serial = last.serial();
-    submit_wait(be_, last)?;
-    // The blocking finish above waited for the last segment's own fence; waiting each pipelined
-    // segment's fence here completes the forward and releases their command buffers (every buffer
-    // they referenced outlives this call: pooled scratch in `transient`, ring/tape/arenas on the session).
-    for seg in segments {
-        seg.wait()?;
-    }
-    pstream.drain()?;
-    if let Some(t) = &tap {
-        t.collect(be_, live_pos)?;
-    }
-    if forward && be_.moe_paged() {
+}
+
+/// The end of a forward whose segments have all been waited for, `last_serial` the newest
+/// recording's: the MoE pager's end-of-forward step, then the splitter's feedback from `clock`.
+fn end_forward(
+    be_: &VulkanBackend,
+    clock: crate::ForwardClock,
+    last_serial: u64,
+    dispatches: usize,
+) {
+    if be_.moe_paged() {
         // The session's lock is released at the end of this statement.
         let stopped = be_.moe_pager().lock().unwrap().as_mut().map(|sess| {
-            // Every segment up to `last` has been waited above, so every recording has completed.
+            // Every segment up to `last_serial` has been waited, so every recording has completed.
             sess.fills_copied(last_serial);
             sess.end_forward()
         });
@@ -741,10 +872,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     // Feed this forward back into the splitter: `finish` waited the last segment and every segment
     // has been waited, so each one's GPU interval is in the clock's sum. See `ForwardClock` for
     // why that, and not this forward's wall time, is what the watchdog bound is judged by.
-    if forward {
-        clock.observe(be_, submitted_dispatches);
-    }
-    Ok(())
+    clock.observe(be_, dispatches);
 }
 
 /// The early-submit cadence of a PAGED forward (`paging.early_submit`): when to close the open

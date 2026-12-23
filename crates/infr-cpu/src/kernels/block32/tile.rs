@@ -2,6 +2,11 @@
 
 use super::*;
 
+// What the kernels below load at once fits the pieces they cut it from, as far as the block
+// layout decides their lengths (the load helpers only `debug_assert!` it).
+const _: () = assert!(Q8_0_BYTES - 2 >= 32);
+const _: () = assert!(Q8_0_QK >= 32);
+
 /// Interleaved-x8 tile over native 32-element blocks (AVX512-VNNI) for the MoE `down`
 /// projections — the interleaved Q4_K pack's structure (`repack::Q4kPackGroup`) at Q8_0/Q5_0's
 /// own block size.

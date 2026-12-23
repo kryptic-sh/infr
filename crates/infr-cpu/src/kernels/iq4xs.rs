@@ -2,6 +2,11 @@
 
 use super::*;
 
+// What the kernels below load at once fits the pieces they cut it from, as far as the block
+// layout decides their lengths (the load helpers only `debug_assert!` it).
+const _: () = assert!(IQ4XS_BYTES - 8 >= 128);
+const _: () = assert!(IQ4XS_QK >= 256);
+
 /// `Σ weight·x` for one IQ4_XS row (136 bytes / 256 elems) against the Q8 activation. Weight value
 /// is `d·(ls−32)·KVALUES_IQ4NL[code]` over 8 sub-blocks of 32 (6-bit `ls` scale per sub-block, a
 /// signed 16-entry codebook). Dispatches to the best SIMD path available at runtime

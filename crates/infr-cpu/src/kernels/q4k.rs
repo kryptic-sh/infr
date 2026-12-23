@@ -2,6 +2,11 @@
 
 use super::*;
 
+// What the kernels below load at once fits the pieces they cut it from, as far as the block
+// layout decides their lengths (the load helpers only `debug_assert!` it).
+const _: () = assert!(Q4K_BYTES - 16 >= 128);
+const _: () = assert!(Q4K_QK >= 256);
+
 /// `Σ weight·x` for one Q4_K row (144 bytes / 256 elems) against the Q8 activation. Weight value is
 /// `d·sc_s·q4 − dmin·m_s` over 8 sub-blocks of 32; dispatches to the best SIMD path available at
 /// runtime (avx512bw → avx2 → scalar). The `sm` term uses `q8.bsums` (precomputed in `quantize_q8`)

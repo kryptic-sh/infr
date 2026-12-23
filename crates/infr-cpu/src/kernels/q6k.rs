@@ -2,6 +2,11 @@
 
 use super::*;
 
+// What the kernels below load at once fits the pieces they cut it from, as far as the block
+// layout decides their lengths (the load helpers only `debug_assert!` it).
+const _: () = assert!(Q6K_D - 192 >= 16);
+const _: () = assert!(Q6K_QK >= 256);
+
 /// `Σ weight·x` for one Q6_K row (210 bytes / 256 elems). Dispatches to the best SIMD path
 /// available at runtime (avx512bw → avx2 → scalar). Weight value is `d·sc·(q6−32)` over 16
 /// sub-blocks of 16 (int8 scales).

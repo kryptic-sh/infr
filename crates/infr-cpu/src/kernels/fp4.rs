@@ -2,6 +2,17 @@
 
 use super::*;
 
+// What the kernels below load at once fits the pieces they cut it from, as far as the block
+// layout decides their lengths (the load helpers only `debug_assert!` it).
+const _: () = assert!(IQ4NL_BYTES - 2 >= 16);
+const _: () = assert!(IQ4NL_QK >= 32);
+const _: () = assert!(MXFP4_BYTES > 16);
+const _: () = assert!(MXFP4_QK >= 32);
+const _: () = assert!(NVFP4_BYTES - 4 >= 32);
+const _: () = assert!(NVFP4_QK >= 64);
+const _: () = assert!(KVALUES_IQ4NL.len() >= 16);
+const _: () = assert!(KVALUES_MXFP4.len() >= 16);
+
 /// Batched IQ4_NL dot at native 32-block granularity. IQ4_NL is the FLAT cousin of IQ4_XS: the same
 /// signed 16-entry `KVALUES_IQ4NL` codebook, but ONE f16 scale `d` per 32-weight block and NO
 /// super-block / per-sub-block `(ls−32)` scales (pure codebook, no affine offset). So it wires

@@ -180,7 +180,9 @@ const NVFP4_D: usize = scale_offset(DType::Nvfp4, ScaleRole::D);
 /// Routing every load through this helper makes the geometry a CHECKED invariant instead of an
 /// unwritten one: the `debug_assert!` fires in debug and test builds — which is where the whole
 /// per-format kernel parity suite runs — the moment a load would read past the end of the slice it
-/// was handed, and it compiles to nothing in release. The load indexes `s[off..]` rather than
+/// was handed, and it compiles to nothing in release. There the widths rest on compile-time
+/// assertions over the layout constants beside each kernel, and on the kernels' checks of the
+/// arrays whose length is known only at run time. The load indexes `s[off..]` rather than
 /// using `add(off)`, so a release build keeps the start-of-load bounds check.
 ///
 /// `off` counts ELEMENTS of `T`, the index a call site slices with. The width check is done in

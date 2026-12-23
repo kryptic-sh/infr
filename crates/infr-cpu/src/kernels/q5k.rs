@@ -2,6 +2,11 @@
 
 use super::*;
 
+// What the kernels below load at once fits the pieces they cut it from, as far as the block
+// layout decides their lengths (the load helpers only `debug_assert!` it).
+const _: () = assert!(Q5K_BYTES - 48 >= 128);
+const _: () = assert!(Q5K_QK >= 256);
+
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn vec_dot_q5k<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {

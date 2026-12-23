@@ -140,6 +140,12 @@ pub unsafe fn q4k_pack(wbytes: &[u8], in_f: usize, out_f: usize) -> Q4kPack {
     Q4kPack { groups, nb }
 }
 
+// The 4 × 32 code bytes `q4k_pack_group_into` loads are inside both formats' blocks.
+#[cfg(target_arch = "x86_64")]
+const _: () = assert!(Q4K_BYTES - 16 >= 128);
+#[cfg(target_arch = "x86_64")]
+const _: () = assert!(Q5K_BYTES - 48 >= 128);
+
 /// Fill `pg` with the pack of eight Q4_K or Q5_K (`dt`) weight rows of `nb` super-blocks each,
 /// reusing its allocations: the prefill paths pack each 8-row group per call into a per-thread
 /// scratch group instead of caching the whole weight. Q5_K shares Q4_K's scale/min layout and

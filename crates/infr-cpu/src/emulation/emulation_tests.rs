@@ -1,6 +1,13 @@
 use super::*;
 use infr_core::emulate::order::{BlockSum, Int8Order, Lanes, Term};
+use infr_core::emulate::{self, LO_DIV};
+use infr_core::graph::Graph;
+use infr_core::precision::{
+    graph_id, Act, Int8Block, Int8Quant, Int8Variant, OpRole, Precision, PrecisionReport, QRound,
+    Rounds, ScaleType, Weight,
+};
 use infr_core::precision::{Acc, DispatchTag, Inconsistent, KvRead, Untagged};
+use infr_core::DType;
 
 const PLAIN: Int8Quant = Int8Quant {
     block: Int8Block::B32,

@@ -307,6 +307,7 @@ fn denoise_block(
                 // expf/logf helper, `f32subf64x` — were >25% of ALL sampled thread-time on a 256-row
                 // canvas × 262144-vocab step, dwarfing every GPU kernel's share; see docs/perf/playbook.md's
                 // class-5 "host-in-the-loop" entry — the motivation for slice 3's GPU reducer below).
+                check_step_len("logits", logits.len(), c * vocab)?;
                 let per_pos = eb_sample_rows(&logits, vocab, &u, temp_inv);
                 for (pos, &(amax, h, sampled)) in per_pos.iter().enumerate() {
                     argmax_canvas[pos] = amax;
@@ -318,6 +319,9 @@ fn denoise_block(
             DenoiseOutcome::Reduced(r) => {
                 // Perf slice 3: the GPU already computed what the branch above would have
                 // (`Op::EbSample`) — just adopt its output.
+                check_step_len("argmax ids", r.argmax.len(), c)?;
+                check_step_len("entropies", r.entropy.len(), c)?;
+                check_step_len("sampled ids", r.sampled.len(), c)?;
                 argmax_canvas = r.argmax;
                 entropy = r.entropy;
                 denoiser = r.sampled;
@@ -385,6 +389,15 @@ fn denoise_block(
     }
 
     Ok((argmax_canvas, steps_run, false))
+}
+
+/// Refuse a denoise step's answer of the wrong size: the sampler indexes it by canvas position,
+/// and [`DiffusionSession`] is public, so the size is the implementation's word.
+fn check_step_len(what: &str, got: usize, want: usize) -> Result<()> {
+    if got != want {
+        anyhow::bail!("diffusion denoise step returned {got} {what}, the canvas needs {want}");
+    }
+    Ok(())
 }
 
 /// How many of a trimmed block's `cut` tokens may be RETURNED, given `so_far` already emitted and
@@ -892,6 +905,27 @@ mod tests {
         }
     }
 
+    /// A session whose every denoise step answers with one `DenoiseOutcome`.
+    struct OneAnswer(Option<super::DenoiseOutcome>);
+
+    impl super::DiffusionSession for OneAnswer {
+        fn prefill(&mut self, _model: &crate::SeamModel, _tokens: &[u32]) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn denoise(
+            &mut self,
+            _model: &crate::SeamModel,
+            _canvas_tokens: &[u32],
+            _sc_logits: Option<&[f32]>,
+            _prev_temp_inv: f32,
+            _temp_inv: f32,
+            _u: &[f32],
+        ) -> anyhow::Result<super::DenoiseOutcome> {
+            Ok(self.0.take().expect("one step"))
+        }
+    }
+
     fn fast_eb(max_steps: usize, stability_threshold: usize) -> super::EbConfig {
         super::EbConfig {
             max_steps,
@@ -931,6 +965,45 @@ mod tests {
         assert_eq!(sess.denoise_calls, 0);
         assert!(!res.stats.natural_stop);
         assert!(!res.stats.ctx_full);
+    }
+
+    /// A step's answer that does not cover the canvas is an error, not an out-of-bounds index.
+    #[test]
+    fn a_denoise_answer_of_the_wrong_size_is_refused() {
+        use crate::seam::{DenoiseOutcome, EbReduced};
+        let model = dummy_seam_model("dg-short-answer");
+        let short = |argmax: usize, entropy: usize, sampled: usize| {
+            DenoiseOutcome::Reduced(EbReduced {
+                argmax: vec![1; argmax],
+                entropy: vec![0.0; entropy],
+                sampled: vec![1; sampled],
+            })
+        };
+        for (answer, what) in [
+            (DenoiseOutcome::Logits(vec![0.0; 3 * 16]), "48 logits"),
+            (short(3, 4, 4), "3 argmax ids"),
+            (short(4, 3, 4), "3 entropies"),
+            (short(4, 4, 3), "3 sampled ids"),
+        ] {
+            let err = super::diffusion_generate(
+                &mut OneAnswer(Some(answer)),
+                &model,
+                &[1, 2],
+                4,
+                16,
+                &[0],
+                &fast_eb(1, 1),
+                4,
+                42,
+                64,
+                None,
+                None,
+                None,
+            )
+            .err()
+            .expect(what);
+            assert!(err.to_string().contains(what), "{err:#}");
+        }
     }
 
     #[test]

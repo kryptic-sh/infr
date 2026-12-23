@@ -300,8 +300,8 @@ fn macos_available_bytes(
 /// of the ancestors and not necessarily the leaf's — a container's leaf is often unlimited while
 /// the pod slice above it is capped. Both hierarchy versions are read: v2's `memory.max` /
 /// `memory.current`, and v1's `memory.limit_in_bytes` / `memory.usage_in_bytes`, whose "no limit"
-/// is a sentinel near `u64::MAX` rather than a word. Each level's usage is the working set
-/// [`cgroup_level_headroom`] computes, not the raw usage file.
+/// is a number, `i64::MAX` rounded down to a page, rather than a word. Each level's usage is the
+/// working set [`cgroup_level_headroom`] computes, not the raw usage file.
 #[cfg(target_os = "linux")]
 fn cgroup_headroom() -> Option<u64> {
     let own = std::fs::read_to_string("/proc/self/cgroup").ok()?;
@@ -351,12 +351,17 @@ const CGROUP_V2: CgroupFiles = CgroupFiles {
     inactive_file: "inactive_file",
 };
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 const CGROUP_V1: CgroupFiles = CgroupFiles {
     max: "memory.limit_in_bytes",
     usage: "memory.usage_in_bytes",
     inactive_file: "total_inactive_file",
 };
+
+/// A cgroup limit from here up is no limit. cgroup v1 spells "unlimited" as `i64::MAX` rounded down
+/// to the page size, which is above this for every page size, and no host has this much memory.
+#[cfg(any(target_os = "linux", test))]
+const CGROUP_UNLIMITED_MIN_BYTES: u64 = 1 << 62;
 
 /// Headroom under one cgroup directory's limit, or `None` when it sets none.
 ///
@@ -369,9 +374,8 @@ const CGROUP_V1: CgroupFiles = CgroupFiles {
 fn cgroup_level_headroom(dir: &std::path::Path, files: &CgroupFiles) -> Option<u64> {
     let max = read_u64(&dir.join(files.max))?;
     let usage = read_u64(&dir.join(files.usage))?;
-    // v1 spells "unlimited" as a huge number; treat anything past the host's plausible range as no
-    // limit rather than as headroom nobody has.
-    if max >= u64::MAX / 2 {
+    // Treated as no limit rather than as headroom nobody has.
+    if max >= CGROUP_UNLIMITED_MIN_BYTES {
         return None;
     }
     let inactive_file = std::fs::read_to_string(dir.join("memory.stat"))
@@ -477,6 +481,24 @@ mod tests {
 
         write("memory.max", "max\n".into());
         assert_eq!(cgroup_level_headroom(dir.path(), &CGROUP_V2), None);
+    }
+
+    /// cgroup v1 has no word for "unlimited": it reports the largest signed value rounded down to a
+    /// page. That is no limit, whatever the page size.
+    #[test]
+    fn the_cgroup_v1_unlimited_sentinel_is_no_limit() {
+        let dir = crate::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
+        let write = |name: &str, text: String| std::fs::write(dir.path().join(name), text).unwrap();
+        write("memory.usage_in_bytes", "4096\n".into());
+        for page in [4096, 65536] {
+            let unlimited = i64::MAX as u64 / page * page;
+            write("memory.limit_in_bytes", format!("{unlimited}\n"));
+            assert_eq!(
+                cgroup_level_headroom(dir.path(), &CGROUP_V1),
+                None,
+                "{page}"
+            );
+        }
     }
 
     #[test]

@@ -156,15 +156,7 @@ fn gpu_seam_matches_cpu_qwen3_q8_0_i8coopmat() {
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_bf16_matches_cpu() {
-    let snap = match qwen3_06b() {
-        Some(p) => p.parent().unwrap().to_path_buf(),
-        None => return,
-    };
-    let path = snap.join("Qwen3-0.6B-BF16.gguf");
-    if !path.exists() {
-        eprintln!("skip: no BF16 model");
-        return;
-    }
+    let path = need_model!(qwen3_quant("BF16"), "Qwen3-0.6B-BF16");
     let mut _tlk = test_serial_lock();
     let model = model_default(&path);
     let prompt = model

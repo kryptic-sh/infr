@@ -61,14 +61,22 @@ fn num<T: std::str::FromStr>(get: Get, key: &'static str) -> Result<Option<T>, C
         .transpose()
 }
 
-/// [`num`] for the knobs where `0` is never meant (a chunk of zero rows, zero slots): `0` is
-/// refused like garbage rather than dropped, since elsewhere `0` often means "off".
-fn num_pos(get: Get, key: &'static str) -> Result<Option<usize>, ConfigError> {
-    let n = num::<usize>(get, key)?;
-    if n == Some(0) {
-        return Err(bad_value(key, "a number above zero", "0"));
+/// [`num`] for the knobs where `0` is never meant: `0` is refused, as not `expected`, rather
+/// than dropped, since elsewhere `0` often means "off".
+fn above_zero<T>(get: Get, key: &'static str, expected: &str) -> Result<Option<T>, ConfigError>
+where
+    T: std::str::FromStr + Default + PartialEq,
+{
+    let n = num::<T>(get, key)?;
+    if n == Some(T::default()) {
+        return Err(bad_value(key, expected, "0"));
     }
     Ok(n)
+}
+
+/// [`above_zero`] for a count: a chunk of zero rows, zero slots.
+fn num_pos(get: Get, key: &'static str) -> Result<Option<usize>, ConfigError> {
+    above_zero(get, key, "a number above zero")
 }
 
 /// A numeric knob behind an `Option<T>` FIELD (partial = `Option<Option<T>>`).
@@ -131,6 +139,30 @@ fn opt_text(get: Get, key: &str) -> Option<Option<String>> {
 /// A filesystem-path knob behind an `Option<PathBuf>` field.
 fn opt_path(get: Get, key: &str) -> Option<Option<PathBuf>> {
     get(key).map(|v| Some(PathBuf::from(v)))
+}
+
+/// A comma-separated list behind an `Option<Vec<String>>` field, in the `--set` list grammar. A
+/// value with no names in it (``, ` `, `,`, `none`) is the empty setting, `Some(None)`.
+fn opt_list(get: Get, key: &str) -> Option<Option<Vec<String>>> {
+    get(key).map(|v| {
+        <Option<Vec<String>> as super::partial::ConfigValue>::parse_set(&v)
+            .ok()
+            .flatten()
+            .filter(|list| !list.is_empty())
+    })
+}
+
+/// `v` parsed, or the error `expected <expected>: <cause>`. Whether `v` is trimmed is the
+/// caller's choice.
+fn parsed<T>(key: &'static str, expected: &str, v: &str) -> Result<T, ConfigError>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+{
+    v.parse().map_err(|e| ConfigError::Env {
+        key,
+        message: format!("expected {expected}: {e}"),
+    })
 }
 
 /// A KV format name behind an `Option<DType>` field. An unrecognized name still COUNTS as
@@ -199,18 +231,14 @@ fn device(get: Get, p: &mut PartialDeviceCfg) -> Result<(), ConfigError> {
     p.ubatch_parallel = num_pos(get, "INFR_UBATCH_PARALLEL")?;
     // A bad value is an error, never the default cap.
     if let Some(v) = get("INFR_SUBMIT_DISPATCHES") {
-        let n = v.parse::<usize>().map_err(|e| ConfigError::Env {
-            key: "INFR_SUBMIT_DISPATCHES",
-            message: format!("expected a dispatch count (0 = never split): {e}"),
-        })?;
+        let expected = "a dispatch count (0 = never split)";
+        let n = parsed("INFR_SUBMIT_DISPATCHES", expected, &v)?;
         p.submit_dispatches = Some(Some(n));
     }
     // A safety bound: a typo meant to change it must not silently leave the default in place.
     if let Some(v) = get("INFR_GPU_WAIT_TIMEOUT_MS") {
-        let ms = v.parse::<u64>().map_err(|e| ConfigError::Env {
-            key: "INFR_GPU_WAIT_TIMEOUT_MS",
-            message: format!("expected milliseconds (0 = wait forever): {e}"),
-        })?;
+        let expected = "milliseconds (0 = wait forever)";
+        let ms = parsed("INFR_GPU_WAIT_TIMEOUT_MS", expected, &v)?;
         p.gpu_wait_timeout_ms = Some(Some(ms));
     }
     Ok(())
@@ -286,12 +314,9 @@ fn vulkan(get: Get, v: &mut PartialVulkanCfg) -> Result<(), ConfigError> {
     if let Some(s) = get("INFR_MAX_VRAM") {
         let limit = crate::parse_size(&s)
             .filter(|l| *l != SizeSpec::Bytes(0))
-            .ok_or_else(|| ConfigError::Env {
-                key: "INFR_MAX_VRAM",
-                message: format!(
-                    "expected a size above zero (`4g`, `1536m`, `50%`; unset for no limit), \
-                     got {s:?}"
-                ),
+            .ok_or_else(|| {
+                let expected = "a size above zero (`4g`, `1536m`, `50%`; unset for no limit)";
+                bad_value("INFR_MAX_VRAM", expected, &s)
             })?;
         v.max_vram = Some(Some(limit));
     }
@@ -430,21 +455,9 @@ fn debug(get: Get, p: &mut PartialDebugCfg) -> Result<(), ConfigError> {
 fn serve(get: Get, p: &mut PartialServeCfg) -> Result<(), ConfigError> {
     // The `--set` list grammar, as for the host list below: a value with no names in it (``, ` `,
     // `,`, `none`) means "no auth", not "unset".
-    p.api_keys = get("INFR_API_KEYS").map(|v| {
-        <Option<Vec<String>> as super::partial::ConfigValue>::parse_set(&v)
-            .ok()
-            .flatten()
-            .filter(|list| !list.is_empty())
-    });
+    p.api_keys = opt_list(get, "INFR_API_KEYS");
     p.prefix_cache_per_key = switch(get, "INFR_SERVE_PREFIX_CACHE_PER_KEY")?;
-    p.max_reply_tokens = num::<u32>(get, "INFR_SERVE_MAX_REPLY_TOKENS")?;
-    if p.max_reply_tokens == Some(0) {
-        return Err(bad_value(
-            "INFR_SERVE_MAX_REPLY_TOKENS",
-            "a cap above zero",
-            "0",
-        ));
-    }
+    p.max_reply_tokens = above_zero(get, "INFR_SERVE_MAX_REPLY_TOKENS", "a cap above zero")?;
     // NO `> 0` filter here, unlike the cap above: `0` is a MEANINGFUL value for this knob ("no
     // deadline"), not a bad one. Dropping it would make `INFR_REQUEST_TIMEOUT_SECS=0` mean "the
     // layer said nothing", so it could not turn a deadline back OFF over a config file that set one.
@@ -454,23 +467,11 @@ fn serve(get: Get, p: &mut PartialServeCfg) -> Result<(), ConfigError> {
     p.stats_interval_secs = num::<u64>(get, "INFR_SERVE_STATS_SECS")?;
     // The `--set` list grammar; a value with no names in it (``, ` `, `,`, `none`) is "unset",
     // the default policy, as the server reads an empty list from any layer.
-    p.allowed_hosts = get("INFR_SERVE_ALLOWED_HOSTS").map(|v| {
-        <Option<Vec<String>> as super::partial::ConfigValue>::parse_set(&v)
-            .ok()
-            .flatten()
-            .filter(|list| !list.is_empty())
-    });
+    p.allowed_hosts = opt_list(get, "INFR_SERVE_ALLOWED_HOSTS");
     // `0` is a VALUE here too: it turns the keep-alive off.
     p.sse_keepalive_secs = num::<u64>(get, "INFR_SERVE_SSE_KEEPALIVE_SECS")?;
     // A zero body limit would refuse every request, so it is junk, like a zero token cap.
-    p.max_body_bytes = num::<u64>(get, "INFR_SERVE_MAX_BODY_BYTES")?;
-    if p.max_body_bytes == Some(0) {
-        return Err(bad_value(
-            "INFR_SERVE_MAX_BODY_BYTES",
-            "a size above zero",
-            "0",
-        ));
-    }
+    p.max_body_bytes = above_zero(get, "INFR_SERVE_MAX_BODY_BYTES", "a size above zero")?;
     Ok(())
 }
 
@@ -485,23 +486,19 @@ fn rope(get: Get, p: &mut PartialRopeCfg) -> Result<(), ConfigError> {
     // All three refuse a bad value: a typo that left the file's rope in place would run a
     // different model than the one asked for.
     if let Some(v) = get("INFR_ROPE_SCALING") {
-        p.scaling = Some(v.parse().map_err(|()| ConfigError::Env {
-            key: "INFR_ROPE_SCALING",
-            message: format!("expected file or yarn, got {v:?}"),
-        })?);
+        p.scaling = Some(
+            v.parse()
+                .map_err(|()| bad_value("INFR_ROPE_SCALING", "file or yarn", &v))?,
+        );
     }
     if let Some(v) = get("INFR_ROPE_SCALE") {
-        let scale = v.trim().parse::<f32>().map_err(|e| ConfigError::Env {
-            key: "INFR_ROPE_SCALE",
-            message: format!("expected a YaRN factor above 1: {e}"),
-        })?;
+        let expected = "a YaRN factor above 1";
+        let scale = parsed("INFR_ROPE_SCALE", expected, v.trim())?;
         p.scale = Some(Some(scale));
     }
     if let Some(v) = get("INFR_ROPE_YARN_ORIG_CTX") {
-        let n = v.trim().parse::<usize>().map_err(|e| ConfigError::Env {
-            key: "INFR_ROPE_YARN_ORIG_CTX",
-            message: format!("expected a context length in tokens: {e}"),
-        })?;
+        let expected = "a context length in tokens";
+        let n = parsed("INFR_ROPE_YARN_ORIG_CTX", expected, v.trim())?;
         p.yarn_orig_ctx = Some(Some(n));
     }
     Ok(())

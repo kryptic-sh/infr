@@ -422,7 +422,7 @@ reference mode, MLA's value sum and every f16/bf16/f32 weight ran several times
 slower than a native build on the same CPU.
 
 **What changed.** Each dot's body is written out twice (`fma_twin!` in
-`kernels.rs`): once as the scalar function, once inside
+`kernels/dots.rs`): once as the scalar function, once inside
 `#[target_feature(enable = "avx2,fma,f16c")]`. Same operations in the same
 order, all fused, so the same bits. Which one runs is chosen once per graph, not
 per call: the interpreter resolves a `Dots` token at its start

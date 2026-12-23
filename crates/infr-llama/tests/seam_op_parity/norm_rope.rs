@@ -107,8 +107,9 @@ fn qknormrope_parity_qwen35_dims() {
         maxerr(&c, &v)
     );
     // NOTE: qk_norm_rope writes f16 into `dst`; declaring `dst` f32 above reads f16-packed bytes as
-    // f32 → nominal max_err is huge (expected). The DECISIVE test is `attention_reads_the_f16_q_that_qk_norm_rope_writes` below,
-    // which chains QkNormRope→Attention exactly as the seam does (f16 producer→consumer, f32 out).
+    // f32 → nominal max_err is huge (expected). The DECISIVE test is
+    // `attention_reads_the_f16_q_that_qk_norm_rope_writes` below, which chains QkNormRope→Attention
+    // exactly as the seam does (f16 producer→consumer, f32 out).
     let _ = (nan, c, v);
 }
 

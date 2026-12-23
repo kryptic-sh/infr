@@ -1427,9 +1427,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "ERNIE-4.5-0.3B Q4_K_M gpu decode on RDNA4 RADV mixes F32 native_q4k_rm2_reg* (the \
                radv-rdna4-q4k-decode-float tuning row sets mmv_mw.decode_int8@q4_k=false) with \
                Int8/b32 Q6_K GEMVs (native_mmv_mrow_q6k_m4_res/o4_m4). Some Q6_K decode \
-               (native_q6k) is F32. Scoped to RDNA4 RADV; \
-               this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               (native_q6k) is F32. Scoped to RDNA4 RADV; this model's RX 7900 XTX and Raphael \
+               runs: docs/testing/gpu-tolerance.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-ub32-decode-mixed-rdna4",
@@ -1444,9 +1443,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 decode on RDNA4 RADV mixes F32 native_q4k_rm2_reg* \
                (the radv-rdna4-q4k-decode-float tuning row sets mmv_mw.decode_int8@q4_k=false) \
                with Int8/b32 Q6_K GEMVs (native_mmv_mrow_q6k_m4_res/o4_m4). Some Q6_K decode \
-               (native_q6k) is F32. Scoped to RDNA4 RADV; \
-               this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               (native_q6k) is F32. Scoped to RDNA4 RADV; this model's RX 7900 XTX and Raphael \
+               runs: docs/testing/gpu-tolerance.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-ub32-tail-conflict-rdna4",
@@ -1459,8 +1457,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 1 (32+3 chunks) hits 109 conflicted ops on \
                RDNA4 RADV when the short tail chunk takes a different Linear kernel than the \
-               32-row chunk. Scoped to RDNA4 RADV; \
-               this model's RX 7900 XTX and Raphael runs: \
+               32-row chunk. Scoped to RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
                docs/testing/gpu-tolerance.md, \"linux-xtx\".",
     },
     KnownDefect {
@@ -1475,9 +1472,9 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "LFM3-1.7B Q4_K_M gpu prompt 0 prefill on RDNA4 RADV mixes F32 native_q4k with \
                F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs and Int8/b32 \
-               native_mmv_mrow_q4k_m16 and native_mmv_mrow_q6k_m16. Scoped to RDNA4 RADV; \
-               this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               native_mmv_mrow_q4k_m16 and native_mmv_mrow_q6k_m16. Scoped to RDNA4 RADV; this \
+               model's RX 7900 XTX and Raphael runs: docs/testing/gpu-tolerance.md, \
+               \"linux-xtx\".",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-prefill-mixed-rdna4",
@@ -1491,8 +1488,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "LFM3-1.7B Q4_K_M gpu prefill (prompts 1 and 2) on RDNA4 RADV mixes F32 native_q4k \
                with F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs. Scoped to RDNA4 RADV; \
-               this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               this model's RX 7900 XTX and Raphael runs: docs/testing/gpu-tolerance.md, \
+               \"linux-xtx\".",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-decode-mixed-rdna4",
@@ -1507,8 +1504,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "LFM3-1.7B Q4_K_M gpu decode on RDNA4 RADV mixes F32 native_q4k_rm2_reg* (the \
                radv-rdna4-q4k-decode-float tuning row sets mmv_mw.decode_int8@q4_k=false) with \
                Int8/b32 Q6_K GEMVs (native_mmv_mrow_q6k_m4). Some Q6_K decode (native_q6k) is \
-               F32. Scoped to RDNA4 RADV; \
-               this model's RX 7900 XTX and Raphael runs: \
+               F32. Scoped to RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
                docs/testing/gpu-tolerance.md, \"linux-xtx\".",
     },
     KnownDefect {
@@ -1523,9 +1519,9 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "LFM3-1.7B Q4_K_M gpu-ub32 prompt 0 prefill on RDNA4 RADV mixes F32 native_q4k with \
                F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs and Int8/b32 \
-               native_mmv_mrow_q4k_m16 and native_mmv_mrow_q6k_m16. Scoped to RDNA4 RADV; \
-               this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               native_mmv_mrow_q4k_m16 and native_mmv_mrow_q6k_m16. Scoped to RDNA4 RADV; this \
+               model's RX 7900 XTX and Raphael runs: docs/testing/gpu-tolerance.md, \
+               \"linux-xtx\".",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-prefill-mixed-rdna4",
@@ -1539,8 +1535,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "LFM3-1.7B Q4_K_M gpu-ub32 prefill (prompt 2 only; prompt 1 is refused) on RDNA4 \
                RADV mixes F32 native_q4k with F16-operand native_gemm_warp_q4k/q6k_* coopmat \
-               GEMMs. Scoped to RDNA4 RADV; \
-               this model's RX 7900 XTX and Raphael runs: \
+               GEMMs. Scoped to RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
                docs/testing/gpu-tolerance.md, \"linux-xtx\".",
     },
     KnownDefect {
@@ -1556,8 +1551,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "LFM3-1.7B Q4_K_M gpu-ub32 decode on RDNA4 RADV mixes F32 native_q4k_rm2_reg* (the \
                radv-rdna4-q4k-decode-float tuning row sets mmv_mw.decode_int8@q4_k=false) with \
                Int8/b32 Q6_K GEMVs (native_mmv_mrow_q6k_m4). Some Q6_K decode (native_q6k) is \
-               F32. Scoped to RDNA4 RADV; \
-               this model's RX 7900 XTX and Raphael runs: \
+               F32. Scoped to RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
                docs/testing/gpu-tolerance.md, \"linux-xtx\".",
     },
     KnownDefect {
@@ -1569,10 +1563,9 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "LFM3-1.7B Q4_K_M gpu-ub32 prompt 1 (a 32-row chunk plus a short \
-               tail) hits 119 conflicted ops on RDNA4 RADV. Scoped to RDNA4 RADV; \
-               this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+        note: "LFM3-1.7B Q4_K_M gpu-ub32 prompt 1 (a 32-row chunk plus a short tail) hits 119 \
+               conflicted ops on RDNA4 RADV. Scoped to RDNA4 RADV; this model's RX 7900 XTX and \
+               Raphael runs: docs/testing/gpu-tolerance.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-first-kl-mean-rdna4-nofa",
@@ -1591,9 +1584,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                emulation predicts, cause not investigated. Applies only with the \
                radv-rdna4-coopmat-fresh-acc tuning row overridden off \
                (gemm.coopmat_fresh_acc=false) and gemm.quant_coopmat on; under the row the cell \
-               measures 3.1913e-6 and passes. Scoped to RDNA4 RADV; \
-               this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               measures 3.1913e-6 and passes. Scoped to RDNA4 RADV; this model's RX 7900 XTX and \
+               Raphael runs: docs/testing/gpu-tolerance.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-prefill-mixed-rdna4",
@@ -1606,8 +1598,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             linear_math: &["F32", "F16-operand"],
         },
         note: "LFM3-1.7B Q4_K_M gpu-float prefill on RDNA4 RADV mixes F32 native_q4k with \
-               F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs on all 3 prompts. Scoped to RDNA4 RADV; \
-               this model's RX 7900 XTX and Raphael runs: \
+               F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs on all 3 prompts. Scoped to \
+               RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
                docs/testing/gpu-tolerance.md, \"linux-xtx\".",
     },
     KnownDefect {
@@ -1621,16 +1613,14 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             metric: "kl_mean",
             max_measured: 3.0e-5,
         },
-        note:
-            "LFM3-1.7B Q4_K_M gpu-float-ub32 prompt 0 first kl_mean 2.8232e-5 over the 2.0000e-5 \
-               shadow bound (emulated offset 4.5143e-6) on RDNA4 RADV, measured on fa312854's \
-               default arm: F16-operand coopmat prefill sits farther from the reference than the \
-               emulation predicts, cause not investigated. Applies only with the \
-               radv-rdna4-coopmat-fresh-acc tuning row overridden off \
+        note: "LFM3-1.7B Q4_K_M gpu-float-ub32 prompt 0 first kl_mean 2.8232e-5 over the \
+               2.0000e-5 shadow bound (emulated offset 4.5143e-6) on RDNA4 RADV, measured on \
+               fa312854's default arm: F16-operand coopmat prefill sits farther from the \
+               reference than the emulation predicts, cause not investigated. Applies only with \
+               the radv-rdna4-coopmat-fresh-acc tuning row overridden off \
                (gemm.coopmat_fresh_acc=false) and gemm.quant_coopmat on; under the row the cell \
-               measures 3.1913e-6 and passes. Scoped to RDNA4 RADV; \
-               this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               measures 3.1913e-6 and passes. Scoped to RDNA4 RADV; this model's RX 7900 XTX and \
+               Raphael runs: docs/testing/gpu-tolerance.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-ub32-prefill-mixed-rdna4",
@@ -1643,8 +1633,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             linear_math: &["F32", "F16-operand"],
         },
         note: "LFM3-1.7B Q4_K_M gpu-float-ub32 prefill on RDNA4 RADV mixes F32 native_q4k with \
-               F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs on all 3 prompts. Scoped to RDNA4 RADV; \
-               this model's RX 7900 XTX and Raphael runs: \
+               F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs on all 3 prompts. Scoped to \
+               RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
                docs/testing/gpu-tolerance.md, \"linux-xtx\".",
     },
     KnownDefect {
@@ -1658,16 +1648,14 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             metric: "kl_mean",
             max_measured: 3.0e-5,
         },
-        note:
-            "LFM3-1.7B Q4_K_M gpu-float-static prompt 0 first kl_mean 2.8232e-5 over the 2.0000e-5 \
-               shadow bound (emulated offset 4.5143e-6) on RDNA4 RADV, measured on fa312854's \
-               default arm: F16-operand coopmat prefill sits farther from the reference than the \
-               emulation predicts, cause not investigated. Applies only with the \
-               radv-rdna4-coopmat-fresh-acc tuning row overridden off \
+        note: "LFM3-1.7B Q4_K_M gpu-float-static prompt 0 first kl_mean 2.8232e-5 over the \
+               2.0000e-5 shadow bound (emulated offset 4.5143e-6) on RDNA4 RADV, measured on \
+               fa312854's default arm: F16-operand coopmat prefill sits farther from the \
+               reference than the emulation predicts, cause not investigated. Applies only with \
+               the radv-rdna4-coopmat-fresh-acc tuning row overridden off \
                (gemm.coopmat_fresh_acc=false) and gemm.quant_coopmat on; under the row the cell \
-               measures 3.1913e-6 and passes. Scoped to RDNA4 RADV; \
-               this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               measures 3.1913e-6 and passes. Scoped to RDNA4 RADV; this model's RX 7900 XTX and \
+               Raphael runs: docs/testing/gpu-tolerance.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-static-prefill-mixed-rdna4",
@@ -1680,8 +1668,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             linear_math: &["F32", "F16-operand"],
         },
         note: "LFM3-1.7B Q4_K_M gpu-float-static prefill on RDNA4 RADV mixes F32 native_q4k with \
-               F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs on all 3 prompts. Scoped to RDNA4 RADV; \
-               this model's RX 7900 XTX and Raphael runs: \
+               F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs on all 3 prompts. Scoped to \
+               RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
                docs/testing/gpu-tolerance.md, \"linux-xtx\".",
     },
     KnownDefect {
@@ -1694,8 +1682,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             reason_contains: "conflicted op",
         },
         note: "Qwen3.5-0.8B gpu-ub32 prompt 1 hits 127 conflicted ops on RDNA4 RADV when the \
-               short tail chunk takes a different Linear kernel than the 32-row chunk. Scoped to RDNA4 RADV; \
-               this model's RX 7900 XTX and Raphael runs: \
+               short tail chunk takes a different Linear kernel than the 32-row chunk. Scoped to \
+               RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
                docs/testing/gpu-tolerance.md, \"linux-xtx\".",
     },
     KnownDefect {
@@ -1708,8 +1696,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             reason_contains: "conflicted op",
         },
         note: "Qwen3.5-0.8B gpu-float-ub32 prompt 1 hits 127 conflicted ops on RDNA4 RADV when \
-               the short tail chunk takes a different Linear kernel than the 32-row chunk. Scoped to RDNA4 RADV; \
-               this model's RX 7900 XTX and Raphael runs: \
+               the short tail chunk takes a different Linear kernel than the 32-row chunk. Scoped \
+               to RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
                docs/testing/gpu-tolerance.md, \"linux-xtx\".",
     },
     // ── Bonsai-2 2B: the ub32 tail conflict, per model and configuration on RDNA4 RADV ──────

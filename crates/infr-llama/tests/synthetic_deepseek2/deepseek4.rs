@@ -910,11 +910,11 @@ fn synthetic_deepseek4_csa_layer_generates_unless_its_indexer_cannot_rope() {
 }
 
 /// **A compressed V4 layer is refused on Vulkan, loudly.** The compressed tiers' graphs have been
-/// checked against llama.cpp on the CPU only; until a GPU run is checked against them (`docs/plan/09-deepseek-v4-compressed.md`)
-/// a GPU backend must refuse the model by name rather than run it unverified, and say how to
-/// select the CPU. The refusal comes before the weight upload, which the GPU binder would
-/// otherwise run. Both tiers: an HCA-only file, and the canonical one, whose first compressed
-/// layer is a CSA layer.
+/// checked against llama.cpp on the CPU only; until a GPU run is checked against them
+/// (`docs/plan/09-deepseek-v4-compressed.md`) a GPU backend must refuse the model by name rather
+/// than run it unverified, and say how to select the CPU. The refusal comes before the weight
+/// upload, which the GPU binder would otherwise run. Both tiers: an HCA-only file, and the
+/// canonical one, whose first compressed layer is a CSA layer.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_deepseek4_refuses_a_compressed_layer_on_vulkan() {

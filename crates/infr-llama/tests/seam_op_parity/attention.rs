@@ -224,8 +224,9 @@ fn attention_sinks_ref(
 ///   by `scale`.
 ///
 /// q and the KV cache are f16 — the seam's real producer→consumer dtype flow, and what the Vulkan
-/// `attn_kv` family reads (`attention_reads_the_f16_q_that_qk_norm_rope_writes` in `norm_rope.rs` pins the same convention). The
-/// CPU interpreter converts them to f32 on load, so both backends see identical values.
+/// `attn_kv` family reads (`attention_reads_the_f16_q_that_qk_norm_rope_writes` in `norm_rope.rs`
+/// pins the same convention). The CPU interpreter converts them to f32 on load, so both backends
+/// see identical values.
 #[test]
 fn attention_sinks_are_denominator_only() {
     let cpu = infr_cpu::CpuBackend::new();
@@ -1042,9 +1043,9 @@ fn attention_key_bias_indexed_by_key_position_not_ring_row() {
 
 // ── One cache as both K and V (deepseek4's `build_attn_mha(q, k_all, k_all, …)`) ──────────────
 
-/// One `Op::Attention` shape for [`attention_reads_one_cache_as_both_k_and_v`]: the caches are written by
-/// `Op::WriteKv` inside the graph, so each backend quantizes them in its own layout (Vulkan's Q8_0
-/// is planar), and the query rows are the last `rows` of `kv_len`.
+/// One `Op::Attention` shape for [`attention_reads_one_cache_as_both_k_and_v`]: the caches are
+/// written by `Op::WriteKv` inside the graph, so each backend quantizes them in its own layout
+/// (Vulkan's Q8_0 is planar), and the query rows are the last `rows` of `kv_len`.
 struct AliasCase {
     name: &'static str,
     dtype: DType,

@@ -131,11 +131,10 @@ fn deepseek_pre_split_boundaries_match_the_reference_lists() {
 ///    HF `SpmConverter`'s ranking, and every llama/gemma3 GGUF (no `tokenizer.ggml.merges`)
 ///    tokenizes through it. A flip here is a silent re-tokenization of every prompt.
 /// 2. A NaN score must not panic the sort. `partial_cmp().unwrap_or(Equal)` is non-transitive
-///    in the presence of NaN, and `sort_by` detects that and panics with "user-provided
-///    comparison function does not correctly implement a total order" — so one corrupt entry
-///    in `tokenizer.ggml.scores` used to abort model load. The full sort below is the actual
-///    regression test: it is exactly the call site's `sort_by`, and it panics under the old
-///    comparator.
+///    in the presence of NaN, and `sort_by` detects that and panics with "user-provided comparison
+///    function does not correctly implement a total order", so one corrupt entry in
+///    `tokenizer.ggml.scores` would abort model load. The full sort below is the actual regression
+///    test: it is exactly the call site's `sort_by`, and it panics under that comparator.
 #[test]
 fn spm_merge_order_is_a_total_order_and_keeps_its_direction() {
     use std::cmp::Ordering::{Greater, Less};

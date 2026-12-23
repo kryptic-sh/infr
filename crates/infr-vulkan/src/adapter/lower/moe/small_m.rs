@@ -135,17 +135,17 @@ pub(super) fn small_m_ffn(
     let wts = sm_buf(pool, be_, no_pool, "moe_sm_wts", n_slots)?;
     // Fused: one [n_slots, 2*nff] gate|up buffer (gate half first, up half second per row —
     // `Op::GatedActFused`'s convention); split: separate [n_slots, nff] gate/up buffers.
-    let gubuf = if *fused_gate_up {
+    let gubuf = if fused_gate_up {
         Some(sm_buf(pool, be_, no_pool, "moe_sm_gu", n_slots * 2 * nff)?)
     } else {
         None
     };
-    let gbuf = if *fused_gate_up {
+    let gbuf = if fused_gate_up {
         None
     } else {
         Some(sm_buf(pool, be_, no_pool, "moe_sm_g", n_slots * nff)?)
     };
-    let ubuf = if *fused_gate_up {
+    let ubuf = if fused_gate_up {
         None
     } else {
         Some(sm_buf(pool, be_, no_pool, "moe_sm_u", n_slots * nff)?)
@@ -155,14 +155,14 @@ pub(super) fn small_m_ffn(
     // All `sm_buf` allocations are done — from here `pool` is only indexed immutably (via
     // `SmB::get`), so multiple pooled buffers can be resolved at once (the batched arm's
     // `pool[&k]` discipline).
-    let xb = r(*x)?;
+    let xb = r(x)?;
     // diffusion-gemma's router reads a DIFFERENTLY normalized/scaled row than the experts
     // (see the `Op::MoeFfn` doc); qwen3moe binds the same handle as `x`.
-    let rxb = r(*router_x)?;
+    let rxb = r(router_x)?;
 
     // Router logits over all experts, all `rows` tokens in one dispatch.
-    let rdt = graph.desc(*router).dtype;
-    let rw = r(*router)?;
+    let rdt = graph.desc(router).dtype;
+    let rw = r(router)?;
     rec.op_part(Part::Router);
     if native_dense_supported(rdt) {
         rec.linear_native(rdt, rw, 0, rxb, logits.get(pool), rows, ne, n_expert);
@@ -183,12 +183,12 @@ pub(super) fn small_m_ffn(
         rows,
         n_expert,
         n_used,
-        *scale,
+        scale,
         gating_u32,
-        *norm_w,
+        norm_w,
         has_bias,
-        *n_expert_groups,
-        *n_expert_groups_used,
+        n_expert_groups,
+        n_expert_groups_used,
         hash_buf,
         hash,
     )?;
@@ -218,7 +218,7 @@ pub(super) fn small_m_ffn(
     rec.op_part(Part::ExpertsDown);
     rec.linear_native_id_multi(
         ddt,
-        r(*down_exps)?,
+        r(down_exps)?,
         ids.get(pool),
         n_used,
         down_stride,
@@ -231,14 +231,14 @@ pub(super) fn small_m_ffn(
     );
     // `Op::MoeFfn` dst is the pure FFN output (residual Add is a separate op), but
     // moe_accumulate(_scaled) ADDs — zero dst first.
-    let dstb = r(*dst)?;
+    let dstb = r(dst)?;
     rec.zero(dstb, rows * ne);
     match down_scale {
         Some(ds) => rec.moe_accumulate_scaled(
             ybuf.get(pool),
             wts.get(pool),
             ids.get(pool),
-            r(*ds)?,
+            r(ds)?,
             dstb,
             ne,
             n_used,
@@ -251,7 +251,7 @@ pub(super) fn small_m_ffn(
             ne,
             n_used,
             rows,
-            *weight_before,
+            weight_before,
         ),
     }
     // Under the `no_pool` escape these are owned per-layer boxes — drain them into
@@ -319,7 +319,7 @@ fn small_m_gate_up(
         // Fused per-role expert GEMV: ONE dispatch over all rows' [ne, 2*nff] expert slices.
         rec.linear_native_id_multi(
             gdt,
-            r(*gate_exps)?,
+            r(gate_exps)?,
             ids.get(pool),
             n_used,
             stride,
@@ -334,15 +334,15 @@ fn small_m_gate_up(
         // routing weight (`wts`, one weight per (token,slot) = one row of `gubuf`) BEFORE
         // the activation — see `moe_weight_scale`'s doc. `moe_accumulate` in `small_m_ffn` is told
         // `prescaled` so it doesn't apply the weight a second time.
-        if *weight_before {
+        if weight_before {
             rec.moe_weight_scale(gubuf.get(pool), wts.get(pool), n_slots, 2 * nff);
         }
         match act {
             Activation::Silu => {
-                rec.silu_mul_fused(gubuf.get(pool), abuf.get(pool), n_slots, nff, *swiglu_clamp)
+                rec.silu_mul_fused(gubuf.get(pool), abuf.get(pool), n_slots, nff, swiglu_clamp)
             }
             Activation::Gelu => {
-                rec.gelu_mul_fused(gubuf.get(pool), abuf.get(pool), n_slots, nff, *swiglu_clamp)
+                rec.gelu_mul_fused(gubuf.get(pool), abuf.get(pool), n_slots, nff, swiglu_clamp)
             }
             Activation::Sigmoid => {
                 return Err(be(
@@ -355,7 +355,7 @@ fn small_m_gate_up(
         let (gbuf, ubuf) = (gbuf.as_ref().unwrap(), ubuf.as_ref().unwrap());
         rec.linear_native_id_multi(
             gdt,
-            r(*gate_exps)?,
+            r(gate_exps)?,
             ids.get(pool),
             n_used,
             stride,
@@ -368,7 +368,7 @@ fn small_m_gate_up(
         );
         rec.linear_native_id_multi(
             udt,
-            r(*up_exps)?,
+            r(up_exps)?,
             ids.get(pool),
             n_used,
             stride,
@@ -379,7 +379,7 @@ fn small_m_gate_up(
             nff,
             rows,
         );
-        if *weight_before {
+        if weight_before {
             rec.moe_weight_scale(gbuf.get(pool), wts.get(pool), n_slots, nff);
             rec.moe_weight_scale(ubuf.get(pool), wts.get(pool), n_slots, nff);
         }
@@ -389,7 +389,7 @@ fn small_m_gate_up(
                 ubuf.get(pool),
                 abuf.get(pool),
                 n_act,
-                *swiglu_clamp,
+                swiglu_clamp,
             ),
             Activation::Sigmoid => rec.mul_sigmoid(
                 gbuf.get(pool),

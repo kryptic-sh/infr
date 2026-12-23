@@ -49,7 +49,7 @@ pub(super) fn batched_ffn(
     // `moe_mmq_drift_test` (this crate's test suite) for the guard that catches drift.
     let mmq_ok = infr_core::tensor::moe_mmq_ok;
     let down_ok = mmq_ok(ddt);
-    let act_ok = if *fused_gate_up {
+    let act_ok = if fused_gate_up {
         matches!(act, Activation::Silu | Activation::Gelu)
     } else {
         // qwen3moe/llama4 (the split-gate_up batched callers) ship SiLU only; a non-
@@ -67,11 +67,11 @@ pub(super) fn batched_ffn(
     }
     let alu = |n: usize| be_.alloc_uninit(n.max(4), BufferUsage::Activations);
     let n_pairs = rows * n_used;
-    let xb = r(*x)?;
-    let yb = r(*dst)?;
+    let xb = r(x)?;
+    let yb = r(dst)?;
     // diffusion-gemma's router reads a DIFFERENTLY normalized/scaled row than the
     // experts (see the `Op::MoeFfn` doc); qwen3moe binds the same handle as `x`.
-    let rxb = r(*router_x)?;
+    let rxb = r(router_x)?;
 
     // ── SINGLE-DISPATCH-PER-STAGE pipeline over the PACKED bucket layout. The old
     // shape ran every stage per expert (8-way waves of indirect dispatches): ~1050
@@ -111,7 +111,7 @@ pub(super) fn batched_ffn(
     let qda = pooled(pool, be_, "moe_qda", npad * (ne / 32) * 2)?;
     let qsa = pooled(pool, be_, "moe_qsa", npad * (ne / 32) * 2)?;
     let ge = pooled(pool, be_, "moe_ge", npad * gu_width * 4)?;
-    let ue = if *fused_gate_up {
+    let ue = if fused_gate_up {
         None
     } else {
         Some(pooled(pool, be_, "moe_ue", npad * nff * 4)?)
@@ -126,7 +126,7 @@ pub(super) fn batched_ffn(
     let hi = be_.tuning().quant_q8_experts_hi;
     let gu_hi = hi
         && crate::recorder::moe_mmq_hi_ok(gdt)
-        && (*fused_gate_up || crate::recorder::moe_mmq_hi_ok(udt));
+        && (fused_gate_up || crate::recorder::moe_mmq_hi_ok(udt));
     let down_hi = hi && crate::recorder::moe_mmq_hi_ok(ddt);
     let qha = if gu_hi {
         Some(pooled(pool, be_, "moe_qha", npad * (ne / 32) * 8)?)
@@ -245,8 +245,8 @@ fn route_into_buckets(
         inv_pos,
     } = buckets;
     // Router logits for all rows (on `router_x`, NOT `x`), then GPU routing.
-    let rdt = graph.desc(*router).dtype;
-    let rw = r(*router)?;
+    let rdt = graph.desc(router).dtype;
+    let rw = r(router)?;
     rec.op_part(Part::Router);
     if native_dense_supported(rdt) {
         rec.linear_native(rdt, rw, 0, rxb, logits, rows, ne, n_expert);
@@ -264,12 +264,12 @@ fn route_into_buckets(
         rows,
         n_expert,
         n_used,
-        *scale,
+        scale,
         gating_u32,
-        *norm_w,
+        norm_w,
         has_bias,
-        *n_expert_groups,
-        *n_expert_groups_used,
+        n_expert_groups,
+        n_expert_groups_used,
         hash_buf,
         hash,
     )?;
@@ -291,7 +291,7 @@ fn route_into_buckets(
     // scale multiply is exactly equivalent to `moe_accumulate_scaled`'s per-token
     // semantics since it's linear in the down output.
     let dsb: Option<&dyn Buffer> = match down_scale {
-        Some(ds) => Some(r(*ds)?),
+        Some(ds) => Some(r(ds)?),
         None => None,
     };
     rec.moe_bucket_scatter(
@@ -387,7 +387,7 @@ fn run_bucketed_experts(
         qha,
         dha,
     } = pass;
-    let (gw, dw) = (r(*gate_exps)?, r(*down_exps)?);
+    let (gw, dw) = (r(gate_exps)?, r(down_exps)?);
     // Gather+quant all assignments into the packed layout in one pass.
     let qh = qha.map(|k| pool[&k].as_ref());
     rec.quant_q8_gather_with(
@@ -440,7 +440,7 @@ fn run_bucketed_experts(
             pool[&qda].as_ref(),
             up_needs_sact.then(|| pool[&qsa].as_ref()),
             qh,
-            r(*up_exps)?,
+            r(up_exps)?,
             0,
             stride,
             counts,
@@ -458,7 +458,7 @@ fn run_bucketed_experts(
         // packed) BEFORE the activation — exact-equivalent to the CPU's input-side
         // fold (see `moe_weight_scale`'s doc). `moe_scatter_reduce` below is told
         // `prescaled` so it doesn't apply the weight a second time.
-        if *weight_before {
+        if weight_before {
             rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts, n_pairs, nff);
             rec.moe_weight_scale(pool[&ue].as_ref(), bucket_wts, n_pairs, nff);
         }
@@ -467,12 +467,12 @@ fn run_bucketed_experts(
             pool[&ue].as_ref(),
             pool[&ae].as_ref(),
             n_pairs * nff,
-            *swiglu_clamp,
+            swiglu_clamp,
         );
     } else {
         // Fused: `ge` already holds [n_pairs, 2*nff] (gate half first, up half second
         // per row) from the single wide GEMM above.
-        if *weight_before {
+        if weight_before {
             rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts, n_pairs, gu_width);
         }
         match act {
@@ -481,14 +481,14 @@ fn run_bucketed_experts(
                 pool[&ae].as_ref(),
                 n_pairs,
                 nff,
-                *swiglu_clamp,
+                swiglu_clamp,
             ),
             Activation::Gelu => rec.gelu_mul_fused(
                 pool[&ge].as_ref(),
                 pool[&ae].as_ref(),
                 n_pairs,
                 nff,
-                *swiglu_clamp,
+                swiglu_clamp,
             ),
             Activation::Sigmoid => {
                 return Err(be(
@@ -540,7 +540,7 @@ fn run_bucketed_experts(
         rows,
         ne,
         n_used,
-        *weight_before,
+        weight_before,
     );
     Ok(())
 }

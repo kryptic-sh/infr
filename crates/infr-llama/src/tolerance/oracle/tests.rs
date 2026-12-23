@@ -1271,8 +1271,8 @@ fn an_excluded_file_adds_behaviour_only_to_types_it_declares() {
 /// names (`test_only`; nothing in another crate), and fails when a production line of one holds
 /// an excluded module's name as a whole identifier, anywhere on the line outside a comment: a
 /// path, a grouped or multi-line import, a `mod`, a field, a variable.
-/// The three files that judge runs (`tolerance/mod.rs`, `gate.rs`, `shadow.rs`) pin every line
-/// that does, verbatim. So a new use from the oracle, the seam, the graph or any other file goes
+/// The files that judge runs (`tolerance/mod.rs`, `shadow.rs` and those of `gate/`) pin every
+/// line that does, verbatim. So a new use from the oracle, the seam, the graph or any other file goes
 /// red, and so does a new line in a pinned file, until someone reads it and either moves the
 /// module back into the hash or updates the pin. Within a file read, only line comments and in-file
 /// test modules are skipped (`production_lines`); a `#[cfg(test)]` on a single item, and everything
@@ -1290,14 +1290,23 @@ fn nothing_on_the_reference_path_names_an_excluded_module() {
     /// code that judges a finished run.
     const JUDGES: &[(&str, &[&str])] = &[
         (
-            "tolerance/gate.rs",
+            "tolerance/gate/evaluate.rs",
             &[
-                "use super::known_defects::RunEnv;",
-                "use super::order_floor::OrderFloor;",
+                "use crate::tolerance::known_defects::RunEnv;",
+                "use crate::tolerance::order_floor::OrderFloor;",
                 "&& (!shadow.known_defects.unexpected_not_emulated.is_empty()",
                 "|| shadow.known_defects.matched_known.is_empty())",
                 "&shadow.known_defects.unexpected_bound_failures",
                 "for s in &shadow.known_defects.stale_defects {",
+            ],
+        ),
+        (
+            "tolerance/gate/reference.rs",
+            &["use crate::tolerance::order_floor::OrderFloor;"],
+        ),
+        (
+            "tolerance/gate/verdict.rs",
+            &[
                 ".flat_map(|s| s.known_defects.stale_defects.iter().map(|d| d.summary()))",
                 ".flat_map(|s| s.known_defects.unexpected_failures.iter().cloned())",
             ],

@@ -492,7 +492,7 @@ The int8 cooperative-matrix kernels do **not** read `caps.i8_dot`: they gate on
 are out of this deletion. Among the test-only and report-only reads
 (`adapter.rs` ignored tests and `kq_gemm_tests`, the `crates/*/tests/` suites,
 `recorder.rs` test registration, `uma_probe.rs`, `kernel_precision.rs` and its
-`kernel_precision/{int8,moe_mmq}.rs` submodules, `tolerance/gate.rs`,
+`kernel_precision/{int8,moe_mmq}.rs` submodules, `tolerance/gate/`,
 `tolerance/oracle.rs`, `tolerance/known_defects/`,
 `infr-testkit/src/gpu_env.rs`, `seam/mod.rs` forced-run reports) none route, so
 none needs a switch.

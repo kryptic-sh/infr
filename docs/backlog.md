@@ -688,7 +688,7 @@ ub32 on the same device) to find the first layer that moves.
 - **Bound edits still churn the fingerprint.** `table.rs` stays in the hash:
   `FIRST_ROWS` splits scored rows into phases (the gate, `offsets.rs`) and
   `MIN_TOP1_SCORED` is a verdict check; neither builds a query, but both are
-  imported by the files that do (`gate.rs`, `offsets.rs`), and the bound rows
+  imported by the files that do (`gate/`, `offsets.rs`), and the bound rows
   share the file. Editing a bound in `TABLE` or `DEEP_TABLE` therefore still
   opens a cold generation; splitting the two constants out of the rows would let
   the rows join `fingerprint::EXCLUDED`.

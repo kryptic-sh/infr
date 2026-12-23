@@ -5299,14 +5299,14 @@ crate) and fails when a line outside line comments and in-file test modules
 holds an excluded module's name as a whole identifier, in a path, a grouped or
 multi-line import, a field or a variable. Only a `#[cfg(test)]` module
 (`mod name { .. }` at column 0, or `mod name;`) is skipped; a `#[cfg(test)]` on
-one item, and code after a test module, is read. The three files that judge runs
-(`tolerance/mod.rs`, `gate.rs`, `shadow.rs`) pin each such line verbatim, as a
-multiset. The guard cannot tell a verdict use from a reference use of an item
-already imported, nor see a glob or `pub use` re-export, a name a macro builds
-by token pasting, or another crate's use; it does not recognise block comments,
-raw strings or strings spanning lines. The reference takes no decision from the
-GPU backends: the dtype tables it reads (`NATIVE_DENSE_DTYPES` and
-`EMBED_GATHER_DTYPES`, which pick the on-device embedding gather or the host
+one item, and code after a test module, is read. The files that judge runs
+(`tolerance/mod.rs`, `shadow.rs` and those of `gate/`) pin each such line
+verbatim, as a multiset. The guard cannot tell a verdict use from a reference
+use of an item already imported, nor see a glob or `pub use` re-export, a name a
+macro builds by token pasting, or another crate's use; it does not recognise
+block comments, raw strings or strings spanning lines. The reference takes no
+decision from the GPU backends: the dtype tables it reads (`NATIVE_DENSE_DTYPES`
+and `EMBED_GATHER_DTYPES`, which pick the on-device embedding gather or the host
 embed) are in `infr-core`, which is hashed, and the `embed_gather_host_parity`
 test of `infr-cpu` holds the gather and the host embed bit-identical for every
 dtype in the second. The reads of `infr-vulkan` that remain are in the backlog.

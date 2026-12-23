@@ -74,7 +74,7 @@ fn hyper_mix_bound_matches_host() {
 
 /// Same drift guard, one axis over: the `-DMLA_SG` builds size their cross-subgroup scratch as
 /// `128 / MLA_SG_WIDTH` and sum exactly that many slots, while the HOST is what actually pins
-/// the pipeline's `requiredSubgroupSize` (`gemm::MLA_SG_WIDTH`, passed to `kernel_sg` by
+/// the pipeline's `requiredSubgroupSize` (`kernels::MLA_SG_WIDTH`, passed to `kernel_sg` by
 /// `Recorder::mla`). Let the two drift apart and every score comes out summed over the wrong
 /// number of subgroups — a wrong number, not a crash, and every shape check still passes.
 #[test]
@@ -82,7 +82,7 @@ fn mla_sg_width_matches_host() {
     let src = include_str!("../../../shaders/mla.comp");
     assert_eq!(
         glsl_define_u32(src, "MLA_SG_WIDTH"),
-        crate::gemm::MLA_SG_WIDTH,
+        crate::kernels::MLA_SG_WIDTH,
         "mla.comp's MLA_SG_WIDTH drifted from the width Recorder::mla pins"
     );
     assert!(
@@ -228,8 +228,8 @@ fn deltanet_seq_ncol_matches_host() {
     );
 }
 
-/// `attn_decode.wg` and `attn_decode.dsw` report `gemm::ATTN_DECODE_WG` and
-/// `gemm::ATTN_DECODE_DSW`: the shader's workgroup must be that size, and every key's dot must
+/// `attn_decode.wg` and `attn_decode.dsw` report `kernels::ATTN_DECODE_WG` and
+/// `kernels::ATTN_DECODE_DSW`: the shader's workgroup must be that size, and every key's dot must
 /// be spread over that many lanes and reduced across the whole subgroup (a plain
 /// `subgroupAdd`), not a narrower cluster. The lane stride is checked in the two key-read
 /// forms (the hd 128 build's one vec4 per lane per key, and the hd 256/512 builds'
@@ -237,12 +237,12 @@ fn deltanet_seq_ncol_matches_host() {
 #[test]
 fn attn_decode_shape_matches_host() {
     let src = include_str!("../../../shaders/attn_decode.comp");
-    let wg = crate::gemm::ATTN_DECODE_WG;
+    let wg = crate::kernels::ATTN_DECODE_WG;
     assert!(
         src.contains(&format!("layout(local_size_x = {wg}, ")),
         "attn_decode.comp's workgroup size drifted from ATTN_DECODE_WG"
     );
-    let dsw = crate::gemm::ATTN_DECODE_DSW;
+    let dsw = crate::kernels::ATTN_DECODE_DSW;
     for form in [
         format!("kvh * {dsw}u + lane"),
         format!("attn_kread4(jr0 + kh + {dsw}u)"),
@@ -260,13 +260,13 @@ fn attn_decode_shape_matches_host() {
 }
 
 /// `sample_topk.comp` gathers candidates into `shared float gval[KMAX]`; the `Op::Sample` guard
-/// admits up to `gemm::SAMPLE_KMAX`.
+/// admits up to `kernels::SAMPLE_KMAX`.
 #[test]
 fn sample_kmax_matches_host() {
     let src = include_str!("../../../shaders/sample_topk.comp");
     assert_eq!(
         glsl_define_u32(src, "KMAX") as usize,
-        crate::gemm::SAMPLE_KMAX,
+        crate::kernels::SAMPLE_KMAX,
         "sample_topk.comp's KMAX drifted from SAMPLE_KMAX"
     );
     assert!(

@@ -78,7 +78,7 @@ pub(in crate::adapter) fn prefill_is_f32_only(t: NcTier<'_>, graph: &Graph) -> b
             // is an f32 Linear, which the fall-through below judges like any other f32 Linear (it
             // can only decline the tile, never admit it wrongly).
             let kq_act = kq_warp_act_for(t.caps, t.vk, t.tuning, dt, moe_float);
-            if kq_act == crate::gemm::KqWarpAct::ExpInt8
+            if kq_act == crate::kernels::KqWarpAct::ExpInt8
                 && kq_warp_choice(
                     t.tuning.gemv_kq_warp,
                     t.tuning.gemv_kq_warp_rows,

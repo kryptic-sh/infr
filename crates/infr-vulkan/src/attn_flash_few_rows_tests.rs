@@ -384,7 +384,7 @@ mod tests {
                 policy_splits(be, rows, kv_len, nh),
             ),
             Pick::Fold(bm, splits) => (
-                crate::gemm::attn_flash_own_fold_spv(bm).0,
+                crate::kernels::attn_flash_own_fold_spv(bm).0,
                 rows.div_ceil(bm as usize / (nh / nkv)) * nkv,
                 splits,
             ),

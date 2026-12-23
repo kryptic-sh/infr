@@ -59,11 +59,11 @@ impl<'a> Recorder<'a> {
         n: usize,
     ) {
         let (name, spv) = match lo {
-            None => crate::gemm::native_gemm_dp4a_kq_spv(dtype),
-            Some(_) => crate::gemm::native_gemm_dp4a_kq_lo_spv(dtype),
+            None => crate::kernels::native_gemm_dp4a_kq_spv(dtype),
+            Some(_) => crate::kernels::native_gemm_dp4a_kq_lo_spv(dtype),
         }
         .unwrap_or_else(|| panic!("matmul_dp4a_kq: no dp4a K-quant build for {dtype:?}"));
-        let tile = crate::gemm::DP4A_KQ_TILE;
+        let tile = crate::kernels::DP4A_KQ_TILE;
         assert!(
             k.is_multiple_of(256) && w_base.is_multiple_of(256),
             "{name}: k ({k}) and w_base ({w_base}) must be whole K-quant superblocks"
@@ -105,7 +105,7 @@ impl<'a> Recorder<'a> {
     pub(crate) fn matmul_i8cm_kq(
         &self,
         dtype: infr_core::DType,
-        tile: crate::gemm::I8cmTile,
+        tile: crate::kernels::I8cmTile,
         qa: &dyn Buffer,
         dact: &dyn Buffer,
         sact: &dyn Buffer,
@@ -117,7 +117,7 @@ impl<'a> Recorder<'a> {
         n: usize,
     ) {
         let (name, spv) =
-            crate::gemm::native_gemm_i8cm_kq_spv(dtype, tile, self.be.i8cm_build_layout())
+            crate::kernels::native_gemm_i8cm_kq_spv(dtype, tile, self.be.i8cm_build_layout())
                 .unwrap_or_else(|| panic!("matmul_i8cm_kq: no int8 coopmat build for {dtype:?}"));
         let block_align = match dtype {
             infr_core::DType::Q8_0
@@ -138,8 +138,8 @@ impl<'a> Recorder<'a> {
         );
         self.label_gemm(name, m, k, n);
         self.be.note_i8cm_kq(match tile {
-            crate::gemm::I8cmTile::L => crate::I8cmKqEvent::LargeTile,
-            crate::gemm::I8cmTile::M => crate::I8cmKqEvent::MediumTile,
+            crate::kernels::I8cmTile::L => crate::I8cmKqEvent::LargeTile,
+            crate::kernels::I8cmTile::M => crate::I8cmKqEvent::MediumTile,
         });
         let kern = self.be.kernel_sg(name, spv, 4, 24, 32);
         let mut push = [0u8; 24];
@@ -189,7 +189,7 @@ impl<'a> Recorder<'a> {
         n: usize,
     ) {
         assert_native_k("matmul_i8cm_q8_0", k);
-        let (name, spv) = crate::gemm::native_gemm_i8cm_q8_0_spv(self.be.i8cm_build_layout());
+        let (name, spv) = crate::kernels::native_gemm_i8cm_q8_0_spv(self.be.i8cm_build_layout());
         self.label_gemm(name, m, k, n);
         let kern = self.be.kernel_sg(name, spv, 4, 16, 32);
         let mut push = [0u8; 16];
@@ -233,7 +233,7 @@ impl<'a> Recorder<'a> {
     ) {
         assert_native_k("matmul_i8cm_q8_0_at", k);
         let (name, spv) =
-            crate::gemm::native_gemm_i8cm_q8_0_streamed_spv(self.be.i8cm_build_layout());
+            crate::kernels::native_gemm_i8cm_q8_0_streamed_spv(self.be.i8cm_build_layout());
         self.label_gemm(name, m, k, n);
         let kern = self.be.kernel_sg(name, spv, 4, 24, 32);
         let mut push = [0u8; 24];
@@ -273,7 +273,7 @@ impl<'a> Recorder<'a> {
     ) {
         assert_native_k("matmul_i8cm_q8_0_rowscale", k);
         let (name, spv) =
-            crate::gemm::native_gemm_i8cm_q8_0_rowscale_spv(self.be.i8cm_build_layout());
+            crate::kernels::native_gemm_i8cm_q8_0_rowscale_spv(self.be.i8cm_build_layout());
         self.label_gemm(name, m, k, n);
         let kern = self.be.kernel_sg(name, spv, 4, 16, 32);
         let mut push = [0u8; 16];
@@ -326,22 +326,22 @@ impl<'a> Recorder<'a> {
         let (name, spv, bn) = match (use_cm2, wide) {
             (true, true) => (
                 "native_gemm_f8cm_cm2_q8_0",
-                crate::gemm::native_gemm_f8cm_cm2_q8_0_spv(),
+                crate::kernels::native_gemm_f8cm_cm2_q8_0_spv(),
                 256,
             ),
             (true, false) => (
                 "native_gemm_f8cm_cm2_q8_0_n128",
-                crate::gemm::native_gemm_f8cm_cm2_q8_0_n128_spv(),
+                crate::kernels::native_gemm_f8cm_cm2_q8_0_n128_spv(),
                 128,
             ),
             (false, true) => (
                 "native_gemm_f8cm_q8_0",
-                crate::gemm::native_gemm_f8cm_q8_0_spv(),
+                crate::kernels::native_gemm_f8cm_q8_0_spv(),
                 256,
             ),
             (false, false) => (
                 "native_gemm_f8cm_q8_0_n128",
-                crate::gemm::native_gemm_f8cm_q8_0_n128_spv(),
+                crate::kernels::native_gemm_f8cm_q8_0_n128_spv(),
                 128,
             ),
         };
@@ -393,13 +393,13 @@ impl<'a> Recorder<'a> {
         let (name, spv, bn) = if wide {
             (
                 "native_gemm_warp_bf16cm",
-                crate::gemm::native_gemm_warp_bf16cm_spv(),
+                crate::kernels::native_gemm_warp_bf16cm_spv(),
                 256,
             )
         } else {
             (
                 "native_gemm_warp_bf16cm_n128",
-                crate::gemm::native_gemm_warp_bf16cm_n128_spv(),
+                crate::kernels::native_gemm_warp_bf16cm_n128_spv(),
                 128,
             )
         };
@@ -450,13 +450,13 @@ impl<'a> Recorder<'a> {
         let (name, spv, bn) = if wide {
             (
                 "native_gemm_f8cm_q8_0_prepack",
-                crate::gemm::native_gemm_f8cm_q8_0_prepack_spv(),
+                crate::kernels::native_gemm_f8cm_q8_0_prepack_spv(),
                 256,
             )
         } else {
             (
                 "native_gemm_f8cm_q8_0_prepack_n128",
-                crate::gemm::native_gemm_f8cm_q8_0_prepack_n128_spv(),
+                crate::kernels::native_gemm_f8cm_q8_0_prepack_n128_spv(),
                 128,
             )
         };
@@ -496,9 +496,12 @@ impl<'a> Recorder<'a> {
         n: usize,
         k: usize,
     ) {
-        let kern = self
-            .be
-            .kernel("repack_q8_to_f8", crate::gemm::repack_q8_to_f8_spv(), 2, 12);
+        let kern = self.be.kernel(
+            "repack_q8_to_f8",
+            crate::kernels::repack_q8_to_f8_spv(),
+            2,
+            12,
+        );
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(k as u32).to_ne_bytes());
@@ -530,7 +533,7 @@ impl<'a> Recorder<'a> {
     ) {
         let kern = self.be.kernel(
             "repack_q8_to_f8_streamed",
-            crate::gemm::repack_q8_to_f8_streamed_spv(),
+            crate::kernels::repack_q8_to_f8_streamed_spv(),
             2,
             20,
         );
@@ -561,7 +564,7 @@ impl<'a> Recorder<'a> {
     ) {
         let kq = self
             .be
-            .kernel_sg("quant_f8_row", crate::gemm::quant_f8_row_spv(), 3, 8, 32);
+            .kernel_sg("quant_f8_row", crate::kernels::quant_f8_row_spv(), 3, 8, 32);
         let mut p = [0u8; 8];
         p[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         p[4..8].copy_from_slice(&(k as u32).to_ne_bytes());
@@ -588,7 +591,7 @@ impl<'a> Recorder<'a> {
         m: usize,
         k: usize,
     ) {
-        let (name, spv) = crate::gemm::quant_q8_row_build_spv(self.sg16());
+        let (name, spv) = crate::kernels::quant_q8_row_build_spv(self.sg16());
         let kq = self.be.kernel_sg(name, spv, 3, 8, self.sgp());
         let mut p = [0u8; 8];
         p[0..4].copy_from_slice(&(m as u32).to_ne_bytes());

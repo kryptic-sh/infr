@@ -20,7 +20,8 @@ macro_rules! build_spv {
         static S: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
         (
             $name,
-            S.get_or_init(|| crate::gemm::spv_words(BYTES)).as_slice(),
+            S.get_or_init(|| crate::kernels::spv_words(BYTES))
+                .as_slice(),
         )
     }};
 }
@@ -283,7 +284,7 @@ impl Recorder<'_> {
         if splits > 1 {
             let rk = self
                 .be
-                .kernel("splitk_reduce", crate::gemm::splitk_reduce_spv(), 2, 12);
+                .kernel("splitk_reduce", crate::kernels::splitk_reduce_spv(), 2, 12);
             let mut rp = Vec::with_capacity(12);
             for w in [out_f, splits, out_f] {
                 rp.extend_from_slice(&(w as u32).to_ne_bytes());

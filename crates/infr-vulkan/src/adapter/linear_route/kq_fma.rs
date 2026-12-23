@@ -15,7 +15,7 @@ pub(super) fn kq_fma_covers(
     out_f: usize,
     w_off: usize,
 ) -> bool {
-    crate::gemm::native_gemm_kq_fma_supported(dt)
+    crate::kernels::native_gemm_kq_fma_supported(dt)
         && in_f.is_multiple_of(256)
         && w_off.is_multiple_of(256)
         && !crate::recorder::bda_weight_breaches(dt, in_f, out_f, t.vk)
@@ -74,7 +74,7 @@ pub(in crate::adapter) fn kq_fma_plan(
     max_x: u32,
     fill: KqFmaFill,
 ) -> Option<(usize, usize)> {
-    use crate::gemm::{native_gemm_kq_fma_shared_bytes as shared_bytes, KQ_FMA_BM, KQ_FMA_BN};
+    use crate::kernels::{native_gemm_kq_fma_shared_bytes as shared_bytes, KQ_FMA_BM, KQ_FMA_BN};
     let [narrow, wide] = KQ_FMA_BN;
     let bn = if shared_bytes(wide) <= shared
         && out_f.is_multiple_of(wide)
@@ -110,7 +110,7 @@ pub(in crate::adapter) fn kq_fma_split_plan(
     cu: usize,
     per_cu: usize,
 ) -> usize {
-    let grid = (m.div_ceil(crate::gemm::KQ_FMA_BM) * (out_f / bn).max(1)).max(1);
+    let grid = (m.div_ceil(crate::kernels::KQ_FMA_BM) * (out_f / bn).max(1)).max(1);
     let mut splits = (cu * per_cu)
         .div_ceil(grid)
         .next_power_of_two()

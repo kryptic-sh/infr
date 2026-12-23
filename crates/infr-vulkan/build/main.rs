@@ -141,7 +141,7 @@ fn main() {
             // see native_mmv.comp.
             "native_mmv" | "native_mmv_mrow" | "native_mmv_mw" => true,
             // `native_gemm_mmq_wide` is natively BDA-only (no bound-SSBO or `-DSTREAMED` toggle)
-            // and dispatched through `gemm::native_gemm_mmq_wide_spv`, not `native_gemm_map.rs`.
+            // and dispatched through `kernels::native_gemm_mmq_wide_spv`, not `native_gemm_map.rs`.
             "native_gemm_mmq_wide" => false,
             // The tiled dp4a expert-GEMM family (base + every EXPERT_GRID tile variant). The
             // `-DPAGED` builds already read the arena by device address (LUT/slot form) and never

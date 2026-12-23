@@ -31,7 +31,7 @@
 // (`infr-core/tests/no_bare_print.rs`) reads its skip notices as test output.
 #[cfg(test)]
 mod tests {
-    use crate::gemm::{I8cmTile, DP4A_KQ_TILE};
+    use crate::kernels::{I8cmTile, DP4A_KQ_TILE};
     use crate::recorder::Recorder;
     use crate::VulkanBackend;
     use infr_core::backend::{Backend, Buffer, BufferUsage};
@@ -2236,7 +2236,7 @@ mod tests {
     #[test]
     #[ignore = "requires a Vulkan GPU with int8 dot"]
     fn mmq_wide_matches_mmq_and_decomposition_across_all_20_builds() {
-        use crate::gemm::MmqWideTile::{Tile128x128, Tile128x64};
+        use crate::kernels::MmqWideTile::{Tile128x128, Tile128x64};
         let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
             return;
         };
@@ -2343,7 +2343,7 @@ mod tests {
                 // Reference 64x64 MMQ outputs (plain and lo)
                 let ref_plain_b = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
                 let ref_lo_b = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
-                let has_mmq_lo = crate::gemm::native_gemm_mmq_lo_spv(dt).is_some();
+                let has_mmq_lo = crate::kernels::native_gemm_mmq_lo_spv(dt).is_some();
                 let mut ref_lo_tmp = None;
                 let rec = be.recorder().unwrap();
                 rec.matmul_mmq_at(

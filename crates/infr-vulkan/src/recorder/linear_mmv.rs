@@ -6,7 +6,7 @@ use super::*;
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
     /// `-DSTREAMED` twin of [`Self::linear_mmv`] (slice A2 build-variant: see
-    /// `crate::gemm::native_mmv_spv`). Same arena-by-address convention as
+    /// `crate::kernels::native_mmv_spv`). Same arena-by-address convention as
     /// [`Self::linear_native_at`] — binding 0 (the resident build's weight SSBO) takes a
     /// small FILLER (`qa`) since the arena is never bound as a descriptor. The adapter's
     /// `quant_linear` dispatches it (the opt-in m=1 int8 decode GEMV) for resident and streamed
@@ -27,7 +27,7 @@ impl<'a> Recorder<'a> {
         assert_native_k("linear_mmv_at", in_f);
         self.label_gemv("mmv_streamed", 1, in_f, out_f);
         let (name, spv) =
-            crate::gemm::native_mmv_spv(dtype, false).expect("native mmv streamed spv");
+            crate::kernels::native_mmv_spv(dtype, false).expect("native mmv streamed spv");
         let k = self.be.kernel(name, spv, 5, 24);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&1u32.to_ne_bytes());
@@ -53,7 +53,7 @@ impl<'a> Recorder<'a> {
     }
 
     /// `-DSTREAMED` twin of [`Self::linear_mmv_mrow`] (slice A2 build-variant: see
-    /// `crate::gemm::native_mmv_mrow_variant_spv`). Mirrors the resident dispatcher's
+    /// `crate::kernels::native_mmv_mrow_variant_spv`). Mirrors the resident dispatcher's
     /// o4/m4/m16 routing EXACTLY (same env escapes) so a parity test comparing the two at the same
     /// shape lands on the same layout variant. `residual`: fused `y = residual + x·Wᵀ`, same
     /// legality rule as the resident dispatcher (`rows == 1` only — asserted; never legal at the
@@ -217,7 +217,7 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// [`Self::linear_mmv_q2_warp_at`] at an explicit [`crate::gemm::Q2WarpMode`].
+    /// [`Self::linear_mmv_q2_warp_at`] at an explicit [`crate::kernels::Q2WarpMode`].
     #[allow(clippy::too_many_arguments)]
     pub fn linear_mmv_q2_warp_mode_at(
         &self,
@@ -230,12 +230,12 @@ impl<'a> Recorder<'a> {
         y: &dyn Buffer,
         in_f: usize,
         out_f: usize,
-        mode: crate::gemm::Q2WarpMode,
+        mode: crate::kernels::Q2WarpMode,
     ) {
         let outs = mode
             .outputs_per_wg()
             .expect("linear_mmv_q2_warp_mode_at: Q2WarpMode::Off cannot be dispatched");
-        let (name, spv) = crate::gemm::native_mmv_q2_warp_spv(dtype, mode, residual.is_some())
+        let (name, spv) = crate::kernels::native_mmv_q2_warp_spv(dtype, mode, residual.is_some())
             .expect("linear_mmv_q2_warp_mode_at: (dtype, mode) gated by native_mmv_q2_warp_spv");
         let align = if dtype == infr_core::DType::Pq2_0 {
             128
@@ -287,7 +287,7 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// [`Self::linear_mmv_q2_warp_mrow_at`] at an explicit [`crate::gemm::Q2WarpMode`].
+    /// [`Self::linear_mmv_q2_warp_mrow_at`] at an explicit [`crate::kernels::Q2WarpMode`].
     #[allow(clippy::too_many_arguments)]
     pub fn linear_mmv_q2_warp_mrow_mode_at(
         &self,
@@ -300,12 +300,12 @@ impl<'a> Recorder<'a> {
         rows: usize,
         in_f: usize,
         out_f: usize,
-        mode: crate::gemm::Q2WarpMode,
+        mode: crate::kernels::Q2WarpMode,
     ) {
         let outs = mode
             .outputs_per_wg()
             .expect("linear_mmv_q2_warp_mrow_mode_at: Q2WarpMode::Off cannot be dispatched");
-        let (name, spv) = crate::gemm::native_mmv_q2_warp_mrow_spv(dtype, mode).expect(
+        let (name, spv) = crate::kernels::native_mmv_q2_warp_mrow_spv(dtype, mode).expect(
             "linear_mmv_q2_warp_mrow_mode_at: (dtype, mode) gated by native_mmv_q2_warp_mrow_spv",
         );
         let align = if dtype == infr_core::DType::Pq2_0 {
@@ -348,7 +348,7 @@ impl<'a> Recorder<'a> {
     }
 
     /// `-DSTREAMED` twin of [`Self::linear_mmv_mw`] (slice A2 build-variant: see
-    /// `crate::gemm::native_mmv_mw_spv`). `residual`: fused `y = residual + x·Wᵀ`,
+    /// `crate::kernels::native_mmv_mw_spv`). `residual`: fused `y = residual + x·Wᵀ`,
     /// same convention as the resident fn — the `_res_streamed` SPV already exists in the build
     /// table (see `native_mmv_mw_spv`'s `res` column), this wrapper just wasn't
     /// exposing it until the resident-BDA routing fork in [`Self::linear_mmv_mw`] needed it (a
@@ -374,7 +374,7 @@ impl<'a> Recorder<'a> {
     ) -> Result<()> {
         assert_native_k("linear_mmv_mw_at", in_f);
         let res = residual.is_some();
-        let (name, spv) = crate::gemm::native_mmv_mw_spv(dtype, res, warps, self.sg16())
+        let (name, spv) = crate::kernels::native_mmv_mw_spv(dtype, res, warps, self.sg16())
             .ok_or_else(|| {
                 be(format!(
                     "no native_mmv_mw SPIR-V for dtype={dtype:?} res={res} warps={warps} sg16={}",
@@ -410,7 +410,7 @@ impl<'a> Recorder<'a> {
     /// `native_mmv.comp`'s integer-dot math — the weight sub-block is unpacked once into packed
     /// int8 words and dp4a'd against every row's pre-quantized activation block (`qa`/`dact`/
     /// `sact` from [`Self::quant_q8`] over `rows` rows). NUM_ROWS=2 outputs per workgroup
-    /// (grid = ceil(out_f/2)). Caller gates on `crate::gemm::native_mmv_mrow_kernel_name`.
+    /// (grid = ceil(out_f/2)). Caller gates on `crate::kernels::native_mmv_mrow_kernel_name`.
     ///
     /// `rows == 1` is not a special case: it is THE m=1 decode kernel now (see
     /// `native_mmv_mrow.comp`'s header). A row's math depends only on its own `qa`/`dact`/`sact`
@@ -526,7 +526,7 @@ impl<'a> Recorder<'a> {
     /// Int8 dp4a decode GEMV (m=1): `y = x·Wᵀ` with `x` pre-quantized via [`Self::quant_q8`]
     /// (qa/dact/sact). NUM_ROWS=2 — one workgroup per 2 consecutive outputs (`ceil(out_f/2)`
     /// grid), the activation block read once for both. `w_base` = element offset (fused-QKV
-    /// slices). Caller gates on `crate::gemm::native_mmv_kernel_name`.
+    /// slices). Caller gates on `crate::kernels::native_mmv_kernel_name`.
     #[allow(clippy::too_many_arguments)]
     pub fn linear_mmv(
         &self,
@@ -590,7 +590,7 @@ impl<'a> Recorder<'a> {
         assert_native_k("linear_add_mmv_at", in_f);
         self.label_gemv("mmv_add_streamed", 1, in_f, out_f);
         let (name, spv) =
-            crate::gemm::native_mmv_spv(dtype, true).expect("native mmv res streamed spv");
+            crate::kernels::native_mmv_spv(dtype, true).expect("native mmv res streamed spv");
         let k = self.be.kernel(name, spv, 6, 24);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&1u32.to_ne_bytes());
@@ -680,7 +680,7 @@ impl<'a> Recorder<'a> {
     }
 
     /// `-DSTREAMED` twin of [`Self::linear_mmv_id_multi_q4k`] (slice A4 build-variant: see
-    /// `crate::gemm::native_mmv_id_q4k_spv`). Same BYTE-stride-on-the-pointer convention
+    /// `crate::kernels::native_mmv_id_q4k_spv`). Same BYTE-stride-on-the-pointer convention
     /// as [`Self::linear_native_id_at`]; binding 0 takes a small FILLER (`qa`).
     /// [`Self::linear_mmv_id_multi_q4k`] forks here when its weight buffer is arena-allocated
     /// (`w.device_addr()`).
@@ -701,7 +701,7 @@ impl<'a> Recorder<'a> {
         assert_native_k("linear_mmv_id_multi_q4k_at", in_f);
         let k = self.be.kernel(
             "native_mmv_id_q4k",
-            crate::gemm::native_mmv_id_q4k_spv(),
+            crate::kernels::native_mmv_id_q4k_spv(),
             6,
             24,
         );

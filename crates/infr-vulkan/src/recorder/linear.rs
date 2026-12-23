@@ -85,7 +85,7 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        if crate::gemm::f16_coopvec_gemv_ok(
+        if crate::kernels::f16_coopvec_gemv_ok(
             self.be.caps(),
             self.tuning(),
             rows,
@@ -93,7 +93,7 @@ impl<'a> Recorder<'a> {
             out_f,
             arena_addr,
         ) {
-            let (name, spv) = crate::gemm::native_f16_coopvec_spv(false);
+            let (name, spv) = crate::kernels::native_f16_coopvec_spv(false);
             self.label_gemv(name, rows, in_f, out_f);
             let k = self.be.kernel(name, spv, 3, 20);
             let mut push = [0u8; 20];
@@ -115,7 +115,7 @@ impl<'a> Recorder<'a> {
         self.label_gemv("lin_f16", rows, in_f, out_f);
         let k = self
             .be
-            .kernel("linear_f16", crate::gemm::linear_f16_spv(), 3, 20);
+            .kernel("linear_f16", crate::kernels::linear_f16_spv(), 3, 20);
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -145,7 +145,7 @@ impl<'a> Recorder<'a> {
         self.label_gemv("lin_f16_noext_streamed", rows, in_f, out_f);
         let k = self.be.kernel(
             "linear_f16_noext",
-            crate::gemm::linear_f16_noext_spv(),
+            crate::kernels::linear_f16_noext_spv(),
             3,
             20,
         );
@@ -197,7 +197,7 @@ impl<'a> Recorder<'a> {
         self.label_gemv("lin_bf16", rows, in_f, out_f);
         let k = self
             .be
-            .kernel("linear_bf16", crate::gemm::linear_bf16_spv(), 3, 20);
+            .kernel("linear_bf16", crate::kernels::linear_bf16_spv(), 3, 20);
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -264,7 +264,7 @@ impl<'a> Recorder<'a> {
         self.label_gemv("lin_f32_mo", 1, in_f, out_f);
         let k = self
             .be
-            .kernel("linear_f32_mo", crate::gemm::linear_f32_mo_spv(), 3, 20);
+            .kernel("linear_f32_mo", crate::kernels::linear_f32_mo_spv(), 3, 20);
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());
@@ -306,20 +306,20 @@ impl<'a> Recorder<'a> {
         }
         self.label_gemv("lin_f32_streamed", rows, in_f, out_f);
         let (spv, groups) = match name {
-            "linear_f32r_v4" => (crate::gemm::linear_f32r_v4_spv(), out_f as u32),
+            "linear_f32r_v4" => (crate::kernels::linear_f32r_v4_spv(), out_f as u32),
             "linear_f32r_mrow4_v4" => (
-                crate::gemm::linear_f32r_mrow4_v4_spv(),
+                crate::kernels::linear_f32r_mrow4_v4_spv(),
                 (out_f * rows.div_ceil(4)) as u32,
             ),
             "linear_f32r_mrow8_v4" => (
-                crate::gemm::linear_f32r_mrow8_v4_spv(),
+                crate::kernels::linear_f32r_mrow8_v4_spv(),
                 (out_f * rows.div_ceil(8)) as u32,
             ),
             "linear_f32r_mrow8" => (
-                crate::gemm::linear_f32r_mrow8_spv(),
+                crate::kernels::linear_f32r_mrow8_spv(),
                 (out_f * rows.div_ceil(8)) as u32,
             ),
-            _ => (crate::gemm::linear_f32r_spv(), (rows * out_f) as u32),
+            _ => (crate::kernels::linear_f32r_spv(), (rows * out_f) as u32),
         };
         let k = self.be.kernel(name, spv, 3, 20);
         let mut push = [0u8; 20];
@@ -352,7 +352,7 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        if crate::gemm::f16_coopvec_gemv_ok(
+        if crate::kernels::f16_coopvec_gemv_ok(
             self.be.caps(),
             self.tuning(),
             rows,
@@ -360,7 +360,7 @@ impl<'a> Recorder<'a> {
             out_f,
             arena_addr,
         ) {
-            let (name, spv) = crate::gemm::native_f16_coopvec_spv(true);
+            let (name, spv) = crate::kernels::native_f16_coopvec_spv(true);
             self.label_gemv(name, rows, in_f, out_f);
             let k = self.be.kernel(name, spv, 4, 20);
             let mut push = [0u8; 20];
@@ -386,7 +386,7 @@ impl<'a> Recorder<'a> {
         }
         let k = self
             .be
-            .kernel("linear_res", crate::gemm::linear_res_spv(), 4, 20);
+            .kernel("linear_res", crate::kernels::linear_res_spv(), 4, 20);
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -487,7 +487,7 @@ impl<'a> Recorder<'a> {
         out_f: usize,
         nr: usize,
     ) {
-        let (name, spv) = crate::gemm::native_gemv_kq_fma_spv(dtype, residual.is_some(), nr)
+        let (name, spv) = crate::kernels::native_gemv_kq_fma_spv(dtype, residual.is_some(), nr)
             .expect("linear_kq_fma: dtype/nr gated by native_gemv_kq_fma_spv");
         debug_assert!(in_f.is_multiple_of(256) && w_base.is_multiple_of(256));
         self.label_gemv(name, 1, in_f, out_f);
@@ -583,7 +583,7 @@ impl<'a> Recorder<'a> {
         out_f: usize,
         nr: usize,
     ) {
-        let (name, spv) = crate::gemm::native_gemv_kq_fma_mrow_spv(dtype, nr)
+        let (name, spv) = crate::kernels::native_gemv_kq_fma_mrow_spv(dtype, nr)
             .expect("linear_kq_fma_mrow: dtype/nr gated by native_gemv_kq_fma_mrow_spv");
         debug_assert!(in_f.is_multiple_of(256) && w_base.is_multiple_of(256));
         self.label_gemv(name, rows, in_f, out_f);
@@ -653,7 +653,7 @@ impl<'a> Recorder<'a> {
     ) {
         self.kq_warp_decode(
             dtype,
-            crate::gemm::KqWarpAct::F32,
+            crate::kernels::KqWarpAct::F32,
             arena_addr,
             w_base,
             &[x],
@@ -681,7 +681,7 @@ impl<'a> Recorder<'a> {
     ) {
         self.kq_warp_decode(
             dtype,
-            crate::gemm::KqWarpAct::F32,
+            crate::kernels::KqWarpAct::F32,
             kq_weight_addr(w),
             w_base,
             &[x],
@@ -728,7 +728,7 @@ impl<'a> Recorder<'a> {
     ) {
         self.kq_warp_decode(
             dtype,
-            crate::gemm::KqWarpAct::ExpInt8,
+            crate::kernels::KqWarpAct::ExpInt8,
             arena_addr,
             w_base,
             &[qa, dact],
@@ -757,7 +757,7 @@ impl<'a> Recorder<'a> {
     ) {
         self.kq_warp_decode(
             dtype,
-            crate::gemm::KqWarpAct::ExpInt8,
+            crate::kernels::KqWarpAct::ExpInt8,
             kq_weight_addr(w),
             w_base,
             &[qa, dact],
@@ -775,7 +775,7 @@ impl<'a> Recorder<'a> {
     fn kq_warp_decode(
         &self,
         dtype: infr_core::DType,
-        act: crate::gemm::KqWarpAct,
+        act: crate::kernels::KqWarpAct,
         arena_addr: u64,
         w_base: usize,
         acts: &[&dyn Buffer],
@@ -785,8 +785,9 @@ impl<'a> Recorder<'a> {
         out_f: usize,
         nr: usize,
     ) {
-        let (name, spv) = crate::gemm::native_gemv_kq_warp_spv(dtype, act, residual.is_some(), nr)
-            .expect("linear_kq_warp: dtype/act/nr gated by native_gemv_kq_warp_spv");
+        let (name, spv) =
+            crate::kernels::native_gemv_kq_warp_spv(dtype, act, residual.is_some(), nr)
+                .expect("linear_kq_warp: dtype/act/nr gated by native_gemv_kq_warp_spv");
         debug_assert!(in_f.is_multiple_of(256) && w_base.is_multiple_of(256));
         self.label_gemv(name, 1, in_f, out_f);
         // Pin `sg_pref` (16 on Intel, 32 elsewhere; wave64 overrides to 64/VW_WHOLE) so the
@@ -825,7 +826,7 @@ impl<'a> Recorder<'a> {
     ) {
         self.kq_warp_mrow(
             dtype,
-            crate::gemm::KqWarpAct::F32,
+            crate::kernels::KqWarpAct::F32,
             arena_addr,
             w_base,
             &[x],
@@ -853,7 +854,7 @@ impl<'a> Recorder<'a> {
     ) {
         self.kq_warp_mrow(
             dtype,
-            crate::gemm::KqWarpAct::F32,
+            crate::kernels::KqWarpAct::F32,
             kq_weight_addr(w),
             w_base,
             &[x],
@@ -882,7 +883,7 @@ impl<'a> Recorder<'a> {
     ) {
         self.kq_warp_mrow(
             dtype,
-            crate::gemm::KqWarpAct::ExpInt8,
+            crate::kernels::KqWarpAct::ExpInt8,
             arena_addr,
             w_base,
             &[qa, dact],
@@ -912,7 +913,7 @@ impl<'a> Recorder<'a> {
     ) {
         self.kq_warp_mrow(
             dtype,
-            crate::gemm::KqWarpAct::ExpInt8,
+            crate::kernels::KqWarpAct::ExpInt8,
             kq_weight_addr(w),
             w_base,
             &[qa, dact],
@@ -930,7 +931,7 @@ impl<'a> Recorder<'a> {
     fn kq_warp_mrow(
         &self,
         dtype: infr_core::DType,
-        act: crate::gemm::KqWarpAct,
+        act: crate::kernels::KqWarpAct,
         arena_addr: u64,
         w_base: usize,
         acts: &[&dyn Buffer],
@@ -940,7 +941,7 @@ impl<'a> Recorder<'a> {
         out_f: usize,
         nr: usize,
     ) {
-        let (name, spv) = crate::gemm::native_gemv_kq_warp_mrow_spv(dtype, act, nr)
+        let (name, spv) = crate::kernels::native_gemv_kq_warp_mrow_spv(dtype, act, nr)
             .expect("linear_kq_warp_mrow: dtype/act/nr gated by native_gemv_kq_warp_mrow_spv");
         debug_assert!(in_f.is_multiple_of(256) && w_base.is_multiple_of(256));
         self.label_gemv(name, rows, in_f, out_f);

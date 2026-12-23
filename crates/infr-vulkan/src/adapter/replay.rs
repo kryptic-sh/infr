@@ -229,7 +229,7 @@ fn record_decode_replay(
         be_,
         resolve(&scratch, bindings, aliases, positions)?,
     )?);
-    let mut gqa: Vec<crate::gemm::DecodeGqa> = Vec::new();
+    let mut gqa: Vec<crate::kernels::DecodeGqa> = Vec::new();
     let epoch = slots.as_ref().map(|s| s.epoch);
     // Every streamed Linear weight the graph reads, taken under the session's lock once: the walk
     // below checks each Linear against it without locking again.

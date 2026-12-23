@@ -8,7 +8,7 @@ pub(super) const PARAMS: &[Param] = &[
         family: "gemv",
         name: "variant",
         kind: Kind::Variant,
-        ty: Ty::Names(crate::gemm::GEMV_RM_V2_VARIANTS),
+        ty: Ty::Names(crate::kernels::GEMV_RM_V2_VARIANTS),
         axis: Axis::None,
         doc: "multi-row decode GEMV build tried before the RM path (none: straight to the RM path)",
         rule: "reg",
@@ -66,7 +66,7 @@ pub(super) const PARAMS: &[Param] = &[
         family: "gemv",
         name: "kq_warp_act",
         kind: Kind::Variant,
-        ty: Ty::Choice(crate::gemm::KqWarpAct::NAMES),
+        ty: Ty::Choice(crate::kernels::KqWarpAct::NAMES),
         axis: Axis::None,
         doc: "the activation format of native_gemv_kq_warp and its multi-row verify twin: f32, or \
               exp_int8 (EXPERIMENTAL: quant_q8's codes and block scales, dotted with dp4a on the \
@@ -76,10 +76,10 @@ pub(super) const PARAMS: &[Param] = &[
               decode speed, so no device row selects it; the figures are in \
               docs/kernel-tuning.md",
         rule: "f32",
-        default: |_, _| Value::Text(crate::gemm::KqWarpAct::F32.name().to_string()),
+        default: |_, _| Value::Text(crate::kernels::KqWarpAct::F32.name().to_string()),
         get: |t, _| Value::Text(t.gemv_kq_warp_act.name().to_string()),
         set: |t, _, v| {
-            t.gemv_kq_warp_act = crate::gemm::KqWarpAct::from_name(v.text())
+            t.gemv_kq_warp_act = crate::kernels::KqWarpAct::from_name(v.text())
                 .expect("validated as a KqWarpAct");
         },
     },
@@ -418,7 +418,7 @@ pub(super) const PARAMS: &[Param] = &[
         family: "mmv_mw",
         name: "q2_warp",
         kind: Kind::Variant,
-        ty: Ty::Choice(crate::gemm::Q2WarpMode::NAMES),
+        ty: Ty::Choice(crate::kernels::Q2WarpMode::NAMES),
         axis: Axis::None,
         doc: "1-warp (32-lane) int8 dp4a Q2_0 / PQ2_0 decode GEMV (native_mmv_q2_warp) and its \
               bit-identical multi-row MTP-verify twin (native_mmv_q2_warp_mrow): nr2 (32 \
@@ -427,10 +427,10 @@ pub(super) const PARAMS: &[Param] = &[
         rule: "off (rows set nr2 on integrated Intel Xe1 under Mesa ANV via \
                intel-xe-lp-anv-integrated-mmv-q2-warp and k16_nr1 on the NVIDIA MX550 via \
                nvidia-mx550-mmv-q2-warp)",
-        default: |_, _| Value::Text(crate::gemm::Q2WarpMode::Off.name().to_string()),
+        default: |_, _| Value::Text(crate::kernels::Q2WarpMode::Off.name().to_string()),
         get: |t, _| Value::Text(t.mmv_q2_warp.name().to_string()),
         set: |t, _, v| {
-            t.mmv_q2_warp = crate::gemm::Q2WarpMode::from_name(v.text())
+            t.mmv_q2_warp = crate::kernels::Q2WarpMode::from_name(v.text())
                 .expect("validated as a Q2WarpMode");
         },
     },

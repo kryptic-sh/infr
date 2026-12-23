@@ -366,7 +366,7 @@ fn rm_v2_offset_invariant() {
         return;
     };
     let (in_f, out_f) = (256usize, 8usize);
-    // Variant/dtype pairs that have a build (see gemm::native_rm_variant_spv).
+    // Variant/dtype pairs that have a build (see kernels::native_rm_variant_spv).
     for (variant, dtype) in [
         ("sg", DType::Q4K),
         ("sg", DType::Q6K),

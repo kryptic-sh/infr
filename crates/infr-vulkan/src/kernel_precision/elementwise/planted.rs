@@ -329,7 +329,7 @@ fn a_planted_f16_sum_of_squares_exceeds_the_bound() {
     let built = run_norm_spv(
         &be,
         "rmsnorm",
-        crate::gemm::rmsnorm_spv(),
+        crate::kernels::rmsnorm_spv(),
         &inp.x,
         &inp.w,
         rows,
@@ -387,7 +387,14 @@ fn a_planted_narrow_softmax_exceeds_the_bound() {
                 .expect_err("an f16 row sum must fail the row-sum check");
         }
     }
-    let built = run_softmax_spv(&be, "softmax", crate::gemm::softmax_spv(), &x, dim, scale);
+    let built = run_softmax_spv(
+        &be,
+        "softmax",
+        crate::kernels::softmax_spv(),
+        &x,
+        dim,
+        scale,
+    );
     let (clean, rms) = judged("softmax", &built, &want, None);
     verdict(&clean, rms).unwrap_or_else(|why| panic!("the built kernel on the same inputs: {why}"));
     let rs = row_sum_score(&built, &sums);
@@ -461,7 +468,7 @@ fn a_planted_rsqrt_as_one_over_sqrt_is_measured() {
     };
     let copy = edited("rmsnorm", &[(RSQRT_LINE, ONE_OVER_SQRT_LINE)]);
     let precise = edited("rmsnorm", &[(RSQRT_LINE, PRECISE_ONE_OVER_SQRT_LINE)]);
-    let built = crate::gemm::rmsnorm_spv();
+    let built = crate::kernels::rmsnorm_spv();
     for spv in [&copy, &precise] {
         assert_ne!(
             spv.as_slice(),

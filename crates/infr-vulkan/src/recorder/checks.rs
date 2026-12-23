@@ -86,7 +86,7 @@ pub(crate) fn kq_fma_grid_x(
     splits: usize,
     max_x: u32,
 ) -> std::result::Result<u32, usize> {
-    let gx = m.div_ceil(crate::gemm::KQ_FMA_BM) * (n / bn).max(1) * splits;
+    let gx = m.div_ceil(crate::kernels::KQ_FMA_BM) * (n / bn).max(1) * splits;
     if gx <= max_x as usize {
         Ok(gx as u32)
     } else {

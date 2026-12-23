@@ -79,15 +79,16 @@ impl<'a> Recorder<'a> {
         bufs.extend(freq_factors.map(Self::vkb));
         bufs.extend(key_bias.map(Self::vkb));
         bufs.push(Self::vkb(dst));
-        let sg = crate::gemm::mla_sg_tier(self.be.tuning(), self.be.caps());
-        let (name, spv) = crate::gemm::mla_kernel(sg, freq_factors.is_some(), key_bias.is_some());
+        let sg = crate::kernels::mla_sg_tier(self.be.tuning(), self.be.caps());
+        let (name, spv) =
+            crate::kernels::mla_kernel(sg, freq_factors.is_some(), key_bias.is_some());
         // The `-DMLA_SG` builds read `gl_SubgroupID` and index a `MLA_NSG`-wide shared array, both
         // sized from the pinned width — so they go through `kernel_sg`, which sets
         // `requiredSubgroupSize` AND `REQUIRE_FULL_SUBGROUPS`. The scalar builds need neither and
         // keep the unpinned pipeline they have always had.
         let k = if sg {
             self.be
-                .kernel_sg(name, spv, bufs.len(), 60, crate::gemm::MLA_SG_WIDTH)
+                .kernel_sg(name, spv, bufs.len(), 60, crate::kernels::MLA_SG_WIDTH)
         } else {
             self.be.kernel(name, spv, bufs.len(), 60)
         };
@@ -108,7 +109,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self
             .be
-            .kernel("topk_mask", crate::gemm::topk_mask_spv(), 2, 12);
+            .kernel("topk_mask", crate::kernels::topk_mask_spv(), 2, 12);
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());
         push[4..8].copy_from_slice(&kv_len.to_ne_bytes());
@@ -144,7 +145,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self.be.kernel(
             "lightning_indexer",
-            crate::gemm::lightning_indexer_spv(),
+            crate::kernels::lightning_indexer_spv(),
             5,
             32,
         );
@@ -197,7 +198,7 @@ impl<'a> Recorder<'a> {
         let total = rows * n;
         let k = self
             .be
-            .kernel("gather_rows", crate::gemm::gather_rows_spv(), 3, 40);
+            .kernel("gather_rows", crate::kernels::gather_rows_spv(), 3, 40);
         let mut push = [0u8; 40];
         for (i, v) in [
             rows,
@@ -241,7 +242,7 @@ impl<'a> Recorder<'a> {
         let total = blocks * n_embd;
         let k = self
             .be
-            .kernel("compress_pool", crate::gemm::compress_pool_spv(), 3, 12);
+            .kernel("compress_pool", crate::kernels::compress_pool_spv(), 3, 12);
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&window.to_ne_bytes());
         push[4..8].copy_from_slice(&n_embd.to_ne_bytes());

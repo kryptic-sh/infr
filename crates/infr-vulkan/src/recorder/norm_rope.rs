@@ -18,7 +18,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self
             .be
-            .kernel_sg("rmsnorm_add", crate::gemm::rmsnorm_add_spv(), 3, 12, 32);
+            .kernel_sg("rmsnorm_add", crate::kernels::rmsnorm_add_spv(), 3, 12, 32);
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
@@ -65,8 +65,8 @@ impl<'a> Recorder<'a> {
             None => hc,
         };
         let (name, spv) = match gates {
-            Some(_) => ("hyper_mix_gates", crate::gemm::hyper_mix_gates_spv()),
-            None => ("hyper_mix", crate::gemm::hyper_mix_spv()),
+            Some(_) => ("hyper_mix_gates", crate::kernels::hyper_mix_gates_spv()),
+            None => ("hyper_mix", crate::kernels::hyper_mix_spv()),
         };
         let k = self.be.kernel(name, spv, bufs.len(), 20);
         let mut push = [0u8; 20];
@@ -95,7 +95,7 @@ impl<'a> Recorder<'a> {
         let total = rows * n_embd;
         let k = self
             .be
-            .kernel("hyper_pre", crate::gemm::hyper_pre_spv(), 3, 12);
+            .kernel("hyper_pre", crate::kernels::hyper_pre_spv(), 3, 12);
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&hc.to_ne_bytes());
         push[4..8].copy_from_slice(&n_embd.to_ne_bytes());
@@ -128,7 +128,7 @@ impl<'a> Recorder<'a> {
         let total = rows * hc * n_embd;
         let k = self
             .be
-            .kernel("hyper_post", crate::gemm::hyper_post_spv(), 5, 12);
+            .kernel("hyper_post", crate::kernels::hyper_post_spv(), 5, 12);
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&hc.to_ne_bytes());
         push[4..8].copy_from_slice(&n_embd.to_ne_bytes());
@@ -180,16 +180,21 @@ impl<'a> Recorder<'a> {
             && dim >= self.be.tuning().rmsnorm_wide_min_dim
             && dim.is_multiple_of(4)
             && self.be.kernel_limits().admits(
-                crate::gemm::rmsnorm_wide_spv(),
+                crate::kernels::rmsnorm_wide_spv(),
                 crate::spec::Shape::Pinned(sg),
                 self.be.shared.wave64,
             );
         let k = if wide {
-            self.be
-                .kernel_sg("rmsnorm_wide", crate::gemm::rmsnorm_wide_spv(), 3, 12, sg)
+            self.be.kernel_sg(
+                "rmsnorm_wide",
+                crate::kernels::rmsnorm_wide_spv(),
+                3,
+                12,
+                sg,
+            )
         } else {
             self.be
-                .kernel_sg("rmsnorm", crate::gemm::rmsnorm_spv(), 3, 12, sg)
+                .kernel_sg("rmsnorm", crate::kernels::rmsnorm_spv(), 3, 12, sg)
         };
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -211,7 +216,7 @@ impl<'a> Recorder<'a> {
     pub fn rmsnorm_nw(&self, x: &dyn Buffer, y: &dyn Buffer, rows: usize, dim: usize, eps: f32) {
         let k = self
             .be
-            .kernel_sg("rmsnorm_nw", crate::gemm::rmsnorm_nw_spv(), 2, 12, 32);
+            .kernel_sg("rmsnorm_nw", crate::kernels::rmsnorm_nw_spv(), 2, 12, 32);
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
@@ -242,7 +247,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self
             .be
-            .kernel_sg("layernorm", crate::gemm::layernorm_spv(), 4, 12, 32);
+            .kernel_sg("layernorm", crate::kernels::layernorm_spv(), 4, 12, 32);
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
@@ -271,7 +276,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self
             .be
-            .kernel_sg("rmsnorm_f16", crate::gemm::rmsnorm_f16_spv(), 3, 12, 32);
+            .kernel_sg("rmsnorm_f16", crate::kernels::rmsnorm_f16_spv(), 3, 12, 32);
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
@@ -303,9 +308,13 @@ impl<'a> Recorder<'a> {
         dim: usize,
         eps: f32,
     ) {
-        let k = self
-            .be
-            .kernel_sg("rmsnorm_gate", crate::gemm::rmsnorm_gate_spv(), 4, 12, 32);
+        let k = self.be.kernel_sg(
+            "rmsnorm_gate",
+            crate::kernels::rmsnorm_gate_spv(),
+            4,
+            12,
+            32,
+        );
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
@@ -329,7 +338,7 @@ impl<'a> Recorder<'a> {
     pub fn softmax(&self, x: &dyn Buffer, y: &dyn Buffer, rows: usize, dim: usize, scale: f32) {
         let k = self
             .be
-            .kernel_sg("softmax", crate::gemm::softmax_spv(), 2, 12, 32);
+            .kernel_sg("softmax", crate::kernels::softmax_spv(), 2, 12, 32);
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
@@ -353,7 +362,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self
             .be
-            .kernel_sg("softmax_dyn", crate::gemm::softmax_dyn_spv(), 3, 8, 32);
+            .kernel_sg("softmax_dyn", crate::kernels::softmax_dyn_spv(), 3, 8, 32);
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
@@ -408,12 +417,13 @@ impl<'a> Recorder<'a> {
             Some(ff) => {
                 let k = if neox {
                     self.be
-                        .kernel("rope_ff_neox", crate::gemm::rope_ff_neox_spv(), 4, 28)
+                        .kernel("rope_ff_neox", crate::kernels::rope_ff_neox_spv(), 4, 28)
                 } else if backward {
                     self.be
-                        .kernel("rope_ff_back", crate::gemm::rope_ff_back_spv(), 4, 28)
+                        .kernel("rope_ff_back", crate::kernels::rope_ff_back_spv(), 4, 28)
                 } else {
-                    self.be.kernel("rope_ff", crate::gemm::rope_ff_spv(), 4, 28)
+                    self.be
+                        .kernel("rope_ff", crate::kernels::rope_ff_spv(), 4, 28)
                 };
                 self.neutral();
                 self.dispatch_wide(
@@ -430,12 +440,12 @@ impl<'a> Recorder<'a> {
             None => {
                 let k = if neox {
                     self.be
-                        .kernel("rope_neox", crate::gemm::rope_neox_spv(), 3, 28)
+                        .kernel("rope_neox", crate::kernels::rope_neox_spv(), 3, 28)
                 } else if backward {
                     self.be
-                        .kernel("rope_back", crate::gemm::rope_back_spv(), 3, 28)
+                        .kernel("rope_back", crate::kernels::rope_back_spv(), 3, 28)
                 } else {
-                    self.be.kernel("rope", crate::gemm::rope_spv(), 3, 28)
+                    self.be.kernel("rope", crate::kernels::rope_spv(), 3, 28)
                 };
                 self.neutral();
                 self.dispatch_wide(
@@ -483,7 +493,7 @@ impl<'a> Recorder<'a> {
             Some(ff) => {
                 let k = self
                     .be
-                    .kernel("rope_f16_ff", crate::gemm::rope_f16_ff_spv(), 4, 28);
+                    .kernel("rope_f16_ff", crate::kernels::rope_f16_ff_spv(), 4, 28);
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
                     k,
@@ -496,7 +506,7 @@ impl<'a> Recorder<'a> {
             None => {
                 let k = self
                     .be
-                    .kernel("rope_f16", crate::gemm::rope_f16_spv(), 3, 28);
+                    .kernel("rope_f16", crate::kernels::rope_f16_spv(), 3, 28);
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
                     k,
@@ -539,9 +549,12 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(out_base_mul as u32).to_ne_bytes());
         match freq_factors {
             Some(ff) => {
-                let k =
-                    self.be
-                        .kernel("rope_f16_dyn_ff", crate::gemm::rope_f16_dyn_ff_spv(), 5, 28);
+                let k = self.be.kernel(
+                    "rope_f16_dyn_ff",
+                    crate::kernels::rope_f16_dyn_ff_spv(),
+                    5,
+                    28,
+                );
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
                     k,
@@ -560,7 +573,7 @@ impl<'a> Recorder<'a> {
             None => {
                 let k = self
                     .be
-                    .kernel("rope_f16_dyn", crate::gemm::rope_f16_dyn_spv(), 4, 28);
+                    .kernel("rope_f16_dyn", crate::kernels::rope_f16_dyn_spv(), 4, 28);
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
                     k,
@@ -608,9 +621,12 @@ impl<'a> Recorder<'a> {
         push[32..36].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
         match freq_factors {
             Some(ff) => {
-                let k =
-                    self.be
-                        .kernel("rope_f16_ff_bda", crate::gemm::rope_f16_ff_bda_spv(), 4, 36);
+                let k = self.be.kernel(
+                    "rope_f16_ff_bda",
+                    crate::kernels::rope_f16_ff_bda_spv(),
+                    4,
+                    36,
+                );
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
                     k,
@@ -623,7 +639,7 @@ impl<'a> Recorder<'a> {
             None => {
                 let k = self
                     .be
-                    .kernel("rope_f16_bda", crate::gemm::rope_f16_bda_spv(), 3, 36);
+                    .kernel("rope_f16_bda", crate::kernels::rope_f16_bda_spv(), 3, 36);
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
                     k,
@@ -668,7 +684,7 @@ impl<'a> Recorder<'a> {
             Some(ff) => {
                 let k = self.be.kernel(
                     "rope_f16_dyn_ff_bda",
-                    crate::gemm::rope_f16_dyn_ff_bda_spv(),
+                    crate::kernels::rope_f16_dyn_ff_bda_spv(),
                     5,
                     36,
                 );
@@ -690,7 +706,7 @@ impl<'a> Recorder<'a> {
             None => {
                 let k = self.be.kernel(
                     "rope_f16_dyn_bda",
-                    crate::gemm::rope_f16_dyn_bda_spv(),
+                    crate::kernels::rope_f16_dyn_bda_spv(),
                     4,
                     36,
                 );
@@ -747,7 +763,7 @@ impl<'a> Recorder<'a> {
             Some(ff) => {
                 let k = self.be.kernel(
                     "qk_norm_rope_ff_bda",
-                    crate::gemm::qk_norm_rope_ff_bda_spv(),
+                    crate::kernels::qk_norm_rope_ff_bda_spv(),
                     5,
                     44,
                 );
@@ -769,7 +785,7 @@ impl<'a> Recorder<'a> {
             None => {
                 let k = self.be.kernel(
                     "qk_norm_rope_bda",
-                    crate::gemm::qk_norm_rope_bda_spv(),
+                    crate::kernels::qk_norm_rope_bda_spv(),
                     4,
                     44,
                 );
@@ -807,7 +823,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self.be.kernel(
             "qk_norm_rope_interleaved_bda",
-            crate::gemm::qk_norm_rope_interleaved_bda_spv(),
+            crate::kernels::qk_norm_rope_interleaved_bda_spv(),
             4,
             44,
         );
@@ -857,13 +873,13 @@ impl<'a> Recorder<'a> {
         let k = match ff {
             Some(_) => self.be.kernel(
                 "qk_norm_rope_dyn_ff_bda",
-                crate::gemm::qk_norm_rope_dyn_ff_bda_spv(),
+                crate::kernels::qk_norm_rope_dyn_ff_bda_spv(),
                 6,
                 44,
             ),
             None => self.be.kernel(
                 "qk_norm_rope_dyn_bda",
-                crate::gemm::qk_norm_rope_dyn_bda_spv(),
+                crate::kernels::qk_norm_rope_dyn_bda_spv(),
                 5,
                 44,
             ),
@@ -934,7 +950,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self.be.kernel(
             "qk_norm_rope_interleaved_dyn_bda",
-            crate::gemm::qk_norm_rope_interleaved_dyn_bda_spv(),
+            crate::kernels::qk_norm_rope_interleaved_dyn_bda_spv(),
             5,
             44,
         );
@@ -1002,9 +1018,12 @@ impl<'a> Recorder<'a> {
         push[28..32].copy_from_slice(&eps.to_ne_bytes());
         match freq_factors {
             Some(ff) => {
-                let k =
-                    self.be
-                        .kernel("qk_norm_rope_ff", crate::gemm::qk_norm_rope_ff_spv(), 5, 36);
+                let k = self.be.kernel(
+                    "qk_norm_rope_ff",
+                    crate::kernels::qk_norm_rope_ff_spv(),
+                    5,
+                    36,
+                );
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
                     k,
@@ -1023,7 +1042,7 @@ impl<'a> Recorder<'a> {
             None => {
                 let k = self
                     .be
-                    .kernel("qk_norm_rope", crate::gemm::qk_norm_rope_spv(), 4, 36);
+                    .kernel("qk_norm_rope", crate::kernels::qk_norm_rope_spv(), 4, 36);
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
                     k,
@@ -1059,7 +1078,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self.be.kernel(
             "qk_norm_rope_interleaved",
-            crate::gemm::qk_norm_rope_interleaved_spv(),
+            crate::kernels::qk_norm_rope_interleaved_spv(),
             4,
             36,
         );
@@ -1104,7 +1123,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self.be.kernel(
             "qk_norm_rope_interleaved_dyn",
-            crate::gemm::qk_norm_rope_interleaved_dyn_spv(),
+            crate::kernels::qk_norm_rope_interleaved_dyn_spv(),
             5,
             36,
         );
@@ -1163,13 +1182,13 @@ impl<'a> Recorder<'a> {
         let k = match ff {
             Some(_) => self.be.kernel(
                 "qk_norm_rope_dyn_ff",
-                crate::gemm::qk_norm_rope_dyn_ff_spv(),
+                crate::kernels::qk_norm_rope_dyn_ff_spv(),
                 6,
                 36,
             ),
             None => self.be.kernel(
                 "qk_norm_rope_dyn",
-                crate::gemm::qk_norm_rope_dyn_spv(),
+                crate::kernels::qk_norm_rope_dyn_spv(),
                 5,
                 36,
             ),

@@ -49,7 +49,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self
             .be
-            .kernel("e2b_gate", crate::gemm::e2b_gate_spv(), 4, 28);
+            .kernel("e2b_gate", crate::kernels::e2b_gate_spv(), 4, 28);
         let mut push = [0u8; 28];
         push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -73,7 +73,9 @@ impl<'a> Recorder<'a> {
     /// words, so the read is one linear run and the result is this device's read-only bandwidth
     /// ceiling. Nothing in production dispatches it.
     pub fn bw_scan_at(&self, src: &dyn Buffer, dst: &dyn Buffer, n_vec4: usize, groups: usize) {
-        let kern = self.be.kernel("bw_scan", crate::gemm::bw_scan_spv(), 2, 4);
+        let kern = self
+            .be
+            .kernel("bw_scan", crate::kernels::bw_scan_spv(), 2, 4);
         let mut push = [0u8; 4];
         push[0..4].copy_from_slice(&(n_vec4 as u32).to_ne_bytes());
         self.neutral();
@@ -100,7 +102,7 @@ impl<'a> Recorder<'a> {
     ) {
         let kern = self
             .be
-            .kernel("bw_check", crate::gemm::bw_check_spv(), 2, 4);
+            .kernel("bw_check", crate::kernels::bw_check_spv(), 2, 4);
         let mut push = [0u8; 4];
         push[0..4].copy_from_slice(&(n_vec4 as u32).to_ne_bytes());
         self.neutral();
@@ -139,7 +141,7 @@ impl<'a> Recorder<'a> {
     ) {
         let kern = self
             .be
-            .kernel("bw_sweep", crate::gemm::bw_sweep_spv(), 2, 8);
+            .kernel("bw_sweep", crate::kernels::bw_sweep_spv(), 2, 8);
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(n_vec4 as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(passes as u32).to_ne_bytes());
@@ -155,7 +157,7 @@ impl<'a> Recorder<'a> {
 
     /// Gather + dequantize embedding rows (`Op::EmbedGather`): `dst[r,:] = table[ids[r],:] *
     /// scale`. One workgroup per row; per-format decode from native_decode.glsl. Caller gates on
-    /// `crate::gemm::embed_gather_kernel_name`. Refuses a table that needs the 64-bit row fold
+    /// `crate::kernels::embed_gather_kernel_name`. Refuses a table that needs the 64-bit row fold
     /// (see `embed_gather_folds`) but whose row stride is not word-aligned.
     #[allow(clippy::too_many_arguments)]
     pub fn embed_gather(
@@ -211,7 +213,7 @@ impl<'a> Recorder<'a> {
     }
 
     /// `-DSTREAMED` twin of [`Self::embed_gather`] (slice A5 build-variant: see
-    /// `crate::gemm::embed_gather_spv`). The token-embedding table is read from a
+    /// `crate::kernels::embed_gather_spv`). The token-embedding table is read from a
     /// resident `bufferDeviceAddress` arena instead of a bound SSBO — binding 0 (the resident
     /// build's weight SSBO) takes a harmless FILLER (`ids`) since the arena is never bound as a
     /// descriptor. `row_bytes` is the mode selector (0 = element-offset gather for a u32-fitting
@@ -237,7 +239,8 @@ impl<'a> Recorder<'a> {
         // nothing at all — the same silent-zeros class as the GEMV families, guarded the same way
         // (see [`assert_native_k`], which also says why this is a hard assert and not debug-only).
         assert_native_k("embed_gather_at (row width ne)", ne);
-        let (name, spv) = crate::gemm::embed_gather_spv(dtype).expect("embed_gather streamed spv");
+        let (name, spv) =
+            crate::kernels::embed_gather_spv(dtype).expect("embed_gather streamed spv");
         let k = self.be.kernel(name, spv, 3, 28);
         let mut push = [0u8; 28];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -276,7 +279,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self
             .be
-            .kernel("gather_i32", crate::gemm::gather_i32_spv(), 3, 12);
+            .kernel("gather_i32", crate::kernels::gather_i32_spv(), 3, 12);
         // The table's LOGICAL row count, not what the bound range holds: the allocator rounds a
         // buffer up, so the shader's own `table.length()` would admit ids into the padding.
         let n_rows = table.len_bytes() / 4 / ne.max(1);
@@ -347,9 +350,12 @@ impl<'a> Recorder<'a> {
         nff: usize,
         clamp: Option<f32>,
     ) {
-        let k = self
-            .be
-            .kernel("silu_mul_fused", crate::gemm::silu_mul_fused_spv(), 2, 16);
+        let k = self.be.kernel(
+            "silu_mul_fused",
+            crate::kernels::silu_mul_fused_spv(),
+            2,
+            16,
+        );
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nff as u32).to_ne_bytes());
@@ -376,9 +382,12 @@ impl<'a> Recorder<'a> {
         nff: usize,
         clamp: Option<f32>,
     ) {
-        let k = self
-            .be
-            .kernel("gelu_mul_fused", crate::gemm::gelu_mul_fused_spv(), 2, 16);
+        let k = self.be.kernel(
+            "gelu_mul_fused",
+            crate::kernels::gelu_mul_fused_spv(),
+            2,
+            16,
+        );
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nff as u32).to_ne_bytes());
@@ -407,7 +416,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self
             .be
-            .kernel("silu_mul", crate::gemm::silu_mul_spv(), 3, 36);
+            .kernel("silu_mul", crate::kernels::silu_mul_spv(), 3, 36);
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&(u32::from(clamp.is_some())).to_ne_bytes());
@@ -440,7 +449,7 @@ impl<'a> Recorder<'a> {
     ) {
         let kern = self
             .be
-            .kernel("copy_strided", crate::gemm::copy_strided_spv(), 2, 24);
+            .kernel("copy_strided", crate::kernels::copy_strided_spv(), 2, 24);
         let mut push = [0u8; 24];
         for (i, v) in [rows, nw, src_off, src_stride, dst_off, dst_stride]
             .iter()
@@ -473,7 +482,7 @@ impl<'a> Recorder<'a> {
     ) {
         let kern = self
             .be
-            .kernel("mul_sigmoid", crate::gemm::mul_sigmoid_spv(), 3, 16);
+            .kernel("mul_sigmoid", crate::kernels::mul_sigmoid_spv(), 3, 16);
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(gate_stride_el as u32).to_ne_bytes());
@@ -501,7 +510,7 @@ impl<'a> Recorder<'a> {
     ) {
         let kern = self
             .be
-            .kernel("head_gate", crate::gemm::head_gate_spv(), 3, 8);
+            .kernel("head_gate", crate::kernels::head_gate_spv(), 3, 8);
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(head_dim as u32).to_ne_bytes());
@@ -535,7 +544,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self
             .be
-            .kernel("gelu_mul", crate::gemm::gelu_mul_spv(), 3, 36);
+            .kernel("gelu_mul", crate::kernels::gelu_mul_spv(), 3, 36);
         // The strided GeGLU shares silu_mul.comp (`-DGELU`), so it pushes that kernel's FULL
         // params — the trailing `do_clamp`/`limit` pair included, left zero here: no caller clamps
         // through this form (gemma4's per-layer-embd gate), and a short push would leave the
@@ -610,8 +619,8 @@ impl<'a> Recorder<'a> {
         k: usize,
     ) {
         let (name, spv) = match hres {
-            None => ("quant_q8", crate::gemm::quant_q8_spv()),
-            Some(_) => ("quant_q8_hi", crate::gemm::quant_q8_hi_spv()),
+            None => ("quant_q8", crate::kernels::quant_q8_spv()),
+            Some(_) => ("quant_q8_hi", crate::kernels::quant_q8_hi_spv()),
         };
         // `hres` last when given; the plain build binds the first four (no allocation per call).
         let all = [
@@ -668,7 +677,7 @@ impl<'a> Recorder<'a> {
         ];
         let kq = self.be.kernel_sg(
             "quant_q8_lo",
-            crate::gemm::quant_q8_lo_spv(),
+            crate::kernels::quant_q8_lo_spv(),
             bufs.len(),
             12,
             32,
@@ -691,7 +700,7 @@ impl<'a> Recorder<'a> {
     /// the resident hidden state on the GPU (chained across experts via WAW barriers on `acc`).
     /// In-place elementwise scalar multiply: `y[i] *= scale` for `i < n` (gemma4 layer output scale).
     pub fn scale(&self, y: &dyn Buffer, scale: f32, n: usize) {
-        let k = self.be.kernel("scale", crate::gemm::scale_spv(), 1, 8);
+        let k = self.be.kernel("scale", crate::kernels::scale_spv(), 1, 8);
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&scale.to_ne_bytes());
@@ -702,7 +711,9 @@ impl<'a> Recorder<'a> {
     /// Elementwise softcap `y[i] = cap·tanh(x[i]/cap)` (gemma final-logit / attn softcap). In-place
     /// safe — bind `x == y`.
     pub fn softcap(&self, x: &dyn Buffer, y: &dyn Buffer, cap: f32, n: usize) {
-        let k = self.be.kernel("softcap", crate::gemm::softcap_spv(), 2, 8);
+        let k = self
+            .be
+            .kernel("softcap", crate::kernels::softcap_spv(), 2, 8);
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&cap.to_ne_bytes());
@@ -719,7 +730,7 @@ impl<'a> Recorder<'a> {
     pub fn add_scaled(&self, x: &dyn Buffer, acc: &dyn Buffer, scale: f32, n: usize) {
         let k = self
             .be
-            .kernel("add_scaled", crate::gemm::add_scaled_spv(), 2, 8);
+            .kernel("add_scaled", crate::kernels::add_scaled_spv(), 2, 8);
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&scale.to_ne_bytes());
@@ -735,7 +746,7 @@ impl<'a> Recorder<'a> {
 
     /// Elementwise add; in place allowed (`a` may equal `y`).
     pub fn add(&self, a: &dyn Buffer, b: &dyn Buffer, y: &dyn Buffer, n: usize) {
-        let k = self.be.kernel("add", crate::gemm::add_spv(), 3, 4);
+        let k = self.be.kernel("add", crate::kernels::add_spv(), 3, 4);
         self.neutral();
         self.dispatch_wide(
             k,
@@ -758,7 +769,7 @@ impl<'a> Recorder<'a> {
         let total = (rows * n) as u32;
         let k = self
             .be
-            .kernel("add_bias", crate::gemm::add_bias_spv(), 3, 8);
+            .kernel("add_bias", crate::kernels::add_bias_spv(), 3, 8);
         let mut pc = (n as u32).to_ne_bytes().to_vec();
         pc.extend_from_slice(&total.to_ne_bytes());
         self.neutral();
@@ -775,7 +786,9 @@ impl<'a> Recorder<'a> {
     /// (diffusion-gemma's router input scale — the multiplicative twin of `add_bias`).
     pub fn mul_vec(&self, x: &dyn Buffer, vec: &dyn Buffer, y: &dyn Buffer, rows: usize, n: usize) {
         let total = (rows * n) as u32;
-        let k = self.be.kernel("mul_vec", crate::gemm::mul_vec_spv(), 3, 8);
+        let k = self
+            .be
+            .kernel("mul_vec", crate::kernels::mul_vec_spv(), 3, 8);
         let mut pc = (n as u32).to_ne_bytes().to_vec();
         pc.extend_from_slice(&total.to_ne_bytes());
         self.neutral();
@@ -814,11 +827,11 @@ impl<'a> Recorder<'a> {
         let (name, spv, chunk) = if block <= HADAMARD_NARROW_BLOCK {
             (
                 "hadamard_s128",
-                crate::gemm::hadamard_narrow_spv(),
+                crate::kernels::hadamard_narrow_spv(),
                 HADAMARD_NARROW_BLOCK,
             )
         } else {
-            ("hadamard", crate::gemm::hadamard_spv(), block)
+            ("hadamard", crate::kernels::hadamard_spv(), block)
         };
         let k = self.be.kernel(name, spv, 3, 16);
         let mut pc = Vec::with_capacity(16);

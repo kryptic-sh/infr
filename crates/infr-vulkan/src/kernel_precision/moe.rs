@@ -1362,7 +1362,10 @@ fn a_planted_f16_expert_accumulate_exceeds_the_bound() {
         be.run_kernel(kern, &[&y, &w, ids], rows * ne, &push, groups)
             .expect("run the scatter reduce")
     };
-    let built = run("moe_scatter_reduce", crate::gemm::moe_scatter_reduce_spv());
+    let built = run(
+        "moe_scatter_reduce",
+        crate::kernels::moe_scatter_reduce_spv(),
+    );
     let s = bounded_score(&built, &want, &mag, &|_| 0.0, None);
     super::elementwise::verdict(&s, false).expect("the built kernel passes");
     let planted = super::elementwise::edited(

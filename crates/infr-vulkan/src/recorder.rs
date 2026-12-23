@@ -233,7 +233,7 @@ pub struct Recorder<'a> {
     /// Every decode attention group decision this recording made
     /// ([`Self::attn_decode_replay_kernel`]), which the recorded decode tape keeps to tell when
     /// the live depth has moved a layer into another ladder band.
-    gqa: RefCell<Vec<crate::gemm::DecodeGqa>>,
+    gqa: RefCell<Vec<crate::kernels::DecodeGqa>>,
     /// One-shot prof_ops label override: the NEXT dispatch's timestamp uses this instead of the
     /// kernel name, then clears it. Lets a caller attribute a generic kernel (e.g. the lm_head
     /// GEMM vs a projection, expert gate_up vs down) to a distinct bucket without per-op API
@@ -339,7 +339,7 @@ impl<'a> Recorder<'a> {
 
     /// The decode attention group decisions made into this recording, drained: a recorded decode
     /// tape keeps them so it can re-record when the live depth changes a band.
-    pub(crate) fn take_gqa_decisions(&self) -> Vec<crate::gemm::DecodeGqa> {
+    pub(crate) fn take_gqa_decisions(&self) -> Vec<crate::kernels::DecodeGqa> {
         self.gqa.borrow_mut().drain(..).collect()
     }
 
@@ -364,5 +364,5 @@ impl<'a> Recorder<'a> {
     }
 
     /// Largest `top_k` the GPU stochastic sampler handles; above this the caller samples on the host.
-    pub const SAMPLE_KMAX: usize = crate::gemm::SAMPLE_KMAX;
+    pub const SAMPLE_KMAX: usize = crate::kernels::SAMPLE_KMAX;
 }

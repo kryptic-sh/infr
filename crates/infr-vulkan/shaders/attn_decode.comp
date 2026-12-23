@@ -41,7 +41,7 @@
 //                       `subgroupAdd` per key, the same thread→key maps, the same reduction
 //                       trees), only interleaved, so the output is bit-identical to GQA_G = 1.
 //                       The grid shrinks to nh/GQA_G workgroups per chunk; the host narrows
-//                       GQA_G to a divisor of nh/nkv (`gemm::attn_gqa_heads`).
+//                       GQA_G to a divisor of nh/nkv (`kernels::attn_gqa_heads`).
 //
 // SPECIALIZED HARD in every build (the host gate in `Recorder::attn_kv_split_impl` /
 // `attn_kv_split_dynac_impl` falls back to `attn_partial` for anything else):

@@ -52,10 +52,10 @@ pub(super) fn nc_prefill_gemm(
                 // cannot take the second code's sum on its scale): every such format has one.
                 let kq = dp4a_kq_ok(be_.tuning(), dt, m, in_f, out_f, w_off);
                 let kq_lo = kq
-                    && crate::gemm::native_gemm_dp4a_kq_lo_spv(dt).is_some()
-                    && crate::gemm::dp4a_kq_lo_shared_bytes(dt)
+                    && crate::kernels::native_gemm_dp4a_kq_lo_spv(dt).is_some()
+                    && crate::kernels::dp4a_kq_lo_shared_bytes(dt)
                         <= be_.caps().max_shared_memory_bytes as usize;
-                let mmq_lo = crate::gemm::native_gemm_mmq_lo_spv(dt).is_some();
+                let mmq_lo = crate::kernels::native_gemm_mmq_lo_spv(dt).is_some();
                 let lo = be_.tuning().gemm_mmq_lo(dt)
                     && (kq_lo || mmq_lo || !infr_core::tensor::moe_mmq_needs_sact(dt));
                 // The dp4a GEMM's two-code build where it fits, else the wide or 64x64 mmq tile.
@@ -256,10 +256,10 @@ pub(in crate::adapter) fn dp4a_kq_ok(
     out_f: usize,
     w_off: usize,
 ) -> bool {
-    let tile = crate::gemm::DP4A_KQ_TILE;
+    let tile = crate::kernels::DP4A_KQ_TILE;
     t.gemm_dp4a_kq
         && m > t.gemm_dp4a_kq_min_rows
-        && crate::gemm::native_gemm_dp4a_kq_spv(dt).is_some()
+        && crate::kernels::native_gemm_dp4a_kq_spv(dt).is_some()
         && in_f.is_multiple_of(256)
         && w_off.is_multiple_of(256)
         && (in_f / 32).is_multiple_of(tile.k_blocks)
@@ -303,6 +303,6 @@ pub(in crate::adapter) fn mmq_wide_ok(
         && in_f.is_multiple_of(k_align)
         && out_f.is_multiple_of(bn)
         && w_off.is_multiple_of(w_align)
-        && crate::gemm::native_gemm_mmq_wide_spv(dt, t.gemm_mmq_wide, lo).is_some()
-        && crate::gemm::mmq_wide_shared_bytes(dt, t.gemm_mmq_wide, lo) <= max_shared_bytes
+        && crate::kernels::native_gemm_mmq_wide_spv(dt, t.gemm_mmq_wide, lo).is_some()
+        && crate::kernels::mmq_wide_shared_bytes(dt, t.gemm_mmq_wide, lo) <= max_shared_bytes
 }

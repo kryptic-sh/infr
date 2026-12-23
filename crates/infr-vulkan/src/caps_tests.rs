@@ -1266,10 +1266,10 @@ fn a_kernel_choice_is_checked_at_the_width_the_build_pins() {
         workgroup_count_x: 65_535,
         workgroup_subgroups: 16,
     };
-    let spv = crate::gemm::rmsnorm_wide_spv();
+    let spv = crate::kernels::rmsnorm_wide_spv();
     assert!(!limits.admits(spv, Shape::Pinned(32), false));
     assert!(limits.admits(spv, Shape::Pinned(32), true));
-    assert!(limits.admits(crate::gemm::rmsnorm_spv(), Shape::Pinned(32), false));
+    assert!(limits.admits(crate::kernels::rmsnorm_spv(), Shape::Pinned(32), false));
 }
 
 #[test]

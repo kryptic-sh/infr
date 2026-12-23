@@ -480,7 +480,7 @@ fn attention_prefill_flash_gqa_fold_matches_cpu() {
         // The outputs alone cannot show it: where the unfolded build happens to resolve the
         // same split boundaries, the two compute every row in the same order.
         let (got, grids) = crate::recorder::capture_test_grids(|| run(&be, fold_splits as usize));
-        let (fold_name, _) = crate::gemm::attn_flash_own_fold_spv(fold_bm);
+        let (fold_name, _) = crate::kernels::attn_flash_own_fold_spv(fold_bm);
         let fold_wg = (q_len as u32).div_ceil(fold_bm / (nh / nkv) as u32) * nkv as u32;
         let partials: Vec<_> = grids
             .iter()
@@ -2312,7 +2312,7 @@ fn flash_kernel_routes_the_direct_builds_to_their_twins() {
             "`{twin}` is not built"
         );
         // The spv returned is the twin's, not the plain build's.
-        let words = crate::gemm::attn_flash_fresh_acc_spv(name)
+        let words = crate::kernels::attn_flash_fresh_acc_spv(name)
             .expect("a twin")
             .1;
         assert!(!words.is_empty());

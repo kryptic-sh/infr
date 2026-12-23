@@ -32,10 +32,10 @@ impl<'a> Recorder<'a> {
         cap: usize,
     ) {
         let (name, spv) = match (k_q8, v_q8) {
-            (false, false) => ("attn_kv", crate::gemm::attn_kv_spv()),
-            (true, false) => ("attn_kv_kq8", crate::gemm::attn_kv_kq8_spv()),
-            (false, true) => ("attn_kv_vq8", crate::gemm::attn_kv_vq8_spv()),
-            (true, true) => ("attn_kv_q8", crate::gemm::attn_kv_q8_spv()),
+            (false, false) => ("attn_kv", crate::kernels::attn_kv_spv()),
+            (true, false) => ("attn_kv_kq8", crate::kernels::attn_kv_kq8_spv()),
+            (false, true) => ("attn_kv_vq8", crate::kernels::attn_kv_vq8_spv()),
+            (true, true) => ("attn_kv_q8", crate::kernels::attn_kv_q8_spv()),
         };
         let kern = self.be.kernel(name, spv, 4, 36);
         let mut push = [0u8; 36];
@@ -85,7 +85,7 @@ impl<'a> Recorder<'a> {
     ) {
         let kern = self
             .be
-            .kernel("attn_kv_sinks", crate::gemm::attn_kv_sinks_spv(), 5, 36);
+            .kernel("attn_kv_sinks", crate::kernels::attn_kv_sinks_spv(), 5, 36);
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(q_len as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(kv_len as u32).to_ne_bytes());
@@ -138,7 +138,7 @@ impl<'a> Recorder<'a> {
     ) {
         let kern = self
             .be
-            .kernel("attn_kv_bias", crate::gemm::attn_kv_bias_spv(), 5, 36);
+            .kernel("attn_kv_bias", crate::kernels::attn_kv_bias_spv(), 5, 36);
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(q_len as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(kv_len as u32).to_ne_bytes());
@@ -190,7 +190,7 @@ impl<'a> Recorder<'a> {
     ) {
         let kern = self.be.kernel(
             "attn_kv_sinks_bias",
-            crate::gemm::attn_kv_sinks_bias_spv(),
+            crate::kernels::attn_kv_sinks_bias_spv(),
             6,
             36,
         );
@@ -252,12 +252,15 @@ impl<'a> Recorder<'a> {
         comp_ratio: u32,
     ) {
         let (name, spv) = match (sinks.is_some(), comp_bias.is_some()) {
-            (false, false) => ("attn_kv_comp", crate::gemm::attn_kv_comp_spv()),
-            (false, true) => ("attn_kv_comp_bias", crate::gemm::attn_kv_comp_bias_spv()),
-            (true, false) => ("attn_kv_comp_sinks", crate::gemm::attn_kv_comp_sinks_spv()),
+            (false, false) => ("attn_kv_comp", crate::kernels::attn_kv_comp_spv()),
+            (false, true) => ("attn_kv_comp_bias", crate::kernels::attn_kv_comp_bias_spv()),
+            (true, false) => (
+                "attn_kv_comp_sinks",
+                crate::kernels::attn_kv_comp_sinks_spv(),
+            ),
             (true, true) => (
                 "attn_kv_comp_sinks_bias",
-                crate::gemm::attn_kv_comp_sinks_bias_spv(),
+                crate::kernels::attn_kv_comp_sinks_bias_spv(),
             ),
         };
         let mut bufs = vec![Self::vkb(q), Self::vkb(kc), Self::vkb(vc)];
@@ -318,10 +321,10 @@ impl<'a> Recorder<'a> {
         cap: usize,
     ) {
         let (name, spv) = match (k_q8, v_q8) {
-            (false, false) => ("attn_kv_bda", crate::gemm::attn_kv_bda_spv()),
-            (true, false) => ("attn_kv_kq8_bda", crate::gemm::attn_kv_kq8_bda_spv()),
-            (false, true) => ("attn_kv_vq8_bda", crate::gemm::attn_kv_vq8_bda_spv()),
-            (true, true) => ("attn_kv_q8_bda", crate::gemm::attn_kv_q8_bda_spv()),
+            (false, false) => ("attn_kv_bda", crate::kernels::attn_kv_bda_spv()),
+            (true, false) => ("attn_kv_kq8_bda", crate::kernels::attn_kv_kq8_bda_spv()),
+            (false, true) => ("attn_kv_vq8_bda", crate::kernels::attn_kv_vq8_bda_spv()),
+            (true, true) => ("attn_kv_q8_bda", crate::kernels::attn_kv_q8_bda_spv()),
         };
         // n_buf stays 4 (q, K, V, o): slots 1/2 keep the KV binds the -DKV_BDA shader ignores — see
         // the doc above (hazard-tracking only), mirroring the weight side's linear_f16 filler bind.
@@ -371,9 +374,9 @@ impl<'a> Recorder<'a> {
         cap: usize,
     ) {
         let (name, spv) = if q8 {
-            ("attn_kv_dyn_q8", crate::gemm::attn_kv_dyn_q8_spv())
+            ("attn_kv_dyn_q8", crate::kernels::attn_kv_dyn_q8_spv())
         } else {
-            ("attn_kv_dyn", crate::gemm::attn_kv_dyn_spv())
+            ("attn_kv_dyn", crate::kernels::attn_kv_dyn_spv())
         };
         let kern = self.be.kernel(name, spv, 5, 36);
         let mut push = [0u8; 36];
@@ -427,9 +430,12 @@ impl<'a> Recorder<'a> {
         cap: usize,
     ) {
         let (name, spv) = if q8 {
-            ("attn_kv_dyn_q8_bda", crate::gemm::attn_kv_dyn_q8_bda_spv())
+            (
+                "attn_kv_dyn_q8_bda",
+                crate::kernels::attn_kv_dyn_q8_bda_spv(),
+            )
         } else {
-            ("attn_kv_dyn_bda", crate::gemm::attn_kv_dyn_bda_spv())
+            ("attn_kv_dyn_bda", crate::kernels::attn_kv_dyn_bda_spv())
         };
         let kern = self.be.kernel(name, spv, 5, 52);
         let mut push = [0u8; 52];
@@ -475,7 +481,7 @@ impl<'a> Recorder<'a> {
     ) {
         let kern = self
             .be
-            .kernel("attention", crate::gemm::attention_spv(), 4, 16);
+            .kernel("attention", crate::kernels::attention_spv(), 4, 16);
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(t as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());
@@ -513,7 +519,7 @@ impl<'a> Recorder<'a> {
         };
         let k = self
             .be
-            .kernel("attn_temp", crate::gemm::attn_temp_spv(), 2, 24);
+            .kernel("attn_temp", crate::kernels::attn_temp_spv(), 2, 24);
         let mut pc = Vec::with_capacity(24);
         for w in [n as u32, total, pos, floor_scale, scale.to_bits(), offset] {
             pc.extend_from_slice(&w.to_ne_bytes());

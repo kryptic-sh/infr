@@ -432,7 +432,7 @@ fn op_limits_are_refused_by_name() {
         });
         run_zeroed(&be_, &g, &[])
     };
-    let kmax = crate::gemm::SAMPLE_KMAX as u32;
+    let kmax = crate::kernels::SAMPLE_KMAX as u32;
     sample(2).expect("top_k 2 must run");
     sample(kmax).expect("top_k at the bound must run");
     refused(sample(kmax + 1), "Op::Sample top_k");

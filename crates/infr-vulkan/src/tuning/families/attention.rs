@@ -594,8 +594,8 @@ pub(super) const PARAMS: &[Param] = &[
         doc: "lanes that share one key's dot product in the decode split-K pass 1 \
               (attn_decode.comp): the whole pinned subgroup, reduced by a plain subgroupAdd",
         rule: "32 (fixed: attn_decode.comp)",
-        default: |_, _| Value::Uint(u64::from(crate::gemm::ATTN_DECODE_DSW)),
-        get: |_, _| Value::Uint(u64::from(crate::gemm::ATTN_DECODE_DSW)),
+        default: |_, _| Value::Uint(u64::from(crate::kernels::ATTN_DECODE_DSW)),
+        get: |_, _| Value::Uint(u64::from(crate::kernels::ATTN_DECODE_DSW)),
         set: fixed_set,
     },
     Param {
@@ -607,8 +607,8 @@ pub(super) const PARAMS: &[Param] = &[
         doc: "threads per workgroup of the decode split-K pass 1 (attn_decode.comp's \
               local_size_x)",
         rule: "64 (fixed: attn_decode.comp)",
-        default: |_, _| Value::Uint(u64::from(crate::gemm::ATTN_DECODE_WG)),
-        get: |_, _| Value::Uint(u64::from(crate::gemm::ATTN_DECODE_WG)),
+        default: |_, _| Value::Uint(u64::from(crate::kernels::ATTN_DECODE_WG)),
+        get: |_, _| Value::Uint(u64::from(crate::kernels::ATTN_DECODE_WG)),
         set: fixed_set,
     },
     Param {
@@ -695,8 +695,8 @@ pub(super) const PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "subgroup width the MLA subgroup tier pins (mla.comp's MLA_SG_WIDTH)",
         rule: "32 (fixed: mla.comp)",
-        default: |_, _| Value::Uint(u64::from(crate::gemm::MLA_SG_WIDTH)),
-        get: |_, _| Value::Uint(u64::from(crate::gemm::MLA_SG_WIDTH)),
+        default: |_, _| Value::Uint(u64::from(crate::kernels::MLA_SG_WIDTH)),
+        get: |_, _| Value::Uint(u64::from(crate::kernels::MLA_SG_WIDTH)),
         set: fixed_set,
     },
     Param {

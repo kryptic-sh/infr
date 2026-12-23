@@ -95,7 +95,7 @@ fn kq_warp_defaults_off_and_rows_is_two_or_four() {
 /// `exp_int8` through `INFR_TUNE`, and refuses any other spelling.
 #[test]
 fn kq_warp_act_defaults_f32_on_every_device_and_takes_exp_int8_by_override() {
-    use crate::gemm::KqWarpAct::{ExpInt8, F32};
+    use crate::kernels::KqWarpAct::{ExpInt8, F32};
     let mut ran = 0;
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();

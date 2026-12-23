@@ -87,7 +87,7 @@ fn kq_fma_decode_and_verify_share_one_choice() {
 /// invalid `nr` values decline both, and turning the flag off declines both.
 #[test]
 fn kq_warp_decode_and_verify_share_one_choice() {
-    use crate::gemm::KqWarpAct::F32;
+    use crate::kernels::KqWarpAct::F32;
     use infr_core::DType::{Q4K, Q5K, Q6K, Q8_0};
     let max_verify = MROW_BANDS[MROW16_BAND].max_m;
     for nr in [1usize, 2, 3, 4, 8] {
@@ -145,7 +145,7 @@ fn kq_warp_decode_and_verify_share_one_choice() {
 /// then serves decode and verify alike, for both builds of every format and row count.
 #[test]
 fn kq_warp_int8_act_resolves_and_serves_decode_and_verify() {
-    use crate::gemm::KqWarpAct::{ExpInt8, F32};
+    use crate::kernels::KqWarpAct::{ExpInt8, F32};
     use infr_core::DType::{Q4K, Q5K, Q6K};
     let dot = infr_core::backend::Capabilities {
         i8_dot: true,
@@ -244,7 +244,7 @@ fn kq_warp_int8_act_resolves_and_serves_decode_and_verify() {
 /// 64-element `in_f`/`w_off` alignment, and `breaches` combination.
 #[test]
 fn q2_warp_decode_and_verify_share_one_choice() {
-    use crate::gemm::Q2WarpMode;
+    use crate::kernels::Q2WarpMode;
     use infr_core::DType::{Pq2_0, Q2_0, Q4K, Q6K, Q8_0};
     let dot = infr_core::backend::Capabilities {
         i8_dot: true,
@@ -763,7 +763,7 @@ fn integrated_mmv_selection_finds_every_build() {
     let mut fuseq = 0;
     for &dt in &POLICY_DTYPES {
         assert!(
-            crate::gemm::native_mmv_mrow_kernel_name(dt).is_some(),
+            crate::kernels::native_mmv_mrow_kernel_name(dt).is_some(),
             "{dt:?} is listed in POLICY_DTYPES but has no int8 mrow build"
         );
         for m4 in [false, true] {
@@ -799,7 +799,7 @@ fn integrated_mmv_selection_finds_every_build() {
                          differs between an integrated and a discrete device"
                     );
                     for res in [false, true] {
-                        if crate::gemm::native_mmv_mrow_variant_fuseq_spv(dt, false, true, res)
+                        if crate::kernels::native_mmv_mrow_variant_fuseq_spv(dt, false, true, res)
                             .is_some()
                         {
                             assert!(

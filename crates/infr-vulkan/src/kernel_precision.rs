@@ -1174,7 +1174,7 @@ fn kq_fma_gemm_matches_its_emulation() {
     let mut failures = Vec::new();
     let (mut worst, mut worst_rms) = (0.0f64, 0.0f64);
     for case in kq_fma_cases() {
-        let need_shared = crate::gemm::native_gemm_kq_fma_shared_bytes(case.bn);
+        let need_shared = crate::kernels::native_gemm_kq_fma_shared_bytes(case.bn);
         if need_shared > probe.max_shared {
             say!(
                 "SKIPPED {ID} {}: needs {need_shared} B shared, device has {} B",

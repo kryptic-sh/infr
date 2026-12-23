@@ -1338,7 +1338,7 @@ fn every_f16_rounding_kv_read_is_declared() {
     let mut wrong = Vec::new();
     for (_, builders) in KV_F16_INLINE {
         for b in *builders {
-            let call = format!("crate::gemm::{b}(");
+            let call = format!("crate::kernels::{b}(");
             let users: Vec<_> = methods
                 .iter()
                 .filter(|(_, lines)| lines.iter().any(|l| l.contains(&call)))

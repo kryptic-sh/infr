@@ -337,7 +337,7 @@ fn mla_sg_tier_degrades_without_the_pinnable_width() {
     caps.subgroup_min = 32;
     caps.subgroup_max = 64;
     assert!(
-        crate::gemm::mla_sg_tier(&t, &caps),
+        crate::kernels::mla_sg_tier(&t, &caps),
         "a device that can pin 32 must take the subgroup tier"
     );
 
@@ -346,9 +346,9 @@ fn mla_sg_tier_degrades_without_the_pinnable_width() {
         caps.subgroup_min = lo;
         caps.subgroup_max = hi;
         assert!(
-            !crate::gemm::mla_sg_tier(&t, &caps),
+            !crate::kernels::mla_sg_tier(&t, &caps),
             "subgroup range [{lo}, {hi}] excludes {} — must degrade to the scalar builds",
-            crate::gemm::MLA_SG_WIDTH
+            crate::kernels::MLA_SG_WIDTH
         );
     }
 
@@ -360,7 +360,7 @@ fn mla_sg_tier_degrades_without_the_pinnable_width() {
         &[("INFR_TUNE", "mla.sg_enabled=false")],
     );
     assert!(
-        !crate::gemm::mla_sg_tier(&t_off, &caps),
+        !crate::kernels::mla_sg_tier(&t_off, &caps),
         "mla.sg_enabled = false must force the scalar builds"
     );
 
@@ -371,7 +371,7 @@ fn mla_sg_tier_degrades_without_the_pinnable_width() {
     for sg in [false, true] {
         for ff in [false, true] {
             for bias in [false, true] {
-                let (name, spv) = crate::gemm::mla_kernel(sg, ff, bias);
+                let (name, spv) = crate::kernels::mla_kernel(sg, ff, bias);
                 assert_eq!(
                     name.starts_with("mla_sg"),
                     sg,
@@ -929,7 +929,7 @@ fn attn_nc_fa_pv_unroll8_default_and_overrides() {
             );
             for (hd, unroll8) in heads {
                 let pick =
-                    |on| crate::gemm::attn_nc_fa_spv(hd, on, 1, 32).map(|(n, _, bm)| (n, bm));
+                    |on| crate::kernels::attn_nc_fa_spv(hd, on, 1, 32).map(|(n, _, bm)| (n, bm));
                 let (name, bm) = pick(t.attn_nc_fa_pv_unroll8).expect("hd <= 512 has a build");
                 let want_name = if want {
                     unroll8.to_string()
@@ -946,11 +946,11 @@ fn attn_nc_fa_pv_unroll8_default_and_overrides() {
         }
     }
     assert_eq!(
-        crate::gemm::attn_nc_fa_spv(513, true, 1, 32).map(|(n, _, _)| n),
+        crate::kernels::attn_nc_fa_spv(513, true, 1, 32).map(|(n, _, _)| n),
         None
     );
     assert_eq!(
-        crate::gemm::attn_nc_fa_spv(513, false, 1, 32).map(|(n, _, _)| n),
+        crate::kernels::attn_nc_fa_spv(513, false, 1, 32).map(|(n, _, _)| n),
         None
     );
 }

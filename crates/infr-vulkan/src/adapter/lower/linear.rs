@@ -140,11 +140,11 @@ pub(in crate::adapter) fn linear(
         let (rr, yf) = (r(*residual)?, r(*final_dst)?);
         if native_dense_supported(dt) {
             match kq_warp_gemv(be_, graph, dt, 1, in_f, out_f, 0) {
-                Some((KqFma::Decode, crate::gemm::KqWarpAct::F32)) => {
+                Some((KqFma::Decode, crate::kernels::KqWarpAct::F32)) => {
                     rec.linear_kq_warp(dt, w, 0, xb, Some(rr), yf, in_f, out_f);
                     return Ok(());
                 }
-                Some((KqFma::Decode, crate::gemm::KqWarpAct::ExpInt8)) => {
+                Some((KqFma::Decode, crate::kernels::KqWarpAct::ExpInt8)) => {
                     let q8 = quant_q8_pooled(rec, pool, be_, xb, 1, in_f, Q8_TAGS_DECODE, false)?;
                     rec.linear_exp_kq_warp_i8(
                         dt,
@@ -259,7 +259,7 @@ pub(in crate::adapter) fn linear(
                 && be_.caps().i8_dot
                 && in_f % 32 == 0
                 && in_f * out_f >= MMV_MIN_ELEMS
-                && crate::gemm::native_mmv_kernel_name(dt, true).is_some()
+                && crate::kernels::native_mmv_kernel_name(dt, true).is_some()
             {
                 let nblk = in_f / 32;
                 let qa = pooled(pool, be_, "mmv_qa", in_f)?;

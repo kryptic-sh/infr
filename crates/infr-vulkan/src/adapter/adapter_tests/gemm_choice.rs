@@ -11,13 +11,16 @@ fn float_weights_skip_native_tiers() {
     use infr_core::DType::{F16, F32};
     for dt in [F16, F32] {
         assert!(!native_dense_supported(dt), "{dt:?}");
-        assert!(crate::gemm::native_mrow_kernel_name(dt).is_none(), "{dt:?}");
         assert!(
-            crate::gemm::native_mmv_mrow_kernel_name(dt).is_none(),
+            crate::kernels::native_mrow_kernel_name(dt).is_none(),
             "{dt:?}"
         );
         assert!(
-            crate::gemm::native_gemm_warp_cm8_build_spv(dt).is_none(),
+            crate::kernels::native_mmv_mrow_kernel_name(dt).is_none(),
+            "{dt:?}"
+        );
+        assert!(
+            crate::kernels::native_gemm_warp_cm8_build_spv(dt).is_none(),
             "{dt:?}"
         );
         assert!(
@@ -33,7 +36,7 @@ fn float_weights_skip_native_tiers() {
 /// or a grid a 1-D workgroup id cannot reach.
 #[test]
 fn i8cm_kq_choice_picks_by_fill_and_shape() {
-    use crate::gemm::I8cmTile::{L, M};
+    use crate::kernels::I8cmTile::{L, M};
     use infr_core::DType::{
         Iq4Nl, Iq4Xs, Pq2_0, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q6K, Q8_0,
     };
@@ -297,7 +300,7 @@ fn kq_fma_split_plan_fills_the_grid_and_keeps_k_block_aligned() {
 /// kernel (the caller then takes the arms it had before), where recording it would fail.
 #[test]
 fn kq_fma_plan_fits_the_device() {
-    use crate::gemm::native_gemm_kq_fma_shared_bytes as need;
+    use crate::kernels::native_gemm_kq_fma_shared_bytes as need;
     let def = crate::tuning::tests::fixture_tuning("unknown");
     let fill = KqFmaFill::of(&def);
     let spec_min = Recorder::MAX_GROUP_COUNT_X;

@@ -36,7 +36,7 @@ impl<'a> Recorder<'a> {
         );
         let kern = self
             .be
-            .kernel("deltanet", crate::gemm::deltanet_spv(), 9, 28);
+            .kernel("deltanet", crate::kernels::deltanet_spv(), 9, 28);
         let mut push = [0u8; 28];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nv as u32).to_ne_bytes());
@@ -92,7 +92,7 @@ impl<'a> Recorder<'a> {
         debug_assert!(kd <= 128);
         let kern = self.be.kernel(
             "deltanet_strided",
-            crate::gemm::deltanet_strided_spv(),
+            crate::kernels::deltanet_strided_spv(),
             9,
             32,
         );
@@ -159,7 +159,7 @@ impl<'a> Recorder<'a> {
         );
         let kern = self.be.kernel(
             "deltanet_chunked",
-            crate::gemm::deltanet_chunked_spv(),
+            crate::kernels::deltanet_chunked_spv(),
             9,
             28,
         );
@@ -235,9 +235,13 @@ impl<'a> Recorder<'a> {
         let nchunk = rows.div_ceil(32);
         // pass 1: prep — (chunk, k-head) grid. kernel_sg: the D/Dq dot matrices are computed via
         // coopmat (RDNA3 needs requiredSubgroupSize=32 pinned for coopmat correctness).
-        let kp = self
-            .be
-            .kernel_sg("deltanet_prep", crate::gemm::deltanet_prep_spv(), 6, 20, 32);
+        let kp = self.be.kernel_sg(
+            "deltanet_prep",
+            crate::kernels::deltanet_prep_spv(),
+            6,
+            20,
+            32,
+        );
         let mut p1 = [0u8; 20];
         p1[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         p1[4..8].copy_from_slice(&(nk as u32).to_ne_bytes());
@@ -264,7 +268,7 @@ impl<'a> Recorder<'a> {
         // prefix log-decay scan can use subgroupInclusiveAdd.
         let kg = self.be.kernel_sg(
             "deltanet_gates",
-            crate::gemm::deltanet_gates_spv(),
+            crate::kernels::deltanet_gates_spv(),
             6,
             8,
             32,
@@ -288,9 +292,13 @@ impl<'a> Recorder<'a> {
             (nchunk * nv) as u32,
         );
         // pass 3: scan — (value head, column block) grid, sequential over chunks inside
-        let ks = self
-            .be
-            .kernel_sg("deltanet_scan", crate::gemm::deltanet_scan_spv(), 9, 20, 32);
+        let ks = self.be.kernel_sg(
+            "deltanet_scan",
+            crate::kernels::deltanet_scan_spv(),
+            9,
+            20,
+            32,
+        );
         let mut p3 = [0u8; 20];
         p3[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         p3[4..8].copy_from_slice(&(nv as u32).to_ne_bytes());
@@ -364,9 +372,13 @@ impl<'a> Recorder<'a> {
             "deltanet_seq's NCOL={DN_SEQ_NCOL} column blocking needs NCOL | vd, got vd={vd}"
         );
         // pass 1: norm — (token, k-head) grid, 32 lanes each
-        let kn_k = self
-            .be
-            .kernel_sg("deltanet_norm", crate::gemm::deltanet_norm_spv(), 4, 20, 32);
+        let kn_k = self.be.kernel_sg(
+            "deltanet_norm",
+            crate::kernels::deltanet_norm_spv(),
+            4,
+            20,
+            32,
+        );
         let mut p1 = [0u8; 20];
         p1[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         p1[4..8].copy_from_slice(&(nk as u32).to_ne_bytes());
@@ -384,7 +396,7 @@ impl<'a> Recorder<'a> {
         // pass 2: gates — flat rows·nv grid, 256 threads per workgroup
         let kg = self.be.kernel(
             "deltanet_gates_seq",
-            crate::gemm::deltanet_gates_seq_spv(),
+            crate::kernels::deltanet_gates_seq_spv(),
             6,
             8,
         );
@@ -407,9 +419,13 @@ impl<'a> Recorder<'a> {
             (rows * nv).div_ceil(256) as u32,
         );
         // pass 3: seq scan — one 32-lane workgroup per (value head, state column)
-        let ks = self
-            .be
-            .kernel_sg("deltanet_seq", crate::gemm::deltanet_seq_spv(), 7, 20, 32);
+        let ks = self.be.kernel_sg(
+            "deltanet_seq",
+            crate::kernels::deltanet_seq_spv(),
+            7,
+            20,
+            32,
+        );
         let mut p3 = [0u8; 20];
         p3[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         p3[4..8].copy_from_slice(&(nv as u32).to_ne_bytes());
@@ -567,12 +583,13 @@ impl<'a> Recorder<'a> {
         kconv: usize,
     ) {
         let kern = match kind {
-            ConvKind::Silu => self
-                .be
-                .kernel("conv1d_silu", crate::gemm::conv1d_silu_spv(), 4, 20),
+            ConvKind::Silu => {
+                self.be
+                    .kernel("conv1d_silu", crate::kernels::conv1d_silu_spv(), 4, 20)
+            }
             ConvKind::Short => self
                 .be
-                .kernel("shortconv", crate::gemm::shortconv_spv(), 4, 20),
+                .kernel("shortconv", crate::kernels::shortconv_spv(), 4, 20),
         };
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -636,13 +653,15 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
         let k1 = match kind {
-            ConvKind::Silu => {
-                self.be
-                    .kernel("conv1d_silu_par", crate::gemm::conv1d_silu_par_spv(), 4, 20)
-            }
+            ConvKind::Silu => self.be.kernel(
+                "conv1d_silu_par",
+                crate::kernels::conv1d_silu_par_spv(),
+                4,
+                20,
+            ),
             ConvKind::Short => {
                 self.be
-                    .kernel("shortconv_par", crate::gemm::shortconv_par_spv(), 4, 20)
+                    .kernel("shortconv_par", crate::kernels::shortconv_par_spv(), 4, 20)
             }
         };
         self.neutral();
@@ -665,12 +684,14 @@ impl<'a> Recorder<'a> {
         let k2 = match kind {
             ConvKind::Silu => {
                 self.be
-                    .kernel("conv1d_shift", crate::gemm::conv1d_shift_spv(), 2, 12)
+                    .kernel("conv1d_shift", crate::kernels::conv1d_shift_spv(), 2, 12)
             }
-            ConvKind::Short => {
-                self.be
-                    .kernel("shortconv_shift", crate::gemm::shortconv_shift_spv(), 2, 12)
-            }
+            ConvKind::Short => self.be.kernel(
+                "shortconv_shift",
+                crate::kernels::shortconv_shift_spv(),
+                2,
+                12,
+            ),
         };
         self.neutral();
         self.dispatch_wide(

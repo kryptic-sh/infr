@@ -38,7 +38,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self
             .be
-            .kernel("store_f16", crate::gemm::store_f16_spv(), 2, 16);
+            .kernel("store_f16", crate::kernels::store_f16_spv(), 2, 16);
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(off as u32).to_ne_bytes());
@@ -68,7 +68,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self
             .be
-            .kernel("store_f16_bda", crate::gemm::store_f16_bda_spv(), 2, 24);
+            .kernel("store_f16_bda", crate::kernels::store_f16_bda_spv(), 2, 24);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(off as u32).to_ne_bytes());
@@ -99,7 +99,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self.be.kernel(
             "store_f16_dyn_bda",
-            crate::gemm::store_f16_dyn_bda_spv(),
+            crate::kernels::store_f16_dyn_bda_spv(),
             3,
             24,
         );
@@ -140,9 +140,9 @@ impl<'a> Recorder<'a> {
             .device_addr()
             .expect("store_q8: KV cache dst must have a device address (BufferUsage::KvCache)");
         let (name, spv) = if src_f16 {
-            ("store_q8_f16", crate::gemm::store_q8_f16_spv())
+            ("store_q8_f16", crate::kernels::store_q8_f16_spv())
         } else {
-            ("store_q8", crate::gemm::store_q8_spv())
+            ("store_q8", crate::kernels::store_q8_spv())
         };
         // Pinned like `quant_q8`: the block scale is one `subgroupMax` over the 32-lane workgroup.
         let k = self.be.kernel_sg(name, spv, 2, 24, 32);
@@ -181,9 +181,9 @@ impl<'a> Recorder<'a> {
             .device_addr()
             .expect("store_q8_dyn: KV cache dst must have a device address (BufferUsage::KvCache)");
         let (name, spv) = if src_f16 {
-            ("store_q8_f16_dyn", crate::gemm::store_q8_f16_dyn_spv())
+            ("store_q8_f16_dyn", crate::kernels::store_q8_f16_dyn_spv())
         } else {
-            ("store_q8_dyn", crate::gemm::store_q8_dyn_spv())
+            ("store_q8_dyn", crate::kernels::store_q8_dyn_spv())
         };
         let k = self.be.kernel_sg(name, spv, 3, 24, 32);
         let mut push = [0u8; 24];
@@ -212,9 +212,12 @@ impl<'a> Recorder<'a> {
         let src_addr = src.device_addr().expect(
             "dequant_q8_f16: KV cache src must have a device address (BufferUsage::KvCache)",
         );
-        let k = self
-            .be
-            .kernel("dequant_q8_f16", crate::gemm::dequant_q8_f16_spv(), 2, 16);
+        let k = self.be.kernel(
+            "dequant_q8_f16",
+            crate::kernels::dequant_q8_f16_spv(),
+            2,
+            16,
+        );
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(cap as u32).to_ne_bytes());
@@ -246,7 +249,7 @@ impl<'a> Recorder<'a> {
         let dst_addr = dst
             .device_addr()
             .expect("quant_kv: KV cache dst must have a device address (BufferUsage::KvCache)");
-        let (name, spv) = crate::gemm::quant_kv_kernel(dt, src_f16);
+        let (name, spv) = crate::kernels::quant_kv_kernel(dt, src_f16);
         let k = self.be.kernel(name, spv, 2, 16);
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
@@ -274,7 +277,7 @@ impl<'a> Recorder<'a> {
         off: usize,
         src_f16: bool,
     ) {
-        let (name, spv) = crate::gemm::quant_turbo_kernel(dt, src_f16);
+        let (name, spv) = crate::kernels::quant_turbo_kernel(dt, src_f16);
         let k = self.be.kernel(name, spv, 2, 8);
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
@@ -298,7 +301,7 @@ impl<'a> Recorder<'a> {
         dst: &dyn Buffer,
         n: usize,
     ) {
-        let (name, spv) = crate::gemm::dequant_turbo_kernel(dt);
+        let (name, spv) = crate::kernels::dequant_turbo_kernel(dt);
         let k = self.be.kernel(name, spv, 2, 4);
         let mut push = [0u8; 4];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
@@ -328,7 +331,7 @@ impl<'a> Recorder<'a> {
         let dst_addr = dst.device_addr().expect(
             "store_kv_dense: KV cache dst must have a device address (BufferUsage::KvCache)",
         );
-        let (name, spv) = crate::gemm::store_kv_dense_kernel(dst_dt, src_f16);
+        let (name, spv) = crate::kernels::store_kv_dense_kernel(dst_dt, src_f16);
         let k = self.be.kernel(name, spv, 2, 16);
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
@@ -359,7 +362,7 @@ impl<'a> Recorder<'a> {
         let src_addr = src.device_addr().expect(
             "dequant_kv_f16: KV cache src must have a device address (BufferUsage::KvCache)",
         );
-        let (name, spv) = crate::gemm::dequant_kv_kernel(dt);
+        let (name, spv) = crate::kernels::dequant_kv_kernel(dt);
         let k = self.be.kernel(name, spv, 2, 12);
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
@@ -388,7 +391,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self
             .be
-            .kernel("store_f16_dyn", crate::gemm::store_f16_dyn_spv(), 3, 16);
+            .kernel("store_f16_dyn", crate::kernels::store_f16_dyn_spv(), 3, 16);
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         // [4..8] off: unused (computed as (pos % cap)*n from params). [8..12] src_off: 0.

@@ -67,8 +67,8 @@ impl<'a> Recorder<'a> {
         if rows == 1
             && self.tuning().gemv_kq_fma
             && dtype == infr_core::DType::Bf16
-            && crate::gemm::bf16_gemv_variant(self.be.caps(), self.tuning())
-                == crate::gemm::Bf16GemvVariant::Default
+            && crate::kernels::bf16_gemv_variant(self.be.caps(), self.tuning())
+                == crate::kernels::Bf16GemvVariant::Default
             && w_base.is_multiple_of(2)
             && out_f <= Self::MAX_GROUP_COUNT_X as usize
         {
@@ -80,19 +80,19 @@ impl<'a> Recorder<'a> {
         // branch reachable here has a streamed kernel to route to.
         if rows == 1 {
             if let Some(nr) = native_sg_choice(dtype, in_f, out_f, self.tuning()) {
-                if crate::gemm::native_sg_streamed_build_spv(dtype, false).is_some() {
+                if crate::kernels::native_sg_streamed_build_spv(dtype, false).is_some() {
                     self.linear_native_sg_at(dtype, arena_addr, w_base, x, y, in_f, out_f, nr);
                     return;
                 }
             }
             if let Some(v) = &self.tuning().gemv_variant {
-                if crate::gemm::native_rm_v2_streamed_build_spv(v, dtype, false).is_some() {
+                if crate::kernels::native_rm_v2_streamed_build_spv(v, dtype, false).is_some() {
                     self.linear_native_rm_v2_at(v, dtype, arena_addr, w_base, x, y, in_f, out_f);
                     return;
                 }
             }
             if let Some(rm) = native_rm_choice(dtype, out_f, self.tuning()) {
-                if crate::gemm::native_rm_streamed_build_spv(dtype, false, rm).is_some() {
+                if crate::kernels::native_rm_streamed_build_spv(dtype, false, rm).is_some() {
                     self.linear_native_rm_at(dtype, arena_addr, w_base, x, y, in_f, out_f, rm);
                     return;
                 }
@@ -199,20 +199,20 @@ impl<'a> Recorder<'a> {
         if dtype == infr_core::DType::F16 {
             let per_wg = self.tuning().gemv_f16_rows;
             let (name, spv) = if mrow {
-                crate::gemm::native_mrow_f16_spv(per_wg)
+                crate::kernels::native_mrow_f16_spv(per_wg)
             } else {
-                crate::gemm::native_f16_build_spv(per_wg, res)
+                crate::kernels::native_f16_build_spv(per_wg, res)
             };
             return (name, spv, om::F32_LINEAR, per_wg);
         }
         if dtype == infr_core::DType::Bf16 {
-            let v = crate::gemm::bf16_gemv_variant(self.be.caps(), self.tuning());
+            let v = crate::kernels::bf16_gemv_variant(self.be.caps(), self.tuning());
             let (name, spv) = if mrow {
-                crate::gemm::native_mrow_bf16_spv(v)
+                crate::kernels::native_mrow_bf16_spv(v)
             } else {
-                crate::gemm::native_bf16_build_spv(v, res)
+                crate::kernels::native_bf16_build_spv(v, res)
             };
-            let math = if v == crate::gemm::Bf16GemvVariant::Bf16Dot {
+            let math = if v == crate::kernels::Bf16GemvVariant::Bf16Dot {
                 om::bf16_operand(infr_core::DType::Bf16)
             } else {
                 om::F32_LINEAR
@@ -220,9 +220,9 @@ impl<'a> Recorder<'a> {
             return (name, spv, math, 1);
         }
         let (name, spv) = if mrow {
-            crate::gemm::native_mrow_spv(dtype).expect("native mrow streamed spv")
+            crate::kernels::native_mrow_spv(dtype).expect("native mrow streamed spv")
         } else {
-            crate::gemm::native_streamed_build_spv(dtype, res).expect("native streamed GEMV spv")
+            crate::kernels::native_streamed_build_spv(dtype, res).expect("native streamed GEMV spv")
         };
         (name, spv, om::F32_LINEAR, 1)
     }
@@ -232,7 +232,8 @@ impl<'a> Recorder<'a> {
     /// spec-decode verify / short-suffix-prefill shape, where the single-M-tile coopmat GEMM
     /// underfills the GPU (measured 51-182 GB/s effective vs the GEMV's 292-651 on a 7900 XTX)
     /// and the plain GEMV re-streams the weight per row. Same push layout as the GEMV; `w_off`
-    /// (fused-QKV slices) rides `w_base`. Caller gates on `crate::gemm::native_mrow_kernel_name`.
+    /// (fused-QKV slices) rides `w_base`. Caller gates on
+    /// `crate::kernels::native_mrow_kernel_name`.
     #[allow(clippy::too_many_arguments)]
     pub fn linear_native_mrow(
         &self,
@@ -253,7 +254,7 @@ impl<'a> Recorder<'a> {
     }
 
     /// `-DSTREAMED` twin of [`Self::linear_native_mrow`] (slice A1 build-variant: see
-    /// `crate::gemm::native_mrow_spv`). Same arena-by-address convention as
+    /// `crate::kernels::native_mrow_spv`). Same arena-by-address convention as
     /// [`Self::linear_native_at`] — binding 0 (the resident build's weight SSBO) takes a
     /// small FILLER (`x`) since the arena is never bound as a descriptor. The adapter's
     /// `quant_linear` dispatches it for resident and streamed weights alike.
@@ -294,9 +295,9 @@ impl<'a> Recorder<'a> {
     }
 
     /// `-DSTREAMED` twin of the reassociation-tolerant subgroup+NUM_ROWS decode GEMV
-    /// (`native_gemv_sg.comp`, slice A1 build-variant: see `crate::gemm::native_sg_streamed_build_spv`).
-    /// `m=1` decode only (matches the resident SG route's own gate); `nr` ∈ {2,4,8}. Dispatched
-    /// through [`Self::linear_native_routed_at`].
+    /// (`native_gemv_sg.comp`, slice A1 build-variant: see
+    /// `crate::kernels::native_sg_streamed_build_spv`). `m=1` decode only (matches the resident SG
+    /// route's own gate); `nr` ∈ {2,4,8}. Dispatched through [`Self::linear_native_routed_at`].
     #[allow(clippy::too_many_arguments)]
     pub fn linear_native_sg_at(
         &self,
@@ -311,7 +312,7 @@ impl<'a> Recorder<'a> {
     ) {
         assert_native_k("linear_native_sg_at", in_f);
         self.label_gemv("gemv_sg_streamed", 1, in_f, out_f);
-        let (name, spv) = crate::gemm::native_sg_streamed_build_spv(dtype, false)
+        let (name, spv) = crate::kernels::native_sg_streamed_build_spv(dtype, false)
             .expect("native sg streamed spv");
         let k = self
             .be
@@ -352,8 +353,8 @@ impl<'a> Recorder<'a> {
     }
 
     /// `-DSTREAMED` twin of the multi-output-row decode GEMV (`native_gemv_rm.comp`, slice A1
-    /// build-variant: see `crate::gemm::native_rm_streamed_build_spv`). `m=1` decode only (matches
-    /// the resident RM route's own gate); `rm` ∈ {2,4}. Dispatched through
+    /// build-variant: see `crate::kernels::native_rm_streamed_build_spv`). `m=1` decode only
+    /// (matches the resident RM route's own gate); `rm` ∈ {2,4}. Dispatched through
     /// [`Self::linear_native_routed_at`].
     #[allow(clippy::too_many_arguments)]
     pub fn linear_native_rm_at(
@@ -369,7 +370,7 @@ impl<'a> Recorder<'a> {
     ) {
         assert_native_k("linear_native_rm_at", in_f);
         self.label_gemv("gemv_rm_streamed", 1, in_f, out_f);
-        let (name, spv) = crate::gemm::native_rm_streamed_build_spv(dtype, false, rm)
+        let (name, spv) = crate::kernels::native_rm_streamed_build_spv(dtype, false, rm)
             .expect("native rm streamed spv");
         let k = self.be.kernel(name, spv, 3, 24);
         let mut push = [0u8; 24];
@@ -408,9 +409,9 @@ impl<'a> Recorder<'a> {
     }
 
     /// `-DSTREAMED` twin of an experimental RM kernel variant (`native_gemv_rm_v2.comp`, slice A1
-    /// build-variant: see `crate::gemm::native_rm_v2_streamed_build_spv`). `m=1` decode only, `RM=2`
-    /// fixed (all current variant builds). Dispatched through [`Self::linear_native_routed_at`]
-    /// when a GEMV variant is configured.
+    /// build-variant: see `crate::kernels::native_rm_v2_streamed_build_spv`). `m=1` decode only,
+    /// `RM=2` fixed (all current variant builds). Dispatched through
+    /// [`Self::linear_native_routed_at`] when a GEMV variant is configured.
     #[allow(clippy::too_many_arguments)]
     pub fn linear_native_rm_v2_at(
         &self,
@@ -425,7 +426,7 @@ impl<'a> Recorder<'a> {
     ) {
         assert_native_k("linear_native_rm_v2_at", in_f);
         self.label_gemv("gemv_rm_v2_streamed", 1, in_f, out_f);
-        let (name, spv) = crate::gemm::native_rm_v2_streamed_build_spv(variant, dtype, false)
+        let (name, spv) = crate::kernels::native_rm_v2_streamed_build_spv(variant, dtype, false)
             .expect("native rm_v2 streamed spv");
         let k = self.be.kernel(name, spv, 3, 24);
         let mut push = [0u8; 24];
@@ -521,7 +522,8 @@ impl<'a> Recorder<'a> {
         // Reassociation-tolerant subgroup route — precedence over RM, mirrors linear_add_native.
         if rows == 1 {
             if let Some(nr) = native_sg_choice(dtype, in_f, out_f, self.tuning()) {
-                if let Some((name, spv)) = crate::gemm::native_sg_streamed_build_spv(dtype, true) {
+                if let Some((name, spv)) = crate::kernels::native_sg_streamed_build_spv(dtype, true)
+                {
                     let k = self
                         .be
                         .kernel_params(name, spv, 4, 24, self.gemv_sg_params(nr));
@@ -535,7 +537,7 @@ impl<'a> Recorder<'a> {
         if rows == 1 {
             if let Some(v) = &self.tuning().gemv_variant {
                 if let Some((name, spv)) =
-                    crate::gemm::native_rm_v2_streamed_build_spv(v, dtype, true)
+                    crate::kernels::native_rm_v2_streamed_build_spv(v, dtype, true)
                 {
                     let rm: u32 = 2;
                     let k = self.be.kernel(name, spv, 4, 24);
@@ -546,7 +548,7 @@ impl<'a> Recorder<'a> {
             }
             if let Some(rm) = native_rm_choice(dtype, out_f, self.tuning()) {
                 if let Some((name, spv)) =
-                    crate::gemm::native_rm_streamed_build_spv(dtype, true, rm)
+                    crate::kernels::native_rm_streamed_build_spv(dtype, true, rm)
                 {
                     let k = self.be.kernel(name, spv, 4, 24);
                     self.math(om::F32_LINEAR);
@@ -641,7 +643,7 @@ impl<'a> Recorder<'a> {
     }
 
     /// `-DSTREAMED` twin of [`Self::linear_native_id`] (slice A4 build-variant: see
-    /// `crate::gemm::native_id_build_spv`). The stacked expert tensor lives at
+    /// `crate::kernels::native_id_build_spv`). The stacked expert tensor lives at
     /// `arena_addr` in a resident BDA arena; `stride_bytes` is the per-expert BYTE stride the
     /// shader applies on the 64-bit pointer (`w_addr = arena + u64(ids[slot]) * u64(stride_bytes)`)
     /// — the u32 element-space `ids*stride` multiply this replaces wraps past 2^32 elements.
@@ -663,7 +665,8 @@ impl<'a> Recorder<'a> {
     ) {
         assert_native_k("linear_native_id_at", in_f);
         self.label_gemv("gemv_id_streamed", rows, in_f, out_f);
-        let (name, spv) = crate::gemm::native_id_build_spv(dtype).expect("native id streamed spv");
+        let (name, spv) =
+            crate::kernels::native_id_build_spv(dtype).expect("native id streamed spv");
         let k = self.be.kernel(name, spv, 4, 28);
         let mut push = [0u8; 28];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -684,7 +687,7 @@ impl<'a> Recorder<'a> {
     }
 
     /// `-DSTREAMED` twin of [`Self::linear_native_id_multi`] (slice A4 build-variant: see
-    /// `crate::gemm::native_idm_build_spv`). Same BYTE-stride-on-the-pointer convention
+    /// `crate::kernels::native_idm_build_spv`). Same BYTE-stride-on-the-pointer convention
     /// as [`Self::linear_native_id_at`]. Mirrors the resident dispatcher's SG routing (m=1
     /// decode, Q6_K/Q5_K/IQ3_S projection band) so a parity test comparing the two at the same
     /// shape lands on the same kernel. [`Self::linear_native_id_multi`] forks here when its weight
@@ -717,7 +720,7 @@ impl<'a> Recorder<'a> {
         let bufs = [Self::vkb(x), Self::vkb(x), Self::vkb(ids), Self::vkb(y)];
         // `moe.coopvec`: an F16 expert bank on a VK_NV_cooperative_vector device takes the coopvec
         // build (same push constants and bindings), one invocation per 16 output rows.
-        if crate::gemm::moe_f16_coopvec_ok(
+        if crate::kernels::moe_f16_coopvec_ok(
             self.be.caps(),
             self.tuning(),
             dtype,
@@ -726,10 +729,10 @@ impl<'a> Recorder<'a> {
             arena_addr,
             stride_bytes,
         ) {
-            let (name, spv) = crate::gemm::native_idm_f16_coopvec_spv();
+            let (name, spv) = crate::kernels::native_idm_f16_coopvec_spv();
             self.label_gemv(name, rows, in_f, out_f);
             let k = self.be.kernel(name, spv, 4, 32);
-            let groups = crate::gemm::idm_f16_coopvec_groups(rows, n_used, out_f);
+            let groups = crate::kernels::idm_f16_coopvec_groups(rows, n_used, out_f);
             self.math(om::f16_operand(infr_core::DType::F16));
             self.dispatch_wide(k, &bufs, 1, &push, groups);
             return;
@@ -737,7 +740,7 @@ impl<'a> Recorder<'a> {
         if rows == 1 {
             if let Some(nr) = native_id_sg_choice(dtype, in_f, out_f, self.tuning()) {
                 if let Some((name, spv)) =
-                    crate::gemm::native_idm_sg_build_spv(dtype, nr, self.sg16())
+                    crate::kernels::native_idm_sg_build_spv(dtype, nr, self.sg16())
                 {
                     let k = self.be.kernel_sg(name, spv, 4, 32, self.sgp());
                     let groups = (n_used * out_f.div_ceil(nr as usize)) as u32;
@@ -748,7 +751,7 @@ impl<'a> Recorder<'a> {
             }
         }
         let (name, spv) =
-            crate::gemm::native_idm_build_spv(dtype).expect("native idm streamed spv");
+            crate::kernels::native_idm_build_spv(dtype).expect("native idm streamed spv");
         let k = self.be.kernel(name, spv, 4, 32);
         self.math(om::F32_LINEAR);
         self.dispatch_wide(k, &bufs, 1, &push, (rows * n_used * out_f) as u32);
@@ -784,7 +787,7 @@ impl<'a> Recorder<'a> {
         self.label_gemv("gemv_id_paged", rows, in_f, out_f);
         let name =
             crate::linear::native_id_paged_kernel_name(dtype).expect("native id paged kernel");
-        let spv = crate::gemm::native_id_paged_build_spv(dtype).expect("native id paged spv");
+        let spv = crate::kernels::native_id_paged_build_spv(dtype).expect("native id paged spv");
         let k = self.be.kernel(name, spv, 5, 32);
         let mut push = [0u8; 32];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -864,7 +867,7 @@ impl<'a> Recorder<'a> {
         ];
         let name =
             crate::linear::native_idm_paged_kernel_name(dtype).expect("native idm paged kernel");
-        let spv = crate::gemm::native_idm_paged_build_spv(dtype).expect("native idm paged spv");
+        let spv = crate::kernels::native_idm_paged_build_spv(dtype).expect("native idm paged spv");
         let k = self.be.kernel(name, spv, 5, 36);
         self.math(om::F32_LINEAR);
         self.dispatch_wide(k, &bufs, 1, &push, (rows * n_used * out_f) as u32);

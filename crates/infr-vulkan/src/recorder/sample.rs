@@ -24,8 +24,8 @@ impl<'a> Recorder<'a> {
         // 256-workgroup two-stage shape.
         let k1 = self
             .be
-            .kernel("argmax_part", crate::gemm::argmax_part_spv(), 2, 8);
-        let k2 = self.be.kernel("argmax", crate::gemm::argmax_spv(), 2, 8);
+            .kernel("argmax_part", crate::kernels::argmax_part_spv(), 2, 8);
+        let k2 = self.be.kernel("argmax", crate::kernels::argmax_spv(), 2, 8);
         for row in 0..rows {
             let mut p1 = [0u8; 8];
             p1[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
@@ -58,13 +58,13 @@ impl<'a> Recorder<'a> {
     ) {
         let k1 = self.be.kernel(
             "argmax_prob_part",
-            crate::gemm::argmax_prob_part_spv(),
+            crate::kernels::argmax_prob_part_spv(),
             2,
             4,
         );
         let k2 = self
             .be
-            .kernel("argmax_prob", crate::gemm::argmax_prob_spv(), 3, 4);
+            .kernel("argmax_prob", crate::kernels::argmax_prob_spv(), 3, 4);
         let p1 = (n as u32).to_ne_bytes();
         self.neutral();
         self.dispatch(k1, &[Self::vkb(logits), Self::vkb(part)], 1, &p1, 256);
@@ -90,7 +90,7 @@ impl<'a> Recorder<'a> {
     /// Recorded LAST in the decode replay (after Argmax/Sample wrote `id`) — the host reads the
     /// whole chunk's ids from the ring after ONE n-replay submission.
     pub fn id_log(&self, params: &dyn Buffer, id: &dyn Buffer, ring: &dyn Buffer) {
-        let k = self.be.kernel("id_log", crate::gemm::id_log_spv(), 3, 0);
+        let k = self.be.kernel("id_log", crate::kernels::id_log_spv(), 3, 0);
         self.neutral();
         self.dispatch(
             k,
@@ -106,7 +106,7 @@ impl<'a> Recorder<'a> {
     pub fn params_advance(&self, params: &dyn Buffer) {
         let k = self
             .be
-            .kernel("params_advance", crate::gemm::params_advance_spv(), 1, 0);
+            .kernel("params_advance", crate::kernels::params_advance_spv(), 1, 0);
         self.neutral();
         self.dispatch(k, &[Self::vkb(params)], 1, &[], 1);
     }
@@ -135,7 +135,7 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&top_p.to_ne_bytes());
         let k1 = self.be.kernel(
             "sample_topk_part",
-            crate::gemm::sample_topk_part_spv(),
+            crate::kernels::sample_topk_part_spv(),
             2,
             16,
         );
@@ -146,7 +146,7 @@ impl<'a> Recorder<'a> {
         push2[4..16].copy_from_slice(&push[4..16]);
         let k2 = self
             .be
-            .kernel("sample_topk", crate::gemm::sample_topk_spv(), 3, 16);
+            .kernel("sample_topk", crate::kernels::sample_topk_spv(), 3, 16);
         self.neutral();
         self.dispatch(
             k2,
@@ -184,7 +184,7 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&top_p.to_ne_bytes());
         let k1 = self.be.kernel(
             "sample_topk_part",
-            crate::gemm::sample_topk_part_spv(),
+            crate::kernels::sample_topk_part_spv(),
             2,
             16,
         );
@@ -198,7 +198,7 @@ impl<'a> Recorder<'a> {
         // treats the trailing `n_out` bound buffers as writes).
         let k2 = self.be.kernel(
             "sample_topk_chain",
-            crate::gemm::sample_topk_chain_spv(),
+            crate::kernels::sample_topk_chain_spv(),
             4,
             16,
         );
@@ -232,7 +232,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self
             .be
-            .kernel("moe_sample", crate::gemm::moe_sample_spv(), 2, 20);
+            .kernel("moe_sample", crate::kernels::moe_sample_spv(), 2, 20);
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(top_k as u32).to_ne_bytes());
@@ -262,7 +262,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self
             .be
-            .kernel_sg("dg_eb_sample", crate::gemm::dg_eb_sample_spv(), 5, 8, 32);
+            .kernel_sg("dg_eb_sample", crate::kernels::dg_eb_sample_spv(), 5, 8, 32);
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(dim as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&temp_inv.to_ne_bytes());

@@ -43,7 +43,7 @@ fn mrow_arm_from(
         && m >= min_m
         && in_f * out_f >= t.tuning.mmv_mrow_min_elems
         && out_f < t.tuning.mmv_mrow_max_out_f
-        && crate::gemm::native_mmv_mrow_kernel_name(dt).is_some()
+        && crate::kernels::native_mmv_mrow_kernel_name(dt).is_some()
         && mrow_int8_dtype_ok(t.tuning, dt, graph.mtp_verify)
         && !(graph.mtp_verify && t.tuning.mmv_mw_moe_float && graph.has_routed_experts())
         && t.vk.mmv
@@ -61,11 +61,11 @@ fn mrow_arm_from(
     let in_band = |b: usize| mrow_tier == infr_core::tier::LinearTier::MultiRow { band: b };
     let mrow16 = in_band(MROW16_BAND)
         && mmv_gate
-        && crate::gemm::native_mmv_mrow_m16_kernel_name(dt).is_some()
+        && crate::kernels::native_mmv_mrow_m16_kernel_name(dt).is_some()
         && t.vk.mrow16;
     if (in_band(MROW_BAND) || mrow16)
         && in_f.is_multiple_of(32)
-        && crate::gemm::native_mrow_kernel_name(dt).is_some()
+        && crate::kernels::native_mrow_kernel_name(dt).is_some()
         && t.vk.mrow
         && !crate::recorder::bda_weight_breaches(dt, in_f, out_f, t.vk)
     {

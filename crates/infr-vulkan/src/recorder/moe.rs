@@ -72,7 +72,7 @@ impl<'a> Recorder<'a> {
         }
         let k = self
             .be
-            .kernel("moe_topk", crate::gemm::moe_topk_spv(), 5, 36);
+            .kernel("moe_topk", crate::kernels::moe_topk_spv(), 5, 36);
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(n_expert as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n_used as u32).to_ne_bytes());
@@ -116,7 +116,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self.be.kernel(
             "moe_ep_band_remap",
-            crate::gemm::moe_ep_band_remap_spv(),
+            crate::kernels::moe_ep_band_remap_spv(),
             2,
             12,
         );
@@ -144,7 +144,7 @@ impl<'a> Recorder<'a> {
     pub fn moe_weight_scale(&self, y: &dyn Buffer, w: &dyn Buffer, n_rows: usize, width: usize) {
         let k = self.be.kernel(
             "moe_weight_scale",
-            crate::gemm::moe_weight_scale_spv(),
+            crate::kernels::moe_weight_scale_spv(),
             2,
             8,
         );
@@ -168,7 +168,7 @@ impl<'a> Recorder<'a> {
     pub fn moe_bucket_count(&self, tok_ids: &dyn Buffer, counts: &dyn Buffer, n_pairs: usize) {
         let k = self.be.kernel(
             "moe_bucket_count",
-            crate::gemm::moe_bucket_count_spv(),
+            crate::kernels::moe_bucket_count_spv(),
             2,
             4,
         );
@@ -186,9 +186,12 @@ impl<'a> Recorder<'a> {
     /// counters are zeroed separately (`rec.zero`) so the clear overlaps the count/scan instead of
     /// riding this 1-lane serial pass.
     pub fn moe_bucket_scan(&self, counts: &dyn Buffer, offsets: &dyn Buffer, n_expert: usize) {
-        let k = self
-            .be
-            .kernel("moe_bucket_scan", crate::gemm::moe_bucket_scan_spv(), 2, 4);
+        let k = self.be.kernel(
+            "moe_bucket_scan",
+            crate::kernels::moe_bucket_scan_spv(),
+            2,
+            4,
+        );
         self.neutral();
         self.dispatch(
             k,
@@ -223,9 +226,12 @@ impl<'a> Recorder<'a> {
         let (name, spv): (_, _) = match dscale {
             Some(_) => (
                 "moe_bucket_scatter_scaled",
-                crate::gemm::moe_bucket_scatter_scaled_spv(),
+                crate::kernels::moe_bucket_scatter_scaled_spv(),
             ),
-            None => ("moe_bucket_scatter", crate::gemm::moe_bucket_scatter_spv()),
+            None => (
+                "moe_bucket_scatter",
+                crate::kernels::moe_bucket_scatter_spv(),
+            ),
         };
         let nb = if dscale.is_some() { 8 } else { 7 };
         let k = self.be.kernel(name, spv, nb, 8);
@@ -281,8 +287,11 @@ impl<'a> Recorder<'a> {
         k_dim: usize,
     ) {
         let (name, spv) = match hres {
-            None => ("quant_q8_gather", crate::gemm::quant_q8_gather_spv()),
-            Some(_) => ("quant_q8_gather_hi", crate::gemm::quant_q8_gather_hi_spv()),
+            None => ("quant_q8_gather", crate::kernels::quant_q8_gather_spv()),
+            Some(_) => (
+                "quant_q8_gather_hi",
+                crate::kernels::quant_q8_gather_hi_spv(),
+            ),
         };
         // `hres` last when given; the plain build binds the first five (no allocation per call).
         let all = [
@@ -369,7 +378,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self.be.kernel(
             "moe_scatter_reduce",
-            crate::gemm::moe_scatter_reduce_spv(),
+            crate::kernels::moe_scatter_reduce_spv(),
             4,
             16,
         );
@@ -411,9 +420,12 @@ impl<'a> Recorder<'a> {
         rows: usize,
         prescaled: bool,
     ) {
-        let k = self
-            .be
-            .kernel("moe_accumulate", crate::gemm::moe_accumulate_spv(), 3, 12);
+        let k = self.be.kernel(
+            "moe_accumulate",
+            crate::kernels::moe_accumulate_spv(),
+            3,
+            12,
+        );
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(ne as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n_used as u32).to_ne_bytes());
@@ -442,7 +454,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self
             .be
-            .kernel("add_scaled_id", crate::gemm::add_scaled_id_spv(), 3, 8);
+            .kernel("add_scaled_id", crate::kernels::add_scaled_id_spv(), 3, 8);
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(slot as u32).to_ne_bytes());
@@ -473,7 +485,7 @@ impl<'a> Recorder<'a> {
         let total = (rows * n) as u32;
         let k = self.be.kernel(
             "moe_shared_expert_add",
-            crate::gemm::moe_shared_expert_add_spv(),
+            crate::kernels::moe_shared_expert_add_spv(),
             4,
             8,
         );
@@ -514,7 +526,7 @@ impl<'a> Recorder<'a> {
     ) {
         let k = self.be.kernel(
             "moe_accumulate_scaled",
-            crate::gemm::moe_accumulate_scaled_spv(),
+            crate::kernels::moe_accumulate_scaled_spv(),
             5,
             8,
         );

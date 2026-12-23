@@ -345,15 +345,15 @@ fn every_fresh_acc_twin_builds() {
         .filter(|s| s.ends_with("_fa"))
         .collect();
     assert!(!built.is_empty(), "no `_fa` stem is built");
-    assert_eq!(crate::gemm::FRESH_ACC_STEMS, built.as_slice());
-    for &stem in crate::gemm::FRESH_ACC_STEMS {
+    assert_eq!(crate::kernels::FRESH_ACC_STEMS, built.as_slice());
+    for &stem in crate::kernels::FRESH_ACC_STEMS {
         // The flash twins (`attn_flash.fresh_acc`) are split-K partials: six buffers, and the
         // push block of the bound build, or of the BDA one with the cache addresses.
         if let Some(plain) = stem
             .strip_suffix("_fa")
             .filter(|p| p.starts_with("attn_flash"))
         {
-            let (name, spv) = crate::gemm::attn_flash_fresh_acc_spv(plain)
+            let (name, spv) = crate::kernels::attn_flash_fresh_acc_spv(plain)
                 .unwrap_or_else(|| panic!("`{stem}` has no flash getter"));
             assert_eq!(name, stem);
             be_.kernel_sg(
@@ -366,21 +366,21 @@ fn every_fresh_acc_twin_builds() {
             continue;
         }
         let (spv, push): (&[u32], u32) = match stem {
-            "gemm_proj_fa" => (crate::gemm::gemm_proj_fa_spv(), 20),
-            "gemm_proj_warp_fa" => (crate::gemm::gemm_proj_warp_fa_spv(), 20),
+            "gemm_proj_fa" => (crate::kernels::gemm_proj_fa_spv(), 20),
+            "gemm_proj_warp_fa" => (crate::kernels::gemm_proj_warp_fa_spv(), 20),
             // The split-K tiles carry the splits and mpad fields in their push block.
-            _ if stem.contains("_sk") => (crate::gemm::native_gemm_spv(stem).1, 32),
-            _ => (crate::gemm::native_gemm_spv(stem).1, 24),
+            _ if stem.contains("_sk") => (crate::kernels::native_gemm_spv(stem).1, 32),
+            _ => (crate::kernels::native_gemm_spv(stem).1, 24),
         };
         be_.kernel_sg(stem, spv, 3, push, 32);
     }
     let names = be_.built_kernel_names();
-    for stem in crate::gemm::FRESH_ACC_STEMS {
+    for stem in crate::kernels::FRESH_ACC_STEMS {
         assert!(names.contains(stem), "`{stem}` has no built pipeline");
     }
     eprintln!(
         "every_fresh_acc_twin_builds: {} pipelines created",
-        crate::gemm::FRESH_ACC_STEMS.len()
+        crate::kernels::FRESH_ACC_STEMS.len()
     );
 }
 
@@ -508,7 +508,7 @@ fn kq_fma_split_k_sum_past_the_limit_splits() {
     let Some(be_) = kq_fma_backend(|_| {}) else {
         return; // no GPU — self-skip
     };
-    if crate::gemm::native_gemm_kq_fma_shared_bytes(bn) > be_.caps().max_shared_memory_bytes {
+    if crate::kernels::native_gemm_kq_fma_shared_bytes(bn) > be_.caps().max_shared_memory_bytes {
         eprintln!("skip: this device's shared memory cannot hold the t{bn} fp32 K-quant tile");
         return;
     }

@@ -450,8 +450,8 @@ pub(super) fn i8cm_kq_choice(
     w_off: usize,
     compute_units: u32,
     l_fill_per_cu: usize,
-) -> Option<crate::gemm::I8cmTile> {
-    use crate::gemm::I8cmTile;
+) -> Option<crate::kernels::I8cmTile> {
+    use crate::kernels::I8cmTile;
     use infr_core::DType::{Iq4Nl, Iq4Xs, Pq2_0, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q6K, Q8_0};
     let align = match dt {
         Q4K | Q5K | Q6K | Q3K | Q2K | Iq4Xs => 256,
@@ -680,8 +680,8 @@ pub(super) fn kq_fma_choice(
     breaches: bool,
 ) -> Option<KqFma> {
     let shape_ok = on
-        && crate::gemm::native_gemv_kq_fma_spv(dt, false, 8).is_some()
-        && crate::gemm::native_gemv_kq_fma_mrow_spv(dt, 8).is_some()
+        && crate::kernels::native_gemv_kq_fma_spv(dt, false, 8).is_some()
+        && crate::kernels::native_gemv_kq_fma_mrow_spv(dt, 8).is_some()
         && in_f.is_multiple_of(256)
         && w_off.is_multiple_of(256)
         && !breaches;
@@ -728,8 +728,8 @@ pub(super) fn kq_warp_act_for(
     t: &crate::tuning::Tuning,
     dt: infr_core::DType,
     moe_float: bool,
-) -> crate::gemm::KqWarpAct {
-    use crate::gemm::KqWarpAct;
+) -> crate::kernels::KqWarpAct {
+    use crate::kernels::KqWarpAct;
     if t.gemv_kq_warp_act == KqWarpAct::ExpInt8
         && caps.i8_dot
         && vk.mmv
@@ -750,7 +750,7 @@ pub(super) fn kq_warp_act_for(
 pub(super) fn kq_warp_choice(
     on: bool,
     nr: usize,
-    act: crate::gemm::KqWarpAct,
+    act: crate::kernels::KqWarpAct,
     dt: infr_core::DType,
     m: usize,
     in_f: usize,
@@ -759,8 +759,8 @@ pub(super) fn kq_warp_choice(
     breaches: bool,
 ) -> Option<KqFma> {
     let shape_ok = on
-        && crate::gemm::native_gemv_kq_warp_spv(dt, act, false, nr).is_some()
-        && crate::gemm::native_gemv_kq_warp_mrow_spv(dt, act, nr).is_some()
+        && crate::kernels::native_gemv_kq_warp_spv(dt, act, false, nr).is_some()
+        && crate::kernels::native_gemv_kq_warp_mrow_spv(dt, act, nr).is_some()
         && in_f.is_multiple_of(256)
         && w_off.is_multiple_of(256)
         && !breaches;
@@ -784,7 +784,7 @@ pub(super) fn kq_warp_gemv(
     in_f: usize,
     out_f: usize,
     w_off: usize,
-) -> Option<(KqFma, crate::gemm::KqWarpAct)> {
+) -> Option<(KqFma, crate::kernels::KqWarpAct)> {
     let t = be_.tuning();
     let vk = &be_.cfg().kernels.vulkan;
     let breaches = crate::recorder::bda_weight_breaches(dt, in_f, out_f, vk);
@@ -805,11 +805,11 @@ pub(super) fn kq_warp_gemv(
 
 /// Dispatch arm for the 1-warp int8 dp4a `Q2_0`/`PQ2_0` GEMV (`mmv_mw.q2_warp`): decode (`m == 1`)
 /// or bit-identical multi-row MTP-verify twin (`mtp_verify && m <= MROW16_BAND.max_m`), carrying
-/// the active [`crate::gemm::Q2WarpMode`].
+/// the active [`crate::kernels::Q2WarpMode`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Q2Warp {
-    Decode(crate::gemm::Q2WarpMode),
-    Verify(crate::gemm::Q2WarpMode),
+    Decode(crate::kernels::Q2WarpMode),
+    Verify(crate::kernels::Q2WarpMode),
 }
 
 /// Whether a `Linear` of `m` rows takes the 1-warp int8 dp4a `Q2_0`/`PQ2_0` GEMV
@@ -844,8 +844,8 @@ pub(super) fn q2_warp_choice(
         && w_off.is_multiple_of(align)
         && in_f.saturating_mul(out_f) >= t.mmv_mw_min_elems
         && !breaches
-        && crate::gemm::native_mmv_q2_warp_spv(dt, mode, false).is_some()
-        && crate::gemm::native_mmv_q2_warp_mrow_spv(dt, mode).is_some();
+        && crate::kernels::native_mmv_q2_warp_spv(dt, mode, false).is_some()
+        && crate::kernels::native_mmv_q2_warp_mrow_spv(dt, mode).is_some();
     if !shape_ok {
         None
     } else if m == 1 {

@@ -109,7 +109,7 @@ pub(in crate::adapter) fn float_linear(
             let splits = be_.split_k_splits(m, in_f, out_f);
             if splits > 1
                 && in_f.is_multiple_of(64)
-                && crate::gemm::native_gemm_warp_sk_kernel_name(dt).is_some()
+                && crate::kernels::native_gemm_warp_sk_kernel_name(dt).is_some()
                 && be_.cfg().kernels.vulkan.gemm_warp
             {
                 let mpad = m.div_ceil(64) * 64;

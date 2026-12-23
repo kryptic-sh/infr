@@ -39,11 +39,19 @@ fn a_refused_kernel_is_not_cached() {
         workgroup_size: [128, 128, 64],
         ..be.shared.kernel_limits
     };
-    let wide = || be.kernel_sg("rmsnorm_wide", crate::gemm::rmsnorm_wide_spv(), 3, 12, 32);
+    let wide = || {
+        be.kernel_sg(
+            "rmsnorm_wide",
+            crate::kernels::rmsnorm_wide_spv(),
+            3,
+            12,
+            32,
+        )
+    };
     crate::TEST_KERNEL_LIMITS.with(|l| l.set(Some(floor)));
     let refused = wide();
     crate::TEST_KERNEL_LIMITS.with(|l| l.set(None));
-    let narrow = be.kernel_sg("rmsnorm", crate::gemm::rmsnorm_spv(), 3, 12, 32);
+    let narrow = be.kernel_sg("rmsnorm", crate::kernels::rmsnorm_spv(), 3, 12, 32);
     assert!(
         refused.is_unbuilt(),
         "a 1024-wide kernel on a 128-wide device must be refused"
@@ -87,7 +95,7 @@ fn an_indirect_dispatch_of_an_unbuilt_kernel_fails_the_recording() {
     let y = be.alloc(64 * 4, BufferUsage::Activations).unwrap();
     let args = be.alloc(12, BufferUsage::Activations).unwrap();
     crate::TEST_KERNEL_FAIL.with(|k| k.set(Some("scale")));
-    let k = be.kernel("scale", crate::gemm::scale_spv(), 1, 8);
+    let k = be.kernel("scale", crate::kernels::scale_spv(), 1, 8);
     crate::TEST_KERNEL_FAIL.with(|k| k.set(None));
     let rec = be.recorder().unwrap();
     rec.dispatch_indirect(
@@ -112,7 +120,7 @@ fn a_failed_descriptor_set_allocation_fails_the_recording() {
     let be = be_with(|v| v.push_desc = false);
     let y = be.alloc(64 * 4, BufferUsage::Activations).unwrap();
     let args = be.alloc(12, BufferUsage::Activations).unwrap();
-    let k = be.kernel("scale", crate::gemm::scale_spv(), 1, 8);
+    let k = be.kernel("scale", crate::kernels::scale_spv(), 1, 8);
     for indirect in [false, true] {
         let rec = be.recorder().unwrap();
         crate::TEST_DESC_SETS_LEFT.with(|n| n.set(Some(0)));
@@ -148,7 +156,7 @@ fn a_workgroup_past_the_device_limit_is_refused_by_name() {
         &be.shared.device,
         be.shared.pipeline_cache,
         "rmsnorm_wide",
-        crate::gemm::rmsnorm_wide_spv(),
+        crate::kernels::rmsnorm_wide_spv(),
         3,
         12,
         Some(32),

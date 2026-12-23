@@ -64,7 +64,7 @@ fn rmsnorm_scalar_fallback_shape_parity() {
 }
 
 /// Input rows for the LayerNorm parity check, chosen so the two things that make a mean-centred
-/// norm different are OBSERVABLE (the same battery as `infr-llama`'s `seam_op_parity`):
+/// norm different are OBSERVABLE (the same battery as `infr-llama`'s `seam_op_parity/norm_rope.rs`):
 ///
 /// * row 0 — mean ≈ 20 with a spread of ≈ ±2, so an RMS norm (which never subtracts the mean)
 ///   divides by ≈ 20 where LayerNorm divides by ≈ 1.2. Already-zero-mean rows would pass against
@@ -307,10 +307,11 @@ fn qknormrope_hd256_partial_parity() {
 // ── DeepSeek V4 attention primitives (docs/models/deepseek-v4.md § "Attention primitives") ──
 //
 // Metal-vs-CPU for the three ops V4's attention extended. The op-level references live with
-// the Vulkan probes (`infr-llama/tests/seam_op_parity.rs`); here the CPU interpreter — which those
-// references already validated — is the oracle, exactly as every other test in this file.
-// NOTE: this file has never run on Apple hardware in this session (no Apple hardware available);
-// the macOS CI job is the first real execution of these three.
+// the Vulkan probes (`norm_rope.rs` and `attention.rs` in `infr-llama/tests/seam_op_parity/`); here
+// the CPU interpreter — which those references already validated — is the oracle, exactly as every
+// other test in this suite.
+// NOTE: these tests have never run on Apple hardware in this session (no Apple hardware
+// available); the macOS CI job is the first real execution of these three.
 
 /// `Op::QkNorm { weight: None }` — deepseek4's weightless per-head Q norm. Heads with wildly
 /// different magnitudes, so a whole-row reduction (the mistake) cannot pass.

@@ -68,8 +68,9 @@ fn gatedactfused_parity() {
 
 // ── DeepSeek V4: per-layer SwiGLU clamping + hash-routed MoE ──────────────────────────────
 // (docs/models/deepseek-v4.md § "Hash routing and the SwiGLU clamp").
-// CPU is the oracle, as everywhere in this file; the arithmetic itself is pinned against a
-// from-definition reference in infr-llama's `seam_op_parity.rs` (`swiglu_clamp_*`, `moe_hash_*`).
+// CPU is the oracle, as everywhere in this suite; the arithmetic itself is pinned against a
+// from-definition reference in infr-llama's `seam_op_parity/elementwise.rs` (`swiglu_clamp_*`)
+// and `seam_op_parity/moe.rs` (`moe_hash_*`).
 
 /// `Op::GatedAct` / `Op::GatedActFused` with V4's clamp: `act(min(gate, limit)) * clamp(up, ±limit)`.
 /// Inputs are scaled past the limit on BOTH sides so the one-sided gate bound and the symmetric

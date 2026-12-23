@@ -148,10 +148,10 @@ impl VulkanBackend {
         let usage = vk::BufferUsageFlags::from_raw(
             BUFFER_USAGE.as_raw() | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS.as_raw(),
         );
-        // 4-byte-rounded create size (`fill_span`) — matches `make_buf_ex`; identity for any
+        // 4-byte-rounded create size (`create_size`) — matches `make_buf_ex`; identity for any
         // 4-aligned `size` (all current KV buffers), keeps device-local zero-init in-bounds.
         let buf_ci = vk::BufferCreateInfo::default()
-            .size(fill_span(size))
+            .size(create_size(size))
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
         let buffer = unsafe { self.shared.device.create_buffer(&buf_ci, None) }

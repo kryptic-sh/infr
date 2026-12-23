@@ -44,7 +44,7 @@ use std::os::fd::RawFd;
 
 use ash::vk;
 
-use crate::{be, Backing, VkBuffer, VulkanBackend, BUFFER_USAGE};
+use crate::{be, create_size, Backing, VkBuffer, VulkanBackend, BUFFER_USAGE};
 use heapr_vulkan::Location;
 use infr_core::backend::Buffer;
 use infr_core::error::Result;
@@ -190,7 +190,7 @@ impl VulkanBackend {
         // ── exportable buffer ────────────────────────────────────────────────────────────────
         let mut ext_ci = vk::ExternalMemoryBufferCreateInfo::default().handle_types(ht);
         let buf_ci = vk::BufferCreateInfo::default()
-            .size(size as u64)
+            .size(create_size(size))
             .usage(BUFFER_USAGE)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
             .push_next(&mut ext_ci);
@@ -316,7 +316,7 @@ impl VulkanBackend {
         // ── device-B buffer with the same external handle type ───────────────────────────────
         let mut ext_ci = vk::ExternalMemoryBufferCreateInfo::default().handle_types(ht);
         let buf_ci = vk::BufferCreateInfo::default()
-            .size(export.size as u64)
+            .size(create_size(export.size))
             .usage(BUFFER_USAGE)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
             .push_next(&mut ext_ci);

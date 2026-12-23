@@ -38,6 +38,13 @@ pub fn fill_span(logical_size: usize) -> u64 {
     (logical_size as u64).next_multiple_of(4)
 }
 
+/// The `VkBufferCreateInfo::size` of a buffer of `logical_size` bytes: its [`fill_span`], and a
+/// word for an empty one, since Vulkan refuses a zero-sized buffer
+/// (`VUID-VkBufferCreateInfo-size-00912`).
+pub fn create_size(logical_size: usize) -> u64 {
+    fill_span(logical_size).max(4)
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanBackend {
     // ── internal helpers ──────────────────────────────────────────────────────
@@ -239,11 +246,11 @@ impl VulkanBackend {
         } else {
             BUFFER_USAGE
         };
-        // Created at the 4-byte-rounded size (`fill_span`) so the device-local zero-init can cover
+        // Created at the 4-byte-rounded size (`create_size`) so the device-local zero-init can cover
         // the whole logical extent — see `fill_span`. Identity for any 4-aligned `size` (all current
         // tensors), so `requirements.size`/the address are unchanged on every live path.
         let buf_ci = vk::BufferCreateInfo::default()
-            .size(fill_span(size))
+            .size(create_size(size))
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
 

@@ -447,3 +447,12 @@ fn roundtrip_upload_download() {
 
     println!("roundtrip OK — {N} bytes match");
 }
+
+/// Vulkan refuses a zero-sized buffer, so an empty one is made a word long; every other size is
+/// its fill span.
+#[test]
+fn an_empty_buffer_is_still_made_with_a_size() {
+    assert_eq!(create_size(0), 4);
+    assert_eq!(create_size(1), 4);
+    assert_eq!(create_size(4096), 4096);
+}

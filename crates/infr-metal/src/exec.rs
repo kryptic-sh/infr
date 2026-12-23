@@ -289,6 +289,32 @@ fn op_name(op: &Op) -> &'static str {
     }
 }
 
+/// The CURRENT position of a decode-shaped graph (a rows==1 Attention) with a bound positions
+/// buffer, read off the shared-memory buffer: it overrides the baked pos/kv_len in the
+/// position-consuming arms. Single-execute callers bind positions equal to the baked value, so
+/// this is the identity for them; the seam's replay loop is where they differ.
+fn live_position(g: &infr_core::graph::Graph, bindings: &Bindings) -> Option<u32> {
+    let decode_shaped = g
+        .ops
+        .iter()
+        .any(|op| matches!(op, Op::Attention { rows: 1, .. }));
+    if !decode_shaped {
+        return None;
+    }
+    let positions = g.ops.iter().find_map(|op| match op {
+        Op::QkNormRope { positions, .. } | Op::Rope { positions, .. } => Some(*positions),
+        _ => None,
+    })?;
+    let buf = metal_buf(bindings.get(positions)?);
+    if buf.len < 4 {
+        return None;
+    }
+    // SAFETY: a shared-storage buffer's contents are CPU-visible and page-aligned, and this one
+    // holds at least the four bytes read.
+    let v = unsafe { *(buf.raw.contents() as *const i32) };
+    u32::try_from(v).ok()
+}
+
 impl MetalBackend {
     /// Expand a quantized / dense-alt KV prefix (`ne` elements) into an f16 scratch buffer `out`,
     /// so the standard f16 attention kernels can read it (the Vulkan dequant->f16 prepass, ported
@@ -383,33 +409,7 @@ impl MetalBackend {
             cur_op: "",
             dynpos: None,
         };
-        // Decode-shaped graph (a rows==1 Attention) with a bound positions buffer: read the
-        // CURRENT position off the shared-memory buffer and override the baked pos/kv_len in
-        // the position-consuming arms. Single-execute callers bind positions equal to the baked
-        // value, so this is the identity for them; the seam's replay loop is where they differ.
-        let decode_shaped = g
-            .ops
-            .iter()
-            .any(|op| matches!(op, Op::Attention { rows: 1, .. }));
-        if decode_shaped {
-            let positions = g.ops.iter().find_map(|op| match op {
-                Op::QkNormRope { positions, .. } | Op::Rope { positions, .. } => Some(*positions),
-                _ => None,
-            });
-            if let Some(pid) = positions {
-                if let Some(b) = bindings.get(pid) {
-                    let buf = metal_buf(b);
-                    if buf.len >= 4 {
-                        // SAFETY: a shared-storage buffer's contents are CPU-visible and
-                        // page-aligned, and this one holds at least the four bytes read.
-                        let v = unsafe { *(buf.raw.contents() as *const i32) };
-                        if v >= 0 {
-                            r.dynpos = Some(v as u32);
-                        }
-                    }
-                }
-            }
-        }
+        r.dynpos = live_position(g, bindings);
         let skip = {
             let plan = infr_core::fusion::plan_fusions(g, &fusion_cfg());
             r.fused = plan.linear_add;

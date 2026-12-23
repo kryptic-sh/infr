@@ -15,8 +15,7 @@ use anyhow::Result;
 pub struct MetalSeamChat {
     model: SeamModel,
     session: Option<crate::seam::model::DenseMetalSession>,
-    mtp_head: Option<crate::mtp::MtpHeadWeights>,
-    mtp_checked: bool,
+    mtp: crate::mtp::MtpGate,
 }
 
 #[cfg(target_os = "macos")]
@@ -26,33 +25,8 @@ impl MetalSeamChat {
         Self {
             model,
             session: None,
-            mtp_head: None,
-            mtp_checked: false,
+            mtp: Default::default(),
         }
-    }
-
-    /// MTP mode is opt-in (`INFR_MTP=1`) and only for a qwen35 GGUF that ships an MTP head — the
-    /// Metal twin of [`DenseSeamChat::wants_mtp`]. Memoized so a non-MTP GGUF doesn't re-parse
-    /// its `Config` every turn.
-    fn wants_mtp(&mut self) -> Result<bool> {
-        if self.mtp_head.is_some() {
-            return Ok(true);
-        }
-        if self.mtp_checked {
-            return Ok(false);
-        }
-        self.mtp_checked = true;
-        // Shared gate (`crate::mtp::should_use_mtp`) — the Metal twin of Vulkan's `wants_mtp`, one
-        // decision so the two can't drift (Metal previously ignored the parked path SILENTLY while
-        // Vulkan warned; the shared gate warns for both).
-        if !crate::mtp::should_use_mtp(self.model.config(), self.model.engine_cfg()) {
-            return Ok(false);
-        }
-        self.mtp_head = Some(crate::mtp::load_mtp_head(
-            self.model.gguf(),
-            self.model.config(),
-        )?);
-        Ok(true)
     }
 
     fn ensure_session(&mut self) -> Result<()> {
@@ -101,8 +75,8 @@ impl ChatModel for MetalSeamChat {
         // Metal trunk + head, instead of the plain session decode. The committed stream is the
         // target's greedy stream (the same invariant Vulkan MTP holds), so the two are
         // token-identical — pinned by the greedy-equivalence check in the CLI validation.
-        if !crate::sampling::adjusts_logits(req) && self.wants_mtp()? {
-            let head = self.mtp_head.as_ref().expect("wants_mtp loaded it");
+        if !crate::sampling::adjusts_logits(req) && self.mtp.wants(&self.model)? {
+            let head = self.mtp.head().expect("the gate loaded it");
             return crate::mtp::generate_mtp_spec_metal(
                 &self.model,
                 head,

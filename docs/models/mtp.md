@@ -104,8 +104,9 @@ Parts, all under `crates/infr-llama/src/`:
   overwritten by the next cycle's suffix.
 - **The gate.** `mtp::should_use_mtp` is the one opt-in decision the three chat
   backends share: `INFR_MTP=1` (exactly `1`), `mtp_enabled()`, and a GGUF whose
-  `cfg.n_layer_nextn > 0`. `infr bench` has an `mtp` arm and `infr compare` an
-  `mtp128` column, both behind `mtp_enabled()`.
+  `cfg.n_layer_nextn > 0`. Each asks it through `mtp::MtpGate`, which loads the
+  head on a yes. `infr bench` has an `mtp` arm and `infr compare` an `mtp128`
+  column, both behind `mtp_enabled()`.
 
 Limits when it ran:
 

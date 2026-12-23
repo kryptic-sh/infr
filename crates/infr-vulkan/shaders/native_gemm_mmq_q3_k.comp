@@ -9,7 +9,8 @@
 // q3u (0..7) = 2 low bits from `qs` (SAME byte/shift mapping as Q2_K's 2-bit field: byte =
 // qs_base + 32*(si/8) + 16*(si%2) + l, shift = 2*((si%8)>>1)) OR'd with a high bit from `hmask`
 // (byte = 16*(si%2) + l, bit = 4*(si/8) + ((si%8)>>1)) — ground-truthed against infr-gguf's
-// dequant.rs Q3_K CPU reference (the hmask bit position `m` cycles through all 8 positions of a
+// dequant/affine.rs Q3_K CPU reference (the hmask bit position `m` cycles through all 8 positions
+// of a
 // byte as (n,j) advance, one hmask byte thus covering 8 elements sharing the same (half,l)).
 // sc6(si) is the 6-bit packed scale (llama.cpp's 4-word bit-interleave, ported byte-wise — no
 // need for the CPU reference's SIMD-style u32 vectorization since each shader invocation reads

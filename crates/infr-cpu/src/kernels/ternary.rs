@@ -3,7 +3,8 @@
 use super::*;
 
 /// Expand a whole TQ2_0 weight row (66 bytes / 256 elems per super-block) to signed `i8` ternary
-/// weights ONCE, alongside the per-256 `d` scale — mirrors `dequant_block(DType::Tq2_0)` (dequant.rs)
+/// weights ONCE, alongside the per-256 `d` scale — mirrors `dequant_block(DType::Tq2_0)`
+/// (dequant/ternary.rs)
 /// EXACTLY. TQ2_0 (BitNet/TriLM ternary) is the SIMPLEST k-quant-sized format: ONE f16 scale `d` per
 /// 256-block, no sub-block scales, no grid, no signs; each 2-bit code `q ∈ 0..3` dequants to
 /// `y = (q − 1)·d`. Folding the `−1` into the stored i8 weight (`(q − 1) ∈ {−1,0,1,2}`) means the dot

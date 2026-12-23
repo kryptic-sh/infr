@@ -15,7 +15,7 @@
 // each staged word is reused BM times by the dp4a loop — the staging-ALU objection the original mmq
 // exclusion recorded predates that fix (see MOE_MMQ_DTYPES's EXCLUSIONS doc).
 // Block (82 bytes): [half d][u8 qs[32]][u8 signs[32]][u8 qh[8]][u8 scales[8]].
-// Ground-truthed against infr-gguf's dequant.rs IQ2_S reference and native_decode.glsl's
+// Ground-truthed against infr-gguf's dequant/iquant.rs IQ2_S reference and native_decode.glsl's
 // FMT_IQ2S dq/dqblk. Requires n%64, k%32.
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int32 : require

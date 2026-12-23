@@ -17,7 +17,7 @@
 // indexes dact only). Block (84 bytes): [uint8 scales[16]][uint8 qs[64]][half d][half dmin]. qs
 // bit-packing: for sub-block index si (0..15) and local position l (0..15), the 2-bit code lives
 // at byte = qs_base + 32*(si/8) + 16*(si%2) + l, shift = 2*((si%8)>>1) — ground-truthed against
-// infr-gguf's dequant.rs Q2_K CPU reference (and llama.cpp's dequantize_row_q2_K); verified
+// infr-gguf's dequant/affine.rs Q2_K CPU reference (and llama.cpp's dequantize_row_q2_K); verified
 // bit-exact against the CPU reference decoder via a single-expert isolation test. Requires n%64,
 // k%16.
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require

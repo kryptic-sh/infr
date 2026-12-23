@@ -301,6 +301,47 @@ fn empty_bytes_of<A: heapr::HeapBackend, P: Policy>(
         .sum()
 }
 
+/// What [`release_from`] destroyed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Released {
+    /// The bytes of the empty blocks [`Heap::trim`] destroyed.
+    pub trimmed: u64,
+    /// By how much the blocks of the counted memory types shrank, the frees' blocks included.
+    pub destroyed: u64,
+}
+
+/// Every block of the memory types `counted` accepts, in bytes.
+fn block_bytes_of<A: heapr::HeapBackend, P: Policy>(
+    heap: &Heap<A, P>,
+    counted: impl Fn(usize) -> bool,
+) -> u64 {
+    heap.types()
+        .filter(|&ty| counted(ty as usize))
+        .map(|ty| {
+            let t = heap.type_stats(ty);
+            t.shared_bytes + t.personal_bytes + t.dedicated_bytes
+        })
+        .sum()
+}
+
+/// Free `allocs`, then destroy every empty block, and say what that destroyed. Holding the heap
+/// exclusively throughout, so another thread's allocation cannot move the figure.
+fn release_from<A: heapr::HeapBackend, P: Policy>(
+    heap: &mut Heap<A, P>,
+    allocs: impl IntoIterator<Item = Allocation>,
+    counted: impl Fn(usize) -> bool,
+) -> Released {
+    let before = block_bytes_of(heap, &counted);
+    for alloc in allocs {
+        heap.free(alloc);
+    }
+    let trimmed = heap.trim();
+    Released {
+        trimmed,
+        destroyed: before.saturating_sub(block_bytes_of(heap, &counted)),
+    }
+}
+
 /// `attempts` (the `Heap::alloc` calls of an allocation: a fallback to another memory type, or the
 /// re-plan after a refusal, each telling the callback the plan it is about to commit) and whether
 /// what it returned opened a block: a successful allocation's plan is the last one any attempt
@@ -734,11 +775,16 @@ impl Pool {
     /// emptied a shared block that is not its type's last.
     pub(crate) fn free(&self, alloc: Allocation) {
         let mut inner = self.lock();
+        self.untrack(&mut inner, &alloc);
+        inner.heap.free(alloc);
+    }
+
+    /// Drop `alloc` from the record of live allocations, ahead of freeing it.
+    fn untrack(&self, inner: &mut PoolInner, alloc: &Allocation) {
         if self.track {
-            let memory = vk::Handle::as_raw(inner.heap.block(&alloc).memory());
+            let memory = vk::Handle::as_raw(inner.heap.block(alloc).memory());
             inner.live.remove(&(memory, alloc.offset()));
         }
-        inner.heap.free(alloc);
     }
 
     /// The `VkDeviceMemory` `alloc` lives in, to bind its buffer to at [`Allocation::offset`].
@@ -825,16 +871,7 @@ impl Pool {
     /// personal and dedicated, whether in use or empty. What those types' heaps' usage counts of
     /// this pool. Read under the pool's lock.
     pub(crate) fn block_bytes(&self, counted: impl Fn(usize) -> bool) -> u64 {
-        let inner = self.lock();
-        inner
-            .heap
-            .types()
-            .filter(|&ty| counted(ty as usize))
-            .map(|ty| {
-                let t = inner.heap.type_stats(ty);
-                t.shared_bytes + t.personal_bytes + t.dedicated_bytes
-            })
-            .sum()
+        block_bytes_of(&self.lock().heap, counted)
     }
 
     /// Destroy every empty shared block of every memory type ([`Heap::trim`]): each type's last
@@ -844,6 +881,20 @@ impl Pool {
     /// opens count ([`Pool::opens`]) counts blocks made, so a trim leaves it as it is.
     pub(crate) fn trim(&self) -> u64 {
         self.lock().heap.trim()
+    }
+
+    /// [`release_from`] on this pool's heap, under one hold of its lock.
+    pub(crate) fn release(
+        &self,
+        allocs: impl IntoIterator<Item = Allocation>,
+        counted: impl Fn(usize) -> bool,
+    ) -> Released {
+        let mut inner = self.lock();
+        let allocs: Vec<Allocation> = allocs.into_iter().collect();
+        for alloc in &allocs {
+            self.untrack(&mut inner, alloc);
+        }
+        release_from(&mut inner.heap, allocs, counted)
     }
 
     /// `f` over the heap at one instant.

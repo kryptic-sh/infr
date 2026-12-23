@@ -306,12 +306,11 @@ impl VulkanShared {
         let uma = self.caps.unified_memory;
         let watch = settle.then(|| {
             let counted = crate::CountedHeaps::read(self).counted_types();
-            let bytes = self.pool.block_bytes(|ty| counted[ty]);
-            (counted, bytes, heap_readings_from(self))
+            (counted, heap_readings_from(self))
         });
-        let freed = self.release_recycled_unsettled();
-        if let Some((counted, bytes, before)) = watch {
-            let gone = bytes.saturating_sub(self.pool.block_bytes(|ty| counted[ty]));
+        let (freed, gone) =
+            self.release_counting(|ty| watch.as_ref().is_some_and(|(counted, _)| counted[ty]));
+        if let Some((_, before)) = watch {
             if gone > 0 {
                 wait_for_rise(
                     uma,
@@ -330,31 +329,53 @@ impl VulkanShared {
     /// reading: for a caller that decides on something the release has already moved, such as the
     /// count of live `VkDeviceMemory` objects.
     pub(crate) fn release_recycled_unsettled(&self) -> u64 {
-        let freed = self.drain_recycled();
+        self.release_counting(|_| false).0
+    }
+
+    /// [`release_recycled_unsettled`](Self::release_recycled_unsettled), with the bytes by which
+    /// the blocks of the memory types `counted` accepts shrank: both figures from one hold of the
+    /// pool's lock ([`crate::pool::Pool::release`]), so no other thread's allocation or free moves
+    /// the second.
+    fn release_counting(&self, counted: impl Fn(usize) -> bool) -> (u64, u64) {
+        let all = self.take_recycled();
+        let freed: u64 = all.iter().map(|held| held.alloc.size()).sum();
         if self.poisoned() {
-            return freed;
+            return (freed, 0);
         }
-        freed + self.pool.trim()
+        // Held buffers are `GpuOnly`, which the pool's own frees are charged for.
+        self.device_used.fetch_sub(freed, Ordering::Relaxed);
+        let (buffers, allocs): (Vec<vk::Buffer>, Vec<Allocation>) = all
+            .into_iter()
+            .map(|held| (held.buffer, held.alloc))
+            .unzip();
+        let released = self.pool.release(allocs, counted);
+        for buffer in buffers {
+            unsafe { self.device.destroy_buffer(buffer, None) };
+        }
+        (freed + released.trimmed, released.destroyed)
     }
 
     /// Give back to the pool everything the cache holds, and nothing more: the bytes freed. For
     /// the teardown, where the pool goes next. A poisoned backend leaks it instead.
     pub(crate) fn drain_recycled(&self) -> u64 {
-        let all = {
-            let mut cache = self
-                .act_recycler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let all = cache.drain();
-            self.act_held.store(0, Ordering::Relaxed);
-            all
-        };
+        let all = self.take_recycled();
         let mut freed = 0;
         for held in all {
             freed += held.alloc.size();
             self.free_held(held);
         }
         freed
+    }
+
+    /// Empty the cache: its buffers are the caller's to free.
+    fn take_recycled(&self) -> Vec<HeldBuf> {
+        let mut cache = self
+            .act_recycler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let all = cache.drain();
+        self.act_held.store(0, Ordering::Relaxed);
+        all
     }
 
     /// Free one buffer that was held: its allocation, then the buffer object.

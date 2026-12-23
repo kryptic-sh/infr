@@ -1210,3 +1210,34 @@ impl HeapBackend for MockBackend {
         None
     }
 }
+
+/// A release says what it destroyed of the counted types: the blocks its frees emptied and the
+/// ones the trim took, and nothing of an uncounted type's.
+#[test]
+fn a_release_says_what_it_destroyed_of_the_counted_types() {
+    let props = discrete(8192, 8192, 256);
+    let mut h = Heap::new(
+        MockBackend,
+        BlockPolicy::new(&props, u64::MAX, BlockSizing::default()),
+    );
+    let mut alloc = |ty| {
+        h.alloc(&Request::<MockBackend>::shared(ty, 3 * MIB, 256), |_| {
+            Ok::<(), ()>(())
+        })
+        .unwrap()
+    };
+    let (vram, host) = (alloc(0), alloc(1));
+    let block = h.type_stats(0).shared_bytes;
+    let all: u64 = h.types().map(|ty| h.type_stats(ty).shared_bytes).sum();
+    assert!(all > block, "both types opened a block");
+
+    let released = release_from(&mut h, [vram, host], |ty| ty == 0);
+    assert_eq!(
+        released,
+        Released {
+            trimmed: all,
+            destroyed: block
+        }
+    );
+    assert_eq!(h.stats().blocks, 0);
+}

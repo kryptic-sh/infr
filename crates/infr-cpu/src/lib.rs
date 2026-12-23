@@ -1353,73 +1353,6 @@ pub(crate) fn dequant_prefix_q8_0(bytes: &[u8], need: usize) -> Vec<f32> {
     out
 }
 
-/// Refuse a stream count the fixed-size per-token scratch every backend uses cannot hold. See
-/// `infr_core::graph::HYPER_CONNECT_MAX_MULT`; `what` names the op for the panic message.
-fn hyper_check_hc(hc: usize, what: &str) {
-    let max = infr_core::graph::HYPER_CONNECT_MAX_MULT as usize;
-    assert!(
-        hc >= 1 && hc <= max,
-        "{what}: hc_mult {hc} outside the supported 1..={max} (every shipped DeepSeek V4 config \
-         uses 4; the GPU kernels hold a token's whole hc*hc mixing matrix in a fixed-size array)"
-    );
-}
-
-/// One token's Sinkhorn normalisation for `Op::HyperConnectMix`: in place over the `hc*hc` logit
-/// matrix `m`, laid out `dst + hc*src` so `dst` is the fast axis (ggml's `[dst_hc, src_hc]`).
-///
-/// Transcribed from `deepseek4.cpp`'s `build_hc_sinkhorn`: softmax over `dst`, `+ eps` on every
-/// element, then ONE normalisation over `src` followed by `n_iter - 1` (over-`dst`, over-`src`)
-/// rounds. The asymmetry is the reference's (its loop starts at `i = 1`), and the `+ eps` on each
-/// sum before it divides is the second and third of the three eps sites — see
-/// `Op::HyperConnectMix`'s doc. Both reductions run their axis ASCENDING, `ggml_sum_rows`' order.
-///
-/// Named for the axis each normalisation REDUCES over, which is the opposite of what llama.cpp's
-/// `norm_cols`/`norm_rows` lambdas are called there.
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn hyper_sinkhorn(m: &mut [f32], hc: usize, eps: f32, n_iter: u32) {
-    // Softmax over dst — a contiguous run of `hc` per src column — then the post-softmax eps.
-    for src in 0..hc {
-        let col = &mut m[src * hc..][..hc];
-        let mx = col.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let mut sum = 0f32;
-        math::exp_sub_slice(col, mx);
-        for v in col.iter() {
-            sum += *v;
-        }
-        for v in col.iter_mut() {
-            *v = *v / sum + eps;
-        }
-    }
-    // Divide each dst row by its sum over src.
-    let norm_src = |m: &mut [f32]| {
-        for dst in 0..hc {
-            let mut s = 0f32;
-            for src in 0..hc {
-                s += m[dst + hc * src];
-            }
-            let d = s + eps;
-            for src in 0..hc {
-                m[dst + hc * src] /= d;
-            }
-        }
-    };
-    // Divide each src column by its sum over dst.
-    let norm_dst = |m: &mut [f32]| {
-        for src in 0..hc {
-            let col = &mut m[src * hc..][..hc];
-            let d = col.iter().sum::<f32>() + eps;
-            for v in col.iter_mut() {
-                *v /= d;
-            }
-        }
-    };
-    norm_src(m);
-    for _ in 1..n_iter {
-        norm_dst(m);
-        norm_src(m);
-    }
-}
-
 /// Device-side stochastic sampling reference (see `Op::Sample`): the bounded top-k core the host
 /// `sample_logits` calls too ([`infr_core::sampling`]), with the uniform draw `uu` factored out.
 /// `top_k == 0` is the "disable top-k" sentinel → NO truncation (`k == len`); any `top_k >= 1`
@@ -1488,11 +1421,12 @@ impl Backend for CpuBackend {
             gpu_sample: true,
             argmax_rows: true,
             argmax_prob: true,
-            // The interpreter implements `Op::GatedRmsNorm` (below), but leaves the capability
-            // false so the runner keeps emitting the split `QkNorm`→`GatedAct` pair here — no GPU
-            // barrier to save on a scalar interpreter, and it keeps the CPU oracle's op sequence
-            // matching the pre-fusion baseline. An emulated reference reports the GPU run's
-            // choice instead, so it builds the graphs whose ops that run's report files.
+            // The interpreter implements `Op::GatedRmsNorm` (in `exec/norm_rope.rs`), but
+            // leaves the capability false so the runner keeps emitting the split
+            // `QkNorm`→`GatedAct` pair here — no GPU barrier to save on a scalar interpreter,
+            // and it keeps the CPU oracle's op sequence matching the pre-fusion baseline. An
+            // emulated reference reports the GPU run's choice instead, so it builds the graphs
+            // whose ops that run's report files.
             gated_rmsnorm: self.gated_rmsnorm,
             // The interpreter's WriteKv/Attention honor ring KV caches (row = pos % cap_rows), so
             // the runner may window-size SWA layers' caches here.

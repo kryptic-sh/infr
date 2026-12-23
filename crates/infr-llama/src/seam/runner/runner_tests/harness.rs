@@ -331,9 +331,9 @@ pub(super) trait VkHooks: Send + Sync {
 /// A [`VkHooks`] wrapper as a backend, reached through `Deref` for its own fields. It forwards
 /// to the Vulkan backend what the decode loop and its slot ask: allocation, transfers,
 /// compile and execute, the replay and chain answers, the paging answers and the KV layout,
-/// going through a hook where there is one. Every other method keeps the trait's default, not
-/// the device's: the KV spill and overflow hooks, the live budget, the weight-progress scope,
-/// `copy_kv_prefix`, `op_phase`, the paged-MoE layer list and promotion, `host_streams`,
+/// going through a hook where there is one, and it hands out the device's `memory()` whole. Every
+/// other method keeps the trait's default, not the device's: the KV overflow report, the
+/// weight-progress scope, `copy_kv_prefix`, `op_phase`, `host_streams`,
 /// `deltanet_strided` and `eb_sample_reduce`.
 pub(super) struct Hooked<H>(pub(super) H);
 
@@ -387,18 +387,6 @@ impl<H: VkHooks> infr_core::backend::Backend for Hooked<H> {
         dst: &mut [u8],
     ) -> infr_core::error::Result<()> {
         self.0.vk().download(src, dst)
-    }
-    fn device_alloc_room(&self) -> Option<u64> {
-        self.0.vk().device_alloc_room()
-    }
-    fn device_reclaimable(&self) -> Option<u64> {
-        self.0.vk().device_reclaimable()
-    }
-    fn release_reclaimable(&self) {
-        self.0.vk().release_reclaimable()
-    }
-    fn activation_peak(&self) -> Option<u64> {
-        self.0.vk().activation_peak()
     }
     fn copy_buffer(
         &self,

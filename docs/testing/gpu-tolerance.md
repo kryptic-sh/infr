@@ -5466,8 +5466,8 @@ reference does not reach them:
   `kv_spill_cap`): the callers are `spill_split_held` (its caller in
   `seam/model/ctx_fit.rs` has a `VulkanBackend`), `refuse_unhostable_forks`
   (called on `self.vk`), `vulkan_moe_binder`, and `reclamp_ctx_with_host`, which
-  returns before the split when `Backend::device_alloc_room` is `None`, as it is
-  for `CpuBackend` (it has no override of the default).
+  returns before the split when the backend has no `Backend::memory`, as
+  `CpuBackend` has none.
 - **`VRAM_GUARD_MIN_ALLOC`** (in `kv_guarded_bytes`): `refuse_unallocatable_kv`
   is called from the runner's cold init with the CPU backend too, but
   `kv_guarded_bytes` returns `None` before the constant is read when `room` is

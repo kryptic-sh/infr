@@ -32,8 +32,8 @@ pub(crate) fn kv_overflow_enabled(cfg: &infr_core::config::Config) -> bool {
 ///   is refused cleanly when it is allocated, so the spill stays off there.
 ///
 /// Where it is not armed the flag places no KV buffer in system RAM and decides no context. The
-/// one definition this backend's KV placement and, through `Backend::kv_spill_armed`, the seam's
-/// context ladder read.
+/// one definition this backend's KV placement and, through `DeviceMemory::kv_spill_armed`, the
+/// seam's context ladder read.
 pub fn kv_spill_armed(overflow: bool, unified_memory: bool, live_budget: bool) -> bool {
     overflow && !unified_memory && live_budget
 }

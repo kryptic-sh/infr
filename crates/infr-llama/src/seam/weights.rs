@@ -382,22 +382,22 @@ pub(crate) struct SeamKv {
     /// their own read it back from here ([`SeamKv::max_ctx`]) once the first generation returns.
     pub(super) max_ctx: usize,
     /// The device memory this slot's cold-init KV allocation took from the budget, read as
-    /// `Backend::device_alloc_room` before less after: the buffers plus whatever the allocator
+    /// `DeviceMemory::alloc_room` before less after: the buffers plus whatever the allocator
     /// committed around them. A budget figure, so on a unified-memory device it also moves with
     /// every other process's allocations; `heaps_after_kv` is the process's own. `None` on a
     /// backend that reports no room, and on a fork. Kept for the tests that read it; a run sees
     /// the same figure on the `KV cache allocated` debug line.
     #[cfg(test)]
     pub(super) kv_committed: Option<u64>,
-    /// `Backend::device_alloc_room` once the weights were resident, the re-clamp ran and the
-    /// backend had given back what it holds (`Backend::release_reclaimable`, where the cache can
-    /// spill): the room the KV placement allocates from. With `reclaimable_after_weights` added
+    /// `DeviceMemory::alloc_room` once the weights were resident, the re-clamp ran and the
+    /// backend had given back what it holds (`DeviceMemory::release_reclaimable`, where the cache
+    /// can spill): the room the KV placement allocates from. With `reclaimable_after_weights` added
     /// (`room + reclaimable`) it is the first reading of `kv_committed`. `None` as for
-    /// `kv_committed`. Kept for the tests that price the spill from it. The tests that compare
-    /// the fit with what the load took read `room_after_load`, taken before the release.
+    /// `kv_committed`. Kept for the tests that price the spill from it. The tests that compare the
+    /// fit with what the load took read `room_after_load`, taken before the release.
     #[cfg(test)]
     pub(super) room_after_weights: Option<u64>,
-    /// `Backend::device_reclaimable` beside `room_after_weights`, so after the release: what the
+    /// `DeviceMemory::reclaimable` beside `room_after_weights`, so after the release: what the
     /// backend still holds that the placement may give back, zero where the release returned it
     /// all. `None` as for `room_after_weights`.
     #[cfg(test)]
@@ -408,14 +408,14 @@ pub(crate) struct SeamKv {
     /// for the test that the fit reads the room with the ring already freed.
     #[cfg(test)]
     pub(super) staging_ring: Option<(u64, u64)>,
-    /// `Backend::device_alloc_room` where the load ended, BEFORE the re-clamp (whose spill rung
+    /// `DeviceMemory::alloc_room` where the load ended, BEFORE the re-clamp (whose spill rung
     /// releases) and the runner's release that precede `room_after_weights`, with
     /// `reclaimable_after_load` beside it. The end of the load's span: a difference from the room
     /// read when the session opened (plus what it held then) has no release in it. `None` as for
     /// `kv_committed`.
     #[cfg(test)]
     pub(super) room_after_load: Option<u64>,
-    /// `Backend::device_reclaimable` beside `room_after_load`, before the release.
+    /// `DeviceMemory::reclaimable` beside `room_after_load`, before the release.
     #[cfg(test)]
     pub(super) reclaimable_after_load: Option<u64>,
     /// Each heap's `(size, device-local, heapBudget, heapUsage)` where the load ended, before the

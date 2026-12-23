@@ -364,30 +364,6 @@ impl Backend for VulkanBackend {
         Some(self.tuning().moe_int8_experts)
     }
 
-    /// `VK_EXT_memory_budget` present: the free figure the guard reads is live, so the delta the
-    /// safe-point MoE promotion policy measures is meaningful (plan 14 Q).
-    fn live_budget(&self) -> bool {
-        self.shared.has_mem_budget
-    }
-
-    fn moe_paged_layers(&self) -> Vec<infr_core::backend::PagedMoeLayer> {
-        self.paged_moe_layers()
-    }
-
-    /// [`VulkanBackend::promote_moe_layer`], after which the layer leaves the live paged set the
-    /// policy reads (plan 14 Q) — including when the pager no longer holds it, so a stale entry
-    /// cannot be asked for on every safe point.
-    fn promote_paged_moe_layer(&self, layer: usize, buf_ids: &[usize]) -> Result<()> {
-        VulkanBackend::promote_moe_layer(self, buf_ids)?;
-        let mut table = self.moe_paged_layers.lock().unwrap();
-        if let Some(entry) = table.get_mut(layer) {
-            if entry.0 == buf_ids {
-                *entry = (Vec::new(), 0);
-            }
-        }
-        Ok(())
-    }
-
     fn kv_alloc_cost(&self) -> KvAllocCost {
         self.shared.kv_alloc_cost().0
     }
@@ -643,47 +619,6 @@ impl Backend for VulkanBackend {
                 tracing::info!("{line}");
             }
         }
-    }
-
-    /// The dyn-`Backend` spelling of [`alloc_room`](Self::alloc_room) — always `Some` here, because
-    /// this backend has a real allocation guard to report. What makes it worth reaching for through
-    /// the trait: read AFTER the weights are resident and their upload staging is freed, it prices
-    /// the arena's block tails and the driver's own memory as FACT, where every pre-load estimate
-    /// of the same bytes is a model (measured on gemma-4-31B UD-Q5_K_XL: the weight footprint alone
-    /// is 2.2% under what the arena commits, and 187 MiB of driver-side memory exists that no
-    /// footprint has a term for).
-    fn device_alloc_room(&self) -> Option<u64> {
-        Some(self.alloc_room())
-    }
-
-    /// [`VramInfo::held`] as it reads now (`VulkanShared::reclaimable`): what this backend's KV
-    /// placement and refused allocations give back before they give up on device memory.
-    fn device_reclaimable(&self) -> Option<u64> {
-        Some(self.shared.reclaimable())
-    }
-
-    /// `VulkanShared::release_recycled`: the held activation buffers and the pool's empty blocks,
-    /// given back, and the driver's budget settled on the result.
-    fn release_reclaimable(&self) {
-        self.shared.release_recycled();
-    }
-
-    /// The reserve this backend's snapshot carries (`memory.post_kv_reserve_mib`), so the seam's
-    /// post-load fit and every budget that follows the KV cache hold back the device's own value.
-    fn post_kv_reserve(&self) -> Option<u64> {
-        Some(self.vram().post_kv_reserve)
-    }
-
-    fn kv_spill_armed(&self) -> bool {
-        self.spill_armed()
-    }
-
-    fn set_kv_spill_reserve(&self, bytes: u64) {
-        self.shared.kv_spill_reserve.store(bytes, Ordering::Relaxed);
-    }
-
-    fn activation_peak(&self) -> Option<u64> {
-        Some(self.shared.act_peak.load(Ordering::Relaxed))
     }
 
     fn compile(&self, graph: &Graph) -> Result<Box<dyn Plan>> {

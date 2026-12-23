@@ -23,7 +23,7 @@ const POST_KV: u64 = 123 << 20;
 struct DeviceCpu {
     cpu: infr_cpu::CpuBackend,
     room: AtomicU64,
-    peak: Option<u64>,
+    peak: u64,
     armed: bool,
     live: bool,
     paged: Mutex<Vec<PagedMoeLayer>>,
@@ -36,7 +36,7 @@ impl DeviceCpu {
         Self {
             cpu: infr_cpu::CpuBackend::new(),
             room: AtomicU64::new(ROOM),
-            peak: None,
+            peak: 0,
             armed: false,
             live: false,
             paged: Mutex::new(Vec::new()),
@@ -78,35 +78,6 @@ impl Backend for DeviceCpu {
     fn sync(&self) -> infr_core::Result<()> {
         self.cpu.sync()
     }
-    fn device_alloc_room(&self) -> Option<u64> {
-        Some(self.room.load(Ordering::SeqCst))
-    }
-    fn post_kv_reserve(&self) -> Option<u64> {
-        Some(POST_KV)
-    }
-    fn activation_peak(&self) -> Option<u64> {
-        self.peak
-    }
-    fn kv_spill_armed(&self) -> bool {
-        self.armed
-    }
-    fn set_kv_spill_reserve(&self, bytes: u64) {
-        self.reserves.lock().unwrap().push(bytes);
-    }
-    fn live_budget(&self) -> bool {
-        self.live
-    }
-    fn moe_paged_layers(&self) -> Vec<PagedMoeLayer> {
-        self.paged.lock().unwrap().clone()
-    }
-    fn promote_paged_moe_layer(&self, layer: usize, buf_ids: &[usize]) -> infr_core::Result<()> {
-        self.promoted
-            .lock()
-            .unwrap()
-            .push((layer, buf_ids.to_vec()));
-        self.paged.lock().unwrap().retain(|l| l.layer != layer);
-        Ok(())
-    }
 }
 
 impl DeviceMemory for DeviceCpu {
@@ -124,7 +95,7 @@ impl DeviceMemory for DeviceCpu {
         POST_KV
     }
     fn activation_peak(&self) -> u64 {
-        self.peak.unwrap_or(0)
+        self.peak
     }
     fn kv_spill_armed(&self) -> bool {
         self.armed
@@ -136,7 +107,12 @@ impl DeviceMemory for DeviceCpu {
         self.paged.lock().unwrap().clone()
     }
     fn promote_paged_moe_layer(&self, layer: usize, buf_ids: &[usize]) -> infr_core::Result<()> {
-        Backend::promote_paged_moe_layer(self, layer, buf_ids)
+        self.promoted
+            .lock()
+            .unwrap()
+            .push((layer, buf_ids.to_vec()));
+        self.paged.lock().unwrap().retain(|l| l.layer != layer);
+        Ok(())
     }
 }
 
@@ -192,16 +168,16 @@ fn a_cold_init_holds_the_spill_reserve_back_only_after_a_cache_served_whole() {
 }
 
 /// A peak above the activation reserve is reported: the generation claims the scope's one report,
-/// and a backend that tracks no peak leaves it unclaimed.
+/// and a peak within it leaves it unclaimed.
 #[test]
 fn a_peak_past_the_reserve_claims_the_report_at_the_end_of_a_generation() {
-    for (peak, unclaimed) in [(Some(u64::MAX), false), (None, true)] {
+    for (peak, unclaimed) in [(u64::MAX, false), (0, true)] {
         let be = DeviceCpu {
             peak,
             ..DeviceCpu::new()
         };
         let got = cold_generate(&be, |_, _, _| crate::seam::claim_act_over_reserve_report());
-        assert_eq!(got, unclaimed, "peak {peak:?}");
+        assert_eq!(got, unclaimed, "peak {peak}");
     }
 }
 
@@ -216,7 +192,7 @@ fn a_safe_point_promotes_a_paged_layer_into_the_room_freed_since_the_load() {
     };
     let paged = |live, peak| DeviceCpu {
         live,
-        peak: Some(peak),
+        peak,
         paged: Mutex::new(vec![layer.clone()]),
         ..DeviceCpu::new()
     };

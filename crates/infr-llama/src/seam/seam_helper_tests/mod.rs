@@ -130,19 +130,19 @@ fn qwen3_14b() -> Config {
 /// for the CPU/Metal backends, which have no budget to report.
 struct RoomOnly {
     room: Option<u64>,
-    /// What it reports for `Backend::post_kv_reserve`; `None` falls back to the seam's
-    /// generic default, as a backend without a live device does.
+    /// What it reports for `DeviceMemory::post_kv_reserve`; `None` answers the seam's generic
+    /// default.
     post_kv_reserve: Option<u64>,
     name: &'static str,
     /// Whether it reports its weights streamed (`Backend::dense_paged`).
     streamed: bool,
-    /// Whether it reports the KV spill armed (`Backend::kv_spill_armed`).
+    /// Whether it reports the KV spill armed (`DeviceMemory::kv_spill_armed`).
     armed: bool,
     /// Whether it reports the packed int8 dot (`Capabilities::i8_dot`).
     caps_i8_dot: bool,
     /// What it reports for `Backend::moe_experts_int8`; `None` = no tuning layer.
     moe_experts: Option<bool>,
-    /// What it holds back that a release returns (`Backend::device_reclaimable`).
+    /// What it holds back that a release returns (`DeviceMemory::reclaimable`).
     held: Option<Held>,
 }
 
@@ -205,7 +205,7 @@ impl RoomOnly {
     }
 
     /// This backend reporting `reserve` as the device memory it commits after the KV cache
-    /// (`Backend::post_kv_reserve`, `memory.post_kv_reserve_mib`).
+    /// (`DeviceMemory::post_kv_reserve`, `memory.post_kv_reserve_mib`).
     fn reserved(self, reserve: u64) -> Self {
         Self {
             post_kv_reserve: Some(reserve),
@@ -281,38 +281,11 @@ impl infr_core::backend::Backend for RoomOnly {
     fn sync(&self) -> infr_core::Result<()> {
         Ok(())
     }
-    fn device_alloc_room(&self) -> Option<u64> {
-        let returned = self.held.as_ref().map_or(0, |h| {
-            if h.released.load(std::sync::atomic::Ordering::SeqCst) {
-                h.returned
-            } else {
-                0
-            }
-        });
-        self.room.map(|room| room + returned)
-    }
-    fn device_reclaimable(&self) -> Option<u64> {
-        let held = self.held.as_ref()?;
-        let released = held.released.load(std::sync::atomic::Ordering::SeqCst);
-        Some(if released { 0 } else { held.estimate })
-    }
-    fn release_reclaimable(&self) {
-        if let Some(held) = &self.held {
-            held.released
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-    fn post_kv_reserve(&self) -> Option<u64> {
-        self.post_kv_reserve
-    }
     fn moe_experts_int8(&self) -> Option<bool> {
         self.moe_experts
     }
     fn dense_paged(&self) -> bool {
         self.streamed
-    }
-    fn kv_spill_armed(&self) -> bool {
-        self.armed
     }
 }
 /// The device memory of a [`RoomOnly`] that has a room. `reclaimable` is `0` for one that holds

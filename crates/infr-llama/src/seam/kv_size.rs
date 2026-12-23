@@ -573,7 +573,7 @@ pub(super) fn largest_fitting_ctx(fits: impl Fn(usize) -> bool) -> usize {
 /// the arena's commitment at the least ([`weight_arena_floor`]) plus the pre-load allowance for
 /// first-fit tails and driver memory ([`with_preload_weight_overhead`]), the upload staging past
 /// the reserve ([`staging_past_reserve`]) and the snapshot's `post_kv_reserve`). After the load, the
-/// runner asks the device what is left (`Backend::device_alloc_room`) and passes that here — a
+/// runner asks the device what is left (`DeviceMemory::alloc_room`) and passes that here — a
 /// budget with the real tails and the driver's own memory already netted out, because they have
 /// been allocated, and the upload staging already freed. Same arithmetic either way; only the
 /// confidence in the input differs.
@@ -801,8 +801,8 @@ pub(crate) fn dsv4_comp_allocs(
 
 /// The KV allocations of `sizes` the Vulkan VRAM guard will check, summed — `None` when nothing can
 /// be proven: no budget to compare against, or a configuration where the guard is not the last word
-/// (`spill`, `Backend::kv_spill_armed`: `INFR_KV_OVERFLOW` places what does not fit in system RAM;
-/// `INFR_NO_VRAM_GUARD` turns the guard off).
+/// (`spill`, `DeviceMemory::kv_spill_armed`: `INFR_KV_OVERFLOW` places what does not fit in system
+/// RAM; `INFR_NO_VRAM_GUARD` turns the guard off).
 ///
 /// A LOWER bound on what the guard will see, never an over-estimate: a sub-MiB request is skipped
 /// even though its aligned size may reach the guard, and the guard checks `requirements.size`,
@@ -829,10 +829,10 @@ fn kv_guarded_bytes(
 /// path before any weight loads (pricing [`kv_floor_alloc_bytes`] against the whole device), and the
 /// runner between the weight upload and the KV allocation (pricing the exact buffers against what
 /// the device reports is left). `fit` supplies the window to suggest instead, when one is known.
-/// `spill` is whether the cache can spill (`Backend::kv_spill_armed`), which refuses nothing.
+/// `spill` is whether the cache can spill (`DeviceMemory::kv_spill_armed`), which refuses nothing.
 ///
 /// **Which room a check reads, and where it counts reclaimable bytes** (the one statement of the
-/// rule `Backend::device_reclaimable` points to):
+/// rule `DeviceMemory::reclaimable` points to):
 /// - Before the load, every refusal reads the bare `VramInfo::alloc_room`: this function's
 ///   pre-load call, the streaming floor and `refuse_spill_short_of_room`. A fresh backend's
 ///   reclaimable bytes are only a leftover block, the bare room is the conservative side, and one
@@ -841,11 +841,11 @@ fn kv_guarded_bytes(
 ///   (`VramInfo::held`): `preload_spill_split` and dense placement's resident spill rung. Nothing
 ///   is released there: a fresh backend holds only a leftover block.
 /// - After the load, a split price reads [`placement_room`]: the backend gives back what it holds
-///   (`Backend::release_reclaimable`) where the cache can spill, and the room read after it, with
-///   what is still reclaimable, is the one the `kv.overflow` placement decides on. That is the
+///   (`DeviceMemory::release_reclaimable`) where the cache can spill, and the room read after it,
+///   with what is still reclaimable, is the one the `kv.overflow` placement decides on. That is the
 ///   re-clamp's split (its spill rung), the forks' check and the runner's cold init, which the
-///   price a placement is checked against comes from. The estimate is not what a release
-///   returns, so a price read before the release would fall short of the placement's room.
+///   price a placement is checked against comes from. The estimate is not what a release returns,
+///   so a price read before the release would fall short of the placement's room.
 /// - After the load, the runner's call here reads [`room_with_reclaimable`]: by then held memory
 ///   is real, and the guard gives it back and retries before it refuses a KV buffer, so a refusal
 ///   at the bare room would refuse a run the guard admits. The re-clamp's

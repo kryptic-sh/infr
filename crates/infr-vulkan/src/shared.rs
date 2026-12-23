@@ -139,7 +139,7 @@ pub(crate) struct VulkanShared {
     /// (it also sees other processes' VRAM).
     pub(crate) device_used: AtomicU64,
     /// Concurrently-live [`BufferUsage::Activations`] bytes, and the high-water mark that figure
-    /// has reached since this backend was built ([`VulkanBackend::activation_peak`]).
+    /// has reached since this backend was built (`DeviceMemory::activation_peak`).
     ///
     /// The seam's activation reserve is a PREDICTION of `act_peak`, and nothing else in the tree
     /// observes the predicted quantity — so a reserve could be wrong by a factor and only show up
@@ -262,7 +262,7 @@ pub(crate) struct VulkanShared {
     /// The device memory `INFR_KV_OVERFLOW`'s VRAM-first placement leaves free below the guard's
     /// budget: a KV buffer goes to device memory only when at least this much is left after it
     /// ([`kv_stays_in_vram`]). Set by the runner before it allocates a session's cache
-    /// (`Backend::set_kv_spill_reserve`); `0` until then.
+    /// (`DeviceMemory::set_kv_spill_reserve`); `0` until then.
     pub(crate) kv_spill_reserve: AtomicU64,
     /// Reused staging ring for weight uploads (see [`StagingRing`]). Built lazily on
     /// the first staged weight upload of a load and torn down with the weight scope.

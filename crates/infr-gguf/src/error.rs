@@ -1,10 +1,6 @@
 //! What reading a model file can fail with.
 
-use infr_core::blockio::FileStamp;
-use std::{
-    fs::File,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 /// Why a model file could not be opened or read.
 ///
@@ -33,9 +29,6 @@ pub enum Error {
     /// The file changed while it was mapped.
     #[error("{}: {what}", path.display())]
     Changed { path: PathBuf, what: String },
-    /// An error of `infr_core`'s block reader, which also stamps the files.
-    #[error("{0}")]
-    Blocks(#[source] infr_core::Error),
 }
 
 /// A [`std::result::Result`] with this crate's [`Error`].
@@ -72,7 +65,7 @@ impl Error {
             | Self::NoTensor { path, .. } => {
                 path.get_or_insert_with(|| file.to_path_buf());
             }
-            Self::Io { .. } | Self::Changed { .. } | Self::Blocks(_) => {}
+            Self::Io { .. } | Self::Changed { .. } => {}
         }
         self
     }
@@ -95,17 +88,9 @@ impl Error {
                 what: context(what),
             },
             // An I/O error keeps the operating system's own `source`: its path names the shard.
-            e @ (Self::Io { .. } | Self::NoTensor { .. } | Self::Blocks(_)) => e.at(&file),
+            e @ (Self::Io { .. } | Self::NoTensor { .. }) => e.at(&file),
         }
     }
-}
-
-/// [`FileStamp::of`] the open `file` at `path`.
-pub fn stamp_of(file: &File, path: &Path) -> Result<FileStamp> {
-    FileStamp::of(file).map_err(|e| match e {
-        infr_core::Error::Io(source) => Error::io(path)(source),
-        other => Error::Blocks(other),
-    })
 }
 
 /// For the code that works in `infr_core`'s errors, the [`WeightSource`](infr_core::WeightSource)
@@ -113,7 +98,6 @@ pub fn stamp_of(file: &File, path: &Path) -> Result<FileStamp> {
 impl From<Error> for infr_core::Error {
     fn from(e: Error) -> Self {
         match e {
-            Error::Blocks(inner) => inner,
             Error::Io { ref source, .. } => {
                 let kind = source.kind();
                 Self::Io(std::io::Error::new(kind, e))
@@ -122,9 +106,9 @@ impl From<Error> for infr_core::Error {
             Error::Unsupported { path, what } => {
                 Self::Unsupported(format!("{}{what}", prefix(&path)))
             }
-            Error::Malformed { .. } | Error::NoTensor { .. } | Error::Changed { .. } => {
-                Self::Loader(e.to_string())
-            }
+            Error::Malformed { .. } => Self::Malformed(e.to_string()),
+            Error::NoTensor { .. } => Self::NoTensor(e.to_string()),
+            Error::Changed { .. } => Self::Changed(e.to_string()),
         }
     }
 }

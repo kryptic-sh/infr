@@ -6,8 +6,16 @@ use thiserror::Error;
 pub enum Error {
     #[error("backend: {0}")]
     Backend(String),
-    #[error("loader: {0}")]
-    Loader(String),
+    /// A model file breaks its own format, or the files of one model disagree: a length or a range
+    /// that does not hold, bad magic, invalid JSON, a missing or duplicate key.
+    #[error("{0}")]
+    Malformed(String),
+    /// A model file changed while it was in use.
+    #[error("{0}")]
+    Changed(String),
+    /// A lookup by a name the model has no tensor under.
+    #[error("{0}")]
+    NoTensor(String),
     #[error("model: {0}")]
     Model(String),
     #[error("unsupported: {0}")]

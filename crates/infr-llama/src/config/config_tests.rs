@@ -122,6 +122,16 @@ fn trained_context_is_the_files_context_length() {
 }
 
 #[test]
+fn a_model_that_will_not_open_is_named_once() {
+    let tmp = TempGguf::write("not-a-model", &arch_fixture("llama", &[]));
+    std::fs::write(tmp.path(), [0u8; 24]).unwrap();
+    let e = trained_context(tmp.path()).expect_err("not a GGUF");
+    let message = format!("{e:#}");
+    let path = tmp.path().display().to_string();
+    assert_eq!(message.matches(&path).count(), 1, "{message}");
+}
+
+#[test]
 fn model_dimensions_must_be_positive() {
     assert!(positive_model_dimension("test.head_count", 0).is_err());
     assert_eq!(positive_model_dimension("test.head_count", 1).unwrap(), 1);

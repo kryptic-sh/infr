@@ -106,14 +106,6 @@ fn a_changed_file_is_named_once() {
 }
 
 #[test]
-fn a_block_reader_error_shows_its_own_message_and_is_the_source() {
-    let e = Error::Blocks(infr_core::Error::Other("short read".into()));
-    assert_eq!(e.to_string(), "short read");
-    let source = e.source().expect("the infr_core error");
-    assert!(source.downcast_ref::<infr_core::Error>().is_some());
-}
-
-#[test]
 fn a_directory_is_named_once_by_the_opener() {
     let dir = scratch();
     std::fs::write(dir.path().join("config.json"), "{}").unwrap();
@@ -177,4 +169,28 @@ fn infr_core_keeps_the_kind_it_has_a_variant_for() {
     assert_eq!(e.to_string(), "m.gguf: entity not found");
     // The system's error is still under it.
     assert!(e.source().is_some(), "{e:?}");
+}
+
+#[test]
+fn infr_core_tells_a_bad_file_from_a_moved_one() {
+    let path = Path::new("m.gguf");
+    let core = infr_core::Error::from(Error::malformed("short".into()).at(path));
+    assert!(matches!(core, infr_core::Error::Malformed(_)), "{core:?}");
+    assert_eq!(core.to_string(), "m.gguf: short");
+    // A name the file has nothing under says nothing against the file.
+    let core = infr_core::Error::from(
+        Error::NoTensor {
+            path: None,
+            name: "w".into(),
+        }
+        .at(path),
+    );
+    assert!(matches!(core, infr_core::Error::NoTensor(_)), "{core:?}");
+    assert_eq!(core.to_string(), "m.gguf: tensor not found: 'w'");
+    let core = infr_core::Error::from(Error::Changed {
+        path: path.into(),
+        what: "moved".into(),
+    });
+    assert!(matches!(core, infr_core::Error::Changed(_)), "{core:?}");
+    assert_eq!(core.to_string(), "m.gguf: moved");
 }

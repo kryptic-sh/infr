@@ -119,6 +119,7 @@ fn reading_past_the_end_errors() {
     };
     let mut dst = vec![0u8; 512];
     let err = io.read_block(&desc, &mut dst).expect_err("must reject");
+    assert!(matches!(err, Error::Malformed(_)), "got {err:?}");
     assert!(
         err.to_string().contains("runs past the end of"),
         "unexpected: {err}"
@@ -253,6 +254,7 @@ fn a_file_truncated_under_the_block_fails_it_by_name() {
     let err = io
         .read_block(&one_extent(4, 256, 128), &mut dst)
         .expect_err("must reject");
+    assert!(matches!(err, Error::Changed(_)), "got {err:?}");
     let msg = err.to_string();
     assert!(
         msg.contains("changed while it was being streamed") && msg.contains("512 -> 64"),
@@ -298,11 +300,12 @@ fn a_same_size_rewrite_fails_the_read() {
     let err = io
         .read_block(&one_extent(6, 100, 64), &mut dst)
         .expect_err("a rewritten file must fail the read");
+    assert!(matches!(err, Error::Changed(_)), "got {err:?}");
     // The whole message, as for the construction-time refusal below.
     assert_eq!(
         err.to_string(),
         format!(
-            "loader: model file changed while it was being streamed: {} (modification time \
+            "model file changed while it was being streamed: {} (modification time \
                  moved, size unchanged) — block 6 and every weight read after it would not match \
                  the ones already loaded. Restart against the current file",
             f.path().display()
@@ -358,7 +361,8 @@ fn from_handles_refuses_a_file_changed_since_it_was_mapped() {
     let mapped = Mapped::open(f.path());
     rewrite_in_place(f.path(), &[0xEEu8; 4096]);
     let msg = match FileBlockIo::from_handles(&[mapped.handle()]) {
-        Err(e) => e.to_string(),
+        Err(e @ Error::Changed(_)) => e.to_string(),
+        Err(e) => panic!("a changed file is Error::Changed, got {e:?}"),
         Ok(_) => panic!("a file rewritten since it was mapped must be refused"),
     };
     // The whole message, so a literal that loses a line continuation (and with it gains a run
@@ -366,7 +370,7 @@ fn from_handles_refuses_a_file_changed_since_it_was_mapped() {
     assert_eq!(
         msg,
         format!(
-            "loader: model file changed after it was loaded, before it was streamed: {} \
+            "model file changed after it was loaded, before it was streamed: {} \
                  (modification time moved, size unchanged) — reading it now would return bytes \
                  other than the weights the model was loaded against. Restart against the current \
                  file",
@@ -428,6 +432,7 @@ fn a_read_never_spans_the_shard_join() {
     let err = io
         .read_block(&one_extent(3, 4032, 128), &mut dst)
         .expect_err("must reject");
+    assert!(matches!(err, Error::Malformed(_)), "got {err:?}");
     assert!(
         err.to_string().contains("runs past the end of"),
         "unexpected: {err}"
@@ -641,7 +646,7 @@ fn nbytes_is_the_extent_sum() {
 }
 
 /// An extent whose `offset + len` overflows `u64` and is large enough to split (`len >
-/// MIN_CHUNK`) must return a clean `Error::Loader` from `read_block` instead of panicking or
+/// MIN_CHUNK`) must return a clean `Error::Malformed` from `read_block` instead of panicking or
 /// wrapping its second piece's offset into a small in-bounds value before `locate` runs.
 #[test]
 fn read_block_rejects_overflowing_extent_offset() {
@@ -658,8 +663,8 @@ fn read_block_rejects_overflowing_extent_offset() {
     let mut dst = vec![0u8; len];
     let err = io.read_block(&desc, &mut dst).expect_err("must reject");
     assert!(
-        matches!(err, Error::Loader(_)),
-        "expected Error::Loader, got {err:?}"
+        matches!(err, Error::Malformed(_)),
+        "expected Error::Malformed, got {err:?}"
     );
     assert!(
         err.to_string().contains("overflows u64"),
@@ -685,8 +690,63 @@ fn overflowing_extent_length_sum_is_rejected() {
     };
     assert_eq!(desc.nbytes(), usize::MAX);
     let err = plan_pieces(&desc.extents).expect_err("must reject");
-    assert!(matches!(err, Error::Loader(_)), "got {err:?}");
+    assert!(matches!(err, Error::Malformed(_)), "got {err:?}");
     let mut dst = vec![0u8; 16];
     let err = io.read_block(&desc, &mut dst).expect_err("must reject");
-    assert!(matches!(err, Error::Loader(_)), "got {err:?}");
+    assert!(matches!(err, Error::Malformed(_)), "got {err:?}");
+}
+
+/// A file that cannot be opened is an I/O error that keeps the system's kind and says which file.
+#[test]
+fn a_file_that_cannot_be_opened_is_named_once() {
+    let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
+    let path = dir.path().join("absent.gguf");
+    let err = FileBlockIo::open(&path).map(drop).expect_err("no file");
+    assert!(
+        matches!(&err, Error::Io(e) if e.kind() == std::io::ErrorKind::NotFound),
+        "got {err:?}"
+    );
+    let msg = err.to_string();
+    assert_eq!(msg.matches(&path.display().to_string()).count(), 1, "{msg}");
+}
+
+/// No file holds any byte of a model opened over none: the request is the caller's mistake.
+#[test]
+fn a_read_from_a_model_with_no_files_is_a_callers_mistake() {
+    let io = FileBlockIo::from_handles(&[]).expect("an empty set");
+    let mut dst = vec![0u8; 8];
+    let err = io
+        .read_block(&one_extent(1, 0, 8), &mut dst)
+        .expect_err("nothing to read");
+    assert!(matches!(err, Error::Backend(_)), "got {err:?}");
+    assert!(err.to_string().contains("no files"), "{err}");
+}
+
+/// A read the system refuses on an unchanged file: an I/O error of the system's own kind. A
+/// descriptor open for writing only is how one is made to fail; Windows reopens with read access,
+/// so it cannot be made this way there.
+#[cfg(unix)]
+#[test]
+fn a_failed_read_is_an_io_error_of_the_same_kind() {
+    let (f, _) = ramp_file(64);
+    let file = File::options().write(true).open(f.path()).expect("open");
+    let kind = read_exact_at(&file, &mut [0u8; 8], 0)
+        .expect_err("a write-only descriptor cannot be read")
+        .kind();
+    let stamp = FileStamp::of(&file).expect("stamp");
+    let io = FileBlockIo::from_handles(&[ShardHandle {
+        file: &file,
+        path: f.path(),
+        stamp,
+    }])
+    .expect("an unchanged file");
+    let mut dst = vec![0u8; 8];
+    let err = io
+        .read_block(&one_extent(2, 0, 8), &mut dst)
+        .expect_err("the read must fail");
+    assert!(
+        matches!(&err, Error::Io(e) if e.kind() == kind),
+        "got {err:?}, want {kind:?}"
+    );
+    assert!(err.to_string().contains("reading block 2"), "{err}");
 }

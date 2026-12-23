@@ -11,6 +11,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_gguf::dequant::dequant_codebook` is private** (call `dequant_block`),
   and `dequant_block` and `dequant_factored` return an error for a length that
   is not whole elements or blocks, where the rest used to be dropped.
+- **`infr-gguf` has an error type of its own, `infr_gguf::Error`** (`Io`,
+  `Malformed`, `Unsupported`, `NoTensor`, `Changed`). `Gguf::open`,
+  `Gguf::tensor_file_range`, `Gguf::tensor_bytes_arc`, `watch::WeightWatch`,
+  `hf_layout::read_index_files` and `hf_layout::check_shard_file_name` return it
+  in place of `infr_core::Error`, and `dequant::dequant_block`,
+  `dequant::dequant_factored`, `exl3::dequant_exl3` and
+  `exl3::dequant_exl3_rotated` in place of `anyhow::Error`. It converts into
+  `infr_core::Error`. A GGUF version or a `tokenizer.json` infr does not read,
+  the legacy Q2_0 layout, and `tensor_file_range` of a tensor built at load are
+  `Unsupported`, where they were `Loader`. A missing shard of a split model, and
+  a side file or the shard index of a Hugging Face directory that cannot be
+  read, are `Io`, where they were `Loader`.
+- **`infr_core::Error::Loader` is replaced by `Malformed`, `Changed` and
+  `NoTensor`**, each displayed as its bare text. `blockio::FileBlockIo` reports
+  a length or range that does not hold as `Malformed`, a file that changed as
+  `Changed`, a failed read or re-check as `Io` with the system's `ErrorKind`,
+  and a read from a model with no files as `Backend`.
+- **`infr_core::blockio::FileStamp::of` returns `std::io::Result`.**
 - **`infr_llama::is_llama4` is removed.** Nothing called it: llama4 runs on
   Vulkan like any other model. A caller that needs the architecture reads
   `general.architecture` and compares it with `infr_llama::arch::LLAMA4`.
@@ -254,6 +272,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **A model that fails to load names the file once, and its message no longer
+  starts with `loader: `.** The name stands in front, except that
+  `unsupported: ` precedes it and a failed read of a streamed weight names the
+  file in the middle. A file that cannot be opened is reported as
+  `<file>: <reason>`, with no `io: ` in front (`infr serve` puts `open gguf: `
+  there), and a failed streamed read starts with `io: `.
 - **Vulkan kernel names in logs and profiles changed for the float GEMV and GEMM
   shaders**, which now carry the newer family names, op first: `linear_*` is
   `native_gemv_*` (`linear_f16`, `linear_bf16`, `linear_res` and
@@ -320,8 +344,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   run while tags and manual runs never are. `metal.yml` runs are no longer
   cancelled by a later dispatch.
 - **`infr-gguf`, `infr-cpu`, `infr-vulkan`, `infr-hub` and `infr-prof` drop
-  dependencies nothing used:** `thiserror` (`infr-gguf`, `infr-vulkan`,
-  `infr-hub`), `tracing` (`infr-gguf`), `anyhow` (`infr-cpu`) and `proc-macro2`
+  dependencies nothing used:** `thiserror` (`infr-vulkan`, `infr-hub`),
+  `tracing` (`infr-gguf`), `anyhow` (`infr-cpu`) and `proc-macro2`
   (`infr-prof`). No public API changes.
 - **CI runs Linux and Windows as one job each.** `ci.yml`'s `linux` job
   (`Linux (fmt, clippy, docs, audit, machete, tests)`) and `windows` job

@@ -459,7 +459,7 @@ session that learns another sends it to the orchestrator, which adds it here.
   the rule above.
 - Make kernel shapes and tiers tunable per hardware. Every new GPU kernel
   variant, tile geometry, split-K / chunking policy, or dispatch threshold must
-  be exposed through `crates/infr-vulkan/src/tuning/` (`families.rs` +
+  be exposed through `crates/infr-vulkan/src/tuning/` (`families/` +
   `table.toml` + `.toml` fixture snapshots + `docs/config.md`,
   `docs/kernel-tuning.md` and `infr.example.toml`) rather than hardcoded to one
   device class. Keep safe defaults for untested GPUs and enable
@@ -469,7 +469,7 @@ session that learns another sends it to the orchestrator, which adds it here.
   measured as a win on both slow GPUs (such as integrated GPUs or entry-level
   discrete cards) and fast discrete GPUs (such as the RX 7900 XTX), it scales
   across hardware classes and should have its default flipped in
-  `crates/infr-vulkan/src/tuning/families.rs` rather than staying opt-in per
+  `crates/infr-vulkan/src/tuning/families/` rather than staying opt-in per
   device. Remove now-redundant opt-in rows from `table.toml` and keep explicit
   overrides only for hardware where the parameter was measured to lose or must
   stay off.

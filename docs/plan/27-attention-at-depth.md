@@ -136,7 +136,7 @@ kernel's on the same split boundaries.
 
 Files: the new shader, `build.rs` (the BM 16/32/64 builds), `gemm.rs`, the
 recorder (`attention_prefill_flash`'s build selection and `flash_bm`), `lib.rs`
-(`FLASH_SHARED_PER_ROW`), `adapter.rs`, `tuning/families.rs`.
+(`FLASH_SHARED_PER_ROW`), `adapter.rs`, `tuning/families/`.
 
 Done when the raw-bit harness between `attn_flash_warp` and `attn_flash_own`
 passes on the same device and input, and `infr tune show`'s LDS figure falls
@@ -285,8 +285,8 @@ INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr --config <empty file> bench --dev Vul
   `attn_flash_coopmat_bda_parity`, and
   `flash_tile_picks_follow_the_shared_limit` for the 16-row build.
 - Every new switch (`attn_flash.row_own`, `.sg_rows`, `.kv_stage`, `.gqa_fold`)
-  is a `Param` in `tuning/families.rs`, a `fixture_snapshots` regeneration, and
-  a line in `docs/kernel-tuning.md` and `infr.example.toml`.
+  is a `Param` in `tuning/families/`, a `fixture_snapshots` regeneration, and a
+  line in `docs/kernel-tuning.md` and `infr.example.toml`.
 - `docs/perf/devices/rx7900xtx-radv.md` gets the slice's raw t/s and ratio, and
   `CHANGELOG.md` the behaviour change.
 - Verify gate: fmt, clippy, release build, nextest, and

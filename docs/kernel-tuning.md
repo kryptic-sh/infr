@@ -2465,7 +2465,7 @@ constant, which the first of those slices adds to `params.glsl`, `spec.rs` and
    selectors that picked its old builds.
 3. Search for names of the old builds, `format!`-built ones included (tests and
    benches under `crates/infr-vulkan/tests/` too).
-4. Add the width parameter in `tuning/families.rs` with its `Tuning` field, and
+4. Add the width parameter in `tuning/families/` with its `Tuning` field, and
    list it in `tuning/width.rs` (`WIDTHS`). A kernel pinned to 32 today keeps
    32, on Intel too, where `device.sg_pref` is 16: its default is 32 (64 on the
    wave64 path) and `follows_sg_pref` is false. Only a kernel that already

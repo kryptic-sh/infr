@@ -1,0 +1,716 @@
+//! The attention parameters, MLA's included.
+
+use super::types::{fixed_set, uint, Axis, Kind, Param, Ty, Value, U32, USIZE};
+use crate::tuning::ladder::Schedule;
+use crate::tuning::{
+    AttnMrowsMode, ATTN_PREFILL_MAX_SPLITS, FLASH_FOLD_MAX_SPLITS, FLASH_FOLD_MIN_KV_PER_SPLIT,
+};
+
+pub(super) const PARAMS: &[Param] = &[
+    Param {
+        family: "attn_flash",
+        name: "min_rows",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "fewest query rows that take flash attention (and the non-coopmat flash tier) at \
+              attn_flash.min_kv_deep+ keys; 64+ rows always do",
+        rule: "8",
+        default: |_, _| Value::Uint(8),
+        get: |t, _| Value::Uint(t.flash_min_rows as u64),
+        set: |t, _, v| t.flash_min_rows = v.usize(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "min_head_rows",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "fewest query rows * KV heads tiles that take coopmat flash attention below 64 \
+              rows (also the ceiling below which attn_mrows widens to 8 rows at hd=128)",
+        rule: "64 (measured on RX 7900 XTX at 32k depth: 8 rows x 8 KV heads wins, 8 x 4 loses)",
+        default: |_, _| Value::Uint(64),
+        get: |t, _| Value::Uint(t.flash_min_head_rows as u64),
+        set: |t, _, v| t.flash_min_head_rows = v.usize(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "min_kv_deep",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "fewest cached keys for the deep-kv small-m flash tier (coopmat flash, GQA fold, \
+              and non-coopmat flash); 64+ query rows take flash at any depth",
+        rule: "8192 (rows lower it to 1024 for integrated Intel Xe1 under Mesa ANV and integrated \
+               AMD RDNA2 under AMD_PROPRIETARY)",
+        default: |_, _| Value::Uint(8192),
+        get: |t, _| Value::Uint(t.flash_min_kv_deep as u64),
+        set: |t, _, v| t.flash_min_kv_deep = v.usize(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "force_bm32",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "always take the 32-row flash tile (else 64 rows when shared memory allows and the \
+              tile is full)",
+        rule: "false (a row turns it on for AMD RDNA4 under RADV)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.flash_force_bm32),
+        set: |t, _, v| t.flash_force_bm32 = v.flag(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "row_own",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the flash prefill keeps O in loop-carried cooperative-matrix accumulators instead \
+              of a shared slab, through a per-subgroup rescale scratch (the output is \
+              bit-identical)",
+        rule: "false (a row turns it on where it was measured faster)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.flash_row_own),
+        set: |t, _, v| t.flash_row_own = v.flag(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "sg_rows",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc:
+            "the hd=128 flash prefill over a bound f16 cache takes attn_flash_sg, in which each \
+              subgroup owns 16 query rows with O in registers and no workgroup barrier (the \
+              output is bit-identical); other head dims, BDA, staged and dequant builds keep theirs",
+        rule: "false (rows turn it on for AMD RDNA4 under RADV and discrete RDNA3 under AMD_PROPRIETARY)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.flash_sg_rows),
+        set: |t, _, v| t.flash_sg_rows = v.flag(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "coopmat2",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "opt-in: the hd=128 flash prefill over a bound f16 cache takes attn_flash_cm2, \
+              which keeps S/P/O as VK_NV_cooperative_matrix2 workgroup-scope matrices and does \
+              the online softmax in-fragment (requires caps.coopmat2, the f16 coopmat tier and \
+              attn_flash.warp; takes precedence over attn_flash.gqa_fold, sg_rows and \
+              row_own; always the 64-row tile, whatever attn_flash.force_bm32 or the shared-memory \
+              tile pick say; output bits move against the warp builds); unvalidated on hardware",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.flash_coopmat2),
+        set: |t, _, v| t.flash_coopmat2 = v.flag(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "gqa_fold",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc:
+            "the flash prefill folds the query-head group of a KV head into the tile's rows, so a \
+              few tokens fill a 16/32/64-row tile, and raises the split count to refill the \
+              shrunken grid (output bits may move, when the folded and unfolded partials \
+              pick different split counts)",
+        rule: "false (row turns it on for discrete RDNA3 under AMD_PROPRIETARY)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.flash_gqa_fold),
+        set: |t, _, v| t.flash_gqa_fold = v.flag(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "splits",
+        kind: Kind::Host,
+        ty: uint(0, ATTN_PREFILL_MAX_SPLITS as u64),
+        axis: Axis::None,
+        doc: "flash-attention prefill split-K count, at most 8 (the partials scratch); 0 = the \
+              policy below",
+        rule: "0 (policy)",
+        default: |_, _| Value::Uint(0),
+        get: |t, _| Value::Uint(u64::from(t.flash.splits)),
+        set: |t, _, v| t.flash.splits = v.u32(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "full_wg",
+        kind: Kind::Host,
+        ty: uint(0, U32),
+        axis: Axis::None,
+        doc: "policy: no split once the plain grid has this many workgroups",
+        rule: "1024",
+        default: |_, _| Value::Uint(1024),
+        get: |t, _| Value::Uint(u64::from(t.flash.full_wg)),
+        set: |t, _, v| t.flash.full_wg = v.u32(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "target_wg",
+        kind: Kind::Host,
+        ty: uint(0, U32),
+        axis: Axis::None,
+        doc: "policy: split to about this many workgroups",
+        rule: "2048",
+        default: |_, _| Value::Uint(2048),
+        get: |t, _| Value::Uint(u64::from(t.flash.target_wg)),
+        set: |t, _, v| t.flash.target_wg = v.u32(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "max_splits",
+        kind: Kind::Host,
+        ty: uint(2, ATTN_PREFILL_MAX_SPLITS as u64),
+        axis: Axis::None,
+        doc: "policy: most splits (the partials scratch is sized for 8)",
+        rule: "8",
+        default: |_, _| Value::Uint(8),
+        get: |t, _| Value::Uint(u64::from(t.flash.max_splits)),
+        set: |t, _, v| t.flash.max_splits = v.u32(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "min_kv",
+        kind: Kind::Host,
+        ty: uint(0, U32),
+        axis: Axis::None,
+        doc: "policy: no split below this many keys",
+        rule: "4096",
+        default: |_, _| Value::Uint(4096),
+        get: |t, _| Value::Uint(u64::from(t.flash.min_kv)),
+        set: |t, _, v| t.flash.min_kv = v.u32(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "kv_per_split",
+        kind: Kind::Host,
+        ty: uint(1, U32),
+        axis: Axis::None,
+        doc: "policy: at least this many keys per split",
+        rule: "2048",
+        default: |_, _| Value::Uint(2048),
+        get: |t, _| Value::Uint(u64::from(t.flash.kv_per_split)),
+        set: |t, _, v| t.flash.kv_per_split = v.u32(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "fold_max_splits",
+        kind: Kind::Host,
+        ty: uint(2, 64),
+        axis: Axis::None,
+        doc: "most split-K partials the GQA-folded flash prefill (attn_flash.gqa_fold) raises to \
+              as its folded grid shrinks (the partials scratch is sized for the count resolved)",
+        rule: "32",
+        default: |_, _| Value::Uint(u64::from(FLASH_FOLD_MAX_SPLITS)),
+        get: |t, _| Value::Uint(u64::from(t.flash_fold_max_splits)),
+        set: |t, _, v| t.flash_fold_max_splits = v.u32(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "fold_kv_per_split",
+        kind: Kind::Host,
+        ty: uint(1, U32),
+        axis: Axis::None,
+        doc: "fewest keys a raised GQA-folded flash prefill split covers",
+        rule: "256 (at the 8k-key flash floor a 4-KV-head model's single folded tile still \
+               reaches one workgroup a compute unit on a 96-unit part)",
+        default: |_, _| Value::Uint(u64::from(FLASH_FOLD_MIN_KV_PER_SPLIT)),
+        get: |t, _| Value::Uint(u64::from(t.flash_fold_kv_per_split)),
+        set: |t, _, v| t.flash_fold_kv_per_split = v.u32(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "warp",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the hd=128 coopmat flash prefill over an f16 KV (bound or by device address) or \
+              dequant-in-flash takes the register-tiled warp builds (attn_flash_warp*, and the \
+              attn_flash_own / attn_flash_sg / GQA-fold builds that need them), else attn_flash \
+              / attn_flash_partial",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.flash_warp),
+        set: |t, _, v| t.flash_warp = v.flag(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "kv_bda",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the coopmat flash prefill over an f16 KV cache reads K/V by 64-bit device address \
+              (the _bda builds) instead of bound buffers",
+        rule: "false (measured slower on RDNA3 under RADV)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.flash_kv_bda),
+        set: |t, _, v| t.flash_kv_bda = v.flag(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "stage",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the coopmat flash prefill stages the f16 KV through shared memory \
+              (attn_flash_partial's staged builds, split-K partial + combine always; \
+              attn_flash.dequant wins)",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.flash_stage),
+        set: |t, _, v| t.flash_stage = v.flag(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "dequant",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the coopmat flash prefill over a Q4_0/Q4_1/Q5_0/Q5_1 KV cache (K and V alike) \
+              decodes the blocks in-kernel instead of a dequant_kv_f16 prepass",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.flash_dequant),
+        set: |t, _, v| t.flash_dequant = v.flag(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "fresh_acc",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the hd=128 coopmat flash prefill over a bound or BDA f16 cache takes the \
+              fresh-accumulator twins (`_fa`) of attn_flash_sg, attn_flash_warp, attn_flash_own \
+              and the GQA-fold builds: each KV block's P.V sums in a zeroed accumulator tile \
+              that is then added into the running O in f32, so the matrix unit's accumulate \
+              restarts each block, not once per split. It removes 86 to 99% of the one-signed bias \
+              RDNA4's WMMA accumulate grows with the keys a split covers, though each block's \
+              rounding still adds across blocks, at the cost of one f32 add per O fragment per \
+              block. The staged and dequant-in-flash builds, attn_flash_cm2, the non-warp \
+              attn_flash_partial (attn_flash.warp = false) and the other head dims keep the \
+              plain accumulate",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.flash_fresh_acc),
+        set: |t, _, v| t.flash_fresh_acc = v.flag(),
+    },
+    Param {
+        family: "attn_pv",
+        name: "splits",
+        kind: Kind::Host,
+        ty: uint(0, ATTN_PREFILL_MAX_SPLITS as u64),
+        axis: Axis::None,
+        doc: "non-flash coopmat attention P·V split-K count, at most 8 (the partials scratch); \
+              0 = the policy below",
+        rule: "0 (policy)",
+        default: |_, _| Value::Uint(0),
+        get: |t, _| Value::Uint(u64::from(t.pv.splits)),
+        set: |t, _, v| t.pv.splits = v.u32(),
+    },
+    Param {
+        family: "attn_pv",
+        name: "full_wg",
+        kind: Kind::Host,
+        ty: uint(0, U32),
+        axis: Axis::None,
+        doc: "policy: no split once the plain grid has this many workgroups",
+        rule: "1024",
+        default: |_, _| Value::Uint(1024),
+        get: |t, _| Value::Uint(u64::from(t.pv.full_wg)),
+        set: |t, _, v| t.pv.full_wg = v.u32(),
+    },
+    Param {
+        family: "attn_pv",
+        name: "target_wg",
+        kind: Kind::Host,
+        ty: uint(0, U32),
+        axis: Axis::None,
+        doc: "policy: split to about this many workgroups",
+        rule: "2048",
+        default: |_, _| Value::Uint(2048),
+        get: |t, _| Value::Uint(u64::from(t.pv.target_wg)),
+        set: |t, _, v| t.pv.target_wg = v.u32(),
+    },
+    Param {
+        family: "attn_pv",
+        name: "max_splits",
+        kind: Kind::Host,
+        ty: uint(2, ATTN_PREFILL_MAX_SPLITS as u64),
+        axis: Axis::None,
+        doc: "policy: most splits (the partials scratch is sized for 8)",
+        rule: "8",
+        default: |_, _| Value::Uint(8),
+        get: |t, _| Value::Uint(u64::from(t.pv.max_splits)),
+        set: |t, _, v| t.pv.max_splits = v.u32(),
+    },
+    Param {
+        family: "attn_pv",
+        name: "min_kv",
+        kind: Kind::Host,
+        ty: uint(0, U32),
+        axis: Axis::None,
+        doc: "policy: no split below this many (padded) keys",
+        rule: "4096",
+        default: |_, _| Value::Uint(4096),
+        get: |t, _| Value::Uint(u64::from(t.pv.min_kv)),
+        set: |t, _, v| t.pv.min_kv = v.u32(),
+    },
+    Param {
+        family: "attn_pv",
+        name: "kv_per_split",
+        kind: Kind::Host,
+        ty: uint(1, U32),
+        axis: Axis::None,
+        doc: "policy: at least this many keys per split",
+        rule: "2048",
+        default: |_, _| Value::Uint(2048),
+        get: |t, _| Value::Uint(u64::from(t.pv.kv_per_split)),
+        set: |t, _, v| t.pv.kv_per_split = v.u32(),
+    },
+    Param {
+        family: "attn_nonfa",
+        name: "qk_warp",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the non-flash coopmat attention prefill's Q·Kᵀ stage takes the 8-warp BN=256 \
+              attn_qk_warp, else the 4-warp attn_qk",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.nonfa_qk_warp),
+        set: |t, _, v| t.nonfa_qk_warp = v.flag(),
+    },
+    Param {
+        family: "attn_nonfa",
+        name: "pv_warp",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the non-flash coopmat attention prefill's P·V stage takes the 8-warp BN=128 \
+              attn_pv_warp where hd % 128 == 0, else the 4-warp attn_pv",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.nonfa_pv_warp),
+        set: |t, _, v| t.nonfa_pv_warp = v.flag(),
+    },
+    Param {
+        family: "attn_canvas",
+        name: "chunks",
+        kind: Kind::Host,
+        ty: uint(1, USIZE),
+        axis: Axis::None,
+        doc: "the canvas-mask (DiffusionGemma) split-K cuts its span into about this many chunks",
+        rule: "3",
+        default: |_, _| Value::Uint(3),
+        get: |t, _| Value::Uint(t.canvas_chunks as u64),
+        set: |t, _, v| t.canvas_chunks = v.usize(),
+    },
+    Param {
+        family: "attn_nc_fa",
+        name: "pv_unroll8",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the non-coopmat flash prefill attention (attn_nc_fa) unrolls its P·V loop \
+              PV_UNROLL keys at a time, else its -DPV_FULL_UNROLL build leaves the loop whole \
+              for the driver to unroll (the same sums in the same order either way)",
+        rule: "true on every device (rows can turn it off where the full unroll is faster)",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.attn_nc_fa_pv_unroll8),
+        set: |t, _, v| t.attn_nc_fa_pv_unroll8 = v.flag(),
+    },
+    Param {
+        family: "attn_nc_fa",
+        name: "gqa_heads",
+        kind: Kind::Variant,
+        ty: Ty::Set(&[1, 2, 4]),
+        axis: Axis::None,
+        doc: "heads of one kv group a non-coopmat flash prefill (attn_nc_fa) workgroup takes, \
+              so each staged K/V block serves that many heads' query rows (the _g2/_g4 builds, \
+              bit-identical to 1); a layer whose heads per kv head it does not divide takes \
+              the largest of 2 and 1 that does",
+        rule: "2 (bit-identical cross-tier win across all measured non-coopmat hardware classes: \
+               integrated Intel Xe1 under Mesa ANV, integrated AMD RDNA2 under AMD_PROPRIETARY, \
+               and NVIDIA MX550)",
+        default: |_, _| Value::Uint(2),
+        get: |t, _| Value::Uint(t.attn_nc_fa_gqa_heads as u64),
+        set: |t, _, v| t.attn_nc_fa_gqa_heads = v.usize(),
+    },
+    Param {
+        family: "attn_nc_fa",
+        name: "rows",
+        kind: Kind::Variant,
+        ty: Ty::Set(&[32, 64]),
+        axis: Axis::None,
+        doc: "query rows of a non-coopmat flash prefill (attn_nc_fa) workgroup: 32, or 64 so each \
+              staged K/V block serves twice the rows (the _r64 builds, bit-identical to 32 for \
+              finite inputs). 64 takes only a GQA tile (attn_nc_fa.gqa_heads 2 or 4 after \
+              narrowing) of head dim 256 or less, and only where the device's shared memory \
+              holds its tile; every other layer takes 32",
+        rule: "32 on every device (rows can turn 64 on where it is measured faster)",
+        default: |_, _| Value::Uint(32),
+        get: |t, _| Value::Uint(t.attn_nc_fa_rows as u64),
+        set: |t, _, v| t.attn_nc_fa_rows = v.usize(),
+    },
+    Param {
+        family: "attn_nc_fa",
+        name: "min_head_rows",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "fewest query rows * KV heads tiles that take the non-coopmat flash prefill \
+              (attn_nc_fa) below 64 rows at attn_flash.min_kv_deep+ keys; fewer stay on the \
+              split-K tier, which spreads a short prompt's keys over many more workgroups (the \
+              coopmat tiers' floor is attn_flash.min_head_rows); the unit is rows * KV heads, so a model \
+              with more KV heads crosses it at fewer rows",
+        rule: "24 (a row lowers it to 16 for integrated Intel Xe1 under Mesa ANV and raises it to 28 \
+               for NVIDIA MX550)",
+        default: |_, _| Value::Uint(24),
+        get: |t, _| Value::Uint(t.attn_nc_fa_min_head_rows as u64),
+        set: |t, _, v| t.attn_nc_fa_min_head_rows = v.usize(),
+    },
+    Param {
+        family: "attn_split",
+        name: "target_chunks",
+        kind: Kind::Fixed,
+        ty: uint(32, 32),
+        axis: Axis::None,
+        doc: "decode split-K attention: chunks per head (attn_live.comp computes the same policy)",
+        rule: "32 (fixed: attn_live.comp)",
+        default: |_, _| Value::Uint(crate::adapter::ATTN_SPLIT.target_chunks as u64),
+        get: |_, _| Value::Uint(crate::adapter::ATTN_SPLIT.target_chunks as u64),
+        set: fixed_set,
+    },
+    Param {
+        family: "attn_split",
+        name: "min_chunk",
+        kind: Kind::Fixed,
+        ty: uint(64, 64),
+        axis: Axis::None,
+        doc: "split-K attention of a batched forward's rows: fewest keys per chunk (decode rows \
+              take attn_split.decode_min_chunk)",
+        rule: "64 (fixed: the host policy the small-batch prefill tiers were measured with)",
+        default: |_, _| Value::Uint(crate::adapter::ATTN_SPLIT.min_chunk as u64),
+        get: |_, _| Value::Uint(crate::adapter::ATTN_SPLIT.min_chunk as u64),
+        set: fixed_set,
+    },
+    Param {
+        family: "attn_split",
+        name: "decode_min_chunk",
+        kind: Kind::Host,
+        // Decode's own ceiling: the split-K chunk the decode path prices, not the prefill
+        // policy's (which the kernel's stage bound sets).
+        ty: uint(1, crate::attn_chunk::ATTN_DECODE_MAX_CHUNK as u64),
+        axis: Axis::None,
+        doc: "decode split-K attention: fewest keys per chunk, for a decode row and for the MTP \
+              verify rows that must match it; it sets the chunk of every span under 32 times \
+              its value",
+        rule: "16 on a discrete device in the slow class (no matrix units and no accelerated \
+               int8 dot, or wave64-only), where it was measured; else 64",
+        default: |f, _| {
+            Value::Uint(if !f.integrated && f.slow_class() {
+                crate::attn_chunk::SLOW_CLASS_DECODE_MIN_CHUNK
+            } else {
+                crate::attn_chunk::DECODE_MIN_CHUNK
+            } as u64)
+        },
+        get: |t, _| Value::Uint(t.attn_decode_min_chunk as u64),
+        set: |t, _, v| t.attn_decode_min_chunk = v.usize(),
+    },
+    Param {
+        family: "attn_split",
+        name: "decode_gqa_heads",
+        kind: Kind::Variant,
+        ty: Ty::Schedule(&[1, 2, 4]),
+        axis: Axis::None,
+        doc: "query heads of one kv group a decode split-K workgroup (attn_decode) takes, so \
+              each K/V row it loads serves that many heads (the _g2/_g4 builds, bit-identical \
+              to 1; hd 128 without a window only); auto: a ladder over the layer's K/V bytes \
+              against device.llc_bytes, 1@0;2@1;4@4 unless a row or setting supplies another; \
+              a layer whose heads per kv head a step does not divide takes the largest of 2 and \
+              1 that does",
+        rule: "2 (cross-tier win across discrete AMD RDNA3, integrated AMD RDNA2, integrated \
+               Intel Xe1 and NVIDIA MX550; `auto` selects the cache-aware ladder 1@0;2@1;4@4 \
+               against device.llc_bytes)",
+        default: |_, _| Value::Text("2".to_string()),
+        get: |t, _| Value::Text(t.attn_decode_gqa_heads.to_string()),
+        set: |t, _, v| {
+            t.attn_decode_gqa_heads = Schedule::parse(v.text()).expect("validated as a schedule")
+        },
+    },
+    Param {
+        family: "attn_split",
+        name: "rows_x",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "small-m (rows > 1) static split-K pass 1 uses the row-major grid (rows * group, \
+              n_chunks, nkv) (-DROWS_X builds of attn_partial.comp, bit-identical to the default \
+              grid) so every reader of one (kvh, chunk) K/V slice runs together for L2 reuse; \
+              rows == 1 decode is untouched",
+        rule: "false (rows turn it on for integrated AMD RDNA2 under Mesa RADV via \
+               radv-rdna2-integrated-attn-split-rows-x and for the NVIDIA MX550 via \
+               nvidia-mx550-attn-split-rows-x)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.attn_split_rows_x),
+        set: |t, _, v| t.attn_split_rows_x = v.flag(),
+    },
+    Param {
+        family: "attn_split",
+        name: "max_chunk",
+        kind: Kind::Fixed,
+        ty: uint(64, crate::adapter::ATTN_PARTIAL_MAX_CHUNK as u64),
+        axis: Axis::None,
+        doc: "split-K attention: most keys per chunk (the partial kernel stages one chunk's \
+              scores, so the ceiling is its own stage bound)",
+        rule: "1024 (fixed: attn_partial.comp; decode split-K stays capped at 512 in attn_decode.comp/attn_live.comp)",
+        default: |_, _| Value::Uint(crate::adapter::ATTN_SPLIT.max_chunk as u64),
+        get: |_, _| Value::Uint(crate::adapter::ATTN_SPLIT.max_chunk as u64),
+        set: fixed_set,
+    },
+    Param {
+        family: "attn_decode",
+        name: "enabled",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the decode split-K pass 1 takes the decode-only attn_decode builds where one serves \
+              the shape (bit-identical to the general attn_partial builds it replaces), else \
+              attn_partial",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.attn_decode_enabled),
+        set: |t, _, v| t.attn_decode_enabled = v.flag(),
+    },
+    Param {
+        family: "attn_decode",
+        name: "dsw",
+        kind: Kind::Fixed,
+        ty: Ty::Set(&[32]),
+        axis: Axis::None,
+        doc: "lanes that share one key's dot product in the decode split-K pass 1 \
+              (attn_decode.comp): the whole pinned subgroup, reduced by a plain subgroupAdd",
+        rule: "32 (fixed: attn_decode.comp)",
+        default: |_, _| Value::Uint(u64::from(crate::gemm::ATTN_DECODE_DSW)),
+        get: |_, _| Value::Uint(u64::from(crate::gemm::ATTN_DECODE_DSW)),
+        set: fixed_set,
+    },
+    Param {
+        family: "attn_decode",
+        name: "wg",
+        kind: Kind::Fixed,
+        ty: Ty::Set(&[64]),
+        axis: Axis::None,
+        doc: "threads per workgroup of the decode split-K pass 1 (attn_decode.comp's \
+              local_size_x)",
+        rule: "64 (fixed: attn_decode.comp)",
+        default: |_, _| Value::Uint(u64::from(crate::gemm::ATTN_DECODE_WG)),
+        get: |_, _| Value::Uint(u64::from(crate::gemm::ATTN_DECODE_WG)),
+        set: fixed_set,
+    },
+    Param {
+        family: "attn_mrows",
+        name: "mode",
+        kind: Kind::Variant,
+        ty: Ty::Choice(AttnMrowsMode::NAMES),
+        axis: Axis::None,
+        doc: "rows-batched split-K attention tier (attn_partial_mrows_c256) for small-m deep-kv \
+              prefills. auto: where attn_mrows.min_rows / min_kv admit the shape. off: never. \
+              force: wherever the kernel serves the shape, bypassing that heuristic",
+        rule: "auto",
+        default: |_, _| Value::Text(AttnMrowsMode::Auto.name().to_string()),
+        get: |t, _| Value::Text(t.attn_mrows_mode.name().to_string()),
+        set: |t, _, v| {
+            t.attn_mrows_mode =
+                AttnMrowsMode::from_name(v.text()).expect("validated as an attn_mrows mode");
+        },
+    },
+    Param {
+        family: "attn_mrows",
+        name: "min_rows",
+        kind: Kind::Host,
+        ty: uint(2, 64),
+        axis: Axis::None,
+        doc: "fewest query rows that take the rows-batched split-K tier at attn_mrows.min_kv+ \
+              keys (hd=128 shapes below attn_flash.min_head_rows also enter from 8 rows)",
+        rule: "12 (rows lower it to 4 for integrated AMD RDNA2 under AMD_PROPRIETARY, and to 2 \
+               for integrated Intel Xe1 under Mesa ANV and the NVIDIA MX550)",
+        default: |_, _| Value::Uint(12),
+        get: |t, _| Value::Uint(t.attn_mrows_min_rows as u64),
+        set: |t, _, v| t.attn_mrows_min_rows = v.usize(),
+    },
+    Param {
+        family: "attn_mrows",
+        name: "min_kv",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "fewest cached keys that take the rows-batched split-K attention tier",
+        rule: "8192 (rows lower it to 2048 for integrated Intel Xe1 under Mesa ANV and integrated \
+               AMD RDNA2 under AMD_PROPRIETARY, and to 1024 for the NVIDIA MX550)",
+        default: |_, _| Value::Uint(8192),
+        get: |t, _| Value::Uint(t.attn_mrows_min_kv as u64),
+        set: |t, _, v| t.attn_mrows_min_kv = v.usize(),
+    },
+    Param {
+        family: "attn_mrows",
+        name: "gqa_heads",
+        kind: Kind::Variant,
+        ty: Ty::Set(&[1, 2, 4]),
+        axis: Axis::None,
+        doc: "heads of one kv group a rows-batched split-K attention (attn_mrows) workgroup \
+              takes, so each K/V element it loads serves that many heads (the _g2/_g4 builds, \
+              bit-identical to 1); a layer whose heads per kv head it does not divide, or a \
+              device whose shared memory does not hold the build, takes the largest of 2 and 1 \
+              that does",
+        rule: "1 on every device (rows can turn 2 or 4 on where it is measured faster)",
+        default: |_, _| Value::Uint(1),
+        get: |t, _| Value::Uint(t.attn_mrows_gqa_heads as u64),
+        set: |t, _, v| t.attn_mrows_gqa_heads = v.usize(),
+    },
+    Param {
+        family: "attn_mrows",
+        name: "subgroup",
+        kind: Kind::Variant,
+        ty: Ty::Set(&[16, 32]),
+        axis: Axis::None,
+        doc: "lanes of the subgroup a rows-batched split-K attention (attn_mrows) workgroup is \
+              pinned to: 32 the base builds, 16 the _sg16 builds, which give each lane two \
+              vec4 of the head dim and add the keys' dots over 16 lanes (a different summation \
+              order, so not bit-identical to 32). A device that cannot pin 16, or runs the wave64 \
+              path, takes 32",
+        rule: "32 on every device (rows can turn 16 on where it is measured faster)",
+        default: |_, _| Value::Uint(32),
+        get: |t, _| Value::Uint(u64::from(t.attn_mrows_subgroup)),
+        set: |t, _, v| t.attn_mrows_subgroup = v.u32(),
+    },
+    Param {
+        family: "mla",
+        name: "sg_width",
+        kind: Kind::Fixed,
+        ty: Ty::Set(&[32]),
+        axis: Axis::None,
+        doc: "subgroup width the MLA subgroup tier pins (mla.comp's MLA_SG_WIDTH)",
+        rule: "32 (fixed: mla.comp)",
+        default: |_, _| Value::Uint(u64::from(crate::gemm::MLA_SG_WIDTH)),
+        get: |_, _| Value::Uint(u64::from(crate::gemm::MLA_SG_WIDTH)),
+        set: fixed_set,
+    },
+    Param {
+        family: "mla",
+        name: "sg_enabled",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "MLA attention takes the subgroup single-pass tier (mla.comp's -DMLA_SG builds) \
+              where the device can pin mla.sg_width, else the scalar two-pass builds; not \
+              bit-identical (online softmax)",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.mla_sg_enabled),
+        set: |t, _, v| t.mla_sg_enabled = v.flag(),
+    },
+];

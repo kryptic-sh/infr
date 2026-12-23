@@ -6099,7 +6099,7 @@ when a pull request forced them:
   stays on (the owner's rule: a kernel that passes its rows stays on). The
   figures are in B-KQ-FMA-GEMM-UNVERIFIED.
 - **To do:** for every default that depends on a device fact (the tuning
-  parameters in `tuning/families.rs` whose default is a rule, and every kernel
+  parameters in `tuning/families/` whose default is a rule, and every kernel
   tier chosen from capabilities: no f16 matrix units, no int8 dot at all,
   wave64-only, the integrated-GPU overrides), force that tier on the RX 7900 XTX
   and the integrated GPU where the hardware allows it and run the whole
@@ -12896,7 +12896,7 @@ reviewer, none was run.
   multiply is uncovered. The per-device parity tests are the guard.
 - **Smaller:** the two Q4_K kernels do not spell identical float operations (one
   multiplies by a power of two where the other shifts; equal except at subnormal
-  products); the `rule` strings of the tuning parameters in `tuning/families.rs`
+  products); the `rule` strings of the tuning parameters in `tuning/families/`
   still spell their defaults' digits beside the constants (the convention of
   every parameter there, left alone), and comments in
   `adapter/lower/attention/route.rs` and `recorder.rs` that spell the split
@@ -13244,7 +13244,7 @@ RADV the compute ring's hang budget measured tighter on one), with a table row
 setting `auto` for the AMD proprietary driver. The owner's decision
 (`docs/kernel-tuning.md`) reads as `auto` everywhere a usable compute-only
 family exists. Before changing the rule (`queue.family`'s default in
-`tuning/families.rs`, the snapshots and
+`tuning/families/queue.rs`, the snapshots and
 `queue_family_follows_the_device_facts`), check the contributor's hang-budget
 finding on an integrated GPU under RADV, since the work bound assumes 2 s.
 
@@ -13638,9 +13638,9 @@ inference is stated per entry. Coverage is at the end of the section.
 
 ### B-WDDM-CAP-NVIDIA-INTEL — the Windows VRAM budget is unmeasured on NVIDIA and Intel (2026-12-08)
 
-`memory.wddm_budget_pct` (`crates/infr-vulkan/src/tuning/families.rs`) holds a
-Windows discrete device's memory budget at 85% of each device-local heap by
-default, for every driver. Only AMD has rows: the RX 7900 XTX contracted from
+`memory.wddm_budget_pct` (`crates/infr-vulkan/src/tuning/families/memory.rs`)
+holds a Windows discrete device's memory budget at 85% of each device-local heap
+by default, for every driver. Only AMD has rows: the RX 7900 XTX contracted from
 about 97% to about 85% (commit `14c49034`), and the RX 9060 XT kept about 92.5%
 (`amd-proprietary-rdna4-wddm-budget-90`). Nobody has measured whether the NVIDIA
 or Intel Windows driver's `heapBudget` contracts, so an MX550 (2 GiB) may lose
@@ -14245,8 +14245,8 @@ has the detail). Each was read off the tree on 2026-12-08 and none has been
 measured.
 
 - **`gemm.cm8` on Arc.** Default `false` (`gemm.cm8` in
-  `crates/infr-vulkan/src/tuning/families.rs`), because llama.cpp documents a
-  cooperative-matrix regression on Intel pre-Xe2. The `nc_mmq` vs `_cm8`
+  `crates/infr-vulkan/src/tuning/families/gemm.rs`), because llama.cpp documents
+  a cooperative-matrix regression on Intel pre-Xe2. The `nc_mmq` vs `_cm8`
   `native_gemm_warp` prefill gap was never measured in infr, and the regression
   may be stale on current Mesa. Measure
   `INFR_TUNE=gemm.cm8=true infr bench <gguf> -p 512 -n 0 -r 3` alternated with

@@ -1,0 +1,90 @@
+//! The mixture-of-experts parameters.
+
+use super::types::{uint, Axis, Kind, Param, Ty, Value};
+
+pub(super) const PARAMS: &[Param] = &[
+    Param {
+        family: "moe",
+        name: "small_m",
+        kind: Kind::Host,
+        ty: uint(0, 64),
+        axis: Axis::None,
+        doc: "largest batch that takes the small-batch MoE path (per-row GEMVs); larger batches \
+              take the batched expert GEMM. Capped at 64: past that one dispatch can outlast \
+              the GPU hang watchdog",
+        rule: "8",
+        default: |_, _| Value::Uint(8),
+        get: |t, _| Value::Uint(t.moe_small_m as u64),
+        set: |t, _, v| t.moe_small_m = v.usize(),
+    },
+    Param {
+        family: "moe",
+        name: "int8_experts",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the routed experts' batched and paged int8 expert GEMMs \
+              (matmul_mmq_experts and matmul_mmq_experts_paged) past moe.small_m; off, every MoE \
+              prefill keeps the small-batch expert path at any row count, and the seam holds the \
+              model's prefill chunk at MOE_SMALL_M_CHUNK_CAP (read through Backend::moe_experts_int8)",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.moe_int8_experts),
+        set: |t, _, v| t.moe_int8_experts = v.flag(),
+    },
+    Param {
+        family: "moe",
+        name: "coopvec",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "opt-in VK_NV_cooperative_vector MoE expert GEMV over an F16 expert bank, decode and \
+              the small-batch path (native_idm_f16_coopvec; requires caps.f16 && \
+              caps.coopvec_f16_f32, in_f % 32 == 0 && out_f % 16 == 0, and a 64-byte aligned \
+              arena base and per-expert stride; activations are rounded to f16); unvalidated on \
+              hardware",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.moe_coopvec),
+        set: |t, _, v| t.moe_coopvec = v.flag(),
+    },
+    Param {
+        family: "moe_mmq",
+        name: "bm32_max_avg_rows",
+        kind: Kind::Host,
+        ty: uint(0, 256),
+        axis: Axis::None,
+        doc: "max average rows per active expert (rows * n_used / n_expert) selecting the BM=32 \
+              batched MoE expert tile over BM=64 (0 disables BM=32)",
+        rule: "24",
+        default: |_, _| Value::Uint(24),
+        get: |t, _| Value::Uint(t.moe_mmq_bm32_max_avg_rows as u64),
+        set: |t, _, v| t.moe_mmq_bm32_max_avg_rows = v.usize(),
+    },
+    Param {
+        family: "moe_mmq",
+        name: "wide_bn_max_k",
+        kind: Kind::Host,
+        ty: uint(0, 65536),
+        axis: Axis::None,
+        doc: "max input width k for the BM=64 batched MoE expert tile to take the wide BN=128 \
+              kernel (_xp128) on Q4_K/Q6_K (0 disables BM=64 wide-N)",
+        rule: "1024",
+        default: |_, _| Value::Uint(1024),
+        get: |t, _| Value::Uint(t.moe_mmq_wide_bn_max_k as u64),
+        set: |t, _, v| t.moe_mmq_wide_bn_max_k = v.usize(),
+    },
+    Param {
+        family: "moe_mmq",
+        name: "wide_bn_small_tile",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "whether the BM=32 batched MoE expert tile is eligible for the wide BN=128 kernel \
+              (_xp32w) on Q4_K/Q6_K",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.moe_mmq_wide_bn_small_tile),
+        set: |t, _, v| t.moe_mmq_wide_bn_small_tile = v.flag(),
+    },
+];

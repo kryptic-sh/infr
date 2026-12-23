@@ -235,6 +235,7 @@ pub(super) fn execute_paged_moe<'a>(
         wts,
     };
     let at = stage_paged_experts(&cx, pool, rec, ps)?;
+    let rc = rec.as_ref().expect("segment always Some between ops");
     // ── BATCHED arm (rows > threshold, Scout's chunked prefill): the same GPU-resident
     // bucket count/scan/scatter → dp4a mmq expert-GEMM pipeline as the resident batched arm
     // (`lower::moe::batched`), with the GEMMs reading the pager arena through the frozen
@@ -267,7 +268,7 @@ pub(super) fn execute_paged_moe<'a>(
             && paged_mmq_ok(ddt)
             && infr_core::tensor::moe_expert_gemm_widths_ok(gu_width, ne)
         {
-            return paged_batched_ffn(&cx, &at, pool, rec);
+            return paged_batched_ffn(&cx, &at, pool, rc);
         }
     }
 
@@ -276,7 +277,7 @@ pub(super) fn execute_paged_moe<'a>(
     // exactly mirroring the non-paged small-m arm (including its fused-gate_up shape: one
     // double-width GEMV into a gate|up buffer, split by the fused activation kernel). Recorded
     // inline into the ambient segment like the batched arm above.
-    paged_small_m_ffn(&cx, &at, pool, rec)
+    paged_small_m_ffn(&cx, &at, pool, rc)
 }
 
 /// What the phases of one paged MoE FFN share: the op's operands and shape, and the pooled router
@@ -464,7 +465,7 @@ fn paged_batched_ffn(
     cx: &PagedFfn<'_, '_>,
     at: &ExpertWindows,
     pool: &mut ScratchPool,
-    rec: &Option<Recorder<'_>>,
+    rec: &Recorder<'_>,
 ) -> Result<()> {
     let &PagedFfn {
         be_,
@@ -527,19 +528,18 @@ fn paged_batched_ffn(
     let dsa = pooled(pool, be_, "moe_pgb_dsa", npad * (nff / 32) * 2)?;
     let ye = pooled(pool, be_, "moe_pgb_ye", npad * ne * 4)?;
 
-    let rec2 = rec.as_ref().expect("segment always Some between ops");
     let xb = r(*x)?;
-    rec2.zero(pool[&counts].as_ref(), n_expert);
+    rec.zero(pool[&counts].as_ref(), n_expert);
     // Clear the scatter's `fill` counters here (independent of `counts`) so the parallel
     // clear overlaps the count/scan rather than riding the 1-lane serial scan.
-    rec2.zero(pool[&fill].as_ref(), n_expert);
-    rec2.moe_bucket_count(pool[&ids_key].as_ref(), pool[&counts].as_ref(), n_pairs);
-    rec2.moe_bucket_scan(pool[&counts].as_ref(), pool[&offsets].as_ref(), n_expert);
+    rec.zero(pool[&fill].as_ref(), n_expert);
+    rec.moe_bucket_count(pool[&ids_key].as_ref(), pool[&counts].as_ref(), n_pairs);
+    rec.moe_bucket_scan(pool[&counts].as_ref(), pool[&offsets].as_ref(), n_expert);
     let dsb: Option<&dyn Buffer> = match down_scale {
         Some(ds) => Some(r(*ds)?),
         None => None,
     };
-    rec2.moe_bucket_scatter(
+    rec.moe_bucket_scatter(
         pool[&ids_key].as_ref(),
         pool[&wts].as_ref(),
         pool[&offsets].as_ref(),
@@ -551,7 +551,7 @@ fn paged_batched_ffn(
         n_pairs,
         n_used,
     );
-    rec2.quant_q8_gather(
+    rec.quant_q8_gather(
         xb,
         pool[&bucket_rows].as_ref(),
         pool[&qa].as_ref(),
@@ -566,7 +566,7 @@ fn paged_batched_ffn(
         // Same `MOE_MMQ_SACT_DTYPES` split as the resident arm (gate/up can each
         // independently be any `paged_mmq_ok` member).
         let gate_needs_sact = infr_core::tensor::moe_mmq_needs_sact(gdt);
-        rec2.matmul_mmq_experts_paged(
+        rec.matmul_mmq_experts_paged(
             gdt,
             "expert_gateup",
             pool[&qa].as_ref(),
@@ -588,9 +588,9 @@ fn paged_batched_ffn(
         if let Some(ue) = &ue {
             // The up GEMM reads the same quantized activations and writes its own buffer —
             // disjoint from the gate GEMM, no barrier needed (resident arm's pattern).
-            rec2.suppress_sync(true);
+            rec.suppress_sync(true);
             let up_needs_sact = infr_core::tensor::moe_mmq_needs_sact(udt);
-            rec2.matmul_mmq_experts_paged(
+            rec.matmul_mmq_experts_paged(
                 udt,
                 "expert_gateup",
                 pool[&qa].as_ref(),
@@ -609,23 +609,23 @@ fn paged_batched_ffn(
                 n_expert,
                 n_used,
             );
-            rec2.suppress_sync(false);
+            rec.suppress_sync(false);
         }
     }
     if *weight_before {
-        rec2.moe_weight_scale(
+        rec.moe_weight_scale(
             pool[&ge].as_ref(),
             pool[&bucket_wts].as_ref(),
             n_pairs,
             gu_width,
         );
         if let Some(ue) = &ue {
-            rec2.moe_weight_scale(pool[ue].as_ref(), pool[&bucket_wts].as_ref(), n_pairs, nff);
+            rec.moe_weight_scale(pool[ue].as_ref(), pool[&bucket_wts].as_ref(), n_pairs, nff);
         }
     }
     match &ue {
         // Split: gate and up are separate [n_pairs, nff] buffers.
-        Some(ue) => rec2.silu_mul(
+        Some(ue) => rec.silu_mul(
             pool[&ge].as_ref(),
             pool[ue].as_ref(),
             pool[&ae].as_ref(),
@@ -635,14 +635,14 @@ fn paged_batched_ffn(
         // Fused: `ge` already holds [n_pairs, 2*nff] (gate half first, up half second per
         // row) from the single wide GEMM above — the resident batched fused arm's shape.
         None => match act {
-            Activation::Silu => rec2.silu_mul_fused(
+            Activation::Silu => rec.silu_mul_fused(
                 pool[&ge].as_ref(),
                 pool[&ae].as_ref(),
                 n_pairs,
                 nff,
                 *swiglu_clamp,
             ),
-            Activation::Gelu => rec2.gelu_mul_fused(
+            Activation::Gelu => rec.gelu_mul_fused(
                 pool[&ge].as_ref(),
                 pool[&ae].as_ref(),
                 n_pairs,
@@ -652,8 +652,8 @@ fn paged_batched_ffn(
             Activation::Sigmoid => unreachable!("act_ok gate above excludes Sigmoid"),
         },
     }
-    rec2.op_part(Part::ExpertsDown);
-    rec2.quant_q8(
+    rec.op_part(Part::ExpertsDown);
+    rec.quant_q8(
         pool[&ae].as_ref(),
         pool[&dqa].as_ref(),
         pool[&dda].as_ref(),
@@ -665,7 +665,7 @@ fn paged_batched_ffn(
         let guard = be_.moe_pager().lock().unwrap();
         let sess = guard.as_ref().expect("checked above");
         let down_needs_sact = infr_core::tensor::moe_mmq_needs_sact(ddt);
-        rec2.matmul_mmq_experts_paged(
+        rec.matmul_mmq_experts_paged(
             ddt,
             "expert_down",
             pool[&dqa].as_ref(),
@@ -685,7 +685,7 @@ fn paged_batched_ffn(
             n_used,
         );
     }
-    rec2.moe_scatter_reduce(
+    rec.moe_scatter_reduce(
         pool[&ye].as_ref(),
         pool[&bucket_wts].as_ref(),
         pool[&inv_pos].as_ref(),
@@ -704,7 +704,7 @@ fn paged_small_m_ffn(
     cx: &PagedFfn<'_, '_>,
     at: &ExpertWindows,
     pool: &mut ScratchPool,
-    rec: &Option<Recorder<'_>>,
+    rec: &Recorder<'_>,
 ) -> Result<()> {
     let &PagedFfn {
         be_,
@@ -748,12 +748,11 @@ fn paged_small_m_ffn(
     let abuf = pooled(pool, be_, "moe_paged_a", n_slots * nff * 4)?;
     let ybuf = pooled(pool, be_, "moe_paged_y", n_slots * ne * 4)?;
     let n_act = n_slots * nff;
-    let rec2 = rec.as_ref().expect("segment always Some between ops");
     let xb = r(*x)?;
     {
         let guard = be_.moe_pager().lock().unwrap();
         let sess = guard.as_ref().expect("checked above");
-        rec2.linear_native_id_multi_paged(
+        rec.linear_native_id_multi_paged(
             gdt,
             sess.arena_addr(gate_id)?,
             sess.slot_bytes(gate_id)? as u32,
@@ -769,7 +768,7 @@ fn paged_small_m_ffn(
             rows,
         );
         if let Some(ubuf) = &ubuf {
-            rec2.linear_native_id_multi_paged(
+            rec.linear_native_id_multi_paged(
                 udt,
                 sess.arena_addr(up_id)?,
                 sess.slot_bytes(up_id)? as u32,
@@ -787,21 +786,21 @@ fn paged_small_m_ffn(
         }
     }
     if *weight_before {
-        rec2.moe_weight_scale(pool[&gbuf].as_ref(), pool[&wts].as_ref(), n_slots, gu_width);
+        rec.moe_weight_scale(pool[&gbuf].as_ref(), pool[&wts].as_ref(), n_slots, gu_width);
         if let Some(ubuf) = &ubuf {
-            rec2.moe_weight_scale(pool[ubuf].as_ref(), pool[&wts].as_ref(), n_slots, nff);
+            rec.moe_weight_scale(pool[ubuf].as_ref(), pool[&wts].as_ref(), n_slots, nff);
         }
     }
     match &ubuf {
         Some(ubuf) => match act {
-            Activation::Silu => rec2.silu_mul(
+            Activation::Silu => rec.silu_mul(
                 pool[&gbuf].as_ref(),
                 pool[ubuf].as_ref(),
                 pool[&abuf].as_ref(),
                 n_act,
                 *swiglu_clamp,
             ),
-            Activation::Sigmoid => rec2.mul_sigmoid(
+            Activation::Sigmoid => rec.mul_sigmoid(
                 pool[&gbuf].as_ref(),
                 pool[ubuf].as_ref(),
                 pool[&abuf].as_ref(),
@@ -810,7 +809,7 @@ fn paged_small_m_ffn(
                 0,
                 0,
             ),
-            Activation::Gelu => rec2.gelu_mul_off(
+            Activation::Gelu => rec.gelu_mul_off(
                 pool[&gbuf].as_ref(),
                 pool[ubuf].as_ref(),
                 0,
@@ -827,14 +826,14 @@ fn paged_small_m_ffn(
         // (gate half first, up half second per row — `Op::GatedActFused`'s convention), exactly
         // like the resident small-m fused arm.
         None => match act {
-            Activation::Silu => rec2.silu_mul_fused(
+            Activation::Silu => rec.silu_mul_fused(
                 pool[&gbuf].as_ref(),
                 pool[&abuf].as_ref(),
                 n_slots,
                 nff,
                 *swiglu_clamp,
             ),
-            Activation::Gelu => rec2.gelu_mul_fused(
+            Activation::Gelu => rec.gelu_mul_fused(
                 pool[&gbuf].as_ref(),
                 pool[&abuf].as_ref(),
                 n_slots,
@@ -851,8 +850,8 @@ fn paged_small_m_ffn(
     {
         let guard = be_.moe_pager().lock().unwrap();
         let sess = guard.as_ref().expect("checked above");
-        rec2.op_part(Part::ExpertsDown);
-        rec2.linear_native_id_multi_paged(
+        rec.op_part(Part::ExpertsDown);
+        rec.linear_native_id_multi_paged(
             ddt,
             sess.arena_addr(down_id)?,
             sess.slot_bytes(down_id)? as u32,
@@ -869,9 +868,9 @@ fn paged_small_m_ffn(
         );
     }
     let dstb = r(*dst)?;
-    rec2.zero(dstb, rows * ne);
+    rec.zero(dstb, rows * ne);
     match down_scale {
-        Some(ds) => rec2.moe_accumulate_scaled(
+        Some(ds) => rec.moe_accumulate_scaled(
             pool[&ybuf].as_ref(),
             pool[&wts].as_ref(),
             // `down_scale[expert_id]` indexes by the LOCAL id (the layer's own [n_expert] scale
@@ -883,7 +882,7 @@ fn paged_small_m_ffn(
             n_used,
             rows,
         ),
-        None => rec2.moe_accumulate(
+        None => rec.moe_accumulate(
             pool[&ybuf].as_ref(),
             pool[&wts].as_ref(),
             dstb,

@@ -55,8 +55,6 @@ and keep the recycler. The orchestrator brings the figures to the owner.
 
 ## If it is built
 
-After plan 43's M3, M4 (adapter part) and M3t.
-
 - **S1 — the planner** in `infr-core`: lifetimes and placement, pure, with CPU
   tests that no two tensors live at once overlap. It lists every holder of a
   scratch buffer outside one `execute` (the decode replay, the multi-GPU

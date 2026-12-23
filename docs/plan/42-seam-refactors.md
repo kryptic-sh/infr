@@ -2,10 +2,9 @@
 
 **Status:** planned 2026-12-21 on the owner's request ("refactors that are
 sorely needed, mainly older seams that need to adapt to the new way we use
-them"). R1 (`ec35bf31`), R2 (`e20bcead`), R3 (`b36ed9d6`), R4 and R5 are on
-`main`. The owner put these refactors, with the accuracy and performance work,
-ahead of new model support (2026-12-21). Its companion, plan 43, splits the
-large files; "Sequencing with plan 43" orders the two.
+them"); R9 and R10 are left. The owner put these refactors, with the accuracy
+and performance work, ahead of new model support (2026-12-21). Its companion,
+plan 43, splits the large files; "Sequencing with plan 43" orders the two.
 
 ## Why
 
@@ -15,26 +14,11 @@ backends. The interfaces around that seam grew one parameter, one backend copy
 or one side door at a time, and some still describe the engine that came before
 it:
 
-- **Wrong-buffer bugs the compiler cannot catch.**
-  `seam::runner::generate_dense_backend` and `generate_dense_backend_bound` take
-  long runs of positional `Option` arguments, and `verify`, `logits_out` and
-  `h_out` share one type (`Option<&mut Vec<f32>>`). Swapping two compiles and
-  fills the wrong buffer. Most call sites are runs of `None,`.
-- **Copies that drift.** The DiffusionGemma session exists once per backend, the
-  parked MTP gate is copied in each chat backend, the sampler's bounded top-k
-  arithmetic is copied between the host sampler, the CPU `Op::Sample` and a
-  Vulkan test's host model, and GGML block sizes are restated beside
-  `infr_core::decode_spec`. Only comments keep each set in step.
 - **A side door around the graph.** `Backend::eb_sample_reduce` is an op only
   Vulkan implements, outside compile and execute, so the CPU reference cannot
   check it and Metal falls back to full logits.
 - **A trait shaped by one backend.** Most of `infr_core::Backend`'s methods that
   only Vulkan overrides are memory and paging hooks.
-- **Dead paths and stale docs.** A Metal mode of `CpuDenseChat` no build can
-  reach, a BDA capability read only by a debug assertion and a test, a second
-  qwen35 metadata parse nothing calls, a crate (`infr-engine`) that only
-  re-exports `infr-chat`, and doc comments naming types (`ChatSession`,
-  `Llama::set_sampling`) that no longer exist.
 
 The survey that found these (2026-12-21, read only) found nothing left of ROCm,
 no pre-BDA weight fallback, no `#[allow(dead_code)]` outside tests hiding dead
@@ -62,51 +46,6 @@ code, and every `NOT_MIGRATED` variable still read.
   that session to land or park it, the slice lands, and the session rebases.
 
 ## Slices, in build order
-
-### R6 — One MTP gate
-
-The MTP branch with `wants_mtp`, `mtp_head` and `mtp_checked` is copied in
-`chat/vulkan.rs` and `chat/metal.rs`, and the branch again in `chat/cpu.rs`. One
-`MtpGate` helper holds it, so unparking MTP (`B-MTP-UNPARK`) touches one place.
-The path stays parked. Cheap, and low value until MTP is unparked: it goes last
-in the small slices and is the first dropped if time is short.
-
-**Verified by:** a new unit test of the gate's memoisation (checked once, the
-head cached), shown to fail on a broken gate; the `chat/mod.rs` and CLI chat
-tests; the macOS leg.
-
-### R7 — One bounded top-k sampler core
-
-The host sampler (`sampling::truncated_softmax` and `sample_logits`), the CPU
-`Op::Sample` (`infr_cpu::sample_token`) and the Vulkan test's `host_sample`
-agree only on the bounded top-k path the GPU sampler is gated to (`k` below the
-vocabulary, no `min_p`). The host sampler also has a `min_p` cut, an index-order
-full-vocabulary path for `top_k == 0`, an index-order support for `top_p >= 1`
-and a zero-draw argmax; `sample_token` sorts the whole vocabulary instead.
-
-Move only the shared bounded top-k core (select, softmax, nucleus, draw) into
-one `infr_core` function that all three call. Each caller keeps its other paths
-as they are. Behaviour unchanged.
-
-**Verified by:** `sample_topk_matches_host`, `sample_f32_matches_cpu` and the
-`sample_token_*` tests; a fixed-seed sweep showing the three callers' outputs
-bit-identical before and after, over `top_k` in and out of the bound,
-`top_k = 0`, `top_p` below and at 1, and `min_p` set.
-
-### R8 — Every block size from `decode_spec`
-
-- `infr-cpu/src/repack.rs` hard-codes the Q4_K and Q5_K block sizes.
-- `infr-testkit/src/gguf.rs` keeps a reverse dtype-to-GGML-id table mirroring
-  `infr-gguf`'s `ggml_type_to_dtype`.
-- `infr-gguf`'s `dequant_codebook` repeats each format's block size per arm, and
-  `is_quant` / `has_factored_form` list the same formats twice. These are
-  `B-GGUF-REVIEW-2026-12-21`'s nits; this slice deletes them from that entry.
-
-All read `decode_spec::block_layout` or one shared table instead. If the
-`infr-gguf` signatures change (they are public), `Breaking`.
-
-**Verified by:** the dequant and repack tests; a new test that every GGML id
-round-trips through both directions, shown to fail with one entry broken.
 
 ### R9 — The entropy-bound sample becomes an `Op`
 
@@ -351,49 +290,23 @@ Modestly.
 - **The smaller fallback** is to reorder the trait into headed groups and change
   no code. That gives a reader most of the benefit and enforces nothing.
 
-### R11 — Generate the SPIR-V accessors
-
-`infr-vulkan/src/gemm.rs` holds hundreds of hand-written
-`fn x_spv() -> &'static [u32]` accessors with the same body, mirroring the
-`builds` table in `build.rs`, which already generates `built_stems.rs` and
-`native_gemm_map.rs`. Generate those accessors too; the few with another shape
-(`native_idm_f16_coopvec_spv` returns a tuple) stay hand-written. It makes
-`B-SHADER-NAMING-CLEANUP` a one-place rename. Done with plan 43's `build.rs`
-split (M9).
-
-**Verified by:** the build (a missing stem fails it); the generated accessors
-diffed against the hand-written ones before those are deleted: same names, same
-stems.
-
 ## Sequencing with plan 43
 
 Plan 43's "Build order and sequencing with plan 42" is the one order; this
 repeats what it puts on this plan's slices.
 
-- R1 to R5 are on `main`: small and independent of the splits.
-- The owner's expedite: right after office-infr's `intel/int8-warp-gemv` lands,
-  M2, M2t, M3, M4's adapter part and M3t (`recorder.rs` and `adapter.rs`) go
-  ahead of the other splits, and ahead of R9 and R10, which edit those files.
-- R11 with M9 (`build.rs` and `gemm.rs`).
-- R8 before M21 (`infr-gguf/src/lib.rs`), which moves the `ggml_type_to_dtype`
-  and block-size code R8 edits.
-- M15 (`graph.rs`) before R9, which adds an `Op` arm.
-- R9 and R10 after M3, M4 and M8, so they edit the split files (R9 adds an `Op`
-  arm to all three executors M4 splits), and R9 after M5, since it edits the
-  runner's denoise branch.
-- M17 (`infr-vulkan`'s `pager.rs`) and the `vram_limit_tests` split of M13
-  before R10.
-- M18 (`mtp/mod.rs`) after R6.
+R9 after plan 43's M5, since it edits the runner's denoise branch. R10 waits on
+no split.
 
 ## Not in this plan
 
 - **Serve request handling in the CLI.** About a thousand lines of it
   (`SeamGenerator`, `run_prepared`, the forced-tool fallback, constraint retry,
-  the logprob resolution) live in `infr-cli/src/main.rs`. Moving it into
+  the logprob resolution) live in `infr-cli/src/cmd/serve/`. Moving it into
   `infr-server` would make the server crate depend on `infr-llama` and the GPU
   crates, which its crate doc rules out; moving it into `infr-llama` would need
   `infr-llama` to depend on `infr-server`, where `ChatGenerator` lives. It stays
-  in the CLI crate and becomes its own module there in plan 43's M10.
+  in the CLI crate.
 - **The two speculative decoders** (the Metal draft-model `SpecMetalChat` and
   the parked MTP) share `spec_accept` but not their drivers. Whether to unify
   them is a question for un-parking MTP; `B-MTP-UNPARK` carries it.

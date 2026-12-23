@@ -120,6 +120,9 @@ pub fn try_make_compute_kernel(
     // module and the device, so the same `spv` always builds the same pipeline here.
     let rte_patched = rte_f16.then(|| crate::spirv::with_rte_f16(spv)).flatten();
     let code = rte_patched.as_deref().unwrap_or(spv);
+    // SAFETY: `device` is the caller's live device; `code` is SPIR-V the build compiled (one of
+    // `crate::kernels`', or a test probe's `.spv` from the same `OUT_DIR`), patched only by
+    // `spirv::with_rte_f16`, and outlives the call.
     let shader = unsafe {
         device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(code), None)
     }
@@ -146,9 +149,12 @@ pub fn try_make_compute_kernel(
     if push_descriptor {
         ds_ci = ds_ci.flags(vk::DescriptorSetLayoutCreateFlags::PUSH_DESCRIPTOR_KHR);
     }
+    // SAFETY: `device` is the backend's, alive as long as the `&ash::Device` borrow, and the create
+    // info is made of locals that outlive the call.
     let ds_layout = match unsafe { device.create_descriptor_set_layout(&ds_ci, None) } {
         Ok(l) => l,
         Err(e) => {
+            // SAFETY: `shader` was created on `device` above and nothing uses it yet.
             unsafe { device.destroy_shader_module(shader, None) };
             return Err(be(format!(
                 "create_descriptor_set_layout failed for kernel {name:?}: {e} — recoverable \
@@ -166,9 +172,12 @@ pub fn try_make_compute_kernel(
     if push_size > 0 {
         plinfo = plinfo.push_constant_ranges(std::slice::from_ref(&push_range));
     }
+    // SAFETY: `device` is the backend's, alive as long as the `&ash::Device` borrow, and the create
+    // info is made of locals that outlive the call.
     let pipeline_layout = match unsafe { device.create_pipeline_layout(&plinfo, None) } {
         Ok(l) => l,
         Err(e) => {
+            // SAFETY: both were created on `device` above and nothing uses them yet.
             unsafe {
                 device.destroy_descriptor_set_layout(ds_layout, None);
                 device.destroy_shader_module(shader, None);
@@ -182,6 +191,8 @@ pub fn try_make_compute_kernel(
 
     // Everything built so far, for the error paths below (nothing else may return early past here
     // without releasing them).
+    // SAFETY: the three were created on `device` above; the closure runs only on the error paths
+    // below, before a `ComputeKernel` hands them to anyone.
     let undo = |device: &ash::Device| unsafe {
         device.destroy_pipeline_layout(pipeline_layout, None);
         device.destroy_descriptor_set_layout(ds_layout, None);
@@ -219,6 +230,8 @@ pub fn try_make_compute_kernel(
         ty: vk::DescriptorType::STORAGE_BUFFER,
         descriptor_count: n_buf as u32,
     }];
+    // SAFETY: `device` is the backend's, alive as long as the `&ash::Device` borrow, and the create
+    // info is made of locals that outlive the call.
     let desc_pool = match unsafe {
         device.create_descriptor_pool(
             &vk::DescriptorPoolCreateInfo::default()
@@ -229,6 +242,7 @@ pub fn try_make_compute_kernel(
     } {
         Ok(p) => p,
         Err(e) => {
+            // SAFETY: `pipeline` was created on `device` above and nothing has recorded it.
             unsafe { device.destroy_pipeline(pipeline, None) };
             undo(device);
             return Err(be(format!(
@@ -319,6 +333,10 @@ pub fn create_pipeline(
         }
         stage = stage.push_next(&mut req_sz);
     }
+    // SAFETY: `shader` and `layout` are live objects of `device`: the callers pass the ones
+    // `try_make_compute_kernel` has just made or those of a cached kernel, which only
+    // `VulkanShared::drop` destroys. `pcache` is null or that device's cache, which Vulkan
+    // synchronises itself. Every pointer in the create info is to a local above.
     unsafe {
         device.create_compute_pipelines(
             pcache, // disk-persisted device cache (see pcache.rs); null = caching off

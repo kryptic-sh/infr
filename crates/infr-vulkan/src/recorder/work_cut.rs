@@ -24,6 +24,9 @@ impl WatchStamps {
 
     pub(super) fn destroy(&mut self, device: &ash::Device) {
         if self.pool != vk::QueryPool::null() {
+            // SAFETY: the pool was created by `watch_stamp` on this device, and no submitted work
+            // still writes it: every caller has waited for the buffers that did, or never submitted
+            // them.
             unsafe { device.destroy_query_pool(self.pool, None) };
             self.pool = vk::QueryPool::null();
         }
@@ -56,6 +59,8 @@ fn account_watched(shared: &crate::VulkanShared, w: &mut WatchStamps) {
     }
     if let Some(period) = shared.segment_ts_period {
         let mut ticks = vec![[0u64; 2]; 2 * w.covered.len()];
+        // SAFETY: `w.pool` is live until `destroy` below; `ticks` asks for two queries per entry of
+        // `covered`, which `watch_stamp` holds to `PAIRS`.
         let read = unsafe {
             shared.device.get_query_pool_results(
                 w.pool,
@@ -316,6 +321,7 @@ impl<'a> Recorder<'a> {
         let submitted = unsafe { crate::end_for_host(device, old) }
             .map_err(|e| be(format!("end cmd: {e}")))
             .and_then(|()| {
+                // SAFETY: the device is the backend's; the create info is a temporary.
                 unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None) }
                     .map_err(|e| be(format!("create fence: {e}")))
             })
@@ -330,6 +336,8 @@ impl<'a> Recorder<'a> {
                 submit.map(|()| fence).map_err(|e| {
                     let err = shared.submit_failed(e, &format!("a forward segment of {desc}"));
                     if !shared.poisoned() {
+                        // SAFETY: the submit failed, so the queue never took the fence, and nothing
+                        // else holds it.
                         unsafe { device.destroy_fence(fence, None) };
                     }
                     err
@@ -455,6 +463,8 @@ impl<'a> Recorder<'a> {
                 return false;
             }
             if w.pool == vk::QueryPool::null() {
+                // SAFETY: the device is the backend's, alive while `self.be` is borrowed; the
+                // create info is a temporary.
                 let created = unsafe {
                     device.create_query_pool(
                         &vk::QueryPoolCreateInfo::default()

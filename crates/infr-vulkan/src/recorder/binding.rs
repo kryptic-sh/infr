@@ -26,6 +26,8 @@ impl<'a> Recorder<'a> {
             ty: vk::DescriptorType::STORAGE_BUFFER,
             descriptor_count: Self::DESC_POOL_MAX_SETS * Self::DESC_POOL_MAX_BINDINGS_PER_SET,
         }];
+        // SAFETY: `device` is the backend's live device; `pool_sizes` and the create info are
+        // locals that outlive the call.
         unsafe {
             device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
@@ -48,6 +50,9 @@ impl<'a> Recorder<'a> {
         }
         let failed = |e: vk::Result| be(format!("alloc descriptor set: {e}"));
         let device = &self.be.shared.device;
+        // SAFETY: `pool` is one of this recorder's, and `Recorder` is `!Sync`, so no other thread
+        // allocates from it; `layout` belongs to a cached kernel, which only `VulkanShared::drop`
+        // destroys.
         let try_alloc = |pool: vk::DescriptorPool| unsafe {
             device.allocate_descriptor_sets(
                 &vk::DescriptorSetAllocateInfo::default()

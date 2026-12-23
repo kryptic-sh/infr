@@ -272,6 +272,8 @@ impl<'a> Recorder<'a> {
             self.free_transient();
             return Err(e);
         }
+        // SAFETY: the device is the backend's, alive while `self.be` is borrowed; the create info
+        // is a temporary.
         let fence = match unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None) } {
             Ok(f) => f,
             Err(e) => {
@@ -296,6 +298,8 @@ impl<'a> Recorder<'a> {
                 .shared
                 .submit_failed(e, &format!("a forward segment of {desc}"));
             if !self.be.shared.poisoned() {
+                // SAFETY: the submit failed, so the queue never took the fence, and nothing else
+                // holds it.
                 unsafe { device.destroy_fence(fence, None) };
                 self.free_transient();
             }
@@ -426,6 +430,9 @@ impl<'a> Recorder<'a> {
         // although stamps were never written, and a `WAIT` read of those never returns (see
         // `account_segment`).
         let mut stamps = vec![[0u64; 2]; n + 1];
+        // SAFETY: `query_pool` is this recorder's, destroyed only by `free_transient`, which its
+        // callers run after this; `stamps` asks for the `n + 1` queries `stamp` and `finish_timed`
+        // wrote, within `MAX_TS`.
         let read = unsafe {
             self.be.shared.device.get_query_pool_results(
                 self.query_pool,
@@ -444,6 +451,8 @@ impl<'a> Recorder<'a> {
             return;
         }
         let ticks: Vec<u64> = stamps.iter().map(|s| s[0]).collect();
+        // SAFETY: `physical_device` is the one the backend's device was created from, on the
+        // process's instance, which outlives every backend.
         let period = unsafe {
             self.be
                 .shared

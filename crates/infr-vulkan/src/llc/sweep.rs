@@ -293,6 +293,8 @@ impl VulkanBackend {
     /// The two caps on the sweep's largest buffer ([`Caps`]).
     pub(super) fn sweep_caps(&self) -> Caps {
         let sh = &self.shared;
+        // SAFETY: `physical_device` is the one the backend's device was created from, on the
+        // process's instance, which outlives every backend.
         let mp = unsafe {
             sh.instance
                 .get_physical_device_memory_properties(sh.physical_device)

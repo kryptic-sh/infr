@@ -124,6 +124,8 @@ pub(super) fn account_segment(
     };
     // (value, availability) per stamp.
     let mut ticks = [[0u64; 2]; 2];
+    // SAFETY: `qp` is null-checked above and owned by the segment being accounted, which destroys
+    // it only after this returns; `ticks` asks for the two queries the pool was created with.
     let read = unsafe {
         shared.device.get_query_pool_results(
             qp,

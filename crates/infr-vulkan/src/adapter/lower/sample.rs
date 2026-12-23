@@ -119,7 +119,8 @@ fn read_f32_at(be_: &VulkanBackend, buf: &dyn Buffer, index: usize) -> Result<f3
         .and_then(crate::VkBuffer::mapped_ptr)
     {
         let mut b = [0u8; 4];
-        // Safety: the mapping covers the buffer's `len_bytes`, which reaches `end`.
+        // SAFETY: `mapped_ptr` covers the buffer's `len_bytes`, checked above to reach `end`, so the
+        // four bytes before `end` are inside it; `b` is a local of four bytes.
         unsafe { std::ptr::copy_nonoverlapping(ptr.add(end - 4), b.as_mut_ptr(), 4) };
         return Ok(f32::from_le_bytes(b));
     }

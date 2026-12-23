@@ -57,8 +57,14 @@ impl EagerBind {
     /// construction).
     ///
     /// # Safety
-    /// `cmd` must be in the recording state and `layout` must be `k.pipeline_layout` of the
-    /// kernel this binding was built for.
+    /// - `shared` is the device this binding was built on, and `cmd` a command buffer of its pool
+    ///   in the recording state, which no other thread records into or allocates beside
+    ///   ([`super::VulkanShared::cmd_pool`]).
+    /// - `layout` is `k.pipeline_layout` of the kernel this binding was built for.
+    /// - The buffers the binding names, and the kernel, live until the submission of `cmd` has
+    ///   completed.
+    /// - No other [`super::VulkanBackend::eager_bind`] of the same kernel is made before that:
+    ///   it resets the kernel's descriptor pool, which this binding's set may come from.
     pub(crate) unsafe fn bind(
         &self,
         shared: &super::VulkanShared,

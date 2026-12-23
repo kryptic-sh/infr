@@ -110,6 +110,8 @@ impl<'a> Recorder<'a> {
         let prof_ops = infr_core::prof::enabled(profcfg) && !persistent;
         let op_shapes = prof_ops && profcfg.op_shapes;
         let query_pool = if prof_ops {
+            // SAFETY: the device is `backend`'s, which the recorder borrows for its lifetime; the
+            // create info is a temporary.
             let qp = unsafe {
                 device.create_query_pool(
                     &vk::QueryPoolCreateInfo::default()
@@ -189,6 +191,8 @@ impl<'a> Recorder<'a> {
             return vk::QueryPool::null();
         }
         let device = &backend.shared.device;
+        // SAFETY: the device is `backend`'s, which the recorder borrows for its lifetime; the
+        // create info is a temporary.
         match unsafe {
             device.create_query_pool(
                 &vk::QueryPoolCreateInfo::default()

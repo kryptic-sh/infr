@@ -25,6 +25,7 @@ use infr_llama::tolerance::score_row;
 use infr_llama::{EngineConfig, SeamModel};
 use infr_testkit::gguf::{Fill, SyntheticModel, TempGguf};
 use infr_testkit::{nan_max, nan_max64};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const N_DECODE: usize = 6;
@@ -623,10 +624,12 @@ fn production_int8_linears_are_within_the_per_op_figure_of_the_exact_dot() {
             no_edit,
         );
         let mut rows = 0;
-        let mut zero_rows = 0;
+        // The rows with a value in them, per Linear: each needs one to be checked at all.
+        let mut valued = BTreeMap::new();
         let mut worst = 0f64;
         for t in linear_tap::take() {
             assert_eq!(t.dtype, dt, "op {}", t.op_idx);
+            let in_op = valued.entry(t.op_idx).or_insert(0usize);
             for row in &t.rows {
                 let norm = row.exact_q256.iter().map(|v| v * v).sum::<f64>().sqrt();
                 let err = row
@@ -638,16 +641,22 @@ fn production_int8_linears_are_within_the_per_op_figure_of_the_exact_dot() {
                     .sqrt();
                 // A row of zeros has a zero exact dot, which only a zero output matches, and
                 // 0/0 is no figure.
-                zero_rows += usize::from(norm == 0.0);
+                *in_op += usize::from(norm != 0.0);
                 let relative = if err == 0.0 { 0.0 } else { err / norm };
                 worst = nan_max64(worst, relative);
                 rows += 1;
             }
         }
         println!("{dt:?}: {rows} rows, worst per-op relative error {worst:.3e}");
+        assert!(!valued.is_empty(), "{dt:?}: the tap saw no Linear");
+        let unchecked: Vec<usize> = valued
+            .iter()
+            .filter(|&(_, &n)| n == 0)
+            .map(|(&op, _)| op)
+            .collect();
         assert!(
-            rows > zero_rows,
-            "{dt:?}: the tap saw no row with a value in it"
+            unchecked.is_empty(),
+            "{dt:?}: no tapped row of ops {unchecked:?} has a value in it"
         );
         assert!(
             worst <= f64::from(EPS_OP),

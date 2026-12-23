@@ -66,11 +66,21 @@ fn weight_files(dir: &Path) -> Result<Vec<String>> {
     };
     let size = file.metadata()?.len();
     let files = if size > MAX_INDEX_BYTES {
-        Err(over_cap(MAX_INDEX_BYTES))
+        Err(format!(
+            "larger than the {MAX_INDEX_BYTES}-byte cap for a shard index"
+        ))
     } else {
         index_file_names(file, MAX_INDEX_BYTES)
     }
-    .map_err(|e| Error::Other(format!("{}: {e}", index.display())))?;
+    .map_err(|e| {
+        // A refusal from the parser starts with the index's name, having no path: the path takes its
+        // place.
+        let what = e
+            .strip_prefix(INDEX)
+            .and_then(|m| m.strip_prefix(": "))
+            .unwrap_or(&e);
+        Error::Other(format!("{}: {what}", index.display()))
+    })?;
     Ok(files.into_iter().collect())
 }
 
@@ -82,11 +92,6 @@ fn index_file_names(reader: impl Read, cap: u64) -> std::result::Result<BTreeSet
     read_index_files(reader, cap)
         .map(|by_file| by_file.into_keys().collect())
         .map_err(|e| e.to_string())
-}
-
-/// The refusal of a shard index larger than `cap` bytes.
-fn over_cap(cap: u64) -> String {
-    format!("{INDEX} is larger than the {cap}-byte cap for a shard index")
 }
 
 /// Whether the snapshot `snap` holds a whole model directory: `config.json`, `tokenizer.json`, and
@@ -325,6 +330,42 @@ mod tests {
             "{e}"
         );
         assert!(!repo_dir.join("refs").join("main").exists());
+    }
+
+    /// The refusal of a bad shard index, as `infr pull` prints it, names the index once: by its
+    /// path.
+    #[test]
+    fn a_refused_index_is_named_once() {
+        let (hub, _, siblings) = sharded_hub();
+        hub.add_file(INDEX, br#"{"weight_map": {}}"#.to_vec());
+        let cache = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+        let repo_dir = cache.path().join("models--org--repo");
+        let e = populate(
+            &Target {
+                origin: &hub.origin(),
+                repo_dir: &repo_dir,
+                repo: "org/repo",
+                commit: "c1",
+            },
+            &siblings,
+            1,
+            &progress::group(),
+        )
+        .unwrap_err()
+        .to_string();
+        let index = repo_dir.join("snapshots").join("c1").join(INDEX);
+        assert_eq!(e, format!("{}: weight_map is empty", index.display()));
+
+        // The cap's refusal too. The file is sparse: only its length is read.
+        fs::File::options()
+            .write(true)
+            .open(&index)
+            .and_then(|f| f.set_len(MAX_INDEX_BYTES + 1))
+            .unwrap();
+        let e = weight_files(index.parent().unwrap())
+            .unwrap_err()
+            .to_string();
+        assert_eq!(e.matches(INDEX).count(), 1, "{e}");
     }
 
     /// A side file served without an LFS digest is capped: one past the cap is refused and not

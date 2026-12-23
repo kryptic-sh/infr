@@ -862,6 +862,7 @@ pub(super) fn generate_mtp_spec_core(
                 feed.len(),
                 &mut boundary,
             )?;
+
         // The (accepted+1) rows of `h` to catch the head's KV up to — row 0 is the virtual/real
         // leading row, rows 1.. are this cycle's own verify output (see this fn's doc).
         let catchup_h_all: Vec<f32> = if let Some(lh) = leading_h {

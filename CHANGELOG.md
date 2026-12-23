@@ -13,6 +13,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_plat::signal::install_handlers` is an `unsafe fn`.** The latch it
   takes runs in signal context and must be async-signal-safe, which the type
   cannot say.
+- **`infr_prof_rt::set_profile_out` takes `Option<&Path>`** in place of
+  `Option<&str>`.
 - **`infr_core::config::manifest::KnobKey` has no `migrated` field.** Every key
   had it set. Code that builds or matches a `KnobKey` drops the field.
 - **`infr_gguf::dequant::dequant_codebook` is private** (call `dequant_block`),

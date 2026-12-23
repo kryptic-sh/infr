@@ -432,7 +432,7 @@ fn default_thread_count() -> Option<usize> {
 /// across an API boundary, not laundered through the environment. `None` leaves the reporter on
 /// stderr only, exactly as an unset `INFR_PROF_OUT` did.
 fn publish_profile_out(cfg: &Config) {
-    infr_prof_rt::set_profile_out(cfg.prof.out.as_deref().and_then(|p| p.to_str()));
+    infr_prof_rt::set_profile_out(cfg.prof.out.as_deref());
 }
 
 /// `prof.ops` → the profiler runtime's exit report, armed here once for every backend, so a run

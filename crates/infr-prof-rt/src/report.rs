@@ -4,6 +4,7 @@
 use crate::device::{arm_device_report, gpu_add, note_untimed_replay};
 use crate::device::{untimed_replays, DEVICE_REPORT_ARMED, GPU, GPU_NONFINITE};
 use crate::span::{collect, Row, GLOBAL};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
 
@@ -40,18 +41,18 @@ pub fn device_report_note(armed: bool, has_rows: bool, untimed: u64) -> Option<S
 /// receiver, no arguments and no config to borrow, and `infr-prof-rt` cannot depend on `infr-core`
 /// to fetch one (the dependency runs the other way). `PROFILING_SUPPRESSED` in the `device`
 /// module exists for the same reason.
-pub static PROFILE_OUT: Mutex<Option<String>> = Mutex::new(None);
+pub static PROFILE_OUT: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// Install the resolved `prof.out`. Call once at startup, before the process can exit.
 /// An empty path is stored as-is and treated as "no JSON" by [`report`], matching the old
 /// `INFR_PROF_OUT=` grammar exactly.
-pub fn set_profile_out(path: Option<&str>) {
-    *PROFILE_OUT.lock().unwrap_or_else(|e| e.into_inner()) = path.map(str::to_owned);
+pub fn set_profile_out(path: Option<&Path>) {
+    *PROFILE_OUT.lock().unwrap_or_else(|e| e.into_inner()) = path.map(Path::to_path_buf);
 }
 
 /// The installed [`PROFILE_OUT`], cloned out from under the lock (the reporter must not hold it
 /// while it writes a file).
-pub fn profile_out() -> Option<String> {
+pub fn profile_out() -> Option<PathBuf> {
     PROFILE_OUT
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -120,15 +121,19 @@ pub fn report() {
         return;
     }
     if let Some(path) = profile_out() {
-        if !path.is_empty() {
+        if !path.as_os_str().is_empty() {
             use std::io::Write;
             let mut stderr = std::io::stderr();
             match write_json(&path, &rows, &gpu, untimed, nonfinite, n_threads, wall_ns) {
                 Ok(()) => {
-                    let _ = writeln!(stderr, "profile JSON written to {path}");
+                    let _ = writeln!(stderr, "profile JSON written to {}", path.display());
                 }
                 Err(e) => {
-                    let _ = writeln!(stderr, "failed to write INFR_PROF_OUT={path}: {e}");
+                    let _ = writeln!(
+                        stderr,
+                        "failed to write INFR_PROF_OUT={}: {e}",
+                        path.display()
+                    );
                 }
             }
         }
@@ -267,7 +272,7 @@ pub fn json_escape(s: &str) -> String {
 }
 
 pub fn write_json(
-    path: &str,
+    path: &Path,
     rows: &[Row],
     gpu: &[(String, f64, u64)],
     untimed_replays: u64,

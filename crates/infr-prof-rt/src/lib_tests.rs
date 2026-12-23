@@ -5,6 +5,7 @@ use crate::report::{
     DeviceNotes, PROFILE_OUT,
 };
 use crate::span::{collect, global, run_at_exit_guarded, DROPPED, MAX_SITES};
+use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Mutex;
 
@@ -168,7 +169,7 @@ fn a_non_finite_device_time_does_not_poison_the_report() {
         "infr-prof-rt-nonfinite-{}.json",
         std::process::id()
     ));
-    write_json(path.to_str().unwrap(), &[], &gpu, 0, dropped, 1, 1_000).unwrap();
+    write_json(&path, &[], &gpu, 0, dropped, 1, 1_000).unwrap();
     let json = std::fs::read_to_string(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     assert!(!json.contains("NaN") && !json.contains("inf"), "{json}");
@@ -287,7 +288,7 @@ fn write_report_says_why_an_armed_device_section_is_empty() {
 fn write_json_carries_the_untimed_replay_count() {
     let path =
         std::env::temp_dir().join(format!("infr-prof-rt-untimed-{}.json", std::process::id()));
-    write_json(path.to_str().unwrap(), &[], &[], 7, 0, 1, 1_000).unwrap();
+    write_json(&path, &[], &[], 7, 0, 1, 1_000).unwrap();
     let json = std::fs::read_to_string(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     assert!(json.contains("\"untimed_replays\": 7,"), "{json}");
@@ -299,11 +300,14 @@ fn write_json_carries_the_untimed_replay_count() {
 #[test]
 fn profile_out_is_pushed_not_read_from_the_environment() {
     assert_eq!(profile_out(), None, "nothing installed by default");
-    set_profile_out(Some("/tmp/infr-profile.json"));
-    assert_eq!(profile_out().as_deref(), Some("/tmp/infr-profile.json"));
+    set_profile_out(Some(Path::new("/tmp/infr-profile.json")));
+    assert_eq!(
+        profile_out().as_deref(),
+        Some(Path::new("/tmp/infr-profile.json"))
+    );
     // The `INFR_PROF_OUT=` grammar: an empty path is stored, and `report` treats it as off.
-    set_profile_out(Some(""));
-    assert_eq!(profile_out().as_deref(), Some(""));
+    set_profile_out(Some(Path::new("")));
+    assert_eq!(profile_out().as_deref(), Some(Path::new("")));
     set_profile_out(None);
     assert_eq!(profile_out(), None);
 }

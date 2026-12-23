@@ -21,13 +21,13 @@ use metal::{
 use std::ffi::c_void;
 use std::sync::Arc;
 
+mod arithmetic;
 mod attention;
 mod attention_mla;
 mod data_movement;
 mod float_shapes;
 mod kv_write;
 mod linear;
-mod misc;
 mod moe;
 mod moe_grouped;
 mod norm_rope;

@@ -1,4 +1,4 @@
-//! `run_op`'s arms for the elementwise ops.
+//! `run_op`'s arms for the ops that compute their output from their inputs by arithmetic.
 
 use super::*;
 

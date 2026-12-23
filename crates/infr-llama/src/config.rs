@@ -1474,5 +1474,5 @@ impl Config {
 }
 
 #[cfg(test)]
-#[path = "config_tests.rs"]
+#[path = "config/config_tests.rs"]
 mod tests;

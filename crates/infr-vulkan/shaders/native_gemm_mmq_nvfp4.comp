@@ -93,11 +93,8 @@ shared float Bdl1[BN]; // second half's
 #include "wb_rb.glsl"
 
 // kvalues_mxfp4, byte-packed 4-per-u32 — same table as native_gemm_mmq_mxfp4.comp (NVFP4 shares
-// the E2M1 codebook; kept local to the mmq shader).
-const uint KV_MXFP4_W[4] = uint[](0x03020100u, 0x0C080604u, 0xFDFEFF00u, 0xF4F8FAFCu);
-int kv_mxfp4(uint idx) {
-    return bitfieldExtract(int(KV_MXFP4_W[idx >> 2u]), int((idx & 3u) << 3u), 8);
-}
+// the E2M1 codebook).
+#include "kv_mxfp4.glsl"
 // UE4M3 sub-block scale with the E2M1-doubling ×0.5 folded in — same math as
 // native_decode.glsl's ue4m3.
 float ue4m3(uint x) {

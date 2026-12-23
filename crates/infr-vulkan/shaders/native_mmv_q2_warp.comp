@@ -56,14 +56,7 @@ shared float red[2u * uint(NR) * 2u]; // SIMD8 fallback partials (used only when
 shared float red[NR * 4u]; // per-subgroup partials when gl_NumSubgroups > 1u (e.g. SIMD8/SIMD16)
 #endif
 
-// SWAR unpack of 4 sequential 2-bit Q2_0 codes in low byte of `b` into 4 signed int8 lanes
-// representing (q - 1) in {-1, 0, +1, +2}: (q + 127) ^ 128 is borrow-free per byte lane.
-int unpack_q2(uint b) {
-    uint x = b & 0xFFu;
-    uint t = (x | (x << 12u)) & 0x000F000Fu;
-    uint q = (t | (t << 6u)) & 0x03030303u;
-    return int((q + 0x7F7F7F7Fu) ^ 0x80808080u);
-}
+#include "mmv_unpack_q2.glsl"
 
 void main() {
     w_addr = arena_base(pc.arena_lo, pc.arena_hi);
@@ -127,14 +120,14 @@ void main() {
             uint w0 = odd ? qv.x : ((qv.x >> 16u) | (qv.y << 16u));
             uint w1 = odd ? qv.y : ((qv.y >> 16u) | (qt << 16u));
             int dp = 0;
-            dp += dotPacked4x8EXT(unpack_q2(w0), int(a0.x));
-            dp += dotPacked4x8EXT(unpack_q2(w0 >> 8u), int(a0.y));
-            dp += dotPacked4x8EXT(unpack_q2(w0 >> 16u), int(a0.z));
-            dp += dotPacked4x8EXT(unpack_q2(w0 >> 24u), int(a0.w));
-            dp += dotPacked4x8EXT(unpack_q2(w1), int(a1.x));
-            dp += dotPacked4x8EXT(unpack_q2(w1 >> 8u), int(a1.y));
-            dp += dotPacked4x8EXT(unpack_q2(w1 >> 16u), int(a1.z));
-            dp += dotPacked4x8EXT(unpack_q2(w1 >> 24u), int(a1.w));
+            dp += dotPacked4x8EXT(mmv_unpack_q2(w0), int(a0.x));
+            dp += dotPacked4x8EXT(mmv_unpack_q2(w0 >> 8u), int(a0.y));
+            dp += dotPacked4x8EXT(mmv_unpack_q2(w0 >> 16u), int(a0.z));
+            dp += dotPacked4x8EXT(mmv_unpack_q2(w0 >> 24u), int(a0.w));
+            dp += dotPacked4x8EXT(mmv_unpack_q2(w1), int(a1.x));
+            dp += dotPacked4x8EXT(mmv_unpack_q2(w1 >> 8u), int(a1.y));
+            dp += dotPacked4x8EXT(mmv_unpack_q2(w1 >> 16u), int(a1.z));
+            dp += dotPacked4x8EXT(mmv_unpack_q2(w1 >> 24u), int(a1.w));
 
             precise float scale = d * da;
             precise float term = scale * float(dp);

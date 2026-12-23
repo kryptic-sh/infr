@@ -1137,3 +1137,41 @@ fn moe_graph_emission_classifies_router_ops_across_architectures() {
         assert!(saw_route && saw_ffn, "{arch}: expected MoeRoute and MoeFfn");
     }
 }
+
+// ── the upload and declare walks ──────────────────────────────────────────────────────────
+
+/// Declare the weights of a model with no layers, whose walk takes the output norm and the
+/// lm_head, over `uploaded` uploads.
+fn declare_no_layers(uploaded: usize) {
+    let c = Config::default();
+    let wspecs = vec![(infr_core::tensor::DType::F32, 1); uploaded];
+    let cx = super::super::weight_order::DeclareCtx {
+        c: &c,
+        wspecs: &wspecs,
+        layer_has_epb: &[],
+        has_wv: &[],
+        has_wk: &[],
+        has_k_norm: &[],
+        fuse_qkv: false,
+        fuse_gu: false,
+        gpu_embed: false,
+        untied_lm: false,
+        gpu_ple: false,
+        gpu_sc: None,
+        batch: 1,
+    };
+    super::super::weight_order::declare_weights(&mut infr_core::graph::Graph::new(), &cx);
+}
+
+#[test]
+#[should_panic(expected = "declare_weights: declared 2 weight handles, 3 uploaded")]
+fn a_declare_walk_short_of_the_uploaded_weights_is_refused() {
+    declare_no_layers(2);
+    declare_no_layers(3);
+}
+
+#[test]
+#[should_panic(expected = "declare_weights: the walk takes more than the 1 weights uploaded")]
+fn a_declare_walk_past_the_uploaded_weights_is_refused() {
+    declare_no_layers(1);
+}

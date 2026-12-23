@@ -29,7 +29,7 @@ use infr_core::WeightSource;
 use infr_gguf::Gguf;
 use refusals::{refuse_dsv4_compressed_on_gpu, refuse_dsv4_shapes};
 use session_init::{init_session, session_stable, InitCtx};
-use session_start::{session_start, Start, SwaRing, Turn};
+use slot_start::{settle_start, SlotStartCtx};
 use verify::{verify_forward, VerifyCtx};
 
 mod attention;
@@ -48,6 +48,7 @@ mod scratch;
 mod session_init;
 mod session_start;
 mod shortconv;
+mod slot_start;
 mod tail;
 mod verify;
 mod weight_order;
@@ -395,54 +396,6 @@ fn upload_step_i32(be: &dyn Backend, h: &DecodeHandles) -> AResult<Vec<Box<dyn B
             Ok(b)
         })
         .collect()
-}
-
-/// Zero every recurrent layer's state (`Config::recurrent_state_elems`) in `kbufs`/`vbufs` and
-/// every V4 compressor state ring in `cbufs`, the start a turn that cannot reuse the state
-/// prefills from (`Config::has_unrewindable_state`).
-///
-/// A V4 compressed cache is left as it is, because of the invariant the no-rewind rule keeps:
-/// every ring row and compressed row a graph reads was written since the last reset, by the one
-/// contiguous sequence `cached` describes (an extending turn reads the rows earlier turns of that
-/// sequence wrote; every other turn resets first). Within that sequence a compressed row is read
-/// only once its block is committed — the segment's `len` is the graph's widest visible count and
-/// the attention masks each query row to its own `(pos+1)/ratio` — and a block pools only the
-/// positions from its first to the one that completes it, every one written earlier in the
-/// sequence (through the ring) or by this graph (its own rows). A position below 0 is not read
-/// from any buffer: HCA reads none, and the overlapping CSA and LID compressors read block 0's
-/// previous window as the sentinel, which `Op::GatherRows` writes from its fill (value 0, score
-/// `-inf`) for a negative index, so no ring row stands in for it. Zeroing a cache would cost a
-/// context-sized upload for nothing; zeroing the rings is cheap and makes a reset session's state
-/// equal a fresh one's.
-fn zero_unrewindable_state(
-    be: &dyn Backend,
-    c: &Config,
-    max_ctx: usize,
-    k_fmt: DType,
-    kbufs: &[Box<dyn Buffer>],
-    vbufs: &[Box<dyn Buffer>],
-    cbufs: &[Vec<Box<dyn Buffer>>],
-) -> AResult<()> {
-    for l in 0..c.n_layer {
-        let geometry = crate::seam::dsv4_comp_bufs(c, l, max_ctx, k_fmt);
-        for (b, buf) in geometry.iter().zip(&cbufs[l]).filter(|(b, _)| b.ring) {
-            be.upload(buf.as_ref(), bytemuck::cast_slice(&vec![0f32; b.elems]))
-                .map_err(|e| anyhow!("{e}"))?;
-        }
-        if let Some((k_elems, v_elems)) = c.recurrent_state_elems(l) {
-            be.upload(
-                kbufs[l].as_ref(),
-                bytemuck::cast_slice(&vec![0f32; k_elems]),
-            )
-            .map_err(|e| anyhow!("{e}"))?;
-            be.upload(
-                vbufs[l].as_ref(),
-                bytemuck::cast_slice(&vec![0f32; v_elems]),
-            )
-            .map_err(|e| anyhow!("{e}"))?;
-        }
-    }
-    Ok(())
 }
 
 /// [`generate_dense_backend_bound`], with the same arguments: a pass-through for callers that name
@@ -860,99 +813,26 @@ pub(crate) fn generate_dense_backend_bound(
     }
     // Phase-2 DiffusionGemma denoise: capture the prompt length BEFORE the ordinary prefix-diff
     // logic below runs (a denoise call's `prompt`/`max_new` are empty/0 — see `DenoiseReq`'s
-    // caller — so `start`/`cached` are left untouched: the `if denoise_req.is_some()` guard just
-    // below makes both a no-op). `P` for the denoise graph is this, NOT `start`.
+    // caller — so `start`/`cached` are left untouched: the denoise guards in `session_start` and
+    // `settle_start` make both a no-op). `P` for the denoise graph is this, NOT `start`.
     let denoise_p = cached.len();
-    // The rings' geometry, for the rewind guard (`SwaRing::keeps`).
-    let ring = SwaRing {
-        max_ctx,
-        window: c.swa_window,
-        rows: (0..c.n_layer)
-            .filter(|&l| kv_ring && c.is_swa_layer(l))
-            .map(|l| crate::seam::kv_rows_at(c, l, max_ctx, true, ring_ubatch, be.kv_row_align()))
-            .collect(),
-    };
-    let turn = Turn {
-        cached,
+    let start = settle_start(SlotStartCtx {
+        be,
+        c,
+        req,
         prompt,
-        denoise: denoise_req.is_some(),
-        unrewindable: c.has_unrewindable_state(),
-        written_end: *written_end,
-        snapshot: super::weights::delta_snapshot_len(mtp_delta_ckpt),
-        ring: &ring,
-    };
-    let start = match session_start(turn) {
-        Start::Reuse(start) => start,
-        Start::Resume(p) => {
-            let _gp = req.and_then(|r| r.gate_pass());
-            // The slot describes nothing while the copy runs: a copy that fails after some layers
-            // were restored leaves the state half snapshot, half live. With `cached` empty the next
-            // turn zeroes instead of reusing it, and the snapshot — which a failed copy may also
-            // have been read from mid-write — is dropped.
-            cached.truncate(p);
-            let kept = std::mem::take(cached);
-            *written_end = 0;
-            if let Err(e) =
-                super::weights::restore_delta(be, &kbufs[..], &vbufs[..], mtp_delta_ckpt)
-            {
-                super::weights::invalidate_delta(mtp_delta_ckpt);
-                return Err(e);
-            }
-            *cached = kept;
-            *written_end = p;
-            p
-        }
-        Start::Reset => {
-            // Non-extending prompt (divergent / identical resend / first-ever call / empty
-            // `cached`): the append-only recurrent state can't rewind to an arbitrary prefix, so
-            // zero every recurrent layer's state and re-prefill from scratch. ALWAYS zero — a
-            // stateful backend's warmup generation (CPU is a no-op, but Vulkan/Metal run a
-            // throwaway "Hi") and `SeamKv::reset` both leave `cached` empty over dirty buffers.
-            // `cached` is cleared first so a failed upload below cannot leave it claiming a
-            // half-zeroed state.
-            cached.clear();
-            *written_end = 0;
-            super::weights::invalidate_delta(mtp_delta_ckpt);
-            zero_unrewindable_state(be, c, max_ctx, k_fmt, &kbufs[..], &vbufs[..], &cbufs[..])?;
-            0
-        }
-    };
-    // A rewind the SWA ring cannot serve (see `SwaRing::keeps`) falls back to a full re-prefill
-    // (start = 0 — correctness over reuse; the full cache never hits this). Even a turn that
-    // extends `cached` is checked. The recurrent-state arm above should never get here: it only
-    // reuses a state whose `written_end` equals `cached.len()`, and then `SwaRing::keeps` holds
-    // whenever `start` came from a ring that `cached` itself wrote. Should it ever, the state it
-    // kept has consumed `start` tokens, so it is zeroed with the rest rather than read from 0.
-    let start = if ring.keeps(start, *written_end) {
-        start
-    } else {
-        debug_assert!(
-            !c.has_unrewindable_state(),
-            "the SWA ring refused a reuse the recurrent-state arm allowed"
-        );
-        if c.has_unrewindable_state() {
-            cached.clear();
-            *written_end = 0;
-            super::weights::invalidate_delta(mtp_delta_ckpt);
-            zero_unrewindable_state(be, c, max_ctx, k_fmt, &kbufs[..], &vbufs[..], &cbufs[..])?;
-        }
-        0
-    };
-    cached.truncate(start);
-    // From position 0 every row is rewritten in order before anything reads it.
-    if start == 0 {
-        *written_end = 0;
-    }
-    // qwen35: every prefill step advances the DeltaNet state past `start`, and that cannot be
-    // undone. What keeps an error return in between (a cancelled prefill, a failed submit) from
-    // reusing that state is `written_end`: it is raised before each execute, so it ends up past
-    // `cached.len()` and the reuse arm above refuses. Emptying `cached` until this call records
-    // what it fed (the verify return and the teardown below) is a deliberate backstop to that.
-    // The one effect of its own: with `cached` empty, the next call cannot take the
-    // snapshot-resume arm either, so it re-prefills from zero rather than from the snapshot.
-    if c.has_unrewindable_state() && denoise_req.is_none() {
-        cached.clear();
-    }
+        denoise_req: &denoise_req,
+        max_ctx,
+        kv_ring,
+        ring_ubatch,
+        k_fmt,
+        kbufs: bufs.kbufs,
+        vbufs: bufs.vbufs,
+        cbufs: bufs.cbufs,
+        cached: &mut *cached,
+        written_end: &mut *written_end,
+        mtp_delta_ckpt: &mut *mtp_delta_ckpt,
+    })?;
 
     // Sampling: greedy unless INFR_TEMP is set (the CLI sets chat defaults for run/serve; the
     // golden/parity tests pin INFR_TEMP=0 or leave it unset). Defined BEFORE `build_graph` — the

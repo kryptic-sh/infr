@@ -187,7 +187,7 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
         );
     }
     // `cached` held `prompt[..start]` (or nothing, for qwen35 — see the clear after the
-    // truncate above); either way it now holds the whole prompt.
+    // truncate in `slot_start::settle_start`); either way it now holds the whole prompt.
     cached.clear();
     cached.extend_from_slice(prompt);
     Ok((

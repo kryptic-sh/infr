@@ -525,9 +525,9 @@ compressed caches, where the reference's `clear_compressed` zeroes both.
 **Decided 2026-11-16 (`c0bd942e`).** **The reset does not zero the compressed
 caches**, where llama.cpp's `clear_compressed` does. Why that is safe is the
 invariant above. Zeroing a CSA cache costs a context-sized upload per new prompt
-(`runner::zero_unrewindable_state` has the argument). Decided, not an oversight;
-revisit if a path ever reads a compressed row past a row's own `(pos+1)/ratio`,
-or resumes a session without that reset.
+(`runner::slot_start::zero_unrewindable_state` has the argument). Decided, not
+an oversight; revisit if a path ever reads a compressed row past a row's own
+`(pos+1)/ratio`, or resumes a session without that reset.
 
 ## Compressed layers on the CPU
 

@@ -1,5 +1,5 @@
 //! The DiffusionGemma canvas-denoise forward over the session's prefilled prompt KV.
-use super::decode::BuildGraph;
+use super::build::{BuildArgs, BuildGraph};
 use super::{bind_layer_io, upload_step_i32, validate_token_ids, SessionBufs};
 use crate::seam::sc::{
     build_sc_embt, diffusion_self_cond, DenoiseCache, DenoiseReq, EbPlan, SelfCondWeights,
@@ -252,21 +252,21 @@ pub(super) fn denoise_forward(cx: DenoiseCtx<'_, '_>) -> AResult<(Vec<u32>, GenS
     if stale {
         // 2/3/4. Per-layer forward: the decoder-scalar / Canvas-mask denoise variant of
         // `build`; 5. logits over ALL C rows (logits_rows = cc).
-        let (dg, dh) = build(
-            cc,
-            p,
-            cc,
-            true,
-            if gpu_sc { Some(plan_sc) } else { None },
-            dyn_sc,
-            false, // MTP h-tap: diffusion-gemma denoise never taps
-            false, // gpu_argmax: denoise samples via the EB reducer, not Op::Argmax
-            false, // gpu_sample: same
-            false, // copy_logits_to_host: denoise binds sc_ping or direct Readback directly
-            false, // use_ids: the canvas rows are soft-embeds, not token ids
-            false, // mtp_verify: DG denoise is never an MTP-verify batch
-            None,  // span: the whole model in one graph
-        );
+        let (dg, dh) = build(BuildArgs {
+            batch: cc,
+            start_pos: p,
+            logits_rows: cc,
+            denoise: true,
+            gpu_sc: if gpu_sc { Some(plan_sc) } else { None },
+            dyn_sc_scale: dyn_sc,
+            h_tap: false,               // MTP h-tap: diffusion-gemma denoise never taps
+            gpu_argmax: false, // gpu_argmax: denoise samples via the EB reducer, not Op::Argmax
+            gpu_sample: false, // gpu_sample: same
+            copy_logits_to_host: false, // copy_logits_to_host: denoise binds sc_ping or direct Readback directly
+            use_ids: false,             // use_ids: the canvas rows are soft-embeds, not token ids
+            mtp_verify: false,          // mtp_verify: DG denoise is never an MTP-verify batch
+            span: None,                 // span: the whole model in one graph
+        });
         let plan = be.compile(&dg).map_err(|e| anyhow!("{e}"))?;
         let hidden_buf = be
             .alloc(cc * ne * 4, BufferUsage::Staging)

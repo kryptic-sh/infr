@@ -4,7 +4,7 @@ use super::*;
 
 /// Hand-written f32 reference for `Op::MoeFfn`'s DeepSeek V2/V3 selection path (rows=1, norm_w=true,
 /// weight_before=false, SiLU, no down_scale, split gate/up), mirroring the CPU interpreter in
-/// `crates/infr-cpu/src/lib.rs` (MoeFfn arm, ~2076-2702): router matvec → `gating` probs → optional
+/// `crates/infr-cpu/src/exec/moe.rs` (`op_moe_ffn`): router matvec → `gating` probs → optional
 /// `bias` added to a selection-only copy → optional group-limited routing (per-group top-2 score,
 /// mask non-chosen groups to -inf) → descending top-`n_used` → renormalized weights × `scale` →
 /// per-expert `silu(gate·x)·(up·x)` → `down·` accumulate in top-k order.

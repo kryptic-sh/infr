@@ -53,15 +53,15 @@ fn push_gguf_str(b: &mut Vec<u8>, s: &str) {
 impl Meta {
     fn write(&self, b: &mut Vec<u8>) {
         match self {
-            Meta::U32(v) => {
+            Self::U32(v) => {
                 push_u32(b, 4);
                 push_u32(b, *v);
             }
-            Meta::U64(v) => {
+            Self::U64(v) => {
                 push_u32(b, 10);
                 push_u64(b, *v);
             }
-            Meta::U32Arr(a) => {
+            Self::U32Arr(a) => {
                 push_u32(b, 9);
                 push_u32(b, 4); // element type: UINT32
                 push_u64(b, a.len() as u64);
@@ -69,23 +69,23 @@ impl Meta {
                     push_u32(b, *v);
                 }
             }
-            Meta::I32(v) => {
+            Self::I32(v) => {
                 push_u32(b, 5);
                 b.extend_from_slice(&v.to_le_bytes());
             }
-            Meta::F32(v) => {
+            Self::F32(v) => {
                 push_u32(b, 6);
                 b.extend_from_slice(&v.to_le_bytes());
             }
-            Meta::Bool(v) => {
+            Self::Bool(v) => {
                 push_u32(b, 7);
                 b.push(u8::from(*v));
             }
-            Meta::Str(s) => {
+            Self::Str(s) => {
                 push_u32(b, 8);
                 push_gguf_str(b, s);
             }
-            Meta::StrArr(a) => {
+            Self::StrArr(a) => {
                 push_u32(b, 9);
                 push_u32(b, 8); // element type: STRING
                 push_u64(b, a.len() as u64);
@@ -93,7 +93,7 @@ impl Meta {
                     push_gguf_str(b, s);
                 }
             }
-            Meta::I32Arr(a) => {
+            Self::I32Arr(a) => {
                 push_u32(b, 9);
                 push_u32(b, 5); // element type: INT32
                 push_u64(b, a.len() as u64);
@@ -101,7 +101,7 @@ impl Meta {
                     b.extend_from_slice(&v.to_le_bytes());
                 }
             }
-            Meta::F32Arr(a) => {
+            Self::F32Arr(a) => {
                 push_u32(b, 9);
                 push_u32(b, 6); // element type: FLOAT32
                 push_u64(b, a.len() as u64);
@@ -109,7 +109,7 @@ impl Meta {
                     b.extend_from_slice(&v.to_le_bytes());
                 }
             }
-            Meta::BoolArr(a) => {
+            Self::BoolArr(a) => {
                 push_u32(b, 9);
                 push_u32(b, 7); // element type: BOOL
                 push_u64(b, a.len() as u64);

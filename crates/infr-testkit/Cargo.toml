@@ -13,6 +13,7 @@ homepage.workspace = true
 publish = false
 
 [lints]
+workspace = true
 
 [dependencies]
 # The agnostic seam the harness drives a backend through (`Backend`/`Graph`/`Op`) plus the shared

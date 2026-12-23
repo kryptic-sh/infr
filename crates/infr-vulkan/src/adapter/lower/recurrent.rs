@@ -3,9 +3,8 @@
 use super::*;
 
 /// Widest DeltaNet key head (`head_k`) the recurrence kernels' shared-memory state and row
-/// buffers hold. MIRRORS `#define DN_MAX_KD` in every `deltanet*.comp` that sizes such a buffer;
-/// `deltanet_bounds_match_host` fails if they drift.
-pub(in crate::adapter) const DN_MAX_KD: usize = 128;
+/// buffers hold: every `deltanet*.comp` that sizes such a buffer is built with it.
+pub(in crate::adapter) const DN_MAX_KD: usize = crate::recorder::DN_MAX_KD;
 
 /// The f16 coopmat fragment K extent `deltanet_prep.comp` steps the key head by — the chunked-
 /// split path needs `head_k` to be a whole number of them. MIRRORS its `#define DN_PREP_KSTEP`.

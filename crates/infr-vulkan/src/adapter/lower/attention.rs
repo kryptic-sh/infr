@@ -23,10 +23,9 @@ fn is_kv_inline_decode(dt: infr_core::DType) -> bool {
 }
 
 /// Widest head the scalar `attn_kv.comp` family serves: its `q_sh` shared array, and the
-/// `acc` dims its 64 threads each own. MIRRORS its `#define ATTN_KV_MAX_HD`; the `Op::Attention`
-/// arm ([`attention()`]) refuses a wider head on the compressed-segment route, and
-/// `attn_kv_bound_matches_host` fails if the two drift.
-pub(in crate::adapter) const ATTN_KV_MAX_HD: usize = 512;
+/// `acc` dims its 64 threads each own. The shader is built with this limit; the `Op::Attention`
+/// arm ([`attention()`]) refuses a wider head.
+pub(in crate::adapter) const ATTN_KV_MAX_HD: usize = crate::recorder::ATTN_KV_MAX_HD;
 
 pub(in crate::adapter) fn attn_temp(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
@@ -278,6 +277,14 @@ pub(in crate::adapter) fn attention(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
         r,
         a,
     };
+    // No tier serves a wider head, and every route below can reach the scalar kernel, whose
+    // recorder entries only panic.
+    if hd > ATTN_KV_MAX_HD {
+        return Err(be(format!(
+            "vulkan adapter: Op::Attention: head_dim {hd} exceeds the attn_kv bound \
+             {ATTN_KV_MAX_HD}"
+        )));
+    }
     // DeepSeek V4's compressed key segment (`Op::Attention::comp`) is served by the
     // `-DCOMP` builds of the same scalar kernel the sinks route below takes, and nothing
     // else: no tier of the ladder knows the segment, and one that ignored it would be a

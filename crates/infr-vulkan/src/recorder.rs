@@ -68,11 +68,17 @@ use bda_chunk::{
     bda_out_f_chunks, with_bda_chunk_caps, OutRowChunk, BDA_CHUNK_ROW_ALIGN, BDA_CHUNK_UNIT_MAX,
 };
 pub(crate) use binding::STORAGE_OFFSET_ALIGN;
+#[cfg(test)]
+pub(crate) use checks::ATTN_SPLIT_MAX_HD;
 use checks::{
-    assert_mrow_rows, assert_native_k, assert_residual_rows, expert_grid_x, nc_gemm_groups,
+    assert_mrow_rows, assert_native_k, assert_residual_rows, assert_shared_limit,
+    assert_split_limits, expert_grid_x, nc_gemm_groups,
 };
 pub(crate) use checks::{
-    kq_fma_grid_x, row_chunks, GEMV_MROW_ROWS, MMV_MROW_M16_ROWS, MMV_MROW_M4_ROWS, MMV_MROW_ROWS,
+    kq_fma_grid_x, row_chunks, ATTN_FLASH_MAX_HD, ATTN_KV_MAX_HD, ATTN_MAX_CHUNKS,
+    ATTN_MROWS_CHUNK, ATTN_MROWS_MAX_HD, ATTN_PARTIAL_MAX_CHUNK, DN_MAX_KD, F32_MO_MAX_TPO_LOG2,
+    GEMV_MROW_ROWS, MLA_MAX_KEY_LEN, MLA_MAX_KV_LORA_RANK, MMV_MROW_M16_ROWS, MMV_MROW_M4_ROWS,
+    MMV_MROW_ROWS, QK_NORM_ROPE_MAX_HD, SAMPLE_KMAX,
 };
 #[cfg(test)]
 pub(crate) use dispatch::{capture_test_grids, note_test_grid, TestGrids};

@@ -25,33 +25,36 @@ fn glsl_define_u32(src: &str, name: &str) -> u32 {
     panic!("`#define {name}` not found in the shader source");
 }
 
-/// `MLA_MAX_KEY_LEN` / `MLA_MAX_KV_LORA_RANK` are the host's copy of `mla.comp`'s shared-array
-/// sizes, and nothing in the toolchain ties the two together — the shader could be re-sized
-/// and the `Op::Mla` guard would go on enforcing the old number (rejecting work the kernel now
-/// fits, or, the dangerous direction, admitting dims that overrun `sq`/`sv`). Read the numbers
-/// back out of the shader text and compare, and check the arrays are still declared THROUGH the
-/// defines rather than with bare literals that this test could not see.
+/// `src` sizes what `decls` declare by the generated `shared_limits.glsl`, which the recorder's
+/// limits come from too: it includes that file and states no `limit` of its own.
+fn sized_by_the_generated_limit(name: &str, src: &str, limit: &str, decls: &[&str]) {
+    assert!(
+        src.contains("#include \"shared_limits.glsl\"")
+            && !src.contains(&format!("#define {limit} ")),
+        "{name} no longer takes {limit} from shared_limits.glsl"
+    );
+    for decl in decls {
+        assert!(
+            src.contains(decl),
+            "{name} no longer has `{decl}`, which {limit} bounds"
+        );
+    }
+}
+
+/// `mla.comp` cannot refuse dims past its shared arrays, so the host's refusals hold only while
+/// the arrays are sized by the limits it refuses by.
 #[test]
 fn mla_shader_bounds_match_host() {
     let src = include_str!("../../../shaders/mla.comp");
-    assert_eq!(
-        glsl_define_u32(src, "MLA_MAX_KEY_LEN"),
-        MLA_MAX_KEY_LEN,
-        "mla.comp's sq[] capacity drifted from the host guard"
-    );
-    assert_eq!(
-        glsl_define_u32(src, "MLA_MAX_KV_LORA_RANK"),
-        MLA_MAX_KV_LORA_RANK,
-        "mla.comp's sv[] capacity drifted from the host guard"
-    );
-    assert!(
-        src.contains("shared float sq[MLA_MAX_KEY_LEN];"),
-        "mla.comp's sq[] is no longer sized by MLA_MAX_KEY_LEN"
-    );
-    assert!(
-        src.contains("shared float sv[MLA_MAX_KV_LORA_RANK];"),
-        "mla.comp's sv[] is no longer sized by MLA_MAX_KV_LORA_RANK"
-    );
+    for (limit, decl) in [
+        ("MLA_MAX_KEY_LEN", "shared float sq[MLA_MAX_KEY_LEN];"),
+        (
+            "MLA_MAX_KV_LORA_RANK",
+            "shared float sv[MLA_MAX_KV_LORA_RANK];",
+        ),
+    ] {
+        sized_by_the_generated_limit("mla.comp", src, limit, &[decl]);
+    }
 }
 
 /// `hyper_mix.comp` holds a token's whole `hc x hc` Sinkhorn matrix in a private array of
@@ -92,52 +95,79 @@ fn mla_sg_width_matches_host() {
     );
 }
 
-/// The partial kernels' score arrays are sized by a define the host copies; read both back
-/// out of their sources (the rows-batched build's from its define in `build/shaders/attn.rs`).
+/// The split-K kernels' score arrays are sized by the limits the recorder refuses a longer chunk
+/// by, the rows-batched build's through the `-DSC_MAX` that `build/shaders/attn.rs` passes, and
+/// the combine's by the chunk count.
 #[test]
 fn attn_partial_chunk_bound_matches_host() {
-    let src = include_str!("../../../shaders/attn_partial.comp");
-    assert_eq!(
-        glsl_define_u32(src, "ATTN_PARTIAL_MAX_CHUNK") as usize,
-        ATTN_PARTIAL_MAX_CHUNK,
-        "attn_partial.comp's ATTN_PARTIAL_MAX_CHUNK drifted from the host cap"
+    sized_by_the_generated_limit(
+        "attn_partial.comp",
+        include_str!("../../../shaders/attn_partial.comp"),
+        "ATTN_PARTIAL_MAX_CHUNK",
+        &["shared float sc[ATTN_PARTIAL_MAX_CHUNK];"],
+    );
+    sized_by_the_generated_limit(
+        "attn_partial_mrows.comp",
+        include_str!("../../../shaders/attn_partial_mrows.comp"),
+        "ATTN_MROWS_CHUNK",
+        &["const uint SC = SC_MAX;", "shared float sc[NS * SC];"],
     );
     assert!(
-        src.contains("shared float sc[ATTN_PARTIAL_MAX_CHUNK];"),
-        "attn_partial.comp's sc[] is no longer sized by ATTN_PARTIAL_MAX_CHUNK"
+        include_str!("../../../build/shaders/attn.rs").contains("\"-DSC_MAX=ATTN_MROWS_CHUNK\""),
+        "attn_partial_mrows_c256's SC_MAX is no longer ATTN_MROWS_CHUNK"
     );
-    assert!(
-        include_str!("../../../build/shaders/attn.rs")
-            .contains(&format!("\"-DSC_MAX={ATTN_MROWS_CHUNK}u\"")),
-        "attn_partial_mrows_c256's SC_MAX drifted from ATTN_MROWS_CHUNK"
+    sized_by_the_generated_limit(
+        "attn_combine.comp",
+        include_str!("../../../shaders/attn_combine.comp"),
+        "ATTN_MAX_CHUNKS",
+        &[
+            "shared float spm[ATTN_MAX_CHUNKS];",
+            "shared float spl[ATTN_MAX_CHUNKS];",
+            "shared float wexp[ATTN_MAX_CHUNKS];",
+        ],
     );
 }
 
-/// `attn_kv.comp` stages the query and owns its output dims through `ATTN_KV_MAX_HD`,
-/// which the host bound of the same name must match.
+/// The flash partial kernels accumulate a head in shared memory sized by the recorder's limit.
 #[test]
-fn attn_kv_bound_matches_host() {
-    let src = include_str!("../../../shaders/attn_kv.comp");
-    assert_eq!(
-        glsl_define_u32(src, "ATTN_KV_MAX_HD") as usize,
-        ATTN_KV_MAX_HD,
-        "attn_kv.comp's head bound drifted from the host guard"
-    );
-    for sized in [
-        "shared float q_sh[ATTN_KV_MAX_HD];",
-        "#define ATTN_KV_ACC (ATTN_KV_MAX_HD / 64)",
-        "float acc[ATTN_KV_ACC];",
-        "layout(local_size_x = 64,",
+fn attn_flash_head_bound_matches_host() {
+    for (name, src) in [
+        (
+            "attn_flash.comp",
+            include_str!("../../../shaders/attn_flash.comp"),
+        ),
+        (
+            "attn_flash_partial.comp",
+            include_str!("../../../shaders/attn_flash_partial.comp"),
+        ),
     ] {
-        assert!(
-            src.contains(sized),
-            "attn_kv.comp no longer has `{sized}`, which the bound relies on"
+        sized_by_the_generated_limit(
+            name,
+            src,
+            "ATTN_FLASH_MAX_HD",
+            &["shared float Os[BM * ATTN_FLASH_MAX_HD];"],
         );
     }
 }
 
-/// `qk_norm_rope.comp` and `qk_norm_rope_interleaved.comp` stage a head in a shared array the
-/// host bound `QK_NORM_ROPE_MAX_HD` must match; see `mla_shader_bounds_match_host`.
+/// `attn_kv.comp` stages the query and owns its output dims through `ATTN_KV_MAX_HD`.
+#[test]
+fn attn_kv_bound_matches_host() {
+    sized_by_the_generated_limit(
+        "attn_kv.comp",
+        include_str!("../../../shaders/attn_kv.comp"),
+        "ATTN_KV_MAX_HD",
+        &[
+            "shared float q_sh[ATTN_KV_MAX_HD];",
+            "#define ATTN_KV_ACC (ATTN_KV_MAX_HD / 64)",
+            "float acc[ATTN_KV_ACC];",
+            "layout(local_size_x = 64,",
+        ],
+    );
+}
+
+/// `qk_norm_rope.comp` and `qk_norm_rope_interleaved.comp` stage a head in a shared array sized
+/// by the host's limit.
 #[test]
 fn qk_norm_rope_bound_matches_host() {
     for (name, src) in [
@@ -150,21 +180,18 @@ fn qk_norm_rope_bound_matches_host() {
             include_str!("../../../shaders/qk_norm_rope_interleaved.comp"),
         ),
     ] {
-        assert_eq!(
-            glsl_define_u32(src, "QK_NORM_ROPE_MAX_HD"),
-            QK_NORM_ROPE_MAX_HD,
-            "{name}'s xs[] capacity drifted from the host guard"
-        );
-        assert!(
-            src.contains("shared float xs[QK_NORM_ROPE_MAX_HD];"),
-            "{name}'s xs[] is no longer sized by QK_NORM_ROPE_MAX_HD"
+        sized_by_the_generated_limit(
+            name,
+            src,
+            "QK_NORM_ROPE_MAX_HD",
+            &["shared float xs[QK_NORM_ROPE_MAX_HD];"],
         );
     }
 }
 
 /// Every DeltaNet kernel that holds a key head in shared memory sizes it by `DN_MAX_KD`, and
 /// the chunked-split prep pass steps the head by `DN_PREP_KSTEP`; the host refusals in the
-/// `Op::DeltaNet` arm are only as good as these two mirrors.
+/// `Op::DeltaNet` arm are only as good as these two.
 #[test]
 fn deltanet_bounds_match_host() {
     for (name, src, decl) in [
@@ -194,15 +221,7 @@ fn deltanet_bounds_match_host() {
             "shared float kn[C * DN_MAX_KD];",
         ),
     ] {
-        assert_eq!(
-            glsl_define_u32(src, "DN_MAX_KD") as usize,
-            DN_MAX_KD,
-            "{name}'s key-head capacity drifted from the host guard"
-        );
-        assert!(
-            src.contains(decl),
-            "{name}'s shared key-head buffer is no longer sized by DN_MAX_KD"
-        );
+        sized_by_the_generated_limit(name, src, "DN_MAX_KD", &[decl]);
     }
     let prep = include_str!("../../../shaders/deltanet_prep.comp");
     assert_eq!(
@@ -259,18 +278,58 @@ fn attn_decode_shape_matches_host() {
     );
 }
 
-/// `sample_topk.comp` gathers candidates into `shared float gval[KMAX]`; the `Op::Sample` guard
-/// admits up to `kernels::SAMPLE_KMAX`.
+/// `sample_topk.comp` gathers candidates into `shared float gval[KMAX]`, sized by the limit the
+/// recorder and the `Op::Sample` guard admit `top_k` up to.
 #[test]
 fn sample_kmax_matches_host() {
-    let src = include_str!("../../../shaders/sample_topk.comp");
-    assert_eq!(
-        glsl_define_u32(src, "KMAX") as usize,
-        crate::kernels::SAMPLE_KMAX,
-        "sample_topk.comp's KMAX drifted from SAMPLE_KMAX"
+    sized_by_the_generated_limit(
+        "sample_topk.comp",
+        include_str!("../../../shaders/sample_topk.comp"),
+        "SAMPLE_KMAX",
+        &["#define KMAX SAMPLE_KMAX", "shared float gval[KMAX];"],
     );
-    assert!(
-        src.contains("shared float gval[KMAX];"),
-        "sample_topk.comp's gval[] is no longer sized by KMAX"
+    sized_by_the_generated_limit(
+        "moe_sample.comp",
+        include_str!("../../../shaders/moe_sample.comp"),
+        "SAMPLE_KMAX",
+        &["#define KMAX SAMPLE_KMAX", "shared float gval[KMAX];"],
     );
+}
+
+/// The recorder limits no shader is built with: each is what these declarations hold.
+#[test]
+fn host_only_head_and_thread_limits_match_their_shaders() {
+    use crate::recorder::{ATTN_MROWS_MAX_HD, ATTN_SPLIT_MAX_HD, F32_MO_MAX_TPO_LOG2};
+    // The split pass stages a head as vec4 slots, one a lane over its subgroup.
+    let lanes = crate::kernels::ATTN_DECODE_DSW as usize;
+    let slots = ATTN_SPLIT_MAX_HD / (4 * lanes);
+    let split = include_str!("../../../shaders/attn_partial.comp");
+    let mrows = include_str!("../../../shaders/attn_partial_mrows.comp");
+    let f32_mo = include_str!("../../../shaders/native_gemv_f32_mo.comp");
+    let threads = 1usize << F32_MO_MAX_TPO_LOG2;
+    for (name, src, want) in [
+        ("attn_partial.comp", split, format!("vec4 qreg[{slots}];")),
+        (
+            "attn_partial.comp",
+            split,
+            format!("for (uint i = 0u; i < {slots}u; i++) {{"),
+        ),
+        (
+            "attn_partial_mrows.comp",
+            mrows,
+            format!("shared vec4 vsh[NS * {}u];", ATTN_MROWS_MAX_HD / 4),
+        ),
+        (
+            "native_gemv_f32_mo.comp",
+            f32_mo,
+            format!("shared float red[{threads}];"),
+        ),
+        (
+            "native_gemv_f32_mo.comp",
+            f32_mo,
+            format!("layout(local_size_x = {threads},"),
+        ),
+    ] {
+        assert!(src.contains(&want), "{name} no longer has `{want}`");
+    }
 }

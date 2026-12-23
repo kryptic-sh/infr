@@ -493,6 +493,46 @@ fn op_limits_are_refused_by_name() {
     mla(DType::F16).expect("an f16 latent cache must run");
     refused(mla(DType::F32), "latent cache must be F16");
 
+    // Attention: head width, on the plain static route and on the sinks route.
+    let attention = |hd: usize, sinks: bool| {
+        let f16d = |n: usize| TensorDesc::new(vec![n], DType::F16);
+        let mut g = Graph::new();
+        let q = g.input(f16d(hd));
+        let kc = g.input(f16d(hd));
+        let vc = g.input(f16d(hd));
+        let dst = g.output(f32d(vec![hd]));
+        let sinks = sinks.then(|| g.weight(f32d(vec![1])));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: 1,
+            kv_len: 1,
+            n_head: 1,
+            n_kv: 1,
+            head_dim: hd as u32,
+            scale: 1.0,
+            mask: AttnMask::Causal,
+            pos: 0,
+            sinks,
+            key_bias: None,
+            comp: None,
+        });
+        run_zeroed(
+            &be_,
+            &g,
+            &[(kc, BufferUsage::KvCache), (vc, BufferUsage::KvCache)],
+        )
+    };
+    for sinks in [false, true] {
+        attention(ATTN_KV_MAX_HD, sinks).expect("a head at the bound must run");
+        refused(
+            attention(ATTN_KV_MAX_HD + 4, sinks),
+            "Op::Attention: head_dim",
+        );
+    }
+
     // Copy: only identity copies and F32→F16 convert.
     let copy = |sdt: DType, ddt: DType| {
         let mut g = Graph::new();

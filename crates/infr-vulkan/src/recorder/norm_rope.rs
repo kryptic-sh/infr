@@ -747,6 +747,7 @@ impl<'a> Recorder<'a> {
         eps: f32,
         freq_factors: Option<&dyn Buffer>,
     ) {
+        assert_shared_limit("qk_norm_rope_at", "hd", hd, QK_NORM_ROPE_MAX_HD);
         let mut push = [0u8; 44];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nheads as u32).to_ne_bytes());
@@ -821,6 +822,7 @@ impl<'a> Recorder<'a> {
         eps: f32,
         src_stride: usize,
     ) {
+        assert_shared_limit("qk_norm_rope_interleaved_at", "hd", hd, QK_NORM_ROPE_MAX_HD);
         let k = self.be.kernel(
             "qk_norm_rope_interleaved_bda",
             crate::kernels::qk_norm_rope_interleaved_bda_spv(),
@@ -870,6 +872,7 @@ impl<'a> Recorder<'a> {
         eps: f32,
         kcap: usize,
     ) {
+        assert_shared_limit("qk_norm_rope_dyn_at", "hd", hd, QK_NORM_ROPE_MAX_HD);
         let k = match ff {
             Some(_) => self.be.kernel(
                 "qk_norm_rope_dyn_ff_bda",
@@ -948,6 +951,12 @@ impl<'a> Recorder<'a> {
         eps: f32,
         src_stride: usize,
     ) {
+        assert_shared_limit(
+            "qk_norm_rope_interleaved_dyn_at",
+            "hd",
+            hd,
+            QK_NORM_ROPE_MAX_HD,
+        );
         let k = self.be.kernel(
             "qk_norm_rope_interleaved_dyn_bda",
             crate::kernels::qk_norm_rope_interleaved_dyn_bda_spv(),
@@ -1005,6 +1014,7 @@ impl<'a> Recorder<'a> {
         // RoPE (qwen3 / gemma3 / gemma4 SWA layers).
         freq_factors: Option<&dyn Buffer>,
     ) {
+        assert_shared_limit("qk_norm_rope", "hd", hd, QK_NORM_ROPE_MAX_HD);
         // 36 bytes: the trailing `kcap` (ring row capacity) is dyn-only and stays 0 here — the
         // STATIC fused-K cache write pre-mods its baked `out_base` row in the adapter instead.
         let mut push = [0u8; 36];
@@ -1076,6 +1086,7 @@ impl<'a> Recorder<'a> {
         eps: f32,
         src_stride: usize, // per-row stride in the qg buffer = nh*2*hd
     ) {
+        assert_shared_limit("qk_norm_rope_interleaved", "hd", hd, QK_NORM_ROPE_MAX_HD);
         let k = self.be.kernel(
             "qk_norm_rope_interleaved",
             crate::kernels::qk_norm_rope_interleaved_spv(),
@@ -1121,6 +1132,12 @@ impl<'a> Recorder<'a> {
         eps: f32,
         src_stride: usize,
     ) {
+        assert_shared_limit(
+            "qk_norm_rope_interleaved_dyn",
+            "hd",
+            hd,
+            QK_NORM_ROPE_MAX_HD,
+        );
         let k = self.be.kernel(
             "qk_norm_rope_interleaved_dyn",
             crate::kernels::qk_norm_rope_interleaved_dyn_spv(),
@@ -1177,6 +1194,7 @@ impl<'a> Recorder<'a> {
         // `pos % kcap` (identity on a full-context cache). 0 (no modulo) for the Q write.
         kcap: usize,
     ) {
+        assert_shared_limit("qk_norm_rope_dyn", "hd", hd, QK_NORM_ROPE_MAX_HD);
         // With freq_factors (gemma4 full-attention layers) `ff` binds at 4, after `freqs`, and the
         // output shifts to 5 — same PC layout either way.
         let k = match ff {

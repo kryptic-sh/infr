@@ -127,7 +127,8 @@ impl<'a> Recorder<'a> {
         temp: f32,
         top_p: f32,
     ) {
-        debug_assert!((2..=Self::SAMPLE_KMAX).contains(&top_k));
+        debug_assert!(top_k >= 2);
+        assert_shared_limit("sample_topk", "top_k", top_k, SAMPLE_KMAX);
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(top_k as u32).to_ne_bytes());
@@ -176,7 +177,8 @@ impl<'a> Recorder<'a> {
         temp: f32,
         top_p: f32,
     ) {
-        debug_assert!((2..=Self::SAMPLE_KMAX).contains(&top_k));
+        debug_assert!(top_k >= 2);
+        assert_shared_limit("sample_topk_chain", "top_k", top_k, SAMPLE_KMAX);
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(top_k as u32).to_ne_bytes());
@@ -230,6 +232,8 @@ impl<'a> Recorder<'a> {
         top_p: f32,
         u: f32,
     ) {
+        debug_assert!(top_k >= 2);
+        assert_shared_limit("sample", "top_k", top_k, SAMPLE_KMAX);
         let k = self
             .be
             .kernel("moe_sample", crate::kernels::moe_sample_spv(), 2, 20);

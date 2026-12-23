@@ -34,6 +34,8 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_KHR_shader_subgroup_basic : require
 #include "wave64.glsl"
+#extension GL_GOOGLE_include_directive : require
+#include "shared_limits.glsl"
 #include "attn_flash_vtile.glsl"
 #include "attn_flash_rescale.glsl"
 #include "attn_flash_softmax.glsl"
@@ -97,7 +99,7 @@ layout(binding = 5) writeonly buffer PLB { float pl[]; };   // [n_splits, mpad, 
 
 shared float Ss[BM * BN];
 shared float16_t Ps[BM * BN];
-shared float Os[BM * 128u];
+shared float Os[BM * ATTN_FLASH_MAX_HD];
 shared float mrow[BM];
 shared float lrow[BM];
 shared float corr[BM];

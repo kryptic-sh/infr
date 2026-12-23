@@ -17,8 +17,9 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 #define C 32u
 // Widest head_k_dim the shared-memory state/row buffers hold; the host refuses wider heads
-// (`DN_MAX_KD` in src/adapter/lower/recurrent.rs mirrors this value).
-#define DN_MAX_KD 128u
+// (`DN_MAX_KD`, which this file and the host are both built with).
+#extension GL_GOOGLE_include_directive : require
+#include "shared_limits.glsl"
 #define COLS 32u
 
 layout(push_constant) uniform PC {

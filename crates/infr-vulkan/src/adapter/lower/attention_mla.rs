@@ -6,14 +6,14 @@ use super::*;
 /// Capacity of `mla.comp`'s `shared float sq[]` — the absorbed+roped query, `kv_lora_rank +
 /// qk_rope_dim` wide.
 ///
-/// MIRRORS `#define MLA_MAX_KEY_LEN` in `shaders/mla.comp`. The shader cannot reject a dispatch
-/// that does not fit, so the `Op::Mla` arm ([`mla`]) checks it here; `mla_shader_bounds_match_host`
-/// parses the shader source and fails if the two ever drift.
-pub(in crate::adapter) const MLA_MAX_KEY_LEN: u32 = 576;
+/// `shaders/mla.comp` is built with this limit. The shader cannot reject a dispatch that does not
+/// fit, so the `Op::Mla` arm ([`mla`]) refuses it here.
+pub(in crate::adapter) const MLA_MAX_KEY_LEN: u32 = crate::recorder::MLA_MAX_KEY_LEN as u32;
 
 /// Capacity of `mla.comp`'s `shared float sv[]` — the V accumulator, `kv_lora_rank` wide.
-/// MIRRORS `#define MLA_MAX_KV_LORA_RANK` in `shaders/mla.comp`; see [`MLA_MAX_KEY_LEN`].
-pub(in crate::adapter) const MLA_MAX_KV_LORA_RANK: u32 = 512;
+/// `shaders/mla.comp` is built with it too; see [`MLA_MAX_KEY_LEN`].
+pub(in crate::adapter) const MLA_MAX_KV_LORA_RANK: u32 =
+    crate::recorder::MLA_MAX_KV_LORA_RANK as u32;
 
 pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();

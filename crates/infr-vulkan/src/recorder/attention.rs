@@ -31,6 +31,7 @@ impl<'a> Recorder<'a> {
         v_q8: bool,
         cap: usize,
     ) {
+        assert_shared_limit("attn_kv", "hd", hd, ATTN_KV_MAX_HD);
         let (name, spv) = match (k_q8, v_q8) {
             (false, false) => ("attn_kv", crate::kernels::attn_kv_spv()),
             (true, false) => ("attn_kv_kq8", crate::kernels::attn_kv_kq8_spv()),
@@ -83,6 +84,7 @@ impl<'a> Recorder<'a> {
         scale: f32,
         cap: usize,
     ) {
+        assert_shared_limit("attn_kv_sinks", "hd", hd, ATTN_KV_MAX_HD);
         let kern = self
             .be
             .kernel("attn_kv_sinks", crate::kernels::attn_kv_sinks_spv(), 5, 36);
@@ -136,6 +138,7 @@ impl<'a> Recorder<'a> {
         scale: f32,
         cap: usize,
     ) {
+        assert_shared_limit("attn_kv_bias", "hd", hd, ATTN_KV_MAX_HD);
         let kern = self
             .be
             .kernel("attn_kv_bias", crate::kernels::attn_kv_bias_spv(), 5, 36);
@@ -188,6 +191,7 @@ impl<'a> Recorder<'a> {
         scale: f32,
         cap: usize,
     ) {
+        assert_shared_limit("attn_kv_sinks_bias", "hd", hd, ATTN_KV_MAX_HD);
         let kern = self.be.kernel(
             "attn_kv_sinks_bias",
             crate::kernels::attn_kv_sinks_bias_spv(),
@@ -251,6 +255,7 @@ impl<'a> Recorder<'a> {
         comp_len: u32,
         comp_ratio: u32,
     ) {
+        assert_shared_limit("attn_kv_comp", "hd", hd, ATTN_KV_MAX_HD);
         let (name, spv) = match (sinks.is_some(), comp_bias.is_some()) {
             (false, false) => ("attn_kv_comp", crate::kernels::attn_kv_comp_spv()),
             (false, true) => ("attn_kv_comp_bias", crate::kernels::attn_kv_comp_bias_spv()),
@@ -320,6 +325,7 @@ impl<'a> Recorder<'a> {
         v_q8: bool,
         cap: usize,
     ) {
+        assert_shared_limit("attn_kv_at", "hd", hd, ATTN_KV_MAX_HD);
         let (name, spv) = match (k_q8, v_q8) {
             (false, false) => ("attn_kv_bda", crate::kernels::attn_kv_bda_spv()),
             (true, false) => ("attn_kv_kq8_bda", crate::kernels::attn_kv_kq8_bda_spv()),
@@ -374,6 +380,7 @@ impl<'a> Recorder<'a> {
         // Planar Q8 scales region base = total cache elements (`cap`). Unused when `q8` is false.
         cap: usize,
     ) {
+        assert_shared_limit("attn_kv_dyn", "hd", hd, ATTN_KV_MAX_HD);
         let (name, spv) = if q8 {
             ("attn_kv_dyn_q8", crate::kernels::attn_kv_dyn_q8_spv())
         } else {
@@ -430,6 +437,7 @@ impl<'a> Recorder<'a> {
         q8: bool,
         cap: usize,
     ) {
+        assert_shared_limit("attn_kv_dyn_at", "hd", hd, ATTN_KV_MAX_HD);
         let (name, spv) = if q8 {
             (
                 "attn_kv_dyn_q8_bda",

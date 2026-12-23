@@ -53,9 +53,9 @@ layout(binding = 3) buffer YB { float16_t y[]; };
 
 #include "rope_angle.glsl"
 
-// Widest head this kernel stages; the host refuses wider heads (`QK_NORM_ROPE_MAX_HD` in
-// src/adapter/lower/norm_rope.rs mirrors this value). 64 threads each handle hd/64 elements.
-#define QK_NORM_ROPE_MAX_HD 512
+// Widest head this kernel stages; the host refuses wider heads (`QK_NORM_ROPE_MAX_HD`, which this
+// file and the host are both built with). 64 threads each handle hd/64 elements.
+#include "shared_limits.glsl"
 shared float xs[QK_NORM_ROPE_MAX_HD];
 shared float red[64];
 

@@ -55,14 +55,6 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
                  caches — that build has no quant read and no dequant prepass",
             ));
         }
-        // The kernel's per-thread accumulator covers this many output dims, the same
-        // bound every `attn_kv` build has.
-        if hd > ATTN_KV_MAX_HD {
-            return Err(be(format!(
-                "vulkan adapter: Op::Attention with comp: head_dim {hd} exceeds the \
-                 attn_kv bound {ATTN_KV_MAX_HD}"
-            )));
-        }
         let window = match mask {
             AttnMask::SlidingWindow(w) => *w,
             // `check_attention` refused a canvas mask.

@@ -146,7 +146,7 @@ impl<'a> Recorder<'a> {
         v_q8: bool,
         cap: usize,
         // Rows-batched pass 1 (attn_partial_mrows_c256, K/V once per 4-row group): the caller
-        // gates on rows/kv_len/hd (see the adapter's `batched_attn`) and MUST pass chunk <= 256.
+        // gates on rows/kv_len/hd (see the adapter's `batched_attn`); chunk <= ATTN_MROWS_CHUNK.
         // Mutually exclusive with `canvas_lo` (the adapter's `batched_attn` gate excludes Canvas).
         batched: bool,
         // #74 slice 2: Some((k_addr, v_addr)) routes pass 1's K/V reads through the `-DKV_BDA`
@@ -158,6 +158,7 @@ impl<'a> Recorder<'a> {
         // base) and with `k_q8`/`v_q8`/`batched` false (mainline is a distinct read path).
         kv_ml: Option<infr_core::DType>,
     ) {
+        assert_split_limits("attn_kv_split", hd, chunk, n_chunks);
         let bda = kv_addr.is_some();
         let group = nh / nkv;
         let rows_x = self.be.tuning().attn_split_rows_x
@@ -241,11 +242,15 @@ impl<'a> Recorder<'a> {
         // (m <= 8) keeps per-row. If the m >= 12-at-depth band ever matters, route here on
         // (rows, kv_len) — or better, build the LDS-staged K-TILE kernel (per-thread full dots,
         // no cross-lane reductions), which is how llama.cpp wins that cell (1056 t/s).
-        // The batched kernel is built `attn_partial_mrows_c256` (-DSC_MAX=256u): its `sc[NS*SC]`
-        // score slab holds only SC=256 keys per (head, row) slot, so a chunk > 256 would overrun
-        // `sc` (nothing clamps the `sc[k*SC + (j-j0)]` write index in-shader). Pin chunk <= 256 =
-        // SC_MAX here.
-        debug_assert!(!batched || (chunk <= 256 && hd <= 128 && !k_q8 && !v_q8 && rows >= 2));
+        // The batched kernel is built `attn_partial_mrows_c256` (-DSC_MAX=ATTN_MROWS_CHUNK): its
+        // `sc[NS*SC]` score slab holds SC_MAX = ATTN_MROWS_CHUNK keys per (head, row) slot, and
+        // nothing clamps the `sc[k*SC + (j-j0)]` write index in-shader. Its V partials take a lane
+        // per four head dims, so a head past ATTN_MROWS_MAX_HD has dims no lane sums.
+        if batched {
+            assert_shared_limit("attn_partial_mrows", "chunk", chunk, ATTN_MROWS_CHUNK);
+            assert_shared_limit("attn_partial_mrows", "hd", hd, ATTN_MROWS_MAX_HD);
+        }
+        debug_assert!(!batched || (!k_q8 && !v_q8 && rows >= 2));
         // The lanes of the subgroup the batched kernel is pinned to (`attn_mrows.subgroup`, already
         // 32 where the device cannot pin 16); decode and the per-row grid keep `ATTN_DECODE_DSW`.
         let mrows_sg = self.tuning().attn_mrows_subgroup;
@@ -461,6 +466,12 @@ impl<'a> Recorder<'a> {
         scale: f32,
         cfg: u32,
     ) {
+        assert_shared_limit(
+            "attn_kv_split_ktile_at",
+            "n_chunks",
+            n_chunks,
+            ATTN_MAX_CHUNKS,
+        );
         assert_eq!(hd, 128, "attn_ktile probe is hd=128 only");
         assert!(chunk <= 512, "attn_ktile probe: sc[] holds 512 keys");
         assert!(nh.is_multiple_of(nkv), "attn_ktile probe: nh % nkv != 0");
@@ -571,6 +582,12 @@ impl<'a> Recorder<'a> {
         width: u32,
         wg: u32,
     ) {
+        assert_shared_limit(
+            "attn_kv_split_dsplit_at",
+            "n_chunks",
+            n_chunks,
+            ATTN_MAX_CHUNKS,
+        );
         assert_eq!(hd, 128, "attn_dsplit probe is hd=128 only");
         assert!(chunk <= 512, "attn_dsplit probe: sc[] holds 512 keys");
         assert!(nh.is_multiple_of(nkv), "attn_dsplit probe: nh % nkv != 0");
@@ -875,6 +892,7 @@ impl<'a> Recorder<'a> {
         // #74 slice 2: Some((k_addr, v_addr)) selects the `-DKV_BDA` twins; None keeps bound SSBOs.
         kv_addr: Option<(u64, u64)>,
     ) {
+        assert_split_limits("attn_kv_split_dynac", hd, chunk, n_chunks);
         let bda = kv_addr.is_some();
         // pass 1: self-chunking partials, workgroup count from `args` (the caller records ONE
         // `attn_live_prologue` per (nh, chunk, window, gqa) key — kv_len is identical for every
@@ -1123,6 +1141,7 @@ impl<'a> Recorder<'a> {
         // #74 slice 2: Some((k_addr, v_addr)) selects the `-DKV_BDA` twins; None keeps bound SSBOs.
         kv_addr: Option<(u64, u64)>,
     ) {
+        assert_split_limits("attn_kv_split_dyn", hd, chunk, n_chunks);
         let bda = kv_addr.is_some();
         let (p1name, p1spv) = match (crate::kernels::attn_hd_spec_disabled(self.vk()), bda) {
             (true, false) => (

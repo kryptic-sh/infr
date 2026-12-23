@@ -51,6 +51,25 @@ fn be_with_honours_infr_dev() {
     assert_eq!(be_with(|_| {}).capabilities().name, want);
 }
 
+/// A recorder entry, what its refusal says, and a call to it that is past a limit.
+type Refusal<'a> = (&'static str, String, Box<dyn Fn() + 'a>);
+
+/// Run each call of `entries` and hold it to panic with its refusal.
+fn assert_each_refuses(entries: &[Refusal]) {
+    for (entry, says, call) in entries {
+        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
+            .expect_err(&format!("{entry}: dispatched past `{says}`"));
+        let msg = err
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .unwrap_or_default();
+        assert!(
+            msg.contains(says.as_str()),
+            "{entry}: panicked for another reason: {msg}"
+        );
+    }
+}
+
 /// Record `op` on `be` with `dispatch_wide`'s split point at `split` (`None` = the real one)
 /// and return how many dispatches took the 2-D split and every grid recorded.
 fn record_counting_grids(

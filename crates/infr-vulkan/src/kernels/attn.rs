@@ -559,11 +559,11 @@ pub(crate) fn attn_mrows_kernel(
     })
 }
 
-/// Shared memory, in bytes, of the `-DSC_MAX=256u` rows-batched builds taking `gqa_heads` heads at
-/// `subgroup` lanes: per (head, row) slot the score staging (`sc`), the reduction lanes (`red`) and
-/// the V partials of every subgroup but the first (`vsh`), of which a 64-invocation workgroup has
-/// `64 / subgroup - 1`. `attn_mrows_shared_matches_shader` reads the declarations back out of the
-/// shader.
+/// Shared memory, in bytes, of the `-DSC_MAX=ATTN_MROWS_CHUNK` rows-batched builds taking
+/// `gqa_heads` heads at `subgroup` lanes: per (head, row) slot the score staging (`sc`), the
+/// reduction lanes (`red`) and the V partials of every subgroup but the first (`vsh`), of which a
+/// 64-invocation workgroup has `64 / subgroup - 1`. `attn_mrows_shared_matches_shader` reads the
+/// declarations back out of the shader.
 pub(crate) const fn attn_mrows_shared_bytes(gqa_heads: usize, subgroup: u32) -> u32 {
     const RB: usize = 4;
     const SC: usize = crate::adapter::ATTN_MROWS_CHUNK;

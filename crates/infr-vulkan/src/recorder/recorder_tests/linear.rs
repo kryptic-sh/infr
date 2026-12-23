@@ -74,9 +74,7 @@ fn entries_refuse_a_dispatch_past_the_shader_limits() {
     let addr = w.device_addr().unwrap();
     let (k, n) = (32usize, 64);
     let rec = be.recorder().unwrap();
-    // The entry, what its refusal says, and the call.
-    type Call<'a> = Box<dyn Fn() + 'a>;
-    let entries: Vec<(&str, String, Call)> = vec![
+    let entries: Vec<Refusal> = vec![
         (
             "linear_native_mrow_at",
             format!("rows={}", GEMV_MROW_ROWS + 1),
@@ -155,18 +153,7 @@ fn entries_refuse_a_dispatch_past_the_shader_limits() {
             Box::new(|| rec.linear_mmv_id_multi_q4k(w, x, aux, aux, ids, 1, k, y, k, n)),
         ),
     ];
-    for (entry, says, call) in &entries {
-        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
-            .expect_err(&format!("{entry}: dispatched past `{says}`"));
-        let msg = err
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .unwrap_or_default();
-        assert!(
-            msg.contains(says.as_str()),
-            "{entry}: panicked for another reason: {msg}"
-        );
-    }
+    assert_each_refuses(&entries);
     drop(entries);
     rec.finish().unwrap();
 }

@@ -5,7 +5,7 @@ use super::*;
 use crate::pool::SpinPool;
 
 /// DeepSeek V4's hash routing: the gathered `[rows, n_used]` ids, checked.
-pub(super) fn hash_expert_ids(
+fn hash_expert_ids(
     cpu: &CpuBackend,
     v: &[f32],
     rows: usize,
@@ -45,7 +45,7 @@ pub(super) fn hash_expert_ids(
 }
 
 /// Each row's experts and their weights: the router softmax and top-`n_used`, or the hash ids.
-pub(super) fn route_rows(
+fn route_rows(
     pool: &SpinPool,
     logits_all: &[f32],
     rows: usize,
@@ -95,6 +95,37 @@ pub(super) fn route_rows(
     })
 }
 
+/// An emulated reference's feed of the router.
+pub(super) struct RouterFeed {
+    /// The activations in place of the op's, where it rounds them.
+    pub(super) activations: Option<Vec<f32>>,
+    /// Each row's min-term correction.
+    pub(super) min_corr: Option<Vec<f32>>,
+}
+
+/// Each row's experts and their weights, by the hash ids where `ids` gives them.
+pub(super) fn select_experts(
+    cpu: &CpuBackend,
+    logits_all: &[f32],
+    rows: usize,
+    ids: Option<&[f32]>,
+    sel: &Selection,
+    bias: &(impl Fn() -> Option<std::sync::Arc<Vec<f32>>> + Sync),
+) -> Result<Vec<RouteRow>> {
+    let hash_ids = match ids {
+        Some(v) => Some(hash_expert_ids(cpu, v, rows, sel.n_used, sel.n_expert)?),
+        None => None,
+    };
+    Ok(route_rows(
+        cpu.pool(),
+        logits_all,
+        rows,
+        hash_ids.as_deref(),
+        sel,
+        bias,
+    ))
+}
+
 /// Groups the routed (row, rank) slots by expert.
 pub(super) fn pair_experts(routes: &[RouteRow], n_expert: usize) -> ExpertPairs {
     let mut buckets: Vec<(usize, usize, usize)> = Vec::new(); // (expert, p0, count)
@@ -142,6 +173,29 @@ pub(super) fn pair_experts(routes: &[RouteRow], n_expert: usize) -> ExpertPairs 
 }
 
 impl CpuBackend {
+    /// What an emulated reference feeds the router for the activations `rxs`.
+    pub(super) fn emulate_router(
+        &self,
+        emu: Option<EmuForward<'_>>,
+        op_idx: usize,
+        rdt: DType,
+        ne: usize,
+        rxs: &[f32],
+    ) -> Result<RouterFeed> {
+        let moe_emu = self.moe_emu_reader(emu);
+        let emu_err = self.emu_err_mapper();
+        let min_err = |op_idx: usize| self.min_err_mapper(op_idx);
+        let remu = moe_emu(op_idx, Part::Router)?;
+        let rmin_corr = remu
+            .min_corrections(rdt, ne, rxs)
+            .map_err(min_err(op_idx))?;
+        let activations = remu.activations(rdt, ne, rxs).map_err(emu_err)?;
+        Ok(RouterFeed {
+            activations,
+            min_corr: rmin_corr,
+        })
+    }
+
     pub(in crate::exec) fn op_moe_route<const CAP: bool>(
         &self,
         cx: ExecCtx<'_>,

@@ -54,3 +54,119 @@ fn gemv_and_proj_shape_picks_follow_tuning() {
     assert_eq!(native_id_sg_choice(Q6K, 4096, 1024, &dense), None);
     assert_eq!(native_id_sg_choice(Q6K, 4096, 2048, &dense), Some(2));
 }
+
+/// Each entry whose shader keeps a slot per activation row, or reads an expert's weights as words,
+/// refuses a dispatch past that limit, before anything is dispatched.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn entries_refuse_a_dispatch_past_the_shader_limits() {
+    use infr_core::DType;
+    let be = be_with(|_| {});
+    let buf = || be.alloc(1 << 16, BufferUsage::KvCache).unwrap();
+    let (x, w, y, ids, aux) = (buf(), buf(), buf(), buf(), buf());
+    let (x, w, y, ids, aux) = (
+        x.as_ref(),
+        w.as_ref(),
+        y.as_ref(),
+        ids.as_ref(),
+        aux.as_ref(),
+    );
+    let addr = w.device_addr().unwrap();
+    let (k, n) = (32usize, 64);
+    let rec = be.recorder().unwrap();
+    // The entry, what its refusal says, and the call.
+    type Call<'a> = Box<dyn Fn() + 'a>;
+    let entries: Vec<(&str, String, Call)> = vec![
+        (
+            "linear_native_mrow_at",
+            format!("rows={}", GEMV_MROW_ROWS + 1),
+            Box::new(|| {
+                let rows = GEMV_MROW_ROWS + 1;
+                rec.linear_native_mrow_at(DType::Q8_0, addr, 0, x, y, rows, k, n)
+            }),
+        ),
+        (
+            "linear_mmv_mrow_at",
+            format!("rows={}", MMV_MROW_M16_ROWS + 1),
+            Box::new(|| {
+                let rows = MMV_MROW_M16_ROWS + 1;
+                rec.linear_mmv_mrow_at(DType::Q4K, addr, 0, x, aux, aux, None, y, rows, k, n)
+            }),
+        ),
+        (
+            "linear_mmv_mrow_at",
+            "fused residual is decode-only (got rows=2)".into(),
+            Box::new(|| {
+                rec.linear_mmv_mrow_at(DType::Q4K, addr, 0, x, aux, aux, Some(x), y, 2, k, n)
+            }),
+        ),
+        (
+            "linear_mmv_mrow_fuseq_at",
+            format!("rows={}", MMV_MROW_M4_ROWS + 1),
+            Box::new(|| {
+                let rows = MMV_MROW_M4_ROWS + 1;
+                rec.linear_mmv_mrow_fuseq_at(DType::Q4K, addr, 0, x, None, y, rows, k, n)
+            }),
+        ),
+        (
+            "linear_mmv_mrow_fuseq_at",
+            "fused residual is decode-only (got rows=2)".into(),
+            Box::new(|| rec.linear_mmv_mrow_fuseq_at(DType::Q4K, addr, 0, x, Some(x), y, 2, k, n)),
+        ),
+        (
+            "matmul_mmq_experts",
+            "not a multiple of 4".into(),
+            Box::new(|| {
+                rec.matmul_mmq_experts(
+                    DType::Q8_0,
+                    "test",
+                    x,
+                    aux,
+                    None,
+                    w,
+                    0,
+                    k,
+                    aux,
+                    aux,
+                    y,
+                    1,
+                    k,
+                    n,
+                    1,
+                    1,
+                )
+            }),
+        ),
+        (
+            "linear_native_id",
+            "not a multiple of 4".into(),
+            Box::new(|| rec.linear_native_id(DType::Q8_0, w, ids, 0, k, x, y, 1, k, n)),
+        ),
+        (
+            "linear_native_id_multi",
+            "not a multiple of 4".into(),
+            Box::new(|| {
+                rec.linear_native_id_multi(DType::Q8_0, w, ids, 1, k, x, false, y, k, n, 1)
+            }),
+        ),
+        (
+            "linear_mmv_id_multi_q4k",
+            format!("expert stride {k}"),
+            Box::new(|| rec.linear_mmv_id_multi_q4k(w, x, aux, aux, ids, 1, k, y, k, n)),
+        ),
+    ];
+    for (entry, says, call) in &entries {
+        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
+            .expect_err(&format!("{entry}: dispatched past `{says}`"));
+        let msg = err
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .unwrap_or_default();
+        assert!(
+            msg.contains(says.as_str()),
+            "{entry}: panicked for another reason: {msg}"
+        );
+    }
+    drop(entries);
+    rec.finish().unwrap();
+}

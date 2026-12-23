@@ -4,6 +4,37 @@
 #[cfg(doc)]
 use super::Recorder;
 
+// `GEMV_MROW_ROWS` and the `MMV_MROW_*_ROWS` tiers: the row limits the multi-row GEMVs are built
+// with (`gen_row_limits` in build/codegen.rs).
+include!(concat!(env!("OUT_DIR"), "/row_limits.rs"));
+
+/// Reject a multi-row GEMV dispatch outside the activation rows its kernel takes.
+///
+/// `native_gemv_mrow.comp`, `native_gemv_bf16.comp -DMROW` and `native_mmv_mrow.comp` keep one
+/// slot per row in arrays sized by the build's limit, and index them by row. More rows than that
+/// write past the `shared` array: a GPU fault on one driver, silent garbage on another. A hard
+/// `assert!` and not a `debug_assert!`, because a release build is the one that reaches a device
+/// with it.
+#[track_caller]
+pub(super) fn assert_mrow_rows(kernel: &str, rows: usize, min: usize, max: usize) {
+    assert!(
+        (min..=max).contains(&rows),
+        "{kernel}: takes {min}..={max} activation rows (got rows={rows}) — its shader keeps a \
+         slot per row up to {max}, and more write past the array"
+    );
+}
+
+/// Refuse a fused residual on more than one row: the `-DUSE_RES` builds hold one row of it and add
+/// that row to every output row.
+#[track_caller]
+pub(super) fn assert_residual_rows(kernel: &str, residual: bool, rows: usize) {
+    assert!(
+        !residual || rows == 1,
+        "{kernel}: fused residual is decode-only (got rows={rows}) — its shader adds one row of \
+         residual to every output row"
+    );
+}
+
 /// Reject a native-block dispatch whose K axis is off the 32-element sub-block grid.
 ///
 /// Every `native_decode.glsl` consumer walks K as `nsub = in_f / 32` whole 32-element sub-blocks —
@@ -91,5 +122,87 @@ pub(crate) fn kq_fma_grid_x(
         Ok(gx as u32)
     } else {
         Err(gx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each limit as the recorder passes it, with the kernel it names.
+    const LIMITS: [(&str, usize, usize); 3] = [
+        ("linear_native_mrow_at", 2, GEMV_MROW_ROWS),
+        ("linear_mmv_mrow_at", 1, MMV_MROW_M16_ROWS),
+        ("linear_mmv_mrow_fuseq_at", 1, MMV_MROW_M4_ROWS),
+    ];
+
+    #[test]
+    fn a_multi_row_dispatch_takes_its_limit_and_refuses_one_more() {
+        for (kernel, min, max) in LIMITS {
+            assert_mrow_rows(kernel, min, min, max);
+            assert_mrow_rows(kernel, max, min, max);
+            for rows in [min - 1, max + 1] {
+                let refused = std::panic::catch_unwind(|| assert_mrow_rows(kernel, rows, min, max));
+                let message = *refused
+                    .expect_err("rows outside the range were taken")
+                    .downcast::<String>()
+                    .unwrap();
+                assert!(
+                    message.contains(kernel) && message.contains(&format!("rows={rows}")),
+                    "{message}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_fused_residual_takes_one_row_and_refuses_two() {
+        assert_residual_rows("linear_mmv_mrow_at", true, 1);
+        assert_residual_rows("linear_mmv_mrow_at", false, 2);
+        let refused =
+            std::panic::catch_unwind(|| assert_residual_rows("linear_mmv_mrow_at", true, 2));
+        assert!(refused.is_err(), "two rows took one row's residual");
+    }
+
+    /// The limits bound the kernels only while the shaders size their arrays by them.
+    #[test]
+    fn the_multi_row_shaders_size_their_rows_by_the_generated_limits() {
+        for (src, wants) in [
+            (
+                include_str!("../../shaders/native_gemv_mrow.comp"),
+                &[
+                    "const uint MR = GEMV_MROW_ROWS;",
+                    "shared float part[MR * MAX_SG];",
+                    "float acc[MR];",
+                ][..],
+            ),
+            (
+                include_str!("../../shaders/native_gemv_bf16.comp"),
+                &[
+                    "const uint MR = GEMV_MROW_ROWS;",
+                    "shared float part[NR * MR * MAX_SG];",
+                    "shared float part[MR * MAX_SG];",
+                    "float acc[NR * MR];",
+                    "float acc[MR];",
+                ][..],
+            ),
+            (
+                include_str!("../../shaders/native_mmv_mrow.comp"),
+                &[
+                    "#define MRV MMV_MROW_ROWS\n#endif\nconst uint MR = uint(MRV);",
+                    "shared float part[2u * MR * MAX_SG];",
+                    "shared float part4[4u * MR * 2u];",
+                    "float acc[MR];",
+                    "float acc0[MR];",
+                    "float acc1[MR];",
+                ][..],
+            ),
+        ] {
+            // A Windows checkout ends these lines in `\r\n`.
+            let src = src.replace("\r\n", "\n");
+            for want in wants {
+                assert!(src.contains(want), "a multi-row shader lacks `{want}`");
+            }
+        }
     }
 }

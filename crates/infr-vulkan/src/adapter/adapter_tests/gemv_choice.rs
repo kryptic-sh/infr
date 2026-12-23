@@ -416,6 +416,15 @@ fn mrow_bands_match_inline_formula() {
     }
 }
 
+/// No band hands a kernel more rows than it is built for, which the recorder would refuse. The
+/// first band takes either arm, so both kernels' limits bound it.
+#[test]
+fn mrow_bands_stay_within_the_kernel_row_limits() {
+    use crate::recorder::{GEMV_MROW_ROWS, MMV_MROW_M16_ROWS, MMV_MROW_ROWS};
+    assert!(MROW_BANDS[MROW_BAND].max_m <= GEMV_MROW_ROWS.min(MMV_MROW_ROWS));
+    assert!(MROW_BANDS[MROW16_BAND].max_m <= MMV_MROW_M16_ROWS);
+}
+
 /// THE symmetry invariant (the Q5_K token-divergence bug class, guarded at the policy level):
 /// for EVERY dtype, the m=1 DECODE tier (`mmv_mw.decode_int8`) and the m>=3 MTP-VERIFY
 /// tier (`mrow_int8_dtype_ok(.., verify: true)`) must agree on EVERY (vendor × setting)

@@ -757,7 +757,8 @@ pub(crate) fn native_mmv_mrow_kernel_name(dtype: infr_core::DType) -> Option<&'s
     // SPIR-V source of truth so the availability gate can never drift from the shader (AUDIT #1).
     native_mmv_mrow_variant_spv(dtype, false, false, false).map(|(name, _)| name)
 }
-/// Kernel-cache NAME for the rows 9..=16 multi-row int8 dp4a GEMV tier (`-DMRV=16`, 2-output layout
+/// Kernel-cache NAME for the multi-row int8 dp4a GEMV tier past `MMV_MROW_ROWS` rows
+/// (`-DMRV=MMV_MROW_M16_ROWS`, 2-output layout
 /// — no OUTS4 twin: the tier is gated to >= 8M-element weights, whose in_f is comfortably >= 2048);
 /// the SPIR-V lives in [`native_mmv_mrow_m16_spv`]. `None` = format not covered (same coverage as
 /// [`native_mmv_mrow_kernel_name`]; those shapes stay on the split-K GEMM tile).
@@ -800,9 +801,9 @@ pub(crate) fn native_mmv_spv(
     }
 }
 /// SPIR-V (kernel-cache name + words) for a multi-row int8 dp4a GEMV layout variant, covering the
-/// rows<=8 layout matrix: `o4` = the small-in_f 4-outputs × 16-K-lanes workgroup split
-/// (-DOUTS4), `m4` = the rows<=4 MR specialization (-DMRV=4), `res` = the fused-residual decode
-/// build (-DUSE_RES) — build-declared ONLY at `m4 = true` (the decode Linear+Add fusion always
+/// `MMV_MROW_ROWS` layout matrix: `o4` = the small-in_f 4-outputs × 16-K-lanes workgroup split
+/// (-DOUTS4), `m4` = the narrow specialization (-DMRV=MMV_MROW_M4_ROWS), `res` = the
+/// fused-residual decode build (-DUSE_RES) — build-declared ONLY at `m4 = true` (the decode Linear+Add fusion always
 /// dispatches this shader at `rows = 1`; see [`crate::recorder::Recorder::linear_mmv_mrow`]'s
 /// doc). Callers
 /// select through [`crate::recorder::mmv_mrow_variant`], which applies the layout knobs. `res =
@@ -919,7 +920,7 @@ pub(crate) fn native_mmv_mrow_variant_spv(
 /// Packed-metadata twin of the Q4_K four-outputs builds: one aligned 16-byte header load per
 /// sub-block instead of the byte/half loads of `d`, `dmin` and the twelve packed scale/min bytes.
 /// `(m4, res)` selects the same row caps as [`native_mmv_mrow_variant_spv`]; `None` where that
-/// matrix has no such build (an OUTS4 residual without the rows<=4 specialization). Dots, lane
+/// matrix has no such build (an OUTS4 residual without the narrow specialization). Dots, lane
 /// layout and reduction tree are unchanged, so the output is bit-identical.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_mmv_mrow_q4k_meta_spv(
@@ -978,7 +979,7 @@ pub(crate) fn native_mmv_mrow_variant_fuseq_spv(
         _ => None,
     }
 }
-/// SPIR-V (kernel-cache name + words) for [`native_mmv_mrow_m16_kernel_name`]'s pick — the rows 9..=16
+/// SPIR-V (kernel-cache name + words) for [`native_mmv_mrow_m16_kernel_name`]'s pick — the widest
 /// tier; the sole weight build. Production dispatches it via
 /// [`crate::recorder::Recorder::linear_mmv_mrow`].
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

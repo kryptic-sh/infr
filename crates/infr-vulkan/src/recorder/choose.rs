@@ -182,20 +182,33 @@ pub(super) fn native_id_sg_choice(
 /// `native_gemv_id.comp`'s and the `native_gemm_mmq_*.comp` family's `#elif defined(STREAMED)`
 /// docs. `stride` is always a whole number of the dtype's GGUF blocks (weight strides never split
 /// a block), so `stride_bytes = stride / block_elems * block_bytes` is exact.
+///
+/// The kernels read the expert's words from that address as `uint`s, so the byte stride must be a
+/// multiple of 4: an odd count of a 34- or 210-byte block is not, and misaligns every odd expert's
+/// reads (a GPU fault). The kernels also count elements inside an expert, and take the byte stride
+/// itself, as `u32`, so both must fit one. All are hard `assert!`s: the failure is a release
+/// build's.
+#[track_caller]
 pub(super) fn expert_stride_bytes(dtype: infr_core::DType, stride: usize) -> u32 {
     let (block_elems, block_bytes) = infr_gguf::block_layout(dtype);
-    debug_assert!(
+    assert!(
         stride.is_multiple_of(block_elems),
         "expert stride {stride} is not a whole number of {dtype:?} blocks ({block_elems} elems/block)"
     );
+    assert!(
+        u32::try_from(stride).is_ok(),
+        "expert stride {stride} of {dtype:?} is past the u32 element offsets inside an expert"
+    );
     let bytes = (stride / block_elems) * block_bytes;
-    // The kernels index this byte stride as u32 (`arena + uint64_t(ids[slot]) * uint64_t(stride)`
-    // promotes to 64-bit, but the stride VALUE itself rides a u32 push-constant). A per-expert
-    // slice >= 4 GiB would truncate here into a coherent-but-wrong pointer — the same class of
-    // bug as the old u32 element-space multiply. `bda_weight_alloc`'s byte cap already rejects
-    // any single arena tensor this large, so this only ever fires on a geometry bug upstream.
-    debug_assert!(
-        bytes < u32::MAX as usize,
+    assert!(
+        bytes.is_multiple_of(4),
+        "expert stride {stride} of {dtype:?} is {bytes} bytes, not a multiple of 4: the kernels \
+         read an expert's weights as 4-byte words"
+    );
+    // `arena + uint64_t(ids[slot]) * uint64_t(stride)` is 64-bit, but the stride itself is a u32
+    // push constant: a wider one would truncate into a wrong but plausible pointer.
+    assert!(
+        u32::try_from(bytes).is_ok(),
         "per-expert byte stride {bytes} ({dtype:?}) exceeds the u32 addressing unit (4 GiB)"
     );
     bytes as u32
@@ -700,7 +713,7 @@ pub(crate) fn mmv_mrow_variant(
     res: bool,
     o4: MmvO4,
 ) -> Option<(&'static str, &'static [u32], u32)> {
-    if rows > 8 {
+    if rows > MMV_MROW_ROWS {
         if res {
             return None;
         }
@@ -708,7 +721,7 @@ pub(crate) fn mmv_mrow_variant(
     }
     let packed_meta = o4.q4k_packed_meta;
     let o4 = mmv_o4(vk, in_f, o4);
-    let m4 = rows <= 4 && vk.mmv_m4;
+    let m4 = rows <= MMV_MROW_M4_ROWS && vk.mmv_m4;
     // Q4_K's OUTS4 builds have a packed-metadata twin: same dots, same lanes, one 16-byte header
     // load instead of the six or eight byte reads of `d`, `dmin` and the sub-block's scale bytes.
     // `mmv_mrow.q4k_packed_meta` A/Bs the pair.
@@ -1012,5 +1025,41 @@ pub(crate) fn flash_reg_br(shared: u32) -> u32 {
         128
     } else {
         64
+    }
+}
+
+#[cfg(test)]
+mod expert_stride_tests {
+    use super::expert_stride_bytes;
+    use infr_core::DType;
+
+    #[test]
+    fn a_whole_word_expert_stride_converts_to_bytes() {
+        // Two Q8_0 blocks, the fewest whose bytes are a multiple of 4.
+        assert_eq!(expert_stride_bytes(DType::Q8_0, 64), 68);
+    }
+
+    #[test]
+    #[should_panic(expected = "expert stride 32 of Q8_0 is 34 bytes, not a multiple of 4")]
+    fn an_expert_stride_off_the_word_grid_is_refused() {
+        expert_stride_bytes(DType::Q8_0, 32);
+    }
+
+    #[test]
+    #[should_panic(expected = "is not a whole number of Q8_0 blocks")]
+    fn an_expert_stride_that_splits_a_block_is_refused() {
+        expert_stride_bytes(DType::Q8_0, 33);
+    }
+
+    #[test]
+    #[should_panic(expected = "exceeds the u32 addressing unit")]
+    fn an_expert_stride_of_4_gib_is_refused() {
+        expert_stride_bytes(DType::F32, 1 << 30);
+    }
+
+    #[test]
+    #[should_panic(expected = "past the u32 element offsets")]
+    fn an_expert_stride_past_u32_elements_is_refused() {
+        expert_stride_bytes(DType::Q8_0, 1 << 32);
     }
 }

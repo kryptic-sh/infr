@@ -137,15 +137,12 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        debug_assert!((1..=16).contains(&rows));
+        assert_mrow_rows("linear_mmv_mrow_at", rows, 1, MMV_MROW_M16_ROWS);
         debug_assert!(
             row0 == 0 || residual.is_none(),
             "a row range with a fused residual is not offset"
         );
-        debug_assert!(
-            residual.is_none() || rows == 1,
-            "fused residual is decode-only (rows=1)"
-        );
+        assert_residual_rows("linear_mmv_mrow_at", residual.is_some(), rows);
         assert_native_k("linear_mmv_mrow_at", in_f);
         self.label_gemv("mmvr_streamed", rows, in_f, out_f);
         if rows > 1 {
@@ -406,7 +403,8 @@ impl<'a> Recorder<'a> {
         Ok(())
     }
 
-    /// Multi-row int8 dp4a GEMV (`1 <= rows <= 16`): [`Self::linear_native_mrow`]'s shape with
+    /// Multi-row int8 dp4a GEMV (`1 <= rows <= MMV_MROW_M16_ROWS`):
+    /// [`Self::linear_native_mrow`]'s shape with
     /// `native_mmv.comp`'s integer-dot math — the weight sub-block is unpacked once into packed
     /// int8 words and dp4a'd against every row's pre-quantized activation block (`qa`/`dact`/
     /// `sact` from [`Self::quant_q8`] over `rows` rows). NUM_ROWS=2 outputs per workgroup
@@ -414,7 +412,7 @@ impl<'a> Recorder<'a> {
     ///
     /// `rows == 1` is not a special case: it is THE m=1 decode kernel now (see
     /// `native_mmv_mrow.comp`'s header). A row's math depends only on its own `qa`/`dact`/`sact`
-    /// slice and is bit-identical whether `rows` is 1 or 16 — same threads, same sub-block
+    /// slice and is bit-identical whatever `rows` is — same threads, same sub-block
     /// striding, same accumulation order, same subgroupAdd width — which is exactly the guarantee
     /// `mmv_row1_bit_identical` proves and MTP token-identity needs. `residual`: fused
     /// `y = residual + x·Wᵀ` (only legal at `rows == 1`, the decode Linear+Add fusion — asserted)
@@ -434,11 +432,6 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        debug_assert!((1..=16).contains(&rows));
-        debug_assert!(
-            residual.is_none() || rows == 1,
-            "fused residual is decode-only (rows=1)"
-        );
         let arena_addr = w
             .device_addr()
             .expect("resident-BDA weight: linear_mmv_mrow requires a u64 BDA device address");
@@ -485,14 +478,9 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        debug_assert!(
-            (1..=4).contains(&rows),
-            "FUSE_QUANT is decode-only (rows<=4)"
-        );
-        debug_assert!(
-            residual.is_none() || rows == 1,
-            "fused residual is decode-only (rows=1)"
-        );
+        // The fused builds are all the narrow `-DMRV` tier.
+        assert_mrow_rows("linear_mmv_mrow_fuseq_at", rows, 1, MMV_MROW_M4_ROWS);
+        assert_residual_rows("linear_mmv_mrow_fuseq_at", residual.is_some(), rows);
         let res = residual.is_some();
         // Callers gate on this same lookup (`mmv_mrow_fuseq_variant`), so a miss is a caller bug.
         let (name, spv, outs) =

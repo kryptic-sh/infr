@@ -227,9 +227,10 @@ impl<'a> Recorder<'a> {
         (name, spv, om::F32_LINEAR, 1)
     }
 
-    /// Multi-row native GEMV (`2 <= rows <= 8`): the GEMV's out_f-wide cooperative-over-K grid,
-    /// each workgroup decoding a weight sub-block ONCE and dotting it against every row — the
-    /// spec-decode verify / short-suffix-prefill shape, where the single-M-tile coopmat GEMM
+    /// Multi-row native GEMV (`2 <= rows <= GEMV_MROW_ROWS`): the GEMV's out_f-wide
+    /// cooperative-over-K grid, each workgroup decoding a weight sub-block ONCE and dotting it
+    /// against every row — the spec-decode verify / short-suffix-prefill shape, where the
+    /// single-M-tile coopmat GEMM
     /// underfills the GPU (measured 51-182 GB/s effective vs the GEMV's 292-651 on a 7900 XTX)
     /// and the plain GEMV re-streams the weight per row. Same push layout as the GEMV; `w_off`
     /// (fused-QKV slices) rides `w_base`. Caller gates on
@@ -246,7 +247,6 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        debug_assert!((2..=8).contains(&rows));
         let arena_addr = w
             .device_addr()
             .expect("resident-BDA weight: linear_native_mrow requires a u64 BDA device address");
@@ -270,7 +270,7 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        debug_assert!((2..=8).contains(&rows));
+        assert_mrow_rows("linear_native_mrow_at", rows, 2, GEMV_MROW_ROWS);
         assert_native_k("linear_native_mrow_at", in_f);
         self.label_gemv("mrow_streamed", rows, in_f, out_f);
         self.be

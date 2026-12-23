@@ -3,6 +3,10 @@
 use super::types::{uint, Axis, Kind, Param, Ty, Value, U32, USIZE};
 use crate::tuning::{width, MMV_MW_DTYPES};
 
+/// The most token rows the int8 multi-row GEMV bands can be tuned to: what the widest
+/// `native_mmv_mrow.comp` tier keeps slots for.
+const MROW_ROWS_MAX: u64 = crate::recorder::MMV_MROW_M16_ROWS as u64;
+
 pub(super) const PARAMS: &[Param] = &[
     Param {
         family: "gemv",
@@ -466,7 +470,7 @@ pub(super) const PARAMS: &[Param] = &[
         family: "mmv_mrow",
         name: "min_m",
         kind: Kind::Host,
-        ty: uint(2, 16),
+        ty: uint(2, MROW_ROWS_MAX),
         axis: Axis::None,
         doc: "fewest token rows m that take the int8 multi-row GEMV (2..=16; shapes below it in \
               the 2..=8 band keep the f32 dequant multi-row GEMV, and 9..=16 fall through to \
@@ -481,7 +485,7 @@ pub(super) const PARAMS: &[Param] = &[
         family: "mmv_mrow",
         name: "narrow_max_m",
         kind: Kind::Host,
-        ty: uint(1, 16),
+        ty: uint(1, MROW_ROWS_MAX),
         axis: Axis::None,
         doc: "max token rows m taking the narrow multi-row GEMV sub-band at any output width \
               before wide_out_f_max / m16_wide_out_f_max apply (1..=16)",
@@ -494,7 +498,7 @@ pub(super) const PARAMS: &[Param] = &[
         family: "mmv_mrow",
         name: "max_m",
         kind: Kind::Host,
-        ty: uint(2, 16),
+        ty: uint(2, MROW_ROWS_MAX),
         axis: Axis::None,
         doc: "max token rows m admitted to the multi-row GEMV bands (2..=16; setting 8 disables \
               the 9..=16 two-slice int8 band)",

@@ -592,7 +592,9 @@ impl VulkanBackend {
         // is distinct from the `max_mem_alloc_size` block error below (a device-allocation limit) —
         // this is an addressing limit that a bigger device or heap does NOT lift. The ELEMENT half
         // of the invariant (< 4 Gi elements, the binding cap for sub-byte quants) needs shape+dtype
-        // and is enforced at the geometry chokepoints (`expert_stride_bytes`, the loader seam).
+        // and is enforced where those are known: per expert by `expert_stride_bytes`, for a dense
+        // weight by the GEMV's output-row chunking (`bda_gemv_needs_chunk`) and the GEMMs' refusal
+        // (`bda_weight_breaches`).
         if size as u64 >= BDA_ADDRESSING_UNIT_MAX {
             return Err(be(format!(
                 "resident-BDA weight tensor ({size} bytes) exceeds the u32 addressing unit \

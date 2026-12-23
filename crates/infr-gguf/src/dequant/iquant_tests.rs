@@ -47,11 +47,10 @@ fn iq4xs_single_block() {
     let y = dequant_codebook(infr_core::DType::Iq4Xs, &block);
     assert_eq!(y.len(), 256);
     let expected = -32.0_f32 * KVALUES_IQ4NL[0] as f32; // 4064.0
-    for i in 0..256 {
+    for (i, v) in y.iter().enumerate() {
         assert!(
-            (y[i] - expected).abs() < 0.5,
-            "iq4xs y[{i}] expected {expected}, got {}",
-            y[i]
+            (v - expected).abs() < 0.5,
+            "iq4xs y[{i}] expected {expected}, got {v}"
         );
     }
 }
@@ -72,11 +71,10 @@ fn iq1s_single_block() {
     assert_eq!(y.len(), 256);
     // IQ1S_GRID[0] = 0xffffffffffffffff → all bytes 0xFF = -1i8
     let expected = 1.0_f32 * (-1.0_f32 + IQ1S_DELTA);
-    for i in 0..256 {
+    for (i, v) in y.iter().enumerate() {
         assert!(
-            (y[i] - expected).abs() < 1e-4,
-            "iq1s y[{i}] expected {expected}, got {}",
-            y[i]
+            (v - expected).abs() < 1e-4,
+            "iq1s y[{i}] expected {expected}, got {v}"
         );
     }
 }
@@ -90,8 +88,8 @@ fn iq1m_single_block() {
     let block = vec![0u8; 56];
     let y = dequant_codebook(infr_core::DType::Iq1M, &block);
     assert_eq!(y.len(), 256);
-    for i in 0..256 {
-        assert!(y[i].abs() < 1e-4, "iq1m y[{i}] expected 0.0, got {}", y[i]);
+    for (i, v) in y.iter().enumerate() {
+        assert!(v.abs() < 1e-4, "iq1m y[{i}] expected 0.0, got {v}");
     }
 }
 
@@ -113,19 +111,17 @@ fn iq2xxs_single_block() {
     assert_eq!(y.len(), 256);
     // first sub-block, first element
     let expected = 0.125 * 8.0_f32;
-    for i in 0..32 {
+    for (i, v) in y[..32].iter().enumerate() {
         assert!(
-            (y[i] - expected).abs() < 1e-4,
-            "iq2xxs y[{i}] expected {expected}, got {}",
-            y[i]
+            (v - expected).abs() < 1e-4,
+            "iq2xxs y[{i}] expected {expected}, got {v}"
         );
     }
     // remaining sub-blocks: same pattern (all zeros)
-    for i in 32..256 {
+    for (i, v) in y.iter().enumerate().skip(32) {
         assert!(
-            (y[i] - expected).abs() < 1e-4,
-            "iq2xxs y[{i}] expected {expected}, got {}",
-            y[i]
+            (v - expected).abs() < 1e-4,
+            "iq2xxs y[{i}] expected {expected}, got {v}"
         );
     }
 }
@@ -144,11 +140,10 @@ fn iq2xs_single_block() {
     let y = dequant_codebook(infr_core::DType::Iq2Xs, &block);
     assert_eq!(y.len(), 256);
     let expected = 0.125 * 8.0_f32;
-    for i in 0..256 {
+    for (i, v) in y.iter().enumerate() {
         assert!(
-            (y[i] - expected).abs() < 1e-4,
-            "iq2xs y[{i}] expected {expected}, got {}",
-            y[i]
+            (v - expected).abs() < 1e-4,
+            "iq2xs y[{i}] expected {expected}, got {v}"
         );
     }
 }
@@ -167,11 +162,10 @@ fn iq2s_single_block() {
     let y = dequant_codebook(infr_core::DType::Iq2S, &block);
     assert_eq!(y.len(), 256);
     let expected = 0.125 * 8.0_f32;
-    for i in 0..256 {
+    for (i, v) in y.iter().enumerate() {
         assert!(
-            (y[i] - expected).abs() < 1e-4,
-            "iq2s y[{i}] expected {expected}, got {}",
-            y[i]
+            (v - expected).abs() < 1e-4,
+            "iq2s y[{i}] expected {expected}, got {v}"
         );
     }
 }
@@ -191,11 +185,10 @@ fn iq3xxs_single_block() {
     let y = dequant_codebook(infr_core::DType::Iq3Xxs, &block);
     assert_eq!(y.len(), 256);
     let expected = 0.25 * 4.0_f32;
-    for i in 0..256 {
+    for (i, v) in y.iter().enumerate() {
         assert!(
-            (y[i] - expected).abs() < 1e-4,
-            "iq3xxs y[{i}] expected {expected}, got {}",
-            y[i]
+            (v - expected).abs() < 1e-4,
+            "iq3xxs y[{i}] expected {expected}, got {v}"
         );
     }
 }
@@ -214,11 +207,10 @@ fn iq3s_single_block() {
     let y = dequant_codebook(infr_core::DType::Iq3S, &block);
     assert_eq!(y.len(), 256);
     let expected = 1.0_f32;
-    for i in 0..256 {
+    for (i, v) in y.iter().enumerate() {
         assert!(
-            (y[i] - expected).abs() < 1e-4,
-            "iq3s y[{i}] expected {expected}, got {}",
-            y[i]
+            (v - expected).abs() < 1e-4,
+            "iq3s y[{i}] expected {expected}, got {v}"
         );
     }
 }

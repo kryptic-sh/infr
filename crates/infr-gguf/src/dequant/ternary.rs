@@ -1,5 +1,4 @@
 //! Ternary and 1/2-bit formats without a grid: TQ, PTQ, Q2_0, PQ2_0, Q1_0, PQ1_0 and I2S.
-#![allow(clippy::needless_range_loop)]
 use super::rdf16;
 use infr_core::decode_spec::block_layout;
 use infr_core::DType;
@@ -159,6 +158,10 @@ pub(super) fn dequant_i2s(bytes: &[u8]) -> Vec<f32> {
         bytes[packed + 3],
     ]);
     let mut out = vec![0.0f32; numel];
+    #[expect(
+        clippy::needless_range_loop,
+        reason = "the element index picks both the output slot and, by group and lane, its 2-bit code"
+    )]
     for e in 0..numel {
         let i = e / I2S_GROUP_ELEMS;
         let j = e % I2S_GROUP_ELEMS;

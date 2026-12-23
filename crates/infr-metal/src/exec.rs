@@ -27,6 +27,7 @@ mod kv_write;
 mod linear;
 mod misc;
 mod moe;
+mod moe_grouped;
 mod norm_rope;
 mod recurrent;
 mod replay;

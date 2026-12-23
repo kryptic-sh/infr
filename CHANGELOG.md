@@ -274,6 +274,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **The Metal backend's expert-grouped MoE prefill checks the thread limit of
+  every kernel it dispatches, not only the gate's.** A device allowing fewer for
+  the up or down experts' kernel would have run it in a narrowed threadgroup and
+  produced wrong output; it now takes the GEMV route.
 - **A failed decode setup leaked a Vulkan command recorder.** A decode on the
   non-replayed path that could not set up its live parameters now frees the
   recorder it had opened.

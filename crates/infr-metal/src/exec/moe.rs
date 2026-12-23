@@ -1,5 +1,6 @@
 //! `run_op`'s arms for mixture of experts.
 
+use super::moe_grouped::{cmm_id_kernels, takes_grouped, CMM_ID_THREADS};
 use super::*;
 
 /// Gated-FFN activation applied to the gate value (the CPU backend's, element by element).
@@ -216,17 +217,17 @@ impl MetalBackend {
         // run the cooperative-GEMM tile per expert over its token group — MMA
         // compute instead of one GEMV per pair. Small row counts (decode) take
         // `moe_chunk_gemv`'s GEMV stages.
-        let grouped = rows >= 16 && ne % 64 == 0 && nffx % 64 == 0 && n_expert <= 1024 && {
-            let kn = if gdt == DType::Q4K {
-                "linear_q4k_cmm_id"
-            } else {
-                "linear_q6k_cmm_id"
-            };
-            self.pipelines
-                .get(kn)
-                .map(|pl| pl.max_total_threads_per_threadgroup() >= 128)
-                .unwrap_or(false)
-        };
+        let grouped = takes_grouped(
+            rows,
+            ne,
+            nffx,
+            n_expert,
+            cmm_id_kernels(gdt, udt, ddt),
+            |kn| {
+                let pl = self.pipelines.get(kn).ok()?;
+                Some(pl.max_total_threads_per_threadgroup() as usize)
+            },
+        );
         let ids = self.scratch_buf(n_expert * cap, 6)?;
         let tpe = self.scratch_buf(n_expert, 7)?;
         let stages = MoeStages {
@@ -366,14 +367,7 @@ impl MetalBackend {
             ddt,
         } = *stages;
         let Chunk { row0, cr } = chunk;
-        let cmm_id = |dt: DType, scale: bool| -> &'static str {
-            match (dt, scale) {
-                (DType::Q4K, false) => "linear_q4k_cmm_id",
-                (DType::Q4K, true) => "linear_q4k_cmm_id_w",
-                (DType::Q6K, false) => "linear_q6k_cmm_id",
-                _ => "linear_q6k_cmm_id_w",
-            }
-        };
+        let [gate_kn, up_kn, down_kn] = cmm_id_kernels(gdt, udt, ddt);
         // map: one thread per expert scans the chunk's routing table
         let pso = self.pipelines.get("moe_map")?;
         let mut p = (n_expert as u32).to_ne_bytes().to_vec();
@@ -423,31 +417,13 @@ impl MetalBackend {
                     tbl.as_ref(),
                 ],
                 &idpack(in_f, out_f),
-                n_expert * ntt * (out_f / 64) * 128,
-                128,
+                n_expert * ntt * (out_f / 64) * CMM_ID_THREADS,
+                CMM_ID_THREADS,
             );
             Ok(())
         };
-        gemm(
-            self,
-            r,
-            cmm_id(gdt, false),
-            bx.as_ref(),
-            gq,
-            gate_t.as_ref(),
-            ne,
-            nffx,
-        )?;
-        gemm(
-            self,
-            r,
-            cmm_id(udt, false),
-            bx.as_ref(),
-            uq,
-            up_t.as_ref(),
-            ne,
-            nffx,
-        )?;
+        gemm(self, r, gate_kn, bx.as_ref(), gq, gate_t.as_ref(), ne, nffx)?;
+        gemm(self, r, up_kn, bx.as_ref(), uq, up_t.as_ref(), ne, nffx)?;
         let pso = self.pipelines.get("gatedact_f32")?;
         let mut p = ((cr * n_used) as u32).to_ne_bytes().to_vec();
         p.extend_from_slice(&(nffx as u32).to_ne_bytes());
@@ -468,7 +444,7 @@ impl MetalBackend {
         gemm(
             self,
             r,
-            cmm_id(ddt, true),
+            down_kn,
             act_t.as_ref(),
             dq,
             ydown.as_ref(),

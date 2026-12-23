@@ -92,7 +92,12 @@ fn cap_checked_kernels() -> Vec<(String, u64)> {
     for name in ["linear_f16_cmm", "linear_bf16_cmm", "linear_f32_cmm"] {
         add(name.into(), 128);
     }
-    for name in ["linear_q4k_cmm_id", "linear_q6k_cmm_id"] {
+    for name in [
+        "linear_q4k_cmm_id",
+        "linear_q4k_cmm_id_w",
+        "linear_q6k_cmm_id",
+        "linear_q6k_cmm_id_w",
+    ] {
         add(name.into(), 128);
     }
     let mut bases = 0;

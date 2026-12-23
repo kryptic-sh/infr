@@ -457,8 +457,9 @@ structural assertions would go with it. It holds exactly ONE test because it
 repoints `XDG_CACHE_HOME`; a second test in that binary would race it. The
 device-free halves are unit tests: `src/pcache_blob.rs` (payload framing, key
 composition, device token — run on any OS by `tests/pcache_blob.rs`, which
-includes the module by path, as `tests/policy.rs` does for `src/policy.rs`) and
-`src/pcache.rs` (save debounce, temp-path shapes).
+includes the module by path, as `tests/policy.rs` does for `src/policy.rs` and
+`src/exec/moe_grouped.rs`) and `src/pcache.rs` (save debounce, temp-path
+shapes).
 
 ### CI runner device facts
 

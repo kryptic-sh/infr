@@ -522,7 +522,7 @@ impl VulkanBackend {
     /// therefore the scratch's only user while it runs. A graph that needs more than the buffer
     /// holds (a span or partial-layer graph has a smaller maximum than a full one compiled after
     /// it) grows it in `compile`, and that is safe for the same reason: `compile` and `execute`
-    /// take turns under the baton (the prefill chunk loop in `seam/runner.rs` compiles each
+    /// take turns under the baton (the prefill chunk loop in `seam/runner/prefill.rs` compiles each
     /// chunk's graph after taking its turn), so no other sequence is recording against the old
     /// buffer while it is replaced.
     ///
@@ -698,8 +698,8 @@ impl VulkanBackend {
     /// allocation trims the last one (`VulkanShared::release_recycled`) — so the last
     /// host-visible block (up to `pool::MAX_HOST_BLOCK`, and a device-local one of up to
     /// `pool::MAX_DEVICE_BLOCK`) would sit empty in the ReBAR heap until one did. Used by the
-    /// weight-upload staging path below and by every KV cache buffer (`make_alloc`); never on a
-    /// per-token path (a dedicated allocation costs a `vkAllocateMemory`, fine once per tensor at
+    /// weight-upload staging path (`staging.rs`) and by every KV cache buffer (`make_alloc`); never
+    /// on a per-token path (a dedicated allocation costs a `vkAllocateMemory`, fine once per tensor at
     /// load or per KV buffer at a slot's allocation, wrong per token).
     ///
     /// An allocation that is refused, by the guard or by the driver, gives the held activation

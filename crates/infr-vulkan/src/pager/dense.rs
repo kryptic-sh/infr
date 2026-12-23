@@ -4,8 +4,8 @@ use super::*;
 
 // ─── Dense layer-streaming session ─────────────────────────────────────────────────────────────
 //
-// The MoE session above is demand-driven (routing is GPU-decided, residency resolves per touch);
-// dense streaming is the SCHEDULE-driven policy `infr_core::pager`'s module doc names: a dense
+// The MoE session (`pager/moe.rs`) is demand-driven (routing is GPU-decided, residency resolves per
+// touch); dense streaming is the SCHEDULE-driven policy `infr_core::pager`'s module doc names: a dense
 // forward visits layers in one fixed order every pass, so the host knows every "miss" in advance
 // and needs NO readbacks, NO LUT hop and NO paged kernel twins at all. One block = one per-layer
 // weight tensor GROUP exactly as the seam uploads it (a fused qkv or gate_up concat is one

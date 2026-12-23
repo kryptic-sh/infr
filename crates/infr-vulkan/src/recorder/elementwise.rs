@@ -567,7 +567,7 @@ impl<'a> Recorder<'a> {
         // through `vk_handle`, not `vkb`. The fill starts at the buffer's `sub_offset` (0 for every
         // ordinary buffer): a resident-BDA sub-tensor shares its arena block's handle, and a fill
         // at byte 0 would clobber whatever tensor sits at the block's front — same rule as
-        // `fill_buf`'s arena arm in lib.rs.
+        // `fill_buf`'s arena arm in alloc.rs.
         let buf_h = Self::vk_handle(buf);
         let sub = Self::vk_of(buf).sub_offset;
         self.sync(&[], &[buf_h], true);

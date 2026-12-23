@@ -54,8 +54,7 @@ pub(super) fn run_completion(
     }
     let max_new = params
         .max_tokens
-        .map(|v| v as usize)
-        .unwrap_or_else(|| be.max_new_default());
+        .map_or_else(|| be.max_new_default(), |v| v as usize);
     let req = be
         .request_ctx(request_sampling(params))
         .with_tenant(params.tenant)
@@ -385,8 +384,7 @@ pub(super) fn run_prepared(
     // server-side default for requests that don't set one (see `GenBackend::max_new_default`).
     let max_new = params
         .max_tokens
-        .map(|v| v as usize)
-        .unwrap_or_else(|| be.max_new_default());
+        .map_or_else(|| be.max_new_default(), |v| v as usize);
     // THIS sequence's own sampling (temperature/top_p/top_k/seed/penalties) + abort latch + GPU
     // turn. Owned by this call — not installed anywhere ambient — so it cannot be observed by,
     // or leak into, any other in-flight request. The server's `cancel` (client disconnect or

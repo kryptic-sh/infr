@@ -14,13 +14,13 @@ use std::sync::Arc;
 /// usage error has clap's status and any other failure (no row for the model, no device, a
 /// failed load) the general one (`exit_status` in `main.rs`), so a script can tell "ran and is
 /// out of tolerance" from "did not run".
-pub(crate) const EXIT_OUT_OF_TOLERANCE: u8 = 3;
+pub const EXIT_OUT_OF_TOLERANCE: u8 = 3;
 
 /// The error [`run`] returns for a check that ran and found the device outside the model's
 /// rows: `main` turns it into [`EXIT_OUT_OF_TOLERANCE`] once everything the command owned is
 /// dropped. The report is already printed.
 #[derive(Debug)]
-pub(crate) struct OutOfTolerance;
+pub struct OutOfTolerance;
 
 impl std::fmt::Display for OutOfTolerance {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -79,7 +79,7 @@ impl CheckReport {
             id.architecture.as_deref().unwrap_or("(none)"),
             id.name
                 .as_deref()
-                .map_or("(none)".to_string(), |n| format!("{n:?}")),
+                .map_or_else(|| "(none)".to_string(), |n| format!("{n:?}")),
             if id.quantized { "quantized" } else { "float" },
             id.tensors,
             id.tensor_bytes
@@ -351,7 +351,7 @@ fn target(
 /// (`infr_llama::tolerance::gate::check`, the function the `gpu_seam_tolerance_*` tests call) on
 /// one model and the selected Vulkan device, under the configuration this invocation resolved,
 /// so a tuning override given by `--set`, `INFR_TUNE` or a tuning file is in effect in every run.
-pub(crate) fn run(model: &str, json: bool, cfg: &Arc<Config>) -> anyhow::Result<()> {
+pub fn run(model: &str, json: bool, cfg: &Arc<Config>) -> anyhow::Result<()> {
     ensure_vulkan_backend(cfg)?;
     let (gguf, runs) = target(model, |m| Ok(resolve(m, cfg)?.0))?;
     let table = table_name(&gguf)?;
@@ -362,8 +362,7 @@ pub(crate) fn run(model: &str, json: bool, cfg: &Arc<Config>) -> anyhow::Result<
             .map_err(|e| anyhow!("{e}"))?
             .into_iter()
             .find(|d| d.is_default_pick)
-            .map(|d| format!("Vulkan{} ", d.index))
-            .unwrap_or_default();
+            .map_or_default(|d| format!("Vulkan{} ", d.index));
         (format!("{index}{}", report.device.name), report.hash())
     };
     // The GGUF's own vocabulary, never a `tokenizer.json` beside it: the rows were measured on
@@ -439,8 +438,7 @@ pub(crate) fn run(model: &str, json: bool, cfg: &Arc<Config>) -> anyhow::Result<
                 .runs
                 .iter()
                 .find(|f| f.name == r.name)
-                .map(|f| f.overridden.clone())
-                .unwrap_or_default(),
+                .map_or_default(|f| f.overridden.clone()),
             checks: r
                 .checks()
                 .into_iter()

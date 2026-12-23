@@ -51,7 +51,7 @@ fn env_layer(pairs: &[(&str, &str)]) -> PartialConfig {
 }
 
 /// The layers a real invocation folds, minus the config file: `Default` < env < flags/`--set`.
-pub(super) fn resolve_cfg(env: &[(&str, &str)], flags: PartialConfig, sets: &[&str]) -> Config {
+pub fn resolve_cfg(env: &[(&str, &str)], flags: PartialConfig, sets: &[&str]) -> Config {
     let cli = infr_core::config::ConfigLayer::cli(&ConfigOverrides {
         sets: sets.iter().map(|s| (*s).to_string()).collect(),
         flags,
@@ -61,7 +61,7 @@ pub(super) fn resolve_cfg(env: &[(&str, &str)], flags: PartialConfig, sets: &[&s
     Config::load_from_layers(&[env_layer(env), cli])
 }
 
-pub(super) fn device_opts(dev: Option<&str>) -> DeviceOpts {
+pub fn device_opts(dev: Option<&str>) -> DeviceOpts {
     DeviceOpts {
         dev: dev.map(str::to_string),
         ctx: None,
@@ -108,7 +108,7 @@ fn is_local_gguf_requires_an_existing_gguf_file() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-pub(super) struct ScratchDir(pub(super) std::path::PathBuf);
+pub struct ScratchDir(pub(super) std::path::PathBuf);
 
 impl ScratchDir {
     pub(super) fn new(tag: &str) -> Self {

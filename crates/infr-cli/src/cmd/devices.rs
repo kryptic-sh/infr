@@ -5,7 +5,7 @@ use crate::*;
 /// `infr devices` — enumerate the Vulkan physical devices (index/name/type/VRAM), mark the default
 /// pick, and report external-memory extensions so the multi-GPU campaign can see the P2P surface,
 /// and each device's last-level cache figure as far as it is known without opening the device.
-pub(crate) fn cmd_devices(cfg: &Config) -> anyhow::Result<()> {
+pub fn cmd_devices(cfg: &Config) -> anyhow::Result<()> {
     let devs = infr_vulkan::VulkanBackend::enumerate_devices(cfg).map_err(|e| anyhow!("{e}"))?;
     if devs.is_empty() {
         // print-ok: program OUTPUT — the `infr devices` / `infr resolve` listing users pipe.

@@ -1,7 +1,7 @@
 //! The subcommands.
 
-pub(super) mod bench;
-pub(super) mod devices;
-pub(super) mod run;
-pub(super) mod serve;
-pub(super) mod tune;
+pub mod bench;
+pub mod devices;
+pub mod run;
+pub mod serve;
+pub mod tune;

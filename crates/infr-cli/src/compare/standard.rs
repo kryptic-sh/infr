@@ -25,7 +25,7 @@ fn sanitize(text: &str) -> String {
 
 /// Why one tool produced no figure for a cell.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Failure {
+pub enum Failure {
     /// The KV or the weights did not fit the device.
     Memory,
     /// The tool failed another way; the last line it said.
@@ -36,16 +36,16 @@ impl Failure {
     /// What went wrong, as a phrase: `memory`, or `error: <last line>`.
     fn cause(&self) -> String {
         match self {
-            Failure::Memory => "memory".to_string(),
-            Failure::Error(e) => format!("error: {}", sanitize(e)),
+            Self::Memory => "memory".to_string(),
+            Self::Error(e) => format!("error: {}", sanitize(e)),
         }
     }
 
     /// The text the table shows in place of a figure.
     fn reason(&self) -> String {
         match self {
-            Failure::Memory => "not run: memory".to_string(),
-            Failure::Error(_) => self.cause(),
+            Self::Memory => "not run: memory".to_string(),
+            Self::Error(_) => self.cause(),
         }
     }
 }
@@ -53,7 +53,7 @@ impl Failure {
 /// `infr bench` refuses a cell whose KV does not fit once the context is clamped (`prompt 16385
 /// + gen 0 exceeds the session KV capacity 8192`), or one with no usable KV at all (a message of
 /// several lines, the phrase on the first). `stderr` is the child's whole standard error.
-pub(crate) fn classify_infr(stderr: &str) -> Failure {
+pub fn classify_infr(stderr: &str) -> Failure {
     if stderr.contains("exceeds the session KV capacity")
         || stderr.contains("no usable KV cache fits")
     {
@@ -64,7 +64,7 @@ pub(crate) fn classify_infr(stderr: &str) -> Failure {
 }
 
 /// `llama-bench` out of memory: the Vulkan allocation fails, then the context cannot be made.
-pub(crate) fn classify_llama(stderr: &str) -> Failure {
+pub fn classify_llama(stderr: &str) -> Failure {
     if stderr.contains("ErrorOutOfDeviceMemory") || stderr.contains("failed to create context") {
         Failure::Memory
     } else {
@@ -83,7 +83,7 @@ fn last_line(text: &str) -> String {
 
 /// One tool's result for one cell.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Side {
+pub enum Side {
     /// The reps of each round, in the order the rounds ran.
     Ran(Vec<Vec<f64>>),
     /// A round ran, then the tool failed on a later one: the reps that were taken, and the
@@ -95,8 +95,8 @@ pub(crate) enum Side {
 impl Side {
     fn rounds(&self) -> &[Vec<f64>] {
         match self {
-            Side::Ran(r) | Side::Partial(r, _) => r,
-            Side::NotRun(_) => &[],
+            Self::Ran(r) | Self::Partial(r, _) => r,
+            Self::NotRun(_) => &[],
         }
     }
 
@@ -113,8 +113,8 @@ impl Side {
     /// What the t/s column shows.
     fn text(&self) -> String {
         match (self, self.avg()) {
-            (Side::NotRun(why), _) => why.clone(),
-            (Side::Partial(_, why), Some(avg)) => format!("{} (partial: {why})", fmt_ts(avg)),
+            (Self::NotRun(why), _) => why.clone(),
+            (Self::Partial(_, why), Some(avg)) => format!("{} (partial: {why})", fmt_ts(avg)),
             (_, Some(avg)) => fmt_ts(avg),
             (_, None) => "-".to_string(),
         }
@@ -133,11 +133,11 @@ impl Side {
 
     fn to_json(&self) -> Value {
         match self {
-            Side::Ran(rounds) => json!({ "status": "ok", "avg": self.avg(), "rounds": rounds }),
-            Side::Partial(rounds, why) => {
+            Self::Ran(rounds) => json!({ "status": "ok", "avg": self.avg(), "rounds": rounds }),
+            Self::Partial(rounds, why) => {
                 json!({ "status": "partial", "failure": why, "avg": self.avg(), "rounds": rounds })
             }
-            Side::NotRun(why) => json!({ "status": why }),
+            Self::NotRun(why) => json!({ "status": why }),
         }
     }
 }
@@ -162,7 +162,7 @@ impl Progress {
 /// Run one cell on both tools in [`ABBA`] order. `run` measures one tool once and returns that
 /// run's reps. A tool that fails is not run again for this cell, and keeps the rounds it took;
 /// the other tool still runs.
-pub(crate) fn run_cell(mut run: impl FnMut(Tool) -> Result<Vec<f64>, Failure>) -> (Side, Side) {
+pub fn run_cell(mut run: impl FnMut(Tool) -> Result<Vec<f64>, Failure>) -> (Side, Side) {
     let (mut infr, mut llama) = (Progress::default(), Progress::default());
     for tool in ABBA {
         let progress = match tool {
@@ -180,7 +180,7 @@ pub(crate) fn run_cell(mut run: impl FnMut(Tool) -> Result<Vec<f64>, Failure>) -
 }
 
 /// One row of the result table.
-pub(crate) struct CellRow {
+pub struct CellRow {
     model: String,
     quant: String,
     shape: String,
@@ -209,7 +209,7 @@ impl CellRow {
             self.shape,
             self.infr.text(),
             self.llama.text(),
-            self.ratio().map_or("-".to_string(), fmt_ratio)
+            self.ratio().map_or_else(|| "-".to_string(), fmt_ratio)
         )
     }
 
@@ -220,7 +220,8 @@ impl CellRow {
             self.shape,
             self.infr.spread(),
             self.llama.spread(),
-            self.load.map_or("n/a".to_string(), |l| format!("{l:.2}"))
+            self.load
+                .map_or_else(|| "n/a".to_string(), |l| format!("{l:.2}"))
         )
     }
 
@@ -361,7 +362,7 @@ impl ModelBench {
 }
 
 /// The flags `--standard` takes beyond a model list.
-pub(crate) struct StandardOpts<'a> {
+pub struct StandardOpts<'a> {
     pub depths: &'a [usize],
     pub gen: usize,
     pub turns: &'a [String],
@@ -444,9 +445,10 @@ impl ModelRun {
             v.as_ref()
                 .and_then(|v| v.get(k))
                 .filter(|v| !v.is_null())
-                .map_or("n/a".to_string(), |v| {
-                    v.to_string().trim_matches('"').to_string()
-                })
+                .map_or_else(
+                    || "n/a".to_string(),
+                    |v| v.to_string().trim_matches('"').to_string(),
+                )
         };
         let loads: Vec<f64> = self.rows.iter().filter_map(|r| r.load).collect();
         let load = if loads.is_empty() {
@@ -462,7 +464,7 @@ impl ModelRun {
             self.name,
             self.quant,
             self.n_ctx_train
-                .map_or("n/a".to_string(), |n| n.to_string()),
+                .map_or_else(|| "n/a".to_string(), |n| n.to_string()),
             get(&self.prov.infr, "ubatch"),
             get(&self.prov.infr, "kv_k"),
             get(&self.prov.infr, "kv_v"),
@@ -559,7 +561,7 @@ fn run_model(
 
 /// `infr compare --standard <models...>`: plan 40's set on every model, both tools alternating
 /// in ABBA order, one markdown row per cell as it finishes (or one JSON object at the end).
-pub(crate) fn cmd_compare_standard(
+pub fn cmd_compare_standard(
     models: &[String],
     opts: &StandardOpts,
     cfg: &Arc<Config>,

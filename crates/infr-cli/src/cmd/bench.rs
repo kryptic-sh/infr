@@ -11,7 +11,7 @@ use crate::*;
     clippy::too_many_arguments,
     reason = "one parameter per `infr bench` flag"
 )]
-pub(crate) fn cmd_bench(
+pub fn cmd_bench(
     model: &str,
     n_prompt: usize,
     n_gen: usize,
@@ -186,7 +186,7 @@ struct MtpBenchStats {
 /// ([`bench_mtp_tg`] for infr, `ModelBench::MTP_PROMPT` → llama-cli `-no-cnv` for the oracle) —
 /// α is content-sensitive, so cross-engine mtp ratios are only meaningful on shared
 /// un-templated content.
-pub(crate) const MTP_SENTENCE: &str = "The quick brown fox jumps over the lazy dog. ";
+pub const MTP_SENTENCE: &str = "The quick brown fox jumps over the lazy dog. ";
 
 /// The workload a bench reports for a decode of [`MTP_SENTENCE`] repeated: the MTP segment of a
 /// result line, and a diffusion-gemma bench ([`dg_bench_run`]).
@@ -675,17 +675,17 @@ fn cmd_bench_cpu(
 /// scraping this command's own stdout. `pp_ts`/`gen_ts`/`parallel_ts`/`steps` are already averaged
 /// over `reps`; `last_np`/`last_ng` are the LAST rep's actual prompt/gen token counts (matches
 /// every other bench arm's "label from the last rep" convention).
-pub(crate) struct DgBenchResult {
+pub struct DgBenchResult {
     pp_ts: f64,
     /// n_gen / decode_secs — end-to-end, THIS run's own step count. NOT apples-to-apples across
     /// implementations (entropy-bound step counts are content/impl-sensitive) — see the compare
     /// arm's dg-step/dg-e2e comment for why `parallel_ts` is the metric that ratio is built on.
-    pub(crate) gen_ts: f64,
+    pub gen_ts: f64,
     /// canvas_length * steps / decode_secs — the in-step-parallel rate: the number that reflects
     /// actual forward-pass work regardless of how many steps the entropy-bound sampler took.
     /// Directly comparable to llama.cpp's own `llama-diffusion-cli` "in-step parallel N tok/s".
-    pub(crate) parallel_ts: f64,
-    pub(crate) steps: f64,
+    pub parallel_ts: f64,
+    pub steps: f64,
     last_np: usize,
     last_ng: usize,
 }
@@ -722,7 +722,7 @@ pub(crate) struct DgBenchResult {
     clippy::too_many_arguments,
     reason = "the model, shape and backend of one measurement"
 )]
-pub(crate) fn dg_bench_run(
+pub fn dg_bench_run(
     gguf: &Path,
     tok: Option<&Path>,
     n_prompt: usize,

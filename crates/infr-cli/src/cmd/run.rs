@@ -95,7 +95,7 @@ impl ThinkRender {
     }
 }
 
-pub(crate) fn cmd_run(
+pub fn cmd_run(
     model: &str,
     message: Option<&str>,
     diffusion_visual: &str,
@@ -481,8 +481,7 @@ impl DiffusionVisual {
             .and_then(|v| v.parse::<usize>().ok())
             .and_then(|c| c.checked_sub(1))
             .filter(|&c| c > 0)
-            .map(|c| DG_VISUAL_COLS.min(c))
-            .unwrap_or(DG_VISUAL_COLS);
+            .map_or(DG_VISUAL_COLS, |c| DG_VISUAL_COLS.min(c));
         Ok(Some(Self {
             oai: infr_llama::chat::OaiRenderer::open(gguf, cfg.clone())?,
             prev_rows: 0,
@@ -509,6 +508,7 @@ impl DiffusionVisual {
     /// Redraw the region for one denoise step — lazily reserving it first (`begin`) if the last
     /// finished block's `on_piece` erased it (or this is the turn's very first step).
     fn step(&mut self, view: infr_llama::diffusion::StepView) {
+        use std::fmt::Write as _;
         if !self.active {
             self.begin();
         }
@@ -577,7 +577,8 @@ impl DiffusionVisual {
         // the real width). Restored (?7h) at frame end.
         let mut frame = String::from("\x1b[?2026h\x1b[?7l"); // begin synchronized update
         if self.prev_rows > 0 {
-            frame.push_str(&format!("\x1b[{}A", self.prev_rows));
+            // Writing to a String cannot fail.
+            let _ = write!(frame, "\x1b[{}A", self.prev_rows);
         }
         frame.push('\r');
         for r in 0..DG_VISUAL_ROWS {
@@ -600,12 +601,14 @@ impl DiffusionVisual {
     /// Erase the region and restore the cursor, if one is currently reserved (a no-op otherwise —
     /// safe to call unconditionally, e.g. after every finished block AND once more at turn end).
     fn end(&mut self) {
+        use std::fmt::Write as _;
         if !self.active {
             return;
         }
         let mut frame = String::new();
         if self.prev_rows > 0 {
-            frame.push_str(&format!("\x1b[{}A", self.prev_rows));
+            // Writing to a String cannot fail.
+            let _ = write!(frame, "\x1b[{}A", self.prev_rows);
         }
         frame.push_str("\r\x1b[J\x1b[?25h"); // erase from cursor to end of screen, show cursor
                                              // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and takes no

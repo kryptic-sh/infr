@@ -18,7 +18,7 @@ fn diffusion_visual_mode(raw: &str) -> Result<String, String> {
     about = "Pure-Rust, Vulkan-first LLM inference engine"
 )]
 #[command(arg_required_else_help = true)]
-pub(super) struct Cli {
+pub struct Cli {
     #[command(subcommand)]
     pub(super) cmd: Option<Cmd>,
 
@@ -48,7 +48,7 @@ pub(super) struct Cli {
 /// Shells `--completions` can generate for: clap_complete's five core shells plus nushell
 /// (separate generator crate). Mirrors gpur's packaging-helper flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-pub(super) enum CompletionShell {
+pub enum CompletionShell {
     Bash,
     Zsh,
     Fish,
@@ -62,14 +62,12 @@ impl CompletionShell {
         use clap_complete::Shell;
         let out = &mut std::io::stdout();
         match self {
-            CompletionShell::Bash => clap_complete::generate(Shell::Bash, cmd, "infr", out),
-            CompletionShell::Zsh => clap_complete::generate(Shell::Zsh, cmd, "infr", out),
-            CompletionShell::Fish => clap_complete::generate(Shell::Fish, cmd, "infr", out),
-            CompletionShell::Powershell => {
-                clap_complete::generate(Shell::PowerShell, cmd, "infr", out)
-            }
-            CompletionShell::Elvish => clap_complete::generate(Shell::Elvish, cmd, "infr", out),
-            CompletionShell::Nushell => {
+            Self::Bash => clap_complete::generate(Shell::Bash, cmd, "infr", out),
+            Self::Zsh => clap_complete::generate(Shell::Zsh, cmd, "infr", out),
+            Self::Fish => clap_complete::generate(Shell::Fish, cmd, "infr", out),
+            Self::Powershell => clap_complete::generate(Shell::PowerShell, cmd, "infr", out),
+            Self::Elvish => clap_complete::generate(Shell::Elvish, cmd, "infr", out),
+            Self::Nushell => {
                 clap_complete::generate(clap_complete_nushell::Nushell, cmd, "infr", out)
             }
         }
@@ -85,7 +83,7 @@ impl CompletionShell {
 /// case-insensitive. This is the fix for `--dev metal`/`--dev cpu` being silent no-ops on
 /// `run`/`serve` (they only honoured `INFR_METAL`/`INFR_CPU` before).
 #[derive(clap::Args)]
-pub(super) struct DeviceOpts {
+pub struct DeviceOpts {
     /// Device for the forward: a Vulkan GPU (`Vulkan0`/`Vulkan1`/…), `metal` (Apple GPU), or `cpu`
     /// (reference backend). Case-insensitive; matches llama.cpp's --dev. Unset = the first discrete
     /// Vulkan GPU, else device 0.
@@ -160,7 +158,7 @@ impl DeviceOpts {
 /// The layer is resolved BEFORE `apply_model_sampling_defaults` (which only fills a knob no layer
 /// specified), so a flag the user passed wins and the rest fall back to the chat defaults.
 #[derive(clap::Args)]
-pub(super) struct SamplingOpts {
+pub struct SamplingOpts {
     /// Sampling temperature (0 = greedy/argmax). Config `sampling.temp` / INFR_TEMP. Default: the
     /// model's recommended value (arch-family table, then any generation_config.json beside the
     /// model, then the GGUF's own `general.sampling.*` keys)
@@ -227,14 +225,14 @@ impl SamplingOpts {
 /// accepted values, its help and its usage error from this enum, so another reference is
 /// another variant here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub(super) enum Against {
+pub enum Against {
     /// The CPU backend's reference mode, the one reference every GPU is held to.
     CpuReference,
 }
 
 /// `infr tune` actions.
 #[derive(Subcommand)]
-pub(super) enum TuneCmd {
+pub enum TuneCmd {
     /// The device, the key the tuning table matches it by, the rows that matched, then every
     /// parameter's value and the level it came from (default, a table row, the tuning file, or a
     /// config / environment / command-line setting). Settles the last-level cache figure
@@ -316,7 +314,7 @@ pub(super) enum TuneCmd {
 }
 
 #[derive(Subcommand)]
-pub(super) enum Cmd {
+pub enum Cmd {
     /// Download + cache a model (`org/repo[:quant]` from HuggingFace, or a path to a `.gguf`). A
     /// repo with no GGUF is fetched as its safetensors model directory.
     Pull { model: String },
@@ -537,7 +535,7 @@ pub(super) enum Cmd {
 
 /// `infr bench --workload`, parsed and its text read before any model loads, so a mistyped
 /// workload or an unreadable file fails before the load does.
-pub(super) enum WorkloadArg {
+pub enum WorkloadArg {
     LlamaBench,
     Text {
         label: String,

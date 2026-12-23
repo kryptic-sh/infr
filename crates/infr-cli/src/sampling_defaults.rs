@@ -92,10 +92,7 @@ fn generation_config_path(gguf: &std::path::Path) -> Option<std::path::PathBuf> 
 /// the CLI banner so the effective sampler is never a mystery.
 fn model_sampling_defaults(gguf: &std::path::Path) -> (f32, usize, f32, String) {
     let arch = infr_llama::arch::arch_of(gguf);
-    let (mut t, mut k, mut p) = arch
-        .as_deref()
-        .map(arch_sampling)
-        .unwrap_or((0.6, 20, 0.95));
+    let (mut t, mut k, mut p) = arch.as_deref().map_or((0.6, 20, 0.95), arch_sampling);
     let mut src = arch.clone().unwrap_or_else(|| "default".to_string());
     for (layer, found) in [
         ("generation_config", generation_config_sampling(gguf)),
@@ -168,7 +165,7 @@ fn fold_sampling_layer(
 /// A model recommendation outside the range the sampler accepts is skipped per layer in
 /// [`model_sampling_defaults`]; a value the user gave (`--temp`, `INFR_TEMP`, the config file) is
 /// range-checked by `Config::load` and is never replaced here.
-pub(super) fn apply_model_sampling_defaults(
+pub fn apply_model_sampling_defaults(
     cfg: &Arc<Config>,
     specified: &PartialConfig,
     gguf: &std::path::Path,

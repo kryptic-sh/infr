@@ -6,7 +6,7 @@ use crate::*;
 /// exactly as a run on it would resolve it (the same config, environment and command line), by
 /// creating the backend; `check` is [`tune_check::run`]; `audit` runs the offline built-in
 /// tuning-table audit (`infr_vulkan::tuning::audit_builtin_table`).
-pub(crate) fn cmd_tune(action: &TuneCmd, cfg: &Arc<Config>) -> anyhow::Result<()> {
+pub fn cmd_tune(action: &TuneCmd, cfg: &Arc<Config>) -> anyhow::Result<()> {
     match action {
         TuneCmd::Show { json, .. } => {
             let be = tune_backend(cfg)?;
@@ -66,7 +66,7 @@ pub(crate) fn cmd_tune(action: &TuneCmd, cfg: &Arc<Config>) -> anyhow::Result<()
 /// Require `cfg` to select a Vulkan device (the default, or an explicit `VulkanN`), refusing
 /// `cpu`, `metal`, or an invalid `device.dev` (`--dev` / `INFR_DEV` / `[device] dev`) before
 /// opening a Vulkan backend.
-pub(crate) fn ensure_vulkan_backend(cfg: &Config) -> anyhow::Result<()> {
+pub fn ensure_vulkan_backend(cfg: &Config) -> anyhow::Result<()> {
     match selected_backend(cfg)? {
         Backend::Vulkan(_) => Ok(()),
         Backend::Cpu => anyhow::bail!(
@@ -82,7 +82,7 @@ pub(crate) fn ensure_vulkan_backend(cfg: &Config) -> anyhow::Result<()> {
 
 /// The Vulkan backend `infr tune` reads a device's tuning from: the one a run under `cfg` would
 /// create.
-pub(crate) fn tune_backend(cfg: &Arc<Config>) -> anyhow::Result<infr_vulkan::VulkanBackend> {
+pub fn tune_backend(cfg: &Arc<Config>) -> anyhow::Result<infr_vulkan::VulkanBackend> {
     ensure_vulkan_backend(cfg)?;
     infr_vulkan::VulkanBackend::new_with(Arc::clone(cfg)).map_err(|e| anyhow!("{e}"))
 }

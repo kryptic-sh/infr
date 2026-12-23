@@ -71,7 +71,7 @@ fn model_id_of(arg: &str, resolved: &std::path::Path) -> String {
         .to_string()
 }
 
-pub(crate) fn cmd_serve(
+pub fn cmd_serve(
     model: &str,
     addr: &str,
     parallel: Option<usize>,
@@ -208,7 +208,7 @@ fn parse_model_spec(spec: &str) -> anyhow::Result<(&str, Option<usize>)> {
 /// (`new_on`), so nothing crosses devices; the server dispatches a request to the generator for the
 /// model it names. Graceful shutdown drains EVERY device (the server aborts all in-flight requests,
 /// then each generator — and its backend — drops as `serve_multi` returns).
-pub(crate) fn cmd_multi(
+pub fn cmd_multi(
     specs: &[String],
     addr: &str,
     parallel: usize,

@@ -8,7 +8,7 @@ mod cells;
 mod standard;
 
 use cells::{fmt_k, fmt_ratio, fmt_ts, parse_turn, Cell};
-pub(crate) use standard::{cmd_compare_standard, StandardOpts};
+pub use standard::{cmd_compare_standard, StandardOpts};
 
 /// Total-order comparison of two f64 ratios for the sweep's worst-first ranking. `total_cmp` never
 /// panics (unlike `partial_cmp().unwrap()`) and puts any NaN at the `Greater` end, so a malformed
@@ -24,7 +24,7 @@ fn nan_safe_ratio_cmp(a: f64, b: f64) -> std::cmp::Ordering {
 /// in-process, used the full configuration — rows of one comparison under different settings. The
 /// environment (`INFR_*`) and the discovered config file are inherited already; only the flags are
 /// not.
-pub(crate) fn global_flag_args(overrides: &ConfigOverrides) -> Vec<std::ffi::OsString> {
+pub fn global_flag_args(overrides: &ConfigOverrides) -> Vec<std::ffi::OsString> {
     let mut args = Vec::new();
     if let Some(path) = &overrides.config_path {
         args.push("--config".into());
@@ -45,7 +45,7 @@ pub(crate) fn global_flag_args(overrides: &ConfigOverrides) -> Vec<std::ffi::OsS
     clippy::too_many_arguments,
     reason = "one parameter per `infr compare` setting"
 )]
-pub(crate) fn cmd_compare_sweep(
+pub fn cmd_compare_sweep(
     models: &[String],
     depth: usize,
     dev: &str,
@@ -793,11 +793,14 @@ fn print_sweep_cell(
     err_ctx: &str,
     rows: &mut Vec<(String, String, f64, f64)>,
 ) {
-    let is = iv.as_ref().map(|&v| fmt_ts(v)).unwrap_or_else(|e| {
-        tracing::warn!("{err_ctx}: {e:#}");
-        "ERR".into()
-    });
-    let ls = lv.map(fmt_ts).unwrap_or_else(|| "NA".into());
+    let is = iv.as_ref().map_or_else(
+        |e| {
+            tracing::warn!("{err_ctx}: {e:#}");
+            "ERR".into()
+        },
+        |&v| fmt_ts(v),
+    );
+    let ls = lv.map_or_else(|| "NA".into(), fmt_ts);
     let ratio = match (iv.as_ref().ok(), lv) {
         (Some(&i), Some(l)) if l > 0.0 => {
             rows.push((short.to_string(), metric_label.to_string(), i, l));
@@ -815,17 +818,16 @@ fn print_sweep_cell(
 fn print_dg_sweep_rows(mb: &ModelBench, short: &str, rows: &mut Vec<(String, String, f64, f64)>) {
     let (infr, llama) = dg_compare_measure(mb);
     let step_label = "dg-step".to_string();
-    let is = infr
-        .as_ref()
-        .map(|r| fmt_ts(r.parallel_ts))
-        .unwrap_or_else(|e| {
+    let is = infr.as_ref().map_or_else(
+        |e| {
             tracing::warn!("infr DG bench failed ({short}): {e:#}");
             "ERR".into()
-        });
+        },
+        |r| fmt_ts(r.parallel_ts),
+    );
     let ls = llama
         .as_ref()
-        .map(|r| fmt_ts(r.step_ts))
-        .unwrap_or_else(|| "NA".into());
+        .map_or_else(|| "NA".into(), |r| fmt_ts(r.step_ts));
     let ratio = match (infr.as_ref().ok(), llama.as_ref()) {
         (Some(i), Some(l)) if l.step_ts > 0.0 => {
             rows.push((
@@ -859,11 +861,14 @@ fn print_dg_sweep_rows(mb: &ModelBench, short: &str, rows: &mut Vec<(String, Str
 /// One row of [`cmd_compare`]'s tables. A failed infr run is `ERR` in its cell, and what it said
 /// goes to the log: the cell has no room for it.
 fn print_compare_row(label: String, i: anyhow::Result<f64>, l: Option<f64>) {
-    let is = i.as_ref().map(|&v| fmt_ts(v)).unwrap_or_else(|e| {
-        tracing::warn!("infr bench failed ({label}): {e:#}");
-        "ERR".into()
-    });
-    let ls = l.map(fmt_ts).unwrap_or_else(|| "NA".into());
+    let is = i.as_ref().map_or_else(
+        |e| {
+            tracing::warn!("infr bench failed ({label}): {e:#}");
+            "ERR".into()
+        },
+        |&v| fmt_ts(v),
+    );
+    let ls = l.map_or_else(|| "NA".into(), fmt_ts);
     let ratio = match (i.as_ref().ok(), l) {
         (Some(&iv), Some(lv)) if lv > 0.0 => fmt_ratio(iv / lv),
         _ => "-".into(),
@@ -882,7 +887,7 @@ fn print_compare_row(label: String, i: anyhow::Result<f64>, l: Option<f64>) {
     clippy::too_many_arguments,
     reason = "one parameter per `infr compare` setting"
 )]
-pub(crate) fn cmd_compare(
+pub fn cmd_compare(
     model: &str,
     dev: &str,
     ngl: usize,
@@ -1006,7 +1011,7 @@ pub(crate) fn cmd_compare(
         };
         print_compare_row(Cell::tg(N, 0).label(), infr_base, llama_base); // infr-vs-llama @ baseline
         print_compare_row(format!("mtp{N}"), infr_mtp, llama_mtp); // infr-vs-llama @ MTP
-        let fmt_x = |v: Option<f64>| v.map(|v| format!("{v:.2}x")).unwrap_or_else(|| "-".into());
+        let fmt_x = |v: Option<f64>| v.map_or_else(|| "-".into(), |v| format!("{v:.2}x"));
         // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
         println!(
             "  own-tool speedup (mtp/base): infr {}   llama {}",

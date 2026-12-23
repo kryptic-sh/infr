@@ -6,7 +6,7 @@ use anyhow::Context;
 
 /// `n` as `<n/1024>k` when it is exactly divisible by 1024, else as plain digits, so 4096 prints
 /// `4k` and 8000 prints `8000`. `0` prints `0`.
-pub(crate) fn fmt_k(n: usize) -> String {
+pub fn fmt_k(n: usize) -> String {
     if n > 0 && n.is_multiple_of(1024) {
         format!("{}k", n / 1024)
     } else {
@@ -16,7 +16,7 @@ pub(crate) fn fmt_k(n: usize) -> String {
 
 /// Tokens per second the way a device page prints it: one decimal below 100, integers from 100
 /// up. A value that rounds up to 100 at one decimal prints as the integer.
-pub(crate) fn fmt_ts(v: f64) -> String {
+pub fn fmt_ts(v: f64) -> String {
     if (v * 10.0).round() / 10.0 < 100.0 {
         format!("{v:.1}")
     } else {
@@ -25,13 +25,13 @@ pub(crate) fn fmt_ts(v: f64) -> String {
 }
 
 /// The infr/llama ratio, three decimals, no unit.
-pub(crate) fn fmt_ratio(v: f64) -> String {
+pub fn fmt_ratio(v: f64) -> String {
     format!("{v:.3}")
 }
 
 /// What a cell measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Shape {
+pub enum Shape {
     /// Prefill of `P` tokens.
     Pp(usize),
     /// Decode of `G` tokens.
@@ -42,27 +42,27 @@ pub(crate) enum Shape {
 
 /// One benchmark cell: a shape measured with `depth` tokens already in the KV.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Cell {
+pub struct Cell {
     pub shape: Shape,
     pub depth: usize,
 }
 
 impl Cell {
-    pub(crate) fn pp(p: usize, depth: usize) -> Self {
+    pub fn pp(p: usize, depth: usize) -> Self {
         Self {
             shape: Shape::Pp(p),
             depth,
         }
     }
 
-    pub(crate) fn tg(g: usize, depth: usize) -> Self {
+    pub fn tg(g: usize, depth: usize) -> Self {
         Self {
             shape: Shape::Tg(g),
             depth,
         }
     }
 
-    pub(crate) fn pg(p: usize, g: usize, depth: usize) -> Self {
+    pub fn pg(p: usize, g: usize, depth: usize) -> Self {
         Self {
             shape: Shape::Pg(p, g),
             depth,
@@ -72,7 +72,7 @@ impl Cell {
     /// The canonical name: `pp<P>@d<D>`, `tg<G>@d<D>` or `pg<P>,<G>@d<D>`, always with `@d`. D,
     /// and a `pp` size, print in k when exactly divisible by 1024 ([`fmt_k`]); `tg` and `pg`
     /// token counts stay plain.
-    pub(crate) fn label(&self) -> String {
+    pub fn label(&self) -> String {
         let d = fmt_k(self.depth);
         match self.shape {
             Shape::Pp(p) => format!("pp{}@d{d}", fmt_k(p)),
@@ -82,14 +82,14 @@ impl Cell {
     }
 
     /// The KV the cell needs: the depth fill, the prompt and the reply.
-    pub(crate) fn tokens(&self) -> usize {
+    pub fn tokens(&self) -> usize {
         let (p, g) = self.prompt_gen();
         self.depth + p + g
     }
 
     /// `(prompt, generated)` tokens the cell times, which is also the `(n_prompt, n_gen)` pair
     /// `llama-bench` labels its row with.
-    pub(crate) fn prompt_gen(&self) -> (usize, usize) {
+    pub fn prompt_gen(&self) -> (usize, usize) {
         match self.shape {
             Shape::Pp(p) => (p, 0),
             Shape::Tg(g) => (0, g),
@@ -98,7 +98,7 @@ impl Cell {
     }
 
     /// The `infr bench` arguments that measure this cell.
-    pub(crate) fn infr_args(&self) -> Vec<String> {
+    pub fn infr_args(&self) -> Vec<String> {
         let d = self.depth.to_string();
         match self.shape {
             Shape::Pp(p) => ["-p", &p.to_string(), "-n", "0", "-d", &d]
@@ -114,7 +114,7 @@ impl Cell {
     }
 
     /// The `llama-bench` arguments that measure the same cell (`-d` is its `n_depth`).
-    pub(crate) fn llama_args(&self) -> Vec<String> {
+    pub fn llama_args(&self) -> Vec<String> {
         let d = self.depth.to_string();
         match self.shape {
             Shape::Pg(p, g) => ["-p", "0", "-n", "0", "-pg", &format!("{p},{g}"), "-d", &d]
@@ -126,7 +126,7 @@ impl Cell {
 }
 
 /// `P,G` as the pair, the form `--turn` takes.
-pub(crate) fn parse_turn(t: &str) -> anyhow::Result<(usize, usize)> {
+pub fn parse_turn(t: &str) -> anyhow::Result<(usize, usize)> {
     let (p, g) = t.split_once(',').context("--turn expects `P,G`")?;
     Ok((p.trim().parse()?, g.trim().parse()?))
 }
@@ -155,7 +155,7 @@ const TOOL_RESULT: [usize; 2] = [512, 4096];
 /// - first prompt: [`FIRST_PROMPT`] and a prefill of each depth, at depth 0;
 /// - at each depth: the [`TOOL_RESULT`] sizes, the [`SHORT_BATCH`] sizes, a decode of `gen`, and
 ///   each turn.
-pub(crate) fn standard_cells(depths: &[usize], gen: usize, turns: &[(usize, usize)]) -> Vec<Cell> {
+pub fn standard_cells(depths: &[usize], gen: usize, turns: &[(usize, usize)]) -> Vec<Cell> {
     let mut cells = vec![Cell::pp(SHALLOW_PP, 0), Cell::tg(SHALLOW_TG, 0)];
     cells.extend(SHORT_BATCH.map(|p| Cell::pp(p, 0)));
     cells.extend([
@@ -181,24 +181,24 @@ pub(crate) fn standard_cells(depths: &[usize], gen: usize, turns: &[(usize, usiz
 
 /// Why a cell is not run when it needs more KV than the model was trained for, or `None` when it
 /// fits: depth + prompt + reply past `n_ctx_train`.
-pub(crate) fn refusal(cell: &Cell, n_ctx_train: usize) -> Option<&'static str> {
+pub fn refusal(cell: &Cell, n_ctx_train: usize) -> Option<&'static str> {
     (cell.tokens() > n_ctx_train).then_some("not run: context")
 }
 
 /// The two tools a cell runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Tool {
+pub enum Tool {
     Infr,
     Llama,
 }
 
 /// The order a cell's runs take, so a drift in clocks or temperature lands on both tools: infr,
 /// llama.cpp, llama.cpp, infr.
-pub(crate) const ABBA: [Tool; 4] = [Tool::Infr, Tool::Llama, Tool::Llama, Tool::Infr];
+pub const ABBA: [Tool; 4] = [Tool::Infr, Tool::Llama, Tool::Llama, Tool::Infr];
 
 /// The 1-minute load average, `None` where it cannot be read. Read from `/proc/loadavg`, so
 /// only verified on Linux; macOS and Windows report `None`.
-pub(crate) fn load_1min() -> Option<f64> {
+pub fn load_1min() -> Option<f64> {
     #[cfg(target_os = "linux")]
     {
         parse_loadavg(&std::fs::read_to_string("/proc/loadavg").ok()?)
@@ -211,14 +211,14 @@ pub(crate) fn load_1min() -> Option<f64> {
 
 /// The first field of a `/proc/loadavg` line.
 #[cfg(any(target_os = "linux", test))]
-pub(crate) fn parse_loadavg(text: &str) -> Option<f64> {
+pub fn parse_loadavg(text: &str) -> Option<f64> {
     text.split_whitespace().next()?.parse().ok()
 }
 
 /// The model's name when `path` is inside a Hugging Face cache entry: the `<name>` of its
 /// `models--<org>--<name>` component. A model directory the hub resolved is a snapshot, named by
 /// its hash, so the file name of that path says nothing.
-pub(crate) fn model_dir_name(path: &std::path::Path) -> Option<String> {
+pub fn model_dir_name(path: &std::path::Path) -> Option<String> {
     path.components().find_map(|c| {
         let entry = c.as_os_str().to_str()?.strip_prefix("models--")?;
         let (_org, name) = entry.split_once("--")?;
@@ -239,7 +239,7 @@ fn strip_shard_suffix(stem: &str) -> &str {
 /// The model and quant parts of a GGUF file name: `Qwen3-0.6B-Q4_K_M.gguf` is
 /// (`Qwen3-0.6B`, `Q4_K_M`), and so is its split shard `Qwen3-0.6B-Q4_K_M-00001-of-00002.gguf`. A
 /// name whose last `-` part is not a quant is returned whole with `-` for the quant.
-pub(crate) fn split_model_name(file_name: &str) -> (String, String) {
+pub fn split_model_name(file_name: &str) -> (String, String) {
     let stem = file_name.strip_suffix(".gguf").unwrap_or(file_name);
     let stem = strip_shard_suffix(stem);
     if let Some((model, quant)) = stem.rsplit_once('-') {

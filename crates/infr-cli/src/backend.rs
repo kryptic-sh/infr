@@ -9,7 +9,7 @@ use crate::*;
 /// (`run`/`serve`/`bench`) can never disagree on the pick. Nothing publishes `INFR_DEV` back into
 /// the environment; the CLI layer of the `Config` is the whole delivery mechanism.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Backend {
+pub enum Backend {
     /// A Vulkan GPU. `Some("Vulkan1")` pins a device (carried as `device.dev`); `None` =
     /// the default "first discrete GPU, else device 0".
     Vulkan(Option<String>),
@@ -48,7 +48,7 @@ impl BackendEnv {
 /// (`Vulkan0`/`Vulkan1`/…), `metal`, or `cpu`, case-insensitive. The original casing is preserved
 /// for the Vulkan spec (the deep reader re-parses it). Errors carry only the "expected forms" tail;
 /// the caller wraps it with which source (`--dev` vs `INFR_DEV`) was bad.
-pub(super) fn parse_dev_spec(d: &str) -> anyhow::Result<Backend> {
+pub fn parse_dev_spec(d: &str) -> anyhow::Result<Backend> {
     let lower = d.trim().to_ascii_lowercase();
     if lower.starts_with("vulkan") {
         Ok(Backend::Vulkan(Some(d.trim().to_string())))
@@ -84,7 +84,7 @@ fn resolve_backend(dev: Option<&str>, env: BackendEnv) -> anyhow::Result<Backend
 /// `bench`'s backend funnels. Equivalent to `resolve_backend(None, BackendEnv::from_cfg(cfg))`: an
 /// explicit `--dev` already won inside the config fold (the CLI layer beats the env layer), so the
 /// `None` arg is right, but a garbage `INFR_DEV`/`[device] dev` DOES surface here.
-pub(super) fn selected_backend(cfg: &Config) -> anyhow::Result<Backend> {
+pub fn selected_backend(cfg: &Config) -> anyhow::Result<Backend> {
     resolve_backend(None, BackendEnv::from_cfg(cfg))
 }
 
@@ -92,7 +92,7 @@ pub(super) fn selected_backend(cfg: &Config) -> anyhow::Result<Backend> {
 /// value `--dev` contributes to the CLI config layer. That layer is now the ONLY route to
 /// `infr-vulkan`'s device pick: it takes `cfg.device.dev` off the `Arc<Config>` it is constructed
 /// with, so nothing re-publishes `INFR_DEV` any more.
-pub(super) fn dev_spec_of(backend: &Backend) -> String {
+pub fn dev_spec_of(backend: &Backend) -> String {
     match backend {
         Backend::Vulkan(Some(d)) => d.clone(),
         // Unreachable from `parse_dev_spec` (it always carries the spec) — spelled out so a future

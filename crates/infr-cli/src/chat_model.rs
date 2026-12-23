@@ -29,7 +29,7 @@ fn chat_backend(backend: Backend) -> anyhow::Result<ChatBackend> {
 /// already did. ONE funnel so `cmd_run` and `cmd_serve` can never disagree on how a backend is
 /// constructed (the DG→Metal→CPU→Vulkan selection used to be copy-pasted in both). The backend
 /// banner goes to stderr on both surfaces.
-pub(super) fn build_chat_model(
+pub fn build_chat_model(
     gguf: &Path,
     tok: Option<&Path>,
     is_dg: bool,
@@ -119,8 +119,8 @@ fn metal_chat_model(
         // low-acceptance text costs real time).
         let k = cfg.spec.k;
         let (tb, db) = (
-            std::fs::metadata(gguf).map(|m| m.len()).unwrap_or(0),
-            std::fs::metadata(&draft_path).map(|m| m.len()).unwrap_or(0),
+            std::fs::metadata(gguf).map_or(0, |m| m.len()),
+            std::fs::metadata(&draft_path).map_or(0, |m| m.len()),
         );
         if db * 4 > tb {
             tracing::warn!(

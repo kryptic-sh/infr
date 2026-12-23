@@ -94,9 +94,7 @@ fn load(path: &std::path::Path, reference: bool) -> SeamModel {
 }
 
 fn models_from_env() -> Vec<String> {
-    std::env::var("INFR_AQ_MODELS")
-        .map(|v| v.split(',').map(str::to_string).collect())
-        .unwrap_or_default()
+    std::env::var("INFR_AQ_MODELS").map_or_default(|v| v.split(',').map(str::to_string).collect())
 }
 
 /// Every prompt's token ids: the three rendered through the chat template, then the first as

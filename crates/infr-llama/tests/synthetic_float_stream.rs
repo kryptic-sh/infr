@@ -112,8 +112,8 @@ impl Float {
     fn tensor(self, name: String, shape: Vec<usize>, amp: f32) -> TensorSpec {
         let t = TensorSpec::new(name, shape, Fill::Rand(amp));
         match self {
-            Float::F32 => t,
-            Float::F16 => {
+            Self::F32 => t,
+            Self::F16 => {
                 let v = t.values();
                 TensorSpec::new(t.name, t.shape, Fill::ExactF16(v))
             }

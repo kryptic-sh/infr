@@ -47,6 +47,7 @@ use infr_testkit::gguf::{fnv1a64, splitmix64, Fill, Meta, SyntheticModel, TempGg
 use infr_testkit::llama_cpp::{
     llama_cpp_version, llama_debug_logits, run_headless, write_or_compare_fixture,
 };
+use std::fmt::Write as _;
 
 /// One synthetic V4 file run through both engines.
 struct OracleCase {
@@ -278,7 +279,7 @@ fn oracle_dims(case: &OracleCase, for_llama: bool) -> Dsv4Dims {
         hc_mult: LLAMA_CPP_HC_MULT,
         indexer: IndexerDims {
             head_size: ORACLE_INDEXER_WIDTH,
-            n_head: case.indexer_heads.unwrap_or(dsv4_indexer().n_head),
+            n_head: case.indexer_heads.unwrap_or_else(|| dsv4_indexer().n_head),
             top_k: case.top_k,
         },
         ..dsv4_dims()
@@ -417,7 +418,7 @@ type SumsPosition = (usize, Vec<String>);
 fn format_sums(positions: &[SumsPosition]) -> String {
     let mut text = String::new();
     for (pos, lines) in positions {
-        text.push_str(&format!("# position: {pos}\n"));
+        let _ = writeln!(text, "# position: {pos}");
         for l in lines {
             text.push_str(l);
             text.push('\n');
@@ -1020,12 +1021,13 @@ fn synthetic_dsv4_regenerate_llama_cpp_fixtures() {
             let logits = llama_logits(&exe, &format!("dsv4-{}", case.name), &model, &ids);
             let lo = logits.iter().copied().fold(f32::INFINITY, f32::min);
             let hi = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            notes.push_str(&format!("# logits at {len} tokens span [{lo}, {hi}]\n"));
+            let _ = writeln!(notes, "# logits at {len} tokens span [{lo}, {hi}]");
             if case.ratios.contains(&4) && !case.top_k_bites(len) {
-                notes.push_str(&format!(
-                    "# indexer at {len} tokens: top_k {} keeps every visible block\n",
+                let _ = writeln!(
+                    notes,
+                    "# indexer at {len} tokens: top_k {} keeps every visible block",
                     case.top_k
-                ));
+                );
             }
             if case.top_k_bites(len) {
                 let r = indexer_robustness(&exe, case, &model, &ids, &logits);
@@ -1033,14 +1035,15 @@ fn synthetic_dsv4_regenerate_llama_cpp_fixtures() {
                     "{} at {len} tokens: indexer noise moves {:e}, redraw moves {:e}",
                     case.name, r.noise, r.redraw
                 );
-                notes.push_str(&format!(
+                let _ = writeln!(
+                    notes,
                     "# indexer at {len} tokens: ±{INDEXER_NOISE} relative noise on {}, \
                      {INDEXER_NOISE_SEEDS} draws, moves the logits by at most {:e}; \
-                     ±{INDEXER_REDRAW_NOISE} moves them by {:e}\n",
+                     ±{INDEXER_REDRAW_NOISE} moves them by {:e}",
                     INDEXER_WEIGHTS.join(" and "),
                     r.noise,
                     r.redraw
-                ));
+                );
                 assert!(
                     r.noise < INDEXER_NOISE_MAX,
                     "the {} case at {len} tokens sits on an indexer near-tie: ±{INDEXER_NOISE} \
@@ -1062,7 +1065,7 @@ fn synthetic_dsv4_regenerate_llama_cpp_fixtures() {
             });
         }
         for (len, s) in infr_scores(case, &runs) {
-            notes.push_str(&format!("# infr CPU at {len} tokens: {s}\n"));
+            let _ = writeln!(notes, "# infr CPU at {len} tokens: {s}");
         }
 
         let mut text = header(
@@ -1075,9 +1078,9 @@ fn synthetic_dsv4_regenerate_llama_cpp_fixtures() {
         text.push_str(&notes);
         for run in &runs {
             let ids: Vec<String> = run.tokens.iter().map(u32::to_string).collect();
-            text.push_str(&format!("# tokens: {}\n", ids.join(" ")));
+            let _ = writeln!(text, "# tokens: {}", ids.join(" "));
             for v in &run.logits {
-                text.push_str(&format!("{v}\n"));
+                let _ = writeln!(text, "{v}");
             }
         }
         if let Some(written) = write_or_compare_fixture(&case.fixture_path(""), &text) {
@@ -1159,12 +1162,13 @@ fn synthetic_dsv4_regenerate_llama_cpp_fixtures() {
              # one llama-debug asks logits for.\n",
         );
         if case.null_tail() {
-            text.push_str(&format!(
+            let _ = write!(
+                text,
                 "# Layer {} is the null tail (synthetic_deepseek4_llama_cpp.rs): its csa_*/lid_*\n\
                  # tensors and its all-zero attn_out exist only in llama.cpp's file; infr's file\n\
                  # has a ratio-0 layer there.\n",
                 oracle_dims(case, true).n_layer() - 1
-            ));
+            );
         }
         let keep = case.sum_positions();
         let kept: Vec<SumsPosition> = sums_by_position(&log, case.sums_len())

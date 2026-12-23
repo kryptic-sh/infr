@@ -204,7 +204,9 @@ fn print_inventory(what: &str, cell_phase: &str, report: &PrecisionReport) {
     }
     println!("  {what}, under no op of a phase:");
     for (site, n) in &report.unplaced {
-        let phase = site.phase.map_or("no phase".into(), |p| format!("{p:?}"));
+        let phase = site
+            .phase
+            .map_or_else(|| "no phase".into(), |p| format!("{p:?}"));
         let op = site.op.unwrap_or("no op");
         println!("    {}: {n} dispatches, {phase}, {op}", site.kernel);
     }

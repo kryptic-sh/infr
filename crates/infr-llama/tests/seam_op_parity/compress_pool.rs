@@ -421,7 +421,7 @@ struct GrParams {
 impl GrParams {
     /// Entry `r` to destination row `r`, `n` columns from column 0: the HCA shape.
     fn plain(rows: usize, n: usize) -> Self {
-        GrParams {
+        Self {
             rows,
             idx_off: 0,
             src_stride: n,
@@ -438,7 +438,7 @@ impl GrParams {
     /// rows, as `Op::GatherRows`' doc spells them: previous windows from columns `[0, d)` into
     /// each block's first `ratio` slots, current windows from `[d, 2d)` into its last `ratio`.
     fn overlap(blocks: usize, ratio: usize, d: usize, fill: f32) -> [Self; 2] {
-        let half = |idx_off, src_col, dst_row_off| GrParams {
+        let half = |idx_off, src_col, dst_row_off| Self {
             rows: ratio * blocks,
             idx_off,
             src_stride: 2 * d,

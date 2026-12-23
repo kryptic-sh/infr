@@ -61,36 +61,38 @@ impl Bug {
     /// The bug's name in the doc's table.
     fn label(self) -> &'static str {
         match self {
-            Bug::RopeQueryAhead => "(a) rope query at position + 1",
-            Bug::MaskDropsLastKey => "(b) mask drops the last visible key",
-            Bug::RmsEpsScaled => "(c) RMSNorm epsilon x10",
-            Bug::FfnDownScaled => "(d) one layer's FFN output x1.01, through its last weight",
-            Bug::FfnDownBlockScaled => "(d1) one block of one ffn_down x1.01",
-            Bug::GateUpSwapped => "(e) gate and up swapped",
-            Bug::AttnResidualDropped => "(f) one layer's attention residual dropped",
-            Bug::RopePairing => "(g) rope pairs the wrong elements",
-            Bug::NibbleMap => "(h) Q4_K nibbles swapped in one ffn_down",
-            Bug::RouterIgnoresBias => "(i) MoE router ignores its bias",
-            Bug::ReplayFeedsStaleToken => "(j) a replayed decode step fed the token before its own",
-            Bug::ReplayRewritesLastRow => {
+            Self::RopeQueryAhead => "(a) rope query at position + 1",
+            Self::MaskDropsLastKey => "(b) mask drops the last visible key",
+            Self::RmsEpsScaled => "(c) RMSNorm epsilon x10",
+            Self::FfnDownScaled => "(d) one layer's FFN output x1.01, through its last weight",
+            Self::FfnDownBlockScaled => "(d1) one block of one ffn_down x1.01",
+            Self::GateUpSwapped => "(e) gate and up swapped",
+            Self::AttnResidualDropped => "(f) one layer's attention residual dropped",
+            Self::RopePairing => "(g) rope pairs the wrong elements",
+            Self::NibbleMap => "(h) Q4_K nibbles swapped in one ffn_down",
+            Self::RouterIgnoresBias => "(i) MoE router ignores its bias",
+            Self::ReplayFeedsStaleToken => {
+                "(j) a replayed decode step fed the token before its own"
+            }
+            Self::ReplayRewritesLastRow => {
                 "(k) a replayed decode leaves the last V row it wrote negated"
             }
-            Bug::FullAttentionWindow => "(l) full attention narrowed to a window",
+            Self::FullAttentionWindow => "(l) full attention narrowed to a window",
         }
     }
 
     /// The graph bug this plants, if it is one.
     fn planted(self, t: &Target) -> Option<Planted> {
         match self {
-            Bug::RopeQueryAhead => Some(Planted::RopeQueryAhead),
-            Bug::MaskDropsLastKey => Some(Planted::MaskDropsLastKey),
-            Bug::RmsEpsScaled => Some(Planted::RmsEpsScaled(EPS_FACTOR)),
-            Bug::AttnResidualDropped => Some(Planted::AttnResidualDropped {
+            Self::RopeQueryAhead => Some(Planted::RopeQueryAhead),
+            Self::MaskDropsLastKey => Some(Planted::MaskDropsLastKey),
+            Self::RmsEpsScaled => Some(Planted::RmsEpsScaled(EPS_FACTOR)),
+            Self::AttnResidualDropped => Some(Planted::AttnResidualDropped {
                 layer: t.resid_layer,
             }),
-            Bug::ReplayFeedsStaleToken => Some(Planted::ReplayFeedsStaleToken),
-            Bug::ReplayRewritesLastRow => Some(Planted::ReplayRewritesLastRow),
-            Bug::FullAttentionWindow => Some(Planted::FullAttentionWindow(DEEP_WINDOW)),
+            Self::ReplayFeedsStaleToken => Some(Planted::ReplayFeedsStaleToken),
+            Self::ReplayRewritesLastRow => Some(Planted::ReplayRewritesLastRow),
+            Self::FullAttentionWindow => Some(Planted::FullAttentionWindow(DEEP_WINDOW)),
             _ => None,
         }
     }
@@ -104,10 +106,10 @@ impl Bug {
         if class == Int8 || t.smoke.contains(&class) {
             matches!(
                 self,
-                Bug::RmsEpsScaled | Bug::FfnDownScaled | Bug::FfnDownBlockScaled
+                Self::RmsEpsScaled | Self::FfnDownScaled | Self::FfnDownBlockScaled
             )
         } else {
-            self == Bug::FfnDownBlockScaled || t.fine_misses.contains(&self)
+            self == Self::FfnDownBlockScaled || t.fine_misses.contains(&self)
         }
     }
 }

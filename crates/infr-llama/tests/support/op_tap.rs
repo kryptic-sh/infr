@@ -56,7 +56,7 @@ pub struct Run<'a> {
 }
 
 impl<'a> Run<'a> {
-    pub fn new(report: &'a PrecisionReport) -> Run<'a> {
+    pub fn new(report: &'a PrecisionReport) -> Self {
         let emulation = Emulation::from_report(report).unwrap_or_else(|e| panic!("the run: {e}"));
         Run { report, emulation }
     }
@@ -332,7 +332,7 @@ impl Diff {
     }
 
     /// The counts of both, and the worse of each figure.
-    fn merge(self, o: Diff) -> Diff {
+    fn merge(self, o: Self) -> Self {
         let mut first = self.first;
         for (a, b) in first.iter_mut().zip(o.first) {
             *a = match (*a, b) {
@@ -340,7 +340,7 @@ impl Diff {
                 (a, b) => a.or(b),
             };
         }
-        Diff {
+        Self {
             equal: self.equal + o.equal,
             total: self.total + o.total,
             max_abs: larger(self.max_abs, o.max_abs),
@@ -842,7 +842,8 @@ pub fn compare(tapped: &Tapped, run_: &Run, shape: GraphShape) -> Vec<Row> {
                 let p = diff(dtype, width, gpu, &f32s[k], &counted);
                 let same = emulated[k] == f32s[k];
                 if states.contains(tensor) {
-                    let (se, sp, all) = state.unwrap_or((Diff::default(), Diff::default(), true));
+                    let (se, sp, all) =
+                        state.unwrap_or_else(|| (Diff::default(), Diff::default(), true));
                     state = Some((se.merge(e), sp.merge(p), all && same));
                 } else {
                     f32_here &= same;
@@ -990,9 +991,10 @@ pub fn print(rows: &[Row], ranked: usize) {
     for row in 0..FIRST_ROWS {
         println!("=== Prefill row {row}: worst (row, block) by kind of unit");
         let show = |d: Option<(f64, f64)>| {
-            d.map_or("not written".to_string(), |(r, b)| {
-                format!("row {r:.3e}, block {b:.3e}")
-            })
+            d.map_or_else(
+                || "not written".to_string(),
+                |(r, b)| format!("row {r:.3e}, block {b:.3e}"),
+            )
         };
         // A state's rows are not tokens, so no state is listed here.
         let mut kinds = worst_by(&prefill, |r| &r.kind, false);

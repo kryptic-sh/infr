@@ -105,7 +105,7 @@ impl Run {
             })
             .collect();
         let ob = be.alloc(out_bytes, BufferUsage::Readback).expect("alloc");
-        Run {
+        Self {
             plan,
             bufs,
             out: (out, ob, out_bytes),

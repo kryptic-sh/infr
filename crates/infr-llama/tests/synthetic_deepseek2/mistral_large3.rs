@@ -1,6 +1,7 @@
 //! Mistral-Large-3's attention temperature, against llama.cpp.
 
 use super::*;
+use std::fmt::Write as _;
 
 // ─── Mistral-Large-3's attention temperature, against llama.cpp ───────────────────
 //
@@ -514,17 +515,18 @@ fn synthetic_mistral_large3_regenerate_llama_cpp_fixture() {
         let cpu = ours.prefill_logits_cpu(&ids).expect("cpu prefill");
         let off = ours_off.prefill_logits_cpu(&ids).expect("cpu prefill");
         let f16 = ours_f16.prefill_logits_cpu(&ids).expect("cpu prefill");
-        header.push_str(&format!(
+        let _ = writeln!(
+            header,
             "# infr CPU at {len} tokens: max |logit diff| {:e}; with the temperature off {:e}; \
-             at an f16 KV cache {:e}\n",
+             at an f16 KV cache {:e}",
             max_abs_diff(&cpu, &logits),
             max_abs_diff(&off, &logits),
             max_abs_diff(&f16, &logits)
-        ));
+        );
         let ids: Vec<String> = tokens.iter().map(u32::to_string).collect();
-        body.push_str(&format!("# tokens: {}\n", ids.join(" ")));
+        let _ = writeln!(body, "# tokens: {}", ids.join(" "));
         for v in &logits {
-            body.push_str(&format!("{v}\n"));
+            let _ = writeln!(body, "{v}");
         }
     }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(ML3_ORACLE_FIXTURE);

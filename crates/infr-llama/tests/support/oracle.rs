@@ -29,7 +29,7 @@ impl Root {
     fn new(tag: &str) -> Self {
         let d = std::env::temp_dir().join(format!("infr-refcache-it-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        Root(d)
+        Self(d)
     }
 }
 

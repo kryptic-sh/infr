@@ -12,6 +12,7 @@ pub use infr_llama::tolerance::gate::{
 };
 use infr_llama::tolerance::oracle::{Mode, Pick, Query, RefCache, Seconds};
 use infr_llama::tolerance::{PathClass, RunScore};
+use std::fmt::Write as _;
 
 /// The residency rule that keeps a model off an integrated device without the host memory for it,
 /// and the device-memory rule that keeps it off a discrete one without the room for it.
@@ -469,12 +470,12 @@ pub fn rows_line(tag: &str, reference: &ForcedLogits, test: &ForcedLogits) -> St
             &test.logits[r * v..(r + 1) * v],
         );
         match infr_llama::tolerance::score_row(want, got) {
-            Ok(s) => line.push_str(&format!(" {pos}:{:.3e}", s.kl)),
-            Err(e) => line.push_str(&format!(" {pos}:unscored({e})")),
+            Ok(s) => _ = write!(line, " {pos}:{:.3e}", s.kl),
+            Err(e) => _ = write!(line, " {pos}:unscored({e})"),
         }
         let (a, b) = (argmax(want) as usize, argmax(got) as usize);
         if a != b {
-            line.push_str(&format!("!{:.3}", want[a] - want[b]));
+            let _ = write!(line, "!{:.3}", want[a] - want[b]);
         }
     }
     line

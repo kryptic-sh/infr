@@ -381,9 +381,8 @@ fn synthetic_deepseek4_load_consumes_every_tensor() {
             dsv4_generates(&tag, &m);
             continue;
         }
-        let err = match dsv4_run(&tag, &m) {
-            Ok(_) => panic!("removing {name} still generated: nothing asked for it"),
-            Err(e) => e,
+        let Err(err) = dsv4_run(&tag, &m) else {
+            panic!("removing {name} still generated: nothing asked for it")
         };
         assert!(
             err.contains(name.as_str()),

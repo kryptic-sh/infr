@@ -127,10 +127,10 @@ impl DeviceScope {
     /// Whether this scope applies to a run executed in `env`.
     pub fn matches(&self, env: &RunEnv) -> bool {
         match *self {
-            DeviceScope::Any => true,
-            DeviceScope::CoopmatOnly => env.has_f16_coopmat,
-            DeviceScope::NoCoopmatOnly => !env.has_f16_coopmat,
-            DeviceScope::Targeted {
+            Self::Any => true,
+            Self::CoopmatOnly => env.has_f16_coopmat,
+            Self::NoCoopmatOnly => !env.has_f16_coopmat,
+            Self::Targeted {
                 coopmat,
                 i8_dot,
                 float_coopmat,

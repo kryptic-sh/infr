@@ -20,6 +20,7 @@
 
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 use infr_testkit::llama_cpp::{llama_cpp_version, llama_debug_logits, write_or_compare_fixture};
+use std::fmt::Write as _;
 
 #[path = "support/llama_fixture.rs"]
 mod llama_fixture;
@@ -253,7 +254,7 @@ fn synthetic_qwen3_yarn_regenerate_llama_cpp_fixture() {
         ids.join(" ")
     );
     for v in &logits {
-        text.push_str(&format!("{v}\n"));
+        let _ = writeln!(text, "{v}");
     }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(ORACLE_FIXTURE);
     if let Some(written) = write_or_compare_fixture(&path, &text) {

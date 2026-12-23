@@ -39,7 +39,7 @@ struct LlamaDump {
 }
 
 impl LlamaDump {
-    fn read(path: &Path) -> LlamaDump {
+    fn read(path: &Path) -> Self {
         let b = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         assert_eq!(
             &b[..8],
@@ -56,7 +56,7 @@ impl LlamaDump {
             .iter()
             .map(|c| u32::from_le_bytes(*c))
             .collect();
-        LlamaDump {
+        Self {
             n_ctx,
             n_vocab,
             n_chunk,

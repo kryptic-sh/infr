@@ -298,8 +298,7 @@ impl Prompt {
                 ShadowVerdict::Pass { phases, .. } | ShadowVerdict::Fail { phases, .. } => phases
                     .into_iter()
                     .find(|p| p.phase == phase)
-                    .map(|p| p.floor)
-                    .unwrap_or_default(),
+                    .map_or_default(|p| p.floor),
                 ShadowVerdict::NotEmulated(why) => panic!("{why}"),
             };
             let owned: Vec<Row> = of_phase.iter().map(|r| (*r).clone()).collect();
@@ -361,9 +360,8 @@ fn demonstrate_shadow(t: &Target, run: (&str, PathClass), fine: f32) {
     let Some(clean) = open_clean(t) else {
         return;
     };
-    let device = match forced::resident_device_beside_copy_for(t.key, clean.bytes) {
-        Some(d) => d,
-        None => return,
+    let Some(device) = forced::resident_device_beside_copy_for(t.key, clean.bytes) else {
+        return;
     };
     // Served through the reference cache like the gate's own: each emulated order of each prompt
     // is computed once, and every planted copy then reads them.

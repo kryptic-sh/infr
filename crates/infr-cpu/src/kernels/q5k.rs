@@ -1,0 +1,458 @@
+//! Q5_K dot kernels: one-row and batch variants at every SIMD tier.
+
+use super::*;
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn vec_dot_q5k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+    debug_assert_eq!(in_f % 256, 0, "vec_dot_q5k: in_f must be a multiple of 256");
+    #[cfg(target_arch = "x86_64")]
+    {
+        if crate::simd::avx512::<CAP>() {
+            return unsafe { vec_dot_q5k_avx512bw(row, q8, in_f) };
+        }
+        if crate::simd::avx2::<CAP>() {
+            return unsafe { vec_dot_q5k_avx2(row, q8, in_f) };
+        }
+    }
+    vec_dot_q5k_scalar(row, q8, in_f)
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(super) fn vec_dot_q5k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+    let nb = in_f / 256;
+    let mut sumf = 0f32;
+    for b in 0..nb {
+        let blk = &row[b * 176..b * 176 + 176];
+        let d = rdf16(&blk[0..2]);
+        let dmin = rdf16(&blk[2..4]);
+        let scales = &blk[4..16];
+        let qh = &blk[16..48];
+        let ql = &blk[48..176];
+        let q8b = &q8.qs[b * 256..b * 256 + 256];
+        let (mut sd, mut sm) = (0i32, 0i32);
+        let mut u1 = 1u8;
+        let mut u2 = 2u8;
+        for j in 0..4usize {
+            let (sc_e, m_e) = k4(2 * j, scales);
+            let (sc_o, m_o) = k4(2 * j + 1, scales);
+            let ql_chunk = &ql[j * 32..j * 32 + 32];
+            let q8_e = &q8b[2 * j * 32..(2 * j + 1) * 32];
+            let q8_o = &q8b[(2 * j + 1) * 32..(2 * j + 2) * 32];
+            let bsum_e = q8.bsums[b * 8 + 2 * j];
+            let bsum_o = q8.bsums[b * 8 + 2 * j + 1];
+            let mut iprod_e = 0i32;
+            let mut iprod_o = 0i32;
+            for l in 0..32 {
+                let v = ql_chunk[l];
+                let q5_e = (v & 0xF) as i32 + if qh[l] & u1 != 0 { 16 } else { 0 };
+                let q5_o = (v >> 4) as i32 + if qh[l] & u2 != 0 { 16 } else { 0 };
+                iprod_e += q5_e * q8_e[l] as i32;
+                iprod_o += q5_o * q8_o[l] as i32;
+            }
+            sd += sc_e as i32 * iprod_e + sc_o as i32 * iprod_o;
+            sm += m_e as i32 * bsum_e + m_o as i32 * bsum_o;
+            u1 <<= 2;
+            u2 <<= 2;
+        }
+        sumf += q8.d[b] * (d * sd as f32 - dmin * sm as f32);
+    }
+    sumf
+}
+
+/// AVX2 kernel for `vec_dot_q5k`: one nibble-pair per iteration (64 elements = two 32-elem
+/// sub-blocks).  High bit per element is extracted from `qh` using per-j bit masks: if the
+/// bit is set the value adds 16.  `maddubs` works directly since q5 ∈ 0..31 (unsigned).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(super) unsafe fn vec_dot_q5k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+    use std::arch::x86_64::*;
+    let nb = in_f / 256;
+    let mut sumf = 0f32;
+    let mask_lo = _mm256_set1_epi8(0x0F_u8 as i8);
+    let sixteen = _mm256_set1_epi8(0x10_u8 as i8);
+    let ones = _mm256_set1_epi16(1i16);
+    let zero = _mm256_setzero_si256();
+    for b in 0..nb {
+        let blk = &row[b * 176..b * 176 + 176];
+        let d = rdf16(&blk[0..2]);
+        let dmin = rdf16(&blk[2..4]);
+        let scales = &blk[4..16];
+        let qh = &blk[16..48];
+        let ql = &blk[48..176];
+        let q8b = &q8.qs[b * 256..b * 256 + 256];
+        let qh_ymm = load256(qh, 0);
+        let (mut sd, mut sm) = (0i32, 0i32);
+        let mut u1 = 1u8;
+        let mut u2 = 2u8;
+        for j in 0..4usize {
+            let (sc_e, m_e) = k4(2 * j, scales);
+            let (sc_o, m_o) = k4(2 * j + 1, scales);
+            // Unpack nibbles from ql[j*32..+32]
+            let nibbles = load256(ql, j * 32);
+            let lo_nib = _mm256_and_si256(nibbles, mask_lo);
+            let hi_nib = _mm256_and_si256(_mm256_srli_epi16(nibbles, 4), mask_lo);
+            // High-bit extraction: if (qh[l] & u) != 0 → add 16 to that element.
+            let u1v = _mm256_set1_epi8(u1 as i8);
+            let u2v = _mm256_set1_epi8(u2 as i8);
+            let has_e = _mm256_and_si256(qh_ymm, u1v);
+            let has_o = _mm256_and_si256(qh_ymm, u2v);
+            // andnot(cmpeq_zero, 0x10) = 0x10 where nonzero, 0 otherwise
+            let high_e = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_e, zero), sixteen);
+            let high_o = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_o, zero), sixteen);
+            let q5_e = _mm256_or_si256(lo_nib, high_e);
+            let q5_o = _mm256_or_si256(hi_nib, high_o);
+            // Load Q8 activation bytes for both sub-blocks
+            let q8_e = load256(q8b, 2 * j * 32);
+            let q8_o = load256(q8b, (2 * j + 1) * 32);
+            // maddubs: q5 is u8 (0..31), q8 is i8 → direct, no sign trick needed
+            let prod_e = _mm256_maddubs_epi16(q5_e, q8_e);
+            let sum32_e = _mm256_madd_epi16(prod_e, ones);
+            let iprod_e = hadd_i32_ymm(sum32_e);
+            let prod_o = _mm256_maddubs_epi16(q5_o, q8_o);
+            let sum32_o = _mm256_madd_epi16(prod_o, ones);
+            let iprod_o = hadd_i32_ymm(sum32_o);
+            let isum_e = q8.bsums[b * 8 + 2 * j];
+            let isum_o = q8.bsums[b * 8 + 2 * j + 1];
+            sd += sc_e as i32 * iprod_e + sc_o as i32 * iprod_o;
+            sm += m_e as i32 * isum_e + m_o as i32 * isum_o;
+            u1 <<= 2;
+            u2 <<= 2;
+        }
+        sumf += q8.d[b] * (d * sd as f32 - dmin * sm as f32);
+    }
+    sumf
+}
+
+/// AVX-512BW kernel for `vec_dot_q5k`: identical structure to the Q4_K AVX-512BW kernel but with
+/// the 5th bit ORed in from `qh`.  Each iteration (k=0..4) processes one nibble pair (64 elements)
+/// via a zmm.  The high bit is extracted from `qh_ymm` using per-k bit masks at ymm width; results
+/// are inserted into zmm for the 512-bit `maddubs → madd` pass.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512bw")]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(super) unsafe fn vec_dot_q5k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+    use std::arch::x86_64::*;
+    let nb = in_f / 256;
+    let mut sumf = 0f32;
+    let mask_lo = _mm256_set1_epi8(0x0F_u8 as i8);
+    let sixteen = _mm256_set1_epi8(0x10_u8 as i8);
+    let ones512 = _mm512_set1_epi16(1i16);
+    let zero256 = _mm256_setzero_si256();
+    for b in 0..nb {
+        let blk = &row[b * 176..b * 176 + 176];
+        let d = rdf16(&blk[0..2]);
+        let dmin = rdf16(&blk[2..4]);
+        let scales = &blk[4..16];
+        let qh = &blk[16..48];
+        let ql = &blk[48..176];
+        let q8b = &q8.qs[b * 256..b * 256 + 256];
+        let qh_ymm = load256(qh, 0);
+        let (mut sd, mut sm) = (0i32, 0i32);
+        let mut u1 = 1u8;
+        let mut u2 = 2u8;
+        for k in 0..4usize {
+            let (sc_e, m_e) = k4(2 * k, scales);
+            let (sc_o, m_o) = k4(2 * k + 1, scales);
+            let nibbles = load256(ql, k * 32);
+            let lo_nib = _mm256_and_si256(nibbles, mask_lo);
+            let hi_nib = _mm256_and_si256(_mm256_srli_epi16(nibbles, 4), mask_lo);
+            // High-bit extraction per bit pair
+            let u1v = _mm256_set1_epi8(u1 as i8);
+            let u2v = _mm256_set1_epi8(u2 as i8);
+            let has_e = _mm256_and_si256(qh_ymm, u1v);
+            let has_o = _mm256_and_si256(qh_ymm, u2v);
+            let high_e = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_e, zero256), sixteen);
+            let high_o = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_o, zero256), sixteen);
+            // q5 values (0..31, unsigned)
+            let q5_e = _mm256_or_si256(lo_nib, high_e);
+            let q5_o = _mm256_or_si256(hi_nib, high_o);
+            // Pack into zmm: lower 256 = even sub-block, upper 256 = odd sub-block
+            let q5_zmm = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(q5_e), q5_o);
+            // 64 contiguous Q8 activation bytes for this pair
+            let q8_zmm = load512(q8b, k * 64);
+            let prod = _mm512_maddubs_epi16(q5_zmm, q8_zmm);
+            let sum32_z = _mm512_madd_epi16(prod, ones512);
+            let lo_ymm = _mm512_castsi512_si256(sum32_z);
+            let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
+            let iprod_e = hadd_i32_ymm(lo_ymm);
+            let iprod_o = hadd_i32_ymm(hi_ymm);
+            let isum_e = q8.bsums[b * 8 + 2 * k];
+            let isum_o = q8.bsums[b * 8 + 2 * k + 1];
+            sd += sc_e as i32 * iprod_e + sc_o as i32 * iprod_o;
+            sm += m_e as i32 * isum_e + m_o as i32 * isum_o;
+            u1 <<= 2;
+            u2 <<= 2;
+        }
+        sumf += q8.d[b] * (d * sd as f32 - dmin * sm as f32);
+    }
+    sumf
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(super) fn vec_dot_q5k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+    let m = q8s.len();
+    let nb = in_f / 256;
+
+    // Pre-expand Q5 values (0–31) into flat[b*256..b*256+256].
+    // Layout: flat[b*256 + s*32 .. +32] = q5 for sub-block s (same as Q4K flat layout).
+    let mut d_arr = vec![0f32; nb];
+    let mut dmin_arr = vec![0f32; nb];
+    let mut sc_arr = vec![0u32; nb * 8];
+    let mut m_arr = vec![0u32; nb * 8];
+    let mut q5_flat = vec![0u8; nb * 256];
+
+    for b in 0..nb {
+        let blk = &row[b * 176..b * 176 + 176];
+        d_arr[b] = rdf16(&blk[0..2]);
+        dmin_arr[b] = rdf16(&blk[2..4]);
+        let scales = &blk[4..16];
+        let qh = &blk[16..48];
+        let ql = &blk[48..176];
+        let mut u1 = 1u8;
+        let mut u2 = 2u8;
+        for j in 0..4usize {
+            let (sc_e, m_e) = k4(2 * j, scales);
+            let (sc_o, m_o) = k4(2 * j + 1, scales);
+            sc_arr[b * 8 + 2 * j] = sc_e;
+            m_arr[b * 8 + 2 * j] = m_e;
+            sc_arr[b * 8 + 2 * j + 1] = sc_o;
+            m_arr[b * 8 + 2 * j + 1] = m_o;
+            let base_e = b * 256 + (2 * j) * 32;
+            let base_o = b * 256 + (2 * j + 1) * 32;
+            for l in 0..32 {
+                let v = ql[j * 32 + l];
+                q5_flat[base_e + l] = (v & 0xF) + if qh[l] & u1 != 0 { 16 } else { 0 };
+                q5_flat[base_o + l] = (v >> 4) + if qh[l] & u2 != 0 { 16 } else { 0 };
+            }
+            u1 <<= 2;
+            u2 <<= 2;
+        }
+    }
+
+    for r in 0..m {
+        let q8 = &q8s[r];
+        let mut sumf = 0f32;
+        for b in 0..nb {
+            let (mut sd, mut sm) = (0i32, 0i32);
+            for j in 0..4usize {
+                let mut iprod_e = 0i32;
+                let mut iprod_o = 0i32;
+                let fe = &q5_flat[b * 256 + (2 * j) * 32..b * 256 + (2 * j) * 32 + 32];
+                let fo = &q5_flat[b * 256 + (2 * j + 1) * 32..b * 256 + (2 * j + 1) * 32 + 32];
+                let q8e = &q8.qs[b * 256 + (2 * j) * 32..b * 256 + (2 * j) * 32 + 32];
+                let q8o = &q8.qs[b * 256 + (2 * j + 1) * 32..b * 256 + (2 * j + 1) * 32 + 32];
+                for l in 0..32 {
+                    iprod_e += fe[l] as i32 * q8e[l] as i32;
+                    iprod_o += fo[l] as i32 * q8o[l] as i32;
+                }
+                sd += sc_arr[b * 8 + 2 * j] as i32 * iprod_e
+                    + sc_arr[b * 8 + 2 * j + 1] as i32 * iprod_o;
+                sm += m_arr[b * 8 + 2 * j] as i32 * q8.bsums[b * 8 + 2 * j]
+                    + m_arr[b * 8 + 2 * j + 1] as i32 * q8.bsums[b * 8 + 2 * j + 1];
+            }
+            sumf += q8.d[b] * (d_arr[b] * sd as f32 - dmin_arr[b] * sm as f32);
+        }
+        out[r] = sumf;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(super) unsafe fn vec_dot_q5k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+    use std::arch::x86_64::*;
+    let m = q8s.len();
+    let nb = in_f / 256;
+    let mask_lo = _mm256_set1_epi8(0x0F_u8 as i8);
+    let sixteen = _mm256_set1_epi8(0x10_u8 as i8);
+    let ones = _mm256_set1_epi16(1i16);
+    let zero = _mm256_setzero_si256();
+
+    // Pre-expand q5 values (0–31) using the same AVX2 logic as the single-token kernel.
+    // flat[b*256 + k*64..+32] = even sub-block 2k (lo nibble + high bit),
+    // flat[b*256 + k*64+32..+32] = odd sub-block 2k+1 (hi nibble + high bit).
+    let mut d_arr = vec![0f32; nb];
+    let mut dmin_arr = vec![0f32; nb];
+    let mut sc_arr = vec![[0u32; 8]; nb];
+    let mut m_arr = vec![[0u32; 8]; nb];
+    let mut q5_flat = vec![0u8; nb * 256];
+
+    for b in 0..nb {
+        let blk = &row[b * 176..b * 176 + 176];
+        d_arr[b] = rdf16(&blk[0..2]);
+        dmin_arr[b] = rdf16(&blk[2..4]);
+        let scales = &blk[4..16];
+        let qh = &blk[16..48];
+        let ql = &blk[48..176];
+        for s in 0..8usize {
+            let (sc, mv) = k4(s, scales);
+            sc_arr[b][s] = sc;
+            m_arr[b][s] = mv;
+        }
+        let qh_ymm = load256(qh, 0);
+        let flat = &mut q5_flat[b * 256..b * 256 + 256];
+        let mut u1 = 1u8;
+        let mut u2 = 2u8;
+        for k in 0..4usize {
+            let nibbles = load256(ql, k * 32);
+            let lo_nib = _mm256_and_si256(nibbles, mask_lo);
+            let hi_nib = _mm256_and_si256(_mm256_srli_epi16(nibbles, 4), mask_lo);
+            let u1v = _mm256_set1_epi8(u1 as i8);
+            let u2v = _mm256_set1_epi8(u2 as i8);
+            let has_e = _mm256_and_si256(qh_ymm, u1v);
+            let has_o = _mm256_and_si256(qh_ymm, u2v);
+            let high_e = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_e, zero), sixteen);
+            let high_o = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_o, zero), sixteen);
+            let q5_e = _mm256_or_si256(lo_nib, high_e);
+            let q5_o = _mm256_or_si256(hi_nib, high_o);
+            _mm256_storeu_si256(flat[k * 64..].as_mut_ptr() as *mut __m256i, q5_e);
+            _mm256_storeu_si256(flat[k * 64 + 32..].as_mut_ptr() as *mut __m256i, q5_o);
+            u1 <<= 2;
+            u2 <<= 2;
+        }
+    }
+
+    for r in 0..m {
+        let q8 = &q8s[r];
+        let mut sumf = 0f32;
+        for b in 0..nb {
+            let (mut sd, mut sm) = (0i32, 0i32);
+            let flat = &q5_flat[b * 256..b * 256 + 256];
+            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            for j in 0..4usize {
+                let (sc_e, m_e) = (sc_arr[b][2 * j], m_arr[b][2 * j]);
+                let (sc_o, m_o) = (sc_arr[b][2 * j + 1], m_arr[b][2 * j + 1]);
+                let q5_e = load256(flat, j * 64);
+                let q5_o = load256(flat, j * 64 + 32);
+                let q8_e = load256(q8b, 2 * j * 32);
+                let q8_o = load256(q8b, (2 * j + 1) * 32);
+                let prod_e = _mm256_maddubs_epi16(q5_e, q8_e);
+                let sum32_e = _mm256_madd_epi16(prod_e, ones);
+                let iprod_e = hadd_i32_ymm(sum32_e);
+                let prod_o = _mm256_maddubs_epi16(q5_o, q8_o);
+                let sum32_o = _mm256_madd_epi16(prod_o, ones);
+                let iprod_o = hadd_i32_ymm(sum32_o);
+                let isum_e = q8.bsums[b * 8 + 2 * j];
+                let isum_o = q8.bsums[b * 8 + 2 * j + 1];
+                sd += sc_e as i32 * iprod_e + sc_o as i32 * iprod_o;
+                sm += m_e as i32 * isum_e + m_o as i32 * isum_o;
+            }
+            sumf += q8.d[b] * (d_arr[b] * sd as f32 - dmin_arr[b] * sm as f32);
+        }
+        out[r] = sumf;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512bw")]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(super) unsafe fn vec_dot_q5k_batch_avx512bw(
+    row: &[u8],
+    q8s: &[Q8],
+    in_f: usize,
+    out: &mut [f32],
+) {
+    use std::arch::x86_64::*;
+    let m = q8s.len();
+    let nb = in_f / 256;
+    let mask_lo = _mm256_set1_epi8(0x0F_u8 as i8);
+    let sixteen = _mm256_set1_epi8(0x10_u8 as i8);
+    let ones512 = _mm512_set1_epi16(1i16);
+    let zero256 = _mm256_setzero_si256();
+
+    // Pre-expand q5: same flat layout as AVX2 batch (k*64 = [even 32B, odd 32B]).
+    let mut d_arr = vec![0f32; nb];
+    let mut dmin_arr = vec![0f32; nb];
+    let mut sc_arr = vec![[0u32; 8]; nb];
+    let mut m_arr = vec![[0u32; 8]; nb];
+    let mut q5_flat = vec![0u8; nb * 256];
+
+    for b in 0..nb {
+        let blk = &row[b * 176..b * 176 + 176];
+        d_arr[b] = rdf16(&blk[0..2]);
+        dmin_arr[b] = rdf16(&blk[2..4]);
+        let scales = &blk[4..16];
+        let qh = &blk[16..48];
+        let ql = &blk[48..176];
+        for s in 0..8usize {
+            let (sc, mv) = k4(s, scales);
+            sc_arr[b][s] = sc;
+            m_arr[b][s] = mv;
+        }
+        let qh_ymm = load256(qh, 0);
+        let flat = &mut q5_flat[b * 256..b * 256 + 256];
+        let mut u1 = 1u8;
+        let mut u2 = 2u8;
+        for k in 0..4usize {
+            let nibbles = load256(ql, k * 32);
+            let lo_nib = _mm256_and_si256(nibbles, mask_lo);
+            let hi_nib = _mm256_and_si256(_mm256_srli_epi16(nibbles, 4), mask_lo);
+            let u1v = _mm256_set1_epi8(u1 as i8);
+            let u2v = _mm256_set1_epi8(u2 as i8);
+            let has_e = _mm256_and_si256(qh_ymm, u1v);
+            let has_o = _mm256_and_si256(qh_ymm, u2v);
+            let high_e = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_e, zero256), sixteen);
+            let high_o = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_o, zero256), sixteen);
+            let q5_e = _mm256_or_si256(lo_nib, high_e);
+            let q5_o = _mm256_or_si256(hi_nib, high_o);
+            _mm256_storeu_si256(flat[k * 64..].as_mut_ptr() as *mut __m256i, q5_e);
+            _mm256_storeu_si256(flat[k * 64 + 32..].as_mut_ptr() as *mut __m256i, q5_o);
+            u1 <<= 2;
+            u2 <<= 2;
+        }
+    }
+
+    for r in 0..m {
+        let q8 = &q8s[r];
+        let mut sumf = 0f32;
+        for b in 0..nb {
+            let (mut sd, mut sm) = (0i32, 0i32);
+            let flat = &q5_flat[b * 256..b * 256 + 256];
+            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            for k in 0..4usize {
+                let (sc_e, m_e) = (sc_arr[b][2 * k], m_arr[b][2 * k]);
+                let (sc_o, m_o) = (sc_arr[b][2 * k + 1], m_arr[b][2 * k + 1]);
+                // flat[k*64..+64]: lower 32B = even sub-block, upper 32B = odd
+                let q5_zmm = load512(flat, k * 64);
+                let q8_zmm = load512(q8b, k * 64);
+                let prod = _mm512_maddubs_epi16(q5_zmm, q8_zmm);
+                let sum32_z = _mm512_madd_epi16(prod, ones512);
+                let lo_ymm = _mm512_castsi512_si256(sum32_z);
+                let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
+                let iprod_e = hadd_i32_ymm(lo_ymm);
+                let iprod_o = hadd_i32_ymm(hi_ymm);
+                let isum_e = q8.bsums[b * 8 + 2 * k];
+                let isum_o = q8.bsums[b * 8 + 2 * k + 1];
+                sd += sc_e as i32 * iprod_e + sc_o as i32 * iprod_o;
+                sm += m_e as i32 * isum_e + m_o as i32 * isum_o;
+            }
+            sumf += q8.d[b] * (d_arr[b] * sd as f32 - dmin_arr[b] * sm as f32);
+        }
+        out[r] = sumf;
+    }
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn vec_dot_q5k_batch<const CAP: bool>(
+    row: &[u8],
+    q8s: &[Q8],
+    in_f: usize,
+    out: &mut [f32],
+) {
+    debug_assert_eq!(
+        in_f % 256,
+        0,
+        "vec_dot_q5k_batch: in_f must be a multiple of 256"
+    );
+    #[cfg(target_arch = "x86_64")]
+    {
+        if crate::simd::avx512::<CAP>() {
+            return unsafe { vec_dot_q5k_batch_avx512bw(row, q8s, in_f, out) };
+        }
+        if crate::simd::avx2::<CAP>() {
+            return unsafe { vec_dot_q5k_batch_avx2(row, q8s, in_f, out) };
+        }
+    }
+    vec_dot_q5k_batch_scalar(row, q8s, in_f, out);
+}

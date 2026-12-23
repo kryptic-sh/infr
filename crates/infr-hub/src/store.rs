@@ -228,7 +228,9 @@ pub fn is_commit_sha(s: &str) -> bool {
 
 /// Accept `repo` only as a Hugging Face repo id: `name` or `org/name`, each part non-empty, not `.`
 /// or `..`, and made of ASCII letters and digits, `-`, `_` and `.` — the characters the Hub
-/// allows in a repo id.
+/// allows in a repo id. No part holds `--` or starts or ends with `-`: a cache directory's name
+/// writes `/` as `--` ([`Store::repo_dir`]), so two ids could otherwise share one directory, and
+/// the name could not be read back into its id.
 ///
 /// The same rule on every OS, so a `\`, a drive prefix (`C:`), or a rooted path is refused on Linux
 /// too: an id is not a path, and judging it with the host's path parser is how `org\..\..\x`
@@ -243,14 +245,22 @@ pub fn check_repo_id(repo: &str) -> Result<&str> {
                 && p.chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         });
-    if ok {
-        Ok(repo)
-    } else {
-        Err(Error::Other(format!(
+    if !ok {
+        return Err(Error::Other(format!(
             "invalid Hugging Face repo id {repo:?}: expected `org/name` made of ASCII letters, \
              digits, '-', '_' and '.'"
-        )))
+        )));
     }
+    if parts
+        .iter()
+        .any(|p| p.contains("--") || p.starts_with('-') || p.ends_with('-'))
+    {
+        return Err(Error::Other(format!(
+            "invalid Hugging Face repo id {repo:?}: an owner or name may not contain '--', nor \
+             start or end with '-'"
+        )));
+    }
+    Ok(repo)
 }
 
 /// How many directory levels below a snapshot root are descended when listing its GGUFs.

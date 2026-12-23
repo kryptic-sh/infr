@@ -37,6 +37,20 @@ fn repo_ids_are_validated_component_wise() {
     assert!(store.resolve_repo("org\\..\\..", None).is_none());
 }
 
+/// `/` is `--` in a cache directory's name, so an owner or name that holds `--`, or a `-` next to
+/// the separator, would give two ids one directory.
+#[test]
+fn repo_ids_that_could_share_a_cache_directory_are_refused() {
+    let store = Store {
+        hub: PathBuf::from("hub"),
+    };
+    for bad in ["a--b/c", "a/b--c", "a--b", "a-/b", "a/-b", "-a/b", "a/b-"] {
+        let err = store.repo_dir(bad).expect_err(bad).to_string();
+        assert!(err.contains("'--'"), "{bad:?}: {err}");
+    }
+    assert!(store.repo_dir("a-b/c-d").is_ok());
+}
+
 /// Build a fake HF Hub repo dir: blobs/<sha> + snapshots/<commit>/<file> -> blob + refs/main.
 ///
 /// `file` may name a subdirectory (`UD-Q4_K_XL/model.gguf`), exactly as an HF `rfilename` can:

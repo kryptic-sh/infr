@@ -10997,9 +10997,6 @@ script). Refused or left:
   symlinks nor hard links the snapshot holds copies, which doubles disk use per
   model (logged once) and means an up-to-date pull whose HEAD cannot be answered
   fails rather than keeping the file.
-- **Repo ids:** `a--b/c` and `a/b--c` map to the same cache directory, since the
-  cache folds `/` to `--`. Whether Hugging Face forbids `--` in a name was not
-  checked (`huggingface_hub` is not installed on the dev machine).
 - Temp files left by OTHER processes that crashed between link and rename are
   not swept; with the copy fallback one is model-sized.
 - A hostile hub that misreports a file's size can force a re-download on every

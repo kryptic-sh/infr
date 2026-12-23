@@ -473,6 +473,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Speculative decoding on Metal no longer panics on the request after one whose
   draft session failed to open.
+- A Hugging Face repo id whose owner or name contains `--`, or starts or ends
+  with `-`, is refused. The cache directory writes `/` as `--`, and each id now
+  has a directory of its own.
 - A safetensors tensor shape is limited to 8 dimensions, as GGUF tensors are
   limited in theirs.
 - A split GGUF model drops each later shard's metadata once its position is

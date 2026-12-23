@@ -583,9 +583,11 @@ fn q4k_q6k_avx512bw_match_the_scalar_kernels_bitwise() {
             for seed in 0..6u32 {
                 let w4 = infr_testkit::synth_weight(DType::Q4K, in_f, 0x4B + seed);
                 let w6 = infr_testkit::synth_weight(DType::Q6K, in_f, 0x6B + seed);
+                // SAFETY: AVX-512BW was detected above; the kernels check their own lengths.
                 let (s4, v4) = (vec_dot_q4k_scalar(&w4, &q8, in_f), unsafe {
                     vec_dot_q4k_avx512bw(&w4, &q8, in_f)
                 });
+                // SAFETY: AVX-512BW was detected above; the kernels check their own lengths.
                 let (s6, v6) = (vec_dot_q6k_scalar(&w6, &q8, in_f), unsafe {
                     vec_dot_q6k_avx512bw(&w6, &q8, in_f)
                 });
@@ -633,6 +635,7 @@ fn q4k_q6k_avx512bw_match_the_scalar_kernels_bitwise() {
                 w4[b * 144 + 4..b * 144 + 16].fill(0xFF);
             }
             let s4 = vec_dot_q4k_scalar(&w4, &q8, in_f);
+            // SAFETY: AVX-512BW was detected above; the kernels check their own lengths.
             let v4 = unsafe { vec_dot_q4k_avx512bw(&w4, &q8, in_f) };
             assert_eq!(
                 v4.to_bits(),
@@ -646,6 +649,7 @@ fn q4k_q6k_avx512bw_match_the_scalar_kernels_bitwise() {
                     put_f16(&mut w6[b * 210 + 208..b * 210 + 210], 0.25);
                 }
                 let s6 = vec_dot_q6k_scalar(&w6, &q8, in_f);
+                // SAFETY: AVX-512BW was detected above; the kernels check their own lengths.
                 let v6 = unsafe { vec_dot_q6k_avx512bw(&w6, &q8, in_f) };
                 assert_eq!(
                     v6.to_bits(),
@@ -687,6 +691,8 @@ fn x86_simd_vec_dot_kernels_reject_short_slices_in_release() {
             Box::new({
                 let w = w_q8_full.clone();
                 let q = q8_short.clone();
+                // SAFETY: the feature check above licenses the kernel, and its own `assert!`s stop
+                // the short slice before any load, which is what this asserts.
                 move || unsafe {
                     let _ = vec_dot_q8_0_avx2(&w, &q, in_f_256);
                 }
@@ -697,6 +703,8 @@ fn x86_simd_vec_dot_kernels_reject_short_slices_in_release() {
             Box::new({
                 let w = w_q8_short.to_vec();
                 let q = q8_full.clone();
+                // SAFETY: the feature check above licenses the kernel, and its own `assert!`s stop
+                // the short slice before any load, which is what this asserts.
                 move || unsafe {
                     let _ = vec_dot_q8_0_avx2(&w, &q, in_f_256);
                 }
@@ -709,6 +717,8 @@ fn x86_simd_vec_dot_kernels_reject_short_slices_in_release() {
             Box::new({
                 let w = w_q8_full.clone();
                 let q = q8_short.clone();
+                // SAFETY: the feature check above licenses the kernel, and its own `assert!`s stop
+                // the short slice before any load, which is what this asserts.
                 move || unsafe {
                     let _ = vec_dot_q8_0_avx512bw(&w, &q, in_f_256);
                 }
@@ -719,6 +729,8 @@ fn x86_simd_vec_dot_kernels_reject_short_slices_in_release() {
             Box::new({
                 let w = w_q8_short.to_vec();
                 let q = q8_full.clone();
+                // SAFETY: the feature check above licenses the kernel, and its own `assert!`s stop
+                // the short slice before any load, which is what this asserts.
                 move || unsafe {
                     let _ = vec_dot_q8_0_avx512bw(&w, &q, in_f_256);
                 }
@@ -743,6 +755,9 @@ fn x86_simd_vec_dot_kernels_reject_short_slices_in_release() {
                     concat!($name, " short qs"),
                     Box::new(move || {
                         let mut out = [0.0f32];
+                        // SAFETY: the feature check above licenses the kernel, and its own
+                        // `assert!`s stop the short slice before any load, which is what this
+                        // asserts.
                         unsafe { $fn(&w_full, &q_short, in_f_128, &mut out) };
                     }),
                 );
@@ -750,6 +765,9 @@ fn x86_simd_vec_dot_kernels_reject_short_slices_in_release() {
                     concat!($name, " short row"),
                     Box::new(move || {
                         let mut out = [0.0f32];
+                        // SAFETY: the feature check above licenses the kernel, and its own
+                        // `assert!`s stop the short slice before any load, which is what this
+                        // asserts.
                         unsafe { $fn(&w_short, &q_full, in_f_128, &mut out) };
                     }),
                 );

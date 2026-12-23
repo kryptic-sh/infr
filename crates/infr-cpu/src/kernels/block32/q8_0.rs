@@ -11,6 +11,12 @@ const _: () = assert!(Q8_0_QK >= 32);
 /// (sign trick unchanged: `dpbusd(|qw|, sign(q8,qw))`; |qw| ≤128 × |q8| ≤127 never saturated the
 /// i16 chain either, so this is bit-identical — same per-4-byte i32 group sums, same hadd and the
 /// same two SEPARATE f32 adds per pair as the scalar oracle).
+///
+/// # Safety
+/// The CPU must have AVX-512BW, AVX-512 VNNI and AVX-512VL. No length is the caller's duty:
+/// `assert_q8x32_batch_bounds` runs before the first load and bounds the row, every activation and
+/// `out`; the load widths and the offset into each weight block rest on the assertions on `Q8_0_QK`
+/// and `Q8_0_BYTES` at the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -100,15 +106,18 @@ pub fn vec_dot_q8_0_32_batch<const CAPPED: bool>(
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::vnni::<CAPPED>() {
-            // SAFETY (every arm): the check licenses the tier, and each kernel runs
-            // `assert_q8x32_batch_bounds` before its first load, so the row, every activation and
-            // `out` are long enough.
+            // SAFETY: the check licenses the VNNI tier (AVX-512BW, AVX-512 VNNI and AVX-512VL). The
+            // kernel runs `assert_q8x32_batch_bounds` before its first load, so the row, every
+            // activation and `out` are long enough; the load widths and the offset into each weight
+            // block rest on the assertions on `Q8_0_QK` and `Q8_0_BYTES` at the top of this file.
             return unsafe { vec_dot_q8_0_32_batch_vnni(row, q8s, in_f, out) };
         }
         if crate::simd::avx512::<CAPPED>() {
+            // SAFETY: the check licenses AVX-512BW; lengths as on the first arm.
             return unsafe { vec_dot_q8_0_32_batch_avx512bw(row, q8s, in_f, out) };
         }
         if crate::simd::avx2::<CAPPED>() {
+            // SAFETY: the check licenses AVX2; lengths as on the first arm.
             return unsafe { vec_dot_q8_0_32_batch_avx2(row, q8s, in_f, out) };
         }
     }
@@ -148,6 +157,12 @@ pub(in crate::kernels) fn vec_dot_q8_0_32_batch_scalar(
 /// AVX2 kernel for `vec_dot_q8_0_32_batch`: one native 32-element Q8_0 block per iteration. Same
 /// sign trick as `vec_dot_q8_0_avx2` (`maddubs(abs(qw), sign(qw)·qx)`), just scaled per-block instead
 /// of per-256-superblock (each native block carries its own `d_w`, and the activation's own `d[b]`).
+///
+/// # Safety
+/// The CPU must have AVX2. No length is the caller's duty: `assert_q8x32_batch_bounds` runs before
+/// the first load and bounds the row, every activation and `out`; the load widths and the offset
+/// into each weight block rest on the assertions on `Q8_0_QK` and `Q8_0_BYTES` at the top of this
+/// file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -194,6 +209,12 @@ pub(in crate::kernels) unsafe fn vec_dot_q8_0_32_batch_avx2(
 /// elems / zmm), mirroring `vec_dot_q8_0_avx512bw`'s pairing trick — sign trick applied at ymm level,
 /// then packed into a zmm for one `maddubs512 → madd512` pass. An odd tail block takes one 256-bit
 /// step of its own.
+///
+/// # Safety
+/// The CPU must have AVX-512BW. No length is the caller's duty: `assert_q8x32_batch_bounds` runs
+/// before the first load and bounds the row, every activation and `out`; the load widths and the
+/// offset into each weight block rest on the assertions on `Q8_0_QK` and `Q8_0_BYTES` at the top of
+/// this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

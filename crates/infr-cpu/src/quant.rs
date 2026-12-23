@@ -271,6 +271,9 @@ pub fn dequantize_q8(q8: &Q8) -> Vec<f32> {
 }
 
 /// Horizontal reduction: sum 8 × i32 in a ymm register to a scalar i32.
+///
+/// # Safety
+/// The CPU must have AVX2. It works on the register alone and reads no memory.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline]
@@ -285,6 +288,9 @@ pub unsafe fn hadd_i32_ymm(v: std::arch::x86_64::__m256i) -> i32 {
 }
 
 /// Horizontal reduction: sum 4 × i32 in an xmm register to a scalar i32.
+///
+/// # Safety
+/// The CPU must have AVX2. It works on the register alone and reads no memory.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline]

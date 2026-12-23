@@ -505,6 +505,7 @@ impl CpuBackend {
             crate::simd::avx2::<false>(),
             "q4k_pack_for: building a Q4_K pack needs AVX2, which this CPU lacks"
         );
+        // SAFETY: the `assert!` above checked AVX2; `q4k_pack` checks its own slicing.
         let pack = Arc::new(unsafe { q4k_pack(w, in_f, out_f) });
         let bytes = pack.bytes();
         // Re-check under the lock: another thread may have inserted `key` between our miss and here.

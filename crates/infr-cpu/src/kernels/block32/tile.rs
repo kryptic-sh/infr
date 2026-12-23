@@ -14,6 +14,12 @@ const _: () = assert!(Q8_0_QK >= 32);
 /// `−16·bsum` term); Q8_0's signed bytes are biased `+128` at repack and the exact integer
 /// correction `−128·bsum[b]` is applied per block — both integer-exact, so results stay
 /// bit-identical to the scalar oracles (same per-block f32 expression and order).
+///
+/// # Safety
+/// The CPU must have AVX-512BW and AVX-512 VNNI. No length is the caller's duty: every weight block
+/// and activation block is a range-checked sub-slice, and `ilv` is allocated here at 256 bytes a
+/// block and loaded inside its block; the load widths rest on the assertions on `Q8_0_BYTES` and
+/// `Q8_0_QK` at the top of this file (`Q5_0_QK` is asserted equal to the latter).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -139,8 +145,11 @@ pub fn vec_dot_q32_batch8<const CAPPED: bool>(
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::vnni::<CAPPED>() {
-            // SAFETY: the check licenses the tier. The kernel cuts each weight block and activation
-            // block as a range-checked sub-slice of its exact size before loading from it.
+            // SAFETY: the check licenses the VNNI tier. In the kernel every weight block and
+            // activation block is a range-checked sub-slice, and `ilv` is allocated here at 256
+            // bytes a block and loaded inside its block; the load widths rest on the assertions on
+            // `Q8_0_BYTES` and `Q8_0_QK` at the top of this file (`Q5_0_QK` is asserted equal to
+            // the latter).
             return unsafe { vec_dot_q32_batch8_ilv_vnni(rows, q8s, in_f, outs, q5) };
         }
     }

@@ -18,9 +18,13 @@ pub fn vec_dot_q8_0<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::avx512::<CAPPED>() {
+            // SAFETY: the check licenses AVX-512BW. The `assert!` at the kernel's top bounds `row`,
+            // `q8.qs` and `q8.d`; the offsets inside them rest on the `const` assertions at the top
+            // of this file.
             return unsafe { vec_dot_q8_0_avx512bw(row, q8, in_f) };
         }
         if crate::simd::avx2::<CAPPED>() {
+            // SAFETY: the check licenses AVX2; lengths as on the arm above.
             return unsafe { vec_dot_q8_0_avx2(row, q8, in_f) };
         }
     }
@@ -57,6 +61,11 @@ pub(super) fn vec_dot_q8_0_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 
 /// AVX2 kernel for `vec_dot_q8_0`: one 32-element Q8_0 weight block per iteration.
 /// Sign trick: `maddubs(abs(qw), sign(qw)·qx)` handles i8×i8 without overflow.
+///
+/// # Safety
+/// The CPU must have AVX2. No length is the caller's duty: the `assert!` at the top bounds `row`,
+/// `q8.qs` and `q8.d` for the super-blocks of `in_f`. The offsets the loads take inside them rest
+/// on the `const` assertions at the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline]
@@ -97,6 +106,11 @@ pub(super) unsafe fn vec_dot_q8_0_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 
 /// Sign trick is applied at ymm level (no `_mm512_sign_epi8`), then results are packed into zmm
 /// for a single `maddubs512 → madd512` pass.  Activation bytes for the pair are contiguous in
 /// `q8.qs`, so a single `_mm512_loadu_si512` covers both.
+///
+/// # Safety
+/// The CPU must have AVX-512BW. No length is the caller's duty: the `assert!` at the top bounds
+/// `row`, `q8.qs` and `q8.d` for the super-blocks of `in_f`. The offsets the loads take inside them
+/// rest on the `const` assertions at the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

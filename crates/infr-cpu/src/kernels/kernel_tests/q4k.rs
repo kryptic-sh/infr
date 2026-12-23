@@ -51,12 +51,15 @@ fn q4k_pack_gemm_bit_identical_to_scalar() {
         let q8s: Vec<Q8> = (0..m)
             .map(|r| quantize_q8(&det_x(in_f, 81 + r as u64)))
             .collect();
+        // SAFETY: AVX-512BW was detected above, so AVX2.
         let pack = unsafe { q4k_pack(&w, in_f, out_f) };
         let bpr = w.len() / out_f;
         let groups = pack.groups.iter().enumerate();
         for ((g, pg), tile) in groups.flat_map(|gp| PackedTile::ALL.map(|t| (gp, t))) {
             let mut cols = vec![0f32; 8 * m];
             let gout = GemmOut::o_major(&mut cols, m);
+            // SAFETY: AVX-512BW and VNNI were detected above; `cols` is this call's own `[8, m]`
+            // block.
             unsafe { q4k_gemm_group_out(pg, pack.nb, &q8s, gout, 0, tile) };
             for i in 0..8 {
                 let o = g * 8 + i;

@@ -35,12 +35,14 @@ pub fn vec_dot_iq4nl_32_batch<const CAPPED: bool>(
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::vnni::<CAPPED>() {
-            // SAFETY (every arm): the check licenses the tier, and each kernel runs
-            // `assert_q8x32_batch_bounds` before its first load, so the row, every activation and
-            // `out` are long enough.
+            // SAFETY: the check licenses the VNNI tier (AVX-512BW, AVX-512 VNNI and AVX-512VL). The
+            // kernel runs `assert_q8x32_batch_bounds` before its first load, so the row, every
+            // activation and `out` are long enough; the load widths rest on the assertions on
+            // `IQ4NL_BYTES`, `IQ4NL_QK` and the codebook at the top of this file.
             return unsafe { vec_dot_iq4nl_32_batch_vnni(row, q8s, in_f, out) };
         }
         if crate::simd::avx2::<CAPPED>() {
+            // SAFETY: the check licenses AVX2; lengths as on the first arm.
             return unsafe { vec_dot_iq4nl_32_batch_avx2(row, q8s, in_f, out) };
         }
     }
@@ -51,6 +53,12 @@ pub fn vec_dot_iq4nl_32_batch<const CAPPED: bool>(
 /// row (mirrors `q4_0_expand_codes`, but the nibble is a `pshufb` lookup into `KVALUES_IQ4NL`
 /// rather than the raw 0..15 code — the same expansion IQ4_XS's batch kernel does). Block stride 18,
 /// `qs` at byte 2; `flat[b*32 + j]` = weight j of block b (j 0..15 = lo nibbles, 16..31 = hi).
+///
+/// # Safety
+/// The CPU must have AVX2. No length is the caller's duty: each block of `row` is cut with checked
+/// slicing and the output is allocated here for `nb` blocks; the widths of the loads and stores
+/// inside them rest on the assertions on `IQ4NL_BYTES`, `IQ4NL_QK` and the codebook at the top of
+/// this file.
 #[cfg(target_arch = "x86_64")] // only the x86 SIMD kernels call this — dead code on aarch64
 #[target_feature(enable = "avx2")]
 #[inline]
@@ -83,6 +91,12 @@ unsafe fn iq4nl_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<i8>, Vec
 /// [`iq4nl_expand_codes`]), then per (row, block) the Q8_0 abs/sign maddubs dot (|w| unsigned ×
 /// sign(w)·a signed → maddubs; pair sums ≤ 2·127·127 < 2^15). Integer dot is order-free and the
 /// per-block f32 accumulation `d·as·iprod` and order match the scalar oracle → bit-identical.
+///
+/// # Safety
+/// The CPU must have AVX2. No length is the caller's duty: `assert_q8x32_batch_bounds` runs before
+/// the first load and bounds the row, every activation and `out`; the decoded codes are allocated
+/// for this call's blocks. The load widths rest on the assertions on `IQ4NL_BYTES`, `IQ4NL_QK` and
+/// the codebook at the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -127,6 +141,12 @@ pub(super) unsafe fn vec_dot_iq4nl_32_batch_avx2(
 /// (block, token) — `|w|` unsigned, `sign(w)·a` signed — at ymm granularity (no `_mm512_sign_epi8`),
 /// then repacked to zmm (as IQ4_XS's avx512 path does). The two per-block f32 adds stay SEPARATE and
 /// in scalar order → bit-identical to the scalar oracle. Mirrors [`vec_dot_q4_0_32_batch_vnni`].
+///
+/// # Safety
+/// The CPU must have AVX-512BW, AVX-512 VNNI and AVX-512VL. No length is the caller's duty:
+/// `assert_q8x32_batch_bounds` runs before the first load and bounds the row, every activation and
+/// `out`; the decoded codes are allocated for this call's blocks. The load widths rest on the
+/// assertions on `IQ4NL_BYTES`, `IQ4NL_QK` and the codebook at the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -249,12 +269,14 @@ pub fn vec_dot_mxfp4_32_batch<const CAPPED: bool>(
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::vnni::<CAPPED>() {
-            // SAFETY (every arm): the check licenses the tier, and each kernel runs
-            // `assert_q8x32_batch_bounds` before its first load, so the row, every activation and
-            // `out` are long enough.
+            // SAFETY: the check licenses the VNNI tier (AVX-512BW, AVX-512 VNNI and AVX-512VL). The
+            // kernel runs `assert_q8x32_batch_bounds` before its first load, so the row, every
+            // activation and `out` are long enough; the load widths rest on the assertions on
+            // `MXFP4_BYTES`, `MXFP4_QK` and the codebook at the top of this file.
             return unsafe { vec_dot_mxfp4_32_batch_vnni(row, q8s, in_f, out) };
         }
         if crate::simd::avx2::<CAPPED>() {
+            // SAFETY: the check licenses AVX2; lengths as on the first arm.
             return unsafe { vec_dot_mxfp4_32_batch_avx2(row, q8s, in_f, out) };
         }
     }
@@ -265,6 +287,12 @@ pub fn vec_dot_mxfp4_32_batch<const CAPPED: bool>(
 /// (mirror of [`iq4nl_expand_codes`]; the two differences are the 17-byte block stride with the
 /// E8M0 scale byte at offset 0, and the [`KVALUES_MXFP4`] pshufb table). `qs` at byte 1;
 /// `flat[b*32 + j]` = weight j of block b (j 0..15 = lo nibbles, 16..31 = hi).
+///
+/// # Safety
+/// The CPU must have AVX2. No length is the caller's duty: each block of `row` is cut with checked
+/// slicing and the output is allocated here for `nb` blocks; the widths of the loads and stores
+/// inside them rest on the assertions on `MXFP4_BYTES`, `MXFP4_QK` and the codebook at the top of
+/// this file.
 #[cfg(target_arch = "x86_64")] // only the x86 SIMD kernels call this — dead code on aarch64
 #[target_feature(enable = "avx2")]
 #[inline]
@@ -296,6 +324,12 @@ unsafe fn mxfp4_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<i8>, Vec
 /// AVX2 kernel for `vec_dot_mxfp4_32_batch` (clone of [`vec_dot_iq4nl_32_batch_avx2`]; block stride
 /// 17, [`mxfp4_expand_codes`] for the codebook + E8M0 scale). Same Q8_0 abs/sign maddubs dot and
 /// per-block `d·as·iprod` accumulation → bit-identical to the scalar oracle.
+///
+/// # Safety
+/// The CPU must have AVX2. No length is the caller's duty: `assert_q8x32_batch_bounds` runs before
+/// the first load and bounds the row, every activation and `out`; the decoded codes are allocated
+/// for this call's blocks. The load widths rest on the assertions on `MXFP4_BYTES`, `MXFP4_QK` and
+/// the codebook at the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -338,6 +372,12 @@ pub(super) unsafe fn vec_dot_mxfp4_32_batch_avx2(
 /// AVX512-VNNI kernel for `vec_dot_mxfp4_32_batch` (clone of [`vec_dot_iq4nl_32_batch_vnni`]; block
 /// stride 17, [`mxfp4_expand_codes`] for the codebook + E8M0 scale). Two blocks per zmm via
 /// `dpbusd`; the two per-block f32 adds stay SEPARATE and in scalar order → bit-identical.
+///
+/// # Safety
+/// The CPU must have AVX-512BW, AVX-512 VNNI and AVX-512VL. No length is the caller's duty:
+/// `assert_q8x32_batch_bounds` runs before the first load and bounds the row, every activation and
+/// `out`; the decoded codes are allocated for this call's blocks. The load widths rest on the
+/// assertions on `MXFP4_BYTES`, `MXFP4_QK` and the codebook at the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -467,12 +507,14 @@ pub fn vec_dot_nvfp4_batch<const CAPPED: bool>(
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::vnni::<CAPPED>() {
-            // SAFETY (every arm): the check licenses the tier, and each kernel runs
-            // `assert_q8x32_batch_bounds` before its first load, so the row, every activation and
-            // `out` are long enough.
+            // SAFETY: the check licenses the VNNI tier (AVX-512BW, AVX-512 VNNI and AVX-512VL). The
+            // kernel runs `assert_q8x32_batch_bounds` before its first load, so the row, every
+            // activation and `out` are long enough; the load widths rest on the assertions on
+            // `NVFP4_BYTES`, `NVFP4_QK` and the codebook at the top of this file.
             return unsafe { vec_dot_nvfp4_batch_vnni(row, q8s, in_f, out) };
         }
         if crate::simd::avx2::<CAPPED>() {
+            // SAFETY: the check licenses AVX2; lengths as on the first arm.
             return unsafe { vec_dot_nvfp4_batch_avx2(row, q8s, in_f, out) };
         }
     }
@@ -485,6 +527,12 @@ pub fn vec_dot_nvfp4_batch<const CAPPED: bool>(
 /// UE4M3 scales into `d_arr[b*4 + s]`. `flat[b*64 + s*16 + k]` = element `k` of sub-block `s` of
 /// block `b`, so it aligns 1:1 with `Q8x32::qs` (element `b*64 + s*16 + k` lives at `q8.qs` index
 /// `(2b + s/2)*32 + (s%2)*16 + k` = `b*64 + s*16 + k`).
+///
+/// # Safety
+/// The CPU must have AVX2. No length is the caller's duty: each block of `row` is cut with checked
+/// slicing and the output is allocated here for `nb` blocks; the widths of the loads and stores
+/// inside them rest on the assertions on `NVFP4_BYTES`, `NVFP4_QK` and the codebook at the top of
+/// this file.
 #[cfg(target_arch = "x86_64")] // only the x86 SIMD kernels call this — dead code on aarch64
 #[target_feature(enable = "avx2")]
 #[inline]
@@ -523,6 +571,12 @@ unsafe fn nvfp4_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<i8>, Vec
 /// 4 i32 lanes (elements 0..15) and high 4 (16..31) are reduced SEPARATELY into the two per-sub-block
 /// `iprod`s. Bit-identical to the scalar oracle (integer dot exact; per-sub-block f32 adds in scalar
 /// order 0,1,2,3).
+///
+/// # Safety
+/// The CPU must have AVX2. No length is the caller's duty: `assert_q8x32_batch_bounds` runs before
+/// the first load and bounds the row, every activation and `out`; the decoded codes are allocated
+/// for this call's blocks. The load widths rest on the assertions on `NVFP4_BYTES`, `NVFP4_QK` and
+/// the codebook at the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -572,6 +626,12 @@ pub(super) unsafe fn vec_dot_nvfp4_batch_avx2(
 /// (the scale granularity), reducing its 4 i32 lanes to `iprod_s`. Adapts MXFP4's VNNI dot to the
 /// per-sub-block scale layout. Bit-identical to the scalar oracle (integer dot exact; per-sub-block
 /// f32 adds in scalar order 0,1,2,3).
+///
+/// # Safety
+/// The CPU must have AVX-512BW, AVX-512 VNNI and AVX-512VL. No length is the caller's duty:
+/// `assert_q8x32_batch_bounds` runs before the first load and bounds the row, every activation and
+/// `out`; the decoded codes are allocated for this call's blocks. The load widths rest on the
+/// assertions on `NVFP4_BYTES`, `NVFP4_QK` and the codebook at the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

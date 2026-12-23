@@ -198,8 +198,9 @@ const NVFP4_D: usize = scale_offset(DType::Nvfp4, ScaleRole::D);
 /// `vmovups` at each site.
 ///
 /// # Safety
-/// `avx` must be available. Every caller is inside an `avx2`/`avx512*` `#[target_feature]`
-/// function, all of which imply it.
+/// The 32 bytes from element `off` on must lie inside `s`: only a `debug_assert!` checks it, and a
+/// release build checks no more than that the load starts inside. `avx` must be available. Every
+/// caller is inside an `avx2`/`avx512*` `#[target_feature]` function, all of which imply it.
 #[cfg(target_arch = "x86_64")]
 #[inline]
 #[target_feature(enable = "avx")]
@@ -225,8 +226,9 @@ unsafe fn load256<T>(s: &[T], off: usize) -> __m256i {
 /// into a test-suite failure at the exact load that broke.
 ///
 /// # Safety
-/// `avx512f` must be available. Every caller is inside an `avx512bw` `#[target_feature]` function,
-/// which implies it.
+/// The 64 bytes from element `off` on must lie inside `s`: only a `debug_assert!` checks it, and a
+/// release build checks no more than that the load starts inside. `avx512f` must be available.
+/// Every caller is inside an `avx512bw` `#[target_feature]` function, which implies it.
 #[cfg(target_arch = "x86_64")]
 #[inline]
 #[target_feature(enable = "avx512f")]
@@ -254,8 +256,10 @@ unsafe fn load512<T>(s: &[T], off: usize) -> __m512i {
 /// cannot quietly widen the read.
 ///
 /// # Safety
-/// `sse2` must be available. It is part of the x86_64 baseline, and every caller is additionally
-/// inside an `avx2`/`avx512*` `#[target_feature]` function, all of which imply it.
+/// The 16 bytes from element `off` on must lie inside `s`: only a `debug_assert!` checks it, and a
+/// release build checks no more than that the load starts inside. `sse2` must be available. It is
+/// part of the x86_64 baseline, and every caller is additionally inside an `avx2`/`avx512*`
+/// `#[target_feature]` function, all of which imply it.
 #[cfg(target_arch = "x86_64")]
 #[inline]
 #[target_feature(enable = "sse2")]

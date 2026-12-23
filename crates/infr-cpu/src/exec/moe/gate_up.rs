@@ -224,7 +224,9 @@ impl CpuBackend {
                 let (b, o0, o1) = tasks[t];
                 let (b, o0, o1) = (b as usize, o0 as usize, o1 as usize);
                 let (e, _, count) = buckets[b];
-                // SAFETY: (bucket, o-range) slices of gu_all are disjoint per task.
+                // SAFETY: (bucket, o-range) slices of gu_all are disjoint per task, and inside it:
+                // `gate_up_layout` gives bucket `b` `out_gu * count` values from `gu_off[b]`,
+                // and `o1 <= out_gu` (`gemm_tasks`).
                 let dst = unsafe {
                     std::slice::from_raw_parts_mut(
                         gu_ptr.get().add(gu_off[b] + o0 * count),
@@ -263,7 +265,8 @@ impl CpuBackend {
                     let (b, o0, o1) = tasks[t];
                     let (b, o0, o1) = (b as usize, o0 as usize, o1 as usize);
                     let (e, _, count) = buckets[b];
-                    // SAFETY: disjoint (bucket, o-range) slices, as above.
+                    // SAFETY: disjoint (bucket, o-range) slices inside `up_all`, as above: this
+                    // is the unfused case, where `out_gu` is `nffx`.
                     let dst = unsafe {
                         std::slice::from_raw_parts_mut(
                             up_ptr.get().add(gu_off[b] + o0 * count),

@@ -382,6 +382,9 @@ impl SpinPool {
                 std::thread::yield_now();
             }
         }
+        // SAFETY: every worker has incremented `done` (the wait above), so none reads the slot
+        // again before the next `seq` bump, and `in_run` is still held, so no other `run` writes
+        // it.
         unsafe {
             *sh.job.get() = None;
         }
@@ -545,7 +548,11 @@ impl Drop for CallerPlacement {
 /// Accessed via [`SendPtr::get`], NOT the field — edition-2021 closures capture individual FIELDS,
 /// and a captured bare `*mut T` loses these unsafe impls.
 pub struct SendPtr<T>(*mut T);
+// SAFETY: the wrapper hands another thread only an address, of elements that may go there (`T:
+// Send`). `get` returns a raw pointer, whose every use is `unsafe` and argues its bounds and
+// disjointness at the site.
 unsafe impl<T: Send> Send for SendPtr<T> {}
+// SAFETY: as for `Send`: sharing the wrapper shares only that address.
 unsafe impl<T: Send> Sync for SendPtr<T> {}
 // not instrumented: per-task pointer accessors in the dispatch hot loop, too small to probe
 impl<T> SendPtr<T> {

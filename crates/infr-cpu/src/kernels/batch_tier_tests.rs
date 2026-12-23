@@ -66,6 +66,8 @@ macro_rules! per_row {
         |w: &[u8], bpr: usize, q8s: &[Q8], in_f: usize, out: &mut [f32]| {
             let m = q8s.len();
             for (o, row) in w.chunks(bpr).enumerate() {
+                // SAFETY: only called when `Host::runs_here` says this CPU has the kernel's
+                // features; the kernels check their own lengths.
                 unsafe { $f(row, q8s, in_f, &mut out[o * m..(o + 1) * m]) }
             }
         }
@@ -90,6 +92,7 @@ macro_rules! per_row {
 /// A one-row tier kernel; SAFETY as for [`per_row`].
 macro_rules! dot {
     ($f:path) => {
+        // SAFETY: as for `per_row`.
         |row: &[u8], q8: &Q8, in_f: usize| unsafe { $f(row, q8, in_f) }
     };
 }

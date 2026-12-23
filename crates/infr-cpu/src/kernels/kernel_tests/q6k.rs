@@ -56,6 +56,8 @@ fn q6k_pack_gemm_bit_identical_to_batch() {
             let rows = std::array::from_fn(|i| &w[(8 * g + i) * bpr..(8 * g + i + 1) * bpr]);
             let mut cols = vec![0f32; 8 * m];
             let gout = GemmOut::o_major(&mut cols, m);
+            // SAFETY: AVX-512BW and VNNI were detected above; `cols` is this call's own `[8, m]`
+            // block.
             unsafe { q6k_pack_and_gemm_group(rows, nb256, &q8s, gout, 0, tile) };
             for i in 0..8 {
                 let o = g * 8 + i;

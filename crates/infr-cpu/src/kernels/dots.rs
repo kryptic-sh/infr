@@ -35,6 +35,9 @@ macro_rules! fma_twin {
         pub fn $scalar $(<$(const $g: usize),*>)? ($($arg: $ty),*) $(-> $ret)? $body
 
         #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
+        /// # Safety
+        /// The CPU must have AVX2, FMA and F16C ([`crate::simd::fma`]). The body is `$scalar`'s,
+        /// which is safe code, so no length is the caller's duty.
         #[target_feature(enable = "avx2,fma,f16c")]
         unsafe fn $fma $(<$(const $g: usize),*>)? ($($arg: $ty),*) $(-> $ret)? $body
     };
@@ -250,6 +253,10 @@ fn widen8_f16(b: &[u8; 16]) -> [f32; 8] {
 }
 
 /// [`widen8_f16`]'s F16C form, for the FMA compilation of a build without F16C.
+///
+/// # Safety
+/// The CPU must have AVX2, FMA and F16C ([`crate::simd::fma`]). The 16 bytes it loads are `b`'s
+/// type.
 #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
 #[target_feature(enable = "avx2,fma,f16c")]
 #[inline]
@@ -272,6 +279,10 @@ pub fn dot_f16_scalar(w: &[u8], x: &[f32]) -> f32 {
 }
 
 /// [`dot_f16_scalar`] compiled with FMA and F16C.
+///
+/// # Safety
+/// The CPU must have AVX2, FMA and F16C ([`crate::simd::fma`]). No length is the caller's duty: the
+/// body is the safe scalar form's, over checked chunks.
 #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
 #[target_feature(enable = "avx2,fma,f16c")]
 unsafe fn dot_f16_fma(w: &[u8], x: &[f32]) -> f32 {
@@ -323,6 +334,10 @@ pub fn dot_n_f16_scalar<const N: usize>(a: &[f32], bs: [&[u8]; N]) -> [f32; N] {
 }
 
 /// [`dot_n_f16_scalar`] compiled with FMA and F16C.
+///
+/// # Safety
+/// The CPU must have AVX2, FMA and F16C ([`crate::simd::fma`]). No length is the caller's duty: the
+/// body is the safe scalar form's, over checked chunks.
 #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
 #[target_feature(enable = "avx2,fma,f16c")]
 pub(super) unsafe fn dot_n_f16_fma<const N: usize>(a: &[f32], bs: [&[u8]; N]) -> [f32; N] {
@@ -362,6 +377,10 @@ pub fn axpy_f16_scalar(o: &mut [f32], v: &[u8], s: f32) {
 }
 
 /// [`axpy_f16_scalar`] compiled with FMA and F16C.
+///
+/// # Safety
+/// The CPU must have AVX2, FMA and F16C ([`crate::simd::fma`]). No length is the caller's duty: the
+/// body is the safe scalar form's, over checked chunks.
 #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
 #[target_feature(enable = "avx2,fma,f16c")]
 pub(super) unsafe fn axpy_f16_fma(o: &mut [f32], v: &[u8], s: f32) {
@@ -406,6 +425,10 @@ fn narrow8_f16(s: &[f32; 8]) -> [u16; 8] {
 }
 
 /// [`f16_from_f32_scalar`] for a build without F16C, on a CPU with it.
+///
+/// # Safety
+/// The CPU must have AVX2, FMA and F16C ([`crate::simd::fma`]). No length is the caller's duty: the
+/// lengths are asserted equal and every load and store is one eight-element chunk.
 #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
 #[target_feature(enable = "avx2,fma,f16c")]
 unsafe fn f16_from_f32_fma(dst: &mut [u16], src: &[f32]) {

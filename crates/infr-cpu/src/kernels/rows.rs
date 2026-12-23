@@ -189,7 +189,8 @@ impl<const CAPPED: bool> RowDots for Q8_0Rows<CAPPED> {
         check_q8(acts, self.in_f);
         if simd::avx512::<CAPPED>() {
             // SAFETY: the tier check licenses AVX-512BW; `nb` checked the decoded row and
-            // `check_q8` every activation field the dot reads.
+            // `check_q8` every activation field the dot reads. The load widths rest on the
+            // assertions on `Q8_0_QK` in `q8_0.rs`.
             return unsafe { vec_dot_q8_0_dec_avx512bw(dec, acts, out) };
         }
         if simd::avx2::<CAPPED>() {
@@ -223,7 +224,7 @@ impl<const CAPPED: bool> RowDots for Q4kRows<CAPPED> {
     }
     fn decode(&self, row: &[u8], dec: &mut Q4kDec) {
         if simd::avx2::<CAPPED>() {
-            // SAFETY: the check licenses AVX2.
+            // SAFETY: the check licenses AVX2; `q4k_decode_row` checks its own slicing.
             return unsafe { q4k_decode_row(row, self.in_f / Q4K_QK, dec) };
         }
         no_tier()
@@ -238,12 +239,17 @@ impl<const CAPPED: bool> RowDots for Q4kRows<CAPPED> {
         // SAFETY (every arm): the tier check licenses the tier; `nb` checked the
         // decoded row and the activation check every field the dot reads.
         if simd::vnni::<CAPPED>() {
+            // SAFETY: the check licenses AVX-512BW and VNNI; `dec.nb()` checked the decoded row and
+            // `check_q8` every activation field the dot reads. The load widths rest on the
+            // assertions on `Q4K_QK` in `q4k.rs`.
             return unsafe { vec_dot_q4k_dec_vnni(dec, acts, out) };
         }
         if simd::avx512::<CAPPED>() {
+            // SAFETY: as on the VNNI arm, for AVX-512BW.
             return unsafe { vec_dot_q4k_dec_avx512bw(dec, acts, out) };
         }
         if simd::avx2::<CAPPED>() {
+            // SAFETY: as on the VNNI arm, for AVX2.
             return unsafe { vec_dot_q4k_dec_avx2(dec, acts, out) };
         }
         no_tier()
@@ -274,9 +280,12 @@ impl<const CAPPED: bool> RowDots for Q6kRows<CAPPED> {
     fn decode(&self, row: &[u8], dec: &mut Q6kDec) {
         // SAFETY (both arms): the check licenses the tier.
         if simd::vnni::<CAPPED>() {
+            // SAFETY: the check licenses AVX-512BW; the kernel cuts the row with checked slicing
+            // and sizes `dec` itself.
             return unsafe { q6k_decode_vnni(row, self.in_f / Q6K_QK, dec) };
         }
         if simd::avx2::<CAPPED>() {
+            // SAFETY: the check licenses AVX2; as on the arm above.
             return unsafe { q6k_decode_avx2(row, self.in_f / Q6K_QK, dec) };
         }
         no_tier()
@@ -291,9 +300,13 @@ impl<const CAPPED: bool> RowDots for Q6kRows<CAPPED> {
         // SAFETY (both arms): the tier check licenses the tier; `nb` checked the
         // decoded row and the activation check every field the dot reads.
         if simd::vnni::<CAPPED>() {
+            // SAFETY: the check licenses AVX-512BW and VNNI; `dec.nb()` checked the decoded row and
+            // `check_q8` every activation field the dot reads. The load widths rest on the
+            // assertions on `Q6K_QK` in `q6k.rs`.
             return unsafe { vec_dot_q6k_dec_vnni(dec, acts, out) };
         }
         if simd::avx2::<CAPPED>() {
+            // SAFETY: as on the arm above, for AVX2.
             return unsafe { vec_dot_q6k_dec_avx2(dec, acts, out) };
         }
         no_tier()
@@ -333,9 +346,13 @@ impl<const CAPPED: bool> RowDots for Q5_0Rows<CAPPED> {
         // SAFETY (both arms): the tier check licenses the tier; `nb` checked the
         // decoded row and the activation check every field the dot reads.
         if simd::vnni::<CAPPED>() {
+            // SAFETY: the check licenses the VNNI tier; `dec.nb()` checked the decoded row and
+            // `check_q8x32` every activation field the dot reads. The load widths rest on the
+            // assertion on `Q5_0_QK` in `block32/q5_0.rs`.
             return unsafe { vec_dot_q5_0_32_dec_vnni(dec, acts, out) };
         }
         if simd::avx2::<CAPPED>() {
+            // SAFETY: as on the arm above, for AVX2.
             return unsafe { vec_dot_q5_0_32_dec_avx2(dec, acts, out) };
         }
         no_tier()

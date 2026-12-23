@@ -21,14 +21,17 @@ pub fn vec_dot_q6k<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::avx512::<CAPPED>() {
-            // SAFETY (both arms): the check licenses the tier. Each kernel cuts a weight block and
-            // the activation's codes as range-checked sub-slices of their exact sizes, and loads
-            // inside them at offsets the block layout fixes (the load helpers assert each in debug
-            // builds). The AVX-512 kernel also loads `q8.bsums16` from the whole array, unchecked
-            // in release: the `assert!`s at its top bound those loads.
+            // SAFETY: the check licenses AVX-512BW. The `assert!`s at the kernel's top bound the
+            // one load whose length is known only at run time (`q8.bsums16`); the rest load from
+            // range-checked sub-slices. `scales`' and the activation codes' widths rest on the
+            // `const` assertions at the top of this file; `ql`'s and `qh`'s on the literals
+            // `blk[0..128]` and `blk[128..192]`.
             return unsafe { vec_dot_q6k_avx512bw(row, q8, in_f) };
         }
         if crate::simd::avx2::<CAPPED>() {
+            // SAFETY: the check licenses AVX2. The kernel loads only from range-checked sub-slices.
+            // The activation's widths rest on the `const` assertions at the top of this file;
+            // `ql`'s and `qh`'s on the literals `blk[0..128]` and `blk[128..192]`.
             return unsafe { vec_dot_q6k_avx2(row, q8, in_f) };
         }
     }
@@ -90,6 +93,13 @@ pub(super) fn vec_dot_q6k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// 128 bits after `madd`). q6 is reconstructed from `ql`/`qh` via byte-wise mask+shift; the
 /// dot uses `maddubs(q6_u8, q8_i8) → madd(-, 1)`. The −32·bsum correction is computed from a
 /// parallel `maddubs(1_u8, q8_i8)` sum so no per-element loop is needed.
+///
+/// # Safety
+/// The CPU must have AVX2. No length is the caller's duty: every load is inside a range-checked
+/// sub-slice (of the weight row, the activation's codes or a buffer built here) or a fixed array,
+/// and the other fields are indexed with checks. The activation's widths rest on the `const`
+/// assertions at the top of this file; `ql`'s and `qh`'s on the literals `blk[0..128]` and
+/// `blk[128..192]`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline]
@@ -208,6 +218,13 @@ pub(super) unsafe fn vec_dot_q6k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// `maddubs512 → madd512` covers 64 elements at once, the `madd` against the sub-blocks' scales
 /// (see the loop), so each super-block takes two horizontal sums (the scaled dots and the
 /// activation-sum term) and none per sub-block. Bit-identical to the scalar kernel.
+///
+/// # Safety
+/// The CPU must have AVX-512BW. No length is the caller's duty: the `assert!`s at the top bound
+/// `q8.bsums16`, the one load whose length is known only at run time; the other loads are inside
+/// range-checked sub-slices. `scales`' and the activation codes' widths rest on the `const`
+/// assertions at the top of this file; `ql`'s and `qh`'s on the literals `blk[0..128]` and
+/// `blk[128..192]`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

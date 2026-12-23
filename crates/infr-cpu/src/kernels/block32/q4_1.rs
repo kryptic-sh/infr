@@ -28,12 +28,14 @@ pub fn vec_dot_q4_1_32_batch<const CAPPED: bool>(
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::vnni::<CAPPED>() {
-            // SAFETY (every arm): the check licenses the tier, and each kernel runs
-            // `assert_q8x32_batch_bounds` before its first load, so the row, every activation and
-            // `out` are long enough.
+            // SAFETY: the check licenses the VNNI tier (AVX-512BW, AVX-512 VNNI and AVX-512VL). The
+            // kernel runs `assert_q8x32_batch_bounds` before its first load, so the row, every
+            // activation and `out` are long enough; the load widths rest on the assertion on
+            // `Q4_1_QK` at the top of this file.
             return unsafe { vec_dot_q4_1_32_batch_vnni(row, q8s, in_f, out) };
         }
         if crate::simd::avx2::<CAPPED>() {
+            // SAFETY: the check licenses AVX2; lengths as on the first arm.
             return unsafe { vec_dot_q4_1_32_batch_avx2(row, q8s, in_f, out) };
         }
     }
@@ -70,6 +72,12 @@ fn q4_1_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<u8>, Vec<f32>, V
 /// Bit-identical to the scalar oracle (integer dot exact; the affine per-block f32 accumulation
 /// expression `as·(d·iprod + m·bsum)` and order are unchanged). Mirrors [`vec_dot_q4_0_32_batch_avx2`]
 /// with `+m·bsum` in place of `−8·bsum`.
+///
+/// # Safety
+/// The CPU must have AVX2. No length is the caller's duty: `assert_q8x32_batch_bounds` runs before
+/// the first load and bounds the row, every activation and `out`; the decoded codes are allocated
+/// for this call's blocks. The load widths rest on the assertion on `Q4_1_QK` at the top of this
+/// file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -110,6 +118,12 @@ pub(in crate::kernels) unsafe fn vec_dot_q4_1_32_batch_avx2(
 /// AVX512-VNNI kernel for `vec_dot_q4_1_32_batch`: two blocks per zmm, `dpbusd` in place of the
 /// maddubs+madd pair (see the AVX2 variant's bit-identity note; the two per-block f32 adds stay
 /// SEPARATE and in scalar order). Mirrors [`vec_dot_q4_0_32_batch_vnni`] with the affine form.
+///
+/// # Safety
+/// The CPU must have AVX-512BW, AVX-512 VNNI and AVX-512VL. No length is the caller's duty:
+/// `assert_q8x32_batch_bounds` runs before the first load and bounds the row, every activation and
+/// `out`; the decoded codes are allocated for this call's blocks. The load widths rest on the
+/// assertion on `Q4_1_QK` at the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

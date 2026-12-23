@@ -123,6 +123,10 @@ impl Q4kPack {
 }
 
 /// Build the pack for `wbytes` (a `[out_f, in_f]` Q4_K bank). AVX2 is enough for the expansion.
+///
+/// # Safety
+/// The CPU must have AVX2. No length is the caller's duty: rows and blocks are cut with checked
+/// slicing (a short `wbytes` panics).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -151,6 +155,11 @@ const _: () = assert!(Q5K_BYTES - 48 >= 128);
 /// scratch group instead of caching the whole weight. Q5_K shares Q4_K's scale/min layout and
 /// f32 expression and differs only in its codes (0..31, the fifth bit from `qh`), which
 /// `dpbusd` takes as they are — so both run the same GEMM.
+///
+/// # Safety
+/// The CPU must have AVX2. No length is the caller's duty: every block is cut from its row with
+/// checked slicing, and the loads are inside the code bytes, whose length rests on the assertions
+/// on `Q4K_BYTES` and `Q5K_BYTES` above; `qh` on the literal `blk[16..48]`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -428,6 +437,11 @@ macro_rules! with_width {
 /// PERM lane order. Per token the integer sums and the f32 sequence are exactly the
 /// single-token form's (integer arithmetic is exact in any order), so results are bit-identical
 /// to it.
+///
+/// # Safety
+/// The CPU must have AVX-512BW and AVX-512 VNNI. No length is the caller's duty: the `assert!`s at
+/// the top bound the pack and every activation for `nb` super-blocks, and the offsets taken inside
+/// them are the pack's literal layout.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
 #[inline]
@@ -769,9 +783,10 @@ pub unsafe fn pack_and_gemm_groups<'w>(
             blocked(
                 sc,
                 groups,
-                // SAFETY (both closures): this function's contract, which they run under:
-                // AVX-512BW + VNNI (so AVX2), and `out` writable at this task's groups' rows.
+                // SAFETY: `pack_and_gemm_groups`'s contract includes AVX-512BW, so AVX2.
                 |pg, g| unsafe { q4k_pack_group_into(pg, dt, rows(g), nb) },
+                // SAFETY: that contract: AVX-512BW and VNNI, and `out` writable at this task's
+                // rows, `o0..o0 + 8` among them.
                 |pg, q, o, o0| unsafe { q4k_gemm_group_out(pg, nb, q, o, o0, tile) },
                 q8s,
                 blocks,
@@ -782,8 +797,9 @@ pub unsafe fn pack_and_gemm_groups<'w>(
             blocked(
                 sc,
                 groups,
-                // SAFETY (both closures): as for the Q4_K arm.
+                // SAFETY: as the Q4_K pack above.
                 |pg, g| unsafe { q6k_pack_group_into(pg, rows(g), nb) },
+                // SAFETY: as the Q4_K GEMM above.
                 |pg, q, o, o0| unsafe { q6k_gemm_group_out(pg, nb, q, o, o0, tile) },
                 q8s,
                 blocks,
@@ -799,6 +815,11 @@ pub unsafe fn pack_and_gemm_groups<'w>(
 /// `-32·bsum16` split as `-16·bsum16` per pair lane — exact) and the same per-super-block f32
 /// sequence (`(d · q8.d) · isum`) per token, so results are bit-identical to the batch/single
 /// kernels.
+///
+/// # Safety
+/// The CPU must have AVX-512BW and AVX-512 VNNI. No length is the caller's duty: the `assert!`s at
+/// the top bound the pack and every activation for `nb` super-blocks, and the offsets taken inside
+/// them are the pack's literal layout.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
 #[inline]

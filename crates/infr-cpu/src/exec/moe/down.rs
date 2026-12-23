@@ -172,9 +172,10 @@ impl CpuBackend {
                         blk,
                     ));
                     for i in 0..count {
-                        // SAFETY: pair rows `p0..p0 + count` belong to bucket `b`
-                        // alone and columns `o0..o1` to this task, so tasks write
-                        // disjoint ranges of `y_pairs`, which outlives the `run`.
+                        // SAFETY: pair rows `p0..p0 + count` belong to bucket `b` alone and columns
+                        // `o0..o1` to this task, so tasks write disjoint ranges of `y_pairs`, which
+                        // outlives the `run`. It holds `ne` values a pair row and `o1 <= ne`
+                        // (`gemm_tasks`), so the range is inside it.
                         let yrow = unsafe {
                             std::slice::from_raw_parts_mut(
                                 y_ptr.get().add((p0 + i) * ne + o0),

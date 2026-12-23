@@ -24,13 +24,13 @@ pub fn vec_dot_iq4xs<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f3
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::avx512::<CAPPED>() {
-            // SAFETY (both arms): the check licenses the tier. Each kernel cuts a weight block and
-            // its activation block as range-checked sub-slices of their exact sizes, and loads
-            // inside them at offsets the block layout fixes (the load helpers assert each in debug
-            // builds).
+            // SAFETY: the check licenses AVX-512BW. The kernel loads only from range-checked
+            // sub-slices and the codebook. The load widths rest on the `const` assertions at the
+            // top of this file, the codebook's on the one on `KVALUES_IQ4NL` in `fp4.rs`.
             return unsafe { vec_dot_iq4xs_avx512bw(row, q8, in_f) };
         }
         if crate::simd::avx2::<CAPPED>() {
+            // SAFETY: the check licenses AVX2; lengths as on the arm above.
             return unsafe { vec_dot_iq4xs_avx2(row, q8, in_f) };
         }
     }
@@ -85,6 +85,12 @@ pub(super) fn vec_dot_iq4xs_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// → elems 16–31 in the high lane); a `pshufb` against the broadcast codebook table yields the 32
 /// signed i8 weights. The signed×int8 dot reuses Q8_0's `abs(w)`/`sign(w)·a` maddubs trick, then the
 /// same i32 `(ls−32)`-weighted epilogue as the scalar path → bit-identical (integer dot, order-free).
+///
+/// # Safety
+/// The CPU must have AVX2. No length is the caller's duty: every load is inside a range-checked
+/// sub-slice (of the weight row, the activation's codes or a buffer built here) or a fixed array,
+/// and the other fields are indexed with checks. The load widths rest on the `const` assertions at
+/// the top of this file, the codebook's on the one on `KVALUES_IQ4NL` in `fp4.rs`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline]
@@ -137,6 +143,12 @@ pub(super) unsafe fn vec_dot_iq4xs_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32
 /// single `pshufb512` produces 64 signed weights. The signed×int8 dot uses the Q8_0 abs/sign trick
 /// at ymm granularity (no `_mm512_sign_epi8`), then splits the 16 i32 lanes back into the two
 /// per-sub-block dots for the SAME i32 `(ls−32)` epilogue → bit-identical to scalar.
+///
+/// # Safety
+/// The CPU must have AVX-512BW. No length is the caller's duty: every load is inside a
+/// range-checked sub-slice (of the weight row, the activation's codes or a buffer built here) or a
+/// fixed array, and the other fields are indexed with checks. The load widths rest on the `const`
+/// assertions at the top of this file, the codebook's on the one on `KVALUES_IQ4NL` in `fp4.rs`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512f")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -213,6 +225,10 @@ pub fn vec_dot_iq4xs_batch<const CAPPED: bool>(
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::avx2::<CAPPED>() {
+            // SAFETY: the check licenses AVX2. The kernel cuts the row and the activations' codes
+            // with checked slicing and loads from the buffer it decodes into (`IQ4XS_QK` a block).
+            // The load widths rest on the `const` assertions at the top of this file, the
+            // codebook's on the one on `KVALUES_IQ4NL` in `fp4.rs`.
             return unsafe { vec_dot_iq4xs_batch_avx2(row, q8s, in_f, out) };
         }
     }
@@ -267,6 +283,12 @@ pub(super) fn vec_dot_iq4xs_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, ou
 /// AVX2 batch kernel for IQ4_XS: expand the weight row's codebook values once (same nibble+pshufb
 /// as single-token), store signed i8 to `w_flat`, then per token run the Q8_0 abs/sign maddubs dot.
 /// Integer dot is order-free, and the epilogue formula matches the scalar path → bit-identical.
+///
+/// # Safety
+/// The CPU must have AVX2. No length is the caller's duty: the row's blocks and the activation's
+/// codes are cut with checked slicing, and the decoded codes are allocated here at `IQ4XS_QK` a
+/// block and loaded inside their block. The load widths rest on the `const` assertions at the top
+/// of this file, the codebook's on the one on `KVALUES_IQ4NL` in `fp4.rs`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

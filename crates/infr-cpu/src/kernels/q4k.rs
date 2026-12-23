@@ -22,14 +22,15 @@ pub fn vec_dot_q4k<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::avx512::<CAPPED>() {
-            // SAFETY (both arms): the check licenses the tier. Each kernel cuts a weight block and
-            // the activation's codes as range-checked sub-slices of their exact sizes, and loads
-            // inside them at offsets the block layout fixes (the load helpers assert each in debug
-            // builds). The AVX-512 kernel also loads `q8.bsums` from the whole array, unchecked
-            // in release: the `assert!`s at its top bound those loads.
+            // SAFETY: the check licenses AVX-512BW. The `assert!`s at the kernel's top bound the
+            // one load whose length is known only at run time (`q8.bsums`); the rest load from
+            // range-checked sub-slices. The load widths rest on the `const` assertions at the top
+            // of this file.
             return unsafe { vec_dot_q4k_avx512bw(row, q8, in_f) };
         }
         if crate::simd::avx2::<CAPPED>() {
+            // SAFETY: the check licenses AVX2. The kernel loads only from range-checked sub-slices.
+            // The load widths rest on the `const` assertions at the top of this file.
             return unsafe { vec_dot_q4k_avx2(row, q8, in_f) };
         }
     }
@@ -82,6 +83,12 @@ pub(super) fn vec_dot_q4k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// AVX2 kernel for `vec_dot_q4k`: one 32-element sub-block per iteration with 256-bit SIMD.
 /// Nibbles are unpacked with `_mm256_maddubs_epi16` (unsigned×signed → i16 pair-sum) then widened
 /// to i32 via `_mm256_madd_epi16`. `isum` comes from `q8.bsums`, not the inner loop.
+///
+/// # Safety
+/// The CPU must have AVX2. No length is the caller's duty: every load is inside a range-checked
+/// sub-slice (of the weight row, the activation's codes or a buffer built here) or a fixed array,
+/// and the other fields are indexed with checks. The load widths rest on the `const` assertions at
+/// the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline]
@@ -162,6 +169,12 @@ pub(super) fn k4_all(scales: &[u8]) -> (u64, u64) {
 /// `reduce_add` per super-block gives `sd` — integers, exact in any order, so the f32 expression
 /// and with it the result are the scalar kernel's bit for bit. Decode streams every weight row
 /// through this once per token, which is why it takes no horizontal sum per sub-block.
+///
+/// # Safety
+/// The CPU must have AVX-512BW. No length is the caller's duty: the `assert!`s at the top bound
+/// `q8.bsums`, the one load whose length is known only at run time; the other loads are inside
+/// range-checked sub-slices, their widths resting on the `const` assertions at the top of this
+/// file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -272,6 +285,12 @@ pub(super) fn vec_dot_q4k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out:
 /// directly loadable as a ymm/zmm per pair `k`. This is the exact decode the AVX2/AVX512BW/VNNI
 /// Q4_K batch kernels shared verbatim — factored out so the nibble-unpack lives in one place.
 /// Bit-identical by construction: only integer/f16 decode, no float reduction.
+///
+/// # Safety
+/// The CPU must have AVX2. No length is the caller's duty: every load is inside a range-checked
+/// sub-slice (of the weight row, the activation's codes or a buffer built here) or a fixed array,
+/// and the other fields are indexed with checks. The load widths rest on the `const` assertions at
+/// the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline]
@@ -465,6 +484,11 @@ pub fn vec_dot_q4k_batch<const CAPPED: bool>(row: &[u8], q8s: &[Q8], in_f: usize
     vec_dot_q4k_batch_scalar(row, q8s, in_f, out);
 }
 
+/// # Safety
+/// The CPU must have AVX-512BW. No length is the caller's duty: every load is inside a
+/// range-checked sub-slice (of the weight row, the activation's codes or a buffer built here) or a
+/// fixed array, and the other fields are indexed with checks. The load widths rest on the `const`
+/// assertions at the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -591,6 +615,12 @@ pub(super) unsafe fn vec_dot_q4k_batch2_avx512bw(
 
 /// AVX512-VNNI variant of [`vec_dot_q4k_batch2_avx512bw`] (2-row tile, q8 loaded once per pair,
 /// dpbusd replacing maddubs+madd — see [`vec_dot_q4k_dec_vnni`]'s bit-identity note).
+///
+/// # Safety
+/// The CPU must have AVX-512BW and AVX-512 VNNI. No length is the caller's duty: every load is
+/// inside a range-checked sub-slice (of the weight row, the activation's codes or a buffer built
+/// here) or a fixed array, and the other fields are indexed with checks. The load widths rest on
+/// the `const` assertions at the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -722,9 +752,14 @@ pub fn vec_dot_q4k_batch2<const CAPPED: bool>(
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::vnni::<CAPPED>() {
+            // SAFETY: the check licenses AVX-512BW and VNNI. The kernel loads only from
+            // range-checked sub-slices of the two rows, its own decoded buffers and the
+            // activations' codes, and indexes the outputs with checks. The load widths rest on the
+            // `const` assertions at the top of this file.
             return unsafe { vec_dot_q4k_batch2_vnni(row_a, row_b, q8s, in_f, out_a, out_b) };
         }
         if crate::simd::avx512::<CAPPED>() {
+            // SAFETY: the check licenses AVX-512BW; lengths as on the VNNI arm.
             return unsafe { vec_dot_q4k_batch2_avx512bw(row_a, row_b, q8s, in_f, out_a, out_b) };
         }
     }
@@ -733,6 +768,11 @@ pub fn vec_dot_q4k_batch2<const CAPPED: bool>(
     vec_dot_q4k_batch::<CAPPED>(row_b, q8s, in_f, out_b);
 }
 
+/// # Safety
+/// The CPU must have AVX-512BW. No length is the caller's duty: rows are cut with checked slicing,
+/// the decoded buffers are allocated here at `Q4K_QK` bytes a block and loaded at offsets inside
+/// their block, and the rest is sliced or indexed with checks. The load widths rest on the `const`
+/// assertions at the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -873,6 +913,10 @@ pub fn vec_dot_q4k_batch8<const CAPPED: bool>(
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::avx512::<CAPPED>() {
+            // SAFETY: the check licenses AVX-512BW. The kernel cuts the rows with checked slicing
+            // and loads from buffers it allocates at `Q4K_QK` bytes a block, and from sub-slices of
+            // the activations' codes. The load widths rest on the `const` assertions at the top of
+            // this file.
             return unsafe { vec_dot_q4k_batch8_avx512bw(rows, q8s, in_f, outs) };
         }
     }

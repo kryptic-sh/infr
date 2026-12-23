@@ -24,13 +24,13 @@ pub fn vec_dot_q2k<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::avx512::<CAPPED>() {
-            // SAFETY (both arms): the check licenses the tier. Each kernel cuts a weight block and
-            // its activation block as range-checked sub-slices of their exact sizes, and loads
-            // inside them at offsets the block layout fixes (the load helpers assert each in debug
-            // builds).
+            // SAFETY: the check licenses AVX-512BW. Lengths are not this caller's duty: the kernel
+            // loads only from range-checked sub-slices. The load widths rest on the `const`
+            // assertions at the top of this file.
             return unsafe { vec_dot_q2k_avx512bw(row, q8, in_f) };
         }
         if crate::simd::avx2::<CAPPED>() {
+            // SAFETY: the check licenses AVX2; lengths as on the arm above.
             return unsafe { vec_dot_q2k_avx2(row, q8, in_f) };
         }
     }
@@ -89,6 +89,12 @@ pub(super) fn vec_dot_q2k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// trick Q6_K uses) aligns EXACTLY with `q8b[n*128 + k*32 .. +32]` — 32 elements = sub-block
 /// `8n+2k` (low 16) + `8n+2k+1` (high 16). `maddubs(q2_u8, q8_i8) → madd(1)` then split the ymm into
 /// two 16-elem sub-block dots. The `sm` (min) term is an order-free i32 sum over `q8.bsums16`.
+///
+/// # Safety
+/// The CPU must have AVX2. No length is the caller's duty: every load is inside a range-checked
+/// sub-slice (of the weight row, the activation's codes or a buffer built here) or a fixed array,
+/// and the other fields are indexed with checks. The load widths rest on the `const` assertions at
+/// the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline]
@@ -143,6 +149,12 @@ pub(super) unsafe fn vec_dot_q2k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// = `n=0` (sub-blocks `2k`,`2k+1`), upper 256 = `n=1` (`8+2k`,`8+2k+1`). The matching q8 bytes
 /// (`q8b[k*32..]` for `n=0`, `q8b[128+k*32..]` for `n=1`) are non-contiguous → 2 ymm loads + insert.
 /// One `maddubs512 → madd512` covers 64 elements; the 16×i32 result splits into four 16-elem dots.
+///
+/// # Safety
+/// The CPU must have AVX-512BW. No length is the caller's duty: every load is inside a
+/// range-checked sub-slice (of the weight row, the activation's codes or a buffer built here) or a
+/// fixed array, and the other fields are indexed with checks. The load widths rest on the `const`
+/// assertions at the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -261,6 +273,12 @@ pub(super) fn vec_dot_q2k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out:
 /// chunk `c` holds two 16-elem sub-blocks (`2c` lo, `2c+1` hi) aligned with `q8b[c*32..]`. One
 /// `maddubs → madd` → split ymm gives both sub-block dots. Integer dot is order-free and the
 /// epilogue matches scalar → bit-identical.
+///
+/// # Safety
+/// The CPU must have AVX2. No length is the caller's duty: every load is inside a range-checked
+/// sub-slice (of the weight row, the activation's codes or a buffer built here) or a fixed array,
+/// and the other fields are indexed with checks. The load widths rest on the `const` assertions at
+/// the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -299,6 +317,12 @@ pub(super) unsafe fn vec_dot_q2k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize,
 /// AVX-512BW Q2_K batch: process sub-block quads via zmm (64 contiguous flat + q8 bytes = pair of
 /// 32-byte chunks `2cp`,`2cp+1` → sub-blocks `4cp..4cp+4`). `maddubs512 → madd512`, split to four
 /// 16-elem dots. Bit-identical to the scalar path.
+///
+/// # Safety
+/// The CPU must have AVX-512BW. No length is the caller's duty: every load is inside a
+/// range-checked sub-slice (of the weight row, the activation's codes or a buffer built here) or a
+/// fixed array, and the other fields are indexed with checks. The load widths rest on the `const`
+/// assertions at the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -351,6 +375,12 @@ pub(super) unsafe fn vec_dot_q2k_batch_avx512bw(
 /// maddubs+madd pair into ONE u8×s8→i32 dot-accumulate. Bit-identical — the codes (0–3) × |q8| ≤127
 /// never saturated maddubs' i16 either, so the i32 lanes hold the same per-4-byte-group sums, and
 /// the hadd/scale order is unchanged.
+///
+/// # Safety
+/// The CPU must have AVX-512BW and AVX-512 VNNI. No length is the caller's duty: every load is
+/// inside a range-checked sub-slice (of the weight row, the activation's codes or a buffer built
+/// here) or a fixed array, and the other fields are indexed with checks. The load widths rest on
+/// the `const` assertions at the top of this file.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -449,12 +479,18 @@ pub fn vec_dot_q2k_batch<const CAPPED: bool>(row: &[u8], q8s: &[Q8], in_f: usize
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::vnni::<CAPPED>() {
+            // SAFETY: the check licenses AVX-512BW and VNNI. The kernel loads only from
+            // range-checked sub-slices of the row, the activations' codes and its own decoded
+            // buffers, and indexes `out` with checks. The load widths rest on the `const`
+            // assertions at the top of this file.
             return unsafe { vec_dot_q2k_batch_vnni(row, q8s, in_f, out) };
         }
         if crate::simd::avx512::<CAPPED>() {
+            // SAFETY: the check licenses AVX-512BW; lengths as on the VNNI arm.
             return unsafe { vec_dot_q2k_batch_avx512bw(row, q8s, in_f, out) };
         }
         if crate::simd::avx2::<CAPPED>() {
+            // SAFETY: the check licenses AVX2; lengths as on the arms above.
             return unsafe { vec_dot_q2k_batch_avx2(row, q8s, in_f, out) };
         }
     }

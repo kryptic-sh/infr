@@ -132,7 +132,7 @@ impl<B: Backend> ChatModel for DiffusionGemmaChat<B> {
                 .map_err(|e| anyhow::anyhow!("encode: {e}"))?;
             self.sess
                 .as_mut()
-                .unwrap()
+                .expect("ensure_sess opened it")
                 .prefill(&self.model, enc.get_ids())
         })
     }
@@ -266,7 +266,7 @@ impl<B: Backend> DiffusionGemmaChat<B> {
         let stop = || crate::sampling::abort_requested(req);
 
         let result = crate::diffusion::diffusion_generate(
-            self.sess.as_mut().unwrap(),
+            self.sess.as_mut().expect("ensure_sess opened it"),
             &self.model,
             &prompt_tokens,
             canvas_len,

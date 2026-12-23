@@ -145,7 +145,7 @@ impl ChatModel for DenseSeamChat {
         }
         self.ensure_session()?;
         self.model.generate_vulkan_session(
-            self.session.as_mut().unwrap(),
+            self.session.as_mut().expect("ensure_session opened it"),
             prompt,
             max_new,
             req,
@@ -168,7 +168,7 @@ impl ChatModel for DenseSeamChat {
     ) -> Result<GenStats> {
         self.ensure_session()?;
         self.model.generate_vulkan_session_constrained(
-            self.session.as_mut().unwrap(),
+            self.session.as_mut().expect("ensure_session opened it"),
             prompt,
             max_new,
             Some(constraint),

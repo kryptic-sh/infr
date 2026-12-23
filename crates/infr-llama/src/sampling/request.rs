@@ -294,14 +294,16 @@ impl RequestCtx {
     /// to. No-op when this request did not ask for log probabilities.
     pub fn push_logprob(&self, lp: infr_chat::TokenLogprob) {
         if let Some(sink) = &self.logprobs {
-            sink.lock().expect("logprob sink poisoned").push(lp);
+            sink.lock()
+                .expect("nothing panics while holding the sink")
+                .push(lp);
         }
     }
 
     /// Take every log probability queued since the last call. Empty when none were asked for.
     pub fn take_logprobs(&self) -> Vec<infr_chat::TokenLogprob> {
         self.logprobs.as_ref().map_or_default(|sink| {
-            std::mem::take(&mut *sink.lock().expect("logprob sink poisoned"))
+            std::mem::take(&mut *sink.lock().expect("nothing panics while holding the sink"))
         })
     }
 

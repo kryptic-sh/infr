@@ -88,7 +88,7 @@ impl ChatModel for MetalSeamChat {
         }
         self.ensure_session()?;
         self.model.generate_metal_session(
-            self.session.as_mut().unwrap(),
+            self.session.as_mut().expect("ensure_session opened it"),
             prompt,
             max_new,
             req,
@@ -111,7 +111,7 @@ impl ChatModel for MetalSeamChat {
     ) -> Result<GenStats> {
         self.ensure_session()?;
         self.model.generate_metal_session_constrained(
-            self.session.as_mut().unwrap(),
+            self.session.as_mut().expect("ensure_session opened it"),
             prompt,
             max_new,
             Some(constraint),
@@ -209,8 +209,14 @@ impl ChatModel for SpecMetalChat {
         }
         self.ensure_sessions()?;
         // Split borrows: sessions come out of the options for the call.
-        let mut ts = self.target_session.take().unwrap();
-        let mut ds = self.draft_session.take().unwrap();
+        let mut ts = self
+            .target_session
+            .take()
+            .expect("ensure_sessions opened it");
+        let mut ds = self
+            .draft_session
+            .take()
+            .expect("ensure_sessions opened it");
         let r = self.target.generate_metal_spec(
             &mut ts,
             &self.draft,

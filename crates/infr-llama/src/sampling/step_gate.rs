@@ -39,11 +39,17 @@ impl StepGate {
     /// Block until this caller's ticket comes up. The returned [`GatePass`] releases the baton to
     /// the next ticket-holder on drop.
     pub(super) fn enter(&self) -> GatePass<'_> {
-        let mut g = self.inner.lock().expect("step gate poisoned");
+        let mut g = self
+            .inner
+            .lock()
+            .expect("nothing panics while holding the gate's lock");
         let ticket = g.next;
         g.next += 1;
         while g.serving != ticket {
-            g = self.turn.wait(g).expect("step gate poisoned");
+            g = self
+                .turn
+                .wait(g)
+                .expect("nothing panics while holding the gate's lock");
         }
         GatePass(self)
     }

@@ -210,7 +210,7 @@ jobs:
           grep -E "Summary .* 3 tests run: 3 passed" completions.log
 
   # CPU generation goldens against REAL models. The `cpu_golden_*` /
-  # `cpu_kv_*` tests in `infr-llama/tests/cpu_backend.rs` self-skip when the
+  # `cpu_kv_*` tests in `infr-llama/tests/cpu_backend/` self-skip when the
   # GGUF isn't in the HF cache (see the `need_model!` macro), so on a bare
   # runner they always no-op — which is exactly how a real arch-correctness bug
   # (the Q8_0 sub-256 truncation that changed gemma-3-1b's output) slipped past

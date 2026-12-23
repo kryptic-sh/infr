@@ -3,7 +3,7 @@
 //! `rope_freqs` divisors the full layers read, written to a temp file and driven through the REAL
 //! loader and seam — on CPU unconditionally, and on Vulkan behind `#[ignore]`.
 //!
-//! The real 1.7B file is checked against llama.cpp in `cpu_backend.rs` (see git history of docs/plan/03-lfm3.md),
+//! The real 1.7B file is checked against llama.cpp in `cpu_backend/` (see git history of docs/plan/03-lfm3.md),
 //! but only where it is in the HF cache; this file is what CI runs. Its window is four tokens, so
 //! the eight-token prompt reaches past it on the window layer.
 //!

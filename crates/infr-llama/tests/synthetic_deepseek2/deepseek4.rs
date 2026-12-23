@@ -1004,7 +1004,7 @@ fn dsv4_ratio0_model() -> SyntheticModel {
 // `[n_expert_used, n_vocab]` table indexed by TOKEN ID — instead of the router's top-k.
 // `Op::GatherI32` produces the `[batch, n_expert_used]` selection and `Op::MoeFfn::expert_ids`
 // runs it. The router still runs: the routing WEIGHTS are its own sqrt-softplus probs at the
-// hash-chosen experts (`seam_op_parity.rs`'s `moe_hash_routing_parity` pins that arithmetic; what
+// hash-chosen experts (`seam_op_parity/moe.rs`'s `moe_hash_routing_parity` pins that arithmetic; what
 // is pinned HERE is that the whole-model emit reads the right table row for the right token).
 //
 // Every test below is built so that it CANNOT pass if the emit fell back to `expert_ids: None`:

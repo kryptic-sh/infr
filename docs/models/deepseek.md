@@ -306,7 +306,7 @@ experts → add shared expert. All of this exists.
 
 - `cpu_deepseek_config` — opens the GGUF, asserts the arch string, asserts every
   gate boolean including that other arches' gates are false. (Pattern:
-  `cpu_bitnet_config` in `infr-llama/tests/cpu_backend.rs`.)
+  `cpu_bitnet_config` in `infr-llama/tests/cpu_backend/bitnet.rs`.)
 - `cpu_deepseek_prefill_paris` — top-1 token after "The capital of France is".
   (Pattern: `cpu_bitnet_prefill_paris`.)
 - `gpu_seam_matches_cpu_deepseek` — token-identical CPU vs Vulkan, `#[ignore]`d
@@ -522,10 +522,10 @@ near-zero-probability experts.
       the YaRN ramp + wk_b/wv_b orientation fixes.
 - [x] `cpu_deepseek2_golden` — hash-locked generation, blessed from the coherent
       post-fix output (2026-08-07).
-- [x] **An op-level MLA parity test** in `infr-llama/tests/seam_op_parity.rs`
-      against a hand-written CPU reference, following `deltanet_parity`. This is
-      the one that matters: it is the only cheap check that survives into stages
-      3–4.
+- [x] **An op-level MLA parity test** in
+      `infr-llama/tests/seam_op_parity/mla.rs` against a hand-written CPU
+      reference, following `deltanet_parity`. This is the one that matters: it
+      is the only cheap check that survives into stages 3–4.
 - [x] **A numeric YaRN check against llama.cpp at a long context** — done
       2026-08-07 on the V2-Lite Q4_K GGUF vs llama.cpp `c629da5` (CPU
       reference):
@@ -767,7 +767,7 @@ a gather remains a pure optimisation on top.
 
 ### What is verified, and what cannot be
 
-All verification of the indexer is synthetic — `tests/synthetic_deepseek2.rs`
+All verification of the indexer is synthetic — `tests/synthetic_deepseek2/`
 builds a `deepseek32` GGUF from the same description as the `deepseek2` one plus
 an indexer. A real V3.2 file exists locally, but it declares `deepseek2` and
 carries no indexer tensors, so it cannot exercise any of this; the public files
@@ -791,11 +791,12 @@ that do declare `deepseek32` are far larger than this box can run.
   the output moves by `max|Δ| = 2.52` against a logit rms of `1.11`. A version
   of this suite without that case would pass with the mask never reaching the
   kernel.
-- `rope_neox_and_norm_parity`, `topk_mask_parity`,
-  `mla_key_bias_removes_the_masked_keys` in `seam_op_parity.rs` — op-level, CPU
-  vs from-definition references and CPU vs Vulkan. The `key_bias` case checks
-  the equivalence that matters: masking a key is exactly the key not being in
-  the cache.
+- `rope_neox_and_norm_parity` in `seam_op_parity/norm_rope.rs`,
+  `topk_mask_parity` in `seam_op_parity/indexer.rs` and
+  `mla_key_bias_removes_the_masked_keys` in `seam_op_parity/mla.rs` — op-level,
+  CPU vs from-definition references and CPU vs Vulkan. The `key_bias` case
+  checks the equivalence that matters: masking a key is exactly the key not
+  being in the cache.
 - `synthetic_deepseek32_indexer_selection_is_locked` — a tolerance-based lock on
   the restricted run's logits. It is a REGRESSION lock blessed from this
   implementation, not an independent oracle; what it buys is that the indexer's
@@ -894,12 +895,12 @@ Traps, each of which produces silent wrongness:
   `RmsNormAdd` and nothing mean-centred, so it needed a new op rather than a
   config flag. **Done**: `Op::LayerNorm` landed on CPU, Vulkan
   (`layernorm.comp`) and Metal (`layernorm_f32`), with `layernorm_parity` in
-  `seam_op_parity.rs` checking the CPU kernel against a from-definition f64
-  reference, and the per-kernel harness's `norm` family (`infr-vulkan`'s
-  `kernel_precision`) holding `layernorm.comp` to its own f64 reference and
-  bound. The arithmetic follows `ggml_compute_forward_norm_f32`: the BIASED
-  variance estimator, `eps` INSIDE the sqrt, then `* weight` then `+ bias`. The
-  `deepseek32` indexer emit is its only caller.
+  `seam_op_parity/norm_rope.rs` checking the CPU kernel against a
+  from-definition f64 reference, and the per-kernel harness's `norm` family
+  (`infr-vulkan`'s `kernel_precision`) holding `layernorm.comp` to its own f64
+  reference and bound. The arithmetic follows `ggml_compute_forward_norm_f32`:
+  the BIASED variance estimator, `eps` INSIDE the sqrt, then `* weight` then
+  `+ bias`. The `deepseek32` indexer emit is its only caller.
 - The indexer keeps a **second, independent KV cache**: one
   `index_head_dim`-wide row per token per layer, on top of the 576-wide MLA
   cache. **Done**: it rides the V side MLA leaves empty (`seam::kv_row_elems`),

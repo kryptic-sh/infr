@@ -294,12 +294,12 @@ two positions (as on every model).
 
 llama.cpp at the pin runs V4 on the CPU; `llama-debug` is built under `build/`
 and `build-vulkan/`. The harness for a real file is `read_llama_debug_dump` and
-`prefill_matches_llama_debug_dump` in `cpu_backend.rs` (`INFR_LLAMA_DUMP`,
-`INFR_LLAMA_DUMP_MODEL`, `INFR_LLAMA_DUMP_GEN`); add a `_dsv4` wrapper as LFM3
-has. For bisecting, `llama-debug --verbose` prints sums of `hca_state_compress`,
-`csa_state_compress`, `lid_top_k` and `attn_csa_lid`. The shipped file does not
-load in llama.cpp on the 64 GB machine (plan 09 S8 has the attempts), so the
-synthetic file is the oracle.
+`prefill_matches_llama_debug_dump` in `cpu_backend/llama_dump.rs`
+(`INFR_LLAMA_DUMP`, `INFR_LLAMA_DUMP_MODEL`, `INFR_LLAMA_DUMP_GEN`); add a
+`_dsv4` wrapper as LFM3 has. For bisecting, `llama-debug --verbose` prints sums
+of `hca_state_compress`, `csa_state_compress`, `lid_top_k` and `attn_csa_lid`.
+The shipped file does not load in llama.cpp on the 64 GB machine (plan 09 S8 has
+the attempts), so the synthetic file is the oracle.
 
 **llama.cpp on the synthetic V4 file (slice S5a).**
 `crates/infr-llama/tests/synthetic_deepseek4_llama_cpp.rs` builds four cases

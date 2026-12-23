@@ -17,7 +17,7 @@ use infr_llama::tolerance::{PathClass, RunScore};
 /// and the device-memory rule that keeps it off a discrete one without the room for it.
 #[path = "hostroom.rs"]
 mod hostroom;
-/// The resident run's floor the gate's device-memory rule prices; shared with `cpu_backend.rs`,
+/// The resident run's floor the gate's device-memory rule prices; shared with `cpu_backend/`,
 /// which uses more of it.
 #[allow(dead_code)]
 #[path = "placement_room.rs"]

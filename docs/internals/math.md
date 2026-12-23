@@ -937,12 +937,11 @@ table unchanged.
 
 ## What the migration changed in the CPU goldens
 
-S2 re-blessed every cached CPU golden in
-`crates/infr-llama/tests/cpu_backend.rs` once. Each case now has one hash, the
-same natively on Windows and under WSL. Before, a case either had one hash or
-one per operating system ("Win / Linux" below). Five of the 17 cases changed
-text on each system, every one at a near tie, and each new text is still
-coherent.
+S2 re-blessed every cached CPU golden in `crates/infr-llama/tests/cpu_backend/`
+once. Each case now has one hash, the same natively on Windows and under WSL.
+Before, a case either had one hash or one per operating system ("Win / Linux"
+below). Five of the 17 cases changed text on each system, every one at a near
+tie, and each new text is still coherent.
 
 | Test, case                                                                                 | Before (Win / Linux)                      | After                |
 | ------------------------------------------------------------------------------------------ | ----------------------------------------- | -------------------- |

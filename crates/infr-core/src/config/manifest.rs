@@ -459,7 +459,7 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
     ),
     (
         "INFR_BLESS",
-        "test/dev knob: makes the CPU golden tests print their hashes and text instead of asserting them (infr-llama/tests/cpu_backend.rs).",
+        "test/dev knob: makes the CPU golden tests print their hashes and text instead of asserting them (infr-llama/tests/cpu_backend/main.rs).",
     ),
     (
         "INFR_DSV4_GGUF_DIR",
@@ -471,15 +471,15 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
     ),
     (
         "INFR_L4_N",
-        "test/dev knob: tokens the ignored Llama 4 Scout CPU test generates (infr-llama/tests/cpu_backend.rs).",
+        "test/dev knob: tokens the ignored Llama 4 Scout CPU test generates (infr-llama/tests/cpu_backend/llama4.rs).",
     ),
     (
         "INFR_L4_NOBOS",
-        "test/dev knob: drops the BOS token from the ignored Llama 4 Scout CPU test's prompt (infr-llama/tests/cpu_backend.rs).",
+        "test/dev knob: drops the BOS token from the ignored Llama 4 Scout CPU test's prompt (infr-llama/tests/cpu_backend/llama4.rs).",
     ),
     (
         "INFR_L4_PROMPT",
-        "test/dev knob: the prompt of the ignored Llama 4 Scout CPU test (infr-llama/tests/cpu_backend.rs).",
+        "test/dev knob: the prompt of the ignored Llama 4 Scout CPU test (infr-llama/tests/cpu_backend/llama4.rs).",
     ),
     (
         "INFR_LLAMA_DEBUG",
@@ -487,15 +487,15 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
     ),
     (
         "INFR_LLAMA_DUMP",
-        "test/dev fixture: a llama.cpp logits dump the ignored oracle tests score against (infr-llama/tests/cpu_backend.rs, cpu_act_quant.rs).",
+        "test/dev fixture: a llama.cpp logits dump the ignored oracle tests score against (infr-llama/tests/cpu_backend/llama_dump.rs, cpu_act_quant.rs).",
     ),
     (
         "INFR_LLAMA_DUMP_MODEL",
-        "test/dev fixture: the GGUF `INFR_LLAMA_DUMP` was made from (infr-llama/tests/cpu_backend.rs, cpu_act_quant.rs).",
+        "test/dev fixture: the GGUF `INFR_LLAMA_DUMP` was made from (infr-llama/tests/cpu_backend/llama_dump.rs, cpu_act_quant.rs).",
     ),
     (
         "INFR_LLAMA_DUMP_GEN",
-        "test/dev knob: tokens the llama.cpp dump test generates greedily beyond the prompt (infr-llama/tests/cpu_backend.rs).",
+        "test/dev knob: tokens the llama.cpp dump test generates greedily beyond the prompt (infr-llama/tests/cpu_backend/llama_dump.rs).",
     ),
     (
         "INFR_METAL_MOE_ROWS",

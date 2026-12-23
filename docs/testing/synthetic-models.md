@@ -104,8 +104,8 @@ records it:
 > arch-correctness bug (the Q8_0 sub-256 truncation that changed gemma-3-1b's
 > output) slipped past CI.
 
-Measured on this machine today, `crates/infr-llama/tests/cpu_backend.rs` has
-**84 `#[test]` functions**: 45 `#[ignore]`d, 6 `cfg(target_os = "macos")` (not
+Measured on this machine today, `crates/infr-llama/tests/cpu_backend/` has **84
+`#[test]` functions**: 45 `#[ignore]`d, 6 `cfg(target_os = "macos")` (not
 compiled on Linux at all), leaving **33 that run under plain `cargo test`**. Of
 those 33, **6 self-skip** for a missing fixture and report as passed —
 `cpu_golden_qwen3moe`, `cpu_qwen35moe_prefill_finite`, `cpu_llama4_config`,
@@ -123,7 +123,7 @@ independent of disk space.
 
 ## What already exists — this is a generalization, not a new build
 
-`crates/infr-llama/tests/synthetic_deepseek2.rs` already does exactly this for
+`crates/infr-llama/tests/synthetic_deepseek2/` already does exactly this for
 `deepseek2`, `deepseek32` and `deepseek4`: it builds a GGUF in memory, writes it
 to a temp file, and drives it through the real `Config::from_gguf` and the real
 seam. Its module doc has an explicit "Adding an architecture" section.
@@ -183,7 +183,7 @@ These are the concrete build items, not vague gaps:
 - **The decode path.** Synthetic tests run a single causal prefill via
   `verify_dense_cpu`/`verify_dense_vulkan`. They never touch the autoregressive
   decode loop, sampling, the tokenizer (the prompt is raw `u32` ids), or chat
-  templating. `cpu_backend.rs`'s `cpu_gen` exercises all four.
+  templating. `cpu_backend/main.rs`'s `cpu_gen` exercises all four.
 - **Shape validation.** `crates/infr-llama/src/seam/wshape.rs` validates every
   loaded weight tensor's dims against `Config` (ignoring trailing size-1 dims as
   GGML does; leading size-1 dims are not ignored because no GGUF writer is known

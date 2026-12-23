@@ -201,8 +201,8 @@ void main() {
     // the sliding-window mask (lo/j0) already excludes, so this mapping is exact. Copied from
     // `attn_partial.comp`; on a full-context cache every processed j < kv_len <= rcap, so it is the
     // identity there and a RING build stays correct (just pays the modulo).
-    uint rcap = (pc.cap > 0u) ? pc.cap / (pc.nkv * hd) : 0u;
-#define RROW(j) ((rcap > 0u) ? ((j) % rcap) : (j))
+#include "attn_ring.glsl"
+    uint rcap = ATTN_RING_CAP(hd);
 #else
 #define RROW(j) (j)
 #endif

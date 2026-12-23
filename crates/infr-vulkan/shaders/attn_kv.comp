@@ -183,7 +183,8 @@ void main() {
     // SWA ring cache: row capacity = cap / row width. Key/value POSITION j lives at row j % rcap —
     // the ring only ever recycles rows whose positions the sliding-window mask (lo) already
     // excludes, so this is exact. On a full-context cache j < kv_len <= rcap: identity.
-    uint rcap = (pc.cap > 0u) ? pc.cap / (pc.nkv * hd) : 0u;
+#include "attn_ring.glsl"
+    uint rcap = ATTN_RING_CAP(hd);
     // scale > 0 → caller-supplied (gemma4 uses 1.0, QK-norm controls magnitude); else 1/√hd default.
     float scale = pc.scale > 0.0 ? pc.scale : 1.0 / sqrt(float(hd));
 
@@ -208,7 +209,7 @@ void main() {
             if (j < lo) {
                 s = -3.0e38; // outside the sliding window → masked (exp → 0)
             } else {
-                uint jr = (rcap > 0u) ? (j % rcap) : j;
+                uint jr = RROW(j);
                 uint kbase = (jr * pc.nkv + kvh) * hd;
                 float dotv = 0.0;
                 for (uint d = 0u; d < hd; d++) { dotv += q_sh[d] * KREAD(kbase + d); }
@@ -248,7 +249,7 @@ void main() {
             if (d < hd) {
                 float a = 0.0;
                 for (uint j = ts; j < te; j++) {
-                    uint jr = (rcap > 0u) ? (j % rcap) : j;
+                    uint jr = RROW(j);
                     a += sc[j - ts] * VREAD((jr * pc.nkv + kvh) * hd + d);
                 }
                 acc[c] = acc[c] * corr + a;

@@ -421,6 +421,8 @@ impl Backend for MetalBackend {
         let len = bytes.max(4);
         let raw = new_shared_buffer(&self.device, len)?;
         // calloc contract: MTL buffers are not guaranteed zeroed; memset the (host-visible) contents.
+        // SAFETY: `raw` was just allocated `len` bytes long in shared storage, and no one else
+        // holds it.
         unsafe { std::ptr::write_bytes(raw.contents() as *mut u8, 0u8, len) };
         // Advance the weight-load progress bar (if a scope is open) — the single funnel every
         // weight upload passes through (mirrors the Vulkan backend).
@@ -446,6 +448,7 @@ impl Backend for MetalBackend {
         let len = bytes.max(4);
         let raw = new_shared_buffer(&self.device, len)?;
         #[cfg(debug_assertions)]
+        // SAFETY: as in `alloc`: a new shared-storage buffer of `len` bytes.
         unsafe {
             std::ptr::write_bytes(raw.contents() as *mut u8, 0xFFu8, len)
         };
@@ -461,6 +464,8 @@ impl Backend for MetalBackend {
         if src.len() > b.len {
             return Err(be(format!("upload: src {} > buffer {}", src.len(), b.len)));
         }
+        // SAFETY: `src` fits the buffer (checked above). No API hands out a slice into a
+        // buffer's memory, so `src` does not overlap it.
         unsafe {
             std::ptr::copy_nonoverlapping(src.as_ptr(), b.raw.contents() as *mut u8, src.len());
         }
@@ -476,6 +481,8 @@ impl Backend for MetalBackend {
                 b.len
             )));
         }
+        // SAFETY: `dst` is no longer than the buffer (checked above), and it cannot be a view
+        // of the buffer's memory, as no API hands one out.
         unsafe {
             std::ptr::copy_nonoverlapping(
                 b.raw.contents() as *const u8,
@@ -552,6 +559,7 @@ fn new_shared_buffer(device: &metal::DeviceRef, len: usize) -> Result<MtlBuffer>
     }
     let options = metal::MTLResourceOptions::StorageModeShared.bits();
     // `new…` returns a +1 object, owned by the `MtlBuffer` that releases it on drop.
+    // SAFETY: the selector is `MTLDevice`'s, with `NSUInteger` length and options.
     let raw: *mut metal::MTLBuffer =
         unsafe { msg_send![device, newBufferWithLength: len as u64 options: options] };
     if raw.is_null() {
@@ -559,6 +567,7 @@ fn new_shared_buffer(device: &metal::DeviceRef, len: usize) -> Result<MtlBuffer>
             "Metal could not allocate a {len}-byte buffer (device memory exhausted)"
         )));
     }
+    // SAFETY: `raw` is a non-null `MTLBuffer` that this call owns.
     Ok(unsafe { MtlBuffer::from_ptr(raw) })
 }
 

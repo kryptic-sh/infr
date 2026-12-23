@@ -400,6 +400,8 @@ impl MetalBackend {
                 if let Some(b) = bindings.get(pid) {
                     let buf = metal_buf(b);
                     if buf.len >= 4 {
+                        // SAFETY: a shared-storage buffer's contents are CPU-visible and
+                        // page-aligned, and this one holds at least the four bytes read.
                         let v = unsafe { *(buf.raw.contents() as *const i32) };
                         if v >= 0 {
                             r.dynpos = Some(v as u32);
@@ -514,6 +516,8 @@ impl MetalBackend {
                 // Pull the value back to the host mirror (flushes the batch if it's still on-device).
                 self.ensure_host(&mut r, g, id)?;
                 let src: &[u8] = bytemuck::cast_slice(&r.vals[i]);
+                // SAFETY: the copy is clamped to both lengths, and `src` is the host mirror,
+                // not a view of the buffer it is copied into.
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         src.as_ptr(),

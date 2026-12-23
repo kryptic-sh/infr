@@ -201,6 +201,7 @@ impl MetalBackend {
     /// A device buffer initialized from an f32 host slice.
     pub(super) fn f32_buf(&self, data: &[f32]) -> Result<MtlBuffer> {
         let buf = new_shared_buffer(&self.device, data.len().max(1) * 4)?;
+        // SAFETY: the new buffer holds at least `data.len()` f32s and nothing else refers to it.
         unsafe {
             std::ptr::copy_nonoverlapping(data.as_ptr(), buf.contents() as *mut f32, data.len());
         }
@@ -215,6 +216,7 @@ impl MetalBackend {
             .ok_or_else(|| crate::be(format!("zeros_buf: {n} f32s overflows usize bytes")))?;
         let buf = new_shared_buffer(&self.device, bytes)?;
         // MTLBuffer contents are not guaranteed zeroed by Metal; fulfill the zero-init contract.
+        // SAFETY: the new buffer is `bytes` long.
         unsafe { std::ptr::write_bytes(buf.contents() as *mut u8, 0u8, bytes) };
         Ok(buf)
     }
@@ -235,8 +237,18 @@ impl MetalBackend {
     }
 
     /// Read `n` f32s out of a device buffer.
+    ///
+    /// # Panics
+    ///
+    /// When `buf` is shorter than `n` f32s.
     pub(super) fn read_f32(buf: &MtlBuffer, n: usize) -> Vec<f32> {
+        assert!(
+            buf.length() as usize / 4 >= n,
+            "a device buffer of {} bytes holds fewer than {n} f32s",
+            buf.length()
+        );
         let mut out = vec![0f32; n];
+        // SAFETY: the buffer holds `n` f32s (asserted), shared and page-aligned.
         unsafe {
             std::ptr::copy_nonoverlapping(buf.contents() as *const f32, out.as_mut_ptr(), n);
         }
@@ -349,6 +361,7 @@ impl MetalBackend {
     /// A device buffer initialized from a raw byte slice.
     fn bytes_buf(&self, data: &[u8]) -> Result<MtlBuffer> {
         let buf = new_shared_buffer(&self.device, data.len().max(1))?;
+        // SAFETY: the new buffer holds at least `data.len()` bytes and nothing else refers to it.
         unsafe {
             std::ptr::copy_nonoverlapping(data.as_ptr(), buf.contents() as *mut u8, data.len());
         }
@@ -468,8 +481,18 @@ impl MetalBackend {
     }
 
     /// Read `len` bytes at `off` from a buffer's (unified-memory) contents.
+    ///
+    /// # Panics
+    ///
+    /// When the range is not inside the buffer.
     pub(super) fn read_bytes_range(buf: &crate::MetalBuffer, off: usize, len: usize) -> Vec<u8> {
+        assert!(
+            off.checked_add(len).is_some_and(|end| end <= buf.len),
+            "bytes {off}+{len} are outside a buffer of {}",
+            buf.len
+        );
         let mut v = vec![0u8; len];
+        // SAFETY: the range is inside the buffer (asserted), and `v` is a new allocation.
         unsafe {
             std::ptr::copy_nonoverlapping(
                 (buf.raw.contents() as *const u8).add(off),

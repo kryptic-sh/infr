@@ -301,6 +301,9 @@ impl MetalBackend {
     /// `set_len`s over uninitialized memory — this reads the returned NSData directly.
     fn resolve_counters(csb: &metal::CounterSampleBufferRef, len: u64) -> Vec<u64> {
         use objc::{msg_send, sel, sel_impl};
+        // SAFETY: `resolveCounterRange:` takes an `NSRange` and returns nil or an `NSData`,
+        // whose `bytes` are valid for `length`; the copy is bounded by it and by `out`. The
+        // caller passes no more than the sample buffer holds.
         unsafe {
             let range = metal::NSRange {
                 location: 0,

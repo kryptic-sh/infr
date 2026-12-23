@@ -489,6 +489,8 @@ fn pipeline_from_descriptor(
     desc: &ComputePipelineDescriptorRef,
 ) -> std::result::Result<ComputePipelineState, String> {
     let dev: &metal::DeviceRef = device;
+    // SAFETY: the selector is `MTLDevice`'s and the arguments match it; a nil reflection is
+    // allowed with no reflection option. The callers hold an autorelease pool for `err`.
     unsafe {
         let mut err: *mut Object = std::ptr::null_mut();
         // `new…` ⇒ the returned object is +1 and owned by us; `ComputePipelineState`'s Drop
@@ -570,6 +572,8 @@ fn sweep_stale_temps(blob: &Path) {
 /// is what lets the URL outlive the drain.
 fn file_url(path: &Path) -> Option<metal::URL> {
     let s = path.to_str()?;
+    // SAFETY: inside a pool, as `nsstring` asks. `fileURLWithPath:` returns nil or an
+    // autoreleased `NSURL`, retained here so that the `metal::URL` owns it.
     objc::rc::autoreleasepool(|| unsafe {
         let ns = nsstring(s);
         let url: *mut Object = msg_send![class!(NSURL), fileURLWithPath: ns];
@@ -597,6 +601,7 @@ fn supports_binary_archives(device: &Device) -> bool {
 /// transmuted into a Rust `bool` (which has exactly two valid bit patterns).
 fn responds_to(device: &Device, sel: objc::runtime::Sel) -> bool {
     let dev: &metal::DeviceRef = device;
+    // SAFETY: `respondsToSelector:` is on every `NSObject` and returns a `BOOL`.
     let answer: objc::runtime::BOOL = unsafe { msg_send![dev, respondsToSelector: sel] };
     answer != objc::runtime::NO
 }
@@ -611,6 +616,8 @@ fn architecture_name(device: &Device) -> String {
     }
     let dev: &metal::DeviceRef = device;
     // Self-contained pool: the result is an OWNED String, so nothing here outlives the drain.
+    // SAFETY: `architecture` is sent only to a device that answers it, and returns nil or an
+    // `MTLArchitecture`, whose `name` is an `NSString`.
     objc::rc::autoreleasepool(|| unsafe {
         let arch: *mut Object = msg_send![dev, architecture];
         if arch.is_null() {
@@ -625,6 +632,8 @@ fn architecture_name(device: &Device) -> String {
 /// parsing — which is exactly right here: it is hashed verbatim, never interpreted, and only has to
 /// CHANGE when the OS (and with it Metal's compiler) does.
 fn os_version() -> String {
+    // SAFETY: `processInfo` and `operatingSystemVersionString` are plain `NSProcessInfo`
+    // getters; nil is checked, and `nsstring_to_string` takes it.
     objc::rc::autoreleasepool(|| unsafe {
         let info: *mut Object = msg_send![class!(NSProcessInfo), processInfo];
         if info.is_null() {

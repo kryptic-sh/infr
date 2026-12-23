@@ -477,6 +477,8 @@ impl MetalBackend {
             // position again, advancing a recurrent state twice, so a missing tape returns the
             // one id instead (see `Backend::execute_chain`).
             self.execute_graph(plan, bindings)?;
+            // SAFETY: the step has completed, and every `MetalBuffer` holds at least four
+            // shared, page-aligned bytes (`alloc`).
             ids.push(unsafe { *(sampled_buf.raw.contents() as *const u32) });
             let recorded = self
                 .replay
@@ -528,6 +530,7 @@ impl MetalBackend {
             waited
         })?;
         self.note_flush_replay(remaining as u64);
+        // SAFETY: `result` holds `n` ids, `remaining <= n`, and its command buffer completed.
         let chained = unsafe {
             std::slice::from_raw_parts(result.contents() as *const u32, remaining).to_vec()
         };

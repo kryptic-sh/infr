@@ -517,6 +517,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `KNOWN_DEFECTS` entries that excused the refusal
   (`qwen35-0.8b-*-graph-mismatch-*`, `bonsai2-2b-*-graph-mismatch-rdna4`) are
   removed.
+- **diffusion-gemma on Vulkan recovers from a failed memory allocation.** If an
+  allocation failed while a session was setting up self-conditioning, a later
+  denoise step on that session could crash infr. A library caller that starts
+  with self-conditioning on, whose first upload failed, got wrong output from
+  the next step instead. The session now stays as it was, and the next step sets
+  everything up again.
 
 ### Removed
 

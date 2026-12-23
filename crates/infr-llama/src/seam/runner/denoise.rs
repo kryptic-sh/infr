@@ -335,28 +335,37 @@ fn prepare_sc_ping(cx: &mut DenoiseCtx<'_, '_>, mode: ScMode, cc: usize) -> ARes
              previous step's logits"
         ));
     }
-    if use_ping && crate::seam::sc::ensure_sc_ping(be, sc_ping, ping_bytes)? {
-        if sc_temp_inv_buf.is_none() {
-            *sc_temp_inv_buf = Some(
-                be.alloc(4, BufferUsage::Staging)
-                    .map_err(|e| anyhow!("{e}"))?,
-            );
-        }
-        if plan_sc {
-            // Defensive seed: this is the FIRST denoise call ever on this slot and it ALREADY
-            // wants self-conditioning, so the ping slot we're about to read from is freshly
-            // zero-initialized, not real data. Every actual caller (`diffusion_generate`'s
-            // `denoise_block`) resets `sc_logits` to `None` at the start of every block, so
-            // production traffic never takes this branch past the very first call ever — seed
-            // it once from the host slice the caller gave us so a hypothetical caller that
-            // DOESN'T reset stays correct too.
-            let read_idx = 1 - *sc_ping_write;
-            be.upload(
-                sc_ping.as_ref().expect("just allocated")[read_idx].as_ref(),
-                bytemuck::cast_slice(req.sc_logits.expect("plan_sc implies sc_on")),
-            )
-            .map_err(|e| anyhow!("{e}"))?;
-        }
+    if use_ping {
+        // The slot takes the pair and the `temp_inv` buffer only once both and the seed are
+        // made: a slot holding some of them would skip the rest on its next call.
+        crate::seam::sc::ensure_sc_ping(be, sc_ping, ping_bytes, |pair| {
+            let temp_inv = match sc_temp_inv_buf {
+                Some(_) => None,
+                None => Some(
+                    be.alloc(4, BufferUsage::Staging)
+                        .map_err(|e| anyhow!("{e}"))?,
+                ),
+            };
+            if plan_sc {
+                // Defensive seed: this is the FIRST denoise call ever on this slot and it
+                // ALREADY wants self-conditioning, so the ping slot we're about to read from is
+                // freshly zero-initialized, not real data. Every actual caller
+                // (`diffusion_generate`'s `denoise_block`) resets `sc_logits` to `None` at the
+                // start of every block, so production traffic never takes this branch past the
+                // very first call ever — seed it once from the host slice the caller gave us so
+                // a hypothetical caller that DOESN'T reset stays correct too.
+                let read_idx = 1 - *sc_ping_write;
+                be.upload(
+                    pair[read_idx].as_ref(),
+                    bytemuck::cast_slice(req.sc_logits.expect("plan_sc implies sc_on")),
+                )
+                .map_err(|e| anyhow!("{e}"))?;
+            }
+            if temp_inv.is_some() {
+                *sc_temp_inv_buf = temp_inv;
+            }
+            Ok(())
+        })?;
     }
     Ok(())
 }

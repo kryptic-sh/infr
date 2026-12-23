@@ -148,23 +148,27 @@ pub(super) struct SelfCondWeights {
 /// Size `ping` — the denoise loop's ping-pong canvas-logits pair (`SeamKv::sc_ping`) — for a
 /// `bytes`-byte `[cc, vocab]` output, allocating it on first use and REallocating it when the
 /// canvas length changed: each step binds a buffer as the whole `[cc, vocab]` LM-head output, so a
-/// pair sized for a shorter canvas would be written past its end. `Ok(true)` when the pair is new
-/// (zeroed — it holds no previous step's logits).
+/// pair sized for a shorter canvas would be written past its end. `ready` makes whatever goes with
+/// a new pair (zeroed: it holds no previous step's logits) before the pair is stored, so an error
+/// from it, like one from an allocation, leaves `ping` as it was.
 pub(super) fn ensure_sc_ping(
     be: &dyn Backend,
     ping: &mut Option<[Box<dyn Buffer>; 2]>,
     bytes: usize,
-) -> AResult<bool> {
+    ready: impl FnOnce(&[Box<dyn Buffer>; 2]) -> AResult<()>,
+) -> AResult<()> {
     if ping.as_ref().is_some_and(|p| p[0].len_bytes() == bytes) {
-        return Ok(false);
+        return Ok(());
     }
-    *ping = Some([
+    let pair = [
         be.alloc(bytes, BufferUsage::Staging)
             .map_err(|e| anyhow!("{e}"))?,
         be.alloc(bytes, BufferUsage::Staging)
             .map_err(|e| anyhow!("{e}"))?,
-    ]);
-    Ok(true)
+    ];
+    ready(&pair)?;
+    *ping = Some(pair);
+    Ok(())
 }
 
 /// DiffusionGemma self-conditioning block (Phase 2 — see docs/models/diffusion-gemma.md's "Self-
@@ -182,8 +186,8 @@ pub(super) fn ensure_sc_ping(
 /// Vulkan denoise path's SC block IN-GRAPH instead (a `sc_embT` device weight + `Op::Softmax` +
 /// `Op::Linear`/`Op::GatedAct` — see the SC subgraph in `emit_prologue` and `build_sc_embt` below)
 /// since the host matvec here was ~85% of every Vulkan denoise step's wall time (see
-/// `INFR_PROF_STAGES`'s breakdown); Phase-D widened the same in-graph path to Metal (see `gpu_sc`'s
-/// call site below — Metal's Softmax/Linear ops already cover this shape and dtype).
+/// `INFR_PROF_STAGES`'s breakdown); Phase-D widened the same in-graph path to Metal (see `ScMode` in
+/// `runner/denoise.rs` — Metal's Softmax/Linear ops already cover this shape and dtype).
 ///
 /// Phase-A perf: `scw` is the ONE-TIME dequant of the four self-cond tensors (see
 /// `SeamKv::self_cond_w`) — this used to re-dequantize all four on EVERY call.
@@ -415,7 +419,8 @@ mod tests {
 
     /// The pair follows the canvas: allocated on first use, kept while the size holds, and
     /// regrown when a longer canvas arrives (each buffer is bound as the whole `[cc, vocab]`
-    /// output, so the old pair would be written past its end).
+    /// output, so the old pair would be written past its end). A regrow whose `ready` fails keeps
+    /// the old pair.
     #[test]
     fn sc_ping_follows_the_canvas_size() {
         let be = infr_cpu::CpuBackend::new();
@@ -425,17 +430,26 @@ mod tests {
             let p = p.as_ref().expect("allocated");
             (p[0].len_bytes(), p[1].len_bytes())
         };
-        assert!(ensure_sc_ping(&be, &mut ping, short).unwrap());
+        // Whether `ready` ran, which it does for a new pair only.
+        let ensure = |ping: &mut _, bytes| {
+            let mut made = false;
+            ensure_sc_ping(&be, ping, bytes, |_| {
+                made = true;
+                Ok(())
+            })
+            .unwrap();
+            made
+        };
+        assert!(ensure(&mut ping, short));
         assert_eq!(len(&ping), (short, short));
-        assert!(
-            !ensure_sc_ping(&be, &mut ping, short).unwrap(),
-            "same size: kept"
-        );
-        assert!(
-            ensure_sc_ping(&be, &mut ping, long).unwrap(),
-            "longer canvas: regrown"
-        );
+        assert!(!ensure(&mut ping, short), "same size: kept");
+        assert!(ensure(&mut ping, long), "longer canvas: regrown");
         assert_eq!(len(&ping), (long, long));
+        ensure_sc_ping(&be, &mut ping, 2 * long, |_| {
+            Err(anyhow::anyhow!("not ready"))
+        })
+        .expect_err("the failed `ready`");
+        assert_eq!(len(&ping), (long, long), "the old pair stays");
     }
 
     /// The plan hands the op its draws and temperature and reads its three results back: each row

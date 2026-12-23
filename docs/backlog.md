@@ -11325,8 +11325,8 @@ beyond the 2026-11-11 list:
   dequant, sampler, softmax and layernorm bodies; the flash, partial, decode,
   nc_fa, ktile and `attn_kv` attention kernels.
 - **infr-llama:** every graph emitter in `seam/runner/` against its llama.cpp
-  builder; `seam/mod.rs`, `seam/model.rs`, `seam/sc.rs`, `seam/dsv4_plan.rs`;
-  most of `mtp/`.
+  builder; `seam.rs`, `seam/model.rs`, `seam/sc.rs`, `seam/dsv4_plan.rs`; most
+  of `mtp/`.
 - **infr-cpu:** every kernel family in `kernels/` across its SIMD tiers against
   `ggml-quants.c`; `turbo.rs`; `pool.rs`.
 - **infr-core:** `iquant_grids.rs` (compared with `ggml-common.h` by script,

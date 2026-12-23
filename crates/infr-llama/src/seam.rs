@@ -758,7 +758,7 @@ fn e2b_ipl_rows(g: &Gguf, ple: &PerLayerEmbd, tokens: &[u32]) -> AResult<Vec<f32
 }
 
 #[cfg(test)]
-#[path = "e2b_ipl_rows_tests.rs"]
+#[path = "seam/e2b_ipl_rows_tests.rs"]
 mod e2b_ipl_rows_tests;
 
 /// Longest shared prefix of the cached tokens and the new prompt (the KV rows that stay valid).
@@ -768,19 +768,19 @@ fn common_prefix_len(a: &[u32], b: &[u32]) -> usize {
 }
 
 #[cfg(test)]
-#[path = "bda_cap_tests.rs"]
+#[path = "seam/bda_cap_tests.rs"]
 mod bda_cap_tests;
 
 #[cfg(test)]
-#[path = "seam_helper_tests/mod.rs"]
+#[path = "seam/seam_helper_tests.rs"]
 mod seam_helper_tests;
 
 // The integration tests' restatement of the residency arithmetic in `stream_fit` and `placement`,
 // held equal to it here.
 #[cfg(test)]
-#[path = "../../tests/support/placement_room.rs"]
+#[path = "../tests/support/placement_room.rs"]
 mod placement_room;
 
 #[cfg(test)]
-#[path = "placement_room_tests.rs"]
+#[path = "seam/placement_room_tests.rs"]
 mod placement_room_tests;

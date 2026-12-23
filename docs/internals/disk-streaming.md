@@ -529,7 +529,7 @@ ordinary `infr bench <e2b> --set paging.cache=200m`. Covered by
 
 ### 3.7 Backend integration
 
-`WBytes` (`seam/mod.rs`) gains a `Paged(BlockDesc)` variant — and **loses its
+`WBytes` (`seam.rs`) gains a `Paged(BlockDesc)` variant — and **loses its
 `Deref<Target = [u8]>` impl in the same change**. The `Deref` is infallible, so
 leaving it forces a panic arm and silently keeps compiling at the sites that use
 it (`pipeline_binder`'s `pad_to_u32_align(&tb)`, `tensor_parallel_binder`'s

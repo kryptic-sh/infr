@@ -9,17 +9,30 @@ use super::{
     Gguf, PrefillTap, SeamKv,
 };
 
+// A file a `#[path]` loads looks for its modules beside itself, so each names its own.
+#[path = "runner_tests/bound.rs"]
 mod bound;
+#[path = "runner_tests/context.rs"]
 mod context;
+#[path = "runner_tests/decode.rs"]
 mod decode;
+#[path = "runner_tests/deltanet.rs"]
 mod deltanet;
+#[path = "runner_tests/denoise.rs"]
 mod denoise;
+#[path = "runner_tests/device_memory.rs"]
 mod device_memory;
+#[path = "runner_tests/harness.rs"]
 mod harness;
+#[path = "runner_tests/rope.rs"]
 mod rope;
+#[path = "runner_tests/rules.rs"]
 mod rules;
+#[path = "runner_tests/snapshot.rs"]
 mod snapshot;
+#[path = "runner_tests/turns.rs"]
 mod turns;
+#[path = "runner_tests/weights.rs"]
 mod weights;
 
 thread_local! {

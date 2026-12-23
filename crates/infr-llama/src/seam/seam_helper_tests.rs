@@ -4,12 +4,20 @@
 use super::*;
 use infr_core::backend::Backend;
 
+// A file a `#[path]` loads looks for its modules beside itself, so each names its own.
+#[path = "seam_helper_tests/host_tier.rs"]
 mod host_tier;
+#[path = "seam_helper_tests/kv_size.rs"]
 mod kv_size;
+#[path = "seam_helper_tests/kv_spill.rs"]
 mod kv_spill;
+#[path = "seam_helper_tests/moe_fit.rs"]
 mod moe_fit;
+#[path = "seam_helper_tests/moe_promote.rs"]
 mod moe_promote;
+#[path = "seam_helper_tests/placement.rs"]
 mod placement;
+#[path = "seam_helper_tests/stream_fit.rs"]
 mod stream_fit;
 
 /// An `EngineConfig` with these KV sides named (`None` leaves a side unset).

@@ -171,9 +171,9 @@ does not query `VkMemoryDedicatedRequirements`. Location is `GpuOnly`,
 `crates/infr-vulkan/src/lib.rs`: `staging_vram_cap_from`,
 `staging_ring_vram_bytes_from`, `staging_heap_budget_below_size_from`,
 `staging_ring_charge_from`, and the pager-ring pricing `pager_ring_vram_over` in
-`crates/infr-llama/src/seam/mod.rs` that builds on them. These are mirrors of
-the same kind as `PoolLedger`, and the swap has to replace or keep them in step;
-see S2.
+`crates/infr-llama/src/seam.rs` that builds on them. These are mirrors of the
+same kind as `PoolLedger`, and the swap has to replace or keep them in step; see
+S2.
 
 The BDA column means the buffer is created with `SHADER_DEVICE_ADDRESS`. Every
 block gpu-allocator opens carries `DEVICE_ADDRESS` today

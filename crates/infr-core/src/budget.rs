@@ -345,7 +345,7 @@ mod tests {
     }
 
     /// The exact allocation sizes, verbatim from the pre-hoist `kv_fmt_bytes` in `infr-llama`'s
-    /// `seam/mod.rs` (and the copy in `infr-metal`'s parity suite).
+    /// `seam.rs` (and the copy in `infr-metal`'s parity suite).
     #[test]
     fn kv_fmt_bytes_matches_the_inline_table() {
         let e = 4096usize;

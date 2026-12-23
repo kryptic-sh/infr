@@ -18,7 +18,7 @@ production and the `#[cfg(test)] mod` blocks or test files,
 | `infr-vulkan/src/adapter.rs`      | 9,676      | 10,712 | 127                |
 | `infr-vulkan/src/lib.rs`          | 9,281      | 3,880  | 124                |
 | `infr-vulkan/src/tuning/tests.rs` | none       | 3,935  | 95                 |
-| `infr-llama/src/seam/mod.rs`      | 7,931      | 6,436  | 84                 |
+| `infr-llama/src/seam.rs`          | 7,931      | 6,436  | 84                 |
 | `infr-vulkan/build.rs`            | 5,423      | none   | 76                 |
 | `infr-llama/src/seam/runner.rs`   | 7,725      | 5,939  | 75                 |
 | `infr-vulkan/src/gemm.rs`         | 5,305      | 1,383  | 68                 |

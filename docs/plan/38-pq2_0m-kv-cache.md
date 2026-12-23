@@ -106,12 +106,12 @@ item) and `B-BONSAI-GPU-OPT` (the GPU speed work for Bonsai formats; S5 is the
 KV part).
 
 **Which K/V pairs the branch supports with pq2_0m**, read from its `attn_rot` in
-`seam/mod.rs`: pq2_0m on either side names the rotation. The other side may be
-f32, f16 or bf16 (not rotated), another quantized type such as q8_0 (rotated),
-or a turbo type (not rotated: TurboQuant has its own rotation and no reference).
-The branch tests only pq2_0m on both sides and pq2_0m on V only. The other pairs
-are reachable by config but untested; S1 either tests the ones it keeps or
-refuses the rest.
+`seam.rs`: pq2_0m on either side names the rotation. The other side may be f32,
+f16 or bf16 (not rotated), another quantized type such as q8_0 (rotated), or a
+turbo type (not rotated: TurboQuant has its own rotation and no reference). The
+branch tests only pq2_0m on both sides and pq2_0m on V only. The other pairs are
+reachable by config but untested; S1 either tests the ones it keeps or refuses
+the rest.
 
 ## Slices, in build order
 

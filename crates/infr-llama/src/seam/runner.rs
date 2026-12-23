@@ -830,5 +830,5 @@ fn seed_step_uniform(ring: &mut [f32; 64], pos: usize, u: f32) {
 }
 
 #[cfg(test)]
-#[path = "runner/runner_tests/mod.rs"]
+#[path = "runner/runner_tests.rs"]
 mod tests;

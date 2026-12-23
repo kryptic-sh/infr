@@ -28,7 +28,7 @@
 //! default) walked all `2^32` inputs and found the binary64 value rounded straight to binary32
 //! equal to the double-double path's correctly rounded result on every one (the check would
 //! have fired on 8 inputs of `exp` and 20 of `tanh`, each of which the fast value got right
-//! anyway). The double-double paths ([`exp_accurate`], [`tanh_accurate`]) stay, compiled for
+//! anyway). The double-double paths (`exp_accurate`, `tanh_accurate`) stay, compiled for
 //! tests only, as the reference that test compares against; `tests/math.rs` checks the
 //! functions themselves against an independent reference. Rounding is then a plain conversion,
 //! which is what lets the slice versions vectorize. Any change to the arithmetic here must
@@ -36,7 +36,7 @@
 //!
 //! **Accurate path.** The same reduction carried in double-double (`k*C3` included) and the
 //! Taylor polynomial to degree 11 (remainder below `2^-119`): relative error below `2^-100`,
-//! rounded to binary32 by [`dd_to_f32`]. `powf` uses it.
+//! rounded to binary32 by `dd_to_f32`. `powf` uses it.
 //!
 //! **Branch-free lanes.** [`exp_lane`] and [`tanh_lane`] are written without data-dependent
 //! control flow: out-of-range and NaN inputs are clamped to a harmless value before the
@@ -90,7 +90,7 @@ fn expm1_poly(r: f64) -> f64 {
 }
 
 /// `e^x` for binary32 `x`, correctly rounded (ties to even); `+inf` above the overflow
-/// threshold, `+0` below the underflow one, [`NAN`](super::NAN) for any NaN. See the module
+/// threshold, `+0` below the underflow one, [`NAN`] for any NaN. See the module
 /// doc.
 #[inline]
 pub fn exp(x: f32) -> f32 {
@@ -221,7 +221,7 @@ fn expm1_dd(t: f64) -> Dd {
 
 /// `tanh(x)` for binary32 `x`, correctly rounded (ties to even): `tanh(|x|) = m/(m + 2)` with
 /// `m = e^(2|x|) - 1`, odd in `x`; `±1` beyond `TANH_ONE`; `±0` at `±0`;
-/// [`NAN`](super::NAN) for any NaN.
+/// [`NAN`] for any NaN.
 ///
 /// The binary64 value's error: `expm1_fast`'s `2^-52`, scaled by `2/(m+2) <= 1` through the
 /// quotient, plus one rounding each for `m + 2` and the division: below `2^-51` relative. It is

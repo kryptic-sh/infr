@@ -92,7 +92,7 @@ fn moe_group_routing_survives_a_nan_router_score() {
 /// `linear_prefill_is_bit_identical_under_every_blocking`.
 #[test]
 fn moe_prefill_is_bit_identical_under_every_blocking() {
-    use crate::test_util::{spiky_row, synth_weights};
+    use crate::synth::{spiky_row, synth_weights};
     use infr_core::simd::SimdTier;
     use infr_core::tensor::TensorDesc;
     let (ne, nff, n_expert, n_used) = (768usize, 256usize, 4usize, 2usize);

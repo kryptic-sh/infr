@@ -668,10 +668,11 @@ impl Backend for CpuBackend {
     }
 }
 
-/// Fixtures shared by the crate's unit tests.
 #[cfg(test)]
-#[path = "test_util.rs"]
-pub(crate) mod test_util;
+pub(crate) mod synth;
+
+#[cfg(test)]
+pub(crate) mod watchdog;
 
 #[cfg(test)]
 #[path = "lib_tests.rs"]

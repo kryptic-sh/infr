@@ -364,7 +364,7 @@ const SCALES: [(f32, f32); 7] = [
 /// `ROWS` weight rows of `in_f`: LCG payloads (every code pattern), the scales cycling through
 /// [`SCALES`] so neighbouring blocks differ.
 fn weights(dt: DType, in_f: usize, seed: u32) -> Vec<u8> {
-    crate::test_util::synth_weights(dt, ROWS, in_f, seed, &SCALES)
+    crate::synth::synth_weights(dt, ROWS, in_f, seed, &SCALES)
 }
 
 /// Activation row `r` of `in_f`, from integers: ordinary values, zero, one spike, every element
@@ -698,13 +698,13 @@ const HI_SCALES: [&[(f32, f32)]; 2] = [
 /// The sparse part's fast dot (`vec_dot_hi`, which reads only the weight elements at the part's
 /// codes) gives the bits of the one-row kernels it replaced (`vec_dot_hi_reference`: each part
 /// made whole and dotted by `vec_dot_q8_any`) at every tier the host has, for every format that
-/// takes `Q8` activations: on every pattern of `test_util::spike_patterns` (one spike, two,
+/// takes `Q8` activations: on every pattern of `synth::spike_patterns` (one spike, two,
 /// several blocks, the first and last index of a block and of each sub-block size, the last
 /// block, equal and opposite spikes, a second part, a scale that overflows against an f16
 /// maximum), on weights with finite scales and with infinite and NaN ones.
 #[test]
 fn the_fast_sparse_dot_gives_the_one_row_kernels_bits() {
-    use crate::test_util::{spike_patterns, spiky_row, Q8_DTYPES};
+    use crate::synth::{spike_patterns, spiky_row, Q8_DTYPES};
     let host: Vec<SimdTier> = SimdTier::ALL
         .into_iter()
         .filter(|t| t.supported())
@@ -729,7 +729,7 @@ fn the_fast_sparse_dot_gives_the_one_row_kernels_bits() {
     let mut checked = 0usize;
     for dt in Q8_DTYPES {
         for (k, scales) in HI_SCALES.iter().enumerate() {
-            let w = crate::test_util::synth_weights(dt, ROWS, in_f, 0x61 + k as u32, scales);
+            let w = crate::synth::synth_weights(dt, ROWS, in_f, 0x61 + k as u32, scales);
             let bpr = w.len() / ROWS;
             for (r, q8) in rows.iter().enumerate() {
                 for o in 0..ROWS {
@@ -766,7 +766,7 @@ fn the_fast_sparse_dot_gives_the_one_row_kernels_bits() {
 /// one quarter of a Q6_K half) passes them and fails here.
 #[test]
 fn the_fast_sparse_dot_is_exact_at_every_position_of_a_block() {
-    use crate::test_util::Q8_DTYPES;
+    use crate::synth::Q8_DTYPES;
     let host: Vec<SimdTier> = SimdTier::ALL
         .into_iter()
         .filter(|t| t.supported())
@@ -796,7 +796,7 @@ fn the_fast_sparse_dot_is_exact_at_every_position_of_a_block() {
     }
     let mut checked = 0usize;
     for dt in Q8_DTYPES {
-        let w = crate::test_util::synth_weights(dt, ROWS, in_f, 0x7e, &SCALES);
+        let w = crate::synth::synth_weights(dt, ROWS, in_f, 0x7e, &SCALES);
         let bpr = w.len() / ROWS;
         for (r, q8) in rows.iter().enumerate() {
             for o in 0..ROWS {

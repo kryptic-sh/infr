@@ -2,7 +2,7 @@ use super::*;
 use crate::kernels::{vec_dot_hi, vec_dot_q4k, vec_dot_q5k, vec_dot_q6k};
 use crate::quant::{quantize_q8, Q8};
 use crate::repack::{packed_min_tokens, MAX_TILE_TOKENS};
-use crate::test_util::det_quant_rows;
+use crate::synth::det_quant_rows;
 
 /// Each task list covers every output row of every bucket exactly once, in 8-aligned chunks
 /// of at most [`GEMM_TASK_ROWS`] rows, each bucket's chunks in row order; the buckets in
@@ -53,7 +53,7 @@ fn gemm_tasks_cover_every_row_once_in_either_order() {
 fn expert_gemm_range_is_bit_identical_under_every_blocking() {
     use crate::quant::{quantize_q8_32, Q8x32};
     use crate::simd::with_tier;
-    use crate::test_util::{spiky_row, synth_weights};
+    use crate::synth::{spiky_row, synth_weights};
     use infr_core::simd::SimdTier;
     let out_f = 44usize;
     let (o0, o1) = (8usize, out_f);
@@ -188,11 +188,11 @@ fn expert_gemm_range_is_bit_identical_under_every_blocking() {
 /// element, the one-row dense kernel plus the sparse part by the reference sparse dot
 /// (`vec_dot_hi_reference`), at bucket sizes 1, 2, 5 and 19 (both sides of
 /// the packed thresholds) and an o-range that starts past the first 8-row tile and ends in a
-/// partial one, on rows of every spike pattern (`test_util::spike_patterns`).
+/// partial one, on rows of every spike pattern (`synth::spike_patterns`).
 #[test]
 fn expert_gemm_range_adds_the_reference_sparse_dot_bitwise() {
     use crate::kernels::{vec_dot_hi_reference, vec_dot_q8_any};
-    use crate::test_util::{spiky_row, synth_weights};
+    use crate::synth::{spiky_row, synth_weights};
     let (in_f, out_f) = (768usize, 28usize);
     let mut split = 0usize;
     for dt in [DType::Q4K, DType::Q5K, DType::Q6K, DType::Q8_0] {

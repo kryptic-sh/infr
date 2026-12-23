@@ -7,7 +7,7 @@ use infr_core::tensor::TensorDesc;
 /// the same mutex would hang with no message.
 #[test]
 fn mla_refuses_one_owned_buffer_bound_to_the_cache_and_a_weight() {
-    super::test_util::within(|| {
+    super::watchdog::within(|| {
         let mut g = Graph::new();
         let q = g.input(TensorDesc::new(vec![1, 8], DType::F32));
         let k_cache = g.input(TensorDesc::new(vec![2, 8], DType::F32));
@@ -45,7 +45,7 @@ fn mla_refuses_one_owned_buffer_bound_to_the_cache_and_a_weight() {
         bind.bind(wv_b, wvb.as_ref());
         bind.bind(dst, yb.as_ref());
         let plan = be.compile(&g).unwrap();
-        let msg = super::test_util::panic_of(|| {
+        let msg = super::watchdog::panic_of(|| {
             let _ = be.execute(plan.as_ref(), &bind);
         })
         .expect("the doubly bound cache was not refused");
@@ -353,7 +353,7 @@ fn attention_reads_kv_in_place_bitwise_like_the_widened_copy() {
 #[test]
 fn attention_over_one_kv_cache_matches_the_widened_copy_bitwise() {
     // Two guards on one owned buffer would hang the run; `within` turns that into a failure.
-    super::test_util::within(|| {
+    super::watchdog::within(|| {
         let in_place = CpuBackend::new();
         let mut widened = CpuBackend::new();
         widened.attn_kv_in_place = false;
@@ -392,7 +392,7 @@ fn attention_over_one_kv_cache_matches_the_widened_copy_bitwise() {
 /// `comp.cache`/`sinks` with an `Err` instead of self-deadlocking on a non-reentrant mutex.
 #[test]
 fn attention_rejects_aliased_comp_cache_and_sinks_without_deadlocking() {
-    super::test_util::within(|| {
+    super::watchdog::within(|| {
         use infr_core::graph::CompSegment;
         let be = CpuBackend::new();
         let alloc = |n: usize| be.alloc(n * 4, BufferUsage::Activations).unwrap();

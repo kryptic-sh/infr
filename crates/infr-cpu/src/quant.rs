@@ -505,7 +505,7 @@ mod tests {
         let mut first = ordinary.clone();
         first[13] = 900.0;
         first[300] = -420.0;
-        let w = crate::test_util::det_quant_rows(64, n / 256, 144, &[0, 2], 9);
+        let w = crate::synth::det_quant_rows(64, n / 256, 144, &[0, 2], 9);
         let bpr = w.len() / 64;
         for (name, x) in [("ordinary", &ordinary), ("first-token", &first)] {
             let q8 = quantize_q8(x);

@@ -415,6 +415,9 @@ struct VkCtx {
 /// present — so an unsupported box (this RDNA3 dev box included) never gets a device-creation call
 /// with an extension the driver doesn't advertise.
 fn try_init_ctx() -> Result<VkCtx, String> {
+    // SAFETY: every handle passed to a call was returned by an earlier one here; each feature
+    // chain, the hand-spliced structs included, points at locals that outlive the call that reads
+    // it. The context keeps `entry` alive.
     unsafe {
         let entry = ash::Entry::load().map_err(|e| format!("ash::Entry::load: {e}"))?;
         let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
@@ -595,6 +598,10 @@ fn try_init_ctx() -> Result<VkCtx, String> {
     }
 }
 
+/// A mapped host-visible storage buffer of `size` bytes.
+///
+/// # Safety
+/// `ctx` must hold a live device. The pointer is valid only while the memory stays mapped.
 unsafe fn alloc_host_buffer(ctx: &VkCtx, size: u64) -> (vk::Buffer, vk::DeviceMemory, *mut u8) {
     let buf = ctx
         .device
@@ -639,6 +646,10 @@ unsafe fn alloc_host_buffer(ctx: &VkCtx, size: u64) -> (vk::Buffer, vk::DeviceMe
 /// same discipline as `coopmat_int8_test.rs`'s `dispatch_one`. `push_size` (bytes) adds a COMPUTE
 /// push-constant range when > 0 (the full-GEMM shaders take a {m,n,k} push constant; the single-tile
 /// shaders take none).
+///
+/// # Safety
+/// `ctx` must hold a live device, `ds_layout` must be a layout of it that matches `spv`'s storage
+/// buffers, and `spv` must declare at most `push_size` bytes of push constants.
 unsafe fn make_pipeline(
     ctx: &VkCtx,
     spv: &[u32],
@@ -814,6 +825,8 @@ fn run_single_tile(ctx: &VkCtx, failed: &mut bool) {
     let spv_v1 = compile_or_die(SHADER_V1_BASELINE, "single_v1");
 
     let inputs: [&[u8]; 3] = [&a_bytes, &b_bytes, &scale_bytes];
+    // SAFETY: `ctx` is live, the SPIR-V was compiled from this file's GLSL, and the buffer sizes
+    // are the ones that shader reads and writes.
     let (us_coopmat2, out_coopmat2) = unsafe {
         run_bench(
             ctx,
@@ -827,6 +840,8 @@ fn run_single_tile(ctx: &VkCtx, failed: &mut bool) {
             10_000_000_000,
         )
     };
+    // SAFETY: `ctx` is live, the SPIR-V was compiled from this file's GLSL, and the buffer sizes
+    // are the ones that shader reads and writes.
     let (us_v1, out_v1) = unsafe {
         run_bench(
             ctx,
@@ -930,6 +945,8 @@ fn run_full_gemm(ctx: &VkCtx, failed: &mut bool) {
     // Heavy dispatch over host-visible memory -> generous 60s bounded fence (still never u64::MAX).
     let timeout = 60_000_000_000u64;
     let inputs: [&[u8]; 4] = [&a_bytes, &w_bytes, &rs_bytes, &cs_bytes];
+    // SAFETY: `ctx` is live, the SPIR-V was compiled from this file's GLSL, and the buffer sizes
+    // are the ones that shader reads and writes.
     let (us_coopmat2, out_coopmat2) = unsafe {
         run_bench(
             ctx,
@@ -943,6 +960,8 @@ fn run_full_gemm(ctx: &VkCtx, failed: &mut bool) {
             timeout,
         )
     };
+    // SAFETY: `ctx` is live, the SPIR-V was compiled from this file's GLSL, and the buffer sizes
+    // are the ones that shader reads and writes.
     let (us_v1, out_v1) = unsafe {
         run_bench(
             ctx, &spv_v1, "full/v1", &inputs, out_bytes, &push, grid, FULL_REPS, timeout,
@@ -1018,6 +1037,10 @@ fn as_f32(bytes: &[u8]) -> Vec<f32> {
 /// dispatch each, not overlapping work), and returns (median microseconds per dispatch, raw C
 /// readback bytes). Generic over binding count / push constants / grid / reps / fence timeout so
 /// both benches share it. `inputs` become bindings 0..N, the (poisoned) output buffer binding N.
+///
+/// # Safety
+/// `ctx` must hold a live, idle device, and `spv` a shader that stays within `inputs` and an
+/// output of `out_bytes`, with `push` as its whole push block.
 #[allow(clippy::too_many_arguments)]
 unsafe fn run_bench(
     ctx: &VkCtx,

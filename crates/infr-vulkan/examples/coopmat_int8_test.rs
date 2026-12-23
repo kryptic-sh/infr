@@ -357,6 +357,8 @@ struct VkCtx {
 }
 
 fn init_ctx() -> VkCtx {
+    // SAFETY: every handle passed to a call was returned by an earlier one here, and the create
+    // infos borrow only locals that outlive the call. The context keeps `entry` alive.
     unsafe {
         let entry = ash::Entry::load().expect("ash::Entry::load");
         let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
@@ -499,6 +501,10 @@ fn init_ctx() -> VkCtx {
     }
 }
 
+/// A mapped host-visible storage buffer of `size` bytes.
+///
+/// # Safety
+/// `ctx` must hold a live device. The pointer is valid only while the memory stays mapped.
 unsafe fn alloc_host_buffer(ctx: &VkCtx, size: u64) -> (vk::Buffer, vk::DeviceMemory, *mut u8) {
     let buf = ctx
         .device
@@ -555,6 +561,10 @@ enum Outcome {
 /// waits on a BOUNDED fence (3s, never u64::MAX). Never destroys any Vulkan object — the caller
 /// process exits right after this returns, so cleanup happens via OS process teardown, not driver
 /// calls that could themselves block on a wedged queue.
+///
+/// # Safety
+/// `ctx` must hold a live device, and `spv` a shader that stays within two inputs of the given
+/// lengths and an output of `c_size` bytes.
 unsafe fn dispatch_one(
     ctx: &VkCtx,
     spv: &[u32],
@@ -812,6 +822,7 @@ fn main() {
             }
         };
         let (outcome, data) =
+            // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
             unsafe { dispatch_one(&ctx, &spv, None, &a_bytes, &b_bytes, 64 * 4, (1, 1, 1)) };
         let correct = data.map(|bytes| {
             let c: Vec<f32> = bytes
@@ -856,6 +867,7 @@ fn main() {
                 std::process::exit(4);
             }
         };
+        // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
         let (outcome, data) = unsafe {
             dispatch_one(
                 &ctx,
@@ -912,6 +924,7 @@ fn main() {
                 std::process::exit(4);
             }
         };
+        // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
         let (outcome, data) = unsafe {
             dispatch_one(
                 &ctx,
@@ -978,6 +991,7 @@ fn main() {
                 std::process::exit(4);
             }
         };
+        // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
         let (outcome, data) = unsafe {
             dispatch_one(
                 &ctx,
@@ -1039,6 +1053,7 @@ fn main() {
                 std::process::exit(4);
             }
         };
+        // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
         let (outcome, data) = unsafe {
             dispatch_one(
                 &ctx,
@@ -1110,6 +1125,7 @@ fn main() {
         }
     };
 
+    // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
     let (outcome, data) = unsafe {
         dispatch_one(
             &ctx,

@@ -48,6 +48,8 @@ fn mmap_source(min_bytes: usize) -> Mmap {
     if let Some(p) = &real {
         if std::fs::metadata(p).is_ok_and(|m| m.len() as usize >= min_bytes) {
             let f = std::fs::File::open(p).expect("open cached GGUF");
+            // SAFETY: a Hugging Face cache blob is named by its content and never rewritten in
+            // place, so the mapped bytes do not change under the probe.
             return unsafe { Mmap::map(&f) }.expect("mmap cached GGUF");
         }
     }
@@ -62,6 +64,8 @@ fn mmap_source(min_bytes: usize) -> Mmap {
         }
     }
     let f = std::fs::File::open(&path).expect("reopen scratch file");
+    // SAFETY: the scratch file was written above under this process's id and nothing else
+    // opens it.
     let m = unsafe { Mmap::map(&f) }.expect("mmap scratch file");
     let _ = std::fs::remove_file(&path); // unlinked; the mmap + open fd keep the data alive
     m

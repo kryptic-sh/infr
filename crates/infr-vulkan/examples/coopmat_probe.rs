@@ -3,6 +3,8 @@
 use ash::vk;
 
 fn main() {
+    // SAFETY: every query takes a physical device of `instance`, which lives to the end of the
+    // block, and structures that live across the call; the loaded Vulkan library stays in `entry`.
     unsafe {
         let entry = ash::Entry::load().unwrap();
         let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);

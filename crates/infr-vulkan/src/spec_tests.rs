@@ -172,6 +172,8 @@ pub mod tests {
         let vk_bufs = [crate::as_vk_buf(dst.as_ref()).unwrap().buffer];
         let binding = be.eager_bind(&k, &vk_bufs).unwrap();
         let shared = &be.shared;
+        // SAFETY: `cmd` is the buffer `one_shot` is recording; `k` is destroyed only after it
+        // returns, and `binding` was built for `k`.
         be.one_shot(|cmd| unsafe {
             shared
                 .device

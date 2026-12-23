@@ -102,13 +102,14 @@ impl<'a> Transients<'a> {
 
 impl Drop for Transients<'_> {
     fn drop(&mut self) {
-        // SAFETY: every handle was created on `self.device` and, by the time this runs, the queue
-        // has been idled by the caller's fence wait (success) or nothing was ever submitted with
-        // them (early return). A null handle is one that was never created. A failed wait poisons
-        // the backend and leaves them to the GPU that may still be running them (`gpu_wait`).
+        // A failed wait poisons the backend and leaves the handles to the GPU that may still be
+        // running them (`gpu_wait`).
         if self.shared.poisoned() {
             return;
         }
+        // SAFETY: every handle was created on `self.device` and, by the time this runs, the queue
+        // has been idled by the caller's fence wait (success) or nothing was ever submitted with
+        // them (early return). A null handle is one that was never created.
         unsafe {
             if self.desc_pool != vk::DescriptorPool::null() {
                 self.device.destroy_descriptor_pool(self.desc_pool, None);
@@ -190,6 +191,8 @@ impl VulkanBackend {
             ty: vk::DescriptorType::STORAGE_BUFFER,
             descriptor_count: 3,
         }];
+        // SAFETY: a live device and a create info that borrows only `pool_sizes`; `tr` destroys the
+        // pool.
         let desc_pool = unsafe {
             device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
@@ -200,6 +203,8 @@ impl VulkanBackend {
         }
         .map_err(|e| be(format!("create_descriptor_pool: {e}")))?;
         tr.desc_pool = desc_pool;
+        // SAFETY: `desc_pool` was created above with room for one set of `ds_layout`'s three
+        // storage buffers.
         let desc_set = unsafe {
             device
                 .allocate_descriptor_sets(
@@ -264,6 +269,8 @@ impl VulkanBackend {
                 .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
                 .buffer_info(&buf_infos[2..3]),
         ];
+        // SAFETY: `desc_set` is in no command buffer yet, and each buffer it names lives until the
+        // dispatch below has been waited for.
         unsafe { device.update_descriptor_sets(&writes, &[]) };
 
         // ── push constant bytes (M, N, K as little-endian u32) ────────────────
@@ -282,6 +289,9 @@ impl VulkanBackend {
 
         // Clone Arc so the closure owns shared state independently.
         let shared = std::sync::Arc::clone(&self.shared);
+        // SAFETY: `cmd` is the buffer `one_shot` is recording; the pipeline, layout, set and buffers
+        // outlive its submission, which `one_shot` waits for. The push constants fill the layout's
+        // 12-byte range.
         self.one_shot(move |cmd| unsafe {
             // Pipeline barrier: ensure transfer writes to A and B are visible to
             // the compute shader.  (queue_wait_idle in one_shot already serialises
@@ -359,6 +369,7 @@ impl VulkanBackend {
         let device = &self.shared.device;
 
         // ── shader module ──────────────────────────────────────────────────────
+        // SAFETY: a live device; `spv` is a module the build script compiled.
         let shader_module = unsafe {
             device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(spv), None)
         }
@@ -383,6 +394,7 @@ impl VulkanBackend {
                 .descriptor_count(1)
                 .stage_flags(vk::ShaderStageFlags::COMPUTE),
         ];
+        // SAFETY: a live device and a create info that borrows only `ds_bindings`.
         let ds_layout = unsafe {
             device.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&ds_bindings),
@@ -397,6 +409,8 @@ impl VulkanBackend {
             .stage_flags(vk::ShaderStageFlags::COMPUTE)
             .offset(0)
             .size(12); // 3 × u32
+                       // SAFETY: a live device, the layout created above and a push range within the size every
+                       // Vulkan device guarantees.
         let pipeline_layout = unsafe {
             device.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default()
@@ -414,6 +428,8 @@ impl VulkanBackend {
             .stage(vk::ShaderStageFlags::COMPUTE)
             .module(shader_module)
             .name(entry_name);
+        // SAFETY: the module, the layout and the cache belong to this device and are alive, and the
+        // workgroup was checked against the device's limits in `matmul_f32`.
         let pipeline = unsafe {
             device
                 .create_compute_pipelines(

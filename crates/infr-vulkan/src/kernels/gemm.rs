@@ -856,6 +856,8 @@ impl VulkanBackend {
 
         let dispatch = || {
             let shared = &self.shared;
+            // SAFETY: `cmd` is the buffer `one_shot` is recording; `kern` is a cached pipeline of
+            // this backend, `binding` was built for it, and the push constants are its 12 bytes.
             self.one_shot(|cmd| unsafe {
                 shared
                     .device
@@ -909,6 +911,8 @@ impl VulkanBackend {
         let (gx, gy) = ((n / 128) as u32, (m / 128) as u32);
         let dispatch = || {
             let shared = &self.shared;
+            // SAFETY: `cmd` is the buffer `one_shot` is recording; `kern` is a cached pipeline of
+            // this backend, `binding` was built for it, and the push constants are its 12 bytes.
             self.one_shot(|cmd| unsafe {
                 shared
                     .device
@@ -967,6 +971,8 @@ impl VulkanBackend {
         push[8..12].copy_from_slice(&(k as u32).to_le_bytes());
 
         let shared = &self.shared;
+        // SAFETY: `cmd` is the buffer `one_shot` is recording; `kern` is a cached pipeline of
+        // this backend, `binding` was built for it, and the push constants are its 12 bytes.
         self.one_shot(|cmd| unsafe {
             shared
                 .device

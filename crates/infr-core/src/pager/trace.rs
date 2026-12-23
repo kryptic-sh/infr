@@ -522,32 +522,10 @@ pub fn parse(mut input: impl BufRead) -> Result<Parsed, ParseError> {
             continue;
         }
         if let Some(rest) = line.strip_prefix("pool ") {
-            let mut f = rest.splitn(5, ' ');
-            let mut next = |what: &str| f.next().ok_or_else(|| err(format!("header: no {what}")));
-            let pool = num(next("pool")?).map_err(err)?;
-            let tier = next("tier")?;
-            let tier = Tier::parse(tier).ok_or_else(|| err(format!("unknown tier `{tier}`")))?;
-            let n_slots: usize = num(next("n_slots")?).map_err(err)?;
-            if n_slots == 0 || n_slots >= u32::MAX as usize {
-                return Err(err(format!(
-                    "header: n_slots {n_slots} must be in 1..{}",
-                    u32::MAX
-                )));
+            let trace = parse_header(rest).map_err(err)?;
+            if pools.iter().any(|(p, _)| p.pool == trace.pool) {
+                return Err(err(format!("pool {} declared twice", trace.pool)));
             }
-            let n_blocks = num(next("n_blocks")?).map_err(err)?;
-            let label = next("label").unwrap_or_default().to_string();
-            if pools.iter().any(|(p, _)| p.pool == pool) {
-                return Err(err(format!("pool {pool} declared twice")));
-            }
-            let trace = PoolTrace {
-                pool,
-                tier,
-                label,
-                n_slots,
-                n_blocks,
-                calls: Vec::new(),
-                outcomes: Vec::new(),
-            };
             pools.push((trace, Recorded::Unknown));
             continue;
         }
@@ -580,6 +558,33 @@ pub fn parse(mut input: impl BufRead) -> Result<Parsed, ParseError> {
         })
         .collect();
     Ok(Parsed { pools, truncated })
+}
+
+/// One pool header, the line after its `pool ` prefix: a pool with no calls yet.
+fn parse_header(rest: &str) -> Result<PoolTrace, String> {
+    let mut f = rest.splitn(5, ' ');
+    let mut next = |what: &str| f.next().ok_or_else(|| format!("header: no {what}"));
+    let pool = num(next("pool")?)?;
+    let tier = next("tier")?;
+    let tier = Tier::parse(tier).ok_or_else(|| format!("unknown tier `{tier}`"))?;
+    let n_slots: usize = num(next("n_slots")?)?;
+    if n_slots == 0 || n_slots >= u32::MAX as usize {
+        return Err(format!(
+            "header: n_slots {n_slots} must be in 1..{}",
+            u32::MAX
+        ));
+    }
+    let n_blocks = num(next("n_blocks")?)?;
+    let label = next("label").unwrap_or_default().to_string();
+    Ok(PoolTrace {
+        pool,
+        tier,
+        label,
+        n_slots,
+        n_blocks,
+        calls: Vec::new(),
+        outcomes: Vec::new(),
+    })
 }
 
 fn num<T: std::str::FromStr>(s: &str) -> Result<T, String> {

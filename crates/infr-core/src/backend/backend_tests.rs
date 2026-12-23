@@ -220,7 +220,7 @@ fn copy_buffer_default_copies_only_the_prefix() {
 }
 
 #[test]
-fn bindings_vec_backed_get_matches_old_map_semantics() {
+fn bindings_get_returns_the_last_buffer_bound_to_an_id_or_none() {
     // Distinguishable lengths so `get` can be checked to return the exact buffer bound.
     let a = MockBuffer(std::sync::Mutex::new(vec![0u8; 4]));
     let b = MockBuffer(std::sync::Mutex::new(vec![0u8; 8]));

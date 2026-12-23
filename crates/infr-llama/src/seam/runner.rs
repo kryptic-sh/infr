@@ -2,6 +2,11 @@
 //! drives it through a [`Backend`]. This is the giant `generate_dense_backend` — the single
 //! forward every entry point in `super` (CPU/Vulkan/Metal, one-shot/session/verify/denoise) funnels
 //! through. Pure-move split of `seam.rs` — see `super` for the module overview.
+//!
+//! This file settles what one call runs with, sets up the session and holds the graph builder. Its
+//! modules: `session_start` (where a turn starts in its slot), `weight_order` (the weight upload
+//! and the handles declared over it), `attention`, `deltanet`, `shortconv`, `mla` and `dsv4` (each
+//! mixer's ops), `prefill` (the batched prefill) and `decode` (the decode loop around it).
 use super::routing::{emit_route, RouteAsk, RouteHandles};
 use super::sc::{build_sc_embt, diffusion_self_cond, DenoiseCache, EbReduced, SelfCondWeights};
 use super::weights::{FfnW, HcTriple, MixerW, MoeSharedW, SeamKv, SeamWeights, SessionStable};

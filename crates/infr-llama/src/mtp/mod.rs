@@ -2,8 +2,8 @@
 //!
 //! `weights` locates + shape-checks the tensors the head's 1-layer graph needs
 //! (`load_mtp_head`). `graph` holds the head's 1-layer forward as its own backend-generic
-//! `Graph` (`build_mtp_graph`, ported op-for-op from `seam/runner.rs`'s
-//! `generate_dense_backend_bound`
+//! `Graph` (`build_mtp_graph`, ported op-for-op from
+//! `seam/runner/attention.rs`'s `emit_attention`
 //! qwen35 full-attention-layer emission — see that function's doc for the ops ported) plus the
 //! two engine-level driver
 //! primitives `docs/models/mtp.md` specifies (`catch_up`/`draft`, porting `common/speculative.cpp`'s

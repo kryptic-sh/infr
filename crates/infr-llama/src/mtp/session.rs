@@ -406,7 +406,7 @@ impl<'a> MtpHeadSession<'a> {
             .download(hmtp_buf.as_ref(), bytemuck::cast_slice_mut(&mut h_mtp))
             .map_err(|e| anyhow!("{e}"))?;
         // Device-side accept ids/probs (mirrors the decode loop's Op::Argmax/Op::Sample readback
-        // in seam/runner.rs): raw 4-byte little-endian id, plain f32 prob.
+        // in seam/runner/decode.rs): raw 4-byte little-endian id, plain f32 prob.
         let mut idb = [0u8; 4];
         self.be
             .download(id_buf.as_ref(), &mut idb)

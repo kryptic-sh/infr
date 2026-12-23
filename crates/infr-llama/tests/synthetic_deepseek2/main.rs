@@ -14,8 +14,8 @@
 //! `seam_op_parity/moe.rs`'s op-level `moe_groups_bias_parity`, never through a model load.
 //!
 //! This test crate closes that: the routing metadata and the bias tensor come off DISK, through
-//! `Config::from_gguf` and the `wload`/`wpush`/emit lockstep in `seam/runner.rs`, into a real
-//! prefill on both backends.
+//! `Config::from_gguf` and the `wload`/`wpush`/emit lockstep in `seam/runner/weight_order.rs` and
+//! `seam/runner.rs`, into a real prefill on both backends.
 //!
 //! # Adding an architecture
 //!

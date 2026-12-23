@@ -386,8 +386,8 @@ pub enum Op {
         /// sink dominates suppresses every real key's weight toward 0, which is the "attend to
         /// nothing" escape valve.
         ///
-        /// `None` for every arch in this codebase today, and on that path each backend runs the code
-        /// it ran before this field existed — no current model's numerics can move.
+        /// `None` for every arch in this codebase today: each backend then runs its plain code,
+        /// which this field does not touch.
         sinks: Option<TensorId>,
         /// Optional additive per-(query row, key) score bias `[rows, kv_len]`, f32 — the same
         /// semantic as [`Op::Mla::key_bias`], carried onto ordinary attention: added to the scaled
@@ -403,8 +403,8 @@ pub enum Op {
         /// one kernel: `attn_kv.comp`'s `-DSINKS`/`-DBIAS` builds on Vulkan, the
         /// `ATTN_*_KERNEL` macro family on Metal, this one CPU arm.
         ///
-        /// `None` for every arch in this codebase today, and on that path each backend runs the code
-        /// it ran before this field existed — no current model's numerics can move.
+        /// `None` for every arch in this codebase today: each backend then runs its plain code,
+        /// which this field does not touch.
         key_bias: Option<TensorId>,
         /// Optional compressed key segment (DeepSeek V4's CSA/HCA tiers, see [`CompSegment`]),
         /// attended after the raw keys in ONE softmax: the score max, the denominator and the
@@ -415,7 +415,7 @@ pub enum Op {
         /// raw-side one) and a causal or sliding-window `mask`; [`check_attention`](super::check_attention) is the
         /// host check every backend runs. CPU and Vulkan serve it; Metal refuses it.
         ///
-        /// `None` leaves every backend on the code it ran before this field existed.
+        /// `None` leaves every backend on its plain code.
         comp: Option<CompSegment>,
     },
     /// Multi-head Latent Attention (DeepSeek V2/V3). Absorbed form: one compressed K row per token
@@ -463,8 +463,8 @@ pub enum Op {
         /// `j % cap_rows`, so a ring cache does not shift it.
         ///
         /// `None` for deepseek2 (V2/V2-Lite/V3/V3.1), which attends every causally-eligible key —
-        /// and on that path every backend takes the same code it did before this field existed, so
-        /// V2-Lite's numerics cannot move.
+        /// and on that path every backend takes its plain code, so this field cannot move V2-Lite's
+        /// numerics.
         key_bias: Option<TensorId>,
     },
     /// Expand `Op::LightningIndexer`'s `[rows, top_k]` i32 key indices into the additive
@@ -937,7 +937,7 @@ pub enum Op {
     /// keeps the lowest index on ties (per row), matching the host-side sampler. `rows == 1` is
     /// the decode-loop shape; `rows > 1` is the MTP speculative-verify accept (issue #31) —
     /// small m, so backends may run m sequential single-row reductions (a whole-vocab
-    /// single-workgroup scan measured SLOWER than the download it replaced). Backends without
+    /// single-workgroup scan measured SLOWER than downloading the logits). Backends without
     /// multi-row support advertise `Capabilities::argmax_rows == false`; the runner gates.
     Argmax {
         x: TensorId,
@@ -948,11 +948,12 @@ pub enum Op {
     /// Fused single-row argmax + softmax top-1 probability (MTP draft-loop accept, issue #33
     /// follow-up to `Op::Argmax`'s VERIFY-side fusion, de35727): `dst_id[0] = argmax(x[0..n])`
     /// (u32 bit-pattern, strict `>` lowest-index tie-break — identical rule to [`Op::Argmax`]) and
-    /// `dst_prob[0] = softmax(x[0..n])[dst_id[0]] = 1 / sum_j exp(x[j] - x[dst_id[0]])`. Replaces
-    /// the MTP self-chaining draft loop's per-step full `[vocab]` logits download + host
-    /// `argmax`/`exp`-sum scan with an 8-byte readback — the host scan (not the download bytes)
-    /// was the measured dominant cost (~650-700us/step on a 151936-vocab head, vs ~25-50us for the
-    /// download itself). Single row only (the draft loop self-chains one token at a time; unlike
+    /// `dst_prob[0] = softmax(x[0..n])[dst_id[0]] = 1 / sum_j exp(x[j] - x[dst_id[0]])`. It gives
+    /// the MTP self-chaining draft loop an 8-byte readback in place of a full `[vocab]` logits
+    /// download and a host `argmax`/`exp`-sum scan each step, where the host scan (not the
+    /// download bytes) is the measured dominant cost (~650-700us/step on a 151936-vocab head, vs
+    /// ~25-50us for the download itself). Single row only (the draft loop self-chains one token at
+    /// a time; unlike
     /// `Op::Argmax` there's no multi-row MTP-verify use case here — verify's accept is `Op::Argmax`
     /// with `rows = m`, a DIFFERENT accept rule that doesn't need a probability at all). Backends
     /// implement this as a two-stage reduction (256-way slice-parallel partials -> one-workgroup
@@ -1219,7 +1220,7 @@ pub enum Op {
         /// the assignments to other ranks' experts are dropped (weight 0). The producing MoE output
         /// (`dst`) is then a PARTIAL that the EP backend all-reduces (sums) across ranks to the full
         /// weighted top-k output. `None` (the DEFAULT) = ordinary single-device MoE over all
-        /// `n_expert` experts, byte-identical to before this field existed. Set only by
+        /// `n_expert` experts. Set only by
         /// `infr_vulkan::ExpertParallelBackend`'s per-rank graph lowering; every model builder and
         /// the CPU/Metal reference interpreters leave it `None` (EP is a Vulkan-only path).
         ep_band: Option<(u32, u32)>,
@@ -1255,7 +1256,7 @@ pub enum Op {
         /// overwrite it, and refuse `exp_probs_b`/`n_expert_groups > 1` alongside these ids.
         ///
         /// `None` = ordinary top-k routing, the path every other arch and every non-hash V4 layer
-        /// takes, byte-identical to before this field existed.
+        /// takes.
         expert_ids: Option<TensorId>,
     },
     /// The selection half of [`Op::MoeFfn`] on its own: the router's top-`n_used` experts for each

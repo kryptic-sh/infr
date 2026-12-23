@@ -1066,7 +1066,7 @@ fn has_routed_experts_follows_the_ops() {
 /// **`Op::io` names every tensor an op holds.** The interpreters (the CPU's and Metal's) load
 /// and write back only the handles some op's `io()` lists (`crate::exec::provisions`), so a
 /// tensor an op reads but `io()` omits would reach that op as an empty vector. Checked for every
-/// variant against [`tensor_fields`]; `Op::Mla`'s `freq_factors` was the one gap found.
+/// variant against [`tensor_fields`].
 #[test]
 fn io_names_every_tensor_an_op_holds() {
     let ops = every_op();

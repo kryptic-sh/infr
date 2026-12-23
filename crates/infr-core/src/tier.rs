@@ -3,8 +3,8 @@
 //! Picking WHICH kernel runs a `Linear` or an `Attention` is two separable things: the
 //! device-specific half (does this dtype have a build? does the device have dp4a / coopmat? does
 //! the pipeline fit a 128-thread threadgroup?) and a device-INDEPENDENT half — pure arithmetic on
-//! `m` / `out_f` / the KV span. The second half was re-derived per backend and drifted. This
-//! module hosts it ONCE.
+//! `m` / `out_f` / the KV span. This module hosts the second half ONCE, so that the backends
+//! cannot drift apart.
 //!
 //! Backends stay **parameterized, not flattened**: every number a backend measured on its own
 //! hardware is passed IN as config ([`MultiRowBand`], [`AttnSplitCfg`]), and the policy returns

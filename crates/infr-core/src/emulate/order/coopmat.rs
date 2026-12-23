@@ -42,8 +42,8 @@ fn coopmat_alignment_exponent(pair: [(f16, f16); 2]) -> Option<i32> {
 
 /// One step of RDNA3's WMMA accumulate: the accumulator `acc` and the products of the operand
 /// pairs `(x, w)` at K = 2i and 2i + 1. The rule as fitted (docs/testing/gpu-tolerance.md, "The
-/// RDNA3 cooperative-matrix accumulate", has what it was fitted on, `B-XTX-COOPMAT-ACCUM-NOISE` in
-/// docs/backlog.md what it was not):
+/// RDNA3 cooperative-matrix accumulate", has what it was fitted on; it was not fitted on other
+/// tiles or on non-AMD devices):
 ///
 /// - `E` is the largest of each nonzero product's operand-exponent sum plus
 ///   `COOPMAT_PRODUCT_HEADROOM` and, when `acc` is not zero, `acc`'s own exponent; the quantum is
@@ -139,8 +139,8 @@ fn floor_to_multiple(v: f64, q: f64) -> f64 {
 
 /// One group of RDNA4's WMMA accumulate: the accumulator `acc` and the products of four operand
 /// pairs `(x, w)` at consecutive K. The rule as fitted (docs/testing/gpu-tolerance.md, "The RDNA4
-/// cooperative-matrix accumulate", has what it was fitted on; `B-RDNA4-COOPMAT-ACCUM` what it was
-/// not), with `h` = [`COOPMAT_PRODUCT_HEADROOM`] and `A` = [`COOPMAT_ALIGN_BITS`]:
+/// cooperative-matrix accumulate", has what it was fitted on; one probed output, far below `E`,
+/// does not follow it), with `h` = [`COOPMAT_PRODUCT_HEADROOM`] and `A` = [`COOPMAT_ALIGN_BITS`]:
 ///
 /// - The group is two pairs, K and K + 1, K + 2 and K + 3. A pair's `Ep` is the largest of its
 ///   nonzero products' operand-exponent sums ([`coopmat_exponent`]) plus `h`; its sum is the exact

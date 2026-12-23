@@ -37,7 +37,7 @@ const HEADROOM_MIN: u64 = 1 << 30;
 /// Half, because the arena is anonymous memory the OS cannot reclaim, and what it buys flattens
 /// well before it takes everything: a dense model's arena only has to outlast the mapped sweep it
 /// replaces, and a MoE model's expert hit rate grows far slower than the slots added to it. What
-/// the rest of the machine loses does not flatten. The rule this replaced kept an eighth: on the
+/// the rest of the machine loses does not flatten. Keeping only an eighth is too little: on the
 /// Windows box, with 43.97 GB available, it sized a 38.47 GB arena for DeepSeek V4-Flash, and
 /// available memory fell from 42109 MB to 10957 MB within a minute, where a watchdog stopped the
 /// run. A fixed margin would not scale instead: the test guard's
@@ -287,7 +287,7 @@ mod tests {
     ///
     /// - The Windows box running DeepSeek V4-Flash: 43.97 GB available and 98.54 GB pageable. Half
     ///   is left (21.985 GB), and a 1 GiB `committed` comes off the rest: 43.97e9 - 21.985e9 -
-    ///   1073741824 = 20911258176 bytes. The rule this replaced answered 38.47 GB here.
+    ///   1073741824 = 20911258176 bytes. A rule keeping an eighth answers 38.47 GB here.
     /// - 4 GiB available: half (2 GiB) beats the 1 GiB floor, so 2 GiB is the arena.
     /// - 1.5 GiB available: half is 0.75 GiB, below the floor, so 1 GiB is left and 0.5 GiB taken.
     /// - 1.2 GiB available: the floor leaves 0.2 GiB, under `MIN_USEFUL`, so no arena.

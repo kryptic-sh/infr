@@ -3,9 +3,9 @@
 //! Deciding *where* a KV cache or a weight bank lives is two separable things: the device half
 //! (`vkCreateBuffer`, the memory type, the arena, the staging ring) and a
 //! device-INDEPENDENT half — how many bytes a KV format costs, which `INFR_*` knob spells what,
-//! the cumulative-cap gate the VRAM-first spill applies, and the one-shot placement banner. The
-//! second half was re-derived per backend (and, inside `infr-vulkan`, per multi-device wrapper)
-//! and drifted. This module hosts it ONCE.
+//! the cumulative-cap gate the VRAM-first spill applies, and the one-shot placement banner. This
+//! module hosts the second half ONCE, for every backend and multi-device wrapper, so that they
+//! cannot drift apart.
 //!
 //! What is here:
 //!
@@ -46,9 +46,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 ///
 /// This is the ONLY table of KV format names. The runner turns the dtype into an allocation after
 /// applying its backend/alignment gates; the placement estimator turns the same dtype into a
-/// bytes-per-element rate via [`kv_bytes_per_elem`]. Both used to spell the names themselves, so a
-/// format added to one and not the other was priced as f16 while being allocated as something
-/// else.
+/// bytes-per-element rate via [`kv_bytes_per_elem`]. Were each to spell the names itself, a format
+/// added to one and not the other would be priced as f16 while being allocated as something else.
 pub fn parse_kv_dtype(name: &str) -> Option<DType> {
     Some(match name {
         // TurboQuant: WHT-rotated, 128-elem blocks.
@@ -428,8 +427,7 @@ mod tests {
     /// MiB → bytes, with `0` distinct from unset (it forces whole-host placement) — over explicit
     /// values, no environment.
     ///
-    /// This used to run over a `&str` façade (`mib_from`), which existed only so this sweep could
-    /// avoid the process environment — something [`mib_bytes`] already allows. The STRING half of
+    /// [`mib_bytes`] takes the value, so the sweep needs no process environment. The STRING half of
     /// the grammar (trim, reject a float / a negative / an empty value) belongs to
     /// `config::env`'s `opt_mib` now and is pinned there; what is left here is the arithmetic.
     #[test]

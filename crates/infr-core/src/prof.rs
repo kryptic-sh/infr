@@ -2,22 +2,15 @@
 //!
 //! ## Why this exists
 //!
-//! Per-op profiling was re-invented once per backend. Every backend could answer "where did the
-//! forward go", and every backend answered it in its own dialect: vulkan stamped timestamp queries
-//! and printed `[prof2]`, metal accumulated host
-//! encode wall and printed `── infr-metal profile`, cpu summed `Instant`s and printed `[prof-ops]`.
-//! Three knobs (`INFR_PROF2`, `INFR_METAL_PROFILE`, `INFR_PROF_OPS`), three
-//! label grammars, three sort orders, three notions of what the total is a percentage OF. All three
-//! are now [`ProfCfg::ops`](crate::config::ProfCfg::ops) — one knob, `INFR_PROF_OPS`.
+//! Every backend answers "where did the forward go" through this module, behind one knob,
+//! [`ProfCfg::ops`](crate::config::ProfCfg::ops) (`INFR_PROF_OPS`). A collector per backend would
+//! mean a label grammar, a sort order and a notion of what the total is a percentage OF per
+//! backend, and more than untidiness:
 //!
-//! That is worse than untidy. It cost real work:
-//!
-//! * Metal's table counted the **untimed warmup forward**. Only vulkan honored the
-//!   suppression flag, so on the others the published share was diluted by work the bench
-//!   itself excluded.
-//! * Only vulkan fed [`infr_prof_rt`], so only vulkan appeared in the exit aggregate and in the
-//!   `INFR_PROF_OUT` JSON. Correlating a host function table against device op time was a
-//!   vulkan-only capability by accident, not by design.
+//! * A backend that does not honour the suppression flag counts the **untimed warmup forward**,
+//!   which dilutes the published share with work the bench itself excluded.
+//! * A backend that does not feed [`infr_prof_rt`] is missing from the exit aggregate and the
+//!   `INFR_PROF_OUT` JSON, so its host function table cannot be set against device op time.
 //!
 //! ## What is shared and what deliberately is not
 //!
@@ -48,7 +41,7 @@ use std::collections::BTreeMap;
 
 /// Should this backend profile per-op right now?
 ///
-/// The AND with [`infr_prof_rt::profiling_suppressed`] is the part that used to be vulkan-only. Benches
+/// The AND with [`infr_prof_rt::profiling_suppressed`] matters on every backend. Benches
 /// and warmup paths set that flag around untimed work (see `infr_llama::with_profiling_suppressed`), so
 /// a backend that skips this predicate reports a table covering forwards the bench deliberately did
 /// not time.
@@ -433,10 +426,9 @@ mod tests {
     /// single place that folds into the process-wide aggregate, so it is also the single place that
     /// decides the label grammar, the sort order, the columns and the units.
     ///
-    /// Each backend previously called its own accounting and its own `eprintln!`, and the
-    /// cost was not aesthetic: all but vulkan silently profiled the bench's untimed warmup, and
-    /// all but vulkan never appeared in the exit report or the `INFR_PROF_OUT` JSON at all. This
-    /// fails the moment a new one reaches past the seam.
+    /// A backend with its own accounting and its own `eprintln!` silently profiles the bench's
+    /// untimed warmup and is missing from the exit report and the `INFR_PROF_OUT` JSON. This fails
+    /// the moment one reaches past the seam.
     #[test]
     fn no_backend_feeds_the_aggregate_behind_the_shared_reporter() {
         let Some(crates) = repo_crates_dir() else {

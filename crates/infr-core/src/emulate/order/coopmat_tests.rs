@@ -57,9 +57,8 @@ fn the_rdna3_coopmat_accumulate_follows_its_rule_on_hand_worked_pairs() {
 }
 
 /// RDNA4's WMMA accumulate on hand-worked steps, each value derived from the rule in
-/// [`coopmat_rdna4_group`]'s doc and run through the fitted reference model
-/// (`B-RDNA4-COOPMAT-ACCUM`). Each case says whether a plain f32 sum in K order lands
-/// elsewhere.
+/// [`coopmat_rdna4_group`]'s doc and run through the fitted reference model. Each case says whether
+/// a plain f32 sum in K order lands elsewhere.
 #[test]
 fn the_rdna4_coopmat_accumulate_follows_its_rule_on_hand_worked_steps() {
     // `at` places the products `(x, w)` at those K offsets of one K = 16 step.

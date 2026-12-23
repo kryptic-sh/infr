@@ -28,7 +28,7 @@
 //! descriptors the mapping was made from ([`ShardHandle`]), never by re-opening the path, and every
 //! [`BlockIo::read_block`] re-`fstat`s each shard it touched against the [`FileStamp`] taken when
 //! that file was mapped. A rename into place is not a change — this descriptor stays on the intact
-//! old inode, which is exactly what `infr pull` relies on (backlog B30); an in-place rewrite or a
+//! old inode, which is exactly what `infr pull` relies on; an in-place rewrite or a
 //! truncation is, and it fails the read by name.
 
 use crate::error::{Error, Result};
@@ -92,7 +92,7 @@ pub trait BlockIo: Send + Sync {
 /// when it opened the file.
 ///
 /// What it cannot see: a same-length in-place write whose mtime is then restored. The only way to
-/// see that is hashing the whole file per check (backlog B30).
+/// see that is hashing the whole file per check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileStamp {
     pub len: u64,
@@ -397,8 +397,7 @@ fn named(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
 /// such a handle's requests one at a time. Measured on the Windows box's NVMe with random 2.75 MB
 /// reads of a 98 GB file: sixteen threads sharing one handle read at the speed of one (0.65 GB/s),
 /// while four threads with a handle each reached 1.05 GB/s and eight or sixteen no more. So on
-/// Windows every shard is opened this many times ([`HANDLES_PER_FILE`]). Unverified on macOS; see
-/// backlog B35.
+/// Windows every shard is opened this many times ([`HANDLES_PER_FILE`]). Unverified on macOS.
 ///
 /// Public because a caller that issues several block reads at once — the CPU backend pinning an
 /// op's routed experts — sizes its concurrency to it: past this many reads in flight there is no
@@ -413,8 +412,8 @@ pub const IO_FANOUT: usize = 4;
 ///   doc), so concurrent reads need a handle each.
 /// - **Linux and the other Unixes, macOS included: one.** `pread` carries its own offset and the
 ///   kernel runs concurrent `pread`s on one descriptor in parallel; on Linux that is what the
-///   [`IO_FANOUT`] figures were measured with. On macOS the same is assumed and not measured
-///   (backlog B35). More descriptors there would buy nothing.
+///   [`IO_FANOUT`] figures were measured with. On macOS the same is assumed and not measured.
+///   More descriptors there would buy nothing.
 #[cfg(windows)]
 pub const HANDLES_PER_FILE: usize = IO_FANOUT;
 // Windows serializes one handle's reads, so one handle there would make every read serial.

@@ -84,8 +84,8 @@ fn settle_fails(verdict: &infr_llama::tolerance::gate::Verdict) -> bool {
     settle_panic(verdict).is_some()
 }
 
-/// `settle` fails on bound failures and harness faults alike (report-only mode was retired with
-/// plan 23 S7), and names both in its one panic when both are present.
+/// `settle` fails on bound failures and harness faults alike (there is no report-only mode),
+/// and names both in its one panic when both are present.
 #[test]
 fn settle_fails_on_bound_and_harness_failures() {
     let clean = forced::open_case("synthetic-f32").expect("synthetic model");
@@ -206,7 +206,7 @@ fn f32_emulation() -> Result<infr_cpu::emulation::Emulation, infr_cpu::emulation
     ))
 }
 
-/// Plan 23 S7: in [`gate::GateMode::TableWithShadow`], shadow gate failures (such as a mixed
+/// In [`gate::GateMode::TableWithShadow`], shadow gate failures (such as a mixed
 /// phase) are recorded on [`gate::RunOutcome::shadow`] and logged without failing the existing
 /// `TABLE` verdict. Under [`gate::GateMode::Emulated`] (opt-in YaRN), the shadow gate holds the
 /// verdict: an in-bound emulated run passes even when its f32 distance exceeds the non-YaRN
@@ -560,7 +560,7 @@ fn check_refused_prompts(
     );
 }
 
-/// Plan 23 S8 end-to-end integration test on `synthetic-f16` (`gpu-ub32`):
+/// The known-defect list end to end, on `synthetic-f16` (`gpu-ub32`):
 /// - On a device whose float GEMMs run on coopmat (`f16_coopmat` and `float_coopmat` both true), a
 ///   `conflicted op` refusal on prompt 1 matches
 ///   `synthetic-f16-gpu-ub32-tail-conflict` (`known, B-EMULATION-S3B-GAPS`) with zero unexpected
@@ -1801,7 +1801,7 @@ fn gpu_seam_tolerance_precision_reports_a_mixed_decode() {
     assert!(r.mixed());
 }
 
-/// Plan 23 S5i on a real routed-expert model (`Qwen3-30B-A3B-Q4_K_M`): its 48 layers ship an f32
+/// On a real routed-expert model (`Qwen3-30B-A3B-Q4_K_M`): its 48 layers ship an f32
 /// router (`ffn_gate_inp.weight`) beside Q4_K/Q6_K dense projections and expert banks. With
 /// cooperative matrices masked (`no_coopmat`, so the dense Q4_K/Q6_K projections take int8 MMQ
 /// alongside the experts rather than f16 cooperative-matrix tiles), the batched prefill (prompt 2,
@@ -2206,8 +2206,8 @@ fn gpu_seam_tolerance_ernie() {
     forced::gate("ernie-0.3b-f16");
 }
 
-/// The EXL3 model of plan 31 S7a, a model directory (`INFR_EXL3_DUMP_MODEL`, `forced::DIR_MODELS`),
-/// on its packed trellis (plan 31 S7d-3), against the CPU reference's f32 weights. The dense
+/// The EXL3 model, a model directory (`INFR_EXL3_DUMP_MODEL`, `forced::DIR_MODELS`),
+/// on its packed trellis, against the CPU reference's f32 weights. The dense
 /// fallback (`exl3.native` off) holds the same row but is not a gate run: it does not fit every
 /// device (the MX550's 2 GiB), and the gate has no per-model configuration (`docs/backlog.md`).
 #[test]

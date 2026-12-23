@@ -1,4 +1,4 @@
-//! The [`KNOWN_DEFECTS`](super::KNOWN_DEFECTS) table: one entry per defect observed by plan 23 S7 shadow runs.
+//! The [`KNOWN_DEFECTS`](super::KNOWN_DEFECTS) table: one entry per defect observed by shadow runs.
 
 use super::{DefectMatch, DeviceScope, KnownDefect};
 
@@ -125,7 +125,7 @@ const fn float_coopmat_on(scope: DeviceScope) -> DeviceScope {
     }
 }
 
-/// Current known defects observed by plan 23 S7 shadow runs on `Vulkan0` (AMD Radeon RX 7900 XTX,
+/// Current known defects observed by shadow runs on `Vulkan0` (AMD Radeon RX 7900 XTX,
 /// RADV NAVI31), `Vulkan1` (AMD Ryzen 9 9950X3D iGPU, RADV RAPHAEL_MENDOCINO), the office
 /// machine's Intel Xe1 iGPU (Mesa ANV) and NVIDIA MX550 (proprietary driver), and `Vulkan0` on the
 /// linux-9060xt machine (AMD Radeon RX 9060 XT, RADV GFX1200), and the AMD Windows proprietary

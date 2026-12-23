@@ -883,7 +883,7 @@ fn office_mx550_env() -> RunEnv {
 /// or a missing entry fails here, where the table-with-shadow gate mode would only log an
 /// `UNEXPECTED:` line.
 /// The MX550 prompt 2 `first` `kl_max` cell was dropped after the Int8 floor re-judge
-/// (`B-INT8-ORDER-FLOOR`): the floor passes it.
+/// (`docs/testing/gpu-tolerance.md`, "The precision report"): the floor passes it.
 #[test]
 fn the_office_machine_cells_are_all_accounted_for() {
     let model = "gemma-3-1b-it-Q4_K_M.gguf";
@@ -1309,7 +1309,7 @@ enum Cell {
     NotEmulated(&'static str),
 }
 
-/// Every non-PASS cell the RX 9060 XT (RDNA4, RADV, Mesa 26.3.1) reported in the S7 shadow
+/// Every non-PASS cell the RX 9060 XT (RDNA4, RADV, Mesa 26.3.1) reported in the shadow
 /// sweep of 2026-12-12 (docs/testing/gpu-tolerance.md, "Shadow sweeps by device",
 /// "linux-9060xt"), replayed through the real
 /// table, the cells existing entries cover included. Each `(model, config)` is one run:

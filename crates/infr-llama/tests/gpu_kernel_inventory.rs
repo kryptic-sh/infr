@@ -1,4 +1,4 @@
-//! The kernel inventory of plan 41's binding cells (S0c): every kernel each phase of each cell
+//! The kernel inventory of the binding cells: every kernel each phase of each cell
 //! dispatches, by stem, with the ops that dispatched it and how often, and the kernels dispatched
 //! under no op, under each lane layout of the int8 GEMV. It lists the shadow verdicts and does
 //! not judge them: it fails when a run could not be made, scored or emulated, when a report lacks
@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// The models of the binding cells, each with the phase of its cells: the cell is that phase of
-/// prompt 0 under each of [`RUNS`]. Plan 41, "Goal and acceptance".
+/// prompt 0 under each of [`RUNS`].
 const MODELS: &[(&str, &str)] = &[("ernie-0.3b-q4", "decode"), ("gemma3-1b", "first")];
 
 /// The gate runs of each binding cell, each a [`gate::GPU_CONFIGS`] name.

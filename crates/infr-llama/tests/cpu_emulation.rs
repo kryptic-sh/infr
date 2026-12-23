@@ -1,7 +1,7 @@
 //! The emulated CPU reference (`infr_cpu::CpuBackend::reference_emulating`) on synthetic models:
 //! a table that rounds nothing is the reference bit for bit, at either graph shape, and each
 //! rounding it can apply moves the output, so none of them is a no-op. The tests from
-//! `production_int8_is_the_same_bits_at_every_thread_count_and_simd_tier` on are plan 23 S4's:
+//! `production_int8_is_the_same_bits_at_every_thread_count_and_simd_tier` on cover
 //! the CPU's own int8 path against the reference emulating it.
 
 #[expect(
@@ -418,7 +418,7 @@ fn attention_rounds_scores_probabilities_and_blocks() {
     assert!(!same_bits(&short, &long), "short blocks against long ones");
 }
 
-// ── plan 23 S4: the CPU's own int8 path against the reference emulating it ──────────────────
+// ── the CPU's own int8 path against the reference emulating it ──────────────────────────────
 
 /// A measured per-op figure: a production Linear's output is within this relative error of the
 /// exact dot of its decoded weight with its decoded activation (3.3e-7 on SmolLM3-3B,

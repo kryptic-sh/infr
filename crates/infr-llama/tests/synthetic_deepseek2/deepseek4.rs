@@ -353,7 +353,7 @@ fn synthetic_deepseek4_routing_table_is_i32_on_disk() {
 /// list, so a tensor the builder emits and `wload` never asks for fails here, and so does the
 /// reverse. The complete model generates; with any tensor removed the load must fail naming it.
 ///
-/// The fixture's five layers cover every (compress_ratio, routing) pair (see [`dsv4_dims`]), so the
+/// The fixture's layers cover every (compress_ratio, routing) pair (see [`dsv4_dims`]), so the
 /// per-layer switch is exercised in both directions: a loader that skipped the ratio-4 indexer set
 /// or that asked for `exp_probs_b` on a hash layer fails on those layers' tensors specifically.
 #[test]
@@ -910,7 +910,7 @@ fn synthetic_deepseek4_csa_layer_generates_unless_its_indexer_cannot_rope() {
 }
 
 /// **A compressed V4 layer is refused on Vulkan, loudly.** The compressed tiers' graphs have been
-/// checked against llama.cpp on the CPU only; until a GPU run is checked against them (plan 09 S9)
+/// checked against llama.cpp on the CPU only; until a GPU run is checked against them (`docs/plan/09-deepseek-v4-compressed.md`)
 /// a GPU backend must refuse the model by name rather than run it unverified, and say how to
 /// select the CPU. The refusal comes before the weight upload, which the GPU binder would
 /// otherwise run. Both tiers: an HCA-only file, and the canonical one, whose first compressed

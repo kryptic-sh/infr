@@ -165,7 +165,7 @@ fn gpu_seam_paged_moe_matches_resident_and_cpu() {
     );
 }
 
-/// Plan 14 Q end to end: a session whose experts the automatic placement had to page — forced by a
+/// Promotion end to end: a session whose experts the automatic placement had to page — forced by a
 /// test-owned ballast allocation, not by `paging.cache`, which disarms promotion — promotes a layer
 /// at the safe point once the ballast is dropped and the driver reports the memory released, and
 /// the promoted run decodes the same ids as the all-resident run.

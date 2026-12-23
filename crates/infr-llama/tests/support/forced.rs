@@ -164,7 +164,7 @@ pub struct DirModel {
     pub weights_sha256: &'static str,
 }
 
-/// The directory models: `turboderp/Qwen3-0.6B-exl3`, branch `3.0bpw`, the model of plan 31 S7a.
+/// The directory models: `turboderp/Qwen3-0.6B-exl3`, branch `3.0bpw`.
 /// Its directory is the one `INFR_EXL3_DUMP_MODEL` names, as for the EXL3 oracle tests.
 pub const DIR_MODELS: &[DirModel] = &[DirModel {
     key: "exl3-qwen3-0.6b-3.0bpw",
@@ -1175,7 +1175,7 @@ pub fn settle(subject: &str, verdict: &gate::Verdict) {
 /// value, so a new device's numbers can be read off the log.
 ///
 /// Under an opt-in YaRN in the environment ([`env_rope`]) only the float runs are made and gated
-/// against the emulated CPU reference via plan 23 S7's data-type bounds ([`gate::GateMode::Emulated`],
+/// against the emulated CPU reference via the data-type bounds ([`gate::GateMode::Emulated`],
 /// [`gate::runs_under_rope`], `docs/testing/gpu-tolerance.md`, "Under YaRN").
 pub fn gate(key: &str) {
     let _guard = watchdog(&format!("the {key} tolerance case"), GATE_TIMEOUT);

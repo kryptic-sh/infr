@@ -1,4 +1,4 @@
-//! Plan 23 S8: auditable known-defects list keyed by exact model (`TABLE`), exact configuration
+//! Auditable known-defects list keyed by exact model (`TABLE`), exact configuration
 //! (`GPU_CONFIGS`), device/capability scope, and narrow failure signature, with staleness checks
 //! that fail any entry whose run no longer mixes or no longer fails.
 //!
@@ -207,7 +207,7 @@ pub struct MatchedDefect {
 }
 
 impl MatchedDefect {
-    /// Format in plan 23's canonical `"known, B-..."` form.
+    /// Format in the canonical `"known, B-..."` form.
     pub fn summary(&self) -> String {
         format!(
             "known, {} ({}) [prompt {}]: {}",

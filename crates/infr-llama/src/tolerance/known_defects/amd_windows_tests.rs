@@ -92,10 +92,10 @@ fn amd_windows_device(arch: &'static str, has_f16_coopmat: bool) -> RunEnv {
     }
 }
 
-/// `Vulkan0`, RX 9060 XT. Two groups of `kl_max` atoms are not replayed because the S9 per-row
+/// `Vulkan0`, RX 9060 XT. Two groups of `kl_max` atoms are not replayed because the per-row
 /// order floor clears them: the `gemma3-1b` `gpu-float-nocoopmat` and `-static` prompt 2 prefill
 /// cells (the float floor), and the ERNIE prompt 0 decode `kl_max` atom of `gpu` and `gpu-ub32`
-/// (the Int8 floor, `B-INT8-ORDER-FLOOR`). The ERNIE cells still replay their mixed-math atoms.
+/// (the Int8 floor, `docs/testing/gpu-tolerance.md`, "The precision report"). The ERNIE cells still replay their mixed-math atoms.
 const RDNA4_CELLS: &[Cell] = &[
     Cell {
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",

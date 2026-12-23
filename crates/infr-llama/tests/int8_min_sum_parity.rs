@@ -1,4 +1,4 @@
-//! The int8 kernels' min term against the emulated reference (plan 23 S3c1): one `Op::Linear`
+//! The int8 kernels' min term against the emulated reference: one `Op::Linear`
 //! over a min-carrying weight runs on the GPU at a decode and a prefill shape, and the CPU
 //! reference emulates the run's own precision report, where every int8 kernel declares it reads the
 //! stored block sum. On a format with a minimum per 32-element block (Q4_K, Q5_K, Q4_1, Q5_1)
@@ -6,7 +6,7 @@
 //! whose minimum changes every 16 elements and whose kernels sum the codes, has no term for the
 //! declaration to change: its two emulations must be the same bits, and its distance from the
 //! GPU is printed. The emulation takes the f32 dot, any order the run declared stripped, so the
-//! comparison is a distance, not bit identity; S3a's `quant_emulation_parity` holds the
+//! comparison is a distance, not bit identity; `quant_emulation_parity` holds the
 //! quantizer's stored sums themselves.
 //!
 //! The test pins `mmv_mw.decode_int8` on for each of its formats, so a device row that sends a

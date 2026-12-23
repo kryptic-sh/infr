@@ -1,4 +1,4 @@
-//! The op tap along a real run (plan 41 S1): the Vulkan backend captures what each op's kernels
+//! The op tap along a real run: the Vulkan backend captures what each op's kernels
 //! read and wrote (`infr_vulkan::op_tap`), the same op runs on the emulated CPU reference of that
 //! run on the GPU's own inputs, and on the plain f32 reference, and the three outputs are
 //! compared, so that no error carries from one op into the next. See
@@ -30,7 +30,7 @@ use std::sync::Arc;
 /// How many ops the ranked table lists.
 const RANKED: usize = 20;
 
-/// The claim plan 41 S1 makes, held along a run of the cached model `key`: the prefill of the
+/// The claim of this file, held along a run of the cached model `key`: the prefill of the
 /// gate's first prompt and the decode steps after it, in the gate configuration `config`. Each op
 /// family in `families` has to be among the ops compared in both phases.
 fn every_declared_int8_linear_is_bit_equal_along_a_run(key: &str, config: &str, families: &[&str]) {

@@ -1,4 +1,4 @@
-//! Plan 23 S6: data-type offset report verification and generator.
+//! Data-type offset report verification and generator.
 //!
 //! Normal CI runs verify that the checked-in `crates/infr-llama/src/tolerance/offsets.toml`
 //! matches the live prompts, data-type profiles, and schema, and that every recorded offset stays

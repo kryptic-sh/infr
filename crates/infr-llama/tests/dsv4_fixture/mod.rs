@@ -14,7 +14,7 @@ pub mod llama_fixture;
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TensorSpec};
 use llama_fixture::token_text;
 
-/// The `deepseek32` lightning indexer's three hyperparameters — the only metadata V3.2 adds to
+/// The `deepseek32` lightning indexer's hyperparameters — the only metadata V3.2 adds to
 /// `Ds2Dims` (synthetic_deepseek2/main.rs). See `docs/models/deepseek.md` § Stage 3.
 #[derive(Clone, Debug)]
 pub struct IndexerDims {
@@ -88,7 +88,7 @@ pub struct Dsv4Dims {
     /// `expert_gating_func`. V4 accepts only sqrt-softplus (4); a case below sets it to something
     /// else to pin the refusal.
     pub expert_gating_func: u32,
-    /// The lightning indexer's three hyperparameters (model-level keys; tensors on ratio-4 layers).
+    /// The lightning indexer's hyperparameters (model-level keys; tensors on ratio-4 layers).
     pub indexer: IndexerDims,
 }
 
@@ -126,7 +126,7 @@ impl Dsv4Dims {
 
 /// The synthetic V4 model's dimensions.
 ///
-/// The ratio sequence is the point of the fixture: **five layers covering every (compress_ratio,
+/// The ratio sequence is the point of the fixture: **layers covering every (compress_ratio,
 /// routing) pair the loader branches on.** With `hash_layer_count = 2`:
 ///
 /// | layer | ratio | tensors added by the ratio     | routing              |

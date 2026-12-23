@@ -10,8 +10,8 @@
 //!
 //! The model is shaped so the projections take every float route: a prefill long enough for the
 //! tiled GEMMs (the f16 coopmat GEMM, the split-K warptile on the deep `ffn_down`, the fma
-//! warptile without coopmat), decode through the GEMVs, and three layers so each pool holds more
-//! blocks than slots and recycles them. Two streamed runs: one with the host DRAM tier off, so
+//! warptile without coopmat), decode through the GEMVs, and layers enough that each pool holds
+//! more blocks than slots and recycles them. Two streamed runs: one with the host DRAM tier off, so
 //! misses read the mapping, and one with a host arena under the VRAM one (`paging.dram`), so the
 //! float blocks are also read back off the model file.
 //!

@@ -597,7 +597,7 @@ fn a_run_with_a_report_is_logged_with_both_distances() {
 }
 
 /// A deep case (`tail.is_some()`) skips its emulated reference by default (`deep_emulate == false`)
-/// and runs the full emulated + S9 order-floor path when opted in (`deep_emulate == true`).
+/// and runs the full emulated and order-floor path when opted in (`deep_emulate == true`).
 #[test]
 fn a_deep_case_skips_emulation_by_default_and_scores_when_opted_in() {
     let mut case = synthetic();
@@ -644,7 +644,7 @@ fn a_deep_case_skips_emulation_by_default_and_scores_when_opted_in() {
     );
 
     // Opted in (deep_emulate == true): invokes the table builder and scores prefill tail + decode
-    // with per-row S9 order floor.
+    // with the per-row order floor.
     case.deep_emulate = true;
     let reference = Reference::new(&case).unwrap();
     let r = &reference.runs[0];
@@ -1163,7 +1163,7 @@ fn the_canary_recomputes_the_computed_reference() {
         let r = &reference.runs[1];
         reference.emulated_scored(r, r, &g, table.clone(), None, near, 0.25)
     };
-    // The floor's six entries are the ones an undeclared table stores, so the declared table adds
+    // The floor's entries are the ones an undeclared table stores, so the declared table adds
     // the computed one alone.
     scored(&reference, &plain_table).expect("the floor's entries");
     let before = cache.entries();

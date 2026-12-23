@@ -1,15 +1,15 @@
-//! The emulated CPU reference of a real GPU run (plan 23 S3b), on Qwen3-0.6B: built from the
+//! The emulated CPU reference of a real GPU run, on Qwen3-0.6B: built from the
 //! run's precision report and graph shape, it runs the run's tokens through the GPU's graphs; a
 //! flipped descriptor moves its output; a report missing an op the graphs hold is refused; and a
 //! run whose short last 32-row prefill chunk ran other kernels than the chunks before it is
 //! emulated chunk by chunk.
 //!
-//! Attention (plan 23 S3c2) is held to the same checks on Qwen3-0.6B's flash prefill and
+//! Attention is held to the same checks on Qwen3-0.6B's flash prefill and
 //! gemma-3-1b's three-pass one: the report declares the kernel's roundings, and a flipped one
 //! moves the emulated output. Both kernels are cooperative-matrix ones, and their runs pad the
 //! KV caches so the prefill can take them.
 //!
-//! The decode report of ERNIE-4.5-0.3B Q4_K_M files the int8 GEMVs' orders (plan 41 S0b).
+//! The decode report of ERNIE-4.5-0.3B Q4_K_M files the int8 GEMVs' orders.
 //!
 //! Run: `INFR_DEV=Vulkan0 cargo test -p infr-llama --test gpu_emulated_reference -- --ignored`
 

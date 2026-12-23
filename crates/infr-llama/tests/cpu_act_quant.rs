@@ -677,8 +677,8 @@ fn llama_cpp_last_row_against_the_reference() {
 /// dense f16-weight model, see [`exl3_last_row_matches_exllamav3`].
 const EXL3_CLASS_ROW: &str = "ERNIE-4.5-0.3B-PT-F16.gguf";
 
-/// The ExLlamaV3 qwen3 `3.0bpw` model's last row on the dump's token ids (plan 31 S7a) against
-/// infr's CPU, which dequantizes each EXL3 linear to f16 at load (plan 31 S7c). The dump comes
+/// The ExLlamaV3 qwen3 `3.0bpw` model's last row on the dump's token ids against
+/// infr's CPU, which dequantizes each EXL3 linear to f16 at load. The dump comes
 /// from `scripts/exl3_dump_logits.py` (CUDA, or Linux ROCm):
 ///
 /// ```text

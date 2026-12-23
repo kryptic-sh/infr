@@ -1,5 +1,5 @@
-//! The GPU's KV-cache stores against the host quantizers the emulated reference stores with (plan
-//! 23 S3b): `quant_kv` (`q4_0`, `q4_1`, `q5_0`, `q5_1`, `iq4_nl`) against
+//! The GPU's KV-cache stores against the host quantizers the emulated reference stores with:
+//! `quant_kv` (`q4_0`, `q4_1`, `q5_0`, `q5_1`, `iq4_nl`) against
 //! `infr_cpu::kvquant::quantize_row`, and `store_q8` against `quantize_q8_0_row`, each from an f32
 //! source and from an f16 one (the roped K), whose values the host quantizes widened.
 //!

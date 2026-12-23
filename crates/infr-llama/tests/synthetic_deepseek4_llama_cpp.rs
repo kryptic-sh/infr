@@ -1,6 +1,6 @@
 //! llama.cpp as an external oracle for the synthetic `deepseek4` (V4) model, with no download: the
-//! real V4-Flash file does not load in llama.cpp on a 64 GB machine (`docs/plan/09-deepseek-v4-compressed.md`
-//! S8), but llama.cpp runs the fixture `dsv4_fixture` builds in seconds.
+//! real V4-Flash file does not load in llama.cpp on a 64 GB machine (`docs/plan/09-deepseek-v4-compressed.md`),
+//! but llama.cpp runs the fixture `dsv4_fixture` builds in seconds.
 //!
 //! Each [`OracleCase`] is one synthetic file. `tests/fixtures/synthetic_dsv4_<case>_llama_cpp.txt`
 //! holds the logits llama.cpp computed for it at every length in its [`OracleCase::prompt_lens`],
@@ -182,7 +182,7 @@ const BITING_TOP_K: usize = 5;
 /// `std::partial_sort`'s order (unspecified, and not infr's lower-index rule), and no noise on the
 /// weights can show it, since a negative dot stays negative. Four heads gave nine exact ties at
 /// the boundary over 131 tokens, which moved llama.cpp's selection away from infr's at those rows
-/// and, through them, later ones (`docs/models/deepseek-v4-oracle.md` "Slice S7"). The real file has 64 heads.
+/// and, through them, later ones (`docs/models/deepseek-v4-oracle.md`). The real file has 64 heads.
 const BITING_INDEXER_HEADS: usize = 16;
 
 /// The only hyper-connection count llama.cpp's `build_hc_mixes` accepts.
@@ -659,7 +659,7 @@ fn synthetic_dsv4_ratio0_cpu_matches_llama_cpp() {
 /// HCA layers and the null tail) at every stored length: before the first block completes (7, 30
 /// and 70 tokens, where the compressor only fills its ring), past the first block (131), across
 /// two (300) and four (520) blocks and past the raw window, at the bound the ratio-0 tier is held
-/// to. Plan 09 § S6 records the measured scores and the breaks this bound separates.
+/// to. `docs/plan/09-deepseek-v4-compressed.md` records the measured scores and the breaks this bound separates.
 #[test]
 fn synthetic_dsv4_hca_cpu_matches_llama_cpp() {
     let case = &CASES[3];
@@ -680,7 +680,7 @@ fn synthetic_dsv4_hca_cpu_matches_llama_cpp() {
 /// the top-k drops blocks (70 and 131 tokens), at the bound the ratio-0 tier is held to. A point
 /// where the top-k drops blocks was checked at generation to keep llama.cpp's selection under
 /// noise twice the f16 rounding of the indexer keys, so a flipped selection is infr's, not a
-/// near-tie. Plan 09 § S7 records the measured scores and the breaks this bound separates.
+/// near-tie. `docs/plan/09-deepseek-v4-compressed.md` records the measured scores and the breaks this bound separates.
 #[test]
 fn synthetic_dsv4_csa_cpu_matches_llama_cpp() {
     let case = &CASES[2];
@@ -1322,7 +1322,7 @@ const SELECTION_MARGIN: f64 = 1e-3;
 ///
 /// The `csa` rows below are the last layer at earlier positions, so no stored logit reads them.
 /// llama.cpp keeps another block at both; a temporary Hadamard rotation of infr's LID keys and
-/// queries made both agree (`docs/models/deepseek-v4-oracle.md` "Slice S7").
+/// queries made both agree (`docs/models/deepseek-v4-oracle.md`).
 const NEAR_TIES: &[(&str, usize, usize, f64)] = &[
     ("csa", 111, 3, 3.6955584767615923e-4),
     ("csa", 122, 3, 4.0974090716636846e-4),

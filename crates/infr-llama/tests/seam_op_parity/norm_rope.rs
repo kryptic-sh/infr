@@ -219,7 +219,7 @@ fn qknormrope_attn_chain() {
 /// precision bug, so the reference states them explicitly; the accumulation runs in f64 so it is
 /// an accuracy oracle for the CPU kernel too, not just a shape check. The Vulkan kernel is held to
 /// its own f64 reference and bound by `infr-vulkan`'s per-kernel harness (`kernel_precision`'s
-/// `norm` family, plan 23 S5g), on these same two rows.
+/// `norm` family), on these same two rows.
 fn layernorm_ref(x: &[f32], w: &[f32], b: &[f32], rows: usize, dim: usize, eps: f32) -> Vec<f32> {
     let mut out = vec![0f32; rows * dim];
     for r in 0..rows {

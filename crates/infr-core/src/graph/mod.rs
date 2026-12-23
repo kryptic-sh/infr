@@ -124,7 +124,7 @@ pub struct Graph {
     /// and build per-token graphs when it says no, so the error is a backstop, not a path.
     pub replay_only: bool,
     /// Set `true` ONLY for an MTP-verify batched forward — the trunk's speculative VERIFY pass
-    /// (`crates/infr-llama/src/mtp/spec.rs`'s `run_verify`/`run_verify_full`, driven through
+    /// (`crates/infr-llama/src/mtp/spec/trunk.rs`'s `run_verify`/`run_verify_full`, driven through
     /// `generate_dense_backend`'s `verify` branch). `false` (the `Graph::default()`/`Graph::new()`
     /// value) for every other graph this seam builds: the per-token decode loop, the chunked
     /// ordinary batched-prefill path, and the DiffusionGemma canvas denoise.

@@ -177,8 +177,8 @@ pub fn resolve_own_embed_table(g: &Gguf, head: &MtpHeadWeights) -> Result<Option
     }
 }
 
-/// Upload the head's 16 graph weights (attention-layer set + NextN bridge, in `wpush` order —
-/// MUST match [`build_mtp_graph`]'s `wpush` calls 1:1) through the caller's `bind_weight` — the
+/// Upload the head's 16 graph weights (attention-layer set + NextN bridge; the order MUST match
+/// `HeadWeights::declare` in `graph.rs` 1:1) through the caller's `bind_weight` — the
 /// SAME binder shape `seam`'s `BindWeight` uses (zero-copy mmap on CPU, padded upload on
 /// Vulkan — see `MtpHeadSession::new_cpu`/`new_vulkan`), so the head's tensors land in memory
 /// exactly like the trunk's do. Falls back to the main model's `output_norm`/tied lm_head for the

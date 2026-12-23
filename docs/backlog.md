@@ -11021,6 +11021,16 @@ only `spec_accept`.
 - **Not measured:** the speed MTP would give after either option. mtp.md's only
   figures are the llama.cpp oracle's and the parked rationale's.
 
+### B-MTP-GATE-COPY — the MTP head copies the q+gate output apart (2026-12-24)
+
+`emit_attention` (`crates/infr-llama/src/mtp/graph.rs`) splits `qg` into `q` and
+`gate_a` with one `Op::CopyStrided` per head and half, and `QkNormRope` and
+`GatedAct` read the copies. The trunk's `emit_attention`
+(`seam/runner/attention.rs`) reads `qg` in place (`x_stride`, `gate_stride`,
+`gate_block_width`). Doing the same in the head is a possible small speed gain
+for drafting, unmeasured. Read in the code, not timed. It needs the head's
+logits compared on each backend.
+
 ### B152 — smaller findings from the 2026-11-12 CPU and seam reads (2026-11-12)
 
 - **Suspected:** in `vulkan_moe_binder` a paged MoE layer whose expert bank does

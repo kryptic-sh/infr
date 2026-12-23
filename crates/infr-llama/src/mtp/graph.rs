@@ -13,7 +13,7 @@ pub(super) struct MtpHandles {
     /// `MtpHeadSession::wbufs`).
     pub(super) weights: Vec<TensorId>,
     /// The lm_head GEMM's output, or `None` when built with `want_logits == false` (the catch-up
-    /// path — AUDIT #2): a KV-only forward omits the lm_head `Op::Linear` + its `[rows*vocab]`
+    /// path): a KV-only forward omits the lm_head `Op::Linear` + its `[rows*vocab]`
     /// readback entirely, since catch_up discards the logits. When present it's an `Output`
     /// (host-downloadable) tensor for `fuse_prob == false`, or an `Internal` (device-only scratch,
     /// never bound) tensor for `fuse_prob == true` — the fused variant reads it straight into
@@ -25,6 +25,489 @@ pub(super) struct MtpHandles {
     pub(super) id_prob: Option<(TensorId, TensorId)>,
 }
 
+fn f32d(n: usize) -> TensorDesc {
+    TensorDesc::new(vec![n], DType::F32)
+}
+
+/// The KV dtype, and the dtype of the roped q/k: fixed f16 (the head's KV buffers are f16).
+fn f16d(n: usize) -> TensorDesc {
+    TensorDesc::new(vec![n], DType::F16)
+}
+
+fn i32d(n: usize) -> TensorDesc {
+    TensorDesc::new(vec![n], DType::I32)
+}
+
+/// The head's weight handles.
+struct HeadWeights {
+    /// Every handle, in [`upload_mtp_head_bufs`]'s push order.
+    all: [TensorId; 16],
+    attn_norm: TensorId,
+    q: TensorId,
+    k: TensorId,
+    v: TensorId,
+    q_norm: TensorId,
+    k_norm: TensorId,
+    o: TensorId,
+    ffn_norm: TensorId,
+    gate: TensorId,
+    up: TensorId,
+    down: TensorId,
+    eh_proj: TensorId,
+    enorm: TensorId,
+    hnorm: TensorId,
+    head_norm: TensorId,
+    lm_head: TensorId,
+}
+
+impl HeadWeights {
+    /// Declare the weights from `wspecs`; the order MUST match [`upload_mtp_head_bufs`]'s push
+    /// order exactly.
+    fn declare(g: &mut Graph, wspecs: &[(DType, usize)]) -> Self {
+        let all: [TensorId; 16] = std::array::from_fn(|i| {
+            let (dt, n) = wspecs[i];
+            g.weight(TensorDesc::new(vec![n], dt))
+        });
+        let [attn_norm, q, k, v, q_norm, k_norm, o, ffn_norm, gate, up, down, eh_proj, enorm, hnorm, head_norm, lm_head] =
+            all;
+        Self {
+            all,
+            attn_norm,
+            q,
+            k,
+            v,
+            q_norm,
+            k_norm,
+            o,
+            ffn_norm,
+            gate,
+            up,
+            down,
+            eh_proj,
+            enorm,
+            hnorm,
+            head_norm,
+            lm_head,
+        }
+    }
+}
+
+/// The layer's scratch tensors for one step.
+struct Scratch {
+    e_norm: TensorId,
+    h_norm: TensorId,
+    concat: TensorId,
+    /// The `eh_proj` output; mutated in place across the residuals.
+    resid: TensorId,
+    hn: TensorId,
+    qg: TensorId,
+    q: TensorId,
+    gate_a: TensorId,
+    k: TensorId,
+    v: TensorId,
+    q16: TensorId,
+    k16: TensorId,
+    attn: TensorId,
+    sub: TensorId,
+    gbuf: TensorId,
+    ubuf: TensorId,
+    actbuf: TensorId,
+    hn2: TensorId,
+    layer_out: TensorId,
+}
+
+impl Scratch {
+    fn declare(g: &mut Graph, cfg: &crate::Config, rows: usize) -> Self {
+        let ne = cfg.n_embd;
+        let qrow = cfg.n_head * cfg.head_dim;
+        let kvrow = cfg.n_kv * cfg.head_dim;
+        let nff = cfg.n_ff;
+        // Fields are evaluated in the order written, which is the order of the tensor ids.
+        Self {
+            e_norm: g.internal(f32d(rows * ne)),
+            h_norm: g.internal(f32d(rows * ne)),
+            concat: g.internal(f32d(rows * 2 * ne)),
+            resid: g.internal(f32d(rows * ne)),
+            hn: g.internal(f32d(rows * ne)),
+            qg: g.internal(f32d(rows * 2 * qrow)),
+            q: g.internal(f32d(rows * qrow)),
+            gate_a: g.internal(f32d(rows * qrow)),
+            k: g.internal(f32d(rows * kvrow)),
+            v: g.internal(f32d(rows * kvrow)),
+            q16: g.internal(f16d(rows * qrow)),
+            k16: g.internal(f16d(rows * kvrow)),
+            attn: g.internal(f32d(rows * qrow)),
+            sub: g.internal(f32d(rows * ne)),
+            gbuf: g.internal(f32d(rows * nff)),
+            ubuf: g.internal(f32d(rows * nff)),
+            actbuf: g.internal(f32d(rows * nff)),
+            hn2: g.internal(f32d(rows * ne)),
+            layer_out: g.internal(f32d(rows * ne)),
+        }
+    }
+}
+
+/// What one head step reads and writes: `rows` `(embedding, h_target)` rows at KV position `pos`.
+struct Step {
+    e_raw: TensorId,
+    h_in: TensorId,
+    /// The rows' RoPE positions.
+    positions: TensorId,
+    k_cache: TensorId,
+    v_cache: TensorId,
+    h_mtp: TensorId,
+    rows: usize,
+    pos: usize,
+}
+
+/// One head step's ops up to `h_mtp`: the NextN bridge, the attention layer, the FFN and the
+/// head norm.
+///
+/// The layer follows the trunk's qwen35 `c.attn_out_gate` branch (`seam/runner/attention.rs`),
+/// except that the trunk reads `qg` in place while the head first copies the q and gate halves out
+/// with a per-head `CopyStrided`. `qwen35.cpp`'s `graph_mtp` is the reference this ports.
+fn emit_step(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scratch, step: &Step) {
+    emit_bridge(g, cfg, w, s, step);
+    emit_attention(g, cfg, w, s, step);
+    emit_ffn(g, cfg, w, s, step.rows);
+    // h_mtp = rmsnorm(layer_out, shared_head_norm) — `graph_mtp`'s `head_norm_w`
+    // (`res->t_h_nextn`, ALSO
+    // fed back as the next draft step's `h_target` when self-chaining — see `draft`'s doc).
+    g.push(Op::RmsNorm {
+        x: s.layer_out,
+        weight: w.head_norm,
+        dst: step.h_mtp,
+        rows: step.rows as u32,
+        dim: cfg.n_embd as u32,
+        eps: cfg.rms_eps,
+    });
+}
+
+/// `resid = eh_proj @ concat(rmsnorm(e_raw), rmsnorm(h_in))`.
+fn emit_bridge(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scratch, step: &Step) {
+    let ne = cfg.n_embd;
+    let eps = cfg.rms_eps;
+    let rows = step.rows;
+    // e = rmsnorm(embed(t), enorm); h = rmsnorm(h_target, hnorm) — `graph_mtp`'s `e_norm`/`h_norm`.
+    g.push(Op::RmsNorm {
+        x: step.e_raw,
+        weight: w.enorm,
+        dst: s.e_norm,
+        rows: rows as u32,
+        dim: ne as u32,
+        eps,
+    });
+    g.push(Op::RmsNorm {
+        x: step.h_in,
+        weight: w.hnorm,
+        dst: s.h_norm,
+        rows: rows as u32,
+        dim: ne as u32,
+        eps,
+    });
+    // concat = [e_norm | h_norm] per row (`build_mtp_graph`'s doc on the eh_proj layout) —
+    // `graph_mtp`'s `concat`.
+    g.push(Op::CopyStrided {
+        src: s.e_norm,
+        src_off: 0,
+        src_stride: ne as u32,
+        dst: s.concat,
+        dst_off: 0,
+        dst_stride: (2 * ne) as u32,
+        rows: rows as u32,
+        n: ne as u32,
+    });
+    g.push(Op::CopyStrided {
+        src: s.h_norm,
+        src_off: 0,
+        src_stride: ne as u32,
+        dst: s.concat,
+        dst_off: ne as u32,
+        dst_stride: (2 * ne) as u32,
+        rows: rows as u32,
+        n: ne as u32,
+    });
+    // resid = eh_proj @ concat — `graph_mtp`'s `build_lora_mm(layer.nextn.eh_proj, concat)`
+    // (`inpSA` in the reference).
+    g.push(Op::Linear {
+        x: s.concat,
+        weight: w.eh_proj,
+        dst: s.resid,
+        m: rows as u32,
+        in_f: (2 * ne) as u32,
+        out_f: ne as u32,
+        w_off: 0,
+    });
+}
+
+/// One qwen35 full-attention layer on `resid`, over the head's own 1-layer KV —
+/// `seam/runner/attention.rs`'s `c.attn_out_gate` branch, `graph_mtp`'s attention block.
+fn emit_attention(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scratch, step: &Step) {
+    let ne = cfg.n_embd;
+    let nh = cfg.n_head;
+    let nkv = cfg.n_kv;
+    let hd = cfg.head_dim;
+    let qrow = nh * hd;
+    let kvrow = nkv * hd;
+    let eps = cfg.rms_eps;
+    let theta = cfg.rope_theta; // qwen35: uniform (no gemma dual-rope) — Config::layer_rope_theta
+    let rope_dim = cfg.rope_dim; // collapses to this for a non-SWA model; see Config's doc.
+    let scale = 1.0 / (hd as f32).sqrt(); // qwen35 isn't gemma4 (no QK-norm-only scale of 1.0)
+    let rows = step.rows;
+
+    g.push(Op::RmsNorm {
+        x: s.resid,
+        weight: w.attn_norm,
+        dst: s.hn,
+        rows: rows as u32,
+        dim: ne as u32,
+        eps,
+    });
+    // interleaved q+gate projection (`graph_mtp`'s q+gate split). The per-head copy of each half
+    // is the head's own: the trunk reads `qg` in place.
+    g.push(Op::Linear {
+        x: s.hn,
+        weight: w.q,
+        dst: s.qg,
+        m: rows as u32,
+        in_f: ne as u32,
+        out_f: (qrow * 2) as u32,
+        w_off: 0,
+    });
+    for h in 0..nh {
+        g.push(Op::CopyStrided {
+            src: s.qg,
+            src_off: (h * 2 * hd) as u32,
+            src_stride: (nh * 2 * hd) as u32,
+            dst: s.q,
+            dst_off: (h * hd) as u32,
+            dst_stride: (nh * hd) as u32,
+            rows: rows as u32,
+            n: hd as u32,
+        });
+        g.push(Op::CopyStrided {
+            src: s.qg,
+            src_off: (h * 2 * hd + hd) as u32,
+            src_stride: (nh * 2 * hd) as u32,
+            dst: s.gate_a,
+            dst_off: (h * hd) as u32,
+            dst_stride: (nh * hd) as u32,
+            rows: rows as u32,
+            n: hd as u32,
+        });
+    }
+    g.push(Op::Linear {
+        x: s.hn,
+        weight: w.k,
+        dst: s.k,
+        m: rows as u32,
+        in_f: ne as u32,
+        out_f: kvrow as u32,
+        w_off: 0,
+    });
+    g.push(Op::Linear {
+        x: s.hn,
+        weight: w.v,
+        dst: s.v,
+        m: rows as u32,
+        in_f: ne as u32,
+        out_f: kvrow as u32,
+        w_off: 0,
+    });
+    // K: fused QkNorm+RoPE (own KV write immediately follows, matching the trunk's fused-write
+    // adjacency convention — `seam/runner/attention.rs`'s `QkNormRope` emission).
+    g.push(Op::QkNormRope {
+        x: s.k,
+        weight: w.k_norm,
+        positions: step.positions,
+        dst: s.k16,
+        rows: rows as u32,
+        n_head: nkv as u32,
+        head_dim: hd as u32,
+        rope_dim: rope_dim as u32,
+        theta,
+        eps,
+        freq_factors: None, // gemma4-only; qwen35 never sets this
+        x_stride: 0,
+    });
+    g.push(Op::WriteKv {
+        src: s.k16,
+        cache: step.k_cache,
+        rows: rows as u32,
+        row_stride: kvrow as u32,
+        pos: step.pos as u32,
+    });
+    g.push(Op::WriteKv {
+        src: s.v,
+        cache: step.v_cache,
+        rows: rows as u32,
+        row_stride: kvrow as u32,
+        pos: step.pos as u32,
+    });
+    g.push(Op::QkNormRope {
+        x: s.q,
+        weight: w.q_norm,
+        positions: step.positions,
+        dst: s.q16,
+        rows: rows as u32,
+        n_head: nh as u32,
+        head_dim: hd as u32,
+        rope_dim: rope_dim as u32,
+        theta,
+        eps,
+        freq_factors: None,
+        x_stride: 0,
+    });
+    g.push(Op::Attention {
+        q: s.q16,
+        k_cache: step.k_cache,
+        v_cache: step.v_cache,
+        dst: s.attn,
+        rows: rows as u32,
+        kv_len: (step.pos + rows) as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale,
+        mask: AttnMask::Causal,
+        pos: step.pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    // sigmoid out-gate BEFORE the o-projection — `seam/runner/attention.rs`'s `c.attn_out_gate`
+    // branch, `graph_mtp`'s attention block.
+    g.push(Op::GatedAct {
+        gate: s.gate_a,
+        up: s.attn,
+        dst: s.attn,
+        rows: rows as u32,
+        nff: qrow as u32,
+        act: Activation::Sigmoid,
+        up_off: 0,
+        up_stride: 0,
+        gate_stride: 0,
+        gate_block_width: 0,
+        swiglu_clamp: None,
+    });
+    g.push(Op::Linear {
+        x: s.attn,
+        weight: w.o,
+        dst: s.sub,
+        m: rows as u32,
+        in_f: qrow as u32,
+        out_f: ne as u32,
+        w_off: 0,
+    });
+    // attn residual — `graph_mtp`'s attention residual (`cur = add(cur, inpSA)`; `inpSA` IS
+    // `resid` here).
+    g.push(Op::Add {
+        a: s.resid,
+        b: s.sub,
+        dst: s.resid,
+        n: (rows * ne) as u32,
+    });
+}
+
+/// The dense SwiGLU FFN and its residual, into `layer_out` — `graph_mtp`'s FFN block.
+fn emit_ffn(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scratch, rows: usize) {
+    let ne = cfg.n_embd;
+    let nff = cfg.n_ff;
+    let eps = cfg.rms_eps;
+    // qwen35 names the pre-FFN norm `post_attention_norm`, not `ffn_norm` — see
+    // `Config::qwen35`'s doc / `ffn_norm` bound to `post_attention_norm.weight` in
+    // `upload_mtp_head_bufs`.
+    g.push(Op::RmsNorm {
+        x: s.resid,
+        weight: w.ffn_norm,
+        dst: s.hn2,
+        rows: rows as u32,
+        dim: ne as u32,
+        eps,
+    });
+    g.push(Op::Linear {
+        x: s.hn2,
+        weight: w.gate,
+        dst: s.gbuf,
+        m: rows as u32,
+        in_f: ne as u32,
+        out_f: nff as u32,
+        w_off: 0,
+    });
+    g.push(Op::Linear {
+        x: s.hn2,
+        weight: w.up,
+        dst: s.ubuf,
+        m: rows as u32,
+        in_f: ne as u32,
+        out_f: nff as u32,
+        w_off: 0,
+    });
+    g.push(Op::GatedAct {
+        gate: s.gbuf,
+        up: s.ubuf,
+        dst: s.actbuf,
+        rows: rows as u32,
+        nff: nff as u32,
+        act: Activation::Silu,
+        up_off: 0,
+        up_stride: 0,
+        gate_stride: 0,
+        gate_block_width: 0,
+        swiglu_clamp: None,
+    });
+    g.push(Op::Linear {
+        x: s.actbuf,
+        weight: w.down,
+        dst: s.sub,
+        m: rows as u32,
+        in_f: nff as u32,
+        out_f: ne as u32,
+        w_off: 0,
+    });
+    // ffn residual — `graph_mtp`'s FFN residual.
+    g.push(Op::Add {
+        a: s.resid,
+        b: s.sub,
+        dst: s.layer_out,
+        n: (rows * ne) as u32,
+    });
+}
+
+/// `logits = lm_head @ h_mtp` (`graph_mtp`'s lm_head), then, where `id_prob` is given, the
+/// on-device accept over that one row.
+fn emit_lm_head(
+    g: &mut Graph,
+    cfg: &crate::Config,
+    w: &HeadWeights,
+    rows: usize,
+    h_mtp: TensorId,
+    logits: TensorId,
+    id_prob: Option<(TensorId, TensorId)>,
+) {
+    g.push(Op::Linear {
+        x: h_mtp,
+        weight: w.lm_head,
+        dst: logits,
+        m: rows as u32,
+        in_f: cfg.n_embd as u32,
+        out_f: cfg.vocab as u32,
+        w_off: 0,
+    });
+    // Fused draft-loop accept (issue #33 follow-up, de35727's deferred DRAFT-side twin): argmax
+    // + softmax top-1 probability computed on-device, straight off the Internal `logits` this
+    // Linear just wrote — 8 bytes cross the bus instead of the whole `[vocab]` row. See
+    // `Op::ArgmaxProb`'s doc for the tie-break/numerics contract.
+    if let Some((id_out, prob_out)) = id_prob {
+        g.push(Op::ArgmaxProb {
+            x: logits,
+            dst_id: id_out,
+            dst_prob: prob_out,
+            n: cfg.vocab as u32,
+        });
+    }
+}
+
 /// Build the MTP head's 1-layer forward graph for `rows` `(token, h_target)` pairs starting at
 /// absolute KV position `start_pos` (`docs/models/mtp.md`'s forward pseudocode):
 /// ```text
@@ -34,13 +517,7 @@ pub(super) struct MtpHandles {
 /// h_mtp = rmsnorm(x, shared_head_norm)             # fed back on the NEXT draft step
 /// logits = lm_head @ h_mtp
 /// ```
-/// The attention-layer ops (interleaved q+gate split, qk-norm+RoPE, sigmoid out-gate, SwiGLU FFN)
-/// are ported op-for-op from `seam/runner/attention.rs`'s qwen35 `c.attn_out_gate` branch
-/// (`build_graph`'s layer stack: the per-layer attn-input norm,
-/// the interleaved qg projection + per-head `CopyStrided` split, k/v projections, `QkNormRope`,
-/// `WriteKv`, `Attention`, the post-attention `GatedAct(Sigmoid)` gate, the o-projection, the
-/// residual add, the ffn-norm + dense SwiGLU FFN, and the final residual add) — see
-/// `qwen35.cpp`'s `graph_mtp` for the reference this ports.
+/// The ops are [`emit_step`]'s and [`emit_lm_head`]'s.
 ///
 /// The `eh_proj` "concat" (`graph_mtp`'s `ggml_concat(e_norm, h_norm, dim=0)`): with infr's
 /// `Op::Linear` weight convention (`[out, in]` row-major — a weight's `in`-dim is the CONTIGUOUS
@@ -63,7 +540,7 @@ pub(super) struct MtpHandles {
 /// `Op::ArgmaxProb` is single-row only, see its doc) — callers with `rows > 1` (catch_up, verify
 /// priming) must pass `fuse_prob = false`.
 ///
-/// `want_logits` (AUDIT #2): when `false`, the lm_head `Op::Linear` (a `[rows, vocab]` GEMM over the
+/// `want_logits`: when `false`, the lm_head `Op::Linear` (a `[rows, vocab]` GEMM over the
 /// 151936-token vocab) and its `Output` logits tensor are OMITTED — the graph stops at the KV writes
 /// and the `h_mtp` norm. The catch-up path (`catch_up` → `forward(want_logits = false)`) only needs
 /// the `WriteKv` ops to re-sync the head's KV; it discards the logits every cycle, so computing and
@@ -87,73 +564,19 @@ pub(super) fn build_mtp_graph(
     // fuse_prob needs the logits row to reduce; it always implies want_logits.
     let want_logits = want_logits || fuse_prob;
     let ne = cfg.n_embd;
-    let nh = cfg.n_head;
-    let nkv = cfg.n_kv;
-    let hd = cfg.head_dim;
-    let qrow = nh * hd;
-    let kvrow = nkv * hd;
-    let nff = cfg.n_ff;
-    let eps = cfg.rms_eps;
-    let theta = cfg.rope_theta; // qwen35: uniform (no gemma dual-rope) — Config::layer_rope_theta
-    let rope_dim = cfg.rope_dim; // collapses to this for a non-SWA model; see Config's doc.
-    let scale = 1.0 / (hd as f32).sqrt(); // qwen35 isn't gemma4 (no QK-norm-only scale of 1.0)
+    let kvrow = cfg.n_kv * cfg.head_dim;
 
     let mut g = Graph::new();
-    let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
-    let f16d = |n: usize| TensorDesc::new(vec![n], DType::F16); // KV dtype: fixed f16 (the head's KV buffers are f16)
-    let i32d = |n: usize| TensorDesc::new(vec![n], DType::I32);
-
     let e_raw = g.input(f32d(rows * ne));
     let h_in = g.input(f32d(rows * ne));
     let positions = g.input(i32d(rows));
     let k_cache = g.input(f16d(max_ctx * kvrow));
     let v_cache = g.input(f16d(max_ctx * kvrow));
+    let w = HeadWeights::declare(&mut g, wspecs);
 
-    let mut wi = 0usize;
-    let mut wpush = |g: &mut Graph| -> TensorId {
-        let (dt, n) = wspecs[wi];
-        wi += 1;
-        g.weight(TensorDesc::new(vec![n], dt))
-    };
-    // MUST match `upload_mtp_head_bufs`'s push order exactly.
-    let w_attn_norm = wpush(&mut g);
-    let w_q = wpush(&mut g);
-    let w_k = wpush(&mut g);
-    let w_v = wpush(&mut g);
-    let w_qn = wpush(&mut g);
-    let w_kn = wpush(&mut g);
-    let w_o = wpush(&mut g);
-    let w_ffn_norm = wpush(&mut g);
-    let w_gate = wpush(&mut g);
-    let w_up = wpush(&mut g);
-    let w_down = wpush(&mut g);
-    let w_eh_proj = wpush(&mut g);
-    let w_enorm = wpush(&mut g);
-    let w_hnorm = wpush(&mut g);
-    let w_head_norm = wpush(&mut g);
-    let w_lm_head = wpush(&mut g);
-    let weights = vec![
-        w_attn_norm,
-        w_q,
-        w_k,
-        w_v,
-        w_qn,
-        w_kn,
-        w_o,
-        w_ffn_norm,
-        w_gate,
-        w_up,
-        w_down,
-        w_eh_proj,
-        w_enorm,
-        w_hnorm,
-        w_head_norm,
-        w_lm_head,
-    ];
-
-    // `logits`: omitted entirely on the KV-only catch-up path (`want_logits == false` — AUDIT #2).
+    // `logits`: omitted entirely on the KV-only catch-up path (`want_logits == false`).
     // Fused variant: `logits` never leaves the device (Internal scratch, read straight into
-    // Op::ArgmaxProb below) — see this fn's doc on `fuse_prob`/`want_logits`.
+    // Op::ArgmaxProb) — see this fn's doc on `fuse_prob`/`want_logits`.
     let logits = if !want_logits {
         None
     } else if fuse_prob {
@@ -164,327 +587,22 @@ pub(super) fn build_mtp_graph(
     let h_mtp = g.output(f32d(rows * ne));
     let id_prob = fuse_prob.then(|| (g.output(f32d(1)), g.output(f32d(1))));
 
-    // scratch
-    let e_norm = g.internal(f32d(rows * ne));
-    let h_norm = g.internal(f32d(rows * ne));
-    let concat = g.internal(f32d(rows * 2 * ne));
-    let resid = g.internal(f32d(rows * ne)); // eh_proj output; mutated in place across the residuals
-    let hn = g.internal(f32d(rows * ne));
-    let qg = g.internal(f32d(rows * 2 * qrow));
-    let q = g.internal(f32d(rows * qrow));
-    let gate_a = g.internal(f32d(rows * qrow));
-    let k = g.internal(f32d(rows * kvrow));
-    let v = g.internal(f32d(rows * kvrow));
-    let q16 = g.internal(f16d(rows * qrow));
-    let k16 = g.internal(f16d(rows * kvrow));
-    let attn = g.internal(f32d(rows * qrow));
-    let sub = g.internal(f32d(rows * ne));
-    let gbuf = g.internal(f32d(rows * nff));
-    let ubuf = g.internal(f32d(rows * nff));
-    let actbuf = g.internal(f32d(rows * nff));
-    let hn2 = g.internal(f32d(rows * ne));
-    let layer_out = g.internal(f32d(rows * ne));
-
-    // e = rmsnorm(embed(t), enorm); h = rmsnorm(h_target, hnorm) — `graph_mtp`'s `e_norm`/`h_norm`.
-    g.push(Op::RmsNorm {
-        x: e_raw,
-        weight: w_enorm,
-        dst: e_norm,
-        rows: rows as u32,
-        dim: ne as u32,
-        eps,
-    });
-    g.push(Op::RmsNorm {
-        x: h_in,
-        weight: w_hnorm,
-        dst: h_norm,
-        rows: rows as u32,
-        dim: ne as u32,
-        eps,
-    });
-    // concat = [e_norm | h_norm] per row (this fn's doc on the eh_proj layout) —
-    // `graph_mtp`'s `concat`.
-    g.push(Op::CopyStrided {
-        src: e_norm,
-        src_off: 0,
-        src_stride: ne as u32,
-        dst: concat,
-        dst_off: 0,
-        dst_stride: (2 * ne) as u32,
-        rows: rows as u32,
-        n: ne as u32,
-    });
-    g.push(Op::CopyStrided {
-        src: h_norm,
-        src_off: 0,
-        src_stride: ne as u32,
-        dst: concat,
-        dst_off: ne as u32,
-        dst_stride: (2 * ne) as u32,
-        rows: rows as u32,
-        n: ne as u32,
-    });
-    // resid = eh_proj @ concat — `graph_mtp`'s `build_lora_mm(layer.nextn.eh_proj, concat)`
-    // (`inpSA` in the reference).
-    g.push(Op::Linear {
-        x: concat,
-        weight: w_eh_proj,
-        dst: resid,
-        m: rows as u32,
-        in_f: (2 * ne) as u32,
-        out_f: ne as u32,
-        w_off: 0,
-    });
-
-    // ── one qwen35 full-attention layer on `resid` (own 1-layer KV) — `seam/runner/attention.rs`'s
-    //    `c.attn_out_gate` branch, `graph_mtp`'s attention block ──
-    g.push(Op::RmsNorm {
-        x: resid,
-        weight: w_attn_norm,
-        dst: hn,
-        rows: rows as u32,
-        dim: ne as u32,
-        eps,
-    });
-    // interleaved q+gate projection + per-head split (`seam/runner/attention.rs`'s
-    // `c.attn_out_gate` branch, `graph_mtp`'s q+gate split).
-    g.push(Op::Linear {
-        x: hn,
-        weight: w_q,
-        dst: qg,
-        m: rows as u32,
-        in_f: ne as u32,
-        out_f: (qrow * 2) as u32,
-        w_off: 0,
-    });
-    for h in 0..nh {
-        g.push(Op::CopyStrided {
-            src: qg,
-            src_off: (h * 2 * hd) as u32,
-            src_stride: (nh * 2 * hd) as u32,
-            dst: q,
-            dst_off: (h * hd) as u32,
-            dst_stride: (nh * hd) as u32,
-            rows: rows as u32,
-            n: hd as u32,
-        });
-        g.push(Op::CopyStrided {
-            src: qg,
-            src_off: (h * 2 * hd + hd) as u32,
-            src_stride: (nh * 2 * hd) as u32,
-            dst: gate_a,
-            dst_off: (h * hd) as u32,
-            dst_stride: (nh * hd) as u32,
-            rows: rows as u32,
-            n: hd as u32,
-        });
-    }
-    g.push(Op::Linear {
-        x: hn,
-        weight: w_k,
-        dst: k,
-        m: rows as u32,
-        in_f: ne as u32,
-        out_f: kvrow as u32,
-        w_off: 0,
-    });
-    g.push(Op::Linear {
-        x: hn,
-        weight: w_v,
-        dst: v,
-        m: rows as u32,
-        in_f: ne as u32,
-        out_f: kvrow as u32,
-        w_off: 0,
-    });
-    // K: fused QkNorm+RoPE (own KV write immediately follows, matching the trunk's fused-write
-    // adjacency convention — `seam/runner/attention.rs`'s `QkNormRope` emission).
-    g.push(Op::QkNormRope {
-        x: k,
-        weight: w_kn,
+    let s = Scratch::declare(&mut g, cfg, rows);
+    let step = Step {
+        e_raw,
+        h_in,
         positions,
-        dst: k16,
-        rows: rows as u32,
-        n_head: nkv as u32,
-        head_dim: hd as u32,
-        rope_dim: rope_dim as u32,
-        theta,
-        eps,
-        freq_factors: None, // gemma4-only; qwen35 never sets this
-        x_stride: 0,
-    });
-    g.push(Op::WriteKv {
-        src: k16,
-        cache: k_cache,
-        rows: rows as u32,
-        row_stride: kvrow as u32,
-        pos: start_pos as u32,
-    });
-    g.push(Op::WriteKv {
-        src: v,
-        cache: v_cache,
-        rows: rows as u32,
-        row_stride: kvrow as u32,
-        pos: start_pos as u32,
-    });
-    g.push(Op::QkNormRope {
-        x: q,
-        weight: w_qn,
-        positions,
-        dst: q16,
-        rows: rows as u32,
-        n_head: nh as u32,
-        head_dim: hd as u32,
-        rope_dim: rope_dim as u32,
-        theta,
-        eps,
-        freq_factors: None,
-        x_stride: 0,
-    });
-    g.push(Op::Attention {
-        q: q16,
         k_cache,
         v_cache,
-        dst: attn,
-        rows: rows as u32,
-        kv_len: (start_pos + rows) as u32,
-        n_head: nh as u32,
-        n_kv: nkv as u32,
-        head_dim: hd as u32,
-        scale,
-        mask: AttnMask::Causal,
-        pos: start_pos as u32,
-        sinks: None,
-        key_bias: None,
-        comp: None,
-    });
-    // sigmoid out-gate BEFORE the o-projection — `seam/runner/attention.rs`'s `c.attn_out_gate`
-    // branch, `graph_mtp`'s attention block.
-    g.push(Op::GatedAct {
-        gate: gate_a,
-        up: attn,
-        dst: attn,
-        rows: rows as u32,
-        nff: qrow as u32,
-        act: Activation::Sigmoid,
-        up_off: 0,
-        up_stride: 0,
-        gate_stride: 0,
-        gate_block_width: 0,
-        swiglu_clamp: None,
-    });
-    g.push(Op::Linear {
-        x: attn,
-        weight: w_o,
-        dst: sub,
-        m: rows as u32,
-        in_f: qrow as u32,
-        out_f: ne as u32,
-        w_off: 0,
-    });
-    // attn residual — `graph_mtp`'s attention residual (`cur = add(cur, inpSA)`; `inpSA` IS
-    // `resid` here).
-    g.push(Op::Add {
-        a: resid,
-        b: sub,
-        dst: resid,
-        n: (rows * ne) as u32,
-    });
-    // ffn — `graph_mtp`'s FFN block (SwiGLU; qwen35 names the pre-FFN norm
-    // `post_attention_norm`, not
-    // `ffn_norm` — see `Config::qwen35`'s doc / `w_ffn_norm` bound to `post_attention_norm.weight`
-    // in `upload_mtp_head_bufs`).
-    g.push(Op::RmsNorm {
-        x: resid,
-        weight: w_ffn_norm,
-        dst: hn2,
-        rows: rows as u32,
-        dim: ne as u32,
-        eps,
-    });
-    g.push(Op::Linear {
-        x: hn2,
-        weight: w_gate,
-        dst: gbuf,
-        m: rows as u32,
-        in_f: ne as u32,
-        out_f: nff as u32,
-        w_off: 0,
-    });
-    g.push(Op::Linear {
-        x: hn2,
-        weight: w_up,
-        dst: ubuf,
-        m: rows as u32,
-        in_f: ne as u32,
-        out_f: nff as u32,
-        w_off: 0,
-    });
-    g.push(Op::GatedAct {
-        gate: gbuf,
-        up: ubuf,
-        dst: actbuf,
-        rows: rows as u32,
-        nff: nff as u32,
-        act: Activation::Silu,
-        up_off: 0,
-        up_stride: 0,
-        gate_stride: 0,
-        gate_block_width: 0,
-        swiglu_clamp: None,
-    });
-    g.push(Op::Linear {
-        x: actbuf,
-        weight: w_down,
-        dst: sub,
-        m: rows as u32,
-        in_f: nff as u32,
-        out_f: ne as u32,
-        w_off: 0,
-    });
-    // ffn residual — `graph_mtp`'s FFN residual.
-    g.push(Op::Add {
-        a: resid,
-        b: sub,
-        dst: layer_out,
-        n: (rows * ne) as u32,
-    });
-
-    // h_mtp = rmsnorm(layer_out, shared_head_norm) — `graph_mtp`'s `head_norm_w`
-    // (`res->t_h_nextn`, ALSO
-    // fed back as the next draft step's `h_target` when self-chaining — see `draft`'s doc).
-    g.push(Op::RmsNorm {
-        x: layer_out,
-        weight: w_head_norm,
-        dst: h_mtp,
-        rows: rows as u32,
-        dim: ne as u32,
-        eps,
-    });
-    // logits = lm_head @ h_mtp — `graph_mtp`'s lm_head. Skipped on the KV-only catch-up path
-    // (`logits == None`, AUDIT #2): the vocab-wide GEMM + readback is dead work there.
+        h_mtp,
+        rows,
+        pos: start_pos,
+    };
+    emit_step(&mut g, cfg, &w, &s, &step);
+    // Skipped on the KV-only catch-up path (`logits == None`): the vocab-wide GEMM + readback is
+    // dead work there.
     if let Some(logits) = logits {
-        g.push(Op::Linear {
-            x: h_mtp,
-            weight: w_lm_head,
-            dst: logits,
-            m: rows as u32,
-            in_f: ne as u32,
-            out_f: cfg.vocab as u32,
-            w_off: 0,
-        });
-        // Fused draft-loop accept (issue #33 follow-up, de35727's deferred DRAFT-side twin): argmax
-        // + softmax top-1 probability computed on-device, straight off the Internal `logits` this
-        // Linear just wrote — 8 bytes cross the bus instead of the whole `[vocab]` row. See
-        // `Op::ArgmaxProb`'s doc for the tie-break/numerics contract.
-        if let Some((id_out, prob_out)) = id_prob {
-            g.push(Op::ArgmaxProb {
-                x: logits,
-                dst_id: id_out,
-                dst_prob: prob_out,
-                n: cfg.vocab as u32,
-            });
-        }
+        emit_lm_head(&mut g, cfg, &w, rows, h_mtp, logits, id_prob);
     }
 
     (
@@ -495,7 +613,7 @@ pub(super) fn build_mtp_graph(
             positions,
             k_cache,
             v_cache,
-            weights,
+            weights: w.all.to_vec(),
             logits,
             h_mtp,
             id_prob,
@@ -535,18 +653,10 @@ pub(super) struct MtpChainHandles {
 /// every step — `n_steps` separate 1-element `pos_s` inputs sidestep that (the caller uploads
 /// `[start_pos + s]` into each once, no per-step re-upload once bound).
 ///
-/// The attention-layer SCRATCH tensors (`e_norm`/`h_norm`/`concat`/`resid`/`hn`/`qg`/`q`/`gate_a`/
-/// `k`/`v`/`q16`/`k16`/`attn`/`sub`/`gbuf`/`ubuf`/`actbuf`/`hn2`/`layer_out`) are declared ONCE and
-/// REUSED across every step, exactly like [`build_mtp_graph`]'s own `resid` (written by one op,
-/// read by a later one, written again) — see that function's doc + `Recorder::sync`'s hazard
-/// tracker (`infr-vulkan/src/recorder/hazard.rs`): ops execute in `graph.ops` push order and a
-/// barrier is auto-inserted only when a real RAW/WAR/WAW hazard exists against work since the
-/// last one, so reusing one scratch id across `n_steps` sequential step-bodies is exactly as safe
-/// as reusing it across the ops WITHIN one step already is today. Per-step tensors that must NOT be
-/// shared (`e_raw_s`/`logits_s`/`h_mtp_s`/`id_s`/its prob scratch) get a fresh id every step
-/// instead.
+/// Every step declares its own [`Scratch`], `e_raw_s`, `logits_s`, `h_mtp_s`, `id_s` and prob
+/// scratch; the recorder serializes the step bodies by their ordinary RAW/WAR hazards
+/// (`Recorder::sync`, `infr-vulkan/src/recorder/hazard.rs`): ops execute in `graph.ops` push order.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-#[allow(clippy::too_many_arguments)]
 pub(super) fn build_mtp_draft_chain_graph(
     cfg: &crate::Config,
     wspecs: &[(DType, usize)],
@@ -556,70 +666,16 @@ pub(super) fn build_mtp_draft_chain_graph(
     start_pos: usize,
 ) -> (Graph, MtpChainHandles) {
     let ne = cfg.n_embd;
-    let nh = cfg.n_head;
-    let nkv = cfg.n_kv;
-    let hd = cfg.head_dim;
-    let qrow = nh * hd;
-    let kvrow = nkv * hd;
-    let nff = cfg.n_ff;
-    let eps = cfg.rms_eps;
-    let theta = cfg.rope_theta;
-    let rope_dim = cfg.rope_dim;
-    let scale = 1.0 / (hd as f32).sqrt();
+    let kvrow = cfg.n_kv * cfg.head_dim;
     let vocab = cfg.vocab;
 
     let mut g = Graph::new();
-    let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
-    let f16d = |n: usize| TensorDesc::new(vec![n], DType::F16);
-    let i32d = |n: usize| TensorDesc::new(vec![n], DType::I32);
-
     let id0 = g.input(i32d(1));
     let h0 = g.input(f32d(ne));
     let k_cache = g.input(f16d(max_ctx * kvrow));
     let v_cache = g.input(f16d(max_ctx * kvrow));
-
-    let mut wi = 0usize;
-    let mut wpush = |g: &mut Graph| -> TensorId {
-        let (dt, n) = wspecs[wi];
-        wi += 1;
-        g.weight(TensorDesc::new(vec![n], dt))
-    };
-    // MUST match `upload_mtp_head_bufs`'s push order exactly (same 16 weights `build_mtp_graph`
-    // uses, unrolled `n_steps` times below against these SAME handles).
-    let w_attn_norm = wpush(&mut g);
-    let w_q = wpush(&mut g);
-    let w_k = wpush(&mut g);
-    let w_v = wpush(&mut g);
-    let w_qn = wpush(&mut g);
-    let w_kn = wpush(&mut g);
-    let w_o = wpush(&mut g);
-    let w_ffn_norm = wpush(&mut g);
-    let w_gate = wpush(&mut g);
-    let w_up = wpush(&mut g);
-    let w_down = wpush(&mut g);
-    let w_eh_proj = wpush(&mut g);
-    let w_enorm = wpush(&mut g);
-    let w_hnorm = wpush(&mut g);
-    let w_head_norm = wpush(&mut g);
-    let w_lm_head = wpush(&mut g);
-    let weights = vec![
-        w_attn_norm,
-        w_q,
-        w_k,
-        w_v,
-        w_qn,
-        w_kn,
-        w_o,
-        w_ffn_norm,
-        w_gate,
-        w_up,
-        w_down,
-        w_eh_proj,
-        w_enorm,
-        w_hnorm,
-        w_head_norm,
-        w_lm_head,
-    ];
+    // The same weights `build_mtp_graph` uses, every step below against these SAME handles.
+    let w = HeadWeights::declare(&mut g, wspecs);
     let w_embd = g.weight(TensorDesc::new(vec![vocab * ne], embed_dtype));
 
     let mut pos_s_vec = Vec::with_capacity(n_steps);
@@ -630,33 +686,13 @@ pub(super) fn build_mtp_draft_chain_graph(
     for s in 0..n_steps {
         let pos_s = g.input(i32d(1));
         pos_s_vec.push(pos_s);
-        let sp = start_pos + s;
-
-        // ── per-step attention-layer scratch (a fresh id set each step; the recorder serializes
-        //    the sequential step bodies via ordinary RAW/WAR hazards) ──
-        let e_norm = g.internal(f32d(ne));
-        let h_norm = g.internal(f32d(ne));
-        let concat = g.internal(f32d(2 * ne));
-        let resid = g.internal(f32d(ne));
-        let hn = g.internal(f32d(ne));
-        let qg = g.internal(f32d(2 * qrow));
-        let q = g.internal(f32d(qrow));
-        let gate_a = g.internal(f32d(qrow));
-        let k = g.internal(f32d(kvrow));
-        let v = g.internal(f32d(kvrow));
-        let q16 = g.internal(f16d(qrow));
-        let k16 = g.internal(f16d(kvrow));
-        let attn = g.internal(f32d(qrow));
-        let sub = g.internal(f32d(ne));
-        let gbuf = g.internal(f32d(nff));
-        let ubuf = g.internal(f32d(nff));
-        let actbuf = g.internal(f32d(nff));
-        let hn2 = g.internal(f32d(ne));
-        let layer_out = g.internal(f32d(ne));
-
+        let scratch = Scratch::declare(&mut g, cfg, 1);
         // e_raw_s = table[prev_id, :] * 1.0 — qwen35 isn't gemma, no embed scale (see
         // `build_mtp_graph`'s `forward_draft` twin: the host-embed path uses scale 1.0 too).
         let e_raw_s = g.internal(f32d(ne));
+        // h_mtp_s is fed to step s+1's h_in AS-IS (internal, never bound/downloaded — see this
+        // fn's doc).
+        let h_mtp_s = g.internal(f32d(ne));
         g.push(Op::EmbedGather {
             ids: prev_id,
             table: w_embd,
@@ -665,296 +701,36 @@ pub(super) fn build_mtp_draft_chain_graph(
             ne: ne as u32,
             scale: 1.0,
         });
-        let h_in_s = prev_h;
-
-        // e = rmsnorm(embed(t), enorm); h = rmsnorm(h_target, hnorm) — `graph_mtp`'s
-        // `e_norm`/`h_norm`.
-        g.push(Op::RmsNorm {
-            x: e_raw_s,
-            weight: w_enorm,
-            dst: e_norm,
-            rows: 1,
-            dim: ne as u32,
-            eps,
-        });
-        g.push(Op::RmsNorm {
-            x: h_in_s,
-            weight: w_hnorm,
-            dst: h_norm,
-            rows: 1,
-            dim: ne as u32,
-            eps,
-        });
-        // concat = [e_norm | h_norm] — `graph_mtp`'s `concat` (see `build_mtp_graph`'s
-        // doc on this layout).
-        g.push(Op::CopyStrided {
-            src: e_norm,
-            src_off: 0,
-            src_stride: ne as u32,
-            dst: concat,
-            dst_off: 0,
-            dst_stride: (2 * ne) as u32,
-            rows: 1,
-            n: ne as u32,
-        });
-        g.push(Op::CopyStrided {
-            src: h_norm,
-            src_off: 0,
-            src_stride: ne as u32,
-            dst: concat,
-            dst_off: ne as u32,
-            dst_stride: (2 * ne) as u32,
-            rows: 1,
-            n: ne as u32,
-        });
-        // resid = eh_proj @ concat — `graph_mtp`'s `eh_proj` matmul.
-        g.push(Op::Linear {
-            x: concat,
-            weight: w_eh_proj,
-            dst: resid,
-            m: 1,
-            in_f: (2 * ne) as u32,
-            out_f: ne as u32,
-            w_off: 0,
-        });
-
-        // ── one qwen35 full-attention layer on `resid` (own 1-layer KV) — `graph_mtp`'s
-        // attention block ──
-        g.push(Op::RmsNorm {
-            x: resid,
-            weight: w_attn_norm,
-            dst: hn,
-            rows: 1,
-            dim: ne as u32,
-            eps,
-        });
-        g.push(Op::Linear {
-            x: hn,
-            weight: w_q,
-            dst: qg,
-            m: 1,
-            in_f: ne as u32,
-            out_f: (qrow * 2) as u32,
-            w_off: 0,
-        });
-        for h in 0..nh {
-            g.push(Op::CopyStrided {
-                src: qg,
-                src_off: (h * 2 * hd) as u32,
-                src_stride: (nh * 2 * hd) as u32,
-                dst: q,
-                dst_off: (h * hd) as u32,
-                dst_stride: (nh * hd) as u32,
-                rows: 1,
-                n: hd as u32,
-            });
-            g.push(Op::CopyStrided {
-                src: qg,
-                src_off: (h * 2 * hd + hd) as u32,
-                src_stride: (nh * 2 * hd) as u32,
-                dst: gate_a,
-                dst_off: (h * hd) as u32,
-                dst_stride: (nh * hd) as u32,
-                rows: 1,
-                n: hd as u32,
-            });
-        }
-        g.push(Op::Linear {
-            x: hn,
-            weight: w_k,
-            dst: k,
-            m: 1,
-            in_f: ne as u32,
-            out_f: kvrow as u32,
-            w_off: 0,
-        });
-        g.push(Op::Linear {
-            x: hn,
-            weight: w_v,
-            dst: v,
-            m: 1,
-            in_f: ne as u32,
-            out_f: kvrow as u32,
-            w_off: 0,
-        });
-        g.push(Op::QkNormRope {
-            x: k,
-            weight: w_kn,
+        let step = Step {
+            e_raw: e_raw_s,
+            h_in: prev_h,
             positions: pos_s,
-            dst: k16,
-            rows: 1,
-            n_head: nkv as u32,
-            head_dim: hd as u32,
-            rope_dim: rope_dim as u32,
-            theta,
-            eps,
-            freq_factors: None,
-            x_stride: 0,
-        });
-        g.push(Op::WriteKv {
-            src: k16,
-            cache: k_cache,
-            rows: 1,
-            row_stride: kvrow as u32,
-            pos: sp as u32,
-        });
-        g.push(Op::WriteKv {
-            src: v,
-            cache: v_cache,
-            rows: 1,
-            row_stride: kvrow as u32,
-            pos: sp as u32,
-        });
-        g.push(Op::QkNormRope {
-            x: q,
-            weight: w_qn,
-            positions: pos_s,
-            dst: q16,
-            rows: 1,
-            n_head: nh as u32,
-            head_dim: hd as u32,
-            rope_dim: rope_dim as u32,
-            theta,
-            eps,
-            freq_factors: None,
-            x_stride: 0,
-        });
-        g.push(Op::Attention {
-            q: q16,
             k_cache,
             v_cache,
-            dst: attn,
+            h_mtp: h_mtp_s,
             rows: 1,
-            kv_len: (sp + 1) as u32,
-            n_head: nh as u32,
-            n_kv: nkv as u32,
-            head_dim: hd as u32,
-            scale,
-            mask: AttnMask::Causal,
-            pos: sp as u32,
-            sinks: None,
-            key_bias: None,
-            comp: None,
-        });
-        g.push(Op::GatedAct {
-            gate: gate_a,
-            up: attn,
-            dst: attn,
-            rows: 1,
-            nff: qrow as u32,
-            act: Activation::Sigmoid,
-            up_off: 0,
-            up_stride: 0,
-            gate_stride: 0,
-            gate_block_width: 0,
-            swiglu_clamp: None,
-        });
-        g.push(Op::Linear {
-            x: attn,
-            weight: w_o,
-            dst: sub,
-            m: 1,
-            in_f: qrow as u32,
-            out_f: ne as u32,
-            w_off: 0,
-        });
-        g.push(Op::Add {
-            a: resid,
-            b: sub,
-            dst: resid,
-            n: ne as u32,
-        });
-        g.push(Op::RmsNorm {
-            x: resid,
-            weight: w_ffn_norm,
-            dst: hn2,
-            rows: 1,
-            dim: ne as u32,
-            eps,
-        });
-        g.push(Op::Linear {
-            x: hn2,
-            weight: w_gate,
-            dst: gbuf,
-            m: 1,
-            in_f: ne as u32,
-            out_f: nff as u32,
-            w_off: 0,
-        });
-        g.push(Op::Linear {
-            x: hn2,
-            weight: w_up,
-            dst: ubuf,
-            m: 1,
-            in_f: ne as u32,
-            out_f: nff as u32,
-            w_off: 0,
-        });
-        g.push(Op::GatedAct {
-            gate: gbuf,
-            up: ubuf,
-            dst: actbuf,
-            rows: 1,
-            nff: nff as u32,
-            act: Activation::Silu,
-            up_off: 0,
-            up_stride: 0,
-            gate_stride: 0,
-            gate_block_width: 0,
-            swiglu_clamp: None,
-        });
-        g.push(Op::Linear {
-            x: actbuf,
-            weight: w_down,
-            dst: sub,
-            m: 1,
-            in_f: nff as u32,
-            out_f: ne as u32,
-            w_off: 0,
-        });
-        g.push(Op::Add {
-            a: resid,
-            b: sub,
-            dst: layer_out,
-            n: ne as u32,
-        });
+            pos: start_pos + s,
+        };
+        emit_step(&mut g, cfg, &w, &scratch, &step);
 
-        // h_mtp_s = rmsnorm(layer_out, shared_head_norm) — fed to step s+1's h_in AS-IS (internal,
-        // never bound/downloaded — see this fn's doc).
-        let h_mtp_s = g.internal(f32d(ne));
-        g.push(Op::RmsNorm {
-            x: layer_out,
-            weight: w_head_norm,
-            dst: h_mtp_s,
-            rows: 1,
-            dim: ne as u32,
-            eps,
-        });
-        // logits_s = lm_head @ h_mtp_s — Internal, read straight into Op::ArgmaxProb below (never
-        // leaves the device, exactly like `build_mtp_graph(fuse_prob=true)`).
+        // logits_s stays Internal, read straight into Op::ArgmaxProb (never leaves the device,
+        // exactly like `build_mtp_graph(fuse_prob=true)`).
         let logits_s = g.internal(f32d(vocab));
-        g.push(Op::Linear {
-            x: h_mtp_s,
-            weight: w_lm_head,
-            dst: logits_s,
-            m: 1,
-            in_f: ne as u32,
-            out_f: vocab as u32,
-            w_off: 0,
-        });
-
         // id_s: the drafted token, read back by the host AND fed as step s+1's EmbedGather ids
         // (Op::ArgmaxProb writes a raw u32 index; Op::EmbedGather reads its `ids` input as I32 —
-        // same bit pattern, see this fn's doc). prob is discarded (greedy: p_min == 0.0 never
+        // same bit pattern). prob is discarded (greedy: p_min == 0.0 never
         // early-exits, `draft`'s doc / `DEFAULT_P_MIN`).
         let id_s = g.output(i32d(1));
         let prob_scratch_s = g.internal(f32d(1));
-        g.push(Op::ArgmaxProb {
-            x: logits_s,
-            dst_id: id_s,
-            dst_prob: prob_scratch_s,
-            n: vocab as u32,
-        });
+        emit_lm_head(
+            &mut g,
+            cfg,
+            &w,
+            1,
+            h_mtp_s,
+            logits_s,
+            Some((id_s, prob_scratch_s)),
+        );
 
         ids_out.push(id_s);
         prev_id = id_s;
@@ -969,7 +745,7 @@ pub(super) fn build_mtp_draft_chain_graph(
             pos_s: pos_s_vec,
             k_cache,
             v_cache,
-            weights,
+            weights: w.all.to_vec(),
             w_embd,
             ids: ids_out,
         },

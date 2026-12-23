@@ -2,14 +2,14 @@
 //!
 //! `weights` locates + shape-checks the tensors the head's 1-layer graph needs
 //! (`load_mtp_head`). `graph` holds the head's 1-layer forward as its own backend-generic
-//! `Graph` (`build_mtp_graph`, ported op-for-op from
-//! `seam/runner/attention.rs`'s `emit_attention`
-//! qwen35 full-attention-layer emission — see that function's doc for the ops ported) plus the
-//! two engine-level driver
-//! primitives `docs/models/mtp.md` specifies (`catch_up`/`draft`, porting `common/speculative.cpp`'s
-//! `common_speculative_impl_draft_mtp`). `MtpHeadSession` is a session over the head's OWN
-//! 1-layer KV, driven by tokens/h-rows the CALLER supplies (from the trunk's `h_out` tap); the
-//! generation loop that drives it is in `spec`. This module holds the opt-in decision.
+//! `Graph` (`build_mtp_graph` and the chained `build_mtp_draft_chain_graph`, whose layer follows
+//! the trunk's `c.attn_out_gate` branch in `seam/runner/attention.rs`, except that it copies the q
+//! and gate halves out first — see `emit_step`). `draft` holds the two engine-level driver
+//! primitives `docs/models/mtp.md` specifies (`catch_up`/`draft`, porting
+//! `common/speculative.cpp`'s `common_speculative_impl_draft_mtp`). `MtpHeadSession` is a session
+//! over the head's OWN 1-layer KV, driven by tokens/h-rows the CALLER supplies (from the trunk's
+//! `h_out` tap); the generation loop that drives it is in `spec`. This module holds the opt-in
+//! decision.
 //!
 //! The head layer sits at GGUF index `blk.{n_layer}` (`Config::n_layer` is already the TRUNK
 //! count — see `Config::n_layer_nextn`'s doc), one index past the trunk's last layer, and carries
@@ -95,7 +95,7 @@ pub fn should_use_mtp(cfg: &crate::Config, ec: &crate::EngineConfig) -> bool {
 
 /// Cheap arch/head check from a resolved GGUF path — no `Config`/tensor validation, just the
 /// metadata flag (mirrors `diffusion::is_diffusion_gemma`'s "peek without a full load" convention).
-/// `infr compare`'s MTP DECODE section and the `--sweep` `mtp` column (issue #33, phase 4 —
+/// `infr compare`'s MTP DECODE section and the `--sweep` `mtp` column (issue #33 —
 /// perf-bottleneck visibility) use this to decide whether a model needs the extra measurement at
 /// all, cheaper than `Config::from_gguf` (which validates every other field too) for a check this
 /// narrow. Callers must ALSO check [`mtp_enabled`] — while MTP is parked this stays truthful about

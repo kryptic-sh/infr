@@ -239,7 +239,7 @@ impl<'a> MtpHeadSession<'a> {
             .be
             .alloc(rows * 4, BufferUsage::Staging)
             .map_err(|e| anyhow!("{e}"))?;
-        // KV-only catch-up (`want_logits == false`, AUDIT #2): no lm_head output to read back.
+        // KV-only catch-up (`want_logits == false`): no lm_head output to read back.
         // Written directly: allocated per call for `rows` rows, which no reserve prices. Bounded
         // device-side staging is in the backlog.
         let logits_out = match h.logits {

@@ -16,8 +16,8 @@ pub const DEFAULT_P_MIN: f32 = 0.0;
 /// memcpy + `set_h`), so this primitive stays a plain "forward these `R` `(token, h)` pairs at
 /// `start_pos`, discard the logits" call with no special-casing of the first row. The head's own KV
 /// rows `start_pos..start_pos+tokens.len()` are (over)written — see `forward`'s doc on the
-/// overwrite semantics a re-draft relies on. Runs the KV-only forward (`want_logits == false`,
-/// AUDIT #2): only the `WriteKv` ops matter here, so the lm_head `[rows*vocab]` GEMM + its readback
+/// overwrite semantics a re-draft relies on. Runs the KV-only forward (`want_logits == false`):
+/// only the `WriteKv` ops matter here, so the lm_head `[rows*vocab]` GEMM + its readback
 /// are omitted — catch_up discarded that logits row every call.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn catch_up(

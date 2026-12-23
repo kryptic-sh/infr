@@ -872,19 +872,20 @@ square root cost 13 to 36 times the built-in on every device measured.
 
 Recorded 2026-12-09, when plan 23 S5g judged the rope's workarounds:
 
-`measure_rope_native_sincos` (`kernel_precision/elementwise.rs`) runs edited
-copies of `rope.comp` and `rope_ff` with the `sin`, `cos` and `/` built-ins in
-place of the workaround, on pairs `(1, 0)` so each output is the kernel's cosine
-or sine, over 256 positions from each range's start (64 pairs a position, theta
-10000, the `ff` builds' divisors 1 to 36), and compares them with the sine and
-cosine of the CPU's f32 angle. Each variant is judged against the spec's bound
-for its own formula, per angle: for a native `/`, the quotient's 2.5 ulp plus
-the CPU quotient's half ulp, carried through sine and cosine at most unchanged;
-for the built-in `sin` and `cos`, `2^-11` absolute on `[-π, π]` and no bound at
-all outside it, so those angles are counted, not judged; for `rope_sincos`, the
-`2^-22` (`ROPE_SINCOS_ABS`) that `rope_angle_matches_f64` derives for it. Worst
-absolute error; the fraction of the variant's own spec bound over the angles the
-spec bounds; and how many of the 16384 angles the spec does not bound:
+`measure_rope_native_sincos` (`kernel_precision/elementwise/rope.rs`) runs
+edited copies of `rope.comp` and `rope_ff` with the `sin`, `cos` and `/`
+built-ins in place of the workaround, on pairs `(1, 0)` so each output is the
+kernel's cosine or sine, over 256 positions from each range's start (64 pairs a
+position, theta 10000, the `ff` builds' divisors 1 to 36), and compares them
+with the sine and cosine of the CPU's f32 angle. Each variant is judged against
+the spec's bound for its own formula, per angle: for a native `/`, the
+quotient's 2.5 ulp plus the CPU quotient's half ulp, carried through sine and
+cosine at most unchanged; for the built-in `sin` and `cos`, `2^-11` absolute on
+`[-π, π]` and no bound at all outside it, so those angles are counted, not
+judged; for `rope_sincos`, the `2^-22` (`ROPE_SINCOS_ABS`) that
+`rope_angle_matches_f64` derives for it. Worst absolute error; the fraction of
+the variant's own spec bound over the angles the spec bounds; and how many of
+the 16384 angles the spec does not bound:
 
 | Positions        | Built `rope` (`rope_sincos`, CPU angle) | Native `sin`/`cos`     | `rope_ff`, native `/` only | `rope_ff`, native `sin`/`cos` and `/` |
 | ---------------- | --------------------------------------- | ---------------------- | -------------------------- | ------------------------------------- |

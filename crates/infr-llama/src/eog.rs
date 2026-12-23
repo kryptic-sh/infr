@@ -41,7 +41,7 @@ const UNTYPED_EOG_TOKEN_TEXTS: &[&str] = &["<|im_end|>", "<|endoftext|>", "<|eot
 /// the GGUF `eos`: the GGUF's own `eot` / `eom` ids, and the [`EOG_TOKEN_TEXTS`] entries the
 /// vocabulary has as control tokens.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn add_chat_eos(
+pub fn add_chat_eos(
     cfg: &mut Config,
     tokenizer: &Tokenizer,
     md: &infr_core::Metadata,
@@ -72,11 +72,7 @@ pub(crate) fn add_chat_eos(
 /// `<|calls|>` (o200k_harmony, solar-open), and `</s>` is not a stop in one that stops on
 /// `<|tool_response>` (gemma4). Unlike llama.cpp they only ever drop a text-list match, never an id
 /// the GGUF declares in its `eos` / `eot` / `eom` keys.
-pub(crate) fn eog_ids(
-    tokenizer: &Tokenizer,
-    md: &infr_core::Metadata,
-    vocab: usize,
-) -> Result<Vec<u32>> {
+pub fn eog_ids(tokenizer: &Tokenizer, md: &infr_core::Metadata, vocab: usize) -> Result<Vec<u32>> {
     let types = md_u64_arr(md, "tokenizer.ggml.token_type")?;
     let names = if types.is_some() {
         EOG_TOKEN_TEXTS

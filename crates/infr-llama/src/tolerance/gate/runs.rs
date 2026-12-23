@@ -10,11 +10,7 @@ use anyhow::{anyhow, Result};
 /// caller-supplied pair with no row gets.
 ///
 /// [`Case::rows`]: super::Case::rows
-pub(crate) fn entry(
-    rows: &'static [Entry],
-    table: &str,
-    class: PathClass,
-) -> Result<&'static Entry> {
+pub fn entry(rows: &'static [Entry], table: &str, class: PathClass) -> Result<&'static Entry> {
     lookup_in(rows, table, class)
         .ok_or_else(|| anyhow!("the tolerance table has no {class:?} row for {table}"))
 }
@@ -192,7 +188,7 @@ impl FileIdentity {
         use infr_core::WeightSource;
         let g = model.gguf();
         let text = |key: &str| g.metadata().str(key).map(str::to_string);
-        FileIdentity {
+        Self {
             architecture: text("general.architecture"),
             name: text("general.name"),
             quantized: g.tensors().iter().any(|t| t.dtype.is_quant()),

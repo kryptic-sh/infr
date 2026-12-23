@@ -233,8 +233,8 @@ fn load_check(
         .as_ref()
         .map(|mid| heap_deltas(uma, &r.heaps_before, mid));
     let took = (r.before + r.held_before).saturating_sub(r.room_after + r.reclaimable_after);
-    let split = floor_allowance.map_or(
-        "floor n/a (streamed fit) allowance n/a".to_string(),
+    let split = floor_allowance.map_or_else(
+        || "floor n/a (streamed fit) allowance n/a".to_string(),
         |(floor, allowance)| format!("floor {floor} allowance {allowance}"),
     );
     // Per heap, `heapBudget` and `heapUsage` at three points: after the open, where the cold
@@ -243,7 +243,7 @@ fn load_check(
     // figures by then).
     let end = sess.be.heap_readings();
     let cell = |h: Option<&(u64, bool, u64, u64)>| {
-        h.map_or("-".to_string(), |h| format!("{}/{}", h.2, h.3))
+        h.map_or_else(|| "-".to_string(), |h| format!("{}/{}", h.2, h.3))
     };
     let heaps: Vec<String> = r
         .heaps_before
@@ -267,8 +267,8 @@ fn load_check(
          driver_free_after_open {} before {} room_after_load {} took {took}",
         held.weights,
         held.staging,
-        deltas.map_or("n/a".to_string(), |d| d.0.to_string()),
-        deltas.map_or("n/a".to_string(), |d| format!("{:+}", d.1)),
+        deltas.map_or_else(|| "n/a".to_string(), |d| d.0.to_string()),
+        deltas.map_or_else(|| "n/a".to_string(), |d| format!("{:+}", d.1)),
         priced as i64 - took as i64,
         heaps.join(", "),
         r.held_before,

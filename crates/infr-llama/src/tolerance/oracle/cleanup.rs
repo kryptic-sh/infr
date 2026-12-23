@@ -17,16 +17,16 @@ pub(super) enum Kind {
     Stamp,
     /// A write in progress, or one a dead writer left: `<stem>.tmp.<pid>.<seq>`, the temp name
     /// [`write_sealed`] gives, of a file of the kind inside.
-    Temp(&'static Kind),
+    Temp(&'static Self),
 }
 
 impl Kind {
     fn magic(self) -> [u8; 8] {
         match self {
-            Kind::Entry => ENTRY_MAGIC,
-            Kind::Marker => MARKER_MAGIC,
-            Kind::Stamp => STAMP_MAGIC,
-            Kind::Temp(k) => k.magic(),
+            Self::Entry => ENTRY_MAGIC,
+            Self::Marker => MARKER_MAGIC,
+            Self::Stamp => STAMP_MAGIC,
+            Self::Temp(k) => k.magic(),
         }
     }
 }
@@ -254,7 +254,7 @@ fn older_than(f: &Owned, now: SystemTime, age: Duration) -> bool {
 /// 4. Files of an older magic or envelope version are removed.
 ///
 /// Returns how many files were removed.
-pub(crate) fn cleanup(root: &Path, fingerprint: &str, limits: Limits, now: SystemTime) -> usize {
+pub fn cleanup(root: &Path, fingerprint: &str, limits: Limits, now: SystemTime) -> usize {
     let current = generation_name(fingerprint);
     let fresh = |f: &Owned| !older_than(f, now, limits.grace);
     // Whether a step may delete `f` at all: never within the grace period, and a file proven

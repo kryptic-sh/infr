@@ -627,11 +627,10 @@ impl Checker<'_> {
         let key = self.key;
         let label = prompt.label;
         let plen = prompt.ids.len();
-        let bound = chained
-            .chain_allowed
-            .map_or("the runner never reached a chain".to_string(), |a| {
-                format!("the backend allowed {}", chain_bound(a))
-            });
+        let bound = chained.chain_allowed.map_or_else(
+            || "the runner never reached a chain".to_string(),
+            |a| format!("the backend allowed {}", chain_bound(a)),
+        );
         (self.log)(Event::Values(&format!(
             "GREEDY {key} {name} {label} ({plen} tokens): chained {} of {} tokens ({bound}); \
              {} decode recording(s) for the per-token generation's {} tokens{}",

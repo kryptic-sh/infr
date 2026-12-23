@@ -48,7 +48,7 @@ pub struct RouteScore {
 
 impl RouteScore {
     pub fn new(near_tie: f64) -> Self {
-        RouteScore {
+        Self {
             near_tie,
             calls: 0,
             scored: 0,
@@ -144,7 +144,7 @@ impl RouteScore {
     }
 
     /// Fold another run's score (scored at the same near tie) into this one.
-    pub fn merge(&mut self, o: &RouteScore) {
+    pub fn merge(&mut self, o: &Self) {
         assert_eq!(self.near_tie, o.near_tie, "merging runs scored differently");
         self.calls += o.calls;
         self.scored += o.scored;

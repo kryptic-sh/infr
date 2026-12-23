@@ -53,16 +53,16 @@ impl OffsetPrompt {
     /// Stable TOML name.
     pub const fn name(self) -> &'static str {
         match self {
-            OffsetPrompt::Short => "short",
-            OffsetPrompt::Deep16k => "deep-16k",
+            Self::Short => "short",
+            Self::Deep16k => "deep-16k",
         }
     }
 
     /// Parse from [`Self::name`].
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
-            "short" => Some(OffsetPrompt::Short),
-            "deep-16k" => Some(OffsetPrompt::Deep16k),
+            "short" => Some(Self::Short),
+            "deep-16k" => Some(Self::Deep16k),
             _ => None,
         }
     }
@@ -71,12 +71,12 @@ impl OffsetPrompt {
     pub fn expected_phases(self, batched_prefill: bool) -> &'static [OffsetPhase] {
         match (self, batched_prefill) {
             (_, false) => &[OffsetPhase::Decode],
-            (OffsetPrompt::Short, true) => &[
+            (Self::Short, true) => &[
                 OffsetPhase::First,
                 OffsetPhase::Prefill,
                 OffsetPhase::Decode,
             ],
-            (OffsetPrompt::Deep16k, true) => &[OffsetPhase::Prefill, OffsetPhase::Decode],
+            (Self::Deep16k, true) => &[OffsetPhase::Prefill, OffsetPhase::Decode],
         }
     }
 }
@@ -100,27 +100,23 @@ pub enum OffsetPhase {
 
 impl OffsetPhase {
     /// Every phase, in canonical order.
-    pub const ALL: [OffsetPhase; 3] = [
-        OffsetPhase::First,
-        OffsetPhase::Prefill,
-        OffsetPhase::Decode,
-    ];
+    pub const ALL: [Self; 3] = [Self::First, Self::Prefill, Self::Decode];
 
     /// Stable TOML name.
     pub const fn name(self) -> &'static str {
         match self {
-            OffsetPhase::First => "first",
-            OffsetPhase::Prefill => "prefill",
-            OffsetPhase::Decode => "decode",
+            Self::First => "first",
+            Self::Prefill => "prefill",
+            Self::Decode => "decode",
         }
     }
 
     /// Parse from [`Self::name`].
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
-            "first" => Some(OffsetPhase::First),
-            "prefill" => Some(OffsetPhase::Prefill),
-            "decode" => Some(OffsetPhase::Decode),
+            "first" => Some(Self::First),
+            "prefill" => Some(Self::Prefill),
+            "decode" => Some(Self::Decode),
             _ => None,
         }
     }
@@ -160,7 +156,7 @@ impl ModelInput {
         let mut prompts = prompts;
         prompts.sort();
         prompts.dedup();
-        ModelInput {
+        Self {
             name: name.to_string(),
             prompts,
             batched_prefill: case.batched_prefill,

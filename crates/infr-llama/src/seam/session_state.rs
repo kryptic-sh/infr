@@ -15,7 +15,7 @@ use infr_core::tensor::DType;
 /// identical on every (warm) call for a given session — computed ONCE at cold init and reused
 /// (via `Arc`) on warm calls and forks instead of re-running the per-layer tensor scans / real
 /// `load_tensor_dequant`s every request. See `runner::session_init::session_stable`.
-pub(crate) struct SessionStable {
+pub struct SessionStable {
     /// Per-layer presence of an explicit V projection (gemma4 full-attention layers omit it).
     pub(super) has_wv: Vec<bool>,
     /// Per-layer: whether the layer's `attn_k` / `attn_k_norm` is loaded. Always on a layer that
@@ -52,7 +52,7 @@ pub(crate) struct SessionStable {
 /// holding one across `generate_dense_backend` calls gets KV reuse: each turn prefills only the
 /// token suffix that differs from `cached` (the common-prefix diff), so a growing conversation
 /// stops re-prefilling its whole history. Pass `None` for a one-shot call.
-pub(crate) struct SeamKv {
+pub struct SeamKv {
     /// The uploaded weights, SHARED across slots (Arc): forking a new conversation slot costs
     /// only its KV + IO buffers, never a re-upload.
     pub(super) weights: std::sync::Arc<SeamWeights>,
@@ -354,7 +354,7 @@ impl SeamKv {
     }
 
     /// Fork a fresh conversation slot: same (Arc-shared) weights, its own zero KV + IO buffers.
-    pub(crate) fn fork(&self, be: &dyn Backend, cfg: &Config) -> AResult<SeamKv> {
+    pub(crate) fn fork(&self, be: &dyn Backend, cfg: &Config) -> AResult<Self> {
         let e2b = self.ipl_buf.is_some();
         let npl = cfg.n_embd_per_layer.max(1);
         // Before the cache, so the KV placement under `kv.overflow` sees it: the spill reserve
@@ -416,7 +416,7 @@ impl SeamKv {
                 }
             }
         }
-        Ok(SeamKv {
+        Ok(Self {
             weights: std::sync::Arc::clone(&self.weights),
             stable: std::sync::Arc::clone(&self.stable),
             kbufs,
@@ -500,7 +500,7 @@ impl SeamKv {
         &mut self,
         be: &dyn Backend,
         cfg: &Config,
-        src: &SeamKv,
+        src: &Self,
         p: usize,
     ) -> AResult<()> {
         if cfg.has_unrewindable_state() {

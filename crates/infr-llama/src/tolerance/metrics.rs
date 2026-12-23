@@ -72,11 +72,11 @@ pub enum RowError {
 impl std::fmt::Display for RowError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            RowError::Shape { reference, test } => {
+            Self::Shape { reference, test } => {
                 write!(f, "row lengths differ: reference {reference}, test {test}")
             }
-            RowError::Empty => write!(f, "empty logit row"),
-            RowError::NonFinite {
+            Self::Empty => write!(f, "empty logit row"),
+            Self::NonFinite {
                 which,
                 index,
                 value,
@@ -314,7 +314,7 @@ pub struct Agg {
 impl Agg {
     /// An empty aggregate whose worst starts at `start` (the best value the metric can take).
     fn new(start: f64) -> Self {
-        Agg {
+        Self {
             worst: Worst {
                 value: start,
                 pos: 0,
@@ -370,7 +370,7 @@ pub struct RunScore {
 
 impl RunScore {
     pub fn new(near_tie: f64) -> Self {
-        RunScore {
+        Self {
             near_tie,
             kl: Agg::new(0.0),
             kl_rows: Vec::new(),
@@ -436,7 +436,7 @@ impl RunScore {
     }
 
     /// Fold another run's positions into this one (both must use the same near-tie threshold).
-    pub fn merge(&mut self, o: &RunScore) {
+    pub fn merge(&mut self, o: &Self) {
         assert_eq!(self.near_tie, o.near_tie, "merging runs scored differently");
         let fold = |a: &mut Agg, b: &Agg, worse: fn(f64, f64) -> bool| {
             if b.n > 0 && (a.n == 0 || worse(b.worst.value, a.worst.value)) {
@@ -511,7 +511,7 @@ pub struct TokenScore {
 
 impl TokenScore {
     pub fn new(near_tie: f64) -> Self {
-        TokenScore {
+        Self {
             near_tie,
             scored: 0,
             misses: Vec::new(),
@@ -544,7 +544,7 @@ impl TokenScore {
     }
 
     /// Fold another run's steps into this one (both must use the same near-tie threshold).
-    pub fn merge(&mut self, o: &TokenScore) {
+    pub fn merge(&mut self, o: &Self) {
         assert_eq!(self.near_tie, o.near_tie, "merging runs scored differently");
         self.scored += o.scored;
         self.misses.extend_from_slice(&o.misses);

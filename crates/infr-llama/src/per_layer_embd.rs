@@ -12,7 +12,7 @@ use infr_gguf::Gguf;
 /// enough to native-upload to VRAM like any other weight (see `wload`/`wpush` in
 /// `seam/runner/weight_order.rs`) and the projection + RMSNorm now run as GPU graph ops instead of
 /// a host GEMV. Shared by the GPU and CPU loaders.
-pub(crate) struct PerLayerEmbd {
+pub struct PerLayerEmbd {
     pub(crate) npl: usize,                       // per-layer embedding width (256)
     pub(crate) n_layer: usize,                   // number of layers (35)
     pub(crate) tok_embd_dtype: infr_core::DType, // per_layer_token_embd dtype (gathered per token from the gguf)
@@ -20,7 +20,7 @@ pub(crate) struct PerLayerEmbd {
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn build_per_layer_embd(g: &Gguf, cfg: &Config) -> Result<Option<PerLayerEmbd>> {
+pub fn build_per_layer_embd(g: &Gguf, cfg: &Config) -> Result<Option<PerLayerEmbd>> {
     if cfg.n_embd_per_layer == 0 {
         return Ok(None);
     }
@@ -74,7 +74,7 @@ pub(crate) fn build_per_layer_embd(g: &Gguf, cfg: &Config) -> Result<Option<PerL
 /// A GGUF holding only an f32 `per_layer_token_embd.weight` of `rows` rows, `width` wide, each
 /// row filled with its own index, for the tests of the per-layer table's loader and gather.
 #[cfg(test)]
-pub(crate) fn per_layer_table_gguf(width: usize, rows: usize) -> infr_testkit::gguf::TempGguf {
+pub fn per_layer_table_gguf(width: usize, rows: usize) -> infr_testkit::gguf::TempGguf {
     use infr_testkit::gguf::{Fill, SyntheticModel, TempGguf, TensorSpec};
     let values = (0..rows).flat_map(|r| vec![r as f32; width]).collect();
     TempGguf::write(

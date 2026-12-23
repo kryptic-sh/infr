@@ -24,7 +24,7 @@ pub struct Check {
 impl Check {
     /// A value that may be at most `bound`.
     pub fn at_most(metric: &'static str, measured: f64, bound: f64) -> Self {
-        Check {
+        Self {
             metric,
             measured,
             limit: Limit::AtMost(bound),
@@ -35,7 +35,7 @@ impl Check {
 
     /// A value that must be at least `bound`.
     pub fn at_least(metric: &'static str, measured: f64, bound: f64) -> Self {
-        Check {
+        Self {
             metric,
             measured,
             limit: Limit::AtLeast(bound),
@@ -49,7 +49,7 @@ impl Check {
     /// # Panics
     ///
     /// In a debug build, if the two are not of one metric and one bound.
-    pub fn worse(self, o: Check) -> Check {
+    pub fn worse(self, o: Self) -> Self {
         debug_assert_eq!((self.metric, self.limit), (o.metric, o.limit));
         let further = match self.limit {
             Limit::AtMost(_) => o.measured > self.measured,

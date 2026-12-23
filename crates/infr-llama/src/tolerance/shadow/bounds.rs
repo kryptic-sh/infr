@@ -134,7 +134,7 @@ impl ShadowBound {
                 fl_v
             }
         };
-        ShadowBound {
+        Self {
             class,
             phase,
             kl_max: scale_bound(offset_kl_max, fl.kl_max),

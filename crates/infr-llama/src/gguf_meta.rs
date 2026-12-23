@@ -5,7 +5,7 @@ use infr_gguf::Gguf;
 
 /// Short human-readable kind name of a GGUF metadata value, for type-mismatch errors (never
 /// dumping the contents of an array or string).
-pub(crate) fn meta_value_kind(v: &infr_core::MetaValue) -> &'static str {
+pub fn meta_value_kind(v: &infr_core::MetaValue) -> &'static str {
     match v {
         infr_core::MetaValue::Bool(_) => "a boolean",
         infr_core::MetaValue::U64(_) => "an unsigned integer",
@@ -17,7 +17,7 @@ pub(crate) fn meta_value_kind(v: &infr_core::MetaValue) -> &'static str {
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn md_u64(md: &infr_core::Metadata, key: &str) -> Result<Option<u64>> {
+pub fn md_u64(md: &infr_core::Metadata, key: &str) -> Result<Option<u64>> {
     let Some(v) = md.get(key) else {
         return Ok(None);
     };
@@ -35,12 +35,12 @@ pub(crate) fn md_u64(md: &infr_core::Metadata, key: &str) -> Result<Option<u64>>
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn meta_u64(g: &Gguf, key: &str) -> Result<Option<u64>> {
+pub fn meta_u64(g: &Gguf, key: &str) -> Result<Option<u64>> {
     md_u64(g.metadata(), key)
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn md_u32(md: &infr_core::Metadata, key: &str) -> Result<Option<u32>> {
+pub fn md_u32(md: &infr_core::Metadata, key: &str) -> Result<Option<u32>> {
     let Some(n) = md_u64(md, key)? else {
         return Ok(None);
     };
@@ -50,12 +50,12 @@ pub(crate) fn md_u32(md: &infr_core::Metadata, key: &str) -> Result<Option<u32>>
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn meta_u32(g: &Gguf, key: &str) -> Result<Option<u32>> {
+pub fn meta_u32(g: &Gguf, key: &str) -> Result<Option<u32>> {
     md_u32(g.metadata(), key)
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn md_u8(md: &infr_core::Metadata, key: &str) -> Result<Option<u8>> {
+pub fn md_u8(md: &infr_core::Metadata, key: &str) -> Result<Option<u8>> {
     let Some(n) = md_u64(md, key)? else {
         return Ok(None);
     };
@@ -65,12 +65,12 @@ pub(crate) fn md_u8(md: &infr_core::Metadata, key: &str) -> Result<Option<u8>> {
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn meta_u8(g: &Gguf, key: &str) -> Result<Option<u8>> {
+pub fn meta_u8(g: &Gguf, key: &str) -> Result<Option<u8>> {
     md_u8(g.metadata(), key)
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn meta_f64(g: &Gguf, key: &str) -> Result<Option<f64>> {
+pub fn meta_f64(g: &Gguf, key: &str) -> Result<Option<f64>> {
     let Some(v) = g.metadata().get(key) else {
         return Ok(None);
     };
@@ -83,7 +83,7 @@ pub(crate) fn meta_f64(g: &Gguf, key: &str) -> Result<Option<f64>> {
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn md_bool(md: &infr_core::Metadata, key: &str) -> Result<Option<bool>> {
+pub fn md_bool(md: &infr_core::Metadata, key: &str) -> Result<Option<bool>> {
     let Some(v) = md.get(key) else {
         return Ok(None);
     };
@@ -94,12 +94,12 @@ pub(crate) fn md_bool(md: &infr_core::Metadata, key: &str) -> Result<Option<bool
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn meta_bool(g: &Gguf, key: &str) -> Result<Option<bool>> {
+pub fn meta_bool(g: &Gguf, key: &str) -> Result<Option<bool>> {
     md_bool(g.metadata(), key)
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn md_str<'a>(md: &'a infr_core::Metadata, key: &str) -> Result<Option<&'a str>> {
+pub fn md_str<'a>(md: &'a infr_core::Metadata, key: &str) -> Result<Option<&'a str>> {
     let Some(v) = md.get(key) else {
         return Ok(None);
     };
@@ -110,7 +110,7 @@ pub(crate) fn md_str<'a>(md: &'a infr_core::Metadata, key: &str) -> Result<Optio
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn md_arr<'a>(
+pub fn md_arr<'a>(
     md: &'a infr_core::Metadata,
     key: &str,
 ) -> Result<Option<&'a [infr_core::MetaValue]>> {
@@ -127,7 +127,7 @@ pub(crate) fn md_arr<'a>(
 /// or negative entry fails with `key` (and index) rather than silently falling back. Returns
 /// `Ok(None)` when `key` is absent.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn md_u64_arr<'a>(
+pub fn md_u64_arr<'a>(
     md: &'a infr_core::Metadata,
     key: &str,
 ) -> Result<Option<&'a [infr_core::MetaValue]>> {
@@ -154,7 +154,7 @@ pub(crate) fn md_u64_arr<'a>(
 
 /// The length rule of llama.cpp's `get_key_or_arr(.., n_layer_all)`: a per-layer metadata array has
 /// exactly `block_count` entries, so a longer one is refused as a shorter one is.
-pub(crate) fn check_per_layer_len(key: &str, len: usize, n_layer_all: usize) -> Result<()> {
+pub fn check_per_layer_len(key: &str, len: usize, n_layer_all: usize) -> Result<()> {
     if len != n_layer_all {
         anyhow::bail!("{key} has {len} entries; block_count is {n_layer_all}");
     }
@@ -167,11 +167,7 @@ pub(crate) fn check_per_layer_len(key: &str, len: usize, n_layer_all: usize) -> 
 /// array length" on a longer array as on a shorter one). Absent returns `Ok(None)`; a wrong type
 /// on the value or any element, or a wrong length, is an error naming `key`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn meta_f32_per_layer(
-    g: &Gguf,
-    key: &str,
-    n_layer_all: usize,
-) -> Result<Option<Vec<f32>>> {
+pub fn meta_f32_per_layer(g: &Gguf, key: &str, n_layer_all: usize) -> Result<Option<Vec<f32>>> {
     let Some(v) = g.metadata().get(key) else {
         return Ok(None);
     };

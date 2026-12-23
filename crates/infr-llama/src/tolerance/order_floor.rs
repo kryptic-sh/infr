@@ -43,8 +43,8 @@ impl OrderFloor {
     /// orders): per phase and position, the largest KL of any pair. An infinite KL wins that
     /// maximum, and [`judge_kl_max`] ignores a non-finite floor, so the row falls back to the
     /// bound (the safe direction); a NaN KL is never the maximum.
-    pub fn from_pairs<'a>(pairs: impl IntoIterator<Item = (OrderPair, &'a Scored)>) -> OrderFloor {
-        let mut floor = OrderFloor::default();
+    pub fn from_pairs<'a>(pairs: impl IntoIterator<Item = (OrderPair, &'a Scored)>) -> Self {
+        let mut floor = Self::default();
         for (pair, s) in pairs {
             for (phase, run) in [
                 (OffsetPhase::First, &s.first),

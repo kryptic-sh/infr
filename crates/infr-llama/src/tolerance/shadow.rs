@@ -478,7 +478,7 @@ impl ShadowRunOutcome {
             ShadowRunStatus::Fail
         };
 
-        ShadowRunOutcome {
+        Self {
             prompts,
             emulated_prompts,
             prefill,

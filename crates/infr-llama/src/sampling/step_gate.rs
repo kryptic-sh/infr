@@ -70,7 +70,7 @@ impl StepGate {
 /// The baton itself — held for exactly one GPU step, released on drop (including on error/panic,
 /// which is why it is an RAII guard and not a pair of calls: a sequence that errors mid-step must
 /// not wedge every other sequence forever).
-pub(crate) struct GatePass<'a>(&'a StepGate);
+pub struct GatePass<'a>(&'a StepGate);
 
 impl Drop for GatePass<'_> {
     fn drop(&mut self) {

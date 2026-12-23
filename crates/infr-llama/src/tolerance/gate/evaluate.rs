@@ -14,6 +14,7 @@ use crate::tolerance::{
 use anyhow::{anyhow, Result};
 use infr_core::precision::{MathClass, PrecisionReport};
 use infr_cpu::emulation::{Emulation, Refusal};
+use std::fmt::Write as _;
 use PathClass::Int8;
 
 /// One comparison, split by where the rows came from: the first [`FIRST_ROWS`] positions (whose
@@ -855,21 +856,23 @@ pub(super) fn emulated_lines(
         if f32_ps.positions == 0 {
             continue;
         }
-        out.push_str(&format!(
-            "{label}, {phase}: distance from the GPU, f32 reference against emulated reference:\n"
-        ));
+        let _ = writeln!(
+            out,
+            "{label}, {phase}: distance from the GPU, f32 reference against emulated reference:"
+        );
         for (name, f, e) in [
             ("KL", &f32_ps.kl, &emu_ps.kl),
             ("logit dev", &f32_ps.logit_dev, &emu_ps.logit_dev),
         ] {
-            out.push_str(&format!(
+            let _ = writeln!(
+                out,
                 "  {name:<10} worst f32 {:>12.6e} emulated {:>12.6e}  mean f32 {:>12.6e} \
-                 emulated {:>12.6e}\n",
+                 emulated {:>12.6e}",
                 f.worst.value,
                 e.worst.value,
                 f.mean(),
                 e.mean()
-            ));
+            );
         }
     }
     if let Some((computed, plain)) = offsets {
@@ -886,22 +889,24 @@ fn offset_lines(label: &str, computed: &Scored, plain: &Scored) -> String {
         if computed.positions == 0 {
             continue;
         }
-        out.push_str(&format!(
+        let _ = writeln!(
+            out,
             "{label}, {phase}: offset from the f32 reference, computed in the declared order \
-             against f32 Forward:\n"
-        ));
+             against f32 Forward:"
+        );
         for (name, c, p) in [
             ("KL", &computed.kl, &plain.kl),
             ("logit dev", &computed.logit_dev, &plain.logit_dev),
         ] {
-            out.push_str(&format!(
+            let _ = writeln!(
+                out,
                 "  {name:<10} worst declared {:>12.6e} f32 {:>12.6e}  mean declared {:>12.6e} \
-                 f32 {:>12.6e}\n",
+                 f32 {:>12.6e}",
                 c.worst.value,
                 p.worst.value,
                 c.mean(),
                 p.mean()
-            ));
+            );
         }
     }
     out

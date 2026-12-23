@@ -13,7 +13,7 @@
 /// mutating the env table around a rayon-parallel forward is a data race, and `set_var` is
 /// `unsafe` under edition 2024.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn with_profiling_suppressed<T>(f: impl FnOnce() -> T) -> T {
+pub fn with_profiling_suppressed<T>(f: impl FnOnce() -> T) -> T {
     struct Restore(bool);
     impl Drop for Restore {
         fn drop(&mut self) {

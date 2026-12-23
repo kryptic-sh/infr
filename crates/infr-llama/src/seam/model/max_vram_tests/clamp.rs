@@ -45,7 +45,7 @@ impl MayRetry for RunErr {
 impl std::fmt::Display for RunErr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            RunErr::NoUsableCache(m) | RunErr::Other(m) => f.write_str(m),
+            Self::NoUsableCache(m) | Self::Other(m) => f.write_str(m),
         }
     }
 }

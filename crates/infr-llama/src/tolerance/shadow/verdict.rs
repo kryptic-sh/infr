@@ -38,9 +38,9 @@ impl ShadowFailure {
     /// Human-readable description of this failure (matching [`ShadowVerdict::reasons`]).
     pub fn message(&self) -> &str {
         match self {
-            ShadowFailure::InvalidOffset { message, .. }
-            | ShadowFailure::Numeric { message, .. }
-            | ShadowFailure::MixedPhase { message, .. } => message,
+            Self::InvalidOffset { message, .. }
+            | Self::Numeric { message, .. }
+            | Self::MixedPhase { message, .. } => message,
         }
     }
 }
@@ -88,27 +88,27 @@ pub enum ShadowVerdict {
 
 impl ShadowVerdict {
     pub fn is_pass(&self) -> bool {
-        matches!(self, ShadowVerdict::Pass { .. })
+        matches!(self, Self::Pass { .. })
     }
 
     pub fn is_fail(&self) -> bool {
-        matches!(self, ShadowVerdict::Fail { .. })
+        matches!(self, Self::Fail { .. })
     }
 
     pub fn is_not_emulated(&self) -> bool {
-        matches!(self, ShadowVerdict::NotEmulated(_))
+        matches!(self, Self::NotEmulated(_))
     }
 
     pub fn reasons(&self) -> &[String] {
         match self {
-            ShadowVerdict::Fail { reasons, .. } => reasons,
+            Self::Fail { reasons, .. } => reasons,
             _ => &[],
         }
     }
 
     pub fn structured_failures(&self) -> &[ShadowFailure] {
         match self {
-            ShadowVerdict::Fail {
+            Self::Fail {
                 structured_failures,
                 ..
             } => structured_failures,
@@ -118,32 +118,30 @@ impl ShadowVerdict {
 
     pub fn phases(&self) -> &[ShadowPhaseResult] {
         match self {
-            ShadowVerdict::Pass { phases, .. } | ShadowVerdict::Fail { phases, .. } => phases,
-            ShadowVerdict::NotEmulated(_) => &[],
+            Self::Pass { phases, .. } | Self::Fail { phases, .. } => phases,
+            Self::NotEmulated(_) => &[],
         }
     }
 
     pub fn routing(&self) -> Option<&RouteScore> {
         match self {
-            ShadowVerdict::Pass { routing, .. } | ShadowVerdict::Fail { routing, .. } => {
-                routing.as_ref()
-            }
-            ShadowVerdict::NotEmulated(_) => None,
+            Self::Pass { routing, .. } | Self::Fail { routing, .. } => routing.as_ref(),
+            Self::NotEmulated(_) => None,
         }
     }
 
     /// Format this prompt's shadow verdict as structured log lines under `label`.
     pub fn format_lines(&self, label: &str) -> String {
         match self {
-            ShadowVerdict::NotEmulated(why) => {
+            Self::NotEmulated(why) => {
                 format!("{label}, shadow: NOT_EMULATED ({why})\n")
             }
-            ShadowVerdict::Pass { phases, routing } => {
+            Self::Pass { phases, routing } => {
                 let mut out = format!("{label}, shadow: PASS\n");
                 write_phase_lines(&mut out, phases, routing.as_ref());
                 out
             }
-            ShadowVerdict::Fail {
+            Self::Fail {
                 phases,
                 routing,
                 reasons,

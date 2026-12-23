@@ -150,7 +150,7 @@ impl<'a> Query<'a> {
                 Pick::Along(_) => "forced along given tokens",
             },
             self.kv
-                .map_or("default".to_string(), |(k, v)| format!("{k}/{v}")),
+                .map_or_else(|| "default".to_string(), |(k, v)| format!("{k}/{v}")),
             if self.route.is_some() {
                 "forced"
             } else {

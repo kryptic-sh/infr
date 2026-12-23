@@ -115,8 +115,7 @@ pub(crate) fn seed_rng(cfg: &infr_core::config::SamplingCfg) -> u64 {
     rngr::XorShift64::from_mixed(cfg.seed.unwrap_or_else(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(rngr::GOLDEN_GAMMA)
+            .map_or(rngr::GOLDEN_GAMMA, |d| d.as_nanos() as u64)
     }))
     .state()
 }

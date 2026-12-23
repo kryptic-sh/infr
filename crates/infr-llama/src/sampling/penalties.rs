@@ -7,7 +7,7 @@ use super::RequestCtx;
 ///
 /// Cost per token is O(distinct generated tokens + repeat window), NOT O(vocab): the counts map
 /// and recent window are walked to patch only the logits of tokens that have appeared.
-pub(crate) struct Penalties {
+pub struct Penalties {
     /// The request's `logit_bias`, applied before the penalties.
     bias: Vec<(u32, f32)>,
     presence: f32,

@@ -300,10 +300,9 @@ impl RequestCtx {
 
     /// Take every log probability queued since the last call. Empty when none were asked for.
     pub fn take_logprobs(&self) -> Vec<infr_chat::TokenLogprob> {
-        self.logprobs
-            .as_ref()
-            .map(|sink| std::mem::take(&mut *sink.lock().expect("logprob sink poisoned")))
-            .unwrap_or_default()
+        self.logprobs.as_ref().map_or_default(|sink| {
+            std::mem::take(&mut *sink.lock().expect("logprob sink poisoned"))
+        })
     }
 
     /// Ask the running decode loop to stop after the current token — the stop-sequence hit. Called
@@ -377,13 +376,13 @@ impl RequestCtx {
 ///
 /// Cost is one relaxed atomic load (plus, for `serve`, a second) per token — nothing against a
 /// multi-millisecond forward.
-pub(crate) fn abort_requested(req: Option<&RequestCtx>) -> bool {
+pub fn abort_requested(req: Option<&RequestCtx>) -> bool {
     infr_core::shutdown::shutdown_requested() || req.is_some_and(RequestCtx::aborted)
 }
 
 /// Does this request need the decode loop's ordinary per-token sampling path rather than the MTP
 /// draft-verify loop? A `logit_bias` or a penalty rewrites the row, and logprobs need the whole
 /// row on the host; MTP's draft head does neither.
-pub(crate) fn adjusts_logits(req: Option<&RequestCtx>) -> bool {
+pub fn adjusts_logits(req: Option<&RequestCtx>) -> bool {
     req.is_some_and(|r| r.sampling().patches_logits() || r.sampling().wants_logprobs())
 }

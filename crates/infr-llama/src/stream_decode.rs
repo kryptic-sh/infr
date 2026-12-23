@@ -7,14 +7,14 @@ use tokenizers::Tokenizer;
 /// depends on the tokens before it (a Metaspace leading space, a byte-fallback sequence) produces
 /// the same text for the new tokens that decoding the whole sequence would.
 #[derive(Debug, Default)]
-pub(crate) struct StreamOffsets {
+pub struct StreamOffsets {
     prefix: usize,
     read: usize,
 }
 
 /// The one decoder call streaming makes, behind a trait so a test can count the ids it is handed —
 /// the work this module exists to keep linear.
-pub(crate) trait StreamDecode {
+pub trait StreamDecode {
     /// `ids` decoded with special tokens skipped, or `None` when the decoder fails.
     fn decode_ids(&self, ids: &[u32]) -> Option<String>;
 }
@@ -29,7 +29,7 @@ impl StreamDecode for Tokenizer {
 /// completes — holding back a trailing `�` (a multi-byte char split across tokens) until it
 /// completes. Mirrors the GPU path's streamer.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn stream_token(
+pub fn stream_token(
     tokenizer: &impl StreamDecode,
     acc: &mut Vec<u32>,
     at: &mut StreamOffsets,
@@ -46,7 +46,7 @@ pub(crate) fn stream_token(
 /// semantics and same emitted bytes as feeding the ids through [`stream_token`] one at a time —
 /// only the number of `decode` calls (and `on_piece` chunk boundaries) differs.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn stream_tokens(
+pub fn stream_tokens(
     tokenizer: &impl StreamDecode,
     acc: &mut Vec<u32>,
     at: &mut StreamOffsets,
@@ -67,7 +67,7 @@ pub(crate) fn stream_tokens(
 ///
 /// Every holder of a [`StreamOffsets`] calls this after its decode; `flush` comes from
 /// [`tail_flush`] where a request is in hand.
-pub(crate) fn finish_stream(
+pub fn finish_stream(
     tokenizer: &impl StreamDecode,
     acc: &[u32],
     at: &mut StreamOffsets,
@@ -83,7 +83,7 @@ pub(crate) fn finish_stream(
 /// ([`RequestCtx::with_tail_flush`](crate::sampling::RequestCtx::with_tail_flush)) and was not
 /// stopped. Evaluated after the decode on every path, so a stop-sequence hit or a cancel skips
 /// the flush.
-pub(crate) fn tail_flush(req: Option<&crate::sampling::RequestCtx>) -> bool {
+pub fn tail_flush(req: Option<&crate::sampling::RequestCtx>) -> bool {
     req.is_some_and(|r| r.flushes_tail() && !r.aborted())
 }
 

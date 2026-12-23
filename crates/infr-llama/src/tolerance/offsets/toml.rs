@@ -97,7 +97,7 @@ impl OffsetReport {
             entries.push(parse_entry(item, i)?);
         }
 
-        Ok(OffsetReport { inputs, entries })
+        Ok(Self { inputs, entries })
     }
 }
 

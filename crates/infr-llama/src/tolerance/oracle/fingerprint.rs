@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 /// Length-prefixed field written into `h`, so no two different `(tag, bytes)` streams collide.
-pub(crate) fn write_field(h: &mut Sha256, tag: &str, bytes: &[u8]) {
+pub fn write_field(h: &mut Sha256, tag: &str, bytes: &[u8]) {
     for part in [tag.as_bytes(), bytes] {
         h.update((part.len() as u64).to_le_bytes());
         h.update(part);
@@ -25,7 +25,7 @@ pub(crate) fn write_field(h: &mut Sha256, tag: &str, bytes: &[u8]) {
 /// table), so only code that turns a key into logits belongs in the hash; code that only judges
 /// finished runs does not. The `oracle` tests hold every entry to the tree, to `infr-llama`'s
 /// `tolerance` module, and to the few places that name it.
-pub(crate) const EXCLUDED: &[(&str, &str)] = &[
+pub const EXCLUDED: &[(&str, &str)] = &[
     (
         "infr-llama/src/tolerance/known_defects",
         "the KNOWN_DEFECTS table and its matching classify a finished run's failures; the \
@@ -39,7 +39,7 @@ pub(crate) const EXCLUDED: &[(&str, &str)] = &[
 ];
 
 /// Whether `rel` (a `<crate>/src/...` path) is one of [`EXCLUDED`] or under one.
-pub(crate) fn is_excluded(rel: &str) -> bool {
+pub fn is_excluded(rel: &str) -> bool {
     EXCLUDED
         .iter()
         .any(|(path, _)| rel == *path || rel.strip_prefix(path).is_some_and(|r| r.starts_with('/')))
@@ -51,7 +51,7 @@ pub(crate) fn is_excluded(rel: &str) -> bool {
 /// including each crate directory so adding or removing an optional `build.rs` triggers a rerun
 /// without emitting a missing `cargo:rerun-if-changed=` path (which Cargo treats as unconditionally
 /// dirty). Returns `None` if a required file or source tree is missing or empty.
-pub(crate) fn hash_workspace_sources(
+pub fn hash_workspace_sources(
     h: &mut Sha256,
     root: &Path,
     crates: &Path,

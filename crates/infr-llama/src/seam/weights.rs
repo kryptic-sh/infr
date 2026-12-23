@@ -6,7 +6,7 @@ pub(super) use super::recurrent_ckpt::{
     delta_snapshot_len, invalidate_delta, restore_delta, snapshot_delta, MtpDeltaCkpt,
 };
 pub(super) use super::session_state::alloc_dsv4_comp_bufs;
-pub(crate) use super::session_state::{SeamKv, SessionStable};
+pub use super::session_state::{SeamKv, SessionStable};
 
 /// FFN weight handles: a dense gated FFN, a qwen3moe routed-expert bank (router + stacked
 /// per-expert gate/up/down), or diffusion-gemma's dual FFN (dense ∥ MoE, summed).
@@ -319,7 +319,7 @@ pub(super) struct LayerW {
 
 /// The upload-once half of a [`SeamKv`]: weight buffers + their declared (dtype, numel) specs and
 /// the rope_freqs constant. Shared across conversation slots via `Arc`.
-pub(crate) struct SeamWeights {
+pub struct SeamWeights {
     pub(super) wbufs: Vec<Box<dyn Buffer>>,
     pub(super) wspecs: Vec<(DType, usize)>,
     pub(super) rf_buf: Option<(Box<dyn Buffer>, usize)>,
@@ -334,7 +334,7 @@ pub(crate) struct SeamWeights {
 /// hands this back (`runner::generate_dense_backend_bound`), so the next cold init allocates only
 /// its KV and IO buffers. Valid only on the backend that bound it, which is why the CPU path keeps
 /// the two together in one `crate::seam::CpuResident`.
-pub(crate) struct BoundWeights {
+pub struct BoundWeights {
     pub(super) weights: std::sync::Arc<SeamWeights>,
     pub(super) stable: std::sync::Arc<SessionStable>,
 }

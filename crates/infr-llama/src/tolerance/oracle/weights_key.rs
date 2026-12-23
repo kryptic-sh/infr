@@ -3,6 +3,7 @@ use super::hex;
 use anyhow::{Context, Result};
 use infr_gguf::Gguf;
 use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use std::fs::File;
 use std::path::Path;
 
@@ -15,7 +16,7 @@ pub(super) fn weights_lines(g: &Gguf) -> Result<String> {
         let len = shard.stamp.len;
         let digest =
             hash_file(shard.file, len).with_context(|| format!("read {}", shard.path.display()))?;
-        out.push_str(&format!("shard {i} {len} {}\n", hex(&digest)));
+        let _ = writeln!(out, "shard {i} {len} {}", hex(&digest));
     }
     if let Some(dir) = g.hf_dir() {
         out.push_str(&side_file_lines(dir)?);
@@ -44,13 +45,12 @@ pub(super) fn side_file_lines(dir: &Path) -> Result<String> {
     for name in names {
         let path = dir.join(&name);
         match std::fs::read(&path) {
-            Ok(bytes) => out.push_str(&format!(
-                "side {name} {} {}\n",
-                bytes.len(),
-                hex(&Sha256::digest(&bytes))
-            )),
+            Ok(bytes) => {
+                let digest = hex(&Sha256::digest(&bytes));
+                let _ = writeln!(out, "side {name} {} {digest}", bytes.len());
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                out.push_str(&format!("side {name} absent\n"))
+                let _ = writeln!(out, "side {name} absent");
             }
             Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
         }

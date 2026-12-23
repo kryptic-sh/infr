@@ -180,7 +180,7 @@ impl SpecialStrip {
 /// unknown are special, user-defined are normal added tokens; all encode atomically).
 /// SentencePiece-family models (`llama`, `gemma4`) are built by [`build_spm_tokenizer`].
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn build_tokenizer(g: &Gguf) -> Result<Tokenizer> {
+pub fn build_tokenizer(g: &Gguf) -> Result<Tokenizer> {
     tokenizer_from_metadata(g.metadata())
 }
 
@@ -191,7 +191,7 @@ const SIDECAR_CHECK_SAMPLES: usize = 64;
 /// GGUF and it agrees with the GGUF's vocabulary, else the one embedded in the GGUF. Every
 /// consumer of one model — generation, the chat renderer, the tool-call grammar — loads through
 /// here, so they cannot disagree on the vocabulary.
-pub(crate) fn load_tokenizer(g: &Gguf, sidecar: Option<&std::path::Path>) -> Result<Tokenizer> {
+pub fn load_tokenizer(g: &Gguf, sidecar: Option<&std::path::Path>) -> Result<Tokenizer> {
     let Some(path) = sidecar else {
         return build_tokenizer(g);
     };
@@ -381,7 +381,7 @@ const BPE_PRE_TYPES: &[(&str, PreSplit, bool)] = &[
 
 /// [`build_tokenizer`] over the metadata alone, so a test can describe a vocabulary without
 /// writing a GGUF file.
-pub(crate) fn tokenizer_from_metadata(md: &Metadata) -> Result<Tokenizer> {
+pub fn tokenizer_from_metadata(md: &Metadata) -> Result<Tokenizer> {
     let model = crate::md_str(md, "tokenizer.ggml.model")?.unwrap_or("");
     match model {
         "gpt2" => {}

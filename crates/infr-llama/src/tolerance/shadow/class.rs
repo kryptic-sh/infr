@@ -23,24 +23,24 @@ pub enum ShadowClass {
 
 impl ShadowClass {
     /// Every class, in increasing coarseness order.
-    pub const ALL: [ShadowClass; 6] = [
-        ShadowClass::F32,
-        ShadowClass::F16Operand,
-        ShadowClass::Bf16Operand,
-        ShadowClass::Kv8,
-        ShadowClass::Int8,
-        ShadowClass::Fp8,
+    pub const ALL: [Self; 6] = [
+        Self::F32,
+        Self::F16Operand,
+        Self::Bf16Operand,
+        Self::Kv8,
+        Self::Int8,
+        Self::Fp8,
     ];
 
     /// Stable human-readable name.
     pub const fn name(self) -> &'static str {
         match self {
-            ShadowClass::F32 => "F32",
-            ShadowClass::F16Operand => "F16-operand",
-            ShadowClass::Bf16Operand => "BF16-operand",
-            ShadowClass::Kv8 => "KV8",
-            ShadowClass::Int8 => "Int8",
-            ShadowClass::Fp8 => "FP8",
+            Self::F32 => "F32",
+            Self::F16Operand => "F16-operand",
+            Self::Bf16Operand => "BF16-operand",
+            Self::Kv8 => "KV8",
+            Self::Int8 => "Int8",
+            Self::Fp8 => "FP8",
         }
     }
 
@@ -91,9 +91,9 @@ impl ShadowClass {
     /// measurements.
     pub const fn takes_order_floor(self, kv_quant: bool) -> bool {
         match self {
-            ShadowClass::F32 | ShadowClass::F16Operand | ShadowClass::Bf16Operand => true,
-            ShadowClass::Int8 => !kv_quant,
-            ShadowClass::Kv8 | ShadowClass::Fp8 => false,
+            Self::F32 | Self::F16Operand | Self::Bf16Operand => true,
+            Self::Int8 => !kv_quant,
+            Self::Kv8 | Self::Fp8 => false,
         }
     }
 
@@ -114,14 +114,12 @@ impl ShadowClass {
     /// Combine a phase's coarsest [`MathClass`] with whether its KV cache is quantized.
     pub const fn from_math_and_kv(compute: MathClass, kv_quant: bool) -> Self {
         match (compute, kv_quant) {
-            (MathClass::Fp8, _) => ShadowClass::Fp8,
-            (MathClass::Int8, _) => ShadowClass::Int8,
-            (MathClass::F32 | MathClass::F16Operand | MathClass::Bf16Operand, true) => {
-                ShadowClass::Kv8
-            }
-            (MathClass::Bf16Operand, false) => ShadowClass::Bf16Operand,
-            (MathClass::F16Operand, false) => ShadowClass::F16Operand,
-            (MathClass::F32, false) => ShadowClass::F32,
+            (MathClass::Fp8, _) => Self::Fp8,
+            (MathClass::Int8, _) => Self::Int8,
+            (MathClass::F32 | MathClass::F16Operand | MathClass::Bf16Operand, true) => Self::Kv8,
+            (MathClass::Bf16Operand, false) => Self::Bf16Operand,
+            (MathClass::F16Operand, false) => Self::F16Operand,
+            (MathClass::F32, false) => Self::F32,
         }
     }
 

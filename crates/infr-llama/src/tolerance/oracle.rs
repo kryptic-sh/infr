@@ -259,14 +259,22 @@ impl RefCache {
         };
         match unseal(&data, ENTRY_MAGIC, key) {
             Ok(payload) => {
+                let run = match decode(payload) {
+                    Ok(run) => run,
+                    Err(e) => {
+                        (self.log)(&format!(
+                            "refcache: {} is malformed, treating as miss: {e:#}",
+                            path.display()
+                        ));
+                        return Ok(None);
+                    }
+                };
                 // The entry's modification time is its last use, which the size cap evicts by.
                 // Setting it is a hint for that order only, so a refusal changes nothing else.
                 if let Ok(f) = File::options().write(true).open(&path) {
                     let _ = f.set_modified(SystemTime::now());
                 }
-                decode(payload)
-                    .map(Some)
-                    .with_context(|| format!("decode the reference cache entry {}", path.display()))
+                Ok(Some(run))
             }
             Err(Rejected::Checksum) => {
                 (self.log)(&format!(

@@ -147,6 +147,45 @@ fn a_run_whose_rows_do_not_fit_is_not_decoded() {
     }
 }
 
+/// An entry the decoder refuses is a miss, not an error that ends the gate on every run: it is
+/// logged, keeps its age for the size cap, and the recomputed run replaces it.
+#[test]
+fn an_entry_whose_rows_do_not_fit_is_a_miss() {
+    let root = tmp_root("unfit-entry");
+    let logs = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = logs.clone();
+    let c = RefCache::open_with(&root, FP, Mode::On, Limits::DEFAULT, move |line| {
+        sink.lock().unwrap().push(line.to_string());
+    })
+    .expect("open");
+    let mut unfit = run(1);
+    unfit.logits.pop();
+    c.write(b"unfit", &unfit).unwrap();
+    let path = c.entry_path(b"unfit");
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+    File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+
+    assert!(c.read(b"unfit").unwrap().is_none());
+    assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), old);
+    {
+        let lines = logs.lock().unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("is malformed, treating as miss"),
+            "{lines:?}"
+        );
+        assert!(lines[0].contains("do not fit"), "{lines:?}");
+    }
+
+    c.write(b"unfit", &run(1)).unwrap();
+    assert!(c.read(b"unfit").unwrap().is_some());
+}
+
 #[test]
 fn a_run_round_trips_through_its_encoding() {
     for r in [

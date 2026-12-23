@@ -318,7 +318,7 @@ pub(super) struct LayerW {
 /// Session-stable derivations that are pure in `(backend caps, gguf, config, env)` and therefore
 /// identical on every (warm) call for a given session — computed ONCE at cold init and reused
 /// (via `Arc`) on warm calls and forks instead of re-running the per-layer tensor scans / real
-/// `load_tensor_dequant`s every request. See `runner::session_stable`.
+/// `load_tensor_dequant`s every request. See `runner::session_init::session_stable`.
 pub(crate) struct SessionStable {
     /// Per-layer presence of an explicit V projection (gemma4 full-attention layers omit it).
     pub(super) has_wv: Vec<bool>,
@@ -339,7 +339,7 @@ pub(crate) struct SessionStable {
     /// otherwise.
     pub(super) rope_freqs: Option<Vec<f32>>,
     /// DeepSeek V2+ YaRN per-pair frequency divisors (`qk_rope_dim/2` floats), computed from
-    /// `rope_scaling_factor`/`n_ctx_train`/`rope_theta` — see `runner::session_stable`. On
+    /// `rope_scaling_factor`/`n_ctx_train`/`rope_theta` — see `runner::session_init::session_stable`. On
     /// DeepSeek V4, the divisors of its compressed layers' ropes instead.
     pub(super) yarn_ff: Option<Vec<f32>>,
     /// Combined gate+up FFN upload decision.

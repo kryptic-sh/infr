@@ -526,7 +526,7 @@ fn declare_kv(
     let vd = |n: usize| TensorDesc::new(vec![n], v_fmt);
     // Recurrent layers (qwen35 DeltaNet, LFM short convolution) have no KV cache —
     // `k_cache[l]`/`v_cache[l]` instead declare that layer's state Inputs (see the matching
-    // alloc in `generate_dense_backend_bound`, `Config::recurrent_state_elems`, and the
+    // alloc in `session_init::alloc_kv`, `Config::recurrent_state_elems`, and the
     // `MixerW::DeltaNet` / `MixerW::ShortConv` emits in `layer`).
     let mut k_cache = Vec::new();
     let mut v_cache = Vec::new();

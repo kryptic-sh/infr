@@ -116,17 +116,8 @@ backlog for the name. `rdna4-linux/flash-few-rows`, `rdna4-linux/fa-capture`,
 `xtx-win/s6-pq2_0m-kv-parked`; `rdna3-linux/float-tile-32`. Open outside pull
 requests are under `pr/*`.
 
-**Fully on `main`, deletable** (`git cherry origin/main origin/<branch>` lists
-every commit as already there): `windows-9060xt/heapr-pool`,
-`windows-9060xt/heapr-guard`, `land/heapr-s2s3`, `land/heapr-s4`,
-`intel/qwen35-kq-warp-entries` (landed as `40dafb84`), `intel/backlog-prune`
-(landed as `b69fbd38`..`879506a1`), `intel/mrow-untiled-int8` (landed as
-`4d7aa504`..`d3277cb5`), `park/server-audit-11-12` (landed reworked as
-`1b16c214`).
-
-**Superseded by plan 43 M3, deletable:** `xtx/m3-adapter-split-parked`. Its last
-commit (`a0d55020`, the unfinished `exec` move) landed reworked, so `git cherry`
-will not list it as already there.
+**To delete once its replacement lands** (owner's OK, 2026-12-23):
+`rdna3-linux/float-tile-32`, when `rdna4-linux/float-tile-32` is on `main`.
 
 **The exl3 `gpu-ub32` tail conflict** (`B-EMULATION-S3B-GAPS`) has one
 `exl3-qwen3-gpu-ub32-tail-conflict-*` known-defect entry per f16 coopmat device
@@ -169,22 +160,14 @@ blocks the queue; delete each once answered):
    check kept in that entry.
 2. **When can mxaddict-pc boot into Windows?** For that check, and for its two
    AMD Windows device pages.
-3. **Delete `xtx/m3-adapter-split-parked` on `origin`?** Plan 43 M3 replaced it.
-   Recommended: yes.
-4. **Delete the branches listed below as fully on `main`,** and the ones landed
-   on 2026-12-22: `intel/docs-local-files`, `rdna4-linux/docs-local-files`,
-   `windows-9060xt/docs-local-files`, `rdna4-linux/s4d-timing`,
-   `windows-9060xt/s4d-timing`, `rdna4-linux/m3-adapter-split`,
-   `windows-9060xt/wddm-reserve-fill`, `rdna4-linux/table-toml-local-paths`?
-   Recommended: yes.
-5. **Make `CI verdict` a required status check on `main`?** Recommended: no,
+3. **Make `CI verdict` a required status check on `main`?** Recommended: no,
    since work is pushed to `main` directly and the check runs after the push.
-6. **Bonsai's MTP draft head** (`docs/models/bonsai.md`, "What the fork adds"):
+4. **Bonsai's MTP draft head** (`docs/models/bonsai.md`, "What the fork adds"):
    build it or decline it? Recommended: decline for now; it is speed on top of
    kernels that are not tuned yet.
-7. **`B-PR-AUDIT-2026-11-26` item 10:** edit the released 0.4.0 changelog's MTP
+5. **`B-PR-AUDIT-2026-11-26` item 10:** edit the released 0.4.0 changelog's MTP
    claims?
-8. **The top-word check where the reference itself is undecided.** Gemma-3-1b's
+6. **The top-word check where the reference itself is undecided.** Gemma-3-1b's
    mixed decode on the MX550 misses the emulated reference's top word at five
    rows, by up to 0.976 nats against a 0.25 margin. At four of them the GPU
    picks the plain CPU's word and the emulated run differs; the emulated runs,
@@ -3231,9 +3214,9 @@ does not model it, and plan 38 S2 decides with plan 23 whether it should.
   prefill took an f16 one), and at `45e1b02c` (2026-12-23, RADV) on the RX 9060
   XT (Mesa 26.3.1) for `native_mmv_mrow_*_m4` at m=1, no int8 GEMM there, and on
   a Raphael iGPU (Mesa 26.3.1) for `native_mmv_mrow_*_o4_m4*` at m=1 and
-  `native_gemm_mmq_*` at m=64. It passed there too on an RX 7900 XTX and a
-  Raphael iGPU under Mesa 26.3.2; which kernels it compared on those was not
-  reported. Plan 23 S5e's Q4_K cases also hold `native_mmv_mrow_*`,
+  `native_gemm_mmq_*` at m=64. Under Mesa 26.3.2 it compared the same kernels on
+  another Raphael iGPU, and on an RX 7900 XTX `native_mmv_mrow_*_m4` at m=1, no
+  int8 GEMM there. Plan 23 S5e's Q4_K cases also hold `native_mmv_mrow_*`,
   `native_gemm_i8cm_*`, `native_gemm_mmq_q4k_streamed` and
   `native_gemm_dp4a_q4k` (XTX and Raphael iGPU). Not run: the outlier and
   two-code quantizers' `hres` / `slo` terms in `Quantized::min_sum` (CPU known
@@ -3790,12 +3773,13 @@ prefill, then route them int8 or add the entry.
 
 ### B-FLOAT-TILE-32-PARKED — the float prefill tile's five new formats are written, not finished (2026-12-22)
 
-Branch `rdna3-linux/float-tile-32`, one unreviewed commit on
-`rdna3-linux/width-mechanism` (`99864cb4`); infr-linux-9060xt finishes it. It is
-plan 16's S3: `native_gemm_kq_fma` builds for `Q5_0`, `Q8_0`, `Q4_1`, `Q5_1` and
-`IQ4_NL`, inner widths that are a multiple of 32 for the 32-element formats, and
-one change of summation order for every format: 32-element partials added in
-order instead of one running sum over `k`. `gemm.kq_fma` stays off by default.
+Branch `rdna4-linux/float-tile-32` (`81f8dc06`), to be rebased onto `main`;
+infr-linux-9060xt finishes it. It replaces `rdna3-linux/float-tile-32`, the
+first, unreviewed version. It is plan 16's S3: `native_gemm_kq_fma` builds for
+`Q5_0`, `Q8_0`, `Q4_1`, `Q5_1` and `IQ4_NL`, inner widths that are a multiple of
+32 for the 32-element formats, and one change of summation order for every
+format: 32-element partials added in order instead of one running sum over `k`.
+`gemm.kq_fma` stays off by default.
 
 With the parameter on, gemma-3-1b on the Raphael iGPU (RADV),
 `gpu-float-nocoopmat`:
@@ -3806,11 +3790,14 @@ With the parameter on, gemma-3-1b on the Raphael iGPU (RADV),
 - 32-element partials: 6.8732e-4 and 3.8060e-4, and every emulated verdict
   reached passes. That run was stopped in its last configuration.
 
-**Left:** that gate to the end, then Qwen3-0.6B the same way; the docs, which
-still describe the running sum; the light gate, the review and the full gate; a
-timed A/B of the two orders. On RADV the `q4k_t128` build goes from 128 to 192
-VGPRs and from 3002 to 3065 instructions, which matters most on GCN, where fewer
-waves then fit.
+At `81f8dc06` the gates of gemma-3-1b and Qwen3-0.6B ran on Raphael and the RX
+9060 XT (2026-12-22, RADV): every emulated verdict passes on Raphael, and on the
+RX 9060 XT gemma-3 misses one, `gpu-float-nocoopmat-ub32` prompt 2 prefill,
+kl_max 1.1535e-4 at position 115 over 1.0666e-4 (Raphael 6.56e-5 there). The
+kernel tests pass on both. **Left:** diagnose that miss; the rebase and the full
+gate; a timed A/B of the two orders. On RADV the `q4k_t128` build goes from 128
+to 192 VGPRs and from 3002 to 3065 instructions, which matters most on GCN,
+where fewer waves then fit.
 
 ### B-RDNA3-RADV-SWITCH-BLOCKERS — what the new gate still refuses on the RX 7900 XTX (2026-12-22)
 

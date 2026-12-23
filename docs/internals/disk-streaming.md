@@ -670,10 +670,10 @@ decoded (before the fix the run was refused).
 
 Recorded 2026-11-25, when the streamed spill's window was measured for
 `overflow_streams_weights_beside_a_wholly_spilled_cache`
-(`crates/infr-llama/src/seam/model/vram_limit_tests.rs`): Qwen3-1.7B Q4_K_M, ctx
-40960, RX 7900 XTX: 1800 MiB of room left the arenas short of their floor, 1850
-and 1900 streamed with the whole cache in system RAM, 1950 kept the weights
-resident. The test derives its room from the spill rung's own pricing
+(`crates/infr-llama/src/seam/model/vram_limit_tests/spill.rs`): Qwen3-1.7B
+Q4_K_M, ctx 40960, RX 7900 XTX: 1800 MiB of room left the arenas short of their
+floor, 1850 and 1900 streamed with the whole cache in system RAM, 1950 kept the
+weights resident. The test derives its room from the spill rung's own pricing
 (`spill_resident_room`) and skips, saying so, where no window exists.
 
 **Qwen3-30B-A3B offload on the 16 GB card, measured.** Moved here on 2026-12-15

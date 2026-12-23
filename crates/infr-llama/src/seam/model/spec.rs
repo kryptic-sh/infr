@@ -2,6 +2,8 @@
 //! target + draft driver.
 
 #[cfg(target_os = "macos")]
+use super::reply::ReplyStream;
+#[cfg(target_os = "macos")]
 use super::*;
 
 #[cfg(target_os = "macos")]
@@ -31,7 +33,7 @@ impl SeamModel {
         max_new: usize,
         k: usize,
         req: Option<&crate::sampling::RequestCtx>,
-        mut on_piece: impl FnMut(&str),
+        on_piece: impl FnMut(&str),
     ) -> Result<crate::GenStats> {
         let sampler = crate::sampling::Sampler::from_cfg(&self.ecfg.sampling);
         if sampler.temp > 0.0 {
@@ -104,8 +106,7 @@ impl SeamModel {
                 ..Default::default()
             });
         }
-        let mut acc_buf: Vec<u32> = Vec::new();
-        let mut printed = crate::StreamOffsets::default();
+        let mut reply = ReplyStream::new(&self.tokenizer, on_piece);
         let mut t_next = *first.first().ok_or_else(|| anyhow!("empty first token"))?;
         let mut out: Vec<u32> = Vec::new();
         // Persistent verify feed (= committed ++ this round's candidates). Reused across rounds:
@@ -131,13 +132,7 @@ impl SeamModel {
                 !ignore_eos && (self.cfg.eos_ids.contains(&t_next) || t_next == self.cfg.eos);
             out.push(t_next);
             if !is_eos {
-                stream_token(
-                    &self.tokenizer,
-                    &mut acc_buf,
-                    &mut printed,
-                    t_next,
-                    &mut on_piece,
-                );
+                reply.push(t_next);
             }
             committed.push(t_next);
             if is_eos || out.len() >= max_new || crate::sampling::abort_requested(req) {
@@ -223,13 +218,7 @@ impl SeamModel {
                 let is_eos = !ignore_eos && (self.cfg.eos_ids.contains(&c) || c == self.cfg.eos);
                 out.push(c);
                 if !is_eos {
-                    stream_token(
-                        &self.tokenizer,
-                        &mut acc_buf,
-                        &mut printed,
-                        c,
-                        &mut on_piece,
-                    );
+                    reply.push(c);
                 }
                 committed.push(c);
                 if is_eos || out.len() >= max_new || crate::sampling::abort_requested(req) {
@@ -241,13 +230,7 @@ impl SeamModel {
             // all of `feed`, and the next prefix diff overwrites the stale rows.
             t_next = next_tok;
         }
-        finish_stream(
-            &self.tokenizer,
-            &acc_buf,
-            &mut printed,
-            tail_flush(req),
-            &mut on_piece,
-        );
+        reply.finish(req);
         Ok(crate::GenStats {
             n_prompt,
             prompt_secs,

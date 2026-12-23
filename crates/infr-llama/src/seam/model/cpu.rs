@@ -1,5 +1,6 @@
 //! [`SeamModel`] on the CPU reference backend: the kept resident, generation and bench.
 
+use super::reply::ReplyStream;
 use super::*;
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -289,12 +290,11 @@ impl SeamModel {
         max_new: usize,
         constraint: Option<&mut crate::grammar::Constraint>,
         req: Option<&crate::sampling::RequestCtx>,
-        mut on_piece: impl FnMut(&str),
+        on_piece: impl FnMut(&str),
     ) -> Result<crate::GenStats> {
         let prompt_tokens: Vec<u32> = self.encode(prompt)?;
         // Stream each generated token: incrementally detokenize and emit the new suffix.
-        let mut acc: Vec<u32> = Vec::new();
-        let mut printed = crate::StreamOffsets::default();
+        let mut reply = ReplyStream::new(&self.tokenizer, on_piece);
         let (_generated, stats) = self.with_cpu(|res| {
             crate::seam::generate_dense_cpu_mode(
                 res,
@@ -307,16 +307,10 @@ impl SeamModel {
                 max_new,
                 constraint,
                 req,
-                |id| stream_token(&self.tokenizer, &mut acc, &mut printed, id, &mut on_piece),
+                |id| reply.push(id),
             )
         })?;
-        finish_stream(
-            &self.tokenizer,
-            &acc,
-            &mut printed,
-            tail_flush(req),
-            &mut on_piece,
-        );
+        reply.finish(req);
         Ok(stats)
     }
 
@@ -333,11 +327,10 @@ impl SeamModel {
         prompt: &str,
         max_new: usize,
         req: Option<&crate::sampling::RequestCtx>,
-        mut on_piece: impl FnMut(&str),
+        on_piece: impl FnMut(&str),
     ) -> Result<crate::GenStats> {
         let prompt_tokens: Vec<u32> = self.encode(prompt)?;
-        let mut acc: Vec<u32> = Vec::new();
-        let mut printed = crate::StreamOffsets::default();
+        let mut reply = ReplyStream::new(&self.tokenizer, on_piece);
         // Its own resident, dropped with the call: the oracle is not a serving path, and its
         // backend runs a different mode from the model's kept one.
         let mut res = crate::seam::CpuResident::open(
@@ -357,15 +350,9 @@ impl SeamModel {
             max_new,
             None, // constraint
             req,
-            |id| stream_token(&self.tokenizer, &mut acc, &mut printed, id, &mut on_piece),
+            |id| reply.push(id),
         )?;
-        finish_stream(
-            &self.tokenizer,
-            &acc,
-            &mut printed,
-            tail_flush(req),
-            &mut on_piece,
-        );
+        reply.finish(req);
         Ok(stats)
     }
 

@@ -863,11 +863,11 @@ In build order. Every test below is **proposed, not written**.
     dedicated). Keeping the pooled high-water costs the memory declined below on
     a 2 GiB card (peak 1040.2 MiB against 976.2 MiB), so S4d states the
     trade-off it chose. The `Recycler` shrinks or goes only on that evidence;
-    removing `kernels.vulkan.act_recycle_mb` (`INFR_ACT_RECYCLE_MB`) is then a
+    removing `kernels.vulkan.act_recycle_mib` (`INFR_ACT_RECYCLE_MIB`) is then a
     Breaking entry in `CHANGELOG.md`. heapr itself reads no environment variable
     or config.
 
-    At the default `kernels.vulkan.act_recycle_mb` of 64 MiB, Qwen3.5-0.8B
+    At the default `kernels.vulkan.act_recycle_mib` of 64 MiB, Qwen3.5-0.8B
     Q4_K_M (qwen35) pp2048 at ubatch 512 on the MX550 still opens shared blocks
     every forward: 19 opens over 11 forwards, with an activation peak of 256.9
     MiB and 63 MiB held. The activation peak is well above the budget (it
@@ -881,7 +881,7 @@ In build order. Every test below is **proposed, not written**.
       driver usage rises to 1040.2 MiB, above main's 976.2 MiB (0.28 without the
       cache: 787.8 MiB; the cache at 64 MiB: 787.8 MiB; at 128 and at 256:
       1040.2 MiB), so the cache would cost memory against main on a 2 GiB card.
-    - An adaptive cap of `min(act_recycle_mb, pooled activation high-water)`.
+    - An adaptive cap of `min(act_recycle_mib, pooled activation high-water)`.
       The high-water there is about 257 MiB, so against a 128 MiB ceiling (the
       alternative weighed) the cap would still hold 128 MiB and not lower the
       peak; against the shipped 64 MiB it is just 64 MiB. It only helps where a
@@ -910,7 +910,7 @@ In build order. Every test below is **proposed, not written**.
     `PoolUse::Activations`), while KV, weight and arena buffers stay dedicated
     at any size and every other buffer from `DEDICATED_MIN`. `VkBuffer::drop`
     holds every activation that is not dedicated, so the recycler holds the
-    pooled ones too, within `kernels.vulkan.act_recycle_mb`: one bigger than
+    pooled ones too, within `kernels.vulkan.act_recycle_mib`: one bigger than
     that budget is not held but freed at once (`Recycler::put` hands it back),
     and held ones are evicted oldest first to make room. The S4a counter counts
     a dedicated block as an open, so the opens of the two arms compare.
@@ -1099,8 +1099,8 @@ In build order. Every test below is **proposed, not written**.
       they support no conclusion.
 
     - **Decision:** keep `memory.act_pool_max_mib` at default 32, and keep the
-      recycler on at its 64 MiB default (`kernels.vulkan.act_recycle_mb`,
-      `INFR_ACT_RECYCLE_MB`), on every device with no tuning row (2026-12-22).
+      recycler on at its 64 MiB default (`kernels.vulkan.act_recycle_mib`,
+      `INFR_ACT_RECYCLE_MIB`), on every device with no tuning row (2026-12-22).
       With it off, `pp2048` `d0` prefill is about 2% slower on the RX 9060 XT
       under the AMD Windows driver, the Xe1 and the MX550, and no cell of the RX
       9060 XT under RADV moves by more than 0.4%. The clearest reading against

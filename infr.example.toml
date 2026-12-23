@@ -119,10 +119,10 @@ inline_decode = false
 # overflow = true
 # Diagnostic cap on the KV cache's VRAM, in MiB, to force a spill on a model
 # that fits. Default: unset = no cap.
-# overflow_vram_mb = 512
+# overflow_vram_mib = 512
 # Extra VRAM, in MiB, a spilled cache leaves free beyond what the run is priced
 # to need after it. Default: unset = none.
-# overflow_reserve_mb = 256
+# overflow_reserve_mib = 256
 
 # ── paging (MoE expert cache + dense layer streaming) ────────────────────────
 
@@ -169,7 +169,7 @@ fuse_add = true
 replay = true # false records no decode replay tape
 # MiB of device memory kept allocated for the per-forward activation buffers, so a
 # forward does not open and destroy memory blocks every time; 0 turns it off.
-act_recycle_mb = 64
+act_recycle_mib = 64
 
 # Per-device tuning parameters: `infr tune list` names every one, `infr tune show`
 # says where each value on a device comes from, and `infr tune audit` checks the
@@ -564,7 +564,7 @@ act_recycle_mb = 64
 [kernels.cpu]
 max_spins = 32768 # spin-pool idle ceiling
 spinpool = true
-repack_mb = 4096 # repack-cache budget, MiB
+repack_mib = 4096 # repack-cache budget, MiB
 reference = false # bit-reference kernels (no env twin)
 core_spread = true # pool threads off each other's SMT siblings (Windows; no env twin)
 # Prefill Linear cache blocking; unset = sized from this CPU's caches per thread.

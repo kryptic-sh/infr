@@ -40,7 +40,7 @@ fn the_cpu_repack_cache_is_priced_only_where_it_can_fill() {
         nbytes: 1,
     };
     let ec = EngineConfig::default();
-    let budget = (ec.kernels.cpu.repack_mb as u64) << 20;
+    let budget = (ec.kernels.cpu.repack_mib as u64) << 20;
     let fused = [t("blk.0.ffn_gate_up_exps.weight", DType::Q4K)];
     assert_eq!(cpu_repack_reserve(&ec, &fused, true), budget);
     assert_eq!(cpu_repack_reserve(&ec, &fused, false), 0, "no VNNI path");
@@ -52,7 +52,7 @@ fn the_cpu_repack_cache_is_priced_only_where_it_can_fill() {
     let q6 = [t("blk.0.ffn_gate_up_exps.weight", DType::Q6K)];
     assert_eq!(cpu_repack_reserve(&ec, &q6, true), 0, "not Q4_K");
     let mut small = EngineConfig::default();
-    small.kernels.cpu.repack_mb = 7;
+    small.kernels.cpu.repack_mib = 7;
     assert_eq!(cpu_repack_reserve(&small, &fused, true), 7 << 20);
 }
 

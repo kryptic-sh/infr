@@ -1777,7 +1777,7 @@ The pool (`heapr` over `heapr_vulkan`, since plan 36's S2) sizes each memory
 type's next shared block from `MIN_DEVICE_BLOCK` / `MIN_HOST_BLOCK`, doubling up
 to `MAX_DEVICE_BLOCK` / `MAX_HOST_BLOCK` (`crates/infr-vulkan/src/pool.rs`), the
 schedule gpu-allocator 0.28 had; a block is capped at its heap, and the
-activation cache that keeps the churn away is `kernels.vulkan.act_recycle_mb`
+activation cache that keeps the churn away is `kernels.vulkan.act_recycle_mib`
 (`crates/infr-vulkan/src/recycle.rs`, `docs/config.md`). What is open here (the
 growth that sizes a block past its request near the budget) is plan 36's S4
 (block policy near the budget, and trimming the retained last block). S4c now
@@ -8766,7 +8766,7 @@ percentage — done 2026-11-25"). Left:
   checks the forks it makes at boot (`refuse_unhostable_forks`); a fork
   `SlotPool::pick` makes on demand is not, and a host allocation it cannot get
   fails the fork, which `pick` already degrades to recycling a slot. The check
-  also counts the diagnostic cap (`kv.overflow_vram_mb`) from the first fork,
+  also counts the diagnostic cap (`kv.overflow_vram_mib`) from the first fork,
   where the allocation counts what the first slot placed too.
 - **The fork check over-counts a touched host tier.** After the warmup
   generation part of the weights' host tier is touched and visible to the host
@@ -11711,8 +11711,8 @@ verified:
 - **The repack cache's gain is unmeasured.** It only serves models with a fused
   `ffn_gate_up_exps` (gemma4 26B-A4B, Diffusion-Gemma), none of which is on the
   Windows box. It now lives as long as the model, bounded by
-  `kernels.cpu.repack_mb` (default 4096 MiB) and never evicted, so an idle model
-  holds up to that much; before, it was freed at the end of each request.
+  `kernels.cpu.repack_mib` (default 4096 MiB) and never evicted, so an idle
+  model holds up to that much; before, it was freed at the end of each request.
 - **Memory held while idle.** Everything the resident holds now stays allocated
   between requests: the paged store's arena (`paging.dram`), which is what makes
   it a cache; every weight the loader rewrote into owned memory instead of
@@ -12332,7 +12332,7 @@ f32"):
   detection; `Op::Linear` has no config knob for it, so the op-level test runs
   only the host's own tiers (the kernel test covers the other x86_64 pairings).
   There are no NEON kernels: aarch64 runs the scalar ones, which macOS CI runs
-  through both tests. `kernels.cpu.repack_mb` does not reach `Op::Linear` (its
+  through both tests. `kernels.cpu.repack_mib` does not reach `Op::Linear` (its
   packed GEMM packs each call into scratch; the repack cache serves `Op::MoeFfn`
   only), so it is not a route to force here. `Op::Linear` has no bias; a bias is
   a separate op and was not part of this check.

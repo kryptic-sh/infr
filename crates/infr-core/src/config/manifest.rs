@@ -127,14 +127,14 @@ knobs! {
     "INFR_THINK"      => "sampling.think",      Switch, Error, "1",   migrated;
 
     // ── kv ───────────────────────────────────────────────────────────────────
-    "INFR_KV_TYPE_K"              => "kv.type_k",              Dtype,  Ignored, "q8_0", migrated;
-    "INFR_KV_TYPE_V"              => "kv.type_v",              Dtype,  Ignored, "q8_0", migrated;
-    "INFR_KV_SLOTS"               => "kv.slots",               Int,    Error,   "8",    migrated;
-    "INFR_KV_RING"                => "kv.ring",                Switch, Error,   "1",    migrated;
-    "INFR_KV_INLINE"              => "kv.inline_decode",       Switch, Error,   "1",    migrated;
-    "INFR_KV_OVERFLOW"            => "kv.overflow",            Switch, Error,   "1",    migrated;
-    "INFR_KV_OVERFLOW_VRAM_MB"    => "kv.overflow_vram_mb",    Mib,    Error,   "512",  migrated;
-    "INFR_KV_OVERFLOW_RESERVE_MB" => "kv.overflow_reserve_mb", Mib,    Error,   "128",  migrated;
+    "INFR_KV_TYPE_K"               => "kv.type_k",               Dtype,  Ignored, "q8_0", migrated;
+    "INFR_KV_TYPE_V"               => "kv.type_v",               Dtype,  Ignored, "q8_0", migrated;
+    "INFR_KV_SLOTS"                => "kv.slots",                Int,    Error,   "8",    migrated;
+    "INFR_KV_RING"                 => "kv.ring",                 Switch, Error,   "1",    migrated;
+    "INFR_KV_INLINE"               => "kv.inline_decode",        Switch, Error,   "1",    migrated;
+    "INFR_KV_OVERFLOW"             => "kv.overflow",             Switch, Error,   "1",    migrated;
+    "INFR_KV_OVERFLOW_VRAM_MIB"    => "kv.overflow_vram_mib",    Mib,    Error,   "512",  migrated;
+    "INFR_KV_OVERFLOW_RESERVE_MIB" => "kv.overflow_reserve_mib", Mib,    Error,   "128",  migrated;
 
     // ── paging ───────────────────────────────────────────────────────────────
     "INFR_CACHE"       => "paging.cache",       Size,   Error,   "8g",           migrated;
@@ -170,16 +170,16 @@ knobs! {
     "INFR_ATTN_HD_SPEC" => "kernels.vulkan.attn_hd_spec", Switch, Error, "1", migrated;
 
     // ── kernels.vulkan — DeltaNet + misc ─────────────────────────────────────
-    "INFR_DELTA_STRIDED"  => "kernels.vulkan.delta_strided",       Switch, Error, "1",   migrated;
-    "INFR_PUSH_DESC"      => "kernels.vulkan.push_desc",           Switch, Error, "1",   migrated;
-    "INFR_PIPELINE_CACHE" => "kernels.vulkan.pipeline_cache_disk", Switch, Error, "1",   migrated;
-    "INFR_VRAM_GUARD"     => "kernels.vulkan.vram_guard",          Switch, Error, "1",   migrated;
-    "INFR_MAX_VRAM"       => "kernels.vulkan.max_vram",            Size,   Error, "4g",  migrated;
-    "INFR_ACT_RECYCLE_MB" => "kernels.vulkan.act_recycle_mb",      Mib,    Error, "128", migrated;
-    "INFR_MOE_SM_POOL"    => "kernels.vulkan.moe_sm_pool",         Switch, Error, "1",   migrated;
-    "INFR_SEAM_REPLAY"    => "kernels.vulkan.replay",              Switch, Error, "1",   migrated;
-    "INFR_GPU_POS"        => "kernels.vulkan.gpu_pos",             Switch, Error, "1",   migrated;
-    "INFR_FUSE_ADD"       => "kernels.vulkan.fuse_add",            Switch, Error, "1",   migrated;
+    "INFR_DELTA_STRIDED"   => "kernels.vulkan.delta_strided",       Switch, Error, "1",   migrated;
+    "INFR_PUSH_DESC"       => "kernels.vulkan.push_desc",           Switch, Error, "1",   migrated;
+    "INFR_PIPELINE_CACHE"  => "kernels.vulkan.pipeline_cache_disk", Switch, Error, "1",   migrated;
+    "INFR_VRAM_GUARD"      => "kernels.vulkan.vram_guard",          Switch, Error, "1",   migrated;
+    "INFR_MAX_VRAM"        => "kernels.vulkan.max_vram",            Size,   Error, "4g",  migrated;
+    "INFR_ACT_RECYCLE_MIB" => "kernels.vulkan.act_recycle_mib",     Mib,    Error, "128", migrated;
+    "INFR_MOE_SM_POOL"     => "kernels.vulkan.moe_sm_pool",         Switch, Error, "1",   migrated;
+    "INFR_SEAM_REPLAY"     => "kernels.vulkan.replay",              Switch, Error, "1",   migrated;
+    "INFR_GPU_POS"         => "kernels.vulkan.gpu_pos",             Switch, Error, "1",   migrated;
+    "INFR_FUSE_ADD"        => "kernels.vulkan.fuse_add",            Switch, Error, "1",   migrated;
 
     // ── kernels.vulkan — BDA chunk caps ──────────────────────────────────────
     "INFR_BDA_CHUNK_ELEMS" => "kernels.vulkan.bda_chunk_elems", Int, Error, "1024", migrated;
@@ -216,7 +216,7 @@ knobs! {
     // ── kernels.cpu ──────────────────────────────────────────────────────────
     "INFR_CPU_MAX_SPINS"           => "kernels.cpu.max_spins",           Int,    Error, "4096",   migrated;
     "INFR_CPU_SPINPOOL"            => "kernels.cpu.spinpool",            Switch, Error, "1",      migrated;
-    "INFR_CPU_REPACK_MB"           => "kernels.cpu.repack_mb",           Int,    Error, "1024",   migrated;
+    "INFR_CPU_REPACK_MIB"          => "kernels.cpu.repack_mib",          Int,    Error, "1024",   migrated;
     "INFR_CPU_PREFILL_ROWS"        => "kernels.cpu.prefill_rows",        Int,    Error, "64",     migrated;
     "INFR_CPU_PREFILL_TOKENS"      => "kernels.cpu.prefill_tokens",      Int,    Error, "32",     migrated;
     "INFR_CPU_PREFILL_SPAN_TOKENS" => "kernels.cpu.prefill_span_tokens", Int,    Error, "512",    migrated;
@@ -697,6 +697,10 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
 ///   — DEAD, removed after v0.9.1: The transport variables that named the host path their value
 ///   turned on. Held unread by `config::tests::removed_host_transport_spellings_are_not_read`. Do
 ///   not add them to `Config`.
+/// - `INFR_KV_OVERFLOW_VRAM_MB`, `INFR_KV_OVERFLOW_RESERVE_MB`, `INFR_ACT_RECYCLE_MB`,
+///   `INFR_CPU_REPACK_MB` — DEAD, removed after v0.9.1: The settings that held MiB under an `_mb`
+///   name. Held unread by `config::tests::removed_mb_spellings_are_not_read`. Do not add them to
+///   `Config`.
 pub const NOT_KNOBS: &[&str] = &[
     "INFR_TP",
     "INFR_EP",
@@ -814,4 +818,8 @@ pub const NOT_KNOBS: &[&str] = &[
     "INFR_PIPELINE_HOST",
     "INFR_TP_HOST",
     "INFR_EP_HOST",
+    "INFR_KV_OVERFLOW_VRAM_MB",
+    "INFR_KV_OVERFLOW_RESERVE_MB",
+    "INFR_ACT_RECYCLE_MB",
+    "INFR_CPU_REPACK_MB",
 ];

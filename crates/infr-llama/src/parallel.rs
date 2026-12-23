@@ -622,7 +622,7 @@ fn fork_spill_warning(
     Some(format!(
         "KV overflow: the {n_forks} slots forked off the first (each a {ctx}-token context) placed \
          {host_bufs} buffers, {:.1} MiB, of their KV cache in system RAM because device memory \
-         could not hold them beside the reserve (or `kv.overflow_vram_mb` capped it). \
+         could not hold them beside the reserve (or `kv.overflow_vram_mib` capped it). \
          Decode reads that part over PCIe, which is slower; INFR_KV_OVERFLOW=0 \
          refuses such a start instead, or lower --parallel / --ctx",
         host_bytes as f64 / (1u64 << 20) as f64,
@@ -659,7 +659,7 @@ mod tests {
             "12 buffers",
             "12.0 MiB",
             "beside the reserve",
-            "kv.overflow_vram_mb",
+            "kv.overflow_vram_mib",
             "PCIe",
             "INFR_KV_OVERFLOW=0",
             "--parallel",

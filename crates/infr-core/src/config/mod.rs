@@ -150,12 +150,12 @@ cfg_struct! {
         /// layer sets. The default is on, so only a user who touched the key is told when this
         /// driver cannot honour it.
         overflow_specified: bool = false,
-        /// `INFR_KV_OVERFLOW_VRAM_MB`, in MiB (the byte conversion is the accessor's).
-        overflow_vram_mb: Option<u64> = None,
-        /// `INFR_KV_OVERFLOW_RESERVE_MB`, in MiB: device memory the `overflow` spill leaves free
+        /// `INFR_KV_OVERFLOW_VRAM_MIB`, in MiB (the byte conversion is the accessor's).
+        overflow_vram_mib: Option<u64> = None,
+        /// `INFR_KV_OVERFLOW_RESERVE_MIB`, in MiB: device memory the `overflow` spill leaves free
         /// beyond what the run is priced to need after its cache (`budget::reserve_bytes`).
         /// `None` = no extra.
-        overflow_reserve_mb: Option<u64> = None,
+        overflow_reserve_mib: Option<u64> = None,
     }
 }
 
@@ -347,7 +347,7 @@ cfg_struct! {
         /// nothing. Applied per device, to the figure the guard counts (every heap on a
         /// unified-memory part). For testing memory pressure on a device with room to spare.
         max_vram: Option<SizeSpec> = None,
-        /// `INFR_ACT_RECYCLE_MB`: the most device memory, in MiB, the Vulkan backend keeps
+        /// `INFR_ACT_RECYCLE_MIB`: the most device memory, in MiB, the Vulkan backend keeps
         /// allocated for the per-forward `Activations` buffers it hands out again. A forward
         /// allocates and frees the same transient buffers, and the pool destroys a shared
         /// block the moment its last buffer goes, so without this a forward opens and destroys
@@ -359,7 +359,7 @@ cfg_struct! {
         /// free memory (`VulkanBackend::vram`) count the held bytes as available and drain
         /// nothing. `0` turns the cache off. The default covers the per-forward transient set of
         /// most of the models it was measured on, not every one.
-        act_recycle_mb: u64 = 64,
+        act_recycle_mib: u64 = 64,
         /// `INFR_MOE_SM_POOL`: take the small-batch MoE path's scratch buffers from a pool.
         moe_sm_pool: bool = true,
         /// `INFR_SEAM_REPLAY`: record a decode once and replay it. Read by the Vulkan adapter and
@@ -455,8 +455,8 @@ cfg_struct! {
         max_spins: u32 = 32768,
         /// `INFR_CPU_SPINPOOL`: run jobs on the spin pool; off, they go through rayon.
         spinpool: bool = true,
-        /// `INFR_CPU_REPACK_MB`: repack-cache byte budget, in MiB.
-        repack_mb: usize = 4096,
+        /// `INFR_CPU_REPACK_MIB`: repack-cache byte budget, in MiB.
+        repack_mib: usize = 4096,
         /// `INFR_CPU_PREFILL_ROWS`: weight rows one prefill `Op::Linear` task holds while its
         /// token blocks pass over them (with [`CpuCfg::moe_blocking`], also one `Op::MoeFfn`
         /// expert GEMM task, up to its own rows), rounded down to the route's row group (eight

@@ -139,7 +139,7 @@ pub fn parse_switch(raw: &str) -> Option<bool> {
 /// it to mean "nothing resident", which is NOT the same as "no cap".)
 ///
 /// The multiply SATURATES. The input is a `u64` MiB count straight off a config file or
-/// `INFR_KV_OVERFLOW_VRAM_MB`, and anything above ~17.6 trillion MiB overflows the byte product —
+/// `INFR_KV_OVERFLOW_VRAM_MIB`, and anything above ~17.6 trillion MiB overflows the byte product —
 /// a value a user can type and `parse::<u64>()` happily accepts. Wrapping is the dangerous
 /// direction here, not panicking: in release the product wraps to a SMALL number, so "cap
 /// placement at an absurdly high value" silently becomes "cap at a few bytes", which forces the
@@ -152,8 +152,8 @@ pub fn mib_bytes(mib: Option<u64>) -> Option<u64> {
 
 /// Device memory, in bytes, a `kv.overflow` KV spill leaves free on top of what the run is priced
 /// to need after its cache (the activation reserve, the driver's later allocations): the config
-/// field `kv.overflow_reserve_mb`, in MiB. Unset is `0`: the priced terms are the reserve, and this
-/// is only the user's extra margin over them.
+/// field `kv.overflow_reserve_mib`, in MiB. Unset is `0`: the priced terms are the reserve, and
+/// this is only the user's extra margin over them.
 pub fn reserve_bytes(override_mib: Option<u64>) -> u64 {
     mib_bytes(override_mib).unwrap_or(0)
 }
@@ -454,14 +454,14 @@ mod tests {
         assert_eq!(mib_bytes(Some(0)), Some(0));
         assert_eq!(mib_bytes(Some(512)), Some(512 * 1024 * 1024));
         // Unset ⇒ no cap on either class; set ⇒ the MiB count, byte-converted at the site.
-        assert_eq!(Config::default().kv.overflow_vram_mb, None);
+        assert_eq!(Config::default().kv.overflow_vram_mib, None);
         let layer = crate::config::env::parse(&|k| match k {
-            "INFR_KV_OVERFLOW_VRAM_MB" => Some("  512  ".to_string()),
+            "INFR_KV_OVERFLOW_VRAM_MIB" => Some("  512  ".to_string()),
             _ => None,
         })
         .expect("env layer");
         let cfg = Config::load_from_layers(&[layer]);
-        assert_eq!(mib_bytes(cfg.kv.overflow_vram_mb), Some(512 * 1024 * 1024));
+        assert_eq!(mib_bytes(cfg.kv.overflow_vram_mib), Some(512 * 1024 * 1024));
     }
 
     /// The extra margin is the field in bytes, and nothing when unset; read off the config, so the
@@ -473,19 +473,22 @@ mod tests {
         assert_eq!(reserve_bytes(Some(0)), 0);
         assert_eq!(reserve_bytes(Some(128)), 128 * 1024 * 1024);
         let d = Config::default();
-        assert_eq!(reserve_bytes(d.kv.overflow_reserve_mb), 0);
+        assert_eq!(reserve_bytes(d.kv.overflow_reserve_mib), 0);
         let layer = crate::config::env::parse(&|k| {
-            (k == "INFR_KV_OVERFLOW_RESERVE_MB").then(|| "128".to_string())
+            (k == "INFR_KV_OVERFLOW_RESERVE_MIB").then(|| "128".to_string())
         })
         .expect("env layer");
         let cfg = Config::load_from_layers(&[layer]);
-        assert_eq!(reserve_bytes(cfg.kv.overflow_reserve_mb), 128 * 1024 * 1024);
+        assert_eq!(
+            reserve_bytes(cfg.kv.overflow_reserve_mib),
+            128 * 1024 * 1024
+        );
     }
 
     /// A MiB count large enough to overflow the byte product must SATURATE, not wrap.
     ///
     /// `u64` MiB values this big are typeable and `parse::<u64>()`-able (a fat-fingered
-    /// `INFR_KV_OVERFLOW_VRAM_MB`, a config file with a placeholder), and the wrapped result is
+    /// `INFR_KV_OVERFLOW_VRAM_MIB`, a config file with a placeholder), and the wrapped result is
     /// actively harmful: `2^44` MiB wraps to exactly `0`, i.e. the LOUDEST possible cap turns into
     /// "nothing may stay resident" and the whole class goes to host. In debug the same expression
     /// panics instead. Both are worse than clamping to "effectively no cap".

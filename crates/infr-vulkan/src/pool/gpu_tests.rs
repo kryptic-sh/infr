@@ -14,7 +14,7 @@ const MIB: u64 = 1 << 20;
 /// The tests' configuration with the activation cache (`recycle.rs`) at `mb` MiB.
 fn recycling_config(mb: u64) -> Config {
     let mut cfg = test_config();
-    cfg.kernels.vulkan.act_recycle_mb = mb;
+    cfg.kernels.vulkan.act_recycle_mib = mb;
     cfg
 }
 
@@ -1541,10 +1541,10 @@ fn a_budget_of_zero_frees_a_dropped_buffer() {
     assert_eq!(device_used(&be), used0, "freed, not held");
 }
 
-/// The tests' configuration with the activation cache at `recycle_mb` MiB and
+/// The tests' configuration with the activation cache at `recycle_mib` MiB and
 /// `memory.retain_mib` at `retain_mib`.
-fn retaining_config(recycle_mb: u64, retain_mib: u32) -> Config {
-    let mut cfg = recycling_config(recycle_mb);
+fn retaining_config(recycle_mib: u64, retain_mib: u32) -> Config {
+    let mut cfg = recycling_config(recycle_mib);
     cfg.kernels
         .vulkan
         .tune

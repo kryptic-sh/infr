@@ -155,7 +155,7 @@ pub(crate) struct VulkanShared {
     pub(crate) act_live: AtomicU64,
     pub(crate) act_peak: AtomicU64,
     /// Dropped `Activations` buffers kept allocated for the next forward to take back
-    /// (`recycle.rs`), sized by `kernels.vulkan.act_recycle_mb`. A held buffer is not live
+    /// (`recycle.rs`), sized by `kernels.vulkan.act_recycle_mib`. A held buffer is not live
     /// (`act_live` does not count it) and is still allocated, so `device_used` and the pool's
     /// blocks do. Never locked while the pool's lock is held.
     pub(crate) act_recycler: Mutex<recycle::Recycler<recycle::HeldBuf>>,

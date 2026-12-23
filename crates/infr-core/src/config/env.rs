@@ -212,8 +212,8 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     p.kv.ring = switch(get, "INFR_KV_RING")?;
     p.kv.inline_decode = switch(get, "INFR_KV_INLINE")?;
     p.kv.overflow = switch(get, "INFR_KV_OVERFLOW")?;
-    p.kv.overflow_vram_mb = opt_mib(get, "INFR_KV_OVERFLOW_VRAM_MB")?;
-    p.kv.overflow_reserve_mb = opt_mib(get, "INFR_KV_OVERFLOW_RESERVE_MB")?;
+    p.kv.overflow_vram_mib = opt_mib(get, "INFR_KV_OVERFLOW_VRAM_MIB")?;
+    p.kv.overflow_reserve_mib = opt_mib(get, "INFR_KV_OVERFLOW_RESERVE_MIB")?;
 
     // ── paging ───────────────────────────────────────────────────────────────
     p.paging.cache = opt_size(get, "INFR_CACHE")?;
@@ -266,7 +266,7 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
             })?;
         v.max_vram = Some(Some(limit));
     }
-    v.act_recycle_mb = opt_mib(get, "INFR_ACT_RECYCLE_MB")?.flatten();
+    v.act_recycle_mib = opt_mib(get, "INFR_ACT_RECYCLE_MIB")?.flatten();
     v.moe_sm_pool = switch(get, "INFR_MOE_SM_POOL")?;
     v.replay = switch(get, "INFR_SEAM_REPLAY")?;
     v.gpu_pos = switch(get, "INFR_GPU_POS")?;
@@ -315,7 +315,7 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     // ── kernels.cpu ──────────────────────────────────────────────────────────
     p.kernels.cpu.max_spins = num(get, "INFR_CPU_MAX_SPINS")?;
     p.kernels.cpu.spinpool = switch(get, "INFR_CPU_SPINPOOL")?;
-    p.kernels.cpu.repack_mb = num(get, "INFR_CPU_REPACK_MB")?;
+    p.kernels.cpu.repack_mib = num(get, "INFR_CPU_REPACK_MIB")?;
     p.kernels.cpu.prefill_rows = opt_num(get, "INFR_CPU_PREFILL_ROWS")?;
     p.kernels.cpu.prefill_tokens = opt_num(get, "INFR_CPU_PREFILL_TOKENS")?;
     p.kernels.cpu.prefill_span_tokens = opt_num(get, "INFR_CPU_PREFILL_SPAN_TOKENS")?;

@@ -200,7 +200,7 @@ fn layer_major_carry_bytes(ec: &EngineConfig, cfg: &Config) -> u64 {
     rows * layer_major_row_bytes(cfg)
 }
 
-/// The CPU repack cache's budget (`kernels.cpu.repack_mb`) when this run can fill it, else 0.
+/// The CPU repack cache's budget (`kernels.cpu.repack_mib`) when this run can fill it, else 0.
 ///
 /// The fused Q4_K expert path keeps a pack of every routed expert it multiplies, up to that budget
 /// (`CpuBackend::q4k_pack_for`), on CPUs where `has_path` ([`infr_cpu::q4k_expert_repack_available`])
@@ -216,7 +216,7 @@ pub(super) fn cpu_repack_reserve(
         .iter()
         .any(|t| t.name.ends_with("ffn_gate_up_exps.weight") && t.dtype == DType::Q4K);
     if has_path && fused_q4k {
-        (ec.kernels.cpu.repack_mb as u64) << 20
+        (ec.kernels.cpu.repack_mib as u64) << 20
     } else {
         0
     }

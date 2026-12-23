@@ -12,7 +12,7 @@ use crate::repack::PackedTile;
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 /// Whether this CPU takes the fused Q4_K expert path whose packs fill the repack cache
-/// (`kernels.cpu.repack_mb`): the VNNI GEMM, which needs the AVX-512 VNNI tier (under the
+/// (`kernels.cpu.repack_mib`): the VNNI GEMM, which needs the AVX-512 VNNI tier (under the
 /// `kernels.cpu.max_tier` ceiling the backends built so far set). A model with a fused Q4_K
 /// gate_up bank can then hold up to that budget in packs on top of its weights, which the seam
 /// prices when it sizes a host weight arena.

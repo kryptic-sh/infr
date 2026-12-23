@@ -13,7 +13,7 @@ pub(crate) struct KvSpillReserve {
     pub(crate) layer_major: u64,
     /// The snapshot's `memory.post_kv_reserve_mib` (`DeviceMemory::post_kv_reserve`).
     pub(crate) driver: u64,
-    /// The user's extra margin (`kv.overflow_reserve_mb`, [`infr_core::budget::reserve_bytes`]).
+    /// The user's extra margin (`kv.overflow_reserve_mib`, [`infr_core::budget::reserve_bytes`]).
     pub(crate) margin: u64,
 }
 
@@ -47,7 +47,7 @@ pub(crate) fn kv_spill_reserve_terms(
         activations: dense_act_reserve_at(cfg, ctx, ubatch),
         layer_major,
         driver: post_kv_reserve,
-        margin: infr_core::budget::reserve_bytes(ec.kv.overflow_reserve_mb),
+        margin: infr_core::budget::reserve_bytes(ec.kv.overflow_reserve_mib),
     }
 }
 
@@ -132,7 +132,7 @@ pub(crate) fn kv_spill_split(
     }
 }
 
-/// The diagnostic cap `kv.overflow_vram_mb` puts on a spilled cache's device memory
+/// The diagnostic cap `kv.overflow_vram_mib` puts on a spilled cache's device memory
 /// ([`infr_vulkan::kv_overflow_vram_cap`]), which the allocation applies: every split passes it.
 pub(crate) fn kv_spill_cap(ec: &EngineConfig) -> Option<u64> {
     infr_vulkan::kv_overflow_vram_cap(ec)
@@ -161,7 +161,7 @@ pub(crate) fn refuse_spill_short_of_reserve(
          {room_is} the device reports {:.2} GiB allocatable, and the run needs {:.2} GiB of it \
          after the cache ({:.2} GiB of activations at a {ubatch}-row chunk, {:.2} GiB of \
          layer-major prefill, {:.2} GiB held for the driver's own later allocations, {:.2} GiB of \
-         kv.overflow_reserve_mb), {:.2} GiB more than is left. Free device memory held by other \
+         kv.overflow_reserve_mib), {:.2} GiB more than is left. Free device memory held by other \
          applications, ask for a smaller window (--ctx N / INFR_CTX=N), run on the CPU backend \
          (INFR_DEV=cpu), or use a smaller quant of the model. A quantized cache cannot help: \
          the cache is already wholly in system RAM and this is the room the rest of the run \

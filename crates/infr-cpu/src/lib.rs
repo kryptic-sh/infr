@@ -166,7 +166,7 @@ pub struct CpuBackend {
     /// keyed by the expert weight slice's [`repack::PackKey`] (same identity argument as
     /// `weight_cache`, extended to a slice WITHIN a buffer). ggml pays
     /// its `block_q4_Kx8` repack once at LOAD; this pays it once per (expert, session) instead
-    /// of once per CALL. Byte-budgeted (`kernels.cpu.repack_mb`, default 4096 MiB): over budget,
+    /// of once per CALL. Byte-budgeted (`kernels.cpu.repack_mib`, default 4096 MiB): over budget,
     /// packs are built transient and not inserted. The `usize` is the current cached-bytes total.
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     repack_cache: Mutex<RepackCacheState>,
@@ -471,11 +471,11 @@ impl CpuBackend {
             .unwrap_or(repack::DEFAULT_PACKED_TILE)
     }
 
-    /// The repack cache's byte budget (`kernels.cpu.repack_mb`, MiB → bytes), read by
+    /// The repack cache's byte budget (`kernels.cpu.repack_mib`, MiB → bytes), read by
     /// [`Self::q4k_pack_for`].
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     pub(crate) fn repack_budget_bytes(&self) -> usize {
-        self.cfg.kernels.cpu.repack_mb * 1024 * 1024
+        self.cfg.kernels.cpu.repack_mib * 1024 * 1024
     }
 
     /// Fetch-or-build the [`Q4kPack`] for one weight bank slice (see `repack_cache`'s doc).

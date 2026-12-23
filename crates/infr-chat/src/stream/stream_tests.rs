@@ -292,7 +292,7 @@ fn output_does_not_depend_on_chunking() {
                 Delta::Reasoning(x) => r.push_str(&x),
                 Delta::Content(x) => c.push_str(&x),
                 Delta::ToolCall { name, arguments } => {
-                    write!(t, "{name}{arguments};").expect("String write")
+                    write!(t, "{name}{arguments};").expect("writing to a String cannot fail")
                 }
                 Delta::Logprob(_) => {}
             }

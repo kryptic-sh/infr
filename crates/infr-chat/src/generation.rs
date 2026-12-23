@@ -123,7 +123,7 @@ pub fn rewrite_generation_tags(template: &str) -> Result<Cow<'_, str>, minijinja
                 let out = out.get_or_insert_with(|| String::with_capacity(template.len()));
                 out.push_str(&template[copied..name_at]);
                 let width = name.len();
-                write!(out, "{replacement:<width$}").expect("String write");
+                write!(out, "{replacement:<width$}").expect("writing to a String cannot fail");
                 copied = name_at + name_len;
             }
             _ => pos = start + 1,

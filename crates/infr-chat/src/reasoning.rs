@@ -105,8 +105,7 @@ pub fn split_think(text: &str, thinking: bool) -> (String, String) {
                 content.push_str(rest);
                 rest = "";
             }
-            // Unreachable: `(None, Some(_))` is consumed by the first arm's guard.
-            (None, Some(_)) => unreachable!("guarded above"),
+            (None, Some(_)) => unreachable!("the first arm takes a close with no open before it"),
         }
     }
     (reasoning.trim().to_owned(), content.trim().to_owned())

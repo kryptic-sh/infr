@@ -344,7 +344,10 @@ fn on_template_thread<T: Send>(
 }
 
 fn env_cache() -> MutexGuard<'static, HashMap<String, SharedEnv>> {
-    ENV_CACHE.lock().unwrap()
+    ENV_CACHE.lock().expect(
+        "nothing panics while this lock is held: a compile's panic is caught and comes back as \
+         an error",
+    )
 }
 
 fn invalid(detail: String) -> minijinja::Error {

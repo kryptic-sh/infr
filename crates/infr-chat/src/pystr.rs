@@ -40,7 +40,9 @@ fn write_repr(out: &mut String, value: &Value, level: usize) -> Result<(), Error
         ValueKind::Undefined => out.push_str("Undefined"),
         ValueKind::None => out.push_str("None"),
         ValueKind::Bool => out.push_str(if value.is_true() { "True" } else { "False" }),
-        ValueKind::Number if value.is_integer() => write!(out, "{value}").expect("String write"),
+        ValueKind::Number if value.is_integer() => {
+            write!(out, "{value}").expect("writing to a String cannot fail")
+        }
         ValueKind::Number => out.push_str(&float_repr(f64::try_from(value.clone())?)),
         ValueKind::String => write_str_repr(out, value.as_str().unwrap_or_default()),
         ValueKind::Seq | ValueKind::Map | ValueKind::Iterable
@@ -66,7 +68,7 @@ fn write_repr(out: &mut String, value: &Value, level: usize) -> Result<(), Error
             }
             out.push(if is_map { '}' } else { ']' });
         }
-        _ => write!(out, "{value}").expect("String write"),
+        _ => write!(out, "{value}").expect("writing to a String cannot fail"),
     }
     Ok(())
 }
@@ -101,7 +103,7 @@ fn write_str_repr(out: &mut String, s: &str) {
                 } else {
                     write!(out, "\\U{n:08x}")
                 }
-                .expect("String write");
+                .expect("writing to a String cannot fail");
             }
             c => out.push(c),
         }
@@ -185,17 +187,17 @@ pub fn float_repr(x: f64) -> String {
             out.push_str(".0");
         } else {
             let (int, frac) = digits.split_at(point as usize);
-            write!(out, "{int}.{frac}").expect("String write");
+            write!(out, "{int}.{frac}").expect("writing to a String cannot fail");
         }
     } else {
         let (first, rest) = digits.split_at(1);
         out.push_str(first);
         if !rest.is_empty() {
-            write!(out, ".{rest}").expect("String write");
+            write!(out, ".{rest}").expect("writing to a String cannot fail");
         }
         let exp = point - 1;
         let sign = if exp < 0 { '-' } else { '+' };
-        write!(out, "e{sign}{:02}", exp.abs()).expect("String write");
+        write!(out, "e{sign}{:02}", exp.abs()).expect("writing to a String cannot fail");
     }
     out
 }

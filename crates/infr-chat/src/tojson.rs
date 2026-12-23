@@ -128,7 +128,9 @@ fn write_value(
     match value.kind() {
         ValueKind::None => out.push_str("null"),
         ValueKind::Bool => out.push_str(if value.is_true() { "true" } else { "false" }),
-        ValueKind::Number if value.is_integer() => write!(out, "{value}").expect("String write"),
+        ValueKind::Number if value.is_integer() => {
+            write!(out, "{value}").expect("writing to a String cannot fail")
+        }
         ValueKind::Number => out.push_str(&python_float_repr(f64::try_from(value.clone())?)),
         ValueKind::String => write_string(out, value.as_str().unwrap_or_default(), layout),
         ValueKind::Seq | ValueKind::Iterable | ValueKind::Map => {
@@ -199,7 +201,7 @@ fn write_string(out: &mut String, s: &str, layout: &Layout) {
             out.push(c);
         } else {
             for unit in c.encode_utf16(&mut [0; 2]) {
-                write!(out, "\\u{unit:04x}").expect("String write");
+                write!(out, "\\u{unit:04x}").expect("writing to a String cannot fail");
             }
         }
     }

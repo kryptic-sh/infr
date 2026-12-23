@@ -67,7 +67,7 @@ impl SimdTier {
     /// This architecture's tiers, narrowest first: the tiers a CPU running this build can have,
     /// which every "each tier the host has" loop walks.
     #[cfg(target_arch = "aarch64")]
-    pub const ALL: [SimdTier; 2] = [SimdTier::Scalar, SimdTier::Dotprod];
+    pub const ALL: [Self; 2] = [Self::Scalar, Self::Dotprod];
     /// This architecture's tiers, narrowest first: the tiers a CPU running this build can have,
     /// which every "each tier the host has" loop walks.
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -123,12 +123,12 @@ impl SimdTier {
             #[cfg(target_arch = "x86_64")]
             Self::Avx512Vnni => Self::Avx512.supported() && is_x86_feature_detected!("avx512vnni"),
             #[cfg(not(target_arch = "x86_64"))]
-            SimdTier::Avx2 | SimdTier::Avx512 | SimdTier::Avx512Vnni => false,
+            Self::Avx2 | Self::Avx512 | Self::Avx512Vnni => false,
             // NEON is part of every aarch64 target; `dotprod` is part of macOS's
             // (`aarch64-apple-darwin`: a constant there) and a run-time feature on the others,
             // iOS's and Linux's included.
             #[cfg(target_arch = "aarch64")]
-            SimdTier::Dotprod => {
+            Self::Dotprod => {
                 cfg!(target_feature = "dotprod")
                     || std::arch::is_aarch64_feature_detected!("dotprod")
             }

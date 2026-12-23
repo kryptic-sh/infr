@@ -72,7 +72,7 @@ impl Tier {
                     && is_x86_feature_detected!("avx512bw")
             }
             #[cfg(not(target_arch = "x86_64"))]
-            Tier::Avx2 | Tier::Avx512 => false,
+            Self::Avx2 | Self::Avx512 => false,
         }
     }
 

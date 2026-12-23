@@ -34,9 +34,8 @@ pub(in crate::adapter) fn moe_shared_expert_add(cx: LowerCtx<'_, '_>, op: &Op) -
 
 /// The router's own selection and nothing run on it (the teacher-forced tolerance
 /// comparison): the router dispatch and the `moe_topk` call of the `Op::MoeFfn` arms (`batched`,
-/// `small_m`),
-/// with no hash selection, so the ids are the ones that arm picks from the same operands.
-/// Keep the two in step; `gpu_seam_tolerance_own_routing_is_the_selection_it_runs` fails
+/// `small_m`), with no hash selection, so the ids are the ones those arms pick from the same
+/// operands. Keep them in step; `gpu_seam_tolerance_own_routing_is_the_selection_it_runs` fails
 /// when they select differently.
 pub(in crate::adapter) fn moe_route(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
@@ -157,11 +156,11 @@ struct MoeFfnCx<'a, 'c> {
     hash: bool,
 }
 
-/// MoE FFN (single token): router GEMV → GPU-resident top-k (gating-dependent weighting,
-/// ×scale) → fused multi-slot expert SwiGLU (gate/up share the row, down reads each slot's
-/// act) → weighted accumulate. Mirrors the production GPU-resident decode path
-/// (transformer.rs) and the CPU `Op::MoeFfn` interpreter. Expert banks must use an
-/// id-native quant format.
+/// MoE FFN over any number of rows: router GEMV → GPU-resident top-k (gating-dependent weighting,
+/// ×scale) → expert SwiGLU → weighted accumulate, in the batched (`batched_ffn`) or the small-m
+/// (`small_m_ffn`) arm: batched only above `moe_small_m_threshold` rows, on a device with the int8
+/// dot, with `moe.int8_experts` on, at expert widths the GEMMs' column tile divides. Mirrors the
+/// CPU `Op::MoeFfn` interpreter. Expert banks must use an id-native quant format.
 pub(in crate::adapter) fn moe_ffn(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
     let LowerCtx {
@@ -254,7 +253,7 @@ pub(in crate::adapter) fn moe_ffn(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     );
     // Expert-parallel (multi-GPU EP) band: under EP this rank's bound expert banks
     // (`gate_exps`/`up_exps`/`down_exps`) hold ONLY experts `[ep_lo, ep_lo+n_expert_local)`
-    // of the global `n_expert`. The router GEMV + `moe_topk` below still run over the FULL
+    // of the global `n_expert`. Both arms' router GEMV + `moe_topk` still run over the FULL
     // `n_expert` (the router weight is replicated, so every rank makes the identical global
     // top-k selection); a `moe_ep_band_remap` right after top-k rewrites the selected ids
     // into this rank's LOCAL shard indices (out-of-band → id 0, weight 0) so the expert
@@ -266,9 +265,8 @@ pub(in crate::adapter) fn moe_ffn(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     // Fused gate_up_exps stores BOTH roles per expert ([ne, 2*nff, n_expert]) — the id-native
     // dtype check below reads `up_exps` too, but the call site binds it to the SAME handle as
     // `gate_exps` when fused (never separately read), so the dtype check still holds.
-    // `down_exps` is ALWAYS width-`nff` per expert (unaffected by a fused gate/up) — its own
-    // stride, used by the per-token path below (the batched path never sees `fused_gate_up`,
-    // guarded above, so reusing `stride` there for gate/up/down alike stays correct).
+    // `down_exps` is ALWAYS width-`nff` per expert (unaffected by a fused gate/up), so it has its
+    // own stride: both arms walk gate/up at `stride` and down at `down_stride`.
     let stride = if *fused_gate_up { 2 * nff } else { nff } * ne;
     let down_stride = nff * ne;
     let (gdt, udt, ddt) = (
@@ -285,36 +283,26 @@ pub(in crate::adapter) fn moe_ffn(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         ));
     }
     let rows = graph.desc(*x).numel() / ne;
-    // ── BATCHED MoE FFN (rows > 1: the seam's prefill chunks AND DiffusionGemma's canvas
-    // denoise): GPU-resident expert routing (top-k → bucket count/scan/scatter, all
-    // on-GPU) + a prologue that writes per-expert INDIRECT dispatch args from the counts —
-    // so the whole expert loop records with NO host readback (indirect dispatch sizes the
-    // GEMMs from the on-GPU counts). Gate/up AND down each independently accept
-    // Q4_K/Q5_K/Q6_K/Q8_0/Q5_0/Q5_1/Q2_K/Q3_K (split OR fused gate/up; Q5_0 is what the
-    // shipped diffusiongemma-26B-A4B-it-GGUF's down banks use; Q5_1 is what the shipped
-    // gemma-4-26B-A4B-it-GGUF's down banks use (29/30 layers); Q5_K/Q6_K is what
-    // unsloth-dynamic Qwen3.6-MoE quants mix into most layers' gate/up/down banks;
-    // Q2_K/Q3_K is Llama-4-Scout's shipped gate/up (Q2_K) and down (Q3_K) — every dtype
-    // routes through the SAME dtype-generic `matmul_mmq_experts` dp4a kernel table, so
-    // there's no per-role dtype restriction beyond that shared set — MXFP4/NVFP4 joined it
-    // via the IQ4_NL signed-codebook treatment, IQ2_S/IQ3_S (the UD-IQ3_S expert pair) via
-    // shared-LUT grid staging. The remaining non-mmq formats (IQ1_*/IQ2_XXS/IQ2_XS/IQ3_XXS,
-    // ternary, floats — see `MOE_MMQ_DTYPES`'s DELIBERATE EXCLUSIONS doc) route through the
-    // per-token path below regardless of role.
+    // ── The BATCHED arm (`batched_ffn`: the seam's prefill chunks and DiffusionGemma's canvas
+    // denoise) routes on the GPU and runs the int8 expert GEMMs over per-expert buckets with no
+    // host readback; see it for the pipeline. Its GEMMs take the
+    // `infr_core::tensor::MOE_MMQ_DTYPES` formats, for gate, up and down alike, and it refuses
+    // any other, so the seam batches prefill only for a model whose expert banks are all in that
+    // set.
     //
     // Fused gate_up (diffusion-gemma): native block formats can't be split at an
     // arbitrary row offset without block-alignment gymnastics (Q4_K's superblocks straddle
     // 256-element runs), so instead of two GEMMs at different `w_off`s we run ONE GEMM
     // over the whole [ne, 2*nff] expert slice (`gu_width` below) and split gate/up in the
     // activation kernel — `gelu_mul_fused`/`silu_mul_fused` already implement exactly that
-    // split (gate half first, up half second per row), reused unchanged from the per-token
-    // path. Split gate/up (qwen3moe): unchanged two-GEMM shape.
+    // split (gate half first, up half second per row), reused unchanged from the small-m
+    // arm (`small_m_ffn`). Split gate/up (qwen3moe): unchanged two-GEMM shape.
     //
     // Gated on `rows > moe_small_m_threshold()` (not `rows > 1`): tiny prefill chunks (e.g.
-    // `pp4`) take the small-m fast path below instead — see its doc for why.
+    // `pp4`) take `small_m_ffn` instead; the comment on its fast path says why.
     // ALSO gated on `caps.i8_dot`: the batched path's expert GEMM (`matmul_mmq_experts`, in
     // `batched`) is dp4a int8 ONLY — no coopmat, no scalar sibling. A device lacking packed
-    // integer dot product falls through to the small-m path unconditionally instead (its
+    // integer dot product goes to `small_m_ffn` unconditionally instead (its
     // `linear_native_id_multi` id-indexed GEMVs are plain dequant-in-shader, no dp4a) —
     // correct for any `rows`, just without the batched path's cross-token weight-bank
     // reuse (a real perf cost for large-batch MoE prefill on such hardware). The tuning

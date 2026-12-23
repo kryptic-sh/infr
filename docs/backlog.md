@@ -7231,7 +7231,7 @@ counters `INFR_PAGER_STATS` reports. What follows is what it left open.
     inert there until something forces it on.
 
 - **The dense session mutex spans the disk read.** `stage_dense_linear`
-  (`infr-vulkan/src/adapter/paged_moe.rs`) holds `be_.dense_pager().lock()`
+  (`infr-vulkan/src/adapter/paged_stream.rs`) holds `be_.dense_pager().lock()`
   across `DensePagerSession::stage`, which reaches `HostPager::fill` and blocks
   on I/O. Irrelevant to `bench` (one sequence), but under
   `infr serve --parallel N` every sequence serializes on every other sequence's
@@ -12560,10 +12560,11 @@ Routed-expert (MoE) models:
   selection-score floor would have to be argued per model. Not decided.
 - **A paged MoE model cannot be forced:** `execute_paged_moe` refuses
   `expert_ids`.
-- **`Op::MoeRoute` repeats the router dispatch choice** at four sites in
-  `crates/infr-vulkan/src/adapter/lower/moe.rs` and `adapter/paged_moe.rs`
-  (`moe_route`, the batched and small-m branches of `moe_ffn`,
-  `execute_paged_moe`); one helper would end the drift risk. The one guard,
+- **`Op::MoeRoute` repeats the router dispatch choice** at four sites under
+  `crates/infr-vulkan/src/adapter/`: `moe_route` (`lower/moe.rs`),
+  `route_into_buckets` (`lower/moe/batched.rs`), `small_m_ffn`
+  (`lower/moe/small_m.rs`) and `execute_paged_moe` (`paged_moe.rs`); one helper
+  would end the drift risk. The one guard,
   `gpu_seam_tolerance_own_routing_is_the_selection_it_runs`, covers the small-m
   f32 branch only.
 - **Vulkan reads back the selection, not the scores**
@@ -14489,11 +14490,11 @@ rediscover them
 `quant_q8_pooled` in `crates/infr-vulkan/src/adapter/linear_route/q8.rs`
 allocates the pooled `qa`/`dact`/`sact` buffers and records `quant_q8`; only the
 `exp_int8` `kq_warp` arms use it. The same hand-written block is in the q2_warp
-decode arm and the `mmv_mrow` and plain `mmv` tiers of the fused-residual arm of
-`linear` (`adapter/lower/linear.rs`), and in `quant_linear`: the q2_warp decode
-and verify arms, the `mmv_mrow` tier, the `untiled_int8_chunk` prepass, and the
-two `mmv` tiers at its end. Moving them onto the helper removes the drift risk
-of copies; it is a pure move, to land apart from any behaviour change.
+decode arm and the `mmv_mrow` and plain `mmv` tiers of `fused_add_gemv`
+(`adapter/lower/linear.rs`), and in `quant_linear`: the q2_warp decode and
+verify arms, the `mmv_mrow` tier, the `untiled_int8_chunk` prepass, and the two
+`mmv` tiers at its end. Moving them onto the helper removes the drift risk of
+copies; it is a pure move, to land apart from any behaviour change.
 
 ### B-MMV-HOST-REF-METRIC — `mmv_mw_q2k_q3k_match_host_reference` fails on a cancelling sum (2026-12-23)
 

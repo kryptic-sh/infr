@@ -13,7 +13,7 @@
 // itself is used ONLY to bound-check the flat index against the possibly-2-D dispatch grid's
 // padding workgroups (see main()) — the addressing math still never needs the row count.
 // `rows == 1` (decode) reduces to the original single-token addressing exactly (row is always 0).
-// See `Op::MoeFfn`'s small-m branch in `adapter/lower/moe.rs`.
+// See `small_m_ffn` in `adapter/lower/moe/small_m.rs`.
 // Reduction: subgroupAdd within each wave + one shared combine across the gl_NumSubgroups waves,
 // one barrier total, wave-size-agnostic (no pinned subgroup size) — same pattern as rmsnorm.comp /
 // mul_mat_vec_q.comp; see native_gemv_mrow.comp for why the m=1 native_gemv keeps its tree.

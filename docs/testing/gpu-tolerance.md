@@ -6540,13 +6540,14 @@ float activations, with everything else as shipped, closes that gap.
 in the code:
 
 - **The router's GEMV is never an int8 kernel on Vulkan.** Every site that
-  dispatches it (`moe_route`, and the batched and the small-m branches of
-  `moe_ffn`, in the Vulkan adapter's `adapter/lower/moe/` (`batched.rs`,
-  `small_m.rs`), and `execute_paged_moe` in `adapter/paged_moe.rs`) chooses by
-  the router weight's dtype between `Recorder::linear_native` (the SG, RM and
-  plain dequantizing GEMVs, on f32 activations), `linear_f32` and `linear` (f16
-  weight). None of them goes through `quant_q8` or an int8 tier
-  (`quant_linear`'s), whatever the router's dtype.
+  dispatches it (`moe_route` in the Vulkan adapter's `adapter/lower/moe.rs`, the
+  batched and the small-m branches of `moe_ffn` in `adapter/lower/moe/`
+  (`batched.rs`, `small_m.rs`), and `execute_paged_moe` in
+  `adapter/paged_moe.rs`) chooses by the router weight's dtype between
+  `Recorder::linear_native` (the SG, RM and plain dequantizing GEMVs, on f32
+  activations), `linear_f32` and `linear` (f16 weight). None of them goes
+  through `quant_q8` or an int8 tier (`quant_linear`'s), whatever the router's
+  dtype.
 - **Both models ship the router as F32** (`ffn_gate_inp.weight`: `[2560, 64]` on
   ERNIE, `[2048, 128]` on Qwen3-30B-A3B, read off the files' headers).
   llama.cpp's quantizer leaves that tensor in whatever type it had
@@ -6950,13 +6951,14 @@ measured that way; turn it off with
   read from the weight tile already in shared memory (`dl·q4 − mm` for Q4_K,
   `d·sc·(q6 − 32)` for Q6_K). A thread none of whose rows is marked takes a
   single branch per block.
-- **The lowering** (`Op::MoeFfn`'s resident batched arm, `moe_ffn` in
-  `adapter/lower/moe.rs`): with the parameter on, a stage whose expert GEMMs all
-  have an `ACT_HI` build (gate and up for the gate/up input, down for the down
-  input) quantizes on the HI build and passes `hres` on. Another expert format
-  keeps the shipped quantizer for its stage. The paged expert path
-  (`execute_paged_moe`), the per-row decode and small-batch experts (float GEMVs
-  already) and every dense `Linear` are unchanged.
+- **The lowering** (`Op::MoeFfn`'s resident batched arm, `batched_ffn` and
+  `run_bucketed_experts` in `adapter/lower/moe/batched.rs`): with the parameter
+  on, a stage whose expert GEMMs all have an `ACT_HI` build (gate and up for the
+  gate/up input, down for the down input) quantizes on the HI build and passes
+  `hres` on. Another expert format keeps the shipped quantizer for its stage.
+  The paged expert path (`execute_paged_moe`), the per-row decode and
+  small-batch experts (float GEMVs already) and every dense `Linear` are
+  unchanged.
 
 **Which models and kernels see it.** Only a routed-expert model's batched
 prefill (a chunk taller than `moe.small_m` rows), with Q4_K or Q6_K expert banks

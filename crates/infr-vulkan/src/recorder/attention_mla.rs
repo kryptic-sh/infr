@@ -10,7 +10,7 @@ impl<'a> Recorder<'a> {
     /// math. The KV cache holds ONE row per token (key_length = kv_lora_rank + qk_rope_dim wide).
     ///
     /// The kernel's `sq`/`sv` shared arrays are fixed-size; the caller must have checked the dims
-    /// against `MLA_MAX_KEY_LEN` / `MLA_MAX_KV_LORA_RANK` in `adapter/lower/attention.rs` (the
+    /// against `MLA_MAX_KEY_LEN` / `MLA_MAX_KV_LORA_RANK` in `adapter/lower/attention_mla.rs` (the
     /// `Op::Mla` arm there does) — a wider latent overruns shared memory here with no diagnostic.
     #[allow(clippy::too_many_arguments)]
     pub fn mla(

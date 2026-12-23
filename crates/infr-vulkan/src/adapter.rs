@@ -38,7 +38,9 @@ use exec::*;
 pub(crate) use exec::{decode_replay_ready, execute, execute_chain, MAX_INFLIGHT};
 use linear_route::*;
 #[cfg(test)]
-use lower::attention::{ATTN_KV_MAX_HD, MLA_MAX_KEY_LEN, MLA_MAX_KV_LORA_RANK};
+use lower::attention::ATTN_KV_MAX_HD;
+#[cfg(test)]
+use lower::attention_mla::{MLA_MAX_KEY_LEN, MLA_MAX_KV_LORA_RANK};
 #[cfg(test)]
 use lower::norm_rope::QK_NORM_ROPE_MAX_HD;
 #[cfg(test)]
@@ -815,11 +817,11 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::WriteKv { .. } => lower::attention::write_kv(cx, op),
         Op::Attention { .. } => lower::attention::attention(cx, op),
         Op::HeadGate { .. } => lower::attention::head_gate(cx, op),
-        Op::Mla { .. } => lower::attention::mla(cx, op),
-        Op::LightningIndexer { .. } => lower::attention::lightning_indexer(cx, op),
-        Op::TopkMask { .. } => lower::attention::topk_mask(cx, op),
-        Op::CompressPool { .. } => lower::attention::compress_pool(cx, op),
-        Op::GatherRows { .. } => lower::attention::gather_rows(cx, op),
+        Op::Mla { .. } => lower::attention_mla::mla(cx, op),
+        Op::LightningIndexer { .. } => lower::attention_mla::lightning_indexer(cx, op),
+        Op::TopkMask { .. } => lower::attention_mla::topk_mask(cx, op),
+        Op::CompressPool { .. } => lower::attention_mla::compress_pool(cx, op),
+        Op::GatherRows { .. } => lower::attention_mla::gather_rows(cx, op),
     }
 }
 

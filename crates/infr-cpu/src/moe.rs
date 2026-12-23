@@ -38,9 +38,8 @@ pub(crate) enum ActsKind {
     Raw,
 }
 
-/// Which activation representation an expert bank of this `(dtype, in_f)` uses — the SAME
-/// dispatch order the old `expert_matvec_batch` fast paths had, so every (weights, activations)
-/// pairing lands on the identical kernel.
+/// Which activation representation an expert bank of this `(dtype, in_f)` uses, which picks
+/// the kernels [`expert_gemm_range`] runs on it.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn expert_acts_kind(dt: DType, in_f: usize, int8_ok: bool) -> ActsKind {
     if int8_ok

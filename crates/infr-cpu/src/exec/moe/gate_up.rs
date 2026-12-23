@@ -198,8 +198,7 @@ impl CpuBackend {
         let out_gu = if fused_gate_up { 2 * nffx } else { nffx };
         // 8-aligned o-chunks (`moe::gemm::GEMM_TASK_ROWS`) per bucket — the flat GEMM task
         // list. Dynamic claiming spreads a straggler expert's chunks over every idle
-        // thread, which replaces both the old per-expert fan-out AND its nested
-        // straggler split.
+        // thread.
         let gemm_tasks = |out_f: usize| moe::gemm_tasks(counts, out_f, largest_first);
         let mut gu_all = rc.for_overwrite(gu_off[buckets.len()]);
         let mut up_all: Vec<f32> = if fused_gate_up {

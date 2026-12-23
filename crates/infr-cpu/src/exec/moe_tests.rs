@@ -3,7 +3,7 @@ use infr_core::graph::MoeGating;
 use infr_core::tensor::TensorDesc;
 
 /// A NaN router score must not panic the group-limited (DeepSeek) routing: both of its sorts
-/// compared with `partial_cmp(..).unwrap()`, which panics on the first NaN pair. A NaN router
+/// order by `total_cmp`, where `partial_cmp(..).unwrap()` panics on a NaN pair. A NaN router
 /// score reaches the expert sort; a group score skips NaN members and turns NaN only as
 /// `+inf + -inf`, which the second case builds from the selection bias.
 #[test]

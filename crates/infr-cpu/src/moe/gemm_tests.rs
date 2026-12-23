@@ -185,8 +185,8 @@ fn expert_gemm_range_is_bit_identical_under_every_blocking() {
 }
 
 /// An expert bank's GEMM on `Q8` activations (Q4_K, Q5_K, Q6_K, Q8_0) gives, on every
-/// element, the one-row dense kernel plus the sparse part dotted the way it was before the
-/// fast sparse dot (`vec_dot_hi_reference`), at bucket sizes 1, 2, 5 and 19 (both sides of
+/// element, the one-row dense kernel plus the sparse part by the reference sparse dot
+/// (`vec_dot_hi_reference`), at bucket sizes 1, 2, 5 and 19 (both sides of
 /// the packed thresholds) and an o-range that starts past the first 8-row tile and ends in a
 /// partial one, on rows of every spike pattern (`test_util::spike_patterns`).
 #[test]

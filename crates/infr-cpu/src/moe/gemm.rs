@@ -40,7 +40,7 @@ pub(crate) enum ExpertRoute {
     /// A kernel that decodes again on every call (the AVX-512 Q4_K and VNNI 32-block 8-row tiles,
     /// the per-row Q5_K kernel, the 256-element Q8_0 kernel at AVX-512 and the 32-element one,
     /// the scalar tier, every other architecture) or the f32 dots
-    /// (`Raw`): every token in one call, as before blocking.
+    /// (`Raw`): every token in one call.
     Fixed,
 }
 
@@ -92,8 +92,8 @@ pub(crate) fn expert_route<const CAP: bool>(
 /// How one [`expert_gemm_range`] call blocks its bucket's tokens: a task holds `held_rows` of
 /// its weight rows (a whole number of 8-row groups on the packed routes) and runs them over the
 /// tokens `tokens` at a time, every held row over one block before the next. A bucket of at most
-/// `tokens` tokens runs as before blocking. The dense prefill's span level is not applied: a
-/// bucket holds at most one chunk's tokens.
+/// `tokens` tokens runs unblocked, every token in one call. The dense prefill's span level is not
+/// applied: a bucket holds at most one chunk's tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ExpertBlocking {
     /// Tokens a task runs over its held rows at a time.
@@ -377,8 +377,7 @@ pub(crate) fn with_block_scratch<R>(n: usize, f: impl FnOnce(&mut [f32]) -> R) -
 /// `(o1-o0) * count` floats (`out_t[(o - o0) * count + r]`). `o0` MUST be 8-aligned: the
 /// Q4_K / 32-block 8-row tiles are anchored at `o = 0`, so 8-aligned chunking reproduces the
 /// exact tile boundaries (and therefore bit-identical per-element results) of a whole-bank call,
-/// no matter how a task list splits the range. The kernels and their dispatch mirror the old
-/// `expert_matvec_batch` fast paths 1/2 + fallback one-for-one.
+/// no matter how a task list splits the range.
 ///
 /// A bucket of more than `blk.tokens` tokens on a route that can hold rows ([`ExpertRoute`]) runs
 /// in `blk`'s blocking, and the call returns that route; otherwise every token goes through each
@@ -511,8 +510,8 @@ pub(crate) fn expert_gemm_range<const CAP: bool>(
                 );
             #[cfg(not(target_arch = "x86_64"))]
             let blocked = false;
-            // Both Q8_0 and Q5_0 ride the interleaved 8-row tile (old fast path 2). A blocked
-            // call has written every row already.
+            // Both Q8_0 and Q5_0 ride the interleaved 8-row tile. A blocked call has written
+            // every row already.
             let tiled_end = out_f / 8 * 8;
             let mut o = if blocked { o1 } else { o0 };
             while o + 8 <= o1.min(tiled_end) {
@@ -536,9 +535,9 @@ pub(crate) fn expert_gemm_range<const CAP: bool>(
         }
         ExpertActs::Raw { x: xin, min_corr } => {
             let dots = Dots::resolve::<CAP>();
-            // f32 dots against raw activation rows: identical math to the old fallback (the
-            // weight row is dequantized ONCE, reused across all rows), o-major placement. The
-            // quant arm is `dequant_dot_rows`: the same bits without materializing the row.
+            // f32 dots against raw activation rows, each weight row read ONCE for all of them,
+            // o-major placement. The quant arm is `dequant_dot_rows`: the bits of dotting the
+            // dequantized row, without materializing it.
             let mut accs = Vec::new();
             for o in o0..o1 {
                 let row = &wbytes[o * bpr..o * bpr + bpr];

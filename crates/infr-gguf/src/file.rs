@@ -48,7 +48,15 @@ pub fn map_file(path: &Path) -> Result<(File, FileStamp, Mmap)> {
     // Stamped BEFORE mapping, so any write that lands after it — including one between here
     // and the map — moves the stamp and is caught by whoever checks it later.
     let stamp = FileStamp::of(&file)?;
-    // SAFETY: the file is not modified while this Mmap is live — see `Gguf::open`.
+    // SAFETY: NOT guaranteed. `Mmap::map` requires that the file is not modified while it is
+    // mapped. On Unix no code can hold another process to that. Windows can refuse writers
+    // through the share mode of the open, which this one does not ask for. A write changes
+    // bytes under the `&[u8]`s handed out from the mapping, which is undefined behaviour (in
+    // practice, wrong output). On Unix a truncation can also fault the process with `SIGBUS`
+    // when it touches a lost page; Windows refuses to truncate a file while it is mapped. What
+    // limits it: `infr pull` renames a finished download into place, which leaves a mapping on
+    // the old file, and `watch::WeightWatch` reports a changed length or modification time where
+    // its callers check it. That is best-effort detection, not prevention.
     let mmap = unsafe { Mmap::map(&file) }?;
     // A length that moved between the stamp and the map would leave the stamp describing a
     // file the mapping does not cover, and every later check comparing against the wrong size.

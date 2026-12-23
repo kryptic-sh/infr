@@ -1,16 +1,19 @@
 //! Detects a weight file changing underneath a live mapping.
 //!
 //! [`Gguf::open`](crate::Gguf::open) maps the model and hands out `&[u8]` slices into it for the
-//! mapping's whole life, on an invariant it cannot enforce: nothing may write to or truncate that
-//! file while the mapping lives. An in-place write mutates memory Rust believes is frozen; a
-//! truncation turns a resident page into `SIGBUS` on next touch. Neither is preventable from
-//! inside this process — an advisory lock binds only writers that ask for one, and the realistic
-//! writer (`cp new.gguf live.gguf`, which opens the destination `O_TRUNC`) asks for nothing.
+//! mapping's whole life, on an invariant it does not enforce: nothing may write to or truncate that
+//! file while the mapping lives. An in-place write mutates memory Rust believes is frozen; on Unix
+//! a truncation turns the next touch of a lost page into `SIGBUS`, and Windows refuses it. On Unix
+//! neither is preventable from inside this process — an advisory lock binds only writers that ask
+//! for one, and the realistic writer (`cp new.gguf live.gguf`, which opens the destination
+//! `O_TRUNC`) asks for nothing. Windows can refuse writers through the share mode of the open,
+//! which the mapping's open does not ask for.
 //!
 //! So this does not prevent. It NOTICES, and turns a corrupted mapping from silent wrong output
-//! into a named error. That is the whole claim — see `docs/backlog.md` B30 for what the detection
-//! misses, and `docs/internals/disk-streaming.md` §1.2 and §3.5 for why the preventing options were
-//! each rejected.
+//! into a named error at the next check. Callers choose where to check: reads between two checks,
+//! those of work already running included, go on over the changed bytes. That is the whole claim —
+//! see `docs/backlog.md` B30 for what the detection misses, and `docs/internals/disk-streaming.md`
+//! §1.2 and §3.5 for why the lock and the copy were each rejected.
 //!
 //! **It watches an inode, not a name.** [`WeightWatch::check`] re-`fstat`s a held descriptor
 //! rather than re-`stat`ing the path, and the distinction is the design:

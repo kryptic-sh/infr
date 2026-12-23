@@ -3,6 +3,37 @@
 
 use super::*;
 
+/// What [`Recorder::flash_plan`] settles a flash prefill from.
+struct FlashShape {
+    stage: FlashStage,
+    /// The KV cache's device addresses, where the call may read it by address.
+    kv_addr: Option<(u64, u64)>,
+    /// The query rows, padded to a multiple of 64.
+    mpad: u32,
+    n: usize,
+    kv_len: usize,
+    nh: usize,
+    nkv: usize,
+    hd: usize,
+}
+
+/// How a flash prefill call is tiled, split and built.
+struct FlashPlan {
+    /// The register-tiled warp builds apply.
+    warp: bool,
+    /// The `attn_flash.coopmat2` build applies.
+    cm2: bool,
+    /// The accumulator-O build applies.
+    row_own: bool,
+    /// The GQA fold's tile and split count, where it applies.
+    fold: Option<(u32, u32)>,
+    n_splits: u32,
+    /// The query rows a workgroup takes.
+    bm: u32,
+    /// The workgroups of one split.
+    tile_wg: u32,
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
     /// Non-FA prefill attention: clean coopmat QK → row softmax → coopmat PV (ollama's approach).
@@ -281,79 +312,29 @@ impl<'a> Recorder<'a> {
                 kc.len_bytes(),
             );
         }
-        let base_wg = (mpad / 64) * nh as u32;
-        // `attn_flash.splits`, else the `attn_flash.*` policy.
-        let unfolded_splits = self.be.tuning().flash.count(base_wg, kv_len as u32);
-        // hd=128 → register-blocked partial (always via partial+combine). Other hd → the
-        // 4-subgroup path: single fused kernel for n_splits==1, else the scalar partial.
-        //
-        // The warp partial's shared scratch is bm*972 B (Ss+Ps+Os+mrow/lrow/corr and the masked
-        // V tiles, BN=64/HD=128): bm=64 → 62208 B (needs 64 KB, e.g. RADV); bm=32 → 31104 B (fits
-        // NVIDIA 48 KB / MoltenVK 32 KB). A full tile takes bm=64 when the device's
-        // maxComputeSharedMemorySize allows it, unless `attn_flash.force_bm32` holds it to bm=32;
-        // anything else takes bm=32, with no check that it fits (the `-DSTAGE` bm=32 builds need
-        // 33152 B: docs/backlog.md B-FLASH-STAGE-32K).
-        // `attn_flash.force_bm32` forces the small (31104 B) tile even on a 64 KB device: a tuning
-        // row sets it where the small tile is the faster one (bit-identical output), and a test
-        // pins it so the bm=32 shaders run on any GPU.
-        let force_bm32 = self.be.tuning().flash_force_bm32;
-        // `attn_flash.warp = false` routes to the non-warp partial. Both
-        // warp and non-warp paths have a bm=32 build (at most 31104 B) that fits sub-64 KB
-        // devices, so the knob is honored everywhere — no longer forced back to warp on NVIDIA /
-        // MoltenVK.
-        // Dequant-in-flash (Lever 2) now has a WARP build (attn_flash_warp_deq_*), so `Dequant` also
-        // keeps the fast register-tiled warp path here — it no longer forfeits warp to the ~2x-slower
-        // `attn_flash_partial` (kv-decode-perf-levers). `Stage` (Lever 5, f16) still has builds only
-        // for the split-K `attn_flash_partial`, so it alone forces that path (no fused `attn_flash`).
-        let warp = matches!(stage, FlashStage::Off | FlashStage::Dequant(_))
-            && hd == 128
-            && flash_warp_on(self.be.tuning());
-        let bound_off_warp = warp && matches!(stage, FlashStage::Off) && kv_addr.is_none();
+        let FlashPlan {
+            warp,
+            cm2,
+            row_own,
+            fold,
+            n_splits,
+            bm,
+            tile_wg,
+        } = self.flash_plan(FlashShape {
+            stage,
+            kv_addr,
+            mpad,
+            n,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+        });
         // The dequant builds decode the quantized cache and stage K and V as f16.
         let kv = om::kv_inline(match stage {
             FlashStage::Dequant(dt) => Some(dt),
             _ => None,
         });
-        // `attn_flash.coopmat2`: the bound f16 warp path takes the VK_NV_cooperative_matrix2
-        // build (64 rows a workgroup, clamped K/V loads), ahead of the fold, `sg_rows` and
-        // `row_own`; every other path keeps its build.
-        let cm2 =
-            bound_off_warp && crate::kernels::flash_coopmat2_ok(self.be.caps(), self.be.tuning());
-        // Plan 27 S1: `attn_flash.row_own` takes the accumulator-O build, which has no BDA twin —
-        // an address-read KV cache keeps the shared-O `_bda` build.
-        let row_own = bound_off_warp && !cm2 && self.be.tuning().flash_row_own;
-        // Plan 27 S5: the GQA fold picks its own tile (the build the folded rows fill) and split
-        // count (raised to refill the grid the fold shrank). When it activates it takes precedence
-        // over `attn_flash.sg_rows` and `attn_flash.row_own`; unfolded calls keep their own route.
-        let fold = if bound_off_warp && !cm2 {
-            flash_fold_plan(
-                self.be.tuning(),
-                self.be.max_shared_memory_bytes(),
-                self.be.caps().compute_units,
-                n,
-                nh,
-                nkv,
-                kv_len,
-            )
-        } else {
-            None
-        };
-        let n_splits = fold.map_or(unfolded_splits, |(_, splits)| splits);
-        // Partial tiles (rows < 64, the small-m deep-kv tier) take BM=32 (or BM=16 for row_own at
-        // n <= 16): less padded-row waste and less shared scratch. Full tiles (rows >= 64) keep
-        // the device-based pick — BM=64 wins there when shared fits.
-        let bm = match fold {
-            Some((bm, _)) => bm,
-            None if cm2 => 64,
-            None => flash_bm(self.be.max_shared_memory_bytes(), n, force_bm32, row_own),
-        };
-        // Each workgroup covers `bm` query rows → mpad/bm×nh groups (mpad is 64-aligned → /16, /32
-        // exact). Folded, a workgroup covers bm/g tokens of one KV head: ceil(rows/(bm/g))×nkv
-        // groups, so the padding tokens do not dispatch.
-        let tile_wg = match fold {
-            Some((bm, _)) => (n as u32).div_ceil(bm / (nh / nkv) as u32) * nkv as u32,
-            None => (mpad / bm) * nh as u32,
-        };
         if n_splits == 1 && !warp && matches!(stage, FlashStage::Off) {
             let (fname, fspv): (&'static str, &[u32]) = if bm == 32 {
                 ("attn_flash_bm32", crate::kernels::attn_flash_bm32_spv())
@@ -526,6 +507,97 @@ impl<'a> Recorder<'a> {
             &pc2,
             mpad * nh as u32,
         );
+    }
+
+    /// The tile, split count and build family of an [`Self::attention_prefill_flash`] call.
+    fn flash_plan(&self, shape: FlashShape) -> FlashPlan {
+        let FlashShape {
+            stage,
+            kv_addr,
+            mpad,
+            n,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+        } = shape;
+        let base_wg = (mpad / 64) * nh as u32;
+        // `attn_flash.splits`, else the `attn_flash.*` policy.
+        let unfolded_splits = self.be.tuning().flash.count(base_wg, kv_len as u32);
+        // hd=128 → register-blocked partial (always via partial+combine). Other hd → the
+        // 4-subgroup path: single fused kernel for n_splits==1, else the scalar partial.
+        //
+        // The warp partial's shared scratch is bm*972 B (Ss+Ps+Os+mrow/lrow/corr and the masked
+        // V tiles, BN=64/HD=128): bm=64 → 62208 B (needs 64 KB, e.g. RADV); bm=32 → 31104 B (fits
+        // NVIDIA 48 KB / MoltenVK 32 KB). A full tile takes bm=64 when the device's
+        // maxComputeSharedMemorySize allows it, unless `attn_flash.force_bm32` holds it to bm=32;
+        // anything else takes bm=32, with no check that it fits (the `-DSTAGE` bm=32 builds need
+        // 33152 B: docs/backlog.md B-FLASH-STAGE-32K).
+        // `attn_flash.force_bm32` forces the small (31104 B) tile even on a 64 KB device: a tuning
+        // row sets it where the small tile is the faster one (bit-identical output), and a test
+        // pins it so the bm=32 shaders run on any GPU.
+        let force_bm32 = self.be.tuning().flash_force_bm32;
+        // `attn_flash.warp = false` routes to the non-warp partial. Both
+        // warp and non-warp paths have a bm=32 build (at most 31104 B) that fits sub-64 KB
+        // devices, so the knob is honored everywhere — no longer forced back to warp on NVIDIA /
+        // MoltenVK.
+        // Dequant-in-flash (Lever 2) now has a WARP build (attn_flash_warp_deq_*), so `Dequant` also
+        // keeps the fast register-tiled warp path here — it no longer forfeits warp to the ~2x-slower
+        // `attn_flash_partial` (kv-decode-perf-levers). `Stage` (Lever 5, f16) still has builds only
+        // for the split-K `attn_flash_partial`, so it alone forces that path (no fused `attn_flash`).
+        let warp = matches!(stage, FlashStage::Off | FlashStage::Dequant(_))
+            && hd == 128
+            && flash_warp_on(self.be.tuning());
+        let bound_off_warp = warp && matches!(stage, FlashStage::Off) && kv_addr.is_none();
+        // `attn_flash.coopmat2`: the bound f16 warp path takes the VK_NV_cooperative_matrix2
+        // build (64 rows a workgroup, clamped K/V loads), ahead of the fold, `sg_rows` and
+        // `row_own`; every other path keeps its build.
+        let cm2 =
+            bound_off_warp && crate::kernels::flash_coopmat2_ok(self.be.caps(), self.be.tuning());
+        // Plan 27 S1: `attn_flash.row_own` takes the accumulator-O build, which has no BDA twin —
+        // an address-read KV cache keeps the shared-O `_bda` build.
+        let row_own = bound_off_warp && !cm2 && self.be.tuning().flash_row_own;
+        // Plan 27 S5: the GQA fold picks its own tile (the build the folded rows fill) and split
+        // count (raised to refill the grid the fold shrank). When it activates it takes precedence
+        // over `attn_flash.sg_rows` and `attn_flash.row_own`; unfolded calls keep their own route.
+        let fold = if bound_off_warp && !cm2 {
+            flash_fold_plan(
+                self.be.tuning(),
+                self.be.max_shared_memory_bytes(),
+                self.be.caps().compute_units,
+                n,
+                nh,
+                nkv,
+                kv_len,
+            )
+        } else {
+            None
+        };
+        let n_splits = fold.map_or(unfolded_splits, |(_, splits)| splits);
+        // Partial tiles (rows < 64, the small-m deep-kv tier) take BM=32 (or BM=16 for row_own at
+        // n <= 16): less padded-row waste and less shared scratch. Full tiles (rows >= 64) keep
+        // the device-based pick — BM=64 wins there when shared fits.
+        let bm = match fold {
+            Some((bm, _)) => bm,
+            None if cm2 => 64,
+            None => flash_bm(self.be.max_shared_memory_bytes(), n, force_bm32, row_own),
+        };
+        // Each workgroup covers `bm` query rows → mpad/bm×nh groups (mpad is 64-aligned → /16, /32
+        // exact). Folded, a workgroup covers bm/g tokens of one KV head: ceil(rows/(bm/g))×nkv
+        // groups, so the padding tokens do not dispatch.
+        let tile_wg = match fold {
+            Some((bm, _)) => (n as u32).div_ceil(bm / (nh / nkv) as u32) * nkv as u32,
+            None => (mpad / bm) * nh as u32,
+        };
+        FlashPlan {
+            warp,
+            cm2,
+            row_own,
+            fold,
+            n_splits,
+            bm,
+            tile_wg,
+        }
     }
 
     /// Non-coopmat shared-memory fma flash-attention prefill (`attn_nc_fa.comp`,

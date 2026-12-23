@@ -151,7 +151,7 @@ fn malformed_array_delimiter_does_not_loop() {
 /// Where the delimiter rejection draws its line, asserted rather than described. A valueless
 /// entry costs THAT ENTRY and nothing else — the surrounding call survives with the pairs that
 /// did parse, which is the whole point: a model that fumbles one argument should not lose the
-/// other four. Only a malformation with no entry to drop (a stray delimiter inside an ARRAY)
+/// others. Only a malformation with no entry to drop (a stray delimiter inside an ARRAY)
 /// takes the call down, because there the loop cannot otherwise advance.
 #[test]
 fn a_valueless_entry_costs_only_itself() {
@@ -197,11 +197,9 @@ fn a_valueless_entry_costs_only_itself() {
 
 /// Every container loop must advance its cursor on every path.
 ///
-/// This parser runs on model output, which in `infr serve` is steerable by whoever sent the
-/// request, so a body that leaves the cursor parked is not a parse quirk — it is a hang and an
-/// unbounded allocation reachable from a single HTTP request. That shipped once already
-/// (`{a:[}]}`, where the bareword arm returned at `}` without consuming it), and the object
-/// arm's valueless-entry skip is a second place that has to get this right.
+/// This parser runs on model output, which in `infr serve` a request can steer, and a loop that
+/// leaves the cursor parked never ends. The object arm's valueless-entry skip is one place that
+/// has to get this right.
 ///
 /// Cheap enough to be exhaustive rather than sampled, which is what makes it a regression test
 /// and not a fuzz run: every 6-byte body over the punctuation that drives those loops. There is
@@ -679,7 +677,7 @@ fn a_json_quoted_string_still_decodes_surrogate_pair_escapes() {
 /// (`common/parsers/gemma4.cpp`: delimiter, `until(delimiter)`, delimiter) and
 /// `gemma4_to_json` (`common/chat-peg-parser.cpp`, the `STRING_CONTENT` branch escapes the
 /// content as a literal), so the decoded string is the raw text between the delimiters.
-/// The two cases that put a JSON-quoted string beside a delimited one are the exception: that
+/// The cases that put a JSON-quoted string beside a delimited one are the exception: that
 /// is infr's own leniency (`parse_value`'s quote arm), and llama.cpp, whose `gemma4-value` has
 /// no JSON-quoted string, rejects those calls.
 fn gemma_string_cases() -> Vec<(String, Value)> {
@@ -838,11 +836,9 @@ fn parse_tool_calls_dangling_opener_is_kept() {
 
 // --- depth / scan-bound hardening ------------------------------------
 
-/// Deeply nested arguments must not recurse `parse_value` off the stack. In `infr serve`
-/// the model's output is steerable by the requesting client, so this body is one HTTP
-/// request away; without the ceiling it is a SIGSEGV that takes the whole process down.
-/// The call is dropped rather than reported with truncated arguments; like any block that
-/// does not parse, it stays in `clean`.
+/// Deeply nested arguments must not recurse `parse_value` off the stack: in `infr serve` a request
+/// can steer the model's output. The call is dropped rather than reported with truncated
+/// arguments; like any block that does not parse, it stays in `clean`.
 #[test]
 fn parse_tool_calls_deeply_nested_object_is_rejected() {
     let depth = 50_000;
@@ -890,8 +886,8 @@ fn parse_tool_calls_moderate_nesting_still_parses() {
 }
 
 /// A valueless entry (`{foo}`) followed by a colon somewhere later in the body must not
-/// make the key scan swallow everything up to that far-away colon. Before the bound the
-/// key came out as `foo} note` and the value parse resumed mid-token, producing a call
+/// make the key scan swallow everything up to that far-away colon. Without the bound the
+/// key comes out as `foo} note` and the value parse resumes mid-token, producing a call
 /// that LOOKS well-formed but carries a garbage argument — worse than no parse, because
 /// the caller acts on it.
 #[test]

@@ -84,6 +84,7 @@ impl Trace for Origins {
         self.extend_from_slice(&src[range]);
     }
     fn truncate(&mut self, len: usize) {
+        // `Vec`'s own `truncate`, not this one: a type's own methods win over its traits'.
         Self::truncate(self, len);
     }
     fn synthetic(&mut self, len: usize) {

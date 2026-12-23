@@ -28,18 +28,15 @@ fn build_env_sets_the_fuel_bound() {
     assert_eq!(env.fuel(), Some(CHAT_TEMPLATE_FUEL));
 }
 
-/// A malicious template — one nested loop, 10^10 iterations — must FAIL rather than hang the
-/// process. This is the whole point of the fuel bound: the template ships inside a downloaded
-/// GGUF, and `serve` renders it inside a `spawn_blocking` that holds a `--parallel` slot.
+/// A template that runs far past the budget must fail rather than run on: it comes with the model,
+/// and `serve` renders it while holding a `--parallel` slot.
 ///
-/// The loop is nested deliberately: minijinja caps a single `range()` at 100_000 elements, so
-/// the flat `{% for i in range(100000000) %}` form is rejected by minijinja itself and would
-/// prove nothing about fuel. Two nested 100_000 ranges are individually legal and multiply.
+/// The loop is nested because minijinja caps a single `range()`, so a flat loop would be refused by
+/// that cap and prove nothing about fuel.
 ///
 /// Cost note: this test burns the REAL production budget (there is no smaller-fuel back door,
 /// on purpose — the test must exercise the environment `render_template` actually builds), so
-/// it runs for ~1s in release and ~5s in a debug `cargo test`. That is the price of proving the
-/// bound terminates; without it the same test never returns at all.
+/// it runs for ~1s in release and ~5s in a debug `cargo test`.
 #[test]
 fn runaway_template_runs_out_of_fuel_instead_of_hanging() {
     const RUNAWAY: &str =
@@ -53,8 +50,8 @@ fn runaway_template_runs_out_of_fuel_instead_of_hanging() {
     );
 }
 
-/// …and the bound does not clip legitimate work: an ordinary template renders byte-identically
-/// to what it produced before the limit existed. Pairs with the runaway test — a fuel limit
+/// …and the bound does not clip legitimate work: an ordinary template renders as written.
+/// Pairs with the runaway test — a fuel limit
 /// that rejected real templates would "pass" that one for the wrong reason.
 #[test]
 fn fuel_bound_does_not_clip_a_normal_render() {
@@ -80,7 +77,7 @@ fn render(src: &str) -> Result<String, minijinja::Error> {
 /// expected string here is what llama.cpp's `test-chat-template --no-common` printed for the
 /// same template.
 ///
-/// Three cases cannot fail under any minijinja option today: the two expression-tag cases and
+/// Some cases cannot fail under any minijinja option: the expression-tag cases and
 /// the same-line text case (minijinja never trims at `{{ }}`, and strips only whitespace that
 /// starts a line). They are not evidence for the options; they guard against a hand-written
 /// whitespace preprocessor, or another engine, that trims more than the reference does.
@@ -113,10 +110,8 @@ fn whitespace_around_tags_matches_the_reference() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// `strftime_now` with a specifier outside the accepted set is a template ERROR, not a panic or
-/// an abort (Microsoft's C runtime terminates the process on one it is handed): the
-/// format string comes from the untrusted template, and a panic here aborts `infr run` on the
-/// first prompt and fails every `serve` request for that model.
+/// `strftime_now` with a specifier outside the accepted set is a template ERROR: the format string
+/// comes from the template, and not every C library survives a specifier it does not know.
 #[test]
 fn strftime_now_bad_format_is_an_error_not_a_panic() {
     let err = render("{{ strftime_now('%Q') }}").expect_err("an unknown specifier must fail");
@@ -157,7 +152,7 @@ fn strftime_now_format_length_is_bounded() {
     );
     for src in [
         format!("{{{{ strftime_now('{at_limit}x') }}}}"),
-        // What a hostile template would write; small enough here to finish if unbounded.
+        // Far over the limit, built by the template itself.
         "{{ strftime_now('%c' * 100000) }}".to_string(),
     ] {
         let err = render(&src).expect_err("an over-long format must fail");
@@ -170,9 +165,8 @@ fn strftime_now_format_length_is_bounded() {
     }
 }
 
-/// Every width a template can hand a native helper is bounded: each of these asks for a
-/// `usize::MAX`-wide pad, which used to panic on capacity overflow (and a merely huge one
-/// allocated gigabytes per line, invisible to the fuel bound).
+/// Every width a template can hand a native helper is bounded: the fuel bound does not see the
+/// work of a native call.
 #[test]
 fn template_controlled_widths_are_bounded() {
     let huge = usize::MAX;
@@ -206,8 +200,8 @@ fn template_controlled_widths_are_bounded() {
         w
     );
     assert!(render(&format!("{{{{ '{{:>{}}}'.format(1) }}}}", w + 1)).is_err());
-    // Many fields, each within the bound, whose widths add up to far more: one call would pad
-    // to ~100 GiB. Built in Rust, not with the template's own (unbounded) `*`.
+    // Many fields, each within the bound, whose widths add up to far more. Built in Rust rather
+    // than with the template's own `*`.
     let many = format!("{{0:>{w}}}").repeat(100_000);
     // Checked on its own first, so a regressed bound fails here instead of attempting the pad.
     assert!(
@@ -509,7 +503,7 @@ fn cache_is_keyed_by_source() {
 }
 
 /// `sampling.think` drives the template's `enable_thinking`, read off a `Config` VALUE —
-/// never the environment (R7). The truth table the env layer feeds this with:
+/// never the environment. The truth table the env layer feeds this with:
 ///
 /// | `INFR_THINK` | env layer emits | `sampling.think` | `enable_thinking`  |
 /// | ------------ | --------------- | ---------------- | ------------------ |

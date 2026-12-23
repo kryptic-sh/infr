@@ -623,7 +623,7 @@ fn the_gate_and_reasoning_spans_pick_the_same_think() {
 /// `reasoning_spans` finds in the whole reply. That model holds where the stream and the spans
 /// look at the same text: the stream reads only the first `<think>` of a reply's plain
 /// content as a reasoning opener (a later one is content, outside a held stretch), so replies
-/// with several are left to the opener test above (B-CHAT-SECOND-THINK-IN-HELD-STRETCH).
+/// with several are left to the opener test above.
 #[test]
 fn chat_stream_agrees_with_reasoning_spans_on_generated_replies() {
     let (mut checked, mut with_reasoning) = (0usize, 0usize);

@@ -59,8 +59,7 @@ bound: `tojson(indent=2000)` renders in llama.cpp and is refused by infr
 Python-style printing of a value (`py_str`); the limit is llama.cpp's
 `JINJA_RECURSIVE_LIMIT`, and it also keeps a deep value from overflowing the
 stack. minijinja itself refuses a string repeated past 100,000,000 bytes
-(`MAX_REPEATED_STRING_LEN`), which bounds what one `*` of an untrusted template
-can allocate.
+(`MAX_REPEATED_STRING_LEN`).
 
 **Variables.** infr always passes `tools` (null without tools) and
 `add_generation_prompt`; llama.cpp leaves `tools` out when there are none and
@@ -279,15 +278,14 @@ Recorded 2026-11-21, when `response_format` JSON mode shipped:
   a string.
 - **The schema guard over-refuses by design** (`grammar/shape.rs`,
   `grammar/caps.rs`). It exists because llguidance compiles recursively and a
-  stack overflow aborts the process: a flat `$ref` chain killed the server
-  before it. Refused although some could compile: any `$ref` that is not a plain
-  local pointer; `$id`, `$anchor` and the dynamic/recursive keywords even where
-  inert; a draft-04 `$schema`; a 2019-09+ keyword under a draft-06/07 `$schema`
-  even as an annotation; two `multipleOf` steps that would combine badly but
-  never meet; a `multipleOf` coefficient above `MAX_STEP_COEFFICIENT`, which
-  llguidance compiles slowly or fails on at the first mask. Fractional steps
-  that llguidance's own float conversion mangles (`0.0007`) are its 400, not
-  infr's.
+  stack overflow aborts the process. Refused although some could compile: any
+  `$ref` that is not a plain local pointer; `$id`, `$anchor` and the
+  dynamic/recursive keywords even where inert; a draft-04 `$schema`; a 2019-09+
+  keyword under a draft-06/07 `$schema` even as an annotation; two `multipleOf`
+  steps that would combine badly but never meet; a `multipleOf` coefficient
+  above `MAX_STEP_COEFFICIENT`, which llguidance compiles slowly or fails on at
+  the first mask. Fractional steps that llguidance's own float conversion
+  mangles (`0.0007`) are its 400, not infr's.
 
 ## Streamed tool calls
 

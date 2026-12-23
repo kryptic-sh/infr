@@ -9,8 +9,7 @@
 //! `{% set %}` in its body the same way, before the template is compiled. A `with` is not a macro
 //! body, though: `break` / `continue` inside the tag, and `caller`, `varargs` and `kwargs` read
 //! there, behave as in the enclosing block, where Jinja2 refuses the first two and gives the body
-//! its own values for the rest (`docs/backlog.md`, B187). A template Hugging Face renders is
-//! unaffected.
+//! its own values for the rest. A template Hugging Face renders is unaffected.
 //!
 //! The rewrite finds tags with the default delimiters (infr never configures others): comments
 //! are skipped from `{#` to the first `#}` as Jinja2 does, `{% raw %}` blocks are skipped whole,

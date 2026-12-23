@@ -95,12 +95,10 @@ fn read_hex4(s: &[u8], i: usize) -> Option<u32> {
 
 /// Hard ceiling on `{`/`[` nesting in [`parse_value`].
 ///
-/// This parser runs on model OUTPUT, and in `infr serve` that output is steerable by whoever
-/// sent the request — "reply with `<|tool_call>call:x{a:{a:{a:…`" is enough. Without a ceiling
-/// each `{` costs the attacker one byte and us one stack frame, so a single HTTP request
-/// stack-overflows the server process (SIGSEGV, not a catchable panic — every other in-flight
-/// request dies with it). 64 is far above any real tool schema, whose arguments are one or two
-/// levels of object/array; legitimate calls never reach it.
+/// The parser runs on model output, which a request can steer, and it recurses once per level, so
+/// without a ceiling the output would choose the stack depth. The ceiling is far above any real
+/// tool schema, whose arguments are one or two levels of object/array; legitimate calls never
+/// reach it.
 const MAX_VALUE_DEPTH: usize = 64;
 
 /// Index of the next non-whitespace byte at or after `i` (or `s.len()`). Used both to enter a value
@@ -129,7 +127,7 @@ fn read_delimited(s: &[u8], i: usize) -> Option<(String, usize)> {
 /// quotes and backslashes in it are literal. A JSON-quoted string stays accepted, with its
 /// escapes, for output that quotes the JSON way; llama.cpp has no such leniency.
 ///
-/// Returns `None` in exactly three cases: nesting would exceed [`MAX_VALUE_DEPTH`], the value
+/// Returns `None` only when nesting would exceed [`MAX_VALUE_DEPTH`], the value
 /// position holds a byte that cannot begin one (`,`, `}`, `]`), or a [`STR_DELIM`] string (value
 /// or object key) has no closing delimiter. `None` propagates all the way out, so the caller
 /// drops the WHOLE call rather than acting on a partial one.
@@ -140,10 +138,8 @@ fn read_delimited(s: &[u8], i: usize) -> Option<(String, usize)> {
 ///
 /// The delimiter rejection is not merely strictness, and it is why the degradation could NOT be
 /// "return `Value::Null` in place and stop consuming": both container arms loop until they reach
-/// their closing bracket, so a value that returns WITHOUT advancing `i` leaves the loop on the
-/// same byte forever, pushing values until the process dies. That is reachable from model output
-/// (`{a:[}]}` is enough), so it is a hang and an unbounded allocation, not a parse quirk.
-/// Propagating `None` is the only exit that terminates every loop.
+/// their closing bracket, so a value that returns WITHOUT advancing `i` would leave the loop on the
+/// same byte for good. Propagating `None` is the only exit that terminates every loop.
 ///
 /// A VALUELESS OBJECT ENTRY never reaches here: the object arm looks ahead past the colon and, on
 /// finding a `,` or `}`, drops that one entry and carries on. `{a:,b:1}` is `{"b": 1}`, not a

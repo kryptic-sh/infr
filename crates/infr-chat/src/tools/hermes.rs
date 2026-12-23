@@ -67,8 +67,7 @@ pub(super) fn parse_hermes_tool_calls_traced<O: Trace>(
 ///   is absent; tolerated as a nested object or an embedded JSON string, normalised to an object);
 /// - the XML-parameter format Qwen3.5/3.6-class templates mandate (llama.cpp's "qwen3-coder"
 ///   handler): `<function=NAME><parameter=KEY>VALUE</parameter>…</function>` — the model follows
-///   its template, so a JSON-only parser silently DROPPED these calls (empty serve replies with
-///   `finish_reason:"stop"`, found via hrdr against Qwen3.6-27B).
+///   its template, so reading only JSON bodies would lose these calls.
 fn parse_hermes_body(body: &str, tools: &ToolSchemas) -> Option<ToolCall> {
     if let Ok(v) = serde_json::from_str::<Value>(body) {
         let name = v

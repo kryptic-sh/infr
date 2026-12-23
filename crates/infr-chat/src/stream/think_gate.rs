@@ -48,7 +48,7 @@ enum Block {
 
 /// Finds the reasoning opener of a reply as it streams, forward only, so the work over a whole
 /// reply stays linear. A `<think>` inside a tool-call block that closes is argument text and is
-/// skipped. A block that never closes is judged as an unclosed one always was, on the final flush:
+/// skipped. A block that never closes gates nothing once the reply ends, on the final flush:
 /// its first `<think>` opens the reasoning (a call cut off by `max_tokens` could not fire anyway).
 /// While a block is still open the answer is `None`: waiting loses nothing, because the stream
 /// already holds everything from a tool opener on.

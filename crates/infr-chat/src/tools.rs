@@ -45,17 +45,16 @@ fn ensure_object(val: Value) -> Value {
 }
 
 /// Dialect-aware tool-call extraction — THE entry point consumers should use. Supported models
-/// emit three tool-call dialects, per their GGUF chat templates:
+/// emit these tool-call dialects, per their GGUF chat templates:
 /// - Hermes/Qwen3 JSON and the Qwen3.5/3.6 XML-parameter body, both inside `<tool_call>` tags
 ///   ([`parse_hermes_tool_calls`]);
 /// - the gemma-4 / E2B / DiffusionGemma pipe-marker form `<|tool_call>call:NAME{..}<tool_call|>`
-///   ([`parse_tool_calls`]) — serve previously never tried this one, silently dropping those
-///   models' calls;
+///   ([`parse_tool_calls`]);
 /// - Llama-3.x's bare-JSON form: the template instructs `{"name": .., "parameters": {..}}` as
 ///   the WHOLE response, no markers at all.
 ///
-/// The two marked dialects are both parsed, the pipe form from what the Hermes pass left, so a
-/// reply mixing them fires every call (Hermes calls first) instead of showing the second dialect's
+/// The marked dialects are all parsed, the pipe form from what the Hermes pass left, so a
+/// reply mixing them fires every call (Hermes calls first) instead of showing the other dialect's
 /// markup. The bare-JSON form is tried only when neither found a call, and only counts when the
 /// entire (trimmed) body is a single such object, so ordinary prose mentioning JSON is never
 /// misparsed, and the object must name one of the declared `tools`: a JSON answer such as
@@ -77,9 +76,9 @@ pub fn parse_any_tool_calls_traced<O: Trace>(
     if !calls.is_empty() {
         return (clean, calls);
     }
-    // The bare-JSON arm returns an EMPTY `clean` while the two arms above preserve the
+    // The bare-JSON arm returns an EMPTY `clean` while the arms above preserve the
     // surrounding prose through their own `clean`. That asymmetry is deliberate, not an
-    // oversight: the other two dialects delimit the call with markers, so text outside the
+    // oversight: the other dialects delimit the call with markers, so text outside the
     // markers is genuine assistant prose that must survive. Llama-3.x has no markers — its
     // template instructs the model to make the WHOLE response the JSON object, and
     // `parse_bare_json_call` only matches when the entire trimmed body is that object. So

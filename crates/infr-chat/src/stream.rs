@@ -56,7 +56,7 @@ pub struct ChatStream {
     // The request's declared tools, or `None` when tool calls are not parsed at all.
     tools: Option<crate::ToolSchemas>,
     // Per-marker cursors so `emit` doesn't re-`find` from offset 0 over the whole buffer on every
-    // pushed piece (that was O(n²) across a response). Each caches the first hit once found and
+    // pushed piece (which would be O(n²) across a response). Each caches the first hit once found and
     // otherwise resumes scanning from the previously-scanned tail.
     /// Thinking is on for the request ([`ChatStream::new`]).
     thinking: bool,
@@ -524,9 +524,9 @@ fn settle_held(
             }
             Span::Text(off, t) => (base + off, t),
         };
-        // Dialect-aware: hermes JSON + qwen3.5/3.6 XML + gemma pipe-marker + llama3 bare JSON
-        // (hermes-only here silently dropped every non-qwen3 model's calls over serve). The
-        // parse records where kept bytes came from only when there are entries to place.
+        // Each model replies in its own dialect, so the parser tries every one: hermes JSON,
+        // qwen3.5/3.6 XML, gemma pipe-marker and llama3 bare JSON. It records where kept bytes
+        // came from only when there are entries to place.
         let (clean, calls) = if out.logprobs.is_empty() {
             let (clean, calls) = crate::tools::parse_any_tool_calls_traced::<()>(text, tools);
             (

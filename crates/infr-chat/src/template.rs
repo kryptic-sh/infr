@@ -26,37 +26,22 @@ static ENV_CACHE: LazyLock<Mutex<HashMap<String, SharedEnv>>> =
 /// Instruction budget for ONE render ([`minijinja::Environment::set_fuel`], per-render, not
 /// per-process).
 ///
-/// The chat template is UNTRUSTED INPUT: it arrives as `tokenizer.chat_template` inside a GGUF
-/// somebody published, and infr executes it on every prompt. Unbounded, a template that loops —
-/// `{% for i in range(100000) %}{% for j in range(100000) %}x{% endfor %}{% endfor %}` is 10^10
-/// instructions — pins a core forever on the FIRST prompt. Under `infr serve` that render happens
-/// in a `spawn_blocking` while the request still holds its `--parallel` slot permit, so the hang
-/// also costs a generation slot that never comes back. (minijinja's own 100_000-element cap on
-/// `range()` does not help: nested loops multiply, and macro recursion sidesteps it entirely.)
+/// The chat template is untrusted input: it arrives as `tokenizer.chat_template` inside a GGUF
+/// somebody published, and infr executes it on every prompt. Without a bound a template that loops
+/// would keep its core, and under `infr serve` the `--parallel` slot its request holds. minijinja's
+/// cap on `range()` does not bound the work of a render.
 ///
-/// 100M is picked from measured consumption of the real templates this repo renders — Llama-3.x
-/// (`tojson(indent=4)`, list slicing), Qwen3/Qwen3.6 tool-calling, and gemma-4's, the worst of the
-/// bunch because it runs a backward pre-scan over prior messages FOR each message and so costs
-/// ~3.5·n² for n messages:
-///
-/// | render                                    | fuel used  | margin  |
-/// | ----------------------------------------- | ---------- | ------- |
-/// | 2 messages, no tools (any template)       |    150-420 | ~250000x |
-/// | 2 messages, 16 tools (gemma-4, worst)     |     10_071 |   ~9900x |
-/// | 100 turns, 16 tools (gemma-4, worst)      |    181_440 |    ~550x |
-/// | 1000 turns, 32 tools (gemma-4, worst)     | 14_336_388 |      ~7x |
-/// | 4001 messages, 64 tools (gemma-4, worst)  | 56_672_684 |    ~1.8x |
-///
-/// The bottom row is a 276 KB prompt — past any context window infr serves — and it still renders.
-/// The ceiling is also self-limiting in wall-clock terms: minijinja runs ~90M instructions/sec in
-/// release, so a render that actually exhausts 100M fuel has already burned a full CPU-second
-/// building a PROMPT, which is itself the pathology, not the work.
+/// The limit is far above what real templates spend, a long conversation with many tools
+/// included, even in the costliest ones: gemma-4's runs a backward pre-scan over the earlier
+/// messages for each message, so its cost grows with the square of their number. It is
+/// self-limiting in wall-clock terms too: a render that does exhaust it has already spent on the
+/// order of a CPU-second building a PROMPT, which is itself the pathology, not the work.
 ///
 /// Symptom when the limit IS hit: `tmpl.render` returns `minijinja::Error` with
 /// `ErrorKind::OutOfFuel` ("ran out of fuel"), which [`render_core`] wraps as
 /// [`TemplateError::Render`] — so `serve` answers with the template error message and `infr run`
-/// stops with its no-usable-template error, exactly as for any other malformed template (there is
-/// no fallback prompt format). Nothing hangs and no slot leaks.
+/// stops with it, exactly as for any other malformed template (there is no fallback prompt
+/// format). Nothing hangs and no slot leaks.
 pub const CHAT_TEMPLATE_FUEL: u64 = 100_000_000;
 
 /// Largest pad width or count a template may hand a native helper whose argument is parsed
@@ -65,12 +50,10 @@ pub const CHAT_TEMPLATE_FUEL: u64 = 100_000_000;
 /// [`FORMAT_NUMBER_MAX`].
 ///
 /// [`CHAT_TEMPLATE_FUEL`] counts template INSTRUCTIONS; the work inside one native call is free to
-/// it. These helpers build `" ".repeat(width)` (per line, for the indenting ones) from a number the
-/// untrusted template chose, so `indent=18446744073709551615` panics on capacity overflow and a
-/// merely large one allocates gigabytes in one instruction. Real templates use single digits
-/// (`tojson(indent=4)`, `"{:>2}"`); this leaves orders of magnitude of headroom above that.
-/// `|batch(n)` and `|slice(n)` size a vector by their count up front, and `slice` loops it
-/// natively, so the same bound covers them.
+/// it. These helpers build or size something from a number the template chose, so without a bound
+/// one instruction could panic on capacity overflow or allocate without limit. Real templates use
+/// single digits (`tojson(indent=4)`, `"{:>2}"`); this leaves orders of magnitude of headroom above
+/// that.
 pub const TEMPLATE_WIDTH_MAX: usize = 1024;
 
 /// Largest SUM of the numbers a `str.format` / `|format` format string may contain anywhere in its
@@ -79,18 +62,13 @@ pub const TEMPLATE_WIDTH_MAX: usize = 1024;
 /// What this bounds: the padding ONE `format` call can produce, in total. Every width and precision
 /// the formatter pads or rounds to is one of the string's digit runs, and every field is rendered,
 /// so the call pads at most this much however many fields it has (times the fill character's
-/// UTF-8 length). Bounding only the largest run would let `'{0:>1048576}'` repeated a hundred
-/// thousand times pad to ~100 GiB in one native call.
-///
-/// What this does NOT bound: memory exhaustion by the template's own operators — `"x" * n`, list
-/// repetition, and a string doubled by repeated `~`. minijinja evaluates those natively with no
-/// size check and exposes no hook (operator override, value-size or memory limit) to add one.
+/// UTF-8 length). That is why the sum is bounded, not the largest run.
 ///
 /// Separate from [`TEMPLATE_WIDTH_MAX`] because this check is an over-approximation: it reads every
 /// digit run in the string, the literal text between fields included, since the spec grammar is
-/// not ours to re-implement. Held to the exact-helper limit it refused ordinary text — a year, a
-/// token count — and a refused template makes the model unusable. It sits around a megabyte: that
-/// much padding is harmless, and no legitimate format string's numbers add up to more.
+/// not ours to re-implement. The exact-helper limit would refuse ordinary text — a year, a token
+/// count — and a refused template makes the model unusable. This much padding is harmless, and no
+/// legitimate format string's numbers add up to more.
 pub const FORMAT_NUMBER_MAX: usize = 1 << 20;
 
 /// Largest precision a conversion of a format string may ask of an argument other than a string,
@@ -172,8 +150,7 @@ fn build_env(template: &str) -> Result<minijinja::Environment<'static>, minijinj
     // The format string is the template's, so it is untrusted: `strftime_local` accepts only the
     // conversions every supported C library implements and reports anything else, which is
     // surfaced here as a template error. Its length is bounded like the widths below: each
-    // conversion in it is a C library call and the template's `*` can build a format of any size
-    // in one instruction, which the fuel bound does not see.
+    // conversion in it is a C library call, which the fuel bound does not see.
     env.add_function(
         "strftime_now",
         |fmt: String| -> Result<String, minijinja::Error> {
@@ -358,7 +335,7 @@ fn invalid(detail: String) -> minijinja::Error {
 ///
 /// ONE lock acquisition covers both the lookup and the insert. Split across two (get, drop, build,
 /// re-lock, insert) the miss path is a race: under `serve --parallel N` the first N requests for a
-/// freshly loaded model arrive together, all miss, all parse the (16 KB, for gemma-4) template, and
+/// freshly loaded model arrive together, all miss, all parse the template, and
 /// the last insert overwrites the rest — N-1 parses thrown away, and N distinct `Arc`s briefly
 /// handed out for what is documented to be a shared compiled environment.
 ///
@@ -453,12 +430,12 @@ impl TemplateError {
 /// here so every caller (single-turn, multi-turn, CPU + GPU backends) shares it. A missing template
 /// and one that fails to render are [`TemplateError`]s (there is no fallback prompt format).
 ///
-/// `cfg` supplies the two knobs this renderer reads — `sampling.think` (`INFR_THINK`) and
+/// `cfg` supplies the knobs this renderer reads — `sampling.think` (`INFR_THINK`) and
 /// `debug.chat` (`INFR_DEBUG_CHAT`). It is a BORROWED parameter rather than a field on a renderer
 /// struct because `infr-chat` deliberately owns no state at all (no model, no backend, no cache
 /// beyond the compiled-template memo): every entry point here is a pure function of its inputs, and
 /// the config is one of those inputs. Callers that DO own a renderer — `SeamModel`,
-/// `infr_llama::chat::OaiRenderer` — hold the `Arc<Config>` and hand out a borrow (R6).
+/// `infr_llama::chat::OaiRenderer` — hold the `Arc<Config>` and hand out a borrow.
 pub fn render_chat_jinja(
     gguf: &Gguf,
     tokenizer: &Tokenizer,
@@ -597,9 +574,9 @@ fn render_core(
         .metadata()
         .str("tokenizer.chat_template")
         .ok_or(TemplateError::NoTemplate)?;
-    // BOS: use the metadata id if present, else fall back to the tokenizer's own BOS token — never
-    // a hardcoded id (the old `2` default is EOS for Llama-family GGUFs, so a missing-metadata
-    // model would inject the EOS string at the prompt head).
+    // BOS: the token the metadata's id names, else an empty string. No id is guessed: the one a
+    // tokenizer family uses for BOS is another's EOS (2 in Llama-family GGUFs), which would open
+    // the prompt with the end-of-sequence string.
     let bos = gguf
         .metadata()
         .get("tokenizer.ggml.bos_token_id")

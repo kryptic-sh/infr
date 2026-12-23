@@ -1,5 +1,6 @@
 //! The ops that compute their output from their inputs by arithmetic: the gated activations,
-//! adds, scales, multiplies, the Hadamard transform and the softcap.
+//! adds, scales, multiplies, the Hadamard transform, the softcap, attention's temperature and its
+//! per-head gate.
 
 use super::*;
 
@@ -280,6 +281,75 @@ impl CpuBackend {
             math::tanh_slice(oc);
             for o in oc.iter_mut() {
                 *o *= cap;
+            }
+        });
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
+
+    // Position-dependent attention temperature — see the `Op::AttnTemp` doc.
+    // `llm_graph_input_attn_temp::set_input` takes the logarithm in f64 and rounds the
+    // factor to f32 once; the logarithm here is the correctly rounded f32 one (the
+    // platform's is off limits, `infr_core::math`), and the rest is f64 like there.
+    pub(super) fn op_attn_temp(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx { vals, rc, .. } = cx;
+        let Op::AttnTemp {
+            x,
+            dst,
+            rows,
+            n,
+            pos,
+            floor_scale,
+            scale,
+            offset,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::AttnTemp` here")
+        };
+        op_tap::record(op_tap::TappedOp::AttnTemp { rows, pos });
+        if floor_scale == 0 {
+            return Err(infr_core::error::Error::backend(
+                "cpu backend: Op::AttnTemp with floor_scale 0".to_string(),
+            ));
+        }
+        let (rows, n) = (rows as usize, n as usize);
+        let xs = &vals[x.0 as usize];
+        let mut out = rc.zeroed(rows * n);
+        self.pool().for_chunks_mut(&mut out, n, 1, &|r, orow| {
+            let p = u64::from(pos) + r as u64 + u64::from(offset);
+            let k = (p / u64::from(floor_scale)) as f32;
+            let t = (f64::from(math::ln(k + 1.0)) * f64::from(scale) + 1.0) as f32;
+            for (c, o) in orow.iter_mut().enumerate() {
+                *o = xs[r * n + c] * t;
+            }
+        });
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
+
+    // LFM3 attention output gate: one sigmoid per (row, head), broadcast over the
+    // head's `head_dim` lanes — see the `Op::HeadGate` doc.
+    pub(super) fn op_head_gate(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx { vals, rc, .. } = cx;
+        let Op::HeadGate {
+            x,
+            gate,
+            dst,
+            rows,
+            n_head,
+            head_dim,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::HeadGate` here")
+        };
+        let (nh, hd) = (n_head as usize, head_dim as usize);
+        let xs = &vals[x.0 as usize];
+        let gv = &vals[gate.0 as usize]; // [rows, n_head] raw logits
+        let mut out = rc.zeroed(rows as usize * nh * hd);
+        self.pool().for_chunks_mut(&mut out, hd, 16, &|rh, orow| {
+            let g = math::sigmoid(gv[rh]);
+            for (i, o) in orow.iter_mut().enumerate() {
+                *o = xs[rh * hd + i] * g;
             }
         });
         rc.set(vals, dst.0 as usize, out);

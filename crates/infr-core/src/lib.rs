@@ -33,6 +33,8 @@ pub mod precision;
 /// one report, one on/off predicate (`prof.per_op()` ANDed with the warmup-suppression flag).
 pub mod prof;
 pub mod progress;
+/// The bounded top-k sampling core the samplers share.
+pub mod sampling;
 pub mod shutdown;
 pub mod simd;
 pub mod tensor;

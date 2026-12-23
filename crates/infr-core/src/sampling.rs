@@ -1,0 +1,80 @@
+//! The bounded top-k sampling arithmetic every sampler shares: the host sampler and the CPU
+//! backend's `Op::Sample` call it, and the Vulkan sampler's test uses it as its host reference.
+//! Each keeps its own other paths (greedy, full-vocabulary, `min_p`) around it.
+
+use crate::math;
+
+/// The `k` largest of `logits` under a temperature softmax, cut to the top-p (nucleus) prefix.
+/// Returns `(idx, probs)`, parallel and descending by logit, ties by ascending index, with `probs`
+/// normalized over the `k` selected (so it sums to the nucleus mass, at most about 1).
+///
+/// `k` must be in `1..=logits.len()`; the whole vocabulary is sorted when it equals the length.
+/// `temp` is used as given, so a caller that can receive a non-positive one clamps it first.
+///
+/// # Panics
+/// If `k` is not in `1..=logits.len()`, so also if `logits` is empty.
+pub fn top_k_support(logits: &[f32], k: usize, temp: f32, top_p: f32) -> (Vec<usize>, Vec<f32>) {
+    assert!(
+        (1..=logits.len()).contains(&k),
+        "top_k_support: k {k} is not in 1..={}",
+        logits.len()
+    );
+    // `total_cmp`, not `partial_cmp` with an `Equal` fallback: that is not a total order once a
+    // NaN is present, and `select_nth_unstable_by` / `sort_unstable_by` panic on one. On NaN-free
+    // logits the two agree on every pair but `-0.0` / `+0.0`, which `total_cmp` orders. A NaN
+    // logit does not panic but ranks first, so the probabilities come out NaN. Ties go to the
+    // lower index: both sorts are unstable, so without it two equal logits could come back in
+    // either order, and which one a given `u` picks would depend on the standard library's sort
+    // rather than on the input.
+    let cmp = |a: &usize, b: &usize| logits[*b].total_cmp(&logits[*a]).then_with(|| a.cmp(b));
+    let mut idx: Vec<usize> = (0..logits.len()).collect();
+    if k < logits.len() {
+        idx.select_nth_unstable_by(k - 1, cmp); // top-k at the front (unordered)
+        idx.truncate(k);
+    }
+    idx.sort_unstable_by(cmp); // descending by logit
+    let maxl = logits[idx[0]];
+    let mut probs: Vec<f32> = idx.iter().map(|&i| (logits[i] - maxl) / temp).collect();
+    math::exp_slice(&mut probs);
+    let sum: f32 = probs.iter().sum();
+    for p in probs.iter_mut() {
+        *p /= sum;
+    }
+    // nucleus: smallest prefix whose cumulative prob reaches top_p
+    let mut cum = 0.0;
+    let mut cutoff = probs.len();
+    for (j, &p) in probs.iter().enumerate() {
+        cum += p;
+        if cum >= top_p {
+            cutoff = j + 1;
+            break;
+        }
+    }
+    idx.truncate(cutoff);
+    probs.truncate(cutoff);
+    (idx, probs)
+}
+
+/// The CDF walk over a support's `probs` with the uniform draw `u` in `[0, 1)`, scaled by their
+/// total so they are never renormalized. Returns `(position, r)`: the first position whose
+/// cumulative mass reaches `r = u * total` (the last one if rounding leaves none), and `r`
+/// itself, for a caller whose support is not sorted and treats `r == 0` separately.
+///
+/// # Panics
+/// If `probs` is empty.
+pub fn draw(probs: &[f32], u: f32) -> (usize, f32) {
+    let total: f32 = probs.iter().sum();
+    let r = u * total;
+    let mut acc = 0.0;
+    for (j, &p) in probs.iter().enumerate() {
+        acc += p;
+        if r <= acc {
+            return (j, r);
+        }
+    }
+    (probs.len() - 1, r)
+}
+
+#[cfg(test)]
+#[path = "sampling_tests.rs"]
+mod tests;

@@ -1451,61 +1451,21 @@ pub(crate) fn hyper_sinkhorn(m: &mut [f32], hc: usize, eps: f32, n_iter: u32) {
     }
 }
 
-/// Device-side stochastic sampling reference (see `Op::Sample`) — IDENTICAL order of operations to
-/// the host `sample_logits` (top-k select desc, softmax(temp), nucleus, CDF walk) with the uniform
-/// draw `uu` factored out. `top_k == 0` is the "disable top-k" sentinel → NO truncation (`k == len`);
-/// any `top_k >= 1` truncates to `min(top_k, len)`. Returns the sampled token index.
+/// Device-side stochastic sampling reference (see `Op::Sample`): the bounded top-k core the host
+/// `sample_logits` calls too ([`infr_core::sampling`]), with the uniform draw `uu` factored out.
+/// `top_k == 0` is the "disable top-k" sentinel → NO truncation (`k == len`); any `top_k >= 1`
+/// truncates to `min(top_k, len)`. Returns the sampled token index.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn sample_token(logits: &[f32], uu: f32, top_k: usize, temp: f32, top_p: f32) -> u32 {
-    // top_k == 0 disables truncation; otherwise cap at the vocab length. Guarding here keeps the
-    // `select_nth_unstable_by(k - 1)` below from underflowing when top_k == 0 (k would be 0).
+    // top_k == 0 disables truncation; otherwise cap at the vocab length, so the core never gets
+    // `k == 0`.
     let k = if top_k == 0 {
         logits.len()
     } else {
         top_k.min(logits.len())
     };
-    // `total_cmp`, not `partial_cmp` with an `Equal` fallback: that is not a total order once a
-    // NaN is present, and `select_nth_unstable_by` / `sort_unstable_by` panic on one. On NaN-free
-    // logits the two agree on every pair but `-0.0` / `+0.0`, which `total_cmp` orders. A NaN
-    // logit no longer panics but ranks first, so the probabilities come out NaN as before.
-    // Ties go to the lower index: both sorts are unstable, so without it two equal logits could
-    // come back in either order, and which one a given `u` picks would depend on the standard
-    // library's sort rather than on the input.
-    let cmp = |a: &usize, b: &usize| logits[*b].total_cmp(&logits[*a]).then_with(|| a.cmp(b));
-    let mut idx: Vec<usize> = (0..logits.len()).collect();
-    if k < logits.len() {
-        idx.select_nth_unstable_by(k - 1, cmp);
-        idx.truncate(k);
-    }
-    idx.sort_unstable_by(cmp);
-    let maxl = logits[idx[0]];
-    let mut probs: Vec<f32> = idx.iter().map(|&i| (logits[i] - maxl) / temp).collect();
-    math::exp_slice(&mut probs);
-    let sum: f32 = probs.iter().sum();
-    for p in probs.iter_mut() {
-        *p /= sum;
-    }
-    let mut cum = 0.0;
-    let mut cutoff = probs.len();
-    for (j, &p) in probs.iter().enumerate() {
-        cum += p;
-        if cum >= top_p {
-            cutoff = j + 1;
-            break;
-        }
-    }
-    let total: f32 = probs[..cutoff].iter().sum();
-    let r = uu * total;
-    let mut tok = idx[cutoff - 1] as u32;
-    let mut acc = 0.0;
-    for j in 0..cutoff {
-        acc += probs[j];
-        if r <= acc {
-            tok = idx[j] as u32;
-            break;
-        }
-    }
-    tok
+    let (idx, probs) = infr_core::sampling::top_k_support(logits, k, temp, top_p);
+    idx[infr_core::sampling::draw(&probs, uu).0] as u32
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

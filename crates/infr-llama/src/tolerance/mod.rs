@@ -14,6 +14,7 @@
 //! evaluation that holds a model to them: what the GPU tolerance tests and `infr tune check` run.
 //! [`oracle`] keeps the CPU reference those tests score against in an on-disk cache.
 
+mod check;
 mod emulated_runs;
 pub mod gate;
 pub mod greedy;

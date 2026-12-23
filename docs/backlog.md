@@ -3224,13 +3224,14 @@ are in `docs/testing/gpu-tolerance.md`, "The RX 7900 XTX's negative-times-zero
 product on the AMD Windows driver".
 
 Plan 23 S5d2 later fitted the same unit's accumulate bit for bit on RADV (Mesa
-26.3.1) (`coopmat_rdna3_step` in `crates/infr-core/src/emulate/order.rs`): a
-negative addend enters one quantum toward −∞ of the pair's alignment exponent,
-so the zero-weight case is one instance of it, emulated per kernel
-(`Order::CoopmatRdna3`). See `docs/testing/gpu-tolerance.md`, "The RDNA3
-cooperative-matrix accumulate". Whether the two drivers share the rule is
-untested. Open: the whole-model emulation (`CpuBackend::reference_emulating`)
-does not model it, and plan 38 S2 decides with plan 23 whether it should.
+26.3.1) (`coopmat_rdna3_step` in
+`crates/infr-core/src/emulate/order/coopmat.rs`): a negative addend enters one
+quantum toward −∞ of the pair's alignment exponent, so the zero-weight case is
+one instance of it, emulated per kernel (`Order::CoopmatRdna3`). See
+`docs/testing/gpu-tolerance.md`, "The RDNA3 cooperative-matrix accumulate".
+Whether the two drivers share the rule is untested. Open: the whole-model
+emulation (`CpuBackend::reference_emulating`) does not model it, and plan 38 S2
+decides with plan 23 whether it should.
 
 ### B-EMULATION-S3B-GAPS — what plan 23 S3b's emulated reference leaves (2026-12-06)
 

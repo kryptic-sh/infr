@@ -1,0 +1,349 @@
+//! Strided copies and gated activations, the SwiGLU clamps included.
+
+use super::*;
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn copystrided_parity() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+    // convout[rows, cc=q|k|v] → split q (first key_dim) with per-row stride cc.
+    let (rows, key_dim, nv_vd) = (3usize, 8usize, 6usize);
+    let cc = 2 * key_dim + nv_vd;
+    let mut g = Graph::new();
+    let src = g.input(f32d(rows * cc));
+    let dq = g.output(f32d(rows * key_dim));
+    g.push(Op::CopyStrided {
+        src,
+        src_off: key_dim as u32, // k slice
+        src_stride: cc as u32,
+        dst: dq,
+        dst_off: 0,
+        dst_stride: key_dim as u32,
+        rows: rows as u32,
+        n: key_dim as u32,
+    });
+    let input = gen(rows * cc, 1);
+    let c = run(&cpu, &g, &[(src, &input)], &[], dq, rows * key_dim);
+    let v = run(&vk, &g, &[(src, &input)], &[], dq, rows * key_dim);
+    println!(
+        "CopyStrided max_err={:e}\n cpu={:?}\n vk ={:?}",
+        maxerr(&c, &v),
+        c,
+        v
+    );
+    assert!(maxerr(&c, &v) < 1e-5, "CopyStrided diverges");
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn gated_sigmoid_parity() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+    let (rows, nff) = (2usize, 16usize);
+    let mut g = Graph::new();
+    let gate = g.input(f32d(rows * nff));
+    let up = g.input(f32d(rows * nff));
+    let dst = g.output(f32d(rows * nff));
+    g.push(Op::GatedAct {
+        gate,
+        up,
+        dst,
+        rows: rows as u32,
+        nff: nff as u32,
+        act: Activation::Sigmoid,
+        up_off: 0,
+        up_stride: 0,
+        gate_stride: 0,
+        gate_block_width: 0,
+        swiglu_clamp: None,
+    });
+    let gi = gen(rows * nff, 2);
+    let ui = gen(rows * nff, 3);
+    let c = run(&cpu, &g, &[(gate, &gi), (up, &ui)], &[], dst, rows * nff);
+    let v = run(&vk, &g, &[(gate, &gi), (up, &ui)], &[], dst, rows * nff);
+    println!("GatedAct(sigmoid) max_err={:e}", maxerr(&c, &v));
+    assert!(maxerr(&c, &v) < 1e-3, "GatedAct sigmoid diverges");
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn gated_gelu_offset_parity() {
+    // gemma4 E2B's per-layer input mix: `gelu(gate) * up[up_off..]` — the only GatedAct with a
+    // nonzero up_off (the layer's slice of the per-layer input vector).
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+    let (rows, nff, up_off) = (1usize, 16usize, 32usize);
+    let mut g = Graph::new();
+    let gate = g.input(f32d(rows * nff));
+    let up = g.input(f32d(up_off + rows * nff + 8));
+    let dst = g.output(f32d(rows * nff));
+    g.push(Op::GatedAct {
+        gate,
+        up,
+        dst,
+        rows: rows as u32,
+        nff: nff as u32,
+        act: Activation::Gelu,
+        up_off: up_off as u32,
+        up_stride: 0,
+        gate_stride: 0,
+        gate_block_width: 0,
+        swiglu_clamp: None,
+    });
+    let gi = gen(rows * nff, 2);
+    let ui = gen(up_off + rows * nff + 8, 3);
+    let c = run(&cpu, &g, &[(gate, &gi), (up, &ui)], &[], dst, rows * nff);
+    let v = run(&vk, &g, &[(gate, &gi), (up, &ui)], &[], dst, rows * nff);
+    println!("GatedAct(gelu,up_off) max_err={:e}", maxerr(&c, &v));
+    assert!(maxerr(&c, &v) < 1e-3, "GatedAct gelu+offset diverges");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// DeepSeek V4: per-layer SwiGLU clamping + hash-routed MoE
+// (`docs/models/deepseek-v4.md` § "Hash routing and the SwiGLU clamp").
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+/// The gate values the clamp cases run on. Chosen so the pre-SiLU and post-SiLU orders genuinely
+/// disagree: values ABOVE the limit (where clamping the gate changes what SiLU sees) and values
+/// BELOW ZERO, which is where SiLU's non-monotone lobe makes the two orders diverge most —
+/// `silu(-4) = -0.072`, so clamping after SiLU at limit 0.5 leaves it untouched while clamping
+/// before does nothing there either, but at limit `-0.05` (exercised by `limit` sweeps below) the
+/// orders separate. The `up` values straddle ±limit so the symmetric bound bites on both signs.
+const CLAMP_GATES: [f32; 12] = [
+    -6.0, -4.0, -2.5, -1.5, -0.75, -0.25, 0.1, 0.6, 1.2, 2.0, 4.0, 9.0,
+];
+const CLAMP_UPS: [f32; 12] = [
+    3.0, -3.0, 0.4, -0.4, 1.1, -1.1, 0.9, -0.9, 5.0, -5.0, 0.05, -0.05,
+];
+
+/// `Op::GatedAct` and `Op::GatedActFused` with DeepSeek V4's per-layer SwiGLU clamp, on the CPU
+/// reference and (when a GPU is present) on Vulkan, against `swiglu_clamp_ref`.
+///
+/// Four things this pins, each shown red before green by injecting the deviation into the CPU arm
+/// (`infr-cpu`'s `gated_act_fn`) — see the commit message for the pasted failures:
+/// 1. the gate clamp is PRE-activation, not post;
+/// 2. the gate clamp is ONE-SIDED (upper bound only);
+/// 3. the `up` clamp is SYMMETRIC;
+/// 4. `infr_core::graph::swiglu_clamp(limit)` disables at `limit <= 1e-6`, and the disabled path
+///    is BIT-identical to a graph built with no clamp at all.
+#[test]
+fn swiglu_clamp_gated_act_parity() {
+    let cpu = infr_cpu::CpuBackend::new();
+    let rows = 4usize;
+    let nff = CLAMP_GATES.len();
+    // One row per (gate, up) rotation so every gate meets several `up` signs/magnitudes.
+    let gi: Vec<f32> = (0..rows * nff)
+        .map(|i| CLAMP_GATES[i % nff])
+        .collect::<Vec<_>>();
+    let ui: Vec<f32> = (0..rows * nff)
+        .map(|i| CLAMP_UPS[(i + i / nff) % nff])
+        .collect();
+    let gu: Vec<f32> = (0..rows)
+        .flat_map(|r| {
+            gi[r * nff..(r + 1) * nff]
+                .iter()
+                .chain(&ui[r * nff..(r + 1) * nff])
+                .copied()
+                .collect::<Vec<f32>>()
+        })
+        .collect();
+
+    for limit in [0.5f32, 1.0, 3.0] {
+        let clamp = infr_core::graph::swiglu_clamp(limit);
+        assert_eq!(clamp, Some(limit), "limit {limit} must clamp");
+        let want: Vec<f64> = (0..rows * nff)
+            .map(|i| swiglu_clamp_ref(gi[i] as f64, ui[i] as f64, Some(limit as f64)))
+            .collect();
+
+        // Split gate/up form.
+        let mut g = Graph::new();
+        let gate = g.input(f32d(rows * nff));
+        let up = g.input(f32d(rows * nff));
+        let dst = g.output(f32d(rows * nff));
+        g.push(Op::GatedAct {
+            gate,
+            up,
+            dst,
+            rows: rows as u32,
+            nff: nff as u32,
+            act: Activation::Silu,
+            up_off: 0,
+            up_stride: 0,
+            gate_stride: 0,
+            gate_block_width: 0,
+            swiglu_clamp: clamp,
+        });
+        let ins = [(gate, &gi[..]), (up, &ui[..])];
+        let c = run(&cpu, &g, &ins, &[], dst, rows * nff);
+        let e = maxerr64(&c, &want);
+        println!("GatedAct(clamp={limit}) cpu-vs-ref max_err={e:e}");
+        assert!(e < 1e-6, "GatedAct clamp={limit} diverges: max_err={e:e}");
+        if let Some(vk) = gpu() {
+            let v = run(&vk, &g, &ins, &[], dst, rows * nff);
+            let e = maxerr64(&v, &want);
+            println!("GatedAct(clamp={limit}) vulkan-vs-ref max_err={e:e}");
+            assert!(e < 1e-5, "GatedAct clamp={limit} diverges on Vulkan: {e:e}");
+        }
+
+        // Fused [rows, 2*nff] gate|up form — same reference, different buffer layout.
+        let mut g2 = Graph::new();
+        let gub = g2.input(f32d(rows * 2 * nff));
+        let dst2 = g2.output(f32d(rows * nff));
+        g2.push(Op::GatedActFused {
+            gu: gub,
+            dst: dst2,
+            rows: rows as u32,
+            nff: nff as u32,
+            act: Activation::Silu,
+            swiglu_clamp: clamp,
+        });
+        let ins2 = [(gub, &gu[..])];
+        let c2 = run(&cpu, &g2, &ins2, &[], dst2, rows * nff);
+        let e = maxerr64(&c2, &want);
+        println!("GatedActFused(clamp={limit}) cpu-vs-ref max_err={e:e}");
+        assert!(e < 1e-6, "GatedActFused clamp={limit} diverges: {e:e}");
+        if let Some(vk) = gpu() {
+            let v = run(&vk, &g2, &ins2, &[], dst2, rows * nff);
+            let e = maxerr64(&v, &want);
+            println!("GatedActFused(clamp={limit}) vulkan-vs-ref max_err={e:e}");
+            assert!(e < 1e-5, "GatedActFused clamp={limit} on Vulkan: {e:e}");
+        }
+    }
+}
+
+/// The pre-SiLU vs post-SiLU orders are not interchangeable, and the two one-sidedness choices are
+/// not either — stated as a property of the REFERENCE so the numbers this suite asserts on are
+/// known to be capable of separating the variants. Without this, a backend that clamped in the
+/// wrong order could still pass `swiglu_clamp_gated_act_parity` if the inputs happened not to
+/// distinguish them.
+///
+/// One thing worth writing down because it is the opposite of what one expects: for a POSITIVE
+/// limit the two orders agree everywhere the gate is negative. `silu(g) < 0 < limit` there, so
+/// `min(silu(g), limit) == silu(g) == silu(min(g, limit))` — the whole negative lobe is inert, and
+/// the orders separate only where `gate > limit`. The separation therefore grows with the limit
+/// (`|silu(l) - l|` times the clamped `up`), not with how far the gate reaches below zero.
+#[test]
+fn swiglu_clamp_orders_are_distinguishable() {
+    let silu = |z: f64| z / (1.0 + (-z).exp());
+    for limit in [0.5f64, 1.0, 3.0] {
+        // Post-SiLU (every arch but V4): silu first, then clamp the ACTIVATION.
+        let post = |gate: f64, up: f64| silu(gate).min(limit) * up.clamp(-limit, limit);
+        // Symmetric gate clamp instead of one-sided.
+        let sym = |gate: f64, up: f64| silu(gate.clamp(-limit, limit)) * up.clamp(-limit, limit);
+        // One-sided `up` clamp instead of symmetric.
+        let one_up = |gate: f64, up: f64| silu(gate.min(limit)) * up.min(limit);
+
+        let (mut d_post, mut d_sym, mut d_up) = (0.0f64, 0.0f64, 0.0f64);
+        let mut neg_lobe = 0.0f64;
+        // Full cross product, matching the parity test's row rotation: pairing each gate with ONE
+        // `up` would let the largest gate land on the smallest `|up|` and understate every gap.
+        for &gz in CLAMP_GATES.iter() {
+            for &uz in CLAMP_UPS.iter() {
+                let (gz, uz) = (gz as f64, uz as f64);
+                let want = swiglu_clamp_ref(gz, uz, Some(limit));
+                d_post = nan_max64(d_post, (want - post(gz, uz)).abs());
+                d_sym = nan_max64(d_sym, (want - sym(gz, uz)).abs());
+                d_up = nan_max64(d_up, (want - one_up(gz, uz)).abs());
+                if gz < 0.0 {
+                    neg_lobe = nan_max64(neg_lobe, (want - post(gz, uz)).abs());
+                }
+            }
+        }
+        println!(
+            "clamp variant separation @limit={limit}: post-SiLU={d_post:e} sym-gate={d_sym:e} \
+             one-sided-up={d_up:e} (negative-gate-only post-SiLU={neg_lobe:e})"
+        );
+        assert!(
+            d_post > 1e-2,
+            "post-SiLU clamp indistinguishable @{limit}: {d_post:e}"
+        );
+        assert!(
+            d_sym > 1e-2,
+            "symmetric gate clamp indistinguishable @{limit}: {d_sym:e}"
+        );
+        assert!(
+            d_up > 1e-2,
+            "one-sided up clamp indistinguishable @{limit}: {d_up:e}"
+        );
+        assert_eq!(
+            neg_lobe, 0.0,
+            "a positive limit cannot separate the orders on a negative gate — if this fires the \
+             reasoning above is wrong, not the number"
+        );
+    }
+}
+
+/// `limit <= 1e-6` is llama.cpp's DISABLED state, not "clamp everything to zero".
+/// [`infr_core::graph::swiglu_clamp`] is the single place that gate lives, and a graph built from a
+/// disabled per-layer entry must be BIT-identical to one with no clamp field set at all.
+#[test]
+fn swiglu_clamp_disabled_is_bit_identical() {
+    for off in [0.0f32, 1e-9, 1e-7, 1e-6] {
+        assert_eq!(
+            infr_core::graph::swiglu_clamp(off),
+            None,
+            "limit {off} must read as DISABLED (llama.cpp gates on `limit > 1e-6`)"
+        );
+    }
+    assert_eq!(infr_core::graph::swiglu_clamp(1.1e-6), Some(1.1e-6));
+
+    let cpu = infr_cpu::CpuBackend::new();
+    let (rows, nff) = (4usize, CLAMP_GATES.len());
+    let gi: Vec<f32> = (0..rows * nff).map(|i| CLAMP_GATES[i % nff]).collect();
+    let ui: Vec<f32> = (0..rows * nff).map(|i| CLAMP_UPS[i % nff]).collect();
+    let build = |clamp: Option<f32>| {
+        let mut g = Graph::new();
+        let gate = g.input(f32d(rows * nff));
+        let up = g.input(f32d(rows * nff));
+        let dst = g.output(f32d(rows * nff));
+        g.push(Op::GatedAct {
+            gate,
+            up,
+            dst,
+            rows: rows as u32,
+            nff: nff as u32,
+            act: Activation::Silu,
+            up_off: 0,
+            up_stride: 0,
+            gate_stride: 0,
+            gate_block_width: 0,
+            swiglu_clamp: clamp,
+        });
+        (g, gate, up, dst)
+    };
+    let go = |be: &dyn Backend, clamp: Option<f32>| -> Vec<f32> {
+        let (g, gate, up, dst) = build(clamp);
+        run(
+            be,
+            &g,
+            &[(gate, &gi[..]), (up, &ui[..])],
+            &[],
+            dst,
+            rows * nff,
+        )
+    };
+    // `swiglu_clamp(0.0)` is the per-layer array entry a non-clamping V4 layer carries.
+    let disabled = go(&cpu, infr_core::graph::swiglu_clamp(0.0));
+    let none = go(&cpu, None);
+    assert_eq!(
+        disabled.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        none.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        "a disabled clamp must be bit-identical to no clamp on CPU"
+    );
+    if let Some(vk) = gpu() {
+        let d = go(&vk, infr_core::graph::swiglu_clamp(0.0));
+        let n = go(&vk, None);
+        assert_eq!(
+            d.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            n.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "a disabled clamp must be bit-identical to no clamp on Vulkan"
+        );
+    }
+}

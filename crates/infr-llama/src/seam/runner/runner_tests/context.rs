@@ -704,9 +704,6 @@ fn cold_init_reclamp_trims_reply_instead_of_spurious_context_overflow() {
         fn sync(&self) -> infr_core::Result<()> {
             self.inner.sync()
         }
-        fn device_alloc_room(&self) -> Option<u64> {
-            Some(self.room)
-        }
     }
     impl infr_core::backend::DeviceMemory for RoomCpuBackend {
         fn alloc_room(&self) -> u64 {

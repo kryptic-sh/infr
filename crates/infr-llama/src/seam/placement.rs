@@ -9,9 +9,9 @@ use super::*;
 ///
 /// Every term but one is per ROW of the prefill chunk (the exception is the decode logits row, a
 /// fixed term below), and the whole estimate is now checked against the backend's own high-water
-/// mark of live activation bytes at the end of every generation (see `Backend::activation_peak`
-/// and the runner's `activation reserve too low` warning), so the numbers below are a fit to
-/// measurements rather than an argument:
+/// mark of live activation bytes at the end of every generation (see
+/// `DeviceMemory::activation_peak` and the runner's `activation reserve too low` warning), so the
+/// numbers below are a fit to measurements rather than an argument:
 /// - Internal graph tensors (`alloc_scratch`): fused gate_up out `[rows, 2*n_ff]` f32 + activated
 ///   intermediate `[rows, n_ff]` f32 + fused qkv staging + ~a dozen `[rows, n_embd]`-class f32/f16
 ///   temps. Modeled as `12*n_ff + 96*n_embd` per row (the n_embd umbrella also absorbs the
@@ -340,10 +340,10 @@ pub(crate) const NONFA_TILE_BIND_CAP: u64 = u32::MAX as u64;
 /// dim / mask / KV dtype / coopmat capability — and the per-arch algebra is fit to the graphs that
 /// have been measured, not to the ones that have not. This pad is that distance.
 ///
-/// **Sized by measurement, against the backend's own high-water mark** (`Backend::activation_peak`
-/// — every row below is reproducible with `RUST_LOG=infr_llama=debug` on the run named, and the
-/// runner warns when a peak lands above the reserve). Unpadded model against measured peak, all on
-/// a 24 GiB 7900 XTX:
+/// **Sized by measurement, against the backend's own high-water mark**
+/// (`DeviceMemory::activation_peak` — every row below is reproducible with
+/// `RUST_LOG=infr_llama=debug` on the run named, and the runner warns when a peak lands above the
+/// reserve). Unpadded model against measured peak, all on a 24 GiB 7900 XTX:
 ///
 /// | model                | chunk | ctx     | modeled MiB | measured MiB | measured / modeled |
 /// | -------------------- | ----- | ------- | ----------- | ------------ | ------------------ |

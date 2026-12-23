@@ -176,7 +176,7 @@ fn reclamp_only_shrinks_and_never_a_pinned_ctx() {
 }
 
 /// The post-KV reserve the backend's snapshot carries is the one the post-load fit holds back
-/// (`memory.post_kv_reserve_mib`, `Backend::post_kv_reserve`), not the generic default and not
+/// (`memory.post_kv_reserve_mib`, `DeviceMemory::post_kv_reserve`), not the generic default and not
 /// nothing: the window is served against `room - reserve` exactly. The bytes the run then
 /// allocates leave no more than that reserve free, so the allocator guard — which refuses once
 /// the driver's own later memory takes the free figure that far down — is spending it, and one

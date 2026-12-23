@@ -183,10 +183,10 @@ struct LoadReadings {
     driver_free_before: u64,
     /// `alloc_room()` once it had opened, before any weight loaded.
     before: u64,
-    /// `Backend::device_alloc_room` where the load ended (`SeamKv::room_after_load`), before
+    /// `DeviceMemory::alloc_room` where the load ended (`SeamKv::room_after_load`), before
     /// the cold init's release, as `before` is read before any.
     room_after: u64,
-    /// `Backend::device_reclaimable` beside `room_after`, before the release.
+    /// `DeviceMemory::reclaimable` beside `room_after`, before the release.
     reclaimable_after: u64,
     heaps_before: Heaps,
     held_before: u64,

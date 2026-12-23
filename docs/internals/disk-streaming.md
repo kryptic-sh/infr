@@ -40,9 +40,9 @@ The residency machinery is already block-agnostic and already has two policies:
   second arm reads the host tier instead (§3.7).
 - Placement is decided once per load in the seam: the MoE tier ladder, then the
   dense try-resident → smaller-ubatch → KV spill → stream ladder, priced against
-  `Backend::device_alloc_room`. The KV spill split adds
-  `Backend::device_reclaimable` to it, the memory the backend's KV placement
-  gives back before it sends a buffer to system RAM.
+  `DeviceMemory::alloc_room`. The KV spill split adds
+  `DeviceMemory::reclaimable` to it, the memory the backend's KV placement gives
+  back before it sends a buffer to system RAM.
 - The CPU backend never copies weights: `CpuBuffer::Mapped(TensorBytes)` reads
   straight out of the mapping (`CpuBackend::map_weight`).
 - The Metal backend has **no pager at all** and does not mmap: `alloc`/`upload`
@@ -606,8 +606,8 @@ Both keep the mmap path until a later slice.
 ### 3.8 Placement
 
 `TierPlan` is pure arithmetic in `infr-core`, fed by the seam: the block list
-with sizes, the VRAM ceiling (`Backend::device_alloc_room` — the measurement
-that already outranks estimates), the host DRAM budget, the KV and activation
+with sizes, the VRAM ceiling (`DeviceMemory::alloc_room` — the measurement that
+already outranks estimates), the host DRAM budget, the KV and activation
 reserves the ladder already prices, and `n_parallel`. It returns each block's
 home tier, the per-tier window sizes, and the numbers for the banner.
 
@@ -642,10 +642,11 @@ The original entry claimed the reserve's runaway term was the non-flash score
 tile, priced as "2 live pools at the final ctx" while the real pools "ACCUMULATE
 across the ~150+ chunks of a deep prefill". **Both halves were wrong**, and the
 measurement that settled it is now permanent machinery:
-`Backend::activation_peak` (a high-water mark of live `Activations` bytes) and
-the runner's `activation reserve too low` warning. Each chunk's `execute` drops
-its pool before the next builds, and every layer of a chunk shares one `kv_len`,
-so ONE tile is live — the model was over-reserving, by 3.5x at a 128-row chunk.
+`DeviceMemory::activation_peak` (a high-water mark of live `Activations` bytes)
+and the runner's `activation reserve too low` warning. Each chunk's `execute`
+drops its pool before the next builds, and every layer of a chunk shares one
+`kv_len`, so ONE tile is live — the model was over-reserving, by 3.5x at a
+128-row chunk.
 
 What actually broke the fit, on the reported gemma-4-31B UD-Q5_K_XL case
 (reproduced at margin 1.0, `bench -p 0 -n 4 -d 19000`, which died on a 4 MiB

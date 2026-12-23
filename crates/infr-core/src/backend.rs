@@ -714,88 +714,6 @@ pub trait Backend: Send + Sync {
     /// loop, so the user sees the resident/spilled split. Default no-op (backends without host spill,
     /// or with the flag off, print nothing).
     fn kv_overflow_report(&self) {}
-    /// The device memory a VRAM-first KV spill (the Vulkan `INFR_KV_OVERFLOW` path) must leave
-    /// free: from now on a `BufferUsage::KvCache` buffer is placed in device memory only when the
-    /// room left after it is at least `bytes`, and in system RAM otherwise. One value per backend,
-    /// whatever number of sessions or slots allocate on it: the last call wins, and the backend
-    /// never resets it. The runner sets it around each cold init of a spill-armed session — to the
-    /// reserve for a cache the ladder spilled, to `0` while it allocates one the ladder served
-    /// whole (fitted with the reserve already left over), and back to the reserve after, for what
-    /// is allocated later (forks, recurrent-state snapshots). One figure serves every slot of a
-    /// session because slots take turns on the device step by step and a step's activations are
-    /// released with it. Default no-op (a backend without a spill has nothing to hold back).
-    fn set_kv_spill_reserve(&self, _bytes: u64) {}
-    /// Whether this backend spills KV buffers to system RAM under `kv.overflow` at all, which the
-    /// context ladder reads so it spills only a cache the backend will place that way. `false` by
-    /// default (no spill); the Vulkan backend's rule is `infr_vulkan::kv_spill_armed`.
-    fn kv_spill_armed(&self) -> bool {
-        false
-    }
-    /// Bytes a new device-local allocation may still take RIGHT NOW, as this backend's own
-    /// allocation guard sees it — the live answer to "what is left?", including everything a
-    /// pre-load estimate cannot know: allocator block tails, the driver's own
-    /// pipeline/descriptor/command-buffer memory, and other processes on the same device (the
-    /// weight-upload staging ring is already freed before the post-load room is read).
-    ///
-    /// `None` (the default) means this backend has no such budget to report, and every caller must
-    /// keep whatever estimate it already had. A `Some` is a MEASUREMENT and outranks any estimate
-    /// of the same bytes: the runner re-sizes the KV cache against it once the weights are resident
-    /// (`generate_dense_backend`'s cold init), which is the one moment the device can be asked
-    /// instead of predicted.
-    fn device_alloc_room(&self) -> Option<u64> {
-        None
-    }
-    /// An estimate of the device memory this backend holds that nothing uses, which it gives back
-    /// before it refuses an allocation or sends a KV buffer to system RAM for want of room (on
-    /// Vulkan: the activation buffers held for reuse and the allocator's empty blocks,
-    /// `VulkanShared::reclaimable`). It is not in [`device_alloc_room`](Self::device_alloc_room),
-    /// which stays what the allocation guard sees before that release.
-    ///
-    /// Add it to that room where the room prices where a `kv.overflow` placement puts a KV cache
-    /// (`kv_spill_split`), since the placement counts it, and in the runner's KV refusal after the
-    /// load (`refuse_unallocatable_kv`), which must not be stricter than the guard's
-    /// release-and-retry; every other refusal reads the bare room. A difference of two room
-    /// readings takes it on both readings or on neither. The seam states the rule once, with
-    /// every caller, in `refuse_unallocatable_kv`'s doc. `None` (the default) for a backend that
-    /// holds nothing back.
-    fn device_reclaimable(&self) -> Option<u64> {
-        None
-    }
-    /// Give back now what [`device_reclaimable`](Self::device_reclaimable) estimates, and wait for
-    /// the device's own reading to show it. The estimate is not what a release returns: a driver
-    /// can count a freed block in more than one heap, so a split priced from `room + reclaimable`
-    /// and a `kv.overflow` placement that releases part-way disagree by the difference. The
-    /// runner calls this before it reads the room it prices a spill from, so the placement has
-    /// nothing left to release and the price is the room the placement sees. Defaults to nothing,
-    /// for a backend that holds nothing back.
-    fn release_reclaimable(&self) {}
-    /// The device memory a live session commits AFTER its KV cache — compute pipelines, descriptor
-    /// pools, command buffers — that the post-load context fit and every placement budget after the
-    /// cache must hold free. `None` (the default) for a backend with no such reserve to report,
-    /// which is also one that has no [`device_alloc_room`](Self::device_alloc_room) to size the
-    /// fit against; the seam then uses its generic default. The Vulkan backend answers with the
-    /// value its snapshot carries (`VramInfo::post_kv_reserve`, `memory.post_kv_reserve_mib`).
-    fn post_kv_reserve(&self) -> Option<u64> {
-        None
-    }
-    /// High-water mark of concurrently-live [`BufferUsage::Activations`] bytes since this backend
-    /// was created, and `None` from a backend that does not track it. The oracle for the seam's
-    /// activation reserve: the reserve is a PREDICTION of this number, so a session that ends with
-    /// a peak above what it reserved has a reserve that is wrong, and says so
-    /// (`generate_dense_backend`'s post-generation check) instead of waiting to fail an allocation
-    /// on some other model.
-    fn activation_peak(&self) -> Option<u64> {
-        None
-    }
-    /// Whether [`Backend::device_alloc_room`] is a LIVE figure — free memory as the driver reports
-    /// it right now, with other processes' holdings and this process's own allocations already
-    /// netted out — rather than a best-effort total. The safe-point MoE promotion policy only runs
-    /// on a live budget: a figure that does not move with allocations cannot measure the room a
-    /// later free returned (plan 14 Q). Default `false`; the Vulkan backend answers with whether
-    /// its driver reports `VK_EXT_memory_budget`.
-    fn live_budget(&self) -> bool {
-        false
-    }
     /// Open a weight-load progress scope: while the returned guard lives, this backend's weight
     /// allocations (`BufferUsage::Weights`/`HostWeights`) advance a visible progress display;
     /// dropping the guard finishes and clears it. The ticking lives in each backend's `alloc`, so
@@ -921,28 +839,6 @@ pub trait Backend: Send + Sync {
     /// overwhelming common case: MoE experts that fit VRAM are fully resident with zero change).
     fn moe_paged(&self) -> bool {
         false
-    }
-
-    /// The expert layers this backend still serves from its paged-MoE cache, in layer order, with
-    /// the placeholder identities and resident bytes a promotion takes (plan 14 Q). Empty for every
-    /// backend that pages nothing, and for a paged model once every lazy layer has been promoted.
-    ///
-    /// The safe-point promotion policy reads this rather than re-deriving the set: a promoted layer
-    /// leaves the backend's table, so "the next un-promoted layer" is the first entry, and a run
-    /// that never pages pays one empty `Vec`.
-    fn moe_paged_layers(&self) -> Vec<PagedMoeLayer> {
-        Vec::new()
-    }
-
-    /// Promote one paged MoE expert layer — `layer`'s role banks, identified by the placeholder
-    /// `buf_ids` from [`Backend::moe_paged_layers`] — into resident VRAM and stop paging it.
-    ///
-    /// A SAFE-POINT operation: call it between forwards, never during one. Failure leaves the layer
-    /// paged and is expected (a refused allocation is how a run learns the room is not there);
-    /// success and every no-op answer alike must leave the model running. Default: `Ok(())`
-    /// (nothing is paged).
-    fn promote_paged_moe_layer(&self, _layer: usize, _buf_ids: &[usize]) -> Result<()> {
-        Ok(())
     }
 
     /// Whether the currently loaded DENSE model streams per-layer weight blocks through a paged

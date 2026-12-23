@@ -1952,6 +1952,119 @@ mod tests {
         );
     }
 
+    /// The expert grid (`_xp` at BM=64 and `_xp32` at BM=32) with `nblk` not a multiple of 4, each
+    /// output within `dec_tol` of the host decomposition.
+    fn check_q5_0_and_q8_0_expert_grid(be: &VulkanBackend, dec_tol: f64) {
+        let expert_cases: &[(usize, usize, &[u32])] = &[
+            (96, 64, &[40, 30]),        // avg=35 -> BM=64 (_xp)
+            (160, 64, &[10, 0, 18, 5]), // avg=8  -> BM=32 (_xp32)
+        ];
+        for &(k, n, counts_slice) in expert_cases {
+            let n_expert = counts_slice.len();
+            let nblk = k / 32;
+            let total_rows: usize = counts_slice.iter().map(|&c| c as usize).sum();
+            let npad = total_rows.div_ceil(64) * 64 + 64;
+            let mut offsets_vec = Vec::with_capacity(n_expert);
+            let mut cur = 0u32;
+            for &c in counts_slice {
+                offsets_vec.push(cur);
+                cur += c;
+            }
+            let x: Vec<f32> = (0..total_rows * k)
+                .map(|i| ((i as f32) * 0.23 - 0.4).cos())
+                .collect();
+            let xbuf = be
+                .alloc(total_rows * k * 4, BufferUsage::Activations)
+                .unwrap();
+            be.upload(xbuf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+            let qa = be.alloc(npad * k, BufferUsage::Activations).unwrap();
+            let dact = be.alloc(npad * nblk * 2, BufferUsage::Activations).unwrap();
+            let sact = be.alloc(npad * nblk * 2, BufferUsage::Activations).unwrap();
+            let counts_b = be.alloc(n_expert * 4, BufferUsage::Activations).unwrap();
+            let offsets_b = be.alloc(n_expert * 4, BufferUsage::Activations).unwrap();
+            be.upload(counts_b.as_ref(), bytemuck::cast_slice(counts_slice))
+                .unwrap();
+            be.upload(offsets_b.as_ref(), bytemuck::cast_slice(&offsets_vec))
+                .unwrap();
+            let rec = be.recorder().unwrap();
+            rec.quant_q8(
+                xbuf.as_ref(),
+                qa.as_ref(),
+                dact.as_ref(),
+                sact.as_ref(),
+                total_rows,
+                k,
+            );
+            rec.finish().unwrap();
+            let qa_h = download_bytes(be, qa.as_ref());
+            let dact_h = download_bytes(be, dact.as_ref());
+
+            for dt in [DType::Q5_0, DType::Q8_0] {
+                let stride = n * k;
+                let bank = synth_bank(dt, n_expert * stride, 0x9abc ^ dt as u64 ^ (k as u64));
+                let w_host = infr_gguf::dequant::dequant_block(dt, &bank).unwrap();
+                let wbuf = be.alloc(bank.len(), BufferUsage::Weights).unwrap();
+                be.upload(wbuf.as_ref(), &bank).unwrap();
+                let out = be.alloc(npad * n * 4, BufferUsage::Activations).unwrap();
+                let rec = be.recorder().unwrap();
+                rec.matmul_mmq_experts(
+                    dt,
+                    "test_xp",
+                    qa.as_ref(),
+                    dact.as_ref(),
+                    None,
+                    wbuf.as_ref(),
+                    0,
+                    stride,
+                    counts_b.as_ref(),
+                    offsets_b.as_ref(),
+                    out.as_ref(),
+                    total_rows,
+                    k,
+                    n,
+                    n_expert,
+                    1,
+                );
+                rec.finish().unwrap();
+                let mut got = vec![0f32; total_rows * n];
+                be.download(out.as_ref(), bytemuck::cast_slice_mut(&mut got))
+                    .unwrap();
+                let mut worst = 0f64;
+                for ex in 0..n_expert {
+                    let off = offsets_vec[ex] as usize;
+                    let cnt = counts_slice[ex] as usize;
+                    for r in off..off + cnt {
+                        for o in 0..n {
+                            let (mut want, mut mag) = (0f64, 0f64);
+                            for b in 0..nblk {
+                                let da = f16_at(&dact_h, r * nblk + b);
+                                let mut dot = 0f64;
+                                for j in b * 32..(b + 1) * 32 {
+                                    let w = w_host[ex * stride + o * k + j] as f64;
+                                    let q = qa_h[r * k + j] as i8 as f64;
+                                    dot += q * w;
+                                    mag += (q * w * da).abs();
+                                }
+                                want += da * dot;
+                            }
+                            let g = got[r * n + o] as f64;
+                            let err = (g - want).abs() / mag;
+                            worst = worst.max(err);
+                            assert!(
+                                err <= dec_tol,
+                                "{dt:?} expert_grid (k={k},n={n},ex={ex}) row {r} col {o}: \
+                                 got {g} want {want} (rel {err:e})"
+                            );
+                        }
+                    }
+                }
+                eprintln!(
+                    "{dt:?} expert_grid (k={k},n={n},n_expert={n_expert}): worst rel err={worst:e}"
+                );
+            }
+        }
+    }
+
     /// 4-block K-tiled Q5_0 and Q8_0 MMQ (`native_gemm_mmq_q5_0.comp`, `native_gemm_mmq_q8_0.comp`)
     /// across plain dense (`matmul_mmq_at`), fused two-code (`matmul_mmq_lo_at`, `-DACT_LO`), and
     /// batched expert grid (`matmul_mmq_experts` at both BM=64 `_xp` and BM=32 `_xp32`): covers
@@ -1995,38 +2108,17 @@ mod tests {
             let xbuf = be.alloc(m * k * 4, BufferUsage::Activations).unwrap();
             be.upload(xbuf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
 
-            // Plain 1-code quantization
-            let qa = be.alloc(mpad * k, BufferUsage::Activations).unwrap();
-            let dact = be.alloc(mpad * nblk * 2, BufferUsage::Activations).unwrap();
-            let sact = be.alloc(mpad * nblk * 2, BufferUsage::Activations).unwrap();
-            // Two-code (-DLO) quantization
-            let qa_lo = be.alloc(mpad * k, BufferUsage::Activations).unwrap();
-            let dact_lo = be.alloc(mpad * nblk * 2, BufferUsage::Activations).unwrap();
-            let sact_lo = be.alloc(mpad * nblk * 2, BufferUsage::Activations).unwrap();
-            let qlo = be.alloc(mpad * k, BufferUsage::Activations).unwrap();
-            let slo = be.alloc(mpad * nblk * 4, BufferUsage::Activations).unwrap();
-
-            let rec = be.recorder().unwrap();
-            rec.quant_q8(
-                xbuf.as_ref(),
-                qa.as_ref(),
-                dact.as_ref(),
-                sact.as_ref(),
-                m,
-                k,
-            );
-            rec.quant_q8_lo(
-                xbuf.as_ref(),
-                qa_lo.as_ref(),
-                dact_lo.as_ref(),
-                sact_lo.as_ref(),
-                qlo.as_ref(),
-                slo.as_ref(),
-                m,
-                k,
-            );
-            rec.finish().unwrap();
-
+            let acts = quantize_both(&be, xbuf.as_ref(), m, k);
+            let TwoCodeActs {
+                qa,
+                dact,
+                sact,
+                qa_lo,
+                dact_lo,
+                sact_lo,
+                qlo,
+                slo,
+            } = &acts;
             let qa_h = download_bytes(&be, qa.as_ref());
             let dact_h = download_bytes(&be, dact.as_ref());
             let qa_lo_h = download_bytes(&be, qa_lo.as_ref());
@@ -2128,115 +2220,246 @@ mod tests {
             }
         }
 
-        // Also exercise EXPERT_GRID (_xp at BM=64 and _xp32 at BM=32) with non-multiple-of-4 nblk.
-        let expert_cases: &[(usize, usize, &[u32])] = &[
-            (96, 64, &[40, 30]),        // avg=35 -> BM=64 (_xp)
-            (160, 64, &[10, 0, 18, 5]), // avg=8  -> BM=32 (_xp32)
-        ];
-        for &(k, n, counts_slice) in expert_cases {
-            let n_expert = counts_slice.len();
-            let nblk = k / 32;
-            let total_rows: usize = counts_slice.iter().map(|&c| c as usize).sum();
-            let npad = total_rows.div_ceil(64) * 64 + 64;
-            let mut offsets_vec = Vec::with_capacity(n_expert);
-            let mut cur = 0u32;
-            for &c in counts_slice {
-                offsets_vec.push(cur);
-                cur += c;
-            }
-            let x: Vec<f32> = (0..total_rows * k)
-                .map(|i| ((i as f32) * 0.23 - 0.4).cos())
-                .collect();
-            let xbuf = be
-                .alloc(total_rows * k * 4, BufferUsage::Activations)
-                .unwrap();
-            be.upload(xbuf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
-            let qa = be.alloc(npad * k, BufferUsage::Activations).unwrap();
-            let dact = be.alloc(npad * nblk * 2, BufferUsage::Activations).unwrap();
-            let sact = be.alloc(npad * nblk * 2, BufferUsage::Activations).unwrap();
-            let counts_b = be.alloc(n_expert * 4, BufferUsage::Activations).unwrap();
-            let offsets_b = be.alloc(n_expert * 4, BufferUsage::Activations).unwrap();
-            be.upload(counts_b.as_ref(), bytemuck::cast_slice(counts_slice))
-                .unwrap();
-            be.upload(offsets_b.as_ref(), bytemuck::cast_slice(&offsets_vec))
-                .unwrap();
-            let rec = be.recorder().unwrap();
-            rec.quant_q8(
-                xbuf.as_ref(),
-                qa.as_ref(),
-                dact.as_ref(),
-                sact.as_ref(),
-                total_rows,
-                k,
-            );
-            rec.finish().unwrap();
-            let qa_h = download_bytes(&be, qa.as_ref());
-            let dact_h = download_bytes(&be, dact.as_ref());
+        check_q5_0_and_q8_0_expert_grid(&be, DEC_TOL);
+    }
 
-            for dt in [DType::Q5_0, DType::Q8_0] {
-                let stride = n * k;
-                let bank = synth_bank(dt, n_expert * stride, 0x9abc ^ dt as u64 ^ (k as u64));
-                let w_host = infr_gguf::dequant::dequant_block(dt, &bank).unwrap();
-                let wbuf = be.alloc(bank.len(), BufferUsage::Weights).unwrap();
-                be.upload(wbuf.as_ref(), &bank).unwrap();
-                let out = be.alloc(npad * n * 4, BufferUsage::Activations).unwrap();
-                let rec = be.recorder().unwrap();
-                rec.matmul_mmq_experts(
-                    dt,
-                    "test_xp",
-                    qa.as_ref(),
-                    dact.as_ref(),
-                    None,
-                    wbuf.as_ref(),
-                    0,
-                    stride,
-                    counts_b.as_ref(),
-                    offsets_b.as_ref(),
-                    out.as_ref(),
-                    total_rows,
-                    k,
-                    n,
-                    n_expert,
-                    1,
-                );
-                rec.finish().unwrap();
-                let mut got = vec![0f32; total_rows * n];
-                be.download(out.as_ref(), bytemuck::cast_slice_mut(&mut got))
-                    .unwrap();
-                let mut worst = 0f64;
-                for ex in 0..n_expert {
-                    let off = offsets_vec[ex] as usize;
-                    let cnt = counts_slice[ex] as usize;
-                    for r in off..off + cnt {
-                        for o in 0..n {
-                            let (mut want, mut mag) = (0f64, 0f64);
-                            for b in 0..nblk {
-                                let da = f16_at(&dact_h, r * nblk + b);
-                                let mut dot = 0f64;
-                                for j in b * 32..(b + 1) * 32 {
-                                    let w = w_host[ex * stride + o * k + j] as f64;
-                                    let q = qa_h[r * k + j] as i8 as f64;
-                                    dot += q * w;
-                                    mag += (q * w * da).abs();
-                                }
-                                want += da * dot;
-                            }
-                            let g = got[r * n + o] as f64;
-                            let err = (g - want).abs() / mag;
-                            worst = worst.max(err);
-                            assert!(
-                                err <= DEC_TOL,
-                                "{dt:?} expert_grid (k={k},n={n},ex={ex}) row {r} col {o}: \
-                                 got {g} want {want} (rel {err:e})"
-                            );
-                        }
-                    }
-                }
-                eprintln!(
-                    "{dt:?} expert_grid (k={k},n={n},n_expert={n_expert}): worst rel err={worst:e}"
-                );
-            }
+    /// The plain (one-code) and two-code (`-DLO`) int8 activations of one `x`, their rows padded
+    /// to a multiple of 64 as the adapter pads them.
+    struct TwoCodeActs {
+        qa: Box<dyn infr_core::backend::Buffer>,
+        dact: Box<dyn infr_core::backend::Buffer>,
+        sact: Box<dyn infr_core::backend::Buffer>,
+        qa_lo: Box<dyn infr_core::backend::Buffer>,
+        dact_lo: Box<dyn infr_core::backend::Buffer>,
+        sact_lo: Box<dyn infr_core::backend::Buffer>,
+        qlo: Box<dyn infr_core::backend::Buffer>,
+        slo: Box<dyn infr_core::backend::Buffer>,
+    }
+
+    /// Quantizes the `m` x `k` activations in `xbuf` both ways.
+    fn quantize_both(
+        be: &VulkanBackend,
+        xbuf: &dyn infr_core::backend::Buffer,
+        m: usize,
+        k: usize,
+    ) -> TwoCodeActs {
+        let nblk = k / 32;
+        let mpad = m.div_ceil(64) * 64;
+        let qa = be.alloc(mpad * k, BufferUsage::Activations).unwrap();
+        let dact = be.alloc(mpad * nblk * 2, BufferUsage::Activations).unwrap();
+        let sact = be.alloc(mpad * nblk * 2, BufferUsage::Activations).unwrap();
+        // Two-code (-DLO) quantization
+        let qa_lo = be.alloc(mpad * k, BufferUsage::Activations).unwrap();
+        let dact_lo = be.alloc(mpad * nblk * 2, BufferUsage::Activations).unwrap();
+        let sact_lo = be.alloc(mpad * nblk * 2, BufferUsage::Activations).unwrap();
+        let qlo = be.alloc(mpad * k, BufferUsage::Activations).unwrap();
+        let slo = be.alloc(mpad * nblk * 4, BufferUsage::Activations).unwrap();
+
+        let rec = be.recorder().unwrap();
+        rec.quant_q8(xbuf, qa.as_ref(), dact.as_ref(), sact.as_ref(), m, k);
+        rec.quant_q8_lo(
+            xbuf,
+            qa_lo.as_ref(),
+            dact_lo.as_ref(),
+            sact_lo.as_ref(),
+            qlo.as_ref(),
+            slo.as_ref(),
+            m,
+            k,
+        );
+        rec.finish().unwrap();
+        TwoCodeActs {
+            qa,
+            dact,
+            sact,
+            qa_lo,
+            dact_lo,
+            sact_lo,
+            qlo,
+            slo,
         }
+    }
+
+    /// The 64x64 MMQ outputs `(plain, lo, has_fused_lo)` over `mpad` rows: the reference the wide
+    /// builds are held to.
+    fn mmq_64x64_reference(
+        be: &VulkanBackend,
+        dt: DType,
+        acts: &TwoCodeActs,
+        w_addr: u64,
+        w_base: usize,
+        (m, k, n): (usize, usize, usize),
+    ) -> (Vec<f32>, Vec<f32>, bool) {
+        let TwoCodeActs {
+            qa,
+            dact,
+            sact,
+            qa_lo,
+            dact_lo,
+            sact_lo,
+            qlo,
+            slo,
+        } = acts;
+        let mpad = m.div_ceil(64) * 64;
+        let ref_plain_b = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
+        let ref_lo_b = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
+        let has_mmq_lo = crate::kernels::native_gemm_mmq_lo_spv(dt).is_some();
+        let mut ref_lo_tmp = None;
+        let rec = be.recorder().unwrap();
+        rec.matmul_mmq_at(
+            dt,
+            qa.as_ref(),
+            dact.as_ref(),
+            sact.as_ref(),
+            w_addr,
+            w_base,
+            ref_plain_b.as_ref(),
+            m,
+            k,
+            n,
+        );
+        if has_mmq_lo {
+            rec.matmul_mmq_lo_at(
+                dt,
+                [
+                    qa_lo.as_ref(),
+                    dact_lo.as_ref(),
+                    sact_lo.as_ref(),
+                    qlo.as_ref(),
+                    slo.as_ref(),
+                ],
+                w_addr,
+                w_base,
+                ref_lo_b.as_ref(),
+                m,
+                k,
+                n,
+            );
+        } else {
+            // Symmetric format without a fused 64x64 `-DACT_LO` build (Q2_0): mirror
+            // the adapter's two-pass `matmul_mmq_at` + `add_scaled` reference.
+            let tmp = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
+            rec.matmul_mmq_at(
+                dt,
+                qa_lo.as_ref(),
+                dact_lo.as_ref(),
+                sact_lo.as_ref(),
+                w_addr,
+                w_base,
+                ref_lo_b.as_ref(),
+                m,
+                k,
+                n,
+            );
+            rec.matmul_mmq_at(
+                dt,
+                qlo.as_ref(),
+                dact_lo.as_ref(),
+                slo.as_ref(),
+                w_addr,
+                w_base,
+                tmp.as_ref(),
+                m,
+                k,
+                n,
+            );
+            rec.add_scaled(
+                tmp.as_ref(),
+                ref_lo_b.as_ref(),
+                1.0 / crate::recorder::QUANT_Q8_LO_DIV,
+                m * n,
+            );
+            ref_lo_tmp = Some(tmp);
+        }
+        rec.finish().unwrap();
+        drop(ref_lo_tmp);
+        let mut ref_plain = vec![0f32; mpad * n];
+        let mut ref_lo = vec![0f32; mpad * n];
+        be.download(
+            ref_plain_b.as_ref(),
+            bytemuck::cast_slice_mut(&mut ref_plain),
+        )
+        .unwrap();
+        be.download(ref_lo_b.as_ref(), bytemuck::cast_slice_mut(&mut ref_lo))
+            .unwrap();
+        (ref_plain, ref_lo, has_mmq_lo)
+    }
+
+    /// What the wide tests fill an output with, to see that the padding rows stay untouched.
+    const SENTINEL: f32 = -777.25;
+
+    /// The wide build's `(plain, lo)` outputs over `mpad` rows, each prefilled with [`SENTINEL`].
+    fn run_mmq_wide(
+        be: &VulkanBackend,
+        dt: DType,
+        tile: crate::kernels::MmqWideTile,
+        acts: &TwoCodeActs,
+        w_addr: u64,
+        w_base: usize,
+        (m, k, n): (usize, usize, usize),
+    ) -> (Vec<f32>, Vec<f32>) {
+        let TwoCodeActs {
+            qa,
+            dact,
+            sact,
+            qa_lo,
+            dact_lo,
+            sact_lo,
+            qlo,
+            slo,
+        } = acts;
+        let mpad = m.div_ceil(64) * 64;
+        let sentinel_init = vec![SENTINEL; mpad * n];
+        let out_plain_b = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
+        let out_lo_b = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
+        be.upload(out_plain_b.as_ref(), bytemuck::cast_slice(&sentinel_init))
+            .unwrap();
+        be.upload(out_lo_b.as_ref(), bytemuck::cast_slice(&sentinel_init))
+            .unwrap();
+
+        let rec = be.recorder().unwrap();
+        rec.matmul_mmq_wide_at(
+            dt,
+            tile,
+            qa.as_ref(),
+            dact.as_ref(),
+            sact.as_ref(),
+            w_addr,
+            w_base,
+            out_plain_b.as_ref(),
+            m,
+            k,
+            n,
+        );
+        rec.matmul_mmq_wide_lo_at(
+            dt,
+            tile,
+            [
+                qa_lo.as_ref(),
+                dact_lo.as_ref(),
+                sact_lo.as_ref(),
+                qlo.as_ref(),
+                slo.as_ref(),
+            ],
+            w_addr,
+            w_base,
+            out_lo_b.as_ref(),
+            m,
+            k,
+            n,
+        );
+        rec.finish().unwrap();
+
+        let mut got_plain = vec![0f32; mpad * n];
+        let mut got_lo = vec![0f32; mpad * n];
+        be.download(
+            out_plain_b.as_ref(),
+            bytemuck::cast_slice_mut(&mut got_plain),
+        )
+        .unwrap();
+        be.download(out_lo_b.as_ref(), bytemuck::cast_slice_mut(&mut got_lo))
+            .unwrap();
+        (got_plain, got_lo)
     }
 
     /// All 24 SPIR-Vs of the wide, low-register non-coopmat dp4a prefill MMQ GEMM
@@ -2271,7 +2494,6 @@ mod tests {
         // Under AMD's proprietary driver the wide and 64x64 builds can differ in the last bits;
         // both still hold the bounds.
         let bit_exact = be.shared.driver_id != Some(ash::vk::DriverId::AMD_PROPRIETARY);
-        const SENTINEL: f32 = -777.25;
         let lo_step = 1.0 / crate::recorder::QUANT_Q8_LO_DIV as f64;
         // (m, k, n, w_base_blks): 0 -> zero offset, 1 -> 1 block (odd), 2 -> 2 blocks (even)
         let shapes: &[(usize, usize, usize, usize)] = &[
@@ -2293,37 +2515,16 @@ mod tests {
             let xbuf = be.alloc(m * k * 4, BufferUsage::Activations).unwrap();
             be.upload(xbuf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
 
-            // Plain 1-code quantization (padded to 64 rows — NOT 128 — matching the adapter)
-            let qa = be.alloc(mpad * k, BufferUsage::Activations).unwrap();
-            let dact = be.alloc(mpad * nblk * 2, BufferUsage::Activations).unwrap();
-            let sact = be.alloc(mpad * nblk * 2, BufferUsage::Activations).unwrap();
-            // Two-code (-DLO) quantization
-            let qa_lo = be.alloc(mpad * k, BufferUsage::Activations).unwrap();
-            let dact_lo = be.alloc(mpad * nblk * 2, BufferUsage::Activations).unwrap();
-            let sact_lo = be.alloc(mpad * nblk * 2, BufferUsage::Activations).unwrap();
-            let qlo = be.alloc(mpad * k, BufferUsage::Activations).unwrap();
-            let slo = be.alloc(mpad * nblk * 4, BufferUsage::Activations).unwrap();
-
-            let rec = be.recorder().unwrap();
-            rec.quant_q8(
-                xbuf.as_ref(),
-                qa.as_ref(),
-                dact.as_ref(),
-                sact.as_ref(),
-                m,
-                k,
-            );
-            rec.quant_q8_lo(
-                xbuf.as_ref(),
-                qa_lo.as_ref(),
-                dact_lo.as_ref(),
-                sact_lo.as_ref(),
-                qlo.as_ref(),
-                slo.as_ref(),
-                m,
-                k,
-            );
-            rec.finish().unwrap();
+            let acts = quantize_both(&be, xbuf.as_ref(), m, k);
+            let TwoCodeActs {
+                qa,
+                dact,
+                sact,
+                qa_lo,
+                dact_lo,
+                qlo,
+                ..
+            } = &acts;
 
             let qa_h = download_bytes(&be, qa.as_ref());
             let dact_h = download_bytes(&be, dact.as_ref());
@@ -2359,141 +2560,12 @@ mod tests {
                 be.upload(wbuf.as_ref(), &bank).unwrap();
                 let w_addr = wbuf.device_addr().expect("weights carry a device address");
 
-                // Reference 64x64 MMQ outputs (plain and lo)
-                let ref_plain_b = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
-                let ref_lo_b = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
-                let has_mmq_lo = crate::kernels::native_gemm_mmq_lo_spv(dt).is_some();
-                let mut ref_lo_tmp = None;
-                let rec = be.recorder().unwrap();
-                rec.matmul_mmq_at(
-                    dt,
-                    qa.as_ref(),
-                    dact.as_ref(),
-                    sact.as_ref(),
-                    w_addr,
-                    w_base,
-                    ref_plain_b.as_ref(),
-                    m,
-                    k,
-                    n,
-                );
-                if has_mmq_lo {
-                    rec.matmul_mmq_lo_at(
-                        dt,
-                        [
-                            qa_lo.as_ref(),
-                            dact_lo.as_ref(),
-                            sact_lo.as_ref(),
-                            qlo.as_ref(),
-                            slo.as_ref(),
-                        ],
-                        w_addr,
-                        w_base,
-                        ref_lo_b.as_ref(),
-                        m,
-                        k,
-                        n,
-                    );
-                } else {
-                    // Symmetric format without a fused 64x64 `-DACT_LO` build (Q2_0): mirror
-                    // the adapter's two-pass `matmul_mmq_at` + `add_scaled` reference.
-                    let tmp = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
-                    rec.matmul_mmq_at(
-                        dt,
-                        qa_lo.as_ref(),
-                        dact_lo.as_ref(),
-                        sact_lo.as_ref(),
-                        w_addr,
-                        w_base,
-                        ref_lo_b.as_ref(),
-                        m,
-                        k,
-                        n,
-                    );
-                    rec.matmul_mmq_at(
-                        dt,
-                        qlo.as_ref(),
-                        dact_lo.as_ref(),
-                        slo.as_ref(),
-                        w_addr,
-                        w_base,
-                        tmp.as_ref(),
-                        m,
-                        k,
-                        n,
-                    );
-                    rec.add_scaled(
-                        tmp.as_ref(),
-                        ref_lo_b.as_ref(),
-                        1.0 / crate::recorder::QUANT_Q8_LO_DIV,
-                        m * n,
-                    );
-                    ref_lo_tmp = Some(tmp);
-                }
-                rec.finish().unwrap();
-                drop(ref_lo_tmp);
-                let mut ref_plain = vec![0f32; mpad * n];
-                let mut ref_lo = vec![0f32; mpad * n];
-                be.download(
-                    ref_plain_b.as_ref(),
-                    bytemuck::cast_slice_mut(&mut ref_plain),
-                )
-                .unwrap();
-                be.download(ref_lo_b.as_ref(), bytemuck::cast_slice_mut(&mut ref_lo))
-                    .unwrap();
-
-                let sentinel_init = vec![SENTINEL; mpad * n];
+                let (ref_plain, ref_lo, has_mmq_lo) =
+                    mmq_64x64_reference(&be, dt, &acts, w_addr, w_base, (m, k, n));
 
                 for tile in [Tile128x64, Tile128x128] {
-                    let out_plain_b = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
-                    let out_lo_b = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
-                    be.upload(out_plain_b.as_ref(), bytemuck::cast_slice(&sentinel_init))
-                        .unwrap();
-                    be.upload(out_lo_b.as_ref(), bytemuck::cast_slice(&sentinel_init))
-                        .unwrap();
-
-                    let rec = be.recorder().unwrap();
-                    rec.matmul_mmq_wide_at(
-                        dt,
-                        tile,
-                        qa.as_ref(),
-                        dact.as_ref(),
-                        sact.as_ref(),
-                        w_addr,
-                        w_base,
-                        out_plain_b.as_ref(),
-                        m,
-                        k,
-                        n,
-                    );
-                    rec.matmul_mmq_wide_lo_at(
-                        dt,
-                        tile,
-                        [
-                            qa_lo.as_ref(),
-                            dact_lo.as_ref(),
-                            sact_lo.as_ref(),
-                            qlo.as_ref(),
-                            slo.as_ref(),
-                        ],
-                        w_addr,
-                        w_base,
-                        out_lo_b.as_ref(),
-                        m,
-                        k,
-                        n,
-                    );
-                    rec.finish().unwrap();
-
-                    let mut got_plain = vec![0f32; mpad * n];
-                    let mut got_lo = vec![0f32; mpad * n];
-                    be.download(
-                        out_plain_b.as_ref(),
-                        bytemuck::cast_slice_mut(&mut got_plain),
-                    )
-                    .unwrap();
-                    be.download(out_lo_b.as_ref(), bytemuck::cast_slice_mut(&mut got_lo))
-                        .unwrap();
+                    let (got_plain, got_lo) =
+                        run_mmq_wide(&be, dt, tile, &acts, w_addr, w_base, (m, k, n));
 
                     // Padding rows m..mpad must remain untouched.
                     for r in m..mpad {

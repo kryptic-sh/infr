@@ -6,6 +6,8 @@ use super::quant_synth::{
     synth_tq2_0,
 };
 use super::*;
+use infr_core::config::Config;
+use std::sync::Arc;
 
 // naive reference matmul: dst[r,o] = sum_i x[r,i] * w[o,i]   (w row-major [out_f, in_f])
 fn ref_linear(x: &[f32], w: &[f32], m: usize, in_f: usize, out_f: usize) -> Vec<f32> {
@@ -518,6 +520,86 @@ fn linear_f16_cmm_parity() {
     let (m, in_f, out_f) = (40usize, 256usize, 128usize);
     let wf = rand_f32(out_f * in_f, 230);
     check_quant_linear_parity_impl(DType::F16, f16_bytes(&wf), m, in_f, out_f, 1e-3, false);
+}
+
+/// `n` values of magnitude 1/2 to 15/16 with scattered signs, each exact in F16 and BF16: no
+/// element of a row is small enough for a kernel to drop it unnoticed.
+fn weighty_values(n: usize, seed: u32) -> Vec<f32> {
+    (0..n as u32)
+        .map(|i| {
+            let h = (i ^ seed).wrapping_mul(0x9E37_79B1) >> 24;
+            let magnitude = (8 + (h & 7)) as f32 / 16.0;
+            if h & 8 == 0 {
+                magnitude
+            } else {
+                -magnitude
+            }
+        })
+        .collect()
+}
+
+// The float `_cmm` kernels need a row width that is a multiple of 32 and the `_rt` ones of 16; at
+// another width they read the wrong weights. 64 takes either, 80 only `_rt`, 100 neither. `out_f`
+// suits the cooperative tile throughout, so the width and the row count alone decide.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_float_row_widths_match_the_cpu_on_the_kernels_that_take_them() {
+    const TEST: &str = "linear_float_row_widths_match_the_cpu_on_the_kernels_that_take_them";
+    let out_f = 64usize;
+    // Default switches, whatever the environment says: the kernels asserted below are theirs.
+    let be = MetalBackend::new_with(Arc::new(Config::default())).expect("metal backend");
+    for (dtype, plain, rt, cmm) in [
+        (DType::F16, "linear_f16", "linear_f16_rt", "linear_f16_cmm"),
+        (
+            DType::Bf16,
+            "linear_bf16",
+            "linear_bf16_rt",
+            "linear_bf16_cmm",
+        ),
+        (DType::F32, "linear_f32", "linear_f32_rt", "linear_f32_cmm"),
+    ] {
+        for in_f in [64usize, 80, 100] {
+            for m in [1usize, 4, 8] {
+                let mut g = Graph::new();
+                let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+                let w = g.weight(TensorDesc::new(vec![out_f, in_f], dtype));
+                let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+                g.push(Op::Linear {
+                    x,
+                    weight: w,
+                    dst,
+                    m: m as u32,
+                    in_f: in_f as u32,
+                    out_f: out_f as u32,
+                    w_off: 0,
+                });
+                let wf = weighty_values(out_f * in_f, 0x5EED);
+                let wbytes = match dtype {
+                    DType::F16 => f16_bytes(&wf),
+                    DType::Bf16 => bf16_bytes(&wf),
+                    _ => f32_bytes(&wf),
+                };
+                let bound = vec![
+                    (x, f32_bytes(&weighty_values(m * in_f, 0xF00D))),
+                    (w, wbytes),
+                ];
+                let cpu = run(&CpuBackend::new(), &g, &bound, dst, m * out_f);
+                be.observe_dispatches(true);
+                let mtl = run(&be, &g, &bound, dst, m * out_f);
+                let what = format!("{dtype:?} m={m} in_f={in_f}");
+                assert_close(&cpu, &mtl, 1e-3, &what);
+                let expected = match (m, in_f) {
+                    (1, _) | (_, 100) => plain,
+                    (8, 64) => cmm,
+                    _ => rt,
+                };
+                match (expected == cmm).then(|| be.kernel_fits(cmm, 128)) {
+                    Some(Err(why)) => infr_testkit::not_exercised(TEST, &why),
+                    _ => be.assert_kernel_dispatched(expected),
+                }
+            }
+        }
+    }
 }
 
 // Quantized Linear: Metal dequants the weight to f32 (via infr_gguf) and matmuls. Compare to a

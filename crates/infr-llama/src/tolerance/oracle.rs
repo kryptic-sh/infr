@@ -30,17 +30,20 @@
 //! - **A canary** under [`Mode::On`]: the first reference of an [`Oracle`] served from the cache
 //!   is recomputed (the shortest prompt's, for a gate's greedy runs) and compared bit for bit; a
 //!   mismatch fails the run and names the entry. It catches a gap in the key or the fingerprint.
-//! - **[`Mode::Verify`]** recomputes every lookup and fails on any stored entry that differs.
+//! - **[`Mode::Verify`]** recomputes every lookup and fails on any stored entry that differs, or
+//!   that is sealed and does not decode.
 //!
 //! # On disk
 //!
-//! Under [`RefCache::default_root`], one directory per code fingerprint (a generation), each with
-//! a marker naming its fingerprint, a last-used stamp and one file per entry, all in
+//! Under [`RefCache::default_root`], one directory per code fingerprint (a generation), each with a
+//! marker naming its fingerprint, a last-used stamp and one file per entry, all in
 //! `infr_core::kernel_cache`'s envelope (magic, version, verbatim key, checksum, atomic durable
-//! write). A checksum failure deletes the entry; any other mismatch is a miss. Cleanup
-//! (`cleanup`) runs once per process when a cache opens, only by the process holding its lock,
-//! and deletes nothing it cannot prove its own by name and header, nothing newer than
-//! [`Limits::grace`], no symlink and nothing outside its root.
+//! write). A checksum failure deletes the entry; any other mismatch is a miss. So is a sealed entry
+//! that does not decode, except under [`Mode::Verify`], which fails on it: the fingerprint says
+//! this code wrote it, so it points to a codec bug. Cleanup (`cleanup`) runs once per process when
+//! a cache opens, only by the process holding its lock, and deletes nothing it cannot prove its own
+//! by name and header, nothing newer than [`Limits::grace`], no symlink and nothing outside its
+//! root.
 
 use super::gate::kv_types;
 use crate::seam::ForcedLogits;
@@ -77,7 +80,8 @@ pub fn fingerprint() -> Option<&'static str> {
 pub enum Mode {
     /// Serve a stored entry (with the canary), compute and store a missing one.
     On,
-    /// Always compute, fail on a stored entry that differs, store a missing one.
+    /// Always compute, fail on a stored entry that differs or that is sealed and does not decode,
+    /// store a missing one.
     Verify,
     /// Always compute and store, never read.
     Refresh,
@@ -243,7 +247,8 @@ impl RefCache {
 
     /// The entry stored under `key`, if one is there and whole. A damaged one is deleted; non-
     /// `NotFound` I/O errors, malformed entries, and key mismatches are logged and treated as
-    /// misses so the caller safely recomputes the reference.
+    /// misses so the caller safely recomputes the reference. So is a sealed entry that does not
+    /// decode, except under [`Mode::Verify`], where it is an error.
     fn read(&self, key: &[u8]) -> Result<Option<ForcedLogits>> {
         let path = self.entry_path(key);
         let data = match std::fs::read(&path) {
@@ -261,6 +266,14 @@ impl RefCache {
             Ok(payload) => {
                 let run = match decode(payload) {
                     Ok(run) => run,
+                    // The fingerprint says this code wrote the entry, so it points to a codec bug,
+                    // which `verify` is there to find.
+                    Err(e) if self.mode == Mode::Verify => {
+                        return Err(e.context(format!(
+                            "reference cache verify: the entry {} does not decode",
+                            path.display()
+                        )));
+                    }
                     Err(e) => {
                         (self.log)(&format!(
                             "refcache: {} is malformed, treating as miss: {e:#}",

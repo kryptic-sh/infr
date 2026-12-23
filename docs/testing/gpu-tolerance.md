@@ -5272,7 +5272,7 @@ library takes an opened cache and reads no environment):
 | Value     | What a lookup does                                                                                                                                                                                                                                                                                                                                                                       |
 | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `on`      | The default. Serve a stored entry, compute and store a missing one. The shortest prompt among a case's served greedy runs is recomputed and compared bit for bit (the canary); a case with none served recomputes the first other run served. Emulated entries carry a separate canary of their own: the first served emulated run of a case is recomputed and compared bit for bit too. |
-| `verify`  | Always compute; fail on a stored entry that differs bit for bit, naming it; store a missing one.                                                                                                                                                                                                                                                                                         |
+| `verify`  | Always compute; fail on a stored entry that differs bit for bit, naming it, or that is sealed and does not decode, naming it and the reason; store a missing one.                                                                                                                                                                                                                        |
 | `refresh` | Always compute and store; never read.                                                                                                                                                                                                                                                                                                                                                    |
 | `off`     | No cache: the reference is computed, as before the cache existed.                                                                                                                                                                                                                                                                                                                        |
 | `clear`   | Remove everything the cache owns, then run as `off`.                                                                                                                                                                                                                                                                                                                                     |
@@ -5373,11 +5373,13 @@ failed) or `verified`, with the entry's file name and the query;
 `refcache canary` when a served entry was recomputed and matched;
 `refcache: <path> failed its checksum and was deleted` when a stored entry is
 damaged; and `refcache: <path> could not be read (<error>), treating as miss`,
-`refcache: <path> is malformed, treating as miss` or
-`refcache: <path> had a key mismatch, treating as miss` when a stored entry
-cannot be used and falls back to recomputing. Each case also logs three timing
-lines with the others, `time <key>: the CPU reference's weights hashed <s>` (the
-SHA-256 of the model file for the key, zero without a cache),
+`refcache: <path> is malformed, treating as miss` (followed by `: <reason>` when
+the entry is sealed and does not decode; `verify` fails on such an entry
+instead) or `refcache: <path> had a key mismatch, treating as miss` when a
+stored entry cannot be used and falls back to recomputing. Each case also logs
+three timing lines with the others,
+`time <key>: the CPU reference's weights hashed <s>` (the SHA-256 of the model
+file for the key, zero without a cache),
 `time <key>: the CPU reference computed <s>` and
 `time <key>: the CPU reference read from the cache <s>`, so a report can say
 which reference it used and what it cost.

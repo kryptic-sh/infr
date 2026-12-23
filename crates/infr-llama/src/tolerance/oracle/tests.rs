@@ -187,6 +187,20 @@ fn an_entry_whose_rows_do_not_fit_is_a_miss() {
 }
 
 #[test]
+fn verify_fails_on_a_sealed_entry_that_does_not_decode() {
+    let root = tmp_root("unfit-verify");
+    let c = RefCache::open_with(&root, FP, Mode::Verify, Limits::DEFAULT, |_| {}).expect("open");
+    let mut unfit = run(1);
+    unfit.logits.pop();
+    c.write(b"unfit", &unfit).unwrap();
+
+    let e = format!("{:#}", c.read(b"unfit").expect_err("verify must fail"));
+    let name = c.entry_path(b"unfit").display().to_string();
+    assert!(e.contains(&name), "{e}");
+    assert!(e.contains("do not fit"), "{e}");
+}
+
+#[test]
 fn a_run_round_trips_through_its_encoding() {
     for r in [
         run(1),

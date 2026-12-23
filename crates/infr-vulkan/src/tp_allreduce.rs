@@ -159,10 +159,6 @@ pub struct AllReduce {
     host_bufs: std::sync::Mutex<Vec<Vec<u8>>>,
 }
 
-// The P2P exports/imports are Send/Sync under the same whole-backend discipline as the buffers.
-unsafe impl Send for AllReduce {}
-unsafe impl Sync for AllReduce {}
-
 impl AllReduce {
     /// The transport mode chosen for the report.
     pub fn mode(&self) -> AllReduceMode {

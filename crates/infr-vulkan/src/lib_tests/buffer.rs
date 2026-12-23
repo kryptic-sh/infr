@@ -456,3 +456,13 @@ fn an_empty_buffer_is_still_made_with_a_size() {
     assert_eq!(create_size(1), 4);
     assert_eq!(create_size(4096), 4096);
 }
+
+/// The handles other threads are given stay `Send` and `Sync` by their fields alone.
+#[test]
+fn the_shared_handles_are_send_and_sync() {
+    fn send_and_sync<T: Send + Sync>() {}
+    send_and_sync::<crate::p2p::P2pExport>();
+    send_and_sync::<crate::tp_allreduce::AllReduce>();
+    send_and_sync::<crate::tp_sem::TpExportSemaphore>();
+    send_and_sync::<crate::tp_sem::TpImportSemaphore>();
+}

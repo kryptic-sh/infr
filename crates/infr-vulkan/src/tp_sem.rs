@@ -38,10 +38,6 @@ pub struct TpExportSemaphore {
     fd: RawFd,
 }
 
-// The semaphore + fd are Send/Sync under the same whole-backend mutex discipline as the buffers.
-unsafe impl Send for TpExportSemaphore {}
-unsafe impl Sync for TpExportSemaphore {}
-
 impl Drop for TpExportSemaphore {
     fn drop(&mut self) {
         // A submit that never completed may still wait on or signal it (see `gpu_wait`).
@@ -63,9 +59,6 @@ pub struct TpImportSemaphore {
     shared: Arc<VulkanShared>,
     sem: vk::Semaphore,
 }
-
-unsafe impl Send for TpImportSemaphore {}
-unsafe impl Sync for TpImportSemaphore {}
 
 impl Drop for TpImportSemaphore {
     fn drop(&mut self) {

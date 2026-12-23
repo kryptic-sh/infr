@@ -102,10 +102,6 @@ pub struct P2pExport {
     driver_id: Option<vk::DriverId>,
 }
 
-// The fd + VkBuffer are Send/Sync under the same whole-backend mutex discipline as VkBuffer.
-unsafe impl Send for P2pExport {}
-unsafe impl Sync for P2pExport {}
-
 impl P2pExport {
     /// The device-A buffer aliasing the exported memory — upload/download/copy into it through the
     /// backend that produced this export (device A) exactly like any other buffer.

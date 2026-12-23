@@ -31,7 +31,7 @@ impl SeamModel {
     pub fn generate_metal_spec(
         &self,
         session: &mut DenseMetalSession,
-        draft: &SeamModel,
+        draft: &Self,
         draft_session: &mut DenseMetalSession,
         prompt: &str,
         max_new: usize,

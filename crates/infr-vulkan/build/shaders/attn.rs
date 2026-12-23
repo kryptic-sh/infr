@@ -333,8 +333,8 @@ pub(super) const ATTN: &[Entry] = &[
     // always share the cache dtype, so both sides route through one FMT (-DKMAINLINE -DVMAINLINE).
     // Always -DKV_BDA (the inline decode reads by device address). `_nohd` twin for
     // INFR_NO_ATTN_HD A/B (matches the f16 `attn_partial_nohd_bda`). Selected by
-    // Recorder::attn_kv_split_impl's `kv_ml` arm; adapter/lower/attention/route.rs's `decode_inline`
-    // gate.
+    // Recorder::attn_kv_split_impl's `kv_ml` arm; adapter/lower/attention/route.rs's
+    // `decode_inline` gate.
     (
         "attn_partial",
         "attn_partial_ml_q4_0_bda",

@@ -355,11 +355,11 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             ..
         } = self.a;
         let ReplayRoute { window, pscale, .. } = *route;
+        // Coupled: the Dynamic route's kernels' q8 variant.
+        let kv_q8 = k_q8 && v_q8;
         // KV u64/BDA (#74): fork the record-once decode read to the pointer twin when both
         // KV buffers expose a device address (they always do on decode). The caches persist
         // across the replay, so their addresses are stable in the push. Kept dual-arm.
-        // Coupled: the Dynamic route's kernels' q8 variant.
-        let kv_q8 = k_q8 && v_q8;
         let kb = r(*k_cache)?;
         let vb = r(*v_cache)?;
         match (kb.device_addr(), vb.device_addr()) {
@@ -422,11 +422,6 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             ne,
             ..
         } = *route;
-        // Dequant a quantized KV side → a transient f16 scratch, then run the f16 attention on
-        // it. Q8 only dequants on PREFILL (rows>1; decode reads Q8 natively via the coalesced
-        // split/scalar kernels — the scalar O(kv²) path TDR-hangs at depth). The mainline
-        // low-bit quants (q4_0/…/iq4_nl) have no native read, so they dequant on EVERY pass
-        // (prefill + decode). The persistent cache stays quantized (footprint preserved).
         // Expand a KV side into the f16 scratch: native Q8 (planar), f32 cast (store_f16),
         // else the shared quant/bf16 dequant (dequant_kv_f16).
         // #74: the dequant READERS read the SOURCE cache (`r(*k_cache)?`/`r(*v_cache)?`, always

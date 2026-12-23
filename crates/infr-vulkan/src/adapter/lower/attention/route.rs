@@ -374,17 +374,16 @@ fn decode_inline(
     // rows==1 split-K decode read, which reads exactly kv_len keys ≤ att_cap_rows; gating
     // on it here just disabled inline whenever the cache was sized tightly.)
     let dec_ring_past = dec_swa_window > 0 && kv_len > att_cap_rows;
-    let decode_inline = rows == 1
-            && hd % 4 == 0
-            && hd <= 512
-            && !dec_ring_past
-            && dec_span > dec_chunk
-            && kdt == vdt
-            && is_kv_inline_decode(kdt)
-            // OPT-IN (default OFF): the inline block decode does not beat the
-            // dequant→f16 prepass, so it stays behind `kv.inline_decode` for A/B runs.
-            && be_.cfg().kv.inline_decode;
-    decode_inline
+    rows == 1
+        && hd % 4 == 0
+        && hd <= 512
+        && !dec_ring_past
+        && dec_span > dec_chunk
+        && kdt == vdt
+        && is_kv_inline_decode(kdt)
+        // OPT-IN (default OFF): the inline block decode does not beat the
+        // dequant→f16 prepass, so it stays behind `kv.inline_decode` for A/B runs.
+        && be_.cfg().kv.inline_decode
 }
 
 /// The coopmat flash prefill's geometry and variant, KV formats aside.
@@ -501,6 +500,11 @@ fn kv_sides(
     let AttnCall {
         rows, k_q8, v_q8, ..
     } = *a;
+    // Dequant a quantized KV side → a transient f16 scratch, then run the f16 attention on
+    // it. Q8 only dequants on PREFILL (rows>1; decode reads Q8 natively via the coalesced
+    // split/scalar kernels — the scalar O(kv²) path TDR-hangs at depth). The mainline
+    // low-bit quants (q4_0/…/iq4_nl) have no native read, so they dequant on EVERY pass
+    // (prefill + decode). The persistent cache stays quantized (footprint preserved).
     let deq_k =
         flash_deq_fmt.is_none() && ((k_q8 && rows > 1) || (is_kv_prepass(kdt) && !decode_inline));
     let deq_v =

@@ -104,9 +104,9 @@ layout(binding = 5) writeonly buffer DB { float dst[]; };
 //
 // These two capacities are the kernel's only hard dimension limits (sized for DeepSeek V2/V3:
 // kv_lora_rank 512, qk_rope_dim 64). A shader cannot reject a dispatch, so the HOST enforces them:
-// `MLA_MAX_KEY_LEN` / `MLA_MAX_KV_LORA_RANK` in `src/adapter/lower/attention_mla.rs` mirror these two
-// numbers, are asserted equal to them by the `mla_shader_bounds_match_host` test (which parses THIS
-// file), and the `Op::Mla` arm fails loudly with the offending dims before dispatching.
+// `MLA_MAX_KEY_LEN` / `MLA_MAX_KV_LORA_RANK` in `src/adapter/lower/attention_mla.rs` mirror these
+// two numbers, are asserted equal to them by the `mla_shader_bounds_match_host` test (which parses
+// THIS file), and the `Op::Mla` arm fails loudly with the offending dims before dispatching.
 #define MLA_MAX_KEY_LEN 576
 #define MLA_MAX_KV_LORA_RANK 512
 shared float sq[MLA_MAX_KEY_LEN];

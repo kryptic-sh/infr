@@ -1,5 +1,8 @@
 //! `lower_op`'s arms for attention, the KV-cache write and the attention head gate. The
 //! attention arm unpacks its op here, [`route`] chooses what serves it and [`record`] records it.
+//!
+//! Each op keeps one arm function of its own, so `lower_op` stays exhaustive over `Op`, and no arm
+//! carries an `instrument` attribute, so each op records one profiler site.
 
 use super::*;
 

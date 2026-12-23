@@ -2105,8 +2105,8 @@ uses float inputs.
 
 ### B-CHAT-TEMPLATE-FILE — no way to give a model another chat template (2026-12-24)
 
-**Tag:** chat · cli · config · **Kind:** feature · **Waits for:** the refactor
-landing
+**Tag:** chat · cli · config · **Kind:** feature, approved (owner, 2026-12-24):
+to be built once all the refactors are in · **Waits for:** the refactor landing
 
 infr reads the chat template from the GGUF only. A file with a wrong template
 cannot be used with `infr run` or `/v1/chat/completions`; the way around it is

@@ -32,6 +32,7 @@ pub(crate) use exec::blk32_batch;
 pub use exec::q4k_expert_repack_available;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use exec::q8_0_decodes_once;
+use exec::ATTN_QUERY_BLOCK;
 mod kernels;
 mod moe;
 mod quant;
@@ -883,9 +884,6 @@ pub(crate) fn bytes_to_f32(bytes: &[u8], dtype: DType) -> Vec<f32> {
         other => dequant_block(other, bytes).expect("cpu backend: host dequant"),
     }
 }
-
-/// Query rows one `Op::Attention` task runs for one head; see the dispatch there.
-const ATTN_QUERY_BLOCK: usize = 16;
 
 /// An F32 weight row as `f32`s: borrowed in place when it is 4-aligned (the hot path — every
 /// real GGUF's alignment is a multiple of 4), copied through [`bytes_to_f32`] when the file's

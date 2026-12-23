@@ -7251,22 +7251,6 @@ Only the `lower_op` route has been observed. The B45 guard test
 before its fix. The other routes named above fail only on a broken binding or a
 paging I/O error, and no test produces either, so their cleanup is unverified.
 
-### B-STATIC-FIRST-RECORDER-LEAK — a failed live-params setup leaks the forward's first recorder (2026-12-23)
-
-**Tag:** vulkan · recorder · **Kind:** defect · **Severity:** low
-
-`execute_static` (`crates/infr-vulkan/src/adapter/exec.rs`) opens its first
-recorder and then calls `live_decode_params`, whose errors (no positions tensor,
-a failed `alloc` or `upload`) leave through a bare `?`. `Recorder` has no
-`Drop`, so its command buffer, its timestamp query pool and, on a device without
-push descriptors, its descriptor pool are not freed. Nothing recorded into it
-has been submitted, so no memory in use by the GPU is involved.
-
-- **Evidence:** by reading; no test makes these calls fail (as in B48).
-- **Fix:** open the recorder after the live params, or discard it on that error.
-  Opening it later moves the point at which the staging ring is settled
-  (`Recorder::new_inner`) past the `params` upload, so check that first.
-
 ### B49 — the full-softmax MoE weight has no regression test, and cannot have one here (2026-08-10)
 
 **Tag:** CR-2026-08-09 deepseek · **Blocked on:** hardware — a Vulkan

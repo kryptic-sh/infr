@@ -963,6 +963,7 @@ fn no_infr_env_reads_outside_the_config_layer() {
         "INFR_TEST_LLAMA",
         "INFR_TEST_PAGER_TRACE",
         "INFR_TEST_QWEN2",
+        "INFR_TEST_RECORDER_LEAK_CHILD",
         "INFR_TEST_PLAT_MEMORY_JOB_CHILD",
     ];
 

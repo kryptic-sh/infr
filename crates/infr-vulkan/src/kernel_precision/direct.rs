@@ -276,6 +276,9 @@ pub(super) fn record(
     f: impl FnOnce(&Recorder<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     let rec = be.recorder().map_err(|e| e.to_string())?;
-    f(&rec)?;
+    if let Err(e) = f(&rec) {
+        let _ = rec.discard(); // the recording error is the one to report
+        return Err(e);
+    }
     rec.finish().map_err(|e| e.to_string())
 }

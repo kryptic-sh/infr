@@ -129,7 +129,7 @@ fn refuse_an_expected_backend(e: &dyn Display) {
 /// Write a test's `skip:` line. It goes to stderr with `writeln!`: the libtest harness shows it
 /// beside a passing test, where it would capture an `eprintln!`; nextest hides a passing test's
 /// output either way, and shows it with `--success-output immediate` or `--no-capture`.
-fn note_skip(why: &dyn Display) {
+pub fn note_skip(why: &dyn Display) {
     writeln!(std::io::stderr(), "skip: {why}").expect("stderr");
 }
 

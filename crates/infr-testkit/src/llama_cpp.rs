@@ -5,20 +5,16 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use crate::console::no_console_window;
+
 /// Run `exe` with `args` and no console window, panicking on a failure; returns its stdout and
 /// stderr together (llama.cpp logs to stderr).
 pub fn run_headless(exe: &str, args: &[&OsStr]) -> String {
     let mut cmd = std::process::Command::new(exe);
     cmd.args(args).stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        /// `CREATE_NO_WINDOW` from the Win32 process-creation flags: a console program started
-        /// from a test runner opens no window of its own. Other platforms have no such window.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let out = cmd.output().unwrap_or_else(|e| panic!("run {exe}: {e}"));
+    let out = no_console_window(&mut cmd)
+        .output()
+        .unwrap_or_else(|e| panic!("run {exe}: {e}"));
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),

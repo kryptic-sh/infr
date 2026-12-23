@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "../../../tests/gpuav_support/mod.rs"]
+mod gpuav_support;
+
 /// The paged early-submit cadence starts at the configured count, doubles at every cut it
 /// opened the next recorder for, starts over when the paging paths opened the recorder (a
 /// paged MoE drain or a ring rotation), and never cuts when configured off.
@@ -369,4 +372,97 @@ fn attn_temp_refuses_decode_replay() {
             kind: "AttnTemp"
         })
     ));
+}
+
+/// The child's last line, which tells its parent the decodes ran rather than skipped.
+const LIVE_PARAMS_CHILD_RAN: &str = "recorder leak child: ran";
+
+/// A static decode whose live `params` cannot be set up returns that error and frees the recorder
+/// it had already opened. A leaked recorder changes no output and no error text: only the Khronos
+/// validation layer sees it, as a live object when the device is destroyed. The layer is set up
+/// through the loader's environment, before the process's first Vulkan call, so the test runs
+/// itself again as a child that has it.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU and the Khronos validation layer"]
+fn a_failed_live_params_setup_leaves_no_vulkan_object_behind() {
+    const NAME: &str = "a_failed_live_params_setup_leaves_no_vulkan_object_behind";
+    if std::env::var_os("INFR_TEST_RECORDER_LEAK_CHILD").is_some() {
+        return decode_around_a_failed_live_params_setup();
+    }
+    let (_, module) = module_path!()
+        .split_once("::")
+        .expect("a module path starts with the crate's name");
+    let log = gpuav_support::log_path("recorder-leak");
+    let mut command = std::process::Command::new(std::env::current_exe().expect("the test binary"));
+    command
+        .args([&format!("{module}::{NAME}"), "--exact", "--ignored"])
+        .arg("--nocapture")
+        .env("INFR_TEST_RECORDER_LEAK_CHILD", "1")
+        .env("VK_LOADER_LAYERS_ENABLE", "VK_LAYER_KHRONOS_validation")
+        .env("VK_KHRONOS_VALIDATION_LOG_FILENAME", &log)
+        .stdin(std::process::Stdio::null());
+    let child = infr_testkit::console::no_console_window(&mut command)
+        .output()
+        .expect("spawn the child test");
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    let stderr = String::from_utf8_lossy(&child.stderr);
+    eprintln!("child stdout:\n{stdout}\nchild stderr:\n{stderr}");
+    // Success alone would also be what a child that matched no test reports.
+    if !(child.status.success() && stdout.contains("1 passed")) {
+        let _ = std::fs::remove_file(&log);
+        panic!("the child failed: {}", child.status);
+    }
+    if !stderr.contains(LIVE_PARAMS_CHILD_RAN) {
+        let _ = std::fs::remove_file(&log);
+        infr_testkit::note_skip(&"the child opened no Vulkan device, so nothing was checked");
+        return;
+    }
+    gpuav_support::assert_clean(&log, NAME, "that the failed decode freed its recorder");
+}
+
+/// A decode that succeeds, one whose live `params` fail, one more that succeeds, then the backend
+/// dropped with everything on it.
+fn decode_around_a_failed_live_params_setup() {
+    let mut cfg = infr_testkit::env_config();
+    cfg.kernels.vulkan.no_replay = true;
+    // Give the recorder a descriptor pool to leak: with push descriptors and no timestamp queue
+    // it owns only a command buffer, which goes with the backend's command pool.
+    cfg.kernels.vulkan.push_desc = false;
+    let opened = VulkanBackend::new_with(std::sync::Arc::new(cfg));
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(opened) else {
+        return; // no GPU — self-skip
+    };
+    let (nh, nkv, hd) = (2usize, 1usize, 128usize);
+    let t = rope_attention(nh, nkv, hd, 1);
+    let plan = be_.compile(&t.g).unwrap();
+    let zeroed = |bytes: usize, usage| {
+        let b = be_.alloc(bytes, usage).unwrap();
+        be_.upload(b.as_ref(), &vec![0u8; bytes]).unwrap();
+        b
+    };
+    let x = zeroed(nh * hd * 4, BufferUsage::Activations);
+    let qw = zeroed(hd * 4, BufferUsage::Weights);
+    let pos = zeroed(4, BufferUsage::Staging);
+    let kc = zeroed(nkv * hd * 2, BufferUsage::KvCache);
+    let vc = zeroed(nkv * hd * 2, BufferUsage::KvCache);
+    let dst = zeroed(nh * hd * 4, BufferUsage::Activations);
+    let mut bindings = Bindings::new();
+    bindings
+        .bind(t.x, x.as_ref())
+        .bind(t.qw, qw.as_ref())
+        .bind(t.pos, pos.as_ref())
+        .bind(t.kc, kc.as_ref())
+        .bind(t.vc, vc.as_ref())
+        .bind(t.dst, dst.as_ref());
+    let decode = || be_.execute(plan.as_ref(), &bindings);
+
+    decode().expect("the control decode");
+    let injected = "injected: no live decode params";
+    crate::adapter::exec::TEST_LIVE_PARAMS_FAILURE.with(|f| f.set(Some(injected)));
+    let failed = decode();
+    crate::adapter::exec::TEST_LIVE_PARAMS_FAILURE.with(|f| f.set(None));
+    let error = failed.expect_err("the live params failed").to_string();
+    assert!(error.contains(injected), "another failure: {error}");
+    decode().expect("a decode after the failed one");
+    eprintln!("{LIVE_PARAMS_CHILD_RAN}");
 }

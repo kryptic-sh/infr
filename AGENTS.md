@@ -184,8 +184,8 @@ a breaking release.
   flag is singular, even where its key is plural.
 - Docs: `docs/<kebab-topic>.md`. A plan is `docs/plan/NN-kebab-name.md`,
   numbered in build order; a backlog item is `docs/backlog/<kebab-name>.md`,
-  without a number. The list or index of a docs directory is always its
-  `README.md`, which GitHub shows when the directory is opened.
+  with no number in the file name. The list or index of a docs directory is
+  always its `README.md`, which GitHub shows when the directory is opened.
 - A branch handed between machines is `<machine>/<slice>`.
 - A rename gets its own commit and, where users can see it, a `Breaking` entry
   with the old and the new name. Before 1.0 it keeps no alias.
@@ -217,9 +217,11 @@ For repositories that have them.
   make, a decision waiting on the owner. Each gets its item before the session
   ends.
 - `docs/backlog/README.md` is the list, one line per item: its title, linked to
-  its file, and nothing else, since a status or a reason there drifts from the
-  file. Decisions waiting on the owner and the work queue (what to pick up next)
-  come first; the rest is grouped by area and sorted by file name.
+  its file, and the number of its GitHub issue where it has one
+  (`- [Title](kebab-name.md) (#123)`). Nothing else goes there, since a status
+  or a reason drifts from the file. Decisions waiting on the owner and the work
+  queue (what to pick up next) come first; the rest is grouped by area and
+  sorted by file name.
 - Each item is a file, `docs/backlog/<kebab-name>.md`, and its name is its id.
   It has a title and a date and makes sense to somebody who wasn't there: what
   is open, what it would take, the evidence in a line or two (a symbol, a test

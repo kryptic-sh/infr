@@ -1,6 +1,6 @@
 //! The batched prefill: the un-cached suffix in chunks, chunk-major or layer-major, up to the last
 //! prompt token, which the decode loop feeds.
-use super::decode::BuildGraph;
+use super::build::{BuildArgs, BuildGraph};
 use super::{bind_layer_io, upload_step_i32, PrefillTap, SessionBufs};
 use crate::seam::routing::RouteBufs;
 use crate::seam::{e2b_ipl_rows, TokenEmbd};
@@ -371,23 +371,23 @@ pub(super) fn batched_prefill(cx: PrefillCtx<'_, '_>) -> AResult<usize> {
                     {
                         tap.chunk_starts.push(cstart);
                     }
-                    let (mut pf_g, pf_h) = build(
-                        ch.m,
-                        cstart,
-                        head_rows,
-                        false,
-                        None,
-                        false,
-                        false,
-                        false,
-                        false,
-                        false, // copy_logits_to_host: prefill tap uses HostLogits::direct
+                    let (mut pf_g, pf_h) = build(BuildArgs {
+                        batch: ch.m,
+                        start_pos: cstart,
+                        logits_rows: head_rows,
+                        denoise: false,
+                        gpu_sc: None,
+                        dyn_sc_scale: false,
+                        h_tap: false,
+                        gpu_argmax: false,
+                        gpu_sample: false,
+                        copy_logits_to_host: false, // copy_logits_to_host: prefill tap uses HostLogits::direct
                         // The token-id input + in-graph gather belong to the span that STARTS the
                         // stack; a later span reads the residual stream that one left behind.
-                        gpu_embed && span.start == 0,
-                        false, // mtp_verify: ordinary chunked prefill, not MTP verify
-                        Some(span.clone()),
-                    );
+                        use_ids: gpu_embed && span.start == 0,
+                        mtp_verify: false, // mtp_verify: ordinary chunked prefill, not MTP verify
+                        span: Some(span.clone()),
+                    });
                     // Layer-major: the next chunk of this segment reads this span's weights again, and
                     // after the segment's last chunk nothing in this prefill does. A weight cache keeps
                     // them for the one and lets them go first after the other (`WeightReuse`).

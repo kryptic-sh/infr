@@ -1,5 +1,6 @@
 //! The ordinary prefill and decode of one call: the batched prefill, the record-once decode plan,
 //! the chained and per-token decode loop, and what the slot records afterwards.
+use super::build::{BuildArgs, BuildGraph};
 use super::prefill::{batched_prefill, PrefillCtx};
 use super::{
     bind_layer_io, empty_step_outcome, replay_mirror_bypassed, replay_plan_covers_every_step,
@@ -11,29 +12,8 @@ use crate::seam::{e2b_ipl_rows, kv_forces_static, TokenEmbd};
 use crate::{Config, EngineConfig, GenStats, PerLayerEmbd};
 use anyhow::{anyhow, Result as AResult};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities};
-use infr_core::graph::Graph;
 use infr_core::tensor::DType;
 use infr_gguf::Gguf;
-
-/// The graph builder `generate_dense_backend_bound` makes for one call: `batch`, `start_pos`,
-/// `logits_rows`, `denoise`, `gpu_sc`, `dyn_sc_scale`, `h_tap`, `gpu_argmax`, `gpu_sample`,
-/// `copy_logits_to_host`, `use_ids`, `mtp_verify` and the layer `span`.
-pub(super) type BuildGraph<'a> = dyn Fn(
-        usize,
-        usize,
-        usize,
-        bool,
-        Option<bool>,
-        bool,
-        bool,
-        bool,
-        bool,
-        bool,
-        bool,
-        bool,
-        Option<std::ops::Range<usize>>,
-    ) -> (Graph, DecodeHandles)
-    + 'a;
 
 /// The ordinary prefill and decode of one call (`drive`): the model and the request, what the
 /// session start and the graph builder settled, and the slot it runs in.
@@ -347,21 +327,21 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
             // Vulkan records on the plan's first execute, and Metal's `compile` drops any tape it
             // holds and records on execute too.
             let _gp = req.and_then(|r| r.gate_pass());
-            let (mut g, h) = build(
-                1,
-                0,
-                1,
-                false,
-                None,
-                false,
-                false,
+            let (mut g, h) = build(BuildArgs {
+                batch: 1,
+                start_pos: 0,
+                logits_rows: 1,
+                denoise: false,
+                gpu_sc: None,
+                dyn_sc_scale: false,
+                h_tap: false,
                 gpu_argmax,
                 gpu_sample,
-                ro_copy_logits_to_host,
-                gpu_embed,
-                false, // mtp_verify: ordinary per-token decode, not MTP verify
-                None,  // span: the whole model in one graph
-            );
+                copy_logits_to_host: ro_copy_logits_to_host,
+                use_ids: gpu_embed,
+                mtp_verify: false, // mtp_verify: ordinary per-token decode, not MTP verify
+                span: None,        // span: the whole model in one graph
+            });
             // Baked at position 0 and valid for no other unless replayed: the backend refuses to run
             // it any other way (see `Graph::replay_only`).
             g.replay_only = true;
@@ -695,21 +675,21 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
                 && is_decode
                 && at_frontier
                 && !(gpu_argmax || gpu_sample);
-            let (g, h) = build(
-                1,
-                pos,
-                1,
-                false,
-                None,
-                false,
-                want_h,
+            let (g, h) = build(BuildArgs {
+                batch: 1,
+                start_pos: pos,
+                logits_rows: 1,
+                denoise: false,
+                gpu_sc: None,
+                dyn_sc_scale: false,
+                h_tap: want_h,
                 gpu_argmax,
                 gpu_sample,
                 copy_logits_to_host,
-                gpu_embed,
-                false, // mtp_verify: ordinary per-token decode, not MTP verify
-                None,  // span: the whole model in one graph
-            );
+                use_ids: gpu_embed,
+                mtp_verify: false, // mtp_verify: ordinary per-token decode, not MTP verify
+                span: None,        // span: the whole model in one graph
+            });
             let plan = be.compile(&g).map_err(|e| anyhow!("{e}"))?;
             let step_bufs = upload_step_i32(be, &h)?;
             let mut b = Bindings::new();

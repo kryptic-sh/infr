@@ -6,7 +6,8 @@
 //! This file settles what one call runs with, sets up the session and holds the graph builder. Its
 //! modules: `session_start` (where a turn starts in its slot), `weight_order` (the weight upload
 //! and the handles declared over it), `attention`, `deltanet`, `shortconv`, `mla` and `dsv4` (each
-//! mixer's ops), `prologue` and `tail` (before and after the layer stack), `ffn` (a layer's FFN), `verify` and `denoise` (the two one-forward calls),
+//! mixer's ops), `prologue` and `tail` (before and after the layer stack), `ffn` (a layer's FFN),
+//! `verify` and `denoise` (the two one-forward calls),
 //! `prefill` (the batched prefill) and `decode` (the decode loop around it).
 use super::routing::{RouteAsk, RouteHandles};
 use super::weights::{HcTriple, MixerW, SeamKv, SeamWeights, SessionStable};
@@ -17,6 +18,7 @@ use crate::seam::TokenEmbd;
 use crate::{Config, EngineConfig, GenStats, PerLayerEmbd};
 use anyhow::{anyhow, Result as AResult};
 use attention::{emit_attention, AttnLayer, AttnScratch};
+use build::BuildArgs;
 use decode::{drive, Drive};
 use deltanet::{emit_deltanet, DeltaScratch};
 use denoise::{denoise_forward, DenoiseCtx};
@@ -36,6 +38,7 @@ use verify::{verify_forward, VerifyCtx};
 use weight_order::{declare_weights, load_weights, DeclareCtx, Declared, LoadCtx, Loaded};
 
 mod attention;
+mod build;
 mod decode;
 mod deltanet;
 mod denoise;
@@ -1693,35 +1696,22 @@ pub(crate) fn generate_dense_backend_bound(
             ));
         }
     }
-    let build = |batch: usize,
-                 start_pos: usize,
-                 logits_rows: usize,
-                 denoise: bool,
-                 gpu_sc: Option<bool>,
-                 dyn_sc_scale: bool,
-                 h_tap: bool,
-                 gpu_argmax: bool,
-                 gpu_sample: bool,
-                 // Append an in-graph `Op::Copy` from `logits` (post-softcap) into a host-visible
-                 // Output (`DecodeHandles::logits_host`) when the LM head writes a device-local
-                 // buffer and the host will read this step's logits.
-                 copy_logits_to_host: bool,
-                 // build the graph input as TOKEN IDS + an in-graph EmbedGather (gpu_embed
-                 // callers) instead of the host-embedded f32 `hidden` rows.
-                 use_ids: bool,
-                 // Sets `Graph::mtp_verify` — see that field's doc. `true` from ONLY the
-                 // speculative-VERIFY call site below (`ForwardJob::verify` is `Some`);
-                 // `false` from every other caller (decode loop, batched prefill, DG denoise).
-                 mtp_verify: bool,
-                 // LAYER SPAN: emit the ops for `span` only, and carry the residual stream in a
-                 // caller-owned buffer instead of graph scratch — `hidden` becomes an `Input` the
-                 // caller binds and the ops mutate in place, so a span that is not the whole model
-                 // can be chained with the spans around it (`Capabilities::graph_input_inplace` is
-                 // what makes that chaining real; the seam's layer-major prefill is the caller).
-                 // `None` = the whole model with `hidden` as scratch — every other call site, and
-                 // byte-identical to what they built before the parameter existed.
-                 span: Option<std::ops::Range<usize>>|
-     -> (Graph, DecodeHandles) {
+    let build = |args: BuildArgs| -> (Graph, DecodeHandles) {
+        let BuildArgs {
+            batch,
+            start_pos,
+            logits_rows,
+            denoise,
+            gpu_sc,
+            dyn_sc_scale,
+            h_tap,
+            gpu_argmax,
+            gpu_sample,
+            copy_logits_to_host,
+            use_ids,
+            mtp_verify,
+            span,
+        } = args;
         let (l_first, l_end) = match &span {
             Some(r) => (r.start, r.end),
             None => (0, c.n_layer),

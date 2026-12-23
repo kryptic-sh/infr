@@ -27,6 +27,7 @@ use infr_core::graph::{Activation, AttnMask};
 use infr_core::tensor::{DType, TensorId};
 use infr_core::WeightSource;
 use infr_gguf::Gguf;
+use refusals::{refuse_dsv4_compressed_on_gpu, refuse_dsv4_shapes};
 use session_init::{init_session, session_stable, InitCtx};
 use session_start::{session_start, Start, SwaRing, Turn};
 use verify::{verify_forward, VerifyCtx};
@@ -42,6 +43,7 @@ mod layer;
 mod mla;
 mod prefill;
 mod prologue;
+mod refusals;
 mod scratch;
 mod session_init;
 mod session_start;
@@ -725,24 +727,7 @@ pub(crate) fn generate_dense_backend_bound(
         && matches!(k_fmt, DType::F16 | DType::Q8_0)
         && matches!(v_fmt, DType::F16 | DType::Q8_0);
 
-    // DeepSeek V4's compressed tiers on a GPU backend. Their graph (`Op::GatherRows`,
-    // `Op::CompressPool`, the compressor ring persisted through `Op::Copy` into an f32 Input, the
-    // two-segment `Op::Attention`) is checked against llama.cpp on the CPU interpreter only; no GPU
-    // backend has run it (plan 09 slice S9). Refused before the weight upload and the cache
-    // allocation, unlike the tier refusals below, which sit after the upload on purpose so that
-    // every tensor of a V4 file is validated first; this one does not depend on the tensors.
-    if c.deepseek4 && be.name() != "cpu" {
-        if let Some(l) = (0..c.n_layer).find(|&l| c.layer_compress_ratio(l) != 0) {
-            return Err(anyhow!(
-                "arch=deepseek4 (DeepSeek V4) layer {l} has compress_ratio {}: the compressed \
-                 tiers run on the CPU backend only so far, and this is the {} backend. Select the \
-                 CPU backend with `--dev cpu`, `INFR_DEV=cpu`, or `dev = \"cpu\"` under \
-                 `[device]` in the config file. See docs/models/deepseek-v4.md § \"Status\".",
-                c.layer_compress_ratio(l),
-                be.name()
-            ));
-        }
-    }
+    refuse_dsv4_compressed_on_gpu(be, c)?;
 
     // ── one-time session init: weights, KV cache, per-step IO (skipped when `state` is warm) ──
     let mut cold_reclamped = false;
@@ -1022,78 +1007,7 @@ pub(crate) fn generate_dense_backend_bound(
         && caps.gpu_sample
         && ec.spec.gpu_sample;
 
-    // DeepSeek V4: every tier emits (hyper-connections, MQA attention with sinks and the grouped
-    // output projection, the HCA and CSA compressors with the CSA tier's lightning indexer and the
-    // two-segment attention, MoE with the per-layer SwiGLU clamp under EITHER routing — the router
-    // bias, or the `ffn_gate_tid2eid` hash table); a compressed layer on a GPU is refused above.
-    // What is left below is the shape facts the emit assumes, refused by name rather than run into
-    // plausible wrong numbers. Placed after the weight upload on purpose, exactly as the deepseek32
-    // slice was: a `deepseek4` GGUF still gets every tensor it declares validated end to end. See
-    // docs/models/deepseek-v4.md § "The compressed tiers in the emit".
-    if c.deepseek4 {
-        // The lightning indexer of a ratio-4 layer ropes the same `rope_dim` tail of its heads as
-        // every other head of the layer (`build_lid_top_k`'s `n_rot()`), so its key must be at
-        // least that wide. (`Config::from_gguf` refuses a zero head count, key width or top_k.)
-        if let Some(l) = (0..c.n_layer).find(|&l| c.layer_compress_ratio(l) == 4) {
-            if c.indexer_head_size < c.rope_dim {
-                return Err(anyhow!(
-                    "arch=deepseek4 (DeepSeek V4) layer {l} has compress_ratio 4, but the \
-                     lightning indexer's attention.indexer.key_length {} is narrower than \
-                     rope.dimension_count {}, the tail every head of a compressed layer ropes.",
-                    c.indexer_head_size,
-                    c.rope_dim,
-                ));
-            }
-        }
-        // Hash-routed layers: `Op::GatherI32` reads the token's row of `ffn_gate_tid2eid` and
-        // `Op::MoeFfn::expert_ids` runs those experts. Its `[n_used, vocab]` shape is pinned in
-        // `wshape.rs` during `wload`; a hash-routed dense layer never enters the MoE `wload` arm,
-        // so refuse it here.
-        for l in (0..c.n_layer).filter(|&l| c.is_hash_moe_layer(l)) {
-            if !c.is_moe_layer(l) {
-                return Err(anyhow!(
-                    "arch=deepseek4 (DeepSeek V4) layer {l} is hash-routed but is not a MoE layer, \
-                     so its `blk.{l}.ffn_gate_tid2eid` selection has no expert bank to select from"
-                ));
-            }
-        }
-        // The hyper-connection shape every backend's fixed-size per-token scratch is built for.
-        // `Op::HyperConnectMix` asserts both on the host; catching them here names the GGUF key.
-        if c.hc_mult == 0 || c.hc_mult > infr_core::graph::HYPER_CONNECT_MAX_MULT as usize {
-            return Err(anyhow!(
-                "arch=deepseek4: deepseek4.hyper_connection.count = {} is outside 1..={} — every \
-                 backend holds a token's whole hc x hc Sinkhorn matrix in a fixed-size array.",
-                c.hc_mult,
-                infr_core::graph::HYPER_CONNECT_MAX_MULT,
-            ));
-        }
-        if c.hc_sinkhorn_iters == 0 {
-            return Err(anyhow!(
-                "arch=deepseek4: deepseek4.hyper_connection.sinkhorn_iterations = 0 — the \
-                 reference's loop still runs one normalisation over `src` at 0, a shape no config \
-                 asks for and one no backend here reproduces."
-            ));
-        }
-        // The `[nope | rope]` head split the three rope sites slice out.
-        if c.rope_dim > c.head_dim {
-            return Err(anyhow!(
-                "arch=deepseek4: rope.dimension_count {} exceeds attention.key_length {} — V4's \
-                 head is [nope | rope] with the rotated dims LAST, so the rope width cannot exceed \
-                 the head.",
-                c.rope_dim,
-                c.head_dim,
-            ));
-        }
-        // The grouped output projection's two divisibility facts, both of which would otherwise
-        // surface as a wrong `w_off` rather than an error.
-        if c.o_group_count == 0 || !(nh * c.head_dim).is_multiple_of(c.o_group_count) {
-            return Err(anyhow!(
-                "arch=deepseek4: attention.output_group_count {} must divide n_head*key_length {}",
-                c.o_group_count,
-                nh * c.head_dim,
-            ));
-        }
-    }
+    refuse_dsv4_shapes(c, nh)?;
     let build = BuildCx {
         c,
         e2b,

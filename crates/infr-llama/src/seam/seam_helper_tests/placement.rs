@@ -1,0 +1,791 @@
+//! The prefill chunk, its pins, the activation reserve, layer-major and the room read.
+
+use super::*;
+
+// NB: `parse_device_spec`'s own cases moved to `infr_core::config::tests` with the function
+// (this crate's duplicate of that grammar was deleted).
+
+/// `device.ubatch` is TWO readers, and an unusable value must split them (see the
+/// `ubatch_specified` decision recorded on [`super::ubatch_rows`]): `-u 0` / a typo yields no
+/// chunk height yet still counts as "the user pinned one", which is what disables the dense
+/// placement sweeps. Collapsing them onto `Option::is_some` would silently re-enable the sweep.
+#[test]
+fn ubatch_value_and_presence_are_separate_readers() {
+    // Own scope: the fallback pins are process-global, and this test asserts the UNPINNED
+    // default. (That this is even possible per-scope is the point of `PlacementPins`.)
+    let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+    let unset = EngineConfig::default();
+    assert!(!super::user_pinned_ubatch(&unset));
+    assert_eq!(
+        super::ubatch_rows(&unset),
+        1024,
+        "no pin, no iGPU: the 1024 default"
+    );
+
+    let pinned = EngineConfig {
+        device: infr_core::config::DeviceCfg {
+            ubatch: Some(512),
+            ubatch_specified: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(super::user_pinned_ubatch(&pinned));
+    assert_eq!(super::ubatch_rows(&pinned), 512);
+
+    // `-u 0` / `INFR_UBATCH=abc`: specified, but no usable height.
+    let adaptive = EngineConfig {
+        device: infr_core::config::DeviceCfg {
+            ubatch: Some(0),
+            ubatch_specified: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(
+        super::user_pinned_ubatch(&adaptive),
+        "an unusable value is still a pin — the sweep must stay off"
+    );
+    assert_eq!(
+        super::ubatch_rows(&adaptive),
+        1024,
+        "…and the height falls back"
+    );
+}
+
+/// An MoE model whose expert widths the batched expert GEMMs cannot cover runs its prefill on
+/// the small-m expert path, so its chunk is capped at
+/// [`infr_core::tensor::MOE_SMALL_M_CHUNK_CAP`]: the default, a placement pin and an explicit
+/// `INFR_UBATCH` alike, and through every candidate height the fit sweeps price. An aligned
+/// model, fused or split, keeps the default on a backend with the packed int8 dot, and is
+/// capped on one without it, which takes the small-m path for every chunk.
+#[test]
+fn a_width_failing_moe_model_gets_the_capped_chunk() {
+    use infr_core::tensor::{MOE_EXPERT_GEMM_TILE_N, MOE_SMALL_M_CHUNK_CAP};
+    let moe = |n_ff_exp| crate::MoeConfig {
+        n_expert: 16,
+        n_used: 2,
+        n_ff_exp,
+        scale: 1.0,
+        gating: infr_core::graph::MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+    };
+    let tile = MOE_EXPERT_GEMM_TILE_N;
+    let model = |n_embd, n_ff_exp, fused| Config {
+        n_layer: 1,
+        n_embd,
+        moe: Some(moe(n_ff_exp)),
+        gemma4_moe: fused,
+        ..Default::default()
+    };
+    let aligned = [
+        model(tile, tile, false),
+        model(2 * tile, 3 * tile, false),
+        // Fused gate|up is one GEMM of twice `n_ff_exp`: half a tile each fills it.
+        model(tile, tile / 2, true),
+    ];
+    let failing = [
+        model(tile, tile / 2, false),
+        model(tile, 3 * tile / 2, false),
+        model(3 * tile / 2, tile, false),
+        model(3 * tile / 2, tile / 2, true),
+    ];
+    let dense = Config {
+        n_layer: 1,
+        n_embd: tile / 2,
+        ..Default::default()
+    };
+    let unset = EngineConfig::default();
+    let explicit = EngineConfig {
+        device: infr_core::config::DeviceCfg {
+            ubatch: Some(512),
+            ubatch_specified: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // A backend with the packed int8 dot, so only the widths decide; the class is the default's.
+    let dot = infr_core::backend::Capabilities {
+        i8_dot: true,
+        ..Default::default()
+    };
+    let default_rows = {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        super::ubatch_rows(&unset)
+    };
+    assert!(
+        default_rows > MOE_SMALL_M_CHUNK_CAP,
+        "the default chunk is already under the cap, so this checks nothing"
+    );
+    for cfg in aligned.iter().chain([&dense]) {
+        assert_eq!(
+            super::moe_small_m_chunk_cap(cfg, true),
+            None,
+            "{:?}",
+            cfg.moe
+        );
+        let pins = PlacementPins::for_model(&dot, cfg, true);
+        let _scope = PlacementScope::enter(std::sync::Arc::new(pins));
+        assert_eq!(super::ubatch_rows(&unset), default_rows, "{:?}", cfg.moe);
+        assert_eq!(super::ubatch_rows(&explicit), 512, "{:?}", cfg.moe);
+    }
+    for cfg in &failing {
+        assert_eq!(
+            super::moe_small_m_chunk_cap(cfg, true),
+            Some(MOE_SMALL_M_CHUNK_CAP),
+            "{:?}",
+            cfg.moe
+        );
+        let pins = PlacementPins::for_model(&dot, cfg, true);
+        let _scope = PlacementScope::enter(std::sync::Arc::new(pins));
+        assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_CAP);
+        assert_eq!(super::ubatch_rows(&explicit), MOE_SMALL_M_CHUNK_CAP);
+        super::pin_ubatch(256);
+        assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_CAP);
+        assert!(
+            super::ubatch_candidates(&unset)
+                .iter()
+                .all(|&c| c <= MOE_SMALL_M_CHUNK_CAP),
+            "a fit sweep would price a chunk past the cap"
+        );
+    }
+    // Without the packed int8 dot the batched expert GEMMs are out whatever the widths, so an
+    // aligned MoE model is capped too; a dense model is not.
+    let no_dot = infr_core::backend::Capabilities::default();
+    assert!(!no_dot.i8_dot);
+    for cfg in &aligned {
+        assert_eq!(
+            super::moe_small_m_chunk_cap(cfg, false),
+            Some(MOE_SMALL_M_CHUNK_CAP),
+            "{:?}",
+            cfg.moe
+        );
+        let pins = PlacementPins::for_model(&no_dot, cfg, false);
+        let _scope = PlacementScope::enter(std::sync::Arc::new(pins));
+        assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_CAP);
+        assert_eq!(super::ubatch_rows(&explicit), MOE_SMALL_M_CHUNK_CAP);
+    }
+    assert_eq!(super::moe_small_m_chunk_cap(&dense, false), None);
+    // The scope a one-shot Vulkan entry point enters for a model carries the cap too, over a
+    // scope the caller made without it.
+    let _outer = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+    let cpu = infr_cpu::CpuBackend::new();
+    let inner = super::enter_model_scope(&cpu, &failing[0]);
+    assert!(inner.is_none(), "an active scope is reused");
+    assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_CAP);
+    // A backend with no tuning layer reports no `moe.int8_experts` switch, and the CPU has no
+    // dot either, so its fact is off.
+    assert_eq!(cpu.moe_experts_int8(), None);
+    assert!(!super::moe_experts_run_int8(&cpu));
+    // A backend with no tuning layer reads as the parameter's default, on; its own switch can
+    // turn the fact off, and the dot still gates it.
+    let no_tuning = RoomOnly::vulkan(1 << 30).with_i8_dot(true);
+    assert_eq!(no_tuning.moe_experts_int8(), None);
+    assert!(super::moe_experts_run_int8(&no_tuning));
+    assert!(!super::moe_experts_run_int8(
+        &RoomOnly::vulkan(1 << 30)
+            .with_i8_dot(true)
+            .with_moe_experts(Some(false))
+    ));
+    assert!(!super::moe_experts_run_int8(
+        &RoomOnly::vulkan(1 << 30)
+            .with_i8_dot(false)
+            .with_moe_experts(Some(true))
+    ));
+}
+
+/// `default_ubatch_rows` honors a backend-supplied `Capabilities::default_ubatch` on both
+/// integrated and discrete devices, falls back identically when it is `None`, and still lets
+/// an explicit `device.ubatch` override take precedence.
+#[test]
+fn default_ubatch_rows_honors_backend_override_and_fallback() {
+    use infr_core::backend::Capabilities;
+    let discrete_none = Capabilities::default();
+    assert_eq!(super::default_ubatch_rows(&discrete_none), 1024);
+
+    let igpu_none = Capabilities {
+        integrated: true,
+        compute_units: 2,
+        ..Default::default()
+    };
+    assert_eq!(
+        super::default_ubatch_rows(&igpu_none),
+        infr_core::integrated_ubatch_rows(2)
+    );
+
+    let igpu_unknown_cu_none = Capabilities {
+        integrated: true,
+        compute_units: 0,
+        ..Default::default()
+    };
+    assert_eq!(
+        super::default_ubatch_rows(&igpu_unknown_cu_none),
+        infr_core::integrated_ubatch_rows(0)
+    );
+
+    let igpu_tuned = Capabilities {
+        integrated: true,
+        compute_units: 0,
+        default_ubatch: Some(256),
+        ..Default::default()
+    };
+    assert_eq!(super::default_ubatch_rows(&igpu_tuned), 256);
+
+    let discrete_tuned = Capabilities {
+        integrated: false,
+        compute_units: 96,
+        default_ubatch: Some(512),
+        ..Default::default()
+    };
+    assert_eq!(super::default_ubatch_rows(&discrete_tuned), 512);
+
+    // `Some(0)` falls back identically to `None` rather than producing a 0-row chunk.
+    let discrete_zero = Capabilities {
+        default_ubatch: Some(0),
+        ..Default::default()
+    };
+    assert_eq!(super::default_ubatch_rows(&discrete_zero), 1024);
+    let igpu_zero = Capabilities {
+        integrated: true,
+        compute_units: 2,
+        default_ubatch: Some(0),
+        ..Default::default()
+    };
+    assert_eq!(super::default_ubatch_rows(&igpu_zero), 128);
+
+    // PlacementPins picks up the backend override and filters the shrink ladder below it,
+    // while explicit `device.ubatch` still wins.
+    let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::for_caps(&igpu_tuned)));
+    let unset = EngineConfig::default();
+    assert_eq!(super::ubatch_rows(&unset), 256);
+    assert_eq!(super::ubatch_candidates(&unset), vec![256, 128]);
+    let mut pinned = EngineConfig::default();
+    pinned.device.ubatch = Some(64);
+    pinned.device.ubatch_specified = true;
+    assert_eq!(super::ubatch_rows(&pinned), 64);
+    assert_eq!(super::ubatch_candidates(&pinned), vec![64]);
+}
+
+/// Two backends of different classes in one process each get their own default prefill chunk:
+/// the class comes from the pins made for each backend, not from whichever device the process
+/// opened first. Interleaved, nested and on two threads at once, as a test
+/// binary runs an integrated-GPU test beside a CPU one.
+#[test]
+fn each_backend_class_gets_its_own_default_chunk() {
+    use infr_core::backend::{Backend, Capabilities};
+    let integrated = Capabilities {
+        integrated: true,
+        compute_units: 2,
+        ..Default::default()
+    };
+    let igpu = infr_core::integrated_ubatch_rows(integrated.compute_units);
+    let cpu = infr_cpu::CpuBackend::new();
+    // What a CPU run took when no Vulkan backend had published a device class.
+    assert_eq!(super::default_ubatch_rows(&cpu.capabilities()), 1024);
+    assert_ne!(
+        igpu, 1024,
+        "the two classes share a chunk, so this checks nothing"
+    );
+    let unset = EngineConfig::default();
+    let chunk_for = |caps: &Capabilities| {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::for_caps(caps)));
+        super::ubatch_rows(&unset)
+    };
+    assert_eq!(chunk_for(&integrated), igpu);
+    {
+        let _cpu = super::enter_backend_scope(&cpu).expect("no scope was active");
+        assert_eq!(
+            super::ubatch_rows(&unset),
+            1024,
+            "the CPU took the integrated GPU's chunk"
+        );
+        assert_eq!(
+            chunk_for(&integrated),
+            igpu,
+            "nested inside the CPU's scope"
+        );
+        assert_eq!(super::ubatch_rows(&unset), 1024, "after the nested scope");
+    }
+    let (ig, dc) = std::thread::scope(|s| {
+        let ig = s.spawn(|| chunk_for(&integrated));
+        let dc = s.spawn(|| chunk_for(&Capabilities::default()));
+        (
+            ig.join().expect("igpu thread"),
+            dc.join().expect("cpu thread"),
+        )
+    });
+    assert_eq!((ig, dc), (igpu, 1024), "on two threads at once");
+}
+
+/// The context fit prices the decode logits row a session holds on the device: a budget that
+/// holds exactly `n` tokens of a vocabulary-free model holds fewer once the model has a
+/// vocabulary, and holds `n` again when raised by the row's bytes.
+#[test]
+fn the_fit_prices_the_decode_logits_row() {
+    let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+    let ec = EngineConfig::default();
+    let bare = qwen3_14b();
+    let cfg = Config {
+        vocab: 151_936,
+        ..qwen3_14b()
+    };
+    let (k, v, ub, n) = (DType::F16, DType::F16, 512usize, 4096usize);
+    let align = super::KvAlign::NONE;
+    let fit = |c: &Config, budget: u64| {
+        super::kv_fit_ctx_in_budget(c, &ec, budget, &[ub], align, k, v).expect("attention")
+    };
+    let ring = super::placement_ring(&bare, &ec, k, v);
+    let budget = super::kv_bytes_estimate_fmt(&bare, n, ring, ub, align, k, v)
+        + super::dense_act_reserve_at(&bare, n, ub)
+        + super::forced_layer_major_bytes(&bare, &ec, n, ub);
+    assert_eq!(fit(&bare, budget), n);
+    assert!(fit(&cfg, budget) < n, "the logits row was not priced");
+    assert_eq!(fit(&cfg, budget + super::logits_row_bytes(&cfg)), n);
+}
+
+/// A session whose decode row is written to the host buffer directly
+/// (`logits.decode_row = direct`) holds no device bytes for it: the reserve, the extra slots
+/// and the fork check price none, and the fit holds as many tokens as a vocabulary-free model.
+#[test]
+fn a_direct_decode_row_is_not_priced() {
+    let pins = PlacementPins {
+        logits_direct: true,
+        ..Default::default()
+    };
+    let _scope = PlacementScope::enter(std::sync::Arc::new(pins));
+    let ec = EngineConfig::default();
+    let bare = qwen3_14b();
+    let cfg = Config {
+        vocab: 151_936,
+        ..qwen3_14b()
+    };
+    let (k, v, ub, n) = (DType::F16, DType::F16, 512usize, 4096usize);
+    assert_eq!(super::logits_row_bytes(&cfg), 0);
+    assert_eq!(super::extra_slot_logits_rows(&cfg, 3), 0);
+    assert_eq!(
+        super::dense_act_reserve_at(&cfg, n, ub),
+        super::dense_act_reserve_at(&bare, n, ub),
+        "the reserve priced a device row"
+    );
+    let ring = super::placement_ring(&bare, &ec, k, v);
+    let budget = super::kv_bytes_estimate_fmt(&bare, n, ring, ub, super::KvAlign::NONE, k, v)
+        + super::dense_act_reserve_at(&bare, n, ub)
+        + super::forced_layer_major_bytes(&bare, &ec, n, ub);
+    let fit = super::kv_fit_ctx_in_budget(&cfg, &ec, budget, &[ub], super::KvAlign::NONE, k, v)
+        .expect("attention");
+    assert_eq!(fit, n, "the fit charged a device row");
+}
+
+/// Every slot of a parallel engine holds a decode logits row of its own, while the activation
+/// reserve, taken once per backend, holds one: a spilled split of two slots keeps in device
+/// memory what a vocabulary-free model's keeps with both rows taken off the room.
+#[test]
+fn each_slot_prices_its_own_logits_row() {
+    let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+    let mut ec = EngineConfig::default();
+    ec.kv.overflow = true;
+    let bare = qwen3_14b();
+    let cfg = Config {
+        vocab: 151_936,
+        ..qwen3_14b()
+    };
+    let row = super::logits_row_bytes(&cfg);
+    assert_eq!(super::extra_slot_logits_rows(&cfg, 1), 0);
+    assert_eq!(super::extra_slot_logits_rows(&cfg, 3), 2 * row);
+    let split = |c: &Config, room: u64| {
+        super::spill_split_held(
+            c,
+            &ec,
+            8192,
+            2,
+            super::KvAlign::NONE,
+            DType::F16,
+            DType::F16,
+            room,
+            0,
+            0,
+            false,
+            super::POST_KV_DEVICE_RESERVE,
+        )
+    };
+    // The split moves a whole buffer at a time, so take a room where two rows decide one.
+    let room = (0..4096)
+        .map(|i| (1u64 << 30) + i * row)
+        .find(|&r| split(&bare, r) != split(&bare, r - 2 * row))
+        .expect("a room where the two rows move a buffer");
+    let unpriced = split(&bare, room);
+    assert!(unpriced.host > 0, "the case must spill: {unpriced:?}");
+    assert_eq!(split(&cfg, room), split(&bare, room - 2 * row));
+    assert_ne!(
+        split(&cfg, room),
+        unpriced,
+        "the logits rows were not priced"
+    );
+}
+
+/// The reserve is the model documented on `dense_act_reserve_at`, term by term, at
+/// gemma-4-31B's shape and a 128-row chunk — so changing a coefficient, or dropping the pad,
+/// fails HERE rather than as a `VRAM budget exceeded` on someone's deep prefill.
+///
+/// The two numbers this pins that a reader is most likely to "simplify": the score tile is ONE
+/// live pool (`4 * n_head * ctx_pad`), not two, and the only fixed byte term is the decode
+/// logits row — the non-activation slop a 256 MiB constant used to stand in for is measured by
+/// `reclamp_ctx_to_live_room` instead of estimated twice.
+#[test]
+fn act_reserve_is_the_measured_model() {
+    let cfg = Config {
+        n_head: 32,
+        head_dim: 512,
+        head_dim_swa: 256,
+        swa_window: 1024,
+        swa_pattern: 6,
+        n_embd: 5376,
+        n_ff: 21504,
+        vocab: 262_144,
+        ..Default::default()
+    };
+    let (ctx, ubatch) = (16384usize, 128usize);
+    let rows: u64 = 128; // already a multiple of 64
+    let attn_pv: u64 = 32 * 32 * 768; // n_head x (head_dim + head_dim_swa), both shapes live
+    let attn_s: u64 = 4 * 32 * 16384; // ONE non-flash score tile: hd 512 misses the flash tier
+    let per_row = 12 * 21504 + 96 * 5376 + attn_pv + attn_s;
+    let unpadded = rows * per_row;
+    let row = 262_144 * 4; // the decode logits row, an f32 per vocabulary entry
+    let got = super::dense_act_reserve_at(&cfg, ctx, ubatch);
+    assert_eq!(
+        got,
+        unpadded * super::ACT_RESERVE_PAD.0 / super::ACT_RESERVE_PAD.1 + row,
+        "reserve must be the per-row model times the pad, plus the logits row"
+    );
+    assert_eq!(got, 703_332_352);
+    // No other fixed term: halving the rows must halve the reserve above the logits row, which
+    // a constant would floor.
+    let half = super::dense_act_reserve_at(&cfg, ctx, 64);
+    assert_eq!(
+        (half - row) * 2,
+        got - row,
+        "the reserve above the logits row is purely per-row"
+    );
+}
+
+/// The score term stops at what one chunk's tile can allocate: 1024 rows of a 16-head model at
+/// a 131,072-token context would be 8.6 GB at 4 bytes a score, past the largest binding
+/// (`NONFA_TILE_BIND_CAP`), so the reserve prices the binding and not the tile.
+#[test]
+fn act_reserve_caps_the_score_tile_at_one_binding() {
+    let cfg = Config {
+        n_head: 16,
+        head_dim: 256,
+        n_embd: 4096,
+        n_ff: 12288,
+        vocab: 32_000,
+        ..Default::default()
+    };
+    let (ctx, ubatch) = (131_072usize, 1024usize);
+    let rows: u64 = 1024;
+    let attn_pv: u64 = 32 * 16 * 256;
+    let per_row = 12 * 12288 + 96 * 4096 + attn_pv;
+    let row = 32_000 * 4;
+    let pad = |x: u64| x * super::ACT_RESERVE_PAD.0 / super::ACT_RESERVE_PAD.1;
+    let uncapped = 4 * 16 * ctx as u64;
+    assert!(rows * uncapped > super::NONFA_TILE_BIND_CAP);
+    let got = super::dense_act_reserve_at(&cfg, ctx, ubatch);
+    assert_eq!(
+        got,
+        pad(rows * (per_row + super::NONFA_TILE_BIND_CAP / rows)) + row
+    );
+    // Below the cap the tile is priced whole, as the measured-model test pins.
+    let shallow = super::dense_act_reserve_at(&cfg, 32_768, ubatch);
+    assert_eq!(shallow, pad(rows * (per_row + 4 * 16 * 32_768)) + row);
+}
+
+/// The ladder is ONE list. Both readers — `vulkan_moe_binder`'s residency /
+/// streaming sweeps and `kv_fit_ctx_for` — call [`super::ubatch_candidates`], so a rung added
+/// or removed cannot reach one and miss the other. This pins its shape, including the two
+/// rules that are easy to lose in a refactor: the current height leads, and a user-pinned
+/// `INFR_UBATCH` collapses the list to that one height.
+#[test]
+fn dense_ubatch_ladder_is_the_only_one() {
+    let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+    assert_eq!(super::DENSE_UBATCH_LADDER, [512, 256, 128]);
+    let unset = EngineConfig::default();
+    assert_eq!(super::ubatch_rows(&unset), 1024);
+    assert_eq!(super::ubatch_candidates(&unset), vec![1024, 512, 256, 128]);
+
+    // Rungs at or above the current height are filtered out — a SHRINK ladder must never
+    // raise an integrated GPU past its watchdog-safe default.
+    let pinned = |rows: usize| EngineConfig {
+        device: infr_core::config::DeviceCfg {
+            ubatch: Some(rows),
+            ubatch_specified: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(super::ubatch_candidates(&pinned(256)), vec![256]);
+    assert_eq!(super::ubatch_candidates(&pinned(2048)), vec![2048]);
+}
+
+/// The start-up VRAM wait stops at the FIRST reading whose placement decision improves, and
+/// returns THAT reading — not the stale first one and not the last read. Three reads, two
+/// sleeps: the bound is up to a second away and must not be waited out.
+#[test]
+fn a_settling_vram_read_stops_at_the_first_improving_reading() {
+    let stale = xtx(XTX_FREE - (16 << 30));
+    let clearer = xtx(XTX_FREE - (8 << 30));
+    let clear = xtx(XTX_FREE);
+    // A fourth entry no run may reach: reading past the improvement fails the script.
+    let script = [stale, clearer, clear, xtx(0)];
+    let (mut i, mut sleeps) = (0usize, 0usize);
+    let (got, reads) = super::settle_vram_reading(
+        || {
+            let v = script[i];
+            i += 1;
+            v
+        },
+        |v| v.available >= XTX_FREE - (1 << 30),
+        || sleeps += 1,
+    );
+    assert_eq!(reads, 3, "stops at the first improvement, not at the bound");
+    assert_eq!(sleeps, 2, "one sleep between each pair of reads");
+    assert_eq!(
+        got.available, clear.available,
+        "the improved reading is the one the decision uses"
+    );
+}
+
+/// With nothing improving, the wait ends at exactly the bound's read count and hands back the
+/// LAST reading: the run then pages (or refuses) on what the device actually has, exactly as it
+/// would without the wait.
+#[test]
+fn a_settling_vram_read_gives_up_at_the_bound_with_the_last_reading() {
+    let mut reads_made = 0usize;
+    let mut sleeps = 0usize;
+    let (got, reads) = super::settle_vram_reading(
+        || {
+            reads_made += 1;
+            xtx(XTX_FREE - (reads_made as u64) * (1 << 20))
+        },
+        |_| false,
+        || sleeps += 1,
+    );
+    let bound = super::vram_settle_reads();
+    assert_eq!(reads, bound);
+    assert_eq!(reads_made, bound, "every read the bound allows was made");
+    assert_eq!(sleeps, bound - 1, "…and one sleep between each pair");
+    assert_eq!(
+        got.available,
+        XTX_FREE - (bound as u64) * (1 << 20),
+        "the last reading is what the decision uses"
+    );
+}
+
+/// A reading that already decides the placement costs exactly one read and no sleep — the
+/// reason arming the wait only on a short reading is acceptable.
+#[test]
+fn a_healthy_vram_reading_costs_one_read_and_no_sleep() {
+    let mut reads = 0usize;
+    let mut sleeps = 0usize;
+    let (got, n) = super::settle_vram_reading(
+        || {
+            reads += 1;
+            xtx(XTX_FREE)
+        },
+        |_| true,
+        || sleeps += 1,
+    );
+    assert_eq!(n, 1, "a healthy first reading is the whole wait");
+    assert_eq!(reads, 1);
+    assert_eq!(sleeps, 0);
+    assert_eq!(got.available, XTX_FREE);
+}
+
+/// The weight-upload staging ring is freed before the post-load re-clamp reads the room, so a
+/// pre-load fit that already holds [`POST_KV_DEVICE_RESERVE`] holds back only the part of the
+/// ring that exceeds that reserve (`staging_past_reserve`).
+#[test]
+fn staging_past_reserve_charges_only_the_excess_above_the_post_kv_reserve() {
+    let reserve = super::POST_KV_DEVICE_RESERVE;
+    assert_eq!(super::staging_past_reserve(0, reserve), 0);
+    assert_eq!(super::staging_past_reserve(128 << 20, reserve), 0);
+    assert_eq!(super::staging_past_reserve(reserve - 1, reserve), 0);
+    assert_eq!(super::staging_past_reserve(reserve, reserve), 0);
+    assert_eq!(super::staging_past_reserve(reserve + 1, reserve), 1);
+    assert_eq!(
+        super::staging_past_reserve(reserve + (64 << 20), reserve),
+        64 << 20
+    );
+}
+
+/// Segments are runs of whole consecutive chunks of at most `max_rows` rows, a chunk taller
+/// than that alone, every chunk in exactly one, in order.
+#[test]
+fn layer_major_segments_take_whole_chunks_up_to_the_cap() {
+    let chunks = [(0, 37), (37, 74), (74, 111), (111, 148), (148, 150)];
+    assert_eq!(super::layer_major_segments(&chunks, usize::MAX), vec![0..5]);
+    assert_eq!(
+        super::layer_major_segments(&chunks, 80),
+        vec![0..2, 2..5],
+        "two 37-row chunks fit 80 rows, a third does not; 37 + 37 + 2 do"
+    );
+    assert_eq!(
+        super::layer_major_segments(&chunks, 74),
+        vec![0..2, 2..4, 4..5],
+        "a segment may fill the cap exactly"
+    );
+    assert_eq!(
+        super::layer_major_segments(&chunks, 10),
+        vec![0..1, 1..2, 2..3, 3..4, 4..5],
+        "a chunk taller than the cap is a segment alone"
+    );
+    assert!(super::layer_major_segments(&[], 10).is_empty());
+}
+
+/// The automatic segment holds what [`super::LAYER_MAJOR_CARRY_BYTES`] carries: at DeepSeek
+/// V4-Flash's geometry (`n_embd` 4096, four hyper-connection streams) a row costs the four
+/// streams and the embedded input row in f32 plus its id and position, 81 928 bytes, so a
+/// GiB holds 13 105 rows. Every other family carries the whole prompt unless
+/// `paging.layer_major_rows` says otherwise, and that setting wins on V4 too.
+#[test]
+fn layer_major_segments_carry_one_gib_at_v4_flash_geometry() {
+    let v4 = Config {
+        deepseek4: true,
+        hc_mult: 4,
+        n_embd: 4096,
+        ..Config::default()
+    };
+    assert_eq!(super::layer_major_row_bytes(&v4), 5 * 4096 * 4 + 8);
+    let ec = EngineConfig::default();
+    assert_eq!(super::layer_major_segment_rows(&ec, &v4), 13_105);
+    let dense = Config {
+        n_embd: 4096,
+        ..Config::default()
+    };
+    assert_eq!(super::layer_major_segment_rows(&ec, &dense), usize::MAX);
+    let mut capped = EngineConfig::default();
+    capped.paging.layer_major_rows = Some(512);
+    assert_eq!(super::layer_major_segment_rows(&capped, &v4), 512);
+    assert_eq!(super::layer_major_segment_rows(&capped, &dense), 512);
+    let min = super::HOST_LAYER_MAJOR_MIN_ROWS;
+    assert!(super::host_layer_major(&v4, min, false));
+    assert!(super::host_layer_major(&v4, 1024, false));
+    assert!(!super::host_layer_major(&v4, min - 1, false));
+    assert!(!super::host_layer_major(&v4, 32, false));
+    assert!(!super::host_layer_major(&dense, 1024, false));
+    // A request sharing the backend (`infr serve --parallel`) keeps chunk-major at any height,
+    // its own parallel chunk height included.
+    let parallel = super::ubatch_rows_parallel(&ec);
+    assert!(!super::host_layer_major(&v4, parallel, true));
+    assert!(!super::host_layer_major(&v4, 1024, true));
+}
+
+/// The per-prompt half of the layer-major gate: auto runs it only where it can save a read
+/// (several chunks over a cache that cannot hold every block), and `true` forces it anyway.
+#[test]
+fn layer_major_runs_only_where_it_saves_a_read() {
+    let with = |lm: Option<bool>| EngineConfig {
+        paging: infr_core::config::PagingCfg {
+            layer_major: lm,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let auto = with(None);
+    // (wanted, chunks, holds every block) -> layer-major
+    let cases = [
+        ((true, 1, false), false),
+        ((true, 1, true), false),
+        ((true, 3, true), false),
+        ((true, 3, false), true),
+        ((false, 3, false), false),
+    ];
+    for ((wanted, n, holds), want) in cases {
+        assert_eq!(
+            super::layer_major_this_prompt(&auto, wanted, n, holds),
+            want,
+            "auto: wanted={wanted} chunks={n} holds_every_block={holds}"
+        );
+    }
+    let forced = with(Some(true));
+    for (n, holds) in [(1, true), (1, false), (3, true)] {
+        assert!(
+            super::layer_major_this_prompt(&forced, true, n, holds),
+            "paging.layer_major = true forces it (chunks={n}, holds={holds})"
+        );
+    }
+    // `false` reaches here as not wanted (`layer_major_prefill` refuses it first).
+    assert!(!super::layer_major_this_prompt(
+        &with(Some(false)),
+        false,
+        3,
+        false
+    ));
+}
+
+/// The room a spill is priced from is read after the backend has given back what it holds
+/// where the cache can spill, and not before: the release returns more than the estimate, so a
+/// reading taken ahead of it prices fewer buffers in device memory than the placement keeps.
+/// Where nothing can spill, nothing is released and the estimate is carried as it was.
+#[test]
+fn the_placement_room_is_read_after_the_release_where_the_cache_can_spill() {
+    let (room, estimate, returned) = (400 << 20, 4 << 20, 12 << 20);
+    let be = RoomOnly::vulkan(room).holding(estimate, returned);
+    let (read_room, read_reclaimable) = super::placement_room(&be, false);
+    assert_eq!(
+        (read_room, read_reclaimable),
+        (Some(room), Some(estimate)),
+        "a cache that cannot spill releases nothing"
+    );
+
+    let (read_room, read_reclaimable) = super::placement_room(&be, true);
+    assert_eq!(
+        (read_room, read_reclaimable),
+        (Some(room + returned), Some(0)),
+        "the release comes before the readings, and what it returned is room"
+    );
+}
+
+#[test]
+fn placement_pins_are_per_scope_not_process_global() {
+    // The multi-model fix: two independent sessions' pins are isolated. Session A pins a chunk;
+    // inside A's scope the readers see it, and OUTSIDE any scope (or in a fresh
+    // session B's scope) they are unset — the old process-global `OnceLock` leaked A's decision
+    // into B (a silent no-op `.set()`).
+    let a = std::sync::Arc::new(PlacementPins::default());
+    let b = std::sync::Arc::new(PlacementPins::default());
+    {
+        let _sa = PlacementScope::enter(a.clone());
+        super::pin_ubatch(512);
+        assert_eq!(a.ubatch.load(std::sync::atomic::Ordering::Relaxed), 512);
+    }
+    {
+        let _sb = PlacementScope::enter(b.clone());
+        assert_eq!(
+            b.ubatch.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "B must NOT inherit A's chunk"
+        );
+    }
+}
+
+/// [`super::repin_ubatch_lower`] lowers a chunk another decision pinned and cannot raise one:
+/// a taller repin is ignored, so the re-clamp can only buy context with a shorter chunk.
+#[test]
+fn repin_ubatch_lower_lowers_and_never_raises() {
+    let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+    let ec = EngineConfig::default();
+    assert_eq!(super::ubatch_rows(&ec), 1024, "nothing pinned");
+    super::pin_ubatch(512);
+    assert_eq!(super::ubatch_rows(&ec), 512, "the sweep's pin");
+    super::repin_ubatch_lower(256);
+    assert_eq!(super::ubatch_rows(&ec), 256, "a lower repin wins");
+    super::repin_ubatch_lower(1024);
+    assert_eq!(
+        super::ubatch_rows(&ec),
+        256,
+        "a taller repin must not raise the chunk"
+    );
+}

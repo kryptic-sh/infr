@@ -24,17 +24,13 @@ pub(crate) type Blk32Batch = fn(&[u8], &[Q8x32], usize, &mut [f32]);
 /// The [`Q8x32`]-activation batch kernel an `Op::Linear` of `dt` over `in_f` inputs takes, at one
 /// row and at several, or `None` when it takes the 256-superblock [`Q8`] or a float route: the
 /// native-32-block formats (64-block for Q2_0, PQ1_0 and NVFP4, 128-block for PQ2_0, PTQ1_0 and
-/// Q1_0, whose blocks span several activation blocks) on an `in_f` of whole blocks, and Q8_0 when
-/// `q8_0_blk32` says its `in_f` is not a multiple of 256.
-pub(crate) fn blk32_batch<const CAP: bool>(
-    dt: DType,
-    in_f: usize,
-    q8_0_blk32: bool,
-) -> Option<Blk32Batch> {
+/// Q1_0, whose blocks span several activation blocks) on an `in_f` of whole blocks, and Q8_0 where
+/// [`q8_0_needs_blk32`].
+pub(crate) fn blk32_batch<const CAP: bool>(dt: DType, in_f: usize) -> Option<Blk32Batch> {
     // Whole weight blocks of `dt`: each kernel below drops a partial one.
     let whole = in_f.is_multiple_of(block_layout(dt).0);
     Some(match dt {
-        DType::Q8_0 if q8_0_blk32 => vec_dot_q8_0_32_batch::<CAP>,
+        DType::Q8_0 if q8_0_needs_blk32(dt, in_f) => vec_dot_q8_0_32_batch::<CAP>,
         DType::Q5_0 if whole => vec_dot_q5_0_32_batch::<CAP>,
         DType::Q5_1 if whole => vec_dot_q5_1_32_batch::<CAP>,
         DType::Q4_0 if whole => vec_dot_q4_0_32_batch::<CAP>,
@@ -74,9 +70,18 @@ impl<'a> LinearArgs<'a> {
     }
 }
 
-/// Whether `dt`'s int8 kernels read the 256-element activation ([`Q8`]). A Q8_0 weight whose
-/// `in_f` is not a multiple of 256 takes the [`Q8x32`] one all the same: each caller checks that.
-fn takes_q8(dt: DType) -> bool {
+/// Whether this is a Q8_0 weight that must take the [`Q8x32`] activation. Q8_0 is a native
+/// 32-block weight, so its `in_f` can be a multiple of 32 but not of 256 (e.g. gemma3-1b's
+/// 1152-dim projections), and the 256-superblock [`Q8`] kernels silently drop that tail. Every
+/// other format that takes [`Q8`] has a 256-element weight block, so its `in_f` is always a
+/// multiple of 256.
+fn q8_0_needs_blk32(dt: DType, in_f: usize) -> bool {
+    dt == DType::Q8_0 && !in_f.is_multiple_of(256)
+}
+
+/// Whether an `Op::Linear` of `dt` over `in_f` inputs takes the 256-element activation ([`Q8`])
+/// and the int8 kernels that read it.
+fn takes_q8(dt: DType, in_f: usize) -> bool {
     matches!(
         dt,
         DType::Q4K
@@ -95,7 +100,7 @@ fn takes_q8(dt: DType) -> bool {
             | DType::Q3K
             | DType::Tq2_0
             | DType::Tq1_0
-    )
+    ) && !q8_0_needs_blk32(dt, in_f)
 }
 
 /// The blocking of the per-row batch kernels: one weight row per unit.
@@ -604,20 +609,14 @@ impl CpuBackend {
             ..
         } = *l;
         let xrow = &xs[..in_f];
-        // Q8_0 is a NATIVE 32-block weight, so its `in_f` can be a multiple of 32
-        // but not 256 (e.g. gemma3-1b's 1152-dim projections). The 256-superblock
-        // Q8 activation path silently drops the sub-256 tail, so route those to the
-        // native 32-block Q8x32 kernel instead. Every other quant routed through Q8
-        // has a 256-element weight block, so its `in_f` is always 256-aligned.
-        let q8_0_blk32 = dt == DType::Q8_0 && !in_f.is_multiple_of(256);
-        let q8 = (takes_q8(dt) && !q8_0_blk32).then(|| quantize_q8(xrow));
+        let q8 = takes_q8(dt, in_f).then(|| quantize_q8(xrow));
         // The native-32-block formats (and sub-256 Q8_0) use the 32-element int8
         // activation (Q8x32), not the 256-superblock Q8; quantize the single
         // activation row once. Each of them runs the SAME batch kernel prefill
         // runs ([`blk32_batch`], so the same whole-block guard), on a one-row
         // batch, so a row's result does not depend on how many rows share its
         // `Op::Linear`.
-        let blk32 = blk32_batch::<CAP>(dt, in_f, q8_0_blk32);
+        let blk32 = blk32_batch::<CAP>(dt, in_f);
         let q8_32: Option<[Q8x32; 1]> = blk32.is_some().then(|| [quantize_q8_32(xrow)]);
         // Rows per claimed task: enough tasks for every thread to take two,
         // but no smaller than `DECODE_ROWS_MIN` (per-row claims would be all
@@ -676,12 +675,7 @@ impl CpuBackend {
         // Layout: out[r * out_f + o].  We accumulate into a transposed buffer
         // out_t[o * m + r] (contiguous in o-major order) so each parallel chunk
         // owns a contiguous slice of m floats, then scatter into out at the end.
-        // Q8_0 is a native 32-block weight: a sub-256 `in_f` (e.g. gemma3-1b's
-        // 1152-dim projections) must take the 32-block Q8x32 path below, not the
-        // 256-superblock Q8 batch kernel (which drops the sub-256 tail). Skip
-        // building the wasteful 256-block activation in that case.
-        let q8_0_blk32 = dt == DType::Q8_0 && !in_f.is_multiple_of(256);
-        let q8s: Vec<Q8> = if !q8_0_blk32 && takes_q8(dt) {
+        let q8s: Vec<Q8> = if takes_q8(dt, in_f) {
             // Parallel: serially this collect is real work per Linear while the other threads
             // idle. Rows are independent and the indexed collect preserves their order, so
             // the result is bit-identical.
@@ -715,10 +709,9 @@ impl CpuBackend {
             let q4k_tiles = false;
             if q4k_tiles && out_f >= 2 {
                 self.linear_q4k_tiles::<CAP>(l, tiling, &q8s, &mut out_t);
-            } else if let Some(kernel) = blk32_batch::<CAP>(dt, in_f, q8_0_blk32) {
-                // The native-32-block weights, and Q8_0 with a sub-256 `in_f`
-                // (whose tail the 256-superblock kernel would drop), on the
-                // Q8x32 activation.
+            } else if let Some(kernel) = blk32_batch::<CAP>(dt, in_f) {
+                // The native-32-block weights, and Q8_0 where `q8_0_needs_blk32`,
+                // on the Q8x32 activation.
                 let q8s32: Vec<Q8x32> = self
                     .pool()
                     .collect(m, &|r| quantize_q8_32(&xs[r * in_f..r * in_f + in_f]));

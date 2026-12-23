@@ -1301,6 +1301,7 @@ pub(crate) fn generate_dense_backend_bound(
             sc_ping: None,
             sc_ping_write: 0,
             sc_temp_inv_buf: None,
+            eb_plan: None,
             mtp_delta_ckpt: None,
             moe_promotion: crate::seam::MoePromotion::load(be, ec),
         });
@@ -1346,6 +1347,7 @@ pub(crate) fn generate_dense_backend_bound(
         sc_ping,
         sc_ping_write,
         sc_temp_inv_buf,
+        eb_plan,
         mtp_delta_ckpt,
         delta_snapshot_refused,
         // The env-derived local `kv_ring` above is this same value on every call (stable env),
@@ -3658,8 +3660,10 @@ pub(crate) fn generate_dense_backend_bound(
                 pos_buf,
                 logits_buf,
                 sc_logits_buf,
-                eb: None,
             });
+        }
+        if req.u.is_some() && eb_plan.as_ref().is_none_or(|p| p.rows != cc) {
+            *eb_plan = Some(super::sc::EbPlan::new(be, cc, c.vocab)?);
         }
         let build_secs = t_build0.elapsed().as_secs_f64();
 
@@ -3676,11 +3680,6 @@ pub(crate) fn generate_dense_backend_bound(
             );
         }
 
-        if let Some(cache) = denoise_cache.as_mut() {
-            if req.u.is_some() && cache.eb.is_none() {
-                cache.eb = Some(super::sc::EbPlan::new(be, cc, c.vocab)?);
-            }
-        }
         let dcache = denoise_cache.as_ref().expect("just ensured present above");
 
         be.upload(
@@ -3779,7 +3778,7 @@ pub(crate) fn generate_dense_backend_bound(
         // `EbReduced`'s doc. `req.u` is `None` for CPU/Metal and for Vulkan callers that opt out.
         let reduced_now = match req.u {
             Some(u_host) => {
-                let eb = dcache.eb.as_ref().expect("built above for a call with u");
+                let eb = eb_plan.as_ref().expect("built above for a call with u");
                 Some(eb.run(be, logits_out_buf, u_host, req.sample_temp_inv)?)
             }
             None => None,

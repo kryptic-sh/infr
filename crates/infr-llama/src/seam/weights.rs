@@ -482,6 +482,9 @@ pub(crate) struct SeamKv {
     /// the OTHER slot holds the value to read as that call's self-conditioning input, already
     /// GPU-resident from the call that wrote it).
     pub(super) sc_ping_write: usize,
+    /// The entropy-bound sampler's plan, built by the first denoise call that asks for the reduced
+    /// outcome and rebuilt only when the canvas length changes. `None` forever on Metal/CPU.
+    pub(super) eb_plan: Option<super::sc::EbPlan>,
     /// 4-byte device scalar holding the CURRENT call's self-conditioning `temp_inv`, read by the
     /// dynamic-scale softmax (`Op::Softmax::scale_buf`) instead of a per-step host premultiply of
     /// the whole `[cc, vocab]` logits buffer. Lazily allocated alongside `sc_ping`.
@@ -927,6 +930,7 @@ impl SeamKv {
             sc_ping: None,
             sc_ping_write: 0,
             sc_temp_inv_buf: None,
+            eb_plan: None,
             mtp_delta_ckpt: None,
             delta_snapshot_refused: false,
             // Promotion is a property of the shared backend, so a fork carries its source's state.

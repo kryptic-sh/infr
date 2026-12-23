@@ -687,6 +687,26 @@ fn a_whole_number_float_reads_as_its_integer() {
     }
 }
 
+/// A stop sequence is bounded in bytes, as a string or in the array, on both sides of the limit.
+#[test]
+fn an_over_long_stop_sequence_is_a_400_naming_stop() {
+    let parse = |stop: serde_json::Value| {
+        let body = serde_json::json!({"model": "m", "messages": [], "stop": stop});
+        GenParams::from_request(&req(&body.to_string()))
+    };
+    let longest = "x".repeat(STOP_SEQUENCE_MAX_BYTES);
+    assert_eq!(
+        parse(serde_json::json!(longest)).unwrap().stop,
+        std::slice::from_ref(&longest)
+    );
+    for bad in [
+        serde_json::json!(format!("{longest}x")),
+        serde_json::json!(["END", format!("{longest}x")]),
+    ] {
+        assert_eq!(parse(bad).unwrap_err().param, "stop");
+    }
+}
+
 // --- response_format ----------------------------------------------------
 
 fn format_of(raw: &str) -> Result<Option<ResponseFormat>, ParamError> {

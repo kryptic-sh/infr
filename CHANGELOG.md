@@ -289,6 +289,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   A file another program already holds open or mapped for writing, or does not
   share for reading, now fails to load, and the error says so and names it.
   Linux and macOS behave as before.
+
+- **A `stop` sequence sent to `infr serve` is limited to 4096 bytes.** A longer
+  one is answered `400` naming `stop`.
 - **A model that fails to load names the file once, and its message no longer
   starts with `loader: `.** The name stands in front, except that
   `unsupported: ` precedes it and a failed read of a streamed weight names the

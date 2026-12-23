@@ -370,6 +370,10 @@ impl ParamError {
 /// OpenAI's upper bound for `top_logprobs`.
 pub const MAX_TOP_LOGPROBS: usize = 20;
 
+/// The longest stop sequence accepted. The matcher compares the reply's tail against each one as
+/// it grows, so their length is bounded.
+const STOP_SEQUENCE_MAX_BYTES: usize = 4096;
+
 /// Upper bound for `repeat_last_n`, matching llama.cpp's signed 32-bit window size.
 const MAX_REPEAT_LAST_N: usize = i32::MAX as usize;
 
@@ -557,6 +561,14 @@ fn parse_stop(v: Option<&serde_json::Value>) -> Result<Vec<String>, ParamError> 
         return Err(ParamError {
             param: "stop",
             message: format!("at most 4 stop sequences are supported, got {}", stop.len()),
+        });
+    }
+    if stop.iter().any(|s| s.len() > STOP_SEQUENCE_MAX_BYTES) {
+        return Err(ParamError {
+            param: "stop",
+            message: format!(
+                "each stop sequence must be at most {STOP_SEQUENCE_MAX_BYTES} bytes long"
+            ),
         });
     }
     // An empty stop string would match at every position — drop it rather than dead-stop.

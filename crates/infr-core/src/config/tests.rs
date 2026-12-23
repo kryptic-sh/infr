@@ -723,7 +723,9 @@ fn env_layer_reads_every_key() {
 
 /// Every manifest path is a REAL config path, so `--set`, the TOML schema and the manifest cannot
 /// drift apart. (The reverse does not hold: `device.threads` and `kernels.cpu.reference` are
-/// fields with no env key, by design.)
+/// fields with no env key, by design.) And no name is listed twice, within or across `KEYS`,
+/// `NOT_MIGRATED` and `NOT_KNOBS`: a setting that is also listed as excluded would pass the tree
+/// check below.
 #[test]
 fn manifest_paths_are_real_config_paths() {
     let known = Config::all_paths();
@@ -735,14 +737,21 @@ fn manifest_paths_are_real_config_paths() {
             key.env
         );
     }
-    let mut envs: Vec<&str> = KEYS.iter().map(|k| k.env).collect();
+    let mut envs: Vec<&str> = KEYS
+        .iter()
+        .map(|k| k.env)
+        .chain(NOT_MIGRATED.iter().map(|(k, _)| *k))
+        .chain(NOT_KNOBS.iter().copied())
+        .collect();
     envs.sort_unstable();
-    let before = envs.len();
-    envs.dedup();
-    assert_eq!(
-        before,
-        envs.len(),
-        "an env var is listed twice in the manifest"
+    let twice: Vec<&str> = envs
+        .windows(2)
+        .filter(|w| w[0] == w[1])
+        .map(|w| w[0])
+        .collect();
+    assert!(
+        twice.is_empty(),
+        "listed twice in KEYS, NOT_MIGRATED and NOT_KNOBS: {twice:?}"
     );
 }
 
@@ -755,13 +764,20 @@ fn manifest_paths_are_real_config_paths() {
 /// `cargo test` anywhere the repo is checked out) and cross-checks it against `KEYS` ∪
 /// `NOT_MIGRATED` ∪ `NOT_KNOBS`. Without this, the next feature branch silently re-introduces an
 /// ungoverned knob.
+///
+/// The other way round, an exclusion that no file spells is stale. `manifest.rs` spells every
+/// entry, so it does not count. For `NOT_MIGRATED` neither does this file, which lists the fixture
+/// names again; for `NOT_KNOBS` it does, the tests that hold a removed spelling unread being what
+/// the entry excuses. This shows that a literal is left, in code or quoted in a comment, not that
+/// anything reads it. `KEYS` is not checked: `env_layer_reads_every_key` already fails on a key the
+/// env layer does not read.
 #[test]
 fn manifest_matches_the_tree() {
     let Some(crates) = repo_crates_dir() else {
         // Packaged/vendored build: `crates/` is not next to us. Nothing to check.
         return;
     };
-    let mut found: Vec<String> = Vec::new();
+    let mut found: Vec<(String, std::path::PathBuf)> = Vec::new();
     for entry in std::fs::read_dir(&crates).expect("read crates/") {
         let dir = entry.expect("crates/ entry").path();
         scan_for_keys(&dir.join("src"), &mut found);
@@ -772,6 +788,16 @@ fn manifest_matches_the_tree() {
     found.sort_unstable();
     found.dedup();
 
+    // The files that do not count, by path: a moved one would silently count again.
+    let table = Path::new("infr-core/src/config/manifest.rs");
+    let these_tests = Path::new("infr-core/src/config/tests.rs");
+    for list in [table, these_tests] {
+        assert!(
+            found.iter().any(|(_, path)| path.ends_with(list)),
+            "the scan did not see {list:?}"
+        );
+    }
+
     let known: Vec<&str> = KEYS
         .iter()
         .map(|k| k.env)
@@ -779,24 +805,38 @@ fn manifest_matches_the_tree() {
         .chain(NOT_KNOBS.iter().copied())
         .collect();
 
-    let missing: Vec<&String> = found
+    let mut missing: Vec<&str> = found
         .iter()
-        .filter(|k| !known.contains(&k.as_str()))
+        .map(|(k, _)| k.as_str())
+        .filter(|k| !known.contains(k))
         .collect();
+    missing.dedup();
     assert!(
         missing.is_empty(),
         "these INFR_* keys exist in the tree but not in config::manifest — add them to KEYS (or \
          to NOT_MIGRATED with a reason): {missing:?}"
     );
 
-    let stale: Vec<&str> = KEYS
+    let spelled_outside = |name: &str, lists: &[&Path]| {
+        found
+            .iter()
+            .any(|(k, path)| k == name && !lists.iter().any(|list| path.ends_with(list)))
+    };
+    let stale: Vec<&str> = NOT_MIGRATED
         .iter()
-        .map(|k| k.env)
-        .filter(|k| !found.iter().any(|f| f == k))
+        .map(|(k, _)| *k)
+        .filter(|k| !spelled_outside(k, &[table, these_tests]))
+        .chain(
+            NOT_KNOBS
+                .iter()
+                .copied()
+                .filter(|k| !spelled_outside(k, &[table])),
+        )
         .collect();
     assert!(
         stale.is_empty(),
-        "these manifest keys no longer appear anywhere in the tree — drop them: {stale:?}"
+        "these NOT_MIGRATED / NOT_KNOBS entries are not spelled anywhere in the crates — drop \
+         them: {stale:?}"
     );
 }
 
@@ -808,7 +848,7 @@ fn repo_crates_dir() -> Option<std::path::PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
-fn scan_for_keys(dir: &Path, out: &mut Vec<String>) {
+fn scan_for_keys(dir: &Path, out: &mut Vec<(String, std::path::PathBuf)>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -824,7 +864,7 @@ fn scan_for_keys(dir: &Path, out: &mut Vec<String>) {
 
 /// The `manifest.rs` module-doc derivation grep, in Rust: `"INFR_[A-Z_0-9]*"` string LITERALS (so
 /// a doc comment mentioning a knob does not count), minus the `_TEST_` fixtures.
-fn scan_file_for_keys(path: &Path, out: &mut Vec<String>) {
+fn scan_file_for_keys(path: &Path, out: &mut Vec<(String, std::path::PathBuf)>) {
     let Ok(text) = std::fs::read_to_string(path) else {
         return;
     };
@@ -845,7 +885,7 @@ fn scan_file_for_keys(path: &Path, out: &mut Vec<String>) {
         if bytes.get(end) == Some(&b'"') && end > start + 5 {
             let key = &text[start..end];
             if !key.contains("_TEST_") {
-                out.push(key.to_string());
+                out.push((key.to_string(), path.to_path_buf()));
             }
         }
         i = end;

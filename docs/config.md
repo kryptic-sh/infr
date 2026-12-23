@@ -964,9 +964,10 @@ Some `INFR_*` keys keep reading the environment directly, because a runtime
 measurement probes. The authority is `manifest::NOT_MIGRATED` in
 `crates/infr-core/src/config/manifest.rs`, which gives each key's reason and the
 file that reads it; the drift test `manifest_matches_the_tree` fails when a key
-appears in the tree without an entry in `KEYS`, `NOT_MIGRATED` or `NOT_KNOBS`.
-The table below gives examples of the groups, not every key; `NOT_MIGRATED` is
-the authority:
+appears in the tree without an entry in `KEYS`, `NOT_MIGRATED` or `NOT_KNOBS`,
+and when a `NOT_MIGRATED` or `NOT_KNOBS` entry is one that nothing in the crates
+spells, the lists themselves aside. The table below gives examples of the
+groups, not every key; `NOT_MIGRATED` is the authority:
 
 | Group                                 | Keys (see `NOT_MIGRATED` for the full list)                                                                                                 |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |

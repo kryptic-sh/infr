@@ -12,7 +12,8 @@
 //! - `config::tests::env_layer_reads_every_key` — sets each [`KEYS`] entry through the injected
 //!   reader and asserts the layer noticed, so a knob cannot be dropped silently.
 //! - `config::tests::manifest_matches_the_tree` — a new `INFR_*` literal in a crate's sources,
-//!   tests or build script with no entry here fails the tests.
+//!   tests or build script with no entry here fails the tests, and so does a [`NOT_MIGRATED`] or
+//!   [`NOT_KNOBS`] entry that none of them spells.
 //! - `ConfigLayer::env` — warns about a set `INFR_*` variable that neither [`KEYS`] nor
 //!   [`NOT_MIGRATED`] names.
 

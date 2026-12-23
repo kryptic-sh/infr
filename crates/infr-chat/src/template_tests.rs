@@ -1,4 +1,5 @@
 use super::*;
+use std::time::{Duration, Instant};
 
 const TMPL: &str =
     "{% for m in messages %}{{ m.role }}:{{ m.content }}\n{% endfor %}bos={{ bos_token }}";
@@ -458,6 +459,99 @@ fn a_template_recursing_to_the_engine_limit_renders_on_its_own_stack() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+/// When a test gives up on what another thread was to do.
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(60)
+}
+
+/// [`ENV_CACHE`], taken from inside a compile. Another test may hold it for a lookup, so this tries
+/// until `deadline`; a lock held across the compile is not let go by then, and fails the test.
+fn cache_during_compile(deadline: Instant) -> MutexGuard<'static, HashMap<String, Arc<CacheSlot>>> {
+    loop {
+        if let Ok(cache) = ENV_CACHE.try_lock() {
+            return cache;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the cache is locked while a template compiles"
+        );
+        std::thread::yield_now();
+    }
+}
+
+/// A render does not wait for another template's compile.
+#[test]
+fn a_render_does_not_wait_for_another_templates_compile() {
+    const CACHED: &str = "rendered while another compiles";
+    render(CACHED).unwrap();
+    cached_env("compiling meanwhile", |src| {
+        let (send, rendered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(render(CACHED)));
+        rendered
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the render waited for this compile")?;
+        build_env(src)
+    })
+    .unwrap();
+}
+
+/// A request for a template that is compiling takes that compile's result.
+#[test]
+fn a_template_is_compiled_once() {
+    const SRC: &str = "compiled once";
+    let mut other = None;
+    let first = cached_env(SRC, |src| {
+        let slot = cache_during_compile(deadline())[src].clone();
+        assert!(slot.compiling.try_lock().is_err(), "compiles unguarded");
+        other = Some(std::thread::spawn(|| {
+            cached_env(SRC, |_| panic!("compiled twice"))
+        }));
+        build_env(src)
+    })
+    .unwrap();
+    let second = other.expect("it compiled").join().unwrap().unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+}
+
+/// A request that waited for a compile that then failed compiles the template itself, and caches it.
+#[test]
+fn a_request_waiting_on_a_failed_compile_compiles_again() {
+    const SRC: &str = "compiled by the request that waited";
+    let mut waiter = None;
+    let err = cached_env(SRC, |src| {
+        let deadline = deadline();
+        let slot = cache_during_compile(deadline)[src].clone();
+        let held = Arc::strong_count(&slot);
+        waiter = Some(std::thread::spawn(|| cached_env(SRC, build_env)));
+        // Until the other request holds the slot this compile is in.
+        while Arc::strong_count(&slot) == held {
+            assert!(
+                Instant::now() < deadline,
+                "the other request never took the slot"
+            );
+            std::thread::yield_now();
+        }
+        build_env("{% if")
+    })
+    .expect_err("a syntax error");
+    assert_eq!(err.kind(), minijinja::ErrorKind::SyntaxError, "{err:#}");
+    waiter.expect("it compiled").join().unwrap().unwrap();
+    assert!(compiled_env(SRC).is_some());
+}
+
+/// A compile that fails or panics is an error, caches nothing and is tried again when asked.
+#[test]
+fn a_failed_compile_is_not_cached() {
+    const SRC: &str = "compiled at the third try";
+    let err = cached_env(SRC, |_| build_env("{% if")).expect_err("a syntax error");
+    assert_eq!(err.kind(), minijinja::ErrorKind::SyntaxError, "{err:#}");
+    assert!(!env_cache().contains_key(SRC));
+    let err = cached_env(SRC, |_| panic!("expected by the test")).expect_err("a panic");
+    assert!(err.to_string().contains("panicked"), "{err}");
+    assert!(!env_cache().contains_key(SRC));
+    cached_env(SRC, build_env).unwrap();
 }
 
 /// An assistant's replayed tool call keeps its id in the template context, so a template that

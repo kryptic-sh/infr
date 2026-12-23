@@ -3,7 +3,8 @@
 //! path funnels through [`render_chat_jinja`].
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::panic::AssertUnwindSafe;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 
 use infr_core::config::Config;
 use infr_core::loader::MetaValue;
@@ -20,8 +21,16 @@ use crate::ChatMessage;
 /// pure waste. Keyed by source so distinct templates don't collide; entry count is bounded by the
 /// number of distinct templates loaded (one per model), so no eviction is needed.
 type SharedEnv = Arc<minijinja::Environment<'static>>;
-static ENV_CACHE: LazyLock<Mutex<HashMap<String, SharedEnv>>> =
+static ENV_CACHE: LazyLock<Mutex<HashMap<String, Arc<CacheSlot>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The place of one template in [`ENV_CACHE`], whose own lock is held only to look it up.
+#[derive(Default)]
+struct CacheSlot {
+    env: OnceLock<SharedEnv>,
+    /// Held while the template compiles.
+    compiling: Mutex<()>,
+}
 
 /// Instruction budget for ONE render ([`minijinja::Environment::set_fuel`], per-render, not
 /// per-process).
@@ -320,44 +329,59 @@ fn on_template_thread<T: Send>(
     })
 }
 
-fn env_cache() -> MutexGuard<'static, HashMap<String, SharedEnv>> {
-    ENV_CACHE.lock().expect(
-        "nothing panics while this lock is held: a compile's panic is caught and comes back as \
-         an error",
-    )
+fn env_cache() -> MutexGuard<'static, HashMap<String, Arc<CacheSlot>>> {
+    ENV_CACHE
+        .lock()
+        .expect("nothing panics while this lock is held: it only reads and edits the map")
 }
 
 fn invalid(detail: String) -> minijinja::Error {
     minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, detail)
 }
 
-/// Fetch (or build + cache) the compiled `Environment` for `template`.
+/// The cached `Environment` of `template`, if it has been compiled.
+fn compiled_env(template: &str) -> Option<SharedEnv> {
+    env_cache().get(template)?.env.get().cloned()
+}
+
+/// Fetch (or build + cache) the compiled `Environment` for `template`, which `build` compiles.
 ///
-/// ONE lock acquisition covers both the lookup and the insert. Split across two (get, drop, build,
-/// re-lock, insert) the miss path is a race: under `serve --parallel N` the first N requests for a
-/// freshly loaded model arrive together, all miss, all parse the template, and
-/// the last insert overwrites the rest — N-1 parses thrown away, and N distinct `Arc`s briefly
-/// handed out for what is documented to be a shared compiled environment.
-///
-/// The cost of holding the lock across the fallible `build_env` is that concurrent FIRST renders
-/// serialize behind one parse. That is the intended trade: it happens once per distinct template
-/// (i.e. once per model, per process) and one parse is precisely what the shared cache exists to
-/// buy. `entry().or_insert_with` cannot express this — the closure has no way to return the
-/// `minijinja::Error` a malformed template produces, and swallowing it would cache a bad
-/// environment or panic — so the check-then-insert stays explicit inside a single `lock()` scope.
+/// A template is compiled once: requests for it that arrive while it compiles wait for that one
+/// compile, under its own [`CacheSlot`], and no other template's render waits. A compile that fails,
+/// by an error or a panic, leaves nothing cached.
 ///
 /// A miss compiles on the calling thread, which needs [`compile_stack`] for the template.
-fn cached_env(template: &str) -> Result<SharedEnv, minijinja::Error> {
-    let mut cache = env_cache();
-    if let Some(env) = cache.get(template) {
-        return Ok(env.clone());
+fn cached_env(
+    template: &str,
+    build: impl FnOnce(&str) -> Result<minijinja::Environment<'static>, minijinja::Error>,
+) -> Result<SharedEnv, minijinja::Error> {
+    loop {
+        let slot = env_cache().entry(template.to_owned()).or_default().clone();
+        let _compiling = slot.compiling.lock().expect(
+            "nothing panics while this lock is held: a compile's panic is caught and comes back \
+             as an error",
+        );
+        if let Some(env) = slot.env.get() {
+            return Ok(env.clone());
+        }
+        // The compile this one waited for failed and took the slot out of the cache.
+        if !env_cache()
+            .get(template)
+            .is_some_and(|cached| Arc::ptr_eq(cached, &slot))
+        {
+            continue;
+        }
+        // Unwind safety: what `build` leaves behind when it panics is not looked at again.
+        let built = std::panic::catch_unwind(AssertUnwindSafe(|| build(template)))
+            .unwrap_or_else(|_| Err(invalid("compiling the chat template panicked".to_owned())));
+        return match built {
+            Ok(env) => Ok(slot.env.get_or_init(|| Arc::new(env)).clone()),
+            Err(e) => {
+                env_cache().remove(template);
+                Err(e)
+            }
+        };
     }
-    // Caught so that the lock is not poisoned.
-    let env = std::panic::catch_unwind(|| build_env(template))
-        .map_err(|_| invalid("compiling the chat template panicked".to_owned()))??;
-    let env: SharedEnv = Arc::new(env);
-    cache.insert(template.to_owned(), env.clone());
-    Ok(env)
 }
 
 /// The message a template gave `raise_exception`, attached as the source of the error it raises so
@@ -643,7 +667,7 @@ pub fn render_template(
         )));
     }
     // A template not yet compiled is compiled and rendered on the one thread.
-    let cached = env_cache().get(template).cloned();
+    let cached = compiled_env(template);
     let stack = match cached {
         Some(_) => TEMPLATE_STACK_BASE,
         None => compile_stack(template.len()),
@@ -651,7 +675,7 @@ pub fn render_template(
     on_template_thread(stack, move || {
         let env = match cached {
             Some(env) => env,
-            None => cached_env(template)?,
+            None => cached_env(template, build_env)?,
         };
         render_compiled(
             &env,

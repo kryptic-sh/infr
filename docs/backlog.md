@@ -14553,6 +14553,23 @@ crate still say `gemm::`. Renaming them and dropping the alias has to change
 (`infr-metal/src/exec/attention.rs`) are each a single very long function.
 Cutting one at its steps is a refactor of its own, apart from any move.
 
+### B-MMV-HOST-REF-METRIC — `mmv_mw_q2k_q3k_match_host_reference` fails on a cancelling sum (2026-12-23)
+
+**Tag:** vulkan · tests · **Kind:** decided (owner, 2026-12-23), not done
+
+The test divides the error by the result. On the MX550, Q2_K 2048x6145 (W4) has
+an output whose terms total 1424 in size and sum to 2.7568e-3, so it reads
+5.52e-3 against the 2e-3 bound, though the GPU is closer to the f64 sum than the
+test's f32 reference is.
+
+**What to do:** compare with an f64 host sum and score the error against the sum
+of the terms' sizes. Set a much tighter bound from measurements on every GPU we
+have. Planted mistakes (a dropped term, a wrong scale, row or zero point, an
+off-by-one in the last block) must each go red; if the new test misses one the
+old test catches, the old one stays and the question goes back to the owner. The
+model tolerance rows are not touched. Owner: infr-linux-intel-xe1-mx550, after
+the refactors land.
+
 ### B-BF16-SEAM-TEST-SILENT-SKIP — `gpu_seam_bf16_matches_cpu` can skip without saying so (2026-12-23)
 
 **Tag:** tests

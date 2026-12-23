@@ -358,7 +358,7 @@ pub(crate) fn destroy_compute_kernel(device: &ash::Device, k: &ComputeKernel) {
 }
 
 /// Set-0 descriptor binding for the one-shot eager runners (`run_kernel` and
-/// gemm.rs's eager/bench GEMMs). A [`ComputeKernel`]'s set layout carries PUSH_DESCRIPTOR_KHR
+/// kernels/gemm.rs's eager/bench GEMMs). A [`ComputeKernel`]'s set layout carries PUSH_DESCRIPTOR_KHR
 /// whenever the device has `VK_KHR_push_descriptor`, and such a layout must never be passed to
 /// `vkAllocateDescriptorSets` (VUID-VkDescriptorSetAllocateInfo-pSetLayouts-00308) — so this
 /// pushes the set inside the command buffer in that case and only falls back to a pooled classic

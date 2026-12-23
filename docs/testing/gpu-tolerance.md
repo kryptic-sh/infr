@@ -5129,7 +5129,7 @@ Float row's of the time, 6.4e-3 worst KL):
   were not modelled. In the gate on this device
   `recorder::tests::matmul::matmul_native_splitk_f16_matches_cpu` (a split-K
   build within its own 5e-2 absolute bound) and
-  `gemm::tests::warp_gemm_matches_cpu` (the generic `gemm_warp` kernel, not a
+  `kernels::tests::warp_gemm_matches_cpu` (the generic `gemm_warp` kernel, not a
   native-block one) pass; neither bounds rounding.
 - _The value moves with the summation **[ran, one reordering]**._
   `INFR_TUNE=split_k.fixed_grid=0` turns split-K off (the `n128_ag` builds run

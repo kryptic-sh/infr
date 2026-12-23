@@ -1630,7 +1630,7 @@ fn migrated_keys_are_exactly_the_landed_slices() {
     ];
 
     /// S5b — `infr-vulkan`'s PER-OP / PER-DISPATCH tier: everything `recorder.rs`, `adapter.rs` and
-    /// `gemm.rs` used to re-read inside a lowering or dispatch path. `Recorder` borrows
+    /// `kernels/` used to re-read inside a lowering or dispatch path. `Recorder` borrows
     /// `&VulkanCfg` off the backend that created it (R6), and the two MEMOIZED families are hoisted
     /// rather than de-memoized into per-call `getenv`s: the eleven `kernels.vulkan.gemv.*`
     /// keys (was `OnceLock<GemvKnobs>`) come off the borrowed config, and

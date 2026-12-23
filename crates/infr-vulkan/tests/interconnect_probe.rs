@@ -333,6 +333,35 @@ fn p2p_move(
     ))
 }
 
+/// Whether any of `runs`' handle types is supported by both devices.
+///
+/// A limit of skipping on this: were device init to stop enabling the handle extensions, the
+/// probe would skip on a pair that has them, not fail.
+fn any_run_possible(
+    runs: &[P2pHandleType],
+    dgpu: impl Fn(P2pHandleType) -> bool,
+    igpu: impl Fn(P2pHandleType) -> bool,
+) -> bool {
+    runs.iter().any(|&ht| dgpu(ht) && igpu(ht))
+}
+
+#[test]
+fn a_p2p_run_needs_its_handle_type_on_both_devices() {
+    use P2pHandleType::{DmaBuf, OpaqueFd};
+    let runs = [DmaBuf, DmaBuf, OpaqueFd];
+    let possible = |d: &[P2pHandleType], i: &[P2pHandleType]| {
+        any_run_possible(&runs, |ht| d.contains(&ht), |ht| i.contains(&ht))
+    };
+    assert!(!possible(&[], &[]), "neither device has a handle type");
+    assert!(
+        !possible(&[DmaBuf, OpaqueFd], &[]),
+        "one device has both, the other none"
+    );
+    assert!(!possible(&[DmaBuf], &[OpaqueFd]), "no type on both devices");
+    assert!(possible(&[DmaBuf], &[DmaBuf]), "dma-buf on both");
+    assert!(possible(&[OpaqueFd], &[OpaqueFd]), "opaque-fd on both");
+}
+
 #[test]
 #[ignore = "requires ≥2 Vulkan devices with external-memory support; P2P transport spike, prints numbers"]
 fn p2p_external_memory_probe() {
@@ -387,6 +416,18 @@ fn p2p_external_memory_probe() {
             "opaque-fd dGPU-VRAM → iGPU (cross-device opaque-fd probe)",
         ),
     ];
+    // With no run possible there is nothing to move, which is the device pair's limit and not a
+    // failure of the transport. AMD's Windows driver reports neither handle type.
+    if !any_run_possible(
+        &runs.map(|run| run.2),
+        |ht| dgpu.p2p_supported(ht),
+        |ht| igpu.p2p_supported(ht),
+    ) {
+        infr_testkit::note_skip(
+            &"NOT RUN p2p_external_memory_probe: no planned run has its handle type on both devices",
+        );
+        return;
+    }
 
     let mut any_ok = false;
     let mut refusals = Vec::new();

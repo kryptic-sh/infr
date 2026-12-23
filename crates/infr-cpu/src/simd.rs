@@ -153,7 +153,7 @@ pub fn dotprod<const CAPPED: bool>() -> bool {
 /// kernel task (`kernels::Dots::resolve`), never per dot.
 #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
 #[inline(always)]
-pub(crate) fn fma<const CAPPED: bool>() -> bool {
+pub fn fma<const CAPPED: bool>() -> bool {
     // `fma_cpu` includes AVX2, so the uncapped answer is the flag alone; under a ceiling the
     // AVX2 tier must also be allowed (and is recorded, in test builds).
     fma_cpu() && (!CAPPED || at_least(SimdTier::Avx2))

@@ -1,7 +1,7 @@
 //! The emulated reference's attention (plan 23 S3c2): the roundings a GPU attention kernel
 //! declared (`infr_core::precision::Precision::Attention`), applied to the CPU's `Op::Attention`.
 //!
-//! Q, K and V are rounded where the arms of `lib.rs` read them ([`AttnEmu::round`]). A kernel
+//! Q, K and V are rounded where the arms in `exec/` read them ([`AttnEmu::round`]). A kernel
 //! that also rounds its scores or probabilities, scales Q before the dot, or runs an online
 //! softmax over blocks of keys takes the rows of this module ([`AttnEmu::attend`]) in place of
 //! the reference's own, which it leaves alone:

@@ -291,7 +291,7 @@ fn q6k_pack_gemm_bit_identical_to_batch() {
     {
         if !(is_x86_feature_detected!("avx512bw") && is_x86_feature_detected!("avx512vnni")) {
             // The pack/GEMM pair runs only on the VNNI path; other CPUs take the per-row
-            // kernels, which the route tests in lib.rs and moe.rs check on any host.
+            // kernels, which the route tests in exec/linear_tests.rs and moe.rs check on any host.
             eprintln!("SKIP: this CPU lacks AVX-512BW + AVX-512 VNNI");
             return;
         }
@@ -343,7 +343,7 @@ fn q4k_pack_gemm_bit_identical_to_scalar() {
     {
         if !(is_x86_feature_detected!("avx512bw") && is_x86_feature_detected!("avx512vnni")) {
             // The pack/GEMM pair runs only on the VNNI path; other CPUs take the per-row
-            // kernels, which the route tests in lib.rs and moe.rs check on any host.
+            // kernels, which the route tests in exec/linear_tests.rs and moe.rs check on any host.
             eprintln!("SKIP: this CPU lacks AVX-512BW + AVX-512 VNNI");
             return;
         }
@@ -3216,7 +3216,7 @@ fn q8_0_dispatch_sub256_in_f_1152() {
 
 // ── Op::Linear dispatch: awkward-in_f coverage for EVERY weight quant dtype ───────────────
 //
-// The Q8_0 bug lived in the `Op::Linear` DISPATCH (lib.rs), not in a kernel: the executor
+// The Q8_0 bug lived in the `Op::Linear` DISPATCH (exec/linear.rs), not in a kernel: the executor
 // picked the 256-superblock `quantize_q8` activation for a NATIVE 32-block Q8_0 weight, and
 // `quantize_q8`/`vec_dot_q8_0`'s `nb = in_f/256` then silently dropped the sub-256 tail
 // (gemma3-1b's `in_f = 1152 = 4.5×256` → summed only 1024/1152 ≈ 89%). The kernel-direct

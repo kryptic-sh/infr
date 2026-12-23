@@ -4,13 +4,14 @@
 //! one-shot/session/verify/denoise) funnels through. Pure-move split of `seam.rs` — see `super` for
 //! the module overview.
 //!
-//! This file settles what one call runs with and sets up the session. Its modules: `build` (the
-//! graph builder), `scratch` (its scratch tensors), `layer` (one layer of the stack),
-//! `session_init` (the cold init), `session_start` (where a turn starts in its slot), `weight_order` (the weight upload and the
-//! handles declared over it), `attention`, `deltanet`, `shortconv`, `mla` and `dsv4` (each
-//! mixer's ops), `prologue` and `tail` (before and after the layer stack), `ffn` (a layer's FFN),
-//! `verify` and `denoise` (the two one-forward calls),
-//! `prefill` (the batched prefill) and `decode` (the decode loop around it).
+//! This file settles what one call runs with and hands it on. Its modules: `session_init` (the
+//! cold init), `session_start` and `slot_start` (where a turn starts in its slot, and bringing
+//! the slot there), `refusals` (DeepSeek V4 shapes refused by name), `weight_order` (the weight
+//! upload and the handles declared over it), `build` (the graph builder), `scratch` (its scratch
+//! tensors), `layer` (one layer of the stack), `attention`, `deltanet`, `shortconv`, `mla` and
+//! `dsv4` (each mixer's ops), `prologue` and `tail` (before and after the layer stack), `ffn` (a
+//! layer's FFN), `handles` (what a driver binds to a built graph), `verify` and `denoise` (the two
+//! one-forward calls), `prefill` (the batched prefill) and `decode` (the decode loop around it).
 use super::routing::RouteAsk;
 use super::weights::{SeamKv, SeamWeights, SessionStable};
 use super::BindWeight;

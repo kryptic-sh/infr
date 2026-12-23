@@ -850,6 +850,22 @@ fn print_dg_sweep_rows(mb: &ModelBench, short: &str, rows: &mut Vec<(String, Str
     }
 }
 
+/// One row of [`cmd_compare`]'s tables. A failed infr run is `ERR` in its cell, and what it said
+/// goes to the log: the cell has no room for it.
+fn print_compare_row(label: String, i: anyhow::Result<f64>, l: Option<f64>) {
+    let is = i.as_ref().map(|&v| fmt_ts(v)).unwrap_or_else(|e| {
+        tracing::warn!("infr bench failed ({label}): {e:#}");
+        "ERR".into()
+    });
+    let ls = l.map(fmt_ts).unwrap_or_else(|| "NA".into());
+    let ratio = match (i.as_ref().ok(), l) {
+        (Some(&iv), Some(lv)) if lv > 0.0 => fmt_ratio(iv / lv),
+        _ => "-".into(),
+    };
+    // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
+    println!("{label:<17} | {is:>10} | {ls:>10} | {ratio:>8}");
+}
+
 /// Compare infr vs llama.cpp on coding-agent-shaped workloads. Shells out to `infr bench` (this same
 /// binary) and `llama-bench` with matching flags, so both run the SAME model + GPU under one driver.
 /// Scenarios (the target workload — see memory infr-optimization-priority):
@@ -897,19 +913,6 @@ pub(crate) fn cmd_compare(
     // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
     println!("\nmodel: {model_name}   reps: {reps}   ubatch: {ub_s}");
 
-    let row = |label: String, i: anyhow::Result<f64>, l: Option<f64>| {
-        let is = i
-            .as_ref()
-            .map(|&v| fmt_ts(v))
-            .unwrap_or_else(|_| "ERR".into());
-        let ls = l.map(fmt_ts).unwrap_or_else(|| "NA".into());
-        let ratio = match (i.as_ref().ok(), l) {
-            (Some(&iv), Some(lv)) if lv > 0.0 => fmt_ratio(iv / lv),
-            _ => "-".into(),
-        };
-        // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-        println!("{label:<17} | {is:>10} | {ls:>10} | {ratio:>8}");
-    };
     let hdr = |title: &str| {
         // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
         println!(
@@ -929,7 +932,7 @@ pub(crate) fn cmd_compare(
         let (infr, llama) = dg_compare_measure(&mb);
         let infr_steps = infr.as_ref().ok().map(|r| r.steps);
         let infr_e2e = infr.as_ref().ok().map(|r| r.gen_ts);
-        row(
+        print_compare_row(
             "dg-step".to_string(),
             infr.map(|r| r.parallel_ts),
             llama.as_ref().map(|r| r.step_ts),
@@ -950,7 +953,7 @@ pub(crate) fn cmd_compare(
     hdr("CONTEXT LOAD"); // cold prefill of a repo/file dump
     for &n in ctx {
         let np = n.to_string();
-        row(
+        print_compare_row(
             Cell::pp(n, 0).label(),
             infr_b(&["-p", &np, "-n", "0"]),
             llama_b(n, 0, &["-p", &np, "-n", "0"]),
@@ -961,7 +964,7 @@ pub(crate) fn cmd_compare(
     let g = gen.to_string();
     for &d in ctx {
         let ds = d.to_string();
-        row(
+        print_compare_row(
             Cell::tg(gen, d).label(),
             infr_b(&["-p", "0", "-n", &g, "-d", &ds]),
             llama_b(0, gen, &["-p", "0", "-n", &g, "-d", &ds]),
@@ -992,8 +995,8 @@ pub(crate) fn cmd_compare(
             (Some(b), Some(m)) if b > 0.0 => Some(m / b),
             _ => None,
         };
-        row(Cell::tg(N, 0).label(), infr_base, llama_base); // infr-vs-llama @ baseline
-        row(format!("mtp{N}"), infr_mtp, llama_mtp); // infr-vs-llama @ MTP
+        print_compare_row(Cell::tg(N, 0).label(), infr_base, llama_base); // infr-vs-llama @ baseline
+        print_compare_row(format!("mtp{N}"), infr_mtp, llama_mtp); // infr-vs-llama @ MTP
         let fmt_x = |v: Option<f64>| v.map(|v| format!("{v:.2}x")).unwrap_or_else(|| "-".into());
         // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
         println!(
@@ -1010,14 +1013,14 @@ pub(crate) fn cmd_compare(
     hdr("SHORT TURN"); // tiny suffix prefill on a warm session
     for &n in &[2usize, 4, 8, 16] {
         let np = n.to_string();
-        row(
+        print_compare_row(
             Cell::pp(n, 0).label(),
             infr_b(&["-p", &np, "-n", "0"]),
             llama_b(n, 0, &["-p", &np, "-n", "0"]),
         );
         for &d in ctx {
             let ds = d.to_string();
-            row(
+            print_compare_row(
                 Cell::pp(n, d).label(),
                 infr_b(&["-p", &np, "-n", "0", "-d", &ds]),
                 llama_b(n, 0, &["-p", &np, "-n", "0", "-d", &ds]),
@@ -1030,7 +1033,7 @@ pub(crate) fn cmd_compare(
         hdr(&format!("TURN {t}")); // ingest P then generate G at session depth
         for &d in ctx {
             let ds = d.to_string();
-            row(
+            print_compare_row(
                 Cell::pg(pn, gn, d).label(),
                 infr_b(&["--pg", t, "-d", &ds]),
                 llama_b(pn, gn, &["-p", "0", "-n", "0", "-pg", t, "-d", &ds]),
@@ -1168,6 +1171,42 @@ mod tests {
         assert_eq!(res.steps, 25.0);
         assert_eq!(res.e2e_ts, 6.5);
         assert_eq!(res.step_ts, 162.0);
+    }
+
+    /// Everything the code under test logs, for the test that must see a cell's error.
+    fn logged(run: impl FnOnce()) -> String {
+        use std::sync::Mutex;
+        struct Sink(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("log buffer").extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let sink = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || Sink(sink.clone()))
+            .finish();
+        tracing::subscriber::with_default(subscriber, run);
+        let bytes = buffer.lock().expect("log buffer").clone();
+        String::from_utf8(bytes).expect("the log is UTF-8")
+    }
+
+    #[test]
+    fn a_failed_infr_cell_logs_what_it_said() {
+        let log = logged(|| {
+            print_compare_row(
+                "pp512@d0".into(),
+                Err(anyhow::anyhow!("the child ran out of memory")),
+                Some(1.0),
+            )
+        });
+        assert!(log.contains("pp512@d0"), "{log}");
+        assert!(log.contains("the child ran out of memory"), "{log}");
     }
 
     /// `cmd_compare` and `cmd_compare_sweep` both gate the MTP arm on `mtp_enabled()`.

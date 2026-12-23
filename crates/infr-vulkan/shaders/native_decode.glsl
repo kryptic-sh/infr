@@ -87,10 +87,10 @@ uint rw1(uint bo) {
 }
 
 // USE_GRID builds stage their codebook tables into `shared` memory once per workgroup
-// (grid_init() in the generated native_grids.glsl — see build.rs's gen_grids for why const-array
-// indexing is a per-invocation-scratch catastrophe on RADV/ACO). Every includer runs `GRID_INIT;`
-// at the TOP of main(): it contains a barrier(), so it must precede any early return / divergent
-// flow. Non-grid builds expand it to an empty statement — byte-identical SPIR-V.
+// (grid_init() in the generated native_grids.glsl — see build/codegen.rs's gen_grids for why
+// const-array indexing is a per-invocation-scratch catastrophe on RADV/ACO). Every includer runs
+// `GRID_INIT;` at the TOP of main(): it contains a barrier(), so it must precede any early return /
+// divergent flow. Non-grid builds expand it to an empty statement — byte-identical SPIR-V.
 #ifdef USE_GRID
 #include "native_grids.glsl"
 #define GRID_INIT grid_init()

@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 homepage.workspace = true
+build = "build/main.rs"
 
 [features]
 # Host instrumentation: turns every `#[cfg_attr(feature = "profile", infr_prof::instrument)]` live

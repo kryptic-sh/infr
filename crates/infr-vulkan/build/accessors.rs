@@ -369,14 +369,14 @@ const ACCESSORS: &[Accessor] = &[
     profiled("scale"),
     // SPIR-V for elementwise softcap `y = cap·tanh(x/cap)` (gemma logit softcap).
     profiled("softcap"),
-    // BM=32 row-tile expert-grid variants — see build.rs's `_xp32` entries and
+    // BM=32 row-tile expert-grid variants — see build/shaders/moe.rs's `_xp32` entries and
     // `matmul_mmq_experts`'s small-rows-per-expert doc.
-    // BM=32 + BN=128 (wide-N) expert-grid variants — see build.rs's `_xp32w` entries and
-    // `matmul_mmq_experts`'s wide-BN doc. Only the two dtypes real small-row MoE pools use.
-    // BM=64 (default row tile) + BN=128 (wide-N) expert-grid variants — see build.rs's `_xp128`
-    // entries and `matmul_mmq_experts`'s wide-BN doc. Same two dtypes as the `_xp32w` small-tile pair.
-    // PAGED expert-grid variants — the batched-MoE mmq GEMM reading a GpuPager arena through the
-    // word-base LUT (Scout's batched paged prefill; see the shaders' PAGED doc).
+    // BM=32 + BN=128 (wide-N) expert-grid variants — see build/shaders/moe.rs's `_xp32w` entries
+    // and `matmul_mmq_experts`'s wide-BN doc. Only the two dtypes real small-row MoE pools use.
+    // BM=64 (default row tile) + BN=128 (wide-N) expert-grid variants — see build/shaders/moe.rs's
+    // `_xp128` entries and `matmul_mmq_experts`'s wide-BN doc. Same two dtypes as the `_xp32w`
+    // small-tile pair. PAGED expert-grid variants — the batched-MoE mmq GEMM reading a GpuPager
+    // arena through the word-base LUT (Scout's batched paged prefill; see the shaders' PAGED doc).
     profiled("native_gemm_mmq_q2_k_xpg"),
     profiled("native_gemm_mmq_q3_k_xpg"),
     profiled("native_gemm_mmq_q2_k_xpg32"),
@@ -421,7 +421,7 @@ const ACCESSORS: &[Accessor] = &[
     // bank from a `bufferDeviceAddress` arena instead of a bound SSBO; `pc.m` is repurposed as
     // the per-expert BYTE stride under this build (see the shaders' `#elif defined(STREAMED)`
     // EXPERT_GRID arm). PAGED builds never get a twin (STREAMED is the LUT-less resident form
-    // of the same arena read) — same exclusion build.rs applies to the dense family.
+    // of the same arena read) — same exclusion build/main.rs applies to the dense family.
     profiled("native_gemm_mmq_q4k_xp"),
     profiled("native_gemm_mmq_q4k_xp32"),
     profiled("native_gemm_mmq_q4k_xp32w"),

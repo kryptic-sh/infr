@@ -1,6 +1,6 @@
 name: Install glslc
 description: >
-  Put `glslc` on PATH. `infr-vulkan/build.rs` shells out to it for every compute
+  Put `glslc` on PATH. `infr-vulkan/build/glslc.rs` shells out to it for every compute
   shader, with no prebuilt-SPIR-V fallback, so it is a hard build requirement on
   every platform — not a Vulkan-runtime concern.
 
@@ -183,7 +183,7 @@ runs:
         path: ${{ runner.temp }}/glslc-cache
         key: ${{ steps.restore.outputs.cache-primary-key }}
 
-    # An install step that quietly no-ops would surface as an inscrutable build.rs
+    # An install step that quietly no-ops would surface as an inscrutable build script
     # panic several minutes later, on whichever job happened to build infr-vulkan
     # first. Fail here instead, where the message names the cause.
     - name: Verify glslc is on PATH

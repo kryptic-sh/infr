@@ -5,11 +5,11 @@
 //!
 //! * RESIDENT-VS-BDA (`run_case`/`run_mmv_case` + `assert_case`, most tests below): for families a
 //!   resident (bound-SSBO) build is STILL compiled for (production dispatches it, or an eager/parity
-//!   caller binds the weight directly — see build.rs's `mechanism_b_resident`, the `-DSTREAMED` dual
-//!   sources), this proves the address-addressed build computes BIT-IDENTICALLY to it. The two
-//!   builds differ only in where `NW(i)` sources its word from — the dequant math and the
-//!   accumulation order in `native_decode.glsl` are the same code — so anything short of bitwise
-//!   equality is a bug, not a tolerance question.
+//!   caller binds the weight directly — see build/main.rs's `mechanism_b_resident`, the
+//!   `-DSTREAMED` dual sources), this proves the address-addressed build computes BIT-IDENTICALLY
+//!   to it. The two builds differ only in where `NW(i)` sources its word from — the dequant math
+//!   and the accumulation order in `native_decode.glsl` are the same code — so anything short of
+//!   bitwise equality is a bug, not a tolerance question.
 //! * OFFSET-INVARIANCE (`run_case_offset_invariant`/`run_mmv_case_offset_invariant` +
 //!   `assert_offset_invariant`): for families whose resident build no longer exists (retired
 //!   alongside the eager/parity-recorder callers that were its sole consumers — the address-
@@ -200,8 +200,8 @@ fn assert_case(c: &Case) {
 /// The result of an offset-invariance case: the streamed kernel's output bits at arena offset 0
 /// and at a non-zero offset (same weight bytes, different address) — no resident leg. Used for
 /// kernel families whose bound-SSBO resident build no longer exists (retired alongside its sole
-/// eager/parity-recorder caller — see build.rs's `mechanism_b_resident`), so the ONLY thing left
-/// to prove is that the streamed kernel itself doesn't hardcode arena offset 0.
+/// eager/parity-recorder caller — see build/main.rs's `mechanism_b_resident`), so the ONLY thing
+/// left to prove is that the streamed kernel itself doesn't hardcode arena offset 0.
 struct OffsetCase {
     /// Human name for the failure message.
     name: String,

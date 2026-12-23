@@ -7,7 +7,7 @@
 // F16 with unpackHalf2x16, which needs no shaderFloat16), accumulate in f32, and reduce via
 // wave-size-agnostic subgroupAdd + one shared combine across subgroups.
 //
-// Build variants (compiled by build.rs):
+// Build variants (build/shaders/mmv.rs):
 //   * default                     : native_bf16            (decode / per-row GEMV)
 //   * -DUSE_RES                   : native_bf16_res        (fused residual y = r + x·Wᵀ)
 //   * -DMROW                      : native_mrow_bf16       (multi-row 2 <= rows <= 8)

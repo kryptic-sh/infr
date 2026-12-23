@@ -2245,7 +2245,7 @@ fn the_coopmat_unit_follows_the_architecture_bucket() {
 }
 
 /// The `BK` declarations of the built stem `stem`: its source preprocessed with the arguments
-/// `build.rs` builds it with, so the defines that pick the tile are the build's.
+/// the build script builds it with, so the defines that pick the tile are the build's.
 fn built_bk_decls(stem: &str) -> Vec<String> {
     let args = crate::precision_table::BUILT_ARGS
         .iter()

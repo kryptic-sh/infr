@@ -1,10 +1,10 @@
 //! A scan of the GLSL each built kernel is compiled from, for what it multiplies on (plan 23
 //! S5b), test-only.
 //!
-//! The source is preprocessed by `glslc -E` with the flags `build.rs` compiles that stem with
+//! The source is preprocessed by `glslc -E` with the flags the build script compiles that stem with
 //! (`BUILT_ARGS`, from `glslc_args` there), so the defines, `#if` arithmetic, macros and
 //! `#include`s are resolved by the compiler's own preprocessor. [`scan_text`] then reads the
-//! result. The compiler comes from `build.rs` (`INFR_TEST_GLSLC`, the path it resolved).
+//! result. The compiler comes from the build script (`INFR_TEST_GLSLC`, the path it resolved).
 
 use crate::precision_table::ComputeUnit;
 use std::process::Command;
@@ -149,7 +149,7 @@ pub(crate) fn scan_text(text: &str) -> Scan {
     scan
 }
 
-/// `glslc -E` over `args` (the arguments `build.rs` compiles one stem with, less the output
+/// `glslc -E` over `args` (the arguments the build script compiles one stem with, less the output
 /// path), as text.
 pub(crate) fn preprocess(args: &[&str]) -> String {
     let out = Command::new(env!("INFR_TEST_GLSLC"))
@@ -167,7 +167,7 @@ pub(crate) fn preprocess(args: &[&str]) -> String {
 }
 
 /// The SPIR-V words of a built stem's shader compiled from `source` in place of its own file:
-/// `args` are the arguments `build.rs` compiles the stem with, its source path last, and the
+/// `args` are the arguments the build script compiles the stem with, its source path last, and the
 /// source is read from stdin with the shader directory on the include path, so its `#include`s
 /// resolve as the original's do. For a test that runs an edited copy of a kernel.
 pub(crate) fn compile_source(args: &[&str], source: &str) -> Vec<u32> {

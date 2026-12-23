@@ -1,0 +1,92 @@
+//! Sampling builds, with the gather, softmax and decode-replay ops that sit among them.
+
+use super::Entry;
+
+pub(super) const SAMPLE: &[Entry] = &[
+    // DeepSeek V3.2 lightning indexer top-k key selection (Op::LightningIndexer), and the
+    // expansion of its indices into the additive score mask `Op::Mla` adds (Op::TopkMask).
+    ("lightning_indexer", "lightning_indexer", &[]),
+    ("topk_mask", "topk_mask", &[]),
+    // DeepSeek V4 Sinkhorn hyper-connections (Op::HyperConnectMix / Pre / Post). `-DGATES`
+    // adds the `post` + `comb` outputs; without it the mix kernel is `build_hc_head`'s
+    // pre-only form, whose `mixes` is the pre chunk alone.
+    ("hyper_mix", "hyper_mix", &[]),
+    ("hyper_mix", "hyper_mix_gates", &["-DGATES"]),
+    ("hyper_pre", "hyper_pre", &[]),
+    ("hyper_post", "hyper_post", &[]),
+    // DeepSeek V4 compressor pooling (Op::CompressPool) — per-channel softmax over the window
+    // axis, then the weighted average.
+    ("compress_pool", "compress_pool", &[]),
+    // DeepSeek V4 compressor source gather (Op::GatherRows) — f32 rows by i32 index, a column
+    // window of each, into the grouped `[blocks, window, n]` layout compress_pool reads.
+    ("gather_rows", "gather_rows", &[]),
+    ("softmax", "softmax", &[]),
+    // DiffusionGemma denoise self-conditioning perf: scale read from a device buffer instead
+    // of a push constant (see `Op::Softmax::scale_buf`'s doc + `Recorder::softmax_dyn`).
+    ("softmax", "softmax_dyn", &["-DUSE_SCALE_BUF"]),
+];
+
+pub(super) const GATHER: &[Entry] = &[
+    // Embedding-row gather+dequant (Op::EmbedGather): one .spv per table format.
+    ("embed_gather", "embed_gather_q8_0", &["-DFMT_Q8_0"]),
+    ("embed_gather", "embed_gather_bf16", &["-DFMT_BF16"]),
+    ("embed_gather", "embed_gather_f16", &["-DFMT_F16"]),
+    ("embed_gather", "embed_gather_q4_0", &["-DFMT_Q4_0"]),
+    ("embed_gather", "embed_gather_q4_1", &["-DFMT_Q4_1"]),
+    ("embed_gather", "embed_gather_q5_0", &["-DFMT_Q5_0"]),
+    ("embed_gather", "embed_gather_q5_1", &["-DFMT_Q5_1"]),
+    ("embed_gather", "embed_gather_q2k", &["-DFMT_Q2K"]),
+    ("embed_gather", "embed_gather_q3k", &["-DFMT_Q3K"]),
+    ("embed_gather", "embed_gather_q4k", &["-DFMT_Q4K"]),
+    ("embed_gather", "embed_gather_q5k", &["-DFMT_Q5K"]),
+    ("embed_gather", "embed_gather_q6k", &["-DFMT_Q6K"]),
+    ("embed_gather", "embed_gather_iq4nl", &["-DFMT_IQ4NL"]),
+    ("embed_gather", "embed_gather_iq4xs", &["-DFMT_IQ4XS"]),
+    // Q2_0 (Bonsai ternary): the shipped Bonsai GGUFs quantize token_embd.weight itself as
+    // Q2_0, so the gather kernel needs the format or prefill falls back to host embedding.
+    ("embed_gather", "embed_gather_q2_0", &["-DFMT_Q2_0"]),
+    // PQ2_0 Bonsai 2 files quantize token_embd.weight as PQ2_0 too.
+    (
+        "embed_gather",
+        "embed_gather_pq2_0",
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u"],
+    ),
+    // Bonsai's Q1_0 files quantize token_embd.weight as Q1_0; PQ1_0 rides along.
+    ("embed_gather", "embed_gather_q1_0", &["-DFMT_Q1_0"]),
+    (
+        "embed_gather",
+        "embed_gather_pq1_0",
+        &["-DFMT_Q1_0", "-DQ1_0_QK=64u"],
+    ),
+    // PTQ1_0 Bonsai 2 files quantize token_embd.weight as PTQ1_0.
+    (
+        "embed_gather",
+        "embed_gather_ptq1_0",
+        &["-DFMT_TQ1_0", "-DTQ1_0_QK=128"],
+    ),
+    // I32 lookup-table row gather (Op::GatherI32): DeepSeek V4's token-id → expert-id
+    // `ffn_gate_tid2eid` selection. Format-free (integers are copied), so one build.
+    ("gather_i32", "gather_i32", &[]),
+    // Chained-decode id ring log (ring[pos & 63] = sampled id) — see id_log.comp.
+    ("id_log", "id_log", &[]),
+    // Device-side decode-replay params advance ([pos, kv_len] += 1) — see params_advance.comp.
+    ("params_advance", "params_advance", &[]),
+    // Two-stage vocab-scale stochastic sampler (Op::Sample): per-slice top-k candidates,
+    // then select+softmax+nucleus+CDF over the union.
+    ("sample_topk", "sample_topk_part", &[]),
+    ("sample_topk", "sample_topk", &["-DPASS2"]),
+    // Chained-decode variant: stage 2 reads `u` from a 64-slot ring keyed by the self-advancing
+    // `params[0]` instead of a 1-float buffer — see sample_topk.comp's CHAIN doc.
+    ("sample_topk", "sample_topk_chain", &["-DPASS2", "-DCHAIN"]),
+    // Two-stage greedy argmax (Op::Argmax): slice partials, then a one-workgroup reduce.
+    ("argmax", "argmax_part", &[]),
+    ("argmax", "argmax", &["-DPASS2"]),
+    // Two-stage fused argmax+top1-prob (Op::ArgmaxProb, MTP draft-loop accept): same shape as
+    // argmax, plus an online-softmax sum_exp carried alongside the (max, idx) reduction.
+    ("argmax_prob", "argmax_prob_part", &[]),
+    ("argmax_prob", "argmax_prob", &["-DPASS2"]),
+    ("moe_sample", "moe_sample", &[]),
+    // DiffusionGemma perf slice 3 (docs/models/diffusion-gemma.md): fused per-row entropy-bound
+    // sampler reduction — argmax/entropy/CDF-sample over [rows, vocab] logits on-GPU.
+    ("dg_eb_sample", "dg_eb_sample", &[]),
+];

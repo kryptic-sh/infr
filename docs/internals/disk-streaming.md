@@ -555,8 +555,8 @@ cases: VRAM hit (nothing copied); VRAM miss with DRAM hit (memcpy arena → pinn
 ring); VRAM miss with DRAM miss (`HostPager::pin` reads the model file, then the
 same memcpy). The pin is released before `stage` returns, so one host slot per
 pool is enough for a sweep to make progress. The `-DSTREAMED` shader twins are
-**not** a new cost: `build.rs` already makes the streamed form the sole weight
-build.
+**not** a new cost: `build/main.rs` already makes the streamed form the sole
+weight build.
 
 **What that gives up, and why.** The plan originally had the double-miss read go
 **straight into the pinned ring**, to avoid a second host touch. It is not

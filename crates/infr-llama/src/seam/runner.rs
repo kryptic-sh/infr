@@ -20,7 +20,7 @@ use attention::{emit_attention, AttnLayer, AttnScratch};
 use decode::{drive, Drive};
 use deltanet::{emit_deltanet, DeltaScratch};
 use dsv4::{emit_dsv4, Dsv4Scratch};
-use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
+use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, DeviceMemory};
 use infr_core::graph::{Activation, AttnMask, Graph, HyperGates, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 use infr_core::WeightSource;
@@ -984,8 +984,10 @@ pub(crate) fn generate_dense_backend_bound(
             .and_then(|w| w.first())
             .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()));
         #[cfg(test)]
-        let (room_after_load, reclaimable_after_load) =
-            (be.device_alloc_room(), be.device_reclaimable());
+        let (room_after_load, reclaimable_after_load) = (
+            be.memory().map(|memory| memory.alloc_room()),
+            be.memory().map(|memory| memory.reclaimable()),
+        );
         // ── re-decide the context against what the device says is LEFT ───────────────────────
         // Every weight this session will hold is resident by now — including the arena block tails
         // past the floor the pre-load fit priced, and the driver's own memory — and the upload
@@ -1040,15 +1042,17 @@ pub(crate) fn generate_dense_backend_bound(
         )
         .collect();
         let kv_sizes = &guarded[..c.n_layer];
-        let spill = be.kv_spill_armed();
+        let memory = be.memory();
+        let spill = memory.is_some_and(|memory| memory.kv_spill_armed());
         // Where the cache may spill, the placement gives back what the backend holds that nothing
         // uses before it sends a buffer to system RAM, and the room it then sees is not the
-        // estimate (`Backend::release_reclaimable`). `placement_room` gives it back first, so the
-        // room read is the one the split is priced from and the placement decides on, and no
+        // estimate (`DeviceMemory::release_reclaimable`). `placement_room` gives it back first, so
+        // the room read is the one the split is priced from and the placement decides on, and no
         // release falls between the two readings `kv_committed` is taken over.
-        let (room, reclaimable) = crate::seam::placement_room(be, spill);
+        let readings = memory.map(|memory| crate::seam::placement_room(memory, spill));
+        let (room, reclaimable) = (readings.map(|r| r.0), readings.map(|r| r.1));
         // The guard's room plus what the backend gives back before it refuses a KV buffer
-        // (`Backend::device_reclaimable`): what `refuse_unallocatable_kv` may refuse against
+        // (`DeviceMemory::reclaimable`): what `refuse_unallocatable_kv` may refuse against
         // without refusing a run the guard's release-and-retry admits, and the first of the two
         // readings `kv_committed` is taken over.
         let placement_room = room.map(|r| r.saturating_add(reclaimable.unwrap_or(0)));
@@ -1071,8 +1075,7 @@ pub(crate) fn generate_dense_backend_bound(
             v_fmt,
             "after the weights",
             || {
-                let budget =
-                    placement_room?.saturating_sub(crate::seam::backend_post_kv_reserve(be));
+                let budget = placement_room?.saturating_sub(memory?.post_kv_reserve());
                 crate::seam::kv_fit_ctx_in_budget(
                     c,
                     ec,
@@ -1109,27 +1112,24 @@ pub(crate) fn generate_dense_backend_bound(
         // as without the flag. Everything allocated after it (a fork, a recurrent-state snapshot,
         // the next slot's cold init) is held to the reserve, which `restore` puts back however
         // this allocation exits.
-        struct RestoreReserve<'a>(&'a dyn Backend, u64);
+        struct RestoreReserve<'a>(&'a dyn DeviceMemory, u64);
         impl Drop for RestoreReserve<'_> {
             fn drop(&mut self) {
                 self.0.set_kv_spill_reserve(self.1);
             }
         }
-        let restore = spill
-            .then(|| {
-                crate::seam::kv_spill_reserve(
-                    c,
-                    ec,
-                    want_ctx,
-                    ubatch,
-                    be.dense_paged(),
-                    crate::seam::backend_post_kv_reserve(be),
-                )
-            })
-            .map(|reserve| {
-                be.set_kv_spill_reserve(if live.spilled { reserve } else { 0 });
-                RestoreReserve(be, reserve)
-            });
+        let restore = memory.filter(|_| spill).map(|memory| {
+            let reserve = crate::seam::kv_spill_reserve(
+                c,
+                ec,
+                want_ctx,
+                ubatch,
+                be.dense_paged(),
+                memory.post_kv_reserve(),
+            );
+            memory.set_kv_spill_reserve(if live.spilled { reserve } else { 0 });
+            RestoreReserve(memory, reserve)
+        });
         let mut kbufs: Vec<Box<dyn Buffer>> = Vec::new();
         let mut vbufs: Vec<Box<dyn Buffer>> = Vec::new();
         for &(k_bytes, v_bytes) in kv_sizes {
@@ -1157,7 +1157,7 @@ pub(crate) fn generate_dense_backend_bound(
         // process's own commitment, which `heaps_after_kv` (usage) is. One driver query, made
         // only when the debug line below is on or a test reads the figure.
         let kv_committed = (cfg!(test) || tracing::enabled!(tracing::Level::DEBUG))
-            .then(|| placement_room.zip(crate::seam::room_with_reclaimable(be)))
+            .then(|| placement_room.zip(memory.map(crate::seam::room_with_reclaimable)))
             .flatten()
             .map(|(before, after)| before.saturating_sub(after));
         // What the buffers just allocated hold, beside the estimate the context was fitted with.

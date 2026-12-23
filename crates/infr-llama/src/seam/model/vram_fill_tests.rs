@@ -224,7 +224,7 @@ mod tests {
             SeamModel::load_with(&path, None, limited_cfg(u64::MAX, None)).expect("model load");
         let fit = {
             let vk = open_backend(None, probe.ecfg.clone()).expect("backend");
-            if !Backend::kv_spill_armed(&vk) {
+            if !infr_core::backend::DeviceMemory::kv_spill_armed(&vk) {
                 // Only a driver with no live budget keeps the spill off on a discrete device;
                 // anywhere else an unarmed spill is the default failing, not a reason to skip.
                 assert!(

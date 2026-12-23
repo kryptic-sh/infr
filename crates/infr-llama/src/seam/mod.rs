@@ -15,7 +15,9 @@
 
 use crate::{dequant_block, Config, EngineConfig, GenStats, PerLayerEmbd};
 use anyhow::{anyhow, Result as AResult};
-use infr_core::backend::{Backend, Buffer, BufferUsage, KvAllocCost, KvRowAlign, PagedMoeLayer};
+use infr_core::backend::{
+    Backend, Buffer, BufferUsage, DeviceMemory, KvAllocCost, KvRowAlign, PagedMoeLayer,
+};
 use infr_core::tensor::DType;
 use infr_core::WeightSource;
 use infr_cpu::CpuBackend;
@@ -124,13 +126,13 @@ use placement::{
     VRAM_SETTLE_STEP,
 };
 pub(crate) use placement::{
-    backend_post_kv_reserve, claim_act_over_reserve_report, debug_assert_pins_for,
-    debug_assert_scope_for, dense_act_reserve_at, dense_stream_fit_pinned, enter_backend_scope,
-    enter_model_scope, extra_slot_logits_rows, forced_layer_major_bytes, host_layer_major,
-    host_tier_bytes, kv_spill_priced, layer_major_act_bytes, layer_major_prefill,
-    layer_major_row_bytes, layer_major_segment_rows, layer_major_segments, layer_major_this_prompt,
-    logits_row_bytes, moe_experts_run_int8, pin_dense_stream_fit, pin_model_chunk_cap,
-    placement_room, room_with_reclaimable, staging_past_reserve, ubatch_candidates, ubatch_rows,
+    claim_act_over_reserve_report, debug_assert_pins_for, debug_assert_scope_for,
+    dense_act_reserve_at, dense_stream_fit_pinned, enter_backend_scope, enter_model_scope,
+    extra_slot_logits_rows, forced_layer_major_bytes, host_layer_major, host_tier_bytes,
+    kv_spill_priced, layer_major_act_bytes, layer_major_prefill, layer_major_row_bytes,
+    layer_major_segment_rows, layer_major_segments, layer_major_this_prompt, logits_row_bytes,
+    moe_experts_run_int8, pin_dense_stream_fit, pin_model_chunk_cap, placement_room,
+    room_with_reclaimable, staging_past_reserve, ubatch_candidates, ubatch_rows,
     ubatch_rows_parallel, user_pinned_ubatch, PlacementPins, PlacementScope,
 };
 #[cfg(test)]

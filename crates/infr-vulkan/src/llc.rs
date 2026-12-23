@@ -604,7 +604,6 @@ impl VulkanBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use infr_core::backend::Backend;
 
     const MIB: f64 = (1u64 << 20) as f64;
 
@@ -1058,7 +1057,7 @@ params = { "device.llc_bytes" = 1 }
         println!("device: {} ({}, {:?})", d.name, d.arch, d.driver);
         // Opening settles nothing and sweeps nothing.
         assert!(be.shared.llc.get().is_none(), "the open settled the figure");
-        let peak = be.activation_peak();
+        let peak = infr_core::backend::DeviceMemory::activation_peak(&be);
         let f = be.llc();
         println!("{f:?}");
         assert!(
@@ -1070,7 +1069,7 @@ params = { "device.llc_bytes" = 1 }
         );
         assert_eq!(be.llc(), f, "a second read settles again");
         assert_eq!(
-            be.activation_peak(),
+            infr_core::backend::DeviceMemory::activation_peak(&be),
             peak,
             "the sweep charged the activations"
         );

@@ -969,7 +969,7 @@ fn two_slot_spill_room(
                 want,
                 SPILL_UBATCH,
                 false,
-                crate::seam::backend_post_kv_reserve(vk),
+                infr_core::backend::DeviceMemory::post_kv_reserve(vk),
             );
             let cache = kv_bytes_estimate_fmt(
                 &model.cfg,
@@ -1033,7 +1033,7 @@ fn overflow_spills_a_second_slot_past_the_reserve() {
             want,
             SPILL_UBATCH,
             false,
-            crate::seam::backend_post_kv_reserve(be),
+            infr_core::backend::DeviceMemory::post_kv_reserve(be),
         );
         let left = be.alloc_room();
         eprintln!("two slots of {want}: {placed:?}; {left} left, reserve {reserve}, room {room}");
@@ -1105,7 +1105,7 @@ fn spill_resident_room(
                 want,
                 ubatch,
                 false,
-                crate::seam::backend_post_kv_reserve(vk),
+                infr_core::backend::DeviceMemory::post_kv_reserve(vk),
             )
     }) / MIB
 }

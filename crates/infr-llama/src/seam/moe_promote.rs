@@ -72,7 +72,7 @@ impl MoePromotion {
             be.capabilities().unified_memory,
             memory.live_budget(),
             ec.paging.cache.is_some(),
-            room_with_reclaimable(be),
+            Some(room_with_reclaimable(memory)),
         )
     }
 
@@ -149,7 +149,7 @@ pub(crate) fn promote_moe_expert_layer(
     let Some(layer) = plan_promotion(
         promo,
         now,
-        || room_with_reclaimable(be),
+        || Some(room_with_reclaimable(memory)),
         Some(memory.activation_peak()),
         memory.moe_paged_layers(),
         || std::thread::sleep(MOE_PROMOTE_CONFIRM),

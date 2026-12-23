@@ -152,7 +152,7 @@ fn a_workgroup_past_the_device_limit_is_refused_by_name() {
         workgroup_size: [128, 128, 64],
         ..be.shared.kernel_limits
     };
-    let err = crate::ops::try_make_compute_kernel(
+    let err = crate::compute_kernel::try_make_compute_kernel(
         &be.shared.device,
         be.shared.pipeline_cache,
         "rmsnorm_wide",

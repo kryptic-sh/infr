@@ -119,7 +119,7 @@ pub(crate) struct VulkanShared {
     /// all-reduce path is LIVE (see `external_semaphore_supported`); a device that can't import a
     /// cross-device semaphore falls back to the host fence.
     pub(crate) external_semaphore_fd: Option<ash::khr::external_semaphore_fd::Device>,
-    /// Generic cache of compute kernels by name and parameters (see `ops.rs`).
+    /// Generic cache of compute kernels by name and parameters (see `cached_kernels.rs`).
     pub(crate) kernels: Mutex<KernelCache>,
     /// For [`VulkanBackend::build_error`].
     pub(crate) build_errors: Mutex<BuildErrors>,

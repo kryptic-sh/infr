@@ -10,9 +10,9 @@
 //   two 32-lane halves of each, and the operations are clustered at 32.
 //
 // Every subgroup operation a kernel may use under this header has a remap below; the reductions
-// all keep their plain spelling as the wave32 twin, so `ops::tests::subgroup_kernels_are_wave64_safe`
-// can pair them. To add one: define `subgroupFoo(x)` the way `subgroupAdd` is, and teach that test
-// its opcode.
+// all keep their plain spelling as the wave32 twin, so
+// `subgroup::tests::subgroup_kernels_are_wave64_safe` can pair them. To add one: define
+// `subgroupFoo(x)` the way `subgroupAdd` is, and teach that test its opcode.
 #ifndef WAVE64_GLSL
 #define WAVE64_GLSL
 #extension GL_KHR_shader_subgroup_basic : require

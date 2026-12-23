@@ -1,0 +1,342 @@
+//! One compute kernel's Vulkan objects: the type, building them and destroying them.
+
+use ash::vk;
+
+use infr_core::error::Result;
+
+use crate::be;
+use crate::spec::{Constants, KernelParams, Shape};
+use crate::subgroup::SubgroupPin;
+#[cfg(doc)]
+use crate::VulkanBackend;
+
+/// Cached, reusable compute objects for one kernel. All fields are Vulkan handles (Copy).
+#[derive(Clone, Copy)]
+pub(crate) struct ComputeKernel {
+    /// The cache key passed to [`VulkanBackend::kernel`] — the INFR_PROF_OPS auto-label: every
+    /// recorder dispatch stamps its timestamp with this name (no manual stamp calls).
+    pub name: &'static str,
+    pub shader: vk::ShaderModule,
+    pub ds_layout: vk::DescriptorSetLayout,
+    pub pipeline_layout: vk::PipelineLayout,
+    pub pipeline: vk::Pipeline,
+    pub desc_pool: vk::DescriptorPool,
+    pub n_buf: usize,
+    pub push_size: u32,
+    /// Hash of the SPIR-V this kernel was built from. The cache is keyed on `name` alone, so this
+    /// lets [`VulkanBackend::kernel`]/[`VulkanBackend::kernel_sg`] debug-assert on a cache hit that
+    /// the request's shader/layout matches the built one — a name reused with a different
+    /// `spv`/`n_buf`/`push_size` would otherwise silently return a mismatched pipeline.
+    pub spv_hash: u64,
+    /// The subgroup pin the pipeline was created with, so a `DISPATCH_BASE` twin
+    /// ([`VulkanBackend::dispatch_base_pipeline`]) is created the same way.
+    pub pin: Option<SubgroupPin>,
+    /// With `name`, the kernel cache's key.
+    pub params: Option<KernelParams>,
+    /// What the pipeline was specialized with besides the pin: the twin takes it too.
+    pub constants: Constants,
+    /// The shader declares `gl_NumWorkGroups` (`spirv::reads_num_workgroups`): its grid may then
+    /// be cut into ranges only under a convention the op states (`work::Split::WideGrid`).
+    pub reads_num_workgroups: bool,
+}
+
+impl ComputeKernel {
+    /// The stand-in [`VulkanBackend::kernel`] returns for a build that failed: every handle null.
+    /// Nothing may bind it. The recorder records nothing for it and fails the recording with
+    /// [`VulkanBackend::build_error`], and [`VulkanBackend::eager_bind`] returns that error. It
+    /// is never cached, so the next request for the kernel builds again.
+    pub(crate) fn unbuilt(name: &'static str, n_buf: usize, push_size: u32, shape: Shape) -> Self {
+        Self {
+            name,
+            shader: vk::ShaderModule::null(),
+            ds_layout: vk::DescriptorSetLayout::null(),
+            pipeline_layout: vk::PipelineLayout::null(),
+            pipeline: vk::Pipeline::null(),
+            desc_pool: vk::DescriptorPool::null(),
+            n_buf,
+            push_size,
+            spv_hash: 0,
+            pin: None,
+            params: shape.params(),
+            constants: Constants::default(),
+            reads_num_workgroups: false,
+        }
+    }
+
+    /// Whether this is [`Self::unbuilt`]: a build that succeeds never has a null pipeline
+    /// ([`try_make_compute_kernel`] refuses one).
+    #[inline]
+    pub(crate) fn is_unbuilt(&self) -> bool {
+        self.pipeline == vk::Pipeline::null()
+    }
+}
+
+/// Cheap non-cryptographic hash of a kernel's SPIR-V words — only used to catch a `name` reused
+/// with a different shader on a cache hit (see [`ComputeKernel::spv_hash`]). Computed once per
+/// build; the request side is only hashed inside the `debug_assert!`, so release builds skip it.
+pub(crate) fn hash_spv(spv: &[u32]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    spv.hash(&mut h);
+    h.finish()
+}
+
+/// Build one kernel's Vulkan objects, returning an error instead of aborting the process.
+///
+/// The kernel cache (`VulkanBackend::kernel_inner`) keeps an error for the recording that asked
+/// for the kernel to return. Capability PROBES call this directly: a probe dispatched to find out
+/// whether a device can honour a tier must be able to answer "no" (a driver that returns a null
+/// pipeline for an unsupported coopmat config is exactly the case being probed for).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_make_compute_kernel(
+    device: &ash::Device,
+    pcache: vk::PipelineCache,
+    name: &'static str,
+    spv: &[u32],
+    n_buf: usize,
+    push_size: u32,
+    shape: impl Into<Shape>,
+    push_descriptor: bool,
+    limits: crate::caps::KernelLimits,
+    rte_f16: bool,
+    wave64: bool,
+) -> Result<ComputeKernel> {
+    // The device's real `maxPushConstantsSize` — Vulkan only GUARANTEES 128 bytes, and every push
+    // block here was sized against that floor by inspection. Checked before the layout is built so
+    // an oversize block names itself instead of surfacing as a driver-side VUID.
+    crate::caps::check_push_constant_size(name, push_size, limits.push_constants).map_err(be)?;
+    // Same for the workgroup size the module runs, as specialized.
+    let shape = shape.into();
+    let constants = shape.constants(wave64, spv);
+    crate::spec::check_constants_supplied(spv, &constants)
+        .map_err(|e| be(format!("kernel {name:?}: {e}")))?;
+    let pin = shape.pin(wave64, spv);
+    crate::caps::check_kernel_workgroup(name, spv, shape, wave64, &limits).map_err(be)?;
+    // `spv` itself stays the kernel's identity (`spv_hash` below): the patch is a function of the
+    // module and the device, so the same `spv` always builds the same pipeline here.
+    let rte_patched = rte_f16.then(|| crate::spirv::with_rte_f16(spv)).flatten();
+    let code = rte_patched.as_deref().unwrap_or(spv);
+    let shader = unsafe {
+        device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(code), None)
+    }
+    .map_err(|e| {
+        be(format!(
+            "create_shader_module failed for kernel {name:?}: {e} — recoverable driver/alloc \
+             failure (e.g. OUT_OF_DEVICE_MEMORY) during kernel compile"
+        ))
+    })?;
+
+    let bindings: Vec<vk::DescriptorSetLayoutBinding> = (0..n_buf)
+        .map(|i| {
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(i as u32)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::COMPUTE)
+        })
+        .collect();
+    // PUSH_DESCRIPTOR_KHR: this set is bound via `cmd_push_descriptor_set` (recorder/binding.rs /
+    // ops.rs `run_kernel`), never `vkAllocateDescriptorSets` — the two are mutually exclusive
+    // per the Vulkan spec, so the flag must match how every call site below binds it.
+    let mut ds_ci = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
+    if push_descriptor {
+        ds_ci = ds_ci.flags(vk::DescriptorSetLayoutCreateFlags::PUSH_DESCRIPTOR_KHR);
+    }
+    let ds_layout = match unsafe { device.create_descriptor_set_layout(&ds_ci, None) } {
+        Ok(l) => l,
+        Err(e) => {
+            unsafe { device.destroy_shader_module(shader, None) };
+            return Err(be(format!(
+                "create_descriptor_set_layout failed for kernel {name:?}: {e} — recoverable \
+                 driver/alloc failure (e.g. OUT_OF_DEVICE_MEMORY) during kernel compile"
+            )));
+        }
+    };
+
+    let mut plinfo =
+        vk::PipelineLayoutCreateInfo::default().set_layouts(std::slice::from_ref(&ds_layout));
+    let push_range = vk::PushConstantRange::default()
+        .stage_flags(vk::ShaderStageFlags::COMPUTE)
+        .offset(0)
+        .size(push_size);
+    if push_size > 0 {
+        plinfo = plinfo.push_constant_ranges(std::slice::from_ref(&push_range));
+    }
+    let pipeline_layout = match unsafe { device.create_pipeline_layout(&plinfo, None) } {
+        Ok(l) => l,
+        Err(e) => {
+            unsafe {
+                device.destroy_descriptor_set_layout(ds_layout, None);
+                device.destroy_shader_module(shader, None);
+            }
+            return Err(be(format!(
+                "create_pipeline_layout failed for kernel {name:?}: {e} — recoverable driver/alloc \
+                 failure (e.g. OUT_OF_DEVICE_MEMORY) during kernel compile"
+            )));
+        }
+    };
+
+    // Everything built so far, for the error paths below (nothing else may return early past here
+    // without releasing them).
+    let undo = |device: &ash::Device| unsafe {
+        device.destroy_pipeline_layout(pipeline_layout, None);
+        device.destroy_descriptor_set_layout(ds_layout, None);
+        device.destroy_shader_module(shader, None);
+    };
+    let pipeline = match create_pipeline(
+        device,
+        pcache,
+        shader,
+        pipeline_layout,
+        pin,
+        &constants,
+        vk::PipelineCreateFlags::empty(),
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            undo(device);
+            return Err(pipeline_error(name, e));
+        }
+    };
+    // A driver can return VK_SUCCESS with a VK_NULL_HANDLE pipeline (observed as the root cause of
+    // a segfault on Intel/Mesa ANV: a coopmat pipeline whose tile size the device doesn't support).
+    // Binding/dispatching that handle later is the actual crash — fail loudly HERE instead, with
+    // the offending kernel named, rather than deref garbage downstream.
+    if pipeline == vk::Pipeline::null() {
+        undo(device);
+        return Err(be(format!(
+            "create_compute_pipelines returned VK_SUCCESS with a null pipeline handle for kernel \
+             {name:?} — likely an unsupported coopmat/subgroup config that slipped past capability \
+             detection"
+        )));
+    }
+
+    let pool_sizes = [vk::DescriptorPoolSize {
+        ty: vk::DescriptorType::STORAGE_BUFFER,
+        descriptor_count: n_buf as u32,
+    }];
+    let desc_pool = match unsafe {
+        device.create_descriptor_pool(
+            &vk::DescriptorPoolCreateInfo::default()
+                .max_sets(1)
+                .pool_sizes(&pool_sizes),
+            None,
+        )
+    } {
+        Ok(p) => p,
+        Err(e) => {
+            unsafe { device.destroy_pipeline(pipeline, None) };
+            undo(device);
+            return Err(be(format!(
+                "create_descriptor_pool failed for kernel {name:?}: {e} — recoverable driver/alloc \
+                 failure (e.g. OUT_OF_DEVICE_MEMORY) during kernel compile"
+            )));
+        }
+    };
+
+    Ok(ComputeKernel {
+        name,
+        shader,
+        ds_layout,
+        pipeline_layout,
+        pipeline,
+        desc_pool,
+        n_buf,
+        push_size,
+        spv_hash: hash_spv(spv),
+        pin,
+        params: shape.params(),
+        constants,
+        reads_num_workgroups: crate::spirv::reads_num_workgroups(spv),
+    })
+}
+
+/// Why `vkCreateComputePipelines` failed for kernel `name`. Running out of memory says nothing
+/// about the kernel; anything else most likely means the device cannot run it.
+fn pipeline_error(name: &str, e: vk::Result) -> infr_core::error::Error {
+    let what = match e {
+        vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => {
+            "out of memory while compiling it"
+        }
+        _ => {
+            "a device whose coopmat/subgroup config doesn't match this kernel should have been \
+             filtered out by capability detection before reaching here"
+        }
+    };
+    be(format!(
+        "create_compute_pipelines failed for kernel {name:?}: {e} — {what}"
+    ))
+}
+
+/// Create one compute pipeline of `shader` under `layout`: specialized with `constants`
+/// (`(constant_id, value)`, [`Shape::constants`]), the subgroup `pin`, and `flags`. Shared by a
+/// kernel's own pipeline and its `DISPATCH_BASE` twin, so the two can only differ by `flags`.
+pub(crate) fn create_pipeline(
+    device: &ash::Device,
+    pcache: vk::PipelineCache,
+    shader: vk::ShaderModule,
+    layout: vk::PipelineLayout,
+    pin: Option<SubgroupPin>,
+    constants: &[(u32, u32)],
+    flags: vk::PipelineCreateFlags,
+) -> std::result::Result<vk::Pipeline, vk::Result> {
+    let entry = c"main";
+    let mut req_sz =
+        vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default().required_subgroup_size(0);
+    let mut stage = vk::PipelineShaderStageCreateInfo::default()
+        .stage(vk::ShaderStageFlags::COMPUTE)
+        .module(shader)
+        .name(entry);
+    // Every constant is one 32-bit word, a `bool` as a `VkBool32`.
+    let entries: Vec<vk::SpecializationMapEntry> = constants
+        .iter()
+        .enumerate()
+        .map(|(i, &(id, _))| {
+            vk::SpecializationMapEntry::default()
+                .constant_id(id)
+                .offset((i * std::mem::size_of::<u32>()) as u32)
+                .size(std::mem::size_of::<u32>())
+        })
+        .collect();
+    let data: Vec<u8> = constants
+        .iter()
+        .flat_map(|&(_, v)| v.to_ne_bytes())
+        .collect();
+    let spec = vk::SpecializationInfo::default()
+        .map_entries(&entries)
+        .data(&data);
+    if !constants.is_empty() {
+        stage = stage.specialization_info(&spec);
+    }
+    if let Some(pin) = pin {
+        req_sz = req_sz.required_subgroup_size(pin.size);
+        if pin.full {
+            stage = stage.flags(vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS);
+        }
+        stage = stage.push_next(&mut req_sz);
+    }
+    unsafe {
+        device.create_compute_pipelines(
+            pcache, // disk-persisted device cache (see pcache.rs); null = caching off
+            &[vk::ComputePipelineCreateInfo::default()
+                .flags(flags)
+                .stage(stage)
+                .layout(layout)],
+            None,
+        )
+    }
+    .map(|p| p[0])
+    .map_err(|(_, e)| e)
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn destroy_compute_kernel(device: &ash::Device, k: &ComputeKernel) {
+    unsafe {
+        device.destroy_descriptor_pool(k.desc_pool, None);
+        device.destroy_pipeline(k.pipeline, None);
+        device.destroy_pipeline_layout(k.pipeline_layout, None);
+        device.destroy_descriptor_set_layout(k.ds_layout, None);
+        device.destroy_shader_module(k.shader, None);
+    }
+}

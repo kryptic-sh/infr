@@ -20,7 +20,9 @@ mod attn_mrows_gqa_tests;
 mod attn_mrows_tests;
 pub mod bench;
 mod buffer;
+mod cached_kernels;
 mod caps;
+mod compute_kernel;
 mod device_select;
 pub mod ep;
 #[cfg(test)]
@@ -65,6 +67,7 @@ mod spec;
 mod spec_tests;
 mod spirv;
 mod staging;
+mod subgroup;
 mod telemetry;
 pub mod tp;
 pub mod tp_allreduce;

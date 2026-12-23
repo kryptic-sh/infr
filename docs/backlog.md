@@ -8356,8 +8356,9 @@ filter on `coopmat_f16`).
   driver on the RX 7900 XTX and the RDNA2 iGPU: the GPU gate (op parity, the
   `infr-vulkan` lib, the whole-model GPU-vs-CPU and golden tests) and
   `mmv_mw_parity`; results are in the PR that landed it. Both drivers report a
-  subgroup range of [32, 64]. `ops::tests::subgroup_kernels_are_wave64_safe`
-  checks every built module statically.
+  subgroup range of [32, 64].
+  `subgroup::tests::subgroup_kernels_are_wave64_safe` checks every built module
+  statically.
 - **Not verified by us:** GCN itself. The fork author reports two GPU-vs-CPU
   model tests passing on an RX 580 (RADV, Mesa 26.2.5) with the fork's ORIGINAL
   commit, before our changes (include placement, the one-subgroup mode for small

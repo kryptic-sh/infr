@@ -17,8 +17,8 @@ use infr_core::emulate::order::ReduceOrder;
 use infr_core::precision::{Part, Precision, Rounds};
 use infr_core::{backend::Buffer, error::Result};
 
+use super::compute_kernel::ComputeKernel;
 use super::gpu_wait::SubmitDesc;
-use super::ops::ComputeKernel;
 use super::{as_vk_buf, be, Backing, VkBuffer, VulkanBackend};
 
 mod attention;

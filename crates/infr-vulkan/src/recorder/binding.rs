@@ -75,7 +75,7 @@ impl<'a> Recorder<'a> {
     /// small-m shapes (many-op graphs where GPU busy time is small — class 4 in
     /// docs/perf/playbook.md's bottleneck taxonomy). Falls back to the pooled alloc_set +
     /// update_descriptor_sets + cmd_bind_descriptor_sets sequence when the extension is
-    /// unavailable; `k.ds_layout` was built to match (see `ops.rs`).
+    /// unavailable; `k.ds_layout` was built to match (see `compute_kernel.rs`).
     /// Fails only when a descriptor set cannot be allocated (the pooled path): the caller then
     /// records no dispatch and fails the recording.
     pub(super) fn bind_descriptors(

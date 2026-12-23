@@ -32,10 +32,11 @@ layout(binding = 0) readonly buffer QB { f16vec4 q4[]; };    // [rows, nh, hd] a
 #ifdef KV_BDA
 // f16 K/V by device address: one f16vec4 (8 B) = one KV2 read (global_load_b64), unpacked to a vec4 —
 // the drop-in for the bound `vec4(k4[i])` / `vec4(v4[i])`. Word base = vec4-index << 1.
-vec4 kread4(uint i4) { uvec2 w = KV2(k_addr, i4 << 1u); return vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y)); }
-vec4 vread4(uint i4) { uvec2 w = KV2(v_addr, i4 << 1u); return vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y)); }
-#define KVEC4(i) kread4(i)
-#define VVEC4(i) vread4(i)
+#include "attn_kv_vec4.glsl"
+ATTN_KV_F16_VEC4(attn_kread4, k_addr)
+ATTN_KV_F16_VEC4(attn_vread4, v_addr)
+#define KVEC4(i) attn_kread4(i)
+#define VVEC4(i) attn_vread4(i)
 #else
 layout(binding = 1) readonly buffer KB { f16vec4 k4[]; };    // cache [kv_len, nkv, hd] as vec4
 layout(binding = 2) readonly buffer VB { f16vec4 v4[]; };

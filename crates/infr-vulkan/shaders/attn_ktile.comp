@@ -87,10 +87,8 @@ shared float sc[SC_MAX];        // per-key score then exp weight
 shared float red[KWG];          // workgroup max / sum tree
 shared vec4 vsh[KWG];           // P·V partials, [KWG/32 key-groups][32 dim-vec4s]
 
-vec4 vread4(uint i4) {
-    uvec2 w = KV2(v_addr, i4 << 1u);
-    return vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y));
-}
+#include "attn_kv_vec4.glsl"
+ATTN_KV_F16_VEC4(attn_vread4, v_addr)
 
 void main() {
     uint t = gl_LocalInvocationIndex;
@@ -190,13 +188,13 @@ void main() {
     vec4 acc = vec4(0.0);
     uint jv = j0 + grp;
     for (; jv + ngrp < j1; jv += 2u * ngrp) {
-        vec4 b0 = vread4(jv * vstride + vbase);
-        vec4 b1 = vread4((jv + ngrp) * vstride + vbase);
+        vec4 b0 = attn_vread4(jv * vstride + vbase);
+        vec4 b1 = attn_vread4((jv + ngrp) * vstride + vbase);
         acc += sc[jv - j0] * b0;
         acc += sc[jv + ngrp - j0] * b1;
     }
     for (; jv < j1; jv += ngrp) {
-        acc += sc[jv - j0] * vread4(jv * vstride + vbase);
+        acc += sc[jv - j0] * attn_vread4(jv * vstride + vbase);
     }
     vsh[t] = acc;
     barrier();

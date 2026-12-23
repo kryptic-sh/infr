@@ -132,11 +132,6 @@ pub struct ArchiveCache {
     state: Mutex<State>,
 }
 
-// MTLBinaryArchive is used only under `state`'s lock (adds and serialization are serialized by it);
-// the metal-rs wrapper is !Send/!Sync purely because it holds a raw obj-c pointer.
-unsafe impl Send for ArchiveCache {}
-unsafe impl Sync for ArchiveCache {}
-
 impl ArchiveCache {
     /// Open this device's archive: seeded from `~/.cache/infr/metal-pipelines-<device>.bin` when a
     /// valid blob is there, otherwise empty.

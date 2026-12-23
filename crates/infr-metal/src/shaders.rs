@@ -95,9 +95,6 @@ pub struct PipelineCacheStats {
     pub served: BTreeMap<&'static str, bool>,
 }
 
-unsafe impl Send for Pipelines {}
-unsafe impl Sync for Pipelines {}
-
 /// The complete assembled MSL source — the ONE string the backend compiles. Public so the
 /// kernel-name tripwire test resolves names against exactly what the runtime compiles (a
 /// separately-maintained file list in the test would drift the same way a duplicated source

@@ -76,11 +76,6 @@ impl MetalBuffer {
     }
 }
 
-// MTLBuffer is documented thread-safe for the create/read/write use here; the raw pointer in the
-// metal-rs wrapper makes it neither Send nor Sync by default.
-unsafe impl Send for MetalBuffer {}
-unsafe impl Sync for MetalBuffer {}
-
 impl infr_core::backend::Buffer for MetalBuffer {
     fn len_bytes(&self) -> usize {
         self.len
@@ -187,11 +182,6 @@ pub struct MetalBackend {
     /// `INFR_METAL_MOE` and the two profiler keys all come off it.
     cfg: Arc<Config>,
 }
-
-// MTLDevice / MTLCommandQueue are documented thread-safe; the pipeline states are immutable after
-// creation. The metal-rs wrappers are !Send/!Sync only because they hold raw obj-c pointers.
-unsafe impl Send for MetalBackend {}
-unsafe impl Sync for MetalBackend {}
 
 impl MetalBackend {
     /// Borrowed engine configuration — a REFERENCE, never a clone.

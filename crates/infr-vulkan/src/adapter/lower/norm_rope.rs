@@ -17,6 +17,18 @@ fn may_be_ring_cache(graph: &Graph, cache: TensorId) -> bool {
     })
 }
 
+/// Refuse a strided `x` on an op whose kernels read it densely; only `Op::QkNormRope` has strided
+/// builds.
+fn refuse_strided_x(x_stride: u32, what: &str) -> Result<()> {
+    if x_stride != 0 {
+        return Err(be(format!(
+            "vulkan adapter: {what} with x_stride {x_stride} has no kernel — only \
+             Op::QkNormRope reads a strided x"
+        )));
+    }
+    Ok(())
+}
+
 /// Refuse a stream count wider than the fixed-size private array `hyper_mix.comp` holds a token's
 /// mixing matrix in. The kernel cannot bounds-check itself — an out-of-range private-array write
 /// is undefined — so the refusal has to happen here, before the dispatch.
@@ -408,11 +420,12 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         freq_factors,
         neox,
         backward,
-        ..
+        x_stride,
     } = op
     else {
         unreachable!("`lower_op` sends only `Op::Rope` here");
     };
+    refuse_strided_x(*x_stride, "Op::Rope")?;
     let f16_out = matches!(graph.desc(*dst).dtype, infr_core::DType::F16);
     // NEOX (deepseek32's indexer): only the static f32 builds carry `-DNEOX`.
     // Dropping it silently would rotate the wrong element pairs — fluent nonsense, no
@@ -558,11 +571,12 @@ pub(in crate::adapter) fn qk_norm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         n_head,
         head_dim,
         eps,
-        ..
+        x_stride,
     } = op
     else {
         unreachable!("`lower_op` sends only `Op::QkNorm` here");
     };
+    refuse_strided_x(*x_stride, "Op::QkNorm")?;
     let (rows_n, dim) = ((*rows * *n_head) as usize, *head_dim as usize);
     let f16 = matches!(graph.desc(*x).dtype, infr_core::DType::F16);
     match (weight, f16) {

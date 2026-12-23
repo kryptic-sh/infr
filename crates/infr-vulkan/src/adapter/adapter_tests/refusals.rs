@@ -239,6 +239,59 @@ fn qk_norm_rope_unservable_shapes_are_refused() {
     refused(run(max + 64, false, false), "exceeds the kernel's");
 }
 
+/// `Op::QkNorm` and `Op::Rope` have no strided build, so a strided `x` is refused by name where
+/// a dense one runs.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_strided_x_is_refused_by_qk_norm_and_rope() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let (nh, hd) = (2usize, 64usize);
+    let run = |rope: bool, x_stride: u32| {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![2 * nh * hd], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![nh * hd], DType::F32));
+        if rope {
+            let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+            g.push(Op::Rope {
+                x,
+                positions: pos,
+                dst,
+                rows: 1,
+                n_head: nh as u32,
+                head_dim: hd as u32,
+                rope_dim: hd as u32,
+                theta: 1e4,
+                freq_factors: None,
+                neox: false,
+                backward: false,
+                x_stride,
+            });
+        } else {
+            let w = g.weight(TensorDesc::new(vec![hd], DType::F32));
+            g.push(Op::QkNorm {
+                x,
+                weight: Some(w),
+                dst,
+                rows: 1,
+                n_head: nh as u32,
+                head_dim: hd as u32,
+                eps: 1e-6,
+                x_stride,
+            });
+        }
+        run_zeroed(&be_, &g, &[])
+    };
+    for (rope, name) in [
+        (false, "Op::QkNorm with x_stride"),
+        (true, "Op::Rope with x_stride"),
+    ] {
+        run(rope, 0).expect("a dense x must run");
+        refused(run(rope, (nh * hd) as u32), name);
+    }
+}
+
 /// The record-once `_dyn` rope kernels without a ring row mapping (`rope_f16_dyn`, the
 /// interleaved `qk_norm_rope`) must not take a fused K write into a cache a sliding-window
 /// attention reads: once the position outran a ring's rows they would write past it. Refused

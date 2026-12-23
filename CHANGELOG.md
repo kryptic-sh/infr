@@ -481,6 +481,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   mode is the largest op.
 - **The CPU backend panicked on a graph with an empty output**, or with a
   `Linear` of no tokens. Both run now, the output staying empty.
+- **Vulkan refuses a strided `x` on `Op::QkNorm` and `Op::Rope`,** which it read
+  densely.
 - **A Vulkan expert GEMV refuses a buffer too short for its rows and experts**,
   resident and paged, where it read or wrote past the end of it.
 - **A graph shape the Vulkan backend's kernels cannot read is an error, not a

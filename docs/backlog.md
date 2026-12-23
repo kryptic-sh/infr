@@ -10342,9 +10342,9 @@ and first compiled and run by the macOS CI jobs. Left:
 - **`replay_fp` now hashes `MetalBuffer::uid`** instead of wrapper addresses; no
   test, because address reuse cannot be forced.
 - **`x_stride`:** CPU and Metal `QkNorm` and `Rope` refuse a non-zero one.
-  Vulkan ignores it on those ops and when `freq_factors` is set; `QkNormRope`
-  uses a `2*hd` head offset on CPU and Vulkan and `x_stride/n_head` on Metal,
-  which agree for the only emitter.
+  Vulkan refuses it on those ops and, on `QkNormRope`, together with
+  `freq_factors`; `QkNormRope` uses a `2*hd` head offset on CPU and Vulkan and
+  `x_stride/n_head` on Metal, which agree for the only emitter.
 - B50 (a DeepSeek MoE layer on Metal) could be written blind, since a no-model
   CPU parity test would check it in the macOS job, but it is a router-shader
   feature and was not started.

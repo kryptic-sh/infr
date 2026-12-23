@@ -34,7 +34,7 @@ The residency machinery is already block-agnostic and already has two policies:
   (`DenseSource`, `DensePoolSpec`).
 - The **source of bytes** was zero-copy GGUF mmap views for both:
   `DenseSource::segments` was `Vec<Arc<dyn AsRef<[u8]> + Send + Sync>>`, built
-  in the Vulkan binder (`infr-llama/src/seam/binders/moe.rs`) by calling
+  in the Vulkan binder (`infr-llama/src/seam/binders/moe/bind.rs`) by calling
   `Gguf::tensor_bytes_arc` once per component tensor. Phase 3 replaced that
   field with `DenseBytes`, and `ExpertSource::bytes` with `ExpertBytes`, whose
   second arm reads the host tier instead (§3.7).
@@ -290,7 +290,7 @@ address (a float slot is aligned like a resident weight,
 `dense_stream_slot_align`). So since 2026-11-15 an f16 or f32 checkpoint streams
 like a quantised one. Both exclusions are conditions on the tier planner, not
 afterthoughts: the eligibility predicate moves out of the Vulkan-only
-`dense_plan` block in `seam/binders/moe.rs` and next to `fuse_gu_decision` /
+`dense_plan` block in `seam/binders/moe/` and next to `fuse_gu_decision` /
 `fuse_qkv_decision`, where the other shared enumeration rules live, so CPU and
 Metal planning read the same predicate.
 

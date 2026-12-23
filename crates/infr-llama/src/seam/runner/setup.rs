@@ -154,10 +154,10 @@ pub(super) fn reply_room(
         .into());
     }
     // Ordinary (non-denoise) generation needs a non-empty prompt (the session start's
-    // `.min(prompt.len()-1)` prefix-diff would underflow on empty, and there'd be nothing to sample the first
-    // token from), and every prompt id indexes the embedding table directly — range-check both
-    // once here so an out-of-vocab id is a clean error, not an OOB slice panic. Denoise carries
-    // no prompt (it validates its canvas separately).
+    // `.min(prompt.len()-1)` prefix-diff would underflow on empty, and there'd be nothing to
+    // sample the first token from), and every prompt id indexes the embedding table directly —
+    // range-check both once here so an out-of-vocab id is a clean error, not an OOB slice panic.
+    // Denoise carries no prompt (it validates its canvas separately).
     if !denoise {
         if prompt.is_empty() {
             return Err(anyhow!("empty prompt: nothing to generate from"));

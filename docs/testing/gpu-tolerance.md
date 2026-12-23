@@ -5456,8 +5456,8 @@ grep of the non-test `infr_vulkan::` uses in `crates/infr-llama/src` found
 these:
 
 Those in `seam/stream_fit.rs`, `seam/kv_spill.rs`, `seam/kv_size.rs` and
-`seam/binders/moe.rs` were traced by reading their callers, and the CPU
-reference does not reach them:
+`seam/binders/moe/` were traced by reading their callers, and the CPU reference
+does not reach them:
 
 - **`linear::dense_stream_supported`** (in `dense_stream_groups`): its two
   callers are `dense_stream_load_held`, which takes a `&VulkanBackend`, and

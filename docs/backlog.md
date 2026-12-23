@@ -89,7 +89,7 @@ are in `AGENTS.md`.
   `exl3-qwen3-gpu-ub32-tail-conflict-rdna3-radv` entry, deleted when it lands);
   the short Bonsai turns on the Xe1 (`B-XE1-MX550-BEAT-LLAMA`, Slice 17);
   `B-QWEN35-KQ-WARP-DECODE-MIXED`, `B-QWEN35-MX550-Q8_0-PREFILL-MIXED` and
-  `B-EXP-KQ-WARP-INT8`; plan 43's M19 and M16.
+  `B-EXP-KQ-WARP-INT8`; plan 43's M16.
 - **infr-windows-9060xt** (windows-9060xt-infr in older text; RX 9060 XT +
   Raphael, AMD Windows). Queue, in order: the Bonsai slices in the order
   `B-BONSAI-GPU-OPT` gives (int8 tiers and warp builds); the parked
@@ -97,8 +97,7 @@ are in `AGENTS.md`.
   S9 and its `TABLE` slice are on `main`, since they edit the same files;
   `B-ACT-RETAIN-WDDM`; plan 46's S0; `B-AMDWIN-UB-SPREAD-PARKED` and
   `B-GQA-FOLD-AMDWIN-AB-PARKED`; the WDDM reservation run and plan below;
-  `--man-dir` (`B-MAN-COMPLETIONS-CHANNELS`); plan 43 M8 and M17; plan 42 R7 and
-  R8.
+  `--man-dir` (`B-MAN-COMPLETIONS-CHANNELS`); plan 43 M8 (`new_selected`).
 - **infr-linux-9060xt** (linux-9060xt-infr in older text; RX 9060 XT + Ryzen 5
   7600 iGPU, RADV). Queue, in order: the RDNA4 tolerance reruns;
   `B-FLOAT-TILE-32-PARKED`; the Bonsai benchmark on the RX 9060 XT; plan 16's S1
@@ -10310,8 +10309,6 @@ unless marked. The decisions and what JSON mode does are in `docs/server.md`,
   `max_prompt_tokens` overrides in `chat/metal.rs`; JSON mode on Metal; the
   DiffusionGemma reply trim on a real model (its sizing is tested as a pure
   function); the arrival log line's `prompt_tokens`, checked by eye only.
-- **`crates/infr-cli/src/main.rs` keeps growing**: the serve adapter and its
-  tests belong in their own module.
 
 ### B232 — `strftime_local` reads `TZ` unsynchronised with `std::env::set_var` (2026-11-23)
 
@@ -11949,12 +11946,6 @@ holds the model".
 - **`infr run` at `paging.cache=20g` prefills a 9-token prompt in about 6.7 s**
   (Qwen3-30B-A3B, before and after this change alike). Not investigated; likely
   the same cold reads as B185's last item.
-- **`infr-vulkan/src/pager.rs` grew by the fill machinery** (`FillReader`,
-  `FillQueue`, `FillMemory`, `Fills`, and `MoePagerSession`'s `request_fills`,
-  `stage_ready_fills`, `fills_copied`, `end_forward`), which is a seam of its
-  own: a `pager::fill` child module could hold all of it, the session methods as
-  an `impl` block there. Not split in this slice, which was scoped to the
-  existing files.
 - **Not verified:** a model whose expert pools mix slot sizes (UD quants), where
   one role's pool can hold every expert and another's cannot — such layers never
   fill, by `MoePagerSession::fills_layer`, but no test runs one. Throughput was
@@ -14131,12 +14122,9 @@ and its block table matches ggml and the Prism fork. Left open:
   should say which.
 - **Nits:** `dequant::dequant_codebook` is public with an `unimplemented!` arm
   and an I2S arm that returns an empty `Vec` on a short slice (safe today only
-  behind `dequant_block`); its per-arm block sizes repeat
-  `decode_spec::block_layout`, and `is_quant` / `has_factored_form` list the
-  same dtypes twice; the comment in `safetensors::parse_header` claiming the
-  coverage rule catches a duplicate tensor name holds only when the ranges
-  differ; `tensor_byte_count_overflow_errors` does not assert which check fired;
-  `real_model_if_path_set` skips silently when `INFR_TEST_GGUF` is unset.
+  behind `dequant_block`); `tensor_byte_count_overflow_errors` does not assert
+  which check fired; `real_model_if_path_set` skips silently when
+  `INFR_TEST_GGUF` is unset.
 - **Not reviewed:** the middle of `dequant.rs` (`factor_block`'s K-quant arms),
   `hf/config.rs` beyond `gguf_shape`, `hf/tokenizer.rs` beyond `vocab`, and the
   `exl3/tests.rs`, `hf/tests.rs` and `hf/exl3_tests.rs` modules.
@@ -14525,3 +14513,59 @@ decode arm and the `mmv_mrow` and plain `mmv` tiers of the fused-residual arm of
 and verify arms, the `mmv_mrow` tier, the `untiled_int8_chunk` prepass, and the
 two `mmv` tiers at its end. Moving them onto the helper removes the drift risk
 of copies; it is a pure move, to land apart from any behaviour change.
+
+### B-KERNEL-BLOCK-SIZE-LITERALS — block sizes still written as literals beside `decode_spec` (2026-12-23)
+
+**Tag:** cleanup · cpu
+
+`infr-cpu`'s `kernels.rs`, `kernels/neon.rs` and `kernels/hi.rs` slice weight
+rows with each format's block size written in place (`b * 144`, `b * 210`,
+`s * 34`), and `kv_fmt_bytes` in `infr-core`'s `budget.rs` writes each KV
+format's block and byte counts, while `kv_bytes_per_elem` beside it reads
+`decode_spec::block_layout`. The work: read every one from `decode_spec`,
+without slowing the kernels.
+
+### B-VULKAN-GEMM-ALIAS — `use kernels as gemm;` keeps the old module name (2026-12-23)
+
+**Tag:** cleanup · vulkan
+
+`infr-vulkan`'s `lib.rs` aliases `kernels` as `gemm`, so call sites across the
+crate still say `gemm::`. Renaming them and dropping the alias has to change
+`precision_tests.rs` too, which scans the sources for the text `crate::gemm::`.
+
+### B-RECORDER-TEST-DEAD-HELPERS — two recorder test helpers have no caller (2026-12-23)
+
+**Tag:** cleanup · tests · vulkan
+
+`rmsnorm_cpu` and `rope_head` in `infr-vulkan`'s
+`recorder/recorder_tests/mod.rs` are called by nothing. The crate-wide
+`#![allow(dead_code)]` in its `lib.rs` hides it. Delete both.
+
+### B-LONG-FUNCTIONS-AFTER-SPLIT — three split-out modules hold a very long function (2026-12-23)
+
+**Tag:** cleanup
+
+`op_moe_ffn` (`infr-cpu/src/exec/moe.rs`), `vulkan_moe_binder`
+(`infr-llama/src/seam/binders/moe.rs`) and `attention`
+(`infr-metal/src/exec/attention.rs`) are each a single very long function.
+Cutting one at its steps is a refactor of its own, apart from any move.
+
+### B-BF16-SEAM-TEST-SILENT-SKIP — `gpu_seam_bf16_matches_cpu` can skip without saying so (2026-12-23)
+
+**Tag:** tests
+
+`gpu_seam_bf16_matches_cpu` (`crates/infr-llama/tests/cpu_backend/qwen3.rs`)
+returns with no skip line when `qwen3_06b()` finds no Qwen3-0.6B model. A
+missing `Qwen3-0.6B-BF16.gguf` does print one. Neither path honours
+`INFR_TEST_REQUIRE_MODELS`, so both pass there too. Read, not run. Fix: take
+both paths through `need_model!`, which prints the skip and fails under
+`INFR_TEST_REQUIRE_MODELS`.
+
+### B-VULKAN-DENSE-PAGER-LOCK — the static forward locks the dense pager once per op (2026-12-23)
+
+**Tag:** perf · vulkan
+
+`execute_static` (`infr-vulkan/src/adapter/exec.rs`) calls `dense_paged()` for
+every op, and that takes the dense pager's mutex only to ask whether a pager
+exists. The answer could be read once per forward, if no pager can appear or go
+during one (not checked). The cost is unmeasured.

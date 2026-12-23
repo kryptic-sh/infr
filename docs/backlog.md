@@ -7163,9 +7163,12 @@ operation infr itself performs.
 
 On Windows the handle behind each mapping leaves out write sharing, so no
 program can open the file for writing while it lives, and a writable mapping
-made before infr's open refuses that open, its handles closed or not (on NTFS;
-other filesystems are not checked). One limit there:
+made before infr's open refuses that open, its handles closed or not. Checked on
+a local NTFS volume 2026-12-24: two infr processes run one model side by side,
+through a hard link and through a symbolic link (the two forms a file has in the
+Hugging Face cache), and a writer is refused until the last of them ends. Open:
 
+- Not checked: a model on a network share, and any filesystem but NTFS.
 - Replacing a model in use takes the fallback of `commit_file`
   (`crates/infr-plat/src/persist.rs`): the plain move is refused, so it renames
   and then reopens the new file for writing to flush it. A process that maps the

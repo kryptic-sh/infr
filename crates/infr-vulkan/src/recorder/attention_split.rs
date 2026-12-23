@@ -399,6 +399,20 @@ impl<'a> Recorder<'a> {
             gy,
             gz,
         );
+        self.attn_split_combine([pm, pl, pacc], o, rows, nh, hd, n_chunks);
+    }
+
+    /// Pass 2 of [`Self::attn_kv_split_impl`]: merges each (row, head)'s `n_chunks` partials
+    /// into `o`.
+    fn attn_split_combine(
+        &self,
+        [pm, pl, pacc]: [&dyn Buffer; 3],
+        o: &dyn Buffer,
+        rows: usize,
+        nh: usize,
+        hd: usize,
+        n_chunks: usize,
+    ) {
         // pass 2: combine — split each (row, head)'s hd outputs across `ntile` workgroups for
         // occupancy. The combine is row-agnostic: rows*nh independent [n_chunks] partial sets.
         let k2 = self

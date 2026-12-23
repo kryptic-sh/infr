@@ -161,8 +161,8 @@ pub(super) fn run_step(
                 gpu_sample,
                 copy_logits_to_host,
                 use_ids: gpu_embed,
-                mtp_verify: false, // mtp_verify: ordinary per-token decode, not MTP verify
-                span: None,        // span: the whole model in one graph
+                mtp_verify: false, // ordinary per-token decode, not MTP verify
+                span: None,        // the whole model in one graph
             },
         );
         let plan = be.compile(&g).map_err(|e| anyhow!("{e}"))?;

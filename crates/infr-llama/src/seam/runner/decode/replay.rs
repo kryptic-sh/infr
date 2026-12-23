@@ -132,8 +132,8 @@ pub(super) fn record_plan<'a>(cx: &DecodeCx<'a, '_>) -> AResult<Option<Replay<'a
             gpu_sample,
             copy_logits_to_host: ro_copy_logits_to_host,
             use_ids: gpu_embed,
-            mtp_verify: false, // mtp_verify: ordinary per-token decode, not MTP verify
-            span: None,        // span: the whole model in one graph
+            mtp_verify: false, // ordinary per-token decode, not MTP verify
+            span: None,        // the whole model in one graph
         },
     );
     // Baked at position 0 and valid for no other unless replayed: the backend refuses to run

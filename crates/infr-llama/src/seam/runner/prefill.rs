@@ -383,11 +383,11 @@ pub(super) fn batched_prefill(cx: PrefillCtx<'_, '_>) -> AResult<usize> {
                             h_tap: false,
                             gpu_argmax: false,
                             gpu_sample: false,
-                            copy_logits_to_host: false, // copy_logits_to_host: prefill tap uses HostLogits::direct
+                            copy_logits_to_host: false, // prefill tap uses HostLogits::direct
                             // The token-id input + in-graph gather belong to the span that STARTS the
                             // stack; a later span reads the residual stream that one left behind.
                             use_ids: gpu_embed && span.start == 0,
-                            mtp_verify: false, // mtp_verify: ordinary chunked prefill, not MTP verify
+                            mtp_verify: false, // ordinary chunked prefill, not MTP verify
                             span: Some(span.clone()),
                         },
                     );

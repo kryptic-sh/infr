@@ -175,10 +175,10 @@ page under `docs/perf/devices/` records these models, so they live here. PQ2_0
 
 - Bonsai plain `Q2_0` (34B/128 elems) vs `Q2_0_g64` (18B/64) declare the
   **identical `ggml type 42` with no metadata discriminator**, so upstream made
-  them indistinguishable — infr hardcodes g64 (`infr-gguf/src/lib.rs`). README
-  pins `:Q2_0_g64`. `PQ2_0` (ggml type 142) was not implemented at the time of
-  this sweep; it loads since S3 of [`models/bonsai.md`](../models/bonsai.md),
-  and `PTQ1_0` (143) since S4.
+  them indistinguishable — infr hardcodes g64 (`infr-gguf/src/layout.rs`).
+  README pins `:Q2_0_g64`. `PQ2_0` (ggml type 142) was not implemented at the
+  time of this sweep; it loads since S3 of
+  [`models/bonsai.md`](../models/bonsai.md), and `PTQ1_0` (143) since S4.
 - Qwen3-0.6B-Q2_K degenerates into repetition on the dGPU too = model quality.
 
 ## Operational rule (learned the hard way)

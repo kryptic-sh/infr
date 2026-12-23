@@ -1522,8 +1522,20 @@ fn every_recorder_dispatch_is_marked() {
              skips: its callers mark the kernel",
         ),
         (
+            "recorder/binding.rs",
+            "descriptor pools and buffer bindings: no dispatch",
+        ),
+        (
             "recorder/checks.rs",
             "the dispatch sites' checks and grid counts (free functions): they record nothing",
+        ),
+        (
+            "recorder/dispatch.rs",
+            "the dispatch helpers in `HELPERS`, which the scan skips",
+        ),
+        (
+            "recorder/hazard.rs",
+            "hazard tracking and barriers: no dispatch",
         ),
     ];
     let silent: Vec<_> = per_file

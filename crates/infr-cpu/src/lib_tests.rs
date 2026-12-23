@@ -6,6 +6,7 @@ thread_local! {
 }
 use super::test_util::det_quant_rows;
 use super::*;
+use crate::exec::checked_row_index;
 use crate::kernels::{vec_dot_q4k, vec_dot_q5k, vec_dot_q6k};
 use infr_core::graph::MoeGating;
 use infr_core::tensor::TensorDesc;

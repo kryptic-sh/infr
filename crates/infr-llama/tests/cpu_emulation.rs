@@ -570,7 +570,7 @@ impl Drop for RestoreTier {
 #[test]
 fn production_int8_is_the_same_bits_at_every_thread_count_and_simd_tier() {
     let _restore = RestoreTier;
-    let (_f, model) = open("emu-s4-det", &synthetic_llama(Fill::Quant(DType::Q4K)));
+    let (_f, model) = open("emu-det", &synthetic_llama(Fill::Quant(DType::Q4K)));
     let prompt = prompt_at(0);
     let reference = run_on(&model, ForcedOn::CpuReference, &prompt, None, no_edit);
     let seq = Some(&reference.seq[..]);
@@ -612,7 +612,7 @@ fn production_int8_is_the_same_bits_at_every_thread_count_and_simd_tier() {
 #[test]
 fn production_int8_linears_are_within_the_per_op_figure_of_the_exact_dot() {
     for dt in [DType::Q4K, DType::Q6K, DType::Q8_0, DType::Q5K, DType::Q3K] {
-        let (_f, model) = open("emu-s4-op", &synthetic_llama(Fill::Quant(dt)));
+        let (_f, model) = open("emu-op", &synthetic_llama(Fill::Quant(dt)));
         let prompt = prompt_at(0);
         let reference = run_on(&model, ForcedOn::CpuReference, &prompt, None, no_edit);
         linear_tap::start(&[0, 5, 23]);
@@ -671,7 +671,7 @@ fn production_int8_linears_are_within_the_per_op_figure_of_the_exact_dot() {
 #[test]
 fn emulating_the_cpu_quantizer_cuts_the_distance_from_production_by_orders_of_magnitude() {
     for dt in NEAR_EXACT {
-        let (_f, model) = open("emu-s4", &synthetic_llama(Fill::Quant(dt)));
+        let (_f, model) = open("emu-int8", &synthetic_llama(Fill::Quant(dt)));
         for i in 0..PROMPTS {
             let r = runs(&model, i);
             let emu = emulating(&model, i, &r, Emulation::cpu_production_int8());
@@ -716,7 +716,7 @@ fn emulating_the_cpu_quantizer_cuts_the_distance_from_production_by_orders_of_ma
 /// figures are not comparable.
 #[test]
 fn a_planted_quantizer_bug_fails_the_emulated_check() {
-    let (_f, model) = open("emu-s4-bug", &synthetic_llama(Fill::Quant(DType::Q4K)));
+    let (_f, model) = open("emu-bug", &synthetic_llama(Fill::Quant(DType::Q4K)));
     let all: Vec<(Runs, ForcedLogits)> = (0..PROMPTS)
         .map(|i| {
             let r = runs(&model, i);
@@ -791,7 +791,7 @@ fn counts_of_activation_codes_that_differ_between_production_and_the_emulation()
         DType::Q3K,
         DType::Q2K,
     ] {
-        let (_f, model) = open("emu-s4-count", &synthetic_llama(Fill::Quant(dt)));
+        let (_f, model) = open("emu-count", &synthetic_llama(Fill::Quant(dt)));
         for i in 0..PROMPTS {
             let r = runs(&model, i);
             linear_tap::start(&rows);

@@ -1801,12 +1801,13 @@ fn gpu_seam_tolerance_precision_reports_a_mixed_decode() {
     assert!(r.mixed());
 }
 
-/// On a real routed-expert model (`Qwen3-30B-A3B-Q4_K_M`): its 48 layers ship an f32
-/// router (`ffn_gate_inp.weight`) beside Q4_K/Q6_K dense projections and expert banks. With
-/// cooperative matrices masked (`no_coopmat`, so the dense Q4_K/Q6_K projections take int8 MMQ
-/// alongside the experts rather than f16 cooperative-matrix tiles), the batched prefill (prompt 2,
-/// 180 tokens) runs every dense Linear and expert in int8 and every router on the router-marked
-/// f32 GEMV (`OpRole::Router`), reporting `router F32` and `mixed == false` with zero conflicts.
+/// An f32 router does not make a phase mixed. On a real routed-expert model
+/// (`Qwen3-30B-A3B-Q4_K_M`), whose layers each ship an f32 router (`ffn_gate_inp.weight`) beside
+/// Q4_K/Q6_K dense projections and expert banks, with cooperative matrices masked (`no_coopmat`,
+/// so the dense projections take int8 MMQ alongside the experts rather than f16 cooperative-matrix
+/// tiles), the batched prefill of prompt 2 runs every dense Linear and expert in int8 and every
+/// router on the router-marked f32 GEMV (`OpRole::Router`), reporting `router F32` and
+/// `mixed == false` with zero conflicts.
 #[test]
 #[ignore = "needs Qwen3-30B-A3B Q4_K_M and a Vulkan GPU"]
 fn gpu_seam_tolerance_precision_router_is_not_mixed() {

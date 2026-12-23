@@ -838,9 +838,9 @@ fn gpu_runs_an_exl3_directory_as_its_dense_twin() {
 ///
 /// No per-logit bound is derived for a whole forward pass of this fixture: it would be a sum, over
 /// every layer, of the f16 GEMM's and the rotations' f32 accumulation terms, which nothing here
-/// measures. So the row of `exl3-qwen3-0.6b-3.0bpw` is read at run time, as the ERNIE
-/// EXL3 oracle test reads the ERNIE
-/// row, and every one of its limits applies to this run. The check is a wiring check, not an
+/// measures. So the row of `exl3-qwen3-0.6b-3.0bpw` is read at run time, as
+/// `exl3_last_row_matches_exllamav3`, a Qwen3 EXL3 model that borrows the ERNIE F16 row, reads
+/// that one, and every one of its limits applies to this run. The check is a wiring check, not an
 /// accuracy claim, and it is sensitive to some wiring faults and not others: a lost scale moves the
 /// logits far past the row, a reversed `suh` exceeds only the logit-deviation limit, by a small
 /// factor, and swapping `suh` between the first two trellis weights in upload order was not caught

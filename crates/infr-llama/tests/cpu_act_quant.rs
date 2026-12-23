@@ -701,7 +701,7 @@ const EXL3_CLASS_ROW: &str = "ERNIE-4.5-0.3B-PT-F16.gguf";
 /// are held to the row. The row is a different model's, so passing it is a class check, not a
 /// bound derived for this one: a derivation would have to carry the errors through the norms,
 /// the residual stream and the head, which is not done here. The measured values are printed
-/// by the run and recorded in plan 31, never fed back into a limit.
+/// by the run, never fed back into a limit.
 #[test]
 fn exl3_last_row_matches_exllamav3() {
     let required = infr_testkit::RequireModels::from_env().fails_missing_required();

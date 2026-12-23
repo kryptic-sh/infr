@@ -93,7 +93,7 @@ fn repo_backlog_md() -> String {
 fn known_defects_table_is_valid_and_references_open_backlog_entries() {
     assert!(
         !KNOWN_DEFECTS.is_empty(),
-        "KNOWN_DEFECTS should contain the tracked S7 findings"
+        "KNOWN_DEFECTS should contain the tracked findings"
     );
     let backlog_md = repo_backlog_md();
     let errs = validate_table(KNOWN_DEFECTS, &backlog_md);
@@ -883,7 +883,7 @@ fn office_mx550_env() -> RunEnv {
 /// or a missing entry fails here, where the table-with-shadow gate mode would only log an
 /// `UNEXPECTED:` line.
 /// The MX550 prompt 2 `first` `kl_max` cell was dropped after the Int8 floor re-judge
-/// (`docs/testing/gpu-tolerance.md`, "The precision report"): the floor passes it.
+/// (`docs/testing/gpu-tolerance.md`, "The per-row `kl_max` floor"): the floor passes it.
 #[test]
 fn the_office_machine_cells_are_all_accounted_for() {
     let model = "gemma-3-1b-it-Q4_K_M.gguf";

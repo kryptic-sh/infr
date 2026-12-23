@@ -1,6 +1,7 @@
 //! llama.cpp as an external oracle for the synthetic `deepseek4` (V4) model, with no download: the
-//! real V4-Flash file does not load in llama.cpp on a 64 GB machine (`docs/plan/09-deepseek-v4-compressed.md`),
-//! but llama.cpp runs the fixture `dsv4_fixture` builds in seconds.
+//! real V4-Flash file does not load in llama.cpp on a 64 GB machine
+//! (`docs/models/deepseek-v4-oracle.md`), but llama.cpp runs the fixture `dsv4_fixture` builds in
+//! seconds.
 //!
 //! Each [`OracleCase`] is one synthetic file. `tests/fixtures/synthetic_dsv4_<case>_llama_cpp.txt`
 //! holds the logits llama.cpp computed for it at every length in its [`OracleCase::prompt_lens`],
@@ -659,7 +660,8 @@ fn synthetic_dsv4_ratio0_cpu_matches_llama_cpp() {
 /// HCA layers and the null tail) at every stored length: before the first block completes (7, 30
 /// and 70 tokens, where the compressor only fills its ring), past the first block (131), across
 /// two (300) and four (520) blocks and past the raw window, at the bound the ratio-0 tier is held
-/// to. `docs/plan/09-deepseek-v4-compressed.md` records the measured scores and the breaks this bound separates.
+/// to. `docs/models/deepseek-v4-oracle.md` records the measured scores and the breaks this bound
+/// separates.
 #[test]
 fn synthetic_dsv4_hca_cpu_matches_llama_cpp() {
     let case = &CASES[3];
@@ -680,7 +682,8 @@ fn synthetic_dsv4_hca_cpu_matches_llama_cpp() {
 /// the top-k drops blocks (70 and 131 tokens), at the bound the ratio-0 tier is held to. A point
 /// where the top-k drops blocks was checked at generation to keep llama.cpp's selection under
 /// noise twice the f16 rounding of the indexer keys, so a flipped selection is infr's, not a
-/// near-tie. `docs/plan/09-deepseek-v4-compressed.md` records the measured scores and the breaks this bound separates.
+/// near-tie. `docs/models/deepseek-v4-oracle.md` records the measured scores and the breaks this
+/// bound separates.
 #[test]
 fn synthetic_dsv4_csa_cpu_matches_llama_cpp() {
     let case = &CASES[2];

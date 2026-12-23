@@ -182,8 +182,8 @@ things you would otherwise discover as silent wrongness.
 
 `crates/infr-gguf/examples/dump.rs` exists for this. Run it on a real DeepSeek
 GGUF before planning around anything below. Specifically confirm: the ggml type
-ids used (anything outside `ggml_type_to_dtype` in `infr-gguf/src/lib.rs` fails
-at `Gguf::open`), the exact metadata keys, and the head layouts.
+ids used (anything outside `ggml_type_to_dtype` in `infr-gguf/src/layout.rs`
+fails at `Gguf::open`), the exact metadata keys, and the head layouts.
 
 ### 0.2 Tokenizer — a real gap, not a formality
 

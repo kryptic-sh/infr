@@ -46,8 +46,8 @@ item; a lower tier does not wait for every item above it.
 4. **Smaller or unproven gains:** `B-ACT-RETAIN-WDDM`; plan 46's S0;
    `B-DECODE-QUANT-Q8-FUSION`; `B-F16-GEMV-STRUCTURE` S2 and S3; the parked RX
    9060 XT tuning.
-5. **Cleanup:** the rest of plans 42 and 43, the WDDM budget plan, `--man-dir`,
-   plan 44 after plan 40's S2.
+5. **Cleanup:** the rest of plan 43, the WDDM budget plan, `--man-dir`, plan 44
+   after plan 40's S2.
 6. **New model support**, after all of these.
 
 **heapr:** plan 36 (`docs/plan/36-heapr.md`, Status) has S1 to S5 on `main`. One
@@ -6532,7 +6532,7 @@ bounded piece of work, and none of them is currently causing a failure
 The measured fit (`docs/internals/disk-streaming.md` §3.8, the 2026-08-04
 record) stopped estimating the things the device can be ASKED about:
 `reclamp_ctx_to_live_room` re-decides the window between the weight upload and
-the KV allocation, against `Backend::device_alloc_room`. What is still predicted
+the KV allocation, against `DeviceMemory::alloc_room`. What is still predicted
 at that point:
 
 - **The activation reserve**, now re-fit to measured peaks with named MoE and
@@ -6663,11 +6663,11 @@ measured it. Left:
     buffer on the integrated GPU).
 - **What the device reports taken beyond the estimate, unexplained.** Measured
   2026-11-24 on the integrated GPU (RADV, RAPHAEL_MENDOCINO) through the
-  runner's `kv_committed_bytes` (the live `device_alloc_room` before the KV
-  allocation less after): Qwen3-0.6B Q4_K_M under `INFR_VRAM_LIMIT` 2640 to 2740
-  MiB, 335 872 bytes past the estimate at every limit (56 buffers, about 6.0 KB
-  each); `vram_limit_tests` rooms, Qwen3-0.6B 323 584 to 335 872 (56 buffers)
-  and Qwen3.5-0.8B 163 840 to 188 416 (48 buffers). The allocations themselves
+  runner's `kv_committed_bytes` (the live `alloc_room` before the KV allocation
+  less after): Qwen3-0.6B Q4_K_M under `INFR_VRAM_LIMIT` 2640 to 2740 MiB, 335
+  872 bytes past the estimate at every limit (56 buffers, about 6.0 KB each);
+  `vram_limit_tests` rooms, Qwen3-0.6B 323 584 to 335 872 (56 buffers) and
+  Qwen3.5-0.8B 163 840 to 188 416 (48 buffers). The allocations themselves
   commit exactly their price: infr-vulkan's
   `kv_buffers_commit_no_more_than_their_price` reads the process heap usage
   (`VK_EXT_memory_budget`'s `heapUsage`) and finds each dedicated KV buffer, 16
@@ -6733,13 +6733,13 @@ measured it. Left:
 - **Wrappers that report no rounding make no budget decision with it.** The
   multi-device wrappers (`PipelineBackend`, `TensorParallelBackend`,
   `ExpertParallelBackend`) forward neither `kv_row_align` nor `kv_alloc_cost`.
-  None of them implements `Backend::device_alloc_room` either, whose default is
-  `None`: `reclamp_ctx_to_live_room` then returns the context at once, and the
-  runner's post-load `refuse_unallocatable_kv` returns `Ok` without calling its
-  fit closure (`kv_guarded_bytes` is `None` without a room). So through those
-  wrappers only the `KV cache allocated` debug line uses the default cost; no
-  budget decision does. Read in code. Metal keeps the default
-  (`KvAllocCost::IDENTITY`); what a Metal shared buffer commits was not checked.
+  Their `Backend::memory` is `None` too: `reclamp_ctx_to_live_room` then returns
+  the context at once, and the runner's post-load `refuse_unallocatable_kv`
+  returns `Ok` without calling its fit closure (`kv_guarded_bytes` is `None`
+  without a room). So through those wrappers only the `KV cache allocated` debug
+  line uses the default cost; no budget decision does. Read in code. Metal keeps
+  the default (`KvAllocCost::IDENTITY`); what a Metal shared buffer commits was
+  not checked.
 - **A split model and KV allocations past two per layer.**
   `PipelineBackend::next_kv_device` places `KvCache` allocations by pair index
   and, on more than one device, refuses any past `2 x n_layer`
@@ -6901,7 +6901,7 @@ Left:
   staging-and-reserve overstatement at these rooms; the arithmetic regression
   test (`the_pager_grant_leaves_the_fitted_context_its_room`) prices the exact
   allocations and is what fails on the old budget.
-- **Not verified:** Windows drivers, Metal (no `device_alloc_room`, unchanged),
+- **Not verified:** Windows drivers, Metal (no `Backend::memory`, unchanged),
   the multi-device wrappers (they never call the pre-load fit, read in code),
   and `infr serve --parallel N`, whose per-slot window is now divided from the
   priced fit (not run).
@@ -6922,10 +6922,9 @@ time or hardware, not difficulty.
   are green. That settles compilation, not behaviour; nobody has run the fit
   math on an Apple device or on the CPU backend. The 2026-08-04 measured
   re-clamp does not change that either way: both backends return `None` from
-  `Backend::device_alloc_room` (and `Backend::activation_peak` defaults to
-  `None`), so they keep the estimate-only path unchanged, by design. Metal has a
-  working-set query (`recommended_max_working_set_size`) that could implement
-  `device_alloc_room`.
+  `Backend::memory`, so they keep the estimate-only path unchanged, by design.
+  Metal has a working-set query (`recommended_max_working_set_size`) that could
+  implement `DeviceMemory::alloc_room`.
 - **`infr serve --parallel N` is exercised at N=2 only, and not at a size where
   the window moves.** Two 40960-token slots on Qwen3-1.7B served a request
   (2026-08-04), which covers the fork path but not `vulkan_slot_ctx`'s
@@ -8775,8 +8774,8 @@ percentage — done 2026-11-25"). Left:
   XTX: 31 MB of the f16 minimum in VRAM, 86 MB in system RAM. Worth deciding
   together with S3's "more memory can give fewer tokens" (B-PRELOAD-CLAMP).
 - **Multi-device sessions and MoE.** The multi-device wrappers (`tp`, `ep`,
-  `pipeline`) do not forward `set_kv_spill_reserve`, nor `device_alloc_room`, so
-  under `kv.overflow` their KV still fills each device to the guard. MoE
+  `pipeline`) return `None` from `Backend::memory` (no spill reserve, no room),
+  so under `kv.overflow` their KV still fills each device to the guard. MoE
   placement prices the whole cache in VRAM (`moe_expert_budget`) and has no
   spill rung; the runner's reserve still applies to an MoE session's cache. Not
   run on either.
@@ -8817,7 +8816,7 @@ MiB `DEVICE_LOCAL | HOST_VISIBLE` BAR heap) usage by -4 MiB and budget by +4
 MiB. The guard sums the device-local heaps, so its room rose by about 12 MiB.
 The fix in `15b45dfe` makes the KV pricing and the placement read the same
 figure after the release, so they agree, but both still read that sum, and
-`device_alloc_room` overstates the room on this driver by the BAR heap's
+`DeviceMemory::alloc_room` overstates the room on this driver by the BAR heap's
 movement. Not measured beyond that one case. To act on it: decide whether the
 guard should count the BAR heap's budget at all on NVIDIA. The same small BAR
 heap contention also caused the retired `pool::differential_tests` to fall back
@@ -10912,7 +10911,7 @@ back: the gate in front of it, and the first bugs a re-enable hits.
 
 **Decide when un-parking:** whether the MTP driver and the Metal draft-model
 `SpecMetalChat` should share one speculative-decode driver; today they share
-only `spec_accept` (plan 42, "Not in this plan").
+only `spec_accept`.
 
 - **Blocked on:** `mtp_spec_matches_target_only_greedy` in
   `crates/infr-llama/tests/cpu_backend/mtp.rs`, which is `#[ignore]`d and
@@ -14569,3 +14568,25 @@ both paths through `need_model!`, which prints the skip and fails under
 every op, and that takes the dense pager's mutex only to ask whether a pager
 exists. The answer could be read once per forward, if no pager can appear or go
 during one (not checked). The cost is unmeasured.
+
+### B-DG-SAMPLER-CHUNK-ROUNDING — the entropy-bound sampler can fall through to the last token (2026-12-23)
+
+**Tag:** accuracy · vulkan · DiffusionGemma
+
+Pass 3 of `dg_eb_sample.comp` picks a chunk by `running + sum >= target`, then
+rescans it for `cum >= target - running`. The two can round apart, and the scan
+then ends at the vocabulary's last token instead of one in the chunk, which
+`Op::EbSample`'s definition does not allow. Read, not observed; expected to be
+rare. **Fix:** make the rescan end at the chunk's last token with a nonzero
+probability, or test both with the same expression, and add a row to
+`eb_sample_parity` that hits it (red before the fix).
+
+### B-DG-TOLERANCE-CASE — DiffusionGemma has no tolerance case, and the emulated gate would refuse one (2026-12-23)
+
+**Tag:** tests · vulkan · DiffusionGemma
+
+`gpu_tolerance.rs` has no DiffusionGemma model. Adding one needs a decision in
+the emulated gate first: the precision log counts the sampler's one-op graph as
+a forward, and the CPU session never runs that graph, so `check_forwards_run`
+would refuse the run ("GPU n, emulated 0"). **To do:** leave the sampler graph
+out of the forward count, as the VRAM log does, then add the case.

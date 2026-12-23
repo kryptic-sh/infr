@@ -38,6 +38,47 @@
 //! names:
 //!
 //!   INFR_DEV=Vulkan1 cargo test -p infr-vulkan --release --lib uma_probe -- --ignored --nocapture
+
+/// The AMD-only property bits: allocating such a type needs the `deviceCoherentMemory`
+/// feature, which the backend does not enable, so neither memory probe may land on one.
+pub const AMD_BITS: ash::vk::MemoryPropertyFlags = ash::vk::MemoryPropertyFlags::from_raw(
+    ash::vk::MemoryPropertyFlags::DEVICE_COHERENT_AMD.as_raw()
+        | ash::vk::MemoryPropertyFlags::DEVICE_UNCACHED_AMD.as_raw(),
+);
+
+/// The largest buffer `sh`'s device creates (`maxBufferSize`), for the sizes the memory probes
+/// take from the environment; `u64::MAX` where the device reports no such limit, being below
+/// Vulkan 1.3 and without `VK_KHR_maintenance4`.
+pub fn max_buffer_size(sh: &crate::VulkanShared) -> u64 {
+    // SAFETY: the physical device was enumerated from this live instance.
+    let api = unsafe {
+        sh.instance
+            .get_physical_device_properties(sh.physical_device)
+    }
+    .api_version;
+    // SAFETY: as above.
+    let exts = unsafe {
+        sh.instance
+            .enumerate_device_extension_properties(sh.physical_device)
+    }
+    .expect("enumerate device extensions");
+    let has_ext = exts
+        .iter()
+        .any(|e| e.extension_name_as_c_str() == Ok(ash::khr::maintenance4::NAME));
+    if !crate::caps::feature_exposed(api, ash::vk::API_VERSION_1_3, has_ext) {
+        return u64::MAX;
+    }
+    let mut limits = ash::vk::PhysicalDeviceMaintenance4Properties::default();
+    let mut p2 = ash::vk::PhysicalDeviceProperties2::default().push_next(&mut limits);
+    // SAFETY: the physical device was enumerated from this live instance and exposes the
+    // chained struct (checked above), and `p2` with it outlives the call.
+    unsafe {
+        sh.instance
+            .get_physical_device_properties2(sh.physical_device, &mut p2)
+    };
+    limits.max_buffer_size
+}
+
 // `lib.rs` declares this file under `#[cfg(test)]`, so the bare-print guard
 // (`infr-core/tests/no_bare_print.rs`) reads its output, and its submodules', as test output.
 // The `tests` module gives the tests their `uma_probe::tests::…` paths.
@@ -47,17 +88,19 @@ mod tests {
     mod import;
 
     use crate::recorder::Recorder;
+    use crate::uma_probe::AMD_BITS;
     use crate::{
         be as err, VkBuffer, VulkanBackend, VulkanShared, BUFFER_USAGE, RING_SLOTS, RING_SLOT_BYTES,
     };
     use arms::{content, weights_flags, Arm, Store};
     use ash::vk;
     use heapr_vulkan::{memory_type_for, Location};
-    use import::{import, import_alignment, import_types, read_only_import_reads, AlignedBytes};
+    use import::{import_alignment, read_only_import_reads, AlignedBytes, ImportHandle};
     use infr_core::backend::{Backend, Buffer, BufferUsage};
     use infr_core::error::Result;
     use infr_core::DType;
     use std::fmt::Write as _;
+    use std::io::Write as _;
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -72,12 +115,6 @@ mod tests {
     const ROUND_TRIP: usize = 40 * MIB;
     /// How many round trips run, each on a window of the source a MiB further in.
     const ROUND_TRIPS: usize = 20;
-    /// The AMD-only property bits: allocating such a type needs the `deviceCoherentMemory`
-    /// feature, which the backend does not enable, so no arm may land on one.
-    const AMD_BITS: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::from_raw(
-        vk::MemoryPropertyFlags::DEVICE_COHERENT_AMD.as_raw()
-            | vk::MemoryPropertyFlags::DEVICE_UNCACHED_AMD.as_raw(),
-    );
     /// The decode GEMV shapes: (label, in_f, out_f, dtype), Qwen3-8B's attention projection and
     /// its FFN up and down.
     const SHAPES: [(&str, usize, usize, DType); 3] = [
@@ -180,6 +217,11 @@ mod tests {
     }
 
     /// Removes the file arm's file and its directory, by name, when dropped.
+    ///
+    /// The file is named for the process and made with `create_new`, so no other run of the
+    /// probe writes it while it is mapped, in a directory they share or not. UNENFORCED
+    /// INVARIANT: the file is not modified while a mapping of it is live; nothing stops another
+    /// program from writing to it.
     struct ScratchFile {
         dir: std::path::PathBuf,
         file: std::path::PathBuf,
@@ -209,16 +251,21 @@ mod tests {
         else {
             return;
         };
-        let Some(align) = import_alignment(&be.shared) else {
-            eprintln!("skip: VK_EXT_external_memory_host is not enabled");
-            return;
-        };
         let host_alloc = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
+        let handle = match ImportHandle::query(&be, host_alloc) {
+            Ok(handle) => handle,
+            Err(why) => {
+                eprintln!("skip: host allocations: {why}");
+                return;
+            }
+        };
+        let align = handle.align();
         let probe = AlignedBytes::zeroed(align, align);
-        let Ok(types) = import_types(&be, &probe, host_alloc) else {
+        let Ok(asked) = handle.ask(&probe) else {
             eprintln!("skip: no memory type takes a host allocation import");
             return;
         };
+        let types = asked.types();
         // SAFETY: the backend's physical device was enumerated from its live instance.
         let mp = unsafe {
             be.shared
@@ -228,7 +275,10 @@ mod tests {
         let before = be.device_memory_allocations();
         let imported = (0..mp.memory_type_count)
             .filter(|t| types & (1 << t) != 0)
-            .find_map(|ty| import(&be, AlignedBytes::zeroed(align, align), host_alloc, ty).ok());
+            .find_map(|ty| {
+                let host = AlignedBytes::zeroed(align, align);
+                handle.ask(host).ok()?.import(ty).ok()
+            });
         let Some(imported) = imported else {
             eprintln!("skip: the driver refused every import");
             return;
@@ -251,18 +301,26 @@ mod tests {
     /// The device's memory, as the arms are placed by it: its properties, the type each placement
     /// found and the import's alignment.
     #[derive(Clone, Copy)]
-    struct MemoryFacts {
+    struct MemoryFacts<'b> {
         mp: vk::PhysicalDeviceMemoryProperties,
         dl_mapped: Option<u32>,
         host_uncached: Option<u32>,
         host_cached: Option<u32>,
         weights_ty: Option<u32>,
         ring_ty: Option<u32>,
+        /// `minImportedHostPointerAlignment`, where the extension is enabled.
         align: Option<usize>,
+        /// The host pointer handle types for the arms' buffers, each with the reason where the
+        /// device does not import it.
+        host_alloc: std::result::Result<ImportHandle<'b>, &'static str>,
+        foreign: std::result::Result<ImportHandle<'b>, &'static str>,
     }
 
     /// Read the device's memory and print what it offers.
-    fn survey_memory(be: &VulkanBackend, caps: &infr_core::backend::Capabilities) -> MemoryFacts {
+    fn survey_memory<'b>(
+        be: &'b VulkanBackend,
+        caps: &infr_core::backend::Capabilities,
+    ) -> MemoryFacts<'b> {
         let sh = &be.shared;
         // SAFETY: the backend's physical device was enumerated from its live instance.
         let mp = unsafe {
@@ -345,6 +403,12 @@ mod tests {
         );
         let align = import_alignment(sh);
         println!("VK_EXT_external_memory_host: {align:?} (minImportedHostPointerAlignment)");
+        let host_alloc =
+            ImportHandle::query(be, vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT);
+        let foreign = ImportHandle::query(
+            be,
+            vk::ExternalMemoryHandleTypeFlags::HOST_MAPPED_FOREIGN_MEMORY_EXT,
+        );
         MemoryFacts {
             mp,
             dl_mapped,
@@ -353,6 +417,8 @@ mod tests {
             weights_ty,
             ring_ty,
             align,
+            host_alloc,
+            foreign,
         }
     }
 
@@ -485,59 +551,80 @@ mod tests {
 
     /// One arm per memory type an anonymous allocation holding `src` can be imported into.
     fn add_anon_import_arms<'b>(
-        be: &'b VulkanBackend,
-        facts: &MemoryFacts,
+        facts: &MemoryFacts<'b>,
         src: &[u8],
         arms: &mut Vec<Arm<'b>>,
         skipped: &mut Vec<String>,
     ) {
-        let MemoryFacts { mp, align, .. } = *facts;
+        let MemoryFacts {
+            mp,
+            align,
+            host_alloc: handle,
+            ..
+        } = *facts;
         let bytes = src.len();
         // import_anon: one arm per memory type the host pointer may be imported into.
-        let host_alloc = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
-        if let Some(align) = align {
-            let probe = AlignedBytes::zeroed(align, align);
-            match import_types(be, &probe, host_alloc) {
-                Ok(types) => {
-                    println!("import_anon: importable types {types:#b}");
-                    for ty in (0..mp.memory_type_count).filter(|t| types & (1 << t) != 0) {
-                        if mp.memory_types[ty as usize]
-                            .property_flags
-                            .intersects(AMD_BITS)
-                        {
-                            skipped.push(format!("import_anon type {ty}: AMD-only type"));
-                            continue;
-                        }
-                        let t = Instant::now();
-                        let mut host = AlignedBytes::zeroed(bytes, align);
-                        host.as_mut_slice().copy_from_slice(src);
-                        let fill = t.elapsed().as_secs_f64();
-                        let t = Instant::now();
-                        match import(be, host, host_alloc, ty) {
-                            Ok(i) => {
-                                let imp = t.elapsed().as_secs_f64();
-                                let mut arm = Arm::new(
-                                    format!("system/import_anon_t{ty}"),
-                                    describe(&mp, i.ty),
-                                    Store::ImportAnon(i),
-                                    bytes,
-                                );
-                                arm.fill.push(fill + imp);
-                                arm.fill_note = format!(
-                                    "alloc+memcpy {:.0} ms, import {:.1} ms",
-                                    fill * 1e3,
-                                    imp * 1e3
-                                );
-                                arms.push(arm);
-                            }
-                            Err((_, e)) => skipped.push(format!("import_anon type {ty}: {e}")),
-                        }
-                    }
-                }
-                Err(e) => skipped.push(format!("import_anon: {e}")),
-            }
-        } else {
+        let Some(align) = align else {
             skipped.push("import_*: VK_EXT_external_memory_host not offered".into());
+            return;
+        };
+        let handle = match handle {
+            Ok(handle) => handle,
+            Err(why) => {
+                skipped.push(format!("import_anon: {why}"));
+                return;
+            }
+        };
+        let probe = AlignedBytes::zeroed(align, align);
+        let types = match handle.ask(&probe) {
+            Ok(asked) => asked.types(),
+            Err((_, e)) => {
+                skipped.push(format!("import_anon: {e}"));
+                return;
+            }
+        };
+        println!("import_anon: importable types {types:#b}");
+        for ty in (0..mp.memory_type_count).filter(|t| types & (1 << t) != 0) {
+            // `Asked::import` refuses these too; here they are skipped before the fill.
+            if mp.memory_types[ty as usize]
+                .property_flags
+                .intersects(AMD_BITS)
+            {
+                skipped.push(format!("import_anon type {ty}: AMD-only type"));
+                continue;
+            }
+            let t = Instant::now();
+            let mut host = AlignedBytes::zeroed(bytes, align);
+            host.as_mut_slice().copy_from_slice(src);
+            let fill = t.elapsed().as_secs_f64();
+            // Asked of this pointer, between the two timed parts.
+            let asked = match handle.ask(host) {
+                Ok(asked) => asked,
+                Err((_, e)) => {
+                    skipped.push(format!("import_anon type {ty}: {e}"));
+                    continue;
+                }
+            };
+            let t = Instant::now();
+            match asked.import(ty) {
+                Ok(i) => {
+                    let imp = t.elapsed().as_secs_f64();
+                    let mut arm = Arm::new(
+                        format!("system/import_anon_t{ty}"),
+                        describe(&mp, i.ty),
+                        Store::ImportAnon(i),
+                        bytes,
+                    );
+                    arm.fill.push(fill + imp);
+                    arm.fill_note = format!(
+                        "alloc+memcpy {:.0} ms, import {:.1} ms",
+                        fill * 1e3,
+                        imp * 1e3
+                    );
+                    arms.push(arm);
+                }
+                Err((_, e)) => skipped.push(format!("import_anon type {ty}: {e}")),
+            }
         }
     }
 
@@ -545,13 +632,12 @@ mod tests {
     /// copy-on-write. Returns the file's guard, which must outlive the arm; `None` when the
     /// device has no host import, and then no file is written.
     fn add_file_import_arm<'b>(
-        be: &'b VulkanBackend,
-        facts: &MemoryFacts,
+        facts: &MemoryFacts<'b>,
         src: &[u8],
         arms: &mut Vec<Arm<'b>>,
         skipped: &mut Vec<String>,
     ) -> Option<ScratchFile> {
-        let MemoryFacts { mp, align, .. } = *facts;
+        let MemoryFacts { align, .. } = *facts;
         let bytes = src.len();
         // import_file: the bytes in a file, mapped, imported without a copy.
         let align = align?;
@@ -568,19 +654,37 @@ mod tests {
                 (d, true)
             }
         };
-        let file = dir.join("weights.bin");
-        std::fs::write(&file, src).expect("write the file arm's bytes");
+        let file = dir.join(format!("weights-{}.bin", std::process::id()));
+        let new = match std::fs::File::create_new(&file) {
+            Ok(new) => new,
+            Err(e) => {
+                if made_dir {
+                    if let Err(e) = std::fs::remove_dir(&dir) {
+                        eprintln!("note: could not remove {}: {e}", dir.display());
+                    }
+                }
+                panic!("create the file arm's file {}: {e}", file.display());
+            }
+        };
         let guard = ScratchFile {
             dir,
             file: file.clone(),
             made_dir,
         };
+        // Moved into the block, so the handle is closed before `guard` deletes the file, on a
+        // panic too.
+        {
+            let mut new = new;
+            new.write_all(src).expect("write the file arm's bytes");
+        }
         let len = bytes / align * align;
         let f = std::fs::File::open(&file).expect("open the file arm's bytes");
+        // SAFETY: the file is the probe's own, written above and not again while mapped, within
+        // the limit named on `ScratchFile`.
         let ro = unsafe { memmap2::MmapOptions::new().len(len).map(&f) }.expect("map");
         let mut why = Vec::new();
-        let made = try_read_only_import(be, &mp, &f, &ro, len, &mut why)
-            .or_else(|| try_copy_on_write_import(be, &mp, &f, len, &mut why));
+        let made = try_read_only_import(facts, &f, &ro, len, &mut why)
+            .or_else(|| try_copy_on_write_import(facts, &f, len, &mut why));
         match made {
             Some(arm) => {
                 arms.push(arm);
@@ -597,19 +701,27 @@ mod tests {
     /// read passes. `ro` is the mapping the driver is asked about; the arm maps `file` anew.
     /// `why` collects what each handle type failed on.
     fn try_read_only_import<'b>(
-        be: &'b VulkanBackend,
-        mp: &vk::PhysicalDeviceMemoryProperties,
+        facts: &MemoryFacts<'b>,
         file: &std::fs::File,
         ro: &memmap2::Mmap,
         len: usize,
         why: &mut Vec<String>,
     ) -> Option<Arm<'b>> {
-        let host_alloc = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
-        let foreign = vk::ExternalMemoryHandleTypeFlags::HOST_MAPPED_FOREIGN_MEMORY_EXT;
-        for (hname, handle) in [("host_allocation", host_alloc), ("foreign", foreign)] {
-            let types = match import_types(be, ro, handle) {
-                Ok(t) => t,
+        let mp = &facts.mp;
+        for (hname, handle) in [
+            ("host_allocation", facts.host_alloc),
+            ("foreign", facts.foreign),
+        ] {
+            let handle = match handle {
+                Ok(handle) => handle,
                 Err(e) => {
+                    why.push(format!("read-only map, {hname}: {e}"));
+                    continue;
+                }
+            };
+            let types = match handle.ask(ro) {
+                Ok(asked) => asked.types(),
+                Err((_, e)) => {
                     why.push(format!("read-only map, {hname}: {e}"));
                     continue;
                 }
@@ -625,8 +737,18 @@ mod tests {
                 continue;
             }
             let t = Instant::now();
+            // SAFETY: as for the caller's mapping of the same file.
             let fresh = unsafe { memmap2::MmapOptions::new().len(len).map(file) }.expect("map");
-            match import(be, fresh, handle, ty) {
+            // Asked of this pointer inside the timer, as in the copy-on-write arm: both file
+            // arms' figures include the one driver query.
+            let asked = match handle.ask(fresh) {
+                Ok(asked) => asked,
+                Err((_, e)) => {
+                    why.push(format!("read-only map, {hname}: {e}"));
+                    continue;
+                }
+            };
+            match asked.import(ty) {
                 Ok(i) => {
                     let imp = t.elapsed().as_secs_f64();
                     let mut arm = Arm::new(
@@ -648,42 +770,54 @@ mod tests {
     /// The file arm over a copy-on-write private mapping of `file`: writable pages the driver
     /// may pin, still backed by the file until written. `why` collects what failed.
     fn try_copy_on_write_import<'b>(
-        be: &'b VulkanBackend,
-        mp: &vk::PhysicalDeviceMemoryProperties,
+        facts: &MemoryFacts<'b>,
         file: &std::fs::File,
         len: usize,
         why: &mut Vec<String>,
     ) -> Option<Arm<'b>> {
-        let host_alloc = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
+        let mp = &facts.mp;
+        let handle = match facts.host_alloc {
+            Ok(handle) => handle,
+            Err(e) => {
+                why.push(format!("copy-on-write map: {e}"));
+                return None;
+            }
+        };
         let t = Instant::now();
+        // SAFETY: as for the caller's mapping of the same file; writes to this one stay private.
         let cow = unsafe { memmap2::MmapOptions::new().len(len).map_copy(file) }.expect("map_copy");
-        let types = import_types(be, &cow, host_alloc);
-        let ty = types
-            .as_ref()
-            .ok()
-            .and_then(|&types| first_importable_type(mp, types));
-        match (types, ty) {
-            (Ok(_), Some(ty)) => match import(be, cow, host_alloc, ty) {
-                Ok(i) => {
-                    let imp = t.elapsed().as_secs_f64();
-                    let mut arm = Arm::new(
-                        "system/import_file",
-                        format!("{} (copy-on-write map)", describe(mp, ty)),
-                        Store::ImportFileCow(i),
-                        len,
-                    );
-                    arm.fill.push(imp);
-                    arm.fill_note = format!("map+import {:.1} ms, no copy", imp * 1e3);
-                    return Some(arm);
-                }
-                Err((_, e)) => why.push(format!("copy-on-write map: {e}")),
-            },
-            (Ok(types), None) => why.push(format!(
+        let asked = match handle.ask(cow) {
+            Ok(asked) => asked,
+            Err((_, e)) => {
+                why.push(format!("copy-on-write map: {e}"));
+                return None;
+            }
+        };
+        let types = asked.types();
+        let Some(ty) = first_importable_type(mp, types) else {
+            why.push(format!(
                 "copy-on-write map: no importable type in {types:#b}"
-            )),
-            (Err(e), _) => why.push(format!("copy-on-write map: {e}")),
+            ));
+            return None;
+        };
+        match asked.import(ty) {
+            Ok(i) => {
+                let imp = t.elapsed().as_secs_f64();
+                let mut arm = Arm::new(
+                    "system/import_file",
+                    format!("{} (copy-on-write map)", describe(mp, ty)),
+                    Store::ImportFileCow(i),
+                    len,
+                );
+                arm.fill.push(imp);
+                arm.fill_note = format!("map+import {:.1} ms, no copy", imp * 1e3);
+                Some(arm)
+            }
+            Err((_, e)) => {
+                why.push(format!("copy-on-write map: {e}"));
+                None
+            }
         }
-        None
     }
 
     fn print_arms(arms: &[Arm], skipped: &[String]) {
@@ -1113,8 +1247,8 @@ mod tests {
         let mut arms: Vec<Arm> = Vec::new();
         let mut skipped: Vec<String> = Vec::new();
         add_device_arms(&be, &facts, src, &mut arms, &mut skipped);
-        add_anon_import_arms(&be, &facts, src, &mut arms, &mut skipped);
-        scratch = add_file_import_arm(&be, &facts, src, &mut arms, &mut skipped);
+        add_anon_import_arms(&facts, src, &mut arms, &mut skipped);
+        scratch = add_file_import_arm(&facts, src, &mut arms, &mut skipped);
         print_arms(&arms, &skipped);
 
         let reader = ChecksumRead::new(&be, bytes);

@@ -111,14 +111,21 @@ impl<'b> Arm<'b> {
     /// Write `src` into the arm again, timed. `None` for an import, whose bytes are written
     /// once, before the import.
     pub(super) fn refill(&self, be: &VulkanBackend, src: &[u8]) -> Option<f64> {
+        let room = self.store.buf().len_bytes();
+        assert!(
+            src.len() <= room,
+            "{}: {} bytes do not fit the arm's {room}",
+            self.name,
+            src.len()
+        );
         let t = Instant::now();
         match &self.store {
             Store::Staged(b, ring) => staged_fill(be, b.as_ref(), *ring, src),
             Store::Mapped(b) => {
                 let ptr = b.mapped_ptr().expect("a mapped arm");
                 for (off, n) in blocks(src.len()) {
-                    // SAFETY: `off` is inside `src`, and every caller of `refill` passes as many
-                    // bytes as the arm's mapped buffer was made with.
+                    // SAFETY: `off` is inside `src`, which fits the arm's buffer (asserted
+                    // above).
                     copy_to_mapped(&src[off..off + n], unsafe { ptr.add(off) });
                 }
             }

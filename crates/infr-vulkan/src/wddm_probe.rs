@@ -57,6 +57,7 @@
 #[cfg(test)]
 mod tests {
     use crate::recorder::Recorder;
+    use crate::uma_probe::{max_buffer_size, AMD_BITS};
     use crate::{as_vk_buf, heap_readings_from, Backing, VkBuffer, VulkanBackend, VulkanShared};
     use ash::vk;
     use infr_core::backend::{Backend, Buffer, BufferUsage};
@@ -139,7 +140,6 @@ mod tests {
     /// those needs a feature the backend does not enable).
     fn filler_type(shared: &VulkanShared, mp: &vk::PhysicalDeviceMemoryProperties) -> u32 {
         use vk::MemoryPropertyFlags as F;
-        let amd = F::DEVICE_COHERENT_AMD | F::DEVICE_UNCACHED_AMD;
         let ci = vk::BufferCreateInfo::default()
             .size(4096)
             .usage(vk::BufferUsageFlags::TRANSFER_DST)
@@ -160,7 +160,7 @@ mod tests {
         };
         let usable = |i: &u32| {
             let f = mp.memory_types[*i as usize].property_flags;
-            bits & (1 << i) != 0 && f.contains(F::DEVICE_LOCAL) && !f.intersects(amd)
+            bits & (1 << i) != 0 && f.contains(F::DEVICE_LOCAL) && !f.intersects(AMD_BITS)
         };
         let mut types = 0..mp.memory_type_count;
         types
@@ -178,20 +178,45 @@ mod tests {
     impl Filler {
         fn new(be: &VulkanBackend, ty: u32, bytes: u64) -> std::result::Result<Self, String> {
             let sh = &be.shared;
+            let max = max_buffer_size(sh);
+            if bytes == 0 || bytes > max {
+                return Err(format!(
+                    "create_buffer({bytes}): a buffer is above 0 and at most maxBufferSize {max}"
+                ));
+            }
             let ci = vk::BufferCreateInfo::default()
                 .size(bytes)
                 .usage(vk::BufferUsageFlags::TRANSFER_DST)
                 .sharing_mode(vk::SharingMode::EXCLUSIVE);
+            // SAFETY: the device is live and `ci` outlives the call; the size is above 0 and
+            // within `maxBufferSize` (both checked above).
             let buffer = unsafe { sh.device.create_buffer(&ci, None) }
                 .map_err(|e| format!("create_buffer({bytes}): {e}"))?;
             // SAFETY: `buffer` was just created on this device.
             let req = unsafe { sh.device.get_buffer_memory_requirements(buffer) };
+            // SAFETY: the backend's physical device was enumerated from its live instance.
+            let mp = unsafe {
+                sh.instance
+                    .get_physical_device_memory_properties(sh.physical_device)
+            };
+            let usable = ty < mp.memory_type_count && req.memory_type_bits & (1 << ty) != 0 && {
+                let t = mp.memory_types[ty as usize];
+                !t.property_flags.intersects(AMD_BITS)
+                    && req.size <= mp.memory_heaps[t.heap_index as usize].size
+            };
+            if !usable {
+                // SAFETY: nothing uses `buffer`, which is destroyed once: this returns.
+                unsafe { sh.device.destroy_buffer(buffer, None) };
+                return Err(format!(
+                    "type {ty} does not take {} bytes of this buffer",
+                    req.size
+                ));
+            }
             let ai = vk::MemoryAllocateInfo::default()
                 .allocation_size(req.size)
                 .memory_type_index(ty);
-            // SAFETY: the device is live and `ai` outlives the call. `ty` comes from
-            // `filler_type`, which asks a buffer of the same flags and usage, so this buffer
-            // accepts it.
+            // SAFETY: the device is live and `ai` outlives the call. This buffer accepts `ty`,
+            // which is not AMD-only, and the size is within its heap (all checked above).
             let memory = match unsafe { sh.device.allocate_memory(&ai, None) } {
                 Ok(m) => m,
                 Err(e) => {

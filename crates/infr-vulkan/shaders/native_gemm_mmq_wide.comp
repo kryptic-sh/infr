@@ -121,7 +121,7 @@ shared float Bdl[BK_BLKS * BN];
 #endif
 
 #ifdef FMT_Q6K
-#include "wb_sgn8_shift.glsl"
+#include "wb_sgn8.glsl"
 #endif
 
 #ifdef FMT_Q5_0

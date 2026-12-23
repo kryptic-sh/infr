@@ -99,7 +99,7 @@ shared float part[2u * MR * MAX_SG];     // one partial per (output, row, subgro
 // LDS as unsigned byte values in 16 separate 4-byte slots (16 distinct LDS banks on RDNA3,
 // avoiding bank conflicts and replacing 32x register-select + bitfieldExtract cascades per
 // sub-block).
-#include "kv_iq4nl_w.glsl"
+#include "kv_iq4nl.glsl"
 shared uint iq4_lut[16];
 #endif
 

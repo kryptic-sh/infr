@@ -1,9 +1,12 @@
 // The Q6_K dot of the m = 1 int8 GEMVs (native_mmv, native_mmv_mw): the 32-element sub-block at
 // element `gelem` against the activation block (`qaw`, scales `da` / `sa`).
 //
-// The include site includes wb_rb.glsl, wb_ru16.glsl and wb_f16.glsl first.
+// The include site defines `NW(i)` first (wb_rb.glsl).
 #ifndef MMV_DPSUB_Q6K_GLSL
 #define MMV_DPSUB_Q6K_GLSL
+#include "wb_rb.glsl"
+#include "wb_ru16.glsl"
+#include "wb_f16.glsl"
 #include "wb_sgn8.glsl"
 float mmv_dpsub(uint gelem, uint qaw[8], float da, float sa) {
     uint bd = (gelem / 256u) * 210u;

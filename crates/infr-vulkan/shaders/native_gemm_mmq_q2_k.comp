@@ -108,7 +108,7 @@ shared float Bmm[BN];
 #include "wb_rb.glsl"
 #include "wb_ru16.glsl"
 #include "wb_f16.glsl"
-#include "wb_sgn8_shift.glsl"
+#include "wb_sgn8.glsl"
 
 void main() {
 #ifdef STREAMED
@@ -220,6 +220,7 @@ void main() {
                     qsum[i][j] += dotPacked4x8EXT(av[i], bv[j]);
             [[unroll]] for (uint i = 0u; i < TM; i++) {
                 uint w = uint(av[i]);
+                // `w` is four activation bytes, not weight-block bytes.
                 xsum[i] += wb_sgn8_shift(w & 0xFFu) + wb_sgn8_shift((w >> 8u) & 0xFFu)
                     + wb_sgn8_shift((w >> 16u) & 0xFFu) + wb_sgn8_shift((w >> 24u) & 0xFFu);
             }

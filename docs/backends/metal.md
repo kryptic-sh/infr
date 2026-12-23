@@ -71,17 +71,16 @@ Measured floors that shape everything else (probe tests in
 Chosen per dtype by `weight_qui`, cached per bound buffer for the backend's
 single-generation lifetime:
 
-- **Native GGUF blocks — Q4_K, Q6_K** (the formats real checkpoints ship): the
-  bound weight buffer is used AS-IS. No host repack, no extra residency; kernels
-  decode raw block bytes in-place (`DEC16_Q4K`/`DEC16_Q6K`, one 16-element
-  sub-block per call; `get_scale_min_k4` ported), and the 32-element legacy
-  formats Q8_0 (34 B), Q5_0 (22 B) and Q4_0 (18 B) — every format real
-  checkpoints ship. ~4.5-8.5 bpw on the wire. Two hard-won details: the Q6_K
-  sub-block selector must be branch-free (a 4-way `if` serializes the simdgroup
-  — measured 2.3× slower), and Q6_K blocks are 210 B (2-aligned) so only
-  byte/ushort loads are legal, while Q4_K's 144 B blocks allow uint loads.
-- **Factored form — every other affine quant**
-  (`infr_gguf::dequant::dequant_factored`): bit-packed 4/6/8-bit codes + one i16
+- **Native GGUF blocks** — every quantization in `NATIVE_QUANT_KERNELS`
+  (`exec/resident.rs`): the bound weight buffer is used AS-IS. No host repack,
+  no extra residency; kernels decode raw block bytes in-place (`DEC16_*`, one
+  16-element sub-block per call). Two hard-won details: the Q6_K sub-block
+  selector must be branch-free (a 4-way `if` serializes the simdgroup — measured
+  2.3× slower), and Q6_K blocks are 210 B (2-aligned) so only byte/ushort loads
+  are legal, while Q4_K's 144 B blocks allow uint loads.
+- **Factored form** — an affine quant whose native kernel is switched off
+  (`kernels.metal.kquant_native`, for the K-quants it gates), through
+  `infr_gguf::dequant::dequant_factored`: bit-packed 4/6/8-bit codes + one i16
   `(sc, m)` pair per 16 elements + one f16 `(d, dmin)` pair per quant block, so
   `weight = (d·sc)·code + (dmin·m)` reproduces the reference dequant bit-for-bit
   (same f32 products; the sign/power-of-two factors folded into `m` are exact
@@ -135,7 +134,7 @@ All scalar variants share `AttnParams` and an online-softmax core; routing is by
 launch shape because the scalar kernels are latency-bound on their serial
 O(kv_len) chain:
 
-- **`attnflash2_f16kv` (hd 64/128)** — the llama.cpp `kernel_flash_attn_ext`
+- **`attnflash2_f16kv` (hd 64/128/256)** — the llama.cpp `kernel_flash_attn_ext`
   structure for wide launches: NSG=4 simdgroups cooperate on ONE (8-query tile,
   head) threadgroup over C=64 KV positions per iteration, each phase split along
   a different axis (QK^T by KV columns with K^T direct from the f16 cache;
@@ -150,9 +149,9 @@ O(kv_len) chain:
   tile, head), K^T/V 8×8 fragments direct from the f16 cache, scalar masked
   online softmax per 16-position KV block, diagonal-MMA row rescale. An earlier
   all-f32 flash kernel lost to the scalar split (it staged K/V through 8 KB
-  threadgroup tiles); zero staging is what makes these win. Tail blocks may read
-  up to 7 rows past the causal limit — always inside the bound cache buffer —
-  and are masked.
+  threadgroup tiles); zero staging is what makes these win. Tail blocks read
+  rows past the causal limit and mask them, so a flash kernel runs only when the
+  bound buffers hold every row it reads (`policy::flash_kv_reads_fit`).
 - **`attnvec_f16kv` (hd 64/128)** — the llama.cpp `kernel_flash_attn_ext_vec`
   structure for long-context decode (kv_len ≥ 128; hd 64/128 at NSG=32, hd=256
   at NSG=16 — its per-simdgroup O partials are NSG·hd·4 B and 32 simdgroups
@@ -245,19 +244,14 @@ MoE decode tapes (the device expert path resolves all data dependence on-GPU),
 and so does the llama arch (`Op::Rope` reads the bound positions buffer,
 replay-safe by construction).
 
-**The tape is a per-backend cache matched on a
-`(op-sequence, bound-buffer-address)` fingerprint, and it is invalidated on
-`compile()`.** That invalidation is load-bearing correctness, not hygiene: the
-fingerprint can COLLIDE across independent compile+execute calls once the
-allocator reuses a freed buffer's address, which would replay a
-structurally-stale tape (garbage / zeroed output). Only the seam's decode loop —
-which compiles its plan ONCE and executes it per token — keeps a live tape; any
-code that recompiles a decode-shaped graph with fresh IO buffers (the MTP head,
-which rebuilt a rows==1 rope+attention graph every draft step) records afresh
-instead. This was a real bug: the MTP head intermittently replayed a stale
-zeroed tape, dropping its draft acceptance from 0.82 to 0.26 with no error
-anywhere. When repeated- compile GPU output is intermittently zero/garbage,
-suspect the tape fingerprint FIRST.
+**The tape is a per-backend cache matched on a fingerprint of the op sequence
+and the bound buffers' allocation uids, and it is invalidated on `compile()`.**
+It was once matched on buffer addresses, which collide across independent
+compile+execute calls once the allocator reuses a freed buffer's address: the
+MTP head, which rebuilt a rows==1 rope+attention graph every draft step,
+intermittently replayed a stale zeroed tape, dropping its draft acceptance from
+0.82 to 0.26 with no error anywhere. When repeated-compile GPU output is
+intermittently zero/garbage, suspect the tape fingerprint FIRST.
 
 ## Linear attention (DeltaNet / Qwen3-Next)
 
@@ -329,7 +323,7 @@ Both GPU sessions share the backend-agnostic `SlotPool` (`INFR_KV_SLOTS`,
 default 4): best-prefix slot pick, fork off the Arc-shared weight upload,
 cross-conversation prefix seeding via device-side KV copy (`copy_buffer`), LRU
 recycling. Slot switches are replay-safe by construction — the tape fingerprint
-covers the bound KV/IO buffer addresses, so a switch re-records (one graph-walk
+covers the bound KV/IO buffers' uids, so a switch re-records (one graph-walk
 token) instead of replaying into a stale slot's buffers.
 
 ## Shader compilation and the on-disk pipeline cache

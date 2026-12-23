@@ -8,8 +8,8 @@ use super::*;
 /// [`SeamModel::generate_metal_session`] call prefills only the suffix that differs from its
 /// slot's previous turn, and concurrent conversations (serve) each keep their own KV slot off
 /// the one shared weight upload. Slot switches re-record the decode replay tape (its fingerprint
-/// covers the bound KV/IO buffer addresses) — one graph-walk token per switch, never a stale
-/// replay.
+/// covers the bound KV/IO buffers' allocation uids) — one graph-walk token per switch, never a
+/// stale replay.
 #[cfg(target_os = "macos")]
 pub type DenseMetalSession = DenseSession<infr_metal::MetalBackend>;
 

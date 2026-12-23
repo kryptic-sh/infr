@@ -42,8 +42,9 @@ flash-warp kernel is only built at 16x16x16, so on an 8x8x16-only Arc
 `gemm.cm8=true` reaches the `_cm8` GEMM and attention stays on `nc_fa`. If
 `gemm.cm8` stays opt-in, a bm=64 `nc_fa` build gated on shared memory (as
 `flash_bm` does for the coopmat kernel) is the lever for Arc prefill attention:
-one shader variant, one `build.rs` entry, one arm in `attn_nc_fa_spv`. It needs
-a measurement on Intel hardware before it is worth building.
+one shader variant, one `build/shaders/attn.rs` entry, one arm in
+`attn_nc_fa_spv`. It needs a measurement on Intel hardware before it is worth
+building.
 
 ## Open: NVIDIA flash attention tile size
 

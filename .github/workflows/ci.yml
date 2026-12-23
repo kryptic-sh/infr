@@ -37,7 +37,7 @@ env:
 # `kryptic-sh/actions/rust-checks`: a job apiece paid its own runner start,
 # checkout, toolchain and cold build, and macOS runners are the scarce ones. Every
 # runner needs `glslc` — shaderc's GLSL compiler — because
-# `infr-vulkan/build.rs` compiles the compute shaders to SPIR-V at build time
+# `infr-vulkan`'s build script compiles the compute shaders to SPIR-V at build time
 # with no prebuilt fallback; `.github/actions/install-glslc` is the one place
 # that knows how per platform. ash dlopens Vulkan at runtime, so no libvulkan is
 # needed to BUILD, and the GPU integration tests are `#[ignore]`d (they need a
@@ -724,7 +724,7 @@ jobs:
   # distros older than the runner; zig also compiles the C/C++ that `tokenizers`
   # (onig_sys) and `ring` pull in. No musl targets: ash loads
   # libvulkan with dlopen, which a static musl binary cannot do. `glslc` runs on
-  # the HOST inside `infr-vulkan/build.rs`, so the x86_64 one serves the
+  # the HOST inside `infr-vulkan/build/glslc.rs`, so the x86_64 one serves the
   # aarch64 cross build too.
   #
   # The name is static and `target` is the only matrix value, so GitHub names
@@ -916,7 +916,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # `cargo publish` builds each crate to verify it; infr-vulkan's build.rs needs glslc.
+      # `cargo publish` builds each crate to verify it; infr-vulkan's build script needs glslc.
       - uses: ./.github/actions/install-glslc
       - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:

@@ -93,7 +93,7 @@ fn mla_sg_width_matches_host() {
 }
 
 /// The partial kernels' score arrays are sized by a define the host copies; read both back
-/// out of their sources (the rows-batched build's from its `build.rs` define).
+/// out of their sources (the rows-batched build's from its define in `build/shaders/attn.rs`).
 #[test]
 fn attn_partial_chunk_bound_matches_host() {
     let src = include_str!("../../../shaders/attn_partial.comp");
@@ -107,7 +107,8 @@ fn attn_partial_chunk_bound_matches_host() {
         "attn_partial.comp's sc[] is no longer sized by ATTN_PARTIAL_MAX_CHUNK"
     );
     assert!(
-        include_str!("../../../build.rs").contains(&format!("\"-DSC_MAX={ATTN_MROWS_CHUNK}u\"")),
+        include_str!("../../../build/shaders/attn.rs")
+            .contains(&format!("\"-DSC_MAX={ATTN_MROWS_CHUNK}u\"")),
         "attn_partial_mrows_c256's SC_MAX drifted from ATTN_MROWS_CHUNK"
     );
 }

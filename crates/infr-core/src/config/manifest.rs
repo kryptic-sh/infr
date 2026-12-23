@@ -5,7 +5,7 @@
 //! `3010e45`, once the migration landed):
 //!
 //! ```bash
-//! grep -rhoE '"INFR_[A-Z_0-9]*"' crates/*/src crates/*/tests crates/*/build.rs | tr -d '"' | sort -u \
+//! grep -rhoE '"INFR_[A-Z_0-9]*"' crates/*/src crates/*/tests crates/*/build.rs crates/*/build | tr -d '"' | sort -u \
 //!   | grep -vE '_TEST_|^INFR_(TP|EP|CPU|METAL)$'
 //! ```
 //!
@@ -320,9 +320,9 @@ knobs! {
     "INFR_ROPE_YARN_ORIG_CTX"  => "rope.yarn_orig_ctx",  Int,   Error, "8192", migrated;
 }
 
-/// `INFR_*` keys that exist in `crates/*/src`, `crates/*/tests` (or a `build.rs`) and deliberately do NOT become
-/// configuration. Listed here so the drift test can tell "excluded on purpose" from
-/// "someone added a knob and forgot the manifest".
+/// `INFR_*` keys that exist in `crates/*/src`, `crates/*/tests` (or a build script) and
+/// deliberately do NOT become configuration. Listed here so the drift test can tell "excluded on
+/// purpose" from "someone added a knob and forgot the manifest".
 pub const NOT_MIGRATED: &[(&str, &str)] = &[
     (
         "INFR_BUILD_SHA",

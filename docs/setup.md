@@ -61,7 +61,7 @@ returns a reply. `devices` on its own confirms enumeration, not inference. See
 
 - **Rust, stable, 1.98 or newer.** `rust-toolchain.toml` selects `stable` with
   `clippy` and `rustfmt`; the workspace's `rust-version` is 1.98.
-- **`glslc`** (shaderc), which `crates/infr-vulkan/build.rs` runs on every
+- **`glslc`** (shaderc), which `crates/infr-vulkan/build/glslc.rs` runs on every
   compute shader to produce SPIR-V at build time. There is no prebuilt fallback,
   so it is a build requirement on every platform, macOS included, because
   `infr-vulkan` is a dependency of `infr-cli` and `infr-llama` on all of them.
@@ -116,15 +116,15 @@ returns a reply. `devices` on its own confirms enumeration, not inference. See
 
 ### Windows
 
-| Tool                            | Why                                                        | Install                                                      |
-| ------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------ |
-| Visual Studio Build Tools (C++) | the MSVC linker and C runtime `rustc` targets              | `winget install Microsoft.VisualStudio.2022.BuildTools`\*    |
-| Rust (stable, MSVC host)        | the toolchain                                              | `winget install Rustlang.Rustup` (or `scoop install rustup`) |
-| Vulkan SDK                      | `glslc`, which `infr-vulkan/build.rs` runs on every shader | `winget install KhronosGroup.VulkanSDK`                      |
-| A GPU driver with Vulkan        | the runtime (`vulkan-1.dll` ships with the driver)         | your vendor's current driver                                 |
-| Git                             |                                                            | `winget install Git.Git`                                     |
-| Node.js (optional)              | `npx prettier` for the markdown docs and changelog         | `winget install OpenJS.NodeJS.LTS`                           |
-| `cargo-nextest` (optional)      | the runner CI uses                                         | `cargo install cargo-nextest --locked`                       |
+| Tool                            | Why                                                         | Install                                                      |
+| ------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------ |
+| Visual Studio Build Tools (C++) | the MSVC linker and C runtime `rustc` targets               | `winget install Microsoft.VisualStudio.2022.BuildTools`\*    |
+| Rust (stable, MSVC host)        | the toolchain                                               | `winget install Rustlang.Rustup` (or `scoop install rustup`) |
+| Vulkan SDK                      | `glslc`, which the `infr-vulkan` build runs on every shader | `winget install KhronosGroup.VulkanSDK`                      |
+| A GPU driver with Vulkan        | the runtime (`vulkan-1.dll` ships with the driver)          | your vendor's current driver                                 |
+| Git                             |                                                             | `winget install Git.Git`                                     |
+| Node.js (optional)              | `npx prettier` for the markdown docs and changelog          | `winget install OpenJS.NodeJS.LTS`                           |
+| `cargo-nextest` (optional)      | the runner CI uses                                          | `cargo install cargo-nextest --locked`                       |
 
 \* In the installer, select the **Desktop development with C++** workload
 (`rustup-init` offers to install it for you if it is missing).

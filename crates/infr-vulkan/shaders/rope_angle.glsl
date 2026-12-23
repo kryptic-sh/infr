@@ -45,7 +45,7 @@ float rope_pio2_rem(float x, float k) {
 }
 
 // ROPE_SINCOS_MAX, the largest |x| rope_sincos takes: infr_core::math::ROPE_ANGLE_MAX, written
-// here by build.rs. Past it a binary32 position is no longer an exact integer, so the CPU
+// here by the build. Past it a binary32 position is no longer an exact integer, so the CPU
 // reference's angle stops meaning a position too; the seam refuses a context that would reach it
 // (`refuse_rope_past_angle_limit`). Should an angle pass it anyway the result is NaN, which is not
 // a reliable signal (NaN need not propagate without shaderSignedZeroInfNanPreserve) but is never

@@ -18,7 +18,8 @@ pub(crate) const ATTN_MAX_CHUNKS: usize = 1024;
 pub(crate) const ATTN_PARTIAL_MAX_CHUNK: usize = 1024;
 
 /// The rows-batched split-K tier (`attn_partial_mrows_c256`) stages its chunk scores in a shared
-/// array sized by its `-DSC_MAX` build define (`build.rs`): its fixed chunk, and its bound.
+/// array sized by its `-DSC_MAX` build define (`build/shaders/attn.rs`): its fixed chunk, and its
+/// bound.
 pub(crate) const ATTN_MROWS_CHUNK: usize = 256;
 
 /// Whether a prefill of `rows` query rows over a `kv_len`-deep cache takes the coopmat flash
@@ -218,8 +219,8 @@ fn small_m_deep_covers(
 /// The KV format the coopmat flash prefill decodes in-kernel (dequant-in-flash), or `None` for the
 /// `dequant_kv_f16` prepass: the flash geometry must hold, K and V must share one GGUF low-bit block
 /// format (`Q4_0`/`Q4_1`/`Q5_0`/`Q5_1`, the native_decode `dqblk` substrate; Q8_0's planar cache
-/// and iq4_nl's codebook stay on the prepass — see attn_flash_partial.comp / build.rs), and
-/// `attn_flash.dequant` must be on.
+/// and iq4_nl's codebook stay on the prepass — see attn_flash_partial.comp /
+/// build/shaders/attn.rs), and `attn_flash.dequant` must be on.
 pub(super) fn flash_dequant_fmt(
     t: &crate::tuning::Tuning,
     flash_geom: bool,

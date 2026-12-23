@@ -142,7 +142,7 @@ fn embed_gather_refuses_a_forced_fold_on_an_unaligned_row() {
 /// count or `gemm.rs`'s `include_bytes!` names.
 #[test]
 fn hadamard_builds_hold_the_host_chunks() {
-    let build = include_str!("../../../build.rs");
+    let build = include_str!("../../../build/shaders/misc.rs");
     for (name, chunk, one_block) in [
         ("hadamard_s128", HADAMARD_NARROW_BLOCK, ""),
         (

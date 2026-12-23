@@ -1,0 +1,175 @@
+//! The builds no other module holds: the spec probe, the recurrent ops, the elementwise ops and
+//! the KV cache stores and quantizers.
+
+use super::Entry;
+
+pub(super) const SPEC_PROBE: &[Entry] = &[
+    // Reports what a specialization of params.glsl's constants really runs (test-only, read by
+    // `spec_tests`).
+    ("spec_probe", "spec_probe", &[]),
+];
+
+pub(super) const MISC: &[Entry] = &[
+    ("deltanet", "deltanet", &[]),
+    // Strided variant: q/k/v read from single convout buffer with offsets (env-gated).
+    ("deltanet_strided", "deltanet_strided", &[]),
+    ("deltanet_chunked", "deltanet_chunked", &[]),
+    ("deltanet_prep", "deltanet_prep", &[]),
+    ("deltanet_gates", "deltanet_gates", &[]),
+    ("deltanet_scan", "deltanet_scan", &[]),
+    // Token-serial prefill scan with the state column register-resident (norm + gates + seq).
+    // Replaces the chunked prep/gates/scan trio at kd==128; see deltanet_seq.comp.
+    ("deltanet_norm", "deltanet_norm", &[]),
+    ("deltanet_gates_seq", "deltanet_gates_seq", &[]),
+    ("deltanet_seq", "deltanet_seq", &[]),
+    ("conv1d_silu", "conv1d_silu", &[]),
+    ("conv1d_silu_par", "conv1d_silu_par", &[]),
+    ("conv1d_shift", "conv1d_shift", &[]),
+    // LFM's gated short convolution (Op::ShortConv): the same three conv sources, reading
+    // B ⊙ X from the [rows, 3*cc] in-projection and writing C ⊙ conv (no SiLU).
+    ("conv1d_silu", "shortconv", &["-DSHORTCONV"]),
+    ("conv1d_silu_par", "shortconv_par", &["-DSHORTCONV"]),
+    ("conv1d_shift", "shortconv_shift", &["-DSHORTCONV"]),
+    // LFM3 attention output gate (Op::HeadGate): one sigmoid per (row, head).
+    ("head_gate", "head_gate", &[]),
+    ("copy_strided", "copy_strided", &[]),
+    ("mul_sigmoid", "mul_sigmoid", &[]),
+    ("add", "add", &[]),
+    ("add_bias", "add_bias", &[]),
+    ("mul_vec", "mul_vec", &[]),
+    // Prism's block Walsh-Hadamard transform (Op::Hadamard): `-DHAD_S` is the shared array of
+    // one workgroup; the narrow build serves blocks up to its width, several to a workgroup,
+    // and the wide one takes one block per workgroup (`-DHAD_ONE_BLOCK`).
+    ("hadamard", "hadamard_s128", &["-DHAD_S=128"]),
+    ("hadamard", "hadamard", &["-DHAD_S=4096", "-DHAD_ONE_BLOCK"]),
+    // EXL3 trellis kernels (plan 31 S7d): `-DTILES` tiles per dequant workgroup and `-DWARPS`
+    // 16-column strips per GEMV workgroup are the `exl3_dequant.tiles` and `exl3_mmv.warps`
+    // builds, one per value they admit.
+    ("exl3_dequant", "exl3_dequant_t2", &["-DTILES=2"]),
+    ("exl3_dequant", "exl3_dequant_t4", &["-DTILES=4"]),
+    ("exl3_dequant", "exl3_dequant_t8", &["-DTILES=8"]),
+    ("exl3_mmv", "exl3_mmv_w1", &["-DWARPS=1"]),
+    ("exl3_mmv", "exl3_mmv_w2", &["-DWARPS=2"]),
+    ("exl3_mmv", "exl3_mmv_w4", &["-DWARPS=4"]),
+    // Decode with the rotations folded in: `-DFWD_HAD` rotates the activation in the GEMV,
+    // and `exl3_reduce_had` reduces the split-K planes and rotates the output back.
+    ("exl3_mmv", "exl3_mmv_had_w1", &["-DWARPS=1", "-DFWD_HAD"]),
+    ("exl3_mmv", "exl3_mmv_had_w2", &["-DWARPS=2", "-DFWD_HAD"]),
+    ("exl3_mmv", "exl3_mmv_had_w4", &["-DWARPS=4", "-DFWD_HAD"]),
+    ("exl3_reduce_had", "exl3_reduce_had", &[]),
+    ("attn_temp", "attn_temp", &[]),
+    ("moe_shared_expert_add", "moe_shared_expert_add", &[]),
+    ("add_scaled", "add_scaled", &[]),
+    ("scale", "scale", &[]),
+    ("softcap", "softcap", &[]),
+    ("silu_mul", "silu_mul", &[]),
+    ("silu_mul", "gelu_mul", &["-DGELU"]),
+    ("silu_mul_fused", "silu_mul_fused", &[]),
+    ("silu_mul_fused", "gelu_mul_fused", &["-DGELU"]),
+    ("store_f16", "store_f16", &[]),
+    ("store_f16", "store_f16_dyn", &["-DUSE_PARAMS"]),
+    // Quantize a KV row into the Q8_0 cache. f32 source (V) + f16 source (un-fused roped K),
+    // each with a record-once (pos from params) variant.
+    ("store_q8", "store_q8", &[]),
+    ("store_q8", "store_q8_dyn", &["-DUSE_PARAMS"]),
+    ("store_q8", "store_q8_f16", &["-DSRC_F16"]),
+    // Expand a Q8_0 KV prefix → f16 scratch so the f16 flash/non-FA prefill kernels can run.
+    ("dequant_q8_f16", "dequant_q8_f16", &[]),
+    (
+        "store_q8",
+        "store_q8_f16_dyn",
+        &["-DSRC_F16", "-DUSE_PARAMS"],
+    ),
+    // Mainline low-bit KV quants (standard GGUF blocks): a quantize kernel per format (f32 V +
+    // f16 K sources) and a dequant→f16 prefix expander per format (reuses native_decode `dq()`).
+    // Static only — a quantized KV cache forces per-execute static decode (see decode_eligible).
+    ("quant_kv", "quant_kv_q4_0", &["-DFMT_Q4_0"]),
+    (
+        "quant_kv",
+        "quant_kv_q4_0_f16",
+        &["-DFMT_Q4_0", "-DSRC_F16"],
+    ),
+    ("quant_kv", "quant_kv_q4_1", &["-DFMT_Q4_1"]),
+    (
+        "quant_kv",
+        "quant_kv_q4_1_f16",
+        &["-DFMT_Q4_1", "-DSRC_F16"],
+    ),
+    ("quant_kv", "quant_kv_q5_0", &["-DFMT_Q5_0"]),
+    (
+        "quant_kv",
+        "quant_kv_q5_0_f16",
+        &["-DFMT_Q5_0", "-DSRC_F16"],
+    ),
+    ("quant_kv", "quant_kv_q5_1", &["-DFMT_Q5_1"]),
+    (
+        "quant_kv",
+        "quant_kv_q5_1_f16",
+        &["-DFMT_Q5_1", "-DSRC_F16"],
+    ),
+    ("quant_kv", "quant_kv_iq4_nl", &["-DFMT_IQ4NL"]),
+    (
+        "quant_kv",
+        "quant_kv_iq4_nl_f16",
+        &["-DFMT_IQ4NL", "-DSRC_F16"],
+    ),
+    ("dequant_kv_f16", "dequant_kv_q4_0", &["-DFMT_Q4_0"]),
+    ("dequant_kv_f16", "dequant_kv_q4_1", &["-DFMT_Q4_1"]),
+    ("dequant_kv_f16", "dequant_kv_q5_0", &["-DFMT_Q5_0"]),
+    ("dequant_kv_f16", "dequant_kv_q5_1", &["-DFMT_Q5_1"]),
+    ("dequant_kv_f16", "dequant_kv_iq4_nl", &["-DFMT_IQ4NL"]),
+    // Dense KV caches (f32/bf16): a cast-store per (dst, src) + the bf16→f16 read (native_decode
+    // FMT_BF16). f32→f16 read reuses store_f16. K = f16 source, V = f32 source.
+    ("store_kv_dense", "store_kv_f32", &["-DDST_F32"]),
+    (
+        "store_kv_dense",
+        "store_kv_f32_from_f16",
+        &["-DDST_F32", "-DSRC_F16"],
+    ),
+    ("store_kv_dense", "store_kv_bf16", &["-DDST_BF16"]),
+    (
+        "store_kv_dense",
+        "store_kv_bf16_from_f16",
+        &["-DDST_BF16", "-DSRC_F16"],
+    ),
+    ("dequant_kv_f16", "dequant_kv_bf16", &["-DFMT_BF16"]),
+    // TurboQuant KV (WHT-rotated): quantize (f32 V + f16 K) + dequant→f16, per width.
+    ("quant_turbo", "quant_turbo_t2", &["-DTURBO2"]),
+    (
+        "quant_turbo",
+        "quant_turbo_t2_f16",
+        &["-DTURBO2", "-DSRC_F16"],
+    ),
+    ("quant_turbo", "quant_turbo_t3", &["-DTURBO3"]),
+    (
+        "quant_turbo",
+        "quant_turbo_t3_f16",
+        &["-DTURBO3", "-DSRC_F16"],
+    ),
+    ("quant_turbo", "quant_turbo_t4", &["-DTURBO4"]),
+    (
+        "quant_turbo",
+        "quant_turbo_t4_f16",
+        &["-DTURBO4", "-DSRC_F16"],
+    ),
+    ("dequant_turbo_f16", "dequant_turbo_t2", &["-DTURBO2"]),
+    ("dequant_turbo_f16", "dequant_turbo_t3", &["-DTURBO3"]),
+    ("dequant_turbo_f16", "dequant_turbo_t4", &["-DTURBO4"]),
+];
+
+pub(super) const PROBES: &[Entry] = &[
+    ("splitk_reduce", "splitk_reduce", &[]),
+    ("bw_scan", "bw_scan", &[]),
+    ("bw_check", "bw_check", &[]),
+    // The last-level cache sweep's read (`llc.rs`), run when the figure is first read.
+    ("bw_check", "bw_sweep", &["-DSWEEP"]),
+    // Known-answer probe for the int8 coopmat accumulator fragment layout the i8cm GEMMs read
+    // their `csub[i]` elements with — dispatched at init when such a tier could run; the
+    // readback picks the GEMM build, and the tier is REFUSED when it is a layout no build
+    // reads (see caps.rs `check_i8_coopmat_layout`).
+    ("coopmat_i8_layout", "coopmat_i8_layout", &[]),
+    // Known-answer probe for the wave64 path's one-subgroup-per-small-workgroup assumption —
+    // dispatched at init on a device that takes that path, which is REFUSED when it fails
+    // (see caps.rs `check_wave64_layout`).
+    ("wave64_probe", "wave64_probe", &[]),
+];

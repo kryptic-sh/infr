@@ -25,7 +25,8 @@
 // guarantee, and the guard is cheap.)
 //
 // BUILD-TIME AXES (slice 3b) — the win came from DELETING arms, so coverage is widened with a FAMILY
-// of specialized builds rather than by re-growing one kernel. `build.rs` names the combinations:
+// of specialized builds rather than by re-growing one kernel. `build/shaders/attn.rs` names the
+// combinations:
 //   * `-DDHD4=<hd/4>`   32 (hd=128, default) · 64 (hd=256) · 128 (hd=512). Picks the QK software
 //                       pipeline and the P·V dim mapping, all with literal strides.
 //   * `-DSWA`           sliding-window: the query attends only `[lo, qpos1)` with

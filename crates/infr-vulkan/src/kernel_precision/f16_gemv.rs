@@ -382,8 +382,8 @@ fn f16_gemv_matches_its_emulation() {
     run_direct_family("f16_gemv", cases());
 }
 
-/// The cases judge every F16 build `build.rs` compiles, each stem is the one the recorder's loader
-/// returns for the case's `gemv.f16_rows` pin, and each is in a row of this family.
+/// The cases judge every F16 build the build script compiles, each stem is the one the recorder's
+/// loader returns for the case's `gemv.f16_rows` pin, and each is in a row of this family.
 #[test]
 fn every_f16_gemv_build_has_a_case_and_a_row() {
     use crate::precision_table::{row_of, BUILT_STEMS, TABLE};

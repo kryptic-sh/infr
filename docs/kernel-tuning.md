@@ -2458,7 +2458,7 @@ constant, which the first of those slices adds to `params.glsl`, `spec.rs` and
    `local_size`; use `P_SG` for lane strides and `P_ROWS` where the rows were a
    `-D`. A width-dependent clustered operation cannot be a specialization
    constant and stays a `-D` build.
-2. In `build.rs`, build it once per source, format and structural define.
+2. In `build/shaders/`, build it once per source, format and structural define.
    `params.glsl` sources are compiled for SPIR-V 1.5 by themselves. Drop the
    source from `SG16_SOURCES`, and remove the `_sg16` selectors and the per-rows
    selectors that picked its old builds.

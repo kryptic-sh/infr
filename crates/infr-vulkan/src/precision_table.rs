@@ -6,17 +6,17 @@
 //! [`is_f32_router_kernel`] for the plan 23 S5i router exemption, and the tests hold the dispatch
 //! declarations against the table.
 //!
-//! A [`Row`] is a family of build output stems (the names `build.rs` writes as `<stem>.spv`, which
-//! are also what [`crate::VulkanBackend::built_kernel_names`] and a dispatch tag's kernel name
-//! carry), the compute unit those kernels multiply on, the [`Precision`] descriptors a dispatch of
-//! them may declare, the orders their stems sum in ([`Row::orders`]), and the narrow stores they
-//! make. Each row has exactly one of a harness case (the test that holds the kernel near its
-//! emulation) and a reason there is none yet. [`every_built_kernel_has_a_row`] keeps the table
-//! complete: a kernel added to `build.rs` fails it until it has a row.
+//! A [`Row`] is a family of build output stems (the names the build script writes as `<stem>.spv`,
+//! which are also what [`crate::VulkanBackend::built_kernel_names`] and a dispatch tag's kernel
+//! name carry), the compute unit those kernels multiply on, the [`Precision`] descriptors a
+//! dispatch of them may declare, the orders their stems sum in ([`Row::orders`]), and the narrow
+//! stores they make. Each row has exactly one of a harness case (the test that holds the kernel
+//! near its emulation) and a reason there is none yet. [`every_built_kernel_has_a_row`] keeps the
+//! table complete: a kernel added to the build list fails it until it has a row.
 //!
-//! The stems come from `build.rs`'s own list (`BUILT_STEMS`), not from a scan of `OUT_DIR`, which
-//! it never clears. Every matcher of every row must match a built stem, so a removed kernel shows
-//! even inside a row that still covers others.
+//! The stems come from the build script's own list (`BUILT_STEMS`), not from a scan of `OUT_DIR`,
+//! which it never clears. Every matcher of every row must match a built stem, so a removed kernel
+//! shows even inside a row that still covers others.
 //!
 //! A broad [`Stem::Prefix`] (`add`, `mla`, `native_q4k`) absorbs any new kernel that shares it, so
 //! the new kernel inherits that row's unit and descriptors without anyone looking at it. Nothing
@@ -1853,9 +1853,9 @@ pub(crate) static TABLE: &[Row] = &[
     },
 ];
 
-// Every output stem `build.rs` was asked to write, from its `builds` list (the file it generates
-// beside `shader_fingerprint.rs`), so a stale `.spv` left in `OUT_DIR` by a removed kernel
-// cannot stand in for one.
+// Every output stem the build script was asked to write, from its `builds` list (the file it
+// generates beside `shader_fingerprint.rs`), so a stale `.spv` left in `OUT_DIR` by a removed
+// kernel cannot stand in for one.
 #[cfg(test)]
 include!(concat!(env!("OUT_DIR"), "/built_stems.rs"));
 // `BUILT_ARGS`, from the same file, lists each stem with the `glslc` arguments it is built with.
@@ -2304,7 +2304,7 @@ mod tests {
     }
 
     /// Every built kernel is covered by exactly one row, every row covers a built kernel, and
-    /// every row has a case or a reason, never both or neither. A kernel added to `build.rs`
+    /// every row has a case or a reason, never both or neither. A kernel added to the build list
     /// fails here until it has a row saying what it computes in.
     #[test]
     fn every_built_kernel_has_a_row() {

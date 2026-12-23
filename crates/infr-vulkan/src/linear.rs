@@ -4,7 +4,7 @@
 //! allocation lands in that arena, and the actual dispatch (streamed, arena-addressed reads) lives
 //! on [`crate::Recorder`], not here.
 //!
-//! Build-compiled GLSL → SPIR-V (see build.rs / shaders/).
+//! Build-compiled GLSL → SPIR-V (see build/ and shaders/).
 
 use infr_core::{
     backend::{Buffer, BufferUsage},

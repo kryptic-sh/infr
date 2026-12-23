@@ -43,6 +43,7 @@
 #include "attn_flash_vtile.glsl"
 #include "attn_flash_rescale.glsl"
 #include "attn_flash_softmax.glsl"
+#include "attn_flash_cluster_row.glsl"
 
 // workgroup = WARPS_M*WARPS_N subgroups of 32 lanes = (BM/16)*2*32 = BM*4 threads.
 layout(local_size_x = (BM_TILE * 4), local_size_y = 1, local_size_z = 1) in;
@@ -224,16 +225,6 @@ void main() {
             uint qpos = pc.pos_offset + qr0 + r;
             float oldm = mrow[r];
             float oldl = lrow[r];
-#define FLASH_S_LOAD(j, jj) Ss[r * BN + (j)]
-#define FLASH_S_STORE(j, jj, s) Ss[r * BN + (j)] = (s)
-#define FLASH_S_RELOAD(j, jj) Ss[r * BN + (j)]
-#define FLASH_P_STORE(j, jj, p) Ps[r * BN + (j)] = float16_t(p)
-#define FLASH_ROW_UPDATE(l, m, c) \
-    if (cg == 0u) {                \
-        lrow[r] = (l);             \
-        mrow[r] = (m);             \
-        corr[r] = (c);             \
-    }
             FLASH_SOFTMAX_ROW(4u, 16u, cg, kv0, qpos, pc.kv_len, scale, oldm, oldl)
         }
         barrier();

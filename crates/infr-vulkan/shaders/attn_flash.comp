@@ -20,6 +20,7 @@
 #include "attn_flash_vtile.glsl"
 #include "attn_flash_rescale.glsl"
 #include "attn_flash_softmax.glsl"
+#include "attn_flash_thread_row.glsl"
 
 layout(local_size_x = (BM_TILE * 2), local_size_y = 1, local_size_z = 1) in;
 
@@ -91,27 +92,7 @@ void main() {
         barrier();
 
         // Online softmax for this block (one thread per row).
-        if (li < BM) {
-            uint r = li;
-            uint qpos = pc.pos_offset + qr0 + r;
-            float rmax = mrow[r];
-            for (uint j = 0u; j < BN; j++) {
-                uint kpos = kv0 + j;
-                float s = FLASH_SCORE(Ss[r * BN + j], kpos, qpos, pc.kv_len, scale);
-                Ss[r * BN + j] = s;
-                rmax = max(rmax, s);
-            }
-            float cf = FLASH_CORR(mrow[r], rmax);
-            float rsum = 0.0;
-            for (uint j = 0u; j < BN; j++) {
-                float p = FLASH_P(Ss[r * BN + j], rmax);
-                Ps[r * BN + j] = float16_t(p);
-                rsum += p;
-            }
-            lrow[r] = FLASH_SUM(lrow[r], cf, rsum);
-            mrow[r] = rmax;
-            corr[r] = cf;
-        }
+        FLASH_THREAD_ROW_SOFTMAX
         barrier();
 
         FLASH_RESCALE_O(hd)

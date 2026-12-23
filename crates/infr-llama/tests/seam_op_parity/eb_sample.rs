@@ -1,0 +1,214 @@
+//! `Op::EbSample`, the entropy-bound sample DiffusionGemma's denoise loop takes of its canvas
+//! logits: the CPU reference and Vulkan against the op's definition computed in f64.
+
+use super::*;
+
+/// One `[rows, n]` case: every row's logits, its uniform draw and the shared temperature divisor.
+struct Case {
+    name: &'static str,
+    n: usize,
+    logits: Vec<f32>,
+    u: Vec<f32>,
+    temp_inv: f32,
+}
+
+/// The index each row samples, stated by the case itself beside the reference's.
+type Sampled = Vec<u32>;
+
+/// A row of small noise with `hot` positions set, the shape of a model's logits.
+fn peaked(n: usize, salt: usize, hot: &[(usize, f32)]) -> Vec<f32> {
+    let mut row = gen(n, salt);
+    for &(i, v) in hot {
+        row[i] = v;
+    }
+    row
+}
+
+fn cases() -> Vec<(Case, Sampled)> {
+    let mut v = Vec::new();
+
+    v.push((
+        Case {
+            name: "one row",
+            n: 4,
+            logits: vec![0.0, 3.0, 1.0, 2.0],
+            u: vec![0.5],
+            temp_inv: 1.0,
+        },
+        vec![1],
+    ));
+
+    let n = 1000;
+    let hot = [(17usize, 20.0f32), (511, 20.5), (900, 19.5)];
+    v.push((
+        Case {
+            name: "several rows",
+            n,
+            logits: (0..3).flat_map(|r| peaked(n, r, &hot)).collect(),
+            u: vec![0.1, 0.5, 0.9],
+            temp_inv: 0.7,
+        },
+        vec![17, 511, 900],
+    ));
+
+    // Two equal maxima: the argmax is the lower index, and the draw walks them in index order.
+    let tied = [(40usize, 20.0f32), (300, 20.0)];
+    v.push((
+        Case {
+            name: "ties",
+            n: 513,
+            logits: (0..2).flat_map(|r| peaked(513, r, &tied)).collect(),
+            u: vec![0.25, 0.75],
+            temp_inv: 1.3,
+        },
+        vec![40, 300],
+    ));
+
+    // A flat row: `e = 1` everywhere, so the draw `(k + 0.5) / n` lands on `k`. The GPU's last
+    // pass gives each of 256 threads a chunk of `ceil(n / 256)` logits; the rows take the last
+    // logit of one chunk, the first of the next, and both ends of the row, with `n` a multiple
+    // of the chunk and not.
+    for n in [1024usize, 1001] {
+        let chunk = n.div_ceil(256);
+        let picks = [0, chunk - 1, chunk, 100 * chunk - 1, 100 * chunk, n - 1];
+        v.push((
+            Case {
+                name: "flat rows at chunk boundaries",
+                n,
+                logits: vec![0.25; picks.len() * n],
+                u: picks.iter().map(|&k| (k as f32 + 0.5) / n as f32).collect(),
+                temp_inv: 2.0,
+            },
+            picks.iter().map(|&k| k as u32).collect(),
+        ));
+    }
+
+    // One logit far above the rest: every other exponential underflows to zero.
+    let n = 777;
+    v.push((
+        Case {
+            name: "an extreme value",
+            n,
+            logits: (0..2)
+                .flat_map(|r| peaked(n, r, &[(n - 1 - r, 1000.0)]))
+                .collect(),
+            u: vec![0.5, 0.999],
+            temp_inv: 1.0,
+        },
+        vec![776, 775],
+    ));
+    v
+}
+
+/// The op's definition in f64: `(argmax, entropy, sampled)` of one row.
+fn definition(row: &[f32], temp_inv: f32, u: f32) -> (u32, f64, u32) {
+    let z: Vec<f64> = row
+        .iter()
+        .map(|&x| f64::from(x) * f64::from(temp_inv))
+        .collect();
+    let m = z.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let argmax = z.iter().position(|&z| z == m).expect("a maximum") as u32;
+    let e: Vec<f64> = z.iter().map(|&z| (z - m).exp()).collect();
+    let total: f64 = e.iter().sum();
+    let entropy = -e
+        .iter()
+        .map(|&e| e / total)
+        .filter(|&p| p > 0.0)
+        .map(|p| p * p.ln())
+        .sum::<f64>();
+    let target = f64::from(u) * total;
+    let mut cum = 0.0;
+    let sampled = e
+        .iter()
+        .position(|&e| {
+            cum += e;
+            cum >= target
+        })
+        .unwrap_or(row.len() - 1) as u32;
+    (argmax, entropy, sampled)
+}
+
+/// Run the case as one `Op::EbSample` graph on `be` and hold each row to the definition: ids
+/// exactly, entropy within 1e-4 or one part in a thousand.
+fn check(be: &dyn Backend, case: &Case, want_sampled: &[u32]) {
+    let (rows, n) = (case.u.len(), case.n);
+    assert_eq!(case.logits.len(), rows * n, "{}", case.name);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![rows, n], DType::F32));
+    let draws = g.input(f32d(rows + 1));
+    let [argmax, entropy, sampled] = [(); 3].map(|()| g.output(f32d(rows)));
+    g.push(Op::EbSample {
+        x,
+        draws,
+        dst_argmax: argmax,
+        dst_entropy: entropy,
+        dst_sampled: sampled,
+        rows: rows as u32,
+        n: n as u32,
+    });
+    let mut drawn = case.u.clone();
+    drawn.push(case.temp_inv);
+
+    let upload = |data: &[f32]| {
+        let buf = be
+            .alloc(data.len() * 4, BufferUsage::Activations)
+            .expect("alloc in");
+        be.upload(buf.as_ref(), bytemuck::cast_slice(data)).unwrap();
+        buf
+    };
+    let (xb, db) = (upload(&case.logits), upload(&drawn));
+    let outs = [argmax, entropy, sampled].map(|id| {
+        let buf = be
+            .alloc(rows * 4, BufferUsage::Readback)
+            .expect("alloc out");
+        (id, buf)
+    });
+    let mut b = Bindings::new();
+    b.bind(x, xb.as_ref());
+    b.bind(draws, db.as_ref());
+    for (id, buf) in &outs {
+        b.bind(*id, buf.as_ref());
+    }
+    let plan = be.compile(&g).expect("compile");
+    be.execute(plan.as_ref(), &b).expect("execute");
+    let [argmax, entropy, sampled] = outs.map(|(_, buf)| {
+        let mut words = vec![0u32; rows];
+        be.download(buf.as_ref(), bytemuck::cast_slice_mut(&mut words))
+            .unwrap();
+        words
+    });
+
+    for r in 0..rows {
+        let row = &case.logits[r * n..(r + 1) * n];
+        let (want_argmax, want_entropy, want) = definition(row, case.temp_inv, case.u[r]);
+        let what = format!("{} {}, n={n}, row {r}", be.name(), case.name);
+        assert_eq!(want, want_sampled[r], "{what}: the case is not as stated");
+        assert_eq!(argmax[r], want_argmax, "{what}: argmax");
+        assert_eq!(sampled[r], want, "{what}: sampled");
+        let got = f64::from(f32::from_bits(entropy[r]));
+        let err = (got - want_entropy).abs();
+        assert!(
+            err < 1e-4 || err < 1e-3 * want_entropy.abs(),
+            "{what}: entropy {got}, want {want_entropy}"
+        );
+    }
+}
+
+#[test]
+fn eb_sample_matches_its_definition_on_the_cpu() {
+    let cpu = infr_cpu::CpuBackend::new();
+    for (case, sampled) in &cases() {
+        check(&cpu, case, sampled);
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn eb_sample_parity() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    for (case, sampled) in &cases() {
+        check(&vk, case, sampled);
+    }
+}

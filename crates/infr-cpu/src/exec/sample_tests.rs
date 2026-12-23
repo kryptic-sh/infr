@@ -1,4 +1,7 @@
 use super::*;
+use infr_core::backend::{Backend, Bindings, BufferUsage};
+use infr_core::graph::Graph;
+use infr_core::tensor::{DType, TensorDesc};
 
 // #1: `sample_token` must not panic when top_k == 0 (the "disable top-k" sentinel) and must
 // return a valid in-range token. Regression for the `select_nth_unstable_by(k - 1)` underflow.
@@ -74,4 +77,114 @@ fn sample_top_k_truncates() {
     let tok = sample_token(&logits, 0.0, 2, 1.0, 1.0);
     // Only indices {1,3} survive top_k=2; u≈0 picks the larger (index 1).
     assert_eq!(tok, 1);
+}
+
+/// DiffusionGemma's host reduction of one canvas row as `denoise_block` wrote it before
+/// `Op::EbSample` existed, kept word for word (less its per-thread scratch) as the reference.
+fn old_eb_reduce(row: &[f32], temp_inv: f32, u: f32) -> (u32, f32, u32) {
+    let vocab = row.len();
+    let mut escratch = vec![0f32; vocab];
+    let mut m = f32::NEG_INFINITY;
+    let mut amax = 0u32;
+    for (v, &raw) in row.iter().enumerate() {
+        let z = raw * temp_inv;
+        if z > m {
+            m = z;
+            amax = v as u32;
+        }
+    }
+    for (v, &raw) in row.iter().enumerate() {
+        escratch[v] = raw * temp_inv - m;
+    }
+    infr_core::math::exp_slice(&mut escratch);
+    let mut z_sum = 0f32;
+    for &e in escratch.iter() {
+        z_sum += e;
+    }
+    let target = u * z_sum;
+    let mut cum = 0f32;
+    let mut h = 0f32;
+    let mut sampled = (vocab - 1) as u32;
+    let mut picked = false;
+    for (v, &e) in escratch.iter().enumerate() {
+        let p = e / z_sum;
+        if p > 0.0 {
+            h -= p * infr_core::math::ln(p);
+        }
+        cum += e;
+        if !picked && cum >= target {
+            sampled = v as u32;
+            picked = true;
+        }
+    }
+    (amax, h, sampled)
+}
+
+/// `Op::EbSample` gives, bit for bit, what DiffusionGemma's old host reduction gave each row:
+/// random rows, a flat one, a tied one and one with an extreme value, over more rows than one.
+#[test]
+fn eb_sample_matches_the_old_host_reduction_bit_for_bit() {
+    let (rows, n) = (7usize, 2049usize);
+    let mut rng = rngr::XorShift64::new(rngr::GOLDEN_GAMMA);
+    let mut logits: Vec<f32> = (0..rows * n).map(|_| rng.next_f32() * 16.0 - 8.0).collect();
+    logits[n..2 * n].fill(0.25);
+    logits[2 * n + 7] = 30.0;
+    logits[2 * n + 1500] = 30.0;
+    logits[3 * n + 2048] = 1000.0;
+    let temp_inv = 1.7f32;
+    let mut draws: Vec<f32> = (0..rows).map(|_| rng.next_f32()).collect();
+    draws.push(temp_inv);
+
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![rows, n], DType::F32));
+    let d = g.input(TensorDesc::new(vec![rows + 1], DType::F32));
+    let [argmax, entropy, sampled] =
+        [(); 3].map(|()| g.output(TensorDesc::new(vec![rows], DType::F32)));
+    g.push(Op::EbSample {
+        x,
+        draws: d,
+        dst_argmax: argmax,
+        dst_entropy: entropy,
+        dst_sampled: sampled,
+        rows: rows as u32,
+        n: n as u32,
+    });
+
+    let be = CpuBackend::new();
+    let buf = |bytes: &[u8]| {
+        let b = be.alloc(bytes.len(), BufferUsage::Activations).unwrap();
+        be.upload(b.as_ref(), bytes).unwrap();
+        b
+    };
+    let xb = buf(bytemuck::cast_slice(&logits));
+    let db = buf(bytemuck::cast_slice(&draws));
+    let outs = [argmax, entropy, sampled].map(|id| (id, buf(&vec![0u8; rows * 4])));
+    let mut binds = Bindings::new();
+    binds.bind(x, xb.as_ref());
+    binds.bind(d, db.as_ref());
+    for (id, b) in &outs {
+        binds.bind(*id, b.as_ref());
+    }
+    let plan = be.compile(&g).unwrap();
+    be.execute(plan.as_ref(), &binds).unwrap();
+    let [argmax, entropy, sampled] = outs.map(|(_, b)| {
+        let mut bytes = vec![0u8; rows * 4];
+        be.download(b.as_ref(), &mut bytes).unwrap();
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| u32::from_le_bytes(c))
+            .collect::<Vec<_>>()
+    });
+
+    for r in 0..rows {
+        let row = &logits[r * n..(r + 1) * n];
+        let (amax, h, pick) = old_eb_reduce(row, temp_inv, draws[r]);
+        assert_eq!(
+            (argmax[r], entropy[r], sampled[r]),
+            (amax, h.to_bits(), pick),
+            "row {r}"
+        );
+    }
 }

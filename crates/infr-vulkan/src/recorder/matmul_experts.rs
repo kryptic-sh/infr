@@ -21,10 +21,10 @@ impl<'a> Recorder<'a> {
     /// the same expert twice, so `counts[e] <= tokens` always (one assignment per token, at most),
     /// an `n_used`×-tighter bound than `n_pairs`. Passing `n_pairs` here is still CORRECT (a valid
     /// superset of row tiles, just with more early-exiting empty ones) but launches `n_used`× the
-    /// necessary workgroups — caught during the diffusion-gemma perf campaign (slice 5): DG's
+    /// necessary workgroups — caught during the diffusion-gemma perf campaign: DG's
     /// caller was passing `n_pairs` (n_used=8 → 8× the row-tile grid) alongside qwen3moe's caller,
-    /// which had the same bug. Fixed at both call sites in `adapter/lower/moe.rs`'s `Op::MoeFfn`
-    /// lowering.
+    /// which had the same bug. Fixed at both call sites, now in `run_bucketed_experts`
+    /// (`adapter/lower/moe/batched.rs`).
     ///
     /// `n_used`: NOT read by the shader — used HERE only to pick the row TILE size (BM). The
     /// default kernel tiles M in BM=64 chunks; at small rows-per-expert (Qwen3.6-MoE's 256-expert

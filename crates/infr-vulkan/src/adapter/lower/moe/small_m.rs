@@ -193,7 +193,7 @@ pub(super) fn small_m_ffn(
         hash,
     )?;
     // EP: rewrite the global top-k ids into this rank's local shard indices (out-of-band →
-    // id 0, weight 0). The id-indexed GEMVs below then read the local bank; the weighted
+    // id 0, weight 0). The id-indexed expert GEMVs then read the local bank; the weighted
     // `moe_accumulate` drops the zero-weight (out-of-band) slots. No-op off EP.
     if ep_band.is_some() {
         rec.moe_ep_band_remap(

@@ -1490,7 +1490,7 @@ fn moe_decode_float_switch() {
 
 /// Batched split-gate MoeFfn with NON-Q4_K gate/up — the shape this test targets is exactly
 /// what the batched path rejected before the `matmul_mmq_experts` dtype widening (`mmq_ok` in
-/// adapter/lower/moe.rs): gate=Q5_K (min-carrying → binds `sact`, same kernel family as Q4_K),
+/// `batched_ffn`): gate=Q5_K (min-carrying → binds `sact`, same kernel family as Q4_K),
 /// up=Q8_0 (symmetric → NO `sact`), down=Q4_K. Deliberately gives gate and up DIFFERENT
 /// dtypes with DIFFERENT `sact` requirements (unlike `moe_ffn_batched_split_q5k_down_matches_host`,
 /// where gate/up share one dtype) — this is the case that would silently corrupt output (or

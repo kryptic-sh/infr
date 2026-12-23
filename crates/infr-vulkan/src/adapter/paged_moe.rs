@@ -122,8 +122,8 @@ pub(super) fn execute_paged_moe<'a>(
         *n_ff_exp as usize,
     );
     // Fused gate_up: the expert slice (and thus the GEMV/GEMM output width) is [ne, 2*nff] —
-    // mirrors the resident arms' `gu_width` (`stride` is unused by the paged kernels themselves,
-    // the LUT bakes the base; it still shapes the pooled scratch below).
+    // mirrors the resident arms' `gu_width`, which sizes the arm functions' pooled scratch
+    // (`stride` is unused by the paged kernels themselves, the LUT bakes the base).
     let gu_width = if *fused_gate_up { 2 * nff } else { nff };
     let (gdt, udt, ddt) = (
         graph.desc(*gate_exps).dtype,
@@ -145,8 +145,8 @@ pub(super) fn execute_paged_moe<'a>(
     let has_bias = exp_probs_b.is_some();
     // Hash routing through the PAGER is unreached: the pager serves an expert bank too big for
     // VRAM (Llama-4-Scout), and DeepSeek V4's hash layers are not that model. Rather than carry a
-    // second untested hash path here, bind the dummy and refuse — the resident arms above are
-    // where hash routing is implemented and tested.
+    // second untested hash path here, bind the dummy and refuse — the resident arms (`lower::moe`)
+    // are where hash routing is implemented and tested.
     let hash_buf: &dyn Buffer = be_.unused_binding()?;
     if expert_ids.is_some() {
         return Err(be(
@@ -162,9 +162,9 @@ pub(super) fn execute_paged_moe<'a>(
 
     // ── Router GEMV + top-k, recorded into the AMBIENT segment (no dedicated submit). `ids` is
     // `Staging` (ReBAR device-local host-visible): the layer's bucket and expert-GEMV kernels
-    // read it on the GPU, and the ONE remaining host readback — the small-m split path below —
-    // is then a mapped memcpy after `sync_stream`, no one-shot copy submit and no fresh readback
-    // allocation per layer.
+    // read it on the GPU, and the ONE remaining host readback — the split path of
+    // `stage_paged_experts` — is then a mapped memcpy after `sync_stream`, no one-shot copy
+    // submit and no fresh readback allocation per layer.
     let logits = pooled(pool, be_, "moe_paged_logits", rows * n_expert * 4)?;
     let ids_key = pooled_usage(
         pool,
@@ -240,16 +240,16 @@ pub(super) fn execute_paged_moe<'a>(
     // bucket count/scan/scatter → dp4a mmq expert-GEMM pipeline as the resident batched arm
     // (`lower::moe::batched`), with the GEMMs reading the pager arena through the frozen
     // tape window (`matmul_mmq_experts_paged`) instead of a resident bank — recorded INLINE
-    // into the ambient segment. Every ROUTED expert is resident-at-execution (the staging above
-    // covers all `n_expert` on the touch-all path, or exactly the readback's routed set — up to
-    // `n_expert` distinct simultaneously, which the pager budget floor in `seam::moe_fit`
-    // guarantees fits); buckets with count 0 never read the window. Gated on the exact dtype set that has
-    // `_xpg` kernel builds (`infr_core::tensor::MOE_MMQ_PAGED_DTYPES` — the FULL
-    // `MOE_MMQ_DTYPES` set, mirror checked by `moe_mmq_drift_test`) + activation + dp4a
+    // into the ambient segment. Every ROUTED expert is resident-at-execution:
+    // `stage_paged_experts` covers all `n_expert` on the touch-all path, or exactly the readback's
+    // routed set — up to `n_expert` distinct simultaneously, which the pager budget floor in
+    // `seam::moe_fit` guarantees fits; buckets with count 0 never read the window. Gated on the
+    // exact dtype set that has `_xpg` kernel builds (`infr_core::tensor::MOE_MMQ_PAGED_DTYPES` —
+    // the FULL `MOE_MMQ_DTYPES` set, mirror checked by `moe_mmq_drift_test`) + activation + dp4a
     // support, with `moe.int8_experts` on, at widths the GEMMs' column tile divides
     // (`infr_core::tensor::moe_expert_gemm_widths_ok`); anything else stays on the id-GEMV arm
-    // below, which is shape-general (the seam caps such a model's prefill chunk, as for the
-    // resident arm).
+    // (`paged_small_m_ffn`), which is shape-general (the seam caps such a model's prefill chunk,
+    // as for the resident arm).
     {
         let paged_mmq_ok = infr_core::tensor::moe_paged_mmq_ok;
         let act_ok = if *fused_gate_up {
@@ -276,7 +276,7 @@ pub(super) fn execute_paged_moe<'a>(
     // through the rest of this MoeFfn's math — activation, down-projection, weighted accumulate —
     // exactly mirroring the non-paged small-m arm (including its fused-gate_up shape: one
     // double-width GEMV into a gate|up buffer, split by the fused activation kernel). Recorded
-    // inline into the ambient segment like the batched arm above.
+    // inline into the ambient segment like `paged_batched_ffn`.
     paged_small_m_ffn(&cx, &at, pool, rc)
 }
 
@@ -355,8 +355,8 @@ fn stage_paged_experts<'a>(
         buffer_identity(down_buf),
     );
 
-    // ── Residency: pick the staging strategy (`execute_paged_moe`'s doc), ending with every expert
-    // resident-at-execution and a frozen per-role LUT window in the session tape.
+    // ── Residency: pick the staging strategy (`execute_paged_moe`'s doc), ending with every
+    // NEEDED expert resident-at-execution and a frozen per-role LUT window in the session tape.
     let touch_all = rows * n_used >= 3 * n_expert;
     // Layer-LOCAL ids to stage; empty = residency already guaranteed (all-resident inline path).
     let mut stage_ids: Vec<u32> = Vec::new();
@@ -439,13 +439,13 @@ fn stage_paged_experts<'a>(
         // The reads run off this thread, and a later readback layer admits them — in this
         // forward or a later one.
         let mut guard = be_.moe_pager().lock().unwrap();
-        let sess = guard.as_mut().expect("checked above");
+        let sess = guard.as_mut().expect("paged execution requires a session");
         sess.request_fills(be_, roles)?;
     }
     // RAW: order every ring→arena copy this op just staged (gate/up/down, TRANSFER writes
-    // invisible to the buffer hazard tracker) before the first dispatch below that reads the
-    // arena by pointer — covers both the batched `matmul_mmq_experts_paged` arm and the small-m
-    // `linear_native_id_multi_paged` arm, whichever this op takes.
+    // invisible to the buffer hazard tracker) before the first dispatch of an arm function that
+    // reads the arena by pointer — covers both the batched `matmul_mmq_experts_paged` arm and the
+    // small-m `linear_native_id_multi_paged` arm, whichever this op takes.
     rec.as_ref()
         .expect("segment always Some between ops")
         .arena_stream_barrier();
@@ -460,7 +460,8 @@ fn stage_paged_experts<'a>(
 }
 
 /// The batched arm of [`execute_paged_moe`]: the expert ids bucketed on the GPU, then the int8
-/// expert GEMMs over the pager arena.
+/// expert GEMMs over the pager arena. `act` must be one the batched arm takes (SiLU, or GELU
+/// when fused): [`execute_paged_moe`] gates on it.
 fn paged_batched_ffn(
     cx: &PagedFfn<'_, '_>,
     at: &ExpertWindows,
@@ -562,7 +563,7 @@ fn paged_batched_ffn(
     );
     {
         let guard = be_.moe_pager().lock().unwrap();
-        let sess = guard.as_ref().expect("checked above");
+        let sess = guard.as_ref().expect("paged execution requires a session");
         // Same `MOE_MMQ_SACT_DTYPES` split as the resident arm (gate/up can each
         // independently be any `paged_mmq_ok` member).
         let gate_needs_sact = infr_core::tensor::moe_mmq_needs_sact(gdt);
@@ -649,7 +650,7 @@ fn paged_batched_ffn(
                 nff,
                 swiglu_clamp,
             ),
-            Activation::Sigmoid => unreachable!("act_ok gate above excludes Sigmoid"),
+            Activation::Sigmoid => unreachable!("`execute_paged_moe` sends no Sigmoid here"),
         },
     }
     rec.op_part(Part::ExpertsDown);
@@ -663,7 +664,7 @@ fn paged_batched_ffn(
     );
     {
         let guard = be_.moe_pager().lock().unwrap();
-        let sess = guard.as_ref().expect("checked above");
+        let sess = guard.as_ref().expect("paged execution requires a session");
         let down_needs_sact = infr_core::tensor::moe_mmq_needs_sact(ddt);
         rec.matmul_mmq_experts_paged(
             ddt,
@@ -751,7 +752,7 @@ fn paged_small_m_ffn(
     let xb = r(x)?;
     {
         let guard = be_.moe_pager().lock().unwrap();
-        let sess = guard.as_ref().expect("checked above");
+        let sess = guard.as_ref().expect("paged execution requires a session");
         rec.linear_native_id_multi_paged(
             gdt,
             sess.arena_addr(gate_id)?,
@@ -849,7 +850,7 @@ fn paged_small_m_ffn(
     }
     {
         let guard = be_.moe_pager().lock().unwrap();
-        let sess = guard.as_ref().expect("checked above");
+        let sess = guard.as_ref().expect("paged execution requires a session");
         rec.op_part(Part::ExpertsDown);
         rec.linear_native_id_multi_paged(
             ddt,

@@ -94,8 +94,8 @@ pub(super) fn batched_ffn(
     let wts = alu(n_pairs * 4)?;
     // Bucket arrays index the LOCAL expert shard under EP (ids are remapped to
     // `[0, n_expert_local)` right after top-k); `n_expert_local == n_expert` off EP.
-    // Device-zeroed by `rec.zero(counts,…)` below (bucket_count accumulates), so the
-    // non-blocking `alu` alloc is correct — the blocking zeroing alloc would add one
+    // Device-zeroed by `rec.zero(counts,…)` in `route_into_buckets` (bucket_count accumulates),
+    // so the non-blocking `alu` alloc is correct — the blocking zeroing alloc would add one
     // pointless host `queue_wait_idle` per MoE layer for a buffer re-zeroed on-GPU anyway.
     let counts = alu(n_expert_local * 4)?;
     let offsets = alu(n_expert_local * 4)?;

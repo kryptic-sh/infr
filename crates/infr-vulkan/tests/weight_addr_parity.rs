@@ -2675,8 +2675,8 @@ fn resident_bda_mmq_experts_route_dispatches() {
     let offsets: [u32; 4] = [0, 3, 5, 9];
     let real_rows: usize = counts.iter().map(|&c| c as usize).sum();
     // Generous padding past the last expert's segment for the EXPERT_GRID kernels' bounded
-    // overread (up to BM-1 rows past a segment end, discarded) — see `Op::MoeFfn`'s `npad` doc in
-    // adapter/lower/moe.rs for the production analogue.
+    // overread (up to BM-1 rows past a segment end, discarded) — see the `npad` comment in
+    // `batched_ffn` (adapter/lower/moe/batched.rs) for the production analogue.
     let row_pad = real_rows + 128;
 
     let counts_buf = be.alloc(n_expert * 4, BufferUsage::Activations).unwrap();

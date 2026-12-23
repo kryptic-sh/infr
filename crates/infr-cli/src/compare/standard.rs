@@ -712,8 +712,8 @@ mod tests {
     }
 
     /// The error `infr bench` exits with when no KV cache fits, in the format of
-    /// `crates/infr-llama/src/seam/model.rs` ("this model cannot be served on this device"): the
-    /// phrase is on the first line of a message that runs on for lines.
+    /// `crates/infr-llama/src/seam/model/ctx_fit.rs` ("this model cannot be served on this
+    /// device"): the phrase is on the first line of a message that runs on for lines.
     fn no_kv_fits_stderr() -> String {
         let lines = [
             "\u{1b}[2m2026-12-14T07:41:51Z\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m ctx clamp (measured): 16912 -> 2048 tokens",

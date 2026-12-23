@@ -17,9 +17,10 @@ use crate::{Config, GenStats};
 use anyhow::Result;
 use rayon::prelude::*;
 
-/// The DiffusionGemma session's shape (Phase 2, `seam/model.rs`): causal prefill of the committed
-/// prefix, then a canvas denoise forward. One decode loop below drives it; the trait exists so the
-/// loop's tests can drive a mock, and [`DiffusionGemmaSession`] is its one implementation.
+/// The DiffusionGemma session's shape (Phase 2, `seam/model/diffusion_gemma.rs`): causal prefill
+/// of the committed prefix, then a canvas denoise forward. One decode loop below drives it; the
+/// trait exists so the loop's tests can drive a mock, and [`DiffusionGemmaSession`] is its one
+/// implementation.
 ///
 /// Perf slice 3 (docs/models/diffusion-gemma.md): `sample_temp_inv`/`u` let a Vulkan session try the GPU
 /// entropy-bound sampler reducer for THIS step (see [`DenoiseOutcome`]) — `sample_temp_inv` is the

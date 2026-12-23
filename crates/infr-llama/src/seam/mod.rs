@@ -3,7 +3,8 @@
 //! assembles the layer graph, uploads weights, and steps the KV cache.
 //!
 //! Split into submodules (pure move, zero behavior change): `weights` holds the per-layer
-//! weight-handle structs and the persistent seam session state; `sc` holds the DiffusionGemma
+//! weight-handle structs and the uploaded weights; `session_state` a conversation slot's KV cache
+//! and IO buffers; `recurrent_ckpt` its recurrent-state snapshot; `sc` holds the DiffusionGemma
 //! self-conditioning pieces; `runner` holds the giant backend-generic `generate_dense_backend`
 //! and its `DecodeHandles`. `host_tier` prices the host DRAM tier; `placement` decides the prefill
 //! chunk and layer-major; `kv_size` sizes the KV cache and `kv_spill` spills it; `stream_fit` fits
@@ -37,9 +38,11 @@ pub mod model;
 mod moe_fit;
 mod moe_promote;
 mod placement;
+mod recurrent_ckpt;
 mod routing;
 mod runner;
 mod sc;
+mod session_state;
 mod stream_fit;
 mod verify;
 mod weights;

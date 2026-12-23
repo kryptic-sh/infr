@@ -265,7 +265,10 @@ pub trait ChatGenerator: Send + Sync {
     /// Run a turn [`prepare`](Self::prepare) readied, with the same request it was prepared from.
     /// A generator that implements `prepare` implements this too; the default ignores `prepared`
     /// and calls [`chat`](Self::chat).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "`chat`'s arguments plus what `prepare` made of them"
+    )]
     fn chat_prepared(
         &self,
         prepared: PreparedRequest,
@@ -325,7 +328,10 @@ impl std::fmt::Debug for PreparedRequest {
 
 /// One turn on `engine`: through [`ChatGenerator::chat_prepared`] when the request was prepared,
 /// else [`ChatGenerator::chat`].
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "it forwards `chat_prepared`'s arguments unchanged"
+)]
 fn generate(
     engine: &dyn ChatGenerator,
     prepared: Option<PreparedRequest>,

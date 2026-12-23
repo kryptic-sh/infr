@@ -50,7 +50,8 @@ pub(crate) fn moe_expert_budget(
 /// An MoE session's KV cache and activation reserve at a prefill chunk of `ubatch` rows, the two
 /// things [`moe_expert_budget`] charges beside the resident weights: the cache at the ring rows
 /// that chunk gives ([`moe_kv_estimate`]), and [`dense_act_reserve_at`] plus, when the user forced
-/// layer-major prefill, its whole-prompt residual stream, as [`dense_placement_fits`] prices them.
+/// layer-major prefill, its whole-prompt residual stream, as
+/// [`dense_placement_fits`](super::stream_fit::dense_placement_fits) prices them.
 pub(crate) fn moe_kv_and_act_at(
     cfg: &Config,
     ec: &EngineConfig,

@@ -5,8 +5,12 @@
 //! Split into submodules (pure move, zero behavior change): `weights` holds the per-layer
 //! weight-handle structs and the persistent seam session state; `sc` holds the DiffusionGemma
 //! self-conditioning pieces; `runner` holds the giant backend-generic `generate_dense_backend`
-//! and its `DecodeHandles`. This file keeps the thin per-backend entry wrappers, the `verify_*`
-//! family, and the small shared helpers every submodule reaches into.
+//! and its `DecodeHandles`. `host_tier` prices the host DRAM tier; `placement` decides the prefill
+//! chunk and layer-major; `kv_size` sizes the KV cache and `kv_spill` spills it; `stream_fit` fits
+//! a dense load; `moe_fit` budgets the expert banks and `moe_promote` promotes them; `verify` and
+//! `forced` hold the `verify_*` entries and the forced runs; `binders` holds the weight binders.
+//! This file keeps the thin per-backend entry wrappers and the small shared helpers every
+//! submodule reaches into.
 #![allow(clippy::too_many_arguments)]
 
 use crate::{dequant_block, Config, EngineConfig, GenStats, PerLayerEmbd};
@@ -761,7 +765,8 @@ mod bda_cap_tests;
 #[path = "seam_helper_tests/mod.rs"]
 mod seam_helper_tests;
 
-// The integration tests' restatement of the residency arithmetic above, held equal to it here.
+// The integration tests' restatement of the residency arithmetic in `stream_fit` and `placement`,
+// held equal to it here.
 #[cfg(test)]
 #[path = "../../tests/support/placement_room.rs"]
 mod placement_room;

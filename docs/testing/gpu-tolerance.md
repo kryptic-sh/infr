@@ -16,7 +16,8 @@ quantized weights decoded to f32 and dotted in f32, no int8 activations) runs a
 prompt greedily for `N_DECODE` tokens. The backend under test is then fed the
 very same token sequence, so the two never fork at a near tie, and both
 backends' full-vocabulary logits are captured at every position
-(`SeamModel::forced_logits`, `crates/infr-llama/src/seam/mod.rs` `forced_run`):
+(`SeamModel::forced_logits`, `crates/infr-llama/src/seam/forced.rs`
+`forced_run`):
 
 - **Prefill rows**: one ordinary chunked batched prefill of the prompt, at the
   engine's `device.ubatch` (the tests run the default and `SMALL_UBATCH`, so the
@@ -4566,9 +4567,10 @@ each worst value. Two things stand beside them:
   GPU measures 6.33e-2, the RX 7900 XTX at its defaults 4.29e-2 and the Intel
   GPU 8.55e-3. The bound, 0.16, is loose for those.
 - **Llama-3.2-1B's heads are 64 wide**, so `gpu-kv-turbo3v` runs on an f16 V
-  cache by design (`kv_turbo_align_ok` in `crates/infr-llama/src/seam/mod.rs`
-  wants whole 128-element groups) and measures exactly what `gpu` does on every
-  device. That configuration is no gated class.
+  cache by design (`kv_turbo_align_ok` in
+  `crates/infr-llama/src/seam/kv_size.rs` wants whole 128-element groups) and
+  measures exactly what `gpu` does on every device. That configuration is no
+  gated class.
 
 **Ternary-Bonsai-2-2B's rows were set 2026-12-06**, Float, Int8 and KvQ8, for
 the `Q2_0` file of Prism's `prism.hadamard` contract on `qwen35`
@@ -5453,7 +5455,8 @@ days or past the 16 GB cap.
 grep of the non-test `infr_vulkan::` uses in `crates/infr-llama/src` found
 these:
 
-Those in `seam/mod.rs` were traced by reading their callers, and the CPU
+Those in `seam/stream_fit.rs`, `seam/kv_spill.rs`, `seam/kv_size.rs` and
+`seam/binders/moe.rs` were traced by reading their callers, and the CPU
 reference does not reach them:
 
 - **`linear::dense_stream_supported`** (in `dense_stream_groups`): its two

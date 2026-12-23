@@ -274,7 +274,7 @@ pub(crate) const HOST_LAYER_MAJOR_MIN_ROWS: usize = 256;
 
 /// What a layer-major prefill may hold between layers for its whole segment of the prompt: the
 /// residual stream (DeepSeek V4's `hc_mult` streams wide) and the chunk's embedded input rows.
-/// Taken out of an automatic CPU arena too small for the weights ([`layer_major_carry_bytes`]);
+/// Taken out of an automatic CPU arena too small for the weights (`layer_major_carry_bytes`);
 /// `layer_major_segments_carry_one_gib_at_v4_flash_geometry` pins the rows it gives V4-Flash.
 pub(crate) const LAYER_MAJOR_CARRY_BYTES: u64 = 1 << 30;
 
@@ -627,9 +627,10 @@ pub(crate) struct PlacementPins {
     pub(super) host_tier_bytes: std::sync::atomic::AtomicU64,
     /// The system-RAM part of the KV cache placement checked beside that tier against its own
     /// reading of host memory (`0` when placement priced no spill), set with it. The re-clamp
-    /// does not check that part again on its later reading ([`refuse_unpriced_kv`]): the tier was
-    /// sized to leave exactly it, so a reading lower by a few MB would refuse a load placement
-    /// already admitted, after the weights were uploaded.
+    /// does not check that part again on its later reading
+    /// ([`refuse_unpriced_kv`](super::kv_spill::refuse_unpriced_kv)): the tier was sized to leave
+    /// exactly it, so a reading lower by a few MB would refuse a load placement already admitted,
+    /// after the weights were uploaded.
     pub(super) kv_spill_priced: std::sync::atomic::AtomicU64,
     /// The session's decode logits row is written to its host buffer directly
     /// (`logits.decode_row = direct`), so it holds no device bytes and the fit prices none

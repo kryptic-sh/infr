@@ -102,12 +102,6 @@ Then:
 
 ## Slices, in build order
 
-### M8 — `new_selected`
-
-`new_selected` in `infr-vulkan/src/init.rs`, cut along its feature-chain,
-extension-list and capability phases. A step that is not a move, so it lands on
-its own.
-
 ### M14 — `infr-cpu/src/kernels.rs`, only when it is next worked on
 
 Dot-product kernels by format, each module holding its format's one-row and
@@ -184,8 +178,8 @@ Not scheduled.
 
 ## Build order
 
-M8, M14, then M20 (after plan 39's S3). This plan is cleanup, behind the
-accuracy and speed work (owner, 2026-12-22).
+M14, then M20 (after plan 39's S3). This plan is cleanup, behind the accuracy
+and speed work (owner, 2026-12-22).
 
 Constraints:
 

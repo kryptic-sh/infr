@@ -145,11 +145,12 @@ a per-request OpenAI `temperature`/`top_p` still overrides them. See
 
 Per-request sampling fields: `temperature`, `top_p`, `top_k`, `min_p`, `seed`,
 `presence_penalty`, `frequency_penalty`, `repeat_penalty`, `repeat_last_n`,
-`logit_bias`, `stop` and `max_tokens` / `max_completion_tokens`. Penalties split
-by the API that defines each: `repeat_penalty` follows llama.cpp (seeded from
-the prompt and windowed to the last `repeat_last_n` tokens, default `64`, `0` to
-disable), while `presence_penalty` and `frequency_penalty` follow OpenAI
-(counting generated tokens only, unwindowed). Metal speculative decoding and
+`logit_bias`, `stop` and `max_tokens` / `max_completion_tokens`. Every integer
+field accepts a whole-number float (`5.0` is `5`). Penalties split by the API
+that defines each: `repeat_penalty` follows llama.cpp (seeded from the prompt
+and windowed to the last `repeat_last_n` tokens, default `64`, `0` to disable),
+while `presence_penalty` and `frequency_penalty` follow OpenAI (counting
+generated tokens only, unwindowed). Metal speculative decoding and
 DiffusionGemma apply none of `logit_bias`, `min_p`, `logprobs` and the
 penalties, so a request with one active answers `400` naming it. `n` above 1 is
 not supported and answers `400`. So does a conversation the model's chat

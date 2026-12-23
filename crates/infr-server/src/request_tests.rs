@@ -654,6 +654,39 @@ async fn minus_one_seed_and_max_tokens_mean_unset() {
     assert_eq!(resp.status(), StatusCode::OK);
 }
 
+/// A whole-number float is its integer in every integer field, as in `n` and `top_logprobs`:
+/// clients that hold numbers as floats send `5.0`. A fraction is still refused.
+#[test]
+fn a_whole_number_float_reads_as_its_integer() {
+    let p = GenParams::from_request(&req(
+        r#"{"model":"m","messages":[],"seed":5.0,"max_tokens":7.0,"top_k":4e1}"#,
+    ))
+    .unwrap();
+    assert_eq!(
+        (p.seed, p.max_tokens, p.top_k),
+        (Some(5), Some(7), Some(40))
+    );
+    let p = GenParams::from_request(&req(
+        r#"{"model":"m","messages":[],"max_completion_tokens":9.0,"seed":-1.0,"max_tokens":-1.0}"#,
+    ))
+    .unwrap();
+    assert_eq!((p.seed, p.max_tokens), (None, Some(9)));
+    for bad in [
+        r#""seed":1.5"#,
+        r#""seed":-2.0"#,
+        r#""seed":1e20"#,
+        r#""max_tokens":7.5"#,
+        r#""max_tokens":4294967296.0"#,
+        r#""max_completion_tokens":0.5"#,
+        r#""top_k":1.5"#,
+        r#""top_k":1e19"#,
+        r#""top_k":"4""#,
+    ] {
+        let raw = format!(r#"{{"model":"m","messages":[],{bad}}}"#);
+        assert!(serde_json::from_str::<ChatRequest>(&raw).is_err(), "{bad}");
+    }
+}
+
 // --- response_format ----------------------------------------------------
 
 fn format_of(raw: &str) -> Result<Option<ResponseFormat>, ParamError> {

@@ -38,7 +38,7 @@ pub struct ChatRequest {
     #[serde(default)]
     pub top_p: Option<f32>,
     /// Not in the OpenAI schema; llama.cpp/vLLM/Ollama all accept it and so do we.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "whole_or_absent")]
     pub top_k: Option<i64>,
     #[serde(default, deserialize_with = "minus_one_is_unset")]
     pub seed: Option<u64>,
@@ -260,7 +260,7 @@ where
     T: TryFrom<u64>,
 {
     use serde::de::Error;
-    match Option::<i128>::deserialize(d)? {
+    match integer(d)? {
         None | Some(-1) => Ok(None),
         Some(v) => u64::try_from(v)
             .ok()
@@ -268,6 +268,35 @@ where
             .map(Some)
             .ok_or_else(|| D::Error::custom(format!("{v} is out of range (use -1 for unset)"))),
     }
+}
+
+/// An optional integer field with no `-1` sentinel.
+pub fn whole_or_absent<'de, D>(d: D) -> Result<Option<i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error;
+    integer(d)?
+        .map(|v| i64::try_from(v).map_err(|_| D::Error::custom(format!("{v} is out of range"))))
+        .transpose()
+}
+
+/// An optional JSON integer. A float with no fraction (`5.0`) is that integer, as
+/// [`whole_number`] reads it.
+fn integer<'de, D>(d: D) -> Result<Option<i128>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error;
+    let Some(n) = Option::<serde_json::Number>::deserialize(d)? else {
+        return Ok(None);
+    };
+    n.as_u64()
+        .map(i128::from)
+        .or_else(|| n.as_i64().map(i128::from))
+        .or_else(|| n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i128))
+        .map(Some)
+        .ok_or_else(|| D::Error::custom(format!("{n} is not an integer")))
 }
 
 /// The validated, per-request generation config handed to [`ChatGenerator::chat`]. `None` fields

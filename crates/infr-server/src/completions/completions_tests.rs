@@ -781,3 +781,16 @@ async fn configured_api_keys_gate_the_completions_endpoint() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 }
+
+/// The legacy route reads its integer fields as the chat route does.
+#[test]
+fn whole_number_floats_read_as_integers_here_too() {
+    let r: CompletionRequest = serde_json::from_str(
+        r#"{"model":"m","prompt":"p","max_tokens":7.0,"seed":5.0,"top_k":40.0}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        (r.max_tokens, r.seed, r.top_k),
+        (Some(7), Some(5), Some(40))
+    );
+}

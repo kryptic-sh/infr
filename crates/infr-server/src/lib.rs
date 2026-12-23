@@ -84,7 +84,7 @@ use oai::{
 };
 use request::{
     minus_one_is_unset, tool_choice_str, validate_tool_choice, validate_tools, whole_number,
-    MAX_TOP_LOGPROBS,
+    whole_or_absent, MAX_TOP_LOGPROBS,
 };
 use runner::{prepare_bounded, run_streamed, run_unary, ReqCtx, RequestDeadline};
 use stats::{

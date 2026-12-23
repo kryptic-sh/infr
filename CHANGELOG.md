@@ -492,6 +492,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   4-byte words, or past a `u32`, an embedding row that is not a multiple of 32
   elements and of its dtype's block, and, on a native-block GEMV, GEMM or expert
   dispatch, a row width that is not a nonzero multiple of 32.
+
+- **`infr serve` accepts a whole-number float (`5.0`) for `top_k`, `seed`,
+  `max_tokens` and `max_completion_tokens`**, on both generation routes, as it
+  did for `n`. It answered `400`.
 - **Every graph allocated a query-wide f32 tensor that nothing read.** It is
   gone, which frees 8 MiB for Qwen3.5-0.8B at 1024-row prefill chunks, and
   qwen35's activation reserve no longer counts it, which can change an

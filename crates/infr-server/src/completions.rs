@@ -35,7 +35,7 @@ pub struct CompletionRequest {
     temperature: Option<f32>,
     #[serde(default)]
     top_p: Option<f32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "whole_or_absent")]
     top_k: Option<i64>,
     /// `-1` means "not set" (a random seed), as on the chat route.
     #[serde(default, deserialize_with = "minus_one_is_unset")]

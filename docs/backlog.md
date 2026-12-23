@@ -217,17 +217,26 @@ compiled, and so needs the GPU suites on the changed routes and a speed check of
 the recording cost. Declined for the shared-rules slice (plan 47), which changes
 nothing a GPU runs.
 
-### B-CPU-MIRI-SPINPOOL-ONE-THREAD — the Miri job reaches `collect` and `for_chunk_runs_mut` on one thread only (2026-12-24)
+### B-CPU-MIRI-UNSAFE-GAPS — `infr-cpu` unsafe code the Miri job does not check (2026-12-24)
 
-`.github/workflows/cron.yml` says its Miri run checks `SpinPool`'s raw base
-pointer crossed between threads. Read in `infr-cpu/src/pool.rs`, not run:
-`SpinPool::new` takes rayon's thread count and Miri reports one CPU, so it has
-no worker and `run` is a serial loop. The tests built with `with_threads` call
-only `run`, so `SendPtr`, `for_chunk_runs_mut`, `collect` and `CollectGuard`
-never see a second thread. Building `spin_pool_chunks_and_collect`,
-`spin_pool_chunk_runs_cover_the_data_once` and
-`collect_drops_completed_values_when_another_task_panics` with `with_threads`
-would close it. Verifying needs a nightly toolchain with Miri.
+The job in `cron.yml` selects `infr-cpu`'s `pool::` tests only. Not covered:
+
+- SIMD kernels (`kernels/`, the `load128`/`load256`/`load512` loads in
+  `kernels.rs`, the hadds in `quant.rs`, the FMA arm of `dequant_row.rs`, NEON)
+  and the packed GEMMs (`repack.rs`, `moe/gemm.rs`, `q4k_pack` in `lib.rs`, the
+  packed arm of `exec/linear.rs`): behind CPU feature checks and intrinsics. A
+  scalar tier skips this code, not checks it.
+- Disjoint `&mut` slices cut from a `SendPtr` in `exec/attention.rs`,
+  `exec/moe/gate_up.rs` and `exec/moe/down.rs`: portable, outside the filter.
+  Possibly cheap to add (untried). `run_attention` and `run_attention_kv` in
+  `exec/attention_tests.rs` build rayon pools, so their tests have workers. No
+  test in `exec/moe_tests.rs` does:
+  `moe_group_routing_survives_a_nan_router_score` reaches the slices and needs
+  `RAYON_NUM_THREADS` for a worker;
+  `moe_prefill_is_bit_identical_under_every_blocking` does too but sweeps far
+  more cases than Miri is likely to finish; the hash-routed cases of
+  `gather_and_hash_routed_moe_reject_negative_nan_and_out_of_range_indices` are
+  refused before the slices.
 
 ### B-GPU-CPU-FORMULA-SPLITS — three ops the GPU computes by another formula than the CPU reference (2026-12-23)
 

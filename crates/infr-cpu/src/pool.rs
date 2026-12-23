@@ -612,6 +612,10 @@ mod tests {
 
     use std::sync::atomic::AtomicU64;
 
+    /// Threads of the pool in a test that needs workers whatever the machine: miri reports one
+    /// CPU.
+    const WORKER_THREADS: usize = 4;
+
     /// The OS refusing a thread (here the third of the workers asked) leaves a pool over the
     /// threads it did start, which runs every task.
     #[test]
@@ -689,70 +693,89 @@ mod tests {
 
     #[test]
     fn collect_drops_completed_values_when_another_task_panics() {
-        struct DropCounter(Arc<AtomicUsize>);
-        impl Drop for DropCounter {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-
-        let pool = SpinPool::new(&CpuCfg::default());
-        let drops = Arc::new(AtomicUsize::new(0));
-        let prev = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = pool.collect(2, &|i| {
-                if i == 1 {
-                    panic!("task boom");
+        within(|| {
+            struct DropCounter(Arc<AtomicUsize>);
+            impl Drop for DropCounter {
+                fn drop(&mut self) {
+                    self.0.fetch_add(1, Ordering::Relaxed);
                 }
-                DropCounter(Arc::clone(&drops))
-            });
-        }));
-        std::panic::set_hook(prev);
+            }
 
-        assert!(caught.is_err(), "the task panic must propagate");
-        assert_eq!(
-            drops.load(Ordering::Relaxed),
-            1,
-            "the value completed before the panic must be dropped"
-        );
+            let pool = SpinPool::with_threads(&CpuCfg::default(), WORKER_THREADS);
+            let drops = Arc::new(AtomicUsize::new(0));
+            // Each task holds until the other has started, so the value and the panic come from
+            // different threads.
+            let both_started = std::sync::Barrier::new(2);
+            let msg = panic_of(|| {
+                let _ = pool.collect(2, &|i| {
+                    both_started.wait();
+                    if i == 1 {
+                        panic!("task boom");
+                    }
+                    DropCounter(Arc::clone(&drops))
+                });
+            });
+
+            assert_eq!(
+                msg.as_deref(),
+                Some("task boom"),
+                "the task panic must propagate"
+            );
+            assert_eq!(
+                drops.load(Ordering::Relaxed),
+                1,
+                "the value the other task completed must be dropped"
+            );
+        })
     }
 
     #[test]
     fn spin_pool_chunks_and_collect() {
-        let pool = SpinPool::new(&CpuCfg::default());
-        let mut v = vec![0u32; 1000];
-        pool.for_chunks_mut(&mut v, 16, 3, &|c, piece| {
-            for (i, x) in piece.iter_mut().enumerate() {
-                *x = (c * 16 + i) as u32;
-            }
-        });
-        assert!(v.iter().enumerate().all(|(i, &x)| x == i as u32));
-        let got = pool.collect(257, &|i| i * 2);
-        assert!(got.iter().enumerate().all(|(i, &x)| x == i * 2));
+        within(|| {
+            let pool = SpinPool::with_threads(&CpuCfg::default(), WORKER_THREADS);
+            let mut v = vec![0u32; 1000];
+            let chunked = AtomicBool::new(false);
+            pool.for_chunks_mut(&mut v, 16, 3, &|c, piece| {
+                wait_for_a_worker(&chunked);
+                for (i, x) in piece.iter_mut().enumerate() {
+                    *x = (c * 16 + i) as u32;
+                }
+            });
+            assert!(v.iter().enumerate().all(|(i, &x)| x == i as u32));
+            let collected = AtomicBool::new(false);
+            let got = pool.collect(257, &|i| {
+                wait_for_a_worker(&collected);
+                i * 2
+            });
+            assert!(got.iter().enumerate().all(|(i, &x)| x == i * 2));
+        })
     }
 
     /// Each task's run is its `grain` chunks back to back, the last run short; together they
     /// cover the data once.
     #[test]
     fn spin_pool_chunk_runs_cover_the_data_once() {
-        let pool = SpinPool::new(&CpuCfg::default());
-        let mut v = vec![0u32; 1000];
-        pool.for_chunk_runs_mut(&mut v, 16, 3, &|c0, run| {
-            assert_eq!(c0 % 3, 0);
-            assert_eq!(run.len(), (48).min(1000 - c0 * 16), "run from chunk {c0}");
-            for (i, x) in run.iter_mut().enumerate() {
-                *x += (c0 * 16 + i) as u32 + 1;
-            }
-        });
-        assert!(v.iter().enumerate().all(|(i, &x)| x == i as u32 + 1));
-        // A grain far past the chunk count is one run of everything, not an empty one.
-        let mut w = vec![0u32; 100];
-        pool.for_chunk_runs_mut(&mut w, 32, usize::MAX, &|c0, run| {
-            assert_eq!((c0, run.len()), (0, 100));
-            run.fill(7);
-        });
-        assert!(w.iter().all(|&x| x == 7));
+        within(|| {
+            let pool = SpinPool::with_threads(&CpuCfg::default(), WORKER_THREADS);
+            let mut v = vec![0u32; 1000];
+            let shared = AtomicBool::new(false);
+            pool.for_chunk_runs_mut(&mut v, 16, 3, &|c0, run| {
+                wait_for_a_worker(&shared);
+                assert_eq!(c0 % 3, 0);
+                assert_eq!(run.len(), (48).min(1000 - c0 * 16), "run from chunk {c0}");
+                for (i, x) in run.iter_mut().enumerate() {
+                    *x += (c0 * 16 + i) as u32 + 1;
+                }
+            });
+            assert!(v.iter().enumerate().all(|(i, &x)| x == i as u32 + 1));
+            // A grain far past the chunk count is one run of everything, not an empty one.
+            let mut w = vec![0u32; 100];
+            pool.for_chunk_runs_mut(&mut w, 32, usize::MAX, &|c0, run| {
+                assert_eq!((c0, run.len()), (0, 100));
+                run.fill(7);
+            });
+            assert!(w.iter().all(|&x| x == 7));
+        })
     }
 
     #[test]
@@ -814,12 +837,9 @@ mod tests {
     // ── A panicking task ─────────────────────────────────────────────────────────────────────
     //
     // Each test runs its body through `within`, so a pool that hangs on a panic fails the test
-    // instead of stalling the run, and builds its pool with `PANIC_THREADS` threads so it has
-    // workers under miri too, which reports one CPU.
+    // instead of stalling the run, and builds its pool with `WORKER_THREADS` threads.
 
     use crate::watchdog::{panic_of, within};
-
-    const PANIC_THREADS: usize = 4;
 
     fn on_worker() -> bool {
         std::thread::current()
@@ -830,6 +850,21 @@ mod tests {
     /// Spin, yielding, until `flag` is set.
     fn wait_for(flag: &AtomicBool) {
         while !flag.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+    }
+
+    /// Hold the calling task until a worker has one too, so a second thread does part of the job
+    /// whatever the scheduling.
+    ///
+    /// The flag guards no data and must order none, hence `Relaxed` and not [`wait_for`]: an
+    /// Acquire load of a Release store would put a worker's earlier writes before other threads'
+    /// later tasks, which the pool does not, and miri would miss a race between them.
+    fn wait_for_a_worker(worker_ran: &AtomicBool) {
+        if on_worker() {
+            worker_ran.store(true, Ordering::Relaxed);
+        }
+        while !worker_ran.load(Ordering::Relaxed) {
             std::thread::yield_now();
         }
     }
@@ -864,10 +899,10 @@ mod tests {
     #[test]
     fn a_worker_panic_reaches_the_caller_with_its_payload() {
         within(|| {
-            let pool = SpinPool::with_threads(&CpuCfg::default(), PANIC_THREADS);
+            let pool = SpinPool::with_threads(&CpuCfg::default(), WORKER_THREADS);
             let worker_failed = AtomicBool::new(false);
             let msg = panic_of(|| {
-                pool.run(4 * PANIC_THREADS, &|t| {
+                pool.run(4 * WORKER_THREADS, &|t| {
                     if on_worker() {
                         worker_failed.store(true, Ordering::Release);
                         panic!("worker task {t} failed");
@@ -888,12 +923,12 @@ mod tests {
     #[test]
     fn a_panic_in_the_callers_share_waits_for_the_workers() {
         within(|| {
-            let pool = SpinPool::with_threads(&CpuCfg::default(), PANIC_THREADS);
+            let pool = SpinPool::with_threads(&CpuCfg::default(), WORKER_THREADS);
             let caller_failing = AtomicBool::new(false);
             let started = AtomicUsize::new(0);
             let finished = AtomicUsize::new(0);
             let msg = panic_of(|| {
-                pool.run(4 * PANIC_THREADS, &|t| {
+                pool.run(4 * WORKER_THREADS, &|t| {
                     if on_worker() {
                         started.fetch_add(1, Ordering::SeqCst);
                         wait_for(&caller_failing);
@@ -922,7 +957,7 @@ mod tests {
     #[test]
     fn a_panic_skips_the_tasks_nobody_started() {
         within(|| {
-            let pool = SpinPool::with_threads(&CpuCfg::default(), PANIC_THREADS);
+            let pool = SpinPool::with_threads(&CpuCfg::default(), WORKER_THREADS);
             let n = if cfg!(miri) { 64 } else { 10_000 };
             let started = AtomicUsize::new(0);
             let msg = panic_of(|| {
@@ -948,11 +983,11 @@ mod tests {
     #[test]
     fn the_pool_keeps_serving_after_panics() {
         within(|| {
-            let pool = SpinPool::with_threads(&CpuCfg::default(), PANIC_THREADS);
+            let pool = SpinPool::with_threads(&CpuCfg::default(), WORKER_THREADS);
             for round in 0..if cfg!(miri) { 2 } else { 20 } {
                 let msg = panic_of(|| {
-                    pool.run(2 * PANIC_THREADS, &|t| {
-                        if t == round % (2 * PANIC_THREADS) {
+                    pool.run(2 * WORKER_THREADS, &|t| {
+                        if t == round % (2 * WORKER_THREADS) {
                             panic!("round {round} failed");
                         }
                     });
@@ -964,7 +999,7 @@ mod tests {
                 assert_whole(&pool);
             }
             let msg = panic_of(|| {
-                pool.run(PANIC_THREADS, &|t| {
+                pool.run(WORKER_THREADS, &|t| {
                     if t == 1 {
                         pool.run(8, &|u| {
                             if u == 5 {
@@ -990,7 +1025,7 @@ mod tests {
                         max_spins: spin,
                         ..CpuCfg::default()
                     },
-                    PANIC_THREADS,
+                    WORKER_THREADS,
                 );
                 // Run enough consecutive jobs for `budget` to grow from `MIN_SPIN` (256) past
                 // `1 << 30` by factors of 4 (12+ jobs without parking) and hit `budget_cap`.

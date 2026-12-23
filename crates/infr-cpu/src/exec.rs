@@ -4,6 +4,7 @@ use super::*;
 
 mod misc;
 mod norm_rope;
+mod recurrent;
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl CpuBackend {
@@ -391,6 +392,9 @@ impl CpuBackend {
             Op::HyperConnectPost { .. } => {
                 return self.op_hyper_connect_post(cx, op).map(|()| true)
             }
+            Op::Conv1dSilu { .. } => return self.op_conv1d_silu(cx, op).map(|()| true),
+            Op::ShortConv { .. } => return self.op_short_conv(cx, op).map(|()| true),
+            Op::DeltaNet { .. } => return self.op_delta_net(cx, op).map(|()| true),
             _ => {}
         }
         let ExecCtx {
@@ -2410,133 +2414,6 @@ impl CpuBackend {
                     rc.set(vals, id.0 as usize, all);
                 }
             }
-            Op::Conv1dSilu {
-                x,
-                weight: w,
-                state,
-                dst,
-                rows,
-                channels,
-                kernel,
-            } => {
-                let (rr, cc, kk) = (rows as usize, channels as usize, kernel as usize);
-                let ws = weight(w); // [channels, kernel] row-major (per-channel kernel)
-                debug_assert_ne!(x, state, "Conv1dSilu reads its own history as input");
-                // Taken out for the call so the history can be written while `x` is read.
-                let mut st = std::mem::take(&mut vals[state.0 as usize]);
-                let mut out = rc.for_overwrite(rr * cc);
-                let xs = &vals[x.0 as usize]; // [rows, channels]
-                conv1d_silu(self.pool(), xs, &ws, &mut st, &mut out, rr, cc, kk);
-                vals[state.0 as usize] = st;
-                rc.set(vals, dst.0 as usize, out);
-            }
-            Op::ShortConv {
-                bcx,
-                weight: w,
-                state,
-                dst,
-                rows,
-                channels,
-                kernel,
-            } => {
-                let (rr, cc, kk) = (rows as usize, channels as usize, kernel as usize);
-                let ws = weight(w); // [channels, kernel]
-                debug_assert_ne!(bcx, state, "ShortConv reads its own history as input");
-                // Taken out for the call so the history can be written while `bcx` is read.
-                let mut st = std::mem::take(&mut vals[state.0 as usize]);
-                let mut out = rc.for_overwrite(rr * cc);
-                short_conv(
-                    self.pool(),
-                    &vals[bcx.0 as usize],
-                    &ws,
-                    &mut st,
-                    &mut out,
-                    rr,
-                    cc,
-                    kk,
-                );
-                vals[state.0 as usize] = st;
-                rc.set(vals, dst.0 as usize, out);
-            }
-            Op::DeltaNet {
-                q,
-                k,
-                v,
-                b,
-                a,
-                a_coef,
-                dt_bias,
-                state,
-                dst,
-                rows,
-                n_vhead,
-                n_khead,
-                head_k,
-                head_v,
-                eps,
-                src_stride,
-                ..
-            } => {
-                let (rr, nv, nk, kd, vd) = (
-                    rows as usize,
-                    n_vhead as usize,
-                    n_khead as usize,
-                    head_k as usize,
-                    head_v as usize,
-                );
-                let qf_raw = vals[q.0 as usize].clone();
-                let src_stride = src_stride as usize;
-                // For strided DeltaNet, q/k/v share one buffer; extract packed arrays. Only
-                // `qf_raw` is read on that path — defer the k/v clones to the non-strided branch
-                // that actually consumes them.
-                let (qf, kf, vf) = if src_stride > 0 {
-                    let mut qv = vec![0f32; rr * nk * kd];
-                    let mut kv = vec![0f32; rr * nk * kd];
-                    let mut vv = vec![0f32; rr * nv * vd];
-                    for t in 0..rr {
-                        let row = t * src_stride;
-                        qv[t * nk * kd..(t + 1) * nk * kd]
-                            .copy_from_slice(&qf_raw[row..row + nk * kd]);
-                        kv[t * nk * kd..(t + 1) * nk * kd]
-                            .copy_from_slice(&qf_raw[row + nk * kd..row + 2 * nk * kd]);
-                        vv[t * nv * vd..(t + 1) * nv * vd].copy_from_slice(
-                            &qf_raw[row + 2 * nk * kd..row + 2 * nk * kd + nv * vd],
-                        );
-                    }
-                    (qv, kv, vv)
-                } else {
-                    let kf_raw = vals[k.0 as usize].clone();
-                    let vf_raw = vals[v.0 as usize].clone();
-                    (qf_raw, kf_raw, vf_raw)
-                };
-                // [rows, nk*kd], [rows, nk*kd], [rows, nv*vd]
-                let bf = vals[b.0 as usize].clone(); // [rows, nv]
-                let af = vals[a.0 as usize].clone();
-                let acoef = weight(a_coef);
-                let dtb = weight(dt_bias);
-                let st = &mut vals[state.0 as usize]; // [nv, kd, vd]
-                                                      // The token scan is inherently sequential (state S carries across tokens), but
-                                                      // value heads are fully independent — parallelize the per-head t-scan (see
-                                                      // `deltanet_scan`). Bit-identical to the old serial nest: same float ops, order.
-                let out = deltanet_scan(
-                    self.pool(),
-                    &qf,
-                    &kf,
-                    &vf,
-                    &bf,
-                    &af,
-                    &acoef,
-                    &dtb,
-                    st,
-                    rr,
-                    nv,
-                    nk,
-                    kd,
-                    vd,
-                    eps,
-                );
-                rc.set(vals, dst.0 as usize, out);
-            }
             Op::Mla {
                 q,
                 k_cache,
@@ -2925,7 +2802,10 @@ impl CpuBackend {
             | Op::QkNormRope { .. }
             | Op::HyperConnectMix { .. }
             | Op::HyperConnectPre { .. }
-            | Op::HyperConnectPost { .. } => {
+            | Op::HyperConnectPost { .. }
+            | Op::Conv1dSilu { .. }
+            | Op::ShortConv { .. }
+            | Op::DeltaNet { .. } => {
                 unreachable!("returned above")
             }
         }

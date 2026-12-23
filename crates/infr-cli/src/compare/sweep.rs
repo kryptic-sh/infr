@@ -10,6 +10,11 @@ pub(super) fn nan_safe_ratio_cmp(a: f64, b: f64) -> std::cmp::Ordering {
     a.total_cmp(&b)
 }
 
+/// The sweep's row for a model that did not resolve, with the whole chain of causes.
+pub(super) fn resolve_failed_row(short: &str, e: &anyhow::Error) -> String {
+    format!("{short:<22} {:<10} | resolve failed: {e:#}", "-")
+}
+
 /// The recurring "where are we behind llama.cpp" survey: for EVERY model given, measure
 /// pp512 (prefill), tg128 (decode) and tg64 at `--sweep-depth` on both tools, print the matrix
 /// as it fills (a sweep is long — partial results beat silence), and finish with the ratios
@@ -62,7 +67,7 @@ pub fn cmd_compare_sweep(
             Ok(mb) => mb,
             Err(e) => {
                 // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-                println!("{short:<22} {:<10} | resolve failed: {e}", "-");
+                println!("{}", resolve_failed_row(short, &e));
                 continue;
             }
         };

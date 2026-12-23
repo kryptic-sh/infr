@@ -63,3 +63,9 @@ fn a_one_shot_generation_over_changed_weights_does_not_start() {
     );
     assert!(!ran, "the generation must not start");
 }
+
+#[test]
+fn a_failed_turn_names_the_cause() {
+    let e = anyhow::anyhow!("the device was lost").context("decoding");
+    assert_eq!(failed_turn_line(&e), "error: decoding: the device was lost");
+}

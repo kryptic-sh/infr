@@ -535,6 +535,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr serve` accepts a whole-number float (`5.0`) for `top_k`, `seed`,
   `max_tokens` and `max_completion_tokens`**, on both generation routes, as it
   did for `n`. It answered `400`.
+- **Some errors of `infr` were reported without their cause:** a failed turn in
+  the `infr run` REPL and a model that did not resolve in `infr compare --sweep`
+  now print it.
 - **`infr compare` showed `NA` for a llama.cpp run that could not start, or that
   printed no row for the shape, without saying why.** Both are logged now.
 - **`infr compare` with one model printed `ERR` for a failed infr run and

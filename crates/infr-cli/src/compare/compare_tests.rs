@@ -1,5 +1,5 @@
 use super::diffusion::parse_llama_diffusion_cli_output;
-use super::sweep::nan_safe_ratio_cmp;
+use super::sweep::{nan_safe_ratio_cmp, resolve_failed_row};
 use super::*;
 use crate::test_log::logged;
 
@@ -140,6 +140,16 @@ fn a_failed_infr_cell_logs_what_it_said() {
     });
     assert!(log.contains("pp512@d0"), "{log}");
     assert!(log.contains("the child ran out of memory"), "{log}");
+}
+
+#[test]
+fn a_model_that_does_not_resolve_names_the_cause() {
+    let e = anyhow::anyhow!("HTTP 404").context("pulling org/repo");
+    let row = resolve_failed_row("repo", &e);
+    assert!(
+        row.contains("resolve failed: pulling org/repo: HTTP 404"),
+        "{row}"
+    );
 }
 
 /// A `llama-bench` or `llama-cli` that cannot be started says why, instead of an unexplained

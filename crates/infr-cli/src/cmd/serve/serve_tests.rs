@@ -428,6 +428,8 @@ struct ScriptBackend {
     natural_stop: bool,
     /// What `generate` reports as `grammar_stuck`.
     grammar_stuck: bool,
+    /// The error `generate` fails with.
+    failure: Option<fn() -> anyhow::Error>,
     prompts: std::sync::Mutex<Vec<String>>,
 }
 
@@ -452,6 +454,7 @@ impl ScriptBackend {
             reply: reply.to_vec(),
             natural_stop: true,
             grammar_stuck: false,
+            failure: None,
             prompts: Default::default(),
         }
     }
@@ -508,6 +511,9 @@ impl GenBackend for ScriptBackend {
         on_piece: &mut dyn FnMut(&str),
     ) -> anyhow::Result<infr_llama::GenStats> {
         self.prompts.lock().unwrap().push(prompt.to_string());
+        if let Some(failure) = self.failure {
+            return Err(failure());
+        }
         for p in &self.reply {
             on_piece(p);
         }
@@ -586,6 +592,42 @@ fn an_unfinished_forced_tool_call_finishes_as_length() {
     let err = out.expect_err("an EOS mid-call is the grammar's fault");
     assert!(err.to_string().contains("parseable"), "{err}");
     assert_eq!(deltas, 0);
+}
+
+/// A failed forced call answers with the outermost message only; its causes stay on the error, for
+/// the server to log, each of them once.
+#[test]
+fn a_failed_forced_tool_call_keeps_the_cause_out_of_the_answer() {
+    let failed = |failure: fn() -> anyhow::Error| {
+        let mut be = ScriptBackend::new(true, &[]);
+        be.failure = Some(failure);
+        run_chat(
+            &be,
+            &user_hi(),
+            Some(&weather_tools()),
+            Some("required"),
+            &infr_server::GenParams::default(),
+            &Default::default(),
+            &mut |_| {},
+        )
+        .expect_err("the generation failed")
+    };
+
+    let err = failed(|| anyhow::anyhow!("the device was lost").context("submitting the step"));
+    assert_eq!(
+        err.to_string(),
+        "forced tool call failed: submitting the step"
+    );
+    assert_eq!(
+        format!("{err:#}"),
+        "forced tool call failed: submitting the step: the device was lost"
+    );
+
+    let err = failed(|| anyhow::anyhow!("the device was lost"));
+    assert_eq!(
+        format!("{err:#}"),
+        "forced tool call failed: the device was lost"
+    );
 }
 
 /// A grammar that got stuck is never a normal stop, and never the client's fault: a schema

@@ -263,7 +263,7 @@ pub fn cmd_run(
             if !infr_core::shutdown::shutdown_requested() {
                 // print-ok: the REPL's reply to a failed turn, not a diagnostic about the process — kept
                 // unprefixed so it reads like a shell reporting a failed command.
-                eprintln!("error: {e}");
+                eprintln!("{}", failed_turn_line(&e));
             }
         }
         if infr_core::shutdown::shutdown_requested() {
@@ -271,6 +271,11 @@ pub fn cmd_run(
         }
     }
     Ok(())
+}
+
+/// What the REPL prints for a turn that failed: the whole chain of causes.
+fn failed_turn_line(e: &anyhow::Error) -> String {
+    format!("error: {e:#}")
 }
 
 /// Run a one-shot generation between two checks of the weight files, as [`run_chat_turn`] does

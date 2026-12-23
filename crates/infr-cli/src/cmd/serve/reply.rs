@@ -108,6 +108,25 @@ pub(super) fn tool_parsing_allowed(
         && tool_choice != Some("none")
 }
 
+/// A generation that failed under a forced tool call. Its text is the failure's outermost message
+/// under this prefix, which is what the server answers with, and its causes are the failure's own,
+/// which the server logs after it. The failure itself is left out of the chain, where it would
+/// repeat that message.
+#[derive(Debug)]
+struct ForcedCallFailed(anyhow::Error);
+
+impl std::fmt::Display for ForcedCallFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "forced tool call failed: {}", self.0)
+    }
+}
+
+impl std::error::Error for ForcedCallFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
+}
+
 /// The `(name, arguments JSON)` of a grammar-forced tool call body, or `None` when the body is not
 /// a JSON object with a string `name` — a constrained decode cut short by `max_tokens` or an abort,
 /// which `run_prepared` answers as `length` rather than an error.
@@ -423,8 +442,7 @@ pub(super) fn run_prepared(
                     &mut |p: &str| body.push_str(p),
                 )
                 .map_err(|e| {
-                    refusal(&e, Some("tool_choice"))
-                        .unwrap_or_else(|| anyhow::anyhow!("forced tool call failed: {e}"))
+                    refusal(&e, Some("tool_choice")).unwrap_or_else(|| ForcedCallFailed(e).into())
                 })?;
             if gstats.grammar_stuck {
                 // The call grammar is ours, built from the tools' schemas: one that allows

@@ -57,8 +57,7 @@ impl<'a> Recorder<'a> {
     /// inp_gate/proj and qwen3moe's router ship as F32; reading them through the f16 kernel
     /// produced garbage). Dispatches the `native_gemv_f32` family (see
     /// [`Self::linear_f32_at`]'s mrow/vec4 tile pick) — these weights are small, so the
-    /// simple kernels are fine. (The old eager thread-per-output `native_gemv_f32_thread.comp` is
-    /// deleted; see the note in `build/shaders/mmv.rs` where its entry used to live.)
+    /// simple kernels are fine.
     pub fn linear_f32(
         &self,
         w: &dyn Buffer,

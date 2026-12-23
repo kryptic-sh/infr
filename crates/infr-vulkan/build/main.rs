@@ -159,10 +159,8 @@ fn main() {
             // The float-weight resident family: the dedicated f16/bf16 linear GEMVs (typed
             // buffer_reference reads — see native_gemv_f16_anyk.comp's STREAMED doc), the
             // mrow/vec4-tiled `native_gemv_f32` family, and the non-coopmat fma prefill GEMM.
-            // `native_gemv_f32_thread.comp` (the eager thread-per-output f32 GEMV) is NOT here —
-            // see the base builds list above for why it's gone entirely. native_gemv_f16_anyk_res
-            // IS the fused-residual f16 GEMV file, included since the resident-BDA endgame deletes
-            // every bound-SSBO weight path.
+            // native_gemv_f16_anyk_res IS the fused-residual f16 GEMV file, included since the
+            // resident-BDA endgame deletes every bound-SSBO weight path.
             "native_gemv_f16_anyk"
             | "native_gemv_f16_anyk_noext"
             | "native_gemv_bf16_anyk"

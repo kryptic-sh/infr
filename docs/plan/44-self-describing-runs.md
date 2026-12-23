@@ -14,7 +14,7 @@ every `Runs` entry for the date, the infr sha, llama.cpp's `build_commit` and
 build type (and the fork, when it is not upstream), the driver, the exact
 command, the arm order, the reps, the load or `gatr perf` window, and each
 tool's ubatch. What `infr compare` reports today
-(`crates/infr-cli/src/compare.rs`, `compare/standard.rs`):
+(`crates/infr-cli/src/compare.rs`, `compare/sweep.rs`, `compare/standard.rs`):
 
 - **`--standard`, text:** a header line with the infr sha (with `-dirty`, from
   `INFR_BUILD_SHA`), the device as given, the reps, "rounds per cell in ABBA

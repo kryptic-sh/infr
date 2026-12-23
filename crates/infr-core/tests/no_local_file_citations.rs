@@ -78,6 +78,11 @@ const EXEMPTIONS: &[Exemption] = &[
         "a directory `infr compare` itself searches for `llama-diffusion-cli`",
     ),
     exempt(
+        "crates/infr-cli/src/compare/diffusion.rs",
+        "~/Projects/mxaddict/llama.cpp-dg",
+        "a directory `infr compare` itself searches for `llama-diffusion-cli`",
+    ),
+    exempt(
         "crates/infr-core/src/config/manifest.rs",
         "/tmp/p.trace",
         MANIFEST_EXAMPLE,

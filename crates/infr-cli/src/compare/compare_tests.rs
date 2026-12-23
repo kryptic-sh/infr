@@ -1,3 +1,5 @@
+use super::diffusion::parse_llama_diffusion_cli_output;
+use super::sweep::nan_safe_ratio_cmp;
 use super::*;
 
 #[test]

@@ -1,0 +1,109 @@
+//! The MTP speculative-decode arm of `infr compare`, on both tools.
+
+use super::*;
+
+/// `llama-cli`'s MTP arm has no JSON output (unlike `llama-bench -o json`) — it prints
+/// `[ Prompt: X t/s | Generation: Y t/s ]` at exit, so pull the LAST `Generation: <float> t/s`
+/// occurrence out of its combined stdout+stderr by hand (no regex dependency for one float). The
+/// LAST match matters: some llama.cpp builds print an interim perf line before the final summary.
+fn parse_llama_cli_gen_rate(output: &str) -> Option<f64> {
+    const NEEDLE: &str = "Generation:";
+    let mut last = None;
+    let mut rest = output;
+    while let Some(idx) = rest.find(NEEDLE) {
+        let after = rest[idx + NEEDLE.len()..].trim_start();
+        let end = after
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(after.len());
+        if let Ok(v) = after[..end].parse::<f64>() {
+            last = Some(v);
+        }
+        rest = &rest[idx + NEEDLE.len()..];
+    }
+    last
+}
+
+impl ModelBench {
+    /// Whether this model's GGUF ships an MTP head (issue #33, phase 4) — gates the extra
+    /// `mtp`/`MTP DECODE` measurements in `cmd_compare`/`cmd_compare_sweep` so non-MTP models pay
+    /// nothing extra.
+    pub(super) fn has_mtp_head(&self) -> bool {
+        infr_llama::mtp::has_mtp_head(&self.gguf_path)
+    }
+
+    /// Run `infr bench` and read the `mtp_ts` field `bench_mtp_tg`'s JSON output adds for
+    /// MTP-capable models (issue #33, phase 4) — `args` should include `-n <N>` matching the
+    /// baseline `infr` call this is compared against (the sweep's/compare's tg128 shape).
+    pub(super) fn infr_mtp(&self, args: &[&str]) -> anyhow::Result<f64> {
+        self.infr_json(args)?[0]["mtp_ts"]
+            .as_f64()
+            .context("infr bench: missing mtp_ts (model has no MTP head, or -n was 0)")
+    }
+
+    /// The fixed prompt both tools' MTP arm decodes from — the SAME raw sentence
+    /// `bench_mtp_tg` feeds infr's side, passed to llama-cli with `-no-cnv` so neither side
+    /// chat-templates it. MTP throughput is dominated by the accept rate α, and α is strongly
+    /// content-sensitive (greedy drafting collapses on some regimes) — the two engines are only
+    /// comparable decoding the SAME un-templated content. The previous asymmetry (infr: raw fox
+    /// sentence, α≈0.51 on the 9B; llama-cli: chat-templated "capital of France", a friendlier
+    /// regime) manufactured ~0.05-0.08 of phantom ratio gap in the sweep's mtp128 row.
+    const MTP_PROMPT: &str = MTP_SENTENCE;
+
+    /// `llama-cli` sits alongside `llama-bench` in the same install (`/usr/sbin` on this box) —
+    /// derive its path from `--llama-bench` instead of adding a second CLI flag: replace the
+    /// binary name when `llama_bench` names it explicitly, else assume it's on `PATH` like the
+    /// `llama-bench` default is.
+    fn llama_cli_path(&self) -> String {
+        if self.llama_bench.contains("llama-bench") {
+            self.llama_bench.replace("llama-bench", "llama-cli")
+        } else {
+            "llama-cli".to_string()
+        }
+    }
+
+    /// Shell `llama-cli` directly with MTP spec decode on (`llama-bench` has no spec-decode mode
+    /// at all — issue #33's phase 4 context) and parse the LAST `Generation: X t/s` line from its
+    /// combined stdout+stderr (robust to which stream a given llama.cpp build writes the perf
+    /// summary to). `-r` reps average, matching every other measurement this tool prints.
+    pub(super) fn llama_cli_mtp(&self, n_gen: usize) -> Option<f64> {
+        use std::process::Command;
+        let cli = self.llama_cli_path();
+        let gguf = self.gguf_path.to_string_lossy().into_owned();
+        let n = n_gen.to_string();
+        let mut samples = Vec::with_capacity(self.reps.max(1));
+        for _ in 0..self.reps.max(1) {
+            let out = Command::new(&cli)
+                .args(["-m", &gguf])
+                .args(["-ngl", "99"])
+                .args(["-p", Self::MTP_PROMPT])
+                .args(["-n", &n])
+                .args(["--temp", "0", "--single-turn", "-no-cnv"])
+                .args(["--spec-type", "draft-mtp", "--spec-draft-n-max", "6"])
+                .output()
+                .ok()?;
+            let combined = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            match parse_llama_cli_gen_rate(&combined) {
+                Some(v) => samples.push(v),
+                None => {
+                    tracing::warn!(
+                        "llama-cli MTP run produced no parseable `Generation: X t/s` line: {}",
+                        combined.trim()
+                    );
+                    return None;
+                }
+            }
+        }
+        Some(samples.iter().sum::<f64>() / samples.len().max(1) as f64)
+    }
+}
+
+/// Whether `infr compare` / `infr compare --sweep` should run the MTP speculative-decode arm for a
+/// model: requires both that MTP is enabled (`infr_llama::mtp::mtp_enabled()`) and that the model
+/// carries an MTP (`nextn.*`) head.
+pub(super) fn should_compare_mtp(has_head: bool) -> bool {
+    infr_llama::mtp::mtp_enabled() && has_head
+}

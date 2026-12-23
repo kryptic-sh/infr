@@ -38,10 +38,10 @@ timed or cut by it.
 
 ## The dispatch cap
 
-`infr_core::initial_submit_dispatch_cap` (`backend.rs`) gives 128 on integrated
-GPUs, 64 on slow discrete GPUs and 0 (unlimited) otherwise; it is ratcheted by
-`observe_forward` and `next_submit_cap`. `submit_cap_from_measurement` clamps to
-at least `MIN_SPLIT_DISPATCHES` (16).
+`infr_core::initial_submit_dispatch_cap` (`backend/submit.rs`) gives 128 on
+integrated GPUs, 64 on slow discrete GPUs and 0 (unlimited) otherwise; it is
+ratcheted by `observe_forward` and `next_submit_cap`.
+`submit_cap_from_measurement` clamps to at least `MIN_SPLIT_DISPATCHES` (16).
 
 ## Budgets
 

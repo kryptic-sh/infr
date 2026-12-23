@@ -704,6 +704,1214 @@ pub fn trained_context(path: &std::path::Path) -> Result<usize> {
     declared_context_length(&g, &arch)
 }
 
+/// What [`Config::from_gguf`]'s readers share: the file, its architecture and the flags the
+/// architecture sets.
+#[derive(Clone, Copy)]
+struct ArchCtx<'a> {
+    g: &'a Gguf,
+    arch: &'a str,
+    deepseek: bool,
+    deepseek32: bool,
+    deepseek2: bool,
+    deepseek4: bool,
+    llama4: bool,
+    smollm3: bool,
+    ernie4_5_moe: bool,
+    diffusion_gemma: bool,
+    gemma4: bool,
+    gemma: bool,
+    gemma4_moe: bool,
+    qwen35_moe: bool,
+    qwen35: bool,
+    lfm3: bool,
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl<'a> ArchCtx<'a> {
+    fn new(g: &'a Gguf, arch: &'a str) -> Result<Self> {
+        // DeepSeek V1: the llama skeleton (NORM/interleaved rope, no bias, no qk-norm) plus a
+        // softmax-gated MoE (no top-k renormalization, shared expert summed in plain). See
+        // docs/models/deepseek.md § Stage 1. All the divergent semantics are HARDCODED in the reference
+        // loader (`src/models/deepseek.cpp`), not metadata-driven.
+        let deepseek = arch == crate::arch::DEEPSEEK;
+        // DeepSeek V3.2 IS deepseek2 plus the lightning indexer: the same absorbed MLA, the same
+        // one-compressed-row KV geometry, the same group-limited MoE with router bias, the same
+        // dense-lead threshold and the same YaRN. So `deepseek2` — which is what every one of those
+        // gates reads, here and in `seam` — widens to cover it, exactly as `gemma4` widens over
+        // `diffusion-gemma` and `qwen35` over `qwen35moe` below. `deepseek32` alone gates the parts
+        // that genuinely differ (mandatory MLA / q_lora_rank / expert_gating_func, the indexer).
+        let deepseek32 = arch == crate::arch::DEEPSEEK32;
+        let deepseek2 = arch == crate::arch::DEEPSEEK2 || deepseek32;
+        // DeepSeek V4 does NOT widen `deepseek2`, and that is the whole point: V4 is not MLA. It
+        // has no `kv_lora_rank`, no `wk_b`/`wv_b` and no compressed-KV row, so every `deepseek2`
+        // gate — the MLA mixer, `kv_row_elems`' 576-wide row, the f16-only cache, the group-limited
+        // router — is wrong for it. Sharing is limited to the MoE block, the shared expert, the
+        // Q-LoRA projection and generic plumbing, each of which is picked up by name below.
+        let deepseek4 = arch == crate::arch::DEEPSEEK4;
+        // llama4 (Scout etc.): shares the llama attention skeleton (NORM/interleaved rope, no bias,
+        // converter-permuted q/k) but adds a 16-expert sigmoid top-1 MoE + iRoPE (per-layer NoPE) +
+        // a weightless post-rope Q/K L2-norm. All the divergent semantics are HARDCODED for `llama4`
+        // in the reference loader (`models/llama4.cpp`), not metadata-driven.
+        let llama4 = arch == crate::arch::LLAMA4;
+        // smollm3 is the llama block with a hardcoded NoPE step and nothing else (see
+        // `arch::SMOLLM3`), so it gates only `no_rope_step` below; every llama4 gate stays off.
+        let smollm3 = arch == crate::arch::SMOLLM3;
+        // ernie4_5-moe is the dense ernie4_5 (llama) block with an FFN swapped in on its MoE
+        // layers; it gates only the MoE parses below (`moe`, `n_layer_dense_lead`,
+        // `moe_interleave_step`, `shexp_ff`, `optional_router_bias`).
+        let ernie4_5_moe = arch == crate::arch::ERNIE4_5_MOE;
+        let diffusion_gemma = arch == crate::arch::DIFFUSION_GEMMA;
+        // diffusion-gemma's backbone IS gemma4's (heterogeneous per-layer dims, V-norm,
+        // freq_factors, softcap) verbatim — see docs/models/diffusion-gemma.md — so it folds into the same
+        // gate as every other gemma4-shared parse below. `diffusion_gemma` gates only what's
+        // actually different (dual FFN, canvas/mask fields, encoder-scalar tensor name).
+        let gemma4 = arch == crate::arch::GEMMA4 || diffusion_gemma;
+        let gemma = arch == crate::arch::GEMMA3 || gemma4;
+        // gemma4 MoE (26B-A4B): the same gemma4 backbone with a routed-expert FFN — structurally
+        // identical to diffusion-gemma's dual FFN (dense GeGLU ∥ 128-expert MoE, fused `gate_up_exps`
+        // + per-expert `down_exps` scale + router-input rmsnorm/scale, summed), minus the diffusion
+        // decode. Detected by expert tensors on a plain `gemma4` arch (dense E2B/E4B carry none).
+        // Gates the `FfnW::DiffusionMoe` FFN build via `dual_moe()`; every other gemma4-shared field
+        // (attention, softcap, `layer_output_scale`) is unchanged.
+        let gemma4_moe =
+            arch == crate::arch::GEMMA4 && meta_u64(g, &format!("{arch}.expert_count"))?.is_some();
+        // qwen35moe (Qwen3.6 MoE) runs the identical DeltaNet/full-attention skeleton as dense
+        // qwen35 — `qwen35` gates every shared field below; `qwen35_moe` alone gates the FFN
+        // shape (routed-expert bank + shared expert vs plain dense).
+        let qwen35_moe = arch == crate::arch::QWEN35_MOE;
+        let qwen35 = arch == crate::arch::QWEN35 || qwen35_moe;
+        // LFM3 is its own skeleton (short-convolution layers between QK-normed, head-gated
+        // attention layers); it gates only its own parses below and shares no other arch's flag.
+        let lfm3 = arch == crate::arch::LFM3;
+        Ok(Self {
+            g,
+            arch,
+            deepseek,
+            deepseek32,
+            deepseek2,
+            deepseek4,
+            llama4,
+            smollm3,
+            ernie4_5_moe,
+            diffusion_gemma,
+            gemma4,
+            gemma,
+            gemma4_moe,
+            qwen35_moe,
+            qwen35,
+            lfm3,
+        })
+    }
+
+    /// The metadata key `k` of this architecture.
+    fn mk(&self, k: &str) -> String {
+        format!("{}.{k}", self.arch)
+    }
+
+    /// The DeepSeek2 MLA metadata keys, as `(q_lora_rank, kv_lora_rank, key_length_mla,
+    /// value_length_mla, qk_rope_dim)`; all zero on every other arch.
+    fn mla_keys(&self) -> Result<(usize, usize, usize, usize, usize)> {
+        let Self {
+            g,
+            deepseek2,
+            deepseek32,
+            ..
+        } = *self;
+        let mk = |k: &str| self.mk(k);
+        // DeepSeek2-specific metadata: MLA dims, MoE gating function, YaRN (everything EXCEPT
+        // "lite" detection, which needs n_layer — added after `n_layer` below).
+        let (q_lora_rank, kv_lora_rank, key_length_mla, value_length_mla, qk_rope_dim) =
+            if deepseek2 {
+                if deepseek32 {
+                    // `deepseek32.cpp::load_arch_tensors` opens with
+                    // `if (!hparams.is_mla()) throw "DEEPSEEK32 architecture requires MLA"`, and
+                    // `llama_hparams::is_mla()` is "both MLA head-length keys are non-zero" (they
+                    // default to 0 when absent). V3.2 has NO unabsorbed fallback at all, so say
+                    // that, rather than letting the generic deepseek2 message below describe a
+                    // derivation this arch never had.
+                    for key in ["attention.key_length_mla", "attention.value_length_mla"] {
+                        if meta_u64(g, &mk(key))?.unwrap_or(0) == 0 {
+                            bail!(
+                                "deepseek32 architecture requires MLA: {} is missing or zero",
+                                mk(key)
+                            );
+                        }
+                    }
+                }
+                // `deepseek32.cpp` reads `q_lora_rank` unconditionally — V3.2 has no "lite"
+                // variant carrying a direct `wq`, so a file without the key is not a lite model,
+                // it is a broken one.
+                let qlr = if deepseek32 {
+                    meta_u64(g, &mk("attention.q_lora_rank"))?
+                        .context("deepseek32.attention.q_lora_rank")? as usize
+                } else {
+                    meta_u64(g, &mk("attention.q_lora_rank"))?.unwrap_or(0) as usize
+                };
+                let kvlr = meta_u64(g, &mk("attention.kv_lora_rank"))?
+                    .context("deepseek2.attention.kv_lora_rank")?
+                    as usize;
+                // No default for either MLA length: `head_k_mla`/`v_head_dim` below are derived
+                // from them and nothing downstream can detect a wrong guess — the attention is
+                // simply mis-shaped. llama.cpp routes a GGUF that carries neither key through
+                // `is_mla() == false` (`llama_hparams::is_mla`), the unabsorbed `wkv_b` path,
+                // which infr does not implement; refuse the file instead.
+                let key_mla = mk("attention.key_length_mla");
+                let Some(klen) = meta_u64(g, &key_mla)? else {
+                    bail!("{key_mla} missing: deepseek2 MLA head dims cannot be derived");
+                };
+                let value_mla = mk("attention.value_length_mla");
+                let Some(vlen) = meta_u64(g, &value_mla)? else {
+                    bail!("{value_mla} missing: deepseek2 MLA head dims cannot be derived");
+                };
+                let rope_key = mk("rope.dimension_count");
+                let qkr = even_rope_dimension(&rope_key, meta_u64(g, &rope_key)?.unwrap_or(64))?;
+                (qlr, kvlr, klen as usize, vlen as usize, qkr)
+            } else {
+                (0, 0, 0, 0, 0)
+            };
+        Ok((
+            q_lora_rank,
+            kv_lora_rank,
+            key_length_mla,
+            value_length_mla,
+            qk_rope_dim,
+        ))
+    }
+
+    /// DeepSeek's MoE router keys and MLA score multiplier, as `(expert_gating_func,
+    /// expert_weights_norm, rope_yarn_log_mul)`.
+    fn moe_gating_keys(&self) -> Result<(u8, bool, f32)> {
+        let Self {
+            g,
+            deepseek2,
+            deepseek32,
+            deepseek4,
+            ..
+        } = *self;
+        let mk = |k: &str| self.mk(k);
+        let (expert_gating_func, expert_weights_norm, rope_yarn_log_mul) = if deepseek2 || deepseek4
+        {
+            // deepseek2 tolerates the key's absence (0), which the MoE mapping below fills in by
+            // `deepseek2.cpp`'s rule for files written before the key existed. `deepseek32.cpp`
+            // and `deepseek4.cpp` read it with no such fallback, and neither arch's real value is
+            // softmax — defaulting it would silently re-route.
+            let gf = if deepseek32 || deepseek4 {
+                let key = mk("expert_gating_func");
+                let gf = meta_u8(g, &key)?.with_context(|| format!("{key} missing"))?;
+                // An explicit 0 is "no gating function": the reference keeps it, and
+                // `build_moe_ffn` (`llama-graph.cpp`) aborts on it at the first MoE layer, so
+                // llama.cpp cannot run the file. (deepseek4 refuses every value but
+                // sqrt-softplus further down.)
+                if deepseek32 && gf == 0 {
+                    bail!("{key} = 0 names no gating function (llama.cpp aborts on it)");
+                }
+                gf
+            } else {
+                meta_u8(g, &mk("expert_gating_func"))?.unwrap_or(0)
+            };
+            let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false);
+            // `yarn_log_multiplier` is the input to deepseek2's MLA score mscale. V4's three
+            // attention call sites all use a plain `1/√head_dim` — none of stage 2's mscale² games
+            // — so the key stays unread there rather than feeding an arithmetic V4 does not have.
+            let mut ylm = if deepseek2 {
+                meta_f64(g, &mk("rope.scaling.yarn_log_multiplier"))?.unwrap_or(0.0) as f32
+            } else {
+                0.0
+            };
+            if ylm != 0.0 {
+                ylm /= 0.1_f32; // convert-script fix
+            }
+            (gf, norm, ylm)
+        } else {
+            (0, false, 0.0)
+        };
+        Ok((expert_gating_func, expert_weights_norm, rope_yarn_log_mul))
+    }
+
+    /// The YaRN fields of the file's rope scaling, as `(rope_scaling_yarn, rope_scaling_factor,
+    /// rope_scaling_orig_ctx, rope_attn_factor, rope_yarn_beta_fast, rope_yarn_beta_slow)`.
+    fn rope_scaling(
+        &self,
+        n_ctx_train: usize,
+        yarn_file: Option<Yarn>,
+    ) -> Result<(bool, f32, usize, f32, f32, f32)> {
+        let Self {
+            g,
+            deepseek2,
+            deepseek4,
+            ..
+        } = *self;
+        let mk = |k: &str| self.mk(k);
+        // DeepSeek V2+ YaRN: `rope.scaling.type` (string; `"yarn"` enables the full frequency
+        // ramp), `rope.scaling.factor` (the interpolate factor; llama.cpp defaults it to 1.0 when
+        // the GGUF omits it), and `rope.scaling.original_context_length` (the corr_dim ramp's
+        // `n_ctx_orig`; falls back to `context_length` like llama.cpp's `n_ctx_orig_yarn`).
+        // `rope.scaling.attn_factor` and the two ramp corners come along here: all three feed the
+        // same YaRN arithmetic (`seam::runner`'s `yarn_ff` ramp and `mla_scale`), and their
+        // defaults are llama.cpp's `llama_hparams` initializers. The corners are never read from
+        // the file: `deepseek2.cpp` and `deepseek32.cpp` do not read `rope.scaling.yarn_beta_fast`
+        // / `_slow` (only grok, k2-horizon, laguna and mistral3 do), so the reference ramps every
+        // deepseek2 file between its defaults whatever it declares.
+        let (
+            rope_scaling_yarn,
+            rope_scaling_factor,
+            rope_scaling_orig_ctx,
+            rope_attn_factor,
+            rope_yarn_beta_fast,
+            rope_yarn_beta_slow,
+        ) = if deepseek2 {
+            let type_key = mk("rope.scaling.type");
+            let yarn = match g.metadata().get(&type_key) {
+                None => false,
+                Some(v) => {
+                    let Some(s) = v.as_str() else {
+                        bail!("{type_key} is {}, not a string", meta_value_kind(v));
+                    };
+                    s == "yarn"
+                }
+            };
+            // `load_hparams` takes the factor from `rope.scaling.factor`, else the older
+            // `rope.scale_linear`, and reads an absent or zero one as no scaling.
+            let factor = match meta_f64(g, &mk("rope.scaling.factor"))? {
+                Some(f) => Some(f),
+                None => meta_f64(g, &mk("rope.scale_linear"))?,
+            }
+            .filter(|&f| f != 0.0)
+            .unwrap_or(1.0) as f32;
+            let orig_ctx = meta_u64(g, &mk("rope.scaling.original_context_length"))?
+                .map_or(n_ctx_train, |n| n as usize);
+            let attn_factor = meta_f64(g, &mk("rope.scaling.attn_factor"))?.unwrap_or(1.0) as f32;
+            (
+                yarn,
+                factor,
+                orig_ctx,
+                attn_factor,
+                YARN_BETA_FAST,
+                YARN_BETA_SLOW,
+            )
+        } else if deepseek4 {
+            // V4 reads only what the generic `llama_model::load_hparams` reads — no deepseek4
+            // loader key touches rope scaling — and applies it on the compressed tiers alone
+            // (`Config::dsv4_compressed_rope_divisors`). Absent, the type is `"linear"` and the
+            // factor 0, i.e. no scaling; `"none"` forces `freq_scale = 1` whatever the factor
+            // (`llama-context.cpp`); an unknown string trips the reference's
+            // `GGML_ASSERT(rope_scaling_type_train != UNSPECIFIED)`. `longrope` is a type the
+            // reference knows and V4 does not use, so it is refused here rather than given a
+            // meaning no file has been checked against.
+            let type_key = mk("rope.scaling.type");
+            let ty = match g.metadata().get(&type_key) {
+                None => "linear",
+                Some(v) => {
+                    let Some(s) = v.as_str() else {
+                        bail!("{type_key} is {}, not a string", meta_value_kind(v));
+                    };
+                    s
+                }
+            };
+            let factor = match meta_f64(g, &mk("rope.scaling.factor"))? {
+                Some(f) => Some(f),
+                None => meta_f64(g, &mk("rope.scale_linear"))?,
+            }
+            .unwrap_or(0.0) as f32;
+            let factor = if factor == 0.0 { 1.0 } else { factor };
+            let (yarn, factor) = match ty {
+                "yarn" => (true, factor),
+                "linear" => (false, factor),
+                "none" => (false, 1.0),
+                other => bail!("{type_key} = {other:?}: deepseek4 supports none, linear and yarn"),
+            };
+            let orig_ctx = meta_u64(g, &mk("rope.scaling.original_context_length"))?
+                .map_or(n_ctx_train, |n| n as usize);
+            // `rope.scaling.attn_factor` is not read: `deepseek4.cpp` passes its own
+            // `dsv4_rope_attn_factor` to every rope instead of `cparams.yarn_attn_factor`, the
+            // only place that key lands. Nor are the beta keys, as for deepseek2.
+            (yarn, factor, orig_ctx, 1.0, YARN_BETA_FAST, YARN_BETA_SLOW)
+        } else if let Some(y) = yarn_file {
+            (
+                true,
+                y.factor,
+                y.orig_ctx,
+                y.attn_factor,
+                y.beta_fast,
+                y.beta_slow,
+            )
+        } else {
+            (false, 1.0, 0, 1.0, YARN_BETA_FAST, YARN_BETA_SLOW)
+        };
+        Ok((
+            rope_scaling_yarn,
+            rope_scaling_factor,
+            rope_scaling_orig_ctx,
+            rope_attn_factor,
+            rope_yarn_beta_fast,
+            rope_yarn_beta_slow,
+        ))
+    }
+
+    /// Refuse a DeepSeek MLA file whose rope magnitude has a square that is not finite.
+    fn check_mla_rope(
+        &self,
+        rope_scaling_yarn: bool,
+        rope_scaling_factor: f32,
+        rope_yarn_log_mul: f32,
+        rope_attn_factor: f32,
+    ) -> Result<()> {
+        let Self {
+            arch,
+            deepseek2,
+            deepseek32,
+            ..
+        } = *self;
+        let mk = |k: &str| self.mk(k);
+        if deepseek2 {
+            let m = mla_rope_mscale(
+                deepseek32,
+                rope_scaling_yarn,
+                rope_scaling_factor,
+                rope_yarn_log_mul,
+                rope_attn_factor,
+            );
+            // The runner applies the magnitude as its square (`Config::mla_rope_magnitude`,
+            // `mla_q_rope_gain`); a square that is not finite would put NaN or infinity into every
+            // score. NaN fails this too.
+            if !(m * m).is_finite() {
+                bail!(
+                    "{arch} MLA rope: ggml_rope_ext would scale the rotary halves of Q and K by \
+                     {m} ({} = {rope_attn_factor}, {} = {}, {} = {rope_scaling_factor}, YaRN {})",
+                    mk("rope.scaling.attn_factor"),
+                    mk("rope.scaling.yarn_log_multiplier"),
+                    rope_yarn_log_mul * 0.1,
+                    mk("rope.scaling.factor"),
+                    if rope_scaling_yarn { "on" } else { "off" },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The MLA per-head dims, as `(head_k_mla, v_head_dim)`; zero on every other arch.
+    fn mla_head_dims(
+        &self,
+        key_length_mla: usize,
+        value_length_mla: usize,
+        qk_rope_dim: usize,
+    ) -> Result<(usize, usize)> {
+        let deepseek2 = self.deepseek2;
+        // MLA per-head dims, derived exactly as the reference does (`src/models/deepseek2.cpp`
+        // and `llama_hparams::n_embd_head_v_mla`): the NOPE width is the full per-head key width
+        // minus the rotary part, and the V width is the GGUF key verbatim.
+        let (head_k_mla, v_head_dim) = if deepseek2 {
+            // Mirrors `GGML_ASSERT(n_embd_head_qk_nope >= 1)`. Clamping instead would hand the
+            // MLA kernels a one-wide NOPE dim and produce garbage with no error.
+            let Some(qk_nope) = key_length_mla
+                .checked_sub(qk_rope_dim)
+                .filter(|nope| *nope > 0)
+            else {
+                bail!(
+                    "deepseek2 MLA: attention.key_length_mla ({key_length_mla}) must exceed \
+                     rope.dimension_count ({qk_rope_dim})"
+                );
+            };
+            if value_length_mla == 0 {
+                bail!("deepseek2 MLA: attention.value_length_mla must be positive");
+            }
+            (qk_nope, value_length_mla)
+        } else {
+            (0, 0)
+        };
+        Ok((head_k_mla, v_head_dim))
+    }
+
+    /// DeepSeek's group-limited routing keys, as `(n_expert_groups, n_expert_groups_used)`.
+    fn expert_groups(&self) -> Result<(u32, u32)> {
+        let Self { g, deepseek2, .. } = *self;
+        let mk = |k: &str| self.mk(k);
+        let n_expert_groups = if deepseek2 {
+            meta_u32(g, &mk("expert_group_count"))?.unwrap_or(0)
+        } else {
+            0
+        };
+        let n_expert_groups_used = if deepseek2 {
+            meta_u32(g, &mk("expert_group_used_count"))?.unwrap_or(0)
+        } else {
+            0
+        };
+        Ok((n_expert_groups, n_expert_groups_used))
+    }
+
+    /// The DeepSeek lightning indexer's `(head_count, key_length, top_k)`.
+    fn indexer_keys(&self) -> Result<(usize, usize, usize)> {
+        let Self {
+            g,
+            deepseek32,
+            deepseek4,
+            ..
+        } = *self;
+        let mk = |k: &str| self.mk(k);
+        // DeepSeek lightning indexer (V3.2 and V4 both). All three keys are REQUIRED (both
+        // `load_arch_hparams` read them with a plain `get_key`), and all three are dimensions the
+        // per-layer indexer tensors are shaped by — a zero would mis-shape them with nothing
+        // downstream able to notice. V4's indexer differs structurally (no `indexer.attn_k`, no
+        // `indexer.k_norm` — its keys come from the compressor) but is described by the same three
+        // numbers.
+        let (indexer_n_head, indexer_head_size, indexer_top_k) = if deepseek32 || deepseek4 {
+            let ix = |k: &str| -> Result<usize> {
+                let key = mk(k);
+                let v = meta_u64(g, &key)?.with_context(|| format!("{key} missing"))?;
+                positive_model_dimension(&key, v)
+            };
+            (
+                ix("attention.indexer.head_count")?,
+                ix("attention.indexer.key_length")?,
+                ix("attention.indexer.top_k")?,
+            )
+        } else {
+            (0, 0, 0)
+        };
+        Ok((indexer_n_head, indexer_head_size, indexer_top_k))
+    }
+
+    /// qwen35's `full_attention_interval`; `0` on every other arch.
+    fn full_attn_interval(&self) -> Result<usize> {
+        let Self { g, qwen35, .. } = *self;
+        let mk = |k: &str| self.mk(k);
+        // Positive: `qwen35.cpp` places layers by `(i + 1) % full_attn_interval`, which a zero
+        // turns into a division by zero there and into "every layer recurrent" here.
+        let full_attn_interval = if qwen35 {
+            let key = mk("full_attention_interval");
+            match meta_u64(g, &key)? {
+                Some(value) => positive_model_dimension(&key, value)?,
+                None => 4,
+            }
+        } else {
+            0
+        };
+        Ok(full_attn_interval)
+    }
+
+    /// `{arch}.{k}` as an integer the file must carry.
+    fn req_u64(&self, k: &str) -> Result<u64> {
+        let g = self.g;
+        let mk = |k: &str| self.mk(k);
+        let key = mk(k);
+        meta_u64(g, &key)?.with_context(|| format!("{key} missing"))
+    }
+
+    /// [`ArchCtx::req_u64`] as a model dimension ([`positive_model_dimension`]).
+    fn req_dim(&self, k: &str) -> Result<usize> {
+        let mk = |k: &str| self.mk(k);
+        positive_model_dimension(&mk(k), self.req_u64(k)?)
+    }
+
+    /// `{arch}.{k}` as a float the file must carry.
+    fn req_f32(&self, k: &str) -> Result<f32> {
+        let g = self.g;
+        let mk = |k: &str| self.mk(k);
+        let key = mk(k);
+        meta_f64(g, &key)?
+            .map(|v| v as f32)
+            .with_context(|| format!("{key} missing"))
+    }
+
+    /// `{arch}.{k}` as one value per layer, or `None` when the file omits it.
+    fn clamp_arr(&self, k: &str, n_layer_all: usize, n_layer: usize) -> Result<Option<Vec<f32>>> {
+        let g = self.g;
+        let mk = |k: &str| self.mk(k);
+        Ok(meta_f32_per_layer(g, &mk(k), n_layer_all)?.map(|mut v| {
+            v.truncate(n_layer);
+            v
+        }))
+    }
+
+    /// deepseek4's count hyperparameters, as `(o_group_count, o_lora_rank, hc_mult,
+    /// hc_sinkhorn_iters, hash_layer_count)`; zero on every other arch.
+    fn v4_counts(&self) -> Result<(usize, usize, usize, usize, usize)> {
+        let deepseek4 = self.deepseek4;
+        let req_u64 = |k: &str| self.req_u64(k);
+        let req_dim = |k: &str| self.req_dim(k);
+        // Widths that shape a tensor (`hc_dim = hc_mult * n_embd`, `wo_a`'s group split, `wo_b`'s
+        // `o_groups * o_lora_rank` input) are held to positive; a zero would divide by zero or
+        // silently collapse a dimension. The remaining three are counts and an epsilon, where zero
+        // is a legal — if degenerate — value, so they are only required to be PRESENT.
+        let (o_group_count, o_lora_rank, hc_mult, hc_sinkhorn_iters, hash_layer_count) =
+            if deepseek4 {
+                (
+                    req_dim("attention.output_group_count")?,
+                    req_dim("attention.output_lora_rank")?,
+                    req_dim("hyper_connection.count")?,
+                    req_u64("hyper_connection.sinkhorn_iterations")? as usize,
+                    req_u64("hash_layer_count")? as usize,
+                )
+            } else {
+                (0, 0, 0, 0, 0)
+            };
+        Ok((
+            o_group_count,
+            o_lora_rank,
+            hc_mult,
+            hc_sinkhorn_iters,
+            hash_layer_count,
+        ))
+    }
+
+    /// deepseek4's `(compress_rope_theta, hc_eps)`; zero on every other arch.
+    fn v4_floats(&self) -> Result<(f32, f32)> {
+        let deepseek4 = self.deepseek4;
+        let req_f32 = |k: &str| self.req_f32(k);
+        let (compress_rope_theta, hc_eps) = if deepseek4 {
+            (
+                req_f32("attention.compress_rope_freq_base")?,
+                req_f32("hyper_connection.epsilon")?,
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        Ok((compress_rope_theta, hc_eps))
+    }
+
+    /// deepseek4's per-layer compression ratios (`Config::compress_ratios`); empty on every
+    /// other arch.
+    fn compress_ratios(&self, n_layer: usize) -> Result<Vec<usize>> {
+        let Self { g, deepseek4, .. } = *self;
+        let mk = |k: &str| self.mk(k);
+        // `compress_ratios` is the master per-layer switch (see `Config::compress_ratios`). The
+        // reference reads the array length FIRST and throws when it is shorter than `block_count`,
+        // because `load_arch_tensors` then indexes `[il]` for every layer; the extra entries a
+        // longer array carries are simply unused, which is why this takes a prefix rather than
+        // demanding an exact length.
+        let compress_ratios: Vec<usize> = if deepseek4 {
+            let key = mk("attention.compress_ratios");
+            let arr = g
+                .metadata()
+                .get(&key)
+                .and_then(MetaValue::as_arr)
+                .with_context(|| format!("{key} missing (or not an array)"))?;
+            if arr.len() < n_layer {
+                bail!(
+                    "{key} is shorter than block_count: {} entries for {n_layer} layers",
+                    arr.len()
+                );
+            }
+            arr[..n_layer]
+                .iter()
+                .enumerate()
+                .map(|(il, v)| {
+                    let r = v.as_u64().unwrap_or(u64::MAX) as usize;
+                    // `deepseek4.cpp::load_arch_tensors`: "DeepSeek-V4 loader only supports
+                    // compression ratios 0, 4, and 128". An unknown ratio is not a wider variant of
+                    // a known one — it decides which tensors the layer HAS — so refuse rather than
+                    // round it to the nearest tier.
+                    if !matches!(r, 0 | 4 | 128) {
+                        bail!("{key}[{il}] = {v:?} is not one of 0, 4, 128");
+                    }
+                    Ok(r)
+                })
+                .collect::<Result<_>>()?
+        } else {
+            Vec::new()
+        };
+        Ok(compress_ratios)
+    }
+
+    /// deepseek4's `(swiglu_clamp_exp, swiglu_clamp_shexp)`; empty on every other arch.
+    fn swiglu_clamps(&self, n_layer_all: usize, n_layer: usize) -> Result<(Vec<f32>, Vec<f32>)> {
+        let deepseek4 = self.deepseek4;
+        let mk = |k: &str| self.mk(k);
+        let clamp_arr = |k: &str| self.clamp_arr(k, n_layer_all, n_layer);
+        // `get_key_or_arr(.., n_layer_all)` in the reference: ONE scalar broadcast to every layer, or a
+        // per-layer array. `swiglu_clamp_shexp` is the same key with `required = 0` and falls back
+        // to the routed clamp when absent, which is what a GGUF declaring only `_exp` means.
+        // The reference sizes it by `n_layer_all` (`block_count`), so that is the length checked;
+        // only the first `n_layer` entries are layers infr runs (the truncate matters once deepseek4
+        // NextN is supported; it is refused today, so `n_layer == n_layer_all` here).
+        let (swiglu_clamp_exp, swiglu_clamp_shexp) = if deepseek4 {
+            let key = mk("swiglu_clamp_exp");
+            let exp = clamp_arr("swiglu_clamp_exp")?.with_context(|| format!("{key} missing"))?;
+            let shexp = match clamp_arr("swiglu_clamp_shexp")? {
+                Some(v) => v,
+                None => exp.clone(),
+            };
+            (exp, shexp)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        Ok((swiglu_clamp_exp, swiglu_clamp_shexp))
+    }
+
+    /// The deepseek4 router and the keys it requires; nothing on every other arch.
+    fn check_v4_keys(&self, expert_gating_func: u8) -> Result<()> {
+        let Self { g, deepseek4, .. } = *self;
+        let mk = |k: &str| self.mk(k);
+        if deepseek4 {
+            // `deepseek4.cpp::load_arch_hparams` throws on anything but sqrt-softplus. That is not
+            // a placeholder for "the others are untested": the router this arch was trained with is
+            // the one that must run, and every other value here names a DIFFERENT function.
+            const SQRT_SOFTPLUS: u8 = 4;
+            if expert_gating_func != SQRT_SOFTPLUS {
+                bail!(
+                    "deepseek4 requires sqrt-softplus MoE scoring ({}={SQRT_SOFTPLUS}); got {}",
+                    mk("expert_gating_func"),
+                    expert_gating_func
+                );
+            }
+            // Keys the reference requires that the SHARED parses further down would otherwise
+            // default silently — and each default is wrong in a way nothing downstream can detect:
+            // `expert_weights_scale` falls back to unscaled, `expert_feed_forward_length` falls
+            // back to `n_ff / n_used`, and `attention.layer_norm_rms_epsilon` falls back to the
+            // generic 1e-5.
+            for key in [
+                "attention.layer_norm_rms_epsilon",
+                "expert_feed_forward_length",
+                "expert_shared_count",
+                "expert_weights_scale",
+                "expert_weights_norm",
+            ] {
+                let key = mk(key);
+                if g.metadata().get(&key).is_none() {
+                    bail!("{key} missing");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a DeepSeek2 file is the "lite" variant.
+    fn is_lite(&self) -> bool {
+        let Self {
+            g,
+            deepseek2,
+            deepseek32,
+            ..
+        } = *self;
+        // DeepSeek2 "lite" detection: the direct `wq` is present instead of the
+        // wq_a/q_a_norm/wq_b LoRA triple — a tensor-presence test, per docs/models/deepseek.md § Stage 2.
+        // llama.cpp reaches the same conclusion from a layer-count table
+        // (`deepseek2.cpp::load_arch_hparams`), which misclassifies any other model with the same
+        // depth; the tensors say it directly.
+        // V3.2 is never lite — `deepseek32.cpp` reads `q_lora_rank` unconditionally and its tensor
+        // loader has no `attn_q` arm at all — so the presence test does not run for it. Without
+        // this a V3.2 file that happened to carry a `blk.0.attn_q.weight` would drop the whole
+        // wq_a/q_a_norm/wq_b path the model actually has.
+        deepseek2 && !deepseek32 && g.tensors().iter().any(|t| t.name == "blk.0.attn_q.weight")
+    }
+
+    /// The routed-expert shape ([`MoeConfig`]); `None` on an arch with a dense FFN.
+    fn moe(
+        &self,
+        n_layer: usize,
+        n_ff: usize,
+        n_expert_groups: u32,
+        n_expert_groups_used: u32,
+        expert_gating_func: u8,
+        expert_weights_norm: bool,
+    ) -> Result<Option<MoeConfig>> {
+        let Self {
+            g,
+            arch,
+            deepseek,
+            deepseek2,
+            deepseek32,
+            deepseek4,
+            llama4,
+            ernie4_5_moe,
+            diffusion_gemma,
+            gemma4_moe,
+            qwen35_moe,
+            ..
+        } = *self;
+        let mk = |k: &str| self.mk(k);
+        // diffusion-gemma's MoE shape (128 experts / 8 used, softmax gating, no extra routed-weight
+        // scale) is parsed identically to qwen3moe's — only the FFN it feeds differs (dual FFN:
+        // dense ∥ MoE, summed, vs qwen3moe's MoE-only), which is a `seam` graph-build detail.
+        // qwen35moe's routed bank is parsed the SAME way too (same softmax + top-k-renormalize
+        // gating, confirmed against llama.cpp's `qwen35moe.cpp::build_layer_ffn` — hardcoded
+        // `LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX`/`norm_w=true`, identical to qwen3moe); only its
+        // Qwen2-MoE-style SHARED expert (`shexp_ff` below) is genuinely new.
+        let moe = if arch == crate::arch::QWEN3_MOE
+            || diffusion_gemma
+            || qwen35_moe
+            || gemma4_moe
+            || llama4
+            || deepseek
+            || deepseek2
+            || deepseek4
+            || ernie4_5_moe
+        {
+            let exp_key = mk("expert_count");
+            let n_expert = positive_model_dimension(
+                &exp_key,
+                meta_u64(g, &exp_key)?.with_context(|| format!("{exp_key} missing"))?,
+            )?;
+            let used_key = mk("expert_used_count");
+            let n_used = positive_model_dimension(
+                &used_key,
+                meta_u64(g, &used_key)?.with_context(|| format!("{used_key} missing"))?,
+            )?;
+            if n_used > n_expert {
+                bail!("{used_key} ({n_used}) exceeds {exp_key} ({n_expert})");
+            }
+            if n_expert_groups > 0 {
+                let grp_key = mk("expert_group_count");
+                let grp_used_key = mk("expert_group_used_count");
+                if !n_expert.is_multiple_of(n_expert_groups as usize) {
+                    bail!(
+                        "{exp_key} ({n_expert}) is not divisible by {grp_key} ({n_expert_groups})"
+                    );
+                }
+                if n_expert_groups > 1 {
+                    if n_expert_groups_used == 0 || n_expert_groups_used > n_expert_groups {
+                        bail!(
+                            "{grp_used_key} ({n_expert_groups_used}) must be in \
+                             1..={n_expert_groups} when {grp_key} = {n_expert_groups}"
+                        );
+                    }
+                } else if n_expert_groups_used > n_expert_groups {
+                    bail!(
+                        "{grp_used_key} ({n_expert_groups_used}) exceeds {grp_key} \
+                         ({n_expert_groups})"
+                    );
+                }
+            } else if n_expert_groups_used > 0 {
+                bail!(
+                    "{} ({n_expert_groups_used}) is set without {}",
+                    mk("expert_group_used_count"),
+                    mk("expert_group_count"),
+                );
+            }
+            let n_ff_exp = if ernie4_5_moe {
+                ernie4_5_moe_expert_ff(g, &mk("expert_feed_forward_length"), n_layer)?
+            } else {
+                meta_u64(g, &mk("expert_feed_forward_length"))?
+                    .map(|v| v as usize)
+                    .unwrap_or(n_ff / n_used)
+            };
+            // llama4 hardcodes SIGMOID gating, NO top-k renormalization, and weight-before-FFN
+            // (`models/llama4.cpp::build_arch_graph` → `build_moe_ffn(.., norm_w=false, ..,
+            // LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID)` with `weight_before_ffn = arch == LLAMA4`).
+            // Its routed-weight scale is `expert_weights_scale` (absent on Scout → unscaled).
+            // DeepSeek V1 hardcodes SOFTMAX gating, NO top-k renormalization, weight-after-FFN,
+            // and scale from `expert_weights_scale` — matching the reference's
+            // `build_deepseek` (`src/models/deepseek.cpp`). Every other MoE arch here is softmax
+            // + renormalized top-k, output-weighted, scale 1.0.
+            // llama4's and DeepSeek's scale both reach llama.cpp's `build_moe_ffn`, which applies
+            // it only when it is neither 0 nor 1, so an absent or zero key means "unscaled".
+            // Multiplying by the raw 0 instead silently zeroes every routed expert.
+            let routed_weights_scale = || -> Result<f32> {
+                Ok(meta_f64(g, &mk("expert_weights_scale"))?
+                    .filter(|&s| s != 0.0)
+                    .unwrap_or(1.0) as f32)
+            };
+            let (gating, norm_w, weight_before, scale) = if llama4 {
+                (
+                    infr_core::graph::MoeGating::Sigmoid,
+                    false,
+                    true,
+                    routed_weights_scale()?,
+                )
+            } else if deepseek2 || deepseek4 {
+                // For the GLM 4.7 Lite test in `config_tests.rs`,
+                // `deepseek2.cpp::load_arch_hparams` sizes the vocabulary from
+                // `{arch}.vocab_size`, else the token list (not the embedding rows `vocab` is
+                // read from).
+                let glm47_lite =
+                    || -> Result<bool> {
+                        let n_vocab = match meta_u64(g, &mk("vocab_size"))? {
+                            Some(v) => Some(v),
+                            None => md_arr(g.metadata(), "tokenizer.ggml.tokens")?
+                                .map(|tokens| tokens.len() as u64),
+                        };
+                        Ok(GLM47_LITE_N_LAYER.contains(&n_layer)
+                            && n_vocab == Some(GLM47_LITE_N_VOCAB))
+                    };
+                let gating = match expert_gating_func {
+                    // 0 = the key is absent. `deepseek2.cpp::load_arch_hparams` fills it in for
+                    // the GGUFs written before `expert_gating_func` existed: sigmoid for GLM 4.7
+                    // Lite's shape, softmax (the old V2/V2.5 files) otherwise. `deepseek32` and
+                    // `deepseek4` require the key, so their 0 is never filled in this way.
+                    0 => {
+                        if deepseek2 && !deepseek32 && glm47_lite()? {
+                            infr_core::graph::MoeGating::Sigmoid
+                        } else {
+                            infr_core::graph::MoeGating::Softmax
+                        }
+                    }
+                    1 => infr_core::graph::MoeGating::Softmax,
+                    2 => infr_core::graph::MoeGating::Sigmoid,
+                    4 => infr_core::graph::MoeGating::SqrtSoftplus,
+                    // 3 is softmax-over-SELECTED-weights, a different function from 1 — there is
+                    // no `MoeGating` for it, and falling back to plain softmax would silently
+                    // change the routing rather than fail.
+                    other => bail!("{arch}.expert_gating_func = {other} is not supported"),
+                };
+                (
+                    gating,
+                    expert_weights_norm,
+                    false, // weight-before-FFN: always false for deepseek2
+                    routed_weights_scale()?,
+                )
+            } else if deepseek {
+                (
+                    infr_core::graph::MoeGating::Softmax,
+                    false,
+                    false,
+                    routed_weights_scale()?,
+                )
+            } else {
+                // qwen3moe, qwen35moe, gemma4 MoE, diffusion-gemma and ernie4_5-moe (whose builder
+                // passes `hparams.expert_weights_scale`, a key its loader never reads, so it stays
+                // at 0 = unscaled).
+                (infr_core::graph::MoeGating::Softmax, true, false, 1.0)
+            };
+            Some(MoeConfig {
+                n_expert,
+                n_used,
+                n_ff_exp,
+                scale,
+                gating,
+                norm_w,
+                weight_before,
+                n_expert_groups,
+                n_expert_groups_used,
+            })
+        } else {
+            None
+        };
+        Ok(moe)
+    }
+
+    /// `(head_dim, rope_dim, head_dim_swa, rope_dim_swa)`: gemma4's sliding-window layers have
+    /// their own, every other arch repeats the full layers'.
+    fn swa_head_dims(
+        &self,
+        head_dim: usize,
+        rope_dim: usize,
+    ) -> Result<(usize, usize, usize, usize)> {
+        let Self { g, gemma4, .. } = *self;
+        let mk = |k: &str| self.mk(k);
+        let (head_dim, rope_dim, head_dim_swa, rope_dim_swa) = if gemma4 {
+            let hd_full = head_dim;
+            let swa_key = mk("attention.key_length_swa");
+            let hd_swa = match meta_u64(g, &swa_key)? {
+                Some(value) => positive_model_dimension(&swa_key, value)?,
+                None => hd_full,
+            };
+            let rd_full = rope_dim;
+            let rd_swa_key = mk("rope.dimension_count_swa");
+            let rd_swa = rope_dimension_count(
+                &rd_swa_key,
+                meta_u64(g, &rd_swa_key)?.unwrap_or(hd_swa as u64),
+                hd_swa,
+            )?;
+            (hd_full, rd_full, hd_swa, rd_swa)
+        } else {
+            (head_dim, rope_dim, head_dim, rope_dim)
+        };
+        Ok((head_dim, rope_dim, head_dim_swa, rope_dim_swa))
+    }
+
+    /// qwen35's `(ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank)`; zero on
+    /// every other arch.
+    fn ssm_dims(&self) -> Result<(usize, usize, usize, usize, usize)> {
+        let Self { g, qwen35, .. } = *self;
+        let mk = |k: &str| self.mk(k);
+        // qwen35 (gated-DeltaNet hybrid) extras. These metadata keys sit directly under `qwen35.*`
+        // (NOT `qwen35.attention.*`).
+        let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) = if qwen35 {
+            (
+                // Positive: the conv state keeps `ssm_d_conv - 1` past steps.
+                positive_model_dimension(
+                    &mk("ssm.conv_kernel"),
+                    meta_u64(g, &mk("ssm.conv_kernel"))?.context("qwen35 ssm.conv_kernel")?,
+                )?,
+                meta_u64(g, &mk("ssm.state_size"))?.context("qwen35 ssm.state_size")? as usize,
+                meta_u64(g, &mk("ssm.inner_size"))?.context("qwen35 ssm.inner_size")? as usize,
+                meta_u64(g, &mk("ssm.group_count"))?.context("qwen35 ssm.group_count")? as usize,
+                meta_u64(g, &mk("ssm.time_step_rank"))?.context("qwen35 ssm.time_step_rank")?
+                    as usize,
+            )
+        } else {
+            (0, 0, 0, 0, 0)
+        };
+        Ok((
+            ssm_d_conv,
+            ssm_d_state,
+            ssm_d_inner,
+            ssm_n_group,
+            ssm_dt_rank,
+        ))
+    }
+
+    /// LFM3's `(swa_layers, shortconv_l_cache)`, with the checks on its layer layout; empty and
+    /// zero on every other arch.
+    fn lfm3_extras(&self, n_layer: usize, shortconv_layers: &[bool]) -> Result<(Vec<bool>, usize)> {
+        let Self { g, lfm3, .. } = *self;
+        let mk = |k: &str| self.mk(k);
+        let req_dim = |k: &str| self.req_dim(k);
+        // LFM3 extras, read as `lfm3.cpp::load_arch_hparams` reads them.
+        let (swa_layers, shortconv_l_cache) = if lfm3 {
+            // A file declaring `attention.causal = false` is the non-causal "d1" variant, whose
+            // full-attention layers read the prompt both ways with no cache at all — a different
+            // model from the causal one this port runs.
+            if meta_bool(g, &mk("attention.causal"))? == Some(false) {
+                bail!(
+                    "{} = false (the non-causal LFM3 variant) is not supported",
+                    mk("attention.causal")
+                );
+            }
+            let key = mk("attention.sliding_window_pattern");
+            let swa: Vec<bool> = g
+                .metadata()
+                .get(&key)
+                .and_then(MetaValue::as_arr)
+                .with_context(|| format!("{key} missing or not an array"))?
+                .iter()
+                .map(|v| match v {
+                    MetaValue::Bool(b) => Ok(*b),
+                    other => bail!("{key} holds {other:?}, not a bool"),
+                })
+                .collect::<Result<_>>()?;
+            if swa.len() != n_layer {
+                bail!("{key} has {} entries for {n_layer} layers", swa.len());
+            }
+            if !swa.iter().any(|&w| w) {
+                bail!("LFM3 requires sliding window attention layers; {key} marks none");
+            }
+            // `lfm3.cpp::load_arch_tensors` creates `rope_freqs` as a required tensor on the
+            // first full-attention layer (window layers take none), so a file with a full layer
+            // and no divisors is refused there rather than roped without them.
+            let full_layer = (0..n_layer).find(|&l| !shortconv_layers[l] && !swa[l]);
+            if let Some(l) = full_layer {
+                if !g.tensors().iter().any(|t| t.name == "rope_freqs.weight") {
+                    bail!(
+                        "LFM3 full-attention layer {l} needs rope_freqs.weight, which is missing"
+                    );
+                }
+            }
+            let l_cache = req_dim("shortconv.l_cache")?;
+            if l_cache < 2 {
+                bail!(
+                    "{} = {l_cache}: the short convolution needs a history",
+                    mk("shortconv.l_cache")
+                );
+            }
+            (swa, l_cache)
+        } else {
+            (Vec::new(), 0)
+        };
+        Ok((swa_layers, shortconv_l_cache))
+    }
+
+    /// diffusion-gemma's `(canvas_length, mask_token_id)`; zero on every other arch.
+    fn diffusion_canvas(&self) -> Result<(usize, u32)> {
+        let Self {
+            g, diffusion_gemma, ..
+        } = *self;
+        // diffusion-gemma's canvas/mask keys sit at the TOP level (`diffusion.*` /
+        // `tokenizer.ggml.*`), not namespaced under `{arch}.*` like everything else above —
+        // matches the reference loader (`diffusion-gemma.cpp: load_arch_hparams`) verbatim.
+        let canvas_length = if diffusion_gemma {
+            let cl = meta_u64(g, "diffusion.canvas_length")?.context("diffusion.canvas_length")?
+                as usize;
+            if cl == 0 {
+                bail!("DiffusionGemma requires a positive diffusion.canvas_length");
+            }
+            cl
+        } else {
+            0
+        };
+        let mask_token_id = if diffusion_gemma {
+            meta_u32(g, "tokenizer.ggml.mask_token_id")?.unwrap_or(4)
+        } else {
+            0
+        };
+        Ok((canvas_length, mask_token_id))
+    }
+
+    /// diffusion-gemma's entropy-bound sampler parameters, in the order of the `Config::eb_*`
+    /// fields; zero on every other arch.
+    fn diffusion_sampler(&self) -> Result<(usize, f32, f32, f32, usize, f32)> {
+        let Self {
+            g, diffusion_gemma, ..
+        } = *self;
+        // Entropy-bound sampler params (`diffusion.eb_*`), fallbacks matching
+        // `diffusion-cli.cpp`'s `meta_f`/`meta_i` defaults exactly.
+        let (
+            eb_max_steps,
+            eb_t_min,
+            eb_t_max,
+            eb_entropy_bound,
+            eb_stability_threshold,
+            eb_confidence_threshold,
+        ) = if diffusion_gemma {
+            (
+                meta_u64(g, "diffusion.eb_max_steps")?.unwrap_or(48) as usize,
+                meta_f64(g, "diffusion.eb_t_min")?.unwrap_or(0.4) as f32,
+                meta_f64(g, "diffusion.eb_t_max")?.unwrap_or(0.8) as f32,
+                meta_f64(g, "diffusion.eb_entropy_bound")?.unwrap_or(0.1) as f32,
+                meta_u64(g, "diffusion.eb_stability_threshold")?.unwrap_or(1) as usize,
+                meta_f64(g, "diffusion.eb_confidence_threshold")?.unwrap_or(0.005) as f32,
+            )
+        } else {
+            (0, 0.0, 0.0, 0.0, 0, 0.0)
+        };
+        Ok((
+            eb_max_steps,
+            eb_t_min,
+            eb_t_max,
+            eb_entropy_bound,
+            eb_stability_threshold,
+            eb_confidence_threshold,
+        ))
+    }
+
+    /// `(attn_temp_scale, attn_temp_floor_scale)`: deepseek2's attention temperature.
+    fn attn_temperature(&self) -> Result<(f32, u32)> {
+        let Self {
+            g,
+            deepseek2,
+            deepseek32,
+            ..
+        } = *self;
+        let mk = |k: &str| self.mk(k);
+        // See `Config::attn_temp_scale`. deepseek32's builder reads neither temperature key, so
+        // only the deepseek2 string is checked.
+        let (attn_temp_scale, attn_temp_floor_scale) = if deepseek2 && !deepseek32 {
+            let scale_key = mk("attention.temperature_scale");
+            match meta_f64(g, &scale_key)? {
+                Some(scale) if scale != 0.0 => {
+                    let len_key = mk("attention.temperature_length");
+                    // `llm_graph_input_attn_temp::set_input` asserts a nonzero floor scale.
+                    let len = meta_u64(g, &len_key)?.unwrap_or(0);
+                    if len == 0 {
+                        bail!(
+                            "{scale_key} = {scale} needs a positive {len_key} (the position the \
+                             attention temperature starts from); the file has none"
+                        );
+                    }
+                    let Ok(len) = u32::try_from(len) else {
+                        bail!("{len_key} = {len} does not fit the reference's u32");
+                    };
+                    (scale as f32, len)
+                }
+                _ => (0.0, 0),
+            }
+        } else {
+            (0.0, 0)
+        };
+        Ok((attn_temp_scale, attn_temp_floor_scale))
+    }
+
+    /// The period of the sliding-window layer pattern; `0` where the arch has no period.
+    fn swa_pattern(&self, swa_window: usize, n_layer: usize) -> Result<usize> {
+        let Self {
+            g, deepseek4, lfm3, ..
+        } = *self;
+        let mk = |k: &str| self.mk(k);
+        // deepseek4 keeps `swa_pattern` at 0: the field means "every p-th layer is FULL", and V4
+        // has no full layers (`set_swa_pattern(0)`). `Config::is_swa_layer` special-cases the arch
+        // instead — reading `attention.sliding_window_pattern` here would invent a period the file
+        // does not declare and make five layers in six look full.
+        // LFM3 names each layer instead (`swa_layers` below), so it has no period either.
+        let swa_pattern = if swa_window == 0 || deepseek4 || lfm3 {
+            0
+        } else if let Some(arr) = g
+            .metadata()
+            .get(&mk("attention.sliding_window_pattern"))
+            .and_then(MetaValue::as_arr)
+        {
+            let pattern = arr
+                .iter()
+                .position(|v| matches!(v, MetaValue::Bool(false)))
+                .map(|i| i + 1)
+                .unwrap_or(6);
+            check_swa_pattern_periodic(
+                &mk("attention.sliding_window_pattern"),
+                arr,
+                n_layer,
+                pattern,
+            )?;
+            pattern
+        } else {
+            meta_u64(g, &mk("attention.sliding_window_pattern"))?.unwrap_or(6) as usize
+        };
+        Ok(swa_pattern)
+    }
+
+    /// gemma4's `(final_softcap, n_embd_per_layer, n_layer_kv_from_start)`; `(0.0, 0, n_layer)` on
+    /// every other arch.
+    fn gemma4_keys(&self, n_layer: usize) -> Result<(f32, usize, usize)> {
+        let Self { g, gemma4, .. } = *self;
+        let mk = |k: &str| self.mk(k);
+        let final_softcap = if gemma4 {
+            meta_f64(g, &mk("final_logit_softcapping"))?.unwrap_or(0.0) as f32
+        } else {
+            0.0
+        };
+        let n_embd_per_layer = if gemma4 {
+            meta_u64(g, &mk("embedding_length_per_layer_input"))?.unwrap_or(0) as usize
+        } else {
+            0
+        };
+        let n_layer_kv_from_start = if gemma4 {
+            let key = mk("attention.shared_kv_layers");
+            let shared = meta_u64(g, &key)?.unwrap_or(0) as usize;
+            let own = n_layer.saturating_sub(shared);
+            // `kv_src_layer` points an SWA shared layer at the own-KV layer BEFORE the last one,
+            // so any sharing needs at least that many own-KV layers or the index underflows.
+            if shared > 0 && own < 2 {
+                bail!("{key} = {shared} leaves {own} of {n_layer} layers with their own KV");
+            }
+            own
+        } else {
+            n_layer
+        };
+        Ok((final_softcap, n_embd_per_layer, n_layer_kv_from_start))
+    }
+
+    /// `(moe_interleave_step, no_rope_step, kq_l2norm)`: llama4's iRoPE and interleave keys,
+    /// smollm3's NoPE step and ernie4_5-moe's interleave step.
+    fn interleave_step(&self, moe: Option<MoeConfig>) -> Result<(usize, usize, bool)> {
+        let Self {
+            g,
+            llama4,
+            smollm3,
+            ernie4_5_moe,
+            ..
+        } = *self;
+        let mk = |k: &str| self.mk(k);
+        // llama4 iRoPE + MoE interleave. `interleave_moe_layer_step` defaults to 1 (every layer MoE,
+        // as on Scout). The NoPE step: the reference forces the chunked-attention branch whenever
+        // `attention.sliding_window` is absent or nonzero, in which case `n_no_rope_layer_step`
+        // stays its default 4; only an explicit `sliding_window == 0` disables NoPE (all-rope). The
+        // chunk size and the NoPE attention temperature are hardcoded on that branch too; infr
+        // implements neither, so the context is capped where they start to matter — see
+        // `Config::faithful_ctx_limit`.
+        let (moe_interleave_step, no_rope_step, kq_l2norm) = if llama4 {
+            let step = meta_u64(g, &mk("interleave_moe_layer_step"))?.unwrap_or(1) as usize;
+            let no_rope = match meta_u64(g, &mk("attention.sliding_window"))? {
+                Some(0) => 0, // all-rope (swa_type NONE)
+                _ => 4,       // chunked branch → default no_rope_layer_step
+            };
+            // `use_kq_norm = type != LLM_TYPE_17B_128E` (i.e. n_expert != 128).
+            let l2 = moe.map(|m| m.n_expert != 128).unwrap_or(true);
+            (step, no_rope, l2)
+        } else if smollm3 {
+            (0, SMOLLM3_NO_ROPE_STEP, false)
+        } else if ernie4_5_moe {
+            // Required, and asserted positive by the graph builder (`ernie4-5-moe.cpp`).
+            let key = mk("interleave_moe_layer_step");
+            let step = meta_u64(g, &key)?.with_context(|| format!("{key} missing"))? as usize;
+            if step == 0 {
+                bail!("{key} must be positive");
+            }
+            (step, 0, false)
+        } else {
+            (0, 0, false)
+        };
+        Ok((moe_interleave_step, no_rope_step, kq_l2norm))
+    }
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Config {
     /// Whether layer `il` uses sliding-window (vs full) attention. gemma interleaves SWA with full
@@ -1191,161 +2399,30 @@ impl Config {
         // concatenated-heads attention output BEFORE the o-projection, and `ffn_sub_norm` on the
         // FFN intermediate BEFORE `ffn_down`. Gates both the extra weight loads and the graph ops.
         let sub_norm = crate::arch::is_bitnet(&arch);
-        // DeepSeek V1: the llama skeleton (NORM/interleaved rope, no bias, no qk-norm) plus a
-        // softmax-gated MoE (no top-k renormalization, shared expert summed in plain). See
-        // docs/models/deepseek.md § Stage 1. All the divergent semantics are HARDCODED in the reference
-        // loader (`src/models/deepseek.cpp`), not metadata-driven.
-        let deepseek = arch == crate::arch::DEEPSEEK;
-        // DeepSeek V3.2 IS deepseek2 plus the lightning indexer: the same absorbed MLA, the same
-        // one-compressed-row KV geometry, the same group-limited MoE with router bias, the same
-        // dense-lead threshold and the same YaRN. So `deepseek2` — which is what every one of those
-        // gates reads, here and in `seam` — widens to cover it, exactly as `gemma4` widens over
-        // `diffusion-gemma` and `qwen35` over `qwen35moe` below. `deepseek32` alone gates the parts
-        // that genuinely differ (mandatory MLA / q_lora_rank / expert_gating_func, the indexer).
-        let deepseek32 = arch == crate::arch::DEEPSEEK32;
-        let deepseek2 = arch == crate::arch::DEEPSEEK2 || deepseek32;
-        // DeepSeek V4 does NOT widen `deepseek2`, and that is the whole point: V4 is not MLA. It
-        // has no `kv_lora_rank`, no `wk_b`/`wv_b` and no compressed-KV row, so every `deepseek2`
-        // gate — the MLA mixer, `kv_row_elems`' 576-wide row, the f16-only cache, the group-limited
-        // router — is wrong for it. Sharing is limited to the MoE block, the shared expert, the
-        // Q-LoRA projection and generic plumbing, each of which is picked up by name below.
-        let deepseek4 = arch == crate::arch::DEEPSEEK4;
-        // llama4 (Scout etc.): shares the llama attention skeleton (NORM/interleaved rope, no bias,
-        // converter-permuted q/k) but adds a 16-expert sigmoid top-1 MoE + iRoPE (per-layer NoPE) +
-        // a weightless post-rope Q/K L2-norm. All the divergent semantics are HARDCODED for `llama4`
-        // in the reference loader (`models/llama4.cpp`), not metadata-driven.
-        let llama4 = arch == crate::arch::LLAMA4;
-        // smollm3 is the llama block with a hardcoded NoPE step and nothing else (see
-        // `arch::SMOLLM3`), so it gates only `no_rope_step` below; every llama4 gate stays off.
-        let smollm3 = arch == crate::arch::SMOLLM3;
-        // ernie4_5-moe is the dense ernie4_5 (llama) block with an FFN swapped in on its MoE
-        // layers; it gates only the MoE parses below (`moe`, `n_layer_dense_lead`,
-        // `moe_interleave_step`, `shexp_ff`, `optional_router_bias`).
-        let ernie4_5_moe = arch == crate::arch::ERNIE4_5_MOE;
-        let diffusion_gemma = arch == crate::arch::DIFFUSION_GEMMA;
-        // diffusion-gemma's backbone IS gemma4's (heterogeneous per-layer dims, V-norm,
-        // freq_factors, softcap) verbatim — see docs/models/diffusion-gemma.md — so it folds into the same
-        // gate as every other gemma4-shared parse below. `diffusion_gemma` gates only what's
-        // actually different (dual FFN, canvas/mask fields, encoder-scalar tensor name).
-        let gemma4 = arch == crate::arch::GEMMA4 || diffusion_gemma;
-        let gemma = arch == crate::arch::GEMMA3 || gemma4;
-        // gemma4 MoE (26B-A4B): the same gemma4 backbone with a routed-expert FFN — structurally
-        // identical to diffusion-gemma's dual FFN (dense GeGLU ∥ 128-expert MoE, fused `gate_up_exps`
-        // + per-expert `down_exps` scale + router-input rmsnorm/scale, summed), minus the diffusion
-        // decode. Detected by expert tensors on a plain `gemma4` arch (dense E2B/E4B carry none).
-        // Gates the `FfnW::DiffusionMoe` FFN build via `dual_moe()`; every other gemma4-shared field
-        // (attention, softcap, `layer_output_scale`) is unchanged.
-        let gemma4_moe =
-            arch == crate::arch::GEMMA4 && meta_u64(g, &format!("{arch}.expert_count"))?.is_some();
-        // qwen35moe (Qwen3.6 MoE) runs the identical DeltaNet/full-attention skeleton as dense
-        // qwen35 — `qwen35` gates every shared field below; `qwen35_moe` alone gates the FFN
-        // shape (routed-expert bank + shared expert vs plain dense).
-        let qwen35_moe = arch == crate::arch::QWEN35_MOE;
-        let qwen35 = arch == crate::arch::QWEN35 || qwen35_moe;
-        // LFM3 is its own skeleton (short-convolution layers between QK-normed, head-gated
-        // attention layers); it gates only its own parses below and shares no other arch's flag.
-        let lfm3 = arch == crate::arch::LFM3;
+        let cx = ArchCtx::new(g, &arch)?;
+        let ArchCtx {
+            deepseek,
+            deepseek32,
+            deepseek2,
+            deepseek4,
+            llama4,
+            ernie4_5_moe,
+            diffusion_gemma,
+            gemma4,
+            gemma,
+            gemma4_moe,
+            qwen35_moe,
+            qwen35,
+            lfm3,
+            ..
+        } = cx;
         let mk = |k: &str| format!("{arch}.{k}");
-        // DeepSeek2-specific metadata: MLA dims, MoE gating function, YaRN (everything EXCEPT
-        // "lite" detection, which needs n_layer — added after `n_layer` below).
         let (q_lora_rank, kv_lora_rank, key_length_mla, value_length_mla, qk_rope_dim) =
-            if deepseek2 {
-                if deepseek32 {
-                    // `deepseek32.cpp::load_arch_tensors` opens with
-                    // `if (!hparams.is_mla()) throw "DEEPSEEK32 architecture requires MLA"`, and
-                    // `llama_hparams::is_mla()` is "both MLA head-length keys are non-zero" (they
-                    // default to 0 when absent). V3.2 has NO unabsorbed fallback at all, so say
-                    // that, rather than letting the generic deepseek2 message below describe a
-                    // derivation this arch never had.
-                    for key in ["attention.key_length_mla", "attention.value_length_mla"] {
-                        if meta_u64(g, &mk(key))?.unwrap_or(0) == 0 {
-                            bail!(
-                                "deepseek32 architecture requires MLA: {} is missing or zero",
-                                mk(key)
-                            );
-                        }
-                    }
-                }
-                // `deepseek32.cpp` reads `q_lora_rank` unconditionally — V3.2 has no "lite"
-                // variant carrying a direct `wq`, so a file without the key is not a lite model,
-                // it is a broken one.
-                let qlr = if deepseek32 {
-                    meta_u64(g, &mk("attention.q_lora_rank"))?
-                        .context("deepseek32.attention.q_lora_rank")? as usize
-                } else {
-                    meta_u64(g, &mk("attention.q_lora_rank"))?.unwrap_or(0) as usize
-                };
-                let kvlr = meta_u64(g, &mk("attention.kv_lora_rank"))?
-                    .context("deepseek2.attention.kv_lora_rank")?
-                    as usize;
-                // No default for either MLA length: `head_k_mla`/`v_head_dim` below are derived
-                // from them and nothing downstream can detect a wrong guess — the attention is
-                // simply mis-shaped. llama.cpp routes a GGUF that carries neither key through
-                // `is_mla() == false` (`llama_hparams::is_mla`), the unabsorbed `wkv_b` path,
-                // which infr does not implement; refuse the file instead.
-                let key_mla = mk("attention.key_length_mla");
-                let Some(klen) = meta_u64(g, &key_mla)? else {
-                    bail!("{key_mla} missing: deepseek2 MLA head dims cannot be derived");
-                };
-                let value_mla = mk("attention.value_length_mla");
-                let Some(vlen) = meta_u64(g, &value_mla)? else {
-                    bail!("{value_mla} missing: deepseek2 MLA head dims cannot be derived");
-                };
-                let rope_key = mk("rope.dimension_count");
-                let qkr = even_rope_dimension(&rope_key, meta_u64(g, &rope_key)?.unwrap_or(64))?;
-                (qlr, kvlr, klen as usize, vlen as usize, qkr)
-            } else {
-                (0, 0, 0, 0, 0)
-            };
-        let (expert_gating_func, expert_weights_norm, rope_yarn_log_mul) = if deepseek2 || deepseek4
-        {
-            // deepseek2 tolerates the key's absence (0), which the MoE mapping below fills in by
-            // `deepseek2.cpp`'s rule for files written before the key existed. `deepseek32.cpp`
-            // and `deepseek4.cpp` read it with no such fallback, and neither arch's real value is
-            // softmax — defaulting it would silently re-route.
-            let gf = if deepseek32 || deepseek4 {
-                let key = mk("expert_gating_func");
-                let gf = meta_u8(g, &key)?.with_context(|| format!("{key} missing"))?;
-                // An explicit 0 is "no gating function": the reference keeps it, and
-                // `build_moe_ffn` (`llama-graph.cpp`) aborts on it at the first MoE layer, so
-                // llama.cpp cannot run the file. (deepseek4 refuses every value but
-                // sqrt-softplus further down.)
-                if deepseek32 && gf == 0 {
-                    bail!("{key} = 0 names no gating function (llama.cpp aborts on it)");
-                }
-                gf
-            } else {
-                meta_u8(g, &mk("expert_gating_func"))?.unwrap_or(0)
-            };
-            let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false);
-            // `yarn_log_multiplier` is the input to deepseek2's MLA score mscale. V4's three
-            // attention call sites all use a plain `1/√head_dim` — none of stage 2's mscale² games
-            // — so the key stays unread there rather than feeding an arithmetic V4 does not have.
-            let mut ylm = if deepseek2 {
-                meta_f64(g, &mk("rope.scaling.yarn_log_multiplier"))?.unwrap_or(0.0) as f32
-            } else {
-                0.0
-            };
-            if ylm != 0.0 {
-                ylm /= 0.1_f32; // convert-script fix
-            }
-            (gf, norm, ylm)
-        } else {
-            (0, false, 0.0)
-        };
+            cx.mla_keys()?;
+        let (expert_gating_func, expert_weights_norm, rope_yarn_log_mul) = cx.moe_gating_keys()?;
         // The model's trained context length (its default max context). Default 8192 if absent.
         let n_ctx_train = declared_context_length(g, &arch)?;
         let yarn_file = Yarn::declared(g, &arch, n_ctx_train)?;
-        // DeepSeek V2+ YaRN: `rope.scaling.type` (string; `"yarn"` enables the full frequency
-        // ramp), `rope.scaling.factor` (the interpolate factor; llama.cpp defaults it to 1.0 when
-        // the GGUF omits it), and `rope.scaling.original_context_length` (the corr_dim ramp's
-        // `n_ctx_orig`; falls back to `context_length` like llama.cpp's `n_ctx_orig_yarn`).
-        // `rope.scaling.attn_factor` and the two ramp corners come along here: all three feed the
-        // same YaRN arithmetic (`seam::runner`'s `yarn_ff` ramp and `mla_scale`), and their
-        // defaults are llama.cpp's `llama_hparams` initializers. The corners are never read from
-        // the file: `deepseek2.cpp` and `deepseek32.cpp` do not read `rope.scaling.yarn_beta_fast`
-        // / `_slow` (only grok, k2-horizon, laguna and mistral3 do), so the reference ramps every
-        // deepseek2 file between its defaults whatever it declares.
         let (
             rope_scaling_yarn,
             rope_scaling_factor,
@@ -1353,163 +2430,20 @@ impl Config {
             rope_attn_factor,
             rope_yarn_beta_fast,
             rope_yarn_beta_slow,
-        ) = if deepseek2 {
-            let type_key = mk("rope.scaling.type");
-            let yarn = match g.metadata().get(&type_key) {
-                None => false,
-                Some(v) => {
-                    let Some(s) = v.as_str() else {
-                        bail!("{type_key} is {}, not a string", meta_value_kind(v));
-                    };
-                    s == "yarn"
-                }
-            };
-            // `load_hparams` takes the factor from `rope.scaling.factor`, else the older
-            // `rope.scale_linear`, and reads an absent or zero one as no scaling.
-            let factor = match meta_f64(g, &mk("rope.scaling.factor"))? {
-                Some(f) => Some(f),
-                None => meta_f64(g, &mk("rope.scale_linear"))?,
-            }
-            .filter(|&f| f != 0.0)
-            .unwrap_or(1.0) as f32;
-            let orig_ctx = meta_u64(g, &mk("rope.scaling.original_context_length"))?
-                .map_or(n_ctx_train, |n| n as usize);
-            let attn_factor = meta_f64(g, &mk("rope.scaling.attn_factor"))?.unwrap_or(1.0) as f32;
-            (
-                yarn,
-                factor,
-                orig_ctx,
-                attn_factor,
-                YARN_BETA_FAST,
-                YARN_BETA_SLOW,
-            )
-        } else if deepseek4 {
-            // V4 reads only what the generic `llama_model::load_hparams` reads — no deepseek4
-            // loader key touches rope scaling — and applies it on the compressed tiers alone
-            // (`Config::dsv4_compressed_rope_divisors`). Absent, the type is `"linear"` and the
-            // factor 0, i.e. no scaling; `"none"` forces `freq_scale = 1` whatever the factor
-            // (`llama-context.cpp`); an unknown string trips the reference's
-            // `GGML_ASSERT(rope_scaling_type_train != UNSPECIFIED)`. `longrope` is a type the
-            // reference knows and V4 does not use, so it is refused here rather than given a
-            // meaning no file has been checked against.
-            let type_key = mk("rope.scaling.type");
-            let ty = match g.metadata().get(&type_key) {
-                None => "linear",
-                Some(v) => {
-                    let Some(s) = v.as_str() else {
-                        bail!("{type_key} is {}, not a string", meta_value_kind(v));
-                    };
-                    s
-                }
-            };
-            let factor = match meta_f64(g, &mk("rope.scaling.factor"))? {
-                Some(f) => Some(f),
-                None => meta_f64(g, &mk("rope.scale_linear"))?,
-            }
-            .unwrap_or(0.0) as f32;
-            let factor = if factor == 0.0 { 1.0 } else { factor };
-            let (yarn, factor) = match ty {
-                "yarn" => (true, factor),
-                "linear" => (false, factor),
-                "none" => (false, 1.0),
-                other => bail!("{type_key} = {other:?}: deepseek4 supports none, linear and yarn"),
-            };
-            let orig_ctx = meta_u64(g, &mk("rope.scaling.original_context_length"))?
-                .map_or(n_ctx_train, |n| n as usize);
-            // `rope.scaling.attn_factor` is not read: `deepseek4.cpp` passes its own
-            // `dsv4_rope_attn_factor` to every rope instead of `cparams.yarn_attn_factor`, the
-            // only place that key lands. Nor are the beta keys, as for deepseek2.
-            (yarn, factor, orig_ctx, 1.0, YARN_BETA_FAST, YARN_BETA_SLOW)
-        } else if let Some(y) = yarn_file {
-            (
-                true,
-                y.factor,
-                y.orig_ctx,
-                y.attn_factor,
-                y.beta_fast,
-                y.beta_slow,
-            )
-        } else {
-            (false, 1.0, 0, 1.0, YARN_BETA_FAST, YARN_BETA_SLOW)
-        };
+        ) = cx.rope_scaling(n_ctx_train, yarn_file)?;
         // Only the generic archs read it; DeepSeek ramps in full.
         let rope_yarn_ext_factor = yarn_file.map_or(0.0, |y| y.ext_factor);
         let rope_linear_factor = gemma3_linear_factor(g, &arch)?;
-        if deepseek2 {
-            let m = mla_rope_mscale(
-                deepseek32,
-                rope_scaling_yarn,
-                rope_scaling_factor,
-                rope_yarn_log_mul,
-                rope_attn_factor,
-            );
-            // The runner applies the magnitude as its square (`Config::mla_rope_magnitude`,
-            // `mla_q_rope_gain`); a square that is not finite would put NaN or infinity into every
-            // score. NaN fails this too.
-            if !(m * m).is_finite() {
-                bail!(
-                    "{arch} MLA rope: ggml_rope_ext would scale the rotary halves of Q and K by \
-                     {m} ({} = {rope_attn_factor}, {} = {}, {} = {rope_scaling_factor}, YaRN {})",
-                    mk("rope.scaling.attn_factor"),
-                    mk("rope.scaling.yarn_log_multiplier"),
-                    rope_yarn_log_mul * 0.1,
-                    mk("rope.scaling.factor"),
-                    if rope_scaling_yarn { "on" } else { "off" },
-                );
-            }
-        }
-        // MLA per-head dims, derived exactly as the reference does (`src/models/deepseek2.cpp`
-        // and `llama_hparams::n_embd_head_v_mla`): the NOPE width is the full per-head key width
-        // minus the rotary part, and the V width is the GGUF key verbatim.
-        let (head_k_mla, v_head_dim) = if deepseek2 {
-            // Mirrors `GGML_ASSERT(n_embd_head_qk_nope >= 1)`. Clamping instead would hand the
-            // MLA kernels a one-wide NOPE dim and produce garbage with no error.
-            let Some(qk_nope) = key_length_mla
-                .checked_sub(qk_rope_dim)
-                .filter(|nope| *nope > 0)
-            else {
-                bail!(
-                    "deepseek2 MLA: attention.key_length_mla ({key_length_mla}) must exceed \
-                     rope.dimension_count ({qk_rope_dim})"
-                );
-            };
-            if value_length_mla == 0 {
-                bail!("deepseek2 MLA: attention.value_length_mla must be positive");
-            }
-            (qk_nope, value_length_mla)
-        } else {
-            (0, 0)
-        };
-        let n_expert_groups = if deepseek2 {
-            meta_u32(g, &mk("expert_group_count"))?.unwrap_or(0)
-        } else {
-            0
-        };
-        let n_expert_groups_used = if deepseek2 {
-            meta_u32(g, &mk("expert_group_used_count"))?.unwrap_or(0)
-        } else {
-            0
-        };
-        // DeepSeek lightning indexer (V3.2 and V4 both). All three keys are REQUIRED (both
-        // `load_arch_hparams` read them with a plain `get_key`), and all three are dimensions the
-        // per-layer indexer tensors are shaped by — a zero would mis-shape them with nothing
-        // downstream able to notice. V4's indexer differs structurally (no `indexer.attn_k`, no
-        // `indexer.k_norm` — its keys come from the compressor) but is described by the same three
-        // numbers.
-        let (indexer_n_head, indexer_head_size, indexer_top_k) = if deepseek32 || deepseek4 {
-            let ix = |k: &str| -> Result<usize> {
-                let key = mk(k);
-                let v = meta_u64(g, &key)?.with_context(|| format!("{key} missing"))?;
-                positive_model_dimension(&key, v)
-            };
-            (
-                ix("attention.indexer.head_count")?,
-                ix("attention.indexer.key_length")?,
-                ix("attention.indexer.top_k")?,
-            )
-        } else {
-            (0, 0, 0)
-        };
+        cx.check_mla_rope(
+            rope_scaling_yarn,
+            rope_scaling_factor,
+            rope_yarn_log_mul,
+            rope_attn_factor,
+        )?;
+        let (head_k_mla, v_head_dim) =
+            cx.mla_head_dims(key_length_mla, value_length_mla, qk_rope_dim)?;
+        let (n_expert_groups, n_expert_groups_used) = cx.expert_groups()?;
+        let (indexer_n_head, indexer_head_size, indexer_top_k) = cx.indexer_keys()?;
         // The indexer's `k_norm` is a real (mean-centred) LayerNorm and `deepseek32.cpp` hardcodes
         // `hparams.f_norm_eps = 1e-6` for it — a SEPARATE epsilon from `f_norm_rms_eps` (`rms_eps`
         // below), which stays whatever the GGUF declares.
@@ -1561,17 +2495,7 @@ impl Config {
             );
         }
         let n_layer = n_layer_all - n_layer_nextn;
-        // Positive: `qwen35.cpp` places layers by `(i + 1) % full_attn_interval`, which a zero
-        // turns into a division by zero there and into "every layer recurrent" here.
-        let full_attn_interval = if qwen35 {
-            let key = mk("full_attention_interval");
-            match meta_u64(g, &key)? {
-                Some(value) => positive_model_dimension(&key, value)?,
-                None => 4,
-            }
-        } else {
-            0
-        };
+        let full_attn_interval = cx.full_attn_interval()?;
         // A layout infr cannot place is refused here, before any per-layer key is read against
         // the periodic layout: a file whose `head_count_kv` zeros follow its own recurrent layers
         // would otherwise be refused for a zero on an "attention" layer, naming the wrong key.
@@ -1587,130 +2511,13 @@ impl Config {
         // ── DeepSeek V4 hyperparameters (`deepseek4.cpp::load_arch_hparams`) ──────────────────
         // Everything here is read with a plain `get_key` in the reference, so absence is a broken
         // file rather than an older revision to default around: V4 shipped with all of them.
-        let req_u64 = |k: &str| -> Result<u64> {
-            let key = mk(k);
-            meta_u64(g, &key)?.with_context(|| format!("{key} missing"))
-        };
-        let req_dim = |k: &str| -> Result<usize> { positive_model_dimension(&mk(k), req_u64(k)?) };
-        let req_f32 = |k: &str| -> Result<f32> {
-            let key = mk(k);
-            meta_f64(g, &key)?
-                .map(|v| v as f32)
-                .with_context(|| format!("{key} missing"))
-        };
-        // Widths that shape a tensor (`hc_dim = hc_mult * n_embd`, `wo_a`'s group split, `wo_b`'s
-        // `o_groups * o_lora_rank` input) are held to positive; a zero would divide by zero or
-        // silently collapse a dimension. The remaining three are counts and an epsilon, where zero
-        // is a legal — if degenerate — value, so they are only required to be PRESENT.
         let (o_group_count, o_lora_rank, hc_mult, hc_sinkhorn_iters, hash_layer_count) =
-            if deepseek4 {
-                (
-                    req_dim("attention.output_group_count")?,
-                    req_dim("attention.output_lora_rank")?,
-                    req_dim("hyper_connection.count")?,
-                    req_u64("hyper_connection.sinkhorn_iterations")? as usize,
-                    req_u64("hash_layer_count")? as usize,
-                )
-            } else {
-                (0, 0, 0, 0, 0)
-            };
-        let (compress_rope_theta, hc_eps) = if deepseek4 {
-            (
-                req_f32("attention.compress_rope_freq_base")?,
-                req_f32("hyper_connection.epsilon")?,
-            )
-        } else {
-            (0.0, 0.0)
-        };
-        // `compress_ratios` is the master per-layer switch (see `Config::compress_ratios`). The
-        // reference reads the array length FIRST and throws when it is shorter than `block_count`,
-        // because `load_arch_tensors` then indexes `[il]` for every layer; the extra entries a
-        // longer array carries are simply unused, which is why this takes a prefix rather than
-        // demanding an exact length.
-        let compress_ratios: Vec<usize> = if deepseek4 {
-            let key = mk("attention.compress_ratios");
-            let arr = g
-                .metadata()
-                .get(&key)
-                .and_then(MetaValue::as_arr)
-                .with_context(|| format!("{key} missing (or not an array)"))?;
-            if arr.len() < n_layer {
-                bail!(
-                    "{key} is shorter than block_count: {} entries for {n_layer} layers",
-                    arr.len()
-                );
-            }
-            arr[..n_layer]
-                .iter()
-                .enumerate()
-                .map(|(il, v)| {
-                    let r = v.as_u64().unwrap_or(u64::MAX) as usize;
-                    // `deepseek4.cpp::load_arch_tensors`: "DeepSeek-V4 loader only supports
-                    // compression ratios 0, 4, and 128". An unknown ratio is not a wider variant of
-                    // a known one — it decides which tensors the layer HAS — so refuse rather than
-                    // round it to the nearest tier.
-                    if !matches!(r, 0 | 4 | 128) {
-                        bail!("{key}[{il}] = {v:?} is not one of 0, 4, 128");
-                    }
-                    Ok(r)
-                })
-                .collect::<Result<_>>()?
-        } else {
-            Vec::new()
-        };
-        // `get_key_or_arr(.., n_layer_all)` in the reference: ONE scalar broadcast to every layer, or a
-        // per-layer array. `swiglu_clamp_shexp` is the same key with `required = 0` and falls back
-        // to the routed clamp when absent, which is what a GGUF declaring only `_exp` means.
-        // The reference sizes it by `n_layer_all` (`block_count`), so that is the length checked;
-        // only the first `n_layer` entries are layers infr runs (the truncate matters once deepseek4
-        // NextN is supported; it is refused today, so `n_layer == n_layer_all` here).
-        let clamp_arr = |k: &str| -> Result<Option<Vec<f32>>> {
-            Ok(meta_f32_per_layer(g, &mk(k), n_layer_all)?.map(|mut v| {
-                v.truncate(n_layer);
-                v
-            }))
-        };
-        let (swiglu_clamp_exp, swiglu_clamp_shexp) = if deepseek4 {
-            let key = mk("swiglu_clamp_exp");
-            let exp = clamp_arr("swiglu_clamp_exp")?.with_context(|| format!("{key} missing"))?;
-            let shexp = match clamp_arr("swiglu_clamp_shexp")? {
-                Some(v) => v,
-                None => exp.clone(),
-            };
-            (exp, shexp)
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        if deepseek4 {
-            // `deepseek4.cpp::load_arch_hparams` throws on anything but sqrt-softplus. That is not
-            // a placeholder for "the others are untested": the router this arch was trained with is
-            // the one that must run, and every other value here names a DIFFERENT function.
-            const SQRT_SOFTPLUS: u8 = 4;
-            if expert_gating_func != SQRT_SOFTPLUS {
-                bail!(
-                    "deepseek4 requires sqrt-softplus MoE scoring ({}={SQRT_SOFTPLUS}); got {}",
-                    mk("expert_gating_func"),
-                    expert_gating_func
-                );
-            }
-            // Keys the reference requires that the SHARED parses further down would otherwise
-            // default silently — and each default is wrong in a way nothing downstream can detect:
-            // `expert_weights_scale` falls back to unscaled, `expert_feed_forward_length` falls
-            // back to `n_ff / n_used`, and `attention.layer_norm_rms_epsilon` falls back to the
-            // generic 1e-5.
-            for key in [
-                "attention.layer_norm_rms_epsilon",
-                "expert_feed_forward_length",
-                "expert_shared_count",
-                "expert_weights_scale",
-                "expert_weights_norm",
-            ] {
-                let key = mk(key);
-                if g.metadata().get(&key).is_none() {
-                    bail!("{key} missing");
-                }
-            }
-        }
+            cx.v4_counts()?;
+        let (compress_rope_theta, hc_eps) = cx.v4_floats()?;
+        let req_dim = |k: &str| cx.req_dim(k);
+        let compress_ratios = cx.compress_ratios(n_layer)?;
+        let (swiglu_clamp_exp, swiglu_clamp_shexp) = cx.swiglu_clamps(n_layer_all, n_layer)?;
+        cx.check_v4_keys(expert_gating_func)?;
         // V4 keeps deepseek2's Q-LoRA shape (`wq_a → q_a_norm → wq_b`) and nothing else of MLA, so
         // it reads `q_lora_rank` here rather than through the MLA tuple above — which is gated on
         // `deepseek2` and also parses `kv_lora_rank` and the two MLA head lengths, none of which
@@ -1720,17 +2527,7 @@ impl Config {
         } else {
             q_lora_rank
         };
-        // DeepSeek2 "lite" detection: the direct `wq` is present instead of the
-        // wq_a/q_a_norm/wq_b LoRA triple — a tensor-presence test, per docs/models/deepseek.md § Stage 2.
-        // llama.cpp reaches the same conclusion from a layer-count table
-        // (`deepseek2.cpp::load_arch_hparams`), which misclassifies any other model with the same
-        // depth; the tensors say it directly.
-        // V3.2 is never lite — `deepseek32.cpp` reads `q_lora_rank` unconditionally and its tensor
-        // loader has no `attn_q` arm at all — so the presence test does not run for it. Without
-        // this a V3.2 file that happened to carry a `blk.0.attn_q.weight` would drop the whole
-        // wq_a/q_a_norm/wq_b path the model actually has.
-        let is_lite =
-            deepseek2 && !deepseek32 && g.tensors().iter().any(|t| t.name == "blk.0.attn_q.weight");
+        let is_lite = cx.is_lite();
         let n_embd = meta_u64(g, &mk("embedding_length"))?.context("embedding_length")? as usize;
         let n_head = positive_model_dimension(
             &mk("attention.head_count"),
@@ -1795,162 +2592,14 @@ impl Config {
             }
         };
         let n_ff = n_ff_layers.iter().copied().max().unwrap_or(0);
-        // diffusion-gemma's MoE shape (128 experts / 8 used, softmax gating, no extra routed-weight
-        // scale) is parsed identically to qwen3moe's — only the FFN it feeds differs (dual FFN:
-        // dense ∥ MoE, summed, vs qwen3moe's MoE-only), which is a `seam` graph-build detail.
-        // qwen35moe's routed bank is parsed the SAME way too (same softmax + top-k-renormalize
-        // gating, confirmed against llama.cpp's `qwen35moe.cpp::build_layer_ffn` — hardcoded
-        // `LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX`/`norm_w=true`, identical to qwen3moe); only its
-        // Qwen2-MoE-style SHARED expert (`shexp_ff` below) is genuinely new.
-        let moe = if arch == crate::arch::QWEN3_MOE
-            || diffusion_gemma
-            || qwen35_moe
-            || gemma4_moe
-            || llama4
-            || deepseek
-            || deepseek2
-            || deepseek4
-            || ernie4_5_moe
-        {
-            let exp_key = mk("expert_count");
-            let n_expert = positive_model_dimension(
-                &exp_key,
-                meta_u64(g, &exp_key)?.with_context(|| format!("{exp_key} missing"))?,
-            )?;
-            let used_key = mk("expert_used_count");
-            let n_used = positive_model_dimension(
-                &used_key,
-                meta_u64(g, &used_key)?.with_context(|| format!("{used_key} missing"))?,
-            )?;
-            if n_used > n_expert {
-                bail!("{used_key} ({n_used}) exceeds {exp_key} ({n_expert})");
-            }
-            if n_expert_groups > 0 {
-                let grp_key = mk("expert_group_count");
-                let grp_used_key = mk("expert_group_used_count");
-                if !n_expert.is_multiple_of(n_expert_groups as usize) {
-                    bail!(
-                        "{exp_key} ({n_expert}) is not divisible by {grp_key} ({n_expert_groups})"
-                    );
-                }
-                if n_expert_groups > 1 {
-                    if n_expert_groups_used == 0 || n_expert_groups_used > n_expert_groups {
-                        bail!(
-                            "{grp_used_key} ({n_expert_groups_used}) must be in \
-                             1..={n_expert_groups} when {grp_key} = {n_expert_groups}"
-                        );
-                    }
-                } else if n_expert_groups_used > n_expert_groups {
-                    bail!(
-                        "{grp_used_key} ({n_expert_groups_used}) exceeds {grp_key} \
-                         ({n_expert_groups})"
-                    );
-                }
-            } else if n_expert_groups_used > 0 {
-                bail!(
-                    "{} ({n_expert_groups_used}) is set without {}",
-                    mk("expert_group_used_count"),
-                    mk("expert_group_count"),
-                );
-            }
-            let n_ff_exp = if ernie4_5_moe {
-                ernie4_5_moe_expert_ff(g, &mk("expert_feed_forward_length"), n_layer)?
-            } else {
-                meta_u64(g, &mk("expert_feed_forward_length"))?
-                    .map(|v| v as usize)
-                    .unwrap_or(n_ff / n_used)
-            };
-            // llama4 hardcodes SIGMOID gating, NO top-k renormalization, and weight-before-FFN
-            // (`models/llama4.cpp::build_arch_graph` → `build_moe_ffn(.., norm_w=false, ..,
-            // LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID)` with `weight_before_ffn = arch == LLAMA4`).
-            // Its routed-weight scale is `expert_weights_scale` (absent on Scout → unscaled).
-            // DeepSeek V1 hardcodes SOFTMAX gating, NO top-k renormalization, weight-after-FFN,
-            // and scale from `expert_weights_scale` — matching the reference's
-            // `build_deepseek` (`src/models/deepseek.cpp`). Every other MoE arch here is softmax
-            // + renormalized top-k, output-weighted, scale 1.0.
-            // llama4's and DeepSeek's scale both reach llama.cpp's `build_moe_ffn`, which applies
-            // it only when it is neither 0 nor 1, so an absent or zero key means "unscaled".
-            // Multiplying by the raw 0 instead silently zeroes every routed expert.
-            let routed_weights_scale = || -> Result<f32> {
-                Ok(meta_f64(g, &mk("expert_weights_scale"))?
-                    .filter(|&s| s != 0.0)
-                    .unwrap_or(1.0) as f32)
-            };
-            let (gating, norm_w, weight_before, scale) = if llama4 {
-                (
-                    infr_core::graph::MoeGating::Sigmoid,
-                    false,
-                    true,
-                    routed_weights_scale()?,
-                )
-            } else if deepseek2 || deepseek4 {
-                // For the GLM 4.7 Lite test in `config_tests.rs`,
-                // `deepseek2.cpp::load_arch_hparams` sizes the vocabulary from
-                // `{arch}.vocab_size`, else the token list (not the embedding rows `vocab` is
-                // read from).
-                let glm47_lite =
-                    || -> Result<bool> {
-                        let n_vocab = match meta_u64(g, &mk("vocab_size"))? {
-                            Some(v) => Some(v),
-                            None => md_arr(g.metadata(), "tokenizer.ggml.tokens")?
-                                .map(|tokens| tokens.len() as u64),
-                        };
-                        Ok(GLM47_LITE_N_LAYER.contains(&n_layer)
-                            && n_vocab == Some(GLM47_LITE_N_VOCAB))
-                    };
-                let gating = match expert_gating_func {
-                    // 0 = the key is absent. `deepseek2.cpp::load_arch_hparams` fills it in for
-                    // the GGUFs written before `expert_gating_func` existed: sigmoid for GLM 4.7
-                    // Lite's shape, softmax (the old V2/V2.5 files) otherwise. `deepseek32` and
-                    // `deepseek4` require the key, so their 0 is never filled in this way.
-                    0 => {
-                        if deepseek2 && !deepseek32 && glm47_lite()? {
-                            infr_core::graph::MoeGating::Sigmoid
-                        } else {
-                            infr_core::graph::MoeGating::Softmax
-                        }
-                    }
-                    1 => infr_core::graph::MoeGating::Softmax,
-                    2 => infr_core::graph::MoeGating::Sigmoid,
-                    4 => infr_core::graph::MoeGating::SqrtSoftplus,
-                    // 3 is softmax-over-SELECTED-weights, a different function from 1 — there is
-                    // no `MoeGating` for it, and falling back to plain softmax would silently
-                    // change the routing rather than fail.
-                    other => bail!("{arch}.expert_gating_func = {other} is not supported"),
-                };
-                (
-                    gating,
-                    expert_weights_norm,
-                    false, // weight-before-FFN: always false for deepseek2
-                    routed_weights_scale()?,
-                )
-            } else if deepseek {
-                (
-                    infr_core::graph::MoeGating::Softmax,
-                    false,
-                    false,
-                    routed_weights_scale()?,
-                )
-            } else {
-                // qwen3moe, qwen35moe, gemma4 MoE, diffusion-gemma and ernie4_5-moe (whose builder
-                // passes `hparams.expert_weights_scale`, a key its loader never reads, so it stays
-                // at 0 = unscaled).
-                (infr_core::graph::MoeGating::Softmax, true, false, 1.0)
-            };
-            Some(MoeConfig {
-                n_expert,
-                n_used,
-                n_ff_exp,
-                scale,
-                gating,
-                norm_w,
-                weight_before,
-                n_expert_groups,
-                n_expert_groups_used,
-            })
-        } else {
-            None
-        };
+        let moe = cx.moe(
+            n_layer,
+            n_ff,
+            n_expert_groups,
+            n_expert_groups_used,
+            expert_gating_func,
+            expert_weights_norm,
+        )?;
         let head_dim = if deepseek2 {
             key_length_mla
         } else {
@@ -1989,33 +2638,7 @@ impl Config {
         } else {
             0
         };
-        // deepseek4 keeps `swa_pattern` at 0: the field means "every p-th layer is FULL", and V4
-        // has no full layers (`set_swa_pattern(0)`). `Config::is_swa_layer` special-cases the arch
-        // instead — reading `attention.sliding_window_pattern` here would invent a period the file
-        // does not declare and make five layers in six look full.
-        // LFM3 names each layer instead (`swa_layers` below), so it has no period either.
-        let swa_pattern = if swa_window == 0 || deepseek4 || lfm3 {
-            0
-        } else if let Some(arr) = g
-            .metadata()
-            .get(&mk("attention.sliding_window_pattern"))
-            .and_then(MetaValue::as_arr)
-        {
-            let pattern = arr
-                .iter()
-                .position(|v| matches!(v, MetaValue::Bool(false)))
-                .map(|i| i + 1)
-                .unwrap_or(6);
-            check_swa_pattern_periodic(
-                &mk("attention.sliding_window_pattern"),
-                arr,
-                n_layer,
-                pattern,
-            )?;
-            pattern
-        } else {
-            meta_u64(g, &mk("attention.sliding_window_pattern"))?.unwrap_or(6) as usize
-        };
+        let swa_pattern = cx.swa_pattern(swa_window, n_layer)?;
         // gemma3's SWA layers rope at a SMALLER base than its full layers, which is what this
         // field is for. deepseek4's sliding-window layers do not: a ratio-0 layer ropes at the
         // plain `rope_theta`, and the compressed tiers use `compress_rope_theta` (a separate field)
@@ -2080,24 +2703,8 @@ impl Config {
                 head_dim,
             )?
         };
-        let (head_dim, rope_dim, head_dim_swa, rope_dim_swa) = if gemma4 {
-            let hd_full = head_dim;
-            let swa_key = mk("attention.key_length_swa");
-            let hd_swa = match meta_u64(g, &swa_key)? {
-                Some(value) => positive_model_dimension(&swa_key, value)?,
-                None => hd_full,
-            };
-            let rd_full = rope_dim;
-            let rd_swa_key = mk("rope.dimension_count_swa");
-            let rd_swa = rope_dimension_count(
-                &rd_swa_key,
-                meta_u64(g, &rd_swa_key)?.unwrap_or(hd_swa as u64),
-                hd_swa,
-            )?;
-            (hd_full, rd_full, hd_swa, rd_swa)
-        } else {
-            (head_dim, rope_dim, head_dim, rope_dim)
-        };
+        let (head_dim, rope_dim, head_dim_swa, rope_dim_swa) =
+            cx.swa_head_dims(head_dim, rope_dim)?;
         refuse_unapplied_rope(
             g,
             &arch,
@@ -2133,29 +2740,7 @@ impl Config {
                 );
             }
         }
-        let final_softcap = if gemma4 {
-            meta_f64(g, &mk("final_logit_softcapping"))?.unwrap_or(0.0) as f32
-        } else {
-            0.0
-        };
-        let n_embd_per_layer = if gemma4 {
-            meta_u64(g, &mk("embedding_length_per_layer_input"))?.unwrap_or(0) as usize
-        } else {
-            0
-        };
-        let n_layer_kv_from_start = if gemma4 {
-            let key = mk("attention.shared_kv_layers");
-            let shared = meta_u64(g, &key)?.unwrap_or(0) as usize;
-            let own = n_layer.saturating_sub(shared);
-            // `kv_src_layer` points an SWA shared layer at the own-KV layer BEFORE the last one,
-            // so any sharing needs at least that many own-KV layers or the index underflows.
-            if shared > 0 && own < 2 {
-                bail!("{key} = {shared} leaves {own} of {n_layer} layers with their own KV");
-            }
-            own
-        } else {
-            n_layer
-        };
+        let (final_softcap, n_embd_per_layer, n_layer_kv_from_start) = cx.gemma4_keys(n_layer)?;
         let eos = meta_u32(g, "tokenizer.ggml.eos_token_id")?.unwrap_or(2);
         // vocab = token_embd rows (GGUF shape `[n_embd, vocab]`) — read from the tensor header, no load.
         let vocab = g
@@ -2164,24 +2749,7 @@ impl Config {
             .find(|t| t.name == "token_embd.weight")
             .and_then(|t| t.shape.last().copied())
             .context("token_embd.weight shape")?;
-        // qwen35 (gated-DeltaNet hybrid) extras. These metadata keys sit directly under `qwen35.*`
-        // (NOT `qwen35.attention.*`).
-        let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) = if qwen35 {
-            (
-                // Positive: the conv state keeps `ssm_d_conv - 1` past steps.
-                positive_model_dimension(
-                    &mk("ssm.conv_kernel"),
-                    meta_u64(g, &mk("ssm.conv_kernel"))?.context("qwen35 ssm.conv_kernel")?,
-                )?,
-                meta_u64(g, &mk("ssm.state_size"))?.context("qwen35 ssm.state_size")? as usize,
-                meta_u64(g, &mk("ssm.inner_size"))?.context("qwen35 ssm.inner_size")? as usize,
-                meta_u64(g, &mk("ssm.group_count"))?.context("qwen35 ssm.group_count")? as usize,
-                meta_u64(g, &mk("ssm.time_step_rank"))?.context("qwen35 ssm.time_step_rank")?
-                    as usize,
-            )
-        } else {
-            (0, 0, 0, 0, 0)
-        };
+        let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) = cx.ssm_dims()?;
         let rope_sections: [u32; 4] = if qwen35 {
             qwen35_rope_sections(g, &arch)?
         } else {
@@ -2195,57 +2763,7 @@ impl Config {
             n_embd,
             (ssm_d_inner, ssm_dt_rank, ssm_n_group),
         )?;
-        // LFM3 extras, read as `lfm3.cpp::load_arch_hparams` reads them.
-        let (swa_layers, shortconv_l_cache) = if lfm3 {
-            // A file declaring `attention.causal = false` is the non-causal "d1" variant, whose
-            // full-attention layers read the prompt both ways with no cache at all — a different
-            // model from the causal one this port runs.
-            if meta_bool(g, &mk("attention.causal"))? == Some(false) {
-                bail!(
-                    "{} = false (the non-causal LFM3 variant) is not supported",
-                    mk("attention.causal")
-                );
-            }
-            let key = mk("attention.sliding_window_pattern");
-            let swa: Vec<bool> = g
-                .metadata()
-                .get(&key)
-                .and_then(MetaValue::as_arr)
-                .with_context(|| format!("{key} missing or not an array"))?
-                .iter()
-                .map(|v| match v {
-                    MetaValue::Bool(b) => Ok(*b),
-                    other => bail!("{key} holds {other:?}, not a bool"),
-                })
-                .collect::<Result<_>>()?;
-            if swa.len() != n_layer {
-                bail!("{key} has {} entries for {n_layer} layers", swa.len());
-            }
-            if !swa.iter().any(|&w| w) {
-                bail!("LFM3 requires sliding window attention layers; {key} marks none");
-            }
-            // `lfm3.cpp::load_arch_tensors` creates `rope_freqs` as a required tensor on the
-            // first full-attention layer (window layers take none), so a file with a full layer
-            // and no divisors is refused there rather than roped without them.
-            let full_layer = (0..n_layer).find(|&l| !shortconv_layers[l] && !swa[l]);
-            if let Some(l) = full_layer {
-                if !g.tensors().iter().any(|t| t.name == "rope_freqs.weight") {
-                    bail!(
-                        "LFM3 full-attention layer {l} needs rope_freqs.weight, which is missing"
-                    );
-                }
-            }
-            let l_cache = req_dim("shortconv.l_cache")?;
-            if l_cache < 2 {
-                bail!(
-                    "{} = {l_cache}: the short convolution needs a history",
-                    mk("shortconv.l_cache")
-                );
-            }
-            (swa, l_cache)
-        } else {
-            (Vec::new(), 0)
-        };
+        let (swa_layers, shortconv_l_cache) = cx.lfm3_extras(n_layer, &shortconv_layers)?;
         let sandwich_norm = gemma || (lfm3 && lfm3_sandwich_norm(g, n_layer)?);
         // DeepSeek: first N layers are dense FFN, the rest are MoE.
         // ernie4_5-moe reads the same key, optional (`ernie4-5.cpp::load_arch_hparams`).
@@ -2274,55 +2792,8 @@ impl Config {
         // llama4 shared expert is summed in PLAIN (no per-token gate); qwen35moe gates by sigmoid.
         // DeepSeek's shared expert is also plain-summed (no gate).
         let shexp_gated = qwen35_moe;
-        // llama4 iRoPE + MoE interleave. `interleave_moe_layer_step` defaults to 1 (every layer MoE,
-        // as on Scout). The NoPE step: the reference forces the chunked-attention branch whenever
-        // `attention.sliding_window` is absent or nonzero, in which case `n_no_rope_layer_step`
-        // stays its default 4; only an explicit `sliding_window == 0` disables NoPE (all-rope). The
-        // chunk size and the NoPE attention temperature are hardcoded on that branch too; infr
-        // implements neither, so the context is capped where they start to matter — see
-        // `Config::faithful_ctx_limit`.
-        let (moe_interleave_step, no_rope_step, kq_l2norm) = if llama4 {
-            let step = meta_u64(g, &mk("interleave_moe_layer_step"))?.unwrap_or(1) as usize;
-            let no_rope = match meta_u64(g, &mk("attention.sliding_window"))? {
-                Some(0) => 0, // all-rope (swa_type NONE)
-                _ => 4,       // chunked branch → default no_rope_layer_step
-            };
-            // `use_kq_norm = type != LLM_TYPE_17B_128E` (i.e. n_expert != 128).
-            let l2 = moe.map(|m| m.n_expert != 128).unwrap_or(true);
-            (step, no_rope, l2)
-        } else if smollm3 {
-            (0, SMOLLM3_NO_ROPE_STEP, false)
-        } else if ernie4_5_moe {
-            // Required, and asserted positive by the graph builder (`ernie4-5-moe.cpp`).
-            let key = mk("interleave_moe_layer_step");
-            let step = meta_u64(g, &key)?.with_context(|| format!("{key} missing"))? as usize;
-            if step == 0 {
-                bail!("{key} must be positive");
-            }
-            (step, 0, false)
-        } else {
-            (0, 0, false)
-        };
-        // diffusion-gemma's canvas/mask keys sit at the TOP level (`diffusion.*` /
-        // `tokenizer.ggml.*`), not namespaced under `{arch}.*` like everything else above —
-        // matches the reference loader (`diffusion-gemma.cpp: load_arch_hparams`) verbatim.
-        let canvas_length = if diffusion_gemma {
-            let cl = meta_u64(g, "diffusion.canvas_length")?.context("diffusion.canvas_length")?
-                as usize;
-            if cl == 0 {
-                bail!("DiffusionGemma requires a positive diffusion.canvas_length");
-            }
-            cl
-        } else {
-            0
-        };
-        let mask_token_id = if diffusion_gemma {
-            meta_u32(g, "tokenizer.ggml.mask_token_id")?.unwrap_or(4)
-        } else {
-            0
-        };
-        // Entropy-bound sampler params (`diffusion.eb_*`), fallbacks matching
-        // `diffusion-cli.cpp`'s `meta_f`/`meta_i` defaults exactly.
+        let (moe_interleave_step, no_rope_step, kq_l2norm) = cx.interleave_step(moe)?;
+        let (canvas_length, mask_token_id) = cx.diffusion_canvas()?;
         let (
             eb_max_steps,
             eb_t_min,
@@ -2330,47 +2801,12 @@ impl Config {
             eb_entropy_bound,
             eb_stability_threshold,
             eb_confidence_threshold,
-        ) = if diffusion_gemma {
-            (
-                meta_u64(g, "diffusion.eb_max_steps")?.unwrap_or(48) as usize,
-                meta_f64(g, "diffusion.eb_t_min")?.unwrap_or(0.4) as f32,
-                meta_f64(g, "diffusion.eb_t_max")?.unwrap_or(0.8) as f32,
-                meta_f64(g, "diffusion.eb_entropy_bound")?.unwrap_or(0.1) as f32,
-                meta_u64(g, "diffusion.eb_stability_threshold")?.unwrap_or(1) as usize,
-                meta_f64(g, "diffusion.eb_confidence_threshold")?.unwrap_or(0.005) as f32,
-            )
-        } else {
-            (0, 0.0, 0.0, 0.0, 0, 0.0)
-        };
+        ) = cx.diffusion_sampler()?;
         refuse_unapplied_weight_scales(g, &arch, gemma4_moe || diffusion_gemma)?;
         let qkv_bias = qkv_projection_biases(g, &arch, n_layer)?;
         // See `Config::faithful_ctx_limit`.
         let ctx_limit = (llama4 && no_rope_step > 0).then_some(LLAMA4_ATTN_CHUNK - 1);
-        // See `Config::attn_temp_scale`. deepseek32's builder reads neither temperature key, so
-        // only the deepseek2 string is checked.
-        let (attn_temp_scale, attn_temp_floor_scale) = if deepseek2 && !deepseek32 {
-            let scale_key = mk("attention.temperature_scale");
-            match meta_f64(g, &scale_key)? {
-                Some(scale) if scale != 0.0 => {
-                    let len_key = mk("attention.temperature_length");
-                    // `llm_graph_input_attn_temp::set_input` asserts a nonzero floor scale.
-                    let len = meta_u64(g, &len_key)?.unwrap_or(0);
-                    if len == 0 {
-                        bail!(
-                            "{scale_key} = {scale} needs a positive {len_key} (the position the \
-                             attention temperature starts from); the file has none"
-                        );
-                    }
-                    let Ok(len) = u32::try_from(len) else {
-                        bail!("{len_key} = {len} does not fit the reference's u32");
-                    };
-                    (scale as f32, len)
-                }
-                _ => (0.0, 0),
-            }
-        } else {
-            (0.0, 0)
-        };
+        let (attn_temp_scale, attn_temp_floor_scale) = cx.attn_temperature()?;
         let cfg = Config {
             n_layer,
             n_head,

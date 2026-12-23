@@ -549,7 +549,7 @@ near-zero-probability experts.
     metric cannot separate them. Score agreement on mutual top-5 containment and
     a cosine over softmax **probabilities** (0.9969 vs 0.0164 for that unrelated
     pair). The greedy-token identity above is real evidence and stands.
-- [x] Metal MLA kernel — `mla_f16kv` in `attention.metal` + `exec/attention.rs`
+- [x] Metal MLA kernel — `mla_f16kv` in `attention.metal` + `exec/kv_mla.rs`
       dispatch (2026-08-06; ported from `mla.comp`, f16 KV cache), plus the YaRN
       `mla_f16kv_ff` twin. Executed for the first time by `mla_parity` /
       `mla_ff_parity` in the Metal parity suite on the macOS CI job (2026-08-07)

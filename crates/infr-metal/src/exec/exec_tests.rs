@@ -1,4 +1,4 @@
-use super::attention::{check_kv_write, MLA_MAX_KEY_LEN, MLA_MAX_KV_LORA_RANK};
+use super::kv_mla::{check_kv_write, MLA_MAX_KEY_LEN, MLA_MAX_KV_LORA_RANK};
 use super::linear::{
     counter_linear_label, prefer_iq4nl_rt, prefer_q5k_rt, qui_linear_kerns, MRV_BAND,
 };

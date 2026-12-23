@@ -1,4 +1,4 @@
-use super::{generate_mtp_spec_cpu_timed, load_mtp_head, nonleading_base, DEFAULT_N_MAX};
+use super::{generate_mtp_spec_cpu_timed, load_mtp_head, nonleading_base, MtpGate, DEFAULT_N_MAX};
 use crate::sampling::{RequestCtx, RequestSampling};
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -358,4 +358,15 @@ fn load_mtp_head_validates_required_and_optional_shapes() {
             && err.contains("metadata implies"),
         "{err}"
     );
+}
+
+/// The gate asks `should_use_mtp` before it loads: a model whose head loads, on a configuration
+/// that did not ask for MTP, gets a no and no head.
+#[test]
+fn an_mtp_gate_leaves_a_head_bearing_model_alone_when_mtp_is_off() {
+    let (_tmp, model, _head) = load_tiny_mtp("mtp-gate-off", false);
+    assert!(!model.engine_cfg().spec.mtp);
+    let mut gate: MtpGate = MtpGate::default();
+    assert!(!gate.wants(&model).expect("the gate answers"));
+    assert!(gate.head().is_none());
 }

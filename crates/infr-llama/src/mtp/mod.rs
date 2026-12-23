@@ -24,7 +24,9 @@ use infr_core::{TensorInfo, WeightSource};
 use infr_gguf::Gguf;
 
 mod backends;
+mod gate;
 pub use backends::*;
+pub(crate) use gate::MtpGate;
 
 /// One resolved-and-shape-checked tensor: its GGUF metadata (name/shape/dtype/offset), kept around
 /// so the head's `wload` can re-derive the bytes from `.name` without this module re-reading the
@@ -96,11 +98,12 @@ pub fn mtp_enabled() -> bool {
 }
 
 /// The SINGLE MTP opt-in decision the chat backends share (`chat::vulkan`/`chat::metal`/`chat::cpu`
-/// `ChatModel`s). Returns `true` only when the user asked (`INFR_MTP=1`), MTP is not parked
-/// ([`mtp_enabled`]), AND the GGUF actually ships an MTP head (`cfg.n_layer_nextn > 0`). When
-/// `INFR_MTP=1` but MTP is parked it warns once and returns `false` (the head-bearing GGUF still
-/// runs — its `nextn` tensors are simply unused). Extracted because the Vulkan and Metal gates had
-/// drifted: one warned on the parked path, the other silently ignored the env var.
+/// `ChatModel`s, each through an `MtpGate`). Returns `true` only when the user asked
+/// (`INFR_MTP=1`), MTP is not parked ([`mtp_enabled`]), AND the GGUF actually ships an MTP head
+/// (`cfg.n_layer_nextn > 0`). When `INFR_MTP=1` but MTP is parked it warns once and returns `false`
+/// (the head-bearing GGUF still runs — its `nextn` tensors are simply unused). Extracted because
+/// the Vulkan and Metal gates had drifted: one warned on the parked path, the other silently
+/// ignored the env var.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn should_use_mtp(cfg: &crate::Config, ec: &crate::EngineConfig) -> bool {
     // `spec.mtp` is the EXACT string "1" — `INFR_MTP=true` did nothing before and still

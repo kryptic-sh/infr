@@ -38,13 +38,13 @@ impl ChatModel for CpuDenseChat {
         // CPU MTP (INFR_MTP=1 on a head-bearing qwen35 GGUF): the exact-f32 reference for the
         // draft-verify loop — its acceptance rate is the oracle a GPU backend's alpha is judged
         // against (a backend whose head numerics drift from its trunk shows a lower alpha here).
-        if !crate::sampling::adjusts_logits(req)
-            && crate::mtp::should_use_mtp(self.model.config(), self.model.engine_cfg())
-        {
-            let head = crate::mtp::load_mtp_head(self.model.gguf(), self.model.config())?;
+        // A fresh gate per reply: this backend resolves and loads the head every turn.
+        let mut mtp: crate::mtp::MtpGate = Default::default();
+        if !crate::sampling::adjusts_logits(req) && mtp.wants(&self.model)? {
+            let head = mtp.head().expect("the gate loaded it");
             return crate::mtp::generate_mtp_spec_cpu_timed(
                 &self.model,
-                &head,
+                head,
                 prompt,
                 max_new,
                 req,

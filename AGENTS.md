@@ -1,5 +1,251 @@
 # Repository instructions
 
+<!-- org-rules:start -->
+<!-- This block comes from kryptic-sh/template: edit it there, not here. -->
+
+## Organisation rules
+
+These rules are for everyone who changes a kryptic-sh repository, people and
+agents alike. Text outside the two `org-rules` markers adds to them; where it
+says otherwise, it wins for that repository. Where a rule names a Rust
+construct, other languages use their equivalent.
+
+### File size
+
+- Keep one responsibility per file. Size is the signal to look for a second one;
+  the seam, not the line count, decides the split.
+- Count production and test lines apart: inline tests can double a file.
+- Production code: comfortable under about 500 lines, fine up to about 1,000
+  with one responsibility. From there, look for a second one; past about 1,500,
+  split it. At any size, split once you can name a second responsibility.
+- Tests: split a test file past about 3,000 lines by feature area into a
+  directory of modules, with the shared harness in its own module.
+- A split-out test file defaults to `<module>/tests.rs`
+  (`#[cfg(test)] mod tests;`). A repository already using `<module>_tests.rs`
+  keeps that. One style per repository.
+- Split a long function at its steps, whatever the size of its file.
+- Exempt: lookup tables, an enum that must stay whole, purely declarative lists.
+- Put new code in the module it belongs to. A change that would push production
+  code past about 1,500 lines or a test file past about 3,000, or give a file a
+  second responsibility, puts the new code in its own module; the reviewer sends
+  it back like any other nit.
+
+### Finding a seam
+
+- Read the whole file and list its responsibilities first.
+- Good seams: one format, protocol, backend, OS, screen or command; a type with
+  its `impl`; a piece of state with its methods; the phases of a function.
+- Name a module for what it owns, in one or two words, and give it a short `//!`
+  doc. A name like "part 2", "misc" or "utils", or a doc that needs "and also",
+  means it is not a seam.
+- Keep a big struct in the parent module and give each child module its own
+  `impl` block for it.
+- Cut at a step with few inputs and one result. Keep together only code that has
+  no such cut.
+
+### Splitting is a move
+
+- One move or one cut per commit. A move changes no behaviour, renames nothing,
+  reorders nothing and fixes no wording beyond the references it makes wrong.
+- Move by script or by line range; never retype code.
+- Re-export from the old path, and widen visibility no further than the crate:
+  `pub(super)`, `pub(crate)`, or `pub` in a private module, as
+  `redundant_pub_crate` asks.
+- A refactor that a move needs lands before it, on its own. A long function
+  moves whole and is cut afterwards, in a commit of its own.
+- A refactor already planned in `docs/plan/` goes before new work in its area,
+  so nothing is tested twice.
+- Plan a split of several files in `docs/plan/` first, with one source file per
+  slice. A single split needs no plan file.
+- Agree with whoever has open work in the file: they land it, or park it, or the
+  split is a script that can be rerun after them, driven by item names and
+  stopping at any item it does not know.
+
+Prove that it is only a move:
+
+- Compare old and new lines. Only these may differ: `mod` and `use` lines,
+  module docs, `impl` headers and the attributes copied to a split `impl`,
+  visibility, braces, formatter wraps, and the references that the move makes
+  wrong (listed below).
+- List the tests before and after: the same function names, duplicates counted,
+  since a forgotten `mod x;` drops tests and the run stays green. Leave module
+  paths out, as a move can change them, and update every exact-name filter.
+- The reviewer repeats the line comparison with a script, shown first to catch a
+  planted change.
+
+A cut is not a move and has its own proof: the reviewer puts the pieces back in
+place and compares them with the old function.
+
+Check what a move breaks silently:
+
+- `include_str!` and `#[path]`, which resolve relative to the file;
+- `module_path!`, `file!`, log targets and profiler sites, which follow the
+  code;
+- `cfg` attributes and comments left on the wrong item;
+- tests and CI filters that read source or test names by path;
+- docs that name the old file, and comments that say "above" or "below".
+
+Lint each step on every OS the moved code is gated for, where the machine can;
+where it cannot, say it is unchecked and let CI decide before it lands. Run the
+full build, lint and tests on the final tree before any of it reaches the
+default branch, with splits that are in flight together combined on one branch
+first. Tests that need special hardware may follow the landing when the owner
+says so.
+
+### Rust
+
+Rust code is always idiomatic.
+
+- Write code that rustfmt and clippy leave alone, and follow the Rust API
+  Guidelines. Use the newest stable edition the MSRV allows.
+- The shared clippy lints go in `[workspace.lints.clippy]`, with
+  `lints.workspace = true` in each member (`[lints.clippy]` for a single crate),
+  beside any the repository adds: `deny` for `or_fun_call` and
+  `unused_peekable`; `warn` for `assigning_clones`, `format_push_string`,
+  `manual_let_else`, `map_unwrap_or`, `use_self` and `redundant_pub_crate`. An
+  existing repository turns them on in a refactor of its own that fixes what
+  they find.
+- Silence a lint only on the smallest item, with
+  `#[expect(lint, reason = "…")]`. Use `#[allow]`, with a reason, only where the
+  lint fires in some builds and not others (a platform, a feature, tests).
+- A library meant for other projects returns a typed error that implements
+  `Error` and keeps its `source`, with the derive the project already uses. A
+  binary, and a crate that exists only for its own app, may use `anyhow`.
+- Propagate with `?`, adding context. Discard a `Result` only where it cannot
+  fail (`write!` into a `String`) or nothing can act on the failure (cleanup in
+  `Drop`, a send to a receiver that is gone), and say why where it isn't
+  obvious.
+- No `unwrap`, `expect`, `panic!` or panicking index on anything that comes from
+  input, files, the network or the OS. `expect("why this cannot fail")` is for
+  invariants. Tests and build scripts may unwrap.
+- Types carry the rules: an enum instead of several `bool`s or a magic value, a
+  newtype for an ID or a unit, `Option` instead of a sentinel. Leave `_` out of
+  a match on your own enum where a new variant needs a decision.
+- Borrow in parameters (`&str`, `&[T]`, `&Path`) unless the function keeps the
+  value, and don't clone to quiet the borrow checker.
+- Paths, and environment values that hold one, are `Path` and `OsStr`, not
+  `String`.
+- Implement standard traits instead of home-made methods (`From`, `TryFrom`,
+  `FromStr`, `Display`, `Default`, `Iterator`). Conversions are `as_`, `to_` or
+  `into_`, and getters have no `get_`.
+- Clean up in `Drop`, which neither fails nor panics; a close that can fail is
+  also a method.
+- Use `let … else`, `matches!` and iterator chains where they read more simply,
+  and a plain loop where they don't.
+- Where `std` is available, use `LazyLock` and `OnceLock` rather than a crate.
+  No `static mut`.
+- `unsafe` goes in the smallest block, with a `// SAFETY:` comment, behind a
+  safe function that enforces its conditions. Where none can, an `unsafe fn`
+  documents them under `# Safety`.
+- Hold no blocking lock across `.await`, and make no blocking call in async
+  code.
+- Items in a library's public API have `///` docs, with `# Errors`, `# Panics`
+  and `# Safety` where they apply.
+- One module file style per repository: `x.rs` or `x/mod.rs`, except shared
+  helpers under `tests/`, which need `mod.rs`.
+- Existing code that breaks these rules is fixed where a change touches it, and
+  otherwise by a refactor plan, never mixed into a move.
+
+### Naming
+
+Name new things the way the code and config around them already are. A name
+fixed from outside, by another tool, a format or a protocol, keeps its spelling
+(`HOME`, `CARGO_*`, the flags of a tool being matched). Where the surrounding
+names and these rules differ, these rules win, unless the repository's own
+section says otherwise. These rules, and the shader names below, bind existing
+names too: before 1.0, one that breaks them is renamed, by a refactor plan or
+when its area is worked on. From 1.0 on, an existing public name changes only in
+a breaking release.
+
+- Rust: `snake_case` functions and modules, `CamelCase` types,
+  `SCREAMING_SNAKE_CASE` constants.
+- A test is a sentence stating the property, so a failure reads as the broken
+  claim (`a_short_table_is_refused`), never `test_…`. A runner that needs the
+  prefix (Python's `unittest`) gets it, and vendored or forked code keeps its
+  upstream names.
+- A bare number that holds a duration or size names its unit (`_secs`,
+  `_bytes`); a typed value such as `Duration` needs none.
+- Constants: `DEFAULT_<KEY>` for a key's default, `*_MAX_BYTES`,
+  `*_RETRY_DELAY`, `*_CAPACITY`. No bare `CAP` or `LIMIT` for something with a
+  unit.
+- Config keys: flat `snake_case`, grouped by a family prefix (`retention_*`),
+  with a table for a structured or repeatable value. A repository with dotted
+  keys keeps them. A ceiling is `max_*`, but a family prefix wins
+  (`retention_keep_recent` is a count without it). A boolean states the
+  positive; the negation lives in the CLI (`--no-…`).
+- Environment variables: every variable the project defines carries its prefix,
+  without exception, test knobs, probes and scripts included.
+- CLI flags: a flag for a config key is that key in kebab-case. A repeatable
+  flag is singular, even where its key is plural.
+- Docs: `docs/<kebab-topic>.md`. A plan is `docs/plan/NN-kebab-name.md`,
+  numbered in build order.
+- A branch handed between machines is `<machine>/<slice>`.
+- A rename gets its own commit and, where users can see it, a `Breaking` entry
+  with the old and the new name. Before 1.0 it keeps no alias.
+
+### Shaders
+
+For repositories that have them.
+
+- Name a shader for its operation or purpose first, then its variant suffixes,
+  with one spelling for each variant across a family.
+- An experimental variant puts `exp_` in front of that name and is off by
+  default.
+- Name an include for its topic.
+- Where the language has no namespaces, a helper function carries its domain as
+  a prefix (`rope_sincos`).
+- Variants share one body, built with defines or the language's own mechanism,
+  not copied files. Where the build needs each artifact to be one self-contained
+  source, a copy is allowed only with a test that fails when it drifts from its
+  original.
+- A change aimed at one variant shows that the others compile to the same
+  output, or pass their own checks.
+- The line limits under "File size" do not apply to a shader body. Split one
+  only when one build can no longer be followed through its conditionals.
+
+### Docs
+
+- `docs/backlog.md` holds open work, open decisions, and what was settled or
+  declined with the reason. Delete an entry when it ships, name symbols rather
+  than line numbers, and state the evidence.
+- Plans live in `docs/plan/`, listed in `docs/plan/00-index.md`. Delete a plan
+  when it ships: leftovers go to the backlog, what it established to the doc
+  that owns the topic, and its index line is marked done.
+- Update every doc that describes what a change touched, in the same commit.
+- A move changes no wording beyond the references it makes wrong, and lands
+  apart from content edits.
+- Never cite a file that is not in the repository, such as a log, script or
+  capture on one machine: put what it showed in the doc. A path the software
+  itself uses and a public upstream source are fine.
+- Run markdown through prettier.
+
+### Changes
+
+- One person or agent writes a change and another reviews it, until there are no
+  blockers and no nits. One independent review is the minimum; a repository may
+  ask for two.
+- History stays linear: land by rebase, squash or fast-forward, with no merge
+  commits, and delete the branch once it is in. A fork may merge its upstream.
+- A fix comes with a test that has been seen to fail without it.
+- Fix every site with the same defect: search for the pattern before committing.
+- Comments say why. Measurements and history go in commit messages and the
+  changelog.
+- Conventional Commits: `type(scope): subject`, aiming for 50 characters and
+  never over 72, then a blank line and a body wrapped at 72 columns saying what
+  changed and why.
+- In a repository that keeps a changelog, a change users would notice adds its
+  `CHANGELOG.md` entry under `[Unreleased]` in the same change, naming what
+  changed. A changed public API goes under `Breaking`.
+- A new dependency is the owner's decision. Check first what the project already
+  provides.
+
+<!-- org-rules:end -->
+
+## This project
+
+Everything from here on is infr's own: it adds to the organisation rules above
+and, where it says otherwise, it wins here.
+
 ## Shell and local tests
 
 - Use Git Bash on Windows when available. Do not use PowerShell.
@@ -24,23 +270,18 @@
 `docs/README.md` indexes every doc, maps the folders, and its "How these docs
 are organized" section states the rules; read it before moving or adding a doc.
 
-- `docs/backlog.md` is open work only. Delete an item when it ships or is
-  closed.
-- Facts, measurements, decisions and declined ideas go in the doc that owns the
-  topic, not in the backlog or a plan.
-- A plan is deleted when it ships: leftovers to the backlog, what it established
-  to the owning doc.
+- infr's own: `docs/backlog.md` is open work only. Facts, measurements,
+  decisions and declined ideas go in the doc that owns the topic, not in the
+  backlog or a plan.
 - A page under `docs/perf/devices/` is edited only by the machine it describes.
-- A move changes no wording and lands apart from content edits.
-- **Never cite a file that is not in the repo:** no log, script, capture or
-  directory under `~/.cache`, `~/infr-logs`, `/tmp`, a scratchpad or anywhere
-  else on one machine, in a doc, a code comment, a tuning row or a commit
-  message. Such files are not persistent, and nobody else can open them. Put
-  what it showed in the doc: the figures, the command, the commit, the device
-  and driver. A script others need to repeat the result is committed. Allowed: a
-  path infr or another tool uses, where the text explains that behaviour (the
-  Hugging Face cache, the reference cache, `target/release/infr` in a command),
-  and a public upstream source, named by its repository.
+- **Never cite a file that is not in the repo** reaches further here: it covers
+  docs, code comments, tuning rows and commit messages, and any directory on one
+  machine (`~/.cache`, `~/infr-logs`, `/tmp`, a scratchpad). Put the figures,
+  the command, the commit, the device and driver in the doc. A script others
+  need to repeat the result is committed. A path infr or another tool uses is
+  allowed where the text explains that behaviour (the Hugging Face cache, the
+  reference cache, `target/release/infr` in a command), and a public upstream
+  source is named by its repository.
   `crates/infr-core/tests/no_local_file_citations.rs` fails on such a citation;
   each exemption there states its reason.
 
@@ -59,7 +300,7 @@ are organized" section states the rules; read it before moving or adding a doc.
   "done", "fixed", "closed" or "landed" text stays behind: `git log` is the
   history.
 - **Declined ideas** go to the owning doc's record of what was tried, not to the
-  backlog.
+  backlog (infr's own).
 - **Re-verify before carrying an entry forward.** Whoever touches an entry
   checks its claims against the tree and deletes what no longer holds.
 - **Prune as you go, without being asked.** When the backlog has grown well past
@@ -161,15 +402,13 @@ on every command. Run GPU commands one at a time.
   it. A session working alone is its own orchestrator.
 - Pull the latest changes before continuing each slice of work, preserving local
   changes when integrating upstream work.
-- Keep the docs up to date in the same commit as the change, whether it lands on
-  `main` directly or through a pull request. Every doc that describes what
-  changed is updated: `README.md`, `docs/config.md`, `infr.example.toml`,
-  `docs/kernel-tuning.md`, `docs/server.md`, `docs/perf/`,
-  `docs/testing/gpu-tolerance.md`, the plans under `docs/plan/`, and code doc
-  comments. A doc that no longer matches the code is a defect, the same as a
-  failing test; grep the docs for the names a change touches before committing.
-  The list in "Changelog and docs, in the same pull request" below applies to
-  direct commits too.
+- Keep the docs up to date: on `main` directly or through a pull request, check
+  `README.md`, `docs/config.md`, `infr.example.toml`, `docs/kernel-tuning.md`,
+  `docs/server.md`, `docs/perf/`, `docs/testing/gpu-tolerance.md`, the plans
+  under `docs/plan/`, and code doc comments. A doc that no longer matches the
+  code is a defect, the same as a failing test; grep the docs for the names a
+  change touches before committing. The list in "Changelog and docs, in the same
+  pull request" below applies to direct commits too.
 - Run what CI's `linux` job runs before pushing: `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets --locked -- -D warnings` (plus the
   same with `--features infr-llama/mutations`, and
@@ -210,10 +449,10 @@ on every command. Run GPU commands one at a time.
 
 ## How work is run
 
-- The main agent orchestrates. Each slice goes through a coder agent, then a
-  separate reviewer agent that reads the diff without being told what to
-  conclude; the orchestrator re-checks both reports against the tree before
-  committing.
+- infr's own, on the coder and reviewer: the main agent orchestrates, each slice
+  goes through a coder agent and then a separate reviewer agent that reads the
+  diff without being told what to conclude, and the orchestrator re-checks both
+  reports against the tree before committing.
 - Between review rounds the coder runs a light gate:
   `cargo fmt --all -- --check`, clippy, and the tests of the crates the change
   touches. The full gate above (what CI runs) runs once, on the final tree,
@@ -224,14 +463,12 @@ on every command. Run GPU commands one at a time.
   crash corrupted gets one `cargo clean`.
 - While sub-agents are working, the orchestrator plans what comes next rather
   than waiting: plans under `docs/plan/`, findings in `docs/backlog.md`.
-- Refactor first (owner, 2026-12-23). Before starting work in an area of the
-  code with a pending refactor (a slice in `docs/plan/`, or a file past the
-  limits in "File size" that the work would change), do the refactor first, land
-  it, and write the change on the new layout, so that the testing is not done
-  twice. Work already under way there is parked and rebased onto the refactor.
-  Long test runs whose evidence the refactor would make stale (the tolerance
-  gate's cached references, deep runs) start after it. The refactor stays a move
-  or a behaviour-preserving cut in commits of its own, as "File size" says.
+- Refactor first (owner, 2026-12-23). infr's own, beyond the planned refactors:
+  a file past the limits in "File size" that the work would change is also
+  refactored first, and that refactor lands before the change is written. Work
+  already under way there is parked and rebased onto the refactor. Long test
+  runs whose evidence the refactor would make stale (the tolerance gate's cached
+  references, deep runs) start after it.
 - When the backlog's actionable items run out, have a reviewer read a part of
   the codebase no earlier pass covered and record what it finds in the backlog.
 - Work across machines. Several sessions on different machines work on infr at
@@ -530,31 +767,24 @@ session that learns another sends it to the orchestrator, which adds it here.
   does, so numbers compare directly. Real text in and the model's own decoded
   tokens out is an opt-in mode.
 
-- No backward compatibility before 1.0. A change may rename or remove a config
-  key, `INFR_*` variable, CLI flag, tuning parameter, public API or file format
-  outright: do not keep the old name as an alias, a deprecated path or a
+- No backward compatibility before 1.0, for a removal as much as a rename. A
+  change may rename or remove a config key, `INFR_*` variable, CLI flag, tuning
+  parameter, public API or file format outright: no alias, deprecated path or
   fallback. Remove it, update every caller, test and doc that used it, and list
   the change under `Breaking` in `CHANGELOG.md`.
 
 ## Naming
 
-Name new things the way the code around them already is; these are the
-conventions in use.
+infr's own, beside the organisation's "Naming" rules:
 
-- **Rust:** rustfmt and clippy's: `snake_case` functions and modules,
-  `CamelCase` types, `SCREAMING_SNAKE_CASE` constants.
-- **Tests:** a sentence stating the property checked, so a failure reads as the
-  broken claim: `attention_prefill_nc_fa_matches_cpu`,
-  `a_short_per_layer_table_is_refused`.
 - **Shaders:** a kernel is `<op>.comp`, a shared include `<topic>.glsl`. A
   kernel name is the op followed by its variant suffixes
   (`native_gemm_warp_bf16`, `attn_flash_warp_bm32`, `attn_nc_fa_hd128_g2`,
   `_bda`, `_pvfull`). Use `attn_` (not `attention_`) for attention kernels, and
-  keep quant suffixes consistent within a family (preferring the canonical
-  lowercase dtype spelling like `q4_k`, `q2_0`). GLSL has no namespaces, so
-  every helper function carries its domain as a prefix (`rope_sincos`).
-- **Experimental kernels:** the kernel name, and the tuning value that selects
-  it, start with `exp_` (`exp_native_gemv_kq_warp_i8_q4k`,
+  prefer the canonical lowercase dtype spelling for quant suffixes (`q4_k`,
+  `q2_0`).
+- **Experimental kernels:** besides the kernel name, the tuning value that
+  selects it starts with `exp_` (`exp_native_gemv_kq_warp_i8_q4k`,
   `gemv.kq_warp_act = "exp_int8"`), so a log, a profile or a config shows at a
   glance that an experimental kernel ran. A switch whose only effect is to turn
   an experimental kernel on is named `exp_` itself (`gemv.exp_foo = true`), so
@@ -564,11 +794,11 @@ conventions in use.
   (`mmv_mw.decode_int8@q4_k`); a config key is a dotted path
   (`kernels.cpu.packed_tile`); an environment variable is `INFR_` plus upper
   snake case (`INFR_DEV`).
-- **Environment variables, no exceptions:** every variable the project reads
-  starts with `INFR_`, including a test knob, a probe, a bench script, a build
-  script and a one-off experiment (`INFR_UMA_PROBE_MIB`, not `UMA_PROBE_MIB`). A
-  temporary variable is still a name someone types and greps for. Only variables
-  another tool owns keep their own names (`CARGO_*`, `OUT_DIR`, `RUSTC`, `HOME`,
+- **Environment variables, no exceptions:** the prefix is `INFR_`, on every
+  variable the project reads, a bench script, a build script and a one-off
+  experiment included (`INFR_UMA_PROBE_MIB`, not `UMA_PROBE_MIB`). A temporary
+  variable is still a name someone types and greps for. Only variables another
+  tool owns keep their own names (`CARGO_*`, `OUT_DIR`, `RUSTC`, `HOME`,
   `XDG_*`, `HF_HOME`, `HF_TOKEN`, `RAYON_NUM_THREADS`, `CI`). A runtime knob is
   read through the config layer (`config/env.rs`, listed in `config::manifest`'s
   `KEYS`); a test or probe knob read straight from the environment is listed in
@@ -578,53 +808,34 @@ conventions in use.
   `env::var`, `env_usize`, `env!` and `option_env!` and check every name it
   adds.
 - **Docs:** a backlog entry's id is `B-UPPER-KEBAB` with its date in the
-  heading; a plan is `docs/plan/NN-kebab-name.md`, numbered in build order and
-  listed in `docs/plan/00-index.md`.
-- **Branches and commits:** a session that hands work over pushes
-  `<machine-or-vendor>/<slice>` (`rdna4-linux/…`, `intel/…`, `nvidia/…`);
-  commits follow Conventional Commits, as below.
+  heading.
+- **Branches:** the `<machine>` of `<machine>/<slice>` may be a vendor
+  (`rdna4-linux/…`, `intel/…`, `nvidia/…`).
 
 ## File size
 
-A file holds one responsibility. Size is the signal to look for a second one;
-the seam, not the line count, decides where to split.
-`docs/plan/43-large-file-splits.md` is the current plan for the files already
-past these limits.
+infr's own, beside the organisation's "File size" and "Splitting is a move"
+rules. `docs/plan/47-shared-rules.md` is the current plan for the files already
+past the limits.
 
-- **Count production and test lines apart.** An inline `#[cfg(test)] mod` often
-  doubles a file, so judge the production code on its own.
-- **Production code:** comfortable under about 500 lines; fine up to about 1,000
-  if it is one responsibility; split it past about 1,500, or as soon as a second
-  responsibility can be named. Past about 2,000 lines it almost always holds
-  several modules.
-- **Tests:** an inline test module that outgrows its file moves out, declared
-  with `#[cfg(test)] #[path = "…"] mod tests;` so no test path changes: the
-  moved module keeps its existing name (`mod tests`, or `mod logits_tests` and
-  so on). A module with a directory keeps them in `<module>/<module>_tests.rs`
+- **Tests:** infr's own style is `<module>_tests.rs`. An inline test module that
+  outgrows its file moves out, declared with
+  `#[cfg(test)] #[path = "…"] mod tests;` so no test path changes: the moved
+  module keeps its existing name (`mod tests`, or `mod logits_tests` and so on).
+  A module with a directory keeps them in `<module>/<module>_tests.rs`
   (`adapter/adapter_tests.rs`); one without a directory in a sibling
   `<module>_tests.rs` (`seam/logits_tests.rs`); a crate root's go to
   `src/lib_tests.rs` or `src/main_tests.rs`. A crate-level test-only module
-  (`kq_gemm_tests.rs`) is a plain `#[cfg(test)] mod`. A test file past about
-  3,000 lines is split by feature area into a directory of modules, with its
-  shared harness in a module of its own.
-- **Functions:** a long function is split at its steps, whatever the size of its
-  file. A match over `Op` with arms that share state gets a context struct
-  first.
-- **Shaders:** variants of one kernel share one body, built with defines
-  (`-DINT8`), never as copied files: copies drift, and a fix lands in one and
-  not the other. An experimental variant does too, with its own `exp_` names and
-  its own `.glsl` include for what only it uses. A change aimed at one variant
-  shows that every other build of that body compiles to the same SPIR-V, or
-  passes that build's accuracy checks. A body is split only once a reader cannot
-  follow one build through its `#ifdef`s, with the shared code moved into a
-  `<topic>.glsl` include, not duplicated.
-- **New code lands in the module it belongs to.** A change that would push a
-  file past these limits, or add a new responsibility to it, puts the new code
-  in a module of its own; a reviewer sends it back like any other nit.
-- **Splitting existing code is a move.** Use the seams the code already has,
-  keep the public surface (re-export from the old path), widen visibility only
-  to `pub(super)` or `pub(crate)`, and change no behaviour in the same commit. A
-  move can still change behaviour, so a review checks these by name:
+  (`kq_gemm_tests.rs`) is a plain `#[cfg(test)] mod`.
+- **Functions:** a match over `Op` with arms that share state gets a context
+  struct before the function is split.
+- **Shaders:** a variant is built with defines (`-DINT8`), never as a copied
+  file: copies drift, and a fix lands in one and not the other. An experimental
+  variant does too, with its own `exp_` names and its own `.glsl` include for
+  what only it uses. A split body moves the shared code into a `<topic>.glsl`
+  include.
+- **Splitting existing code is a move.** A move can still change behaviour, so a
+  review checks these by name:
   - **Profiler sites.** `infr_prof::instrument` names a site by
     `module_path!()`, so a moved function's name changes, and an `impl` block
     carrying `#[cfg_attr(feature = "profile", infr_prof::instrument)]` that is
@@ -639,17 +850,15 @@ past these limits.
     `no_bare_print` (`infr-core/tests/`, the latter with its per-file report and
     harness lists), and the config env and key scans
     (`infr-core/src/config/tests.rs`).
-  - **Test inventory.** A forgotten `mod x;` drops tests with a green gate.
-    Compare `cargo nextest list --workspace --run-ignored all` before and after:
-    the same tests by name, unless the move renames paths on purpose, in which
-    case list the renames and update every exact-name filter (`ci.yml`'s
-    `test(=…)`).
+  - **Test inventory.** Compare
+    `cargo nextest list --workspace --run-ignored all` before and after: the
+    same tests by name, unless the move renames paths on purpose, in which case
+    list the renames and update every exact-name filter (`ci.yml`'s `test(=…)`).
   - **The diff.**
     `git diff --color-moved=dimmed-zebra --color-moved-ws=allow-indentation-change`
-    shows only moved lines, `mod`, `use` and visibility lines, new `impl`
-    headers for a split block and copied profiler attributes. A moved test
-    module loses one indent level: dedent the old block mechanically, run
-    rustfmt on both sides, and the two must be identical.
+    shows the moved lines apart from the rest. A moved test module loses one
+    indent level: dedent the old block mechanically, run rustfmt on both sides,
+    and the two must be identical.
 
 ## Before opening a pull request
 
@@ -670,17 +879,10 @@ missed in a pull request we then had to correct by hand:
 - New model work goes through the seam, so it runs on CPU, Vulkan and Metal and
   has a CPU reference. A separate forward pass beside the backends is not taken.
 
-**Commits**
-
-- Conventional Commits: `type(scope): subject`, at most 72 characters, then a
-  blank line and a body wrapped at 72 columns that says what changed and why.
-
 **Changelog and docs, in the same pull request**
 
-- A `CHANGELOG.md` entry under `[Unreleased]`, in the matching section, naming
-  the key, flag or behaviour that changed.
-- A changed public API is a `Breaking` entry: a new enum variant, a new public
-  struct field, a changed signature.
+- infr counts a new enum variant, a new public struct field and a changed
+  signature as a changed public API, so each is a `Breaking` entry.
 - A new config key updates `docs/config.md` and `infr.example.toml`; a new
   server route or request field updates `docs/server.md`; a new tuning parameter
   updates `docs/kernel-tuning.md`.
@@ -692,8 +894,8 @@ missed in a pull request we then had to correct by hand:
   tolerance rows on every model and configuration it touches, and states which
   checks moved away from the CPU reference and by how much. See "What to work
   on".
-- A fix comes with a test that fails without it, and the test exercises the line
-  that changed. Say in the pull request that you saw it fail.
+- A fix's test exercises the line that changed. Say in the pull request that you
+  saw it fail.
 - GPU tests are `#[ignore]`d and CI has no GPU, so a green run says nothing
   about a shader or kernel change. Say which ignored tests you ran and on which
   device.
@@ -723,12 +925,10 @@ missed in a pull request we then had to correct by hand:
 
 **Code**
 
-- Fix every site with the same defect: grep for the pattern before opening the
-  pull request.
 - Reuse the shared path instead of copying it. A copied handler loses the error
   mapping and cancellation the original has.
-- Comments say why. Measurements and history go in the pull request's
-  description and the changelog, never in code or shader comments.
+- infr's own: measurements and history also go in the pull request's
+  description, never in code or shader comments.
 - `stdout` is strictly program output — generated text and machine-readable
   output such as `infr bench --json` and `infr tune show`. Logs, progress,
   banners and diagnostics go to `stderr`, never `stdout`.
@@ -773,6 +973,8 @@ missed in a pull request we then had to correct by hand:
   what it supersedes, and `docs/perf/results.md`.
 
 ## Reviewing outside pull requests
+
+infr's own, for outside pull requests:
 
 - Review every outside pull request with a fresh independent reviewer.
 - Anything marked should-fix counts as a blocker.

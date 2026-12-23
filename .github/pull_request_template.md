@@ -12,7 +12,8 @@ could not measure. -->
 
 ## Checklist
 
-The reasons are in `AGENTS.md`, "Before opening a pull request".
+The reasons are in `AGENTS.md`, "Organisation rules" and "Before opening a pull
+request".
 
 Tick every box. One that does not apply is ticked too, with "N/A" and the reason
 after it: an unticked box means work still owed.

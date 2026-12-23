@@ -1,0 +1,192 @@
+//! Multi-GPU expert parallelism: its binder and entry point.
+
+use super::*;
+
+// ══════════════════════════════════════════════════════════════════════════════════════════════
+// Expert parallelism (MoE) — shard the experts across devices. See `infr_vulkan::ep`.
+// ══════════════════════════════════════════════════════════════════════════════════════════════
+
+/// The `multi.expert_parallel` device list (`INFR_EXPERT_PARALLEL=Vulkan0,Vulkan1,…`), or `None`
+/// when unset. Sibling of [`tensor_parallel_devices`], but its minimum is **1**, not 2 (a single
+/// device is the identity, used only as the correctness reference) — the three minimums differ and
+/// are preserved by the env layer.
+pub fn expert_parallel_devices(ec: &EngineConfig) -> Option<&[usize]> {
+    ec.multi.expert_parallel.as_deref()
+}
+
+/// A device-aware [`BindWeight`] for Expert Parallelism: the stacked expert banks
+/// (`ffn_{gate,up,down}_exps`) are split by EXPERT — rank `r` of `world` gets the contiguous band
+/// `[r·E/W, (r+1)·E/W)` (each per-expert slice is `nbytes/n_expert`, block-aligned, so a whole-band
+/// cut never splits a quant block) and uploads ONLY that band; every other weight (router,
+/// attention, norms, embeddings, the LM head) is REPLICATED to every rank. Each slice/replica is
+/// padded to u32 alignment and uploaded to its rank's device, returned as an
+/// `infr_vulkan::EpBuffer`.
+fn expert_parallel_binder<'a>(
+    ep: &'a infr_vulkan::ExpertParallelBackend,
+    g: &'a Gguf,
+    cfg: &'a Config,
+) -> Box<BindWeight<'a>> {
+    let world = ep.world();
+    let n_expert = cfg.moe.as_ref().map(|m| m.n_expert).unwrap_or(0).max(1);
+    Box::new(move |name: &str, tb: WBytes, dt: DType, numel: usize| {
+        if is_expert_bank(name) {
+            // Split the bank by expert. The stacked bank is `n_expert` contiguous per-expert slices
+            // (the arena kernels index `arena + expert·stride`), so band `[r·nl, (r+1)·nl)` is a
+            // contiguous byte range and its per-expert element cap is `numel/n_expert`.
+            let total = tb.len();
+            if !total.is_multiple_of(n_expert) {
+                return Err(anyhow!(
+                    "ep: expert bank '{name}' {total} bytes not divisible by n_expert={n_expert}"
+                ));
+            }
+            let stride_bytes = total / n_expert;
+            if !n_expert.is_multiple_of(world) {
+                return Err(anyhow!(
+                    "ep: n_expert={n_expert} not divisible by world {world}"
+                ));
+            }
+            let nl = n_expert / world;
+            check_bda_element_cap(name, "per-expert slice", numel / n_expert)?;
+            // Each rank uploads its own band of the bank, so the bytes are needed here.
+            let tb = tb.materialize();
+            let mut bufs = Vec::with_capacity(world);
+            for r in 0..world {
+                let start = r * nl * stride_bytes;
+                let slice = &tb[start..start + nl * stride_bytes];
+                let padded = infr_vulkan::linear::pad_to_u32_align(slice);
+                let buf = ep
+                    .rank(r)
+                    .alloc_uninit(padded.len(), BufferUsage::Weights)
+                    .map_err(|e| anyhow!("{e}"))?;
+                ep.rank(r)
+                    .upload(buf.as_ref(), &padded)
+                    .map_err(|e| anyhow!("{e}"))?;
+                bufs.push(buf);
+            }
+            Ok((infr_vulkan::EpBuffer::shard(bufs), dt))
+        } else {
+            // Replicated: the full padded tensor on every rank. Mirror the resident binder's
+            // per-expert-slice / chunk-covered / whole-tensor element-cap policy for non-bank
+            // weights (a replicated router is a whole tensor; lm_head/token_embd are chunk-covered).
+            if chunk_covered_dense_tensor(name) {
+                // no whole-tensor cap (dispatch-chunked reads)
+            } else {
+                check_bda_element_cap(name, "tensor", numel)?;
+            }
+            if let Some((in_f, out_f)) = dense_weight_dims(g, cfg, name, numel) {
+                check_bda_dense_chunk_cap(name, dt, in_f, out_f, &ep.rank(0).cfg().kernels.vulkan)?;
+            }
+            let bytes = tb.materialize();
+            let padded = infr_vulkan::linear::pad_to_u32_align(&bytes);
+            let mut bufs = Vec::with_capacity(world);
+            for r in 0..world {
+                let buf = ep
+                    .rank(r)
+                    .alloc_uninit(padded.len(), BufferUsage::Weights)
+                    .map_err(|e| anyhow!("{e}"))?;
+                ep.rank(r)
+                    .upload(buf.as_ref(), &padded)
+                    .map_err(|e| anyhow!("{e}"))?;
+                bufs.push(buf);
+            }
+            Ok((infr_vulkan::EpBuffer::wrap(bufs), dt))
+        }
+    })
+}
+
+/// The architectures expert parallelism refuses, checked before any device is opened. Returns the
+/// model's routed-expert config, which EP requires.
+pub(crate) fn expert_parallel_guard(cfg: &Config) -> AResult<&crate::MoeConfig> {
+    let Some(moe) = cfg.moe.as_ref() else {
+        return Err(anyhow!(
+            "INFR_EXPERT_PARALLEL needs a routed-expert (MoE) model — this is a dense model (use \
+             INFR_TENSOR_PARALLEL or INFR_PIPELINE)"
+        ));
+    };
+    if cfg.qwen35 {
+        return Err(anyhow!(
+            "INFR_EXPERT_PARALLEL does not yet support qwen35 (DeltaNet recurrent-state replication \
+             is a separate slice)"
+        ));
+    }
+    if cfg.shexp_ff > 0 {
+        return Err(anyhow!(
+            "INFR_EXPERT_PARALLEL v1 does not yet place a SHARED expert (qwen35moe / llama4 \
+             MoeSharedExpertAdd) — only routed-only MoE (qwen3moe). Shared-expert placement is a \
+             separate slice"
+        ));
+    }
+    if cfg.n_embd_per_layer > 0 {
+        return Err(anyhow!(
+            "INFR_EXPERT_PARALLEL does not support gemma E2B per-layer embeddings"
+        ));
+    }
+    if cfg.diffusion_gemma {
+        return Err(anyhow!(
+            "INFR_EXPERT_PARALLEL does not support diffusion-gemma"
+        ));
+    }
+    // The dual dense ∥ MoE FFN (gemma4 26B-A4B): its dense branch is computed before the MoE op
+    // and summed after it, across the cut EP makes there, and its per-expert down scale is
+    // indexed by the band-local expert id. Neither is carried by the EP lowering.
+    if cfg.dual_moe() {
+        return Err(anyhow!(
+            "INFR_EXPERT_PARALLEL does not support gemma4 MoE (the dual dense + MoE FFN with a \
+             per-expert down scale) — run it on one device"
+        ));
+    }
+    Ok(moe)
+}
+
+/// Multi-GPU EXPERT-PARALLEL (MoE) generation — the model's experts are split across the `devices`
+/// (rank `r` owns experts `[r·E/W, (r+1)·E/W)`), the router + attention + norms run replicated on
+/// every rank, each rank computes only its band's experts, and one P2P all-reduce per MoE layer
+/// combines the partial expert outputs. The output equals the single-device MoE to reduction-order
+/// tolerance (token-identical greedy). qwen3moe (split gate/up, softmax, no shared expert) in v1.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn generate_moe_vulkan_ep(
+    devices: &[usize],
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    prompt: &[u32],
+    max_new: usize,
+    on_token: impl FnMut(u32),
+) -> AResult<(Vec<u32>, GenStats)> {
+    let moe = expert_parallel_guard(cfg)?;
+    let backends = open_vulkan_devices(devices, ec)?;
+    let names = backends
+        .iter()
+        .map(|b| {
+            use infr_core::backend::Backend;
+            b.capabilities().name
+        })
+        .collect::<Vec<_>>();
+    // `multi.ep_p2p` (`INFR_EP_HOST` inverted): its ABSENCE selects P2P.
+    let use_p2p = ec.multi.ep_p2p;
+    let ep = infr_vulkan::ExpertParallelBackend::new(backends, moe.n_expert, use_p2p)
+        .map_err(|e| anyhow!("{e}"))?;
+    let nl = ep.experts_per_device();
+    tracing::info!(
+        "expert-parallel: {}-way expert split ({} experts, {} used/token → {nl} experts/device):",
+        devices.len(),
+        moe.n_expert,
+        moe.n_used,
+    );
+    for (di, &idx) in devices.iter().enumerate() {
+        tracing::info!(
+            "  Vulkan{idx} ({}): rank {di} — experts [{}..{}) ({nl} of {})",
+            names[di],
+            di * nl,
+            (di + 1) * nl,
+            moe.n_expert,
+        );
+    }
+    let bind = expert_parallel_binder(&ep, g, cfg);
+    run_dense_oneshot(
+        &ep, &*bind, g, cfg, ec, token_embd, ple, prompt, max_new, on_token,
+    )
+}

@@ -4,8 +4,8 @@
 // the resident quantized token_embd weight, bound as its RAW GGUF bytes (same buffer the native
 // linear kernels read — no host repack, no extra residency). One simdgroup (32 lanes) per row:
 // each lane decodes whole 16-element blocks of the token's row via the SAME DEC16_* decode macros
-// the GEMV/RT/CMM family uses (defined in linear.metal, which MUST precede this file in the MSL
-// concatenation), so the dequant math is bit-identical to the linear path by construction.
+// the GEMV/RT/CMM family uses (defined in linear_decode.metal, which MUST precede this file in the
+// MSL concatenation), so the dequant math is bit-identical to the linear path by construction.
 //
 // `ids` is the graph's raw I32 input buffer. Keeping the native representation lets a recorded
 // decode tape read the host's current token upload directly, and matches the uint bit pattern

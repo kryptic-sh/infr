@@ -108,7 +108,10 @@ fn moe_cmm_masks_inactive_matrix_row_fragments() {
 fn q5k_reconstructs_four_codes_per_word() {
     // SWAR: rebuild four 5-bit codes per word (4-bit code | 5th bit) instead of decoding 16
     // bytes one at a time.
-    let src = include_str!("../shaders/linear.metal");
+    let src = concat!(
+        include_str!("../shaders/linear_decode.metal"),
+        include_str!("../shaders/linear.metal")
+    );
     asserts_token_seq(src, "uint packed = (q & 0x0F0F0F0Fu)");
     asserts_token_seq(src, "(h & 0x01010101u) << 4u");
     asserts_token_seq(src, "packed >> 24u");
@@ -116,7 +119,10 @@ fn q5k_reconstructs_four_codes_per_word() {
 
 #[test]
 fn q4k_q5k_use_wide_headers_only_for_cooperative_prefill() {
-    let linear = include_str!("../shaders/linear.metal");
+    let linear = concat!(
+        include_str!("../shaders/linear_decode.metal"),
+        include_str!("../shaders/linear.metal")
+    );
     asserts_token_seq(linear, "inline uint4 load_k4_header");
     asserts_token_seq(linear, "inline uint2 decode_k4_scale_min");
     asserts_token_seq(linear, "template<bool WIDE> inline void decode16_q4k");

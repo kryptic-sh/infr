@@ -106,8 +106,8 @@ pub fn msl_source() -> String {
     // The IQ codebook grids (IQ2/IQ3) are generated from `infr_core::iquant_grids` — the SAME
     // tables the CPU dequant reads, so the native kernels stay bit-exact by construction rather
     // than by hand-transcribing 256..1024-entry tables into MSL. They must land before
-    // `linear.metal` (whose DEC16_IQ2XXS etc reference them): common + norms, then grids, then
-    // the rest in order.
+    // `linear_decode.metal` (whose DEC16_IQ2XXS etc reference them): common + norms, then grids,
+    // then the rest in order.
     let mut s = String::with_capacity(256 * 1024);
     s.push_str(MSL_PARTS[0]);
     s.push_str(MSL_PARTS[1]);
@@ -311,15 +311,16 @@ impl Drop for Pipelines {
 /// drifted (the string was restored in a rebase while new kernels landed only in the files),
 /// which silently disabled every kernel that existed only in the non-live copy — the pipeline
 /// cap-checks treat a missing function as "capability absent" and fall back, so nothing errors.
-const MSL_PARTS: [&str; 9] = [
+const MSL_PARTS: [&str; 10] = [
     include_str!("../shaders/common.metal"),
     include_str!("../shaders/elementwise_norms.metal"),
+    include_str!("../shaders/linear_decode.metal"),
     include_str!("../shaders/linear.metal"),
     include_str!("../shaders/moe.metal"),
     include_str!("../shaders/rope_ffn.metal"),
     include_str!("../shaders/attention.metal"),
     include_str!("../shaders/deltanet.metal"),
     include_str!("../shaders/kv_cache.metal"),
-    // Instantiates linear.metal's DEC16_* decode macros — must come after it.
+    // Instantiates linear_decode.metal's DEC16_* decode macros — must come after it.
     include_str!("../shaders/embed_gather.metal"),
 ];

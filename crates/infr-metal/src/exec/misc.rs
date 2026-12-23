@@ -182,7 +182,7 @@ impl MetalBackend {
     }
 
     // GPU embed gather: `dst[r, :] = dequant(table[ids[r], :]) * scale` — the table's
-    // RAW GGUF bytes are bound as-is (the kernels reuse linear.metal's DEC16_* native
+    // RAW GGUF bytes are bound as-is (the kernels reuse linear_decode.metal's DEC16_* native
     // decode, no host repack, no dequant cache). One simdgroup per row.
     //
     // Covered formats: F16, BF16, Q8_0, Q4_0, Q5_0, Q4_K, Q6_K, IQ4_NL, IQ4_XS — every

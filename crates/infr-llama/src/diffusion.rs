@@ -15,6 +15,7 @@ use crate::seam::model::{DiffusionGemmaSession, SeamModel};
 use crate::seam::DenoiseOutcome;
 use crate::{Config, GenStats};
 use anyhow::Result;
+use infr_core::sampling::eb_sample_row;
 use rayon::prelude::*;
 
 /// The DiffusionGemma session's shape (Phase 2, `seam/model/diffusion_gemma.rs`): causal prefill
@@ -301,22 +302,15 @@ fn denoise_block(
                 // Per-position argmax / entropy(softmax(raw*temp_inv)) / one multinomial draw from
                 // that softmax using the pre-drawn `u[pos]` (`diffusion.cpp:583-612`'s `worker`) —
                 // the host fallback path (CPU/Metal always; Vulkan when the GPU reducer declined).
+                // The arithmetic is `Op::EbSample`'s reference, one row per position.
                 //
                 // Perf (profiled via samply: this loop's `exp`/`ln` calls — glibc's correctly-rounded
                 // expf/logf helper, `f32subf64x` — were >25% of ALL sampled thread-time on a 256-row
                 // canvas × 262144-vocab step, dwarfing every GPU kernel's share; see docs/perf/playbook.md's
                 // class-5 "host-in-the-loop" entry — the motivation for slice 3's GPU reducer below).
-                // The original computed `exp(raw*temp_inv - m)` TWICE per vocab element (once to
-                // accumulate `z_sum`, again — bit-for-bit the same value, since `exp` is a pure
-                // function of its input bits — to get `e` for the entropy/cumsum pass). Caching that
-                // first `exp` in a per-thread scratch buffer (reused across this worker's
-                // positions instead of a fresh per-position `Vec`) drops the loop from 2 exp passes +
-                // 1 ln pass to 1 exp pass + 1 ln pass over the row — same values, same order,
-                // bit-identical output, ~1/3 fewer transcendental calls and one fewer full 1 MB/row
-                // traversal.
-                // The `escratch` is a persistent PER-THREAD `thread_local` grown once to `vocab`,
+                // `escratch` is a persistent PER-THREAD `thread_local` grown once to `vocab`,
                 // NOT a `map_init` init closure — the latter reallocated the ~1 MB buffer fresh on
-                // every `par_iter` (i.e. every denoise step). Same values/order, bit-identical.
+                // every `par_iter` (i.e. every denoise step).
                 thread_local! {
                     static ESCRATCH: std::cell::RefCell<Vec<f32>> =
                         const { std::cell::RefCell::new(Vec::new()) };
@@ -329,42 +323,8 @@ fn denoise_block(
                             if escratch.len() < vocab {
                                 escratch.resize(vocab, 0.0);
                             }
-                            let escratch = &mut escratch[..vocab];
                             let row = &logits[pos * vocab..(pos + 1) * vocab];
-                            let mut m = f32::NEG_INFINITY;
-                            let mut amax = 0u32;
-                            for (v, &raw) in row.iter().enumerate() {
-                                let z = raw * temp_inv;
-                                if z > m {
-                                    m = z;
-                                    amax = v as u32;
-                                }
-                            }
-                            for (v, &raw) in row.iter().enumerate() {
-                                escratch[v] = raw * temp_inv - m;
-                            }
-                            infr_core::math::exp_slice(escratch);
-                            let mut z_sum = 0f32;
-                            for &e in escratch.iter() {
-                                z_sum += e;
-                            }
-                            let target = u[pos] * z_sum;
-                            let mut cum = 0f32;
-                            let mut h = 0f32;
-                            let mut sampled = (vocab - 1) as u32;
-                            let mut picked = false;
-                            for (v, &e) in escratch.iter().enumerate() {
-                                let p = e / z_sum;
-                                if p > 0.0 {
-                                    h -= p * infr_core::math::ln(p);
-                                }
-                                cum += e;
-                                if !picked && cum >= target {
-                                    sampled = v as u32;
-                                    picked = true;
-                                }
-                            }
-                            (amax, h, sampled)
+                            eb_sample_row(row, temp_inv, u[pos], &mut escratch[..vocab])
                         })
                     })
                     .collect();

@@ -2103,6 +2103,25 @@ uses float inputs.
 - **What it takes.** The rounding before each BitNet linear on CPU, Vulkan and
   Metal, measured for speed as well.
 
+### B-CHAT-TEMPLATE-FILE — no way to give a model another chat template (2026-12-24)
+
+**Tag:** chat · cli · config · **Kind:** feature · **Waits for:** the refactor
+landing
+
+infr reads the chat template from the GGUF only. A file with a wrong template
+cannot be used with `infr run` or `/v1/chat/completions`; the way around it is
+`/v1/completions` with the prompt written out by hand.
+
+- **The case that shows it.** `microsoft/bitnet-b1.58-2B-4T-gguf`: its template
+  ends the prompt with `<|end_of_text|>`, and transformers' own model then
+  starts a new text too. With the template of Microsoft's original repository
+  the same model answers "The capital of France is Paris.".
+- **What it takes.** A path to a Jinja file as a config key and as a flag of
+  `infr run` and `infr serve`, like llama.cpp's `--chat-template-file`; an error
+  that names the file when it cannot be read or parsed; `docs/config.md`,
+  `infr.example.toml` and `docs/server.md`; a test that the given template
+  replaces the file's own.
+
 ### B-BITNET-TL2-ID-CLASH — BitNet's `TL2` shares type id 42 with `Q2_0` (2026-12-06)
 
 **Kind:** considered, not fixed. BitNet's ggml (the llama.cpp microsoft/BitNet
@@ -4334,6 +4353,26 @@ entirely when even bm=32 won't fit", are not in the tree. So on such a device
 the staged build is chosen and its pipeline would fail to create. Gate the flash
 path on the tile it will take fitting, the staged builds on their own need, or
 shrink the slab for the 32-row tile.
+
+### B-MX550-BENCH-FAULTS — two Vulkan bench tests fault the MX550 (2026-12-24)
+
+**Tag:** vulkan · nvidia · tests
+
+`kq_fma_mrow_bw` and `moe_expert_row_tile_bench_real_skew` (`infr-vulkan`,
+ignored) lose the device on the MX550 under Linux, driver 620.85.02. They do it
+on `f9f6138c` too, so the refactor did not cause it. Test runs on this card
+leave out `test(_bw)` and `test(bench)`, so the other bench tests are not run
+there either.
+
+- **Evidence.** Each fails in a submit of one dispatch, with a memory fault in
+  the kernel log and not a timeout: `native_mrow_q4k` with Xid 13 "Out Of Range
+  Address", `native_gemm_mmq_q6k_xp32w` with Xid 13 "Misaligned Address".
+- **Not known.** Whether the test hands the kernel a buffer that is too short or
+  misaligned, or the kernel reads outside a correct one, which a model run could
+  then do as well.
+- **What it takes.** The shape at which each one faults, then the addresses it
+  uses against the buffer sizes. The fix goes into the test or the kernel, and
+  the two filters go away.
 
 ### B-MX550-SLOW-MODE — the MX550 drops into a slow mode under sustained prefill, default config included (2026-12-01)
 

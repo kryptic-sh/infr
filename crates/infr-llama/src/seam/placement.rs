@@ -942,8 +942,8 @@ pub(super) fn settle_vram_reading(
 ///
 /// This is the generic default of `memory.post_kv_reserve_mib`, restated for the tests that price
 /// a fit without a device: a live session reads the value its backend's snapshot carries
-/// ([`VramInfo::post_kv_reserve`]) through [`DeviceMemory::post_kv_reserve`], which a device's table
-/// row sizes from what its driver was measured to commit after the cache.
+/// ([`VramInfo::post_kv_reserve`]) through [`DeviceMemory::post_kv_reserve`], which a device's
+/// table row sizes from what its driver was measured to commit after the cache.
 #[cfg(test)]
 pub(crate) const POST_KV_DEVICE_RESERVE: u64 = 256 * 1024 * 1024;
 

@@ -540,12 +540,13 @@ impl Drop for CallerPlacement {
     }
 }
 
-/// Raw base pointer that may cross thread boundaries; safety is argued at each use site
-/// (disjoint index ranges per task). Accessed via [`SendPtr::get`], NOT the field — edition-2021
-/// closures capture individual FIELDS, and a captured bare `*mut T` loses these unsafe impls.
+/// Raw base pointer that may cross thread boundaries, to elements that may (`T: Send`); that the
+/// threads' accesses do not overlap is argued at each use site (disjoint index ranges per task).
+/// Accessed via [`SendPtr::get`], NOT the field — edition-2021 closures capture individual FIELDS,
+/// and a captured bare `*mut T` loses these unsafe impls.
 pub struct SendPtr<T>(*mut T);
-unsafe impl<T> Send for SendPtr<T> {}
-unsafe impl<T> Sync for SendPtr<T> {}
+unsafe impl<T: Send> Send for SendPtr<T> {}
+unsafe impl<T: Send> Sync for SendPtr<T> {}
 // not instrumented: per-task pointer accessors in the dispatch hot loop, too small to probe
 impl<T> SendPtr<T> {
     pub(crate) fn new(p: *mut T) -> Self {

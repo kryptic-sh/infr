@@ -488,8 +488,8 @@ impl CpuBackend {
 
     /// Fetch-or-build the [`Q4kPack`] for one weight bank slice (see `repack_cache`'s doc).
     /// `key` identifies the slice by its buffer's uid + byte range — see [`repack::PackKey`].
-    /// SAFETY-adjacent note: callers only reach this from the VNNI ilv path, which implies AVX2
-    /// for the pack expansion.
+    /// The pack expansion is AVX2 code, so a call that has to build panics on a CPU without it
+    /// (the caller takes this path only where the VNNI GEMM runs, which implies AVX2).
     #[cfg(target_arch = "x86_64")]
     pub(crate) fn q4k_pack_for(
         &self,
@@ -501,6 +501,10 @@ impl CpuBackend {
         if let Some(p) = self.repack_cache.lock().unwrap().0.get(&key) {
             return p.clone();
         }
+        assert!(
+            crate::simd::avx2::<false>(),
+            "q4k_pack_for: building a Q4_K pack needs AVX2, which this CPU lacks"
+        );
         let pack = Arc::new(unsafe { q4k_pack(w, in_f, out_f) });
         let bytes = pack.bytes();
         // Re-check under the lock: another thread may have inserted `key` between our miss and here.

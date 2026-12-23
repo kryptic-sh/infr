@@ -184,31 +184,327 @@ fn the_int8_column_takes_only_its_own_builds() {
     assert!(!Col::Int8.runs(&stem, &["native_mmv_mrow_iq4xs"]));
 }
 
+const COLS: [Col; 11] = [
+    Col::Tree,
+    Col::Rm(2),
+    Col::Rm(4),
+    Col::Sg(2),
+    Col::Sg(4),
+    Col::Sg(8),
+    Col::Variant("reg"),
+    Col::Variant("sg"),
+    Col::Variant("dbuf"),
+    Col::Variant("wg128"),
+    Col::Int8,
+];
+
+/// (label, in_f, out_f, dtype) — the Qwen3-8B decode GEMV shapes.
+const SHAPES: [(&str, usize, usize, DType); 18] = [
+    ("q      ", 4096usize, 4096usize, DType::Q4K),
+    ("k/v    ", 4096, 1024, DType::Q4K),
+    ("qkv-fus", 4096, 6144, DType::Q4K),
+    ("o      ", 4096, 4096, DType::Q4K),
+    ("gate+up", 4096, 24576, DType::Q4K),
+    ("down-q4", 12288, 4096, DType::Q4K),
+    ("down-q6", 12288, 4096, DType::Q6K),
+    ("v-q6   ", 4096, 1024, DType::Q6K),
+    ("v2k-q6 ", 2816, 2048, DType::Q6K),
+    ("o2k-q6 ", 4096, 2048, DType::Q6K),
+    ("o-q6   ", 4096, 4096, DType::Q6K),
+    ("lm_head", 4096, 151936, DType::Q6K),
+    // IQ4_XS: same shapes as the Q4_K rows above — codebook-decode ALU-bound-ness (fewer
+    // bytes/weight than Q4_K, yet slower) must hold at TRUE (>96 MiB, cache-busting) DRAM
+    // bandwidth too, not just in the small-model INFR_PROF_OPS numbers (which are cache-warm).
+    ("q -iq4x", 4096, 4096, DType::Iq4Xs),
+    ("k/v-iq4", 4096, 1024, DType::Iq4Xs),
+    ("qkv-iq4", 4096, 6144, DType::Iq4Xs),
+    ("o  -iq4", 4096, 4096, DType::Iq4Xs),
+    ("g+u-iq4", 4096, 24576, DType::Iq4Xs),
+    ("dn -iq4", 12288, 4096, DType::Iq4Xs),
+];
+
+fn backend_for(col: Col) -> VulkanBackend {
+    let mut cfg = infr_testkit::env_device_config();
+    for (key, value) in col.tune() {
+        cfg.kernels.vulkan.tune.pin(key, &value);
+    }
+    VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap()
+}
+
+/// `n_w` weight banks of `wbytes` pseudo-random bytes, each block's scales set small.
+fn synth_weights(dt: DType, wbytes: usize, n_w: usize) -> Vec<Vec<u8>> {
+    (0..n_w)
+        .map(|s| {
+            let mut src: Vec<u8> = (0..wbytes)
+                .map(|i| ((i as u32).wrapping_mul(2654435761).wrapping_add(s as u32) >> 24) as u8)
+                .collect();
+            for blk in src.chunks_exact_mut(blk_bytes(dt)) {
+                match dt {
+                    DType::Q4K => {
+                        blk[0..2].copy_from_slice(&[0x00, 0x1C]);
+                        blk[2..4].copy_from_slice(&[0x00, 0x1C]);
+                    }
+                    DType::Q6K => blk[208..210].copy_from_slice(&[0x00, 0x1C]),
+                    DType::Iq4Xs => blk[0..2].copy_from_slice(&[0x00, 0x1C]),
+                    _ => unreachable!(),
+                }
+            }
+            src
+        })
+        .collect()
+}
+
+/// Each column on one shape of [`SHAPES`]: its kernel and output checked, then its cold
+/// bandwidth printed.
+///
+/// The `gemv*` tuning parameters are resolved at backend construction — the routing knobs are
+/// a VALUE, not process env — so each column is its own backend and they all stay live together
+/// (the interleaved best-of-3 below needs that). The int8 column dispatches its kernels by
+/// name, so it shares the tree column's backend and weights.
+///
+/// The backends are built here and dropped with the call, and only for the columns
+/// a shape's dtype has builds for: each holds that shape's cache-busting weight set (at least
+/// `WORKING_SET`), and holding them across every shape trips the VRAM guard on a 24 GiB part.
+/// Per-shape backends bound the peak to one shape's sets.
+fn bench_shape((label, in_f, out_f, dt): (&str, usize, usize, DType), i8_dot: bool) {
+    let xmax = 12288;
+    let xs: Vec<f32> = (0..xmax).map(|i| ((i % 61) as f32 - 30.0) * 0.01).collect();
+
+    // (column, its kernel stem). Tree is first, and is the reference every other column is
+    // compared with.
+    let cols: Vec<(Col, String)> = COLS
+        .iter()
+        .filter(|&&c| c != Col::Int8 || i8_dot)
+        .filter_map(|&c| Some((c, c.stem(dt)?)))
+        .collect();
+    assert!(cols[0].0 == Col::Tree);
+    // Backend index per column: the int8 column rides the tree column's backend.
+    let mut bes: Vec<VulkanBackend> = Vec::new();
+    let be_ix: Vec<usize> = cols
+        .iter()
+        .map(|&(c, _)| {
+            if c == Col::Int8 {
+                0
+            } else {
+                bes.push(backend_for(c));
+                bes.len() - 1
+            }
+        })
+        .collect();
+    let x: Vec<_> = bes
+        .iter()
+        .map(|be| {
+            let b = be.alloc(xmax * 4, BufferUsage::Activations).unwrap();
+            be.upload(b.as_ref(), bytemuck::cast_slice(&xs)).unwrap();
+            b
+        })
+        .collect();
+    let wbytes = in_f * out_f / 256 * blk_bytes(dt);
+    let n_w = WORKING_SET.div_ceil(wbytes).clamp(3, 24);
+    // The same synthetic weight bytes, uploaded once per backend (a buffer belongs to the
+    // device that allocated it) — so every column's compare is against the SAME weights, and
+    // the working set per column is the same.
+    let src = synth_weights(dt, wbytes, n_w);
+    let per_be: Vec<(Vec<_>, _)> = bes
+        .iter()
+        .map(|be| {
+            let ws: Vec<_> = src
+                .iter()
+                .map(|s| {
+                    let w = be.alloc(wbytes, BufferUsage::Weights).unwrap();
+                    be.upload(w.as_ref(), s).unwrap();
+                    w
+                })
+                .collect();
+            let y = be.alloc(out_f * 4, BufferUsage::Activations).unwrap();
+            (ws, y)
+        })
+        .collect();
+    // The int8 column's quantized activation (`qa`) and its per-32-block scales, on the tree
+    // backend.
+    let nblk = in_f / 32;
+    let q8 = [in_f, nblk * 2, nblk * 2]
+        .map(|bytes| bes[0].alloc(bytes, BufferUsage::Activations).unwrap());
+    let reps = (n_w * 4).max(40);
+
+    // One GEMV of column `ci` on weight `w`, recorded into `rec`.
+    let record = |ci: usize, rec: &Recorder<'_>, w: &dyn Buffer| {
+        let b = be_ix[ci];
+        let (x, y) = (x[b].as_ref(), per_be[b].1.as_ref());
+        if cols[ci].0 == Col::Int8 {
+            let [qa, dact, sact] = q8.each_ref().map(|q| q.as_ref());
+            rec.quant_q8(x, qa, dact, sact, 1, in_f);
+            rec.linear_mmv_mrow(dt, w, 0, qa, dact, sact, None, y, 1, in_f, out_f);
+        } else {
+            rec.linear_native(dt, w, 0, x, y, 1, in_f, out_f);
+        }
+    };
+    // The output of `rec_fn` on backend `b`, recorded over a `SENTINEL`-filled `y`, and the
+    // kernels that run built.
+    let run_on = |b: usize, rec_fn: &dyn Fn(&Recorder<'_>)| -> (Vec<f32>, Vec<&'static str>) {
+        let be = &bes[b];
+        let y = per_be[b].1.as_ref();
+        be.upload(y, bytemuck::cast_slice(&vec![SENTINEL; out_f]))
+            .unwrap();
+        let before = be.built_kernel_names();
+        let rec = be.recorder().unwrap();
+        rec_fn(&rec);
+        rec.finish().unwrap();
+        let built = be
+            .built_kernel_names()
+            .into_iter()
+            .filter(|n| !before.contains(n))
+            .collect();
+        let mut out = vec![0u8; out_f * 4];
+        be.download(y, &mut out).unwrap();
+        (bytemuck::cast_slice::<u8, f32>(&out).to_vec(), built)
+    };
+    // Column `ci`'s output on the first weight.
+    let run_once = |ci: usize| {
+        let b = be_ix[ci];
+        run_on(b, &|rec| record(ci, rec, per_be[b].0[0].as_ref()))
+    };
+    // The int8 column's reference: the tree kernel on the activation its `quant_q8` left in
+    // `q8`, dequantized on the host (`qa · dact`).
+    let int8_ref = || -> Vec<f32> {
+        let mut qa = vec![0u8; in_f];
+        bes[0].download(q8[0].as_ref(), &mut qa).unwrap();
+        let mut dact = vec![0u8; nblk * 2];
+        bes[0].download(q8[1].as_ref(), &mut dact).unwrap();
+        let dact: Vec<f32> = dact
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&h| half::f16::from_le_bytes(h).to_f32())
+            .collect();
+        let xq: Vec<f32> = (0..in_f)
+            .map(|i| f32::from(qa[i] as i8) * dact[i / 32])
+            .collect();
+        let xq_buf = bes[0].alloc(in_f * 4, BufferUsage::Activations).unwrap();
+        bes[0]
+            .upload(xq_buf.as_ref(), bytemuck::cast_slice(&xq))
+            .unwrap();
+        let (w, y) = (per_be[0].0[0].as_ref(), per_be[0].1.as_ref());
+        run_on(0, &|rec| {
+            rec.linear_native(dt, w, 0, xq_buf.as_ref(), y, 1, in_f, out_f)
+        })
+        .0
+    };
+    // Correctness, and that each column ran the kernel its label names. The int8 column
+    // runs after tree, on its backend, so it builds only its own kernels.
+    let mut base = Vec::new();
+    let mut maxrel = vec![None; cols.len()];
+    for (ci, (col, stem)) in cols.iter().enumerate() {
+        let (got, built) = run_once(ci);
+        assert!(
+            col.runs(stem, &built),
+            "{label} {}: built {built:?}, not the `{stem}` kernel the column names",
+            col.label()
+        );
+        let unwritten = got.iter().filter(|v| !v.is_finite()).count();
+        assert_eq!(
+            unwritten,
+            0,
+            "{label} {}: {unwritten} outputs are not finite (unwritten, or NaN/inf)",
+            col.label()
+        );
+        if ci == 0 {
+            base = got;
+            continue;
+        }
+        if let Col::Rm(_) = col {
+            // RM stays BIT-identical to the tree kernel.
+            let mism = base
+                .iter()
+                .zip(&got)
+                .filter(|(a, b)| a.to_bits() != b.to_bits())
+                .count();
+            assert_eq!(
+                mism,
+                0,
+                "{label} {}: {mism} bits differ from tree",
+                col.label()
+            );
+            continue;
+        }
+        // Reassociated (not bit-identical): how close it stays to its reference.
+        let (reference, tol) = if *col == Col::Int8 {
+            (int8_ref(), INT8_TOL)
+        } else {
+            (base.clone(), F32_REORDER_TOL)
+        };
+        let (mr, err) = deviation(&reference, &got);
+        assert!(
+            err <= tol,
+            "{label} {}: max |got - ref| is {err:.1e} of max|ref|, past {tol:.0e}",
+            col.label()
+        );
+        if *col == Col::Int8 {
+            // Its reference reads the same `quant_q8` output, so only this end-to-end bound
+            // against the f32 tree sees a quantizer fault.
+            let (_, e2e) = deviation(&base, &got);
+            assert!(
+                e2e <= INT8_F32_TOL,
+                "{label} i8: max |got - tree| is {e2e:.1e} of max|tree|, past {INT8_F32_TOL:.0e}"
+            );
+        }
+        maxrel[ci] = Some((mr, err));
+    }
+
+    // Bandwidth (cold, rotated), in the host window (recording and submission included, as
+    // the device pages were recorded with). The runner cuts the reps into segments by
+    // measured GPU time, so a large shape stays inside an integrated GPU's watchdog; one
+    // untimed run first keeps pipeline creation and first touch out of its probe.
+    let bench = |ci: usize| -> f64 {
+        let b = be_ix[ci];
+        let run = || {
+            infr_vulkan::bench::run(&bes[b], reps, |rec, r| {
+                record(ci, rec, per_be[b].0[r % n_w].as_ref());
+                Ok(())
+            })
+            .unwrap()
+        };
+        run();
+        infr_testkit::bench::gbps(wbytes, run().host_per_op())
+    };
+    // Best-of-3, interleaved, to fight the ~25% thermal swing.
+    let mut best = vec![0f64; cols.len()];
+    for _ in 0..3 {
+        for (ci, b) in best.iter_mut().enumerate() {
+            *b = b.max(bench(ci));
+        }
+    }
+    let mut line = format!(
+        "  {label} in{in_f} out{out_f} {dt:?} [{} MiB] GB/s:",
+        wbytes >> 20
+    );
+    for c in COLS {
+        let gbs = cols.iter().position(|(cc, _)| *cc == c).map(|ci| best[ci]);
+        match gbs {
+            Some(g) => _ = write!(line, " {} {g:4.0}", c.label()),
+            None => _ = write!(line, " {} -", c.label()),
+        }
+    }
+    let top = (1..cols.len())
+        .max_by(|&a, &b| best[a].total_cmp(&best[b]))
+        .unwrap_or(0);
+    let _ = write!(
+        line,
+        "  (best {} vs tree {:+.0}%)  maxrel/err:",
+        cols[top].0.label(),
+        (best[top] / best[0] - 1.0) * 100.0
+    );
+    for (ci, m) in maxrel.iter().enumerate() {
+        if let Some((mr, err)) = m {
+            let _ = write!(line, " {} {mr:.1e}/{err:.1e}", cols[ci].0.label());
+        }
+    }
+    println!("{line}");
+}
+
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn decode_gemv_bw() {
-    // The `gemv*` tuning parameters are resolved at backend construction — the routing knobs are
-    // a VALUE, not process env — so each column is its own backend and they all stay live together
-    // (the interleaved best-of-3 below needs that). The int8 column dispatches its kernels by
-    // name, so it shares the tree column's backend and weights.
-    //
-    // The backends are built INSIDE the shape loop and dropped with it, and only for the columns
-    // a shape's dtype has builds for: each holds that shape's cache-busting weight set (at least
-    // `WORKING_SET`), and holding them across every shape trips the VRAM guard on a 24 GiB part.
-    // Per-shape backends bound the peak to one shape's sets.
-    let all_cols = [
-        Col::Tree,
-        Col::Rm(2),
-        Col::Rm(4),
-        Col::Sg(2),
-        Col::Sg(4),
-        Col::Sg(8),
-        Col::Variant("reg"),
-        Col::Variant("sg"),
-        Col::Variant("dbuf"),
-        Col::Variant("wg128"),
-        Col::Int8,
-    ];
     // The device the environment names (`INFR_DEV`; unset keeps the backend's default). A name
     // that is not a Vulkan device (`cpu`, `metal`) would open the default Vulkan device instead.
     let dev = infr_testkit::env_device_config().device.dev;
@@ -219,15 +515,8 @@ fn decode_gemv_bw() {
         eprintln!("skip: INFR_DEV={name:?} is not a Vulkan device; this bench measures one");
         return;
     }
-    let be_for = |col: Col| -> VulkanBackend {
-        let mut cfg = infr_testkit::env_device_config();
-        for (key, value) in col.tune() {
-            cfg.kernels.vulkan.tune.pin(key, &value);
-        }
-        VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap()
-    };
     let i8_dot = {
-        let caps = be_for(Col::Tree).capabilities();
+        let caps = backend_for(Col::Tree).capabilities();
         println!("device={dev:?} name={}", caps.name);
         if !caps.i8_dot {
             eprintln!(
@@ -237,283 +526,7 @@ fn decode_gemv_bw() {
         }
         caps.i8_dot
     };
-    // (label, in_f, out_f, dtype) — the Qwen3-8B decode GEMV shapes.
-    let shapes = [
-        ("q      ", 4096usize, 4096usize, DType::Q4K),
-        ("k/v    ", 4096, 1024, DType::Q4K),
-        ("qkv-fus", 4096, 6144, DType::Q4K),
-        ("o      ", 4096, 4096, DType::Q4K),
-        ("gate+up", 4096, 24576, DType::Q4K),
-        ("down-q4", 12288, 4096, DType::Q4K),
-        ("down-q6", 12288, 4096, DType::Q6K),
-        ("v-q6   ", 4096, 1024, DType::Q6K),
-        ("v2k-q6 ", 2816, 2048, DType::Q6K),
-        ("o2k-q6 ", 4096, 2048, DType::Q6K),
-        ("o-q6   ", 4096, 4096, DType::Q6K),
-        ("lm_head", 4096, 151936, DType::Q6K),
-        // IQ4_XS: same shapes as the Q4_K rows above — codebook-decode ALU-bound-ness (fewer
-        // bytes/weight than Q4_K, yet slower) must hold at TRUE (>96 MiB, cache-busting) DRAM
-        // bandwidth too, not just in the small-model INFR_PROF_OPS numbers (which are cache-warm).
-        ("q -iq4x", 4096, 4096, DType::Iq4Xs),
-        ("k/v-iq4", 4096, 1024, DType::Iq4Xs),
-        ("qkv-iq4", 4096, 6144, DType::Iq4Xs),
-        ("o  -iq4", 4096, 4096, DType::Iq4Xs),
-        ("g+u-iq4", 4096, 24576, DType::Iq4Xs),
-        ("dn -iq4", 12288, 4096, DType::Iq4Xs),
-    ];
-    let xmax = 12288;
-    let xs: Vec<f32> = (0..xmax).map(|i| ((i % 61) as f32 - 30.0) * 0.01).collect();
-
-    for (label, in_f, out_f, dt) in shapes {
-        // (column, its kernel stem). Tree is first, and is the reference every other column is
-        // compared with.
-        let cols: Vec<(Col, String)> = all_cols
-            .iter()
-            .filter(|&&c| c != Col::Int8 || i8_dot)
-            .filter_map(|&c| Some((c, c.stem(dt)?)))
-            .collect();
-        assert!(cols[0].0 == Col::Tree);
-        // Backend index per column: the int8 column rides the tree column's backend.
-        let mut bes: Vec<VulkanBackend> = Vec::new();
-        let be_ix: Vec<usize> = cols
-            .iter()
-            .map(|&(c, _)| {
-                if c == Col::Int8 {
-                    0
-                } else {
-                    bes.push(be_for(c));
-                    bes.len() - 1
-                }
-            })
-            .collect();
-        let x: Vec<_> = bes
-            .iter()
-            .map(|be| {
-                let b = be.alloc(xmax * 4, BufferUsage::Activations).unwrap();
-                be.upload(b.as_ref(), bytemuck::cast_slice(&xs)).unwrap();
-                b
-            })
-            .collect();
-        let wbytes = in_f * out_f / 256 * blk_bytes(dt);
-        let n_w = WORKING_SET.div_ceil(wbytes).clamp(3, 24);
-        // The same synthetic weight bytes, uploaded once per backend (a buffer belongs to the
-        // device that allocated it) — so every column's compare is against the SAME weights, and
-        // the working set per column is the same.
-        let src: Vec<Vec<u8>> = (0..n_w)
-            .map(|s| {
-                let mut src: Vec<u8> = (0..wbytes)
-                    .map(|i| {
-                        ((i as u32).wrapping_mul(2654435761).wrapping_add(s as u32) >> 24) as u8
-                    })
-                    .collect();
-                for blk in src.chunks_exact_mut(blk_bytes(dt)) {
-                    match dt {
-                        DType::Q4K => {
-                            blk[0..2].copy_from_slice(&[0x00, 0x1C]);
-                            blk[2..4].copy_from_slice(&[0x00, 0x1C]);
-                        }
-                        DType::Q6K => blk[208..210].copy_from_slice(&[0x00, 0x1C]),
-                        DType::Iq4Xs => blk[0..2].copy_from_slice(&[0x00, 0x1C]),
-                        _ => unreachable!(),
-                    }
-                }
-                src
-            })
-            .collect();
-        let per_be: Vec<(Vec<_>, _)> = bes
-            .iter()
-            .map(|be| {
-                let ws: Vec<_> = src
-                    .iter()
-                    .map(|s| {
-                        let w = be.alloc(wbytes, BufferUsage::Weights).unwrap();
-                        be.upload(w.as_ref(), s).unwrap();
-                        w
-                    })
-                    .collect();
-                let y = be.alloc(out_f * 4, BufferUsage::Activations).unwrap();
-                (ws, y)
-            })
-            .collect();
-        // The int8 column's quantized activation (`qa`) and its per-32-block scales, on the tree
-        // backend.
-        let nblk = in_f / 32;
-        let q8 = [in_f, nblk * 2, nblk * 2]
-            .map(|bytes| bes[0].alloc(bytes, BufferUsage::Activations).unwrap());
-        let reps = (n_w * 4).max(40);
-
-        // One GEMV of column `ci` on weight `w`, recorded into `rec`.
-        let record = |ci: usize, rec: &Recorder<'_>, w: &dyn Buffer| {
-            let b = be_ix[ci];
-            let (x, y) = (x[b].as_ref(), per_be[b].1.as_ref());
-            if cols[ci].0 == Col::Int8 {
-                let [qa, dact, sact] = q8.each_ref().map(|q| q.as_ref());
-                rec.quant_q8(x, qa, dact, sact, 1, in_f);
-                rec.linear_mmv_mrow(dt, w, 0, qa, dact, sact, None, y, 1, in_f, out_f);
-            } else {
-                rec.linear_native(dt, w, 0, x, y, 1, in_f, out_f);
-            }
-        };
-        // The output of `rec_fn` on backend `b`, recorded over a `SENTINEL`-filled `y`, and the
-        // kernels that run built.
-        let run_on = |b: usize, rec_fn: &dyn Fn(&Recorder<'_>)| -> (Vec<f32>, Vec<&'static str>) {
-            let be = &bes[b];
-            let y = per_be[b].1.as_ref();
-            be.upload(y, bytemuck::cast_slice(&vec![SENTINEL; out_f]))
-                .unwrap();
-            let before = be.built_kernel_names();
-            let rec = be.recorder().unwrap();
-            rec_fn(&rec);
-            rec.finish().unwrap();
-            let built = be
-                .built_kernel_names()
-                .into_iter()
-                .filter(|n| !before.contains(n))
-                .collect();
-            let mut out = vec![0u8; out_f * 4];
-            be.download(y, &mut out).unwrap();
-            (bytemuck::cast_slice::<u8, f32>(&out).to_vec(), built)
-        };
-        // Column `ci`'s output on the first weight.
-        let run_once = |ci: usize| {
-            let b = be_ix[ci];
-            run_on(b, &|rec| record(ci, rec, per_be[b].0[0].as_ref()))
-        };
-        // The int8 column's reference: the tree kernel on the activation its `quant_q8` left in
-        // `q8`, dequantized on the host (`qa · dact`).
-        let int8_ref = || -> Vec<f32> {
-            let mut qa = vec![0u8; in_f];
-            bes[0].download(q8[0].as_ref(), &mut qa).unwrap();
-            let mut dact = vec![0u8; nblk * 2];
-            bes[0].download(q8[1].as_ref(), &mut dact).unwrap();
-            let dact: Vec<f32> = dact
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&h| half::f16::from_le_bytes(h).to_f32())
-                .collect();
-            let xq: Vec<f32> = (0..in_f)
-                .map(|i| f32::from(qa[i] as i8) * dact[i / 32])
-                .collect();
-            let xq_buf = bes[0].alloc(in_f * 4, BufferUsage::Activations).unwrap();
-            bes[0]
-                .upload(xq_buf.as_ref(), bytemuck::cast_slice(&xq))
-                .unwrap();
-            let (w, y) = (per_be[0].0[0].as_ref(), per_be[0].1.as_ref());
-            run_on(0, &|rec| {
-                rec.linear_native(dt, w, 0, xq_buf.as_ref(), y, 1, in_f, out_f)
-            })
-            .0
-        };
-        // Correctness, and that each column ran the kernel its label names. The int8 column
-        // runs after tree, on its backend, so it builds only its own kernels.
-        let mut base = Vec::new();
-        let mut maxrel = vec![None; cols.len()];
-        for (ci, (col, stem)) in cols.iter().enumerate() {
-            let (got, built) = run_once(ci);
-            assert!(
-                col.runs(stem, &built),
-                "{label} {}: built {built:?}, not the `{stem}` kernel the column names",
-                col.label()
-            );
-            let unwritten = got.iter().filter(|v| !v.is_finite()).count();
-            assert_eq!(
-                unwritten,
-                0,
-                "{label} {}: {unwritten} outputs are not finite (unwritten, or NaN/inf)",
-                col.label()
-            );
-            if ci == 0 {
-                base = got;
-                continue;
-            }
-            if let Col::Rm(_) = col {
-                // RM stays BIT-identical to the tree kernel.
-                let mism = base
-                    .iter()
-                    .zip(&got)
-                    .filter(|(a, b)| a.to_bits() != b.to_bits())
-                    .count();
-                assert_eq!(
-                    mism,
-                    0,
-                    "{label} {}: {mism} bits differ from tree",
-                    col.label()
-                );
-                continue;
-            }
-            // Reassociated (not bit-identical): how close it stays to its reference.
-            let (reference, tol) = if *col == Col::Int8 {
-                (int8_ref(), INT8_TOL)
-            } else {
-                (base.clone(), F32_REORDER_TOL)
-            };
-            let (mr, err) = deviation(&reference, &got);
-            assert!(
-                err <= tol,
-                "{label} {}: max |got - ref| is {err:.1e} of max|ref|, past {tol:.0e}",
-                col.label()
-            );
-            if *col == Col::Int8 {
-                // Its reference reads the same `quant_q8` output, so only this end-to-end bound
-                // against the f32 tree sees a quantizer fault.
-                let (_, e2e) = deviation(&base, &got);
-                assert!(
-                    e2e <= INT8_F32_TOL,
-                    "{label} i8: max |got - tree| is {e2e:.1e} of max|tree|, past {INT8_F32_TOL:.0e}"
-                );
-            }
-            maxrel[ci] = Some((mr, err));
-        }
-
-        // Bandwidth (cold, rotated), in the host window (recording and submission included, as
-        // the device pages were recorded with). The runner cuts the reps into segments by
-        // measured GPU time, so a large shape stays inside an integrated GPU's watchdog; one
-        // untimed run first keeps pipeline creation and first touch out of its probe.
-        let bench = |ci: usize| -> f64 {
-            let b = be_ix[ci];
-            let run = || {
-                infr_vulkan::bench::run(&bes[b], reps, |rec, r| {
-                    record(ci, rec, per_be[b].0[r % n_w].as_ref());
-                    Ok(())
-                })
-                .unwrap()
-            };
-            run();
-            infr_testkit::bench::gbps(wbytes, run().host_per_op())
-        };
-        // Best-of-3, interleaved, to fight the ~25% thermal swing.
-        let mut best = vec![0f64; cols.len()];
-        for _ in 0..3 {
-            for (ci, b) in best.iter_mut().enumerate() {
-                *b = b.max(bench(ci));
-            }
-        }
-        let mut line = format!(
-            "  {label} in{in_f} out{out_f} {dt:?} [{} MiB] GB/s:",
-            wbytes >> 20
-        );
-        for c in all_cols {
-            let gbs = cols.iter().position(|(cc, _)| *cc == c).map(|ci| best[ci]);
-            match gbs {
-                Some(g) => _ = write!(line, " {} {g:4.0}", c.label()),
-                None => _ = write!(line, " {} -", c.label()),
-            }
-        }
-        let top = (1..cols.len())
-            .max_by(|&a, &b| best[a].total_cmp(&best[b]))
-            .unwrap_or(0);
-        let _ = write!(
-            line,
-            "  (best {} vs tree {:+.0}%)  maxrel/err:",
-            cols[top].0.label(),
-            (best[top] / best[0] - 1.0) * 100.0
-        );
-        for (ci, m) in maxrel.iter().enumerate() {
-            if let Some((mr, err)) = m {
-                let _ = write!(line, " {} {mr:.1e}/{err:.1e}", cols[ci].0.label());
-            }
-        }
-        println!("{line}");
+    for shape in SHAPES {
+        bench_shape(shape, i8_dot);
     }
 }

@@ -616,10 +616,7 @@ void dqblk(uint gstart, out float v[32]) {  // hf/og/d constant; hoist branch, o
 #endif
 #if defined(FMT_MXFP4)
 // The MXFP4 nibble values, byte-packed 4-per-u32 for the reason given at KV_IQ4NL_W above.
-const uint KV_MXFP4_W[4] = uint[](0x03020100u, 0x0C080604u, 0xFDFEFF00u, 0xF4F8FAFCu);
-int kv_mxfp4(uint idx) {
-    return bitfieldExtract(int(KV_MXFP4_W[idx >> 2u]), int((idx & 3u) << 3u), 8);
-}
+#include "kv_mxfp4.glsl"
 #endif
 #if defined(FMT_NVFP4)
 const int KV_MXFP4[16] = int[](0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12);

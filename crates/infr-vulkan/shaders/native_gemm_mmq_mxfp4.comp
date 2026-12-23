@@ -91,11 +91,8 @@ shared float Bdl[BN];
 #include "wb_rb.glsl"
 
 // kvalues_mxfp4, byte-packed 4-per-u32 (all 16 signed values fit int8) — same values as
-// native_decode.glsl's `KV_MXFP4_W` (kept local to the mmq shader).
-const uint KV_MXFP4_W[4] = uint[](0x03020100u, 0x0C080604u, 0xFDFEFF00u, 0xF4F8FAFCu);
-int kv_mxfp4(uint idx) {
-    return bitfieldExtract(int(KV_MXFP4_W[idx >> 2u]), int((idx & 3u) << 3u), 8);
-}
+// native_decode.glsl's (kv_mxfp4.glsl).
+#include "kv_mxfp4.glsl"
 // E8M0 scale with the E2M1-doubling ×0.5 folded in — same math as native_decode.glsl's e8m0_half.
 float e8m0_half(uint x) {
     if (x < 2u) { return uintBitsToFloat(0x00200000u << x); }

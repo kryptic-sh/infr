@@ -41,10 +41,10 @@ layout(push_constant) uniform PC {
 // KV-read-bound at long context; the prepass pays a 2× f16-scratch round-trip (write + read) the
 // inline path skips, so reading the ¼-size Q4 (⅜-size Q5) cache directly should win at depth. The
 // v1 attempt reused native_decode `dq()` PER ELEMENT (uncoalesced reads, scale re-decoded every
-// element) and regressed ~2.8×; `dqv4` fixes that the way the Q8 inline `dq8k`/`dq8v` do — scale
-// (and Q4_1/Q5_1 min, Q5 qh plane) decoded ONCE per block, the four codes pulled from ONE u32.
-// The NW/NW2/NW4 read chokepoint points at a MUTABLE `dq_addr` (kv_addr.glsl `kv_word*`), set to
-// k_addr for K reads / v_addr for V reads — the QK dot pass fully precedes the P·V pass, so one
+// element) and regressed ~2.8×; `dqv4` fixes that the way the Q8 inline `attn_dq8k`/`attn_dq8v` do
+// — scale (and Q4_1/Q5_1 min, Q5 qh plane) decoded ONCE per block, the four codes pulled from ONE
+// u32. The NW/NW2/NW4 read chokepoint points at a MUTABLE `dq_addr` (kv_addr.glsl `kv_word*`), set
+// to k_addr for K reads / v_addr for V reads — the QK dot pass fully precedes the P·V pass, so one
 // global base is unambiguous. Same saddr `kv_word` shape dequant_kv_f16.comp's -DKV_BDA build uses.
 // Each vec4 is f16-rounded (`mlround`) to REPRODUCE the prepass's f16 scratch bit-for-bit → the
 // inline output is byte-identical to the dequant→f16 path (kv_addr_parity mainline case). iq4_nl
@@ -66,10 +66,11 @@ vec4 mlround(vec4 v) {
 // The v1 arm called native_decode `dq()` PER ELEMENT — uncoalesced scalar reads + a re-decoded block
 // scale every element → ~2.8x the prepass KV-path cost (a decode regression). These decode a whole
 // vec4 (elements g..g+3, always within ONE 32-elem block and ONE nibble-half since g is a multiple of
-// 4) the way the Q8 inline `dq8k`/`dq8v` do: read the block's f16 scale (and Q4_1/Q5_1 min, Q5's qh
-// plane) ONCE per block, and pull the four 4-bit codes from ONE u32 word (`ru32u`, a single saddr
-// b32/b64) instead of four per-byte reads. Bit-identical to `dq()` (same integers, same product order)
-// and to the prepass after `mlround`. iq4_nl (codebook gather) is NOT inlined — it stays on the prepass.
+// 4) the way the Q8 inline `attn_dq8k`/`attn_dq8v` do: read the block's f16 scale (and Q4_1/Q5_1
+// min, Q5's qh plane) ONCE per block, and pull the four 4-bit codes from ONE u32 word (`ru32u`, a
+// single saddr b32/b64) instead of four per-byte reads. Bit-identical to `dq()` (same integers,
+// same product order) and to the prepass after `mlround`. iq4_nl (codebook gather) is NOT inlined —
+// it stays on the prepass.
 #if defined(FMT_Q4_0)
 // Q4_0 [f16 d][u8 qs[16]] = 18B. y = d*(nib-8). Low half (pos<16) → qs low nibbles, high half → high.
 vec4 dqv4(uint g) {
@@ -142,7 +143,7 @@ vec4 kvec4_ml(uint i4) { return dqv4(i4 << 2u); }
 #ifdef KV_BDA
 // Planar-Q8 K by device address: the code word (`ku[i4]`) and the block scale are single u32 words,
 // so each reads through kv_word (one global_load_b32) off k_addr — the wide KV2/KV4 reads are for the
-// f16 vec4 loads below, not the already-scalar Q8 words. Mirrors attn_kv.comp's -DKV_BDA dq8k.
+// f16 vec4 loads below, not the already-scalar Q8 words. Mirrors attn_kv.comp's -DKV_BDA attn_dq8k.
 #define ATTN_KQ8_WORD(w) kv_word(k_addr, (w))
 ATTN_KV_Q8_VEC4(attn_kvec4_q8, ATTN_KQ8_WORD)
 #define KVEC4(i) attn_kvec4_q8(i)

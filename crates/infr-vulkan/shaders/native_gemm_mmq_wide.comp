@@ -125,12 +125,7 @@ shared float Bdl[BK_BLKS * BN];
 #endif
 
 #ifdef FMT_Q5_0
-// Pack 4 Q5_0 nibbles (in the low 4 bits of each byte of `n4`) and their inverted 5th bits
-// (`inv_h4` = (~qh >> shift) & 0xF) into 4 centered signed-int8 bytes (`(nib | (h << 4)) - 16`).
-uint pack_q5_4(uint n4, uint inv_h4) {
-    uint sign_hi = ((inv_h4 * 0x02040810u) & 0x10101010u) * 0x0Fu;
-    return n4 | sign_hi;
-}
+#include "wb_pack_q5_4.glsl"
 #endif
 
 #ifdef FMT_Q2_0
@@ -380,14 +375,14 @@ void main() {
             Bdl[b * BN + cc] = wb_f16tof32(d);
             uint nqh = ~qh;
             uint w0 = b * WPB;
-            Bs[(w0 + 0u) * BN + cc] = pack_q5_4(q0 & 0x0F0F0F0Fu, nqh & 0xFu);
-            Bs[(w0 + 1u) * BN + cc] = pack_q5_4(q1 & 0x0F0F0F0Fu, (nqh >> 4u) & 0xFu);
-            Bs[(w0 + 2u) * BN + cc] = pack_q5_4(q2 & 0x0F0F0F0Fu, (nqh >> 8u) & 0xFu);
-            Bs[(w0 + 3u) * BN + cc] = pack_q5_4(q3 & 0x0F0F0F0Fu, (nqh >> 12u) & 0xFu);
-            Bs[(w0 + 4u) * BN + cc] = pack_q5_4((q0 >> 4u) & 0x0F0F0F0Fu, (nqh >> 16u) & 0xFu);
-            Bs[(w0 + 5u) * BN + cc] = pack_q5_4((q1 >> 4u) & 0x0F0F0F0Fu, (nqh >> 20u) & 0xFu);
-            Bs[(w0 + 6u) * BN + cc] = pack_q5_4((q2 >> 4u) & 0x0F0F0F0Fu, (nqh >> 24u) & 0xFu);
-            Bs[(w0 + 7u) * BN + cc] = pack_q5_4((q3 >> 4u) & 0x0F0F0F0Fu, (nqh >> 28u) & 0xFu);
+            Bs[(w0 + 0u) * BN + cc] = wb_pack_q5_4(q0 & 0x0F0F0F0Fu, nqh & 0xFu);
+            Bs[(w0 + 1u) * BN + cc] = wb_pack_q5_4(q1 & 0x0F0F0F0Fu, (nqh >> 4u) & 0xFu);
+            Bs[(w0 + 2u) * BN + cc] = wb_pack_q5_4(q2 & 0x0F0F0F0Fu, (nqh >> 8u) & 0xFu);
+            Bs[(w0 + 3u) * BN + cc] = wb_pack_q5_4(q3 & 0x0F0F0F0Fu, (nqh >> 12u) & 0xFu);
+            Bs[(w0 + 4u) * BN + cc] = wb_pack_q5_4((q0 >> 4u) & 0x0F0F0F0Fu, (nqh >> 16u) & 0xFu);
+            Bs[(w0 + 5u) * BN + cc] = wb_pack_q5_4((q1 >> 4u) & 0x0F0F0F0Fu, (nqh >> 20u) & 0xFu);
+            Bs[(w0 + 6u) * BN + cc] = wb_pack_q5_4((q2 >> 4u) & 0x0F0F0F0Fu, (nqh >> 24u) & 0xFu);
+            Bs[(w0 + 7u) * BN + cc] = wb_pack_q5_4((q3 >> 4u) & 0x0F0F0F0Fu, (nqh >> 28u) & 0xFu);
         }
 #elif defined(FMT_Q8_0)
         // Q8_0: 34 B per 32-elem block (2-byte aligned); 9 words (b128 + b128 + b32) cover it.

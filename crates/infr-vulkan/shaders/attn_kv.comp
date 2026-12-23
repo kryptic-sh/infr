@@ -28,22 +28,17 @@ layout(binding = 0) readonly buffer QB { float16_t q[]; };
 // Dequant element `idx`: code byte = word idx/4, lane idx%4 (sign-extended); block = idx/32, scale at
 // scale-word cap/4 + block/2, half block&1.
 // -DKV_BDA overlays each read onto a 64-bit device-address load (kv_word/kv_half) with NO bound SSBO.
+#include "attn_kv_q8_elem.glsl"
 #ifdef KQ8
 #ifdef KV_BDA
-float dq8k(uint idx) {
-    int c = bitfieldExtract(int(kv_word(k_addr, idx >> 2u)), int((idx & 3u) * 8u), 8);
-    uint bk = idx >> 5u;
-    return unpackHalf2x16(kv_word(k_addr, (pc.cap >> 2u) + (bk >> 1u)))[bk & 1u] * float(c);
-}
+#define ATTN_KQ8_WORD(w) kv_word(k_addr, (w))
+ATTN_KV_Q8_ELEM(attn_dq8k, ATTN_KQ8_WORD)
 #else
 layout(binding = 1) readonly buffer KB { uint ku[]; };
-float dq8k(uint idx) {
-    int c = bitfieldExtract(int(ku[idx >> 2u]), int((idx & 3u) * 8u), 8);
-    uint bk = idx >> 5u;
-    return unpackHalf2x16(ku[(pc.cap >> 2u) + (bk >> 1u)])[bk & 1u] * float(c);
-}
+#define ATTN_KQ8_WORD(w) ku[(w)]
+ATTN_KV_Q8_ELEM(attn_dq8k, ATTN_KQ8_WORD)
 #endif
-#define KREAD(i) dq8k(i)
+#define KREAD(i) attn_dq8k(i)
 #else
 #ifdef KV_BDA
 #define KREAD(i) kv_half(k_addr, i)
@@ -54,20 +49,14 @@ layout(binding = 1) readonly buffer KB { float16_t k[]; };
 #endif
 #ifdef VQ8
 #ifdef KV_BDA
-float dq8v(uint idx) {
-    int c = bitfieldExtract(int(kv_word(v_addr, idx >> 2u)), int((idx & 3u) * 8u), 8);
-    uint bk = idx >> 5u;
-    return unpackHalf2x16(kv_word(v_addr, (pc.cap >> 2u) + (bk >> 1u)))[bk & 1u] * float(c);
-}
+#define ATTN_VQ8_WORD(w) kv_word(v_addr, (w))
+ATTN_KV_Q8_ELEM(attn_dq8v, ATTN_VQ8_WORD)
 #else
 layout(binding = 2) readonly buffer VB { uint vu[]; };
-float dq8v(uint idx) {
-    int c = bitfieldExtract(int(vu[idx >> 2u]), int((idx & 3u) * 8u), 8);
-    uint bk = idx >> 5u;
-    return unpackHalf2x16(vu[(pc.cap >> 2u) + (bk >> 1u)])[bk & 1u] * float(c);
-}
+#define ATTN_VQ8_WORD(w) vu[(w)]
+ATTN_KV_Q8_ELEM(attn_dq8v, ATTN_VQ8_WORD)
 #endif
-#define VREAD(i) dq8v(i)
+#define VREAD(i) attn_dq8v(i)
 #else
 #ifdef KV_BDA
 #define VREAD(i) kv_half(v_addr, i)

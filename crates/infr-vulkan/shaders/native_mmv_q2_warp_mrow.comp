@@ -3,9 +3,9 @@
 // activations (qa/dact from quant_q8; Q2_0/PQ2_0 are symmetric, so sact is unused).
 // One 32-thread workgroup covers MR=4 input rows × NR output columns (or 2*NR under -DK16),
 // 1 lane per 32-element sub-block. Each lane loads and unpacks each output row's 32-element
-// sub-block ONCE per step and dots it against all MR input rows using the exact same `unpack_q2` +
-// `dotPacked4x8EXT` + `precise float` math, sub-block traversal, and reduction order as
-// native_mmv_q2_warp.comp — bit-identical row-for-row by construction.
+// sub-block ONCE per step and dots it against all MR input rows using the exact same
+// `mmv_unpack_q2` + `dotPacked4x8EXT` + `precise float` math, sub-block traversal, and reduction
+// order as native_mmv_q2_warp.comp — bit-identical row-for-row by construction.
 // -DNR=1 | -DNR=2 (default), -DQ2_0_QK=64u (default, Q2_0) | 128u (PQ2_0), optional -DK16.
 // Requires in_f % Q2_0_QK == 0 && w_base % Q2_0_QK == 0.
 #extension GL_EXT_control_flow_attributes : require
@@ -47,13 +47,7 @@ shared float red[2u * uint(NR) * 2u]; // SIMD8 fallback partials (used only when
 shared float red[NR * 4u]; // per-subgroup partials when gl_NumSubgroups > 1u (e.g. SIMD8/SIMD16)
 #endif
 
-// Identical SWAR unpack to native_mmv_q2_warp.comp.
-int unpack_q2(uint b) {
-    uint x = b & 0xFFu;
-    uint t = (x | (x << 12u)) & 0x000F000Fu;
-    uint q = (t | (t << 6u)) & 0x03030303u;
-    return int((q + 0x7F7F7F7Fu) ^ 0x80808080u);
-}
+#include "mmv_unpack_q2.glsl"
 
 void main() {
     w_addr = arena_base(pc.arena_lo, pc.arena_hi);
@@ -114,14 +108,14 @@ void main() {
             uint w0 = odd ? qv.x : ((qv.x >> 16u) | (qv.y << 16u));
             uint w1 = odd ? qv.y : ((qv.y >> 16u) | (qt << 16u));
 
-            int q0 = unpack_q2(w0);
-            int q1 = unpack_q2(w0 >> 8u);
-            int q2 = unpack_q2(w0 >> 16u);
-            int q3 = unpack_q2(w0 >> 24u);
-            int q4 = unpack_q2(w1);
-            int q5 = unpack_q2(w1 >> 8u);
-            int q6 = unpack_q2(w1 >> 16u);
-            int q7 = unpack_q2(w1 >> 24u);
+            int q0 = mmv_unpack_q2(w0);
+            int q1 = mmv_unpack_q2(w0 >> 8u);
+            int q2 = mmv_unpack_q2(w0 >> 16u);
+            int q3 = mmv_unpack_q2(w0 >> 24u);
+            int q4 = mmv_unpack_q2(w1);
+            int q5 = mmv_unpack_q2(w1 >> 8u);
+            int q6 = mmv_unpack_q2(w1 >> 16u);
+            int q7 = mmv_unpack_q2(w1 >> 24u);
 
             [[unroll]] for (uint mr = 0u; mr < MR; mr++) {
                 if (g0 + mr < pc.rows) {

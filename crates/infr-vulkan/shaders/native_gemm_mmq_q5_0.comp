@@ -108,13 +108,7 @@ uvec2 rw2(uint wi) { return uvec2(nw[wi], nw[wi + 1u]); }
 uvec4 rw4(uint wi) { return uvec4(nw[wi], nw[wi + 1u], nw[wi + 2u], nw[wi + 3u]); }
 #endif
 #include "wb_f16.glsl"
-// Pack 4 Q5_0 nibbles (in the low 4 bits of each byte of `n4`) and their inverted 5th bits
-// (`inv_h4` = (~qh >> shift) & 0xF) into 4 centered signed-int8 bytes (`(nib | (h << 4)) - 16`):
-// bit4==1 → 0x00|nib, bit4==0 (inv==1) → 0xF0|nib.
-uint pack_q5_4(uint n4, uint inv_h4) {
-    uint sign_hi = ((inv_h4 * 0x02040810u) & 0x10101010u) * 0x0Fu;
-    return n4 | sign_hi;
-}
+#include "wb_pack_q5_4.glsl"
 
 void main() {
 #ifdef STREAMED
@@ -219,14 +213,14 @@ void main() {
                 Bdl[cc * BK_BLKS + kb] = wb_f16tof32(d);
                 uint nqh = ~qh;
                 uint bo = cc * SP + kb * WPB;
-                Bs[bo + 0u] = pack_q5_4(q0 & 0x0F0F0F0Fu, nqh & 0xFu);
-                Bs[bo + 1u] = pack_q5_4(q1 & 0x0F0F0F0Fu, (nqh >> 4u) & 0xFu);
-                Bs[bo + 2u] = pack_q5_4(q2 & 0x0F0F0F0Fu, (nqh >> 8u) & 0xFu);
-                Bs[bo + 3u] = pack_q5_4(q3 & 0x0F0F0F0Fu, (nqh >> 12u) & 0xFu);
-                Bs[bo + 4u] = pack_q5_4((q0 >> 4u) & 0x0F0F0F0Fu, (nqh >> 16u) & 0xFu);
-                Bs[bo + 5u] = pack_q5_4((q1 >> 4u) & 0x0F0F0F0Fu, (nqh >> 20u) & 0xFu);
-                Bs[bo + 6u] = pack_q5_4((q2 >> 4u) & 0x0F0F0F0Fu, (nqh >> 24u) & 0xFu);
-                Bs[bo + 7u] = pack_q5_4((q3 >> 4u) & 0x0F0F0F0Fu, (nqh >> 28u) & 0xFu);
+                Bs[bo + 0u] = wb_pack_q5_4(q0 & 0x0F0F0F0Fu, nqh & 0xFu);
+                Bs[bo + 1u] = wb_pack_q5_4(q1 & 0x0F0F0F0Fu, (nqh >> 4u) & 0xFu);
+                Bs[bo + 2u] = wb_pack_q5_4(q2 & 0x0F0F0F0Fu, (nqh >> 8u) & 0xFu);
+                Bs[bo + 3u] = wb_pack_q5_4(q3 & 0x0F0F0F0Fu, (nqh >> 12u) & 0xFu);
+                Bs[bo + 4u] = wb_pack_q5_4((q0 >> 4u) & 0x0F0F0F0Fu, (nqh >> 16u) & 0xFu);
+                Bs[bo + 5u] = wb_pack_q5_4((q1 >> 4u) & 0x0F0F0F0Fu, (nqh >> 20u) & 0xFu);
+                Bs[bo + 6u] = wb_pack_q5_4((q2 >> 4u) & 0x0F0F0F0Fu, (nqh >> 24u) & 0xFu);
+                Bs[bo + 7u] = wb_pack_q5_4((q3 >> 4u) & 0x0F0F0F0Fu, (nqh >> 28u) & 0xFu);
             }
         }
         barrier();

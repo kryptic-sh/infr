@@ -1,7 +1,7 @@
 //! What the hub says about one file before its body is fetched: the resolve URL, and the `HEAD`
 //! for its LFS sha256 and size, with retries.
 
-use crate::download::LfsOid;
+use crate::blobs::LfsOid;
 use crate::http::{head_client, token};
 use crate::snapshot::is_sha256;
 use infr_core::error::Error;

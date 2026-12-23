@@ -1,4 +1,5 @@
 use super::*;
+use crate::blobs::{sanitise, temp_stem};
 use crate::fetch::MAX_COMPANION_BYTES;
 use crate::testhttp::{RangeFault, TestHub};
 

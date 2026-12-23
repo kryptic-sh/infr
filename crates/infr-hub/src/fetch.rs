@@ -1,7 +1,8 @@
 //! Getting files into a snapshot: which are already there, how many are fetched at a time, and
 //! the companions beside a GGUF. One file's bytes are [`crate::download`]'s business.
 
-use crate::download::{download_to_blob, has_stream_partial, present_blob};
+use crate::blobs::{has_stream_partial, present_blob};
+use crate::download::download_to_blob;
 use crate::head::{head_lfs_sha_retrying, resolve_url};
 use crate::http::{Claim, ConnBudget};
 use crate::snapshot::{check_relative, link_into_snapshot, links_a_blob, write_text_atomic};

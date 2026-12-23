@@ -1,4 +1,6 @@
 use super::*;
+use crate::download::Object;
+use crate::probe::{parse_content_range, parse_unsatisfied_range, probe};
 
 #[test]
 fn content_range_parses_the_forms_that_matter() {

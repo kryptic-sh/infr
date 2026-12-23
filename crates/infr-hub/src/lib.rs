@@ -6,6 +6,7 @@
 //! and `huggingface_hub`, so `infr run hf:org/repo:Q4_K_M` and `llama-cli -hf org/repo:Q4_K_M` use
 //! the same files — see `store` for the layout.
 
+mod blobs;
 mod download;
 mod fetch;
 mod head;
@@ -14,6 +15,7 @@ mod http;
 mod listing;
 mod model_ref;
 mod parts;
+mod probe;
 mod pull;
 mod ranged;
 mod snapshot;

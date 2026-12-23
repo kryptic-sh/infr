@@ -339,7 +339,7 @@ fn resume_works_under_concurrency() {
     let partial = &files[2];
     let head = 25_000;
     fs::write(
-        blobs.join(crate::download::partial_name(partial)),
+        blobs.join(crate::blobs::partial_name(partial)),
         &hub.body(partial)[..head],
     )
     .unwrap();
@@ -380,7 +380,7 @@ fn a_stale_partial_is_restarted_not_spliced() {
     // What an interrupted download of the PREVIOUS upload left behind: a prefix that is not a
     // prefix of the current file, plus the validator that upload was served with.
     let stale = &files[0];
-    let partial = crate::download::partial_name(stale);
+    let partial = crate::blobs::partial_name(stale);
     fs::write(blobs.join(&partial), vec![0xAB; 20_000]).unwrap();
     fs::write(blobs.join(format!("{partial}.meta")), "\"v0\"").unwrap();
 
@@ -436,9 +436,7 @@ fn a_mismatched_sha_is_refused_and_unlinked() {
     assert!(!blobs.join(SHA_A).exists(), "a mismatched blob was stored");
     assert!(!blobs.join(hub.sha(&files[1])).exists());
     assert!(!snap.join(&files[1]).exists(), "a mismatched shard linked");
-    assert!(!blobs
-        .join(crate::download::partial_name(&files[1]))
-        .exists());
+    assert!(!blobs.join(crate::blobs::partial_name(&files[1])).exists());
 }
 
 /// A failure stops the fan-out CLAIMING more work. Without it a repo whose first shard 404s
@@ -998,7 +996,7 @@ fn chunk_spans(hub: &TestHub, f: &str) -> Vec<(u64, u64)> {
 
 /// The ranged partial and its sidecar for `f` inside `blobs`.
 fn partial_of(blobs: &Path, f: &str) -> PathBuf {
-    blobs.join(crate::download::ranged_partial_name(f))
+    blobs.join(crate::blobs::ranged_partial_name(f))
 }
 
 /// The starts of the cells a partial has already got, per its own sidecar.
@@ -1939,7 +1937,7 @@ fn a_stream_partial_stays_a_stream() {
     let (blobs, partial) = (cache.blobs(), &files[1]);
     let head = 25_000;
     fs::create_dir_all(&blobs).unwrap();
-    let stem = crate::download::partial_name(partial);
+    let stem = crate::blobs::partial_name(partial);
     fs::write(blobs.join(&stem), &hub.body(partial)[..head]).unwrap();
     fs::write(blobs.join(format!("{stem}.meta")), "\"v1\"").unwrap();
 

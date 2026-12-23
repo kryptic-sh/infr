@@ -105,7 +105,7 @@ pub(crate) fn describe(e: &reqwest::Error) -> String {
     text
 }
 
-/// The client used for the HF model API (`/api/models/...`) and for [`crate::ranged::probe`]'s
+/// The client used for the HF model API (`/api/models/...`) and for [`crate::probe::probe`]'s
 /// `HEAD` on a digest-verified object (a digestless probe uses [`same_host_download_client`] with
 /// [`METADATA_TIMEOUT`] instead). Both are small, redirect-following requests that must not hang,
 /// which is what separates them from the download client; only [`head_client`]'s HEAD depends on

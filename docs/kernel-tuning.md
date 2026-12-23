@@ -2483,7 +2483,7 @@ constant, which the first of those slices adds to `params.glsl`, `spec.rs` and
 7. Add an `Order` for each new summation shape and a harness case that runs
    every width the device can pin, a wave64-path comparison, and a cut-dispatch
    case if the op is tagged for the work bound; then a row in
-   `precision_table.rs`.
+   `precision_table/table.rs`.
 8. Regenerate the snapshots (`INFR_TUNING_SNAPSHOT_UPDATE=1`) and
    `precision_tokens.txt` (`INFR_TEST_TOKENS_UPDATE=1`), and read the diffs.
 9. Update `docs/config.md`, `infr.example.toml` and `CHANGELOG.md`.

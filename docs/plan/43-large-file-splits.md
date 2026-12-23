@@ -115,7 +115,7 @@ By decision, with the reason:
   (`seam/runner/decode.rs`): the ordered steps of one call; their doc comments
   give the reasons.
 - `infr-llama/src/tolerance/known_defects/defects.rs` and
-  `infr-vulkan/src/precision_table.rs`: declarative tables.
+  `infr-vulkan/src/precision_table/table.rs`: declarative tables.
 - `infr-vulkan/shaders/native_decode.glsl`: one block per format, and a build
   reads one of them.
 - The Metal `.metal` sources: each is at most 1,410 lines, one domain per file,

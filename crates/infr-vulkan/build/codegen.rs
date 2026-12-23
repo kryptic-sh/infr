@@ -27,8 +27,9 @@ pub(crate) fn gen_fingerprint(out: &str, builds: &[Build]) {
 /// Write `built_stems.rs`.
 pub(crate) fn gen_built_stems(out: &str, builds: &[Build]) {
     // Every output stem this build was asked to write, for the kernel-to-precision table's
-    // coverage test (`precision_table.rs`, test-only). Read from `builds`, not from a scan of
-    // OUT_DIR, which this script never clears: a removed kernel's stale `.spv` would stay in it.
+    // coverage test (`precision_table/precision_table_tests.rs`, test-only). Read from `builds`,
+    // not from a scan of OUT_DIR, which this script never clears: a removed kernel's stale `.spv`
+    // would stay in it.
     let mut stems: Vec<&str> = builds.iter().map(|(_, dst, _)| dst.as_str()).collect();
     stems.sort_unstable();
     stems.dedup();

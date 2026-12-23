@@ -109,4 +109,9 @@ fn the_paged_moe_hooks_list_and_promote_the_pagers_layers() {
     );
     mem.promote_paged_moe_layer(0, &ids[..1]).expect("promote");
     assert_eq!(listed(), [(1, vec![ids[1]], bytes)]);
+    // The list alone would also drop a layer the pager still serves: promoting the last one has
+    // to leave nothing paged.
+    mem.promote_paged_moe_layer(1, &ids[1..]).expect("promote");
+    assert!(listed().is_empty());
+    assert!(!be.moe_paged(), "the pager still holds a promoted layer");
 }

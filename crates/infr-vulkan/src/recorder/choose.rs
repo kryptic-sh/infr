@@ -726,9 +726,9 @@ pub(crate) fn mmv_mrow_variant(
 /// among them, over 64; Q6_K scales its two halves before the accumulate. `None` for the formats
 /// not modelled. The precision table states the same orders per stem, read from the shader.
 pub(crate) fn mmv_mrow_order(dtype: infr_core::DType, outs: u32) -> Option<(Int8Order, bool)> {
-    use infr_core::DType::{Q4K, Q4_0, Q5_0, Q6K, Q8_0};
+    use infr_core::DType::{Pq2_0, Q2_0, Q4K, Q4_0, Q5_0, Q6K, Q8_0};
     let (term, min) = match dtype {
-        Q4_0 | Q5_0 | Q8_0 => (Term::ScaledThenMinusMin, false),
+        Q4_0 | Q5_0 | Q8_0 | Q2_0 | Pq2_0 => (Term::ScaledThenMinusMin, false),
         Q4K => (Term::ScaledThenMinusMin, true),
         Q6K => (Term::HalvesThenScale, false),
         _ => return None,

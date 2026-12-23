@@ -26,7 +26,7 @@ const OUT_F: usize = 7;
 
 /// The formats with a modelled int8 order, each with a width past either lane count in blocks and
 /// no multiple of it, and the term and form RADV on RDNA2 declares for it.
-fn formats() -> [(DType, usize, Term, Form); 5] {
+fn formats() -> [(DType, usize, Term, Form); 7] {
     use Term::{HalvesThenScale as Halves, ScaledThenMinusMin as Scaled};
     let halves = Form::Halves {
         inner: HalfFused::Second,
@@ -38,6 +38,8 @@ fn formats() -> [(DType, usize, Term, Form); 5] {
         (DType::Q8_0, 67 * BLOCK, Scaled, Form::MinAfterDotFused),
         (DType::Q4K, 72 * BLOCK, Scaled, Form::MinAfterBothFused),
         (DType::Q6K, 72 * BLOCK, Halves, halves),
+        (DType::Q2_0, 66 * BLOCK, Scaled, Form::MinAfterDotFused),
+        (DType::Pq2_0, 68 * BLOCK, Scaled, Form::MinAfterDotFused),
     ]
 }
 

@@ -9,6 +9,12 @@
 //! comparison is a distance, not bit identity; S3a's `quant_emulation_parity` holds the
 //! quantizer's stored sums themselves.
 //!
+//! The test pins `mmv_mw.decode_int8` on for each of its formats, so a device row that sends a
+//! one-row decode to the float GEMV does not leave a format with no int8 kernel to compare; the
+//! pin overrides `INFR_TUNE` and `--set` too. With the int8 dot, each format's decode case must
+//! run an int8 kernel. A prefill case takes whichever GEMM the device picks, and is compared where
+//! that is an int8 one.
+//!
 //! Run: `INFR_DEV=Vulkan0 cargo test -p infr-llama --test int8_min_sum_parity -- --ignored --nocapture`
 
 use infr_core::backend::Backend;
@@ -99,16 +105,25 @@ fn devs(a: &[f32], b: &[f32]) -> (f64, f32) {
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn the_emulated_min_term_follows_the_gpu_kernels() {
-    let Some(probe) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
+    let cfg = Arc::new(infr_testkit::gpu_env::env_config_with_tune(&[
+        ("mmv_mw.decode_int8@q4_k", "true"),
+        ("mmv_mw.decode_int8@q5_k", "true"),
+        ("mmv_mw.decode_int8@q4_1", "true"),
+        ("mmv_mw.decode_int8@q5_1", "true"),
+        ("mmv_mw.decode_int8@q2_k", "true"),
+    ]));
+    let open = || VulkanBackend::new_with(cfg.clone());
+    let Some(probe) = infr_testkit::gpu_or_skip(open()) else {
         eprintln!("skip: no Vulkan device");
         return;
     };
     eprintln!("device: {}", probe.capabilities().name);
+    let i8_dot = probe.capabilities().i8_dot;
     drop(probe);
     let mut failed = Vec::new();
     for dt in [DType::Q4K, DType::Q5K, DType::Q4_1, DType::Q5_1, DType::Q2K] {
         let w = infr_testkit::synth_weight(dt, OUT_F * IN_F, 0x5eed);
-        let mut int8_ran = 0;
+        let (mut int8_ran, mut decode_int8) = (0, false);
         // A decode case is `ROWS` forwards of one row each, a prefill case one forward of all of
         // them: a single row's distance can be one f16 step of one block's stored sum, which the
         // GPU's own order of summation rounds the other way (`infr_core::emulate`, "Not
@@ -125,7 +140,7 @@ fn the_emulated_min_term_follows_the_gpu_kernels() {
                     .collect()
             };
             // A backend of its own per case, so its report holds this one op.
-            let gpu = VulkanBackend::new().expect("the device opened above");
+            let gpu = open().expect("the device opened above");
             gpu.record_precision();
             gpu.op_phase(phase);
             let got = run(&gpu);
@@ -141,6 +156,7 @@ fn the_emulated_min_term_follows_the_gpu_kernels() {
                 continue;
             };
             int8_ran += 1;
+            decode_int8 |= phase == Phase::Decode;
             assert_eq!(min, MinSum::Stored, "{dt:?} m={m}: {kernel}");
             let emulate = |r: &PrecisionReport| {
                 // Both sides on the f32 dot: a summing order the GPU declared is computed with
@@ -178,6 +194,10 @@ fn the_emulated_min_term_follows_the_gpu_kernels() {
             }
         }
         assert!(int8_ran > 0, "{dt:?}: no shape ran an int8 kernel");
+        assert!(
+            decode_int8 || !i8_dot,
+            "{dt:?}: the decode case ran no int8 kernel"
+        );
     }
     assert!(
         failed.is_empty(),

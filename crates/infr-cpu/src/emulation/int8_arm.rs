@@ -85,7 +85,13 @@ impl Int8Arm {
     ) -> Result<(), String> {
         let modelled = matches!(
             dt,
-            DType::Q4_0 | DType::Q5_0 | DType::Q8_0 | DType::Q4K | DType::Q6K
+            DType::Q4_0
+                | DType::Q5_0
+                | DType::Q8_0
+                | DType::Q4K
+                | DType::Q6K
+                | DType::Q2_0
+                | DType::Pq2_0
         );
         if !modelled || !in_f.is_multiple_of(BLOCK) {
             return Err(format!(

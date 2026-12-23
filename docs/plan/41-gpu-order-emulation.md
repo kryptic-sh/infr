@@ -316,9 +316,9 @@ Every kernel the inventory found is on this list.
 (`docs/testing/gpu-tolerance.md`, "The precision report" and "The op tap"); the
 verification below is left.
 
-The `native_mmv_mrow` builds over Q4_0, Q5_0, Q8_0, Q4_K and Q6_K, the 16-row
-and residual ones included, state their orders, and their per-kernel tests and
-the quantizers' block-sum tests are in
+The `native_mmv_mrow` builds over Q2_0, PQ2_0, Q4_0, Q5_0, Q8_0, Q4_K and Q6_K,
+the 16-row and residual ones included, state their orders, and their per-kernel
+tests and the quantizers' block-sum tests are in
 `crates/infr-vulkan/src/kernel_precision/int8_order.rs`. The fused-quantizer
 builds and the other GEMV formats state none and declare none. S0c's list names
 no fused-quantizer build. If a later one does, S1 covers it too, holding its
@@ -340,6 +340,15 @@ reading under RADV, S6's part for these GEMVs, is filed too; the per-kernel
 tests pass with it filed on the RX 9060 XT, and its ERNIE and gemma3 gates ran
 at `1013c600` (RADV, Mesa 26.3.1, 2026-12-23).
 
+The Q2_0 and PQ2_0 builds' form on RDNA2 and RDNA4 under RADV was measured with
+a test-only probe, since removed (`docs/testing/gpu-tolerance.md`, "The
+precision report"); the in-tree test has not run on them. RDNA3 declares these
+two formats by assumption, from the reading measured on the other formats, and
+the RX 7900 XTX run is owed. So are the Ternary-Bonsai-2 gates, whose Linears
+are now computed in that order where a device declares it, and a
+Ternary-Bonsai-2 cell of the op tap: `gpu_op_tap.rs` runs gemma3-1b and ERNIE
+only, so the tap has never covered a 2-bit Linear.
+
 The cells, re-measured at the default layout, are in
 `docs/testing/gpu-tolerance.md`, "What computing the int8 Linears in the GPU's
 order moved": ERNIE's decode is closer on the XTX; on Raphael it passes only
@@ -351,11 +360,11 @@ prompt 1 decode kl_mean on the XTX is newly over its bound (5.1350e-3 over
 
 Verification still owed: the tap shows the int8 Linears bit-equal along the four
 cells' runs (shown for gemma3 and ERNIE prompt 0, `gpu` and `gpu-ub32`, on the
-XTX; owed on the Raphael iGPU); the cells' figures under the other two layouts
-recorded (they are not expected to pass yet: the diagnosis says the Linears
-alone do not close the gap, a conclusion owed a re-check, "Why"); the CPU
-proving ground (`tests/cpu_emulation.rs`) unchanged, since its tables carry no
-descriptor.
+XTX; owed on the Raphael iGPU), and along a Ternary-Bonsai-2 run, for which the
+tap has no cell yet; the cells' figures under the other two layouts recorded
+(they are not expected to pass yet: the diagnosis says the Linears alone do not
+close the gap, a conclusion owed a re-check, "Why"); the CPU proving ground
+(`tests/cpu_emulation.rs`) unchanged, since its tables carry no descriptor.
 
 **S2a.** For each built-in the inventory's kernels call (`inversesqrt`, `exp`,
 `tanh` through `safe_tanh`, and `/` at the divisors the norms and `silu_mul`

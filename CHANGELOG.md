@@ -25,11 +25,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`infr_core::emulate::order::ReduceOrder`, new): for an int8 kernel its lanes
   and block term, the `Form` the driver computes the term in, and the order its
   quantizer sums a block in (`BlockSum`, new). The int8 `native_mmv_mrow` GEMVs
-  over Q4_0, Q5_0, Q8_0, Q4_K and Q6_K declare it on RDNA2, RDNA3 and RDNA4
-  under RADV; the gate scores those runs against an emulated reference computing
-  those Linears in it, in the kernels' integer arithmetic, made besides the six
-  summation orders of the floor, which are unchanged. `Emulation::fingerprint`
-  holds the order, so those runs' cached emulated references are keyed anew.
+  over Q2_0, PQ2_0, Q4_0, Q5_0, Q8_0, Q4_K and Q6_K declare it on RDNA2, RDNA3
+  and RDNA4 under RADV (Q2_0 and PQ2_0 on RDNA3 by assumption, from the reading
+  measured on the other formats; their RX 7900 XTX run is owed); the gate scores
+  those runs against an emulated reference computing those Linears in it, in the
+  kernels' integer arithmetic, made besides the six summation orders of the
+  floor, which are unchanged. `Emulation::fingerprint` holds the order, so those
+  runs' cached emulated references are keyed anew.
   `infr_cpu::emulation::Emulation` gains `with_uniform_order`,
   `computes_declared_orders` and `without_declared_orders`, and
   `infr_llama::tolerance::gate::EmulatedOutcome::Scored` a public `f32_offset`

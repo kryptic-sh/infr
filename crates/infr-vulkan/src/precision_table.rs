@@ -1309,6 +1309,12 @@ pub(crate) static TABLE: &[Row] = &[
             (
                 int8_lanes(16, Term::ScaledThenMinusMin),
                 &[
+                    "native_mmv_mrow_pq2_0_o4",
+                    "native_mmv_mrow_pq2_0_o4_m4",
+                    "native_mmv_mrow_pq2_0_o4_m4_res",
+                    "native_mmv_mrow_q2_0_o4",
+                    "native_mmv_mrow_q2_0_o4_m4",
+                    "native_mmv_mrow_q2_0_o4_m4_res",
                     "native_mmv_mrow_q4_0_o4_m4_res",
                     "native_mmv_mrow_q4k_o4",
                     "native_mmv_mrow_q4k_o4_m4",
@@ -1323,6 +1329,14 @@ pub(crate) static TABLE: &[Row] = &[
             (
                 int8_lanes(64, Term::ScaledThenMinusMin),
                 &[
+                    "native_mmv_mrow_pq2_0",
+                    "native_mmv_mrow_pq2_0_m16",
+                    "native_mmv_mrow_pq2_0_m4",
+                    "native_mmv_mrow_pq2_0_m4_res",
+                    "native_mmv_mrow_q2_0",
+                    "native_mmv_mrow_q2_0_m16",
+                    "native_mmv_mrow_q2_0_m4",
+                    "native_mmv_mrow_q2_0_m4_res",
                     "native_mmv_mrow_q4_0_m16",
                     "native_mmv_mrow_q4_0_m4_res",
                     "native_mmv_mrow_q4k_m16",
@@ -1350,7 +1364,7 @@ pub(crate) static TABLE: &[Row] = &[
             ),
         ],
         case: None,
-        reason: Some("no per-kernel case yet: the other formats, the 16-row, residual and non-packed Q4_K builds, the expert GEMVs, and the mmv_mw and native_mmv kernels (B-S5E-LEFT). The Q4_0, Q5_0, Q8_0, Q4_K and Q6_K native_mmv_mrow builds here state their orders (a residual build adds the residual by one f32 add after the reduced sum) and int8_mmv_reproduces_its_order_bit_for_bit holds them; the expert, mmv_mw, native_mmv and other-format kernels state none"),
+        reason: Some("no per-kernel case yet: the other formats, the 16-row, residual and non-packed Q4_K builds, the expert GEMVs, and the mmv_mw and native_mmv kernels (B-S5E-LEFT). The Q2_0, PQ2_0, Q4_0, Q5_0, Q8_0, Q4_K and Q6_K native_mmv_mrow builds here state their orders (a residual build adds the residual by one f32 add after the reduced sum) and int8_mmv_reproduces_its_order_bit_for_bit holds them; the expert, mmv_mw, native_mmv and other-format kernels state none"),
     },
     Row {
         stems: &[

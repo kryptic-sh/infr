@@ -561,8 +561,9 @@ fn q4k_scale_min(sc: &[u8], j: usize) -> (u8, u8) {
 }
 
 /// `bytes`, whole blocks of `dtype`, as the 32-element blocks an int8 kernel reads: from the GGUF
-/// layouts (llama.cpp's `dequantize_row_*`), element by element, not from the shaders' word-wide
-/// unpacking. `the_weight_decomposition_is_the_host_dequant` holds it to the host dequant.
+/// layouts (llama.cpp's `dequantize_row_*`, the Prism ML fork's for `PQ2_0`), element by element,
+/// not from the shaders' word-wide unpacking. `the_weight_decomposition_is_the_host_dequant` holds
+/// it to the host dequant.
 pub fn decode(dtype: DType, bytes: &[u8]) -> Vec<WBlock> {
     let (epb, bpb) = crate::decode_spec::block_layout(dtype);
     assert!(
@@ -647,6 +648,19 @@ pub fn decode(dtype: DType, bytes: &[u8]) -> Vec<WBlock> {
                     });
                 }
             }
+            DType::Q2_0 | DType::Pq2_0 => {
+                // One f16 scale, then 2 bits an element in element order, `q - 1` times the scale.
+                let d = f16_at(blk, 0);
+                for codes in blk[2..].chunks(BLOCK / 4) {
+                    let q =
+                        std::array::from_fn(|j| ((codes[j / 4] >> (2 * (j % 4))) & 3) as i8 - 1);
+                    out.push(WBlock {
+                        q,
+                        s: [d; 2],
+                        m: 0.0,
+                    });
+                }
+            }
             other => panic!("no int8 case over {other:?} weights"),
         }
     }
@@ -720,7 +734,8 @@ pub fn block_terms_into(
 /// The per-kernel floor takes this form ([`Term::form`]); `candidates` lists the others a
 /// conforming driver may take. What a driver computes is measured apart and declared beside the
 /// term ([`ReduceOrder::Int8Lanes`]): RADV on RDNA2, RDNA3 and RDNA4 contracts
-/// `native_mmv_mrow`'s multiply-adds.
+/// `native_mmv_mrow`'s multiply-adds. Where a build takes that by assumption, `infr-vulkan`'s
+/// `RADV_RDNA3` says so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Term {
     /// `acc = (acc + s·dA·I) − m·sA`. The source writes `acc += s·dA·I − m·sA`

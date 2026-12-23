@@ -2,12 +2,15 @@
 //! int8 order, and the block sums of `quant_q8` and `quant_q8_lo`.
 //!
 //! **The GEMVs.** Each build runs on what the real `quant_q8` makes of activations that are not
-//! its fixed points, so the block terms and their sums round. The host value is computed from the
-//! codes, scales and sums read back from that run, so the quantizer's own order is not judged
+//! its fixed points, so the block terms and their sums round; a format with no block minimum runs
+//! a second set too, with an outlier in each row ([`input_sets`]). The host value is computed from
+//! the codes, scales and sums read back from that run, so the quantizer's own order is not judged
 //! here, in the lanes and the form the dispatch filed ([`int8_dot_in_form`]). Every output must
-//! equal it bit for bit, and every other candidate must differ from the GPU on some output: each
-//! other form of the block term ([`candidates`]), and each other lane count and tree. A candidate
-//! that matches as well as the filed order means the inputs do not tell the two apart.
+//! equal it bit for bit, and on each input set by itself every other candidate must differ from
+//! the GPU on some output: each other form of the block term ([`candidates`]; for a 2-bit format,
+//! each but the one that is the filed computation written another way, [`others`]), each other
+//! lane count and tree, and the filed order over a weight with one code shifted in its bytes. A
+//! candidate that matches as well as the filed order means the inputs do not tell the two apart.
 //!
 //! **The quantizers.** `quant_q8` scales by an f32 `amax / 127`, so its products round and its
 //! subgroup add's order shows in the f16 `sact`: the test holds it to the emulation's quantizer
@@ -47,10 +50,13 @@ use infr_core::emulate::order::{
 use infr_core::emulate::{self, Quantized, BLOCK};
 use infr_core::precision::{Int8Quant, Int8Variant, MinSum, Precision, Weight};
 use infr_core::tensor::DType;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::LazyLock;
 
 /// The weight formats whose `native_mmv_mrow` builds have a stated order.
-const FORMATS: [DType; 5] = [
+const FORMATS: [DType; 7] = [
+    DType::Q2_0,
+    DType::Pq2_0,
     DType::Q4_0,
     DType::Q5_0,
     DType::Q8_0,
@@ -145,8 +151,29 @@ struct Operands {
     residual: Vec<f32>,
 }
 
-fn operands(dtype: DType, rows: usize, k: usize) -> Operands {
-    let seed = (rows * 131 + k * 7) as u64 ^ ((dtype as u64) << 32);
+/// How many times the largest other magnitude of its block an outlier is.
+const OUTLIER: f32 = 4000.0;
+
+/// The input sets of `dtype`'s cases, by whether each activation row holds an outlier. A format
+/// with a block minimum takes none: an outlier block's stored sum can be past f16's range, an
+/// infinity, which the minimum term would read.
+fn input_sets(dtype: DType) -> &'static [bool] {
+    if has_min(dtype) {
+        &[false]
+    } else {
+        &[false, true]
+    }
+}
+
+/// Whether `dtype`'s weights are in the 2-bit codec of `Q2_0`.
+fn two_bit(dtype: DType) -> bool {
+    matches!(dtype, DType::Q2_0 | DType::Pq2_0)
+}
+
+/// One case's operands. With `outlier`, one element of one block of each activation row is
+/// [`OUTLIER`] times the largest other magnitude of its block.
+fn operands(dtype: DType, rows: usize, k: usize, outlier: bool) -> Operands {
+    let seed = (rows * 131 + k * 7) as u64 ^ ((dtype as u64) << 32) ^ (u64::from(outlier) << 48);
     let mut rng = Lcg::new(seed);
     let mut x: Vec<f32> = (0..rows * k).map(|_| rng.value(false, X_DECADES)).collect();
     for row in x.chunks_mut(k) {
@@ -156,10 +183,26 @@ fn operands(dtype: DType, rows: usize, k: usize) -> Operands {
                 .for_each(|v| *v = a * (1.0 - 0.3 * (rng.bits() % 1024) as f32 / 1024.0));
         }
     }
+    if outlier {
+        for (r, row) in x.chunks_mut(k).enumerate() {
+            let b = (r * 7 + 3) % (k / BLOCK);
+            let lane = (r * 5 + 1) % BLOCK;
+            let blk = &mut row[b * BLOCK..(b + 1) * BLOCK];
+            blk[lane] = 0.0;
+            let others = blk.iter().fold(0f32, |m, v| m.max(v.abs()));
+            blk[lane] = OUTLIER * others * if r % 2 == 0 { 1.0 } else { -1.0 };
+        }
+    }
     let residual = (0..OUTS).map(|_| rng.value(false, X_DECADES)).collect();
     let mut w_bytes = weight_bytes(dtype, OUTS * k, seed as u32 ^ 0x5eed);
     align_weight(dtype, &mut w_bytes, k);
     let w = decode(dtype, &w_bytes);
+    if two_bit(dtype) {
+        let codes: BTreeSet<i8> = w.iter().flat_map(|b| b.q).collect();
+        assert_eq!(codes, BTreeSet::from([-1, 0, 1, 2]), "{dtype:?}: codes");
+        let scales: BTreeSet<u32> = w.iter().map(|b| b.s[0].to_bits()).collect();
+        assert!(scales.len() > 1, "{dtype:?}: one block scale");
+    }
     Operands {
         x,
         w_bytes,
@@ -212,7 +255,7 @@ const LANE_COUNTS: [usize; 3] = [16, 32, 64];
 enum Other {
     /// The filed lanes and tree, the term in another form.
     Form(Form),
-    /// The filed form over another lane count or tree.
+    /// The filed form over the lane count at this index of [`LANE_COUNTS`], or another tree.
     Lanes(usize, Tree),
     /// One accumulator over every block.
     Sequential,
@@ -220,15 +263,22 @@ enum Other {
 
 /// Every candidate but `order` with its term in `form`, by name.
 fn others(order: Int8Order, form: Form, dtype: DType) -> Vec<(String, Other)> {
+    // `s` and `dA` are f16, so `s·dA` is exact (at most 22 significant bits), and a 2-bit block's
+    // dot is under 2^13 in magnitude, so `dA·I` is exact too. `(s·dA)·I` and `s·(dA·I)` then
+    // each round once, the same exact product: the two forms are one computation.
+    let computed = |f: Form| match f {
+        Form::MinAfterDotFirst if two_bit(dtype) => Form::MinAfter,
+        f => f,
+    };
     let mut out: Vec<(String, Other)> = candidates(order.term, has_min(dtype))
         .iter()
-        .filter(|&&(_, other)| other != form)
+        .filter(|&&(_, other)| computed(other) != computed(form))
         .map(|&(name, other)| (name.to_string(), Other::Form(other)))
         .collect();
-    for n in LANE_COUNTS {
+    for (at, n) in LANE_COUNTS.into_iter().enumerate() {
         for (i, (name, tree)) in TREES.into_iter().enumerate() {
             if !(order.lanes == Lanes::Strided(n) && i == 0) {
-                out.push((format!("{n} lanes, {name}"), Other::Lanes(n, tree)));
+                out.push((format!("{n} lanes, {name}"), Other::Lanes(at, tree)));
             }
         }
     }
@@ -236,19 +286,132 @@ fn others(order: Int8Order, form: Form, dtype: DType) -> Vec<(String, Other)> {
     out
 }
 
-fn value(order: Int8Order, form: Form, other: &Other, terms: &[BlockTerm]) -> f32 {
+/// Each lane's sum of `terms` in `form`, lane `l` of `n` adding blocks `l, l + n, ..`.
+fn lane_sums(n: usize, form: Form, terms: &[BlockTerm]) -> Vec<f32> {
+    (0..n)
+        .map(|l| {
+            let lane = terms.iter().skip(l).step_by(n);
+            lane.fold(0.0, |acc, t| form.add(acc, t))
+        })
+        .collect()
+}
+
+/// `other`'s output, `sums` being the [`lane_sums`] of each of [`LANE_COUNTS`] in the filed form.
+fn value(
+    order: Int8Order,
+    form: Form,
+    other: &Other,
+    terms: &[BlockTerm],
+    sums: &[Vec<f32>],
+) -> f32 {
     match *other {
         Other::Form(other) => int8_dot_in_form(order.lanes, other, terms),
-        Other::Lanes(n, tree) => tree(
-            (0..n)
-                .map(|l| {
-                    let lane: Vec<BlockTerm> = terms.iter().skip(l).step_by(n).copied().collect();
-                    int8_dot_in_form(Lanes::Sequential, form, &lane)
-                })
-                .collect(),
-        ),
+        Other::Lanes(at, tree) => tree(sums[at].clone()),
         Other::Sequential => int8_dot_in_form(Lanes::Sequential, form, terms),
     }
+}
+
+/// The candidate that is the filed order over a weight with one code shifted.
+const SHIFTED_CODE: &str = "one weight code shifted";
+
+/// For each element of a format block, a weight bit, as `(byte, bit)`.
+type CodeBits = Vec<(usize, u8)>;
+
+/// [`code_bits`] of each of [`FORMATS`].
+static CODE_BITS: LazyLock<Vec<(DType, CodeBits)>> =
+    LazyLock::new(|| FORMATS.map(|dtype| (dtype, code_bits(dtype))).into());
+
+/// For each element of a format block of `dtype`, the weight bit, as `(byte, bit)`, whose flip
+/// shifts that element's code by one and no other code.
+fn code_bits(dtype: DType) -> CodeBits {
+    let (epb, bpb) = infr_gguf::block_layout(dtype);
+    let zero = vec![0u8; bpb];
+    let base = decode(dtype, &zero);
+    let mut out = vec![None; epb];
+    for (byte, bit) in (0..bpb).flat_map(|byte| (0..8).map(move |bit| (byte, bit))) {
+        let mut flipped = zero.clone();
+        flipped[byte] ^= 1 << bit;
+        let moved: Vec<(usize, i32)> = decode(dtype, &flipped)
+            .iter()
+            .zip(&base)
+            .flat_map(|(a, b)| (0..BLOCK).map(move |e| i32::from(a.q[e]) - i32::from(b.q[e])))
+            .enumerate()
+            .filter(|&(_, d)| d != 0)
+            .collect();
+        if let [(e, -1 | 1)] = moved[..] {
+            out[e] = Some((byte, bit));
+        }
+    }
+    out.into_iter()
+        .map(|at| at.expect("every element has a bit that shifts its code by one"))
+        .collect()
+}
+
+/// Of each 16-element half of the codes `codes`, the first element with the smallest nonzero
+/// magnitude. A half shares one `s` and one `dA`, so no other element of it moves an output less.
+fn least_codes(codes: &[i8]) -> Vec<usize> {
+    codes
+        .chunks(BLOCK / 2)
+        .enumerate()
+        .filter_map(|(h, half)| {
+            (0..half.len())
+                .filter(|&e| half[e] != 0)
+                .min_by_key(|&e| half[e].unsigned_abs())
+                .map(|e| h * BLOCK / 2 + e)
+        })
+        .collect()
+}
+
+/// `terms`, of the quantized row `q` against the weight row `w` of the format blocks `bytes`,
+/// with one weight code shifted by one in the bytes ([`code_bits`]) and its block decoded again:
+/// the code whose shift moves the output least, by a nonzero `s·dA·(activation code)`, out of
+/// `least`, `q`'s [`least_codes`].
+///
+/// This control is thinnest on Q8_0's one-row residual builds with an outlier: at the wider of
+/// [`WIDTHS`] the outlier makes the sums so large that the smallest shift shows on almost no
+/// output. A changed seed or width can leave it none.
+fn shift_code(
+    dtype: DType,
+    q: &Quantized,
+    least: &[usize],
+    (w, bytes): (&[WBlock], &[u8]),
+    min: Option<MinSum>,
+    terms: &[BlockTerm],
+) -> Vec<BlockTerm> {
+    let moves = |&e: &usize| {
+        let (b, half) = (e / BLOCK, e % BLOCK / 16);
+        (q.dact[b] * w[b].s[half] * f32::from(q.codes[e])).abs()
+    };
+    let e = least
+        .iter()
+        .copied()
+        .filter(|e| moves(e) > 0.0)
+        .min_by(|a, b| moves(a).total_cmp(&moves(b)))
+        .expect("a nonzero product to shift a code of");
+    let (epb, bpb) = infr_gguf::block_layout(dtype);
+    let mut block = bytes[e / epb * bpb..][..bpb].to_vec();
+    let (_, bits) = CODE_BITS
+        .iter()
+        .find(|(of, _)| *of == dtype)
+        .expect("a format of this module");
+    let (byte, bit) = bits[e % epb];
+    block[byte] ^= 1 << bit;
+    let shifted = decode(dtype, &block);
+    // The format block's 32-element blocks, as a row of their own.
+    let (first, n) = (e / epb * shifted.len(), shifted.len());
+    let row = Quantized {
+        codes: q.codes[first * BLOCK..][..n * BLOCK].to_vec(),
+        dact: q.dact[first..][..n].to_vec(),
+        sact: q.sact[first..][..n].to_vec(),
+        sum: Vec::new(),
+        hres: Vec::new(),
+        qlo: Vec::new(),
+        slo: Vec::new(),
+    };
+    let mut out = terms.to_vec();
+    let planted = block_terms(&row, &shifted, min).unwrap_or_else(|e| panic!("{e}"));
+    out[first..][..n].copy_from_slice(&planted);
+    out
 }
 
 /// What the outputs of one stem's cases showed.
@@ -265,8 +428,9 @@ struct Tally {
 }
 
 impl Tally {
-    /// Score `got` (`rows × OUTS`) against the quantized rows `q` and the weight, in `order` and
-    /// every other candidate, the filed term in `form`, `residual` added after the sum.
+    /// Score `got` (`rows × OUTS`) against the quantized rows `q` and the weight `w`, decoded
+    /// from `w_bytes`, in `order` and every other candidate, the filed term in `form`, `residual`
+    /// added after the sum.
     #[allow(clippy::too_many_arguments)]
     fn add(
         &mut self,
@@ -276,6 +440,7 @@ impl Tally {
         min: Option<MinSum>,
         q: &[Quantized],
         w: &[WBlock],
+        w_bytes: &[u8],
         residual: Option<&[f32]>,
         got: &[f32],
     ) {
@@ -283,7 +448,9 @@ impl Tally {
         let nb = w.len() / OUTS;
         assert_eq!(got.len(), q.len() * OUTS);
         for (r, q) in q.iter().enumerate() {
-            for (o, wr) in w.chunks(nb).enumerate() {
+            let least = least_codes(&q.codes);
+            let rows = w.chunks(nb).zip(w_bytes.chunks(w_bytes.len() / OUTS));
+            for (o, (wr, row)) in rows.enumerate() {
                 let terms = block_terms(q, wr, min).unwrap_or_else(|e| panic!("{e}"));
                 let add = |v: f32| residual.map_or(v, |res| res[o] + v);
                 let sum = int8_dot_in_form(order.lanes, form, &terms);
@@ -297,8 +464,13 @@ impl Tally {
                         format!("row {r} output {o}: got {gpu:?}, the order gives {host:?}")
                     });
                 }
+                let planted = shift_code(dtype, q, &least, (wr, row), min, &terms);
+                let shifted = add(int8_dot_in_form(order.lanes, form, &planted));
+                *self.others.entry(SHIFTED_CODE.into()).or_default() +=
+                    usize::from(shifted.to_bits() != gpu.to_bits());
+                let sums = LANE_COUNTS.map(|n| lane_sums(n, form, &terms));
                 for (name, other) in &others {
-                    let v = add(value(order, form, other, &terms));
+                    let v = add(value(order, form, other, &terms, &sums));
                     *self.others.entry(name.clone()).or_default() +=
                         usize::from(v.to_bits() != gpu.to_bits());
                 }
@@ -381,13 +553,30 @@ fn unpinned_width(be: &VulkanBackend) -> u32 {
 
 /// What one build's cases showed.
 struct Ran {
-    tally: Tally,
-    /// Whether the dispatches declared an order, which the tally then holds them to.
+    /// One per input set ([`input_sets`]), by its name.
+    tallies: Vec<(&'static str, Tally)>,
+    /// Whether the dispatches declared an order, which the tallies then hold them to.
     declared: bool,
     device: String,
 }
 
-/// Run `stem`'s cases on this device into one [`Tally`], or why they were skipped.
+/// The `(k, rows)` of `b`'s cases.
+fn shapes(b: &Build) -> impl Iterator<Item = (usize, usize)> + '_ {
+    WIDTHS
+        .into_iter()
+        .flat_map(move |k| row_counts(b).into_iter().map(move |rows| (k, rows)))
+}
+
+/// The name of the input set with an outlier in each row, or of the one without.
+fn set_name(outlier: bool) -> &'static str {
+    if outlier {
+        "outlier"
+    } else {
+        "rounding"
+    }
+}
+
+/// Run `stem`'s cases on this device into a [`Tally`] per input set, or why they were skipped.
 fn run_build(stem: &'static str, b: &Build) -> Result<Result<Ran, String>, String> {
     let flag = |on: bool| if on { "true" } else { "false" };
     let tune = [
@@ -407,10 +596,11 @@ fn run_build(stem: &'static str, b: &Build) -> Result<Result<Ran, String>, Strin
         return Ok(Err("the device's subgroup tree is not measured".into()));
     }
     let declared = int8_reading(facts).is_some();
-    let mut tally = Tally::default();
-    for k in WIDTHS {
-        for rows in row_counts(b) {
-            let op = operands(b.dtype, rows, k);
+    let mut tallies = Vec::new();
+    for &outlier in input_sets(b.dtype) {
+        let mut tally = Tally::default();
+        for (k, rows) in shapes(b) {
+            let op = operands(b.dtype, rows, k, outlier);
             let bx = up_f32(&be, &op.x, BufferUsage::Activations);
             let bw = up(&be, &tensor_bytes(&[], &op.w_bytes), BufferUsage::Weights);
             let addr = bw.device_addr().ok_or("the weight has no device address")?;
@@ -473,14 +663,16 @@ fn run_build(stem: &'static str, b: &Build) -> Result<Result<Ran, String>, Strin
                 has_min(b.dtype).then_some(min),
                 &q,
                 &op.w,
+                &op.w_bytes,
                 b.res.then_some(op.residual.as_slice()),
                 &down_f32(&be, y.as_ref(), rows * OUTS),
             );
         }
+        tallies.push((set_name(outlier), tally));
     }
     let device = format!("{}, {} lanes", device_of(&be), unpinned_width(&be));
     Ok(Ok(Ran {
-        tally,
+        tallies,
         declared,
         device,
     }))
@@ -624,35 +816,42 @@ fn int8_mmv_reproduces_its_order_bit_for_bit() {
     for (&stem, b) in &builds {
         match run_build(stem, b) {
             Ok(Ok(Ran {
-                tally,
+                tallies,
                 declared: false,
                 device,
             })) => {
                 read += 1;
-                let mut matching = tally.indistinct();
-                if tally.differ == 0 {
-                    matching.push("the source's form");
+                for (set, tally) in tallies {
+                    let mut matching = tally.indistinct();
+                    if tally.differ == 0 {
+                        matching.push("the source's form");
+                    }
+                    say!(
+                        "UNMEASURED int8 order `{stem}` [{set}] on {device}: no reading for this \
+                         generation; candidates matching all {} outputs: {matching:?}",
+                        tally.outputs
+                    );
                 }
-                say!(
-                    "UNMEASURED int8 order `{stem}` on {device}: no reading for this generation; \
-                     candidates matching all {} outputs: {matching:?}",
-                    tally.outputs
-                );
             }
-            Ok(Ok(Ran { tally, device, .. })) => {
+            Ok(Ok(Ran {
+                tallies, device, ..
+            })) => {
                 ran += 1;
-                let verdict = tally.verdict();
-                let fewest = tally.others.values().min().copied().unwrap_or(0);
-                say!(
-                    "int8 order `{stem}` on {device}: {}; {} of {} outputs differ from the filed \
-                     order, {} sums round, every other candidate differs on at least {fewest}",
-                    if verdict.is_ok() { "PASS" } else { "FAIL" },
-                    tally.differ,
-                    tally.outputs,
-                    tally.rounded
-                );
-                if let Err(why) = verdict {
-                    failures.push(format!("`{stem}`: {why}"));
+                for (set, tally) in tallies {
+                    let verdict = tally.verdict();
+                    let fewest = tally.others.values().min().copied().unwrap_or(0);
+                    say!(
+                        "int8 order `{stem}` [{set}] on {device}: {}; {} of {} outputs differ \
+                         from the filed order, {} sums round, every other candidate differs on at \
+                         least {fewest}",
+                        if verdict.is_ok() { "PASS" } else { "FAIL" },
+                        tally.differ,
+                        tally.outputs,
+                        tally.rounded
+                    );
+                    if let Err(why) = verdict {
+                        failures.push(format!("`{stem}` [{set}]: {why}"));
+                    }
                 }
             }
             Ok(Err(why)) => {
@@ -881,6 +1080,8 @@ fn every_stated_int8_gemv_order_has_a_bit_identity_build() {
 #[test]
 fn the_bit_identity_inputs_tell_every_candidate_apart() {
     let mut seen = Vec::new();
+    // Builds and forms share their operands, and the quantized rows with them.
+    let mut cases = HashMap::new();
     for (stem, b) in builds() {
         let order = stated(stem);
         let kind = (b.dtype, order.lanes, b.res);
@@ -902,15 +1103,19 @@ fn the_bit_identity_inputs_tell_every_candidate_apart() {
             order.term
         );
         for form in [order.term.form(), read] {
-            let mut tally = Tally::default();
-            for k in WIDTHS {
-                for rows in row_counts(&b) {
-                    let op = operands(b.dtype, rows, k);
-                    let q: Vec<Quantized> = op
-                        .x
-                        .chunks(k)
-                        .map(|row| emulate::quantize(Q8_PLAIN, row).expect("the plain quantizer"))
-                        .collect();
+            for &outlier in input_sets(b.dtype) {
+                let mut tally = Tally::default();
+                for (k, rows) in shapes(&b) {
+                    let (op, q) = cases.entry((b.dtype, rows, k, outlier)).or_insert_with(|| {
+                        let op = operands(b.dtype, rows, k, outlier);
+                        let q: Vec<Quantized> =
+                            op.x.chunks(k)
+                                .map(|row| {
+                                    emulate::quantize(Q8_PLAIN, row).expect("the plain quantizer")
+                                })
+                                .collect();
+                        (op, q)
+                    });
                     let residual = b.res.then_some(op.residual.as_slice());
                     let got: Vec<f32> = q
                         .iter()
@@ -922,12 +1127,23 @@ fn the_bit_identity_inputs_tell_every_candidate_apart() {
                             })
                         })
                         .collect();
-                    tally.add(order, form, b.dtype, min, &q, &op.w, residual, &got);
+                    tally.add(
+                        order,
+                        form,
+                        b.dtype,
+                        min,
+                        q,
+                        &op.w,
+                        &op.w_bytes,
+                        residual,
+                        &got,
+                    );
                 }
+                let set = set_name(outlier);
+                tally
+                    .verdict()
+                    .unwrap_or_else(|e| panic!("`{stem}` {form:?} [{set}]: {e}"));
             }
-            tally
-                .verdict()
-                .unwrap_or_else(|e| panic!("`{stem}` {form:?}: {e}"));
         }
     }
     assert!(seen.len() >= FORMATS.len() * 2, "{seen:?}");

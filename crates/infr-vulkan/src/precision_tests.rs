@@ -126,6 +126,8 @@ fn each_format_files_its_own_int8_form() {
         (DType::Q8_0, Some(Form::MinAfterDotFused)),
         (DType::Q4K, Some(Form::MinAfterBothFused)),
         (DType::Q6K, Some(halves)),
+        (DType::Q2_0, Some(Form::MinAfterDotFused)),
+        (DType::Pq2_0, Some(Form::MinAfterDotFused)),
         (DType::Q5K, None),
         (DType::Q2K, None),
     ] {

@@ -309,10 +309,13 @@ that sum in different orders are not a conflict. It has two parts:
   precision to file beside, and consecutive Linears of one input share the
   quantized activations it wrote under the first of them.
 
-Only the int8 `native_mmv_mrow` builds over Q4_0, Q5_0, Q8_0, Q4_K and Q6_K
-declare one, and only on a device with a measured reading (`int8_reading`):
-RDNA2, RDNA3 and RDNA4 under RADV, at 32- or 64-wide subgroups, not on the
-wave64 path. Every other dispatch and device files none.
+Only the int8 `native_mmv_mrow` builds over Q2_0, PQ2_0, Q4_0, Q5_0, Q8_0, Q4_K
+and Q6_K declare one, and only on a device with a measured reading
+(`int8_reading`): RDNA2, RDNA3 and RDNA4 under RADV, at 32- or 64-wide
+subgroups, not on the wave64 path. Every other dispatch and device files none.
+The exception to "measured" is Q2_0 and PQ2_0 on RDNA3, which declare by
+assumption, from the reading measured on the other formats; their RX 7900 XTX
+run is owed.
 
 **What the emulated reference computes in it** (plan 41 S1,
 `crates/infr-cpu/src/emulation/int8_arm.rs`). A dense Linear whose kernels all
@@ -333,14 +336,23 @@ the one the GPU is scored against ("The per-row `kl_max` floor", below).
   whose row states an order, on what the real `quant_q8` makes of activations
   that are not its fixed points, and holds each output to the host evaluator in
   the lanes and form the dispatch filed, from the codes, scales and sums read
-  back from that run. Every other enumerated form, lane count and tree must
-  differ from the GPU on some output. A failure names the candidates that match
-  every output. On a device whose subgroup tree is measured but whose form is
-  not, it prints those candidates per build as `UNMEASURED` and counts no build
-  as run, so its last line reads `RAN 0 of` the builds. The Q4_0 and Q5_0 inputs
-  align some blocks' activations and weight codes: with random codes their
-  integer dots are small enough that `s·(dA·I)` and `(s·dA)·I` are the same f32
-  on every output.
+  back from that run. On each input set by itself, every other enumerated form,
+  lane count and tree must differ from the GPU on some output, except, for Q2_0
+  and PQ2_0, the form that is the filed computation written another way (below).
+  A failure names the candidates that match every output. On a device whose
+  subgroup tree is measured but whose form is not, it prints those candidates
+  per build as `UNMEASURED` and counts no build as run, so its last line reads
+  `RAN 0 of` the builds. The Q4_0 and Q5_0 inputs align some blocks' activations
+  and weight codes: with random codes their integer dots are small enough that
+  `s·(dA·I)` and `(s·dA)·I` are the same f32 on every output. For Q2_0 and PQ2_0
+  the two are one computation on any input, so they are not held apart: `s` and
+  `dA` are f16, so `s·dA` is exact (at most 22 significant bits), and a dot is
+  under 2^13 in magnitude, so `dA·I` is exact too; each form rounds once, the
+  same exact product. Every format without a block minimum also runs an input
+  set with an outlier in each activation row (`input_sets`; such a block's
+  stored sum can be past f16's range, which Q4_K's minimum term reads), and a
+  weight code shifted by one in the weight's bytes, at the smallest nonzero
+  product, must change some output.
 - `quant_q8_block_sums_are_the_subgroup_adds_tree` holds `sact` to the tree a
   subgroup add combines in, on blocks where element order and a halving tree
   store another f16. The emulated quantizer sums in element order, and in the
@@ -409,6 +421,20 @@ same card and day), the GEMV test checked all 38 builds, none differing, the
 block-sum test passed, and so did `gpu_emulated_reference`. As for RDNA2, that
 other RDNA4 parts, other Mesa versions and the other subgroup width compute the
 same is assumed, not measured.
+
+**The 2-bit formats: RADV on RDNA2 and RDNA4.** Measured on 2026-12-23 with a
+test-only probe, since removed, on main at `59082488`, on the RX 9060 XT and the
+Raphael iGPU, RADV Mesa 26.3.1, at a 64-wide subgroup; the in-tree test has not
+run on these formats yet. Every `native_mmv_mrow_{q2_0,pq2_0}` build (plain,
+`_m4`, `_m16`, `_m4_res`, `_o4`, `_o4_m4`, `_o4_m4_res`), on a rounding input
+set and on one with a single outlier per row 4000 times the rest of its block:
+
+- `fma(s·dA, I, acc)` was the only candidate matching every output, bit for bit.
+- The worst distance from the exact value was 0.046 of the per-op bound.
+- The quantizer's codes and `dact` equalled `emulate::quantize`'s.
+
+RDNA3: not measured. Its builds declare the order by assumption, from the
+reading measured on the other formats; the RX 7900 XTX run is owed.
 
 **Why the int8 family's own cases do not see the contraction.**
 `int8_mmv_matches_its_emulation` holds an output to an f64 reference within a

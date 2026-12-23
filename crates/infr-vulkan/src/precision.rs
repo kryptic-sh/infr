@@ -544,10 +544,10 @@ pub(crate) struct Int8Reading {
 
 /// RADV's reading on RDNA2: every multiply-add of the accumulate fused.
 ///
-/// Measured on the Raphael iGPU, under one Mesa version and at the one subgroup width the driver
-/// picked (`docs/testing/gpu-tolerance.md`, "The precision report"). That other RDNA2 parts, other
-/// Mesa versions and the other width compute the same is assumed, not measured; the test says
-/// otherwise where one does not.
+/// Measured on the Raphael iGPU, at the one subgroup width the driver picked, under the Mesa
+/// versions `docs/testing/gpu-tolerance.md` ("The precision report") records for each format. That
+/// other RDNA2 parts, other Mesa versions and the other width compute the same is assumed, not
+/// measured; the test says otherwise where one does not.
 pub(crate) const RADV_RDNA2: Int8Reading = Int8Reading {
     // `fma(s·dA, I, acc)`.
     symmetric: Form::MinAfterDotFused,
@@ -567,6 +567,9 @@ pub(crate) const RADV_RDNA2: Int8Reading = Int8Reading {
 /// picked (`docs/testing/gpu-tolerance.md`, "The precision report"). That other RDNA3 parts, other
 /// Mesa versions and the other width compute the same is assumed, not measured; the test says
 /// otherwise where one does not.
+///
+/// The `Q2_0` and `PQ2_0` builds take this reading by assumption, from what was measured on the
+/// other formats; their run on the RX 7900 XTX is owed.
 pub(crate) const RADV_RDNA3: Int8Reading = RADV_RDNA2;
 
 /// RADV's reading on RDNA4: the forms and the tree of [`RADV_RDNA2`].

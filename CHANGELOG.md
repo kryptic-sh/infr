@@ -473,6 +473,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Speculative decoding on Metal no longer panics on the request after one whose
   draft session failed to open.
+- A split GGUF model drops each later shard's metadata once its position is
+  checked, so the metadata held while loading no longer grows with the number of
+  shards.
 - **An I/O error is said once.** A printed error chain repeated the system's
   message. `infr_core::Error::Io` shows as the I/O error itself, with no `io: `
   in front, and the source of an unreadable config file is left to the chain.

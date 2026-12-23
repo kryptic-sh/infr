@@ -17,6 +17,25 @@ pub const KEY_SPLIT_TENSORS_COUNT: &str = "split.tensors.count";
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Gguf {
     /// Follow the opened shard's `split.count` to the rest of the set, then assemble the model.
+    pub(super) fn open_split(opened: ShardParts, count: u64) -> Result<Self> {
+        let parts = Self::shard_parts(opened, count)?;
+        // Written by `gguf-split` on every shard; read from the FIRST, which is the shard whose
+        // metadata this model is loaded with. Its absence leaves nothing to check the assembled
+        // index against, which for a format that always carries it means the file is not what it
+        // says it is.
+        let first = parts.first().expect("`shard_set` names at least one shard");
+        let expect = first.metadata.u64(KEY_SPLIT_TENSORS_COUNT).ok_or_else(|| {
+            Error::malformed(format!(
+                "GGUF: the file declares {KEY_SPLIT_COUNT} = {count} but carries no \
+                     {KEY_SPLIT_TENSORS_COUNT}, so the assembled tensor index cannot be checked \
+                     for completeness"
+            ))
+            .at(&first.path)
+        })?;
+        Self::assemble(parts, Some(expect))
+    }
+
+    /// Every shard of the set `opened` belongs to, parsed and placed, in shard order.
     ///
     /// `opened` is the shard the CALLER named, which need not be the first: a later shard carries
     /// no model metadata at all (no architecture, no hyperparameters — `gguf-split` copies the KV
@@ -25,7 +44,7 @@ impl Gguf {
     /// which the filename convention names without needing anything else from the user, and
     /// `infr run <any shard>` loads the whole model. The shard already mapped is placed at its own
     /// index rather than mapped a second time.
-    pub(super) fn open_split(opened: ShardParts, count: u64) -> Result<Self> {
+    pub(super) fn shard_parts(opened: ShardParts, count: u64) -> Result<Vec<ShardParts>> {
         let (names, dir, opened_idx) = {
             let bad = |what: String| Error::malformed(what).at(&opened.path);
             let fname = opened
@@ -77,7 +96,7 @@ impl Gguf {
         };
         // `shard.index` is 1-based and `split.no` is 0-based; this is the check that they agree for
         // the shard we were handed, and it is what makes `opened_idx` trustworthy as a position.
-        Self::check_shard_position(&opened, opened_idx, count)?;
+        let opened = Self::place_shard(opened, opened_idx, count)?;
 
         let mut opened = Some(opened);
         let mut parts = Vec::with_capacity(names.len());
@@ -88,27 +107,25 @@ impl Gguf {
                     let path = dir.join(name);
                     let p =
                         Self::map_and_parse(&path).map_err(|e| e.in_shard(i + 1, count, &path))?;
-                    Self::check_shard_position(&p, i, count)?;
-                    p
+                    Self::place_shard(p, i, count)?
                 }
             };
             parts.push(part);
         }
+        Ok(parts)
+    }
 
-        // Written by `gguf-split` on every shard; read from the FIRST, which is the shard whose
-        // metadata this model is loaded with. Its absence leaves nothing to check the assembled
-        // index against, which for a format that always carries it means the file is not what it
-        // says it is.
-        let first = parts.first().expect("`shard_set` names at least one shard");
-        let expect = first.metadata.u64(KEY_SPLIT_TENSORS_COUNT).ok_or_else(|| {
-            Error::malformed(format!(
-                "GGUF: the file declares {KEY_SPLIT_COUNT} = {count} but carries no \
-                     {KEY_SPLIT_TENSORS_COUNT}, so the assembled tensor index cannot be checked \
-                     for completeness"
-            ))
-            .at(&first.path)
-        })?;
-        Self::assemble(parts, Some(expect))
+    /// Check a parsed shard's position, then drop the metadata of a later one.
+    ///
+    /// The model is loaded with shard 1's metadata, and a later shard's is read for its position
+    /// alone. Dropping it here, before the next shard is parsed, keeps the metadata held at once
+    /// from growing with the number of shards.
+    fn place_shard(mut parts: ShardParts, index0: usize, count: u64) -> Result<ShardParts> {
+        Self::check_shard_position(&parts, index0, count)?;
+        if index0 > 0 {
+            parts.metadata = Metadata::default();
+        }
+        Ok(parts)
     }
 
     /// Check one shard's `split.no` / `split.count` against the position its FILENAME claims.
@@ -189,7 +206,7 @@ impl Gguf {
                 Error::malformed("GGUF: shard set is larger than u64 bytes".into())
             })?;
             tensors.append(&mut ts);
-            // Only the first shard's metadata is kept: the rest carry nothing but `split.*`.
+            // The model's metadata is the first shard's.
             metadata.get_or_insert(md);
             shards.push(ShardFile {
                 mmap: Arc::new(mmap),

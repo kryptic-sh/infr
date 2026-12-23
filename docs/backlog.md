@@ -14249,14 +14249,6 @@ A review of `crates/infr-gguf` (2026-12-21, read only, nothing run) found no
 real bug; the parser bounds counts, offsets, alignment, layout and block sizes,
 and its block table matches ggml and the Prism fork. Left open:
 
-- **Hardening: metadata expands in memory, and a split set keeps every shard's
-  copy.** A `UINT8` metadata array of 16 Mi elements (`MAX_META_ARRAY_ELEMENTS`,
-  a per-shard budget) decodes to 16 Mi `MetaValue`s, about 32 bytes each, and
-  `Gguf::open_split` keeps every shard's `ShardParts.metadata` until `assemble`
-  drops all but the first, so N crafted shards cost about N × 512 MiB before any
-  error. Fix: cut each later shard's metadata to its `split.*` keys after
-  `check_shard_position`, or charge one budget for the whole set by decoded
-  size.
 - **Hardening: the Hugging Face path does not cap tensor dimensions.**
   `safetensors::parse_entry` and `hf::open_dir` accept any rank; the GGUF path
   refuses more than `MAX_TENSOR_DIMS`. Nothing downstream was found to assume 4

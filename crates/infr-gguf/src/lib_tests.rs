@@ -1678,6 +1678,42 @@ fn a_shard_no_of_u64_max_is_refused_rather_than_overflowing() {
     assert!(msg.contains("(shard 18446744073709551616)"), "{msg}");
 }
 
+/// A later shard's metadata is read for its position and then dropped, whatever a key is named or
+/// however large it is, so what is held while the rest are parsed does not grow with it. The set
+/// is opened by its second shard here: the opened file is placed like the others.
+#[test]
+fn a_later_shard_holds_no_metadata_once_placed() {
+    // One more KV pair, padded to a multiple of the alignment so the tensor data stays aligned.
+    let with_extra_key = |mut shard: Vec<u8>, key: &str| {
+        let mut extra = Vec::new();
+        push_gguf_str(&mut extra, key);
+        push_u32(&mut extra, 8); // STRING
+        let fixed = extra.len() + 8;
+        let value = "n".repeat((fixed + 4096).next_multiple_of(32) - fixed);
+        push_gguf_str(&mut extra, &value);
+        shard.splice(24..24, extra);
+        let kv_count = u64::from_le_bytes(shard[16..24].try_into().unwrap()) + 1;
+        shard[16..24].copy_from_slice(&kv_count.to_le_bytes());
+        shard
+    };
+    let (_dir, paths) = write_shard_set(&[
+        build_split_shard(0, 3, 3, &[("a", &[1.0])]),
+        with_extra_key(build_split_shard(1, 3, 3, &[("b", &[2.0])]), "general.name"),
+        with_extra_key(build_split_shard(2, 3, 3, &[("c", &[3.0])]), "split.note"),
+    ]);
+
+    let opened = Gguf::map_and_parse(&paths[1]).expect("parse shard 2");
+    assert!(opened.metadata.str("general.name").is_some());
+    let parts = Gguf::shard_parts(opened, 3).expect("the set");
+    assert_eq!(parts.len(), 3);
+    // The first shard's metadata is the model's and stays whole.
+    assert!(parts[0].metadata.str("general.architecture").is_some());
+    for later in &parts[1..] {
+        let keys: Vec<&String> = later.metadata.kv.keys().collect();
+        assert!(keys.is_empty(), "{}: {keys:?}", later.path.display());
+    }
+}
+
 /// Two shards disagreeing about how many shards the model has are not one model.
 #[test]
 fn a_split_count_mismatch_between_shards_errors() {

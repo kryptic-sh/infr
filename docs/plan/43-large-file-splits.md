@@ -194,10 +194,9 @@ the Apple and Windows cross clippy, a cold reference cache (`infr-core` is in
 
 ### M16 — `tolerance/gate.rs` to `tolerance/gate/`
 
-Before plan 41's S4 and plan 39's `check_cached` change. Ask office-infr first:
-`office/xe1-localize` touches the file. Also
-`windows-9060xt/refcache-floor-entries` (the 9060 XT machine's) and
-`xtx-win/s6-pq2_0m-kv-parked`. `gate.rs` (1,843 production lines) becomes:
+Before plan 41's S4 and plan 39's `check_cached` change. These unlanded branches
+touch the file: `intel/tolerance-stack`, `windows-9060xt/refcache-floor-entries`
+and `xtx-win/s6-pq2_0m-kv-parked`. `gate.rs` (1,843 production lines) becomes:
 
 - `mod.rs`: `Event`, `Log`, the prompt and depth constants (`N_DECODE`,
   `SMALL_UBATCH`, `PROMPTS`, `DEEP_DEPTH`, `DEEP_TAIL`, `DEEP_TEXT_SHA256`,

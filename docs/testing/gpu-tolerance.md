@@ -820,9 +820,8 @@ Reading, a guess and not a proof: consistent with f32 accumulation-order noise
 quantized by the f16 stores; the six-order floor spans it at row 115. No native
 math function measurably adds error at layers 0 and 1. Two emulated orders
 `1.375e-6` apart did not span the effect; six (accumulation order and product
-contraction) do (`docs/plan/23-tolerance-by-data-type.md`, S9). The probe code
-is on `origin/office/xe1-localize` (`62183715` op taps and swap, `efce0b74`
-seven orders), diagnosis only.
+contraction) do (`docs/plan/23-tolerance-by-data-type.md`, S9). The probe was
+never on `main`; `infr_vulkan::op_tap` ("The op tap") does its job now.
 
 The floor applies to the float classes and to `Int8` on a float KV cache: a
 phase whose shadow class is `F32`, `F16-operand` or `BF16-operand`, or is `Int8`

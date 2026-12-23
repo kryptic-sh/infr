@@ -329,10 +329,7 @@ sum, element order).
   `infr_vulkan::op_tap` captures an op's inputs and output by graph op index,
   and `crates/infr-llama/tests/gpu_op_tap.rs` runs each op alone on the CPU over
   those inputs. A slice that models another kernel adds its ops to the test's
-  assertion. The Xe1 localisation's probe (`62183715` on
-  `origin/office/xe1-localize`) was its reference; that branch's deletion is an
-  open owner question in `B-EMU-GPU-REDUCTION-ORDERS`, and this plan asks that
-  it wait until S1 closes.
+  assertion.
 
 Verified on both cards (RADV, Mesa 26.3.2, 2026-12-23): the per-kernel and
 block-sum tests pass with each reading filed, `RAN 38 of 38` on each. RDNA4's

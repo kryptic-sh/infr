@@ -83,14 +83,13 @@ are in `AGENTS.md`.
 - **infr-linux-intel-xe1-mx550** (office-infr in older text; Intel Xe1 ANV +
   NVIDIA MX550): works only on Intel/NVIDIA kernels and plan 41 (owner,
   2026-12-15 and 2026-12-21). Queue, in order: plan 23's S9 for its two GPUs,
-  which stops `TABLE` binding on a switched card (`intel/tolerance-stack`, which
-  holds `intel/exl3-emulated-graph`; what is left is its full accuracy runs. On
-  the RX 7900 XTX its `gpu_seam_tolerance_exl3_qwen3` fails only on the stale
+  which stops `TABLE` binding on a switched card (`intel/tolerance-stack`; what
+  is left is its full accuracy runs. On the RX 7900 XTX its
+  `gpu_seam_tolerance_exl3_qwen3` fails only on the stale
   `exl3-qwen3-gpu-ub32-tail-conflict-rdna3-radv` entry, deleted when it lands);
   the short Bonsai turns on the Xe1 (`B-XE1-MX550-BEAT-LLAMA`, Slice 17);
   `B-QWEN35-KQ-WARP-DECODE-MIXED`, `B-QWEN35-MX550-Q8_0-PREFILL-MIXED` and
-  `B-EXP-KQ-WARP-INT8`; plan 43's M19 and M16. Kept for plan 41 S1:
-  `office/xe1-localize` (`B-EMU-GPU-REDUCTION-ORDERS`).
+  `B-EXP-KQ-WARP-INT8`; plan 43's M19 and M16.
 - **infr-windows-9060xt** (windows-9060xt-infr in older text; RX 9060 XT +
   Raphael, AMD Windows). Queue, in order: the Bonsai slices in the order
   `B-BONSAI-GPU-OPT` gives (int8 tiers and warp builds); the parked
@@ -111,13 +110,9 @@ are in `AGENTS.md`.
 **Parked branches on `origin`.** Each is named in its own entry; grep the
 backlog for the name. `rdna4-linux/flash-few-rows`, `rdna4-linux/fa-capture`,
 `rdna4-linux/mrows-min-rows-3-wip`, `rdna4-linux/b108-gqa-share`;
-`windows-9060xt/ub-spread-parked`, `windows-9060xt/gqa-fold-parked`,
-`windows-9060xt/refcache-floor-entries`; `xtx-win/coopmat-neg-zero-parked`,
-`xtx-win/s6-pq2_0m-kv-parked`; `rdna3-linux/float-tile-32`. Open outside pull
-requests are under `pr/*`.
-
-**To delete once its replacement lands** (owner's OK, 2026-12-23):
-`rdna3-linux/float-tile-32`, when `rdna4-linux/float-tile-32` is on `main`.
+`windows-9060xt/ub-spread-parked`, `windows-9060xt/refcache-floor-entries`;
+`xtx-win/coopmat-neg-zero-parked`, `xtx-win/s6-pq2_0m-kv-parked`. Open outside
+pull requests are under `pr/*`.
 
 **The exl3 `gpu-ub32` tail conflict** (`B-EMULATION-S3B-GAPS`) has one
 `exl3-qwen3-gpu-ub32-tail-conflict-*` known-defect entry per f16 coopmat device
@@ -279,9 +274,7 @@ is off on RDNA4. The queued A/B:
 - CPU utilisation read before each cell, and the matched `attn_flash` values
   from `infr tune show --dev Vulkan0` recorded once.
 
-Nothing was measured. A script for it is on branch
-`windows-9060xt/gqa-fold-parked` (`a8d720ec`, based on main `6a8aa363`) under
-`parked/gqa-fold/`. Bench's refill-per-rep cost (plan 40 S2) makes the d32768
+Nothing was measured. Bench's refill-per-rep cost (plan 40 S2) makes the d32768
 cells slow there too. Delete this entry once the A/B is run and recorded on the
 device page, or moved to another machine.
 
@@ -3774,12 +3767,11 @@ prefill, then route them int8 or add the entry.
 ### B-FLOAT-TILE-32-PARKED — the float prefill tile's five new formats are written, not finished (2026-12-22)
 
 Branch `rdna4-linux/float-tile-32` (`81f8dc06`), to be rebased onto `main`;
-infr-linux-9060xt finishes it. It replaces `rdna3-linux/float-tile-32`, the
-first, unreviewed version. It is plan 16's S3: `native_gemm_kq_fma` builds for
-`Q5_0`, `Q8_0`, `Q4_1`, `Q5_1` and `IQ4_NL`, inner widths that are a multiple of
-32 for the 32-element formats, and one change of summation order for every
-format: 32-element partials added in order instead of one running sum over `k`.
-`gemm.kq_fma` stays off by default.
+infr-linux-9060xt finishes it. It is plan 16's S3: `native_gemm_kq_fma` builds
+for `Q5_0`, `Q8_0`, `Q4_1`, `Q5_1` and `IQ4_NL`, inner widths that are a
+multiple of 32 for the 32-element formats, and one change of summation order for
+every format: 32-element partials added in order instead of one running sum over
+`k`. `gemm.kq_fma` stays off by default.
 
 With the parameter on, gemma-3-1b on the Raphael iGPU (RADV),
 `gpu-float-nocoopmat`:

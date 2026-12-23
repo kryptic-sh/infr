@@ -1,0 +1,251 @@
+//! What a call settles from the model, the request and the backend before it emits anything:
+//! the model's dimensions, how the decode inputs reach the device, the reply budget and the
+//! sampling path.
+use super::{check_decode_feed, validate_token_ids};
+use crate::{Config, EngineConfig};
+use anyhow::{anyhow, Result as AResult};
+use infr_core::backend::Capabilities;
+use infr_core::graph::Activation;
+use infr_core::WeightSource;
+use infr_gguf::Gguf;
+
+/// The sizes the call reads off the model.
+pub(super) struct ModelDims {
+    pub(super) ne: usize,
+    pub(super) nh: usize,
+    pub(super) max_kvrow: usize,
+    pub(super) max_qrow: usize,
+    pub(super) mla_key_len: usize,
+    pub(super) mla_qrow: usize,
+    pub(super) nff: usize,
+    pub(super) gemma: bool,
+    pub(super) gemma4: bool,
+    pub(super) act: Activation,
+    pub(super) e2b: bool,
+    pub(super) npl: usize,
+}
+
+pub(super) fn model_dims(c: &Config) -> ModelDims {
+    let (ne, nh) = (c.n_embd, c.n_head);
+    // gemma4: per-layer SWA/full dims differ; size shared scratch + KV by the max over layers.
+    let max_hd = c.max_head_dim();
+    let max_kvrow = c.max_n_kv() * max_hd;
+    let max_qrow = nh * max_hd;
+    // DeepSeek2 MLA: per-layer dims are uniform (no SWA/full variation), but the max calc is for
+    // uniform models anyway.
+    let mla_key_len = if c.deepseek2 {
+        c.kv_lora_rank + c.qk_rope_dim
+    } else {
+        0
+    };
+    let mla_qhead = if c.deepseek2 {
+        c.head_k_mla + c.qk_rope_dim
+    } else {
+        0
+    };
+    let mla_qrow = nh * mla_qhead;
+    let nff = c.n_ff; // max FFN width
+    let gemma = c.gemma;
+    let gemma4 = c.gemma4;
+    let act = if gemma {
+        Activation::Gelu
+    } else {
+        Activation::Silu
+    };
+    // gemma4 E2B (gemma3n): per-layer input embeddings + KV-layer sharing.
+    let e2b = c.n_embd_per_layer > 0;
+    let npl = c.n_embd_per_layer;
+    ModelDims {
+        ne,
+        nh,
+        max_kvrow,
+        max_qrow,
+        mla_key_len,
+        mla_qrow,
+        nff,
+        gemma,
+        gemma4,
+        act,
+        e2b,
+        npl,
+    }
+}
+
+/// How the token ids and the per-layer embeddings reach the device.
+pub(super) struct HostFeed {
+    pub(super) untied_lm: bool,
+    pub(super) gpu_embed: bool,
+    pub(super) hash_ids: bool,
+    pub(super) gpu_ple: bool,
+}
+
+pub(super) fn host_feed(
+    c: &Config,
+    ec: &EngineConfig,
+    g: &Gguf,
+    caps: &Capabilities,
+    e2b: bool,
+    npl: usize,
+) -> HostFeed {
+    // GPU embed gather (Op::EmbedGather, task #28): the host feeds token IDS (4 bytes each) and
+    // the device gathers+dequantizes the embedding rows from the resident quantized table —
+    // decode and prefill stop uploading f32 embedding rows entirely (a 512-token prefill chunk
+    // was 4*n_embd*512 = ~8 MB of host-embedded f32; now it's 2 KB of ids). Tied-lm_head models
+    // reuse the already-uploaded lm_head buffer (same tensor); untied models upload token_embd
+    // once more (extra VRAM = its on-disk size). INFR_NO_GPU_EMBED forces the host path (A/B).
+    let untied_lm = g.tensors().iter().any(|t| t.name == "output.weight");
+    let gpu_embed = caps.embed_gather
+        && c.n_embd.is_multiple_of(32)
+        && g.tensors()
+            .iter()
+            .find(|t| t.name == "token_embd.weight")
+            .is_some_and(|t| infr_core::tensor::embed_gather_supported(t.dtype))
+        && ec.spec.gpu_embed;
+    // DeepSeek V4 hash-routed MoE: `build_graph` declares the token-id Input for its
+    // `Op::GatherI32` selection gathers even when `gpu_embed` is false, so the decode loop uploads
+    // the id and the binder binds it under this flag too. Mirrors `build_graph`'s own `hash_gather`
+    // (which is per-SPAN; V4 is only ever built as the whole model, see the assert there).
+    let hash_ids = c.deepseek4 && (0..c.n_layer).any(|l| c.is_hash_moe_layer(l));
+    // gemma4-E2B: gather the per-layer TOKEN embedding rows on-device too (the same
+    // Op::EmbedGather, table = per_layer_token_embd, scale = sqrt(npl)) — the last host-side
+    // per-token gather. Costs the quantized table's on-disk size in VRAM (uploaded once);
+    // unlocks the chained decode for E2B (its host ipl gather was the stale-rows blocker).
+    let gpu_ple = gpu_embed
+        && e2b
+        && (c.n_layer * npl).is_multiple_of(32)
+        && g.tensors()
+            .iter()
+            .find(|t| t.name == "per_layer_token_embd.weight")
+            .is_some_and(|t| infr_core::tensor::embed_gather_supported(t.dtype));
+    HostFeed {
+        untied_lm,
+        gpu_embed,
+        hash_ids,
+        gpu_ple,
+    }
+}
+
+/// The reply budget this call runs with, and the refusal of a request it cannot serve: a prompt
+/// and reply past the context, or, outside a denoise, a bad prompt.
+pub(super) fn reply_room(
+    c: &Config,
+    prompt: &[u32],
+    max_new: usize,
+    max_ctx: usize,
+    cold_reclamped: bool,
+    denoise: bool,
+) -> AResult<usize> {
+    // When cold init shrank the window below what the caller asked for — either against the live
+    // free memory reported once the weights were resident (`reclamp_ctx_to_live_room`) or to the
+    // model's faithful-context cap — trim the reply budget to the room actually allocated, just as
+    // a session's `reply_budget` trims it on warm turns. A prompt that does not fit even with
+    // `max_new == 0` still overflows below.
+    let max_new = if cold_reclamped || c.faithful_ctx_limit() == Some(max_ctx) {
+        crate::seam::model::reply_budget(max_new, max_ctx, prompt.len())
+    } else {
+        max_new
+    };
+    if prompt.len() + max_new + 1 > max_ctx {
+        return Err(crate::ContextOverflow {
+            prompt: prompt.len(),
+            gen: max_new,
+            max_ctx,
+        }
+        .into());
+    }
+    // Ordinary (non-denoise) generation needs a non-empty prompt (the session start's
+    // `.min(prompt.len()-1)` prefix-diff would underflow on empty, and there'd be nothing to sample the first
+    // token from), and every prompt id indexes the embedding table directly — range-check both
+    // once here so an out-of-vocab id is a clean error, not an OOB slice panic. Denoise carries
+    // no prompt (it validates its canvas separately).
+    if !denoise {
+        if prompt.is_empty() {
+            return Err(anyhow!("empty prompt: nothing to generate from"));
+        }
+        validate_token_ids(prompt, c.vocab)?;
+    }
+    Ok(max_new)
+}
+
+/// How the call picks its tokens.
+pub(super) struct Sampling<'a> {
+    pub(super) sampler: crate::sampling::Sampler,
+    pub(super) rng: u64,
+    pub(super) logprobs: Option<usize>,
+    pub(super) penalties: Option<crate::sampling::Penalties>,
+    pub(super) decode_feed: Option<&'a [u32]>,
+    pub(super) gpu_argmax: bool,
+    pub(super) gpu_sample: bool,
+}
+
+pub(super) fn settle_sampling<'a>(
+    c: &Config,
+    ec: &EngineConfig,
+    caps: &Capabilities,
+    req: Option<&'a crate::sampling::RequestCtx>,
+    prompt: &[u32],
+    max_new: usize,
+    constrained: bool,
+) -> AResult<Sampling<'a>> {
+    // Sampling: greedy unless INFR_TEMP is set (the CLI sets chat defaults for run/serve; the
+    // golden/parity tests pin INFR_TEMP=0 or leave it unset). Defined BEFORE `build_graph` — the
+    // GPU-sampling ops bake the sampler config into the graph.
+    let sampler = crate::sampling::Sampler::resolve(req, &ec.sampling);
+    let rng = crate::sampling::resolve_seed(req, &ec.sampling);
+    // OpenAI `logprobs`: the row must stay on the host after sampling, so both GPU sampling
+    // shortcuts below are off for this request.
+    let logprobs = req.and_then(|r| r.sampling().logprobs);
+    // Repetition penalties and `logit_bias` (`infr serve`'s presence/frequency/repeat and
+    // logit_bias request fields). `None` for every non-serve caller AND for any request that leaves
+    // them at their neutral defaults — see `Penalties::resolve`. When active they must MUTATE the
+    // logits row, so they force the host sampling path below (exactly like a grammar constraint
+    // does).
+    let mut penalties = crate::sampling::Penalties::resolve(req);
+    if let Some(p) = penalties.as_mut() {
+        // Seed `repeat_penalty` from the FULL prompt slice (including any cached prefix `start`
+        // skipped), matching llama.cpp; OpenAI presence/frequency counts stay empty until decode.
+        p.seed_prompt(prompt);
+    }
+    let penalize = penalties.is_some();
+    // `infr bench`'s llama-bench workload: the ids each decode step feeds, in place of the
+    // sampled ones (`RequestCtx::with_decode_feed`). A grammar forces the tokens it emits, which a
+    // feed would override, so the two are never combined.
+    let decode_feed = req.and_then(crate::sampling::RequestCtx::decode_feed);
+    if let Some(feed) = decode_feed {
+        check_decode_feed(feed, constrained, max_new, c.vocab)?;
+    }
+    // GPU-resident greedy sampling (`Op::Argmax` appended to the decode graph): only the 4-byte
+    // token id is read back per step — the [vocab] logits stay in VRAM (downloaded only for the
+    // one-time `logits_out` hook). Grammar-constrained decodes need host logits every step
+    // (llguidance masking). INFR_NO_GPU_ARGMAX forces the host path (A/B).
+    let gpu_argmax = (sampler.temp <= 0.0 || sampler.top_k == 1)
+        && !constrained
+        && !penalize
+        && logprobs.is_none()
+        && ec.spec.gpu_argmax;
+    // GPU-resident stochastic sampling (`Op::Sample`): temperature + top-k + top-p ON the device,
+    // inverse-CDF'd with a host-drawn uniform uploaded as 4 bytes/token — the host consumes the
+    // SAME xorshift stream as the host sampler (`next_uniform`), so the two paths are
+    // distribution-identical. Gate mirrors the kernel bound (2..=SAMPLE_KMAX); top_k == 0
+    // (full-vocab), a `min_p` cut (the kernel has none) and grammar-constrained decodes keep the
+    // host path. `gpu_argmax` needs no such guard: min-p always keeps the top token.
+    // INFR_NO_GPU_SAMPLE = A/B.
+    let gpu_sample = !gpu_argmax
+        && sampler.temp > 0.0
+        && (2..=infr_vulkan::Recorder::SAMPLE_KMAX).contains(&sampler.top_k)
+        && sampler.min_p <= 0.0
+        && !constrained
+        && !penalize
+        && logprobs.is_none()
+        && caps.gpu_sample
+        && ec.spec.gpu_sample;
+    Ok(Sampling {
+        sampler,
+        rng,
+        logprobs,
+        penalties,
+        decode_feed,
+        gpu_argmax,
+        gpu_sample,
+    })
+}

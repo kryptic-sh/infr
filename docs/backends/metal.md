@@ -404,7 +404,7 @@ uninitialized memory, so the resolve reads the NSData directly.)
 
 ## Tests
 
-`tests/parity.rs` — 94 GPU parity tests vs the CPU reference: every op, and for
+`tests/parity/` — the GPU parity tests vs the CPU reference: every op, and for
 quantized Linear every (format × kernel shape) pair including partial tiles, the
 small-m split-K regime at real verify shapes, and deep-coupled quant-KV
 attention at kv_len=2048; attention covers

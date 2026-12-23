@@ -10892,8 +10892,6 @@ on any OS, and first compiled and run by the macOS CI jobs. Left:
   the tape test uses it; the static attention kernel a real device takes is
   still asserted by no test. The decision function is tested on Linux; plan 39's
   later slices add route assertions for the device's choice.
-- `linear_q4k_mr` / `linear_q6k_mr` in `linear.metal` are dispatched by nothing
-  (multi-row K-quants use the `_mrv` kernels); delete them.
 - `device_token` is injective only up to ASCII case. Two device names differing
   by case share a cache file and rebuild it for each other; they never load each
   other's pipelines, because the stored key holds the name verbatim.

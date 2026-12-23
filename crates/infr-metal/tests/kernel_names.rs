@@ -17,9 +17,6 @@ use exec_source::{exec_files, exec_src};
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// Kernels of the library that no executor literal names.
-const NOT_DISPATCHED_KERNELS: &[&str] = &["linear_q4k_mr", "linear_q6k_mr"];
-
 /// Literals shaped like a kernel name that are deliberately not one: `linear_quik_bogus` is the
 /// fake base in exec/exec_tests.rs's `qui_linear_kerns` loud-miss assertion.
 const NOT_KERNELS: &[&str] = &["linear_quik_bogus"];
@@ -466,10 +463,9 @@ fn every_kernel_of_the_library_is_named_by_the_executor() {
         .filter(|k| !named.contains(*k))
         .map(String::as_str)
         .collect();
-    assert_eq!(
-        unnamed, NOT_DISPATCHED_KERNELS,
-        "left: the kernels of the library that the executor never names; right: the ones that \
-         are expected (NOT_DISPATCHED_KERNELS)"
+    assert!(
+        unnamed.is_empty(),
+        "the MSL library has kernels that the executor never names: {unnamed:?}"
     );
 }
 

@@ -5,7 +5,7 @@
 //! this kernel?", and the answer is the per-pipeline thread cap: the executor compares each
 //! wide-threadgroup pipeline's `maxTotalThreadsPerThreadgroup` with what the kernel needs and
 //! falls back below it, so a green test may have run the fallback. The device test records the
-//! caps (`.github/workflows/metal.yml` lists the lines in the step summary) so a slice can say
+//! caps (`.github/workflows/metal.yml` lists the lines in the step summary) so a change can say
 //! which kernels the runner takes.
 //!
 //! The device test asserts what can go wrong on a device that answered: an empty name, a zero

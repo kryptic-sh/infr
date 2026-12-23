@@ -53,7 +53,7 @@ pub struct Pipelines {
     cache: Mutex<HashMap<&'static str, ComputePipelineState>>,
     /// The persisted `MTLBinaryArchive` this backend seeds pipeline creation from, or `None` when
     /// there is no cache this run (`kernels.metal.pipeline_cache = false`, a device without binary
-    /// archive support, no writable cache dir). `None` is the pre-RM behaviour exactly.
+    /// archive support, no writable cache dir). `None` creates every pipeline directly.
     archive: Option<ArchiveCache>,
     /// `prof.stages` (`INFR_PROF_STAGES`): print the compile/cache breakdown on drop.
     prof: bool,
@@ -75,7 +75,7 @@ pub struct PipelineCacheStats {
     pub library: Duration,
     /// Wall time inside pipeline creation, summed over every kernel first used this run.
     pub pso: Duration,
-    /// Pipelines the persisted archive already held — the back-end compile this slice saves.
+    /// Pipelines the persisted archive already held — the back-end compile the cache saves.
     pub hits: u64,
     /// Pipelines the archive did not hold: compiled now, and added for the next launch.
     pub misses: u64,
@@ -156,7 +156,7 @@ impl Pipelines {
         let opts = metal::CompileOptions::new();
         // Reference backend: prefer accurate transcendentals (sin/cos/tanh) over fast intrinsics so
         // results stay in tight numeric parity with the CPU interpreter. This is load-bearing for
-        // R1 parity AND is folded into the pipeline cache's key — an archive built with fast-math
+        // parity AND is folded into the pipeline cache's key — an archive built with fast-math
         // on must never be reloaded here.
         opts.set_fast_math_enabled(false);
         let src = msl_source();

@@ -112,9 +112,8 @@ impl MetalBackend {
             let pso = self.pipelines.get(kern)?;
             let mut p = (n as u32).to_ne_bytes().to_vec();
             p.extend_from_slice(&(base as u32).to_ne_bytes());
-            // Per-format thread counts (block quants n/32, turbo n/128, dense n) — from
-            // the KV-quant work on main; `encode_w` with write-mask 1<<1 (WriteKv writes
-            // only the cache at binding index 1) — from #15's concurrent-replay barriers.
+            // One thread per block for a block quant or turbo, one per element otherwise. The
+            // write mask names binding 1, the cache, for the replay tape's barriers.
             let threads = match dt {
                 DType::Q8_0
                 | DType::Q4_0

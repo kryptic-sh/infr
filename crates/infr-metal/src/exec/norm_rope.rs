@@ -171,7 +171,7 @@ impl MetalBackend {
     }
 
     // Row-wise softmax (diffusion-gemma's in-graph self-conditioning — see
-    // docs/models/diffusion-gemma.md's Phase-B). UNVERIFIED on real Metal hardware — added blind,
+    // docs/models/diffusion-gemma.md). UNVERIFIED on real Metal hardware — added blind,
     // mirroring `softmax.comp` (see that shader's doc + `softmax_wide_f32`'s doc).
     pub(super) fn softmax(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
         let RunCtx { g, r, .. } = cx;

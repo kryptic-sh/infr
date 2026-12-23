@@ -6,7 +6,7 @@
 //! Turning MSL into something a GPU runs is TWO compilers:
 //!
 //! 1. the **front end**, MSL → AIR (Apple's IR), which `MTLDevice.newLibraryWithSource:` runs over
-//!    the ~340 KB [`msl_source`](crate::msl_source) assembles, and
+//!    the source [`msl_source`](crate::msl_source) assembles, and
 //! 2. the **back end**, AIR → that GPU's ISA, which every `MTLComputePipelineState` creation runs
 //!    for one kernel.
 //!
@@ -17,7 +17,7 @@
 //! line tools installed on the user's machine; that is not an acceptable runtime dependency for a
 //! CLI, so the front-end compile is paid on every launch and shows up as `library` in the
 //! `INFR_PROF` line. If that turns out to dominate, the answer is a build-time `.metallib` in the
-//! release artifact, not a runtime cache — a separate slice.
+//! release artifact, not a runtime cache.
 //!
 //! What IS cached is every PSO: `MTLBinaryArchive` collects compiled compute pipelines, serializes
 //! to a file, and — passed as `MTLComputePipelineDescriptor.binaryArchives` — lets a later launch
@@ -231,7 +231,7 @@ impl ArchiveCache {
     /// The descriptor carries nothing but the function and the archive list, so it is equivalent
     /// to `newComputePipelineStateWithFunction:` in every respect that reaches the GPU
     /// (`maxTotalThreadsPerThreadgroup = 0` ⇒ device default,
-    /// `threadGroupSizeIsMultipleOfThreadExecutionWidth = NO`). R1: the numerics cannot move.
+    /// `threadGroupSizeIsMultipleOfThreadExecutionWidth = NO`), so the numerics cannot move.
     ///
     /// `FailOnBinaryArchiveMiss` is NOT passed — on a miss Metal must compile the pipeline, which
     /// is exactly what we want; the manifest, not an error code, tells us whether it was a hit.

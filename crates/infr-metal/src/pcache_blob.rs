@@ -39,11 +39,11 @@
 use std::fmt::Write;
 
 /// Cap on a decoded manifest, so a corrupt (but checksum-valid, i.e. faithfully-stored garbage
-/// from a bug on OUR side) header cannot make us allocate wildly. The real kernel set is ~300
-/// names; four thousand is unreachable slack.
+/// from a bug on OUR side) header cannot make us allocate wildly. The real kernel set is far
+/// smaller.
 const MAX_NAMES: usize = 4096;
 
-/// Longest MSL function name we will store. Real names are ~40 chars.
+/// Longest MSL function name we will store. Real names are far shorter.
 const MAX_NAME_LEN: usize = 256;
 
 /// `name_count ++ (name_len ++ name)* ++ archive`. `names` should be sorted+deduped by the caller

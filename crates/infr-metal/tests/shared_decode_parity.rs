@@ -32,7 +32,7 @@ use infr_testkit::{sweep_linear_on, weight_quant_cases, LinearCase};
 /// It is deliberately NOT tighter than that: this sweep's job is COVERAGE (every format × two
 /// m-tiers from one source), and the existing per-format tests in `tests/parity/linear.rs` already hold
 /// Metal to a considerably tighter `1e-3` on the shapes they pick. Tighten this once it has been
-/// measured on a Mac — the author of this slice has Vulkan hardware only, so the number
+/// measured on a Mac — it was written with Vulkan hardware only, so the number
 /// chosen here is the defensible upper bound rather than a measured one.
 const METAL_TOL: f32 = 2e-2;
 

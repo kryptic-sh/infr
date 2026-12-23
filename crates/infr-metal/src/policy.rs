@@ -1,4 +1,4 @@
-//! Pure selection logic the executor calls, free of Metal types so it also builds and is tested
+//! The pure selection and refusal logic the executor calls, free of Metal types so it also builds and is tested
 //! off macOS: `tests/policy.rs` includes this file by path, which is how a Linux run checks it.
 
 /// The key entries per lane (`KPL`) the DeltaNet kernels are instantiated for, in the order of

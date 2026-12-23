@@ -248,7 +248,7 @@ impl<F: FnMut(&Recorder<'_>, usize) -> Result<()>> Segments for VulkanSegments<'
     fn probe(&mut self, n: usize) -> Result<Option<u64>> {
         let rec = self.be.recorder()?;
         for k in 0..n {
-            if let Err(e) = (self.record)(&rec, k) {
+            if let Err(e) = (self.record)(&rec, k).and_then(|()| rec.take_failure()) {
                 let _ = rec.discard(); // the recording error is the one to report
                 return Err(e);
             }
@@ -267,7 +267,7 @@ impl<F: FnMut(&Recorder<'_>, usize) -> Result<()>> Segments for VulkanSegments<'
                 rec
             }
         };
-        if let Err(e) = (self.record)(&rec, k) {
+        if let Err(e) = (self.record)(&rec, k).and_then(|()| rec.take_failure()) {
             let _ = rec.discard(); // the recording error is the one to report
             return Err(e);
         }

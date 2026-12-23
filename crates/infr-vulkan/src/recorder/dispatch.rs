@@ -128,6 +128,10 @@ impl<'a> Recorder<'a> {
         args: vk::Buffer,
         args_off: u64,
     ) {
+        if k.is_unbuilt() {
+            self.skip_unbuilt(&k);
+            return;
+        }
         // Auto-label (INFR_PROF_OPS): every dispatch stamps a timestamp tagged with its kernel name
         // — the chokepoint knows the kernel, so no op method needs a manual stamp call. Placed
         // before `sync` so a barrier's cost lands in the op it fences (same as the old
@@ -176,6 +180,16 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    /// In place of a dispatch of a kernel that did not build ([`ComputeKernel::is_unbuilt`]):
+    /// record nothing, drop what was said about the dispatch, and fail the recording with the
+    /// build's error.
+    #[cold]
+    fn skip_unbuilt(&self, k: &ComputeKernel) {
+        self.work_next.set(None);
+        self.next_label.set(None);
+        self.fail(self.be.build_error(k));
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn dispatch3(
         &self,
@@ -187,6 +201,10 @@ impl<'a> Recorder<'a> {
         gy: u32,
         gz: u32,
     ) {
+        if k.is_unbuilt() {
+            self.skip_unbuilt(&k);
+            return;
+        }
         // Auto-label (INFR_PROF_OPS): see `dispatch_indirect` — kernel-name timestamp per dispatch.
         self.stamp(k.name, buffers, n_out);
         // The last `n_out` bound buffers are outputs; the rest are inputs. Inputs keep in-place

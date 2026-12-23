@@ -8252,12 +8252,11 @@ workgroup limits (`caps::KernelLimits`, checked per kernel by
 `matmul_f32`, against the workgroup size the module runs as specialized and, for
 a pinned width, `maxComputeWorkgroupSubgroups`), and `maxStorageBufferRange`
 (`Recorder::vkb`'s release assert). A kernel the device cannot hold is refused
-by name, and the kernel cache releases its lock before that panic, so later
-requests still build. `Recorder::rmsnorm` asks the same predicate
-(`KernelLimits::admits`) before choosing the 1024-wide `rmsnorm_wide`, so a
-smaller device decodes on the 256-thread `rmsnorm`. All of this is tested
-through test-only overrides (see B144), not on a device that actually has such
-limits. What is left:
+by name, the forward that asked for it fails with that error, and the refusal is
+not cached. `Recorder::rmsnorm` asks the same predicate (`KernelLimits::admits`)
+before choosing the 1024-wide `rmsnorm_wide`, so a smaller device decodes on the
+256-thread `rmsnorm`. All of this is tested through test-only overrides (see
+B144), not on a device that actually has such limits. What is left:
 
 - **A device under 256 invocations runs no rmsnorm at all.** The fallback is the
   256-thread build, so such a device is refused at the first norm. Vulkan only
@@ -9784,13 +9783,16 @@ The 2026-07-21 module-by-module audit (`docs/audit.md`, deleted 2026-11-10 —
 left of the deferred ones, each because the fix risks the byte-identity goldens
 or is a mass migration out of proportion to the defect:
 
-- **`make_compute_kernel` panics on recoverable driver / OOM errors**
-  (`crates/infr-vulkan/src/ops.rs`). `kernel` / `kernel_sg` return a bare
-  `ComputeKernel`, so a late `OUT_OF_DEVICE_MEMORY` during a kernel compile
-  aborts the process. Threading `Result` reaches every recorder dispatch helper
-  that returns `()` (ops / gemm / recorder); the panic message names the kernel
-  and points here. A full `Result`-ification of the recorder dispatch surface is
-  its own effort.
+- **Two panics on a failed Vulkan allocation remain** beside the kernel build.
+  `Recorder::alloc_set` (`recorder/binding.rs`) panics when a descriptor pool
+  cannot be grown or a set not allocated (devices without push descriptors
+  only), and `bench_tiled_gemm` / `bench_warp_gemm` (`kernels/gemm.rs`, bench
+  helpers that return `f64`) `unwrap` it.
+- **A failed `device.llc_bytes` sweep is kept for the process.** `llc.rs` stores
+  "unmeasured" once. A retry belongs at the start of a reply, which needs a call
+  from the session: the adapter cannot see that point. It only matters on a
+  device with a ladder value and no figure yet (Intel Xe1, MX550), until one
+  sweep succeeds and is on disk.
 - **`attn_combine.comp` recomputes `mm` / `l` over all `nch` in every lane
   (perf).** Deferred because it is dispatched without a pinned subgroup size (a
   subgroup reduce would be wrong on a 16-lane device without
@@ -10458,7 +10460,7 @@ by playing that device on one test thread: `TEST_KERNEL_LIMITS`
 `maxStorageBufferRange` `Recorder::vkb` holds a sub-tensor bind to). The tests —
 `a_workgroup_past_the_device_limit_is_refused_by_name`,
 `rmsnorm_falls_back_to_the_narrow_kernel_on_a_small_device`,
-`a_refused_kernel_does_not_poison_the_kernel_cache`,
+`a_refused_kernel_is_not_cached`,
 `vkb_refuses_a_sub_tensor_past_the_storage_range` — run on both GPUs here. What
 they cannot show:
 
@@ -10468,8 +10470,6 @@ they cannot show:
   `max_storage_buffer_range` used by `check_bindable_size` has its own
   `TEST_BIND_LIMIT`, and the subgroup-size rule in B-HWDET-LIMITS is not
   modelled at all.
-- A kernel refused at build still panics (the kernel cache is infallible until
-  B98 threads a `Result` through); only the lock is released first.
 
 ### B-EXPERT-GRID-Z — the batched-MoE expert GEMM grid is refused past the x limit, not split (2026-11-25)
 
@@ -13320,11 +13320,10 @@ exercised: reverting either to a panic leaves every test green.
   forward returns an `Err`. It needs a fault-injection seam or a GPU; no
   production hook was added for it.
 - **Not traced:** the serve-loop consequence of the error.
-- **Known behaviour:** after `fail`, `record_dispatch` keeps going, and a later
-  cut can still call `rollover`, which submits the open buffer without checking
-  `self.failed`. That runs GPU work whose input was never written. The forward
-  still returns `Err`, so it wastes GPU time and is not a soundness problem. The
-  twin build is also retried per cut, because failures are not cached.
+- **Known behaviour:** after `fail`, `record_dispatch` keeps going to the end of
+  the op. Nothing more is submitted (`rollover` checks `self.failed`) and the
+  walks give the forward up at the next op, but the twin build is retried per
+  cut until then, because failures are not cached.
 
 ### B-WATCHDOG-CEILING-NO-MARGIN — `floor_submit_ceiling_ns(false)` is `WATCHDOG_NS` with no margin (2026-12-08)
 

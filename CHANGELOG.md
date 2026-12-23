@@ -273,6 +273,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   them, so its decode rows and MTP verify batches ran another GEMV than the
   resident model's: an int8 one, less accurate, where the device takes it, else
   the dequantising one. A streamed model's output changes on those devices.
+- A Vulkan kernel that fails to build at run time (out of device memory, a
+  driver error) no longer panics. The forward that needed it returns an error
+  naming the kernel, and the next request tries the build again. The panic ended
+  the process in `infr run` and the like; under `infr serve` it failed the one
+  request and leaked its command recorder.
 - **`attn_mrows.gqa_heads` 2 and 4 could differ from 1 in the last bit where the
   cache held a non-finite V row.** The masked re-sum of the rows-batched pass 1
   (`attn_partial_mrows.comp`) is now `precise`, so the shared builds add it in

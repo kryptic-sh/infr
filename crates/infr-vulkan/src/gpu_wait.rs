@@ -672,6 +672,23 @@ mod tests {
         );
     }
 
+    /// A recording given up after the backend was poisoned (a device lost at a work-bound cut)
+    /// is leaked: what it submitted before may still name its descriptor pools.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn a_discard_on_a_poisoned_backend_frees_nothing() {
+        let be = VulkanBackend::new_with(Arc::new(crate::test_config())).expect("backend");
+        let freed = || crate::TEST_TRANSIENTS_FREED.with(std::cell::Cell::get);
+        let before = freed();
+        be.recorder().expect("recorder").discard().expect("discard");
+        assert_eq!(freed(), before + 1, "a live backend frees");
+
+        let rec = be.recorder().expect("recorder");
+        let _poisoned = be.shared.work_dropped("a planted loss");
+        rec.discard().expect("discard");
+        assert_eq!(freed(), before + 1);
+    }
+
     /// A failure on a one-shot also names the forward segments submitted before it: issue 94's
     /// RX 580 lost its device during a prefill forward, and the error came from the copy after
     /// it and named only the copy. Forced with the timeout hook: one forward completes, a second

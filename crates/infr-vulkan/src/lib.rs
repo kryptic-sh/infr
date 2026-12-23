@@ -264,6 +264,15 @@ thread_local! {
     /// it. Read only through [`VulkanBackend::kernel_limits`].
     pub(crate) static TEST_KERNEL_LIMITS: std::cell::Cell<Option<caps::KernelLimits>> =
         const { std::cell::Cell::new(None) };
+    /// The name of a kernel whose next builds on this test thread fail, as a driver error would.
+    pub(crate) static TEST_KERNEL_FAIL: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+    /// How many builds [`TEST_KERNEL_FAIL`] has failed on this test thread.
+    pub(crate) static TEST_KERNEL_FAILED_BUILDS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    /// How many recorders on this test thread have freed their transient Vulkan objects.
+    pub(crate) static TEST_TRANSIENTS_FREED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

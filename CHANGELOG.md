@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::config::manifest::KnobKey` has no `migrated` field.** Every key
+  had it set. Code that builds or matches a `KnobKey` drops the field.
 - **`infr_gguf::dequant::dequant_codebook` is private** (call `dequant_block`),
   and `dequant_block` and `dequant_factored` return an error for a length that
   is not whole elements or blocks, where the rest used to be dropped.

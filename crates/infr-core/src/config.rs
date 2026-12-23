@@ -22,7 +22,7 @@
 //! - [`env`](crate::config::env) — the `INFR_*` layer, parsed through an INJECTED reader.
 //! - [`file`](crate::config::file) — TOML → `PartialConfig`, plus the path lookup.
 //! - `cli` — `ConfigOverrides` (clap flags + `--set`) → `PartialConfig`.
-//! - `manifest` — the checked-in key table: env name → config path → grammar → `migrated`.
+//! - `manifest` — the checked-in key table: env name → config path → grammar.
 //! - `load` — the layers folded into a `Config` (`ConfigLayer`, `Config::load*`).
 //! - `error` — `ConfigError`.
 //! - `suggest` — the did-you-mean for a mistyped path.

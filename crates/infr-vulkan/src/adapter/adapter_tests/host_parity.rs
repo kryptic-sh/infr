@@ -262,11 +262,9 @@ fn linear_gemm_k_odd_32_matches_host() {
         let worst = got.iter().zip(&want).fold(0f64, |a, (g, w)| {
             infr_testkit::nan_max64(a, (*g as f64 - *w as f64).abs())
         });
-        println!(
-            "{dt:?} m={m} in_f={in_f} out_f={out_f}: {:.2e} of the output RMS",
-            worst / rms
-        );
-        if worst / rms >= 1e-2 {
+        let off = worst / rms;
+        println!("{dt:?} m={m} in_f={in_f} out_f={out_f}: {off:.2e} of the output RMS");
+        if off.is_nan() || off >= 1e-2 {
             bad.push(format!("{dt:?} in_f={in_f}"));
         }
     }

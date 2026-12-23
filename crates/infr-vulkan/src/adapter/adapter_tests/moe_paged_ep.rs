@@ -225,7 +225,7 @@ fn promoting_every_paged_layer_drops_the_pager_and_restores_decode_replay() {
         a.iter()
             .zip(b)
             .map(|(a, b)| (a - b).abs())
-            .fold(0f32, f32::max)
+            .fold(0f32, infr_testkit::nan_max)
     };
     let first_diff = |a: &[f32], b: &[f32]| {
         a.iter()

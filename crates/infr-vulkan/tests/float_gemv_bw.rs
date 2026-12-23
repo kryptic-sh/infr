@@ -87,7 +87,7 @@ fn float_gemv_bw() {
                     .iter()
                     .zip(&want)
                     .map(|(a, b)| (a - b).abs() / (b.abs() + 1e-3))
-                    .fold(0f32, f32::max);
+                    .fold(0f32, infr_testkit::nan_max);
                 assert!(maxrel < 1e-3, "{label} tpo 2^{lg}: maxrel {maxrel}");
                 let g = bench(&be, wbytes, &ws, REPS, |rec, w| {
                     rec.linear_f32_mo_at(addr(w), x.as_ref(), y.as_ref(), in_f, out_f, lg)

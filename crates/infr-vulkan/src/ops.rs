@@ -470,7 +470,7 @@ pub mod tests {
             .chunks(2)
             .zip(&got)
             .map(|(ab, g)| dist(ab, *g))
-            .fold(0f64, f64::max);
+            .fold(0f64, infr_testkit::nan_max64);
         println!(
             "the driver's `/` over {} quotients: worst {worst_div:.2} ULP",
             got.len()
@@ -617,7 +617,7 @@ pub mod tests {
             .iter()
             .zip(&want)
             .map(|(g, w)| (g - w).abs())
-            .fold(0f32, f32::max);
+            .fold(0f32, infr_testkit::nan_max);
         assert!(worst < 1e-6, "worst |gpu - host| {worst:e}");
     }
 

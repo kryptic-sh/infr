@@ -511,7 +511,7 @@ fn kq_fma_mtp_verify_tight() {
                 .iter()
                 .zip(&got)
                 .map(|(a, b)| (a - b).abs())
-                .fold(0.0f32, f32::max);
+                .fold(0.0f32, infr_testkit::nan_max);
             let ref_mag = want.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
             let rel = abs / ref_mag.max(1e-3);
             assert!(

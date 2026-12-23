@@ -791,7 +791,8 @@ mod tests {
                             vec![("first", first[i], w1, m1), ("second", second[i], w2, m2)]
                         };
                         for (pass, got, want, mag) in checks {
-                            worst_dec = worst_dec.max((got as f64 - want).abs() / mag);
+                            worst_dec =
+                                infr_testkit::nan_max64(worst_dec, (got as f64 - want).abs() / mag);
                             assert!(
                                 (got as f64 - want).abs() <= DEC_TOL * mag,
                                 "{dt:?} {kind} {pass}: row {r} col {o}: got {got} want {want} (term sum {mag})"
@@ -803,16 +804,17 @@ mod tests {
                         let scale: f64 = (0..K)
                             .map(|k| (x[r * K + k] as f64 * w_host[o * K + k] as f64).abs())
                             .sum();
-                        err_one = err_one.max((w1 - exact).abs() / scale);
+                        err_one = infr_testkit::nan_max64(err_one, (w1 - exact).abs() / scale);
                         let two = first[i] as f64 + second[i] as f64 * lo_step;
-                        err_two = err_two.max((two - exact).abs() / scale);
+                        err_two = infr_testkit::nan_max64(err_two, (two - exact).abs() / scale);
                     }
                 }
                 eprintln!(
                     "{dt:?} {kind}: worst error / |term| sum against the exact dot: one code {err_one:e}, two codes {err_two:e}, gain {:.0}; decomposition {worst_dec:e}",
                     err_one / err_two
                 );
-                if err_two * LO_GAIN > err_one {
+                // A NaN error fails too: it compares false with any bound.
+                if err_one.is_nan() || err_two.is_nan() || err_two * LO_GAIN > err_one {
                     misses.push(format!(
                         "{dt:?} {kind}: two codes {err_two:e} not {LO_GAIN}x closer than one ({err_one:e})"
                     ));
@@ -991,7 +993,7 @@ mod tests {
                     }
                     (got[o] as f64 - exact).abs() / mag
                 })
-                .fold(0f64, f64::max)
+                .fold(0f64, infr_testkit::nan_max64)
         };
         let (e1, e2) = (worst(&one[..N]), worst(&two[..N]));
         eprintln!("row 0: worst error / term sum, one code {e1:e}, two codes {e2:e}");

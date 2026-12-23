@@ -1671,8 +1671,8 @@ fn migrated_keys_are_exactly_the_landed_slices() {
 
     /// S6 — `infr-metal` (20). The backend is now `INFR_*`-free.
     ///
-    /// Metal: `MetalBackend::new_with(cfg)`, and `exec.rs` reads `self.metal()` (a borrow of the
-    /// backend's `Config`) at each selector. Fifteen of the twenty are `INFR_METAL_NO_*`
+    /// Metal: `MetalBackend::new_with(cfg)`, and the executor (`exec.rs` and `exec/`) reads
+    /// `self.metal()` (a borrow of the backend's `Config`) at each selector. Fifteen of the twenty are `INFR_METAL_NO_*`
     /// `presence-inv` kill-switches; `INFR_METAL_NODELTA`/`INFR_METAL_NOMOE` are a
     /// read-both-ways pair collapsed onto ONE positive field each; `INFR_METAL_PROFILE` is the
     /// three-derived-boolean literal grammar (`is_ok()` / `== "2"` / `== "3"`), NOT an int level.

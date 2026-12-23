@@ -140,11 +140,7 @@ fn rf16(b: &[u8]) -> half::f16 {
 /// Whether `dtype` is an affine quant with a [`Factored`] form — the formats
 /// [`dequant_factored`] and [`factor_block`] decode.
 pub fn has_factored_form(dtype: infr_core::DType) -> bool {
-    use infr_core::DType::*;
-    matches!(
-        dtype,
-        Q4_0 | Q4_1 | Q5_0 | Q5_1 | Q8_0 | Q2K | Q3K | Q4K | Q5K | Q6K
-    )
+    dtype.is_legacy_round() || dtype.is_kquant()
 }
 
 /// Decode any affine quant into [`Factored`] form. Each arm of [`factor_block`] mirrors the
@@ -660,6 +656,7 @@ pub const I2S_GROUP_ELEMS: usize = 128;
 /// Returns a `Vec<f32>` of length `numel` in natural tensor order.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
+    use infr_core::decode_spec::block_layout;
     use infr_core::DType::*;
     match dtype {
         // ── IQ4_NL: y = d * kvalues_iq4nl[q4], QK4_NL=32 ───────────────────────
@@ -669,14 +666,14 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
             // Ref: llama.cpp dequantize_row_iq4_nl (ggml-quants.c l.2653)
             // y[j]    = d * kv[qs[j] & 0xF]  for j in 0..16 → elements  0..15
             // y[j+16] = d * kv[qs[j] >>  4]  for j in 0..16 → elements 16..31
-            let bpb = 18usize;
+            let (qpb, bpb) = const { block_layout(Iq4Nl) };
             let nblk = bytes.len() / bpb;
-            let mut out = vec![0.0f32; nblk * 32];
+            let mut out = vec![0.0f32; nblk * qpb];
             for b in 0..nblk {
                 let blk = &bytes[b * bpb..(b + 1) * bpb];
                 let d = rdf16(blk);
                 let qs = &blk[2..18];
-                let base = b * 32;
+                let base = b * qpb;
                 for j in 0..16 {
                     out[base + j] = d * KVALUES_IQ4NL[(qs[j] & 0xF) as usize] as f32;
                     out[base + j + 16] = d * KVALUES_IQ4NL[(qs[j] >> 4) as usize] as f32;
@@ -693,16 +690,16 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
             // 8 sub-blocks of 32 elements each; ls = 6-bit scale per sub-block
             // y[j+0]  = dl * kv[qs[j] & 0xF] for j in 0..16 → elements  0..15 of sub-block
             // y[j+16] = dl * kv[qs[j] >>  4] for j in 0..16 → elements 16..31 of sub-block
-            let bpb = 136usize;
+            let (qpb, bpb) = const { block_layout(Iq4Xs) };
             let nblk = bytes.len() / bpb;
-            let mut out = vec![0.0f32; nblk * 256];
+            let mut out = vec![0.0f32; nblk * qpb];
             for b in 0..nblk {
                 let blk = &bytes[b * bpb..(b + 1) * bpb];
                 let d = rdf16(blk);
                 let scales_h = u16::from_le_bytes(blk[2..4].try_into().unwrap());
                 let scales_l = &blk[4..8];
                 let qs = &blk[8..136];
-                let base = b * 256;
+                let base = b * qpb;
                 let mut qoff = 0usize;
                 let mut outoff = 0usize;
                 for ib in 0..8usize {
@@ -733,15 +730,15 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
         // Ref: llama.cpp dequantize_row_iq2_xxs (ggml-quants.c l.2416)
         Iq2Xxs => {
             use infr_core::iquant_grids::{IQ2XXS_GRID, KSIGNS_IQ2XS};
-            let bpb = 66usize; // 2 + 32*2
+            let (qpb, bpb) = const { block_layout(Iq2Xxs) };
             let nblk = bytes.len() / bpb;
-            let mut out = vec![0.0f32; nblk * 256];
+            let mut out = vec![0.0f32; nblk * qpb];
             for b in 0..nblk {
                 let blk = &bytes[b * bpb..(b + 1) * bpb];
                 let d = rdf16(blk);
                 // qs as raw bytes (64 bytes = 32 uint16s)
                 let qs = &blk[2..66];
-                let base = b * 256;
+                let base = b * qpb;
                 let mut outoff = 0usize;
                 for ib32 in 0..8usize {
                     // read 8 bytes at offset 8*ib32 within qs
@@ -773,16 +770,16 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
         // Ref: llama.cpp dequantize_row_iq2_xs (ggml-quants.c l.2444)
         Iq2Xs => {
             use infr_core::iquant_grids::{IQ2XS_GRID, KSIGNS_IQ2XS};
-            let bpb = 74usize; // 2 + 32*2 + 8
+            let (qpb, bpb) = const { block_layout(Iq2Xs) };
             let nblk = bytes.len() / bpb;
-            let mut out = vec![0.0f32; nblk * 256];
+            let mut out = vec![0.0f32; nblk * qpb];
             for b in 0..nblk {
                 let blk = &bytes[b * bpb..(b + 1) * bpb];
                 let d = rdf16(blk);
                 // qs as uint16 array (64 bytes = 32 entries)
                 let qs_raw = &blk[2..66];
                 let scales = &blk[66..74];
-                let base = b * 256;
+                let base = b * qpb;
                 let mut outoff = 0usize;
                 for ib32 in 0..8usize {
                     let sc = scales[ib32];
@@ -810,16 +807,16 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
         // Ref: llama.cpp dequantize_row_iq2_s (ggml-quants.c l.2471)
         Iq2S => {
             use infr_core::iquant_grids::IQ2S_GRID;
-            let bpb = 82usize; // 2 + 64 + 8 + 8
+            let (qpb, bpb) = const { block_layout(Iq2S) };
             let nblk = bytes.len() / bpb;
-            let mut out = vec![0.0f32; nblk * 256];
+            let mut out = vec![0.0f32; nblk * qpb];
             for b in 0..nblk {
                 let blk = &bytes[b * bpb..(b + 1) * bpb];
                 let d = rdf16(blk);
                 let qs_all = &blk[2..66]; // 64 bytes
                 let qh = &blk[66..74]; // 8 bytes
                 let scales = &blk[74..82]; // 8 bytes
-                let base = b * 256;
+                let base = b * qpb;
                 let mut outoff = 0usize;
                 for ib32 in 0..8usize {
                     let sc = scales[ib32];
@@ -853,15 +850,15 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
         // Ref: llama.cpp dequantize_row_iq3_xxs (ggml-quants.c l.2503)
         Iq3Xxs => {
             use infr_core::iquant_grids::{IQ3XXS_GRID, KSIGNS_IQ2XS};
-            let bpb = 98usize; // 2 + 96
+            let (qpb, bpb) = const { block_layout(Iq3Xxs) };
             let nblk = bytes.len() / bpb;
-            let mut out = vec![0.0f32; nblk * 256];
+            let mut out = vec![0.0f32; nblk * qpb];
             for b in 0..nblk {
                 let blk = &bytes[b * bpb..(b + 1) * bpb];
                 let d = rdf16(blk);
                 let qs = &blk[2..66]; // first 64 bytes = grid indices
                 let sas = &blk[66..98]; // scales_and_signs (32 bytes = 8 × u32)
-                let base = b * 256;
+                let base = b * qpb;
                 let mut outoff = 0usize;
                 let mut qs_off = 0usize;
                 for ib32 in 0..8usize {
@@ -892,9 +889,9 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
         // Ref: llama.cpp dequantize_row_iq3_s (ggml-quants.c l.2535)
         Iq3S => {
             use infr_core::iquant_grids::IQ3S_GRID;
-            let bpb = 110usize; // 2 + 64 + 8 + 32 + 4
+            let (qpb, bpb) = const { block_layout(Iq3S) };
             let nblk = bytes.len() / bpb;
-            let mut out = vec![0.0f32; nblk * 256];
+            let mut out = vec![0.0f32; nblk * qpb];
             for b in 0..nblk {
                 let blk = &bytes[b * bpb..(b + 1) * bpb];
                 let d = rdf16(blk);
@@ -902,7 +899,7 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
                 let qh_arr = &blk[66..74]; // 8 bytes
                 let signs_arr = &blk[74..106]; // 32 bytes
                 let scales = &blk[106..110]; // 4 bytes
-                let base = b * 256;
+                let base = b * qpb;
                 let mut outoff = 0usize;
                 let mut qs_off = 0usize;
                 let mut signs_off = 0usize;
@@ -957,15 +954,15 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
         // Ref: llama.cpp dequantize_row_iq1_s (ggml-quants.c l.2578)
         Iq1S => {
             use infr_core::iquant_grids::IQ1S_GRID;
-            let bpb = 50usize; // 2 + 32 + 16
+            let (qpb, bpb) = const { block_layout(Iq1S) };
             let nblk = bytes.len() / bpb;
-            let mut out = vec![0.0f32; nblk * 256];
+            let mut out = vec![0.0f32; nblk * qpb];
             for b in 0..nblk {
                 let blk = &bytes[b * bpb..(b + 1) * bpb];
                 let d = rdf16(blk);
                 let qs = &blk[2..34]; // 32 bytes
                 let qh_raw = &blk[34..50]; // 16 bytes = 8 × u16
-                let base = b * 256;
+                let base = b * qpb;
                 let mut outoff = 0usize;
                 let mut qs_off = 0usize;
                 for ib in 0..8usize {
@@ -1006,9 +1003,9 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
         // Ref: llama.cpp dequantize_row_iq1_m (ggml-quants.c l.2603)
         Iq1M => {
             use infr_core::iquant_grids::IQ1S_GRID;
-            let bpb = 56usize; // 32 + 16 + 8
+            let (qpb, bpb) = const { block_layout(Iq1M) };
             let nblk = bytes.len() / bpb;
-            let mut out = vec![0.0f32; nblk * 256];
+            let mut out = vec![0.0f32; nblk * qpb];
             for b in 0..nblk {
                 let blk = &bytes[b * bpb..(b + 1) * bpb];
                 let qs_arr = &blk[0..32]; // 32 bytes
@@ -1023,7 +1020,7 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
                 let d_bits: u16 =
                     (sc0 >> 12) | ((sc1 >> 8) & 0x00f0) | ((sc2 >> 4) & 0x0f00) | (sc3 & 0xf000);
                 let d = half::f16::from_bits(d_bits).to_f32();
-                let base = b * 256;
+                let base = b * qpb;
                 let mut outoff = 0usize;
                 let mut qs_off = 0usize;
                 let mut qh_off = 0usize;
@@ -1094,14 +1091,14 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
         //     y = (q - 1) * d
         // Ref: llama.cpp dequantize_row_tq2_0 (ggml-quants.c l.2395)
         Tq2_0 => {
-            let bpb = 66usize; // 64 + 2
+            let (qpb, bpb) = const { block_layout(Tq2_0) };
             let nblk = bytes.len() / bpb;
-            let mut out = vec![0.0f32; nblk * 256];
+            let mut out = vec![0.0f32; nblk * qpb];
             for b in 0..nblk {
                 let blk = &bytes[b * bpb..(b + 1) * bpb];
                 let qs = &blk[0..64];
                 let d = rdf16(&blk[64..66]);
-                let base = b * 256;
+                let base = b * qpb;
                 let mut outoff = 0usize;
                 // Two 32-byte chunks (j=0, j=32)
                 for chunk in 0..2usize {
@@ -1133,14 +1130,14 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
         //   y[j+0] = x0*d; y[j+16] = x1*d
         // Ref: llama.cpp dequantize_row_mxfp4 (ggml-quants.c l.511)
         Mxfp4 => {
-            let bpb = 17usize; // 1 + 16
+            let (qpb, bpb) = const { block_layout(Mxfp4) };
             let nblk = bytes.len() / bpb;
-            let mut out = vec![0.0f32; nblk * 32];
+            let mut out = vec![0.0f32; nblk * qpb];
             for b in 0..nblk {
                 let blk = &bytes[b * bpb..(b + 1) * bpb];
                 let d = e8m0_to_fp32_half(blk[0]);
                 let qs = &blk[1..17];
-                let base = b * 32;
+                let base = b * qpb;
                 for j in 0..16usize {
                     let x0 = KVALUES_MXFP4[(qs[j] & 0xF) as usize] as f32;
                     let x1 = KVALUES_MXFP4[(qs[j] >> 4) as usize] as f32;
@@ -1157,14 +1154,14 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
         //     yb[j] = v0*d; yb[j+8] = v1*d
         // Ref: llama.cpp dequantize_row_nvfp4 (ggml-quants.c l.531)
         Nvfp4 => {
-            let bpb = 36usize; // 4 + 32
+            let (qpb, bpb) = const { block_layout(Nvfp4) };
             let nblk = bytes.len() / bpb;
-            let mut out = vec![0.0f32; nblk * 64];
+            let mut out = vec![0.0f32; nblk * qpb];
             for b in 0..nblk {
                 let blk = &bytes[b * bpb..(b + 1) * bpb];
                 let scales = &blk[0..4];
                 let qs = &blk[4..36];
-                let base = b * 64;
+                let base = b * qpb;
                 for s in 0..4usize {
                     let d = ue4m3_to_fp32(scales[s]);
                     let ybase = base + s * 16;
@@ -1225,11 +1222,7 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
 /// Codebook quants (IQ*/TQ*/fp4) are NOT included — they go host-dequant → f16.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn is_quant(d: infr_core::DType) -> bool {
-    use infr_core::DType::*;
-    matches!(
-        d,
-        Q4_0 | Q4_1 | Q5_0 | Q5_1 | Q8_0 | Q2K | Q3K | Q4K | Q5K | Q6K
-    )
+    has_factored_form(d)
 }
 
 #[cfg(test)]

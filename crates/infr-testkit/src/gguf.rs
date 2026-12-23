@@ -228,49 +228,14 @@ impl TensorSpec {
 
     /// The `ggml_type` this tensor is written as — `GGML_TYPE_I32` for the integer fills,
     /// `GGML_TYPE_F16` for [`Fill::ExactF16`], `GGML_TYPE_BF16` for [`Fill::ExactBf16`], the
-    /// format's `GGML_TYPE_*` id (matching `infr_gguf`'s `ggml_type_to_dtype` 1-for-1) for
+    /// format's `GGML_TYPE_*` id (from `infr_gguf`'s `ggml_type_of`, the loader's own table) for
     /// [`Fill::Quant`], and `GGML_TYPE_F32` for every other.
     pub fn ggml_type(&self) -> u32 {
-        match self.fill {
-            Fill::ExpertIds(_) | Fill::ExactIds(_) => 26,
-            Fill::ExactF16(_) => 1,
-            Fill::ExactBf16(_) => 30,
-            // ggml's `GGML_TYPE_*` numbering (matches `infr-gguf`'s `ggml_type_to_dtype` 1-for-1).
+        let dtype = match self.fill {
+            Fill::ExpertIds(_) | Fill::ExactIds(_) => DType::I32,
+            Fill::ExactF16(_) => DType::F16,
+            Fill::ExactBf16(_) => DType::Bf16,
             Fill::Quant(dt) => match dt {
-                // legacy round quants
-                DType::Q4_0 => 2,
-                DType::Q4_1 => 3,
-                DType::Q5_0 => 6,
-                DType::Q5_1 => 7,
-                DType::Q8_0 => 8,
-                // k-quants
-                DType::Q2K => 10,
-                DType::Q3K => 11,
-                DType::Q4K => 12,
-                DType::Q5K => 13,
-                DType::Q6K => 14,
-                // i-quants
-                DType::Iq2Xxs => 16,
-                DType::Iq2Xs => 17,
-                DType::Iq3Xxs => 18,
-                DType::Iq1S => 19,
-                DType::Iq4Nl => 20,
-                DType::Iq3S => 21,
-                DType::Iq2S => 22,
-                DType::Iq4Xs => 23,
-                DType::Iq1M => 29,
-                // ternary and 1-bit quants
-                DType::Tq1_0 => 34,
-                DType::Tq2_0 => 35,
-                DType::I2S => 36,
-                DType::Q1_0 => 41,
-                DType::Q2_0 => 42,
-                DType::Pq2_0 => 142,
-                DType::Ptq1_0 => 143,
-                DType::Pq1_0 => 144,
-                // fp4 quants
-                DType::Mxfp4 => 39,
-                DType::Nvfp4 => 40,
                 // non-GGUF / KV-only / scalar formats
                 DType::Exl3 => panic!(
                     "{}: DType::Exl3 is a safetensors-only trellis format with no GGUF GGML_TYPE tag",
@@ -284,9 +249,12 @@ impl TensorSpec {
                     "{}: {dt:?} is not a quantized weight format; use Fill::Rand/Exact/ExactF16/ExactBf16/ExactIds instead of Fill::Quant",
                     self.name
                 ),
+                _ => dt,
             },
-            _ => 0,
-        }
+            _ => DType::F32,
+        };
+        infr_gguf::ggml_type_of(dtype)
+            .unwrap_or_else(|| panic!("{}: {dtype:?} has no GGUF GGML_TYPE tag", self.name))
     }
 
     /// The length of [`Self::bytes`], without generating them.

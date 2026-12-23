@@ -488,5 +488,5 @@ async fn streaming(
 }
 
 #[cfg(test)]
-#[path = "completions/completions_tests.rs"]
+#[path = "completions_tests.rs"]
 mod tests;

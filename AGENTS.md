@@ -396,6 +396,9 @@ session that learns another sends it to the orchestrator, which adds it here.
   wrong more often than right.
 - A regression is diagnosed before it is reverted: keep the version that showed
   it until you know where the time went.
+- gatr starts every waiting job at once when a perf lock frees, so GPU profiles
+  queued as separate jobs overlap. Run them one after another in one script, or
+  under `gatr perf`.
 - `gatr perf` runs back to back let one waiting job in per gap, so another
   agent's checks can starve. Hold the later runs on a flag file until those are
   done.

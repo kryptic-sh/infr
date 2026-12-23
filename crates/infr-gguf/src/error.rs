@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 /// bytes know no path and leave it `None`; whoever opened the file fills it in.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// Reading failed.
-    #[error("{}: {source}", path.display())]
+    /// Reading failed. The reason is the source, which the message leaves to the chain.
+    #[error("{} could not be read", path.display())]
     Io {
         path: PathBuf,
         source: std::io::Error,

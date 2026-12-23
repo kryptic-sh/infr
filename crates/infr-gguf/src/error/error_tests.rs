@@ -37,7 +37,30 @@ fn a_failed_read_names_the_file_once_and_keeps_its_source() {
     let source = e.source().expect("an Io error has a source");
     let io: &std::io::Error = source.downcast_ref().expect("an io::Error");
     assert_eq!(io.kind(), std::io::ErrorKind::NotFound);
-    assert_eq!(naming_once(&e, &path), format!("{}: {io}", path.display()));
+    assert_eq!(
+        naming_once(&e, &path),
+        format!("{} could not be read", path.display())
+    );
+}
+
+/// An error's text and that of every source under it, as a caller that prints the chain reads it.
+fn chain(e: &(dyn std::error::Error + 'static)) -> String {
+    std::iter::successors(Some(e), |&e| e.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
+#[test]
+fn a_chain_says_why_a_read_failed_once() {
+    let dir = scratch();
+    let path = dir.path().join("absent.gguf");
+    let reason = std::fs::File::open(&path)
+        .expect_err("no such file")
+        .to_string();
+    let said = format!("{} could not be read: {reason}", path.display());
+    assert_eq!(chain(&open_error(&path)), said);
+    assert_eq!(chain(&infr_core::Error::from(open_error(&path))), said);
 }
 
 #[test]
@@ -166,7 +189,7 @@ fn infr_core_keeps_the_kind_it_has_a_variant_for() {
         panic!("a failed read stays one, got {core:?}");
     };
     assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
-    assert_eq!(e.to_string(), "m.gguf: entity not found");
+    assert_eq!(e.to_string(), "m.gguf could not be read");
     // The system's error is still under it.
     assert!(e.source().is_some(), "{e:?}");
 }

@@ -4,7 +4,7 @@ use infr_gguf::Gguf;
 
 fn main() -> anyhow::Result<()> {
     let path = std::env::args().nth(1).expect("usage: gguf_dump <gguf>");
-    let g = Gguf::open(std::path::Path::new(&path)).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let g = Gguf::open(std::path::Path::new(&path))?;
     println!("=== metadata ===");
     let mut keys: Vec<&String> = g.metadata().kv.keys().collect();
     keys.sort();

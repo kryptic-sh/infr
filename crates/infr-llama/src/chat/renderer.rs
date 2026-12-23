@@ -1,7 +1,7 @@
 //! The OpenAI-shaped renderer `infr serve` uses: prompts, constraints and token bytes from a
 //! GGUF's tokenizer and chat template, without a loaded model.
 use super::template_err;
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 /// Standalone OpenAI-shaped prompt renderer over a GGUF's own chat template — tool specs and prior
 /// tool calls/results included (`infr_chat::render_chat_oai`). Model-independent: the serve-side
@@ -48,7 +48,7 @@ impl OaiRenderer {
         tokenizer_path: Option<&std::path::Path>,
         ecfg: std::sync::Arc<crate::EngineConfig>,
     ) -> Result<Self> {
-        let gguf = infr_gguf::Gguf::open(path).map_err(|e| anyhow::anyhow!("open gguf: {e}"))?;
+        let gguf = infr_gguf::Gguf::open(path).context("open gguf")?;
         let tokenizer = crate::tokenizer::load_tokenizer(&gguf, tokenizer_path)?;
         // Raw metadata (NOT Config::from_gguf — that parser is dense-only and rejects qwen35).
         let eos = crate::meta_u32(&gguf, "tokenizer.ggml.eos_token_id")?.unwrap_or(2);

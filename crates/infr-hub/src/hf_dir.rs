@@ -91,7 +91,11 @@ fn weight_files(dir: &Path) -> Result<Vec<String>> {
 fn index_file_names(reader: impl Read, cap: u64) -> std::result::Result<BTreeSet<String>, String> {
     read_index_files(reader, cap)
         .map(|by_file| by_file.into_keys().collect())
-        .map_err(|e| e.to_string())
+        .map_err(|e| match e {
+            // The reason of a failed read is the source, which the error's own text leaves out.
+            infr_gguf::Error::Io { path, source } => format!("{}: {source}", path.display()),
+            e => e.to_string(),
+        })
 }
 
 /// Whether the snapshot `snap` holds a whole model directory: `config.json`, `tokenizer.json`, and
@@ -438,6 +442,18 @@ mod tests {
             dup_tensor.contains(r#"duplicate tensor "a""#),
             "{dup_tensor}"
         );
+    }
+
+    #[test]
+    fn a_shard_index_that_cannot_be_read_says_why() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("the drive went away"))
+            }
+        }
+        let e = index_file_names(Broken, MAX_INDEX_BYTES).unwrap_err();
+        assert_eq!(e, format!("{INDEX}: the drive went away"));
     }
 
     #[test]

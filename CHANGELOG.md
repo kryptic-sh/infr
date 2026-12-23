@@ -473,6 +473,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Speculative decoding on Metal no longer panics on the request after one whose
   draft session failed to open.
+- An I/O error from reading a model file says its reason once in an error chain.
+  `infr_gguf::Error::Io` displays as the path and that it could not be read, and
+  the reason is its source.
 - A safetensors header is checked as it is read, and the first thing refused
   ends the parse, so the memory used to parse it grows with the number of
   tensors, not with what an entry holds. A file whose header names a tensor,

@@ -3,7 +3,7 @@
 //! `metal`, `multi_gpu`); `ctx_fit` sizes the Vulkan context, `forced` holds the raw-logit entry
 //! points, `spec` speculative decoding.
 use crate::*;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use infr_chat::{render_chat_jinja, render_chat_user};
 use infr_core::backend::Backend;
 use infr_core::DType;
@@ -411,7 +411,7 @@ impl SeamModel {
         tokenizer_path: Option<&Path>,
         ecfg: std::sync::Arc<crate::EngineConfig>,
     ) -> Result<Self> {
-        let g = Gguf::open(gguf_path).map_err(|e| anyhow!("open gguf: {e}"))?;
+        let g = Gguf::open(gguf_path).context("open gguf")?;
         let mut cfg = Config::from_gguf_with_rope(&g, &ecfg.rope)?;
         let tokenizer = crate::tokenizer::load_tokenizer(&g, tokenizer_path)?;
         add_chat_eos(&mut cfg, &tokenizer, infr_core::WeightSource::metadata(&g))?;

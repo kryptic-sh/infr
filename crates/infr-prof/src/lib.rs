@@ -151,8 +151,7 @@ fn cfg_pred_is_test(m: &syn::Meta) -> bool {
             .parse_args_with(
                 syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
             )
-            .map(|inner| inner.iter().any(cfg_pred_is_test))
-            .unwrap_or(false),
+            .is_ok_and(|inner| inner.iter().any(cfg_pred_is_test)),
         _ => false,
     }
 }
@@ -161,8 +160,7 @@ fn cfg_pred_is_test(m: &syn::Meta) -> bool {
 fn is_cfg_test(a: &Attribute) -> bool {
     a.path().is_ident("cfg")
         && a.parse_args::<syn::Meta>()
-            .map(|m| cfg_pred_is_test(&m))
-            .unwrap_or(false)
+            .is_ok_and(|m| cfg_pred_is_test(&m))
 }
 
 impl VisitMut for Instrumenter {

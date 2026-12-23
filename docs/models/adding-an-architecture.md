@@ -72,14 +72,16 @@ must match what the converter wrote into the file.
 
 `crates/infr-llama/src/seam/weights.rs` holds the per-layer handle structs
 (`LayerW`, `FfnW`, …); the `wload` closure in
-`crates/infr-llama/src/seam/runner.rs` is what actually uploads each block. A
-new tensor means a handle field plus a load site, gated on the config flag from
-step 3 — not an unconditional load, which breaks every other family.
+`crates/infr-llama/src/seam/runner/weight_order.rs` is what actually uploads
+each block. A new tensor means a handle field plus a load site, gated on the
+config flag from step 3 — not an unconditional load, which breaks every other
+family.
 
 ## 5. Build the graph (and, if needed, a new op)
 
-The layer graph is assembled in `crates/infr-llama/src/seam/runner.rs`. Prefer
-composing existing `Op`s. If the family genuinely needs a new one:
+The layer graph is assembled in `crates/infr-llama/src/seam/runner.rs`, with
+each mixer's ops in a module of its own under `seam/runner/`. Prefer composing
+existing `Op`s. If the family genuinely needs a new one:
 
 1. add the variant to `Op` in `crates/infr-core/src/graph/op.rs`, and make sure
    its `io()` names **every** buffer the body reads — the CPU backend panics on

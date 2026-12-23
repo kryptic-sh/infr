@@ -408,8 +408,8 @@ fn qk_norm_rope_graph_matches_host() {
 }
 
 /// A one-op `Op::QkNorm` graph with F16 x/dst (llama4's post-rope weightless Q/K L2-norm,
-/// in-place on the f16 rope scratch — `x == dst`, exactly the shape `seam/runner.rs` emits on
-/// rope layers) must match a host per-head RMSNorm computed on the SAME f16-rounded input.
+/// in-place on the f16 rope scratch — `x == dst`, exactly the shape `seam/runner/attention.rs`
+/// emits on rope layers) must match a host per-head RMSNorm computed on the SAME f16-rounded input.
 /// Multi-head (n_head=2) exercises the per-head reduction boundary — the op doesn't
 /// distinguish Q from K, just a head count, so this also covers K's `nkv`-headed call.
 #[test]
@@ -482,8 +482,8 @@ fn qk_norm_f16_inplace_matches_host() {
 
 /// A one-op `Op::Copy` graph with a cross-dtype (f32 src → f16 dst) shape — llama4's NoPE
 /// (global) attention layers cast the raw Q/K projection into the f16 rope scratch this way
-/// (`seam/runner.rs`, `nope` branch) — must match the f32 values cast to f16, NOT a raw byte
-/// copy (which would corrupt every value: f32 is 2x f16's width). Same-dtype `Copy` (the
+/// (`seam/runner/attention.rs`, `nope` branch) — must match the f32 values cast to f16, NOT a raw
+/// byte copy (which would corrupt every value: f32 is 2x f16's width). Same-dtype `Copy` (the
 /// common case elsewhere) is exercised implicitly by every other graph test that uses it.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]

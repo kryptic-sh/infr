@@ -35,7 +35,7 @@ pub(super) struct MtpHandles {
 /// logits = lm_head @ h_mtp
 /// ```
 /// The attention-layer ops (interleaved q+gate split, qk-norm+RoPE, sigmoid out-gate, SwiGLU FFN)
-/// are ported op-for-op from `seam/runner.rs`'s qwen35 `c.attn_out_gate` branch
+/// are ported op-for-op from `seam/runner/attention.rs`'s qwen35 `c.attn_out_gate` branch
 /// (`generate_dense_backend_bound`'s
 /// `build` closure: the per-layer attn-input norm,
 /// the interleaved qg projection + per-head `CopyStrided` split, k/v projections, `QkNormRope`,
@@ -237,7 +237,7 @@ pub(super) fn build_mtp_graph(
         w_off: 0,
     });
 
-    // ── one qwen35 full-attention layer on `resid` (own 1-layer KV) — `seam/runner.rs`'s
+    // ── one qwen35 full-attention layer on `resid` (own 1-layer KV) — `seam/runner/attention.rs`'s
     //    `c.attn_out_gate` branch, `graph_mtp`'s attention block ──
     g.push(Op::RmsNorm {
         x: resid,
@@ -247,8 +247,8 @@ pub(super) fn build_mtp_graph(
         dim: ne as u32,
         eps,
     });
-    // interleaved q+gate projection + per-head split (`seam/runner.rs`'s `c.attn_out_gate`
-    // branch, `graph_mtp`'s q+gate split).
+    // interleaved q+gate projection + per-head split (`seam/runner/attention.rs`'s
+    // `c.attn_out_gate` branch, `graph_mtp`'s q+gate split).
     g.push(Op::Linear {
         x: hn,
         weight: w_q,
@@ -299,7 +299,7 @@ pub(super) fn build_mtp_graph(
         w_off: 0,
     });
     // K: fused QkNorm+RoPE (own KV write immediately follows, matching the trunk's fused-write
-    // adjacency convention — `seam/runner.rs`'s `QkNormRope` emission).
+    // adjacency convention — `seam/runner/attention.rs`'s `QkNormRope` emission).
     g.push(Op::QkNormRope {
         x: k,
         weight: w_kn,
@@ -359,7 +359,7 @@ pub(super) fn build_mtp_graph(
         key_bias: None,
         comp: None,
     });
-    // sigmoid out-gate BEFORE the o-projection — `seam/runner.rs`'s `c.attn_out_gate`
+    // sigmoid out-gate BEFORE the o-projection — `seam/runner/attention.rs`'s `c.attn_out_gate`
     // branch, `graph_mtp`'s attention block.
     g.push(Op::GatedAct {
         gate: gate_a,

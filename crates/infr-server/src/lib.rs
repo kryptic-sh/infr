@@ -54,6 +54,7 @@ use serde::{Deserialize, Serialize};
 mod auth;
 mod chat;
 mod completions;
+mod error;
 mod generator;
 mod host;
 mod limits;
@@ -85,15 +86,16 @@ use auth::{
     auth_gate, check_prefix_cache_partition, configured_api_keys, request_tenant, require_auth,
 };
 use chat::chat_completions_handler;
+use error::{
+    body_rejection, error_body, error_response, invalid_request, json_error, param_error,
+    request_error_body, sse_error_event,
+};
 use generator::generate;
 pub use generator::{ChatGenerator, ChatOutcome, ContextLengthExceeded, Finish, PreparedRequest};
 use limits::{clamp_max_tokens, max_body_bytes, max_reply_tokens, request_timeout, sse_keep_alive};
 #[cfg(test)]
 use limits::{DEFAULT_MAX_REPLY_TOKENS, MAX_SSE_KEEPALIVE};
-use oai::{
-    body_rejection, dto_to_engine, error_body, error_response, invalid_request, json_error,
-    make_id, param_error, request_error_body, sse_error_event, tool_call_id, unix_ts, CHAT_INPUT,
-};
+use oai::{dto_to_engine, make_id, tool_call_id, unix_ts, CHAT_INPUT};
 use request::{
     minus_one_is_unset, tool_choice_str, validate_tool_choice, validate_tools, whole_number,
     whole_or_absent, MAX_TOP_LOGPROBS,

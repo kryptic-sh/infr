@@ -578,16 +578,22 @@ pub fn diffusion_generate(
     })
 }
 
-/// Cheap architecture peek: open the GGUF and read `general.architecture` without building a full
+/// Cheap architecture peek: open the model and read `general.architecture` without building a full
 /// [`SeamModel`] — lets `infr run`/`serve` pick the diffusion decode loop (and its own default
 /// token budget) before paying a full model load.
+///
+/// `false` for a file infr does not read, which loading it reports.
+///
+/// # Errors
+/// When the file cannot be read or is damaged.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn is_diffusion_gemma(path: &std::path::Path) -> bool {
+pub fn is_diffusion_gemma(path: &std::path::Path) -> infr_gguf::Result<bool> {
     use infr_core::WeightSource;
-    infr_gguf::Gguf::open(path)
-        .ok()
-        .map(|g| g.metadata().str("general.architecture") == Some(crate::arch::DIFFUSION_GEMMA))
-        .unwrap_or(false)
+    match infr_gguf::Gguf::open(path) {
+        Ok(g) => Ok(g.metadata().str("general.architecture") == Some(crate::arch::DIFFUSION_GEMMA)),
+        Err(infr_gguf::Error::NoTensor { .. } | infr_gguf::Error::Unsupported { .. }) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(test)]
@@ -684,6 +690,37 @@ mod tests {
         assert_eq!(budget_take(128, 0, 512), 128);
         assert_eq!(budget_take(128, 400, 512), 112);
         assert_eq!(budget_take(30, 0, 512), 30, "an EOG trim still wins");
+    }
+
+    /// A file that cannot be read or breaks its format is reported, not answered "not diffusion";
+    /// one infr does not read, or one of another architecture, is a plain "no".
+    #[test]
+    fn the_architecture_peek_reports_a_file_it_cannot_read() {
+        use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
+        let other = SyntheticModel {
+            meta: vec![(
+                "general.architecture".to_string(),
+                Meta::Str("llama".to_string()),
+            )],
+            tensors: Vec::new(),
+        };
+        let file = TempGguf::write("dg-peek", &other);
+        let peek = || super::is_diffusion_gemma(file.path());
+        assert!(!peek().expect("another architecture"));
+
+        let mut bytes = std::fs::read(file.path()).expect("the written file");
+        // The version follows the magic.
+        bytes[4..8].copy_from_slice(&99u32.to_le_bytes());
+        std::fs::write(file.path(), &bytes).expect("rewrite the version");
+        assert!(!peek().expect("a version infr does not read"));
+
+        std::fs::write(file.path(), b"not a model").expect("rewrite as garbage");
+        let err = peek().expect_err("a broken file");
+        assert!(matches!(err, infr_gguf::Error::Malformed { .. }), "{err}");
+
+        let missing = file.path().with_extension("absent");
+        let err = super::is_diffusion_gemma(&missing).expect_err("a missing file");
+        assert!(matches!(err, infr_gguf::Error::Io { .. }), "{err}");
     }
 
     #[test]

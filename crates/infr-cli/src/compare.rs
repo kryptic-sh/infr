@@ -113,7 +113,11 @@ impl ModelBench {
         // `~/Projects/mxaddict/llama.cpp-dg` builds `llama-diffusion-cli`, which IS a usable
         // oracle (see `ModelBench::llama_diffusion`/`llama_diffusion_cli_path`). `is_dg` routes
         // `cmd_compare`/`cmd_compare_sweep` to the DG-shaped measurement pair instead of bailing.
-        let is_dg = infr_llama::diffusion::is_diffusion_gemma(&resolved);
+        // Not an error here: the model stays an entry of the result.
+        let is_dg = infr_llama::diffusion::is_diffusion_gemma(&resolved).unwrap_or_else(|e| {
+            tracing::warn!("no diffusion-gemma measurement: {e}");
+            false
+        });
         let llama_model_args: Vec<std::ffi::OsString> = match infr_hub::ModelRef::parse(model)? {
             infr_hub::ModelRef::Repo { repo, sel } => {
                 let mut a: Vec<std::ffi::OsString> = vec!["--offline".into()];

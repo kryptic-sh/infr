@@ -22,6 +22,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   too large to allocate. A damaged trace used to panic it.
 - **`infr_core::fusion::dst_only_read_by_next` is private.** Nothing outside the
   module called it.
+- **`infr_llama::diffusion::is_diffusion_gemma` returns
+  `infr_gguf::Result<bool>`** in place of `bool`: a model file that cannot be
+  read or breaks its format is an error, not "not a diffusion model".
 - **`infr_core::config::manifest::KnobKey` has no `migrated` field.** Every key
   had it set. Code that builds or matches a `KnobKey` drops the field.
 - **`infr_gguf::dequant::dequant_codebook` is private** (call `dequant_block`),
@@ -532,6 +535,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and for a softmax scale buffer**, which no Metal kernel reads; they panicked.
 - **A chained Metal decode no longer replays another graph's recorded tape**
   when two threads share one backend.
+- `infr run`, `serve`, `multi` and `bench` report a model file they cannot read
+  when checking for a diffusion model, instead of going on as though it were
+  another kind of model.
 - **`infr pull` names a bad shard index once.** A refused
   `model.safetensors.index.json` was reported as its path followed by its file
   name again.

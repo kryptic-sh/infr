@@ -117,7 +117,7 @@ pub fn cmd_run(
     // (256-token canvas) rather than autoregressive tokens, so the AR default of 2048 would run 8
     // whole blocks for a "Hi" reply; 1024 (4 blocks) is the same order of magnitude as a normal
     // chat reply and still overridable via INFR_MAX_NEW.
-    let is_dg = infr_llama::diffusion::is_diffusion_gemma(&gguf);
+    let is_dg = infr_llama::diffusion::is_diffusion_gemma(&gguf)?;
     // Generation ceiling per reply (a turn also caps to remaining context). High enough for long
     // answers (lists/stories); override with `--max-new` / `sampling.max_new` / INFR_MAX_NEW.
     //

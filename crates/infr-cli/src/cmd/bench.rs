@@ -89,7 +89,7 @@ pub fn cmd_bench(
     // diffusion-gemma (docs/models/diffusion-gemma.md): llama-bench has no diffusion mode, so
     // `infr bench` measures infr's OWN decode shape (block prefill + canvas denoise, see
     // `cmd_bench_diffusion_gemma`'s doc) instead of routing through the AR pp/tg arms below.
-    if infr_llama::diffusion::is_diffusion_gemma(&gguf) {
+    if infr_llama::diffusion::is_diffusion_gemma(&gguf)? {
         if let Some(w) = &workload {
             anyhow::bail!(
                 "diffusion-gemma bench feeds its own repeated sentence (its sampler needs real \

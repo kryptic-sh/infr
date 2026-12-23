@@ -211,14 +211,15 @@ pub use mapped::{release_mapped, resident_bytes};
 #[cfg(target_os = "macos")]
 fn macos_vm_statistics64() -> Option<libc::vm_statistics64> {
     let mut count = libc::HOST_VM_INFO64_COUNT;
-    let mut stats = std::mem::MaybeUninit::<libc::vm_statistics64>::uninit();
+    // Zeroed, not uninitialized: the kernel writes only the fields its own revision of the struct
+    // has, which can be fewer than `libc` declares.
+    let mut stats = std::mem::MaybeUninit::<libc::vm_statistics64>::zeroed();
     // SAFETY: a Mach trap taking no arguments; the send right it returns is valid for the life of
     // the process and needs no release.
     #[allow(deprecated)]
     let host = unsafe { libc::mach_host_self() };
-    // SAFETY: `stats` is sized for exactly `HOST_VM_INFO64_COUNT` `natural_t`s, which is what
-    // `host_statistics64` writes for the `HOST_VM_INFO64` flavor; `count` is passed by pointer as
-    // the API requires but this call does not resize the output on success.
+    // SAFETY: `stats` is sized for exactly `HOST_VM_INFO64_COUNT` `natural_t`s, and `count` holds
+    // that number, which bounds what `host_statistics64` writes for the `HOST_VM_INFO64` flavor.
     let kr = unsafe {
         libc::host_statistics64(
             host,
@@ -230,7 +231,8 @@ fn macos_vm_statistics64() -> Option<libc::vm_statistics64> {
     if kr != libc::KERN_SUCCESS {
         return None;
     }
-    // SAFETY: `kr == KERN_SUCCESS` means the kernel filled in every field of `stats`.
+    // SAFETY: every field of `vm_statistics64` is an integer, and every byte of `stats` was
+    // initialized, to zero above or by the kernel.
     Some(unsafe { stats.assume_init() })
 }
 

@@ -105,6 +105,11 @@ Rust code is always idiomatic.
   `manual_let_else`, `map_unwrap_or`, `use_self` and `redundant_pub_crate`. An
   existing repository turns them on in a refactor of its own that fixes what
   they find.
+- Give every member its `[lints]` in the change that adds the workspace table:
+  cargo warns about one without it (`missing_lints_inheritance`), and CI denies
+  warnings. A member that isn't clean yet gets an empty `[lints]`. Cargo refuses
+  `workspace = true` beside a member's own lint settings, so those, such as
+  `check-cfg`, go in the workspace table.
 - Silence a lint only on the smallest item, with
   `#[expect(lint, reason = "…")]`. Use `#[allow]`, with a reason, only where the
   lint fires in some builds and not others (a platform, a feature, tests).
@@ -203,14 +208,51 @@ For repositories that have them.
 - The line limits under "File size" do not apply to a shader body. Split one
   only when one build can no longer be followed through its conditionals.
 
+### Backlog and plans
+
+- `docs/backlog.md` holds only open work: whatever a session raised and did not
+  finish, a deferred finding, a parked branch, a check somebody should still
+  make, a decision waiting on the owner. It gets its entry before the session
+  ends.
+- An entry has an id (`B-UPPER-KEBAB`) and a date, is short, and makes sense to
+  somebody who wasn't there: what is open, what it would take, the evidence in a
+  line or two (a symbol, a test name, a commit; no line numbers), and the
+  options where it waits on a decision. About ten lines are enough; what needs
+  more than 40 is a topic doc or a plan. Who works on what is one entry,
+  rewritten in place.
+- Topic docs hold everything else worth keeping: measurements, diagnosis, known
+  limits, decisions made, and ideas declined with the reason. Where no doc owns
+  the topic, create `docs/<kebab-topic>.md`, and list it if the repository has a
+  docs index; declined ideas without a topic go to `docs/declined.md`. Each fact
+  has one home, and other places link to it. A topic doc keeps what still binds
+  or explains the code today; the rest is in `git log`.
+- AGENTS.md links the topic docs an agent needs, from the rule each explains, or
+  in a line of its own that says when to read it (`docs/<topic>.md`: before
+  changing …), and the docs index where there is one. The links go in the
+  repository's own part, and the change that adds, moves or renames such a doc
+  updates them.
+- Delete, never annotate. The change that ships or closes an item deletes its
+  entry in the same commit, and cuts a partly done one down to what is left.
+  Before deleting an entry, a plan or a doc, search code, tests and docs for its
+  id or path.
+- Check an entry against the tree before carrying it forward, and delete what no
+  longer holds.
+- The session that orchestrates the work prunes the backlog at each release, and
+  when it passes about 1,000 lines: readers check a range of entries each
+  against the tree and propose delete, move or trim; a writer applies it, moves
+  first; a reviewer checks that nothing open was lost, above all in long entries
+  with one open item at the end. Moves, deletes and trims land in separate
+  commits.
+- `docs/plan/00-index.md` lists each plan with its status. Delete a plan when it
+  is completed, and retire it the same way when only a few of its items are
+  still open, which move to the backlog first. Either way, what it established
+  goes to the topic's doc, and its index line is marked done, without the link.
+- Only the backlog and open plans cite a plan's slice ids: code, tests, names
+  and lasting docs outlive the plan. Existing citations go when their file is
+  touched.
+
 ### Docs
 
-- `docs/backlog.md` holds open work, open decisions, and what was settled or
-  declined with the reason. Delete an entry when it ships, name symbols rather
-  than line numbers, and state the evidence.
-- Plans live in `docs/plan/`, listed in `docs/plan/00-index.md`. Delete a plan
-  when it ships: leftovers go to the backlog, what it established to the doc
-  that owns the topic, and its index line is marked done.
 - Update every doc that describes what a change touched, in the same commit.
 - A move changes no wording beyond the references it makes wrong, and lands
   apart from content edits.
@@ -285,29 +327,18 @@ are organized" section states the rules; read it before moving or adding a doc.
   `crates/infr-core/tests/no_local_file_citations.rs` fails on such a citation;
   each exemption there states its reason.
 
-### The backlog is open work only
+### Backlog
 
-- **An entry holds only what is still open:** the work, what it would take, the
-  evidence in a line or two (a test name, a sha, the figure itself), and the
-  decision it waits on, with the options. A decision waiting on the owner is
-  open work; one already made is not.
-- **No lab notebook.** Measurement tables, run logs, diagnosis narratives,
-  history and decisions already made go to the doc that owns the topic
-  (`docs/kernel-tuning.md`, `docs/testing/gpu-tolerance.md`, a device page,
-  `docs/models/…`), linked from the entry in one line.
-- **Delete, never annotate.** A slice that ships or closes an item deletes its
-  entry in the same commit. A partly done item is cut down to what is left. No
-  "done", "fixed", "closed" or "landed" text stays behind: `git log` is the
-  history.
-- **Declined ideas** go to the owning doc's record of what was tried, not to the
-  backlog (infr's own).
-- **Re-verify before carrying an entry forward.** Whoever touches an entry
-  checks its claims against the tree and deletes what no longer holds.
-- **Prune as you go, without being asked.** When the backlog has grown well past
-  what one read can take in, the orchestrator runs a pruning pass: a reader
-  proposes delete, move or trim for each entry, a writer applies it, and a
-  reviewer checks that nothing open was lost. Moves and wording edits land in
-  separate commits.
+infr's own, beside the organisation's "Backlog and plans" rules:
+
+- The docs that own what a backlog entry must not hold: `docs/kernel-tuning.md`
+  (what was measured per tuning parameter), `docs/testing/gpu-tolerance.md`
+  (accuracy bounds and their evidence), a card's page under
+  `docs/perf/devices/`, `docs/perf/` for method and results, `docs/models/` per
+  model family, `docs/internals/` for shared machinery. `docs/README.md` indexes
+  them all.
+- A declined idea goes to the owning doc's record of what was tried.
+- Prune without being asked.
 
 ### Device pages are perf data only
 

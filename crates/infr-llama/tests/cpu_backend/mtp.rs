@@ -114,7 +114,7 @@ fn h_tap_matches_lm_head() {
     assert_eq!(h.len(), cfg.n_embd, "h is one row: [n_embd]");
     assert_eq!(logits.len(), cfg.vocab, "logits is one row: [vocab]");
 
-    // Host lm_head: the SAME tensor `build`'s `wload` picks (`output.weight`, or — tied — the
+    // Host lm_head: the SAME tensor the runner's `wload` picks (`output.weight`, or — tied — the
     // quantized `token_embd.weight`), fully dequantized here (vs the graph's lazy per-row dequant)
     // — same math, different (irrelevant) dequant call site.
     let g = infr_gguf::Gguf::open(&path).expect("open gguf");

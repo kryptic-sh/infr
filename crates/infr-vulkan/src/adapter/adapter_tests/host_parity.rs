@@ -748,8 +748,8 @@ fn softmax_dyn_graph_matches_host() {
     bind.bind(si, sb.as_ref());
     bind.bind(yi, yb.as_ref());
     // Same compiled plan, replayed with two DIFFERENT scale_buf values — exactly the
-    // DiffusionGemma denoise loop's per-step usage (see `crates/infr-llama/src/seam/
-    // runner.rs`'s denoise call site).
+    // DiffusionGemma denoise loop's per-step usage (see the denoise call site in
+    // `crates/infr-llama/src/seam/runner/denoise.rs`).
     for &scale in &[1.3f32, 0.42f32] {
         be_.upload(sb.as_ref(), &scale.to_le_bytes()).unwrap();
         be_.execute(plan.as_ref(), &bind).unwrap();
@@ -770,10 +770,10 @@ fn softmax_dyn_graph_matches_host() {
 
 /// DiffusionGemma Phase-B: the FULL in-graph self-conditioning subgraph (softmax → soft-embed
 /// matmul → scale → rmsnorm → gate/up linears → gated-GELU → down linear — the exact op
-/// sequence `seam.rs`'s `build` emits for a SC-on denoise step) at small synthetic dims,
-/// compared against a host reference computed against the SAME f16-rounded weights (isolating
-/// the graph WIRING/layout from f16 rounding noise, like `linear_graph_matches_host`). This is
-/// "one SC denoise step" in miniature — the real model's SC block is this identical op
+/// sequence `seam/runner/build.rs`'s `build_graph` emits for a SC-on denoise step) at small
+/// synthetic dims, compared against a host reference computed against the SAME f16-rounded weights
+/// (isolating the graph WIRING/layout from f16 rounding noise, like `linear_graph_matches_host`).
+/// This is "one SC denoise step" in miniature — the real model's SC block is this identical op
 /// sequence at production sizes (ne/vocab/nff/canvas_length), just with GGUF-loaded weights.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]

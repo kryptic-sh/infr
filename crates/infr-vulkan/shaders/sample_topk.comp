@@ -17,7 +17,7 @@
 //     `u_buf[0]`, keyed by the SAME self-advancing `params[0]` the id-log ring uses. This lets ONE
 //     recording replay either singly (record-once per-token) or chained (N replays in one
 //     submission, `execute_chain`) while consuming the host RNG stream in lockstep with the
-//     per-token host sampler (see runner.rs's ring-slot uniform uploads).
+//     per-token host sampler (see the ring-slot uniform uploads in seam/runner/decode/).
 // Only the 4-byte token id ever reads back.
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 layout(push_constant) uniform PC {

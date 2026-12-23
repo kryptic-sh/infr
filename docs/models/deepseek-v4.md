@@ -242,8 +242,8 @@ paged MoE path, perf).
 - **The token-id Input is declared for the gather's sake too.** It exists under
   `gpu_embed` (the on-device embed gather), which gates on a `token_embd` dtype
   the gather kernels cover — and a model can fail that and still be hash-routed.
-  `build` therefore declares the ids whenever a hash-routed layer is in the
-  span, and `hidden` stays an Input unless the EMBEDDING really is gathered
+  `build_graph` therefore declares the ids whenever a hash-routed layer is in
+  the span, and `hidden` stays an Input unless the EMBEDDING really is gathered
   on-device. Both binds live in one place (`bind_step_input`) so the per-token
   and record-once paths cannot drift.
 - **No host round trip is added.** V4 is excluded from the record-once replay

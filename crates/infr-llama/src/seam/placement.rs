@@ -190,9 +190,9 @@ pub(crate) fn layer_major_prefill(
     if want && !spannable {
         // gemma4-E2B: its layer stack reads `per_layer_inp`, which the graph PROLOGUE builds, so a
         // span starting past layer 0 would read an unbound tensor. This is the gate — the matching
-        // `assert!` in `build` is an internal invariant, and a streamed E2B model reached it as a
-        // PANIC on an ordinary `bench`/`run` until this arm existed. (DeepSeek V4's wider residual
-        // is carried by the spans themselves: `DecodeHandles::hc_resid`.)
+        // `assert!` in `build_graph` is an internal invariant, and a streamed E2B model reached it
+        // as a PANIC on an ordinary `bench`/`run` until this arm existed. (DeepSeek V4's wider
+        // residual is carried by the spans themselves: `DecodeHandles::hc_resid`.)
         tracing::warn!(
             "layer-major prefill cannot split this architecture's layer stack (gemma4-E2B's \
              per-layer inputs are built by the graph prologue) — prefilling chunk-major"

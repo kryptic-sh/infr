@@ -32,11 +32,12 @@ pub(super) fn refuse_dsv4_shapes(c: &Config, nh: usize) -> AResult<()> {
     // DeepSeek V4: every tier emits (hyper-connections, MQA attention with sinks and the grouped
     // output projection, the HCA and CSA compressors with the CSA tier's lightning indexer and the
     // two-segment attention, MoE with the per-layer SwiGLU clamp under EITHER routing — the router
-    // bias, or the `ffn_gate_tid2eid` hash table); a compressed layer on a GPU is refused by [`refuse_dsv4_compressed_on_gpu`].
-    // What is left below is the shape facts the emit assumes, refused by name rather than run into
-    // plausible wrong numbers. Placed after the weight upload on purpose, exactly as the deepseek32
-    // slice was: a `deepseek4` GGUF still gets every tensor it declares validated end to end. See
-    // docs/models/deepseek-v4.md § "The compressed tiers in the emit".
+    // bias, or the `ffn_gate_tid2eid` hash table); a compressed layer on a GPU is refused by
+    // [`refuse_dsv4_compressed_on_gpu`]. What is left below is the shape facts the emit assumes,
+    // refused by name rather than run into plausible wrong numbers. Placed after the weight upload
+    // on purpose, exactly as the deepseek32 slice was: a `deepseek4` GGUF still gets every tensor
+    // it declares validated end to end. See docs/models/deepseek-v4.md § "The compressed tiers in
+    // the emit".
     if c.deepseek4 {
         // The lightning indexer of a ratio-4 layer ropes the same `rope_dim` tail of its heads as
         // every other head of the layer (`build_lid_top_k`'s `n_rot()`), so its key must be at

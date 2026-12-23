@@ -126,8 +126,8 @@ fn run_verify_full(
 /// full distribution) and `h`, never the other `mr-1` rows [`run_verify`] computes the vocab-wide
 /// `Op::Linear` over. This drives the ORDINARY (non-VERIFY) per-token decode path instead —
 /// `generate_dense_backend`'s `logits_rows == 1` lm_head tail already extracts just the frontier
-/// row via a `Copy` before the `Linear` (`runner.rs`'s `lm_in` selection), so the wasted rows are
-/// simply never computed, not computed-then-discarded. `max_new = 1` runs the model's own
+/// row via a `Copy` before the `Linear` (`seam/runner/tail.rs`'s `lm_in` selection), so the wasted
+/// rows are simply never computed, not computed-then-discarded. `max_new = 1` runs the model's own
 /// greedy/stochastic sampling for that one row: greedy reads back `ids[0]` (the same
 /// `Op::Argmax`-with-strict-`>`-tie-break every ordinary decode step already uses — bit-identical
 /// to [`run_verify`]'s per-row argmax by construction, since it is the SAME kernel path); passing

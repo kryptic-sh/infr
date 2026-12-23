@@ -509,8 +509,8 @@ read volume now exactly a single-chunk prefill's.
 `layer_major_prefill`'s `spannable` arm refuses gemma4-E2B, whose
 `per_layer_inp` the graph prologue builds. That gate is load-bearing, not
 belt-and-braces: E2B DOES take the batched-prefill path, so while the only
-refusal was the `assert!` in `build`, a streamed E2B panicked on an ordinary
-`infr bench <e2b> --set paging.cache=200m`. Covered by
+refusal was the `assert!` in `build_graph`, a streamed E2B panicked on an
+ordinary `infr bench <e2b> --set paging.cache=200m`. Covered by
 `gpu_seam_streamed_e2b_stays_chunk_major`.
 
 **Prefetch:**

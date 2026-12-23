@@ -6536,10 +6536,10 @@ in the code:
   the integrated GPU (the second round's runs, below).
 - **Its input is the float hidden state.** `router_x` is `hn`, the f32 RMSNorm
   output of the residual stream the routed experts read too (the MoE arm of
-  `crates/infr-llama/src/seam/runner.rs`). The experts quantize their own copy
-  of it afterwards (`quant_q8_gather`, the batched prefill path); the router
-  reads it before that. So "the router on the pre-quantization hidden state" is
-  what ships as well.
+  `crates/infr-llama/src/seam/runner/ffn.rs`). The experts quantize their own
+  copy of it afterwards (`quant_q8_gather`, the batched prefill path); the
+  router reads it before that. So "the router on the pre-quantization hidden
+  state" is what ships as well.
 - **The CPU production path routes in float on these files too.**
   `infr_cpu::moe::router_logits` takes its activation form from
   `expert_acts_kind`: an F32 router is `ActsKind::Raw`, f32 activations. A Q4_K,

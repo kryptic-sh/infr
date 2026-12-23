@@ -7190,9 +7190,9 @@ counters `INFR_PAGER_STATS` reports. What follows is what it left open.
   - **The remaining gap to the single-chunk arm is HOST cost, not I/O.** Same
     6.31 GB read as the single-chunk arm, but 779.9 t/s against its 1049.6:
     layer-major builds and compiles a graph per (layer, chunk) — 40 x 4 here —
-    where the one-chunk arm builds one. `build` re-declares every weight handle
-    for the whole model on each call and `alloc_scratch` re-allocates the whole
-    Internal set per execute, so both scale with the dispatch count. A
+    where the one-chunk arm builds one. `build_graph` re-declares every weight
+    handle for the whole model on each call and `alloc_scratch` re-allocates the
+    whole Internal set per execute, so both scale with the dispatch count. A
     per-(layer, batch-shape) plan cache, or a span band wider than one layer, is
     the obvious next lever; neither was tried.
   - **The activation reserve is priced at the FULL context, not the prompt.**

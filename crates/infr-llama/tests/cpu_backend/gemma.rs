@@ -95,10 +95,11 @@ fn gpu_seam_matches_cpu_gemma4_e2b() {
 /// A STREAMED gemma4-E2B keeps the chunk-major order, and a GATE is what makes it — not a panic.
 ///
 /// E2B's layer stack reads `per_layer_inp`, which the graph PROLOGUE builds, so a layer span
-/// starting past layer 0 would read an unbound tensor; `build` asserts exactly that. E2B does take
-/// the batched-prefill path, so once a streamed model defaulted to layer-major that assert became
-/// reachable: `infr bench <e2b> --set paging.cache=200m` panicked with "gemma4-E2B cannot start a
-/// layer span past layer 0". `seam::layer_major_prefill` now refuses the architecture and warns.
+/// starting past layer 0 would read an unbound tensor; `build_graph` asserts exactly that. E2B does
+/// take the batched-prefill path, so once a streamed model defaulted to layer-major that assert
+/// became reachable: `infr bench <e2b> --set paging.cache=200m` panicked with "gemma4-E2B cannot
+/// start a layer span past layer 0". `seam::layer_major_prefill` now refuses the architecture and
+/// warns.
 ///
 /// The assertion is token identity against the resident run, so this fails both if the gate is
 /// removed (panic) and if some later span-capable E2B path returns different tokens.

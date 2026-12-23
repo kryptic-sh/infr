@@ -4,7 +4,8 @@
 
 use super::SeamModel;
 use crate::seam::{BindWeight, DenoiseOutcome, DenoiseReq, ForwardJob, PlacementScope, SeamKv};
-use anyhow::Result;
+use anyhow::{anyhow, Result};
+use infr_core::backend::Backend;
 use infr_cpu::CpuBackend;
 
 /// What differs between the backends of a [`DiffusionGemmaSession`]: how weights bind, the
@@ -277,6 +278,55 @@ impl<B: infr_core::backend::Backend> DiffusionGemmaSession<B> {
             Some(r) => DenoiseOutcome::Reduced(r),
             None => DenoiseOutcome::Logits(out_logits),
         })
+    }
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl SeamModel {
+    /// Open a Phase-2 DiffusionGemma denoise session on the CPU reference backend (see
+    /// `docs/models/diffusion-gemma.md`): [`prefill`](DiffusionGemmaSession::prefill) causally
+    /// prefills the prompt ONCE (encoder scalars, KV rows `0..P`), then repeated
+    /// [`denoise`](DiffusionGemmaSession::denoise) calls forward the C-row canvas (decoder
+    /// scalars, the bidirectional `Canvas` mask) against the SAME session — each call OVERWRITES
+    /// KV rows `P..P+C`, so a caller can denoise the same block with a different partially-
+    /// unmasked canvas over and over (the loop Phase 3 drives). `max_ctx` sizes the session's KV
+    /// cache (must fit the whole prompt + canvas_length + any headroom for later blocks).
+    pub fn diffusion_gemma_cpu_session(&self, max_ctx: usize) -> DiffusionGemmaSession<CpuBackend> {
+        DiffusionGemmaSession::new_cpu(CpuBackend::new_with(self.ecfg.clone()), max_ctx)
+    }
+
+    /// [`diffusion_gemma_cpu_session`](Self::diffusion_gemma_cpu_session)'s Vulkan twin, for the
+    /// CPU/Vulkan cross-backend parity check.
+    pub fn diffusion_gemma_vulkan_session(
+        &self,
+        max_ctx: usize,
+    ) -> Result<DiffusionGemmaSession<infr_vulkan::VulkanBackend>> {
+        let vk = infr_vulkan::VulkanBackend::new_with(self.ecfg.clone())
+            .map_err(|e| anyhow!("vulkan init: {e}"))?;
+        let pins = std::sync::Arc::new(
+            crate::seam::PlacementPins::for_model(
+                &vk.capabilities(),
+                &self.cfg,
+                crate::seam::moe_experts_run_int8(&vk),
+            )
+            .with_decode_logits_of(&vk),
+        );
+        Ok(DiffusionGemmaSession::new_vulkan(vk, pins, max_ctx))
+    }
+
+    /// [`diffusion_gemma_vulkan_session`](Self::diffusion_gemma_vulkan_session)'s Metal twin
+    /// (Phase D — see docs/models/diffusion-gemma.md's Metal note). The denoise path
+    /// (`generate_dense_backend`'s `denoise_req` branch) is backend-generic, so the session is the
+    /// CPU one on a Metal backend: native-dtype weight upload, no placement pins, no pager stats
+    /// and no GPU reducer.
+    #[cfg(target_os = "macos")]
+    pub fn diffusion_gemma_metal_session(
+        &self,
+        max_ctx: usize,
+    ) -> Result<DiffusionGemmaSession<infr_metal::MetalBackend>> {
+        let mtl = infr_metal::MetalBackend::new_with(self.ecfg.clone())
+            .map_err(|e| anyhow!("metal init: {e}"))?;
+        Ok(DiffusionGemmaSession::new_metal(mtl, max_ctx))
     }
 }
 

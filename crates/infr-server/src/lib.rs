@@ -50,7 +50,6 @@ use axum::{
 use infr_chat::{ChatMessage, Delta, ToolCall};
 use infr_core::config::{Config, TEMPERATURE_RANGE, TOP_P_RANGE};
 use serde::{Deserialize, Serialize};
-use tokio::sync::Semaphore;
 
 mod auth;
 mod chat;
@@ -62,6 +61,7 @@ mod metrics;
 mod oai;
 mod request;
 mod runner;
+mod state;
 mod stats;
 mod status;
 mod stop;
@@ -96,6 +96,8 @@ use request::{
     whole_or_absent, MAX_TOP_LOGPROBS,
 };
 use runner::{prepare_bounded, run_streamed, run_unary, ReqCtx, RequestDeadline};
+pub use state::AppState;
+use state::ModelEntry;
 use stats::{
     log_request_done, log_request_start, next_req_id, stats_interval, stats_reporter, ActiveGuard,
     QueuedGuard, ReqRecord, ReqTally, RequestStart, ServeStats,
@@ -430,170 +432,6 @@ impl std::fmt::Display for ContextLengthExceeded {
 }
 
 impl std::error::Error for ContextLengthExceeded {}
-
-// ---------------------------------------------------------------------------
-// App state
-// ---------------------------------------------------------------------------
-
-/// One hosted model: its wire id, its generator, and its OWN admission semaphore.
-///
-/// `engine` is an `Option<Arc<dyn ChatGenerator>>` so an entry can exist without a live model (the
-/// headless test/`/v1/models` state). It is an `Arc`, NOT an `Arc<Mutex<_>>`: generation runs
-/// concurrently and the generator synchronises itself (see [`ChatGenerator`]'s `&self` contract).
-///
-/// `slots` is PER-MODEL admission control — one permit per KV slot (`--parallel N`). A request
-/// takes a permit for the whole of its generation and returns it at the end, so at most N generate
-/// concurrently on THAT model and the N+1'th QUEUES (tokio's semaphore is FIFO) rather than being
-/// rejected. Per-model (not global) is the point of the multi-model server: a model on the discrete
-/// GPU and a model on the iGPU each admit their own N independently — one busy model never starves
-/// another that lives on a different device.
-#[derive(Clone)]
-struct ModelEntry {
-    id: Arc<str>,
-    engine: Option<Arc<dyn ChatGenerator>>,
-    slots: Arc<Semaphore>,
-    /// How many permits `slots` was created with (`--parallel N`, floored at 1). `Semaphore` reports
-    /// how many are AVAILABLE but not how many exist, and occupancy is the difference — so the
-    /// capacity has to be remembered here or the periodic line cannot say `2/4`.
-    capacity: usize,
-    /// Admission to [`ChatGenerator::prepare`], with as many permits as `slots`. Preparation —
-    /// template render, tokenization, grammar compile — runs on a blocking thread before a request
-    /// queues for a slot, so without a bound a burst of requests would be that many threads
-    /// competing with generation. The model can generate no more than `capacity` requests at
-    /// once, so preparing more than that at once only prepares work that must wait anyway.
-    prepares: Arc<Semaphore>,
-}
-
-impl ModelEntry {
-    fn new(id: &str, engine: Option<Arc<dyn ChatGenerator>>, n_parallel: usize) -> Self {
-        let capacity = n_parallel.max(1);
-        Self {
-            id: Arc::from(id),
-            engine,
-            slots: Arc::new(Semaphore::new(capacity)),
-            capacity,
-            prepares: Arc::new(Semaphore::new(capacity)),
-        }
-    }
-
-    /// Slot permits held right now: what the semaphore is NOT handing out, which is exactly the
-    /// set of this model's generations in flight.
-    fn busy(&self) -> usize {
-        self.capacity - self.slots.available_permits().min(self.capacity)
-    }
-}
-
-/// Shared server state — a non-empty, ordered set of hosted `ModelEntry`s. A request is routed to
-/// the entry whose `id` matches its `model` field; an unknown/empty `model` falls to the DEFAULT
-/// (the first entry). The single-model server is just the one-entry case, so its behaviour — and the
-/// hot path — is byte-identical to before this became multi-model.
-#[derive(Clone)]
-pub struct AppState {
-    /// Invariant: non-empty. `models[0]` is the default route.
-    models: Arc<Vec<ModelEntry>>,
-    /// The resolved process configuration. The handler reads `serve.api_keys` and
-    /// `serve.max_reply_tokens` off it instead of the environment; it is an EXPLICIT constructor
-    /// parameter on every entry point that can host a real model, so an embedder cannot silently
-    /// end up with auth disabled by forgetting to pass one.
-    cfg: Arc<Config>,
-    /// Server-wide request/throughput counters. Shared with the periodic reporter task
-    /// [`stats_reporter`] that `serve_state` spawns; a state built for tests simply has no reporter
-    /// draining it.
-    stats: Arc<ServeStats>,
-    /// When this state was built, for `/status`'s uptime.
-    started: Instant,
-    /// The address the listener is bound to, which the `Host` check (`host::host_gate`) reads.
-    /// `None` for a router served some other way, which is then checked only when
-    /// `serve.allowed_hosts` is set.
-    bind: Option<SocketAddr>,
-}
-
-impl AppState {
-    /// Wrap a single loaded generator for production use with `n_parallel` concurrent slots — the
-    /// single-model server (the overwhelming common case). Equivalent to a one-entry
-    /// [`multi`](Self::multi).
-    pub fn new(
-        generator: Arc<dyn ChatGenerator>,
-        model_id: impl Into<String>,
-        n_parallel: usize,
-        cfg: Arc<Config>,
-    ) -> Self {
-        Self {
-            models: Arc::new(vec![ModelEntry::new(
-                &model_id.into(),
-                Some(generator),
-                n_parallel,
-            )]),
-            cfg,
-            stats: Arc::default(),
-            started: Instant::now(),
-            bind: None,
-        }
-    }
-
-    /// Host SEVERAL models at once, each with its OWN generator and per-model slot count. Each
-    /// `(model_id, generator, n_parallel)` becomes a routable entry; the FIRST is the default route
-    /// (used for a request with an unknown or empty `model`). This is the multi-device host: pass a
-    /// generator pinned to each physical GPU and the server routes by model name — see `infr multi`.
-    ///
-    /// # Panics
-    ///
-    /// If `entries` is empty: the state invariant is a non-empty model set.
-    pub fn multi(entries: Vec<(String, Arc<dyn ChatGenerator>, usize)>, cfg: Arc<Config>) -> Self {
-        assert!(
-            !entries.is_empty(),
-            "AppState::multi needs at least one model"
-        );
-        let models = entries
-            .into_iter()
-            .map(|(id, gen, n)| ModelEntry::new(&id, Some(gen), n))
-            .collect();
-        Self {
-            models: Arc::new(models),
-            cfg,
-            stats: Arc::default(),
-            started: Instant::now(),
-            bind: None,
-        }
-    }
-
-    /// No-engine state — for /health, /v1/models, and serialisation tests. Takes the config too,
-    /// so an auth/cap test drives `serve.*` through a `Config` value rather than the environment.
-    pub fn headless(model_id: impl Into<String>, cfg: Arc<Config>) -> Self {
-        Self {
-            models: Arc::new(vec![ModelEntry::new(&model_id.into(), None, 1)]),
-            cfg,
-            stats: Arc::default(),
-            started: Instant::now(),
-            bind: None,
-        }
-    }
-
-    /// Does any hosted model sit on a poisoned backend (see [`ChatGenerator::poisoned`])?
-    fn any_poisoned(&self) -> bool {
-        self.models
-            .iter()
-            .any(|m| m.engine.as_ref().is_some_and(|e| e.poisoned()))
-    }
-
-    /// KV slot occupancy across every hosted model: `(busy, total)` permits.
-    fn slot_occupancy(&self) -> (u64, u64) {
-        self.models.iter().fold((0, 0), |(busy, total), m| {
-            (busy + m.busy() as u64, total + m.capacity as u64)
-        })
-    }
-
-    /// Route a request's `model` field to a hosted entry: an exact id match, else the default
-    /// (first) entry — mirroring OpenAI servers, which never 404 on the model name. Returns a clone
-    /// of the entry's `Arc` handles (cheap) so the caller owns them across the `spawn_blocking`.
-    fn route(&self, requested: &str) -> ModelEntry {
-        self.models
-            .iter()
-            .find(|m| &*m.id == requested)
-            .unwrap_or(&self.models[0])
-            .clone()
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Router

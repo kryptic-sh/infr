@@ -8183,6 +8183,33 @@ work and tracks no question of this kind, so this is not a duplicate of it.
   sources names. Settled by: reading `tokenizer.chat_template` and the eos/eot
   keys of each DeepSeek GGUF in the HF cache against `eog_ids`' output. Not run.
 
+### B-DEEPSEEK-TEST-FILES — the DeepSeek V1 and V2-Lite tests need files from a trusted source (2026-12-24)
+
+**Tag:** deepseek · tests · **Waits for:** the refactor landing
+
+The real-file tests of `deepseek` (DeepSeek MoE 16B) and `deepseek2` (V2-Lite),
+and `weight_dequant_parity`, looked up GGUFs uploaded by individuals, which the
+rule on model sources does not allow. Without those lookups they skip unless
+`INFR_TEST_DEEPSEEK` or `INFR_TEST_DEEPSEEK2` names a file.
+
+**To do:** look once more for a GGUF from a listed source. If there is none,
+convert DeepSeek's own safetensors with llama.cpp's converter, quantize to
+Q4_K_M, and write the steps and the source revision in
+`docs/models/deepseek.md`. The V2-Lite file needs the absorbed layout
+(`attn_k_b` and `attn_v_b`, not `attn_kv_b`). Check the free disk space first:
+the unquantized files are large. Then run the tests with both variables set.
+
+### B-DEEPSEEK-SAFETENSORS — load DeepSeek's own safetensors directories (2026-12-24)
+
+**Tag:** deepseek · formats · **Kind:** new model support, so last in the order
+
+infr loads a Hugging Face safetensors directory for `qwen2`, `qwen3` and `lfm3`
+only, and plan 31 has no slice for a DeepSeek family. It would take the config
+keys, the tensor names, the tokenizer, and one tensor per expert joined into
+stacks, which S2g builds for the other MoE families, so it comes after S2g.
+Releases stored as FP8 also need that dtype. The proof is the one the other
+families have: the directory against a GGUF converted from it.
+
 ### B-GGUF-META-IGNORED — GGUF keys infr still does not apply (2026-11-12)
 
 **Tag:** gguf

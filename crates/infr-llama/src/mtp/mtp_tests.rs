@@ -184,7 +184,7 @@ fn load_tiny_mtp(
     (tmp, model, head)
 }
 
-/// AUDIT #4: the non-leading `base = m - (cand.len()+1)` subtraction must return an `Err` (not
+/// The non-leading `base = m - (cand.len()+1)` subtraction must return an `Err` (not
 /// wrap `usize` and panic on the subsequent slice) when the trunk hands back too few rows.
 #[test]
 fn nonleading_base_guards_underflow() {

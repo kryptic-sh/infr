@@ -1,6 +1,7 @@
 //! The MTP self-speculative generation loop: verify, accept, commit.
 
 use super::*;
+use std::ops::ControlFlow;
 
 mod trunk;
 use trunk::{run_prime_last, run_verify, run_verify_full};
@@ -12,9 +13,9 @@ use trunk::{run_prime_last, run_verify, run_verify_full};
 pub const DEFAULT_N_MAX: usize = 6;
 
 /// Cumulative per-phase wall time + accept-rate counters over one [`generate_mtp_spec_vulkan_timed`]
-/// run (issue #33, phase 4 — `infr bench`/`infr compare`'s perf-bottleneck visibility pass: this is
-/// the struct return `docs/models/mtp.md`'s `INFR_PROF_STAGES` per-cycle `eprintln!`s are refactored to feed,
-/// instead of the caller scraping stderr). `draft_secs`/`verify_secs`/`catchup_secs` sum every
+/// run (issue #33 — `infr bench`/`infr compare`'s perf-bottleneck visibility pass: the numbers of
+/// the per-cycle `tracing` lines `INFR_PROF_STAGES` prints (`docs/models/mtp.md`), returned so a
+/// caller need not scrape the log). `draft_secs`/`verify_secs`/`catchup_secs` sum every
 /// cycle's three timed sections (the SAME three the `[mtp cycle N]` debug line prints); the one-time
 /// prompt-prime VERIFY forward is deliberately excluded — it's already `GenStats::prompt_secs`, not
 /// part of the steady-state decode this breakdown characterizes.
@@ -64,7 +65,7 @@ impl MtpTiming {
 /// `cand.len() + 1` are the real leading row (position `n_past-1`, re-confirming `cand[0]`) followed
 /// by the `cand.len()` draft rows — so the leading row sits at `base = m - (cand.len() + 1)`.
 ///
-/// AUDIT #4: guards the `usize` subtraction. The `debug_assert_eq!(m, cand.len())` on the LEADING
+/// Guards the `usize` subtraction. The `debug_assert_eq!(m, cand.len())` on the LEADING
 /// branches never covers this one; a state edge with `m < cand.len() + 1` would wrap to a huge index
 /// and panic on the subsequent slice. Return an `Err` instead of underflowing.
 pub(super) fn nonleading_base(m: usize, cand_len: usize) -> Result<usize> {
@@ -82,7 +83,7 @@ pub(super) fn nonleading_base(m: usize, cand_len: usize) -> Result<usize> {
 /// the verify feed because the prime/reprime already cached it, spliced in so the SAME accept/catch-up
 /// code handles cycle 1 like every later cycle.
 ///
-/// AUDIT #5: bundling `h` with its prediction into one `Option<Leading>` enforces the present-or-absent
+/// Bundling `h` with its prediction into one `Option<Leading>` enforces the present-or-absent
 /// lock-step the three former `leading_{h,id,dist}` Options had to maintain by hand — `h` is ALWAYS
 /// present when a leading row exists, and EXACTLY one of the greedy `Id` / stochastic `Dist`
 /// predictions is (matching the `stochastic` flag), instead of two independently-`Option`al fields a
@@ -117,7 +118,17 @@ struct SpecCx<'a> {
     stochastic: bool,
     ne: usize,
     ignore_eos: bool,
+    /// Whether the trunk's recurrent state is snapshotted and rolled back (`spec.mtp_ckpt`).
+    mtp_ckpt: bool,
+    /// Whether a grown rollback window is re-prefilled on its own (`spec.mtp_reprime`).
+    mtp_reprime: bool,
+    /// Log each cycle's counts and times (`prof.stages`).
+    time_mtp: bool,
 }
+
+/// The most rows the next verify may run (window plus drafts); see `mtp_reprime`'s doc in
+/// [`generate_mtp_spec_core`].
+const MTP_REPRIME_MAX_M: usize = 16;
 
 /// Ids, logits and hidden rows of one verify; the flavor leaves ids or logits empty.
 type Verified = (Vec<u32>, Vec<f32>, Vec<f32>);
@@ -182,7 +193,6 @@ fn prime(
     head_sess: &mut MtpHeadSession,
     prompt_tokens: &[u32],
     trunk_state: &mut Option<crate::seam::SeamKv>,
-    mtp_ckpt: bool,
 ) -> Result<(f64, Option<Primed>)> {
     let SpecCx {
         be,
@@ -190,6 +200,7 @@ fn prime(
         sampler,
         stochastic,
         ne,
+        mtp_ckpt,
         ..
     } = *cx;
     let p = prompt_tokens.len();
@@ -231,7 +242,7 @@ fn prime(
     // `None` from cycle 2 on, once consumed. Greedy carries the row's ARGMAX ID (the GPU-resident
     // verify accept, issue #31, hands back just the ids); the stochastic path carries the row's
     // full truncated distribution instead, built from the prime verify's full logits row.
-    // AUDIT #5: one `Option<Leading>` keeps `h` and the prediction present-or-absent in lock-step.
+    // One `Option<Leading>` keeps `h` and the prediction present-or-absent in lock-step.
     let leading = Leading {
         h: pending_h.clone(),
         pred: if stochastic {
@@ -358,13 +369,14 @@ fn settle_trunk(
     boundary: &mut usize,
 ) -> Result<bool> {
     let SpecCx { be, cfg, .. } = *cx;
-    // DeltaNet rollback bookkeeping (see `mtp_ckpt`'s doc). A fully-accepted cycle leaves the
-    // trunk's recurrent state on a clean committed prefix (`cached == committed ++ cand`, every
-    // drafted row committed) — snapshot it as the new rollback point. A partial/zero-accept
-    // cycle left the state polluted by the rejected drafts — restore the last clean snapshot so
-    // the NEXT verify's prefix-diff re-prefills only the short accepted suffix from there rather
-    // than triggering qwen35's full state reset. `h_rows`/`varg` were already read by then, so the
-    // rollback only affects the trunk state the next cycle consumes.
+    // DeltaNet rollback bookkeeping (see `mtp_ckpt`'s doc in [`generate_mtp_spec_core`]). A
+    // fully-accepted cycle leaves the trunk's recurrent state on a clean committed prefix
+    // (`cached == committed ++ cand`, every drafted row committed) — snapshot it as the new
+    // rollback point. A partial/zero-accept cycle left the state polluted by the rejected
+    // drafts — restore the last clean snapshot so the NEXT verify's prefix-diff re-prefills only
+    // the short accepted suffix from there rather than triggering qwen35's full state reset.
+    // `h_rows`/`varg` were already read by then, so the rollback only affects the trunk state the
+    // next cycle consumes.
     if let Some(st) = trunk_state {
         if all_accepted {
             st.mtp_snapshot_delta(be, cfg)?;
@@ -374,7 +386,8 @@ fn settle_trunk(
         } else {
             st.mtp_restore_delta(be)?;
             // A clean boundary may need re-establishing at the END of this cycle (after
-            // the accepted tokens + next_tok are committed) — see `mtp_reprime`'s doc.
+            // the accepted tokens + next_tok are committed) — see `mtp_reprime`'s doc in
+            // [`generate_mtp_spec_core`].
             return Ok(true);
         }
     }
@@ -436,13 +449,31 @@ fn commit_cycle(
     stop
 }
 
-/// Prefill the committed suffix on its own and return the last row's hidden and prediction, the
-/// next cycle's leading row.
-fn reprime(
-    cx: &SpecCx<'_>,
-    committed: &[u32],
-    trunk_state: &mut Option<crate::seam::SeamKv>,
-) -> Result<(Vec<f32>, LeadingPred)> {
+/// What one speculative run carries from a cycle to the next.
+struct SpecRun {
+    trunk_state: Option<crate::seam::SeamKv>,
+    /// Committed-token length of the last snapshot — the rollback window `committed.len() -
+    /// boundary` is what the next verify re-prefills after a partial accept (`mtp_reprime`'s doc
+    /// in [`generate_mtp_spec_core`]).
+    boundary: usize,
+    /// The next cycle's virtual leading row, from the prime or a reprime.
+    leading: Option<Leading>,
+    committed: Vec<u32>,
+    id_last: u32,
+    pending_h: Vec<f32>,
+    n_past: usize,
+    rng: u64,
+    streamed: Streamed,
+    out: Vec<u32>,
+    cycle: usize,
+    /// The per-cycle sections `INFR_PROF_STAGES`'s log line times, summed across the whole run,
+    /// and the accept counters.
+    timing: MtpTiming,
+}
+
+/// Prefill the committed suffix on its own, snapshot the clean state and keep the last row as the
+/// next cycle's leading row, as the prompt prime does for cycle 1.
+fn reprime(cx: &SpecCx<'_>, run: &mut SpecRun) -> Result<()> {
     let SpecCx {
         be,
         bind,
@@ -454,6 +485,7 @@ fn reprime(
         stochastic,
         ..
     } = *cx;
+    let t_reprime = std::time::Instant::now();
     let (rid, rlogits, rh) = run_prime_last(
         be,
         bind,
@@ -461,8 +493,8 @@ fn reprime(
         cfg,
         ec,
         model.embd(),
-        committed,
-        trunk_state,
+        &run.committed,
+        &mut run.trunk_state,
         max_ctx,
         stochastic,
     )?;
@@ -477,7 +509,190 @@ fn reprime(
     } else {
         LeadingPred::Id(rid)
     };
-    Ok((rh, pred))
+    // The reprime pass re-decoded `next_tok` (committed's last row), so `rh` is
+    // `next_tok`'s OWN hidden `h_{n_past_new-1}` — exactly the row-0 `h` the next draft wants
+    // (position `n_past_new`, convention `(t_pos, h_{pos-1})`). Refresh `pending_h` with it,
+    // replacing the one-step-stale predicting-hidden the common-path handoff left. (On
+    // the non-reprime path `next_tok`'s own hidden isn't computed until the next verify, so
+    // the stale handoff stands there — see the `pending_h` comment in [`run_cycle`].)
+    run.pending_h = rh.clone();
+    run.leading = Some(Leading { h: rh, pred });
+    if let Some(st) = run.trunk_state.as_mut() {
+        st.mtp_snapshot_delta(be, cfg)?;
+    }
+    run.boundary = run.committed.len();
+    run.timing.catchup_secs += t_reprime.elapsed().as_secs_f64();
+    Ok(())
+}
+
+/// The `h` rows to catch the head's KV up with: row 0 is the leading row's (the virtual one where
+/// the verify carried none), the rest are this cycle's own verify output.
+fn catchup_rows(
+    leading_h: Option<Vec<f32>>,
+    h_rows: &[f32],
+    cand_len: usize,
+    ne: usize,
+) -> Result<Vec<f32>> {
+    Ok(if let Some(lh) = leading_h {
+        let mut v = lh;
+        v.extend_from_slice(h_rows);
+        v
+    } else {
+        let base = nonleading_base(h_rows.len() / ne, cand_len)?;
+        h_rows[base * ne..].to_vec()
+    })
+}
+
+/// One cycle: draft, verify, accept, catch the head up and commit, then re-prime the window where
+/// it has grown too long. `Break`: the run is over.
+fn run_cycle(
+    cx: &SpecCx<'_>,
+    head_sess: &mut MtpHeadSession,
+    run: &mut SpecRun,
+    n_max_round: usize,
+    on_piece: &mut impl FnMut(&str),
+) -> Result<ControlFlow<()>> {
+    let SpecCx {
+        req,
+        ne,
+        mtp_ckpt,
+        mtp_reprime,
+        time_mtp,
+        ..
+    } = *cx;
+    run.cycle += 1;
+
+    let t_draft = std::time::Instant::now();
+    let drafted = draft_cycle(
+        cx,
+        head_sess,
+        run.id_last,
+        &run.pending_h,
+        run.n_past,
+        n_max_round,
+        &mut run.rng,
+    )?;
+    let (cand, _) = &drafted;
+    let draft_secs = t_draft.elapsed().as_secs_f64();
+    run.timing.draft_secs += draft_secs;
+    if crate::sampling::abort_requested(req) {
+        return Ok(ControlFlow::Break(()));
+    }
+
+    let mut feed = run.committed.clone();
+    feed.extend_from_slice(cand);
+    let t_verify = std::time::Instant::now();
+    // vids: greedy flavor's per-row argmax ids. vlogits: stochastic flavor's full [m*vocab]
+    // logits (`accept_cycle` builds each row's truncated target distribution from them).
+    let (vids, vlogits, h_rows) = verify_feed(cx, &feed, &mut run.trunk_state)?;
+    let verify_secs = t_verify.elapsed().as_secs_f64();
+    run.timing.verify_secs += verify_secs;
+    if crate::sampling::abort_requested(req) {
+        return Ok(ControlFlow::Break(()));
+    }
+    let m = h_rows.len() / ne;
+
+    // Consume the leading row ONCE (`Leading` bundles `h` + prediction in lock-step).
+    // The accept rule below reads the prediction; the catch-up reads `h` — split the taken
+    // value so each gets its half and the state auto-clears for cycle 2+ (`None` until reprime).
+    let (leading_h, leading_pred) = match run.leading.take() {
+        Some(Leading { h, pred }) => (Some(h), Some(pred)),
+        None => (None, None),
+    };
+    let (accepted, next_tok) =
+        accept_cycle(cx, &drafted, leading_pred, &vids, &vlogits, m, &mut run.rng)?;
+    run.timing.total_drafted += cand.len();
+    run.timing.total_accepted += accepted;
+
+    let restored = mtp_ckpt
+        && settle_trunk(
+            cx,
+            &mut run.trunk_state,
+            accepted == cand.len(),
+            feed.len(),
+            &mut run.boundary,
+        )?;
+
+    let catchup_h_all = catchup_rows(leading_h, &h_rows, cand.len(), ne)?;
+    let mut catchup_tokens: Vec<u32> = cand[..accepted].to_vec();
+    catchup_tokens.push(next_tok);
+    let catchup_h = &catchup_h_all[..(accepted + 1) * ne];
+
+    let t_catchup = std::time::Instant::now();
+    // Catch up at `n_past`, NOT `n_past + 1`. The draft appended its rows at absolute
+    // positions `n_past + s` (`draft`/`forward_draft`, matching `speculative.cpp`'s
+    // `dp.n_past + i`), so the committed tokens `[cand[..accepted] | next_tok]` occupy positions
+    // `n_past .. n_past + accepted` and MUST overwrite the head's KV at exactly those rows —
+    // `start_pos = n_past`. `catchup_h[0]` (= the leading row's h, target hidden at position
+    // `n_past-1`) pairs with token position `n_past` under the head's `(t_pos, h_{pos-1})`
+    // convention (see prime's `catch_up(..., 0)` with `shifted_h[i] = h_{i-1}`). The old `+1`
+    // stored every (token, h) pair one row too high (wrong RoPE position + a stale h) and left
+    // the draft's own stale row at `n_past` un-rewritten, corrupting the KV the NEXT cycle's
+    // attention reads (an acceptance-rate bug; token-identity is VERIFY-guarded either way).
+    catch_up(head_sess, &catchup_tokens, catchup_h, run.n_past)?;
+    let catchup_secs = t_catchup.elapsed().as_secs_f64();
+    // `pending_h` here is `h_{n_past+accepted-1}` — the target hidden that PREDICTED
+    // `next_tok`, i.e. one step behind `next_tok`'s OWN hidden `h_{n_past+accepted}` that the
+    // convention wants for the next draft's row-0 (position `n_past_new-1`). `next_tok` is
+    // deferred through the trunk (it "never went through the trunk this cycle"), so its own
+    // hidden is NOT computed here — the row at position `n_past+accepted` was fed the REJECTED
+    // draft token, not `next_tok`. This one-step-stale handoff is the best available on the
+    // common path; `reprime`, which DOES re-decode `next_tok`, corrects it.
+    run.pending_h = catchup_h[accepted * ne..].to_vec();
+    run.timing.catchup_secs += catchup_secs;
+    if crate::sampling::abort_requested(req) {
+        return Ok(ControlFlow::Break(()));
+    }
+
+    let (build_secs, exec_secs) = head_sess.take_timing();
+    if time_mtp {
+        tracing::info!(
+            "[mtp cycle {}] drafted={} accepted={accepted} \
+             draft={:.1}ms verify={:.1}ms catchup={:.1}ms build={:.1}ms exec={:.1}ms",
+            run.cycle,
+            cand.len(),
+            draft_secs * 1e3,
+            verify_secs * 1e3,
+            catchup_secs * 1e3,
+            build_secs * 1e3,
+            exec_secs * 1e3,
+        );
+    }
+
+    let stop = commit_cycle(
+        cx,
+        &mut run.streamed,
+        &mut run.out,
+        &mut run.committed,
+        &cand[..accepted],
+        next_tok,
+        on_piece,
+    );
+    if stop {
+        return Ok(ControlFlow::Break(()));
+    }
+
+    run.id_last = next_tok;
+    run.n_past = run.committed.len();
+
+    // Partial-accept boundary re-prime (`mtp_reprime`'s doc in [`generate_mtp_spec_core`]): when
+    // the rollback window has grown enough that the NEXT verify would leave the small-m
+    // fast-tile regime, prefill the committed suffix now (prefix-diff from the just-restored
+    // snapshot — the SAME rows the next verify would otherwise re-run inside its own pass),
+    // snapshot the clean state, and hand the last row to the next cycle as its leading row
+    // exactly like the prompt prime does for cycle 1. Timed into the catchup bucket: it's
+    // committed-boundary maintenance, not verify work. Uses [`run_prime_last`], NOT
+    // [`run_verify`]/[`run_verify_full`]: only the LAST row's id/logits/h is ever read (it
+    // becomes the next cycle's [`Leading`] + `run.pending_h`), so a full VERIFY's per-row
+    // lm_head here would compute up to `MTP_REPRIME_MAX_M`-1 rows of vocab-wide GEMM that are
+    // immediately thrown away — see `run_prime_last`'s doc.
+    if restored
+        && mtp_reprime
+        && (run.committed.len() - run.boundary) + DEFAULT_N_MAX > MTP_REPRIME_MAX_M
+    {
+        reprime(cx, run)?;
+    }
+    Ok(ControlFlow::Continue(()))
 }
 
 /// The backend-generic MTP draft-verify-catchup loop — the shared body of the `_vulkan`/`_metal`
@@ -514,7 +729,6 @@ pub(super) fn generate_mtp_spec_core(
     let cfg = model.config();
     let ec = model.engine_cfg();
     let ne = cfg.n_embd;
-    let n_max = DEFAULT_N_MAX;
     let time_mtp = ec.prof.stages;
     // qwen35 DeltaNet spec-decode rollback (default ON; A/B escape via INFR_MTP_CKPT=0): snapshot
     // the trunk's DeltaNet recurrent state at each clean committed boundary so a partial-accept
@@ -528,11 +742,11 @@ pub(super) fn generate_mtp_spec_core(
     let mtp_ckpt = ec.spec.mtp_ckpt;
     // Bounded rollback window (INFR_MTP_REPRIME=0 A/B escape): the snapshot above only advances
     // on FULL-accept cycles, so at low accept rates (alpha≈0.5 on repetitive/dummy prompts —
-    // full-accept probability ≈ alpha^n_max ≈ 2%) the boundary stalls and each cycle's verify
-    // re-prefills a suffix that GROWS by (accepted+1) per cycle: measured verify m climbing 7→36
-    // on the 9B at alpha=0.51, which pushes every projection GEMM off the small-m fast kernels
-    // (mrow/BM16 gate at m<=8/m<=16) onto larger tiles at 2-4x the per-row cost. The fix
-    // (`reprime_pending` below): when the NEXT verify's row count would leave the fast-tile
+    // full-accept probability ≈ alpha^DEFAULT_N_MAX ≈ 2%) the boundary stalls and each cycle's
+    // verify re-prefills a suffix that GROWS by (accepted+1) per cycle: measured verify m
+    // climbing 7→36 on the 9B at alpha=0.51, which pushes every projection GEMM off the small-m
+    // fast kernels (mrow/BM16 gate at m<=8/m<=16) onto larger tiles at 2-4x the per-row cost. The
+    // fix (`reprime`, from `run_cycle`): when the NEXT verify's row count would leave the fast-tile
     // regime, re-prefill the committed suffix as its own pass right after this cycle commits —
     // the identical rows the next verify would have re-run anyway — snapshot the now-clean
     // boundary, and carry the pass's last row as the next cycle's leading row (the existing
@@ -540,15 +754,14 @@ pub(super) fn generate_mtp_spec_core(
     // so splitting one m=13 verify into a m=7 reprime + m=6 verify streams the whole trunk (and
     // the vocab head) TWICE — measured a 4.6% mtp128 LOSS on the 4B when reprimed on every
     // partial cycle vs +22% on the 9B whose window actually blew out. Repriming only when
-    // window + n_max + 1 > MTP_REPRIME_MAX_M keeps typical cycles single-stream and caps the
+    // window + DEFAULT_N_MAX > MTP_REPRIME_MAX_M keeps typical cycles single-stream and caps the
     // verify at the BM16 tile's m<=16 gate (`DENSE_SMALL_TILE_MAX_M16`).
     let mtp_reprime = mtp_ckpt && ec.spec.mtp_reprime;
-    const MTP_REPRIME_MAX_M: usize = 16;
     let ignore_eos = ec.sampling.ignore_eos;
     // Sampling config (see this fn's doc): temp<=0 keeps the original bit-identical greedy path;
     // temp>0 (the CLI's chat default, INFR_TEMP=0.6) takes the stochastic accept rule.
     let sampler = crate::sampling::Sampler::from_cfg(&ec.sampling);
-    let mut rng = crate::sampling::seed_rng(&ec.sampling);
+    let rng = crate::sampling::seed_rng(&ec.sampling);
     let stochastic = sampler.temp > 0.0;
 
     let prompt_tokens = model.encode(prompt)?;
@@ -572,17 +785,15 @@ pub(super) fn generate_mtp_spec_core(
         stochastic,
         ne,
         ignore_eos,
+        mtp_ckpt,
+        mtp_reprime,
+        time_mtp,
     };
     let mut trunk_state: Option<crate::seam::SeamKv> = None;
 
     // ── prime: one VERIFY over the whole prompt, then catch the head up over it ──────────────
-    let (prime_verify_secs, primed) =
-        prime(&cx, head_sess, &prompt_tokens, &mut trunk_state, mtp_ckpt)?;
-    let Some(Primed {
-        mut pending_h,
-        leading,
-    }) = primed
-    else {
+    let (prime_verify_secs, primed) = prime(&cx, head_sess, &prompt_tokens, &mut trunk_state)?;
+    let Some(Primed { pending_h, leading }) = primed else {
         return Ok((
             crate::GenStats {
                 n_prompt: p,
@@ -592,188 +803,42 @@ pub(super) fn generate_mtp_spec_core(
             MtpTiming::default(),
         ));
     };
-    let mut leading: Option<Leading> = Some(leading);
-    // Committed-token length of the last snapshot — the rollback window `committed.len() -
-    // boundary` is what the next verify re-prefills after a partial accept (`mtp_reprime`'s doc).
-    let mut boundary = p;
-
-    let mut committed = prompt_tokens.clone();
-    let mut id_last = prompt_tokens[p - 1];
-    let mut n_past = p;
-
-    let mut streamed = Streamed::default();
-    let mut out: Vec<u32> = Vec::new();
-    let mut cycle = 0usize;
-    let mut total_drafted = 0usize;
-    let mut total_accepted = 0usize;
-    // Phase 4 (issue #33): the SAME per-cycle sections `INFR_PROF_STAGES`'s `eprintln!` below already
-    // times, summed across the whole run — this is what `MtpTiming`'s return threads out.
-    let mut sum_draft_secs = 0.0f64;
-    let mut sum_verify_secs = 0.0f64;
-    let mut sum_catchup_secs = 0.0f64;
+    let mut run = SpecRun {
+        trunk_state,
+        boundary: p,
+        leading: Some(leading),
+        committed: prompt_tokens.clone(),
+        id_last: prompt_tokens[p - 1],
+        pending_h,
+        n_past: p,
+        rng,
+        streamed: Streamed::default(),
+        out: Vec::new(),
+        cycle: 0,
+        timing: MtpTiming::default(),
+    };
     let t_decode = std::time::Instant::now();
 
-    'cycles: while out.len() < max_new {
+    while run.out.len() < max_new {
         if crate::sampling::abort_requested(req) {
             break;
         }
-        let n_max_round = n_max.min(max_new - out.len());
+        let n_max_round = DEFAULT_N_MAX.min(max_new - run.out.len());
         if n_max_round == 0 {
             break;
         }
-        cycle += 1;
-
-        let t_draft = std::time::Instant::now();
-        let drafted = draft_cycle(
-            &cx,
-            head_sess,
-            id_last,
-            &pending_h,
-            n_past,
-            n_max_round,
-            &mut rng,
-        )?;
-        let (cand, _) = &drafted;
-        let draft_secs = t_draft.elapsed().as_secs_f64();
-        sum_draft_secs += draft_secs;
-        if crate::sampling::abort_requested(req) {
+        if run_cycle(&cx, head_sess, &mut run, n_max_round, &mut on_piece)?.is_break() {
             break;
-        }
-
-        let mut feed = committed.clone();
-        feed.extend_from_slice(cand);
-        let t_verify = std::time::Instant::now();
-        // vids: greedy flavor's per-row argmax ids. vlogits: stochastic flavor's full [m*vocab]
-        // logits (`accept_cycle` builds each row's truncated target distribution from them).
-        let (vids, vlogits, h_rows) = verify_feed(&cx, &feed, &mut trunk_state)?;
-        let verify_secs = t_verify.elapsed().as_secs_f64();
-        sum_verify_secs += verify_secs;
-        if crate::sampling::abort_requested(req) {
-            break;
-        }
-        let m = h_rows.len() / ne;
-
-        // Consume the leading row ONCE (AUDIT #5: `Leading` bundles `h` + prediction in lock-step).
-        // The accept rule below reads the prediction; the catch-up block reads `h` — split the taken
-        // value so each gets its half and the state auto-clears for cycle 2+ (`None` until reprime).
-        let (leading_h, leading_pred) = match leading.take() {
-            Some(Leading { h, pred }) => (Some(h), Some(pred)),
-            None => (None, None),
-        };
-        let (accepted, next_tok) =
-            accept_cycle(&cx, &drafted, leading_pred, &vids, &vlogits, m, &mut rng)?;
-        total_drafted += cand.len();
-        total_accepted += accepted;
-
-        let restored = mtp_ckpt
-            && settle_trunk(
-                &cx,
-                &mut trunk_state,
-                accepted == cand.len(),
-                feed.len(),
-                &mut boundary,
-            )?;
-
-        // The (accepted+1) rows of `h` to catch the head's KV up to — row 0 is the virtual/real
-        // leading row, rows 1.. are this cycle's own verify output (see this fn's doc).
-        let catchup_h_all: Vec<f32> = if let Some(lh) = leading_h {
-            let mut v = lh;
-            v.extend_from_slice(&h_rows);
-            v
-        } else {
-            let base = nonleading_base(m, cand.len())?;
-            h_rows[base * ne..].to_vec()
-        };
-        let mut catchup_tokens: Vec<u32> = cand[..accepted].to_vec();
-        catchup_tokens.push(next_tok);
-        let catchup_h = &catchup_h_all[..(accepted + 1) * ne];
-
-        let t_catchup = std::time::Instant::now();
-        // AUDIT #1: catch up at `n_past`, NOT `n_past + 1`. The draft appended its rows at absolute
-        // positions `n_past + s` (`draft`/`forward_draft`, matching `speculative.cpp`'s
-        // `dp.n_past + i`), so the committed tokens `[cand[..accepted] | next_tok]` occupy positions
-        // `n_past .. n_past + accepted` and MUST overwrite the head's KV at exactly those rows —
-        // `start_pos = n_past`. `catchup_h[0]` (= the leading row's h, target hidden at position
-        // `n_past-1`) pairs with token position `n_past` under the head's `(t_pos, h_{pos-1})`
-        // convention (see prime's `catch_up(..., 0)` with `shifted_h[i] = h_{i-1}`). The old `+1`
-        // stored every (token, h) pair one row too high (wrong RoPE position + a stale h) and left
-        // the draft's own stale row at `n_past` un-rewritten, corrupting the KV the NEXT cycle's
-        // attention reads (an acceptance-rate bug; token-identity is VERIFY-guarded either way).
-        catch_up(head_sess, &catchup_tokens, catchup_h, n_past)?;
-        let catchup_secs = t_catchup.elapsed().as_secs_f64();
-        // AUDIT #3: `pending_h` here is `h_{n_past+accepted-1}` — the target hidden that PREDICTED
-        // `next_tok`, i.e. one step behind `next_tok`'s OWN hidden `h_{n_past+accepted}` that the
-        // convention wants for the next draft's row-0 (position `n_past_new-1`). `next_tok` is
-        // deferred through the trunk (it "never went through the trunk this cycle"), so its own
-        // hidden is NOT computed here — the row at position `n_past+accepted` was fed the REJECTED
-        // draft token, not `next_tok`. This one-step-stale handoff is the best available on the
-        // common path; the reprime branch below, which DOES re-decode `next_tok`, corrects it.
-        pending_h = catchup_h[accepted * ne..].to_vec();
-        sum_catchup_secs += catchup_secs;
-        if crate::sampling::abort_requested(req) {
-            break 'cycles;
-        }
-
-        let (build_secs, exec_secs) = head_sess.take_timing();
-        if time_mtp {
-            tracing::info!(
-                "[mtp cycle {cycle}] drafted={} accepted={accepted} \
-                 draft={:.1}ms verify={:.1}ms catchup={:.1}ms build={:.1}ms exec={:.1}ms",
-                cand.len(),
-                draft_secs * 1e3,
-                verify_secs * 1e3,
-                catchup_secs * 1e3,
-                build_secs * 1e3,
-                exec_secs * 1e3,
-            );
-        }
-
-        let stop = commit_cycle(
-            &cx,
-            &mut streamed,
-            &mut out,
-            &mut committed,
-            &cand[..accepted],
-            next_tok,
-            &mut on_piece,
-        );
-        if stop {
-            break 'cycles;
-        }
-
-        id_last = next_tok;
-        n_past = committed.len();
-
-        // Partial-accept boundary re-prime (`mtp_reprime`'s doc): when the rollback window has
-        // grown enough that the NEXT verify would leave the small-m fast-tile regime, prefill the
-        // committed suffix now (prefix-diff from the just-restored snapshot — the SAME rows the
-        // next verify would otherwise re-run inside its own pass), snapshot the clean state, and
-        // hand the last row to the next cycle as its leading row exactly like the prompt prime
-        // does for cycle 1. Timed into the catchup bucket: it's committed-boundary maintenance,
-        // not verify work. Uses [`run_prime_last`], NOT [`run_verify`]/[`run_verify_full`]: only
-        // the LAST row's id/logits/h is ever read below (it becomes the next cycle's [`Leading`] +
-        // `pending_h` — AUDIT #3), so a full VERIFY's per-row lm_head here would compute up to
-        // `MTP_REPRIME_MAX_M`-1 rows
-        // of vocab-wide GEMM that are immediately thrown away — see `run_prime_last`'s doc.
-        if restored && mtp_reprime && (committed.len() - boundary) + n_max > MTP_REPRIME_MAX_M {
-            let t_reprime = std::time::Instant::now();
-            let (rh, pred) = reprime(&cx, &committed, &mut trunk_state)?;
-            // AUDIT #3: the reprime pass re-decoded `next_tok` (committed's last row), so `rh` is
-            // `next_tok`'s OWN hidden `h_{n_past_new-1}` — exactly the row-0 `h` the next draft wants
-            // (position `n_past_new`, convention `(t_pos, h_{pos-1})`). Refresh `pending_h` with it,
-            // replacing the one-step-stale predicting-hidden the common-path handoff left above. (On
-            // the non-reprime path `next_tok`'s own hidden isn't computed until the next verify, so
-            // the stale handoff stands there — see the `pending_h` comment after `catch_up`.)
-            pending_h = rh.clone();
-            leading = Some(Leading { h: rh, pred });
-            if let Some(st) = trunk_state.as_mut() {
-                st.mtp_snapshot_delta(be, cfg)?;
-            }
-            boundary = committed.len();
-            sum_catchup_secs += t_reprime.elapsed().as_secs_f64();
         }
     }
 
+    let SpecRun {
+        mut streamed,
+        out,
+        cycle,
+        timing,
+        ..
+    } = run;
     crate::finish_stream(
         model.tokenizer(),
         &streamed.acc,
@@ -782,17 +847,12 @@ pub(super) fn generate_mtp_spec_core(
         &mut on_piece,
     );
 
-    let timing = MtpTiming {
-        draft_secs: sum_draft_secs,
-        verify_secs: sum_verify_secs,
-        catchup_secs: sum_catchup_secs,
-        total_drafted,
-        total_accepted,
-    };
     if time_mtp {
         let (dp, vp, cp) = timing.phase_shares();
         tracing::info!(
-            "[mtp summary] {cycle} cycles, {total_accepted}/{total_drafted} accepted (alpha={:.3}), {} tokens generated, phase share: draft {dp:.0}% verify {vp:.0}% catchup {cp:.0}%",
+            "[mtp summary] {cycle} cycles, {}/{} accepted (alpha={:.3}), {} tokens generated, phase share: draft {dp:.0}% verify {vp:.0}% catchup {cp:.0}%",
+            timing.total_accepted,
+            timing.total_drafted,
             timing.alpha(),
             out.len()
         );

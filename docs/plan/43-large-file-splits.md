@@ -106,8 +106,6 @@ Then:
 
 Not scheduled.
 
-- `generate_mtp_spec_core` (`mtp/spec.rs`) is still one long function; cutting
-  it is a refactor.
 - `generate_dense_backend_bound` (`infr-llama/src/seam/runner.rs`) and `drive`
   (`seam/runner/decode.rs`) are still long functions. What is left in them is
   settling what the call runs with, and ordered set-up and teardown; no seam is

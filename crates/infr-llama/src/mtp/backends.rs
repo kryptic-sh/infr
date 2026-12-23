@@ -78,8 +78,8 @@ use super::{
 /// and the `build`/`exec` split `MtpHeadSession` accumulates internally — `MtpHeadSession::forward`'s doc
 /// flags the head graph as rebuilding + recompiling from scratch every `forward` call, since
 /// `Op::Attention::kv_len`/`Op::WriteKv::pos` are baked into the graph rather than bound inputs;
-/// this is the number that quantifies that cost) plus a final aggregate-`alpha` summary. Phase 4
-/// (issue #33, perf-bottleneck visibility) plumbs the SAME per-cycle sums out programmatically as
+/// this is the number that quantifies that cost) plus a final aggregate-`alpha` summary. The SAME
+/// per-cycle sums also come out programmatically (issue #33, perf-bottleneck visibility) as
 /// [`MtpTiming`] — see [`generate_mtp_spec_vulkan_timed`] — rather than adding a second stderr
 /// scraper: this function is now a thin wrapper that drops the timing half of that return, so
 /// `run`/`serve` (which only want [`crate::GenStats`]) and `bench`/`compare` (which want both)
@@ -103,7 +103,7 @@ pub fn generate_mtp_spec_vulkan(
 }
 
 /// [`generate_mtp_spec_vulkan`] plus the [`MtpTiming`] breakdown `INFR_PROF_STAGES=1`'s per-cycle
-/// `eprintln!`s already compute — this is that same accounting, returned instead of only printed,
+/// `tracing` lines already compute — this is that same accounting, returned instead of only printed,
 /// so `infr bench`'s `mtp` segment and `infr compare`'s MTP DECODE section can report the
 /// draft/verify/catchup phase split and alpha without scraping stderr.
 ///

@@ -11,17 +11,17 @@ use anyhow::Result;
 ///
 /// This is the default `infr run`/`infr serve` path for EVERY arch including qwen35 (Phase 3
 /// cutover — see the matching comment at both CLI call sites), so it's also where MTP mode
-/// (issue #33, `docs/models/mtp.md`) lives: `mtp_head` is `Some` once resolved+loaded, built lazily on
-/// the first [`generate`](ChatModel::generate) call when `wants_mtp` (`Self::wants_mtp`) is true
-/// (opt-in `INFR_MTP=1`, and only for a qwen35 GGUF that actually ships an MTP head —
-/// `Config::n_layer_nextn`'s doc). `INFR_MTP` unset/`0`, or a GGUF without an MTP head:
-/// `wants_mtp` is always false, `mtp_head` stays `None` forever, and `generate` takes the EXACT
-/// same `session` path it always has — zero risk to non-MTP models/GGUFs.
+/// (issue #33, `docs/models/mtp.md`) lives: the `mtp` gate (`crate::mtp::MtpGate`) loads the head
+/// lazily on the first [`generate`](ChatModel::generate) call when MTP is on (opt-in `INFR_MTP=1`,
+/// and only for a qwen35 GGUF that actually ships an MTP head — `Config::n_layer_nextn`'s doc).
+/// `INFR_MTP` unset/`0`, or a GGUF without an MTP head: the gate always says no, and `generate`
+/// takes the EXACT same `session` path it always has — zero risk to non-MTP models/GGUFs.
+/// Vulkan needs no backend gate here (`DenseSeamChat` IS always Vulkan); the CPU and Metal sessions
+/// ask their own gates, see `docs/models/mtp.md`.
 pub struct DenseSeamChat {
     model: SeamModel,
     session: Option<crate::seam::model::DenseVulkanSession>,
-    mtp_head: Option<crate::mtp::MtpHeadWeights>,
-    mtp_checked: bool,
+    mtp: crate::mtp::MtpGate,
     /// The ONE Vulkan backend MTP mode's trunk+head share across every `generate()` call
     /// (`ensure_mtp_backend`). MTP's driver rebuilds a fresh trunk+head SESSION every call by
     /// design (`crate::mtp`'s "no cross-turn KV reuse" doc) — but that's an ordinary allocation,
@@ -42,8 +42,7 @@ impl DenseSeamChat {
         Self {
             model,
             session: None,
-            mtp_head: None,
-            mtp_checked: false,
+            mtp: Default::default(),
             mtp_vk: None,
             dev: None,
         }
@@ -56,35 +55,10 @@ impl DenseSeamChat {
         Self {
             model,
             session: None,
-            mtp_head: None,
-            mtp_checked: false,
+            mtp: Default::default(),
             mtp_vk: None,
             dev: Some(idx),
         }
-    }
-
-    /// MTP mode is opt-in (`INFR_MTP=1`) and, in this session, runs on Vulkan (`DenseSeamChat` IS always
-    /// Vulkan, so no backend gate is needed here beyond the GGUF check; the CPU and Metal sessions
-    /// have their own gates, see `docs/models/mtp.md`). Memoized after the first call (`mtp_checked`) so a
-    /// non-MTP GGUF doesn't re-parse its `Config` every turn.
-    fn wants_mtp(&mut self) -> Result<bool> {
-        if self.mtp_head.is_some() {
-            return Ok(true);
-        }
-        if self.mtp_checked {
-            return Ok(false);
-        }
-        self.mtp_checked = true;
-        // Shared gate (`crate::mtp::should_use_mtp`) so Vulkan and Metal can't drift: `INFR_MTP=1`,
-        // MTP not parked, and a head-bearing GGUF. It emits the "parked" warning itself.
-        if !crate::mtp::should_use_mtp(self.model.config(), self.model.engine_cfg()) {
-            return Ok(false);
-        }
-        self.mtp_head = Some(crate::mtp::load_mtp_head(
-            self.model.gguf(),
-            self.model.config(),
-        )?);
-        Ok(true)
     }
 
     /// Lazily open the persistent Vulkan session. Explicit `INFR_CTX` = user override (shared
@@ -154,9 +128,9 @@ impl ChatModel for DenseSeamChat {
         on_piece: &mut dyn FnMut(&str),
     ) -> Result<GenStats> {
         let mtp_ok = !crate::sampling::adjusts_logits(req);
-        if mtp_ok && self.wants_mtp()? {
+        if mtp_ok && self.mtp.wants(&self.model)? {
             self.ensure_mtp_backend()?;
-            let head = self.mtp_head.as_ref().expect("wants_mtp loaded it");
+            let head = self.mtp.head().expect("the gate loaded it");
             let vk = self.mtp_vk.as_ref().expect("ensure_mtp_backend set it");
             return crate::mtp::generate_mtp_spec_vulkan_timed_on(
                 vk,

@@ -12,22 +12,6 @@ pub(super) const fn int8_lanes(lanes: usize, term: Term) -> Int8Order {
     }
 }
 
-/// The reason of a row whose case a later sub-slice of plan 23 S5 adds, with an optional note on
-/// what is unsettled about the row.
-macro_rules! pending {
-    ($slice:literal) => {
-        Some(concat!("no per-kernel case yet (plan 23 ", $slice, ")"))
-    };
-    ($slice:literal, $note:literal) => {
-        Some(concat!(
-            "no per-kernel case yet (plan 23 ",
-            $slice,
-            "); ",
-            $note
-        ))
-    };
-}
-
 /// An f16-operand kernel over a weight of another format, decoded and staged to f16.
 const F16_STAGED: &[Precision] = &[Precision::Linear {
     act: Act::F16,
@@ -459,7 +443,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: pending!("S5d", "no S5d case reaches it"),
+        reason: Some("no per-kernel case yet: none reaches it (B-S5D-LEFT)"),
     },
     Row {
         stems: &[
@@ -472,7 +456,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: pending!("S5d", "no recorder dispatch declares these two; the descriptor is read from the shader"),
+        reason: Some("no per-kernel case yet: no recorder dispatch declares these two; the descriptor is read from the shader (B-S5D-LEFT)"),
     },
     Row {
         stems: &[
@@ -510,7 +494,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: pending!("S5d"),
+        reason: Some("no per-kernel case yet (B-S5D-LEFT)"),
     },
     Row {
         stems: &[
@@ -522,7 +506,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: pending!("S5d"),
+        reason: Some("no per-kernel case yet (B-S5D-LEFT)"),
     },
     Row {
         stems: &[Stem::Prefix("native_gemm_warp_f16_sk")],
@@ -568,7 +552,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: pending!("S5d"),
+        reason: Some("no per-kernel case yet (B-S5D-LEFT)"),
     },
     Row {
         stems: &[
@@ -617,7 +601,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: pending!("S5d", "dispatched by Backend::matmul_f32, outside the recorder, so no dispatch tag declares it; the descriptor is read from the shader"),
+        reason: Some("no per-kernel case yet: dispatched by Backend::matmul_f32, outside the recorder, so no dispatch tag declares it; the descriptor is read from the shader (B-S5D-LEFT)"),
     },
     // Named under `kq_fma_gemm` (each row carries one case id); `float_gemm_coopmat`
     // (`native_gemm_warp_f16_sk`) and `exl3_mmv` also dispatch `splitk_reduce`.
@@ -644,7 +628,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: pending!("S5d"),
+        reason: Some("no per-kernel case yet (B-S5D-LEFT)"),
     },
     Row {
         stems: &[
@@ -657,7 +641,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: pending!("S5d", "the unit is read from the shader source (a bf16vec dot), not from a scan"),
+        reason: Some("no per-kernel case yet: the unit is read from the shader source (a bf16vec dot), not from a scan (B-S5D-LEFT)"),
     },
     Row {
         stems: &[
@@ -685,7 +669,7 @@ pub static TABLE: &[Row] = &[
         router: true,
         orders: &[],
         case: None,
-        reason: pending!("S5d", "the non-vec4 f32 GEMV builds (unaligned or non-multiple-of-4 in_f, or INFR_F32_V4=0), no S5d case reaches them"),
+        reason: Some("no per-kernel case yet: none reaches the non-vec4 f32 GEMV builds (unaligned or non-multiple-of-4 in_f, or INFR_F32_V4=0) (B-S5D-LEFT)"),
     },
     Row {
         stems: &[
@@ -813,7 +797,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: pending!("S5d", "the dequantizing GEMVs over quantized weights, and the float GEMV variants no S5d case reaches (a tuning knob or a device capability selects them), have no case"),
+        reason: Some("no per-kernel case yet: the dequantizing GEMVs over quantized weights, and the float GEMV variants that only a tuning knob or a device capability selects (B-S5D-LEFT)"),
     },
     Row {
         stems: &[
@@ -838,7 +822,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: pending!("S5d"),
+        reason: Some("no per-kernel case yet (B-S5D-LEFT)"),
     },
     Row {
         stems: &[

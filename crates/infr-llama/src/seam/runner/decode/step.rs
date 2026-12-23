@@ -1,0 +1,378 @@
+//! One decode step: the token at `pos` is fed, and sampled from at the frontier.
+use super::super::build::{build_graph, BuildArgs};
+use super::super::{
+    bind_layer_io, empty_step_outcome, seed_step_uniform, upload_step_i32, GatedPlan, SessionBufs,
+};
+use super::replay::{bind_step_input, Replay};
+use super::{DecodeCx, DecodeState};
+use crate::seam::e2b_ipl_rows;
+use crate::seam::routing::RouteTap;
+use anyhow::{anyhow, Result as AResult};
+use infr_core::backend::{Bindings, Buffer, BufferUsage};
+
+/// What an executed step leaves to be read.
+pub(super) struct Ran {
+    step_t0: std::time::Instant,
+    is_decode: bool,
+    at_frontier: bool,
+    h_tap_buf: Option<Box<dyn Buffer>>,
+    step_copied_logits: bool,
+}
+
+/// Upload the step's inputs and execute it, on the record-once plan or a graph built for `pos`.
+pub(super) fn run_step(
+    cx: &DecodeCx<'_, '_>,
+    st: &mut DecodeState<'_>,
+    ro: &GatedPlan<'_, Replay<'_>>,
+    mut route: Option<&mut RouteTap<'_>>,
+    pos: usize,
+) -> AResult<Ran> {
+    let DecodeCx {
+        be,
+        c,
+        g,
+        token_embd,
+        ple,
+        prompt,
+        build,
+        bufs,
+        dec_ids_buf,
+        u_buf,
+        id_out,
+        dec_route,
+        gpu_embed,
+        gpu_argmax,
+        gpu_sample,
+        hash_ids,
+        ne,
+        embed_scale,
+        #[cfg(feature = "mutations")]
+        decode_start,
+        ro_copy_logits_to_host,
+        prof_dec,
+        ..
+    } = *cx;
+    let SessionBufs {
+        hidden_buf,
+        pos_buf,
+        ipl_buf,
+        host_logits,
+        ..
+    } = bufs;
+    let step_t0 = std::time::Instant::now();
+    // The loop's first step is the first execution of the record-once plan in this call.
+    #[cfg(feature = "mutations")]
+    let tok =
+        crate::mutation::fed_token(c, &st.cur, pos, ro.is_some() && pos > decode_start) as usize;
+    #[cfg(not(feature = "mutations"))]
+    let tok = st.cur[pos] as usize;
+    // The 4-byte token id, uploaded whenever the graph declared the ids Input: for the embed
+    // gather (`gpu_embed`), and for a deepseek4 hash-routed layer's `ffn_gate_tid2eid`
+    // selection gather (`hash_ids`), which needs it independently of how the embedding was
+    // produced. Not a round trip — this is the id the host already fed this step.
+    if gpu_embed || hash_ids {
+        be.upload(dec_ids_buf, bytemuck::cast_slice(&[tok as i32]))
+            .map_err(|e| anyhow!("{e}"))?;
+    }
+    if !gpu_embed {
+        // Host embed (gemma scales by √n_embd; qwen3/llama identity). At the identity scale the
+        // table slice is already the row to upload — hand it straight to the backend rather
+        // than allocating a throwaway `Vec<f32>` per token to copy it.
+        let row = &token_embd.get()?[tok * ne..tok * ne + ne];
+        if embed_scale == 1.0 {
+            be.upload(hidden_buf, bytemuck::cast_slice(row))
+                .map_err(|e| anyhow!("{e}"))?;
+        } else {
+            let emb: Vec<f32> = row.iter().map(|&x| x * embed_scale).collect();
+            be.upload(hidden_buf, bytemuck::cast_slice(&emb))
+                .map_err(|e| anyhow!("{e}"))?;
+        }
+    }
+    be.upload(pos_buf, bytemuck::cast_slice(&[pos as i32]))
+        .map_err(|e| anyhow!("{e}"))?;
+
+    // gemma4 E2B host ipl path: this token's per-layer TOKEN embedding row (gather+dequant
+    // only). `ipl_buf` is None under `gpu_ple` — the graph gathers on-device.
+    if let (Some(ple), Some(ipl_buf)) = (ple, &ipl_buf) {
+        let ipl = e2b_ipl_rows(g, ple, &[tok as u32])?;
+        be.upload(ipl_buf.as_ref(), bytemuck::cast_slice(&ipl))
+            .map_err(|e| anyhow!("{e}"))?;
+    }
+
+    // Only sample once we're past the prompt (decode position = last prompt token onward).
+    let is_decode = pos + 1 >= prompt.len();
+    // GPU stochastic sampling: draw this step's uniform from the SAME xorshift stream the
+    // host sampler would consume, into both slots a sampler may read (`seed_step_uniform`).
+    // Only frontier rows sample, matching the host path's rng consumption exactly.
+    if gpu_sample && is_decode && pos + 1 == st.cur.len() {
+        seed_step_uniform(
+            &mut st.u_ring_host,
+            pos,
+            crate::sampling::next_uniform(&mut st.rng),
+        );
+        be.upload(u_buf, bytemuck::cast_slice(&st.u_ring_host))
+            .map_err(|e| anyhow!("{e}"))?;
+    }
+    // Sample only at the FRONTIER (this position's token is the newest one fed). A constrained
+    // step can emit several deterministically-forced tokens at once — they're queued onto
+    // `cur` and the following iterations just feed them (no sampling) until the frontier.
+    let at_frontier = pos + 1 == st.cur.len();
+    // MTP h-tap (issue #33): only the frontier row is ever sampled/downloaded as
+    // logits — same row `h_out` (when requested) captures. `replays` already excludes
+    // `h_out.is_some()` (see its doc), so this is always the rebuild (`else`) branch below.
+    let want_h = st.h_out.is_some() && is_decode && at_frontier;
+    let h_tap_buf = if want_h {
+        Some(
+            be.alloc(ne * 4, BufferUsage::Readback)
+                .map_err(|e| anyhow!("{e}"))?,
+        )
+    } else {
+        None
+    };
+    if let (Some(bufs), Some(tap)) = (&dec_route, route.as_deref()) {
+        bufs.upload(be, tap, pos)?;
+    }
+    let t_setup = std::time::Instant::now();
+    let (setup_el, exec_el);
+    *st.written_end = (*st.written_end).max(pos + 1);
+    let step_copied_logits = if let Some((plan, b)) = ro.as_ref() {
+        // Record-once path: reuse the single compiled plan + bindings (no per-token rebuild).
+        setup_el = t_setup.elapsed();
+        let t_exec = std::time::Instant::now();
+        be.execute(plan.as_ref(), b).map_err(|e| anyhow!("{e}"))?;
+        exec_el = t_exec.elapsed();
+        ro_copy_logits_to_host
+    } else {
+        let copy_logits_to_host = host_logits.host_copy_target().is_some()
+            && is_decode
+            && at_frontier
+            && !(gpu_argmax || gpu_sample);
+        let (g, h) = build_graph(
+            build,
+            BuildArgs {
+                batch: 1,
+                start_pos: pos,
+                logits_rows: 1,
+                denoise: false,
+                gpu_sc: None,
+                dyn_sc_scale: false,
+                h_tap: want_h,
+                gpu_argmax,
+                gpu_sample,
+                copy_logits_to_host,
+                use_ids: gpu_embed,
+                mtp_verify: false, // mtp_verify: ordinary per-token decode, not MTP verify
+                span: None,        // span: the whole model in one graph
+            },
+        );
+        let plan = be.compile(&g).map_err(|e| anyhow!("{e}"))?;
+        let step_bufs = upload_step_i32(be, &h)?;
+        let mut b = Bindings::new();
+        bind_step_input(&mut b, &h, gpu_embed, dec_ids_buf, hidden_buf);
+        b.bind(h.positions, pos_buf);
+        if let (Some(pid), Some(ib)) = (h.pl_tok_in, &ipl_buf) {
+            b.bind(pid, ib.as_ref());
+        }
+        if let Some(bufs) = &dec_route {
+            bufs.bind(&mut b, &h.route);
+        }
+        bind_layer_io(&mut b, &h, c.n_layer, &bufs, &step_bufs[..]);
+        b.bind(
+            h.logits.expect("decode build has logits"),
+            host_logits.target(),
+        );
+        if let Some(lh) = h.logits_host {
+            b.bind(
+                lh,
+                host_logits
+                    .host_copy_target()
+                    .expect("logits_host implies staged HostLogits"),
+            );
+        }
+        if let Some(tid) = h.tok_id {
+            b.bind(tid, id_out);
+        }
+        if let Some(uin) = h.u_in {
+            b.bind(uin, u_buf);
+        }
+        if let (Some(ho), Some(hb)) = (h.h_out, &h_tap_buf) {
+            b.bind(ho, hb.as_ref());
+        }
+        setup_el = t_setup.elapsed();
+        let t_exec = std::time::Instant::now();
+        be.execute(plan.as_ref(), &b).map_err(|e| anyhow!("{e}"))?;
+        exec_el = t_exec.elapsed();
+        copy_logits_to_host
+    };
+    // This step wrote `cur[pos]`'s KV row (a prompt token, a fed generated token, or a fed
+    // grammar-forced token — all kept). The final sampled token and any forced tokens queued
+    // past the frontier are pushed AFTER this and never re-enter the loop, so they stay
+    // excluded from `last_written` — the fix for the `max_new==0` frontier and the
+    // constrained-break unfed-forced-token cache-corruption cases.
+    st.last_written = Some(pos);
+    if let (Some(bufs), Some(tap)) = (&dec_route, route.as_deref_mut()) {
+        bufs.download(be, tap, pos)?;
+    }
+    if prof_dec && pos + 1 >= prompt.len() {
+        st.dec_setup += setup_el;
+        st.dec_exec += exec_el;
+    }
+
+    Ok(Ran {
+        step_t0,
+        is_decode,
+        at_frontier,
+        h_tap_buf,
+        step_copied_logits,
+    })
+}
+
+/// Read what the step produced and take the next token from it. `true` ends the decode.
+pub(super) fn take_token<F: FnMut(u32)>(
+    cx: &DecodeCx<'_, '_>,
+    st: &mut DecodeState<'_>,
+    ran: &Ran,
+    on_token: &mut F,
+) -> AResult<bool> {
+    let DecodeCx {
+        be,
+        c,
+        req,
+        max_new,
+        bufs,
+        id_out,
+        gpu_argmax,
+        gpu_sample,
+        ne,
+        ignore_eos,
+        decode_feed,
+        logprobs,
+        sampler,
+        ..
+    } = *cx;
+    let SessionBufs { host_logits, .. } = bufs;
+    if ran.is_decode && ran.at_frontier {
+        // GPU-sampled paths (argmax or stochastic): skip the [vocab] logits download
+        // entirely — the sampled id is read below (4 bytes). The one-time `logits_out` hook
+        // still wants the full row.
+        if !(gpu_argmax || gpu_sample) || st.logits_out.is_some() {
+            if ran.step_copied_logits {
+                host_logits.read_copied(be, &mut st.logits)?;
+            } else {
+                host_logits.read(be, &mut st.logits)?;
+            }
+        }
+        // Phase-1 DiffusionGemma validation hook (see the param doc): this is the FIRST
+        // is_decode row — the causal prefill's last-token logits — captured before sampling
+        // touches `logits` (grammar-constrained steps overwrite it in place below).
+        if let Some(out) = st.logits_out.take() {
+            *out = st.logits.clone();
+        }
+        // MTP h-tap (see `run_step`'s `want_h`): same row, one op earlier than `logits`.
+        if let (Some(out), Some(hb)) = (st.h_out.take(), &ran.h_tap_buf) {
+            let mut hrow = vec![0f32; ne];
+            be.download(hb.as_ref(), bytemuck::cast_slice_mut(&mut hrow))
+                .map_err(|e| anyhow!("{e}"))?;
+            *out = hrow;
+        }
+        if let Some(cst) = st.constraint.as_deref_mut() {
+            // Grammar-forced span (serve's tool_choice "required"/named): the shared
+            // llguidance step, which also applies and records the request's penalties.
+            // Empty step ⇒ the constrained span ended.
+            let crate::grammar::ConstrainedStep {
+                tokens: step,
+                forced,
+                end: done,
+            } = crate::grammar::constrained_step(
+                cst,
+                &mut st.logits,
+                &c.eos_ids,
+                sampler,
+                &mut st.rng,
+                max_new.saturating_sub(st.out.len()),
+                st.penalties.as_mut(),
+            )
+            .map_err(|e| anyhow!("{e}"))?;
+            st.decode_t += ran.step_t0.elapsed();
+            if step.is_empty() {
+                (st.natural_stop, st.grammar_stuck) = empty_step_outcome(done);
+                return Ok(true);
+            }
+            for &t in &step {
+                st.out.push(t);
+                if let (Some(top_n), Some(req)) = (logprobs, req) {
+                    let lp = if forced {
+                        crate::sampling::forced_token_logprob(t, top_n)
+                    } else {
+                        crate::sampling::token_logprob(&st.logits, t, top_n)
+                    };
+                    req.push_logprob(lp);
+                }
+                on_token(t);
+                st.cur.push(t);
+                st.decode_n += 1;
+            }
+            if done == crate::grammar::StepEnd::Complete {
+                st.natural_stop = true;
+                return Ok(true);
+            }
+            if st.out.len() >= max_new || crate::sampling::abort_requested(req) {
+                return Ok(true);
+            }
+        } else {
+            let next = if gpu_argmax || gpu_sample {
+                // Device-side sampling (Op::Argmax / Op::Sample): read back the 4-byte id.
+                let mut idb = [0u8; 4];
+                be.download(id_out, &mut idb).map_err(|e| anyhow!("{e}"))?;
+                u32::from_le_bytes(idb)
+            } else {
+                // Serve-only: logit_bias and repetition penalties patch the row in place (no-op
+                // allocation-wise — `penalties` is `None` on every other path, so this is one
+                // branch per token).
+                if let Some(p) = st.penalties.as_ref() {
+                    p.apply(&mut st.logits);
+                }
+                crate::sampling::sample_logits(&st.logits, sampler, &mut st.rng)
+            };
+            if let Some(p) = st.penalties.as_mut() {
+                p.observe(next);
+            }
+            // A fed decode's length is the feed's, not the model's: its sampled ids are only
+            // read, never fed, so an EOS among them ends nothing.
+            let is_eos = !ignore_eos
+                && decode_feed.is_none()
+                && (c.eos_ids.contains(&next) || next == c.eos);
+            st.out.push(next);
+            st.decode_t += ran.step_t0.elapsed();
+            st.decode_n += 1;
+            if !is_eos {
+                if let (Some(top_n), Some(req)) = (logprobs, req) {
+                    req.push_logprob(crate::sampling::token_logprob(&st.logits, next, top_n));
+                }
+                on_token(next); // stream the token (EOS is not emitted)
+            }
+            // `on_token` -> the server's stop-sequence matcher may have latched an abort (a stop
+            // string completed inside this token's text). One relaxed atomic load per token,
+            // and not even that when `req` is None.
+            if is_eos {
+                st.natural_stop = true;
+                return Ok(true);
+            }
+            if st.out.len() >= max_new || crate::sampling::abort_requested(req) {
+                return Ok(true);
+            }
+            st.cur.push(match decode_feed {
+                // In range: `check_decode_feed` refused a feed shorter than `max_new - 1`,
+                // and this step is not the decode's last.
+                Some(feed) => feed[st.out.len() - 1],
+                None => next,
+            });
+        }
+    } else if ran.is_decode {
+        // feeding a queued forced token — its KV write is the whole point of this step
+        st.decode_t += ran.step_t0.elapsed();
+    } else {
+        st.prompt_t += ran.step_t0.elapsed();
+    }
+    Ok(false)
+}

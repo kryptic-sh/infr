@@ -47,9 +47,10 @@ fn deepseek_v2_lite() -> Option<PathBuf> {
     )
 }
 
-/// Open the model, or `None` when the GGUF is not in the cache (every test here self-skips).
+/// Open the model, or `None` with a printed `skip:` line when the GGUF is not in the cache (every
+/// test here self-skips).
 fn open_model() -> Option<Gguf> {
-    let path = deepseek_v2_lite()?;
+    let path = infr_testkit::required_model(deepseek_v2_lite(), "DeepSeek-V2-Lite-Chat")?;
     Some(Gguf::open(&path).expect("open gguf"))
 }
 
@@ -186,7 +187,6 @@ fn q4k_weight_dequant_matches_host_on_deepseek_v2_lite() {
         return;
     };
     let Some(gguf) = open_model() else {
-        eprintln!("skip: DeepSeek-V2-Lite-Chat not in the HF cache");
         return;
     };
     const NAME: &str = "blk.0.attn_kv_a_mqa.weight";
@@ -238,7 +238,6 @@ fn embed_gather_matches_host_dequant_on_deepseek_v2_lite() {
         return;
     };
     let Some(gguf) = open_model() else {
-        eprintln!("skip: DeepSeek-V2-Lite-Chat not in the HF cache");
         return;
     };
     const NAME: &str = "token_embd.weight";
@@ -346,7 +345,6 @@ fn rmsnorm_matches_f64_reference_on_deepseek_v2_lite_layer0() {
         return;
     };
     let Some(gguf) = open_model() else {
-        eprintln!("skip: DeepSeek-V2-Lite-Chat not in the HF cache");
         return;
     };
     let arch = gguf
@@ -474,7 +472,6 @@ fn layer0_kv_a_mqa_error_is_the_int8_activation_prepass() {
         return;
     };
     let Some(gguf) = open_model() else {
-        eprintln!("skip: DeepSeek-V2-Lite-Chat not in the HF cache");
         return;
     };
     let arch = gguf

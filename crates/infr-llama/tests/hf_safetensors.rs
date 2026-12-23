@@ -98,24 +98,20 @@ const PAIRS: &[Pair] = &[
 
 /// The `(checkout directory, GGUF, pair)` of every pair on disk.
 fn pairs() -> Vec<(PathBuf, PathBuf, &'static Pair)> {
-    let Ok(store) = infr_hub::Store::discover() else {
-        return Vec::new();
-    };
+    let store = infr_hub::Store::discover().ok();
+    let cached = |repo: &str, file: &str| store.as_ref().and_then(|s| s.snapshot_file(repo, file));
     let mut found = Vec::new();
     for pair in PAIRS {
-        let dir = store
-            .snapshot_file(pair.repo, pair.marker)
-            .and_then(|p| p.parent().map(PathBuf::from));
+        let dir = cached(pair.repo, pair.marker).and_then(|p| p.parent().map(PathBuf::from));
         let gguf = match pair.twin {
-            Twin::Hub(repo, file) => store.snapshot_file(repo, file),
+            Twin::Hub(repo, file) => cached(repo, file),
             Twin::Local(file) => infr_plat::paths::cache_dir()
                 .map(|d| d.join("twins").join(file))
                 .filter(|p| p.is_file()),
         };
-        match (dir, gguf) {
-            (Some(dir), Some(gguf)) => found.push((dir, gguf, pair)),
-            _ => eprintln!("skip: {} or its twin is not on disk", pair.repo),
-        }
+        let both = dir.zip(gguf).map(|(dir, gguf)| (dir, gguf, pair));
+        let what = format!("{} or its twin", pair.repo);
+        found.extend(infr_testkit::required_model(both, &what));
     }
     found
 }

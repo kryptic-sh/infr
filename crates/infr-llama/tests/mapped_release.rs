@@ -9,7 +9,8 @@
 //! after a generation), then checks the released mapping still reads the file's bytes.
 //!
 //! Run: `INFR_DEV=Vulkan0 cargo nextest run --release -p infr-llama --test mapped_release
-//! --run-ignored all`. Self-skips on an integrated GPU, where nothing is released.
+//! --run-ignored all --success-output immediate`. Self-skips on an integrated GPU, where
+//! nothing is released.
 
 // Each shared with other test files, which use more of them than this one does.
 #[allow(dead_code)]
@@ -82,8 +83,8 @@ fn run(path: &Path, release: bool) -> (String, f64, f64, infr_llama::SeamModel) 
 #[test]
 #[ignore = "requires a Vulkan GPU and Qwen3-1.7B: run with --run-ignored on a GPU box"]
 fn gpu_seam_resident_upload_releases_mapped_pages() {
-    let Some(path) = find_gguf("unsloth--Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf") else {
-        eprintln!("skip: Qwen3-1.7B not in the HF cache");
+    let found = find_gguf("unsloth--Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf");
+    let Some(path) = infr_testkit::required_model(found, "Qwen3-1.7B Q4_K_M") else {
         return;
     };
     let probe_cfg = engine_cfg(true);

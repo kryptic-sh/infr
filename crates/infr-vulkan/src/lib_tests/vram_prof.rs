@@ -67,7 +67,7 @@ impl tracing::Subscriber for EventLines {
 /// (`VkBuffer::drop`), and a smaller one may or may not open a shared block, which the blocks
 /// already open decide.
 /// Run with
-/// `cargo nextest run -p infr-vulkan --locked --run-ignored all -E 'test(=tests::vram_prof::vram_forward_lines_follow_each_execute)'`.
+/// `cargo nextest run -p infr-vulkan --locked --run-ignored all --success-output immediate -E 'test(=tests::vram_prof::vram_forward_lines_follow_each_execute)'`.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn vram_forward_lines_follow_each_execute() {

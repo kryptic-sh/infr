@@ -4825,15 +4825,14 @@ INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --test gpu_tolerance 
 
 Every test ends as a pass, a fail or a printed `skip:` line, never a hang:
 
-- it skips without its model (and fails instead under
-  `INFR_TEST_REQUIRE_MODELS`) or without a Vulkan device, and on an integrated
-  GPU when free host memory is under `UNIFIED_RESIDENT_FACTOR` times the model
-  plus a margin, the smaller of `UNIFIED_HOST_MARGIN` and the host's total
-  memory over `UNIFIED_HOST_FRACTION`
-  (`crates/infr-llama/tests/support/hostroom.rs`), and on a discrete GPU whose
-  room, read on a backend opened for the reading, is short of a resident run's
-  floor: the model's file bytes, the upload staging, `POST_KV_DEVICE_RESERVE`
-  and `RESIDENT_LOAD_ALLOWANCE`
+- it skips without its model (and fails instead where `INFR_TEST_REQUIRE_MODELS`
+  requires models, below) or without a Vulkan device, and on an integrated GPU
+  when free host memory is under `UNIFIED_RESIDENT_FACTOR` times the model plus
+  a margin, the smaller of `UNIFIED_HOST_MARGIN` and the host's total memory
+  over `UNIFIED_HOST_FRACTION` (`crates/infr-llama/tests/support/hostroom.rs`),
+  and on a discrete GPU whose room, read on a backend opened for the reading, is
+  short of a resident run's floor: the model's file bytes, the upload staging,
+  `POST_KV_DEVICE_RESERVE` and `RESIDENT_LOAD_ALLOWANCE`
   (`crates/infr-llama/tests/support/placement_room.rs`, `resident_floor`);
 - a watchdog (`GATE_TIMEOUT`, 20 minutes: about 4.5 times the slowest test
   measured, LFM3's 266 s on the integrated GPU) fails a case that runs too long,
@@ -4851,6 +4850,33 @@ Every test ends as a pass, a fail or a printed `skip:` line, never a hang:
   `internals/dispatch.md`), so the head runs as it is. Until 2026-11-22 those
   runs scored the prefill on each chunk's last row only, under a submit cap of
   4: a harness workaround, removed with no table row changed.
+
+`INFR_TEST_REQUIRE_MODELS` says what a model-backed test does without its model
+(`crates/infr-testkit/src/require_models.rs`). Which kind a model is depends on
+the test that reads it, so one model can be optional in one test and required in
+another. It is _optional_ where the test looks it up through
+`test_hub_gguf_optional` (`infr-llama`), or in a per-quant CPU golden row not
+marked required, and _required_ in every other test that reads the variable. CI
+passes under `1` because it runs only tests whose required models it downloads.
+
+- Unset: the test skips.
+- `1`: a missing required model fails its test; a missing optional one skips.
+- `all`: a missing optional model fails too.
+- Any other value, `0` and the empty string among them, is refused.
+
+A skip for an optional model prints
+`skip: <test>: optional model <repo>/<file> is not cached`. Some tests that did
+not run at all print `skip: NOT RUN <test>: <reason>`, so search a log for
+`skip`, not for `NOT RUN`. nextest hides a passing test's output, so a run needs
+`--success-output immediate` or `--no-capture` for these lines to be seen.
+
+Some tests take their model from a variable that has no default, and skip
+without it whatever `INFR_TEST_REQUIRE_MODELS` says: the llama.cpp dump
+comparisons (`INFR_LLAMA_DUMP_MODEL`, `cpu_backend/llama_dump.rs`),
+`int8_prefill_accuracy_against_the_cpu_reference` (`INFR_ACC_MODEL`) and
+`infr-gguf`'s `real_model_if_path_set` (`INFR_TEST_GGUF`), which prints no line.
+The EXL3 tests of `infr-gguf` also take theirs from a variable without a
+default, but do fail under `1`.
 
 **One unreproduced failure of
 `gpu_seam_tolerance_prefill_head_leaves_decode_unchanged` on `Vulkan1`**, in a
@@ -4885,7 +4911,7 @@ selects.
 
 ```text
 INFR_DEV=Vulkan0 cargo nextest run --release --run-ignored all --test-threads 1 \
-  --no-fail-fast -E '(binary(seam_op_parity)
+  --no-fail-fast --success-output immediate -E '(binary(seam_op_parity)
   | (package(infr-vulkan) & (kind(lib) | binary(dense_tier_parity)
     | binary(shared_decode_parity) | binary(pager_gemv_parity)
     | binary(pager_mmq_parity) | binary(first_forward_split)

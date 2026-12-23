@@ -486,9 +486,9 @@ fn slice_blocks(
 }
 
 /// The dumps and the model they were taken from, or `None` (with the skip message) when either is
-/// not set; a panic instead when `INFR_TEST_REQUIRE_MODELS` is.
+/// not set; a panic instead where `INFR_TEST_REQUIRE_MODELS` requires models.
 fn oracle() -> Option<(PathBuf, PathBuf)> {
-    let required = std::env::var_os("INFR_TEST_REQUIRE_MODELS").is_some();
+    let required = infr_testkit::RequireModels::from_env().fails_missing_required();
     let dir = |var: &str| {
         std::env::var_os(var)
             .map(PathBuf::from)

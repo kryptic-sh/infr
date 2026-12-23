@@ -24,8 +24,7 @@ fn cpu_rows_give_the_same_bits_in_any_chunks() {
         ("ERNIE-4.5-21B-A3B", ernie4_5_21b_a3b()),
         ("Qwen3-30B-A3B", qwen3moe_30b()),
     ] {
-        let Some(path) = path else {
-            println!("skip: {what} is not cached");
+        let Some(path) = infr_testkit::required_model(path, what) else {
             continue;
         };
         let load = |cfg| infr_llama::SeamModel::load_with(&path, None, cfg).expect("model load");

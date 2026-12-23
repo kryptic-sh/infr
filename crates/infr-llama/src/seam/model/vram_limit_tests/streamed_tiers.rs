@@ -46,7 +46,6 @@ fn only_the_streamed_retake_prices_the_residual_stream() {
 #[test]
 fn a_paged_expert_tier_leaves_a_usable_default_context() {
     let Some(path) = qwen3_30b() else {
-        eprintln!("skip: Qwen3-30B-A3B is not in the HF cache");
         return;
     };
     let g = Gguf::open(&path).expect("open Qwen3-30B-A3B");
@@ -177,7 +176,6 @@ fn a_paged_expert_tier_leaves_a_usable_default_context() {
 #[test]
 fn a_streamed_dense_tier_leaves_a_usable_default_context() {
     let Some(path) = qwen3_8b() else {
-        eprintln!("skip: Qwen3-8B is not in the HF cache");
         return;
     };
     let g = Gguf::open(&path).expect("open Qwen3-8B");
@@ -335,7 +333,6 @@ fn a_streamed_dense_tier_leaves_a_usable_default_context() {
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn default_ctx_pages_a_model_past_the_limit_instead_of_refusing() {
     let Some(path) = qwen3_30b() else {
-        eprintln!("skip: Qwen3-30B-A3B is not in the HF cache");
         return;
     };
     let Some(reader) = reader_with_room(PAGED_ROOM) else {
@@ -396,7 +393,6 @@ fn default_ctx_pages_a_model_past_the_limit_instead_of_refusing() {
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn default_ctx_streams_a_dense_model_past_the_limit_instead_of_refusing() {
     let Some(path) = qwen3_8b() else {
-        eprintln!("skip: Qwen3-8B is not in the HF cache");
         return;
     };
     let Some(reader) = reader_with_room(STREAMED_ROOM) else {
@@ -452,7 +448,6 @@ fn default_ctx_streams_a_dense_model_past_the_limit_instead_of_refusing() {
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn a_paged_default_context_just_above_the_minimum_generates() {
     let Some(path) = qwen3_30b() else {
-        eprintln!("skip: Qwen3-30B-A3B is not in the HF cache");
         return;
     };
     let Some(reader) = reader() else {
@@ -561,17 +556,10 @@ fn a_paged_default_context_just_above_the_minimum_generates() {
         .unwrap_or_else(|e| panic!("{e}"));
 }
 
-/// gemma-4-12b-it Q4_K_M, the largest dense model the GPU tests use, or `None` (saying so)
-/// when it is not in the HF cache. Not required by `INFR_TEST_REQUIRE_MODELS`: the gate runs
-/// without it on a box that lacks it.
+/// gemma-4-12b-it Q4_K_M, the largest dense model the GPU tests use. An optional model
+/// ([`crate::util::test_hub_gguf_optional`]): the set runs without it on a box that lacks it.
 fn gemma4_12b() -> Option<std::path::PathBuf> {
-    let found = infr_hub::Store::discover()
-        .ok()
-        .and_then(|s| s.snapshot_file("unsloth/gemma-4-12b-it-GGUF", "gemma-4-12b-it-Q4_K_M.gguf"));
-    if found.is_none() {
-        eprintln!("skip: unsloth/gemma-4-12b-it-GGUF is not in the HF cache");
-    }
-    found
+    crate::util::test_hub_gguf_optional("unsloth/gemma-4-12b-it-GGUF", "gemma-4-12b-it-Q4_K_M.gguf")
 }
 
 /// The (room in MiB, pinned chunk) pairs `auto_ctx_prefills_full_chunks_on_a_large_model`

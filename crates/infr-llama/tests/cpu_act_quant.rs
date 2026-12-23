@@ -594,14 +594,9 @@ const POSITION_0_BOUNDS: &[(&str, f64)] = &[("smollm3-3b", 1e-2), ("qwen3-0.6b",
 fn position_0_matches_the_reference() {
     let mut ran = 0;
     for &(key, bound) in POSITION_0_BOUNDS {
-        // A model that is not cached is skipped, unless `INFR_TEST_REQUIRE_MODELS` is set (the
+        // A model that is not cached is skipped, unless `INFR_TEST_REQUIRE_MODELS` requires it (the
         // golden jobs set it), where a skip would pass without checking anything.
-        let Some(path) = cached_model(key) else {
-            assert!(
-                std::env::var_os("INFR_TEST_REQUIRE_MODELS").is_none(),
-                "{key} is not in the HF cache, and INFR_TEST_REQUIRE_MODELS requires it"
-            );
-            eprintln!("skip: {key} not in the HF cache");
+        let Some(path) = infr_testkit::required_model(cached_model(key), key) else {
             continue;
         };
         let model = load(&path, false);
@@ -692,8 +687,8 @@ const EXL3_CLASS_ROW: &str = "ERNIE-4.5-0.3B-PT-F16.gguf";
 ///   cargo test --release -p infr-llama --test cpu_act_quant -- --nocapture exl3_last_row
 /// ```
 ///
-/// Skipped, saying so, when either is unset; with `INFR_TEST_REQUIRE_MODELS` set that is a
-/// failure.
+/// Skipped, saying so, when either is unset; where `INFR_TEST_REQUIRE_MODELS` requires models that
+/// is a failure.
 ///
 /// **The limits are BORROWED from a known class (route 2), not derived for this model.** The
 /// model runs f16 weights through a float path (no int8 activation quantizer) and is scored
@@ -710,7 +705,7 @@ const EXL3_CLASS_ROW: &str = "ERNIE-4.5-0.3B-PT-F16.gguf";
 /// by the run and recorded in plan 31, never fed back into a limit.
 #[test]
 fn exl3_last_row_matches_exllamav3() {
-    let required = std::env::var_os("INFR_TEST_REQUIRE_MODELS").is_some();
+    let required = infr_testkit::RequireModels::from_env().fails_missing_required();
     let dump = std::env::var("INFR_EXL3_DUMP").ok().map(PathBuf::from);
     let dir = std::env::var("INFR_EXL3_DUMP_MODEL")
         .ok()

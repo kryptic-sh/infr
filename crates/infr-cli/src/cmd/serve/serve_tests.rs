@@ -1348,9 +1348,9 @@ fn control_tokens_are_hidden_and_markers_are_not() {
 
 // --- /v1/completions on a real model ----------------------------------------------------
 
-/// The served model these tests load when it is in the HF cache. With
-/// `INFR_TEST_REQUIRE_MODELS` set a missing file fails the test instead of skipping it: a
-/// skip passes, so a wrong cache path would otherwise report green without running anything.
+/// The served model these tests load when it is in the HF cache. Where
+/// `INFR_TEST_REQUIRE_MODELS` requires it, a missing file fails the test instead of skipping it:
+/// a skip passes, so a wrong cache path would otherwise report green without running anything.
 fn cached_qwen3_0_6b() -> Option<PathBuf> {
     cached_model("unsloth/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q4_K_M.gguf")
 }
@@ -1365,14 +1365,7 @@ fn cached_model(repo: &str, file: &str) -> Option<PathBuf> {
     let found = infr_hub::Store::discover()
         .ok()
         .and_then(|s| s.snapshot_file(repo, file));
-    assert!(
-        found.is_some() || std::env::var_os("INFR_TEST_REQUIRE_MODELS").is_none(),
-        "{repo}/{file} is not in the HF cache, and INFR_TEST_REQUIRE_MODELS requires it"
-    );
-    if found.is_none() {
-        eprintln!("skip: {repo}/{file} not in the HF cache");
-    }
-    found
+    infr_testkit::required_model(found, &format!("{repo}/{file}"))
 }
 
 /// `gguf` served on the CPU backend, one slot, on a free local port, once it accepts

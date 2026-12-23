@@ -1416,8 +1416,7 @@ const INT8_KERNEL_MARKERS: &[&str] = &["mmq", "i8", "dp4a", "quant_q8", "native_
 fn gpu_seam_tolerance_float_runs_build_no_int8_kernel() {
     use infr_llama::seam::ForcedOn;
     let _guard = forced::watchdog("the int8-free check", forced::GATE_TIMEOUT);
-    let Some(case) = forced::open_case("qwen3-0.6b") else {
-        eprintln!("skip: qwen3-0.6b not in the HF cache");
+    let Some(case) = forced::open_or_skip("qwen3-0.6b") else {
         return;
     };
     if infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(

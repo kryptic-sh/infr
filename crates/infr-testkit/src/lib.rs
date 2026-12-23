@@ -42,12 +42,14 @@ pub mod console;
 pub mod gguf;
 pub mod gpu_env;
 pub mod llama_cpp;
+pub mod require_models;
 pub mod settle;
 
 pub use gpu_env::{
     env_config, env_device_config, gpu_devices_or_skip_noted, gpu_or_skip, gpu_or_skip_noted,
     honour_env, note_skip,
 };
+pub use require_models::{optional_model, required_model, test_name, RequireModels};
 
 use infr_core::backend::{Backend, Bindings, BufferUsage};
 use infr_core::decode_spec::{block_spec, WEIGHT_QUANTS};

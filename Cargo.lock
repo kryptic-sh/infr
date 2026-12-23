@@ -1219,6 +1219,7 @@ dependencies = [
  "infr-plat",
  "infr-prof",
  "infr-prof-rt",
+ "infr-testkit",
  "memmap2",
  "rngr",
  "serde",

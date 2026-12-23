@@ -221,7 +221,7 @@ impl<B: infr_core::backend::Backend> DiffusionGemmaSession<B> {
     /// instead of panicking before [`prefill`](Self::prefill) is ever called (an empty prompt,
     /// P=0).
     ///
-    /// Perf slice 3: when the session asks for the reduced outcome (Vulkan) and `u` is `Some`, the
+    /// When the session asks for the reduced outcome (Vulkan) and `u` is `Some`, the
     /// runner runs `Op::EbSample` on this step's logits (see [`DenoiseOutcome`]) —
     /// `sample_temp_inv` is THIS step's sampler temperature divisor (`denoise_block`'s local
     /// `temp_inv`, distinct from `temp_inv`, the PREVIOUS step's self-conditioning divisor) and

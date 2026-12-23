@@ -87,7 +87,7 @@ impl DenseVulkanSession {
     }
 
     /// How many expert layers this session still serves through the pager — the live `N` of the
-    /// bench's `experts paged N/M`. A safe point promotes a layer out of it (plan 14 Q), so it
+    /// bench's `experts paged N/M`. A safe point promotes a layer out of it, so it
     /// shrinks across generate calls when the device frees room.
     pub fn paged_expert_layers(&self) -> usize {
         self.be.paged_moe_layers().len()
@@ -126,7 +126,7 @@ impl SeamModel {
     /// (`Some(idx)` = `VulkanN`, bypassing `INFR_DEV`/the discrete-default rule; `None` = the
     /// default device, byte-identical to `vulkan_session`). The multi-device foundation: two
     /// sessions built on different indices hold two live backends, each owning its own weights + KV
-    /// on its own GPU — data-parallel hosting at the session level (Slice 1).
+    /// on its own GPU — data-parallel hosting at the session level.
     pub fn vulkan_session_on(
         &self,
         dev: Option<usize>,
@@ -257,7 +257,7 @@ impl SeamModel {
 
     /// Token-id twin of [`generate_vulkan_session`](Self::generate_vulkan_session): the same
     /// persistent-session call (warm prefix reuse, per-session placement scope, the post-cold-init
-    /// context refresh), returning the raw ids a caller must compare token for token — plan 14 Q's
+    /// context refresh), returning the raw ids a caller must compare token for token — the safe-point
     /// promotion check compares a session before and after a layer is promoted, and both with the
     /// all-resident run.
     pub fn generate_vulkan_session_ids(
@@ -559,7 +559,7 @@ impl SeamModel {
         // (a discarded warmup iteration per shape). It removes a cold-start cost from the
         // average; it does not make any kernel faster.
         crate::with_profiling_suppressed(|| one_rep(&mut state))?;
-        // Plan 14 Q's second safe point: the paged placement is settled here, between the warm-up
+        // The second safe point: the paged placement is settled here, between the warm-up
         // and the timed reps. If the device freed room since the load, promote a layer now (one per
         // safe point, two readings confirmed) so a timed rep is not the first to pay for it.
         if let Some(kv) = state.as_mut() {
@@ -574,7 +574,7 @@ impl SeamModel {
         // allocated (covering explicit `kv.type_*`), and the submit cap can only have moved during
         // the runs.
         // The live paged set is the ground truth for the expert placement: a layer leaves it when
-        // a safe point promotes it (plan 14 Q), so a resumed paged run reports what it actually
+        // a safe point promotes it, so a resumed paged run reports what it actually
         // still pages rather than "every expert layer pages".
         let experts_paged = vk.paged_moe_layers().len();
         Ok((

@@ -91,8 +91,7 @@ pub(crate) fn moe_resident_rung(
 
 /// The pager budget an explicit `paging.cache` (`INFR_CACHE`) sets: an absolute size as given, and
 /// a percentage of the allocator's ceiling ([`VramInfo::alloc_room`](infr_vulkan::VramInfo::alloc_room)),
-/// the room every other budget here is held to, so `100%` is a budget the guard can admit (plan 13
-/// S3).
+/// the room every other budget here is held to, so `100%` is a budget the guard can admit.
 pub(crate) fn paging_cache_budget(spec: infr_core::SizeSpec, vram: &infr_vulkan::VramInfo) -> u64 {
     spec.resolve(vram.alloc_room())
 }

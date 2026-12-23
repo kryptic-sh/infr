@@ -8,7 +8,7 @@ pub(super) fn refuse_dsv4_compressed_on_gpu(be: &dyn Backend, c: &Config) -> ARe
     // DeepSeek V4's compressed tiers on a GPU backend. Their graph (`Op::GatherRows`,
     // `Op::CompressPool`, the compressor ring persisted through `Op::Copy` into an f32 Input, the
     // two-segment `Op::Attention`) is checked against llama.cpp on the CPU interpreter only; no GPU
-    // backend has run it (plan 09 slice S9). Refused before the weight upload and the cache
+    // backend has run it. Refused before the weight upload and the cache
     // allocation, unlike the tier refusals of [`refuse_dsv4_shapes`], which run after the upload
     // on purpose so that every tensor of a V4 file is validated first; this one does not depend on
     // the tensors.

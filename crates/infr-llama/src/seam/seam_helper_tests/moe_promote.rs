@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// Plan 14 Q's promotion boundary is exact: the room freed since load must cover the layer's
+/// The promotion boundary is exact: the room freed since load must cover the layer's
 /// banks, the observed activation peak AND the slack, at the byte. Demanding one more layer's
 /// banks would fail the exact case; omitting them would fail the one-byte-short case (it would
 /// promote there); a strict comparison would fail the exact case too.

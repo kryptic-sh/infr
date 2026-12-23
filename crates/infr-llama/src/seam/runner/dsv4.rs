@@ -199,7 +199,7 @@ pub(super) fn emit_dsv4(
         n_kv: 1,
         head_dim: hd4,
         // Plain 1/√head_dim at all three of V4's attention call sites — none of
-        // stage 2's mscale² games.
+        // deepseek2's mscale² games.
         scale: 1.0 / (c.head_dim as f32).sqrt(),
         mask,
         pos: start_pos as u32,

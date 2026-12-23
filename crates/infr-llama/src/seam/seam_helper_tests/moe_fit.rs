@@ -932,7 +932,7 @@ fn a_doubled_staging_ring_is_held_at_twice_its_bytes() {
     );
 }
 
-/// An `INFR_CACHE` percentage is of the allocatable room (plan 13 S3), not of the free figure the
+/// An `INFR_CACHE` percentage is of the allocatable room, not of the free figure the
 /// guard keeps its headroom inside, nor of the device's total: on the reference box `100%` is
 /// exactly the bytes the allocator can still hand out. An absolute size is taken as given.
 #[test]

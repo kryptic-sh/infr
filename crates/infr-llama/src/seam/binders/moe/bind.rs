@@ -196,7 +196,7 @@ impl MoeBinder<'_> {
             .map_err(|e| anyhow!("{e}"))?;
         // Retain the layer's identities in the order they were registered, with the bytes
         // a resident promotion of this role takes, so the safe-point policy can ask for the
-        // next un-promoted layer without scanning the tensor set (plan 14 Q).
+        // next un-promoted layer without scanning the tensor set.
         vk.note_paged_layer(l, buf_id, stride_bytes as u64 * n_expert as u64);
         Ok((placeholder, dt))
     }

@@ -722,8 +722,8 @@ pub(crate) fn adopt_retake(retaken: CtxRung, retaken_spill_refused: bool) -> boo
 
 /// The rule the fit before the load and the re-clamp after the weights are resident both apply to a
 /// session's window, given `fit`, the largest window the session's formats hold per cache;
-/// `overflow` is whether the cache can spill (`DeviceMemory::kv_spill_armed`). It is the ladder
-/// plan 13 decided for B62, in order:
+/// `overflow` is whether the cache can spill (`DeviceMemory::kv_spill_armed`). It is this
+/// ladder, in order:
 ///
 /// 1. A window that fits is served as asked.
 /// 2. One the user set (`explicit`) is never cut: under `kv.overflow` it is kept with the cache

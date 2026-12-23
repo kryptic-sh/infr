@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// Plan 14 Q's safe-point promotion: the slack a promotion must leave beyond the layer's banks
+/// Safe-point promotion: the slack a promotion must leave beyond the layer's banks
 /// and the observed activation peak — allocator block tails, driver-side memory and the next
 /// forward's small allocations.
 const MOE_PROMOTE_SLACK: u64 = 64 << 20;
@@ -47,7 +47,7 @@ pub(super) fn confirm_promotion(
     candidate(read())
 }
 
-/// The session's safe-point promotion state (plan 14 Q), built once at cold init when — and only
+/// The session's safe-point promotion state, built once at cold init when — and only
 /// when — the policy is allowed to run. `None` is the disarmed case: unified memory, no live VRAM
 /// budget, an explicit `paging.cache` (which pins paging), or no expert layer paged.
 #[derive(Clone)]
@@ -128,7 +128,7 @@ pub(super) fn plan_promotion(
     layers.into_iter().nth(picked)
 }
 
-/// Plan 14 Q at a safe point: promote the next paged MoE expert layer the room freed since load
+/// At a safe point, promote the next paged MoE expert layer the room freed since load
 /// can hold. Called at the end of a generate call and once between a bench's warm-up and its timed
 /// reps — never inside a forward. The request's step gate is taken around the promotion (the
 /// backend does not serialise executes itself), so a promotion cannot land between another

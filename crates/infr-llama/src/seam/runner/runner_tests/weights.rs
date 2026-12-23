@@ -219,7 +219,7 @@ fn q35_cpu_logits(tag: &str, model: &SyntheticModel) -> (Config, Vec<f32>) {
 /// with the embedding latent and not. The folded weights read without any transform give
 /// logits far from them, so the fold is not a no-op. Missing a single site is caught only by
 /// the bound; the single-site checks that were run by hand are listed in
-/// `docs/models/bonsai.md`, S2a.
+/// `docs/models/bonsai.md`.
 #[test]
 fn qwen35_hadamard_folded_matches_unfolded_on_cpu() {
     let g = HADAMARD_GROUPED_DT_RANK;
@@ -896,7 +896,7 @@ fn permute_neox_rows_rejects_invalid_rope_dim_and_size() {
     assert!(err.contains("source buffer"), "{err}");
 }
 
-/// Plan 23 S5i: real MoE graph emission across architectures (`qwen3moe`, `ernie4_5-moe`,
+/// Real MoE graph emission across architectures (`qwen3moe`, `ernie4_5-moe`,
 /// `llama4`) emits `Op::MoeFfn` and (under a `RouteTap`) `Op::MoeRoute` for every routed
 /// layer's `ffn_gate_inp.weight`, classifies `Op::MoeRoute` as `OpRole::Router` and
 /// `Op::MoeFfn` as `OpRole::Linear`, and never emits a bare `Op::Linear` over any router

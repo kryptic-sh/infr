@@ -56,7 +56,7 @@ fn the_cpu_repack_cache_is_priced_only_where_it_can_fill() {
     assert_eq!(cpu_repack_reserve(&small, &fused, true), 7 << 20);
 }
 
-/// Plan 15 R0, the order system RAM is priced in for a streamed session whose cache spills
+/// The order system RAM is priced in for a streamed session whose cache spills
 /// whole, through the function the dense placement prices it with ([`super::price_host_tier`]):
 /// the spill first, then the weights' host tier from what it leaves, then the spill checked
 /// beside the arena that tier is built with, all against one reading. 8 GiB available leaves 4

@@ -167,7 +167,6 @@ impl VulkanBackend {
         assert_eq!(a.len(), mk, "A must have m×k = {mk} elements");
         assert_eq!(b.len(), kn, "B must have k×n = {kn} elements");
 
-        let device = &self.shared.device;
         let spv = matmul_spv();
         // Built outside the kernel cache, so it takes the cache's workgroup check here. It is
         // built unpinned on every path, the wave64 one included.
@@ -189,35 +188,6 @@ impl VulkanBackend {
 
         let (ds_layout, pipeline_layout, pipeline) = self.matmul_pipeline(&mut tr, spv)?;
 
-        // ── descriptor pool + set ──────────────────────────────────────────────
-        let pool_sizes = [vk::DescriptorPoolSize {
-            ty: vk::DescriptorType::STORAGE_BUFFER,
-            descriptor_count: 3,
-        }];
-        // SAFETY: a live device and a create info that borrows only `pool_sizes`; `tr` destroys the
-        // pool.
-        let desc_pool = unsafe {
-            device.create_descriptor_pool(
-                &vk::DescriptorPoolCreateInfo::default()
-                    .max_sets(1)
-                    .pool_sizes(&pool_sizes),
-                None,
-            )
-        }
-        .map_err(|e| be(format!("create_descriptor_pool: {e}")))?;
-        tr.desc_pool = desc_pool;
-        // SAFETY: `desc_pool` was created above with room for one set of `ds_layout`'s three
-        // storage buffers.
-        let desc_set = unsafe {
-            device
-                .allocate_descriptor_sets(
-                    &vk::DescriptorSetAllocateInfo::default()
-                        .descriptor_pool(desc_pool)
-                        .set_layouts(std::slice::from_ref(&ds_layout)),
-                )
-                .map_err(|e| be(format!("allocate_descriptor_sets: {e}")))?[0]
-        };
-
         // ── upload A and B to device-local buffers ─────────────────────────────
         let a_bytes: &[u8] = bytemuck::cast_slice(a);
         let b_bytes: &[u8] = bytemuck::cast_slice(b);
@@ -237,44 +207,7 @@ impl VulkanBackend {
         let vk_b = as_vk_buf(buf_b.as_ref())?.buffer;
         let vk_c = as_vk_buf(buf_c.as_ref())?.buffer;
 
-        // ── update descriptor set ──────────────────────────────────────────────
-        let buf_infos = [
-            vk::DescriptorBufferInfo {
-                buffer: vk_a,
-                offset: 0,
-                range: vk::WHOLE_SIZE,
-            },
-            vk::DescriptorBufferInfo {
-                buffer: vk_b,
-                offset: 0,
-                range: vk::WHOLE_SIZE,
-            },
-            vk::DescriptorBufferInfo {
-                buffer: vk_c,
-                offset: 0,
-                range: vk::WHOLE_SIZE,
-            },
-        ];
-        let writes = [
-            vk::WriteDescriptorSet::default()
-                .dst_set(desc_set)
-                .dst_binding(0)
-                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                .buffer_info(&buf_infos[0..1]),
-            vk::WriteDescriptorSet::default()
-                .dst_set(desc_set)
-                .dst_binding(1)
-                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                .buffer_info(&buf_infos[1..2]),
-            vk::WriteDescriptorSet::default()
-                .dst_set(desc_set)
-                .dst_binding(2)
-                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                .buffer_info(&buf_infos[2..3]),
-        ];
-        // SAFETY: `desc_set` is in no command buffer yet, and each buffer it names lives until the
-        // dispatch below has been waited for.
-        unsafe { device.update_descriptor_sets(&writes, &[]) };
+        let desc_set = self.matmul_descriptor_set(&mut tr, ds_layout, [vk_a, vk_b, vk_c])?;
 
         // ── push constant bytes (M, N, K as little-endian u32) ────────────────
         // to_le_bytes matches the GPU-side little-endian u32 contract (AUDIT #5).
@@ -360,6 +293,86 @@ impl VulkanBackend {
         drop((buf_a, buf_b, buf_c));
 
         Ok(c)
+    }
+
+    /// The descriptor set of one [`Self::matmul_f32`] call, its three storage bindings written
+    /// with `buffers` (A, B and C) and its pool registered in `tr`.
+    fn matmul_descriptor_set(
+        &self,
+        tr: &mut Transients<'_>,
+        ds_layout: vk::DescriptorSetLayout,
+        buffers: [vk::Buffer; 3],
+    ) -> Result<vk::DescriptorSet> {
+        let device = &self.shared.device;
+        let [a, b, c] = buffers;
+
+        let pool_sizes = [vk::DescriptorPoolSize {
+            ty: vk::DescriptorType::STORAGE_BUFFER,
+            descriptor_count: 3,
+        }];
+        // SAFETY: a live device and a create info that borrows only `pool_sizes`; `tr` destroys the
+        // pool.
+        let desc_pool = unsafe {
+            device.create_descriptor_pool(
+                &vk::DescriptorPoolCreateInfo::default()
+                    .max_sets(1)
+                    .pool_sizes(&pool_sizes),
+                None,
+            )
+        }
+        .map_err(|e| be(format!("create_descriptor_pool: {e}")))?;
+        tr.desc_pool = desc_pool;
+        // SAFETY: `desc_pool` was created above with room for one set of `ds_layout`'s three
+        // storage buffers.
+        let desc_set = unsafe {
+            device
+                .allocate_descriptor_sets(
+                    &vk::DescriptorSetAllocateInfo::default()
+                        .descriptor_pool(desc_pool)
+                        .set_layouts(std::slice::from_ref(&ds_layout)),
+                )
+                .map_err(|e| be(format!("allocate_descriptor_sets: {e}")))?[0]
+        };
+
+        // ── update descriptor set ──────────────────────────────────────────────
+        let buf_infos = [
+            vk::DescriptorBufferInfo {
+                buffer: a,
+                offset: 0,
+                range: vk::WHOLE_SIZE,
+            },
+            vk::DescriptorBufferInfo {
+                buffer: b,
+                offset: 0,
+                range: vk::WHOLE_SIZE,
+            },
+            vk::DescriptorBufferInfo {
+                buffer: c,
+                offset: 0,
+                range: vk::WHOLE_SIZE,
+            },
+        ];
+        let writes = [
+            vk::WriteDescriptorSet::default()
+                .dst_set(desc_set)
+                .dst_binding(0)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .buffer_info(&buf_infos[0..1]),
+            vk::WriteDescriptorSet::default()
+                .dst_set(desc_set)
+                .dst_binding(1)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .buffer_info(&buf_infos[1..2]),
+            vk::WriteDescriptorSet::default()
+                .dst_set(desc_set)
+                .dst_binding(2)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .buffer_info(&buf_infos[2..3]),
+        ];
+        // SAFETY: `desc_set` is in no command buffer yet, and each buffer it names lives until the
+        // caller's dispatch has been waited for.
+        unsafe { device.update_descriptor_sets(&writes, &[]) };
+        Ok(desc_set)
     }
 
     /// The shader module, layouts and pipeline of one [`Self::matmul_f32`] call, each registered

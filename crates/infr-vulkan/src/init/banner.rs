@@ -162,8 +162,8 @@ pub(super) fn announce_device(
             mp.memory_heap_count,
             fmt_bytes(all),
             fmt_bytes(dev_local),
-            match vram_cap(cfg.kernels.vulkan.vram_limit, all) {
-                Some(cap) => format!("; INFR_VRAM_LIMIT caps that at {}", fmt_bytes(cap)),
+            match vram_cap(cfg.kernels.vulkan.max_vram, all) {
+                Some(cap) => format!("; INFR_MAX_VRAM caps that at {}", fmt_bytes(cap)),
                 None => String::new(),
             },
         );

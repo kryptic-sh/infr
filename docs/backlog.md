@@ -1810,7 +1810,7 @@ Open:
   and the budget is for the small transient set), and every non-`Activations`
   usage. A unified-memory spill decision with held bytes in a retained block
   (where freeing the cache returns no memory) has no test: `device_local_room`
-  ignores `kernels.vulkan.vram_limit`, so forcing the decision means filling the
+  ignores `kernels.vulkan.max_vram`, so forcing the decision means filling the
   device-local heap. The pool's unit tests run with the cache off
   (`test_config`) so they keep counting frees; only the tests in `pool.rs`'s
   `gpu_tests` that name it run with it on.
@@ -2304,8 +2304,8 @@ documented in `docs/perf/devices/{xe1-anv,mx550}.md`. The Raphael RADV
   cell `gemma-3-1b-it` `load@16k`, which still loses (-7%,
   `docs/perf/devices/xe1-anv.md`).
 - **The post-KV margin lost the ring's padding in S2a.** The re-clamp now has
-  `POST_KV_DEVICE_RESERVE` alone; the gemma-4-31B `INFR_VRAM_LIMIT`-tight
-  re-check on the RX 7900 XTX is owed before the reserve is resized
+  `POST_KV_DEVICE_RESERVE` alone; the gemma-4-31B `INFR_MAX_VRAM`-tight re-check
+  on the RX 7900 XTX is owed before the reserve is resized
   (`B-MX550-VRAM-RESERVES`).
 - **Test mirrors outside the seam still add the whole upload ring:**
   `MOE_UPLOAD_STAGING` in `crates/infr-llama/tests/cpu_backend/main.rs`
@@ -2991,9 +2991,9 @@ the upload, not the readback. Never seen on the RX 7900 XTX.
 ### B-VRAM-LIMIT-REFUSES-STREAM — spill/rung-pin follow-ups and AMD Windows Raphael rows after `INFR_VRAM_LIMIT` streaming (2026-12-02)
 
 **Kind:** MoE and dense streaming at the default context are fixed
-(`docs/config.md`, `kernels.vulkan.vram_limit`;
+(`docs/config.md`, `kernels.vulkan.max_vram`;
 `docs/internals/disk-streaming.md`, "3.8 Placement"); the tests that cite this
-id are in `crates/infr-llama/src/seam/model/vram_limit_tests/`. Open: the two
+id are in `crates/infr-llama/src/seam/model/max_vram_tests/`. Open: the two
 minor follow-ups below and the AMD Windows driver's Raphael rows (the streaming
 fix is measured under RADV only).
 
@@ -4528,14 +4528,13 @@ LFM3 tests and `gpu_seam_resident_upload_releases_mapped_pages` are untouched.
 Two test-side nits the review left for a follow-up: the four repeated
 `STREAM_CACHE` 200 MiB declarations in `cpu_backend/dense_stream.rs` want one
 module-level const, and each fallback test takes two `settled`-backed room
-readings where one `VramRoom::now()` would price both. In `vram_limit_tests`
-every test at `B12_ROOM` skips there (the card has under 1880 MiB free with the
-reader open), as do the spilled-logits test (Qwen3-0.6B's trained window does
-not fit resident) and, where their room is past what is free, the two
-streamed-spill tests. The clamped-context sweeps (`clamped_sweeps`) run rooms up
-to 2600 and 3200 MiB, past what the card has free, and are not held to
-`device_holds`: a room past it runs at the card's own room. Not changed, since
-they pass there.
+readings where one `VramRoom::now()` would price both. In `max_vram_tests` every
+test at `B12_ROOM` skips there (the card has under 1880 MiB free with the reader
+open), as do the spilled-logits test (Qwen3-0.6B's trained window does not fit
+resident) and, where their room is past what is free, the two streamed-spill
+tests. The clamped-context sweeps (`clamped_sweeps`) run rooms up to 2600 and
+3200 MiB, past what the card has free, and are not held to `device_holds`: a
+room past it runs at the card's own room. Not changed, since they pass there.
 
 The allowance is stated, not derived. What it was held against, on the MX550 on
 2026-11-30, from two runs (not one reading): a backend opened alone read an
@@ -5612,7 +5611,7 @@ the free at once while the free figure came back about 2 s later. Left:
 - **On the iGPU the device room is host memory.** The live figure follows
   `MemAvailable`, so other processes, swap and this process's own host
   allocations move it by tens to hundreds of MB during a run (this box had 15.5
-  GB of swap in use during the measurements). The `vram_limit_tests` sweeps at
+  GB of swap in use during the measurements). The `max_vram_tests` sweeps at
   their tightest rooms pass or fail on that; `retry_if_moved` runs a failed room
   once more and the second run can fail too.
 - **`explicit_ctx_short_of_the_room_after_the_weights_is_refused` sits 16 MiB
@@ -6433,12 +6432,11 @@ a line when its work ships.
 - **Item 5, the spilled session's chunk.** A spilled cache runs at the shortest
   prefill chunk unless `INFR_UBATCH` pins one (`docs/config.md`, `[kv]`).
   Measure decode and prefill for a short against a tall prefill chunk on a
-  spilled session (RX 7900 XTX under `INFR_VRAM_LIMIT`, quiet window). Change
-  the default where the result is clear; bring a real trade-off back to the
-  owner. The decode side of spill-before-stream against stream-first is the
-  first bullet of B62, "A decision the orchestrator made, open to the owner's
-  veto, not measured"; its prefill side is not covered there and stays owed
-  here.
+  spilled session (RX 7900 XTX under `INFR_MAX_VRAM`, quiet window). Change the
+  default where the result is clear; bring a real trade-off back to the owner.
+  The decode side of spill-before-stream against stream-first is the first
+  bullet of B62, "A decision the orchestrator made, open to the owner's veto,
+  not measured"; its prefill side is not covered there and stays owed here.
 
 - **Item 9, sampler order: match llama.cpp.** Top-p on the raw probabilities,
   temperature last, in `sampling.rs`, `infr-cpu`'s `sample_token`,
@@ -6617,13 +6615,13 @@ Qwen3-0.6B at `INFR_CTX=1000000` is refused in under a second with the sizes.
   (observed on the iGPU: Qwen3-0.6B, f16 KV, `INFR_CTX=500000`). Folding the
   weights into the early refusal is provable only for a model that cannot stream
   them.
-- **Observed now, on the integrated GPU only, under `INFR_VRAM_LIMIT`**
-  (`seam::model::vram_limit_tests`, Qwen3-0.6B with 1880 MiB of room above what
-  is in use): `explicit_ctx_short_of_the_room_after_the_weights_is_refused`.
-  Since the fit before the load prices the weights as the arena commits them,
-  the upload staging and `POST_KV_DEVICE_RESERVE` (B-PRELOAD-CLAMP), the largest
-  f16 window it accepts (7 546) runs as asked. The post-load refusal is reached
-  by a window the fit rejects and dense placement still takes resident, because
+- **Observed now, on the integrated GPU only, under `INFR_MAX_VRAM`**
+  (`seam::model::max_vram_tests`, Qwen3-0.6B with 1880 MiB of room above what is
+  in use): `explicit_ctx_short_of_the_room_after_the_weights_is_refused`. Since
+  the fit before the load prices the weights as the arena commits them, the
+  upload staging and `POST_KV_DEVICE_RESERVE` (B-PRELOAD-CLAMP), the largest f16
+  window it accepts (7 546) runs as asked. The post-load refusal is reached by a
+  window the fit rejects and dense placement still takes resident, because
   `vulkan_moe_binder`'s residency prices the weights at their bare footprint and
   holds no reserve: asked 11 104 with `INFR_KV_TYPE_K/V=f16`, the largest window
   that footprint leaves, it is refused after the weights (1.19 GiB of KV against
@@ -6716,7 +6714,7 @@ measured it. Left:
   weights' own allocations are counted (one per arena block, a block being at
   most `maxMemoryAllocationSize`). Qwen3-0.6B's run holds 64 device memory
   allocations in all with its 56 KV buffers, and Qwen3.5-0.8B 57 with 48 (the
-  `vram_limit_tests` lines), so the rest of a run is a handful. `make_alloc`
+  `max_vram_tests` lines), so the rest of a run is a handful. `make_alloc`
   refuses a KV allocation that would pass the limit, naming the count and the
   limit (`admit_memory_allocation`, tested without a GPU). It reads the exact
   count of live blocks from the pool's heap (`Pool::blocks`, under the pool's
@@ -6781,8 +6779,8 @@ about to commit, before the allocation it admits. Left:
   the blocks.** The guard charges a new shared block whole, but the context fit,
   the post-load re-clamp and placement still hold back `dense_act_reserve_at` in
   bytes. Measured only on gemma-4-12b Q4_K_M (RX 7900 XTX, RADV) plus the small
-  `vram_limit_tests` models: activations peaked at 153 MB with a 128-row chunk
-  and 1.12 GB with a 1024-row chunk, against reserves of 0.38 to 2.77 GB.
+  `max_vram_tests` models: activations peaked at 153 MB with a 128-row chunk and
+  1.12 GB with a 1024-row chunk, against reserves of 0.38 to 2.77 GB.
   `auto_ctx_prefills_full_chunks_on_a_large_model` with the reserve scaled down
   (a throwaway edit): the 1024-row chunk ran at 30 % of the reserve and was
   first refused by the guard at 20 % (10 500 MiB of room); the default chunk ran
@@ -6823,8 +6821,8 @@ about to commit, before the allocation it admits. Left:
 - **The driver's reported usage lags this process's frees.** Measured on the RX
   7900 XTX: the first reading after gemma-4-12b's session was dropped was 4 456
   771 584 bytes, and it settled at 1 832 218 624 half a second later. A
-  `vram_limit_tests` limit built on the first reading left the next test
-  gigabytes of extra room (the 2026-11-24 flake in
+  `max_vram_tests` limit built on the first reading left the next test gigabytes
+  of extra room (the 2026-11-24 flake in
   `clamped_default_ctx_allocates_its_estimate`, and, inferred from the same
   mechanism rather than observed, a streaming-floor error in
   `explicit_ctx_short_of_the_room_after_the_weights_is_refused` after its probe
@@ -6873,7 +6871,7 @@ Left:
   `+0 ms` (net `0` returned) and rebounds +114–128 MiB at `+2 ms`. The runner
   now closes the weight-load scope before `reclamp_ctx_to_live_room`,
   `VulkanShared::drain_staging_ring` polls raw driver availability
-  (`vram_limit = None`, `held = false`) every 2 ms (up to 100 ms; 0 sleeps on
+  (`max_vram = None`, `held = false`) every 2 ms (up to 100 ms; 0 sleeps on
   synchronous drivers) until at least 3/4 of the counted ring bytes reappear,
   and pre-load fits hold back only `staging_past_reserve`.
 - **Not priced, and not knowable before the load:** tails first-fit strands past
@@ -8789,7 +8787,7 @@ percentage — done 2026-11-25"). Left:
 - **Not measured:** decode or prefill speed with a spilled cache (no hot path
   changed: the KV read seam was always by device address; a spilled run reads
   the spilled layers over PCIe), and the integrated GPU's behaviour under a real
-  (not `INFR_VRAM_LIMIT`) memory shortage.
+  (not `INFR_MAX_VRAM`) memory shortage.
 
 ### B-HUB-FANOUT-TEST-DEADLINE — a download test fails on a machine under heavy load (2026-12-22)
 
@@ -8804,7 +8802,7 @@ repeats alone. Likely fix: bound its waits by the download standing still, as
 
 ### B-GPU-TEST-LIMITED-STALE-READING — a GPU pool test can derive its VRAM limit from a lagging budget reading (2026-12-16)
 
-`pool::gpu_tests`' `limited_with` can derive its `INFR_VRAM_LIMIT` from a budget
+`pool::gpu_tests`' `limited_with` can derive its `INFR_MAX_VRAM` from a budget
 reading that still lags an earlier test's frees on RADV. It happened once, in a
 full `infr-vulkan --lib` run on the RX 9060 XT (linux-9060xt, on the S4c branch,
 landed as `fe3667cf`): the guard read 5703282688 B of room under a limit meant
@@ -8886,7 +8884,7 @@ class.
   there (`docs/plan/36-heapr.md`, S5).
 - `overflow_spills_the_minimum_when_nothing_fits` failed once on the XTX with S5
   ("1036 MiB of room: the backend placed 67108864 bytes in device memory, the
-  split priced 33554432"), in the first of two full `vram_limit_tests` runs; it
+  split priced 33554432"), in the first of two full `max_vram_tests` runs; it
   passed in the second, in three runs alone and on Raphael. It passed on both
   builds of S2's acceptance runs. S5 changes no input of `kv_stays_in_vram` that
   was read (the host KV is in host memory, admitted unasked, as before), so this
@@ -9498,7 +9496,7 @@ reserves to be sized from what each guards; constraints that still apply:
 
 - Never undercut today's margin on a large heap where it was measured necessary:
   no return of the gemma-4-31B mid-prefill failure the code's docs describe,
-  re-checked with `INFR_VRAM_LIMIT`-tight runs.
+  re-checked with `INFR_MAX_VRAM`-tight runs.
 - The budget guard and `kv_stays_in_vram` agree to the byte.
 
 Starting point from the orchestrator's read, unconfirmed: the pool's plan
@@ -9558,11 +9556,11 @@ system-wide: on the Xe1 (`Vulkan0`, Mesa ANV 26.3.1) it moved 1 to 12 MiB in 2 s
 with nothing allocating, and 13 to 28 MiB across a weight load, in both
 directions. `clamped_kv_commits_no_more_than_its_buffers_price` stopped reading
 it for the KV commitment (it reads the process's heap usage now), but other
-vram_limit tests still depend on a budget-derived figure and flake on the Xe1
-for that reason:
+max_vram tests still depend on a budget-derived figure and flake on the Xe1 for
+that reason:
 
 - **`auto_ctx_before_the_load_is_the_ctx_after_it`.** Failed in 2 of 5 runs of
-  the vram_limit and vram_fill suites on the Xe1 on 2026-12-13, both straight
+  the max_vram and vram_fill suites on the Xe1 on 2026-12-13, both straight
   after other heavy jobs; it passed alone twice and in the next 3 suite runs.
   The failure text is still not captured.
 - **The clamped tests (`clamped_default_ctx_allocates_its_estimate`,
@@ -9612,7 +9610,7 @@ paths, not a property a test asserts; a pure
 `max_slot`-widened ring is also not exercised at 2x.
 
 What would settle it: a paged-model load on `Vulkan1` with an explicit
-`paging.ring` at or below 246 MiB, the `vram_limit_tests` set on both GPUs, and
+`paging.ring` at or below 246 MiB, the `max_vram_tests` set on both GPUs, and
 the pure UMA-mask test above, recording that the fit's held bytes and the
 placement's carve agree at the doubled price.
 
@@ -11873,10 +11871,10 @@ ms against llama.cpp's 129.4 ms; what is left, largest first:
   choosing a kernel.
 
 **Paged decode throughput** is no longer here: the early-submit cadence
-(`paging.early_submit`) replaced the overlap the accidental watchdog split used
-to give, and the measured breakdown of a paged decode step and the larger
-options it points to are in `docs/plan/06-pager-eviction.md` ("A paged decode
-step, host and GPU" and step 5). What that slice found and left is B185.
+(`paging.early_submit_dispatches`) replaced the overlap the accidental watchdog
+split used to give, and the measured breakdown of a paged decode step and the
+larger options it points to are in `docs/plan/06-pager-eviction.md` ("A paged
+decode step, host and GPU" and step 5). What that slice found and left is B185.
 
 **Not re-measured:** the README / `docs/perf/results.md` table, which is a RADV
 snapshot.
@@ -11885,9 +11883,9 @@ snapshot.
 
 **Tag:** vulkan · perf · paging · **Blocked on:** nothing
 
-Found while adding `paging.early_submit` (`EarlySubmit` in `adapter/exec.rs`);
-the measurements are in `docs/plan/06-pager-eviction.md`, "A paged decode step,
-host and GPU".
+Found while adding `paging.early_submit_dispatches` (`EarlySubmit` in
+`adapter/exec.rs`); the measurements are in `docs/plan/06-pager-eviction.md`, "A
+paged decode step, host and GPU".
 
 - **The splitter undercounts a paged forward's dispatches.** `execute_static`
   adds to `submitted_dispatches` only the segments its own cut submits and the

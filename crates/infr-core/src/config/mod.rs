@@ -236,7 +236,7 @@ cfg_struct! {
         /// throughput mechanism, separate from the submit splitter (`device.submit_dispatches`),
         /// which bounds a submit against the GPU hang watchdog: a segment is closed when EITHER
         /// count is reached, so this never lengthens a submit the splitter would have cut.
-        early_submit: usize = 8,
+        early_submit_dispatches: usize = 8,
         /// Hand a resident weight's mapped pages back to the OS file cache once its bytes are in
         /// a DISCRETE GPU's memory (`infr_gguf::TensorBytes::release_resident`). Config only, no
         /// `INFR_*` key; `false` is the A/B switch.
@@ -341,13 +341,13 @@ cfg_struct! {
         pipeline_cache_disk: bool = true,
         /// `INFR_VRAM_GUARD`: refuse an allocation past the device's budget.
         vram_guard: bool = true,
-        /// `INFR_VRAM_LIMIT`: the most device memory each Vulkan device reports, in the shared
+        /// `INFR_MAX_VRAM`: the most device memory each Vulkan device reports, in the shared
         /// size grammar (a percentage is of the device's own figure). Caps the total and free
         /// bytes `VulkanBackend::vram` returns, so the context fit, the placement budgets and the
         /// allocation guard all budget against it; a limit at or above the device's memory does
         /// nothing. Applied per device, to the figure the guard counts (every heap on a
         /// unified-memory part). For testing memory pressure on a device with room to spare.
-        vram_limit: Option<SizeSpec> = None,
+        max_vram: Option<SizeSpec> = None,
         /// `INFR_ACT_RECYCLE_MB`: the most device memory, in MiB, the Vulkan backend keeps
         /// allocated for the per-forward `Activations` buffers it hands out again. A forward
         /// allocates and frees the same transient buffers, and the pool destroys a shared
@@ -424,7 +424,7 @@ cfg_struct! {
         dn_norm_prep: bool = true,
         /// `INFR_METAL_LMHEAD_MRV`: lift the mrv `out_f` ceiling, so the LM head takes that GEMV
         /// too.
-        lmhead_mrv_uncapped: bool = false,
+        lmhead_mrv: bool = false,
         /// `INFR_METAL_DELTANET`: read by `exec/replay.rs` and `exec/recurrent.rs` with one
         /// meaning.
         deltanet: bool = true,
@@ -450,10 +450,10 @@ cfg_struct! {
 cfg_struct! {
     /// CPU backend knobs.
     CpuCfg / PartialCpuCfg {
-        /// `INFR_CPU_SPIN`: spin-pool idle ceiling. Used to be a `OnceLock` memo; it is
+        /// `INFR_CPU_MAX_SPINS`: spin-pool idle ceiling. Used to be a `OnceLock` memo; it is
         /// now hoisted to a `SpinPool` field at construction, so it costs nothing per call AND a
         /// second pool can hold a different value.
-        spin: u32 = 32768,
+        max_spins: u32 = 32768,
         /// `INFR_CPU_SPINPOOL`: run jobs on the spin pool; off, they go through rayon.
         spinpool: bool = true,
         /// `INFR_CPU_REPACK_MB`: repack-cache byte budget, in MiB.
@@ -470,10 +470,10 @@ cfg_struct! {
         /// it keeps in cache across its weight rows (at least one). Unset: sized from the caches,
         /// as [`CpuCfg::prefill_rows`].
         prefill_tokens: Option<usize> = None,
-        /// `INFR_CPU_PREFILL_SPAN`: tokens one pass over the whole weight takes before the next
-        /// pass starts, the activations every compute thread shares in the last-level cache (at
-        /// least one). Unset: sized from the caches, as [`CpuCfg::prefill_rows`].
-        prefill_span: Option<usize> = None,
+        /// `INFR_CPU_PREFILL_SPAN_TOKENS`: tokens one pass over the whole weight takes before the
+        /// next pass starts, the activations every compute thread shares in the last-level cache
+        /// (at least one). Unset: sized from the caches, as [`CpuCfg::prefill_rows`].
+        prefill_span_tokens: Option<usize> = None,
         /// Cache-block the prefill `Op::MoeFfn` expert GEMMs as the prefill `Op::Linear` is
         /// ([`CpuCfg::prefill_rows`] and [`CpuCfg::prefill_tokens`], per bucket of the tokens
         /// routed to one expert; no span level). Speed only: every blocking gives the same bits.
@@ -855,12 +855,12 @@ cfg_struct! {
         /// compete with every other's. Requires `api_keys`; the server refuses to start with this
         /// on and no key, since there is nothing to partition by.
         prefix_cache_per_key: bool = false,
-        /// `INFR_MAX_TOKENS_CAP`: must be a positive integer, else the default.
-        max_tokens_cap: u32 = 131_072,
+        /// `INFR_SERVE_MAX_REPLY_TOKENS`: must be a positive integer, else the default.
+        max_reply_tokens: u32 = 131_072,
         /// `INFR_REQUEST_TIMEOUT_SECS`: per-request wall-clock deadline, in seconds. `0` (the
         /// default) means NO deadline.
         ///
-        /// OFF by default on purpose. `max_tokens_cap` bounds a request in TOKENS, which is a
+        /// OFF by default on purpose. `max_reply_tokens` bounds a request in TOKENS, which is a
         /// budget the client asked for; this bounds it in TIME, which the client did not. A
         /// deadline that fires mid-generation truncates a legitimate long reply — a slow model
         /// answering a hard prompt looks exactly like a stuck one from out here — so shipping a

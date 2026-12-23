@@ -621,7 +621,7 @@ with its Job Object limit; see [`infr-plat.md`](infr-plat.md)). Where no probe
 exists — any other platform — an explicit budget is required and the absence is
 reported, never guessed. See §7.
 
-**Fit pricing under `INFR_VRAM_LIMIT`.** The fit prices exactly the chunk the
+**Fit pricing under `INFR_MAX_VRAM`.** The fit prices exactly the chunk the
 placement runs: the paged fit (`paged_load_held` on the fit's refuse rung, with
 `paged_fit_ctx` over `paged_fit_candidates`), and for dense streaming
 (`dense_stream_load_held`) one predicate (`dense_stream_fits_at`) shared with
@@ -671,10 +671,10 @@ decoded (before the fix the run was refused).
 
 Recorded 2026-11-25, when the streamed spill's window was measured for
 `overflow_streams_weights_beside_a_wholly_spilled_cache`
-(`crates/infr-llama/src/seam/model/vram_limit_tests/spill.rs`): Qwen3-1.7B
-Q4_K_M, ctx 40960, RX 7900 XTX: 1800 MiB of room left the arenas short of their
-floor, 1850 and 1900 streamed with the whole cache in system RAM, 1950 kept the
-weights resident. The test derives its room from the spill rung's own pricing
+(`crates/infr-llama/src/seam/model/max_vram_tests/spill.rs`): Qwen3-1.7B Q4_K_M,
+ctx 40960, RX 7900 XTX: 1800 MiB of room left the arenas short of their floor,
+1850 and 1900 streamed with the whole cache in system RAM, 1950 kept the weights
+resident. The test derives its room from the spill rung's own pricing
 (`spill_resident_room`) and skips, saying so, where no window exists.
 
 **Qwen3-30B-A3B offload on the 16 GB card, measured.** Moved here on 2026-12-15

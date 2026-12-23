@@ -56,7 +56,7 @@ pub use tensor::{DType, Shape, TensorDesc, TensorId};
 /// room the allocator can still hand out (free VRAM less the allocation guard's headroom), for a
 /// Vulkan context (`device.ctx`) the KV capacity that room fits, for a context on a path with no
 /// VRAM fit the model's trained window, and for the Vulkan memory limit
-/// (`kernels.vulkan.vram_limit`, `INFR_VRAM_LIMIT`) the device's total memory as its guard counts
+/// (`kernels.vulkan.max_vram`, `INFR_MAX_VRAM`) the device's total memory as its guard counts
 /// it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SizeSpec {

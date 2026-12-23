@@ -130,8 +130,8 @@ adds:
   `streamed_float_prefill_matches_resident_with_float_coopmat`,
   `streamed_float_prefill_matches_resident_with_coopmat_fresh_acc` and
   `streamed_quant_takes_the_resident_kernels`, plus one real paged run (an MoE
-  model larger than the card, and a dense model streamed by `INFR_VRAM_LIMIT`)
-  on each device it ran on.
+  model larger than the card, and a dense model streamed by `INFR_MAX_VRAM`) on
+  each device it ran on.
 - The budgets the pager and the context fit read (`alloc_room`, the expert
   budget, the streaming ring size) must charge each mode's allocations to the
   heap they land in, so a mode change never makes a model page that stayed
@@ -196,7 +196,7 @@ adds:
   alike: every run with the limit and no `INFR_CACHE`, the XTX dense at 3g, and
   the Raphael MoE at 8g and dense at 3g and 4g. That refusal is fixed for
   streaming at the default context (`docs/config.md`,
-  `kernels.vulkan.vram_limit`); what is left is in B-VRAM-LIMIT-REFUSES-STREAM.
+  `kernels.vulkan.max_vram`); what is left is in B-VRAM-LIMIT-REFUSES-STREAM.
 
 - **Decode cost** of the `HOST` barrier and the ring settle: tg64 at d0
   (`infr bench -p 0 -n 64 -r 3`, the default llama-bench workload), `main` and

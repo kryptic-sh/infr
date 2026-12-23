@@ -15,14 +15,14 @@ pub struct VramInfo {
     /// True when this snapshot counted every heap because the device has unified memory (see
     /// [`Capabilities::unified_memory`]) — only affects how the guard words its error.
     pub uma: bool,
-    /// The device's own `total` when `kernels.vulkan.vram_limit` (`INFR_VRAM_LIMIT`) capped this
+    /// The device's own `total` when `kernels.vulkan.max_vram` (`INFR_MAX_VRAM`) capped this
     /// snapshot below it; `None` when nothing was capped. [`VramInfo::limit_note`] labels the
     /// figures where this crate prints them (the allocation guard's refusal, the `prof.vram`
     /// post-load line) and where `infr-llama` prints them (the `ctx clamp` warning and the "no
     /// usable KV cache fits" refusal); the startup log, `infr devices`, `infr tune show` and
     /// `infr serve`'s `/status` report the configured limit and the device's real total directly.
     pub limited_from: Option<u64>,
-    /// The configured `kernels.vulkan.vram_limit` (`INFR_VRAM_LIMIT`) resolved to bytes against
+    /// The configured `kernels.vulkan.max_vram` (`INFR_MAX_VRAM`) resolved to bytes against
     /// the device's real total whenever a limit is set, even if it is at or above that total and
     /// therefore did not cap `total`; `None` when no limit is configured.
     pub configured_limit: Option<u64>,
@@ -77,7 +77,7 @@ impl Default for VramInfo {
 }
 
 impl VramInfo {
-    /// The device's real total memory in bytes, before any `kernels.vulkan.vram_limit` cap.
+    /// The device's real total memory in bytes, before any `kernels.vulkan.max_vram` cap.
     pub fn device_total(&self) -> u64 {
         self.limited_from.unwrap_or(self.total)
     }
@@ -132,23 +132,23 @@ impl VramInfo {
         }
     }
 
-    /// `" (limited from <device total> by INFR_VRAM_LIMIT)"` when this snapshot was capped, else
+    /// `" (limited from <device total> by INFR_MAX_VRAM)"` when this snapshot was capped, else
     /// empty: the label a message printing this snapshot's figures appends to them.
     pub fn limit_note(&self) -> String {
         match self.limited_from {
-            Some(real) => format!(" (limited from {} by INFR_VRAM_LIMIT)", fmt_bytes(real)),
+            Some(real) => format!(" (limited from {} by INFR_MAX_VRAM)", fmt_bytes(real)),
             None => String::new(),
         }
     }
 }
 
-/// Refuse a `kernels.vulkan.vram_limit` of zero bytes, from any layer (the environment layer
+/// Refuse a `kernels.vulkan.max_vram` of zero bytes, from any layer (the environment layer
 /// already refuses it with its own message): a limit of nothing is never meant, and it would turn
 /// every allocation into a refusal rather than switching the limit off.
-pub(crate) fn check_vram_limit(limit: Option<SizeSpec>) -> Result<()> {
+pub(crate) fn check_max_vram(limit: Option<SizeSpec>) -> Result<()> {
     match limit {
         Some(SizeSpec::Bytes(0)) => Err(be(
-            "kernels.vulkan.vram_limit is 0 bytes: a limit must leave the device some memory \
+            "kernels.vulkan.max_vram is 0 bytes: a limit must leave the device some memory \
              (unset it to run without one)"
                 .to_string(),
         )),
@@ -156,7 +156,7 @@ pub(crate) fn check_vram_limit(limit: Option<SizeSpec>) -> Result<()> {
     }
 }
 
-/// The bytes `limit` (`kernels.vulkan.vram_limit`, a percentage of `total`) leaves a device whose
+/// The bytes `limit` (`kernels.vulkan.max_vram`, a percentage of `total`) leaves a device whose
 /// guard counts `total` bytes: `None` when there is no limit or it is at or above `total`, where it
 /// changes nothing. A limit never raises a figure.
 pub(crate) fn vram_cap(limit: Option<SizeSpec>, total: u64) -> Option<u64> {
@@ -174,7 +174,7 @@ pub(crate) enum BudgetCeiling {
     /// Windows WDDM discrete GPU ([`wddm_discrete_budget_ceiling`]): the driver's `heapUsage` is
     /// honest, while `heapBudget` starts near 97% of physical VRAM when idle and can contract
     /// under heavy allocation. [`VramInfo::capped`] runs on the raw driver reading (so a small
-    /// `vram_limit` does not mistake the WDDM headroom for already-used VRAM), and `available` is
+    /// `max_vram` does not mistake the WDDM headroom for already-used VRAM), and `available` is
     /// then clamped to the ceiling, `memory.wddm_budget_pct` of each device-local heap.
     WddmPhysical(Vec<u64>),
 }
@@ -564,12 +564,12 @@ pub(crate) fn heap_counted(uma: bool, device_local: bool) -> bool {
 }
 
 /// Pure helper for [`vram_info`]: combines per-heap [`HeapSnapshot`] readings with an optional
-/// [`BudgetCeiling`] and `vram_limit`.
+/// [`BudgetCeiling`] and `max_vram`.
 ///
 /// - [`BudgetCeiling::AnvTracked`]: ceiling is applied before [`VramInfo::capped`] so ANV's
 ///   growing budget does not hide this process's usage.
 /// - [`BudgetCeiling::WddmPhysical`]: [`VramInfo::capped`] runs on the raw driver reading so a
-///   small `vram_limit` sees real driver usage instead of treating the WDDM headroom as
+///   small `max_vram` sees real driver usage instead of treating the WDDM headroom as
 ///   already-used VRAM; `available` is then clamped to the `memory.wddm_budget_pct` physical
 ///   ceiling when `apply_ceiling` is true.
 pub(crate) fn vram_info_from(
@@ -578,7 +578,7 @@ pub(crate) fn vram_info_from(
     uma: bool,
     apply_ceiling: bool,
     budget_ceiling: Option<&BudgetCeiling>,
-    vram_limit: Option<SizeSpec>,
+    max_vram: Option<SizeSpec>,
 ) -> VramInfo {
     let mut total = 0u64;
     let mut driver_avail = 0u64;
@@ -609,7 +609,7 @@ pub(crate) fn vram_info_from(
                 uma,
                 ..VramInfo::default()
             }
-            .capped(vram_limit);
+            .capped(max_vram);
             info.available = info.available.min(held_avail);
             info
         }
@@ -620,7 +620,7 @@ pub(crate) fn vram_info_from(
             uma,
             ..VramInfo::default()
         }
-        .capped(vram_limit),
+        .capped(max_vram),
     }
 }
 
@@ -661,14 +661,14 @@ pub(crate) fn vram_info_from(
 /// `apply_ceiling` selects the device's budget ceiling ([`VulkanShared::budget_ceiling`]), as every
 /// admission and sizing decision does; without it the snapshot is the driver's reading as it is.
 pub(crate) fn vram_info(s: &VulkanShared, apply_ceiling: bool) -> VramInfo {
-    vram_info_with_limit(s, apply_ceiling, s.vram_limit)
+    vram_info_with_limit(s, apply_ceiling, s.max_vram)
 }
 
-/// [`vram_info`] with an explicit `vram_limit` override (`None` ignores `s.vram_limit`).
+/// [`vram_info`] with an explicit `max_vram` override (`None` ignores `s.max_vram`).
 fn vram_info_with_limit(
     s: &VulkanShared,
     apply_ceiling: bool,
-    vram_limit: Option<SizeSpec>,
+    max_vram: Option<SizeSpec>,
 ) -> VramInfo {
     let (mp, reading) = memory_reading(s);
     let uma = s.caps.unified_memory;
@@ -703,15 +703,15 @@ fn vram_info_with_limit(
             uma,
             apply_ceiling,
             ceiling,
-            vram_limit,
+            max_vram,
         )
     }
 }
 
 /// Raw live driver availability (`budget - usage`) on counted heaps with neither the backend's
-/// budget ceiling (`apply_ceiling = false`) nor `vram_limit` (`None`) applied.
+/// budget ceiling (`apply_ceiling = false`) nor `max_vram` (`None`) applied.
 ///
-/// Both clamps must stay off here: a tight `INFR_VRAM_LIMIT` saturating `available` at `0` would
+/// Both clamps must stay off here: a tight `INFR_MAX_VRAM` saturating `available` at `0` would
 /// hide a post-free reclaim, and on Mesa ANV (`BudgetCeiling::AnvTracked`), raw `heapBudget` sits
 /// above `ceiling` while the staging ring is live — clamping `before` down to `ceiling` makes the
 /// transient `-128 MiB` dip on `drop(ring)` look like an immediate fake rise equal to
@@ -1195,7 +1195,7 @@ impl VulkanBackend {
     /// [`vram`](Self::vram) as the driver reports it, without the ceiling this backend holds the
     /// reading at where the driver's free figure does not drop with its own allocations: the
     /// figure a backend opened now would start from. For measuring what the device holds (a test
-    /// building a `kernels.vulkan.vram_limit` on the memory in use reads it over time on one
+    /// building a `kernels.vulkan.max_vram` on the memory in use reads it over time on one
     /// backend); every admission and sizing decision reads [`vram`](Self::vram). Hidden: only a
     /// test calls it.
     #[doc(hidden)]

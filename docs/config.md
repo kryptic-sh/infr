@@ -64,7 +64,7 @@ gemm_warp = false    # as INFR_GEMM_WARP=0 does
 pipeline = [0, 1]    # or ["Vulkan0", "Vulkan1"]
 
 [serve]
-max_tokens_cap = 8192
+max_reply_tokens = 8192
 stats_interval_secs = 10  # throughput line every 10 s; 0 turns it off
 ```
 
@@ -98,14 +98,14 @@ not parse is a hard error at startup, on every subcommand, naming the variable
 and the value (`INFR_CTX=banana`, or `INFR_REQUEST_TIMEOUT_SECS=30s` where a
 plain number is expected). It never falls back to the default, so a typo in a
 limit cannot leave the server without one. Where `0` means nothing, it is
-refused too: `INFR_UBATCH_PARALLEL`, `INFR_KV_SLOTS`, `INFR_MAX_TOKENS_CAP`,
-`INFR_SERVE_MAX_BODY_BYTES`, and a `INFR_BDA_CHUNK_*` below 2. `INFR_UBATCH=0`
-stays accepted as "pinned, no usable height", as `--ubatch 0` is. The device
-lists, `INFR_SUBMIT_DISPATCHES`, `INFR_GPU_WAIT_TIMEOUT_MS`, `INFR_VRAM_LIMIT`,
-`INFR_CPU_MAX_TIER` and `INFR_TUNE` (see
-[Vulkan kernel tuning](kernel-tuning.md)) are strict the same way. Presence and
-flag keys accept any value, and a free-string, path or KV dtype value is read as
-given.
+refused too: `INFR_UBATCH_PARALLEL`, `INFR_KV_SLOTS`,
+`INFR_SERVE_MAX_REPLY_TOKENS`, `INFR_SERVE_MAX_BODY_BYTES`, and a
+`INFR_BDA_CHUNK_*` below 2. `INFR_UBATCH=0` stays accepted as "pinned, no usable
+height", as `--ubatch 0` is. The device lists, `INFR_SUBMIT_DISPATCHES`,
+`INFR_GPU_WAIT_TIMEOUT_MS`, `INFR_MAX_VRAM`, `INFR_CPU_MAX_TIER` and `INFR_TUNE`
+(see [Vulkan kernel tuning](kernel-tuning.md)) are strict the same way. Presence
+and flag keys accept any value, and a free-string, path or KV dtype value is
+read as given.
 
 ### Diagnostics announce themselves
 
@@ -286,13 +286,13 @@ tracing costs nothing measurable.
 
 The other paging keys:
 
-| key                | env                | default      | what it does                                                                                                                                                                                                                               |
-| ------------------ | ------------------ | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `dram_bypass`      | `INFR_DRAM_BYPASS` | off          | read paged blocks straight from disk into GPU memory with no host cache (a set value other than `""` or `0` turns it on). A unified-memory device takes that shape by itself; the flag forces it anywhere, and outranks every `dram` value |
-| `layer_major`      | `INFR_LAYER_MAJOR` | unset (auto) | `0` forces chunk-major prefill, any other value forces layer-major. Unset: layer-major whenever the weights stream, chunk-major when they are resident                                                                                     |
-| `layer_major_rows` | none               | unset (auto) | the most prompt rows one layer-major prefill segment carries between layers (below)                                                                                                                                                        |
-| `early_submit`     | none               | `8`          | dispatches after which a paged Vulkan forward closes its open segment and submits it; `0` is off (below)                                                                                                                                   |
-| `release_uploaded` | none               | on           | give a resident weight's mapped pages back to the OS file cache once it is in a discrete GPU's memory; `false` is the A/B switch (below)                                                                                                   |
+| key                       | env                | default      | what it does                                                                                                                                                                                                                               |
+| ------------------------- | ------------------ | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `dram_bypass`             | `INFR_DRAM_BYPASS` | off          | read paged blocks straight from disk into GPU memory with no host cache (a set value other than `""` or `0` turns it on). A unified-memory device takes that shape by itself; the flag forces it anywhere, and outranks every `dram` value |
+| `layer_major`             | `INFR_LAYER_MAJOR` | unset (auto) | `0` forces chunk-major prefill, any other value forces layer-major. Unset: layer-major whenever the weights stream, chunk-major when they are resident                                                                                     |
+| `layer_major_rows`        | none               | unset (auto) | the most prompt rows one layer-major prefill segment carries between layers (below)                                                                                                                                                        |
+| `early_submit_dispatches` | none               | `8`          | dispatches after which a paged Vulkan forward closes its open segment and submits it; `0` is off (below)                                                                                                                                   |
+| `release_uploaded`        | none               | on           | give a resident weight's mapped pages back to the OS file cache once it is in a discrete GPU's memory; `false` is the A/B switch (below)                                                                                                   |
 
 Layer-major prefill runs the chunk loop inside the layer loop, so a prompt
 sweeps the weights once instead of once per `device.ubatch` chunk. With
@@ -302,13 +302,13 @@ segments of whole chunks, each layer-major, so the residual streams it holds
 stay bounded and the weights are swept once per segment. Every other family
 carries the whole prompt.
 
-`early_submit`: a paged forward is re-recorded every token, so the GPU would
-idle until the host had recorded all of it. Submitting the open segment once it
-holds this many dispatches lets the GPU run those while the host records the
-rest. The count doubles after every cut and starts over when the forward drains
-the queue or rotates its staging ring. A segment is also closed by
-`device.submit_dispatches`, so this never lengthens a submit the splitter would
-have cut.
+`early_submit_dispatches`: a paged forward is re-recorded every token, so the
+GPU would idle until the host had recorded all of it. Submitting the open
+segment once it holds this many dispatches lets the GPU run those while the host
+records the rest. The count doubles after every cut and starts over when the
+forward drains the queue or rotates its staging ring. A segment is also closed
+by `device.submit_dispatches`, so this never lengthens a submit the splitter
+would have cut.
 
 `release_uploaded`: without it every page the upload read stays in the process's
 resident set for as long as the model is loaded, and on Windows those pages
@@ -351,7 +351,7 @@ and these exist to force one off when bisecting a correctness or perf problem.
   a launch does not re-run the driver's AIR → GPU-ISA back end for every kernel;
   the MSL → AIR front end is not cacheable and still runs every launch). Like
   `kernels.cpu.reference` it has no `INFR_*` twin.
-- **`[kernels.cpu]`** — `spin` (spin-pool idle ceiling), `spinpool`,
+- **`[kernels.cpu]`** — `max_spins` (spin-pool idle ceiling), `spinpool`,
   `repack_mb`, `reference` (the bit-reference kernel path, which has no `INFR_*`
   twin and never had one), and `core_spread` (keep the spin pool's threads, and
   the thread running the graph, on one logical processor per allowed core so no
@@ -373,9 +373,9 @@ and these exist to force one off when bisecting a correctness or perf problem.
   GEMMs: `prefill_rows` (`INFR_CPU_PREFILL_ROWS`: weight rows one task holds
   while its token blocks pass over them, rounded down to the route's eight-row
   group where it has one), `prefill_tokens` (`INFR_CPU_PREFILL_TOKENS`: tokens a
-  task runs over those rows at a time) and `prefill_span`
-  (`INFR_CPU_PREFILL_SPAN`: tokens one pass over the whole weight takes). Each
-  unset is sized from the caches one compute thread gets, read from the OS
+  task runs over those rows at a time) and `prefill_span_tokens`
+  (`INFR_CPU_PREFILL_SPAN_TOKENS`: tokens one pass over the whole weight takes).
+  Each unset is sized from the caches one compute thread gets, read from the OS
   (`infr_plat::cache`: L1d, L2 and L3 with how many logical processors share
   each, divided among the workers on it), so the defaults follow the CPU; set,
   it is taken as given, at least one. Unset, the packed AVX-512 VNNI GEMM (Q4_K,
@@ -435,61 +435,61 @@ any other; the variables of the keys that are off by default turn theirs on:
 | `bda_chunk_elems` | `INFR_BDA_CHUNK_ELEMS` | `2^32`  | the most elements one device-address unit may cover before a weight is split: in the dense GEMV a weight that reaches the cap is split into output-row chunks (folding any nonzero slice offset such as fused-QKV or quantized DSV4 `wo_a` into each chunk's 64-bit base address), and the embedding gather folds rows into the 64-bit base. At the default caps only the LM head and embedding tables reach them; a lowered cap reaches every dense weight, and the tiled prefill GEMMs then reroute it to the per-row GEMV or refuse it. A smaller cap forces the split, mainly for the parity test. `0` and `1` are refused at config load from every source (environment, file and `--set`), and once a model's shapes are known at load time a cap too small to split any breaching dense weight into 64-row chunks is refused cleanly with an error naming the key and minimum |
 | `bda_chunk_bytes` | `INFR_BDA_CHUNK_BYTES` | `2^32`  | the same cap in bytes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
-`[kernels.metal]` keys. Every key is on by default except `lmhead_mrv_uncapped`,
-and the variable of one that is on turns it off with `0` or an empty value. The
-terms: **native** means the weight is read in its own dtype; with it off the
-weight is dequantized to a cached f32 buffer and run through `linear_f32`.
-**CMM** is the cooperative `simdgroup_matrix` GEMM, in llama.cpp's `mul_mm`
-shape: a 64-output by 32-token tile per 128-thread threadgroup, f16 operands,
-f32 accumulation, skipped where the pipeline cannot run 128 threads. **RT** is
-the row-tiled kernel: one simdgroup per 8-row tile and output, reusing the
-weight across the rows, exact f32. The Apple backend cannot be run on Linux, so
-these are validated by macOS CI.
+`[kernels.metal]` keys. Every key is on by default except `lmhead_mrv`, and the
+variable of one that is on turns it off with `0` or an empty value. The terms:
+**native** means the weight is read in its own dtype; with it off the weight is
+dequantized to a cached f32 buffer and run through `linear_f32`. **CMM** is the
+cooperative `simdgroup_matrix` GEMM, in llama.cpp's `mul_mm` shape: a 64-output
+by 32-token tile per 128-thread threadgroup, f16 operands, f32 accumulation,
+skipped where the pipeline cannot run 128 threads. **RT** is the row-tiled
+kernel: one simdgroup per 8-row tile and output, reusing the weight across the
+rows, exact f32. The Apple backend cannot be run on Linux, so these are
+validated by macOS CI.
 
-| key                   | env                        | what it does                                                                                                                                                                                                      |
-| --------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `f16_native`          | `INFR_METAL_F16_NATIVE`    | read F16 weights in F16; `f16_cmm` and `f16_rt` need it                                                                                                                                                           |
-| `f32_native`          | `INFR_METAL_F32_NATIVE`    | read F32 weights in F32; `f32_cmm` and `f32_rt` need it                                                                                                                                                           |
-| `bf16_native`         | `INFR_METAL_BF16_NATIVE`   | read BF16 weights in BF16; `bf16_cmm` and `bf16_rt` need it                                                                                                                                                       |
-| `f16_cmm`             | `INFR_METAL_F16_CMM`       | the F16 CMM GEMM, for 8 or more rows and widths that are multiples of 32 (input) and 64 (output)                                                                                                                  |
-| `f32_cmm`             | `INFR_METAL_F32_CMM`       | the F32 CMM GEMM, same shape rule as `f16_cmm`                                                                                                                                                                    |
-| `bf16_cmm`            | `INFR_METAL_BF16_CMM`      | the BF16 CMM GEMM, for 6 or more rows and widths that are multiples of 32 (input) and 64 (output)                                                                                                                 |
-| `f16_rt`              | `INFR_METAL_F16_RT`        | the F16 RT kernel, for 2 to 15 rows and an input width that is a multiple of 16                                                                                                                                   |
-| `f32_rt`              | `INFR_METAL_F32_RT`        | the F32 RT kernel, for 2 to 15 rows and an input width that is a multiple of 16                                                                                                                                   |
-| `bf16_rt`             | `INFR_METAL_BF16_RT`       | the BF16 RT kernel, for 2 or more rows with no upper bound, and an input width that is a multiple of 16                                                                                                           |
-| `q5k_rt`              | `INFR_METAL_Q5K_RT`        | send a Q5_K `Linear` of exactly 4 rows to RT; off, it takes CMM like the other row counts. It applies only while `kquant_native` is on: with that off a Q5_K weight takes the quik kernels and this never matches |
-| `kquant_native`       | `INFR_METAL_KQUANT_NATIVE` | read Q5_K, Q2_K and Q3_K blocks raw (Q4_K and Q6_K always do); off, those three go through the factored quik repack for every shape                                                                               |
-| `rmsnorm_vec4`        | `INFR_METAL_RMSNORM_VEC4`  | the vec4 RMSNorm, for up to 4 rows with a dimension of at least 2048 that is a multiple of 4                                                                                                                      |
-| `conv1d_par`          | `INFR_METAL_CONV1D_PAR`    | the parallel conv1d, for at least `max(kernel - 1, 2)` rows; it is part of the `deltanet` arm and needs it on                                                                                                     |
-| `dn_gate_prep`        | `INFR_METAL_DN_GATE_PREP`  | the DeltaNet gate-prep kernel, for 8 or more rows                                                                                                                                                                 |
-| `dn_norm_prep`        | `INFR_METAL_DN_NORM_PREP`  | the DeltaNet norm-prep kernel, for 8 or more rows; it also needs `dn_gate_prep`                                                                                                                                   |
-| `lmhead_mrv_uncapped` | `INFR_METAL_LMHEAD_MRV`    | off by default; any set value lifts the 65535 output-width ceiling of the 2 to 8 row Q4_K and Q6_K `_mrv` GEMV, so the LM head takes it too                                                                       |
-| `deltanet`            | `INFR_METAL_DELTANET`      | the on-device `Conv1dSilu`, `ShortConv` and `DeltaNet` arms; `0` turns it off, and a graph with those ops then leaves the decode replay                                                                           |
-| `moe`                 | `INFR_METAL_MOE`           | the `MoeFfn` kernel; `0` turns it off, and the graph then leaves the decode replay too                                                                                                                            |
+| key             | env                        | what it does                                                                                                                                                                                                      |
+| --------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `f16_native`    | `INFR_METAL_F16_NATIVE`    | read F16 weights in F16; `f16_cmm` and `f16_rt` need it                                                                                                                                                           |
+| `f32_native`    | `INFR_METAL_F32_NATIVE`    | read F32 weights in F32; `f32_cmm` and `f32_rt` need it                                                                                                                                                           |
+| `bf16_native`   | `INFR_METAL_BF16_NATIVE`   | read BF16 weights in BF16; `bf16_cmm` and `bf16_rt` need it                                                                                                                                                       |
+| `f16_cmm`       | `INFR_METAL_F16_CMM`       | the F16 CMM GEMM, for 8 or more rows and widths that are multiples of 32 (input) and 64 (output)                                                                                                                  |
+| `f32_cmm`       | `INFR_METAL_F32_CMM`       | the F32 CMM GEMM, same shape rule as `f16_cmm`                                                                                                                                                                    |
+| `bf16_cmm`      | `INFR_METAL_BF16_CMM`      | the BF16 CMM GEMM, for 6 or more rows and widths that are multiples of 32 (input) and 64 (output)                                                                                                                 |
+| `f16_rt`        | `INFR_METAL_F16_RT`        | the F16 RT kernel, for 2 to 15 rows and an input width that is a multiple of 16                                                                                                                                   |
+| `f32_rt`        | `INFR_METAL_F32_RT`        | the F32 RT kernel, for 2 to 15 rows and an input width that is a multiple of 16                                                                                                                                   |
+| `bf16_rt`       | `INFR_METAL_BF16_RT`       | the BF16 RT kernel, for 2 or more rows with no upper bound, and an input width that is a multiple of 16                                                                                                           |
+| `q5k_rt`        | `INFR_METAL_Q5K_RT`        | send a Q5_K `Linear` of exactly 4 rows to RT; off, it takes CMM like the other row counts. It applies only while `kquant_native` is on: with that off a Q5_K weight takes the quik kernels and this never matches |
+| `kquant_native` | `INFR_METAL_KQUANT_NATIVE` | read Q5_K, Q2_K and Q3_K blocks raw (Q4_K and Q6_K always do); off, those three go through the factored quik repack for every shape                                                                               |
+| `rmsnorm_vec4`  | `INFR_METAL_RMSNORM_VEC4`  | the vec4 RMSNorm, for up to 4 rows with a dimension of at least 2048 that is a multiple of 4                                                                                                                      |
+| `conv1d_par`    | `INFR_METAL_CONV1D_PAR`    | the parallel conv1d, for at least `max(kernel - 1, 2)` rows; it is part of the `deltanet` arm and needs it on                                                                                                     |
+| `dn_gate_prep`  | `INFR_METAL_DN_GATE_PREP`  | the DeltaNet gate-prep kernel, for 8 or more rows                                                                                                                                                                 |
+| `dn_norm_prep`  | `INFR_METAL_DN_NORM_PREP`  | the DeltaNet norm-prep kernel, for 8 or more rows; it also needs `dn_gate_prep`                                                                                                                                   |
+| `lmhead_mrv`    | `INFR_METAL_LMHEAD_MRV`    | off by default; any set value lifts the 65535 output-width ceiling of the 2 to 8 row Q4_K and Q6_K `_mrv` GEMV, so the LM head takes it too                                                                       |
+| `deltanet`      | `INFR_METAL_DELTANET`      | the on-device `Conv1dSilu`, `ShortConv` and `DeltaNet` arms; `0` turns it off, and a graph with those ops then leaves the decode replay                                                                           |
+| `moe`           | `INFR_METAL_MOE`           | the `MoeFfn` kernel; `0` turns it off, and the graph then leaves the decode replay too                                                                                                                            |
 
-**`kernels.vulkan.vram_limit`** (`INFR_VRAM_LIMIT`, the size grammar: `4g`,
-`1536m`, or a percentage of the device's own figure) makes a Vulkan device
-report no more memory than the limit: its total becomes the limit, and its free
-memory the limit less what the device already reports as not free. On a device
-with a live budget (`VK_EXT_memory_budget`) that is this process's memory, other
-processes', and whatever part of the heap the driver keeps out of the budget it
-hands out; without one it is nothing, and the free figure is the whole limit.
-The context fit, the KV format rungs, the placement budgets and the allocation
-guard all read those figures, so a run budgets and is refused as it would be on
-a device that small, while still running on the real GPU. It exists to test
-memory pressure on a device with room to spare. It only lowers: a limit at or
-above the device's memory does nothing. Zero is refused (a limit of nothing is
-never meant; unset it for no limit), as is a value that is not a size. It
-applies to each device a run opens, to the figure the guard counts there (the
-device-local heaps on a discrete GPU, every heap on an integrated one).
-`infr devices` prints the limit under each device it lowers, a run's startup log
-says what it budgets against beside the device's own figure, and the guard's
-refusal, the `ctx clamp` warning and the "no usable KV cache fits" refusal label
-their figures as limited. `infr serve`'s `/status` keeps `total_bytes` and
-`available_bytes` as the budget in force and adds `device_total_bytes` (the
-device's real total) and `limit_bytes` (the configured limit in bytes, or `null`
-when unset); `infr tune show` prints a `memory:` line (and a `"memory"` object
-under `--json`) with the same figures.
+**`kernels.vulkan.max_vram`** (`INFR_MAX_VRAM`, the size grammar: `4g`, `1536m`,
+or a percentage of the device's own figure) makes a Vulkan device report no more
+memory than the limit: its total becomes the limit, and its free memory the
+limit less what the device already reports as not free. On a device with a live
+budget (`VK_EXT_memory_budget`) that is this process's memory, other processes',
+and whatever part of the heap the driver keeps out of the budget it hands out;
+without one it is nothing, and the free figure is the whole limit. The context
+fit, the KV format rungs, the placement budgets and the allocation guard all
+read those figures, so a run budgets and is refused as it would be on a device
+that small, while still running on the real GPU. It exists to test memory
+pressure on a device with room to spare. It only lowers: a limit at or above the
+device's memory does nothing. Zero is refused (a limit of nothing is never
+meant; unset it for no limit), as is a value that is not a size. It applies to
+each device a run opens, to the figure the guard counts there (the device-local
+heaps on a discrete GPU, every heap on an integrated one). `infr devices` prints
+the limit under each device it lowers, a run's startup log says what it budgets
+against beside the device's own figure, and the guard's refusal, the `ctx clamp`
+warning and the "no usable KV cache fits" refusal label their figures as
+limited. `infr serve`'s `/status` keeps `total_bytes` and `available_bytes` as
+the budget in force and adds `device_total_bytes` (the device's real total) and
+`limit_bytes` (the configured limit in bytes, or `null` when unset);
+`infr tune show` prints a `memory:` line (and a `"memory"` object under
+`--json`) with the same figures.
 
 A model larger than the limit is not refused at its default context: it is paged
 (an MoE, on the fit's refuse rung) or streamed (a dense model) instead, as it
@@ -689,7 +689,7 @@ all `stages`. Old spellings were dropped cleanly and are simply no longer read.
 one per client — a comma-separated list in the environment and `--set`, a list
 in the file; unset, **empty** or only empty entries means no auth. It gates
 `/v1/chat/completions`, `/v1/completions`, `/v1/models`, `/metrics` and
-`/status`, never `/health`), `prefix_cache_per_key` (below), `max_tokens_cap`,
+`/status`, never `/health`), `prefix_cache_per_key` (below), `max_reply_tokens`,
 `request_timeout_secs` (per-request wall-clock deadline in seconds; `0`, the
 default, means no deadline — a deadline truncates a legitimate slow reply, so it
 is opt-in), and `stats_interval_secs` (`INFR_SERVE_STATS_SECS` — how often the
@@ -960,17 +960,17 @@ appears in the tree without an entry in `KEYS`, `NOT_MIGRATED` or `NOT_KNOBS`.
 The table below gives examples of the groups, not every key; `NOT_MIGRATED` is
 the authority:
 
-| Group                                 | Keys (see `NOT_MIGRATED` for the full list)                                                                                           |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| llama.cpp fixtures                    | `INFR_LLAMA_DIFFUSION_CLI`, `INFR_LLAMA_FIXTURE_OUT`, `INFR_LLAMA_DEBUG`                                                              |
-| EXL3 oracle fixtures                  | `INFR_EXL3_DUMP`, `INFR_EXL3_DUMP_MODEL`, `INFR_EXL3_TENSOR_DUMP`                                                                     |
-| UMA placement probe                   | `INFR_UMA_PROBE_MIB`, `INFR_UMA_PROBE_ROUNDS`, `INFR_UMA_PROBE_DIR`                                                                   |
-| WDDM budget probe                     | `INFR_WDDM_PROBE_MIB`, `INFR_WDDM_PROBE_STEP_MIB`, `INFR_WDDM_PROBE_HOLD_S`, `INFR_WDDM_PROBE_WAIT_S`, `INFR_WDDM_PROBE_RESERVE_FILL` |
-| CPU math benchmark                    | `INFR_MATH_BENCH_CPU_ELEMENTS`, `INFR_MATH_BENCH_CPU_REPS`                                                                            |
-| int8 and activation-quant accuracy    | `INFR_ACC_*`, `INFR_AQ_*`                                                                                                             |
-| Golden blessing, model-specific tests | `INFR_BLESS`, `INFR_OP_HASH_BLESS`, `INFR_DSV4_*`, `INFR_L4_*`                                                                        |
-| Metal probes                          | `INFR_METAL_MOE_ROWS`, `INFR_METAL_MOE_REPS`                                                                                          |
-| Tolerance, precision and probe runs   | `INFR_TOL_*`, `INFR_PRECISION_MODELS`, `INFR_PROBE_*`, `INFR_REFCACHE_*`                                                              |
+| Group                                 | Keys (see `NOT_MIGRATED` for the full list)                                                                                                 |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| llama.cpp fixtures                    | `INFR_LLAMA_DIFFUSION_CLI`, `INFR_LLAMA_FIXTURE_OUT`, `INFR_LLAMA_DEBUG`                                                                    |
+| EXL3 oracle fixtures                  | `INFR_EXL3_DUMP`, `INFR_EXL3_DUMP_MODEL`, `INFR_EXL3_TENSOR_DUMP`                                                                           |
+| UMA placement probe                   | `INFR_UMA_PROBE_MIB`, `INFR_UMA_PROBE_ROUNDS`, `INFR_UMA_PROBE_DIR`                                                                         |
+| WDDM budget probe                     | `INFR_WDDM_PROBE_MIB`, `INFR_WDDM_PROBE_STEP_MIB`, `INFR_WDDM_PROBE_HOLD_SECS`, `INFR_WDDM_PROBE_WAIT_SECS`, `INFR_WDDM_PROBE_RESERVE_FILL` |
+| CPU math benchmark                    | `INFR_MATH_BENCH_CPU_ELEMENTS`, `INFR_MATH_BENCH_CPU_REPS`                                                                                  |
+| int8 and activation-quant accuracy    | `INFR_ACC_*`, `INFR_AQ_*`                                                                                                                   |
+| Golden blessing, model-specific tests | `INFR_BLESS`, `INFR_OP_HASH_BLESS`, `INFR_DSV4_*`, `INFR_L4_*`                                                                              |
+| Metal probes                          | `INFR_METAL_MOE_ROWS`, `INFR_METAL_MOE_REPS`                                                                                                |
+| Tolerance, precision and probe runs   | `INFR_TOL_*`, `INFR_PRECISION_MODELS`, `INFR_PROBE_*`, `INFR_REFCACHE_*`                                                                    |
 
 `INFR_TEST_GGUF` (points `infr-gguf`'s tests at a `.gguf` on disk) and
 `INFR_TEST_MODEL` (overrides the HF-cache lookup for the model-backed tests) are

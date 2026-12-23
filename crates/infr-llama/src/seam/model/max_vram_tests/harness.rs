@@ -52,7 +52,7 @@ pub(in crate::seam::model) fn limited_cfg_with(
     edit: impl FnOnce(&mut EngineConfig),
 ) -> Arc<EngineConfig> {
     let mut cfg = infr_testkit::env_device_config();
-    cfg.kernels.vulkan.vram_limit = Some(SizeSpec::Bytes(limit));
+    cfg.kernels.vulkan.max_vram = Some(SizeSpec::Bytes(limit));
     cfg.device.ctx = ctx.map(|c| SizeSpec::Bytes(c as u64));
     edit(&mut cfg);
     Arc::new(cfg)

@@ -81,14 +81,14 @@ fn default_config_matches_documented_defaults() {
     assert!(d.kernels.vulkan.mmv);
     assert!(!d.kernels.vulkan.mmv_decode);
     // cpu, serve.
-    assert_eq!(d.kernels.cpu.spin, 1 << 15);
+    assert_eq!(d.kernels.cpu.max_spins, 1 << 15);
     assert!(d.kernels.cpu.spinpool);
     assert_eq!(d.kernels.cpu.repack_mb, 4096);
     assert!(!d.kernels.cpu.reference);
     // RM: the Metal `MTLBinaryArchive` pipeline cache is ON by default, for the same reason — a
     // launch should not re-run the driver's AIR → ISA back end for every kernel. Env-key-less too.
     assert!(d.kernels.metal.pipeline_cache);
-    assert_eq!(d.serve.max_tokens_cap, 131_072);
+    assert_eq!(d.serve.max_reply_tokens, 131_072);
     assert_eq!(d.serve.api_keys, None);
     // The prefix cache is shared by every request unless the operator partitions it per key.
     assert!(!d.serve.prefix_cache_per_key);
@@ -251,10 +251,10 @@ fn bad_value_is_an_error_not_a_silent_default() {
     }
     assert!(checked > 0, "the sweep must have visited some keys");
 
-    // A zero limit is refused like garbage: "0" is not "off" for `INFR_VRAM_LIMIT`.
-    assert!(try_env_layer(&[("INFR_VRAM_LIMIT", "0")]).is_err());
-    assert!(try_env_layer(&[("INFR_VRAM_LIMIT", "0g")]).is_err());
-    assert!(try_env_layer(&[("INFR_VRAM_LIMIT", "1536m")]).is_ok());
+    // A zero limit is refused like garbage: "0" is not "off" for `INFR_MAX_VRAM`.
+    assert!(try_env_layer(&[("INFR_MAX_VRAM", "0")]).is_err());
+    assert!(try_env_layer(&[("INFR_MAX_VRAM", "0g")]).is_err());
+    assert!(try_env_layer(&[("INFR_MAX_VRAM", "1536m")]).is_ok());
 
     // The device lists enforce their (DIFFERENT) minimum device counts.
     assert!(try_env_layer(&[("INFR_PIPELINE", "0")]).is_err(), "min 2");
@@ -317,7 +317,7 @@ fn zero_and_suffixed_numbers_are_refused_where_they_mean_nothing() {
     for key in [
         "INFR_UBATCH_PARALLEL",
         "INFR_KV_SLOTS",
-        "INFR_MAX_TOKENS_CAP",
+        "INFR_SERVE_MAX_REPLY_TOKENS",
         "INFR_SERVE_MAX_BODY_BYTES",
     ] {
         let err = try_env_layer(&[(key, "0")]).expect_err(key);
@@ -565,8 +565,8 @@ fn non_presence_grammars_are_preserved() {
     )])));
     assert!(per_key(cli_layer(&["serve.prefix_cache_per_key=true"])));
     // `INFR_REQUEST_TIMEOUT_SECS=0` is a VALUE ("no deadline"), not a bad one: it must survive the
-    // layer so it can turn a file-configured deadline back off. Its sibling `INFR_MAX_TOKENS_CAP=0`
-    // is the opposite — zero there is nonsense and is refused.
+    // layer so it can turn a file-configured deadline back off. Its sibling
+    // `INFR_SERVE_MAX_REPLY_TOKENS=0` is the opposite — zero there is nonsense and is refused.
     for (value, want) in [("0", 0u64), ("300", 300)] {
         let cfg = Config::load_from_layers(&[env_layer(&[("INFR_REQUEST_TIMEOUT_SECS", value)])]);
         assert_eq!(
@@ -584,7 +584,7 @@ fn non_presence_grammars_are_preserved() {
         0,
         "an explicit 0 in the environment must disarm a deadline set by the file"
     );
-    assert!(try_env_layer(&[("INFR_MAX_TOKENS_CAP", "0")]).is_err());
+    assert!(try_env_layer(&[("INFR_SERVE_MAX_REPLY_TOKENS", "0")]).is_err());
     // `INFR_SERVE_STATS_SECS=0` is the same shape: `0` DISABLES the periodic throughput line, so it
     // has to survive the layer and beat a file that turned it on.
     for (value, want) in [("0", 0u64), ("30", 30)] {
@@ -865,8 +865,8 @@ fn scan_file_for_keys(path: &Path, out: &mut Vec<String>) {
 /// * `INFR_UMA_PROBE_MIB` / `INFR_UMA_PROBE_ROUNDS` / `INFR_UMA_PROBE_DIR` — the ignored UMA
 ///   placement probe's size, rounds and scratch directory (`infr-vulkan/src/uma_probe.rs`): knobs
 ///   of a test run by hand, never a runtime setting.
-/// * `INFR_WDDM_PROBE_MIB` / `INFR_WDDM_PROBE_STEP_MIB` / `INFR_WDDM_PROBE_HOLD_S` /
-///   `INFR_WDDM_PROBE_WAIT_S` / `INFR_WDDM_PROBE_RESERVE_FILL` — the ignored WDDM budget probe's
+/// * `INFR_WDDM_PROBE_MIB` / `INFR_WDDM_PROBE_STEP_MIB` / `INFR_WDDM_PROBE_HOLD_SECS` /
+///   `INFR_WDDM_PROBE_WAIT_SECS` / `INFR_WDDM_PROBE_RESERVE_FILL` — the ignored WDDM budget probe's
 ///   load, step, steady interval, notification window and over-budget reservation
 ///   (`infr-vulkan/src/wddm_probe.rs`): knobs of a test run by hand.
 ///
@@ -894,8 +894,8 @@ fn no_infr_env_reads_outside_the_config_layer() {
         "INFR_UMA_PROBE_DIR",
         "INFR_WDDM_PROBE_MIB",
         "INFR_WDDM_PROBE_STEP_MIB",
-        "INFR_WDDM_PROBE_HOLD_S",
-        "INFR_WDDM_PROBE_WAIT_S",
+        "INFR_WDDM_PROBE_HOLD_SECS",
+        "INFR_WDDM_PROBE_WAIT_SECS",
         "INFR_WDDM_PROBE_RESERVE_FILL",
         "INFR_MATH_BENCH_CPU_ELEMENTS",
         "INFR_MATH_BENCH_CPU_REPS",
@@ -1546,10 +1546,10 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_CPU_SPINPOOL",
         "INFR_CPU_OP_HASH",
         "INFR_CPU_PREFILL_ROWS",
-        "INFR_CPU_PREFILL_SPAN",
+        "INFR_CPU_PREFILL_SPAN_TOKENS",
         "INFR_CPU_PREFILL_TOKENS",
         "INFR_CPU_REPACK_MB",
-        "INFR_CPU_SPIN",
+        "INFR_CPU_MAX_SPINS",
         "INFR_MOE_COUNTS_DEBUG",
         "INFR_MOE_COUNTS_DUMP",
     ];
@@ -1720,7 +1720,7 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_API_KEYS",
         "INFR_CTX",
         "INFR_DEBUG_CHAT",
-        "INFR_MAX_TOKENS_CAP",
+        "INFR_SERVE_MAX_REPLY_TOKENS",
         "INFR_THINK",
         "INFR_PROF_OUT",
         "INFR_REQUEST_TIMEOUT_SECS",
@@ -1766,7 +1766,7 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_SERVE_SSE_KEEPALIVE_SECS",
         "INFR_SERVE_MAX_BODY_BYTES",
         "INFR_SERVE_PREFIX_CACHE_PER_KEY",
-        "INFR_VRAM_LIMIT",
+        "INFR_MAX_VRAM",
     ];
 
     let mut got: Vec<&str> = KEYS.iter().filter(|k| k.migrated).map(|k| k.env).collect();
@@ -1952,6 +1952,30 @@ fn removed_negative_switch_spellings_are_not_read() {
             ("kernels.vulkan.no_vram_guard", "true"),
             ("kernels.vulkan.no_attn_hd_spec", "true"),
             ("kernels.vulkan.no_moe_sm_pool", "true"),
+        ],
+    );
+}
+
+/// The names that lacked a unit or did not say they were ceilings.
+/// Turns red if an alias for one of them reappears.
+#[test]
+fn removed_unit_and_ceiling_spellings_are_not_read() {
+    assert_not_read(
+        &[
+            ("INFR_VRAM_LIMIT", "1"),
+            ("INFR_MAX_TOKENS_CAP", "1"),
+            ("INFR_CPU_SPIN", "1"),
+            ("INFR_CPU_PREFILL_SPAN", "1"),
+            ("INFR_WDDM_PROBE_HOLD_S", "1"),
+            ("INFR_WDDM_PROBE_WAIT_S", "1"),
+        ],
+        &[
+            ("kernels.vulkan.vram_limit", "\"4g\""),
+            ("serve.max_tokens_cap", "4096"),
+            ("kernels.cpu.spin", "4"),
+            ("kernels.cpu.prefill_span", "512"),
+            ("paging.early_submit", "1"),
+            ("kernels.metal.lmhead_mrv_uncapped", "true"),
         ],
     );
 }

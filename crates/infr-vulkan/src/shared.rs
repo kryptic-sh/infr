@@ -46,9 +46,9 @@ pub(crate) struct VulkanShared {
     /// contract under heavy allocation; capped at `memory.wddm_budget_pct`). Unset during
     /// construction, where the readings are used as they are.
     pub(crate) budget_ceiling: OnceLock<Option<BudgetCeiling>>,
-    /// `kernels.vulkan.vram_limit`, copied off the backend's `Config` at construction: the cap
+    /// `kernels.vulkan.max_vram`, copied off the backend's `Config` at construction: the cap
     /// [`vram_info`] puts on every snapshot (see [`VramInfo::capped`]).
-    pub(crate) vram_limit: Option<SizeSpec>,
+    pub(crate) max_vram: Option<SizeSpec>,
     /// `maxMemoryAllocationSize` — the largest single `vkAllocateMemory` this device accepts
     /// (`VkPhysicalDeviceMaintenance3Properties`, ~4 GiB on RADV). The weight arena
     /// (`reserve_weights`) splits its up-front reservation into blocks no larger than this, since a

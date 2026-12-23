@@ -31,7 +31,7 @@ use crate::VulkanBackend;
 pub(crate) enum SegmentCut {
     /// The submit splitter's dispatch cap (`VulkanShared::submit_dispatch_cap`) was reached.
     Watchdog = 0,
-    /// The paged forwards' early-submit cadence (`paging.early_submit`) was reached.
+    /// The paged forwards' early-submit cadence (`paging.early_submit_dispatches`) was reached.
     Early = 1,
     /// A paged forward's staging ring half was full (the adapter's `rotate_stream`); for a paged
     /// MoE layer this can be in the middle of an op.

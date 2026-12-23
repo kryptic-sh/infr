@@ -73,7 +73,7 @@ fn reported_blocks(be: &VulkanBackend) -> usize {
     be.shared.pool.blocks() as usize
 }
 
-/// A backend whose `kernels.vulkan.vram_limit` leaves its guard `room` bytes above what the
+/// A backend whose `kernels.vulkan.max_vram` leaves its guard `room` bytes above what the
 /// process used before it was built (its own construction takes some of that), or `None`,
 /// saying so, on a device without a live budget, where the guard charges every request its
 /// size.
@@ -94,7 +94,7 @@ fn limited_with(room: u64, mut cfg: Config) -> Option<VulkanBackend> {
     // The probe resolved this device's own headroom (`memory.guard_headroom_mib`), which the
     // limited backend keeps: sizing the limit with the generic default would leave a device
     // whose row sets less that many bytes more room than the test asks for.
-    cfg.kernels.vulkan.vram_limit = Some(SizeSpec::Bytes(used + v.guard_headroom + room));
+    cfg.kernels.vulkan.max_vram = Some(SizeSpec::Bytes(used + v.guard_headroom + room));
     Some(VulkanBackend::new_with(Arc::new(cfg)).expect("VulkanBackend under a limit"))
 }
 
@@ -366,7 +366,7 @@ fn a_pooled_buffer_that_opens_a_block_is_refused_by_the_guard() {
         refused.contains(&named),
         "the refusal names the request's own block: {refused}"
     );
-    assert!(refused.contains("INFR_VRAM_LIMIT"), "{refused}");
+    assert!(refused.contains("INFR_MAX_VRAM"), "{refused}");
     assert_eq!(be.shared.pool.opens(), opens, "the pool opened a block");
 }
 

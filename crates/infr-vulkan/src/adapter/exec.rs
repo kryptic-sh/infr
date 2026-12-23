@@ -417,7 +417,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     // like the watchdog's, and `crate::segment_cut` checks the watchdog cap first, so it only ever
     // adds cuts.
     let early = EarlySubmit::new(if be_.moe_paged() || be_.dense_paged() {
-        be_.cfg().paging.early_submit
+        be_.cfg().paging.early_submit_dispatches
     } else {
         0
     });
@@ -895,8 +895,8 @@ fn end_forward(
     clock.observe(be_, dispatches);
 }
 
-/// The early-submit cadence of a PAGED forward (`paging.early_submit`): when to close the open
-/// segment and submit it so the GPU starts on it while the host records the rest.
+/// The early-submit cadence of a PAGED forward (`paging.early_submit_dispatches`): when to close
+/// the open segment and submit it so the GPU starts on it while the host records the rest.
 ///
 /// A paged forward is re-recorded every token, and as one command buffer the GPU idles until the
 /// host has recorded all of it. Every cut costs a submit, a fence, a segment timestamp pair and a

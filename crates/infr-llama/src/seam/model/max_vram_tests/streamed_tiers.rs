@@ -322,7 +322,7 @@ fn a_streamed_dense_tier_leaves_a_usable_default_context() {
 }
 
 /// The regression B-VRAM-LIMIT-REFUSES-STREAM reports: a model larger than the device at
-/// `INFR_VRAM_LIMIT` is refused at its DEFAULT context instead of streamed, while an explicit
+/// `INFR_MAX_VRAM` is refused at its DEFAULT context instead of streamed, while an explicit
 /// `--ctx` of the same model pages and runs. Qwen3-30B-A3B at [`PAGED_ROOM`] opens and
 /// generates with its expert banks paged, the same way the explicit window does, and its
 /// default window is at least [`MIN_SESSION_CTX`].
@@ -382,7 +382,7 @@ fn default_ctx_pages_a_model_past_the_limit_instead_of_refusing() {
 }
 
 /// The dense half of B-VRAM-LIMIT-REFUSES-STREAM: a model larger than the device at
-/// `INFR_VRAM_LIMIT` was refused at its DEFAULT context instead of streamed, while an explicit
+/// `INFR_MAX_VRAM` was refused at its DEFAULT context instead of streamed, while an explicit
 /// `--ctx` of the same model streamed and ran. Qwen3-8B Q6_K at [`STREAMED_ROOM`] opens and
 /// generates with its per-layer weights streamed, the same way the explicit window does, and
 /// its default window is at least [`MIN_SESSION_CTX`].

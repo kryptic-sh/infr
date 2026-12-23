@@ -1,7 +1,7 @@
-//! The early-submit cadence of a PAGED forward (`paging.early_submit`) cuts the forward into
-//! segments the GPU starts on while the host is still recording, starts over after a staging-ring
-//! rotation, is off when configured off and on every resident forward,
-//! and never stops the submit splitter's watchdog cut.
+//! The early-submit cadence of a PAGED forward (`paging.early_submit_dispatches`) cuts the forward
+//! into segments the GPU starts on while the host is still recording, starts over after a
+//! staging-ring rotation, is off when configured off and on every resident forward, and never stops
+//! the submit splitter's watchdog cut.
 //!
 //! The forward is a chain of streamed `Op::Linear`s, each followed by an `Op::RmsNorm` that keeps
 //! the activations in range for the next one. Every Linear's weight is a block of one dense
@@ -39,9 +39,9 @@ const SLOTS: usize = 3;
 
 /// A backend on the `INFR_DEV` device with the given early-submit cadence and, optionally, a
 /// forced submit-splitter cap.
-fn backend(early_submit: usize, submit_dispatches: Option<usize>) -> VulkanBackend {
+fn backend(early_submit_dispatches: usize, submit_dispatches: Option<usize>) -> VulkanBackend {
     let mut cfg = infr_testkit::env_device_config();
-    cfg.paging.early_submit = early_submit;
+    cfg.paging.early_submit_dispatches = early_submit_dispatches;
     cfg.device.submit_dispatches = submit_dispatches;
     VulkanBackend::new_with(Arc::new(cfg)).expect("Vulkan device")
 }
@@ -228,10 +228,10 @@ fn early_submit_cuts_a_paged_forward_and_keeps_its_output() {
     // No forced cap: on a discrete GPU the splitter never cuts here, on a splitting device it may.
     let be = backend(1, None);
     let (cuts, ys) = streamed(&be, &ws, &x, Ring::Default);
-    println!("early_submit=1, default ring: {cuts:?}");
+    println!("early_submit_dispatches=1, default ring: {cuts:?}");
     assert!(cuts.early > 0, "no segment was submitted early: {cuts:?}");
     assert_eq!(cuts.rotation, 0, "the default ring rotated: {cuts:?}");
-    assert_bitwise("early_submit=1", &ys, &want);
+    assert_bitwise("early_submit_dispatches=1", &ys, &want);
 }
 
 /// The same chain through a ring that rotates at nearly every miss: ring halves are rewritten
@@ -248,7 +248,7 @@ fn early_submit_starts_over_after_a_ring_rotation() {
     let (plain, _) = streamed(&backend(1, None), &ws, &x, Ring::Default);
     let be = backend(1, None);
     let (cuts, ys) = streamed(&be, &ws, &x, Ring::Rotating);
-    println!("early_submit=1: default ring {plain:?}, rotating ring {cuts:?}");
+    println!("early_submit_dispatches=1: default ring {plain:?}, rotating ring {cuts:?}");
     assert!(cuts.rotation > 0, "the ring never rotated: {cuts:?}");
     assert!(
         cuts.early > plain.early,
@@ -256,7 +256,7 @@ fn early_submit_starts_over_after_a_ring_rotation() {
         cuts.early,
         plain.early
     );
-    assert_bitwise("early_submit=1, rotating ring", &ys, &want);
+    assert_bitwise("early_submit_dispatches=1, rotating ring", &ys, &want);
 }
 
 /// A resident forward takes no early cut with the cadence at its default: the cadence is for paged
@@ -266,11 +266,11 @@ fn early_submit_starts_over_after_a_ring_rotation() {
 fn a_resident_forward_takes_no_early_cut() {
     let ws = weights();
     let x = infr_testkit::gen_f32(DIM, 7);
-    let be = backend(Config::default().paging.early_submit, None);
+    let be = backend(Config::default().paging.early_submit_dispatches, None);
     let before = be.segment_cuts();
     let y = run(&be, &resident_weights(&be, &ws), &x);
     let cuts = cuts_since(&be, before);
-    println!("resident, default early_submit: {cuts:?}");
+    println!("resident, default early_submit_dispatches: {cuts:?}");
     assert!(
         y.iter().all(|v| v.is_finite()),
         "resident output is not finite"
@@ -278,7 +278,7 @@ fn a_resident_forward_takes_no_early_cut() {
     assert_eq!(cuts.early, 0, "a resident forward was cut early: {cuts:?}");
 }
 
-/// `paging.early_submit = 0` turns the cadence off: no early cut, same output.
+/// `paging.early_submit_dispatches = 0` turns the cadence off: no early cut, same output.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn early_submit_off_makes_no_early_cut() {
@@ -287,9 +287,9 @@ fn early_submit_off_makes_no_early_cut() {
     let want = reference(&ws, &x);
     let be = backend(0, None);
     let (cuts, ys) = streamed(&be, &ws, &x, Ring::Rotating);
-    println!("early_submit=0: {cuts:?}");
+    println!("early_submit_dispatches=0: {cuts:?}");
     assert_eq!(cuts.early, 0, "early cuts with the cadence off: {cuts:?}");
-    assert_bitwise("early_submit=0", &ys, &want);
+    assert_bitwise("early_submit_dispatches=0", &ys, &want);
 }
 
 /// The splitter's cap still cuts with the cadence on: with the cadence starting AT the cap, every
@@ -304,7 +304,7 @@ fn the_watchdog_cut_survives_early_submit() {
     const CAP: usize = 2;
     let be = backend(CAP, Some(CAP));
     let (cuts, ys) = streamed(&be, &ws, &x, Ring::Rotating);
-    println!("early_submit={CAP}, submit_dispatches={CAP}: {cuts:?}");
+    println!("early_submit_dispatches={CAP}, submit_dispatches={CAP}: {cuts:?}");
     assert!(cuts.watchdog > 0, "the splitter never cut: {cuts:?}");
     assert_eq!(
         cuts.early, 0,
@@ -315,5 +315,5 @@ fn the_watchdog_cut_survives_early_submit() {
         "the splitter's cap moved off {CAP}: {}",
         be.submit_cap_now()
     );
-    assert_bitwise("early_submit=2, cap=2", &ys, &want);
+    assert_bitwise("early_submit_dispatches=2, cap=2", &ys, &want);
 }

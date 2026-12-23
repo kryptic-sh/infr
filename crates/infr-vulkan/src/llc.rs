@@ -108,7 +108,7 @@ struct Caps {
     /// buffer) and `maxMemoryAllocationSize`. The same on every run of a device and driver.
     fixed: u64,
     /// A [`LIVE_HEAP_SHARE`] of the memory free to this process now (after
-    /// `kernels.vulkan.vram_limit`), so the sweep never crowds a loaded model. Moves with load.
+    /// `kernels.vulkan.max_vram`), so the sweep never crowds a loaded model. Moves with load.
     live: u64,
 }
 

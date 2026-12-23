@@ -33,16 +33,16 @@ pub struct GeneratorStatus {
 /// A device memory snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct DeviceMemory {
-    /// Total bytes in the memory budget in force (the configured limit when `INFR_VRAM_LIMIT` /
-    /// `kernels.vulkan.vram_limit` lowers it below the device's real total, otherwise
+    /// Total bytes in the memory budget in force (the configured limit when `INFR_MAX_VRAM` /
+    /// `kernels.vulkan.max_vram` lowers it below the device's real total, otherwise
     /// `device_total_bytes`).
     pub total_bytes: u64,
     /// What this process could still allocate within the budget in force, by the driver's own
     /// budget, which accounts for other processes' use.
     pub available_bytes: u64,
-    /// The device's real total memory in bytes, before any `INFR_VRAM_LIMIT` cap.
+    /// The device's real total memory in bytes, before any `INFR_MAX_VRAM` cap.
     pub device_total_bytes: u64,
-    /// The configured `INFR_VRAM_LIMIT` (`kernels.vulkan.vram_limit`) resolved to bytes against
+    /// The configured `INFR_MAX_VRAM` (`kernels.vulkan.max_vram`) resolved to bytes against
     /// `device_total_bytes`, or `None` (JSON `null`) when no limit is configured. Present even
     /// when it is at or above `device_total_bytes` and therefore does not cap `total_bytes`.
     pub limit_bytes: Option<u64>,

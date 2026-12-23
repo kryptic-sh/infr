@@ -13,7 +13,7 @@
 //!   POST /v1/chat/completions   -> chat.completion | SSE chat.completion.chunk stream   (auth)
 //!   POST /v1/completions        -> text_completion | SSE text_completion stream (raw prompt, no template) (auth)
 //!
-//! Two process-level limits bound a request: `serve.max_tokens_cap` (tokens per reply — see
+//! Two process-level limits bound a request: `serve.max_reply_tokens` (tokens per reply — see
 //! `clamp_max_tokens`) and `serve.request_timeout_secs` (per-request wall-clock deadline, covering
 //! both queue wait and generation — see `request_timeout`). Both are `serve.*` config, never read
 //! from the environment here.
@@ -477,7 +477,7 @@ pub struct AppState {
     /// Invariant: non-empty. `models[0]` is the default route.
     models: Arc<Vec<ModelEntry>>,
     /// The resolved process configuration. The handler reads `serve.api_keys` and
-    /// `serve.max_tokens_cap` off it instead of the environment; it is an EXPLICIT constructor
+    /// `serve.max_reply_tokens` off it instead of the environment; it is an EXPLICIT constructor
     /// parameter on every entry point that can host a real model, so an embedder cannot silently
     /// end up with auth disabled by forgetting to pass one.
     cfg: Arc<Config>,
@@ -755,23 +755,23 @@ async fn models_handler(State(state): State<AppState>, headers: HeaderMap) -> Re
     .into_response()
 }
 
-/// Default ceiling for `max_tokens`/`max_completion_tokens` when `INFR_MAX_TOKENS_CAP` is unset —
-/// generous (128k) but finite, so one request cannot pin a slot for an absurd budget.
-const DEFAULT_MAX_TOKENS_CAP: u32 = 131_072;
+/// Default ceiling for `max_tokens`/`max_completion_tokens` when `INFR_SERVE_MAX_REPLY_TOKENS` is
+/// unset — generous (128k) but finite, so one request cannot pin a slot for an absurd budget.
+const DEFAULT_MAX_REPLY_TOKENS: u32 = 131_072;
 
-/// The configured `max_tokens` ceiling: `serve.max_tokens_cap` (`INFR_MAX_TOKENS_CAP`) if a
-/// positive integer, else [`DEFAULT_MAX_TOKENS_CAP`]. Read per-request off the borrowed `Config`
-/// the [`AppState`] owns (this used to be a per-request `std::env::var`).
+/// The configured `max_tokens` ceiling: `serve.max_reply_tokens` (`INFR_SERVE_MAX_REPLY_TOKENS`) if
+/// a positive integer, else [`DEFAULT_MAX_REPLY_TOKENS`]. Read per-request off the borrowed
+/// `Config` the [`AppState`] owns (this used to be a per-request `std::env::var`).
 ///
 /// The `> 0` guard stays HERE, at the accessor (R5): the env layer already drops a non-positive
-/// `INFR_MAX_TOKENS_CAP`, but a config FILE can name the same field, and "must be a positive
-/// integer, else the default" is this knob's grammar whatever layer supplied it.
-fn max_tokens_cap(cfg: &Config) -> u32 {
-    let cap = cfg.serve.max_tokens_cap;
+/// `INFR_SERVE_MAX_REPLY_TOKENS`, but a config FILE can name the same field, and "must be a
+/// positive integer, else the default" is this knob's grammar whatever layer supplied it.
+fn max_reply_tokens(cfg: &Config) -> u32 {
+    let cap = cfg.serve.max_reply_tokens;
     if cap > 0 {
         cap
     } else {
-        DEFAULT_MAX_TOKENS_CAP
+        DEFAULT_MAX_REPLY_TOKENS
     }
 }
 
@@ -812,9 +812,9 @@ const MAX_SSE_KEEPALIVE: Duration = Duration::from_secs(24 * 60 * 60);
 /// environment (see the env layer's note on why this knob is NOT `.filter(|v| v > 0)`).
 ///
 /// Why a deadline exists at all: nothing else bounds how long one request may occupy a `--parallel`
-/// slot. `max_tokens_cap` bounds TOKENS, and its 128k default is many hours on a slow model. Why it
-/// is OFF by default: firing mid-generation truncates a legitimate long reply, and only the operator
-/// knows their model's token rate.
+/// slot. `max_reply_tokens` bounds TOKENS, and its 128k default is many hours on a slow model. Why
+/// it is OFF by default: firing mid-generation truncates a legitimate long reply, and only the
+/// operator knows their model's token rate.
 fn request_timeout(cfg: &Config) -> Option<Duration> {
     let secs = cfg.serve.request_timeout_secs;
     (secs > 0).then(|| Duration::from_secs(secs))

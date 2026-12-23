@@ -447,22 +447,22 @@ fn configured_api_keys_read_the_config_and_empty_still_means_no_auth() {
     assert!(!authorize(&keys, Some("Bearer ")));
 }
 
-/// `serve.max_tokens_cap` feeds the clamp, and a non-positive value falls back to the shipped
+/// `serve.max_reply_tokens` feeds the clamp, and a non-positive value falls back to the shipped
 /// default rather than clamping every request to zero.
 #[test]
-fn max_tokens_cap_reads_the_config_and_rejects_non_positive() {
+fn serve_max_reply_tokens_reads_the_config_and_rejects_non_positive() {
     let mut cfg = Config::default();
-    assert_eq!(max_tokens_cap(&cfg), DEFAULT_MAX_TOKENS_CAP);
+    assert_eq!(max_reply_tokens(&cfg), DEFAULT_MAX_REPLY_TOKENS);
 
-    cfg.serve.max_tokens_cap = 4096;
-    assert_eq!(max_tokens_cap(&cfg), 4096);
+    cfg.serve.max_reply_tokens = 4096;
+    assert_eq!(max_reply_tokens(&cfg), 4096);
     assert_eq!(
-        clamp_max_tokens(Some(10_000), max_tokens_cap(&cfg)),
+        clamp_max_tokens(Some(10_000), max_reply_tokens(&cfg)),
         Some(4096)
     );
 
-    cfg.serve.max_tokens_cap = 0;
-    assert_eq!(max_tokens_cap(&cfg), DEFAULT_MAX_TOKENS_CAP);
+    cfg.serve.max_reply_tokens = 0;
+    assert_eq!(max_reply_tokens(&cfg), DEFAULT_MAX_REPLY_TOKENS);
 }
 
 /// End to end through the router: a state built with `serve.api_keys` set answers 401 without a

@@ -64,7 +64,7 @@ pub enum Grammar {
 /// What a BAD value does in the ENVIRONMENT layer.
 ///
 /// Every value-carrying grammar (numbers, sizes, MiB counts, device lists, and the typed
-/// `INFR_TUNE` / `INFR_CPU_MAX_TIER` / `INFR_VRAM_LIMIT`) errors out of `ConfigLayer::env()`, so a
+/// `INFR_TUNE` / `INFR_CPU_MAX_TIER` / `INFR_MAX_VRAM`) errors out of `ConfigLayer::env()`, so a
 /// typo in a limit cannot silently leave the default in place. What stays `Ignored` has no bad
 /// value to reject (a presence or flag key accepts anything) or deliberately reads leniently (a
 /// free string, a path, a KV dtype name). The FILE layer is strict for everyone: a value that does
@@ -184,7 +184,7 @@ knobs! {
     "INFR_PUSH_DESC"      => "kernels.vulkan.push_desc",           Flag,     Ignored, "1",   migrated;
     "INFR_PIPELINE_CACHE" => "kernels.vulkan.pipeline_cache_disk", Flag,     Ignored, "1",   migrated;
     "INFR_VRAM_GUARD"     => "kernels.vulkan.vram_guard",          Flag,     Ignored, "1",   migrated;
-    "INFR_VRAM_LIMIT"     => "kernels.vulkan.vram_limit",          Size,     Error,   "4g",  migrated;
+    "INFR_MAX_VRAM"       => "kernels.vulkan.max_vram",            Size,     Error,   "4g",  migrated;
     "INFR_ACT_RECYCLE_MB" => "kernels.vulkan.act_recycle_mb",      Mib,      Error,   "128", migrated;
     "INFR_MOE_SM_POOL"    => "kernels.vulkan.moe_sm_pool",         Flag,     Ignored, "1",   migrated;
     "INFR_SEAM_REPLAY"    => "kernels.vulkan.replay",              Flag,     Ignored, "1",   migrated;
@@ -204,33 +204,33 @@ knobs! {
     "INFR_TUNE_DISABLE" => "kernels.vulkan.tuning.disable", Text, Ignored, "amd-proprietary-split-k", migrated;
 
     // ── kernels.metal ────────────────────────────────────────────────────────
-    "INFR_METAL_F16_NATIVE"    => "kernels.metal.f16_native",          Flag,     Ignored, "1", migrated;
-    "INFR_METAL_F32_NATIVE"    => "kernels.metal.f32_native",          Flag,     Ignored, "1", migrated;
-    "INFR_METAL_BF16_NATIVE"   => "kernels.metal.bf16_native",         Flag,     Ignored, "1", migrated;
-    "INFR_METAL_F16_CMM"       => "kernels.metal.f16_cmm",             Flag,     Ignored, "1", migrated;
-    "INFR_METAL_BF16_CMM"      => "kernels.metal.bf16_cmm",            Flag,     Ignored, "1", migrated;
-    "INFR_METAL_F32_CMM"       => "kernels.metal.f32_cmm",             Flag,     Ignored, "1", migrated;
-    "INFR_METAL_F16_RT"        => "kernels.metal.f16_rt",              Flag,     Ignored, "1", migrated;
-    "INFR_METAL_BF16_RT"       => "kernels.metal.bf16_rt",             Flag,     Ignored, "1", migrated;
-    "INFR_METAL_F32_RT"        => "kernels.metal.f32_rt",              Flag,     Ignored, "1", migrated;
-    "INFR_METAL_KQUANT_NATIVE" => "kernels.metal.kquant_native",       Flag,     Ignored, "1", migrated;
-    "INFR_METAL_Q5K_RT"        => "kernels.metal.q5k_rt",              Flag,     Ignored, "1", migrated;
-    "INFR_METAL_RMSNORM_VEC4"  => "kernels.metal.rmsnorm_vec4",        Flag,     Ignored, "1", migrated;
-    "INFR_METAL_CONV1D_PAR"    => "kernels.metal.conv1d_par",          Flag,     Ignored, "1", migrated;
-    "INFR_METAL_DN_GATE_PREP"  => "kernels.metal.dn_gate_prep",        Flag,     Ignored, "1", migrated;
-    "INFR_METAL_DN_NORM_PREP"  => "kernels.metal.dn_norm_prep",        Flag,     Ignored, "1", migrated;
-    "INFR_METAL_LMHEAD_MRV"    => "kernels.metal.lmhead_mrv_uncapped", Presence, Ignored, "1", migrated;
-    "INFR_METAL_DELTANET"      => "kernels.metal.deltanet",            Flag,     Ignored, "1", migrated;
-    "INFR_METAL_MOE"           => "kernels.metal.moe",                 Flag,     Ignored, "1", migrated;
+    "INFR_METAL_F16_NATIVE"    => "kernels.metal.f16_native",    Flag,     Ignored, "1", migrated;
+    "INFR_METAL_F32_NATIVE"    => "kernels.metal.f32_native",    Flag,     Ignored, "1", migrated;
+    "INFR_METAL_BF16_NATIVE"   => "kernels.metal.bf16_native",   Flag,     Ignored, "1", migrated;
+    "INFR_METAL_F16_CMM"       => "kernels.metal.f16_cmm",       Flag,     Ignored, "1", migrated;
+    "INFR_METAL_BF16_CMM"      => "kernels.metal.bf16_cmm",      Flag,     Ignored, "1", migrated;
+    "INFR_METAL_F32_CMM"       => "kernels.metal.f32_cmm",       Flag,     Ignored, "1", migrated;
+    "INFR_METAL_F16_RT"        => "kernels.metal.f16_rt",        Flag,     Ignored, "1", migrated;
+    "INFR_METAL_BF16_RT"       => "kernels.metal.bf16_rt",       Flag,     Ignored, "1", migrated;
+    "INFR_METAL_F32_RT"        => "kernels.metal.f32_rt",        Flag,     Ignored, "1", migrated;
+    "INFR_METAL_KQUANT_NATIVE" => "kernels.metal.kquant_native", Flag,     Ignored, "1", migrated;
+    "INFR_METAL_Q5K_RT"        => "kernels.metal.q5k_rt",        Flag,     Ignored, "1", migrated;
+    "INFR_METAL_RMSNORM_VEC4"  => "kernels.metal.rmsnorm_vec4",  Flag,     Ignored, "1", migrated;
+    "INFR_METAL_CONV1D_PAR"    => "kernels.metal.conv1d_par",    Flag,     Ignored, "1", migrated;
+    "INFR_METAL_DN_GATE_PREP"  => "kernels.metal.dn_gate_prep",  Flag,     Ignored, "1", migrated;
+    "INFR_METAL_DN_NORM_PREP"  => "kernels.metal.dn_norm_prep",  Flag,     Ignored, "1", migrated;
+    "INFR_METAL_LMHEAD_MRV"    => "kernels.metal.lmhead_mrv",    Presence, Ignored, "1", migrated;
+    "INFR_METAL_DELTANET"      => "kernels.metal.deltanet",      Flag,     Ignored, "1", migrated;
+    "INFR_METAL_MOE"           => "kernels.metal.moe",           Flag,     Ignored, "1", migrated;
 
     // ── kernels.cpu ──────────────────────────────────────────────────────────
-    "INFR_CPU_SPIN"           => "kernels.cpu.spin",           Int,  Error,   "4096",   migrated;
-    "INFR_CPU_SPINPOOL"       => "kernels.cpu.spinpool",       Flag, Ignored, "1",      migrated;
-    "INFR_CPU_REPACK_MB"      => "kernels.cpu.repack_mb",      Int,  Error,   "1024",   migrated;
-    "INFR_CPU_PREFILL_ROWS"   => "kernels.cpu.prefill_rows",   Int,  Error,   "64",     migrated;
-    "INFR_CPU_PREFILL_TOKENS" => "kernels.cpu.prefill_tokens", Int,  Error,   "32",     migrated;
-    "INFR_CPU_PREFILL_SPAN"   => "kernels.cpu.prefill_span",   Int,  Error,   "512",    migrated;
-    "INFR_CPU_MAX_TIER"       => "kernels.cpu.max_tier",       Text, Error,   "scalar", migrated;
+    "INFR_CPU_MAX_SPINS"           => "kernels.cpu.max_spins",           Int,  Error,   "4096",   migrated;
+    "INFR_CPU_SPINPOOL"            => "kernels.cpu.spinpool",            Flag, Ignored, "1",      migrated;
+    "INFR_CPU_REPACK_MB"           => "kernels.cpu.repack_mb",           Int,  Error,   "1024",   migrated;
+    "INFR_CPU_PREFILL_ROWS"        => "kernels.cpu.prefill_rows",        Int,  Error,   "64",     migrated;
+    "INFR_CPU_PREFILL_TOKENS"      => "kernels.cpu.prefill_tokens",      Int,  Error,   "32",     migrated;
+    "INFR_CPU_PREFILL_SPAN_TOKENS" => "kernels.cpu.prefill_span_tokens", Int,  Error,   "512",    migrated;
+    "INFR_CPU_MAX_TIER"            => "kernels.cpu.max_tier",            Text, Error,   "scalar", migrated;
 
     // ── kernels — graph shape, `infr-llama` ──────────────────────────────────
     "INFR_QKV_FUSE"      => "kernels.qkv_fuse",      Flag, Ignored, "1", migrated;
@@ -289,9 +289,9 @@ knobs! {
     // A comma-separated list, as `INFR_SERVE_ALLOWED_HOSTS` below; an empty value means no auth.
     "INFR_API_KEYS"                   => "serve.api_keys",             Text, Ignored, "hunter2,swordfish", migrated;
     "INFR_SERVE_PREFIX_CACHE_PER_KEY" => "serve.prefix_cache_per_key", Flag, Ignored, "1",                 migrated;
-    "INFR_MAX_TOKENS_CAP"             => "serve.max_tokens_cap",       Int,  Error,   "4096",              migrated;
+    "INFR_SERVE_MAX_REPLY_TOKENS"     => "serve.max_reply_tokens",     Int,  Error,   "4096",              migrated;
     // `0`/unset = no deadline, so the env layer does NOT refuse `0` the way
-    // `INFR_MAX_TOKENS_CAP` does — see `ServeCfg::request_timeout_secs`.
+    // `INFR_SERVE_MAX_REPLY_TOKENS` does — see `ServeCfg::request_timeout_secs`.
     "INFR_REQUEST_TIMEOUT_SECS" => "serve.request_timeout_secs", Int, Error, "300", migrated;
     // Same "`0` is a VALUE, not a bad one" grammar as the deadline above: `0` disables the periodic
     // throughput line, so the env layer must not refuse it.
@@ -388,12 +388,12 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
          (infr-vulkan/src/wddm_probe.rs).",
     ),
     (
-        "INFR_WDDM_PROBE_HOLD_S",
+        "INFR_WDDM_PROBE_HOLD_SECS",
         "test/dev knob: the ignored WDDM budget probe's steady interval in seconds \
          (infr-vulkan/src/wddm_probe.rs).",
     ),
     (
-        "INFR_WDDM_PROBE_WAIT_S",
+        "INFR_WDDM_PROBE_WAIT_SECS",
         "test/dev knob: the ignored WDDM budget probe's notification window in seconds \
          (infr-vulkan/src/wddm_probe.rs).",
     ),
@@ -699,6 +699,10 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
 ///   removed after v0.9.1: the switches' negative spellings, replaced by positive ones. Held
 ///   unread by `config::tests::removed_negative_switch_spellings_are_not_read`. Do not add
 ///   them to `Config`.
+/// - `INFR_VRAM_LIMIT`, `INFR_MAX_TOKENS_CAP`, `INFR_CPU_SPIN`, `INFR_CPU_PREFILL_SPAN`,
+///   `INFR_WDDM_PROBE_HOLD_S`, `INFR_WDDM_PROBE_WAIT_S` — DEAD, removed after v0.9.1: The names
+///   that lacked a unit or did not say they were ceilings. Held unread by
+///   `config::tests::removed_unit_and_ceiling_spellings_are_not_read`. Do not add them to `Config`.
 pub const NOT_KNOBS: &[&str] = &[
     "INFR_TP",
     "INFR_EP",
@@ -807,4 +811,10 @@ pub const NOT_KNOBS: &[&str] = &[
     "INFR_TOL_NO_REPLAY",
     "INFR_L4_NOBOS",
     "INFR_FULLBARRIER",
+    "INFR_VRAM_LIMIT",
+    "INFR_MAX_TOKENS_CAP",
+    "INFR_CPU_SPIN",
+    "INFR_CPU_PREFILL_SPAN",
+    "INFR_WDDM_PROBE_HOLD_S",
+    "INFR_WDDM_PROBE_WAIT_S",
 ];

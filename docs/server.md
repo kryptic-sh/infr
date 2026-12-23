@@ -129,8 +129,8 @@ mean copying llama.cpp bugs.
 `infr_device_memory_available_bytes`, …). `GET /status` returns the same picture
 as JSON — each model's backend, device, context per slot, slots and device
 memory (`total_bytes` and `available_bytes` for the budget in force, plus
-`device_total_bytes` and `limit_bytes` for `INFR_VRAM_LIMIT`, `null` when
-unset). Both sit behind the API key when one is set.
+`device_total_bytes` and `limit_bytes` for `INFR_MAX_VRAM`, `null` when unset).
+Both sit behind the API key when one is set.
 
 ## Sampling
 

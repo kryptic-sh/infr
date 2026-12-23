@@ -642,7 +642,7 @@ by = "infr maintainers"
 device = "NVIDIA GeForce MX550 (TU117, 16 SMs, no tensor cores)"
 driver = "NVIDIA proprietary 620.85.02 (NVIDIA_PROPRIETARY)"
 date = "2026-12-13"
-command = "weight_commit_over_floor_by_model (crates/infr-llama/src/seam/model/vram_limit_tests/load_checks.rs, ignored) on Vulkan1, three runs, byte-identical: each cached model that fits is loaded under no limit and the device-local heap's heapUsage between the session open and where the cold init reads the room is printed less weight_arena_floor"
+command = "weight_commit_over_floor_by_model (crates/infr-llama/src/seam/model/max_vram_tests/load_checks.rs, ignored) on Vulkan1, three runs, byte-identical: each cached model that fits is loaded under no limit and the device-local heap's heapUsage between the session open and where the cold init reads the room is printed less weight_arena_floor"
 evidence = "committed over the arena floor, bytes and parts per ten thousand of the floor: Qwen3-0.6B Q4_K_M +300,032 (7.58), Qwen3-1.7B Q4_K_M +600,064 (5.32), Qwen3.5-0.8B Q4_K_M +1,126,400 (20.70), Ternary-Bonsai-1.7B Q2_0_g64 +718,848 (14.67), Ternary-Bonsai-4B Q2_0_g64 +1,947,136 (16.46), Ternary-Bonsai-2-2B Q2_0 +1,671,168 (30.63); the largest, 30.63, rounded up is 31. heapBudget rose 983,040 during every load. Skipped: Ternary-Bonsai-8B (does not fit), Qwen3-30B-A3B (not cached): no MoE and no model past 2 GiB was measured; the default 200 stays on every other device; docs/kernel-tuning.md"
 
 [[row]]

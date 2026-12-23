@@ -30,12 +30,12 @@ pub(crate) fn cmd_devices(cfg: &Config) -> anyhow::Result<()> {
             "  Vulkan{}: {} [{}, {} device-local]{}",
             d.index, d.name, d.device_type, vram, mark
         );
-        if let Some((cap, real)) = d.vram_limit {
+        if let Some((cap, real)) = d.max_vram {
             let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
             // print-ok: program OUTPUT — the `infr devices` / `infr resolve` listing users pipe.
             println!(
                 "           vram limit: a run budgets against {:.1} GiB, not this device's \
-                 {:.1} GiB (INFR_VRAM_LIMIT / kernels.vulkan.vram_limit)",
+                 {:.1} GiB (INFR_MAX_VRAM / kernels.vulkan.max_vram)",
                 gib(cap),
                 gib(real)
             );

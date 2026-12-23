@@ -261,7 +261,7 @@ CI is then where the identity is held on every push).
 reference cache: under `cargo test` tests share the process and run at once, and
 a resident kept for one would sit in another's device room. The test function
 owns its `Residency` and drops it at its end. Tests that read the device's free
-memory (`seam::model::vram_limit_tests`, the MoE automatic tier, which reads
+memory (`seam::model::max_vram_tests`, the MoE automatic tier, which reads
 `vram_info` once at load, the start-up wait (`settle_vram_reading`)) run with
 residency off or clear it before their load. `docs/internals/disk-streaming.md`
 §3.8 records a run reading another process's memory as in use for about 150 ms
@@ -412,7 +412,7 @@ manager's ledger is the single owner, through the shares. Placement sizes
 against the share instead of the whole room (`alloc_room()` capped by it). A
 model with no declared share gets the whole device when resident and is never
 resident beside another model on that device; nothing changes for a single-model
-server. `kernels.vulkan.vram_limit` is not a share: it subtracts every other use
+server. `kernels.vulkan.max_vram` is not a share: it subtracts every other use
 from the limit, other models included.
 
 **Host memory.** Plan 15 decided one `HostLedger` (slice R1) with a fixed order
@@ -639,11 +639,11 @@ Under the accuracy rule, every slice shows its output unchanged:
   hidden.
 - **Thrash:** the policy as a pure function on a scripted clock and request
   trace (CI); end to end, two small models that do not fit together under
-  `INFR_VRAM_LIMIT`, alternating requests, with the load count held under the
+  `INFR_MAX_VRAM`, alternating requests, with the load count held under the
   bound minimum residency sets.
 - **Failure paths:** each row of the failure table driven once: a load made to
   fail after a park (a scripted fault), a refused allocation under
-  `INFR_VRAM_LIMIT`, a poisoned backend (the existing GPU-wait tests' hook), a
+  `INFR_MAX_VRAM`, a poisoned backend (the existing GPU-wait tests' hook), a
   shutdown during a load.
 - **Each test is seen red first:** a planted carry-over (a kernel list not
   reset, pins kept) fails the identity and stale tests.

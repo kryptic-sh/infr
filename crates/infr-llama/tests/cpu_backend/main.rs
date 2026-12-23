@@ -105,7 +105,7 @@ fn settle_freed_vram(dev: Option<usize>) {
 
 /// The backend this test process reads device `dev`'s memory in use with (`None`: the device
 /// these tests load on), or `None` when no backend opens there. Opened once per device and never
-/// dropped, so no reader's own release lands in a later reading (as in `vram_limit_tests`).
+/// dropped, so no reader's own release lands in a later reading (as in `max_vram_tests`).
 fn vram_reader(dev: Option<usize>) -> Option<&'static infr_vulkan::VulkanBackend> {
     type Readers = Vec<(Option<usize>, Option<&'static infr_vulkan::VulkanBackend>)>;
     static READERS: std::sync::Mutex<Readers> = std::sync::Mutex::new(Vec::new());
@@ -462,7 +462,7 @@ fn env_cfg() -> infr_llama::EngineConfig {
     cfg.kernels.cpu.max_tier = env.kernels.cpu.max_tier;
     cfg.kernels.cpu.prefill_rows = env.kernels.cpu.prefill_rows;
     cfg.kernels.cpu.prefill_tokens = env.kernels.cpu.prefill_tokens;
-    cfg.kernels.cpu.prefill_span = env.kernels.cpu.prefill_span;
+    cfg.kernels.cpu.prefill_span_tokens = env.kernels.cpu.prefill_span_tokens;
     cfg
 }
 

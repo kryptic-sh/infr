@@ -395,11 +395,11 @@ pub struct DeviceInfo {
     pub vram_bytes: u64,
     /// True for the device `VulkanBackend::new()` would bind today (INFR_DEV, else discrete, else 0).
     pub is_default_pick: bool,
-    /// The memory a backend on this device budgets against under `kernels.vulkan.vram_limit`
-    /// (`INFR_VRAM_LIMIT`), and the device's own figure it caps — the device-local heaps on a
+    /// The memory a backend on this device budgets against under `kernels.vulkan.max_vram`
+    /// (`INFR_MAX_VRAM`), and the device's own figure it caps — the device-local heaps on a
     /// discrete device, every heap on an integrated one (see `vram_info`). `None` when no limit is
     /// set or it is at or above the device's figure.
-    pub vram_limit: Option<(u64, u64)>,
+    pub max_vram: Option<(u64, u64)>,
     pub external_memory: bool,
     pub external_memory_fd: bool,
     pub external_memory_dma_buf: bool,
@@ -612,7 +612,7 @@ impl VulkanBackend {
                 integrated,
                 vram_bytes,
                 is_default_pick: default_pick == Some(index),
-                vram_limit: vram_cap(cfg.kernels.vulkan.vram_limit, budgeted)
+                max_vram: vram_cap(cfg.kernels.vulkan.max_vram, budgeted)
                     .map(|cap| (cap, budgeted)),
                 external_memory: has(c"VK_KHR_external_memory"),
                 external_memory_fd: has(c"VK_KHR_external_memory_fd"),

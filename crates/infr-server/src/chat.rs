@@ -17,7 +17,7 @@ pub(super) async fn chat_completions_handler(
         Err(e) => return param_error(Some(e.param), e.message),
     };
     // Cap an absurd explicit budget so one request can't pin a slot forever. Unset stays unset.
-    params.max_tokens = clamp_max_tokens(params.max_tokens, max_tokens_cap(&state.cfg));
+    params.max_tokens = clamp_max_tokens(params.max_tokens, max_reply_tokens(&state.cfg));
     params.tenant = request_tenant(&state.cfg, &headers);
     if req.messages.is_empty() {
         return param_error(

@@ -36,8 +36,7 @@ pub(super) struct MtpHandles {
 /// ```
 /// The attention-layer ops (interleaved q+gate split, qk-norm+RoPE, sigmoid out-gate, SwiGLU FFN)
 /// are ported op-for-op from `seam/runner/attention.rs`'s qwen35 `c.attn_out_gate` branch
-/// (`generate_dense_backend_bound`'s
-/// `build` closure: the per-layer attn-input norm,
+/// (`build_graph`'s layer stack: the per-layer attn-input norm,
 /// the interleaved qg projection + per-head `CopyStrided` split, k/v projections, `QkNormRope`,
 /// `WriteKv`, `Attention`, the post-attention `GatedAct(Sigmoid)` gate, the o-projection, the
 /// residual add, the ffn-norm + dense SwiGLU FFN, and the final residual add) — see

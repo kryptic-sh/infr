@@ -110,15 +110,15 @@ pub(super) fn load_weights(cx: &LoadCtx<'_>) -> AResult<Loaded> {
     let exl3_mode = crate::seam::exl3::weight_mode(be.name(), be.capabilities().exl3, c, g)?;
     // ── upload weights in their NATIVE GGUF dtype (no host pre-dequant — the backend dequants
     //    lazily in `bytes_to_f32`, so a quant weight occupies ~quant size, not 8× f32). `wspecs`
-    //    records each (dtype, numel) so `build` can declare the handle with the matching dtype; its
-    //    order MUST equal the `g.weight()` order in [`declare_weights`]. ──────────────────────────
+    //    records each (dtype, numel) so `declare_weights` can declare the handle with the matching
+    //    dtype; its order MUST equal the `g.weight()` order in [`declare_weights`]. ──
     let mut wbufs: Vec<Box<dyn Buffer>> = Vec::new();
     let mut wspecs: Vec<(DType, usize)> = Vec::new();
     let mut layer_has_epb = vec![false; c.n_layer];
     // Load one weight (zero-copy mmap slice — no alloc, no memcpy) or CONCATENATE several into
     // one owned buffer (the combined gate+up upload; same dtype, row-major concat of [nff, ne]
     // tensors = a valid [k*nff, ne] tensor). Records the native dtype + element count so
-    // `build` declares the handle to match.
+    // `declare_weights` declares the handle to match.
     // NEOX→NORM row permute (qwen2, `Config::permute_qk_neox`): qwen2's GGUF keeps attn_q/attn_k
     // in the HF rotate-half order (the converter only permutes llama-arch), but the no-qknorm
     // path's `Op::Rope` is the INTERLEAVED rotation. Reordering each head's rows at load —
@@ -143,7 +143,7 @@ pub(super) fn load_weights(cx: &LoadCtx<'_>) -> AResult<Loaded> {
         permute_neox_rows(src, heads, c.head_dim, c.rope_dim, row_b)
     };
     // The EXL3 linears kept as packed trellis, in upload order: each gets its two rotation
-    // sign vectors after every other weight (`build` declares them in the same order).
+    // sign vectors after every other weight (`declare_weights` declares them in the same order).
     let mut native_names: Vec<String> = Vec::new();
     let mut wload = |names: &[&str]| -> AResult<()> {
         // Found AND the shape the graph will index it as: a mismatch is refused here, naming
@@ -596,7 +596,7 @@ pub(super) fn load_weights(cx: &LoadCtx<'_>) -> AResult<Loaded> {
     }
     // GPU embed gather: untied models upload the quantized token_embd as one extra weight
     // slot (tied models reuse the lm_head slot above — same tensor). Order-sensitive:
-    // mirrors `build`'s `w_embd` wpush, right after `w_lm`.
+    // mirrors `declare_weights`'s `w_embd` wpush, right after `w_lm`.
     if gpu_embed && untied_lm {
         wload(&["token_embd.weight"])?;
     } else if untied_lm {
@@ -611,7 +611,7 @@ pub(super) fn load_weights(cx: &LoadCtx<'_>) -> AResult<Loaded> {
         crate::seam::wshape::check_weight_shape(c, "token_embd.weight", &t.shape)?;
     }
     // gemma4-E2B on-device per-layer gather: the (large, quantized) per-layer token
-    // embedding table. Mirrors `build`'s `w_ple` wpush.
+    // embedding table. Mirrors `declare_weights`'s `w_ple` wpush.
     if gpu_ple {
         wload(&["per_layer_token_embd.weight"])?;
     }
@@ -630,9 +630,9 @@ pub(super) fn load_weights(cx: &LoadCtx<'_>) -> AResult<Loaded> {
     }
     // gemma4 E2B: the per-layer input-embedding projection weights, native-uploaded like any
     // other weight (model_proj stays bf16 — the seam's native bf16 GEMV/GEMM reads it directly;
-    // proj_norm is f32). The GPU graph prologue (in the runner's `build`) runs the GEMV + RMSNorm
-    // that used to be a host loop. Declared here (in upload order) — `build` pushes the matching
-    // handles right after `w_lm`/before `v_ones`.
+    // proj_norm is f32). The GPU graph prologue (in `emit_prologue`) runs the GEMV + RMSNorm
+    // that used to be a host loop. Declared here (in upload order) — `declare_weights` pushes the
+    // matching handles right after `w_lm`/before `v_ones`.
     if e2b {
         wload(&["per_layer_model_proj.weight"])?;
         wload(&["per_layer_proj_norm.weight"])?;
@@ -669,7 +669,7 @@ pub(super) fn load_weights(cx: &LoadCtx<'_>) -> AResult<Loaded> {
     }
     // llama4 `Llama4TextL2Norm`: a WEIGHTLESS per-head RMS/L2-norm on Q and K after rope (rope
     // layers only) = `QkNorm` with a unit weight. One `head_dim`-wide ones-vector serves every
-    // rope layer (see the matching `qk_ones` handle in `build`).
+    // rope layer (see the matching `qk_ones` handle in `declare_weights`).
     if c.kq_l2norm {
         let ones = vec![1.0f32; c.head_dim];
         let b = be
@@ -684,7 +684,7 @@ pub(super) fn load_weights(cx: &LoadCtx<'_>) -> AResult<Loaded> {
     // row is what feeds every hyper-connection mixing matmul (llama.cpp calls bare
     // `ggml_rms_norm` there). `Op::RmsNorm` requires a weight, so — exactly like the three
     // ones-vectors above — one `hc_mult*n_embd`-wide vector of 1.0 serves all of them
-    // (`x * s * 1.0 == x * s` in IEEE). See the matching `hc_ones` handle in `build`.
+    // (`x * s * 1.0 == x * s` in IEEE). See the matching `hc_ones` handle in `declare_weights`.
     if c.deepseek4 {
         let ones = vec![1.0f32; c.hc_mult * ne];
         let b = be
@@ -697,7 +697,7 @@ pub(super) fn load_weights(cx: &LoadCtx<'_>) -> AResult<Loaded> {
     }
     // DeepSeek MLA whose YaRN magnitude is not 1: the query rotary gain rows (see
     // `mla_q_rope_gain_rows`, and the matching `mla_q_gain` / `ix_q_gain` handles in
-    // `build`).
+    // `declare_weights`).
     if let Some(gain) = mla_q_rope_gain(c) {
         for row in mla_q_rope_gain_rows(c, gain) {
             let b = be
@@ -710,7 +710,7 @@ pub(super) fn load_weights(cx: &LoadCtx<'_>) -> AResult<Loaded> {
         }
     }
     // Prism `prism.hadamard`: one scaled sign vector per transformed input width
-    // (`crate::hadamard`, and the matching `hadamard` handles in `build`).
+    // (`crate::hadamard`, and the matching `hadamard` handles in `declare_weights`).
     if let Some(h) = &c.hadamard {
         for v in h.widths().iter().map(|&w| h.scaled_signs(w)) {
             let b = be
@@ -1241,7 +1241,8 @@ fn mla_q_rope_gain(c: &Config) -> Option<f32> {
 /// The `Op::MulVec` rows that apply [`mla_q_rope_gain`]: 1 on a head's NOPE columns and `gain` on
 /// its rotary ones. First the MLA query head (`[nope | rope]`), then, on deepseek32, the lightning
 /// indexer's (`[rope | nope]`), whose query and key the reference ropes with the same magnitude.
-/// Uploaded in this order after the other synthetic weights, and declared in it by `build`.
+/// Uploaded in this order after the other synthetic weights, and declared in it by
+/// `declare_weights`.
 fn mla_q_rope_gain_rows(c: &Config, gain: f32) -> Vec<Vec<f32>> {
     let row = |lead: usize, lead_gain: f32, tail: usize, tail_gain: f32| {
         let mut v = vec![lead_gain; lead];

@@ -48,7 +48,7 @@ use super::{
 /// after it), spliced in as a virtual row so the SAME accept/catch-up code handles cycle 1
 /// identically to every later cycle.
 ///
-/// ## KV-overwrite / no-rewind semantics this relies on (see `seam/runner.rs`)
+/// ## KV-overwrite / no-rewind semantics this relies on (see `seam/runner/verify.rs`)
 /// The trunk session's VERIFY branch always extends `cached` by the WHOLE fed suffix, accepted or
 /// not (`cached.extend_from_slice(&prompt[start..])`) — a rejected draft's rows simply get
 /// OVERWRITTEN by the next cycle's differing suffix, exactly like the macOS dense/attention spec

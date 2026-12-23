@@ -119,9 +119,9 @@ pub(in crate::adapter) fn copy(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let (sdt, ddt) = (graph.desc(*src).dtype, graph.desc(*dst).dtype);
     if matches!(sdt, infr_core::DType::F32) && matches!(ddt, infr_core::DType::F16) {
         // Cross-dtype cast-copy (llama4's NoPE Q/K → the f16 rope scratch, unroped/
-        // unnormed on those layers — see seam/runner/attention.rs): a raw byte copy would corrupt values
-        // (f32 is 2x f16's width), so cast element-wise instead (reuses WriteKv's f32→f16
-        // kernel). `store_f16` has no source offset — every in-tree caller of a cross-dtype
+        // unnormed on those layers — see seam/runner/attention.rs): a raw byte copy would
+        // corrupt values (f32 is 2x f16's width), so cast element-wise instead (reuses WriteKv's
+        // f32→f16 kernel). `store_f16` has no source offset — every in-tree caller of a cross-dtype
         // Copy extracts a whole row range (`src_off == 0`). A structurally-valid IR with a
         // nonzero source offset is unsupported here, not a bug: return a recoverable error
         // (the seam falls back) rather than aborting the process like the sibling shape guards.

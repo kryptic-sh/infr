@@ -715,9 +715,10 @@ pub(crate) use infr_core::budget::kv_fmt_bytes;
 
 /// gemma4 E2B: gather + dequant this chunk's per-layer TOKEN embedding rows on the host — the ONLY
 /// part llama.cpp keeps host-side ("very little benefit to offloading the input layer"); the
-/// model_proj GEMV + RMSNorm + combine now run as GPU graph ops (see the E2B prologue in `build`).
-/// Returns `pl_tok_scaled[r][l*npl+j] = per_layer_tok_embd[tok_r][l*npl+j] * √npl`, `[rows,
-/// n_layer*npl]` row-major — uploaded to `ipl_buf` and bound to the graph Input `pl_tok_in`.
+/// model_proj GEMV + RMSNorm + combine now run as GPU graph ops (see the E2B prologue in
+/// `emit_prologue`). Returns `pl_tok_scaled[r][l*npl+j] = per_layer_tok_embd[tok_r][l*npl+j] *
+/// √npl`, `[rows, n_layer*npl]` row-major — uploaded to `ipl_buf` and bound to the graph Input
+/// `pl_tok_in`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn e2b_ipl_rows(g: &Gguf, ple: &PerLayerEmbd, tokens: &[u32]) -> AResult<Vec<f32>> {
     use rayon::prelude::*;

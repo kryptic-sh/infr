@@ -15,7 +15,7 @@
 //!
 //! This test crate closes that: the routing metadata and the bias tensor come off DISK, through
 //! `Config::from_gguf` and the `wload`/`wpush`/emit lockstep in `seam/runner/weight_order.rs` and
-//! `seam/runner.rs`, into a real prefill on both backends.
+//! `seam/runner/layer.rs`, into a real prefill on both backends.
 //!
 //! # Adding an architecture
 //!

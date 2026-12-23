@@ -81,7 +81,8 @@ pub(super) fn init_session(
     // own buffers get, where the clamp that sized `want_ctx` could only estimate.
     // Shrinks only, and never a context the user pinned. See `reclamp_ctx_to_live_room`. It
     // may also switch an f16 cache that would leave less than a usable window to q8_0, which
-    // nothing has been sized in yet: both formats ring alike, so the caller's `kv_ring` still holds.
+    // nothing has been sized in yet: both formats ring alike, so the caller's `kv_ring` still
+    // holds.
     let live = crate::seam::reclamp_ctx_to_live_room(be, c, ec, want_ctx, k_fmt, v_fmt)?;
     (k_fmt, v_fmt) = (live.k_fmt, live.v_fmt);
     let cold_reclamped = live.ctx < want_ctx;

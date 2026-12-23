@@ -2,7 +2,7 @@
 //! indexes it, so a GGUF whose tensor disagrees with its own metadata is refused at load instead
 //! of being read out of bounds (or silently mis-strided) by the first forward pass.
 //!
-//! Every rule mirrors the `Op` that consumes the tensor in `runner.rs` (and `mtp/mod.rs` for the
+//! Every rule mirrors the `Op` that consumes the tensor in `runner.rs` (and `mtp/graph.rs` for the
 //! qwen35 MTP head) — `Op::Linear`'s `[in_f, out_f]`, an `Op::RmsNorm`'s `dim`, `Op::MoeFfn`'s
 //! expert banks, `Op::Mla`'s head-major K/V banks — in GGUF order (`ne0`, the contiguous axis,
 //! first). A tensor no rule here covers is NOT checked (see [`expected_weight_shape`]).

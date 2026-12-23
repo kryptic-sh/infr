@@ -1,0 +1,578 @@
+//! [`MtpHeadSession`]: a session over the head's own 1-layer KV.
+
+use super::*;
+
+/// A live MTP head: the head's OWN uploaded weights + its OWN 1-layer KV (independent of the
+/// trunk's — `docs/models/mtp.md`'s "The driver" section), driven by
+/// `forward`/`catch_up`/`draft`. Borrows the
+/// backend and the host embedding table for its lifetime (mirrors `seam`'s session
+/// structs) — construct via [`new_cpu`](Self::new_cpu) / [`new_vulkan`](Self::new_vulkan).
+///
+/// Not cached like `DenoiseCache` (`seam/sc.rs`): `Op::Attention::kv_len` and `Op::WriteKv::pos`
+/// are BAKED into the graph at build time (there's no dynamic-`kv_len` binding in this IR — see
+/// `docs/models/mtp.md`'s "How infr runs it"), and both change on essentially every
+/// `catch_up`/`draft` call (`draft`
+/// advances `kv_len` by one every step). A shape-keyed cache would almost always miss, so
+/// `forward` rebuilds + recompiles a fresh graph every call instead — exactly the trunk's default
+/// per-token rebuild path for callers that don't opt into `decode_replay`. A bound-input design can revisit if
+/// head-forward dispatch overhead matters on the hot serving path (e.g. a `kv_len`/`pos` INPUT
+/// binding instead of an inline constant, mirroring `Capabilities::decode_replay`).
+pub struct MtpHeadSession<'a> {
+    pub(super) be: &'a dyn Backend,
+    pub(super) cfg: crate::Config,
+    /// The engine configuration the head reads its own knobs from — today just
+    /// `spec.gpu_draft_prob` ([`gpu_draft_prob_enabled`](Self::gpu_draft_prob_enabled)). Borrowed
+    /// from the driver, which borrows it from the `SeamModel` (R4/R6).
+    pub(super) ec: &'a crate::EngineConfig,
+    /// The table `forward` gathers embedding rows from (host-side, like every other embed-gather
+    /// call site on this seam) — the main model's `token_embd`, or [`resolve_own_embed_table`]'s
+    /// result when the GGUF ships its own `nextn.embed_tokens`.
+    embed_table: &'a [f32],
+    wbufs: Vec<Box<dyn Buffer>>,
+    pub(super) wspecs: Vec<(DType, usize)>,
+    pub(super) k_cache: Box<dyn Buffer>,
+    pub(super) v_cache: Box<dyn Buffer>,
+    pub(super) max_ctx: usize,
+    /// The head's own/main-model embedding table, uploaded as a device Weight — `Some` only when
+    /// the backend + table dtype support on-device `Op::EmbedGather` (see
+    /// [`build_embed_chain_buf`]/[`can_draft_chain`](Self::can_draft_chain)). `None` means
+    /// [`draft_chain`](Self::draft_chain) is unavailable and callers must fall back to [`draft()`].
+    embed_buf: Option<Box<dyn Buffer>>,
+    /// The embedding table's effective dtype as uploaded (mirrors `wspecs`'s per-weight dtype) —
+    /// meaningless when `embed_buf` is `None`.
+    pub(super) embed_dtype: DType,
+    /// Perf instrumentation (issue #33, `INFR_PROF_STAGES=1` — see
+    /// `generate_mtp_spec_vulkan`'s doc on the per-call rebuild cost this is meant to quantify):
+    /// cumulative seconds spent building+compiling a fresh [`Graph`] per [`forward`](Self::forward)
+    /// call vs executing it, reset by [`take_timing`](Self::take_timing).
+    pub(super) build_secs: f64,
+    exec_secs: f64,
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl<'a> MtpHeadSession<'a> {
+    /// Construct over the CPU reference backend (zero-copy mmap weight upload — mirrors
+    /// `CpuBinding` in `seam/model/diffusion_gemma.rs`, i.e. `cpu_upload_bind`).
+    pub fn new_cpu(
+        cpu_be: &'a infr_cpu::CpuBackend,
+        g: &Gguf,
+        cfg: &crate::Config,
+        ec: &'a crate::EngineConfig,
+        head: &MtpHeadWeights,
+        embed_table: &'a [f32],
+        max_ctx: usize,
+    ) -> Result<Self> {
+        Self::build(
+            cpu_be,
+            &|_name, tb, dt, _n| match tb {
+                crate::seam::WBytes::Mmap(tb) => Ok((cpu_be.map_weight(tb), dt)),
+                other => {
+                    let v = other.materialize();
+                    let buf = cpu_be
+                        .alloc(v.len().max(1), BufferUsage::Weights)
+                        .map_err(|e| anyhow!("{e}"))?;
+                    cpu_be
+                        .upload(buf.as_ref(), &v)
+                        .map_err(|e| anyhow!("{e}"))?;
+                    Ok((buf, dt))
+                }
+            },
+            g,
+            cfg,
+            ec,
+            head,
+            embed_table,
+            max_ctx,
+        )
+    }
+
+    /// Construct over the Vulkan backend (padded upload — mirrors
+    /// `VulkanBinding` in `seam/model/diffusion_gemma.rs`, which calls `vulkan_moe_binder`).
+    pub fn new_vulkan(
+        vk: &'a infr_vulkan::VulkanBackend,
+        g: &Gguf,
+        cfg: &crate::Config,
+        ec: &'a crate::EngineConfig,
+        head: &MtpHeadWeights,
+        embed_table: &'a [f32],
+        max_ctx: usize,
+    ) -> Result<Self> {
+        let bind = crate::seam::vulkan_upload_bind(vk, g, cfg);
+        Self::build(vk, &*bind, g, cfg, ec, head, embed_table, max_ctx)
+    }
+
+    /// Construct over the Metal backend (raw native-dtype upload — mirrors
+    /// `SeamModel::generate_metal_session`'s weight closure).
+    #[cfg(target_os = "macos")]
+    pub fn new_metal(
+        mtl: &'a infr_metal::MetalBackend,
+        g: &Gguf,
+        cfg: &crate::Config,
+        ec: &'a crate::EngineConfig,
+        head: &MtpHeadWeights,
+        embed_table: &'a [f32],
+        max_ctx: usize,
+    ) -> Result<Self> {
+        Self::build(
+            mtl,
+            &|_name, tb, dt, _n| {
+                let buf = mtl
+                    .alloc(tb.len().max(1), BufferUsage::Weights)
+                    .map_err(|e| anyhow!("{e}"))?;
+                mtl.upload(buf.as_ref(), &tb.materialize())
+                    .map_err(|e| anyhow!("{e}"))?;
+                Ok((buf, dt))
+            },
+            g,
+            cfg,
+            ec,
+            head,
+            embed_table,
+            max_ctx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn build(
+        be: &'a dyn Backend,
+        bind_weight: &BindWeightFn,
+        g: &Gguf,
+        cfg: &crate::Config,
+        ec: &'a crate::EngineConfig,
+        head: &MtpHeadWeights,
+        embed_table: &'a [f32],
+        max_ctx: usize,
+    ) -> Result<Self> {
+        let (wbufs, wspecs) = upload_mtp_head_bufs(be, bind_weight, g, cfg, head)?;
+        let kvrow = cfg.n_kv * cfg.head_dim;
+        let k_cache = be
+            .alloc(max_ctx * kvrow * 2, BufferUsage::KvCache) // f16 KV — 2 bytes/elem
+            .map_err(|e| anyhow!("{e}"))?;
+        let v_cache = be
+            .alloc(max_ctx * kvrow * 2, BufferUsage::KvCache)
+            .map_err(|e| anyhow!("{e}"))?;
+        let (embed_buf, embed_dtype) = build_embed_chain_buf(be, bind_weight, g, cfg, head)?;
+        Ok(Self {
+            be,
+            cfg: cfg.clone(),
+            ec,
+            embed_table,
+            wbufs,
+            wspecs,
+            k_cache,
+            v_cache,
+            max_ctx,
+            embed_buf,
+            embed_dtype,
+            build_secs: 0.0,
+            exec_secs: 0.0,
+        })
+    }
+
+    /// Drain the cumulative build-vs-exec timing since the last call (or construction) —
+    /// `generate_mtp_spec_vulkan`'s `INFR_PROF_STAGES=1` breakdown reads this once per spec cycle.
+    pub fn take_timing(&mut self) -> (f64, f64) {
+        (
+            std::mem::take(&mut self.build_secs),
+            std::mem::take(&mut self.exec_secs),
+        )
+    }
+
+    /// One head forward over `rows = tokens.len()` `(token, h_target)` pairs at absolute KV
+    /// positions `start_pos..start_pos+rows` (`docs/models/mtp.md`'s "The head, exactly"
+    /// forward pseudocode — see
+    /// `build_mtp_graph`'s doc for the op-level port). Returns `(logits [rows*vocab], h_mtp
+    /// [rows*ne])`. `WriteKv` OVERWRITES any existing rows at these positions (a re-draft's next
+    /// `catch_up`/`draft` at the same positions is expected to do exactly this — `docs/models/mtp.md`'s
+    /// "The driver" section, last paragraph).
+    pub fn forward(
+        &mut self,
+        tokens: &[u32],
+        h_rows: &[f32],
+        start_pos: usize,
+        want_logits: bool,
+    ) -> Result<(Vec<f32>, Vec<f32>)> {
+        let rows = tokens.len();
+        let ne = self.cfg.n_embd;
+        anyhow::ensure!(
+            h_rows.len() == rows * ne,
+            "MTP head forward: h_rows length {} != rows*ne {}",
+            h_rows.len(),
+            rows * ne
+        );
+        anyhow::ensure!(
+            start_pos + rows <= self.max_ctx,
+            "MTP head forward: KV overflow ({start_pos}+{rows} > max_ctx {})",
+            self.max_ctx
+        );
+
+        let mut e_raw = Vec::with_capacity(rows * ne);
+        for &t in tokens {
+            let base = t as usize * ne;
+            e_raw.extend_from_slice(&self.embed_table[base..base + ne]);
+        }
+        let positions: Vec<i32> = (start_pos as i32..(start_pos + rows) as i32).collect();
+
+        let t_build = std::time::Instant::now();
+        let (graph, h) = build_mtp_graph(
+            &self.cfg,
+            &self.wspecs,
+            self.max_ctx,
+            rows,
+            start_pos,
+            false,
+            want_logits,
+        );
+        let plan = self.be.compile(&graph).map_err(|e| anyhow!("{e}"))?;
+        self.build_secs += t_build.elapsed().as_secs_f64();
+
+        let t_exec = std::time::Instant::now();
+        let e_buf = self
+            .be
+            .alloc(rows * ne * 4, BufferUsage::Staging)
+            .map_err(|e| anyhow!("{e}"))?;
+        let h_buf = self
+            .be
+            .alloc(rows * ne * 4, BufferUsage::Staging)
+            .map_err(|e| anyhow!("{e}"))?;
+        let pos_buf = self
+            .be
+            .alloc(rows * 4, BufferUsage::Staging)
+            .map_err(|e| anyhow!("{e}"))?;
+        // KV-only catch-up (`want_logits == false`, AUDIT #2): no lm_head output to read back.
+        // Written directly: allocated per call for `rows` rows, which no reserve prices. Bounded
+        // device-side staging is in the backlog.
+        let logits_out = match h.logits {
+            Some(_) => Some(crate::seam::logits::HostLogits::direct(
+                self.be,
+                rows * self.cfg.vocab * 4,
+            )?),
+            None => None,
+        };
+        let hmtp_buf = self
+            .be
+            .alloc(rows * ne * 4, BufferUsage::Readback)
+            .map_err(|e| anyhow!("{e}"))?;
+
+        self.be
+            .upload(e_buf.as_ref(), bytemuck::cast_slice(&e_raw))
+            .map_err(|e| anyhow!("{e}"))?;
+        self.be
+            .upload(h_buf.as_ref(), bytemuck::cast_slice(h_rows))
+            .map_err(|e| anyhow!("{e}"))?;
+        self.be
+            .upload(pos_buf.as_ref(), bytemuck::cast_slice(&positions))
+            .map_err(|e| anyhow!("{e}"))?;
+
+        let mut b = Bindings::new();
+        b.bind(h.e_raw, e_buf.as_ref());
+        b.bind(h.h_in, h_buf.as_ref());
+        b.bind(h.positions, pos_buf.as_ref());
+        b.bind(h.k_cache, self.k_cache.as_ref());
+        b.bind(h.v_cache, self.v_cache.as_ref());
+        for (i, wid) in h.weights.iter().enumerate() {
+            b.bind(*wid, self.wbufs[i].as_ref());
+        }
+        if let (Some(lid), Some(out)) = (h.logits, logits_out.as_ref()) {
+            b.bind(lid, out.target());
+        }
+        b.bind(h.h_mtp, hmtp_buf.as_ref());
+
+        self.be
+            .execute(plan.as_ref(), &b)
+            .map_err(|e| anyhow!("{e}"))?;
+
+        let mut logits = Vec::new();
+        if let Some(out) = logits_out.as_ref() {
+            logits = vec![0f32; rows * self.cfg.vocab];
+            out.read(self.be, &mut logits)?;
+        }
+        let mut h_mtp = vec![0f32; rows * ne];
+        self.be
+            .download(hmtp_buf.as_ref(), bytemuck::cast_slice_mut(&mut h_mtp))
+            .map_err(|e| anyhow!("{e}"))?;
+        self.exec_secs += t_exec.elapsed().as_secs_f64();
+        Ok((logits, h_mtp))
+    }
+
+    /// One SELF-CHAINING draft step (`draft`'s inner loop body): forward `tok`/`h_row` at `pos`
+    /// and return `(id, prob, h_mtp)` — the drafted token id, its softmax top-1 probability, and
+    /// the head's own hidden output to feed the NEXT step. Issue #33 follow-up to de35727's
+    /// GPU-resident VERIFY accept: when the backend advertises `Capabilities::argmax_prob` (and
+    /// `INFR_NO_GPU_DRAFT_PROB` isn't set), builds the FUSED graph (`build_mtp_graph`'s
+    /// `fuse_prob`) so only 8 bytes read back instead of the whole `[vocab]` logits row — the
+    /// profiler-measured dominant per-step draft cost was the host `top1_softmax` scan this
+    /// replaces (~650-700us on a 151936-token vocab), not the download bytes themselves
+    /// (~25-50us), so the fused reduce kills both in one pass. Falls back to
+    /// [`forward`](Self::forward) + [`top1_softmax`] otherwise (Metal, or the A/B escape) —
+    /// bit-identical results either way (both compute the SAME argmax; `DEFAULT_P_MIN == 0.0`
+    /// means the `prob` value alone can never flip a `prob < p_min` decision, so the two paths'
+    /// accept/reject/token stream is provably identical on the shipped default — see
+    /// `Op::ArgmaxProb`'s doc on the reduction-order caveat for a future nonzero `p_min`).
+    pub(super) fn forward_draft(
+        &mut self,
+        tok: u32,
+        h_row: &[f32],
+        pos: usize,
+    ) -> Result<(u32, f32, Vec<f32>)> {
+        if !self.gpu_draft_prob_enabled() {
+            let (logits, h_mtp) = self.forward(&[tok], h_row, pos, true)?;
+            let (id, p) = top1_softmax(&logits);
+            return Ok((id, p, h_mtp));
+        }
+
+        let ne = self.cfg.n_embd;
+        anyhow::ensure!(
+            h_row.len() == ne,
+            "MTP head forward_draft: h_row length {} != ne {ne}",
+            h_row.len()
+        );
+        anyhow::ensure!(
+            pos < self.max_ctx,
+            "MTP head forward_draft: KV overflow ({pos}+1 > max_ctx {})",
+            self.max_ctx
+        );
+
+        let base = tok as usize * ne;
+        let e_raw = &self.embed_table[base..base + ne];
+        let positions = [pos as i32];
+
+        let t_build = std::time::Instant::now();
+        let (graph, h) = build_mtp_graph(&self.cfg, &self.wspecs, self.max_ctx, 1, pos, true, true);
+        let plan = self.be.compile(&graph).map_err(|e| anyhow!("{e}"))?;
+        self.build_secs += t_build.elapsed().as_secs_f64();
+
+        let t_exec = std::time::Instant::now();
+        let e_buf = self
+            .be
+            .alloc(ne * 4, BufferUsage::Staging)
+            .map_err(|e| anyhow!("{e}"))?;
+        let h_buf = self
+            .be
+            .alloc(ne * 4, BufferUsage::Staging)
+            .map_err(|e| anyhow!("{e}"))?;
+        let pos_buf = self
+            .be
+            .alloc(4, BufferUsage::Staging)
+            .map_err(|e| anyhow!("{e}"))?;
+        let hmtp_buf = self
+            .be
+            .alloc(ne * 4, BufferUsage::Readback)
+            .map_err(|e| anyhow!("{e}"))?;
+        let id_buf = self
+            .be
+            .alloc(4, BufferUsage::Readback)
+            .map_err(|e| anyhow!("{e}"))?;
+        let prob_buf = self
+            .be
+            .alloc(4, BufferUsage::Readback)
+            .map_err(|e| anyhow!("{e}"))?;
+
+        self.be
+            .upload(e_buf.as_ref(), bytemuck::cast_slice(e_raw))
+            .map_err(|e| anyhow!("{e}"))?;
+        self.be
+            .upload(h_buf.as_ref(), bytemuck::cast_slice(h_row))
+            .map_err(|e| anyhow!("{e}"))?;
+        self.be
+            .upload(pos_buf.as_ref(), bytemuck::cast_slice(&positions))
+            .map_err(|e| anyhow!("{e}"))?;
+
+        let (id_out, prob_out) = h
+            .id_prob
+            .expect("build_mtp_graph(fuse_prob=true) always sets id_prob");
+
+        let mut b = Bindings::new();
+        b.bind(h.e_raw, e_buf.as_ref());
+        b.bind(h.h_in, h_buf.as_ref());
+        b.bind(h.positions, pos_buf.as_ref());
+        b.bind(h.k_cache, self.k_cache.as_ref());
+        b.bind(h.v_cache, self.v_cache.as_ref());
+        for (i, wid) in h.weights.iter().enumerate() {
+            b.bind(*wid, self.wbufs[i].as_ref());
+        }
+        // NOTE: `h.logits` is Internal in the fused graph (never bound — see build_mtp_graph's
+        // doc); only h_mtp + the two 8-byte accept outputs cross the bus.
+        b.bind(h.h_mtp, hmtp_buf.as_ref());
+        b.bind(id_out, id_buf.as_ref());
+        b.bind(prob_out, prob_buf.as_ref());
+
+        self.be
+            .execute(plan.as_ref(), &b)
+            .map_err(|e| anyhow!("{e}"))?;
+
+        let mut h_mtp = vec![0f32; ne];
+        self.be
+            .download(hmtp_buf.as_ref(), bytemuck::cast_slice_mut(&mut h_mtp))
+            .map_err(|e| anyhow!("{e}"))?;
+        // Device-side accept ids/probs (mirrors the decode loop's Op::Argmax/Op::Sample readback
+        // in seam/runner.rs): raw 4-byte little-endian id, plain f32 prob.
+        let mut idb = [0u8; 4];
+        self.be
+            .download(id_buf.as_ref(), &mut idb)
+            .map_err(|e| anyhow!("{e}"))?;
+        let id = u32::from_le_bytes(idb);
+        let mut pb = [0u8; 4];
+        self.be
+            .download(prob_buf.as_ref(), &mut pb)
+            .map_err(|e| anyhow!("{e}"))?;
+        let prob = f32::from_le_bytes(pb);
+        self.exec_secs += t_exec.elapsed().as_secs_f64();
+
+        Ok((id, prob, h_mtp))
+    }
+
+    /// Whether [`forward_draft`](Self::forward_draft) should build the fused `Op::ArgmaxProb`
+    /// graph: the backend must advertise the capability, and the `spec.gpu_draft_prob` A/B escape
+    /// (`INFR_NO_GPU_DRAFT_PROB`, inverted — byte-identity verification against the host
+    /// `top1_softmax` path) must be on.
+    fn gpu_draft_prob_enabled(&self) -> bool {
+        self.be.capabilities().argmax_prob && self.ec.spec.gpu_draft_prob
+    }
+
+    /// Whether [`draft_chain`](Self::draft_chain) can run: the head's embedding table uploaded as
+    /// a device Weight (see `build_embed_chain_buf`) — `None` when the backend/dtype doesn't
+    /// support on-device `Op::EmbedGather` for this table (Metal today, or an unsupported quant
+    /// format). Callers gate the fused-chain fast path on this and fall back to [`draft()`].
+    pub fn can_draft_chain(&self) -> bool {
+        self.embed_buf.is_some()
+    }
+
+    /// The self-chained greedy draft loop (issue #33 follow-up to `forward_draft`'s per-step
+    /// fusion): unrolls `n_steps` copies of the head forward into ONE [`Graph`]
+    /// (`build_mtp_draft_chain_graph`) — id/`h_mtp` chained device-side via
+    /// `Op::EmbedGather`/internal tensors instead of the old `draft()`'s `n_steps` sequential
+    /// submit→wait→readback round-trips — compiles + executes it ONCE, and downloads the
+    /// `n_steps` drafted ids in one pass. Measured baseline: `n_max = 6` round-trips cost ~9ms/
+    /// cycle on Qwen3.5-9B, ~0.9ms/step of which is pure submit/wait/readback/alloc overhead (not
+    /// compute) — fusing to one submission is expected to roughly halve draft wall time.
+    ///
+    /// ## Correctness
+    /// `crate::seam::model::spec_accept` (the VERIFY step every caller of `draft`/`draft_chain`
+    /// runs the candidates through) only ever COMMITS a token the trunk's own greedy argmax
+    /// independently confirms — the draft candidates are a proposal, never committed directly.
+    /// That means the draft head's numerics can only ever affect α (how many of its guesses the
+    /// trunk happens to agree with), NEVER which tokens land in the output stream: the committed
+    /// stream is provably trunk-greedy regardless of whether the draft ran as `n_steps` separate
+    /// calls or one fused chain. The fixed `n_steps`-long unroll (no early exit mid-chain) is valid
+    /// because greedy drafting uses `DEFAULT_P_MIN == 0.0` and a softmax top-1 probability is
+    /// always `> 0.0`, so `draft`'s `if p < p_min { break }` NEVER fires in practice — every greedy
+    /// draft call already runs the full `n_max` steps today, so unrolling exactly that many steps
+    /// changes nothing observable. Finally, `Op::EmbedGather` here reads the SAME embedding table
+    /// (`w_embd`, uploaded from the identical GGUF tensor `build_embed_chain_buf` resolves) the
+    /// host-side `forward_draft`/`draft` path reads via `embed_table` — same bytes, same dequant —
+    /// so α should match or improve, never regress from a table mismatch.
+    ///
+    /// Requires [`can_draft_chain`](Self::can_draft_chain); panics (via `expect`) if called
+    /// without checking it first — callers MUST gate on `can_draft_chain()` (see
+    /// `generate_mtp_spec_core`'s greedy branch).
+    pub fn draft_chain(
+        &mut self,
+        id_last: u32,
+        pending_h: &[f32],
+        n_past: usize,
+        n_steps: usize,
+    ) -> Result<Vec<u32>> {
+        let ne = self.cfg.n_embd;
+        anyhow::ensure!(
+            pending_h.len() == ne,
+            "MTP head draft_chain: pending_h length {} != ne {ne}",
+            pending_h.len()
+        );
+        anyhow::ensure!(
+            n_past + n_steps <= self.max_ctx,
+            "MTP head draft_chain: KV overflow ({n_past}+{n_steps} > max_ctx {})",
+            self.max_ctx
+        );
+        anyhow::ensure!(n_steps > 0, "MTP head draft_chain: n_steps must be > 0");
+
+        let t_build = std::time::Instant::now();
+        let (graph, h) = build_mtp_draft_chain_graph(
+            &self.cfg,
+            &self.wspecs,
+            self.embed_dtype,
+            self.max_ctx,
+            n_steps,
+            n_past,
+        );
+        let plan = self.be.compile(&graph).map_err(|e| anyhow!("{e}"))?;
+        self.build_secs += t_build.elapsed().as_secs_f64();
+
+        let t_exec = std::time::Instant::now();
+        let id0_buf = self
+            .be
+            .alloc(4, BufferUsage::Staging)
+            .map_err(|e| anyhow!("{e}"))?;
+        let h0_buf = self
+            .be
+            .alloc(ne * 4, BufferUsage::Staging)
+            .map_err(|e| anyhow!("{e}"))?;
+        let mut pos_bufs = Vec::with_capacity(n_steps);
+        for _ in 0..n_steps {
+            pos_bufs.push(
+                self.be
+                    .alloc(4, BufferUsage::Staging)
+                    .map_err(|e| anyhow!("{e}"))?,
+            );
+        }
+        let mut id_bufs = Vec::with_capacity(n_steps);
+        for _ in 0..n_steps {
+            id_bufs.push(
+                self.be
+                    .alloc(4, BufferUsage::Readback)
+                    .map_err(|e| anyhow!("{e}"))?,
+            );
+        }
+
+        self.be
+            .upload(id0_buf.as_ref(), bytemuck::cast_slice(&[id_last as i32]))
+            .map_err(|e| anyhow!("{e}"))?;
+        self.be
+            .upload(h0_buf.as_ref(), bytemuck::cast_slice(pending_h))
+            .map_err(|e| anyhow!("{e}"))?;
+        for (s, pos_buf) in pos_bufs.iter().enumerate() {
+            let p = (n_past + s) as i32;
+            self.be
+                .upload(pos_buf.as_ref(), bytemuck::cast_slice(&[p]))
+                .map_err(|e| anyhow!("{e}"))?;
+        }
+
+        let embed_buf = self
+            .embed_buf
+            .as_ref()
+            .expect("draft_chain requires can_draft_chain() to be checked by the caller")
+            .as_ref();
+
+        let mut b = Bindings::new();
+        b.bind(h.id0, id0_buf.as_ref());
+        b.bind(h.h0, h0_buf.as_ref());
+        b.bind(h.k_cache, self.k_cache.as_ref());
+        b.bind(h.v_cache, self.v_cache.as_ref());
+        for (i, wid) in h.weights.iter().enumerate() {
+            b.bind(*wid, self.wbufs[i].as_ref());
+        }
+        b.bind(h.w_embd, embed_buf);
+        for (pos_id, pos_buf) in h.pos_s.iter().zip(pos_bufs.iter()) {
+            b.bind(*pos_id, pos_buf.as_ref());
+        }
+        for (id_id, id_buf) in h.ids.iter().zip(id_bufs.iter()) {
+            b.bind(*id_id, id_buf.as_ref());
+        }
+
+        self.be
+            .execute(plan.as_ref(), &b)
+            .map_err(|e| anyhow!("{e}"))?;
+
+        let mut out = Vec::with_capacity(n_steps);
+        for buf in &id_bufs {
+            let mut idb = [0u8; 4];
+            self.be
+                .download(buf.as_ref(), &mut idb)
+                .map_err(|e| anyhow!("{e}"))?;
+            out.push(u32::from_le_bytes(idb));
+        }
+        self.exec_secs += t_exec.elapsed().as_secs_f64();
+
+        Ok(out)
+    }
+}

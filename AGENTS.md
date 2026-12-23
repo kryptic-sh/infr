@@ -224,6 +224,14 @@ on every command. Run GPU commands one at a time.
   crash corrupted gets one `cargo clean`.
 - While sub-agents are working, the orchestrator plans what comes next rather
   than waiting: plans under `docs/plan/`, findings in `docs/backlog.md`.
+- Refactor first (owner, 2026-12-23). Before starting work in an area of the
+  code with a pending refactor (a slice in `docs/plan/`, or a file past the
+  limits in "File size" that the work would change), do the refactor first, land
+  it, and write the change on the new layout, so that the testing is not done
+  twice. Work already under way there is parked and rebased onto the refactor.
+  Long test runs whose evidence the refactor would make stale (the tolerance
+  gate's cached references, deep runs) start after it. The refactor stays a move
+  or a behaviour-preserving cut in commits of its own, as "File size" says.
 - When the backlog's actionable items run out, have a reviewer read a part of
   the codebase no earlier pass covered and record what it finds in the backlog.
 - Work across machines. Several sessions on different machines work on infr at

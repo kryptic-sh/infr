@@ -254,7 +254,7 @@ fn a_nan_in_either_output_is_an_infinite_angle_error() {
     }
 }
 
-/// MEASUREMENT for plan 23 S10, not a gate: what a rope with the `sin`, `cos` and `/` built-ins
+/// MEASUREMENT, not a gate: what a rope with the `sin`, `cos` and `/` built-ins
 /// in place of `rope_angle.glsl`'s workaround (`rope_sincos`, `exact_div`) computes. Edited
 /// copies of `rope.comp` (the plain and the divisor builds) run on inputs whose pairs are
 /// `(1, 0)`, so each pair's outputs are the kernel's cosine and sine of its angle exactly, over

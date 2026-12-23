@@ -13,9 +13,7 @@ pub(super) fn operand_roundings(prec: &Precision) -> Result<(Round, Round), Stri
         Act::F16 => Round::F16,
         Act::Bf16 => Round::Bf16,
         Act::Int8 { .. } | Act::Fp8 => {
-            return Err(format!(
-                "{act:?} activations are not a float case (plan 23 S5e)"
-            ));
+            return Err(format!("{act:?} activations are not a float case"));
         }
     };
     let weight = match weight {
@@ -23,7 +21,7 @@ pub(super) fn operand_roundings(prec: &Precision) -> Result<(Round, Round), Stri
         Weight::F16 { .. } => Round::F16,
         Weight::Bf16 { .. } => Round::Bf16,
         Weight::Int8Codes { .. } | Weight::Fp8 => {
-            return Err(format!("{weight:?} is not a float weight (plan 23 S5e)"));
+            return Err(format!("{weight:?} is not a float weight"));
         }
     };
     Ok((act, weight))
@@ -101,7 +99,7 @@ pub(super) fn store_ulp(s: Store, v: f64) -> f64 {
             )
         }
         Store::Int8 | Store::Fp8 => {
-            panic!("{s:?} stores are not a float case: their bound is plan 23 S5e's")
+            panic!("{s:?} stores are not a float case: their bound is the int8 cases'")
         }
     }
 }

@@ -72,7 +72,7 @@ pub struct Row {
     pub allowed: &'static [Precision],
     /// The narrow types these kernels write.
     pub narrow: &'static [Store],
-    /// Whether this row marks a router kernel family (plan 23 S5i): a router dispatch using a
+    /// Whether this row marks a router kernel family: a router dispatch using a
     /// stem of this row is exempt from [`infr_core::precision::PhaseMath::mixed`] only when this
     /// is `true`, the row allows only f32 activations with f32 weights, and the dispatch's
     /// [`infr_core::precision::OpRole`] is [`infr_core::precision::OpRole::Router`].

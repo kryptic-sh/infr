@@ -219,7 +219,8 @@ pub(super) fn acc_case(kind: Acc) -> DirectCase {
         prec: None,
         run: Box::new(move |be| {
             let r = acc_run(be, kind, false)?;
-            // One multiply per output: no reduction, so the bound alone (S5g's rule).
+            // One multiply per output: no reduction, so the bound alone (the elementwise families'
+            // rule).
             let rms = kind != Acc::WeightScale;
             let (note, fail) = if rms {
                 conforming_floors(&r.floors, ACC_FLOOR, &|h| {

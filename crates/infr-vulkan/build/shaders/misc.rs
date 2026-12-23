@@ -42,7 +42,7 @@ pub(super) const MISC: &[Entry] = &[
     // and the wide one takes one block per workgroup (`-DHAD_ONE_BLOCK`).
     ("hadamard", "hadamard_s128", &["-DHAD_S=128"]),
     ("hadamard", "hadamard", &["-DHAD_S=4096", "-DHAD_ONE_BLOCK"]),
-    // EXL3 trellis kernels (plan 31 S7d): `-DTILES` tiles per dequant workgroup and `-DWARPS`
+    // EXL3 trellis kernels: `-DTILES` tiles per dequant workgroup and `-DWARPS`
     // 16-column strips per GEMV workgroup are the `exl3_dequant.tiles` and `exl3_mmv.warps`
     // builds, one per value they admit.
     ("exl3_dequant", "exl3_dequant_t2", &["-DTILES=2"]),

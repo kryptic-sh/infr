@@ -1,9 +1,9 @@
 //! The kernel-to-precision table, a second and independent statement of what each built kernel
-//! computes in (plan 23, S5). Production keeps declaring at the dispatch site
+//! computes in. Production keeps declaring at the dispatch site
 //! ([`crate::recorder::Recorder::math`], [`crate::recorder::Recorder::math_in`],
 //! [`crate::recorder::Recorder::rounds`]); when precision recording is enabled
 //! (`VulkanBackend::record_precision`), [`crate::precision::PrecisionLog`] consults
-//! [`is_f32_router_kernel`] for the plan 23 S5i router exemption, and the tests hold the dispatch
+//! [`is_f32_router_kernel`] for the router exemption, and the tests hold the dispatch
 //! declarations against the table.
 //!
 //! A [`Row`] is a family of build output stems (the names the build script writes as `<stem>.spv`,
@@ -64,7 +64,7 @@ pub fn row_of<'a>(table: &'a [Row], kernel: &str) -> Result<&'a Row, String> {
 }
 
 /// Whether `kernel`'s row in [`TABLE`] marks it a router row whose allowed descriptors are
-/// strictly f32 activations with f32 weights (plan 23 S5i, conditions 1 and 2).
+/// strictly f32 activations with f32 weights.
 pub fn is_f32_router_kernel(kernel: &str) -> bool {
     row_of(TABLE, kernel).is_ok_and(Row::is_f32_router)
 }

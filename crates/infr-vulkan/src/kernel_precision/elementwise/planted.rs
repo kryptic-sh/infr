@@ -462,7 +462,7 @@ fn a_nan_scale_is_not_within_the_bound() {
     assert!(ulps.is_nan() && ratio.is_nan(), "ulps={ulps} ratio={ratio}");
 }
 
-/// The plan's planted fault: `inversesqrt` replaced by `1/sqrt` in a copy of `rmsnorm.comp`,
+/// A planted fault: `inversesqrt` replaced by `1/sqrt` in a copy of `rmsnorm.comp`,
 /// built by `glslc` with the stem's build arguments and run beside the built kernel on the same
 /// inputs, once as written and once with the scale `precise` (a compiler may otherwise fold
 /// `1.0 / sqrt(x)` back into the same reciprocal-root instruction, and then the copy is the

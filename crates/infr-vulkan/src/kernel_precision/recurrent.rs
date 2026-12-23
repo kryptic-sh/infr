@@ -1,18 +1,18 @@
-//! The recurrent families of the per-kernel GPU harness (plan 23 S5h): the causal depthwise
+//! The recurrent families of the per-kernel GPU harness: the causal depthwise
 //! convolutions (Qwen3.5's `conv1d_silu` and LFM's gated `shortconv`, each one token at a time and
 //! in the batched pass with its history shift) and the gated-DeltaNet recurrence (`deltanet`, one
 //! thread per state column over the whole sequence). Each case drives the recorder directly
 //! ([`super::direct`]).
 //!
 //! **The reference and the bound** are the shader's formula over the f32 operands in f64, each
-//! step at the Vulkan spec's allowance ([`Bounded`], as S5g's families): `+`, `-` and `*` at half
-//! an ulp, `/` at 2.5, `exp` at `3 + 2·|x|`, `log` at 3 ulp (2^-21 absolute on `[0.5, 2]`),
-//! `sqrt` as `1 / inversesqrt`, a sum at `2·γ(n)`. The bound carries through every step, so in
-//! the recurrence it carries through every token: each state element's error enters the next
-//! token's `kᵀS` and `qᵀS` sums at its full size, which makes the bound grow with the tokens
-//! (about twofold a token on these inputs) where the real error does not. The worst-case bound is
-//! therefore loose at depth, which is why the cases keep the sequence short and why the RMS is
-//! the sharper check where it can be judged.
+//! step at the Vulkan spec's allowance ([`Bounded`], as the elementwise families): `+`, `-` and `*`
+//! at half an ulp, `/` at 2.5, `exp` at `3 + 2·|x|`, `log` at 3 ulp (2^-21 absolute on `[0.5, 2]`),
+//! `sqrt` as `1 / inversesqrt`, a sum at `2·γ(n)`. The bound carries through every step, so in the
+//! recurrence it carries through every token: each state element's error enters the next token's
+//! `kᵀS` and `qᵀS` sums at its full size, which makes the bound grow with the tokens (about twofold
+//! a token on these inputs) where the real error does not. The worst-case bound is therefore loose
+//! at depth, which is why the cases keep the sequence short and why the RMS is the sharper check
+//! where it can be judged.
 //!
 //! **The convolution.** Output `t` of channel `ch` is the dot of the window `[state ‖ inputs]`
 //! from `t` with the channel's `kconv` taps, added tap by tap from the oldest (the sequential and
@@ -30,12 +30,12 @@
 //! multiply). `conv1d_silu` and `deltanet` pass every output through `exp` (SiLU; `β` and the
 //! decay), and [`the_recurrent_rms_is_judged_only_where_a_conforming_exp_stays_under_it`] shows on
 //! the host that an `exp` off by the spec's whole allowance moves their RMS past
-//! `RMS_MULTIPLE` times the floor, so they are held by the bound alone (S5g's rule, with S5g's
-//! measurement). The floor is a host f32 evaluation in the kernel's order, each `acc += a · b`
-//! fused ([`RECURRENT_FUSED`]): the taps in order; for DeltaNet each lane's strided squares, the 32
-//! lanes by the shared-memory halving tree, and the state dots in order. Fusing is RADV's choice,
-//! not the spec's, so `shortconv`'s cases also check that the written order keeps its RMS within
-//! `RMS_MULTIPLE` times the floor's (`super::moe::conforming_floors`).
+//! `RMS_MULTIPLE` times the floor, so they are held by the bound alone (the elementwise families'
+//! rule, with their measurement). The floor is a host f32 evaluation in the kernel's order, each
+//! `acc += a · b` fused ([`RECURRENT_FUSED`]): the taps in order; for DeltaNet each lane's strided
+//! squares, the 32 lanes by the shared-memory halving tree, and the state dots in order. Fusing is
+//! RADV's choice, not the spec's, so `shortconv`'s cases also check that the written order keeps
+//! its RMS within `RMS_MULTIPLE` times the floor's (`super::moe::conforming_floors`).
 //!
 //! **Planted faults**: the convolution's taps reversed and DeltaNet's decay dropped, each the
 //! real kernel run on inputs altered as the fault would alter what it computes, scored against
@@ -670,8 +670,8 @@ fn a_planted_dropped_deltanet_decay_exceeds_the_bound() {
 // ─── checks that need no GPU ──────────────────────────────────────────────────────────────────
 
 /// Which recurrent cases may judge their RMS: each case evaluated on the host with the host's
-/// `exp` and with one off by the spec's whole allowance (S5g's measurement), against the
-/// reference. A case judges its RMS exactly where the biased evaluation stays within
+/// `exp` and with one off by the spec's whole allowance (the elementwise families' measurement),
+/// against the reference. A case judges its RMS exactly where the biased evaluation stays within
 /// `RMS_MULTIPLE` times the floor: there a conforming driver cannot fail it by its `exp` alone.
 #[test]
 fn the_recurrent_rms_is_judged_only_where_a_conforming_exp_stays_under_it() {

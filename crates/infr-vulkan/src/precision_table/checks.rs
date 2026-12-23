@@ -119,7 +119,7 @@ pub(super) fn unit_admits(unit: Option<ComputeUnit>, prec: &Precision) -> Result
 }
 
 /// Every row whose allowed descriptors its own compute unit cannot run, or whose `router` mark
-/// violates plan 23 S5i (a router-marked row must allow only f32 activations with f32 weights).
+/// breaks the router rule (a router-marked row must allow only f32 activations with f32 weights).
 #[cfg(test)]
 pub(super) fn rule_violations(table: &[Row]) -> Vec<String> {
     let mut out = Vec::new();
@@ -209,7 +209,7 @@ pub(super) fn check_tag_in(
     unit_admits(row.unit, &prec).map_err(|why| format!("`{}`: {why}", tag.kernel))
 }
 
-/// [`check_tag_in`] over [`TABLE`]; the per-op GPU harness (S5d) holds every tag a run recorded
+/// [`check_tag_in`] over [`TABLE`]; the per-kernel GPU harness holds every tag a run recorded
 /// to it.
 #[cfg(test)]
 pub fn check_tag(tag: &infr_core::precision::DispatchTag) -> Result<(), String> {

@@ -37,7 +37,7 @@ fn main() {
 
 /// The base builds, each followed by the twins its source and defines call for.
 fn with_twins(builds: &[shaders::Entry]) -> Vec<Build> {
-    // Subgroup-16 twins for the bandwidth-critical decode GEMV/reduction family (Intel R2, see
+    // Subgroup-16 twins for the bandwidth-critical decode GEMV/reduction family (Intel, see
     // caps.sg_pref): every build of these SOURCES also gets a `<stem>_sg16` variant compiled with
     // -DSG=16 (subgroup width parameterized in the shader — shared-array sizing and lane strides
     // derive from SG; subgroup ops are width-agnostic). The base builds take no -DSG: the shader
@@ -120,7 +120,7 @@ fn with_twins(builds: &[shaders::Entry]) -> Vec<Build> {
 /// through a `-DSTREAMED` build. `native_gemm_warp`'s `_cm8` and `_bf16cm` builds answer yes and
 /// get none: see [`dead_streamed_twin`].
 ///
-/// STREAMED weight builds (resident-BDA): the `-DSTREAMED` build reads the weight from a
+/// STREAMED weight builds: the `-DSTREAMED` build reads the weight from a
 /// `bufferDeviceAddress` arena pool (native_weight_addr.glsl) instead of a bound SSBO, lifting the
 /// ~4 GiB `maxStorageBufferRange` cap one SSBO binding imposes. `wants_streamed_twin` marks the
 /// families that get a STREAMED build; `mechanism_b_resident` (below) marks the ones whose
@@ -137,7 +137,7 @@ fn with_twins(builds: &[shaders::Entry]) -> Vec<Build> {
 ///     projection band, multi-output-row, and its experimental variants). Both plain and
 ///     -DUSE_RES builds get a twin: production DOES dispatch fused-residual GEMVs on resident
 ///     weights (the decode Linear+Add fusion — the recorder's `linear_add_native`), and
-///     resident-BDA needs a STREAMED build for every weight path, residual or not
+///     every weight path, residual or not, needs a STREAMED build
 ///     (`native_gemv_mrow` itself has no `-DUSE_RES` build — the multi-row spec-decode path
 ///     never fuses a residual — so the guard is a no-op there). The STREAMED arm only reroutes
 ///     the weight-word chokepoint (NW), which is independent of the USE_RES residual-buffer
@@ -227,7 +227,7 @@ fn wants_streamed_twin(src_stem: &str, defines: &[String]) -> bool {
 
 /// Whether a twin family's resident (non-`-DSTREAMED`) build is still dispatched and so compiles.
 ///
-/// Resident-BDA: for every twin family off this whitelist the recorder dispatches STREAMED-only
+/// For every twin family off this whitelist the recorder dispatches STREAMED-only
 /// (weights read by 64-bit device address), so a resident (non-`-DSTREAMED`) build would be
 /// dead. The STREAMED build is the SOLE weight build, emitted under the base (unsuffixed) name
 /// (see the `else` arm in [`with_streamed_twins`]). `mechanism_b_resident` is the whitelist of

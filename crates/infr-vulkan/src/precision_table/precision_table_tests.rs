@@ -434,7 +434,7 @@ fn a_tag_with_no_precision_fails_on_a_matrix_unit() {
     }
 }
 
-/// Plan 23 S5i: the real table marks strictly the f32-weight router GEMV builds
+/// The real table marks strictly the f32-weight router GEMV builds
 /// (`native_gemv_f32*`) as router rows, every router row allows only `F32_WEIGHT_LINEAR`, and
 /// non-router rows (`native_gemv_f16_anyk`, `native_gemm_fma_f32`, `native_q4k`,
 /// `native_mmv_mrow_q4k`) are not marked.
@@ -487,7 +487,7 @@ fn every_router_row_allows_only_f32_weights_and_activations() {
     }
 }
 
-/// Plan 23 S5i: a row marked `router: true` that allows int8, f16, widened weights, or no
+/// A row marked `router: true` that allows int8, f16, widened weights, or no
 /// precision at all is rejected by `rule_violations`.
 #[test]
 fn a_router_row_allowing_non_f32_or_widened_weight_is_a_violation() {
@@ -519,7 +519,7 @@ fn a_router_row_allowing_non_f32_or_widened_weight_is_a_violation() {
     }
 }
 
-/// Plan 23 S5i: `check_tag` accepts an f32 router on `native_gemv_f32_v4` (exempt) and a dense
+/// `check_tag` accepts an f32 router on `native_gemv_f32_v4` (exempt) and a dense
 /// f32 Linear on `native_gemv_f32_v4` (not exempt), and rejects a router declared int8 (on
 /// either a router kernel or an int8 kernel) and a mismatched `router_row` flag.
 #[test]

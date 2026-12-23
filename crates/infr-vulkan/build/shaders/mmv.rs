@@ -238,11 +238,6 @@ pub(super) const KQ_WARP: &[Entry] = &[
         &["-DMROW=8", "-DVEC4"],
     ),
     ("e2b_gate", "e2b_gate", &[]),
-    // e2b_proj (fused E2B per-layer proj GEMV+RMSNorm+Add) landed but was NEVER wired into
-    // production — the E2B proj side runs unfused; only tests/weight_addr_parity.rs's
-    // `e2b_proj_streamed_matches_resident` dispatched it (both the resident and streamed
-    // builds), and that test is deleted along with it — there's no surviving entry point left
-    // to exercise. Both builds and the shader itself (shaders/e2b_proj.comp) are gone too.
     ("native_gemm_ab_f32", "native_gemm_ab_f32", &[]),
     ("native_gemv_f16_anyk_res", "native_gemv_f16_anyk_res", &[]),
 ];
@@ -647,10 +642,9 @@ pub(super) const MMV: &[Entry] = &[
         "native_mmv_mw_q4k_w8_res",
         &["-DFMT_Q4K", "-DWARPS=8", "-DUSE_RES"],
     ),
-    // Dispatch-shape sweep (Q4_K only, root cause #2 in README footnote 3): WARPS ∈ {1,2,16}
-    // extends the {4,8} set above. WARPS=1 is llama.cpp's rm_kq_int=1 shape (one output row
-    // per workgroup, single-subgroup reduce, no cross-warp anything) — the AMD non-GCN mmvq
-    // config footnote 3 names as the untried lever. Reached by the parity tests only, like
+    // Dispatch-shape sweep (Q4_K only): WARPS ∈ {1,2,16} extends the {4,8} set above. WARPS=1 is
+    // llama.cpp's rm_kq_int=1 shape (one output row per workgroup, single-subgroup reduce, no
+    // cross-warp anything), its AMD non-GCN mmvq config. Reached by the parity tests only, like
     // {4,8}.
     (
         "native_mmv_mw",
@@ -702,7 +696,7 @@ pub(super) const MMV: &[Entry] = &[
         "native_mmv_mw_q6k_w8_res",
         &["-DFMT_Q6K", "-DWARPS=8", "-DUSE_RES"],
     ),
-    // Q2_K / Q3_K mmv_mw (Intel R3, llama.cpp's measured Intel MMVQ table: Xe2 always-MMVQ for
+    // Q2_K / Q3_K mmv_mw (llama.cpp's measured Intel MMVQ table: Xe2 always-MMVQ for
     // Q2/Q3/Q6_K). Q2_K adds a per-16 min term (dp4a vs packed ones); Q3_K is symmetric after
     // the −4 rebias. Same {plain,res} × WARPS∈{4,8} set as Q4K/Q6K above.
     (
@@ -810,7 +804,7 @@ pub(super) const MMV: &[Entry] = &[
         &["-DFMT_Q6K", "-DOUTS4"],
     ),
     // rows=1 DECODE builds (-DUSE_RES, always the narrow -DMRV tier since decode's rows is always
-    // 1): the fix for the mmv_mw/mrow reassociation gap (README footnote 3) — decode (m=1) now
+    // 1): the fix for the mmv_mw/mrow reassociation gap — decode (m=1) now
     // dispatches THIS shader, not native_mmv_mw.comp, on every vendor, for the dtypes that
     // need decode/verify bit-identity (see the adapter's `mmv_mw_choice`).
     (
@@ -877,8 +871,9 @@ pub(super) const MMV: &[Entry] = &[
     ),
     // Q2_K / Q3_K multi-row (m=2..8): symmetric-decode partners for `mmv_mw_choice`'s Q2_K/Q3_K
     // decode tier (the adapter) — without these the MTP verify batch would keep the f32-exact
-    // dequant mrow for a dtype whose m=1 decode already went int8, exactly the asymmetry that
-    // broke Q5_K token-identity. Math ported from native_mmv_mw.comp's FMT_Q2K/FMT_Q3K.
+    // dequant mrow for a dtype whose m=1 decode already went int8, an asymmetry that
+    // breaks token identity between verify and decode. Math ported from native_mmv_mw.comp's
+    // FMT_Q2K/FMT_Q3K.
     ("native_mmv_mrow", "native_mmv_mrow_q2k", &["-DFMT_Q2K"]),
     (
         "native_mmv_mrow",
@@ -944,11 +939,11 @@ pub(super) const MMV: &[Entry] = &[
             "-DUSE_RES",
         ],
     ),
-    // Q5_K multi-row: NEW int8 arm — previously no int8 tier in either stream. Gated by
+    // Q5_K multi-row int8 arm. Gated by
     // the adapter's `mrow_int8_dtype_ok` the same way as Q2_K/Q3_K (tied to the decode policy
     // set, never unconditional) so this dtype can never ship verify-int8/decode-f32-exact by
-    // default — that exact split is the historical Q5_K MTP token-divergence bug.
-    // Post-unification this same shader serves BOTH the m>=2 verify/prefill tier and (on AMD)
+    // default — that exact split makes MTP verify tokens diverge from decode.
+    // This same shader serves BOTH the m>=2 verify/prefill tier and (on AMD)
     // the rows=1 decode tier, so the -DUSE_RES twins below are required for the decode
     // Linear+Add fusion.
     ("native_mmv_mrow", "native_mmv_mrow_q5k", &["-DFMT_Q5K"]),
@@ -982,10 +977,9 @@ pub(super) const MMV: &[Entry] = &[
             "-DUSE_RES",
         ],
     ),
-    // The widest -DMRV tier (2-output layout only): the MTP spec-verify batch when the
-    // rollback window has a few committed rows on top of the n_max drafts — these previously
-    // fell off the mrow tier onto the split-K coopmat tile at 2-4x the per-row cost (measured
-    // 9B mtp128: sk_ag m=11 down-proj 148us vs mmvr m=7 67.5us for the same weight stream).
+    // The widest -DMRV tier (2-output layout only): the MTP spec-verify batch when the rollback
+    // window has a few committed rows on top of the n_max drafts, which would otherwise fall off
+    // the mrow tier onto the split-K coopmat tile at a higher per-row cost.
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4k_m16",
@@ -1093,14 +1087,12 @@ pub(super) const MMV: &[Entry] = &[
             "-DUSE_RES",
         ],
     ),
-    // LEGACY 32-BLOCK int8 mrow tier — Q8_0/Q4_0/Q5_0/Q4_1/Q5_1/IQ4_NL. The dp4a *GEMM*
-    // (native_gemm_mmq_*) has covered these for a while; the dp4a *GEMV* did not, so decode and
-    // small-m prefill fell to the f32 dequant path for every non-k-quant integer file. Their
-    // int8 packing is a port of the already-shipped mmq unpack (same nibble/qh/codebook/min
-    // conventions), word-parallelized — see native_mmv_mrow.comp's legacy-format section. Full
-    // {plain,o4} x {default,narrow} MR + the rows=1 -DUSE_RES decode twins + the widest MR tier,
-    // i.e. the same 7-build matrix Q4_K/Q5_K carry (IQ4_XS's missing _res builds are a historical
-    // gap, not a pattern to copy: these dtypes need the res twin to be decode-A/B-able at all).
+    // LEGACY 32-BLOCK int8 mrow tier — Q8_0/Q4_0/Q5_0/Q4_1/Q5_1/IQ4_NL, the integer formats
+    // that are not k-quants: without it their decode and small-m prefill take the f32 dequant
+    // path. Their int8 packing is a port of the dp4a GEMM's mmq unpack (same
+    // nibble/qh/codebook/min conventions), word-parallelized — see native_mmv_mrow.comp's
+    // legacy-format section. Full {plain,o4} x {default,narrow} MR + the rows=1 -DUSE_RES decode
+    // twins + the widest MR tier, the matrix Q4_K/Q5_K carry.
     ("native_mmv_mrow", "native_mmv_mrow_q8_0", &["-DFMT_Q8_0"]),
     (
         "native_mmv_mrow",

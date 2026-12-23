@@ -108,9 +108,9 @@ pub(super) struct MlaInputs {
 }
 
 /// Seeded latent attention operands. The rope half of Q is zero, so the rotation the kernel
-/// applies to it (a transcendental pair of plan 23 S5g's) leaves it zero, and the scores are the
-/// absorbed query's dot with the latent half alone. The weights are scaled so the absorbed query
-/// is about Q's size.
+/// applies to it (a transcendental pair, as the elementwise rope's) leaves it zero, and the scores
+/// are the absorbed query's dot with the latent half alone. The weights are scaled so the absorbed
+/// query is about Q's size.
 pub(super) fn mla_inputs(case: &AttnCase, seed: u64) -> MlaInputs {
     let mut rng = Lcg::new(seed ^ (case.rows * 7919 + case.kv) as u64);
     let qd = MLA_NOPE + MLA_ROPE;

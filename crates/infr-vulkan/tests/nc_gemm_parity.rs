@@ -2,10 +2,10 @@
 //! `nc_mmq`/`nc_fma` — the Intel Arc route, exercisable anywhere since these kernels use no
 //! coopmat):
 //!
-//!  • the 12 NEWLY WIRED dense (non-expert-grid) dp4a mmq GEMM builds (`matmul_mmq` over every
-//!    `MOE_MMQ_DTYPES` member — Q4_K/Q6_K's dense builds pre-existed but ride the same dispatch
-//!    here, so all 16 run — incl. the IQ2_S/IQ3_S grid pair);
-//!  • the 3 fma-warp float GEMMs (`matmul_fma`: f16/bf16/f32 weights, native_gemm_fma.comp).
+//!  • the dense (non-expert-grid) dp4a mmq GEMM builds (`matmul_mmq` over every
+//!    `MOE_MMQ_DTYPES` member — the dense builds of Q4_K/Q6_K, which the coopmat tier also
+//!    has, ride the same dispatch here, grid pair IQ2_S/IQ3_S included);
+//!  • the fma-warp float GEMMs (`matmul_fma`: f16/bf16/f32 weights, native_gemm_fma.comp).
 //!
 //! Each config dispatches the SAME GEMM three times in one submission — bitwise-identical
 //! outputs required (the mmq barrier-race lesson: goldens can't catch intra-dispatch races; see

@@ -1,5 +1,5 @@
 //! The norm, activation, rope, softcap, softmax, argmax and plumbing families of the per-kernel
-//! GPU harness (plan 23 S5g). Each case runs one graph op through the adapter on inputs of its
+//! GPU harness. Each case runs one graph op through the adapter on inputs of its
 //! own and holds every output to an f64 reference with a bound derived from where the kernel
 //! rounds.
 //!
@@ -50,7 +50,7 @@
 //! one). So each RMS-judged norm also checks that the other forms the harness enumerates
 //! ([`norm_forms`](norms::norm_forms): those contractions and `dot` orders, not every
 //! reassociation GLSL allows nor the lanes' tree, `B-S5G-LEFT`) keep their host RMS within
-//! `RMS_MULTIPLE` times the adopted floor's ([`super::moe::conforming_floors`]), as S5h's cases
+//! `RMS_MULTIPLE` times the adopted floor's ([`super::moe::conforming_floors`]), as the MoE cases
 //! do. `mag` is the output's own magnitude for the multiplicative ops, and the magnitude of its
 //! terms where it cancels (layernorm's `x − mean`, an add). The host's `1/sqrt` is not the GPU's,
 //! so the floor holds the class, not the bits. Where the output passes through `exp` (the gated
@@ -102,8 +102,8 @@
 //! **The rope workaround.** `measure_rope_native_sincos` runs edited copies of `rope.comp`
 //! with the `sin`, `cos` and `/` built-ins in place of `rope_angle.glsl`'s double-float sine and
 //! cosine and `exact_div`, over small, large and near-maximum positions, and prints each one's
-//! worst error against the spec's bound for its own formula and against [`ROPE_SINCOS_ABS`]: plan
-//! 23 S10's evidence. It gates nothing.
+//! worst error against the spec's bound for its own formula and against [`ROPE_SINCOS_ABS`]: the
+//! evidence on whether the rope's workaround is still needed. It gates nothing.
 
 use super::attention::{EXP_ULPS_BASE, EXP_ULPS_PER_ARG};
 use super::moe::{conforming_floors, forms_note, order_figures, Floors, FUSED, WRITTEN};

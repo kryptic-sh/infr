@@ -1,28 +1,28 @@
-//! The batched MoE arm's expert GEMMs in the per-kernel GPU harness (plan 23 S5h), and the two
-//! S10 measurements of the int8 routed-expert workarounds. The GEMMs (`native_gemm_mmq_*_xp*`,
+//! The batched MoE arm's expert GEMMs in the per-kernel GPU harness, and the two
+//! measurements of the int8 routed-expert workarounds. The GEMMs (`native_gemm_mmq_*_xp*`,
 //! plain and outlier) read the quantizer's outputs as the GPU stored them (downloaded after the
-//! quantizer runs), so the GEMM is judged apart from the quantizer, as S5e's dense cases are. The
-//! reference and bound are S5e's (the leaves' `γ`), with each split block's remainder added after
-//! the block's term as the `-DACT_HI` builds add it: one more leaf, `h·dl·q6`, for Q6_K; two for
-//! Q4_K, `h·dl·q4` and `h·m`, each counted at its own size. Its shader writes `dl·q4 − mm` and
+//! quantizer runs), so the GEMM is judged apart from the quantizer, as the dense int8 cases are.
+//! The reference and bound are theirs (the leaves' `γ`), with each split block's remainder added
+//! after the block's term as the `-DACT_HI` builds add it: one more leaf, `h·dl·q6`, for Q6_K; two
+//! for Q4_K, `h·dl·q4` and `h·m`, each counted at its own size. Its shader writes `dl·q4 − mm` and
 //! leaves the rounding of `dl·q4` to the compiler (RADV fuses it); two leaves bound it either way.
 //! The floor is the `_xp` builds' accumulation with each multiply-add fused ([`MMQ_FLOOR`];
 //! [`MmqFloor`] lists the models the order measurement tries), and every case checks that each
-//! other model, an order a conforming driver may equally take, keeps its RMS within
-//! `RMS_MULTIPLE` times the floor's ([`super::moe::conforming_floors`]). Each case also holds
-//! the GEMM's declared precision to `int8(Q8_PLAIN)` or, for the outlier builds,
-//! `int8(Q8_OUTLIER)`. The tile builds (`_xp`, `_xp32`, the wide `_xp128` and `_xp32w`) are
-//! pinned by their tuning parameters; the paged (`_xpg*`) builds are not run (`B-S5H-LEFT`).
+//! other model, an order a conforming driver may equally take, keeps its RMS within `RMS_MULTIPLE`
+//! times the floor's ([`super::moe::conforming_floors`]). Each case also holds the GEMM's declared
+//! precision to `int8(Q8_PLAIN)` or, for the outlier builds, `int8(Q8_OUTLIER)`. The tile builds
+//! (`_xp`, `_xp32`, the wide `_xp128` and `_xp32w`) are pinned by their tuning parameters; the
+//! paged (`_xpg*`) builds are not run (`B-S5H-LEFT`).
 //!
 //! **Planted faults**: an expert GEMM that drops the outliers' remainders, and an outlier build's
 //! tag held to the plain quantizer's precision.
 //!
-//! **Plan 23 S10** ([`measure_experts_hi`], [`measure_moe_float`]) measures the two MoE
+//! **The measurements** ([`measure_experts_hi`], [`measure_moe_float`]) are of the two MoE
 //! workarounds `B-ACCURACY-HACKS-AFTER-PLAN-23` lists. Both change a declared data type (the
 //! outlier quantizer for the plain one, f32 activations for int8), and a kernel's own bound is
 //! taken over the operands its descriptor rounds, so it excludes exactly the error they remove:
 //! the measurements report each kernel's own bound and, beside it, the offsets from the product
-//! over the unquantized activations ([`s10_offsets`]), which is what those workarounds change.
+//! over the unquantized activations ([`outlier_offsets`]), which is what those workarounds change.
 
 use super::direct::{
     down_f32, measure_direct_orders, record, run_direct_family, up, up_f32, up_u32, zeros,
@@ -128,7 +128,7 @@ fn routing(tokens: usize, seed: u64) -> (Vec<usize>, Vec<u32>, Vec<u32>, Vec<u32
 
 /// One expert GEMM run: the GPU's output and its reference, `mag`, per-output bound `k` and host
 /// evaluations; how many blocks split; and the f64 products over the unquantized activations the
-/// S10 measurement reads ([`measure_experts_hi`]). `drop_hres` hands the GEMM zeroed remainders
+/// expert measurement reads ([`measure_experts_hi`]). `drop_hres` hands the GEMM zeroed remainders
 /// (the planted fault) while the reference keeps them.
 struct MmqRun {
     got: Vec<f32>,
@@ -328,13 +328,13 @@ fn mmq_run(be: &VulkanBackend, c: &Mmq, magnitude: f32, drop_hres: bool) -> Resu
 /// The models of an expert GEMM's order the floor is taken in. The `_xp` builds write each block's
 /// term as `acc += dval·dl·float(qsum)` (Q6_K: each half; Q4_K: `acc += dval·dl·float(qsum) −
 /// mm·sval`), then a split block's remainder as `acc += h·(dl·q4 − mm)` (Q6_K: `acc += h·(dl·q6)`).
-/// Vulkan lets a driver contract any `a·b + c` there into an fma or not, and S5e found RADV
-/// associating Q4_K's term other than as written (`order::Term::ScaledThenMinusMin`), so a model
-/// is a Q4_K term form ([`Q4kTerm`]), whether the formats without a minimum fuse `acc + x·q`, and
-/// a remainder form ([`Remainder`]). With `x = dval·dl` and `qs = float(qsum)`, [`MMQ_FLOORS`]
-/// covers exactly: each term form once, its remainder fully fused ([`Remainder::BothFused`])
-/// where `dot_fused` is set and written ([`Remainder::Written`]) where it is not, then the adopted
-/// term form with each of the other three remainder forms.
+/// Vulkan lets a driver contract any `a·b + c` there into an fma or not, and the int8 cases found
+/// RADV associating Q4_K's term other than as written (`order::Term::ScaledThenMinusMin`), so a
+/// model is a Q4_K term form ([`Q4kTerm`]), whether the formats without a minimum fuse `acc + x·q`,
+/// and a remainder form ([`Remainder`]). With `x = dval·dl` and `qs = float(qsum)`, [`MMQ_FLOORS`]
+/// covers exactly: each term form once, its remainder fully fused ([`Remainder::BothFused`]) where
+/// `dot_fused` is set and written ([`Remainder::Written`]) where it is not, then the adopted term
+/// form with each of the other three remainder forms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MmqFloor {
     name: &'static str,
@@ -709,7 +709,7 @@ fn a_wrongly_expected_precision_is_refused() {
     say!("planted wrong expected precision, caught by the tag check: {err}");
 }
 
-// ─── plan 23 S10 ──────────────────────────────────────────────────────────────────────────────
+// ─── the workaround measurements ───────────────────────────────────────────────────────────────
 
 /// The RMS of `err` relative to the RMS of `reference`, over the entries `pick` keeps.
 fn relative_rms(err: &[f64], reference: &[f64], pick: &dyn Fn(usize) -> bool) -> f64 {
@@ -723,13 +723,13 @@ fn relative_rms(err: &[f64], reference: &[f64], pick: &dyn Fn(usize) -> bool) ->
     (e2 / r2).sqrt()
 }
 
-/// The two figures S10 reads off a GEMM over int8 activations, each relative to an f64 product
-/// over the unquantized activations: the offset of the whole output, and the loss on the rest of
-/// it, the output less each outlier's own term (taken at the value the quantized row represents
-/// the outlier by) against the product over the other activations. The whole output's offset
-/// hides the loss: the outlier's term dominates both it and its reference, while the plain
+/// The two figures a measurement reads off a GEMM over int8 activations, each relative to an f64
+/// product over the unquantized activations: the offset of the whole output, and the loss on the
+/// rest of it, the output less each outlier's own term (taken at the value the quantized row
+/// represents the outlier by) against the product over the other activations. The whole output's
+/// offset hides the loss: the outlier's term dominates both it and its reference, while the plain
 /// quantizer's block scale, set by the outlier, zeroes most of the block's other values.
-fn s10_offsets(
+fn outlier_offsets(
     got: &[f32],
     whole: &[f64],
     rest: &[f64],
@@ -752,10 +752,10 @@ fn s10_offsets(
     )
 }
 
-/// MEASUREMENT for plan 23 S10, `quant_q8.experts_hi`: the expert GEMMs with the plain and the
+/// MEASUREMENT, `quant_q8.experts_hi`: the expert GEMMs with the plain and the
 /// outlier quantizer, on activations with outlier blocks at each magnitude of [`OUTLIER_SWEEP`].
 /// For each: the worst fraction of the GEMM's own bound and its RMS over the floor, and
-/// [`s10_offsets`] over every slot and over the outlier tokens' slots. The GEMM's own bound is
+/// [`outlier_offsets`] over every slot and over the outlier tokens' slots. The GEMM's own bound is
 /// taken over the activations as its declared quantizer rounded them, so it cannot see what the
 /// outlier quantizer is for; the offsets can. Gates only that every run passes its own bound.
 #[test]
@@ -776,9 +776,9 @@ fn measure_experts_hi() {
                 let s = mmq_score(&r);
                 let slot = |i: usize| i / c.n;
                 let (all, _) =
-                    s10_offsets(&r.got, &r.f32_ref, &r.rest_ref, &r.outlier_term, &|_| true);
+                    outlier_offsets(&r.got, &r.f32_ref, &r.rest_ref, &r.outlier_term, &|_| true);
                 let (whole, rest) =
-                    s10_offsets(&r.got, &r.f32_ref, &r.rest_ref, &r.outlier_term, &|i| {
+                    outlier_offsets(&r.got, &r.f32_ref, &r.rest_ref, &r.outlier_term, &|i| {
                         r.outlier_slot[slot(i)]
                     });
                 say!(
@@ -797,13 +797,13 @@ fn measure_experts_hi() {
     }
 }
 
-/// MEASUREMENT for plan 23 S10, `mmv_mw.moe_float`: the one-row int8 GEMV (`native_mmv_mrow`,
-/// S5e's family, through the plain quantizer as production runs it) on a row with outlier blocks
-/// at each magnitude of [`OUTLIER_SWEEP`]: the worst fraction of its own bound, its RMS over the
-/// floor, and [`s10_offsets`]. A worst case, not a typical decode row: the outliers are those of a
-/// first token, which a decode GEMV meets only in prefill-like positions. The f32 GEMV the
-/// workaround routes to has no case of its own (`B-S5D-LEFT`). Gates only that the int8 GEMV
-/// passes its own bound.
+/// MEASUREMENT, `mmv_mw.moe_float`: the one-row int8 GEMV (`native_mmv_mrow`,
+/// the int8 families' kernel, through the plain quantizer as production runs it) on a row with
+/// outlier blocks at each magnitude of [`OUTLIER_SWEEP`]: the worst fraction of its own bound, its
+/// RMS over the floor, and [`outlier_offsets`]. A worst case, not a typical decode row: the
+/// outliers are those of a first token, which a decode GEMV meets only in prefill-like positions.
+/// The f32 GEMV the workaround routes to has no case of its own (`B-S5D-LEFT`). Gates only that the
+/// int8 GEMV passes its own bound.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn measure_moe_float() {
@@ -864,7 +864,7 @@ fn measure_moe_float() {
                     rest.push(fr);
                     oterm.push(ot);
                 }
-                let (all, on_rest) = s10_offsets(&r.got, &whole, &rest, &oterm, &|_| true);
+                let (all, on_rest) = outlier_offsets(&r.got, &whole, &rest, &oterm, &|_| true);
                 say!(
                     "moe_float outlier {magnitude} {stem:<36} {dtype:?} k={k} on {}: worst {:.4} \
                      of its bound, RMS {:.3}x its floor; offset from f32 activations {all:.3e} \

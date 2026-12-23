@@ -1,4 +1,4 @@
-//! The routed-expert (MoE) families of the per-kernel GPU harness (plan 23 S5h): the router
+//! The routed-expert (MoE) families of the per-kernel GPU harness: the router
 //! (`moe_topk`), the weighted accumulate across experts (`moe_accumulate`, its per-expert-scaled
 //! twin, the batched arm's `moe_scatter_reduce` and llama4's `moe_weight_scale`), the int8
 //! activation quantizers, plain and outlier (`quant_q8`, `quant_q8_hi` and their gathering
@@ -12,7 +12,7 @@
 //! Vulkan spec's allowance per step ([`Bounded`]): `exp` at `3 + 2·|x|` ulp, `/` at 2.5, `log`
 //! at 3 ulp (2^-21 absolute on `[0.5, 2]`), `sqrt` as `1 / inversesqrt` (2 ulp, then 2.5), a sum
 //! at `2·γ(n)`. The weights are held to that bound alone: every one passes through `exp`, which
-//! S5g showed moves a conforming driver's RMS past the floor's multiple.
+//! the elementwise families showed moves a conforming driver's RMS past the floor's multiple.
 //!
 //! **Top-k is discrete, so it is held to the reference's selection, except across a near-tie.**
 //! Each score is an interval, its value plus or minus its bound. In each slot the GPU's pick must
@@ -46,7 +46,7 @@
 //! [`ORDINARY_MAX`] (a split), one ten times the rest (no split), an outlier alone in an otherwise
 //! zero block (a zero scale and a negative-zero mark), two equal maxima and an all-zero block.
 //!
-//! **The batched arm's expert GEMMs** and the S10 measurements of the routed-expert int8
+//! **The batched arm's expert GEMMs** and the measurements of the routed-expert int8
 //! workarounds are [`super::moe_mmq`]'s, which reads the quantizers' outputs these cases check.
 //!
 //! **Planted faults**: the router's renormalisation dropped, and selection by the biased logit

@@ -1,4 +1,4 @@
-//! Bit identity of the orders plan 41 models: every `native_mmv_mrow` build whose row states an
+//! Bit identity of the modelled int8 orders: every `native_mmv_mrow` build whose row states an
 //! int8 order, and the block sums of `quant_q8` and `quant_q8_lo`.
 //!
 //! **The GEMVs.** Each build runs on what the real `quant_q8` makes of activations that are not

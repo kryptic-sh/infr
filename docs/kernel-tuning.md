@@ -2716,6 +2716,13 @@ cooperative-matrix warp prefill GEMM (`native_gemm_warp`):
   warp GEMM by reading f32 activations directly and casting to f16 in shared
   memory.
 
+The `Q4_K` wide `BN=256` `A_GLOBAL` build, the tile `gemm_warp.wide_tile` turns
+on, is compiled with `-DBK64W` (a double K stage, half the barriers). It was
++14% on Qwen3.5-4B-UD-Q4_K_XL's wide prefill GEMMs (pp512 3811 to 4330 t/s, RX
+7900 XTX, 3 reps, `51a35c81`, 2026-07-07). With it in the `Q5_K`, `Q6_K` and
+`Q8_0` builds too, the same prompt was slower (4000 against 4330 t/s), so only
+`Q4_K` has it.
+
 `split_k.min_k` (`128..=65536`, default `1024`) and `split_k.max_splits`
 (`1..=32`, default `8`) set the minimum input width `k` eligible for coopmat
 prefill GEMM split-K and the maximum K split count (`1` disables split-K),
@@ -2947,7 +2954,10 @@ GEMMs (`native_gemm_mmq_*_xp*`):
   `Q4_K`/`Q6_K` (`0` disables `BM=64` wide-N).
 - `moe_mmq.wide_bn_small_tile` (default `true`) controls whether the `BM=32`
   expert tile is eligible for the wide `BN=128` kernel (`_xp32w`) on
-  `Q4_K`/`Q6_K`.
+  `Q4_K`/`Q6_K`. It came in with `50059c9a` (2026-07-11, interleaved, 3 reps;
+  the record names no device): pp512 went from 2413-2467 to 2588-2612 t/s on
+  Ornith-1.0-35B `Q4_K_M` and from 2957-2962 to 3084-3096 on Qwen3.6-35B-A3B
+  `Q4_K_M`.
 
 `gemm.mmq_wide` and `gemm.mmq_wide_min_m` select the wide, register-cached,
 bank-conflict-free non-coopmat dp4a prefill MMQ GEMM (`native_gemm_mmq_wide`:

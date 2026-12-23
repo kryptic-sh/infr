@@ -1,9 +1,9 @@
-//! The EXL3 trellis families of the per-kernel GPU harness (plan 23 S5h). EXL3 multiplies in the
+//! The EXL3 trellis families of the per-kernel GPU harness. EXL3 multiplies in the
 //! rotated basis: `Hadamard(forward, suh)`, the `Linear` on the rotated weight `W_hat`, then
 //! `Hadamard(inverse, svh / 128)`. One row runs the trellis GEMV (`exl3_mmv_*`), more rows
 //! dequantize `W_hat` once (`exl3_dequant_*`) and take the f16-weight GEMM the weight would take as
 //! an F16 one (`native_gemm_fma_f16`, or with `exl3.prefill_coopmat` on the cooperative-matrix
-//! tile): that GEMM is S5d's `float_gemm_fma` and `float_gemm_coopmat` case, so only its inputs
+//! tile): that GEMM is the `float_gemm_fma` and `float_gemm_coopmat` case, so only its inputs
 //! are EXL3's.
 //!
 //! **The dequant is exact.** Each element of `W_hat` is a 16-bit window of the tile's bit ring
@@ -13,11 +13,11 @@
 //! held to `infr_gguf::exl3::dequant_exl3_rotated`, bit for bit, at several bit widths. That is
 //! the spec's exactness, not a model of an order.
 //!
-//! **Plan 23 S10** ([`measure_exl3_prefill_coopmat`]): `exl3.prefill_coopmat` (off by default
-//! since `18d0cdb9`) keeps EXL3's prefill off the f16-operand coopmat GEMM, which rounds the
-//! activations to f16 where the fma GEMM keeps them f32: a change of declared data type. The
-//! measurement runs both GEMMs on what EXL3 hands them, `W_hat` from the host decoder and rotated
-//! activations with an outlier, each against S5d's bound for the kernel that ran (the floor
+//! **The workaround's measurement** ([`measure_exl3_prefill_coopmat`]): `exl3.prefill_coopmat` (off
+//! by default) keeps EXL3's prefill off the f16-operand coopmat GEMM, which rounds the activations
+//! to f16 where the fma GEMM keeps them f32: a change of declared data type. The measurement runs
+//! both GEMMs on what EXL3 hands them, `W_hat` from the host decoder and rotated activations with
+//! an outlier, each against the float cases' bound for the kernel that ran (the floor
 //! `Order::CoopmatRdna3` on the RX 7900 XTX), and, since that bound is taken over the operands as
 //! the kernel's descriptor rounds them and so cannot see the f16 rounding, each leg's offset from
 //! one reference: the f64 product over the f32 activations.
@@ -323,7 +323,7 @@ fn the_butterflies_applied_twice_scale_by_the_block() {
     }
 }
 
-// ─── plan 23 S10 ──────────────────────────────────────────────────────────────────────────────
+// ─── the prefill GEMM's workaround ────────────────────────────────────────────────────────────
 
 /// The column of row 0 that carries the planted outlier, before the rotation spreads it over its
 /// block.
@@ -350,15 +350,15 @@ fn rotated(m: usize, k: usize, seed: u64, magnitude: f32) -> Vec<f32> {
         .collect()
 }
 
-/// MEASUREMENT for plan 23 S10, `exl3.prefill_coopmat`: the f16-weight GEMM EXL3's prefill takes,
+/// MEASUREMENT, `exl3.prefill_coopmat`: the f16-weight GEMM EXL3's prefill takes,
 /// on `W_hat` from the host decoder (2 and 4 bits) and rotated activations with an outlier at each
 /// magnitude of [`OUTLIER_SWEEP`], on the cooperative-matrix tile (what the workaround avoids) and
-/// on the fma tile (what it takes). Each leg is held to S5d's bound for the kernel that ran (the
-/// worst fraction of the bound and the RMS over its own order's floor, `Order::CoopmatRdna3` on an
-/// RDNA3 device), and both report their offset from one reference, the f64 product over the f32
-/// activations, over all rows and over the outlier's row: the only figure that sees the coopmat
-/// leg's f16 activations. A device without cooperative matrices prints the coopmat leg as
-/// skipped. Gates only that every run passes its own bound.
+/// on the fma tile (what it takes). Each leg is held to the float cases' bound for the kernel that
+/// ran (the worst fraction of the bound and the RMS over its own order's floor,
+/// `Order::CoopmatRdna3` on an RDNA3 device), and both report their offset from one reference, the
+/// f64 product over the f32 activations, over all rows and over the outlier's row: the only figure
+/// that sees the coopmat leg's f16 activations. A device without cooperative matrices prints the
+/// coopmat leg as skipped. Gates only that every run passes its own bound.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn measure_exl3_prefill_coopmat() {

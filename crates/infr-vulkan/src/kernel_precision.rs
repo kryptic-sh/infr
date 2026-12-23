@@ -1,4 +1,4 @@
-//! The per-kernel GPU precision harness of plan 23 S5, for the float GEMV and GEMM families (S5d):
+//! The per-kernel GPU precision harness, for the float GEMV and GEMM families:
 //! each case runs a kernel on inputs of its own through the backend, reads back the dispatch tags
 //! the run recorded, and holds the output to an f64 reference over the operands rounded as the
 //! tag's descriptor says.
@@ -42,28 +42,28 @@
 //! [`a_planted_dropped_k_slice_exceeds_the_bound`],
 //! [`a_planted_dropped_kq_fma_k_slice_exceeds_the_bound`]); none edits a shader.
 //!
-//! **The int8 kernels** (S5e: the dp4a GEMVs, the dense `mmq` GEMM, the dp4a K-quant GEMM and the
+//! **The int8 kernels** (the dp4a GEMVs, the dense `mmq` GEMM, the dp4a K-quant GEMM and the
 //! int8 cooperative-matrix GEMM) are the families of [`int8`], which share this module's runner,
 //! dispatch check and lane trees and say how their bound and floor differ. [`int8_order`] holds the
-//! int8 GEMVs and the plain quantizer's block sums to their orders bit for bit (plan 41).
+//! int8 GEMVs and the plain quantizer's block sums to their orders bit for bit.
 //!
-//! **The attention kernels** (S5f: the decode split and its combine, the rows-batched split-K
+//! **The attention kernels** (the decode split and its combine, the rows-batched split-K
 //! `attn_partial_mrows` at 32 and 16 lanes, the flash kernels and their combine, `attn_nc_fa`,
 //! MLA and `attn.comp`) are the families of [`attention`], whose bound is derived per kernel from
 //! the softmax's steps rather than one dot product's `γ(k)`.
 //!
-//! **The norms, activations, rope, softcap, the row softmax, argmax and the plumbing ops** (S5g)
+//! **The norms, activations, rope, softcap, the row softmax, argmax and the plumbing ops**
 //! are the families of [`elementwise`]. They declare no precision and file no dispatch tag, so a
 //! case checks the kernels it dispatched from the recorded grids, and its bound comes from the
 //! Vulkan spec's precision for each operation its shader writes.
 //!
-//! **The MoE router, the accumulate across experts and the int8 quantizers** (S5h) are the
+//! **The MoE router, the accumulate across experts and the int8 quantizers** are the
 //! families of [`moe`], **the expert GEMMs** [`moe_mmq`]'s; **the EXL3 trellis dequant, its
-//! decode GEMV and the Hadamard transforms**, with the prefill GEMM's S10 measurement, are
-//! [`exl3`]'s; **the convolutions and the DeltaNet recurrence** are [`recurrent`]'s; **the F16
-//! builds of the BF16 GEMV**, which no model run selects yet, [`f16_gemv`]'s; **the subgroup
-//! decode GEMV at every width** is [`sg_gemv`]'s. They drive
-//! the recorder directly ([`direct`]), so each stage is judged on the inputs it reads, and record
+//! decode GEMV and the Hadamard transforms**, with the measurement of its prefill GEMM's
+//! workaround, are [`exl3`]'s; **the convolutions and the DeltaNet recurrence** are
+//! [`recurrent`]'s; **the F16 builds of the BF16 GEMV**, which no model run selects yet,
+//! [`f16_gemv`]'s; **the subgroup decode GEMV at every width** is [`sg_gemv`]'s. They drive the
+//! recorder directly ([`direct`]), so each stage is judged on the inputs it reads, and record
 //! precision tags under an open op, held to the table.
 
 /// Print a line of the harness's report. Only a `#[test]` reaches this module and no `tracing`
@@ -166,7 +166,7 @@ fn float_gemm_coopmat_matches_its_emulation() {
 
 // ─── fp32 K-quant prefill GEMM (`native_gemm_kq_fma` + `splitk_reduce`) ───────────────────────
 
-/// Plan 23 S5d per-kernel precision check for `native_gemm_kq_fma` (and `splitk_reduce` on the
+/// Per-kernel precision check for `native_gemm_kq_fma` (and `splitk_reduce` on the
 /// split-K cases): plain f32 FMA accumulation over Q4_0, Q4_K and Q6_K weights, held to its exact
 /// f64 reference and its [`Order::SequentialFma`] host f32 FMA floor on every GPU.
 #[test]
@@ -578,7 +578,7 @@ fn order_classes() -> [(&'static str, &'static str, Case, &'static [usize]); 11]
 /// the same way, on inputs whose every per-block term is exact in f32, so only how the kernel
 /// accumulates the blocks can round. Last come the norms' and the softmax's row sums
 /// ([`elementwise::measure_elementwise_orders`]), through copies that write each row's sum out,
-/// then the S5h kernels' host floors bit for bit, in each candidate model of their order (the
+/// then the direct cases' host floors bit for bit, in each candidate model of their order (the
 /// MoE accumulates, [`moe::measure_moe_orders`]; the expert GEMMs,
 /// [`moe_mmq::measure_mmq_orders`]; the EXL3 trellis GEMV and the Hadamard kernels,
 /// [`exl3::measure_exl3_orders`]; the F16 builds of the BF16 GEMV,

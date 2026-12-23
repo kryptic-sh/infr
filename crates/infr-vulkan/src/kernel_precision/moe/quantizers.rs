@@ -5,12 +5,12 @@ use super::*;
 
 /// The magnitude of the planted outliers in the cases. An invented figure, not a measured one: a
 /// first-token activation in the thousands among values of a few units. Real massive activations
-/// sit in a few fixed channels of a model; a dump of one is owed to the S10 evidence
+/// sit in a few fixed channels of a model; a dump of one is owed to the workarounds' evidence
 /// (`B-S5H-LEFT`), not to these cases, which need only blocks that split and blocks that do not.
 pub const OUTLIER: f32 = 1500.0;
 
-/// The outlier magnitudes the S10 measurements sweep, since [`OUTLIER`] is invented: from one past
-/// the split threshold of the values beside it to one well past any figure seen.
+/// The outlier magnitudes the workaround measurements sweep, since [`OUTLIER`] is invented: from
+/// one past the split threshold of the values beside it to one well past any figure seen.
 pub const OUTLIER_SWEEP: [f32; 3] = [100.0, OUTLIER, 10_000.0];
 
 /// The magnitude of block 6's two equal maxima in [`outlier_rows`].

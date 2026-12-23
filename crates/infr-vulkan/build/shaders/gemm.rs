@@ -54,8 +54,8 @@ pub(super) const MMQ: &[Entry] = &[
     // `infr_core::tensor::MOE_MMQ_DTYPES` member route through these instead of the per-row
     // scalar GEMVs. Same shader sources as the `_xp` expert-grid builds below — only the
     // grid mapping differs (base compile, no defines), so the dp4a math is the already
-    // parity-proven code. Q4_K/Q6_K dense builds pre-existed above (the coopmat tier's
-    // Q4_K-mmq arm); these 12 complete the set.
+    // parity-proven code. The Q4_K/Q6_K dense builds are listed above, with the coopmat tier's
+    // Q4_K-mmq arm.
     ("native_gemm_mmq_q8_0", "native_gemm_mmq_q8_0", &[]),
     ("native_gemm_mmq_q5_0", "native_gemm_mmq_q5_0", &[]),
     ("native_gemm_mmq_q5_k", "native_gemm_mmq_q5k", &[]),
@@ -70,8 +70,7 @@ pub(super) const MMQ: &[Entry] = &[
     ("native_gemm_mmq_nvfp4", "native_gemm_mmq_nvfp4", &[]),
     // IQ2_S / IQ3_S grid-codebook mmq (Qwen3.6-35B-A3B-UD-IQ3_S's expert pair: IQ2_S gate/up,
     // IQ3_S down). The grid LUT is staged into shared memory via native_grids.glsl's
-    // grid_init() — the shared-staging fix that invalidated the original grid-mmq exclusion
-    // (see the shaders' doc comments + MOE_MMQ_DTYPES's EXCLUSIONS doc).
+    // grid_init() (see the shaders' doc comments + MOE_MMQ_DTYPES's EXCLUSIONS doc).
     ("native_gemm_mmq_iq2_s", "native_gemm_mmq_iq2_s", &[]),
     ("native_gemm_mmq_iq3_s", "native_gemm_mmq_iq3_s", &[]),
     // Q2_0 / PQ2_0 (Bonsai ternary): symmetric small-int — codes-1 = {-1,0,+1,+2} feed dp4a
@@ -557,8 +556,7 @@ pub(super) const INT8: &[Entry] = &[
     ("quant_q8_row", "quant_q8_row", &[]),
     // fp8 (E4M3) coopmat prefill GEMM, Q8_0 only — gated behind gemm_f8cm.enabled=true +
     // caps.f8_coopmat (RDNA4 native fp8 WMMA; see the adapter's `f8cm_ok` / the .comp file's
-    // design doc). Default-off; correctness UNVALIDATED on this box (no fp8 coopmat hardware
-    // here — compile-checked only), pending an RDNA4 run. Same 256-thread/8-warp warptile as
+    // design doc). Default-off. Same 256-thread/8-warp warptile as
     // native_gemm_warp (BM=64xBN=256 wide); -DNARROW_N mirrors native_gemm_warp's n%128
     // occupancy-fix variant (BN=128/BK=64).
     ("native_gemm_f8cm_q8_0", "native_gemm_f8cm_q8_0", &[]),
@@ -740,10 +738,9 @@ pub(super) const WARP: &[Entry] = &[
         &["-DFMT_Q8_0", "-DNARROW_N", "-DSPLIT_K"],
     ),
     (
-        // BK64W (double k-stage, half the barriers) measured +14% on the qwen35-4B wide
-        // prefill GEMMs (pp512 3811→4330) — Q4K's cheap dqblk leaves the tile barrier-bound.
-        // Q5K/Q6K/Q8_0 measured a NET LOSS with it (all-formats build 4330→4000: their
-        // heavier decoders collide with the doubled stage), so Q4K only.
+        // BK64W (double k-stage, half the barriers) is for Q4K only: its cheap dqblk leaves the
+        // tile barrier-bound, while the heavier Q5K/Q6K/Q8_0 decoders collide with the doubled
+        // stage (docs/kernel-tuning.md, `gemm_warp.wide_tile`).
         "native_gemm_warp",
         "native_gemm_warp_q4k_ag",
         &["-DFMT_Q4K", "-DA_GLOBAL", "-DBK64W"],
@@ -795,11 +792,10 @@ pub(super) const WARP: &[Entry] = &[
         "native_gemm_warp_q8_0_sk_ag",
         &["-DFMT_Q8_0", "-DNARROW_N", "-DSPLIT_K", "-DA_GLOBAL"],
     ),
-    // F16-weight SPLIT-K warptile (DG slice-7): the SC soft-embedding GEMM (m=canvas,
-    // k=vocab=262144, n=ne=2816) sat on the legacy `native_gemm_f16` BN=64 tile at ~6.5 TFLOPS —
-    // 4x slower than llama.cpp's same-shape f16 GEMM. Only the sk variant is instantiated:
-    // the adapter routes F16 here ONLY when the narrow-grid split-K policy fires (deep-k,
-    // underfilled grid); every other f16 GEMM keeps its existing `matmul_proj` route.
+    // F16-weight SPLIT-K warptile, for deep-k GEMMs on an underfilled grid such as DiffusionGemma's
+    // SC soft-embedding (k = vocab). Only the sk variant is instantiated: the adapter routes F16
+    // here ONLY when the narrow-grid split-K policy fires; every other f16 GEMM keeps its
+    // `matmul_proj` route.
     (
         "native_gemm_warp",
         "native_gemm_warp_f16_sk",
@@ -819,8 +815,7 @@ pub(super) const WARP: &[Entry] = &[
     // the IDENTICAL tuned production kernel `native_gemm_warp_bf16` uses, so this should match
     // its speed while keeping bf16's full exponent range. Replaces the old standalone
     // native_gemm_bf16cm.comp measurement kernel (retired: this variant subsumes it).
-    // Default-off; correctness UNVALIDATED on this box (no bf16 coopmat hardware here —
-    // compile-checked only), pending an RDNA4 run. No A_GLOBAL variant: the existing
+    // Default-off. No A_GLOBAL variant: the existing
     // `native_gemm_warp_bf16` f16-operand path doesn't use A_GLOBAL either (Bf16 isn't in
     // `native_gemm_warp_ag_build_spv`'s dtype match), so there's nothing to mirror there.
     (
@@ -1020,7 +1015,7 @@ pub(super) const WARP: &[Entry] = &[
     ),
     // BM=32 row-tile variants of the A_GLOBAL dense warp GEMM's n128_ag (non-split-K) family
     // — MTP verify's batched-prefill draft window (m≈6-24, growing under the no-rewind
-    // fallback) on the default BM=64 tile is mostly masked waste (m=8 → 87.5%). Only the
+    // fallback) on the default BM=64 tile is mostly masked waste. Only the
     // formats the qwen35-4B-UD-Q4_K_XL verify GEMMs actually hit (Q4_K/Q5_K/Q6_K/Q8_0, per
     // INFR_PROF_OP_SHAPES profiling) get a variant; selected per-dispatch by the recorder from
     // `m` (see `DENSE_SMALL_TILE_MAX_M` in recorder.rs). Same K-accumulation order as BM=64 —

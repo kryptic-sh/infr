@@ -16,7 +16,7 @@ pub(super) const ATTN: &[Entry] = &[
     // A/B escape (INFR_ATTN_HD_SPEC=0): compile out the hd=256/512 fast paths so a regression
     // on those shapes is diagnosable against the general loops (f16 form-factors only).
     ("attn_partial", "attn_partial_nohd", &["-DNO_HD_SPEC"]),
-    // Plan 27 S6: row-major small-m grid (rows * g, n_chunks, nkv) for static rows > 1
+    // Row-major small-m grid (rows * g, n_chunks, nkv) for static rows > 1
     // dispatches (`attn_split.rows_x`); bit-identical to the default grid order.
     ("attn_partial", "attn_partial_rx", &["-DROWS_X"]),
     (
@@ -57,9 +57,9 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_partial_dynac_q8",
         &["-DKQ8", "-DVQ8", "-DUSE_PARAMS", "-DSELF_CHUNK"],
     ),
-    // KV-cache u64/BDA twins (#74, slice 2): `-DKV_BDA` reads the K/V cache by 64-bit device
+    // KV-cache u64/BDA twins: `-DKV_BDA` reads the K/V cache by 64-bit device
     // address (kv_addr.glsl, wide KV2 b64 for the f16 vec4 loads / scalar kv_word for Q8) instead
-    // of bound SSBOs at bindings 1/2 — the flash-decoding mirror of slice 1's scalar attn_kv.
+    // of bound SSBOs at bindings 1/2 — the flash-decoding mirror of the scalar attn_kv's.
     // The bound builds above stay compiled — attn_partial stays DUAL-ARM (its .comp also serves
     // the quantized-KV-prefill split read off the dequant f16 scratch, which is Activations with no
     // device address → bound). Production forks to these when the KV buffers report a device address
@@ -189,7 +189,7 @@ pub(super) const ATTN: &[Entry] = &[
             "-DSG=16",
         ],
     ),
-    // PROBE (B7 slice 1, tests/attn_ktile_probe.rs only — NOTHING in production dispatches
+    // PROBE (tests/attn_ktile_probe.rs only — NOTHING in production dispatches
     // these): LDS-staged K-tile flash-decoding pass 1, one whole 128-dim dot per THREAD out of
     // shared memory, so attn_partial's per-key `subgroupAdd` disappears. Four configurations:
     // two workgroup/tile sizes (64 and 128 keys), a half-depth stage (KDW=32 → half the LDS,
@@ -207,7 +207,7 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_ktile_w64_dw32",
         &["-DKWG=64", "-DKDW=32"],
     ),
-    // PROBE (B7 slice 2, tests/attn_dsplit_probe.rs only — NOTHING in production dispatches
+    // PROBE (tests/attn_dsplit_probe.rs only — NOTHING in production dispatches
     // these): attn_partial's hd==128 QK loop with the subgroup-reduction WIDTH as a build-time
     // constant. `-DDSW=w` makes w lanes cooperate on one key (128/w dims each, reduced with
     // subgroupClusteredAdd(., w)) so 32/w keys are in flight per wave; DSW=32 is the shipped
@@ -249,7 +249,7 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_dsplit_w32_wg128",
         &["-DDSW=32", "-DDWG=128"],
     ),
-    // B7 slice 3a — DECODE-ONLY specialization of the split-K pass 1 (`attn_decode.enabled =
+    // DECODE-ONLY specialization of the split-K pass 1 (`attn_decode.enabled =
     // false` falls the whole thing back to `attn_partial`). Same kernel source in the two
     // form-factors production dispatches: the STATIC push-constant build
     // (Recorder::attn_kv_split_impl, used under INFR_SEAM_REPLAY=0 and by small-m callers at
@@ -277,7 +277,7 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_decode_g4_dynac",
         &["-DGQA_G=4", "-DUSE_PARAMS", "-DSELF_CHUNK"],
     ),
-    // B7 slice 3b — the same decode-only kernel widened to the shapes that were falling back,
+    // The same decode-only kernel widened to the other head dims and to sliding windows,
     // as a FAMILY of build-time specializations (one kernel handling every axis at runtime is
     // just `attn_partial` again, and the whole win was deleting arms). Two axes:
     //   `-DSWA -DRING`  sliding-window layers (gemma3/gemma4 run SWA on most layers) INCLUDING
@@ -421,7 +421,7 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_flash_partial_bm32",
         &["-DBM_TILE=32"],
     ),
-    // KV-cache u64/BDA twin (#74 slice 4 resurrection): `-DKV_COOPMAT_BDA` reads the K/V cache by
+    // KV-cache u64/BDA twin: `-DKV_COOPMAT_BDA` reads the K/V cache by
     // 64-bit device address (kv_addr.glsl `KvMat(k_addr)/(v_addr)` coopMatLoad base) instead of the
     // bound SSBOs at bindings 1/2 — which stay bound as INERT descriptors for Recorder::sync's
     // store→read hazard edge. OPT-IN (`attn_flash.kv_bda`), default OFF: on RADV/RDNA3 the coopmat
@@ -506,13 +506,13 @@ pub(super) const ATTN: &[Entry] = &[
     // BM=32 tile: 31104 B shared (vs 62208 B), fits NVIDIA (48 KB) / MoltenVK (32 KB) devices
     // whose maxComputeSharedMemorySize is under the 64 KB the default BM=64 tile needs.
     ("attn_flash_warp", "attn_flash_warp_bm32", &["-DBM_TILE=32"]),
-    // Plan 27 S1: O in the loop-carried accumulators, rescale through a per-subgroup scratch
+    // O in the loop-carried accumulators, rescale through a per-subgroup scratch
     // instead of the Os slab (BM*588 B: BM=64 → 37632 B, BM=32 → 18816, BM=16 → 9408).
     // Selected by `attn_flash.row_own`; bit-identical to the attn_flash_warp builds.
     ("attn_flash_own", "attn_flash_own", &[]),
     ("attn_flash_own", "attn_flash_own_bm32", &["-DBM_TILE=32"]),
     ("attn_flash_own", "attn_flash_own_bm16", &["-DBM_TILE=16"]),
-    // Plan 27 S5: the GQA fold over the accumulator-O build — a tile row is a (token, query
+    // The GQA fold over the accumulator-O build — a tile row is a (token, query
     // head) pair, so a few tokens fill the BM-row tile at depth. Off by default, selected by
     // `attn_flash.gqa_fold`; stages Q through `Ps` in BN-column passes (same BM*588 B shared).
     ("attn_flash_own", "attn_flash_own_fold", &["-DGQA_FOLD"]),
@@ -577,9 +577,9 @@ pub(super) const ATTN: &[Entry] = &[
     ),
     // Opt-in VK_NV_cooperative_matrix2 build (`attn_flash.coopmat2`, gated on caps.coopmat2 +
     // the f16 coopmat tier): workgroup-scope S/P/O with the softmax done in-fragment
-    // (coopMatPerElementNV / coopMatReduceNV). Compile-checked only on this box.
+    // (coopMatPerElementNV / coopMatReduceNV). Compile-checked only.
     ("attn_flash_cm2", "attn_flash_cm2", &[]),
-    // KV-cache u64/BDA twins (#74 slice 4 resurrection): the hd==128 register-O DEFAULT prefill
+    // KV-cache u64/BDA twins: the hd==128 register-O DEFAULT prefill
     // kernel reading K/V by device address (`attn_flash.kv_bda`, default OFF). See the
     // attn_flash_partial_bda note above; base .spv byte-identical (all new code under the ifdef).
     (
@@ -642,7 +642,7 @@ pub(super) const ATTN: &[Entry] = &[
     ("attn_flash_reg", "attn_flash_reg", &[]),
     // BR=64 tile: 31488 B shared (vs 62976 B) for sub-64 KB shared devices (NVIDIA, MoltenVK).
     ("attn_flash_reg", "attn_flash_reg_br64", &["-DBR_TILE=64"]),
-    // KV-cache u64/BDA twins (#74 slice 4 resurrection): K/V by device address (`attn_flash.kv_bda`
+    // KV-cache u64/BDA twins: K/V by device address (`attn_flash.kv_bda`
     // =1, default OFF). See the attn_flash_partial_bda note; base .spv byte-identical.
     (
         "attn_flash_reg",
@@ -724,7 +724,7 @@ pub(super) const ATTN_KV: &[Entry] = &[
         "attn_kv_dyn_q8",
         &["-DKQ8", "-DVQ8", "-DUSE_PARAMS"],
     ),
-    // KV-cache u64/BDA twins (#74, slice 1): `-DKV_BDA` reads the K/V cache by 64-bit device
+    // KV-cache u64/BDA twins: `-DKV_BDA` reads the K/V cache by 64-bit device
     // address (kv_addr.glsl) instead of bound SSBOs at bindings 1/2 — the mirror of the weight
     // side's `-DSTREAMED`. The bound builds above stay compiled — attn_kv stays DUAL-ARM (its
     // .comp also serves the quantized-KV-prefill scalar read off the dequant f16 scratch, which is

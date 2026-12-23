@@ -19,16 +19,15 @@ pub(super) const MOE: &[Entry] = &[
     ("native_gemv_id", "native_id_q6k", &["-DFMT_Q6K"]),
     // Codebook id-GEMV (native_decode.glsl's generic FMT_IQ4NL/FMT_IQ4XS dequant already
     // exists for the dense id-less GEMV; these are the id-indexed twins so GPU-resident MoE
-    // decode can pick an IQ4_NL/IQ4_XS expert from a GPU buffer too — previously absent).
+    // decode can pick an IQ4_NL/IQ4_XS expert from a GPU buffer too).
     ("native_gemv_id", "native_id_iq4nl", &["-DFMT_IQ4NL"]),
     ("native_gemv_id", "native_id_iq4xs", &["-DFMT_IQ4XS"]),
     // Full dense-parity id coverage (fp4 / ternary / grid i-quants / floats): every remaining
     // dtype the dense native GEMV decodes gets its id twin so `moe_expert_dtype_ok` accepts
-    // everything dense accepts (field report: MXFP4_MOE expert banks used to be clean-rejected
-    // at load). Grid formats add -DUSE_GRID exactly like their dense builds (the codebook LUTs
-    // are compile-time consts from native_grids.glsl — no extra binding). F16/F32 serve FLOAT
-    // expert banks: resident float banks bind as effective f16 (`bind_weight` converts), paged
-    // float banks stage raw GGUF bytes — hence both variants exist.
+    // everything dense accepts. Grid formats add -DUSE_GRID exactly like their dense builds (the
+    // codebook LUTs are compile-time consts from native_grids.glsl — no extra binding). F16/F32
+    // serve FLOAT expert banks: resident float banks bind as effective f16 (`bind_weight`
+    // converts), paged float banks stage raw GGUF bytes — hence both variants exist.
     ("native_gemv_id", "native_id_mxfp4", &["-DFMT_MXFP4"]),
     ("native_gemv_id", "native_id_nvfp4", &["-DFMT_NVFP4"]),
     ("native_gemv_id", "native_id_tq1_0", &["-DFMT_TQ1_0"]),
@@ -681,7 +680,7 @@ pub(super) const EXPERT_MMQ: &[Entry] = &[
     ),
     // BM=32 row-tile variants of the expert-grid GEMM (see matmul_mmq_experts' `n_used` doc):
     // at small rows-per-expert (Qwen3.6-MoE's 256-expert pool averages ~16/expert at pp512)
-    // the default BM=64 tile is ~75% masked waste — a BM=32 tile halves that. Selected
+    // the default BM=64 tile is mostly masked waste — a BM=32 tile halves that. Selected
     // per-dispatch by the recorder based on the caller's actual avg rows/expert; qwen3-30B-A3B
     // (128 experts, ~32/expert) still gets BM=64 by default at pp512, so this is additive, not
     // a blanket swap.
@@ -693,8 +692,8 @@ pub(super) const EXPERT_MMQ: &[Entry] = &[
     (
         // BN=128 wide-N twin of the small tile (Q4_K/Q6_K only): halves the workgroup
         // count and the per-output As staging at the shallow-k (k=512-768) 256-expert
-        // down shapes. Selected by matmul_mmq_experts when n%128==0 (Ornith-35B pp512
-        // +6.5%, Qwen3.6-35B +4.5%, measured interleaved); n%128!=0 keeps the BN=64 tile.
+        // down shapes. Selected by matmul_mmq_experts when n%128==0
+        // (docs/kernel-tuning.md, `moe_mmq.wide_bn_small_tile`); n%128!=0 keeps the BN=64 tile.
         "native_gemm_mmq_q4_k",
         "native_gemm_mmq_q4k_xp32w",
         &["-DEXPERT_GRID", "-DBM_TILE=32u", "-DBN_TILE=128u"],
@@ -707,8 +706,8 @@ pub(super) const EXPERT_MMQ: &[Entry] = &[
     (
         // BN=128 wide-N twin of the small tile (Q4_K/Q6_K only): halves the workgroup
         // count and the per-output As staging at the shallow-k (k=512-768) 256-expert
-        // down shapes. Selected by matmul_mmq_experts when n%128==0 (Ornith-35B pp512
-        // +6.5%, Qwen3.6-35B +4.5%, measured interleaved); n%128!=0 keeps the BN=64 tile.
+        // down shapes. Selected by matmul_mmq_experts when n%128==0
+        // (docs/kernel-tuning.md, `moe_mmq.wide_bn_small_tile`); n%128!=0 keeps the BN=64 tile.
         "native_gemm_mmq_q6_k",
         "native_gemm_mmq_q6k_xp32w",
         &["-DEXPERT_GRID", "-DBM_TILE=32u", "-DBN_TILE=128u"],

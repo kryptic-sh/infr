@@ -1,4 +1,4 @@
-//! The attention families of the per-kernel GPU harness (plan 23 S5f): the decode kernels (the
+//! The attention families of the per-kernel GPU harness: the decode kernels (the
 //! scalar `attn_kv` and the split-K `attn_partial` with `attn_combine`), the rows-batched split-K
 //! prefill (`attn_partial_mrows_c256` and its 16-lane twin `attn_partial_mrows_c256_sg16`, with
 //! `attn_combine`), the cooperative-matrix flash prefill (`attn_flash_own`, `attn_flash_warp` and

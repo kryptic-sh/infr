@@ -1,4 +1,4 @@
-//! The int8 families of the per-kernel GPU harness (plan 23 S5e): the dp4a GEMVs
+//! The int8 families of the per-kernel GPU harness: the dp4a GEMVs
 //! (`native_mmv_mrow`, the decode and multi-row int8 tier), the dense `mmq` GEMM, the dp4a K-quant
 //! GEMM (`native_gemm_dp4a_*`) and the int8 cooperative-matrix GEMM (`native_gemm_i8cm_*`), over
 //! Q4_0, Q8_0, Q4_K and Q6_K weights. Each case runs one `Op::Linear` through the adapter, as the
@@ -48,7 +48,7 @@
 //! Q4_K's minimum term taken after or as written, the scaled dot's product reassociated; not
 //! every reassociation GLSL allows, nor the lanes' tree, `B-S5E-LEFT`) and checks that each keeps
 //! its RMS within `RMS_MULTIPLE` times the adopted floor's ([`super::moe::conforming_floors`]),
-//! as S5h's cases do. `measure_reduction_orders` shows how a device associates a term's adds, on
+//! as the MoE cases do. `measure_reduction_orders` shows how a device associates a term's adds, on
 //! inputs whose leaves are exact, so it shows neither which multiply-adds it contracts nor which
 //! form it takes; `int8_mmv_reproduces_its_order_bit_for_bit` does that for the GEMVs.
 //!

@@ -1,7 +1,7 @@
-//! What the plan 23 S5h families share: cases that drive the recorder (or one kernel) directly,
-//! not through a graph op, so each case can hand a kernel exactly the inputs it reads and read
-//! back exactly what it writes. A MoE router, an expert GEMM or a recurrence is one stage of an op
-//! that runs several kernels; going through the op would put every stage's rounding into one
+//! What the MoE, EXL3 and recurrent families share: cases that drive the recorder (or one kernel)
+//! directly, not through a graph op, so each case can hand a kernel exactly the inputs it reads and
+//! read back exactly what it writes. A MoE router, an expert GEMM or a recurrence is one stage of
+//! an op that runs several kernels; going through the op would put every stage's rounding into one
 //! output and hide which kernel made it.
 //!
 //! A case names the stems it must dispatch (the run's recorded grids must be exactly those) and
@@ -56,7 +56,7 @@ impl Judged {
 /// How a case runs on a backend.
 pub(super) type RunCase = Box<dyn Fn(&VulkanBackend) -> Result<Judged, String>>;
 
-/// One case of an S5h family.
+/// One case of such a family.
 pub(super) struct DirectCase {
     pub(super) family: &'static str,
     pub(super) label: String,

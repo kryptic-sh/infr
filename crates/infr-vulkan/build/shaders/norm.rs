@@ -71,7 +71,7 @@ pub(super) const QK_NORM: &[Entry] = &[
         "qk_norm_rope_interleaved_dyn",
         &["-DUSE_PARAMS"],
     ),
-    // KV-cache u64/BDA store + dequant-read twins (#74, slice 3): `-DKV_BDA` writes the DEST cache
+    // KV-cache u64/BDA store + dequant-read twins: `-DKV_BDA` writes the DEST cache
     // (store kernels) or reads the SOURCE cache (dequant) by 64-bit device address (kv_addr.glsl's
     // writable KvHalfW/KvF32W/KvU16W/KvByteW stores + the kv_word* reads) instead of the bound KV
     // SSBO — the KV descriptor slot disappears from the shader but stays BOUND at the recorder (the
@@ -79,8 +79,8 @@ pub(super) const QK_NORM: &[Entry] = &[
     // tracker keeps the store→read barrier a BDA access is invisible to. The store_f16 twin below
     // keeps its bound build because it ALSO writes a non-KV f16 scratch (the f32-cast dequant read,
     // Activations, no device address → bound); the store_q8/quant_kv/store_kv_dense/dequant_q8_f16/
-    // dequant_kv_f16 kernels went BDA-only (slice 5): their base builds compile the (now
-    // unconditional) BDA shader and their bound twins were deleted — always-KV-cache, no scratch
+    // dequant_kv_f16 kernels are BDA-only: their base builds compile the BDA shader and they
+    // have no bound twin — always-KV-cache, no scratch
     // caller. See the adapter's `device_addr()` forks (`adapter/lower/`) and
     // tests/kv_addr_parity.rs.
     ("store_f16", "store_f16_bda", &["-DKV_BDA"]),

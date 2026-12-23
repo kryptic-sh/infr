@@ -7238,19 +7238,18 @@ counters `INFR_PAGER_STATS` reports. What follows is what it left open.
 
 **Tag:** CR-2026-08-09 deepseek · **Blocked on:** a way to make these calls fail
 
-Every `?` exit inside `execute_static`'s op loop that can drop a live recorder
-now routes through `abort_segment`: both `lower_op` sites (since B45), plus
-2026-10-27's `resolve` for the paged-MoE gate and the streamed `Linear` weight,
-`execute_paged_moe`, and `stage_dense_linear`. `Recorder::finish_nowait` was
-checked and needs nothing: it frees its own command buffer and pools on each of
-its error exits.
+Every error of an op in `execute_static`'s walk (`StaticLowering::record_op`)
+leaves through one `abort_segment` call: `lower_op` (since B45), the `resolve`s
+of the paged-MoE gate and the streamed `Linear` weight, `execute_paged_moe` and
+`stage_dense_linear` among them. `Recorder::finish_nowait` was checked and needs
+nothing: it frees its own command buffer and pools on each of its error exits.
 
 Only the `lower_op` route has been observed. The B45 guard test
 (`mla_oversized_dims_are_refused`) is clean under
 `VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation` (re-run on the iGPU
 2026-10-27), and printed `VUID-vkDestroyDevice-device-05137 … 2 leaked objects`
-before its fix. The four newer sites fail only on a broken binding or a paging
-I/O error, and no test produces either, so their cleanup is unverified.
+before its fix. The other routes named above fail only on a broken binding or a
+paging I/O error, and no test produces either, so their cleanup is unverified.
 
 ### B49 — the full-softmax MoE weight has no regression test, and cannot have one here (2026-08-10)
 
@@ -14436,23 +14435,6 @@ plan had a guard for Vulkan only).
 timeouts are unknown (`B-DISPATCH-SEAM-UNKNOWNS`), so the budget has nothing to
 be checked against here. **What would settle it:** a Metal bench that reports
 per-segment GPU time through the driver, run on a Mac.
-
-### B-DISPATCH-SEGMENTER-EXTRACT — `execute_static` is not split yet (2026-12-08)
-
-**Tag:** vulkan · dispatch · **Kind:** decided, partly done
-
-The shared segmenter core exists (`crates/infr-vulkan/src/segmenter.rs`: the
-bounds and the cut decision in `SegmentLimits`, the unwaited window in
-`InFlight`, with `close_and_continue` in the adapter); its module doc says which
-cutting path shares what. What is left is `execute_static` itself
-(`adapter/exec.rs`), one loop mixing the shutdown poll, the cut,
-`lower_e2b_gate`, paged streaming and abort. The production review did not
-recommend making `execute_static` itself reusable, so this is a split for
-reading, not a shared API.
-
-Hard parts: per-recorder hazard tracking (why `seed_barrier` is mandatory),
-pager state keyed by recorder serial, and transient buffers outliving pending
-segments.
 
 ### B-DISPATCH-SEAM-UNKNOWNS — dispatch-seam questions that were never measured (2026-12-08)
 

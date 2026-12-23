@@ -301,7 +301,7 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
     ),
     (
         "INFR_LLAMA_DIFFUSION_CLI",
-        "test/dev fixture: points at a llama.cpp binary on disk (cli/main.rs).",
+        "test/dev fixture: points at a llama.cpp binary on disk (compare/diffusion.rs).",
     ),
     (
         "INFR_LLAMA_FIXTURE_OUT",

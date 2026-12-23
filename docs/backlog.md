@@ -10139,13 +10139,6 @@ and first compiled and run by the macOS CI jobs. Left:
   exists, not that its fingerprint still matches.
 - **`replay_fp` now hashes `MetalBuffer::uid`** instead of wrapper addresses; no
   test, because address reuse cannot be forced.
-- **CPU single-row Q5_0 still takes the generic arm**, so a decode row and its
-  prefill row differ in the last bits. Routing it through
-  `vec_dot_q5_0_32_batch` fixes that and was tried, but it moves the
-  `cpu_golden_gemma3` hash; it needs the owner's go-ahead to re-bless.
-- **CPU single-row MoE dequantises to f32**
-  (`int8_ok = rows >= 2 && !reference`): deliberate, documented in `moe.rs`, and
-  changing it also means re-blessed goldens.
 - **`x_stride`:** CPU `QkNorm` and `Rope` now assert it is zero, like Metal.
   Vulkan ignores it on those ops and when `freq_factors` is set; `QkNormRope`
   uses a `2*hd` head offset on CPU and Vulkan and `x_stride/n_head` on Metal,

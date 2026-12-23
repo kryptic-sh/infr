@@ -52,9 +52,9 @@ impl CpuBackend {
 
 /// One row's routing.
 struct RouteRow {
-    /// Selected experts, sorted by DESCENDING router prob — the same order the
-    /// original per-row loop accumulated in. On a HASH-routed layer these are
-    /// the supplied ids in their table order instead (nothing sorts them).
+    /// Selected experts, best selection score first: the order their outputs accumulate in. On a
+    /// HASH-routed layer these are the supplied ids in their table order instead (nothing sorts
+    /// them).
     idx: Vec<usize>,
     /// Final per-expert weight (renormalized top-k prob × `scale`), aligned to `idx`.
     w: Vec<f32>,
@@ -140,7 +140,7 @@ impl CpuBackend {
     // qwen35moe shared-expert combine: `moe` (routed-MoE output) + sigmoid(`gate[r]`) *
     // `shexp` (the shared expert's own dense FFN output), row-broadcast — see the
     // `Op::MoeSharedExpertAdd` doc. Rows independent — spin-pool over rows, mirrors
-    // `Op::MulVec` in `exec/arithmetic.rs` (bit-identical, no whole-input clone).
+    // `Op::MulVec` in `exec/arithmetic.rs`.
     pub(super) fn op_moe_shared_expert_add(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
         let ExecCtx { vals, rc, .. } = cx;
         let Op::MoeSharedExpertAdd {

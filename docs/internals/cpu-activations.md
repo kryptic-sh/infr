@@ -646,9 +646,10 @@ every other dtype. The options as weighed:
   a one-row graph, so the first sampled token's logits come from the one-row
   path. The choice therefore moves `SeamModel::prefill_logits_cpu` and the CPU
   side of `prefill_matches_llama_debug_dump`, not only the decode steps.
-- `Op::MoeFfn`'s one-row Q5_0 expert path stays on f32 activations on purpose
-  (`int8_ok = rows >= 2 && !reference`, `crates/infr-cpu/src/moe.rs`); this
-  decision is about `Op::Linear` only.
+- `Op::MoeFfn` takes int8 activations for a Q5_0 expert bank at every row count,
+  one row included (`let int8_ok = !reference;` in
+  `crates/infr-cpu/src/exec/moe/ffn.rs`; `expert_acts_kind` gives a Q5_0 bank
+  `ActsKind::Blk32` where `in_f` is whole blocks).
 - What int8 activations cost in accuracy in general is B192.
 
 ## The emulated reference of production (plan 23 S4)

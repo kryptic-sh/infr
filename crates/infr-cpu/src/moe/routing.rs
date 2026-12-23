@@ -10,9 +10,9 @@ use infr_core::math;
 use infr_core::tensor::DType;
 
 /// The router's logits for every row of `rxs` (`[rows, ne]`), row-major `[rows, n_expert]`: ONE
-/// batched matvec over every row (the router is tiny, `[n_expert, ne]`), on the pool. Serial it
-/// was 12-20ms/layer at 512 rows (134M MAC), long enough that spinning pool workers SMT-throttled
-/// it, which is where qwen3moe's phase-3 prefill regression hid (per-op MoeFfn time had IMPROVED).
+/// batched matvec over every row (the router is tiny, `[n_expert, ne]`), on the pool: serial, a
+/// many-row router runs long enough that the spinning pool workers SMT-throttle its thread, a
+/// cost the op's own time does not show.
 /// `Op::MoeFfn` and `Op::MoeRoute` both route on these, so the two cannot select differently.
 /// `tile` is the packed GEMM's token tile for the router weight, where it takes that route.
 #[allow(clippy::too_many_arguments)]
@@ -160,7 +160,7 @@ pub(crate) fn selection_scores(
         // Top ng_used groups by score.
         let mut gidx: Vec<usize> = (0..ng).collect();
         // `total_cmp`: a NaN score must not panic the backend. Without
-        // a NaN it orders as `partial_cmp` did except -0.0 / +0.0; a NaN
+        // a NaN it orders as `partial_cmp` does except -0.0 / +0.0; a NaN
         // score ranks first and the routing output is garbage.
         gidx.sort_by(|&a, &b| gscores[b].total_cmp(&gscores[a]));
         gidx.truncate(ng_used);

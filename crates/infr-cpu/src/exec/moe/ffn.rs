@@ -89,8 +89,8 @@ fn bind_ffn<'a>(bindings: &'a Bindings<'a>, op: &Op) -> FfnBufs<'a> {
     let dbuf = bindings
         .get(down_exps)
         .expect("cpu backend: unbound down_exps");
-    // The router stays locked to the end of the op, the banks from `moe_banks` on;
-    // `down_scale` and `exp_probs_b` are read under the router's lock.
+    // The op holds the router's lock and then the banks' together, and reads `down_scale` and
+    // `exp_probs_b` under the router's: no two of those may share one owned buffer.
     let ubuf_any =
         (!fused_gate_up).then(|| bindings.get(up_exps).expect("cpu backend: unbound up_exps"));
     let opt = |id: Option<TensorId>| id.and_then(|id| bindings.get(id));
@@ -269,15 +269,14 @@ impl CpuBackend {
             weight_before,
             down_scale,
         } = inputs;
-        // ── Stage A: gate/up activations, quantized ONCE per distinct row (the old
-        // per-expert gather re-quantized a row for every expert it routed to), then
-        // cloned per pair so each bucket owns a contiguous slice.
+        // ── Stage A: gate/up activations, quantized ONCE per distinct row (a row goes to
+        // several experts), then cloned per pair so each bucket owns a contiguous slice.
         let t_a = std::time::Instant::now();
         let acts = self.gate_up_inputs(st, xs, rows)?;
         let t_gather = t_a.elapsed();
 
         // ── Stage B: gate_up GEMMs, o-major per bucket. Cached ilv packs (fused Q4_K
-        // + VNNI only, exactly the old gate) are fetched per bucket up front.
+        // + VNNI only) are fetched per bucket up front.
         let t_b = std::time::Instant::now();
         let gu_packs = self.gate_up_packs(
             st,
@@ -294,9 +293,8 @@ impl CpuBackend {
         );
         let t_gate_up = t_b.elapsed();
 
-        // ── Stage C: gated activation per pair (strided o-major reads — the same
-        // values the old un-transpose+split produced), quantized straight into the
-        // representation the DOWN bank's dtype wants.
+        // ── Stage C: gated activation per pair (strided o-major reads), quantized straight
+        // into the representation the DOWN bank's dtype wants.
         let t_c = std::time::Instant::now();
         let gu = (&gu_all[..], &up_all[..]);
         let (d_kind, dacts) = self.down_inputs(st, gu, gu_off, act, swiglu_clamp, weight_before)?;
@@ -304,10 +302,9 @@ impl CpuBackend {
 
         // ── Stage D: down GEMMs, each task's o-major block un-transposed straight
         // into its pairs' rows of `y_pairs` with the per-expert `down_scale` folded
-        // in (`y = s * raw`, the same scale-then-weight order the old per-expert
-        // loop applied). The block is still in cache when it is scattered; a separate
-        // un-transpose pass over a whole-layer o-major buffer read a fresh line per
-        // element (stride `count`).
+        // in (`y = s * raw`, scaled here and weighted in stage E). The block is still in cache
+        // when it is scattered; a separate un-transpose pass over a whole-layer o-major buffer
+        // would read a fresh line per element (stride `count`).
         let t_d = std::time::Instant::now();
         let y_pairs = self.down_gemms::<CAP>(st, d_kind, &dacts, &banks.down, down_scale, rc);
         let t_down = t_d.elapsed();
@@ -378,6 +375,7 @@ impl CpuBackend {
         // adapter's GPU-routed batched form.
         let rows = xs.len() / ne;
         let bufs = bind_ffn(bindings, op);
+        // The router stays locked to the end of the op, the banks from `moe_banks` on.
         let rbytes = cpu_buf(bufs.router).read();
         let rdt = g.desc(router).dtype;
         let gdt = g.desc(gate_exps).dtype;
@@ -395,10 +393,6 @@ impl CpuBackend {
         let gst = cpu_buf(bufs.gate).len_bytes() / n_expert;
         let dscale = down_scale.map(weight); // per-expert scale [n_expert], if any
 
-        // ── Router: ONE batched matvec over every row (router_x is tiny — [n_expert, ne]
-        // — so this alone replaces what used to be `rows` separate re-dequants of it),
-        // then a per-row softmax + top-`n_used` selection (independent per row, so
-        // parallel over rows is safe).
         // Quantized banks take int8 activations at EVERY row count, one row (decode)
         // included: each row is quantized on its own and the expert kernels give a
         // row the same bits in a bucket of any size, so a row's result does not
@@ -414,6 +408,8 @@ impl CpuBackend {
             None => rxs,
         };
         let pool = self.pool();
+        // ── Router: ONE batched matvec over every row (router_x is tiny, `[n_expert, ne]`), so
+        // its weight is read once for all the rows rather than once a row.
         let logits_all: Vec<f32> = moe::router_logits::<CAP>(
             pool,
             &rbytes,
@@ -426,6 +422,9 @@ impl CpuBackend {
             int8_ok,
             self.packed_tile(),
         );
+        // Then each row's softmax and top-`n_used` selection, independent per row, so parallel over
+        // rows is safe.
+        //
         // DeepSeek V4 hash routing: the selection arrives as an already-gathered
         // `[rows, n_used]` I32 tensor, widened to f32 by `bytes_to_f32` like every
         // other integer input, so every selection step below is SKIPPED, not computed
@@ -437,13 +436,11 @@ impl CpuBackend {
             exp_probs_b.map(weight)
         })?;
 
-        // ── Phase 3 (threadpool restructure): the per-expert rayon fan-out became a
-        // STAGED pipeline of flat task lists on the spin-pool — the same design the
-        // Vulkan backend's single-dispatch-per-stage batched MoE uses. Work is
-        // reordered, never re-derived: every kernel sees the same bytes in the same
-        // per-output order as the old per-expert calls, so outputs stay bit-identical
-        // (the bookkeeping of `pair_experts` replays the original per-row summation
-        // order exactly like the old `row_slots` scatter did).
+        // ── The expert FFN is a STAGED pipeline of flat task lists on the spin-pool, the same
+        // design as the Vulkan backend's single-dispatch-per-stage batched MoE. Grouping the
+        // pairs by expert reorders the work only: each row's outputs still add in its rank order
+        // (the bookkeeping of `pair_experts`, replayed by stage E), so the grouping changes no
+        // bits.
         //
         // pair = one (row → expert) routing, grouped contiguously by expert:
         let pairs = pair_experts(&routes, n_expert);
@@ -460,10 +457,10 @@ impl CpuBackend {
         // `debug.moe_counts`: print the REAL per-expert row-count distribution
         // for this chunk/layer (this CPU interpreter's top-k routing is bit-identical
         // to the GPU's, so this is a host-side stand-in for reading the GPU's own
-        // counts/offsets buffers without a mid-graph readback). Used to check whether
-        // `matmul_mmq_experts`' BM=32/64 row-tile heuristic (the recorder,
-        // MOE_EXPERT_SMALL_TILE_AVG_ROWS) — picked against a MEAN-BALANCED synthetic
-        // distribution — still holds up against real (possibly skewed) routing.
+        // counts/offsets buffers without a mid-graph readback). Used to check
+        // `matmul_mmq_experts`' BM=32/64 row-tile choice (the recorder,
+        // `moe_mmq.bm32_max_avg_rows`), which goes by the mean rows per expert, against real
+        // (possibly skewed) routing.
         // `debug.moe_counts_dump` additionally dumps the raw
         // per-expert counts array (for feeding into an isolated GPU tile-choice bench,
         // e.g. `moe_expert_row_tile_bench_real_skew` in infr-vulkan's gemm_bench.rs).
@@ -513,9 +510,8 @@ impl CpuBackend {
         };
         let [gu_all, up_all, y_pairs] = self.ffn_stages::<CAP>(&st, inputs, prof_ops, rc)?;
 
-        // ── Stage E: accumulate each row's expert contributions in the SAME order
-        // the original per-row loop used (rank order = idx sorted by descending
-        // router prob) — bit-identical to the old row_slots scatter+accumulate.
+        // ── Stage E: accumulate each row's expert contributions in rank order (the order of
+        // `RouteRow::idx`): f32 addition does not associate, so the order fixes the bits.
         let mut out = rc.zeroed(rows * ne);
         add_expert_rows(
             pool,

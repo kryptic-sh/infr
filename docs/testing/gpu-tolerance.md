@@ -313,9 +313,6 @@ Only the int8 `native_mmv_mrow` builds over Q2_0, PQ2_0, Q4_0, Q5_0, Q8_0, Q4_K
 and Q6_K declare one, and only on a device with a measured reading
 (`int8_reading`): RDNA2, RDNA3 and RDNA4 under RADV, at 32- or 64-wide
 subgroups, not on the wave64 path. Every other dispatch and device files none.
-The exception to "measured" is Q2_0 and PQ2_0 on RDNA3, which declare by
-assumption, from the reading measured on the other formats; their RX 7900 XTX
-run is owed.
 
 **What the emulated reference computes in it** (plan 41 S1,
 `crates/infr-cpu/src/emulation/int8_arm.rs`). A dense Linear whose kernels all
@@ -422,19 +419,31 @@ block-sum test passed, and so did `gpu_emulated_reference`. As for RDNA2, that
 other RDNA4 parts, other Mesa versions and the other subgroup width compute the
 same is assumed, not measured.
 
-**The 2-bit formats: RADV on RDNA2 and RDNA4.** Measured on 2026-12-23 with a
-test-only probe, since removed, on main at `59082488`, on the RX 9060 XT and the
-Raphael iGPU, RADV Mesa 26.3.1, at a 64-wide subgroup; the in-tree test has not
-run on these formats yet. Every `native_mmv_mrow_{q2_0,pq2_0}` build (plain,
-`_m4`, `_m16`, `_m4_res`, `_o4`, `_o4_m4`, `_o4_m4_res`), on a rounding input
-set and on one with a single outlier per row 4000 times the rest of its block:
+**With the 2-bit formats: RADV on RDNA2, RDNA3 and RDNA4.**
+`kernel_precision::int8_order` at `45e1b02c`, 2026-12-23, at a 64-wide subgroup,
+3 tests passed on every card: the RX 7900 XTX (Mesa 26.3.2), the Raphael iGPU on
+two machines (26.3.2 and 26.3.1) and the RX 9060 XT (26.3.1).
 
-- `fma(s·dA, I, acc)` was the only candidate matching every output, bit for bit.
-- The worst distance from the exact value was 0.046 of the per-op bound.
-- The quantizer's codes and `dact` equalled `emulate::quantize`'s.
+- GEMVs: `RAN 52 of 52 int8 GEMV builds` on each.
+- Every `native_mmv_mrow_{q2_0,pq2_0}` build (plain, `_m4`, `_m16`, `_m4_res`,
+  `_o4`, `_o4_m4`, `_o4_m4_res`): no output differs from the filed order, on the
+  `rounding` input set or on the `outlier` one, on any card. For example,
+  `native_mmv_mrow_pq2_0_m16` on `rounding`, identical on the RX 7900 XTX, the
+  RX 9060 XT and the Mesa 26.3.1 Raphael: 0 of 6450 outputs differ, 6450 sums
+  round, and every other candidate differs on at least 1253.
+- The thinnest margin, `native_mmv_mrow_q8_0_m4_res` on `outlier`: 0 of 258
+  outputs differ, and every other candidate differs on at least 3 (RX 7900 XTX,
+  RX 9060 XT and the Mesa 26.3.1 Raphael; not reported for the other).
+- `quant_q8`'s `sact`, on the RX 9060 XT and the Mesa 26.3.1 Raphael, blocks
+  that differ, of 64: element order 35, adjacent tree 0. `quant_q8_lo`: all 64
+  blocks equal the emulation.
+- `int8_min_sum_parity`, with its pin, passes on all of them. On the RX 9060 XT
+  each format is compared at m=1, on `native_mmv_mrow_*_m4`; m=64 takes a float
+  GEMM there and is not compared.
 
-RDNA3: not measured. Its builds declare the order by assumption, from the
-reading measured on the other formats; the RX 7900 XTX run is owed.
+A test-only probe, since removed, run on main at `59082488` on the RX 9060 XT
+and a Raphael iGPU (Mesa 26.3.1), also put the worst 2-bit output 0.046 of the
+per-op bound from the exact value, which the test does not measure.
 
 **Why the int8 family's own cases do not see the contraction.**
 `int8_mmv_matches_its_emulation` holds an output to an f64 reference within a

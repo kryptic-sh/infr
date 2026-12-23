@@ -734,8 +734,7 @@ pub fn block_terms_into(
 /// The per-kernel floor takes this form ([`Term::form`]); `candidates` lists the others a
 /// conforming driver may take. What a driver computes is measured apart and declared beside the
 /// term ([`ReduceOrder::Int8Lanes`]): RADV on RDNA2, RDNA3 and RDNA4 contracts
-/// `native_mmv_mrow`'s multiply-adds. Where a build takes that by assumption, `infr-vulkan`'s
-/// `RADV_RDNA3` says so.
+/// `native_mmv_mrow`'s multiply-adds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Term {
     /// `acc = (acc + s·dA·I) − m·sA`. The source writes `acc += s·dA·I − m·sA`

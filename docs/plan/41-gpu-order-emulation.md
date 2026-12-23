@@ -340,14 +340,12 @@ reading under RADV, S6's part for these GEMVs, is filed too; the per-kernel
 tests pass with it filed on the RX 9060 XT, and its ERNIE and gemma3 gates ran
 at `1013c600` (RADV, Mesa 26.3.1, 2026-12-23).
 
-The Q2_0 and PQ2_0 builds' form on RDNA2 and RDNA4 under RADV was measured with
-a test-only probe, since removed (`docs/testing/gpu-tolerance.md`, "The
-precision report"); the in-tree test has not run on them. RDNA3 declares these
-two formats by assumption, from the reading measured on the other formats, and
-the RX 7900 XTX run is owed. So are the Ternary-Bonsai-2 gates, whose Linears
-are now computed in that order where a device declares it, and a
-Ternary-Bonsai-2 cell of the op tap: `gpu_op_tap.rs` runs gemma3-1b and ERNIE
-only, so the tap has never covered a 2-bit Linear.
+The Q2_0 and PQ2_0 builds' form is measured under RADV on RDNA2, RDNA3 and RDNA4
+by the in-tree test, `RAN 52 of 52` on each at `45e1b02c`
+(`docs/testing/gpu-tolerance.md`, "The precision report"). The Ternary-Bonsai-2
+gates, whose Linears are now computed in that order where a device declares it,
+are owed, and so is a Ternary-Bonsai-2 cell of the op tap: `gpu_op_tap.rs` runs
+gemma3-1b and ERNIE only, so the tap has never covered a 2-bit Linear.
 
 The cells, re-measured at the default layout, are in
 `docs/testing/gpu-tolerance.md`, "What computing the int8 Linears in the GPU's

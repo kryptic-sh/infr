@@ -3224,17 +3224,24 @@ does not model it, and plan 38 S2 decides with plan 23 whether it should.
     tests use the synthetic llama, whose head size of 64 makes the score scale a
     power of two, so `q_scaled` is flipped only by `infr_cpu::attn_emu`'s unit
     tests.
-- **Stored-sum min term (S3c1): what is not run.** Held to the GPU
-  (`int8_min_sum_parity`, RX 7900 XTX only) for `native_mmv_mrow_*` and
-  `native_gemm_i8cm_*` with the plain quantizer, and by plan 23 S5e's Q4_K cases
-  for those, `native_gemm_mmq_q4k_streamed` and `native_gemm_dp4a_q4k` (XTX and
-  Raphael iGPU); not run: the outlier and two-code quantizers' `hres` / `slo`
-  terms in `Quantized::min_sum` (CPU known answers only), the fused-quant GEMV,
-  `native_mmv`, `native_mmv_mw`, `native_gemm_mmq_wide`, the expert MMQ and id
-  GEMVs, and a real routed-expert model (the MoE arm's correction is covered by
-  the CPU unit test on a Q4_1 synthetic FFN, paged expert banks not at all).
-  Nothing catches a wrong `MinSum` declaration on the kernels that are not held
-  per kernel.
+- **Stored-sum min term (S3c1): what is not run.** Held to the GPU with the
+  plain quantizer by `int8_min_sum_parity` for Q4_K, Q5_K, Q4_1, Q5_1 and Q2_K:
+  on the RX 7900 XTX under the AMD Windows driver (2026-12-07) for
+  `native_mmv_mrow_*` and `native_gemm_i8cm_*` (not Q5_1 on the GEMM: its 64-row
+  prefill took an f16 one), and at `45e1b02c` (2026-12-23, RADV) on the RX 9060
+  XT (Mesa 26.3.1) for `native_mmv_mrow_*_m4` at m=1, no int8 GEMM there, and on
+  a Raphael iGPU (Mesa 26.3.1) for `native_mmv_mrow_*_o4_m4*` at m=1 and
+  `native_gemm_mmq_*` at m=64. It passed there too on an RX 7900 XTX and a
+  Raphael iGPU under Mesa 26.3.2; which kernels it compared on those was not
+  reported. Plan 23 S5e's Q4_K cases also hold `native_mmv_mrow_*`,
+  `native_gemm_i8cm_*`, `native_gemm_mmq_q4k_streamed` and
+  `native_gemm_dp4a_q4k` (XTX and Raphael iGPU). Not run: the outlier and
+  two-code quantizers' `hres` / `slo` terms in `Quantized::min_sum` (CPU known
+  answers only), the fused-quant GEMV, `native_mmv`, `native_mmv_mw`,
+  `native_gemm_mmq_wide`, the expert MMQ and id GEMVs, and a real routed-expert
+  model (the MoE arm's correction is covered by the CPU unit test on a Q4_1
+  synthetic FFN, paged expert banks not at all). Nothing catches a wrong
+  `MinSum` declaration on the kernels that are not held per kernel.
 - **What dominates the whole-model distance is not established.** The min term
   does not show over a whole model (`docs/testing/gpu-tolerance.md`, "The
   emulated reference", has the figures), although per op it cuts the distance

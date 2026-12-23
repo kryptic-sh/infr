@@ -504,25 +504,13 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "requires a Vulkan GPU on Windows (WDDM budget probe)"]
-    fn wddm_budget_probe() {
-        let start = Instant::now();
-        let cfg = infr_testkit::env_device_config();
-        let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))
-        else {
-            return;
-        };
-        let caps = be.capabilities();
-        let sh = Arc::clone(&be.shared);
-        assert!(
-            sh.has_mem_budget,
-            "{}: VK_EXT_memory_budget is not enabled, so there is no heapBudget to compare with \
-             DXGI's budget and no heapUsage to guard the heap with",
-            caps.name
-        );
-
-        // 1. Which DXGI adapter is this Vulkan device?
+    /// Which DXGI adapter is this Vulkan device? The probe's state is built around the answer.
+    fn open_probe(
+        start: Instant,
+        be: &VulkanBackend,
+        caps: &infr_core::backend::Capabilities,
+    ) -> Probe {
+        let sh = &be.shared;
         let mut id = vk::PhysicalDeviceIDProperties::default();
         {
             let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
@@ -538,10 +526,10 @@ mod tests {
         );
         let luid = Luid::from_vulkan(id.device_luid);
         let adapter = Adapter::by_luid(luid).unwrap_or_else(|e| panic!("{e}"));
-        let mut p = Probe {
+        let p = Probe {
             start,
             adapter,
-            shared: Arc::clone(&sh),
+            shared: Arc::clone(sh),
             event: None,
             step: NOTIFY_STEPS[0],
             fires: [0; NOTIFY_STEPS.len()],
@@ -561,12 +549,24 @@ mod tests {
             p.adapter.name(),
             p.adapter.luid()
         ));
+        p
+    }
 
+    /// Where the fillers go: their memory type and its heap.
+    struct FillerHeap {
+        mp: vk::PhysicalDeviceMemoryProperties,
+        ty: u32,
+        index: usize,
+        size: u64,
+    }
+
+    fn find_filler_heap(p: &Probe) -> FillerHeap {
+        let sh = &p.shared;
         let mp = unsafe {
             sh.instance
                 .get_physical_device_memory_properties(sh.physical_device)
         };
-        let ty = filler_type(&sh, &mp);
+        let ty = filler_type(sh, &mp);
         let heap = mp.memory_types[ty as usize].heap_index as usize;
         let heap_size = mp.memory_heaps[heap].size;
         p.log(format_args!(
@@ -574,6 +574,29 @@ mod tests {
             mp.memory_types[ty as usize].property_flags,
             mib(heap_size)
         ));
+        FillerHeap {
+            mp,
+            ty,
+            index: heap,
+            size: heap_size,
+        }
+    }
+
+    /// The knobs, with the load capped by the filler heap.
+    struct Settings {
+        /// The steady interval in seconds.
+        hold: u64,
+        /// The notification window in seconds.
+        wait: u64,
+        /// A load step's bytes.
+        step: u64,
+        /// Whether step 6 runs under a reservation.
+        reserve_fill: bool,
+        /// The load's total bytes.
+        load: u64,
+    }
+
+    fn read_settings(integrated: bool, heap_size: u64) -> Settings {
         let hold = number(
             "INFR_WDDM_PROBE_HOLD_SECS",
             std::env::var("INFR_WDDM_PROBE_HOLD_SECS"),
@@ -597,13 +620,324 @@ mod tests {
         let load = number(
             "INFR_WDDM_PROBE_MIB",
             std::env::var("INFR_WDDM_PROBE_MIB"),
-            if caps.integrated {
+            if integrated {
                 DEFAULT_LOAD_MIB_INTEGRATED
             } else {
                 DEFAULT_LOAD_MIB_DISCRETE
             },
         ) * MIB;
         let load = load.min(heap_size / LOAD_HEAP_SHARE.1 * LOAD_HEAP_SHARE.0);
+        Settings {
+            hold,
+            wait,
+            step,
+            reserve_fill,
+            load,
+        }
+    }
+
+    /// Allocate the load in steps, with the budget-change notification registered for the rest of
+    /// the load. Returns the buffers and the bytes they hold.
+    fn arrive_load(
+        p: &mut Probe,
+        be: &VulkanBackend,
+        ty: u32,
+        load: u64,
+        step: u64,
+    ) -> (Vec<Filler>, u64) {
+        p.event = Some(BudgetEvent::register(&p.adapter).unwrap_or_else(|e| panic!("{e}")));
+        p.log("budget-change notification registered");
+        p.step = "load";
+        let mut fillers: Vec<Filler> = Vec::new();
+        let mut held = 0u64;
+        while held < load {
+            let n = step.min(load - held);
+            let f = Filler::new(be, ty, n).unwrap_or_else(|e| panic!("load step: {e}"));
+            held += f.bytes;
+            fillers.push(f);
+            p.log(format_args!(
+                "load: +{} MiB, {} MiB held",
+                mib(n),
+                mib(held)
+            ));
+            p.poll("load");
+            p.snapshot("load");
+        }
+        (fillers, held)
+    }
+
+    /// Reserve `bytes`, then watch the steady interval.
+    fn hold_reservation(p: &mut Probe, label: &str, bytes: u64, hold: u64) {
+        // A refusal is this step's reading: it is logged and the step carries on.
+        let _ = p.reserve_local(label, bytes);
+        p.poll(label);
+        p.snapshot(label);
+        p.dwell(label, hold);
+    }
+
+    /// Reserve the working set `own`, then `AvailableForReservation`, then set it back to 0.
+    fn reservation_step(p: &mut Probe, own: u64, hold: u64) {
+        hold_reservation(p, "reserve working set", own, hold);
+        p.adapter
+            .set_reservation(Segment::Local, 0)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let available = p.dxgi(Segment::Local).available_for_reservation;
+        hold_reservation(p, "reserve available", available, hold);
+        p.adapter
+            .set_reservation(Segment::Local, 0)
+            .unwrap_or_else(|e| panic!("{e}"));
+        p.snapshot("reservation back to 0");
+    }
+
+    /// Wait `wait` seconds for budget changes that another process causes.
+    fn notification_window(p: &mut Probe, wait: u64) {
+        p.step = "window";
+        p.log(format_args!(
+            "window: waiting {wait} s for budget changes (take VRAM from another process now)"
+        ));
+        let end = Instant::now() + Duration::from_secs(wait);
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            if p.fired(left) {
+                p.noted("window");
+            }
+        }
+        p.snapshot("window (end)");
+    }
+
+    /// The work that is timed before and after going over budget: a fill of the load's buffers
+    /// and a checksum read.
+    struct TimedWork<'a> {
+        be: &'a VulkanBackend,
+        load_set: &'a [&'a Filler],
+        work: &'a Work,
+        /// The load's bytes.
+        held: u64,
+    }
+
+    impl TimedWork<'_> {
+        /// One untimed round, so neither the lazily built checksum pipeline nor a first touch is
+        /// in a time.
+        fn warm_up(&self) {
+            fill_all(self.be, self.load_set).unwrap_or_else(|e| panic!("fill: {e}"));
+            assert!(
+                self.work.run(self.be).1,
+                "the warm-up read returned the wrong bytes"
+            );
+        }
+
+        /// The fill and read seconds of [`WORK_TIMES`] rounds.
+        fn times(&self, p: &Probe, state: &str) -> (Vec<f64>, Vec<f64>) {
+            (0..WORK_TIMES)
+                .map(|i| {
+                    let fill =
+                        fill_all(self.be, self.load_set).unwrap_or_else(|e| panic!("fill: {e}"));
+                    let (read, ok) = self.work.run(self.be);
+                    p.log(format_args!(
+                        "over-budget {state}: round {} of {WORK_TIMES}: fill of the load's {} MiB \
+                         {:.1} ms ({:.1} GB/s), checksum read {:.1} ms, checksum {}",
+                        i + 1,
+                        mib(self.held),
+                        fill * 1e3,
+                        self.held as f64 / fill / 1e9,
+                        read * 1e3,
+                        if ok { "ok" } else { "MISMATCH" }
+                    ));
+                    assert!(ok, "the read returned bytes other than those written");
+                    (fill, read)
+                })
+                .unzip()
+        }
+    }
+
+    fn median(v: &[f64]) -> f64 {
+        let mut s = v.to_vec();
+        s.sort_by(f64::total_cmp);
+        s[s.len() / 2]
+    }
+
+    /// Reserve `AvailableForReservation` of the local group ahead of the over-budget
+    /// allocations. The guard sets it back to 0.
+    fn reserve_over_budget(p: &mut Probe) -> ReservationGuard {
+        p.step = "over-budget";
+        // What fired during the untimed and `before` work is logged ahead of the reservation.
+        p.poll("over-budget before");
+        let guard = ReservationGuard(p.adapter.clone());
+        let m = p.dxgi(Segment::Local);
+        let bytes = m.available_for_reservation;
+        // Without the reservation the run would not answer the knob's question.
+        let numbers = format!(
+            "{bytes} bytes (Budget {} MiB, CurrentUsage {} MiB)",
+            mib(m.budget),
+            mib(m.current_usage)
+        );
+        assert!(
+            bytes > 0,
+            "over-budget: nothing to reserve, AvailableForReservation is {numbers}"
+        );
+        p.reserve_local("over-budget", bytes)
+            .unwrap_or_else(|e| panic!("over-budget: reserving {numbers} failed: {e}"));
+        p.poll("over-budget reserved");
+        p.snapshot("over-budget reserved");
+        guard
+    }
+
+    /// Allocate into `over` until DXGI's budget is passed, the heap is full or an allocation is
+    /// refused; `own` counts our bytes in the heap.
+    fn fill_over_budget(
+        p: &mut Probe,
+        be: &VulkanBackend,
+        filler: &FillerHeap,
+        own: &mut u64,
+        over: &mut Vec<Filler>,
+    ) -> Exit {
+        let exit = loop {
+            let m = p.dxgi(Segment::Local);
+            let usage = heap_readings_from(&p.shared)[filler.index].3;
+            if m.current_usage > m.budget {
+                break Exit::PastBudget;
+            }
+            if (*own).max(usage) + OVER_STEP + HEAP_MARGIN > filler.size {
+                break Exit::HeapGuard;
+            }
+            match Filler::new(be, filler.ty, OVER_STEP) {
+                Ok(f) => {
+                    *own += f.bytes;
+                    over.push(f);
+                }
+                Err(e) => break Exit::Refused(e),
+            }
+            p.poll("over-budget fill");
+            p.snapshot("over-budget fill");
+        };
+        // Every `break` above skips the loop's own poll.
+        p.poll("over-budget fill stopped");
+        p.snapshot("over-budget after");
+        exit
+    }
+
+    /// Time a fill of the buffers allocated last, when any were.
+    fn time_last_fill(p: &Probe, be: &VulkanBackend, over: &[Filler]) {
+        let over_set: Vec<&Filler> = over.iter().collect();
+        if !over_set.is_empty() {
+            let secs = fill_all(be, &over_set).unwrap_or_else(|e| panic!("fill: {e}"));
+            let bytes = over.len() as u64 * OVER_STEP;
+            p.log(format_args!(
+                "over-budget after: fill of the {} MiB allocated last {:.1} ms ({:.1} GB/s)",
+                mib(bytes),
+                secs * 1e3,
+                bytes as f64 / secs / 1e9
+            ));
+        }
+    }
+
+    /// DXGI's two groups, local first.
+    fn usage_groups(p: &Probe) -> (VideoMemory, VideoMemory) {
+        (p.dxgi(Segment::Local), p.dxgi(Segment::NonLocal))
+    }
+
+    /// The demotion signal: what `CurrentUsage` of each group moved over the over-budget step.
+    fn log_usage_delta(
+        p: &Probe,
+        usage_before: (VideoMemory, VideoMemory),
+        usage_after: (VideoMemory, VideoMemory),
+    ) {
+        let delta = |a: u64, b: u64| (b as i64 - a as i64) / MIB as i64;
+        p.log(format_args!(
+            "over-budget: DXGI CurrentUsage delta over the allocation and the reads: LOCAL {} MiB, \
+             NON_LOCAL {} MiB (a NON_LOCAL rise is memory demoted to system memory)",
+            delta(usage_before.0.current_usage, usage_after.0.current_usage),
+            delta(usage_before.1.current_usage, usage_after.1.current_usage),
+        ));
+    }
+
+    /// Why the over-budget allocations stopped, and where usage stands against the budget.
+    fn log_stop(p: &Probe, exit: &Exit, filler: &FillerHeap, own: u64) {
+        let (heap_usage, m) = (
+            heap_readings_from(&p.shared)[filler.index].3,
+            p.dxgi(Segment::Local),
+        );
+        p.log(format_args!(
+            "over-budget: stopped by {}; we allocated {} MiB in this heap (heapUsage {} MiB of the \
+             {} MiB heap), against DXGI LOCAL Budget {} MiB and CurrentUsage {} MiB: usage is {} \
+             the budget",
+            match exit {
+                Exit::PastBudget => "DXGI usage past its budget".to_string(),
+                Exit::HeapGuard => "the heap's size (the budget was not passed)".to_string(),
+                Exit::Refused(e) => format!("a refused allocation ({e})"),
+            },
+            mib(own),
+            mib(heap_usage),
+            mib(filler.size),
+            mib(m.budget),
+            mib(m.current_usage),
+            if m.current_usage > m.budget {
+                "past"
+            } else {
+                "within"
+            }
+        ));
+    }
+
+    /// The medians of the timed rounds before and after, and their ratios.
+    fn log_medians(p: &Probe, before: &(Vec<f64>, Vec<f64>), after: &(Vec<f64>, Vec<f64>)) {
+        let (fb, fa, rb, ra) = (
+            median(&before.0),
+            median(&after.0),
+            median(&before.1),
+            median(&after.1),
+        );
+        p.log(format_args!(
+            "over-budget: median fill of the load {:.1} ms before, {:.1} ms after: ratio {:.2}; \
+             median checksum read {:.1} ms before, {:.1} ms after: ratio {:.2}",
+            fb * 1e3,
+            fa * 1e3,
+            fa / fb,
+            rb * 1e3,
+            ra * 1e3,
+            ra / rb
+        ));
+    }
+
+    /// Set the over-budget reservation back to 0 and end the notification.
+    fn release_over_budget(p: &mut Probe, guard: ReservationGuard) {
+        p.poll("over-budget reserved work done");
+        p.adapter
+            .set_reservation(Segment::Local, 0)
+            .unwrap_or_else(|e| panic!("{e}"));
+        drop(guard);
+        p.log("over-budget: reservation set back to 0");
+        p.poll("over-budget reservation back to 0");
+        p.snapshot("over-budget reservation back to 0");
+        p.unregister(NOTIFY_STEPS.len());
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan GPU on Windows (WDDM budget probe)"]
+    fn wddm_budget_probe() {
+        let start = Instant::now();
+        let cfg = infr_testkit::env_device_config();
+        let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))
+        else {
+            return;
+        };
+        let caps = be.capabilities();
+        assert!(
+            be.shared.has_mem_budget,
+            "{}: VK_EXT_memory_budget is not enabled, so there is no heapBudget to compare with \
+             DXGI's budget and no heapUsage to guard the heap with",
+            caps.name
+        );
+
+        // 1. Which DXGI adapter is this Vulkan device?
+        let mut p = open_probe(start, &be, &caps);
+        let filler = find_filler_heap(&p);
+        let Settings {
+            hold,
+            wait,
+            step,
+            reserve_fill,
+            load,
+        } = read_settings(caps.integrated, filler.size);
         p.log(format_args!(
             "load {} MiB in steps of {} MiB; steady interval {hold} s, notification window {wait} s",
             mib(load),
@@ -612,7 +946,7 @@ mod tests {
         let work = Work::new(&be);
         // Our own bytes in the filler heap, which the heap guard counts beside `heapUsage`: the
         // checksum buffers only where they sit in that heap.
-        let split = work.heap_split(&be, &mp, heap);
+        let split = work.heap_split(&be, &filler.mp, filler.index);
         let mut own = split.in_heap;
         p.log(format_args!(
             "checksum buffers: {} MiB in the filler heap (counted in our bytes), {} MiB in another \
@@ -628,24 +962,7 @@ mod tests {
 
         // 3. What does the budget do as a load arrives, and while it is held? The notification
         // is registered for the rest of the load.
-        p.event = Some(BudgetEvent::register(&p.adapter).unwrap_or_else(|e| panic!("{e}")));
-        p.log("budget-change notification registered");
-        p.step = "load";
-        let mut fillers: Vec<Filler> = Vec::new();
-        let mut held = 0u64;
-        while held < load {
-            let n = step.min(load - held);
-            let f = Filler::new(&be, ty, n).unwrap_or_else(|e| panic!("load step: {e}"));
-            held += f.bytes;
-            fillers.push(f);
-            p.log(format_args!(
-                "load: +{} MiB, {} MiB held",
-                mib(n),
-                mib(held)
-            ));
-            p.poll("load");
-            p.snapshot("load");
-        }
+        let (fillers, held) = arrive_load(&mut p, &be, filler.ty, load, step);
         own += held;
         p.step = "hold";
         p.dwell("load held", hold);
@@ -653,36 +970,10 @@ mod tests {
         // 4. Does a reservation raise the budget or stop a contraction? The load stays held.
         p.step = "reserve";
         let _reservation = ReservationGuard(p.adapter.clone());
-        let reserve = |p: &mut Probe, label: &str, bytes: u64| {
-            // A refusal is this step's reading: it is logged and the step carries on.
-            let _ = p.reserve_local(label, bytes);
-            p.poll(label);
-            p.snapshot(label);
-            p.dwell(label, hold);
-        };
-        reserve(&mut p, "reserve working set", own);
-        p.adapter
-            .set_reservation(Segment::Local, 0)
-            .unwrap_or_else(|e| panic!("{e}"));
-        let available = p.dxgi(Segment::Local).available_for_reservation;
-        reserve(&mut p, "reserve available", available);
-        p.adapter
-            .set_reservation(Segment::Local, 0)
-            .unwrap_or_else(|e| panic!("{e}"));
-        p.snapshot("reservation back to 0");
+        reservation_step(&mut p, own, hold);
 
         // 5. Does the budget change when another process takes VRAM?
-        p.step = "window";
-        p.log(format_args!(
-            "window: waiting {wait} s for budget changes (take VRAM from another process now)"
-        ));
-        let end = Instant::now() + Duration::from_secs(wait);
-        while let Some(left) = end.checked_duration_since(Instant::now()) {
-            if p.fired(left) {
-                p.noted("window");
-            }
-        }
-        p.snapshot("window (end)");
+        notification_window(&mut p, wait);
         if !reserve_fill {
             p.unregister(NOTIFY_STEPS.len() - 1);
         }
@@ -690,151 +981,27 @@ mod tests {
         // 6. Does going past DXGI's budget silently demote memory? The load's buffers are the
         // oldest memory; the checksum buffer predates them.
         let load_set: Vec<&Filler> = fillers.iter().collect();
-        let times = |p: &Probe, state: &str| -> (Vec<f64>, Vec<f64>) {
-            (0..WORK_TIMES)
-                .map(|i| {
-                    let fill = fill_all(&be, &load_set).unwrap_or_else(|e| panic!("fill: {e}"));
-                    let (read, ok) = work.run(&be);
-                    p.log(format_args!(
-                        "over-budget {state}: round {} of {WORK_TIMES}: fill of the load's {} MiB \
-                         {:.1} ms ({:.1} GB/s), checksum read {:.1} ms, checksum {}",
-                        i + 1,
-                        mib(held),
-                        fill * 1e3,
-                        held as f64 / fill / 1e9,
-                        read * 1e3,
-                        if ok { "ok" } else { "MISMATCH" }
-                    ));
-                    assert!(ok, "the read returned bytes other than those written");
-                    (fill, read)
-                })
-                .unzip()
+        let timed = TimedWork {
+            be: &be,
+            load_set: &load_set,
+            work: &work,
+            held,
         };
-        let median = |v: &[f64]| {
-            let mut s = v.to_vec();
-            s.sort_by(f64::total_cmp);
-            s[s.len() / 2]
-        };
-        // Untimed, so neither the lazily built checksum pipeline nor a first touch is in a time.
-        fill_all(&be, &load_set).unwrap_or_else(|e| panic!("fill: {e}"));
-        assert!(work.run(&be).1, "the warm-up read returned the wrong bytes");
-        let (fill_before, read_before) = times(&p, "before");
+        timed.warm_up();
+        let before = timed.times(&p, "before");
         p.snapshot("over-budget before");
-        let usage_before = (p.dxgi(Segment::Local), p.dxgi(Segment::NonLocal));
-        let fill_reservation = reserve_fill.then(|| {
-            p.step = "over-budget";
-            // What fired during the untimed and `before` work is logged ahead of the reservation.
-            p.poll("over-budget before");
-            let guard = ReservationGuard(p.adapter.clone());
-            let m = p.dxgi(Segment::Local);
-            let bytes = m.available_for_reservation;
-            // Without the reservation the run would not answer the knob's question.
-            let numbers = format!(
-                "{bytes} bytes (Budget {} MiB, CurrentUsage {} MiB)",
-                mib(m.budget),
-                mib(m.current_usage)
-            );
-            assert!(
-                bytes > 0,
-                "over-budget: nothing to reserve, AvailableForReservation is {numbers}"
-            );
-            p.reserve_local("over-budget", bytes)
-                .unwrap_or_else(|e| panic!("over-budget: reserving {numbers} failed: {e}"));
-            p.poll("over-budget reserved");
-            p.snapshot("over-budget reserved");
-            guard
-        });
+        let usage_before = usage_groups(&p);
+        let fill_reservation = reserve_fill.then(|| reserve_over_budget(&mut p));
         let mut over: Vec<Filler> = Vec::new();
-        let exit = loop {
-            let m = p.dxgi(Segment::Local);
-            let usage = heap_readings_from(&sh)[heap].3;
-            if m.current_usage > m.budget {
-                break Exit::PastBudget;
-            }
-            if own.max(usage) + OVER_STEP + HEAP_MARGIN > heap_size {
-                break Exit::HeapGuard;
-            }
-            match Filler::new(&be, ty, OVER_STEP) {
-                Ok(f) => {
-                    own += f.bytes;
-                    over.push(f);
-                }
-                Err(e) => break Exit::Refused(e),
-            }
-            p.poll("over-budget fill");
-            p.snapshot("over-budget fill");
-        };
-        // Every `break` above skips the loop's own poll.
-        p.poll("over-budget fill stopped");
-        p.snapshot("over-budget after");
-        let (fill_after, read_after) = times(&p, "after");
-        let over_set: Vec<&Filler> = over.iter().collect();
-        if !over_set.is_empty() {
-            let secs = fill_all(&be, &over_set).unwrap_or_else(|e| panic!("fill: {e}"));
-            let bytes = over.len() as u64 * OVER_STEP;
-            p.log(format_args!(
-                "over-budget after: fill of the {} MiB allocated last {:.1} ms ({:.1} GB/s)",
-                mib(bytes),
-                secs * 1e3,
-                bytes as f64 / secs / 1e9
-            ));
-        }
+        let exit = fill_over_budget(&mut p, &be, &filler, &mut own, &mut over);
+        let after = timed.times(&p, "after");
+        time_last_fill(&p, &be, &over);
         p.snapshot("over-budget after reads");
-        let usage_after = (p.dxgi(Segment::Local), p.dxgi(Segment::NonLocal));
-        let delta = |a: u64, b: u64| (b as i64 - a as i64) / MIB as i64;
-        p.log(format_args!(
-            "over-budget: DXGI CurrentUsage delta over the allocation and the reads: LOCAL {} MiB, \
-             NON_LOCAL {} MiB (a NON_LOCAL rise is memory demoted to system memory)",
-            delta(usage_before.0.current_usage, usage_after.0.current_usage),
-            delta(usage_before.1.current_usage, usage_after.1.current_usage),
-        ));
-        let (heap_usage, m) = (heap_readings_from(&sh)[heap].3, p.dxgi(Segment::Local));
-        p.log(format_args!(
-            "over-budget: stopped by {}; we allocated {} MiB in this heap (heapUsage {} MiB of the \
-             {} MiB heap), against DXGI LOCAL Budget {} MiB and CurrentUsage {} MiB: usage is {} \
-             the budget",
-            match &exit {
-                Exit::PastBudget => "DXGI usage past its budget".to_string(),
-                Exit::HeapGuard => "the heap's size (the budget was not passed)".to_string(),
-                Exit::Refused(e) => format!("a refused allocation ({e})"),
-            },
-            mib(own),
-            mib(heap_usage),
-            mib(heap_size),
-            mib(m.budget),
-            mib(m.current_usage),
-            if m.current_usage > m.budget {
-                "past"
-            } else {
-                "within"
-            }
-        ));
-        let (fb, fa, rb, ra) = (
-            median(&fill_before),
-            median(&fill_after),
-            median(&read_before),
-            median(&read_after),
-        );
-        p.log(format_args!(
-            "over-budget: median fill of the load {:.1} ms before, {:.1} ms after: ratio {:.2}; \
-             median checksum read {:.1} ms before, {:.1} ms after: ratio {:.2}",
-            fb * 1e3,
-            fa * 1e3,
-            fa / fb,
-            rb * 1e3,
-            ra * 1e3,
-            ra / rb
-        ));
+        log_usage_delta(&p, usage_before, usage_groups(&p));
+        log_stop(&p, &exit, &filler, own);
+        log_medians(&p, &before, &after);
         if let Some(guard) = fill_reservation {
-            p.poll("over-budget reserved work done");
-            p.adapter
-                .set_reservation(Segment::Local, 0)
-                .unwrap_or_else(|e| panic!("{e}"));
-            drop(guard);
-            p.log("over-budget: reservation set back to 0");
-            p.poll("over-budget reservation back to 0");
-            p.snapshot("over-budget reservation back to 0");
-            p.unregister(NOTIFY_STEPS.len());
+            release_over_budget(&mut p, guard);
         }
 
         // 7. Free everything.

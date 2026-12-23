@@ -288,6 +288,7 @@ impl infr_core::backend::Backend for RoomOnly {
         self.streamed
     }
 }
+
 /// The device memory of a [`RoomOnly`] that has a room. `reclaimable` is `0` for one that holds
 /// nothing, and the reserve the seam's generic default unless the test states one.
 impl infr_core::backend::DeviceMemory for RoomOnly {

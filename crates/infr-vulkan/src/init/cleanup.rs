@@ -3,14 +3,15 @@
 use super::*;
 
 /// RAII cleanup for the partially-built device. `ash::Device` has NO `Drop` (only
-/// `VulkanShared::Drop` frees it), so every `Err`/`?` return of the constructor after
-/// `create_device` would otherwise leak the `VkDevice`, command pool, and `VkPipelineCache` (and
-/// leave the `.seeded.*` wipe tripwire armed) for the whole process life. That is a RECOVERABLE
-/// path (the seam catches the `Err` and falls back to CPU), so the leak is permanent per launch: a
-/// failed `create_command_pool` or `GpuWait::new` returns through this guard. The instance is the
-/// process's and the guard never destroys it. Holds independent handle CLONES (ash handles are
-/// trivially copyable and their `Drop` is a no-op), so the success path — which transfers `pcache`
-/// out and DISARMS this just before the originals move into `VulkanShared` — never double-frees.
+/// `VulkanShared::Drop` frees it), so every `Err`/`?` return of the constructor between
+/// `create_device` and the disarm would otherwise leak the `VkDevice`, command pool, and
+/// `VkPipelineCache` (and leave the `.seeded.*` wipe tripwire armed) for the whole process life.
+/// That is a RECOVERABLE path (the seam catches the `Err` and falls back to CPU), so the leak is
+/// permanent per launch: a failed `create_command_pool` or `GpuWait::new` returns through this
+/// guard. The instance is the process's and the guard never destroys it. Holds independent handle
+/// CLONES (ash handles are trivially copyable and their `Drop` is a no-op), so the success path —
+/// which transfers `pcache` out and DISARMS this just before the originals move into `VulkanShared`
+/// — never double-frees.
 pub(super) struct DeviceCleanup {
     pub(super) device: Option<ash::Device>,
     pub(super) pool: vk::CommandPool,

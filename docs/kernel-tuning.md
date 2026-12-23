@@ -1482,12 +1482,12 @@ Recorded 2026-08-11, when the cooperative-matrix driver rules landed
 The capability-first design has exactly one vendor-keyed exception, landed as
 `caps::coopmat_trust` + `caps::device_architecture`
 (`crates/infr-vulkan/src/caps/coopmat.rs`), applied by device init
-(`crates/infr-vulkan/src/init/capabilities.rs`) as a FILTER over the enumerated
-coopmat shape list. Both rules are transcriptions of llama.cpp's
-`ggml_vk_khr_cooperative_matrix_support` / `get_device_architecture` (read at
-pin 030ebb5): AMD proprietary + AMDVLK are believed only on RDNA3+, and Intel
-pre-Xe2 loses the 16x16x16 tier while keeping the 8x8x16 tile that already sits
-behind `gemm.cm8=true`.
+(`crates/infr-vulkan/src/init/capabilities.rs` and `init/coopmat.rs`) as a
+FILTER over the enumerated coopmat shape list. Both rules are transcriptions of
+llama.cpp's `ggml_vk_khr_cooperative_matrix_support` / `get_device_architecture`
+(read at pin 030ebb5): AMD proprietary + AMDVLK are believed only on RDNA3+, and
+Intel pre-Xe2 loses the 16x16x16 tier while keeping the 8x8x16 tile that already
+sits behind `gemm.cm8=true`.
 
 **Considered and declined:** generalizing the known-answer validation (option 3
 of the former B-HWDET-DRIVERID backlog entry, `docs/backlog.md` at `27c911a0`)

@@ -2202,22 +2202,23 @@ same 45 unexpected shadow cells. All 45 are `NotEmulated`, now known defects
   the GPU ran", every prompt of every config except that `gpu-ub32` and
   `gpu-float-ub32` prompt 1 report the conflict below instead. Vulkan sets
   `Capabilities::gated_rmsnorm` true unconditionally
-  (`crates/infr-vulkan/src/init.rs`, except the TP wrapper in `tp.rs`) and emits
-  `Op::GatedRmsNorm`; the CPU sets it false (`crates/infr-cpu/src/lib.rs`) and
-  emits `Op::QkNorm` + `Op::GatedAct`, so it is device-independent. Evidence off
-  this device: `B-MX550-BONSAI2-UB32-DECODE` quotes the op-4 refusal for the
-  `Q2_0` gate on the MX550 only, and the office-infr sweep above counts the same
-  `GraphShape`/`gated_rmsnorm` mismatch on Xe1 and the MX550 without a per-model
-  breakdown (nothing is recorded for `PQ2_0` or `PTQ1_0` there). The entries
-  stay per device, as the `qwen35-0.8b` ones do. The `qwen35-0.8b`
-  graph-mismatch entries' matcher ("filed no Linear at Prefill op") does not pin
-  the op; the Bonsai-2 ones pin "op 4", and the `qwen35` ones are a candidate
-  for the same tightening. `Q2_0` and `PQ2_0` run `gpu`, `gpu-ub32`,
-  `gpu-float`, `gpu-float-ub32`, `gpu-float-static` and `gpu-kv-q8-float`;
-  `PTQ1_0` runs `gpu`, `gpu-ub32` and `gpu-float-static`. **Fixed
-  (2026-12-19):** `GraphShape::gated_rmsnorm` now makes the emulated reference
-  build the GPU's fused `Op::GatedRmsNorm` graph, and the qwen35 and Bonsai-2
-  `-graph-mismatch-` entries were removed (confirmation on a GPU pending).
+  (`crates/infr-vulkan/src/init/capabilities.rs`, except the TP wrapper in
+  `tp.rs`) and emits `Op::GatedRmsNorm`; the CPU sets it false
+  (`crates/infr-cpu/src/lib.rs`) and emits `Op::QkNorm` + `Op::GatedAct`, so it
+  is device-independent. Evidence off this device: `B-MX550-BONSAI2-UB32-DECODE`
+  quotes the op-4 refusal for the `Q2_0` gate on the MX550 only, and the
+  office-infr sweep above counts the same `GraphShape`/`gated_rmsnorm` mismatch
+  on Xe1 and the MX550 without a per-model breakdown (nothing is recorded for
+  `PQ2_0` or `PTQ1_0` there). The entries stay per device, as the `qwen35-0.8b`
+  ones do. The `qwen35-0.8b` graph-mismatch entries' matcher ("filed no Linear
+  at Prefill op") does not pin the op; the Bonsai-2 ones pin "op 4", and the
+  `qwen35` ones are a candidate for the same tightening. `Q2_0` and `PQ2_0` run
+  `gpu`, `gpu-ub32`, `gpu-float`, `gpu-float-ub32`, `gpu-float-static` and
+  `gpu-kv-q8-float`; `PTQ1_0` runs `gpu`, `gpu-ub32` and `gpu-float-static`.
+  **Fixed (2026-12-19):** `GraphShape::gated_rmsnorm` now makes the emulated
+  reference build the GPU's fused `Op::GatedRmsNorm` graph, and the qwen35 and
+  Bonsai-2 `-graph-mismatch-` entries were removed (confirmation on a GPU
+  pending).
 - **5 are the ub32 tail conflict** (`B-EMULATION-S3B-GAPS`): "127 conflicted ops
   in one run" on `gpu-ub32` prompt 1 of all three models and `gpu-float-ub32`
   prompt 1 of `Q2_0` and `PQ2_0`, the tail-conflict class above. The cause was

@@ -12,11 +12,11 @@ pub(super) fn cpu_list_len(s: &str) -> Option<usize> {
         .map(|part| match part.split_once('-') {
             Some((a, b)) => {
                 let (a, b): (usize, usize) = (a.parse().ok()?, b.parse().ok()?);
-                (b >= a).then(|| b - a + 1)
+                b.checked_sub(a)?.checked_add(1)
             }
             None => part.parse::<usize>().ok().map(|_| 1),
         })
-        .sum()
+        .try_fold(0usize, |total, n| total.checked_add(n?))
 }
 
 /// A Linux sysfs cache size (`48K`, `1024K`, `96M`) in bytes.

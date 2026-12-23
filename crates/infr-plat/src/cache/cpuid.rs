@@ -8,10 +8,11 @@ use super::Raw;
 use super::{available, sort, Caches, Source};
 
 /// One CPUID deterministic-cache-parameters subleaf (leaf 4 on Intel, `0x8000001D` on AMD, same
-/// layout) as `(level, bytes, logical processors sharing it)`, or `None` for the terminating
-/// null subleaf. Instruction caches come back as level 0, which [`sort`] drops. The sharing
-/// field is the most logical-processor ids the cache's sharing can address, an upper bound on
-/// the processors that really share it, so a share computed from it errs small.
+/// layout) as `(level, bytes, logical processors sharing it)`, or `None` for the terminating null
+/// subleaf and for one whose size does not fit a `usize`. Instruction caches come back as level 0,
+/// which [`sort`] drops. The sharing field is the most logical-processor ids the cache's sharing
+/// can address, an upper bound on the processors that really share it, so a share computed from it
+/// errs small.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 pub(super) fn decode_cpuid_cache(eax: u32, ebx: u32, ecx: u32) -> Option<Raw> {
     let kind = eax & 0x1F;
@@ -26,10 +27,13 @@ pub(super) fn decode_cpuid_cache(eax: u32, ebx: u32, ecx: u32) -> Option<Raw> {
     let ways = ((ebx >> 22) & 0x3FF) as usize + 1;
     let parts = ((ebx >> 12) & 0x3FF) as usize + 1;
     let line = (ebx & 0xFFF) as usize + 1;
-    let sets = ecx as usize + 1;
+    let sets = (ecx as usize).checked_add(1)?;
     Some(Raw {
         level,
-        bytes: ways * parts * line * sets,
+        bytes: ways
+            .checked_mul(parts)?
+            .checked_mul(line)?
+            .checked_mul(sets)?,
         logical: ((eax >> 14) & 0xFFF) as usize + 1,
     })
 }

@@ -172,6 +172,19 @@ fn linux_lists_and_sizes_parse() {
     assert_eq!(sysfs_size("x"), None);
 }
 
+/// A list whose processor count does not fit a `usize`, in one range or summed, does not parse.
+#[test]
+fn a_cpu_list_too_long_to_count_is_refused() {
+    assert_eq!(cpu_list_len("0-18446744073709551615"), None);
+    assert_eq!(cpu_list_len("0-18446744073709551614,5"), None);
+}
+
+/// A CPUID subleaf whose fields multiply past a `usize` is not a cache.
+#[test]
+fn a_cpuid_cache_too_big_to_size_is_refused() {
+    assert_eq!(decode_cpuid_cache(1, u32::MAX, u32::MAX), None);
+}
+
 /// The sysfs walk over a fixture tree: two SMT cores, each instance counted once however
 /// many CPUs list it, the instruction cache skipped, non-CPU entries ignored.
 #[test]

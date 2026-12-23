@@ -705,32 +705,43 @@ S9. The fix taken is full GPU-order emulation (`B-EMU-GPU-REDUCTION-ORDERS`).
 
 **What computing the int8 Linears in the GPU's order moved** (plan 41 S1, RDNA2
 and RDNA3 under RADV Mesa 26.3.2, 2026-12-23; after is the change that computes
-them; `gpu` and `gpu-ub32` are equal; the XTX is the RX 7900 XTX). Before is
-main at `60907984`: every XTX cell from the full gate there, the Raphael cells
-from its kernel inventory run in the all four-output layout, its default.
+them; `gpu` and `gpu-ub32` are equal on the XTX and Raphael; the XTX is the RX
+7900 XTX). Before is main at `60907984`: every XTX cell from the full gate
+there, the Raphael cells from its kernel inventory run in the all four-output
+layout, its default. The RX 9060 XT (RDNA4, RADV Mesa 26.3.1, 2026-12-23) cells
+are its gates at `1013c600`. Its before trees differ from that by more than this
+change, so its moves are not attributed to it alone: `81f8dc06` for gemma3 (the
+float tile's branch, never on main, with `gemm.kq_fma` on) and `d60f5658` for
+ERNIE.
 
-| Cell                                | Device  | Before                  | After                   | Bound, before to after                        |
-| ----------------------------------- | ------- | ----------------------- | ----------------------- | --------------------------------------------- |
-| ERNIE prompt 0 decode, kl_max       | XTX     | 1.8416e-2               | 1.2587e-2               | 1.7472e-2 to 3.0332e-2                        |
-| ERNIE prompt 0 decode, kl_max       | Raphael | 1.9320e-2               | 1.8597e-2               | 1.7472e-2 to 1.8631e-2                        |
-| gemma3 prompt 0 first, kl_max, mean | XTX     | 1.3625e-2 and 7.0127e-3 | 2.2326e-2 and 1.1457e-2 | 1.1065e-2 and 6.3370e-3 to 1.0000e-2 and 5e-3 |
-| gemma3 prompt 0 first, kl_max, mean | Raphael | 1.4158e-2 and 7.3347e-3 | 2.1135e-2 and 1.0836e-2 | 1.2146e-2 and 7.2357e-3 to 1.0000e-2 and 5e-3 |
-| gemma3 prompt 1 decode, kl_mean     | XTX     | 5.6900e-3               | 5.1350e-3               | 7.1117e-3 to 4.9787e-3                        |
+| Cell                                | Device     | Before                  | After                   | Bound, before to after                        |
+| ----------------------------------- | ---------- | ----------------------- | ----------------------- | --------------------------------------------- |
+| ERNIE prompt 0 decode, kl_max       | XTX        | 1.8416e-2               | 1.2587e-2               | 1.7472e-2 to 3.0332e-2                        |
+| ERNIE prompt 0 decode, kl_max       | Raphael    | 1.9320e-2               | 1.8597e-2               | 1.7472e-2 to 1.8631e-2                        |
+| ERNIE prompt 0 decode, kl_max       | RX 9060 XT | 3.355e-3                | 2.741e-3                | 2.260e-2 to 2.827e-2                          |
+| gemma3 prompt 0 first, kl_max, mean | XTX        | 1.3625e-2 and 7.0127e-3 | 2.2326e-2 and 1.1457e-2 | 1.1065e-2 and 6.3370e-3 to 1.0000e-2 and 5e-3 |
+| gemma3 prompt 0 first, kl_max, mean | Raphael    | 1.4158e-2 and 7.3347e-3 | 2.1135e-2 and 1.0836e-2 | 1.2146e-2 and 7.2357e-3 to 1.0000e-2 and 5e-3 |
+| gemma3 prompt 0 first, kl_max, mean | RX 9060 XT | 1.3626e-2 and 7.0127e-3 | 2.2326e-2 and 1.1457e-2 | 1.1065e-2 and 6.3370e-3 to 1.0000e-2 and 5e-3 |
+| gemma3 prompt 1 decode, kl_mean     | XTX        | 5.6900e-3               | 5.1350e-3               | 7.1117e-3 to 4.9787e-3                        |
+| gemma3 prompt 1 decode, kl_mean     | RX 9060 XT | 1.9680e-2               | 2.9046e-3               | 6.0982e-2 to 1.1956e-2                        |
 
 - ERNIE on the XTX is closer: it is under the old bound too.
 - ERNIE on the Raphael iGPU is closer, but it **passes only because the offset
   grew**: 1.8597e-2 is over the old bound. It is not fixed.
-- gemma3's first row is farther from the GPU on both cards and still fails, and
-  its bounds shrank while the distance grew. On the XTX, by kl_mean, the
-  computed run is barely closer to the GPU than the f32 reference is (1.1457e-2
-  against 1.1656e-2); what the rest comes from is for the op tap.
+- gemma3's first row is farther from the GPU on all three cards and still fails,
+  and its bounds shrank while the distance grew. The RX 9060 XT's figures after
+  are the XTX's to every printed digit. On the XTX, by kl_mean, the computed run
+  is barely closer to the GPU than the f32 reference is (1.1457e-2 against
+  1.1656e-2); the rest is not an emulated int8 Linear disagreeing with its
+  kernel ("The op tap").
+- On the RX 9060 XT, ERNIE has no phase over its bound before or after (its
+  prompt 0 decode is under the old bound too), and gemma3 prompt 1 decode is
+  closer.
 - gemma3 prompt 1 decode on the XTX is closer, and now over a bound that shrank.
 
-This shows that computing the Linears this way did not close the gemma3 cell. It
-does not show that the emulated Linear equals the GPU's along a real run: that
-waits for the op tap (plan 41 S1), so why gemma3's first row moved away is
-unexplained. The RX 9060 XT's ERNIE and gemma3 gates with RDNA4's reading filed
-are owed, beside its per-kernel rerun.
+This shows that computing the Linears this way did not close the gemma3 cell.
+The emulated Linear does equal the GPU's along gemma3's run on the XTX ("The op
+tap"), so why the first row moved away is unexplained.
 
 **The Xe1 float `ub32` miss, localised per op** (recorded 2026-12-12, as the
 evidence for reproducing the GPU's reduction orders in the emulated reference;
@@ -1359,6 +1370,104 @@ when a shader's source no longer matches. After reading the diff, regenerate the
 file with
 `INFR_TEST_TOKENS_UPDATE=1 cargo nextest run -p infr-vulkan -E 'test(every_stems_precision_tokens)'`
 and review the file's diff.
+
+## The op tap
+
+The per-kernel tests hold a kernel to its order on synthetic inputs. The op tap
+holds each op of a real run to the emulated reference on the inputs the GPU
+itself read there (plan 41 S1).
+
+```bash
+INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --locked \
+  --test gpu_op_tap --run-ignored all --test-threads 1 --no-capture
+```
+
+**What it does.** `infr_vulkan::op_tap` is off unless a test starts it on the
+thread that executes the graphs; no config, variable or flag reaches it.
+Started, the forward's own command buffer copies what each op's kernels read
+ahead of them and what they wrote behind them into host buffers, on the static
+recording and on the decode replay's (read back after each replay). A replay
+tape recorded with the tap in another state is recorded again. The graph gains
+no output, so fusion and kernel choice are the untapped run's. A fused pair
+(`Rope` or `QkNormRope` with its `WriteKv`, `Linear` with its `Add`) is one
+unit.
+
+The test then rebuilds each unit as a graph of its own and runs it twice on the
+CPU over the captured bytes: emulating, from the entry the gate's emulation
+takes for that op in that forward, and on the plain f32 reference. A replayed
+tape's cache ops do not hold their position and depth in the graph, so they come
+from the replay's `params`; a RoPE reads its position from the `positions`
+input, which has to match. No error carries from one unit into the next.
+
+One ignored test per cell runs prompt 0 along the CPU reference's tokens, as the
+gate does, the prefill and every decode step: gemma3-1b and `ernie-0.3b-q4`,
+each in the `gpu` and `gpu-ub32` configurations. Each asserts that:
+
+- the tapped run's tokens, logits bit for bit, precision report and built
+  kernels are the untapped run's;
+- every op of every forward was captured once;
+- every int8 Linear of every forward has a declared order, is among the tapped,
+  and is bit-equal to the emulation;
+- where the GPU stored an output as f16, each op reading it declared that it
+  reads f16, which is what rounds it in an emulated run.
+
+It prints every unit of the prefill and of the first decode step, then per phase
+the units farthest from the emulation and the worst figures of each kind of
+unit, and the same for the first two rows of the prefill's first forward. The
+figures, for the emulation and for the f32 reference, are the elements equal bit
+for bit, the largest difference, and the RMS difference over the RMS of the
+GPU's output: over the whole tensor, over its worst row, and over its worst
+block of 32 elements (the int8 quantizer's), by which the units are ranked.
+
+**What it does not show.**
+
+- Weights and host inputs are read back from the GPU's buffers, so a wrong
+  upload is the same on both sides and invisible.
+- The copies sit between full barriers, which would also order two dispatches
+  that lack a barrier of their own: a tapped run cannot show such a race.
+- A CPU output is f32; for an f16 output of the GPU it is rounded to f16 before
+  the two are compared.
+- An intermediate a fused kernel never writes is not read: the unit's output is.
+- Reported as untapped, and failing the test, not silently dropped: a paged
+  `MoeFfn`, a streamed weight, the replay's `e2b_gate` pair, and a chained
+  decode, whose steps overwrite one recording's copies. Metal has no tap.
+- A cache written in place counts only the elements some run changed.
+- It measures each op alone, not how the differences compound through later ops.
+
+**gemma3-1b and `ernie-0.3b-q4` on the RX 7900 XTX** (RADV, Mesa 26.3.2,
+2026-12-23, `1013c600` plus the change that added the tap):
+
+- Every int8 Linear with a declared order is bit-equal to the emulation on the
+  GPU's inputs, in all four cells: in the prefill 156 (gemma3) and 108 (ERNIE),
+  over the decode steps 5024 and 3488. None lacks a declared order.
+- Prompt 0 is shorter than a `gpu-ub32` chunk, so each model's `gpu-ub32`
+  figures equal its `gpu` ones: these cells do not exercise a chunked prefill.
+- Worst 32-element block's relative RMS difference from the emulation, and the
+  worst whole tensor's, each as prefill / decode:
+
+  | Unit                                 | gemma3 block    | gemma3 tensor   | ERNIE block     | ERNIE tensor    |
+  | ------------------------------------ | --------------- | --------------- | --------------- | --------------- |
+  | RoPE (`qk_norm_rope`, `rope_f16`)    | 4.1e-4 / 5.5e-4 | 4.8e-5 / 2.1e-4 | 4.8e-4 / 4.7e-4 | 1.5e-5 / 9.3e-5 |
+  | attention                            | 3.9e-6 / 4.7e-6 | 6.5e-7 / 1.5e-6 | 8.7e-6 / 1.0e-5 | 1.2e-6 / 3.4e-6 |
+  | `gelu_mul_fused`, `silu_mul_fused`   | 3.9e-6 / 4.0e-6 | 1.9e-7 / 2.2e-7 | 2.8e-7 / 2.3e-7 | 7.1e-8 / 1.7e-7 |
+  | `rmsnorm`                            | 9.3e-7 / 1.0e-6 | 5.1e-7 / 9.8e-7 | 1.1e-6 / 1.2e-6 | 4.4e-7 / 1.1e-6 |
+  | prefill LM head (`native_gemm_warp`) | 4.8e-6 / -      | 2.4e-6 / -      | 1.1e-5 / -      | 4.1e-6 / -      |
+
+  The RoPE differences are a few f16 elements per unit, at most 7.8e-3 in size.
+  For the first four rows the emulation's figures are the f32 reference's; the
+  LM head, whose activations are f16, is farther from the f32 reference in its
+  worst block: 9.7e-4 (gemma3) and 1.7e-3 (ERNIE).
+
+- For scale, the int8 Linears, bit-equal to the emulation, are up to 5.7e-2
+  (gemma3) and 3.0e-1 (ERNIE) from the f32 reference in their worst block.
+- In the first two rows of the prefill, the worst block is: gemma3,
+  `qk_norm_rope`'s, 2.2e-4 in row 0 and 4.1e-4 in row 1; ERNIE, the LM head's
+  5.5e-6 in row 0 and `rope_f16`'s 7.6e-5 in row 1.
+
+So the distance between the gate's emulated run and its GPU run on gemma3's
+first row ("What computing the int8 Linears in the GPU's order moved") is not an
+emulated int8 Linear disagreeing with its kernel. How these differences compound
+into it is not measured.
 
 ## The kernel inventory
 

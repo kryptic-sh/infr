@@ -33,6 +33,7 @@ mod linear;
 mod matmul;
 mod moe;
 mod norm_rope;
+mod op_tap;
 mod recurrent;
 mod sample;
 mod submit;

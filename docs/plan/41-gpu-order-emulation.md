@@ -4,8 +4,8 @@
 recommendations). The plan itself is the owner's decision of 2026-12-20, option
 (c) of `docs/backlog.md` `B-INT8-FLOOR-GPU-SPREAD`; it builds what
 `B-EMU-GPU-REDUCTION-ORDERS` describes. S0a and S0b are done, S0c's kernel list
-is recorded and its baseline sweep on Raphael is owed, and S1's kernel side and
-the emulation's int8 arm are in the tree.
+is recorded and its baseline sweep on Raphael is owed, and S1's kernel side, the
+emulation's int8 arm and the op tap are in the tree.
 
 ## Why
 
@@ -312,9 +312,9 @@ least:
 
 Every kernel the inventory found is on this list.
 
-**S1.** The kernel side and the emulation's int8 arm are in the tree
-(`docs/testing/gpu-tolerance.md`, "The precision report"); the op tap seam is
-left.
+**S1.** The kernel side, the emulation's int8 arm and the op tap are in the tree
+(`docs/testing/gpu-tolerance.md`, "The precision report" and "The op tap"); the
+verification below is left.
 
 The `native_mmv_mrow` builds over Q4_0, Q5_0, Q8_0, Q4_K and Q6_K, the 16-row
 and residual ones included, state their orders, and their per-kernel tests and
@@ -325,34 +325,37 @@ no fused-quantizer build. If a later one does, S1 covers it too, holding its
 block sums to `emulate::quantize`'s `ScaleType::F32` path (unrounded scale and
 sum, element order).
 
-- **The op tap seam,** so S1 to S3 each check their ops along a real run: a
-  test-only tap on both backends that reads an op's inputs and output by graph
-  op index, and a test that compares each modelled op's GPU output with the
-  emulation on the GPU's own inputs, bit for bit. It is written fresh against
-  the current recorder. The Xe1 localisation's probe (`62183715` on
-  `origin/office/xe1-localize`) did the same for diagnosis and is the reference
-  for it, so that branch is kept until S1 lands; its deletion is an open owner
-  question in `B-EMU-GPU-REDUCTION-ORDERS`, and this plan asks that it wait.
+- **The op tap,** so S1 to S3 each check their ops along a real run:
+  `infr_vulkan::op_tap` captures an op's inputs and output by graph op index,
+  and `crates/infr-llama/tests/gpu_op_tap.rs` runs each op alone on the CPU over
+  those inputs. A slice that models another kernel adds its ops to the test's
+  assertion. The Xe1 localisation's probe (`62183715` on
+  `origin/office/xe1-localize`) was its reference; that branch's deletion is an
+  open owner question in `B-EMU-GPU-REDUCTION-ORDERS`, and this plan asks that
+  it wait until S1 closes.
 
 Verified on both cards (RADV, Mesa 26.3.2, 2026-12-23): the per-kernel and
 block-sum tests pass with each reading filed, `RAN 38 of 38` on each. RDNA4's
 reading under RADV, S6's part for these GEMVs, is filed too; the per-kernel
-tests pass with it filed on the RX 9060 XT, whose ERNIE and gemma3 gates are
-owed.
+tests pass with it filed on the RX 9060 XT, and its ERNIE and gemma3 gates ran
+at `1013c600` (RADV, Mesa 26.3.1, 2026-12-23).
 
 The cells, re-measured at the default layout, are in
 `docs/testing/gpu-tolerance.md`, "What computing the int8 Linears in the GPU's
 order moved": ERNIE's decode is closer on the XTX; on Raphael it passes only
 because the offset grew, so it is not fixed; gemma3's first row is farther on
-both cards and still fails, unexplained until the op tap shows whether the
-emulated Linear equals the GPU's along the run; and gemma3 prompt 1 decode
-kl_mean on the XTX is newly over its bound (5.1350e-3 over 4.9787e-3).
+all three cards and still fails, unexplained, though the op tap shows the
+emulated int8 Linears equal the GPU's along its run on the XTX; and gemma3
+prompt 1 decode kl_mean on the XTX is newly over its bound (5.1350e-3 over
+4.9787e-3).
 
 Verification still owed: the tap shows the int8 Linears bit-equal along the four
-cells' runs; the cells' figures under the other two layouts recorded (they are
-not expected to pass yet: the diagnosis says the Linears alone do not close the
-gap, a conclusion owed a re-check, "Why"); the CPU proving ground
-(`tests/cpu_emulation.rs`) unchanged, since its tables carry no descriptor.
+cells' runs (shown for gemma3 and ERNIE prompt 0, `gpu` and `gpu-ub32`, on the
+XTX; owed on the Raphael iGPU); the cells' figures under the other two layouts
+recorded (they are not expected to pass yet: the diagnosis says the Linears
+alone do not close the gap, a conclusion owed a re-check, "Why"); the CPU
+proving ground (`tests/cpu_emulation.rs`) unchanged, since its tables carry no
+descriptor.
 
 **S2a.** For each built-in the inventory's kernels call (`inversesqrt`, `exp`,
 `tanh` through `safe_tanh`, and `/` at the divisors the norms and `silu_mul`

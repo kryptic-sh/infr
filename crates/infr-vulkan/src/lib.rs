@@ -32,6 +32,7 @@ pub mod linear;
 mod llc;
 mod matmul;
 mod multi;
+pub mod op_tap;
 mod ops;
 pub mod p2p;
 pub mod pager;

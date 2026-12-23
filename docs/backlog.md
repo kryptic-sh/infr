@@ -9314,8 +9314,10 @@ such a GPU.
 `docs/testing/gpu-tolerance.md`, "What computing the int8 Linears in the GPU's
 order moved"; the figures above are from before it): the ERNIE cell passes on
 the XTX, and on Raphael only because its offset grew; the gemma3 cell fails
-farther out on both, unexplained; and `gemma3-1b` prompt 1 decode [Int8] kl_mean
-on the XTX is now over its bound (5.1350e-3 against 4.9787e-3).
+farther out on all three cards, the RX 9060 XT included, unexplained (its int8
+Linears are bit-equal along the run on the XTX, `docs/testing/gpu-tolerance.md`,
+"The op tap"); and `gemma3-1b` prompt 1 decode [Int8] kl_mean on the XTX is now
+over its bound (5.1350e-3 against 4.9787e-3).
 
 **The fix (owner's call, 2026-12-20):** full GPU-order emulation, planned in
 `docs/plan/41-gpu-order-emulation.md` (`B-EMU-GPU-REDUCTION-ORDERS`), so the

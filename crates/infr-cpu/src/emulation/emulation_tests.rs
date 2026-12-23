@@ -593,6 +593,13 @@ fn an_op_whose_forwards_ran_two_precisions_is_emulated_forward_by_forward() {
             .map(|l| l.act),
         Some(ActEmu::Int8(PLAIN))
     );
+    // The same rule, as `filed_forward` hands it out.
+    let filed = |e: &Emulation, forward, index| e.filed_forward(Phase::Prefill, 7, index, forward);
+    let shared = Emulation::from_report(&two_forwards(int8_linear(), f32l)).unwrap();
+    assert_eq!(filed(&shared, 1, 4), Some(None), "every forward shares it");
+    assert_eq!(filed(&replayed, 1, 3), Some(Some(1)), "its own forward");
+    assert_eq!(filed(&replayed, 2, 3), Some(Some(1)), "a replayed forward");
+    assert_eq!(filed(&replayed, 3, 3), None, "refused");
 }
 
 /// A table holds the emulated run's forwards to the GPU run's count of each graph: a forward

@@ -757,6 +757,23 @@ impl Emulation {
         }
     }
 
+    /// Which of the report's entries for the op at `index` of `graph` in `phase` answers for the
+    /// forward numbered `forward`, as this table takes it: `Some(Some(f))` for the one forward
+    /// `f` filed ([`PhaseMath::forwards`](infr_core::precision::PhaseMath::forwards): the forward
+    /// itself, or for a replayed one the last before it that filed the op), `Some(None)` for the
+    /// entry every forward shares, `None` where no forward the run filed answers for it and an
+    /// emulated run is refused.
+    pub fn filed_forward(
+        &self,
+        phase: Phase,
+        graph: u64,
+        index: u32,
+        forward: u32,
+    ) -> Option<Option<u32>> {
+        self.entry_key((phase, graph, index), forward)
+            .map(|(.., filed)| filed)
+    }
+
     /// The key the table files `op` under in the forward numbered `forward` of its graph and
     /// phase: the op's own for an op filed for every forward; for one filed forward by forward,
     /// that forward's, or for a forward the GPU replayed from a recording (it filed nothing, and

@@ -283,6 +283,7 @@ fn record_decode_replay(
     let cap = be_.decode_submit_cap();
     let mut segments: Vec<crate::recorder::RecordedSegment> = Vec::new();
     let mut rec = be_.recorder_persistent()?;
+    let mut tap = ForwardTap::open(graph);
     // Device-side position stream: seed params to [pos0-1, pos0] and record a one-thread
     // increment FIRST — every replay self-advances and the host never writes pos/params again
     // (no dyn kernel reads the `positions` buffer; they all read params). INFR_NO_GPU_POS=1
@@ -338,8 +339,29 @@ fn record_decode_replay(
                 wsub.is_some(),
                 aliases,
             )? {
+                if let Some(t) = &tap {
+                    t.skipped(&[op_idx, op_idx + 1], "fused into e2b_gate");
+                }
                 skip_op.insert(op_idx + 1);
                 continue;
+            }
+            let buffer = |id| resolve(&scratch, bindings, aliases, id);
+            // The e2b gate above takes its pair before this, so it is reported there.
+            if wsub.is_some() {
+                // The bound weight is the placeholder: the op reads the arena.
+                if let Some(t) = &tap {
+                    t.skipped(&[op_idx], "a streamed weight");
+                }
+            } else {
+                crate::op_tap::before(
+                    &mut tap,
+                    be_,
+                    &rec,
+                    op_idx,
+                    &fused_kv_write,
+                    &fused_add,
+                    buffer,
+                )?;
             }
             lower_op(
                 LowerCtx {
@@ -362,6 +384,9 @@ fn record_decode_replay(
                 },
                 op,
             )?;
+            if let Some(t) = &mut tap {
+                t.after(&rec, buffer)?;
+            }
         }
         be_.precision_end();
         for c in dyn_args.drain(..) {
@@ -429,6 +454,7 @@ fn record_decode_replay(
         epoch,
         aliases_rev,
         gqa,
+        tap,
         _transient: transient,
     })
 }

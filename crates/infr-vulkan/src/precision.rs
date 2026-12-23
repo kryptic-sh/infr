@@ -166,6 +166,12 @@ impl PrecisionLog {
         }
     }
 
+    /// The phase and number of the forward open, `None` when the log is off or none is.
+    pub(crate) fn current_forward(&self) -> Option<(Phase, u32)> {
+        let s = self.state.lock().unwrap();
+        s.forward.map(|f| (f.key.0, f.n))
+    }
+
     /// Open a forward of `graph` in the phase last set: the tags filed until
     /// [`Self::forwards_ran`] carry its number. Reopening the forward still open, as the
     /// execute after a declined chain does, keeps what that forward already recorded. A no-op

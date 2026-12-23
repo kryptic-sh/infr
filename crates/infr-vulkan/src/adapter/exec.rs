@@ -178,6 +178,13 @@ fn execute_plan(be_: &VulkanBackend, plan: &VkDecodePlan, bindings: &Bindings) -
     {
         *guard = None;
     }
+    // Recorded under another op-tap state: record again, with the copies or without.
+    if guard
+        .as_ref()
+        .is_some_and(|replay| crate::op_tap::stale(replay.tap.as_ref()))
+    {
+        *guard = None;
+    }
     // A depth that has moved a layer into another ladder band invalidates the tape's group
     // decision: drop it here, and `current_replay` records it again at this position.
     let stale_gqa = match guard.as_ref() {
@@ -209,6 +216,9 @@ fn execute_plan(be_: &VulkanBackend, plan: &VkDecodePlan, bindings: &Bindings) -
         be_.upload(replay.params.as_ref(), &pbytes)?;
     }
     replay.recorded.replay()?;
+    if let Some(t) = &replay.tap {
+        t.collect(be_, Some(read_pos0(be_, replay.params.as_ref())?))?;
+    }
     infr_core::prof::note_untimed_replay(&be_.cfg().prof, 1);
     Ok(())
 }
@@ -281,6 +291,13 @@ pub(crate) fn execute_chain(
         *guard = None;
         return Ok(None);
     }
+    // Recorded under another op-tap state: record again, with the copies or without.
+    if guard
+        .as_ref()
+        .is_some_and(|replay| crate::op_tap::stale(replay.tap.as_ref()))
+    {
+        *guard = None;
+    }
     // Held until the chain below has completed (see `current_replay`). A recording made here reads
     // its first position from the positions buffer, which the caller writes before every chain.
     let _placements = current_replay(be_, &plan.graph, bindings, &mut guard, aliases)?;
@@ -302,6 +319,13 @@ pub(crate) fn execute_chain(
     }
     // The chunk decodes positions p0+1 ..= p0+n (params[0] = the last decoded position).
     let p0 = read_pos0(be_, replay.params.as_ref())?;
+    if let Some(t) = &replay.tap {
+        let ops: Vec<usize> = (0..plan.graph.ops.len()).collect();
+        t.skipped(
+            &ops,
+            "a chained replay overwrites every step's copies but the last",
+        );
+    }
     replay.recorded.replay_n(n)?;
     be_.precision_log()
         .forwards_ran(u32::try_from(n).expect("a chain's length fits a u32"));
@@ -387,6 +411,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     // `PagedStream`'s doc. Every non-paged graph (the overwhelming common case) never touches any
     // of this and records exactly like before — one recorder, one submit.
     let mut rec = Some(be_.recorder()?);
+    let mut tap = ForwardTap::open(graph);
     // A decode the replay could serve, run here because the `no_replay` knob is set or a pager
     // forbids replay, takes the replay's own lowering, executed once with `params` set from the
     // host as the replay's host fallback sets them. The static `rope`/`store`/`attention` builds
@@ -562,6 +587,9 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
                 graph, op_idx, op, segment, &scratch, bindings, streamed, aliases,
             ) {
                 Ok(true) => {
+                    if let Some(t) = &tap {
+                        t.skipped(&[op_idx, op_idx + 1], "fused into e2b_gate");
+                    }
                     fused_away = Some(op_idx + 1);
                     continue;
                 }
@@ -590,6 +618,9 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
                     .as_ref()
                     .is_some_and(|s| s.is_paged(crate::pager::Role::Gate, gate_id));
             if paged {
+                if let Some(t) = &tap {
+                    t.skipped(&[op_idx], "a paged MoeFfn");
+                }
                 if let Err(e) = execute_paged_moe(
                     be_,
                     graph,
@@ -625,6 +656,9 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
                     .as_ref()
                     .is_some_and(|s| s.is_streamed(wid));
                 if streamed {
+                    if let Some(t) = &tap {
+                        t.skipped(&[op_idx], "a streamed weight");
+                    }
                     let arena_addr = match stage_dense_linear(be_, &mut rec, &mut pstream, wid) {
                         Ok(a) => a,
                         Err(e) => return Err(abort_segment(be_, rec.take(), e)),
@@ -656,12 +690,25 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
                 }
             }
         }
+        let segment = rec.as_ref().expect("segment always Some between ops");
+        let buffer = |id| resolve(&scratch, bindings, aliases, id);
+        if let Err(e) = crate::op_tap::before(
+            &mut tap,
+            be_,
+            segment,
+            op_idx,
+            &fused_kv_write,
+            &fused_add,
+            buffer,
+        ) {
+            return Err(abort_segment(be_, rec.take(), e));
+        }
         if let Err(e) = lower_op(
             LowerCtx {
                 be_,
                 graph,
                 op_idx,
-                rec: rec.as_ref().expect("segment always Some between ops"),
+                rec: segment,
                 scratch: &scratch,
                 bindings,
                 fused_kv_write: &fused_kv_write,
@@ -678,6 +725,11 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
             op,
         ) {
             return Err(abort_segment(be_, rec.take(), e));
+        }
+        if let Some(t) = &mut tap {
+            if let Err(e) = t.after(segment, buffer) {
+                return Err(abort_segment(be_, rec.take(), e));
+            }
         }
     }
     be_.precision_end();
@@ -696,6 +748,9 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         seg.wait()?;
     }
     pstream.drain()?;
+    if let Some(t) = &tap {
+        t.collect(be_, live_pos)?;
+    }
     if be_.moe_paged() {
         // The session's lock is released at the end of this statement.
         let stopped = be_.moe_pager().lock().unwrap().as_mut().map(|sess| {

@@ -1505,6 +1505,11 @@ fn every_recorder_dispatch_is_marked() {
              barriers, timestamps): it records barriers and timestamps, and no marked dispatch",
         ),
         (
+            "recorder/op_tap.rs",
+            "the op tap's buffer copy and the barriers around it: no dispatch, and nothing the \
+             precision log is to see",
+        ),
+        (
             "recorder.rs",
             "the core: the struct, its constructor and the dispatch helpers in `HELPERS`, which \
              the scan skips; every op that marks a dispatch lives in a family module",

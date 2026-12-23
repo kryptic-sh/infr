@@ -32,24 +32,26 @@ fn early_submit_doubles_and_restarts_after_a_foreign_recorder() {
     assert_eq!(big.threshold(3), usize::MAX, "the doubling saturates");
 }
 
-/// A record-once decode replay freezes the caller's buffers into its descriptors. Executing the
-/// plan with a different buffer bound must not replay onto the old one: `execute_chain`
-/// declines without running a step, and `execute` rebuilds the recording, writing the result
-/// a fresh plan computes into the newly bound buffer.
-#[test]
-#[ignore = "requires a Vulkan-capable GPU"]
-fn replay_follows_rebound_buffers() {
-    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
-        return; // no GPU — self-skip
-    };
-    let (nh, nkv, hd) = (2usize, 1usize, 128usize);
+/// A one-row decode of a RoPE and the attention it feeds, over KV tensors of `kv_rows` rows, and
+/// the ids of its tensors.
+pub(super) struct RopeAttention {
+    pub(super) g: Graph,
+    pub(super) x: TensorId,
+    pub(super) qw: TensorId,
+    pub(super) pos: TensorId,
+    pub(super) kc: TensorId,
+    pub(super) vc: TensorId,
+    pub(super) dst: TensorId,
+}
+
+pub(super) fn rope_attention(nh: usize, nkv: usize, hd: usize, kv_rows: usize) -> RopeAttention {
     let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
     let mut g = Graph::new();
     let x = g.input(f32d(nh * hd));
     let qw = g.weight(f32d(hd));
     let pos = g.input(TensorDesc::new(vec![1], DType::I32));
-    let kc = g.input(TensorDesc::new(vec![nkv * hd], DType::F16));
-    let vc = g.input(TensorDesc::new(vec![nkv * hd], DType::F16));
+    let kc = g.input(TensorDesc::new(vec![kv_rows * nkv * hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![kv_rows * nkv * hd], DType::F16));
     let qa = g.internal(f32d(nh * hd));
     let dst = g.output(f32d(nh * hd));
     g.push(Op::QkNormRope {
@@ -83,6 +85,37 @@ fn replay_follows_rebound_buffers() {
         key_bias: None,
         comp: None,
     });
+    RopeAttention {
+        g,
+        x,
+        qw,
+        pos,
+        kc,
+        vc,
+        dst,
+    }
+}
+
+/// A record-once decode replay freezes the caller's buffers into its descriptors. Executing the
+/// plan with a different buffer bound must not replay onto the old one: `execute_chain`
+/// declines without running a step, and `execute` rebuilds the recording, writing the result
+/// a fresh plan computes into the newly bound buffer.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn replay_follows_rebound_buffers() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let (nh, nkv, hd) = (2usize, 1usize, 128usize);
+    let RopeAttention {
+        g,
+        x,
+        qw,
+        pos,
+        kc,
+        vc,
+        dst,
+    } = rope_attention(nh, nkv, hd, 1);
     let plan = be_.compile(&g).unwrap();
     let vk_plan = plan.as_any().downcast_ref::<VkDecodePlan>().unwrap();
     assert!(

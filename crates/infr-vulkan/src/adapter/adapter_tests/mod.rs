@@ -14,6 +14,7 @@ mod host_parity;
 mod linear_route;
 mod moe;
 mod moe_paged_ep;
+mod op_tap;
 mod quant_blocks;
 mod refusals;
 mod replay;

@@ -736,14 +736,14 @@ fn the_placement_room_is_read_after_the_release_where_the_cache_can_spill() {
     let (read_room, read_reclaimable) = super::placement_room(&be, false);
     assert_eq!(
         (read_room, read_reclaimable),
-        (Some(room), Some(estimate)),
+        (room, estimate),
         "a cache that cannot spill releases nothing"
     );
 
     let (read_room, read_reclaimable) = super::placement_room(&be, true);
     assert_eq!(
         (read_room, read_reclaimable),
-        (Some(room + returned), Some(0)),
+        (room + returned, 0),
         "the release comes before the readings, and what it returned is room"
     );
 }

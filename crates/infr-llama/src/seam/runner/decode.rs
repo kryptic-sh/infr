@@ -996,7 +996,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
     // factor stays invisible until it fails an allocation on some other model. Reported at WARN
     // because an over-run means every context this model advertises was sized against a number
     // that does not hold.
-    if let Some(peak) = be.activation_peak() {
+    if let Some(peak) = be.memory().map(|memory| memory.activation_peak()) {
         let rows = crate::seam::ubatch_rows(ec);
         // Both halves of what a prefill holds live, so the comparison stays honest in either
         // order: the per-chunk scratch, plus — for a session that may prefill layer-major — the

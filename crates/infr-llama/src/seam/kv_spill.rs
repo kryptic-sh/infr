@@ -11,9 +11,7 @@ pub(crate) struct KvSpillReserve {
     /// The layer-major prefill's residual stream, where placement prices one
     /// ([`layer_major_act_bytes`]).
     pub(crate) layer_major: u64,
-    /// The snapshot's `memory.post_kv_reserve_mib` (the generic
-    /// [`POST_KV_DEVICE_RESERVE`](super::placement::POST_KV_DEVICE_RESERVE) where
-    /// there is no live snapshot to read it from).
+    /// The snapshot's `memory.post_kv_reserve_mib` (`DeviceMemory::post_kv_reserve`).
     pub(crate) driver: u64,
     /// The user's extra margin (`kv.overflow_reserve_mb`, [`infr_core::budget::reserve_bytes`]).
     pub(crate) margin: u64,
@@ -55,8 +53,8 @@ pub(crate) fn kv_spill_reserve_terms(
 
 /// The device memory a spilled cache leaves free for what the run allocates after it
 /// ([`kv_spill_reserve_terms`], summed). The one figure placement's spill rung, the re-clamp
-/// after the load and the backend's KV placement (`Backend::set_kv_spill_reserve`) hold back for
-/// a spill.
+/// after the load and the backend's KV placement (`DeviceMemory::set_kv_spill_reserve`) hold back
+/// for a spill.
 pub(crate) fn kv_spill_reserve(
     cfg: &Config,
     ec: &EngineConfig,
@@ -371,21 +369,22 @@ pub(super) fn refuse_unhostable_forks_with_host(
     n_forks: usize,
     host_free: impl FnOnce() -> Option<u64>,
 ) -> AResult<()> {
-    if n_forks == 0 || !be.kv_spill_armed() {
+    if n_forks == 0 {
         return Ok(());
     }
-    // The forks are placed by the same placement, which gives back what the backend holds first.
-    let (room, reclaimable) = placement_room(be, true);
-    let Some(room) = room.map(|room| room.saturating_add(reclaimable.unwrap_or(0))) else {
+    let Some(memory) = be.memory().filter(|memory| memory.kv_spill_armed()) else {
         return Ok(());
     };
+    // The forks are placed by the same placement, which gives back what the backend holds first.
+    let (room, reclaimable) = placement_room(memory, true);
+    let room = room.saturating_add(reclaimable);
     let reserve = kv_spill_reserve(
         cfg,
         ec,
         slot.ctx,
         slot.ubatch,
         be.dense_paged(),
-        backend_post_kv_reserve(be),
+        memory.post_kv_reserve(),
     );
     let split = kv_spill_split(
         cfg,
@@ -436,8 +435,8 @@ pub(crate) struct LiveCtx {
 /// (481 MiB), +2.43% on gemma-3-12b and +1.16% on Qwen3-14B Q4_K_M). At THIS point none of that
 /// has to be modelled: the weights, the tails and the driver's memory so far are all allocated,
 /// and the staging freed, so the live budget query prices them exactly. What remains predicted is
-/// the activation reserve ([`dense_act_reserve_at`]) and
-/// [`POST_KV_DEVICE_RESERVE`](super::placement::POST_KV_DEVICE_RESERVE).
+/// the activation reserve ([`dense_act_reserve_at`]) and the device's post-KV reserve
+/// (`DeviceMemory::post_kv_reserve`).
 ///
 /// **Only ever shrinks**, only a context the SESSION chose, and never below the minimum
 /// ([`post_load_ctx`] has the rule): a window that would fall below it is spilled at the minimum
@@ -446,7 +445,7 @@ pub(crate) struct LiveCtx {
 /// (never clamped), so it is warned about and honored — [`refuse_unallocatable_kv`] refuses one
 /// whose KV cache alone cannot land, and the alloc-time VRAM guard stays the backstop for the
 /// rest. Returns the window and formats unchanged on a backend with no budget to report
-/// (`Backend::device_alloc_room` → `None`: CPU, Metal today).
+/// (`Backend::memory` → `None`: CPU, Metal today).
 ///
 /// May also LOWER the pinned prefill chunk ([`repin_ubatch_lower`]) when a shorter one serves more
 /// context — the same trade the pre-load sweep makes, retaken with the weight bytes known.
@@ -480,13 +479,14 @@ pub(super) fn reclamp_ctx_with_host(
         v_fmt,
         spilled: false,
     };
-    let Some(room) = be.device_alloc_room() else {
+    let Some(memory) = be.memory() else {
         return Ok(served(want_ctx, k_fmt, v_fmt));
     };
+    let room = memory.alloc_room();
     let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
     // The device's own reserve for what it commits after this cache (`memory.post_kv_reserve_mib`
     // on the snapshot), read once and held back from every budget and message below.
-    let post_kv_reserve = backend_post_kv_reserve(be);
+    let post_kv_reserve = memory.post_kv_reserve();
     let budget = room.saturating_sub(post_kv_reserve);
     let align = KvAlign::of(be);
     // Walk the chunk ladder HERE too, and price each rung on its own: a shorter chunk shrinks both
@@ -503,7 +503,7 @@ pub(super) fn reclamp_ctx_with_host(
     // The fit prices a session the same whether or not its cache can spill (`kv.overflow` only
     // decides what happens to a window that does not fit), so arming the spill changes no window
     // served whole; a spilled one is held to the spill reserve below.
-    let spill = be.kv_spill_armed();
+    let spill = memory.kv_spill_armed();
     let streamed = be.dense_paged();
     let at =
         |ub: usize, k: DType, v: DType| kv_fit_ctx_in_budget(cfg, ec, budget, &[ub], align, k, v);
@@ -588,7 +588,7 @@ pub(super) fn reclamp_ctx_with_host(
             // backend gives back what it holds (`placement_room`); the window served above keeps
             // the guard's room, as the fit before the load does, and so does the reserve check
             // below.
-            let (placed_room, reclaimable) = placement_room(be, true);
+            let (placed_room, reclaimable) = placement_room(memory, true);
             let split = kv_spill_split(
                 cfg,
                 ctx,
@@ -598,9 +598,7 @@ pub(super) fn reclamp_ctx_with_host(
                 k_fmt,
                 v_fmt,
                 1,
-                placed_room
-                    .unwrap_or(room)
-                    .saturating_add(reclaimable.unwrap_or(0)),
+                placed_room.saturating_add(reclaimable),
                 reserve,
                 kv_spill_cap(ec),
             );
@@ -724,8 +722,8 @@ pub(crate) fn adopt_retake(retaken: CtxRung, retaken_spill_refused: bool) -> boo
 
 /// The rule the fit before the load and the re-clamp after the weights are resident both apply to a
 /// session's window, given `fit`, the largest window the session's formats hold per cache;
-/// `overflow` is whether the cache can spill (`Backend::kv_spill_armed`). It is the ladder plan 13
-/// decided for B62, in order:
+/// `overflow` is whether the cache can spill (`DeviceMemory::kv_spill_armed`). It is the ladder
+/// plan 13 decided for B62, in order:
 ///
 /// 1. A window that fits is served as asked.
 /// 2. One the user set (`explicit`) is never cut: under `kv.overflow` it is kept with the cache

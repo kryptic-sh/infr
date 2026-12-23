@@ -940,37 +940,31 @@ pub(super) fn settle_vram_reading(
 /// cushion below the free figure (alignment, block rounding); spending it on pipelines is what
 /// left the guard nothing to cushion with and turned a 2 MiB overshoot into a failed request.
 ///
-/// This is the generic default of `memory.post_kv_reserve_mib`: a live session reads the value its
-/// backend's snapshot carries ([`VramInfo::post_kv_reserve`]) through
-/// [`Backend::post_kv_reserve`], which a device's table row sizes from what its driver was
-/// measured to commit after the cache.
+/// This is the generic default of `memory.post_kv_reserve_mib`, restated for the tests that price
+/// a fit without a device: a live session reads the value its backend's snapshot carries
+/// ([`VramInfo::post_kv_reserve`]) through [`DeviceMemory::post_kv_reserve`], which a device's table
+/// row sizes from what its driver was measured to commit after the cache.
+#[cfg(test)]
 pub(crate) const POST_KV_DEVICE_RESERVE: u64 = 256 * 1024 * 1024;
 
-/// [`Backend::device_alloc_room`] plus [`Backend::device_reclaimable`]: the room an allocation
-/// that releases before it gives up (the guard's retry, the `kv.overflow` placement) can take, and
-/// the one figure a difference of two room readings is taken over, so a release between them is
-/// not read as memory the device freed. `None` where the backend reports no room.
-pub(crate) fn room_with_reclaimable(be: &dyn Backend) -> Option<u64> {
-    be.device_alloc_room()
-        .map(|room| room.saturating_add(be.device_reclaimable().unwrap_or(0)))
+/// [`DeviceMemory::alloc_room`] plus [`DeviceMemory::reclaimable`]: the room an allocation that
+/// releases before it gives up (the guard's retry, the `kv.overflow` placement) can take, and the
+/// one figure a difference of two room readings is taken over, so a release between them is not
+/// read as memory the device freed.
+pub(crate) fn room_with_reclaimable(memory: &dyn DeviceMemory) -> u64 {
+    memory.alloc_room().saturating_add(memory.reclaimable())
 }
 
-/// The two readings a `kv.overflow` placement is priced from, [`Backend::device_alloc_room`] and
-/// [`Backend::device_reclaimable`], taken after the backend has given back what it holds when the
+/// The two readings a `kv.overflow` placement is priced from, [`DeviceMemory::alloc_room`] and
+/// [`DeviceMemory::reclaimable`], taken after the backend has given back what it holds when the
 /// cache can `spill`. A release returns what the device counts, not the estimate, so one taken
 /// part-way through the placement would leave the price short of the room the placement decides
 /// on; taken first, the placement has nothing left to release.
-pub(crate) fn placement_room(be: &dyn Backend, spill: bool) -> (Option<u64>, Option<u64>) {
+pub(crate) fn placement_room(memory: &dyn DeviceMemory, spill: bool) -> (u64, u64) {
     if spill {
-        be.release_reclaimable();
+        memory.release_reclaimable();
     }
-    (be.device_alloc_room(), be.device_reclaimable())
-}
-
-/// [`Backend::post_kv_reserve`], or [`POST_KV_DEVICE_RESERVE`] from a backend that does not report
-/// one (every backend without a live room to fit, which never reaches a reserve).
-pub(crate) fn backend_post_kv_reserve(be: &dyn Backend) -> u64 {
-    be.post_kv_reserve().unwrap_or(POST_KV_DEVICE_RESERVE)
+    (memory.alloc_room(), memory.reclaimable())
 }
 
 /// The part of the weight upload's staging ring (`staging`, from

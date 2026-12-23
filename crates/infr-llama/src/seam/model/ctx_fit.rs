@@ -113,7 +113,7 @@ impl SeamModel {
         // Whether the cache can spill: the flag the backend's own KV placement reads
         // (`kv.overflow`, off the `Config` the backend was built with); never on a unified-memory
         // device, where it frees nothing.
-        let spill = infr_core::backend::Backend::kv_spill_armed(vk);
+        let spill = infr_core::backend::DeviceMemory::kv_spill_armed(vk);
         let mut rung = crate::seam::post_load_ctx(want, false, spill, fit);
         let mut held = self.preload_held(vk);
         let mut retake = PreloadRetake::Resident;
@@ -318,7 +318,7 @@ impl SeamModel {
         Some(explicit_ctx_rung(
             want,
             n_slots,
-            infr_core::backend::Backend::kv_spill_armed(vk),
+            infr_core::backend::DeviceMemory::kv_spill_armed(vk),
             fit,
         ))
     }
@@ -375,7 +375,7 @@ impl SeamModel {
         );
         crate::seam::refuse_unallocatable_kv(
             &self.ecfg,
-            infr_core::backend::Backend::kv_spill_armed(vk),
+            infr_core::backend::DeviceMemory::kv_spill_armed(vk),
             &sizes,
             // A pre-load refusal: the bare room (`refuse_unallocatable_kv`'s doc has the rule).
             Some(vk.alloc_room()),

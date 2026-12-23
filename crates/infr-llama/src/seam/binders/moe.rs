@@ -435,7 +435,8 @@ pub(crate) fn vulkan_moe_binder<'a>(
         // reserve (`resident_load_held`), as the fit before the load prices them; because the real
         // tails and driver memory vary by model and driver, a session this keeps resident can still
         // be refused by the re-clamp's measured check.
-        let spill_armed = vk.kv_spill_armed() && cache_override.is_none();
+        let spill_armed =
+            infr_core::backend::DeviceMemory::kv_spill_armed(vk) && cache_override.is_none();
         if !resident && !forced_stream && spill_armed {
             let (held, staging) = resident_load_held(vk, g, cfg, ec);
             let room = vram
@@ -457,7 +458,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
                     v,
                     1,
                     // The placement also counts what the backend gives back first
-                    // (`VramInfo::held`, `Backend::device_reclaimable`).
+                    // (`VramInfo::held`, `DeviceMemory::reclaimable`).
                     room.saturating_add(vram.held),
                     reserve,
                     kv_spill_cap(ec),

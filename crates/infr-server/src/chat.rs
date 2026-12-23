@@ -19,35 +19,10 @@ pub async fn chat_completions_handler(
     // Cap an absurd explicit budget so one request can't pin a slot forever. Unset stays unset.
     params.max_tokens = clamp_max_tokens(params.max_tokens, max_reply_tokens(&state.cfg));
     params.tenant = request_tenant(&state.cfg, &headers);
-    if req.messages.is_empty() {
-        return param_error(
-            Some(CHAT_INPUT),
-            "messages must contain at least one message".into(),
-        );
-    }
-    let messages: Vec<ChatMessage> = match req.messages.iter().map(dto_to_engine).collect() {
-        Ok(m) => m,
+    let (messages, tools, tool_choice) = match engine_input(&req) {
+        Ok(input) => input,
         Err(e) => return param_error(Some(e.param), e.message),
     };
-    // Pass the request's `tools` array THROUGH as a Value (moved into the blocking task) — no
-    // Value→string→Value round-trip (audit finding 6).
-    let tools: Option<serde_json::Value> = req.tools.clone();
-    // A PRESENT-but-malformed forced tool_choice is a 400, not a silent downgrade to "auto".
-    let tool_choice: Option<String> = match req.tool_choice.as_ref() {
-        None | Some(serde_json::Value::Null) => None,
-        Some(v) => match tool_choice_str(v) {
-            Ok(tc) => tc,
-            Err(e) => return param_error(Some(e.param), e.message),
-        },
-    };
-    // …and a WELL-FORMED forced choice the server cannot honour is a 400 too: the constraint
-    // builder ignores `tool_choice` entirely when `tools` is absent, so without this the request
-    // would quietly generate ordinary text instead (B22).
-    if let Err(e) = validate_tools(tools.as_ref())
-        .and_then(|()| validate_tool_choice(tool_choice.as_deref(), tools.as_ref()))
-    {
-        return param_error(Some(e.param), e.message);
-    }
 
     // Route to the hosted model named in the request (exact id), else the default (first) entry.
     // The response `model` field echoes the entry ACTUALLY served, not the raw request string, so a
@@ -152,6 +127,39 @@ pub async fn chat_completions_handler(
     } else {
         non_streaming(entry, prepared, messages, tools, tool_choice, params, ctx).await
     }
+}
+
+/// What a chat request hands the generator besides its parameters: the messages, the `tools`
+/// array and the normalised `tool_choice`.
+type EngineInput = (Vec<ChatMessage>, Option<serde_json::Value>, Option<String>);
+
+/// The request's [`EngineInput`], or the field at fault.
+fn engine_input(req: &ChatRequest) -> Result<EngineInput, ParamError> {
+    if req.messages.is_empty() {
+        return Err(ParamError {
+            param: CHAT_INPUT,
+            message: "messages must contain at least one message".into(),
+        });
+    }
+    let messages = req
+        .messages
+        .iter()
+        .map(dto_to_engine)
+        .collect::<Result<Vec<_>, _>>()?;
+    // Pass the request's `tools` array THROUGH as a Value (moved into the blocking task) — no
+    // Value→string→Value round-trip (audit finding 6).
+    let tools: Option<serde_json::Value> = req.tools.clone();
+    // A PRESENT-but-malformed forced tool_choice is a 400, not a silent downgrade to "auto".
+    let tool_choice: Option<String> = match req.tool_choice.as_ref() {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => tool_choice_str(v)?,
+    };
+    // …and a WELL-FORMED forced choice the server cannot honour is a 400 too: the constraint
+    // builder ignores `tool_choice` entirely when `tools` is absent, so without this the request
+    // would quietly generate ordinary text instead (B22).
+    validate_tools(tools.as_ref())?;
+    validate_tool_choice(tool_choice.as_deref(), tools.as_ref())?;
+    Ok((messages, tools, tool_choice))
 }
 
 // ---------------------------------------------------------------------------

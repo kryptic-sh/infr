@@ -264,12 +264,12 @@ where
 {
     use serde::de::Error;
     match integer(d)? {
-        None | Some(-1) => Ok(None),
-        Some(v) => u64::try_from(v)
+        None | Some((-1, _)) => Ok(None),
+        Some((v, sent)) => u64::try_from(v)
             .ok()
             .and_then(|v| T::try_from(v).ok())
             .map(Some)
-            .ok_or_else(|| D::Error::custom(format!("{v} is out of range (use -1 for unset)"))),
+            .ok_or_else(|| D::Error::custom(format!("{sent} is out of range (use -1 for unset)"))),
     }
 }
 
@@ -280,13 +280,16 @@ where
 {
     use serde::de::Error;
     integer(d)?
-        .map(|v| i64::try_from(v).map_err(|_| D::Error::custom(format!("{v} is out of range"))))
+        .map(|(v, sent)| {
+            i64::try_from(v).map_err(|_| D::Error::custom(format!("{sent} is out of range")))
+        })
         .transpose()
 }
 
-/// An optional JSON integer. A float with no fraction (`5.0`) is that integer, as
+/// An optional JSON integer, with the number for errors: as parsed, before conversion, which for a
+/// float need not be the client's text. A float with no fraction (`5.0`) is that integer, as
 /// [`whole_number`] reads it.
-fn integer<'de, D>(d: D) -> Result<Option<i128>, D::Error>
+fn integer<'de, D>(d: D) -> Result<Option<(i128, serde_json::Number)>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -298,7 +301,7 @@ where
         .map(i128::from)
         .or_else(|| n.as_i64().map(i128::from))
         .or_else(|| n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i128))
-        .map(Some)
+        .map(|v| Some((v, n.clone())))
         .ok_or_else(|| D::Error::custom(format!("{n} is not an integer")))
 }
 

@@ -709,6 +709,22 @@ fn an_over_long_stop_sequence_is_a_400_naming_stop() {
     }
 }
 
+/// The refusal of an out-of-range integer quotes the number as parsed, before conversion.
+#[test]
+fn an_out_of_range_integer_is_quoted_as_parsed() {
+    let parsed: serde_json::Number = serde_json::from_str("1e40").unwrap();
+    for field in ["seed", "max_tokens", "max_completion_tokens", "top_k"] {
+        let raw = format!(r#"{{"model":"m","messages":[],"{field}":1e40}}"#);
+        let e = serde_json::from_str::<ChatRequest>(&raw)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains(&format!("{parsed} is out of range")),
+            "{field}: {e}"
+        );
+    }
+}
+
 // --- response_format ----------------------------------------------------
 
 fn format_of(raw: &str) -> Result<Option<ResponseFormat>, ParamError> {

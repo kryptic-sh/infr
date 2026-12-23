@@ -112,9 +112,10 @@ pub(super) fn moe_placement(cx: &Place<'_>, first_load: bool) -> AResult<(usize,
                     }
                 }
                 // Budgeted against the ALLOCATOR's ceiling (`VramInfo::alloc_room`), like the
-                // dense sweeps below and the context-fit math: the last 256 MiB of "free" VRAM is
-                // the guard's headroom and can never be handed out, so an expert budget sized
-                // against the raw figure hands the pager 256 MiB of arena the allocator refuses.
+                // dense sweeps in `dense.rs` and the context-fit math: the last 256 MiB of "free"
+                // VRAM is the guard's headroom and can never be handed out, so an expert budget
+                // sized against the raw figure hands the pager 256 MiB of arena the allocator
+                // refuses.
                 // `moe_expert_budget` also holds back the staging past the reserve, the post-load
                 // re-clamp's reserve and the activation reserve at this context and chunk, which
                 // neither `fp` nor `kv_bytes` counts: the pager then cannot consume the room the
@@ -142,8 +143,8 @@ pub(super) fn moe_placement(cx: &Place<'_>, first_load: bool) -> AResult<(usize,
                 // A shorter prefill chunk shrinks the activation reserve (the score tiles of a
                 // model whose head dim is not 128, the ring rows of an SWA cache) and can keep the
                 // experts resident where the session's chunk pages them: paged experts never
-                // replay their decode, so the same trade the dense sweep below makes. An explicit
-                // INFR_UBATCH is the user's height.
+                // replay their decode, so the same trade the dense sweep in `dense.rs` makes. An
+                // explicit INFR_UBATCH is the user's height.
                 if budget < fp.expert && !user_pinned_ubatch(ec) {
                     if let Some(rung) = moe_resident_rung(
                         cfg, ec, resident, staging, fp.expert, &vram, want_ctx, align,
@@ -233,7 +234,7 @@ pub(super) fn install_moe_pager(
             // Defensive: an MoE config with NO pageable `_exps` weight banks (no arch this crate
             // loads ships that). Nothing to page — stay fully resident and let the alloc-time
             // VRAM budget guard produce its clear error if that overflows. `n_paged = 0` also
-            // turns the binder's paged divert below into a no-op (it re-checks `n_paged`).
+            // turns the binder's paged divert (`bind.rs`) into a no-op (it re-checks `n_paged`).
             tracing::warn!(
                 "MoE pager: no pageable `_exps` weight banks found — keeping every expert \
                  resident (the VRAM budget guard is the backstop)"

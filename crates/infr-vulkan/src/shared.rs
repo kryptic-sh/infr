@@ -63,7 +63,7 @@ pub(crate) struct VulkanShared {
     /// ([`admit_memory_allocation`]) instead of failing inside the driver.
     pub(crate) max_memory_allocations: u64,
     /// Live `VkDeviceMemory` objects this backend allocated itself rather than through the pool:
-    /// every [`Backing::External`] (a P2P export or import, `p2p.rs`, and `uma_probe.rs`'s
+    /// every [`Backing::External`] (a P2P export or import, `p2p.rs`, and the `uma_probe` test's
     /// host-pointer import), each counted where it is made and balanced in `VkBuffer::drop`. The
     /// backend's mapped placements (`alloc_vram_mapped`) are heap blocks, so they are not here.
     pub(crate) raw_memory_allocations: AtomicU64,

@@ -489,3 +489,18 @@ fn a_linear_of_no_tokens_runs() {
         run_zeroed_linear(dt, 0, in_f, 8, 8).unwrap();
     }
 }
+
+/// An empty weight gives the row size nothing to be worked out from, so it is refused by name
+/// rather than dividing by zero.
+#[test]
+fn a_linear_with_an_empty_weight_is_refused() {
+    for (m, in_f, rows) in [(1, 0, 4), (2, 0, 4), (1, 32, 0), (2, 32, 0)] {
+        let err = run_zeroed_linear(DType::F32, m, in_f, rows, rows)
+            .expect_err("an empty weight ran")
+            .to_string();
+        assert!(
+            err.contains("blk.0.ffn_up.weight") && err.contains("empty"),
+            "m={m} in_f={in_f} rows={rows}: {err}"
+        );
+    }
+}

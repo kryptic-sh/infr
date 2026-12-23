@@ -448,6 +448,16 @@ impl CpuBackend {
             unreachable!("`exec_op` sends only `Op::Linear` here")
         };
         let (m, in_f, out_f) = (m as usize, in_f as usize, out_f as usize);
+        // The row size below is the weight's bytes over its rows: an empty weight has neither.
+        if in_f == 0 || g.desc(w).numel() == 0 {
+            let name = g.tensors[w.0 as usize]
+                .label
+                .as_deref()
+                .map_or_else(|| format!("tensor {}", w.0), |l| format!("{l:?}"));
+            return Err(infr_core::error::Error::Backend(format!(
+                "cpu backend: Op::Linear (op {op_idx}) reads the empty weight {name}"
+            )));
+        }
         let xs = &vals[x.0 as usize];
         // Stream the (row-major [out_f, in_f]) weight one row at a time straight from the
         // mmap, dequantizing inside the dot — no full f32 materialization. GGUF rows are

@@ -531,6 +531,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   with self-conditioning on, whose first upload failed, got wrong output from
   the next step instead. The session now stays as it was, and the next step sets
   everything up again.
+- **The CPU backend divided by zero on a `Linear` with an empty weight.** It
+  refuses the graph now, naming the weight.
 
 ### Removed
 

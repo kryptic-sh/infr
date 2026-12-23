@@ -654,6 +654,64 @@ fn scratch_pool_keeps_one_buffer_per_tag() {
     );
 }
 
+/// A decode-shaped graph the tape refuses (a plain `Rope`), ending in the gather and sample a
+/// chain would run. Returns it with its bound tensors: the rope's input and positions, the
+/// gather's ids, table and output, and the sample's logits, uniform and output.
+fn unreplayable_decode_graph() -> (Graph, [TensorId; 8]) {
+    let mut unsupported = Graph::new();
+    let bad_rope_x = unsupported.input(TensorDesc::new(vec![1, 1, 64], DType::F32));
+    let bad_positions = unsupported.input(TensorDesc::new(vec![1], DType::I32));
+    let bad_rope_dst = unsupported.internal(TensorDesc::new(vec![1, 1, 64], DType::F32));
+    unsupported.push(Op::Rope {
+        x: bad_rope_x,
+        positions: bad_positions,
+        dst: bad_rope_dst,
+        rows: 1,
+        n_head: 1,
+        head_dim: 64,
+        rope_dim: 64,
+        theta: 10_000.0,
+        freq_factors: None,
+        x_stride: 0,
+        neox: false,
+        backward: false,
+    });
+    let bad_ids = unsupported.input(TensorDesc::new(vec![1], DType::I32));
+    let bad_table = unsupported.weight(TensorDesc::new(vec![8, 64], DType::F16));
+    let bad_gathered = unsupported.output(TensorDesc::new(vec![1, 64], DType::F32));
+    unsupported.push(Op::EmbedGather {
+        ids: bad_ids,
+        table: bad_table,
+        dst: bad_gathered,
+        rows: 1,
+        ne: 64,
+        scale: 1.0,
+    });
+    let bad_logits = unsupported.input(TensorDesc::new(vec![128], DType::F32));
+    let bad_uniform = unsupported.input(TensorDesc::new(vec![64], DType::F32));
+    let bad_sampled = unsupported.output(TensorDesc::new(vec![1], DType::F32));
+    unsupported.push(Op::Sample {
+        x: bad_logits,
+        u: bad_uniform,
+        dst: bad_sampled,
+        n: 128,
+        top_k: 4,
+        temp: 1.0,
+        top_p: 1.0,
+    });
+    let ids = [
+        bad_rope_x,
+        bad_positions,
+        bad_ids,
+        bad_table,
+        bad_gathered,
+        bad_logits,
+        bad_uniform,
+        bad_sampled,
+    ];
+    (unsupported, ids)
+}
+
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn replay_gpu_decode_ops_observe_dynamic_inputs() {
@@ -905,47 +963,9 @@ fn replay_gpu_decode_ops_observe_dynamic_inputs() {
         .unwrap();
     assert_eq!(i32::from_le_bytes(token_bytes), 2);
 
-    let mut unsupported = Graph::new();
-    let bad_rope_x = unsupported.input(TensorDesc::new(vec![1, 1, 64], DType::F32));
-    let bad_positions = unsupported.input(TensorDesc::new(vec![1], DType::I32));
-    let bad_rope_dst = unsupported.internal(TensorDesc::new(vec![1, 1, 64], DType::F32));
-    unsupported.push(Op::Rope {
-        x: bad_rope_x,
-        positions: bad_positions,
-        dst: bad_rope_dst,
-        rows: 1,
-        n_head: 1,
-        head_dim: 64,
-        rope_dim: 64,
-        theta: 10_000.0,
-        freq_factors: None,
-        x_stride: 0,
-        neox: false,
-        backward: false,
-    });
-    let bad_ids = unsupported.input(TensorDesc::new(vec![1], DType::I32));
-    let bad_table = unsupported.weight(TensorDesc::new(vec![8, 64], DType::F16));
-    let bad_gathered = unsupported.output(TensorDesc::new(vec![1, 64], DType::F32));
-    unsupported.push(Op::EmbedGather {
-        ids: bad_ids,
-        table: bad_table,
-        dst: bad_gathered,
-        rows: 1,
-        ne: 64,
-        scale: 1.0,
-    });
-    let bad_logits = unsupported.input(TensorDesc::new(vec![128], DType::F32));
-    let bad_uniform = unsupported.input(TensorDesc::new(vec![64], DType::F32));
-    let bad_sampled = unsupported.output(TensorDesc::new(vec![1], DType::F32));
-    unsupported.push(Op::Sample {
-        x: bad_logits,
-        u: bad_uniform,
-        dst: bad_sampled,
-        n: 128,
-        top_k: 4,
-        temp: 1.0,
-        top_p: 1.0,
-    });
+    let (unsupported, ids) = unreplayable_decode_graph();
+    let [bad_rope_x, bad_positions, bad_ids, bad_table, bad_gathered, bad_logits, bad_uniform, bad_sampled] =
+        ids;
     be.upload(ids_buf.as_ref(), bytemuck::cast_slice(&[6i32]))
         .unwrap();
     let mut bad_bindings = Bindings::new();

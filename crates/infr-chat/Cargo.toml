@@ -10,6 +10,7 @@ authors.workspace = true
 homepage.workspace = true
 
 [lints]
+workspace = true
 
 [dependencies]
 infr-core.workspace = true

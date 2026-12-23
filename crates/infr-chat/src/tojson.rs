@@ -16,7 +16,7 @@ use crate::template::check_width;
 /// Deepest nesting the writer descends into before refusing, as the reference does: llama.cpp's
 /// `JINJA_RECURSIVE_LIMIT` (`common/jinja/utils.h`). It also keeps a deep value from overflowing
 /// the stack.
-pub(crate) const NESTING_MAX: usize = 128;
+pub const NESTING_MAX: usize = 128;
 
 /// The reference's separators when the template names none: Python's `json.dumps` defaults, with
 /// the item separator losing its space once `indent` breaks the lines.
@@ -35,7 +35,7 @@ struct Layout {
 
 /// The `tojson` filter. On an undefined value it fails, as the reference's filter does (it has no
 /// `tojson` for that type); everything else is [`tojson_function`].
-pub(crate) fn tojson_filter(value: &Value, args: Rest<Value>) -> Result<Value, Error> {
+pub fn tojson_filter(value: &Value, args: Rest<Value>) -> Result<Value, Error> {
     if value.is_undefined() {
         return Err(Error::new(
             ErrorKind::UndefinedError,
@@ -49,7 +49,7 @@ pub(crate) fn tojson_filter(value: &Value, args: Rest<Value>) -> Result<Value, E
 /// `indent`, `separators` and `sort_keys`, by keyword or in that order by position (the order of
 /// Hugging Face's `tojson(x, ensure_ascii=False, indent=None, separators=None, sort_keys=False)`).
 /// An undefined value writes `null` here, as the reference's function does.
-pub(crate) fn tojson_function(value: &Value, args: Rest<Value>) -> Result<Value, Error> {
+pub fn tojson_function(value: &Value, args: Rest<Value>) -> Result<Value, Error> {
     // Taken from `Rest`: a native minijinja function has at most five parameters.
     type Args = (
         Option<Value>,

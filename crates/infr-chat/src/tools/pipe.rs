@@ -9,8 +9,8 @@ use super::trace::{remove_spans_traced, Trace, Traced};
 use super::{ensure_object, ToolCall};
 
 // Regex-free: scan for literal open/close delimiters.
-pub(crate) const TC_OPEN: &str = "<|tool_call>";
-pub(crate) const TC_CLOSE: &str = "<tool_call|>";
+pub const TC_OPEN: &str = "<|tool_call>";
+pub const TC_CLOSE: &str = "<tool_call|>";
 /// Gemma 4's string delimiter. What lies between two of them is the string, verbatim: no escape
 /// is decoded and a `"` is just a character.
 pub(super) const STR_DELIM: &str = "<|\"|>";
@@ -21,14 +21,14 @@ pub(super) const STR_DELIM: &str = "<|\"|>";
 /// at the first plain `<tool_call|>`, where [`parse_value`] refuses it, so one missing delimiter
 /// costs that block its call and not the calls after it. `None` when there is no
 /// `<tool_call|>` at all.
-pub(crate) fn pipe_block_end(text: &str, body_start: usize) -> Option<usize> {
+pub fn pipe_block_end(text: &str, body_start: usize) -> Option<usize> {
     PipeEnd::new(body_start).advance(text, true)
 }
 
 /// [`pipe_block_end`] as an incremental scan over an append-only buffer, so a stream can wait on
 /// a block's closer without rescanning the block on every push. It is the one statement of the
 /// rule: `pipe_block_end` runs it over the whole text.
-pub(crate) struct PipeEnd {
+pub struct PipeEnd {
     pos: usize,
     in_string: bool,
     /// The first `<tool_call|>` seen, in a string or not: where the block ends when no string
@@ -237,22 +237,19 @@ pub(super) fn parse_value(s: &[u8], mut i: usize, depth: usize) -> Option<(Value
                     }
                     j += 1;
                 }
-                let colon = match colon {
-                    Some(c) => c,
+                let Some(colon) = colon else {
                     // `}` closes the object; `,` ends a valueless (malformed) entry — drop it
                     // and carry on with the next one rather than scanning onward for a colon.
-                    None => {
-                        let at = stop.unwrap_or(s.len());
-                        if at < s.len() && s[at] == b'}' {
-                            return Some((Value::Object(obj), at + 1));
-                        }
-                        if at >= s.len() {
-                            // No colon and no punctuation left: nothing parseable remains.
-                            return Some((Value::Object(obj), i));
-                        }
-                        i = at + 1;
-                        continue;
+                    let at = stop.unwrap_or(s.len());
+                    if at < s.len() && s[at] == b'}' {
+                        return Some((Value::Object(obj), at + 1));
                     }
+                    if at >= s.len() {
+                        // No colon and no punctuation left: nothing parseable remains.
+                        return Some((Value::Object(obj), i));
+                    }
+                    i = at + 1;
+                    continue;
                 };
                 let raw_key = delimited_key.unwrap_or_else(|| {
                     String::from_utf8_lossy(&s[i..colon])

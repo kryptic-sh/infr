@@ -40,7 +40,7 @@ type Conversions = Vec<(Arg, char)>;
 /// The arguments of `fmt.format(*args, **kwargs)` with each argument that only meets `str()`
 /// fields replaced by its [`py_str`]. Refuses, as Python does, a non-empty spec on none, a list
 /// or a dict (`format(None, '>8')` raises: those types have no `__format__` of their own).
-pub(crate) fn str_format_args(fmt: &str, args: &[Value]) -> Result<Vec<Value>, Error> {
+pub fn str_format_args(fmt: &str, args: &[Value]) -> Result<Vec<Value>, Error> {
     let Some(fields) = str_format_fields(fmt) else {
         return Ok(args.to_vec());
     };
@@ -72,7 +72,7 @@ pub(crate) fn str_format_args(fmt: &str, args: &[Value]) -> Result<Vec<Value>, E
 /// arguments only, a count that does not match the conversions is refused, as Python refuses it;
 /// positional and keyword arguments together are refused, as Jinja2 refuses them; and a lone `%s`
 /// with keyword arguments formats the whole mapping (`'%s' | format(a=0)` is `{'a': 0}`).
-pub(crate) fn printf_args(fmt: &str, args: &[Value]) -> Result<Vec<Value>, Error> {
+pub fn printf_args(fmt: &str, args: &[Value]) -> Result<Vec<Value>, Error> {
     let Some(convs) = printf_conversions(fmt) else {
         return Ok(args.to_vec());
     };

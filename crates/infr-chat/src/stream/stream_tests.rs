@@ -1,4 +1,5 @@
 use super::*;
+use std::fmt::Write;
 
 /// The tools the tests' replies call, declared when `on`.
 fn test_tools(on: bool) -> Option<crate::ToolSchemas> {
@@ -290,7 +291,9 @@ fn output_does_not_depend_on_chunking() {
             match d {
                 Delta::Reasoning(x) => r.push_str(&x),
                 Delta::Content(x) => c.push_str(&x),
-                Delta::ToolCall { name, arguments } => t.push_str(&format!("{name}{arguments};")),
+                Delta::ToolCall { name, arguments } => {
+                    write!(t, "{name}{arguments};").expect("String write")
+                }
                 Delta::Logprob(_) => {}
             }
         }

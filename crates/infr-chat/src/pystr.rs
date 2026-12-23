@@ -21,7 +21,7 @@ use crate::tojson::NESTING_MAX;
 
 /// Python's `str(value)`: a string as it is, an undefined value as nothing, anything else as
 /// [`write_repr`] writes it.
-pub(crate) fn py_str(value: &Value) -> Result<String, Error> {
+pub fn py_str(value: &Value) -> Result<String, Error> {
     if let Some(s) = value.as_str() {
         return Ok(s.to_owned());
     }
@@ -160,7 +160,7 @@ fn is_format(c: char) -> bool {
 /// `x` as Python's `repr(float)` writes it: the shortest digits that read back as `x`, in fixed
 /// notation when the decimal point falls at `-4 < point <= 16` (a whole number gets `.0`),
 /// otherwise as `d.ddde±XX`; `nan`, `inf`, `-inf` for the rest.
-pub(crate) fn float_repr(x: f64) -> String {
+pub fn float_repr(x: f64) -> String {
     if x.is_nan() {
         return "nan".to_owned();
     }
@@ -226,7 +226,7 @@ fn shortest_digits(x: f64) -> (String, i32) {
 /// The `{{ }}` formatter: Jinja2's default `finalize`, which is `str()`. Strings and undefined
 /// values go through minijinja's own formatter unchanged (the chat template is compiled without
 /// auto-escaping, so that writes them as they are).
-pub(crate) fn formatter(out: &mut Output, state: &State, value: &Value) -> Result<(), Error> {
+pub fn formatter(out: &mut Output, state: &State, value: &Value) -> Result<(), Error> {
     if value.is_undefined() || value.kind() == ValueKind::String {
         return minijinja::escape_formatter(out, state, value);
     }
@@ -234,7 +234,7 @@ pub(crate) fn formatter(out: &mut Output, state: &State, value: &Value) -> Resul
 }
 
 /// Jinja2's `string` filter: `str(value)`. A string, safe or not, is returned as it is.
-pub(crate) fn string_filter(value: &Value) -> Result<Value, Error> {
+pub fn string_filter(value: &Value) -> Result<Value, Error> {
     if value.kind() == ValueKind::String {
         return Ok(value.clone());
     }
@@ -242,7 +242,7 @@ pub(crate) fn string_filter(value: &Value) -> Result<Value, Error> {
 }
 
 /// Jinja2's `join` filter: `str(d).join(map(str, value))`.
-pub(crate) fn join_filter(value: &Value, joiner: Option<String>) -> Result<Value, Error> {
+pub fn join_filter(value: &Value, joiner: Option<String>) -> Result<Value, Error> {
     let joiner = joiner.unwrap_or_default();
     let mut out = String::new();
     for (i, item) in value.try_iter()?.enumerate() {
@@ -258,13 +258,13 @@ pub(crate) fn join_filter(value: &Value, joiner: Option<String>) -> Result<Value
 /// `soft_str`), so a list or a float is cased as Python writes it: a tool parameter typed
 /// `["string", "null"]` through Gemma 4's `| upper` is `['STRING', 'NULL']`. minijinja's own
 /// filters take a non-string through its `Display`; these hand them [`string_filter`]'s text.
-pub(crate) fn upper_filter(state: &State, value: &Value) -> Result<Value, Error> {
+pub fn upper_filter(state: &State, value: &Value) -> Result<Value, Error> {
     let text = string_filter(value)?;
     Ok(minijinja::filters::upper(StringInput::new(state, &text)?))
 }
 
 /// See [`upper_filter`].
-pub(crate) fn lower_filter(state: &State, value: &Value) -> Result<Value, Error> {
+pub fn lower_filter(state: &State, value: &Value) -> Result<Value, Error> {
     let text = string_filter(value)?;
     Ok(minijinja::filters::lower(StringInput::new(state, &text)?))
 }
@@ -273,7 +273,7 @@ pub(crate) fn lower_filter(state: &State, value: &Value) -> Result<Value, Error>
 /// rest lower-cased in the context of the whole string, so a final `Σ` becomes `ς` (`'aΣ.'` is
 /// `Aς.`). Python title-cases the first character where Rust can only upper-case it
 /// (`'ß'`: Python `Ss`, here `SS`); the standard library has no titlecase mapping.
-pub(crate) fn capitalize_filter(value: &Value) -> Result<Value, Error> {
+pub fn capitalize_filter(value: &Value) -> Result<Value, Error> {
     let text = py_str(value)?;
     let mut chars = text.chars();
     let Some(first) = chars.next() else {
@@ -287,7 +287,7 @@ pub(crate) fn capitalize_filter(value: &Value) -> Result<Value, Error> {
 
 /// Jinja2's `trim`: `str(value).strip(chars)`, which without `chars` strips what
 /// [`is_py_space`] calls whitespace.
-pub(crate) fn trim_filter(value: &Value, chars: Option<String>) -> Result<Value, Error> {
+pub fn trim_filter(value: &Value, chars: Option<String>) -> Result<Value, Error> {
     let text = py_str(value)?;
     let trimmed = match chars {
         Some(chars) => text.trim_matches(|c| chars.contains(c)),
@@ -304,7 +304,7 @@ fn is_py_space(c: char) -> bool {
 }
 
 /// See [`upper_filter`]; Jinja2 also takes `str()` of what to replace and its replacement.
-pub(crate) fn replace_filter(
+pub fn replace_filter(
     state: &State,
     value: &Value,
     from: &Value,
@@ -328,7 +328,7 @@ pub(crate) fn replace_filter(
 /// rest. minijinja's own `title` also starts a word after any ASCII punctuation (`It'S`).
 ///
 /// The rest of a piece is lower-cased as one string, as Python does, so a final `Σ` becomes `ς`.
-pub(crate) fn title_filter(value: &Value) -> Result<Value, Error> {
+pub fn title_filter(value: &Value) -> Result<Value, Error> {
     let text = py_str(value)?;
     let is_separator = |c: char| matches!(c, '-' | '(' | '{' | '[' | '<') || is_py_space(c);
     let mut out = String::with_capacity(text.len());

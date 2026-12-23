@@ -57,7 +57,7 @@ static ENV_CACHE: LazyLock<Mutex<HashMap<String, SharedEnv>>> =
 /// [`TemplateError::Render`] — so `serve` answers with the template error message and `infr run`
 /// stops with its no-usable-template error, exactly as for any other malformed template (there is
 /// no fallback prompt format). Nothing hangs and no slot leaks.
-pub(crate) const CHAT_TEMPLATE_FUEL: u64 = 100_000_000;
+pub const CHAT_TEMPLATE_FUEL: u64 = 100_000_000;
 
 /// Largest pad width or count a template may hand a native helper whose argument is parsed
 /// exactly (`tojson(indent=)`, the `indent` filter, `|batch` and `|slice`), and the longest format
@@ -71,7 +71,7 @@ pub(crate) const CHAT_TEMPLATE_FUEL: u64 = 100_000_000;
 /// (`tojson(indent=4)`, `"{:>2}"`); this leaves orders of magnitude of headroom above that.
 /// `|batch(n)` and `|slice(n)` size a vector by their count up front, and `slice` loops it
 /// natively, so the same bound covers them.
-pub(crate) const TEMPLATE_WIDTH_MAX: usize = 1024;
+pub const TEMPLATE_WIDTH_MAX: usize = 1024;
 
 /// Largest SUM of the numbers a `str.format` / `|format` format string may contain anywhere in its
 /// text (see [`digit_run_total`]).
@@ -91,7 +91,7 @@ pub(crate) const TEMPLATE_WIDTH_MAX: usize = 1024;
 /// not ours to re-implement. Held to the exact-helper limit it refused ordinary text — a year, a
 /// token count — and a refused template makes the model unusable. It sits around a megabyte: that
 /// much padding is harmless, and no legitimate format string's numbers add up to more.
-pub(crate) const FORMAT_NUMBER_MAX: usize = 1 << 20;
+pub const FORMAT_NUMBER_MAX: usize = 1 << 20;
 
 /// Build a minijinja `Environment` with the full infr jinja surface (pycompat, `raise_exception`,
 /// `strftime_now`, `tojson` as llama.cpp writes it, transformers' `generation` tag), a
@@ -256,7 +256,7 @@ fn is_sequence(value: &minijinja::Value) -> bool {
 }
 
 /// Refuse a template-chosen width above [`TEMPLATE_WIDTH_MAX`] before any helper allocates it.
-pub(crate) fn check_width(what: &str, width: usize) -> Result<(), minijinja::Error> {
+pub fn check_width(what: &str, width: usize) -> Result<(), minijinja::Error> {
     check_bound(what, width, TEMPLATE_WIDTH_MAX)
 }
 
@@ -350,10 +350,10 @@ pub enum TemplateError {
 impl std::fmt::Display for TemplateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            TemplateError::NoTemplate => {
+            Self::NoTemplate => {
                 write!(f, "model GGUF has no `tokenizer.chat_template`")
             }
-            TemplateError::Render(e) => write!(f, "chat template failed to render: {e:#}"),
+            Self::Render(e) => write!(f, "chat template failed to render: {e:#}"),
         }
     }
 }
@@ -369,7 +369,7 @@ impl TemplateError {
     /// The marker is looked for along the whole `source()` chain: minijinja wraps the error of an
     /// `include`, a `super()` block or a recursion, so the raise is not always the outermost one.
     pub fn raised(&self) -> Option<&str> {
-        let TemplateError::Render(e) = self else {
+        let Self::Render(e) = self else {
             return None;
         };
         let mut err: &(dyn std::error::Error + 'static) = e;

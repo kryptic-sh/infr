@@ -56,7 +56,7 @@ pub(super) fn remove_spans_traced<O: Trace>(
 /// over this: [`Origins`] records it, for a caller that must tell which of the model's tokens
 /// survived into the content left around parsed calls; `()` records nothing, so a caller that
 /// does not need it pays nothing.
-pub(crate) trait Trace: Default {
+pub trait Trace: Default {
     /// The trace of an input: every byte is its own origin.
     fn identity(len: usize) -> Self;
     /// Append the trace of `src`'s bytes in `range`.
@@ -74,7 +74,7 @@ impl Trace for () {
 }
 
 /// Each output byte's input byte, `None` for one the parser wrote itself.
-pub(crate) type Origins = Vec<Option<usize>>;
+pub type Origins = Vec<Option<usize>>;
 
 impl Trace for Origins {
     fn identity(len: usize) -> Self {
@@ -84,7 +84,7 @@ impl Trace for Origins {
         self.extend_from_slice(&src[range]);
     }
     fn truncate(&mut self, len: usize) {
-        Vec::truncate(self, len);
+        Self::truncate(self, len);
     }
     fn synthetic(&mut self, len: usize) {
         self.extend(std::iter::repeat_n(None, len));
@@ -93,7 +93,7 @@ impl Trace for Origins {
 
 /// Text a parser produced, with its [`Trace`].
 #[derive(Default)]
-pub(crate) struct Traced<O> {
+pub struct Traced<O> {
     pub(crate) text: String,
     pub(crate) origin: O,
 }

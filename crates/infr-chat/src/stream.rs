@@ -4,7 +4,7 @@
 //! exposed the same way on every surface; a new reasoning format (e.g. channel markers) lands
 //! here once and everywhere at once.
 
-pub(crate) mod think_gate;
+pub mod think_gate;
 
 use think_gate::{leading_think, LeadingThink, ThinkGate, LEADING_WS};
 
@@ -655,15 +655,16 @@ fn cut_edges(text: &str, clean: &str) -> (bool, bool) {
         .char_indices()
         .zip(clean.chars())
         .find(|((_, a), b)| a != b)
-        .map_or(clean.len().min(text.len()), |((i, _), _)| i);
+        .map_or_else(|| clean.len().min(text.len()), |((i, _), _)| i);
     let tail = text
         .char_indices()
         .rev()
         .zip(clean.chars().rev())
         .find(|((_, a), b)| a != b)
-        .map_or(text.len() - clean.len().min(text.len()), |((i, a), _)| {
-            i + a.len_utf8()
-        });
+        .map_or_else(
+            || text.len() - clean.len().min(text.len()),
+            |((i, a), _)| i + a.len_utf8(),
+        );
     (
         text[..head].trim().is_empty(),
         text[tail..].trim().is_empty(),

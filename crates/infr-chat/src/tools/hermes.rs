@@ -7,8 +7,8 @@ use super::xml::parse_xml_function_body;
 use super::{ensure_object, ToolCall};
 use crate::tool_schemas::ToolSchemas;
 
-pub(crate) const HERMES_OPEN: &str = "<tool_call>";
-pub(crate) const HERMES_CLOSE: &str = "</tool_call>";
+pub const HERMES_OPEN: &str = "<tool_call>";
+pub const HERMES_CLOSE: &str = "</tool_call>";
 
 /// Parse the Hermes / Qwen tool-call format — `<tool_call>{"name":..,"arguments":{..}}</tool_call>`
 /// (the format Qwen3 and most OSS function-calling models emit, and what the GGUF chat templates

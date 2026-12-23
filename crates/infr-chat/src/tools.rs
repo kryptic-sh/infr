@@ -10,10 +10,10 @@ use serde_json::Value;
 use crate::tool_schemas::ToolSchemas;
 
 pub use hermes::parse_hermes_tool_calls;
-pub(crate) use hermes::{HERMES_CLOSE, HERMES_OPEN};
+pub use hermes::{HERMES_CLOSE, HERMES_OPEN};
 pub use pipe::parse_tool_calls;
-pub(crate) use pipe::{pipe_block_end, PipeEnd, TC_CLOSE, TC_OPEN};
-pub(crate) use trace::{Origins, Traced};
+pub use pipe::{pipe_block_end, PipeEnd, TC_CLOSE, TC_OPEN};
+pub use trace::{Origins, Traced};
 
 use hermes::parse_hermes_tool_calls_traced;
 use pipe::parse_tool_calls_traced;
@@ -66,7 +66,7 @@ pub fn parse_any_tool_calls(text: &str, tools: &ToolSchemas) -> (String, Vec<Too
 }
 
 /// [`parse_any_tool_calls`], with the clean text's [`Trace`] back to `text`.
-pub(crate) fn parse_any_tool_calls_traced<O: Trace>(
+pub fn parse_any_tool_calls_traced<O: Trace>(
     text: &str,
     tools: &ToolSchemas,
 ) -> (Traced<O>, Vec<ToolCall>) {
@@ -100,7 +100,7 @@ pub(crate) fn parse_any_tool_calls_traced<O: Trace>(
 /// {..}}` (the template literally instructs 'respond with JSON for a function call' in exactly
 /// this format). Anything else — prose, JSON missing "name", arrays, or a `name` that is not one
 /// of the declared `tools` — is not a call.
-pub(crate) fn parse_bare_json_call(text: &str, tools: &ToolSchemas) -> Option<ToolCall> {
+pub fn parse_bare_json_call(text: &str, tools: &ToolSchemas) -> Option<ToolCall> {
     let t = text.trim();
     if !t.starts_with('{') || !t.ends_with('}') {
         return None;

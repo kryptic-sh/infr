@@ -19,6 +19,7 @@
 //! `+%}`), lines and columns are all left as they were.
 
 use std::borrow::Cow;
+use std::fmt::Write;
 
 /// A block the rewrite tracks: a `{% generation %}` turns into a `{% with %}`, so the two must
 /// close in the order they opened for the rewritten template to fail where Python's does.
@@ -35,7 +36,7 @@ enum Open {
 /// and its end, an `endgeneration` that closes nothing or closes a `with`, an `endwith` that
 /// closes a `generation`, and a `generation` left open. Every other error is left to minijinja,
 /// which sees the same template text in the same places.
-pub(crate) fn rewrite_generation_tags(template: &str) -> Result<Cow<'_, str>, minijinja::Error> {
+pub fn rewrite_generation_tags(template: &str) -> Result<Cow<'_, str>, minijinja::Error> {
     let bytes = template.as_bytes();
     let mut out: Option<String> = None;
     // How far `template` has been copied into `out`.
@@ -122,7 +123,7 @@ pub(crate) fn rewrite_generation_tags(template: &str) -> Result<Cow<'_, str>, mi
                 let out = out.get_or_insert_with(|| String::with_capacity(template.len()));
                 out.push_str(&template[copied..name_at]);
                 let width = name.len();
-                out.push_str(&format!("{replacement:<width$}"));
+                write!(out, "{replacement:<width$}").expect("String write");
                 copied = name_at + name_len;
             }
             _ => pos = start + 1,

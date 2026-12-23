@@ -20,7 +20,7 @@ use serde_json::Value as Json;
 use crate::pystr::py_str;
 
 /// `json` as a template value, every list and dict in it a [`PyContainer`].
-pub(crate) fn from_json(json: &Json) -> Value {
+pub fn from_json(json: &Json) -> Value {
     match json {
         Json::Null => Value::from(()),
         Json::Bool(b) => Value::from(*b),
@@ -51,7 +51,7 @@ fn wrap(native: Value) -> Value {
 
 /// A list or dict from the request: minijinja's own value, rendered as Python's `repr`.
 #[derive(Debug)]
-pub(crate) struct PyContainer {
+pub struct PyContainer {
     inner: DynObject,
 }
 

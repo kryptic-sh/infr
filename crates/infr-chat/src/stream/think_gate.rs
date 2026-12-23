@@ -10,18 +10,18 @@ use crate::tools::{PipeEnd, HERMES_CLOSE, HERMES_OPEN, TC_CLOSE, TC_OPEN};
 pub(super) const THINK_OPEN: &str = "<think>";
 
 /// What a reply may begin with before its first real character.
-pub(crate) const LEADING_WS: [char; 4] = [' ', '\n', '\t', '\r'];
+pub const LEADING_WS: [char; 4] = [' ', '\n', '\t', '\r'];
 
 /// Whether `text` opens with `<think>` (after whitespace), as the one `<think>` a reply with
 /// thinking off may have: where it sits, or that it cannot (yet) be a `<think>`.
-pub(crate) enum LeadingThink {
+pub enum LeadingThink {
     /// Only whitespace, or a prefix of `<think>`, has arrived: undecided.
     Pending,
     At(usize),
     No,
 }
 
-pub(crate) fn leading_think(text: &str) -> LeadingThink {
+pub fn leading_think(text: &str) -> LeadingThink {
     let rest = text.trim_start_matches(LEADING_WS);
     if rest.starts_with(THINK_OPEN) {
         LeadingThink::At(text.len() - rest.len())

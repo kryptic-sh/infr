@@ -1,0 +1,553 @@
+//! The `Recorder`'s split-KV decode attention for record-once replay: the dynamic-position forms
+//! and the decisions that go with them.
+
+use super::*;
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl<'a> Recorder<'a> {
+    /// Split-K decode attention, kv_len from `params`. `chunk`/`n_chunks` stay push constants (they
+    /// define the dispatch structure; the caller re-records when they change).
+    #[allow(clippy::too_many_arguments)]
+    pub fn attn_kv_split_dyn(
+        &self,
+        q: &dyn Buffer,
+        kc: &dyn Buffer,
+        vc: &dyn Buffer,
+        o: &dyn Buffer,
+        pm: &dyn Buffer,
+        pl: &dyn Buffer,
+        pacc: &dyn Buffer,
+        params: &dyn Buffer,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        chunk: usize,
+        n_chunks: usize,
+        scale: f32,
+        window: usize,
+    ) {
+        self.attn_kv_split_dyn_inner(
+            q, kc, vc, o, pm, pl, pacc, params, nh, nkv, hd, chunk, n_chunks, scale, window, None,
+        )
+    }
+
+    /// `-DKV_BDA` twin of [`Self::attn_kv_split_dyn`] (#74 slice 2): the plain record-once
+    /// split-K partial pass reading K/V by 64-bit device address. Bit-identical to the bound build;
+    /// `kc`/`vc` stay bound at slots 1/2 as inert descriptors for the store→read hazard edge.
+    #[allow(clippy::too_many_arguments)]
+    pub fn attn_kv_split_dyn_at(
+        &self,
+        q: &dyn Buffer,
+        kc: &dyn Buffer,
+        vc: &dyn Buffer,
+        k_addr: u64,
+        v_addr: u64,
+        o: &dyn Buffer,
+        pm: &dyn Buffer,
+        pl: &dyn Buffer,
+        pacc: &dyn Buffer,
+        params: &dyn Buffer,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        chunk: usize,
+        n_chunks: usize,
+        scale: f32,
+        window: usize,
+    ) {
+        self.attn_kv_split_dyn_inner(
+            q,
+            kc,
+            vc,
+            o,
+            pm,
+            pl,
+            pacc,
+            params,
+            nh,
+            nkv,
+            hd,
+            chunk,
+            n_chunks,
+            scale,
+            window,
+            Some((k_addr, v_addr)),
+        )
+    }
+
+    /// Record the split-K replay prologue ONCE per execute: derives the live chunk count from the
+    /// params SSBO's kv_len and writes `args = [wg_per_chunk·live, 1, 1, live]` — the indirect
+    /// dispatch args and combine loop bound that every subsequent
+    /// [`Self::attn_kv_split_dynac`] in the same execute shares (kv_len is the same for every
+    /// layer of a token). `wg_per_chunk` is the pass-1 workgroups per chunk: the query heads
+    /// divided by [`Self::attn_split_replay_gqa_heads`] for those passes.
+    pub fn attn_live_prologue(
+        &self,
+        params: &dyn Buffer,
+        args: &dyn Buffer,
+        wg_per_chunk: usize,
+        chunk: usize,
+        window: usize,
+    ) {
+        let kl = self
+            .be
+            .kernel("attn_live", crate::kernels::attn_live_spv(), 2, 12);
+        let mut p0 = [0u8; 12];
+        p0[0..4].copy_from_slice(&(wg_per_chunk as u32).to_ne_bytes());
+        p0[4..8].copy_from_slice(&(chunk as u32).to_ne_bytes());
+        p0[8..12].copy_from_slice(&(window as u32).to_ne_bytes());
+        self.neutral();
+        self.dispatch(kl, &[Self::vkb(params), Self::vkb(args)], 1, &p0, 1);
+    }
+
+    /// SELF-CHUNKING variant for record-once REPLAY over a growing kv_len. A one-thread prologue
+    /// (`attn_live`) derives the adaptive chunk (~32 chunks/head, 64..512, floored by the baked
+    /// minimum `chunk`) from the LIVE kv_len and writes the partial pass's INDIRECT dispatch args
+    /// (`args`, ≥16 bytes: \[gx,gy,gz,live\]) — so one recorded plan launches exactly one
+    /// workgroup per live chunk and per pass-1 head group at every depth (no dead workgroups
+    /// shallow, no re-record deep). The combine
+    /// loops the prologue's live count. `n_chunks` is only the pm/pl/pacc scratch STRIDE/capacity
+    /// (cap.div_ceil(chunk), ≤1024).
+    #[allow(clippy::too_many_arguments)]
+    pub fn attn_kv_split_dynac(
+        &self,
+        q: &dyn Buffer,
+        kc: &dyn Buffer,
+        vc: &dyn Buffer,
+        o: &dyn Buffer,
+        pm: &dyn Buffer,
+        pl: &dyn Buffer,
+        pacc: &dyn Buffer,
+        params: &dyn Buffer,
+        args: &dyn Buffer,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        chunk: usize,
+        n_chunks: usize,
+        scale: f32,
+        window: usize,
+        q8: bool,
+        cap: usize,
+    ) {
+        self.attn_kv_split_dynac_impl(
+            q, kc, vc, o, pm, pl, pacc, params, args, kv_len, nh, nkv, hd, chunk, n_chunks, scale,
+            window, q8, cap, None,
+        );
+    }
+
+    /// `-DKV_BDA` twin of [`Self::attn_kv_split_dynac`] (#74 slice 2) — the HOTTEST decode read
+    /// path (record-once replay). Pass 1 reads K/V by 64-bit device address (`k_addr`/`v_addr`);
+    /// `kc`/`vc` stay bound at slots 1/2 as inert descriptors purely for the store→read hazard edge.
+    /// Bit-identical to the bound build. The caches persist across replay, so their addresses are
+    /// stable in the baked push.
+    #[allow(clippy::too_many_arguments)]
+    pub fn attn_kv_split_dynac_at(
+        &self,
+        q: &dyn Buffer,
+        kc: &dyn Buffer,
+        vc: &dyn Buffer,
+        k_addr: u64,
+        v_addr: u64,
+        o: &dyn Buffer,
+        pm: &dyn Buffer,
+        pl: &dyn Buffer,
+        pacc: &dyn Buffer,
+        params: &dyn Buffer,
+        args: &dyn Buffer,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        chunk: usize,
+        n_chunks: usize,
+        scale: f32,
+        window: usize,
+        q8: bool,
+        cap: usize,
+    ) {
+        self.attn_kv_split_dynac_impl(
+            q,
+            kc,
+            vc,
+            o,
+            pm,
+            pl,
+            pacc,
+            params,
+            args,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            chunk,
+            n_chunks,
+            scale,
+            window,
+            q8,
+            cap,
+            Some((k_addr, v_addr)),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn attn_kv_split_dynac_impl(
+        &self,
+        q: &dyn Buffer,
+        kc: &dyn Buffer,
+        vc: &dyn Buffer,
+        o: &dyn Buffer,
+        pm: &dyn Buffer,
+        pl: &dyn Buffer,
+        pacc: &dyn Buffer,
+        params: &dyn Buffer,
+        args: &dyn Buffer,
+        // The layer's live depth, for a ladder-valued `attn_split.decode_gqa_heads`; 0 when the
+        // caller does not know it (auto then keeps one head).
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        chunk: usize,
+        n_chunks: usize,
+        scale: f32,
+        window: usize,
+        // Q8_0 KV cache (K==V==q8): coalesced planar Q8 read variant. `false` = f16 cache.
+        q8: bool,
+        // Planar Q8 scales region base = total cache elements (`cap`). Unused when `q8` is false.
+        cap: usize,
+        // #74 slice 2: Some((k_addr, v_addr)) selects the `-DKV_BDA` twins; None keeps bound SSBOs.
+        kv_addr: Option<(u64, u64)>,
+    ) {
+        assert_split_limits("attn_kv_split_dynac", hd, chunk, n_chunks);
+        let bda = kv_addr.is_some();
+        // pass 1: self-chunking partials, workgroup count from `args` (the caller records ONE
+        // `attn_live_prologue` per (nh, chunk, window, gqa) key — kv_len is identical for every
+        // layer of a token, so the args buffer is shared across same-key attention ops instead of
+        // re-derived per layer). Each f16 variant has a `_bda` device-address twin.
+        let (p1name, p1spv) = match (q8, crate::kernels::attn_hd_spec_disabled(self.vk()), bda) {
+            (true, _, false) => (
+                "attn_partial_dynac_q8",
+                crate::kernels::attn_partial_dynac_q8_spv(),
+            ),
+            (true, _, true) => (
+                "attn_partial_dynac_q8_bda",
+                crate::kernels::attn_partial_dynac_q8_bda_spv(),
+            ),
+            (false, true, false) => (
+                "attn_partial_dynac_nohd",
+                crate::kernels::attn_partial_dynac_nohd_spv(),
+            ),
+            (false, true, true) => (
+                "attn_partial_dynac_nohd_bda",
+                crate::kernels::attn_partial_dynac_nohd_bda_spv(),
+            ),
+            (false, false, false) => (
+                "attn_partial_dynac",
+                crate::kernels::attn_partial_dynac_spv(),
+            ),
+            (false, false, true) => (
+                "attn_partial_dynac_bda",
+                crate::kernels::attn_partial_dynac_bda_spv(),
+            ),
+        };
+        // B7 slice 3a — DECODE-ONLY pass 1 on the REPLAY path (`attn_decode.comp -DUSE_PARAMS
+        // -DSELF_CHUNK`). This is the one that matters end-to-end: real decode replays a recorded
+        // tape, so a specialization wired only into the static path (`attention_split.rs`) measures
+        // as zero gain.
+        // Its SELF_CHUNK arm re-derives the identical adaptive chunk (`max(pc.chunk,
+        // min(max(span/32,64),512))`) from the live kv_len, so the `attn_live` prologue's indirect
+        // grid — one workgroup per (query head, chunk), or per (GQA_G heads, chunk) for the
+        // `-DGQA_G` builds, whose prologue gets nh/GQA_G — matches the kernel's decomposition.
+        // `chunk <= 512` keeps the derived chunk inside the kernel's `sc[512]` slab (the policy's
+        // own `min(.., 512)` only binds above the baked floor).
+        //
+        // Slice 3b widens this to `window > 0` (the `-DSWA -DRING` builds: the window mask floor
+        // AND the ring row modulo an SWA layer's `window + ubatch`-row cache needs — this path
+        // cannot check the row bound the static gate does, because the replayed kv_len is not known
+        // at record time, so covering the ring is a precondition for covering SWA at all) and to
+        // hd 256/512 (the `-DDHD4=64/128` builds). Anything else still falls back.
+        let fast = self.attn_decode_replay_kernel(kv_len, nh, nkv, hd, chunk, window, q8, bda);
+        let (p1name, p1spv) = fast.map_or((p1name, p1spv), |(name, spv, _)| (name, spv));
+        // attn_partial.comp's `layout(push_constant) uniform PC {...}` block is declared
+        // UNCONDITIONALLY (11 x 4-byte members = 44 bytes) — `pos`/`rows` (offsets 36..44) are
+        // dead code under `-DUSE_PARAMS` (never read in the compiled SPIR-V for this variant, see
+        // the shader's `#ifdef USE_PARAMS` guard), so a range of 36 looked sufficient. It isn't:
+        // vkCreateComputePipelines validates the pipeline layout's range against the shader's
+        // declared Block SIZE, not per-member static use (VUID-VkComputePipelineCreateInfo-layout-
+        // 10069 — confirmed firing on the 7900 XTX under validation layers: "push constant buffer
+        // Block with range [0, 44] which is outside the VkPushConstantRange of [0, 36]"). The
+        // range must cover the full declared block; the trailing 8 bytes stay zero and unread.
+        // BDA push grows to 60 (k_lo/k_hi/v_lo/v_hi at 44..60); bound stays 44. n_buf stays 7.
+        let plen: usize = if bda { 60 } else { 44 };
+        let k1 = self.be.kernel_sg(
+            p1name,
+            p1spv,
+            7,
+            plen as u32,
+            crate::kernels::ATTN_DECODE_DSW,
+        );
+        let mut p1 = [0u8; 60];
+        p1[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());
+        p1[8..12].copy_from_slice(&(nkv as u32).to_ne_bytes());
+        p1[12..16].copy_from_slice(&(hd as u32).to_ne_bytes());
+        p1[16..20].copy_from_slice(&(chunk as u32).to_ne_bytes());
+        p1[20..24].copy_from_slice(&(n_chunks as u32).to_ne_bytes());
+        p1[24..28].copy_from_slice(&(window as u32).to_ne_bytes());
+        p1[28..32].copy_from_slice(&scale.to_ne_bytes());
+        p1[32..36].copy_from_slice(&(cap as u32).to_ne_bytes());
+        if let Some((k_addr, v_addr)) = kv_addr {
+            p1[44..48].copy_from_slice(&(k_addr as u32).to_ne_bytes());
+            p1[48..52].copy_from_slice(&((k_addr >> 32) as u32).to_ne_bytes());
+            p1[52..56].copy_from_slice(&(v_addr as u32).to_ne_bytes());
+            p1[56..60].copy_from_slice(&((v_addr >> 32) as u32).to_ne_bytes());
+        }
+        self.math(om::ATTN_F32);
+        self.dispatch_indirect(
+            k1,
+            &[
+                Self::vkb(q),
+                Self::vkb(kc),
+                Self::vkb(vc),
+                Self::vkb(params),
+                Self::vkb(pm),
+                Self::vkb(pl),
+                Self::vkb(pacc),
+            ],
+            3,
+            &p1[..plen],
+            Self::vk_handle(args),
+            0,
+        );
+
+        // pass 2: combine over the live chunks
+        let k2 = self.be.kernel(
+            "attn_combine_live",
+            crate::kernels::attn_combine_live_spv(),
+            5,
+            16,
+        );
+        let ntile = if hd.is_multiple_of(4) { 4u32 } else { 1u32 };
+        // attn_combine.comp splits hd as `hdt = hd/ntile`; a non-divisor ntile drops the top
+        // hd-ntile*hdt dims (left uninitialized). ntile is 4 only when hd%4==0, else 1, so hd%ntile==0
+        // always holds — this pins that invariant at the call site (never fires for shipped hd).
+        debug_assert!(
+            hd.is_multiple_of(ntile as usize),
+            "attn_combine: hd ({hd}) must be a multiple of ntile ({ntile}); hdt=hd/ntile would drop dims"
+        );
+        let mut p2 = [0u8; 16];
+        p2[0..4].copy_from_slice(&(nh as u32).to_ne_bytes());
+        p2[4..8].copy_from_slice(&(hd as u32).to_ne_bytes());
+        p2[8..12].copy_from_slice(&(n_chunks as u32).to_ne_bytes());
+        p2[12..16].copy_from_slice(&ntile.to_ne_bytes());
+        self.neutral();
+        self.dispatch(
+            k2,
+            &[
+                Self::vkb(pm),
+                Self::vkb(pl),
+                Self::vkb(pacc),
+                Self::vkb(args),
+                Self::vkb(o),
+            ],
+            1,
+            &p2,
+            nh as u32 * ntile,
+        );
+    }
+
+    /// The replay pass 1's decode-only `attn_decode` build and the query heads each of its
+    /// workgroups takes, or `None` when the shape keeps the general `attn_partial` builds. The one
+    /// place that decision is made, so the kernel [`Self::attn_kv_split_dynac_impl`] records
+    /// and the grid [`Self::attn_live_prologue`] writes for it cannot disagree. It records nothing
+    /// itself: [`Self::attn_decode_replay_kernel`] wraps it for the lowering call.
+    #[allow(clippy::too_many_arguments)]
+    fn attn_decode_replay_decision(
+        &self,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        chunk: usize,
+        window: usize,
+        q8: bool,
+        bda: bool,
+    ) -> Option<(&'static str, &'static [u32], usize)> {
+        if !self.be.tuning().attn_decode_enabled
+            || !bda
+            || q8
+            || chunk > crate::attn_chunk::ATTN_DECODE_MAX_CHUNK
+            // INFR_NO_ATTN_HD=1 A/Bs the hd 256/512 specialization; the family's hd256/hd512
+            // builds ARE it, so leave those dims on `attn_partial_dynac_nohd_bda` when it is set.
+            || (hd != 128 && crate::kernels::attn_hd_spec_disabled(self.vk()))
+        {
+            return None;
+        }
+        let schedule = &self.tuning().attn_decode_gqa_heads;
+        let size = crate::kernels::decode_kv_bytes(kv_len, nkv, hd, if q8 { 1 } else { 2 });
+        // A fixed value needs no figure; a ladder without one keeps one head. `execute` settles
+        // the figure before recording (plan 26's quiet point).
+        let llc = if schedule.is_fixed() {
+            0
+        } else {
+            self.be.llc().bytes.unwrap_or(0)
+        };
+        let gqa = crate::kernels::attn_decode_gqa_heads(schedule, nh, nkv, hd, window, size, llc);
+
+        let build = crate::kernels::attn_decode_kernel(hd, window > 0, true, gqa);
+        build.map(|(n, s)| (n, s, gqa))
+    }
+
+    /// [`Self::attn_decode_replay_decision`], recording the group decision this decode tape keeps
+    /// ([`Self::take_gqa_decisions`]). Only the lowering call records, so each grouped decode op
+    /// adds one entry: [`Self::attn_split_replay_gqa_heads`] asks for the decision without it.
+    #[allow(clippy::too_many_arguments)]
+    fn attn_decode_replay_kernel(
+        &self,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        chunk: usize,
+        window: usize,
+        q8: bool,
+        bda: bool,
+    ) -> Option<(&'static str, &'static [u32], usize)> {
+        let decision =
+            self.attn_decode_replay_decision(kv_len, nh, nkv, hd, chunk, window, q8, bda);
+        if let Some((_, _, gqa)) = decision {
+            self.gqa.borrow_mut().push(crate::kernels::DecodeGqa {
+                nh,
+                nkv,
+                hd,
+                window,
+                element: if q8 { 1 } else { 2 },
+                heads: gqa,
+            });
+        }
+        decision
+    }
+
+    /// The query heads one replay split-K pass-1 workgroup takes for this shape (1 unless the
+    /// `attn_split.decode_gqa_heads` builds serve it): the prologue recorded for those passes
+    /// ([`Self::attn_live_prologue`]) gets `nh` divided by it. `q8` is a Q8_0 KV cache, `bda`
+    /// whether the pass reads K/V by device address ([`Self::attn_kv_split_dynac_at`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn attn_split_replay_gqa_heads(
+        &self,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        chunk: usize,
+        window: usize,
+        q8: bool,
+        bda: bool,
+    ) -> usize {
+        self.attn_decode_replay_decision(kv_len, nh, nkv, hd, chunk, window, q8, bda)
+            .map_or(1, |(_, _, gqa)| gqa)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn attn_kv_split_dyn_inner(
+        &self,
+        q: &dyn Buffer,
+        kc: &dyn Buffer,
+        vc: &dyn Buffer,
+        o: &dyn Buffer,
+        pm: &dyn Buffer,
+        pl: &dyn Buffer,
+        pacc: &dyn Buffer,
+        params: &dyn Buffer,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        chunk: usize,
+        n_chunks: usize,
+        scale: f32,
+        window: usize,
+        // #74 slice 2: Some((k_addr, v_addr)) selects the `-DKV_BDA` twins; None keeps bound SSBOs.
+        kv_addr: Option<(u64, u64)>,
+    ) {
+        assert_split_limits("attn_kv_split_dyn", hd, chunk, n_chunks);
+        let bda = kv_addr.is_some();
+        let (p1name, p1spv) = match (crate::kernels::attn_hd_spec_disabled(self.vk()), bda) {
+            (true, false) => (
+                "attn_partial_dyn_nohd",
+                crate::kernels::attn_partial_dyn_nohd_spv(),
+            ),
+            (true, true) => (
+                "attn_partial_dyn_nohd_bda",
+                crate::kernels::attn_partial_dyn_nohd_bda_spv(),
+            ),
+            (false, false) => ("attn_partial_dyn", crate::kernels::attn_partial_dyn_spv()),
+            (false, true) => (
+                "attn_partial_dyn_bda",
+                crate::kernels::attn_partial_dyn_bda_spv(),
+            ),
+        };
+        // Same fix as `attn_kv_split_dynac` above: attn_partial.comp's PC block is always 44
+        // bytes (60 under -DKV_BDA); a shorter declared range fails
+        // VUID-VkComputePipelineCreateInfo-layout-10069 even though `cap`/`pos`/`rows` are dead
+        // code in this (`-DUSE_PARAMS`, no `-DSELF_CHUNK`) variant.
+        let plen: usize = if bda { 60 } else { 44 };
+        let k1 = self.be.kernel_sg(p1name, p1spv, 7, plen as u32, 32);
+        let mut p1 = [0u8; 60];
+        // [0..4] kv_len: unused (from params)
+        p1[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());
+        p1[8..12].copy_from_slice(&(nkv as u32).to_ne_bytes());
+        p1[12..16].copy_from_slice(&(hd as u32).to_ne_bytes());
+        p1[16..20].copy_from_slice(&(chunk as u32).to_ne_bytes());
+        p1[20..24].copy_from_slice(&(n_chunks as u32).to_ne_bytes());
+        p1[24..28].copy_from_slice(&(window as u32).to_ne_bytes());
+        p1[28..32].copy_from_slice(&scale.to_ne_bytes());
+        if let Some((k_addr, v_addr)) = kv_addr {
+            p1[44..48].copy_from_slice(&(k_addr as u32).to_ne_bytes());
+            p1[48..52].copy_from_slice(&((k_addr >> 32) as u32).to_ne_bytes());
+            p1[52..56].copy_from_slice(&(v_addr as u32).to_ne_bytes());
+            p1[56..60].copy_from_slice(&((v_addr >> 32) as u32).to_ne_bytes());
+        }
+        self.math(om::ATTN_F32);
+        self.dispatch(
+            k1,
+            &[
+                Self::vkb(q),
+                Self::vkb(kc),
+                Self::vkb(vc),
+                Self::vkb(params),
+                Self::vkb(pm),
+                Self::vkb(pl),
+                Self::vkb(pacc),
+            ],
+            3,
+            &p1[..plen],
+            (nh * n_chunks) as u32,
+        );
+        // pass 2: combine (structure-only, unchanged from the push-constant path)
+        let k2 = self
+            .be
+            .kernel("attn_combine", crate::kernels::attn_combine_spv(), 4, 16);
+        let ntile = if hd.is_multiple_of(4) { 4u32 } else { 1u32 };
+        // attn_combine.comp splits hd as `hdt = hd/ntile`; a non-divisor ntile drops the top
+        // hd-ntile*hdt dims (left uninitialized). ntile is 4 only when hd%4==0, else 1, so hd%ntile==0
+        // always holds — this pins that invariant at the call site (never fires for shipped hd).
+        debug_assert!(
+            hd.is_multiple_of(ntile as usize),
+            "attn_combine: hd ({hd}) must be a multiple of ntile ({ntile}); hdt=hd/ntile would drop dims"
+        );
+        let mut p2 = [0u8; 16];
+        p2[0..4].copy_from_slice(&(nh as u32).to_ne_bytes());
+        p2[4..8].copy_from_slice(&(hd as u32).to_ne_bytes());
+        p2[8..12].copy_from_slice(&(n_chunks as u32).to_ne_bytes());
+        p2[12..16].copy_from_slice(&ntile.to_ne_bytes());
+        self.neutral();
+        self.dispatch(
+            k2,
+            &[Self::vkb(pm), Self::vkb(pl), Self::vkb(pacc), Self::vkb(o)],
+            1,
+            &p2,
+            nh as u32 * ntile,
+        );
+    }
+}

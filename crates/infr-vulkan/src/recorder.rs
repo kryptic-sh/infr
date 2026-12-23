@@ -25,6 +25,8 @@ mod attention;
 mod attention_kv_store;
 mod attention_mla;
 mod attention_prefill;
+mod attention_probes;
+mod attention_replay;
 mod attention_split;
 mod bda_chunk;
 mod binding;

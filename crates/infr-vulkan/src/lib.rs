@@ -849,7 +849,7 @@ pub(crate) fn test_gpus() -> Option<Vec<DeviceInfo>> {
 }
 
 #[cfg(test)]
-#[path = "lib_tests.rs"]
+#[path = "lib_tests/mod.rs"]
 mod tests;
 
 // qwen35 (Qwen3.5) SSM kernels: the GPU conv1d+SiLU and gated-DeltaNet recurrence must match the CPU

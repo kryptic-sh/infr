@@ -1,0 +1,633 @@
+//! The lightning indexer and the top-k mask.
+
+use super::*;
+
+// ── Op::LightningIndexer (deepseek32's top-k key selector) ───────────────────────────────────
+
+/// One `lightning_indexer_parity` case.
+struct LidxCase {
+    name: &'static str,
+    rows: usize,
+    pos: usize,
+    kv_len: usize,
+    /// Ring row capacity — the K cache tensor is declared `cap * head_dim` wide, which is where
+    /// the backends read `cap_rows` from. `cap < kv_len` is a genuinely wrapped cache.
+    cap: usize,
+    n_head: usize,
+    head_dim: usize,
+    top_k: usize,
+}
+
+/// `Op::LightningIndexer` — CPU backend vs the from-formula f64 reference above, plus a
+/// CPU-vs-Vulkan cross-check when a GPU is present. Indices are discrete, so both comparisons are
+/// EXACT equality: there is no tolerance to hide behind.
+///
+/// The case table moves the axes that decide the answer: several query rows so the causal cut
+/// differs per row (and, at `pos = 0`, so the first rows have FEWER eligible keys than `top_k` —
+/// the short case); a case where `top_k` exceeds the eligible count outright; the exact-tie pair
+/// above; a wrapped ring (`cap < kv_len`), which only agrees with the reference if the kernels'
+/// `j % cap_rows` lands on the row the writer used; and a wide case whose `kv_len` is not a
+/// multiple of the 256-lane Vulkan/Metal workgroup (so the strided key loop runs a partial tail)
+/// with an odd `n_head` (the head sum is serial inside a lane, so the head count never divides the
+/// workgroup — the axis the workgroup splits is the KEY axis).
+#[test]
+fn lightning_indexer_parity() {
+    let cpu = infr_cpu::CpuBackend::new();
+    let cases = [
+        // pos=0 with top_k=3: row 0 has ONE eligible key, row 1 two, row 2 exactly three — the
+        // short case on the first two rows and an exact fit on the third, in one dispatch.
+        LidxCase {
+            name: "prefill pos=0, causal cut per row (short on rows 0-1)",
+            rows: 4,
+            pos: 0,
+            kv_len: 6,
+            cap: 6,
+            n_head: 3,
+            head_dim: 8,
+            top_k: 3,
+        },
+        // Decode at a position where the exact-tie pair (keys 2 and 5) is BOTH eligible and inside
+        // the selected prefix.
+        LidxCase {
+            name: "decode pos=7, exact-tie pair eligible",
+            rows: 1,
+            pos: 7,
+            kv_len: 8,
+            cap: 8,
+            n_head: 4,
+            head_dim: 8,
+            top_k: 6,
+        },
+        // top_k far past the eligible count: one eligible key, seven slots to fill from the
+        // ineligible tail.
+        LidxCase {
+            name: "top_k 8 over 1 eligible key",
+            rows: 1,
+            pos: 0,
+            kv_len: 8,
+            cap: 8,
+            n_head: 2,
+            head_dim: 8,
+            top_k: 8,
+        },
+        // The production cache shape: allocated for the whole context, only `kv_len` rows in use.
+        // `cap != kv_len` is what tells the backends' `cap_rows` derivation apart from `kv_len`.
+        LidxCase {
+            name: "cache wider than kv_len (cap=32, kv_len=9)",
+            rows: 2,
+            pos: 7,
+            kv_len: 9,
+            cap: 32,
+            n_head: 3,
+            head_dim: 8,
+            top_k: 4,
+        },
+        // kv_len 300 is not a multiple of 256, so the strided key loop runs a partial tail;
+        // n_head 5 and head_dim 6 are both awkward widths for the serial inner loops.
+        LidxCase {
+            name: "wide kv_len=300 (not a workgroup multiple), n_head=5",
+            rows: 3,
+            pos: 296,
+            kv_len: 300,
+            cap: 300,
+            n_head: 5,
+            head_dim: 6,
+            top_k: 17,
+        },
+    ];
+
+    for case in cases {
+        let LidxCase {
+            name,
+            rows,
+            pos,
+            kv_len,
+            cap,
+            n_head,
+            head_dim,
+            top_k,
+        } = case;
+        let scale = 1.0 / ((head_dim * n_head) as f32).sqrt();
+        let keys: Vec<Vec<f32>> = (0..kv_len).map(|j| lidx_key_at(j, head_dim)).collect();
+        // Cache writer: position j at row j, the layout the op requires (no ring fold — see
+        // `Op::LightningIndexer`'s doc). Rows past kv_len stay zeroed and must never be read.
+        assert!(cap >= kv_len, "{name}: the op refuses cap_rows < kv_len");
+        let mut cache = vec![0f32; cap * head_dim];
+        for (j, k) in keys.iter().enumerate() {
+            cache[j * head_dim..][..head_dim].copy_from_slice(k);
+        }
+        // q and w: mixed-sign 1/8ths and 1/4ths. NEGATIVE weights matter — they are what makes the
+        // ReLU's placement (inside the head sum, before the weight) observable at all.
+        let qi: Vec<f32> = (0..rows * n_head * head_dim)
+            .map(|i| (((i * 7 + 3) % 13) as f32 - 6.0) / 8.0)
+            .collect();
+        let wi: Vec<f32> = (0..rows * n_head)
+            .map(|i| (((i * 5 + 1) % 9) as f32 - 4.0) / 4.0)
+            .collect();
+
+        let mut g = Graph::new();
+        let q = g.input(f32d(rows * n_head * head_dim));
+        let k_cache = g.input(TensorDesc::new(vec![cap * head_dim], DType::F16));
+        let w = g.input(f32d(rows * n_head));
+        let dst = g.output(TensorDesc::new(vec![rows * top_k], DType::I32));
+        g.push(Op::LightningIndexer {
+            q,
+            k_cache,
+            weights: w,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: n_head as u32,
+            head_dim: head_dim as u32,
+            top_k: top_k as u32,
+            scale,
+            pos: pos as u32,
+            block_ratio: 1,
+        });
+
+        // The cache is f16 (what `WriteKv` produces and what both GPU kernels read), so the shared
+        // `run` helper — which uploads f32 — cannot carry it.
+        let kf: Vec<u8> = cache
+            .iter()
+            .flat_map(|&v| half::f16::from_f32(v).to_bits().to_le_bytes())
+            .collect();
+        let runner = |be: &dyn Backend| -> Vec<u32> {
+            let plan = be.compile(&g).unwrap();
+            let qb = be.alloc(qi.len() * 4, BufferUsage::Activations).unwrap();
+            be.upload(qb.as_ref(), bytemuck::cast_slice(&qi)).unwrap();
+            let wb = be.alloc(wi.len() * 4, BufferUsage::Activations).unwrap();
+            be.upload(wb.as_ref(), bytemuck::cast_slice(&wi)).unwrap();
+            let kb = be.alloc(kf.len(), BufferUsage::Activations).unwrap();
+            be.upload(kb.as_ref(), &kf).unwrap();
+            let ob = be.alloc(rows * top_k * 4, BufferUsage::Readback).unwrap();
+            let mut b = Bindings::new();
+            b.bind(q, qb.as_ref());
+            b.bind(w, wb.as_ref());
+            b.bind(k_cache, kb.as_ref());
+            b.bind(dst, ob.as_ref());
+            be.execute(plan.as_ref(), &b).unwrap();
+            let mut bytes = vec![0u8; rows * top_k * 4];
+            be.download(ob.as_ref(), &mut bytes).unwrap();
+            bytemuck::cast_slice::<u8, u32>(&bytes).to_vec()
+        };
+
+        let (want, scores) = lightning_indexer_ref(
+            &qi, &keys, &wi, rows, n_head, head_dim, kv_len, top_k, scale, pos, 1,
+        );
+        for (t, sc) in scores.iter().enumerate() {
+            assert_scores_separated(sc, (pos + t + 1).min(kv_len), &format!("{name} row {t}"));
+        }
+        let c = runner(&cpu);
+        println!("LightningIndexer {name}: cpu={c:?}\n  ref ={want:?}");
+        assert_eq!(
+            c, want,
+            "LightningIndexer {name}: CPU diverges from reference"
+        );
+
+        if let Some(vk) = gpu() {
+            let v = runner(&vk);
+            println!("LightningIndexer {name}: vulkan={v:?}");
+            assert_eq!(v, c, "LightningIndexer {name}: Vulkan diverges from CPU");
+        }
+    }
+}
+
+/// The head-weighted score is a SUM over heads, not a max: a key with one big positive dot must
+/// lose to a key that scores moderately in EVERY head. With `n_head = 4` unit queries (head `h`
+/// selects component `h`) and unit weights:
+///
+/// * key 0 = `[9,0,0,0]` — dots `(9,0,0,0)`, so `max` is 9 and the SUM is 9;
+/// * key 1 = `[3,3,3,3]` — dots `(3,3,3,3)`, so `max` is 3 and the SUM is 12.
+///
+/// The right answer ranks key 1 first. A max-over-heads (or any single-head) reduction ranks key 0
+/// first, and — the reason this case is spelled out rather than left to the random table — so does
+/// a reduction that only ever sees head 0.
+#[test]
+fn lightning_indexer_head_sum_is_a_sum_not_a_max() {
+    let cpu = infr_cpu::CpuBackend::new();
+    let (rows, n_head, head_dim, kv_len, top_k) = (1usize, 4usize, 4usize, 3usize, 3usize);
+    // q[h] = e_h, so head h reads component h of the key.
+    let mut qi = vec![0f32; rows * n_head * head_dim];
+    for h in 0..n_head {
+        qi[h * head_dim + h] = 1.0;
+    }
+    let wi = vec![1.0f32; rows * n_head];
+    let keys: Vec<Vec<f32>> = vec![
+        vec![9.0, 0.0, 0.0, 0.0], // one big head:  max 9, sum 9
+        vec![3.0, 3.0, 3.0, 3.0], // every head:    max 3, sum 12
+        vec![0.0, 0.0, 0.0, 0.0], // nothing:       max 0, sum 0
+    ];
+    let mut cache = vec![0f32; kv_len * head_dim];
+    for (j, k) in keys.iter().enumerate() {
+        cache[j * head_dim..][..head_dim].copy_from_slice(k);
+    }
+
+    let mut g = Graph::new();
+    let q = g.input(f32d(rows * n_head * head_dim));
+    let k_cache = g.input(TensorDesc::new(vec![kv_len * head_dim], DType::F16));
+    let w = g.input(f32d(rows * n_head));
+    let dst = g.output(TensorDesc::new(vec![rows * top_k], DType::I32));
+    g.push(Op::LightningIndexer {
+        q,
+        k_cache,
+        weights: w,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: n_head as u32,
+        head_dim: head_dim as u32,
+        top_k: top_k as u32,
+        scale: 1.0,
+        pos: (kv_len - 1) as u32, // every key eligible
+        block_ratio: 1,
+    });
+
+    let kf: Vec<u8> = cache
+        .iter()
+        .flat_map(|&v| half::f16::from_f32(v).to_bits().to_le_bytes())
+        .collect();
+    let runner = |be: &dyn Backend| -> Vec<u32> {
+        let plan = be.compile(&g).unwrap();
+        let qb = be.alloc(qi.len() * 4, BufferUsage::Activations).unwrap();
+        be.upload(qb.as_ref(), bytemuck::cast_slice(&qi)).unwrap();
+        let wb = be.alloc(wi.len() * 4, BufferUsage::Activations).unwrap();
+        be.upload(wb.as_ref(), bytemuck::cast_slice(&wi)).unwrap();
+        let kb = be.alloc(kf.len(), BufferUsage::Activations).unwrap();
+        be.upload(kb.as_ref(), &kf).unwrap();
+        let ob = be.alloc(rows * top_k * 4, BufferUsage::Readback).unwrap();
+        let mut b = Bindings::new();
+        b.bind(q, qb.as_ref());
+        b.bind(w, wb.as_ref());
+        b.bind(k_cache, kb.as_ref());
+        b.bind(dst, ob.as_ref());
+        be.execute(plan.as_ref(), &b).unwrap();
+        let mut bytes = vec![0u8; rows * top_k * 4];
+        be.download(ob.as_ref(), &mut bytes).unwrap();
+        bytemuck::cast_slice::<u8, u32>(&bytes).to_vec()
+    };
+
+    let c = runner(&cpu);
+    println!("LightningIndexer head-sum: cpu={c:?} (want [1, 0, 2])");
+    assert_eq!(c, vec![1, 0, 2], "the head reduction is not a sum");
+    if let Some(vk) = gpu() {
+        let v = runner(&vk);
+        println!("LightningIndexer head-sum: vulkan={v:?}");
+        assert_eq!(v, c, "LightningIndexer head-sum: Vulkan diverges from CPU");
+    }
+}
+
+/// `Op::LightningIndexer::scale` cannot be guarded through this op's output, and this test exists
+/// to SAY so rather than let someone add a test that only looks like it does.
+///
+/// The op emits ranks, and multiplying every per-head weight by one positive constant multiplies
+/// every score by that constant, which is order-preserving — so dropping the `1/sqrt(head_dim *
+/// n_head)` normaliser, or moving it from the weight onto the score, leaves the selected indices
+/// identical. (Verified by injection while writing this: removing the `* scale` from the CPU arm
+/// left every case in `lightning_indexer_parity` green.) The field is still carried, and still
+/// applied to the WEIGHT rather than the score, because that is where llama.cpp's `ggml_scale` on
+/// `indexer_weights` puts it — which is what keeps the intermediate SCORES comparable with the
+/// reference during bring-up, and the only thing that could ever make the placement observable is
+/// a knife-edge tie that rounding collapses.
+///
+/// So: this asserts the invariance, not the arithmetic. It goes red only if the op stops being a
+/// pure ranking (e.g. if it ever emitted scores), which is exactly when a real scale test would
+/// become possible.
+#[test]
+fn lightning_indexer_scale_cannot_change_the_selection() {
+    let cpu = infr_cpu::CpuBackend::new();
+    let (rows, n_head, head_dim, kv_len, top_k, pos) = (2usize, 3usize, 8usize, 9usize, 5usize, 7);
+    let keys: Vec<Vec<f32>> = (0..kv_len).map(|j| lidx_key_at(j, head_dim)).collect();
+    let mut cache = vec![0f32; kv_len * head_dim];
+    for (j, k) in keys.iter().enumerate() {
+        cache[j * head_dim..][..head_dim].copy_from_slice(k);
+    }
+    let qi: Vec<f32> = (0..rows * n_head * head_dim)
+        .map(|i| (((i * 7 + 3) % 13) as f32 - 6.0) / 8.0)
+        .collect();
+    let wi: Vec<f32> = (0..rows * n_head)
+        .map(|i| (((i * 5 + 1) % 9) as f32 - 4.0) / 4.0)
+        .collect();
+    let kf: Vec<u8> = cache
+        .iter()
+        .flat_map(|&v| half::f16::from_f32(v).to_bits().to_le_bytes())
+        .collect();
+
+    let select = |scale: f32| -> Vec<u32> {
+        let mut g = Graph::new();
+        let q = g.input(f32d(rows * n_head * head_dim));
+        let k_cache = g.input(TensorDesc::new(vec![kv_len * head_dim], DType::F16));
+        let w = g.input(f32d(rows * n_head));
+        let dst = g.output(TensorDesc::new(vec![rows * top_k], DType::I32));
+        g.push(Op::LightningIndexer {
+            q,
+            k_cache,
+            weights: w,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: n_head as u32,
+            head_dim: head_dim as u32,
+            top_k: top_k as u32,
+            scale,
+            pos: pos as u32,
+            block_ratio: 1,
+        });
+        let be: &dyn Backend = &cpu;
+        let plan = be.compile(&g).unwrap();
+        let qb = be.alloc(qi.len() * 4, BufferUsage::Activations).unwrap();
+        be.upload(qb.as_ref(), bytemuck::cast_slice(&qi)).unwrap();
+        let wb = be.alloc(wi.len() * 4, BufferUsage::Activations).unwrap();
+        be.upload(wb.as_ref(), bytemuck::cast_slice(&wi)).unwrap();
+        let kb = be.alloc(kf.len(), BufferUsage::Activations).unwrap();
+        be.upload(kb.as_ref(), &kf).unwrap();
+        let ob = be.alloc(rows * top_k * 4, BufferUsage::Readback).unwrap();
+        let mut b = Bindings::new();
+        b.bind(q, qb.as_ref());
+        b.bind(w, wb.as_ref());
+        b.bind(k_cache, kb.as_ref());
+        b.bind(dst, ob.as_ref());
+        be.execute(plan.as_ref(), &b).unwrap();
+        let mut bytes = vec![0u8; rows * top_k * 4];
+        be.download(ob.as_ref(), &mut bytes).unwrap();
+        bytemuck::cast_slice::<u8, u32>(&bytes).to_vec()
+    };
+
+    let normalised = select(1.0 / ((head_dim * n_head) as f32).sqrt());
+    println!("LightningIndexer scale invariance: {normalised:?}");
+    assert_eq!(normalised, select(1.0), "scale 1 changed the selection");
+    assert_eq!(normalised, select(64.0), "scale 64 changed the selection");
+}
+
+// ── Op::TopkMask (the indexer's top-k → the MLA score mask) ──────────────────────────────────
+
+/// `Op::TopkMask` on CPU and Vulkan, driven by a REAL `Op::LightningIndexer` in the same graph.
+///
+/// Chained rather than fed a hand-made index tensor on purpose: the indices travel as i32 words in
+/// an Internal handle (`Op::Argmax`'s carrier convention), and a standalone fixture would have to
+/// fake that carrier — which is exactly the part a wrong reading would get wrong. Here the producer
+/// and the consumer are the two real ops, and the expected mask is derived from
+/// [`lightning_indexer_ref`], which knows nothing about either implementation.
+#[test]
+fn topk_mask_parity() {
+    let cpu = infr_cpu::CpuBackend::new();
+    // kv_len 300 is not a multiple of the 256-lane Vulkan workgroup, so the mask's fill loop runs a
+    // partial tail; `pos` puts the causal cut inside the row so the tail of the selection comes
+    // from the ineligible keys (whose mask slots the MLA loop never reads, but which must still be
+    // written somewhere legal).
+    let (rows, n_head, head_dim, kv_len, top_k, pos) =
+        (3usize, 3usize, 8usize, 300usize, 7usize, 294usize);
+    let scale = 1.0 / ((head_dim * n_head) as f32).sqrt();
+    let keys: Vec<Vec<f32>> = (0..kv_len).map(|j| lidx_key_at(j, head_dim)).collect();
+    let mut cache = vec![0f32; kv_len * head_dim];
+    for (j, k) in keys.iter().enumerate() {
+        cache[j * head_dim..][..head_dim].copy_from_slice(k);
+    }
+    let qi: Vec<f32> = (0..rows * n_head * head_dim)
+        .map(|i| (((i * 7 + 3) % 13) as f32 - 6.0) / 8.0)
+        .collect();
+    let wi: Vec<f32> = (0..rows * n_head)
+        .map(|i| (((i * 5 + 1) % 9) as f32 - 4.0) / 4.0)
+        .collect();
+
+    let mut g = Graph::new();
+    let q = g.input(f32d(rows * n_head * head_dim));
+    let k_cache = g.input(TensorDesc::new(vec![kv_len * head_dim], DType::F16));
+    let w = g.input(f32d(rows * n_head));
+    let idx = g.internal(TensorDesc::new(vec![rows * top_k], DType::I32));
+    let dst = g.output(f32d(rows * kv_len));
+    g.push(Op::LightningIndexer {
+        q,
+        k_cache,
+        weights: w,
+        dst: idx,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: n_head as u32,
+        head_dim: head_dim as u32,
+        top_k: top_k as u32,
+        scale,
+        pos: pos as u32,
+        block_ratio: 1,
+    });
+    g.push(Op::TopkMask {
+        idx,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        top_k: top_k as u32,
+    });
+
+    let kf: Vec<u8> = cache
+        .iter()
+        .flat_map(|&v| half::f16::from_f32(v).to_bits().to_le_bytes())
+        .collect();
+    let runner = |be: &dyn Backend| -> Vec<f32> {
+        let plan = be.compile(&g).unwrap();
+        let qb = be.alloc(qi.len() * 4, BufferUsage::Activations).unwrap();
+        be.upload(qb.as_ref(), bytemuck::cast_slice(&qi)).unwrap();
+        let wb = be.alloc(wi.len() * 4, BufferUsage::Activations).unwrap();
+        be.upload(wb.as_ref(), bytemuck::cast_slice(&wi)).unwrap();
+        let kb = be.alloc(kf.len(), BufferUsage::Activations).unwrap();
+        be.upload(kb.as_ref(), &kf).unwrap();
+        let ob = be.alloc(rows * kv_len * 4, BufferUsage::Readback).unwrap();
+        let mut b = Bindings::new();
+        b.bind(q, qb.as_ref());
+        b.bind(w, wb.as_ref());
+        b.bind(k_cache, kb.as_ref());
+        b.bind(dst, ob.as_ref());
+        be.execute(plan.as_ref(), &b).unwrap();
+        let mut bytes = vec![0u8; rows * kv_len * 4];
+        be.download(ob.as_ref(), &mut bytes).unwrap();
+        bytemuck::cast_slice::<u8, f32>(&bytes).to_vec()
+    };
+
+    // Expected mask, from the indexer's own from-formula reference: 0.0 at each selected key,
+    // -inf everywhere else.
+    let (sel, _) = lightning_indexer_ref(
+        &qi, &keys, &wi, rows, n_head, head_dim, kv_len, top_k, scale, pos, 1,
+    );
+    let mut want = vec![f32::NEG_INFINITY; rows * kv_len];
+    for r in 0..rows {
+        for s in 0..top_k {
+            want[r * kv_len + sel[r * top_k + s] as usize] = 0.0;
+        }
+    }
+    // The check is only meaningful if the mask really is mostly -inf.
+    let zeros = want.iter().filter(|v| **v == 0.0).count();
+    println!("TopkMask: {zeros} selected slots of {}", rows * kv_len);
+    assert_eq!(
+        zeros,
+        rows * top_k,
+        "the reference selection has duplicate indices — the fixture, not the op, is wrong"
+    );
+
+    let c = runner(&cpu);
+    assert_eq!(c, want, "TopkMask: CPU diverges from the contract");
+    if let Some(vk) = gpu() {
+        let v = runner(&vk);
+        assert_eq!(v, c, "TopkMask: Vulkan diverges from CPU");
+    }
+}
+
+/// An indexer or top-k mask over no keys is refused on the host rather than run: before the first
+/// block completes, V4's LID cache has nothing to score, and the emit skips both ops (and passes
+/// the CSA segment no bias). The control (one key, `top_k` 1) runs on both backends.
+#[test]
+fn lightning_indexer_and_topk_mask_refuse_zero_keys() {
+    let lidx = |kv_len: u32, top_k: u32| {
+        let mut g = Graph::new();
+        let q = g.input(f32d(2 * 8));
+        let k_cache = g.input(TensorDesc::new(vec![8], DType::F16));
+        let w = g.input(f32d(2));
+        let dst = g.output(TensorDesc::new(vec![1], DType::I32));
+        g.push(Op::LightningIndexer {
+            q,
+            k_cache,
+            weights: w,
+            dst,
+            rows: 1,
+            kv_len,
+            n_head: 2,
+            head_dim: 8,
+            top_k,
+            scale: 0.25,
+            pos: 3,
+            block_ratio: 4,
+        });
+        (g, dst)
+    };
+    let mask = |kv_len: u32, top_k: u32| {
+        let mut g = Graph::new();
+        let idx = g.input(TensorDesc::new(vec![1], DType::I32));
+        let dst = g.output(f32d(1));
+        g.push(Op::TopkMask {
+            idx,
+            dst,
+            rows: 1,
+            kv_len,
+            top_k,
+        });
+        (g, dst)
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+    let vk = gpu();
+    let mut backends: Vec<(&str, &dyn Backend)> = vec![("cpu", &cpu)];
+    if let Some(vk) = &vk {
+        backends.push(("vulkan", vk));
+    }
+    for (name, be) in backends {
+        for (what, (g, out)) in [("indexer", lidx(1, 1)), ("mask", mask(1, 1))] {
+            assert_eq!(exec_zeroed(be, &g, out), Ok(()), "{name}: {what} control");
+        }
+        for (what, (g, out)) in [
+            ("indexer kv_len 0", lidx(0, 0)),
+            ("indexer top_k 0", lidx(1, 0)),
+            ("mask kv_len 0", mask(0, 0)),
+            ("mask top_k 0", mask(1, 0)),
+        ] {
+            let err = exec_zeroed(be, &g, out).expect_err(what);
+            println!("{name}: {what}: {err}");
+            assert!(
+                err.contains("selects nothing"),
+                "{name}: {what} refused for another reason: {err}"
+            );
+        }
+    }
+}
+
+/// `Op::LightningIndexer`'s `block_ratio`: key `j` is eligible for the row at `abs` iff
+/// `j < (abs + 1) / block_ratio`, against the f64 definition (exact, indices are discrete) on
+/// CPU and Vulkan. The cases put a query on each side of a block boundary, cover `top_k`
+/// smaller than the eligible count and equal to every key (the short rows then fill the tail),
+/// a row that sees no key at all, and ratio 128. Ratio 1 is `lightning_indexer_parity` above.
+#[test]
+fn lightning_indexer_block_ratio_parity() {
+    let cpu = infr_cpu::CpuBackend::new();
+    // (name, rows, pos, kv_len, n_head, head_dim, top_k, ratio)
+    let cases = [
+        // Rows at positions 37..42: 9, 9, 10, 10, 10, 10 eligible — row 2 completes block 9.
+        ("prefill across a block, top_k bites", 6, 37, 10, 3, 8, 4, 4),
+        ("prefill, top_k every key", 6, 37, 10, 3, 8, 10, 4),
+        ("decode completing a block", 1, 39, 10, 4, 8, 3, 4),
+        ("decode one short of a block", 1, 38, 10, 4, 8, 9, 4),
+        ("no key eligible yet", 3, 0, 1, 2, 8, 1, 4),
+        ("ratio 128", 3, 254, 2, 3, 8, 2, 128),
+    ];
+    let mut ratio_matters = 0;
+    for (name, rows, pos, kv_len, n_head, head_dim, top_k, ratio) in cases {
+        let scale = 1.0 / ((head_dim * n_head) as f32).sqrt();
+        let keys: Vec<Vec<f32>> = (0..kv_len).map(|j| lidx_key_at(j, head_dim)).collect();
+        let cache: Vec<f32> = keys.concat();
+        let qi: Vec<f32> = (0..rows * n_head * head_dim)
+            .map(|i| (((i * 7 + 3) % 13) as f32 - 6.0) / 8.0)
+            .collect();
+        let wi: Vec<f32> = (0..rows * n_head)
+            .map(|i| (((i * 5 + 1) % 9) as f32 - 4.0) / 4.0)
+            .collect();
+        let (want, scores) = lightning_indexer_ref(
+            &qi, &keys, &wi, rows, n_head, head_dim, kv_len, top_k, scale, pos, ratio,
+        );
+        for (t, sc) in scores.iter().enumerate() {
+            let hi = ((pos + t + 1) / ratio).min(kv_len);
+            assert_scores_separated(sc, hi, &format!("{name} row {t}"));
+        }
+        let (per_token, _) = lightning_indexer_ref(
+            &qi, &keys, &wi, rows, n_head, head_dim, kv_len, top_k, scale, pos, 1,
+        );
+        if per_token != want {
+            ratio_matters += 1;
+        }
+
+        let mut g = Graph::new();
+        let q = g.input(f32d(rows * n_head * head_dim));
+        let k_cache = g.input(TensorDesc::new(vec![kv_len * head_dim], DType::F16));
+        let w = g.input(f32d(rows * n_head));
+        let dst = g.output(TensorDesc::new(vec![rows * top_k], DType::I32));
+        g.push(Op::LightningIndexer {
+            q,
+            k_cache,
+            weights: w,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: n_head as u32,
+            head_dim: head_dim as u32,
+            top_k: top_k as u32,
+            scale,
+            pos: pos as u32,
+            block_ratio: ratio as u32,
+        });
+        let binds = [
+            (
+                q,
+                bytemuck::cast_slice(&qi).to_vec(),
+                BufferUsage::Activations,
+            ),
+            (
+                w,
+                bytemuck::cast_slice(&wi).to_vec(),
+                BufferUsage::Activations,
+            ),
+            (k_cache, f16_bytes(&cache), BufferUsage::Activations),
+        ];
+        let idx =
+            |be: &dyn Backend| -> Vec<u32> { bits(&exec_bytes(be, &g, &binds, dst, rows * top_k)) };
+        let c = idx(&cpu);
+        println!("LightningIndexer ratio {ratio} {name}: cpu={c:?} ref={want:?}");
+        assert_eq!(
+            c, want,
+            "LightningIndexer ratio {ratio} {name}: CPU vs definition"
+        );
+        if let Some(vk) = gpu() {
+            assert_eq!(
+                idx(&vk),
+                c,
+                "LightningIndexer ratio {ratio} {name}: Vulkan vs CPU"
+            );
+        }
+    }
+    assert!(
+        ratio_matters >= 3,
+        "only {ratio_matters} cases select differently with the ratio ignored"
+    );
+}

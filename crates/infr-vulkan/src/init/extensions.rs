@@ -107,7 +107,7 @@ pub(super) fn device_extensions(
     // bf16/fp8: enabled whenever ANY scalar, dot, or coopmat feature bit for the extension is
     // supported (decoupled from coopmat_* so scalar/dot kernels can key off `caps.bf16` /
     // `caps.bf16_dot` / `caps.f8` without VUID violations). The matching feature structs are
-    // chained into `device_ci` below with only the active bits set.
+    // chained into `device_ci` by `create_logical_device` with only the active bits set.
     if enable_bf16_ext {
         ext_ptrs.push(c"VK_KHR_shader_bfloat16".as_ptr());
     }
@@ -126,8 +126,9 @@ pub(super) fn device_extensions(
     if has_subgroup_rotate {
         ext_ptrs.push(c"VK_KHR_shader_subgroup_rotate".as_ptr());
     }
-    // External-memory fd ops + dma-buf handle type for the cross-device P2P transport (gated —
-    // see the probe in `features.rs`). `VK_KHR_external_memory` itself is core in 1.1 and needs no enable.
+    // External-memory fd ops + dma-buf handle type for the cross-device P2P transport (gated — see
+    // the probe in `features.rs`). `VK_KHR_external_memory` itself is core in 1.1 and needs no
+    // enable.
     if has_ext_mem_fd {
         ext_ptrs.push(c"VK_KHR_external_memory_fd".as_ptr());
     }
@@ -139,7 +140,7 @@ pub(super) fn device_extensions(
     }
     // External-semaphore fd ops for the tensor-parallel all-reduce's GPU-side cross-device sync
     // (gated). `VK_KHR_external_semaphore` is core in 1.1 (no enable); the timeline-semaphore
-    // feature is enabled via `timeline_sem_ci` chained into `device_ci` below.
+    // feature is enabled via `timeline_sem_ci` chained into `device_ci` by `create_logical_device`.
     if has_ext_sem {
         ext_ptrs.push(c"VK_KHR_external_semaphore_fd".as_ptr());
     }

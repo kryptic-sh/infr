@@ -5387,7 +5387,7 @@ discrete-GPU results are in `docs/perf/vulkan-q4k-packed-meta.md`.
   device regresses.
 - **Builds without a twin.** The FUSE_QUANT builds (`mmv_mw.fuse_quant`, off by
   default), the two-output builds and the rows-past-8 `_m16` build read the
-  header as before. Q5_K shares the six-bit scale layout (`k4()` serves both)
+  header as before. Q5_K shares the six-bit scale layout (`wb_k4()` serves both)
   and has no twin either. Each would need its own bit-identity check and a
   measurement on a device it reaches.
 
@@ -9782,14 +9782,14 @@ Same backend, smaller: on the m = 1 path of CPU `Op::Linear`
 serially per projection, so Q/K/V/gate/up re-quantize the same normed input.
 Estimated well under 1 %.
 
-### B98 — the codebase audit's four deferred findings (2026-07-21, moved 2026-11-10)
+### B98 — the codebase audit's deferred findings (2026-07-21, moved 2026-11-10)
 
 **Tag:** audit · **Blocked on:** each is a deliberate deferral, not a blocker
 
 The 2026-07-21 module-by-module audit (`docs/audit.md`, deleted 2026-11-10 —
-`git log -- docs/audit.md` has it) closed 153 of 157 findings. These four were
-deferred, each because the fix risks the byte-identity goldens or is a mass
-migration out of proportion to the defect:
+`git log -- docs/audit.md` has it) closed 153 of 157 findings. These are what is
+left of the deferred ones, each because the fix risks the byte-identity goldens
+or is a mass migration out of proportion to the defect:
 
 - **`make_compute_kernel` panics on recoverable driver / OOM errors**
   (`crates/infr-vulkan/src/ops.rs`). `kernel` / `kernel_sg` return a bare
@@ -9798,34 +9798,22 @@ migration out of proportion to the defect:
   that returns `()` (ops / gemm / recorder); the panic message names the kernel
   and points here. A full `Result`-ification of the recorder dispatch surface is
   its own effort.
-- **`attn_combine.comp` and the flash kernels (perf / DRY).** `attn_combine`
-  recomputes `mm` / `l` over all `nch` in every lane; the causal-mask +
-  online-softmax block is copy-pasted across the flash kernels (the
-  shared-memory O rescale pass after it is one include,
-  `attn_flash_rescale.glsl`); ring `RROW` / `rcap` and the Q8 / f16 vec4 readers
-  are duplicated. Deferred because `attn_combine` is dispatched without a pinned
-  subgroup size (a subgroup reduce would be wrong on a 16-lane device without
-  `requiredSubgroupSize = 32`), the `l` reduce is only within-tolerance rather
-  than byte-identical, and an include-refactor of the flash mask / rescale would
-  perturb their numerics.
-- **The int8 dp4a decode helpers** (`rb` / `ru16` / `f16tof32` / `k4` and the
-  per-format `dpsub` / `wdec`) are copy-pasted across the `native_mmv*` and
-  `native_gemm_mmq_*` shaders, and the `KV_IQ4NL_W` table is duplicated. A
-  shared include has to reconcile per-file conditional helper sets and add
-  build-script include wiring (`build/`); textual drift risks the compiled SPV
-  on the byte-identity GEMM / MoE goldens.
+- **`attn_combine.comp` recomputes `mm` / `l` over all `nch` in every lane
+  (perf).** Deferred because it is dispatched without a pinned subgroup size (a
+  subgroup reduce would be wrong on a 16-lane device without
+  `requiredSubgroupSize = 32`) and the `l` reduce is only within-tolerance
+  rather than byte-identical.
 - **`qk_norm_rope` vs `_interleaved`, `sample_topk` vs `moe_sample`** look
   duplicated but differ in push-constant and binding layouts (`kcap` + the SWA
   ring modulo; two-stage `PASS1` / `PASS2` / `CHAIN` with a buffer-sourced `u`
   vs single-stage with `u` in the push constant). Folding them means reconciling
   those structs and the `build/shaders/` compile list, for a DRY gain.
 
-Re-read 2026-11-12: all four are still true and none is a clear pure win; each
-needs GPU byte-identity runs. The audit's `partial_cmp(..).unwrap()` theme is
-closed — the last production sites (CPU MoE routing, `truncated_softmax`,
-`infr-cpu` `sample_token`) use `total_cmp`, so a NaN no longer panics the sort.
-It still ranks first and the output is still NaN: nothing downstream handles a
-NaN logit or router score.
+Re-read 2026-11-12: none is a clear pure win; each needs GPU byte-identity runs.
+The audit's `partial_cmp(..).unwrap()` theme is closed — the last production
+sites (CPU MoE routing, `truncated_softmax`, `infr-cpu` `sample_token`) use
+`total_cmp`, so a NaN no longer panics the sort. It still ranks first and the
+output is still NaN: nothing downstream handles a NaN logit or router score.
 
 ### B99 — iGPU perf: beat llama.cpp's Vulkan backend on the iGPU (moved 2026-11-10)
 

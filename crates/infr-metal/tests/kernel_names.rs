@@ -13,7 +13,7 @@
 //! (exec/exec_tests.rs) and asserts each one resolves in the library.
 
 mod exec_source;
-use exec_source::exec_src;
+use exec_source::{exec_files, exec_src};
 
 /// A string literal in the executor is "kernel-shaped" when it starts with one of the
 /// kernel-family prefixes. Names are scraped from the SOURCE (see `exec_src`), so a new dispatch
@@ -289,15 +289,11 @@ fn a_tripwire_survives_reformatting_of_its_optimization() {
     asserts_token_seq(&reformatted, "uint row_base = 16u * (sgid >> 1);");
 }
 
-#[test]
-#[ignore = "requires a Metal GPU"]
-fn every_dispatchable_kernel_exists_in_the_library() {
-    // The executor's own unit tests dispatch kernels too (`exec/exec_tests.rs`), so they are scraped
-    // with it.
-    let src = [exec_src(), include_str!("../src/exec/exec_tests.rs")].concat();
+/// Every kernel-shaped string literal in `src`, each once.
+fn kernel_names(src: &str) -> Vec<String> {
     // Scrape "..." literals. The executor's kernel names are plain [a-z0-9_] identifiers.
     let mut names: Vec<String> = Vec::new();
-    let mut rest = src.as_str();
+    let mut rest = src;
     while let Some(q) = rest.find('"') {
         rest = &rest[q + 1..];
         let Some(end) = rest.find('"') else { break };
@@ -307,7 +303,8 @@ fn every_dispatchable_kernel_exists_in_the_library() {
         // live here (no native kernel; they appeared only in a negative registry assertion), but
         // both are now NATIVE with real decode kernels in the library, so they ARE dispatched and
         // resolve like any other name. `linear_quik_bogus` is the deliberately-fake base in
-        // exec/linear.rs's `qui_linear_kerns` loud-miss assertion — never a real kernel, exclude it.
+        // exec/exec_tests.rs's `qui_linear_kerns` loud-miss assertion — never a real kernel,
+        // exclude it.
         const NOT_DISPATCHED: &[&str] = &["linear_quik_bogus"];
         if !lit.is_empty()
             && lit
@@ -320,6 +317,28 @@ fn every_dispatchable_kernel_exists_in_the_library() {
             names.push(lit.to_string());
         }
     }
+    names
+}
+
+/// A file of the executor that yields no name means the scrape has stopped seeing it: a stray
+/// quote shifts the pairing of every literal after it.
+#[test]
+fn every_executor_file_yields_a_kernel_name() {
+    for (file, text) in exec_files() {
+        assert!(
+            !kernel_names(text).is_empty(),
+            "no kernel name found in {file}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn every_dispatchable_kernel_exists_in_the_library() {
+    // The executor's own unit tests dispatch kernels too (`exec/exec_tests.rs`), so they are
+    // scraped with it.
+    let src = [exec_src(), include_str!("../src/exec/exec_tests.rs")].concat();
+    let names = kernel_names(&src);
     assert!(
         names.len() > 40,
         "kernel-name scrape looks broken: only {} names found",

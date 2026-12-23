@@ -6,7 +6,6 @@
 //! full-prefix forward (fine for a tiny model). Validated on SmolLM2-135M.
 //!
 //! TODO(next): move host ops to GPU; add a KV cache; fold into the `Model`/`Backend` seams.
-#![allow(clippy::needless_range_loop)]
 
 // The shared V4 test fixture (`tests/dsv4_fixture`) names this crate by its public name; unit
 // tests include it too (`seam::dsv4_emit`'s session tests), so the name must resolve in here.

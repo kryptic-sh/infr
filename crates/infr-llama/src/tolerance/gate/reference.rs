@@ -255,7 +255,10 @@ impl<'a> Reference<'a> {
     /// [`evaluate_with`]: super::evaluate_with
     /// [`Comparison::emulated`]: super::Comparison::emulated
     /// [`GateMode::Emulated`]: super::GateMode::Emulated
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one GPU run and what it is scored with"
+    )]
     pub fn emulate_and_log(
         &self,
         label: &str,
@@ -309,7 +312,10 @@ impl<'a> Reference<'a> {
     /// ([`ShadowClass::phase_takes_order_floor`]). A GPU run none of whose phases takes it has an
     /// empty floor and runs the scored reference alone, or, where that computes in a declared
     /// order, it and the f32 `Forward` run the log's second offset is taken from.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one GPU run, its emulation and the thresholds it is scored at"
+    )]
     pub fn emulated_scored(
         &self,
         r: &ForcedLogits,

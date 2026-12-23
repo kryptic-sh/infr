@@ -14490,17 +14490,6 @@ old test catches, the old one stays and the question goes back to the owner. The
 model tolerance rows are not touched. Owner: infr-linux-intel-xe1-mx550, after
 the refactors land.
 
-### B-BF16-SEAM-TEST-SILENT-SKIP — `gpu_seam_bf16_matches_cpu` can skip without saying so (2026-12-23)
-
-**Tag:** tests
-
-`gpu_seam_bf16_matches_cpu` (`crates/infr-llama/tests/cpu_backend/qwen3.rs`)
-returns with no skip line when `qwen3_06b()` finds no Qwen3-0.6B model. A
-missing `Qwen3-0.6B-BF16.gguf` does print one. Neither path honours
-`INFR_TEST_REQUIRE_MODELS`, so both pass there too. Read, not run. Fix: take
-both paths through `need_model!`, which prints the skip and fails under
-`INFR_TEST_REQUIRE_MODELS`.
-
 ### B-VULKAN-DENSE-PAGER-LOCK — the static forward locks the dense pager once per op (2026-12-23)
 
 **Tag:** perf · vulkan

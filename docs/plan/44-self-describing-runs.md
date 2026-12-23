@@ -169,7 +169,7 @@ device-page table; each shown to fail with a field or a redaction removed.
 
 `--format md|json` replaces `--json` (`Breaking`; no alias before 1.0). Every
 place naming `compare … --json` changes with it: `docs/perf/benchmarking.md`,
-AGENTS.md "Common commands", the `json` argument's doc in `main.rs`, and
+AGENTS.md "Common commands", the `json` argument's doc in `cli.rs`, and
 `standard.rs`'s module doc, `emit` doc and `StandardOpts`. `compare` is then the
 only command with `--format` while `bench`, `tune show` and `tune check` keep
 `--json`; that difference is noted in `docs/perf/benchmarking.md`.

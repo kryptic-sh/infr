@@ -208,8 +208,8 @@ in the code:
   forms a reciprocal (`kinv = 1.0 / sqrt(..)`, `qinv = qscale / sqrt(..)`) and
   multiplies by it, as `deltanet_prep.comp` and `deltanet_chunked.comp` do.
   Decode's `deltanet.comp` (and `deltanet_strided.comp`) and the CPU's
-  `deltanet_scan` (`infr-cpu/src/lib.rs`) divide, `x / n * qscale`. So the GPU's
-  prefill and decode differ from each other too.
+  `deltanet_scan` (`infr-cpu/src/exec/recurrent.rs`) divide, `x / n * qscale`.
+  So the GPU's prefill and decode differ from each other too.
 
 **Neither side changes now.** Which side the emulation follows is decided in
 `docs/plan/41-gpu-order-emulation.md`, "Goal and acceptance".
@@ -860,11 +860,11 @@ The whole-model tolerance gate (`crates/infr-llama/tests/gpu_tolerance.rs`,
 harness drives the CPU and Vulkan seams only ("Not measured", Metal), and that a
 Metal run reports `precision: None`. A Metal run needs a `ForcedOn::Metal` arm,
 and the gate's routing readback, `Op::MoeRoute`, is refused by Metal's executor
-(`exec.rs`, "the tolerance comparison's routing readback"), so MoE models need
-that op first. Metal also files no precision report (`B-METAL-PRECISION`), so
-the shadow gate cannot build its emulated reference for a Metal run. Do the two
-together. Done when the S7 shadow sweep runs on a Mac with its findings filed in
-`B-PLAN23-S7-FINDINGS`, as the other devices' runs were.
+(`exec/moe.rs`, "the tolerance comparison's routing readback"), so MoE models
+need that op first. Metal also files no precision report (`B-METAL-PRECISION`),
+so the shadow gate cannot build its emulated reference for a Metal run. Do the
+two together. Done when the S7 shadow sweep runs on a Mac with its findings
+filed in `B-PLAN23-S7-FINDINGS`, as the other devices' runs were.
 
 ### B-METAL-WHOLE-MODEL-CI — no whole model runs on Metal in CI (2026-12-12)
 
@@ -872,7 +872,7 @@ together. Done when the S7 shadow sweep runs on a Mac with its findings filed in
 
 CI's `macos` job runs `infr-metal`'s test targets
 (`--include-ignored --nocapture`, an explicit list in `ci.yml`): per-op parity
-against the CPU reference (`tests/parity.rs`) plus the crate's other tests
+against the CPU reference (`tests/parity/`) plus the crate's other tests
 (`kernel_names.rs`, `pcache.rs`, `device_facts.rs`); the bandwidth probes run
 only from the `probes` input of the dispatch workflow `metal.yml`. It downloads
 no model, so no forward pass of any family is checked end to end on Metal
@@ -1017,9 +1017,10 @@ down-scale shapes (DiffusionGemma, `B100`), and the shared-expert op.
 **Tag:** metal · feature (after accuracy/perf)
 
 `Op::Attention` with a compressed key segment (`comp`) has no Metal kernel
-(`exec.rs`), and `Op::GatherI32` (V4's `ffn_gate_tid2eid` hash routing) is
-refused too. So DeepSeek V4 cannot run on Metal, on top of `B50`'s MoE gap. Port
-the Vulkan kernels. Low priority unless someone asks for V4 on a Mac.
+(`exec/attention.rs`), and `Op::GatherI32` (V4's `ffn_gate_tid2eid` hash
+routing) is refused too (`exec/misc.rs`). So DeepSeek V4 cannot run on Metal, on
+top of `B50`'s MoE gap. Port the Vulkan kernels. Low priority unless someone
+asks for V4 on a Mac.
 
 ### B-METAL-SWA-RING — Metal allocates full-context KV for sliding-window layers (2026-12-12)
 
@@ -1055,7 +1056,7 @@ widths 64 and 128 are SHORT there, and head width 256 is not.
 
 `argmax_rows: false` and `argmax_prob: false` (`lib.rs`). The runner never
 builds a multi-row argmax for Metal, and the MTP driver never builds
-`ArgmaxProb`, so both ops are refused (`exec.rs`). MTP is parked on every
+`ArgmaxProb`, so both ops are refused (`exec/sample.rs`). MTP is parked on every
 backend (`docs/models/mtp.md`), and the doc puts it net-negative on Metal
 (acceptance 0.82 there, against about 0.95 on Vulkan). Add both ops when MTP is
 revisited; they are small kernels and parity-testable in CI.
@@ -1080,7 +1081,7 @@ batch below `SPLIT_K_ROW_LIMIT` rows off flash, nc_fa and the rows-batched tier
   the rows `split_ok` takes, and non-FA's score scratch grows with the square of
   the prompt.
 - **Gap, no end-to-end test:** `mtp_spec_matches_target_only_greedy`
-  (`crates/infr-llama/tests/cpu_backend.rs`) never reaches 8192 keys, so it
+  (`crates/infr-llama/tests/cpu_backend/mtp.rs`) never reaches 8192 keys, so it
   exercises none of those guards, and it already fails at shallow depth on int8
   decode noise (its own doc). Nothing runs MTP against plain greedy at depth.
 - **Not fixed, can still break bit-identity** (reviewer's findings, not
@@ -1140,11 +1141,11 @@ LM head stays a dense F16 weight. The measured dispatch cost, the VRAM fit, the
   not at load.** `adapter::compile` provisions it
   (`VulkanBackend::provision_exl3_scratch`), and the runner compiles each
   prefill chunk's graph (`pf_plan = be.compile(&pf_g)` in the chunk loop of
-  `seam/runner.rs`), so an allocation failure is an error before any recording,
-  but after the model has loaded. The fit already prices the scratch, so it is
-  not expected to fail; allocating it at load needs a backend hook the runner
-  calls after placement, which does not exist. It is freed when the backend
-  drops and never shrinks while the model lives.
+  `seam/runner/prefill.rs`), so an allocation failure is an error before any
+  recording, but after the model has loaded. The fit already prices the scratch,
+  so it is not expected to fail; allocating it at load needs a backend hook the
+  runner calls after placement, which does not exist. It is freed when the
+  backend drops and never shrinks while the model lives.
 - **Padded widths on the GPU.** Refused (`seam::exl3::refuse_padded`), though
   the dense path could slice them. The native path needs a zero pad of the
   activations before the left rotation and a slice after the right one. No real
@@ -1600,10 +1601,11 @@ rerun to see the pooled z move.
 
 ### B-ROWS-X-NOHD-UNTESTED — the row-major split-K builds are not tested above head size 128, nor without the head-size specialization (2026-12-22)
 
-`attn_partial_rows_x_matches_bitwise` (`recorder/recorder_tests.rs`) compares
-`attn_split.rows_x` on with off bit for bit, and the mrows tests hold
-`attn_partial_bda_rx` to their bound, but every case has head size 128 or less.
-Not covered by any kernel-level GPU test, found by reading:
+`attn_partial_rows_x_matches_bitwise`
+(`recorder/recorder_tests/attention_split_kv.rs`) compares `attn_split.rows_x`
+on with off bit for bit, and the mrows tests hold `attn_partial_bda_rx` to their
+bound, but every case has head size 128 or less. Not covered by any kernel-level
+GPU test, found by reading:
 
 - `attn_partial_nohd_rx` and `attn_partial_nohd_bda_rx`, which the recorder
   dispatches when `kernels.vulkan.no_attn_hd_spec` (`INFR_NO_ATTN_HD`, off by
@@ -1622,10 +1624,11 @@ loader refuses, and the archs apply, the rope formats real models declare; the
 survey and the refusal rules are in `docs/config.md` ("Rope scaling a model file
 declares"), the checks against llama.cpp in `docs/testing/gpu-tolerance.md`
 ("Against llama.cpp: rope scaling a file declares"). Code cites this id
-(`refuse_unapplied_rope` and its errors in `crates/infr-llama/src/config.rs`),
-so the heading stays while any refusal names it. Owner's rule (2026-12-06):
-refuse flat out any rope format infr does not apply, and support every format
-real models of the listed architectures use.
+(`refuse_unapplied_rope` and its errors in
+`crates/infr-llama/src/config/refusals.rs`), so the heading stays while any
+refusal names it. Owner's rule (2026-12-06): refuse flat out any rope format
+infr does not apply, and support every format real models of the listed
+architectures use.
 
 **Decision, for the owner: DeepSeek and the keys llama.cpp now reads for every
 arch.** `llama_model_base::load_hparams` at `89a6a470` (upstream #33032) reads
@@ -2304,7 +2307,7 @@ documented in `docs/perf/devices/{xe1-anv,mx550}.md`. The Raphael RADV
   re-check on the RX 7900 XTX is owed before the reserve is resized
   (`B-MX550-VRAM-RESERVES`).
 - **Test mirrors outside the seam still add the whole upload ring:**
-  `MOE_UPLOAD_STAGING` in `crates/infr-llama/tests/cpu_backend.rs`
+  `MOE_UPLOAD_STAGING` in `crates/infr-llama/tests/cpu_backend/main.rs`
   (`resident_run_need`), `OpenedRoom::staging` in
   `crates/infr-llama/tests/support/hostroom.rs` and the resident floor in
   `tests/support/placement_room.rs`. They overstate a run's need by the ring, so
@@ -2806,8 +2809,8 @@ not a one-line edit, so it is its own slice when the owner queues it.
 is publishing their `spv-hoard` tool as a separate crate rather than a pull
 request, so we build it ourselves if we take it up.
 
-Today `crates/infr-vulkan/build.rs` reruns on any change under `shaders/` and
-recompiles every variant with `glslc` (in parallel across cargo's jobs, no
+Today `crates/infr-vulkan/build/main.rs` reruns on any change under `shaders/`
+and recompiles every variant with `glslc` (in parallel across cargo's jobs, no
 per-shader cache), so one shader edit, a fresh checkout or `cargo clean` pays
 for the whole set. A content-addressed cache inside the build is the shape
 agreed in #101, with three requirements from its review:
@@ -2881,7 +2884,7 @@ bound is not widened.
 ### B-SHADER-NAMING-CLEANUP — normalize legacy Vulkan shader filenames (2026-12-04)
 
 **Kind:** low-priority naming cleanup in `crates/infr-vulkan/shaders/` (and
-their `build.rs` / `gemm.rs` / doc references).
+their `build/shaders/` / `kernels/` / doc references).
 
 One legacy filename pattern still drifts from the current conventions
 (`AGENTS.md`, "Naming"):
@@ -3001,7 +3004,7 @@ the upload, not the readback. Never seen on the RX 7900 XTX.
 **Kind:** MoE and dense streaming at the default context are fixed
 (`docs/config.md`, `kernels.vulkan.vram_limit`;
 `docs/internals/disk-streaming.md`, "3.8 Placement"); the tests that cite this
-id are in `crates/infr-llama/src/seam/model/vram_limit_tests.rs`. Open: the two
+id are in `crates/infr-llama/src/seam/model/vram_limit_tests/`. Open: the two
 minor follow-ups below and the AMD Windows driver's Raphael rows (the streaming
 fix is measured under RADV only).
 
@@ -3139,9 +3142,9 @@ one with no emulation and keep today's `TABLE` / `DEEP_TABLE` rows for it.
 
 Porting it takes `Backend::op_phase` on the Metal backend, an op opened per
 graph op with its index where `infr-metal/src/exec.rs` walks the graph, and a
-`Precision` or `Rounds` mark where `exec.rs` picks each kernel, with the same
-buffer check. What the Metal kernels compute in, read from the shaders on
-2026-12-06 and not run: the quantized `linear_*` GEMVs in f32 over exactly
+`Precision` or `Rounds` mark where `exec.rs` and `exec/` pick each kernel, with
+the same buffer check. What the Metal kernels compute in, read from the shaders
+on 2026-12-06 and not run: the quantized `linear_*` GEMVs in f32 over exactly
 decoded weights; the half-fragment GEMM (`HGEMM_KERNEL` in `linear.metal`, fed
 by `cast_f32_f16`) with f16 activations, f16-staged weights and f32
 accumulation; `attnflash_f16kv` over an f16 Q, K and V with f32 accumulation. No
@@ -3264,9 +3267,9 @@ does not model it, and plan 38 S2 decides with plan 23 whether it should.
   (plan 23 S3c2, `infr_cpu::attn_emu`)" paragraph and "Attention over a whole
   model", say how and what the whole-model runs show. Left open:
   - **Refused at run time, not emulated, and not in that doc:** one cache
-    serving as K and V that the table rounds two ways (`infr-cpu/src/lib.rs`,
-    "one cache serves as K and V"). No kernel declares it today; it refuses
-    loudly if one does.
+    serving as K and V that the table rounds two ways
+    (`infr-cpu/src/exec/attention.rs`, "one cache serves as K and V"). No kernel
+    declares it today; it refuses loudly if one does.
   - **The scratch is read from `Rounds::F16` under the attention op.** The
     emulation treats any `Rounds::F16` or `Rounds::KvDequantF16` filed under an
     attention op as the K/V scratch, so a future cast of Q inside an attention
@@ -3613,9 +3616,9 @@ rows in `precision_table.rs` that name `B-S5F-LEFT` have no case:
 - MLA: the YaRN frequency-factor (`mla_ff*`) and key-bias (`mla_bias*`) builds.
   Every MLA case zeroes `q_pe`, so the rope half of the scores is not exercised;
   `mla.comp`'s `precise float ang` (`B-ACCURACY-HACKS-AFTER-PLAN-23`) is S5g's
-  to judge, not this slice's. `mla_ref` in `infr-llama`'s `seam_op_parity.rs`
-  stays: it checks the CPU backend's mask and ring addressing, not GPU
-  precision.
+  to judge, not this slice's. `mla_ref` in `infr-llama`'s
+  `seam_op_parity/mla.rs` stays: it checks the CPU backend's mask and ring
+  addressing, not GPU precision.
 - `lightning_*` and `compress_*`: no case, and `lightning_indexer` is still
   declared neutral (`B-PRECISION-UNDECLARED`).
 - The worst-case bound is blind to P faults. The worst-case score error is loose
@@ -4076,7 +4079,7 @@ tests; plus one pre-existing CI coverage gap.
   splitting mostly adds duplicated setup.
 - **Duplicated setup the split added.** Under nextest each test is its own
   process, so each of the `cpu_kv_<format>_coherent` tests in
-  `crates/infr-llama/tests/cpu_backend.rs` loads Qwen3-0.6B and recomputes
+  `crates/infr-llama/tests/cpu_backend/kv.rs` loads Qwen3-0.6B and recomputes
   `kv_reference` (the f32 and f16 caches' rows) that three tests used to share.
   Run one at a time (`-j 1`, not under the perf lock), `cpu_kv_f32_coherent` (no
   reference) took 4.1 s and `cpu_kv_bf16_coherent` 8.2 s. The grammar tests
@@ -4244,8 +4247,8 @@ it is the AMD Windows driver's `tanh`.
 - **Not exposed:** the per-row split-K decode and small-batch kernels walk only
   each row's live keys: `attn_partial.comp` clamps the chunk to
   `[max(base, lo), qpos1)` and `attn_decode.comp` loops over `[j0, j1)` inside
-  `[lo, kv_len)`. The CPU attention (`crates/infr-cpu/src/lib.rs`, `attend`)
-  scores and sums only `[lo, abs]` per query row.
+  `[lo, kv_len)`. The CPU attention (`crates/infr-cpu/src/exec/attention.rs`,
+  `attend`) scores and sums only `[lo, abs]` per query row.
 
 ### B-FLASH-STAGE-32K — the staged flash builds' 32-row tile does not fit 32 KB of shared memory (2026-11-30)
 
@@ -4520,15 +4523,16 @@ about 1.27 GB against 1.36-1.55 GB free; pricing the ring through
 with five other tests, so measure first. ERNIE-4.5-0.3B F16 (not cached), the
 LFM3 tests and `gpu_seam_resident_upload_releases_mapped_pages` are untouched.
 Two test-side nits the review left for a follow-up: the four repeated
-`STREAM_CACHE` 200 MiB declarations in `cpu_backend.rs` want one module-level
-const, and each fallback test takes two `settled`-backed room readings where one
-`VramRoom::now()` would price both. In `vram_limit_tests` every test at
-`B12_ROOM` skips there (the card has under 1880 MiB free with the reader open),
-as do the spilled-logits test (Qwen3-0.6B's trained window does not fit
-resident) and, where their room is past what is free, the two streamed-spill
-tests. The clamped-context sweeps (`clamped_sweeps`) run rooms up to 2600 and
-3200 MiB, past what the card has free, and are not held to `device_holds`: a
-room past it runs at the card's own room. Not changed, since they pass there.
+`STREAM_CACHE` 200 MiB declarations in `cpu_backend/dense_stream.rs` want one
+module-level const, and each fallback test takes two `settled`-backed room
+readings where one `VramRoom::now()` would price both. In `vram_limit_tests`
+every test at `B12_ROOM` skips there (the card has under 1880 MiB free with the
+reader open), as do the spilled-logits test (Qwen3-0.6B's trained window does
+not fit resident) and, where their room is past what is free, the two
+streamed-spill tests. The clamped-context sweeps (`clamped_sweeps`) run rooms up
+to 2600 and 3200 MiB, past what the card has free, and are not held to
+`device_holds`: a room past it runs at the card's own room. Not changed, since
+they pass there.
 
 The allowance is stated, not derived. What it was held against, on the MX550 on
 2026-11-30, from two runs (not one reading): a backend opened alone read an
@@ -5577,8 +5581,8 @@ the free at once while the free figure came back about 2 s later. Left:
 - **Two backends on one device in one process.** This entry said that on ANV
   they do not see each other's unwritten allocations, since each `VkInstance`
   counts only its own. Every backend now shares the process's one `VkInstance`
-  (`SharedVk` in `crates/infr-vulkan/src/lib.rs`), so that reason no longer
-  applies; whether two backends on ANV now see each other's unwritten
+  (`SharedVk` in `crates/infr-vulkan/src/device_select.rs`), so that reason no
+  longer applies; whether two backends on ANV now see each other's unwritten
   allocations is unverified since that change.
 - **Verification gap.** No CPU test checks how `vram_info`'s `held` flag or
   `device_local_room` is wired to the ceiling; only the ignored pool GPU tests
@@ -5889,12 +5893,12 @@ automatic MoE placement pages experts it would have held resident: the row then
 scores paged kernels where it means resident ones, and still passes.
 `qwen3-30b-moe` never fits resident on a 16 GB card, so every run of it pages
 there anyway; the same risk applies to it only on larger cards, where it fits.
-The paged-MoE tests in `cpu_backend.rs` wait for the figure to settle between
-runs (`settle_freed_vram`); the gate does not. What would settle it: on the RX
-9060 XT, run the gate on `ernie-21b-moe` with `paging.stats` and see whether any
-forced run after the first reports a pager. The fix's shape is library code in
-`tolerance::gate`: wait for the device's memory in use to settle before each
-forced run, or hold one backend per configuration
+The paged-MoE tests in `tests/cpu_backend/` wait for the figure to settle
+between runs (`settle_freed_vram`); the gate does not. What would settle it: on
+the RX 9060 XT, run the gate on `ernie-21b-moe` with `paging.stats` and see
+whether any forced run after the first reports a pager. The fix's shape is
+library code in `tolerance::gate`: wait for the device's memory in use to settle
+before each forced run, or hold one backend per configuration
 (`docs/plan/18-serve-model-manager.md` T1), which removes the back-to-back
 opens.
 
@@ -5965,7 +5969,7 @@ The reads traced and found not reached are in `docs/testing/gpu-tolerance.md`,
   the logits after `logit_bias` and the penalties, before temperature and the
   truncating samplers (`docs/server.md`, "Logprobs"); llama.cpp's server reports
   from the raw logits. Switching to raw is a small edit at the `token_logprob`
-  callers in `crates/infr-llama/src/seam/runner.rs`, plus the docs.
+  callers in `crates/infr-llama/src/seam/runner/decode.rs`, plus the docs.
 - **Decision, for the owner: the `/v1/completions` logprobs shape.** It returns
   the chat shape, not the legacy `tokens` / `token_logprobs` arrays, so an
   evaluation harness that sends the legacy integer cannot read the reply; with
@@ -6035,11 +6039,11 @@ guessed):
   lfm3 pair tests are bit-identical, and
   `bf16_biases_in_a_directory_run_as_their_f32_values` (`hf_safetensors.rs`) and
   `f16_qkv_biases_under_the_qwen2_permute_run_as_their_f32_values`
-  (`seam/runner_tests.rs`) hold the widened biases to their f32 values.
-  `f16_and_bf16_norms_in_a_directory_run_on_vulkan_as_on_the_cpu` runs F16 and
-  BF16 norms on Vulkan against the CPU. No GPU backend has run a directory
-  otherwise: not a widened bias, LFM3's widened conv weight or bf16 attention
-  gate, nor the upload of a built `rope_freqs`.
+  (`seam/runner/runner_tests/weights.rs`) hold the widened biases to their f32
+  values. `f16_and_bf16_norms_in_a_directory_run_on_vulkan_as_on_the_cpu` runs
+  F16 and BF16 norms on Vulkan against the CPU. No GPU backend has run a
+  directory otherwise: not a widened bias, LFM3's widened conv weight or bf16
+  attention gate, nor the upload of a built `rope_freqs`.
 - **A directory warns about less than its GGUF twin.** The CLI warns about
   `general.sampling.*` keys it does not apply (`unapplied_sampling_keys`); a
   directory carries none, and its `generation_config.json`'s
@@ -7508,9 +7512,9 @@ of a model shares dominates it.
 Swept 2026-10-28: the docs no longer quote an infr-vs-llama.cpp logit cosine as
 evidence (`docs/models/deepseek.md`'s YaRN entry carries the correction). The
 CPU-vs-Vulkan figures in `docs/models/deepseek.md` and the synthetic tests in
-`tests/synthetic_deepseek2.rs` also assert the two backends' argmax is equal, so
+`tests/synthetic_deepseek2/` also assert the two backends' argmax is equal, so
 the cosine there is a report, not the gate. What still gates on it, all in
-`crates/infr-llama/tests/cpu_backend.rs`:
+`crates/infr-llama/tests/cpu_backend/`:
 
 - `gpu_seam_matches_cpu_qwen35moe`: top-5 overlap plus `cos > 0.5`.
 - `gpu_seam_matches_cpu_diffusion_gemma`: `overlap || cos > 0.78`, then
@@ -7644,7 +7648,7 @@ a silent fallback.
   `comp`** outright: V4's head dim 512 is past its attention bound, so a kernel
   there would serve no model yet (plan 09 S10). Metal's indexer kernel takes
   `block_ratio` but has not run anywhere; the macOS CI job runs
-  `crates/infr-metal/tests/parity.rs`, whose indexer case is ratio 1.
+  `crates/infr-metal/tests/parity/indexer.rs`, whose indexer case is ratio 1.
 - **The CPU attention arm widens the compressed prefix to f32 on every call**
   (2026-11-16): `len` rows per op, the same pattern as its raw cache, so a CSA
   layer at long context converts `ctx/4` rows per decode step before attending
@@ -7731,10 +7735,10 @@ and parity-tested on CPU + Vulkan (and typechecked on Metal). What is left:
   their key and tensor names in llama.cpp `5676dfbe0`; none was read in full),
   and only `deepseek4` emits these ops. Before the first of the three is ported,
   check their hyper-connection math against `deepseek4`'s and generalise the ops
-  (and the synthetic-model test in the style of `tests/synthetic_deepseek2.rs`)
-  rather than adding a second set. Recorded when phase 04 of the plans (the
-  MLA + indexer families, last present at `90540239`) was folded into
-  `docs/plan/00-index.md`'s candidates list.
+  (and the synthetic-model test in the style of
+  `tests/synthetic_deepseek2/deepseek4.rs`) rather than adding a second set.
+  Recorded when phase 04 of the plans (the MLA + indexer families, last present
+  at `90540239`) was folded into `docs/plan/00-index.md`'s candidates list.
 
 ### B-DSV4-CPU-PERF — what the V4 compressed layers still cost on the CPU (2026-11-16)
 
@@ -8138,9 +8142,9 @@ under S5/S6 of the old plan 09 and not built; the compressor ops are checked
 alone instead (`docs/models/deepseek-v4.md` § "Contracts the emit keeps").
 Evidence: a ratio-0 `hc_mult = 1` file exists as the CPU control arm of
 `synthetic_deepseek4_stream_mixing_is_load_bearing`
-(`crates/infr-llama/tests/synthetic_deepseek2.rs`; read: it asserts the `comb`
-perturbation is exactly inert there), but it checks no layer against a
-definition, and no compressed-layer `hc_mult = 1` fixture exists. llama.cpp's
+(`crates/infr-llama/tests/synthetic_deepseek2/deepseek4.rs`; read: it asserts
+the `comb` perturbation is exactly inert there), but it checks no layer against
+a definition, and no compressed-layer `hc_mult = 1` fixture exists. llama.cpp's
 `hc_mult == 4` assert means no oracle can check such a file.
 
 ### B-DEEPSEEK-OPEN-QUESTIONS — does a DeepSeek chat template end a turn outside the stop set (2026-12-13)
@@ -8438,7 +8442,7 @@ that probe and the empirically derived fragment mapping entirely on hardware
 that has it.
 
 **The GATE now exists** (`caps::check_coopmat2_support` over `Coopmat2Probe`,
-probed by `probe_coopmat2` in `lib.rs` and reported as `cm2:` in the device
+probed by `probe_coopmat2` in `probes.rs` and reported as `cm2:` in the device
 banner). It is a transcription of llama.cpp's — all seven coopmat2 feature bits
 plus `bufferDeviceAddress`, then fp16 A/B with fp16 AND fp32 accumulators at
 BOTH 128- and 256-invocation workgroup sizes, then `maxDimension >= 512` — and
@@ -9772,7 +9776,7 @@ unchanged, outputs stay bit-identical. Estimate 1–3 % of CPU decode on a
 many-core box; measure with `samply` / `perf c2c` on `infr bench --ngl 0`.
 
 Same backend, smaller: on the m = 1 path of CPU `Op::Linear`
-(`crates/infr-cpu/src/lib.rs`), `quantize_q8` of the activation row runs
+(`crates/infr-cpu/src/exec/linear.rs`), `quantize_q8` of the activation row runs
 serially per projection, so Q/K/V/gate/up re-quantize the same normed input.
 Estimated well under 1 %.
 
@@ -9806,13 +9810,13 @@ migration out of proportion to the defect:
   per-format `dpsub` / `wdec`) are copy-pasted across the `native_mmv*` and
   `native_gemm_mmq_*` shaders, and the `KV_IQ4NL_W` table is duplicated. A
   shared include has to reconcile per-file conditional helper sets and add
-  `build.rs` include wiring; textual drift risks the compiled SPV on the
-  byte-identity GEMM / MoE goldens.
+  build-script include wiring (`build/`); textual drift risks the compiled SPV
+  on the byte-identity GEMM / MoE goldens.
 - **`qk_norm_rope` vs `_interleaved`, `sample_topk` vs `moe_sample`** look
   duplicated but differ in push-constant and binding layouts (`kcap` + the SWA
   ring modulo; two-stage `PASS1` / `PASS2` / `CHAIN` with a buffer-sourced `u`
   vs single-stage with `u` in the push constant). Folding them means reconciling
-  those structs and the `build.rs` compile list, for a DRY gain.
+  those structs and the `build/shaders/` compile list, for a DRY gain.
 
 Re-read 2026-11-12: all four are still true and none is a clear pure win; each
 needs GPU byte-identity runs. The audit's `partial_cmp(..).unwrap()` theme is
@@ -9864,12 +9868,13 @@ job (`cargo test -p infr-metal -- --include-ignored`: MSL compile, the
   working set" error (`sc_embT` cached as f32, ~2x its f16 size) apart from a
   correctness bug.
 
-Separately, **DG's MoE runs on Metal's host path**: the device MoE arm in
-`exec.rs` (`device_ok`) requires separate gate / up banks and no per-expert down
-scale, and DG has a fused `gate_up_exps` plus `ffn_down_exps.scale`. A device
-path for that layout was judged too large to write blind. Metal's canvas
-attention also always takes the split-KV canvas kernel, never the flash / vec
-tiers, so its denoise rate is a conservative lower bound until profiled.
+Separately, **DG's MoE runs on Metal's host path**: the device MoE path
+(`moe_ffn_on_device` in `infr-metal/src/exec.rs`) requires separate gate / up
+banks and no per-expert down scale, and DG has a fused `gate_up_exps` plus
+`ffn_down_exps.scale`. A device path for that layout was judged too large to
+write blind. Metal's canvas attention also always takes the split-KV canvas
+kernel, never the flash / vec tiers, so its denoise rate is a conservative lower
+bound until profiled.
 
 ### B101 — CPU backend perf: what the CPU worklist left open (moved 2026-11-10)
 
@@ -9906,7 +9911,7 @@ open
 `deepseek.md` and the root `README.md` said no real V3.2 file could be obtained.
 One can, and the tree already tests it: `cpu_deepseek_v32_config` and the
 `#[ignore]`d `cpu_deepseek_v32_golden` in
-`crates/infr-llama/tests/cpu_backend.rs` run against
+`crates/infr-llama/tests/cpu_backend/deepseek.rs` run against
 `unsloth/DeepSeek-V3.2-GGUF`. That file declares
 `general.architecture = "deepseek2"` and carries no indexer tensors, so it runs
 the stage-2 dense-MLA path.
@@ -10202,7 +10207,7 @@ instead of from zero. Left:
   can still have it refused.
 - **The MTP rollback can leave a half-restored state behind.**
   `mtp_restore_delta` (in `seam/weights.rs`, called from the MTP loop in
-  `mtp/mod.rs` after a partial accept) copies the snapshot layer by layer and
+  `mtp/spec.rs` after a partial accept) copies the snapshot layer by layer and
   only then truncates `cached` and sets `written_end`. If a copy fails partway,
   the error propagates with `cached`/`written_end` unchanged and the snapshot
   still valid, while the live state is part snapshot, part live; a later turn
@@ -10227,9 +10232,10 @@ instead of from zero. Left:
 - B94 leans on rows past `last_written` being ignored. That is no longer true
   for ring and qwen35 sessions, which now track them; re-read B94 with that in
   mind before building it.
-- The DiffusionGemma "Paris" coherence tests in `tests/cpu_backend.rs` have not
-  been re-run since the seeded RNG changed (every even seed, the default 42
-  included, now draws a different stream); the model is not on the dev machine.
+- The DiffusionGemma "Paris" coherence tests in
+  `tests/cpu_backend/diffusion_gemma.rs` have not been re-run since the seeded
+  RNG changed (every even seed, the default 42 included, now draws a different
+  stream); the model is not on the dev machine.
 
 ### B136 — pipeline-cache tripwire: accepted limits (2026-11-12)
 
@@ -10385,7 +10391,7 @@ covered. The Metal sites compile for the Apple target but were not run.
   `library_literal_mode_does_not_match_special_token_text` execute. Still
   skipping there: `embedded_tokenizer_matches_sidecar` (needs a `tokenizer.json`
   beside the GGUF, which an HF cache snapshot does not have).
-- **Metal model-level tests.** The `metal_*` tests in `cpu_backend.rs` are
+- **Metal model-level tests.** The `metal_*` tests in `cpu_backend/metal.rs` are
   macOS-only and model-gated, and the `macos` job's Metal steps run only
   `-p infr-metal` and download nothing (confirmed in `ci.yml`). Metal's runner,
   session, slot pool and sampling integration therefore never executes anywhere
@@ -10396,10 +10402,10 @@ covered. The Metal sites compile for the Apple target but were not run.
   natively on Windows and under WSL (`internals/math.md`, "The bit-identity
   phase's record", S2).
 - **Tests that skip on an integrated GPU, and pass.** The qwen35 snapshot tests
-  in `seam/runner.rs` (`with_q35_vulkan`) skip where `max_decode_chain` is 1,
-  because no chain runs and no snapshot is taken. They print the reason on
-  stderr even without `--nocapture`; a run on the iGPU alone therefore does not
-  check them.
+  in `seam/runner/runner_tests/snapshot.rs` (`with_q35_vulkan`) skip where
+  `max_decode_chain` is 1, because no chain runs and no snapshot is taken. They
+  print the reason on stderr even without `--nocapture`; a run on the iGPU alone
+  therefore does not check them.
 
 ### B141 — assertions weaker than the tests' names (2026-11-11)
 
@@ -10586,9 +10592,9 @@ were open" (item 6).
 
 - **The Metal kernel has only been compiled for `aarch64-apple-darwin`, never
   run.** `attn_temp_matches_the_reference_factor` in
-  `infr-metal/tests/parity.rs` runs `attn_temp_f32` in CI's macOS Metal job; the
-  MSL source itself is compiled only at run time on a Mac. Nothing runs a
-  Mistral-Large-3 graph on Metal anywhere.
+  `infr-metal/tests/parity/attention.rs` runs `attn_temp_f32` in CI's macOS
+  Metal job; the MSL source itself is compiled only at run time on a Mac.
+  Nothing runs a Mistral-Large-3 graph on Metal anywhere.
 - **A graph holding `Op::AttnTemp` loses the decode replay** on Vulkan
   (`decode_refusal`, `NoDynKernel`) and on Metal (`replay_shape`,
   `static_walk_live_positions`), because the op's position is baked in. Those
@@ -10653,7 +10659,7 @@ were open" (item 6).
   `cargo test -p infr-vulkan --lib -- --include-ignored` reports
   `VUID-vkDestroyDevice-device-05137` (child objects alive at device destroy)
   once each in
-  `recorder::tests::embed_gather_refuses_a_forced_fold_on_an_unaligned_row`,
+  `recorder::tests::embed::embed_gather_refuses_a_forced_fold_on_an_unaligned_row`,
   `moe_topk_refuses_above_the_expert_ceiling` and
   `moe_topk_refuses_groups_it_cannot_route`, on both GPUs. Each test makes a
   dispatch refuse with an error and drops its recorder without `finish` (read,
@@ -10875,7 +10881,7 @@ on any OS, and first compiled and run by the macOS CI jobs. Left:
 - **Vulkan's `quant_kv.comp` still breaks a ±max tie toward `vmax`** for Q4_0
   and Q5_0, where the CPU, Metal and ggml's `quantize_row_q4_0_ref` take the
   first element of largest magnitude. Exact ties are rare in real activations.
-- **The MTP head's KV cache is not padded** (`mtp/mod.rs` allocates it
+- **The MTP head's KV cache is not padded** (`mtp/session.rs` allocates it
   directly), so on Metal its multi-row attention near the cache end takes a
   slower exact kernel. MTP is parked.
 - **Only the decode tape's test observes a kernel being taken.** Route
@@ -10896,7 +10902,7 @@ on any OS, and first compiled and run by the macOS CI jobs. Left:
   running assert-nothing probes in the CI test job.
 - Not read by any pass: `kv_cache.metal`'s first f16 / f32 writers, the
   `topk_mask` and lightning-indexer tail of `attention.metal`, the rest of
-  `elementwise_norms.metal`, most of `tests/parity.rs`, and
+  `elementwise_norms.metal`, most of `tests/parity/`, and
   `tests/kernel_names.rs`.
 
 ### B-MTP-UNPARK — what it takes to turn MTP back on (2026-12-08)
@@ -10912,7 +10918,7 @@ back: the gate in front of it, and the first bugs a re-enable hits.
 only `spec_accept` (plan 42, "Not in this plan").
 
 - **Blocked on:** `mtp_spec_matches_target_only_greedy` in
-  `crates/infr-llama/tests/cpu_backend.rs`, which is `#[ignore]`d and
+  `crates/infr-llama/tests/cpu_backend/mtp.rs`, which is `#[ignore]`d and
   deliberately not weakened. The int8-activation decode kernels carry per-token
   rounding noise, and the verify batch and the decode chain it must match run at
   different positions and KV state, so a close-margin greedy argmax flips. It is
@@ -10959,8 +10965,8 @@ only `spec_accept` (plan 42, "Not in this plan").
   - Read clean: the head graph op for op against `qwen35.cpp`'s MTP block, the
     loader's names, shapes and refusals, `catch_up`'s pairing, head-KV cleanup,
     the bonus token and the DeltaNet rollback bookkeeping.
-- **Found by the 2026-11-12 read of `mtp/`** (`tests/cpu_backend.rs` still calls
-  the public API):
+- **Found by the 2026-11-12 read of `mtp/`** (`tests/cpu_backend/mtp.rs` still
+  calls the public API):
   - **Per-request sampling does not reach the MTP branch.** Since `44aef85b` the
     speculative generators take `req` and poll its cancel latch; the request's
     sampling is still lost (above).
@@ -11073,7 +11079,7 @@ rest is the reviewer's account.
   the header blocks of the mmq shaders (not diffed against a llama.cpp
   checkout). Not reached: `matmul_native_off`, `matmul_native_splitk`,
   `matmul_native_f16a`, `matmul_native_f32a`, `dispatch_gemv_chunked`, and the
-  ignored GPU test bodies in `recorder.rs`.
+  ignored GPU test bodies in `recorder/recorder_tests/`.
 
 ### B156 — pager survey leftovers: MoE touch costs, test-only GPU pager surface, MoE DRAM policy (2026-11-13)
 
@@ -11178,13 +11184,13 @@ beyond the 2026-11-11 list:
 Still not read by any pass, stated as a gap:
 
 - **Tests, mostly.** The test code was swept for specific patterns and partly
-  read. Not read end to end: most of `infr-metal/tests/parity.rs` and
+  read. Not read end to end: most of `infr-metal/tests/parity/` and
   `kernel_names.rs`; the non-ignored host tests in
   `infr-vulkan/tests/ gemm_bench.rs` and `moe_id_gemv_real_dims.rs`; most of
-  `tests/synthetic_deepseek2.rs`; the bodies of the non-ignored `seam_op_parity`
-  tests; `seam/runner_tests.rs`, the test modules of `seam/weights.rs`, and
-  `recorder_tests.rs`; `infr-hub/src/testhttp.rs`; `infr-plat`'s Windows-job
-  native tests; the infr-server tests beyond a grep.
+  `tests/synthetic_deepseek2/`; the bodies of the non-ignored `seam_op_parity`
+  tests; `seam/runner/runner_tests/`, the test modules of `seam/weights.rs`, and
+  `recorder/recorder_tests/`; `infr-hub/src/testhttp.rs`; `infr-plat`'s
+  Windows-job native tests; the infr-server tests beyond a grep.
 - **Vulkan:** `matmul_native_off`, `matmul_native_splitk`, `matmul_native_f16a`,
   `matmul_native_f32a` and `dispatch_gemv_chunked` (what this list named before
   was read on 2026-11-13; see B155).
@@ -11208,8 +11214,8 @@ Still not read by any pass, stated as a gap:
 **Tag:** vulkan · metal · seam · performance
 
 The replay gate in `generate_dense_backend`
-(`crates/infr-llama/src/seam/runner.rs`) no longer carries correctness: after
-compiling the position-0 decode plan the runner asks
+(`crates/infr-llama/src/seam/runner/decode.rs`) no longer carries correctness:
+after compiling the position-0 decode plan the runner asks
 `Backend::decode_replay_ready` and takes the per-token path on a "no", and the
 graph is marked `Graph::replay_only`, which Vulkan, Metal and CPU refuse to run
 in a way that would read its baked positions. The gate's `mirror_admits` terms
@@ -11759,7 +11765,8 @@ the hardware GitHub assigns, and nothing in the logs says which. What each job
 covers:
 
 - the `linux`, `windows` and `macos` jobs (`cargo nextest run --workspace`):
-  `linear_prefill_matches_the_single_token_kernels_bitwise` (lib_tests.rs) and
+  `linear_prefill_matches_the_single_token_kernels_bitwise`
+  (exec/linear_tests.rs) and
   `expert_gemm_range_matches_the_single_token_kernels_bitwise` (moe.rs) run on
   every host and compare whatever route it takes against the single-token
   kernels, on both sides of `repack::packed_min_tokens`. The packed-only tests
@@ -11954,8 +11961,8 @@ holds the model".
   measured on the RX 7900 XTX only; the integrated GPU ran the fill tests for
   correctness, not for speed.
 - **Test gaps:** no test kills the reader inside a session or a forward (the
-  dead-reader path is tested on `FillReader` alone, in `pager.rs`), and
-  concurrent forwards on one backend were not reviewed against
+  dead-reader path is tested on `FillReader` alone, in `pager/pager_tests.rs`),
+  and concurrent forwards on one backend were not reviewed against
   `MoePagerSession::fills_copied`, which frees every staging slot whose
   recording's serial is at most the one just waited. The case to check: a second
   forward on another thread holding a recording with a lower serial that is not
@@ -12065,14 +12072,15 @@ below, each its own slice (the CPU remainder is in B173)
   test. Multi-GPU (pipeline, tensor-, expert-parallel) refuses LFM3 by its
   recurrent state, as it refuses qwen35.
 - **GPU parity tests pass silently without a device, unless one is named.**
-  `seam_op_parity.rs`'s `gpu()` goes through `infr_testkit::gpu_or_skip`, which
-  panics when `INFR_DEV` names a Vulkan device or `INFR_FORCE_WAVE64` is set;
-  otherwise it returns `None` when no Vulkan device opens and every case returns
-  early as a pass, with nothing on stderr; `synthetic_lfm3_vulkan_matches_cpu`
-  and the other `prefill_logits_vulkan` tests fail instead. A run on a GPU-less
-  box therefore reports the parity cases green. Printing the skip on the
-  harness's stderr (as `with_chain_vulkan` does) would at least show it; making
-  an explicit `--run-ignored` run fail without a device is the stronger option.
+  `seam_op_parity/main.rs`'s `gpu()` goes through `infr_testkit::gpu_or_skip`,
+  which panics when `INFR_DEV` names a Vulkan device or `INFR_FORCE_WAVE64` is
+  set; otherwise it returns `None` when no Vulkan device opens and every case
+  returns early as a pass, with nothing on stderr;
+  `synthetic_lfm3_vulkan_matches_cpu` and the other `prefill_logits_vulkan`
+  tests fail instead. A run on a GPU-less box therefore reports the parity cases
+  green. Printing the skip on the harness's stderr (as `with_chain_vulkan` does)
+  would at least show it; making an explicit `--run-ignored` run fail without a
+  device is the stronger option.
 - **Not supported:** the non-causal "d1" variant (`attention.causal = false`) is
   refused at load; `lfm2` / `lfm2moe` are separate archs and were not looked at
   beyond `lfm-base.cpp`, whose short convolution and dense FFN they share.
@@ -12143,14 +12151,15 @@ is `docs/internals/disk-streaming.md` §9.
   safetensors directory to f32. Small tensors; the estimate is low by the
   difference.
 - **The MTP head's norm widening is unverified at run time.**
-  `upload_mtp_head_bufs` (`mtp/mod.rs`) widens a non-F32 norm; only the name
+  `upload_mtp_head_bufs` (`mtp/weights.rs`) widens a non-F32 norm; only the name
   matcher (`the_norm_matcher_takes_exactly_the_listed_norm_tensors`) is tested.
   Needs a qwen35 MTP GGUF with F16 norms on a GPU backend.
 - **The norm guard cannot name the file tensor.**
   `infr_core::graph::check_norm_weights_f32` reports "tensor 17" because `wpush`
-  (`seam/runner.rs`) declares weights with no label; label them there or carry
-  the name in `wspecs`, whose hand-pushed entries for the globals would need
-  names too. The loader widens every norm, so the guard is a backstop.
+  (`seam/runner/weight_order.rs`) declares weights with no label; label them
+  there or carry the name in `wspecs`, whose hand-pushed entries for the globals
+  would need names too. The loader widens every norm, so the guard is a
+  backstop.
 - **Replayed streamed decode steps count no pager hits.** No `stage` call, so
   `paging.stats` omits a session's decode; crediting hits needs a counter-only
   entry point on `infr_core::pager::Pager`.
@@ -12159,7 +12168,7 @@ is `docs/internals/disk-streaming.md` §9.
   their dispatches bind the resident buffer, so with one on the output is not
   bit-identical to resident (on the default configuration no route differs).
   `_cm8` and BF16CM already compile under `-DSTREAMED` (`native_gemm_warp`'s
-  arena reads); `dead_streamed_twin` in `build.rs` drops their twins only
+  arena reads); `dead_streamed_twin` in `build/main.rs` drops their twins only
   because nothing calls them, so emit them and add `_at` recorder methods. Int8
   Q8_0 has `Recorder::matmul_i8cm_q8_0_at`, compiled for its parity test only;
   its row-scale variant's `_streamed` SPV is built with no `_at` method. fp8
@@ -12184,8 +12193,8 @@ is `docs/internals/disk-streaming.md` §9.
   remove it. Only matters while blocks are first placed.
 - **A session whose cache holds every block still reserves the layer-major
   activation** (`stream_layer_major_bytes` / `layer_major_act_bytes` in
-  `seam/mod.rs`, `ctx * n_embd * 4` bytes), which can keep a borderline budget
-  from holding every block. Not measured.
+  `seam/stream_fit.rs`, `seam/placement.rs`, `ctx * n_embd * 4` bytes), which
+  can keep a borderline budget from holding every block. Not measured.
 - **Not verified:** a slot placed past 4 GiB of an arena (no test allocates
   one); an f16 or f32 model larger than VRAM under AUTO placement (the f32
   pricing fix is unit-tested only); an f16 `w_off` (refused, as resident); the
@@ -12259,7 +12268,7 @@ shader bodies.
   `SpecMetalChat` refusal compiles only on macOS and has not been built or run.
   B137 records what JSON mode (`response_format`) left.
 - **MTP's `residual_dist` is quadratic in the support.** `dist_prob` is a linear
-  search and `residual_dist` (`seam/model.rs`) calls it per entry, so two
+  search and `residual_dist` (`seam/model/spec.rs`) calls it per entry, so two
   distributions spanning the vocabulary cost about the square of its size per
   call. A `top_p` of 1 with no top-k always returns the whole support (the old
   sorted path usually did too). Only matters once MTP is un-parked with sampling
@@ -12295,10 +12304,11 @@ at about the same cost.
 Recorded in `docs/testing/ci-matrix.md`, "Temp files on Windows".
 
 **Not covered:** code that builds a path under `std::env::temp_dir()` by hand,
-among them `infr-cli`'s `main.rs` sampling and bench scratch files,
-`infr-core`'s `kernel_cache` tests, `infr-llama`'s `hf_safetensors`
-`synthetic_dir`, `infr-testkit`'s `TempGguf`, the tolerance oracle's refcache
-support, `infr-metal`'s `tests/pcache.rs` and `infr-cpu`'s op-hash files
+among them `infr-cli`'s sampling and bench scratch files (`main_tests.rs`,
+`cmd/bench_tests.rs`, `sampling_defaults_tests.rs`), `infr-core`'s
+`kernel_cache` tests, `infr-llama`'s `hf_safetensors` `synthetic_dir`,
+`infr-testkit`'s `TempGguf`, the tolerance oracle's refcache support,
+`infr-metal`'s `tests/pcache.rs` and `infr-cpu`'s op-hash files
 (`grep -rn 'env::temp_dir()' crates` lists every one). None has been seen to
 flake; wrap one in `retry_denied` only if it does. Never reproduced, so a green
 run says little: if the failure comes back, it now comes after the last attempt,
@@ -12385,8 +12395,9 @@ f32"):
   in `deltanet_scan_bit_identical_to_serial` has `kd == vd`, so a transposed
   key/value dimension in the indexing would pass (real Qwen3.5 is square too).
   And `rows == 0` or a zero head dimension now panics in `chunks_mut` where the
-  old form returned an empty result; the only producer (`runner.rs`) passes the
-  batch size, and no zero-batch path was found.
+  old form returned an empty result; the only producer
+  (`seam/runner/deltanet.rs`) passes the batch size, and no zero-batch path was
+  found.
 - **Worth understanding: the int8 path amplifies last-bit differences.** Old
   against new decode logits on Qwen3-0.6B differ by up to about 1.2 absolute (KL
   up to 6e-2), from RoPE values that changed only in the last bit. The presumed
@@ -12876,8 +12887,8 @@ reviewer, none was run.
     panics when a Vulkan device is named and none of the listed ones is the
     pick. The production listing is unchanged.
   - **Left as they are, by design.** `resident_room`
-    (`infr-llama/tests/cpu_backend.rs`) treats a failed listing as "no verdict":
-    the load that follows reports the failure itself. `integrated()`
+    (`infr-llama/tests/cpu_backend/main.rs`) treats a failed listing as "no
+    verdict": the load that follows reports the failure itself. `integrated()`
     (`infr-vulkan/tests/work_split_parity.rs`) reads a failed listing as "not
     integrated": the test has already opened its backend through that file's own
     policy.
@@ -13528,15 +13539,15 @@ CPU").
 The CPU backend's kernel settings are single global values
 (`kernels.cpu.packed_tile`, `kernels.cpu.moe_blocking`,
 `kernels.cpu.moe_largest_first`, the decode-once route choices in
-`crates/infr-cpu/src/lib.rs`), so a setting that wins on one CPU and loses on
-another, or wins for one weight format and not another, has no home. Two
-measured cases need one (`perf/cpu.md`, "Packed GEMM token tiles, measured" and
-"MoE expert GEMMs: blocking and task order, measured"): the packed GEMM's token
-tile, where six beats eight for Q6_K on the Ryzen 5 7600 (Zen 4) and loses to it
-on the Ryzen 9 9950X3D (Zen 5) (whether Q4_K follows on Zen 4 is open); and the
-MoE expert blocking, which may pay at the AVX2 tier only. The Vulkan backend
-already has the shape: a table of rows keyed by device facts, with per-format
-parameters (`mmv_mw.decode_int8@q4_k`) and recorded evidence
+`crates/infr-cpu/src/exec/linear.rs`), so a setting that wins on one CPU and
+loses on another, or wins for one weight format and not another, has no home.
+Two measured cases need one (`perf/cpu.md`, "Packed GEMM token tiles, measured"
+and "MoE expert GEMMs: blocking and task order, measured"): the packed GEMM's
+token tile, where six beats eight for Q6_K on the Ryzen 5 7600 (Zen 4) and loses
+to it on the Ryzen 9 9950X3D (Zen 5) (whether Q4_K follows on Zen 4 is open);
+and the MoE expert blocking, which may pay at the AVX2 tier only. The Vulkan
+backend already has the shape: a table of rows keyed by device facts, with
+per-format parameters (`mmv_mw.decode_int8@q4_k`) and recorded evidence
 (`crates/infr-vulkan/src/tuning/table.toml`). The CPU equivalent is
 two-dimensional (owner, 2026-12-01): **per CPU and per data type**. A CPU has no
 driver layer, and the CPU model already determines its architecture and ISA, so
@@ -13566,8 +13577,8 @@ The prefill `Op::Linear` blocking (`crates/infr-cpu/src/prefill.rs`, sized from
   (`prefill::for_decoded_rows_mut`) takes Q6_K and Q5_0 at every tier from AVX2,
   and Q4_K and Q8_0 below AVX-512. Above it Q4_K's tiles take it, and Q8_0 keeps
   the batch kernel's fixed schedule (`q8_0_decodes_once` in
-  `crates/infr-cpu/src/lib.rs`), since its route lost on Llama-3.2-1B on the
-  Ryzen 5 7600 at both sizes; see B236. Below AVX-512 Q8_0 trades −0.65% at
+  `crates/infr-cpu/src/exec/linear.rs`), since its route lost on Llama-3.2-1B on
+  the Ryzen 5 7600 at both sizes; see B236. Below AVX-512 Q8_0 trades −0.65% at
   pp512 for +4.9% at pp2048 (the i7-1355U), which the owner accepted. Q5_0, Q4_K
   and Q6_K gained 2–14% on the 9950X3D, the 7600 and the i7-1355U
   (`perf/cpu.md`, "Decode-once per-row kernels, blocked"). Still on the fixed
@@ -13615,10 +13626,10 @@ The prefill `Op::Linear` blocking (`crates/infr-cpu/src/prefill.rs`, sized from
 **Tag:** perf · CPU backend · **Needs:** its own A/B
 
 Q8_0 takes the decode-once route (`kernels/rows.rs`, `Q8_0Rows`) below AVX-512
-only (`q8_0_decodes_once` in `crates/infr-cpu/src/lib.rs`). Below it the owner
-accepted the trade, a small loss on short prompts for a larger gain on long
-ones. At AVX-512 the route keeps the batch kernel's fixed schedule, because it
-lost at both prompt sizes on one CPU. Six alternated rounds each,
+only (`q8_0_decodes_once` in `crates/infr-cpu/src/exec/linear.rs`). Below it the
+owner accepted the trade, a small loss on short prompts for a larger gain on
+long ones. At AVX-512 the route keeps the batch kernel's fixed schedule, because
+it lost at both prompt sizes on one CPU. Six alternated rounds each,
 Llama-3.2-1B-Instruct Q8_0, `main` against the route (`perf/cpu.md`,
 "Decode-once per-row kernels, blocked"):
 
@@ -14052,9 +14063,9 @@ cache isolation, slot accounting and SSE framing held up. Not repeated here:
 2. **Stop strings have no length cap, and matching runs inside the shared GPU
    turn.** `StopMatcher::push` holds up to the longest stop, `find`s over all of
    it each token, and `longest_partial_suffix` can cost O(held²); `on_token`
-   runs in the decode loop under the per-iteration GPU turn of `seam/runner.rs`,
-   so a ~2 MiB stop (within the body limit) slows every `--parallel` slot.
-   Smaller instance: `repeat_last_n` up to `i32::MAX` builds
+   runs in the decode loop under the per-iteration GPU turn of
+   `seam/runner/decode.rs`, so a ~2 MiB stop (within the body limit) slows every
+   `--parallel` slot. Smaller instance: `repeat_last_n` up to `i32::MAX` builds
    `Penalties::apply`'s set over the whole prompt and reply each token. Fix: cap
    each stop's byte length (`400` naming `stop`); clamp `repeat_last_n` to the
    context.
@@ -14177,7 +14188,7 @@ tier; `token_logprob` sums in f64 and clamps NaN or -inf; the GPU gate's
 selection, tie overflow and CDF match the host's order; all -inf or NaN rows
 neither panic nor return a NaN id.
 
-**Not read:** MTP sampling (`seam/model.rs`), `moe_sample.comp`,
+**Not read:** MTP sampling (`seam/model/spec.rs`), `moe_sample.comp`,
 `dg_eb_sample.comp`, `argmax_prob.comp`, `/v1/completions` beyond its field
 list.
 
@@ -14262,9 +14273,9 @@ measured.
   `INFR_TUNE=gemm.cm8=true infr bench <gguf> -p 512 -n 0 -r 3` alternated with
   the default, plus the GPU-gated parity tests; a win becomes a `table.toml`
   row. The Xe1 iGPU is not the right part.
-- **A bm=64 `attn_nc_fa` build.** `attn_nc_fa_spv` (`gemm.rs`) has bm=32 and
-  bm=16 builds only. Worth building only if `gemm.cm8` stays opt-in on Arc and
-  attention is a measured share of its prefill.
+- **A bm=64 `attn_nc_fa` build.** `attn_nc_fa_spv` (`kernels/attn.rs`) has bm=32
+  and bm=16 builds only. Worth building only if `gemm.cm8` stays opt-in on Arc
+  and attention is a measured share of its prefill.
 - **`nc_mmq` and `nc_fma` on Arc.** Whether both non-coopmat GEMM arms are tuned
   for Alchemist was never measured (no Arc card here).
 - **Note, not a question: decode int8 dtype set.** The review's question of
@@ -14332,7 +14343,7 @@ S3 after it.
 
 ### B-BENCH-DG-METAL-LATE-REFUSAL — `infr bench` refuses Metal off macOS only at run time (2026-12-21)
 
-`infr bench`'s diffusion-gemma arm in `crates/infr-cli/src/main.rs` still
+`infr bench`'s diffusion-gemma arm in `crates/infr-cli/src/cmd/bench.rs` still
 compiles a Metal arm on every target and refuses it at run time, the shape plan
 42 R2 removed from `build_chat_model` (which now refuses through `ChatBackend`
 before any model file opens). The work: refuse Metal at backend selection there
@@ -14344,12 +14355,14 @@ error. Found in the R2 review; not run.
 A dense qwen35 (gated DeltaNet) model that overflows VRAM gets
 `Backend::dense_paged()`, and with it layer-major prefill by default
 (`paging.layer_major.unwrap_or(streaming)`): the only architecture gate at both
-`layer_major_prefill` call sites in `seam/runner.rs` is `!e2b`, and
-`dense_stream_groups` streams every layer's FFN groups, DeltaNet layers
-included. Nothing tests it: the Vulkan layer-major identity test,
+`layer_major_prefill` call sites in `seam/runner/prefill.rs` and
+`seam/runner/decode.rs` is `!e2b`, and `dense_stream_groups` streams every
+layer's FFN groups, DeltaNet layers included. Nothing tests it: the Vulkan
+layer-major identity test,
 `gpu_seam_dense_stream_prefill_layer_major_matches_chunk_major`
-(`tests/cpu_backend.rs`), runs Qwen3-1.7B only. A chunk-order mistake in the
-conv/S state carried between chunks inside one layer would go unseen.
+(`tests/cpu_backend/dense_stream.rs`), runs Qwen3-1.7B only. A chunk-order
+mistake in the conv/S state carried between chunks inside one layer would go
+unseen.
 
 - **The work:** the same identity test (layer-major against chunk-major, bit for
   bit, forced streaming) on a qwen35 model, run on the RX 9060 XT
@@ -14367,7 +14380,7 @@ The rules are in `docs/testing/synthetic-models.md`. Checked against
 `crates/infr-llama/tests/` on 2026-12-08, an architecture in
 `crates/infr-llama/src/arch.rs`'s `ALL` has a synthetic fixture when a
 `synthetic_*.rs` test builds a GGUF declaring it: `deepseek2`, `deepseek32` and
-`deepseek4` (`synthetic_deepseek2.rs`, `synthetic_deepseek4_llama_cpp.rs`),
+`deepseek4` (`synthetic_deepseek2/`, `synthetic_deepseek4_llama_cpp.rs`),
 `gemma3` (`synthetic_gemma3_linear_llama_cpp.rs`), `gemma4`
 (`synthetic_gemma4.rs`), `qwen3` (`synthetic_qwen3_yarn_llama_cpp.rs`), `lfm3`
 (`synthetic_lfm3.rs`), `llama` (`synthetic_float_stream.rs`, a float-weight
@@ -14402,7 +14415,7 @@ The order the plan set:
 
 **Tag:** cli · **Needs:** a Mac to verify on (none here)
 
-`resolve_backend` in `crates/infr-cli/src/main.rs` ends in
+`resolve_backend` in `crates/infr-cli/src/backend.rs` ends in
 `Backend::Vulkan(None)` on every OS when neither `--dev` nor `INFR_DEV` (or
 `[device] dev`) is set. `parse_dev_spec` maps only the literal `metal` to
 `Backend::Metal`. A Mac user therefore gets Vulkan by default and must pass

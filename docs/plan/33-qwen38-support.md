@@ -66,7 +66,8 @@ Qwen3.5-4B's, with exactly two differences:
 - the 4B has `blk.N.nextn.{eh_proj,enorm,hnorm,shared_head_norm}` — its MTP head
   is inline; the 27B ships MTP as a separate file (see below);
 - the 27B has `output.weight` — it does not tie its LM head, and the `untied_lm`
-  check in `seam/runner.rs` already detects and loads the untied case.
+  check in `seam/runner.rs` already detects the untied case, and
+  `seam/runner/weight_order.rs` loads it.
 
 The metadata-key sets differ only by `qwen35.nextn_predict_layers` and
 provenance/imatrix keys. So this classifies as **"only metadata differs"** under
@@ -81,7 +82,7 @@ categories.
   read as its own metadata key, never derived as `n_embd / n_head`, and weight
   shapes come from the GGUF tensor headers rather than from arithmetic.
 - **48 value heads over 16 key heads (a 3× ratio)** — the DeltaNet broadcast is
-  `h % nk` on every backend (`infr-cpu/src/lib.rs`, `deltanet.comp`,
+  `h % nk` on every backend (`infr-cpu/src/exec/recurrent.rs`, `deltanet.comp`,
   `deltanet_chunked.comp`), generic to any ratio. The cached 4B already runs a
   2× ratio, so this is a wider case of a live path, not an unimplemented one.
 - **`output_gate_type: "swish"`** in the HF config is a **dead key**. It appears
@@ -104,7 +105,7 @@ parameter scale, dense — end to end, including the Vulkan submit splitter. The
    `unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M` (16.5 GB). Both fit the 7900 XTX's 25.75
    GB.
 2. Run recipe step 7 in order: logits vs llama.cpp on CPU, then a CPU golden in
-   `cpu_backend.rs`, then `gpu_seam_matches_cpu_*`, then `infr compare`.
+   `tests/cpu_backend/`, then `gpu_seam_matches_cpu_*`, then `infr compare`.
 3. Only if something disagrees does this become a code task. **Budget the
    verification, not the implementation.**
 
@@ -129,7 +130,7 @@ Vulkan, add tolerance rows, and measure against llama.cpp at the usual depths.
   declaring `qwen35`, `block_count = 65`, `nextn_predict_layers = 1`, and
   carrying exactly `blk.64.{attn_*,ffn_*,nextn.*,post_attention_norm}` plus its
   own copies of `token_embd` / `output` / `output_norm`. The tensor names are
-  the ones `mtp/mod.rs` already knows — but `load_mtp_head` takes a single
+  the ones `mtp/weights.rs` already knows — but `load_mtp_head` takes a single
   `Gguf` handle, and nothing in `infr-hub`/`infr-cli` opens a second GGUF
   (`fetch_companions` is hardcoded to `generation_config.json`). So the head is
   loadable in principle and unreachable in practice. This is also moot until MTP

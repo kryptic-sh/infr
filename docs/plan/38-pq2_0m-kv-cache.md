@@ -172,9 +172,9 @@ about.
   with a shadow case. The Vulkan two-width test
   (`pq2_0m_kv_prefill_with_two_head_widths_stays_near_f16_on_vulkan`) waits for
   S3.
-- **Conflict risk:** `seam/runner.rs`, `seam/mod.rs`, the tolerance files and
-  `quant_kv.comp`. Port by reading `main`'s current shape first; the branch's
-  diff is a guide, not a patch.
+- **Conflict risk:** `seam/` (the branch predates the split of `runner.rs` and
+  `mod.rs`), the tolerance files and `quant_kv.comp`. Port by reading `main`'s
+  current shape first; the branch's diff is a guide, not a patch.
 - **Machine:** the Linux XTX and Raphael box. Metal's refusal is checked by CI.
 
 ### S2 — the tolerance bound

@@ -141,11 +141,11 @@ adds:
 ## S1, as built
 
 - **Host reads.** Every command buffer whose writes the host reads ends through
-  `end_for_host` (`lib.rs`): one `COMPUTE_SHADER | TRANSFER` to `HOST` barrier
-  (`HOST_READ`) at the end of each `one_shot` and recorder segment (`finish`,
-  `finish_nowait`, `end_segment`, the work-cut rollover). One barrier per
-  command buffer, none per dispatch. Raw `end_command_buffer` is left only in
-  the functions where the host reads nothing back (`upload_staged_ring`,
+  `end_for_host` (`staging.rs`): one `COMPUTE_SHADER | TRANSFER` to `HOST`
+  barrier (`HOST_READ`) at the end of each `one_shot` and recorder segment
+  (`finish`, `finish_nowait`, `end_segment`, the work-cut rollover). One barrier
+  per command buffer, none per dispatch. Raw `end_command_buffer` is left only
+  in the functions where the host reads nothing back (`upload_staged_ring`,
   `Recorder::discard`, `tp_record_copies`), which a unit test holds in the
   source, site by site.
 - **Staging ring.** Each ring copy ends with a `TRANSFER` to
@@ -161,13 +161,14 @@ adds:
   coherent, so nothing here changes on them.
 - **Placement moved on purpose**, `Staging` to `Readback`: the verify logits and
   hidden state, the decode hidden-state tap and the batched prefill's logits
-  (`runner.rs`), the denoise logits on the CPU and Metal (Vulkan's `sc_ping`
-  pair stays `Staging`: the next step's kernels read it). Buffers the GPU also
-  reads stay `Staging`: the paged MoE router ids (`moe_paged_ids`, read by the
-  layer's bucket and expert-GEMV kernels and by the host only on the small-m
-  split path), the decode feeds and ids (`dec_ids_buf`, `pos_buf`, `u_buf`, the
-  replay `params`), the expert pager's ring, tape and LUT, the forced routes.
-  Every other buffer's placement is unchanged.
+  (`runner.rs`, `runner/prefill.rs`, `runner/decode.rs`), the denoise logits on
+  the CPU and Metal (Vulkan's `sc_ping` pair stays `Staging`: the next step's
+  kernels read it). Buffers the GPU also reads stay `Staging`: the paged MoE
+  router ids (`moe_paged_ids`, read by the layer's bucket and expert-GEMV
+  kernels and by the host only on the small-m split path), the decode feeds and
+  ids (`dec_ids_buf`, `pos_buf`, `u_buf`, the replay `params`), the expert
+  pager's ring, tape and LUT, the forced routes. Every other buffer's placement
+  is unchanged.
 - **Runs, per device** (AMD Windows driver; Vulkan0 = RX 7900 XTX, Vulkan1 =
   Raphael iGPU). The paging gate's seven tests and the ring-settle GPU test
   passed 8 of 8 on each device, no self-skip; after the router ids went back to

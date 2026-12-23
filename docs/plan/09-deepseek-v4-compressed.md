@@ -44,7 +44,7 @@ another machine; until then the real file is checked by infr alone. The 60.8 GB
 binaries, so stock llama.cpp presumably cannot read it (not tried).
 
 The harness is `read_llama_debug_dump` and `prefill_matches_llama_debug_dump` in
-`cpu_backend.rs` (`INFR_LLAMA_DUMP`, `INFR_LLAMA_DUMP_MODEL`,
+`cpu_backend/llama_dump.rs` (`INFR_LLAMA_DUMP`, `INFR_LLAMA_DUMP_MODEL`,
 `INFR_LLAMA_DUMP_GEN`); add a `_dsv4` wrapper as LFM3 has. The bisect tools are
 in `docs/models/deepseek-v4-oracle.md` § "The synthetic llama.cpp oracle". The
 `deepseek-v3` tokenizer question is closed (`deepseek_v4_tokenizes_as_llama_cpp`

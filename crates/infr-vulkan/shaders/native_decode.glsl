@@ -612,10 +612,7 @@ void dqblk(uint gstart, out float v[32]) {  // hf/og/d constant; hoist branch, o
 // the byte lane. This IS the ALU floor of IQ4_XS decode: bytes-vs-speed showed IQ4_XS (4.25 bpw,
 // SMALLER than Q4_K's 4.5) running 1.55-2.1x SLOWER per dispatch at matched shapes — codebook-
 // gather ALU, not DRAM bandwidth.
-const uint KV_IQ4NL_W[4] = uint[](0xBFAD9881u, 0xF6EADDCFu, 0x26190D01u, 0x71594535u);
-int kv_iq4nl(uint idx) {
-    return bitfieldExtract(int(KV_IQ4NL_W[idx >> 2u]), int((idx & 3u) << 3u), 8);
-}
+#include "kv_iq4nl.glsl"
 #endif
 #if defined(FMT_MXFP4)
 // The MXFP4 nibble values, byte-packed 4-per-u32 for the reason given at KV_IQ4NL_W above.

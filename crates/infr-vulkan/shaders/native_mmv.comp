@@ -50,7 +50,7 @@ shared float red[2u * 64u];
 
 // Dot the 32-elem sub-block at element `gelem` against the activation block (qaw, scales da/sa):
 // dp4a Σ(q4·qa) then dl·dact·Σ − mm·sact (dl=d·sc, mm=dmin·m) — same math as native_mmv_id_q4k.
-float dpsub(uint gelem, uint qaw[8], float da, float sa) {
+float mmv_dpsub(uint gelem, uint qaw[8], float da, float sa) {
     uint bd = (gelem / 256u) * 144u; // super-block byte base
     uint sub = (gelem / 32u) & 7u;   // sub-block 0..7
     float d = wb_f16tof32(wb_ru16(bd));
@@ -78,35 +78,7 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
 // Q6_K: [u8 ql[128]][u8 qh[64]][i8 scales[16]][f16 d] = 210 bytes, 256 elements. The i8 scale
 // covers 16 elements, so the 32-block splits into two dp4a groups. The 6-bit q is re-biased to
 // signed (q−32) at pack time (fits int8) — no min/Σa term needed.
-int sgn8(uint b) { return int(b) - ((b > 127u) ? 256 : 0); }
-
-float dpsub(uint gelem, uint qaw[8], float da, float sa) {
-    uint bd = (gelem / 256u) * 210u;
-    uint p0 = gelem % 256u;
-    float d = wb_f16tof32(wb_ru16(bd + 208u));
-    uint hf = p0 / 128u; uint og = (p0 % 128u) / 32u;
-    uint qho = hf * 32u; uint scbase = bd + 192u + hf * 8u + 2u * og;
-    bool high = og >= 2u; uint qshift = og * 2u;
-    uint qoff = bd + hf * 64u + (((og & 1u) == 1u) ? 32u : 0u); // ql half (qa/qb) once
-    uint lbase = p0 % 32u;                                      // == 0 (gelem is 32-aligned)
-    int dp0 = 0; int dp1 = 0;
-    for (uint j = 0u; j < 8u; j++) {
-        uint qp = 0u;
-        for (uint b = 0u; b < 4u; b++) {
-            uint w = j * 4u + b;
-            uint base = wb_rb(qoff + lbase + w);
-            uint qh = wb_rb(bd + 128u + qho + lbase + w);
-            uint nib = high ? (base >> 4u) : (base & 0xFu);
-            uint q = nib | (((qh >> qshift) & 3u) << 4u);
-            qp |= ((q - 32u) & 0xFFu) << (b * 8u); // two's-complement signed byte
-        }
-        if (j < 4u) { dp0 += dotPacked4x8EXT(int(qp), int(qaw[j])); }
-        else        { dp1 += dotPacked4x8EXT(int(qp), int(qaw[j])); }
-    }
-    float sc0 = float(sgn8(wb_rb(scbase)));
-    float sc1 = float(sgn8(wb_rb(scbase + 1u)));
-    return d * da * (sc0 * float(dp0) + sc1 * float(dp1));
-}
+#include "mmv_dpsub_q6k.glsl"
 #endif
 
 #ifdef FMT_IQ4XS
@@ -116,13 +88,10 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
 // 6-bit scale dl per 32-elem sub-block (symmetric, like Q6_K — no min/Σa term). Element order:
 // elems 0..15 = KV[qs[j]&0xF], elems 16..31 = KV[qs[j]>>4] (j=0..15), matching the activation qaw's
 // natural order (qaw[j] covers elems 4j..4j+3). Same dl*KV product as the scalar dqblk decode.
-// Byte-packed LUT (see native_decode.glsl's kv_iq4nl): a 4-way dynamic index + bitfieldExtract
+// Byte-packed LUT (kv_iq4nl.glsl): a 4-way dynamic index + bitfieldExtract
 // instead of a 16-way dynamic index — same values, bit-identical, cheaper ALU.
-const uint KV_IQ4NL_W[4] = uint[](0xBFAD9881u, 0xF6EADDCFu, 0x26190D01u, 0x71594535u);
-int kv_iq4nl(uint idx) {
-    return bitfieldExtract(int(KV_IQ4NL_W[idx >> 2u]), int((idx & 3u) << 3u), 8);
-}
-float dpsub(uint gelem, uint qaw[8], float da, float sa) {
+#include "kv_iq4nl.glsl"
+float mmv_dpsub(uint gelem, uint qaw[8], float da, float sa) {
     uint p = gelem % 256u;
     uint bd = (gelem / 256u) * 136u;
     float d = wb_f16tof32(wb_ru16(bd));
@@ -170,8 +139,8 @@ void main() {
         for (uint j = 0u; j < 8u; j++) { qaw[j] = qa[s * 8u + j]; }
         float da = float(dact[s]);
         float sa = float(sact[s]);
-        acc0 += dpsub(wb0 + s * 32u, qaw, da, sa);
-        if (has1) { acc1 += dpsub(wb0 + pc.in_f + s * 32u, qaw, da, sa); }
+        acc0 += mmv_dpsub(wb0 + s * 32u, qaw, da, sa);
+        if (has1) { acc1 += mmv_dpsub(wb0 + pc.in_f + s * 32u, qaw, da, sa); }
     }
     red[t] = acc0;
     red[64u + t] = acc1;

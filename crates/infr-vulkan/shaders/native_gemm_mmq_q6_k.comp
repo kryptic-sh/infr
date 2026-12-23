@@ -137,7 +137,7 @@ uint rw(uint byte) {
 }
 #include "wb_ru16.glsl"
 #include "wb_f16.glsl"
-int sgn8(uint b) { return int(b << 24u) >> 24; }
+#include "wb_sgn8_shift.glsl"
 
 void main() {
 #ifdef STREAMED
@@ -215,7 +215,7 @@ void main() {
             uint og = (p0 % 128u) / 32u;
             float d = wb_f16tof32(wb_ru16(bd + 208u));
             uint sc_idx = hf * 8u + h + 2u * og;
-            Bdl[idx] = d * float(sgn8(wb_rb(bd + 192u + sc_idx)));
+            Bdl[idx] = d * float(wb_sgn8_shift(wb_rb(bd + 192u + sc_idx)));
         }
         // stage weights: BN cols × WPB words, (q6 − 32) → packed signed int8
         for (uint idx = li; idx < BN * WPB; idx += THREADS) {

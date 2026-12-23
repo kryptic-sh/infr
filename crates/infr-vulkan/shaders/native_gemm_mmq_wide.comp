@@ -121,7 +121,7 @@ shared float Bdl[BK_BLKS * BN];
 #endif
 
 #ifdef FMT_Q6K
-int sgn8(uint b) { return int(b << 24u) >> 24; }
+#include "wb_sgn8_shift.glsl"
 #endif
 
 #ifdef FMT_Q5_0
@@ -289,8 +289,8 @@ void main() {
             float d = wb_f16tof32(arena_word(dbyte >> 2u) >> ((dbyte & 2u) * 8u));
             uint scbase = bd + 192u + hf * 8u + 2u * og;
             uint scw = arena_word(scbase >> 2u) >> ((scbase & 2u) * 8u);
-            Bdl[(b * 2u + 0u) * BN + cc] = d * float(sgn8(scw & 0xFFu));
-            Bdl[(b * 2u + 1u) * BN + cc] = d * float(sgn8((scw >> 8u) & 0xFFu));
+            Bdl[(b * 2u + 0u) * BN + cc] = d * float(wb_sgn8_shift(scw & 0xFFu));
+            Bdl[(b * 2u + 1u) * BN + cc] = d * float(wb_sgn8_shift((scw >> 8u) & 0xFFu));
 
             uint qoff = bd + hf * 64u + (og & 1u) * 32u;
             uint qhbase = bd + 128u + hf * 32u;

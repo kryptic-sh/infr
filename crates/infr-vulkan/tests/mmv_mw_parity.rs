@@ -1,6 +1,6 @@
 //! The multi-warp dp4a decode GEMV (`native_mmv_mw.comp`, wave32-native route) must match the
 //! validated 64-thread `native_mmv` dp4a kernel at the real projection shapes — both quantize the
-//! activation identically (quant_q8) and use the identical `dpsub` math, differing ONLY in the
+//! activation identically (quant_q8) and use the identical `mmv_dpsub` math, differing ONLY in the
 //! reduction (warp-per-row subgroupAdd vs shared-tree) and lane→sub-block mapping, so the gap is
 //! pure float-reassociation. Proves mmv_mw inherits native_mmv's correctness. Run:
 //!   cargo test -p infr-vulkan --test mmv_mw_parity -- --ignored --nocapture
@@ -160,7 +160,8 @@ fn f16v(lo: u8, hi: u8) -> f32 {
     half::f16::from_le_bytes([lo, hi]).to_f32()
 }
 
-/// Host replay of native_mmv_mw.comp's FMT_Q2K dpsub (exact integer dot per 16-elem scale group).
+/// Host replay of native_mmv_mw.comp's FMT_Q2K mmv_dpsub (exact integer dot per 16-elem scale
+/// group).
 fn dpsub_q2k(w: &[u8], gelem: usize, qa: &[i8], xbase: usize, da: f32) -> f32 {
     let bd = (gelem / 256) * 84;
     let p0 = gelem % 256;
@@ -187,7 +188,7 @@ fn dpsub_q2k(w: &[u8], gelem: usize, qa: &[i8], xbase: usize, da: f32) -> f32 {
     da * (dl0 * dp0 as f32 + dl1 * dp1 as f32) - da * (ml0 * s0 as f32 + ml1 * s1 as f32)
 }
 
-/// Host replay of native_mmv_mw.comp's FMT_Q3K dpsub.
+/// Host replay of native_mmv_mw.comp's FMT_Q3K mmv_dpsub.
 fn dpsub_q3k(w: &[u8], gelem: usize, qa: &[i8], xbase: usize, da: f32) -> f32 {
     let bd = (gelem / 256) * 110;
     let p0 = gelem % 256;
@@ -352,11 +353,12 @@ fn mmv_mw_q2k_q3k_match_host_reference() {
 
 // ── Q5_K host-reference parity (NEW int8 arm — previously no int8 kernel in either stream) ──────
 // Q5_K has no `native_mmv` (64-thread tree) twin either, so the reference is the same host-emulation
-// technique as Q2_K/Q3_K above: replay `native_mmv_mw.comp`'s FMT_Q5K `dpsub` byte-at-a-time in Rust
-// against the GPU's own quant_q8 outputs (qa/dact/sact read back), independent of the shader's
+// technique as Q2_K/Q3_K above: replay `native_mmv_mw.comp`'s FMT_Q5K `mmv_dpsub` byte-at-a-time in
+// Rust against the GPU's own quant_q8 outputs (qa/dact/sact read back), independent of the shader's
 // word-parallel u32 unpack (a from-scratch re-derivation of the block_q5_K bit layout — 4-bit `qs`
 // nibble + a 5th bit from a `qh` plane shared across all 8 sub-blocks, same 6-bit packed scale/min
-// as Q4_K — not a copy of the GLSL). Unlike Q2_K/Q3_K, Q5_K's `dpsub` DOES need the min term, so
+// as Q4_K — not a copy of the GLSL). Unlike Q2_K/Q3_K, Q5_K's `mmv_dpsub` DOES need the min term,
+// so
 // (unlike those two) this reads `sact` back from the GPU rather than recomputing per-block sums —
 // same shape as Q4_K's `f0*da*dp - f1*sa` accumulation.
 
@@ -371,7 +373,7 @@ fn k4_host(i: usize, sb: usize, w: &[u8]) -> (u32, u32) {
     }
 }
 
-/// Host replay of `native_mmv_mw.comp`'s FMT_Q5K dpsub. Block layout: [f16 d][f16 dmin][u8
+/// Host replay of `native_mmv_mw.comp`'s FMT_Q5K mmv_dpsub. Block layout: [f16 d][f16 dmin][u8
 /// scales[12]][u8 qh[32]][u8 qs[128]] = 176 bytes, 256 elements — `qh` is one shared 32-byte plane
 /// for the whole super-block, bit `sub` (0..7) selects the 5th bit for sub-block `sub`.
 fn dpsub_q5k(w: &[u8], gelem: usize, qa: &[i8], xbase: usize, da: f32, sa: f32) -> f32 {

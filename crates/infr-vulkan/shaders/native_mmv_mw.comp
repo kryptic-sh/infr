@@ -66,12 +66,7 @@ layout(binding = 4) buffer YB { float y_buf[]; };
 // Unaligned u32 via two word loads + funnel shift (same as native_decode.glsl's ru32u — Q3_K's
 // 110-byte blocks are only 2-aligned). #ifdef-guarded so the pre-existing Q4K/Q6K SPIR-V stays
 // byte-identical.
-uint ru32u(uint byte) {
-    uint w0 = NW(byte >> 2u);
-    uint sh = (byte & 3u) << 3u;
-    if (sh == 0u) { return w0; }
-    return (w0 >> sh) | (NW((byte >> 2u) + 1u) << (32u - sh));
-}
+#include "wb_ru32u.glsl"
 #endif
 #include "wb_f16.glsl"
 
@@ -81,8 +76,8 @@ uint ru32u(uint byte) {
 
 #ifdef FMT_Q4K
 // Dot the 32-elem sub-block at element `gelem` against the activation block — same math (and same
-// per-block value) as native_mmv.comp's dpsub.
-float dpsub(uint gelem, uint qaw[8], float da, float sa) {
+// per-block value) as native_mmv.comp's mmv_dpsub.
+float mmv_dpsub(uint gelem, uint qaw[8], float da, float sa) {
     uint bd = (gelem / 256u) * 144u;
     uint sub = (gelem / 32u) & 7u;
     float d = wb_f16tof32(wb_ru16(bd));
@@ -112,7 +107,7 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
 // bit-plane derivation) — this is the m=1 decode twin, dot-reduced per-lane instead of packed into
 // qp[8] for a multi-row caller.
 uint qhword_q5k(uint bd) { return (bd + 16u) >> 2u; }
-float dpsub(uint gelem, uint qaw[8], float da, float sa) {
+float mmv_dpsub(uint gelem, uint qaw[8], float da, float sa) {
     uint bd = (gelem / 256u) * 176u;
     uint sub = (gelem / 32u) & 7u;
     float d = wb_f16tof32(wb_ru16(bd));
@@ -139,34 +134,7 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
 #endif
 
 #ifdef FMT_Q6K
-int sgn8(uint b) { return int(b) - ((b > 127u) ? 256 : 0); }
-float dpsub(uint gelem, uint qaw[8], float da, float sa) {
-    uint bd = (gelem / 256u) * 210u;
-    uint p0 = gelem % 256u;
-    float d = wb_f16tof32(wb_ru16(bd + 208u));
-    uint hf = p0 / 128u; uint og = (p0 % 128u) / 32u;
-    uint qho = hf * 32u; uint scbase = bd + 192u + hf * 8u + 2u * og;
-    bool high = og >= 2u; uint qshift = og * 2u;
-    uint qoff = bd + hf * 64u + (((og & 1u) == 1u) ? 32u : 0u);
-    uint lbase = p0 % 32u;
-    int dp0 = 0; int dp1 = 0;
-    for (uint j = 0u; j < 8u; j++) {
-        uint qp = 0u;
-        for (uint b = 0u; b < 4u; b++) {
-            uint w = j * 4u + b;
-            uint base = wb_rb(qoff + lbase + w);
-            uint qh = wb_rb(bd + 128u + qho + lbase + w);
-            uint nib = high ? (base >> 4u) : (base & 0xFu);
-            uint q = nib | (((qh >> qshift) & 3u) << 4u);
-            qp |= ((q - 32u) & 0xFFu) << (b * 8u);
-        }
-        if (j < 4u) { dp0 += dotPacked4x8EXT(int(qp), int(qaw[j])); }
-        else        { dp1 += dotPacked4x8EXT(int(qp), int(qaw[j])); }
-    }
-    float sc0 = float(sgn8(wb_rb(scbase)));
-    float sc1 = float(sgn8(wb_rb(scbase + 1u)));
-    return d * da * (sc0 * float(dp0) + sc1 * float(dp1));
-}
+#include "mmv_dpsub_q6k.glsl"
 #endif
 
 #ifdef FMT_Q2K
@@ -178,7 +146,7 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
 // the scalar dqblk's dequant values, reassociated. Element addressing mirrors native_decode.glsl's
 // FMT_Q2K dqblk: a 32-aligned run has constant half `n` and plane `shift`, its 2-bit codes are 8
 // consecutive ALIGNED words at bd+16+32n (84-byte blocks are word-aligned).
-float dpsub(uint gelem, uint qaw[8], float da, float sa) {
+float mmv_dpsub(uint gelem, uint qaw[8], float da, float sa) {
     uint bd = (gelem / 256u) * 84u;
     uint p0 = gelem % 256u;
     float d = wb_f16tof32(wb_ru16(bd + 80u));
@@ -211,13 +179,13 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
 // scale covers 16 elements → two dp4a groups per 32-block; q = (low2 | hbit<<2) − 4 is SYMMETRIC
 // (∈ −4..3, fits a signed byte) so there is no min/Σa term. Bit math mirrors native_decode.glsl's
 // FMT_Q3K dqblk exactly (aux[] scale unpack, plane shift, hmask bit jg); blocks are only
-// 2-aligned → ru32u funnel loads.
-int sgn8(uint b) { return int(b) - ((b > 127u) ? 256 : 0); }
-float dpsub(uint gelem, uint qaw[8], float da, float sa) {
+// 2-aligned → wb_ru32u funnel loads.
+#include "wb_sgn8.glsl"
+float mmv_dpsub(uint gelem, uint qaw[8], float da, float sa) {
     uint bd = (gelem / 256u) * 110u;
     uint p0 = gelem % 256u;
     float d_all = wb_f16tof32(wb_ru16(bd + 108u));
-    uint a0 = ru32u(bd + 96u); uint a1 = ru32u(bd + 100u); uint a2 = ru32u(bd + 104u);
+    uint a0 = wb_ru32u(bd + 96u); uint a1 = wb_ru32u(bd + 100u); uint a2 = wb_ru32u(bd + 104u);
     uint k1 = 0x03030303u; uint k2 = 0x0f0f0f0fu; uint tmp = a2;
     uint aux[4];
     aux[2] = ((a0 >> 4u) & k2) | (((tmp >> 4u) & k1) << 4u);
@@ -227,8 +195,8 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
     uint is0 = p0 / 16u;
     uint sb0 = (aux[is0 >> 2u] >> ((is0 & 3u) * 8u)) & 0xFFu;
     uint sb1 = (aux[(is0 + 1u) >> 2u] >> (((is0 + 1u) & 3u) * 8u)) & 0xFFu;
-    float sc0 = float(sgn8(sb0) - 32);
-    float sc1 = float(sgn8(sb1) - 32);
+    float sc0 = float(wb_sgn8(sb0) - 32);
+    float sc1 = float(wb_sgn8(sb1) - 32);
     uint n = p0 / 128u;
     uint jj = (p0 % 128u) / 32u;
     uint shift = 2u * jj;
@@ -236,8 +204,8 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
     uint qb = bd + 32u + 32u * n;   // low-2-bit byte base for this run
     int dp0 = 0; int dp1 = 0;
     for (uint j = 0u; j < 8u; j++) {
-        uint q4 = ((ru32u(qb + j * 4u) >> shift) & 0x03030303u)
-            | (((ru32u(bd + j * 4u) >> jg) & 0x01010101u) << 2u);
+        uint q4 = ((wb_ru32u(qb + j * 4u) >> shift) & 0x03030303u)
+            | (((wb_ru32u(bd + j * 4u) >> jg) & 0x01010101u) << 2u);
         uint qp = 0u;
         for (uint b = 0u; b < 4u; b++) {
             uint q = (q4 >> (8u * b)) & 7u;
@@ -264,7 +232,7 @@ void main() {
     for (uint s = lane; s < nsub; s += uint(SG)) {
         uint qaw[8];
         [[unroll]] for (uint j = 0u; j < 8u; j++) { qaw[j] = qa[s * 8u + j]; }
-        acc += dpsub(wb + s * 32u, qaw, float(dact[s]), float(sact[s]));
+        acc += mmv_dpsub(wb + s * 32u, qaw, float(dact[s]), float(sact[s]));
     }
     float sum = subgroupAdd(acc);
     if (lane == 0u) {

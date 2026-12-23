@@ -129,7 +129,7 @@ impl<'a> Recorder<'a> {
         args_off: u64,
     ) {
         if k.is_unbuilt() {
-            self.skip_unbuilt(&k);
+            self.skip_dispatch(self.be.build_error(&k));
             return;
         }
         // Auto-label (INFR_PROF_OPS): every dispatch stamps a timestamp tagged with its kernel name
@@ -164,7 +164,10 @@ impl<'a> Recorder<'a> {
         self.indirect_pending.set(true);
         self.sync(&all_reads[..split + 1], &write_bufs[..n_out], false);
         self.indirect_pending.set(false);
-        self.bind_descriptors(k, buffers);
+        if let Err(e) = self.bind_descriptors(k, buffers) {
+            self.skip_dispatch(e);
+            return;
+        }
         let device = &self.be.shared.device;
         unsafe {
             if k.push_size > 0 {
@@ -180,14 +183,14 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    /// In place of a dispatch of a kernel that did not build ([`ComputeKernel::is_unbuilt`]):
-    /// record nothing, drop what was said about the dispatch, and fail the recording with the
-    /// build's error.
+    /// In place of a dispatch that cannot be recorded (its kernel did not build, or no
+    /// descriptor set could be allocated for it): drop what was said about the dispatch and
+    /// fail the recording with `e`.
     #[cold]
-    fn skip_unbuilt(&self, k: &ComputeKernel) {
+    fn skip_dispatch(&self, e: infr_core::error::Error) {
         self.work_next.set(None);
         self.next_label.set(None);
-        self.fail(self.be.build_error(k));
+        self.fail(e);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -202,7 +205,7 @@ impl<'a> Recorder<'a> {
         gz: u32,
     ) {
         if k.is_unbuilt() {
-            self.skip_unbuilt(&k);
+            self.skip_dispatch(self.be.build_error(&k));
             return;
         }
         // Auto-label (INFR_PROF_OPS): see `dispatch_indirect` — kernel-name timestamp per dispatch.
@@ -219,7 +222,10 @@ impl<'a> Recorder<'a> {
             handles[i] = b.buffer;
         }
         self.sync(&handles[..split], &handles[split..n], false);
-        self.bind_descriptors(k, buffers);
+        if let Err(e) = self.bind_descriptors(k, buffers) {
+            self.skip_dispatch(e);
+            return;
+        }
         let device = &self.be.shared.device;
 
         unsafe {

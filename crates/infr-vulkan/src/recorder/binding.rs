@@ -38,7 +38,15 @@ impl<'a> Recorder<'a> {
     }
 
     /// Allocate a descriptor set from the active pool, growing the chain when it runs dry.
-    fn alloc_set(&self, layout: vk::DescriptorSetLayout) -> vk::DescriptorSet {
+    fn alloc_set(&self, layout: vk::DescriptorSetLayout) -> Result<vk::DescriptorSet> {
+        #[cfg(test)]
+        if let Some(left) = crate::TEST_DESC_SETS_LEFT.with(std::cell::Cell::get) {
+            if left == 0 {
+                return Err(be("planted descriptor set allocation failure"));
+            }
+            crate::TEST_DESC_SETS_LEFT.with(|n| n.set(Some(left - 1)));
+        }
+        let failed = |e: vk::Result| be(format!("alloc descriptor set: {e}"));
         let device = &self.be.shared.device;
         let try_alloc = |pool: vk::DescriptorPool| unsafe {
             device.allocate_descriptor_sets(
@@ -49,13 +57,13 @@ impl<'a> Recorder<'a> {
         };
         let cur = *self.pools.borrow().last().expect("≥1 descriptor pool");
         match try_alloc(cur) {
-            Ok(sets) => sets[0],
+            Ok(sets) => Ok(sets[0]),
             Err(vk::Result::ERROR_OUT_OF_POOL_MEMORY | vk::Result::ERROR_FRAGMENTED_POOL) => {
-                let fresh = Self::new_desc_pool(device).expect("grow descriptor pool");
+                let fresh = Self::new_desc_pool(device)?;
                 self.pools.borrow_mut().push(fresh);
-                try_alloc(fresh).expect("alloc descriptor set (fresh pool)")[0]
+                try_alloc(fresh).map(|sets| sets[0]).map_err(failed)
             }
-            Err(e) => panic!("alloc descriptor set: {e}"),
+            Err(e) => Err(failed(e)),
         }
     }
 
@@ -68,7 +76,13 @@ impl<'a> Recorder<'a> {
     /// docs/perf/playbook.md's bottleneck taxonomy). Falls back to the pooled alloc_set +
     /// update_descriptor_sets + cmd_bind_descriptor_sets sequence when the extension is
     /// unavailable; `k.ds_layout` was built to match (see `ops.rs`).
-    pub(super) fn bind_descriptors(&self, k: ComputeKernel, buffers: &[vk::DescriptorBufferInfo]) {
+    /// Fails only when a descriptor set cannot be allocated (the pooled path): the caller then
+    /// records no dispatch and fails the recording.
+    pub(super) fn bind_descriptors(
+        &self,
+        k: ComputeKernel,
+        buffers: &[vk::DescriptorBufferInfo],
+    ) -> Result<()> {
         let device = &self.be.shared.device;
         unsafe {
             device.cmd_bind_pipeline(self.cmd.get(), vk::PipelineBindPoint::COMPUTE, k.pipeline)
@@ -100,7 +114,7 @@ impl<'a> Recorder<'a> {
                 );
             }
         } else {
-            let set = self.alloc_set(k.ds_layout);
+            let set = self.alloc_set(k.ds_layout)?;
             for i in 0..n {
                 ds_writes[i] = vk::WriteDescriptorSet::default()
                     .dst_set(set)
@@ -120,6 +134,7 @@ impl<'a> Recorder<'a> {
                 );
             }
         }
+        Ok(())
     }
 
     /// `&dyn Buffer` → `&VkBuffer` for the recorder's binding/handle helpers, PANICKING on a

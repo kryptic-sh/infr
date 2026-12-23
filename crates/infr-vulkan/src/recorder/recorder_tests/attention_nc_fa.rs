@@ -837,6 +837,48 @@ fn a_failed_recording_is_not_submitted_by_a_work_cut() {
     );
 }
 
+/// A dispatch cut into ranges binds again in each new command buffer. A descriptor set that
+/// cannot be allocated there fails the recording.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_failed_descriptor_set_allocation_at_a_work_cut_fails_the_recording() {
+    let (q_len, kv_len, nh, nkv, hd) = (448, 2000, 16, 8, 128);
+    let mut cfg = crate::test_config();
+    cfg.kernels.vulkan.push_desc = false;
+    cfg.kernels.vulkan.tune = infr_core::config::tune::TuneMap {
+        entries: infr_core::config::tune::parse_list("submit.budget_ms=1,submit.prior_gflops=1")
+            .expect("tune list"),
+    };
+    let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+    let q = upf16(&be, &vec![0.5; q_len * nh * hd]);
+    let kv = upf16(&be, &vec![0.5; kv_len * nkv * hd]);
+    let out = be
+        .alloc(q_len * nh * hd * 4, BufferUsage::Activations)
+        .unwrap();
+    let rec = be.recorder().unwrap();
+    // The dispatch's own set, and none for the buffer its second range opens.
+    crate::TEST_DESC_SETS_LEFT.with(|n| n.set(Some(1)));
+    rec.attention_prefill_nc_fa(
+        q.as_ref(),
+        kv.as_ref(),
+        kv.as_ref(),
+        out.as_ref(),
+        q_len,
+        kv_len,
+        nh,
+        nkv,
+        hd,
+        kv_len - q_len,
+        0,
+        0.0,
+        kv_len * nkv * hd,
+    );
+    crate::TEST_DESC_SETS_LEFT.with(|n| n.set(None));
+    let why = rec.finish().expect_err("the recording failed").to_string();
+    assert!(why.contains("descriptor set"), "{why}");
+    assert!(be.segment_cuts().work > 0, "no range opened a new buffer");
+}
+
 /// One `attn_nc_fa` microbenchmark cell: `(label, rows, kv_len, nh, nkv, hd, window, ring
 /// rows)`; the query rows sit at the end of the context (`pos = kv_len - rows`).
 type NcFaBenchCell = (

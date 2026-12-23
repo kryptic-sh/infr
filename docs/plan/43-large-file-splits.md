@@ -160,7 +160,6 @@ Not scheduled.
   passed on the RX 7900 XTX (RADV, Mesa 26.3.2); `bonsai2`, `exl3_qwen3` and
   `qwen3` failed on the same lines at `e179c15e`, the tree before the move, and
   every figure `qwen3` printed was the same on both.
-- `adapter/linear_route.rs` is past the file-size limit.
 - `evaluate_with_emulation` (`infr-llama/src/tolerance/gate/evaluate.rs`) is
   still to be cut at its steps, in a refactor commit of its own, once the parked
   `intel/tolerance-stack` branch, which edits it, has landed.

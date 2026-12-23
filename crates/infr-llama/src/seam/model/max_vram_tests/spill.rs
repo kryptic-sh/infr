@@ -1170,10 +1170,6 @@ fn overflow_streams_weights_beside_a_wholly_spilled_cache() {
     retry_if_moved("the streamed spill", run).unwrap_or_else(|e| panic!("{e}"));
 }
 
-/// Set in the child process [`a_streamed_spill_is_priced_before_an_automatic_host_tier`] runs
-/// itself in, under a host memory limit.
-const SPILL_BESIDE_TIER_CHILD: &str = "INFR_TEST_SPILL_BESIDE_TIER_CHILD";
-
 /// The line the child prints when it ran the whole check, which the parent requires.
 const SPILL_BESIDE_TIER_RAN: &str = "spill beside tier: the child ran the check";
 
@@ -1212,7 +1208,8 @@ fn a_streamed_spill_is_priced_before_an_automatic_host_tier() {
         eprintln!("skip: Qwen3-1.7B is not in the HF cache");
         return;
     };
-    if std::env::var_os(SPILL_BESIDE_TIER_CHILD).is_none() {
+    // Set in the child process this test runs itself in, under a host memory limit.
+    if std::env::var_os("INFR_TEST_SPILL_BESIDE_TIER_CHILD").is_none() {
         let exe = std::env::current_exe().expect("the test binary");
         let limit = format!("MemoryMax={SPILL_BESIDE_TIER_HOST}");
         let out = std::process::Command::new("systemd-run")
@@ -1220,7 +1217,7 @@ fn a_streamed_spill_is_priced_before_an_automatic_host_tier() {
             .arg(exe)
             .args([NAME, "--exact", "--include-ignored", "--nocapture"])
             .args(["--test-threads", "1"])
-            .env(SPILL_BESIDE_TIER_CHILD, "1")
+            .env("INFR_TEST_SPILL_BESIDE_TIER_CHILD", "1")
             .stdin(std::process::Stdio::null())
             .output();
         let out = match out {

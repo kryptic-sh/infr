@@ -14132,17 +14132,14 @@ and its block table matches ggml and the Prism fork. Left open:
   refuses more than `MAX_TENSOR_DIMS`. Nothing downstream was found to assume 4
   or fewer.
 - **Diagnostics:** a big-endian GGUF fails the version check in `read_header` as
-  "unsupported GGUF version 50331648"; gguf.cpp checks `(version & 0xFFFF) == 0`
+  "GGUF version 50331648"; gguf.cpp checks `(version & 0xFFFF) == 0`
   and names the endianness mismatch.
 - **Decision: invalid UTF-8 in a metadata string refuses the file**
   (`Reader::read_gguf_str`), where gguf.cpp accepts it. Keep refusing, or decode
   lossily outside the architecture and tensor names; either way the doc comment
   should say which.
-- **Nits:** `dequant::dequant_codebook` is public with an `unimplemented!` arm,
-  and its `dequant_i2s` returns an empty `Vec` on a short slice (safe today only
-  behind `dequant_block`); `tensor_byte_count_overflow_errors` does not assert
-  which check fired; `real_model_if_path_set` skips silently when
-  `INFR_TEST_GGUF` is unset.
+- **Nits:** `tensor_byte_count_overflow_errors` does not assert which check
+  fired; `real_model_if_path_set` skips silently when `INFR_TEST_GGUF` is unset.
 - **Not reviewed:** the middle of `dequant/affine.rs` (`factor_q2_k` to
   `factor_q6_k`), `hf/config.rs` beyond `gguf_shape`, `hf/tokenizer.rs` beyond
   `vocab`, and the `exl3/tests.rs`, `hf/tests.rs` and `hf/exl3_tests.rs`

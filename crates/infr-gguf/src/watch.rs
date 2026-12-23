@@ -31,7 +31,7 @@
 //! because the accidental cases, which are the ones that actually happen, all move one of the two
 //! fields.
 
-use crate::{error::stamp_of, Error, Result};
+use crate::{Error, Result};
 use infr_core::blockio::FileStamp;
 use std::{
     fs::File,
@@ -67,7 +67,7 @@ impl WeightWatch {
     /// [`Error::Io`] when the file cannot be opened or stamped.
     pub fn open(path: &Path) -> Result<Self> {
         let file = File::open(path).map_err(Error::io(path))?;
-        let at_load = stamp_of(&file, path)?;
+        let at_load = FileStamp::of(&file).map_err(Error::io(path))?;
         Ok(Self {
             files: vec![Watched {
                 file,
@@ -124,7 +124,7 @@ impl WeightWatch {
     /// [`Error::Changed`] for the first file that moved, [`Error::Io`] when one cannot be stamped.
     pub fn check(&self) -> Result<()> {
         for w in &self.files {
-            let now = stamp_of(&w.file, &w.path)?;
+            let now = FileStamp::of(&w.file).map_err(Error::io(&w.path))?;
             if now == w.at_load {
                 continue;
             }

@@ -547,9 +547,9 @@ fn a_dangling_quantization_config_json_symlink_is_refused_for_exl3() {
     assert!(e.contains(layout::QUANTIZATION_CONFIG), "{e}");
 }
 
-/// The real EXL3 model of plan 31 S7a, `turboderp/Qwen3-0.6B-exl3` at `3.0bpw`: set
-/// `INFR_EXL3_DUMP_MODEL` to its directory (the same variable plan 31 S7c reads for the model it
-/// runs). Skipped, with this message, when it is unset or the directory is absent.
+/// The real EXL3 model `turboderp/Qwen3-0.6B-exl3` at `3.0bpw`: set `INFR_EXL3_DUMP_MODEL` to its
+/// directory (the variable the comparison with ExLlamaV3's tensor dumps reads too). Skipped, with
+/// this message, when it is unset or the directory is absent.
 #[test]
 fn the_real_qwen3_exl3_model_reads_as_197_linears() {
     // As the other model-backed tests: where `INFR_TEST_REQUIRE_MODELS` requires models, a missing

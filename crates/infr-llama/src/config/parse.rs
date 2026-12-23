@@ -29,7 +29,7 @@ fn declared_context_length(g: &Gguf, arch: &str) -> Result<usize> {
 /// The trained context length of the GGUF (or HF model directory) at `path`, as
 /// `Config::n_ctx_train` reads it, without building the rest of the configuration.
 pub fn trained_context(path: &std::path::Path) -> Result<usize> {
-    let g = Gguf::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let g = Gguf::open(path)?;
     let arch = g
         .metadata()
         .str("general.architecture")

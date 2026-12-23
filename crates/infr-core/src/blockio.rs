@@ -102,7 +102,10 @@ pub struct FileStamp {
 
 impl FileStamp {
     /// Stamp the open descriptor `file` — one `fstat` (`GetFileInformationByHandle` on Windows).
-    pub fn of(file: &File) -> Result<Self> {
+    ///
+    /// # Errors
+    /// When the `fstat` fails. The error names no file: the caller has the path.
+    pub fn of(file: &File) -> std::io::Result<Self> {
         let md = file.metadata()?;
         Ok(Self {
             len: md.len(),
@@ -163,10 +166,14 @@ impl FileBlockIo {
     /// Open a single-file model by path and stamp it now. For a reader beside a model that is
     /// already mapped, [`Self::from_handles`] is the one to use: this cannot know whether `path`
     /// still names the file the mapping holds.
+    ///
+    /// # Errors
+    /// [`Error::Io`] naming `path` when it cannot be opened or stamped, and what
+    /// [`Self::from_handles`] returns.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        let file = File::open(path)?;
-        let stamp = FileStamp::of(&file)?;
+        let file = File::open(path).map_err(named(path))?;
+        let stamp = FileStamp::of(&file).map_err(named(path))?;
         Self::from_handles(&[ShardHandle {
             file: &file,
             path,
@@ -182,13 +189,17 @@ impl FileBlockIo {
     /// rewritten in place holds other weights at the same offsets — neither is a read that fails,
     /// both are reads that silently return the wrong bytes. [`BlockIo::read_block`] keeps checking
     /// the same stamp afterwards.
+    ///
+    /// # Errors
+    /// [`Error::Changed`] for a file that no longer has its stamp, [`Error::Io`] when one cannot
+    /// be reopened or stamped, and [`Error::Malformed`] when the lengths do not add up in `u64`.
     pub fn from_handles(handles: &[ShardHandle<'_>]) -> Result<Self> {
         let mut out = Vec::with_capacity(handles.len());
         let mut base = 0u64;
         for h in handles {
             let s = Self::open_one(h, base)?;
             base = base.checked_add(s.stamp.len).ok_or_else(|| {
-                Error::Loader("model shard set is larger than u64 bytes".to_string())
+                Error::Malformed("model shard set is larger than u64 bytes".to_string())
             })?;
             out.push(s);
         }
@@ -198,10 +209,11 @@ impl FileBlockIo {
     fn open_one(h: &ShardHandle<'_>, base: u64) -> Result<ShardIo> {
         let files = (0..HANDLES_PER_FILE)
             .map(|_| reopen_for_reads(h.file))
-            .collect::<std::io::Result<Vec<_>>>()?;
-        let now = FileStamp::of(&files[0])?;
+            .collect::<std::io::Result<Vec<_>>>()
+            .map_err(named(h.path))?;
+        let now = FileStamp::of(&files[0]).map_err(named(h.path))?;
         if now != h.stamp {
-            return Err(Error::Loader(format!(
+            return Err(Error::Changed(format!(
                 "model file changed after it was loaded, before it was streamed: {} ({}) — \
                  reading it now would return bytes other than the weights the model was loaded \
                  against. Restart against the current file",
@@ -241,7 +253,7 @@ impl FileBlockIo {
             .partition_point(|s| s.base <= offset)
             .saturating_sub(1);
         let shard = self.shards.get(idx).ok_or_else(|| {
-            Error::Loader(format!("read at {offset}+{len} of a model with no files"))
+            Error::backend(format!("read at {offset}+{len} of a model with no files"))
         })?;
         let local = offset - shard.base;
         // `checked_add`: a descriptor carrying a near-`u64::MAX` length must be refused, never wrap
@@ -250,7 +262,7 @@ impl FileBlockIo {
             .checked_add(len as u64)
             .is_none_or(|e| e > shard.stamp.len)
         {
-            return Err(Error::Loader(format!(
+            return Err(Error::Malformed(format!(
                 "read at {offset}+{len} runs past the end of {} ({} bytes at offset {})",
                 shard.path, shard.stamp.len, shard.base
             )));
@@ -269,7 +281,7 @@ impl ShardIo {
     /// What changed in this file since it was mapped, or `None` while it still stamps the same.
     /// One `fstat`: every handle was reopened from the mapping's descriptor, so all of them are
     /// the same file and one speaks for all.
-    fn changed(&self) -> Result<Option<String>> {
+    fn changed(&self) -> std::io::Result<Option<String>> {
         let now = FileStamp::of(&self.files[0])?;
         Ok((now != self.stamp).then(|| self.stamp.describe_change(&now)))
     }
@@ -282,7 +294,7 @@ impl BlockIo for FileBlockIo {
             .iter()
             .try_fold(0usize, |acc, e| acc.checked_add(e.len))
             .ok_or_else(|| {
-                Error::Loader(format!("block {} extent lengths overflow usize", desc.id))
+                Error::Malformed(format!("block {} extent lengths overflow usize", desc.id))
             })?;
         if dst.len() < need {
             return Err(Error::backend(format!(
@@ -307,9 +319,12 @@ impl BlockIo for FileBlockIo {
             })
             .collect::<Result<Vec<_>>>()?;
         let read = read_pieces(&pieces, &mut dst[..need]).map_err(|(shard, e, err)| {
-            format!(
-                "reading block {} at {}+{} of {}: {err}",
-                desc.id, e.offset, e.len, shard.path
+            std::io::Error::new(
+                err.kind(),
+                format!(
+                    "reading block {} at {}+{} of {}: {err}",
+                    desc.id, e.offset, e.len, shard.path
+                ),
             )
         });
         // Stamped AFTER the read, so a change that landed before it or while it ran is seen: a
@@ -332,15 +347,18 @@ impl BlockIo for FileBlockIo {
             }
             prev = Some(shard);
             let what = shard.changed().map_err(|e| {
-                Error::Loader(format!(
-                    "could not re-check {} after reading block {}: {e}{}",
-                    shard.path,
-                    desc.id,
-                    also()
+                Error::Io(std::io::Error::new(
+                    e.kind(),
+                    format!(
+                        "could not re-check {} after reading block {}: {e}{}",
+                        shard.path,
+                        desc.id,
+                        also()
+                    ),
                 ))
             })?;
             if let Some(what) = what {
-                return Err(Error::Loader(format!(
+                return Err(Error::Changed(format!(
                     "model file changed while it was being streamed: {} ({what}) — block {} and \
                      every weight read after it would not match the ones already loaded. Restart \
                      against the current file{}",
@@ -350,7 +368,17 @@ impl BlockIo for FileBlockIo {
                 )));
             }
         }
-        read.map_err(Error::Loader)
+        read.map_err(Error::Io)
+    }
+}
+
+/// An [`Error::Io`] of a failed operation on the file at `path`, which keeps its kind.
+fn named(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
+    move |e| {
+        Error::Io(std::io::Error::new(
+            e.kind(),
+            format!("{}: {e}", path.display()),
+        ))
     }
 }
 
@@ -414,16 +442,16 @@ fn plan_pieces(extents: &[BlockExtent]) -> Result<Vec<BlockExtent>> {
     let total = extents
         .iter()
         .try_fold(0usize, |acc, e| acc.checked_add(e.len))
-        .ok_or_else(|| Error::Loader("block extent lengths overflow usize".to_string()))?;
+        .ok_or_else(|| Error::Malformed("block extent lengths overflow usize".to_string()))?;
     for e in extents {
         let len_u64 = u64::try_from(e.len).map_err(|_| {
-            Error::Loader(format!(
+            Error::Malformed(format!(
                 "block extent at {}+{} overflows u64",
                 e.offset, e.len
             ))
         })?;
         if e.offset.checked_add(len_u64).is_none() {
-            return Err(Error::Loader(format!(
+            return Err(Error::Malformed(format!(
                 "block extent at {}+{} overflows u64",
                 e.offset, e.len
             )));
@@ -436,7 +464,7 @@ fn plan_pieces(extents: &[BlockExtent]) -> Result<Vec<BlockExtent>> {
         while at < e.len {
             let n = target.min(e.len - at);
             let offset = e.offset.checked_add(at as u64).ok_or_else(|| {
-                Error::Loader(format!(
+                Error::Malformed(format!(
                     "block extent at {}+{} overflows u64",
                     e.offset, e.len
                 ))

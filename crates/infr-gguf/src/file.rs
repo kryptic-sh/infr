@@ -2,7 +2,6 @@
 
 use crate::{
     dequant,
-    error::stamp_of,
     layout::{
         block_layout, check_tensor_layout, checked_numel, checked_tensor_nbytes, ggml_type_to_dtype,
     },
@@ -49,7 +48,7 @@ pub fn map_file(path: &Path) -> Result<(File, FileStamp, Mmap)> {
     let file = File::open(path).map_err(Error::io(path))?;
     // Stamped BEFORE mapping, so any write that lands after it — including one between here
     // and the map — moves the stamp and is caught by whoever checks it later.
-    let stamp = stamp_of(&file, path)?;
+    let stamp = FileStamp::of(&file).map_err(Error::io(path))?;
     // SAFETY: NOT guaranteed. `Mmap::map` requires that the file is not modified while it is
     // mapped. On Unix no code can hold another process to that. Windows can refuse writers
     // through the share mode of the open, which this one does not ask for. A write changes

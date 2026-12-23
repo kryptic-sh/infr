@@ -1,8 +1,8 @@
 //! The sampling arithmetic the samplers share. The bounded top-k core: the host sampler and the
 //! CPU backend's `Op::Sample` call it, and the Vulkan sampler's test uses it as its host reference.
 //! Each keeps its own other paths (greedy, full-vocabulary, `min_p`) around it. And one row of the
-//! entropy-bound sample ([`eb_sample_row`]), which `Op::EbSample` and DiffusionGemma's host
-//! reduction both run.
+//! entropy-bound sample ([`crate::sampling::eb_sample_row`]), which `Op::EbSample` and
+//! DiffusionGemma's host reduction both run.
 
 use crate::math;
 

@@ -37,6 +37,7 @@ mod linear;
 mod linear_mmv;
 mod linear_native;
 mod matmul;
+mod matmul_cm;
 mod moe;
 mod norm_rope;
 mod op_tap;

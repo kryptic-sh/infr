@@ -11053,7 +11053,7 @@ on any OS, and first compiled and run by the macOS CI jobs. Left:
 
 ### B-MTP-UNPARK — what it takes to turn MTP back on (2026-12-08)
 
-`mtp_enabled()` in `crates/infr-llama/src/mtp/mod.rs` returns `false`, so
+`mtp_enabled()` in `crates/infr-llama/src/mtp.rs` returns `false`, so
 `INFR_MTP=1` is ignored and the `Qwen3.5-*-MTP` files run the ordinary decode
 path. The cause and the design are in
 [`models/mtp.md`](models/mtp.md#mtp-is-parked-2026-07-31); this entry is the way

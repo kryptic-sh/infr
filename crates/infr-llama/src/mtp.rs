@@ -117,5 +117,5 @@ pub fn has_mtp_head(path: &std::path::Path) -> infr_gguf::Result<bool> {
 }
 
 #[cfg(test)]
-#[path = "mtp_tests.rs"]
+#[path = "mtp/mtp_tests.rs"]
 mod tests;

@@ -37,7 +37,7 @@ The survey of the rest of the tree added these, all past the limits in
 | File                                              | Production | Tests |
 | ------------------------------------------------- | ---------- | ----- |
 | `infr-vulkan/src/pager.rs`                        | 2,849      | 689   |
-| `infr-llama/src/mtp/mod.rs`                       | 2,889      | 366   |
+| `infr-llama/src/mtp.rs`                           | 2,889      | 366   |
 | `infr-core/src/graph.rs`                          | 2,260      | 1,425 |
 | `infr-llama/src/tolerance/gate.rs`                | 1,843      | 523   |
 | `infr-vulkan/src/kernel_precision/elementwise.rs` | none       | 3,398 |

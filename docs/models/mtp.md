@@ -9,7 +9,7 @@ qwen35; the `--mtp`/`mtp-*.gguf` sibling download flow is for other arch
 families). llama.cpp reports ~1.5-2× generation speedup.
 
 > **Status: PARKED — built, then disabled.** `mtp_enabled()` in
-> `crates/infr-llama/src/mtp/mod.rs` returns `false`, so `INFR_MTP=1` is ignored
+> `crates/infr-llama/src/mtp.rs` returns `false`, so `INFR_MTP=1` is ignored
 > with a warning; why is in [MTP is parked](#mtp-is-parked-2026-07-31). The
 > single-head path is wired for CPU, Vulkan and Metal
 > (`crates/infr-llama/src/mtp/`, `chat/{cpu,metal,vulkan}.rs`), with temp-aware

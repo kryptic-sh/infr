@@ -108,29 +108,8 @@ fn download_f16(be: &VulkanBackend, b: &dyn Buffer, n: usize) -> Vec<f32> {
         .collect()
 }
 
-fn rmsnorm_cpu(x: &[f32], w: &[f32], eps: f32) -> Vec<f32> {
-    let n = x.len();
-    let ss: f32 = x.iter().map(|v| v * v).sum::<f32>() / n as f32;
-    let scale = 1.0 / (ss + eps).sqrt();
-    (0..n).map(|i| x[i] * scale * w[i]).collect()
-}
-
 fn dot(w: &[f32], row: usize, ne: usize, x: &[f32]) -> f32 {
     (0..ne).map(|k| w[row * ne + k] * x[k]).sum()
-}
-
-// ggml NORM-interleaved rope of a head-dim vector in place over the first rope_dim entries.
-fn rope_head(v: &mut [f32], hd: usize, rope_dim: usize, theta: f32, pos: usize) {
-    for i in 0..rope_dim / 2 {
-        let freq = theta.powf(-2.0 * i as f32 / rope_dim as f32);
-        let ang = pos as f32 * freq;
-        let (s, co) = (ang.sin(), ang.cos());
-        let a = v[2 * i];
-        let b = v[2 * i + 1];
-        v[2 * i] = a * co - b * s;
-        v[2 * i + 1] = a * s + b * co;
-    }
-    let _ = hd;
 }
 
 // round f32 → f16 → f32 (matches what the f16 q/k/v buffers store)

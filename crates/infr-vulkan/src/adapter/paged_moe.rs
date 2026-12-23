@@ -375,7 +375,7 @@ fn stage_paged_experts<'a>(
         stage_ids = (0..n_expert as u32).collect();
     } else {
         let inline_ok = {
-            let guard = be_.moe_pager().lock().unwrap();
+            let guard = be_.moe_pager().lock().expect("moe pager poisoned");
             let sess = guard
                 .as_ref()
                 .expect("execute_static only reaches here when be_.moe_paged() is true");
@@ -387,7 +387,7 @@ fn stage_paged_experts<'a>(
                 && sess.all_resident(down_id, n_expert)
         };
         if inline_ok {
-            let mut guard = be_.moe_pager().lock().unwrap();
+            let mut guard = be_.moe_pager().lock().expect("moe pager poisoned");
             let sess = guard.as_mut().expect("checked above");
             sess.touch_all_hits(gate_id, n_expert)?;
             if !fused_gate_up {
@@ -404,7 +404,7 @@ fn stage_paged_experts<'a>(
             // `sync_stream` is about to submit and wait for, so the staging slots are free again
             // once that wait returns. The forward copies no bytes itself.
             {
-                let mut guard = be_.moe_pager().lock().unwrap();
+                let mut guard = be_.moe_pager().lock().expect("moe pager poisoned");
                 let sess = guard.as_mut().expect("checked above");
                 fill = sess.fills_layer(roles);
                 if fill {
@@ -441,7 +441,7 @@ fn stage_paged_experts<'a>(
         // Ask the reader for this layer's absent experts, now that its routed ones are staged.
         // The reads run off this thread, and a later readback layer admits them — in this
         // forward or a later one.
-        let mut guard = be_.moe_pager().lock().unwrap();
+        let mut guard = be_.moe_pager().lock().expect("moe pager poisoned");
         let sess = guard.as_mut().expect("paged execution requires a session");
         sess.request_fills(be_, roles)?;
     }
@@ -565,7 +565,7 @@ fn paged_batched_ffn(
         ne,
     );
     {
-        let guard = be_.moe_pager().lock().unwrap();
+        let guard = be_.moe_pager().lock().expect("moe pager poisoned");
         let sess = guard.as_ref().expect("paged execution requires a session");
         // Same `MOE_MMQ_SACT_DTYPES` split as the resident arm (gate/up can each
         // independently be any `paged_mmq_ok` member).
@@ -666,7 +666,7 @@ fn paged_batched_ffn(
         nff,
     );
     {
-        let guard = be_.moe_pager().lock().unwrap();
+        let guard = be_.moe_pager().lock().expect("moe pager poisoned");
         let sess = guard.as_ref().expect("paged execution requires a session");
         let down_needs_sact = infr_core::tensor::moe_mmq_needs_sact(ddt);
         rec.matmul_mmq_experts_paged(
@@ -754,7 +754,7 @@ fn paged_small_m_ffn(
     let n_act = n_slots * nff;
     let xb = r(x)?;
     {
-        let guard = be_.moe_pager().lock().unwrap();
+        let guard = be_.moe_pager().lock().expect("moe pager poisoned");
         let sess = guard.as_ref().expect("paged execution requires a session");
         rec.linear_native_id_multi_paged(
             gdt,
@@ -852,7 +852,7 @@ fn paged_small_m_ffn(
         },
     }
     {
-        let guard = be_.moe_pager().lock().unwrap();
+        let guard = be_.moe_pager().lock().expect("moe pager poisoned");
         let sess = guard.as_ref().expect("paged execution requires a session");
         rec.op_part(Part::ExpertsDown);
         rec.linear_native_id_multi_paged(

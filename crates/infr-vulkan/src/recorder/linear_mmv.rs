@@ -703,7 +703,9 @@ impl<'a> Recorder<'a> {
         let arena_addr = w.device_addr().expect(
             "resident-BDA weight: linear_mmv_id_multi_q4k requires a u64 BDA device address",
         );
-        let stride_bytes = expert_stride_bytes(infr_core::DType::Q4K, stride);
+        let Some(stride_bytes) = self.expert_stride(infr_core::DType::Q4K, stride) else {
+            return;
+        };
         self.linear_mmv_id_multi_q4k_at(
             arena_addr,
             stride_bytes,

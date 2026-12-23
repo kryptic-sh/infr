@@ -132,25 +132,33 @@ fn entries_refuse_a_dispatch_past_the_shader_limits() {
                     n,
                     1,
                     1,
-                )
+                );
+                raise_recording_error(&rec);
             }),
         ),
         (
             "linear_native_id",
             "not a multiple of 4".into(),
-            Box::new(|| rec.linear_native_id(DType::Q8_0, w, ids, 0, k, x, y, 1, k, n)),
+            Box::new(|| {
+                rec.linear_native_id(DType::Q8_0, w, ids, 0, k, x, y, 1, k, n);
+                raise_recording_error(&rec);
+            }),
         ),
         (
             "linear_native_id_multi",
             "not a multiple of 4".into(),
             Box::new(|| {
-                rec.linear_native_id_multi(DType::Q8_0, w, ids, 1, k, x, false, y, k, n, 1)
+                rec.linear_native_id_multi(DType::Q8_0, w, ids, 1, k, x, false, y, k, n, 1);
+                raise_recording_error(&rec);
             }),
         ),
         (
             "linear_mmv_id_multi_q4k",
             format!("expert stride {k}"),
-            Box::new(|| rec.linear_mmv_id_multi_q4k(w, x, aux, aux, ids, 1, k, y, k, n)),
+            Box::new(|| {
+                rec.linear_mmv_id_multi_q4k(w, x, aux, aux, ids, 1, k, y, k, n);
+                raise_recording_error(&rec);
+            }),
         ),
     ];
     assert_each_refuses(&entries);

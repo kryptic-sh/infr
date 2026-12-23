@@ -616,7 +616,9 @@ impl<'a> Recorder<'a> {
         let arena_addr = w
             .device_addr()
             .expect("resident-BDA weight: linear_native_id requires a u64 BDA device address");
-        let stride_bytes = expert_stride_bytes(dtype, stride);
+        let Some(stride_bytes) = self.expert_stride(dtype, stride) else {
+            return;
+        };
         self.linear_native_id_at(
             dtype,
             arena_addr,
@@ -663,7 +665,9 @@ impl<'a> Recorder<'a> {
         let arena_addr = w.device_addr().expect(
             "resident-BDA weight: linear_native_id_multi requires a u64 BDA device address",
         );
-        let stride_bytes = expert_stride_bytes(dtype, stride);
+        let Some(stride_bytes) = self.expert_stride(dtype, stride) else {
+            return;
+        };
         self.linear_native_id_multi_at(
             dtype,
             arena_addr,

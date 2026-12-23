@@ -275,7 +275,10 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
                 pacc: be_.alloc_uninit(nh * n_chunks * hd * 4, BufferUsage::Activations)?,
             });
         }
-        let ctx = dyn_args.iter().find(|c| key(c)).unwrap();
+        let ctx = dyn_args
+            .iter()
+            .find(|c| key(c))
+            .expect("pushed above when none matched");
         // KV u64/BDA (#74): fork the HOT record-once decode split-K read to the pointer
         // twin when both KV caches expose a device address (they always do — this is the
         // resident decode path, KV is never the dequant scratch here). The caches persist

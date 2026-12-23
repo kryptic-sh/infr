@@ -352,7 +352,10 @@ fn small_m_gate_up(
         }
     } else {
         // Split per-role expert GEMVs: gate/up read the shared row; down reads each slot's act.
-        let (gbuf, ubuf) = (gbuf.as_ref().unwrap(), ubuf.as_ref().unwrap());
+        let (gbuf, ubuf) = gbuf
+            .as_ref()
+            .zip(ubuf.as_ref())
+            .expect("a split gate/up pooled both outputs above");
         rec.linear_native_id_multi(
             gdt,
             r(gate_exps)?,

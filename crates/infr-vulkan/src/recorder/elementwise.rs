@@ -191,11 +191,8 @@ impl<'a> Recorder<'a> {
         // path, byte-identical (incl. gemma's non-word-aligned quant rows, which the 64-bit fold
         // could not honor). The fold requires a word-aligned row stride; a table that needs the
         // fold without one — or is forced onto it by lowered `INFR_BDA_CHUNK_*` caps — is refused.
+        check_embed_row(dtype, ne)?;
         let (block_elems, block_bytes) = infr_gguf::block_layout(dtype);
-        assert!(
-            ne.is_multiple_of(block_elems),
-            "embed_gather: table row (ne={ne}) is not a whole number of {dtype:?} blocks ({block_elems})"
-        );
         let row_stride = (ne / block_elems) * block_bytes;
         let vocab = table.len_bytes() / row_stride.max(1);
         let row_bytes = if embed_gather_folds(vocab, ne, row_stride, self.chunk_caps()) {
@@ -888,5 +885,35 @@ impl<'a> Recorder<'a> {
             (total as usize).div_ceil(chunk) as u32,
         );
         Ok(())
+    }
+}
+
+/// Refuses an embedding row the gather kernels cannot read: they take whole 32-element sub-blocks
+/// (see `assert_native_k`), and a row is whole blocks of its dtype.
+fn check_embed_row(dtype: infr_core::DType, ne: usize) -> Result<()> {
+    let (block_elems, _) = infr_gguf::block_layout(dtype);
+    if ne == 0 || !ne.is_multiple_of(32) || !ne.is_multiple_of(block_elems) {
+        return Err(be(format!(
+            "embed_gather: table row (ne={ne}) is not a nonzero multiple of 32 and a whole number \
+             of {dtype:?} blocks ({block_elems})"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod embed_row_tests {
+    use super::check_embed_row;
+    use infr_core::DType;
+
+    #[test]
+    fn an_embedding_row_off_the_kernel_grid_is_refused() {
+        // Not a multiple of 32, empty, and 32 wide but short of a Q4_K block.
+        for (dtype, ne) in [(DType::F16, 48), (DType::F32, 0), (DType::Q4K, 32)] {
+            assert!(check_embed_row(dtype, ne).is_err(), "{dtype:?} ne={ne}");
+        }
+        for (dtype, ne) in [(DType::F16, 64), (DType::Q4K, 256)] {
+            assert!(check_embed_row(dtype, ne).is_ok(), "{dtype:?} ne={ne}");
+        }
     }
 }

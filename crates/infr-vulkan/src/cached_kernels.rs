@@ -86,7 +86,7 @@ impl VulkanBackend {
         push_size: u32,
         shape: Shape,
     ) -> ComputeKernel {
-        let mut map = self.shared.kernels.lock().unwrap();
+        let mut map = self.shared.kernels.lock().expect("kernel cache poisoned");
         let cached = map.get(name).and_then(|m| m.get(&shape.params())).copied();
         let built = cached.is_none();
         let k = match cached {
@@ -201,7 +201,11 @@ impl VulkanBackend {
     /// one, so a device that never cuts creates none and its kernels' own pipelines are untouched.
     pub(crate) fn dispatch_base_pipeline(&self, k: &ComputeKernel) -> Result<vk::Pipeline> {
         let key = (k.name, k.params);
-        let mut map = self.shared.base_pipelines.lock().unwrap();
+        let mut map = self
+            .shared
+            .base_pipelines
+            .lock()
+            .expect("base pipeline cache poisoned");
         if let Some(&p) = map.get(&key) {
             return Ok(p);
         }

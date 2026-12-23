@@ -284,7 +284,7 @@ impl<'a> Recorder<'a> {
         let device = &shared.device;
         shared.live()?;
         // A fresh command buffer, as `new_inner` opens one.
-        let cmd_pool = *shared.cmd_pool.lock().unwrap();
+        let cmd_pool = *shared.cmd_pool.lock().expect("cmd pool poisoned");
         let fresh = unsafe {
             device.allocate_command_buffers(
                 &vk::CommandBufferAllocateInfo::default()

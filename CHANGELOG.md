@@ -481,6 +481,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   mode is the largest op.
 - **The CPU backend panicked on a graph with an empty output**, or with a
   `Linear` of no tokens. Both run now, the output staying empty.
+- **A graph shape the Vulkan backend's kernels cannot read is an error, not a
+  panic:** a MoE expert stride that is not a whole number of blocks and of
+  4-byte words, or past a `u32`, and an embedding row that is not a multiple of
+  32 elements and of its dtype's block.
 - **Every graph allocated a query-wide f32 tensor that nothing read.** It is
   gone, which frees 8 MiB for Qwen3.5-0.8B at 1024-row prefill chunks, and
   qwen35's activation reserve no longer counts it, which can change an

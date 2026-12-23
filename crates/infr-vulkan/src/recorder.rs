@@ -111,7 +111,7 @@ pub use choose::{
     kq_fma_gemv_rows, mmv_mrow_declared, mmv_mrow_fuseq_variant, mmv_mrow_variant, MmvO4,
 };
 pub use choose_expert::moe_mmq_hi_ok;
-use choose_expert::{expert_stride_bytes, moe_mmq_desc, moe_mmq_tile_choice};
+use choose_expert::{moe_mmq_desc, moe_mmq_tile_choice};
 pub use choose_prefill::{flash_bm, flash_fold_plan, flash_reg_br, flash_warp_on};
 #[cfg(test)]
 pub use choose_prefill::{

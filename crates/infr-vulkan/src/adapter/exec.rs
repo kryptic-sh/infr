@@ -56,7 +56,7 @@ fn replays(be_: &VulkanBackend, plan: &VkDecodePlan) -> bool {
     if !be_
         .dense_pager()
         .lock()
-        .unwrap()
+        .expect("dense pager poisoned")
         .as_ref()
         .is_none_or(crate::pager::DensePagerSession::holds_every_block)
     {
@@ -70,7 +70,7 @@ fn replays(be_: &VulkanBackend, plan: &VkDecodePlan) -> bool {
     // so the next execute records at the live revision instead of the plan being stuck on a stale
     // tape forever. With no recording yet, execute would record one now: replayable.
     let map = be_.weight_aliases();
-    let mut recorded = plan.replay.lock().unwrap();
+    let mut recorded = plan.replay.lock().expect("replay plan poisoned");
     if recorded
         .as_ref()
         .is_some_and(|replay| !map.admits(replay.aliases_rev))
@@ -162,7 +162,7 @@ fn execute_plan(be_: &VulkanBackend, plan: &VkDecodePlan, bindings: &Bindings) -
     // in between, the same way `execute_static` holds it for a whole static forward.
     let alias_guard = be_.weight_aliases();
     let aliases = (!alias_guard.is_empty()).then_some(&*alias_guard);
-    let mut guard = plan.replay.lock().unwrap();
+    let mut guard = plan.replay.lock().expect("replay plan poisoned");
     // `replays` took and released its own read lock, so an install may have landed since: a
     // recording from another revision is not replayed. Drop it and record again under this guard.
     if guard
@@ -202,7 +202,7 @@ fn execute_plan(be_: &VulkanBackend, plan: &VkDecodePlan, bindings: &Bindings) -
     }
     // Held until the replay below has completed (see `current_replay`).
     let _placements = current_replay(be_, &plan.graph, bindings, &mut guard, aliases)?;
-    let replay = guard.as_ref().unwrap();
+    let replay = guard.as_ref().expect("current_replay left a recording");
     if !replay.self_advancing {
         // Host fallback (INFR_GPU_POS=0): pos from positions[0] (decode rows=1); kv_len = pos+1.
         let pos = read_pos0(
@@ -255,7 +255,7 @@ pub fn execute_chain(
     // between a resolve and the submit that baked it (plan 14).
     let alias_guard = be_.weight_aliases();
     let aliases = (!alias_guard.is_empty()).then_some(&*alias_guard);
-    let mut guard = plan.replay.lock().unwrap();
+    let mut guard = plan.replay.lock().expect("replay plan poisoned");
     // A recording from another alias revision baked a buffer an install replaced (plan 14, slice
     // D). Decline (no step runs) and drop it, so the caller's per-token `execute` records again
     // at the live revision.
@@ -301,7 +301,7 @@ pub fn execute_chain(
     // Held until the chain below has completed (see `current_replay`). A recording made here reads
     // its first position from the positions buffer, which the caller writes before every chain.
     let _placements = current_replay(be_, &plan.graph, bindings, &mut guard, aliases)?;
-    let replay = guard.as_ref().unwrap();
+    let replay = guard.as_ref().expect("current_replay left a recording");
     let (true, Some(ring)) = (replay.self_advancing, replay.ring.as_ref()) else {
         return Ok(None);
     };
@@ -367,7 +367,12 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
 
     let mut plan = infr_core::fusion::plan_fusions(graph, &fusion_cfg(be_));
     // Dense layer streaming: no streamed Linear keeps its residual Add fused.
-    if let Some(sess) = be_.dense_pager().lock().unwrap().as_ref() {
+    if let Some(sess) = be_
+        .dense_pager()
+        .lock()
+        .expect("dense pager poisoned")
+        .as_ref()
+    {
         unfuse_streamed_adds(&mut plan, graph, &scratch, bindings, |wid| {
             sess.is_streamed(wid)
         })?;
@@ -806,7 +811,7 @@ impl<'be> StaticLowering<'be, '_> {
             .be_
             .dense_pager()
             .lock()
-            .unwrap()
+            .expect("dense pager poisoned")
             .as_ref()
             .is_some_and(|s| s.is_streamed(wid));
         Ok(streamed.then_some(wid))
@@ -831,7 +836,7 @@ impl<'be> StaticLowering<'be, '_> {
                 .be_
                 .moe_pager()
                 .lock()
-                .unwrap()
+                .expect("moe pager poisoned")
                 .as_ref()
                 .is_some_and(|s| s.is_paged(crate::pager::Role::Gate, gate_id));
         Ok(paged)
@@ -880,11 +885,16 @@ fn end_forward(
 ) {
     if be_.moe_paged() {
         // The session's lock is released at the end of this statement.
-        let stopped = be_.moe_pager().lock().unwrap().as_mut().map(|sess| {
-            // Every segment up to `last_serial` has been waited, so every recording has completed.
-            sess.fills_copied(last_serial);
-            sess.end_forward()
-        });
+        let stopped = be_
+            .moe_pager()
+            .lock()
+            .expect("moe pager poisoned")
+            .as_mut()
+            .map(|sess| {
+                // Every segment up to `last_serial` has been waited, so every recording has completed.
+                sess.fills_copied(last_serial);
+                sess.end_forward()
+            });
         // Stopping the reader waits for its read in progress: outside the lock, so no other
         // forward waits too.
         drop(stopped);

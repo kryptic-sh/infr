@@ -165,7 +165,9 @@ impl<'a> Recorder<'a> {
         let nb = desc.resident_nb + usize::from(hres.is_some());
         let kern = self.be.kernel(name, spv, nb, 24);
         let mut push = [0u8; 24];
-        let stride_bytes = expert_stride_bytes(dtype, stride);
+        let Some(stride_bytes) = self.expert_stride(dtype, stride) else {
+            return;
+        };
         push[0..4].copy_from_slice(&stride_bytes.to_ne_bytes()); // pc.m = per-expert BYTE stride
         push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(k as u32).to_ne_bytes());

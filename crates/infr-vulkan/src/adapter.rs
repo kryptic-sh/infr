@@ -498,8 +498,11 @@ fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
 fn read_pos0(be_: &VulkanBackend, buf: &dyn Buffer) -> Result<u32> {
     if let Some(vb) = buf.as_any().downcast_ref::<crate::VkBuffer>() {
         if let Some(ptr) = vb.mapped_ptr() {
+            infr_core::backend::check_copy_bytes(4, vb.len_bytes())?;
             let mut b = [0u8; 4];
-            // Safety: the buffer is ≥4 bytes (positions has ≥1 i32) and persistently mapped.
+            // SAFETY: `ptr` is the persistent mapping of `vb`, borrowed here, and the check above
+            // holds it to four bytes. No submission still running writes them: every forward,
+            // replay and chain waits for its own before it returns.
             unsafe { std::ptr::copy_nonoverlapping(ptr as *const u8, b.as_mut_ptr(), 4) };
             return Ok(i32::from_le_bytes(b) as u32);
         }
@@ -860,10 +863,15 @@ fn discard_segment(be_: &VulkanBackend, rec: Recorder<'_>) -> Result<()> {
 /// that last case the copies may have run; taking their placements back then costs only a
 /// re-read, and the failure is in practice a lost device, which runs nothing more.
 fn forget_staged(be_: &VulkanBackend, serial: u64) {
-    if let Some(s) = be_.moe_pager().lock().unwrap().as_mut() {
+    if let Some(s) = be_.moe_pager().lock().expect("moe pager poisoned").as_mut() {
         s.forget_unsubmitted(serial);
     }
-    if let Some(s) = be_.dense_pager().lock().unwrap().as_mut() {
+    if let Some(s) = be_
+        .dense_pager()
+        .lock()
+        .expect("dense pager poisoned")
+        .as_mut()
+    {
         s.forget_unsubmitted(serial);
     }
 }

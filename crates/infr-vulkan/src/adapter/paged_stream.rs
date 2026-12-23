@@ -74,7 +74,7 @@ pub(super) fn sync_stream<'a>(
     ps.drain()?; // fences already signaled (see below) — releases their transient objects
     ps.cursor = 0;
     ps.tape_cursor = 0;
-    if let Some(sess) = be_.moe_pager().lock().unwrap().as_mut() {
+    if let Some(sess) = be_.moe_pager().lock().expect("moe pager poisoned").as_mut() {
         // The waited segment opens with a global barrier over everything submitted before it
         // (a continuation segment) or is the forward's first (everything earlier was waited), so
         // its completion means every recording up to `last` completed.
@@ -99,7 +99,7 @@ pub(super) fn stage_dense_linear<'a>(
 ) -> Result<u64> {
     loop {
         let staged = {
-            let mut guard = be_.dense_pager().lock().unwrap();
+            let mut guard = be_.dense_pager().lock().expect("dense pager poisoned");
             let sess = guard
                 .as_mut()
                 .expect("dense streamed execution requires a session");
@@ -135,14 +135,14 @@ pub(super) fn stage_and_window<'a>(
     // One epoch batch per (layer, role) — spans ring rotations (the epoch, not LRU position, is
     // what protects this batch's earlier ids from its later misses on the cold-insert path).
     {
-        let mut guard = be_.moe_pager().lock().unwrap();
+        let mut guard = be_.moe_pager().lock().expect("moe pager poisoned");
         let sess = guard.as_mut().expect("paged execution requires a session");
         sess.begin_batch(buf_id)?;
     }
     let mut start = 0;
     while start < ids.len() {
         let done = {
-            let mut guard = be_.moe_pager().lock().unwrap();
+            let mut guard = be_.moe_pager().lock().expect("moe pager poisoned");
             let sess = guard.as_mut().expect("paged execution requires a session");
             let half_base = ps.half * sess.ring_half_bytes();
             sess.stage_role(
@@ -159,7 +159,7 @@ pub(super) fn stage_and_window<'a>(
             rotate_stream(be_, rec, ps)?;
         }
     }
-    let mut guard = be_.moe_pager().lock().unwrap();
+    let mut guard = be_.moe_pager().lock().expect("moe pager poisoned");
     let sess = guard.as_mut().expect("paged execution requires a session");
     sess.lut_window(&mut ps.tape_cursor, buf_id, n_expert)
 }

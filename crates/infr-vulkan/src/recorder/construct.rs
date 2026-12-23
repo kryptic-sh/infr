@@ -25,7 +25,7 @@ impl<'a> Recorder<'a> {
         // Nothing recorded here may run before a weight upload still being copied in.
         backend.shared.settle_staging_ring()?;
         let device = &backend.shared.device;
-        let cmd_pool = *backend.shared.cmd_pool.lock().unwrap();
+        let cmd_pool = *backend.shared.cmd_pool.lock().expect("cmd pool poisoned");
         let cmd = unsafe {
             device.allocate_command_buffers(
                 &vk::CommandBufferAllocateInfo::default()

@@ -68,6 +68,13 @@ fn be_with_honours_infr_dev() {
 /// A recorder entry, what its refusal says, and a call to it that is past a limit.
 type Refusal<'a> = (&'static str, String, Box<dyn Fn() + 'a>);
 
+/// Panic with the error `rec` kept, for an entry that refuses by failing the recording.
+fn raise_recording_error(rec: &Recorder) {
+    if let Err(e) = rec.take_failure() {
+        panic!("{e}");
+    }
+}
+
 /// Run each call of `entries` and hold it to panic with its refusal.
 fn assert_each_refuses(entries: &[Refusal]) {
     for (entry, says, call) in entries {

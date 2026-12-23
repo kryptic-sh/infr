@@ -10534,9 +10534,6 @@ it to UTF-8 in Rust.
   free. A model that just fits stays on mmap and competes with KV, activations
   and the repack cache for the same RAM. Changing it needs a measurement (a
   model that just fits, mmap against arena).
-- `fusion::dst_only_read_by_next` is still used by `plan_linear_add`, but its
-  doc claims a backend post-filters with it and none does; making it private is
-  a breaking change to the published crate.
 
 ### B139 — NaN-aware comparisons: what the sweep could have missed (2026-11-12)
 

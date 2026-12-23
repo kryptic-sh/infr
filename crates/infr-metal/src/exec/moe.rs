@@ -242,7 +242,8 @@ impl MetalBackend {
         Ok(())
     }
 
-    /// Router logits for every row, then each row's selected experts and weights; returns that table.
+    /// Router logits for every row, then each row's selected experts and weights; returns that
+    /// table.
     fn moe_top_k(
         &self,
         g: &infr_core::graph::Graph,

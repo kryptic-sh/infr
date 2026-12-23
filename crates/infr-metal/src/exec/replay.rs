@@ -149,8 +149,8 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             }
             // MoE decode tapes only when the arm takes the fully-on-device path (the gate the
             // MoeFfn arm asks too, `moe_ffn_on_device`): dtypes with expert kernels, in-bounds
-            // shapes, separate gate/up banks, no down scale, escape hatch off. The host fallback computes on the CPU per token — a tape can't
-            // represent it.
+            // shapes, separate gate/up banks, no down scale, escape hatch off. The host fallback
+            // computes on the CPU per token — a tape can't represent it.
             Op::MoeFfn { .. } => {
                 if !moe_ffn_on_device(op, g, m) {
                     return false;

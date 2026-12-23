@@ -225,8 +225,8 @@ mod device {
             println!("device_fact: {name} = {value}");
         }
 
-        // The backend's own compile options (`Pipelines::build`): fast math off. The cap is a property
-        // of the compiled pipeline, so the same source and options give the same cap.
+        // The backend's own compile options (`Pipelines::build`): fast math off. The cap is a
+        // property of the compiled pipeline, so the same source and options give the same cap.
         let opts = CompileOptions::new();
         opts.set_fast_math_enabled(false);
         let lib = dev

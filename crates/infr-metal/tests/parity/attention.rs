@@ -442,9 +442,9 @@ impl MaskedVCase {
         self.cache_rows * self.nkv * self.hd
     }
 
-    /// The bound V cache: random finite values, with every element of each `dead` row set to `plant`
-    /// (f16) or every 32-element block scale of it set to `plant` (q8_0, the non-finite scale a
-    /// quantized cache can hold).
+    /// The bound V cache: random finite values, with every element of each `dead` row set to
+    /// `plant` (f16) or every 32-element block scale of it set to `plant` (q8_0, the non-finite
+    /// scale a quantized cache can hold).
     fn v_cache(&self, plant: f32) -> Vec<u8> {
         let row = self.nkv * self.hd;
         let mut v = rand_f32(self.cache_elems(), self.seed + 2);
@@ -885,12 +885,12 @@ fn attn_temp_matches_the_reference_factor() {
 
 // ---- DiffusionGemma canvas denoise (docs/models/diffusion-gemma.md, `AttnMask::Canvas`) ----
 // Metal's blind implementation (attention_canvas*/attention_canvas32* in attention.metal, see
-// exec/attention.rs's `canvas_lo` routing) checked against the CPU reference — the SAME numeric-parity
-// contract every other attention tier in this suite gets. Unlike a bare "doesn't return
-// Unsupported" smoke test, this actually exercises the fixed-`[lo, kv_len)`-for-every-row math on
-// real hardware whenever one is present (still `#[ignore]`d off CI, like every other GPU test
-// here). `lo` here is an arbitrary fixed split (not derived from a real prompt/SWA-window pair) —
-// the mask doesn't care, it's just a row-independent bound.
+// exec/attention.rs's `canvas_lo` routing) checked against the CPU reference — the SAME
+// numeric-parity contract every other attention tier in this suite gets. Unlike a bare "doesn't
+// return Unsupported" smoke test, this actually exercises the fixed-`[lo, kv_len)`-for-every-row
+// math on real hardware whenever one is present (still `#[ignore]`d off CI, like every other GPU
+// test here). `lo` here is an arbitrary fixed split (not derived from a real prompt/SWA-window
+// pair) — the mask doesn't care, it's just a row-independent bound.
 
 // hd=128: routes to the NSG=32 kernel (attention_canvas32_f16kv — hd <= 128 and the device's
 // threadgroup cap fits 1024 threads).
@@ -1054,9 +1054,10 @@ fn attention_sinks_parity() {
 /// `Op::Attention { key_bias }` — DeepSeek V4 CSA's top-k score mask, alone AND combined with
 /// `sinks` on the SAME op (CSA's actual shape, and the one a two-kernel design would silently get
 /// wrong — see `attention_key_bias_matches_f64_reference_and_combines_with_sinks` in
-/// `infr-llama`'s `seam_op_parity/attention.rs`, which pins the semantics against an f64 reference; this one
-/// only asks whether Metal reproduces the CPU oracle). A `-inf` row on one key must reproduce the
-/// same output as dropping that key from the cache outright, matching `key_bias`'s doc.
+/// `infr-llama`'s `seam_op_parity/attention.rs`, which pins the semantics against an f64 reference;
+/// this one only asks whether Metal reproduces the CPU oracle). A `-inf` row on one key must
+/// reproduce the same output as dropping that key from the cache outright, matching `key_bias`'s
+/// doc.
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn attention_key_bias_parity() {

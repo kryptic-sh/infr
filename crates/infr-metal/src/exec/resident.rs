@@ -6,8 +6,8 @@ use infr_core::tensor::TensorDesc;
 use std::fmt::Write;
 
 /// Every quantization with a native Metal Linear kernel that reads the raw GGUF blocks, as
-/// `(dtype, kernel, needs kernels.metal.kquant_native)`. `weight_qui` picks its kernel from here and
-/// the working-set refusal in `weight_buf` lists its formats from here, so neither can drift.
+/// `(dtype, kernel, needs kernels.metal.kquant_native)`. `weight_qui` picks its kernel from here
+/// and the working-set refusal in `weight_buf` lists its formats from here, so neither can drift.
 pub(super) const NATIVE_QUANT_KERNELS: &[(DType, &str, bool)] = &[
     (DType::Q4K, "linear_q4k", false),
     (DType::Q5K, "linear_q5k", true),
@@ -141,10 +141,10 @@ pub(super) enum Loc {
 }
 
 /// Per-forward execution state: the host mirror (`vals`), a device buffer per tensor (`dev`), where
-/// each tensor currently lives (`loc`), and the open command buffer that batches consecutive GPU ops
-/// so they share a single commit + wait instead of one per op. When `tape` is armed, every encoded
-/// dispatch is also recorded for decode replay (see [`Tape`]), and `posbuf` carries the bound
-/// positions buffer the dynamic-pos kernels read.
+/// each tensor currently lives (`loc`), and the open command buffer that batches consecutive GPU
+/// ops so they share a single commit + wait instead of one per op. When `tape` is armed, every
+/// encoded dispatch is also recorded for decode replay (see [`Tape`]), and `posbuf` carries the
+/// bound positions buffer the dynamic-pos kernels read.
 pub(super) struct Resident {
     pub(super) vals: Vec<Vec<f32>>,
     pub(super) dev: Vec<Option<Arc<MtlBuffer>>>,
@@ -154,11 +154,12 @@ pub(super) struct Resident {
     pub(super) tape: Option<Vec<TapeEntry>>,
     pub(super) posbuf: Option<MtlBuffer>,
     /// Linear→Add residual fusion (see [`fusion_cfg`]): Linear op index → (residual tensor, final
-    /// dst). The absorbed `Add`s are in the walk's skip set, which lives with the walk (`run_graph`'s
-    /// local, handed to `infr_core::exec::run_ops`) rather than here — only the `Linear` arm reads `fused`.
+    /// dst). The absorbed `Add`s are in the walk's skip set, which lives with the walk
+    /// (`run_graph`'s local, handed to `infr_core::exec::run_ops`) rather than here — only the
+    /// `Linear` arm reads `fused`.
     pub(super) fused: std::collections::HashMap<usize, (TensorId, TensorId)>,
-    /// GPU-counter sampling state (`prof.metal_device_time=counters`): the timestamp sample buffer, the
-    /// next free sample slot, the (op name, start-sample) log for this batch, and the op the
+    /// GPU-counter sampling state (`prof.metal_device_time=counters`): the timestamp sample buffer,
+    /// the next free sample slot, the (op name, start-sample) log for this batch, and the op the
     /// walk is currently encoding (sub-dispatches attribute to their parent op).
     pub(super) csb: Option<metal::CounterSampleBuffer>,
     pub(super) csb_idx: u64,
@@ -290,8 +291,9 @@ impl MetalBackend {
         Ok(r.dev[i].clone().expect("filled just above"))
     }
 
-    /// Ensure a tensor's value is in the host mirror `vals`, flushing the batch and downloading from
-    /// the device if the latest value lives there. This is the only place a GPU→host stall happens.
+    /// Ensure a tensor's value is in the host mirror `vals`, flushing the batch and downloading
+    /// from the device if the latest value lives there. This is the only place a GPU→host stall
+    /// happens.
     pub(super) fn ensure_host(
         &self,
         r: &mut Resident,

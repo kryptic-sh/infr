@@ -242,9 +242,10 @@ fn linear_iq3s_matches_dequant_reference() {
     iq_parity_suite(DType::Iq3S, 110, 0.002, 430);
 }
 
-// Same coverage as `iq_parity_suite` (GEMV m=1, RT m=2, cmm m=4, hmm m=18, fused-QKV w_off), but the
-// IQ1 synth builders differ per format (IQ1_M packs d into trailing scales), so take the builder as
-// a closure. Tolerances match the signed-codebook reassociation the other grid i-quants document.
+// Same coverage as `iq_parity_suite` (GEMV m=1, RT m=2, cmm m=4, hmm m=18, fused-QKV w_off), but
+// the IQ1 synth builders differ per format (IQ1_M packs d into trailing scales), so take the
+// builder as a closure. Tolerances match the signed-codebook reassociation the other grid i-quants
+// document.
 fn iq1_parity_suite(dtype: DType, seed: u32, synth: impl Fn(usize, u32) -> Vec<u8>) {
     for (m, in_f, out_f) in [(1usize, 256usize, 96usize), (2, 256, 96)] {
         check_quant_linear_parity_tol(dtype, synth(out_f * in_f, seed), m, in_f, out_f, 5e-3);

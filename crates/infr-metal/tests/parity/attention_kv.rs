@@ -153,16 +153,17 @@ fn attention_q8_vec_hd256_parity() {
 // the standard f16 attention over it — the ported Vulkan dequant→f16 prepass. Parity is against the
 // CPU oracle, which dequants to f32 and runs f32 SDPA; the tolerances cover the extra f16-scratch
 // attention rounding (looser than the q8 native-read path, which accumulates in float). Each
-// quantize/dequant kernel is a bit-for-bit port of the CPU reference so only the attention precision
-// differs, not the stored quant values. K stays f16 in the common decoupled shape (high-precision K,
-// quantized V — llama's guidance); coupled quant/quant is also covered.
+// quantize/dequant kernel is a bit-for-bit port of the CPU reference so only the attention
+// precision differs, not the stored quant values. K stays f16 in the common decoupled shape
+// (high-precision K, quantized V — llama's guidance); coupled quant/quant is also covered.
 
 /// KV cache sizing — the SEAM's sizer, not a local restatement of it, so a cache this suite
 /// allocates is exactly the cache the runner would (this used to be a hand-copied table that had
 /// already lost the Q8_0 arm).
 use infr_core::budget::kv_fmt_bytes as kv_bytes;
 
-/// Heads in the quant-KV attention cases: `KVQ_NKV` KV heads, each shared by a group of query heads.
+/// Heads in the quant-KV attention cases: `KVQ_NKV` KV heads, each shared by a group of query
+/// heads.
 const KVQ_NH: usize = 8;
 const KVQ_NKV: usize = 2;
 

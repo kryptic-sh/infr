@@ -416,7 +416,8 @@ impl Backend for MetalBackend {
             compute_units: 0,
             default_ubatch: None,
             // Metal's per-threadgroup memory limit (MTLDevice.maxThreadgroupMemoryLength) — the
-            // analogue of Vulkan's maxComputeSharedMemorySize (typically 32 KB, 64 KB on Apple GPUs).
+            // analogue of Vulkan's maxComputeSharedMemorySize (typically 32 KB, 64 KB on Apple
+            // GPUs).
             max_shared_memory_bytes: self.device.max_threadgroup_memory_length() as u32,
             unified_memory: self.device.has_unified_memory(),
             // Eligible decode graphs are recorded once as a flat dispatch tape and re-encoded
@@ -464,7 +465,8 @@ impl Backend for MetalBackend {
     ) -> Result<Box<dyn infr_core::backend::Buffer>> {
         let len = bytes.max(4);
         let raw = new_shared_buffer(&self.device, len)?;
-        // calloc contract: MTL buffers are not guaranteed zeroed; memset the (host-visible) contents.
+        // calloc contract: MTL buffers are not guaranteed zeroed; memset the (host-visible)
+        // contents.
         // SAFETY: `raw` was just allocated `len` bytes long in shared storage, and no one else
         // holds it.
         unsafe { std::ptr::write_bytes(raw.contents() as *mut u8, 0u8, len) };

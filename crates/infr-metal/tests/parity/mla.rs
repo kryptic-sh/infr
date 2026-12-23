@@ -3,8 +3,8 @@
 use super::*;
 
 // MLA parity — exercises the `mla_f16kv` Metal kernel (no freq_factors). Tiny dims so the
-// reference is trivially verifiable by hand (same synthetic data as `mla_parity` in seam_op_parity/mla.rs):
-// rows=2, n_head=2, kv_lora=3, qk_nope=2, qk_rope=2, v_head=2.
+// reference is trivially verifiable by hand (same synthetic data as `mla_parity` in
+// seam_op_parity/mla.rs): rows=2, n_head=2, kv_lora=3, qk_nope=2, qk_rope=2, v_head=2.
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn mla_parity() {

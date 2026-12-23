@@ -476,10 +476,10 @@ fn seed_archive(
 /// Hand-rolled rather than metal-rs's `Device::new_compute_pipeline_state`, which messages
 /// `newComputePipelineStateWithDescriptor:error:` — a selector `MTLDevice` does not declare (the
 /// descriptor form has always carried `options:reflection:`). An unrecognized selector raises an
-/// Objective-C exception, i.e. an abort on every Mac, and nothing off a Mac can catch that: metal-rs
-/// 0.33 is deprecated and its untested bindings are exactly this kind of trap. The other
-/// descriptor-taking wrapper, `new_compute_pipeline_state_with_reflection`, sends the right message
-/// but then `retain`s and wraps the reflection out-param unconditionally — with
+/// Objective-C exception, i.e. an abort on every Mac, and nothing off a Mac can catch that:
+/// metal-rs 0.33 is deprecated and its untested bindings are exactly this kind of trap. The other
+/// descriptor-taking wrapper, `new_compute_pipeline_state_with_reflection`, sends the right
+/// message but then `retain`s and wraps the reflection out-param unconditionally — with
 /// [`MTLPipelineOption::None`] that pointer is nil, and `foreign_types` wraps pointers in a
 /// `NonNull`. So: the raw call, `options = None`, `reflection = NULL`.
 ///

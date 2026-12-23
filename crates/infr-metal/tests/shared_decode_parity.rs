@@ -30,10 +30,10 @@ use infr_testkit::{sweep_linear_on, weight_quant_cases, LinearCase};
 /// GPU decode sweep is conventionally bounded at (`2e-2`), which is why this carries that figure.
 ///
 /// It is deliberately NOT tighter than that: this sweep's job is COVERAGE (every format × two
-/// m-tiers from one source), and the existing per-format tests in `tests/parity/linear.rs` already hold
-/// Metal to a considerably tighter `1e-3` on the shapes they pick. Tighten this once it has been
-/// measured on a Mac — it was written with Vulkan hardware only, so the number
-/// chosen here is the defensible upper bound rather than a measured one.
+/// m-tiers from one source), and the existing per-format tests in `tests/parity/linear.rs` already
+/// hold Metal to a considerably tighter `1e-3` on the shapes they pick. Tighten this once it has
+/// been measured on a Mac — it was written with Vulkan hardware only, so the number chosen here is
+/// the defensible upper bound rather than a measured one.
 const METAL_TOL: f32 = 2e-2;
 
 /// Every weight quant at **m=1** — the decode GEMV tier (`linear_*` native block decode).
@@ -53,8 +53,8 @@ fn metal_linear_all_weight_quants_m1_match_the_host_oracle() {
 ///
 /// The `m >= 16` half-fragment coop-GEMM tier is deliberately NOT swept here: that kernel rounds
 /// BOTH weights and activations to f16 before the dot, so an f32 oracle is the wrong comparand for
-/// it (`tests/parity/linear.rs` handles it by mirroring the rounding into its reference via `half_ops`).
-/// Teaching the harness that mode is follow-up work.
+/// it (`tests/parity/linear.rs` handles it by mirroring the rounding into its reference via
+/// `half_ops`). Teaching the harness that mode is follow-up work.
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn metal_linear_all_weight_quants_m4_match_the_host_oracle() {

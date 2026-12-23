@@ -64,7 +64,8 @@ fn rmsnorm_scalar_fallback_shape_parity() {
 }
 
 /// Input rows for the LayerNorm parity check, chosen so the two things that make a mean-centred
-/// norm different are OBSERVABLE (the same battery as `infr-llama`'s `seam_op_parity/norm_rope.rs`):
+/// norm different are OBSERVABLE (the same battery as `infr-llama`'s
+/// `seam_op_parity/norm_rope.rs`):
 ///
 /// * row 0 — mean ≈ 20 with a spread of ≈ ±2, so an RMS norm (which never subtracts the mean)
 ///   divides by ≈ 20 where LayerNorm divides by ≈ 1.2. Already-zero-mean rows would pass against

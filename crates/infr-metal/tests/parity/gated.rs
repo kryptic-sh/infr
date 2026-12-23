@@ -72,9 +72,9 @@ fn gatedactfused_parity() {
 // from-definition reference in infr-llama's `seam_op_parity/elementwise.rs` (`swiglu_clamp_*`)
 // and `seam_op_parity/moe.rs` (`moe_hash_*`).
 
-/// `Op::GatedAct` / `Op::GatedActFused` with V4's clamp: `act(min(gate, limit)) * clamp(up, ±limit)`.
-/// Inputs are scaled past the limit on BOTH sides so the one-sided gate bound and the symmetric
-/// `up` bound both bite (an unclamped range would make this a no-op test).
+/// `Op::GatedAct` / `Op::GatedActFused` with V4's clamp: `act(min(gate, limit)) * clamp(up,
+/// ±limit)`. Inputs are scaled past the limit on BOTH sides so the one-sided gate bound and the
+/// symmetric `up` bound both bite (an unclamped range would make this a no-op test).
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn gatedact_swiglu_clamp_parity() {

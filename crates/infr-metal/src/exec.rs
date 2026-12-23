@@ -408,8 +408,8 @@ impl MetalBackend {
         record: bool,
     ) -> Result<Option<Vec<TapeEntry>>> {
         // f32 host mirror for every Input/Internal/Output handle (mirrors the CPU interpreter); GPU
-        // results stay on-device until a host op or the write-back needs them (see `Loc`/`Resident`).
-        // KV caches are written/read in place from their bound buffers.
+        // results stay on-device until a host op or the write-back needs them (see
+        // `Loc`/`Resident`). KV caches are written/read in place from their bound buffers.
         let n = g.tensors.len();
         let mut r = Resident {
             vals: vec![Vec::new(); n],
@@ -507,7 +507,8 @@ impl MetalBackend {
                 if matches!(&r.dev[i], Some(d) if d.contents() == b.raw.contents()) {
                     continue;
                 }
-                // Pull the value back to the host mirror (flushes the batch if it's still on-device).
+                // Pull the value back to the host mirror (flushes the batch if it's still
+                // on-device).
                 self.ensure_host(r, g, id)?;
                 let src: &[u8] = bytemuck::cast_slice(&r.vals[i]);
                 // SAFETY: the copy is clamped to both lengths, and `src` is the host mirror,

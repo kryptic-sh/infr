@@ -158,7 +158,8 @@ pub fn synth_q1_0_codec(qk: usize, n_elem: usize, seed: u32) -> Vec<u8> {
 // Synthesize a well-formed GGUF Q4_K weight: 144-byte / 256-elem blocks laid out as
 // [f16 d][f16 dmin][12B scales][128B qs]. We only need *valid* bytes with finite f16 scales — not a
 // faithful quantization of any target — because the parity test compares Metal's dequant against a
-// reference dequant of these SAME bytes. Scale/nibble fields take an arbitrary reproducible pattern.
+// reference dequant of these SAME bytes. Scale/nibble fields take an arbitrary reproducible
+// pattern.
 pub fn synth_q4k(n_elem: usize, seed: u32) -> Vec<u8> {
     assert_eq!(n_elem % 256, 0, "Q4_K blocks are 256 elems");
     let mut out = Vec::new();
@@ -314,12 +315,12 @@ pub fn synth_iq1s(n_elem: usize, seed: u32) -> Vec<u8> {
     out
 }
 
-// IQ1_M (1.75 bpw): block = [32 B qs][16 B qh][8 B scales], 56 B / 256 elems. There is NO separate d
-// — it is a f16 assembled from the TOP nibbles of the four u16 scales, so random scale bytes would
-// yield a garbage/NaN d. Set d deliberately: its four nibbles go into the four scale-u16 top nibbles
-// (bits 12..15), and the low 12 bits (the four 3-bit dl fields) plus all qs/qh (grid index + delta
-// sign) are randomized. Every grid index is 11-bit ⇒ in range. dequant_block reads exactly those
-// top nibbles back into d.
+// IQ1_M (1.75 bpw): block = [32 B qs][16 B qh][8 B scales], 56 B / 256 elems. There is NO separate
+// d — it is a f16 assembled from the TOP nibbles of the four u16 scales, so random scale bytes
+// would yield a garbage/NaN d. Set d deliberately: its four nibbles go into the four scale-u16 top
+// nibbles (bits 12..15), and the low 12 bits (the four 3-bit dl fields) plus all qs/qh (grid index
+// + delta sign) are randomized. Every grid index is 11-bit ⇒ in range. dequant_block reads exactly
+// those top nibbles back into d.
 pub fn synth_iq1m(n_elem: usize, seed: u32) -> Vec<u8> {
     assert_eq!(n_elem % 256, 0);
     let d_bits = half::f16::from_f32(0.03).to_bits();

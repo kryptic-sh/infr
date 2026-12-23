@@ -12,8 +12,7 @@
 // The grid table is staged into `shared` memory once per workgroup (grid_init() from the
 // generated native_grids.glsl — the same per-invocation-scratch catastrophe fix the grid decode
 // GEMVs needed, see build/codegen.rs::gen_grids). This is what invalidates the original "grid staging
-// is
-// ALU-bound" mmq exclusion: one shared gather serves FOUR staged weight bytes, and each staged
+// is ALU-bound" mmq exclusion: one shared gather serves FOUR staged weight bytes, and each staged
 // word is reused BM times by the dp4a loop, so staging is ~15 ALU ops per word against BM=64
 // dp4a issues — the same ~20% staging overhead the Q3_K mmq kernel already carries.
 // Block (110 bytes): [half d][u8 qs[64]][u8 qh[4]][u8 signs[32]][u8 scales[2]].

@@ -11,7 +11,8 @@
 //!    the rest of the file — and any out-of-line module file declared under one (plus its own
 //!    submodules) is skipped as test-only. `#[cfg(any(test, …))]` and `#[cfg(not(test))]` still
 //!    compile in non-test builds and are still scanned.
-//! 2. **`build.rs`.** `cargo:rerun-if-changed` is a build protocol, not logging. Not scanned.
+//! 2. **Build scripts** (`build.rs`, `build/`). `cargo:rerun-if-changed` is a build protocol, not
+//!    logging. Only `src/` is scanned.
 //! 3. **Program OUTPUT**, marked at the site with a `// print-ok: <reason>` comment: generated
 //!    tokens, `infr bench` / `infr compare` tables, `--json`, `infr devices`, the serve banner.
 //!    This is the CLI's contract — users pipe it, and a filterable logger would break it.

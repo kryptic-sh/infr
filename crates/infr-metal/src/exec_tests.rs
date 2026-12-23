@@ -2,6 +2,7 @@ use super::norm_rope::{prefer_rmsnorm_vec4, softmax_tier, SoftmaxTier};
 use super::recurrent::{
     prefer_conv1d_parallel, prefer_deltanet_gate_prep, prefer_deltanet_norm_prep,
 };
+use super::sample::{argmax_split_groups, sample_split_groups, sample_split_shape, sample_top_k};
 use super::*;
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::graph::{AttnMask, Graph};

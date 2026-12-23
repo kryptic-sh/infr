@@ -169,7 +169,10 @@ const KVQ_NKV: usize = 2;
 /// A quant-KV attention graph over `q` (`[rows, KVQ_NH, hd]`) and `k`/`v` (`[cache_rows, KVQ_NKV,
 /// hd]` f32, quantized into the caches by `WriteKv`), attending the first `kv_len` cache rows.
 /// Returns the graph, its bound inputs and the output id.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per axis of the parity case"
+)]
 fn kvquant_attention_graph(
     kdt: DType,
     vdt: DType,
@@ -233,7 +236,10 @@ fn kvquant_attention_graph(
     (g, bound, dst)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per axis of the parity case"
+)]
 fn kvquant_attention_test(
     kdt: DType,
     vdt: DType,

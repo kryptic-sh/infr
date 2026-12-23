@@ -71,7 +71,10 @@ fn hc_inputs(rows: usize, hc: usize, head: bool) -> (Vec<f32>, Vec<f32>, Vec<f32
 }
 
 /// Build one `Op::HyperConnectMix` graph plus its bound inputs and the (id, len) reads.
-#[allow(clippy::type_complexity)]
+#[expect(
+    clippy::type_complexity,
+    reason = "a one-off fixture tuple, read where it is built"
+)]
 fn hc_mix_graph(
     rows: usize,
     hc: usize,

@@ -503,7 +503,10 @@ fn synth_iq4nl(n_elem: usize, seed: u32) -> Vec<u8> {
 // Chained bench: K identical GEMVs over K DISTINCT weight copies in ONE graph (one command
 // buffer) — the per-cb commit+wait overhead amortizes away and the number reflects the
 // in-decode-chain cost. Distinct weights so the stream is not cache-resident.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per axis of the benched case"
+)]
 fn bench_chained_m(
     metal: &MetalCfg,
     dtype: DType,

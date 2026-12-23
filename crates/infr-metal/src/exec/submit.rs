@@ -131,7 +131,10 @@ impl MetalBackend {
     /// `encode_tg` with an explicit WRITE mask (bit i = `bufs[i]` is written by the dispatch).
     /// The mask only matters on the decode replay tape, where it drives exact barrier placement
     /// under the concurrent encoder — un-annotated dispatches replay serialized.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per part of the encoded dispatch"
+    )]
     pub(super) fn encode_tg_w(
         &self,
         r: &mut Resident,
@@ -148,7 +151,10 @@ impl MetalBackend {
 
     /// As `encode_tg_w`, but each buffer binds at a byte offset — the fused-QKV Linear slices
     /// bind the shared concatenated weight at each projection's row offset (`Op::Linear.w_off`).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per part of the encoded dispatch"
+    )]
     pub(super) fn encode_tg_off(
         &self,
         r: &mut Resident,

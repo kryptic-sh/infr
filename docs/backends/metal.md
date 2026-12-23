@@ -334,8 +334,8 @@ Getting from MSL to something the GPU runs is two compilers, and only one of
 them is cacheable:
 
 - **front end**, MSL → AIR: `newLibraryWithSource:` over the ~340 KB
-  `msl_source()` assembles (9 `.metal` files plus the IQ2/IQ3 grids emitted from
-  `infr_core::iquant_grids`). Runs on **every launch** and there is no way
+  `msl_source()` assembles (the `.metal` files plus the IQ2/IQ3 grids emitted
+  from `infr_core::iquant_grids`). Runs on **every launch** and there is no way
   around it at runtime — `MTLLibrary` cannot serialize the AIR back out, and the
   only supported way to persist a `.metallib` is `xcrun metal` ahead of time,
   which would make Xcode CLT a runtime dependency. If this turns out to dominate

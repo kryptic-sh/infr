@@ -99,7 +99,7 @@ pub(super) fn dequant_iq4_xs(bytes: &[u8]) -> Vec<f32> {
     for b in 0..nblk {
         let blk = &bytes[b * bpb..(b + 1) * bpb];
         let d = rdf16(blk);
-        let scales_h = u16::from_le_bytes(blk[2..4].try_into().unwrap());
+        let scales_h = u16::from_le_bytes(super::field(&blk[2..4]));
         let scales_l = &blk[4..8];
         let qs = &blk[8..136];
         let base = b * qpb;
@@ -149,8 +149,8 @@ pub(super) fn dequant_iq2_xxs(bytes: &[u8]) -> Vec<f32> {
         for ib32 in 0..8usize {
             // read 8 bytes at offset 8*ib32 within qs
             let off = ib32 * 8;
-            let aux0 = u32::from_le_bytes(qs[off..off + 4].try_into().unwrap());
-            let aux1 = u32::from_le_bytes(qs[off + 4..off + 8].try_into().unwrap());
+            let aux0 = u32::from_le_bytes(super::field(&qs[off..off + 4]));
+            let aux1 = u32::from_le_bytes(super::field(&qs[off + 4..off + 8]));
             let scale_mag = aux1 >> 28;
             let db = d * (0.5 + scale_mag as f32) * 0.25;
             let aux0_bytes = aux0.to_le_bytes();
@@ -205,7 +205,7 @@ pub(super) fn dequant_iq2_xs(bytes: &[u8]) -> Vec<f32> {
             let db1 = d * (0.5 + (sc >> 4) as f32) * 0.25;
             for l in 0..4usize {
                 let qoff = (ib32 * 4 + l) * 2;
-                let qs16 = u16::from_le_bytes(qs_raw[qoff..qoff + 2].try_into().unwrap());
+                let qs16 = u16::from_le_bytes(super::field(&qs_raw[qoff..qoff + 2]));
                 let grid_idx = (qs16 & 511) as usize;
                 let sign_idx = (qs16 >> 9) as usize;
                 let grid_u64 = IQ2XS_GRID[grid_idx];
@@ -288,7 +288,7 @@ pub(super) fn dequant_iq3_xxs(bytes: &[u8]) -> Vec<f32> {
         let mut outoff = 0usize;
         let mut qs_off = 0usize;
         for ib32 in 0..8usize {
-            let aux32 = u32::from_le_bytes(sas[4 * ib32..4 * ib32 + 4].try_into().unwrap());
+            let aux32 = u32::from_le_bytes(super::field(&sas[4 * ib32..4 * ib32 + 4]));
             let db = d * (0.5 + (aux32 >> 28) as f32) * 0.5;
             for l in 0..4usize {
                 let sign_idx = ((aux32 >> (7 * l)) & 127) as usize;
@@ -386,7 +386,7 @@ pub(super) fn dequant_iq1_s(bytes: &[u8]) -> Vec<f32> {
         let mut outoff = 0usize;
         let mut qs_off = 0usize;
         for ib in 0..8usize {
-            let qh = u16::from_le_bytes(qh_raw[2 * ib..2 * ib + 2].try_into().unwrap());
+            let qh = u16::from_le_bytes(super::field(&qh_raw[2 * ib..2 * ib + 2]));
             let dl = d * (2.0 * ((qh >> 12) & 7) as f32 + 1.0);
             let delta = iq1_delta(qh & 0x8000 != 0);
             for l in 0..4usize {
@@ -429,10 +429,10 @@ pub(super) fn dequant_iq1_m(bytes: &[u8]) -> Vec<f32> {
         let scales_raw = &blk[48..56]; // 8 bytes = 4 × u16
 
         // Extract d from high-nibble packing of the 4 scale u16s
-        let sc0 = u16::from_le_bytes(scales_raw[0..2].try_into().unwrap());
-        let sc1 = u16::from_le_bytes(scales_raw[2..4].try_into().unwrap());
-        let sc2 = u16::from_le_bytes(scales_raw[4..6].try_into().unwrap());
-        let sc3 = u16::from_le_bytes(scales_raw[6..8].try_into().unwrap());
+        let sc0 = u16::from_le_bytes(super::field(&scales_raw[0..2]));
+        let sc1 = u16::from_le_bytes(super::field(&scales_raw[2..4]));
+        let sc2 = u16::from_le_bytes(super::field(&scales_raw[4..6]));
+        let sc3 = u16::from_le_bytes(super::field(&scales_raw[6..8]));
         let sc = [sc0, sc1, sc2, sc3];
         let d_bits: u16 =
             (sc0 >> 12) | ((sc1 >> 8) & 0x00f0) | ((sc2 >> 4) & 0x0f00) | (sc3 & 0xf000);

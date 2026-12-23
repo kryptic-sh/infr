@@ -1,11 +1,8 @@
 //! Where a tensor's bytes are and what they are: the ggml type ids, the block sizes and byte
 //! counts, and the check that a file's offsets agree with them.
 
-use infr_core::{
-    error::{Error, Result},
-    loader::TensorInfo,
-    tensor::DType,
-};
+use crate::{Error, Result};
+use infr_core::{loader::TensorInfo, tensor::DType};
 
 /// The ggml type id of every dtype a GGUF tensor can have, read in both directions:
 /// `ggml_type_to_dtype` by the loader, [`ggml_type_of`] by a writer.
@@ -55,7 +52,7 @@ pub fn ggml_type_to_dtype(name: &str, t: u32) -> Result<DType> {
         .iter()
         .find(|&&(id, _)| id == t)
         .map(|&(_, dtype)| dtype)
-        .ok_or_else(|| Error::Unsupported(format!("GGUF: tensor '{name}' uses ggml type {t}")))
+        .ok_or_else(|| Error::unsupported(format!("GGUF: tensor '{name}' uses ggml type {t}")))
 }
 
 /// The ggml type id a tensor of `dtype` is stored under, or `None` for a dtype GGUF has no id for.
@@ -143,6 +140,12 @@ pub fn checked_tensor_nbytes(dtype: DType, numel: usize) -> Option<usize> {
     numel.div_ceil(be).checked_mul(bb)
 }
 
+/// [`checked_tensor_nbytes`] for a tensor known to have a byte count.
+///
+/// # Panics
+/// When it has none: the count overflows `usize`, or `dtype` is EXL3, which has no per-row block
+/// size. `numel` must be whole blocks: a build with debug assertions panics otherwise, and one
+/// without them rounds up to the next block.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn tensor_nbytes(dtype: DType, numel: usize) -> usize {
     checked_tensor_nbytes(dtype, numel).unwrap_or_else(|| {
@@ -164,6 +167,11 @@ fn tensor_nbytes(dtype: DType, numel: usize) -> usize {
 /// wide. The contract is instead enforced by `tensor_nbytes`'s `debug_assert` plus its round-UP
 /// behaviour, so a violation is a loud test failure or an out-of-range slice panic, never a
 /// silently short buffer.
+///
+/// # Panics
+/// When there is no byte count: it overflows `usize`, or `dtype` is EXL3, which has no per-row
+/// block size. `numel` must be whole blocks: a build with debug assertions panics otherwise, and
+/// one without them rounds up to the next block.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn nbytes(dtype: DType, numel: usize) -> usize {
     tensor_nbytes(dtype, numel)
@@ -213,7 +221,8 @@ pub fn check_tensor_layout(
     data_region_start: usize,
     file_len: usize,
 ) -> Result<()> {
-    let overflow = |name: &str| Error::Loader(format!("GGUF: tensor '{name}' size overflows u64"));
+    let overflow =
+        |name: &str| Error::malformed(format!("GGUF: tensor '{name}' size overflows u64"));
     let pad = |n: u64| n.checked_next_multiple_of(alignment as u64);
     // Where the next tensor starts: as sized here, and as sized if every Q2_0 tensor so far were
     // in the legacy layout.
@@ -229,10 +238,11 @@ pub fn check_tensor_layout(
             );
             if has_q2_0 && t.offset == legacy_expected {
                 msg.push_str(LEGACY_Q2_0_HINT);
+                return Err(Error::unsupported(msg));
             }
-            return Err(Error::Loader(msg));
+            return Err(Error::malformed(msg));
         }
-        let numel: usize = t.shape.iter().product();
+        let numel = checked_numel(&t.shape).ok_or_else(|| overflow(&t.name))?;
         let stored = if t.dtype == DType::I2S {
             i2s_stored_nbytes(numel).ok_or_else(|| overflow(&t.name))?
         } else {
@@ -246,7 +256,10 @@ pub fn check_tensor_layout(
         let ne0 = t.shape.first().copied().unwrap_or(1);
         has_q2_0 |= t.dtype == DType::Q2_0;
         let legacy_padded = if t.dtype == DType::Q2_0 && ne0.is_multiple_of(be) {
-            pad((numel / be * bb) as u64).ok_or_else(|| overflow(&t.name))?
+            (numel / be)
+                .checked_mul(bb)
+                .and_then(|n| pad(n as u64))
+                .ok_or_else(|| overflow(&t.name))?
         } else {
             padded
         };
@@ -266,8 +279,9 @@ pub fn check_tensor_layout(
                 .and_then(|s| s.checked_add(legacy_padded));
             if has_q2_0 && legacy_end == Some(file_len as u64) {
                 msg.push_str(LEGACY_Q2_0_HINT);
+                return Err(Error::unsupported(msg));
             }
-            return Err(Error::Loader(msg));
+            return Err(Error::malformed(msg));
         }
 
         expected = expected

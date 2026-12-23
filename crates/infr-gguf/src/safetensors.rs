@@ -6,11 +6,8 @@
 //! file, every byte range against the data region and against its neighbours, every size against
 //! its shape and dtype. The parse only reads the header; tensor bytes stay in the caller's mapping.
 
-use crate::layout::checked_numel;
-use infr_core::{
-    error::{Error, Result},
-    tensor::DType,
-};
+use crate::{layout::checked_numel, Error, Result};
+use infr_core::tensor::DType;
 use serde_json::Value;
 
 /// Upper bound on the JSON header's length. The reference implementation (the `safetensors`
@@ -59,19 +56,19 @@ fn dtype_of(name: &str, tensor: &str) -> Result<(DType, usize)> {
         "F16" => Ok((DType::F16, 2)),
         "BF16" => Ok((DType::Bf16, 2)),
         "I16" if is(&[".trellis"]) => Ok((DType::Exl3, 2)),
-        "I16" if is(&[".su", ".sv"]) => Err(Error::Unsupported(format!(
+        "I16" if is(&[".su", ".sv"]) => Err(Error::unsupported(format!(
             "safetensors: tensor '{tensor}' is an EXL3 legacy packed sign vector (su / sv), which \
              infr does not read (only the unpacked suh / svh scale vectors)"
         ))),
         "I32" if is(&[".mcg", ".mul1"]) => Ok((DType::I32, 4)),
         "F64" | "I64" | "U64" | "I32" | "U32" | "I16" | "U16" | "I8" | "U8" | "BOOL"
         | "F8_E4M3" | "F8_E5M2" | "F8_E8M0" | "F6_E2M3" | "F6_E3M2" | "F4" | "C64" => {
-            Err(Error::Unsupported(format!(
+            Err(Error::unsupported(format!(
                 "safetensors: tensor '{tensor}' has dtype {name}, which infr does not load \
                  (supported: F32, F16, BF16)"
             )))
         }
-        other => Err(Error::Loader(format!(
+        other => Err(Error::malformed(format!(
             "safetensors: tensor '{tensor}' has unknown dtype {other:?}"
         ))),
     }
@@ -83,21 +80,21 @@ pub fn parse_header(buf: &[u8]) -> Result<StHeader> {
         .get(..8)
         .and_then(|b| b.try_into().ok())
         .ok_or_else(|| {
-            Error::Loader(format!(
+            Error::malformed(format!(
                 "safetensors: file is {} bytes, too short for the 8-byte header length",
                 buf.len()
             ))
         })?;
     let n = u64::from_le_bytes(len_bytes);
     if n > MAX_HEADER_LEN {
-        return Err(Error::Loader(format!(
+        return Err(Error::malformed(format!(
             "safetensors: header length {n} exceeds the {MAX_HEADER_LEN}-byte cap"
         )));
     }
     // `n <= MAX_HEADER_LEN`, so neither the conversion nor the add can overflow.
     let data_start = 8 + n as usize;
     if data_start > buf.len() {
-        return Err(Error::Loader(format!(
+        return Err(Error::malformed(format!(
             "safetensors: header length {n} runs past the end of the {}-byte file",
             buf.len()
         )));
@@ -106,14 +103,14 @@ pub fn parse_header(buf: &[u8]) -> Result<StHeader> {
     // The format requires the header to open with `{`; it may be padded with trailing spaces,
     // which the JSON parser accepts as whitespace.
     if text.first() != Some(&b'{') {
-        return Err(Error::Loader(
+        return Err(Error::malformed(
             "safetensors: header does not start with '{'".into(),
         ));
     }
     let header: Value = serde_json::from_slice(text)
-        .map_err(|e| Error::Loader(format!("safetensors: header is not valid JSON: {e}")))?;
+        .map_err(|e| Error::malformed(format!("safetensors: header is not valid JSON: {e}")))?;
     let Value::Object(entries) = header else {
-        return Err(Error::Loader(
+        return Err(Error::malformed(
             "safetensors: header is not a JSON object".into(),
         ));
     };
@@ -123,12 +120,12 @@ pub fn parse_header(buf: &[u8]) -> Result<StHeader> {
     for (name, entry) in entries {
         if name == METADATA_KEY {
             let Value::Object(md) = entry else {
-                return Err(Error::Loader(format!(
+                return Err(Error::malformed(format!(
                     "safetensors: {METADATA_KEY} is not an object"
                 )));
             };
             if let Some((k, _)) = md.iter().find(|(_, v)| !v.is_string()) {
-                return Err(Error::Loader(format!(
+                return Err(Error::malformed(format!(
                     "safetensors: {METADATA_KEY}.{k} is not a string"
                 )));
             }
@@ -146,7 +143,7 @@ pub fn parse_header(buf: &[u8]) -> Result<StHeader> {
     let mut expected = 0usize;
     for t in &tensors {
         if t.begin != expected {
-            return Err(Error::Loader(format!(
+            return Err(Error::malformed(format!(
                 "safetensors: tensor '{}' starts at data offset {}, expected {expected} (tensors \
                  must cover the data region without gaps or overlaps)",
                 t.name, t.begin
@@ -155,7 +152,7 @@ pub fn parse_header(buf: &[u8]) -> Result<StHeader> {
         expected = t.end;
     }
     if expected != data_len {
-        return Err(Error::Loader(format!(
+        return Err(Error::malformed(format!(
             "safetensors: tensors cover {expected} bytes but the data region is {data_len} bytes"
         )));
     }
@@ -167,7 +164,7 @@ pub fn parse_header(buf: &[u8]) -> Result<StHeader> {
 
 /// One tensor entry: `{"dtype": .., "shape": [..], "data_offsets": [begin, end]}`, nothing else.
 fn parse_entry(name: String, entry: Value) -> Result<StTensor> {
-    let bad = |what: &str| Error::Loader(format!("safetensors: tensor '{name}': {what}"));
+    let bad = |what: &str| Error::malformed(format!("safetensors: tensor '{name}': {what}"));
     let Value::Object(fields) = entry else {
         return Err(bad("entry is not an object"));
     };
@@ -193,17 +190,17 @@ fn parse_entry(name: String, entry: Value) -> Result<StTensor> {
                 .ok_or_else(|| bad(&format!("shape entry {d} is not a dimension")))
         })
         .collect::<Result<Vec<usize>>>()?;
-    let offsets = fields
+    let [begin, end] = fields
         .get("data_offsets")
         .and_then(Value::as_array)
-        .filter(|a| a.len() == 2)
+        .and_then(|a| <&[Value; 2]>::try_from(a.as_slice()).ok())
         .ok_or_else(|| bad("data_offsets is not a [begin, end] pair"))?;
     let offset = |v: &Value| {
         v.as_u64()
             .and_then(|o| usize::try_from(o).ok())
             .ok_or_else(|| bad(&format!("data offset {v} is not a byte offset")))
     };
-    let (begin, end) = (offset(&offsets[0])?, offset(&offsets[1])?);
+    let (begin, end) = (offset(begin)?, offset(end)?);
     if end < begin {
         return Err(bad(&format!("data_offsets [{begin}, {end}] run backwards")));
     }

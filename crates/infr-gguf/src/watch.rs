@@ -31,8 +31,8 @@
 //! because the accidental cases, which are the ones that actually happen, all move one of the two
 //! fields.
 
+use crate::{error::stamp_of, Error, Result};
 use infr_core::blockio::FileStamp;
-use infr_core::error::{Error, Result};
 use std::{
     fs::File,
     path::{Path, PathBuf},
@@ -62,9 +62,12 @@ impl WeightWatch {
     /// Opens the path a second time, beside whatever mapping it guards, so a rename landing
     /// between the two opens leaves this watching the new inode while the mapping holds the old —
     /// a missed detection, never a false one. [`Self::for_model`] has no such window.
+    ///
+    /// # Errors
+    /// [`Error::Io`] when the file cannot be opened or stamped.
     pub fn open(path: &Path) -> Result<Self> {
-        let file = File::open(path)?;
-        let at_load = FileStamp::of(&file)?;
+        let file = File::open(path).map_err(Error::io(path))?;
+        let at_load = stamp_of(&file, path)?;
         Ok(Self {
             files: vec![Watched {
                 file,
@@ -78,13 +81,16 @@ impl WeightWatch {
     /// took when it mapped them ([`crate::Gguf::shard_handles`]). So this watches exactly the
     /// files the mapping reads, a `gguf-split` set whole, and a change that landed between the
     /// load and this call already shows on the first [`Self::check`].
+    ///
+    /// # Errors
+    /// [`Error::Io`] when one of the model's descriptors cannot be duplicated.
     pub fn for_model(model: &crate::Gguf) -> Result<Self> {
         let files = model
             .shard_handles()
             .into_iter()
             .map(|h| {
                 Ok(Watched {
-                    file: h.file.try_clone()?,
+                    file: h.file.try_clone().map_err(Error::io(h.path))?,
                     path: h.path.to_path_buf(),
                     at_load: h.stamp,
                 })
@@ -100,29 +106,37 @@ impl WeightWatch {
     /// That is a mapping of its OWN, not the one a model loaded elsewhere holds: a file replaced
     /// by rename between that load and this call leaves the two on different inodes. Where the
     /// model's [`crate::Gguf`] is at hand, [`Self::for_model`] watches its mapping instead.
+    ///
+    /// # Errors
+    /// As [`Gguf::open`](crate::Gguf::open) and [`Self::for_model`].
     pub fn open_model(path: &Path) -> Result<Self> {
         Self::for_model(&crate::Gguf::open(path)?)
     }
 
     /// `Ok(())` while every watched file is byte-identical in the ways this can see; a described
-    /// [`Error::Loader`] naming the first one that is not.
+    /// [`Error::Changed`] naming the first one that is not.
     ///
     /// The error names what moved and says the loaded weights are suspect, because by the time
     /// this fires the mapping may already be serving mutated bytes — the caller's job is to stop,
     /// not to carry on with a warning.
+    ///
+    /// # Errors
+    /// [`Error::Changed`] for the first file that moved, [`Error::Io`] when one cannot be stamped.
     pub fn check(&self) -> Result<()> {
         for w in &self.files {
-            let now = FileStamp::of(&w.file)?;
+            let now = stamp_of(&w.file, &w.path)?;
             if now == w.at_load {
                 continue;
             }
             let what = w.at_load.describe_change(&now);
-            return Err(Error::Loader(format!(
-                "weight file {:?} changed while mapped: {what}. The loaded weights are no longer \
-                 trustworthy — any output produced since may be wrong, and a shrunk file can fault \
-                 the process on next access. Restart against the current file.",
-                w.path
-            )));
+            return Err(Error::Changed {
+                path: w.path.clone(),
+                what: format!(
+                    "weight file changed while mapped: {what}. The loaded weights are no longer \
+                     trustworthy — any output produced since may be wrong, and a shrunk file can \
+                     fault the process on next access. Restart against the current file."
+                ),
+            });
         }
         Ok(())
     }

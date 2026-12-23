@@ -1,7 +1,6 @@
 //! The owning view of one tensor's bytes, and the lookup that makes it.
 
-use crate::{Gguf, Located};
-use infr_core::error::Result;
+use crate::{Gguf, Located, Result};
 use memmap2::Mmap;
 use std::sync::Arc;
 
@@ -35,6 +34,7 @@ impl std::ops::Deref for TensorBytes {
             Backing::Mapped { mmap, .. } => mmap,
             Backing::Built(bytes) => bytes,
         };
+        // The range was checked against this backing when the view was made.
         &all[self.off..self.off + self.len]
     }
 }
@@ -99,6 +99,10 @@ impl Gguf {
     /// [`WeightSource::tensor_bytes`](infr_core::WeightSource::tensor_bytes) the result is not
     /// borrow-bound to `&self`, so a backend can hold it as a weight buffer and read straight from
     /// the mapping — no `memcpy` into owned RAM.
+    ///
+    /// # Errors
+    /// [`Error::NoTensor`](crate::Error::NoTensor) for a name the model has no tensor under,
+    /// [`Error::Malformed`](crate::Error::Malformed) for a range outside its file.
     pub fn tensor_bytes_arc(&self, name: &str) -> Result<TensorBytes> {
         Ok(match self.resolve(name)? {
             Located::Mapped { shard, off, len } => TensorBytes {

@@ -23,12 +23,9 @@ mod exl3;
 mod lfm3;
 mod tokenizer;
 
-use crate::{map_file, safetensors, Gguf, ShardParts};
+use crate::{map_file, safetensors, Error, Gguf, Result, ShardParts};
 pub use exl3::Exl3Weight;
-use infr_core::{
-    error::{Error, Result},
-    loader::{Metadata, TensorInfo},
-};
+use infr_core::loader::{Metadata, TensorInfo};
 use layout::{INDEX, MAX_INDEX_BYTES, MAX_JSON_BYTES, SINGLE};
 use serde_json::Value;
 use std::{collections::BTreeSet, path::Path};
@@ -37,13 +34,14 @@ use std::{collections::BTreeSet, path::Path};
 /// fetches or checks such a directory (`infr-hub`'s pull) without opening it.
 pub mod layout {
     pub use super::check_shard_file_name;
-    use infr_core::error::{Error, Result};
+    use crate::{Error, Result};
     use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
     use serde::Deserialize;
     use std::collections::hash_map::Entry;
     use std::collections::{BTreeMap, BTreeSet, HashMap};
     use std::fmt;
     use std::io::{self, BufReader};
+    use std::path::Path;
 
     /// The single-file weights name.
     pub const SINGLE: &str = "model.safetensors";
@@ -109,9 +107,22 @@ pub mod layout {
     /// `"weight_map"`, a duplicate tensor key in `"weight_map"`, a non-string or unsafe shard file
     /// name (see [`check_shard_file_name`]), and trailing non-whitespace bytes after the root
     /// object are all refused.
+    ///
+    /// # Errors
+    /// [`Error::Io`], under the name [`INDEX`], when `reader` fails, and [`Error::Malformed`] for
+    /// every refusal above.
     pub fn read_index_files<R: io::Read>(
         reader: R,
         max_bytes: u64,
+    ) -> Result<BTreeMap<String, BTreeSet<String>>> {
+        index_files(reader, max_bytes, Path::new(INDEX))
+    }
+
+    /// [`read_index_files`] of the index at `path`, which a failed read names.
+    pub(super) fn index_files<R: io::Read>(
+        reader: R,
+        max_bytes: u64,
+        path: &Path,
     ) -> Result<BTreeMap<String, BTreeSet<String>>> {
         let mut limited = reader.take(max_bytes.saturating_add(1));
         let parsed = {
@@ -119,20 +130,21 @@ pub mod layout {
             ShardIndex::deserialize(&mut de).and_then(|index| de.end().map(|()| index))
         };
         if limited.limit() == 0 {
-            return Err(Error::Loader(format!(
+            return Err(Error::malformed(format!(
                 "{INDEX}: exceeds the {max_bytes}-byte cap for a shard index"
             )));
         }
         match parsed {
             Ok(ShardIndex(by_file)) if by_file.is_empty() => {
-                Err(Error::Loader(format!("{INDEX}: weight_map is empty")))
+                Err(Error::malformed(format!("{INDEX}: weight_map is empty")))
             }
             Ok(ShardIndex(by_file)) => Ok(by_file),
+            Err(e) if e.is_io() => Err(Error::io(path)(e.into())),
             Err(e) => {
                 // `check_shard_file_name`'s own message already starts with `"{INDEX}: "`.
                 let msg = e.to_string();
                 let msg = msg.strip_prefix(&format!("{INDEX}: ")).unwrap_or(&msg);
-                Err(Error::Loader(format!("{INDEX}: {msg}")))
+                Err(Error::malformed(format!("{INDEX}: {msg}")))
             }
         }
     }
@@ -276,7 +288,7 @@ pub mod layout {
         fn visit_str<E: de::Error>(self, file: &str) -> std::result::Result<String, E> {
             match check_shard_file_name(file) {
                 Ok(()) => Ok(file.to_string()),
-                Err(Error::Loader(m)) => Err(E::custom(m)),
+                Err(Error::Malformed { what, .. }) => Err(E::custom(what)),
                 Err(e) => Err(E::custom(e)),
             }
         }
@@ -314,14 +326,9 @@ fn read_bounded(reader: impl std::io::Read, cap: u64, path: &Path, kind: &str) -
 
     let mut limited = reader.take(cap.saturating_add(1));
     let mut buf = Vec::new();
-    limited
-        .read_to_end(&mut buf)
-        .map_err(|e| Error::Loader(format!("{}: {e}", path.display())))?;
+    limited.read_to_end(&mut buf).map_err(Error::io(path))?;
     if buf.len() as u64 > cap || limited.limit() == 0 {
-        return Err(Error::Loader(format!(
-            "{}: exceeds the {cap}-byte cap for {kind}",
-            path.display()
-        )));
+        return Err(Error::malformed(format!("exceeds the {cap}-byte cap for {kind}")).at(path));
     }
     Ok(buf)
 }
@@ -331,7 +338,7 @@ fn read_bounded(reader: impl std::io::Read, cap: u64, path: &Path, kind: &str) -
 ///
 /// A dangling symlink (`File::open` returning `NotFound` while `symlink_metadata` still sees the
 /// link), a directory, a permission error, or a file exceeding `cap` bytes (including a file that
-/// grows after open or a non-regular stream such as a FIFO) returns `Error::Loader` naming the
+/// grows after open or a non-regular stream such as a FIFO) returns an [`Error`] naming the
 /// path instead of being silently skipped or read without bound.
 pub fn read_optional_bytes(
     dir: &Path,
@@ -349,15 +356,15 @@ pub fn read_optional_bytes(
         {
             return Ok(None);
         }
-        Err(e) => return Err(Error::Loader(format!("{}: {e}", path.display()))),
+        Err(e) => return Err(Error::io(&path)(e)),
     };
     if let Ok(meta) = file.metadata() {
         if meta.is_file() && meta.len() > cap {
-            return Err(Error::Loader(format!(
-                "{}: {} bytes exceeds the {cap}-byte cap for {kind}",
-                path.display(),
+            return Err(Error::malformed(format!(
+                "{} bytes exceeds the {cap}-byte cap for {kind}",
                 meta.len()
-            )));
+            ))
+            .at(&path));
         }
     }
     read_bounded(file, cap, &path, kind).map(Some)
@@ -371,17 +378,13 @@ pub fn read_json(dir: &Path, name: &str) -> Result<Option<Value>> {
     let path = dir.join(name);
     serde_json::from_slice(&bytes)
         .map(Some)
-        .map_err(|e| Error::Loader(format!("{}: not valid JSON: {e}", path.display())))
+        .map_err(|e| Error::malformed(format!("not valid JSON: {e}")).at(&path))
 }
 
 /// Open the Hugging Face model directory `dir`. See the module docs.
 pub fn open_dir(dir: &Path) -> Result<Gguf> {
     let cfg = read_json(dir, layout::CONFIG)?.ok_or_else(|| {
-        Error::Loader(format!(
-            "{}: a model directory needs a {}",
-            dir.display(),
-            layout::CONFIG
-        ))
+        Error::malformed(format!("a model directory needs a {}", layout::CONFIG)).at(dir)
     })?;
     let arch = config::Arch::of(&cfg)?;
     let mut metadata = config::metadata(arch, &cfg)?;
@@ -394,10 +397,9 @@ pub fn open_dir(dir: &Path) -> Result<Gguf> {
     for (shard, (file, expect)) in files.into_iter().enumerate() {
         let path = dir.join(&file);
         let (handle, stamp, mmap) = map_file(&path)?;
-        let header = safetensors::parse_header(&mmap)
-            .map_err(|e| Error::Loader(format!("{}: {e}", path.display())))?;
+        let header = safetensors::parse_header(&mmap).map_err(|e| e.at(&path))?;
         if let Some(expect) = expect {
-            check_shard_names(&file, &header.tensors, &expect)?;
+            check_shard_names(&header.tensors, &expect).map_err(|e| e.at(&path))?;
         }
         let mut tensors = Vec::with_capacity(header.tensors.len());
         for t in header.tensors {
@@ -454,14 +456,15 @@ pub fn open_dir(dir: &Path) -> Result<Gguf> {
         .find(|t| t.name == config::TOKEN_EMBD)
         .and_then(|t| t.shape.last().copied())
         .ok_or_else(|| {
-            Error::Loader(format!(
-                "{}: no token embedding (model.embed_tokens.weight) in the weights",
-                dir.display()
-            ))
+            Error::malformed("no token embedding (model.embed_tokens.weight) in the weights".into())
+                .at(dir)
         })?;
     tokenizer::metadata(dir, arch, &cfg, embd_rows, &mut metadata)?;
     // `assemble` keeps the first shard's metadata, as it does for a GGUF shard set.
-    parts[0].metadata = metadata;
+    parts
+        .first_mut()
+        .expect("the embedding was found in one of the parts")
+        .metadata = metadata;
     let built = match arch {
         config::Arch::Qwen2 | config::Arch::Qwen3 => Vec::new(),
         config::Arch::Lfm3 => lfm3::built_tensors(&cfg)?,
@@ -485,31 +488,27 @@ fn weight_files(dir: &Path) -> Result<Vec<WeightFile>> {
     let index = dir.join(INDEX);
     match std::fs::File::open(&index) {
         Ok(file) => {
-            let size = file
-                .metadata()
-                .map_err(|e| Error::Loader(format!("{}: {e}", index.display())))?
-                .len();
+            let size = file.metadata().map_err(Error::io(&index))?.len();
             if size > MAX_INDEX_BYTES {
-                return Err(Error::Loader(format!(
-                    "{}: {size} bytes exceeds the {MAX_INDEX_BYTES}-byte cap for a shard index",
-                    index.display()
-                )));
+                return Err(Error::malformed(format!(
+                    "{size} bytes exceeds the {MAX_INDEX_BYTES}-byte cap for a shard index"
+                ))
+                .at(&index));
             }
-            let by_file = layout::read_index_files(file, MAX_INDEX_BYTES)?;
+            let by_file = layout::index_files(file, MAX_INDEX_BYTES, &index)?;
             return Ok(by_file.into_iter().map(|(f, t)| (f, Some(t))).collect());
         }
         Err(e)
             if e.kind() == std::io::ErrorKind::NotFound
                 && std::fs::symlink_metadata(&index)
                     .is_err_and(|m| m.kind() == std::io::ErrorKind::NotFound) => {}
-        Err(e) => {
-            return Err(Error::Loader(format!("{}: {e}", index.display())));
-        }
+        Err(e) => return Err(Error::io(&index)(e)),
     }
     if dir.join(SINGLE).is_file() {
         return Ok(vec![(SINGLE.to_string(), None)]);
     }
-    let pickle: Vec<String> = std::fs::read_dir(dir)?
+    let pickle: Vec<String> = std::fs::read_dir(dir)
+        .map_err(Error::io(dir))?
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
         .filter(|n| {
@@ -520,21 +519,21 @@ fn weight_files(dir: &Path) -> Result<Vec<WeightFile>> {
         })
         .collect();
     if !pickle.is_empty() {
-        return Err(Error::Unsupported(format!(
-            "{}: the weights are pickle files ({}), which infr does not read — loading a pickle \
+        return Err(Error::unsupported(format!(
+            "the weights are pickle files ({}), which infr does not read — loading a pickle \
              runs code the file chooses. Use a safetensors or GGUF release of this model",
-            dir.display(),
             pickle.join(", ")
-        )));
+        ))
+        .at(dir));
     }
-    Err(Error::Loader(format!(
-        "{}: no {SINGLE} or {INDEX} in the directory",
-        dir.display()
-    )))
+    Err(Error::malformed(format!("no {SINGLE} or {INDEX} in the directory")).at(dir))
 }
 
 /// A shard named by the index is a plain `.safetensors` file name inside the model directory: the
 /// index is downloaded input, and a name with a separator or `..` would reach outside it.
+///
+/// # Errors
+/// [`Error::Malformed`] for any other name.
 pub fn check_shard_file_name(file: &str) -> Result<()> {
     let plain = !file.is_empty()
         && file != "."
@@ -544,7 +543,7 @@ pub fn check_shard_file_name(file: &str) -> Result<()> {
     if plain {
         Ok(())
     } else {
-        Err(Error::Loader(format!(
+        Err(Error::malformed(format!(
             "{INDEX}: shard {file:?} is not a .safetensors file name in the model directory"
         )))
     }
@@ -552,20 +551,16 @@ pub fn check_shard_file_name(file: &str) -> Result<()> {
 
 /// A shard must hold exactly the tensors the index assigns it: a tensor the index puts elsewhere,
 /// or one it promises here that is missing, means the files are not the set the index describes.
-fn check_shard_names(
-    file: &str,
-    tensors: &[safetensors::StTensor],
-    expect: &BTreeSet<String>,
-) -> Result<()> {
+fn check_shard_names(tensors: &[safetensors::StTensor], expect: &BTreeSet<String>) -> Result<()> {
     let have: BTreeSet<&str> = tensors.iter().map(|t| t.name.as_str()).collect();
     if let Some(extra) = have.iter().find(|n| !expect.contains(**n)) {
-        return Err(Error::Loader(format!(
-            "{file}: holds tensor '{extra}', which {INDEX} does not assign to it"
+        return Err(Error::malformed(format!(
+            "holds tensor '{extra}', which {INDEX} does not assign to it"
         )));
     }
     if let Some(missing) = expect.iter().find(|n| !have.contains(n.as_str())) {
-        return Err(Error::Loader(format!(
-            "{file}: {INDEX} assigns it tensor '{missing}', which it does not hold"
+        return Err(Error::malformed(format!(
+            "{INDEX} assigns it tensor '{missing}', which it does not hold"
         )));
     }
     Ok(())

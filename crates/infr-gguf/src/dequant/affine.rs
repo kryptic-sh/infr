@@ -1,6 +1,6 @@
 //! The affine block quants (legacy and K-quants): their factored form, the per-block
 //! decoders and the expansion to f32.
-use anyhow::{bail, Result};
+use crate::Result;
 use infr_core::decode_spec::block_layout;
 
 // per-call leaf, too small to probe (see docs/perf/playbook.md)
@@ -52,8 +52,11 @@ pub fn has_factored_form(dtype: infr_core::DType) -> bool {
 /// Decode any affine quant into [`Factored`] form. Each format's decoder under [`factor_block`]
 /// mirrors the llama.cpp reference dequant (see its comment), but instead of expanding to
 /// per-element f32 scale/min it records the format's own structure: the f16 super scale(s) per
-/// block and the small integer multipliers per 16-element sub-block. `bytes` that are not whole
-/// blocks are refused.
+/// block and the small integer multipliers per 16-element sub-block.
+///
+/// # Errors
+/// [`Error::Unsupported`](crate::Error::Unsupported) for a dtype without a factored form,
+/// [`Error::Malformed`](crate::Error::Malformed) for `bytes` that are not whole blocks.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn dequant_factored(dtype: infr_core::DType, bytes: &[u8]) -> Result<Factored> {
     // Only affine quants have a factored form; a non-affine dtype (F16/Iq*/Tq*/fp4)
@@ -62,7 +65,9 @@ pub fn dequant_factored(dtype: infr_core::DType, bytes: &[u8]) -> Result<Factore
     // shared decode spec (`infr_core::decode_spec::block_layout`) rather than a second hand-kept
     // `(elems, bytes)` table that could drift from the loader's.
     if !has_factored_form(dtype) {
-        bail!("dequant_factored: unsupported (non-affine) dtype {dtype:?}");
+        return Err(super::unsupported(format_args!(
+            "dequant_factored: non-affine dtype {dtype:?}"
+        )));
     }
     let (qpb, bpb) = block_layout(dtype);
     super::check_whole(dtype, bytes.len(), bpb, "blocks")?;
@@ -98,9 +103,12 @@ pub fn dequant_factored(dtype: infr_core::DType, bytes: &[u8]) -> Result<Factore
 ///
 /// The one place the affine formats' bit layouts are decoded: [`dequant_factored`] runs it per
 /// block, and a caller that wants one block at a time (the CPU backend's f32 expert dot) runs it
-/// directly. Panics on a dtype without a factored form ([`has_factored_form`]) or on buffers not
-/// sized to one block. `#[inline(always)]` so a caller passing a constant `dtype` can have the
-/// dispatch folded away.
+/// directly. `#[inline(always)]` so a caller passing a constant `dtype` can have the dispatch
+/// folded away.
+///
+/// # Panics
+/// On a dtype without a factored form ([`has_factored_form`]), or on buffers not sized to one
+/// block.
 #[inline(always)]
 pub fn factor_block(
     dtype: infr_core::DType,
@@ -209,7 +217,7 @@ fn factor_q5_0(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] 
     let d = rf16(blk);
     set_run_scale(scm, 0, 1, -16);
     set_run_scale(scm, 1, 1, -16);
-    let qh = u32::from_le_bytes(blk[2..6].try_into().unwrap());
+    let qh = u32::from_le_bytes(super::field(&blk[2..6]));
     let qs = &blk[6..22];
     unpack_q5_codes(qh, qs, codes);
     [d, d]
@@ -227,7 +235,7 @@ fn factor_q5_1(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] 
     let m = rf16(&blk[2..4]);
     set_run_scale(scm, 0, 1, 1);
     set_run_scale(scm, 1, 1, 1);
-    let qh = u32::from_le_bytes(blk[4..8].try_into().unwrap());
+    let qh = u32::from_le_bytes(super::field(&blk[4..8]));
     let qs = &blk[8..24];
     unpack_q5_codes(qh, qs, codes);
     [d, m]
@@ -296,9 +304,9 @@ fn factor_q3_k(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] 
     // scales_raw is 12 bytes encoding 16 × 6-bit values.
     // kmask1=0x03030303, kmask2=0x0f0f0f0f
     let mut aux = [0u32; 4];
-    aux[0] = u32::from_le_bytes(scales_raw[0..4].try_into().unwrap());
-    aux[1] = u32::from_le_bytes(scales_raw[4..8].try_into().unwrap());
-    aux[2] = u32::from_le_bytes(scales_raw[8..12].try_into().unwrap());
+    aux[0] = u32::from_le_bytes(super::field(&scales_raw[0..4]));
+    aux[1] = u32::from_le_bytes(super::field(&scales_raw[4..8]));
+    aux[2] = u32::from_le_bytes(super::field(&scales_raw[8..12]));
     let kmask1: u32 = 0x0303_0303;
     let kmask2: u32 = 0x0f0f_0f0f;
     let tmp = aux[2];

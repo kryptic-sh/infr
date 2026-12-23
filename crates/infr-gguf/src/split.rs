@@ -1,8 +1,7 @@
 //! A `gguf-split` shard set: find its shards, check each one's place and assemble the model.
 
-use crate::{Gguf, ShardFile, ShardParts};
+use crate::{Error, Gguf, Result, ShardFile, ShardParts};
 use infr_core::{
-    error::{Error, Result},
     gguf_split::{parse_shard, shard_set},
     loader::{Metadata, TensorInfo},
 };
@@ -28,30 +27,30 @@ impl Gguf {
     /// index rather than mapped a second time.
     pub(super) fn open_split(opened: ShardParts, count: u64) -> Result<Self> {
         let (names, dir, opened_idx) = {
+            let bad = |what: String| Error::malformed(what).at(&opened.path);
             let fname = opened
                 .path
                 .file_name()
                 .and_then(|s| s.to_str())
                 .ok_or_else(|| {
-                    Error::Loader(format!(
-                        "GGUF: {} declares {KEY_SPLIT_COUNT} = {count}, but its filename is not \
-                         usable text, so the other shards cannot be named",
-                        opened.path.display()
+                    bad(format!(
+                        "GGUF: the file declares {KEY_SPLIT_COUNT} = {count}, but its filename \
+                         is not usable text, so the other shards cannot be named"
                     ))
                 })?;
             // The filename is what BOUNDS the set: `parse_shard` refuses a field wider than
             // `gguf-split` writes, so a hostile `split.count` cannot make us enumerate (or open)
             // more files than a five-digit total allows.
             let Some(shard) = parse_shard(fname) else {
-                return Err(Error::Loader(format!(
-                    "GGUF: {fname} declares {KEY_SPLIT_COUNT} = {count}, but its name is not a \
+                return Err(bad(format!(
+                    "GGUF: the file declares {KEY_SPLIT_COUNT} = {count}, but its name is not a \
                      `<base>-NNNNN-of-MMMMM.gguf` shard name, so the rest of the set cannot be \
                      found — rename the shards to the `gguf-split` convention"
                 )));
             };
             if u64::from(shard.total) != count {
-                return Err(Error::Loader(format!(
-                    "GGUF: {fname} is named as one of {} shards but declares \
+                return Err(bad(format!(
+                    "GGUF: the file is named as one of {} shards but declares \
                      {KEY_SPLIT_COUNT} = {count} — the file's name and its metadata disagree \
                      about how many shards this model has",
                     shard.total
@@ -60,8 +59,8 @@ impl Gguf {
             // The index is 1-based, so `0` is not a position at all (and would underflow the
             // conversion below), and a shard numbered past the total is not in the set it names.
             if shard.index < 1 || u64::from(shard.index) > count {
-                return Err(Error::Loader(format!(
-                    "GGUF: {fname} is numbered {} of {count} — a shard's index runs from 1 to the \
+                return Err(bad(format!(
+                    "GGUF: the file is numbered {} of {count} — a shard's index runs from 1 to the \
                      total, so this file is not a member of the set its own name describes",
                     shard.index
                 )));
@@ -87,13 +86,8 @@ impl Gguf {
                 Some(p) => p,
                 None => {
                     let path = dir.join(name);
-                    let p = Self::map_and_parse(&path).map_err(|e| {
-                        Error::Loader(format!(
-                            "GGUF: shard {} of {count} ({}): {e}",
-                            i + 1,
-                            path.display()
-                        ))
-                    })?;
+                    let p =
+                        Self::map_and_parse(&path).map_err(|e| e.in_shard(i + 1, count, &path))?;
                     Self::check_shard_position(&p, i, count)?;
                     p
                 }
@@ -105,17 +99,15 @@ impl Gguf {
         // metadata this model is loaded with. Its absence leaves nothing to check the assembled
         // index against, which for a format that always carries it means the file is not what it
         // says it is.
-        let expect = parts[0]
-            .metadata
-            .u64(KEY_SPLIT_TENSORS_COUNT)
-            .ok_or_else(|| {
-                Error::Loader(format!(
-                    "GGUF: {} declares {KEY_SPLIT_COUNT} = {count} but carries no \
+        let first = parts.first().expect("`shard_set` names at least one shard");
+        let expect = first.metadata.u64(KEY_SPLIT_TENSORS_COUNT).ok_or_else(|| {
+            Error::malformed(format!(
+                "GGUF: the file declares {KEY_SPLIT_COUNT} = {count} but carries no \
                      {KEY_SPLIT_TENSORS_COUNT}, so the assembled tensor index cannot be checked \
-                     for completeness",
-                    parts[0].path.display()
-                ))
-            })?;
+                     for completeness"
+            ))
+            .at(&first.path)
+        })?;
         Self::assemble(parts, Some(expect))
     }
 
@@ -126,31 +118,31 @@ impl Gguf {
     /// different quantisation — and every tensor in the offending shard would be read from the
     /// wrong file. `index0` is the ZERO-based position, matching `split.no`.
     fn check_shard_position(parts: &ShardParts, index0: usize, count: u64) -> Result<()> {
-        let path = parts.path.display();
+        let bad = |what: String| Error::malformed(what).at(&parts.path);
         let Some(no) = parts.metadata.u64(KEY_SPLIT_NO) else {
-            return Err(Error::Loader(format!(
-                "GGUF: {path} is named as shard {} of {count} but carries no {KEY_SPLIT_NO} — it \
+            return Err(bad(format!(
+                "GGUF: the file is named as shard {} of {count} but carries no {KEY_SPLIT_NO} — it \
                  is not part of a `gguf-split` set",
                 index0 + 1
             )));
         };
         if no != index0 as u64 {
-            return Err(Error::Loader(format!(
-                "GGUF: {path} is named as shard {} of {count} but declares {KEY_SPLIT_NO} = {no} \
+            return Err(bad(format!(
+                "GGUF: the file is named as shard {} of {count} but declares {KEY_SPLIT_NO} = {no} \
                  (shard {}) — its name and its metadata disagree about which shard it is",
                 index0 + 1,
                 u128::from(no) + 1
             )));
         }
         let Some(declared) = parts.metadata.u64(KEY_SPLIT_COUNT) else {
-            return Err(Error::Loader(format!(
-                "GGUF: {path} is named as shard {} of {count} but carries no {KEY_SPLIT_COUNT}",
+            return Err(bad(format!(
+                "GGUF: the file is named as shard {} of {count} but carries no {KEY_SPLIT_COUNT}",
                 index0 + 1
             )));
         };
         if declared != count {
-            return Err(Error::Loader(format!(
-                "GGUF: {path} declares {KEY_SPLIT_COUNT} = {declared} but the rest of the set \
+            return Err(bad(format!(
+                "GGUF: the file declares {KEY_SPLIT_COUNT} = {declared} but the rest of the set \
                  declares {count} — these files are not one model"
             )));
         }
@@ -185,15 +177,17 @@ impl Gguf {
             let this_base = file_base;
             let data_base = this_base
                 .checked_add(data_region_start as u64)
-                .ok_or_else(|| Error::Loader("GGUF: shard set is larger than u64 bytes".into()))?;
+                .ok_or_else(|| {
+                    Error::malformed("GGUF: shard set is larger than u64 bytes".into())
+                })?;
             for t in ts.iter_mut() {
                 t.offset = data_base.checked_add(t.offset).ok_or_else(|| {
-                    Error::Loader(format!("tensor '{}' offset overflows u64", t.name))
+                    Error::malformed(format!("tensor '{}' offset overflows u64", t.name))
                 })?;
             }
-            file_base = this_base
-                .checked_add(mmap.len() as u64)
-                .ok_or_else(|| Error::Loader("GGUF: shard set is larger than u64 bytes".into()))?;
+            file_base = this_base.checked_add(mmap.len() as u64).ok_or_else(|| {
+                Error::malformed("GGUF: shard set is larger than u64 bytes".into())
+            })?;
             tensors.append(&mut ts);
             // Only the first shard's metadata is kept: the rest carry nothing but `split.*`.
             metadata.get_or_insert(md);
@@ -219,7 +213,7 @@ impl Gguf {
                 std::collections::HashSet::with_capacity(tensors.len());
             for t in &tensors {
                 if !seen.insert(t.name.as_str()) {
-                    return Err(Error::Loader(format!(
+                    return Err(Error::malformed(format!(
                         "GGUF: duplicate tensor name '{}' — the file declares it more than \
                          once, so which entry a lookup resolves to is ambiguous",
                         t.name
@@ -230,7 +224,7 @@ impl Gguf {
 
         if let Some(expect) = expect_tensors {
             if tensors.len() as u64 != expect {
-                return Err(Error::Loader(format!(
+                return Err(Error::malformed(format!(
                     "GGUF: the {} shards hold {} tensors between them but the model declares \
                      {KEY_SPLIT_TENSORS_COUNT} = {expect} — the set is incomplete or mismatched",
                     shards.len(),

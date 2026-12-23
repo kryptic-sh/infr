@@ -1213,7 +1213,6 @@ dependencies = [
 name = "infr-gguf"
 version = "0.9.1"
 dependencies = [
- "anyhow",
  "half",
  "infr-core",
  "infr-plat",
@@ -1225,6 +1224,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

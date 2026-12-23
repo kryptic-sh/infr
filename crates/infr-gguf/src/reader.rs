@@ -1,10 +1,8 @@
 //! The byte cursor over a GGUF header: its primitive reads, the metadata values and the limits
 //! that bound what a crafted file can make them allocate.
 
-use infr_core::{
-    error::{Error, Result},
-    loader::MetaValue,
-};
+use crate::{Error, Result};
+use infr_core::loader::MetaValue;
 
 /// Cap on up-front `with_capacity` reservations driven by header counts (KV pairs, tensor info
 /// entries, metadata arrays).
@@ -66,7 +64,9 @@ fn min_encoded_size(vtype: u32) -> Result<u64> {
         4..=6 => Ok(4),       // UINT32, INT32, FLOAT32
         8 | 10..=12 => Ok(8), // STRING (u64 len), UINT64, INT64, FLOAT64
         9 => Ok(12),          // ARRAY (u32 elem_type + u64 count)
-        _ => Err(Error::Loader(format!("GGUF: unknown value type {vtype}"))),
+        _ => Err(Error::malformed(format!(
+            "GGUF: unknown value type {vtype}"
+        ))),
     }
 }
 
@@ -97,26 +97,37 @@ impl<'a> Reader<'a> {
         // `checked_add`: a bogus near-`usize::MAX` length prefix must error, never
         // overflow `pos + n` (debug panic / release wrap → out-of-bounds slice panic).
         let end = self.pos.checked_add(n).ok_or_else(|| {
-            Error::Loader(format!(
+            Error::malformed(format!(
                 "GGUF: length {n} at offset {} overflows usize",
                 self.pos
             ))
         })?;
         if end > self.buf.len() {
-            Err(Error::Loader(format!(
-                "GGUF: unexpected EOF at offset {} (need {n} more bytes, file is {} bytes)",
-                self.pos,
-                self.buf.len()
-            )))
+            Err(self.eof(n))
         } else {
             Ok(())
         }
     }
 
+    fn eof(&self, n: usize) -> Error {
+        Error::malformed(format!(
+            "GGUF: unexpected EOF at offset {} (need {n} more bytes, file is {} bytes)",
+            self.pos,
+            self.buf.len()
+        ))
+    }
+
+    /// The next `N` bytes, the fixed width of a primitive.
+    fn take<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let Some(&v) = self.buf.get(self.pos..).and_then(<[u8]>::first_chunk) else {
+            return Err(self.eof(N));
+        };
+        self.pos += N;
+        Ok(v)
+    }
+
     fn read_u8(&mut self) -> Result<u8> {
-        self.ensure(1)?;
-        let v = self.buf[self.pos];
-        self.pos += 1;
+        let [v] = self.take()?;
         Ok(v)
     }
 
@@ -125,10 +136,7 @@ impl<'a> Reader<'a> {
     }
 
     fn read_u16(&mut self) -> Result<u16> {
-        self.ensure(2)?;
-        let v = u16::from_le_bytes(self.buf[self.pos..self.pos + 2].try_into().unwrap());
-        self.pos += 2;
-        Ok(v)
+        Ok(u16::from_le_bytes(self.take()?))
     }
 
     fn read_i16(&mut self) -> Result<i16> {
@@ -136,10 +144,7 @@ impl<'a> Reader<'a> {
     }
 
     pub(super) fn read_u32(&mut self) -> Result<u32> {
-        self.ensure(4)?;
-        let v = u32::from_le_bytes(self.buf[self.pos..self.pos + 4].try_into().unwrap());
-        self.pos += 4;
-        Ok(v)
+        Ok(u32::from_le_bytes(self.take()?))
     }
 
     fn read_i32(&mut self) -> Result<i32> {
@@ -147,10 +152,7 @@ impl<'a> Reader<'a> {
     }
 
     pub(super) fn read_u64(&mut self) -> Result<u64> {
-        self.ensure(8)?;
-        let v = u64::from_le_bytes(self.buf[self.pos..self.pos + 8].try_into().unwrap());
-        self.pos += 8;
-        Ok(v)
+        Ok(u64::from_le_bytes(self.take()?))
     }
 
     fn read_i64(&mut self) -> Result<i64> {
@@ -158,17 +160,11 @@ impl<'a> Reader<'a> {
     }
 
     fn read_f32(&mut self) -> Result<f32> {
-        self.ensure(4)?;
-        let v = f32::from_le_bytes(self.buf[self.pos..self.pos + 4].try_into().unwrap());
-        self.pos += 4;
-        Ok(v)
+        Ok(f32::from_le_bytes(self.take()?))
     }
 
     fn read_f64(&mut self) -> Result<f64> {
-        self.ensure(8)?;
-        let v = f64::from_le_bytes(self.buf[self.pos..self.pos + 8].try_into().unwrap());
-        self.pos += 8;
-        Ok(v)
+        Ok(f64::from_le_bytes(self.take()?))
     }
 
     fn read_bool(&mut self) -> Result<bool> {
@@ -179,7 +175,7 @@ impl<'a> Reader<'a> {
     pub(super) fn read_gguf_str(&mut self) -> Result<String> {
         let raw_len = self.read_u64()?;
         let len = usize::try_from(raw_len).map_err(|_| {
-            Error::Loader(format!(
+            Error::malformed(format!(
                 "GGUF: string length {raw_len} overflows usize at offset {}",
                 self.pos
             ))
@@ -187,7 +183,7 @@ impl<'a> Reader<'a> {
         self.ensure(len)?;
         let s = std::str::from_utf8(&self.buf[self.pos..self.pos + len])
             .map_err(|e| {
-                Error::Loader(format!(
+                Error::malformed(format!(
                     "GGUF: invalid UTF-8 string at offset {}: {e}",
                     self.pos
                 ))
@@ -225,7 +221,7 @@ impl<'a> Reader<'a> {
                 // on disk and one stack frame here, so without this the parse dies by
                 // stack overflow (uncatchable) instead of returning an error.
                 if depth >= MAX_META_DEPTH {
-                    return Err(Error::Loader(format!(
+                    return Err(Error::malformed(format!(
                         "GGUF: metadata array nesting exceeds the maximum depth of {MAX_META_DEPTH} at offset {}",
                         self.pos
                     )));
@@ -234,7 +230,7 @@ impl<'a> Reader<'a> {
                 let count = self.read_u64()?;
                 let min_size = min_encoded_size(elem_type)?;
                 if count > self.remaining_array_elements {
-                    return Err(Error::Loader(format!(
+                    return Err(Error::malformed(format!(
                         "GGUF: metadata array of {count} elements exceeds remaining per-file \
                          element budget of {} (cap {MAX_META_ARRAY_ELEMENTS}) at offset {}",
                         self.remaining_array_elements, self.pos
@@ -242,7 +238,7 @@ impl<'a> Reader<'a> {
                 }
                 let remaining = self.remaining() as u64;
                 let min_bytes = count.checked_mul(min_size).ok_or_else(|| {
-                    Error::Loader(format!(
+                    Error::malformed(format!(
                         "GGUF: metadata array of {count} {} elements overflows byte size at \
                          offset {}",
                         gguf_type_name(elem_type),
@@ -250,7 +246,7 @@ impl<'a> Reader<'a> {
                     ))
                 })?;
                 if min_bytes > remaining {
-                    return Err(Error::Loader(format!(
+                    return Err(Error::malformed(format!(
                         "GGUF: metadata array of {count} {} elements requires at least \
                          {min_bytes} bytes, exceeding {remaining} remaining bytes at offset {}",
                         gguf_type_name(elem_type),
@@ -270,7 +266,9 @@ impl<'a> Reader<'a> {
             10 => Ok(MetaValue::U64(self.read_u64()?)), // UINT64
             11 => Ok(MetaValue::I64(self.read_i64()?)), // INT64
             12 => Ok(MetaValue::F64(self.read_f64()?)), // FLOAT64
-            _ => Err(Error::Loader(format!("GGUF: unknown value type {vtype}"))),
+            _ => Err(Error::malformed(format!(
+                "GGUF: unknown value type {vtype}"
+            ))),
         }
     }
 }

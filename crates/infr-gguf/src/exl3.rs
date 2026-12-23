@@ -37,7 +37,7 @@
 //! ExLlamaV3's `y = x @ W`, so `suh` scales the input side (rows) and `svh` the output side
 //! (columns).
 
-use anyhow::{bail, Result};
+use crate::{Error, Result};
 use half::f16;
 use infr_core::graph::hadamard_block;
 
@@ -136,20 +136,24 @@ fn check_geometry(
     multiple: usize,
 ) -> Result<(usize, usize)> {
     if !BITS.contains(&bits) {
-        bail!("EXL3 bit width {bits} is not an integer in 1..=8");
+        return Err(Error::malformed(format!(
+            "EXL3 bit width {bits} is not an integer in 1..=8"
+        )));
     }
     if in_features == 0
         || out_features == 0
         || !in_features.is_multiple_of(multiple)
         || !out_features.is_multiple_of(multiple)
     {
-        bail!("EXL3 weight [{in_features}, {out_features}] is not a non-empty multiple of {multiple} on each side");
+        return Err(Error::malformed(format!(
+            "EXL3 weight [{in_features}, {out_features}] is not a non-empty multiple of {multiple} on each side"
+        )));
     }
     let (tk, tn) = (in_features / TILE, out_features / TILE);
     let too_big = || {
-        anyhow::anyhow!(
+        Error::malformed(format!(
             "EXL3 weight [{in_features}, {out_features}] at {bits} bits overflows usize"
-        )
+        ))
     };
     in_features.checked_mul(out_features).ok_or_else(too_big)?;
     let want = tk
@@ -157,10 +161,10 @@ fn check_geometry(
         .and_then(|t| t.checked_mul(tile_words(bits) * 2))
         .ok_or_else(too_big)?;
     if trellis.len() != want {
-        bail!(
+        return Err(Error::malformed(format!(
             "EXL3 trellis of [{in_features}, {out_features}] at {bits} bits is {want} bytes, got {}",
             trellis.len()
-        );
+        )));
     }
     Ok((tk, tn))
 }
@@ -170,6 +174,10 @@ fn check_geometry(
 /// Hadamard and no scale; bit-exact with ExLlamaV3's `reconstruct`.
 ///
 /// `trellis` is the stored int16 tensor's little-endian bytes, `[in / 16, out / 16, 16 * bits]`.
+///
+/// # Errors
+/// [`Error::Malformed`] for a bit width outside [`BITS`], and for dimensions or a length that do
+/// not fit it.
 pub fn dequant_exl3_rotated(
     trellis: &[u8],
     in_features: usize,
@@ -203,6 +211,9 @@ pub fn dequant_exl3_rotated(
 /// The two `1/sqrt(128)` factors multiply to exactly `1/128`, so the butterflies stay unnormalized
 /// (`H±`, [`hadamard_block`], the form `Op::Hadamard` computes) and the normalization is one exact
 /// power-of-two scale at the end, folded into the scale vectors' product.
+///
+/// # Errors
+/// As [`dequant_exl3_rotated`], and [`Error::Malformed`] for a scale vector of the wrong length.
 pub fn dequant_exl3(
     trellis: &[u8],
     suh: &[u8],
@@ -214,10 +225,10 @@ pub fn dequant_exl3(
     check_geometry(trellis, in_features, out_features, bits, HADAMARD_BLOCK)?;
     for (what, bytes, len) in [("suh", suh, in_features), ("svh", svh, out_features)] {
         if bytes.len() != len * 2 {
-            bail!(
+            return Err(Error::malformed(format!(
                 "EXL3 {what} must hold {len} fp16 values, got {} bytes",
                 bytes.len()
-            );
+            )));
         }
     }
     let half_vec = |bytes: &[u8]| -> Vec<f32> {

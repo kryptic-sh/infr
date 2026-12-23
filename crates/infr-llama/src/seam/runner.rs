@@ -1,41 +1,35 @@
-//! Backend-generic dense decode runner: builds the agnostic decode [`Graph`] per token/batch and
-//! drives it through a [`Backend`]. This is the giant `generate_dense_backend` — the single
-//! forward every entry point in `super` (CPU/Vulkan/Metal, one-shot/session/verify/denoise) funnels
-//! through. Pure-move split of `seam.rs` — see `super` for the module overview.
+//! Backend-generic dense decode runner: builds the agnostic decode [`infr_core::graph::Graph`]
+//! per token/batch and drives it through a [`Backend`]. This is the giant `generate_dense_backend`
+//! — the single forward every entry point in `super` (CPU/Vulkan/Metal,
+//! one-shot/session/verify/denoise) funnels through. Pure-move split of `seam.rs` — see `super` for
+//! the module overview.
 //!
-//! This file settles what one call runs with, sets up the session and holds the graph builder. Its
-//! modules: `session_start` (where a turn starts in its slot), `weight_order` (the weight upload
-//! and the handles declared over it), `attention`, `deltanet`, `shortconv`, `mla` and `dsv4` (each
+//! This file settles what one call runs with and sets up the session. Its modules: `build` (the
+//! graph builder), `scratch` (its scratch tensors), `layer` (one layer of the stack),
+//! `session_start` (where a turn starts in its slot), `weight_order` (the weight upload and the
+//! handles declared over it), `attention`, `deltanet`, `shortconv`, `mla` and `dsv4` (each
 //! mixer's ops), `prologue` and `tail` (before and after the layer stack), `ffn` (a layer's FFN),
 //! `verify` and `denoise` (the two one-forward calls),
 //! `prefill` (the batched prefill) and `decode` (the decode loop around it).
 use super::routing::{RouteAsk, RouteHandles};
-use super::weights::{HcTriple, MixerW, SeamKv, SeamWeights, SessionStable};
+use super::weights::{SeamKv, SeamWeights, SessionStable};
 use super::BindWeight;
 use super::ForwardJob;
 use crate::hadamard::Site;
 use crate::seam::TokenEmbd;
 use crate::{Config, EngineConfig, GenStats, PerLayerEmbd};
 use anyhow::{anyhow, Result as AResult};
-use attention::{emit_attention, AttnLayer, AttnScratch};
-use build::BuildArgs;
+use build::BuildCx;
 use decode::{drive, Drive};
-use deltanet::{emit_deltanet, DeltaScratch};
 use denoise::{denoise_forward, DenoiseCtx};
-use dsv4::{emit_dsv4, Dsv4Scratch};
-use ffn::{emit_ffn, FfnCtx};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, DeviceMemory};
-use infr_core::graph::{Activation, AttnMask, Graph, HyperGates, Op};
-use infr_core::tensor::{DType, TensorDesc, TensorId};
+use infr_core::graph::{Activation, AttnMask};
+use infr_core::tensor::{DType, TensorId};
 use infr_core::WeightSource;
 use infr_gguf::Gguf;
-use mla::{emit_mla, MlaScratch};
-use prologue::{emit_prologue, PrologueCtx};
 use session_start::{session_start, Start, SwaRing, Turn};
-use shortconv::emit_shortconv;
-use tail::{emit_hc_head, emit_lm_head, TailCtx};
 use verify::{verify_forward, VerifyCtx};
-use weight_order::{declare_weights, load_weights, DeclareCtx, Declared, LoadCtx, Loaded};
+use weight_order::{load_weights, LoadCtx, Loaded};
 
 mod attention;
 mod build;
@@ -44,9 +38,11 @@ mod deltanet;
 mod denoise;
 mod dsv4;
 mod ffn;
+mod layer;
 mod mla;
 mod prefill;
 mod prologue;
+mod scratch;
 mod session_start;
 mod shortconv;
 mod tail;
@@ -336,8 +332,8 @@ fn session_stable(
     let out_scale = load_layer_scale(out_scale_name)?;
     // diffusion-gemma's DECODER per-layer scalar (`layer_output_scale`, the canvas-denoise twin
     // of `out_scale`'s encoder-named array above) — read unconditionally alongside it (both are
-    // tiny [1]-tensors, negligible host cost) so the denoise graph (`build`'s `denoise` flag) can
-    // select it without re-deriving the name. `None`/empty for every non-diffusion-gemma model
+    // tiny [1]-tensors, negligible host cost) so the denoise graph (`build_graph`'s `denoise` flag)
+    // can select it without re-deriving the name. `None`/empty for every non-diffusion-gemma model
     // (never read there).
     let dec_out_scale = load_layer_scale("layer_output_scale")?;
     // Per-pair rope frequency divisors (`rope_freqs.weight`, `[rope_dim/2]`) on the archs whose
@@ -402,14 +398,14 @@ fn session_stable(
     // GatedAct: one dispatch per layer fewer on the decode hot loop).
     // Requires the backend to opt in (Vulkan; the CPU keeps zero-copy separate tensors) AND every
     // dense layer's gate/up to share a dtype (the concat is one [2*nff, ne] tensor). The decision
-    // is global so the upload order and `build`'s handle declarations always agree. NOT gated on
-    // `c.moe.is_none()`: a pure MoE arch (qwen3moe) has no `ffn_gate.weight`/`ffn_up.weight` tensors
-    // at all, so the `.all()` below is false for it regardless; diffusion-gemma DOES carry both (its
-    // dense "shared expert" branch, separate from the MoE bank) and its dense n_ff=2112 out_f clears
-    // neither warp-tile gate on its own (%256 nor %128) so it fell to the slower mmq path — fused
-    // out_f=2*2112=4224 clears %128. See `FfnW::DiffusionMoe::fused_gu`.
-    // Each native EXL3 linear has its own `suh` and `svh`, so gate and up (and q, k and v) cannot
-    // share one weight upload.
+    // is global so the upload order and `build_graph`'s handle declarations always agree. NOT gated
+    // on `c.moe.is_none()`: a pure MoE arch (qwen3moe) has no `ffn_gate.weight`/`ffn_up.weight`
+    // tensors at all, so the `.all()` below is false for it regardless; diffusion-gemma DOES carry
+    // both (its dense "shared expert" branch, separate from the MoE bank) and its dense n_ff=2112
+    // out_f clears neither warp-tile gate on its own (%256 nor %128) so it fell to the slower mmq
+    // path — fused out_f=2*2112=4224 clears %128. See `FfnW::DiffusionMoe::fused_gu`. Each native
+    // EXL3 linear has its own `suh` and `svh`, so gate and up (and q, k and v) cannot share one
+    // weight upload.
     let native_exl3 = caps.exl3 == infr_core::Exl3Weights::Native && !g.exl3_weights().is_empty();
     let fuse_gu = fuse_gu_decision(caps.combined_gu, g, c) && !native_exl3;
     // Combined QKV: one [qrow+2·kvrow, ne] weight → prefill runs ONE wide GEMM (the separate
@@ -480,44 +476,44 @@ pub(super) struct DecodeHandles {
     yarn_ff: Option<TensorId>,
     // gemma4 E2B host-gathered per-layer TOKEN embedding rows `[n_layer*npl]` — the graph Input
     // the driver binds `ipl_buf` to; the GPU prologue turns this into the layer loop's actual
-    // per-layer input vector (see `per_layer_inp` inside `build`).
+    // per-layer input vector (see `per_layer_inp` inside `build_graph`).
     pl_tok_in: Option<TensorId>,
     // Phase-B perf: DiffusionGemma in-graph self-conditioning inputs/weight — `Some` only when
-    // `build` was called with `gpu_sc: Some(true)` (see `build`'s doc). `sc_logits` is the
-    // per-step Input (host-premultiplied previous canvas logits); `sc_embt` is the one-time
+    // `build_graph` was called with `gpu_sc: Some(true)` (see `build_graph`'s doc). `sc_logits` is
+    // the per-step Input (host-premultiplied previous canvas logits); `sc_embt` is the one-time
     // device weight bound from `SeamKv::sc_embt`, NOT from the ordinary `weights` upload loop.
     sc_logits: Option<TensorId>,
     sc_embt: Option<TensorId>,
-    // Vulkan-only perf (`dyn_sc_scale`'s doc on `build`): the 1-element Input the SC subgraph's
-    // `Op::Softmax` reads its scale from instead of a baked constant. `Some` only when `build` was
-    // called with `gpu_sc: Some(true)` AND `dyn_sc_scale: true`; `None` otherwise (Metal's SC
-    // subgraph, and every non-SC build) — mirrors `sc_logits`/`sc_embt`'s gating.
+    // Vulkan-only perf (`dyn_sc_scale`'s doc on `build_graph`): the 1-element Input the SC
+    // subgraph's `Op::Softmax` reads its scale from instead of a baked constant. `Some` only when
+    // `build_graph` was called with `gpu_sc: Some(true)` AND `dyn_sc_scale: true`; `None` otherwise
+    // (Metal's SC subgraph, and every non-SC build) — mirrors `sc_logits`/`sc_embt`'s gating.
     temp_inv: Option<TensorId>,
     // `None` for headless builds (`logits_rows == 0` — the batched-prefill chunks, whose logits
     // nothing consumes); `Some` everywhere else.
     logits: Option<TensorId>,
-    // Host-visible copy target for a staged decode logits row (`copy_logits_to_host` on `build`):
-    // `Some` when the graph appends an in-graph `Op::Copy` from `logits` (post-softcap) into this
-    // Output so the transfer runs inside the forward command buffer instead of a separate
-    // `be.copy_buffer` (`one_shot` submit + fence wait). `None` when the LM head writes directly
-    // or the host does not read the logits on this graph.
+    // Host-visible copy target for a staged decode logits row (`copy_logits_to_host` on
+    // `build_graph`): `Some` when the graph appends an in-graph `Op::Copy` from `logits`
+    // (post-softcap) into this Output so the transfer runs inside the forward command buffer
+    // instead of a separate `be.copy_buffer` (`one_shot` submit + fence wait). `None` when the LM
+    // head writes directly or the host does not read the logits on this graph.
     logits_host: Option<TensorId>,
     // MTP h-tap (issue #33, docs/models/mtp.md): the LM-head INPUT — the same rows `logits` was
-    // computed from, one op earlier (post-`output_norm`, pre-`w_lm`). `Some` only when `build`
-    // was called with `h_tap: true`; `None` for every ordinary caller (no extra op, no extra
-    // download). This is the primitive the MTP head needs (`h_p` in `docs/models/mtp.md`'s forward
-    // pseudocode).
+    // computed from, one op earlier (post-`output_norm`, pre-`w_lm`). `Some` only when
+    // `build_graph` was called with `h_tap: true`; `None` for every ordinary caller (no extra op,
+    // no extra download). This is the primitive the MTP head needs (`h_p` in `docs/models/mtp.md`'s
+    // forward pseudocode).
     h_out: Option<TensorId>,
-    // GPU embed gather (`use_ids` on `build`): the I32 token-id Input the driver binds instead
-    // of uploading embedded f32 rows into `hidden` (which is then an Internal fed by the
+    // GPU embed gather (`use_ids` on `build_graph`): the I32 token-id Input the driver binds
+    // instead of uploading embedded f32 rows into `hidden` (which is then an Internal fed by the
     // in-graph `Op::EmbedGather`). `None` on host-embed builds.
     tok_ids: Option<TensorId>,
-    // GPU stochastic sampling (`gpu_sample` on `build`): the 1-float Input holding this step's
-    // host-drawn uniform (see `Op::Sample`). `None` on greedy/host-sampled builds.
+    // GPU stochastic sampling (`gpu_sample` on `build_graph`): the 1-float Input holding this
+    // step's host-drawn uniform (see `Op::Sample`). `None` on greedy/host-sampled builds.
     u_in: Option<TensorId>,
-    // GPU-resident greedy sampling (`gpu_argmax` on `build`): the `Op::Argmax` output — one u32
-    // token id (as an f32-slot bit-pattern). The decode loop reads THIS back (4 bytes) instead of
-    // the `[vocab]` logits. `None` when the build didn't append the op (sampling temp > 0, a
+    // GPU-resident greedy sampling (`gpu_argmax` on `build_graph`): the `Op::Argmax` output — one
+    // u32 token id (as an f32-slot bit-pattern). The decode loop reads THIS back (4 bytes) instead
+    // of the `[vocab]` logits. `None` when the build didn't append the op (sampling temp > 0, a
     // grammar constraint, or a multi-row logits build).
     tok_id: Option<TensorId>,
     k_cache: Vec<TensorId>,
@@ -887,10 +883,10 @@ pub(crate) fn generate_dense_backend_bound(
             .find(|t| t.name == "token_embd.weight")
             .is_some_and(|t| infr_core::tensor::embed_gather_supported(t.dtype))
         && ec.spec.gpu_embed;
-    // DeepSeek V4 hash-routed MoE: `build` declares the token-id Input for its `Op::GatherI32`
-    // selection gathers even when `gpu_embed` is false, so the decode loop uploads the id and the
-    // binder binds it under this flag too. Mirrors `build`'s own `hash_gather` (which is per-SPAN;
-    // V4 is only ever built as the whole model, see the assert there).
+    // DeepSeek V4 hash-routed MoE: `build_graph` declares the token-id Input for its
+    // `Op::GatherI32` selection gathers even when `gpu_embed` is false, so the decode loop uploads
+    // the id and the binder binds it under this flag too. Mirrors `build_graph`'s own `hash_gather`
+    // (which is per-SPAN; V4 is only ever built as the whole model, see the assert there).
     let hash_ids = c.deepseek4 && (0..c.n_layer).any(|l| c.is_hash_moe_layer(l));
     // gemma4-E2B: gather the per-layer TOKEN embedding rows on-device too (the same
     // Op::EmbedGather, table = per_layer_token_embd, scale = sqrt(npl)) — the last host-side
@@ -1056,7 +1052,7 @@ pub(crate) fn generate_dense_backend_bound(
         // qwen35 DeltaNet layers have NO KV cache: `kbufs[l]`/`vbufs[l]` instead hold that layer's
         // conv-history state (`[(d_conv-1), conv_channels]` f32) and DeltaNet recurrent state
         // (`[n_vhead, head_k, head_v]` f32) — fixed-size (NOT `want_ctx`-scaled) and always f32
-        // regardless of the session's chosen KV dtype (see `MixerW::DeltaNet` / the `build` closure).
+        // regardless of the session's chosen KV dtype (see `MixerW::DeltaNet` / the `build_graph`).
         // DeepSeek2 MLA layers have ONE k_cache (key_length = kv_lora_rank + qk_rope_dim wide) per
         // token; V is an aliased prefix view — no separate v_cache.
         let ubatch = crate::seam::ubatch_rows(ec);
@@ -1538,41 +1534,8 @@ pub(crate) fn generate_dense_backend_bound(
         cached.clear();
     }
 
-    // Build a forward graph for `batch` tokens starting at absolute position `start_pos`.
-    // `batch = 1` is the normal decode path; `batch > 1` is the batched-prefill path.
-    // Scratch tensors scale by `batch`; the LM head runs on the last `logits_rows` tokens —
-    // 1 everywhere except speculative VERIFY, which needs the distribution after every
-    // candidate, and the teacher-forced harness's prefill head, which may ask for any trailing
-    // run of a chunk's rows (logits output = [logits_rows, vocab], 0 <= logits_rows <= batch).
-    // `logits_rows == 0` builds a HEADLESS graph (no logits Output, no LM-head tail at all) —
-    // the batched-prefill chunks, whose logits nothing consumes (task #27).
-    // `denoise`: build the DiffusionGemma canvas-denoise variant of this layer stack instead of
-    // the ordinary causal forward — see docs/models/diffusion-gemma.md's "Seam extensions". `batch` is the
-    // canvas length C, `start_pos` the prompt length P (unchanged meaning: WriteKv still lands at
-    // row P, Attention's kv_len is still `start_pos+batch` = P+C, positions are still bound
-    // per-row P..P+C-1 by the caller) — ONLY the attention mask and the per-layer output scalar
-    // change. Never true for any existing caller (all pass `false`).
-    // `gpu_sc`: Phase-B/D perf, DiffusionGemma in-graph self-conditioning (see
-    // docs/models/diffusion-gemma.md's Phase-B and the reference's `dg_canvas_embed`) — `None` for every
-    // ordinary caller (CPU denoise included: it keeps the Phase-A host `diffusion_self_cond`
-    // path, so `hidden` is already the fully-baked residual). `Some(sc_on)` from the Vulkan AND
-    // Metal denoise call sites: `hidden` there holds the RAW scaled canvas embedding (no SC add, no
-    // norm) and this flag additionally emits the SC subgraph (`sc_on == true`) and/or the
-    // weightless canvas-embed post-norm (always, when `Some`) INSIDE the graph. Baked into the
-    // cached plan (the `(cc,p,sc_on)` key — see `DenoiseCache`) rather than a runtime gate, so the
-    // compiled graph never branches at execute time.
-    // `h_tap` (MTP, issue #33): also expose the LM-head input as a second graph Output
-    // (`DecodeHandles::h_out`) — see that field's doc. `false` for every existing call site;
-    // `true` only from the decode loop / speculative-VERIFY call sites below when the caller
-    // passed `h_out: Some(_)` to `generate_dense_backend`.
-    // `dyn_sc_scale` (Vulkan-only perf, docs/models/diffusion-gemma.md's Phase-B "sc round-trip"
-    // elimination): only meaningful when `gpu_sc == Some(true)`. `true` declares an EXTRA 1-element
-    // Input (`DecodeHandles::temp_inv`) and wires it as the SC subgraph's `Op::Softmax::scale_buf`
-    // instead of baking `scale: 1.0` — the denoise call site uploads a 4-byte scalar there each
-    // step instead of premultiplying + reuploading the whole `[batch, vocab]` `sc_logits_in`.
-    // `false` for every other call site (Metal keeps the original host-premultiply path).
     // Sampling: greedy unless INFR_TEMP is set (the CLI sets chat defaults for run/serve; the
-    // golden/parity tests pin INFR_TEMP=0 or leave it unset). Defined BEFORE `build` — the
+    // golden/parity tests pin INFR_TEMP=0 or leave it unset). Defined BEFORE `build_graph` — the
     // GPU-sampling ops bake the sampler config into the graph.
     let sampler = crate::sampling::Sampler::resolve(req, &ec.sampling);
     let rng = crate::sampling::resolve_seed(req, &ec.sampling);
@@ -1696,977 +1659,44 @@ pub(crate) fn generate_dense_backend_bound(
             ));
         }
     }
-    let build = |args: BuildArgs| -> (Graph, DecodeHandles) {
-        let BuildArgs {
-            batch,
-            start_pos,
-            logits_rows,
-            denoise,
-            gpu_sc,
-            dyn_sc_scale,
-            h_tap,
-            gpu_argmax,
-            gpu_sample,
-            copy_logits_to_host,
-            use_ids,
-            mtp_verify,
-            span,
-        } = args;
-        let (l_first, l_end) = match &span {
-            Some(r) => (r.start, r.end),
-            None => (0, c.n_layer),
-        };
-        // A partial span's last layer is not `output_norm`'s input, so an LM head over it would be
-        // reading a half-computed residual stream. Every span caller is headless by construction
-        // (batched prefill); this is the guard that keeps it that way.
-        assert!(
-            l_end == c.n_layer || logits_rows == 0,
-            "a partial layer span cannot carry the LM head (logits_rows={logits_rows})"
-        );
-        assert!(
-            !copy_logits_to_host || logits_rows > 0,
-            "cannot copy logits to host on a headless build (logits_rows={logits_rows})"
-        );
-        // gemma4-E2B's layer loop reads `per_layer_inp`, which the PROLOGUE computes — a span that
-        // skips the prologue has no way to hand it over (it is a whole `[batch, n_layer*npl]`
-        // tensor, not part of the residual stream). E2B prefills token-by-token today and never
-        // asks for a span; reject it here rather than emit a graph with an unbound read.
-        assert!(
-            l_first == 0 || !e2b,
-            "gemma4-E2B cannot start a layer span past layer 0 (per_layer_inp is prologue-built)"
-        );
-        // DeepSeek V4's residual is the widened `[batch, hc_mult, n_embd]` stream, which only the
-        // model head collapses back to `[batch, n_embd]`; `hidden` is just the embedding it is
-        // widened from. A PARTIAL layer span therefore carries the wide stream itself, in a
-        // caller-owned Input (`DecodeHandles::hc_resid`): the span that starts the stack widens
-        // `hidden` into it, every span advances it in place, and no partial span runs the head.
-        let hc_carry = c.deepseek4 && (l_first, l_end) != (0, c.n_layer);
-        let mut g = Graph::new();
-        g.mtp_verify = mtp_verify;
-        // A layer span is a part of the model's forward: it answers `has_routed_experts` for the
-        // model, so a span without an expert layer lowers its Linears as the others do.
-        g.part_of_routed = span.is_some() && (0..c.n_layer).any(|l| c.is_moe_layer(l));
-        // DiffusionGemma: force the per-execute STATIC path for every graph of this model (see
-        // `Graph::no_decode_replay`). The record-once replay's `_dyn` kernels agree with the
-        // static recording only to float-reassociation noise; the entropy-bound denoise loop
-        // chaotically amplifies that noise on the ONE committed-prefix KV row the decode loop
-        // writes per prefill call (the frontier token) into different accepted tokens — default
-        // and `INFR_SEAM_NO_REPLAY=1` runs produced different text. Only the rows==1 decode
-        // graph is ever replay-eligible anyway (batched prefill/denoise are rows>1), and DG has
-        // no autoregressive decode loop — its per-prefill decode is exactly one token — so this
-        // costs nothing while making both modes bit-identical.
-        g.no_decode_replay = c.diffusion_gemma;
-        #[cfg(feature = "mutations")]
-        crate::mutation::opt_out_of_replay(c, &mut g);
-        let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
-        // KV cache dtype: f16 by default (halves memory vs f32, tightens CPU↔GPU parity); Q8_0
-        // per-side when the runner enabled it (see `k_fmt`/`v_fmt` at the cache alloc). ONLY the
-        // persistent caches take this dtype — the roped q16/k16 staging stays f16
-        // (`qk_norm_rope`/`rope_f16` write f16; a Q8_0 decl there would lie to any backend that
-        // trusts it, and the Vulkan kv-write peephole fuses on the f16 decl).
-        let kd = |n: usize| TensorDesc::new(vec![n], k_fmt);
-        let vd = |n: usize| TensorDesc::new(vec![n], v_fmt);
-        let f16d = |n: usize| TensorDesc::new(vec![n], DType::F16);
-        // DeepSeek V4 hash-routed MoE: every such layer gathers its expert selection from its own
-        // `ffn_gate_tid2eid` table BY TOKEN ID, so the graph needs the ids whether or not the
-        // EMBEDDING is gathered on-device — `gpu_embed` gates on a `token_embd` dtype the gather
-        // kernels cover, which a model can fail while still being hash-routed. The ids Input is
-        // therefore declared for either reason; only `use_ids` also makes `hidden` an Internal.
-        // On a host-embedded span (`use_ids == false`) the chunked prefill binds these ids from a
-        // buffer of their own (`PfChunk::ids`), since its `input` then holds the f32 rows.
-        let hash_gather = c.deepseek4 && (l_first..l_end).any(|l| c.is_hash_moe_layer(l));
-        // GPU embed gather: `hidden` becomes an Internal computed by the Op::EmbedGather pushed
-        // just before the first layer op (after the table weight handle is declared) — unless a
-        // layer span asked for it in a caller-owned buffer, where the gather writes the Input.
-        let tok_ids =
-            (use_ids || hash_gather).then(|| g.input(TensorDesc::new(vec![batch], DType::I32)));
-        let hidden = if use_ids && span.is_none() {
-            g.internal(f32d(batch * ne))
-        } else {
-            g.input(f32d(batch * ne))
-        };
-        let positions = g.input(TensorDesc::new(vec![batch], DType::I32));
-        let rope_freqs = rf_buf.as_ref().map(|(_, n)| g.input(f32d(*n)));
-        // DeepSeek V2+ YaRN per-pair frequency divisors (qk_rope_dim/2 floats) — a per-step f32
-        // Input like `rope_freqs` (uploaded once into `yff_buf`, rebound every execute).
-        let yarn_ff = yff_buf.as_ref().map(|(_, n)| g.input(f32d(*n)));
-        // gemma4 E2B per-(token,layer) TOKEN embedding rows `[batch, n_layer*npl]` — host-gathered
-        // + dequanted (the big `per_layer_token_embd` table stays off-VRAM, gathered per token).
-        // The full `per_layer_inp` consumed by the layer loop is computed from this on the GPU
-        // (model_proj GEMV + RMSNorm), further down, once its weights are declared.
-        // On-device per-layer gather (`gpu_ple` + a token-ids build): the rows become an
-        // Internal filled by an Op::EmbedGather from the resident table — `pl_gathered` marks
-        // that the driver must NOT bind it (DecodeHandles.pl_tok_in goes out as None).
-        let pl_gathered = use_ids && gpu_ple;
-        let pl_tok_in = if e2b {
-            Some(if pl_gathered {
-                g.internal(f32d(batch * c.n_layer * npl))
-            } else {
-                g.input(f32d(batch * c.n_layer * npl))
-            })
-        } else {
-            None
-        };
-        // Phase-B perf: previous-step canvas logits `[batch, vocab]`, premultiplied by temp_inv on
-        // the HOST before upload (keeps `Op::Softmax`'s `scale` a constant 1.0 across steps whose
-        // temp_inv legitimately changes, so this same plan replays — see the denoise call site).
-        let sc_logits_in = if gpu_sc == Some(true) {
-            Some(g.input(f32d(batch * c.vocab)))
-        } else {
-            None
-        };
-        // Vulkan-only perf: the SC softmax's per-step temperature divisor, read from a 4-byte
-        // device buffer instead of baked into the plan (see `dyn_sc_scale`'s doc above and
-        // `Op::Softmax::scale_buf`). `None` keeps the SC subgraph's Softmax at the original
-        // `scale: 1.0` (host-premultiplied `sc_logits_in` — Metal's path).
-        let temp_inv_id = if gpu_sc == Some(true) && dyn_sc_scale {
-            Some(g.input(f32d(1)))
-        } else {
-            None
-        };
-        // Recurrent layers (qwen35 DeltaNet, LFM short convolution) have no KV cache —
-        // `k_cache[l]`/`v_cache[l]` instead declare that layer's state Inputs (see the matching
-        // alloc in `generate_dense_backend`, `Config::recurrent_state_elems`, and the
-        // `MixerW::DeltaNet` / `MixerW::ShortConv` emits below).
-        let mut k_cache = Vec::new();
-        let mut v_cache = Vec::new();
-        for l in 0..c.n_layer {
-            if let Some((k_elems, v_elems)) = c.recurrent_state_elems(l) {
-                k_cache.push(g.input(f32d(k_elems)));
-                v_cache.push(g.input(f32d(v_elems)));
-                continue;
-            }
-            // Declared rows MUST equal the allocation above — same widths from the same helper
-            // (`crate::seam::kv_row_elems`, MLA's compressed K row and placeholder V included):
-            // every backend derives the ring's row capacity from this declared element count
-            // (row = pos % (numel / row_width)).
-            let (k_row, v_row) = crate::seam::kv_row_elems(c, l);
-            let rows_l =
-                crate::seam::kv_rows_at(c, l, max_ctx, kv_ring, ring_ubatch, be.kv_row_align());
-            let k = g.input(kd(crate::seam::kv_side_elems(rows_l * k_row)));
-            k_cache.push(k);
-            // deepseek4 has no V cache: its V handle is the K cache, so no dead placeholder Input
-            // exists for an executor to load each step (`crate::seam::kv_row_elems`).
-            v_cache.push(if c.deepseek4 {
-                k
-            } else {
-                g.input(vd(crate::seam::kv_side_elems(rows_l * v_row)))
-            });
-        }
-        // DeepSeek V4 compressed layers' block caches and state rings, declared at the geometry
-        // the session allocated them with (`crate::seam::dsv4_comp_bufs`).
-        let comp: Vec<Vec<TensorId>> = (0..c.n_layer)
-            .map(|l| {
-                crate::seam::dsv4_comp_bufs(c, l, max_ctx, k_fmt)
-                    .iter()
-                    .map(|b| g.input(TensorDesc::new(vec![b.elems], b.dtype)))
-                    .collect()
-            })
-            .collect();
-        // The compressor plan of this graph's positions, per tier, with the per-step inputs it
-        // declares (`super::dsv4_emit::Dsv4Tiers`).
-        let mut step_i32: Vec<(TensorId, Vec<i32>)> = Vec::new();
-        let mut route_h: Vec<RouteHandles> = Vec::new();
-        // The positions the query rope reads: `positions`, unless a test planted a bug there.
-        #[cfg(feature = "mutations")]
-        let q_positions =
-            crate::mutation::query_positions(c, &mut g, positions, start_pos, batch, &mut step_i32);
-        #[cfg(not(feature = "mutations"))]
-        let q_positions = positions;
-        let dsv4_tiers = c.deepseek4.then(|| {
-            super::dsv4_emit::Dsv4Tiers::new(
-                &mut g,
-                c,
-                l_first..l_end,
-                start_pos,
-                batch,
-                max_ctx,
-                k_fmt,
-                &mut step_i32,
-            )
-        });
-
-        let cx = DeclareCtx {
-            c,
-            wspecs,
-            layer_has_epb,
-            has_wv,
-            has_wk,
-            has_k_norm,
-            fuse_qkv,
-            fuse_gu,
-            gpu_embed,
-            untied_lm,
-            gpu_ple,
-            gpu_sc,
-            batch,
-        };
-        let Declared {
-            weights,
-            lw,
-            w_out_norm,
-            w_lm,
-            hc_head,
-            w_embd,
-            w_ple,
-            sc_pre_norm_id,
-            sc_gate_id,
-            sc_up_id,
-            sc_down_id,
-            sc_embt_id,
-            mp_w,
-            pn_w,
-            v_ones,
-            router_ones,
-            qk_ones,
-            hc_ones,
-            mla_q_gain,
-            ix_q_gain,
-            hadamard,
-            exl3_signs,
-        } = declare_weights(&mut g, &cx);
-        // `logits_rows == 0` (task #27): a HEADLESS graph — the chunked batched-prefill path,
-        // whose per-chunk logits nothing ever consumes (the sampler reads the decode loop's own
-        // fresh logits for the LAST prompt token; earlier rows' logits were always discarded).
-        // No logits Output is declared and the whole LM-head tail (output_norm RmsNorm over the
-        // chunk, last-row Copy, vocab-wide Linear, Softcap, sampling ops) is skipped — the
-        // graph's effect is purely its KV writes.
-        let logits = (logits_rows > 0).then(|| g.output(f32d(c.vocab * logits_rows)));
-
-        // scratch (sized to the per-layer max × batch; ops reallocate dst, so these are upper bounds)
-        let hn = g.internal(f32d(batch * ne));
-        // Native EXL3: the activation before and after each trellis `Linear`, in the rotated
-        // basis, as wide as the widest input and output of the projections that use them.
-        let exl3_rot = (!exl3_signs.is_empty()).then(|| super::exl3::Rotations {
-            signs: exl3_signs,
-            x_rot: g.internal(f32d(batch * ne.max(nff).max(max_qrow))),
-            y_rot: g.internal(f32d(batch * ne.max(nff).max(max_qrow).max(max_kvrow))),
-        });
-        // One dense transformer projection: `dst = x · Wᵀ`, between its rotations when native.
-        let lin = |g: &mut Graph,
-                   x: TensorId,
-                   weight: TensorId,
-                   dst: TensorId,
-                   m: usize,
-                   in_f: usize,
-                   out_f: usize| match &exl3_rot {
-            Some(rot) => rot.linear(g, x, weight, dst, m, in_f, out_f),
-            None => g.push(Op::Linear {
-                x,
-                weight,
-                dst,
-                m: m as u32,
-                in_f: in_f as u32,
-                out_f: out_f as u32,
-                w_off: 0,
-            }),
-        };
-        let q = g.internal(f32d(batch * max_qrow));
-        let k = g.internal(f32d(batch * max_kvrow));
-        let v = g.internal(f32d(batch * max_kvrow));
-        // QkNorm+RoPE writes f16 (the GPU `qk_norm_rope` is f32-in→f16-out, can't be in place; the GPU
-        // attention reads f16 q). q16/k16 hold the f16 normed+roped q/k for the q/k-norm (qwen3/gemma)
-        // path; the llama RoPE-only path stays in f32 q/k. Free on the CPU (its store is f32 regardless).
-        let q16 = g.internal(f16d(batch * max_qrow));
-        let k16 = g.internal(f16d(batch * max_kvrow));
-        let attn = g.internal(f32d(batch * max_qrow));
-        // DeepSeek2 MLA scratch: mla_q (f32 query with [nope|rope] per head, roped by the kernel),
-        // mla_k16 (f32 K row staging; cast to f16 only at WriteKv — raw wkv_a_mqa outputs exceed f16 max before RMSNorm), mla_kv_cmpr (f32 latent for norm), mla_rope (f32 k_pe).
-        let mla_q = if mla_qrow > 0 {
-            Some(g.internal(f32d(batch * mla_qrow)))
-        } else {
-            None
-        };
-        let mla_k16 = if mla_key_len > 0 {
-            Some(g.internal(f32d(batch * mla_key_len)))
-        } else {
-            None
-        };
-        let mla_kv_cmpr = if c.deepseek2 {
-            Some(g.internal(f32d(batch * c.kv_lora_rank)))
-        } else {
-            None
-        };
-        let mla_rope = if c.deepseek2 {
-            Some(g.internal(f32d(batch * c.qk_rope_dim)))
-        } else {
-            None
-        };
-        // DeepSeek V4 scratch (docs/models/deepseek-v4.md § "The ratio-0 layer emit"), all f32 and
-        // all `.max(1)`-guarded so a non-V4 model (`hc_mult`/`o_lora_rank`/… all 0) still gets
-        // valid, harmlessly-tiny allocations — the same convention as the E2B/qwen35 scratch
-        // above.
-        //
-        //   hcr[0..2]  [batch, hc_mult*n_embd]  the widened residual stream, PING-PONGED: every
-        //              output element of `Op::HyperConnectPost` reads every `src` stream of its
-        //              `residual`, so it cannot run in place. Each layer wraps exactly TWO
-        //              sublayers, so the parity returns to `hcr[0]` at every layer boundary and
-        //              the pair is a fixed a→b→a per layer rather than a running index.
-        //   hc_normed  [batch, hc_mult*n_embd]  weightless RMSNorm of the stream, the mix input
-        //   hc_mixes   [batch, (2+hc)*hc]       the mixing matmul's output (wrapping form)
-        //   hc_hmixes  [batch, hc]              ditto for the model head (`gates: None`)
-        //   hc_pre / hc_post   [batch, hc]      collapse weights / per-stream output gates
-        //   hc_comb    [batch, hc, hc]          Sinkhorn-normalised mixing matrix
-        let hcw = c.hc_mult * ne;
-        // `hcr[0]` is where the stream stands at every layer boundary, so it is the one a partial
-        // span carries (`hc_carry`).
-        let hcr = [
-            if hc_carry {
-                g.input(f32d(batch * hcw))
-            } else {
-                g.internal(f32d(batch * hcw.max(1)))
-            },
-            g.internal(f32d(batch * hcw.max(1))),
-        ];
-        let hc_normed = g.internal(f32d(batch * hcw.max(1)));
-        let hc_mixes = g.internal(f32d(batch * ((2 + c.hc_mult) * c.hc_mult).max(1)));
-        let hc_hmixes = g.internal(f32d(batch * c.hc_mult.max(1)));
-        let hc_pre = g.internal(f32d(batch * c.hc_mult.max(1)));
-        let hc_post = g.internal(f32d(batch * c.hc_mult.max(1)));
-        let hc_comb = g.internal(f32d(batch * (c.hc_mult * c.hc_mult).max(1)));
-        //   d4_qa      [batch, q_lora_rank]     the normed low-rank query intermediate
-        //   d4_kv      [batch, head_dim]        the single MQA key/value row
-        //   d4_rq      [batch, n_head*rope_dim] the rope TAIL of every q head, packed
-        //   d4_rkv     [batch, rope_dim]        the rope tail of the kv row
-        //   d4_xg      [batch, hd_g]            one output-projection group's slice of `attn`
-        //   d4_og      [batch, o_lora_rank]     that group's low-rank output
-        //   d4_oa      [batch, o_group_count*o_lora_rank]  all groups' outputs, concatenated
-        let d4_qa = g.internal(f32d(batch * c.q_lora_rank.max(1)));
-        let d4_kv = g.internal(f32d(batch * c.head_dim.max(1)));
-        let d4_rq = g.internal(f32d(batch * (nh * c.rope_dim).max(1)));
-        let d4_rkv = g.internal(f32d(batch * c.rope_dim.max(1)));
-        // `o_group_count` is 0 on every non-V4 model (and refused as 0 on a V4 one), so this is
-        // the harmless-allocation guard the rest of this block uses, not a real division.
-        let d4_hdg = (nh * c.head_dim).checked_div(c.o_group_count).unwrap_or(0);
-        let d4_xg = g.internal(f32d(batch * d4_hdg.max(1)));
-        let d4_og = g.internal(f32d(batch * c.o_lora_rank.max(1)));
-        let d4_oa = g.internal(f32d(batch * (c.o_group_count * c.o_lora_rank).max(1)));
-        // deepseek32 lightning-indexer scratch. All f32: the k row is LayerNormed (so it never
-        // leaves f16 range) but staying f32 also keeps the `Rope → WriteKv` peephole off it —
-        // that fusion only fires on an f16 rope dst, and its fused kernels have no NEOX build.
-        //   ix_q    [batch, indexer_n_head * indexer_head_size]  queries, roped in place
-        //   ix_k    [batch, indexer_head_size]                   the ONE shared key row (MQA)
-        //   ix_w    [batch, indexer_n_head]                      per-head weights (indexer_proj·x)
-        //   ix_topk [batch, top_k]                               i32 selected key indices
-        //   ix_mask [batch, kv_len]                              additive score mask for Op::Mla
-        // `ix_topk`/`ix_mask` are sized by the SELECTION, so they scale with the context, not with
-        // the model: `batch * kv_len` f32 is the mask's whole cost (see `Op::TopkMask`).
-        let ix_top_k = c.indexer_top_k.min(start_pos + batch);
-        let (ix_q, ix_k, ix_w, ix_topk, ix_mask) = if c.deepseek32 {
-            (
-                Some(g.internal(f32d(batch * c.indexer_n_head * c.indexer_head_size))),
-                Some(g.internal(f32d(batch * c.indexer_head_size))),
-                Some(g.internal(f32d(batch * c.indexer_n_head))),
-                Some(g.internal(TensorDesc::new(vec![batch * ix_top_k], DType::I32))),
-                Some(g.internal(f32d(batch * (start_pos + batch)))),
-            )
-        } else {
-            (None, None, None, None, None)
-        };
-        // Fused-QKV prefill staging: the wide GEMM writes [batch, qrow+2·kvrow] here, then three
-        // CopyStrided ops split it into q/k/v. Decode (batch==1) skips it (offset GEMVs).
-        let qkvbuf = if fuse_qkv && batch > 1 {
-            Some(g.internal(f32d(batch * (max_qrow + 2 * max_kvrow))))
-        } else {
-            None
-        };
-        // Separate gate/up scratch, or one combined [batch, 2*nff] gu buffer when fused — declare
-        // only the shape in use (Internal buffers are allocated by the backend even if never read).
-        let (gbuf, ubuf, gubuf) = if fuse_gu {
-            let gu = g.internal(f32d(batch * 2 * nff));
-            (gu, gu, gu)
-        } else {
-            let gb = g.internal(f32d(batch * nff));
-            let ub = g.internal(f32d(batch * nff));
-            (gb, ub, gb)
-        };
-        let actbuf = g.internal(f32d(batch * nff));
-        let sub = g.internal(f32d(batch * ne));
-        // E2B per-layer embed scratch: gate `[npl]` and projected `[ne]`.
-        let plg = g.internal(f32d(batch * npl.max(1)));
-        let plp = g.internal(f32d(batch * ne));
-
-        // diffusion-gemma dual-FFN scratch (see docs/models/diffusion-gemma.md's FFN wiring): the dense
-        // branch's own output (`d_out`, before summing with the MoE branch), the router's own
-        // input row (`router_tmp` — a DIFFERENT normalization of `attn_out` than either FFN
-        // branch reads), the MoE branch's input (`moe_in`) and raw output (`moe_out`). Harmlessly
-        // allocated (but unused) on every other arch, like the E2B/qwen35 scratch above.
-        let d_out = g.internal(f32d(batch * ne));
-        let router_tmp = g.internal(f32d(batch * ne));
-        let moe_in = g.internal(f32d(batch * ne));
-        let moe_out = g.internal(f32d(batch * ne));
-        // qwen35moe shared-expert gate scratch: one raw (pre-sigmoid) logit per token, the
-        // `Op::Linear(out_f=1)` output that `Op::MoeSharedExpertAdd` sigmoids — see its doc.
-        // Harmlessly allocated (but unused) on every other arch, like the scratch above.
-        let shexp_gate = g.internal(f32d(batch));
-
-        // qwen35 attention out-gate scratch (the interleaved q+gate trap — see docs/models/qwen35.md):
-        // `qg` holds the RAW `attn_q` projection (`[batch, nh*2*hd]`, q and gate interleaved per
-        // head); `gate_a` holds the split-out gate, packed like `q` (`[batch, nh*hd]`), consumed by
-        // the post-attention `GatedAct(Sigmoid)`. Unused (but harmlessly allocated) on every other
-        // arch, exactly like the E2B scratch above.
-        let qg = g.internal(f32d(batch * max_qrow * 2));
-        let _gate_a = g.internal(f32d(batch * max_qrow));
-
-        // qwen35 gated-DeltaNet mixer scratch (see docs/models/qwen35.md), reused across every DeltaNet
-        // layer exactly like `hn`/`sub` above (qwen35's SSM dims are uniform across layers, unlike
-        // gemma4's per-layer varying attention dims). `.max(1)`-guarded so a non-qwen35 model (every
-        // q35_* dim is 0) still gets a valid, harmlessly-tiny allocation.
-        let q35_cc = c.q35_conv_channels();
-        let q35_di = c.ssm_d_inner;
-        let q35_nk = c.q35_num_k_heads();
-        let q35_kd = c.q35_head_k_dim();
-        let q35_nv = c.q35_num_v_heads();
-        let q35_vd = c.q35_head_v_dim();
-        let q35_keydim = q35_nk * q35_kd;
-        let dn_qkvbuf = g.internal(f32d(batch * q35_cc.max(1)));
-        let dn_zbuf = g.internal(f32d(batch * q35_di.max(1)));
-        let dn_convout = g.internal(f32d(batch * q35_cc.max(1)));
-        let dn_qbuf = g.internal(f32d(batch * q35_keydim.max(1)));
-        let dn_kbuf = g.internal(f32d(batch * q35_keydim.max(1)));
-        let dn_vbuf = g.internal(f32d(batch * (q35_nv * q35_vd).max(1)));
-        let dn_bbuf = g.internal(f32d(batch * q35_nv.max(1)));
-        let dn_abuf = g.internal(f32d(batch * q35_nv.max(1)));
-        let dn_out = g.internal(f32d(batch * (q35_nv * q35_vd).max(1)));
-        // LFM3 scratch, declared only for LFM3: the short convolution's B | C | X in-projection and
-        // its output, and the attention layers' per-head gate logits.
-        let lfm_scratch = c.lfm3.then(|| {
-            (
-                g.internal(f32d(batch * 3 * ne)),
-                g.internal(f32d(batch * ne)),
-                g.internal(f32d(batch * nh)),
-            )
-        });
-
-        let eps = c.rms_eps;
-
-        // DeepSeek V4 hyper-connection WRAP-PRE: everything between the widened residual `res` and
-        // the single `[batch, n_embd]` vector `dst` a sublayer consumes.
-        //
-        //   normed = rmsnorm(res flattened to hc_mult*n_embd)     (weightless — `hc_ones`)
-        //   mixes  = normed · triple.fn                            [(2+hc)*hc]
-        //   (pre, post, comb) = HyperConnectMix(mixes, scale, base)
-        //   dst    = Σ_h res[·, h, ·] * pre[·, h]
-        //
-        // `post`/`comb` stay in `hc_post`/`hc_comb` for the matching `Op::HyperConnectPost` that
-        // closes this wrap. The two wraps of a layer are strictly sequential (attention's Post runs
-        // before the FFN's Mix overwrites them), which is what lets one pair of buffers serve both.
-        let hc_wrap_pre = |g: &mut Graph, t: &HcTriple, res: TensorId, dst: TensorId| {
-            let ones = hc_ones.expect("deepseek4 build always declares hc_ones");
-            g.push(Op::RmsNorm {
-                x: res,
-                weight: ones,
-                dst: hc_normed,
-                rows: batch as u32,
-                dim: hcw as u32,
-                eps,
-            });
-            g.push(Op::Linear {
-                x: hc_normed,
-                weight: t.w_fn,
-                dst: hc_mixes,
-                m: batch as u32,
-                in_f: hcw as u32,
-                out_f: ((2 + c.hc_mult) * c.hc_mult) as u32,
-                w_off: 0,
-            });
-            g.push(Op::HyperConnectMix {
-                mixes: hc_mixes,
-                scale: t.scale,
-                base: t.base,
-                pre: hc_pre,
-                gates: Some(HyperGates {
-                    post: hc_post,
-                    comb: hc_comb,
-                }),
-                rows: batch as u32,
-                hc: c.hc_mult as u32,
-                eps: c.hc_eps,
-                n_iter: c.hc_sinkhorn_iters as u32,
-            });
-            g.push(Op::HyperConnectPre {
-                x: res,
-                weights: hc_pre,
-                dst,
-                rows: batch as u32,
-                hc: c.hc_mult as u32,
-                n_embd: ne as u32,
-            });
-        };
-
-        let pro = PrologueCtx {
-            c,
-            batch,
-            l_first,
-            ne,
-            nff,
-            npl,
-            eps,
-            gemma,
-            hidden,
-            tok_ids,
-            w_embd,
-            pl_gathered,
-            w_ple,
-            pl_tok_in,
-            hadamard: &hadamard,
-            mp_w,
-            pn_w,
-            gpu_sc,
-            sc_logits_in,
-            sc_embt_id,
-            sc_pre_norm_id,
-            sc_gate_id,
-            sc_up_id,
-            sc_down_id,
-            temp_inv_id,
-            router_ones,
-            hcr,
-            hcw,
-        };
-        let per_layer_inp = emit_prologue(&mut g, &pro);
-
-        for (l, lw) in lw.iter().enumerate().take(l_end).skip(l_first) {
-            // Per-layer dims (gemma4 SWA vs full; uniform for every other model).
-            let hd = c.layer_head_dim(l);
-            let nkv = c.layer_n_kv(l);
-            let kvrow = nkv * hd;
-            let qrow = nh * hd;
-            let nff_l = c.layer_n_ff(l);
-            let theta = c.layer_rope_theta(l); // gemma dual-rope (SWA 1e4 / full 1e6); uniform else
-            let rope_dim = c.layer_rope_dim(l);
-            // EVERY deepseek4 layer is sliding-window (`set_swa_pattern(0)`) — never `Causal`.
-            let swa = (gemma || c.deepseek4 || c.lfm3) && c.is_swa_layer(l);
-            // NoPE layers (llama4 iRoPE's global layers, smollm3's) skip rope entirely; llama4's
-            // rope (local) layers apply a weightless per-head L2-norm to Q/K AFTER rope
-            // (`Llama4TextL2Norm`). `l2norm` is the ones-vector handle on llama4 rope layers,
-            // `None` on NoPE layers and every other model.
-            let nope = c.is_nope_layer(l);
-            let l2norm = if nope { None } else { qk_ones };
-            // DiffusionGemma canvas denoise (docs/models/diffusion-gemma.md): every canvas query attends
-            // the SAME fixed bidirectional range `[lo, kv_len)` — `lo = 0` on full-attention
-            // layers (every prompt + canvas key visible), `lo = max(0, P-(n_swa-1))` on SWA
-            // layers (only the last `n_swa-1` prompt positions, but every canvas key — canvas
-            // keys live in `[P, kv_len)` ⊆ `[lo, kv_len)` on both layer types since `lo <= P`).
-            // `start_pos` IS `P` here (the denoise batch starts right after the cached prompt).
-            let mask = if denoise {
-                let lo = if swa {
-                    start_pos.saturating_sub(c.swa_window.saturating_sub(1))
-                } else {
-                    0
-                };
-                AttnMask::Canvas { lo }
-            } else if swa {
-                AttnMask::SlidingWindow(c.swa_window)
-            } else {
-                AttnMask::Causal
-            };
-            #[cfg(feature = "mutations")]
-            let mask = crate::mutation::attention_mask(c, mask);
-            // gemma4: attn scale 1.0 (QK-norm controls magnitude); everyone else 1/√hd. A YaRN
-            // file's rope magnitude reaches the score as `yarn_score_gain_for` (1 without YaRN,
-            // and on a NoPE layer, which ropes nothing).
-            let scale = if gemma4 {
-                1.0
-            } else {
-                1.0 / (hd as f32).sqrt() * c.yarn_score_gain_for(l)
-            };
-            // gemma4 proportional-RoPE and LFM3's `rope_freqs` apply only on full-attention layers
-            // (both loaders create the tensor for the non-window layers alone); llama/llama4's
-            // factors on every layer that ropes (a NoPE layer emits no rope at all).
-            // `rope_freqs` is `None` for every other arch (see `session_stable`).
-            // gemma3's `linear` divisor is the same kind of per-layer input: global layers only.
-            let layer_ff = if ((gemma4 || c.lfm3) && swa)
-                || (c.linear_rope_divisors().is_some() && !c.layer_linear_rope(l))
-            {
-                None
-            } else {
-                rope_freqs
-            };
-            // DeepSeek V4's per-layer SwiGLU clamps: `swiglu_clamp_exp[il]` on the ROUTED experts
-            // and `swiglu_clamp_shexp[il]` on the shared one — two different hparam arrays, so the
-            // two can differ within a layer. `infr_core::graph::swiglu_clamp` owns the
-            // `limit > 1e-6` disabled gate; passing a non-clamping layer's raw 0.0 through as
-            // `Some(0.0)` would clamp that whole FFN to zero. `None` for every other arch.
-            let (clamp_exp, clamp_shexp) = if c.deepseek4 {
-                (
-                    infr_core::graph::swiglu_clamp(c.swiglu_clamp_exp[l]),
-                    infr_core::graph::swiglu_clamp(c.swiglu_clamp_shexp[l]),
-                )
-            } else {
-                (None, None)
-            };
-            // attn input norm. DeepSeek V4 reads the widened residual through its attention
-            // hyper-connection wrap instead of reading `hidden` directly: the wrap collapses the
-            // `hc_mult` streams into `hn`, and `attn_norm` then normalises that.
-            let attn_in = if let Some(hcl) = &lw.hc {
-                hc_wrap_pre(&mut g, &hcl.attn, hcr[0], hn);
-                hn
-            } else {
-                hidden
-            };
-            g.push(Op::RmsNorm {
-                x: attn_in,
-                weight: lw.attn_norm,
-                dst: hn,
-                rows: batch as u32,
-                dim: ne as u32,
-                eps,
-            });
-            // gemma4 E2B KV-layer sharing: shared layers compute Q only and attend to an earlier
-            // layer's cache. `own_kv`/`kv_src` are `true`/`l` for every layer of a non-sharing model.
-            let own_kv = c.has_own_kv(l);
-            let kv_src = c.kv_src_layer(l);
-            // Prism `prism.hadamard`: a folded weight reads its input transformed. The mixer's
-            // input projections share one transformed copy of `hn`; DeltaNet's alpha/beta, never
-            // folded, read `hn` itself.
-            let hfold = |site| c.hadamard.as_ref().is_some_and(|h| h.folded(l, site));
-            let mix_x = match &hadamard {
-                Some(h) if hfold(Site::MixerIn) => h.forward(&mut g, hn, batch, ne),
-                _ => hn,
-            };
-            let cx = MixerCtx {
-                c,
-                batch,
-                start_pos,
-                ne,
-                nh,
-                eps,
-                hn,
-                sub,
-                q,
-                q16,
-                attn,
-                positions,
-                yarn_ff,
-                k_cache: &k_cache,
-                v_cache: &v_cache,
-                l,
-                mix_x,
-                theta,
-                mask,
-                hadamard: &hadamard,
-                hfold: &hfold,
-                lfm_scratch,
-            };
-            if let MixerW::DeltaNet(dw) = &lw.mixer {
-                let scratch = DeltaScratch {
-                    dn_qkvbuf,
-                    dn_zbuf,
-                    dn_convout,
-                    dn_qbuf,
-                    dn_kbuf,
-                    dn_vbuf,
-                    dn_bbuf,
-                    dn_abuf,
-                    dn_out,
-                    q35_cc,
-                    q35_di,
-                    q35_nk,
-                    q35_kd,
-                    q35_nv,
-                    q35_vd,
-                    q35_keydim,
-                };
-                emit_deltanet(
-                    &mut g,
-                    &cx,
-                    &scratch,
-                    dw,
-                    delta_strided_ok,
-                    fuse_gated_rmsnorm,
-                );
-            } else if let MixerW::ShortConv(sw) = &lw.mixer {
-                emit_shortconv(&mut g, &cx, sw);
-            } else if let MixerW::Dsv4(mw) = &lw.mixer {
-                let scratch = Dsv4Scratch {
-                    d4_qa,
-                    d4_kv,
-                    d4_rq,
-                    d4_rkv,
-                    d4_xg,
-                    d4_og,
-                    d4_oa,
-                };
-                emit_dsv4(&mut g, &cx, &scratch, mw, &dsv4_tiers, &comp);
-            } else if let MixerW::Mla(mw) = &lw.mixer {
-                let scratch = MlaScratch {
-                    mla_q,
-                    mla_k16,
-                    mla_kv_cmpr,
-                    mla_rope,
-                    ix_q,
-                    ix_k,
-                    ix_w,
-                    ix_topk,
-                    ix_mask,
-                    ix_top_k,
-                    mla_q_gain,
-                    ix_q_gain,
-                };
-                emit_mla(&mut g, &cx, &scratch, mw);
-            } else {
-                let MixerW::Attn(aw) = &lw.mixer else {
-                    unreachable!("every other mixer is handled above")
-                };
-                let scratch = AttnScratch {
-                    qkvbuf,
-                    k,
-                    v,
-                    qg,
-                    k16,
-                    v_ones,
-                    q_positions,
-                    fuse_qkv,
-                };
-                let layer = AttnLayer {
-                    qrow,
-                    kvrow,
-                    hd,
-                    nkv,
-                    own_kv,
-                    kv_src,
-                    nope,
-                    rope_dim,
-                    layer_ff,
-                    l2norm,
-                    scale,
-                };
-                emit_attention(&mut g, &cx, &scratch, &layer, lw, aw, &lin);
-            } // else (MixerW::Attn) — matches the `if let MixerW::DeltaNet` above
-              // gemma sandwich: post-attention norm on the sublayer output BEFORE the residual add.
-            if let Some(pa) = lw.post_attn {
-                g.push(Op::RmsNorm {
-                    x: sub,
-                    weight: pa,
-                    dst: sub,
-                    rows: batch as u32,
-                    dim: ne as u32,
-                    eps,
-                });
-            }
-            // DeepSeek V4: `x = x + f(x)` is replaced by the hyper-connection POST, which writes
-            // the sublayer output back across ALL `hc_mult` streams while mixing them among
-            // themselves. It cannot run in place — every output element reads every `src` stream of
-            // `residual` — so the widened stream ping-pongs `hcr[0] -> hcr[1]` here and
-            // `hcr[1] -> hcr[0]` at the FFN tail below, returning to `hcr[0]` at each layer
-            // boundary. The FFN's own wrap then collapses the NEW stream into `hn`.
-            if let Some(hcl) = &lw.hc {
-                g.push(Op::HyperConnectPost {
-                    x: sub,
-                    residual: hcr[0],
-                    post: hc_post,
-                    comb: hc_comb,
-                    dst: hcr[1],
-                    rows: batch as u32,
-                    hc: c.hc_mult as u32,
-                    n_embd: ne as u32,
-                });
-                hc_wrap_pre(&mut g, &hcl.ffn, hcr[1], hn);
-                g.push(Op::RmsNorm {
-                    x: hn,
-                    weight: lw.ffn_norm,
-                    dst: hn,
-                    rows: batch as u32,
-                    dim: ne as u32,
-                    eps,
-                });
-            } else {
-                #[cfg(feature = "mutations")]
-                let keep_residual = crate::mutation::keeps_attn_residual(c, l);
-                #[cfg(not(feature = "mutations"))]
-                let keep_residual = true;
-                if keep_residual {
-                    g.push(Op::Add {
-                        a: hidden,
-                        b: sub,
-                        dst: hidden,
-                        n: (batch * ne) as u32,
-                    });
-                }
-                // ffn
-                g.push(Op::RmsNorm {
-                    x: hidden,
-                    weight: lw.ffn_norm,
-                    dst: hn,
-                    rows: batch as u32,
-                    dim: ne as u32,
-                    eps,
-                });
-            }
-            let ffn = FfnCtx {
-                lw,
-                nff_l,
-                act,
-                hidden,
-                gubuf,
-                gbuf,
-                ubuf,
-                actbuf,
-                d_out,
-                router_tmp,
-                moe_in,
-                moe_out,
-                shexp_gate,
-                router_ones,
-                tok_ids,
-                route_ask,
-                clamp_exp,
-                clamp_shexp,
-            };
-            emit_ffn(&mut g, &cx, &ffn, &lin, &mut route_h);
-            if let Some(pf) = lw.post_ffw {
-                g.push(Op::RmsNorm {
-                    x: sub,
-                    weight: pf,
-                    dst: sub,
-                    rows: batch as u32,
-                    dim: ne as u32,
-                    eps,
-                });
-            }
-            if lw.hc.is_some() {
-                // Close the FFN wrap, ping-ponging back to `hcr[0]` — the stream the NEXT layer's
-                // attention wrap (and, after the last layer, the model head) reads.
-                g.push(Op::HyperConnectPost {
-                    x: sub,
-                    residual: hcr[1],
-                    post: hc_post,
-                    comb: hc_comb,
-                    dst: hcr[0],
-                    rows: batch as u32,
-                    hc: c.hc_mult as u32,
-                    n_embd: ne as u32,
-                });
-            } else {
-                g.push(Op::Add {
-                    a: hidden,
-                    b: sub,
-                    dst: hidden,
-                    n: (batch * ne) as u32,
-                });
-            }
-            // gemma4 E2B per-layer input embedding (gemma3n): mix this layer's input vector into
-            // `hidden` after the FFN residual. `g = gelu(inp_gate·hidden) * inp_per_layer[l]`,
-            // `p = post_norm(proj·g)`, `hidden += p`.
-            if let (Some(gate_w), Some(proj_w), Some(post_norm), Some(ipl)) =
-                (lw.pl_inp_gate, lw.pl_proj, lw.pl_post_norm, per_layer_inp)
-            {
-                g.push(Op::Linear {
-                    x: hidden,
-                    weight: gate_w,
-                    dst: plg,
-                    m: batch as u32,
-                    in_f: ne as u32,
-                    out_f: npl as u32,
-                    w_off: 0,
-                });
-                // gelu(plg) * ipl[r, l*npl .. l*npl+npl] — read the layer-l slice directly from
-                // the [batch, n_layer*npl] buffer via per-row stride, without a CopyStrided dispatch.
-                g.push(Op::GatedAct {
-                    gate: plg,
-                    up: ipl,
-                    dst: plg,
-                    rows: batch as u32,
-                    nff: npl as u32,
-                    act: Activation::Gelu,
-                    up_off: (l * npl) as u32,
-                    up_stride: (c.n_layer * npl) as u32,
-                    gate_stride: 0,
-                    gate_block_width: 0,
-                    swiglu_clamp: None,
-                });
-                g.push(Op::Linear {
-                    x: plg,
-                    weight: proj_w,
-                    dst: plp,
-                    m: batch as u32,
-                    in_f: npl as u32,
-                    out_f: ne as u32,
-                    w_off: 0,
-                });
-                // fused RMSNorm + Add: hidden += rmsnorm(plp, post_norm)
-                g.push(Op::RmsNormAdd {
-                    x: plp,
-                    weight: post_norm,
-                    dst: hidden,
-                    rows: batch as u32,
-                    dim: ne as u32,
-                    eps,
-                });
-            }
-            // gemma4: scale the whole layer output by the per-layer scalar before the next layer.
-            // DiffusionGemma denoise reads the DECODER scalar (`layer_output_scale`) instead of
-            // the encoder one baked into `out_scale` for every other diffusion-gemma phase (the
-            // causal prompt prefill) — see docs/models/diffusion-gemma.md.
-            let layer_scale = if denoise {
-                dec_out_scale[l]
-            } else {
-                out_scale[l]
-            };
-            if let Some(s) = layer_scale {
-                g.push(Op::Scale {
-                    x: hidden,
-                    dst: hidden,
-                    s,
-                    n: (batch * ne) as u32,
-                });
-            }
-        }
-        let tail = TailCtx {
-            c,
-            batch,
-            ne,
-            eps,
-            logits_rows,
-            h_tap,
-            copy_logits_to_host,
-            gpu_argmax,
-            gpu_sample,
-            sampler,
-            hidden,
-            hn,
-            logits,
-            w_out_norm,
-            w_lm,
-            hadamard: &hadamard,
-            hc_head,
-            hc_carry,
-            hc_ones,
-            hcr,
-            hcw,
-            hc_normed,
-            hc_hmixes,
-            hc_pre,
-        };
-        emit_hc_head(&mut g, &tail);
-        let (h_out, logits_host, tok_id, u_in) = emit_lm_head(&mut g, &tail);
-        (
-            g,
-            DecodeHandles {
-                hidden,
-                positions,
-                rope_freqs,
-                yarn_ff,
-                pl_tok_in: if pl_gathered { None } else { pl_tok_in },
-                sc_logits: sc_logits_in,
-                sc_embt: sc_embt_id,
-                temp_inv: temp_inv_id,
-                logits,
-                logits_host,
-                h_out,
-                tok_ids,
-                u_in,
-                tok_id,
-                k_cache,
-                v_cache,
-                comp,
-                hc_resid: hc_carry.then_some(hcr[0]),
-                step_i32,
-                route: route_h,
-                weights,
-            },
-        )
+    let build = BuildCx {
+        c,
+        e2b,
+        ne,
+        nh,
+        npl,
+        nff,
+        max_qrow,
+        max_kvrow,
+        mla_qrow,
+        mla_key_len,
+        gemma,
+        gemma4,
+        act,
+        max_ctx,
+        kv_ring,
+        ring_ubatch,
+        be,
+        k_fmt,
+        v_fmt,
+        rf_buf,
+        yff_buf,
+        gpu_ple,
+        wspecs,
+        layer_has_epb,
+        has_wv,
+        has_wk,
+        has_k_norm,
+        fuse_qkv,
+        fuse_gu,
+        gpu_embed,
+        untied_lm,
+        delta_strided_ok,
+        fuse_gated_rmsnorm,
+        out_scale,
+        dec_out_scale,
+        route_ask,
+        sampler,
     };
 
     // ── Phase-2 DiffusionGemma canvas denoise (see `DenoiseReq`'s doc) ───────────────────────

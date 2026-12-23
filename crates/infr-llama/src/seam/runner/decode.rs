@@ -1,6 +1,6 @@
 //! The ordinary prefill and decode of one call: the batched prefill, the record-once decode plan,
 //! the chained and per-token decode loop, and what the slot records afterwards.
-use super::build::{BuildArgs, BuildGraph};
+use super::build::{build_graph, BuildArgs, BuildCx};
 use super::prefill::{batched_prefill, PrefillCtx};
 use super::{
     bind_layer_io, empty_step_outcome, replay_mirror_bypassed, replay_plan_covers_every_step,
@@ -61,7 +61,7 @@ pub(super) struct Drive<'a, 'r, F> {
     pub(super) logprobs: Option<usize>,
     pub(super) gpu_argmax: bool,
     pub(super) gpu_sample: bool,
-    pub(super) build: &'a BuildGraph<'a>,
+    pub(super) build: &'a BuildCx<'a>,
 }
 
 /// Prefill what the slot does not hold yet, then decode.
@@ -163,11 +163,11 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         tok_id_buf.as_ref()
     };
     // A decode step's two possible per-step inputs, which are INDEPENDENT rather than either/or.
-    // The token-id Input exists whenever `build` declared it — for the on-device embed gather, and
-    // (deepseek4) for a hash-routed layer's `ffn_gate_tid2eid` selection gather, which needs the
-    // ids even when the embedding stayed on the host because `token_embd`'s dtype has no gather
-    // kernel. `hidden` is an Input exactly when the embedding did NOT come from the device gather.
-    // Both binds live here so the record-once and per-token paths cannot drift apart.
+    // The token-id Input exists whenever `build_graph` declared it — for the on-device embed
+    // gather, and (deepseek4) for a hash-routed layer's `ffn_gate_tid2eid` selection gather, which
+    // needs the ids even when the embedding stayed on the host because `token_embd`'s dtype has no
+    // gather kernel. `hidden` is an Input exactly when the embedding did NOT come from the device
+    // gather. Both binds live here so the record-once and per-token paths cannot drift apart.
     fn bind_step_input<'b>(
         b: &mut Bindings<'b>,
         h: &DecodeHandles,
@@ -260,7 +260,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         && (!be.dense_paged() || be.dense_holds_every_block())
         && !ec.kernels.vulkan.no_replay
         // DiffusionGemma graphs opt out of the replay tape entirely (`Graph::no_decode_replay`,
-        // set in `build` above).
+        // set in `build_graph` above).
         && !c.diffusion_gemma
         // DeepSeek2 MLA: `Op::Mla` has no record-once dyn twin. Before the backend was asked,
         // missing this term ran the pos-0 tape statically: every token wrote its K to row 0 and
@@ -327,21 +327,24 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
             // Vulkan records on the plan's first execute, and Metal's `compile` drops any tape it
             // holds and records on execute too.
             let _gp = req.and_then(|r| r.gate_pass());
-            let (mut g, h) = build(BuildArgs {
-                batch: 1,
-                start_pos: 0,
-                logits_rows: 1,
-                denoise: false,
-                gpu_sc: None,
-                dyn_sc_scale: false,
-                h_tap: false,
-                gpu_argmax,
-                gpu_sample,
-                copy_logits_to_host: ro_copy_logits_to_host,
-                use_ids: gpu_embed,
-                mtp_verify: false, // mtp_verify: ordinary per-token decode, not MTP verify
-                span: None,        // span: the whole model in one graph
-            });
+            let (mut g, h) = build_graph(
+                build,
+                BuildArgs {
+                    batch: 1,
+                    start_pos: 0,
+                    logits_rows: 1,
+                    denoise: false,
+                    gpu_sc: None,
+                    dyn_sc_scale: false,
+                    h_tap: false,
+                    gpu_argmax,
+                    gpu_sample,
+                    copy_logits_to_host: ro_copy_logits_to_host,
+                    use_ids: gpu_embed,
+                    mtp_verify: false, // mtp_verify: ordinary per-token decode, not MTP verify
+                    span: None,        // span: the whole model in one graph
+                },
+            );
             // Baked at position 0 and valid for no other unless replayed: the backend refuses to run
             // it any other way (see `Graph::replay_only`).
             g.replay_only = true;
@@ -675,21 +678,24 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
                 && is_decode
                 && at_frontier
                 && !(gpu_argmax || gpu_sample);
-            let (g, h) = build(BuildArgs {
-                batch: 1,
-                start_pos: pos,
-                logits_rows: 1,
-                denoise: false,
-                gpu_sc: None,
-                dyn_sc_scale: false,
-                h_tap: want_h,
-                gpu_argmax,
-                gpu_sample,
-                copy_logits_to_host,
-                use_ids: gpu_embed,
-                mtp_verify: false, // mtp_verify: ordinary per-token decode, not MTP verify
-                span: None,        // span: the whole model in one graph
-            });
+            let (g, h) = build_graph(
+                build,
+                BuildArgs {
+                    batch: 1,
+                    start_pos: pos,
+                    logits_rows: 1,
+                    denoise: false,
+                    gpu_sc: None,
+                    dyn_sc_scale: false,
+                    h_tap: want_h,
+                    gpu_argmax,
+                    gpu_sample,
+                    copy_logits_to_host,
+                    use_ids: gpu_embed,
+                    mtp_verify: false, // mtp_verify: ordinary per-token decode, not MTP verify
+                    span: None,        // span: the whole model in one graph
+                },
+            );
             let plan = be.compile(&g).map_err(|e| anyhow!("{e}"))?;
             let step_bufs = upload_step_i32(be, &h)?;
             let mut b = Bindings::new();

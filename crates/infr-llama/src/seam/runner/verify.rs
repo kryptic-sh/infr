@@ -1,5 +1,5 @@
 //! Speculative VERIFY: one batched forward over the un-cached suffix, the LM head on every row.
-use super::build::{BuildArgs, BuildGraph};
+use super::build::{build_graph, BuildArgs, BuildCx};
 use super::{bind_layer_io, upload_step_i32, SessionBufs};
 use crate::seam::TokenEmbd;
 use crate::{Config, EngineConfig, GenStats, PerLayerEmbd};
@@ -26,7 +26,7 @@ pub(super) struct VerifyCtx<'a> {
     pub(super) bufs: SessionBufs<'a>,
     pub(super) cached: &'a mut Vec<u32>,
     pub(super) written_end: &'a mut usize,
-    pub(super) build: &'a BuildGraph<'a>,
+    pub(super) build: &'a BuildCx<'a>,
 }
 
 /// Run the speculative-VERIFY forward; it generates nothing.
@@ -99,21 +99,24 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
         && ec.spec.gpu_argmax
         && ec.spec.gpu_mtp_accept;
     let t_vbuild0 = std::time::Instant::now();
-    let (vg, vh) = build(BuildArgs {
-        batch: m,
-        start_pos: start,
-        logits_rows: m,
-        denoise: false,
-        gpu_sc: None,
-        dyn_sc_scale: false,
-        h_tap: want_h,
-        gpu_argmax: gpu_verify_ids,
-        gpu_sample: false,
-        copy_logits_to_host: false, // copy_logits_to_host: verify uses HostLogits::direct
-        use_ids: false,
-        mtp_verify: true, // mtp_verify: this IS the speculative-VERIFY batched forward
-        span: None,       // span: the whole model in one graph
-    });
+    let (vg, vh) = build_graph(
+        build,
+        BuildArgs {
+            batch: m,
+            start_pos: start,
+            logits_rows: m,
+            denoise: false,
+            gpu_sc: None,
+            dyn_sc_scale: false,
+            h_tap: want_h,
+            gpu_argmax: gpu_verify_ids,
+            gpu_sample: false,
+            copy_logits_to_host: false, // copy_logits_to_host: verify uses HostLogits::direct
+            use_ids: false,
+            mtp_verify: true, // mtp_verify: this IS the speculative-VERIFY batched forward
+            span: None,       // span: the whole model in one graph
+        },
+    );
     let vbuild_secs = t_vbuild0.elapsed().as_secs_f64();
     let t_vcompile0 = std::time::Instant::now();
     let vplan = be.compile(&vg).map_err(|e| anyhow!("{e}"))?;

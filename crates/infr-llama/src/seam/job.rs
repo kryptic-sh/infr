@@ -45,8 +45,8 @@ pub(crate) struct ForwardJob<'a, 'r> {
     /// `output_norm`, pre `w_lm`; see `DecodeHandles::h_out`) for the same row(s) `logits_out` /
     /// `verify` came from: `[ne]` for the per-token decode loop's frontier row, `[m * ne]` for
     /// speculative VERIFY's `m` rows. `None` adds no extra op or download (see `h_tap`'s doc on
-    /// `build`). This is the MTP driver's primitive (`h_p` in `docs/models/mtp.md`); it is also
-    /// checked against the logits (`lm_head(h_row) == logits_row`).
+    /// `build_graph`). This is the MTP driver's primitive (`h_p` in `docs/models/mtp.md`); it is
+    /// also checked against the logits (`lm_head(h_row) == logits_row`).
     pub(crate) h_out: Option<&'a mut Vec<f32>>,
     /// DiffusionGemma canvas denoise (see [`DenoiseReq`]): short-circuits the call into one
     /// forward over the canvas rows.

@@ -199,7 +199,7 @@ jobs:
           INFR_TEST_REQUIRE_MODELS: "1"
         run: |
           cargo nextest run -p infr-llama --test cpu_backend --locked --color never \
-            -E 'test(=cpu_golden_qwen3) | test(=cpu_golden_qwen35)' 2>&1 | tee goldens.log
+            -E 'test(=qwen3::cpu_golden_qwen3) | test(=qwen35::cpu_golden_qwen35)' 2>&1 | tee goldens.log
           grep -E "Summary .* 2 tests run: 2 passed" goldens.log
           # `/v1/completions` served from Qwen3-0.6B and checked against the engine:
           # its text, and its `logprobs` against the engine's own logits, and a
@@ -295,7 +295,7 @@ jobs:
           INFR_TEST_REQUIRE_MODELS: "1"
         run: |
           cargo test --release -p infr-llama --test cpu_backend --locked -- --test-threads=1 --color never 2>&1 | tee goldens.log
-          for t in cpu_golden_qwen3 cpu_golden_gemma3 cpu_golden_qwen35; do
+          for t in qwen3::cpu_golden_qwen3 gemma::cpu_golden_gemma3 qwen35::cpu_golden_qwen35; do
             grep -E "^test $t \.\.\. ok$" goldens.log
           done
       # `/v1/completions` served from Qwen3-0.6B through the real serve adapter and
@@ -536,7 +536,7 @@ jobs:
           INFR_TEST_REQUIRE_MODELS: "1"
         run: |
           cargo nextest run -p infr-llama --test cpu_backend --locked --color never \
-            -E 'test(=cpu_golden_qwen3) | test(=cpu_golden_qwen35)' 2>&1 | tee goldens.log
+            -E 'test(=qwen3::cpu_golden_qwen3) | test(=qwen35::cpu_golden_qwen35)' 2>&1 | tee goldens.log
           grep -E "Summary .* 2 tests run: 2 passed" goldens.log
           # `/v1/completions` served from Qwen3-0.6B and checked against the engine:
           # its text, and its `logprobs` against the engine's own logits, and a

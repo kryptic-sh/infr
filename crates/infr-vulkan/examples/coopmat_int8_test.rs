@@ -22,7 +22,6 @@
 //! List variants: `cargo run -p infr-vulkan --example coopmat_int8_test -- --list`
 
 use ash::vk;
-use std::ffi::CStr;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
@@ -359,144 +358,146 @@ struct VkCtx {
 }
 
 fn init_ctx() -> Result<VkCtx, String> {
-    // SAFETY: every handle passed to a call was returned by an earlier one here, and the create
-    // infos borrow only locals that outlive the call. The context keeps `entry` alive.
-    unsafe {
-        let entry = ash::Entry::load().map_err(|e| format!("ash::Entry::load: {e}"))?;
-        let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
-        let instance = entry
-            .create_instance(
-                &vk::InstanceCreateInfo::default().application_info(&app),
-                None,
-            )
-            .map_err(|e| format!("create_instance: {e}"))?;
-
-        let pdevices = instance
-            .enumerate_physical_devices()
-            .map_err(|e| format!("enumerate_physical_devices: {e}"))?;
-        if pdevices.is_empty() {
-            return Err("no Vulkan physical devices".into());
-        }
-        // Prefer discrete GPU — same selection rule as production `VulkanBackend::new()`, so this
-        // targets the RX 7900 XTX even on a box with an APU also enumerated.
-        let pdevice = pdevices
-            .iter()
-            .copied()
-            .find(|&pd| {
-                instance.get_physical_device_properties(pd).device_type
-                    == vk::PhysicalDeviceType::DISCRETE_GPU
-            })
-            .unwrap_or(pdevices[0]);
-        let dev_name = CStr::from_ptr(
-            instance
-                .get_physical_device_properties(pdevice)
-                .device_name
-                .as_ptr(),
+    // SAFETY: the system's Vulkan loader is what every program here loads.
+    let entry = unsafe { ash::Entry::load() }.map_err(|e| format!("ash::Entry::load: {e}"))?;
+    let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
+    // SAFETY: the create info borrows locals that outlive the call.
+    let instance = unsafe {
+        entry.create_instance(
+            &vk::InstanceCreateInfo::default().application_info(&app),
+            None,
         )
-        .to_string_lossy()
-        .into_owned();
-
-        let qf_props = instance.get_physical_device_queue_family_properties(pdevice);
-        let qfi = qf_props
-            .iter()
-            .enumerate()
-            .find(|(_, p)| p.queue_flags.contains(vk::QueueFlags::COMPUTE))
-            .map(|(i, _)| i as u32)
-            .ok_or("no compute queue family")?;
-
-        // Probe features (defensive — fail loudly with a clear message rather than a cryptic
-        // create_device error if this box's driver doesn't have what we need).
-        let mut f16_feat = vk::PhysicalDeviceShaderFloat16Int8Features::default();
-        let mut mm_feat = vk::PhysicalDeviceVulkanMemoryModelFeatures::default();
-        let mut sg_feat = vk::PhysicalDeviceSubgroupSizeControlFeatures::default();
-        let mut cm_feat = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
-        let mut s8_feat = vk::PhysicalDevice8BitStorageFeatures::default();
-        let mut s16_feat = vk::PhysicalDevice16BitStorageFeatures::default();
-        let mut feat2 = vk::PhysicalDeviceFeatures2::default()
-            .push_next(&mut f16_feat)
-            .push_next(&mut mm_feat)
-            .push_next(&mut sg_feat)
-            .push_next(&mut cm_feat)
-            .push_next(&mut s8_feat)
-            .push_next(&mut s16_feat);
-        instance.get_physical_device_features2(pdevice, &mut feat2);
-        if cm_feat.cooperative_matrix == 0 {
-            return Err(format!("{dev_name}: no cooperativeMatrix feature"));
-        }
-        if f16_feat.shader_int8 == 0 {
-            return Err(format!("{dev_name}: no shaderInt8 feature"));
-        }
-        if f16_feat.shader_float16 == 0 {
-            return Err(format!("{dev_name}: no shaderFloat16 feature"));
-        }
-        if mm_feat.vulkan_memory_model == 0 {
-            return Err(format!("{dev_name}: no vulkanMemoryModel feature"));
-        }
-        if s8_feat.storage_buffer8_bit_access == 0 {
-            return Err(format!("{dev_name}: no storageBuffer8BitAccess"));
-        }
-        if s16_feat.storage_buffer16_bit_access == 0 {
-            return Err(format!("{dev_name}: no storageBuffer16BitAccess"));
-        }
-
-        let ext_ptrs = [
-            c"VK_KHR_cooperative_matrix".as_ptr(),
-            c"VK_KHR_8bit_storage".as_ptr(),
-            c"VK_KHR_16bit_storage".as_ptr(),
-        ];
-        let mut shader_f16_ci = vk::PhysicalDeviceShaderFloat16Int8Features::default()
-            .shader_float16(true)
-            .shader_int8(true);
-        let mut s8_ci =
-            vk::PhysicalDevice8BitStorageFeatures::default().storage_buffer8_bit_access(true);
-        let mut s16_ci =
-            vk::PhysicalDevice16BitStorageFeatures::default().storage_buffer16_bit_access(true);
-        let mut mm_ci = vk::PhysicalDeviceVulkanMemoryModelFeatures::default()
-            .vulkan_memory_model(true)
-            .vulkan_memory_model_device_scope(true);
-        let mut cm_ci =
-            vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default().cooperative_matrix(true);
-        let mut sg_ci = vk::PhysicalDeviceSubgroupSizeControlFeatures::default()
-            .subgroup_size_control(true)
-            .compute_full_subgroups(true);
-
-        let priorities = [1.0f32];
-        let queue_ci = vk::DeviceQueueCreateInfo::default()
-            .queue_family_index(qfi)
-            .queue_priorities(&priorities);
-        let device_ci = vk::DeviceCreateInfo::default()
-            .queue_create_infos(std::slice::from_ref(&queue_ci))
-            .enabled_extension_names(&ext_ptrs)
-            .push_next(&mut shader_f16_ci)
-            .push_next(&mut s8_ci)
-            .push_next(&mut s16_ci)
-            .push_next(&mut mm_ci)
-            .push_next(&mut cm_ci)
-            .push_next(&mut sg_ci);
-        let device = instance
-            .create_device(pdevice, &device_ci, None)
-            .map_err(|e| format!("create_device: {e}"))?;
-        let queue = device.get_device_queue(qfi, 0);
-        let cmd_pool = device
-            .create_command_pool(
-                &vk::CommandPoolCreateInfo::default()
-                    .queue_family_index(qfi)
-                    .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
-                None,
-            )
-            .map_err(|e| format!("create_command_pool: {e}"))?;
-        let mem_props = instance.get_physical_device_memory_properties(pdevice);
-
-        eprintln!("[ctx] device = {dev_name}");
-        Ok(VkCtx {
-            entry,
-            instance,
-            device,
-            queue,
-            mem_props,
-            cmd_pool,
-        })
     }
+    .map_err(|e| format!("create_instance: {e}"))?;
+
+    // SAFETY: `instance` is live.
+    let pdevices = unsafe { instance.enumerate_physical_devices() }
+        .map_err(|e| format!("enumerate_physical_devices: {e}"))?;
+    if pdevices.is_empty() {
+        return Err("no Vulkan physical devices".into());
+    }
+    // Prefer discrete GPU — same selection rule as production `VulkanBackend::new()`, so this
+    // targets the RX 7900 XTX even on a box with an APU also enumerated.
+    let pdevice = pdevices
+        .iter()
+        .copied()
+        .find(|&pd| {
+            // SAFETY: the physical device is one of `instance`.
+            unsafe { instance.get_physical_device_properties(pd) }.device_type
+                == vk::PhysicalDeviceType::DISCRETE_GPU
+        })
+        .unwrap_or(pdevices[0]);
+    // SAFETY: the physical device is one of `instance`.
+    let dev_name = unsafe { instance.get_physical_device_properties(pdevice) }
+        .device_name_as_c_str()
+        .map_or_else(|e| e.to_string(), |n| n.to_string_lossy().into_owned());
+
+    // SAFETY: the physical device is one of `instance`.
+    let qf_props = unsafe { instance.get_physical_device_queue_family_properties(pdevice) };
+    let qfi = qf_props
+        .iter()
+        .enumerate()
+        .find(|(_, p)| p.queue_flags.contains(vk::QueueFlags::COMPUTE))
+        .map(|(i, _)| i as u32)
+        .ok_or("no compute queue family")?;
+
+    // Probe features (defensive — fail loudly with a clear message rather than a cryptic
+    // create_device error if this box's driver doesn't have what we need).
+    let mut f16_feat = vk::PhysicalDeviceShaderFloat16Int8Features::default();
+    let mut mm_feat = vk::PhysicalDeviceVulkanMemoryModelFeatures::default();
+    let mut sg_feat = vk::PhysicalDeviceSubgroupSizeControlFeatures::default();
+    let mut cm_feat = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
+    let mut s8_feat = vk::PhysicalDevice8BitStorageFeatures::default();
+    let mut s16_feat = vk::PhysicalDevice16BitStorageFeatures::default();
+    let mut feat2 = vk::PhysicalDeviceFeatures2::default()
+        .push_next(&mut f16_feat)
+        .push_next(&mut mm_feat)
+        .push_next(&mut sg_feat)
+        .push_next(&mut cm_feat)
+        .push_next(&mut s8_feat)
+        .push_next(&mut s16_feat);
+    // SAFETY: the chain links locals that outlive the call.
+    unsafe { instance.get_physical_device_features2(pdevice, &mut feat2) };
+    if cm_feat.cooperative_matrix == 0 {
+        return Err(format!("{dev_name}: no cooperativeMatrix feature"));
+    }
+    if f16_feat.shader_int8 == 0 {
+        return Err(format!("{dev_name}: no shaderInt8 feature"));
+    }
+    if f16_feat.shader_float16 == 0 {
+        return Err(format!("{dev_name}: no shaderFloat16 feature"));
+    }
+    if mm_feat.vulkan_memory_model == 0 {
+        return Err(format!("{dev_name}: no vulkanMemoryModel feature"));
+    }
+    if s8_feat.storage_buffer8_bit_access == 0 {
+        return Err(format!("{dev_name}: no storageBuffer8BitAccess"));
+    }
+    if s16_feat.storage_buffer16_bit_access == 0 {
+        return Err(format!("{dev_name}: no storageBuffer16BitAccess"));
+    }
+
+    let ext_ptrs = [
+        c"VK_KHR_cooperative_matrix".as_ptr(),
+        c"VK_KHR_8bit_storage".as_ptr(),
+        c"VK_KHR_16bit_storage".as_ptr(),
+    ];
+    let mut shader_f16_ci = vk::PhysicalDeviceShaderFloat16Int8Features::default()
+        .shader_float16(true)
+        .shader_int8(true);
+    let mut s8_ci =
+        vk::PhysicalDevice8BitStorageFeatures::default().storage_buffer8_bit_access(true);
+    let mut s16_ci =
+        vk::PhysicalDevice16BitStorageFeatures::default().storage_buffer16_bit_access(true);
+    let mut mm_ci = vk::PhysicalDeviceVulkanMemoryModelFeatures::default()
+        .vulkan_memory_model(true)
+        .vulkan_memory_model_device_scope(true);
+    let mut cm_ci =
+        vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default().cooperative_matrix(true);
+    let mut sg_ci = vk::PhysicalDeviceSubgroupSizeControlFeatures::default()
+        .subgroup_size_control(true)
+        .compute_full_subgroups(true);
+
+    let priorities = [1.0f32];
+    let queue_ci = vk::DeviceQueueCreateInfo::default()
+        .queue_family_index(qfi)
+        .queue_priorities(&priorities);
+    let device_ci = vk::DeviceCreateInfo::default()
+        .queue_create_infos(std::slice::from_ref(&queue_ci))
+        .enabled_extension_names(&ext_ptrs)
+        .push_next(&mut shader_f16_ci)
+        .push_next(&mut s8_ci)
+        .push_next(&mut s16_ci)
+        .push_next(&mut mm_ci)
+        .push_next(&mut cm_ci)
+        .push_next(&mut sg_ci);
+    // SAFETY: the create info and its chain borrow locals that outlive the call.
+    let device = unsafe { instance.create_device(pdevice, &device_ci, None) }
+        .map_err(|e| format!("create_device: {e}"))?;
+    // SAFETY: `device` was created with a queue of this family.
+    let queue = unsafe { device.get_device_queue(qfi, 0) };
+    // SAFETY: `device` is live and `qfi` is its queue family.
+    let cmd_pool = unsafe {
+        device.create_command_pool(
+            &vk::CommandPoolCreateInfo::default()
+                .queue_family_index(qfi)
+                .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
+            None,
+        )
+    }
+    .map_err(|e| format!("create_command_pool: {e}"))?;
+    // SAFETY: the physical device is one of `instance`.
+    let mem_props = unsafe { instance.get_physical_device_memory_properties(pdevice) };
+
+    eprintln!("[ctx] device = {dev_name}");
+    Ok(VkCtx {
+        entry,
+        instance,
+        device,
+        queue,
+        mem_props,
+        cmd_pool,
+    })
 }
 
 /// A mapped host-visible storage buffer of `size` bytes.
@@ -507,43 +508,46 @@ unsafe fn alloc_host_buffer(
     ctx: &VkCtx,
     size: u64,
 ) -> Result<(vk::Buffer, vk::DeviceMemory, *mut u8), String> {
-    let buf = ctx
-        .device
-        .create_buffer(
-            &vk::BufferCreateInfo::default()
-                .size(size.max(4))
-                .usage(vk::BufferUsageFlags::STORAGE_BUFFER)
-                .sharing_mode(vk::SharingMode::EXCLUSIVE),
-            None,
-        )
-        .map_err(|e| format!("create_buffer: {e}"))?;
-    let req = ctx.device.get_buffer_memory_requirements(buf);
-    let want = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
-    let mt = (0..ctx.mem_props.memory_type_count)
-        .find(|&i| {
-            (req.memory_type_bits & (1 << i)) != 0
-                && ctx.mem_props.memory_types[i as usize]
-                    .property_flags
-                    .contains(want)
-        })
-        .ok_or("no host-visible+coherent memory type")?;
-    let mem = ctx
-        .device
-        .allocate_memory(
-            &vk::MemoryAllocateInfo::default()
-                .allocation_size(req.size)
-                .memory_type_index(mt),
-            None,
-        )
-        .map_err(|e| format!("allocate_memory: {e}"))?;
-    ctx.device
-        .bind_buffer_memory(buf, mem, 0)
-        .map_err(|e| format!("bind_buffer_memory: {e}"))?;
-    let ptr = ctx
-        .device
-        .map_memory(mem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
-        .map_err(|e| format!("map_memory: {e}"))? as *mut u8;
-    Ok((buf, mem, ptr))
+    // SAFETY: the calls below are sound under this function's own `# Safety` conditions.
+    unsafe {
+        let buf = ctx
+            .device
+            .create_buffer(
+                &vk::BufferCreateInfo::default()
+                    .size(size.max(4))
+                    .usage(vk::BufferUsageFlags::STORAGE_BUFFER)
+                    .sharing_mode(vk::SharingMode::EXCLUSIVE),
+                None,
+            )
+            .map_err(|e| format!("create_buffer: {e}"))?;
+        let req = ctx.device.get_buffer_memory_requirements(buf);
+        let want = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+        let mt = (0..ctx.mem_props.memory_type_count)
+            .find(|&i| {
+                (req.memory_type_bits & (1 << i)) != 0
+                    && ctx.mem_props.memory_types[i as usize]
+                        .property_flags
+                        .contains(want)
+            })
+            .ok_or("no host-visible+coherent memory type")?;
+        let mem = ctx
+            .device
+            .allocate_memory(
+                &vk::MemoryAllocateInfo::default()
+                    .allocation_size(req.size)
+                    .memory_type_index(mt),
+                None,
+            )
+            .map_err(|e| format!("allocate_memory: {e}"))?;
+        ctx.device
+            .bind_buffer_memory(buf, mem, 0)
+            .map_err(|e| format!("bind_buffer_memory: {e}"))?;
+        let ptr = ctx
+            .device
+            .map_memory(mem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
+            .map_err(|e| format!("map_memory: {e}"))? as *mut u8;
+        Ok((buf, mem, ptr))
+    }
 }
 
 // ── dispatch outcome ─────────────────────────────────────────────────────────────────────────
@@ -575,169 +579,173 @@ unsafe fn dispatch_one(
     c_size: usize,
     wg: (u32, u32, u32),
 ) -> Result<(Outcome, Option<Vec<u8>>), String> {
-    let shader = ctx
-        .device
-        .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(spv), None)
-        .map_err(|e| format!("create_shader_module: {e}"))?;
-    let bindings: Vec<_> = (0..3u32)
-        .map(|i| {
-            vk::DescriptorSetLayoutBinding::default()
-                .binding(i)
-                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                .descriptor_count(1)
-                .stage_flags(vk::ShaderStageFlags::COMPUTE)
-        })
-        .collect();
-    let ds_layout = ctx
-        .device
-        .create_descriptor_set_layout(
-            &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
-            None,
-        )
-        .map_err(|e| format!("create_descriptor_set_layout: {e}"))?;
-    let pipeline_layout = ctx
-        .device
-        .create_pipeline_layout(
-            &vk::PipelineLayoutCreateInfo::default().set_layouts(std::slice::from_ref(&ds_layout)),
-            None,
-        )
-        .map_err(|e| format!("create_pipeline_layout: {e}"))?;
+    // SAFETY: the calls below are sound under this function's own `# Safety` conditions.
+    unsafe {
+        let shader = ctx
+            .device
+            .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(spv), None)
+            .map_err(|e| format!("create_shader_module: {e}"))?;
+        let bindings: Vec<_> = (0..3u32)
+            .map(|i| {
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(i)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::COMPUTE)
+            })
+            .collect();
+        let ds_layout = ctx
+            .device
+            .create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
+                None,
+            )
+            .map_err(|e| format!("create_descriptor_set_layout: {e}"))?;
+        let pipeline_layout = ctx
+            .device
+            .create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default()
+                    .set_layouts(std::slice::from_ref(&ds_layout)),
+                None,
+            )
+            .map_err(|e| format!("create_pipeline_layout: {e}"))?;
 
-    let entry_name = c"main";
-    let mut req_sz = vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default();
-    let mut stage = vk::PipelineShaderStageCreateInfo::default()
-        .stage(vk::ShaderStageFlags::COMPUTE)
-        .module(shader)
-        .name(entry_name);
-    if let Some(sz) = subgroup_pin {
-        req_sz = req_sz.required_subgroup_size(sz);
-        stage = stage
-            .flags(vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS)
-            .push_next(&mut req_sz);
-    }
-    let pipeline = match ctx.device.create_compute_pipelines(
-        vk::PipelineCache::null(),
-        &[vk::ComputePipelineCreateInfo::default()
-            .stage(stage)
-            .layout(pipeline_layout)],
-        None,
-    ) {
-        Ok(p) => {
-            if p[0] == vk::Pipeline::null() {
-                return Ok((Outcome::PipelineNull, None));
+        let entry_name = c"main";
+        let mut req_sz = vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default();
+        let mut stage = vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::COMPUTE)
+            .module(shader)
+            .name(entry_name);
+        if let Some(sz) = subgroup_pin {
+            req_sz = req_sz.required_subgroup_size(sz);
+            stage = stage
+                .flags(vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS)
+                .push_next(&mut req_sz);
+        }
+        let pipeline = match ctx.device.create_compute_pipelines(
+            vk::PipelineCache::null(),
+            &[vk::ComputePipelineCreateInfo::default()
+                .stage(stage)
+                .layout(pipeline_layout)],
+            None,
+        ) {
+            Ok(p) => {
+                if p[0] == vk::Pipeline::null() {
+                    return Ok((Outcome::PipelineNull, None));
+                }
+                p[0]
             }
-            p[0]
-        }
-        Err((_, e)) => return Ok((Outcome::PipelineCreateFailed(e), None)),
-    };
+            Err((_, e)) => return Ok((Outcome::PipelineCreateFailed(e), None)),
+        };
 
-    let (a_buf, _a_mem, a_ptr) = alloc_host_buffer(ctx, a_bytes.len() as u64)?;
-    let (b_buf, _b_mem, b_ptr) = alloc_host_buffer(ctx, b_bytes.len() as u64)?;
-    let (c_buf, _c_mem, c_ptr) = alloc_host_buffer(ctx, c_size as u64)?;
-    std::ptr::copy_nonoverlapping(a_bytes.as_ptr(), a_ptr, a_bytes.len());
-    std::ptr::copy_nonoverlapping(b_bytes.as_ptr(), b_ptr, b_bytes.len());
-    // Poison C before dispatch so a no-op / early-exit shader can't look "correct" by accident.
-    std::ptr::write_bytes(c_ptr, 0xAA, c_size);
+        let (a_buf, _a_mem, a_ptr) = alloc_host_buffer(ctx, a_bytes.len() as u64)?;
+        let (b_buf, _b_mem, b_ptr) = alloc_host_buffer(ctx, b_bytes.len() as u64)?;
+        let (c_buf, _c_mem, c_ptr) = alloc_host_buffer(ctx, c_size as u64)?;
+        std::ptr::copy_nonoverlapping(a_bytes.as_ptr(), a_ptr, a_bytes.len());
+        std::ptr::copy_nonoverlapping(b_bytes.as_ptr(), b_ptr, b_bytes.len());
+        // Poison C before dispatch so a no-op / early-exit shader can't look "correct" by accident.
+        std::ptr::write_bytes(c_ptr, 0xAA, c_size);
 
-    let pool_sizes = [vk::DescriptorPoolSize {
-        ty: vk::DescriptorType::STORAGE_BUFFER,
-        descriptor_count: 3,
-    }];
-    let desc_pool = ctx
-        .device
-        .create_descriptor_pool(
-            &vk::DescriptorPoolCreateInfo::default()
-                .max_sets(1)
-                .pool_sizes(&pool_sizes),
-            None,
-        )
-        .map_err(|e| format!("create_descriptor_pool: {e}"))?;
-    let ds = ctx
-        .device
-        .allocate_descriptor_sets(
-            &vk::DescriptorSetAllocateInfo::default()
-                .descriptor_pool(desc_pool)
-                .set_layouts(std::slice::from_ref(&ds_layout)),
-        )
-        .map_err(|e| format!("allocate_descriptor_sets: {e}"))?[0];
-    let infos = [
-        vk::DescriptorBufferInfo::default()
-            .buffer(a_buf)
-            .offset(0)
-            .range(vk::WHOLE_SIZE),
-        vk::DescriptorBufferInfo::default()
-            .buffer(b_buf)
-            .offset(0)
-            .range(vk::WHOLE_SIZE),
-        vk::DescriptorBufferInfo::default()
-            .buffer(c_buf)
-            .offset(0)
-            .range(vk::WHOLE_SIZE),
-    ];
-    let writes: Vec<_> = (0..3usize)
-        .map(|i| {
-            vk::WriteDescriptorSet::default()
-                .dst_set(ds)
-                .dst_binding(i as u32)
-                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                .buffer_info(std::slice::from_ref(&infos[i]))
-        })
-        .collect();
-    ctx.device.update_descriptor_sets(&writes, &[]);
+        let pool_sizes = [vk::DescriptorPoolSize {
+            ty: vk::DescriptorType::STORAGE_BUFFER,
+            descriptor_count: 3,
+        }];
+        let desc_pool = ctx
+            .device
+            .create_descriptor_pool(
+                &vk::DescriptorPoolCreateInfo::default()
+                    .max_sets(1)
+                    .pool_sizes(&pool_sizes),
+                None,
+            )
+            .map_err(|e| format!("create_descriptor_pool: {e}"))?;
+        let ds = ctx
+            .device
+            .allocate_descriptor_sets(
+                &vk::DescriptorSetAllocateInfo::default()
+                    .descriptor_pool(desc_pool)
+                    .set_layouts(std::slice::from_ref(&ds_layout)),
+            )
+            .map_err(|e| format!("allocate_descriptor_sets: {e}"))?[0];
+        let infos = [
+            vk::DescriptorBufferInfo::default()
+                .buffer(a_buf)
+                .offset(0)
+                .range(vk::WHOLE_SIZE),
+            vk::DescriptorBufferInfo::default()
+                .buffer(b_buf)
+                .offset(0)
+                .range(vk::WHOLE_SIZE),
+            vk::DescriptorBufferInfo::default()
+                .buffer(c_buf)
+                .offset(0)
+                .range(vk::WHOLE_SIZE),
+        ];
+        let writes: Vec<_> = (0..3usize)
+            .map(|i| {
+                vk::WriteDescriptorSet::default()
+                    .dst_set(ds)
+                    .dst_binding(i as u32)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .buffer_info(std::slice::from_ref(&infos[i]))
+            })
+            .collect();
+        ctx.device.update_descriptor_sets(&writes, &[]);
 
-    let cmd = ctx
-        .device
-        .allocate_command_buffers(
-            &vk::CommandBufferAllocateInfo::default()
-                .command_pool(ctx.cmd_pool)
-                .level(vk::CommandBufferLevel::PRIMARY)
-                .command_buffer_count(1),
-        )
-        .map_err(|e| format!("allocate_command_buffers: {e}"))?[0];
-    ctx.device
-        .begin_command_buffer(
+        let cmd = ctx
+            .device
+            .allocate_command_buffers(
+                &vk::CommandBufferAllocateInfo::default()
+                    .command_pool(ctx.cmd_pool)
+                    .level(vk::CommandBufferLevel::PRIMARY)
+                    .command_buffer_count(1),
+            )
+            .map_err(|e| format!("allocate_command_buffers: {e}"))?[0];
+        ctx.device
+            .begin_command_buffer(
+                cmd,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )
+            .map_err(|e| format!("begin_command_buffer: {e}"))?;
+        ctx.device
+            .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline);
+        ctx.device.cmd_bind_descriptor_sets(
             cmd,
-            &vk::CommandBufferBeginInfo::default()
-                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-        )
-        .map_err(|e| format!("begin_command_buffer: {e}"))?;
-    ctx.device
-        .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline);
-    ctx.device.cmd_bind_descriptor_sets(
-        cmd,
-        vk::PipelineBindPoint::COMPUTE,
-        pipeline_layout,
-        0,
-        &[ds],
-        &[],
-    );
-    ctx.device.cmd_dispatch(cmd, wg.0, wg.1, wg.2);
-    ctx.device
-        .end_command_buffer(cmd)
-        .map_err(|e| format!("end_command_buffer: {e}"))?;
+            vk::PipelineBindPoint::COMPUTE,
+            pipeline_layout,
+            0,
+            &[ds],
+            &[],
+        );
+        ctx.device.cmd_dispatch(cmd, wg.0, wg.1, wg.2);
+        ctx.device
+            .end_command_buffer(cmd)
+            .map_err(|e| format!("end_command_buffer: {e}"))?;
 
-    let fence = ctx
-        .device
-        .create_fence(&vk::FenceCreateInfo::default(), None)
-        .map_err(|e| format!("create_fence: {e}"))?;
-    let submit = vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&cmd));
-    let t0 = Instant::now();
-    if let Err(e) = ctx.device.queue_submit(ctx.queue, &[submit], fence) {
-        return Ok((Outcome::SubmitFailed(e), None));
-    }
-    // HARD SAFETY RAIL: bounded fence wait, never u64::MAX. 3s.
-    const TIMEOUT_NS: u64 = 3_000_000_000;
-    let wait_result = ctx.device.wait_for_fences(&[fence], true, TIMEOUT_NS);
-    let elapsed = t0.elapsed();
-    Ok(match wait_result {
-        Ok(()) => {
-            let mut out = vec![0u8; c_size];
-            std::ptr::copy_nonoverlapping(c_ptr, out.as_mut_ptr(), c_size);
-            (Outcome::Completed(elapsed), Some(out))
+        let fence = ctx
+            .device
+            .create_fence(&vk::FenceCreateInfo::default(), None)
+            .map_err(|e| format!("create_fence: {e}"))?;
+        let submit = vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&cmd));
+        let t0 = Instant::now();
+        if let Err(e) = ctx.device.queue_submit(ctx.queue, &[submit], fence) {
+            return Ok((Outcome::SubmitFailed(e), None));
         }
-        Err(vk::Result::TIMEOUT) => (Outcome::Timeout, None),
-        Err(e) => (Outcome::DeviceLost(e), None),
-    })
+        // HARD SAFETY RAIL: bounded fence wait, never u64::MAX. 3s.
+        const TIMEOUT_NS: u64 = 3_000_000_000;
+        let wait_result = ctx.device.wait_for_fences(&[fence], true, TIMEOUT_NS);
+        let elapsed = t0.elapsed();
+        Ok(match wait_result {
+            Ok(()) => {
+                let mut out = vec![0u8; c_size];
+                std::ptr::copy_nonoverlapping(c_ptr, out.as_mut_ptr(), c_size);
+                (Outcome::Completed(elapsed), Some(out))
+            }
+            Err(vk::Result::TIMEOUT) => (Outcome::Timeout, None),
+            Err(e) => (Outcome::DeviceLost(e), None),
+        })
+    }
 }
 
 // ── data packing / CPU reference ────────────────────────────────────────────────────────────

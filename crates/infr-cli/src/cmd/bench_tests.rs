@@ -1,0 +1,248 @@
+use super::*;
+
+#[test]
+fn metal_prefill_bench_materializes_depth_and_times_exact_rows() {
+    let shallow = metal_bench_shape(4, 0, 0, None);
+    assert_eq!(shallow.depth_warm_prompt, None);
+    assert_eq!(shallow.measured_prompt, 5);
+    assert_eq!(shallow.measured_gen, 0);
+    assert_eq!(shallow.tokens, 4);
+    assert_eq!(shallow.metric, MetalBenchMetric::Prompt);
+
+    let deep = metal_bench_shape(4, 0, 4096, None);
+    assert_eq!(deep.depth_warm_prompt, Some(4097));
+    assert_eq!(deep.measured_prompt, 4101);
+    assert_eq!(deep.measured_gen, 0);
+    assert_eq!(deep.tokens, 4);
+    assert_eq!(deep.metric, MetalBenchMetric::Prompt);
+}
+
+#[test]
+fn metal_decode_and_turn_benches_preserve_depth_prefix() {
+    let decode = metal_bench_shape(0, 128, 4096, None);
+    assert_eq!(decode.depth_warm_prompt, Some(4097));
+    assert_eq!(decode.measured_prompt, 4097);
+    assert_eq!(decode.measured_gen, 128);
+    assert_eq!(decode.tokens, 128);
+    assert_eq!(decode.metric, MetalBenchMetric::Decode);
+
+    let turn = metal_bench_shape(0, 0, 4096, Some((32, 16)));
+    assert_eq!(turn.depth_warm_prompt, Some(4097));
+    assert_eq!(turn.measured_prompt, 4128);
+    assert_eq!(turn.measured_gen, 16);
+    assert_eq!(turn.tokens, 48);
+    assert_eq!(turn.metric, MetalBenchMetric::Turn);
+}
+
+/// `infr bench --json` must emit PARSEABLE JSON whose first key is `avg_ts`, in every
+/// combination of the optional MTP and placement blocks.
+///
+/// This guards the exact failure that made `infr compare --sweep` print `ERR` for all 35 rows
+/// at 68a74b2: `ModelBench::infr_json` runs `serde_json::from_slice` over the
+/// child's WHOLE stdout and reads `[0]["avg_ts"]`, so anything that malforms this line — or
+/// any diagnostic printed beside it — takes down every cell of a sweep at once, silently, as
+/// a measurement failure rather than a crash. The stdout-purity half is enforced in `main`
+/// (the subscriber is pinned to stderr); this is the shape half.
+#[test]
+fn bench_json_line_parses_and_leads_with_avg_ts() {
+    let samples = [100.0_f64, 110.0, 120.0];
+    let mtp = MtpBenchStats {
+        n_gen: 128,
+        ts: 150.0,
+        alpha: 0.51,
+        draft_pct: 30.0,
+        verify_pct: 60.0,
+        catchup_pct: 10.0,
+    };
+    let place = infr_llama::BenchPlacement {
+        ubatch: 256,
+        ubatch_pinned: true,
+        kv_k: infr_core::DType::Q8_0,
+        kv_v: infr_core::DType::F16,
+        submit_cap: 112,
+        experts_paged: 48,
+        expert_layers: 48,
+    };
+    for (name, line) in [
+        ("bare", bench_json_line(&samples, "llama-bench", None, None)),
+        (
+            "placement",
+            bench_json_line(&samples, "llama-bench", None, Some(&place)),
+        ),
+        (
+            "mtp",
+            bench_json_line(&samples, "llama-bench", Some(&mtp), None),
+        ),
+        (
+            "both",
+            bench_json_line(&samples, "llama-bench", Some(&mtp), Some(&place)),
+        ),
+    ] {
+        assert!(
+            line.starts_with("[{\"avg_ts\": "),
+            "{name}: avg_ts must lead the object: {line}"
+        );
+        let v: serde_json::Value =
+            serde_json::from_str(&line).unwrap_or_else(|e| panic!("{name}: {e}: {line}"));
+        // Exactly what `ModelBench::infr_json` and `llama-bench -o json` readers do.
+        assert_eq!(v[0]["avg_ts"].as_f64(), Some(110.0), "{name}");
+        // The per-rep samples are carried, not just their mean (see docs/perf/benchmarking.md:
+        // a single value hides the one leg in thirteen that was 8.9% low).
+        assert_eq!(
+            v[0]["reps_ts"].as_array().map(|a| a.len()),
+            Some(3),
+            "{name}: every rep is reported"
+        );
+        assert_eq!(
+            v[0]["workload"].as_str(),
+            Some("llama-bench"),
+            "{name}: the workload is named"
+        );
+    }
+    // A file workload's label is a path, quoted as JSON.
+    let label = r#"text:C:\a "b".txt"#;
+    let v: serde_json::Value =
+        serde_json::from_str(&bench_json_line(&samples, label, None, None)).unwrap();
+    assert_eq!(v[0]["workload"].as_str(), Some(label));
+    // The placement block is what makes an archived number attributable after the fact.
+    let v: serde_json::Value =
+        serde_json::from_str(&bench_json_line(&samples, "text", Some(&mtp), Some(&place))).unwrap();
+    assert_eq!(v[0]["ubatch"].as_u64(), Some(256));
+    assert_eq!(v[0]["ubatch_pinned"].as_bool(), Some(true));
+    assert_eq!(v[0]["kv_k"].as_str(), Some("q8_0"));
+    assert_eq!(v[0]["kv_v"].as_str(), Some("f16"));
+    assert!(v[0]["kv_q8"].is_null());
+    assert_eq!(v[0]["submit_cap"].as_u64(), Some(112));
+    // The expert placement rides the same block: a paged run must not read as a resident one.
+    assert_eq!(v[0]["experts_paged"].as_u64(), Some(48));
+    assert_eq!(v[0]["expert_layers"].as_u64(), Some(48));
+    assert_eq!(v[0]["mtp_ts"].as_f64(), Some(150.0));
+    // The MTP segment decodes its own sentence, whatever the baseline's workload.
+    assert_eq!(v[0]["mtp_workload"].as_str(), Some(SENTENCE_WORKLOAD));
+    // The CPU/Metal arms have no Vulkan placement: those keys must be ABSENT, not zeroed —
+    // a `submit_cap: 0` there would read as "measured, unlimited" instead of "not applicable".
+    let bare: serde_json::Value =
+        serde_json::from_str(&bench_json_line(&samples, "text", None, None)).unwrap();
+    assert!(bare[0]["ubatch"].is_null());
+    assert!(bare[0]["submit_cap"].is_null());
+    // A Vulkan run of a DENSE model has a placement but no expert placement: those two keys
+    // must be absent as well, so a reader cannot take a zeroed count for a measured one.
+    let dense = infr_llama::BenchPlacement {
+        experts_paged: 0,
+        expert_layers: 0,
+        ..place
+    };
+    let v: serde_json::Value =
+        serde_json::from_str(&bench_json_line(&samples, "text", None, Some(&dense))).unwrap();
+    assert_eq!(v[0]["ubatch"].as_u64(), Some(256));
+    assert!(v[0]["experts_paged"].is_null());
+    assert!(v[0]["expert_layers"].is_null());
+}
+
+/// `--workload` names one of three workloads and nothing else, and a file is read when the
+/// flag is parsed, so a bad one fails before a model loads.
+#[test]
+fn bench_workload_flag_parses_its_three_forms() {
+    assert!(matches!(
+        WorkloadArg::parse("llama-bench").unwrap(),
+        WorkloadArg::LlamaBench
+    ));
+    let WorkloadArg::Text { label, text } = WorkloadArg::parse("text").unwrap() else {
+        panic!("`text` is the built-in text");
+    };
+    assert_eq!(label, "text");
+    assert_eq!(text, infr_llama::BENCH_TEXT_BUILTIN);
+    let dir = std::env::temp_dir().join(format!("infr-bench-text-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("sample.txt");
+    std::fs::write(&file, "fn main() {}\n").unwrap();
+    let arg = format!("text:{}", file.display());
+    let WorkloadArg::Text { label, text } = WorkloadArg::parse(&arg).unwrap() else {
+        panic!("`text:FILE` is a text workload");
+    };
+    assert_eq!(label, arg);
+    assert_eq!(text, "fn main() {}\n");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    for bad in ["", "text:", "random", "llama_bench"] {
+        let err = WorkloadArg::parse(bad).err().expect(bad).to_string();
+        assert!(err.contains("--workload takes"), "{bad}: {err}");
+    }
+    let missing = format!("text:{}", dir.join("missing.txt").display());
+    assert!(WorkloadArg::parse(&missing).is_err());
+}
+
+/// The spread note is the anti-average: it must show the peak-to-peak range, and say nothing
+/// at all when there is only one sample to report (`-r 1`).
+#[test]
+fn spread_note_reports_peak_to_peak_and_is_silent_on_one_sample() {
+    // 90..110 around a mean of 100 is a 20% peak-to-peak spread.
+    let s = spread_note(&[90.0, 100.0, 110.0], 100.0);
+    assert!(s.contains("90.0-110.0"), "{s}");
+    assert!(s.contains("spread 20.0%"), "{s}");
+    assert_eq!(spread_note(&[100.0], 100.0), "");
+    assert_eq!(spread_note(&[], 0.0), "");
+}
+
+/// The placement note must distinguish "the splitter never armed" from "it armed at N" —
+/// they are different runs and an A/B across them is not a comparison — and must name an MoE
+/// run's expert placement, which is what tells a paged run (several times slower) from a
+/// resident one. A dense model has no expert count and gets no fragment.
+#[test]
+fn placement_note_distinguishes_unlimited_from_split() {
+    let base = infr_llama::BenchPlacement {
+        ubatch: 1024,
+        ubatch_pinned: false,
+        kv_k: infr_core::DType::F16,
+        kv_v: infr_core::DType::F16,
+        submit_cap: 0,
+        experts_paged: 0,
+        expert_layers: 0,
+    };
+    let s = placement_note(Some(&base));
+    assert_eq!(s, " [ubatch 1024, kv f16, submit unlimited]");
+    let split = infr_llama::BenchPlacement {
+        ubatch: 256,
+        ubatch_pinned: true,
+        kv_k: infr_core::DType::Q8_0,
+        kv_v: infr_core::DType::Q8_0,
+        submit_cap: 112,
+        experts_paged: 48,
+        expert_layers: 48,
+    };
+    assert_eq!(
+        placement_note(Some(&split)),
+        " [ubatch 256 pinned, kv q8_0, submit split/112, experts paged 48/48]"
+    );
+    // Mixed K/V prints `k/v` so an asymmetric cache (e.g. explicit `--set kv.type_k=q8_0
+    // --set kv.type_v=f16`) stays distinguishable from a symmetric one.
+    let mixed = infr_llama::BenchPlacement {
+        kv_k: infr_core::DType::Q8_0,
+        kv_v: infr_core::DType::F16,
+        ..base
+    };
+    assert_eq!(
+        placement_note(Some(&mixed)),
+        " [ubatch 1024, kv q8_0/f16, submit unlimited]"
+    );
+    // Non-f16/q8_0 formats use their canonical lowercase names too.
+    let turbo = infr_llama::BenchPlacement {
+        kv_k: infr_core::DType::Turbo3,
+        kv_v: infr_core::DType::F32,
+        ..base
+    };
+    assert_eq!(
+        placement_note(Some(&turbo)),
+        " [ubatch 1024, kv turbo3/f32, submit unlimited]"
+    );
+    // The fast path still labels itself, so an all-resident MoE run is distinguishable too.
+    let resident = infr_llama::BenchPlacement {
+        experts_paged: 0,
+        ..split
+    };
+    assert_eq!(
+        placement_note(Some(&resident)),
+        " [ubatch 256 pinned, kv q8_0, submit split/112, experts paged 0/48]"
+    );
+    assert_eq!(placement_note(None), "");
+}

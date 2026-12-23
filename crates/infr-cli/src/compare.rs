@@ -440,7 +440,7 @@ impl ModelBench {
     }
 
     /// The fixed prompt both tools' MTP arm decodes from — the SAME raw sentence
-    /// [`bench_mtp_tg`] feeds infr's side, passed to llama-cli with `-no-cnv` so neither side
+    /// `bench_mtp_tg` feeds infr's side, passed to llama-cli with `-no-cnv` so neither side
     /// chat-templates it. MTP throughput is dominated by the accept rate α, and α is strongly
     /// content-sensitive (greedy drafting collapses on some regimes) — the two engines are only
     /// comparable decoding the SAME un-templated content. The previous asymmetry (infr: raw fox

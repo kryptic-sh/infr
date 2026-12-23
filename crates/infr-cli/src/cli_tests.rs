@@ -1,0 +1,225 @@
+use super::*;
+use crate::tests::{device_opts, resolve_cfg};
+
+/// `infr multi` reads its per-slot context from `device.ctx`, as `serve` does: its own `--ctx`
+/// lands there (and wins over the environment), and without it `INFR_CTX` comes through.
+/// It used to parse `--ctx` privately, so `INFR_CTX` and `[device] ctx` never reached it.
+#[test]
+fn multi_ctx_reaches_the_config_like_serve() {
+    let multi = |ctx: Option<&str>| Cmd::Multi {
+        models: vec!["org/repo".into()],
+        addr: "127.0.0.1:8080".into(),
+        parallel: 1,
+        ctx: ctx.map(str::to_string),
+    };
+    let flags = cli_flag_layer(&multi(Some("32k"))).unwrap();
+    let cfg = resolve_cfg(&[("INFR_CTX", "16k")], flags, &[]);
+    assert_eq!(cfg.device.ctx, Some(infr_core::SizeSpec::Bytes(32 * 1024)));
+
+    let flags = cli_flag_layer(&multi(None)).unwrap();
+    let cfg = resolve_cfg(&[("INFR_CTX", "16k")], flags, &[]);
+    assert_eq!(cfg.device.ctx, Some(infr_core::SizeSpec::Bytes(16 * 1024)));
+
+    assert!(
+        cli_flag_layer(&multi(Some("lots"))).is_err(),
+        "a bad --ctx fails fast"
+    );
+}
+
+#[test]
+fn device_flags_land_on_the_config_layer() {
+    let opts = DeviceOpts {
+        dev: None,
+        ctx: Some("32k".to_string()),
+        ubatch: Some(512),
+        threads: Some(6),
+    };
+    let mut flags = PartialConfig::default();
+    opts.overrides(&mut flags).unwrap();
+    let cfg = resolve_cfg(&[], flags, &[]);
+    assert_eq!(cfg.device.ctx, Some(infr_core::SizeSpec::Bytes(32 * 1024)));
+    assert_eq!(cfg.device.ubatch, Some(512));
+    assert!(cfg.device.ubatch_specified, "-u pins the chunk height");
+    assert_eq!(cfg.device.threads, Some(6));
+
+    // `-u 0` keeps its "adaptive" meaning: carried verbatim, filtered by the seam (`v > 0`) —
+    // but it is still SPECIFIED, which is what keeps the dense placement sweeps off.
+    let mut flags = PartialConfig::default();
+    DeviceOpts {
+        dev: None,
+        ctx: None,
+        ubatch: Some(0),
+        threads: None,
+    }
+    .overrides(&mut flags)
+    .unwrap();
+    let zero = resolve_cfg(&[], flags, &[]);
+    assert_eq!(zero.device.ubatch, Some(0));
+    assert!(
+        zero.device.ubatch_specified,
+        "`-u 0` must still count as a pin — the value is unusable, the intent is not"
+    );
+
+    // …and NO `-u` at all specifies neither half.
+    let none = resolve_cfg(&[], PartialConfig::default(), &[]);
+    assert_eq!(none.device.ubatch, None);
+    assert!(!none.device.ubatch_specified);
+
+    // A garbage `--ctx` still fails fast, with the same message.
+    let e = DeviceOpts {
+        dev: None,
+        ctx: Some("banana".to_string()),
+        ubatch: None,
+        threads: None,
+    }
+    .overrides(&mut PartialConfig::default())
+    .unwrap_err();
+    assert!(format!("{e:#}").contains("invalid --ctx"), "{e:#}");
+}
+
+#[test]
+fn sampling_flags_land_on_the_config_layer_and_beat_the_env() {
+    let opts = SamplingOpts {
+        temp: Some(0.0),
+        top_k: Some(40),
+        top_p: Some(0.8),
+        seed: Some(7),
+        max_new: Some(64),
+        no_think: false,
+        think: false,
+    };
+    let mut flags = PartialConfig::default();
+    opts.overrides(&mut flags);
+    // An explicit `--temp 0` is NOT the same as an unspecified temp, even though 0.0 is also
+    // the default: the layer records that it was ASKED for, which is what stops the
+    // model-recommended default from filling it in.
+    assert!(flags.is_path_set("sampling.temp"));
+    let cfg = resolve_cfg(&[("INFR_TEMP", "0.6"), ("INFR_TOP_K", "20")], flags, &[]);
+    assert_eq!(cfg.sampling.temp, 0.0);
+    assert_eq!(cfg.sampling.top_k, 40);
+    assert!((cfg.sampling.top_p - 0.8).abs() < 1e-6);
+    assert_eq!(cfg.sampling.seed, Some(7));
+    assert_eq!(cfg.sampling.max_new, 64);
+
+    // `--no-think` / `--think` are the two INFR_NO_THINK polarities.
+    let mut flags = PartialConfig::default();
+    SamplingOpts {
+        no_think: true,
+        ..no_sampling_opts()
+    }
+    .overrides(&mut flags);
+    assert!(resolve_cfg(&[], flags, &[]).sampling.no_think);
+    let mut flags = PartialConfig::default();
+    SamplingOpts {
+        think: true,
+        ..no_sampling_opts()
+    }
+    .overrides(&mut flags);
+    assert!(
+        !resolve_cfg(&[("INFR_NO_THINK", "1")], flags, &[])
+            .sampling
+            .no_think
+    );
+}
+
+#[test]
+fn bench_pins_ignore_eos_through_the_cli_layer() {
+    // What `cmd_bench`'s `set_var("INFR_IGNORE_EOS", "1")` used to do: a flag-level override,
+    // so it wins over the environment exactly as that overwrite did.
+    let layer = cli_flag_layer(&bench_cmd()).unwrap();
+    assert!(layer.is_path_set("sampling.ignore_eos"));
+    assert!(resolve_cfg(&[], layer, &[]).sampling.ignore_eos);
+    // …and `run` does NOT pin it.
+    let layer = cli_flag_layer(&Cmd::Run {
+        model: "m".to_string(),
+        message: None,
+        diffusion_visual: String::new(),
+        device: device_opts(None),
+        sampling: no_sampling_opts(),
+    })
+    .unwrap();
+    assert!(!layer.is_path_set("sampling.ignore_eos"));
+}
+
+#[test]
+fn set_reaches_a_knob_with_no_flag_and_loses_to_the_flag_that_has_one() {
+    // `--set` is the escape hatch for the knobs with no dedicated flag…
+    let cfg = resolve_cfg(
+        &[],
+        PartialConfig::default(),
+        &["kernels.vulkan.tune.attn_flash.splits=2"],
+    );
+    let tune: Vec<(&str, &str)> = cfg
+        .kernels
+        .vulkan
+        .tune
+        .entries
+        .iter()
+        .map(|e| (e.key.as_str(), e.value.as_str()))
+        .collect();
+    assert_eq!(tune, [("attn_flash.splits", "2")]);
+    // …it beats the environment…
+    let cfg = resolve_cfg(
+        &[("INFR_TEMP", "0.6")],
+        PartialConfig::default(),
+        &["sampling.temp=0.2"],
+    );
+    assert!((cfg.sampling.temp - 0.2).abs() < 1e-6);
+    // …and it LOSES to the dedicated flag for the same field.
+    let mut flags = PartialConfig::default();
+    SamplingOpts {
+        temp: Some(0.9),
+        ..no_sampling_opts()
+    }
+    .overrides(&mut flags);
+    let cfg = resolve_cfg(&[], flags, &["sampling.temp=0.2"]);
+    assert!((cfg.sampling.temp - 0.9).abs() < 1e-6);
+}
+
+#[test]
+fn unknown_set_path_is_a_hard_error_with_a_suggestion() {
+    let err = infr_core::config::ConfigLayer::cli(&ConfigOverrides {
+        sets: vec!["nonsense.path=1".to_string()],
+        ..Default::default()
+    })
+    .unwrap_err();
+    let msg = format!("{err}");
+    assert!(msg.contains("unknown config path"), "{msg}");
+    assert!(msg.contains("nonsense.path"), "{msg}");
+
+    // A near miss suggests the real path.
+    let err = infr_core::config::ConfigLayer::cli(&ConfigOverrides {
+        sets: vec!["kv.slot=2".to_string()],
+        ..Default::default()
+    })
+    .unwrap_err();
+    assert!(format!("{err}").contains("kv.slots"), "{err}");
+}
+
+/// A `bench` invocation with everything at its clap default — the shape `cli_flag_layer` sees.
+fn bench_cmd() -> Cmd {
+    Cmd::Bench {
+        model: "m".to_string(),
+        n_prompt: 512,
+        n_gen: 0,
+        depth: 0,
+        pg: None,
+        reps: 3,
+        ngl: 999,
+        json: false,
+        workload: None,
+        device: device_opts(None),
+    }
+}
+
+fn no_sampling_opts() -> SamplingOpts {
+    SamplingOpts {
+        temp: None,
+        top_k: None,
+        top_p: None,
+        seed: None,
+        max_new: None,
+        no_think: false,
+        think: false,
+    }
+}

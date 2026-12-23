@@ -613,7 +613,7 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
         "INFR_DIFFUSION_VISUAL",
         "CLI presentation only, NOT a Config field: it is `infr run --diffusion-visual`, \
          a plain clap flag whose `env =` fallback keeps the old spelling working. The literal that \
-         remains in `cli/main.rs` is that clap attribute, not a `std::env::var` read.",
+         remains in `cli/cli.rs` is that clap attribute, not a `std::env::var` read.",
     ),
 ];
 
@@ -625,7 +625,8 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
 /// - `INFR_TP` / `INFR_EP` — `label` strings passed to `parse_device_spec` for error messages, not
 ///   variables. The real keys are `INFR_TENSOR_PARALLEL` / `INFR_EXPERT_PARALLEL`.
 /// - `INFR_CPU` / `INFR_METAL` — DEAD. Removed as backend selectors; the only references left are
-///   `cli/main.rs`'s `legacy_metal_cpu_flags_are_no_longer_read` regression test and doc comments.
+///   `cli/backend_tests.rs`'s `legacy_metal_cpu_flags_are_no_longer_read` regression test and doc
+///   comments.
 ///   Do not add them to `Config`; do not remove that test.
 /// - `INFR_CPU_MATH_TIER` — DEAD, never released: `kernels.cpu.max_tier` (`INFR_CPU_MAX_TIER`)
 ///   replaced it. The only reference left is `config::tests::removed_math_tier_env_is_not_read`,

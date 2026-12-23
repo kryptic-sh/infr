@@ -1,12 +1,15 @@
-//! The executor's pure selection logic (`src/policy.rs`, `src/exec/moe_grouped.rs`), built
-//! here on every target: the crate itself compiles only on macOS, and this is how a run off
-//! macOS tests what it decides.
+//! The executor's pure selection logic (`src/policy.rs`, `src/exec/float_shapes.rs`,
+//! `src/exec/moe_grouped.rs`), built here on every target: the crate itself compiles only on
+//! macOS, and this is how a run off macOS tests what it decides.
 
+#[path = "../src/exec/float_shapes.rs"]
+mod float_shapes;
 #[path = "../src/exec/moe_grouped.rs"]
 mod moe_grouped;
 #[path = "../src/policy.rs"]
 mod policy;
 
+use infr_core::config::MetalCfg;
 use infr_core::tensor::DType;
 
 /// Three different kernels, so that each of the route's dispatches has its own to fail on.
@@ -76,4 +79,123 @@ fn the_grouped_moe_route_builds_no_pipeline_for_shapes_it_does_not_take() {
             });
         assert!(!takes, "{rows} {ne} {nffx} {n_expert}");
     }
+}
+
+/// Which of `(cmm, rt)` a float weight of this shape may take, with the default switches.
+fn float_tiles(wdt: DType, m: usize, in_f: usize, out_f: usize) -> (bool, bool) {
+    let s = float_shapes::float_shapes(wdt, m, in_f, out_f, &MetalCfg::default());
+    (s.f16_cmm || s.bf16_cmm || s.f32_cmm, s.rt.is_some())
+}
+
+#[test]
+fn a_float_linear_takes_only_the_tiled_kernels_its_width_allows() {
+    for wdt in [DType::F16, DType::Bf16, DType::F32] {
+        assert_eq!(float_tiles(wdt, 8, 64, 64), (true, true), "{wdt:?}");
+        // Whole 16-blocks but not 32: the row tile takes it, the cooperative tile does not.
+        assert_eq!(float_tiles(wdt, 8, 80, 64), (false, true), "{wdt:?}");
+        for in_f in [8, 72, 100] {
+            assert_eq!(
+                float_tiles(wdt, 8, in_f, 64),
+                (false, false),
+                "{wdt:?} {in_f}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_float_linear_row_tile_is_its_dtypes_own() {
+    for (wdt, kernel) in [
+        (DType::F16, "linear_f16_rt"),
+        (DType::Bf16, "linear_bf16_rt"),
+        (DType::F32, "linear_f32_rt"),
+    ] {
+        let s = float_shapes::float_shapes(wdt, 4, 64, 64, &MetalCfg::default());
+        assert_eq!(s.rt, Some(kernel));
+    }
+}
+
+#[test]
+fn a_float_linear_keeps_its_row_count_and_output_width_rules() {
+    for (wdt, cmm_rows) in [(DType::F16, 8), (DType::Bf16, 6), (DType::F32, 8)] {
+        assert!(float_tiles(wdt, cmm_rows, 64, 64).0, "{wdt:?}");
+        assert!(!float_tiles(wdt, cmm_rows - 1, 64, 64).0, "{wdt:?}");
+        assert!(!float_tiles(wdt, cmm_rows, 64, 32).0, "{wdt:?}");
+        assert_eq!(float_tiles(wdt, 1, 64, 64), (false, false), "{wdt:?}");
+        assert_eq!(
+            float_tiles(wdt, 16, 64, 64).1,
+            wdt == DType::Bf16,
+            "{wdt:?}"
+        );
+    }
+}
+
+#[test]
+fn a_float_linear_takes_no_tiled_kernel_its_switch_or_dtype_rules_out() {
+    let on = MetalCfg::default;
+    // Per dtype: its native read switched off, then its cooperative and row tile alone.
+    for (wdt, no_native, no_cmm, no_rt) in [
+        (
+            DType::F16,
+            MetalCfg {
+                f16_native: false,
+                ..on()
+            },
+            MetalCfg {
+                f16_cmm: false,
+                ..on()
+            },
+            MetalCfg {
+                f16_rt: false,
+                ..on()
+            },
+        ),
+        (
+            DType::Bf16,
+            MetalCfg {
+                bf16_native: false,
+                ..on()
+            },
+            MetalCfg {
+                bf16_cmm: false,
+                ..on()
+            },
+            MetalCfg {
+                bf16_rt: false,
+                ..on()
+            },
+        ),
+        (
+            DType::F32,
+            MetalCfg {
+                f32_native: false,
+                ..on()
+            },
+            MetalCfg {
+                f32_cmm: false,
+                ..on()
+            },
+            MetalCfg {
+                f32_rt: false,
+                ..on()
+            },
+        ),
+    ] {
+        let shapes = |cfg: &MetalCfg| float_shapes::float_shapes(wdt, 8, 64, 64, cfg);
+        assert_eq!(
+            shapes(&no_native),
+            float_shapes::FloatShapes::default(),
+            "{wdt:?}"
+        );
+        let s = shapes(&no_cmm);
+        assert!(!(s.f16_cmm || s.bf16_cmm || s.f32_cmm), "{wdt:?}");
+        assert!(s.rt.is_some(), "{wdt:?}");
+        let s = shapes(&no_rt);
+        assert!(s.f16_cmm || s.bf16_cmm || s.f32_cmm, "{wdt:?}");
+        assert_eq!(s.rt, None, "{wdt:?}");
+    }
+    assert_eq!(
+        float_shapes::float_shapes(DType::Q4K, 8, 64, 64, &on()),
+        float_shapes::FloatShapes::default()
+    );
 }

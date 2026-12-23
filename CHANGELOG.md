@@ -274,6 +274,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **The Metal backend produced wrong results for runs of several rows, such as
+  prefill, through an F16, BF16 or F32 weight of some row widths.** The
+  cooperative `linear_*_cmm` kernels need a width that is a multiple of 32 and
+  the row-tiled `linear_*_rt` kernels a multiple of 16, and both were picked
+  without looking at it. Other widths now take a kernel that accepts them.
+  Single-row decode was not affected.
 - **The Metal backend's expert-grouped MoE prefill checks the thread limit of
   every kernel it dispatches, not only the gate's.** A device allowing fewer for
   the up or down experts' kernel would have run it in a narrowed threadgroup and

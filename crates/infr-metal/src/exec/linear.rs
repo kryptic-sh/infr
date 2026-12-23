@@ -1,5 +1,6 @@
 //! `run_op`'s arms for `Linear`.
 
+use super::float_shapes::{float_shapes, FloatShapes};
 use super::*;
 
 pub(super) fn prefer_iq4nl_rt(kern: &str, m: usize) -> bool {
@@ -804,33 +805,39 @@ impl MetalBackend {
             ref bx,
             ref p,
             m,
+            in_f,
             out_f,
             w_off,
             weight,
             dst,
-            ..
         } = *args;
         // dev_dst deferred here (see `linear`): every native-float sub-path
         // below writes it, none returns before it.
         let bd = self.dev_dst(r, dst, m * out_f)?;
         let mcfg = self.metal();
-        let f16_native = wdt == DType::F16 && mcfg.f16_native;
-        let f32_native = wdt == DType::F32 && mcfg.f32_native;
-        let bf16_native = wdt == DType::Bf16 && mcfg.bf16_native;
+        let FloatShapes {
+            f16_native,
+            f32_native,
+            bf16_native,
+            f16_cmm,
+            bf16_cmm,
+            f32_cmm,
+            rt: native_rt,
+        } = float_shapes(wdt, m, in_f, out_f, mcfg);
         // Fetch each candidate cmm PSO ONCE; the cap read and the dispatch share it
         // (the three are mutually exclusive by `wdt`). `?` still only fires when the
         // shape pre-conditions hold, exactly as the old `&& get(..)?` chain did.
-        let f16_cmm_pso = if f16_native && m >= 8 && out_f % 64 == 0 && mcfg.f16_cmm {
+        let f16_cmm_pso = if f16_cmm {
             Some(self.pipelines.get("linear_f16_cmm")?)
         } else {
             None
         };
-        let bf16_cmm_pso = if bf16_native && m >= 6 && out_f % 64 == 0 && mcfg.bf16_cmm {
+        let bf16_cmm_pso = if bf16_cmm {
             Some(self.pipelines.get("linear_bf16_cmm")?)
         } else {
             None
         };
-        let f32_cmm_pso = if f32_native && m >= 8 && out_f % 64 == 0 && mcfg.f32_cmm {
+        let f32_cmm_pso = if f32_cmm {
             Some(self.pipelines.get("linear_f32_cmm")?)
         } else {
             None
@@ -845,18 +852,6 @@ impl MetalBackend {
             Some(("linear_bf16_cmm", pl))
         } else if let Some(pl) = cap_ok(&f32_cmm_pso) {
             Some(("linear_f32_cmm", pl))
-        } else {
-            None
-        };
-        let f16_rt = f16_native && (2..16).contains(&m) && mcfg.f16_rt;
-        let bf16_rt = bf16_native && m >= 2 && mcfg.bf16_rt;
-        let f32_rt = f32_native && (2..16).contains(&m) && mcfg.f32_rt;
-        let native_rt = if f16_rt {
-            Some("linear_f16_rt")
-        } else if bf16_rt {
-            Some("linear_bf16_rt")
-        } else if f32_rt {
-            Some("linear_f32_rt")
         } else {
             None
         };

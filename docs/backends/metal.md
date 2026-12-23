@@ -86,7 +86,11 @@ single-generation lifetime:
   `weight = (d·sc)·code + (dmin·m)` reproduces the reference dequant bit-for-bit
   (same f32 products; the sign/power-of-two factors folded into `m` are exact
   scalings — Q6_K's `m = −32·sc` is why i16).
-- Float weights (f16/bf16/f32) dequant to a cached f32 device buffer.
+- Float weights (f16/bf16/f32) are read natively by default; one whose native
+  read is switched off (`kernels.metal.{f16,bf16,f32}_native`) is dequantized to
+  a cached f32 device buffer. The row-tiled float kernels take only a row width
+  that is a multiple of 16 and the cooperative ones a multiple of 32; other
+  widths go to a kernel that accepts them.
 
 ## Quantized Linear kernels: one decoder, three shapes
 
@@ -457,9 +461,9 @@ structural assertions would go with it. It holds exactly ONE test because it
 repoints `XDG_CACHE_HOME`; a second test in that binary would race it. The
 device-free halves are unit tests: `src/pcache_blob.rs` (payload framing, key
 composition, device token — run on any OS by `tests/pcache_blob.rs`, which
-includes the module by path, as `tests/policy.rs` does for `src/policy.rs` and
-`src/exec/moe_grouped.rs`) and `src/pcache.rs` (save debounce, temp-path
-shapes).
+includes the module by path, as `tests/policy.rs` does for `src/policy.rs`,
+`src/exec/float_shapes.rs` and `src/exec/moe_grouped.rs`) and `src/pcache.rs`
+(save debounce, temp-path shapes).
 
 ### CI runner device facts
 

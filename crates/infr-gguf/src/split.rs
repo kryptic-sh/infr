@@ -21,7 +21,7 @@ impl Gguf {
     ///
     /// `opened` is the shard the CALLER named, which need not be the first: a later shard carries
     /// no model metadata at all (no architecture, no hyperparameters — `gguf-split` copies the KV
-    /// store into shard 1 and writes only the three `split.*` keys into the rest), so loading one
+    /// store into shard 1 and writes only the `split.*` keys into the rest), so loading one
     /// on its own could never produce a runnable model. The set is therefore re-rooted at shard 1,
     /// which the filename convention names without needing anything else from the user, and
     /// `infr run <any shard>` loads the whole model. The shard already mapped is placed at its own

@@ -3542,1233 +3542,114 @@ pub(crate) fn generate_dense_backend_bound(
                 Some(h) if hfold(Site::MixerIn) => h.forward(&mut g, hn, batch, ne),
                 _ => hn,
             };
+            let cx = MixerCtx {
+                c,
+                batch,
+                start_pos,
+                ne,
+                nh,
+                eps,
+                hn,
+                sub,
+                q,
+                q16,
+                attn,
+                positions,
+                yarn_ff,
+                k_cache: &k_cache,
+                v_cache: &v_cache,
+                l,
+                mix_x,
+                theta,
+                mask,
+                hadamard: &hadamard,
+                hfold: &hfold,
+                lfm_scratch,
+            };
             if let MixerW::DeltaNet(dw) = &lw.mixer {
-                // gated-DeltaNet linear attention (see docs/models/qwen35.md) — no KV cache; the
-                // recurrent state lives in `k_cache[l]`/`v_cache[l]` (repurposed as
-                // conv_state/s_state, see the matching alloc in `generate_dense_backend`).
-                g.push(Op::Linear {
-                    x: mix_x,
-                    weight: dw.qkv,
-                    dst: dn_qkvbuf,
-                    m: batch as u32,
-                    in_f: ne as u32,
-                    out_f: q35_cc as u32,
-                    w_off: 0,
-                });
-                g.push(Op::Linear {
-                    x: mix_x,
-                    weight: dw.gate,
-                    dst: dn_zbuf,
-                    m: batch as u32,
-                    in_f: ne as u32,
-                    out_f: q35_di as u32,
-                    w_off: 0,
-                });
-                g.push(Op::Conv1dSilu {
-                    x: dn_qkvbuf,
-                    weight: dw.conv1d,
-                    state: k_cache[l],
-                    dst: dn_convout,
-                    rows: batch as u32,
-                    channels: q35_cc as u32,
-                    kernel: c.ssm_d_conv as u32,
-                });
-                // Strided DeltaNet: when INFR_DELTA_STRIDED=1 and batch==1 (decode only —
-                // the chunked prefill path doesn't support stride), q/k/v read from conv_out,
-                // skipping 3 CopyStrided dispatches per layer. Only on a backend that honours
-                // the stride (`Backend::deltanet_strided`).
-                let delta_strided = batch == 1 && delta_strided_ok;
-                if !delta_strided {
-                    g.push(Op::CopyStrided {
-                        src: dn_convout,
-                        src_off: 0,
-                        src_stride: q35_cc as u32,
-                        dst: dn_qbuf,
-                        dst_off: 0,
-                        dst_stride: q35_keydim as u32,
-                        rows: batch as u32,
-                        n: q35_keydim as u32,
-                    });
-                    g.push(Op::CopyStrided {
-                        src: dn_convout,
-                        src_off: q35_keydim as u32,
-                        src_stride: q35_cc as u32,
-                        dst: dn_kbuf,
-                        dst_off: 0,
-                        dst_stride: q35_keydim as u32,
-                        rows: batch as u32,
-                        n: q35_keydim as u32,
-                    });
-                    g.push(Op::CopyStrided {
-                        src: dn_convout,
-                        src_off: (2 * q35_keydim) as u32,
-                        src_stride: q35_cc as u32,
-                        dst: dn_vbuf,
-                        dst_off: 0,
-                        dst_stride: (q35_nv * q35_vd) as u32,
-                        rows: batch as u32,
-                        n: (q35_nv * q35_vd) as u32,
-                    });
-                }
-                g.push(Op::Linear {
-                    x: hn,
-                    weight: dw.beta,
-                    dst: dn_bbuf,
-                    m: batch as u32,
-                    in_f: ne as u32,
-                    out_f: q35_nv as u32,
-                    w_off: 0,
-                });
-                g.push(Op::Linear {
-                    x: hn,
-                    weight: dw.alpha,
-                    dst: dn_abuf,
-                    m: batch as u32,
-                    in_f: ne as u32,
-                    out_f: q35_nv as u32,
-                    w_off: 0,
-                });
-                let (q_src, k_src, v_src) = if delta_strided {
-                    (dn_convout, dn_convout, dn_convout)
-                } else {
-                    (dn_qbuf, dn_kbuf, dn_vbuf)
+                let scratch = DeltaScratch {
+                    dn_qkvbuf,
+                    dn_zbuf,
+                    dn_convout,
+                    dn_qbuf,
+                    dn_kbuf,
+                    dn_vbuf,
+                    dn_bbuf,
+                    dn_abuf,
+                    dn_out,
+                    q35_cc,
+                    q35_di,
+                    q35_nk,
+                    q35_kd,
+                    q35_nv,
+                    q35_vd,
+                    q35_keydim,
                 };
-                g.push(Op::DeltaNet {
-                    q: q_src,
-                    k: k_src,
-                    v: v_src,
-                    b: dn_bbuf,
-                    a: dn_abuf,
-                    a_coef: dw.ssm_a,
-                    dt_bias: dw.dt_bias,
-                    state: v_cache[l],
-                    dst: dn_out,
-                    rows: batch as u32,
-                    n_vhead: q35_nv as u32,
-                    n_khead: q35_nk as u32,
-                    head_k: q35_kd as u32,
-                    head_v: q35_vd as u32,
-                    eps: 1e-6,
-                    src_stride: if delta_strided { q35_cc as u32 } else { 0 },
-                });
-                // silu-gated RMSNorm per v-head: rmsnorm(out, ssm_norm) then * silu(z). Fused into
-                // ONE dispatch when the backend supports it (see `fuse_gated_rmsnorm`'s doc) — the
-                // split form's GatedAct reads QkNorm's freshly-written `dn_out`, a real
-                // read-after-write hazard the fusion removes.
-                if fuse_gated_rmsnorm {
-                    g.push(Op::GatedRmsNorm {
-                        x: dn_out,
-                        weight: dw.ssm_norm,
-                        gate: dn_zbuf,
-                        dst: dn_out,
-                        rows: batch as u32,
-                        n_head: q35_nv as u32,
-                        head_dim: q35_vd as u32,
-                        eps,
-                    });
-                } else {
-                    g.push(Op::QkNorm {
-                        x: dn_out,
-                        weight: Some(dw.ssm_norm),
-                        dst: dn_out,
-                        rows: batch as u32,
-                        n_head: q35_nv as u32,
-                        head_dim: q35_vd as u32,
-                        eps,
-                        x_stride: 0,
-                    });
-                    g.push(Op::GatedAct {
-                        gate: dn_zbuf,
-                        up: dn_out,
-                        dst: dn_out,
-                        rows: batch as u32,
-                        nff: (q35_nv * q35_vd) as u32,
-                        act: Activation::Silu,
-                        up_off: 0,
-                        up_stride: 0,
-                        gate_stride: 0,
-                        gate_block_width: 0,
-                        swiglu_clamp: None,
-                    });
-                }
-                let out_x = match (&hadamard, c.hadamard.as_ref().and_then(|h| h.gdn_perm)) {
-                    (Some(h), Some(perm)) if hfold(Site::MixerOut) => {
-                        h.forward_grouped(&mut g, dn_out, batch, q35_di, perm)
-                    }
-                    (Some(h), None) if hfold(Site::MixerOut) => {
-                        h.forward(&mut g, dn_out, batch, q35_di)
-                    }
-                    _ => dn_out,
-                };
-                g.push(Op::Linear {
-                    x: out_x,
-                    weight: dw.out,
-                    dst: sub,
-                    m: batch as u32,
-                    in_f: q35_di as u32,
-                    out_f: ne as u32,
-                    w_off: 0,
-                });
-                // DeltaNet's residual contribution is already in `sub` — skip the attention-only
-                // code below (query/key/value projections, RoPE, Attention, o-proj) entirely.
+                emit_deltanet(
+                    &mut g,
+                    &cx,
+                    &scratch,
+                    dw,
+                    delta_strided_ok,
+                    fuse_gated_rmsnorm,
+                );
             } else if let MixerW::ShortConv(sw) = &lw.mixer {
-                // LFM gated short convolution (`build_lfm_shortconv`): in_proj to B | C | X, then
-                // C ⊙ conv(B ⊙ X) with the history in `k_cache[l]`, then out_proj.
-                let (bcx, conv, _) =
-                    lfm_scratch.expect("an LFM short-convolution layer declares its scratch");
-                g.push(Op::Linear {
-                    x: hn,
-                    weight: sw.in_proj,
-                    dst: bcx,
-                    m: batch as u32,
-                    in_f: ne as u32,
-                    out_f: (3 * ne) as u32,
-                    w_off: 0,
-                });
-                g.push(Op::ShortConv {
-                    bcx,
-                    weight: sw.conv,
-                    state: k_cache[l],
-                    dst: conv,
-                    rows: batch as u32,
-                    channels: ne as u32,
-                    kernel: c.shortconv_l_cache as u32,
-                });
-                g.push(Op::Linear {
-                    x: conv,
-                    weight: sw.out_proj,
-                    dst: sub,
-                    m: batch as u32,
-                    in_f: ne as u32,
-                    out_f: ne as u32,
-                    w_off: 0,
-                });
+                emit_shortconv(&mut g, &cx, sw);
             } else if let MixerW::Dsv4(mw) = &lw.mixer {
-                // ── DeepSeek V4 attention ─────────────────────────────────────────────────────
-                // `docs/models/deepseek-v4.md` § "`compress_ratio` is the master per-layer switch".
-                // A ratio-0 layer is pure sliding window; a ratio-128 (HCA) layer adds its
-                // compressor between the raw cache write and the attention, and attends its
-                // compressed cache beside the raw window; a ratio-4 (CSA) layer adds two
-                // compressors and the lightning indexer, and attends the CSA rows the indexer
-                // keeps.
-                let hd4 = c.head_dim as u32; // MQA: one KV head of this width serves every q head
-                let rd = c.rope_dim as u32;
-                let qrow4 = (nh as u32) * hd4;
-                let qlr = c.q_lora_rank as u32;
-                let ogc = c.o_group_count as u32;
-                let olr = c.o_lora_rank as u32;
-                let hdg = qrow4 / ogc;
-                // Ratio-0 layers rope PLAIN: `deepseek4.cpp` passes `freq_scale = 1`,
-                // `ext_factor = 0` and both betas 0 there, so there is no YaRN ramp and no mscale
-                // — only the compressed tiers use `compress_rope_theta` with YaRN, on every rope
-                // of the layer (`Dsv4Rope::for_layer`). Either way the `backward` de-rope below is
-                // an exact inverse of the forward rope (`Op::Rope::backward`'s doc: ggml's
-                // forward-then-back scales by mscale², and V4 cancels mscale to 1 at every one of
-                // its rope call sites).
-                let rope4 = super::dsv4_emit::Dsv4Rope::for_layer(c, l, yarn_ff);
-
-                // Q: wq_a → q_a_norm → wq_b, then a WEIGHTLESS per-head RMS norm (bare
-                // `ggml_rms_norm` after the reshape to [head_dim, n_head, n_tokens] — there is no
-                // `attn_q_norm` tensor in a V4 file, which is why `Op::QkNorm` takes `None`).
-                g.push(Op::Linear {
-                    x: hn,
-                    weight: mw.wq_a,
-                    dst: d4_qa,
-                    m: batch as u32,
-                    in_f: ne as u32,
-                    out_f: qlr,
-                    w_off: 0,
-                });
-                g.push(Op::RmsNorm {
-                    x: d4_qa,
-                    weight: mw.q_a_norm,
-                    dst: d4_qa,
-                    rows: batch as u32,
-                    dim: qlr,
-                    eps,
-                });
-                g.push(Op::Linear {
-                    x: d4_qa,
-                    weight: mw.wq_b,
-                    dst: q,
-                    m: batch as u32,
-                    in_f: qlr,
-                    out_f: qrow4,
-                    w_off: 0,
-                });
-                g.push(Op::QkNorm {
-                    x: q,
-                    weight: None,
-                    dst: q,
-                    rows: batch as u32,
-                    n_head: nh as u32,
-                    head_dim: hd4,
-                    eps,
-                    x_stride: 0,
-                });
-                // Rope the head's TAIL: `Dsv4Rope::tail` extracts each head's rope slice, rotates
-                // it and writes it back, the same dance the MLA arm does for `k_pe`.
-                let rope_tail = |g: &mut Graph, x: TensorId, pack: TensorId, heads: u32, back| {
-                    rope4.tail(g, x, pack, batch as u32, heads, positions, back);
+                let scratch = Dsv4Scratch {
+                    d4_qa,
+                    d4_kv,
+                    d4_rq,
+                    d4_rkv,
+                    d4_xg,
+                    d4_og,
+                    d4_oa,
                 };
-                if rd > 0 {
-                    rope_tail(&mut g, q, d4_rq, nh as u32, false);
-                }
-
-                // KV: ONE head for the whole layer (`attn_kv` is `[n_embd, head_dim]`), RMS-normed
-                // over the full row, then roped on the same tail. Written ONCE, to the K cache:
-                // V4's attention is `build_attn_mha(q, k_all, k_all, …)`, so V IS K and the
-                // attention below reads that one cache as both sides (`crate::seam::kv_row_elems`
-                // gives the V side no rows).
-                g.push(Op::Linear {
-                    x: hn,
-                    weight: mw.wkv,
-                    dst: d4_kv,
-                    m: batch as u32,
-                    in_f: ne as u32,
-                    out_f: hd4,
-                    w_off: 0,
-                });
-                g.push(Op::RmsNorm {
-                    x: d4_kv,
-                    weight: mw.wkv_norm,
-                    dst: d4_kv,
-                    rows: batch as u32,
-                    dim: hd4,
-                    eps,
-                });
-                if rd > 0 {
-                    rope_tail(&mut g, d4_kv, d4_rkv, 1, false);
-                }
-                g.push(Op::WriteKv {
-                    src: d4_kv,
-                    cache: k_cache[l],
-                    rows: batch as u32,
-                    row_stride: hd4,
-                    pos: start_pos as u32,
-                });
-                // A compressed layer's compressors commit every block this graph completes BEFORE
-                // the attention below, so the token that completes a block attends it.
-                let comp_seg = mw.comp.as_ref().and_then(|cw| {
-                    dsv4_tiers
-                        .as_ref()
-                        .expect("a V4 graph declares its compressed tiers")
-                        .emit(
-                            &mut g,
-                            c,
-                            cw,
-                            super::dsv4_emit::Dsv4LayerIn {
-                                x: hn,
-                                qr: d4_qa,
-                                positions,
-                            },
-                            &comp[l],
-                            rope4,
-                            eps,
-                        )
-                });
-                // The attention kernels read an **f16** q (`q16`), so the normed+roped f32 query is
-                // cast into it exactly as a NoPE layer casts its unroped one — `Op::Copy`,
-                // whose lowering does the f32→f16 conversion. The rope itself has to stay on the
-                // f32 buffer: Vulkan's `backward` rope build is f32-out only, and the de-rope reads
-                // the ATTENTION OUTPUT, not this.
-                g.push(Op::Copy {
-                    src: q,
-                    src_off: 0,
-                    dst: q16,
-                    dst_off: 0,
-                    n: (batch as u32) * qrow4,
-                });
-                g.push(Op::Attention {
-                    q: q16,
-                    k_cache: k_cache[l],
-                    v_cache: k_cache[l],
-                    dst: attn,
-                    rows: batch as u32,
-                    kv_len: (start_pos + batch) as u32,
-                    n_head: nh as u32,
-                    n_kv: 1,
-                    head_dim: hd4,
-                    // Plain 1/√head_dim at all three of V4's attention call sites — none of
-                    // stage 2's mscale² games.
-                    scale: 1.0 / (c.head_dim as f32).sqrt(),
-                    mask,
-                    pos: start_pos as u32,
-                    sinks: Some(mw.sinks),
-                    // V4 has no raw-side score bias; CSA's top-k selection rides the compressed
-                    // segment's own `bias`.
-                    key_bias: None,
-                    comp: comp_seg,
-                });
-                // DE-ROPE the attention output's rope slice, per head, by the QUERY position —
-                // `ggml_rope_ext_back` at the same theta and layout as the forward q rope. Nothing
-                // else in the DeepSeek family rotates backwards.
-                if rd > 0 {
-                    rope_tail(&mut g, attn, d4_rq, nh as u32, true);
-                }
-                // Grouped low-rank output projection. `wo_a` read as `{hd_g, o_lora_rank,
-                // o_group_count}`: group `g` takes input columns `[g*hd_g, (g+1)*hd_g)` of the
-                // concatenated heads against weight rows `[g*o_lora_rank, (g+1)*o_lora_rank)`
-                // (`w_off`, which is row-aligned because it is a whole multiple of `hd_g == in_f`)
-                // and lands in output columns `[g*o_lora_rank, …)`. Then one `wo_b` back to n_embd.
-                for grp in 0..ogc {
-                    g.push(Op::CopyStrided {
-                        src: attn,
-                        src_off: grp * hdg,
-                        src_stride: qrow4,
-                        dst: d4_xg,
-                        dst_off: 0,
-                        dst_stride: hdg,
-                        rows: batch as u32,
-                        n: hdg,
-                    });
-                    g.push(Op::Linear {
-                        x: d4_xg,
-                        weight: mw.wo_a,
-                        dst: d4_og,
-                        m: batch as u32,
-                        in_f: hdg,
-                        out_f: olr,
-                        w_off: grp * olr * hdg,
-                    });
-                    g.push(Op::CopyStrided {
-                        src: d4_og,
-                        src_off: 0,
-                        src_stride: olr,
-                        dst: d4_oa,
-                        dst_off: grp * olr,
-                        dst_stride: ogc * olr,
-                        rows: batch as u32,
-                        n: olr,
-                    });
-                }
-                g.push(Op::Linear {
-                    x: d4_oa,
-                    weight: mw.wo_b,
-                    dst: sub,
-                    m: batch as u32,
-                    in_f: ogc * olr,
-                    out_f: ne as u32,
-                    w_off: 0,
-                });
-                // `sub` is the attention sublayer's output; the hyper-connection POST below closes
-                // the wrap in place of the usual residual add.
+                emit_dsv4(&mut g, &cx, &scratch, mw, &dsv4_tiers, &comp);
             } else if let MixerW::Mla(mw) = &lw.mixer {
-                // DeepSeek V2+ MLA — absorbed form. Scratch tensors declared above.
-                let mla_q = mla_q.expect("deepseek2 model without mla_q scratch");
-                let mla_k16 = mla_k16.expect("deepseek2 model without mla_k16 scratch");
-                let kv_cmpr = mla_kv_cmpr.expect("deepseek2 model without mla_kv_cmpr scratch");
-                let kv_rope = mla_rope.expect("deepseek2 model without mla_rope scratch");
-                let key_len = (c.kv_lora_rank + c.qk_rope_dim) as u32;
-                let qk_nope = c.head_k_mla as u32;
-                let qk_rope = c.qk_rope_dim as u32;
-                let q_head_dim = qk_nope + qk_rope;
-                let qrow = (c.n_head as u32) * q_head_dim;
-                let kv_lora = c.kv_lora_rank as u32;
-                let v_hd = c.v_head_dim as u32;
-
-                // Q: wq_a (opt) → RMSNorm → wq_b (or wq for lite).
-                if let (Some(wq_a), Some(qan)) = (mw.wq_a, mw.q_a_norm) {
-                    g.push(Op::Linear {
-                        x: hn,
-                        weight: wq_a,
-                        dst: attn,
-                        m: batch as u32,
-                        in_f: ne as u32,
-                        out_f: c.q_lora_rank as u32,
-                        w_off: 0,
-                    });
-                    g.push(Op::RmsNorm {
-                        x: attn,
-                        weight: qan,
-                        dst: attn,
-                        rows: batch as u32,
-                        dim: c.q_lora_rank as u32,
-                        eps,
-                    });
-                    g.push(Op::Linear {
-                        x: attn,
-                        weight: mw.wq_b,
-                        dst: mla_q,
-                        m: batch as u32,
-                        in_f: c.q_lora_rank as u32,
-                        out_f: qrow,
-                        w_off: 0,
-                    });
-                } else {
-                    g.push(Op::Linear {
-                        x: hn,
-                        weight: mw.wq_b,
-                        dst: mla_q,
-                        m: batch as u32,
-                        in_f: ne as u32,
-                        out_f: qrow,
-                        w_off: 0,
-                    });
-                }
-
-                // ── deepseek32's lightning indexer ────────────────────────────────────────
-                // Runs on EVERY layer, between q_a_norm and the MLA attention, and decides which
-                // keys that layer's attention may see. `deepseek32.cpp`'s `// lightning indexer`
-                // block, in its order: queries off the same normed low-rank `qr` that `wq_b`
-                // consumes (`attn`, which `Op::Mla` only overwrites later), keys and per-head
-                // weights off the attn-normed input (`hn` — llama.cpp's `cur`).
-                //
-                // `key_mask` is `None` for deepseek2, which attends every causally-eligible key.
-                // The emit reads `mw.indexer`, NOT `c.deepseek32`: a V3.2 model whose indexer
-                // weights were not captured therefore takes the `else` below and FAILS loudly,
-                // instead of quietly running the deepseek2 graph over every key.
-                let key_mask = match &mw.indexer {
-                    None => {
-                        assert!(
-                            !c.deepseek32,
-                            "deepseek32 model reached the MLA emit with no lightning-indexer \
-                             weights captured — running the deepseek2 graph here would attend \
-                             every key instead of the indexer's top-k. See docs/models/deepseek.md § \
-                             Stage 3."
-                        );
-                        None
-                    }
-                    Some(ix) => {
-                        let ix_q = ix_q.expect("deepseek32 model without ix_q scratch");
-                        let ix_k = ix_k.expect("deepseek32 model without ix_k scratch");
-                        let ix_w = ix_w.expect("deepseek32 model without ix_w scratch");
-                        let ix_topk = ix_topk.expect("deepseek32 model without ix_topk scratch");
-                        let ix_mask = ix_mask.expect("deepseek32 model without ix_mask scratch");
-                        let ix_nh = c.indexer_n_head as u32;
-                        let ix_hd = c.indexer_head_size as u32;
-                        let kv_len = (start_pos + batch) as u32;
-                        // The indexer head is `[rope | nope]` — rope FIRST, the OPPOSITE of the
-                        // MLA head's `[nope | rope]`. That is why both ropes below are a plain
-                        // `Op::Rope` over the head's leading `qk_rope` dims with no offset and no
-                        // split: the op rotates `[0, rope_dim)` of each `head_dim`-wide head and
-                        // passes the tail through. llama.cpp writes the nope view's offset as
-                        // `row_size(nope)` where the layout means `row_size(rope)`; the two
-                        // coincide only because V3.2 has nope == rope == 64. This port takes the
-                        // layout ("rope occupies the head's first `n_rot` dims") and so does not
-                        // depend on that coincidence — `synthetic_deepseek32_indexer_head_is_rope_
-                        // then_nope` runs it at nope != rope, where the two readings differ.
-                        assert!(
-                            c.indexer_head_size > c.qk_rope_dim,
-                            "deepseek32 indexer head_size {} must exceed the rope width {} — the \
-                             head is [rope | nope] and there has to be a nope part",
-                            c.indexer_head_size,
-                            c.qk_rope_dim
-                        );
-                        // indexer_k = LayerNorm(indexer_attn_k · x), rope'd, then cached. ONE key
-                        // row per token, shared by every indexer query head (MQA).
-                        g.push(Op::Linear {
-                            x: hn,
-                            weight: ix.attn_k,
-                            dst: ix_k,
-                            m: batch as u32,
-                            in_f: ne as u32,
-                            out_f: ix_hd,
-                            w_off: 0,
-                        });
-                        // A real mean-centred LayerNorm WITH bias (`Op::LayerNorm`), on its own
-                        // hardcoded 1e-6 epsilon — not the GGUF's RMS epsilon. The only non-RMS
-                        // norm in the DeepSeek family.
-                        g.push(Op::LayerNorm {
-                            x: ix_k,
-                            weight: ix.k_norm,
-                            bias: ix.k_norm_b,
-                            dst: ix_k,
-                            rows: batch as u32,
-                            dim: ix_hd,
-                            eps: c.norm_eps,
-                        });
-                        // NEOX, hardcoded in `deepseek32.cpp` (`LLAMA_ROPE_TYPE_NEOX`), while the
-                        // MLA q_pe/k_pe rope a few lines below stays NORM. Same width, same
-                        // frequencies, same YaRN divisors — different element pairing.
-                        g.push(Op::Rope {
-                            x: ix_k,
-                            positions,
-                            dst: ix_k,
-                            rows: batch as u32,
-                            n_head: 1,
-                            head_dim: ix_hd,
-                            rope_dim: qk_rope,
-                            theta,
-                            freq_factors: yarn_ff,
-                            x_stride: 0,
-                            neox: true,
-                            backward: false,
-                        });
-                        // The indexer's own KV cache — a SECOND per-token cache alongside the
-                        // 576-wide MLA one, carried on the V side this arch leaves unused (see
-                        // `crate::seam::kv_row_elems`). Written before the scoring reads it.
-                        g.push(Op::WriteKv {
-                            src: ix_k,
-                            cache: v_cache[l],
-                            rows: batch as u32,
-                            row_stride: ix_hd,
-                            pos: start_pos as u32,
-                        });
-                        // indexer_q = indexer_attn_q_b · qr, same `[rope | nope]` head, same NEOX
-                        // rope. Not cached — queries never are.
-                        g.push(Op::Linear {
-                            x: attn,
-                            weight: ix.attn_q_b,
-                            dst: ix_q,
-                            m: batch as u32,
-                            in_f: c.q_lora_rank as u32,
-                            out_f: ix_nh * ix_hd,
-                            w_off: 0,
-                        });
-                        g.push(Op::Rope {
-                            x: ix_q,
-                            positions,
-                            dst: ix_q,
-                            rows: batch as u32,
-                            n_head: ix_nh,
-                            head_dim: ix_hd,
-                            rope_dim: qk_rope,
-                            theta,
-                            freq_factors: yarn_ff,
-                            x_stride: 0,
-                            neox: true,
-                            backward: false,
-                        });
-                        // The YaRN magnitude the reference's rope puts on this query and on the
-                        // cached key, applied to the query alone (`mla_q_rope_gain`).
-                        if let Some(gain) = ix_q_gain {
-                            g.push(Op::MulVec {
-                                x: ix_q,
-                                vec: gain,
-                                dst: ix_q,
-                                rows: batch as u32 * ix_nh,
-                                n: ix_hd,
-                            });
-                        }
-                        // Per-head weights `w[t, h]`, UNSCALED — `Op::LightningIndexer` applies
-                        // the `1/sqrt(head_dim * n_head)` normaliser to the WEIGHT, which is where
-                        // llama.cpp folds it too ("pre-scale weights to avoid scaling operations
-                        // on huge indexer_score tensor").
-                        g.push(Op::Linear {
-                            x: hn,
-                            weight: ix.proj,
-                            dst: ix_w,
-                            m: batch as u32,
-                            in_f: ne as u32,
-                            out_f: ix_nh,
-                            w_off: 0,
-                        });
-                        g.push(Op::LightningIndexer {
-                            q: ix_q,
-                            k_cache: v_cache[l],
-                            weights: ix_w,
-                            dst: ix_topk,
-                            rows: batch as u32,
-                            kv_len,
-                            n_head: ix_nh,
-                            head_dim: ix_hd,
-                            top_k: ix_top_k as u32,
-                            scale: 1.0 / ((ix_hd * ix_nh) as f32).sqrt(),
-                            pos: start_pos as u32,
-                            block_ratio: 1,
-                        });
-                        // Expand the indices into the additive `-inf`-outside-top-k score mask the
-                        // MLA kernels add. llama.cpp materialises the same mask and runs DENSE
-                        // attention over the full n_kv — the FLOP saving is not taken, only the
-                        // numerics are faithful (docs/models/deepseek.md § "How top-k feeds attention").
-                        g.push(Op::TopkMask {
-                            idx: ix_topk,
-                            dst: ix_mask,
-                            rows: batch as u32,
-                            kv_len,
-                            top_k: ix_top_k as u32,
-                        });
-                        Some(ix_mask)
-                    }
+                let scratch = MlaScratch {
+                    mla_q,
+                    mla_k16,
+                    mla_kv_cmpr,
+                    mla_rope,
+                    ix_q,
+                    ix_k,
+                    ix_w,
+                    ix_topk,
+                    ix_mask,
+                    ix_top_k,
+                    mla_q_gain,
+                    ix_q_gain,
                 };
-
-                // KV: wkv_a_mqa → mla_k16 (f32). Split into kv_cmpr and k_pe, norm+rope, reassemble.
-                g.push(Op::Linear {
-                    x: hn,
-                    weight: mw.wkv_a_mqa,
-                    dst: mla_k16,
-                    m: batch as u32,
-                    in_f: ne as u32,
-                    out_f: key_len,
-                    w_off: 0,
-                });
-                // Extract kv_cmpr (first kv_lora columns), norm it.
-                g.push(Op::CopyStrided {
-                    src: mla_k16,
-                    src_off: 0,
-                    src_stride: key_len,
-                    dst: kv_cmpr,
-                    dst_off: 0,
-                    dst_stride: kv_lora,
-                    rows: batch as u32,
-                    n: kv_lora,
-                });
-                g.push(Op::RmsNorm {
-                    x: kv_cmpr,
-                    weight: mw.kv_a_norm,
-                    dst: kv_cmpr,
-                    rows: batch as u32,
-                    dim: kv_lora,
-                    eps,
-                });
-                // Copy normed kv_cmpr back.
-                g.push(Op::CopyStrided {
-                    src: kv_cmpr,
-                    src_off: 0,
-                    src_stride: kv_lora,
-                    dst: mla_k16,
-                    dst_off: 0,
-                    dst_stride: key_len,
-                    rows: batch as u32,
-                    n: kv_lora,
-                });
-                // Extract k_pe (last qk_rope columns), rope it.
-                g.push(Op::CopyStrided {
-                    src: mla_k16,
-                    src_off: kv_lora,
-                    src_stride: key_len,
-                    dst: kv_rope,
-                    dst_off: 0,
-                    dst_stride: qk_rope,
-                    rows: batch as u32,
-                    n: qk_rope,
-                });
-                g.push(Op::Rope {
-                    x: kv_rope,
-                    positions,
-                    dst: kv_rope,
-                    rows: batch as u32,
-                    n_head: 1,
-                    head_dim: qk_rope,
-                    rope_dim: qk_rope,
-                    theta,
-                    freq_factors: yarn_ff,
-                    x_stride: 0,
-                    // NORM (interleaved pairs) — DeepSeek's main rope, and NOT the NEOX one the
-                    // indexer above hardcodes. All five DeepSeek arches report
-                    // `LLAMA_ROPE_TYPE_NORM` from `llama_model_rope_type`.
-                    neox: false,
-                    backward: false,
-                });
-                // Copy roped k_pe back.
-                g.push(Op::CopyStrided {
-                    src: kv_rope,
-                    src_off: 0,
-                    src_stride: qk_rope,
-                    dst: mla_k16,
-                    dst_off: kv_lora,
-                    dst_stride: key_len,
-                    rows: batch as u32,
-                    n: qk_rope,
-                });
-                // WriteKv.
-                g.push(Op::WriteKv {
-                    src: mla_k16,
-                    cache: k_cache[l],
-                    rows: batch as u32,
-                    row_stride: key_len,
-                    pos: start_pos as u32,
-                });
-
-                // MLA attention (the kernel handles q_pe rope internally).
-                // YaRN mscale² adjustment (llama.cpp `src/models/deepseek2.cpp`, applied as a
-                // CONSTANT whenever yarn scaling is on — not gated on context length): the
-                // interpolated frequencies soften the attention, so the score is boosted by
-                // `mscale²` where `mscale = attn_factor_org * (1 + 0.1*log_mul*ln(1/freq_scale))`
-                // and `attn_factor_org = yarn_attn_factor * (1 + 0.1*ln(1/freq_scale))` with
-                // `yarn_attn_factor = ratio/(1 + 0.1*ln(1/freq_scale))` when log_mul != 0
-                // (`config::yarn_mscale_ratio`; on deepseek2 the ratio is 1, so attn_factor_org =
-                // 1.0 for V2-Lite's log_mul = 0.707). ggml's rope ALSO scales
-                // the q_pe/k_pe vectors themselves by `attn_factor_org` (`rope_yarn`'s `mscale`);
-                // that reaches only the rotary half of the score, so it cannot be folded into this
-                // whole-score scale — the `mla_q_gain` multiply below applies it, and the kernels
-                // need only the frequency divisors.
-                // The GGUF's `rope.scaling.attn_factor` multiplies `attn_factor` BEFORE
-                // `attn_factor_org` is recovered from it, matching llama-context.cpp's
-                // `cparams.yarn_attn_factor *= hparams.rope_attn_factor`. Plain (non-yarn) MLA has
-                // `freq_scale = 1`, so the same expression collapses to `attn_factor²/sqrt(...)`.
-                let mla_scale = if c.rope_scaling_yarn {
-                    // fs_inv = ln(1/freq_scale) = ln(factor) — NOT ln(1/factor) (that is the
-                    // negative; the GGUF's factor=40 gives +ln 40 = +3.6889).
-                    let fs_inv = infr_core::math::ln(c.rope_scaling_factor);
-                    // `yarn_mscale_ratio` is exactly 1 on deepseek2, and differs from it on
-                    // deepseek32 with a multiplier other than 1 (the reference keys that rule on
-                    // the arch string).
-                    let yarn_attn_factor = if c.rope_yarn_log_mul != 0.0 {
-                        crate::config::yarn_mscale_ratio(
-                            c.deepseek32,
-                            c.rope_scaling_factor,
-                            c.rope_yarn_log_mul,
-                        ) * (1.0 / (1.0 + 0.1 * fs_inv))
-                    } else {
-                        1.0
-                    };
-                    let attn_factor = yarn_attn_factor * c.rope_attn_factor;
-                    let attn_factor_org = attn_factor * (1.0 + 0.1 * fs_inv);
-                    let mscale = attn_factor_org * (1.0 + 0.1 * c.rope_yarn_log_mul * fs_inv);
-                    mscale * mscale / ((qk_nope + qk_rope) as f32).sqrt()
-                } else {
-                    let mscale = c.rope_attn_factor;
-                    mscale * mscale / ((qk_nope + qk_rope) as f32).sqrt()
-                };
-                // ggml's rope also scales q_pe and k_pe by the YaRN magnitude; that is the query
-                // rotary gain here (`mla_q_rope_gain`). Rope is linear, so scaling before the
-                // kernel ropes q_pe is exact.
-                if let Some(gain) = mla_q_gain {
-                    g.push(Op::MulVec {
-                        x: mla_q,
-                        vec: gain,
-                        dst: mla_q,
-                        rows: (batch * c.n_head) as u32,
-                        n: q_head_dim,
-                    });
-                }
-                // Mistral-Large-3's attention temperature (`Config::attn_temp_scale`). The
-                // reference multiplies each row of the absorbed query `[q_nope·wk_b | rope(q_pe)]`
-                // by its position's factor; absorption and rope are linear in the query, so
-                // scaling the query before the kernel does both gives the same scores. Every
-                // factor is exactly 1 until a row's position reaches the floor scale, so a batch
-                // wholly before it emits nothing and builds the graph it always did.
-                if c.attn_temp_scale != 0.0 && start_pos + batch > c.attn_temp_floor_scale as usize
-                {
-                    g.push(Op::AttnTemp {
-                        x: mla_q,
-                        dst: mla_q,
-                        rows: batch as u32,
-                        n: qrow,
-                        pos: start_pos as u32,
-                        floor_scale: c.attn_temp_floor_scale,
-                        scale: c.attn_temp_scale,
-                        // `deepseek2.cpp`'s `f_attn_temp_offset`.
-                        offset: 0,
-                    });
-                }
-                g.push(Op::Mla {
-                    q: mla_q,
-                    k_cache: k_cache[l],
-                    wk_b: mw.wk_b,
-                    wv_b: mw.wv_b,
-                    dst: attn,
-                    rows: batch as u32,
-                    kv_len: (start_pos + batch) as u32,
-                    n_head: c.n_head as u32,
-                    q_head_dim,
-                    kv_lora_rank: kv_lora,
-                    qk_nope_dim: qk_nope,
-                    qk_rope_dim: qk_rope,
-                    v_head_dim: v_hd,
-                    scale: mla_scale,
-                    mask,
-                    pos: start_pos as u32,
-                    theta,
-                    freq_factors: yarn_ff,
-                    key_bias: key_mask,
-                });
-                // wo projection into `sub`. The residual add is NOT emitted here: every mixer arm
-                // leaves its sublayer output in `sub` and the shared tail below closes the wrap
-                // (`hidden += sub`, or the hyper-connection POST for V4). Pushing one here too
-                // added the attention output to the residual stream TWICE on every DeepSeek2
-                // layer, which cost V2-Lite's next-token distribution 0.33 probability cosine
-                // against llama.cpp at a ten-token prompt. Guarded by
-                // `synthetic_deepseek2_attention_enters_the_residual_once`.
-                g.push(Op::Linear {
-                    x: attn,
-                    weight: mw.wo,
-                    dst: sub,
-                    m: batch as u32,
-                    in_f: (c.n_head as u32) * v_hd,
-                    out_f: ne as u32,
-                    w_off: 0,
-                });
-                // Skip the standard attention code below (q/k/v, RoPE, Attn, o-proj).
-                // Continue to FFN.
+                emit_mla(&mut g, &cx, &scratch, mw);
             } else {
                 let MixerW::Attn(aw) = &lw.mixer else {
                     unreachable!("every other mixer is handled above")
                 };
-                if let Some(qkv) = qkvbuf {
-                    // Fused QKV (prefill): ONE wide GEMM over the concatenated weight — the separate
-                    // q/k/v GEMMs are narrow-n and underfill the GPU — then split rows into q/k/v.
-                    let stride = (qrow + 2 * kvrow) as u32;
-                    g.push(Op::Linear {
-                        x: mix_x,
-                        weight: aw.wq,
-                        dst: qkv,
-                        m: batch as u32,
-                        in_f: ne as u32,
-                        out_f: stride,
-                        w_off: 0,
-                    });
-                    for (dst, off, n) in [
-                        (q, 0u32, qrow as u32),
-                        (k, qrow as u32, kvrow as u32),
-                        (v, (qrow + kvrow) as u32, kvrow as u32),
-                    ] {
-                        g.push(Op::CopyStrided {
-                            src: qkv,
-                            src_off: off,
-                            src_stride: stride,
-                            dst,
-                            dst_off: 0,
-                            dst_stride: n,
-                            rows: batch as u32,
-                            n,
-                        });
-                    }
-                } else if fuse_qkv {
-                    // Fused QKV (decode): three offset GEMVs into the concatenated weight — the same
-                    // dispatch count as the split form, no staging copies.
-                    for (dst, off, n) in [
-                        (q, 0usize, qrow),
-                        (k, qrow * ne, kvrow),
-                        (v, (qrow + kvrow) * ne, kvrow),
-                    ] {
-                        g.push(Op::Linear {
-                            x: mix_x,
-                            weight: aw.wq,
-                            dst,
-                            m: batch as u32,
-                            in_f: ne as u32,
-                            out_f: n as u32,
-                            w_off: off as u32,
-                        });
-                    }
-                } else if c.attn_out_gate {
-                    // qwen35 attention layers pack q + a SIGMOID output gate INTERLEAVED per head in
-                    // `attn_q` (`[h0 q(hd) | h0 gate(hd) | h1 q | h1 gate | …]`, NOT two contiguous
-                    // blocks — see docs/models/qwen35.md). Project into `qg` (width 2*qrow) then split each
-                    // head's two halves into the packed `q` / `gate_a` scratch.
-                    g.push(Op::Linear {
-                        x: mix_x,
-                        weight: aw.wq,
-                        dst: qg,
-                        m: batch as u32,
-                        in_f: ne as u32,
-                        out_f: (qrow * 2) as u32,
-                        w_off: 0,
-                    });
-                    // qwen35 attn_out_gate: QkNormRope reads q from qg with stride,
-                    // GatedAct(sigmoid) reads gate from qg with stride.
-                    // No CopyStrided needed — both ops consume qg directly.
-                } else {
-                    lin(&mut g, mix_x, aw.wq, q, batch, ne, qrow);
-                }
-                // Qwen2 q-bias: `q += qb` after the projection (all three projection paths converge on
-                // `q` here), before RoPE. `Wx + b`.
-                if let Some(qb) = aw.qb {
-                    g.push(Op::AddBias {
-                        x: q,
-                        bias: qb,
-                        dst: q,
-                        rows: batch as u32,
-                        n: qrow as u32,
-                    });
-                }
-                if own_kv {
-                    if !fuse_qkv {
-                        lin(
-                            &mut g,
-                            mix_x,
-                            aw.wk
-                                .expect("a layer that owns its KV always loads attn_k (has_wk)"),
-                            k,
-                            batch,
-                            ne,
-                            kvrow,
-                        );
-                        // V projection, or (gemma4 full layers) V = the raw K projection, copied BEFORE
-                        // K is QK-normed + RoPE'd.
-                        match aw.wv {
-                            Some(wv) => lin(&mut g, mix_x, wv, v, batch, ne, kvrow),
-                            None => g.push(Op::Copy {
-                                src: k,
-                                src_off: 0,
-                                dst: v,
-                                dst_off: 0,
-                                n: (batch * kvrow) as u32,
-                            }),
-                        }
-                    }
-                    // Qwen2 k/v-bias: `k += kb`, `v += vb` after the projections (here q/k/v are all
-                    // materialized in every path — fused prefill/decode projected k/v above, the split
-                    // form just did), BEFORE the K RoPE and the V-norm/WriteKv. Emitted before the K
-                    // QkNormRope so that op stays adjacent to its WriteKv (see below).
-                    if let Some(kb) = aw.kb {
-                        g.push(Op::AddBias {
-                            x: k,
-                            bias: kb,
-                            dst: k,
-                            rows: batch as u32,
-                            n: kvrow as u32,
-                        });
-                    }
-                    if let Some(vb) = aw.vb {
-                        g.push(Op::AddBias {
-                            x: v,
-                            bias: vb,
-                            dst: v,
-                            rows: batch as u32,
-                            n: kvrow as u32,
-                        });
-                    }
-                    // gemma4 weightless per-head RMSNorm on V (= x/rms) before caching. Emitted BEFORE
-                    // the K QkNormRope so that op stays ADJACENT to its WriteKv — the shared fusion
-                    // (`infr_core::fusion::plan_kv_write`) only fuses an immediately-following
-                    // pair, and the record-once decode path REQUIRES the K write fused (a
-                    // standalone f16 WriteKv has no dyn kernel). V only depends on the raw K
-                    // projection, so the order is free.
-                    if let Some(ones) = v_ones {
-                        g.push(Op::QkNorm {
-                            x: v,
-                            weight: Some(ones),
-                            dst: v,
-                            rows: batch as u32,
-                            n_head: nkv as u32,
-                            head_dim: hd as u32,
-                            eps,
-                            x_stride: 0,
-                        });
-                    }
-                    // K: fused QkNorm+RoPE (qwen3/gemma) → f16 `k16`, else RoPE alone (llama) in-place f32.
-                    let k_write = match aw.k_norm {
-                        Some(kn) => {
-                            g.push(Op::QkNormRope {
-                                x: k,
-                                weight: kn,
-                                positions,
-                                dst: k16,
-                                rows: batch as u32,
-                                n_head: nkv as u32,
-                                head_dim: hd as u32,
-                                rope_dim: rope_dim as u32,
-                                theta,
-                                eps,
-                                freq_factors: layer_ff,
-                                x_stride: 0,
-                            });
-                            k16
-                        }
-                        None if nope => {
-                            // NoPE layer (llama4 global, smollm3): NO rope, NO L2-norm — the
-                            // reference caches the RAW K projection. `Op::Copy` is a
-                            // value-preserving cast here (CPU stores every buffer as f32
-                            // regardless of declared dtype, so this is a no-op there; Vulkan's
-                            // WriteKv/attention kernels require the f16 scratch, and the adapter's
-                            // `Op::Copy` lowering casts f32→f16 instead of a raw byte copy when
-                            // src/dst dtypes differ).
-                            g.push(Op::Copy {
-                                src: k,
-                                src_off: 0,
-                                dst: k16,
-                                dst_off: 0,
-                                n: (batch * nkv * hd) as u32,
-                            });
-                            k16
-                        }
-                        None => {
-                            // llama (no k-norm): interleaved RoPE straight to the f16 scratch — the
-                            // same fused shape as the qk-norm path, so the Vulkan peephole redirects
-                            // the write into the KV cache and the decode replays via rope_f16_dyn.
-                            g.push(Op::Rope {
-                                x: k,
-                                positions,
-                                dst: k16,
-                                rows: batch as u32,
-                                n_head: nkv as u32,
-                                head_dim: hd as u32,
-                                rope_dim: rope_dim as u32,
-                                theta,
-                                freq_factors: layer_ff,
-                                x_stride: 0,
-                                // llama-family NORM (interleaved) rope. `Config::permute_qk_neox`
-                                // is what makes this reproduce NEOX for a rotate-half GGUF.
-                                neox: false,
-                                backward: false,
-                            });
-                            // llama4 rope layer: weightless per-head L2-norm on the roped K.
-                            if let Some(ones) = l2norm {
-                                g.push(Op::QkNorm {
-                                    x: k16,
-                                    weight: Some(ones),
-                                    dst: k16,
-                                    rows: batch as u32,
-                                    n_head: nkv as u32,
-                                    head_dim: hd as u32,
-                                    eps,
-                                    x_stride: 0,
-                                });
-                            }
-                            k16
-                        }
-                    };
-                    g.push(Op::WriteKv {
-                        src: k_write,
-                        cache: k_cache[l],
-                        rows: batch as u32,
-                        row_stride: kvrow as u32,
-                        pos: start_pos as u32,
-                    });
-                    g.push(Op::WriteKv {
-                        src: v,
-                        cache: v_cache[l],
-                        rows: batch as u32,
-                        row_stride: kvrow as u32,
-                        pos: start_pos as u32,
-                    });
-                }
-                // Q: fused QkNorm+RoPE (qwen3/gemma) → f16 `q16`, else RoPE alone (llama) in-place f32.
-                let q_attn = match aw.q_norm {
-                    Some(qn) => {
-                        // Interleaved q+g buffer: skip CopyStrided, QkNormRope reads from qg with stride.
-                        let (q_src, q_stride) = if c.attn_out_gate {
-                            (qg, (nh * 2 * hd) as u32)
-                        } else {
-                            (q, 0)
-                        };
-                        g.push(Op::QkNormRope {
-                            x: q_src,
-                            weight: qn,
-                            positions: q_positions,
-                            dst: q16,
-                            rows: batch as u32,
-                            n_head: nh as u32,
-                            head_dim: hd as u32,
-                            rope_dim: rope_dim as u32,
-                            theta,
-                            eps,
-                            freq_factors: layer_ff,
-                            x_stride: q_stride,
-                        });
-                        q16
-                    }
-                    None if nope => {
-                        // NoPE layer (llama4 global, smollm3): Q is UNROPED — cast the raw f32
-                        // projection into q16 the same way K does above (`Op::Copy`,
-                        // value-preserving; see its doc there). llama4's reference multiplies Q by
-                        // an attention-temperature scale here; it is exactly 1.0 only below
-                        // `Config::faithful_ctx_limit`, which is why the context is capped there.
-                        // smollm3's applies none.
-                        g.push(Op::Copy {
-                            src: q,
-                            src_off: 0,
-                            dst: q16,
-                            dst_off: 0,
-                            n: (batch * nh * hd) as u32,
-                        });
-                        q16
-                    }
-                    None => {
-                        // llama: Q roped to the f16 scratch (the attention kernels read f16 q).
-                        g.push(Op::Rope {
-                            x: q,
-                            positions: q_positions,
-                            dst: q16,
-                            rows: batch as u32,
-                            n_head: nh as u32,
-                            head_dim: hd as u32,
-                            rope_dim: rope_dim as u32,
-                            theta,
-                            freq_factors: layer_ff,
-                            x_stride: 0,
-                            neox: false,
-                            backward: false,
-                        });
-                        // llama4 rope layer: weightless per-head L2-norm on the roped Q.
-                        if let Some(ones) = l2norm {
-                            g.push(Op::QkNorm {
-                                x: q16,
-                                weight: Some(ones),
-                                dst: q16,
-                                rows: batch as u32,
-                                n_head: nh as u32,
-                                head_dim: hd as u32,
-                                eps,
-                                x_stride: 0,
-                            });
-                        }
-                        q16
-                    }
+                let scratch = AttnScratch {
+                    qkvbuf,
+                    k,
+                    v,
+                    qg,
+                    k16,
+                    v_ones,
+                    q_positions,
+                    fuse_qkv,
                 };
-                #[cfg(feature = "mutations")]
-                let (attn_pos, kv_len) = crate::mutation::attention_span(c, start_pos, batch);
-                #[cfg(not(feature = "mutations"))]
-                let (attn_pos, kv_len) = (start_pos as u32, (start_pos + batch) as u32);
-                g.push(Op::Attention {
-                    q: q_attn,
-                    k_cache: k_cache[kv_src],
-                    v_cache: v_cache[kv_src],
-                    dst: attn,
-                    rows: batch as u32,
-                    kv_len,
-                    n_head: nh as u32,
-                    n_kv: nkv as u32,
-                    head_dim: hd as u32,
+                let layer = AttnLayer {
+                    qrow,
+                    kvrow,
+                    hd,
+                    nkv,
+                    own_kv,
+                    kv_src,
+                    nope,
+                    rope_dim,
+                    layer_ff,
+                    l2norm,
                     scale,
-                    mask,
-                    pos: attn_pos,
-                    sinks: None,
-                    key_bias: None,
-                    comp: None,
-                });
-                // LFM3: one sigmoid gate per head, projected from the attention input and applied
-                // to that head's output before the o-projection.
-                if let Some(hg) = aw.head_gate {
-                    let (_, _, gate) =
-                        lfm_scratch.expect("an LFM3 attention layer declares its scratch");
-                    g.push(Op::Linear {
-                        x: hn,
-                        weight: hg,
-                        dst: gate,
-                        m: batch as u32,
-                        in_f: ne as u32,
-                        out_f: nh as u32,
-                        w_off: 0,
-                    });
-                    g.push(Op::HeadGate {
-                        x: attn,
-                        gate,
-                        dst: attn,
-                        rows: batch as u32,
-                        n_head: nh as u32,
-                        head_dim: hd as u32,
-                    });
-                }
-                // qwen35: per-head SIGMOID output gate applied to the attention output BEFORE the
-                // o-projection (`gate_a` was split out of the interleaved `attn_q` projection above).
-                if c.attn_out_gate {
-                    g.push(Op::GatedAct {
-                        gate: qg, // read gate directly from interleaved q+g buffer
-                        up: attn,
-                        dst: attn,
-                        rows: batch as u32,
-                        nff: qrow as u32,
-                        act: Activation::Sigmoid,
-                        up_off: 0,
-                        up_stride: 0,
-                        gate_stride: (nh * 2 * hd) as u32, // per-row stride in qg
-                        gate_block_width: (2 * hd) as u32, // query+gate block per head
-                        swiglu_clamp: None,
-                    });
-                }
-                // bitnet SubLN: RMSNorm the concatenated-heads attention output (`attn`, width
-                // `qrow` = n_head*head_dim = n_embd) BEFORE the o-projection — matches llama.cpp's
-                // `build_bitnet` (`attn_sub_norm` applied to `cur` right before `build_lora_mm(wo)`).
-                if let Some(asn) = lw.attn_sub_norm {
-                    g.push(Op::RmsNorm {
-                        x: attn,
-                        weight: asn,
-                        dst: attn,
-                        rows: batch as u32,
-                        dim: qrow as u32,
-                        eps,
-                    });
-                }
-                let out_x = match &hadamard {
-                    Some(h) if hfold(Site::MixerOut) => h.forward(&mut g, attn, batch, qrow),
-                    _ => attn,
                 };
-                lin(&mut g, out_x, aw.wo, sub, batch, qrow, ne);
+                emit_attention(&mut g, &cx, &scratch, &layer, lw, aw, &lin);
             } // else (MixerW::Attn) — matches the `if let MixerW::DeltaNet` above
               // gemma sandwich: post-attention norm on the sublayer output BEFORE the residual add.
             if let Some(pa) = lw.post_attn {
@@ -7526,6 +6407,1527 @@ pub(crate) fn generate_dense_backend_bound(
         decode_chain_allowed: chain_allowed,
     };
     Ok((out, stats))
+}
+
+/// What every mixer's emit reads of the graph being built: the model, the batch, the tensors the
+/// mixers share, and the layer being emitted.
+#[derive(Clone, Copy)]
+struct MixerCtx<'a> {
+    c: &'a Config,
+    batch: usize,
+    start_pos: usize,
+    ne: usize,
+    nh: usize,
+    eps: f32,
+    hn: TensorId,
+    sub: TensorId,
+    q: TensorId,
+    q16: TensorId,
+    attn: TensorId,
+    positions: TensorId,
+    yarn_ff: Option<TensorId>,
+    k_cache: &'a [TensorId],
+    v_cache: &'a [TensorId],
+    l: usize,
+    mix_x: TensorId,
+    theta: f32,
+    mask: AttnMask,
+    hadamard: &'a Option<crate::hadamard::HadamardOps>,
+    hfold: &'a dyn Fn(Site) -> bool,
+    lfm_scratch: Option<(TensorId, TensorId, TensorId)>,
+}
+
+/// The gated-DeltaNet mixer's scratch tensors and their widths.
+#[derive(Clone, Copy)]
+struct DeltaScratch {
+    dn_qkvbuf: TensorId,
+    dn_zbuf: TensorId,
+    dn_convout: TensorId,
+    dn_qbuf: TensorId,
+    dn_kbuf: TensorId,
+    dn_vbuf: TensorId,
+    dn_bbuf: TensorId,
+    dn_abuf: TensorId,
+    dn_out: TensorId,
+    q35_cc: usize,
+    q35_di: usize,
+    q35_nk: usize,
+    q35_kd: usize,
+    q35_nv: usize,
+    q35_vd: usize,
+    q35_keydim: usize,
+}
+
+/// The DeepSeek V4 attention's scratch tensors.
+#[derive(Clone, Copy)]
+struct Dsv4Scratch {
+    d4_qa: TensorId,
+    d4_kv: TensorId,
+    d4_rq: TensorId,
+    d4_rkv: TensorId,
+    d4_xg: TensorId,
+    d4_og: TensorId,
+    d4_oa: TensorId,
+}
+
+/// The MLA attention's and the lightning indexer's scratch tensors, and the query rotary gain
+/// weights (`mla_q_rope_gain`).
+#[derive(Clone, Copy)]
+struct MlaScratch {
+    mla_q: Option<TensorId>,
+    mla_k16: Option<TensorId>,
+    mla_kv_cmpr: Option<TensorId>,
+    mla_rope: Option<TensorId>,
+    ix_q: Option<TensorId>,
+    ix_k: Option<TensorId>,
+    ix_w: Option<TensorId>,
+    ix_topk: Option<TensorId>,
+    ix_mask: Option<TensorId>,
+    ix_top_k: usize,
+    mla_q_gain: Option<TensorId>,
+    ix_q_gain: Option<TensorId>,
+}
+
+/// The plain attention mixer's scratch tensors.
+#[derive(Clone, Copy)]
+struct AttnScratch {
+    qkvbuf: Option<TensorId>,
+    k: TensorId,
+    v: TensorId,
+    qg: TensorId,
+    k16: TensorId,
+    v_ones: Option<TensorId>,
+    q_positions: TensorId,
+    fuse_qkv: bool,
+}
+
+/// One plain attention layer's widths, rope and KV source.
+#[derive(Clone, Copy)]
+struct AttnLayer {
+    qrow: usize,
+    kvrow: usize,
+    hd: usize,
+    nkv: usize,
+    own_kv: bool,
+    kv_src: usize,
+    nope: bool,
+    rope_dim: usize,
+    layer_ff: Option<TensorId>,
+    l2norm: Option<TensorId>,
+    scale: f32,
+}
+
+/// Emit a gated-DeltaNet layer's mixer (`MixerW::DeltaNet`), leaving its output in `sub`.
+fn emit_deltanet(
+    g: &mut Graph,
+    cx: &MixerCtx<'_>,
+    scratch: &DeltaScratch,
+    dw: &DeltaW,
+    delta_strided_ok: bool,
+    fuse_gated_rmsnorm: bool,
+) {
+    let MixerCtx {
+        c,
+        batch,
+        ne,
+        eps,
+        hn,
+        sub,
+        k_cache,
+        v_cache,
+        l,
+        mix_x,
+        hadamard,
+        hfold,
+        ..
+    } = *cx;
+    let DeltaScratch {
+        dn_qkvbuf,
+        dn_zbuf,
+        dn_convout,
+        dn_qbuf,
+        dn_kbuf,
+        dn_vbuf,
+        dn_bbuf,
+        dn_abuf,
+        dn_out,
+        q35_cc,
+        q35_di,
+        q35_nk,
+        q35_kd,
+        q35_nv,
+        q35_vd,
+        q35_keydim,
+    } = *scratch;
+    // gated-DeltaNet linear attention (see docs/models/qwen35.md) — no KV cache; the
+    // recurrent state lives in `k_cache[l]`/`v_cache[l]` (repurposed as
+    // conv_state/s_state, see the matching alloc in `generate_dense_backend`).
+    g.push(Op::Linear {
+        x: mix_x,
+        weight: dw.qkv,
+        dst: dn_qkvbuf,
+        m: batch as u32,
+        in_f: ne as u32,
+        out_f: q35_cc as u32,
+        w_off: 0,
+    });
+    g.push(Op::Linear {
+        x: mix_x,
+        weight: dw.gate,
+        dst: dn_zbuf,
+        m: batch as u32,
+        in_f: ne as u32,
+        out_f: q35_di as u32,
+        w_off: 0,
+    });
+    g.push(Op::Conv1dSilu {
+        x: dn_qkvbuf,
+        weight: dw.conv1d,
+        state: k_cache[l],
+        dst: dn_convout,
+        rows: batch as u32,
+        channels: q35_cc as u32,
+        kernel: c.ssm_d_conv as u32,
+    });
+    // Strided DeltaNet: when INFR_DELTA_STRIDED=1 and batch==1 (decode only —
+    // the chunked prefill path doesn't support stride), q/k/v read from conv_out,
+    // skipping 3 CopyStrided dispatches per layer. Only on a backend that honours
+    // the stride (`Backend::deltanet_strided`).
+    let delta_strided = batch == 1 && delta_strided_ok;
+    if !delta_strided {
+        g.push(Op::CopyStrided {
+            src: dn_convout,
+            src_off: 0,
+            src_stride: q35_cc as u32,
+            dst: dn_qbuf,
+            dst_off: 0,
+            dst_stride: q35_keydim as u32,
+            rows: batch as u32,
+            n: q35_keydim as u32,
+        });
+        g.push(Op::CopyStrided {
+            src: dn_convout,
+            src_off: q35_keydim as u32,
+            src_stride: q35_cc as u32,
+            dst: dn_kbuf,
+            dst_off: 0,
+            dst_stride: q35_keydim as u32,
+            rows: batch as u32,
+            n: q35_keydim as u32,
+        });
+        g.push(Op::CopyStrided {
+            src: dn_convout,
+            src_off: (2 * q35_keydim) as u32,
+            src_stride: q35_cc as u32,
+            dst: dn_vbuf,
+            dst_off: 0,
+            dst_stride: (q35_nv * q35_vd) as u32,
+            rows: batch as u32,
+            n: (q35_nv * q35_vd) as u32,
+        });
+    }
+    g.push(Op::Linear {
+        x: hn,
+        weight: dw.beta,
+        dst: dn_bbuf,
+        m: batch as u32,
+        in_f: ne as u32,
+        out_f: q35_nv as u32,
+        w_off: 0,
+    });
+    g.push(Op::Linear {
+        x: hn,
+        weight: dw.alpha,
+        dst: dn_abuf,
+        m: batch as u32,
+        in_f: ne as u32,
+        out_f: q35_nv as u32,
+        w_off: 0,
+    });
+    let (q_src, k_src, v_src) = if delta_strided {
+        (dn_convout, dn_convout, dn_convout)
+    } else {
+        (dn_qbuf, dn_kbuf, dn_vbuf)
+    };
+    g.push(Op::DeltaNet {
+        q: q_src,
+        k: k_src,
+        v: v_src,
+        b: dn_bbuf,
+        a: dn_abuf,
+        a_coef: dw.ssm_a,
+        dt_bias: dw.dt_bias,
+        state: v_cache[l],
+        dst: dn_out,
+        rows: batch as u32,
+        n_vhead: q35_nv as u32,
+        n_khead: q35_nk as u32,
+        head_k: q35_kd as u32,
+        head_v: q35_vd as u32,
+        eps: 1e-6,
+        src_stride: if delta_strided { q35_cc as u32 } else { 0 },
+    });
+    // silu-gated RMSNorm per v-head: rmsnorm(out, ssm_norm) then * silu(z). Fused into
+    // ONE dispatch when the backend supports it (see `fuse_gated_rmsnorm`'s doc) — the
+    // split form's GatedAct reads QkNorm's freshly-written `dn_out`, a real
+    // read-after-write hazard the fusion removes.
+    if fuse_gated_rmsnorm {
+        g.push(Op::GatedRmsNorm {
+            x: dn_out,
+            weight: dw.ssm_norm,
+            gate: dn_zbuf,
+            dst: dn_out,
+            rows: batch as u32,
+            n_head: q35_nv as u32,
+            head_dim: q35_vd as u32,
+            eps,
+        });
+    } else {
+        g.push(Op::QkNorm {
+            x: dn_out,
+            weight: Some(dw.ssm_norm),
+            dst: dn_out,
+            rows: batch as u32,
+            n_head: q35_nv as u32,
+            head_dim: q35_vd as u32,
+            eps,
+            x_stride: 0,
+        });
+        g.push(Op::GatedAct {
+            gate: dn_zbuf,
+            up: dn_out,
+            dst: dn_out,
+            rows: batch as u32,
+            nff: (q35_nv * q35_vd) as u32,
+            act: Activation::Silu,
+            up_off: 0,
+            up_stride: 0,
+            gate_stride: 0,
+            gate_block_width: 0,
+            swiglu_clamp: None,
+        });
+    }
+    let out_x = match (&hadamard, c.hadamard.as_ref().and_then(|h| h.gdn_perm)) {
+        (Some(h), Some(perm)) if hfold(Site::MixerOut) => {
+            h.forward_grouped(g, dn_out, batch, q35_di, perm)
+        }
+        (Some(h), None) if hfold(Site::MixerOut) => h.forward(g, dn_out, batch, q35_di),
+        _ => dn_out,
+    };
+    g.push(Op::Linear {
+        x: out_x,
+        weight: dw.out,
+        dst: sub,
+        m: batch as u32,
+        in_f: q35_di as u32,
+        out_f: ne as u32,
+        w_off: 0,
+    });
+    // DeltaNet's residual contribution is already in `sub` — skip the attention-only
+    // code below (query/key/value projections, RoPE, Attention, o-proj) entirely.
+}
+
+/// Emit an LFM gated short-convolution layer's mixer (`MixerW::ShortConv`) into `sub`.
+fn emit_shortconv(g: &mut Graph, cx: &MixerCtx<'_>, sw: &ShortConvW) {
+    let MixerCtx {
+        c,
+        batch,
+        ne,
+        hn,
+        sub,
+        k_cache,
+        l,
+        lfm_scratch,
+        ..
+    } = *cx;
+    // LFM gated short convolution (`build_lfm_shortconv`): in_proj to B | C | X, then
+    // C ⊙ conv(B ⊙ X) with the history in `k_cache[l]`, then out_proj.
+    let (bcx, conv, _) = lfm_scratch.expect("an LFM short-convolution layer declares its scratch");
+    g.push(Op::Linear {
+        x: hn,
+        weight: sw.in_proj,
+        dst: bcx,
+        m: batch as u32,
+        in_f: ne as u32,
+        out_f: (3 * ne) as u32,
+        w_off: 0,
+    });
+    g.push(Op::ShortConv {
+        bcx,
+        weight: sw.conv,
+        state: k_cache[l],
+        dst: conv,
+        rows: batch as u32,
+        channels: ne as u32,
+        kernel: c.shortconv_l_cache as u32,
+    });
+    g.push(Op::Linear {
+        x: conv,
+        weight: sw.out_proj,
+        dst: sub,
+        m: batch as u32,
+        in_f: ne as u32,
+        out_f: ne as u32,
+        w_off: 0,
+    });
+}
+
+/// Emit a DeepSeek V4 layer's attention (`MixerW::Dsv4`) into `sub`.
+fn emit_dsv4(
+    g: &mut Graph,
+    cx: &MixerCtx<'_>,
+    scratch: &Dsv4Scratch,
+    mw: &Dsv4W,
+    dsv4_tiers: &Option<super::dsv4_emit::Dsv4Tiers>,
+    comp: &[Vec<TensorId>],
+) {
+    let MixerCtx {
+        c,
+        batch,
+        start_pos,
+        ne,
+        nh,
+        eps,
+        hn,
+        sub,
+        q,
+        q16,
+        attn,
+        positions,
+        yarn_ff,
+        k_cache,
+        l,
+        mask,
+        ..
+    } = *cx;
+    let Dsv4Scratch {
+        d4_qa,
+        d4_kv,
+        d4_rq,
+        d4_rkv,
+        d4_xg,
+        d4_og,
+        d4_oa,
+    } = *scratch;
+    // ── DeepSeek V4 attention ─────────────────────────────────────────────────────
+    // `docs/models/deepseek-v4.md` § "`compress_ratio` is the master per-layer switch".
+    // A ratio-0 layer is pure sliding window; a ratio-128 (HCA) layer adds its
+    // compressor between the raw cache write and the attention, and attends its
+    // compressed cache beside the raw window; a ratio-4 (CSA) layer adds two
+    // compressors and the lightning indexer, and attends the CSA rows the indexer
+    // keeps.
+    let hd4 = c.head_dim as u32; // MQA: one KV head of this width serves every q head
+    let rd = c.rope_dim as u32;
+    let qrow4 = (nh as u32) * hd4;
+    let qlr = c.q_lora_rank as u32;
+    let ogc = c.o_group_count as u32;
+    let olr = c.o_lora_rank as u32;
+    let hdg = qrow4 / ogc;
+    // Ratio-0 layers rope PLAIN: `deepseek4.cpp` passes `freq_scale = 1`,
+    // `ext_factor = 0` and both betas 0 there, so there is no YaRN ramp and no mscale
+    // — only the compressed tiers use `compress_rope_theta` with YaRN, on every rope
+    // of the layer (`Dsv4Rope::for_layer`). Either way the `backward` de-rope below is
+    // an exact inverse of the forward rope (`Op::Rope::backward`'s doc: ggml's
+    // forward-then-back scales by mscale², and V4 cancels mscale to 1 at every one of
+    // its rope call sites).
+    let rope4 = super::dsv4_emit::Dsv4Rope::for_layer(c, l, yarn_ff);
+
+    // Q: wq_a → q_a_norm → wq_b, then a WEIGHTLESS per-head RMS norm (bare
+    // `ggml_rms_norm` after the reshape to [head_dim, n_head, n_tokens] — there is no
+    // `attn_q_norm` tensor in a V4 file, which is why `Op::QkNorm` takes `None`).
+    g.push(Op::Linear {
+        x: hn,
+        weight: mw.wq_a,
+        dst: d4_qa,
+        m: batch as u32,
+        in_f: ne as u32,
+        out_f: qlr,
+        w_off: 0,
+    });
+    g.push(Op::RmsNorm {
+        x: d4_qa,
+        weight: mw.q_a_norm,
+        dst: d4_qa,
+        rows: batch as u32,
+        dim: qlr,
+        eps,
+    });
+    g.push(Op::Linear {
+        x: d4_qa,
+        weight: mw.wq_b,
+        dst: q,
+        m: batch as u32,
+        in_f: qlr,
+        out_f: qrow4,
+        w_off: 0,
+    });
+    g.push(Op::QkNorm {
+        x: q,
+        weight: None,
+        dst: q,
+        rows: batch as u32,
+        n_head: nh as u32,
+        head_dim: hd4,
+        eps,
+        x_stride: 0,
+    });
+    // Rope the head's TAIL: `Dsv4Rope::tail` extracts each head's rope slice, rotates
+    // it and writes it back, the same dance the MLA arm does for `k_pe`.
+    let rope_tail = |g: &mut Graph, x: TensorId, pack: TensorId, heads: u32, back| {
+        rope4.tail(g, x, pack, batch as u32, heads, positions, back);
+    };
+    if rd > 0 {
+        rope_tail(g, q, d4_rq, nh as u32, false);
+    }
+
+    // KV: ONE head for the whole layer (`attn_kv` is `[n_embd, head_dim]`), RMS-normed
+    // over the full row, then roped on the same tail. Written ONCE, to the K cache:
+    // V4's attention is `build_attn_mha(q, k_all, k_all, …)`, so V IS K and the
+    // attention below reads that one cache as both sides (`crate::seam::kv_row_elems`
+    // gives the V side no rows).
+    g.push(Op::Linear {
+        x: hn,
+        weight: mw.wkv,
+        dst: d4_kv,
+        m: batch as u32,
+        in_f: ne as u32,
+        out_f: hd4,
+        w_off: 0,
+    });
+    g.push(Op::RmsNorm {
+        x: d4_kv,
+        weight: mw.wkv_norm,
+        dst: d4_kv,
+        rows: batch as u32,
+        dim: hd4,
+        eps,
+    });
+    if rd > 0 {
+        rope_tail(g, d4_kv, d4_rkv, 1, false);
+    }
+    g.push(Op::WriteKv {
+        src: d4_kv,
+        cache: k_cache[l],
+        rows: batch as u32,
+        row_stride: hd4,
+        pos: start_pos as u32,
+    });
+    // A compressed layer's compressors commit every block this graph completes BEFORE
+    // the attention below, so the token that completes a block attends it.
+    let comp_seg = mw.comp.as_ref().and_then(|cw| {
+        dsv4_tiers
+            .as_ref()
+            .expect("a V4 graph declares its compressed tiers")
+            .emit(
+                g,
+                c,
+                cw,
+                super::dsv4_emit::Dsv4LayerIn {
+                    x: hn,
+                    qr: d4_qa,
+                    positions,
+                },
+                &comp[l],
+                rope4,
+                eps,
+            )
+    });
+    // The attention kernels read an **f16** q (`q16`), so the normed+roped f32 query is
+    // cast into it exactly as a NoPE layer casts its unroped one — `Op::Copy`,
+    // whose lowering does the f32→f16 conversion. The rope itself has to stay on the
+    // f32 buffer: Vulkan's `backward` rope build is f32-out only, and the de-rope reads
+    // the ATTENTION OUTPUT, not this.
+    g.push(Op::Copy {
+        src: q,
+        src_off: 0,
+        dst: q16,
+        dst_off: 0,
+        n: (batch as u32) * qrow4,
+    });
+    g.push(Op::Attention {
+        q: q16,
+        k_cache: k_cache[l],
+        v_cache: k_cache[l],
+        dst: attn,
+        rows: batch as u32,
+        kv_len: (start_pos + batch) as u32,
+        n_head: nh as u32,
+        n_kv: 1,
+        head_dim: hd4,
+        // Plain 1/√head_dim at all three of V4's attention call sites — none of
+        // stage 2's mscale² games.
+        scale: 1.0 / (c.head_dim as f32).sqrt(),
+        mask,
+        pos: start_pos as u32,
+        sinks: Some(mw.sinks),
+        // V4 has no raw-side score bias; CSA's top-k selection rides the compressed
+        // segment's own `bias`.
+        key_bias: None,
+        comp: comp_seg,
+    });
+    // DE-ROPE the attention output's rope slice, per head, by the QUERY position —
+    // `ggml_rope_ext_back` at the same theta and layout as the forward q rope. Nothing
+    // else in the DeepSeek family rotates backwards.
+    if rd > 0 {
+        rope_tail(g, attn, d4_rq, nh as u32, true);
+    }
+    // Grouped low-rank output projection. `wo_a` read as `{hd_g, o_lora_rank,
+    // o_group_count}`: group `g` takes input columns `[g*hd_g, (g+1)*hd_g)` of the
+    // concatenated heads against weight rows `[g*o_lora_rank, (g+1)*o_lora_rank)`
+    // (`w_off`, which is row-aligned because it is a whole multiple of `hd_g == in_f`)
+    // and lands in output columns `[g*o_lora_rank, …)`. Then one `wo_b` back to n_embd.
+    for grp in 0..ogc {
+        g.push(Op::CopyStrided {
+            src: attn,
+            src_off: grp * hdg,
+            src_stride: qrow4,
+            dst: d4_xg,
+            dst_off: 0,
+            dst_stride: hdg,
+            rows: batch as u32,
+            n: hdg,
+        });
+        g.push(Op::Linear {
+            x: d4_xg,
+            weight: mw.wo_a,
+            dst: d4_og,
+            m: batch as u32,
+            in_f: hdg,
+            out_f: olr,
+            w_off: grp * olr * hdg,
+        });
+        g.push(Op::CopyStrided {
+            src: d4_og,
+            src_off: 0,
+            src_stride: olr,
+            dst: d4_oa,
+            dst_off: grp * olr,
+            dst_stride: ogc * olr,
+            rows: batch as u32,
+            n: olr,
+        });
+    }
+    g.push(Op::Linear {
+        x: d4_oa,
+        weight: mw.wo_b,
+        dst: sub,
+        m: batch as u32,
+        in_f: ogc * olr,
+        out_f: ne as u32,
+        w_off: 0,
+    });
+    // `sub` is the attention sublayer's output; the hyper-connection POST below closes
+    // the wrap in place of the usual residual add.
+}
+
+/// Emit a DeepSeek V2+ MLA layer's attention (`MixerW::Mla`), with deepseek32's lightning
+/// indexer, into `sub`.
+fn emit_mla(g: &mut Graph, cx: &MixerCtx<'_>, scratch: &MlaScratch, mw: &MlaW) {
+    let MixerCtx {
+        c,
+        batch,
+        start_pos,
+        ne,
+        eps,
+        hn,
+        sub,
+        attn,
+        positions,
+        yarn_ff,
+        k_cache,
+        v_cache,
+        l,
+        theta,
+        mask,
+        ..
+    } = *cx;
+    let MlaScratch {
+        mla_q,
+        mla_k16,
+        mla_kv_cmpr,
+        mla_rope,
+        ix_q,
+        ix_k,
+        ix_w,
+        ix_topk,
+        ix_mask,
+        ix_top_k,
+        mla_q_gain,
+        ix_q_gain,
+    } = *scratch;
+    // DeepSeek V2+ MLA — absorbed form. Scratch tensors declared above.
+    let mla_q = mla_q.expect("deepseek2 model without mla_q scratch");
+    let mla_k16 = mla_k16.expect("deepseek2 model without mla_k16 scratch");
+    let kv_cmpr = mla_kv_cmpr.expect("deepseek2 model without mla_kv_cmpr scratch");
+    let kv_rope = mla_rope.expect("deepseek2 model without mla_rope scratch");
+    let key_len = (c.kv_lora_rank + c.qk_rope_dim) as u32;
+    let qk_nope = c.head_k_mla as u32;
+    let qk_rope = c.qk_rope_dim as u32;
+    let q_head_dim = qk_nope + qk_rope;
+    let qrow = (c.n_head as u32) * q_head_dim;
+    let kv_lora = c.kv_lora_rank as u32;
+    let v_hd = c.v_head_dim as u32;
+
+    // Q: wq_a (opt) → RMSNorm → wq_b (or wq for lite).
+    if let (Some(wq_a), Some(qan)) = (mw.wq_a, mw.q_a_norm) {
+        g.push(Op::Linear {
+            x: hn,
+            weight: wq_a,
+            dst: attn,
+            m: batch as u32,
+            in_f: ne as u32,
+            out_f: c.q_lora_rank as u32,
+            w_off: 0,
+        });
+        g.push(Op::RmsNorm {
+            x: attn,
+            weight: qan,
+            dst: attn,
+            rows: batch as u32,
+            dim: c.q_lora_rank as u32,
+            eps,
+        });
+        g.push(Op::Linear {
+            x: attn,
+            weight: mw.wq_b,
+            dst: mla_q,
+            m: batch as u32,
+            in_f: c.q_lora_rank as u32,
+            out_f: qrow,
+            w_off: 0,
+        });
+    } else {
+        g.push(Op::Linear {
+            x: hn,
+            weight: mw.wq_b,
+            dst: mla_q,
+            m: batch as u32,
+            in_f: ne as u32,
+            out_f: qrow,
+            w_off: 0,
+        });
+    }
+
+    // ── deepseek32's lightning indexer ────────────────────────────────────────
+    // Runs on EVERY layer, between q_a_norm and the MLA attention, and decides which
+    // keys that layer's attention may see. `deepseek32.cpp`'s `// lightning indexer`
+    // block, in its order: queries off the same normed low-rank `qr` that `wq_b`
+    // consumes (`attn`, which `Op::Mla` only overwrites later), keys and per-head
+    // weights off the attn-normed input (`hn` — llama.cpp's `cur`).
+    //
+    // `key_mask` is `None` for deepseek2, which attends every causally-eligible key.
+    // The emit reads `mw.indexer`, NOT `c.deepseek32`: a V3.2 model whose indexer
+    // weights were not captured therefore takes the `else` below and FAILS loudly,
+    // instead of quietly running the deepseek2 graph over every key.
+    let key_mask = match &mw.indexer {
+        None => {
+            assert!(
+                !c.deepseek32,
+                "deepseek32 model reached the MLA emit with no lightning-indexer \
+                 weights captured — running the deepseek2 graph here would attend \
+                 every key instead of the indexer's top-k. See docs/models/deepseek.md § \
+                 Stage 3."
+            );
+            None
+        }
+        Some(ix) => {
+            let ix_q = ix_q.expect("deepseek32 model without ix_q scratch");
+            let ix_k = ix_k.expect("deepseek32 model without ix_k scratch");
+            let ix_w = ix_w.expect("deepseek32 model without ix_w scratch");
+            let ix_topk = ix_topk.expect("deepseek32 model without ix_topk scratch");
+            let ix_mask = ix_mask.expect("deepseek32 model without ix_mask scratch");
+            let ix_nh = c.indexer_n_head as u32;
+            let ix_hd = c.indexer_head_size as u32;
+            let kv_len = (start_pos + batch) as u32;
+            // The indexer head is `[rope | nope]` — rope FIRST, the OPPOSITE of the
+            // MLA head's `[nope | rope]`. That is why both ropes below are a plain
+            // `Op::Rope` over the head's leading `qk_rope` dims with no offset and no
+            // split: the op rotates `[0, rope_dim)` of each `head_dim`-wide head and
+            // passes the tail through. llama.cpp writes the nope view's offset as
+            // `row_size(nope)` where the layout means `row_size(rope)`; the two
+            // coincide only because V3.2 has nope == rope == 64. This port takes the
+            // layout ("rope occupies the head's first `n_rot` dims") and so does not
+            // depend on that coincidence — `synthetic_deepseek32_indexer_head_is_rope_
+            // then_nope` runs it at nope != rope, where the two readings differ.
+            assert!(
+                c.indexer_head_size > c.qk_rope_dim,
+                "deepseek32 indexer head_size {} must exceed the rope width {} — the \
+                 head is [rope | nope] and there has to be a nope part",
+                c.indexer_head_size,
+                c.qk_rope_dim
+            );
+            // indexer_k = LayerNorm(indexer_attn_k · x), rope'd, then cached. ONE key
+            // row per token, shared by every indexer query head (MQA).
+            g.push(Op::Linear {
+                x: hn,
+                weight: ix.attn_k,
+                dst: ix_k,
+                m: batch as u32,
+                in_f: ne as u32,
+                out_f: ix_hd,
+                w_off: 0,
+            });
+            // A real mean-centred LayerNorm WITH bias (`Op::LayerNorm`), on its own
+            // hardcoded 1e-6 epsilon — not the GGUF's RMS epsilon. The only non-RMS
+            // norm in the DeepSeek family.
+            g.push(Op::LayerNorm {
+                x: ix_k,
+                weight: ix.k_norm,
+                bias: ix.k_norm_b,
+                dst: ix_k,
+                rows: batch as u32,
+                dim: ix_hd,
+                eps: c.norm_eps,
+            });
+            // NEOX, hardcoded in `deepseek32.cpp` (`LLAMA_ROPE_TYPE_NEOX`), while the
+            // MLA q_pe/k_pe rope a few lines below stays NORM. Same width, same
+            // frequencies, same YaRN divisors — different element pairing.
+            g.push(Op::Rope {
+                x: ix_k,
+                positions,
+                dst: ix_k,
+                rows: batch as u32,
+                n_head: 1,
+                head_dim: ix_hd,
+                rope_dim: qk_rope,
+                theta,
+                freq_factors: yarn_ff,
+                x_stride: 0,
+                neox: true,
+                backward: false,
+            });
+            // The indexer's own KV cache — a SECOND per-token cache alongside the
+            // 576-wide MLA one, carried on the V side this arch leaves unused (see
+            // `crate::seam::kv_row_elems`). Written before the scoring reads it.
+            g.push(Op::WriteKv {
+                src: ix_k,
+                cache: v_cache[l],
+                rows: batch as u32,
+                row_stride: ix_hd,
+                pos: start_pos as u32,
+            });
+            // indexer_q = indexer_attn_q_b · qr, same `[rope | nope]` head, same NEOX
+            // rope. Not cached — queries never are.
+            g.push(Op::Linear {
+                x: attn,
+                weight: ix.attn_q_b,
+                dst: ix_q,
+                m: batch as u32,
+                in_f: c.q_lora_rank as u32,
+                out_f: ix_nh * ix_hd,
+                w_off: 0,
+            });
+            g.push(Op::Rope {
+                x: ix_q,
+                positions,
+                dst: ix_q,
+                rows: batch as u32,
+                n_head: ix_nh,
+                head_dim: ix_hd,
+                rope_dim: qk_rope,
+                theta,
+                freq_factors: yarn_ff,
+                x_stride: 0,
+                neox: true,
+                backward: false,
+            });
+            // The YaRN magnitude the reference's rope puts on this query and on the
+            // cached key, applied to the query alone (`mla_q_rope_gain`).
+            if let Some(gain) = ix_q_gain {
+                g.push(Op::MulVec {
+                    x: ix_q,
+                    vec: gain,
+                    dst: ix_q,
+                    rows: batch as u32 * ix_nh,
+                    n: ix_hd,
+                });
+            }
+            // Per-head weights `w[t, h]`, UNSCALED — `Op::LightningIndexer` applies
+            // the `1/sqrt(head_dim * n_head)` normaliser to the WEIGHT, which is where
+            // llama.cpp folds it too ("pre-scale weights to avoid scaling operations
+            // on huge indexer_score tensor").
+            g.push(Op::Linear {
+                x: hn,
+                weight: ix.proj,
+                dst: ix_w,
+                m: batch as u32,
+                in_f: ne as u32,
+                out_f: ix_nh,
+                w_off: 0,
+            });
+            g.push(Op::LightningIndexer {
+                q: ix_q,
+                k_cache: v_cache[l],
+                weights: ix_w,
+                dst: ix_topk,
+                rows: batch as u32,
+                kv_len,
+                n_head: ix_nh,
+                head_dim: ix_hd,
+                top_k: ix_top_k as u32,
+                scale: 1.0 / ((ix_hd * ix_nh) as f32).sqrt(),
+                pos: start_pos as u32,
+                block_ratio: 1,
+            });
+            // Expand the indices into the additive `-inf`-outside-top-k score mask the
+            // MLA kernels add. llama.cpp materialises the same mask and runs DENSE
+            // attention over the full n_kv — the FLOP saving is not taken, only the
+            // numerics are faithful (docs/models/deepseek.md § "How top-k feeds attention").
+            g.push(Op::TopkMask {
+                idx: ix_topk,
+                dst: ix_mask,
+                rows: batch as u32,
+                kv_len,
+                top_k: ix_top_k as u32,
+            });
+            Some(ix_mask)
+        }
+    };
+
+    // KV: wkv_a_mqa → mla_k16 (f32). Split into kv_cmpr and k_pe, norm+rope, reassemble.
+    g.push(Op::Linear {
+        x: hn,
+        weight: mw.wkv_a_mqa,
+        dst: mla_k16,
+        m: batch as u32,
+        in_f: ne as u32,
+        out_f: key_len,
+        w_off: 0,
+    });
+    // Extract kv_cmpr (first kv_lora columns), norm it.
+    g.push(Op::CopyStrided {
+        src: mla_k16,
+        src_off: 0,
+        src_stride: key_len,
+        dst: kv_cmpr,
+        dst_off: 0,
+        dst_stride: kv_lora,
+        rows: batch as u32,
+        n: kv_lora,
+    });
+    g.push(Op::RmsNorm {
+        x: kv_cmpr,
+        weight: mw.kv_a_norm,
+        dst: kv_cmpr,
+        rows: batch as u32,
+        dim: kv_lora,
+        eps,
+    });
+    // Copy normed kv_cmpr back.
+    g.push(Op::CopyStrided {
+        src: kv_cmpr,
+        src_off: 0,
+        src_stride: kv_lora,
+        dst: mla_k16,
+        dst_off: 0,
+        dst_stride: key_len,
+        rows: batch as u32,
+        n: kv_lora,
+    });
+    // Extract k_pe (last qk_rope columns), rope it.
+    g.push(Op::CopyStrided {
+        src: mla_k16,
+        src_off: kv_lora,
+        src_stride: key_len,
+        dst: kv_rope,
+        dst_off: 0,
+        dst_stride: qk_rope,
+        rows: batch as u32,
+        n: qk_rope,
+    });
+    g.push(Op::Rope {
+        x: kv_rope,
+        positions,
+        dst: kv_rope,
+        rows: batch as u32,
+        n_head: 1,
+        head_dim: qk_rope,
+        rope_dim: qk_rope,
+        theta,
+        freq_factors: yarn_ff,
+        x_stride: 0,
+        // NORM (interleaved pairs) — DeepSeek's main rope, and NOT the NEOX one the
+        // indexer above hardcodes. All five DeepSeek arches report
+        // `LLAMA_ROPE_TYPE_NORM` from `llama_model_rope_type`.
+        neox: false,
+        backward: false,
+    });
+    // Copy roped k_pe back.
+    g.push(Op::CopyStrided {
+        src: kv_rope,
+        src_off: 0,
+        src_stride: qk_rope,
+        dst: mla_k16,
+        dst_off: kv_lora,
+        dst_stride: key_len,
+        rows: batch as u32,
+        n: qk_rope,
+    });
+    // WriteKv.
+    g.push(Op::WriteKv {
+        src: mla_k16,
+        cache: k_cache[l],
+        rows: batch as u32,
+        row_stride: key_len,
+        pos: start_pos as u32,
+    });
+
+    // MLA attention (the kernel handles q_pe rope internally).
+    // YaRN mscale² adjustment (llama.cpp `src/models/deepseek2.cpp`, applied as a
+    // CONSTANT whenever yarn scaling is on — not gated on context length): the
+    // interpolated frequencies soften the attention, so the score is boosted by
+    // `mscale²` where `mscale = attn_factor_org * (1 + 0.1*log_mul*ln(1/freq_scale))`
+    // and `attn_factor_org = yarn_attn_factor * (1 + 0.1*ln(1/freq_scale))` with
+    // `yarn_attn_factor = ratio/(1 + 0.1*ln(1/freq_scale))` when log_mul != 0
+    // (`config::yarn_mscale_ratio`; on deepseek2 the ratio is 1, so attn_factor_org =
+    // 1.0 for V2-Lite's log_mul = 0.707). ggml's rope ALSO scales
+    // the q_pe/k_pe vectors themselves by `attn_factor_org` (`rope_yarn`'s `mscale`);
+    // that reaches only the rotary half of the score, so it cannot be folded into this
+    // whole-score scale — the `mla_q_gain` multiply below applies it, and the kernels
+    // need only the frequency divisors.
+    // The GGUF's `rope.scaling.attn_factor` multiplies `attn_factor` BEFORE
+    // `attn_factor_org` is recovered from it, matching llama-context.cpp's
+    // `cparams.yarn_attn_factor *= hparams.rope_attn_factor`. Plain (non-yarn) MLA has
+    // `freq_scale = 1`, so the same expression collapses to `attn_factor²/sqrt(...)`.
+    let mla_scale = if c.rope_scaling_yarn {
+        // fs_inv = ln(1/freq_scale) = ln(factor) — NOT ln(1/factor) (that is the
+        // negative; the GGUF's factor=40 gives +ln 40 = +3.6889).
+        let fs_inv = infr_core::math::ln(c.rope_scaling_factor);
+        // `yarn_mscale_ratio` is exactly 1 on deepseek2, and differs from it on
+        // deepseek32 with a multiplier other than 1 (the reference keys that rule on
+        // the arch string).
+        let yarn_attn_factor = if c.rope_yarn_log_mul != 0.0 {
+            crate::config::yarn_mscale_ratio(
+                c.deepseek32,
+                c.rope_scaling_factor,
+                c.rope_yarn_log_mul,
+            ) * (1.0 / (1.0 + 0.1 * fs_inv))
+        } else {
+            1.0
+        };
+        let attn_factor = yarn_attn_factor * c.rope_attn_factor;
+        let attn_factor_org = attn_factor * (1.0 + 0.1 * fs_inv);
+        let mscale = attn_factor_org * (1.0 + 0.1 * c.rope_yarn_log_mul * fs_inv);
+        mscale * mscale / ((qk_nope + qk_rope) as f32).sqrt()
+    } else {
+        let mscale = c.rope_attn_factor;
+        mscale * mscale / ((qk_nope + qk_rope) as f32).sqrt()
+    };
+    // ggml's rope also scales q_pe and k_pe by the YaRN magnitude; that is the query
+    // rotary gain here (`mla_q_rope_gain`). Rope is linear, so scaling before the
+    // kernel ropes q_pe is exact.
+    if let Some(gain) = mla_q_gain {
+        g.push(Op::MulVec {
+            x: mla_q,
+            vec: gain,
+            dst: mla_q,
+            rows: (batch * c.n_head) as u32,
+            n: q_head_dim,
+        });
+    }
+    // Mistral-Large-3's attention temperature (`Config::attn_temp_scale`). The
+    // reference multiplies each row of the absorbed query `[q_nope·wk_b | rope(q_pe)]`
+    // by its position's factor; absorption and rope are linear in the query, so
+    // scaling the query before the kernel does both gives the same scores. Every
+    // factor is exactly 1 until a row's position reaches the floor scale, so a batch
+    // wholly before it emits nothing and builds the graph it always did.
+    if c.attn_temp_scale != 0.0 && start_pos + batch > c.attn_temp_floor_scale as usize {
+        g.push(Op::AttnTemp {
+            x: mla_q,
+            dst: mla_q,
+            rows: batch as u32,
+            n: qrow,
+            pos: start_pos as u32,
+            floor_scale: c.attn_temp_floor_scale,
+            scale: c.attn_temp_scale,
+            // `deepseek2.cpp`'s `f_attn_temp_offset`.
+            offset: 0,
+        });
+    }
+    g.push(Op::Mla {
+        q: mla_q,
+        k_cache: k_cache[l],
+        wk_b: mw.wk_b,
+        wv_b: mw.wv_b,
+        dst: attn,
+        rows: batch as u32,
+        kv_len: (start_pos + batch) as u32,
+        n_head: c.n_head as u32,
+        q_head_dim,
+        kv_lora_rank: kv_lora,
+        qk_nope_dim: qk_nope,
+        qk_rope_dim: qk_rope,
+        v_head_dim: v_hd,
+        scale: mla_scale,
+        mask,
+        pos: start_pos as u32,
+        theta,
+        freq_factors: yarn_ff,
+        key_bias: key_mask,
+    });
+    // wo projection into `sub`. The residual add is NOT emitted here: every mixer arm
+    // leaves its sublayer output in `sub` and the shared tail below closes the wrap
+    // (`hidden += sub`, or the hyper-connection POST for V4). Pushing one here too
+    // added the attention output to the residual stream TWICE on every DeepSeek2
+    // layer, which cost V2-Lite's next-token distribution 0.33 probability cosine
+    // against llama.cpp at a ten-token prompt. Guarded by
+    // `synthetic_deepseek2_attention_enters_the_residual_once`.
+    g.push(Op::Linear {
+        x: attn,
+        weight: mw.wo,
+        dst: sub,
+        m: batch as u32,
+        in_f: (c.n_head as u32) * v_hd,
+        out_f: ne as u32,
+        w_off: 0,
+    });
+    // Skip the standard attention code below (q/k/v, RoPE, Attn, o-proj).
+    // Continue to FFN.
+}
+
+/// The graph builder's linear-layer helper, as `emit_attention` takes it.
+pub(super) type Lin<'a> =
+    dyn Fn(&mut Graph, TensorId, TensorId, TensorId, usize, usize, usize) + 'a;
+
+/// Emit a plain attention layer's mixer (`MixerW::Attn`): the projections, rope, the KV writes,
+/// the attention and the output projection into `sub`.
+fn emit_attention(
+    g: &mut Graph,
+    cx: &MixerCtx<'_>,
+    scratch: &AttnScratch,
+    layer: &AttnLayer,
+    lw: &LayerW,
+    aw: &AttnW,
+    lin: &Lin<'_>,
+) {
+    let MixerCtx {
+        c,
+        batch,
+        start_pos,
+        ne,
+        nh,
+        eps,
+        hn,
+        sub,
+        q,
+        q16,
+        attn,
+        positions,
+        k_cache,
+        v_cache,
+        l,
+        mix_x,
+        theta,
+        mask,
+        hadamard,
+        hfold,
+        lfm_scratch,
+        ..
+    } = *cx;
+    let AttnScratch {
+        qkvbuf,
+        k,
+        v,
+        qg,
+        k16,
+        v_ones,
+        q_positions,
+        fuse_qkv,
+    } = *scratch;
+    let AttnLayer {
+        qrow,
+        kvrow,
+        hd,
+        nkv,
+        own_kv,
+        kv_src,
+        nope,
+        rope_dim,
+        layer_ff,
+        l2norm,
+        scale,
+    } = *layer;
+    if let Some(qkv) = qkvbuf {
+        // Fused QKV (prefill): ONE wide GEMM over the concatenated weight — the separate
+        // q/k/v GEMMs are narrow-n and underfill the GPU — then split rows into q/k/v.
+        let stride = (qrow + 2 * kvrow) as u32;
+        g.push(Op::Linear {
+            x: mix_x,
+            weight: aw.wq,
+            dst: qkv,
+            m: batch as u32,
+            in_f: ne as u32,
+            out_f: stride,
+            w_off: 0,
+        });
+        for (dst, off, n) in [
+            (q, 0u32, qrow as u32),
+            (k, qrow as u32, kvrow as u32),
+            (v, (qrow + kvrow) as u32, kvrow as u32),
+        ] {
+            g.push(Op::CopyStrided {
+                src: qkv,
+                src_off: off,
+                src_stride: stride,
+                dst,
+                dst_off: 0,
+                dst_stride: n,
+                rows: batch as u32,
+                n,
+            });
+        }
+    } else if fuse_qkv {
+        // Fused QKV (decode): three offset GEMVs into the concatenated weight — the same
+        // dispatch count as the split form, no staging copies.
+        for (dst, off, n) in [
+            (q, 0usize, qrow),
+            (k, qrow * ne, kvrow),
+            (v, (qrow + kvrow) * ne, kvrow),
+        ] {
+            g.push(Op::Linear {
+                x: mix_x,
+                weight: aw.wq,
+                dst,
+                m: batch as u32,
+                in_f: ne as u32,
+                out_f: n as u32,
+                w_off: off as u32,
+            });
+        }
+    } else if c.attn_out_gate {
+        // qwen35 attention layers pack q + a SIGMOID output gate INTERLEAVED per head in
+        // `attn_q` (`[h0 q(hd) | h0 gate(hd) | h1 q | h1 gate | …]`, NOT two contiguous
+        // blocks — see docs/models/qwen35.md). Project into `qg` (width 2*qrow) then split each
+        // head's two halves into the packed `q` / `gate_a` scratch.
+        g.push(Op::Linear {
+            x: mix_x,
+            weight: aw.wq,
+            dst: qg,
+            m: batch as u32,
+            in_f: ne as u32,
+            out_f: (qrow * 2) as u32,
+            w_off: 0,
+        });
+        // qwen35 attn_out_gate: QkNormRope reads q from qg with stride,
+        // GatedAct(sigmoid) reads gate from qg with stride.
+        // No CopyStrided needed — both ops consume qg directly.
+    } else {
+        lin(g, mix_x, aw.wq, q, batch, ne, qrow);
+    }
+    // Qwen2 q-bias: `q += qb` after the projection (all three projection paths converge on
+    // `q` here), before RoPE. `Wx + b`.
+    if let Some(qb) = aw.qb {
+        g.push(Op::AddBias {
+            x: q,
+            bias: qb,
+            dst: q,
+            rows: batch as u32,
+            n: qrow as u32,
+        });
+    }
+    if own_kv {
+        if !fuse_qkv {
+            lin(
+                g,
+                mix_x,
+                aw.wk
+                    .expect("a layer that owns its KV always loads attn_k (has_wk)"),
+                k,
+                batch,
+                ne,
+                kvrow,
+            );
+            // V projection, or (gemma4 full layers) V = the raw K projection, copied BEFORE
+            // K is QK-normed + RoPE'd.
+            match aw.wv {
+                Some(wv) => lin(g, mix_x, wv, v, batch, ne, kvrow),
+                None => g.push(Op::Copy {
+                    src: k,
+                    src_off: 0,
+                    dst: v,
+                    dst_off: 0,
+                    n: (batch * kvrow) as u32,
+                }),
+            }
+        }
+        // Qwen2 k/v-bias: `k += kb`, `v += vb` after the projections (here q/k/v are all
+        // materialized in every path — fused prefill/decode projected k/v above, the split
+        // form just did), BEFORE the K RoPE and the V-norm/WriteKv. Emitted before the K
+        // QkNormRope so that op stays adjacent to its WriteKv (see below).
+        if let Some(kb) = aw.kb {
+            g.push(Op::AddBias {
+                x: k,
+                bias: kb,
+                dst: k,
+                rows: batch as u32,
+                n: kvrow as u32,
+            });
+        }
+        if let Some(vb) = aw.vb {
+            g.push(Op::AddBias {
+                x: v,
+                bias: vb,
+                dst: v,
+                rows: batch as u32,
+                n: kvrow as u32,
+            });
+        }
+        // gemma4 weightless per-head RMSNorm on V (= x/rms) before caching. Emitted BEFORE
+        // the K QkNormRope so that op stays ADJACENT to its WriteKv — the shared fusion
+        // (`infr_core::fusion::plan_kv_write`) only fuses an immediately-following
+        // pair, and the record-once decode path REQUIRES the K write fused (a
+        // standalone f16 WriteKv has no dyn kernel). V only depends on the raw K
+        // projection, so the order is free.
+        if let Some(ones) = v_ones {
+            g.push(Op::QkNorm {
+                x: v,
+                weight: Some(ones),
+                dst: v,
+                rows: batch as u32,
+                n_head: nkv as u32,
+                head_dim: hd as u32,
+                eps,
+                x_stride: 0,
+            });
+        }
+        // K: fused QkNorm+RoPE (qwen3/gemma) → f16 `k16`, else RoPE alone (llama) in-place f32.
+        let k_write = match aw.k_norm {
+            Some(kn) => {
+                g.push(Op::QkNormRope {
+                    x: k,
+                    weight: kn,
+                    positions,
+                    dst: k16,
+                    rows: batch as u32,
+                    n_head: nkv as u32,
+                    head_dim: hd as u32,
+                    rope_dim: rope_dim as u32,
+                    theta,
+                    eps,
+                    freq_factors: layer_ff,
+                    x_stride: 0,
+                });
+                k16
+            }
+            None if nope => {
+                // NoPE layer (llama4 global, smollm3): NO rope, NO L2-norm — the
+                // reference caches the RAW K projection. `Op::Copy` is a
+                // value-preserving cast here (CPU stores every buffer as f32
+                // regardless of declared dtype, so this is a no-op there; Vulkan's
+                // WriteKv/attention kernels require the f16 scratch, and the adapter's
+                // `Op::Copy` lowering casts f32→f16 instead of a raw byte copy when
+                // src/dst dtypes differ).
+                g.push(Op::Copy {
+                    src: k,
+                    src_off: 0,
+                    dst: k16,
+                    dst_off: 0,
+                    n: (batch * nkv * hd) as u32,
+                });
+                k16
+            }
+            None => {
+                // llama (no k-norm): interleaved RoPE straight to the f16 scratch — the
+                // same fused shape as the qk-norm path, so the Vulkan peephole redirects
+                // the write into the KV cache and the decode replays via rope_f16_dyn.
+                g.push(Op::Rope {
+                    x: k,
+                    positions,
+                    dst: k16,
+                    rows: batch as u32,
+                    n_head: nkv as u32,
+                    head_dim: hd as u32,
+                    rope_dim: rope_dim as u32,
+                    theta,
+                    freq_factors: layer_ff,
+                    x_stride: 0,
+                    // llama-family NORM (interleaved) rope. `Config::permute_qk_neox`
+                    // is what makes this reproduce NEOX for a rotate-half GGUF.
+                    neox: false,
+                    backward: false,
+                });
+                // llama4 rope layer: weightless per-head L2-norm on the roped K.
+                if let Some(ones) = l2norm {
+                    g.push(Op::QkNorm {
+                        x: k16,
+                        weight: Some(ones),
+                        dst: k16,
+                        rows: batch as u32,
+                        n_head: nkv as u32,
+                        head_dim: hd as u32,
+                        eps,
+                        x_stride: 0,
+                    });
+                }
+                k16
+            }
+        };
+        g.push(Op::WriteKv {
+            src: k_write,
+            cache: k_cache[l],
+            rows: batch as u32,
+            row_stride: kvrow as u32,
+            pos: start_pos as u32,
+        });
+        g.push(Op::WriteKv {
+            src: v,
+            cache: v_cache[l],
+            rows: batch as u32,
+            row_stride: kvrow as u32,
+            pos: start_pos as u32,
+        });
+    }
+    // Q: fused QkNorm+RoPE (qwen3/gemma) → f16 `q16`, else RoPE alone (llama) in-place f32.
+    let q_attn = match aw.q_norm {
+        Some(qn) => {
+            // Interleaved q+g buffer: skip CopyStrided, QkNormRope reads from qg with stride.
+            let (q_src, q_stride) = if c.attn_out_gate {
+                (qg, (nh * 2 * hd) as u32)
+            } else {
+                (q, 0)
+            };
+            g.push(Op::QkNormRope {
+                x: q_src,
+                weight: qn,
+                positions: q_positions,
+                dst: q16,
+                rows: batch as u32,
+                n_head: nh as u32,
+                head_dim: hd as u32,
+                rope_dim: rope_dim as u32,
+                theta,
+                eps,
+                freq_factors: layer_ff,
+                x_stride: q_stride,
+            });
+            q16
+        }
+        None if nope => {
+            // NoPE layer (llama4 global, smollm3): Q is UNROPED — cast the raw f32
+            // projection into q16 the same way K does above (`Op::Copy`,
+            // value-preserving; see its doc there). llama4's reference multiplies Q by
+            // an attention-temperature scale here; it is exactly 1.0 only below
+            // `Config::faithful_ctx_limit`, which is why the context is capped there.
+            // smollm3's applies none.
+            g.push(Op::Copy {
+                src: q,
+                src_off: 0,
+                dst: q16,
+                dst_off: 0,
+                n: (batch * nh * hd) as u32,
+            });
+            q16
+        }
+        None => {
+            // llama: Q roped to the f16 scratch (the attention kernels read f16 q).
+            g.push(Op::Rope {
+                x: q,
+                positions: q_positions,
+                dst: q16,
+                rows: batch as u32,
+                n_head: nh as u32,
+                head_dim: hd as u32,
+                rope_dim: rope_dim as u32,
+                theta,
+                freq_factors: layer_ff,
+                x_stride: 0,
+                neox: false,
+                backward: false,
+            });
+            // llama4 rope layer: weightless per-head L2-norm on the roped Q.
+            if let Some(ones) = l2norm {
+                g.push(Op::QkNorm {
+                    x: q16,
+                    weight: Some(ones),
+                    dst: q16,
+                    rows: batch as u32,
+                    n_head: nh as u32,
+                    head_dim: hd as u32,
+                    eps,
+                    x_stride: 0,
+                });
+            }
+            q16
+        }
+    };
+    #[cfg(feature = "mutations")]
+    let (attn_pos, kv_len) = crate::mutation::attention_span(c, start_pos, batch);
+    #[cfg(not(feature = "mutations"))]
+    let (attn_pos, kv_len) = (start_pos as u32, (start_pos + batch) as u32);
+    g.push(Op::Attention {
+        q: q_attn,
+        k_cache: k_cache[kv_src],
+        v_cache: v_cache[kv_src],
+        dst: attn,
+        rows: batch as u32,
+        kv_len,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale,
+        mask,
+        pos: attn_pos,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    // LFM3: one sigmoid gate per head, projected from the attention input and applied
+    // to that head's output before the o-projection.
+    if let Some(hg) = aw.head_gate {
+        let (_, _, gate) = lfm_scratch.expect("an LFM3 attention layer declares its scratch");
+        g.push(Op::Linear {
+            x: hn,
+            weight: hg,
+            dst: gate,
+            m: batch as u32,
+            in_f: ne as u32,
+            out_f: nh as u32,
+            w_off: 0,
+        });
+        g.push(Op::HeadGate {
+            x: attn,
+            gate,
+            dst: attn,
+            rows: batch as u32,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+        });
+    }
+    // qwen35: per-head SIGMOID output gate applied to the attention output BEFORE the
+    // o-projection (`gate_a` was split out of the interleaved `attn_q` projection above).
+    if c.attn_out_gate {
+        g.push(Op::GatedAct {
+            gate: qg, // read gate directly from interleaved q+g buffer
+            up: attn,
+            dst: attn,
+            rows: batch as u32,
+            nff: qrow as u32,
+            act: Activation::Sigmoid,
+            up_off: 0,
+            up_stride: 0,
+            gate_stride: (nh * 2 * hd) as u32, // per-row stride in qg
+            gate_block_width: (2 * hd) as u32, // query+gate block per head
+            swiglu_clamp: None,
+        });
+    }
+    // bitnet SubLN: RMSNorm the concatenated-heads attention output (`attn`, width
+    // `qrow` = n_head*head_dim = n_embd) BEFORE the o-projection — matches llama.cpp's
+    // `build_bitnet` (`attn_sub_norm` applied to `cur` right before `build_lora_mm(wo)`).
+    if let Some(asn) = lw.attn_sub_norm {
+        g.push(Op::RmsNorm {
+            x: attn,
+            weight: asn,
+            dst: attn,
+            rows: batch as u32,
+            dim: qrow as u32,
+            eps,
+        });
+    }
+    let out_x = match &hadamard {
+        Some(h) if hfold(Site::MixerOut) => h.forward(g, attn, batch, qrow),
+        _ => attn,
+    };
+    lin(g, out_x, aw.wo, sub, batch, qrow, ne);
 }
 
 /// How a generation that ended on an EMPTY constrained step ended, as `(natural_stop,

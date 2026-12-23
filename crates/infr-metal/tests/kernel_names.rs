@@ -36,6 +36,7 @@ const KERNEL_PREFIXES: &[&str] = &[
     "gatedact",
     "head_gate",
     "linear_",
+    "mla_",
     "moe_",
     "qknorm",
     "rmsnorm",

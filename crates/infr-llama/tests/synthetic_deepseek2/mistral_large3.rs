@@ -490,7 +490,7 @@ fn synthetic_mistral_large3_regenerate_llama_cpp_fixture() {
         .collect();
     let mut header = format!(
         "# llama.cpp logits for the synthetic Mistral-Large-3-shaped deepseek2 model\n\
-         # (`mistral_large3_model` in synthetic_deepseek2.rs) at the last position of each prompt,\n\
+         # (`mistral_large3_model` in synthetic_deepseek2/mistral_large3.rs) at the last position of each prompt,\n\
          # one per vocabulary id.\n\
          # llama.cpp {version}, run on the CPU (`--device none`); `llama-debug --list-devices`:\n\
          {devices}\

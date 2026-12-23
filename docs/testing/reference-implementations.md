@@ -144,15 +144,15 @@ Measured 2026-12-06 on CPU: llama.cpp `5676dfbe0` `llama-debug --save-logits` on
 `LFM3-1.7B-BF16.gguf` gave the token ids (378, past the 256-token window) and
 its last-row logits; transformers ran `Lfm3ForCausalLM` (in-tree,
 `trust_remote_code=False`, f32, eager attention) on the same ids; infr's numbers
-come from `cpu_prefill_matches_llama_debug_dump_lfm3` (`cpu_backend.rs`) on the
-same dump (where that test then fails its F16-file bound, `LFM3_F16_MAX_ABS`
-(`cpu_backend.rs`), because of llama.cpp's own BF16 offset below). The largest
-absolute logit difference over infr's top-5 ids: 0.26 for transformers as
-shipped, 0.0015 for transformers with the type forced to `proportional`. Against
-llama.cpp over the whole vocabulary: as shipped, max |Δ| 0.48, KL 6.8e-3, top-5
-4/5; `proportional`, max |Δ| 0.12, KL 3.0e-4, top-5 5/5; infr, max |Δ| 0.12,
-top-5 5/5. llama.cpp's BF16 CPU path sits about 0.12 off both infr and
-transformers, which agree with each other to f32 noise. So LFM3 runs correctly
-in infr; transformers' in-tree class is a valid reference for this checkpoint
-only with the type forced to `proportional`. The scripts were not kept; repeat
-the check from this description.
+come from `cpu_prefill_matches_llama_debug_dump_lfm3`
+(`cpu_backend/llama_dump.rs`) on the same dump (where that test then fails its
+F16-file bound, `LFM3_F16_MAX_ABS` (`cpu_backend/llama_dump.rs`), because of
+llama.cpp's own BF16 offset below). The largest absolute logit difference over
+infr's top-5 ids: 0.26 for transformers as shipped, 0.0015 for transformers with
+the type forced to `proportional`. Against llama.cpp over the whole vocabulary:
+as shipped, max |Δ| 0.48, KL 6.8e-3, top-5 4/5; `proportional`, max |Δ| 0.12, KL
+3.0e-4, top-5 5/5; infr, max |Δ| 0.12, top-5 5/5. llama.cpp's BF16 CPU path sits
+about 0.12 off both infr and transformers, which agree with each other to f32
+noise. So LFM3 runs correctly in infr; transformers' in-tree class is a valid
+reference for this checkpoint only with the type forced to `proportional`. The
+scripts were not kept; repeat the check from this description.

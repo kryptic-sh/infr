@@ -2,6 +2,8 @@
 
 use super::*;
 
+// ─── Llama (plain interleaved RoPE, no qk-norm) ────────────────────────────────
+
 /// llama (no qk-norm: standalone INTERLEAVED RoPE — llama.cpp's ROPE_TYPE_NORM — through the
 /// f16-out Rope shape, fused KV write, and the rope_f16_dyn record-once replay).
 #[test]
@@ -11,8 +13,6 @@ fn gpu_seam_matches_cpu_llama() {
     let mut _tlk = test_serial_lock();
     seam_vulkan_matches_cpu(&path, "Count from one to five, digits only.", 16);
 }
-
-// ─── Llama (plain interleaved RoPE, no qk-norm) ────────────────────────────────
 
 // ─── SmolLM3 (the llama block, rope skipped on every 4th layer) ──────────────────
 

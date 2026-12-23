@@ -244,12 +244,10 @@ fn cp_moved(a: &[f64], b: &[f64]) -> f64 {
 /// and far below the smallest deviation `compress_pool_details_are_load_bearing` measures.
 const CP_TOL: f64 = 1e-5;
 
-/// Every element of a `CompressPool` output must be FINITE, and no error metric in this file can
-/// say so: `maxerr`/`maxerr64` fold with `f32::max`/`f64::max`, which return the non-NaN operand,
-/// so a row of NaNs reduces to an error of `0.0` and reads as a perfect match. Every case here has
-/// at least one non-sentinel lane in every window (`CpDims::sentinels_in` caps at `window - 1`),
-/// so a finite result is guaranteed and a NaN means a defect — this is what makes a kernel that
-/// dropped the max-subtract go red on the wide-score case rather than silently pass.
+/// Every element of a `CompressPool` output must be FINITE. Every case here has at least one
+/// non-sentinel lane in every window (`CpDims::sentinels_in` caps at `window - 1`), so a finite
+/// result is guaranteed and a NaN means a defect — this is what makes a kernel that dropped the
+/// max-subtract go red on the wide-score case rather than silently pass.
 fn cp_assert_finite(what: &str, o: &[f32]) {
     if let Some((i, v)) = o.iter().enumerate().find(|(_, v)| !v.is_finite()) {
         panic!("{what}: element {i} is {v}, not a finite pooled average");

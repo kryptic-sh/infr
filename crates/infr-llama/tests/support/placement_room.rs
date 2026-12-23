@@ -1,7 +1,7 @@
 //! The seam placement's residency arithmetic that the integration tests price a resident run with,
 //! restated because the originals are private to `infr-llama`'s `seam` module.
 //!
-//! Shared by `cpu_backend.rs`, `mapped_release.rs` and `support/forced.rs` (through `#[path]`)
+//! Shared by `cpu_backend/`, `mapped_release.rs` and `support/forced.rs` (through `#[path]`)
 //! and by `seam`'s own tests (through `#[path]` from `src/`), which hold every item here that
 //! restates an original equal to it, so the two cannot drift apart unnoticed.
 

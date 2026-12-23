@@ -419,7 +419,7 @@ macro_rules! need_resident_vram {
 
 /// Serialize the model-gated GPU tests against each other.
 ///
-/// No test in this file drives a knob through the environment any more — the last one,
+/// No test in this test crate drives a knob through the environment any more — the last one,
 /// `INFR_NO_THINK`, became a `sampling.no_think` VALUE on the model's own config (see
 /// [`model_cfg`]). What is left is the GPU: these tests upload whole models and open device
 /// sessions, and cargo runs a binary's tests in parallel, so several of them racing for the same
@@ -441,11 +441,11 @@ fn test_serial_lock() -> std::sync::MutexGuard<'static, ()> {
 /// used to change a golden's output; starting from `EngineConfig::default()` makes that impossible).
 ///
 /// This is what replaced the `env.set("INFR_TEMP", "0")` / `env.set("INFR_KV_TYPE_K", …)` pattern
-/// throughout this file. `test_serial_lock` is now taken ONLY to serialise the GPU tests against
-/// each other; no test in this file sets a knob through the environment any more.
+/// throughout this test crate. `test_serial_lock` is now taken ONLY to serialise the GPU tests
+/// against each other; no test in this test crate sets a knob through the environment any more.
 /// `INFR_MOE_SMALL_M` and `INFR_PAGER_STATS` came off it in a later pass; `INFR_SEAM_NO_REPLAY`'s
-/// Vulkan half and `INFR_I8_COOPMAT` in another; `INFR_NO_THINK` — the last one — in the final
-/// pass of the campaign.
+/// Vulkan half and `INFR_I8_COOPMAT` in another; `INFR_NO_THINK` — the last one — in the final pass
+/// of the campaign.
 fn model_cfg(
     path: &std::path::Path,
     f: impl FnOnce(&mut infr_llama::EngineConfig),
@@ -568,7 +568,7 @@ fn resident_verdict_skips_only_what_starves_a_unified_host() {
 // per device, so `gpu_tolerance.rs` holds a model with a row in the tolerance table to the CPU
 // reference instead (`docs/testing/gpu-tolerance.md`): its logits within the row, its chained and replayed
 // decode to its per-token one bit for bit, its greedy tokens to the reference's outside near
-// ties. The GPU-against-CPU tests in this file are the ones that page records as kept, each
+// ties. The GPU-against-CPU tests in this test crate are the ones that page records as kept, each
 // with its reason (a model, a quantization or a KV format with no row, or a row Windows has not
 // run), beside the GPU-against-GPU comparisons.
 
@@ -781,7 +781,7 @@ fn qwen3moe_30b() -> Option<PathBuf> {
 }
 
 /// Whole-vector cosine similarity (f64 accumulation) — used by the CPU/Vulkan cross-backend
-/// logits check below.
+/// logits checks in the model modules.
 fn cosine(a: &[f32], b: &[f32]) -> f64 {
     // `zip` would stop at the shorter slice and score a partial row as a whole one.
     assert_eq!(a.len(), b.len(), "cosine over slices of different lengths");

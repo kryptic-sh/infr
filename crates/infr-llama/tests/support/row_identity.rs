@@ -11,7 +11,7 @@
 //! computes the logits for the prompt's last position, the rest the decode positions', so the
 //! final-position logits are among the compared tensors.
 //!
-//! Shared by `synthetic_lfm3.rs` and `cpu_backend.rs` through `#[path]`.
+//! Shared by `synthetic_lfm3.rs` and `cpu_backend/` through `#[path]`.
 
 use std::path::Path;
 use std::sync::Arc;

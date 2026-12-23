@@ -18,16 +18,16 @@ struct LidxCase {
     top_k: usize,
 }
 
-/// `Op::LightningIndexer` — CPU backend vs the from-formula f64 reference above, plus a
-/// CPU-vs-Vulkan cross-check when a GPU is present. Indices are discrete, so both comparisons are
-/// EXACT equality: there is no tolerance to hide behind.
+/// `Op::LightningIndexer` — CPU backend vs the from-formula f64 reference
+/// [`lightning_indexer_ref`], plus a CPU-vs-Vulkan cross-check when a GPU is present. Indices are
+/// discrete, so both comparisons are EXACT equality: there is no tolerance to hide behind.
 ///
 /// The case table moves the axes that decide the answer: several query rows so the causal cut
 /// differs per row (and, at `pos = 0`, so the first rows have FEWER eligible keys than `top_k` —
 /// the short case); a case where `top_k` exceeds the eligible count outright; the exact-tie pair
-/// above; a wrapped ring (`cap < kv_len`), which only agrees with the reference if the kernels'
-/// `j % cap_rows` lands on the row the writer used; and a wide case whose `kv_len` is not a
-/// multiple of the 256-lane Vulkan/Metal workgroup (so the strided key loop runs a partial tail)
+/// of [`lidx_key_at`]; a wrapped ring (`cap < kv_len`), which only agrees with the reference if the
+/// kernels' `j % cap_rows` lands on the row the writer used; and a wide case whose `kv_len` is not
+/// a multiple of the 256-lane Vulkan/Metal workgroup (so the strided key loop runs a partial tail)
 /// with an odd `n_head` (the head sum is serial inside a lane, so the head count never divides the
 /// workgroup — the axis the workgroup splits is the KEY axis).
 #[test]

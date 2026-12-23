@@ -8236,7 +8236,7 @@ fn attn_temp_refuses_an_element_count_past_u32() {
 
 /// MLA (DeepSeek V2/V3 absorbed form) on the REAL Vulkan path, vs a CPU reference — the
 /// smallest possible dispatch of `recorder.mla` (no model, no seam), on the DeepSeek-sized
-/// shape `mla_parity` in infr-llama/tests/seam_op_parity.rs uses. This is the regression test
+/// shape `mla_parity` in infr-llama/tests/seam_op_parity/mla.rs uses. This is the regression test
 /// for the "logical device has been lost" hang the kernel caused on RDNA3 (see the .comp's
 /// header).
 ///
@@ -8348,7 +8348,7 @@ fn mla_matches_cpu_reference_at(sg: bool) {
     let mut bytes = vec![0u8; rows * nh * vhd * 4];
     be.download(bo.as_ref(), &mut bytes).unwrap();
     let got: &[f32] = bytemuck::cast_slice(&bytes);
-    // CPU reference: absorb → rope → SDPA → wv_b (see seam_op_parity.rs mla_parity).
+    // CPU reference: absorb → rope → SDPA → wv_b (see seam_op_parity/mla.rs mla_parity).
     let mut want = vec![0f32; rows * nh * vhd];
     for t in 0..rows {
         let abs_pos = 1u32; // pos = 1

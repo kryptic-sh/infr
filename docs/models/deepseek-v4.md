@@ -145,7 +145,7 @@ says exactly which shapes are refused and what a perf pass would need.
 ## Attention primitives
 
 The op-level pieces V4's attention needs, on CPU, Vulkan and Metal, with parity
-tests in `crates/infr-llama/tests/seam_op_parity.rs` and
+tests in `crates/infr-llama/tests/seam_op_parity/` and
 `crates/infr-metal/tests/parity.rs`:
 
 1. **Unweighted per-head RMS norm on Q** — `Op::QkNorm { weight: Option<_> }`.
@@ -194,8 +194,9 @@ out  = silu(gate) * up                // the gate clamp is BEFORE the activation
   (`silu(g) < 0 < limit`, so the upper bound never bites either way), and the
   whole negative lobe is inert. They separate only where `gate > limit`, by
   `|silu(limit) − limit|` times the clamped `up` — the gap therefore grows with
-  the LIMIT, not with how far the gate reaches below zero. `seam_op_parity.rs`'s
-  `swiglu_clamp_orders_are_distinguishable` asserts both halves of that.
+  the LIMIT, not with how far the gate reaches below zero.
+  `seam_op_parity/elementwise.rs`'s `swiglu_clamp_orders_are_distinguishable`
+  asserts both halves of that.
 - Only the gated SiLU/GELU forms carry it (llama.cpp clamps in its
   `LLM_FFN_SILU` arm); a clamped `Activation::Sigmoid`, and a clamp alongside
   llama4's `weight_before` (which would clamp the already-weighted values), are
@@ -676,7 +677,7 @@ indices — it is `Op::HyperConnectMix { gates: None }`. `hc_mult` is accepted i
 `1..=HYPER_CONNECT_MAX_MULT` (8) and refused on the host beyond that, because
 every backend holds a token's whole `hc × hc` matrix in a fixed-size array.
 
-Resolving the warnings above, verified in `seam_op_parity.rs`'s
+Resolving the warnings above, verified in `seam_op_parity/hyper_connect.rs`'s
 `hyper_connect_*` against a from-definition f64 reference (each of the nine
 deviations below was injected into the CPU arm and shown to go red):
 
@@ -800,10 +801,10 @@ the full permuted tensor. `window` is the op's name for what is `DSV4_HCA_RATIO`
 on an HCA layer and `2*ratio` on the overlapping CSA/LID one, which is why one
 op serves both.
 
-Verified in `seam_op_parity.rs`'s `compress_pool_*` against a from-definition
-f64 reference over windows 4 / 8 / 128, `blocks` 1 and >1, and an `n_embd` that
-is not a multiple of a workgroup. Four deviations were injected into the CPU arm
-and shown to go red; two are worth carrying forward:
+Verified in `seam_op_parity/compress_pool.rs`'s `compress_pool_*` against a
+from-definition f64 reference over windows 4 / 8 / 128, `blocks` 1 and >1, and
+an `n_embd` that is not a multiple of a workgroup. Four deviations were injected
+into the CPU arm and shown to go red; two are worth carrying forward:
 
 - **Softmaxing the feature axis runs and looks fine.** It stays finite, keeps
   the output shape and lands in the right order of magnitude — it moved the

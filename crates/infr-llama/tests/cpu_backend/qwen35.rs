@@ -26,7 +26,7 @@ const QWEN35_GOLDEN: &[(&str, usize, u64)] = &[
 /// CPU-only: qwen35 / Qwen3-Next golden-hash lock (gated-DeltaNet recurrence + conv + gated full
 /// attention), through the UNIFIED shared-transformer path (`SeamModel::generate_cpu`, i.e.
 /// `seam::generate_dense_cpu` with the `MixerW::DeltaNet` branch) — the same runner every other
-/// arch's `cpu_golden_*` test above locks. The `cpu-goldens` CI jobs download the model, so it
+/// arch's `cpu_golden_*` test locks. The `cpu-goldens` CI jobs download the model, so it
 /// runs by default and self-skips where the GGUF is absent.
 #[test]
 fn cpu_golden_qwen35() {

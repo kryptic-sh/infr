@@ -2,7 +2,7 @@
 //! before it builds a limit on that figure, or before it opens a run that needs the memory an
 //! earlier run freed.
 //!
-//! Shared by `cpu_backend.rs` and `mapped_release.rs` (through `#[path]`) and by `infr-llama`'s
+//! Shared by `cpu_backend/` and `mapped_release.rs` (through `#[path]`) and by `infr-llama`'s
 //! in-crate `seam::model::vram_limit_tests` (through `#[path]` from `src/`). The settle itself,
 //! which knows no backend, is `infr_testkit::settle`.
 

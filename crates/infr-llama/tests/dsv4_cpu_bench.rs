@@ -1,5 +1,5 @@
 //! Perf-only measurements of DeepSeek V4's compressed layers on the CPU backend; no parity claim
-//! (the parity tests are `seam_op_parity.rs` and `synthetic_deepseek4_llama_cpp.rs`).
+//! (the parity tests are `seam_op_parity/` and `synthetic_deepseek4_llama_cpp.rs`).
 //!
 //! [`dsv4_cpu_op_bench`] runs one decode row of each compressed tier's per-token op sequence at
 //! the real model's geometry ([`V4_GEOMETRY`]) over random f16 caches, at several context lengths:

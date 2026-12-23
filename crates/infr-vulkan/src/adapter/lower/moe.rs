@@ -157,6 +157,51 @@ pub(in crate::adapter) fn moe_route(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
     Ok(())
 }
 
+/// What the two arms of [`moe_ffn`] share: the op's operands and shape, checked and resolved
+/// once.
+struct MoeFfnCx<'a, 'c> {
+    be_: &'a VulkanBackend,
+    graph: &'c Graph,
+    scratch: &'c [Option<Box<dyn Buffer>>],
+    bindings: &'c Bindings<'c>,
+    aliases: Option<&'c crate::pager::WeightAliases>,
+    x: &'c TensorId,
+    router_x: &'c TensorId,
+    router: &'c TensorId,
+    gate_exps: &'c TensorId,
+    up_exps: &'c TensorId,
+    down_exps: &'c TensorId,
+    dst: &'c TensorId,
+    down_scale: &'c Option<TensorId>,
+    fused_gate_up: &'c bool,
+    weight_before: &'c bool,
+    act: &'c Activation,
+    swiglu_clamp: &'c Option<f32>,
+    scale: &'c f32,
+    norm_w: &'c bool,
+    n_expert_groups: &'c u32,
+    n_expert_groups_used: &'c u32,
+    ep_band: &'c Option<(u32, u32)>,
+    gdt: infr_core::DType,
+    udt: infr_core::DType,
+    ddt: infr_core::DType,
+    ne: usize,
+    n_expert: usize,
+    n_used: usize,
+    nff: usize,
+    rows: usize,
+    gu_width: usize,
+    stride: usize,
+    down_stride: usize,
+    ep_lo: u32,
+    n_expert_local: usize,
+    gating_u32: u32,
+    bias_buf: &'c dyn Buffer,
+    has_bias: bool,
+    hash_buf: &'c dyn Buffer,
+    hash: bool,
+}
+
 /// MoE FFN (single token): router GEMV → GPU-resident top-k (gating-dependent weighting,
 /// ×scale) → fused multi-slot expert SwiGLU (gate/up share the row, down reads each slot's
 /// act) → weighted accumulate. Mirrors the production GPU-resident decode path
@@ -169,6 +214,9 @@ pub(in crate::adapter) fn moe_ffn(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         graph,
         rec,
         transient,
+        scratch,
+        bindings,
+        aliases,
         pool,
         ..
     } = cx;
@@ -324,352 +372,54 @@ pub(in crate::adapter) fn moe_ffn(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     // `moe_small_m_threshold`), so the seam caps such a model's prefill chunk at that
     // height; this arm does not bound `rows` itself.
     let gu_width = if *fused_gate_up { 2 * nff } else { nff };
+    let ffn = MoeFfnCx {
+        be_,
+        graph,
+        scratch,
+        bindings,
+        aliases,
+        x,
+        router_x,
+        router,
+        gate_exps,
+        up_exps,
+        down_exps,
+        dst,
+        down_scale,
+        fused_gate_up,
+        weight_before,
+        act,
+        swiglu_clamp,
+        scale,
+        norm_w,
+        n_expert_groups,
+        n_expert_groups_used,
+        ep_band,
+        gdt,
+        udt,
+        ddt,
+        ne,
+        n_expert,
+        n_used,
+        nff,
+        rows,
+        gu_width,
+        stride,
+        down_stride,
+        ep_lo,
+        n_expert_local,
+        gating_u32,
+        bias_buf,
+        has_bias,
+        hash_buf,
+        hash,
+    };
     if rows > moe_small_m_threshold(be_)
         && be_.caps().i8_dot
         && be_.tuning().moe_int8_experts
         && infr_core::tensor::moe_expert_gemm_widths_ok(gu_width, ne)
     {
-        // `matmul_mmq_experts` is dtype-generic (dp4a mmq kernels exist for every dtype in
-        // `infr_core::tensor::MOE_MMQ_DTYPES` — that's why `down_ok` already covered the
-        // wider set) and role-agnostic (gate/up/down all call the SAME function, just with
-        // a different weight handle and stride) — so gate/up get the SAME coverage as
-        // down. The uncovered grid i-quants (IQ1_*/IQ2_XXS/IQ2_XS/IQ3_XXS), ternary (TQ*),
-        // and float banks have no dp4a-mmq kernel (deliberate — see `MOE_MMQ_DTYPES`'s
-        // EXCLUSIONS doc) and stay out; those experts keep the per-token path below.
-        //
-        // `MOE_MMQ_DTYPES` is the SINGLE SOURCE OF TRUTH this gate and infr-llama/seam/
-        // runner/session_init.rs's `moe_mmq_ok` both derive from — see its doc for why a mismatch
-        // here either silently falls back to per-token prefill (this gate stricter) or compiles
-        // a batched graph this adapter then rejects (that gate stricter), and
-        // `moe_mmq_drift_test` (this crate's test suite) for the guard that catches drift.
-        let mmq_ok = infr_core::tensor::moe_mmq_ok;
-        let down_ok = mmq_ok(ddt);
-        let act_ok = if *fused_gate_up {
-            matches!(act, Activation::Silu | Activation::Gelu)
-        } else {
-            // qwen3moe/llama4 (the split-gate_up batched callers) ship SiLU only; a non-
-            // fused GELU batched kernel doesn't exist (no caller needs it today).
-            matches!(act, Activation::Silu)
-        };
-        if !(mmq_ok(gdt) && mmq_ok(udt) && down_ok && act_ok) {
-            return Err(be(format!(
-                "vulkan adapter: batched MoeFfn needs a dtype in \
-                 infr_core::tensor::MOE_MMQ_DTYPES for gate/up/down \
-                 (+ SiLU, or GELU when fused_gate_up) \
-                 (got gate={gdt:?} up={udt:?} \
-                 down={ddt:?} act={act:?} fused={fused_gate_up})"
-            )));
-        }
-        let alu = |n: usize| be_.alloc_uninit(n.max(4), BufferUsage::Activations);
-        let n_pairs = rows * n_used;
-        let xb = r(*x)?;
-        let yb = r(*dst)?;
-        // diffusion-gemma's router reads a DIFFERENTLY normalized/scaled row than the
-        // experts (see the `Op::MoeFfn` doc); qwen3moe binds the same handle as `x`.
-        let rxb = r(*router_x)?;
-
-        // ── SINGLE-DISPATCH-PER-STAGE pipeline over the PACKED bucket layout. The old
-        // shape ran every stage per expert (8-way waves of indirect dispatches): ~1050
-        // dispatches and ~110 barriers per layer, and at pp512 the launch/serialization
-        // overhead — not GEMM math — was ~60% of MoE prefill GPU time (quant 25%,
-        // gather+scatter+silu 34%). Instead every stage runs ONCE over all n_pairs
-        // packed rows: the expert GEMMs put the expert id on gl_WorkGroupID.y
-        // (segment = offsets[e]..+counts[e], worst-case row tiles exit immediately),
-        // gather fuses into the activation quant, and a per-token reduce over `inv_pos`
-        // (assignment → bucket slot, fixed slot order — deterministic, no atomics)
-        // replaces the KWAY per-set dst copies + adds. ~13 dispatches per layer, no
-        // indirect args, no host readback.
-        //
-        // The GEMM As stage reads up to 63 rows past a segment end (garbage, results
-        // discarded) — pad the packed row dimension so the LAST expert's overread stays
-        // in-bounds.
-        let npad = n_pairs.div_ceil(64) * 64 + 64;
-        let logits = alu(rows * n_expert * 4)?;
-        let ids = alu(n_pairs * 4)?;
-        let wts = alu(n_pairs * 4)?;
-        // Bucket arrays index the LOCAL expert shard under EP (ids are remapped to
-        // `[0, n_expert_local)` right after top-k); `n_expert_local == n_expert` off EP.
-        // Device-zeroed by `rec.zero(counts,…)` below (bucket_count accumulates), so the
-        // non-blocking `alu` alloc is correct — the blocking zeroing alloc would add one
-        // pointless host `queue_wait_idle` per MoE layer for a buffer re-zeroed on-GPU anyway.
-        let counts = alu(n_expert_local * 4)?;
-        let offsets = alu(n_expert_local * 4)?;
-        let fill = alu(n_expert_local * 4)?;
-        let bucket_rows = alu(n_pairs * 4)?;
-        let bucket_wts = alu(n_pairs * 4)?;
-        let inv_pos = alu(n_pairs * 4)?;
-
-        // Packed scratch, POOLED — one set serves every MoE layer in the graph. `gu_width`
-        // is the fused gate|up GEMM's output width (2*nff) vs split's (nff); `ue` (the
-        // split path's separate up-projection buffer) is unused/unallocated when fused.
-        let qa = pooled(pool, be_, "moe_qa", npad * ne)?;
-        let qda = pooled(pool, be_, "moe_qda", npad * (ne / 32) * 2)?;
-        let qsa = pooled(pool, be_, "moe_qsa", npad * (ne / 32) * 2)?;
-        let ge = pooled(pool, be_, "moe_ge", npad * gu_width * 4)?;
-        let ue = if *fused_gate_up {
-            None
-        } else {
-            Some(pooled(pool, be_, "moe_ue", npad * nff * 4)?)
-        };
-        let ae = pooled(pool, be_, "moe_ae", npad * nff * 4)?;
-        let dqa = pooled(pool, be_, "moe_dqa", npad * nff)?;
-        let dda = pooled(pool, be_, "moe_dda", npad * (nff / 32) * 2)?;
-        let dsa = pooled(pool, be_, "moe_dsa", npad * (nff / 32) * 2)?;
-        let ye = pooled(pool, be_, "moe_ye", npad * ne * 4)?;
-        // `quant_q8.experts_hi`: each stage whose GEMMs all have an outlier build quantizes
-        // on it and carries each block's outlier remainder (`vec2`, 8 bytes a block).
-        let hi = be_.tuning().quant_q8_experts_hi;
-        let gu_hi = hi
-            && crate::recorder::moe_mmq_hi_ok(gdt)
-            && (*fused_gate_up || crate::recorder::moe_mmq_hi_ok(udt));
-        let down_hi = hi && crate::recorder::moe_mmq_hi_ok(ddt);
-        let qha = if gu_hi {
-            Some(pooled(pool, be_, "moe_qha", npad * (ne / 32) * 8)?)
-        } else {
-            None
-        };
-        let dha = if down_hi {
-            Some(pooled(pool, be_, "moe_dha", npad * (nff / 32) * 8)?)
-        } else {
-            None
-        };
-
-        // Router logits for all rows (on `router_x`, NOT `x`), then GPU routing.
-        let rdt = graph.desc(*router).dtype;
-        let rw = r(*router)?;
-        rec.op_part(Part::Router);
-        if native_dense_supported(rdt) {
-            rec.linear_native(rdt, rw, 0, rxb, logits.as_ref(), rows, ne, n_expert);
-        } else if matches!(rdt, infr_core::DType::F32) {
-            rec.linear_f32(rw, rxb, logits.as_ref(), rows, ne, n_expert);
-        } else {
-            rec.linear(rw, rxb, logits.as_ref(), rows, ne, n_expert);
-        }
-        rec.op_part(Part::ExpertsGateUp);
-        rec.moe_topk(
-            logits.as_ref(),
-            ids.as_ref(),
-            wts.as_ref(),
-            bias_buf,
-            rows,
-            n_expert,
-            n_used,
-            *scale,
-            gating_u32,
-            *norm_w,
-            has_bias,
-            *n_expert_groups,
-            *n_expert_groups_used,
-            hash_buf,
-            hash,
-        )?;
-        // EP: rewrite the global top-k ids into this rank's local shard indices before the
-        // bucket sort (out-of-band → id 0, weight 0 — those assignments bucket harmlessly
-        // and the weighted combine drops them). No-op off EP.
-        if ep_band.is_some() {
-            rec.moe_ep_band_remap(
-                ids.as_ref(),
-                wts.as_ref(),
-                n_pairs,
-                ep_lo,
-                ep_lo + n_expert_local as u32,
-            );
-        }
-        rec.zero(counts.as_ref(), n_expert_local);
-        // Clear the scatter's `fill` counters here (independent of `counts`) so the parallel
-        // clear overlaps the count/scan rather than riding the 1-lane serial scan.
-        rec.zero(fill.as_ref(), n_expert_local);
-        rec.moe_bucket_count(ids.as_ref(), counts.as_ref(), n_pairs);
-        rec.moe_bucket_scan(counts.as_ref(), offsets.as_ref(), n_expert_local);
-        // Per-expert down_scale (diffusion-gemma) is baked into `bucket_wts` HERE (the
-        // scatter already has the expert id in hand to index it) rather than as a separate
-        // post-GEMM pass — `moe_scatter_reduce` then needs no changes at all, and the
-        // scale multiply is exactly equivalent to `moe_accumulate_scaled`'s per-token
-        // semantics since it's linear in the down output.
-        let dsb: Option<&dyn Buffer> = match down_scale {
-            Some(ds) => Some(r(*ds)?),
-            None => None,
-        };
-        rec.moe_bucket_scatter(
-            ids.as_ref(),
-            wts.as_ref(),
-            offsets.as_ref(),
-            fill.as_ref(),
-            bucket_rows.as_ref(),
-            bucket_wts.as_ref(),
-            inv_pos.as_ref(),
-            dsb,
-            n_pairs,
-            n_used,
-        );
-
-        let (gw, dw) = (r(*gate_exps)?, r(*down_exps)?);
-        // Gather+quant all assignments into the packed layout in one pass.
-        let qh = qha.map(|k| pool[&k].as_ref());
-        rec.quant_q8_gather_with(
-            xb,
-            bucket_rows.as_ref(),
-            pool[&qa].as_ref(),
-            pool[&qda].as_ref(),
-            pool[&qsa].as_ref(),
-            qh,
-            n_pairs,
-            ne,
-        );
-        // `sact` (the activation's per-block min-correction sums) is only READ by the
-        // dtypes in `infr_core::tensor::MOE_MMQ_SACT_DTYPES` (Q4_K/Q5_K/Q5_1/Q4_1) — the
-        // rest of `MOE_MMQ_DTYPES` are symmetric (no min term), and Q2_K (also
-        // min-carrying) self-computes its own narrower Σx in-shader instead (its 16-elem
-        // sub-block is half `sact`'s 32-elem granularity — see
-        // `native_gemm_mmq_q2_k.comp`'s doc). Same split `down_needs_sact` already uses
-        // below. Mirrored per-role here since gate/up can each independently be any
-        // `MOE_MMQ_DTYPES` member.
-        let gate_needs_sact = infr_core::tensor::moe_mmq_needs_sact(gdt);
-        rec.matmul_mmq_experts_with(
-            gdt,
-            "expert_gateup",
-            pool[&qa].as_ref(),
-            pool[&qda].as_ref(),
-            gate_needs_sact.then(|| pool[&qsa].as_ref()),
-            qh,
-            gw,
-            0,
-            stride,
-            counts.as_ref(),
-            offsets.as_ref(),
-            pool[&ge].as_ref(),
-            rows,
-            ne,
-            gu_width,
-            n_expert_local,
-            n_used,
-        );
-        if let Some(ue) = ue {
-            // Split (qwen3moe, llama4): the up GEMM reads the same quantized activations
-            // and writes its own buffer — disjoint from the gate GEMM, no barrier needed.
-            let up_needs_sact = infr_core::tensor::moe_mmq_needs_sact(udt);
-            rec.suppress_sync(true);
-            rec.matmul_mmq_experts_with(
-                udt,
-                "expert_gateup",
-                pool[&qa].as_ref(),
-                pool[&qda].as_ref(),
-                up_needs_sact.then(|| pool[&qsa].as_ref()),
-                qh,
-                r(*up_exps)?,
-                0,
-                stride,
-                counts.as_ref(),
-                offsets.as_ref(),
-                pool[&ue].as_ref(),
-                rows,
-                ne,
-                nff,
-                n_expert_local,
-                n_used,
-            );
-            rec.suppress_sync(false);
-            // llama4 weight-before-FFN: scale the gate/up GEMM outputs by the packed
-            // per-pair routing weight (`bucket_wts`, indexed the same way `ge`/`ue` are
-            // packed) BEFORE the activation — exact-equivalent to the CPU's input-side
-            // fold (see `moe_weight_scale`'s doc). `moe_scatter_reduce` below is told
-            // `prescaled` so it doesn't apply the weight a second time.
-            if *weight_before {
-                rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts.as_ref(), n_pairs, nff);
-                rec.moe_weight_scale(pool[&ue].as_ref(), bucket_wts.as_ref(), n_pairs, nff);
-            }
-            rec.silu_mul(
-                pool[&ge].as_ref(),
-                pool[&ue].as_ref(),
-                pool[&ae].as_ref(),
-                n_pairs * nff,
-                *swiglu_clamp,
-            );
-        } else {
-            // Fused: `ge` already holds [n_pairs, 2*nff] (gate half first, up half second
-            // per row) from the single wide GEMM above.
-            if *weight_before {
-                rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts.as_ref(), n_pairs, gu_width);
-            }
-            match act {
-                Activation::Silu => rec.silu_mul_fused(
-                    pool[&ge].as_ref(),
-                    pool[&ae].as_ref(),
-                    n_pairs,
-                    nff,
-                    *swiglu_clamp,
-                ),
-                Activation::Gelu => rec.gelu_mul_fused(
-                    pool[&ge].as_ref(),
-                    pool[&ae].as_ref(),
-                    n_pairs,
-                    nff,
-                    *swiglu_clamp,
-                ),
-                Activation::Sigmoid => {
-                    return Err(be(
-                        "vulkan adapter: fused_gate_up batched MoeFfn Sigmoid unsupported",
-                    ))
-                }
-            }
-        }
-        let dh = dha.map(|k| pool[&k].as_ref());
-        rec.op_part(Part::ExpertsDown);
-        rec.quant_q8_with(
-            pool[&ae].as_ref(),
-            pool[&dqa].as_ref(),
-            pool[&dda].as_ref(),
-            pool[&dsa].as_ref(),
-            dh,
-            n_pairs,
-            nff,
-        );
-        // The min-carrying down formats (Q4_K/Q5_K's K-quant min, Q5_1/Q4_1's legacy min)
-        // bind `sact` — the rest of `MOE_MMQ_DTYPES` are symmetric (no min), and Q2_K
-        // self-computes its own min term in-shader (see the gate/up `_needs_sact` comment
-        // above), same as the per-token path's dtype-gated `sact` use.
-        let down_needs_sact = infr_core::tensor::moe_mmq_needs_sact(ddt);
-        rec.matmul_mmq_experts_with(
-            ddt,
-            "expert_down",
-            pool[&dqa].as_ref(),
-            pool[&dda].as_ref(),
-            down_needs_sact.then(|| pool[&dsa].as_ref()),
-            dh,
-            dw,
-            0,
-            down_stride,
-            counts.as_ref(),
-            offsets.as_ref(),
-            pool[&ye].as_ref(),
-            rows,
-            nff,
-            ne,
-            n_expert_local,
-            n_used,
-        );
-        rec.moe_scatter_reduce(
-            pool[&ye].as_ref(),
-            bucket_wts.as_ref(),
-            inv_pos.as_ref(),
-            yb,
-            rows,
-            ne,
-            n_used,
-            *weight_before,
-        );
-        transient.extend([
-            logits,
-            ids,
-            wts,
-            counts,
-            offsets,
-            fill,
-            bucket_rows,
-            bucket_wts,
-            inv_pos,
-        ]);
-        return Ok(());
+        return batched_ffn(&ffn, rec, transient, pool);
     }
     // ── SMALL-m fast path (`rows` ≤ `moe_small_m_threshold()`, covering decode's rows==1
     // AND tiny prefill chunks like `pp4`): the batched path above pays a near-fixed
@@ -926,5 +676,399 @@ pub(in crate::adapter) fn moe_ffn(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     for b in [gubuf, gbuf, ubuf].into_iter().flatten() {
         b.into_transient(transient);
     }
+    Ok(())
+}
+
+/// The batched arm of [`moe_ffn`]: route on the GPU into packed per-expert buckets, then one
+/// dispatch per stage of the int8 expert GEMMs.
+fn batched_ffn(
+    ffn: &MoeFfnCx<'_, '_>,
+    rec: &Recorder<'_>,
+    transient: &mut Vec<Box<dyn Buffer>>,
+    pool: &mut ScratchPool,
+) -> Result<()> {
+    let &MoeFfnCx {
+        be_,
+        graph,
+        scratch,
+        bindings,
+        aliases,
+        x,
+        router_x,
+        router,
+        gate_exps,
+        up_exps,
+        down_exps,
+        dst,
+        down_scale,
+        fused_gate_up,
+        weight_before,
+        act,
+        swiglu_clamp,
+        scale,
+        norm_w,
+        n_expert_groups,
+        n_expert_groups_used,
+        ep_band,
+        gdt,
+        udt,
+        ddt,
+        ne,
+        n_expert,
+        n_used,
+        nff,
+        rows,
+        gu_width,
+        stride,
+        down_stride,
+        ep_lo,
+        n_expert_local,
+        gating_u32,
+        bias_buf,
+        has_bias,
+        hash_buf,
+        hash,
+    } = ffn;
+    let r = |id: TensorId| resolve(scratch, bindings, aliases, id);
+    // `matmul_mmq_experts` is dtype-generic (dp4a mmq kernels exist for every dtype in
+    // `infr_core::tensor::MOE_MMQ_DTYPES` — that's why `down_ok` already covered the
+    // wider set) and role-agnostic (gate/up/down all call the SAME function, just with
+    // a different weight handle and stride) — so gate/up get the SAME coverage as
+    // down. The uncovered grid i-quants (IQ1_*/IQ2_XXS/IQ2_XS/IQ3_XXS), ternary (TQ*),
+    // and float banks have no dp4a-mmq kernel (deliberate — see `MOE_MMQ_DTYPES`'s
+    // EXCLUSIONS doc) and stay out; those experts keep the per-token path below.
+    //
+    // `MOE_MMQ_DTYPES` is the SINGLE SOURCE OF TRUTH this gate and infr-llama/seam/
+    // runner/session_init.rs's `moe_mmq_ok` both derive from — see its doc for why a mismatch
+    // here either silently falls back to per-token prefill (this gate stricter) or compiles
+    // a batched graph this adapter then rejects (that gate stricter), and
+    // `moe_mmq_drift_test` (this crate's test suite) for the guard that catches drift.
+    let mmq_ok = infr_core::tensor::moe_mmq_ok;
+    let down_ok = mmq_ok(ddt);
+    let act_ok = if *fused_gate_up {
+        matches!(act, Activation::Silu | Activation::Gelu)
+    } else {
+        // qwen3moe/llama4 (the split-gate_up batched callers) ship SiLU only; a non-
+        // fused GELU batched kernel doesn't exist (no caller needs it today).
+        matches!(act, Activation::Silu)
+    };
+    if !(mmq_ok(gdt) && mmq_ok(udt) && down_ok && act_ok) {
+        return Err(be(format!(
+            "vulkan adapter: batched MoeFfn needs a dtype in \
+                 infr_core::tensor::MOE_MMQ_DTYPES for gate/up/down \
+                 (+ SiLU, or GELU when fused_gate_up) \
+                 (got gate={gdt:?} up={udt:?} \
+                 down={ddt:?} act={act:?} fused={fused_gate_up})"
+        )));
+    }
+    let alu = |n: usize| be_.alloc_uninit(n.max(4), BufferUsage::Activations);
+    let n_pairs = rows * n_used;
+    let xb = r(*x)?;
+    let yb = r(*dst)?;
+    // diffusion-gemma's router reads a DIFFERENTLY normalized/scaled row than the
+    // experts (see the `Op::MoeFfn` doc); qwen3moe binds the same handle as `x`.
+    let rxb = r(*router_x)?;
+
+    // ── SINGLE-DISPATCH-PER-STAGE pipeline over the PACKED bucket layout. The old
+    // shape ran every stage per expert (8-way waves of indirect dispatches): ~1050
+    // dispatches and ~110 barriers per layer, and at pp512 the launch/serialization
+    // overhead — not GEMM math — was ~60% of MoE prefill GPU time (quant 25%,
+    // gather+scatter+silu 34%). Instead every stage runs ONCE over all n_pairs
+    // packed rows: the expert GEMMs put the expert id on gl_WorkGroupID.y
+    // (segment = offsets[e]..+counts[e], worst-case row tiles exit immediately),
+    // gather fuses into the activation quant, and a per-token reduce over `inv_pos`
+    // (assignment → bucket slot, fixed slot order — deterministic, no atomics)
+    // replaces the KWAY per-set dst copies + adds. ~13 dispatches per layer, no
+    // indirect args, no host readback.
+    //
+    // The GEMM As stage reads up to 63 rows past a segment end (garbage, results
+    // discarded) — pad the packed row dimension so the LAST expert's overread stays
+    // in-bounds.
+    let npad = n_pairs.div_ceil(64) * 64 + 64;
+    let logits = alu(rows * n_expert * 4)?;
+    let ids = alu(n_pairs * 4)?;
+    let wts = alu(n_pairs * 4)?;
+    // Bucket arrays index the LOCAL expert shard under EP (ids are remapped to
+    // `[0, n_expert_local)` right after top-k); `n_expert_local == n_expert` off EP.
+    // Device-zeroed by `rec.zero(counts,…)` below (bucket_count accumulates), so the
+    // non-blocking `alu` alloc is correct — the blocking zeroing alloc would add one
+    // pointless host `queue_wait_idle` per MoE layer for a buffer re-zeroed on-GPU anyway.
+    let counts = alu(n_expert_local * 4)?;
+    let offsets = alu(n_expert_local * 4)?;
+    let fill = alu(n_expert_local * 4)?;
+    let bucket_rows = alu(n_pairs * 4)?;
+    let bucket_wts = alu(n_pairs * 4)?;
+    let inv_pos = alu(n_pairs * 4)?;
+
+    // Packed scratch, POOLED — one set serves every MoE layer in the graph. `gu_width`
+    // is the fused gate|up GEMM's output width (2*nff) vs split's (nff); `ue` (the
+    // split path's separate up-projection buffer) is unused/unallocated when fused.
+    let qa = pooled(pool, be_, "moe_qa", npad * ne)?;
+    let qda = pooled(pool, be_, "moe_qda", npad * (ne / 32) * 2)?;
+    let qsa = pooled(pool, be_, "moe_qsa", npad * (ne / 32) * 2)?;
+    let ge = pooled(pool, be_, "moe_ge", npad * gu_width * 4)?;
+    let ue = if *fused_gate_up {
+        None
+    } else {
+        Some(pooled(pool, be_, "moe_ue", npad * nff * 4)?)
+    };
+    let ae = pooled(pool, be_, "moe_ae", npad * nff * 4)?;
+    let dqa = pooled(pool, be_, "moe_dqa", npad * nff)?;
+    let dda = pooled(pool, be_, "moe_dda", npad * (nff / 32) * 2)?;
+    let dsa = pooled(pool, be_, "moe_dsa", npad * (nff / 32) * 2)?;
+    let ye = pooled(pool, be_, "moe_ye", npad * ne * 4)?;
+    // `quant_q8.experts_hi`: each stage whose GEMMs all have an outlier build quantizes
+    // on it and carries each block's outlier remainder (`vec2`, 8 bytes a block).
+    let hi = be_.tuning().quant_q8_experts_hi;
+    let gu_hi = hi
+        && crate::recorder::moe_mmq_hi_ok(gdt)
+        && (*fused_gate_up || crate::recorder::moe_mmq_hi_ok(udt));
+    let down_hi = hi && crate::recorder::moe_mmq_hi_ok(ddt);
+    let qha = if gu_hi {
+        Some(pooled(pool, be_, "moe_qha", npad * (ne / 32) * 8)?)
+    } else {
+        None
+    };
+    let dha = if down_hi {
+        Some(pooled(pool, be_, "moe_dha", npad * (nff / 32) * 8)?)
+    } else {
+        None
+    };
+
+    // Router logits for all rows (on `router_x`, NOT `x`), then GPU routing.
+    let rdt = graph.desc(*router).dtype;
+    let rw = r(*router)?;
+    rec.op_part(Part::Router);
+    if native_dense_supported(rdt) {
+        rec.linear_native(rdt, rw, 0, rxb, logits.as_ref(), rows, ne, n_expert);
+    } else if matches!(rdt, infr_core::DType::F32) {
+        rec.linear_f32(rw, rxb, logits.as_ref(), rows, ne, n_expert);
+    } else {
+        rec.linear(rw, rxb, logits.as_ref(), rows, ne, n_expert);
+    }
+    rec.op_part(Part::ExpertsGateUp);
+    rec.moe_topk(
+        logits.as_ref(),
+        ids.as_ref(),
+        wts.as_ref(),
+        bias_buf,
+        rows,
+        n_expert,
+        n_used,
+        *scale,
+        gating_u32,
+        *norm_w,
+        has_bias,
+        *n_expert_groups,
+        *n_expert_groups_used,
+        hash_buf,
+        hash,
+    )?;
+    // EP: rewrite the global top-k ids into this rank's local shard indices before the
+    // bucket sort (out-of-band → id 0, weight 0 — those assignments bucket harmlessly
+    // and the weighted combine drops them). No-op off EP.
+    if ep_band.is_some() {
+        rec.moe_ep_band_remap(
+            ids.as_ref(),
+            wts.as_ref(),
+            n_pairs,
+            ep_lo,
+            ep_lo + n_expert_local as u32,
+        );
+    }
+    rec.zero(counts.as_ref(), n_expert_local);
+    // Clear the scatter's `fill` counters here (independent of `counts`) so the parallel
+    // clear overlaps the count/scan rather than riding the 1-lane serial scan.
+    rec.zero(fill.as_ref(), n_expert_local);
+    rec.moe_bucket_count(ids.as_ref(), counts.as_ref(), n_pairs);
+    rec.moe_bucket_scan(counts.as_ref(), offsets.as_ref(), n_expert_local);
+    // Per-expert down_scale (diffusion-gemma) is baked into `bucket_wts` HERE (the
+    // scatter already has the expert id in hand to index it) rather than as a separate
+    // post-GEMM pass — `moe_scatter_reduce` then needs no changes at all, and the
+    // scale multiply is exactly equivalent to `moe_accumulate_scaled`'s per-token
+    // semantics since it's linear in the down output.
+    let dsb: Option<&dyn Buffer> = match down_scale {
+        Some(ds) => Some(r(*ds)?),
+        None => None,
+    };
+    rec.moe_bucket_scatter(
+        ids.as_ref(),
+        wts.as_ref(),
+        offsets.as_ref(),
+        fill.as_ref(),
+        bucket_rows.as_ref(),
+        bucket_wts.as_ref(),
+        inv_pos.as_ref(),
+        dsb,
+        n_pairs,
+        n_used,
+    );
+
+    let (gw, dw) = (r(*gate_exps)?, r(*down_exps)?);
+    // Gather+quant all assignments into the packed layout in one pass.
+    let qh = qha.map(|k| pool[&k].as_ref());
+    rec.quant_q8_gather_with(
+        xb,
+        bucket_rows.as_ref(),
+        pool[&qa].as_ref(),
+        pool[&qda].as_ref(),
+        pool[&qsa].as_ref(),
+        qh,
+        n_pairs,
+        ne,
+    );
+    // `sact` (the activation's per-block min-correction sums) is only READ by the
+    // dtypes in `infr_core::tensor::MOE_MMQ_SACT_DTYPES` (Q4_K/Q5_K/Q5_1/Q4_1) — the
+    // rest of `MOE_MMQ_DTYPES` are symmetric (no min term), and Q2_K (also
+    // min-carrying) self-computes its own narrower Σx in-shader instead (its 16-elem
+    // sub-block is half `sact`'s 32-elem granularity — see
+    // `native_gemm_mmq_q2_k.comp`'s doc). Same split `down_needs_sact` already uses
+    // below. Mirrored per-role here since gate/up can each independently be any
+    // `MOE_MMQ_DTYPES` member.
+    let gate_needs_sact = infr_core::tensor::moe_mmq_needs_sact(gdt);
+    rec.matmul_mmq_experts_with(
+        gdt,
+        "expert_gateup",
+        pool[&qa].as_ref(),
+        pool[&qda].as_ref(),
+        gate_needs_sact.then(|| pool[&qsa].as_ref()),
+        qh,
+        gw,
+        0,
+        stride,
+        counts.as_ref(),
+        offsets.as_ref(),
+        pool[&ge].as_ref(),
+        rows,
+        ne,
+        gu_width,
+        n_expert_local,
+        n_used,
+    );
+    if let Some(ue) = ue {
+        // Split (qwen3moe, llama4): the up GEMM reads the same quantized activations
+        // and writes its own buffer — disjoint from the gate GEMM, no barrier needed.
+        let up_needs_sact = infr_core::tensor::moe_mmq_needs_sact(udt);
+        rec.suppress_sync(true);
+        rec.matmul_mmq_experts_with(
+            udt,
+            "expert_gateup",
+            pool[&qa].as_ref(),
+            pool[&qda].as_ref(),
+            up_needs_sact.then(|| pool[&qsa].as_ref()),
+            qh,
+            r(*up_exps)?,
+            0,
+            stride,
+            counts.as_ref(),
+            offsets.as_ref(),
+            pool[&ue].as_ref(),
+            rows,
+            ne,
+            nff,
+            n_expert_local,
+            n_used,
+        );
+        rec.suppress_sync(false);
+        // llama4 weight-before-FFN: scale the gate/up GEMM outputs by the packed
+        // per-pair routing weight (`bucket_wts`, indexed the same way `ge`/`ue` are
+        // packed) BEFORE the activation — exact-equivalent to the CPU's input-side
+        // fold (see `moe_weight_scale`'s doc). `moe_scatter_reduce` below is told
+        // `prescaled` so it doesn't apply the weight a second time.
+        if *weight_before {
+            rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts.as_ref(), n_pairs, nff);
+            rec.moe_weight_scale(pool[&ue].as_ref(), bucket_wts.as_ref(), n_pairs, nff);
+        }
+        rec.silu_mul(
+            pool[&ge].as_ref(),
+            pool[&ue].as_ref(),
+            pool[&ae].as_ref(),
+            n_pairs * nff,
+            *swiglu_clamp,
+        );
+    } else {
+        // Fused: `ge` already holds [n_pairs, 2*nff] (gate half first, up half second
+        // per row) from the single wide GEMM above.
+        if *weight_before {
+            rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts.as_ref(), n_pairs, gu_width);
+        }
+        match act {
+            Activation::Silu => rec.silu_mul_fused(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                n_pairs,
+                nff,
+                *swiglu_clamp,
+            ),
+            Activation::Gelu => rec.gelu_mul_fused(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                n_pairs,
+                nff,
+                *swiglu_clamp,
+            ),
+            Activation::Sigmoid => {
+                return Err(be(
+                    "vulkan adapter: fused_gate_up batched MoeFfn Sigmoid unsupported",
+                ))
+            }
+        }
+    }
+    let dh = dha.map(|k| pool[&k].as_ref());
+    rec.op_part(Part::ExpertsDown);
+    rec.quant_q8_with(
+        pool[&ae].as_ref(),
+        pool[&dqa].as_ref(),
+        pool[&dda].as_ref(),
+        pool[&dsa].as_ref(),
+        dh,
+        n_pairs,
+        nff,
+    );
+    // The min-carrying down formats (Q4_K/Q5_K's K-quant min, Q5_1/Q4_1's legacy min)
+    // bind `sact` — the rest of `MOE_MMQ_DTYPES` are symmetric (no min), and Q2_K
+    // self-computes its own min term in-shader (see the gate/up `_needs_sact` comment
+    // above), same as the per-token path's dtype-gated `sact` use.
+    let down_needs_sact = infr_core::tensor::moe_mmq_needs_sact(ddt);
+    rec.matmul_mmq_experts_with(
+        ddt,
+        "expert_down",
+        pool[&dqa].as_ref(),
+        pool[&dda].as_ref(),
+        down_needs_sact.then(|| pool[&dsa].as_ref()),
+        dh,
+        dw,
+        0,
+        down_stride,
+        counts.as_ref(),
+        offsets.as_ref(),
+        pool[&ye].as_ref(),
+        rows,
+        nff,
+        ne,
+        n_expert_local,
+        n_used,
+    );
+    rec.moe_scatter_reduce(
+        pool[&ye].as_ref(),
+        bucket_wts.as_ref(),
+        inv_pos.as_ref(),
+        yb,
+        rows,
+        ne,
+        n_used,
+        *weight_before,
+    );
+    transient.extend([
+        logits,
+        ids,
+        wts,
+        counts,
+        offsets,
+        fill,
+        bucket_rows,
+        bucket_wts,
+        inv_pos,
+    ]);
     Ok(())
 }

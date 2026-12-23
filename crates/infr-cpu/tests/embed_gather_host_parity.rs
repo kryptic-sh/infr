@@ -7,7 +7,7 @@
 //! lives in `infr-core`, which the fingerprint hashes. That is only sound while the two paths
 //! agree to the last bit, which is what this checks: the host embed dequantizes the whole table
 //! with `dequant_block` and multiplies each row by the embedding scale
-//! (`seam/runner.rs`'s `embed_scale`).
+//! (`seam/runner/decode.rs`'s `embed_scale`).
 
 use std::sync::Arc;
 

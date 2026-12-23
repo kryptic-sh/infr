@@ -258,10 +258,10 @@ hardware, as `pager.rs`'s own test module already is.
 ### 3.2 The block model
 
 A **block** is one unit of paging: exactly what the seam's `wload` closure
-(`infr-llama/src/seam/runner.rs`) uploads as a group — a fused qkv triple, a
-fused gate+up pair, a single projection, one MoE expert's one role. That
-definition already exists on both sides and keeping it is what stops the plan
-and the loader drifting.
+(`infr-llama/src/seam/runner/weight_order.rs`) uploads as a group — a fused qkv
+triple, a fused gate+up pair, a single projection, one MoE expert's one role.
+That definition already exists on both sides and keeping it is what stops the
+plan and the loader drifting.
 
 ```rust
 /// One contiguous byte range of the model file.

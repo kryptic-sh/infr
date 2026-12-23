@@ -508,8 +508,9 @@ near-zero-probability experts.
   `moe_topk.comp` must select on the biased score and weight from the unbiased.
 - YaRN ramp precomputation at load.
 - A new `MixerW::Mla(MlaW { .. })` variant plus a third branch in each of the
-  three lockstep loops in `runner.rs` (`wload`, `wpush`, emit). The file's own
-  comments say these MUST mirror; getting them out of step is silent corruption.
+  three lockstep loops in the runner (`wload` and `wpush` in
+  `runner/weight_order.rs`, emit in `runner.rs`). The file's own comments say
+  these MUST mirror; getting them out of step is silent corruption.
 
 ### Done when
 
@@ -702,7 +703,7 @@ shown to go red before being trusted.
   activation-precision A/B. Its pp512 matching the earlier `exact_linear_acts`
   measurement to within a point is what makes it trustworthy as one anyway.
 - The Metal MLA path was not looked at at all, and the residual fix was verified
-  on CPU and Vulkan only. Metal shares the same `seam/runner.rs` emit, so it
+  on CPU and Vulkan only. Metal shares the same `seam/runner/mla.rs` emit, so it
   gets the fix by construction, but nothing was RUN there.
 - Whether V3/V3.2/V4 were affected is **untested**. They share the `MixerW::Mla`
   arm, so they were, but the 671B V3.2 has no llama.cpp oracle on this box (it

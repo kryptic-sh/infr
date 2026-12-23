@@ -78,7 +78,7 @@ layer's `exp_probs_b` does, and `wpush` pushes exactly one of the two.
 
 ## The ratio-0 layer emit
 
-`seam::runner`'s `MixerW::Dsv4` arm emits, per layer:
+The `MixerW::Dsv4` emit (`seam/runner/dsv4.rs`) emits, per layer:
 
 ```text
 hc wrap (attn) : rmsnorm(res, ones) -> Linear(hc_attn_fn) -> HyperConnectMix

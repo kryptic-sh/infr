@@ -850,7 +850,7 @@ fn gpu_runs_an_exl3_directory_as_its_dense_twin() {
 /// (the gate/up and `svh` swaps were not run). Which signs pair with which weight is not held by
 /// this test. The handle side (the positions of `weights` and `wspecs` to the sign handles) is held
 /// by `signs_are_paired_with_their_trellis_weight_by_upload_order` in `seam::exl3`; the upload side
-/// is paired by construction in `wload` (`seam::runner`), where the one branch that yields a
+/// is paired by construction in `wload` (`seam::runner::weight_order`), where the one branch that yields a
 /// `DType::Exl3` upload also records the name the sign uploads follow. That the native kernels ran
 /// is asserted, because the dense route also lands inside the row.
 #[test]

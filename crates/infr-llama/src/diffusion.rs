@@ -301,7 +301,7 @@ fn denoise_block(
             DenoiseOutcome::Logits(logits) => {
                 // Per-position argmax / entropy(softmax(raw*temp_inv)) / one multinomial draw from
                 // that softmax using the pre-drawn `u[pos]` (`diffusion.cpp:583-612`'s `worker`) —
-                // the host fallback path (CPU/Metal always; Vulkan when the GPU reducer declined).
+                // the host reduction, which the CPU and Metal sessions take.
                 // The arithmetic is `Op::EbSample`'s reference, one row per position.
                 //
                 // Perf (profiled via samply: this loop's `exp`/`ln` calls — glibc's correctly-rounded
@@ -336,8 +336,8 @@ fn denoise_block(
                 sc_buffer = Some(logits); // this step's raw logits self-condition the next
             }
             DenoiseOutcome::Reduced(r) => {
-                // Perf slice 3: the GPU already computed exactly what the branch above would have
-                // (see `dg_eb_sample.comp` + its host-reference unit test) — just adopt its output.
+                // Perf slice 3: the GPU already computed what the branch above would have
+                // (`Op::EbSample`) — just adopt its output.
                 argmax_canvas = r.argmax;
                 entropy = r.entropy;
                 denoiser = r.sampled;

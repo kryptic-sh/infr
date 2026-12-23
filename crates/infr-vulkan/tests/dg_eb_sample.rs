@@ -1,8 +1,10 @@
 // DiffusionGemma perf slice 3 (docs/models/diffusion-gemma.md): validates the fused GPU entropy-bound
-// sampler reduction (`dg_eb_sample.comp` / `Backend::eb_sample_reduce`) against a host reference
+// sampler reduction (`dg_eb_sample.comp`, `Op::EbSample`'s lowering) against a host reference
 // that's a straight port of `diffusion.rs::denoise_block`'s `per_pos` closure — same math, same
 // iteration order — so a divergence here means the GPU kernel, not the host sampler, is wrong.
-use infr_core::backend::{Backend, BufferUsage};
+use infr_core::backend::{Backend, Bindings, BufferUsage};
+use infr_core::graph::{Graph, Op};
+use infr_core::tensor::{DType, TensorDesc};
 use infr_vulkan::VulkanBackend;
 
 /// Host reference: EXACTLY `diffusion.rs::denoise_block`'s `per_pos` closure (argmax over
@@ -112,25 +114,44 @@ fn run_case_with(
         .unwrap();
     be.upload(logits_buf.as_ref(), bytemuck::cast_slice(&logits))
         .unwrap();
-    let u_buf = be.alloc(u.len() * 4, BufferUsage::Activations).unwrap();
-    be.upload(u_buf.as_ref(), bytemuck::cast_slice(&u)).unwrap();
+    // The op's `draws`: one uniform per row, then the temperature divisor.
+    let mut draws = u.clone();
+    draws.push(temp_inv);
+    let draws_buf = be.alloc(draws.len() * 4, BufferUsage::Staging).unwrap();
+    be.upload(draws_buf.as_ref(), bytemuck::cast_slice(&draws))
+        .unwrap();
     let argmax_buf = be.alloc(rows * 4, BufferUsage::Activations).unwrap();
     let entropy_buf = be.alloc(rows * 4, BufferUsage::Activations).unwrap();
     let sampled_buf = be.alloc(rows * 4, BufferUsage::Activations).unwrap();
 
-    let ok = be
-        .eb_sample_reduce(
-            logits_buf.as_ref(),
-            u_buf.as_ref(),
-            rows,
-            vocab,
-            temp_inv,
-            argmax_buf.as_ref(),
-            entropy_buf.as_ref(),
-            sampled_buf.as_ref(),
-        )
-        .unwrap();
-    assert!(ok, "Vulkan backend should implement eb_sample_reduce");
+    let f32d = |shape| TensorDesc::new(shape, DType::F32);
+    let mut g = Graph::new();
+    let x = g.input(f32d(vec![rows, vocab]));
+    let d = g.input(f32d(vec![rows + 1]));
+    let [argmax, entropy, sampled] = [(); 3].map(|()| g.output(f32d(vec![rows])));
+    g.push(Op::EbSample {
+        x,
+        draws: d,
+        dst_argmax: argmax,
+        dst_entropy: entropy,
+        dst_sampled: sampled,
+        rows: rows as u32,
+        n: vocab as u32,
+    });
+    let mut binds = Bindings::new();
+    binds.bind(x, logits_buf.as_ref());
+    binds.bind(d, draws_buf.as_ref());
+    binds.bind(argmax, argmax_buf.as_ref());
+    binds.bind(entropy, entropy_buf.as_ref());
+    binds.bind(sampled, sampled_buf.as_ref());
+    let plan = be.compile(&g).unwrap();
+    be.execute(plan.as_ref(), &binds).unwrap();
+    // The sampler's graph is not a forward: the submit splitter must not learn from it.
+    assert_eq!(
+        be.last_forward_dispatches(),
+        0,
+        "the sample fed the submit splitter"
+    );
 
     let mut argmax_out = vec![0u8; rows * 4];
     be.download(argmax_buf.as_ref(), &mut argmax_out).unwrap();

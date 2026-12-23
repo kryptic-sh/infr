@@ -221,14 +221,13 @@ impl<B: infr_core::backend::Backend> DiffusionGemmaSession<B> {
     /// instead of panicking before [`prefill`](Self::prefill) is ever called (an empty prompt,
     /// P=0).
     ///
-    /// Perf slice 3: when the backend reduces on the GPU (Vulkan) and `u` is `Some`, the runner
-    /// tries the entropy-bound sampler reducer on this step's logits (see [`DenoiseOutcome`]) —
+    /// Perf slice 3: when the session asks for the reduced outcome (Vulkan) and `u` is `Some`, the
+    /// runner runs `Op::EbSample` on this step's logits (see [`DenoiseOutcome`]) —
     /// `sample_temp_inv` is THIS step's sampler temperature divisor (`denoise_block`'s local
     /// `temp_inv`, distinct from `temp_inv`, the PREVIOUS step's self-conditioning divisor) and
     /// `u` is `canvas_tokens.len()` host-drawn uniform `[0,1)` floats (the seeded CDF-inversion
-    /// draw). `u: None` always takes the full-logits path; so does a backend that does not
-    /// reduce, whatever `u` is, and the reducing backend may also decline on its own. Callers
-    /// handle both outcomes.
+    /// draw). `u: None` always takes the full-logits path, and so do the CPU and Metal sessions,
+    /// whatever `u` is. Callers handle both outcomes.
     pub fn denoise(
         &mut self,
         model: &SeamModel,

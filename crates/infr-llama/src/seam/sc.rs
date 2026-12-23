@@ -4,7 +4,9 @@
 use super::runner::DecodeHandles;
 use crate::Config;
 use anyhow::{anyhow, Result as AResult};
-use infr_core::backend::{Backend, Buffer, BufferUsage, Plan};
+use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Plan};
+use infr_core::graph::{Graph, Op};
+use infr_core::tensor::{DType, TensorDesc, TensorId};
 
 /// Phase-A perf: one (canvas_len, prompt_len)-shaped DiffusionGemma canvas-denoise graph, compiled
 /// once and replayed across every denoise step that shares the shape (see the `denoise_req` branch
@@ -34,6 +36,98 @@ pub(super) struct DenoiseCache {
     /// Metal `sc` path (`plan_sc && !dyn_sc`). Vulkan's `dyn_sc` path reads `SeamKv::sc_ping`
     /// directly instead (no per-plan buffer, no host premultiply) — see the denoise call site.
     pub(super) sc_logits_buf: Option<Box<dyn Buffer>>,
+    /// The sampler's plan for this canvas length, built by the first step that asks for the
+    /// reduced outcome ([`DenoiseReq::u`]).
+    pub(super) eb: Option<EbPlan>,
+}
+
+/// The one-op graph of [`Op::EbSample`] over `[rows, vocab]` canvas logits, compiled once and run
+/// on each step's freshly written logits, after that step's forward.
+pub(super) struct EbPlan {
+    plan: Box<dyn Plan>,
+    rows: usize,
+    x: TensorId,
+    draws: TensorId,
+    argmax: TensorId,
+    entropy: TensorId,
+    sampled: TensorId,
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl EbPlan {
+    pub(super) fn new(be: &dyn Backend, rows: usize, vocab: usize) -> AResult<Self> {
+        let f32d = |shape| TensorDesc::new(shape, DType::F32);
+        let mut g = Graph::new();
+        let x = g.input(f32d(vec![rows, vocab]));
+        let draws = g.input(f32d(vec![rows + 1]));
+        let [argmax, entropy, sampled] = [(); 3].map(|()| g.output(f32d(vec![rows])));
+        g.push(Op::EbSample {
+            x,
+            draws,
+            dst_argmax: argmax,
+            dst_entropy: entropy,
+            dst_sampled: sampled,
+            rows: rows as u32,
+            n: vocab as u32,
+        });
+        Ok(Self {
+            plan: be.compile(&g).map_err(|e| anyhow!("{e}"))?,
+            rows,
+            x,
+            draws,
+            argmax,
+            entropy,
+            sampled,
+        })
+    }
+
+    /// Reduce `logits` with the host-drawn uniforms `u`, one per row, under `temp_inv`.
+    pub(super) fn run(
+        &self,
+        be: &dyn Backend,
+        logits: &dyn Buffer,
+        u: &[f32],
+        temp_inv: f32,
+    ) -> AResult<EbReduced> {
+        let rows = self.rows;
+        if u.len() != rows {
+            return Err(anyhow!(
+                "denoise: u length {} != {rows} (canvas rows)",
+                u.len()
+            ));
+        }
+        let mut draws = u.to_vec();
+        draws.push(temp_inv);
+        let alloc = |bytes, usage| be.alloc(bytes, usage).map_err(|e| anyhow!("{e}"));
+        let draws_buf = alloc(draws.len() * 4, BufferUsage::Staging)?;
+        be.upload(draws_buf.as_ref(), bytemuck::cast_slice(&draws))
+            .map_err(|e| anyhow!("{e}"))?;
+        let argmax_buf = alloc(rows * 4, BufferUsage::Readback)?;
+        let entropy_buf = alloc(rows * 4, BufferUsage::Readback)?;
+        let sampled_buf = alloc(rows * 4, BufferUsage::Readback)?;
+        let mut b = Bindings::new();
+        b.bind(self.x, logits);
+        b.bind(self.draws, draws_buf.as_ref());
+        b.bind(self.argmax, argmax_buf.as_ref());
+        b.bind(self.entropy, entropy_buf.as_ref());
+        b.bind(self.sampled, sampled_buf.as_ref());
+        be.execute(self.plan.as_ref(), &b)
+            .map_err(|e| anyhow!("{e}"))?;
+        let mut argmax = vec![0u32; rows];
+        be.download(argmax_buf.as_ref(), bytemuck::cast_slice_mut(&mut argmax))
+            .map_err(|e| anyhow!("{e}"))?;
+        let mut entropy = vec![0f32; rows];
+        be.download(entropy_buf.as_ref(), bytemuck::cast_slice_mut(&mut entropy))
+            .map_err(|e| anyhow!("{e}"))?;
+        let mut sampled = vec![0u32; rows];
+        be.download(sampled_buf.as_ref(), bytemuck::cast_slice_mut(&mut sampled))
+            .map_err(|e| anyhow!("{e}"))?;
+        Ok(EbReduced {
+            argmax,
+            entropy,
+            sampled,
+        })
+    }
 }
 
 /// Phase-A perf: DiffusionGemma's self-conditioning gated-MLP weights, dequantized ONCE (see
@@ -276,29 +370,27 @@ pub(crate) struct DenoiseReq<'a> {
     /// (no full download — see `u`'s doc).
     pub out_logits: &'a mut Vec<f32>,
     /// Perf slice 3 (docs/models/diffusion-gemma.md): `Some` when the caller wants THIS step's raw logits
-    /// reduced on-GPU into {argmax, entropy, sampled} instead of downloaded whole (see
-    /// `Backend::eb_sample_reduce`) — `Some(u)` where `u` is `canvas_tokens.len()` host-drawn
-    /// uniform `[0,1)` floats (the seeded CDF-inversion draw, `Rng::next_f32_01` per canvas row).
-    /// `None` (CPU/Metal sessions) always takes the ordinary full-logits path. Even when `Some`,
-    /// the backend may not support the reducer (falls back to full logits) — check `reduced`.
+    /// reduced on the backend into {argmax, entropy, sampled} instead of downloaded whole (see
+    /// [`Op::EbSample`]) — `Some(u)` where `u` is `canvas_tokens.len()` host-drawn uniform
+    /// `[0,1)` floats (the seeded CDF-inversion draw, `Rng::next_f32_01` per canvas row). `None`
+    /// takes the ordinary full-logits path, as the CPU and Metal sessions do.
     pub u: Option<&'a [f32]>,
     /// This step's sampler temperature divisor (`softmax(raw * sample_temp_inv)`, i.e.
     /// `denoise_block`'s local `temp_inv` — NOT `Self::temp_inv`, which is the PREVIOUS step's
     /// self-conditioning divisor). Only meaningful when `u` is `Some`.
     pub sample_temp_inv: f32,
-    /// Filled `Some` iff the GPU reducer actually ran this call (`u.is_some()` AND the backend
-    /// supports it) — see `u`'s doc. `None` on entry; still `None` on return means the caller
-    /// must read the (fully populated) `out_logits` instead.
+    /// Filled `Some` iff the reducer ran this call, which is when `u` is `Some`. `None` on entry;
+    /// still `None` on return means the caller must read the (fully populated) `out_logits`
+    /// instead.
     pub reduced: &'a mut Option<EbReduced>,
 }
 
-/// Perf slice 3 (docs/models/diffusion-gemma.md, `Backend::eb_sample_reduce`): one denoise step's sampler
-/// state reduced entirely on-GPU, one entry per canvas row — the `argmax`/`entropy`/`sampled`
-/// triple `diffusion.rs::denoise_block`'s host `per_pos` closure used to compute from the FULL
-/// downloaded `[C, vocab]` logits. Mirrors that closure's math exactly (NOT bit-identical — see
-/// `Backend::eb_sample_reduce`'s doc); `sampled[pos]` is only ever consumed by the caller for
-/// positions this step's entropy bound actually ACCEPTS (see `denoise_block`'s accept loop) — the
-/// renoise path never reads GPU data.
+/// Perf slice 3 (docs/models/diffusion-gemma.md, [`Op::EbSample`]): one denoise step's sampler
+/// state reduced on the backend, one entry per canvas row — the `argmax`/`entropy`/`sampled`
+/// triple `diffusion.rs::denoise_block`'s host reduction computes from the FULL downloaded
+/// `[C, vocab]` logits. The same math; a GPU's bits differ (see the op's doc). `sampled[pos]` is
+/// only ever consumed by the caller for positions this step's entropy bound actually ACCEPTS (see
+/// `denoise_block`'s accept loop) — the renoise path never reads it.
 // `pub` (not `pub(crate)`): both types below flow through `DiffusionSession::denoise`'s return
 // type, and that trait is `pub` (`crate::diffusion`) — a private type in a public trait's
 // signature is a hard compile error, not just a lint.
@@ -309,8 +401,8 @@ pub struct EbReduced {
 }
 
 /// A [`crate::diffusion::DiffusionSession::denoise`] call's outcome — either the ordinary full
-/// `[C, vocab]` raw logits (CPU/Metal always; Vulkan when the GPU reducer wasn't requested or
-/// wasn't available) or this step's sampler state already reduced on-GPU (Vulkan perf slice 3).
+/// `[C, vocab]` raw logits (CPU/Metal always; Vulkan when the reducer wasn't requested) or this
+/// step's sampler state already reduced on the GPU (Vulkan perf slice 3).
 pub enum DenoiseOutcome {
     Logits(Vec<f32>),
     Reduced(EbReduced),
@@ -318,7 +410,7 @@ pub enum DenoiseOutcome {
 
 #[cfg(test)]
 mod tests {
-    use super::ensure_sc_ping;
+    use super::{ensure_sc_ping, EbPlan};
     use infr_core::backend::Buffer;
 
     /// The pair follows the canvas: allocated on first use, kept while the size holds, and
@@ -344,5 +436,33 @@ mod tests {
             "longer canvas: regrown"
         );
         assert_eq!(len(&ping), (long, long));
+    }
+
+    /// The plan hands the op its draws and temperature and reads its three results back: each row
+    /// is the reference's row function on that row, and a second step reuses the plan.
+    #[test]
+    fn eb_plan_reduces_each_row_of_the_bound_logits() {
+        use infr_core::backend::{Backend, BufferUsage};
+        let be = infr_cpu::CpuBackend::new();
+        let (rows, vocab) = (2usize, 5usize);
+        let logits: [f32; 10] = [0.0, 2.0, 1.0, 0.5, -1.0, 3.0, 0.0, 3.0, 1.0, 2.0];
+        let lb = be.alloc(rows * vocab * 4, BufferUsage::Readback).unwrap();
+        be.upload(lb.as_ref(), bytemuck::cast_slice(&logits))
+            .unwrap();
+        let plan = EbPlan::new(&be, rows, vocab).unwrap();
+        let mut scratch = vec![0f32; vocab];
+        for (u, temp_inv) in [([0.1f32, 0.9], 1.0f32), ([0.7, 0.3], 2.5)] {
+            let got = plan.run(&be, lb.as_ref(), &u, temp_inv).unwrap();
+            for r in 0..rows {
+                let row = &logits[r * vocab..(r + 1) * vocab];
+                let want = infr_core::sampling::eb_sample_row(row, temp_inv, u[r], &mut scratch);
+                assert_eq!(
+                    (got.argmax[r], got.entropy[r], got.sampled[r]),
+                    want,
+                    "row {r} at temp_inv {temp_inv}"
+                );
+            }
+        }
+        assert!(plan.run(&be, lb.as_ref(), &[0.5], 1.0).is_err());
     }
 }

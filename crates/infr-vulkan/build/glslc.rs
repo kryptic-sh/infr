@@ -67,6 +67,7 @@ enum GlslcError {
     },
 }
 
+/// A [`crate::shaders::Entry`] with owned parts, so that a twin can add to them.
 pub(crate) type Build = (String, String, Vec<String>);
 
 /// Compile every `(source stem, output stem, defines)` build to `{out}/{output stem}.spv`, the

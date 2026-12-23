@@ -1,0 +1,52 @@
+//! The pooled int8 activations (`quant_q8`) the quantized `Linear` routes share, and their
+//! pool tags.
+
+use super::*;
+
+/// Pool tags of the `quant_q8` outputs `(codes, block scales, block sums)` the decode tier
+/// (`m == 1`) and the multi-row verify tier each own: the two tiers keep separate pool and memo
+/// tags.
+pub(in crate::adapter) const Q8_TAGS_DECODE: (&str, &str, &str) =
+    ("mmv_qa", "mmv_dact", "mmv_sact");
+
+pub(super) const Q8_TAGS_VERIFY: (&str, &str, &str) = ("mmvr_qa", "mmvr_dact", "mmvr_sact");
+
+/// The pooled `quant_q8` outputs of one activation matrix, as pool keys (only the `exp_int8`
+/// `kq_warp` arms use [`quant_q8_pooled`] so far; `B-QUANT-Q8-POOLED-REUSE`).
+pub(in crate::adapter) struct Q8Act {
+    pub(in crate::adapter) qa: (&'static str, usize),
+    pub(in crate::adapter) dact: (&'static str, usize),
+    sact: (&'static str, usize),
+}
+
+/// Get-or-alloc the three `quant_q8` outputs for `m` rows of `in_f` and, unless `reuse` says the
+/// same `x` was already quantized into them, record the quantize.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::adapter) fn quant_q8_pooled(
+    rec: &Recorder<'_>,
+    pool: &mut ScratchPool,
+    be_: &VulkanBackend,
+    xb: &dyn Buffer,
+    m: usize,
+    in_f: usize,
+    tags: (&'static str, &'static str, &'static str),
+    reuse: bool,
+) -> Result<Q8Act> {
+    let nblk = in_f / 32;
+    let act = Q8Act {
+        qa: pooled(pool, be_, tags.0, m * in_f)?,
+        dact: pooled(pool, be_, tags.1, m * nblk * 2)?,
+        sact: pooled(pool, be_, tags.2, m * nblk * 2)?,
+    };
+    if !reuse {
+        rec.quant_q8(
+            xb,
+            pool[&act.qa].as_ref(),
+            pool[&act.dact].as_ref(),
+            pool[&act.sact].as_ref(),
+            m,
+            in_f,
+        );
+    }
+    Ok(act)
+}

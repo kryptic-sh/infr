@@ -9419,8 +9419,8 @@ answer).
 Start with the f32 float GEMV family (`native_gemv`: `native_q4k`, `native_q6k`,
 `native_q5_0`, `native_q8_0`, declared `F32_LINEAR`), which gemma3-1b's float
 prefill runs. Nothing models it today: it has no precision case and no `Order`
-class (`precision_table/table.rs`, `pending!("S5d", …)`), and the `Order` models
-that exist are private, test-only floor models in `infr-vulkan`'s
+class (`precision_table/table.rs`, a row whose `reason` says so), and the
+`Order` models that exist are private, test-only floor models in `infr-vulkan`'s
 `kernel_precision`, which the CPU emulation (`infr-cpu`) cannot call. The work
 is: model its order (64 lanes, each taking the 32-element sub-blocks strided by
 64 into one accumulator, each sub-block's 32 terms summed in order before it is

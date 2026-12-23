@@ -409,14 +409,15 @@ test and tap as above.
 found, each modelled and tested as above. If it is the float GEMV family
 (`native_gemv`: `native_q4k`, `native_q6k`, `native_q5_0`, `native_q8_0`,
 declared `F32_LINEAR`), that row has no precision case and no order class
-(`precision_table/table.rs`, `pending!("S5d", …)`; `SumOrder::LaneTree64` is its
-shape as a floor variant only): model it per `B-EMU-GPU-REDUCTION-ORDERS` (64
-lanes, 32-element sub-blocks strided by 64, each summed in order before it is
-added, then the fixed halving tree; only the inner loop's association and fma
-contraction are the driver's) and give the row its precision case. If it is the
-F16-operand coopmat GEMM, its RDNA3 accumulate is `Order::CoopmatRdna3`, fitted
-bit for bit on the XTX, and the inventory says what the Raphael iGPU takes
-instead. Every binding phase ends in the LM head, so S4 cannot pass without it.
+(`precision_table/table.rs`, a row whose `reason` says so;
+`SumOrder::LaneTree64` is its shape as a floor variant only): model it per
+`B-EMU-GPU-REDUCTION-ORDERS` (64 lanes, 32-element sub-blocks strided by 64,
+each summed in order before it is added, then the fixed halving tree; only the
+inner loop's association and fma contraction are the driver's) and give the row
+its precision case. If it is the F16-operand coopmat GEMM, its RDNA3 accumulate
+is `Order::CoopmatRdna3`, fitted bit for bit on the XTX, and the inventory says
+what the Raphael iGPU takes instead. Every binding phase ends in the LM head, so
+S4 cannot pass without it.
 
 The int8 GEMMs' forms are not known: `measure_reduction_orders`' int8 classes
 use inputs on which a contraction cannot show, so S3 measures them, on inputs

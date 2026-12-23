@@ -134,6 +134,54 @@ impl MetalBackend {
         Ok(())
     }
 
+    /// `Op::EbSample` on the host: the logits are read out of unified memory whole and reduced by
+    /// the reference's own row function, one row after another. There is no Metal kernel for it.
+    pub(super) fn eb_sample(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, r, .. } = cx;
+        infr_core::graph::check_eb_sample(g, op)
+            .map_err(|e| Error::Unsupported(format!("metal {e}")))?;
+        let Op::EbSample {
+            x,
+            draws,
+            dst_argmax,
+            dst_entropy,
+            dst_sampled,
+            rows,
+            n,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::EbSample` here");
+        };
+        self.ensure_host(r, g, x)?;
+        self.ensure_host(r, g, draws)?;
+        let (rows, n) = (rows as usize, n as usize);
+        let logits = &r.vals[x.0 as usize];
+        let draws = &r.vals[draws.0 as usize];
+        let temp_inv = draws[rows];
+        let mut scratch = vec![0f32; n];
+        let per_row: Vec<(u32, f32, u32)> = (0..rows)
+            .map(|row| {
+                let logits = &logits[row * n..(row + 1) * n];
+                infr_core::sampling::eb_sample_row(logits, temp_inv, draws[row], &mut scratch)
+            })
+            .collect();
+        for (dst, values) in [
+            (
+                dst_argmax,
+                per_row.iter().map(|v| f32::from_bits(v.0)).collect(),
+            ),
+            (dst_entropy, per_row.iter().map(|v| v.1).collect()),
+            (
+                dst_sampled,
+                per_row.iter().map(|v| f32::from_bits(v.2)).collect(),
+            ),
+        ] {
+            r.vals[dst.0 as usize] = values;
+            r.loc[dst.0 as usize] = Loc::Host;
+        }
+        Ok(())
+    }
+
     pub(super) fn argmax(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
         let RunCtx { r, .. } = cx;
         let Op::Argmax { x, dst, n, rows } = *op else {

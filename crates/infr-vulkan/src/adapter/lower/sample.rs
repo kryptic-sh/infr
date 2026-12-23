@@ -67,6 +67,69 @@ pub(in crate::adapter) fn sample(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     Ok(())
 }
 
+pub(in crate::adapter) fn eb_sample(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+    let r = cx.resolver();
+    let LowerCtx {
+        be_, rec, graph, ..
+    } = cx;
+    infr_core::graph::check_eb_sample(graph, op).map_err(|e| be(format!("vulkan {e}")))?;
+    let Op::EbSample {
+        x,
+        draws,
+        dst_argmax,
+        dst_entropy,
+        dst_sampled,
+        rows,
+        n,
+    } = op
+    else {
+        unreachable!("`lower_op` sends only `Op::EbSample` here");
+    };
+    let rows = *rows as usize;
+    // `dg_eb_sample.comp` reads `u[row]` and takes the temperature as a push constant, so the
+    // value behind the draws is read here, on the host.
+    let draws = r(*draws)?;
+    let temp_inv = read_f32_at(be_, draws, rows)?;
+    rec.dg_eb_sample(
+        r(*x)?,
+        draws,
+        r(*dst_argmax)?,
+        r(*dst_entropy)?,
+        r(*dst_sampled)?,
+        rows,
+        *n as usize,
+        temp_inv,
+    );
+    Ok(())
+}
+
+/// Element `index` of an f32 buffer the host wrote: straight from the mapping where the buffer is
+/// host-visible (no submit, no sync), else through `download`.
+fn read_f32_at(be_: &VulkanBackend, buf: &dyn Buffer, index: usize) -> Result<f32> {
+    let end = (index + 1) * 4;
+    if buf.len_bytes() < end {
+        return Err(be(format!(
+            "vulkan adapter: a {}-byte buffer has no f32 at index {index}",
+            buf.len_bytes()
+        )));
+    }
+    if let Some(ptr) = buf
+        .as_any()
+        .downcast_ref::<crate::VkBuffer>()
+        .and_then(crate::VkBuffer::mapped_ptr)
+    {
+        let mut b = [0u8; 4];
+        // Safety: the mapping covers the buffer's `len_bytes`, which reaches `end`.
+        unsafe { std::ptr::copy_nonoverlapping(ptr.add(end - 4), b.as_mut_ptr(), 4) };
+        return Ok(f32::from_le_bytes(b));
+    }
+    let mut bytes = vec![0u8; end];
+    be_.download(buf, &mut bytes)?;
+    Ok(f32::from_le_bytes(
+        bytes[end - 4..].try_into().expect("four bytes"),
+    ))
+}
+
 pub(in crate::adapter) fn argmax(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
     let LowerCtx { be_, rec, pool, .. } = cx;

@@ -361,6 +361,22 @@ fn lower_tp_graph(
                 )?;
                 state.insert(dst, Shard::Rep);
             }
+            Op::EbSample {
+                x,
+                dst_argmax,
+                dst_entropy,
+                dst_sampled,
+                ..
+            } => {
+                require(
+                    shard_of(&state, x) == Shard::Rep,
+                    i,
+                    "eb-sample on a sharded tensor is unsupported under TP",
+                )?;
+                state.insert(dst_argmax, Shard::Rep);
+                state.insert(dst_entropy, Shard::Rep);
+                state.insert(dst_sampled, Shard::Rep);
+            }
             Op::ArgmaxProb {
                 x,
                 dst_id,

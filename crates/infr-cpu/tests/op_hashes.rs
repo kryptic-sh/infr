@@ -1250,6 +1250,27 @@ fn elementwise_cases() -> Vec<Case> {
         top_p: 0.9,
     }));
 
+    let (rows, n) = (3usize, 1000usize);
+    let mut c = Case::new("EbSample");
+    let x = c.input_f32(vec![rows, n], 82);
+    let draws = c.input(
+        vec![rows + 1],
+        DType::F32,
+        f32_bytes(&[0.125, 0.5, 0.875, 1.5]),
+    );
+    let dst_argmax = c.output(vec![rows], DType::F32);
+    let dst_entropy = c.output(vec![rows], DType::F32);
+    let dst_sampled = c.output(vec![rows], DType::F32);
+    v.push(c.push(Op::EbSample {
+        x,
+        draws,
+        dst_argmax,
+        dst_entropy,
+        dst_sampled,
+        rows: rows as u32,
+        n: n as u32,
+    }));
+
     for dt in [DType::F32, DType::Q4K, DType::Q8_0] {
         let ne = 256usize;
         let mut c = Case::new(format!("EmbedGather {dt:?}"));
@@ -1539,6 +1560,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::Argmax { .. } => "Argmax",
         Op::ArgmaxProb { .. } => "ArgmaxProb",
         Op::Sample { .. } => "Sample",
+        Op::EbSample { .. } => "EbSample",
         Op::EmbedGather { .. } => "EmbedGather",
         Op::GatherI32 { .. } => "GatherI32",
         Op::GatherRows { .. } => "GatherRows",
@@ -1556,7 +1578,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 42;
+const OP_VARIANTS: usize = 43;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -1728,6 +1750,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("HeadGate MoeSharedExpertAdd", 0xe7739c400283a04b),
     ("AttnTemp", 0x0f5b92be7fb74f97),
     ("Argmax ArgmaxProb Sample", 0xd1d986129922ec54),
+    ("EbSample", 0x52be3df08df96efd),
     ("EmbedGather F32", 0x19fc8dbe6d6a31f0),
     ("EmbedGather Q4K", 0x92c4163a7ea78169),
     ("EmbedGather Q8_0", 0xa84e5c4eb092a6b9),

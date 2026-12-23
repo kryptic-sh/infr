@@ -102,3 +102,25 @@ fn the_shared_core_picks_the_token_the_old_sampler_picked() {
     }
     assert!(compared > 10_000, "only {compared} cases compared");
 }
+
+/// One row of the entropy-bound sample, checked against hand-computed values: the lowest of two
+/// equal maxima is the argmax, a flat row's entropy is `ln n` and its draw `u` lands on the index
+/// `ceil(u * n) - 1`, and a row with one extreme logit has no entropy and draws it.
+#[test]
+fn eb_sample_row_reads_argmax_entropy_and_draw_off_the_row() {
+    let mut scratch = vec![0f32; 8];
+    let tied = [0.0, 5.0, 1.0, 5.0, 0.0, 0.0, 0.0, 0.0];
+    assert_eq!(eb_sample_row(&tied, 1.0, 0.0, &mut scratch).0, 1);
+
+    let flat = [0.25f32; 8];
+    for k in 1..=8u32 {
+        let (amax, h, sampled) = eb_sample_row(&flat, 2.0, k as f32 / 8.0, &mut scratch);
+        assert_eq!(amax, 0);
+        assert!((h - 8f32.ln()).abs() < 1e-6, "entropy {h}");
+        assert_eq!(sampled, k - 1, "u = {k}/8");
+    }
+
+    let mut spike = [0.0f32; 8];
+    spike[5] = 1000.0;
+    assert_eq!(eb_sample_row(&spike, 1.0, 0.5, &mut scratch), (5, 0.0, 5));
+}

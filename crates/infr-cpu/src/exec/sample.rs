@@ -1,6 +1,7 @@
 //! Token selection.
 
 use super::*;
+use infr_core::sampling::eb_sample_row;
 
 /// Device-side stochastic sampling reference (see `Op::Sample`): the bounded top-k core the host
 /// `sample_logits` calls too ([`infr_core::sampling`]), with the uniform draw `uu` factored out.
@@ -40,6 +41,51 @@ impl CpuBackend {
         let uu = vals[u.0 as usize][0];
         let tok = sample_token(logits, uu, top_k as usize, temp, top_p);
         rc.set(vals, dst.0 as usize, vec![f32::from_bits(tok)]);
+        Ok(())
+    }
+
+    pub(super) fn op_eb_sample(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx { g, vals, rc, .. } = cx;
+        infr_core::graph::check_eb_sample(g, op)
+            .map_err(|e| self.refuse(format!("cpu backend: {e}")))?;
+        let Op::EbSample {
+            x,
+            draws,
+            dst_argmax,
+            dst_entropy,
+            dst_sampled,
+            rows,
+            n,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::EbSample` here")
+        };
+        // The reference: one `eb_sample_row` per row, rows independent over the pool.
+        let (rows, n) = (rows as usize, n as usize);
+        let logits = &vals[x.0 as usize];
+        let draws = &vals[draws.0 as usize];
+        let temp_inv = draws[rows];
+        let mut per_row = vec![(0u32, 0f32, 0u32); rows];
+        self.pool().for_chunks_mut(&mut per_row, 1, 1, &|r, out| {
+            thread_local! {
+                static SCRATCH: std::cell::RefCell<Vec<f32>> =
+                    const { std::cell::RefCell::new(Vec::new()) };
+            }
+            SCRATCH.with(|cell| {
+                let mut scratch = cell.borrow_mut();
+                if scratch.len() < n {
+                    scratch.resize(n, 0.0);
+                }
+                let row = &logits[r * n..(r + 1) * n];
+                out[0] = eb_sample_row(row, temp_inv, draws[r], &mut scratch[..n]);
+            });
+        });
+        let argmax = per_row.iter().map(|r| f32::from_bits(r.0)).collect();
+        let entropy = per_row.iter().map(|r| r.1).collect();
+        let sampled = per_row.iter().map(|r| f32::from_bits(r.2)).collect();
+        rc.set(vals, dst_argmax.0 as usize, argmax);
+        rc.set(vals, dst_entropy.0 as usize, entropy);
+        rc.set(vals, dst_sampled.0 as usize, sampled);
         Ok(())
     }
 

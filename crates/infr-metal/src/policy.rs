@@ -290,6 +290,7 @@ pub(crate) fn static_walk_live_positions(
             | Op::Argmax { .. }
             | Op::ArgmaxProb { .. }
             | Op::Sample { .. }
+            | Op::EbSample { .. }
             | Op::EmbedGather { .. }
             | Op::GatherI32 { .. }
             | Op::Copy { .. }

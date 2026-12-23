@@ -1,6 +1,7 @@
 use super::diffusion::parse_llama_diffusion_cli_output;
 use super::sweep::nan_safe_ratio_cmp;
 use super::*;
+use crate::test_log::logged;
 
 #[test]
 fn compare_translates_llama_metal_device_for_infr() {
@@ -126,29 +127,6 @@ fn parse_llama_diffusion_cli_output_handles_multibyte_utf8() {
     assert_eq!(res.steps, 25.0);
     assert_eq!(res.e2e_ts, 6.5);
     assert_eq!(res.step_ts, 162.0);
-}
-
-/// Everything the code under test logs, for the test that must see a cell's error.
-fn logged(run: impl FnOnce()) -> String {
-    use std::sync::Mutex;
-    struct Sink(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for Sink {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("log buffer").extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let buffer = Arc::new(Mutex::new(Vec::new()));
-    let sink = buffer.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || Sink(sink.clone()))
-        .finish();
-    tracing::subscriber::with_default(subscriber, run);
-    let bytes = buffer.lock().expect("log buffer").clone();
-    String::from_utf8(bytes).expect("the log is UTF-8")
 }
 
 #[test]

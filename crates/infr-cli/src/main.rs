@@ -13,6 +13,9 @@ mod compare;
 mod sampling_defaults;
 mod tune_check;
 
+#[cfg(test)]
+mod test_log;
+
 use backend::{dev_spec_of, parse_dev_spec, selected_backend, Backend};
 use chat_model::build_chat_model;
 use cli::{Against, Cli, Cmd, TuneCmd, WorkloadArg};

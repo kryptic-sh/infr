@@ -344,7 +344,7 @@ fn attn_mrows_shared_matches_shader() {
                 .find(&format!("\"{name}\""))
                 .unwrap_or_else(|| panic!("{name} not in build/shaders/attn.rs"));
             let entry = &build[at..at + build[at..].find(')').expect("entry end")];
-            let mut flags = vec!["\"-DSC_MAX=256u\"".to_string()];
+            let mut flags = vec!["\"-DSC_MAX=ATTN_MROWS_CHUNK\"".to_string()];
             if g > 1 {
                 flags.push(format!("\"-DGQA_G={g}\""));
             }

@@ -27,13 +27,7 @@ impl<'a> Recorder<'a> {
         vd: usize,
         eps: f32,
     ) {
-        // The shader caches each column block's state [kd, 32] in shared memory (`ss[128*32]`), so kd
-        // must be ≤ 128. qwen35 uses kd=128; assert so a larger head_k_dim fails loudly instead of
-        // corrupting LDS.
-        debug_assert!(
-            kd <= 128,
-            "deltanet shared-state block assumes kd ≤ 128, got {kd}"
-        );
+        assert_shared_limit("deltanet", "kd", kd, DN_MAX_KD);
         let kern = self
             .be
             .kernel("deltanet", crate::kernels::deltanet_spv(), 9, 28);
@@ -89,7 +83,7 @@ impl<'a> Recorder<'a> {
         eps: f32,
         src_stride: usize,
     ) {
-        debug_assert!(kd <= 128);
+        assert_shared_limit("deltanet_strided", "kd", kd, DN_MAX_KD);
         let kern = self.be.kernel(
             "deltanet_strided",
             crate::kernels::deltanet_strided_spv(),
@@ -153,10 +147,7 @@ impl<'a> Recorder<'a> {
         vd: usize,
         eps: f32,
     ) {
-        debug_assert!(
-            kd <= 128,
-            "deltanet_chunked LDS chunk tiles assume kd ≤ 128, got {kd}"
-        );
+        assert_shared_limit("deltanet_chunked", "kd", kd, DN_MAX_KD);
         let kern = self.be.kernel(
             "deltanet_chunked",
             crate::kernels::deltanet_chunked_spv(),
@@ -227,7 +218,7 @@ impl<'a> Recorder<'a> {
         vd: usize,
         eps: f32,
     ) {
-        debug_assert!(kd <= 128, "deltanet split assumes kd ≤ 128, got {kd}");
+        assert_shared_limit("deltanet_chunked_split", "kd", kd, DN_MAX_KD);
         debug_assert!(
             kd.is_multiple_of(16),
             "deltanet_prep's coopmat D/Dq tiles assume kd a multiple of 16, got {kd}"
@@ -363,9 +354,10 @@ impl<'a> Recorder<'a> {
         vd: usize,
         eps: f32,
     ) {
-        debug_assert_eq!(
-            kd, 128,
-            "deltanet_seq assumes kd == 128 (RPL=4 register shards); caller must fall back"
+        assert!(
+            kd == 128,
+            "deltanet_seq_split: kd={kd}, its shader takes kd=128 only (RPL=4 register shards); \
+             the caller falls back"
         );
         debug_assert!(
             vd.is_multiple_of(DN_SEQ_NCOL),

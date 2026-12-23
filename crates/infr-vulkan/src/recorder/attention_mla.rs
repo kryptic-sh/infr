@@ -49,6 +49,10 @@ impl<'a> Recorder<'a> {
         // BEFORE `dst`, which must stay the trailing (hazard-tracked write) binding.
         key_bias: Option<&dyn Buffer>,
     ) {
+        let key_len = (kv_lora_rank + qk_rope_dim) as usize;
+        assert_shared_limit("mla", "key_len", key_len, MLA_MAX_KEY_LEN);
+        let lora = kv_lora_rank as usize;
+        assert_shared_limit("mla", "kv_lora_rank", lora, MLA_MAX_KV_LORA_RANK);
         let mut push = [0u8; 60];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());
         push[4..8].copy_from_slice(&kv_len.to_ne_bytes());

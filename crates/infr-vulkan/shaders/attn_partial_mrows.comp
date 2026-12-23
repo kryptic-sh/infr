@@ -78,8 +78,10 @@ const uint NS = GQA_G * RB;
 const uint HV = 2u;   // vec4 of the head dim a lane owns
 const uint NSG = 4u;  // subgroups in the workgroup
 #endif
-// -DSC_MAX=256 variant: half the score staging for chunk <= 256 — the residency probe. The host's
-// byte count for each build is `kernels::attn_mrows_shared_bytes`.
+// -DSC_MAX=ATTN_MROWS_CHUNK variant: less score staging, for a chunk that fits it — the residency
+// probe. The host's byte count for each build is `kernels::attn_mrows_shared_bytes`.
+#extension GL_GOOGLE_include_directive : require
+#include "shared_limits.glsl"
 #ifndef SC_MAX
 #define SC_MAX 512u
 #endif

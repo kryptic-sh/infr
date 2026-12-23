@@ -11,7 +11,7 @@ pub(super) const ATTN: &[Entry] = &[
     (
         "attn_partial_mrows",
         "attn_partial_mrows_c256",
-        &["-DSC_MAX=256u"],
+        &["-DSC_MAX=ATTN_MROWS_CHUNK"],
     ),
     // A/B escape (INFR_NO_ATTN_HD=1): compile out the hd=256/512 fast paths so a regression
     // on those shapes is diagnosable against the general loops (f16 form-factors only).
@@ -124,27 +124,27 @@ pub(super) const ATTN: &[Entry] = &[
     (
         "attn_partial_mrows",
         "attn_partial_mrows_c256_bda",
-        &["-DSC_MAX=256u", "-DKV_BDA"],
+        &["-DSC_MAX=ATTN_MROWS_CHUNK", "-DKV_BDA"],
     ),
     (
         "attn_partial_mrows",
         "attn_partial_mrows_c256_g2",
-        &["-DSC_MAX=256u", "-DGQA_G=2"],
+        &["-DSC_MAX=ATTN_MROWS_CHUNK", "-DGQA_G=2"],
     ),
     (
         "attn_partial_mrows",
         "attn_partial_mrows_c256_g2_bda",
-        &["-DSC_MAX=256u", "-DGQA_G=2", "-DKV_BDA"],
+        &["-DSC_MAX=ATTN_MROWS_CHUNK", "-DGQA_G=2", "-DKV_BDA"],
     ),
     (
         "attn_partial_mrows",
         "attn_partial_mrows_c256_g4",
-        &["-DSC_MAX=256u", "-DGQA_G=4"],
+        &["-DSC_MAX=ATTN_MROWS_CHUNK", "-DGQA_G=4"],
     ),
     (
         "attn_partial_mrows",
         "attn_partial_mrows_c256_g4_bda",
-        &["-DSC_MAX=256u", "-DGQA_G=4", "-DKV_BDA"],
+        &["-DSC_MAX=ATTN_MROWS_CHUNK", "-DGQA_G=4", "-DKV_BDA"],
     ),
     // The 16-lane twins of the six builds above (`-DSG=16`, `attn_mrows.subgroup`): the host
     // pins requiredSubgroupSize 16 for them. Named `<build>_sg16`, bound and device-address,
@@ -152,32 +152,42 @@ pub(super) const ATTN: &[Entry] = &[
     (
         "attn_partial_mrows",
         "attn_partial_mrows_c256_sg16",
-        &["-DSC_MAX=256u", "-DSG=16"],
+        &["-DSC_MAX=ATTN_MROWS_CHUNK", "-DSG=16"],
     ),
     (
         "attn_partial_mrows",
         "attn_partial_mrows_c256_bda_sg16",
-        &["-DSC_MAX=256u", "-DKV_BDA", "-DSG=16"],
+        &["-DSC_MAX=ATTN_MROWS_CHUNK", "-DKV_BDA", "-DSG=16"],
     ),
     (
         "attn_partial_mrows",
         "attn_partial_mrows_c256_g2_sg16",
-        &["-DSC_MAX=256u", "-DGQA_G=2", "-DSG=16"],
+        &["-DSC_MAX=ATTN_MROWS_CHUNK", "-DGQA_G=2", "-DSG=16"],
     ),
     (
         "attn_partial_mrows",
         "attn_partial_mrows_c256_g2_bda_sg16",
-        &["-DSC_MAX=256u", "-DGQA_G=2", "-DKV_BDA", "-DSG=16"],
+        &[
+            "-DSC_MAX=ATTN_MROWS_CHUNK",
+            "-DGQA_G=2",
+            "-DKV_BDA",
+            "-DSG=16",
+        ],
     ),
     (
         "attn_partial_mrows",
         "attn_partial_mrows_c256_g4_sg16",
-        &["-DSC_MAX=256u", "-DGQA_G=4", "-DSG=16"],
+        &["-DSC_MAX=ATTN_MROWS_CHUNK", "-DGQA_G=4", "-DSG=16"],
     ),
     (
         "attn_partial_mrows",
         "attn_partial_mrows_c256_g4_bda_sg16",
-        &["-DSC_MAX=256u", "-DGQA_G=4", "-DKV_BDA", "-DSG=16"],
+        &[
+            "-DSC_MAX=ATTN_MROWS_CHUNK",
+            "-DGQA_G=4",
+            "-DKV_BDA",
+            "-DSG=16",
+        ],
     ),
     // PROBE (B7 slice 1, tests/attn_ktile_probe.rs only — NOTHING in production dispatches
     // these): LDS-staged K-tile flash-decoding pass 1, one whole 128-dim dot per THREAD out of

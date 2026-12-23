@@ -18,9 +18,11 @@ layout(binding = 4) buffer OB { float o[]; };               // [nh, hd]
 layout(binding = 3) buffer OB { float o[]; };               // [nh, hd]
 #endif
 
-shared float spm[1024];
-shared float spl[1024];
-shared float wexp[1024];
+#extension GL_GOOGLE_include_directive : require
+#include "shared_limits.glsl"
+shared float spm[ATTN_MAX_CHUNKS];
+shared float spl[ATTN_MAX_CHUNKS];
+shared float wexp[ATTN_MAX_CHUNKS];
 
 void main() {
     uint h = gl_WorkGroupID.x / pc.ntile;

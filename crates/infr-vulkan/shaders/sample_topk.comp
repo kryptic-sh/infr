@@ -43,7 +43,9 @@ layout(binding = 1) writeonly buffer CB { float cand[]; };
 #endif
 
 #define BLOCK 256u
-#define KMAX 64u
+#extension GL_GOOGLE_include_directive : require
+#include "shared_limits.glsl"
+#define KMAX SAMPLE_KMAX
 
 shared uint bucket[16];
 shared uint sh_sel;

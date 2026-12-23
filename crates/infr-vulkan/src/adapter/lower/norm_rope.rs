@@ -3,10 +3,9 @@
 use super::*;
 
 /// Capacity of the `shared float xs[]` head buffer in `qk_norm_rope.comp` and
-/// `qk_norm_rope_interleaved.comp`. MIRRORS their `#define QK_NORM_ROPE_MAX_HD`; the
-/// `Op::QkNormRope` arm ([`qk_norm_rope`]) refuses a wider head, and
-/// `qk_norm_rope_bound_matches_host` fails if the two drift.
-pub(in crate::adapter) const QK_NORM_ROPE_MAX_HD: u32 = 512;
+/// `qk_norm_rope_interleaved.comp`, which are built with this limit; the `Op::QkNormRope` arm
+/// ([`qk_norm_rope`]) refuses a wider head.
+pub(in crate::adapter) const QK_NORM_ROPE_MAX_HD: u32 = crate::recorder::QK_NORM_ROPE_MAX_HD as u32;
 
 /// Can `cache` be a sliding-window RING — fewer rows than positions, written at `pos % rows`? The
 /// runner ring-sizes only caches a sliding-window attention reads (`kv_ring_wanted`), so a cache

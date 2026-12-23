@@ -133,7 +133,7 @@ float subgroup_sum(float v) {
 
 #ifdef MROW
 
-#include "row_limits.glsl"
+#include "shared_limits.glsl"
 const uint MR = GEMV_MROW_ROWS;
 const uint MAX_SG = 8u; // 64 threads / min 8-wide subgroup
 #ifdef NR

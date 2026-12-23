@@ -267,7 +267,15 @@ impl<'a> Recorder<'a> {
         out_f: usize,
         tpo_log2: u32,
     ) {
-        debug_assert!(in_f.is_multiple_of(4) && arena_addr.is_multiple_of(16) && tpo_log2 <= 8);
+        // `native_gemv_f32_mo.comp`'s `red[]` holds its workgroup's threads, which bound the
+        // threads one output takes.
+        assert_shared_limit(
+            "linear_f32_mo_at",
+            "tpo_log2",
+            tpo_log2 as usize,
+            F32_MO_MAX_TPO_LOG2,
+        );
+        debug_assert!(in_f.is_multiple_of(4) && arena_addr.is_multiple_of(16));
         self.label_gemv("lin_f32_mo", 1, in_f, out_f);
         let k = self.be.kernel(
             "native_gemv_f32_mo",

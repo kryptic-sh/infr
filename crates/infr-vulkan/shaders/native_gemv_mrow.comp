@@ -34,7 +34,7 @@ layout(push_constant) uniform PC {
 layout(binding = 1) readonly buffer XB { vec4 x4[]; };
 layout(binding = 2) buffer YB { float y_buf[]; };
 
-#include "row_limits.glsl"
+#include "shared_limits.glsl"
 const uint MR = GEMV_MROW_ROWS;
 const uint MAX_SG = 8u;             // 64 threads / min 8-wide subgroup
 shared float part[MR * MAX_SG];     // one partial per (row, subgroup)

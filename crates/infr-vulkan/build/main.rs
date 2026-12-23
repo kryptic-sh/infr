@@ -12,7 +12,7 @@ fn main() {
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
     codegen::gen_grids(&out);
     codegen::gen_rope_limits(&out);
-    codegen::gen_row_limits(&out);
+    codegen::gen_shared_limits(&out);
     let builds = shaders::builds();
     // Subgroup-16 twins for the bandwidth-critical decode GEMV/reduction family (Intel R2, see
     // caps.sg_pref): every build of these SOURCES also gets a `<stem>_sg16` variant compiled with

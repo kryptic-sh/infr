@@ -8,19 +8,19 @@ use super::*;
 /// dispatch with a larger chunk COUNT is an OOB shared-memory write. This is the device fact the
 /// shared [`infr_core::tier::cap_chunk_count`] / [`infr_core::tier::baked_chunk`] policy is
 /// parameterized by.
-pub(crate) const ATTN_MAX_CHUNKS: usize = 1024;
+pub(crate) const ATTN_MAX_CHUNKS: usize = crate::recorder::ATTN_MAX_CHUNKS;
 
 /// `attn_partial.comp` stages one chunk's scores in `shared float sc[ATTN_PARTIAL_MAX_CHUNK]`, so a
 /// chunk of more keys is an OOB shared-memory write. Every chunk size the adapter hands that kernel
 /// is capped here first (the count then rises to cover the span); a span past
 /// `ATTN_PARTIAL_MAX_CHUNK * ATTN_MAX_CHUNKS` keys fits neither cap and does not take the split-K
-/// kernel. `attn_partial_chunk_bound_matches_host` keeps the shader's copy in step.
-pub(crate) const ATTN_PARTIAL_MAX_CHUNK: usize = 1024;
+/// kernel.
+pub(crate) const ATTN_PARTIAL_MAX_CHUNK: usize = crate::recorder::ATTN_PARTIAL_MAX_CHUNK;
 
 /// The rows-batched split-K tier (`attn_partial_mrows_c256`) stages its chunk scores in a shared
 /// array sized by its `-DSC_MAX` build define (`build/shaders/attn.rs`): its fixed chunk, and its
 /// bound.
-pub(crate) const ATTN_MROWS_CHUNK: usize = 256;
+pub(crate) const ATTN_MROWS_CHUNK: usize = crate::recorder::ATTN_MROWS_CHUNK;
 
 /// Whether a prefill of `rows` query rows over a `kv_len`-deep cache takes the coopmat flash
 /// prefill: [`small_m_deep_covers`] with the coopmat floor `attn_flash.min_head_rows`. The rest of

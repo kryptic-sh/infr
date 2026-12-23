@@ -1,6 +1,6 @@
 #version 460
 // Multi-row int8 dp4a GEMV: y[r] = x[r]·Wᵀ for r in 0..rows (1 <= rows <= the build's MRV, a
-// row_limits.glsl tier) — `native_mmv.comp`'s integer-dot math on `native_gemv_mrow.comp`'s
+// shared_limits.glsl tier) — `native_mmv.comp`'s integer-dot math on `native_gemv_mrow.comp`'s
 // weight-streamed-once multi-row shape. The m = 2..8 small-batch tier (spec-verify rows / a short
 // chat-turn suffix, e.g. the pp4-at-depth serve shape) previously rode the DEQUANT mrow kernel,
 // whose per-sub-block cost is dominated by the scalar byte-extract dequant-to-f32 + m·8 vec4 FMAs;
@@ -84,7 +84,7 @@ layout(binding = 4) buffer YB { float y_buf[]; };
 
 // Row-tile cap: -DMRV=MMV_MROW_M4_ROWS builds the narrow specialization (fewer dead per-sub-block
 // row iterations + acc registers at the pp4-at-depth serve shape); the default is MMV_MROW_ROWS.
-#include "row_limits.glsl"
+#include "shared_limits.glsl"
 #ifndef MRV
 #define MRV MMV_MROW_ROWS
 #endif

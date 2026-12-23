@@ -135,9 +135,9 @@ layout(binding = 3) buffer OB { float o[]; };
 
 const uint TILE = 1024u;
 // Widest head this kernel serves: the staged query, and the output dims its 64 threads own
-// (`ATTN_KV_ACC` each). The host refuses wider heads (`ATTN_KV_MAX_HD` in
-// adapter/lower/attention.rs, kept in step by `attn_kv_bound_matches_host`).
-#define ATTN_KV_MAX_HD 512
+// (`ATTN_KV_ACC` each). The host refuses wider heads (`ATTN_KV_MAX_HD`, which this file and the
+// host are both built with).
+#include "shared_limits.glsl"
 #define ATTN_KV_ACC (ATTN_KV_MAX_HD / 64)
 shared float q_sh[ATTN_KV_MAX_HD];
 shared float sc[1024];

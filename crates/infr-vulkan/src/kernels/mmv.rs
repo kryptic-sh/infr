@@ -803,9 +803,9 @@ pub(crate) fn native_mmv_spv(
 /// SPIR-V (kernel-cache name + words) for a multi-row int8 dp4a GEMV layout variant, covering the
 /// `MMV_MROW_ROWS` layout matrix: `o4` = the small-in_f 4-outputs × 16-K-lanes workgroup split
 /// (-DOUTS4), `m4` = the narrow specialization (-DMRV=MMV_MROW_M4_ROWS), `res` = the
-/// fused-residual decode build (-DUSE_RES) — build-declared ONLY at `m4 = true` (the decode Linear+Add fusion always
-/// dispatches this shader at `rows = 1`; see [`crate::recorder::Recorder::linear_mmv_mrow`]'s
-/// doc). Callers
+/// fused-residual decode build (-DUSE_RES) — build-declared ONLY at `m4 = true` (the decode
+/// Linear+Add fusion always dispatches this shader at `rows = 1`; see
+/// [`crate::recorder::Recorder::linear_mmv_mrow`]'s doc). Callers
 /// select through [`crate::recorder::mmv_mrow_variant`], which applies the layout knobs. `res =
 /// true` is load-bearing for [`crate::recorder::Recorder::linear_mmv_mrow_at`]'s residual
 /// path, not just a parity-test convenience.

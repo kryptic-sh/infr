@@ -17,6 +17,8 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_KHR_shader_subgroup_basic : require
 #include "wave64.glsl"
+#extension GL_GOOGLE_include_directive : require
+#include "shared_limits.glsl"
 #include "attn_flash_vtile.glsl"
 #include "attn_flash_rescale.glsl"
 #include "attn_flash_softmax.glsl"
@@ -43,7 +45,7 @@ layout(binding = 3) writeonly buffer OB { float o[]; };     // [q_len, nh, hd]
 
 shared float Ss[BM * BN];      // raw scores then softmaxed (f32 for exp precision)
 shared float16_t Ps[BM * BN];  // probabilities f16 for P·V
-shared float Os[BM * 128u];    // O accumulator (hd <= 128)
+shared float Os[BM * ATTN_FLASH_MAX_HD];    // O accumulator (hd <= 128)
 shared float mrow[BM];         // running row max
 shared float lrow[BM];         // running row sum
 shared float corr[BM];         // per-row rescale for the current block

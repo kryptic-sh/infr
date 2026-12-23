@@ -268,6 +268,7 @@ impl<'a> Recorder<'a> {
         kv_addr: Option<(u64, u64)>,
         scale: f32,
     ) {
+        assert_shared_limit("attention_prefill_flash", "hd", hd, ATTN_FLASH_MAX_HD);
         let mpad = (n.div_ceil(64) * 64) as u32;
         // The `Off` builds load whole K tiles straight from the bound buffer with no kv_len guard
         // (their V tiles past kv_len are staged as zeros, attn_flash_vtile.glsl; the staged builds
@@ -651,6 +652,10 @@ impl<'a> Recorder<'a> {
         kv_addr: Option<(u64, u64)>,
         br: u32,
     ) {
+        assert!(
+            hd == 128,
+            "attention_prefill_flash_reg: hd={hd}, its shader takes hd=128 only"
+        );
         // mpad is 128-aligned → divisible by both BR tiles.
         let mpad = (n.div_ceil(128) * 128) as u32;
         let base_wg = (mpad / br) * nh as u32;

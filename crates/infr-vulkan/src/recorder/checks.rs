@@ -4,9 +4,8 @@
 #[cfg(doc)]
 use super::Recorder;
 
-// `GEMV_MROW_ROWS` and the `MMV_MROW_*_ROWS` tiers: the row limits the multi-row GEMVs are built
-// with (`gen_row_limits` in build/codegen.rs).
-include!(concat!(env!("OUT_DIR"), "/row_limits.rs"));
+// The limits the kernels' shared arrays are built with (`gen_shared_limits` in build/codegen.rs).
+include!(concat!(env!("OUT_DIR"), "/shared_limits.rs"));
 
 /// Reject a multi-row GEMV dispatch outside the activation rows its kernel takes.
 ///
@@ -23,6 +22,36 @@ pub(super) fn assert_mrow_rows(kernel: &str, rows: usize, min: usize, max: usize
          slot per row up to {max}, and more write past the array"
     );
 }
+
+/// Refuse a dispatch whose `what` is past `max`, the most its shader takes: past it, a shared array
+/// is overrun or head dims are left out of a sum.
+#[track_caller]
+pub(super) fn assert_shared_limit(kernel: &str, what: &str, value: usize, max: usize) {
+    assert!(
+        value <= max,
+        "{kernel}: {what}={value} is past {max}, the most its shader takes — past it, shared \
+         memory is overrun or dims are left out of a sum"
+    );
+}
+
+/// The head, chunk and chunk count of a split-K decode pass and its combine.
+#[track_caller]
+pub(super) fn assert_split_limits(kernel: &str, hd: usize, chunk: usize, n_chunks: usize) {
+    assert_shared_limit(kernel, "hd", hd, ATTN_SPLIT_MAX_HD);
+    assert_shared_limit(kernel, "chunk", chunk, ATTN_PARTIAL_MAX_CHUNK);
+    assert_shared_limit(kernel, "n_chunks", n_chunks, ATTN_MAX_CHUNKS);
+}
+
+/// The widest head `attn_partial.comp` takes: its query and V partials are unrolled for this many
+/// dims and no more.
+pub(crate) const ATTN_SPLIT_MAX_HD: usize = 512;
+
+/// The widest head `attn_partial_mrows.comp` takes: one vec4 per lane over its 32-lane reduction.
+pub(crate) const ATTN_MROWS_MAX_HD: usize = 128;
+
+/// The log2 of `native_gemv_f32_mo.comp`'s workgroup size, which its `red[]` holds one slot a
+/// thread of.
+pub(crate) const F32_MO_MAX_TPO_LOG2: usize = 8;
 
 /// Refuse a fused residual on more than one row: the `-DUSE_RES` builds hold one row of it and add
 /// that row to every output row.
@@ -152,6 +181,36 @@ mod tests {
                     "{message}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_shared_array_limit_takes_itself_and_refuses_one_more() {
+        assert_shared_limit("kernel", "top_k", SAMPLE_KMAX, SAMPLE_KMAX);
+        let refused = std::panic::catch_unwind(|| {
+            assert_shared_limit("kernel", "top_k", SAMPLE_KMAX + 1, SAMPLE_KMAX)
+        });
+        assert!(refused.is_err(), "one past the limit was taken");
+    }
+
+    #[test]
+    fn a_split_pass_takes_its_limits_and_refuses_one_past_each() {
+        let max = [ATTN_SPLIT_MAX_HD, ATTN_PARTIAL_MAX_CHUNK, ATTN_MAX_CHUNKS];
+        assert_split_limits("kernel", max[0], max[1], max[2]);
+        for (i, what) in ["hd", "chunk", "n_chunks"].iter().enumerate() {
+            let mut over = max;
+            over[i] += 1;
+            let refused = std::panic::catch_unwind(|| {
+                assert_split_limits("kernel", over[0], over[1], over[2])
+            });
+            let message = *refused
+                .expect_err("one past the limit was taken")
+                .downcast::<String>()
+                .unwrap();
+            assert!(
+                message.contains(&format!("{what}={}", over[i])),
+                "{message}"
+            );
         }
     }
 

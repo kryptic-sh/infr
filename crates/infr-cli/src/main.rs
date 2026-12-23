@@ -44,7 +44,12 @@ use sampling_defaults::apply_model_sampling_defaults;
 /// hang a signal future off, and `serve` builds its runtime only after the model is loaded (uploads
 /// = submits: a signal during LOAD must already be safe).
 fn install_signal_handlers() {
-    if let Err(e) = infr_plat::signal::install_handlers(infr_core::shutdown::request_shutdown) {
+    // SAFETY: `request_shutdown` is async-signal-safe: one compare-exchange on a lock-free atomic.
+    // Its `debug_assert` cannot fire, since a handler passes the signal it was installed for, which
+    // is never 0.
+    let installed =
+        unsafe { infr_plat::signal::install_handlers(infr_core::shutdown::request_shutdown) };
+    if let Err(e) = installed {
         // Not fatal: the CLI runs without a handler, it just cannot drain the GPU on Ctrl-C.
         tracing::warn!(error = %e, "could not install signal handlers; Ctrl-C will not drain the GPU");
     }

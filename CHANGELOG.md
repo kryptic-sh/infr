@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **`infr_chat::render_chat_jinja` and `infr_chat::render_chat_user` return
   `Result<String, TemplateError>`** where they returned `Option<String>`.
+- **`infr_plat::signal::install_handlers` is an `unsafe fn`.** The latch it
+  takes runs in signal context and must be async-signal-safe, which the type
+  cannot say.
 - **`infr_core::config::manifest::KnobKey` has no `migrated` field.** Every key
   had it set. Code that builds or matches a `KnobKey` drops the field.
 - **`infr_gguf::dequant::dequant_codebook` is private** (call `dequant_block`),

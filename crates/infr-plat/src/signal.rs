@@ -41,14 +41,22 @@ use std::io;
 ///
 /// **Other targets** (neither unix nor Windows) get a no-op returning `Ok(())`: the process keeps
 /// the default disposition and dies on the first signal without draining the GPU.
+///
+/// # Safety
+///
+/// `on_signal` must be async-signal-safe, as above. On unix it runs in signal context, on top of
+/// whatever the interrupted thread was doing: a latch that allocates, locks or panics there is
+/// undefined behaviour. The type cannot express this, so the caller answers for it. The other
+/// platforms never run it in signal context, but the condition is the same on all of them, so that
+/// a caller does not have to differ by target.
 #[cfg(unix)]
-pub fn install_handlers(on_signal: fn(i32) -> bool) -> io::Result<()> {
+pub unsafe fn install_handlers(on_signal: fn(i32) -> bool) -> io::Result<()> {
     // Set BEFORE `sigaction`, so the handler cannot fire against an empty latch.
     let _ = LATCH.set(on_signal);
 
     // SAFETY: a zeroed `sigaction` with a valid handler pointer and an empty mask is exactly what
     // POSIX asks for. `trampoline` is async-signal-safe as far as `on_signal` is, which this
-    // function requires of its caller (see above) and cannot check.
+    // function's `# Safety` requires of its caller.
     unsafe {
         let mut sa: libc::sigaction = std::mem::zeroed();
         sa.sa_sigaction = trampoline as *const () as usize;
@@ -63,8 +71,14 @@ pub fn install_handlers(on_signal: fn(i32) -> bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Install the drain handler for the console control events. The unix arm's doc has the whole
+/// contract.
+///
+/// # Safety
+///
+/// `on_signal` must be async-signal-safe, as on unix.
 #[cfg(windows)]
-pub fn install_handlers(on_signal: fn(i32) -> bool) -> io::Result<()> {
+pub unsafe fn install_handlers(on_signal: fn(i32) -> bool) -> io::Result<()> {
     use windows::Win32::System::Console::SetConsoleCtrlHandler;
 
     // Set BEFORE registering, so the handler cannot fire against an empty latch.
@@ -76,8 +90,14 @@ pub fn install_handlers(on_signal: fn(i32) -> bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Install nothing: this target has no handler to register. The unix arm's doc has the whole
+/// contract.
+///
+/// # Safety
+///
+/// `on_signal` must be async-signal-safe, as on unix.
 #[cfg(not(any(unix, windows)))]
-pub fn install_handlers(on_signal: fn(i32) -> bool) -> io::Result<()> {
+pub unsafe fn install_handlers(on_signal: fn(i32) -> bool) -> io::Result<()> {
     let _ = on_signal;
     Ok(())
 }
@@ -202,7 +222,8 @@ mod tests {
     /// than passing quietly.
     #[test]
     fn an_installed_handler_receives_the_signal() {
-        install_handlers(latch).expect("install");
+        // SAFETY: `latch` only stores to a lock-free atomic for the signals raised here.
+        unsafe { install_handlers(latch) }.expect("install");
         // SAFETY: raising SIGTERM in-process with a handler installed; the handler returns.
         unsafe { libc::raise(libc::SIGTERM) };
         assert!(
@@ -215,8 +236,10 @@ mod tests {
     /// failing. Raising afterwards is what proves the second call did not disarm the first.
     #[test]
     fn installing_twice_leaves_a_working_handler() {
-        install_handlers(latch).expect("install once");
-        install_handlers(latch).expect("install twice");
+        // SAFETY: `latch` only stores to a lock-free atomic for the signals raised here.
+        unsafe { install_handlers(latch) }.expect("install once");
+        // SAFETY: as above.
+        unsafe { install_handlers(latch) }.expect("install twice");
         // SAFETY: raising SIGINT in-process with a handler installed; the handler returns.
         unsafe { libc::raise(libc::SIGINT) };
         assert!(SAW_INT.load(Ordering::Relaxed));
@@ -259,8 +282,10 @@ mod tests {
     /// `SetConsoleCtrlHandler` call whose error `install_handlers` returns.
     #[test]
     fn an_installed_handler_latches_ctrl_c() {
-        install_handlers(latch).expect("install");
-        install_handlers(latch).expect("installing twice is harmless");
+        // SAFETY: `latch` is one atomic store.
+        unsafe { install_handlers(latch) }.expect("install");
+        // SAFETY: as above.
+        unsafe { install_handlers(latch) }.expect("installing twice is harmless");
         // With a latch that returns `true`, the routine neither parks (Ctrl-C is not a close event)
         // nor terminates.
         let handled = console_handler(CTRL_C_EVENT);
@@ -282,6 +307,7 @@ mod tests {
         fn latch(_signo: i32) -> bool {
             unreachable!("no handler is installed on this platform, so the latch cannot run")
         }
-        install_handlers(latch).expect("the stub must report success, not an error");
+        // SAFETY: the stub installs nothing, so `latch` never runs.
+        unsafe { install_handlers(latch) }.expect("the stub must report success, not an error");
     }
 }

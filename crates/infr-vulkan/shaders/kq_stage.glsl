@@ -145,13 +145,7 @@ uint recenter32(uint v) {
 #endif
 
 #ifdef FMT_Q2_0
-// Unpack 4 sequential 2-bit codes in byte `b` to 4 signed int8 lanes: q - 1 in {-1, 0, +1, +2}.
-// Carry-free SWAR: q in 0..3 -> q + 0x7F in 0x7F..0x82, XOR 0x80 -> {0xFF, 0x00, 0x01, 0x02}.
-uint unpack_q2_0(uint b) {
-    uint t = (b | (b << 12u)) & 0x000F000Fu;
-    uint q = (t | (t << 6u)) & 0x03030303u;
-    return (q + 0x7F7F7F7Fu) ^ 0x80808080u;
-}
+#include "wb_unpack_q2.glsl"
 #endif
 
 #if defined(FMT_IQ4_NL) || defined(FMT_IQ4_XS)
@@ -340,7 +334,7 @@ void store_to_shared(uint o0, uint kb, uint tid) {
         uint gb = wblock(o0, r, kb, ks);
         uint q_off = (gb >> Q2_0_SUB_SHIFT) * Q2_0_BYTES + 2u + (gb & Q2_0_SUB_MASK) * 8u + lr * 2u;
         uint h = half16(pre_b[i], q_off);
-        v = uvec2(unpack_q2_0(h & 0xFFu), unpack_q2_0(h >> 8u));
+        v = uvec2(wb_unpack_q2(h & 0xFFu), wb_unpack_q2(h >> 8u));
 #elif defined(FMT_Q8_0)
         uint gb = wblock(o0, r, kb, ks);
         v = join8(pre_b[i], gb * Q8_0_BYTES + 2u + lr * 8u);

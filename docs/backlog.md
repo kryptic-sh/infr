@@ -14868,6 +14868,57 @@ driver's machine code was not read.
   (`MROW`), `native_gemv_rm.comp` and `native_gemv_kq_fma_mrow.comp`. Pin the
   order or say it is measured, per driver.
 
+### B-ATTN-DECODE-IDENTITY — AMD's 26.12.1 driver sums the one-head `attn_decode` differently (2026-12-24)
+
+**Tag:** vulkan · accuracy · amd · **Waits for:** the refactor landing, then one
+slice with B-MLA-SG-BATCH-ORDER
+
+`attn_decode_is_bit_identical_to_attn_partial` and
+`attn_decode_gqa_heads_are_bit_identical` fail on the RX 9060 XT under AMD's
+Windows driver 26.12.1. The code from before the refactor (f9f6138c) fails them
+too, so it is the driver.
+
+| Device, driver                          | Both tests                       |
+| --------------------------------------- | -------------------------------- |
+| RX 9060 XT, Windows 26.11.2, 2026-12-23 | pass                             |
+| RX 9060 XT, Windows 26.12.1, 2026-12-24 | fail, 72 of 96 comparisons       |
+| Raphael iGPU, Windows 26.12.1           | pass, 0 of 96 comparisons differ |
+| RX 9060 XT and Raphael, RADV 26.3.1     | pass                             |
+
+Each test stops at its first differing shape, hd128 gqa8 kv2048 c512, where
+2,216 of 4,096 outputs differ. A run of every shape at a516e366, on both call
+paths, shows which kernels differ:
+
+- **The one-head hd128 build is the odd one.** All 12 shapes without a sliding
+  window differ from `attn_partial`, from 40 keys to 32,768. The 11 of them with
+  an even number of query heads per kv head differ from `attn_decode_g2` and
+  `attn_decode_g4` in the same number of outputs, by the same largest distance.
+- **`attn_decode_swa`** differs in 2 of 5 shapes, by at most 64 ulp in 41 of
+  2,048 outputs.
+- **The hd256 and hd512 builds** are identical in every shape.
+- The distance grows with depth, from 79 ulp at 40 keys to 14,979 ulp at 32,768.
+  It is the largest of any output, small ones included, so it says nothing about
+  the error. `attn_decode_matches_its_emulation` passes on this driver.
+
+**What a user sees: nothing within one run on this card.** Under this driver
+`attn_split.decode_gqa_heads` is a fixed 2 on both devices, a layer's head
+counts do not change, and decode's chunk never passes `ATTN_DECODE_MAX_CHUNK`.
+So depth moves no layer from one of these kernels to another. The rows that set
+a ladder, which does change with depth, are for the Xe1 (ANV), the MX550
+(NVIDIA) and the RX 9060 XT under RADV.
+
+**The cause is not shown.** A guess is the one behind `mla_sg`: nothing in
+`attn_decode.comp` pins the order or the contraction of its sums.
+
+**To do:**
+
+- Compare the driver's machine code of `attn_decode`, `attn_partial` and
+  `attn_decode_g2` at hd128 gqa8 kv2048 c512.
+- Then pin the sum, and time today's kernel against it at 16k and 32k, on this
+  driver and under RADV. The tests stay as strict as they are.
+- Until then a run on 26.12.1 is expected to fail both tests at that shape with
+  that count. Another shape or count is a new finding.
+
 ### B-XE1-MROW-TWO-OUTPUTS — on the Xe1 the four-output int8 GEMV is slower than the two-output one (2026-12-24)
 
 **Tag:** vulkan · perf · intel · **Waits for:** the speed round

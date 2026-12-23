@@ -173,7 +173,7 @@ fn synthetic_deepseek2_group_routing_changes_output() {
 /// tensor differs (present-and-forcing vs absent). With the bias, `{4, 5}` are routed on every
 /// token; without it the router's own probs decide.
 ///
-/// This is also the only proof that the LOAD path ran: `wload`'s `exp_probs_b` arm is
+/// This is also the only proof that the LOAD path ran: `upload_moe`'s `exp_probs_b` block is
 /// presence-gated (`layer_has_epb`), so a tensor it failed to find would leave `exp_probs_b: None`
 /// on the op and make this run identical to the no-bias one — which is exactly the failure this
 /// asserts against.

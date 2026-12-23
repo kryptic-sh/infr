@@ -6,7 +6,7 @@ use super::*;
 //
 // Stage 4's LOAD path. V4-Flash's smallest quant is 82.5 GB, so as with V3.2 there is no model file
 // to develop against and this is the only place the arch is exercised at all: `Config::from_gguf`'s
-// `deepseek4` block and `wload`'s `is_dsv4` arm, driven off a real file through the real loader.
+// `deepseek4` block and `upload_dsv4`, driven off a real file through the real loader.
 //
 // The canonical fixture covers every tier, and every tier generates on the CPU, so "the complete
 // fixture generates" and "the fixture minus any one tensor is refused naming it" together say the

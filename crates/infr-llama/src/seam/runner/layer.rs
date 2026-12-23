@@ -1,11 +1,11 @@
 //! One layer of the stack: its input norm and mixer, the residual and FFN around it, and
 //! gemma4-E2B's per-layer input.
 use super::attention::{emit_attention, AttnLayer, AttnScratch, Lin};
-use super::deltanet::{emit_deltanet, DeltaScratch};
-use super::dsv4::{emit_dsv4, Dsv4Scratch};
+use super::deltanet::emit_deltanet;
+use super::dsv4::emit_dsv4;
 use super::ffn::{emit_ffn, FfnCtx};
 use super::mla::{emit_mla, MlaScratch};
-use super::scratch::Scratch;
+use super::scratch::{HcScratch, Scratch};
 use super::shortconv::emit_shortconv;
 use super::MixerCtx;
 use crate::hadamard::{HadamardOps, Site};
@@ -78,7 +78,7 @@ fn hc_wrap_pre(g: &mut Graph, lc: &LayerCtx<'_>, t: &HcTriple, res: TensorId, ds
         hc_ones,
         ..
     } = *lc;
-    let Scratch {
+    let HcScratch {
         hcw,
         hc_normed,
         hc_mixes,
@@ -86,7 +86,7 @@ fn hc_wrap_pre(g: &mut Graph, lc: &LayerCtx<'_>, t: &HcTriple, res: TensorId, ds
         hc_post,
         hc_comb,
         ..
-    } = *lc.s;
+    } = lc.s.hc;
     let ones = hc_ones.expect("deepseek4 build always declares hc_ones");
     g.push(Op::RmsNorm {
         x: res,
@@ -142,9 +142,6 @@ pub(super) fn emit_layer(
         c,
         nh,
         ne,
-        npl,
-        gemma,
-        gemma4,
         act,
         out_scale,
         dec_out_scale,
@@ -155,14 +152,11 @@ pub(super) fn emit_layer(
         eps,
         hidden,
         positions,
-        rope_freqs,
         yarn_ff,
         tok_ids,
         k_cache,
         v_cache,
-        per_layer_inp,
         router_ones,
-        qk_ones,
         hadamard,
         ..
     } = *lc;
@@ -171,16 +165,12 @@ pub(super) fn emit_layer(
         q,
         q16,
         attn,
-        hcr,
-        hc_post,
-        hc_comb,
+        hc: HcScratch { hcr, .. },
         gbuf,
         ubuf,
         gubuf,
         actbuf,
         sub,
-        plg,
-        plp,
         d_out,
         router_tmp,
         moe_in,
@@ -189,13 +179,133 @@ pub(super) fn emit_layer(
         lfm_scratch,
         ..
     } = *lc.s;
+    let nff_l = c.layer_n_ff(l);
+    let theta = c.layer_rope_theta(l); // gemma dual-rope (SWA 1e4 / full 1e6); uniform else
+    let (layer, mask) = layer_attention(lc, l);
+    // DeepSeek V4's per-layer SwiGLU clamps: `swiglu_clamp_exp[il]` on the ROUTED experts
+    // and `swiglu_clamp_shexp[il]` on the shared one — two different hparam arrays, so the
+    // two can differ within a layer. `infr_core::graph::swiglu_clamp` owns the
+    // `limit > 1e-6` disabled gate; passing a non-clamping layer's raw 0.0 through as
+    // `Some(0.0)` would clamp that whole FFN to zero. `None` for every other arch.
+    let (clamp_exp, clamp_shexp) = if c.deepseek4 {
+        (
+            infr_core::graph::swiglu_clamp(c.swiglu_clamp_exp[l]),
+            infr_core::graph::swiglu_clamp(c.swiglu_clamp_shexp[l]),
+        )
+    } else {
+        (None, None)
+    };
+    // attn input norm. DeepSeek V4 reads the widened residual through its attention
+    // hyper-connection wrap instead of reading `hidden` directly: the wrap collapses the
+    // `hc_mult` streams into `hn`, and `attn_norm` then normalises that.
+    let attn_in = if let Some(hcl) = &lw.hc {
+        hc_wrap_pre(g, lc, &hcl.attn, hcr[0], hn);
+        hn
+    } else {
+        hidden
+    };
+    g.push(Op::RmsNorm {
+        x: attn_in,
+        weight: lw.attn_norm,
+        dst: hn,
+        rows: batch as u32,
+        dim: ne as u32,
+        eps,
+    });
+    // Prism `prism.hadamard`: a folded weight reads its input transformed. The mixer's
+    // input projections share one transformed copy of `hn`; DeltaNet's alpha/beta, never
+    // folded, read `hn` itself.
+    let hfold = |site| c.hadamard.as_ref().is_some_and(|h| h.folded(l, site));
+    let mix_x = match hadamard {
+        Some(h) if hfold(Site::MixerIn) => h.forward(g, hn, batch, ne),
+        _ => hn,
+    };
+    let cx = MixerCtx {
+        c,
+        batch,
+        start_pos,
+        ne,
+        nh,
+        eps,
+        hn,
+        sub,
+        q,
+        q16,
+        attn,
+        positions,
+        yarn_ff,
+        k_cache,
+        v_cache,
+        l,
+        mix_x,
+        theta,
+        mask,
+        hadamard,
+        hfold: &hfold,
+        lfm_scratch,
+    };
+    emit_mixer(g, lc, &cx, &layer, lw, lin);
+    emit_ffn_input(g, lc, l, lw);
+    let ffn = FfnCtx {
+        lw,
+        nff_l,
+        act,
+        hidden,
+        gubuf,
+        gbuf,
+        ubuf,
+        actbuf,
+        d_out,
+        router_tmp,
+        moe_in,
+        moe_out,
+        shexp_gate,
+        router_ones,
+        tok_ids,
+        route_ask,
+        clamp_exp,
+        clamp_shexp,
+    };
+    emit_ffn(g, &cx, &ffn, lin, route_h);
+    emit_ffn_residual(g, lc, lw);
+    emit_per_layer_mix(g, lc, l, lw);
+    // gemma4: scale the whole layer output by the per-layer scalar before the next layer.
+    // DiffusionGemma denoise reads the DECODER scalar (`layer_output_scale`) instead of
+    // the encoder one baked into `out_scale` for every other diffusion-gemma phase (the
+    // causal prompt prefill) — see docs/models/diffusion-gemma.md.
+    let layer_scale = if denoise {
+        dec_out_scale[l]
+    } else {
+        out_scale[l]
+    };
+    if let Some(s) = layer_scale {
+        g.push(Op::Scale {
+            x: hidden,
+            dst: hidden,
+            s,
+            n: (batch * ne) as u32,
+        });
+    }
+}
+
+/// What layer `l`'s attention is built with: its widths, rope and KV source, and its mask.
+fn layer_attention(lc: &LayerCtx<'_>, l: usize) -> (AttnLayer, AttnMask) {
+    let LayerCtx {
+        c,
+        nh,
+        gemma,
+        gemma4,
+        start_pos,
+        denoise,
+        rope_freqs,
+        qk_ones,
+        ..
+    } = *lc;
     // Per-layer dims (gemma4 SWA vs full; uniform for every other model).
     let hd = c.layer_head_dim(l);
     let nkv = c.layer_n_kv(l);
     let kvrow = nkv * hd;
     let qrow = nh * hd;
-    let nff_l = c.layer_n_ff(l);
-    let theta = c.layer_rope_theta(l); // gemma dual-rope (SWA 1e4 / full 1e6); uniform else
     let rope_dim = c.layer_rope_dim(l);
     // EVERY deepseek4 layer is sliding-window (`set_swa_pattern(0)`) — never `Causal`.
     let swa = (gemma || c.deepseek4 || c.lfm3) && c.is_swa_layer(l);
@@ -245,93 +355,58 @@ pub(super) fn emit_layer(
     } else {
         rope_freqs
     };
-    // DeepSeek V4's per-layer SwiGLU clamps: `swiglu_clamp_exp[il]` on the ROUTED experts
-    // and `swiglu_clamp_shexp[il]` on the shared one — two different hparam arrays, so the
-    // two can differ within a layer. `infr_core::graph::swiglu_clamp` owns the
-    // `limit > 1e-6` disabled gate; passing a non-clamping layer's raw 0.0 through as
-    // `Some(0.0)` would clamp that whole FFN to zero. `None` for every other arch.
-    let (clamp_exp, clamp_shexp) = if c.deepseek4 {
-        (
-            infr_core::graph::swiglu_clamp(c.swiglu_clamp_exp[l]),
-            infr_core::graph::swiglu_clamp(c.swiglu_clamp_shexp[l]),
-        )
-    } else {
-        (None, None)
-    };
-    // attn input norm. DeepSeek V4 reads the widened residual through its attention
-    // hyper-connection wrap instead of reading `hidden` directly: the wrap collapses the
-    // `hc_mult` streams into `hn`, and `attn_norm` then normalises that.
-    let attn_in = if let Some(hcl) = &lw.hc {
-        hc_wrap_pre(g, lc, &hcl.attn, hcr[0], hn);
-        hn
-    } else {
-        hidden
-    };
-    g.push(Op::RmsNorm {
-        x: attn_in,
-        weight: lw.attn_norm,
-        dst: hn,
-        rows: batch as u32,
-        dim: ne as u32,
-        eps,
-    });
     // gemma4 E2B KV-layer sharing: shared layers compute Q only and attend to an earlier
     // layer's cache. `own_kv`/`kv_src` are `true`/`l` for every layer of a non-sharing model.
-    let own_kv = c.has_own_kv(l);
-    let kv_src = c.kv_src_layer(l);
-    // Prism `prism.hadamard`: a folded weight reads its input transformed. The mixer's
-    // input projections share one transformed copy of `hn`; DeltaNet's alpha/beta, never
-    // folded, read `hn` itself.
-    let hfold = |site| c.hadamard.as_ref().is_some_and(|h| h.folded(l, site));
-    let mix_x = match hadamard {
-        Some(h) if hfold(Site::MixerIn) => h.forward(g, hn, batch, ne),
-        _ => hn,
-    };
-    let cx = MixerCtx {
-        c,
-        batch,
-        start_pos,
-        ne,
-        nh,
-        eps,
-        hn,
-        sub,
-        q,
-        q16,
-        attn,
-        positions,
-        yarn_ff,
-        k_cache,
-        v_cache,
-        l,
-        mix_x,
-        theta,
-        mask,
-        hadamard,
-        hfold: &hfold,
-        lfm_scratch,
-    };
     let layer = AttnLayer {
         qrow,
         kvrow,
         hd,
         nkv,
-        own_kv,
-        kv_src,
+        own_kv: c.has_own_kv(l),
+        kv_src: c.kv_src_layer(l),
         nope,
         rope_dim,
         layer_ff,
         l2norm,
         scale,
     };
-    emit_mixer(g, lc, &cx, &layer, lw, lin);
+    (layer, mask)
+}
 
+/// Between the mixer and the FFN: add the mixer's output to the residual stream (for
+/// DeepSeek V4 the hyper-connection POST and the FFN's own wrap) and leave the FFN's normed
+/// input in `hn`.
+fn emit_ffn_input(
+    g: &mut Graph,
+    lc: &LayerCtx<'_>,
+    #[cfg_attr(
+        not(feature = "mutations"),
+        expect(unused_variables, reason = "only a planted mistake is per layer")
+    )]
+    l: usize,
+    lw: &LayerW,
+) {
+    let LayerCtx {
+        c,
+        ne,
+        batch,
+        eps,
+        hidden,
+        ..
+    } = *lc;
+    let Scratch { hn, sub, .. } = *lc.s;
+    let HcScratch {
+        hcr,
+        hc_post,
+        hc_comb,
+        ..
+    } = lc.s.hc;
     // DeepSeek V4: `x = x + f(x)` is replaced by the hyper-connection POST, which writes
     // the sublayer output back across ALL `hc_mult` streams while mixing them among
     // themselves. It cannot run in place — every output element reads every `src` stream of
     // `residual` — so the widened stream ping-pongs `hcr[0] -> hcr[1]` here and
-    // `hcr[1] -> hcr[0]` at the FFN tail below, returning to `hcr[0]` at each layer
-    // boundary. The FFN's own wrap then collapses the NEW stream into `hn`.
+    // `hcr[1] -> hcr[0]` at the FFN tail (`emit_ffn_residual`), returning to `hcr[0]` at
+    // each layer boundary. The FFN's own wrap then collapses the NEW stream into `hn`.
     if let Some(hcl) = &lw.hc {
         g.push(Op::HyperConnectPost {
             x: sub,
@@ -375,27 +450,26 @@ pub(super) fn emit_layer(
             eps,
         });
     }
-    let ffn = FfnCtx {
-        lw,
-        nff_l,
-        act,
+}
+
+/// After the FFN: gemma's post-FFN norm and the second residual add (for DeepSeek V4 the POST
+/// that closes the FFN's wrap).
+fn emit_ffn_residual(g: &mut Graph, lc: &LayerCtx<'_>, lw: &LayerW) {
+    let LayerCtx {
+        c,
+        ne,
+        batch,
+        eps,
         hidden,
-        gubuf,
-        gbuf,
-        ubuf,
-        actbuf,
-        d_out,
-        router_tmp,
-        moe_in,
-        moe_out,
-        shexp_gate,
-        router_ones,
-        tok_ids,
-        route_ask,
-        clamp_exp,
-        clamp_shexp,
-    };
-    emit_ffn(g, &cx, &ffn, lin, route_h);
+        ..
+    } = *lc;
+    let sub = lc.s.sub;
+    let HcScratch {
+        hcr,
+        hc_post,
+        hc_comb,
+        ..
+    } = lc.s.hc;
     if let Some(pf) = lw.post_ffw {
         g.push(Op::RmsNorm {
             x: sub,
@@ -427,9 +501,23 @@ pub(super) fn emit_layer(
             n: (batch * ne) as u32,
         });
     }
-    // gemma4 E2B per-layer input embedding (gemma3n): mix this layer's input vector into
-    // `hidden` after the FFN residual. `g = gelu(inp_gate·hidden) * inp_per_layer[l]`,
-    // `p = post_norm(proj·g)`, `hidden += p`.
+}
+
+/// gemma4 E2B per-layer input embedding (gemma3n): mix layer `l`'s input vector into `hidden`
+/// after the FFN residual. `g = gelu(inp_gate·hidden) * inp_per_layer[l]`,
+/// `p = post_norm(proj·g)`, `hidden += p`.
+fn emit_per_layer_mix(g: &mut Graph, lc: &LayerCtx<'_>, l: usize, lw: &LayerW) {
+    let LayerCtx {
+        c,
+        ne,
+        npl,
+        batch,
+        eps,
+        hidden,
+        per_layer_inp,
+        ..
+    } = *lc;
+    let Scratch { plg, plp, .. } = *lc.s;
     if let (Some(gate_w), Some(proj_w), Some(post_norm), Some(ipl)) =
         (lw.pl_inp_gate, lw.pl_proj, lw.pl_post_norm, per_layer_inp)
     {
@@ -476,23 +564,6 @@ pub(super) fn emit_layer(
             eps,
         });
     }
-    // gemma4: scale the whole layer output by the per-layer scalar before the next layer.
-    // DiffusionGemma denoise reads the DECODER scalar (`layer_output_scale`) instead of
-    // the encoder one baked into `out_scale` for every other diffusion-gemma phase (the
-    // causal prompt prefill) — see docs/models/diffusion-gemma.md.
-    let layer_scale = if denoise {
-        dec_out_scale[l]
-    } else {
-        out_scale[l]
-    };
-    if let Some(s) = layer_scale {
-        g.push(Op::Scale {
-            x: hidden,
-            dst: hidden,
-            s,
-            n: (batch * ne) as u32,
-        });
-    }
 }
 
 /// The layer's mixer by kind, into `sub`, and gemma's post-attention norm on it.
@@ -527,85 +598,27 @@ fn emit_mixer(
         mla_k16,
         mla_kv_cmpr,
         mla_rope,
-        d4_qa,
-        d4_kv,
-        d4_rq,
-        d4_rkv,
-        d4_xg,
-        d4_og,
-        d4_oa,
-        ix_top_k,
-        ix_q,
-        ix_k,
-        ix_w,
-        ix_topk,
-        ix_mask,
+        d4,
+        ix,
         qkvbuf,
         sub,
         qg,
-        q35_cc,
-        q35_di,
-        q35_nk,
-        q35_kd,
-        q35_nv,
-        q35_vd,
-        q35_keydim,
-        dn_qkvbuf,
-        dn_zbuf,
-        dn_convout,
-        dn_qbuf,
-        dn_kbuf,
-        dn_vbuf,
-        dn_bbuf,
-        dn_abuf,
-        dn_out,
+        dn,
         ..
     } = *lc.s;
     if let MixerW::DeltaNet(dw) = &lw.mixer {
-        let scratch = DeltaScratch {
-            dn_qkvbuf,
-            dn_zbuf,
-            dn_convout,
-            dn_qbuf,
-            dn_kbuf,
-            dn_vbuf,
-            dn_bbuf,
-            dn_abuf,
-            dn_out,
-            q35_cc,
-            q35_di,
-            q35_nk,
-            q35_kd,
-            q35_nv,
-            q35_vd,
-            q35_keydim,
-        };
-        emit_deltanet(g, cx, &scratch, dw, delta_strided_ok, fuse_gated_rmsnorm);
+        emit_deltanet(g, cx, &dn, dw, delta_strided_ok, fuse_gated_rmsnorm);
     } else if let MixerW::ShortConv(sw) = &lw.mixer {
         emit_shortconv(g, cx, sw);
     } else if let MixerW::Dsv4(mw) = &lw.mixer {
-        let scratch = Dsv4Scratch {
-            d4_qa,
-            d4_kv,
-            d4_rq,
-            d4_rkv,
-            d4_xg,
-            d4_og,
-            d4_oa,
-        };
-        emit_dsv4(g, cx, &scratch, mw, dsv4_tiers, comp);
+        emit_dsv4(g, cx, &d4, mw, dsv4_tiers, comp);
     } else if let MixerW::Mla(mw) = &lw.mixer {
         let scratch = MlaScratch {
             mla_q,
             mla_k16,
             mla_kv_cmpr,
             mla_rope,
-            ix_q,
-            ix_k,
-            ix_w,
-            ix_topk,
-            ix_mask,
-            ix_top_k,
+            ix,
             mla_q_gain,
             ix_q_gain,
         };

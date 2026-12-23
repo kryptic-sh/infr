@@ -28,7 +28,7 @@ pub(super) use handles::DecodeHandles;
 use handles::{bind_layer_io, upload_step_i32, SessionBufs};
 use infr_core::backend::Backend;
 use infr_core::graph::AttnMask;
-use infr_core::tensor::{DType, TensorId};
+use infr_core::tensor::{DType, TensorDesc, TensorId};
 use infr_core::WeightSource;
 use infr_gguf::Gguf;
 use refusals::{refuse_dsv4_compressed_on_gpu, refuse_dsv4_shapes};
@@ -62,6 +62,11 @@ mod slot_start;
 mod tail;
 mod verify;
 mod weight_order;
+
+/// A flat f32 tensor of `n` elements.
+fn f32d(n: usize) -> TensorDesc {
+    TensorDesc::new(vec![n], DType::F32)
+}
 
 /// Combined gate+up FFN upload decision (one GEMV/GEMM + GatedActFused instead of two Linears +
 /// GatedAct). Requires the backend to opt in (`Capabilities::combined_gu` — Vulkan; the CPU keeps

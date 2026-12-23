@@ -177,7 +177,7 @@ pub(super) fn denoise_forward(cx: DenoiseCtx<'_, '_>) -> AResult<(Vec<u32>, GenS
                 // Premultiply by temp_inv on the HOST (one pass over cc*vocab floats,
                 // threaded) so the in-graph `Op::Softmax`'s `scale` stays a CONSTANT 1.0
                 // across steps whose temp_inv legitimately changes — see `sc_logits_in`'s doc
-                // in `build_graph`. Metal only now: Vulkan's `dyn_sc` path skips this entirely (the
+                // in `declare_inputs`. Metal only now: Vulkan's `dyn_sc` path skips this entirely (the
                 // previous step's RAW logits are already GPU-resident in `sc_ping` and the
                 // scale rides `sc_temp_inv_buf` instead — see the bind section below).
                 use rayon::prelude::*;

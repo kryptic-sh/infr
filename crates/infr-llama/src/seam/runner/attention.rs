@@ -50,28 +50,31 @@ pub(super) fn emit_attention(
     aw: &AttnW,
     lin: &Lin<'_>,
 ) {
+    emit_projections(g, cx, scratch, layer, aw, lin);
+    if layer.own_kv {
+        emit_kv_write(g, cx, scratch, layer, aw, lin);
+    }
+    let q_attn = emit_query_rope(g, cx, scratch, layer, aw);
+    emit_attend(g, cx, layer, q_attn);
+    emit_output(g, cx, scratch, layer, lw, aw, lin);
+}
+
+/// The query projection, and with fused QKV the K and V projections too (into scratch), plus
+/// Qwen2's query bias.
+fn emit_projections(
+    g: &mut Graph,
+    cx: &MixerCtx<'_>,
+    scratch: &AttnScratch,
+    layer: &AttnLayer,
+    aw: &AttnW,
+    lin: &Lin<'_>,
+) {
     let MixerCtx {
         c,
         batch,
-        start_pos,
         ne,
-        nh,
-        eps,
-        hn,
-        sub,
         q,
-        q16,
-        attn,
-        positions,
-        k_cache,
-        v_cache,
-        l,
         mix_x,
-        theta,
-        mask,
-        hadamard,
-        hfold,
-        lfm_scratch,
         ..
     } = *cx;
     let AttnScratch {
@@ -79,24 +82,10 @@ pub(super) fn emit_attention(
         k,
         v,
         qg,
-        k16,
-        v_ones,
-        q_positions,
         fuse_qkv,
+        ..
     } = *scratch;
-    let AttnLayer {
-        qrow,
-        kvrow,
-        hd,
-        nkv,
-        own_kv,
-        kv_src,
-        nope,
-        rope_dim,
-        layer_ff,
-        l2norm,
-        scale,
-    } = *layer;
+    let AttnLayer { qrow, kvrow, .. } = *layer;
     if let Some(qkv) = qkvbuf {
         // Fused QKV (prefill): ONE wide GEMM over the concatenated weight — the separate
         // q/k/v GEMMs are narrow-n and underfill the GPU — then split rows into q/k/v.
@@ -147,8 +136,9 @@ pub(super) fn emit_attention(
     } else if c.attn_out_gate {
         // qwen35 attention layers pack q + a SIGMOID output gate INTERLEAVED per head in
         // `attn_q` (`[h0 q(hd) | h0 gate(hd) | h1 q | h1 gate | …]`, NOT two contiguous
-        // blocks — see docs/models/qwen35.md). Project into `qg` (width 2*qrow) then split each
-        // head's two halves into the packed `q` / `gate_a` scratch.
+        // blocks — see docs/models/qwen35.md). Project into `qg` (width 2*qrow); the query's
+        // `QkNormRope` and the out-gate's `GatedAct(Sigmoid)` each read their half of every
+        // head there, with a stride, so nothing is split or copied.
         g.push(Op::Linear {
             x: mix_x,
             weight: aw.wq,
@@ -158,9 +148,6 @@ pub(super) fn emit_attention(
             out_f: (qrow * 2) as u32,
             w_off: 0,
         });
-        // qwen35 attn_out_gate: QkNormRope reads q from qg with stride,
-        // GatedAct(sigmoid) reads gate from qg with stride.
-        // No CopyStrided needed — both ops consume qg directly.
     } else {
         lin(g, mix_x, aw.wq, q, batch, ne, qrow);
     }
@@ -175,160 +162,232 @@ pub(super) fn emit_attention(
             n: qrow as u32,
         });
     }
-    if own_kv {
-        if !fuse_qkv {
-            lin(
-                g,
-                mix_x,
-                aw.wk
-                    .expect("a layer that owns its KV always loads attn_k (has_wk)"),
-                k,
-                batch,
-                ne,
-                kvrow,
-            );
-            // V projection, or (gemma4 full layers) V = the raw K projection, copied BEFORE
-            // K is QK-normed + RoPE'd.
-            match aw.wv {
-                Some(wv) => lin(g, mix_x, wv, v, batch, ne, kvrow),
-                None => g.push(Op::Copy {
-                    src: k,
-                    src_off: 0,
-                    dst: v,
-                    dst_off: 0,
-                    n: (batch * kvrow) as u32,
-                }),
-            }
+}
+
+/// A layer that owns its KV: finish the K and V rows (projections, biases, norms, rope) and
+/// write them to the layer's cache.
+fn emit_kv_write(
+    g: &mut Graph,
+    cx: &MixerCtx<'_>,
+    scratch: &AttnScratch,
+    layer: &AttnLayer,
+    aw: &AttnW,
+    lin: &Lin<'_>,
+) {
+    let MixerCtx {
+        batch,
+        start_pos,
+        ne,
+        eps,
+        positions,
+        k_cache,
+        v_cache,
+        l,
+        mix_x,
+        theta,
+        ..
+    } = *cx;
+    let AttnScratch {
+        k,
+        v,
+        k16,
+        v_ones,
+        fuse_qkv,
+        ..
+    } = *scratch;
+    let AttnLayer {
+        kvrow,
+        hd,
+        nkv,
+        nope,
+        rope_dim,
+        layer_ff,
+        l2norm,
+        ..
+    } = *layer;
+    if !fuse_qkv {
+        lin(
+            g,
+            mix_x,
+            aw.wk
+                .expect("a layer that owns its KV always loads attn_k (has_wk)"),
+            k,
+            batch,
+            ne,
+            kvrow,
+        );
+        // V projection, or (gemma4 full layers) V = the raw K projection, copied BEFORE
+        // K is QK-normed + RoPE'd.
+        match aw.wv {
+            Some(wv) => lin(g, mix_x, wv, v, batch, ne, kvrow),
+            None => g.push(Op::Copy {
+                src: k,
+                src_off: 0,
+                dst: v,
+                dst_off: 0,
+                n: (batch * kvrow) as u32,
+            }),
         }
-        // Qwen2 k/v-bias: `k += kb`, `v += vb` after the projections (here q/k/v are all
-        // materialized in every path — fused prefill/decode projected k/v above, the split
-        // form just did), BEFORE the K RoPE and the V-norm/WriteKv. Emitted before the K
-        // QkNormRope so that op stays adjacent to its WriteKv (see below).
-        if let Some(kb) = aw.kb {
-            g.push(Op::AddBias {
+    }
+    // Qwen2 k/v-bias: `k += kb`, `v += vb` after the projections (here q/k/v are all
+    // materialized in every path — fused prefill/decode projected k/v above, the split
+    // form just did), BEFORE the K RoPE and the V-norm/WriteKv. Emitted before the K
+    // QkNormRope so that op stays adjacent to its WriteKv (see below).
+    if let Some(kb) = aw.kb {
+        g.push(Op::AddBias {
+            x: k,
+            bias: kb,
+            dst: k,
+            rows: batch as u32,
+            n: kvrow as u32,
+        });
+    }
+    if let Some(vb) = aw.vb {
+        g.push(Op::AddBias {
+            x: v,
+            bias: vb,
+            dst: v,
+            rows: batch as u32,
+            n: kvrow as u32,
+        });
+    }
+    // gemma4 weightless per-head RMSNorm on V (= x/rms) before caching. Emitted BEFORE
+    // the K QkNormRope so that op stays ADJACENT to its WriteKv — the shared fusion
+    // (`infr_core::fusion::plan_kv_write`) only fuses an immediately-following
+    // pair, and the record-once decode path REQUIRES the K write fused (a
+    // standalone f16 WriteKv has no dyn kernel). V only depends on the raw K
+    // projection, so the order is free.
+    if let Some(ones) = v_ones {
+        g.push(Op::QkNorm {
+            x: v,
+            weight: Some(ones),
+            dst: v,
+            rows: batch as u32,
+            n_head: nkv as u32,
+            head_dim: hd as u32,
+            eps,
+            x_stride: 0,
+        });
+    }
+    // K: fused QkNorm+RoPE (qwen3/gemma) or RoPE alone (llama), either into the f16 `k16`.
+    let k_write = match aw.k_norm {
+        Some(kn) => {
+            g.push(Op::QkNormRope {
                 x: k,
-                bias: kb,
-                dst: k,
-                rows: batch as u32,
-                n: kvrow as u32,
-            });
-        }
-        if let Some(vb) = aw.vb {
-            g.push(Op::AddBias {
-                x: v,
-                bias: vb,
-                dst: v,
-                rows: batch as u32,
-                n: kvrow as u32,
-            });
-        }
-        // gemma4 weightless per-head RMSNorm on V (= x/rms) before caching. Emitted BEFORE
-        // the K QkNormRope so that op stays ADJACENT to its WriteKv — the shared fusion
-        // (`infr_core::fusion::plan_kv_write`) only fuses an immediately-following
-        // pair, and the record-once decode path REQUIRES the K write fused (a
-        // standalone f16 WriteKv has no dyn kernel). V only depends on the raw K
-        // projection, so the order is free.
-        if let Some(ones) = v_ones {
-            g.push(Op::QkNorm {
-                x: v,
-                weight: Some(ones),
-                dst: v,
+                weight: kn,
+                positions,
+                dst: k16,
                 rows: batch as u32,
                 n_head: nkv as u32,
                 head_dim: hd as u32,
+                rope_dim: rope_dim as u32,
+                theta,
                 eps,
+                freq_factors: layer_ff,
                 x_stride: 0,
             });
+            k16
         }
-        // K: fused QkNorm+RoPE (qwen3/gemma) → f16 `k16`, else RoPE alone (llama) in-place f32.
-        let k_write = match aw.k_norm {
-            Some(kn) => {
-                g.push(Op::QkNormRope {
-                    x: k,
-                    weight: kn,
-                    positions,
+        None if nope => {
+            // NoPE layer (llama4 global, smollm3): NO rope, NO L2-norm — the
+            // reference caches the RAW K projection. `Op::Copy` is a
+            // value-preserving cast here (CPU stores every buffer as f32
+            // regardless of declared dtype, so this is a no-op there; Vulkan's
+            // WriteKv/attention kernels require the f16 scratch, and the adapter's
+            // `Op::Copy` lowering casts f32→f16 instead of a raw byte copy when
+            // src/dst dtypes differ).
+            g.push(Op::Copy {
+                src: k,
+                src_off: 0,
+                dst: k16,
+                dst_off: 0,
+                n: (batch * nkv * hd) as u32,
+            });
+            k16
+        }
+        None => {
+            // llama (no k-norm): interleaved RoPE straight to the f16 scratch — the
+            // same fused shape as the qk-norm path, so the Vulkan peephole redirects
+            // the write into the KV cache and the decode replays via rope_f16_dyn.
+            g.push(Op::Rope {
+                x: k,
+                positions,
+                dst: k16,
+                rows: batch as u32,
+                n_head: nkv as u32,
+                head_dim: hd as u32,
+                rope_dim: rope_dim as u32,
+                theta,
+                freq_factors: layer_ff,
+                x_stride: 0,
+                // llama-family NORM (interleaved) rope. `Config::permute_qk_neox`
+                // is what makes this reproduce NEOX for a rotate-half GGUF.
+                neox: false,
+                backward: false,
+            });
+            // llama4 rope layer: weightless per-head L2-norm on the roped K.
+            if let Some(ones) = l2norm {
+                g.push(Op::QkNorm {
+                    x: k16,
+                    weight: Some(ones),
                     dst: k16,
                     rows: batch as u32,
                     n_head: nkv as u32,
                     head_dim: hd as u32,
-                    rope_dim: rope_dim as u32,
-                    theta,
                     eps,
-                    freq_factors: layer_ff,
                     x_stride: 0,
                 });
-                k16
             }
-            None if nope => {
-                // NoPE layer (llama4 global, smollm3): NO rope, NO L2-norm — the
-                // reference caches the RAW K projection. `Op::Copy` is a
-                // value-preserving cast here (CPU stores every buffer as f32
-                // regardless of declared dtype, so this is a no-op there; Vulkan's
-                // WriteKv/attention kernels require the f16 scratch, and the adapter's
-                // `Op::Copy` lowering casts f32→f16 instead of a raw byte copy when
-                // src/dst dtypes differ).
-                g.push(Op::Copy {
-                    src: k,
-                    src_off: 0,
-                    dst: k16,
-                    dst_off: 0,
-                    n: (batch * nkv * hd) as u32,
-                });
-                k16
-            }
-            None => {
-                // llama (no k-norm): interleaved RoPE straight to the f16 scratch — the
-                // same fused shape as the qk-norm path, so the Vulkan peephole redirects
-                // the write into the KV cache and the decode replays via rope_f16_dyn.
-                g.push(Op::Rope {
-                    x: k,
-                    positions,
-                    dst: k16,
-                    rows: batch as u32,
-                    n_head: nkv as u32,
-                    head_dim: hd as u32,
-                    rope_dim: rope_dim as u32,
-                    theta,
-                    freq_factors: layer_ff,
-                    x_stride: 0,
-                    // llama-family NORM (interleaved) rope. `Config::permute_qk_neox`
-                    // is what makes this reproduce NEOX for a rotate-half GGUF.
-                    neox: false,
-                    backward: false,
-                });
-                // llama4 rope layer: weightless per-head L2-norm on the roped K.
-                if let Some(ones) = l2norm {
-                    g.push(Op::QkNorm {
-                        x: k16,
-                        weight: Some(ones),
-                        dst: k16,
-                        rows: batch as u32,
-                        n_head: nkv as u32,
-                        head_dim: hd as u32,
-                        eps,
-                        x_stride: 0,
-                    });
-                }
-                k16
-            }
-        };
-        g.push(Op::WriteKv {
-            src: k_write,
-            cache: k_cache[l],
-            rows: batch as u32,
-            row_stride: kvrow as u32,
-            pos: start_pos as u32,
-        });
-        g.push(Op::WriteKv {
-            src: v,
-            cache: v_cache[l],
-            rows: batch as u32,
-            row_stride: kvrow as u32,
-            pos: start_pos as u32,
-        });
-    }
-    // Q: fused QkNorm+RoPE (qwen3/gemma) → f16 `q16`, else RoPE alone (llama) in-place f32.
-    let q_attn = match aw.q_norm {
+            k16
+        }
+    };
+    g.push(Op::WriteKv {
+        src: k_write,
+        cache: k_cache[l],
+        rows: batch as u32,
+        row_stride: kvrow as u32,
+        pos: start_pos as u32,
+    });
+    g.push(Op::WriteKv {
+        src: v,
+        cache: v_cache[l],
+        rows: batch as u32,
+        row_stride: kvrow as u32,
+        pos: start_pos as u32,
+    });
+}
+
+/// Rope (and, with a q-norm, normalise) the query into the f16 scratch the attention reads.
+fn emit_query_rope(
+    g: &mut Graph,
+    cx: &MixerCtx<'_>,
+    scratch: &AttnScratch,
+    layer: &AttnLayer,
+    aw: &AttnW,
+) -> TensorId {
+    let MixerCtx {
+        c,
+        batch,
+        nh,
+        eps,
+        q,
+        q16,
+        theta,
+        ..
+    } = *cx;
+    let AttnScratch {
+        qg, q_positions, ..
+    } = *scratch;
+    let AttnLayer {
+        hd,
+        nope,
+        rope_dim,
+        layer_ff,
+        l2norm,
+        ..
+    } = *layer;
+    // Q: fused QkNorm+RoPE (qwen3/gemma) or RoPE alone (llama), either into the f16 `q16`.
+    match aw.q_norm {
         Some(qn) => {
             // Interleaved q+g buffer: skip CopyStrided, QkNormRope reads from qg with stride.
             let (q_src, q_stride) = if c.attn_out_gate {
@@ -354,7 +413,7 @@ pub(super) fn emit_attention(
         }
         None if nope => {
             // NoPE layer (llama4 global, smollm3): Q is UNROPED — cast the raw f32
-            // projection into q16 the same way K does above (`Op::Copy`,
+            // projection into q16 the same way `emit_kv_write` casts K (`Op::Copy`,
             // value-preserving; see its doc there). llama4's reference multiplies Q by
             // an attention-temperature scale here; it is exactly 1.0 only below
             // `Config::faithful_ctx_limit`, which is why the context is capped there.
@@ -399,9 +458,31 @@ pub(super) fn emit_attention(
             }
             q16
         }
-    };
+    }
+}
+
+/// The attention of the roped query over the layer's (or its source layer's) cache, into
+/// `attn`.
+fn emit_attend(g: &mut Graph, cx: &MixerCtx<'_>, layer: &AttnLayer, q_attn: TensorId) {
+    let MixerCtx {
+        batch,
+        start_pos,
+        nh,
+        attn,
+        k_cache,
+        v_cache,
+        mask,
+        ..
+    } = *cx;
+    let AttnLayer {
+        hd,
+        nkv,
+        kv_src,
+        scale,
+        ..
+    } = *layer;
     #[cfg(feature = "mutations")]
-    let (attn_pos, kv_len) = crate::mutation::attention_span(c, start_pos, batch);
+    let (attn_pos, kv_len) = crate::mutation::attention_span(cx.c, start_pos, batch);
     #[cfg(not(feature = "mutations"))]
     let (attn_pos, kv_len) = (start_pos as u32, (start_pos + batch) as u32);
     g.push(Op::Attention {
@@ -421,6 +502,35 @@ pub(super) fn emit_attention(
         key_bias: None,
         comp: None,
     });
+}
+
+/// What follows the attention: the per-head output gates, bitnet's sub-norm and the output
+/// projection into `sub`.
+fn emit_output(
+    g: &mut Graph,
+    cx: &MixerCtx<'_>,
+    scratch: &AttnScratch,
+    layer: &AttnLayer,
+    lw: &LayerW,
+    aw: &AttnW,
+    lin: &Lin<'_>,
+) {
+    let MixerCtx {
+        c,
+        batch,
+        ne,
+        nh,
+        eps,
+        hn,
+        sub,
+        attn,
+        hadamard,
+        hfold,
+        lfm_scratch,
+        ..
+    } = *cx;
+    let AttnScratch { qg, .. } = *scratch;
+    let AttnLayer { qrow, hd, .. } = *layer;
     // LFM3: one sigmoid gate per head, projected from the attention input and applied
     // to that head's output before the o-projection.
     if let Some(hg) = aw.head_gate {
@@ -444,7 +554,7 @@ pub(super) fn emit_attention(
         });
     }
     // qwen35: per-head SIGMOID output gate applied to the attention output BEFORE the
-    // o-projection (`gate_a` was split out of the interleaved `attn_q` projection above).
+    // o-projection (the gate stays in `qg`, interleaved with q as `attn_q` projected it).
     if c.attn_out_gate {
         g.push(Op::GatedAct {
             gate: qg, // read gate directly from interleaved q+g buffer

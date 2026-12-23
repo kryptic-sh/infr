@@ -1,8 +1,10 @@
 //! What follows the layer stack: DeepSeek V4's hyper-connection head and the LM head with its
 //! taps and on-device sampling.
+use super::f32d;
+use super::scratch::HcScratch;
 use crate::seam::weights::HcTriple;
 use infr_core::graph::{Graph, Op};
-use infr_core::tensor::{DType, TensorDesc, TensorId};
+use infr_core::tensor::TensorId;
 
 /// What the head of one graph reads: the residual stream, the head weights and what this build
 /// was asked to output.
@@ -27,11 +29,7 @@ pub(super) struct TailCtx<'a> {
     pub(super) hc_head: Option<HcTriple>,
     pub(super) hc_carry: bool,
     pub(super) hc_ones: Option<TensorId>,
-    pub(super) hcr: [TensorId; 2],
-    pub(super) hcw: usize,
-    pub(super) hc_normed: TensorId,
-    pub(super) hc_hmixes: TensorId,
-    pub(super) hc_pre: TensorId,
+    pub(super) hc: HcScratch,
 }
 
 /// DeepSeek V4's collapse of the widened residual stream into `hidden`; nothing otherwise.
@@ -45,13 +43,17 @@ pub(super) fn emit_hc_head(g: &mut Graph, cx: &TailCtx<'_>) {
         hc_head,
         hc_carry,
         hc_ones,
-        hcr,
+        hc,
+        ..
+    } = *cx;
+    let HcScratch {
         hcw,
+        hcr,
         hc_normed,
         hc_hmixes,
         hc_pre,
         ..
-    } = *cx;
+    } = hc;
     // DeepSeek V4's hyper-connection HEAD: collapse the `hc_mult` streams back into `hidden`,
     // which the LM-head tail below then reads exactly as every other arch does. `build_hc_head`
     // is `Op::HyperConnectMix { gates: None }` + `Op::HyperConnectPre` — its `output_hc_fn` is
@@ -129,7 +131,6 @@ pub(super) fn emit_lm_head(
         hadamard,
         ..
     } = *cx;
-    let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
     // LM-head tail — skipped entirely for headless builds (`logits_rows == 0`, the batched
     // prefill chunks: see `logits`' declaration in `build_graph`).
     if let Some(logits) = logits {

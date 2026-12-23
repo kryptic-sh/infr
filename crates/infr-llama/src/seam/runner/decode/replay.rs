@@ -49,7 +49,7 @@ pub(super) fn replays(
         && (!be.dense_paged() || be.dense_holds_every_block())
         && ec.kernels.vulkan.replay
         // DiffusionGemma graphs opt out of the replay tape entirely (`Graph::no_decode_replay`,
-        // set in `build_graph`).
+        // set in `new_graph`).
         && !c.diffusion_gemma
         // DeepSeek2 MLA: `Op::Mla` has no record-once dyn twin. Before the backend was asked,
         // missing this term ran the pos-0 tape statically: every token wrote its K to row 0 and

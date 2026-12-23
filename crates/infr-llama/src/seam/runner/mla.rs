@@ -1,8 +1,20 @@
 //! The DeepSeek V2+ MLA mixer's emit (`MixerW::Mla`), with deepseek32's lightning indexer.
 use super::MixerCtx;
 use crate::seam::weights::MlaW;
+use crate::Config;
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::TensorId;
+
+/// deepseek32's lightning-indexer scratch tensors, and how many keys it selects.
+#[derive(Clone, Copy)]
+pub(super) struct IndexerScratch {
+    pub(super) ix_q: Option<TensorId>,
+    pub(super) ix_k: Option<TensorId>,
+    pub(super) ix_w: Option<TensorId>,
+    pub(super) ix_topk: Option<TensorId>,
+    pub(super) ix_mask: Option<TensorId>,
+    pub(super) ix_top_k: usize,
+}
 
 /// The MLA attention's and the lightning indexer's scratch tensors, and the query rotary gain
 /// weights (`mla_q_rope_gain`).
@@ -12,52 +24,44 @@ pub(super) struct MlaScratch {
     pub(super) mla_k16: Option<TensorId>,
     pub(super) mla_kv_cmpr: Option<TensorId>,
     pub(super) mla_rope: Option<TensorId>,
-    pub(super) ix_q: Option<TensorId>,
-    pub(super) ix_k: Option<TensorId>,
-    pub(super) ix_w: Option<TensorId>,
-    pub(super) ix_topk: Option<TensorId>,
-    pub(super) ix_mask: Option<TensorId>,
-    pub(super) ix_top_k: usize,
+    pub(super) ix: IndexerScratch,
     pub(super) mla_q_gain: Option<TensorId>,
     pub(super) ix_q_gain: Option<TensorId>,
+}
+
+/// The scratch a key row is built in: the row itself, and the latent and rotary parts taken out
+/// of it to be normed and roped.
+#[derive(Clone, Copy)]
+struct KvRowScratch {
+    mla_k16: TensorId,
+    kv_cmpr: TensorId,
+    kv_rope: TensorId,
+}
+
+/// The MLA head widths, in the types the ops take.
+#[derive(Clone, Copy)]
+struct MlaDims {
+    key_len: u32,
+    qk_nope: u32,
+    qk_rope: u32,
+    q_head_dim: u32,
+    qrow: u32,
+    kv_lora: u32,
+    v_hd: u32,
 }
 
 /// Emit a DeepSeek V2+ MLA layer's attention (`MixerW::Mla`), with deepseek32's lightning
 /// indexer, into `sub`.
 pub(super) fn emit_mla(g: &mut Graph, cx: &MixerCtx<'_>, scratch: &MlaScratch, mw: &MlaW) {
-    let MixerCtx {
-        c,
-        batch,
-        start_pos,
-        ne,
-        eps,
-        hn,
-        sub,
-        attn,
-        positions,
-        yarn_ff,
-        k_cache,
-        v_cache,
-        l,
-        theta,
-        mask,
-        ..
-    } = *cx;
+    let c = cx.c;
     let MlaScratch {
         mla_q,
         mla_k16,
         mla_kv_cmpr,
         mla_rope,
-        ix_q,
-        ix_k,
-        ix_w,
-        ix_topk,
-        ix_mask,
-        ix_top_k,
-        mla_q_gain,
-        ix_q_gain,
+        ..
     } = *scratch;
-    // DeepSeek V2+ MLA — absorbed form. Scratch tensors declared above.
+    // DeepSeek V2+ MLA — absorbed form, in the graph's scratch tensors.
     let mla_q = mla_q.expect("deepseek2 model without mla_q scratch");
     let mla_k16 = mla_k16.expect("deepseek2 model without mla_k16 scratch");
     let kv_cmpr = mla_kv_cmpr.expect("deepseek2 model without mla_kv_cmpr scratch");
@@ -69,7 +73,39 @@ pub(super) fn emit_mla(g: &mut Graph, cx: &MixerCtx<'_>, scratch: &MlaScratch, m
     let qrow = (c.n_head as u32) * q_head_dim;
     let kv_lora = c.kv_lora_rank as u32;
     let v_hd = c.v_head_dim as u32;
+    let dims = MlaDims {
+        key_len,
+        qk_nope,
+        qk_rope,
+        q_head_dim,
+        qrow,
+        kv_lora,
+        v_hd,
+    };
 
+    emit_query_proj(g, cx, mw, &dims, mla_q);
+    let key_mask = emit_indexer(g, cx, scratch, mw, &dims);
+    let kv_row = KvRowScratch {
+        mla_k16,
+        kv_cmpr,
+        kv_rope,
+    };
+    emit_kv_row(g, cx, mw, &dims, &kv_row);
+    emit_mla_attention(g, cx, scratch, mw, &dims, mla_q, key_mask);
+}
+
+/// Project the MLA query `[q_nope | rope]` of every head into `mla_q`.
+fn emit_query_proj(g: &mut Graph, cx: &MixerCtx<'_>, mw: &MlaW, dims: &MlaDims, mla_q: TensorId) {
+    let MixerCtx {
+        c,
+        batch,
+        ne,
+        eps,
+        hn,
+        attn,
+        ..
+    } = *cx;
+    let MlaDims { qrow, .. } = *dims;
     // Q: wq_a (opt) → RMSNorm → wq_b (or wq for lite).
     if let (Some(wq_a), Some(qan)) = (mw.wq_a, mw.q_a_norm) {
         g.push(Op::Linear {
@@ -109,19 +145,52 @@ pub(super) fn emit_mla(g: &mut Graph, cx: &MixerCtx<'_>, scratch: &MlaScratch, m
             w_off: 0,
         });
     }
+}
 
-    // ── deepseek32's lightning indexer ────────────────────────────────────────
+/// deepseek32's lightning indexer. Returns the score mask that hides every key outside its
+/// top-k, `None` for a model without an indexer.
+fn emit_indexer(
+    g: &mut Graph,
+    cx: &MixerCtx<'_>,
+    scratch: &MlaScratch,
+    mw: &MlaW,
+    dims: &MlaDims,
+) -> Option<TensorId> {
+    let MixerCtx {
+        c,
+        batch,
+        start_pos,
+        ne,
+        hn,
+        attn,
+        positions,
+        yarn_ff,
+        v_cache,
+        l,
+        theta,
+        ..
+    } = *cx;
+    let ix_q_gain = scratch.ix_q_gain;
+    let IndexerScratch {
+        ix_q,
+        ix_k,
+        ix_w,
+        ix_topk,
+        ix_mask,
+        ix_top_k,
+    } = scratch.ix;
+    let MlaDims { qk_rope, .. } = *dims;
     // Runs on EVERY layer, between q_a_norm and the MLA attention, and decides which
     // keys that layer's attention may see. `deepseek32.cpp`'s `// lightning indexer`
     // block, in its order: queries off the same normed low-rank `qr` that `wq_b`
     // consumes (`attn`, which `Op::Mla` only overwrites later), keys and per-head
     // weights off the attn-normed input (`hn` — llama.cpp's `cur`).
     //
-    // `key_mask` is `None` for deepseek2, which attends every causally-eligible key.
+    // The mask is `None` for deepseek2, which attends every causally-eligible key.
     // The emit reads `mw.indexer`, NOT `c.deepseek32`: a V3.2 model whose indexer
-    // weights were not captured therefore takes the `else` below and FAILS loudly,
+    // weights were not captured therefore takes the `None` arm below and FAILS loudly,
     // instead of quietly running the deepseek2 graph over every key.
-    let key_mask = match &mw.indexer {
+    match &mw.indexer {
         None => {
             assert!(
                 !c.deepseek32,
@@ -182,8 +251,8 @@ pub(super) fn emit_mla(g: &mut Graph, cx: &MixerCtx<'_>, scratch: &MlaScratch, m
                 eps: c.norm_eps,
             });
             // NEOX, hardcoded in `deepseek32.cpp` (`LLAMA_ROPE_TYPE_NEOX`), while the
-            // MLA q_pe/k_pe rope a few lines below stays NORM. Same width, same
-            // frequencies, same YaRN divisors — different element pairing.
+            // MLA rope (k_pe in `emit_kv_row`, q_pe in the kernel) stays NORM. Same width,
+            // same frequencies, same YaRN divisors — different element pairing.
             g.push(Op::Rope {
                 x: ix_k,
                 positions,
@@ -284,8 +353,36 @@ pub(super) fn emit_mla(g: &mut Graph, cx: &MixerCtx<'_>, scratch: &MlaScratch, m
             });
             Some(ix_mask)
         }
-    };
+    }
+}
 
+/// Project the MLA key row, norm its compressed latent and rope its `k_pe`, and write it to
+/// the layer's cache.
+fn emit_kv_row(g: &mut Graph, cx: &MixerCtx<'_>, mw: &MlaW, dims: &MlaDims, kv_row: &KvRowScratch) {
+    let KvRowScratch {
+        mla_k16,
+        kv_cmpr,
+        kv_rope,
+    } = *kv_row;
+    let MixerCtx {
+        batch,
+        start_pos,
+        ne,
+        eps,
+        hn,
+        positions,
+        yarn_ff,
+        k_cache,
+        l,
+        theta,
+        ..
+    } = *cx;
+    let MlaDims {
+        key_len,
+        qk_rope,
+        kv_lora,
+        ..
+    } = *dims;
     // KV: wkv_a_mqa → mla_k16 (f32). Split into kv_cmpr and k_pe, norm+rope, reassemble.
     g.push(Op::Linear {
         x: hn,
@@ -348,8 +445,8 @@ pub(super) fn emit_mla(g: &mut Graph, cx: &MixerCtx<'_>, scratch: &MlaScratch, m
         theta,
         freq_factors: yarn_ff,
         x_stride: 0,
-        // NORM (interleaved pairs) — DeepSeek's main rope, and NOT the NEOX one the
-        // indexer above hardcodes. All five DeepSeek arches report
+        // NORM (interleaved pairs) — DeepSeek's main rope, and NOT the NEOX one
+        // `emit_indexer` hardcodes. All five DeepSeek arches report
         // `LLAMA_ROPE_TYPE_NORM` from `llama_model_rope_type`.
         neox: false,
         backward: false,
@@ -373,8 +470,15 @@ pub(super) fn emit_mla(g: &mut Graph, cx: &MixerCtx<'_>, scratch: &MlaScratch, m
         row_stride: key_len,
         pos: start_pos as u32,
     });
+}
 
-    // MLA attention (the kernel handles q_pe rope internally).
+/// The scale `Op::Mla` multiplies its scores by: `mscale²` over `√q_head_dim`, where `mscale`
+/// is `attn_factor_org * (1 + 0.1 * log_mul * ln(factor))` under YaRN and `rope_attn_factor`
+/// otherwise.
+fn mla_score_scale(c: &Config, dims: &MlaDims) -> f32 {
+    let MlaDims {
+        qk_nope, qk_rope, ..
+    } = *dims;
     // YaRN mscale² adjustment (llama.cpp `src/models/deepseek2.cpp`, applied as a
     // CONSTANT whenever yarn scaling is on — not gated on context length): the
     // interpolated frequencies soften the attention, so the score is boosted by
@@ -385,13 +489,13 @@ pub(super) fn emit_mla(g: &mut Graph, cx: &MixerCtx<'_>, scratch: &MlaScratch, m
     // 1.0 for V2-Lite's log_mul = 0.707). ggml's rope ALSO scales
     // the q_pe/k_pe vectors themselves by `attn_factor_org` (`rope_yarn`'s `mscale`);
     // that reaches only the rotary half of the score, so it cannot be folded into this
-    // whole-score scale — the `mla_q_gain` multiply below applies it, and the kernels
-    // need only the frequency divisors.
+    // whole-score scale — the `mla_q_gain` multiply in `emit_mla_attention` applies it, and
+    // the kernels need only the frequency divisors.
     // The GGUF's `rope.scaling.attn_factor` multiplies `attn_factor` BEFORE
     // `attn_factor_org` is recovered from it, matching llama-context.cpp's
     // `cparams.yarn_attn_factor *= hparams.rope_attn_factor`. Plain (non-yarn) MLA has
     // `freq_scale = 1`, so the same expression collapses to `attn_factor²/sqrt(...)`.
-    let mla_scale = if c.rope_scaling_yarn {
+    if c.rope_scaling_yarn {
         // fs_inv = ln(1/freq_scale) = ln(factor) — NOT ln(1/factor) (that is the
         // negative; the GGUF's factor=40 gives +ln 40 = +3.6889).
         let fs_inv = infr_core::math::ln(c.rope_scaling_factor);
@@ -414,7 +518,45 @@ pub(super) fn emit_mla(g: &mut Graph, cx: &MixerCtx<'_>, scratch: &MlaScratch, m
     } else {
         let mscale = c.rope_attn_factor;
         mscale * mscale / ((qk_nope + qk_rope) as f32).sqrt()
-    };
+    }
+}
+
+/// The MLA attention over the cached keys, and `wo` into `sub`.
+fn emit_mla_attention(
+    g: &mut Graph,
+    cx: &MixerCtx<'_>,
+    scratch: &MlaScratch,
+    mw: &MlaW,
+    dims: &MlaDims,
+    mla_q: TensorId,
+    key_mask: Option<TensorId>,
+) {
+    let mla_q_gain = scratch.mla_q_gain;
+    let MixerCtx {
+        c,
+        batch,
+        start_pos,
+        ne,
+        sub,
+        attn,
+        yarn_ff,
+        k_cache,
+        l,
+        theta,
+        mask,
+        ..
+    } = *cx;
+    let MlaDims {
+        qk_nope,
+        qk_rope,
+        q_head_dim,
+        qrow,
+        kv_lora,
+        v_hd,
+        ..
+    } = *dims;
+    // MLA attention (the kernel handles q_pe rope internally).
+    let mla_scale = mla_score_scale(c, dims);
     // ggml's rope also scales q_pe and k_pe by the YaRN magnitude; that is the query
     // rotary gain here (`mla_q_rope_gain`). Rope is linear, so scaling before the
     // kernel ropes q_pe is exact.
@@ -468,7 +610,7 @@ pub(super) fn emit_mla(g: &mut Graph, cx: &MixerCtx<'_>, scratch: &MlaScratch, m
         key_bias: key_mask,
     });
     // wo projection into `sub`. The residual add is NOT emitted here: every mixer arm
-    // leaves its sublayer output in `sub` and the shared tail below closes the wrap
+    // leaves its sublayer output in `sub` and `emit_ffn_input` (in `layer`) closes the wrap
     // (`hidden += sub`, or the hyper-connection POST for V4). Pushing one here too
     // added the attention output to the residual stream TWICE on every DeepSeek2
     // layer, which cost V2-Lite's next-token distribution 0.33 probability cosine
@@ -483,6 +625,4 @@ pub(super) fn emit_mla(g: &mut Graph, cx: &MixerCtx<'_>, scratch: &MlaScratch, m
         out_f: ne as u32,
         w_off: 0,
     });
-    // Skip the standard attention code below (q/k/v, RoPE, Attn, o-proj).
-    // Continue to FFN.
 }

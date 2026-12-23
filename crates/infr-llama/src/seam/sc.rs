@@ -180,7 +180,7 @@ pub(super) fn ensure_sc_ping(
 /// reference's second on-device transposed-embedding
 /// weight (`sc_embT`, ~1.4 GB). CPU keeps this host path (this function). Phase-B moved the
 /// Vulkan denoise path's SC block IN-GRAPH instead (a `sc_embT` device weight + `Op::Softmax` +
-/// `Op::Linear`/`Op::GatedAct` — see the SC subgraph in `build_graph` and `build_sc_embt` below)
+/// `Op::Linear`/`Op::GatedAct` — see the SC subgraph in `emit_prologue` and `build_sc_embt` below)
 /// since the host matvec here was ~85% of every Vulkan denoise step's wall time (see
 /// `INFR_PROF_STAGES`'s breakdown); Phase-D widened the same in-graph path to Metal (see `gpu_sc`'s
 /// call site below — Metal's Softmax/Linear ops already cover this shape and dtype).

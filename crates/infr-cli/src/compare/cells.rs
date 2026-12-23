@@ -84,7 +84,7 @@ impl Cell {
     /// The KV the cell needs: the depth fill, the prompt and the reply.
     pub fn tokens(&self) -> usize {
         let (p, g) = self.prompt_gen();
-        self.depth + p + g
+        self.depth.saturating_add(p).saturating_add(g)
     }
 
     /// `(prompt, generated)` tokens the cell times, which is also the `(n_prompt, n_gen)` pair
@@ -440,5 +440,12 @@ mod tests {
             split("gemma-3-1b-it.gguf"),
             ("gemma-3-1b-it".into(), "-".into())
         );
+    }
+
+    #[test]
+    fn a_cell_larger_than_the_address_space_is_refused_for_context() {
+        let cell = Cell::pg(usize::MAX, 1, 1);
+        assert_eq!(cell.tokens(), usize::MAX);
+        assert_eq!(refusal(&cell, 40960), Some("not run: context"));
     }
 }

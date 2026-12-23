@@ -258,3 +258,11 @@ fn metal_is_refused_before_the_model_is_looked_for() {
         .expect_err("no Metal here");
     assert!(err.to_string().contains("only available on macOS"), "{err}");
 }
+
+#[test]
+fn sizes_past_any_context_are_refused() {
+    let cfg = Arc::new(Config::default());
+    let err = cmd_bench("", 1, 1, usize::MAX, None, 1, 0, false, None, &cfg)
+        .expect_err("the sizes overflow");
+    assert!(err.to_string().contains("more tokens"), "{err}");
+}

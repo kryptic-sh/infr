@@ -9,6 +9,26 @@ use diffusion::cmd_bench_diffusion_gemma;
 pub use diffusion::{dg_bench_run, DgBenchResult};
 use report::{print_bench_avg, print_bench_avg_mtp};
 
+/// The most tokens `infr bench`'s sizes may add up to: far past any context, and small enough that
+/// the sums its arms make of them cannot overflow.
+const MAX_BENCH_TOKENS: usize = u32::MAX as usize;
+
+/// Refuse sizes (`-p`, `-n`, `-d`, `--pg`) that add up past [`MAX_BENCH_TOKENS`].
+fn check_bench_sizes(
+    n_prompt: usize,
+    n_gen: usize,
+    depth: usize,
+    pg: Option<(usize, usize)>,
+) -> anyhow::Result<()> {
+    let (p, g) = pg.unwrap_or_default();
+    [n_prompt, n_gen, depth, p, g]
+        .into_iter()
+        .try_fold(0usize, usize::checked_add)
+        .filter(|&tokens| tokens <= MAX_BENCH_TOKENS)
+        .map(drop)
+        .context("`-p`, `-n`, `-d` and `--pg` ask for more tokens than any context holds")
+}
+
 /// Benchmark prefill (pp) or decode (tg) tok/s with the same -p/-n/-d/-r interface as
 /// `llama-bench`, so `infr bench` and `llama-bench` are directly comparable: by default it feeds
 /// `llama-bench`'s workload (random ids everywhere, the decode included), which matters on a
@@ -44,6 +64,7 @@ pub fn cmd_bench(
             Ok((p.trim().parse()?, g.trim().parse()?))
         })
         .transpose()?;
+    check_bench_sizes(n_prompt, n_gen, depth, pg)?;
     let workload_arg = workload
         .as_deref()
         .map(WorkloadArg::parse)

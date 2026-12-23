@@ -270,28 +270,8 @@ impl<'a> Recorder<'a> {
             assert_shared_limit("attn_partial_mrows", "hd", hd, ATTN_MROWS_MAX_HD);
         }
         debug_assert!(!batched || (!k_q8 && !v_q8 && rows >= 2));
-        // The lanes of the subgroup the batched kernel is pinned to (`attn_mrows.subgroup`, already
-        // 32 where the device cannot pin 16); decode and the per-row grid keep `ATTN_DECODE_DSW`.
-        let mrows_sg = self.tuning().attn_mrows_subgroup;
-        // Query heads of one kv head a rows-batched workgroup takes (`attn_mrows.gqa_heads`): the
-        // `-DGQA_G` builds, whose grid has nh/mrows_gqa workgroups per chunk.
-        let mrows_gqa = if batched {
-            crate::kernels::attn_mrows_gqa_heads(
-                self.tuning().attn_mrows_gqa_heads,
-                nh,
-                nkv,
-                self.be.max_shared_memory_bytes(),
-                mrows_sg,
-            )
-        } else {
-            1
-        };
-        let (p1name, p1spv) = if batched {
-            crate::kernels::attn_mrows_kernel(mrows_gqa, bda, mrows_sg)
-                .expect("attn_mrows_gqa_heads returns a built count")
-        } else {
-            (p1name, p1spv)
-        };
+        let (mrows_sg, mrows_gqa, p1name, p1spv) =
+            self.attn_split_batched_build(batched, bda, nh, nkv, (p1name, p1spv));
         let (fast, gqa) = self.attn_split_decode_build(SplitDecode {
             batched,
             bda,
@@ -378,6 +358,43 @@ impl<'a> Recorder<'a> {
             gz,
         );
         self.attn_split_combine([pm, pl, pacc], o, rows, nh, hd, n_chunks);
+    }
+
+    /// The rows-batched side of [`Self::attn_kv_split_impl`]: the subgroup width its kernel is
+    /// pinned to, the query heads a workgroup takes, and the pass-1 build, which is `per_row`
+    /// unless `batched`.
+    fn attn_split_batched_build(
+        &self,
+        batched: bool,
+        bda: bool,
+        nh: usize,
+        nkv: usize,
+        per_row: (&'static str, &'static [u32]),
+    ) -> (u32, usize, &'static str, &'static [u32]) {
+        let (p1name, p1spv) = per_row;
+        // The lanes of the subgroup the batched kernel is pinned to (`attn_mrows.subgroup`, already
+        // 32 where the device cannot pin 16); decode and the per-row grid keep `ATTN_DECODE_DSW`.
+        let mrows_sg = self.tuning().attn_mrows_subgroup;
+        // Query heads of one kv head a rows-batched workgroup takes (`attn_mrows.gqa_heads`): the
+        // `-DGQA_G` builds, whose grid has nh/mrows_gqa workgroups per chunk.
+        let mrows_gqa = if batched {
+            crate::kernels::attn_mrows_gqa_heads(
+                self.tuning().attn_mrows_gqa_heads,
+                nh,
+                nkv,
+                self.be.max_shared_memory_bytes(),
+                mrows_sg,
+            )
+        } else {
+            1
+        };
+        let (p1name, p1spv) = if batched {
+            crate::kernels::attn_mrows_kernel(mrows_gqa, bda, mrows_sg)
+                .expect("attn_mrows_gqa_heads returns a built count")
+        } else {
+            (p1name, p1spv)
+        };
+        (mrows_sg, mrows_gqa, p1name, p1spv)
     }
 
     /// The decode-only pass-1 build [`Self::attn_kv_split_impl`] takes in place of the

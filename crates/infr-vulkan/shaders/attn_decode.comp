@@ -125,15 +125,10 @@ shared vec4 vsh[GQA_G * 32];
 #endif
 
 // f16 K/V vec4 by device address: one f16vec4 (8 B) = two adjacent u32 words = ONE KV2 b64 read with
-// a saddr scalar base. Character-for-character `attn_partial.comp`'s KV_BDA `kread4`/`vread4`.
-vec4 kread4(uint i4) {
-    uvec2 w = KV2(k_addr, i4 << 1u);
-    return vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y));
-}
-vec4 vread4(uint i4) {
-    uvec2 w = KV2(v_addr, i4 << 1u);
-    return vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y));
-}
+// a saddr scalar base: the readers of `attn_partial.comp`'s KV_BDA build.
+#include "attn_kv_vec4.glsl"
+ATTN_KV_F16_VEC4(attn_kread4, k_addr)
+ATTN_KV_F16_VEC4(attn_vread4, v_addr)
 
 void main() {
     uint t = gl_LocalInvocationIndex;
@@ -238,10 +233,10 @@ void main() {
     // independent loads before the dependent subgroupAdds → 4 loads in flight per wave.
     uint kb = pc.nkv * 32u;
     for (; j + 3u * nsg < j1; j += 4u * nsg) {
-        vec4 a0 = kread4(RROW(j) * kb + kvh * 32u + lane);
-        vec4 a1 = kread4(RROW(j + nsg) * kb + kvh * 32u + lane);
-        vec4 a2 = kread4(RROW(j + 2u * nsg) * kb + kvh * 32u + lane);
-        vec4 a3 = kread4(RROW(j + 3u * nsg) * kb + kvh * 32u + lane);
+        vec4 a0 = attn_kread4(RROW(j) * kb + kvh * 32u + lane);
+        vec4 a1 = attn_kread4(RROW(j + nsg) * kb + kvh * 32u + lane);
+        vec4 a2 = attn_kread4(RROW(j + 2u * nsg) * kb + kvh * 32u + lane);
+        vec4 a3 = attn_kread4(RROW(j + 3u * nsg) * kb + kvh * 32u + lane);
         [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
             float d0 = subgroupAdd(dot(qreg[i], a0)) * scale;
             float d1 = subgroupAdd(dot(qreg[i], a1)) * scale;
@@ -264,10 +259,10 @@ void main() {
     for (; j + nsg < j1; j += 2u * nsg) {
         uint jr0 = RROW(j) * kb;
         uint jr1 = RROW(j + nsg) * kb;
-        vec4 a0 = kread4(jr0 + kh);
-        vec4 a1 = kread4(jr0 + kh + 32u);
-        vec4 b0 = kread4(jr1 + kh);
-        vec4 b1 = kread4(jr1 + kh + 32u);
+        vec4 a0 = attn_kread4(jr0 + kh);
+        vec4 a1 = attn_kread4(jr0 + kh + 32u);
+        vec4 b0 = attn_kread4(jr1 + kh);
+        vec4 b1 = attn_kread4(jr1 + kh + 32u);
         float d0 = subgroupAdd(dot(qreg[0], a0) + dot(qreg[1], a1)) * scale;
         float d1 = subgroupAdd(dot(qreg[0], b0) + dot(qreg[1], b1)) * scale;
         if (lane == 0u) {
@@ -283,14 +278,14 @@ void main() {
     for (; j + nsg < j1; j += 2u * nsg) {
         uint jr0 = RROW(j) * kb;
         uint jr1 = RROW(j + nsg) * kb;
-        vec4 a0 = kread4(jr0 + kh);
-        vec4 a1 = kread4(jr0 + kh + 32u);
-        vec4 a2 = kread4(jr0 + kh + 64u);
-        vec4 a3 = kread4(jr0 + kh + 96u);
-        vec4 b0 = kread4(jr1 + kh);
-        vec4 b1 = kread4(jr1 + kh + 32u);
-        vec4 b2 = kread4(jr1 + kh + 64u);
-        vec4 b3 = kread4(jr1 + kh + 96u);
+        vec4 a0 = attn_kread4(jr0 + kh);
+        vec4 a1 = attn_kread4(jr0 + kh + 32u);
+        vec4 a2 = attn_kread4(jr0 + kh + 64u);
+        vec4 a3 = attn_kread4(jr0 + kh + 96u);
+        vec4 b0 = attn_kread4(jr1 + kh);
+        vec4 b1 = attn_kread4(jr1 + kh + 32u);
+        vec4 b2 = attn_kread4(jr1 + kh + 64u);
+        vec4 b3 = attn_kread4(jr1 + kh + 96u);
         float d0 = subgroupAdd(dot(qreg[0], a0) + dot(qreg[1], a1)
                                + dot(qreg[2], a2) + dot(qreg[3], a3)) * scale;
         float d1 = subgroupAdd(dot(qreg[0], b0) + dot(qreg[1], b1)
@@ -309,7 +304,7 @@ void main() {
 #endif
     for (; j < j1; j += nsg) {
 #if DHD4 == 32
-        vec4 a = kread4((RROW(j) * pc.nkv + kvh) * 32u + lane);
+        vec4 a = attn_kread4((RROW(j) * pc.nkv + kvh) * 32u + lane);
         [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
             float d = subgroupAdd(dot(qreg[i], a)) * scale;
             if (lane == 0u) { sc[i * SC_MAX + j - j0] = d; }
@@ -328,7 +323,7 @@ void main() {
         float part = 0.0;
         for (uint i = 0u; i < uint(DHD4 / 32); i++) {
             uint r = lane + 32u * i;
-            if (r < hd4r) { part += dot(qreg[i], kread4(kbase4 + r)); }
+            if (r < hd4r) { part += dot(qreg[i], attn_kread4(kbase4 + r)); }
         }
         float d = subgroupAdd(part) * scale;
         if (lane == 0u) { sc[j - j0] = d; }
@@ -385,15 +380,15 @@ void main() {
     uint vbase = kvh * 32u + lane;
     uint jv = j0 + sg;
     for (; jv + nsg < j1; jv += 2u * nsg) {
-        vec4 b0 = vread4(RROW(jv) * kb + vbase);
-        vec4 b1 = vread4(RROW(jv + nsg) * kb + vbase);
+        vec4 b0 = attn_vread4(RROW(jv) * kb + vbase);
+        vec4 b1 = attn_vread4(RROW(jv + nsg) * kb + vbase);
         [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
             acc[i] += sc[i * SC_MAX + jv - j0] * b0;
             acc[i] += sc[i * SC_MAX + jv + nsg - j0] * b1;
         }
     }
     for (; jv < j1; jv += nsg) {
-        vec4 b = vread4(RROW(jv) * kb + vbase);
+        vec4 b = attn_vread4(RROW(jv) * kb + vbase);
         [[unroll]] for (uint i = 0u; i < GQA_G; i++) { acc[i] += sc[i * SC_MAX + jv - j0] * b; }
     }
     if (sg == 1u) {
@@ -420,12 +415,12 @@ void main() {
     vec4 acc = vec4(0.0);
     uint jv = j0;
     for (; jv + 1u < j1; jv += 2u) {
-        vec4 b0 = vread4(RROW(jv) * stride + vb);
-        vec4 b1 = vread4(RROW(jv + 1u) * stride + vb);
+        vec4 b0 = attn_vread4(RROW(jv) * stride + vb);
+        vec4 b1 = attn_vread4(RROW(jv + 1u) * stride + vb);
         acc += sc[jv - j0] * b0;
         acc += sc[jv + 1u - j0] * b1;
     }
-    if (jv < j1) { acc += sc[jv - j0] * vread4(RROW(jv) * stride + vb); }
+    if (jv < j1) { acc += sc[jv - j0] * attn_vread4(RROW(jv) * stride + vb); }
     pacc[pbase + 4u * t] = acc.x;
     pacc[pbase + 4u * t + 1u] = acc.y;
     pacc[pbase + 4u * t + 2u] = acc.z;
@@ -439,8 +434,8 @@ void main() {
     vec4 acc1 = vec4(0.0);
     for (uint jv = j0; jv < j1; jv++) {
         uint jvr = RROW(jv) * stride;
-        vec4 b0 = vread4(jvr + vb);
-        vec4 b1 = vread4(jvr + vb + 64u);
+        vec4 b0 = attn_vread4(jvr + vb);
+        vec4 b1 = attn_vread4(jvr + vb + 64u);
         float s = sc[jv - j0];
         acc0 += s * b0;
         acc1 += s * b1;

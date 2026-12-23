@@ -124,6 +124,7 @@ vec4 dqv4(uint g) {
 }
 #endif
 #endif
+#include "attn_kv_vec4.glsl"
 layout(binding = 0) readonly buffer QB { f16vec4 q4[]; };    // [rows, nh, hd] as vec4
 // PLANAR Q8_0 KV cache (per-side): codes int8[cap] then scales f16[cap/32] (see store_q8), read as
 // `uint` words — each `f16vec4` load becomes ONE aligned u32 (4 codes) + one scale word shared by the
@@ -142,24 +143,14 @@ vec4 kvec4_ml(uint i4) { return dqv4(i4 << 2u); }
 // Planar-Q8 K by device address: the code word (`ku[i4]`) and the block scale are single u32 words,
 // so each reads through kv_word (one global_load_b32) off k_addr — the wide KV2/KV4 reads are for the
 // f16 vec4 loads below, not the already-scalar Q8 words. Mirrors attn_kv.comp's -DKV_BDA dq8k.
-vec4 kvec4(uint i4) {
-    int cw = int(kv_word(k_addr, i4));
-    uint bk = i4 >> 3u;
-    float d = unpackHalf2x16(kv_word(k_addr, (pc.cap >> 2u) + (bk >> 1u)))[bk & 1u];
-    return d * vec4(bitfieldExtract(cw, 0, 8), bitfieldExtract(cw, 8, 8),
-                    bitfieldExtract(cw, 16, 8), bitfieldExtract(cw, 24, 8));
-}
-#define KVEC4(i) kvec4(i)
+#define ATTN_KQ8_WORD(w) kv_word(k_addr, (w))
+ATTN_KV_Q8_VEC4(attn_kvec4_q8, ATTN_KQ8_WORD)
+#define KVEC4(i) attn_kvec4_q8(i)
 #else
 layout(binding = 1) readonly buffer KB { uint ku[]; };
-vec4 kvec4(uint i4) {
-    int cw = int(ku[i4]);
-    uint bk = i4 >> 3u;
-    float d = unpackHalf2x16(ku[(pc.cap >> 2u) + (bk >> 1u)])[bk & 1u];
-    return d * vec4(bitfieldExtract(cw, 0, 8), bitfieldExtract(cw, 8, 8),
-                    bitfieldExtract(cw, 16, 8), bitfieldExtract(cw, 24, 8));
-}
-#define KVEC4(i) kvec4(i)
+#define ATTN_KQ8_WORD(w) ku[(w)]
+ATTN_KV_Q8_VEC4(attn_kvec4_q8, ATTN_KQ8_WORD)
+#define KVEC4(i) attn_kvec4_q8(i)
 #endif
 #else
 #ifdef KV_BDA
@@ -167,11 +158,8 @@ vec4 kvec4(uint i4) {
 // global_load_b64 with a saddr scalar base), NOT four kv_half calls (four unfused global_load_b16 —
 // the bandwidth regression this whole slice exists to avoid). Word base = vec4-index << 1; the two
 // words carry f16 lanes {0,1} and {2,3}, unpacked back to the vec4 the bound `vec4(k4[i])` returns.
-vec4 kread4(uint i4) {
-    uvec2 w = KV2(k_addr, i4 << 1u);
-    return vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y));
-}
-#define KVEC4(i) kread4(i)
+ATTN_KV_F16_VEC4(attn_kread4, k_addr)
+#define KVEC4(i) attn_kread4(i)
 #else
 layout(binding = 1) readonly buffer KB { f16vec4 k4[]; };    // cache [kv_len, nkv, hd] as vec4
 #define KVEC4(i) vec4(k4[i])
@@ -184,33 +172,20 @@ vec4 vvec4_ml(uint i4) { return dqv4(i4 << 2u); }
 #define VVEC4(i) vvec4_ml(i)
 #elif defined(VQ8)
 #ifdef KV_BDA
-vec4 vvec4(uint i4) {
-    int cw = int(kv_word(v_addr, i4));
-    uint bk = i4 >> 3u;
-    float d = unpackHalf2x16(kv_word(v_addr, (pc.cap >> 2u) + (bk >> 1u)))[bk & 1u];
-    return d * vec4(bitfieldExtract(cw, 0, 8), bitfieldExtract(cw, 8, 8),
-                    bitfieldExtract(cw, 16, 8), bitfieldExtract(cw, 24, 8));
-}
-#define VVEC4(i) vvec4(i)
+#define ATTN_VQ8_WORD(w) kv_word(v_addr, (w))
+ATTN_KV_Q8_VEC4(attn_vvec4_q8, ATTN_VQ8_WORD)
+#define VVEC4(i) attn_vvec4_q8(i)
 #else
 layout(binding = 2) readonly buffer VB { uint vu[]; };
-vec4 vvec4(uint i4) {
-    int cw = int(vu[i4]);
-    uint bk = i4 >> 3u;
-    float d = unpackHalf2x16(vu[(pc.cap >> 2u) + (bk >> 1u)])[bk & 1u];
-    return d * vec4(bitfieldExtract(cw, 0, 8), bitfieldExtract(cw, 8, 8),
-                    bitfieldExtract(cw, 16, 8), bitfieldExtract(cw, 24, 8));
-}
-#define VVEC4(i) vvec4(i)
+#define ATTN_VQ8_WORD(w) vu[(w)]
+ATTN_KV_Q8_VEC4(attn_vvec4_q8, ATTN_VQ8_WORD)
+#define VVEC4(i) attn_vvec4_q8(i)
 #endif
 #else
 #ifdef KV_BDA
 // f16 V by device address — same KV2 b64 read shape as f16 K above, off v_addr.
-vec4 vread4(uint i4) {
-    uvec2 w = KV2(v_addr, i4 << 1u);
-    return vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y));
-}
-#define VVEC4(i) vread4(i)
+ATTN_KV_F16_VEC4(attn_vread4, v_addr)
+#define VVEC4(i) attn_vread4(i)
 #else
 layout(binding = 2) readonly buffer VB { f16vec4 v4[]; };
 #define VVEC4(i) vec4(v4[i])

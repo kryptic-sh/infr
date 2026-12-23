@@ -245,7 +245,7 @@ fn attn_decode_shape_matches_host() {
     let dsw = crate::gemm::ATTN_DECODE_DSW;
     for form in [
         format!("kvh * {dsw}u + lane"),
-        format!("kread4(jr0 + kh + {dsw}u)"),
+        format!("attn_kread4(jr0 + kh + {dsw}u)"),
         format!("q4[qbase + lane + {dsw}u * i]"),
     ] {
         assert!(

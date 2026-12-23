@@ -122,19 +122,6 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    /// `&dyn Buffer` → `vk::DescriptorBufferInfo` — the SOLE choke point every dispatch call site in
-    /// the recorder goes through before a buffer lands in a descriptor binding. An ordinary buffer
-    /// binds `(offset=0, range=WHOLE_SIZE)` as always. A resident-BDA sub-tensor (`Buffer::device_addr`
-    /// returns `Some`) is a logical byte range of a shared multi-GiB arena block — a `WHOLE_SIZE`
-    /// bind would describe the whole BLOCK, not the tensor, so instead this binds the tensor's own
-    /// `(sub_offset, range)`. The range is padded up to the next 256-byte word (some kernels read
-    /// weight bytes as packed u32 words via the byte chokepoint `rb()`, which would clip the last
-    /// partial word at a tight `range = size`) and clamped to the block's own end so it never reads
-    /// past the arena's real allocation — the 256-byte pad can't run into a LATER tensor's data
-    /// either, since the bump allocator aligns every sub-tensor start to that same 256 bytes. Every
-    /// range fits `u32` (checked below): a tensor whose range would exceed 4 GiB cannot be bound at
-    /// all (`maxStorageBufferRange` caps it) and must go via the `-DSTREAMED` device-address twin
-    /// instead — see `Buffer::device_addr`'s doc and `Backing::BdaSub`.
     /// `&dyn Buffer` → `&VkBuffer` for the recorder's binding/handle helpers, PANICKING on a
     /// foreign buffer.
     ///
@@ -158,6 +145,19 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    /// `&dyn Buffer` → `vk::DescriptorBufferInfo` — the SOLE choke point every dispatch call site in
+    /// the recorder goes through before a buffer lands in a descriptor binding. An ordinary buffer
+    /// binds `(offset=0, range=WHOLE_SIZE)` as always. A resident-BDA sub-tensor (`Buffer::device_addr`
+    /// returns `Some`) is a logical byte range of a shared multi-GiB arena block — a `WHOLE_SIZE`
+    /// bind would describe the whole BLOCK, not the tensor, so instead this binds the tensor's own
+    /// `(sub_offset, range)`. The range is padded up to the next 256-byte word (some kernels read
+    /// weight bytes as packed u32 words via the byte chokepoint `rb()`, which would clip the last
+    /// partial word at a tight `range = size`) and clamped to the block's own end so it never reads
+    /// past the arena's real allocation — the 256-byte pad can't run into a LATER tensor's data
+    /// either, since the bump allocator aligns every sub-tensor start to that same 256 bytes. Every
+    /// range fits `u32` (checked below): a tensor whose range would exceed 4 GiB cannot be bound at
+    /// all (`maxStorageBufferRange` caps it) and must go via the `-DSTREAMED` device-address twin
+    /// instead — see `Buffer::device_addr`'s doc and `Backing::BdaSub`.
     pub(super) fn vkb(b: &dyn Buffer) -> vk::DescriptorBufferInfo {
         let vb = Self::vk_of(b);
         let Backing::BdaSub(block) = &vb.backing else {

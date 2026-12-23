@@ -324,8 +324,7 @@ impl<'a> Recorder<'a> {
     }
 
     /// The Vulkan kernel-tier config this recorder steers on — BORROWED off the backend that
-    /// created it, never cloned and never re-resolved. Every per-op / per-dispatch knob below
-    /// reads through here instead of `std::env::var`.
+    /// created it, never cloned and never re-resolved, and never read from the environment.
     #[inline]
     pub(crate) fn vk(&self) -> &infr_core::config::VulkanCfg {
         &self.be.cfg().kernels.vulkan
@@ -362,25 +361,6 @@ impl<'a> Recorder<'a> {
             rows,
         }
     }
-
-    // ── #74 slice 3: KV-cache u64/BDA store + dequant-read `_at` twins ──────────────────────────
-    // Each `_at` forks to the `-DKV_BDA` build (writes the DEST cache / reads the SOURCE cache by the
-    // 64-bit `addr`) but keeps the KV buffer BOUND at its original slot as an INERT descriptor: a BDA
-    // access is invisible to `Recorder::sync`'s descriptor hazard tracker, so the bound-at-write-slot
-    // dst (store) / bound-at-read-slot src (dequant) is exactly what still orders the store→(later)
-    // read barrier — the write-side analog of the slice-1 inert read bind. `n_buf`/`n_out` are
-    // UNCHANGED from the bound sibling (the KV binding stays in the reads|writes split); only the push
-    // grows by the addr uvec2 (lo/hi). Production forks here from the adapter (`adapter/lower/`)
-    // when the KV buffer exposes a device address; bit-identical to the bound dispatch (store_f16
-    // stays dual-arm — its f32-cast dequant read writes a non-KV Activations scratch that has none
-    // → bound).
-
-    // ---- Record-once decode variants (`_dyn`) ----
-    // These read the per-token `pos`/`kv_len` from a host-updated `params` SSBO ([pos, kv_len] u32)
-    // instead of push constants, so the decode command buffer can be recorded once and replayed every
-    // token (only `params` + the embedding change). Used ONLY by the GPU-resident decode path; every
-    // other caller keeps the push-constant kernels. `params` is inserted before the output(s) so the
-    // recorder's reads|writes split stays output-last.
 
     /// Largest `top_k` the GPU stochastic sampler handles; above this the caller samples on the host.
     pub const SAMPLE_KMAX: usize = crate::gemm::SAMPLE_KMAX;

@@ -178,10 +178,6 @@ impl<'a> Recorder<'a> {
         })
     }
 
-    /// Reset a new query pool's first `n` queries: from the host when `hostQueryReset` is enabled,
-    /// so a timestamp the GPU never writes (its command buffer discarded by a watchdog reset)
-    /// reads as reliably unavailable — a query never reset is in an undefined state, and the
-    /// in-command-buffer reset would be discarded with the rest. In the command buffer otherwise.
     /// A segment's two-stamp pool with its opening stamp written into `cmd`, or null when the queue
     /// writes no timestamps or the pool cannot be created (untimed is a supported state: the
     /// forward falls back to wall time, so a failed create degrades instead of failing).
@@ -212,6 +208,10 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    /// Reset a new query pool's first `n` queries: from the host when `hostQueryReset` is enabled,
+    /// so a timestamp the GPU never writes (its command buffer discarded by a watchdog reset)
+    /// reads as reliably unavailable — a query never reset is in an undefined state, and the
+    /// in-command-buffer reset would be discarded with the rest. In the command buffer otherwise.
     pub(super) fn reset_queries(
         backend: &VulkanBackend,
         cmd: vk::CommandBuffer,

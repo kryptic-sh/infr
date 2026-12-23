@@ -231,7 +231,7 @@ impl MetalBackend {
         // tiers can express a bound that's the SAME for every row regardless of its own
         // position. Mirrors the Vulkan adapter forcing the split-K tier whenever
         // `canvas_lo` is set (`split_ok`/`canvas_lo` in `infr-vulkan`'s
-        // `adapter/lower/attention.rs`). `k_raw`/`v_raw` above already resolve to an f16
+        // `adapter/lower/attention/route.rs`). `k_raw`/`v_raw` above already resolve to an f16
         // view for every KV dtype this reaches (Q8_0 was rejected earlier — no split-canvas
         // sibling for it yet).
         // UNVERIFIED: this whole branch is Phase D's blind Metal work — never run on

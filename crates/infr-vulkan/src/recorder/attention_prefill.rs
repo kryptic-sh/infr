@@ -523,7 +523,7 @@ impl<'a> Recorder<'a> {
     }
 
     /// Non-coopmat shared-memory fma flash-attention prefill (`attn_nc_fa.comp`,
-    /// adapter/lower/attention.rs `nc_fa_ok` — the Intel Arc tier): fused tile QK^T → online
+    /// adapter/lower/attention/route.rs `nc_fa_ok` — the Intel Arc tier): fused tile QK^T → online
     /// softmax → PV, one workgroup per (BM-row query tile, head), no subgroup ops, no pinned
     /// subgroup size, no scratch buffers. Handles causal + sliding-window masks, ring KV caches
     /// (position → row via the `cap` push constant, attn_partial's mapping), caller scale (0 →

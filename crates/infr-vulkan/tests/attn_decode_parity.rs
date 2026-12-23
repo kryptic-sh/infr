@@ -501,7 +501,7 @@ fn run_shape(be: &VulkanBackend, s: &Shape) -> Legs {
     let va = vb.device_addr().expect("KvCache V device address");
 
     // Chunk grid: a sliding-window layer chunks only the union span `[lo, kv_len)`, exactly as
-    // `adapter/lower/attention.rs`'s `swa_base`/`span` do — the shader derives the same base from
+    // `adapter/lower/attention/route.rs`'s `swa_base`/`span` do — the shader derives the same base from
     // pos/window, so a grid over the full cache would launch chunks the kernel never maps. The
     // replay path derives its own (never smaller) chunk from the live kv_len, so its live count is
     // <= this one and the shared pm/pl/pacc stride is safe for both.

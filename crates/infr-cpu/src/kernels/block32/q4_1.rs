@@ -1,0 +1,188 @@
+//! Q4_1 batch dots over native 32-element blocks.
+
+use super::*;
+
+/// Batched Q4_1 dot at native 32-block granularity. Q4_1 is the AFFINE sibling of Q4_0: same
+/// 32-weight block and nibble layout, but `y = d_w·q4 + m_w` (`q4 ∈ 0..15`, NO −8 offset; a
+/// separate per-block f16 `m` min is added). Per activation block (`a_i ≈ as·qa_i`, `Q8x32` carries
+/// `as` and `bsum = Σqa_i`):
+/// `Σy·x = Σ(d_w·q4_i + m_w)·a_i = as·( d_w·Σ(q4_i·qa_i) + m_w·Σqa_i ) = as·( d_w·iprod + m_w·bsum )`.
+/// Block stride is 20 bytes (`[f16 d][f16 m][u8 qs[16]]`), not Q4_0's 18. Reuses the same `Q8x32`
+/// activation as Q4_0 unchanged; `iprod` is the identical `maddubs/dpbusd` unsigned·signed dot.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn vec_dot_q4_1_32_batch<const CAP: bool>(
+    row: &[u8],
+    q8s: &[Q8x32],
+    in_f: usize,
+    out: &mut [f32],
+) {
+    debug_assert_eq!(
+        in_f % Q4_1_QK,
+        0,
+        "vec_dot_q4_1_32_batch: in_f must be a multiple of 32"
+    );
+    #[cfg(target_arch = "x86_64")]
+    {
+        if crate::simd::vnni::<CAP>() {
+            // SAFETY: features detected at runtime; pointer bounds checked by slice indexing.
+            return unsafe { vec_dot_q4_1_32_batch_vnni(row, q8s, in_f, out) };
+        }
+        if crate::simd::avx2::<CAP>() {
+            return unsafe { vec_dot_q4_1_32_batch_avx2(row, q8s, in_f, out) };
+        }
+    }
+    vec_dot_q4_1_32_batch_scalar(row, q8s, in_f, out);
+}
+
+/// Expand one weight row's Q4_1 codes (4-bit, 0..15) into a flat `[nb*32]` u8 buffer ONCE per row
+/// (mirrors `q4_0_expand_codes` with the affine layout: `d` AND `m` per block, block stride 20,
+/// `qs` starting at byte 4). Returns `(flat, d_arr, m_arr)`; `flat[b*32 + j]` = code j of block b
+/// (j 0..15 = lo nibbles, 16..31 = hi).
+#[cfg(target_arch = "x86_64")] // only the x86 SIMD kernels call this — dead code on aarch64
+#[inline]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+fn q4_1_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<u8>, Vec<f32>, Vec<f32>) {
+    let mut flat = vec![0u8; nb * Q4_1_QK];
+    let mut d_arr = vec![0f32; nb];
+    let mut m_arr = vec![0f32; nb];
+    for b in 0..nb {
+        let blk = &row[b * bpr..b * bpr + bpr];
+        d_arr[b] = rdf16(&blk[Q4_1_D..Q4_1_D + 2]);
+        m_arr[b] = rdf16(&blk[Q4_1_MIN..Q4_1_MIN + 2]);
+        let qs = &blk[4..Q4_1_BYTES];
+        let f = &mut flat[b * Q4_1_QK..b * Q4_1_QK + Q4_1_QK];
+        for j in 0..16 {
+            f[j] = qs[j] & 0x0F;
+            f[j + 16] = qs[j] >> 4;
+        }
+    }
+    (flat, d_arr, m_arr)
+}
+
+/// AVX2 kernel for `vec_dot_q4_1_32_batch`: codes pre-expanded once, one `maddubs(code_u8, q8_s8)`
+/// block dot per (row, block) — codes ≤15 × |q8| ≤127 can't saturate the i16 pair sums.
+/// Bit-identical to the scalar oracle (integer dot exact; the affine per-block f32 accumulation
+/// expression `as·(d·iprod + m·bsum)` and order are unchanged). Mirrors [`vec_dot_q4_0_32_batch_avx2`]
+/// with `+m·bsum` in place of `−8·bsum`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(in crate::kernels) unsafe fn vec_dot_q4_1_32_batch_avx2(
+    row: &[u8],
+    q8s: &[Q8x32],
+    in_f: usize,
+    out: &mut [f32],
+) {
+    use std::arch::x86_64::*;
+    let nb = in_f / Q4_1_QK;
+    let bpr = Q4_1_BYTES;
+    assert_q8x32_batch_bounds(
+        "vec_dot_q4_1_32_batch_avx2",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(Q4_1_QK),
+        true,
+        out,
+    );
+    let ones = _mm256_set1_epi16(1i16);
+    let (flat, d_arr, m_arr) = q4_1_expand_codes(row, nb, bpr);
+    for (r, q8) in q8s.iter().enumerate() {
+        let mut sumf = 0f32;
+        for b in 0..nb {
+            let code = load256(&flat, b * Q4_1_QK);
+            let q8v = load256(&q8.qs, b * Q4_1_QK);
+            let prod = _mm256_maddubs_epi16(code, q8v);
+            let sum32 = _mm256_madd_epi16(prod, ones);
+            let iprod = hadd_i32_ymm(sum32);
+            sumf += q8.d[b] * (d_arr[b] * iprod as f32 + m_arr[b] * q8.bsum[b] as f32);
+        }
+        out[r] = sumf;
+    }
+}
+
+/// AVX512-VNNI kernel for `vec_dot_q4_1_32_batch`: two blocks per zmm, `dpbusd` in place of the
+/// maddubs+madd pair (see the AVX2 variant's bit-identity note; the two per-block f32 adds stay
+/// SEPARATE and in scalar order). Mirrors [`vec_dot_q4_0_32_batch_vnni`] with the affine form.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(in crate::kernels) unsafe fn vec_dot_q4_1_32_batch_vnni(
+    row: &[u8],
+    q8s: &[Q8x32],
+    in_f: usize,
+    out: &mut [f32],
+) {
+    use std::arch::x86_64::*;
+    let nb = in_f / Q4_1_QK;
+    let bpr = Q4_1_BYTES;
+    assert_q8x32_batch_bounds(
+        "vec_dot_q4_1_32_batch_vnni",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(Q4_1_QK),
+        true,
+        out,
+    );
+    let pairs = nb / 2;
+    let (flat, d_arr, m_arr) = q4_1_expand_codes(row, nb, bpr);
+    for (r, q8) in q8s.iter().enumerate() {
+        let mut sumf = 0f32;
+        for k in 0..pairs {
+            let (b0, b1) = (2 * k, 2 * k + 1);
+            let code_z = load512(&flat, b0 * Q4_1_QK);
+            let qx_z = load512(&q8.qs, b0 * Q4_1_QK);
+            let sum32_z = _mm512_dpbusd_epi32(_mm512_setzero_si512(), code_z, qx_z);
+            let lo_ymm = _mm512_castsi512_si256(sum32_z);
+            let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
+            let iprod0 = hadd_i32_ymm(lo_ymm);
+            let iprod1 = hadd_i32_ymm(hi_ymm);
+            sumf += q8.d[b0] * (d_arr[b0] * iprod0 as f32 + m_arr[b0] * q8.bsum[b0] as f32);
+            sumf += q8.d[b1] * (d_arr[b1] * iprod1 as f32 + m_arr[b1] * q8.bsum[b1] as f32);
+        }
+        if nb % 2 == 1 {
+            let b = nb - 1;
+            let code = load256(&flat, b * Q4_1_QK);
+            let q8v = load256(&q8.qs, b * Q4_1_QK);
+            let sum32 = _mm256_dpbusd_epi32(_mm256_setzero_si256(), code, q8v);
+            let iprod = hadd_i32_ymm(sum32);
+            sumf += q8.d[b] * (d_arr[b] * iprod as f32 + m_arr[b] * q8.bsum[b] as f32);
+        }
+        out[r] = sumf;
+    }
+}
+
+/// Scalar oracle for `vec_dot_q4_1_32_batch` (also the non-x86 path). Affine: `as·(d·iprod + m·bsum)`.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(in crate::kernels) fn vec_dot_q4_1_32_batch_scalar(
+    row: &[u8],
+    q8s: &[Q8x32],
+    in_f: usize,
+    out: &mut [f32],
+) {
+    let nb = in_f / Q4_1_QK;
+    let bpr = Q4_1_BYTES; // f16 d (2B) + f16 m (2B) + 16 × packed-nibble qs
+    let mut d_arr = vec![0f32; nb];
+    let mut m_arr = vec![0f32; nb];
+    for b in 0..nb {
+        d_arr[b] = rdf16(&row[b * bpr + Q4_1_D..b * bpr + Q4_1_D + 2]);
+        m_arr[b] = rdf16(&row[b * bpr + Q4_1_MIN..b * bpr + Q4_1_MIN + 2]);
+    }
+    for (r, q8) in q8s.iter().enumerate() {
+        let mut sumf = 0f32;
+        for b in 0..nb {
+            let blk = &row[b * bpr..b * bpr + bpr];
+            let qs = &blk[4..Q4_1_BYTES];
+            let q8b = &q8.qs[b * Q4_1_QK..b * Q4_1_QK + Q4_1_QK];
+            let mut iprod = 0i32;
+            for j in 0..16 {
+                let code0 = (qs[j] & 0x0F) as i32;
+                let code1 = (qs[j] >> 4) as i32;
+                iprod += code0 * q8b[j] as i32 + code1 * q8b[j + 16] as i32;
+            }
+            sumf += q8.d[b] * (d_arr[b] * iprod as f32 + m_arr[b] * q8.bsum[b] as f32);
+        }
+        out[r] = sumf;
+    }
+}

@@ -14655,28 +14655,34 @@ model-level A/B (`o4_all_widths=false` with `o4_max_in_f=0`), then the tolerance
 rows, since the layout changes the order of the sums
 (`docs/plan/41-gpu-order-emulation.md`). Only then a device row.
 
-### B-IQ1-GEMV-SLOW-MX550 — the Iq1S and Iq1M expert kernels are over the real-dims test's time limit on the MX550 (2026-12-24)
+### B-IQ1-GEMV-SLOW-MX550 — the expert kernels copy their grid table for every output row, which dominates Iq1S and Iq1M on the MX550 (2026-12-24)
 
-**Tag:** vulkan · perf · nvidia
+**Tag:** vulkan · perf · nvidia · moe
 
-MX550 (Vulkan1, driver 620.85.02), one dispatch with submit and wait, no perf
-lock. `real_dims_all_grid_formats` fails on its time limit only; all 112 banks
-match the host. Running out of memory hid this before.
+`real_dims_all_grid_formats` fails its time limit (`DISPATCH_LIMIT_US`) on the
+MX550 (driver 620.85.02) for the Iq1S and Iq1M gate dispatches, at 4.2 to 4.4
+ms; all 112 banks match the host. Running out of memory hid this before.
 
-- gate (2048x512), 8 banks, first run: Iq1S 4231-4359 us, Iq1M 4165-4434 us,
-  against `DISPATCH_LIMIT_US`.
-- down (512x2048), no limit, bank 0, second run: Iq1S 12.9 ms, Iq1M 11.0, Iq2S
-  5.6; Iq3S, Iq2Xxs, Iq2Xs, Iq3Xxs 1.3-2.9.
+**Cause:** `grid_init()` copies the whole table into shared memory in every
+workgroup, and `native_gemv_id_multi.comp` runs one workgroup per output row.
+The fastest of three alternated runs under `gatr perf`, 8 experts, against a
+timing-only build that copies just the first 64 words:
 
-**To do:** find the cause. Two candidates, both unchecked:
+| Format | Table  | gate, copy / none | down, copy / none |
+| ------ | ------ | ----------------- | ----------------- |
+| Iq1S   | 16 KB  | 2348 / 670 us     | 7421 / 929 us     |
+| Iq1M   | 16 KB  | 2372 / 710 us     | 7514 / 997 us     |
+| Iq2S   | 8 KB   | 1062 / 697 us     | 3069 / 741 us     |
+| Iq2Xs  | 4.5 KB | 702 / 671 us      | 1576 / 744 us     |
+| Iq2Xxs | 2.5 KB | 691 / 710 us      | 922 / 706 us      |
 
-- `grid_init()` copies the whole table into shared memory per workgroup, one per
-  output row in `native_gemv_id_multi.comp`; Iq1's is the largest (2048 u64, 16
-  KB; Iq2S 8 KB). `native_id_sg_choice`'s comment records what the copy cost
-  Iq2S on another device (49.8 to 23.3 ms without it).
-- It still spills to scratch: `gen_grids` credits only Mesa with avoiding that.
+The driver's statistics give a stack of 0 for each kernel and a local memory of
+0, but for one implausible 2^36 bytes on Iq1S, so nothing points to a spill. The
+test times one dispatch after one warm-up and reads above the 2.4 ms here,
+probably from lower clocks.
 
-Tell them apart with `VK_KHR_pipeline_executable_properties` statistics
-(`vulkaninfo` lists it here) and a timing-only run without the copy, then time
-under the perf lock beside Iq2S and Iq2Xxs. Don't raise or skip the limit before
-the cause is known.
+**To do:** keep the table in a buffer that is read directly, as the comment on
+`native_id_sg_choice` proposes, or give a workgroup more output rows, which that
+comment records as a loss for the gate shape on another card. Either is a kernel
+change: bit identity against today's build, then timing on every device class.
+The limit is not raised or skipped before that.

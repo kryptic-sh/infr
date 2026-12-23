@@ -353,7 +353,7 @@ fn report(what: &str, a: &Observed, b: &Observed) -> Vec<String> {
         x.iter()
             .zip(y)
             .map(|(p, q)| (p - q).abs())
-            .fold(0f32, f32::max)
+            .fold(0f32, infr_testkit::nan_max)
     };
     let mut d = Vec::new();
     if a.logits != b.logits {

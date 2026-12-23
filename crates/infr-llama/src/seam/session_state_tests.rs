@@ -161,7 +161,7 @@ fn seeded_prefix_mismatches(be: &dyn Backend) -> Vec<String> {
                 .iter()
                 .zip(&got)
                 .map(|(a, b)| (a - b).abs())
-                .fold(0f32, f32::max);
+                .fold(0f32, infr_testkit::nan_max);
             bad.push(format!("{fmt:?} (max abs diff {err})"));
         }
     }

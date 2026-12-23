@@ -172,9 +172,9 @@ O(kv_len) chain:
   (not a sentinel on the ordinary split kernels' otherwise-dead fields — that
   risked a real dispatch colliding with a canvas one on the same value) that
   never serves a non-canvas caller: `p.pos` carries the fixed `hi = kv_len - 1`
-  and `p.kv_len` carries `lo` directly. `exec.rs` forces every `Canvas` mask
-  straight here, bypassing flash/split/vec routing. UNVERIFIED on real hardware
-  — written blind, like the KV-quant Metal work.
+  and `p.kv_len` carries `lo` directly. `exec/attention.rs` forces every
+  `Canvas` mask straight here, bypassing flash/split/vec routing. UNVERIFIED on
+  real hardware — written blind, like the KV-quant Metal work.
 
 **Per-pipeline thread-cap gating**: `maxTotalThreadsPerThreadgroup` is
 per-PIPELINE (register pressure or a paravirtual device — GitHub's macOS CI —
@@ -413,19 +413,20 @@ granularity, partial query tiles, the retained hd=72/96 routes, and the hd=256
 rows==1 short-kv `attnsplit` + hd=256 partial-rope (`freq_base` 1e7) cases the
 MTP head decode exercises (which nothing taped ever reaches).
 `tests/kernel_names.rs` — the missing-kernel tripwire: every kernel-shaped
-literal in exec.rs must resolve in the compiled library (the cap-check fallback
-otherwise turns a vanished kernel into silent perf loss — it happened once, 3×
-decode loss with zero errors). `tests/dispatch_overhead.rs`, `tests/gemv_bw.rs`
-(and `tests/deltanet_bw.rs`, `tests/moe_bw.rs`) — evidence probes (ignored),
-kept so the floors above stay reproducible; the default macOS CI job does not
-run them, and `.github/workflows/metal.yml`'s `probes` input does.
-`tests/device_facts.rs` prints the device's families, memory figures and every
-cap-checked pipeline's `maxTotalThreadsPerThreadgroup` against what the executor
-needs (`kernel_cap:` lines): the answer to which kernels the CI runner takes.
+literal in the executor (`exec.rs` and `exec/`) must resolve in the compiled
+library (the cap-check fallback otherwise turns a vanished kernel into silent
+perf loss — it happened once, 3× decode loss with zero errors).
+`tests/dispatch_overhead.rs`, `tests/gemv_bw.rs` (and `tests/deltanet_bw.rs`,
+`tests/moe_bw.rs`) — evidence probes (ignored), kept so the floors above stay
+reproducible; the default macOS CI job does not run them, and
+`.github/workflows/metal.yml`'s `probes` input does. `tests/device_facts.rs`
+prints the device's families, memory figures and every cap-checked pipeline's
+`maxTotalThreadsPerThreadgroup` against what the executor needs (`kernel_cap:`
+lines): the answer to which kernels the CI runner takes.
 
 Route observation: `MetalBackend::observe_dispatches(true)` makes every dispatch
-site in `exec.rs` record its kernel's name (`Pipelines::get` hands out a `Pso`,
-a pipeline with its name, and the encode helpers take only that), and
+site in the executor record its kernel's name (`Pipelines::get` hands out a
+`Pso`, a pipeline with its name, and the encode helpers take only that), and
 `dispatched_kernel_names()` / `replayed_kernel_names()` (the second: only what
 `encode_tape` re-encoded) read it back. It is off by default, so decode pays one
 relaxed load per dispatch. A test asserts the kernel it names with
@@ -434,9 +435,9 @@ first: a device whose pipeline cap is under the kernel's thread need gets an
 `Err`, which the test reports through `infr_testkit::not_exercised`
 (`not exercised on this device` on stderr) before it returns;
 `.github/workflows/metal.yml` turns that red on a filtered run.
-`tests/device_facts.rs` counts the pipeline-binding sites in `exec.rs` and
+`tests/device_facts.rs` counts the pipeline-binding sites in the executor and
 checks each records its name. `replay_gpu_decode_ops_observe_dynamic_inputs`
-(`exec_tests.rs`) asserts the graph is replay-capable, then that the second
+(`exec/exec_tests.rs`) asserts the graph is replay-capable, then that the second
 `execute` re-encoded `attnvec_dyn_f16kv_hd256` from the tape; head width 256 is
 the one the runner's caps admit.
 
@@ -478,7 +479,7 @@ From `tests/device_facts.rs`, dispatch run 49101996049 of `metal.yml` at
 SHORT means the kernel's `maxTotalThreadsPerThreadgroup` on this device is below
 the threads the executor needs, so the executor takes the fallback and a CI
 parity pass on those ops does not exercise that kernel. Every SHORT kernel needs
-1024 threads. What runs instead, from `exec.rs`:
+1024 threads. What runs instead, from the executor:
 
 - the static f16 `attnvec_*`: the next split kernel `select_attention` allows:
   on this runner the 8-wide `attnsplit_*`, since `attnsplit32_*` is SHORT too

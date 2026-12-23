@@ -202,7 +202,7 @@ impl MetalBackend {
         &self.cfg
     }
 
-    /// The Metal kernel-tier slice of [`cfg`](Self::cfg) — what `exec.rs` reads per op.
+    /// The Metal kernel-tier slice of [`cfg`](Self::cfg) — what the executor reads per op.
     pub(crate) fn metal(&self) -> &MetalCfg {
         &self.cfg.kernels.metal
     }

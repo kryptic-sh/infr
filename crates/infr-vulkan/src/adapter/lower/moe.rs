@@ -434,27 +434,19 @@ fn batched_ffn(
 ) -> Result<()> {
     let &MoeFfnCx {
         be_,
-        graph,
         scratch,
         bindings,
         aliases,
         x,
         router_x,
-        router,
         gate_exps,
         up_exps,
         down_exps,
         dst,
-        down_scale,
         fused_gate_up,
         weight_before,
         act,
         swiglu_clamp,
-        scale,
-        norm_w,
-        n_expert_groups,
-        n_expert_groups_used,
-        ep_band,
         gdt,
         udt,
         ddt,
@@ -466,13 +458,8 @@ fn batched_ffn(
         gu_width,
         stride,
         down_stride,
-        ep_lo,
         n_expert_local,
-        gating_u32,
-        bias_buf,
-        has_bias,
-        hash_buf,
-        hash,
+        ..
     } = ffn;
     let r = |id: TensorId| resolve(scratch, bindings, aliases, id);
     // `matmul_mmq_experts` is dtype-generic (dp4a mmq kernels exist for every dtype in
@@ -580,74 +567,18 @@ fn batched_ffn(
         None
     };
 
-    // Router logits for all rows (on `router_x`, NOT `x`), then GPU routing.
-    let rdt = graph.desc(*router).dtype;
-    let rw = r(*router)?;
-    rec.op_part(Part::Router);
-    if native_dense_supported(rdt) {
-        rec.linear_native(rdt, rw, 0, rxb, logits.as_ref(), rows, ne, n_expert);
-    } else if matches!(rdt, infr_core::DType::F32) {
-        rec.linear_f32(rw, rxb, logits.as_ref(), rows, ne, n_expert);
-    } else {
-        rec.linear(rw, rxb, logits.as_ref(), rows, ne, n_expert);
-    }
-    rec.op_part(Part::ExpertsGateUp);
-    rec.moe_topk(
-        logits.as_ref(),
-        ids.as_ref(),
-        wts.as_ref(),
-        bias_buf,
-        rows,
-        n_expert,
-        n_used,
-        *scale,
-        gating_u32,
-        *norm_w,
-        has_bias,
-        *n_expert_groups,
-        *n_expert_groups_used,
-        hash_buf,
-        hash,
-    )?;
-    // EP: rewrite the global top-k ids into this rank's local shard indices before the
-    // bucket sort (out-of-band → id 0, weight 0 — those assignments bucket harmlessly
-    // and the weighted combine drops them). No-op off EP.
-    if ep_band.is_some() {
-        rec.moe_ep_band_remap(
-            ids.as_ref(),
-            wts.as_ref(),
-            n_pairs,
-            ep_lo,
-            ep_lo + n_expert_local as u32,
-        );
-    }
-    rec.zero(counts.as_ref(), n_expert_local);
-    // Clear the scatter's `fill` counters here (independent of `counts`) so the parallel
-    // clear overlaps the count/scan rather than riding the 1-lane serial scan.
-    rec.zero(fill.as_ref(), n_expert_local);
-    rec.moe_bucket_count(ids.as_ref(), counts.as_ref(), n_pairs);
-    rec.moe_bucket_scan(counts.as_ref(), offsets.as_ref(), n_expert_local);
-    // Per-expert down_scale (diffusion-gemma) is baked into `bucket_wts` HERE (the
-    // scatter already has the expert id in hand to index it) rather than as a separate
-    // post-GEMM pass — `moe_scatter_reduce` then needs no changes at all, and the
-    // scale multiply is exactly equivalent to `moe_accumulate_scaled`'s per-token
-    // semantics since it's linear in the down output.
-    let dsb: Option<&dyn Buffer> = match down_scale {
-        Some(ds) => Some(r(*ds)?),
-        None => None,
+    let buckets = Buckets {
+        logits: &logits,
+        ids: &ids,
+        wts: &wts,
+        counts: &counts,
+        offsets: &offsets,
+        fill: &fill,
+        bucket_rows: &bucket_rows,
+        bucket_wts: &bucket_wts,
+        inv_pos: &inv_pos,
     };
-    rec.moe_bucket_scatter(
-        ids.as_ref(),
-        wts.as_ref(),
-        offsets.as_ref(),
-        fill.as_ref(),
-        bucket_rows.as_ref(),
-        bucket_wts.as_ref(),
-        inv_pos.as_ref(),
-        dsb,
-        n_pairs,
-        n_used,
-    );
+    route_into_buckets(ffn, &buckets, rxb, n_pairs, rec)?;
 
     let (gw, dw) = (r(*gate_exps)?, r(*down_exps)?);
     // Gather+quant all assignments into the packed layout in one pass.
@@ -1123,5 +1054,136 @@ fn small_m_ffn(
     for b in [gubuf, gbuf, ubuf].into_iter().flatten() {
         b.into_transient(transient);
     }
+    Ok(())
+}
+
+/// The buffers the batched arm's routing fills: the router's output, and the assignments sorted
+/// into per-expert buckets.
+struct Buckets<'s> {
+    logits: &'s Box<dyn Buffer>,
+    ids: &'s Box<dyn Buffer>,
+    wts: &'s Box<dyn Buffer>,
+    counts: &'s Box<dyn Buffer>,
+    offsets: &'s Box<dyn Buffer>,
+    fill: &'s Box<dyn Buffer>,
+    bucket_rows: &'s Box<dyn Buffer>,
+    bucket_wts: &'s Box<dyn Buffer>,
+    inv_pos: &'s Box<dyn Buffer>,
+}
+
+/// Run the router over every row and sort the (token, expert) assignments into per-expert buckets,
+/// all on the GPU.
+fn route_into_buckets(
+    ffn: &MoeFfnCx<'_, '_>,
+    buckets: &Buckets<'_>,
+    rxb: &dyn Buffer,
+    n_pairs: usize,
+    rec: &Recorder<'_>,
+) -> Result<()> {
+    let &MoeFfnCx {
+        graph,
+        scratch,
+        bindings,
+        aliases,
+        router,
+        down_scale,
+        scale,
+        norm_w,
+        n_expert_groups,
+        n_expert_groups_used,
+        ep_band,
+        ne,
+        n_expert,
+        n_used,
+        rows,
+        ep_lo,
+        n_expert_local,
+        gating_u32,
+        bias_buf,
+        has_bias,
+        hash_buf,
+        hash,
+        ..
+    } = ffn;
+    let r = |id: TensorId| resolve(scratch, bindings, aliases, id);
+    let &Buckets {
+        logits,
+        ids,
+        wts,
+        counts,
+        offsets,
+        fill,
+        bucket_rows,
+        bucket_wts,
+        inv_pos,
+    } = buckets;
+    // Router logits for all rows (on `router_x`, NOT `x`), then GPU routing.
+    let rdt = graph.desc(*router).dtype;
+    let rw = r(*router)?;
+    rec.op_part(Part::Router);
+    if native_dense_supported(rdt) {
+        rec.linear_native(rdt, rw, 0, rxb, logits.as_ref(), rows, ne, n_expert);
+    } else if matches!(rdt, infr_core::DType::F32) {
+        rec.linear_f32(rw, rxb, logits.as_ref(), rows, ne, n_expert);
+    } else {
+        rec.linear(rw, rxb, logits.as_ref(), rows, ne, n_expert);
+    }
+    rec.op_part(Part::ExpertsGateUp);
+    rec.moe_topk(
+        logits.as_ref(),
+        ids.as_ref(),
+        wts.as_ref(),
+        bias_buf,
+        rows,
+        n_expert,
+        n_used,
+        *scale,
+        gating_u32,
+        *norm_w,
+        has_bias,
+        *n_expert_groups,
+        *n_expert_groups_used,
+        hash_buf,
+        hash,
+    )?;
+    // EP: rewrite the global top-k ids into this rank's local shard indices before the
+    // bucket sort (out-of-band → id 0, weight 0 — those assignments bucket harmlessly
+    // and the weighted combine drops them). No-op off EP.
+    if ep_band.is_some() {
+        rec.moe_ep_band_remap(
+            ids.as_ref(),
+            wts.as_ref(),
+            n_pairs,
+            ep_lo,
+            ep_lo + n_expert_local as u32,
+        );
+    }
+    rec.zero(counts.as_ref(), n_expert_local);
+    // Clear the scatter's `fill` counters here (independent of `counts`) so the parallel
+    // clear overlaps the count/scan rather than riding the 1-lane serial scan.
+    rec.zero(fill.as_ref(), n_expert_local);
+    rec.moe_bucket_count(ids.as_ref(), counts.as_ref(), n_pairs);
+    rec.moe_bucket_scan(counts.as_ref(), offsets.as_ref(), n_expert_local);
+    // Per-expert down_scale (diffusion-gemma) is baked into `bucket_wts` HERE (the
+    // scatter already has the expert id in hand to index it) rather than as a separate
+    // post-GEMM pass — `moe_scatter_reduce` then needs no changes at all, and the
+    // scale multiply is exactly equivalent to `moe_accumulate_scaled`'s per-token
+    // semantics since it's linear in the down output.
+    let dsb: Option<&dyn Buffer> = match down_scale {
+        Some(ds) => Some(r(*ds)?),
+        None => None,
+    };
+    rec.moe_bucket_scatter(
+        ids.as_ref(),
+        wts.as_ref(),
+        offsets.as_ref(),
+        fill.as_ref(),
+        bucket_rows.as_ref(),
+        bucket_wts.as_ref(),
+        inv_pos.as_ref(),
+        dsb,
+        n_pairs,
+        n_used,
+    );
     Ok(())
 }

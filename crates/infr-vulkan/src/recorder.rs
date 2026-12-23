@@ -34,6 +34,8 @@ mod exl3;
 #[cfg(test)]
 mod exl3_tests;
 mod linear;
+mod linear_mmv;
+mod linear_native;
 mod matmul;
 mod moe;
 mod norm_rope;

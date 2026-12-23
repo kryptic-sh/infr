@@ -54,11 +54,16 @@ fn model_file_bytes(path: &std::path::Path) -> u64 {
         .sum()
 }
 
-/// [`hostroom::host_room`] for a `model_bytes` model on `dev`, with the reason naming the device.
+/// [`hostroom::host_load_room`] for the model at `path` on `dev`, with the reason naming the
+/// device. The load is priced as what its weights take on the device
+/// ([`infr_llama::weight_footprint_for`] with EXL3 as dense `f16`, the larger form) plus the mapped
+/// file: the loader widens BitNet `I2S`, so twice the file is far short of such a load.
 /// The unified flag is the device listing's `integrated`, the same device-type test the Vulkan
 /// backend sets `Capabilities::unified_memory` from, so nothing is allocated before the decision.
-fn device_room(dev: &infr_vulkan::DeviceInfo, model_bytes: u64) -> Result<(), String> {
-    hostroom::host_room(dev.integrated, model_bytes)
+fn device_room(dev: &infr_vulkan::DeviceInfo, path: &std::path::Path) -> Result<(), String> {
+    let g = infr_gguf::Gguf::open(path).expect("open gguf");
+    let device = infr_llama::weight_footprint_for(&g, infr_core::Exl3Weights::DenseF16).total();
+    hostroom::host_load_room(dev.integrated, device + model_file_bytes(path))
         .map_err(|why| format!("{why}, on Vulkan{} ({})", dev.index, dev.name))
 }
 
@@ -73,7 +78,7 @@ fn resident_room(path: &std::path::Path) -> Result<(), String> {
     else {
         return Ok(());
     };
-    device_room(&dev, model_file_bytes(path))
+    device_room(&dev, path)
 }
 
 /// Self-skip a test that needs the model at `$path` loaded when [`resident_room`] says the device
@@ -385,9 +390,13 @@ macro_rules! need_vram_room {
 
 /// [`hostroom::resident_device_verdict`] for the model at `path` on a reading taken now
 /// ([`on_run_backend`]), with the reason naming the device; `Ok` when no reading can be taken.
+/// The model is priced at what its weights take on the device ([`infr_llama::weight_footprint_for`],
+/// as the placement prices them), not at its file's size: the loader widens BitNet `I2S`.
 fn resident_vram_room(path: &std::path::Path) -> Result<(), String> {
-    let bytes = model_file_bytes(path);
+    let g = infr_gguf::Gguf::open(path).expect("open gguf");
     on_run_backend(|vk| {
+        let mode = infr_core::backend::Backend::capabilities(vk).exl3;
+        let bytes = infr_llama::weight_footprint_for(&g, mode).total();
         hostroom::resident_device_verdict(vk, bytes).map_err(|why| {
             format!(
                 "{why}, on {}",

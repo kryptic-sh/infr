@@ -156,6 +156,10 @@ struct MoeFfnCx<'a, 'c> {
     hash: bool,
 }
 
+/// Why every routed-expert arm, resident and paged, refuses [`Activation::ReluSquared`].
+pub(in crate::adapter) const MOE_RELU_SQUARED_REFUSAL: &str =
+    "vulkan adapter: MoeFfn does not implement Activation::ReluSquared";
+
 /// MoE FFN over any number of rows: router GEMV → GPU-resident top-k (gating-dependent weighting,
 /// ×scale) → expert SwiGLU → weighted accumulate, in the batched (`batched_ffn`) or the small-m
 /// (`small_m_ffn`) arm: batched only above `moe_small_m_threshold` rows, on a device with the int8
@@ -203,6 +207,10 @@ pub(in crate::adapter) fn moe_ffn(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     else {
         unreachable!("`lower_op` sends only `Op::MoeFfn` here");
     };
+    // BitNet, the one squared-ReLU model, has no experts: no expert arm has a kernel for it.
+    if *act == Activation::ReluSquared {
+        return Err(be(MOE_RELU_SQUARED_REFUSAL));
+    }
     // Router gating (softmax vs sigmoid) and renormalization are `moe_topk` push-constant
     // flags — see its shader doc. `weight_before` (llama4: the routing weight scales the
     // expert INPUT) is folded in as a post-GEMM/GEMV, pre-activation scale of the gate/up

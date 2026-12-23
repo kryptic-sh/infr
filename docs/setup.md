@@ -260,15 +260,15 @@ the discrete GPU whatever `INFR_DEV` says.
 
 On an integrated GPU the device's memory is the host's, and a model held
 resident there costs more host RAM than its file size: the device copy plus the
-mapped file pages the upload read, priced at `UNIFIED_RESIDENT_FACTOR` per file
-byte. The `cpu_backend` tests that hold a multi-GB model resident check this
-first (`resident_room`): where the load would leave less than a margin of host
-memory available, the smaller of `UNIFIED_HOST_MARGIN` and the host's total
-memory over `UNIFIED_HOST_FRACTION` (`tests/support/hostroom.rs`), they print a
-`skip:` line naming the device, the model size and the memory found, and do not
-run. `gpu_seam_paged_moe_matches_resident_and_cpu` skips only its resident leg
-and still holds the paged run to the CPU reference. On a discrete GPU every one
-of them runs.
+mapped file pages the upload read. The `cpu_backend` tests that hold a multi-GB
+model resident check this first (`resident_room`), pricing the load as the
+weights' size on the device plus the file: where it would leave less than a
+margin of host memory available, the smaller of `UNIFIED_HOST_MARGIN` and the
+host's total memory over `UNIFIED_HOST_FRACTION` (`tests/support/hostroom.rs`),
+they print a `skip:` line naming the device, the load, the margin and the memory
+found, and do not run. `gpu_seam_paged_moe_matches_resident_and_cpu` skips only
+its resident leg and still holds the paged run to the CPU reference. On a
+discrete GPU every one of them runs.
 
 On a small iGPU, do **not** enable the whole ignored suite. `bandwidth_probe`
 retains large allocations, `decode_gemv_bw` runs on an integrated device too

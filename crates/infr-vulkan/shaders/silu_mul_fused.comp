@@ -1,7 +1,8 @@
 #version 460
 // Fused gated-GLU over a combined gate||up buffer gu[rows, 2*nff]:
 // y[r,i] = act(gu[r,i]) * gu[r, nff+i]. One thread per output element.
-// Default act = SiLU (SwiGLU); -DGELU = GELU tanh-approx (GeGLU, used by gemma).
+// Default act = SiLU (SwiGLU); -DGELU = GELU tanh-approx (GeGLU, used by gemma); -DRELU2 = squared
+// ReLU, max(g, 0)^2 (Microsoft's BitNet).
 // do_clamp/limit: DeepSeek V4's per-layer SwiGLU clamp — see shaders/silu_mul.comp for the
 // arithmetic and for why `do_clamp == 0` leaves every other model's numerics untouched.
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
@@ -26,6 +27,9 @@ void main() {
 #ifdef GELU
     // gelu_pytorch_tanh: 0.5*g*(1+tanh(sqrt(2/pi)*(g+0.044715*g^3)))
     float a = 0.5 * g * (1.0 + safe_tanh(0.7978845608028654 * (g + 0.044715 * g * g * g)));
+#elif defined(RELU2)
+    float p = max(g, 0.0);
+    float a = p * p;
 #else
     float a = g / (1.0 + exp(-g));
 #endif

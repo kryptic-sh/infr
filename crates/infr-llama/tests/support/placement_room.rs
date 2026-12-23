@@ -28,7 +28,7 @@ pub fn with_preload_weight_overhead(bytes: u64) -> u64 {
     bytes.saturating_add(bytes.div_ceil(PRELOAD_WEIGHT_OVERHEAD_DIV))
 }
 
-/// Stated load-overhead margin that [`resident_floor`] adds on top of raw model file bytes for
+/// Stated load-overhead margin that [`resident_floor`] adds on top of its `model_bytes` for
 /// arena block rounding, first-fit tails and driver memory during the weight load (the pre-load
 /// fit in `SeamModel::preload_held` prices arena block rounding directly and adds a proportional
 /// allowance via `memory.weight_overhead_bp`; this floor is a simpler lower bound for
@@ -36,9 +36,10 @@ pub fn with_preload_weight_overhead(bytes: u64) -> u64 {
 pub const RESIDENT_LOAD_ALLOWANCE: u64 = 128 << 20;
 
 /// A floor on the device memory a resident run of a model of `model_bytes` takes besides what
-/// opening its backend takes, with no KV cache or activations at all: its weights, which the
-/// file's bytes stand in for (they hold every tensor's upload size; a BitNet `I2S` model, which
-/// the loader widens, uploads more), the upload `staging` the backend reports
+/// opening its backend takes, with no KV cache or activations at all: its weights (`model_bytes`:
+/// `infr_llama::weight_footprint_for`'s total, or the file's bytes where those hold every
+/// tensor's upload size, which they do not for a model the loader widens, such as BitNet `I2S`),
+/// the upload `staging` the backend reports
 /// (`WeightLoadCost::staging`, still live when the runner reads the room after the weights),
 /// [`POST_KV_DEVICE_RESERVE`] and [`RESIDENT_LOAD_ALLOWANCE`]. Short of it no run of the model is
 /// resident at any context: the automatic placement streams or pages the weights where it sees

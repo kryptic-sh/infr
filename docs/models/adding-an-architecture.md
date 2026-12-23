@@ -49,8 +49,10 @@ example of this shape.
   saying what the family does differently (that is where the next reader looks).
   Add it to `TRANSFORMER` when it goes through the shared transformer path, and
   to `ALL`. Neither list gates loading — `TRANSFORMER` is read once to render
-  the rejection message and `ALL` has no consumer — so keep them honest for the
-  next reader, but do not expect either to make the arch work.
+  the rejection message and `ALL` only by `arch.rs`'s test of the stated FFN
+  activations — so keep them honest, but do not expect either to make the arch
+  work. `ffn_activation` does gate it: the arch needs an arm there, or its file
+  is refused at load.
 - `crates/infr-llama/src/config/parse.rs` — `arch_qk_norm` is the load gate: an
   unrecognised arch bails out of its `match`, so add the arm there first, then
   the per-arch flags in `ArchCtx::new` (the existing `llama4` / `gemma4` /

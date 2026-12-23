@@ -164,7 +164,9 @@ impl CpuBackend {
         // so a clamp alongside it would clamp the weighted values — a combination no
         // reference defines (llama4 has no clamp, V4 has no weight_before).
         ensure!(
-            swiglu_clamp.is_none() || (!matches!(act, Activation::Sigmoid) && !weight_before),
+            swiglu_clamp.is_none()
+                || (!matches!(act, Activation::Sigmoid | Activation::ReluSquared)
+                    && !weight_before),
             "cpu Op::MoeFfn: swiglu_clamp is defined for the gated SiLU/GELU forms \
                  with output-side weighting only (llama.cpp clamps in its LLM_FFN_SILU \
                  arm); got act={act:?} weight_before={weight_before}"

@@ -312,7 +312,7 @@ experts → add shared expert. All of this exists.
   `cpu_bitnet_config_sets_sub_norm_and_neox_rope` in
   `infr-llama/tests/cpu_backend/bitnet.rs`.)
 - `cpu_deepseek_prefill_paris` — top-1 token after "The capital of France is".
-  (Pattern: `cpu_bitnet_prefill_paris`.)
+  (Pattern: `cpu_bitnet_prefill_matches_transformers`.)
 - `gpu_seam_matches_cpu_deepseek` — token-identical CPU vs Vulkan, `#[ignore]`d
   behind a GPU. Use the **strict** form for the 7B dense model and the **loose**
   form (top-5 overlap + `cosine > 0.5`) for MoE-16B, for the same reason

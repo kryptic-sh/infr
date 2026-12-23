@@ -137,6 +137,14 @@ impl Bounded {
         }
     }
 
+    /// `max(x, c)`: exact, as [`Self::clamp`].
+    pub(super) fn max(self, c: f32) -> Self {
+        Self {
+            v: self.v.max(f64::from(c)),
+            ..self
+        }
+    }
+
     /// The sum of `terms` in any order: their own errors, and `2·γ(n)·Σ(|t| + e)` for the adds.
     pub(crate) fn sum(terms: impl IntoIterator<Item = Self>) -> Self {
         let (mut v, mut e, mut abs, mut n) = (0.0, 0.0, 0.0, 0usize);

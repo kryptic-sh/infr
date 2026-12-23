@@ -51,6 +51,8 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
 
 - [models/adding-an-architecture.md](models/adding-an-architecture.md): the
   step-by-step recipe for adding a model architecture.
+- [models/bitnet.md](models/bitnet.md): BitNet b1.58, `bitnet` and Microsoft's
+  `bitnet-b1.58`: what differs and what each is checked against.
 - [models/qwen35.md](models/qwen35.md): Qwen3.5 / Qwen3.6, the gated-DeltaNet
   hybrid.
 - [models/deepseek.md](models/deepseek.md): the DeepSeek family port, V1 to V3.2

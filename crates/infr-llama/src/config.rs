@@ -14,6 +14,7 @@ mod rope;
 
 pub use deepseek::yarn_mscale_ratio;
 use gemma::periodic_swa_layer;
+use infr_core::graph::Activation;
 pub use moe::MoeConfig;
 pub use parse::trained_context;
 use parse::ArchCtx;
@@ -85,9 +86,12 @@ pub struct Config {
     /// layers only). `deepseek` passes `get_rope_factors` too but never loads the tensor, so it
     /// is not here.
     pub rope_freq_factors: bool,
-    /// gemma family: scale input embeddings by √n_embd, sandwich norms (post-attn / post-ffw RMSNorm
-    /// before the residual add), and a GeGLU (GELU) FFN instead of SwiGLU.
+    /// gemma family: scale input embeddings by √n_embd and sandwich norms (post-attn / post-ffw
+    /// RMSNorm before the residual add).
     pub gemma: bool,
+    /// The activation of the gated FFN, `arch::ffn_activation`'s for the file's architecture.
+    /// `None` only in the `Default` placeholder.
+    pub ffn_act: Option<Activation>,
     /// gemma4: adds per-layer heterogeneous head dims (the `*_swa` fields), a weightless RMSNorm on V,
     /// attention scale 1.0 (no 1/√d — QK-norm handles magnitude), a final logit softcap, and
     /// proportional RoPE (freq_factors) on the full-attention layers. `true` for gemma4 AND
@@ -239,7 +243,7 @@ pub struct Config {
     /// Whether the MoE shared expert is GATED by a per-token sigmoid (qwen35moe, Qwen2-MoE style)
     /// or summed in PLAIN (llama4). Only meaningful when `shexp_ff > 0`. `false` for llama4.
     pub shexp_gated: bool,
-    /// bitnet (BitNet b1.58) SubLN: `true` only for `arch == "bitnet"`. Loads two extra per-layer
+    /// BitNet SubLN: `true` only for `arch::is_bitnet` architectures. Loads two extra per-layer
     /// RMSNorm weights (`attn_sub_norm` `[n_embd]`, `ffn_sub_norm` `[n_ff]`) and inserts them in the
     /// seam's block graph — `attn_sub_norm` on the concatenated-heads attention output BEFORE the
     /// o-projection (`wo`), and `ffn_sub_norm` on the FFN intermediate BEFORE `ffn_down`. Confirmed

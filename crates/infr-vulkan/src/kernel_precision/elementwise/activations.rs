@@ -19,6 +19,10 @@ pub(super) enum ActKind {
     SiluFused,
     /// `Op::GatedActFused` GELU: `gelu_mul_fused`.
     GeluFused,
+    /// `Op::GatedAct` squared ReLU: `relu2_mul`.
+    ReluSquared,
+    /// `Op::GatedActFused` squared ReLU: `relu2_mul_fused`.
+    ReluSquaredFused,
 }
 
 impl ActKind {
@@ -29,6 +33,8 @@ impl ActKind {
             Self::Sigmoid => &["mul_sigmoid"],
             Self::SiluFused => &["silu_mul_fused"],
             Self::GeluFused => &["gelu_mul_fused"],
+            Self::ReluSquared => &["relu2_mul"],
+            Self::ReluSquaredFused => &["relu2_mul_fused"],
         }
     }
 
@@ -37,6 +43,7 @@ impl ActKind {
             Self::Silu | Self::SiluClamped | Self::SiluFused => Activation::Silu,
             Self::Gelu | Self::GeluFused => Activation::Gelu,
             Self::Sigmoid => Activation::Sigmoid,
+            Self::ReluSquared | Self::ReluSquaredFused => Activation::ReluSquared,
         }
     }
 
@@ -72,6 +79,22 @@ pub(super) fn gelu(g: Bounded) -> Bounded {
     Bounded::exact(0.5).mul(g).mul(Bounded::exact(1.0).add(t))
 }
 
+/// Squared ReLU times `u`, as the shaders compute it: `p = max(g, 0.0); p * p * u`, `u` exact.
+/// The `max` is exact, which leaves the two products. Each is correctly rounded, and no shader
+/// declares a rounding mode, so a device may return either neighbour of the exact product: a
+/// relative error under `f32::EPSILON` each, in whichever order a compiler takes them.
+/// [`Bounded::mul`]'s half ulp assumes round-to-nearest, and no larger term hides that here, so
+/// the bound is composed from the two relative errors.
+pub(super) fn relu_squared_mul(g: Bounded, u: Bounded) -> Bounded {
+    let p = g.max(0.0).v;
+    let v = p * p * u.v;
+    let eps = f64::from(f32::EPSILON);
+    Bounded {
+        v,
+        e: v.abs() * ((1.0 + eps) * (1.0 + eps) - 1.0),
+    }
+}
+
 /// The gate and up operands of an activation case.
 pub(super) fn act_inputs(seed: u64) -> (Vec<f32>, Vec<f32>) {
     let mut rng = Lcg::new(seed);
@@ -88,7 +111,7 @@ pub(super) fn run_act(be: &VulkanBackend, kind: ActKind, gate: &[f32], up: &[f32
     let mut g = Graph::new();
     let dst = f32_output(&mut g, n);
     match kind {
-        ActKind::SiluFused | ActKind::GeluFused => {
+        ActKind::SiluFused | ActKind::GeluFused | ActKind::ReluSquaredFused => {
             let gu = f32_input(&mut g, 2 * n);
             g.push(Op::GatedActFused {
                 gu,
@@ -144,6 +167,7 @@ pub(super) fn act_reference(
                 Activation::Gelu => gelu(g).mul(u),
                 // `mul_sigmoid.comp`: `a / (1 + exp(-g))`, `a` the up operand.
                 Activation::Sigmoid => u.div(Bounded::exact(1.0).add(g.neg().exp())),
+                Activation::ReluSquared => relu_squared_mul(g, u),
             }
         })
         .collect()
@@ -151,26 +175,35 @@ pub(super) fn act_reference(
 
 pub(super) fn activation_cases() -> Vec<Case> {
     use ActKind::*;
-    [Silu, SiluClamped, Gelu, Sigmoid, SiluFused, GeluFused]
-        .into_iter()
-        .map(|kind| Case {
-            family: "activation",
-            label: format!("{kind:?} rows={ACT_ROWS} nff={ACT_NFF}"),
-            stems: kind.stems(),
-            tune: &[],
-            run: Box::new(move |be| {
-                let (gate, up) = act_inputs(0xac7);
-                let got = run_act(be, kind, &gate, &up);
-                let want = act_reference(kind.act(), kind.clamp(), &gate, &up);
-                Outcome {
-                    got,
-                    mag: own_mag(&want),
-                    want,
-                    floor: None,
-                    conforming: None,
-                    row_sums: None,
-                }
-            }),
-        })
-        .collect()
+    [
+        Silu,
+        SiluClamped,
+        Gelu,
+        Sigmoid,
+        SiluFused,
+        GeluFused,
+        ReluSquared,
+        ReluSquaredFused,
+    ]
+    .into_iter()
+    .map(|kind| Case {
+        family: "activation",
+        label: format!("{kind:?} rows={ACT_ROWS} nff={ACT_NFF}"),
+        stems: kind.stems(),
+        tune: &[],
+        run: Box::new(move |be| {
+            let (gate, up) = act_inputs(0xac7);
+            let got = run_act(be, kind, &gate, &up);
+            let want = act_reference(kind.act(), kind.clamp(), &gate, &up);
+            Outcome {
+                got,
+                mag: own_mag(&want),
+                want,
+                floor: None,
+                conforming: None,
+                row_sums: None,
+            }
+        }),
+    })
+    .collect()
 }

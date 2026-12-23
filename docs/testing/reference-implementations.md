@@ -49,6 +49,12 @@ Treat these checkouts as the source of truth over any summary in these docs.
   diffusers 0.43.0, safetensors 0.8.0, accelerate 1.16.0, mlx / mlx-cpu 0.32.5
   (CPU device). Run its scripts with `python -I`, and record the versions beside
   any result taken from it.
+- **The BitNet reference logits** come from `scripts/bitnet_reference.py`, which
+  calls transformers' BitNet modules on the safetensors file of
+  `microsoft/bitnet-b1.58-2B-4T`; its header has the command and the files to
+  download. It imports torch, transformers and safetensors, so `ref/.venv`'s
+  recipe above serves; the committed fixture was made with torch 2.16.0+cpu and
+  transformers 5.27.1 ([`../models/bitnet.md`](../models/bitnet.md)).
 - **ExLlamaV3 as an oracle** needs a GPU build: CUDA (Turing, `sm_75`, and
   newer, Linux and Windows) or ROCm (Linux only). Upstream does not support ROCm
   on Windows, so the oracle runs on an NVIDIA card (checked on the MX550 laptop,

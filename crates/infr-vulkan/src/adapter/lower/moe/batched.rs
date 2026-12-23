@@ -495,6 +495,7 @@ fn run_bucketed_experts(
                     "vulkan adapter: fused_gate_up batched MoeFfn Sigmoid unsupported",
                 ))
             }
+            Activation::ReluSquared => return Err(be(super::MOE_RELU_SQUARED_REFUSAL)),
         }
     }
     let dh = dha.map(|k| pool[&k].as_ref());

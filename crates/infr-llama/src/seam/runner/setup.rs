@@ -47,11 +47,9 @@ pub(super) fn model_dims(c: &Config) -> ModelDims {
     let nff = c.n_ff; // max FFN width
     let gemma = c.gemma;
     let gemma4 = c.gemma4;
-    let act = if gemma {
-        Activation::Gelu
-    } else {
-        Activation::Silu
-    };
+    let act = c
+        .ffn_act
+        .expect("`Config::from_gguf` sets the FFN activation");
     // gemma4 E2B (gemma3n): per-layer input embeddings + KV-layer sharing.
     let e2b = c.n_embd_per_layer > 0;
     let npl = c.n_embd_per_layer;

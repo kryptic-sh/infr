@@ -66,6 +66,8 @@ native_gemv_f32_mrow8
 native_gemv_f32_mrow8_v4
 native_gemv_f32_v4
 params_advance
+relu2_mul
+relu2_mul_fused
 rmsnorm
 rmsnorm_add
 rmsnorm_gate

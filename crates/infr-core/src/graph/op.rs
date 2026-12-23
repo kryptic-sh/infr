@@ -29,6 +29,8 @@ pub enum Activation {
     Gelu,
     /// `sigmoid(gate) * up` (qwen35 output gate / silu-gated-RMSNorm uses Silu instead).
     Sigmoid,
+    /// Gated squared ReLU: `max(gate, 0)² * up` (Microsoft's BitNet, `bitnet-b1.58`).
+    ReluSquared,
 }
 
 /// Largest per-layer SwiGLU clamp limit that still means "this layer does NOT clamp". llama.cpp
@@ -826,7 +828,8 @@ pub enum Op {
         /// The orders are NOT interchangeable: SiLU is non-monotone below zero and is not the
         /// identity, so a gate above the limit and a gate below zero both move. Only
         /// [`Activation::Silu`] and [`Activation::Gelu`] carry it (the two the reference's gated
-        /// arms use); a clamped [`Activation::Sigmoid`] has no caller and every backend refuses it.
+        /// arms use); a clamped [`Activation::Sigmoid`] or [`Activation::ReluSquared`] has no
+        /// caller, and the CPU and Vulkan backends refuse both.
         /// `None` for every existing arch, so no current model's numerics move.
         swiglu_clamp: Option<f32>,
     },

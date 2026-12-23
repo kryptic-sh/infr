@@ -66,6 +66,26 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
                 *gate_block_width as usize,
             );
         }
+        Activation::ReluSquared => {
+            // `relu2_mul` reads both buffers contiguously, as `silu_mul` does.
+            if *up_off != 0 || *up_stride != 0 {
+                return Err(be(
+                    "vulkan adapter: GatedAct ReluSquared up_off/stride!=0 unsupported",
+                ));
+            }
+            if *gate_stride != 0 || *gate_block_width != 0 {
+                return Err(be(
+                    "vulkan adapter: GatedAct ReluSquared gate_stride/gate_block_width!=0 \
+                     unsupported",
+                ));
+            }
+            if swiglu_clamp.is_some() {
+                return Err(be(
+                    "vulkan adapter: GatedAct ReluSquared swiglu_clamp unsupported",
+                ));
+            }
+            rec.relu2_mul(g_, u_, y, n);
+        }
         Activation::Gelu => {
             // `gelu_mul_off` is the strided form, which pushes the clamp words as zero —
             // no GELU caller clamps (V4 is SiLU), so this stays a refusal rather than a
@@ -112,6 +132,14 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
         Activation::Silu => rec.silu_mul_fused(gu_, y, rows, nff, *swiglu_clamp),
         Activation::Gelu => rec.gelu_mul_fused(gu_, y, rows, nff, *swiglu_clamp),
         Activation::Sigmoid => return Err(be("vulkan adapter: GatedActFused Sigmoid unsupported")),
+        Activation::ReluSquared => {
+            if swiglu_clamp.is_some() {
+                return Err(be(
+                    "vulkan adapter: GatedActFused ReluSquared swiglu_clamp unsupported",
+                ));
+            }
+            rec.relu2_mul_fused(gu_, y, rows, nff);
+        }
     }
     Ok(())
 }

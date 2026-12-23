@@ -1101,6 +1101,7 @@ fn elementwise_cases() -> Vec<Case> {
         (Activation::Silu, None),
         (Activation::Gelu, None),
         (Activation::Sigmoid, None),
+        (Activation::ReluSquared, None),
         (Activation::Silu, Some(1.5f32)),
     ] {
         let mut c = Case::new(format!("GatedAct {act:?} clamp {clamp:?}"));
@@ -1768,6 +1769,8 @@ const EXPECTED: &[(&str, u64)] = &[
     ("GatedActFused Gelu clamp None", 0x537a5b2f6d653d31),
     ("GatedAct Sigmoid clamp None", 0xa752fbcd42b5ece6),
     ("GatedActFused Sigmoid clamp None", 0x69a6198ddd0fea5a),
+    ("GatedAct ReluSquared clamp None", 0x2e7d5acb5eaa6c21),
+    ("GatedActFused ReluSquared clamp None", 0xd7fde7a36512dee7),
     ("GatedAct Silu clamp Some(1.5)", 0xef63310dc5ea2c83),
     ("GatedActFused Silu clamp Some(1.5)", 0x50676ff33695f14a),
     ("Add AddBias Scale MulVec Softcap", 0xdf94bc9ec1d50176),

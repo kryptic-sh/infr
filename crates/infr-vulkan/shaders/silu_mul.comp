@@ -1,6 +1,7 @@
 #version 460
 // Gated-GLU with SEPARATE gate/up buffers: y[i] = act(gate[i]) * up[i]. One thread/element.
 // Default act = SiLU (SwiGLU). -DGELU = GELU tanh-approx (GeGLU) — gemma4's per-layer-embd gate.
+// -DRELU2 = squared ReLU, max(g, 0)^2 (Microsoft's BitNet).
 // up_off/up_stride/row_width: strided read from `up` buffer (E2B per-layer embedding).
 // gate_stride/gate_row_width/gate_block_width: interleaved or strided gate read.
 //   gate_block_width > 0: each head's block occupies gate_block_width elements (qwen35 q+g layout).
@@ -53,6 +54,9 @@ void main() {
     if (pc.do_clamp != 0u) { g = min(g, pc.limit); }
 #ifdef GELU
     float a = 0.5 * g * (1.0 + safe_tanh(0.7978845608028654 * (g + 0.044715 * g * g * g)));
+#elif defined(RELU2)
+    float p = max(g, 0.0);
+    float a = p * p;
 #else
     float a = g / (1.0 + exp(-g));
 #endif

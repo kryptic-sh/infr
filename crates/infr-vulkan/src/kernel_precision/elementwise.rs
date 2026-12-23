@@ -16,7 +16,8 @@
 //! how far the GPU's f32 result of it may lie from that value. The allowance of each step is the
 //! Vulkan spec's precision for the operation the shader uses:
 //!
-//! - `+`, `-` and `*`: correctly rounded, half an ulp of the result ([`ROUNDED_ULPS`]);
+//! - `+`, `-` and `*`: correctly rounded, half an ulp of the result ([`ROUNDED_ULPS`]), except
+//!   squared ReLU's two products, bounded for either neighbour (`relu_squared_mul`);
 //! - `/`: [`DIV_ULPS`] (2.5 ulp);
 //! - `exp(x)`: `3 + 2·|x|` ulp ([`super::attention::EXP_ULPS_BASE`],
 //!   [`super::attention::EXP_ULPS_PER_ARG`]);

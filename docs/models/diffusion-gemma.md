@@ -101,6 +101,9 @@ the unified runner's phase 4.
 
 ## FFN block wiring (exact, from `gemma4_build_ffn_moe`)
 
+The GELU of both FFNs was read from the fork's source. It has not been compared
+with a reference output.
+
 On the post-attention residual `attn_out` (already includes the attn residual
 add):
 

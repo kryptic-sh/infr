@@ -2,36 +2,96 @@
 
 use super::*;
 
-// ─── BitNet b1.58 (bitnet: llama skeleton + SubLN, ternary TQ2_0 weights) ──────────
+// ─── Microsoft's BitNet b1.58 (bitnet-b1.58: llama skeleton + SubLN, ternary weights) ──────────
 //
-// `general.architecture == "bitnet"` (see `arch::BITNET`). BitNet b1.58 is the llama decoder
-// (RMSNorm, NEOX rope like qwen2 → `Config::permute_qk_neox`, no qk-norm, no attention bias, tied
-// lm_head, gated SwiGLU/SiLU FFN) plus SubLN's two extra RMSNorms (`Config::sub_norm`):
-// `attn_sub_norm` on the concatenated-heads attention output BEFORE the o-projection, and
-// `ffn_sub_norm` on the FFN intermediate BEFORE `ffn_down`. Verified against llama.cpp's
-// `build_bitnet` (`src/models/bitnet.cpp`) — the FFN activation is SiLU, NOT squared-ReLU.
+// `general.architecture == "bitnet-b1.58"` (see `arch::BITNET_B158`): the llama decoder (RMSNorm,
+// NEOX rope, no qk-norm, no attention bias, tied lm_head) with SubLN's two extra RMSNorms
+// (`Config::sub_norm`) and a gated squared-ReLU FFN. The reference is Hugging Face transformers'
+// BitNet (`fixtures/bitnet_b158_transformers.txt`, see `scripts/bitnet_reference.py`). Plain
+// `bitnet` and its TQ2_0 weights have no real-model test.
 
-fn bitnet_b1_58_large() -> Option<PathBuf> {
-    find_gguf(
-        "gianni-cor--bitnet_b1_58-large-TQ2_0",
-        "bitnet_b1_58-large-TQ2_0.gguf",
-    )
+/// The reference logits; its header says what made them and how to regenerate it.
+const REFERENCE: &str = include_str!("../fixtures/bitnet_b158_transformers.txt");
+
+/// infr against `float_inputs`, over the fixture's ids. The measured agreement and what SiLU in
+/// place of squared ReLU scores are in `docs/models/bitnet.md`.
+const MIN_COSINE: f64 = 0.9999;
+const MAX_DIFFERENCE: f32 = 0.12;
+
+/// Vulkan against the CPU over the whole vocabulary, at every prompt; the measured figures are in
+/// `docs/models/bitnet.md`.
+const GPU_MIN_COSINE: f64 = 0.999999;
+const GPU_MAX_DIFFERENCE: f32 = 0.01;
+
+/// One prompt of [`REFERENCE`] and the reference's logits of the sampled vocabulary ids.
+struct Prompt {
+    ids: Vec<u32>,
+    logits: Vec<Logit>,
 }
 
-/// bitnet arch recognition + config parse: `Config::from_gguf` must accept `arch == "bitnet"`,
-/// set the SubLN flag (`sub_norm`) and the NEOX row-permute (`permute_qk_neox`), and NOT enable any
-/// of the qk-norm / qkv-bias / gemma / moe / qwen35 gates. The FFN stays dense-gated (`moe` None).
+struct Logit {
+    id: usize,
+    /// As the published model computes it.
+    published: f32,
+    /// Without the published model's 8-bit rounding of linear inputs, as infr computes it.
+    float_inputs: f32,
+}
+
+fn reference() -> Vec<Prompt> {
+    let mut prompts: Vec<Prompt> = Vec::new();
+    for line in REFERENCE.lines().filter(|l| !l.starts_with('#')) {
+        if let Some(ids) = line.strip_prefix("prompt ") {
+            let ids = ids.split(' ').map(|t| t.parse().expect("token id"));
+            prompts.push(Prompt {
+                ids: ids.collect(),
+                logits: Vec::new(),
+            });
+        } else {
+            let mut fields = line.split(' ');
+            let mut field = || fields.next().expect("`id published float_inputs`");
+            prompts
+                .last_mut()
+                .expect("a prompt line")
+                .logits
+                .push(Logit {
+                    id: field().parse().expect("vocabulary id"),
+                    published: field().parse().expect("logit"),
+                    float_inputs: field().parse().expect("logit"),
+                });
+        }
+    }
+    let lens: Vec<usize> = prompts.iter().map(|p| p.ids.len()).collect();
+    assert_eq!(lens, [6, 64, 512], "the fixture's prompts");
+    prompts
+}
+
+/// The largest absolute difference of two rows of logits.
+fn largest_difference(a: &[f32], b: &[f32]) -> f32 {
+    assert_eq!(a.len(), b.len(), "rows of different lengths");
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f32::max)
+}
+
+fn bitnet_b1_58_2b() -> Option<PathBuf> {
+    find_gguf("microsoft--bitnet-b1.58-2B-4T-gguf", "ggml-model-i2_s.gguf")
+}
+
+/// `Config::from_gguf` on Microsoft's file: SubLN, the NEOX row-permute and the squared-ReLU FFN,
+/// and none of the qk-norm / qkv-bias / gemma / moe / qwen35 gates.
 #[test]
-#[ignore = "needs bitnet_b1_58-large in the HF cache"]
+#[ignore = "needs bitnet-b1.58-2B-4T in the HF cache"]
 fn cpu_bitnet_config_sets_sub_norm_and_neox_rope() {
-    let path = need_model!(bitnet_b1_58_large(), "bitnet_b1_58-large");
+    let path = need_model!(bitnet_b1_58_2b(), "bitnet-b1.58-2B-4T");
     let g = infr_gguf::Gguf::open(&path).expect("open bitnet gguf");
     assert_eq!(
         g.metadata().str("general.architecture"),
-        Some("bitnet"),
-        "fixture is not the bitnet GGUF"
+        Some("bitnet-b1.58"),
+        "fixture is not Microsoft's BitNet GGUF"
     );
-    let cfg = infr_llama::Config::from_gguf(&g).expect("Config::from_gguf must accept arch=bitnet");
+    let cfg = infr_llama::Config::from_gguf(&g).expect("Config::from_gguf");
+    assert_eq!(cfg.ffn_act, Some(infr_core::Activation::ReluSquared));
     assert!(cfg.sub_norm, "bitnet must set Config::sub_norm (SubLN)");
     assert!(
         cfg.permute_qk_neox,
@@ -42,79 +102,100 @@ fn cpu_bitnet_config_sets_sub_norm_and_neox_rope() {
     assert!(!cfg.gemma && !cfg.gemma4, "bitnet is not a gemma variant");
     assert!(!cfg.qwen35, "bitnet is not qwen35");
     assert!(cfg.moe.is_none(), "bitnet is a dense (non-MoE) model");
-    // Confirmed from the GGUF metadata dump.
-    assert_eq!(cfg.n_layer, 24);
-    assert_eq!(cfg.n_head, 16);
-    assert_eq!(cfg.n_kv, 16, "bitnet-large is MHA (no GQA)");
-    assert_eq!(cfg.head_dim, 96, "key_length=96");
-    assert_eq!(cfg.n_ff, 4096);
-    assert_eq!(cfg.n_embd, 1536);
+    // Confirmed from the GGUF metadata.
+    assert_eq!(cfg.n_layer, 30);
+    assert_eq!(cfg.n_head, 20);
+    assert_eq!(cfg.n_kv, 5);
+    assert_eq!(cfg.head_dim, 128);
+    assert_eq!(cfg.n_ff, 6912);
+    assert_eq!(cfg.n_embd, 2560);
+    assert_eq!(cfg.vocab, 128256);
 }
 
-/// CPU-only: bitnet's causal prompt prefill (SubLN + ternary TQ2_0 weights) produces finite logits
-/// AND coherent geography — "The capital of France is" must rank " Paris" as the #1 next token. BOS
-/// is prepended (the GGUF sets `add_bos_token=true`; base-model completion needs it or the tiny 0.7B
-/// model degenerates). A real correctness gate on the two sub-norm placements + the NEOX permute.
+/// The CPU backend's last-position logits against transformers' at each of the fixture's prompts,
+/// and the published model's top token. The first prompt is "The capital of France is".
 #[test]
-#[ignore = "needs bitnet_b1_58-large in the HF cache"]
-fn cpu_bitnet_prefill_paris() {
-    let path = need_model!(bitnet_b1_58_large(), "bitnet_b1_58-large");
+#[ignore = "needs bitnet-b1.58-2B-4T in the HF cache"]
+fn cpu_bitnet_prefill_matches_transformers() {
+    let path = need_model!(bitnet_b1_58_2b(), "bitnet-b1.58-2B-4T");
     let mut _tlk = test_serial_lock();
     let model = model_default(&path);
-    let cfg = model.config();
-    assert!(cfg.sub_norm);
-    let mut tokens = model.encode("The capital of France is").expect("encode");
-    tokens.insert(0, 1); // BOS
-    let last = model.prefill_logits_cpu(&tokens).expect("cpu prefill");
-    assert_eq!(last.len(), cfg.vocab, "logits shape");
-    assert!(
-        last.iter().all(|v| v.is_finite()),
-        "non-finite logit in the bitnet prefill output"
-    );
-    let top = top_k(&last, 5);
-    let decoded: Vec<String> = top
-        .iter()
-        .map(|&(id, _)| model.decode(&[id as u32]).unwrap_or_default())
-        .collect();
-    eprintln!("bitnet top-5: {decoded:?}");
-    assert_eq!(
-        top[0].0, 3681,
-        "bitnet must predict ' Paris' (id 3681) as the top next token, got {:?} — a wrong SubLN \
-         placement or rope permute breaks this",
-        decoded[0]
-    );
+    for (i, prompt) in reference().iter().enumerate() {
+        let n = prompt.ids.len();
+        let last = model.prefill_logits_cpu(&prompt.ids).expect("cpu prefill");
+        assert_eq!(last.len(), model.config().vocab, "logits shape");
+        assert!(
+            last.iter().all(|v| v.is_finite()),
+            "non-finite logit in the bitnet prefill output at {n} tokens"
+        );
+        let got: Vec<f32> = prompt.logits.iter().map(|l| last[l.id]).collect();
+        let want: Vec<f32> = prompt.logits.iter().map(|l| l.float_inputs).collect();
+        let cos = cosine(&got, &want);
+        let worst = largest_difference(&got, &want);
+        eprintln!("bitnet at {n} tokens: cosine {cos}, largest difference {worst}");
+        assert!(cos >= MIN_COSINE, "at {n} tokens: cosine {cos}");
+        assert!(
+            worst <= MAX_DIFFERENCE,
+            "at {n} tokens: largest difference {worst}"
+        );
+        // The fixture holds the reference's largest logits, so the largest it holds is the
+        // reference's top token.
+        let published = prompt
+            .logits
+            .iter()
+            .max_by(|a, b| a.published.total_cmp(&b.published))
+            .expect("the prompt's logits")
+            .id;
+        let top = top_k(&last, 1)[0].0;
+        assert_eq!(top, published, "top token at {n} tokens");
+        if i == 0 {
+            let decoded = model.decode(&[top as u32]).expect("decode");
+            assert_eq!(decoded, " Paris");
+        }
+    }
 }
 
-/// bitnet's causal prompt prefill through the Vulkan seam vs the CPU oracle (both run TQ2_0
-/// natively). Bit-identical isn't expected (CPU f32 vs Vulkan f16), so this locks the #1 next token
-/// AND a tight whole-vocab cosine — the same shape as the other GPU-seam parity tests.
+/// bitnet's causal prompt prefill through the Vulkan seam vs the CPU oracle, at each of the
+/// fixture's prompts. Bit-identical isn't expected (CPU f32 vs Vulkan f16), so this locks the #1
+/// next token, a tight whole-vocab cosine and the largest logit difference.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_bitnet() {
-    let path = need_model!(bitnet_b1_58_large(), "bitnet_b1_58-large");
+    let path = need_model!(bitnet_b1_58_2b(), "bitnet-b1.58-2B-4T");
+    need_resident_room!(path, "bitnet-b1.58-2B-4T");
+    need_resident_vram!(path, "bitnet-b1.58-2B-4T");
     let mut _tlk = test_serial_lock();
     let model = model_default(&path);
-    let mut tokens = model.encode("The capital of France is").expect("encode");
-    tokens.insert(0, 1); // BOS
-    let cpu_last = model.prefill_logits_cpu(&tokens).expect("cpu prefill");
-    let gpu_last = model
-        .prefill_logits_vulkan(&tokens)
-        .expect("vulkan prefill");
-    assert!(
-        gpu_last.iter().all(|v| v.is_finite()),
-        "non-finite logit in the Vulkan bitnet prefill output"
-    );
-    let (cpu_top, gpu_top) = (top_k(&cpu_last, 5), top_k(&gpu_last, 5));
-    eprintln!("cpu top-5: {cpu_top:?}\nvulkan top-5: {gpu_top:?}");
-    assert_eq!(
-        cpu_top[0].0, gpu_top[0].0,
-        "CPU/Vulkan top token diverged: cpu={:?} vulkan={:?}",
-        cpu_top[0], gpu_top[0]
-    );
-    let cos = cosine(&cpu_last, &gpu_last);
-    eprintln!("cpu/vulkan whole-vocab cosine: {cos}");
-    assert!(
-        cos > 0.99,
-        "CPU/Vulkan last-row logits diverged: cosine={cos}"
-    );
+    for (i, prompt) in reference().into_iter().enumerate() {
+        let n = prompt.ids.len();
+        if i > 0 {
+            settle_freed_vram(None);
+        }
+        let cpu_last = model.prefill_logits_cpu(&prompt.ids).expect("cpu prefill");
+        let gpu_last = model
+            .prefill_logits_vulkan(&prompt.ids)
+            .expect("vulkan prefill");
+        assert!(
+            gpu_last.iter().all(|v| v.is_finite()),
+            "non-finite logit in the Vulkan bitnet prefill output at {n} tokens"
+        );
+        let (cpu_top, gpu_top) = (top_k(&cpu_last, 5), top_k(&gpu_last, 5));
+        eprintln!("cpu top-5: {cpu_top:?}\nvulkan top-5: {gpu_top:?}");
+        assert_eq!(
+            cpu_top[0].0, gpu_top[0].0,
+            "CPU/Vulkan top token diverged at {n} tokens: cpu={:?} vulkan={:?}",
+            cpu_top[0], gpu_top[0]
+        );
+        let cos = cosine(&cpu_last, &gpu_last);
+        let worst = largest_difference(&cpu_last, &gpu_last);
+        eprintln!("cpu/vulkan at {n} tokens: cosine {cos}, largest difference {worst}");
+        assert!(
+            cos >= GPU_MIN_COSINE,
+            "CPU/Vulkan last-row logits diverged at {n} tokens: cosine={cos}"
+        );
+        assert!(
+            worst <= GPU_MAX_DIFFERENCE,
+            "CPU/Vulkan last-row logits diverged at {n} tokens: largest difference {worst}"
+        );
+    }
 }

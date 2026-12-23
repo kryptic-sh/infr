@@ -163,6 +163,19 @@ fn a_host_f32_evaluation_sits_inside_each_bound() {
         &gelu32,
         &act_reference(Activation::Gelu, None, &gate, &up),
     );
+    let relu2_32: Vec<f32> = gate
+        .iter()
+        .zip(&up)
+        .map(|(&g, &u)| {
+            let r = g.max(0.0);
+            r * r * u
+        })
+        .collect();
+    check(
+        "relu2",
+        &relu2_32,
+        &act_reference(Activation::ReluSquared, None, &gate, &up),
+    );
     let sigmoid32: Vec<f32> = gate
         .iter()
         .zip(&up)

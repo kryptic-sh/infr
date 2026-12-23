@@ -374,12 +374,33 @@ impl<'a> Recorder<'a> {
         nff: usize,
         clamp: Option<f32>,
     ) {
-        let k = self.be.kernel(
-            "silu_mul_fused",
-            crate::kernels::silu_mul_fused_spv(),
-            2,
-            16,
-        );
+        let spv = crate::kernels::silu_mul_fused_spv();
+        self.gated_mul_fused("silu_mul_fused", spv, gu, y, rows, nff, clamp);
+    }
+
+    /// Fused gated squared ReLU over a combined `gu` `[rows, 2*nff]` → `y` `[rows, nff]`. Same
+    /// layout/dispatch as [`Self::silu_mul_fused`]; BitNet b1.58 uses it, and no arch clamps it.
+    pub fn relu2_mul_fused(&self, gu: &dyn Buffer, y: &dyn Buffer, rows: usize, nff: usize) {
+        let spv = crate::kernels::relu2_mul_fused_spv();
+        self.gated_mul_fused("relu2_mul_fused", spv, gu, y, rows, nff, None);
+    }
+
+    /// The dispatch of a `silu_mul_fused.comp` build `name`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the kernel, then one argument per binding and push constant"
+    )]
+    fn gated_mul_fused(
+        &self,
+        name: &'static str,
+        spv: &[u32],
+        gu: &dyn Buffer,
+        y: &dyn Buffer,
+        rows: usize,
+        nff: usize,
+        clamp: Option<f32>,
+    ) {
+        let k = self.be.kernel(name, spv, 2, 16);
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nff as u32).to_ne_bytes());
@@ -438,9 +459,33 @@ impl<'a> Recorder<'a> {
         n: usize,
         clamp: Option<f32>,
     ) {
-        let k = self
-            .be
-            .kernel("silu_mul", crate::kernels::silu_mul_spv(), 3, 36);
+        let spv = crate::kernels::silu_mul_spv();
+        self.gated_mul("silu_mul", spv, gate, up, y, n, clamp);
+    }
+
+    /// Gated squared ReLU over separate contiguous `gate`/`up` buffers (BitNet b1.58; no arch
+    /// clamps it).
+    pub fn relu2_mul(&self, gate: &dyn Buffer, up: &dyn Buffer, y: &dyn Buffer, n: usize) {
+        let spv = crate::kernels::relu2_mul_spv();
+        self.gated_mul("relu2_mul", spv, gate, up, y, n, None);
+    }
+
+    /// The dispatch of a contiguous `silu_mul.comp` build `name`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the kernel, then one argument per binding and push constant"
+    )]
+    fn gated_mul(
+        &self,
+        name: &'static str,
+        spv: &[u32],
+        gate: &dyn Buffer,
+        up: &dyn Buffer,
+        y: &dyn Buffer,
+        n: usize,
+        clamp: Option<f32>,
+    ) {
+        let k = self.be.kernel(name, spv, 3, 36);
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&(u32::from(clamp.is_some())).to_ne_bytes());

@@ -41,39 +41,53 @@ pub fn unified_host_margin(total: Option<u64>) -> u64 {
     })
 }
 
-/// Whether a test may load a `model_bytes` model, given whether the device's memory is the host's
-/// (`unified`), the host memory `available` now and the host's `total` memory. `Err` carries why
-/// not, naming the memory needed, the margin in it and what is available.
-///
-/// A discrete device always runs: its VRAM is its own pool and the host only maps the file. A
-/// unified device runs when the load, priced at [`UNIFIED_RESIDENT_FACTOR`] per file byte, leaves
-/// [`unified_host_margin`] free, and skips when it would not — or when the platform cannot say how
-/// much is free, since that is no evidence it fits.
+/// [`load_verdict`] for a model whose file holds `model_bytes`, its load priced at
+/// [`UNIFIED_RESIDENT_FACTOR`] per file byte.
 pub fn resident_verdict(
     unified: bool,
     available: Option<u64>,
     total: Option<u64>,
     model_bytes: u64,
 ) -> Result<(), String> {
+    load_verdict(
+        unified,
+        available,
+        total,
+        model_bytes.saturating_mul(UNIFIED_RESIDENT_FACTOR),
+    )
+}
+
+/// Whether a test may run a load that takes `load_bytes` of host memory on a unified-memory device
+/// (the device copy of the weights and the mapped file), given whether the device's memory is the
+/// host's (`unified`), the host memory `available` now and the host's `total` memory. `Err`
+/// carries why not, naming the memory needed, the margin in it and what is available.
+///
+/// A discrete device always runs: its VRAM is its own pool and the host only maps the file. A
+/// unified device runs when the load leaves [`unified_host_margin`] free, and skips when it would
+/// not — or when the platform cannot say how much is free, since that is no evidence it fits.
+pub fn load_verdict(
+    unified: bool,
+    available: Option<u64>,
+    total: Option<u64>,
+    load_bytes: u64,
+) -> Result<(), String> {
     if !unified {
         return Ok(());
     }
     let gb = |b: u64| b as f64 / 1e9;
     let margin = unified_host_margin(total);
-    let need = model_bytes
-        .saturating_mul(UNIFIED_RESIDENT_FACTOR)
-        .saturating_add(margin);
+    let need = load_bytes.saturating_add(margin);
     match available {
         None => Err(format!(
-            "({:.1} GB) on a unified-memory device: no figure for free host memory (no probe on \
-             this platform, or it failed), so nothing shows it fits",
-            gb(model_bytes)
+            "on a unified-memory device: no figure for free host memory (no probe on this \
+             platform, or it failed), so nothing shows a {:.1} GB load fits",
+            gb(load_bytes)
         )),
         Some(avail) if avail < need => Err(format!(
-            "({:.1} GB) on a unified-memory device needs {:.1} GB of host memory \
-             ({UNIFIED_RESIDENT_FACTOR} x the model + a {:.1} GB margin); {:.1} GB available",
-            gb(model_bytes),
+            "on a unified-memory device needs {:.1} GB of host memory (a {:.1} GB load + a \
+             {:.1} GB margin); {:.1} GB available",
             gb(need),
+            gb(load_bytes),
             gb(margin),
             gb(avail)
         )),
@@ -81,14 +95,28 @@ pub fn resident_verdict(
     }
 }
 
-/// [`resident_verdict`] on this host's memory, probed now.
-pub fn host_room(unified: bool, model_bytes: u64) -> Result<(), String> {
-    resident_verdict(
-        unified,
+/// The host memory available now and the host's total, each `None` where the platform cannot say.
+fn host_memory() -> (Option<u64>, Option<u64>) {
+    (
         infr_core::hostmem::available_bytes(),
         infr_plat::mem::total(),
-        model_bytes,
     )
+}
+
+/// [`resident_verdict`] on this host's memory, probed now.
+// `cpu_backend` prices its own loads ([`host_load_room`]).
+#[allow(dead_code)]
+pub fn host_room(unified: bool, model_bytes: u64) -> Result<(), String> {
+    let (available, total) = host_memory();
+    resident_verdict(unified, available, total, model_bytes)
+}
+
+/// [`load_verdict`] on this host's memory, probed now.
+// Only `cpu_backend` prices a load from the weights' footprint.
+#[allow(dead_code)]
+pub fn host_load_room(unified: bool, load_bytes: u64) -> Result<(), String> {
+    let (available, total) = host_memory();
+    load_verdict(unified, available, total, load_bytes)
 }
 
 /// Whether a run that takes up to `need` bytes of device memory fits the `room` the device's

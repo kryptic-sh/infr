@@ -342,9 +342,8 @@ fn expert_parallel_matches_single_device() {
     }
     // The single-rank reference holds the whole model on the first device, so each device the run
     // uses is priced at the whole model, not its share of the split.
-    let model_bytes = model_file_bytes(&path);
     for dev in &devs[..2] {
-        if let Err(why) = device_room(dev, model_bytes) {
+        if let Err(why) = device_room(dev, &path) {
             eprintln!("skip: expert_parallel_matches_single_device: Qwen3-30B-A3B {why}");
             return;
         }

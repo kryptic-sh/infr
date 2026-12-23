@@ -349,6 +349,7 @@ fn small_m_gate_up(
                     "vulkan adapter: fused_gate_up MoeFfn Sigmoid unsupported",
                 ))
             }
+            Activation::ReluSquared => return Err(be(super::MOE_RELU_SQUARED_REFUSAL)),
         }
     } else {
         // Split per-role expert GEMVs: gate/up read the shared row; down reads each slot's act.
@@ -415,6 +416,7 @@ fn small_m_gate_up(
                 abuf.get(pool),
                 n_act,
             ),
+            Activation::ReluSquared => return Err(be(super::MOE_RELU_SQUARED_REFUSAL)),
         }
     }
     Ok(())

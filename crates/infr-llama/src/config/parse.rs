@@ -656,6 +656,8 @@ impl Config {
             .unwrap_or("")
             .to_string();
         let qk_norm = arch_qk_norm(&arch)?;
+        let ffn_act = crate::arch::ffn_activation(&arch)
+            .with_context(|| format!("no FFN activation is stated for architecture={arch:?}"))?;
         // Qwen2/2.5 keep the HF rotate-half q/k row order (see the `permute_qk_neox` field doc).
         // Their q/k/v projection biases are found by `qkv_projection_biases` below, as every
         // arch's are.
@@ -924,6 +926,7 @@ impl Config {
             kq_l2norm,
             shexp_gated,
             sub_norm,
+            ffn_act: Some(ffn_act),
             deepseek,
             n_layer_dense_lead,
             optional_router_bias: deepseek2 || ernie4_5_moe,

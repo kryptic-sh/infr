@@ -174,8 +174,11 @@ fn a_copy_past_either_end_of_a_buffer_is_refused() {
 }
 
 #[test]
-fn a_clamp_on_a_sigmoid_gate_is_refused() {
-    for fused in [false, true] {
+fn a_clamp_on_a_sigmoid_or_squared_relu_gate_is_refused() {
+    for (act, fused) in [Activation::Sigmoid, Activation::ReluSquared]
+        .into_iter()
+        .flat_map(|act| [(act, false), (act, true)])
+    {
         let mut g = Graph::new();
         let gu = g.input(f32s(&[1, 4]));
         let up = g.input(f32s(&[1, 4]));
@@ -186,7 +189,7 @@ fn a_clamp_on_a_sigmoid_gate_is_refused() {
                 dst,
                 rows: 1,
                 nff: 2,
-                act: Activation::Sigmoid,
+                act,
                 swiglu_clamp: Some(1.0),
             }
         } else {
@@ -196,7 +199,7 @@ fn a_clamp_on_a_sigmoid_gate_is_refused() {
                 dst,
                 rows: 1,
                 nff: 4,
-                act: Activation::Sigmoid,
+                act,
                 up_off: 0,
                 up_stride: 4,
                 gate_stride: 4,
@@ -204,7 +207,9 @@ fn a_clamp_on_a_sigmoid_gate_is_refused() {
                 swiglu_clamp: Some(1.0),
             }
         });
-        says(&refusal(&g), "swiglu_clamp is defined for");
+        let got = refusal(&g);
+        says(&got, "swiglu_clamp is defined for");
+        says(&got, &format!("got {act:?}"));
     }
 }
 

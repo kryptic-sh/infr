@@ -113,6 +113,9 @@ pub(super) fn execute_paged_moe<'a>(
     else {
         unreachable!("execute_paged_moe only ever called for an Op::MoeFfn");
     };
+    if *act == Activation::ReluSquared {
+        return Err(be(lower::moe::MOE_RELU_SQUARED_REFUSAL));
+    }
     let gating_u32 = match gating {
         infr_core::graph::MoeGating::Softmax => 0u32,
         infr_core::graph::MoeGating::Sigmoid => 1u32,
@@ -654,6 +657,7 @@ fn paged_batched_ffn(
                 swiglu_clamp,
             ),
             Activation::Sigmoid => unreachable!("`execute_paged_moe` sends no Sigmoid here"),
+            Activation::ReluSquared => return Err(be(lower::moe::MOE_RELU_SQUARED_REFUSAL)),
         },
     }
     rec.op_part(Part::ExpertsDown);
@@ -825,6 +829,7 @@ fn paged_small_m_ffn(
                 pool[&abuf].as_ref(),
                 n_act,
             ),
+            Activation::ReluSquared => return Err(be(lower::moe::MOE_RELU_SQUARED_REFUSAL)),
         },
         // Fused: `gbuf` is [n_slots, 2*nff] gate|up rows; the fused activation kernels split it
         // (gate half first, up half second per row — `Op::GatedActFused`'s convention), exactly
@@ -849,6 +854,7 @@ fn paged_small_m_ffn(
                     "vulkan adapter: fused_gate_up paged MoeFfn Sigmoid unsupported",
                 ))
             }
+            Activation::ReluSquared => return Err(be(lower::moe::MOE_RELU_SQUARED_REFUSAL)),
         },
     }
     {

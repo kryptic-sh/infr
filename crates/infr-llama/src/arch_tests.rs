@@ -1,5 +1,6 @@
 use super::*;
 use std::path::PathBuf;
+use Activation::{Gelu, ReluSquared, Silu};
 
 /// A file in the temp directory holding `bytes`, removed on drop.
 struct Scratch(PathBuf);
@@ -61,4 +62,37 @@ fn a_header_peek_passes_over_a_file_infr_does_not_read() {
     assert_eq!(header.declared, (None, None, None));
     assert!(header.unapplied.is_empty());
     assert!(!crate::mtp::has_mtp_head(&unread.0).expect("passes"));
+}
+
+/// Every architecture in [`ALL`] has the gated-FFN activation stated here, and no other string
+/// has one.
+#[test]
+fn every_architecture_states_its_ffn_activation() {
+    let stated = [
+        (LLAMA, Silu),
+        (LLAMA4, Silu),
+        (QWEN2, Silu),
+        (QWEN3, Silu),
+        (QWEN3_MOE, Silu),
+        (GEMMA3, Gelu),
+        (GEMMA4, Gelu),
+        (DIFFUSION_GEMMA, Gelu),
+        (BITNET, Silu),
+        (BITNET_B158, ReluSquared),
+        (DEEPSEEK, Silu),
+        (DEEPSEEK2, Silu),
+        (DEEPSEEK32, Silu),
+        (DEEPSEEK4, Silu),
+        (QWEN35, Silu),
+        (QWEN35_MOE, Silu),
+        (SMOLLM3, Silu),
+        (ERNIE4_5, Silu),
+        (ERNIE4_5_MOE, Silu),
+        (LFM3, Silu),
+    ];
+    assert_eq!(stated.map(|(arch, _)| arch).as_slice(), ALL);
+    for (arch, act) in stated {
+        assert_eq!(ffn_activation(arch), Some(act), "{arch}");
+    }
+    assert_eq!(ffn_activation("mamba"), None);
 }

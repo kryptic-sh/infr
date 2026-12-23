@@ -10,6 +10,7 @@ use crate::repack::{
 use infr_core::tensor::DType;
 use infr_gguf::dequant::dequant_block;
 
+mod act;
 mod block32;
 mod dots;
 mod fp4;

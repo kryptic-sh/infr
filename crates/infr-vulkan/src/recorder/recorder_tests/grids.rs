@@ -299,6 +299,16 @@ fn elementwise_ops_split_wide_grids() {
             Box::new(|r, b| r.gelu_mul_fused(b[0], b[1], ROWS, W, None)),
         ),
         (
+            "relu2_mul",
+            vec![f(N), f(N), f(N)],
+            Box::new(|r, b| r.relu2_mul(b[0], b[1], b[2], N)),
+        ),
+        (
+            "relu2_mul_fused",
+            vec![f(2 * N), f(N)],
+            Box::new(|r, b| r.relu2_mul_fused(b[0], b[1], ROWS, W)),
+        ),
+        (
             "mul_sigmoid",
             vec![f(N), f(N), f(N)],
             Box::new(|r, b| r.mul_sigmoid(b[0], b[1], b[2], N, 0, 0, 0)),

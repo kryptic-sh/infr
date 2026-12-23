@@ -371,12 +371,19 @@ pub fn vec_dot_q8_any<const CAPPED: bool>(
 
 /// The gated-FFN activation, applied in place to every gate value of `xs`: SiLU, GELU's tanh
 /// form (`gelu_pytorch_tanh`: `0.5 g (1 + tanh(√(2/π)·(g + 0.044715 g³)))`) or sigmoid, through
-/// `infr_core::math`'s slice functions.
+/// `infr_core::math`'s slice functions, or the squared ReLU `max(g, 0)²`, whose IEEE operations
+/// give the same bits on every platform without one.
 pub fn act_slice(act: Activation, xs: &mut [f32]) {
     match act {
         Activation::Silu => math::silu_slice(xs),
         Activation::Gelu => math::gelu_tanh_slice(xs),
         Activation::Sigmoid => math::sigmoid_slice(xs),
+        Activation::ReluSquared => {
+            for x in xs {
+                let r = x.max(0.0);
+                *x = r * r;
+            }
+        }
     }
 }
 

@@ -34,7 +34,7 @@ covers one corner of the grid.
   correctly): the `Ternary-Bonsai-1.7B/4B/8B` GGUFs in the `Q2_0_g64` layout
   `docs/backends/igpu.md` lists as supported; the `TQ1_0`/`TQ2_0` and `Q2_0_g64`
   kernels exist, and the models are cached and benched (`devices/`).
-  `bitnet-b1.58` is untested (`docs/testing/synthetic-models.md`).
+  `bitnet-b1.58` is tested (`docs/models/bitnet.md`) but not benched.
 
 One model at pp512 does not make a tuning decision — the `fixed_grid`
 128/256/512 run was one model, which is why it is a revisit — so exercise the

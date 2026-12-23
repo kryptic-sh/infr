@@ -1298,6 +1298,8 @@ pub static TABLE: &[Row] = &[
             Stem::Exact("gelu_mul"),
             Stem::Exact("gelu_mul_fused"),
             Stem::Exact("mul_sigmoid"),
+            Stem::Exact("relu2_mul"),
+            Stem::Exact("relu2_mul_fused"),
             Stem::Exact("silu_mul"),
             Stem::Exact("silu_mul_fused"),
         ],

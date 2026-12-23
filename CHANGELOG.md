@@ -39,6 +39,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   its command buffer and the pool it came from, which one thread uses at a time.
   They are still `Send`; code that shared one between threads puts it behind a
   `Mutex`.
+- **`infr_core::graph::Activation` has a new variant, `ReluSquared`,** which an
+  exhaustive `match` has to handle.
+- **`infr_llama::Config` has a new field, `ffn_act`,** which a struct literal
+  without `..Config::default()` has to set.
 - **`infr_core::config::manifest::KnobKey` has no `migrated` field.** Every key
   had it set. Code that builds or matches a `KnobKey` drops the field.
 - **`infr_gguf::dequant::dequant_codebook` is private** (call `dequant_block`),
@@ -603,6 +607,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   slot, or a slot whose ring region passes the ring's end.
 - **`VulkanBackend::matmul_f32` takes a shape with a zero dimension:** its
   product is `m` by `n` zeros.
+- **Microsoft's BitNet (`bitnet-b1.58`) gave wrong answers.** Its feed-forward
+  layers ran with SiLU; they now use the squared ReLU the model was trained
+  with, on the CPU and Vulkan. infr still differs from the published model in
+  not rounding the input of each ternary layer to 8 bits. With Microsoft's own
+  GGUF, `infr run` and `/v1/chat/completions` still answer beside the question,
+  because of the file's chat template (`docs/models/bitnet.md`).
 - **`infr pull` names a bad shard index once.** A refused
   `model.safetensors.index.json` was reported as its path followed by its file
   name again.

@@ -12,6 +12,8 @@
 //! `tokenizer.ggml.pre == "qwen2"` names a pre-tokenizer regex. Those sites intentionally do NOT
 //! use these constants.
 
+use infr_core::graph::Activation;
+
 /// Llama family (Llama 3.x, Mistral dense, TinyLlama, R1-Distill-Llama). NORM (interleaved) rope
 /// from the converter's q/k permute; no qk-norm, no attention bias.
 pub const LLAMA: &str = "llama";
@@ -86,8 +88,9 @@ pub const DIFFUSION_GEMMA: &str = "diffusion-gemma";
 /// lm_head, gated SwiGLU FFN) plus SubLN's two extra RMSNorms (`Config::sub_norm`): `attn_sub_norm`
 /// on the concatenated-heads attention output BEFORE the o-projection, and `ffn_sub_norm` on the
 /// FFN intermediate BEFORE `ffn_down`. Confirmed against llama.cpp's `build_bitnet`
-/// (`src/models/bitnet.cpp`): the FFN activation is SiLU (`LLM_FFN_SILU`/`LLM_FFN_PAR`), NOT
-/// squared-ReLU. Ships TQ2_0 ternary weights (native on CPU + Vulkan) — this is an arch-only add.
+/// (`src/models/bitnet.cpp`): the FFN activation is SiLU (`LLM_FFN_SILU`/`LLM_FFN_PAR`);
+/// Microsoft's [`BITNET_B158`] is the one with squared ReLU. Ships TQ2_0 ternary weights (native
+/// on CPU + Vulkan).
 pub const BITNET: &str = "bitnet";
 /// DeepSeek V1 (DeepSeek-LLM 7B/67B, DeepSeek-MoE-16B): the llama skeleton (NORM/interleaved rope,
 /// no qk-norm, no attention bias) plus a routed-expert softmax-gated MoE FFN (no top-k
@@ -128,10 +131,9 @@ pub const DEEPSEEK32: &str = "deepseek32";
 pub const DEEPSEEK4: &str = "deepseek4";
 /// Microsoft's official BitNet-b1.58 GGUFs (`microsoft/bitnet-b1.58-2B-4T-gguf`) declare
 /// `general.architecture = "bitnet-b1.58"` and prefix EVERY metadata key with it
-/// (`bitnet-b1.58.block_count`, …). Behaviorally identical to [`BITNET`] (same llama+SubLN
-/// skeleton); the only reason it's a distinct string is that the metadata prefix must match the
-/// file, so `Config::from_gguf` keeps `arch` verbatim for key lookups and treats this as bitnet via
-/// [`is_bitnet`]. These files ship i2_s ternary weights (host-dequant → f16 at load).
+/// (`bitnet-b1.58.block_count`, …). [`BITNET`]'s llama+SubLN skeleton with a gated squared ReLU
+/// FFN where that one has SiLU (`ffn_activation`). `Config::from_gguf` keeps `arch` verbatim for
+/// key lookups. These files ship i2_s ternary weights (host-dequant → f16 at load).
 pub const BITNET_B158: &str = "bitnet-b1.58";
 /// LFM3 (Liquid AI): gated short-convolution layers (`in_proj` → `B ⊙ X` → a causal depthwise
 /// conv with no activation → `C ⊙` → `out_proj`, `Op::ShortConv`) between attention layers that
@@ -143,10 +145,24 @@ pub const BITNET_B158: &str = "bitnet-b1.58";
 /// `lfm-base.cpp`; the non-causal "d1" variant is refused.
 pub const LFM3: &str = "lfm3";
 
-/// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]) — the two are behaviorally
-/// identical (llama skeleton + SubLN, NEOX rope); they differ only in the metadata key prefix.
+/// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
+/// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
 pub fn is_bitnet(arch: &str) -> bool {
     arch == BITNET || arch == BITNET_B158
+}
+
+/// The activation of `arch`'s gated FFN, stated for every architecture in [`ALL`]; `None` for one
+/// infr does not run, so that a new architecture has no activation until one is written here.
+pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
+    Some(match arch {
+        LLAMA | LLAMA4 | QWEN2 | QWEN3 | QWEN3_MOE | BITNET | DEEPSEEK | DEEPSEEK2 | DEEPSEEK32
+        | DEEPSEEK4 | QWEN35 | QWEN35_MOE | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE | LFM3 => {
+            Activation::Silu
+        }
+        GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
+        BITNET_B158 => Activation::ReluSquared,
+        _ => return None,
+    })
 }
 
 /// What `Config::from_gguf` — the shared TRANSFORMER-skeleton path — accepts, MINUS `QWEN35`

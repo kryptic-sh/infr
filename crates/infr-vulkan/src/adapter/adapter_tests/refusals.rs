@@ -162,7 +162,11 @@ fn cross_dtype_copy_src_off_errors() {
 /// Compile and execute `g` once over zero-filled buffers, one per bound (non-Internal) tensor,
 /// `usage` naming any that need something other than Weights/Activations (KV caches, the
 /// positions staging buffer). The refusal tests below only need `lower_op` to run.
-fn run_zeroed(be_: &VulkanBackend, g: &Graph, usage: &[(TensorId, BufferUsage)]) -> Result<()> {
+fn zeroed(
+    be_: &VulkanBackend,
+    g: &Graph,
+    usage: &[(TensorId, BufferUsage)],
+) -> Result<Vec<(TensorId, Box<dyn crate::Buffer>)>> {
     let mut bufs = Vec::new();
     for (i, t) in g.tensors.iter().enumerate() {
         let id = TensorId(i as u32);
@@ -179,12 +183,26 @@ fn run_zeroed(be_: &VulkanBackend, g: &Graph, usage: &[(TensorId, BufferUsage)])
             be_.alloc((d.numel() / blk_elems * blk_bytes).max(4), u)?,
         ));
     }
+    Ok(bufs)
+}
+
+/// Compile and execute `g` over `bufs`.
+fn execute_bound(
+    be_: &VulkanBackend,
+    g: &Graph,
+    bufs: &[(TensorId, Box<dyn crate::Buffer>)],
+) -> Result<()> {
     let mut bind = Bindings::new();
-    for (id, b) in &bufs {
+    for (id, b) in bufs {
         bind.bind(*id, b.as_ref());
     }
     let plan = be_.compile(g)?;
     be_.execute(plan.as_ref(), &bind)
+}
+
+/// [`execute_bound`] over [`zeroed`] buffers.
+fn run_zeroed(be_: &VulkanBackend, g: &Graph, usage: &[(TensorId, BufferUsage)]) -> Result<()> {
+    execute_bound(be_, g, &zeroed(be_, g, usage)?)
 }
 
 /// Assert `res` is an error whose text contains `want`.
@@ -894,4 +912,161 @@ fn a_position_read_refuses_a_short_buffer_and_a_poisoned_backend() {
     let lost = be.shared.work_dropped("a planted loss");
     let err = read_pos0(&be, positions.as_ref()).expect_err("poisoned");
     assert_eq!(err.to_string(), lost.to_string());
+}
+
+/// A small routed-expert graph asking for squared ReLU, and its `gate_exps` tensor.
+fn squared_relu_moe_graph() -> (Graph, TensorId) {
+    let (ne, n_expert, nff) = (32usize, 4usize, 32usize);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![1, ne], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
+    let gate_exps = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+    let up_exps = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+    let down_exps = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+    let dst = g.output(TensorDesc::new(vec![1, ne], DType::F32));
+    g.push(Op::MoeFfn {
+        x,
+        router_x: x,
+        router,
+        gate_exps,
+        up_exps,
+        down_exps,
+        down_scale: None,
+        fused_gate_up: false,
+        dst,
+        ne: ne as u32,
+        n_expert: n_expert as u32,
+        n_used: 2,
+        n_ff_exp: nff as u32,
+        scale: 1.0,
+        act: Activation::ReluSquared,
+        gating: infr_core::graph::MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    });
+    (g, gate_exps)
+}
+
+/// No routed-expert kernel computes squared ReLU (BitNet b1.58, the model that needs it, has no
+/// experts), so an `Op::MoeFfn` asking for it is refused by name when it is lowered, rather than
+/// run through another activation's kernel.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn moe_ffn_with_squared_relu_is_refused() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    refused(
+        run_zeroed(&be_, &squared_relu_moe_graph().0, &[]),
+        "MoeFfn does not implement Activation::ReluSquared",
+    );
+}
+
+/// The paged expert path, taken when the `gate_exps` buffer is registered with the pager, refuses
+/// squared ReLU the same way.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn paged_moe_ffn_with_squared_relu_is_refused() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let (g, gate_exps) = squared_relu_moe_graph();
+    let bufs = zeroed(&be_, &g, &[]).unwrap();
+    let gate = &bufs.iter().find(|(id, _)| *id == gate_exps).unwrap().1;
+    let (n_expert, slot_bytes) = (g.desc(gate_exps).shape[0], 1024usize);
+    // One slot, where a token uses two experts: a refusal that came only after the experts were
+    // staged would not be reached, the pager panicking first.
+    be_.init_moe_pager(crate::pager::MoePagerLayout {
+        n_blocks: n_expert,
+        pools: vec![crate::pager::MoePoolSpec {
+            role: crate::pager::Role::Gate,
+            slot_bytes,
+            n_slots: 1,
+            host: None,
+        }],
+        ring_bytes: 0,
+    })
+    .unwrap();
+    be_.register_paged_expert(
+        crate::pager::Role::Gate,
+        crate::pager::buffer_identity(gate.as_ref()),
+        crate::pager::ExpertSource {
+            bytes: crate::pager::ExpertBytes::Mmap(std::sync::Arc::new(vec![
+                0;
+                n_expert * slot_bytes
+            ])),
+            stride_bytes: slot_bytes,
+            layer_base: 0,
+        },
+        n_expert,
+    )
+    .unwrap();
+    // The resident path refuses with the same words: what makes this run take the paged one is the
+    // pager holding the gate buffer.
+    assert!(be_
+        .moe_pager()
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|pager| pager.is_paged(
+            crate::pager::Role::Gate,
+            crate::pager::buffer_identity(gate.as_ref())
+        )));
+    refused(
+        execute_bound(&be_, &g, &bufs),
+        "MoeFfn does not implement Activation::ReluSquared",
+    );
+}
+
+/// No clamped squared-ReLU kernel exists, so a `swiglu_clamp` beside it is refused by name, on
+/// the separate and the fused gate/up form.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn gated_squared_relu_with_a_clamp_is_refused() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let (rows, nff) = (2usize, 32usize);
+    let mut g = Graph::new();
+    let gate = g.input(TensorDesc::new(vec![rows, nff], DType::F32));
+    let up = g.input(TensorDesc::new(vec![rows, nff], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![rows, nff], DType::F32));
+    g.push(Op::GatedAct {
+        gate,
+        up,
+        dst,
+        rows: rows as u32,
+        nff: nff as u32,
+        act: Activation::ReluSquared,
+        up_off: 0,
+        up_stride: 0,
+        gate_stride: 0,
+        gate_block_width: 0,
+        swiglu_clamp: Some(1.0),
+    });
+    refused(
+        run_zeroed(&be_, &g, &[]),
+        "GatedAct ReluSquared swiglu_clamp unsupported",
+    );
+    let mut g = Graph::new();
+    let gu = g.input(TensorDesc::new(vec![rows, 2 * nff], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![rows, nff], DType::F32));
+    g.push(Op::GatedActFused {
+        gu,
+        dst,
+        rows: rows as u32,
+        nff: nff as u32,
+        act: Activation::ReluSquared,
+        swiglu_clamp: Some(1.0),
+    });
+    refused(
+        run_zeroed(&be_, &g, &[]),
+        "GatedActFused ReluSquared swiglu_clamp unsupported",
+    );
 }

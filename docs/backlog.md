@@ -2080,34 +2080,20 @@ pending".
   upstream (architectures, GGUF metadata keys, tokenizer or chat-template
   handling, sampling) and support each one, or record here why not.
 
-### B-BITNET-B158-ACTIVATION — `bitnet-b1.58` runs its FFN with SiLU (2026-12-24)
+### B-BITNET-B158-ACTIVATION — Metal has no squared ReLU for `bitnet-b1.58` (2026-12-24)
 
-**Tag:** bitnet · correctness · **Waits for:** the refactor landing
+**Tag:** bitnet · metal · correctness
 
-infr treats `bitnet` and `bitnet-b1.58` as one architecture (`is_bitnet` and the
-doc of `BITNET_B158` in `crates/infr-llama/src/arch.rs`) and runs the FFN with
-SiLU (`act` in `crates/infr-llama/src/seam/runner/setup.rs`). The llama.cpp fork
-Microsoft's files are made for uses a gated squared ReLU for `bitnet-b1.58`
-(`build_bitnet_158`, `LLM_FFN_RELU_SQR`), and the model's `config.json` says
-`hidden_act: relu2`.
+CPU and Vulkan run it (`docs/models/bitnet.md`). `infr-metal` does not compile
+with `Activation::ReluSquared`: four matches lack the arm, two in `exec/misc.rs`
+(`gated_act`, `gated_act_fused`) and two in `exec/moe.rs` (`act_fn` and the
+`act_code` of the expert path).
 
-- **Evidence.** Last-position logits of infr on
-  `microsoft/bitnet-b1.58-2B-4T-gguf` (`i2_s`) on the CPU at 6, 64 and 512
-  tokens, against transformers 5.27.1's BitNet (float32,
-  `microsoft/bitnet-b1.58-2B-4T` at `04c3b9ad`): with SiLU the cosine is -0.478,
-  -0.029 and -0.638. With squared ReLU in a throwaway build infr matches the
-  reference without its 8-bit input rounding at 0.9999973, 0.9999612 and
-  0.9999980, so the rest of the graph is right on the CPU. "The capital of
-  France is" then completes " Paris. Paris is a city". Not run: a GPU.
-- **Other architectures.** Every other one in `arch::ALL` agrees with llama.cpp
-  `d8c5a344f` on the FFN activation, except that `diffusion-gemma` has no file
-  there and is not checked.
-- **What it takes.** An `Activation` variant on CPU, Vulkan and Metal with a
-  decision at every match; the two architectures kept apart; and
-  `cpu_backend/bitnet.rs` moved from an individual's upload to Microsoft's file.
-- **Also open.** With that file's own chat template, which ends the prompt with
-  the end-of-text token, `infr run` replies without regard to the question. Not
-  looked into.
+- **What it takes.** Those arms, or a refusal by name; in
+  `shaders/rope_ffn.metal`, `gated_act` takes every code but 0 and 2 as GELU, so
+  a new code needs its own branch; and the clamp refusals in `exec/misc.rs` name
+  Sigmoid only.
+- **Also open.** Plain `bitnet` and `TQ2_0` have no real-model test.
 
 ### B-BITNET-INPUT-ROUNDING — BitNet's linear inputs are not rounded to 8 bits (2026-12-24)
 
@@ -2125,6 +2111,30 @@ uses float inputs.
   in all three.
 - **What it takes.** The rounding before each BitNet linear on CPU, Vulkan and
   Metal, measured for speed as well.
+
+### B-BITNET-STREAM — a `bitnet-b1.58` `i2_s` model does not stream (2026-12-24)
+
+**Tag:** bitnet · streaming · vulkan
+
+`I2S` is widened to `f16` at load, and `dense_stream_groups` leaves a group
+resident when `dense_stream_supported(dtype)` is false, as it is for `I2S`. So
+`infr run` on a card without room for about 4.8 GB stops with "VRAM budget
+exceeded" (seen on a 2 GB MX550), and the Vulkan BitNet test skips there.
+
+- **Options.** A native `i2_s` kernel, which also takes about an eighth of the
+  memory, or a pager refill that dequantizes.
+
+### B-PRECISION-BOUND-ROUNDING — two bounds assume round-to-nearest (2026-12-24)
+
+**Tag:** vulkan · precision tests
+
+`Bounded::mul` and `Bounded::add` allow half an ulp, but without a declared
+rounding mode a conforming device may return either neighbour, up to twice that.
+The `mul_vec`, `scale`, `add`, `add_bias`, `embed_gather_f16` and
+`embed_gather_bf16` cases are exposed. No device was seen failing.
+
+- **What it takes.** Derive those bounds for either neighbour, not a wider
+  factor.
 
 ### B-CHAT-TEMPLATE-FILE — no way to give a model another chat template (2026-12-24)
 
@@ -14522,18 +14532,19 @@ Mistral Large 3 rides `deepseek2`'s harness.
 (the original MoE, not `deepseek2`), `smollm3`, `ernie4_5`. Real-model coverage
 when the checked-in table was written (not re-checked): the `qwen3moe`,
 `qwen35moe`, `llama4` and `diffusion-gemma` tests all need a fixture file that
-is absent on a bare runner, so they skip and report green; `bitnet-b1.58` had no
-test at any tier; `qwen2` had one `#[ignore]`d GPU test. Model-level quant
-coverage of the dtypes beyond the seven `Fill::Quant` originally mapped was not
-re-counted; the old "13 of 24 never run through a model load" figure is dropped.
+is absent on a bare runner, so they skip and report green; `bitnet-b1.58` has
+`#[ignore]`d real-model tests and plain `bitnet` none; `qwen2` had one
+`#[ignore]`d GPU test. Model-level quant coverage of the dtypes beyond the seven
+`Fill::Quant` originally mapped was not re-counted; the old "13 of 24 never run
+through a model load" figure is dropped.
 
 The order the plan set:
 
 1. **Decide the decode path:** extend the harness to the decode loop, sampling,
    tokenizer and chat template, or state that synthetic fixtures cover load and
    prefill only. Decide before building fixtures.
-2. **Fill the fully dark architectures first:** `bitnet-b1.58`, `llama4`,
-   `qwen3moe`, `qwen35moe`, `diffusion-gemma`.
+2. **Fill the fully dark architectures first:** `bitnet`, `llama4`, `qwen3moe`,
+   `qwen35moe`, `diffusion-gemma`.
 3. **Then those whose real fixtures are worth deleting:** `qwen35moe` and
    `qwen3moe`, then `deepseek2` (9.7 GB) and `deepseek-moe-16b` (11 GB).
 4. **Adversarial variants last** (512 experts, a wrapping KV ring): a dims

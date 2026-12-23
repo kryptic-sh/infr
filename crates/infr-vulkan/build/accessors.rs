@@ -543,6 +543,9 @@ const ACCESSORS: &[Accessor] = &[
     profiled("silu_mul_fused"),
     // SPIR-V for the fused GeGLU (GELU tanh-approx gate) over a combined gate||up buffer (gemma).
     profiled("gelu_mul_fused"),
+    // SPIR-V for the gated squared ReLU (`y=max(gate,0)^2*up`, BitNet b1.58), separate and fused.
+    profiled("relu2_mul"),
+    profiled("relu2_mul_fused"),
     // SPIR-V for the f32→f16 cast-store into an f16 cache.
     profiled("store_f16"),
     // SPIR-V for RoPE (ggml NORM, interleaved pairs).

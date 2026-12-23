@@ -75,8 +75,9 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
             add(&FFN_SCALES);
             add(&EXPS_SCALES);
         }
-        // `llama_model_bitnet::graph` (`bitnet-b1.58` is the same arch under another name): build_qkv, wo_s, build_ffn(up/gate_s), the ffn_down build_lora_mm;
-        // its LM head takes no scale.
+        // `llama_model_bitnet::graph`: build_qkv, wo_s, build_ffn(up/gate_s), the ffn_down
+        // build_lora_mm; its LM head takes no scale. `bitnet-b1.58` takes the same scales: it
+        // differs from `bitnet` in the FFN activation (`arch::ffn_activation`).
         arch::BITNET | arch::BITNET_B158 => {
             add(&QKV_SCALES);
             add(&["attn_output"]);

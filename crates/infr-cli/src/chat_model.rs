@@ -20,7 +20,7 @@ fn chat_backend(backend: Backend) -> anyhow::Result<ChatBackend> {
         #[cfg(target_os = "macos")]
         Backend::Metal => Ok(ChatBackend::Metal),
         #[cfg(not(target_os = "macos"))]
-        Backend::Metal => anyhow::bail!("the Metal backend is only available on macOS"),
+        Backend::Metal => Err(metal_unavailable()),
     }
 }
 

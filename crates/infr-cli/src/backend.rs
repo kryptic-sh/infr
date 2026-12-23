@@ -88,6 +88,11 @@ pub fn selected_backend(cfg: &Config) -> anyhow::Result<Backend> {
     resolve_backend(None, BackendEnv::from_cfg(cfg))
 }
 
+/// The refusal of the Metal backend by a build that has none.
+pub fn metal_unavailable() -> anyhow::Error {
+    anyhow::anyhow!("the Metal backend is only available on macOS")
+}
+
 /// The `device.dev` spelling for a parsed [`Backend`] — the inverse of [`parse_dev_spec`], and the
 /// value `--dev` contributes to the CLI config layer. That layer is now the ONLY route to
 /// `infr-vulkan`'s device pick: it takes `cfg.device.dev` off the `Arc<Config>` it is constructed

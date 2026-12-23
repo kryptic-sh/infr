@@ -247,3 +247,14 @@ fn placement_note_distinguishes_unlimited_from_split() {
     );
     assert_eq!(placement_note(None), "");
 }
+
+/// Off macOS, asking for Metal is refused for what it is, not as a missing model.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn metal_is_refused_before_the_model_is_looked_for() {
+    let mut cfg = Config::default();
+    cfg.device.dev = Some("metal".into());
+    let err = cmd_bench("", 1, 0, 0, None, 1, 999, false, None, &Arc::new(cfg))
+        .expect_err("no Metal here");
+    assert!(err.to_string().contains("only available on macOS"), "{err}");
+}

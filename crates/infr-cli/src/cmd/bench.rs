@@ -49,10 +49,6 @@ pub fn cmd_bench(
         .map(WorkloadArg::parse)
         .transpose()?
         .unwrap_or(WorkloadArg::LlamaBench);
-    let (gguf, tok) = resolve(model, cfg)?;
-    // Stamped before the model loads and checked before any arm reports, so the timed window is
-    // covered end to end. Each sub-bench arm below stamps its own for the same reason.
-    let watch = infr_llama::WeightWatch::open_model(&gguf)?;
     // ONE backend reader shared with `cmd_run`/`cmd_serve` ([`selected_backend`], METAL > CPU >
     // Vulkan) — bench used to read CPU before METAL, disagreeing with run/serve. `-ngl 0` is bench's
     // own extra "force the CPU reference backend" gate (llama-bench semantics), so it wins first.
@@ -61,6 +57,14 @@ pub fn cmd_bench(
     } else {
         selected_backend(cfg)?
     };
+    // Refused as soon as the device is chosen, before any model file is looked for.
+    if cfg!(not(target_os = "macos")) && matches!(backend, Backend::Metal) {
+        return Err(metal_unavailable());
+    }
+    let (gguf, tok) = resolve(model, cfg)?;
+    // Stamped before the model loads and checked before any arm reports, so the timed window is
+    // covered end to end. Each sub-bench arm below stamps its own for the same reason.
+    let watch = infr_llama::WeightWatch::open_model(&gguf)?;
     // diffusion-gemma (Phase 4/D, docs/models/diffusion-gemma.md): llama-bench has no diffusion mode, so
     // `infr bench` measures infr's OWN decode shape (block prefill + canvas denoise, see
     // `cmd_bench_diffusion_gemma`'s doc) instead of routing through the AR pp/tg arms below.
@@ -232,7 +236,7 @@ fn bench_mtp_tg(
             }
             #[cfg(not(target_os = "macos"))]
             {
-                anyhow::bail!("the Metal MTP bench (INFR_DEV=metal) requires macOS");
+                return Err(metal_unavailable());
             }
         } else {
             infr_llama::mtp::generate_mtp_spec_vulkan_timed(
@@ -330,7 +334,7 @@ fn cmd_bench_metal(
         let _ = (
             gguf, tok, n_prompt, n_gen, depth, pg, reps, json, workload, cfg,
         );
-        anyhow::bail!("metal bench requires macOS");
+        Err(metal_unavailable())
     }
     #[cfg(target_os = "macos")]
     {

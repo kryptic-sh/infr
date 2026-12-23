@@ -221,7 +221,7 @@ pub fn dg_bench_run(
             }
             #[cfg(not(target_os = "macos"))]
             {
-                anyhow::bail!("the Metal backend is only available on macOS");
+                return Err(metal_unavailable());
             }
         } else {
             one_rep!(model.diffusion_gemma_vulkan_session(max_ctx)?);

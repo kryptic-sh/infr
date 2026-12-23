@@ -1,8 +1,98 @@
-//! A chunk of decode steps run in one submission from the record-once plan.
+//! A chunk of decode steps run in one submission from the record-once plan: whether a call may
+//! chain, the snapshot it takes first, and one chunk.
 use super::super::{GatedPlan, SessionBufs};
 use super::replay::Replay;
 use super::{DecodeCx, DecodeState};
+use crate::seam::routing::RouteAsk;
+use crate::seam::weights::MtpDeltaCkpt;
 use anyhow::{anyhow, Result as AResult};
+
+/// Whether this call's steps may run in chained chunks. `planned`: there is a record-once plan.
+pub(super) fn can_chain(cx: &DecodeCx<'_, '_>, route_ask: Option<RouteAsk>, planned: bool) -> bool {
+    let DecodeCx {
+        ec,
+        bufs,
+        gpu_embed,
+        gpu_argmax,
+        gpu_sample,
+        chain_n,
+        decode_feed,
+        ..
+    } = *cx;
+    // Chained decode (Vulkan): run N decode iterations in ONE submission — the sampled id feeds
+    // the next iteration's embed gather on-device (shared `id_out` slot), params self-advance,
+    // and the N ids come back from the replay's id ring in one readback. Falls back to the
+    // per-token path whenever any step needs host work (grammar, logits_out, temp sampling's
+    // per-step uniform) or the backend declines. INFR_DECODE_CHAIN sets N (default 8, 0/1 off).
+    // gemma4-E2B can't chain: its per-layer token-embedding rows (`ipl_buf`) are host-gathered
+    // per FED token — chained iterations 2..n would read the first token's stale rows. Lifting
+    // this needs the per-layer table resident + gathered on-device (task #28 follow-up).
+    // Temperature sampling chains too (`gpu_sample`): `Op::Sample`'s `u` ring lets the SAME
+    // recording replay chained — see adapter.rs `Recorder::sample_topk_chain`. The gate reads
+    // `kernels.vulkan.gpu_pos` (`INFR_NO_GPU_POS`) on every backend: without it a Vulkan recording
+    // cannot advance its own positions and declines every chunk (`Backend::execute_chain`), so
+    // not attempting one saves its uploads. Metal never reads the key, so turning it off there
+    // gives up chains Metal could have run.
+    gpu_embed
+        && (gpu_argmax || gpu_sample)
+        // A chain feeds each step's sampled id on the device, with no host step between them to
+        // upload a selection or read one back.
+        && route_ask.is_none()
+        && planned
+        && chain_n >= 2
+        && bufs.ipl_buf.is_none()
+        // A chain feeds each step the id the device sampled; a decode feed replaces that id.
+        && decode_feed.is_none()
+        && ec.kernels.vulkan.gpu_pos
+}
+
+/// Snapshot the recurrent state before a chain can run past the turn's stop.
+pub(super) fn snapshot_at_boundary(
+    cx: &DecodeCx<'_, '_>,
+    can_chain: bool,
+    decode_start: usize,
+    delta_snapshot_refused: &mut bool,
+    mtp_delta_ckpt: &mut Option<MtpDeltaCkpt>,
+) {
+    let DecodeCx {
+        be,
+        c,
+        req,
+        max_new,
+        bufs,
+        ..
+    } = *cx;
+    let SessionBufs { kbufs, vbufs, .. } = bufs;
+    // A recurrent model (qwen35, LFM3): a chain runs every one of its steps on the device, so a turn
+    // that stops partway leaves the recurrent state past what `cached` will record. Snapshot it
+    // here, at the prefill boundary, where it has consumed exactly `decode_start` tokens, so the
+    // next turn can resume from this point instead of re-prefilling from zero (`Start::Resume`,
+    // from `session_start`). One copy per generation, and only when a chain can run: the per-token
+    // path never runs past its stop. Best effort: the context fit prices this second copy of the
+    // state (`kv_bytes_estimate_fmt`), but the device can still refuse it (another process, a
+    // context the caller pinned). That must not fail a request whose prefill is already paid for;
+    // without the snapshot a turn after a mid-chain stop just re-prefills from zero. A refusal is
+    // remembered so it is neither retried nor logged per turn.
+    if c.has_recurrent_state()
+        && !*delta_snapshot_refused
+        && can_chain
+        && decode_start > 0
+        && max_new >= 2
+        && be.max_decode_chain() >= 2
+    {
+        let _gp = req.and_then(|r| r.gate_pass());
+        if let Err(e) =
+            crate::seam::weights::snapshot_delta(be, c, kbufs, vbufs, mtp_delta_ckpt, decode_start)
+        {
+            crate::seam::weights::invalidate_delta(mtp_delta_ckpt);
+            *delta_snapshot_refused = true;
+            tracing::warn!(
+                "[infr] no snapshot of the recurrent state at the prefill boundary ({e}); \
+                 on this slot, a turn after a stop mid-chain re-prefills from zero"
+            );
+        }
+    }
+}
 
 /// What became of one chunk.
 pub(super) enum Chain {

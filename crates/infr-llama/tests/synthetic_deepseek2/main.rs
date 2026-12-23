@@ -163,6 +163,22 @@ fn mla_model(arch: &str, d: &Ds2Dims, indexer: Option<&IndexerDims>) -> Syntheti
         d.n_expert.is_multiple_of(d.n_groups.max(1)),
         "expert_group_count must divide expert_count"
     );
+    let meta = mla_metadata(arch, d, indexer);
+
+    let w = Fill::Rand(0.25);
+    let mut tensors = vec![
+        TensorSpec::new("token_embd.weight", vec![d.n_embd, d.vocab], w.clone()),
+        TensorSpec::new("output_norm.weight", vec![d.n_embd], Fill::Gain),
+        TensorSpec::new("output.weight", vec![d.n_embd, d.vocab], w.clone()),
+    ];
+    for l in 0..d.n_layer {
+        mla_layer_tensors(d, l, indexer, &mut tensors);
+    }
+    SyntheticModel { meta, tensors }
+}
+
+/// The metadata of [`mla_model`]: its `{arch}.` hyperparameters and the tokenizer.
+fn mla_metadata(arch: &str, d: &Ds2Dims, indexer: Option<&IndexerDims>) -> Vec<(String, Meta)> {
     let u = |k: &str, v: usize| (format!("{arch}.{k}"), Meta::U32(v as u32));
     let f = |k: &str, v: f32| (format!("{arch}.{k}"), Meta::F32(v));
     let mut meta = vec![
@@ -232,160 +248,161 @@ fn mla_model(arch: &str, d: &Ds2Dims, indexer: Option<&IndexerDims>) -> Syntheti
         meta.push(u("attention.indexer.top_k", ix.top_k));
     }
     meta.sort_by(|a, b| a.0.cmp(&b.0));
+    meta
+}
 
+/// Layer `l`'s tensors of [`mla_model`].
+fn mla_layer_tensors(
+    d: &Ds2Dims,
+    l: usize,
+    indexer: Option<&IndexerDims>,
+    tensors: &mut Vec<TensorSpec>,
+) {
     let w = Fill::Rand(0.25);
-    let mut tensors = vec![
-        TensorSpec::new("token_embd.weight", vec![d.n_embd, d.vocab], w.clone()),
-        TensorSpec::new("output_norm.weight", vec![d.n_embd], Fill::Gain),
-        TensorSpec::new("output.weight", vec![d.n_embd, d.vocab], w.clone()),
-    ];
-    for l in 0..d.n_layer {
-        let p = |s: &str| format!("blk.{l}.{s}");
+    let p = |s: &str| format!("blk.{l}.{s}");
+    tensors.push(TensorSpec::new(
+        p("attn_norm.weight"),
+        vec![d.n_embd],
+        Fill::Gain,
+    ));
+    // MLA, non-lite: the LoRA query path plus the compressed KV path.
+    tensors.push(TensorSpec::new(
+        p("attn_q_a.weight"),
+        vec![d.n_embd, d.q_lora_rank],
+        w.clone(),
+    ));
+    tensors.push(TensorSpec::new(
+        p("attn_q_a_norm.weight"),
+        vec![d.q_lora_rank],
+        Fill::Gain,
+    ));
+    tensors.push(TensorSpec::new(
+        p("attn_q_b.weight"),
+        vec![d.q_lora_rank, d.n_head * d.key_length_mla],
+        w.clone(),
+    ));
+    tensors.push(TensorSpec::new(
+        p("attn_kv_a_mqa.weight"),
+        vec![d.n_embd, d.kv_row()],
+        w.clone(),
+    ));
+    tensors.push(TensorSpec::new(
+        p("attn_kv_a_norm.weight"),
+        vec![d.kv_lora_rank],
+        Fill::Gain,
+    ));
+    // `wk_b` is TRANSPOSED relative to the HF weight and `wv_b` is not — the conversion script
+    // calls `.transpose(1, 2)` on `k_b` only (docs/models/deepseek.md § Stage 2).
+    tensors.push(TensorSpec::new(
+        p("attn_k_b.weight"),
+        vec![d.qk_nope(), d.kv_lora_rank, d.n_head],
+        w.clone(),
+    ));
+    tensors.push(TensorSpec::new(
+        p("attn_v_b.weight"),
+        vec![d.kv_lora_rank, d.value_length_mla, d.n_head],
+        w.clone(),
+    ));
+    tensors.push(TensorSpec::new(
+        p("attn_output.weight"),
+        vec![d.n_head * d.value_length_mla, d.n_embd],
+        w.clone(),
+    ));
+    // The lightning indexer sits on EVERY layer, dense-lead included — `deepseek32.cpp` creates
+    // these five outside the dense/MoE branch. `k_norm` carries a weight AND a bias under one
+    // GGUF name because it is a mean-centred LayerNorm, not an RMSNorm.
+    if let Some(ix) = indexer {
         tensors.push(TensorSpec::new(
-            p("attn_norm.weight"),
-            vec![d.n_embd],
+            p("indexer.k_norm.weight"),
+            vec![ix.head_size],
             Fill::Gain,
         ));
-        // MLA, non-lite: the LoRA query path plus the compressed KV path.
         tensors.push(TensorSpec::new(
-            p("attn_q_a.weight"),
-            vec![d.n_embd, d.q_lora_rank],
+            p("indexer.k_norm.bias"),
+            vec![ix.head_size],
+            Fill::Rand(0.1),
+        ));
+        tensors.push(TensorSpec::new(
+            p("indexer.proj.weight"),
+            vec![d.n_embd, ix.n_head],
             w.clone(),
         ));
         tensors.push(TensorSpec::new(
-            p("attn_q_a_norm.weight"),
-            vec![d.q_lora_rank],
-            Fill::Gain,
-        ));
-        tensors.push(TensorSpec::new(
-            p("attn_q_b.weight"),
-            vec![d.q_lora_rank, d.n_head * d.key_length_mla],
+            p("indexer.attn_k.weight"),
+            vec![d.n_embd, ix.head_size],
             w.clone(),
         ));
         tensors.push(TensorSpec::new(
-            p("attn_kv_a_mqa.weight"),
-            vec![d.n_embd, d.kv_row()],
-            w.clone(),
-        ));
-        tensors.push(TensorSpec::new(
-            p("attn_kv_a_norm.weight"),
-            vec![d.kv_lora_rank],
-            Fill::Gain,
-        ));
-        // `wk_b` is TRANSPOSED relative to the HF weight and `wv_b` is not — the conversion script
-        // calls `.transpose(1, 2)` on `k_b` only (docs/models/deepseek.md § Stage 2).
-        tensors.push(TensorSpec::new(
-            p("attn_k_b.weight"),
-            vec![d.qk_nope(), d.kv_lora_rank, d.n_head],
-            w.clone(),
-        ));
-        tensors.push(TensorSpec::new(
-            p("attn_v_b.weight"),
-            vec![d.kv_lora_rank, d.value_length_mla, d.n_head],
-            w.clone(),
-        ));
-        tensors.push(TensorSpec::new(
-            p("attn_output.weight"),
-            vec![d.n_head * d.value_length_mla, d.n_embd],
-            w.clone(),
-        ));
-        // The lightning indexer sits on EVERY layer, dense-lead included — `deepseek32.cpp` creates
-        // these five outside the dense/MoE branch. `k_norm` carries a weight AND a bias under one
-        // GGUF name because it is a mean-centred LayerNorm, not an RMSNorm.
-        if let Some(ix) = indexer {
-            tensors.push(TensorSpec::new(
-                p("indexer.k_norm.weight"),
-                vec![ix.head_size],
-                Fill::Gain,
-            ));
-            tensors.push(TensorSpec::new(
-                p("indexer.k_norm.bias"),
-                vec![ix.head_size],
-                Fill::Rand(0.1),
-            ));
-            tensors.push(TensorSpec::new(
-                p("indexer.proj.weight"),
-                vec![d.n_embd, ix.n_head],
-                w.clone(),
-            ));
-            tensors.push(TensorSpec::new(
-                p("indexer.attn_k.weight"),
-                vec![d.n_embd, ix.head_size],
-                w.clone(),
-            ));
-            tensors.push(TensorSpec::new(
-                p("indexer.attn_q_b.weight"),
-                vec![d.q_lora_rank, ix.n_head * ix.head_size],
-                w.clone(),
-            ));
-        }
-        tensors.push(TensorSpec::new(
-            p("ffn_norm.weight"),
-            vec![d.n_embd],
-            Fill::Gain,
-        ));
-        if l < d.n_dense_lead {
-            tensors.push(TensorSpec::new(
-                p("ffn_gate.weight"),
-                vec![d.n_embd, d.n_ff],
-                w.clone(),
-            ));
-            tensors.push(TensorSpec::new(
-                p("ffn_up.weight"),
-                vec![d.n_embd, d.n_ff],
-                w.clone(),
-            ));
-            tensors.push(TensorSpec::new(
-                p("ffn_down.weight"),
-                vec![d.n_ff, d.n_embd],
-                w.clone(),
-            ));
-            continue;
-        }
-        tensors.push(TensorSpec::new(
-            p("ffn_gate_inp.weight"),
-            vec![d.n_embd, d.n_expert],
-            w.clone(),
-        ));
-        tensors.push(TensorSpec::new(
-            p("ffn_gate_exps.weight"),
-            vec![d.n_embd, d.n_ff_exp, d.n_expert],
-            w.clone(),
-        ));
-        tensors.push(TensorSpec::new(
-            p("ffn_up_exps.weight"),
-            vec![d.n_embd, d.n_ff_exp, d.n_expert],
-            w.clone(),
-        ));
-        tensors.push(TensorSpec::new(
-            p("ffn_down_exps.weight"),
-            vec![d.n_ff_exp, d.n_embd, d.n_expert],
-            w.clone(),
-        ));
-        if let Some(bias) = &d.exp_probs_b {
-            tensors.push(TensorSpec::new(
-                p("exp_probs_b.bias"),
-                vec![d.n_expert],
-                Fill::Exact(bias.clone()),
-            ));
-        }
-        tensors.push(TensorSpec::new(
-            p("ffn_gate_shexp.weight"),
-            vec![d.n_embd, d.shexp_ff()],
-            w.clone(),
-        ));
-        tensors.push(TensorSpec::new(
-            p("ffn_up_shexp.weight"),
-            vec![d.n_embd, d.shexp_ff()],
-            w.clone(),
-        ));
-        tensors.push(TensorSpec::new(
-            p("ffn_down_shexp.weight"),
-            vec![d.shexp_ff(), d.n_embd],
+            p("indexer.attn_q_b.weight"),
+            vec![d.q_lora_rank, ix.n_head * ix.head_size],
             w.clone(),
         ));
     }
-    SyntheticModel { meta, tensors }
+    tensors.push(TensorSpec::new(
+        p("ffn_norm.weight"),
+        vec![d.n_embd],
+        Fill::Gain,
+    ));
+    if l < d.n_dense_lead {
+        tensors.push(TensorSpec::new(
+            p("ffn_gate.weight"),
+            vec![d.n_embd, d.n_ff],
+            w.clone(),
+        ));
+        tensors.push(TensorSpec::new(
+            p("ffn_up.weight"),
+            vec![d.n_embd, d.n_ff],
+            w.clone(),
+        ));
+        tensors.push(TensorSpec::new(
+            p("ffn_down.weight"),
+            vec![d.n_ff, d.n_embd],
+            w.clone(),
+        ));
+        return;
+    }
+    tensors.push(TensorSpec::new(
+        p("ffn_gate_inp.weight"),
+        vec![d.n_embd, d.n_expert],
+        w.clone(),
+    ));
+    tensors.push(TensorSpec::new(
+        p("ffn_gate_exps.weight"),
+        vec![d.n_embd, d.n_ff_exp, d.n_expert],
+        w.clone(),
+    ));
+    tensors.push(TensorSpec::new(
+        p("ffn_up_exps.weight"),
+        vec![d.n_embd, d.n_ff_exp, d.n_expert],
+        w.clone(),
+    ));
+    tensors.push(TensorSpec::new(
+        p("ffn_down_exps.weight"),
+        vec![d.n_ff_exp, d.n_embd, d.n_expert],
+        w.clone(),
+    ));
+    if let Some(bias) = &d.exp_probs_b {
+        tensors.push(TensorSpec::new(
+            p("exp_probs_b.bias"),
+            vec![d.n_expert],
+            Fill::Exact(bias.clone()),
+        ));
+    }
+    tensors.push(TensorSpec::new(
+        p("ffn_gate_shexp.weight"),
+        vec![d.n_embd, d.shexp_ff()],
+        w.clone(),
+    ));
+    tensors.push(TensorSpec::new(
+        p("ffn_up_shexp.weight"),
+        vec![d.n_embd, d.shexp_ff()],
+        w.clone(),
+    ));
+    tensors.push(TensorSpec::new(
+        p("ffn_down_shexp.weight"),
+        vec![d.shexp_ff(), d.n_embd],
+        w.clone(),
+    ));
 }
 
 /// [`mla_model`] as `deepseek2` — the arch every `deepseek2` test uses.

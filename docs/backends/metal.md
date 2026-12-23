@@ -412,10 +412,13 @@ unsplit/split8/split32/flash/flash2/vec, sliding windows at both tile and block
 granularity, partial query tiles, the retained hd=72/96 routes, and the hd=256
 rows==1 short-kv `attnsplit` + hd=256 partial-rope (`freq_base` 1e7) cases the
 MTP head decode exercises (which nothing taped ever reaches).
-`tests/kernel_names.rs` — the missing-kernel tripwire: every kernel-shaped
-literal in the executor (`exec.rs` and `exec/`) must resolve in the compiled
-library (the cap-check fallback otherwise turns a vanished kernel into silent
-perf loss — it happened once, 3× decode loss with zero errors).
+`tests/kernel_names.rs` — the missing-kernel tripwire: every kernel name in the
+executor (`exec.rs` and `exec/`) must be a kernel of the MSL library, and every
+kernel of the library must be named by the executor, but for the ones the test
+lists (the cap-check fallback otherwise turns a vanished kernel into silent perf
+loss — it happened once, 3× decode loss with zero errors). It reads the sources
+as text, so it runs on every OS; on macOS it also compiles the library and
+checks that it holds the kernels read from the text.
 `tests/dispatch_overhead.rs`, `tests/gemv_bw.rs` (and `tests/deltanet_bw.rs`,
 `tests/moe_bw.rs`) — evidence probes (ignored), kept so the floors above stay
 reproducible; the default macOS CI job does not run them, and

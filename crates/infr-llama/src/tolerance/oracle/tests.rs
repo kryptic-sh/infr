@@ -105,6 +105,48 @@ fn a_token_list_keys_by_length_and_digest() {
     assert_ne!(token_list(&deep[..39_999]), line);
 }
 
+/// A whole, well-sealed entry whose fields do not fit each other is refused by the decoder: the
+/// gate slices the logits by the row counts and the sequence by the positions.
+#[test]
+fn a_run_whose_rows_do_not_fit_is_not_decoded() {
+    let short_logits = {
+        let mut r = run(1);
+        r.logits.pop();
+        r
+    };
+    let vocab_overflow = ForcedLogits {
+        vocab: usize::MAX,
+        ..run(1)
+    };
+    let prefill_past_rows = ForcedLogits {
+        prefill_rows: 4,
+        ..run(1)
+    };
+    let position_past_sequence = ForcedLogits {
+        positions: vec![0, 1, 4],
+        ..run(1)
+    };
+    let more_steps_than_tokens = ForcedLogits {
+        prefill_rows: 0,
+        seq: vec![7],
+        positions: vec![0, 0, 0],
+        ..run(1)
+    };
+    for (name, r) in [
+        ("short logits", short_logits),
+        ("vocab overflow", vocab_overflow),
+        ("prefill past rows", prefill_past_rows),
+        ("position past sequence", position_past_sequence),
+        ("more steps than tokens", more_steps_than_tokens),
+    ] {
+        let got = decode(&encode(&r).unwrap());
+        assert!(
+            got.is_err_and(|e| e.to_string().contains("do not fit")),
+            "{name} was decoded"
+        );
+    }
+}
+
 #[test]
 fn a_run_round_trips_through_its_encoding() {
     for r in [

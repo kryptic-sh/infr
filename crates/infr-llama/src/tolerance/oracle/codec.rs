@@ -68,8 +68,8 @@ pub(super) fn encode_routing(out: &mut Vec<u8>, r: &Routing) {
     out.extend(r.scores.iter().flat_map(|x| x.to_bits().to_le_bytes()));
 }
 
-/// [`encode`]'s inverse. An error for bytes it did not write: a short field, a length past the
-/// end, or anything left over.
+/// [`encode`]'s inverse. An error for bytes it did not write (a short field, a length past the
+/// end, anything left over) and for a run whose rows do not fit its positions and sequence.
 pub(super) fn decode(b: &[u8]) -> Result<ForcedLogits> {
     let mut r = Reader(b);
     let vocab = r.usize()?;
@@ -77,7 +77,7 @@ pub(super) fn decode(b: &[u8]) -> Result<ForcedLogits> {
     let n = r.usize()?;
     let chunk_starts = (0..n).map(|_| r.usize()).collect::<Result<_>>()?;
     let n = r.usize()?;
-    let positions = (0..n).map(|_| r.usize()).collect::<Result<_>>()?;
+    let positions: Vec<usize> = (0..n).map(|_| r.usize()).collect::<Result<_>>()?;
     let seq = r.u32s()?;
     let logits = r.f32s()?;
     let routing = match r.take(1)?[0] {
@@ -111,6 +111,21 @@ pub(super) fn decode(b: &[u8]) -> Result<ForcedLogits> {
         t => bail!("ubatch tag {t}"),
     };
     ensure!(r.0.is_empty(), "{} bytes past the end", r.0.len());
+    // What the gate slices a run by: a row per position, the prefill's rows among them, a token
+    // fed for every decode step, and every position inside the sequence.
+    ensure!(
+        positions.len().checked_mul(vocab) == Some(logits.len())
+            && positions
+                .len()
+                .checked_sub(prefill_rows)
+                .is_some_and(|steps| steps <= seq.len())
+            && positions.iter().all(|&p| p < seq.len()),
+        "the run's rows do not fit: {} positions, {prefill_rows} of them prefilled, {vocab} \
+         logits a row, {} logits, {} tokens",
+        positions.len(),
+        logits.len(),
+        seq.len()
+    );
     Ok(ForcedLogits {
         positions,
         logits,
@@ -147,7 +162,11 @@ impl<'a> Reader<'a> {
     }
 
     fn usize(&mut self) -> Result<usize> {
-        let v = u64::from_le_bytes(self.take(8)?.try_into().unwrap());
+        let v = u64::from_le_bytes(
+            self.take(8)?
+                .try_into()
+                .expect("take returns as many bytes as asked"),
+        );
         usize::try_from(v).map_err(|_| anyhow!("{v} does not fit a usize"))
     }
 

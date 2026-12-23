@@ -1,4 +1,4 @@
-//! Phase 3: the entropy-bound block-diffusion decode loop (backend-agnostic — drives a
+//! The entropy-bound block-diffusion decode loop (backend-agnostic — drives a
 //! [`crate::seam::model::DiffusionGemmaSession`] on any backend through the small
 //! [`DiffusionSession`] trait). Ports `diffusion_generate_entropy_bound` + `run_turn`'s block loop
 //! from the oracle reference (llama.cpp PR #24423's `examples/diffusion/diffusion.cpp` and
@@ -17,12 +17,12 @@ use crate::{Config, GenStats};
 use anyhow::Result;
 use infr_cpu::eb_sample_rows;
 
-/// The DiffusionGemma session's shape (Phase 2, `seam/model/diffusion_gemma.rs`): causal prefill
+/// The DiffusionGemma session's shape (`seam/model/diffusion_gemma.rs`): causal prefill
 /// of the committed prefix, then a canvas denoise forward. One decode loop below drives it; the
 /// trait exists so the loop's tests can drive a mock, and [`DiffusionGemmaSession`] is its one
 /// implementation.
 ///
-/// Perf slice 3 (docs/models/diffusion-gemma.md): `sample_temp_inv`/`u` make a Vulkan session reduce
+/// `sample_temp_inv`/`u` make a Vulkan session reduce
 /// THIS step on the GPU with `Op::EbSample` (see [`DenoiseOutcome`]) — `sample_temp_inv` is the
 /// CURRENT step's sampler temperature divisor (`denoise_block`'s local `temp_inv`, NOT the 4th
 /// arg, which is the PREVIOUS step's self-conditioning divisor) and `u` is `canvas_tokens.len()`
@@ -258,13 +258,8 @@ fn denoise_block(
     let mut prev_temp_inv = 1.0f32;
     let mut held = 0usize;
     let mut steps_run = 0usize;
-    // Diagnostic (`prof.diffusion_trace` / INFR_PROF_DIFFUSION_TRACE=1): per-step schedule/entropy trace, kept since it's
-    // small/clean and config-gated (`prof.diffusion_trace`, read once per BLOCK off the model's engine
-    // config). Grew out of chasing a convergence-speed gap between this sampler and the fork's
-    // (root cause turned out to be upstream of this loop — the compare/bench harness feeding an
-    // untemplated prompt, see `dg_bench_run`'s `prompt_ids` comment — not the sampler itself, which
-    // this trace helped confirm already matches `diffusion.cpp` step-for-step). Useful again next
-    // time infr's/the fork's entropy trajectories need diffing.
+    // Per-step schedule/entropy trace (`prof.diffusion_trace`, INFR_PROF_DIFFUSION_TRACE=1), for
+    // diffing this sampler's entropy trajectory against `diffusion.cpp`'s; read once per block.
     let eb_trace = model.engine_cfg().prof.diffusion_trace;
 
     // cur_step: S downto 1 (`diffusion.cpp:530`); step_idx = S - cur_step is the 0-based step.
@@ -276,11 +271,9 @@ fn denoise_block(
         let temp_inv = 1.0 / t;
 
         // Pre-draw the step's randomness single-threaded BEFORE the reduction (host or GPU), so
-        // the result doesn't depend on thread scheduling (`diffusion.cpp:576-580`) — moved ahead
-        // of the `denoise` call itself (perf slice 3, docs/models/diffusion-gemma.md): a Vulkan session
-        // needs `u` uploaded ALONGSIDE this step's forward dispatch to run the GPU reducer, but
-        // this is still the exact same RNG draw, in the exact same order, as before the move —
-        // nothing else touches `rng` between the old and new call sites within a step.
+        // the result doesn't depend on thread scheduling (`diffusion.cpp:576-580`) — and ahead of
+        // the `denoise` call itself: a Vulkan session uploads `u` alongside this step's forward
+        // dispatch to run the reducer there (docs/models/diffusion-gemma.md).
         let mut u = vec![0f32; c];
         let mut renoise = vec![0u32; c];
         for pos in 0..c {
@@ -305,10 +298,9 @@ fn denoise_block(
                 // the host reduction, which the CPU and Metal sessions take.
                 // The arithmetic is `Op::EbSample`'s reference, one row per position.
                 //
-                // Perf (profiled via samply: this loop's `exp`/`ln` calls — glibc's correctly-rounded
-                // expf/logf helper, `f32subf64x` — were >25% of ALL sampled thread-time on a 256-row
-                // canvas × 262144-vocab step, dwarfing every GPU kernel's share; see docs/perf/playbook.md's
-                // class-5 "host-in-the-loop" entry — the motivation for slice 3's GPU reducer below).
+                // Its `exp`/`ln` over a whole vocabulary per position is a large share of a step,
+                // which is why a session may reduce on the device instead
+                // (docs/perf/playbook.md, "host-in-the-loop").
                 check_step_len("logits", logits.len(), c * vocab)?;
                 let per_pos = eb_sample_rows(&logits, vocab, &u, temp_inv);
                 for (pos, &(amax, h, sampled)) in per_pos.iter().enumerate() {
@@ -319,7 +311,7 @@ fn denoise_block(
                 sc_buffer = Some(logits); // this step's raw logits self-condition the next
             }
             DenoiseOutcome::Reduced(r) => {
-                // Perf slice 3: the GPU already computed what the branch above would have
+                // The GPU already computed what the branch above would have
                 // (`Op::EbSample`) — just adopt its output.
                 check_step_len("argmax ids", r.argmax.len(), c)?;
                 check_step_len("entropies", r.entropy.len(), c)?;
@@ -407,8 +399,8 @@ fn check_step_len(what: &str, got: usize, want: usize) -> Result<()> {
 ///
 /// Block diffusion denoises a whole canvas and cannot produce a partial one, so `n_predict` can
 /// only ever be honoured on the way out. It used to be read once — to size `blocks_wanted` — and
-/// never again, so a `max_tokens: 1` turn returned (and billed) a whole `canvas_length` block
-/// (backlog B20). Splitting the arithmetic out because the loop it lives in cannot be unit-tested:
+/// never again, so a `max_tokens: 1` turn returned (and billed) a whole `canvas_length` block.
+/// The arithmetic is apart because the loop it lives in cannot be unit-tested:
 /// `denoise_block` needs a real `SeamModel`, hence a real DiffusionGemma GGUF.
 fn budget_take(cut: usize, so_far: usize, n_predict: usize) -> usize {
     cut.min(n_predict.saturating_sub(so_far))
@@ -556,7 +548,7 @@ pub fn diffusion_generate(
         // budget could only ever be enforced on what is HANDED BACK. It was not enforced at all:
         // `n_predict` was read once to size `blocks_wanted` and never again, so `max_tokens: 1`
         // against a DiffusionGemma model returned — and billed, via `GenStats.n_gen` — a full
-        // canvas (backlog B20). The compute is spent either way; the contract is about the reply.
+        // canvas. The compute is spent either way; the contract is about the reply.
         let take = budget_take(cut, response.len(), n_predict);
         if let Some(cb) = on_block.as_deref_mut() {
             cb(&canvas[..take]);
@@ -693,7 +685,7 @@ mod tests {
         assert!(!accepted[1]);
     }
 
-    /// B20: `n_predict` bounds the tokens RETURNED, so a one-token request cannot come back with a
+    /// `n_predict` bounds the tokens RETURNED, so a one-token request cannot come back with a
     /// whole canvas. The loop that uses this cannot be tested without a real DiffusionGemma GGUF
     /// (`denoise_block` takes a `&SeamModel`), which is why the arithmetic is its own function.
     #[test]
@@ -1115,7 +1107,8 @@ mod tests {
         assert!(!res.stats.ctx_full);
 
         // 2. EOS right after the exact n_predict boundary (cut == n_predict < canvas_len) ->
-        //    natural_stop == true (B82 boundary case).
+        // natural_stop == true: the budget and the end token land on the same canvas, and the
+        // answer still ended of itself.
         let mut sess = MockDiffusionSession::new(vec![vec![1, 2, 0, 4]]);
         let res = super::diffusion_generate(
             &mut sess,

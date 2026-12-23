@@ -1,17 +1,16 @@
-//! CPU model runner — builds and drives the agnostic decode [`infr_core::graph::Graph`] through [`CpuBackend`].
-//! The backend itself lives in `infr-cpu`; this module is the model-specific "glue" that
-//! assembles the layer graph, uploads weights, and steps the KV cache.
+//! The model runner behind every backend: it builds and drives the agnostic decode
+//! [`infr_core::graph::Graph`] through a [`Backend`], assembling the layer graph, uploading
+//! weights and stepping the KV cache.
 //!
-//! Split into submodules (pure move, zero behavior change): `weights` holds the per-layer
-//! weight-handle structs and the uploaded weights; `session_state` a conversation slot's KV cache
-//! and IO buffers; `recurrent_ckpt` its recurrent-state snapshot; `sc` holds the DiffusionGemma
-//! self-conditioning pieces; `runner` holds the giant backend-generic `generate_dense_backend`
-//! and its `DecodeHandles`. `host_tier` prices the host DRAM tier; `placement` decides the prefill
-//! chunk and layer-major; `kv_size` sizes the KV cache and `kv_spill` spills it; `stream_fit` fits
-//! a dense load; `moe_fit` budgets the expert banks and `moe_promote` promotes them; `verify` and
-//! `forced` hold the `verify_*` entries and the forced runs; `binders` holds the weight binders.
-//! This file keeps the thin per-backend entry wrappers and the small shared helpers every
-//! submodule reaches into.
+//! `weights` holds the per-layer weight-handle structs and the uploaded weights; `session_state` a
+//! conversation slot's KV cache and IO buffers; `recurrent_ckpt` its recurrent-state snapshot;
+//! `sc` the DiffusionGemma self-conditioning pieces; `runner` the backend-generic
+//! `generate_dense_backend` and its `DecodeHandles`. `host_tier` prices the host DRAM tier;
+//! `placement` decides the prefill chunk and layer-major; `kv_size` sizes the KV cache and
+//! `kv_spill` spills it; `stream_fit` fits a dense load; `moe_fit` budgets the expert banks and
+//! `moe_promote` promotes them; `verify` and `forced` hold the `verify_*` entries and the forced
+//! runs; `binders` holds the weight binders. This file keeps the thin per-backend entry wrappers
+//! and the small shared helpers every submodule reaches into.
 
 use crate::{dequant_block, Config, EngineConfig, GenStats, PerLayerEmbd};
 use anyhow::{anyhow, Result as AResult};
@@ -170,12 +169,11 @@ pub(crate) use verify::{
 /// A LAZILY-dequantized host f32 token-embedding table, threaded through the seam runners in place
 /// of a `&[f32]`.
 ///
-/// `token_embd.weight` blown up to f32 is enormous — Qwen3-14B's 151936×5120 Q4_K table becomes
-/// 3.1 GiB of host RAM and costs ~4s of dequant, which used to be paid EAGERLY by every
-/// `SeamModel::load`, i.e. by every model load on every backend. But the Vulkan and Metal dense
-/// paths upload `token_embd.weight` to the device in its NATIVE dtype and gather embeddings ON
-/// DEVICE (`Op::EmbedGather` / the tied-lm_head `Op::Linear`), so they never look at the host
-/// table. Only the host-gather consumers touch it: the CPU runner's embed, the DiffusionGemma SC
+/// `token_embd.weight` blown up to f32 is large in host RAM and slow to dequantize, so no model
+/// load pays for it up front: the Vulkan and Metal dense paths upload `token_embd.weight` to the
+/// device in its NATIVE dtype and gather embeddings ON DEVICE (`Op::EmbedGather` / the tied-lm_head
+/// `Op::Linear`), so they never look at the host table. Only the host-gather consumers touch it:
+/// the CPU runner's embed, the DiffusionGemma SC
 /// soft-embed, and the MTP heads.
 ///
 /// Passing this handle instead of a materialized slice keeps the dequant OFF the GPU load path

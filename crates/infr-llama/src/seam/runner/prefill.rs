@@ -86,10 +86,9 @@ pub(super) fn batched_prefill(mut cx: PrefillCtx<'_, '_>) -> AResult<usize> {
     // paged MoeFfn through `execute_paged_moe`, whose own batched arm runs the same
     // bucket-scatter → dp4a mmq expert-GEMM pipeline against the pager arena
     // (`matmul_mmq_experts_paged`): one residency readback per layer per ubatch chunk instead of
-    // one per token, with the mmq GEMM's cross-token expert-bank reuse. (Routing the batched
-    // chunk through the paged id-GEMV instead was measured SLOWER than per-token — 14.7 vs
-    // 27.6 t/s pp512 — the giant uncoalesced multi-row GEMV loses more to cache-hostile weight
-    // re-reads than it saves in readbacks.)
+    // one per token, with the mmq GEMM's cross-token expert-bank reuse. (Routing the batched chunk
+    // through the paged id-GEMV instead was measured SLOWER than per-token: the giant uncoalesced
+    // multi-row GEMV loses more to cache-hostile weight re-reads than it saves in readbacks.)
     // `moe_batched_ok` (this `MOE_MMQ_DTYPES` eligibility scan) is a session-stable derivation —
     // computed once in `session_stable` and passed in through `PrefillCtx`.
     // DeepSeek V4 takes its own gate (`dsv4_emit::batched_prefill_ok`).
@@ -204,13 +203,13 @@ fn work_list(cx: &PrefillCtx<'_, '_>) -> WorkList {
     // this chunk height — see `kv_rows_at`' correctness bound.
     // Prefill vs in-flight decodes (`infr serve --parallel N`): the chunk is the unit of GPU
     // ownership, so a chunk is exactly how long a newly-admitted request's prefill can stall
-    // everyone else's decode. The default ubatch (INFR_UBATCH, 1024 rows) is ~100ms+ of
-    // unpreemptible GPU on a 14B — enough to visibly hitch 3 other streams. Under a gate we
-    // therefore cap the chunk (INFR_UBATCH_PARALLEL, default 256 rows), yield the baton between
-    // chunks, and let the round-robin interleave prefill chunks with the other sequences' decode
-    // steps. This is llama.cpp's "chunked prefill interleaved with decode" without the shared
-    // batch: same starvation bound, no batching win. A sole request (`req` None, or `-np 1`)
-    // keeps the full 1024-row chunk — prefill throughput is UNCHANGED there.
+    // everyone else's decode. A default-sized chunk (INFR_UBATCH) is long enough unpreemptible GPU
+    // on a large model to visibly hitch the other streams. Under a gate we therefore cap the chunk
+    // (INFR_UBATCH_PARALLEL), yield the baton between chunks, and let the round-robin interleave
+    // prefill chunks with the other sequences' decode steps. This is llama.cpp's "chunked prefill
+    // interleaved with decode" without the shared batch: same starvation bound, no batching win. A
+    // sole request (`req` None, or `-np 1`) keeps the full chunk — prefill throughput is UNCHANGED
+    // there.
     let ubatch: usize = if req.is_some_and(crate::sampling::RequestCtx::shares_gpu) {
         crate::seam::ubatch_rows(ec).min(crate::seam::ubatch_rows_parallel(ec))
     } else {

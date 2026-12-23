@@ -1,8 +1,7 @@
 //! Backend-generic dense decode runner: builds the agnostic decode [`infr_core::graph::Graph`]
-//! per token/batch and drives it through a [`Backend`]. This is the giant `generate_dense_backend`
-//! — the single forward every entry point in `super` (CPU/Vulkan/Metal,
-//! one-shot/session/verify/denoise) funnels through. Pure-move split of `seam.rs` — see `super` for
-//! the module overview.
+//! per token/batch and drives it through a [`Backend`]. `generate_dense_backend` is the single
+//! forward every entry point in `super` (CPU/Vulkan/Metal, one-shot/session/verify/denoise)
+//! funnels through.
 //!
 //! This file settles what one call runs with and hands it on. Its modules: `session_init` (the
 //! cold init), `setup` (what the call runs with: dimensions, decode inputs, reply budget,
@@ -425,7 +424,7 @@ pub fn generate_dense_backend_bound(
     let fuse_qkv = stable.fuse_qkv;
     let moe_batched_ok = stable.moe_batched_ok;
 
-    // qwen35 DeltaNet silu-gated RMSNorm fusion (decode op-fusion campaign): QkNorm's per-head
+    // qwen35 DeltaNet silu-gated RMSNorm fusion (decode op fusion): QkNorm's per-head
     // rmsnorm write is immediately read-after-write by the z-gate GatedAct — a real barrier on
     // backends that track hazards (Vulkan). `Op::GatedRmsNorm` collapses the pair into one
     // dispatch with bit-identical math (same reduction, elementwise gate multiply added on

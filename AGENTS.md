@@ -384,6 +384,9 @@ session that learns another sends it to the orchestrator, which adds it here.
 
 - Show by the kernel log or a profile that the changed kernel runs in the cell
   you are about to time.
+- `infr bench` with `-n` above 0 reports only the decode, whatever `-p` says.
+  Time a prompt with `-n 0`, and check the row counts in the log before calling
+  a several-row kernel tested.
 - Compare the driver's machine code first where it can be dumped: identical code
   needs no timing.
 - After a warm-up run, time both orders (A, B, B, A). The first run on a cool

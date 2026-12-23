@@ -373,16 +373,7 @@ fn real_dims_decode_step_iq2s_iq3s() {
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn real_dims_all_grid_formats() {
-    let Some((be, case)) = selected_backend() else {
-        return;
-    };
-    let ids_buf = be
-        .alloc(case.ids.len() * 4, BufferUsage::Activations)
-        .unwrap();
-    be.upload(ids_buf.as_ref(), bytemuck::cast_slice(case.ids))
-        .unwrap();
-    let mut checked = 0;
-    for dt in [
+    const FORMATS: [DType; 7] = [
         DType::Iq2S,
         DType::Iq3S,
         DType::Iq2Xxs,
@@ -390,10 +381,37 @@ fn real_dims_all_grid_formats() {
         DType::Iq3Xxs,
         DType::Iq1S,
         DType::Iq1M,
-    ] {
-        for (orientation, (in_f, out_f)) in
-            [("gate", case.gate), ("down", (case.gate.1, case.gate.0))]
-        {
+    ];
+    let mut checked = 0;
+    let mut banks = 0;
+    // Kernels whose lookup tables spilled to scratch memory took this long or longer.
+    const DISPATCH_LIMIT_US: f64 = 3000.0;
+    // Timing failures wait until every format's parity has run.
+    let mut slow = Vec::new();
+    for dt in FORMATS {
+        for orientation in ["gate", "down"] {
+            // Weights are freed only with their backend, so each format and orientation gets
+            // its own backend, holding `case.banks` banks. Both orientations together would be
+            // twice that, which for the widest format does not fit a 2 GiB card beside what
+            // else is in use.
+            let Some((be, case)) = selected_backend() else {
+                assert_eq!(
+                    checked, 0,
+                    "backend unavailable after {checked} checked banks"
+                );
+                return;
+            };
+            banks = case.banks;
+            let (in_f, out_f) = if orientation == "gate" {
+                case.gate
+            } else {
+                (case.gate.1, case.gate.0)
+            };
+            let ids_buf = be
+                .alloc(case.ids.len() * 4, BufferUsage::Activations)
+                .unwrap();
+            be.upload(ids_buf.as_ref(), bytemuck::cast_slice(case.ids))
+                .unwrap();
             for bank in 0..case.banks {
                 let role = make_role(&be, &case, dt, in_f, out_f, bank as u64);
                 let label = format!("{dt:?} {orientation} bank={bank} {in_f}x{out_f}");
@@ -414,15 +432,24 @@ fn real_dims_all_grid_formats() {
                 let required = !case.integrated
                     && orientation == "gate"
                     && !matches!(dt, DType::Iq2S | DType::Iq3S);
-                if let Some(us) = measured_timing(&timing, required) {
-                    if required {
-                        assert!(us < 3000.0, "{label} single dispatch took {us} us");
+                if let Some(us) = timing.mean_us() {
+                    if required && us >= DISPATCH_LIMIT_US {
+                        slow.push(format!("{label} single dispatch took {us} us"));
                     }
                 } else {
                     println!("{label}: no measured timing coverage: {:?}", timing.outcome);
+                    if required {
+                        slow.push(format!("{label} timing incomplete: {:?}", timing.outcome));
+                    }
                 }
             }
         }
     }
+    assert_eq!(checked, FORMATS.len() * 2 * banks);
     println!("parity complete: checked banks/orientations={checked}");
+    assert!(
+        slow.is_empty(),
+        "the TIME LIMIT failed, after every bank's accuracy check passed: required dispatches at \
+         {DISPATCH_LIMIT_US} us or more, or with incomplete timing: {slow:#?}"
+    );
 }

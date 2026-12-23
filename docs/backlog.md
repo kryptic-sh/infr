@@ -14589,16 +14589,28 @@ Arc card on ANV may have the mismatch in its default path. Untested.
 between the two builds. The exact bits are the test's claim, because verify must
 pick the token decode would: don't loosen it.
 
-### B-MOE-REAL-DIMS-2GB — `real_dims_all_grid_formats` fills a 2 GB card with banks it dropped (2026-12-24)
+### B-IQ1-GEMV-SLOW-MX550 — the Iq1S and Iq1M expert kernels are over the real-dims test's time limit on the MX550 (2026-12-24)
 
-**Tag:** vulkan · tests · nvidia
+**Tag:** vulkan · perf · nvidia
 
-The test (`tests/moe_id_gemv_real_dims.rs`) makes one expert bank at a time and
-drops it before the next, but weights live in `BdaWeightArena`, which by design
-frees nothing until the backend goes. On the MX550 the 20th bank is refused:
-1.96 GiB in use of 1.99 GiB allowed. The last 13 `Iq3S` banks and every format
-after them are never checked there.
+MX550 (Vulkan1, driver 620.85.02), one dispatch with submit and wait, no perf
+lock. `real_dims_all_grid_formats` fails on its time limit only; all 112 banks
+match the host. Running out of memory hid this before.
 
-**To do:** a fresh backend per format, or one bank buffer reused. An arena that
-gives blocks back is a different, larger item:
-`docs/plan/18-serve-model-manager.md` says no plan builds one.
+- gate (2048x512), 8 banks, first run: Iq1S 4231-4359 us, Iq1M 4165-4434 us,
+  against `DISPATCH_LIMIT_US`.
+- down (512x2048), no limit, bank 0, second run: Iq1S 12.9 ms, Iq1M 11.0, Iq2S
+  5.6; Iq3S, Iq2Xxs, Iq2Xs, Iq3Xxs 1.3-2.9.
+
+**To do:** find the cause. Two candidates, both unchecked:
+
+- `grid_init()` copies the whole table into shared memory per workgroup, one per
+  output row in `native_gemv_id_multi.comp`; Iq1's is the largest (2048 u64, 16
+  KB; Iq2S 8 KB). `native_id_sg_choice`'s comment records what the copy cost
+  Iq2S on another device (49.8 to 23.3 ms without it).
+- It still spills to scratch: `gen_grids` credits only Mesa with avoiding that.
+
+Tell them apart with `VK_KHR_pipeline_executable_properties` statistics
+(`vulkaninfo` lists it here) and a timing-only run without the copy, then time
+under the perf lock beside Iq2S and Iq2Xxs. Don't raise or skip the limit before
+the cause is known.

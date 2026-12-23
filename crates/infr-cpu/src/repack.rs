@@ -5,6 +5,8 @@ use crate::pool::SendPtr;
 #[cfg(target_arch = "x86_64")]
 use crate::quant::Q8;
 pub(crate) use infr_core::config::PackedTile;
+#[cfg(target_arch = "x86_64")]
+use infr_core::decode_spec::block_layout;
 use infr_core::tensor::DType;
 #[cfg(target_arch = "x86_64")]
 use infr_gguf::dequant::{k4, rdf16};
@@ -151,9 +153,11 @@ pub(crate) unsafe fn q4k_pack_group_into(
     pg.msc.resize(nb * 64, 0);
     pg.d.resize(nb * 8, 0.0);
     pg.dmin.resize(nb * 8, 0.0);
+    const Q4K_BYTES: usize = block_layout(DType::Q4K).1;
+    const Q5K_BYTES: usize = block_layout(DType::Q5K).1;
     let bsz = match dt {
-        DType::Q4K => 144,
-        DType::Q5K => 176,
+        DType::Q4K => Q4K_BYTES,
+        DType::Q5K => Q5K_BYTES,
         _ => panic!("q4k_pack_group_into: {dt:?} is not Q4_K or Q5_K"),
     };
     for b in 0..nb {
@@ -168,10 +172,10 @@ pub(crate) unsafe fn q4k_pack_group_into(
                 m_rows[i][s] = mv;
             }
             // Codes in element order: chunk k's 32 low nibbles, then its 32 high nibbles.
-            let qs = if bsz == 144 {
-                &blk[16..144]
+            let qs = if bsz == Q4K_BYTES {
+                &blk[16..Q4K_BYTES]
             } else {
-                &blk[48..176]
+                &blk[48..Q5K_BYTES]
             };
             for k in 0..4usize {
                 let nibs = _mm256_loadu_si256(qs[k * 32..].as_ptr() as *const __m256i);
@@ -180,7 +184,7 @@ pub(crate) unsafe fn q4k_pack_group_into(
                 _mm256_storeu_si256(tmp[i][k * 64..].as_mut_ptr() as *mut __m256i, lo);
                 _mm256_storeu_si256(tmp[i][k * 64 + 32..].as_mut_ptr() as *mut __m256i, hi);
             }
-            if bsz == 176 {
+            if bsz == Q5K_BYTES {
                 // Q5_K's fifth bit: bit 2k of qh[l] for chunk k's low half, bit 2k+1 for its
                 // high half (`dequantize_row_q5_K`'s u1/u2 masks).
                 // Per byte: (qh & bit) == bit gives 0xFF or 0, masked down to the 0x10 it adds.
@@ -577,6 +581,7 @@ pub(crate) struct Q6kPackGroup {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) unsafe fn q6k_pack_group_into(pg: &mut Q6kPackGroup, rows: [&[u8]; 8], nb: usize) {
     use std::arch::x86_64::*;
+    const Q6K_BYTES: usize = block_layout(DType::Q6K).1;
     const PERM: [usize; 8] = [0, 1, 4, 5, 2, 3, 6, 7];
     // Every element below is overwritten, so a resize (not a zero fill) is enough.
     pg.ilv.resize(nb * 2048, 0);
@@ -587,11 +592,11 @@ pub(crate) unsafe fn q6k_pack_group_into(pg: &mut Q6kPackGroup, rows: [&[u8]; 8]
     let mut d_rows = [0f32; 8];
     for b in 0..nb {
         for i in 0..8 {
-            let blk = &rows[i][b * 210..b * 210 + 210];
+            let blk = &rows[i][b * Q6K_BYTES..b * Q6K_BYTES + Q6K_BYTES];
             let ql = &blk[0..128];
             let qh = &blk[128..192];
             let scales = &blk[192..208];
-            d_rows[i] = rdf16(&blk[208..210]);
+            d_rows[i] = rdf16(&blk[208..Q6K_BYTES]);
             for (st, sv) in sc_rows[i].iter_mut().enumerate() {
                 *sv = scales[st] as i8 as i32;
             }

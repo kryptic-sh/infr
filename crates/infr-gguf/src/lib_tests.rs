@@ -461,6 +461,57 @@ fn a_dim_above_i64_max_with_zero_dim_is_refused() {
     assert!(msg.contains("'z'") && msg.contains("i64::MAX"), "{msg}");
 }
 
+/// Every ggml type id round-trips through both directions of the loader's table. The pairs are
+/// ggml's numbering (and the Prism ML fork's above 100), written out here so that a wrong entry in
+/// the table fails rather than agreeing with itself.
+#[test]
+fn every_ggml_type_id_round_trips_in_both_directions() {
+    use DType::*;
+    let ids = [
+        (0, F32),
+        (1, F16),
+        (2, Q4_0),
+        (3, Q4_1),
+        (6, Q5_0),
+        (7, Q5_1),
+        (8, Q8_0),
+        (10, Q2K),
+        (11, Q3K),
+        (12, Q4K),
+        (13, Q5K),
+        (14, Q6K),
+        (16, Iq2Xxs),
+        (17, Iq2Xs),
+        (18, Iq3Xxs),
+        (19, Iq1S),
+        (20, Iq4Nl),
+        (21, Iq3S),
+        (22, Iq2S),
+        (23, Iq4Xs),
+        (26, I32),
+        (29, Iq1M),
+        (30, Bf16),
+        (34, Tq1_0),
+        (35, Tq2_0),
+        (36, I2S),
+        (39, Mxfp4),
+        (40, Nvfp4),
+        (41, Q1_0),
+        (42, Q2_0),
+        (142, Pq2_0),
+        (143, Ptq1_0),
+        (144, Pq1_0),
+    ];
+    assert_eq!(ids.len(), GGML_TYPES.len());
+    for (id, dtype) in ids {
+        assert_eq!(ggml_type_to_dtype("t", id).unwrap(), dtype, "id {id}");
+        assert_eq!(ggml_type_of(dtype), Some(id), "{dtype:?}");
+    }
+    for &dtype in infr_core::decode_spec::WEIGHT_QUANTS {
+        assert!(ggml_type_of(dtype).is_some(), "{dtype:?} has no id");
+    }
+}
+
 /// An unsupported ggml tensor type error names the tensor carrying it alongside the type id.
 #[test]
 fn an_unsupported_ggml_type_error_names_the_tensor() {

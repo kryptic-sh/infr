@@ -490,50 +490,64 @@ impl<'a> Reader<'a> {
 
 // ─── ggml_type → DType + block sizing ────────────────────────────────────────
 
+/// The ggml type id of every dtype a GGUF tensor can have, read in both directions:
+/// `ggml_type_to_dtype` by the loader, [`ggml_type_of`] by a writer.
+const GGML_TYPES: &[(u32, DType)] = &[
+    (0, DType::F32),
+    (1, DType::F16),
+    (2, DType::Q4_0), // GGML_TYPE_Q4_0: 32 elems, 18 bytes/block
+    (3, DType::Q4_1), // GGML_TYPE_Q4_1: 32 elems, 20 bytes/block
+    // 4,5 removed from ggml
+    (6, DType::Q5_0),    // GGML_TYPE_Q5_0: 32 elems, 22 bytes/block
+    (7, DType::Q5_1),    // GGML_TYPE_Q5_1: 32 elems, 24 bytes/block
+    (8, DType::Q8_0),    // GGML_TYPE_Q8_0: 32 elems, 34 bytes/block
+    (10, DType::Q2K),    // GGML_TYPE_Q2_K: 256 elems, 84 bytes/block
+    (11, DType::Q3K),    // GGML_TYPE_Q3_K: 256 elems, 110 bytes/block
+    (12, DType::Q4K),    // GGML_TYPE_Q4_K: 256 elems, 144 bytes/block
+    (13, DType::Q5K),    // GGML_TYPE_Q5_K: 256 elems, 176 bytes/block
+    (14, DType::Q6K),    // GGML_TYPE_Q6_K: 256 elems, 210 bytes/block
+    (16, DType::Iq2Xxs), // GGML_TYPE_IQ2_XXS: 256 elems, 66 bytes/block
+    (17, DType::Iq2Xs),  // GGML_TYPE_IQ2_XS: 256 elems, 74 bytes/block
+    (18, DType::Iq3Xxs), // GGML_TYPE_IQ3_XXS: 256 elems, 98 bytes/block
+    (19, DType::Iq1S),   // GGML_TYPE_IQ1_S: 256 elems, 50 bytes/block
+    (20, DType::Iq4Nl),  // GGML_TYPE_IQ4_NL: 32 elems, 18 bytes/block
+    (21, DType::Iq3S),   // GGML_TYPE_IQ3_S: 256 elems, 110 bytes/block
+    (22, DType::Iq2S),   // GGML_TYPE_IQ2_S: 256 elems, 82 bytes/block
+    (23, DType::Iq4Xs),  // GGML_TYPE_IQ4_XS: 256 elems, 136 bytes/block
+    // GGML_TYPE_I32: a plain 4-byte integer tensor, not a weight. Shipped models carry these as
+    // lookup TABLES that a kernel indexes with — DeepSeek V4's `blk.N.ffn_gate_tid2eid.weight`
+    // hash-routing table (token id → expert ids) is the first one infr meets.
+    (26, DType::I32),
+    (29, DType::Iq1M),    // GGML_TYPE_IQ1_M: 256 elems, 56 bytes/block
+    (30, DType::Bf16),    // GGML_TYPE_BF16
+    (34, DType::Tq1_0),   // GGML_TYPE_TQ1_0: 256 elems, 54 bytes/block
+    (35, DType::Tq2_0),   // GGML_TYPE_TQ2_0: 256 elems, 66 bytes/block
+    (39, DType::Mxfp4),   // GGML_TYPE_MXFP4: 32 elems, 17 bytes/block
+    (40, DType::Nvfp4),   // GGML_TYPE_NVFP4: 64 elems, 36 bytes/block
+    (41, DType::Q1_0),    // GGML_TYPE_Q1_0: 128 elems, 18 bytes/block (1-bit signs)
+    (42, DType::Q2_0),    // GGML_TYPE_Q2_0: 64 elems, 18 bytes/block (Bonsai ternary)
+    (142, DType::Pq2_0),  // Prism ML GGML_TYPE_PQ2_0: 128 elems, 34 bytes/block
+    (143, DType::Ptq1_0), // Prism ML GGML_TYPE_PTQ1_0: 128 elems, 28 bytes/block
+    (144, DType::Pq1_0),  // Prism ML GGML_TYPE_PQ1_0: 64 elems, 10 bytes/block
+    (36, DType::I2S),     // GGML_TYPE_I2_S (microsoft/BitNet): ternary 2bpw + per-tensor f32 scale
+];
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn ggml_type_to_dtype(name: &str, t: u32) -> Result<DType> {
-    match t {
-        0 => Ok(DType::F32),
-        1 => Ok(DType::F16),
-        2 => Ok(DType::Q4_0), // GGML_TYPE_Q4_0: 32 elems, 18 bytes/block
-        3 => Ok(DType::Q4_1), // GGML_TYPE_Q4_1: 32 elems, 20 bytes/block
-        // 4,5 removed from ggml
-        6 => Ok(DType::Q5_0),    // GGML_TYPE_Q5_0: 32 elems, 22 bytes/block
-        7 => Ok(DType::Q5_1),    // GGML_TYPE_Q5_1: 32 elems, 24 bytes/block
-        8 => Ok(DType::Q8_0),    // GGML_TYPE_Q8_0: 32 elems, 34 bytes/block
-        10 => Ok(DType::Q2K),    // GGML_TYPE_Q2_K: 256 elems, 84 bytes/block
-        11 => Ok(DType::Q3K),    // GGML_TYPE_Q3_K: 256 elems, 110 bytes/block
-        12 => Ok(DType::Q4K),    // GGML_TYPE_Q4_K: 256 elems, 144 bytes/block
-        13 => Ok(DType::Q5K),    // GGML_TYPE_Q5_K: 256 elems, 176 bytes/block
-        14 => Ok(DType::Q6K),    // GGML_TYPE_Q6_K: 256 elems, 210 bytes/block
-        16 => Ok(DType::Iq2Xxs), // GGML_TYPE_IQ2_XXS: 256 elems, 66 bytes/block
-        17 => Ok(DType::Iq2Xs),  // GGML_TYPE_IQ2_XS: 256 elems, 74 bytes/block
-        18 => Ok(DType::Iq3Xxs), // GGML_TYPE_IQ3_XXS: 256 elems, 98 bytes/block
-        19 => Ok(DType::Iq1S),   // GGML_TYPE_IQ1_S: 256 elems, 50 bytes/block
-        20 => Ok(DType::Iq4Nl),  // GGML_TYPE_IQ4_NL: 32 elems, 18 bytes/block
-        21 => Ok(DType::Iq3S),   // GGML_TYPE_IQ3_S: 256 elems, 110 bytes/block
-        22 => Ok(DType::Iq2S),   // GGML_TYPE_IQ2_S: 256 elems, 82 bytes/block
-        23 => Ok(DType::Iq4Xs),  // GGML_TYPE_IQ4_XS: 256 elems, 136 bytes/block
-        // GGML_TYPE_I32: a plain 4-byte integer tensor, not a weight. Shipped models carry these as
-        // lookup TABLES that a kernel indexes with — DeepSeek V4's `blk.N.ffn_gate_tid2eid.weight`
-        // hash-routing table (token id → expert ids) is the first one infr meets.
-        26 => Ok(DType::I32),
-        29 => Ok(DType::Iq1M),    // GGML_TYPE_IQ1_M: 256 elems, 56 bytes/block
-        30 => Ok(DType::Bf16),    // GGML_TYPE_BF16
-        34 => Ok(DType::Tq1_0),   // GGML_TYPE_TQ1_0: 256 elems, 54 bytes/block
-        35 => Ok(DType::Tq2_0),   // GGML_TYPE_TQ2_0: 256 elems, 66 bytes/block
-        39 => Ok(DType::Mxfp4),   // GGML_TYPE_MXFP4: 32 elems, 17 bytes/block
-        40 => Ok(DType::Nvfp4),   // GGML_TYPE_NVFP4: 64 elems, 36 bytes/block
-        41 => Ok(DType::Q1_0),    // GGML_TYPE_Q1_0: 128 elems, 18 bytes/block (1-bit signs)
-        42 => Ok(DType::Q2_0),    // GGML_TYPE_Q2_0: 64 elems, 18 bytes/block (Bonsai ternary)
-        142 => Ok(DType::Pq2_0),  // Prism ML GGML_TYPE_PQ2_0: 128 elems, 34 bytes/block
-        143 => Ok(DType::Ptq1_0), // Prism ML GGML_TYPE_PTQ1_0: 128 elems, 28 bytes/block
-        144 => Ok(DType::Pq1_0),  // Prism ML GGML_TYPE_PQ1_0: 64 elems, 10 bytes/block
-        36 => Ok(DType::I2S), // GGML_TYPE_I2_S (microsoft/BitNet): ternary 2bpw + per-tensor f32 scale
-        _ => Err(Error::Unsupported(format!(
-            "GGUF: tensor '{name}' uses ggml type {t}"
-        ))),
-    }
+    GGML_TYPES
+        .iter()
+        .find(|&&(id, _)| id == t)
+        .map(|&(_, dtype)| dtype)
+        .ok_or_else(|| Error::Unsupported(format!("GGUF: tensor '{name}' uses ggml type {t}")))
+}
+
+/// The ggml type id a tensor of `dtype` is stored under, or `None` for a dtype GGUF has no id for.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn ggml_type_of(dtype: DType) -> Option<u32> {
+    GGML_TYPES
+        .iter()
+        .find(|&&(_, d)| d == dtype)
+        .map(|&(id, _)| id)
 }
 
 /// Returns `(elements_per_block, bytes_per_block)` for the GGUF block layout.
